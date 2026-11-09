@@ -1,0 +1,113 @@
+# 开发验证与宿主故障恢复
+
+日期：2026-11-10。状态：首轮实施与验收要求，尚未执行运行验证。适用官方 DSH `0.2.2-rc.1` 的 Web 与 Electron Desktop；不将本文中的流程描述当作已有测试脚本。
+
+## 开发环境先隔离
+
+日常开发使用本仓库 `.local/dev/` 下的独立 DSH Home、Profile、插件数据库和工作区；干净安装验收使用 `.local/acceptance/` 下的另一套目录。两套均不读取旧 Lite 或日常 DSH 的数据库、凭据与用户 Profile，不直接在日用配置里链接开发源码。
+
+Desktop 还要隔离 Electron `userData`，其中有浏览器状态、窗口锁及诊断资料；仅换 DSH Profile 不够。官方开发启动器已有隔离目录，额外设置 `DSH_HOME` 只替换 Harness Home。验收打包客户端时，先记录并确认实际 Home、Profile、userData 与端口，再安装测试包；不凭一个环境变量推断已完成隔离。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/tests/README.md#verification-diagnostics)。
+
+Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助手和问财登录状态；同主机的 Cookie 不按端口隔离，不能只换 Web 端口就认为日用登录不会受影响。[Cookie 端口规则](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)。
+
+### 与日用实例并行的规则
+
+- 测试使用独立宿主运行根、Home、数据和进程，不在本机日用 Web/desktop Profile 安装或链接开发包，不升级日用 DSH 或修改全局 PATH。无需为了开发停用或重启日用实例。
+- Web 服务端口和 Desktop 调试端口检查占用后选择；端口冲突时停止本次测试启动或改用空闲端口，不能结束已有 DSH 来腾出端口。仅操作测试启动器记录的进程。
+- 启动前核对目标目录与进程归属；发现目标与日用目录重叠就拒绝启动。插件禁用、CLI 移除及恢复命令也限定本次测试 Home/Profile。
+- Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/src/main.ts#L1297)。
+- 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
+
+上述是开发隔离要求，启动检查与桌面测试方式尚待实现和验证，不宣称已证明零干扰。
+
+宿主与依赖按验证组合锁定，安装预构建包；不要用强制版本豁免掩盖不兼容。开发命令打印目标目录和版本；接入包名、入口 id、实际 CLI 路径及正式构建命令随骨架确定后补入，不预报不存在的命令已经可运行。
+
+## 检查与测试分层
+
+| 层次 | 检查内容 | 运行时机 |
+| --- | --- | --- |
+| 静态与打包 | TS 类型、Host/Client 构建、Python 导入；包内实际文件、共享依赖、宿主版本声明、插件 id/路由命名空间 | 对应改动后；交付前以实际 `.tgz` 复核 |
+| 领域与协议 | 固定来源样本＋真实临时 SQLite，验证导入去重/确认、归类/观察、回执、复权/覆盖、知识与成果版本；JSONL 关联、取消、断链与重启 | 只运行受改动影响的关键流程；协议不重抄全部领域测试 |
+| 宿主接入 | Web 与真实 Desktop 的加载、会话关联、领域工具、页面/guest、启用/停用、恢复与普通 Session 不受影响 | 宿主、接线或生命周期变化后 |
+| 真实业务验收 | 实际包安装后完成首轮主流程，另做少量真实行情/问财/模型验证，记录版本、日期及结果 | 首次贯通、发布候选及相关回归后 |
+
+固定样本验证与真实联网验证分别记录；没有网络、登录或模型条件时明确未覆盖。不给无关改动反复跑整套联网测试，也不以覆盖率数字代替关键流程。
+
+## 排障归因与上游检索
+
+DSH 本身仍在持续开发，宿主缺陷和版本回归也是排障对象。遇到启动失败、运行崩溃、异常行为或插件冲突时，结合干净宿主复现，同时核查本插件、插件组合、DSH 自身及运行环境。
+
+按错误原文、模块/调用栈、操作系统和实际 DSH 版本检索官方 [Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions) 与 [Issues](https://github.com/deepseek-ai/deepseek-harness/issues)，包括已关闭的问题；需要时核对关联提交与 [Releases](https://github.com/deepseek-ai/deepseek-harness/releases)。记录相关链接、适用版本、复现条件和已知修复/临时方案，区分讨论猜测与已合并修复。
+
+上游建议先在隔离环境验证。若属于 DSH 缺陷，优先采用已验证的官方修复或必要的小范围兼容处理，保留本地复现与依据；宿主版本变更继续按锁定及兼容验证流程处理，保持日用环境不变。
+
+## 插件共存与自身错误
+
+同一个候选包比较三种组合：干净 DSH、只装 DailyScreen、再加入实际常用的第三方插件。记录插件名称/版本和配置顺序；发现冲突后逐个增减或二分缩小组合，不承诺兼容未测试的整个市场。
+
+- 自有入口 id、路由、CSS 和工具使用明确命名空间；不覆盖宿主核心行，不修改全局 React 实例、原生模型设置或其他插件配置。
+- 领域工具限定已关联会话；面板错误尽量由自身视图的错误处理承接，单一来源/guest 失败只影响对应功能。
+- 插件装配保持短小：Python、依赖和网络不可用时显示准备/失败状态；下载、解压、长计算离开 Host 主线程与数据库写事务。
+- 异步后台工作、定时器和管道解析在所属操作处处理预期错误；登记停用清理，关闭定时器、监听器、guest 和受管子进程。启用→停用→再启用后，不应重复注册或留下旧 worker。
+
+Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加载错误保留为诊断，但未处理的异步拒绝或回调异常可以使整个 Host 退出；不能保证“插件错误绝不影响宿主”。不要安装进程级吞错处理器强行让未知状态继续运行。[官方失败矩阵](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/app-boot/README.md#startup-and-reload-failures)。
+
+## 首轮必须验证的故障
+
+故障注入只在独立 Home、userData、数据及测试进程上进行。停止进程时核对本次创建的进程身份，不按名称批量结束所有 Python、Node 或 DSH。
+
+| 场景 | 应观察的结果 |
+| --- | --- |
+| Python 缺失、启动失败或 worker 中途退出 | 插件显示明确原因，普通 DSH 会话仍可用；确认旧 worker 退出后才重试，结果未知的写入按原请求查回执 |
+| 数据源超时、断网或页面助手未连接 | 对应功能失败并提供下一步；已有事实及最后可用行情保留，其他业务仍可操作 |
+| 面板出错、反复切换/停用 guest | 检查其余界面仍可使用、错误可定位，资源及监听不持续累积 |
+| 导入或写入时中断、已提交后响应丢失 | 重启后事实和回执一致，重试不重复发布；未完成来源可按既有规则恢复 |
+| 已知测试插件加载失败或发生未处理异常 | 分别核对 Host 继续运行或按官方策略退出，保存原始错误；验证不依赖插件界面的恢复入口 |
+| 升级失败或出现 schema 不兼容 | 保留现场和备份；使用匹配的插件版本/数据恢复，不能仅换旧包就宣称已回滚 |
+
+破坏宿主的场景使用独立测试 fixture，不给正式插件加公开“崩溃按钮”。实际假死不一定触发官方恢复对话框，也不保证有完整崩溃报告；需要宿主外部的停止与配置恢复路径。
+
+## 出问题时怎样恢复
+
+先记录版本、最近改动和日志；确定正在操作的 Home/Profile。恢复优先级是：恢复宿主可启动 → 定位冲突 → 修复插件 → 在独立环境验证 → 再重新启用。不要先删数据库、清空 DSH Home 或重装所有内容。
+
+### 宿主仍可打开
+
+在原生 Plugins 页面禁用 DailyScreen 或最近变更的 bundle，按页面提示重启。能恢复时，用相同包和配置在隔离环境复现，再逐项找出冲突来源；其他插件保持其原配置。[官方管理行为](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/plugin-manager/README.md#use-this-package)。
+
+### Desktop 已启动失败或发生致命错误
+
+先通过原生恢复对话框取得诊断报告，然后选择“禁用第三方插件、备份 Profile 补丁并重启”。该操作由桌面壳执行，Host 不必成功启动；它会影响该 Profile 的全部第三方 bundle，并备份 Profile 补丁，保留安装包。Home 级补丁不受此操作修改。[官方恢复说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/docs/diagnostics/README.md#recovery)。
+
+若没有对话框或程序假死，先从托盘完全退出；仍无法退出时，只结束已确认的故障测试实例及其子进程。再使用该 Desktop 安装自带的 `dsh` 命令，离线移除有问题的包后重开。不能只关闭窗口，因为窗口关闭可能仅隐藏到托盘。
+
+下面是官方命令形状，`YOUR_PLUGIN_PACKAGE` 必须换成插件实际 `package.json.name`。执行前确认 CLI 来自目标 Desktop 安装、版本匹配、目标 Home 正确且 Desktop 已完全退出；npm 安装的 CLI 不能代替它管理保留的 `desktop` Profile。
+
+```powershell
+dsh --version
+dsh plugin --profile desktop list
+dsh plugin --profile desktop remove YOUR_PLUGIN_PACKAGE
+```
+
+[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/README.md#bundled-command-runtime)。本次未执行这些命令或移除任何插件。
+
+### Web 无法启动，或恢复后仍失败
+
+保存启动终端 stderr 及其指出的诊断文件，在确认目标 Home/Profile 后使用实际 Profile 名检查配置、移除问题包。下例针对 `web`；自定义 Profile 应替换名称，不能顺手重置日用配置。
+
+```powershell
+dsh --profile web --dump-config
+dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
+```
+
+`--dump-config` 不启动插件，用于定位生效层；`--dump-config-schema` 会导入模块，不作为同等的离线恢复入口。移除包由官方 CLI 处理，不要求原 Web 页面可用。[CLI 契约](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/cli/README.md)、[移除包](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/docs/user/develop/basic/publish.md#install-into-a-profile)。
+
+配置语法本身损坏时，先备份并检查错误指出的 Profile/Home 补丁，恢复已知可用内容；YAML 中不用的补丁层写 `[]`，不要改成空文件。Home 级补丁晚于 Profile 应用，所以 Desktop 的 Profile 恢复不一定消除该层的问题。若是 `EADDRINUSE`，先核对端口与所属实例，不能据此认定插件损坏。[配置层与恢复边界](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/app-boot/README.md#profiles)。
+
+## 回退与首轮完成条件
+
+保留最后一个验收通过的插件包、锁定宿主版本和匹配配置。改变 Profile 前备份其 manifest、锁文件和补丁；改变数据库 schema 前取得一致数据库备份，并保存对应的固定输入/成果文件。运行中数据库使用 SQLite backup API；停机复制须先确认全部写入进程已退出，并完整保留数据库及必要 WAL 文件。
+
+软件版本回退不自动等于数据回退。旧版不能读新 schema 时，使用匹配版本与升级前副本验证恢复；保留失败现场与新产生的数据，不默认丢弃它们。宿主配置恢复和插件业务数据恢复分别核对。
+
+首轮除了正常业务链，还要在两端证明：能定位一次插件错误、禁用/移除后让 DSH 恢复启动、重新安装已知可用包，以及从独立备份读回业务事实与成果。记录实际使用的恢复路径、包名、目录、命令、结果与未覆盖项。只保留必要的本地日志、错误栈和版本信息，不另建监控服务、自动修复平台或全市场插件兼容实验室。
