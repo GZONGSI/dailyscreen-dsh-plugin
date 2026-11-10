@@ -37,10 +37,11 @@ pnpm run desktop:verify      # 桌面端（官方 Electron 安装）加载与调
 
 ```
 .local/
-  dev/                    # 开发与验证的唯一运行根（已 gitignore）
+  dev/                    # Web 侧开发与验证的运行根（已 gitignore）
     .dsh/                 # 独立 DSH Home（profiles/dailyscreen-dev）
-    venv/                 # 独立 Python 环境
+    venv/                 # Web 侧独立 Python 环境
     data/                 # 插件数据目录：dailyscreen.sqlite3、worker.lock
+  dev-desktop/            # 桌面侧独立的运行根：自己的 .dsh、venv、data
   pkgs/                   # npm pack 产物
   probe/                  # 一次性探测脚本与宿主源码副本（不入包）
 dist/                     # 构建产物（不手工维护）
@@ -49,11 +50,13 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 约束：
 
-- 脚本里的 `assertInsideDev()` 会拒绝任何落在 `.local/dev/` 之外的路径，防止把隔离验证写到日用目录。
+- 脚本里的 `assertInsideDev(devRoot, target)` 会拒绝任何落在该隔离根之外的路径（Web 用 `.local/dev/`、桌面用 `.local/dev-desktop/`，数据目录与解释器路径都要过这一关），防止把隔离验证写到日用目录。
 - 不修改日用 `~/.dsh`、不升级日用宿主、不改全局 PATH、不需要停用日用实例。
 - 端口一律用 `--port 0` 由系统分配。
 - 停实例时**按命令行归属**挑进程：只有命令行里带本次隔离根路径（`.local/dev/` 或 `.local/dev-desktop/`）或 `--profile <隔离名>` 的进程才会被终止，绝不按进程名（node/python）猜；先等受管 worker 从 stdin EOF 自然收尾，再对残留者强杀。
-- 插件的 Python 模块随包分发，通过 `PYTHONPATH=<包根>/python/src` 加载；`scripts/prepare-python.mjs` 同时把该路径写进隔离 venv 的 `.pth`，所以不需要 `pip install`。
+- 插件的 Python 模块随包分发，**不执行 `pip install`**：宿主在跑自检和启动 worker 时都会设 `PYTHONPATH=<包根>/python/src`（`src/host/preparation.ts` 与 `src/host/core-client.ts` 各设一次），`scripts/prepare-python.mjs` 用同一套环境验证 `import dailyscreen_plugin`；venv 只用来固定解释器版本（Web 用 `.local/dev/venv`，桌面用 `.local/dev-desktop/venv`）。
+- 两个核对脚本只装 `pnpm run pack:plugin` 产出的 tarball，缺包直接失败——这样核对的是真正会被装进用户 Profile 的产物，而不是仓库目录。
+- 客户端半体只依赖宿主模块表里的 `react`：`scripts/build.mjs` 用 `createElement` 且以空 `tsconfigRaw` 压住 tsconfig 的 `react-jsx`，产物不得出现 `react/jsx-runtime`（`tests/client-bundle.test.ts` 会盯着这条）。
 
 ## 插件装载方式
 
@@ -71,15 +74,17 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 数据目录：`config.dataDir` → `DAILYSCREEN_DATA_DIR` → `<DSH_HOME>/dailyscreen`。
 - 解释器：`config.python` → `DAILYSCREEN_PYTHON` → 包内 `.local/dev/venv` → PATH 上的 `python`。
 - 检查项：`python-interpreter`、`data-dir`、`sqlite`、`preflight`、`worker-module`；任一失败给出 `nextStep`，不会阻塞普通 DSH 会话。
+- worker **在第一次业务使用时才启动**（面板点「执行一次测试调用」，或直接调 `POST /execute`）：插件启用阶段只做环境检查，不占进程，也不因为 Python 缺失拖慢宿主启动。状态里的 `worker.phase` 在这之前是 `stopped`，这不算故障。
 
 ## 单 worker 与重启
 
-`<数据目录>/worker.lock` 记录 `{pid, hostPid, startedAt}`：
+`<数据目录>/worker.lock` 记录 `{pid, hostPid, startedAt}`，用独占创建（`wx`）保证**跨进程**先到先得：
 
-- 启动前若发现锁属于**仍存活**的外来进程，直接拒绝（`data-dir-busy`，HTTP 409），不会起来第二个 worker。
-- 陈旧锁（进程已不在）会被忽略并覆盖。
+- 启动前若发现锁属于**仍存活**的外来进程（宿主或 worker 任一活着），直接拒绝（`data-dir-busy`，HTTP 409），不会起来第二个 worker；两个宿主同时启动时只有一个能抢到。
+- 陈旧锁（进程已不在）会被接管并覆盖；握手失败或启动中途失败也会放掉锁，所以失败一次不会把数据目录永久锁死。
 - 宿主被强杀时 worker 从 stdin EOF 收尾，并只删除属于自己的锁。
 - worker 意外退出时最多自动重启一次；再次失败停在 `failed`，由用户点「重新准备并重试」。
+- 进程内停用 → 再启用时，新实例会等旧实例的收尾完成再抢锁，不会因为「自己上次还没退干净」而报 `data-dir-busy`。
 
 ## 请求身份与冲突
 
@@ -93,7 +98,9 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 ## 验证覆盖边界
 
-已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写；进程内 `apply()` 的注册与 disposer 行为由 `tests/plugin-apply.test.ts` 覆盖。
+已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写。
+
+进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 只注册一个 `settings.plugins.tab`、disposer 会把注册交还。
 
 浏览器侧也核到「宿主真的把面板半体发给了浏览器」：`GET /?token=<一次性 token>` 返回 303 并写下 `dsh-auth-*` cookie（`HttpOnly; SameSite=Strict`），带 cookie 取 `/` 得 200；页面把插件客户端半体合进 `plugins/??<id>/client.js,…&rev=<hash>` 组合清单，清单地址再取一次是 200，内容里有 `id: "dailyscreen-plugin"` 与 `settings.plugins.tab`。注意单独取 `plugins/<id>/client.js` 需要清单里的 `rev`，缺了就是 404——核对脚本按浏览器的方式取组合地址（`scripts/lib/isolation.mjs` 的 `comboResourcePath`）。
 

@@ -3,17 +3,16 @@
  * 然后用它跑一次真实自检。业务模块随插件包分发（不 pip 安装），靠 PYTHONPATH 找到。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { ensureVenv } from './lib/venv.mjs'
+
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
-const venvDir = path.join(root, '.local', 'dev', 'venv')
-const venvPython =
-  process.platform === 'win32' ? path.join(venvDir, 'Scripts', 'python.exe') : path.join(venvDir, 'bin', 'python')
-const basePython = process.env.DAILYSCREEN_BASE_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
+const devRoot = path.join(root, '.local', 'dev')
 const modulePath = path.join(root, 'python', 'src')
-const dataDir = path.join(root, '.local', 'dev', 'data')
+const dataDir = path.join(devRoot, 'data')
 
 function env(extra = {}) {
   const inherited = process.env.PYTHONPATH ?? ''
@@ -30,13 +29,11 @@ function fail(message) {
   process.exit(1)
 }
 
-if (!existsSync(venvPython)) {
-  console.log(`创建隔离 venv：${venvDir}（基解释器 ${basePython}）`)
-  const created = spawnSync(basePython, ['-m', 'venv', venvDir], { stdio: 'inherit', env: env() })
-  if (created.error) fail(`无法运行 ${basePython}：${created.error.message}；需要 Python 3.11+`)
-  if (created.status !== 0) fail(`${basePython} -m venv 退出码 ${created.status}`)
-} else {
-  console.log(`复用已有隔离 venv：${venvDir}`)
+let venvPython
+try {
+  venvPython = ensureVenv(devRoot, { log: (line) => console.log(line) })
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error))
 }
 
 const version = spawnSync(

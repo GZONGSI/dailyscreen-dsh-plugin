@@ -74,8 +74,9 @@ class Worker:
 
     def _dispatch(self, frame: dict[str, Any]) -> bool:
         """处理一帧；返回 True 表示该收尾退出。"""
-        request_id = frame.get("id")
-        if not isinstance(request_id, str) or not request_id:
+        # 传输 id 只负责关联一问一答；业务身份是另一层的 requestId，两者不可混用。
+        transport_id = frame.get("id")
+        if not isinstance(transport_id, str) or not transport_id:
             # 没有 id 就无法关联传输：只记日志，不回帧，绝不猜是哪次调用。
             self._log(f"忽略缺少 id 的帧：{sorted(frame)}")
             return False
@@ -96,20 +97,20 @@ class Worker:
             elif method == "receipt":
                 result = self._core.receipt(frame.get("requestId", ""))
             elif method == "shutdown":
-                self._writer.write({"id": request_id, "ok": True, "result": {"stopped": True}})
+                self._writer.write({"id": transport_id, "ok": True, "result": {"stopped": True}})
                 return True
             else:
                 raise CoreError(protocol.ERR_UNKNOWN_METHOD, f"未知方法 {method!r}")
         except CoreError as error:
             self._writer.write(
-                {"id": request_id, "ok": False, "error": {"code": error.code, "message": error.message}}
+                {"id": transport_id, "ok": False, "error": {"code": error.code, "message": error.message}}
             )
             return False
-        except Exception as error:  # noqa: BLE001 - 单帧失败不得拖垮 worker
+        except Exception as error:  # 单帧失败不得拖垮 worker
             self._log(f"内部错误：{type(error).__name__}: {error}")
             self._writer.write(
                 {
-                    "id": request_id,
+                    "id": transport_id,
                     "ok": False,
                     "error": {
                         "code": protocol.ERR_INTERNAL,
@@ -119,5 +120,5 @@ class Worker:
             )
             return False
 
-        self._writer.write({"id": request_id, "ok": True, "result": result})
+        self._writer.write({"id": transport_id, "ok": True, "result": result})
         return False

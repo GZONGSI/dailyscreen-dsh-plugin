@@ -14,11 +14,11 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { asarHas } from './asar-index.mjs'
+import { asarHas, readAsarText } from './asar-index.mjs'
+import { createDshCli } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
   createReporter,
-  dshCliEntry,
   isAlive,
   redactTokens,
   requestJson,
@@ -26,6 +26,7 @@ import {
   stopSession,
   waitFor,
 } from './lib/isolation.mjs'
+import { ensureVenv, venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
@@ -48,7 +49,6 @@ const hostEntryInAsar = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/inde
 const primaryRuntime = path.join(resourcesDir, 'runtime', 'primary-runtime')
 const pnpmCli = path.join(primaryRuntime, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
 const runtimeBin = path.join(resourcesDir, 'runtime', 'bin')
-const cliEntry = dshCliEntry()
 
 // 命令行归属标记：桌面隔离根（宿主 argv 里的 profile 目录、worker 的 --data-dir 都在其中）。
 // 日用桌面实例的命令行只含 `C:\Users\user\.dsh\profiles\desktop`，不会命中。
@@ -62,22 +62,29 @@ const RECEIPT = '/dailyscreen/api/receipt'
 const reporter = createReporter('desktop')
 const { step, ok, bad, assert } = reporter
 
-function venvPythonPath() {
-  return process.platform === 'win32'
-    ? path.join(root, '.local', 'dev', 'venv', 'Scripts', 'python.exe')
-    : path.join(root, '.local', 'dev', 'venv', 'bin', 'python')
-}
-
+/** 桌面隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在 `.local/dev-desktop/` 内。 */
 function dshEnv() {
   const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile }
   delete env.DSH_PROFILE_DIR
   assertInsideDev(devRoot, home, '桌面 DSH_HOME')
   assertInsideDev(devRoot, dataDir, '桌面数据目录')
   env.DAILYSCREEN_DATA_DIR = dataDir
-  const venvPython = venvPythonPath()
-  if (existsSync(venvPython)) env.DAILYSCREEN_PYTHON = venvPython
+  const python = venvPython(devRoot)
+  assertInsideDev(devRoot, python, '桌面 Python 解释器')
+  if (existsSync(python)) env.DAILYSCREEN_PYTHON = python
   return env
 }
+
+const dsh = createDshCli({
+  root,
+  home,
+  profile,
+  packagesDir,
+  packageName,
+  version: meta.version,
+  env: dshEnv,
+})
+const { hostVersion, readProfile, ensureProfile, installPlugin, removePlugin } = dsh
 
 /** 该 pid 正在监听的 TCP 端口（用 netstat 解析，避免依赖管理员权限的 Get-NetTCPConnection）。 */
 function listeningPorts(pid) {
@@ -105,63 +112,30 @@ function protocolRegistration() {
   return line === undefined ? null : line.replace(/^REG_SZ\s+/, '')
 }
 
-function runDsh(args) {
-  const result = spawnSync(process.execPath, [cliEntry, ...args], { cwd: root, env: dshEnv(), encoding: 'utf8', timeout: 180_000 })
-  if (result.error) throw new Error(`无法运行 dsh：${result.error.message}`)
-  if (result.status !== 0) {
-    throw new Error(`dsh ${args.join(' ')} 退出码 ${String(result.status)}\n${(result.stdout ?? '').trim()}\n${(result.stderr ?? '').trim()}`)
-  }
-  return result
-}
-
-function readProfile() {
-  const file = path.join(profileDir, 'package.json')
-  if (!existsSync(file)) return null
-  return JSON.parse(readFileSync(file, 'utf8'))
-}
-
 function checkInstallation() {
   step('启动前核对桌面端安装与隔离目录')
   assertInsideDev(devRoot, home, '桌面 DSH_HOME')
   ok(`桌面隔离根：${devRoot}`)
   ok(`桌面 DSH Home：${home}`)
   ok(`桌面数据目录：${dataDir}`)
-  ok(`桌面隔离 profile：${profile}（${profileDir}）`)
+  ok(`桌面隔离 profile：${profile}（${dsh.profileDir}）`)
   const hasExe = existsSync(exePath)
   assert(hasExe, `桌面端可执行文件存在（${exePath}）`)
   // 宿主入口在 app.asar 里：文件系统看不到它，只能查 asar 目录表。
   const hasHost = existsSync(asarPath) && asarHas(asarPath, hostEntryInAsar)
   assert(hasHost, `桌面宿主入口存在（app.asar:${hostEntryInAsar}）`)
   assert(existsSync(primaryRuntime), `桌面运行时就绪（${primaryRuntime}）`)
-  assert(existsSync(cliEntry), `dsh CLI 入口：${cliEntry}`)
   if (!hasExe || !hasHost) throw new Error('桌面端安装不完整，无法继续')
+  // 桌面端自带的宿主版本以 asar 内的 dsh/package.json 为准（全局 npm CLI 未必同版本）。
+  const bundled = JSON.parse(readAsarText(asarPath, 'dsh/package.json'))
+  assert(bundled.version === lock.dsh, `桌面宿主版本 ${bundled.version} 与锁定值 ${lock.dsh} 一致`)
+  ok(`桌面宿主 CLI 入口：app.asar:dsh/lib/bin.js（插件管理走 app.asar:dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js）`)
   const versions = JSON.parse(readFileSync(path.join(resourcesDir, 'runtime', 'versions.json'), 'utf8'))
   console.log(`   运行时版本：node ${versions.node ?? '?'} / pnpm ${versions.pnpm ?? '?'}；锁定宿主 ${lock.dsh}`)
   mkdirSync(devRoot, { recursive: true })
-}
-
-function ensureProfile() {
-  mkdirSync(home, { recursive: true })
-  if (existsSync(path.join(profileDir, 'package.json'))) {
-    console.log(`复用已有桌面隔离 profile：${profileDir}`)
-    return
-  }
-  console.log(`创建桌面隔离 profile ${profile}（web 模板）：${profileDir}`)
-  runDsh(['--profile', profile, '--from-default-profile', 'web', '--dump-config'])
-}
-
-function installPlugin() {
-  const installed = readProfile()?.dependencies?.[packageName] !== undefined
-  if (installed) {
-    // pnpm 遇到内容相同的 file: 依赖会跳过复制，先移掉再装，保证跑的就是刚打出来的 tarball。
-    const removed = runDsh(['plugin', '--profile', profile, 'remove', packageName])
-    console.log((removed.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
-  }
-  const tarball = path.join(packagesDir, `${packageName}-${meta.version}.tgz`)
-  const target = existsSync(tarball) ? tarball : root
-  console.log(`安装 ${packageName} → 桌面隔离 profile（来源 ${target}）`)
-  const result = runDsh(['plugin', '--profile', profile, 'add', target])
-  console.log((result.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
+  const python = ensureVenv(devRoot, { log: (line) => console.log(`   ${line}`) })
+  assertInsideDev(devRoot, python, '桌面 Python 解释器')
+  ok(`桌面 Python 解释器：${python}`)
 }
 
 /** 用桌面端自己的宿主入口启动（Node 模式，不进入 Electron 浏览器进程）。 */

@@ -4,7 +4,7 @@
  *
  * 用法：node scripts/isolated-host.mjs {profile|install|start|verify}
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +23,8 @@ import {
   stopSession,
   waitFor,
 } from './lib/isolation.mjs'
+import { createDshCli } from './lib/dsh-cli.mjs'
+import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
@@ -44,59 +46,28 @@ const needles = [`${devRoot}${path.sep}`, `--profile ${profile}`]
 const reporter = createReporter('host')
 const { step, ok, bad, assert } = reporter
 
+/** 隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在隔离根内。 */
 function dshEnv() {
   const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile }
   delete env.DSH_PROFILE_DIR
   assertInsideDev(devRoot, home, 'DSH_HOME')
   assertInsideDev(devRoot, dataDir, '数据目录')
   env.DAILYSCREEN_DATA_DIR = dataDir
-  const venvPython = venvPythonPath()
-  if (existsSync(venvPython)) env.DAILYSCREEN_PYTHON = venvPython
+  const python = venvPython(devRoot)
+  if (existsSync(python)) env.DAILYSCREEN_PYTHON = python
   return env
 }
 
-function venvPythonPath() {
-  return process.platform === 'win32'
-    ? path.join(devRoot, 'venv', 'Scripts', 'python.exe')
-    : path.join(devRoot, 'venv', 'bin', 'python')
-}
-
-function runDsh(args) {
-  if (!existsSync(cliEntry)) {
-    throw new Error(`找不到 dsh CLI 入口：${cliEntry}；可设置 DAILYSCREEN_DSH_ENTRY 指向 lib/bin.js`)
-  }
-  const result = spawnSync(process.execPath, [cliEntry, ...args], {
-    cwd: root,
-    env: dshEnv(),
-    encoding: 'utf8',
-    timeout: 180_000,
-  })
-  if (result.error) throw new Error(`无法运行 dsh：${result.error.message}`)
-  if (result.status !== 0) {
-    throw new Error(
-      `dsh ${args.join(' ')} 退出码 ${String(result.status)}\n${(result.stdout ?? '').trim()}\n${(result.stderr ?? '').trim()}`,
-    )
-  }
-  return result
-}
-
-function hostVersion() {
-  const result = runDsh(['--version'])
-  return (result.stdout ?? '').trim() || (result.stderr ?? '').trim()
-}
-
-function readProfile() {
-  const file = path.join(profileDir, 'package.json')
-  if (!existsSync(file)) return null
-  return JSON.parse(readFileSync(file, 'utf8'))
-}
-
-function pickInstallTarget() {
-  const tarball = path.join(packagesDir, `${packageName}-${meta.version}.tgz`)
-  if (existsSync(tarball)) return tarball
-  console.log(`   注意：未找到 ${tarball}，改用仓库目录安装（先运行 pnpm run pack:plugin 可验证打包产物）`)
-  return root
-}
+const dsh = createDshCli({
+  root,
+  home,
+  profile,
+  packagesDir,
+  packageName,
+  version: meta.version,
+  env: dshEnv,
+})
+const { hostVersion, readProfile, ensureProfile, installPlugin, removePlugin } = dsh
 
 /** 启动前的核对：目标目录、宿主版本、CLI 入口，全部在启动之前摊开。 */
 function checkTargets() {
@@ -105,39 +76,16 @@ function checkTargets() {
   ok(`隔离根：${devRoot}`)
   ok(`DSH Home：${home}`)
   ok(`插件数据目录：${dataDir}`)
-  ok(`隔离 profile：${profile}（${profileDir}）`)
+  ok(`隔离 profile：${profile}（${dsh.profileDir}）`)
   const version = hostVersion()
   assert(version === lock.dsh, `宿主版本 ${version} 与锁定值 ${lock.dsh} 一致`)
   const cliOk = existsSync(cliEntry)
   assert(cliOk, `dsh CLI 入口：${cliEntry}`)
   if (!cliOk) throw new Error('找不到 dsh CLI 入口，无法继续')
-  const python = venvPythonPath()
+  const python = venvPython(devRoot)
+  assertInsideDev(devRoot, python, 'Python 解释器')
   ok(`Python 解释器：${existsSync(python) ? python : `${python}（尚未创建，先运行 pnpm run python:prepare）`}`)
-}
-
-function ensureProfile() {
-  mkdirSync(home, { recursive: true })
-  if (existsSync(path.join(profileDir, 'package.json'))) {
-    console.log(`复用已有隔离 profile：${profileDir}`)
-    return
-  }
-  console.log(`创建隔离 profile ${profile}（模板 web）：${profileDir}`)
-  // 该命令会用模板重建 profile 并打印配置后退出，不会常驻。
-  runDsh(['--profile', profile, '--from-default-profile', 'web', '--dump-config'])
-}
-
-function removePlugin() {
-  const result = runDsh(['plugin', '--profile', profile, 'remove', packageName])
-  console.log((result.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
-}
-
-function installPlugin() {
-  // pnpm 遇到内容相同的 file: 依赖会跳过复制，先移掉再装，保证跑的就是刚打出来的 tarball。
-  if (readProfile()?.dependencies?.[packageName] !== undefined) removePlugin()
-  const target = pickInstallTarget()
-  console.log(`安装 ${packageName} → profile ${profile}（来源 ${target}）`)
-  const result = runDsh(['plugin', '--profile', profile, 'add', target])
-  console.log((result.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
+  assert(existsSync(dsh.tarball), `插件包已打包：${dsh.tarball}（缺失时先运行 pnpm run pack:plugin）`)
 }
 
 const STATUS = '/dailyscreen/api/status'

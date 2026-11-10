@@ -78,9 +78,10 @@ export function assertInsideDev(devRoot, target, label) {
   }
 }
 
-const PROCESS_NAME_FILTER = "@('node.exe','python.exe','pythonw.exe','DeepSeek Harness.exe')"
-
-/** 读出候选进程的 pid 与完整命令行（CIM 查询，只读）。 */
+/**
+ * 读出候选进程的 pid 与完整命令行（CIM 查询，只读）。
+ * 只收 node/python/桌面端这四类名字；归属判断仍由 `ownedProcesses()` 按命令行做。
+ */
 export function listProcesses() {
   const script =
     `Get-CimInstance Win32_Process -Filter "Name=$([char]39)node.exe$([char]39) OR Name=$([char]39)python.exe$([char]39) OR Name=$([char]39)pythonw.exe$([char]39) OR Name=$([char]39)DeepSeek Harness.exe$([char]39)" | ` +
@@ -229,5 +230,3 @@ export function dshCliEntry() {
     path.join(process.env.APPDATA ?? '', 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
   )
 }
-
-export { PROCESS_NAME_FILTER }

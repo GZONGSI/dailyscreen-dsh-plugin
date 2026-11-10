@@ -40,3 +40,19 @@ export function asarHas(asarPath, innerPath) {
   const normalized = innerPath.replace(/\\/g, '/')
   return readAsarIndex(asarPath).entries.has(normalized)
 }
+
+/** 读取 asar 内单个文件的文本内容（`existsSync`/`readFileSync` 看不到 asar 内路径）。 */
+export function readAsarText(asarPath, innerPath) {
+  const normalized = innerPath.replace(/\\/g, '/')
+  const { entries, dataOffset } = readAsarIndex(asarPath)
+  const entry = entries.get(normalized)
+  if (entry === undefined) throw new Error(`asar 内不存在 ${normalized}`)
+  const fd = openSync(asarPath, 'r')
+  try {
+    const buffer = Buffer.alloc(entry.size)
+    readSync(fd, buffer, 0, entry.size, dataOffset + entry.offset)
+    return buffer.toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}

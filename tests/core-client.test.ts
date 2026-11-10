@@ -174,3 +174,22 @@ test('别的活动进程占着数据目录时拒绝启动，陈旧锁则忽略',
     await client.stop()
   }
 })
+
+test('握手失败会放掉锁，同一个数据目录随后仍能启动', async () => {
+  const dataDir = newDataDir()
+  const lockPath = path.join(dataDir, 'worker.lock')
+  // 用 node 冒充解释器：它能启动，但不是我们的 worker，握手必然失败。
+  const broken = newClient(dataDir, { python: process.execPath })
+  await assert.rejects(broken.start())
+  assert.equal(broken.runtime.phase, 'failed')
+  assert.equal(existsSync(lockPath), false, '握手失败也必须放掉锁，否则重试永远撞 data-dir-busy')
+  await broken.stop()
+
+  const healthy = newClient(dataDir)
+  try {
+    await healthy.start()
+    assert.equal(healthy.runtime.phase, 'ready')
+  } finally {
+    await healthy.stop()
+  }
+})

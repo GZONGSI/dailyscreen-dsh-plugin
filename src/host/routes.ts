@@ -23,25 +23,32 @@ const EXECUTE_PATH = `${API_PREFIX}/execute`
 const RECEIPT_PATH = `${API_PREFIX}/receipt`
 const RETRY_PATH = `${API_PREFIX}/retry`
 
+/** 内部错误码 → HTTP 状态。`invalid-*` 与 `*-not-found` 由通配规则兜住。 */
+const STATUS_BY_CODE: Record<string, number> = {
+  'invalid-input': 400,
+  'invalid-request-id': 400,
+  'invalid-command': 400,
+  'unknown-command': 400,
+  'unknown-read-kind': 400,
+  'unknown-method': 400,
+  'data-dir-busy': 409,
+  'request-conflict': 409,
+  'not-ready': 503,
+  'handshake-timeout': 503,
+  'protocol-mismatch': 503,
+  'protocol-violation': 503,
+  'worker-exited': 503,
+  'write-failed': 503,
+  'request-timeout': 503,
+  disposed: 503,
+}
+
 /** 把内部错误码映射成对用户有意义的 HTTP 状态。 */
 function statusForCode(code: string): number {
+  const mapped = STATUS_BY_CODE[code]
+  if (mapped !== undefined) return mapped
   if (code.startsWith('invalid-')) return 400
-  if (code === 'unknown-command' || code === 'unknown-read-kind' || code === 'unknown-method') return 400
-  if (code === 'data-dir-busy') return 409
-  if (code === 'request-conflict') return 409
   if (code.endsWith('not-found')) return 404
-  if (
-    code === 'not-ready' ||
-    code === 'handshake-timeout' ||
-    code === 'protocol-mismatch' ||
-    code === 'protocol-violation' ||
-    code === 'worker-exited' ||
-    code === 'write-failed' ||
-    code === 'request-timeout' ||
-    code === 'disposed'
-  ) {
-    return 503
-  }
   return 500
 }
 

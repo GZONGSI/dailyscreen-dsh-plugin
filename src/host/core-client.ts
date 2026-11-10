@@ -36,6 +36,9 @@ import { LockBusyError, claimLock, releaseLock, writeLockOwner } from './worker-
 /** 本进程内已被某个客户端占用的数据目录（绝对值）。 */
 const claimedDirs = new Set<string>()
 
+/** 正在收尾的客户端；同目录的新客户端先等它放手，避免停用→再启用时撞上旧锁。 */
+const pendingStops = new Map<string, Promise<void>>()
+
 /** 带错误码的客户端错误；路由层据此回具体原因。 */
 export class CoreClientError extends Error {
   readonly code: string
@@ -197,10 +200,14 @@ export class CoreClient {
    */
   async stop(): Promise<void> {
     if (this.#stopping !== null) return this.#stopping
-    this.#stopping = this.#shutdown().finally(() => {
+    const key = this.#options.dataDir
+    const attempt = this.#shutdown().finally(() => {
       this.#stopping = null
+      if (pendingStops.get(key) === attempt) pendingStops.delete(key)
     })
-    return this.#stopping
+    this.#stopping = attempt
+    pendingStops.set(key, attempt)
+    return attempt
   }
 
   async #shutdown(): Promise<void> {
@@ -271,6 +278,10 @@ export class CoreClient {
   }
 
   async #launch(): Promise<void> {
+    // 上一个客户端可能正在收尾（例如插件在进程内被停用后又启用）：等它放手再抢锁。
+    const key = this.#options.dataDir
+    const pending = pendingStops.get(key)
+    if (pending !== undefined) await pending.catch(() => undefined)
     try {
       this.#claim()
     } catch (error) {
@@ -494,8 +505,10 @@ export class CoreClient {
     })
   }
 
+  /** 释放锁：握手后按 worker pid 认领，握手前锁里登记的是宿主自己。 */
   #removeOwnLock(): void {
-    if (this.#workerPid !== null) releaseLock(this.#options.dataDir, this.#workerPid)
+    const owner = this.#workerPid ?? process.pid
+    releaseLock(this.#options.dataDir, owner)
     this.#workerPid = null
   }
 

@@ -6,7 +6,6 @@
  * @module host/runtime
  */
 
-import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
 
 import {
@@ -27,8 +26,6 @@ export interface PluginConfig {
   dataDir?: string
   /** 显式 Python 解释器；缺省按 DAILYSCREEN_PYTHON → 隔离 venv → PATH 解析。 */
   python?: string
-  /** 插件启用即启动 worker；默认 false，首次业务调用时才启动。 */
-  autoStart?: boolean
 }
 
 /** 运行态构造参数。 */
@@ -84,8 +81,6 @@ export class PluginRuntime {
   /** 只读状态：准备结论 + worker 运行态。不会因准备失败而抛错。 */
   async status(): Promise<StatusPayload> {
     const preparation = await this.prepare()
-    void this.#maybeAutoStart(preparation)
-    // 自动启动是同步置位 'starting' 的，所以这里读到的 worker 状态已是最新一相。
     const client = this.#client
     return {
       plugin: { name: PLUGIN_ID, version: this.#options.version },
@@ -102,10 +97,12 @@ export class PluginRuntime {
     }
   }
 
-  /** 一次真实跨进程调用：`smoke.echo` 之类的命令由面板触发。 */
+  /**
+   * 一次真实跨进程调用：`smoke.echo` 之类的命令由面板触发。
+   * 调用方必须自带 `requestId`——换身份重试等于重复写入。
+   */
   async execute(body: unknown, actor: Actor): Promise<ExecuteResponse> {
-    const input = isRecord(body) && body.requestId === undefined ? { ...body, requestId: randomUUID() } : body
-    const parsed = readExecute(body, input)
+    const parsed = readExecute(body)
     const client = await this.#readyClient()
     const result = await client.execute({ requestId: parsed.requestId, actor, command: parsed.command })
     return {
@@ -211,16 +208,9 @@ export class PluginRuntime {
     }
     const client = this.#ensureClient(preparation)
     if (client === null) throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
+    // 首次业务使用才启动 worker：插件启用时不占进程，启用即启动会拖慢宿主启动。
+    if (client.runtime.phase !== 'ready') await client.start()
     return client
-  }
-
-  #maybeAutoStart(preparation: Preparation): void {
-    if (this.#options.config?.autoStart !== true) return
-    const client = this.#ensureClient(preparation)
-    if (client === null || client.runtime.phase !== 'stopped') return
-    void client.start().catch((error: unknown) => {
-      this.#log(`自动启动 worker 失败：${error instanceof Error ? error.message : String(error)}`)
-    })
   }
 
   /** 用宿主 subprocess 服务跑 `python -m dailyscreen_plugin --check`。 */
@@ -252,15 +242,12 @@ export class PluginRuntime {
   }
 }
 
-/** 校验并收敛 `execute` 的业务入参。 */
-function readExecute(
-  body: unknown,
-  input: unknown,
-): { requestId: string; command: { name: string; input?: JsonObject } } {
+/** 校验并收敛 `execute` 的业务入参；`requestId` 由调用方提供，缺了就拒绝。 */
+function readExecute(body: unknown): { requestId: string; command: { name: string; input?: JsonObject } } {
   if (!isRecord(body)) throw new CoreClientError('invalid-input', '请求体必须是 JSON 对象')
-  const requestId = isRecord(input) ? input.requestId : undefined
+  const requestId = body.requestId
   if (typeof requestId !== 'string' || requestId === '') {
-    throw new CoreClientError('invalid-request-id', 'requestId 必须是非空字符串')
+    throw new CoreClientError('invalid-request-id', 'requestId 必须是非空字符串（调用方提供，宿主不会代造）')
   }
   const command = body.command
   if (!isRecord(command) || typeof command.name !== 'string' || command.name === '') {

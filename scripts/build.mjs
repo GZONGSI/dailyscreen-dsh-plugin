@@ -34,9 +34,11 @@ const client = await build({
   target: 'chrome110',
   // 宿主 tsconfig 用 react-jsx，但运行时只保证模块表里有 'react'，
   // 所以这里退回 createElement，不依赖 'react/jsx-runtime'。
+  // esbuild 会优先采信 tsconfig 的 jsx 设置，必须用空 tsconfigRaw 把这条意图锁住。
   jsx: 'transform',
   jsxFactory: 'React.createElement',
   jsxFragment: 'React.Fragment',
+  tsconfigRaw: '{}',
   external: ['react'],
   logLevel: 'warning',
 })
