@@ -1,0 +1,335 @@
+/**
+ * 隔离的桌面端（官方 Electron 安装）加载核对。
+ *
+ * 桌面版把「插件宿主」作为 Node 模式的独立进程启动（Electron 主进程用同一 argv 拉起它），
+ * 所以这里直接用安装包里的宿主入口复现那条启动路径：
+ *   <安装根>\DeepSeek Harness.exe --expose-internals <app.asar>\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\index.js …
+ * 好处是不进入 Electron 浏览器进程，也就完全不碰 userData（`--user-data-dir` 会被该可执行文件拒绝），
+ * 也不影响系统 `dsh://` 协议关联与日用实例。
+ *
+ * 用法：node scripts/isolated-desktop.mjs {profile|install|verify}
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { asarHas } from './asar-index.mjs'
+import {
+  assertInsideDev,
+  createReporter,
+  dshCliEntry,
+  isAlive,
+  redactTokens,
+  requestJson,
+  startSession,
+  stopSession,
+  waitFor,
+} from './lib/isolation.mjs'
+
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
+const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
+const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+const devRoot = path.join(root, '.local', 'dev-desktop')
+const home = path.join(devRoot, '.dsh')
+const dataDir = path.join(devRoot, 'data')
+const profile = process.env.DAILYSCREEN_DESKTOP_PROFILE ?? 'dailyscreen-desktop'
+const profileDir = path.join(home, 'profiles', profile)
+const packagesDir = path.join(root, '.local', 'pkgs')
+const packageName = meta.name
+
+const installRoot = process.env.DAILYSCREEN_DESKTOP_ROOT ?? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness')
+const exePath = path.join(installRoot, 'DeepSeek Harness.exe')
+const resourcesDir = path.join(installRoot, 'resources')
+const asarPath = path.join(resourcesDir, 'app.asar')
+const dshDir = path.join(asarPath, 'dsh')
+const hostEntry = path.join(dshDir, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js')
+const hostEntryInAsar = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'
+const primaryRuntime = path.join(resourcesDir, 'runtime', 'primary-runtime')
+const pnpmCli = path.join(primaryRuntime, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+const runtimeBin = path.join(resourcesDir, 'runtime', 'bin')
+const cliEntry = dshCliEntry()
+
+// 命令行归属标记：桌面隔离根（宿主 argv 里的 profile 目录、worker 的 --data-dir 都在其中）。
+// 日用桌面实例的命令行只含 `C:\Users\user\.dsh\profiles\desktop`，不会命中。
+const needles = [`${devRoot}${path.sep}`, `--profile ${profile}`]
+
+const PROTOCOL_KEY = 'HKCU\\Software\\Classes\\dsh\\shell\\open\\command'
+const STATUS = '/dailyscreen/api/status'
+const EXECUTE = '/dailyscreen/api/execute'
+const RECEIPT = '/dailyscreen/api/receipt'
+
+const reporter = createReporter('desktop')
+const { step, ok, bad, assert } = reporter
+
+function venvPythonPath() {
+  return process.platform === 'win32'
+    ? path.join(root, '.local', 'dev', 'venv', 'Scripts', 'python.exe')
+    : path.join(root, '.local', 'dev', 'venv', 'bin', 'python')
+}
+
+function dshEnv() {
+  const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile }
+  delete env.DSH_PROFILE_DIR
+  assertInsideDev(devRoot, home, '桌面 DSH_HOME')
+  assertInsideDev(devRoot, dataDir, '桌面数据目录')
+  env.DAILYSCREEN_DATA_DIR = dataDir
+  const venvPython = venvPythonPath()
+  if (existsSync(venvPython)) env.DAILYSCREEN_PYTHON = venvPython
+  return env
+}
+
+/** 该 pid 正在监听的 TCP 端口（用 netstat 解析，避免依赖管理员权限的 Get-NetTCPConnection）。 */
+function listeningPorts(pid) {
+  const result = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' })
+  const ports = []
+  for (const line of (result.stdout ?? '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/)
+    if (fields.length < 5 || fields[3] !== 'LISTENING') continue
+    if (Number(fields[4]) !== pid) continue
+    const port = Number(fields[1].split(':').pop())
+    if (Number.isInteger(port) && port > 0) ports.push(port)
+  }
+  return ports
+}
+
+/** 系统 `dsh://` 协议关联的当前目标；未注册时为 null。 */
+function protocolRegistration() {
+  const result = spawnSync('reg', ['query', PROTOCOL_KEY, '/ve'], { encoding: 'utf8' })
+  if (result.status !== 0) return null
+  const line = (result.stdout ?? '')
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .filter((value) => value.startsWith('REG_SZ'))
+    .pop()
+  return line === undefined ? null : line.replace(/^REG_SZ\s+/, '')
+}
+
+function runDsh(args) {
+  const result = spawnSync(process.execPath, [cliEntry, ...args], { cwd: root, env: dshEnv(), encoding: 'utf8', timeout: 180_000 })
+  if (result.error) throw new Error(`无法运行 dsh：${result.error.message}`)
+  if (result.status !== 0) {
+    throw new Error(`dsh ${args.join(' ')} 退出码 ${String(result.status)}\n${(result.stdout ?? '').trim()}\n${(result.stderr ?? '').trim()}`)
+  }
+  return result
+}
+
+function readProfile() {
+  const file = path.join(profileDir, 'package.json')
+  if (!existsSync(file)) return null
+  return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+function checkInstallation() {
+  step('启动前核对桌面端安装与隔离目录')
+  assertInsideDev(devRoot, home, '桌面 DSH_HOME')
+  ok(`桌面隔离根：${devRoot}`)
+  ok(`桌面 DSH Home：${home}`)
+  ok(`桌面数据目录：${dataDir}`)
+  ok(`桌面隔离 profile：${profile}（${profileDir}）`)
+  const hasExe = existsSync(exePath)
+  assert(hasExe, `桌面端可执行文件存在（${exePath}）`)
+  // 宿主入口在 app.asar 里：文件系统看不到它，只能查 asar 目录表。
+  const hasHost = existsSync(asarPath) && asarHas(asarPath, hostEntryInAsar)
+  assert(hasHost, `桌面宿主入口存在（app.asar:${hostEntryInAsar}）`)
+  assert(existsSync(primaryRuntime), `桌面运行时就绪（${primaryRuntime}）`)
+  assert(existsSync(cliEntry), `dsh CLI 入口：${cliEntry}`)
+  if (!hasExe || !hasHost) throw new Error('桌面端安装不完整，无法继续')
+  const versions = JSON.parse(readFileSync(path.join(resourcesDir, 'runtime', 'versions.json'), 'utf8'))
+  console.log(`   运行时版本：node ${versions.node ?? '?'} / pnpm ${versions.pnpm ?? '?'}；锁定宿主 ${lock.dsh}`)
+  mkdirSync(devRoot, { recursive: true })
+}
+
+function ensureProfile() {
+  mkdirSync(home, { recursive: true })
+  if (existsSync(path.join(profileDir, 'package.json'))) {
+    console.log(`复用已有桌面隔离 profile：${profileDir}`)
+    return
+  }
+  console.log(`创建桌面隔离 profile ${profile}（web 模板）：${profileDir}`)
+  runDsh(['--profile', profile, '--from-default-profile', 'web', '--dump-config'])
+}
+
+function installPlugin() {
+  const installed = readProfile()?.dependencies?.[packageName] !== undefined
+  if (installed) {
+    // pnpm 遇到内容相同的 file: 依赖会跳过复制，先移掉再装，保证跑的就是刚打出来的 tarball。
+    const removed = runDsh(['plugin', '--profile', profile, 'remove', packageName])
+    console.log((removed.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
+  }
+  const tarball = path.join(packagesDir, `${packageName}-${meta.version}.tgz`)
+  const target = existsSync(tarball) ? tarball : root
+  console.log(`安装 ${packageName} → 桌面隔离 profile（来源 ${target}）`)
+  const result = runDsh(['plugin', '--profile', profile, 'add', target])
+  console.log((result.stdout ?? '').trim().split(/\r?\n/).slice(-4).join('\n'))
+}
+
+/** 用桌面端自己的宿主入口启动（Node 模式，不进入 Electron 浏览器进程）。 */
+function launchDesktopHost() {
+  const env = {
+    ...dshEnv(),
+    ELECTRON_RUN_AS_NODE: '1',
+    DSH_DESKTOP_NODE_EXECUTABLE: exePath,
+    PATH: `${runtimeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+  }
+  const child = spawn(exePath, ['--expose-internals', hostEntry, dshDir, profileDir, primaryRuntime, pnpmCli, runtimeBin], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const session = startSession({ child, needles })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk
+    process.stdout.write(redactTokens(chunk))
+  })
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  // 注意：不能用 Object.assign 挂 getter（它会把当前值抄成数据属性），必须 defineProperties。
+  Object.defineProperties(session, {
+    stdout: { get: () => stdout },
+    stderr: { get: () => stderr },
+    /** 桌面宿主不一定打印地址：直接看它监听的端口。 */
+    origin: {
+      value: async (timeoutMs = 120_000) => {
+        let origin = null
+        await waitFor(
+          () => {
+            const pid = child.pid
+            if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return false
+            for (const port of listeningPorts(pid)) {
+              origin = `http://127.0.0.1:${port}`
+              return true
+            }
+            return false
+          },
+          timeoutMs,
+          500,
+        )
+        if (origin === null) {
+          throw new Error(`桌面宿主没有在 ${timeoutMs}ms 内监听端口\nstdout:\n${stdout}\nstderr:\n${stderr}`)
+        }
+        return origin
+      },
+    },
+  })
+  return session
+}
+
+/** 桌面宿主加载插件、完成一次真实调用，再停掉并核对收尾。 */
+async function exercise(label) {
+  step(`${label}：启动桌面宿主并核对加载`)
+  const before = protocolRegistration()
+  const session = launchDesktopHost()
+  const facts = { hostPid: null, workerPid: null }
+  try {
+    const origin = await session.origin()
+    console.log(`   桌面宿主 HTTP 地址：${origin}`)
+
+    const started = await waitFor(async () => {
+      const probe = await requestJson(origin, STATUS).catch(() => null)
+      return probe !== null && probe.status === 200
+    }, 120_000)
+    if (!started) {
+      const probe = await requestJson(origin, STATUS).catch((error) => ({ status: 0, body: String(error) }))
+      bad(`${label}：插件路由未就绪（${probe.status} ${JSON.stringify(probe.body).slice(0, 300)}）`)
+      console.log(session.stderr.split(/\r?\n/).slice(-20).join('\n'))
+      return facts
+    }
+
+    const status = await requestJson(origin, STATUS)
+    const payload = status.body
+    assert(status.status === 200, `${label}：桌面宿主内 GET ${STATUS} → 200`)
+    assert(payload?.plugin?.name === packageName, `${label}：状态报文来自 ${packageName}`)
+    facts.hostPid = payload?.isolation?.hostPid ?? null
+    const evidence = typeof facts.hostPid === 'number' ? session.evidenceFor(facts.hostPid) : null
+    assert(facts.hostPid === session.child.pid && evidence !== null, `${label}：宿主进程就是本次启动的进程（pid ${facts.hostPid}）`)
+    const reportedDataDir = payload?.isolation?.dataDir
+    if (typeof reportedDataDir === 'string') {
+      assertInsideDev(devRoot, reportedDataDir, '报告的桌面数据目录')
+      ok(`${label}：数据目录在桌面隔离根内（${reportedDataDir}）`)
+    } else {
+      bad(`${label}：状态报文缺少数据目录`)
+    }
+    assert(payload?.ready === true, `${label}：环境准备就绪`)
+    assert((payload?.python?.executable ?? '').startsWith(path.join(root, '.local')), `${label}：解释器在隔离 venv 内`)
+
+    const requestId = `desktop-${Date.now()}`
+    const body = { requestId, command: { name: 'smoke.echo', input: { message: `${label} 的桌面端调用` } } }
+    const executed = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    assert(executed.status === 200 && executed.body?.status === 'committed', `${label}：桌面宿主里完成一次跨进程调用（HTTP ${executed.status}）`)
+    assert(executed.body?.result?.echo === `${label} 的桌面端调用`, `${label}：结果回显一致`)
+    const replay = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    assert(replay.body?.status === 'replayed', `${label}：同一 requestId 重放返回 replayed`)
+    const receipt = await requestJson(origin, `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`)
+    assert(receipt.status === 200 && receipt.body?.receipt?.requestId === requestId, `${label}：回执可按 requestId 读回`)
+
+    const after = await requestJson(origin, STATUS)
+    facts.workerPid = after.body?.worker?.pid ?? null
+    assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
+    assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
+
+    // 桌面端把 Web 面板交给 Electron 渲染；这里核对客户端半体确实随插件装进了桌面 profile，
+    // 且形态仍是宿主约定的 __ModuleLoader__ 产物。
+    const clientBundle = path.join(profileDir, 'node_modules', packageName, 'dist', 'client.js')
+    const clientSource = existsSync(clientBundle) ? readFileSync(clientBundle, 'utf8') : ''
+    assert(
+      clientSource.includes('__ModuleLoader__.load') && clientSource.includes(packageName),
+      `${label}：Web 面板产物随插件装入桌面 profile（${path.relative(root, clientBundle)}）`,
+    )
+  } finally {
+    step(`${label}：停止桌面宿主并核对收尾`)
+    await stopSession(session)
+    const exited = await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+    assert(exited, `${label}：桌面宿主已退出`)
+    const gone = await waitFor(() => facts.workerPid === null || !isAlive(facts.workerPid), 20_000)
+    assert(gone, `${label}：worker 随之退出（pid ${facts.workerPid}）`)
+    assert(await waitFor(() => session.newPids().length === 0, 15_000), `${label}：没有残留的受管进程`)
+    const after = protocolRegistration()
+    assert(after === before, `${label}：系统 dsh:// 协议关联未被改写（${after ?? '未注册'}）`)
+  }
+  return facts
+}
+
+const commands = {
+  async profile() {
+    checkInstallation()
+    ensureProfile()
+    const bundles = readProfile()?.dsh?.profile?.bundles ?? []
+    assert(bundles.includes('@deepseek-ai/dsh-web-app'), `桌面隔离 profile 含 Web GUI 束（${bundles.join(', ')}）`)
+  },
+
+  async install() {
+    checkInstallation()
+    ensureProfile()
+    installPlugin()
+    assert(readProfile()?.dependencies?.[packageName] !== undefined, `桌面隔离 profile 依赖已登记 ${packageName}`)
+  },
+
+  async verify() {
+    checkInstallation()
+    ensureProfile()
+    installPlugin()
+    await exercise('桌面端启用态')
+    assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终桌面隔离 profile 仍登记本插件')
+  },
+}
+
+const command = process.argv[2]
+if (command === undefined || commands[command] === undefined) {
+  console.error(`用法：node scripts/isolated-desktop.mjs {${Object.keys(commands).join('|')}}`)
+  process.exit(2)
+}
+
+try {
+  await commands[command]()
+} catch (error) {
+  console.error(`\n执行失败：${error instanceof Error ? error.message : String(error)}`)
+  reporter.failures.push(error instanceof Error ? error.message : String(error))
+}
+
+process.exit(reporter.finish('桌面端核对通过。'))

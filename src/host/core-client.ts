@@ -1,0 +1,566 @@
+/**
+ * Core worker 的宿主侧客户端：启停、帧关联、有界重启与数据目录独占。
+ *
+ * 生命周期约定（见 docs/architecture.md）：
+ * - 一次数据目录只允许一个活动 worker：进程内用登记表、跨进程用 `worker.lock`；
+ * - 停用时先发 `shutdown`，再关 stdin（EOF），最后才受管终止进程树；
+ * - 意外退出只做有界重启，绝不无限重试；重试入口交给用户显式触发。
+ * @module host/core-client
+ */
+
+import { randomUUID } from 'node:crypto'
+import * as path from 'node:path'
+
+import type { WorkerRuntime } from '../contracts/api.ts'
+import {
+  PROTOCOL_VERSION,
+  isRecord,
+  type Actor,
+  type Command,
+  type ExecuteResult,
+  type JsonObject,
+  type ReadyFrame,
+  type Receipt,
+  type RequestFrame,
+  type ResponseFrame,
+} from '../contracts/protocol.ts'
+import { FrameChannel, writeFrame } from './frames.ts'
+import {
+  TailCollector,
+  type SubprocessHandle,
+  type SubprocessOutcome,
+  type SubprocessService,
+} from './subprocess.ts'
+import { LockBusyError, claimLock, releaseLock, writeLockOwner } from './worker-lock.ts'
+
+/** 本进程内已被某个客户端占用的数据目录（绝对值）。 */
+const claimedDirs = new Set<string>()
+
+/** 带错误码的客户端错误；路由层据此回具体原因。 */
+export class CoreClientError extends Error {
+  readonly code: string
+
+  constructor(code: string, message: string) {
+    super(message)
+    this.name = 'CoreClientError'
+    this.code = code
+  }
+}
+
+/** 客户端配置。 */
+export interface CoreClientOptions {
+  subprocess: SubprocessService
+  /** Python 解释器的绝对路径（或 PATH 上的裸名）。 */
+  python: string
+  /** 数据目录；worker 与宿主共享这一唯一真源。 */
+  dataDir: string
+  /** 插件安装目录，用于拼 `PYTHONPATH`。 */
+  pluginRoot: string
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+  /** 等握手的最长时间。 */
+  readyTimeoutMs?: number
+  /** 单次请求的等待上限。 */
+  requestTimeoutMs?: number
+  /** 关闭流程（shutdown 帧 / 等待退出）的上限。 */
+  shutdownTimeoutMs?: number
+  /** 本进程生命周期内允许的受管重启次数；默认 1，避免崩溃循环。 */
+  maxManagedRestarts?: number
+  now?: () => string
+  onLog?: (line: string) => void
+}
+
+/** 等待中的一次请求。 */
+interface PendingRequest {
+  resolve: (result: JsonObject) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return isRecord(error) && error.code === 'EPERM'
+  }
+}
+
+/**
+ * 一个数据目录上的 Core worker 客户端。
+ *
+ * 所有公开方法都保证：失败时抛 `CoreClientError`，不会把宿主的 HTTP 处理拖进未捕获异常。
+ */
+export class CoreClient {
+  readonly #options: Required<
+    Omit<CoreClientOptions, 'env' | 'cwd' | 'now' | 'onLog'>
+  > & { env?: NodeJS.ProcessEnv; cwd?: string; now: () => string; onLog?: (line: string) => void }
+
+  readonly #stderr = new TailCollector(20)
+  readonly #pending = new Map<string, PendingRequest>()
+  #runtime: WorkerRuntime = { phase: 'stopped', restartCount: 0, stderrTail: [] }
+  #handle: SubprocessHandle | null = null
+  #channel: FrameChannel | null = null
+  #starting: Promise<void> | null = null
+  #stopping: Promise<void> | null = null
+  #protocol: number | null = null
+  #claimed = false
+  #disposed = false
+  #workerPid: number | null = null
+
+  constructor(options: CoreClientOptions) {
+    this.#options = {
+      subprocess: options.subprocess,
+      python: options.python,
+      dataDir: path.resolve(options.dataDir),
+      pluginRoot: options.pluginRoot,
+      readyTimeoutMs: options.readyTimeoutMs ?? 15_000,
+      requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
+      shutdownTimeoutMs: options.shutdownTimeoutMs ?? 5_000,
+      maxManagedRestarts: options.maxManagedRestarts ?? 1,
+      env: options.env,
+      cwd: options.cwd,
+      now: options.now ?? (() => new Date().toISOString()),
+      onLog: options.onLog,
+    }
+  }
+
+  /** 当前运行态快照（含 stderr 尾部）。 */
+  get runtime(): WorkerRuntime {
+    const snapshot: WorkerRuntime = {
+      phase: this.#runtime.phase,
+      restartCount: this.#runtime.restartCount,
+      stderrTail: this.#stderr.lines(),
+    }
+    if (this.#runtime.pid !== undefined) snapshot.pid = this.#runtime.pid
+    if (this.#runtime.startedAt !== undefined) snapshot.startedAt = this.#runtime.startedAt
+    if (this.#runtime.lastExit !== undefined) snapshot.lastExit = { ...this.#runtime.lastExit }
+    return snapshot
+  }
+
+  /** 握手时 worker 声明的协议版本；未握手为 null。 */
+  get protocol(): number | null {
+    return this.#protocol
+  }
+
+  /** 数据目录（绝对值）。 */
+  get dataDir(): string {
+    return this.#options.dataDir
+  }
+
+  /** 确保 worker 已就绪；并发调用共享同一次启动。 */
+  async start(): Promise<void> {
+    if (this.#disposed) throw new CoreClientError('disposed', '客户端已释放，不能再启动 worker')
+    if (this.#runtime.phase === 'stopping') throw new CoreClientError('stopping', 'worker 正在停止，请稍后重试')
+    if (this.#handle !== null && this.#runtime.phase === 'ready') return
+    if (this.#starting !== null) return this.#starting
+    const attempt = this.#launch().finally(() => {
+      this.#starting = null
+    })
+    this.#starting = attempt
+    return attempt
+  }
+
+  /** 只读查询。 */
+  async read(kind: string, input?: JsonObject): Promise<JsonObject> {
+    const payload: { method: 'read'; kind: string; input?: JsonObject } = { method: 'read', kind }
+    if (input !== undefined) payload.input = input
+    return this.#request(payload)
+  }
+
+  /** 执行一条命令并返回回执。 */
+  async execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult> {
+    const result = await this.#request({
+      method: 'execute',
+      requestId: input.requestId,
+      actor: input.actor,
+      command: input.command,
+    })
+    return CoreClient.toExecuteResult(result)
+  }
+
+  /** 按 requestId 读回回执。 */
+  async receipt(requestId: string): Promise<{ receipt: Receipt; result: JsonObject }> {
+    const result = await this.#request({ method: 'receipt', requestId })
+    const receipt = CoreClient.toReceipt(result.receipt)
+    if (!isRecord(result.result)) throw new CoreClientError('invalid-result', '回执结果不是对象')
+    return { receipt, result: result.result as JsonObject }
+  }
+
+  /**
+   * 优雅收尾：shutdown 帧 → 关 stdin（EOF）→ 等待退出 → 必要时受管终止。
+   * 幂等，可重复调用。
+   */
+  async stop(): Promise<void> {
+    if (this.#stopping !== null) return this.#stopping
+    this.#stopping = this.#shutdown().finally(() => {
+      this.#stopping = null
+    })
+    return this.#stopping
+  }
+
+  async #shutdown(): Promise<void> {
+    this.#disposed = true
+    const handle = this.#handle
+    if (handle === null) {
+      this.#runtime.phase = 'stopped'
+      this.#releaseClaim()
+      return
+    }
+
+    this.#runtime.phase = 'stopping'
+    // 先请求 worker 自己收尾（它会在写完这一帧后退出），再关 stdin 兜底。
+    await this.#sendShutdown()
+    try {
+      handle.stdin?.end()
+    } catch {
+      // 管道可能已经关闭；EOF 收尾本来就是这个分支
+    }
+
+    const deadline = AbortSignal.timeout(this.#options.shutdownTimeoutMs)
+    const exited = await handle.waitForExit(deadline).catch(() => false)
+    if (!exited) {
+      this.#log('worker 没有在宽限期内退出，改为受管终止')
+      handle.terminate()
+      await handle.done.catch(() => undefined)
+    }
+
+    this.#channel?.close()
+    this.#channel = null
+    this.#handle = null
+    this.#rejectPending(new CoreClientError('stopped', '插件已停用：worker 已停止'))
+    this.#runtime.phase = 'stopped'
+    this.#runtime.pid = undefined
+    this.#releaseClaim()
+  }
+
+  /** 发一帧 shutdown 并等它的回帧；超时就不等了（反正随后关 stdin）。 */
+  async #sendShutdown(): Promise<void> {
+    const stdin = this.#handle?.stdin
+    if (stdin === undefined) return
+    const id = randomUUID()
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id)
+        resolve()
+      }, this.#options.shutdownTimeoutMs)
+      timer.unref?.()
+      this.#pending.set(id, {
+        resolve: () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        reject: () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        timer,
+      })
+      try {
+        writeFrame(stdin, { id, method: 'shutdown' })
+      } catch {
+        clearTimeout(timer)
+        this.#pending.delete(id)
+        resolve()
+      }
+    })
+  }
+
+  async #launch(): Promise<void> {
+    try {
+      this.#claim()
+    } catch (error) {
+      this.#runtime.phase = 'failed'
+      throw error instanceof CoreClientError ? error : new CoreClientError('spawn-failed', messageOf(error))
+    }
+    this.#runtime.phase = 'starting'
+    try {
+      const handle = this.#spawn()
+      await this.#awaitReady(handle)
+    } catch (error) {
+      const failure = error instanceof CoreClientError ? error : new CoreClientError('spawn-failed', messageOf(error))
+      this.#runtime.phase = 'failed'
+      this.#runtime.lastExit = {
+        code: null,
+        signal: null,
+        at: this.#options.now(),
+        unexpected: true,
+        reason: failure.message,
+      }
+      this.#terminateHandle()
+      this.#releaseClaim()
+      throw failure
+    }
+  }
+
+  #spawn(): SubprocessHandle {
+    const handle = this.#options.subprocess.spawn({
+      argv: [this.#options.python, '-m', 'dailyscreen_plugin', '--data-dir', this.#options.dataDir],
+      cwd: this.#options.cwd ?? this.#options.pluginRoot,
+      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      graceMs: this.#options.shutdownTimeoutMs,
+      env: this.#workerEnv(),
+    })
+    this.#handle = handle
+    handle.stderr?.setEncoding('utf8')
+    handle.stderr?.on('data', (chunk: string) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        if (line.trim() !== '') this.#log(line)
+      }
+      this.#stderr.push(chunk)
+    })
+    void handle.done.then(
+      (outcome) => this.#onExit(outcome),
+      () => this.#onExit({ exitCode: null, signal: null }),
+    )
+    return handle
+  }
+
+  async #awaitReady(handle: SubprocessHandle): Promise<void> {
+    const stdout = handle.stdout
+    if (stdout === undefined) throw new CoreClientError('spawn-failed', 'worker 没有可读的 stdout')
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const finish = (error?: Error): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (error === undefined) resolve()
+        else reject(error)
+      }
+      const timer = setTimeout(() => {
+        finish(new CoreClientError('handshake-timeout', `worker 在 ${this.#options.readyTimeoutMs}ms 内没有完成握手`))
+      }, this.#options.readyTimeoutMs)
+      timer.unref?.()
+
+      this.#channel = new FrameChannel(stdout, {
+        onReady: (frame: ReadyFrame) => {
+          if (frame.protocol !== PROTOCOL_VERSION) {
+            finish(
+              new CoreClientError(
+                'protocol-mismatch',
+                `worker 协议版本 ${frame.protocol} 与宿主支持的 ${PROTOCOL_VERSION} 不一致`,
+              ),
+            )
+            return
+          }
+          this.#protocol = frame.protocol
+          this.#workerPid = frame.pid
+          this.#runtime.phase = 'ready'
+          this.#runtime.pid = frame.pid
+          this.#runtime.startedAt = this.#options.now()
+          this.#writeLock(frame.pid)
+          finish()
+        },
+        onResponse: (frame: ResponseFrame) => this.#settlePending(frame),
+        onViolation: (message: string) => {
+          finish(new CoreClientError('protocol-violation', `worker 输出不合规：${message}`))
+        },
+        onEnd: (reason: string) => {
+          finish(new CoreClientError('worker-exited', `worker 在握手前退出了 stdout（${reason}）`))
+        },
+      })
+    })
+  }
+
+  #workerEnv(): NodeJS.ProcessEnv {
+    const base = this.#options.env ?? process.env
+    const packagePath = path.join(this.#options.pluginRoot, 'python', 'src')
+    const inherited = base.PYTHONPATH
+    return {
+      ...base,
+      PYTHONPATH: inherited ? `${packagePath}${path.delimiter}${inherited}` : packagePath,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+    }
+  }
+
+  #log(line: string): void {
+    this.#options.onLog?.(line)
+  }
+
+  #settlePending(frame: ResponseFrame): void {
+    const pending = this.#pending.get(frame.id)
+    if (pending === undefined) {
+      this.#log(`收到没有等待者的响应 ${frame.id}`)
+      return
+    }
+    this.#pending.delete(frame.id)
+    clearTimeout(pending.timer)
+    if (frame.ok) pending.resolve(frame.result)
+    else pending.reject(new CoreClientError(frame.error.code, frame.error.message))
+  }
+
+  #rejectPending(error: Error): void {
+    for (const [id, pending] of this.#pending) {
+      clearTimeout(pending.timer)
+      pending.reject(error)
+      this.#pending.delete(id)
+    }
+  }
+
+  #onExit(outcome: SubprocessOutcome): void {
+    this.#channel?.close()
+    this.#channel = null
+    this.#handle = null
+    this.#protocol = null
+
+    const wasRunning = this.#runtime.phase === 'ready' || this.#runtime.phase === 'starting'
+    const unexpected = wasRunning && this.#runtime.phase !== 'stopping'
+    this.#runtime.lastExit = {
+      code: outcome.exitCode,
+      signal: outcome.signal,
+      at: this.#options.now(),
+      unexpected,
+    }
+    this.#rejectPending(
+      new CoreClientError('worker-exited', `worker 已退出（exitCode=${String(outcome.exitCode)}）`),
+    )
+    this.#releaseClaim()
+
+    if (this.#disposed || this.#runtime.phase === 'stopping') {
+      this.#runtime.phase = 'stopped'
+      this.#runtime.pid = undefined
+      return
+    }
+    if (unexpected && this.#runtime.restartCount < this.#options.maxManagedRestarts) {
+      this.#runtime.restartCount += 1
+      this.#runtime.phase = 'starting'
+      this.#log(`worker 意外退出，做第 ${this.#runtime.restartCount} 次受管重启`)
+      void this.start().catch((error: unknown) => {
+        this.#runtime.phase = 'failed'
+        this.#log(`重启失败：${messageOf(error)}`)
+      })
+      return
+    }
+    this.#runtime.phase = 'failed'
+    if (unexpected) this.#log('worker 意外退出且已达重启上限，等用户显式重试')
+  }
+
+  #terminateHandle(): void {
+    const handle = this.#handle
+    this.#channel?.close()
+    this.#channel = null
+    this.#handle = null
+    if (handle === null) return
+    try {
+      handle.terminate()
+    } catch {
+      // 已经退出
+    }
+  }
+
+  /** 同时在进程内登记表与数据目录锁文件上占位；锁用独占创建，跨进程也只有一个赢家。 */
+  #claim(): void {
+    if (this.#claimed) return
+    const key = this.#options.dataDir
+    if (claimedDirs.has(key)) {
+      throw new CoreClientError(
+        'data-dir-busy',
+        `本进程已有 worker 占用数据目录 ${key}；一个数据目录只允许一个活动 Core worker`,
+      )
+    }
+    try {
+      const stale = claimLock(key, this.#options.now())
+      if (stale !== null) this.#log(`接管了陈旧锁（pid ${stale.pid} 已不在）`)
+    } catch (error) {
+      if (error instanceof LockBusyError) throw new CoreClientError('data-dir-busy', error.message)
+      throw error
+    }
+    claimedDirs.add(key)
+    this.#claimed = true
+  }
+
+  #releaseClaim(): void {
+    if (!this.#claimed) return
+    this.#claimed = false
+    claimedDirs.delete(this.#options.dataDir)
+    this.#removeOwnLock()
+  }
+
+  /**
+   * 握手成功后把 worker pid 写进锁文件：外部看到 ready 时锁里已经有真实 worker 身份。
+   */
+  #writeLock(workerPid: number): void {
+    writeLockOwner(this.#options.dataDir, {
+      pid: workerPid,
+      hostPid: process.pid,
+      startedAt: this.#options.now(),
+    })
+  }
+
+  #removeOwnLock(): void {
+    if (this.#workerPid !== null) releaseLock(this.#options.dataDir, this.#workerPid)
+    this.#workerPid = null
+  }
+
+  async #request(payload: { method: 'read' | 'execute' | 'receipt' } & Record<string, unknown>): Promise<JsonObject> {
+    await this.start()
+    const stdin = this.#handle?.stdin
+    if (stdin === undefined) throw new CoreClientError('worker-exited', 'worker 的 stdin 不可用')
+
+    const id = randomUUID()
+    const frame = { ...payload, id } as unknown as RequestFrame
+    return new Promise<JsonObject>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id)
+        reject(
+          new CoreClientError(
+            'request-timeout',
+            `worker 在 ${this.#options.requestTimeoutMs}ms 内没有回应 ${payload.method}`,
+          ),
+        )
+      }, this.#options.requestTimeoutMs)
+      timer.unref?.()
+      this.#pending.set(id, { resolve, reject, timer })
+      try {
+        writeFrame(stdin, frame)
+      } catch (error) {
+        clearTimeout(timer)
+        this.#pending.delete(id)
+        reject(new CoreClientError('write-failed', `写入 worker stdin 失败：${messageOf(error)}`))
+      }
+    })
+  }
+
+  static toReceipt(value: unknown): Receipt {
+    if (
+      !isRecord(value) ||
+      typeof value.requestId !== 'string' ||
+      typeof value.commandName !== 'string' ||
+      typeof value.actorId !== 'string' ||
+      typeof value.status !== 'string' ||
+      typeof value.createdAt !== 'string'
+    ) {
+      throw new CoreClientError('invalid-result', 'worker 返回的回执结构不合法')
+    }
+    return {
+      requestId: value.requestId,
+      commandName: value.commandName,
+      actorId: value.actorId,
+      status: value.status,
+      createdAt: value.createdAt,
+    }
+  }
+
+  static toExecuteResult(value: JsonObject): ExecuteResult {
+    const status = value.status
+    if (status !== 'committed' && status !== 'replayed') {
+      throw new CoreClientError('invalid-result', 'worker 返回的执行状态不合法')
+    }
+    if (typeof value.requestId !== 'string' || !isRecord(value.result)) {
+      throw new CoreClientError('invalid-result', 'worker 返回的执行结果不合法')
+    }
+    return {
+      requestId: value.requestId,
+      status,
+      receipt: CoreClient.toReceipt(value.receipt),
+      result: value.result as JsonObject,
+    }
+  }
+}

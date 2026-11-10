@@ -1,0 +1,176 @@
+/**
+ * CoreClient 生命周期测试：跑真实的 Python worker，覆盖握手、调用、回执、
+ * EOF 收尾、意外退出后的有界重启，以及数据目录的单 worker 约束。
+ */
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { after, test } from 'node:test'
+
+import { CoreClient, CoreClientError } from '../src/host/core-client.ts'
+import { createLocalSubprocess, isAlive, makeTempDir, removeDir, repoRoot, waitFor, workerPython } from './harness.ts'
+
+const tempDirs: string[] = []
+
+function newDataDir(): string {
+  const dir = makeTempDir()
+  tempDirs.push(dir)
+  return dir
+}
+
+function newClient(dataDir: string, overrides: Partial<ConstructorParameters<typeof CoreClient>[0]> = {}): CoreClient {
+  return new CoreClient({
+    subprocess: createLocalSubprocess(),
+    python: workerPython(),
+    dataDir,
+    pluginRoot: repoRoot,
+    ...overrides,
+  })
+}
+
+/** 读取当前 worker 的 pid；没有 worker 就断言失败。 */
+function pidOf(client: CoreClient): number {
+  const pid = client.runtime.pid
+  assert.equal(typeof pid, 'number', `期望 worker 已启动（phase ${client.runtime.phase}）`)
+  return pid as number
+}
+
+after(() => {
+  for (const dir of tempDirs) removeDir(dir)
+})
+
+test('start() 完成握手，锁文件记录的正是这个 worker', async () => {
+  const dataDir = newDataDir()
+  const client = newClient(dataDir)
+  try {
+    await client.start()
+    assert.equal(client.runtime.phase, 'ready')
+    assert.equal(client.protocol, 1)
+    const workerPid = pidOf(client)
+    assert.ok(isAlive(workerPid), 'worker 进程应当存在')
+
+    const lock = JSON.parse(readFileSync(path.join(dataDir, 'worker.lock'), 'utf8'))
+    assert.equal(lock.pid, workerPid)
+    assert.equal(lock.hostPid, process.pid)
+  } finally {
+    await client.stop()
+  }
+})
+
+test('一次调用写入回执，重放返回 replayed，回执可按 requestId 读回', async () => {
+  const dataDir = newDataDir()
+  const client = newClient(dataDir)
+  try {
+    const status = await client.read('system.status')
+    assert.equal(status.receipts, 0)
+    assert.equal(status.dataDir, dataDir)
+
+    const requestId = 'req-core-1'
+    const actor = { id: 'test-actor', label: '测试' }
+    const command = { name: 'smoke.echo', input: { message: '你好' } }
+    const first = await client.execute({ requestId, actor, command })
+    assert.equal(first.status, 'committed')
+    assert.equal(first.receipt.requestId, requestId)
+    assert.equal(first.receipt.actorId, 'test-actor')
+    assert.equal(first.result.echo, '你好')
+
+    const replay = await client.execute({ requestId, actor, command })
+    assert.equal(replay.status, 'replayed')
+    assert.equal(replay.receipt.createdAt, first.receipt.createdAt, '重放不得覆盖既有回执')
+
+    // 同一个 requestId 换了内容：宁可报冲突，也不能悄悄改掉已经落库的事实
+    await assert.rejects(
+      () => client.execute({ requestId, actor, command: { name: 'smoke.echo', input: { message: '别的' } } }),
+      (error: unknown) => (error as { code?: string }).code === 'request-conflict',
+    )
+
+    const readBack = await client.receipt(requestId)
+    assert.equal(readBack.receipt.requestId, requestId)
+    assert.equal(readBack.result.echo, '你好')
+
+    const after = await client.read('system.status')
+    assert.equal(after.receipts, 1)
+  } finally {
+    await client.stop()
+  }
+})
+
+test('stop() 后 worker 进程消失、锁文件清理', async () => {
+  const dataDir = newDataDir()
+  const client = newClient(dataDir)
+  await client.start()
+  const workerPid = pidOf(client)
+
+  await client.stop()
+  assert.equal(client.runtime.phase, 'stopped')
+  assert.equal(await waitFor(() => !isAlive(workerPid), 10_000), true, 'worker 应当在收尾后退出')
+  assert.equal(existsSync(path.join(dataDir, 'worker.lock')), false)
+
+  // 幂等：重复 stop 不抛错
+  await client.stop()
+})
+
+test('意外退出后只做一次有界重启，再退出则停在 failed', async () => {
+  const dataDir = newDataDir()
+  const client = newClient(dataDir)
+  try {
+    await client.start()
+    const firstPid = pidOf(client)
+
+    process.kill(firstPid, 'SIGKILL')
+    const restarted = await waitFor(
+      () => client.runtime.phase === 'ready' && client.runtime.pid !== firstPid,
+      25_000,
+    )
+    assert.equal(restarted, true, `应当自动重启一次（当前 ${client.runtime.phase}）`)
+    assert.equal(client.runtime.restartCount, 1)
+    assert.equal(client.runtime.lastExit?.unexpected, true)
+
+    // 重启后仍然可以正常业务调用
+    const result = await client.execute({
+      requestId: 'after-restart',
+      actor: { id: 'test' },
+      command: { name: 'smoke.echo', input: { message: '重启后' } },
+    })
+    assert.equal(result.status, 'committed')
+
+    const secondPid = pidOf(client)
+    process.kill(secondPid, 'SIGKILL')
+    const failed = await waitFor(() => client.runtime.phase === 'failed', 25_000)
+    assert.equal(failed, true, `第二次意外退出后应停在 failed（当前 ${client.runtime.phase}）`)
+    assert.equal(client.runtime.restartCount, 1, '不得无限重启')
+  } finally {
+    await client.stop()
+  }
+})
+
+test('别的活动进程占着数据目录时拒绝启动，陈旧锁则忽略', async () => {
+  const dataDir = newDataDir()
+  const lockPath = path.join(dataDir, 'worker.lock')
+
+  const squatter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', windowsHide: true })
+  try {
+    writeFileSync(lockPath, JSON.stringify({ pid: squatter.pid, hostPid: 1, startedAt: new Date().toISOString() }), 'utf8')
+    const client = newClient(dataDir)
+    await assert.rejects(client.start(), (error: unknown) => {
+      assert.ok(error instanceof CoreClientError)
+      assert.equal(error.code, 'data-dir-busy')
+      return true
+    })
+  } finally {
+    squatter.kill('SIGKILL')
+  }
+
+  // 陈旧锁（进程已经不在了）不该阻止启动。
+  writeFileSync(lockPath, JSON.stringify({ pid: 999_999, hostPid: 1, startedAt: new Date().toISOString() }), 'utf8')
+  const client = newClient(dataDir)
+  try {
+    await client.start()
+    assert.equal(client.runtime.phase, 'ready')
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+    assert.equal(lock.pid, client.runtime.pid, '启动后锁应换成本进程的 worker')
+  } finally {
+    await client.stop()
+  }
+})

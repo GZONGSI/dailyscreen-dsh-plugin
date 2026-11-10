@@ -1,0 +1,7 @@
+# pnpm 12 把构建脚本白名单放在这里（package.json 的 pnpm 字段已不再读取）。
+# 只有 esbuild 需要跑安装脚本：它要落平台二进制。
+packages:
+  - '.'
+
+allowBuilds:
+  esbuild: true

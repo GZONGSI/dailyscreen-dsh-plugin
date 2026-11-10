@@ -1,0 +1,78 @@
+/**
+ * 打出可安装的插件包，并核对包内确实带上了 host/client 产物、协议入口与元数据。
+ * 输出到 `.local/pkgs/`，不写入日用安装目录。
+ */
+import { spawnSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
+const destination = path.join(root, '.local', 'pkgs')
+const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+const shell = process.platform === 'win32'
+
+const build = spawnSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { stdio: 'inherit' })
+if (build.status !== 0) process.exit(build.status ?? 1)
+
+mkdirSync(destination, { recursive: true })
+
+const dryRun = spawnSync(`${npm} pack --dry-run --json`, { cwd: root, encoding: 'utf8', shell })
+if (dryRun.status !== 0) {
+  console.error(`npm pack --dry-run 失败：${(dryRun.stderr ?? '').trim()}`)
+  process.exit(1)
+}
+const started = dryRun.stdout.indexOf('{')
+if (started < 0) {
+  console.error(`npm pack --dry-run --json 没有输出 JSON：${dryRun.stdout.slice(0, 400)}`)
+  process.exit(1)
+}
+// npm 版本之间形状不同：单元素数组、带 files 的对象，或以包名为键的对象。
+const summary = JSON.parse(dryRun.stdout.slice(started))
+const container = Array.isArray(summary)
+  ? summary[0]
+  : summary.files !== undefined
+    ? summary
+    : Object.values(summary)[0]
+const entries = (container?.files ?? []).map((file) => file.path)
+if (entries.length === 0) {
+  console.error(`npm pack 没有报告任何文件：${dryRun.stdout.slice(0, 400)}`)
+  process.exit(1)
+}
+const required = [
+  'package.json',
+  'cordis.patch.yml',
+  'icon.svg',
+  'locale/zh.json',
+  'locale/en.json',
+  'dist/index.js',
+  'dist/client.js',
+  'python/pyproject.toml',
+  'python/src/dailyscreen_plugin/__init__.py',
+  'python/src/dailyscreen_plugin/__main__.py',
+  'python/src/dailyscreen_plugin/worker.py',
+  'python/src/dailyscreen_plugin/transport.py',
+]
+const missing = required.filter((file) => !entries.includes(file))
+if (missing.length > 0) {
+  console.error(`包内容缺失：${missing.join('、')}`)
+  process.exit(1)
+}
+console.log(`包内容核对通过（${entries.length} 个文件）`)
+
+// 用 `--flag=value` 且给相对路径：仓库路径带空格，走 shell 时会被拆开。
+const relativeDestination = path.relative(root, destination).split(path.sep).join('/')
+const packed = spawnSync(`${npm} pack --pack-destination=${relativeDestination} --silent`, {
+  cwd: root,
+  encoding: 'utf8',
+  shell,
+})
+if (packed.status !== 0) {
+  console.error(`npm pack 失败（status ${String(packed.status)}）`)
+  console.error(`  stdout: ${(packed.stdout ?? '').trim()}`)
+  console.error(`  stderr: ${(packed.stderr ?? '').trim()}`)
+  if (packed.error !== undefined) console.error(`  error: ${packed.error.message}`)
+  process.exit(1)
+}
+const tarball = path.join(destination, packed.stdout.trim().split(/\r?\n/).at(-1))
+console.log(`插件包：${tarball}`)

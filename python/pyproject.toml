@@ -1,0 +1,12 @@
+[project]
+name = "dailyscreen-plugin-core"
+version = "0.1.0"
+description = "DailyScreen Lite 的 Python 领域 Core worker（stdin/stdout JSONL，无外部依赖）"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.dailyscreen]
+# 说明：本包刻意不做 pip 安装。宿主用 `PYTHONPATH=<插件>/python/src` 直接运行
+# `python -m dailyscreen_plugin`，脚本 scripts/prepare-python.mjs 会把它写进隔离
+# venv 的 .pth 文件，因此既不需要构建后端也不需要联网。
+package-dir = "src"

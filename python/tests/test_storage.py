@@ -1,0 +1,136 @@
+"""SQLite 存储：schema 版本、回执去重与重复打开。"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from dailyscreen_plugin.storage import (  # noqa: E402
+    DB_FILENAME,
+    SCHEMA_VERSION,
+    Storage,
+    StorageError,
+)
+
+
+class StorageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = Path(self._tmp.name) / DB_FILENAME
+
+    def _open(self) -> Storage:
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        storage.migrate()
+        return storage
+
+    def test_migrate_is_idempotent_and_wal_persists(self) -> None:
+        storage = self._open()
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        self.assertEqual(storage.schema_version, SCHEMA_VERSION)
+
+        probe = sqlite3.connect(self.db_path)
+        self.addCleanup(probe.close)
+        journal_mode = probe.execute("PRAGMA journal_mode").fetchone()[0]
+        self.assertEqual(str(journal_mode).lower(), "wal")
+
+    def test_record_receipt_reports_first_insert_only(self) -> None:
+        storage = self._open()
+        row, created = storage.record_receipt(
+            request_id="req-1",
+            command_name="smoke.echo",
+            actor_id="tester",
+            status="committed",
+            created_at="2026-11-10T00:00:00.000Z",
+            fingerprint="fp-1",
+            result={"echo": "hi"},
+        )
+        self.assertTrue(created)
+        self.assertEqual(row["requestId"], "req-1")
+        self.assertEqual(row["result"], {"echo": "hi"})
+        self.assertEqual(row["fingerprint"], "fp-1")
+
+        again, created_again = storage.record_receipt(
+            request_id="req-1",
+            command_name="smoke.echo",
+            actor_id="tester",
+            status="committed",
+            created_at="2026-11-10T00:00:01.000Z",
+            fingerprint="fp-1",
+            result={"echo": "changed"},
+        )
+        self.assertFalse(created_again)
+        # 回执是既成事实：重复请求不能改写首次结果
+        self.assertEqual(again["createdAt"], "2026-11-10T00:00:00.000Z")
+        self.assertEqual(again["result"], {"echo": "hi"})
+        self.assertEqual(storage.count_receipts(), 1)
+
+    def test_receipts_survive_reopen(self) -> None:
+        first = self._open()
+        first.record_receipt(
+            request_id="req-2",
+            command_name="smoke.echo",
+            actor_id="tester",
+            status="committed",
+            created_at="2026-11-10T00:00:00.000Z",
+            fingerprint="fp-2",
+            result={"echo": "persisted"},
+        )
+        first.close()
+
+        second = Storage(self.db_path)
+        self.addCleanup(second.close)
+        self.assertEqual(second.migrate(), SCHEMA_VERSION)
+        self.assertEqual(second.count_receipts(), 1)
+        self.assertIsNone(second.get_receipt("missing"))
+        stored = second.get_receipt("req-2")
+        assert stored is not None
+        self.assertEqual(stored["result"], {"echo": "persisted"})
+
+    def test_v1_database_migrates_and_keeps_receipts(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (1)")
+        connection.execute(
+            "CREATE TABLE receipts ("
+            " request_id TEXT PRIMARY KEY, command_name TEXT NOT NULL, actor_id TEXT NOT NULL,"
+            " status TEXT NOT NULL, created_at TEXT NOT NULL, result_json TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)",
+            ("req-old", "smoke.echo", "tester", "committed", "2026-11-01T00:00:00.000Z", '{"echo":"old"}'),
+        )
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), 2)
+        kept = storage.get_receipt("req-old")
+        assert kept is not None
+        self.assertEqual(kept["result"], {"echo": "old"})
+        # 旧库没有指纹可言：留空表示"未知"，重放时放行而不是误判冲突
+        self.assertEqual(kept["fingerprint"], "")
+
+    def test_future_schema_is_refused(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (?)", (SCHEMA_VERSION + 1,))
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        with self.assertRaises(StorageError) as caught:
+            storage.migrate()
+        self.assertIn("升级插件", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

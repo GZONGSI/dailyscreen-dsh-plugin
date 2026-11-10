@@ -1,0 +1,13 @@
+# dailyscreen-plugin bundle patch：把插件行插入 profile 的 loader 名册。
+#
+# 这一行是一个按包名加载的普通插件：host 半体（exports "."）运行在宿主进程里
+# （受管 Python Core worker + /dailyscreen/api/* 路由），package.json 的
+# dsh.client 声明让浏览器半体（exports "./client"，由宿主在
+# /plugins/dailyscreen-plugin/client.js 提供）加载到 Web GUI 的
+# 「设置 → 插件」页签。
+#
+# 使用官方 CLI 安装到隔离 profile：
+#   dsh plugin --profile <name> add <tarball|目录>
+- insert:
+    - id: dailyscreen
+      name: dailyscreen-plugin

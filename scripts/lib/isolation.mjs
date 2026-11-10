@@ -1,0 +1,233 @@
+/**
+ * 隔离核对脚本的共用工具：报告、等待、HTTP 探测，以及**按命令行归属进程**。
+ *
+ * 进程归属是这里最要紧的一条：验证脚本会终止自己拉起的进程树，
+ * 所以只能动「命令行里带着本次隔离根或隔离 profile」的进程——
+ * 按进程名（node/python）做差集会把日用实例也算进去，那是不可接受的。
+ */
+
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+
+/** 一次核对过程的报告器：同一个失败清单贯穿全部步骤。 */
+export function createReporter(label) {
+  const failures = []
+  const ok = (message) => {
+    console.log(`   ✓ ${message}`)
+  }
+  const bad = (message) => {
+    failures.push(message)
+    console.log(`   ✗ ${message}`)
+  }
+  return {
+    failures,
+    step(name) {
+      console.log(`\n== ${name}`)
+    },
+    ok,
+    bad,
+    /** 断言并记录；返回布尔值方便提前跳出。 */
+    assert(condition, message) {
+      if (condition) ok(message)
+      else bad(message)
+      return Boolean(condition)
+    },
+    /** 收尾：打印失败清单并返回退出码。 */
+    finish(successMessage) {
+      if (failures.length === 0) {
+        console.log(`\n${successMessage}`)
+        return 0
+      }
+      console.error(`\n未通过 ${failures.length} 项：`)
+      for (const failure of failures) console.error(` - ${failure}`)
+      return 1
+    },
+    get tag() {
+      return label
+    },
+  }
+}
+
+export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 轮询直到 predicate 为真或超时。 */
+export async function waitFor(predicate, timeoutMs, intervalMs = 200) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return true
+    await wait(intervalMs)
+  }
+  return false
+}
+
+export function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 目标必须落在隔离根内，否则拒绝执行（防止误触日用安装/数据）。 */
+export function assertInsideDev(devRoot, target, label) {
+  const relative = path.relative(devRoot, path.resolve(target))
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`${label} 不在隔离目录内：${target}（应位于 ${devRoot}）`)
+  }
+}
+
+const PROCESS_NAME_FILTER = "@('node.exe','python.exe','pythonw.exe','DeepSeek Harness.exe')"
+
+/** 读出候选进程的 pid 与完整命令行（CIM 查询，只读）。 */
+export function listProcesses() {
+  const script =
+    `Get-CimInstance Win32_Process -Filter "Name=$([char]39)node.exe$([char]39) OR Name=$([char]39)python.exe$([char]39) OR Name=$([char]39)pythonw.exe$([char]39) OR Name=$([char]39)DeepSeek Harness.exe$([char]39)" | ` +
+    'Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress -Depth 3'
+  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  if (result.status !== 0) return []
+  const text = (result.stdout ?? '').trim()
+  if (text === '') return []
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const rows = Array.isArray(parsed) ? parsed : [parsed]
+  return rows
+    .filter((row) => typeof row?.ProcessId === 'number' && typeof row?.CommandLine === 'string')
+    .map((row) => ({ pid: row.ProcessId, name: String(row.Name ?? ''), commandLine: row.CommandLine }))
+}
+
+/**
+ * 按命令行归属：只留下命令行里带某个隔离标记的进程。
+ * @param needles - 必须出现的子串（隔离根路径、`--profile <隔离名>` 等）。
+ */
+export function ownedProcesses(needles) {
+  const patterns = needles.filter((needle) => typeof needle === 'string' && needle !== '')
+  if (patterns.length === 0) throw new Error('归属核对至少要一个命令行标记，拒绝按进程名猜')
+  return listProcesses().filter((process) => patterns.some((needle) => process.commandLine.includes(needle)))
+}
+
+/** 抓一个本次启动的会话：记录基线，只把新增的、且命令行可归属的进程算作自己的。 */
+export function startSession({ child, needles }) {
+  const baseline = new Set(ownedProcesses(needles).map((process) => process.pid))
+  return {
+    child,
+    needles,
+    /** 本次启动新出现、且命令行归属本隔离环境的进程。 */
+    newProcesses() {
+      return ownedProcesses(needles).filter((process) => !baseline.has(process.pid))
+    },
+    newPids() {
+      return this.newProcesses().map((process) => process.pid)
+    },
+    /** 某个 pid 的归属证据（命令行片段），用于打印核对依据。 */
+    evidenceFor(pid) {
+      const found = ownedProcesses(needles).find((process) => process.pid === pid)
+      if (found === undefined) return null
+      const needle = needles.find((candidate) => found.commandLine.includes(candidate))
+      return needle === undefined ? null : needle
+    },
+  }
+}
+
+export function hasExited(child) {
+  // Windows 上被终止的进程只有 signalCode，exitCode 一直是 null
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** 先礼后兵地停掉本次启动的进程树，只动命令行可归属的进程。 */
+export async function stopSession(session) {
+  const { child } = session
+  if (!hasExited(child)) {
+    child.kill('SIGTERM')
+    await waitFor(() => hasExited(child), 15_000)
+  }
+  // 宿主退出后 worker 会从 stdin EOF 自行收尾：先给它机会，再兜底强杀。
+  await waitFor(() => session.newPids().length === 0, 8_000, 100)
+  const survivors = new Set(session.newPids())
+  if (typeof child.pid === 'number' && isAlive(child.pid)) survivors.add(child.pid)
+  for (const pid of survivors) {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+  }
+  if (survivors.size > 0) await waitFor(() => session.newPids().length === 0, 20_000)
+}
+
+export async function requestJson(origin, routePath, init) {
+  const response = await fetch(`${origin}${routePath}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    signal: AbortSignal.timeout(20_000),
+  })
+  const text = await response.text()
+  let body = null
+  try {
+    body = text === '' ? null : JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status, body }
+}
+
+/** 打印宿主输出时隐去访问 token。 */
+export function redactTokens(text) {
+  return text.replace(/token=[^\s&]+/g, 'token=***')
+}
+
+/** 从宿主输出里取一次性访问 token。 */
+export function accessToken(stdout) {
+  return /token=([A-Za-z0-9_-]+)/.exec(stdout)?.[1] ?? null
+}
+
+/**
+ * 浏览器那样走一遍鉴权：`GET /?token=` 换 Set-Cookie，再带着 cookie 取页面/资源。
+ * 用来核对宿主真的把本插件的客户端半体发给了浏览器。
+ */
+export async function authenticatedGet(origin, token, routePath) {
+  const handshake = await fetch(`${origin}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' })
+  const cookies = (handshake.headers.getSetCookie?.() ?? []).map((value) => value.split(';')[0])
+  const headers = { accept: '*/*' }
+  if (cookies.length > 0) headers.cookie = cookies.join('; ')
+  const response = await fetch(`${origin}${routePath}`, { headers })
+  const body = await response.text()
+  return { status: response.status, body, cookie: headers.cookie ?? null }
+}
+
+/**
+ * 页面里引用本插件客户端半体的那一条组合资源地址。
+ *
+ * 宿主的 `dsh-client-modules` 把每个插件的客户端半体合进按启动分组的
+ * `plugins/??<id>/client.js,…&rev=<hash>` 清单，浏览器一次性取回；单独取
+ * `plugins/<id>/client.js` 需要清单里的 rev，因此核对就照浏览器那样取组合地址。
+ */
+export function comboResourcePath(html, id) {
+  const needle = `${id}/client.js`
+  for (const match of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+    if (!match[1].includes(needle)) continue
+    const decoded = match[1].replaceAll('&amp;', '&').replaceAll('&quot;', '"')
+    const normalized = decoded.startsWith('./')
+      ? decoded.slice(1)
+      : decoded.startsWith('/')
+        ? decoded
+        : `/${decoded}`
+    // 只有组合清单（`??`）才包含本条目；单条目地址会被单独核对。
+    if (normalized.includes('/??')) return normalized
+  }
+  return null
+}
+
+/** dsh CLI 入口（不经 shell，避免带空格路径被拆开、也便于终止进程树）。 */
+export function dshCliEntry() {
+  return (
+    process.env.DAILYSCREEN_DSH_ENTRY ??
+    path.join(process.env.APPDATA ?? '', 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+  )
+}
+
+export { PROCESS_NAME_FILTER }

@@ -1,0 +1,124 @@
+# 开发入口与隔离验证
+
+本文件说明如何在**不动日用安装**的前提下准备、构建、安装并验证 DailyScreen 插件。架构与模块职责见 `docs/architecture.md`，隔离规则与故障归因见 `docs/testing-and-recovery.md`。
+
+## 前置条件
+
+| 项 | 要求 | 当前锁定 |
+| --- | --- | --- |
+| Node | `^22.19.0 \|\| >=24.0.0` | 24.x |
+| pnpm | 12.x（`onlyBuiltDependencies` 写在 `pnpm-workspace.yaml`） | 12.3.4 |
+| Python | `>=3.11`，需要 `sqlite3`（WAL） | 3.14.6 |
+| 宿主 CLI | 官方 `dsh` | `0.2.2-rc.1`（`host-lock.json`） |
+
+`host-lock.json` 是版本唯一来源：隔离脚本启动前会把 `dsh --version` 与其中的 `dsh` 字段比对，不一致直接停下。
+
+## 命令一览
+
+```powershell
+pnpm install                 # 安装 Node 依赖（首次会因 esbuild 安装脚本需要 pnpm approve-builds）
+pnpm run setup               # = pnpm install + pnpm run python:prepare
+pnpm run python:prepare      # 建 .local/dev/venv，并跑一次 Core 自检（--check）
+pnpm run typecheck           # tsc --noEmit
+pnpm run build               # esbuild 产出 dist/index.js（Host）与 dist/client.js（Web 面板）
+pnpm test                    # Node 侧测试（node --test，协议 / 客户端 / 路由 / 准备）
+pnpm run test:python         # Python 侧测试（unittest，零第三方依赖）
+pnpm run pack:plugin         # build + 核对包内容 + npm pack 到 .local/pkgs
+pnpm run host:profile        # 在 .local/dev/.dsh 建隔离 Profile（web 模板）
+pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
+pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
+pnpm run host:verify         # Web 端到端核对：加载 → 调用 → 停用 → 重新启用
+pnpm run desktop:verify      # 桌面端（官方 Electron 安装）加载与调用核对
+```
+
+`host:verify` 是工单验收的主入口：它依次核对宿主版本与目录、安装、一次真实的跨进程调用（`smoke.echo`，含 committed / replayed / 回执读回）、停用后路由消失、重新启用后再次可用，并检查进程归属、数据目录位置、单 worker 锁与收尾清理。任何一项失败都会以非零退出码列出原因。
+
+## 目录与隔离边界
+
+```
+.local/
+  dev/                    # 开发与验证的唯一运行根（已 gitignore）
+    .dsh/                 # 独立 DSH Home（profiles/dailyscreen-dev）
+    venv/                 # 独立 Python 环境
+    data/                 # 插件数据目录：dailyscreen.sqlite3、worker.lock
+  pkgs/                   # npm pack 产物
+  probe/                  # 一次性探测脚本与宿主源码副本（不入包）
+dist/                     # 构建产物（不手工维护）
+python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
+```
+
+约束：
+
+- 脚本里的 `assertInsideDev()` 会拒绝任何落在 `.local/dev/` 之外的路径，防止把隔离验证写到日用目录。
+- 不修改日用 `~/.dsh`、不升级日用宿主、不改全局 PATH、不需要停用日用实例。
+- 端口一律用 `--port 0` 由系统分配。
+- 停实例时**按命令行归属**挑进程：只有命令行里带本次隔离根路径（`.local/dev/` 或 `.local/dev-desktop/`）或 `--profile <隔离名>` 的进程才会被终止，绝不按进程名（node/python）猜；先等受管 worker 从 stdin EOF 自然收尾，再对残留者强杀。
+- 插件的 Python 模块随包分发，通过 `PYTHONPATH=<包根>/python/src` 加载；`scripts/prepare-python.mjs` 同时把该路径写进隔离 venv 的 `.pth`，所以不需要 `pip install`。
+
+## 插件装载方式
+
+宿主装载的是包内两个半体：
+
+- Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `Settings → Plugins` 的 `settings.plugins.tab` 插槽注册一个 `DailyScreen` 页签。
+
+`cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表；`package.json` 的 `dsh.bundle.patch` 指向它。
+
+## 运行准备状态
+
+面板与 `GET /dailyscreen/api/status` 展示同一份准备结论：
+
+- 数据目录：`config.dataDir` → `DAILYSCREEN_DATA_DIR` → `<DSH_HOME>/dailyscreen`。
+- 解释器：`config.python` → `DAILYSCREEN_PYTHON` → 包内 `.local/dev/venv` → PATH 上的 `python`。
+- 检查项：`python-interpreter`、`data-dir`、`sqlite`、`preflight`、`worker-module`；任一失败给出 `nextStep`，不会阻塞普通 DSH 会话。
+
+## 单 worker 与重启
+
+`<数据目录>/worker.lock` 记录 `{pid, hostPid, startedAt}`：
+
+- 启动前若发现锁属于**仍存活**的外来进程，直接拒绝（`data-dir-busy`，HTTP 409），不会起来第二个 worker。
+- 陈旧锁（进程已不在）会被忽略并覆盖。
+- 宿主被强杀时 worker 从 stdin EOF 收尾，并只删除属于自己的锁。
+- worker 意外退出时最多自动重启一次；再次失败停在 `failed`，由用户点「重新准备并重试」。
+
+## 请求身份与冲突
+
+一次业务写入的身份是 `requestId`（`smoke.echo` 已按此实现，后续业务命令沿用）：
+
+- 面板自己生成 `requestId`（`crypto.randomUUID()`）。传输失败时保留同一个 `requestId`，按钮变成「用原 requestId 重试」，不会换身份重复写入。
+- Core 为每次请求存内容指纹（sha256 over `{actorId, command.name, command.input}`）。同一 `requestId` 重放同一份内容返回 `replayed`（不覆盖既有回执）；换了内容返回 `request-conflict`（HTTP 409），提醒换一个 `requestId`。
+- 旧库（schema v1，无指纹列）在启动时迁移到 v2，既有回执视为「指纹未知」，重放照常放行。
+
+写入口（`/execute`、`/retry`）只接受同源请求：`sec-fetch-site` 非 `same-origin`/`none`，或 `origin` 与 `host` 不符时返回 `403 cross-origin`；没有这些头（验收脚本、CLI）按非浏览器调用放行。读入口不需要。
+
+## 验证覆盖边界
+
+已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写；进程内 `apply()` 的注册与 disposer 行为由 `tests/plugin-apply.test.ts` 覆盖。
+
+浏览器侧也核到「宿主真的把面板半体发给了浏览器」：`GET /?token=<一次性 token>` 返回 303 并写下 `dsh-auth-*` cookie（`HttpOnly; SameSite=Strict`），带 cookie 取 `/` 得 200；页面把插件客户端半体合进 `plugins/??<id>/client.js,…&rev=<hash>` 组合清单，清单地址再取一次是 200，内容里有 `id: "dailyscreen-plugin"` 与 `settings.plugins.tab`。注意单独取 `plugins/<id>/client.js` 需要清单里的 `rev`，缺了就是 404——核对脚本按浏览器的方式取组合地址（`scripts/lib/isolation.mjs` 的 `comboResourcePath`）。
+
+尚未覆盖（留给后续工单，不阻塞本票）：
+
+- 浏览器里真正渲染出来的面板外观与交互：已核到「半体送达、模块形态与页签注册正确」，但没有驱动真实浏览器去点按钮、看布局。
+- Electron 窗口内的面板渲染与 userData/单实例锁隔离（桌面核对走的是同一宿主入口的 Node 模式，不进 Electron 浏览器进程）。
+
+
+## 桌面端核对
+
+官方 Electron 桌面端（`DeepSeek Harness.exe`）把「插件宿主」作为 **Node 模式的独立子进程**启动，argv 形如：
+
+```
+<安装根>\DeepSeek Harness.exe --expose-internals <app.asar>\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\index.js
+  <app.asar>\dsh <profile 目录> <resources>\runtime\primary-runtime <…>\pnpm.mjs <resources>\runtime\bin
+```
+
+`scripts/isolated-desktop.mjs` 就用**安装包里的同一入口、同一 argv** 复现这条启动路径，只换掉 `DSH_HOME`、Profile 与数据目录：
+
+- 隔离根 `.local/dev-desktop/`（独立 Home、web 模板 Profile `dailyscreen-desktop`、独立数据目录与解释器）。
+- 因为不进入 Electron 浏览器进程，**完全不碰 Electron userData**，也不注册/改写系统 `dsh://` 协议关联（脚本启动前后各读一次注册表比对）；脚本还会核对本次启动新出现的进程在退出后不残留。
+- 为什么不能用 Chromium 开关隔离：`--user-data-dir=<路径>` 会被该可执行文件拒绝（`bad option: --user-data-dir=…`）；而 `desktop` 这个保留 Profile 名被普通 `dsh` CLI 拒绝（`error: profile "desktop" is managed exclusively by the Electron application`），只有应用内的桌面 CLI（`…\dsh-desktop-host\lib\cli.js`，带 `manageDesktopProfile: true`）能管理它。所以隔离核对走的是「另一套 Home + 另一个 Profile 名 + 直接启动桌面宿主进程」。
+
+核对范围与边界：
+
+- 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、退出后无残留进程、协议关联未被改写。
+- 未覆盖：Electron 窗口里渲染出来的面板外观与交互（需要真正启动会占用 userData 单实例锁的桌面应用），以及宿主内更新/退出检查等只在 Electron 主进程可达的能力。

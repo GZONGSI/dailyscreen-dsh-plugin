@@ -1,0 +1,60 @@
+{
+  "name": "dailyscreen-plugin",
+  "version": "0.1.0",
+  "description": "DailyScreen Lite 的 DSH 插件：工作台面板、隔离的 Python 领域 Core worker 与最小可信调用闭环",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "icon": "icon.svg",
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.2-rc.1"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "python/pyproject.toml",
+    "python/src/**/*.py",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json"
+  ],
+  "scripts": {
+    "setup": "pnpm install && npm run python:prepare",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --test --test-reporter=spec \"tests/*.test.ts\"",
+    "test:python": "python -m unittest discover -s python/tests -v",
+    "python:prepare": "node scripts/prepare-python.mjs",
+    "pack:plugin": "node scripts/pack.mjs",
+    "host:profile": "node scripts/isolated-host.mjs profile",
+    "host:install": "node scripts/isolated-host.mjs install",
+    "host:start": "node scripts/isolated-host.mjs start",
+    "host:verify": "node scripts/isolated-host.mjs verify",
+    "desktop:verify": "node scripts/isolated-desktop.mjs verify"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "@types/react": "~18.3.1",
+    "esbuild": "^0.25.0",
+    "react": "^18.2.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,30 @@
+"""Host ↔ Core 的 JSONL 协议常量（版本 1）。
+
+TypeScript 侧真源在 src/contracts/protocol.ts；本文件必须与它逐字段一致，
+tests/test_protocol_parity.py 会核对关键常量与帧形状。
+"""
+
+from __future__ import annotations
+
+PROTOCOL_VERSION = 1
+MAX_FRAME_BYTES = 1024 * 1024
+
+READY_TYPE = "ready"
+CAPABILITIES = ("read", "execute", "receipt")
+READ_KINDS = ("system.status",)
+COMMANDS = ("smoke.echo",)
+
+#: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。
+WORKER_LOCK = "worker.lock"
+
+# 错误码：路由层按这些码决定 HTTP 状态与下一步提示。
+ERR_INVALID_INPUT = "invalid-input"
+ERR_INVALID_REQUEST_ID = "invalid-request-id"
+ERR_INVALID_COMMAND = "invalid-command"
+ERR_UNKNOWN_COMMAND = "unknown-command"
+ERR_UNKNOWN_READ_KIND = "unknown-read-kind"
+ERR_UNKNOWN_METHOD = "unknown-method"
+ERR_RECEIPT_NOT_FOUND = "receipt-not-found"
+ERR_REQUEST_CONFLICT = "request-conflict"
+ERR_PROTOCOL = "protocol"
+ERR_INTERNAL = "internal"
