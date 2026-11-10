@@ -5,12 +5,16 @@
  * 这里验证停用后再启用时**真的还能调用**——尤其是旧 worker 的收尾与新 worker 的抢锁不能打架。
  */
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import path from 'node:path'
 import { after, test } from 'node:test'
 
 import { API_PREFIX } from '../src/contracts/api.ts'
 import { apply } from '../src/index.ts'
-import { createLocalSubprocess, makeTempDir, removeDir, workerPython } from './harness.ts'
+import { CoreClientError } from '../src/host/core-client.ts'
+import { PluginRuntime } from '../src/host/runtime.ts'
+import { createLocalSubprocess, makeTempDir, removeDir, repoRoot, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
 
@@ -101,6 +105,37 @@ test('停用后同一数据目录再启用，跨进程调用仍然成功', async
     for (const dispose of disposers.splice(0)) dispose()
     await new Promise((resolve) => setTimeout(resolve, 800))
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('首次调用还在准备时被停用，不会再启动 worker', async () => {
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const lockPath = path.join(dataDir, 'worker.lock')
+  // 直接驱动 PluginRuntime：HTTP 层的 disposer 会先撤掉路由，
+  // 反而测不到「handler 已经在跑、准备期间被停用」这条路径。
+  const runtime = new PluginRuntime({
+    pluginRoot: repoRoot,
+    version: '0.0.0',
+    config: { dataDir, python: workerPython() },
+    subprocess: createLocalSubprocess(),
+  })
+  try {
+    const inflight = runtime
+      .execute({ requestId: 'race-1', command: { name: 'smoke.echo', input: { message: '准备期间停用' } } }, { id: 'test' })
+      .then(() => null, (error: unknown) => error)
+    await runtime.dispose()
+
+    const error = await inflight
+    assert.ok(error instanceof CoreClientError, `应当被拒绝，实际 ${String(error)}`)
+    assert.equal(error.code, 'disposed')
+
+    // 关键：停用之后不能留下 worker 与锁。
+    assert.equal(existsSync(lockPath), false, '停用后不该留下活动锁')
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.equal(existsSync(lockPath), false, '也不该有迟到的 worker 抢锁')
+  } finally {
+    await runtime.dispose()
   }
 })
 

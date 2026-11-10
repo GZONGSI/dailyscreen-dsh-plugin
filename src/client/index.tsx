@@ -1,6 +1,6 @@
 /**
- * DailyScreen 插件 client 半体：在「设置 → 插件」里加一个 DailyScreen 标签页，
- * 显示运行准备状态，并提供一次真实的核心调用入口。
+ * DailyScreen 插件 client 半体：在侧栏加一个 DailyScreen 条目，主区域面板显示运行准备状态，
+ * 并提供一次真实的核心调用入口。
  * @module client
  */
 
@@ -11,14 +11,15 @@ import { API_PREFIX, type ErrorResponse, type ExecuteResponse, type ReceiptRespo
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
 interface SlotRegistration {
   name: string
-  id: string
+  id?: string
+  key?: string
   order?: number
   label?: string | (() => string)
 }
 
 interface ClientSlots {
   inject(key: string, callback: () => () => void): () => void
-  register(options: SlotRegistration, component: (props: Record<string, never>) => React.ReactNode): () => void
+  register(options: SlotRegistration, component: (props: Record<string, unknown>) => React.ReactNode): () => void
 }
 
 interface ClientContext {
@@ -26,8 +27,14 @@ interface ClientContext {
   effect(callback: () => () => void, label?: string): unknown
 }
 
-/** 设置页插件区的槽位。 */
-const SLOT_KEY = 'settings.plugins.tab'
+/** 侧栏条目与它打开的主面板共用同一个 id。 */
+const PANEL_ID = 'dailyscreen'
+
+/** 侧栏的全局面板图标槽位（list，id 与主面板 key 对应）。 */
+const SIDEBAR_SLOT = 'sidebar.panellist'
+
+/** 主区域的 keyed 面板槽位（key 是侧栏条目 id）。 */
+const MAIN_SLOT = 'main'
 
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
@@ -74,7 +81,8 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: '12px',
-    padding: '4px 2px',
+    padding: '20px 24px',
+    maxWidth: '760px',
     color: 'var(--dsw-alias-text-primary, inherit)',
     fontSize: '13px',
     lineHeight: '1.6',
@@ -265,16 +273,42 @@ function DailyScreenPanel(): React.ReactElement {
   )
 }
 
+/** 侧栏条目的图标（尺寸与选中态由宿主传入）。 */
+function DailyScreenIcon(props: { size?: number; active?: boolean }): React.ReactElement {
+  const size = props.size ?? 18
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={props.active === true ? 2 : 1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M7 20h10" />
+      <path d="M7 8.5h4l2 3 2-5 2 2h0" />
+    </svg>
+  )
+}
+
 /**
- * client 半体加载入口。
+ * client 半体加载入口：在侧栏加一个 DailyScreen 条目，点击后在主区域打开工作台。
  * @param ctx - 宿主 client 上下文。
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
-      ctx.slots.inject(SLOT_KEY, () =>
-        ctx.slots.register({ name: SLOT_KEY, id: 'dailyscreen', order: 40, label: 'DailyScreen' }, DailyScreenPanel),
+      ctx.slots.inject(SIDEBAR_SLOT, () =>
+        ctx.slots.register({ name: SIDEBAR_SLOT, id: PANEL_ID, order: 40, label: () => 'DailyScreen' }, DailyScreenIcon),
       ),
+    'dailyscreen:sidebar',
+  )
+  ctx.effect(
+    () => ctx.slots.inject(MAIN_SLOT, () => ctx.slots.register({ name: MAIN_SLOT, key: PANEL_ID }, DailyScreenPanel)),
     'dailyscreen:panel',
   )
 }

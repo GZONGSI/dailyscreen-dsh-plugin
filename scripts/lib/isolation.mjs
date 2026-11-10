@@ -32,6 +32,19 @@ export function createReporter(label) {
       else bad(message)
       return Boolean(condition)
     },
+    /**
+     * 前置条件断言：不满足就记录失败并**立刻抛出**。
+     * 用于「不满足就必须停下」的项（宿主版本不符、缺少打包产物等），
+     * 避免脚本把后面的安装/启动继续跑完，让人误以为验证通过。
+     */
+    require(condition, message) {
+      if (condition) {
+        ok(message)
+        return true
+      }
+      bad(message)
+      throw new Error(message)
+    },
     /** 收尾：打印失败清单并返回退出码。 */
     finish(successMessage) {
       if (failures.length === 0) {

@@ -200,6 +200,8 @@ export class PluginRuntime {
 
   async #readyClient(): Promise<CoreClient> {
     const preparation = await this.prepare()
+    // 准备是异步的：这期间插件可能已经被停用，此时不能再造 worker。
+    if (this.#disposed) throw new CoreClientError('disposed', '插件已停用：运行准备期间被取消')
     if (!preparation.ready) {
       throw new CoreClientError(
         'not-ready',
@@ -210,6 +212,12 @@ export class PluginRuntime {
     if (client === null) throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
     // 首次业务使用才启动 worker：插件启用时不占进程，启用即启动会拖慢宿主启动。
     if (client.runtime.phase !== 'ready') await client.start()
+    if (this.#disposed) {
+      // 启动也是异步的：停用先到就把刚起来的实例收掉，别让它留到下一次启用。
+      if (this.#client === client) this.#client = null
+      await client.stop().catch(() => undefined)
+      throw new CoreClientError('disposed', '插件已停用：worker 启动过程中被取消')
+    }
     return client
   }
 

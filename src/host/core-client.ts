@@ -289,8 +289,9 @@ export class CoreClient {
       throw error instanceof CoreClientError ? error : new CoreClientError('spawn-failed', messageOf(error))
     }
     this.#runtime.phase = 'starting'
+    let handle: SubprocessHandle | null = null
     try {
-      const handle = this.#spawn()
+      handle = this.#spawn()
       await this.#awaitReady(handle)
     } catch (error) {
       const failure = error instanceof CoreClientError ? error : new CoreClientError('spawn-failed', messageOf(error))
@@ -302,7 +303,8 @@ export class CoreClient {
         unexpected: true,
         reason: failure.message,
       }
-      this.#terminateHandle()
+      // 必须等旧进程真的退出再放锁：否则紧接着的重试会与新进程并存两个 worker。
+      await this.#discardHandle(handle)
       this.#releaseClaim()
       throw failure
     }
@@ -324,9 +326,15 @@ export class CoreClient {
       }
       this.#stderr.push(chunk)
     })
+    // 管道关闭只会以异步 error 事件出现：同步 try/catch 抓不到 EPIPE，
+    // 不接住就会变成宿主进程的未捕获异常。
+    handle.stdin?.on('error', (error: Error) => {
+      this.#log(`worker stdin 出错：${error.message}`)
+      this.#rejectPending(new CoreClientError('write-failed', `写入 worker stdin 失败：${error.message}`))
+    })
     void handle.done.then(
-      (outcome) => this.#onExit(outcome),
-      () => this.#onExit({ exitCode: null, signal: null }),
+      (outcome) => this.#onExit(handle, outcome),
+      () => this.#onExit(handle, { exitCode: null, signal: null }),
     )
     return handle
   }
@@ -415,7 +423,9 @@ export class CoreClient {
     }
   }
 
-  #onExit(outcome: SubprocessOutcome): void {
+  #onExit(handle: SubprocessHandle, outcome: SubprocessOutcome): void {
+    // 迟到的退出回调（例如启动失败后已经换了新 handle）不能动当前状态。
+    if (this.#handle !== handle) return
     this.#channel?.close()
     this.#channel = null
     this.#handle = null
@@ -453,17 +463,23 @@ export class CoreClient {
     if (unexpected) this.#log('worker 意外退出且已达重启上限，等用户显式重试')
   }
 
-  #terminateHandle(): void {
-    const handle = this.#handle
-    this.#channel?.close()
-    this.#channel = null
-    this.#handle = null
+  /** 丢弃一个（可能是启动失败的）handle：终止并**等它真的退出**，再让出状态。 */
+  async #discardHandle(handle: SubprocessHandle | null): Promise<void> {
     if (handle === null) return
+    if (this.#handle === handle) {
+      this.#channel?.close()
+      this.#channel = null
+      this.#handle = null
+    }
     try {
       handle.terminate()
     } catch {
       // 已经退出
     }
+    const exited = await handle
+      .waitForExit(AbortSignal.timeout(this.#options.shutdownTimeoutMs))
+      .catch(() => false)
+    if (!exited) this.#log('worker 未在超时内退出，放锁后可能残留进程')
   }
 
   /** 同时在进程内登记表与数据目录锁文件上占位；锁用独占创建，跨进程也只有一个赢家。 */

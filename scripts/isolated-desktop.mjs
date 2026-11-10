@@ -60,7 +60,7 @@ const EXECUTE = '/dailyscreen/api/execute'
 const RECEIPT = '/dailyscreen/api/receipt'
 
 const reporter = createReporter('desktop')
-const { step, ok, bad, assert } = reporter
+const { step, ok, bad, assert, require } = reporter
 
 /** 桌面隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在 `.local/dev-desktop/` 内。 */
 function dshEnv() {
@@ -100,16 +100,40 @@ function listeningPorts(pid) {
   return ports
 }
 
-/** 系统 `dsh://` 协议关联的当前目标；未注册时为 null。 */
+/**
+ * 系统 `dsh://` 协议关联的当前目标。
+ *
+ * 真实 `reg query … /ve` 的输出行形如 `    (Default)    REG_SZ    "…exe" "%1"`——
+ * 值名在最前、类型列在中间，所以不能用 `startsWith('REG_SZ')` 判断。
+ * 未注册、读取失败、解析失败必须分开返回，否则「两边都读不到」会被误判成「没变化」。
+ */
 function protocolRegistration() {
   const result = spawnSync('reg', ['query', PROTOCOL_KEY, '/ve'], { encoding: 'utf8' })
-  if (result.status !== 0) return null
-  const line = (result.stdout ?? '')
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .filter((value) => value.startsWith('REG_SZ'))
-    .pop()
-  return line === undefined ? null : line.replace(/^REG_SZ\s+/, '')
+  const stdout = result.stdout ?? ''
+  const stderr = result.stderr ?? ''
+  if (result.status !== 0) {
+    const combined = `${stdout}${stderr}`
+    if (/unable to find|找不到|未能找到/i.test(combined)) return { state: 'unregistered' }
+    const detail = combined.trim().split(/\r?\n/)[0] ?? `reg 退出码 ${String(result.status)}`
+    return { state: 'error', detail }
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /(?:^|\s)REG_SZ\s+(.*)$/.exec(line.trim())
+    if (match !== null) return { state: 'registered', value: match[1].trim() }
+  }
+  return { state: 'unparsed', detail: stdout.trim().split(/\r?\n/).join(' | ') }
+}
+
+function describeRegistration(registration) {
+  if (registration.state === 'registered') return `已注册 → ${registration.value}`
+  if (registration.state === 'unregistered') return '未注册'
+  return `${registration.state}：${registration.detail ?? '无详情'}`
+}
+
+/** 只有状态一致（且都注册到同一目标）才算没被改写。 */
+function sameRegistration(before, after) {
+  if (before.state !== after.state) return false
+  return before.state !== 'registered' || before.value === after.value
 }
 
 function checkInstallation() {
@@ -128,7 +152,7 @@ function checkInstallation() {
   if (!hasExe || !hasHost) throw new Error('桌面端安装不完整，无法继续')
   // 桌面端自带的宿主版本以 asar 内的 dsh/package.json 为准（全局 npm CLI 未必同版本）。
   const bundled = JSON.parse(readAsarText(asarPath, 'dsh/package.json'))
-  assert(bundled.version === lock.dsh, `桌面宿主版本 ${bundled.version} 与锁定值 ${lock.dsh} 一致`)
+  require(bundled.version === lock.dsh, `桌面宿主版本 ${bundled.version} 与锁定值 ${lock.dsh} 一致`)
   ok(`桌面宿主 CLI 入口：app.asar:dsh/lib/bin.js（插件管理走 app.asar:dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js）`)
   const versions = JSON.parse(readFileSync(path.join(resourcesDir, 'runtime', 'versions.json'), 'utf8'))
   console.log(`   运行时版本：node ${versions.node ?? '?'} / pnpm ${versions.pnpm ?? '?'}；锁定宿主 ${lock.dsh}`)
@@ -264,7 +288,16 @@ async function exercise(label) {
     assert(gone, `${label}：worker 随之退出（pid ${facts.workerPid}）`)
     assert(await waitFor(() => session.newPids().length === 0, 15_000), `${label}：没有残留的受管进程`)
     const after = protocolRegistration()
-    assert(after === before, `${label}：系统 dsh:// 协议关联未被改写（${after ?? '未注册'}）`)
+    // 读不到 / 解析不了都不能算「没变化」：那只是没看见，不是没发生。
+    require(
+      before.state === 'registered' || before.state === 'unregistered',
+      `${label}：启动前能读到 dsh:// 关联状态（${describeRegistration(before)}）`,
+    )
+    require(
+      after.state === 'registered' || after.state === 'unregistered',
+      `${label}：停止后能读到 dsh:// 关联状态（${describeRegistration(after)}）`,
+    )
+    assert(sameRegistration(before, after), `${label}：系统 dsh:// 协议关联未被改写（${describeRegistration(after)}）`)
   }
   return facts
 }

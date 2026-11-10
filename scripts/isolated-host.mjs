@@ -24,6 +24,7 @@ import {
   waitFor,
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
+import { verifyWorkbench } from './lib/browser.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -44,7 +45,7 @@ const cliEntry = dshCliEntry()
 const needles = [`${devRoot}${path.sep}`, `--profile ${profile}`]
 
 const reporter = createReporter('host')
-const { step, ok, bad, assert } = reporter
+const { step, ok, bad, assert, require } = reporter
 
 /** 隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在隔离根内。 */
 function dshEnv() {
@@ -78,14 +79,13 @@ function checkTargets() {
   ok(`插件数据目录：${dataDir}`)
   ok(`隔离 profile：${profile}（${dsh.profileDir}）`)
   const version = hostVersion()
-  assert(version === lock.dsh, `宿主版本 ${version} 与锁定值 ${lock.dsh} 一致`)
-  const cliOk = existsSync(cliEntry)
-  assert(cliOk, `dsh CLI 入口：${cliEntry}`)
-  if (!cliOk) throw new Error('找不到 dsh CLI 入口，无法继续')
+  // 版本不符就停下：拿别的宿主跑出来的结果不能当作锁定版本的验证。
+  require(version === lock.dsh, `宿主版本 ${version} 与锁定值 ${lock.dsh} 一致`)
+  require(existsSync(cliEntry), `dsh CLI 入口：${cliEntry}`)
   const python = venvPython(devRoot)
   assertInsideDev(devRoot, python, 'Python 解释器')
   ok(`Python 解释器：${existsSync(python) ? python : `${python}（尚未创建，先运行 pnpm run python:prepare）`}`)
-  assert(existsSync(dsh.tarball), `插件包已打包：${dsh.tarball}（缺失时先运行 pnpm run pack:plugin）`)
+  require(existsSync(dsh.tarball), `插件包已打包：${dsh.tarball}（缺失时先运行 pnpm run pack:plugin）`)
 }
 
 const STATUS = '/dailyscreen/api/status'
@@ -208,7 +208,8 @@ async function exercise(label) {
       }
     }
 
-    // 浏览器半体：像浏览器那样用一次性 token 换 cookie，再确认宿主把本插件的客户端资源发了出来。
+    // 浏览器半体：像浏览器那样用一次性 token 换 cookie，确认宿主发出了本插件的客户端资源；
+    // 再让真实的 headless 浏览器点开工作台、点一次调用，核对页面上的结果。
     const token = accessToken(session.stdout)
     if (token === null) {
       bad(`${label}：宿主没有打印访问 token，无法核对页面`)
@@ -221,8 +222,8 @@ async function exercise(label) {
         const bundle = await authenticatedGet(origin, token, comboPath)
         assert(bundle.status === 200, `${label}：客户端半体可下载（HTTP ${bundle.status}）`)
         assert(bundle.body.includes(`id: "${packageName}"`), `${label}：客户端半体是宿主约定的模块形态`)
-        assert(bundle.body.includes('settings.plugins.tab'), `${label}：客户端半体注册设置里的插件页签`)
       }
+      await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
     }
   } finally {
     step(`${label}：停止宿主并核对收尾`)

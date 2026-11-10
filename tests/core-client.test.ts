@@ -6,9 +6,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { after, test } from 'node:test'
 
 import { CoreClient, CoreClientError } from '../src/host/core-client.ts'
+import type { SubprocessHandle, SubprocessService } from '../src/host/subprocess.ts'
 import { createLocalSubprocess, isAlive, makeTempDir, removeDir, repoRoot, waitFor, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
@@ -192,4 +194,89 @@ test('握手失败会放掉锁，同一个数据目录随后仍能启动', async
   } finally {
     await healthy.stop()
   }
+})
+
+test('握手失败后立刻重试：旧进程的迟到退出不会破坏新 worker', async () => {
+  const dataDir = newDataDir()
+  const lockPath = path.join(dataDir, 'worker.lock')
+  const real = createLocalSubprocess()
+  let spawned = 0
+  // 第一次 spawn 给一个「迟迟不退出」的假 worker：握手失败、等待退出超时，
+  // 它会在新 worker 起来之后才退出——这正是会串台的窗口。
+  const subprocess: SubprocessService = {
+    spawn(spec) {
+      spawned += 1
+      if (spawned === 1) {
+        return real.spawn({ ...spec, argv: [process.execPath, '-e', 'setTimeout(() => {}, 400)'] })
+      }
+      return real.spawn(spec)
+    },
+  }
+  const client = newClient(dataDir, { subprocess, shutdownTimeoutMs: 50 })
+  try {
+    await assert.rejects(client.start())
+    assert.equal(client.runtime.phase, 'failed')
+
+    await client.start()
+    assert.equal(client.runtime.phase, 'ready')
+    const workerPid = pidOf(client)
+
+    // 等旧进程真的退出（400ms 之后），它的 done 回调必须被忽略。
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    assert.equal(client.runtime.phase, 'ready', '迟到的退出回调不能把新 worker 判成失败')
+    assert.equal(pidOf(client), workerPid)
+    assert.equal(isAlive(workerPid), true)
+
+    const status = await client.read('system.status')
+    assert.equal(status.workerPid, workerPid, '新 worker 仍然能正常应答')
+    assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).pid, workerPid)
+  } finally {
+    await client.stop()
+  }
+})
+
+test('worker 的 stdin 异步出错时拒绝等待中的请求，而不是抛出未捕获异常', async () => {
+  const dataDir = newDataDir()
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  let settleDone: (outcome: { exitCode: number | null; signal: NodeJS.Signals | null }) => void = () => {}
+  const done = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    settleDone = resolve
+  })
+  const handle: SubprocessHandle = {
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    done,
+    terminate() {
+      settleDone({ exitCode: null, signal: 'SIGTERM' })
+    },
+    waitForExit: () => Promise.resolve(false),
+  }
+  const client = newClient(dataDir, { subprocess: { spawn: () => handle }, shutdownTimeoutMs: 100 })
+  const starting = client.start()
+  // 让握手帧先到：否则错误只会落在启动阶段，测不到「请求在途」这条路径。
+  stdout.write(`${JSON.stringify({
+    type: 'ready',
+    protocol: 1,
+    pid: 4_242,
+    dataDir,
+    dbPath: path.join(dataDir, 'dailyscreen.sqlite3'),
+    schemaVersion: 2,
+    python: '3.14.6',
+    capabilities: ['read', 'execute', 'receipt'],
+  })}\n`)
+  await starting
+  assert.equal(client.runtime.phase, 'ready')
+
+  const pending = client.read('system.status')
+  // 等请求真的挂上等待表（read → start → 写帧是异步的），再来模拟管道异步报错。
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  stdin.emit('error', new Error('EPIPE: broken pipe'))
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof CoreClientError)
+    assert.equal(error.code, 'write-failed')
+    return true
+  })
+  await client.stop()
 })

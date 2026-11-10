@@ -1,8 +1,8 @@
 /**
  * 客户端半体的运行时验证：真的用 esbuild 打出浏览器包，在 vm 里按宿主约定执行，
- * 断言它确实注册了 `settings.plugins.tab`，并且 disposer 会把注册交还。
+ * 断言它注册了侧栏条目与主面板两条槽位，并且 disposer 会把注册交还。
  *
- * 只读源码字符串（`includes('settings.plugins.tab')`）证明不了任何运行时行为，
+ * 只读源码字符串（`includes('sidebar.panellist')`）证明不了任何运行时行为，
  * 所以这里把产物跑一遍——这也是「面板注册」这条验收能被自动化核对的原因。
  */
 import assert from 'node:assert/strict'
@@ -16,8 +16,8 @@ import { build } from 'esbuild'
 import { repoRoot } from './harness.ts'
 
 interface Registration {
-  key: string
-  options: { name?: string; id?: string; order?: number }
+  name: string
+  options: { name?: string; id?: string; key?: string; order?: number; label?: unknown }
   component: unknown
 }
 
@@ -85,7 +85,7 @@ function createHarness() {
       }
     },
     register(options: Registration['options'], component: unknown): () => void {
-      const registration: Registration = { key: options.name ?? '', options, component }
+      const registration: Registration = { name: options.name ?? '', options, component }
       registrations.push(registration)
       return () => {
         const index = registrations.indexOf(registration)
@@ -142,7 +142,27 @@ function createHarness() {
   }
 }
 
-test('客户端半体在假宿主里注册插件页签，并随停用交还', async () => {
+/** 断言：侧栏一条 + 主面板一条，且都指向同一个 id。 */
+function expectWorkbench(registrations: Registration[]): void {
+  assert.equal(registrations.length, 2, '应当注册侧栏条目与主面板各一条')
+  const names = registrations.map((entry) => entry.name).sort()
+  assert.deepEqual(names, ['main', 'sidebar.panellist'])
+
+  const sidebar = registrations.find((entry) => entry.name === 'sidebar.panellist')
+  assert.ok(sidebar !== undefined)
+  assert.equal(sidebar.options.id, 'dailyscreen')
+  assert.equal(sidebar.options.order, 40)
+  assert.equal(typeof sidebar.options.label, 'function')
+  assert.equal((sidebar.options.label as () => string)(), 'DailyScreen')
+  assert.equal(typeof sidebar.component, 'function')
+
+  const panel = registrations.find((entry) => entry.name === 'main')
+  assert.ok(panel !== undefined)
+  assert.equal(panel.options.key, 'dailyscreen', '侧栏 id 与主面板 key 必须一致，否则点了不打开')
+  assert.equal(typeof panel.component, 'function')
+}
+
+test('客户端半体在假宿主里注册侧栏条目与主面板，并随停用交还', async () => {
   const code = await bundleClient()
 
   // 1) 真实构建产物：必须按宿主约定自注册，并带正确的包名与 apply。
@@ -158,10 +178,7 @@ test('客户端半体在假宿主里注册插件页签，并随停用交还', as
   assert.ok(startup !== undefined)
 
   startup(shipped.context)
-  assert.equal(shipped.registrations.length, 1, '应当只注册一个页签')
-  assert.equal(shipped.registrations[0]?.key, 'settings.plugins.tab')
-  assert.equal(shipped.registrations[0]?.options.id, 'dailyscreen')
-  assert.equal(typeof shipped.registrations[0]?.component, 'function')
+  expectWorkbench(shipped.registrations)
 
   for (const effect of shipped.effects) effect.dispose?.()
   assert.equal(shipped.registrations.length, 0, '停用后注册必须交还')
@@ -175,5 +192,5 @@ test('客户端半体在假宿主里注册插件页签，并随停用交还', as
   assert.ok(freshModule !== null)
   assert.equal(typeof freshModule.apply, 'function')
   freshModule.apply?.(fresh.context)
-  assert.equal(fresh.registrations[0]?.key, 'settings.plugins.tab')
+  expectWorkbench(fresh.registrations)
 })

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -107,10 +107,36 @@ test('真实子进程先抢到锁时，本进程必须 busy', async () => {
   assert.equal(readLock(dir)?.hostPid, process.pid)
 })
 
-test('锁文件不可解析时按陈旧处理，不让坏文件卡住启动', () => {
+test('正在发布的空锁不能被当成陈旧锁删掉', () => {
   const dir = makeDir()
-  writeFileSync(join(dir, 'worker.lock'), '{坏掉的 JSON', 'utf8')
+  // 独占创建成功、但内容还没落盘的瞬间：读不到，可它确实是别人的活动锁。
+  writeFileSync(join(dir, 'worker.lock'), '', 'utf8')
+
+  assert.equal(readLock(dir), null)
+  assert.throws(() => claimLock(dir, 'now'), LockBusyError, '发布窗口内必须按占用处理')
+  assert.equal(readFileSync(join(dir, 'worker.lock'), 'utf8'), '', '不能删别人的活动锁')
+})
+
+test('过了宽限期仍是空锁/坏锁，才按陈旧锁接管', () => {
+  const dir = makeDir()
+  const lockPath = join(dir, 'worker.lock')
+  writeFileSync(lockPath, '{坏掉的 JSON', 'utf8')
+  const old = (Date.now() - 60_000) / 1000
+  utimesSync(lockPath, old, old)
+
   assert.equal(readLock(dir), null)
   assert.equal(claimLock(dir, 'now'), null)
-  assert.equal(JSON.parse(readFileSync(join(dir, 'worker.lock'), 'utf8')).hostPid, process.pid)
+  assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).hostPid, process.pid)
+})
+
+test('写锁采用原子替换：不留临时文件，读者看不到空文件', () => {
+  const dir = makeDir()
+  claimLock(dir, 'now')
+  writeLockOwner(dir, { pid: 424_242, hostPid: process.pid, startedAt: 'now' })
+
+  assert.equal(readLock(dir)?.pid, 424_242)
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.includes('worker.lock')),
+    ['worker.lock'],
+  )
 })

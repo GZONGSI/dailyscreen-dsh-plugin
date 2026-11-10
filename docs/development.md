@@ -63,7 +63,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `Settings → Plugins` 的 `settings.plugins.tab` 插槽注册一个 `DailyScreen` 页签。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板（与宿主自带的插件管理器、定时任务完全同构），打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -100,14 +100,13 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写。
 
-进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 只注册一个 `settings.plugins.tab`、disposer 会把注册交还。
+进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 注册了 `sidebar.panellist`（id `dailyscreen`）与 `main`（key `dailyscreen`）这一对、disposer 会把两处注册都交还。
 
-浏览器侧也核到「宿主真的把面板半体发给了浏览器」：`GET /?token=<一次性 token>` 返回 303 并写下 `dsh-auth-*` cookie（`HttpOnly; SameSite=Strict`），带 cookie 取 `/` 得 200；页面把插件客户端半体合进 `plugins/??<id>/client.js,…&rev=<hash>` 组合清单，清单地址再取一次是 200，内容里有 `id: "dailyscreen-plugin"` 与 `settings.plugins.tab`。注意单独取 `plugins/<id>/client.js` 需要清单里的 `rev`，缺了就是 404——核对脚本按浏览器的方式取组合地址（`scripts/lib/isolation.mjs` 的 `comboResourcePath`）。
+浏览器侧不只看字符串：`scripts/lib/browser.mjs` 用 headless Edge/Chrome（独立资料目录 `<隔离根>/browser-profile`，CDP 走 `--remote-debugging-port`）打开带一次性 token 的页面，关掉入场弹窗，点侧栏的 `DailyScreen` 条目，等主区域出现面板，再点「执行一次测试调用」，核对页面上出现 `committed`/`replayed` 的回执与 Python Core 的回显，并断言页面没有未捕获异常。字符串层面的诊断仍在（`GET /?token=` → 303 + `dsh-auth-*` cookie → `/` 200；组合清单 `plugins/??<id>/client.js,…&rev=<hash>` 及其内含 `id: "dailyscreen-plugin"`）：单独取 `plugins/<id>/client.js` 必须带清单里的 `rev`，缺了就是 404。
 
 尚未覆盖（留给后续工单，不阻塞本票）：
 
-- 浏览器里真正渲染出来的面板外观与交互：已核到「半体送达、模块形态与页签注册正确」，但没有驱动真实浏览器去点按钮、看布局。
-- Electron 窗口内的面板渲染与 userData/单实例锁隔离（桌面核对走的是同一宿主入口的 Node 模式，不进 Electron 浏览器进程）。
+- Electron 窗口内的面板渲染与 userData/单实例锁隔离（桌面核对走的是同一宿主入口的 Node 模式，不进 Electron 浏览器进程），见下节的三条实测限制。
 
 
 ## 桌面端核对
@@ -123,9 +122,10 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 - 隔离根 `.local/dev-desktop/`（独立 Home、web 模板 Profile `dailyscreen-desktop`、独立数据目录与解释器）。
 - 因为不进入 Electron 浏览器进程，**完全不碰 Electron userData**，也不注册/改写系统 `dsh://` 协议关联（脚本启动前后各读一次注册表比对）；脚本还会核对本次启动新出现的进程在退出后不残留。
-- 为什么不能用 Chromium 开关隔离：`--user-data-dir=<路径>` 会被该可执行文件拒绝（`bad option: --user-data-dir=…`）；而 `desktop` 这个保留 Profile 名被普通 `dsh` CLI 拒绝（`error: profile "desktop" is managed exclusively by the Electron application`），只有应用内的桌面 CLI（`…\dsh-desktop-host\lib\cli.js`，带 `manageDesktopProfile: true`）能管理它。所以隔离核对走的是「另一套 Home + 另一个 Profile 名 + 直接启动桌面宿主进程」。
+- 为什么不能用 Chromium 开关隔离 userData：该可执行文件把 `argv` 交给 Node 解析，`--user-data-dir=<路径>`（含双参数形式）直接报 `bad option: --user-data-dir=…`（exit 9），`-- --user-data-dir=…` 会被当成脚本路径报 `Cannot find module`（exit 1），`--remote-debugging-port` 同样 `bad option`；覆盖 `APPDATA`/`LOCALAPPDATA` 也不管用——Windows 已知文件夹 API 不读环境变量，应用仍用日用的 `%APPDATA%\@deepseek-ai\dsh-desktop`，于是撞上日用实例的单实例锁，43–66ms 内 exit 0 退出（`lib/main.js` 用 `requestSingleInstanceLock()` 判定，且没有 `app.setPath('userData', …)`）。所以在「不新增 Windows 用户、不停日用实例」的前提下，窗口级隔离不可达。
+- 同理，`desktop` 这个保留 Profile 名被普通 `dsh` CLI 拒绝（`error: profile "desktop" is managed exclusively by the Electron application`），只有应用内的桌面 CLI（`…\dsh-desktop-host\lib\cli.js`，带 `manageDesktopProfile: true`）能管理它。所以隔离核对走的是「另一套 Home + 另一个 Profile 名 + 直接启动桌面宿主进程」。
 
 核对范围与边界：
 
-- 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、退出后无残留进程、协议关联未被改写。
-- 未覆盖：Electron 窗口里渲染出来的面板外观与交互（需要真正启动会占用 userData 单实例锁的桌面应用），以及宿主内更新/退出检查等只在 Electron 主进程可达的能力。
+- 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、客户端半体随插件装入桌面 Profile、退出后无残留进程、协议关联未被改写；宿主版本以 asar 内 `dsh/package.json` 为准，必须与 `host-lock.json` 的 `dsh` 一致。
+- 未覆盖：Electron 窗口里渲染出来的面板外观与交互（原因见上：userData 与单实例锁无法隔离），以及只在 Electron 主进程可达的能力（更新/退出检查等）。要补这一层，需要在独立的 Windows 用户或独立测试机上跑，别在日用实例旁边做。
