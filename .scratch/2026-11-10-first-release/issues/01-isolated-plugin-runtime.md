@@ -9,7 +9,7 @@
 - [x] 使用锁定的官方宿主与实际插件包，具备可重复的环境准备、类型检查、构建、安装和测试启动入口；核心业务尚未迁入时也能验证实际跨进程调用。
       — `pnpm run setup/typecheck/build/test/test:python/pack:plugin` 与 `host:{profile,install,start,verify}`、`desktop:verify`；`host-lock.json` 固定宿主 `0.2.2-rc.1`，脚本启动前比对 `dsh --version`。安装前先移除旧依赖再装刚打的 tarball，避免 pnpm 复用旧副本。
 - [x] 验证独立 Home/Profile、插件数据与 Python 环境；Web 使用独立浏览器上下文和端口，Desktop 隔离 userData 与进程；会改系统协议关联的启动另用隔离测试环境或已核验的无改写方式。
-      — Web：独立 `DSH_HOME`（`.local/dev/.dsh`）、Profile `dailyscreen-dev`、数据目录、隔离 venv、`--port 0`；核对脚本用 **headless Edge/Chrome + 独立资料目录 `.local/dev/browser-profile`** 打开页面、点侧栏 `DailyScreen`、点「执行一次测试调用」并核对页面上的回执与回显（CDP，`scripts/lib/browser.mjs`）。Desktop：`.local/dev-desktop/` 独立 Home/Profile/数据/venv，用安装包内桌面宿主的同一 argv 以 Node 模式启动；**Electron userData 无法隔离，因此不进 Electron 窗口**（证据见下方「已知边界」）；`dsh://` 注册表项启动前后比对未变。
+      — Web：独立 `DSH_HOME`（`.local/dev/.dsh`）、Profile `dailyscreen-dev`、数据目录、隔离 venv、`--port 0`；核对脚本用 **headless Edge/Chrome + 独立资料目录 `.local/dev/browser-profile`** 打开页面、点侧栏 `DailyScreen`、点「执行一次测试调用」并核对页面上的回执与回显（CDP，`scripts/lib/browser.mjs`）。Desktop：隔离侧用 `.local/dev-desktop/` 独立 Home/Profile/数据/venv，以安装包内桌面宿主的同一 argv 启动（不进 Electron、不碰 userData），`dsh://` 启动前后比对未变；Electron **窗口**这一层因为 userData 无法隔离（证据见「已知边界」），改为在日用实例上临时装一次并回退，2026-11-11 已按 `docs/development.md` 的手动步骤做完并复原。
 - [x] 启动前显示并核对目标目录、宿主版本、CLI 与进程归属；测试不覆盖日用安装、配置和数据，不结束日用实例。
       — `checkTargets()` 在启动前打印隔离根、DSH Home、数据目录、Profile、CLI 入口与宿主版本；`assertInsideDev()` 拒绝任何落在隔离根之外的路径；终止进程时**按命令行归属**（命令行须含本次隔离根或 `--profile <隔离名>`），不再按进程名差集。
 - [x] Python 或基础依赖缺失时显示具体准备原因；启动失败不阻塞普通 DSH 会话，也不无限重启。
@@ -55,6 +55,7 @@
 
 **已知边界（本票未覆盖）**
 
-- **Electron 窗口级验证不可达**（三条实测）：`--user-data-dir=…` 被该可执行文件拒绝（`bad option`，双参数与 `--` 分隔形式同样失败）；覆盖 `APPDATA`/`LOCALAPPDATA` 无效（Windows 已知文件夹 API 不读环境变量，应用仍用 `%APPDATA%\@deepseek-ai\dsh-desktop`）；因此第二次启动会撞上日用实例的单实例锁并在 43–66ms 内 exit 0 退出（`lib/main.js` 的 `requestSingleInstanceLock()`，且没有 `app.setPath('userData', …)`）。要覆盖这一层，需要独立的 Windows 用户或独立测试机，不能在日用实例旁做。
-- 因此「Electron 窗口内的面板渲染」与「userData/单实例锁隔离」未核对；桌面侧核对到的是应用实际启动的那条宿主入口（同一 argv、同一 asar 入口）+ 隔离 Profile 内的安装、调用与收尾。
+- 隔离的 Electron 窗口级核对不可达（三条实测）：`--user-data-dir=…` 被该可执行文件拒绝（`bad option`，双参数与 `--` 分隔形式同样失败）；覆盖 `APPDATA`/`LOCALAPPDATA` 无效（Windows 已知文件夹 API 不读环境变量，应用仍用 `%APPDATA%\@deepseek-ai\dsh-desktop`）；因此第二次启动会撞上日用实例的单实例锁并在 43–66ms 内 exit 0 退出（`lib/main.js` 的 `requestSingleInstanceLock()`，且没有 `app.setPath('userData', …)`）。
+- 窗口这一层改为**在日用实例上临时装一次、用完即回退**（手动步骤见 `docs/development.md`「在日用实例上做一次窗口级核对」）。2026-11-11 已在官方桌面端 `0.2.2-rc.1` 上执行：`plugin_manager install_bundle` 热生效（`application: applied`、无 warning）→ 侧栏出现 `DailyScreen`、面板显示 `Python 环境就绪` 与四项检查通过 → 用 UI Automation 点「执行一次测试调用」，窗口里出现 `上次调用 … · requestId ecc1d9ba-… · 回执 committed · 回显「来自工作台的一次真实调用」`（截图 `.local/desktop-panel-call-ok.png`）→ `remove_bundle` 后路由 404、worker 退出并释放锁、五个 profile 文件 SHA256 与备份逐字节一致、`node_modules/dailyscreen-plugin` 已移除、bundles 列表复原、侧栏条目消失（截图 `.local/desktop-restored.png`）、测试数据目录已删除。整个过程没有重启应用，也没有改 `dsh://`。
+- 仍未覆盖：只在 Electron 主进程可达的能力（更新检查、退出确认），以及「多用户/干净机器上的安装」这条路径（本机只有日用实例）。
 - 宿主被强制终止时（`taskkill` 整棵进程树），worker 来不及跑自身收尾，`worker.lock` 会留下陈旧记录；下次启动按陈旧锁处理并覆盖。核对脚本断言的是「残留锁必须指向已退出进程」，而不是锁一定消失。

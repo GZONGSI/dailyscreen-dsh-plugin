@@ -128,4 +128,17 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 核对范围与边界：
 
 - 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、客户端半体随插件装入桌面 Profile、退出后无残留进程、协议关联未被改写；宿主版本以 asar 内 `dsh/package.json` 为准，必须与 `host-lock.json` 的 `dsh` 一致。
-- 未覆盖：Electron 窗口里渲染出来的面板外观与交互（原因见上：userData 与单实例锁无法隔离），以及只在 Electron 主进程可达的能力（更新/退出检查等）。要补这一层，需要在独立的 Windows 用户或独立测试机上跑，别在日用实例旁边做。
+- 隔离窗口级核对不可达（原因见上：userData 与单实例锁无法隔离）。窗口这一层只能在**日用实例上临时装一次、用完即回退**，步骤见下节；这不是可重复的核对入口，脚本也不自动做。
+
+### 在日用实例上做一次窗口级核对（手动，用完必须回退）
+
+`plugin_manager` 的安装对当前 Profile（日用 `desktop`）是**热生效**的，不需要重启应用：宿主半体的路由立刻可用，客户端半体在窗口里注册侧栏条目。因此可以临时装一次、点一遍、再卸掉。全程不用停应用，也不用重启（本机 `dsh` 与桌面应用的会话都在这个实例里）。
+
+1. 备份：把 `%USERPROFILE%\.dsh\profiles\desktop` 下的 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`、`cordis.yml`、`pnpm-workspace.yaml` 复制到 `.local/rollback/` 并记下 SHA256。
+2. 安装：`plugin_manager` 用 `install_bundle`，`target` 指 `pnpm run pack:plugin` 产出的 tarball（`file:…/.local/pkgs/dailyscreen-plugin-0.1.0.tgz`）。返回里必须是 `application: "applied"` 且 `warnings` 为空。
+3. 核对宿主半体：`GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 应 200（插件自注册路由不带 token 保护）；`POST …/execute` 应 `committed`，同 requestId 重放 `replayed`，换内容 409。
+4. 核对窗口：侧栏会出现 `DailyScreen`；用 UI Automation（`ProcessIdProperty` 找窗口 → 按名称 `Invoke` 「DailyScreen」「执行一次测试调用」）或人工点击，面板里应出现「上次调用 … 回执 committed · 回显「…」」。也可以用 `Add-Type -AssemblyName System.Windows.Forms, System.Drawing` 截图留证。
+5. 回退：`plugin_manager` 用 `remove_bundle`（`target: dailyscreen-plugin`）；随后核对 ① `/dailyscreen/api/status` 回到 404，② 没有残留的 python worker、`worker.lock` 已消失，③ 上一步备份的五个文件 SHA256 与备份一致、`node_modules/dailyscreen-plugin` 已移除、`dsh.profile.bundles` 恢复原样，④ 侧栏不再有 `DailyScreen`（注册随 effect 一并撤掉），⑤ 删掉测试产生的数据目录（默认 `<DSH_HOME>/dailyscreen`）。
+
+2026-11-11 按此步骤在官方桌面端 `0.2.2-rc.1` 上做过一次：面板显示 `Python 环境就绪` 与四项检查通过（Python 3.14.6、可写数据目录、SQLite 3.50.4、随包模块入口），点「执行一次测试调用」后窗口里出现 `上次调用 … · requestId ecc1d9ba-… · 回执 committed · 回显「来自工作台的一次真实调用」`；卸载后路由 404、worker 退出并释放锁、五个 profile 文件与备份逐字节一致、侧栏条目消失。截图留在 `.local/desktop-panel-call-ok.png`、`.local/desktop-restored.png`（不入包）。
+- 仍未覆盖：只在 Electron 主进程可达的能力（更新/退出检查等）。
