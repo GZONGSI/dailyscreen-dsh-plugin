@@ -18,7 +18,7 @@ Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助
 - Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/src/main.ts#L1297)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-上述隔离要求现在由两个脚本执行：`pnpm run host:verify`（Web，独立 Home/Profile/数据/解释器，`--port 0`）与 `pnpm run desktop:verify`（直接用安装包内的桌面宿主入口，不进入 Electron 浏览器进程，因此不碰 userData）。两者都会在启动前打印目标目录与宿主版本，只操作本次启动新出现的进程，并在结束前核对残留与协议关联未变。浏览器内面板渲染仍需独立浏览器资料目录，留待后续工单。
+上述隔离要求现在由两个脚本执行：`pnpm run host:verify`（Web，独立 Home/Profile/数据/解释器、`--port 0`，并用 headless Edge/Chrome + 独立资料目录 `.local/dev/browser-profile` 真正打开页面、点开侧栏 `DailyScreen`、点「执行一次测试调用」核对页面上的回执与回显）与 `pnpm run desktop:verify`（直接用安装包内的桌面宿主入口，不进入 Electron 浏览器进程，因此不碰 userData）。两者都会在启动前打印目标目录与宿主版本，只操作本次启动新出现的进程，并在结束前核对残留与协议关联未变。Electron 窗口级核对仍缺：本机无法为第二个实例隔离 userData（`--user-data-dir` 被拒、`APPDATA` 无效、单实例锁按日用的 userData 判定），需要独立 Windows 用户或独立测试机，详见 `docs/development.md`。
 
 宿主与依赖按验证组合锁定，安装预构建包；不要用强制版本豁免掩盖不兼容。实际命令、包名与入口 id 见 `docs/development.md`。
 
