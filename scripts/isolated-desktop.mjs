@@ -51,7 +51,7 @@ const pnpmCli = path.join(primaryRuntime, 'dependencies', 'pnpm', 'bin', 'pnpm.m
 const runtimeBin = path.join(resourcesDir, 'runtime', 'bin')
 
 // 命令行归属标记：桌面隔离根（宿主 argv 里的 profile 目录、worker 的 --data-dir 都在其中）。
-// 日用桌面实例的命令行只含 `C:\Users\user\.dsh\profiles\desktop`，不会命中。
+// 日用桌面实例的 profile 目录在用户自己的 DSH Home 下，不含隔离根，因此不会命中。
 const needles = [`${devRoot}${path.sep}`, `--profile ${profile}`]
 
 const PROTOCOL_KEY = 'HKCU\\Software\\Classes\\dsh\\shell\\open\\command'
