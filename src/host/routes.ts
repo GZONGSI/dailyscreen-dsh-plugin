@@ -1,9 +1,7 @@
 /**
  * 插件的同源 HTTP 路由：面板只跟这四个端点打交道。
  *
- * 前缀 `/dailyscreen/api` 是插件自己注册的，不经过宿主的 `/api` 通道，
- * 因此没有宿主 token；换来的是这一层必须自己守住写入口：只接受同源请求
- * （校验 `origin`/`sec-fetch-site`），避免任意网页借浏览器发写请求。
+ * 自定义前缀 `/dailyscreen/api` 复用宿主会话认证，写入另检查浏览器请求来源。
  * @module host/routes
  */
 
@@ -23,6 +21,8 @@ const EXECUTE_PATH = `${API_PREFIX}/execute`
 const RECEIPT_PATH = `${API_PREFIX}/receipt`
 const RETRY_PATH = `${API_PREFIX}/retry`
 
+type ConnectionGuard = (req: IncomingMessage) => 401 | 403 | 503 | undefined
+
 /** 内部错误码 → HTTP 状态。`invalid-*` 与 `*-not-found` 由通配规则兜住。 */
 const STATUS_BY_CODE: Record<string, number> = {
   'invalid-input': 400,
@@ -40,6 +40,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   'worker-exited': 503,
   'worker-still-running': 503,
   'worker-failed': 503,
+  'storage-unavailable': 503,
   'write-failed': 503,
   'request-timeout': 503,
   disposed: 503,
@@ -61,11 +62,7 @@ function requireMethod(req: IncomingMessage, expected: 'GET' | 'POST', res: Serv
 }
 
 /**
- * 写入口的同源守卫。
- *
- * 路由没有宿主 token，所以不能让任意网页借用户的浏览器发写请求：
- * 浏览器对跨站请求一定带 `origin`/`sec-fetch-site`，对不上就拒绝；
- * 不带这些头的本地客户端（验收脚本、CLI）放行。
+ * 已认证写请求的同源守卫。带浏览器来源头时，校验该来源与接收请求的宿主一致。
  */
 function requireSameOrigin(req: IncomingMessage): void {
   const site = req.headers['sec-fetch-site']
@@ -89,10 +86,18 @@ function requireSameOrigin(req: IncomingMessage): void {
 /**
  * 创建路由处理器；一个插件实例一个，内部持有 runtime。
  * @param runtime - 插件运行态。
+ * @param authenticate - 由宿主判定请求是否具有已认证的会话。
  */
-export function createApiHandler(runtime: PluginRuntime): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+export function createApiHandler(
+  runtime: PluginRuntime,
+  authenticate: ConnectionGuard,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     try {
+      const rejection = authenticate(req)
+      if (rejection === 503) throw new HttpError(503, 'connection-unavailable', '宿主认证尚未就绪，请稍后重试')
+      if (rejection === 401) throw new HttpError(401, 'unauthenticated', '请通过宿主登录后重试')
+      if (rejection === 403) throw new HttpError(403, 'forbidden', '宿主拒绝了该来源的请求')
       await dispatch(runtime, req, res)
     } catch (error) {
       // 兜底：任何未预期异常都要变成一个可读的 JSON 错误，绝不让连接悬着。

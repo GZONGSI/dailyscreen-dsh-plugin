@@ -135,10 +135,7 @@ export class PluginRuntime {
     const preparation = await this.prepare()
     this.#assertActive()
     if (preparation.ready) {
-      await this.#readyClient().catch((error: unknown) => {
-        this.#assertActive()
-        this.#log(`重试启动失败：${error instanceof Error ? error.message : String(error)}`)
-      })
+      await this.#readyClient()
     }
     return this.status()
   }

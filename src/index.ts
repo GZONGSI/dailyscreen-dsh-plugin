@@ -25,11 +25,16 @@ interface WebServerService {
   }): (() => void) | { dispose(): void } | void
 }
 
+interface ConnectionService {
+  requestRejection(request: { headers: IncomingMessage['headers'] }): 401 | 403 | undefined
+}
+
 /** `apply` 需要的宿主上下文切片。 */
 interface HostContext {
   webServer: WebServerService
   subprocess: SubprocessService
   effect(callback: () => () => void, label?: string): unknown
+  get(name: 'connection'): ConnectionService | undefined
 }
 
 /** 需要的宿主服务；缺任何一个插件都不会被启用。 */
@@ -70,7 +75,11 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
   })
 
   ctx.effect(() => {
-    const handler = createApiHandler(runtime)
+    const handler = createApiHandler(runtime, (req) => {
+      // connection 可以晚于插件装载，按请求读取服务，未就绪时拒绝调用。
+      const connection = ctx.get('connection')
+      return connection == null ? 503 : connection.requestRejection(req)
+    })
     const registration = ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, handler })
     return () => {
       if (typeof registration === 'function') registration()

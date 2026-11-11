@@ -59,7 +59,7 @@
 
 - 隔离的 Electron 窗口级核对不可达（三条实测）：`--user-data-dir=…` 被该可执行文件拒绝（`bad option`，双参数与 `--` 分隔形式同样失败）；覆盖 `APPDATA`/`LOCALAPPDATA` 无效（Windows 已知文件夹 API 不读环境变量，应用仍用 `%APPDATA%\@deepseek-ai\dsh-desktop`）；因此第二次启动会撞上日用实例的单实例锁并在 43–66ms 内 exit 0 退出（`lib/main.js` 的 `requestSingleInstanceLock()`，且没有 `app.setPath('userData', …)`）。
 - 窗口这一层改为**在日用实例上临时装一次、用完即回退**（手动步骤见 `docs/development.md`「在日用实例上做一次窗口级核对」）。2026-11-11 已在官方桌面端 `0.2.2-rc.1` 上执行：`plugin_manager install_bundle` 热生效（`application: applied`、无 warning）→ 侧栏出现 `DailyScreen`、面板显示 `Python 环境就绪` 与四项检查通过 → 用 UI Automation 点「执行一次测试调用」，窗口里出现 `上次调用 … · requestId ecc1d9ba-… · 回执 committed · 回显「来自工作台的一次真实调用」`（截图 `.local/desktop-panel-call-ok.png`）→ `remove_bundle` 后路由 404、worker 退出并释放锁、五个 profile 文件 SHA256 与备份逐字节一致、`node_modules/dailyscreen-plugin` 已移除、bundles 列表复原、侧栏条目消失（截图 `.local/desktop-restored.png`）、测试数据目录已删除。整个过程没有重启应用，也没有改 `dsh://`。
-- 仍未覆盖：只在 Electron 主进程可达的能力（更新检查、退出确认），以及「多用户/干净机器上的安装」这条路径（本机只有日用实例）。
+- **已放弃验证（2026-11-11 与用户确认）**：只在 Electron 主进程可达的能力（更新检查、退出确认）、「多用户/干净机器上的安装」、以及隔离的 Electron 窗口 —— 本机不具备条件，不再作为待补项。窗口层以日用实例上的常驻安装验收为准（见 `docs/development.md`）。
 - 宿主被强制终止时（`taskkill` 整棵进程树），worker 来不及跑自身收尾，`worker.lock` 会留下陈旧记录；下次启动按陈旧锁处理并覆盖。核对脚本断言的是「残留锁必须指向已退出进程」，而不是锁一定消失。
 
 ### 2026-11-11 本轮 code-review 修补与最终验收（agent）
@@ -103,3 +103,10 @@
 - 窗口：UI Automation 点侧栏 → 面板显示 `Python 环境就绪` 与四项检查通过（venv 解释器 3.14.6、可写数据目录、SQLite 3.50.4、随包模块入口）→ 点「执行一次测试调用」显示 `上次调用 09:41:09 · requestId 8cebfac0-1424-44a4-b7ce-837ff019b390 · 回执 committed · 回显「来自工作台的一次真实调用」`；截图 `.local/desktop-installed-panel.png`。
 - 当前状态：**保持安装并启用**，便于继续开发；需要让实例安静时用 `plugin_manager set_plugin` 停用（`enabled: false`），不卸载、不删 `<DSH_HOME>/dailyscreen`（解释器 venv、数据库、回执都在里面）。旧的 `.local/rollback` 备份目录已删除，之后不再保留回退备份。
 - 同批验证（HEAD）：`pnpm run typecheck` 通过、`pnpm test` 40 pass、`pnpm run test:python` 31 tests OK、`pnpm run pack:plugin` 17 个文件。
+
+### 2026-11-12 重做基座复核
+
+- 插件 HTTP 路由接入宿主会话认证，两端实际验证无会话写入和回执读取均返回 401，登录后能调用并读回。
+- 使用 `.local/dev-rework/` 和 `.local/dev-desktop-rework/` 重新初始化隔离测试库。两端新库为 schema 2，历史隔离库仍为 schema 8。使用历史库的临时副本核对重试返回 503 和具体 schema 错误。
+- `COMMIT` 失败进入回滚路径，后续写入可继续。Web 停用验收在成功或失败时都执行进程收尾。
+- 类型检查、41 项 Node 测试、32 项 Python 测试、17 文件打包、`host:verify` 和 `desktop:verify` 均通过。Web 通过实际浏览器点击与重新启用，桌面通过官方安装包的独立宿主验收。

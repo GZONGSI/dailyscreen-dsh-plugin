@@ -5,8 +5,9 @@
  * 这里验证停用后再启用时**真的还能调用**——尤其是旧 worker 的收尾与新 worker 的抢锁不能打架。
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { after, test } from 'node:test'
@@ -20,6 +21,7 @@ import type { SubprocessOutcome } from '../src/host/subprocess.ts'
 import { createLocalSubprocess, makeTempDir, removeDir, repoRoot, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
+const testCookie = 'test-session=verified'
 
 function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   let settle: (value: T) => void = () => {}
@@ -41,6 +43,7 @@ interface Route {
 function hostContext() {
   const routes: Route[] = []
   const disposers: Array<() => void> = []
+  let connectionReady = true
   const ctx = {
     webServer: {
       register(route: Route): () => void {
@@ -52,12 +55,19 @@ function hostContext() {
       },
     },
     subprocess: createLocalSubprocess(),
+    get() {
+      return connectionReady ? {
+        requestRejection(req: IncomingMessage): 401 | undefined {
+          return req.headers.cookie === testCookie ? undefined : 401
+        },
+      } : undefined
+    },
     effect(callback: () => (() => void) | void): void {
       const dispose = callback()
       if (typeof dispose === 'function') disposers.push(dispose)
     },
   }
-  return { ctx, routes, disposers }
+  return { ctx, routes, disposers, setConnectionReady: (ready: boolean) => { connectionReady = ready } }
 }
 
 async function listen(routes: Route[]): Promise<{ server: Server; origin: string }> {
@@ -75,10 +85,10 @@ async function listen(routes: Route[]): Promise<{ server: Server; origin: string
   return { server, origin: `http://127.0.0.1:${address.port}` }
 }
 
-async function call(origin: string, requestId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+async function call(origin: string, requestId: string, authenticated = true): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(`${origin}${API_PREFIX}/execute`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(authenticated ? { cookie: testCookie } : {}) },
     body: JSON.stringify({ requestId, command: { name: 'smoke.echo', input: { message: '停用再启用' } } }),
   })
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
@@ -87,16 +97,24 @@ async function call(origin: string, requestId: string): Promise<{ status: number
 test('停用后同一数据目录再启用，跨进程调用仍然成功', async () => {
   const dataDir = makeTempDir()
   tempDirs.push(dataDir)
-  const { ctx, routes, disposers } = hostContext()
+  const { ctx, routes, disposers, setConnectionReady } = hostContext()
   const config = { dataDir, python: workerPython() }
   const { server, origin } = await listen(routes)
   try {
     apply(ctx as never, config)
     assert.equal(routes.length, 1)
 
+    setConnectionReady(false)
+    assert.equal((await call(origin, 'life-1')).status, 503)
+    setConnectionReady(true)
+    assert.equal((await call(origin, 'life-1', false)).status, 401)
+    assert.equal(existsSync(path.join(dataDir, 'worker.lock')), false)
     const first = await call(origin, 'life-1')
     assert.equal(first.status, 200, JSON.stringify(first.body))
     assert.equal(first.body.status, 'committed')
+    const anonymousReceipt = await fetch(`${origin}${API_PREFIX}/receipt?requestId=life-1`)
+    assert.equal(anonymousReceipt.status, 401)
+    await anonymousReceipt.json()
 
     // 停用：宿主会调用 effect 的 disposer（这里刻意不 await，模拟宿主同步清理）。
     for (const dispose of disposers.splice(0)) dispose()
@@ -253,7 +271,7 @@ test('调用方没带 requestId 时拒绝，不替它造新身份', async () => 
     apply(ctx as never, config)
     const response = await fetch(`${origin}${API_PREFIX}/execute`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: testCookie },
       body: JSON.stringify({ command: { name: 'smoke.echo', input: { message: '缺身份' } } }),
     })
     const body = (await response.json()) as { error?: { code?: string } }
@@ -263,5 +281,36 @@ test('调用方没带 requestId 时拒绝，不替它造新身份', async () => 
     for (const dispose of disposers.splice(0)) dispose()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+})
+
+test('重试返回 worker 拒绝较新数据库的原因', async () => {
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const python = workerPython()
+  const prepareDatabase = [
+    'import sqlite3, sys',
+    'with sqlite3.connect(sys.argv[1]) as db:',
+    '    db.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")',
+    '    db.execute("INSERT INTO schema_meta VALUES (999)")',
+  ].join('\n')
+  execFileSync(python, ['-c', prepareDatabase, path.join(dataDir, 'dailyscreen.sqlite3')])
+  const { ctx, routes, disposers } = hostContext()
+  const { server, origin } = await listen(routes)
+  try {
+    apply(ctx as never, { dataDir, python })
+    const retry = await fetch(`${origin}${API_PREFIX}/retry`, { method: 'POST', headers: { cookie: testCookie } })
+    assert.equal(retry.status, 503)
+    const body = await retry.json() as { error: { code: string; message: string } }
+    assert.equal(body.error.code, 'storage-unavailable')
+    assert.match(body.error.message, /schema 版本 999.*独立数据目录/)
+    const response = await fetch(`${origin}${API_PREFIX}/status`, { headers: { cookie: testCookie } })
+    const status = await response.json() as { worker: { phase: string; lastExit: { reason: string } } }
+    assert.equal(status.worker.phase, 'failed')
+    assert.equal(status.worker.lastExit.reason, body.error.message)
+    assert.equal(existsSync(path.join(dataDir, 'worker.lock')), false)
+  } finally {
+    for (const dispose of disposers.splice(0)) dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 })

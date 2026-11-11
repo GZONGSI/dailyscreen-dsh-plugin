@@ -71,6 +71,23 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(again["result"], {"echo": "hi"})
         self.assertEqual(storage.count_receipts(), 1)
 
+    def test_commit_failure_rolls_back_and_leaves_storage_usable(self) -> None:
+        storage = self._open()
+        with storage._transaction() as connection:
+            connection.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+            connection.execute(
+                "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
+            )
+
+        with self.assertRaises(sqlite3.IntegrityError), storage._transaction() as connection:
+            connection.execute("INSERT INTO child VALUES (1)")
+
+        self.assertFalse(connection.in_transaction)
+        with storage._transaction() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM child").fetchone()[0], 0)
+            connection.execute("INSERT INTO parent VALUES (1)")
+            connection.execute("INSERT INTO child VALUES (1)")
+
     def test_receipts_survive_reopen(self) -> None:
         first = self._open()
         first.record_receipt(

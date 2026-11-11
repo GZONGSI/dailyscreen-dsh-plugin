@@ -173,10 +173,10 @@ export async function stopSession(session) {
   if (survivors.size > 0) await waitFor(() => session.newPids().length === 0, 20_000)
 }
 
-export async function requestJson(origin, routePath, init) {
+export async function requestJson(origin, routePath, init, cookie) {
   const response = await fetch(`${origin}${routePath}`, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}), ...(cookie === undefined ? {} : { cookie }) },
     signal: AbortSignal.timeout(20_000),
   })
   const text = await response.text()
@@ -199,18 +199,25 @@ export function accessToken(stdout) {
   return /token=([A-Za-z0-9_-]+)/.exec(stdout)?.[1] ?? null
 }
 
-/**
- * 浏览器那样走一遍鉴权：`GET /?token=` 换 Set-Cookie，再带着 cookie 取页面/资源。
- * 用来核对宿主真的把本插件的客户端半体发给了浏览器。
- */
-export async function authenticatedGet(origin, token, routePath) {
-  const handshake = await fetch(`${origin}/?token=${encodeURIComponent(token)}`, { redirect: 'manual' })
+/** 通过宿主启动链接换取会话 cookie，供同一轮 HTTP 核对复用。 */
+export async function loginToHost(origin, session) {
+  await waitFor(() => accessToken(session.stdout) !== null || hasExited(session.child), 20_000)
+  const token = accessToken(session.stdout)
+  if (token === null) throw new Error('宿主未提供访问 token，无法核对已登录的插件入口')
+  const handshake = await fetch(`${origin}/?token=${encodeURIComponent(token)}`, {
+    redirect: 'manual', signal: AbortSignal.timeout(20_000),
+  })
   const cookies = (handshake.headers.getSetCookie?.() ?? []).map((value) => value.split(';')[0])
-  const headers = { accept: '*/*' }
-  if (cookies.length > 0) headers.cookie = cookies.join('; ')
-  const response = await fetch(`${origin}${routePath}`, { headers })
-  const body = await response.text()
-  return { status: response.status, body, cookie: headers.cookie ?? null }
+  if (cookies.length === 0) throw new Error(`宿主登录未返回会话 cookie（HTTP ${handshake.status}）`)
+  return { token, cookie: cookies.join('; ') }
+}
+
+/** 用已取得的宿主会话读取页面与客户端资源。 */
+export async function authenticatedGet(origin, cookie, routePath) {
+  const response = await fetch(`${origin}${routePath}`, {
+    headers: { cookie }, signal: AbortSignal.timeout(20_000),
+  })
+  return { status: response.status, body: await response.text() }
 }
 
 /**

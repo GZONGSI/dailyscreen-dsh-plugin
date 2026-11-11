@@ -4,7 +4,7 @@
 
 ## 开发环境先隔离
 
-日常开发使用本仓库 `.local/dev/` 下的独立 DSH Home、Profile、插件数据库和工作区；干净安装验收使用 `.local/acceptance/` 下的另一套目录。两套均不读取旧 Lite 或日常 DSH 的数据库、凭据与用户 Profile，不直接在日用配置里链接开发源码。
+重做的 Web 开发和加载核对使用 `.local/dev-rework/`，桌面宿主加载核对使用 `.local/dev-desktop-rework/`。两套各有独立 DSH Home、Profile、解释器和由正式调用初始化的 SQLite 数据。首轮干净安装验收另用独立运行根。
 
 Desktop 还要隔离 Electron `userData`，其中有浏览器状态、窗口锁及诊断资料；仅换 DSH Profile 不够。官方开发启动器已有隔离目录，额外设置 `DSH_HOME` 只替换 Harness Home。验收打包客户端时，先记录并确认实际 Home、Profile、userData 与端口，再安装测试包；不凭一个环境变量推断已完成隔离。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/tests/README.md#verification-diagnostics)。
 
@@ -20,7 +20,9 @@ Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助
 - Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/src/main.ts#L1297)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-上述隔离要求现在由两个脚本执行：`pnpm run host:verify`（Web，独立 Home/Profile/数据/解释器、`--port 0`，并用 headless Edge/Chrome + 独立资料目录 `.local/dev/browser-profile` 真正打开页面、点开侧栏 `DailyScreen`、点「执行一次测试调用」核对页面上的回执与回显）与 `pnpm run desktop:verify`（直接用安装包内的桌面宿主入口，不进入 Electron 浏览器进程，因此不碰 userData）。两者都会在启动前打印目标目录与宿主版本，只操作本次启动新出现的进程，并在结束前核对残留与协议关联未变。Electron 窗口验收按上面的常设例外在当前实例做：插件常驻安装，每轮开发后原位更新并刷新窗口，测试完可停用而不卸载。独立 userData 与单实例锁隔离仍未覆盖：本机第二实例的 `--user-data-dir` 被拒、`APPDATA` 覆盖无效，未来需使用独立 Windows 用户或测试机验证，详见 `docs/development.md`。
+`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在 `.local/dev-rework/browser-profile` 中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。Electron 窗口验收按常设例外在当前实例进行。
+
+用户已确认豁免独立 Electron 窗口、`userData` 与单实例锁隔离、多用户或干净机器安装、Electron 主进程的更新与退出检查，以及隔离浏览器逐页交互。实际 Web 和桌面窗口按各工单验收代表性流程。实测背景与操作步骤见[开发说明](development.md)。
 
 宿主与依赖按验证组合锁定，安装预构建包；不要用强制版本豁免掩盖不兼容。实际命令、包名与入口 id 见 `docs/development.md`。
 

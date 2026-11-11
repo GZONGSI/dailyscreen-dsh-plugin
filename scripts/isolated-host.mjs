@@ -1,5 +1,5 @@
 /**
- * 隔离开发宿主：在 `.local/dev/` 里准备一个独立 DSH Home + Profile，安装本插件，
+ * 隔离开发宿主：在 `.local/dev-rework/` 准备独立 DSH Home + Profile，安装本插件，
  * 并做一次真实的端到端核对。绝不读取或改写日用 `~/.dsh`。
  *
  * 用法：node scripts/isolated-host.mjs {profile|install|start|verify}
@@ -10,13 +10,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  accessToken,
   assertInsideDev,
   authenticatedGet,
   comboResourcePath,
   createReporter,
   dshCliEntry,
   isAlive,
+  loginToHost,
   redactTokens,
   requestJson,
   startSession,
@@ -30,10 +30,10 @@ import { venvPython } from './lib/venv.mjs'
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-const devRoot = path.join(root, '.local', 'dev')
+const devRoot = path.join(root, '.local', 'dev-rework')
 const home = path.join(devRoot, '.dsh')
 const dataDir = path.join(devRoot, 'data')
-const profile = process.env.DAILYSCREEN_PROFILE ?? 'dailyscreen-dev'
+const profile = process.env.DAILYSCREEN_PROFILE ?? 'dailyscreen-dev-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
 const recordFile = path.join(devRoot, 'host-record.json')
@@ -135,19 +135,21 @@ async function exercise(label) {
     const origin = await session.origin()
     facts.origin = origin
     console.log(`   Web 地址：${origin}`)
+    const { token, cookie } = await loginToHost(origin, session)
+    const api = (route, init) => requestJson(origin, route, init, cookie)
 
     const started = await waitFor(async () => {
-      const probe = await requestJson(origin, STATUS).catch(() => null)
+      const probe = await api(STATUS).catch(() => null)
       return probe !== null && probe.status === 200
     }, 120_000)
     if (!started) {
-      const probe = await requestJson(origin, STATUS).catch((error) => ({ status: 0, body: String(error) }))
+      const probe = await api(STATUS).catch((error) => ({ status: 0, body: String(error) }))
       bad(`${label}：插件路由未在 120s 内就绪（${probe.status} ${JSON.stringify(probe.body).slice(0, 400)}）`)
       console.log(session.stderr.split(/\r?\n/).slice(-20).join('\n'))
       return facts
     }
 
-    const status = await requestJson(origin, STATUS)
+    const status = await api(STATUS)
     const payload = status.body
     assert(status.status === 200, `${label}：GET ${STATUS} → 200`)
     assert(payload?.plugin?.name === packageName, `${label}：状态报文来自 ${packageName}（实际 ${payload?.plugin?.name}）`)
@@ -177,24 +179,30 @@ async function exercise(label) {
 
     const requestId = `verify-${Date.now()}`
     const body = { requestId, command: { name: 'smoke.echo', input: { message: `${label} 的真实调用` } } }
-    const executed = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    const execute = { method: 'POST', body: JSON.stringify(body) }
+    const anonymous = await requestJson(origin, EXECUTE, execute)
+    assert(anonymous.status === 401, `${label}：无会话写入被拒绝（HTTP ${anonymous.status}）`)
+    const executed = await api(EXECUTE, execute)
     assert(executed.status === 200 && executed.body?.ok === true, `${label}：一次跨进程调用成功（HTTP ${executed.status}）`)
     assert(executed.body?.status === 'committed', `${label}：调用结果 committed（实际 ${executed.body?.status}）`)
     assert(executed.body?.result?.echo === `${label} 的真实调用`, `${label}：结果回显与请求一致`)
 
-    const replay = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    const replay = await api(EXECUTE, execute)
     assert(replay.body?.status === 'replayed', `${label}：同一 requestId 重放返回 replayed（实际 ${replay.body?.status}）`)
 
-    const conflict = await requestJson(origin, EXECUTE, {
+    const conflict = await api(EXECUTE, {
       method: 'POST',
       body: JSON.stringify({ requestId, command: { name: 'smoke.echo', input: { message: '另一份内容' } } }),
     })
     assert(conflict.status === 409, `${label}：同一 requestId 换内容被拒（HTTP ${conflict.status}）`)
 
-    const receipt = await requestJson(origin, `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`)
+    const receiptPath = `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`
+    const anonymousReceipt = await requestJson(origin, receiptPath)
+    assert(anonymousReceipt.status === 401, `${label}：无会话回执读取被拒绝（HTTP ${anonymousReceipt.status}）`)
+    const receipt = await api(receiptPath)
     assert(receipt.status === 200 && receipt.body?.receipt?.requestId === requestId, `${label}：回执可按 requestId 读回`)
 
-    const after = await requestJson(origin, STATUS)
+    const after = await api(STATUS)
     facts.workerPid = after.body?.worker?.pid ?? null
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready（实际 ${after.body?.worker?.phase}）`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
@@ -208,23 +216,16 @@ async function exercise(label) {
       }
     }
 
-    // 浏览器半体：像浏览器那样用一次性 token 换 cookie，确认宿主发出了本插件的客户端资源；
-    // 再让真实的 headless 浏览器点开工作台、点一次调用，核对页面上的结果。
-    const token = accessToken(session.stdout)
-    if (token === null) {
-      bad(`${label}：宿主没有打印访问 token，无法核对页面`)
-    } else {
-      const page = await authenticatedGet(origin, token, '/')
-      assert(page.status === 200, `${label}：带 cookie 的页面可访问（HTTP ${page.status}）`)
-      const comboPath = comboResourcePath(page.body, packageName)
-      assert(comboPath !== null, `${label}：页面资源清单含本插件的客户端半体`)
-      if (comboPath !== null) {
-        const bundle = await authenticatedGet(origin, token, comboPath)
-        assert(bundle.status === 200, `${label}：客户端半体可下载（HTTP ${bundle.status}）`)
-        assert(bundle.body.includes(`id: "${packageName}"`), `${label}：客户端半体是宿主约定的模块形态`)
-      }
-      await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
+    const page = await authenticatedGet(origin, cookie, '/')
+    assert(page.status === 200, `${label}：带 cookie 的页面可访问（HTTP ${page.status}）`)
+    const comboPath = comboResourcePath(page.body, packageName)
+    assert(comboPath !== null, `${label}：页面资源清单含本插件的客户端半体`)
+    if (comboPath !== null) {
+      const bundle = await authenticatedGet(origin, cookie, comboPath)
+      assert(bundle.status === 200, `${label}：客户端半体可下载（HTTP ${bundle.status}）`)
+      assert(bundle.body.includes(`id: "${packageName}"`), `${label}：客户端半体是宿主约定的模块形态`)
     }
+    await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)
@@ -309,14 +310,19 @@ const commands = {
     assert(readProfile()?.dependencies?.[packageName] === undefined, `profile 依赖已移除 ${packageName}`)
     {
       const session = launchHost()
-      const origin = await session.origin()
-      const routeGone = await waitFor(async () => {
-        const probe = await requestJson(origin, STATUS).catch(() => null)
-        return probe !== null && probe.status === 404
-      }, 60_000)
-      assert(routeGone, '停用后插件路由不再注册（404）')
-      await stopSession(session)
-      assert(await waitFor(() => session.newPids().length === 0, 15_000), '停用态宿主已退出')
+      try {
+        const origin = await session.origin()
+        const { cookie } = await loginToHost(origin, session)
+        const routeGone = await waitFor(async () => {
+          const probe = await requestJson(origin, STATUS, undefined, cookie).catch(() => null)
+          return probe !== null && probe.status === 404
+        }, 60_000)
+        assert(routeGone, '停用后插件路由不再注册（404）')
+      } finally {
+        await stopSession(session)
+        const exited = await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+        assert(exited && await waitFor(() => session.newPids().length === 0, 15_000), '停用态宿主已退出')
+      }
     }
 
     step('重新启用插件')

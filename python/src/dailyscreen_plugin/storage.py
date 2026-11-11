@@ -63,10 +63,11 @@ class Storage:
         self._connection.execute("BEGIN IMMEDIATE")
         try:
             yield self._connection
+            self._connection.execute("COMMIT")
         except BaseException:
-            self._connection.execute("ROLLBACK")
+            if self._connection.in_transaction:
+                self._connection.execute("ROLLBACK")
             raise
-        self._connection.execute("COMMIT")
 
     def migrate(self) -> int:
         """把 schema 推进到 SCHEMA_VERSION 并返回当前版本。
@@ -87,7 +88,7 @@ class Storage:
                 if version > SCHEMA_VERSION:
                     raise StorageError(
                         f"数据库 schema 版本 {version} 高于本插件支持的 {SCHEMA_VERSION}；"
-                        "请升级插件，不要用旧版本打开新库"
+                        "请升级插件，或为当前版本配置独立数据目录"
                     )
             while version < SCHEMA_VERSION:
                 target = version + 1

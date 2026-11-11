@@ -1,5 +1,5 @@
 /**
- * 准备隔离的 Python 环境：在 `.local/dev/venv` 建一个只给本插件用的 venv，
+ * 准备隔离的 Python 环境：在 `.local/dev-rework/venv` 建一个只给本插件用的 venv，
  * 然后用它跑一次真实自检。业务模块随插件包分发（不 pip 安装），靠 PYTHONPATH 找到。
  */
 import { spawnSync } from 'node:child_process'
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { ensureVenv } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
-const devRoot = path.join(root, '.local', 'dev')
+const devRoot = path.join(root, '.local', 'dev-rework')
 const modulePath = path.join(root, 'python', 'src')
 const dataDir = path.join(devRoot, 'data')
 

@@ -18,8 +18,8 @@ export const repoRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url
 export function workerPython(): string {
   const venv =
     process.platform === 'win32'
-      ? path.join(repoRoot, '.local', 'dev', 'venv', 'Scripts', 'python.exe')
-      : path.join(repoRoot, '.local', 'dev', 'venv', 'bin', 'python')
+      ? path.join(repoRoot, '.local', 'dev-rework', 'venv', 'Scripts', 'python.exe')
+      : path.join(repoRoot, '.local', 'dev-rework', 'venv', 'bin', 'python')
   return existsSync(venv) ? venv : process.platform === 'win32' ? 'python' : 'python3'
 }
 

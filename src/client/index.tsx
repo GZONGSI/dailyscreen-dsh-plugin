@@ -170,7 +170,11 @@ function DailyScreenPanel(): React.ReactElement {
         setError(null)
       }
     } catch (cause) {
-      if (alive.current) setError(cause instanceof Error ? cause.message : String(cause))
+      const next = await fetchStatus().catch(() => null)
+      if (alive.current) {
+        if (next !== null) setStatus(next)
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -214,6 +218,7 @@ function DailyScreenPanel(): React.ReactElement {
 
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
+  const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
 
   return (
     <div style={styles.root as React.CSSProperties}>
@@ -236,6 +241,7 @@ function DailyScreenPanel(): React.ReactElement {
       </div>
 
       {error === null ? null : <div style={styles.error as React.CSSProperties}>{error}</div>}
+      {error === null && startupError !== undefined ? <div style={styles.error as React.CSSProperties}>{startupError}</div> : null}
       {pendingRequestId === null ? null : (
         <div style={styles.note as React.CSSProperties}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</div>
       )}

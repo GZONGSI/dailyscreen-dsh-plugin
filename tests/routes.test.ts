@@ -51,7 +51,7 @@ let server: Server
 let origin = ''
 
 before(async () => {
-  const handler = createApiHandler(runtime)
+  const handler = createApiHandler(runtime, () => undefined)
   server = createServer((req, res) => {
     handler(req, res).catch(() => {
       if (!res.headersSent) {

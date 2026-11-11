@@ -83,8 +83,8 @@ export function resolveDshHome(env: NodeJS.ProcessEnv = process.env, home = home
 /** 仓库内隔离开发 venv 的解释器路径（不存在时会被跳过）。 */
 export function isolatedVenvPython(pluginRoot: string): string {
   return process.platform === 'win32'
-    ? path.join(pluginRoot, '.local', 'dev', 'venv', 'Scripts', 'python.exe')
-    : path.join(pluginRoot, '.local', 'dev', 'venv', 'bin', 'python')
+    ? path.join(pluginRoot, '.local', 'dev-rework', 'venv', 'Scripts', 'python.exe')
+    : path.join(pluginRoot, '.local', 'dev-rework', 'venv', 'bin', 'python')
 }
 
 function detail(error: unknown): string {

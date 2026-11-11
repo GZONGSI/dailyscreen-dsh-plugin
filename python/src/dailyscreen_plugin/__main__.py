@@ -10,12 +10,14 @@ import argparse
 import json
 import os
 import signal
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from .core import Core
 from .preflight import collect_environment
+from .storage import StorageError
 from .worker import Worker
 from .worker_lock import WorkerBusyError, WorkerLock
 from .transport import FrameWriter
@@ -23,6 +25,14 @@ from .protocol import PROTOCOL_VERSION
 
 #: 环境变量形式，方便宿主不拼命令行也能指定目录。
 ENV_DATA_DIR = "DAILYSCREEN_DATA_DIR"
+
+
+def _startup_error(code: str, message: str) -> int:
+    FrameWriter(sys.stdout.buffer).write({
+        "type": "startup-error", "protocol": PROTOCOL_VERSION,
+        "error": {"code": code, "message": message},
+    })
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,13 +84,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         lock = WorkerLock(data_dir)
     except WorkerBusyError as error:
-        FrameWriter(sys.stdout.buffer).write({
-            "type": "startup-error", "protocol": PROTOCOL_VERSION,
-            "error": {"code": "data-dir-busy", "message": str(error)},
-        })
-        return 1
+        return _startup_error("data-dir-busy", str(error))
+    except OSError as error:
+        return _startup_error("storage-unavailable", f"无法锁定数据目录，请检查目录权限：{error}")
     try:
-        core = Core(data_dir)
+        try:
+            core = Core(data_dir)
+        except StorageError as error:
+            return _startup_error("storage-unavailable", str(error))
+        except (OSError, sqlite3.Error) as error:
+            return _startup_error("storage-unavailable", f"无法打开数据库，请检查数据目录：{error}")
         try:
             return Worker(core).serve()
         finally:

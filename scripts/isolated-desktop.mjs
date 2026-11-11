@@ -20,6 +20,7 @@ import {
   assertInsideDev,
   createReporter,
   isAlive,
+  loginToHost,
   redactTokens,
   requestJson,
   startSession,
@@ -31,10 +32,10 @@ import { ensureVenv, venvPython } from './lib/venv.mjs'
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-const devRoot = path.join(root, '.local', 'dev-desktop')
+const devRoot = path.join(root, '.local', 'dev-desktop-rework')
 const home = path.join(devRoot, '.dsh')
 const dataDir = path.join(devRoot, 'data')
-const profile = process.env.DAILYSCREEN_DESKTOP_PROFILE ?? 'dailyscreen-desktop'
+const profile = process.env.DAILYSCREEN_DESKTOP_PROFILE ?? 'dailyscreen-desktop-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
 const packageName = meta.name
@@ -62,7 +63,7 @@ const RECEIPT = '/dailyscreen/api/receipt'
 const reporter = createReporter('desktop')
 const { step, ok, bad, assert, require } = reporter
 
-/** 桌面隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在 `.local/dev-desktop/` 内。 */
+/** 桌面隔离实例的进程环境：Home、Profile、数据目录和解释器都在同一隔离根。 */
 function dshEnv() {
   const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile }
   delete env.DSH_PROFILE_DIR
@@ -227,19 +228,21 @@ async function exercise(label) {
   try {
     const origin = await session.origin()
     console.log(`   桌面宿主 HTTP 地址：${origin}`)
+    const { cookie } = await loginToHost(origin, session)
+    const api = (route, init) => requestJson(origin, route, init, cookie)
 
     const started = await waitFor(async () => {
-      const probe = await requestJson(origin, STATUS).catch(() => null)
+      const probe = await api(STATUS).catch(() => null)
       return probe !== null && probe.status === 200
     }, 120_000)
     if (!started) {
-      const probe = await requestJson(origin, STATUS).catch((error) => ({ status: 0, body: String(error) }))
+      const probe = await api(STATUS).catch((error) => ({ status: 0, body: String(error) }))
       bad(`${label}：插件路由未就绪（${probe.status} ${JSON.stringify(probe.body).slice(0, 300)}）`)
       console.log(session.stderr.split(/\r?\n/).slice(-20).join('\n'))
       return facts
     }
 
-    const status = await requestJson(origin, STATUS)
+    const status = await api(STATUS)
     const payload = status.body
     assert(status.status === 200, `${label}：桌面宿主内 GET ${STATUS} → 200`)
     assert(payload?.plugin?.name === packageName, `${label}：状态报文来自 ${packageName}`)
@@ -254,19 +257,25 @@ async function exercise(label) {
       bad(`${label}：状态报文缺少数据目录`)
     }
     assert(payload?.ready === true, `${label}：环境准备就绪`)
-    assert((payload?.python?.executable ?? '').startsWith(path.join(root, '.local')), `${label}：解释器在隔离 venv 内`)
+    assert(payload?.python?.executable === venvPython(devRoot), `${label}：解释器在本轮隔离 venv 内`)
 
     const requestId = `desktop-${Date.now()}`
     const body = { requestId, command: { name: 'smoke.echo', input: { message: `${label} 的桌面端调用` } } }
-    const executed = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    const execute = { method: 'POST', body: JSON.stringify(body) }
+    const anonymous = await requestJson(origin, EXECUTE, execute)
+    assert(anonymous.status === 401, `${label}：无会话写入被拒绝（HTTP ${anonymous.status}）`)
+    const executed = await api(EXECUTE, execute)
     assert(executed.status === 200 && executed.body?.status === 'committed', `${label}：桌面宿主里完成一次跨进程调用（HTTP ${executed.status}）`)
     assert(executed.body?.result?.echo === `${label} 的桌面端调用`, `${label}：结果回显一致`)
-    const replay = await requestJson(origin, EXECUTE, { method: 'POST', body: JSON.stringify(body) })
+    const replay = await api(EXECUTE, execute)
     assert(replay.body?.status === 'replayed', `${label}：同一 requestId 重放返回 replayed`)
-    const receipt = await requestJson(origin, `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`)
+    const receiptPath = `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`
+    const anonymousReceipt = await requestJson(origin, receiptPath)
+    assert(anonymousReceipt.status === 401, `${label}：无会话回执读取被拒绝（HTTP ${anonymousReceipt.status}）`)
+    const receipt = await api(receiptPath)
     assert(receipt.status === 200 && receipt.body?.receipt?.requestId === requestId, `${label}：回执可按 requestId 读回`)
 
-    const after = await requestJson(origin, STATUS)
+    const after = await api(STATUS)
     facts.workerPid = after.body?.worker?.pid ?? null
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
