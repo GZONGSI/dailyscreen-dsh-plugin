@@ -93,3 +93,13 @@
 按用户最后要求，最终**保留安装并停用**：路由 404、worker 已退出、`worker.lock` 已移除、侧栏条目已撤下，原生插件页保留关闭的 DailyScreen；独立 venv 和本次测试回执保留。与测试前相比，manifest 仅新增本插件依赖（不在启用 bundles 中），锁文件仅新增本插件相关条目；三个其他 Profile 文件哈希一致，`dsh://` 关联一致。日用主进程 `10136`、宿主进程 `22736` 的启动时间未变。临时备份 `.local/rollback/desktop-ticket01-20261111-091025/` 已按要求删除。
 
 边界：Electron userData/单实例锁隔离、更新检查及干净机器安装未在本轮验证；窗口验收依用户授权使用当前实例。既有两处未跟踪项保持未动。
+
+### 2026-11-11 09:45 按新工作方式继续：常驻启用并核对（agent）
+
+用户新要求：**插件保留安装，开发和测试后可停用，持续修改；不留回退备份，不删除插件与数据。**
+
+- 在 HEAD `2467b76` 上重新 `pnpm run pack:plugin`（17 个文件）→ `plugin_manager install_bundle` 原位更新并启用（`application: "applied"`、`warnings: []`）→ 刷新窗口（`F5`，页面在加载时固定插件清单，所以必须刷一次）后侧栏出现 `DailyScreen`。
+- 宿主半体：`GET /dailyscreen/api/status` 200（`dataDir=C:\Users\user\.dsh\dailyscreen`、`python=C:\Users\user\.dsh\dailyscreen\venv\Scripts\python.exe source=venv`）；`execute` committed（worker pid 19360）；同 requestId 重放 `replayed` 且 `createdAt` 相同；换内容 409 `request-conflict`；`GET /receipt` 读回 `status=committed actor=web-panel`；`worker.lock` = `{"pid":19360,"hostPid":22736,…}`，hostPid 就是桌面宿主进程。
+- 窗口：UI Automation 点侧栏 → 面板显示 `Python 环境就绪` 与四项检查通过（venv 解释器 3.14.6、可写数据目录、SQLite 3.50.4、随包模块入口）→ 点「执行一次测试调用」显示 `上次调用 09:41:09 · requestId 8cebfac0-1424-44a4-b7ce-837ff019b390 · 回执 committed · 回显「来自工作台的一次真实调用」`；截图 `.local/desktop-installed-panel.png`。
+- 当前状态：**保持安装并启用**，便于继续开发；需要让实例安静时用 `plugin_manager set_plugin` 停用（`enabled: false`），不卸载、不删 `<DSH_HOME>/dailyscreen`（解释器 venv、数据库、回执都在里面）。旧的 `.local/rollback` 备份目录已删除，之后不再保留回退备份。
+- 同批验证（HEAD）：`pnpm run typecheck` 通过、`pnpm test` 40 pass、`pnpm run test:python` 31 tests OK、`pnpm run pack:plugin` 17 个文件。

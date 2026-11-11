@@ -105,7 +105,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 浏览器侧不只看字符串：`scripts/lib/browser.mjs` 用 headless Edge/Chrome（独立资料目录 `<隔离根>/browser-profile`，CDP 走 `--remote-debugging-port`）打开带一次性 token 的页面，关掉入场弹窗，点侧栏的 `DailyScreen` 条目，等主区域出现面板，再点「执行一次测试调用」，核对页面上出现 `committed`/`replayed` 的回执与 Python Core 的回显，并断言页面没有未捕获异常。字符串层面的诊断仍在（`GET /?token=` → 303 + `dsh-auth-*` cookie → `/` 200；组合清单 `plugins/??<id>/client.js,…&rev=<hash>` 及其内含 `id: "dailyscreen-plugin"`）：单独取 `plugins/<id>/client.js` 必须带清单里的 `rev`，缺了就是 404。
 
-Electron 窗口内的渲染和点击使用用户明确授权的日用实例临时安装与回退验收，见下节。独立 userData 与单实例锁隔离仍未实现，不将窗口验收描述为隔离验收。
+Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安装，详见下节）：因为独立 userData 与单实例锁无法隔离，这一层不称为隔离验收，也不做备份与回退。
 
 
 ## 桌面端核对
@@ -127,22 +127,24 @@ Electron 窗口内的渲染和点击使用用户明确授权的日用实例临�
 核对范围与边界：
 
 - 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、客户端半体随插件装入桌面 Profile、退出后无残留进程、协议关联未被改写；宿主版本以 asar 内 `dsh/package.json` 为准，必须与 `host-lock.json` 的 `dsh` 一致。
-- 隔离窗口级核对不可达（原因见上：userData 与单实例锁无法隔离）。窗口这一层只能在**日用实例上临时装一次、用完即回退**，步骤见下节；这不是可重复的核对入口，脚本也不自动做。
+- 隔离窗口级核对不可达（原因见上：userData 与单实例锁无法隔离）。窗口这一层按用户要求改为**在当前实例上常驻安装、直接用它对窗口验收**（测试后可停用不卸载，不留备份、不删数据），步骤见下节；脚本不自动做这一层。
 
-### 在当前实例上做窗口级核对
+### 在当前实例上开发与验收（插件常驻安装）
 
-2026-11-11 本轮用户授权：测试后保留插件安装并停用，不卸载，不保留本轮备份。下列完整卸载步骤适用于需要恢复到未安装状态时；本轮最终状态与证据见工单 01 末尾。
+2026-11-11 起的工作方式（用户明确要求）：**插件保留安装在当前 Electron 实例的 `desktop` Profile**，开发与窗口验收直接在同一个实例上做；**测试后可停用（不卸载）**，继续改下一轮；**不保留回退备份，也不删除插件与数据目录**。
 
-`plugin_manager` 的安装对当前 Profile（日用 `desktop`）是**热生效**的，不需要重启应用：宿主半体的路由立刻可用，客户端半体在窗口里注册侧栏条目。因此可以临时装一次、点一遍、再卸掉。全程不用停应用，也不用重启（本机 `dsh` 与桌面应用的会话都在这个实例里）。
+`plugin_manager` 的安装对当前 Profile 是**热生效**的，不需要重启应用（重启会结束本实例里的会话）：宿主半体的路由立刻可用，但**客户端半体要刷新一次窗口（`F5`）才会注册**，因为页面在加载时就固定了插件清单。
 
-1. 备份：把 `%USERPROFILE%\.dsh\profiles\desktop` 下的 `package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`、`cordis.yml`、`pnpm-workspace.yaml` 复制到 `.local/rollback/` 并记下 SHA256。
-2. 安装：在原生插件管理页选择「添加插件 → 安装第三方插件」，输入 `pnpm run pack:plugin` 产出的 tarball（`file:…/.local/pkgs/dailyscreen-plugin-0.1.0.tgz`），安装后点「立即启用」。也可用宿主公开的 `plugin_manager install_bundle`。
-3. 核对宿主半体：`GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 应 200（插件自注册路由不带 token 保护）；`POST …/execute` 应 `committed`，同 requestId 重放 `replayed`，换内容 409。
-4. 核对窗口：侧栏会出现 `DailyScreen`；点击打开工作台，按准备提示建独立 venv 并重试，再点「执行一次测试调用」，面板里应出现「上次调用 … 回执 committed · 回显「…」」。停用后核对路由与 worker 清理，再启用并再次点击调用。
-5. 回退：`plugin_manager` 用 `remove_bundle`（`target: dailyscreen-plugin`）；随后核对 ① `/dailyscreen/api/status` 回到 404，② 没有残留的 python worker、`worker.lock` 已消失，③ 上一步备份的五个文件 SHA256 与备份一致、`node_modules/dailyscreen-plugin` 已移除、`dsh.profile.bundles` 恢复原样，④ 侧栏不再有 `DailyScreen`（注册随 effect 一并撤掉），⑤ 删掉测试产生的数据目录（默认 `<DSH_HOME>/dailyscreen`）。
+一轮改动的标准循环：
 
-2026-11-11 按此步骤在官方桌面端 `0.2.2-rc.1` 上做过一次：面板显示 `Python 环境就绪` 与四项检查通过（Python 3.14.6、可写数据目录、SQLite 3.50.4、随包模块入口），点「执行一次测试调用」后窗口里出现 `上次调用 … · requestId ecc1d9ba-… · 回执 committed · 回显「来自工作台的一次真实调用」`；卸载后路由 404、worker 退出并释放锁、五个 profile 文件与备份逐字节一致、侧栏条目消失。截图留在 `.local/desktop-panel-call-ok.png`、`.local/desktop-restored.png`（不入包）。
+1. 改代码 → `pnpm run pack:plugin`（会在 `.local/pkgs/` 产出 tarball，并核对包内容）。
+2. 原位更新：`plugin_manager install_bundle`（`target` 指新 tarball）或安装包内的公开 Desktop CLI `plugin --profile desktop add <tarball>`；必须拿到 `application: "applied"` 且 `warnings` 为空。
+3. 刷新窗口（`F5`），侧栏出现 `DailyScreen`。
+4. 核对宿主半体：`GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 应 200；`POST …/execute` 应 `committed`，同 requestId 重放 `replayed`，换内容 409。
+5. 核对窗口：点侧栏条目打开工作台，点「执行一次测试调用」，面板里应出现「上次调用 … 回执 committed · 回显「…」」。
+6. 这一轮做完需要让实例安静下来时，**停用即可**（`plugin_manager set_plugin` 把 `dailyscreen-plugin` 设为 `enabled: false`）：宿主半体路由消失、worker 从 stdin EOF 收尾并撤掉自己的锁、侧栏条目随 effect 一起撤掉；重新启用（`enabled: true`）后刷新窗口即恢复。**不要卸载、不要删 `<DSH_HOME>/dailyscreen`**——解释器 venv、数据库与回执都在里面。
 
-本轮追加验收（2026-11-11）：原生 UI 安装并启用，先显示缺 venv 的创建命令；创建 `<DSH_HOME>/dailyscreen/venv` 后，点击重试显示就绪，再点击调用显示 committed。停用后路由 404、worker 退出、JSON 锁移除、侧栏消失；使用安装包内的公开 Desktop CLI `plugin --profile desktop add <带内容哈希的 tarball>` 原位更新最终包（无需卸载），核对安装文件与构建的 SHA256 一致，再启用并点击调用。最终回执 `46072fe9-d213-42b9-aba6-3a933ff3b13e` 可读，同身份重放 replayed，换内容 409。最后按用户要求仅停用；保留安装、独立 venv 和测试回执，清理本轮备份。其他 Profile 内容及 `dsh://` 关联核对一致，主进程与宿主进程未重启。
+不需要为验收做 Profile 备份或回退：插件始终从 `pnpm run pack:plugin` 的产物安装，出问题就改代码重新打包再原位更新。只有确实要彻底移除插件时才用 `remove_bundle`（那一步会同时移除 `node_modules/dailyscreen-plugin` 并让 bundles 列表回到原样）。
 
+2026-11-11 按此循环在本机 `0.2.2-rc.1` 上跑过：install_bundle 热启用（`application: "applied"`、无 warning）→ `F5` 后侧栏出现 `DailyScreen` → 面板显示 `Python 环境就绪` 与四项检查通过（venv 解释器 `C:\Users\user\.dsh\dailyscreen\venv\Scripts\python.exe`、可写数据目录、SQLite、随包模块入口）→ 点「执行一次测试调用」后出现 `上次调用 09:41:09 · requestId 8cebfac0-… · 回执 committed · 回显「来自工作台的一次真实调用」`；`worker.lock` 记录 `pid 19360`（worker）与 `hostPid 22736`（桌面宿主），与面板一致。截图见 `.local/desktop-installed-panel.png`（不入包）。
 - 仍未覆盖：只在 Electron 主进程可达的能力（更新/退出检查等）。
