@@ -4,7 +4,7 @@
 # （受管 Python Core worker + /dailyscreen/api/* 路由），package.json 的
 # dsh.client 声明让浏览器半体（exports "./client"，由宿主在
 # /plugins/dailyscreen-plugin/client.js 提供）加载到 Web GUI 的
-# 「设置 → 插件」页签。
+# 侧栏 DailyScreen 条目和主区域工作台。
 #
 # 使用官方 CLI 安装到隔离 profile：
 #   dsh plugin --profile <name> add <tarball|目录>

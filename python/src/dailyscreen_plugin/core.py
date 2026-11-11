@@ -143,25 +143,8 @@ class Core:
         return {"receipt": self._public_receipt(row), "result": row["result"]}
 
     def close(self) -> None:
-        """收尾：让 SQLite 落盘、关闭，并交还 worker 锁。"""
+        """让 SQLite 落盘并关闭连接。"""
         self.storage.close()
-        self._release_worker_lock()
-
-    def _release_worker_lock(self) -> None:
-        """删掉属于自己的 `worker.lock`。
-
-        宿主被强杀时来不及走停用流程，但 worker 自己会收到 stdin EOF 正常退出，
-        所以由 worker 兜底清理，避免数据目录里留下陈旧锁。
-        """
-        lock = self.data_dir / protocol.WORKER_LOCK
-        try:
-            recorded = json.loads(lock.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError):
-            return
-        if isinstance(recorded, dict) and recorded.get("pid") == os.getpid():
-            lock.unlink(missing_ok=True)
 
     @staticmethod
     def _assert_same_request(request_id: str, row: dict[str, Any], digest: str) -> None:

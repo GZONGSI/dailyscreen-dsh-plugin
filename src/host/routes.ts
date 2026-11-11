@@ -38,6 +38,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   'protocol-mismatch': 503,
   'protocol-violation': 503,
   'worker-exited': 503,
+  'worker-still-running': 503,
+  'worker-failed': 503,
   'write-failed': 503,
   'request-timeout': 503,
   disposed: 503,

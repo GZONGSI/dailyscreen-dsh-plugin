@@ -17,6 +17,9 @@ from pathlib import Path
 from .core import Core
 from .preflight import collect_environment
 from .worker import Worker
+from .worker_lock import WorkerBusyError, WorkerLock
+from .transport import FrameWriter
+from .protocol import PROTOCOL_VERSION
 
 #: 环境变量形式，方便宿主不拼命令行也能指定目录。
 ENV_DATA_DIR = "DAILYSCREEN_DATA_DIR"
@@ -68,11 +71,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     _install_sigterm()
-    core = Core(data_dir)
     try:
-        return Worker(core).serve()
+        lock = WorkerLock(data_dir)
+    except WorkerBusyError as error:
+        FrameWriter(sys.stdout.buffer).write({
+            "type": "startup-error", "protocol": PROTOCOL_VERSION,
+            "error": {"code": "data-dir-busy", "message": str(error)},
+        })
+        return 1
+    try:
+        core = Core(data_dir)
+        try:
+            return Worker(core).serve()
+        finally:
+            core.close()
     finally:
-        core.close()
+        lock.close()
 
 
 if __name__ == "__main__":

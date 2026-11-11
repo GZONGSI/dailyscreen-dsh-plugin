@@ -12,7 +12,7 @@ test('握手帧带上协议版本、pid 与数据目录', () => {
   const frame = parseFrameLine(
     JSON.stringify({ type: 'ready', protocol: 1, pid: 42, dataDir: '/tmp/ds', dbPath: '/tmp/ds/x.sqlite3', capabilities: ['read', 'execute'] }),
   )
-  assert.ok('type' in frame)
+  assert.ok('type' in frame && frame.type === 'ready')
   assert.equal(frame.protocol, 1)
   assert.equal(frame.pid, 42)
   assert.deepEqual(frame.capabilities, ['read', 'execute'])

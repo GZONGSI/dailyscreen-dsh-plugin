@@ -18,7 +18,6 @@ from dailyscreen_plugin import protocol  # noqa: E402
 
 PROTOCOL_TS = ROOT / "src" / "contracts" / "protocol.ts"
 API_TS = ROOT / "src" / "contracts" / "api.ts"
-WORKER_LOCK_TS = ROOT / "src" / "host" / "worker-lock.ts"
 
 
 def read(path: Path) -> str:
@@ -61,8 +60,6 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(ts_string_const(source, "API_PREFIX"), "/dailyscreen/api")
         self.assertEqual(ts_string_const(source, "PLUGIN_ID"), "dailyscreen-plugin")
 
-    def test_worker_lock_filename_matches_host(self) -> None:
-        self.assertIn(f"'{protocol.WORKER_LOCK}'", read(WORKER_LOCK_TS))
 
 
 if __name__ == "__main__":

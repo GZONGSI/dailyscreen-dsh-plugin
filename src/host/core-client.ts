@@ -2,7 +2,7 @@
  * Core worker 的宿主侧客户端：启停、帧关联、有界重启与数据目录独占。
  *
  * 生命周期约定（见 docs/architecture.md）：
- * - 一次数据目录只允许一个活动 worker：进程内用登记表、跨进程用 `worker.lock`；
+ * - 一次数据目录只允许一个活动 worker：进程内用登记表、跨进程由 Python 的 OS 锁裁定；
  * - 停用时先发 `shutdown`，再关 stdin（EOF），最后才受管终止进程树；
  * - 意外退出只做有界重启，绝不无限重试；重试入口交给用户显式触发。
  * @module host/core-client
@@ -31,7 +31,6 @@ import {
   type SubprocessOutcome,
   type SubprocessService,
 } from './subprocess.ts'
-import { LockBusyError, claimLock, releaseLock, writeLockOwner } from './worker-lock.ts'
 
 /** 本进程内已被某个客户端占用的数据目录（绝对值）。 */
 const claimedDirs = new Set<string>()
@@ -84,15 +83,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return isRecord(error) && error.code === 'EPERM'
-  }
-}
-
 /**
  * 一个数据目录上的 Core worker 客户端。
  *
@@ -113,7 +103,6 @@ export class CoreClient {
   #protocol: number | null = null
   #claimed = false
   #disposed = false
-  #workerPid: number | null = null
 
   constructor(options: CoreClientOptions) {
     this.#options = {
@@ -161,6 +150,7 @@ export class CoreClient {
     if (this.#runtime.phase === 'stopping') throw new CoreClientError('stopping', 'worker 正在停止，请稍后重试')
     if (this.#handle !== null && this.#runtime.phase === 'ready') return
     if (this.#starting !== null) return this.#starting
+    if (this.#handle !== null) throw new CoreClientError('worker-still-running', '旧 worker 尚未退出，请稍后重试')
     const attempt = this.#launch().finally(() => {
       this.#starting = null
     })
@@ -282,6 +272,7 @@ export class CoreClient {
     const key = this.#options.dataDir
     const pending = pendingStops.get(key)
     if (pending !== undefined) await pending.catch(() => undefined)
+    if (this.#disposed) throw new CoreClientError('disposed', '插件已停用，取消 worker 启动')
     try {
       this.#claim()
     } catch (error) {
@@ -329,13 +320,17 @@ export class CoreClient {
     // 管道关闭只会以异步 error 事件出现：同步 try/catch 抓不到 EPIPE，
     // 不接住就会变成宿主进程的未捕获异常。
     handle.stdin?.on('error', (error: Error) => {
+      if (this.#handle !== handle) return
       this.#log(`worker stdin 出错：${error.message}`)
-      this.#rejectPending(new CoreClientError('write-failed', `写入 worker stdin 失败：${error.message}`))
+      this.#failTransport(handle, new CoreClientError('write-failed', `写入 worker stdin 失败：${error.message}`))
     })
-    void handle.done.then(
-      (outcome) => this.#onExit(handle, outcome),
-      () => this.#onExit(handle, { exitCode: null, signal: null }),
-    )
+    const handleExit = async (outcome: SubprocessOutcome): Promise<void> => {
+      // exit 可以早于 stdout 排空。启动结论先由握手帧或 EOF 决定，
+      // 否则这里关掉通道会丢失 startup-error，还会误消耗一次重启。
+      if (this.#starting !== null) await this.#starting.catch(() => undefined)
+      this.#onExit(handle, outcome)
+    }
+    void handle.done.then(handleExit, () => handleExit({ exitCode: null, signal: null }))
     return handle
   }
 
@@ -369,19 +364,28 @@ export class CoreClient {
             return
           }
           this.#protocol = frame.protocol
-          this.#workerPid = frame.pid
           this.#runtime.phase = 'ready'
           this.#runtime.pid = frame.pid
           this.#runtime.startedAt = this.#options.now()
-          this.#writeLock(frame.pid)
           finish()
+        },
+        onStartupError: (frame) => {
+          const error = frame.protocol === PROTOCOL_VERSION
+            ? new CoreClientError(frame.error.code, frame.error.message)
+            : new CoreClientError('protocol-mismatch', `不支持 worker 协议版本 ${frame.protocol}`)
+          if (settled) this.#failTransport(handle, error)
+          else finish(error)
         },
         onResponse: (frame: ResponseFrame) => this.#settlePending(frame),
         onViolation: (message: string) => {
-          finish(new CoreClientError('protocol-violation', `worker 输出不合规：${message}`))
+          const error = new CoreClientError('protocol-violation', `worker 输出不合规：${message}`)
+          if (settled) this.#failTransport(handle, error)
+          else finish(error)
         },
         onEnd: (reason: string) => {
-          finish(new CoreClientError('worker-exited', `worker 在握手前退出了 stdout（${reason}）`))
+          const error = new CoreClientError('worker-exited', `worker stdout 已断开（${reason}）`)
+          if (settled) this.#failTransport(handle, error)
+          else finish(error)
         },
       })
     })
@@ -396,6 +400,7 @@ export class CoreClient {
       PYTHONPATH: inherited ? `${packagePath}${path.delimiter}${inherited}` : packagePath,
       PYTHONIOENCODING: 'utf-8',
       PYTHONUNBUFFERED: '1',
+      DAILYSCREEN_HOST_PID: String(process.pid),
     }
   }
 
@@ -421,6 +426,18 @@ export class CoreClient {
       pending.reject(error)
       this.#pending.delete(id)
     }
+  }
+
+  /** 管道失效后不再接单，仍等真实退出后才释放目录和进行有界重启。 */
+  #failTransport(handle: SubprocessHandle, error: CoreClientError): void {
+    if (this.#handle !== handle) return
+    this.#rejectPending(error)
+    this.#channel?.close()
+    this.#channel = null
+    // 正常停用也会关闭管道，交给 shutdown 等待 worker 自行清理。
+    if (this.#disposed || this.#runtime.phase === 'stopping') return
+    this.#runtime.phase = 'starting'
+    try { handle.terminate() } catch { /* 退出事件负责最终收尾 */ }
   }
 
   #onExit(handle: SubprocessHandle, outcome: SubprocessOutcome): void {
@@ -469,7 +486,6 @@ export class CoreClient {
     if (this.#handle === handle) {
       this.#channel?.close()
       this.#channel = null
-      this.#handle = null
     }
     try {
       handle.terminate()
@@ -479,10 +495,16 @@ export class CoreClient {
     const exited = await handle
       .waitForExit(AbortSignal.timeout(this.#options.shutdownTimeoutMs))
       .catch(() => false)
-    if (!exited) this.#log('worker 未在超时内退出，放锁后可能残留进程')
+    if (!exited) throw new CoreClientError('worker-still-running', '终止请求已发送，但旧 worker 尚未确认退出；保留目录占用')
+    await handle.done.catch(() => undefined)
+    if (this.#handle === handle) {
+      this.#handle = null
+      this.#protocol = null
+      this.#runtime.pid = undefined
+    }
   }
 
-  /** 同时在进程内登记表与数据目录锁文件上占位；锁用独占创建，跨进程也只有一个赢家。 */
+  /** 先在进程内占位；跨进程互斥由 worker 在打开数据库前获取。 */
   #claim(): void {
     if (this.#claimed) return
     const key = this.#options.dataDir
@@ -492,13 +514,6 @@ export class CoreClient {
         `本进程已有 worker 占用数据目录 ${key}；一个数据目录只允许一个活动 Core worker`,
       )
     }
-    try {
-      const stale = claimLock(key, this.#options.now())
-      if (stale !== null) this.#log(`接管了陈旧锁（pid ${stale.pid} 已不在）`)
-    } catch (error) {
-      if (error instanceof LockBusyError) throw new CoreClientError('data-dir-busy', error.message)
-      throw error
-    }
     claimedDirs.add(key)
     this.#claimed = true
   }
@@ -507,25 +522,6 @@ export class CoreClient {
     if (!this.#claimed) return
     this.#claimed = false
     claimedDirs.delete(this.#options.dataDir)
-    this.#removeOwnLock()
-  }
-
-  /**
-   * 握手成功后把 worker pid 写进锁文件：外部看到 ready 时锁里已经有真实 worker 身份。
-   */
-  #writeLock(workerPid: number): void {
-    writeLockOwner(this.#options.dataDir, {
-      pid: workerPid,
-      hostPid: process.pid,
-      startedAt: this.#options.now(),
-    })
-  }
-
-  /** 释放锁：握手后按 worker pid 认领，握手前锁里登记的是宿主自己。 */
-  #removeOwnLock(): void {
-    const owner = this.#workerPid ?? process.pid
-    releaseLock(this.#options.dataDir, owner)
-    this.#workerPid = null
   }
 
   async #request(payload: { method: 'read' | 'execute' | 'receipt' } & Record<string, unknown>): Promise<JsonObject> {

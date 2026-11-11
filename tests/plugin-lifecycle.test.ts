@@ -8,15 +8,24 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { after, test } from 'node:test'
 
 import { API_PREFIX } from '../src/contracts/api.ts'
+import { PROTOCOL_VERSION } from '../src/contracts/protocol.ts'
 import { apply } from '../src/index.ts'
 import { CoreClientError } from '../src/host/core-client.ts'
 import { PluginRuntime } from '../src/host/runtime.ts'
+import type { SubprocessOutcome } from '../src/host/subprocess.ts'
 import { createLocalSubprocess, makeTempDir, removeDir, repoRoot, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
+
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let settle: (value: T) => void = () => {}
+  const promise = new Promise<T>((resolve) => { settle = resolve })
+  return { promise, resolve: settle }
+}
 
 after(() => {
   for (const dir of tempDirs) removeDir(dir)
@@ -108,7 +117,7 @@ test('停用后同一数据目录再启用，跨进程调用仍然成功', async
   }
 })
 
-test('首次调用还在准备时被停用，不会再启动 worker', async () => {
+for (const operation of ['execute', 'retry'] as const) test(`${operation} 还在准备时被停用，不会再启动 worker`, async () => {
   const dataDir = makeTempDir()
   tempDirs.push(dataDir)
   const lockPath = path.join(dataDir, 'worker.lock')
@@ -121,9 +130,9 @@ test('首次调用还在准备时被停用，不会再启动 worker', async () =
     subprocess: createLocalSubprocess(),
   })
   try {
-    const inflight = runtime
-      .execute({ requestId: 'race-1', command: { name: 'smoke.echo', input: { message: '准备期间停用' } } }, { id: 'test' })
-      .then(() => null, (error: unknown) => error)
+    const operationResult = operation === 'retry' ? runtime.retry()
+      : runtime.execute({ requestId: 'race-1', command: { name: 'smoke.echo', input: { message: '准备期间停用' } } }, { id: 'test' })
+    const inflight = operationResult.then(() => null, (error: unknown) => error)
     await runtime.dispose()
 
     const error = await inflight
@@ -136,6 +145,101 @@ test('首次调用还在准备时被停用，不会再启动 worker', async () =
     assert.equal(existsSync(lockPath), false, '也不该有迟到的 worker 抢锁')
   } finally {
     await runtime.dispose()
+  }
+})
+
+test('迟到的旧自检失败不会覆盖重试成功后的准备结论', { timeout: 10_000 }, async () => {
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const real = createLocalSubprocess()
+  const firstCheck = deferred<SubprocessOutcome>()
+  let checkCount = 0
+  const failOldCheck = () => firstCheck.resolve({ exitCode: 1, signal: null })
+  const runtime = new PluginRuntime({
+    pluginRoot: repoRoot,
+    version: '0.0.0',
+    config: { dataDir, python: workerPython() },
+    subprocess: {
+      spawn(spec) {
+        if (!spec.argv.includes('--check') || ++checkCount !== 1) return real.spawn(spec)
+        return {
+          done: firstCheck.promise,
+          terminate: failOldCheck,
+          waitForExit: () => firstCheck.promise.then(() => true),
+        }
+      },
+    },
+  })
+  try {
+    const oldStatus = runtime.status()
+    assert.equal((await runtime.retry()).ready, true)
+    failOldCheck()
+    assert.equal((await oldStatus).ready, false)
+
+    const current = await runtime.status()
+    assert.equal(current.ready, true)
+    assert.equal(current.worker.phase, 'ready')
+    assert.equal(checkCount, 2, '状态读取应复用重试成功的准备结论')
+  } finally {
+    failOldCheck()
+    await runtime.dispose()
+  }
+})
+
+test('重试正在关闭旧 worker 时停用，停用等待旧 worker 确认退出', { timeout: 10_000 }, async () => {
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const real = createLocalSubprocess()
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const shutdownId = deferred<string>()
+  const workerExit = deferred<SubprocessOutcome>()
+  stdin.once('data', (chunk: Buffer) => {
+    const frame = JSON.parse(chunk.toString('utf8')) as { id: string; method: string }
+    assert.equal(frame.method, 'shutdown')
+    shutdownId.resolve(frame.id)
+  })
+  const finish = () => workerExit.resolve({ exitCode: 0, signal: null })
+  const runtime = new PluginRuntime({
+    pluginRoot: repoRoot,
+    version: '0.0.0',
+    config: { dataDir, python: workerPython() },
+    subprocess: {
+      spawn(spec) {
+        if (spec.argv.includes('--check')) return real.spawn(spec)
+        queueMicrotask(() => stdout.write(`${JSON.stringify({
+          type: 'ready', protocol: PROTOCOL_VERSION, pid: process.pid, dataDir,
+        })}\n`))
+        return {
+          stdin,
+          stdout,
+          done: workerExit.promise,
+          terminate: finish,
+          waitForExit: () => workerExit.promise.then(() => true),
+        }
+      },
+    },
+  })
+  try {
+    assert.equal((await runtime.retry()).worker.phase, 'ready')
+    const retrying = runtime.retry().then(() => null, (error: unknown) => error)
+    const id = await shutdownId.promise
+    let disposed = false
+    const disposing = runtime.dispose().then(() => { disposed = true })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(disposed, false, '旧 worker 仍未报告退出')
+
+    stdout.write(`${JSON.stringify({ id, ok: true, result: { stopped: true } })}\n`)
+    finish()
+    await disposing
+    const error = await retrying
+    assert.ok(error instanceof CoreClientError)
+    assert.equal(error.code, 'disposed')
+  } finally {
+    finish()
+    await runtime.dispose()
+    stdin.destroy()
+    stdout.destroy()
   }
 })
 

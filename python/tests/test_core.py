@@ -102,18 +102,5 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(restarted.read("system.status")["receipts"], 1)
 
 
-    def test_close_releases_only_its_own_worker_lock(self) -> None:
-        lock = self.data_dir / protocol.WORKER_LOCK
-        lock.write_text(json.dumps({"pid": os.getpid(), "hostPid": 1}), encoding="utf-8")
-        self.core.close()
-        self.assertFalse(lock.exists(), "worker 退出时应清掉自己的锁")
-
-        foreign = Core(self.data_dir)
-        self.addCleanup(foreign.close)
-        lock.write_text(json.dumps({"pid": os.getpid() + 100000, "hostPid": 1}), encoding="utf-8")
-        foreign.close()
-        self.assertTrue(lock.exists(), "别的进程的锁不能被误删")
-
-
 if __name__ == "__main__":
     unittest.main()

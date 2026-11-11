@@ -36,6 +36,13 @@ export interface ReadyFrame {
   capabilities: string[]
 }
 
+/** 启动失败尚无请求 id，使用独立的握手错误帧。 */
+export interface StartupErrorFrame {
+  type: 'startup-error'
+  protocol: number
+  error: FrameError
+}
+
 /** 一次调用的发起者；由 Host Adapter 填写，worker 只记录不校验权限。 */
 export interface Actor {
   id: string

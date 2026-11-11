@@ -52,6 +52,46 @@ class CliTest(unittest.TestCase):
 
 
 class ProtocolLoopTest(unittest.TestCase):
+    def test_concurrent_start_and_recovery_after_forced_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            args = [*ARGS, "--data-dir", str(data_dir)]
+            processes: list[subprocess.Popen[str]] = []
+
+            def start() -> subprocess.Popen[str]:
+                proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, encoding="utf-8", env=_env())
+                processes.append(proc)
+                return proc
+
+            try:
+                first, second = start(), start()
+                frames = [(proc, self._read(proc)) for proc in (first, second)]
+                ready = [(proc, frame) for proc, frame in frames if frame["type"] == "ready"]
+                self.assertEqual(len(ready), 1, frames)
+                loser, error = next((proc, frame) for proc, frame in frames if frame["type"] == "startup-error")
+                self.assertEqual(error["error"]["code"], "data-dir-busy")
+                self.assertEqual(loser.wait(timeout=10), 1)
+                winner, frame = ready[0]
+                lock = data_dir / protocol.WORKER_LOCK
+                self.assertEqual(json.loads(lock.read_text(encoding="utf-8"))["pid"], frame["pid"])
+                winner.kill()
+                winner.wait(timeout=10)
+                replacement = start()
+                self.assertEqual(self._read(replacement)["type"], "ready")
+                assert replacement.stdin is not None
+                replacement.stdin.close()
+                self.assertEqual(replacement.wait(timeout=10), 0)
+                self.assertFalse(lock.exists())
+            finally:
+                for proc in processes:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream is not None:
+                            stream.close()
+
     def test_execute_then_replay_then_eof_exit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"

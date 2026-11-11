@@ -68,6 +68,8 @@ export class PluginRuntime {
   #preparing: Promise<Preparation> | null = null
   #client: CoreClient | null = null
   #disposed = false
+  #disposing: Promise<void> | null = null
+  readonly #checks = new Set<ReturnType<SubprocessService['spawn']>>()
 
   constructor(options: PluginRuntimeOptions) {
     this.#options = options
@@ -123,15 +125,18 @@ export class PluginRuntime {
 
   /** 用户显式重试：丢掉旧结论与旧客户端，重新准备并启动。 */
   async retry(): Promise<StatusPayload> {
+    this.#assertActive()
     const client = this.#client
-    this.#client = null
     this.#preparation = null
     this.#preparing = null
     await client?.stop().catch(() => undefined)
+    if (this.#client === client) this.#client = null
+    this.#assertActive()
     const preparation = await this.prepare()
+    this.#assertActive()
     if (preparation.ready) {
-      const fresh = this.#ensureClient(preparation)
-      await fresh?.start().catch((error: unknown) => {
+      await this.#readyClient().catch((error: unknown) => {
+        this.#assertActive()
         this.#log(`重试启动失败：${error instanceof Error ? error.message : String(error)}`)
       })
     }
@@ -140,6 +145,7 @@ export class PluginRuntime {
 
   /** 准备结论（缓存一次；`retry()` 会清掉缓存）。 */
   async prepare(): Promise<Preparation> {
+    this.#assertActive()
     if (this.#preparation !== null) return this.#preparation
     if (this.#preparing !== null) return this.#preparing
     const config = this.#options.config ?? {}
@@ -154,22 +160,34 @@ export class PluginRuntime {
     this.#preparing = task
     try {
       const preparation = await task
-      this.#preparation = preparation
+      if (this.#preparing === task) this.#preparation = preparation
       return preparation
     } finally {
-      this.#preparing = null
+      if (this.#preparing === task) this.#preparing = null
     }
   }
 
   /** 释放：停 worker、清锁。（幂等） */
   async dispose(): Promise<void> {
-    if (this.#disposed) return
+    if (this.#disposing !== null) return this.#disposing
     this.#disposed = true
     const client = this.#client
     this.#client = null
-    await client?.stop().catch((error: unknown) => {
-      this.#log(`停止 worker 失败：${error instanceof Error ? error.message : String(error)}`)
-    })
+    this.#disposing = (async () => {
+      const stopping = client?.stop().catch((error: unknown) => {
+        this.#log(`停止 worker 失败：${error instanceof Error ? error.message : String(error)}`)
+      })
+      for (const handle of this.#checks) {
+        try { handle.terminate() } catch { /* 退出中的进程仍由 done 核对 */ }
+      }
+      await Promise.all([...this.#checks].map((handle) => handle.done.catch(() => undefined)))
+      await stopping
+    })()
+    return this.#disposing
+  }
+
+  #assertActive(): void {
+    if (this.#disposed) throw new CoreClientError('disposed', '插件已停用')
   }
 
   #now(): string {
@@ -210,6 +228,9 @@ export class PluginRuntime {
     }
     const client = this.#ensureClient(preparation)
     if (client === null) throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
+    if (client.runtime.phase === 'failed') {
+      throw new CoreClientError('worker-failed', 'worker 已停止，请在 DailyScreen 面板选择「重新准备并重试」')
+    }
     // 首次业务使用才启动 worker：插件启用时不占进程，启用即启动会拖慢宿主启动。
     if (client.runtime.phase !== 'ready') await client.start()
     if (this.#disposed) {
@@ -224,6 +245,7 @@ export class PluginRuntime {
   /** 用宿主 subprocess 服务跑 `python -m dailyscreen_plugin --check`。 */
   #checkRunner(): CheckRunner {
     return async ({ argv, cwd, env }) => {
+      this.#assertActive()
       const handle = this.#options.subprocess.spawn({
         argv,
         cwd,
@@ -231,6 +253,7 @@ export class PluginRuntime {
         graceMs: 2_000,
         env: { ...env, PYTHONIOENCODING: 'utf-8' },
       })
+      this.#checks.add(handle)
       const timer = setTimeout(() => {
         this.#log('自检进程超时，改为终止')
         handle.terminate()
@@ -245,6 +268,7 @@ export class PluginRuntime {
         return { code: outcome.exitCode, stdout, stderr }
       } finally {
         clearTimeout(timer)
+        this.#checks.delete(handle)
       }
     }
   }

@@ -3,14 +3,13 @@
  * EOF 收尾、意外退出后的有界重启，以及数据目录的单 worker 约束。
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { after, test } from 'node:test'
 
 import { CoreClient, CoreClientError } from '../src/host/core-client.ts'
-import type { SubprocessHandle, SubprocessService } from '../src/host/subprocess.ts'
+import type { SubprocessHandle, SubprocessOutcome, SubprocessService } from '../src/host/subprocess.ts'
 import { createLocalSubprocess, isAlive, makeTempDir, removeDir, repoRoot, waitFor, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
@@ -147,25 +146,12 @@ test('意外退出后只做一次有界重启，再退出则停在 failed', asyn
   }
 })
 
-test('别的活动进程占着数据目录时拒绝启动，陈旧锁则忽略', async () => {
+test('未持有 OS 锁的旧 PID 记录不会阻止新 worker', async () => {
   const dataDir = newDataDir()
   const lockPath = path.join(dataDir, 'worker.lock')
 
-  const squatter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', windowsHide: true })
-  try {
-    writeFileSync(lockPath, JSON.stringify({ pid: squatter.pid, hostPid: 1, startedAt: new Date().toISOString() }), 'utf8')
-    const client = newClient(dataDir)
-    await assert.rejects(client.start(), (error: unknown) => {
-      assert.ok(error instanceof CoreClientError)
-      assert.equal(error.code, 'data-dir-busy')
-      return true
-    })
-  } finally {
-    squatter.kill('SIGKILL')
-  }
-
-  // 陈旧锁（进程已经不在了）不该阻止启动。
-  writeFileSync(lockPath, JSON.stringify({ pid: 999_999, hostPid: 1, startedAt: new Date().toISOString() }), 'utf8')
+  // 模拟强杀后 PID 已被无关进程复用。
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, hostPid: process.pid }), 'utf8')
   const client = newClient(dataDir)
   try {
     await client.start()
@@ -174,6 +160,37 @@ test('别的活动进程占着数据目录时拒绝启动，陈旧锁则忽略',
     assert.equal(lock.pid, client.runtime.pid, '启动后锁应换成本进程的 worker')
   } finally {
     await client.stop()
+  }
+})
+
+test('旧 worker 未确认退出前保留占用，拒绝再次启动', async () => {
+  const dataDir = newDataDir()
+  const real = createLocalSubprocess()
+  let exit: (outcome: {exitCode:number;signal:null}) => void = () => {}
+  const done = new Promise<{exitCode:number;signal:null}>((resolve) => { exit = resolve })
+  let spawns = 0
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 200,
+    shutdownTimeoutMs: 20,
+    subprocess: { spawn(spec) {
+      if (++spawns > 1) return real.spawn(spec)
+      return {stdout:new PassThrough(),done,terminate(){},waitForExit:async()=>false}
+    } },
+  })
+  const keepAlive = setInterval(() => {}, 1000)
+  try {
+    await assert.rejects(client.start(), {code:'worker-still-running'})
+    await assert.rejects(client.start(), {code:'worker-still-running'})
+    assert.equal(spawns, 1)
+    exit({exitCode:1,signal:null})
+    await done
+    const healthy = newClient(dataDir)
+    try { await healthy.start(); assert.equal(healthy.runtime.phase,'ready') }
+    finally { await healthy.stop() }
+  } finally {
+    exit({exitCode:1,signal:null})
+    await client.stop()
+    clearInterval(keepAlive)
   }
 })
 
@@ -195,6 +212,62 @@ test('握手失败会放掉锁，同一个数据目录随后仍能启动', async
     await healthy.stop()
   }
 })
+
+for (const ending of ['startup-error', 'eof'] as const) {
+  test(`启动时进程先退出，仍消费随后排空的 ${ending} 并允许重试`, { timeout: 10_000 }, async () => {
+    const dataDir = newDataDir()
+    const stdout = new PassThrough()
+    let exit: (outcome: SubprocessOutcome) => void = () => {}
+    const done = new Promise<SubprocessOutcome>((resolve) => { exit = resolve })
+    const real = createLocalSubprocess()
+    let spawned = 0
+    const client = newClient(dataDir, {
+      readyTimeoutMs: 500,
+      subprocess: {
+        spawn(spec) {
+          spawned += 1
+          if (spawned > 1) return real.spawn(spec)
+          return {
+            stdout,
+            done,
+            terminate() {},
+            waitForExit: () => done.then(() => true),
+          }
+        },
+      },
+    })
+    const keepAlive = setInterval(() => {}, 1_000)
+    try {
+      const failed = assert.rejects(client.start(), {
+        code: ending === 'startup-error' ? 'data-dir-busy' : 'worker-exited',
+      })
+      exit({ exitCode: 1, signal: null })
+      // exit 不保证 stdout 已经排空，下一轮才交付最后的错误帧或 EOF。
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      stdout.end(ending === 'startup-error' ? `${JSON.stringify({
+        type: 'startup-error', protocol: 1,
+        error: { code: 'data-dir-busy', message: '数据目录已有活动 Core worker' },
+      })}\n` : undefined)
+      await failed
+
+      assert.equal(client.runtime.phase, 'failed')
+      assert.equal(client.runtime.restartCount, 0, '明确的启动失败不消耗受管重启次数')
+      assert.equal(spawned, 1)
+      assert.equal(client.protocol, null)
+      if (ending === 'startup-error') assert.match(client.runtime.lastExit?.reason ?? '', /已有活动 Core worker/)
+
+      await client.start()
+      assert.equal(client.runtime.phase, 'ready')
+      assert.equal(spawned, 2)
+      assert.equal((await client.read('system.status')).workerPid, client.runtime.pid)
+    } finally {
+      exit({ exitCode: 1, signal: null })
+      await client.stop()
+      stdout.destroy()
+      clearInterval(keepAlive)
+    }
+  })
+}
 
 test('握手失败后立刻重试：旧进程的迟到退出不会破坏新 worker', async () => {
   const dataDir = newDataDir()

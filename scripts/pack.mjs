@@ -51,6 +51,7 @@ const required = [
   'python/src/dailyscreen_plugin/__init__.py',
   'python/src/dailyscreen_plugin/__main__.py',
   'python/src/dailyscreen_plugin/worker.py',
+  'python/src/dailyscreen_plugin/worker_lock.py',
   'python/src/dailyscreen_plugin/transport.py',
 ]
 const missing = required.filter((file) => !entries.includes(file))

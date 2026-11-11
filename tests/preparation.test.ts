@@ -3,7 +3,7 @@
  * 插件包不完整时的具体提示。这些是「没装 Python 也能看到为什么」的保证。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -85,6 +85,7 @@ test('自检通过时准备就绪，检查项全部为真且没有下一步提�
   const prepared = await prepare({
     pluginRoot: repoRoot,
     dataDir,
+    python: 'C:/configured/python.exe',
     env: {},
     home: tempDir(),
     runCheck: async () => ({ code: 0, stdout: JSON.stringify(okReport), stderr: '' }),
@@ -110,6 +111,24 @@ test('自检跑不起来时给出具体的下一步，而不是抛错', async ()
   assert.equal(interpreter?.ok, false)
   assert.match(interpreter?.detail ?? '', /ENOENT/)
   assert.match(prepared.python.nextStep ?? '', /Python 3\.11\+/)
+})
+
+test('已装包在独立环境缺失时给出准备命令，重查后使用数据目录内的 venv', async () => {
+  const pluginRoot = tempDir()
+  const module = path.join(pluginRoot, 'python', 'src', 'dailyscreen_plugin')
+  mkdirSync(module, {recursive:true})
+  writeFileSync(path.join(module, '__main__.py'), '')
+  const dataDir = tempDir()
+  const options = {pluginRoot,dataDir,env:{},runCheck:async () => ({code:0,stdout:JSON.stringify(okReport),stderr:''})}
+  const first = await prepare(options)
+  assert.equal(first.ready, false)
+  assert.match(first.python.nextStep ?? '', /-m venv --without-pip/)
+  const python = process.platform === 'win32' ? path.join(dataDir,'venv','Scripts','python.exe') : path.join(dataDir,'venv','bin','python')
+  mkdirSync(path.dirname(python), {recursive:true})
+  writeFileSync(python, '')
+  const prepared = await prepare(options)
+  assert.equal(prepared.ready, true)
+  assert.equal(prepared.python.executable, python)
 })
 
 test('插件包缺少 Python 入口时明确说是包不完整', async () => {

@@ -13,6 +13,7 @@ import {
   isRecord,
   type JsonObject,
   type ReadyFrame,
+  type StartupErrorFrame,
   type RequestFrame,
   type ResponseFrame,
 } from '../contracts/protocol.ts'
@@ -29,6 +30,7 @@ export class FrameReadError extends Error {
 export interface FrameChannelHandlers {
   /** worker 的第一帧握手。 */
   onReady(frame: ReadyFrame): void
+  onStartupError?(frame: StartupErrorFrame): void
   /** 一次请求的响应。 */
   onResponse(frame: ResponseFrame): void
   /** 协议违例：调用方应当终止该 worker。 */
@@ -47,7 +49,7 @@ export function writeFrame(stream: Writable, frame: RequestFrame): void {
  * @returns 握手帧或响应帧。
  * @throws FrameReadError 当该行不是合法帧时。
  */
-export function parseFrameLine(line: string): ReadyFrame | ResponseFrame {
+export function parseFrameLine(line: string): ReadyFrame | StartupErrorFrame | ResponseFrame {
   if (Buffer.byteLength(line, 'utf8') > MAX_FRAME_BYTES) {
     throw new FrameReadError(`帧超过 ${MAX_FRAME_BYTES} 字节上限`)
   }
@@ -58,6 +60,12 @@ export function parseFrameLine(line: string): ReadyFrame | ResponseFrame {
     throw new FrameReadError(`不是合法 JSON：${error instanceof Error ? error.message : String(error)}`)
   }
   if (!isRecord(value)) throw new FrameReadError('帧必须是 JSON 对象')
+  if (value.type === 'startup-error') {
+    if (typeof value.protocol !== 'number' || !isRecord(value.error) || typeof value.error.code !== 'string' || typeof value.error.message !== 'string') {
+      throw new FrameReadError('启动错误帧缺少 protocol/error')
+    }
+    return { type: 'startup-error', protocol: value.protocol, error: { code: value.error.code, message: value.error.message } }
+  }
   if (value.type === 'ready') {
     if (typeof value.protocol !== 'number' || typeof value.pid !== 'number' || typeof value.dataDir !== 'string') {
       throw new FrameReadError('握手帧缺少 protocol/pid/dataDir')
@@ -137,11 +145,16 @@ export class FrameChannel {
   }
 
   #dispatch(line: string): void {
-    let frame: ReadyFrame | ResponseFrame
+    let frame: ReadyFrame | StartupErrorFrame | ResponseFrame
     try {
       frame = parseFrameLine(line)
     } catch (error) {
       this.#fail(error instanceof Error ? error.message : String(error))
+      return
+    }
+    if ('type' in frame && frame.type === 'startup-error') {
+      if (this.#handlers.onStartupError !== undefined) this.#handlers.onStartupError(frame)
+      else this.#fail(`worker 启动失败：${frame.error.message}`)
       return
     }
     if ('type' in frame) {

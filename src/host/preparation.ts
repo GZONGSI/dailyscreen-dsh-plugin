@@ -162,7 +162,10 @@ export async function prepare(options: PreparationOptions): Promise<Preparation>
 
   const configuredPython = options.python?.trim()
   const envPython = env.DAILYSCREEN_PYTHON?.trim()
-  const venvPython = isolatedVenvPython(options.pluginRoot)
+  const dataPython = process.platform === 'win32'
+    ? path.join(dataDir, 'venv', 'Scripts', 'python.exe')
+    : path.join(dataDir, 'venv', 'bin', 'python')
+  const venvPython = existsSync(dataPython) ? dataPython : isolatedVenvPython(options.pluginRoot)
   const venvExists = existsSync(venvPython)
 
   let executable: string | null = null
@@ -177,7 +180,7 @@ export async function prepare(options: PreparationOptions): Promise<Preparation>
     executable = venvPython
     source = 'venv'
   } else {
-    executable = 'python'
+    executable = process.platform === 'win32' ? 'python' : 'python3'
     source = 'path'
   }
 
@@ -234,6 +237,9 @@ export async function prepare(options: PreparationOptions): Promise<Preparation>
     }
   }
   checks.push(moduleCheck)
+  if (source === 'path') {
+    checks.push({ name: 'python-venv', ok: false, detail: '尚未创建 DailyScreen 独立 Python 环境' })
+  }
 
   const failed = checks.filter((check) => !check.ok)
   const preparation: Preparation = {
@@ -243,6 +249,10 @@ export async function prepare(options: PreparationOptions): Promise<Preparation>
     ready: failed.length === 0,
   }
   const firstFailure = failed[0]
-  if (firstFailure !== undefined) preparation.python.nextStep = adviceFor(firstFailure)
+  if (firstFailure?.name === 'python-venv') {
+    preparation.python.nextStep = `在终端运行 ${executable} -m venv --without-pip "${path.join(dataDir, 'venv')}"，然后点击「重新准备并重试」`
+  } else if (firstFailure !== undefined) {
+    preparation.python.nextStep = adviceFor(firstFailure)
+  }
   return preparation
 }
