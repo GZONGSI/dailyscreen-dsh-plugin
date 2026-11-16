@@ -65,3 +65,20 @@ export function writeError(
   const body: ErrorResponse = { ok: false, error: { code, message, ...(extra ?? {}) } }
   writeJson(res, status, body)
 }
+
+/**
+ * 读取原始字节请求体（上传暂存用）；超过上限直接拒绝。
+ * @param req - 原始请求。
+ * @param maxBytes - 上限，默认 20 MiB（与单来源上限一致）。
+ */
+export async function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer)
+    total += buffer.length
+    if (total > maxBytes) throw new HttpError(413, 'body-too-large', `请求体超过 ${maxBytes} 字节上限`)
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks)
+}

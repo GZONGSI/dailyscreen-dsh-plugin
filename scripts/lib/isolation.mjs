@@ -220,6 +220,24 @@ export async function authenticatedGet(origin, cookie, routePath) {
   return { status: response.status, body: await response.text() }
 }
 
+/** 上传原始字节（例如 CSV 样本）并解析 JSON 响应。 */
+export async function requestBytes(origin, routePath, bytes, cookie) {
+  const response = await fetch(`${origin}${routePath}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', ...(cookie === undefined ? {} : { cookie }) },
+    body: bytes,
+    signal: AbortSignal.timeout(60_000),
+  })
+  const text = await response.text()
+  let body = null
+  try {
+    body = text === '' ? null : JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status, body }
+}
+
 /**
  * 页面里引用本插件客户端半体的那一条组合资源地址。
  *

@@ -17,7 +17,9 @@ from pathlib import Path
 
 from .core import Core
 from .preflight import collect_environment
+from .securities import SnapshotError
 from .storage import StorageError
+from .timekit import fixed_clock
 from .worker import Worker
 from .worker_lock import WorkerBusyError, WorkerLock
 from .transport import FrameWriter
@@ -25,6 +27,9 @@ from .protocol import PROTOCOL_VERSION
 
 #: 环境变量形式，方便宿主不拼命令行也能指定目录。
 ENV_DATA_DIR = "DAILYSCREEN_DATA_DIR"
+
+#: 固定时钟（测试与跨日用例）：带时区的 ISO 时刻，例如 `2026-11-16T23:50:00+08:00`。
+ENV_NOW = "DAILYSCREEN_NOW"
 
 
 def _startup_error(code: str, message: str) -> int:
@@ -81,6 +86,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     _install_sigterm()
+    clock = None
+    raw_now = os.environ.get(ENV_NOW, "")
+    if raw_now:
+        try:
+            clock = fixed_clock(raw_now)
+        except ValueError as error:
+            return _startup_error("invalid-clock", str(error))
     try:
         lock = WorkerLock(data_dir)
     except WorkerBusyError as error:
@@ -89,7 +101,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _startup_error("storage-unavailable", f"无法锁定数据目录，请检查目录权限：{error}")
     try:
         try:
-            core = Core(data_dir)
+            core = Core(data_dir, clock=clock) if clock is not None else Core(data_dir)
+        except SnapshotError as error:
+            return _startup_error("securities-missing", str(error))
         except StorageError as error:
             return _startup_error("storage-unavailable", str(error))
         except (OSError, sqlite3.Error) as error:

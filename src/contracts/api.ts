@@ -86,3 +86,142 @@ export interface ReceiptResponse {
   receipt: Receipt
   result: JsonObject
 }
+
+/** 单来源上限（20 MiB）；与 Python 侧 `imports.models.MAX_SOURCE_BYTES` 一致。 */
+export const MAX_SOURCE_BYTES = 20 * 1024 * 1024
+
+/** 一次提交最多包含的来源数；与 Python 侧 `imports.models.MAX_SOURCES` 一致。 */
+export const MAX_SOURCES = 30
+
+/** 上传暂存成功响应。 */
+export interface StagingResponse {
+  ok: true
+  stagingId: string
+  name: string
+  size: number
+}
+
+/** 批次状态：published 之外都是可辨认的"没有发布"结果。 */
+export type ImportStatus = 'published' | 'empty' | 'all_unknown' | 'rejected' | 'awaiting_selection'
+
+/** 批次的逐项数量；`declared` 只有在来源真的读出来时才有值。 */
+export interface ImportCounts {
+  declared: number | null
+  parsed: number
+  unique: number
+  recognized: number
+  skipped: number
+  new: number
+  merged: number
+  reopened: number
+}
+
+/** 一个来源批次的摘要（结果页、最近批次、接收回执共用）。 */
+export interface ImportBatchSummary {
+  batchId: string
+  requestId: string
+  position: number
+  kind: string
+  name: string
+  status: ImportStatus
+  /** 首次受理时固定的北京时间导入日（`YYYY-MM-DD`）。 */
+  importDate: string
+  receivedAt: string
+  completedAt: string | null
+  /** 受理时保存的原件文件名；空串表示没有原件（例如格式不支持）。 */
+  sourceRef: string
+  /** 受理时的原件内容摘要（sha256），用于核对续跑读的是同一份内容。 */
+  sourceDigest: string
+  /** 实际读法：`encoding`、`delimiter`、`code_column`、`has_header` 等。 */
+  readAs: Record<string, string>
+  counts: ImportCounts
+  error: { code: string; message: string } | null
+  detailAvailable: boolean
+  nextStep: string
+}
+
+/** 批次明细的一行。 */
+export interface ImportStockRow {
+  label: string
+  rawCode: string
+  normalizedCode: string
+  outcome: 'imported' | 'duplicate' | 'skipped'
+  securityId: string | null
+  code: string | null
+  exchange: string | null
+  name: string
+  reason: string | null
+  effect: 'new' | 'merged' | 'reopened' | 'source_only' | null
+}
+
+/** `GET /dailyscreen/api/import/batch` 响应：摘要 + 分页后的逐股明细。 */
+export interface ImportBatchDetail extends ImportBatchSummary {
+  stocks: ImportStockRow[]
+  stockTotal: number
+  limit: number
+  offset: number
+}
+
+/** `import.submit` 的业务结果（也会原样写进回执）。 */
+export interface ImportResult {
+  requestId: string
+  importDate: string
+  sources: ImportBatchSummary[]
+  complete: boolean
+  nextStep: string
+}
+
+/** `GET /dailyscreen/api/import/batches` 响应。 */
+export interface BatchesResponse {
+  batches: ImportBatchSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
+/** 已受理但还没有回执的请求（可以按原 requestId 继续）。 */
+export interface ImportRequest {
+  requestId: string
+  createdAt: string
+  importDate: string
+  actorId: string
+  sources: {
+    position: number
+    kind: string
+    name: string
+    stagingId: string
+    /** 受理时的原件内容摘要，续跑时据此核对内容没有换。 */
+    contentDigest: string
+    batchId: string | null
+    status: string
+  }[]
+  nextStep: string
+}
+
+/** `GET /dailyscreen/api/import/requests` 响应。 */
+export interface RequestsResponse {
+  requests: ImportRequest[]
+  total: number
+}
+
+/** 候选队列的一行；逐股处理动作由候选归类工单补齐。 */
+export interface QueueItem {
+  candidateId: string
+  securityId: string
+  code: string
+  exchange: string
+  name: string
+  state: string
+  queueOrder: number
+  firstSeenAt: string
+  lastSelectedOn: string | null
+  sourceCount: number
+}
+
+/** `GET /dailyscreen/api/candidates` 响应。 */
+export interface QueueResponse {
+  items: QueueItem[]
+  total: number
+  limit: number
+  offset: number
+}

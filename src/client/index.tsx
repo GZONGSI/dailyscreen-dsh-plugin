@@ -1,12 +1,19 @@
 /**
- * DailyScreen 插件 client 半体：在侧栏加一个 DailyScreen 条目，主区域面板显示运行准备状态，
- * 并提供一次真实的核心调用入口。
+ * DailyScreen 插件 client 半体：侧栏条目 + 主工作台。
+ *
+ * 工作台按用户任务组织：导入、候选归类（观察与笔记由后续工单接入），
+ * 底下常驻"运行与诊断"，显示准备结论并能执行一次真实调用。
  * @module client
  */
 
 import * as React from 'react'
 
-import { API_PREFIX, type ErrorResponse, type ExecuteResponse, type ReceiptResponse, type StatusPayload } from '../contracts/api.ts'
+import { API_PREFIX, type StatusPayload } from '../contracts/api.ts'
+import * as api from './api.ts'
+import { messageOf } from './error.ts'
+import { ImportWorkspace } from './import-workspace.tsx'
+import { QueueView } from './queue-view.tsx'
+import { badge, button, card, cardHeader, cardTitle, errorText, header, list, mono, note, root, row, tab as tabStyle, title } from './theme.ts'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
 interface SlotRegistration {
@@ -39,6 +46,8 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
+type Tab = 'import' | 'queue'
+
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
   at: string
@@ -47,91 +56,11 @@ interface CallRecord {
   echo: string
 }
 
-function readStatusError(body: unknown, fallback: string): string {
-  if (typeof body === 'object' && body !== null && 'error' in body) {
-    const error = (body as ErrorResponse).error
-    if (typeof error?.message === 'string' && error.message !== '') return error.message
-  }
-  return fallback
-}
-
-async function fetchStatus(): Promise<StatusPayload> {
-  const response = await fetch(`${API_PREFIX}/status`, { credentials: 'same-origin', cache: 'no-store' })
-  if (!response.ok) {
-    const body: unknown = await response.json().catch(() => null)
-    throw new Error(readStatusError(body, `状态请求失败（HTTP ${response.status}）`))
-  }
-  return (await response.json()) as StatusPayload
-}
-
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(`${API_PREFIX}${path}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const parsed: unknown = await response.json()
-  if (!response.ok) throw new Error(readStatusError(parsed, `请求失败（HTTP ${response.status}）`))
-  return parsed as T
-}
-
-const styles = {
-  root: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '12px',
-    padding: '20px 24px',
-    maxWidth: '760px',
-    color: 'var(--dsw-alias-text-primary, inherit)',
-    fontSize: '13px',
-    lineHeight: '1.6',
-  },
-  header: { display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' },
-  title: { fontWeight: 600, fontSize: '14px' },
-  badge: (ok: boolean) => ({
-    padding: '1px 8px',
-    borderRadius: '999px',
-    fontSize: '12px',
-    border: '1px solid currentColor',
-    color: ok ? 'var(--dsw-alias-text-success, #2f7d32)' : 'var(--dsw-alias-text-warning, #b26a00)',
-  }),
-  actions: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
-  button: (primary: boolean) => ({
-    padding: '4px 10px',
-    borderRadius: '6px',
-    border: '1px solid var(--dsw-alias-border-primary, rgba(128,128,128,0.4))',
-    background: primary ? 'var(--dsw-alias-bg-accent, rgba(64,128,255,0.14))' : 'transparent',
-    color: 'inherit',
-    fontSize: '13px',
-    cursor: 'pointer',
-  }),
-  grid: {
-    display: 'grid',
-    gridTemplateColumns: 'max-content 1fr',
-    columnGap: '10px',
-    rowGap: '2px',
-    fontSize: '12px',
-  },
-  label: { color: 'var(--dsw-alias-text-secondary, rgba(128,128,128,0.9))', whiteSpace: 'nowrap' as const },
-  value: { wordBreak: 'break-all' as const, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
-  list: { margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '2px' },
-  note: { fontSize: '12px', color: 'var(--dsw-alias-text-secondary, rgba(128,128,128,0.9))' },
-  error: { fontSize: '12px', color: 'var(--dsw-alias-text-danger, #c62828)', whiteSpace: 'pre-wrap' as const },
-} satisfies Record<string, React.CSSProperties | ((...args: never[]) => React.CSSProperties) | Record<string, unknown>>
-
-function Row(props: { label: string; children: React.ReactNode }): React.ReactElement {
-  return (
-    <>
-      <span style={styles.label as React.CSSProperties}>{props.label}</span>
-      <span style={styles.value as React.CSSProperties}>{props.children}</span>
-    </>
-  )
-}
-
+/** 工作台：页头 + 两个直达工作区 + 常驻的运行与诊断。 */
 function DailyScreenPanel(): React.ReactElement {
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
+  const [statusError, setStatusError] = React.useState<string | null>(null)
+  const [tab, setTab] = React.useState<Tab>('import')
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
@@ -145,54 +74,46 @@ function DailyScreenPanel(): React.ReactElement {
     }
   }, [])
 
-  const refresh = React.useCallback(async () => {
+  const refreshStatus = React.useCallback(async () => {
     try {
-      const next = await fetchStatus()
+      const next = await api.fetchStatus()
       if (alive.current) {
         setStatus(next)
-        setError(null)
+        setStatusError(null)
       }
     } catch (cause) {
-      if (alive.current) setError(cause instanceof Error ? cause.message : String(cause))
+      if (alive.current) setStatusError(messageOf(cause))
     }
   }, [])
 
   React.useEffect(() => {
-    void refresh()
-  }, [refresh])
+    void refreshStatus()
+  }, [refreshStatus])
 
-  const onRetry = async (): Promise<void> => {
+  const onRetryPreparation = async (): Promise<void> => {
     setBusy(true)
     try {
-      const next = await postJson<StatusPayload>('/retry', {})
-      if (alive.current) {
+      const next = await api.retryPreparation().catch(() => null)
+      if (alive.current && next !== null) {
         setStatus(next)
-        setError(null)
+        setStatusError(null)
       }
-    } catch (cause) {
-      const next = await fetchStatus().catch(() => null)
-      if (alive.current) {
-        if (next !== null) setStatus(next)
-        setError(cause instanceof Error ? cause.message : String(cause))
-      }
+      await refreshStatus()
     } finally {
       if (alive.current) setBusy(false)
     }
   }
 
-  const onCall = async (): Promise<void> => {
+  const onDiagnosticCall = async (): Promise<void> => {
     const requestId = pendingRequestId ?? crypto.randomUUID()
     setBusy(true)
     try {
-      const response = await postJson<ExecuteResponse>('/execute', {
-        requestId,
-        command: { name: 'smoke.echo', input: { message: '来自工作台的一次真实调用' } },
+      const response = await api.execute(requestId, {
+        name: 'smoke.echo',
+        input: { message: '来自工作台的一次真实调用' },
       })
       // 回执单独再读一次，确认它真的落库了，而不是只拿到内存里的返回。
-      const receipt = await fetch(`${API_PREFIX}/receipt?requestId=${encodeURIComponent(response.requestId)}`, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-      }).then((res) => (res.ok ? (res.json() as Promise<ReceiptResponse>) : null))
+      const receipt = await api.fetchReceipt(response.requestId).catch(() => null)
       const echo = typeof response.result.echo === 'string' ? response.result.echo : ''
       if (alive.current) {
         setLastCall({
@@ -202,14 +123,13 @@ function DailyScreenPanel(): React.ReactElement {
           echo,
         })
         setPendingRequestId(null)
-        setError(null)
+        setStatusError(null)
       }
-      await refresh()
+      await refreshStatus()
     } catch (cause) {
       if (alive.current) {
-        // 未拿到确定结果：留住这次的身份，交给用户决定重试。
         setPendingRequestId(requestId)
-        setError(cause instanceof Error ? cause.message : String(cause))
+        setStatusError(messageOf(cause))
       }
     } finally {
       if (alive.current) setBusy(false)
@@ -221,60 +141,86 @@ function DailyScreenPanel(): React.ReactElement {
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
 
   return (
-    <div style={styles.root as React.CSSProperties}>
-      <div style={styles.header as React.CSSProperties}>
-        <span style={styles.title as React.CSSProperties}>DailyScreen</span>
-        <span style={styles.badge(ready) as React.CSSProperties}>{ready ? 'Python 环境就绪' : '运行准备未完成'}</span>
-        {status === null ? null : <span style={styles.note as React.CSSProperties}>插件 {status.plugin.version}</span>}
-      </div>
-
-      <div style={styles.actions as React.CSSProperties}>
-        <button type="button" style={styles.button(true) as React.CSSProperties} disabled={busy} onClick={() => void onCall()}>
-          {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
+    <div style={root}>
+      <div style={header}>
+        <span style={title}>DailyScreen</span>
+        <span style={badge(ready ? 'ok' : 'warn')}>{ready ? '运行准备就绪' : '运行准备未完成'}</span>
+        {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
+        <span style={{ flex: 1 }} />
+        <button type="button" style={tabStyle(tab === 'import')} onClick={() => setTab('import')}>
+          导入
         </button>
-        <button type="button" style={styles.button(false) as React.CSSProperties} disabled={busy} onClick={() => void refresh()}>
-          刷新状态
-        </button>
-        <button type="button" style={styles.button(false) as React.CSSProperties} disabled={busy} onClick={() => void onRetry()}>
-          重新准备并重试
+        <button type="button" style={tabStyle(tab === 'queue')} onClick={() => setTab('queue')}>
+          候选归类
         </button>
       </div>
 
-      {error === null ? null : <div style={styles.error as React.CSSProperties}>{error}</div>}
-      {error === null && startupError !== undefined ? <div style={styles.error as React.CSSProperties}>{startupError}</div> : null}
-      {pendingRequestId === null ? null : (
-        <div style={styles.note as React.CSSProperties}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</div>
-      )}
-      {nextStep === undefined ? null : <div style={styles.note as React.CSSProperties}>下一步：{nextStep}</div>}
+      {statusError === null ? null : <p style={errorText}>{statusError}</p>}
+      {statusError === null && startupError !== undefined ? <p style={errorText}>{startupError}</p> : null}
+      {nextStep === undefined ? null : <span style={note}>下一步：{nextStep}</span>}
 
-      <div style={styles.grid as React.CSSProperties}>
-        <Row label="数据目录">{status?.isolation.dataDir ?? '（待解析）'}</Row>
-        <Row label="DSH Home">{status?.isolation.dshHome ?? '（待解析）'}</Row>
-        <Row label="Python">{status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}</Row>
-        <Row label="Worker">
-          {status === null ? '（未启动）' : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
-        </Row>
-        <Row label="宿主进程">pid {status?.isolation.hostPid ?? '—'}</Row>
-      </div>
+      <ImportWorkspace
+        status={status}
+        active={tab === 'import'}
+        onReloadStatus={refreshStatus}
+        onStartClassification={() => setTab('queue')}
+      />
+      <QueueView active={tab === 'queue'} onGoImport={() => setTab('import')} />
 
-      <ul style={styles.list as React.CSSProperties}>
-        {(status?.python.checks ?? []).map((check) => (
-          <li key={check.name} style={styles.note as React.CSSProperties}>
-            {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
-          </li>
-        ))}
-      </ul>
-
-      {lastCall === null ? null : (
-        <div style={styles.note as React.CSSProperties}>
-          上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
-          {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+      <section style={card}>
+        <div style={cardHeader}>
+          <span style={cardTitle}>运行与诊断</span>
+          <span style={note}>数据、解释器与 worker 的实际位置</span>
         </div>
-      )}
-
-      <div style={styles.note as React.CSSProperties}>
-        插件停用后 worker 会自行收尾；同一数据目录同时只有一个活动的核心进程。
-      </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '10px', rowGap: '2px', fontSize: '12px' }}>
+          <span style={note}>数据目录</span>
+          <span style={mono}>{status?.isolation.dataDir ?? '（待解析）'}</span>
+          <span style={note}>DSH Home</span>
+          <span style={mono}>{status?.isolation.dshHome ?? '（待解析）'}</span>
+          <span style={note}>Python</span>
+          <span style={mono}>
+            {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
+          </span>
+          <span style={note}>Worker</span>
+          <span style={mono}>
+            {status === null
+              ? '（未启动）'
+              : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
+          </span>
+          <span style={note}>宿主进程</span>
+          <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
+          <span style={note}>API 前缀</span>
+          <span style={mono}>{API_PREFIX}</span>
+        </div>
+        <ul style={list}>
+          {(status?.python.checks ?? []).map((check) => (
+            <li key={check.name} style={note}>
+              {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
+            </li>
+          ))}
+        </ul>
+        <div style={row}>
+          <button type="button" style={button(true)} disabled={busy} onClick={() => void onDiagnosticCall()}>
+            {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
+          </button>
+          <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
+            刷新状态
+          </button>
+          <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
+            重新准备并重试
+          </button>
+        </div>
+        {pendingRequestId === null ? null : (
+          <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
+        )}
+        {lastCall === null ? null : (
+          <div style={note}>
+            上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
+            {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+          </div>
+        )}
+        <span style={note}>插件停用后 worker 会自行收尾；同一数据目录同时只有一个活动的核心进程。</span>
+      </section>
     </div>
   )
 }

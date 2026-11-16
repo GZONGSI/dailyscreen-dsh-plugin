@@ -6,11 +6,13 @@
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 
 import { waitFor } from './isolation.mjs'
+import { SAMPLE_POOL, SAMPLE_WATCHLIST } from './import-check.mjs'
 
 /** 轮询到第一个真值并把它返回（`isolation.mjs` 的 `waitFor` 只回布尔）。 */
 async function poll(predicate, timeoutMs, intervalMs = 250) {
@@ -100,12 +102,10 @@ class CdpSession {
  */
 export async function verifyWorkbench({ origin, token, devRoot, label, reporter }) {
   const { assert } = reporter
-  const profileDir = path.join(devRoot, 'browser-profile')
   const port = await freePort()
   const browserPath = findBrowser()
-
-  rmSync(profileDir, { recursive: true, force: true })
-  mkdirSync(profileDir, { recursive: true })
+  const browserRoot = realpathSync(devRoot)
+  const profileDir = mkdtempSync(path.join(browserRoot, 'browser-profile-'))
 
   const browser = spawn(
     browserPath,
@@ -167,6 +167,19 @@ export async function verifyWorkbench({ origin, token, devRoot, label, reporter 
       return reply.result?.result?.value
     }
 
+    /** 求值但不转值：拿元素句柄（给 DOM.setFileInputFiles 用）。 */
+    const evaluateHandle = async (expression) => {
+      const reply = await session.send(
+        'Runtime.evaluate',
+        { expression, returnByValue: false, sessionId },
+        sessionId,
+      )
+      if (reply.result?.exceptionDetails !== undefined) {
+        throw new Error(`页面表达式失败：${JSON.stringify(reply.result.exceptionDetails).slice(0, 300)}`)
+      }
+      return reply.result?.result?.objectId ?? null
+    }
+
     const ready = await poll(
       () => evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50"),
       60_000,
@@ -221,6 +234,87 @@ export async function verifyWorkbench({ origin, token, devRoot, label, reporter 
       assert(requestId !== null, `${label}：结果里带着请求身份（${requestId?.[1] ?? '未出现'}）`)
     }
 
+    // 真实导入：选文件 → 移除误选 → 重新选 → 提交 → 打开批次 → 开始归类。
+    await session.send('DOM.enable', {}, sessionId)
+    const waitForText = (needle, timeoutMs = 30_000) =>
+      poll(() => evaluate(`document.body.innerText.includes(${JSON.stringify(needle)})`), timeoutMs)
+    // 待提交数量只出现在「提交导入（N 个来源）」上：用它判断选择/移除真的生效，
+    // 不受历史批次列表里同名文件的影响。
+    const waitForPendingCount = (count) => waitForText(`提交导入（${count} 个来源）`, 30_000)
+
+    const pickFile = async (filePath) => {
+      const objectId = await evaluateHandle(`document.querySelector('input[type=file]')`)
+      assert(objectId !== null, `${label}：面板上有文件选择入口`)
+      if (objectId === null) return false
+      await session.send('DOM.setFileInputFiles', { files: [filePath], objectId }, sessionId)
+      return true
+    }
+
+    const watchlistName = path.basename(SAMPLE_WATCHLIST)
+    const poolName = path.basename(SAMPLE_POOL)
+    const onePicked = await pickFile(SAMPLE_WATCHLIST)
+    assert(onePicked && (await waitForPendingCount(1)), `${label}：选择 ${watchlistName} 后进入待提交列表`)
+    const twoPicked = await pickFile(SAMPLE_POOL)
+    assert(twoPicked && (await waitForPendingCount(2)), `${label}：再选择 ${poolName}，两份来源都在待提交列表`)
+
+    const removeFirst = await evaluate(`(() => {
+      const buttons = [...document.querySelectorAll('button')].filter((el) => (el.innerText ?? '').trim() === '移除')
+      if (buttons.length === 0) return 'missing'
+      buttons[0].click()
+      return 'clicked'
+    })()`)
+    assert(removeFirst === 'clicked', `${label}：待提交来源可以逐项移除（${removeFirst}）`)
+    assert(await waitForPendingCount(1), `${label}：移除误选后待提交列表只剩 1 个来源`)
+
+    const repicked = await pickFile(SAMPLE_WATCHLIST)
+    assert(repicked && (await waitForPendingCount(2)), `${label}：重新选择 ${watchlistName}`)
+
+    const submitClicked = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim().startsWith('提交导入'))
+      if (button === undefined) return 'missing'
+      if (button.disabled) return 'disabled'
+      button.click()
+      return 'clicked'
+    })()`)
+    assert(submitClicked === 'clicked', `${label}：明确提交按钮可点击（${submitClicked}）`)
+    const submitted = await waitForText('本次提交结果', 60_000)
+    assert(submitted === true, `${label}：提交后停在结果页`)
+    const published = await waitForText('已发布', 30_000)
+    assert(published === true, `${label}：结果页显示真实的发布状态（已发布）`)
+
+    const reopen = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(${JSON.stringify(watchlistName)}))
+      if (button === undefined) return 'missing'
+      button.click()
+      return 'clicked'
+    })()`)
+    assert(reopen === 'clicked', `${label}：可以点开这次提交的批次（${reopen}）`)
+    const detail = await waitForText('开始归类', 30_000)
+    assert(detail === true, `${label}：批次结果里有「开始归类」入口`)
+    const rows = await waitForText('平安银行', 30_000)
+    assert(rows === true, `${label}：逐股明细显示权威证券名称（平安银行）`)
+    const importDateShown = await evaluate(`/导入日 \\d{4}-\\d{2}-\\d{2}/.test(document.body.innerText)`)
+    assert(importDateShown === true, `${label}：批次结果里显示北京时间导入日`)
+
+    const startClassification = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '开始归类')
+      if (button === undefined) return 'missing'
+      button.click()
+      return 'clicked'
+    })()`)
+    assert(startClassification === 'clicked', `${label}：「开始归类」可点击（${startClassification}）`)
+    const queueShown = await waitForText('候选队列', 30_000)
+    assert(queueShown === true, `${label}：点「开始归类」后打开候选队列`)
+    const queueRow = await poll(
+      () =>
+        evaluate(`(() => {
+          const text = document.body.innerText
+          return text.includes('平安银行') && text.includes('000001')
+        })()`),
+      30_000,
+    )
+    assert(queueRow === true, `${label}：候选队列里能看到本次导入的证券（000001 平安银行）`)
+
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)
   } finally {
     await session?.send('Browser.close').catch(() => undefined)
@@ -228,6 +322,10 @@ export async function verifyWorkbench({ origin, token, devRoot, label, reporter 
     const closed = await waitFor(() => browser.exitCode !== null || browser.signalCode !== null, 15_000)
     if (closed !== true) spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' })
     await waitFor(() => browser.exitCode !== null || browser.signalCode !== null, 15_000)
-    rmSync(profileDir, { recursive: true, force: true })
+    if (path.dirname(realpathSync(profileDir)) !== browserRoot) {
+      throw new Error(`浏览器资料目录不在本次隔离根内：${profileDir}`)
+    }
+    // Windows 上浏览器退出后，文件句柄可能还需要一点时间释放。
+    await rm(profileDir, { recursive: true, maxRetries: 8, retryDelay: 250 })
   }
 }

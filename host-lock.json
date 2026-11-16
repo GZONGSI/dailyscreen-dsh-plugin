@@ -1,9 +1,9 @@
 {
-  "dsh": "0.2.2-rc.1",
+  "dsh": "0.2.2-rc.3",
   "node": ">=22.19.0",
   "python": ">=3.11",
   "notes": [
-    "dsh：锁定官方宿主版本，隔离脚本会核对 `dsh --version` 与这里一致。",
+    "dsh：Web CLI 和 Electron 内置宿主使用同一个官方验收版本，隔离脚本在启动前核对。",
     "node：host 半体构建与运行时基线。",
     "python：Python Core worker 的最低版本。"
   ]

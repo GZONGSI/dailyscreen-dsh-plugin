@@ -6,12 +6,16 @@
 
 | 项 | 要求 | 当前锁定 |
 | --- | --- | --- |
-| Node | `^22.19.0 \|\| >=24.0.0` | 24.x |
+| Node | 插件构建 `^22.19.0 \|\| >=24.0.0`；官方 DSH CLI 需要 `>=24.9.0` | 24.x |
 | pnpm | 12.x（`onlyBuiltDependencies` 写在 `pnpm-workspace.yaml`） | 12.3.4 |
 | Python | `>=3.11`，需要 `sqlite3`（WAL） | 3.14.6 |
-| 宿主 CLI | 官方 `dsh` | `0.2.2-rc.1`（`host-lock.json`） |
+| 宿主 | 官方 Web CLI 和官方 Electron 内置宿主 | [`host-lock.json`](../host-lock.json) |
 
-`host-lock.json` 是版本唯一来源：隔离脚本启动前会把 `dsh --version` 与其中的 `dsh` 字段比对，不一致直接停下。
+`host-lock.json` 固定验收版本。隔离脚本启动前核对 `dsh --version`，桌面脚本另核对官方安装包内的 `dsh/package.json`；版本不一致就停止。插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`。
+
+## 宿主频繁升级时
+
+开发期间默认将本机 Web CLI 和官方桌面端留在 `host-lock.json` 所列的已验收版本，跳过中间候选版。只有开发或交付确实需要新版时，才安排升级并用同一个插件包、两端各自的测试数据跑 `host:verify` 和 `desktop:verify`。两端通过后记录新基线。
 
 ## 命令一览
 
@@ -28,7 +32,7 @@ pnpm run host:profile        # 在 .local/dev-rework/.dsh 建隔离 Profile（we
 pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
 pnpm run host:verify         # Web 端到端核对：加载 → 调用 → 停用 → 重新启用
-pnpm run desktop:verify      # 桌面端（官方 Electron 安装）加载与调用核对
+pnpm run desktop:verify      # 官方桌面宿主与其提供的页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
 `host:verify` 是工单验收的主入口：它依次核对宿主版本与目录、安装、一次真实的跨进程调用（`smoke.echo`，含 committed / replayed / 回执读回）、停用后路由消失、重新启用后再次可用，并检查进程归属、数据目录位置、单 worker 锁与收尾清理。任何一项失败都会以非零退出码列出原因。
@@ -90,21 +94,40 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 请求身份与冲突
 
-一次业务写入的身份是 `requestId`（`smoke.echo` 已按此实现，后续业务命令沿用）：
+一次业务写入的身份是 `requestId`（`smoke.echo` 与 `import.submit` 都按此实现）：
 
 - 面板自己生成 `requestId`（`crypto.randomUUID()`）。传输失败时保留同一个 `requestId`，按钮变成「用原 requestId 重试」，不会换身份重复写入。
 - Core 为每次请求存内容指纹（sha256 over `{actorId, command.name, command.input}`）。同一 `requestId` 重放同一份内容返回 `replayed`（不覆盖既有回执）；换了内容返回 `request-conflict`（HTTP 409），提醒换一个 `requestId`。
-- 旧库（schema v1，无指纹列）在启动时迁移到 v2，既有回执视为「指纹未知」，重放照常放行。
+- 旧库（schema v1，无指纹列）在启动时迁移到当前版本，既有回执视为「指纹未知」，重放照常放行。
 
-所有插件 HTTP 入口先调用宿主的 `connection.requestRejection` 判定会话。未登录时返回 401，宿主拒绝来源时返回 403，认证服务尚未就绪时返回 503。`/execute` 和 `/retry` 还校验浏览器来源头。两端验证脚本使用宿主启动链接取得会话 cookie，并分别确认无会话写入和回执读取被拒绝。
+所有插件 HTTP 入口先调用宿主的 `connection.requestRejection` 判定会话。未登录时返回 401，宿主拒绝来源时返回 403，认证服务尚未就绪时返回 503。`/execute`、`/retry` 与 `/staging` 还校验浏览器来源头。两端验证脚本使用宿主启动链接取得会话 cookie，并分别确认无会话写入和回执读取被拒绝。
+
+## 导入、受理身份与恢复
+
+工单 02_1 落地的导入链路（业务规则来自 Lite，见工单评论的提取记录）：
+
+- **上传暂存**：`POST /dailyscreen/api/staging?name=<文件名>`，请求体是原始字节（单来源上限 20 MiB），返回 `{stagingId,name,size}` 并写到 `<数据目录>/staging/<id>`。面板把 `{kind,name,stagingId}` 放进待提交列表，移除只是丢掉这份引用。
+- **受理先于任何批次**：`import.submit` 一次最多 30 个来源。Core 先把每份上传读进内存，缺任何一份就整次拒绝 `staging-missing`（提示重新选择文件，不写任何受理记录）；随后把原件原子复制到 `<数据目录>/imports/<批次身份>.src`（批次身份 = `sha256(requestId + "\u0000" + 来源序号)` 前 32 位），并在同一事务写 `import_requests`（请求身份、操作者、命令、北京时间导入日、逐来源指纹）与 `import_sources`（类型、名称、暂存引用、内容摘要、原件名）。提交成功后删除上传暂存；启动时对账删掉没有受理记录的原件与超过 24 小时的暂存。
+- **逐来源发布**：解析在写事务外，每个来源一个短事务（批次行 + 逐股明细 + 候选/每日入选 + 来源证据）；只有最后一个短事务把整次命令的回执一起提交。批次状态：`published`、`empty`（真实零结果）、`all_unknown`（代码全未识别）、`rejected`（格式不支持/解码或解析失败）、`awaiting_selection`（多个候选代码列；交互式选择由 02_2 提供）。
+- **每日入选**：`candidates`（候选项身份 = 证券身份，含队位）与 `daily_selections`（同一证券同一天一条）、`selection_sources`（每条来源证据）。同一天再遇到同一证券只追加来源（`source_only`）；跨日未处理合并（`merged`，保留队位）；已处理项重新进入待处理（`reopened`，移到队尾）。
+- **身份与续跑**：`import_requests.fingerprint` 覆盖操作者、命令以及每个来源的类型/名称/暂存引用/内容摘要；换命令、操作者、来源内容或声明 → `request-conflict`。有回执的请求按原 `requestId` 读回；没有回执的请求列在 `GET /import/requests`，用记录的来源声明原样续跑，内容从原件副本读，因此「暂存已正常清理」不影响恢复。批次身份只看请求与来源位置，续跑只补没有批次的来源，不会重复发布。
+- **读取**：`GET /import/batches?limit=&offset=`、`GET /import/batch?batchId=&limit=&offset=`、`GET /import/requests?limit=`、`GET /candidates?limit=&offset=`。分页参数只收十进制整数（`10oops`、`-1` → 400）；逐股明细默认 100 行、上限 500，结果摘要不带逐股明细，保证一次响应装得进一帧。批次摘要带原件内容摘要（sha256）与实际读法（编码、分隔符、代码列、是否有表头），续跑和问题定位据此核对；最近批次可用 `offset` 翻页。
+- **固定时钟**：设置带时区的 `DAILYSCREEN_NOW`（例如 `2026-11-16T23:50:00+08:00`）让 worker 用固定时钟，跨日导入日与恢复用例因此可复现；生产不设这个变量。导入日只在首次受理时取一次北京时间日期。
+- **证券名单与样本**：`resources/securities.json` 由 Lite `data/securities/initial_snapshot.json` 抽取（有效交易日 2026-08-28、5551 条），`--check` 会核对它可读；两份固定 CSV 样本在 `resources/samples/csv/`（见同目录 README 的预期结果）。
 
 ## 验证覆盖边界
 
 已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写。
 
+导入：`scripts/lib/import-check.mjs` 通过正式 HTTP 入口上传两份固定 CSV（UTF-8 逗号、GBK 分号）并一次提交，核对两个来源都是 `published` 与从结果页能看到的数量、北京时间导入日、代码前导零与权威名称、批次内重复与未识别原因、同日第二份来源只追加证据、同身份重放返回同一结果、换来源 409 `request-conflict`、批次只增两个、没有未完成请求，以及候选队列里 000001 只有一条每日入选且来源数正确。Web 与桌面两个核对脚本都跑这一套。
+
+真实浏览器（headless Edge/Chrome + CDP）另外完成一条工作台路径：用 `DOM.setFileInputFiles` 往隐藏的 file input 里选文件 → 待提交列表出现两个来源 → 移除误选 → 重新选择 → 提交后停在结果页 → 打开这次提交的批次（含逐股明细与「开始归类」）→ 点「开始归类」进入候选队列并看到本次导入的证券。
+
+导入恢复：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍（受理后首批落库前、批次之间、业务已提交但响应未到达），中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖上传暂存已清理、跨日导入日不变、批次不重复、回执与首次提交一致。`python/tests/test_import_service.py` 另覆盖换命令/操作者/来源声明的冲突、未完成请求列表、逐股明细分页与数量上限；`python/tests/test_import_parsing.py` 覆盖分隔符、编码、表头/代码列与真实零结果。
+
 进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 注册了 `sidebar.panellist`（id `dailyscreen`）与 `main`（key `dailyscreen`）这一对、disposer 会把两处注册都交还。
 
-浏览器侧不只看字符串：`scripts/lib/browser.mjs` 用 headless Edge/Chrome（独立资料目录 `<隔离根>/browser-profile`，CDP 走 `--remote-debugging-port`）打开带一次性 token 的页面，关掉入场弹窗，点侧栏的 `DailyScreen` 条目，等主区域出现面板，再点「执行一次测试调用」，核对页面上出现 `committed`/`replayed` 的回执与 Python Core 的回显，并断言页面没有未捕获异常。字符串层面的诊断仍在（`GET /?token=` → 303 + `dsh-auth-*` cookie → `/` 200；组合清单 `plugins/??<id>/client.js,…&rev=<hash>` 及其内含 `id: "dailyscreen-plugin"`）：单独取 `plugins/<id>/client.js` 必须带清单里的 `rev`，缺了就是 404。
+浏览器侧不只看字符串：`scripts/lib/browser.mjs` 用 headless Edge/Chrome（每次新建独立资料目录 `<隔离根>/browser-profile-*`，退出后清理；CDP 走 `--remote-debugging-port`）打开带一次性 token 的页面，关掉入场弹窗，点侧栏的 `DailyScreen` 条目，等主区域出现面板，再点「执行一次测试调用」，核对页面上出现 `committed`/`replayed` 的回执与 Python Core 的回显，并断言页面没有未捕获异常。字符串层面的诊断仍在（`GET /?token=` → 303 + `dsh-auth-*` cookie → `/` 200；组合清单 `plugins/??<id>/client.js,…&rev=<hash>` 及其内含 `id: "dailyscreen-plugin"`）：单独取 `plugins/<id>/client.js` 必须带清单里的 `rev`，缺了就是 404。
 
 Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安装，详见下节）：因为独立 userData 与单实例锁无法隔离，这一层不称为隔离验收，也不做备份与回退。
 
@@ -127,7 +150,7 @@ Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安�
 
 核对范围与边界：
 
-- 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、一次真实的 Python 调用（committed → replayed → 回执读回）、单 worker、客户端半体随插件装入桌面 Profile、退出后无残留进程、协议关联未被改写；宿主版本以 asar 内 `dsh/package.json` 为准，必须与 `host-lock.json` 的 `dsh` 一致。
+- 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、真实 Python 调用（committed → replayed → 回执读回）、退出后无残留进程、协议关联未被改写。脚本还用独立浏览器打开桌面宿主实际提供的页面，从侧栏点开工作台并执行一次调用，验证客户端半体能加载、渲染并显示回执。
 - 窗口按用户要求在当前 Electron 实例上验收。插件常驻安装，测试后停用并保留安装与数据。步骤见下节，脚本核对桌面宿主进程。
 
 ### 在当前实例上开发与验收（插件常驻安装）
@@ -148,5 +171,9 @@ Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安�
 不需要为验收做 Profile 备份或回退：插件始终从 `pnpm run pack:plugin` 的产物安装，出问题就改代码重新打包再原位更新。只有确实要彻底移除插件时才用 `remove_bundle`（那一步会同时移除 `node_modules/dailyscreen-plugin` 并让 bundles 列表回到原样）。
 
 2026-11-11 按此循环在本机 `0.2.2-rc.1` 上跑过：install_bundle 热启用（`application: "applied"`、无 warning）→ `F5` 后侧栏出现 `DailyScreen` → 面板显示 `Python 环境就绪` 与四项检查通过（venv 解释器 `C:\Users\user\.dsh\dailyscreen\venv\Scripts\python.exe`、可写数据目录、SQLite、随包模块入口）→ 点「执行一次测试调用」后出现 `上次调用 09:41:09 · requestId 8cebfac0-… · 回执 committed · 回显「来自工作台的一次真实调用」`；`worker.lock` 记录 `pid 19360`（worker）与 `hostPid 22736`（桌面宿主），与面板一致。截图见 `.local/desktop-installed-panel.png`（不入包）。
+
+2026-11-12 切到 `0.2.2-rc.2` 后，Web 与官方桌面宿主均通过隔离验收，包括浏览器实际点击。日用 Electron 的插件仍为旧工单 02 的 `0.4.4`，数据为 schema 8；重做包当前为 schema 4（工单 02_1 起），未覆盖该安装或重跑日用窗口。日用版本切换前按首轮规格单独确认旧数据如何接续。
+
+2026-11-16 在 `0.2.2-rc.3` 上按同一循环复核了工单 02_1：导入工作台（选择/移除/提交/历史批次/开始归类）与恢复链路见[验证覆盖边界](#验证覆盖边界)，`host:verify` 与 `desktop:verify` 均通过；日用 Electron 仍是旧工单 02 的 `0.4.4`（schema 8），本轮没有替换或重跑日用窗口。
 
 窗口验收范围及已豁免项目见[开发验证与宿主故障恢复](testing-and-recovery.md#与日用实例并行的规则)。

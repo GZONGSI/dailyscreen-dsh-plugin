@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 _SCHEMA_V1 = (
     """
@@ -30,9 +30,118 @@ _SCHEMA_V1 = (
     "CREATE INDEX receipts_created_at ON receipts (created_at)",
 )
 
+#: schema 3：导入受理事实、逐来源批次与每日入选。
+#:
+#: 受理（`import_requests` + `import_sources`）先于任何批次落库，固定请求身份、
+#: 操作者、北京时间导入日与每个来源的内容摘要；`import_batches` 按
+#: （请求, 来源位置）唯一，续跑时只补没有批次的来源。
+_SCHEMA_V3 = (
+    """
+    CREATE TABLE import_requests (
+      request_id   TEXT PRIMARY KEY,
+      command      TEXT NOT NULL,
+      actor_id     TEXT NOT NULL,
+      fingerprint  TEXT NOT NULL,
+      import_date  TEXT NOT NULL,
+      created_at   TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE import_sources (
+      request_id   TEXT NOT NULL,
+      position     INTEGER NOT NULL,
+      kind         TEXT NOT NULL,
+      source_name  TEXT NOT NULL,
+      staging_id   TEXT NOT NULL,
+      content_digest TEXT NOT NULL,
+      archive_name TEXT NOT NULL,
+      PRIMARY KEY (request_id, position)
+    )
+    """,
+    """
+    CREATE TABLE import_batches (
+      batch_id      TEXT PRIMARY KEY,
+      request_id    TEXT NOT NULL,
+      position      INTEGER NOT NULL,
+      source_kind   TEXT NOT NULL,
+      source_name   TEXT NOT NULL,
+      source_ref    TEXT NOT NULL DEFAULT '',
+      import_date   TEXT NOT NULL,
+      received_at   TEXT NOT NULL,
+      status        TEXT NOT NULL,
+      declared_total INTEGER,
+      parsed_count  INTEGER NOT NULL,
+      unique_count  INTEGER NOT NULL,
+      recognized_count INTEGER NOT NULL,
+      skipped_count INTEGER NOT NULL,
+      new_count     INTEGER NOT NULL,
+      merged_count  INTEGER NOT NULL,
+      reopened_count INTEGER NOT NULL,
+      error_code    TEXT,
+      error_message TEXT,
+      completed_at  TEXT,
+      UNIQUE (request_id, position)
+    )
+    """,
+    "CREATE INDEX import_batches_received ON import_batches (received_at)",
+    """
+    CREATE TABLE batch_stocks (
+      batch_id     TEXT NOT NULL,
+      row_no       INTEGER NOT NULL,
+      position     INTEGER NOT NULL,
+      label        TEXT NOT NULL,
+      raw_code     TEXT NOT NULL,
+      normalized_code TEXT NOT NULL,
+      outcome      TEXT NOT NULL,
+      security_id  TEXT,
+      reason       TEXT,
+      effect       TEXT,
+      PRIMARY KEY (batch_id, row_no)
+    )
+    """,
+    """
+    CREATE TABLE candidates (
+      candidate_id  TEXT PRIMARY KEY,
+      security_id   TEXT NOT NULL UNIQUE,
+      state         TEXT NOT NULL,
+      queue_order   INTEGER NOT NULL,
+      first_seen_at TEXT NOT NULL,
+      last_action_at TEXT,
+      action_result TEXT
+    )
+    """,
+    "CREATE INDEX candidates_queue ON candidates (queue_order)",
+    """
+    CREATE TABLE daily_selections (
+      security_id TEXT NOT NULL,
+      import_date TEXT NOT NULL,
+      batch_id    TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      PRIMARY KEY (security_id, import_date)
+    )
+    """,
+    """
+    CREATE TABLE selection_sources (
+      security_id TEXT NOT NULL,
+      import_date TEXT NOT NULL,
+      batch_id    TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      PRIMARY KEY (security_id, import_date, batch_id)
+    )
+    """,
+)
+
+#: schema 4：批次上补「原件摘要」与「实际读法」，供结果页/续跑核对。
+_SCHEMA_V4 = (
+    "ALTER TABLE import_batches ADD COLUMN content_digest TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE import_batches ADD COLUMN structure_json TEXT NOT NULL DEFAULT '{}'",
+)
+
 #: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的语句。
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
+    3: _SCHEMA_V3,
+    4: _SCHEMA_V4,
 }
 
 
@@ -57,8 +166,13 @@ class Storage:
         self._connection.execute("PRAGMA busy_timeout=5000")
         self.schema_version = 0
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """只读查询用的连接；写操作一律走 `transaction()`。"""
+        return self._connection
+
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         """一个短写事务；异常一律回滚，绝不留半成品事实。"""
         self._connection.execute("BEGIN IMMEDIATE")
         try:
@@ -75,7 +189,7 @@ class Storage:
         版本只许单调前进：库里的版本高于本进程支持的版本时直接失败，
         避免旧代码写坏新库。
         """
-        with self._transaction() as conn:
+        with self.transaction() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)")
             row = conn.execute("SELECT version FROM schema_meta").fetchone()
             if row is None:
@@ -110,24 +224,47 @@ class Storage:
         fingerprint: str,
         result: dict[str, Any],
     ) -> tuple[dict[str, Any], bool]:
-        """写入一条回执；返回 (行, 是否本次插入)。
+        """单独事务写入一条回执；返回 (行, 是否本次插入)。
 
-        同一个 requestId 的第二次写入不覆盖既存事实：`INSERT OR IGNORE`
-        之后读回原行，调用方据此区分 committed / replayed。
+        导入等需要"回执与最后一批业务事实同一事务"的命令用 `record_receipt_in`。
         """
-        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        with self._transaction() as conn:
-            cursor = conn.execute(
-                "INSERT OR IGNORE INTO receipts"
-                " (request_id, command_name, actor_id, status, created_at, fingerprint, result_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (request_id, command_name, actor_id, status, created_at, fingerprint, payload),
+        with self.transaction() as conn:
+            inserted = self.record_receipt_in(
+                conn,
+                request_id=request_id,
+                command_name=command_name,
+                actor_id=actor_id,
+                status=status,
+                created_at=created_at,
+                fingerprint=fingerprint,
+                result=result,
             )
-            inserted = cursor.rowcount == 1
         row = self.get_receipt(request_id)
         if row is None:
             raise StorageError(f"回执 {request_id!r} 写入后无法读回")
         return row, inserted
+
+    @staticmethod
+    def record_receipt_in(
+        conn: sqlite3.Connection,
+        *,
+        request_id: str,
+        command_name: str,
+        actor_id: str,
+        status: str,
+        created_at: str,
+        fingerprint: str,
+        result: dict[str, Any],
+    ) -> bool:
+        """在调用方的事务里写回执；返回是否本次插入（既有回执不覆盖）。"""
+        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO receipts"
+            " (request_id, command_name, actor_id, status, created_at, fingerprint, result_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (request_id, command_name, actor_id, status, created_at, fingerprint, payload),
+        )
+        return cursor.rowcount == 1
 
     def get_receipt(self, request_id: str) -> dict[str, Any] | None:
         """按 requestId 读回回执（含已解析的 result 与请求指纹）。"""

@@ -1,12 +1,12 @@
 # 开发验证与宿主故障恢复
 
-日期：2026-11-10。状态：首轮骨架已落地，Web 端与桌面宿主的加载核对已执行（见 `docs/development.md` 的命令与核对边界）。适用官方 DSH `0.2.2-rc.1` 的 Web 与 Electron Desktop。
+更新：2026-11-16。适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 与 Electron Desktop。首轮骨架已通过两端隔离加载核对，命令和窗口验收边界见 [开发说明](development.md)。
 
 ## 开发环境先隔离
 
 重做的 Web 开发和加载核对使用 `.local/dev-rework/`，桌面宿主加载核对使用 `.local/dev-desktop-rework/`。两套各有独立 DSH Home、Profile、解释器和由正式调用初始化的 SQLite 数据。首轮干净安装验收另用独立运行根。
 
-Desktop 还要隔离 Electron `userData`，其中有浏览器状态、窗口锁及诊断资料；仅换 DSH Profile 不够。官方开发启动器已有隔离目录，额外设置 `DSH_HOME` 只替换 Harness Home。验收打包客户端时，先记录并确认实际 Home、Profile、userData 与端口，再安装测试包；不凭一个环境变量推断已完成隔离。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/tests/README.md#verification-diagnostics)。
+Desktop 还要隔离 Electron `userData`，其中有浏览器状态、窗口锁及诊断资料；仅换 DSH Profile 不够。官方开发启动器已有隔离目录，额外设置 `DSH_HOME` 只替换 Harness Home。验收打包客户端时，先记录并确认实际 Home、Profile、userData 与端口，再安装测试包；不凭一个环境变量推断已完成隔离。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/tests/README.md#verification-diagnostics)。
 
 Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助手和问财登录状态；同主机的 Cookie 不按端口隔离，不能只换 Web 端口就认为日用登录不会受影响。[Cookie 端口规则](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)。
 
@@ -17,10 +17,10 @@ Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助
 - 测试使用独立宿主运行根、Home、数据和进程，不在本机其他 Web/desktop Profile 安装或链接开发包，不升级日用 DSH 或修改全局 PATH。无需为了开发停用或重启日用实例。唯一例外见上：本插件的窗口验收在常驻安装的 `desktop` Profile 上做。
 - Web 服务端口和 Desktop 调试端口检查占用后选择；端口冲突时停止本次测试启动或改用空闲端口，不能结束已有 DSH 来腾出端口。仅操作测试启动器记录的进程。
 - 启动前核对目标目录与进程归属；发现目标与日用目录重叠就拒绝启动。插件禁用、CLI 移除及恢复命令也限定本次测试 Home/Profile。
-- Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/src/main.ts#L1297)。
+- Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/src/main.ts#L1488)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在 `.local/dev-rework/browser-profile` 中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。Electron 窗口验收按常设例外在当前实例进行。
+`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。Electron 窗口验收按常设例外在当前实例进行。
 
 用户已确认豁免独立 Electron 窗口、`userData` 与单实例锁隔离、多用户或干净机器安装、Electron 主进程的更新与退出检查，以及隔离浏览器逐页交互。实际 Web 和桌面窗口按各工单验收代表性流程。实测背景与操作步骤见[开发说明](development.md)。
 
@@ -54,7 +54,7 @@ DSH 本身仍在持续开发，宿主缺陷和版本回归也是排障对象。�
 - 插件装配保持短小：Python、依赖和网络不可用时显示准备/失败状态；下载、解压、长计算离开 Host 主线程与数据库写事务。
 - 异步后台工作、定时器和管道解析在所属操作处处理预期错误；登记停用清理，关闭定时器、监听器、guest 和受管子进程。启用→停用→再启用后，不应重复注册或留下旧 worker。
 
-Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加载错误保留为诊断，但未处理的异步拒绝或回调异常可以使整个 Host 退出；不能保证“插件错误绝不影响宿主”。不要安装进程级吞错处理器强行让未知状态继续运行。[官方失败矩阵](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/app-boot/README.md#startup-and-reload-failures)。
+Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加载错误保留为诊断，但未处理的异步拒绝或回调异常可以使整个 Host 退出；不能保证“插件错误绝不影响宿主”。不要安装进程级吞错处理器强行让未知状态继续运行。[官方失败矩阵](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/boot/app-boot/README.md#startup-and-reload-failures)。
 
 ## 首轮必须验证的故障
 
@@ -69,6 +69,8 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 | 已知测试插件加载失败或发生未处理异常 | 分别核对 Host 继续运行或按官方策略退出，保存原始错误；验证不依赖插件界面的恢复入口 |
 | 升级失败或出现 schema 不兼容 | 保留现场和备份；使用匹配的插件版本/数据恢复，不能仅换旧包就宣称已回滚 |
 
+导入恢复的当前证据（工单 02_1）：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍——受理后首批落库前、批次之间、业务事实与回执已提交但响应未到达；中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟，随后用**同一数据目录重启真实 worker**，按原 `requestId` 读回或续跑。用例覆盖上传暂存已正常清理（受理时已复制原件并删除暂存）、跨日重试沿用首次受理的北京时间导入日、批次与每日入选不重复、回执内容一致。`host:verify` 与 `desktop:verify` 再用正式 HTTP 入口提交两份固定 CSV，并由真实浏览器完成选择/移除/提交/打开批次/进入候选队列。
+
 破坏宿主的场景使用独立测试 fixture，不给正式插件加公开“崩溃按钮”。实际假死不一定触发官方恢复对话框，也不保证有完整崩溃报告；需要宿主外部的停止与配置恢复路径。
 
 ## 出问题时怎样恢复
@@ -77,11 +79,11 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 ### 宿主仍可打开
 
-在原生 Plugins 页面禁用 DailyScreen 或最近变更的 bundle，按页面提示重启。能恢复时，用相同包和配置在隔离环境复现，再逐项找出冲突来源；其他插件保持其原配置。[官方管理行为](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/plugin-manager/README.md#use-this-package)。
+在原生 Plugins 页面禁用 DailyScreen 或最近变更的 bundle，按页面提示重启。能恢复时，用相同包和配置在隔离环境复现，再逐项找出冲突来源；其他插件保持其原配置。[官方管理行为](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/boot/plugin-manager/README.md#use-this-package)。
 
 ### Desktop 已启动失败或发生致命错误
 
-先通过原生恢复对话框取得诊断报告，然后选择“禁用第三方插件、备份 Profile 补丁并重启”。该操作由桌面壳执行，Host 不必成功启动；它会影响该 Profile 的全部第三方 bundle，并备份 Profile 补丁，保留安装包。Home 级补丁不受此操作修改。[官方恢复说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/docs/diagnostics/README.md#recovery)。
+先通过原生恢复对话框取得诊断报告，然后选择“禁用第三方插件、备份 Profile 补丁并重启”。该操作由桌面壳执行，Host 不必成功启动；它会影响该 Profile 的全部第三方 bundle，并备份 Profile 补丁，保留安装包。Home 级补丁不受此操作修改。[官方恢复说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/docs/diagnostics/README.md#recovery)。
 
 若没有对话框或程序假死，先从托盘完全退出；仍无法退出时，只结束已确认的故障测试实例及其子进程。再使用该 Desktop 安装自带的 `dsh` 命令，离线移除有问题的包后重开。不能只关闭窗口，因为窗口关闭可能仅隐藏到托盘。
 
@@ -93,7 +95,7 @@ dsh plugin --profile desktop list
 dsh plugin --profile desktop remove YOUR_PLUGIN_PACKAGE
 ```
 
-[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/README.md#bundled-command-runtime)。本次未执行这些命令或移除任何插件。
+[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/README.md#bundled-command-runtime)。本次未执行这些命令或移除任何插件。
 
 ### Web 无法启动，或恢复后仍失败
 
@@ -104,9 +106,9 @@ dsh --profile web --dump-config
 dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 ```
 
-`--dump-config` 不启动插件，用于定位生效层；`--dump-config-schema` 会导入模块，不作为同等的离线恢复入口。移除包由官方 CLI 处理，不要求原 Web 页面可用。[CLI 契约](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/cli/README.md)、[移除包](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/docs/user/develop/basic/publish.md#install-into-a-profile)。
+`--dump-config` 不启动插件，用于定位生效层；`--dump-config-schema` 会导入模块，不作为同等的离线恢复入口。移除包由官方 CLI 处理，不要求原 Web 页面可用。[CLI 契约](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/cli/README.md)、[移除包](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/docs/user/develop/basic/publish.md#install-into-a-profile)。
 
-配置语法本身损坏时，先备份并检查错误指出的 Profile/Home 补丁，恢复已知可用内容；YAML 中不用的补丁层写 `[]`，不要改成空文件。Home 级补丁晚于 Profile 应用，所以 Desktop 的 Profile 恢复不一定消除该层的问题。若是 `EADDRINUSE`，先核对端口与所属实例，不能据此认定插件损坏。[配置层与恢复边界](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/boot/app-boot/README.md#profiles)。
+配置语法本身损坏时，先备份并检查错误指出的 Profile/Home 补丁，恢复已知可用内容；YAML 中不用的补丁层写 `[]`，不要改成空文件。Home 级补丁晚于 Profile 应用，所以 Desktop 的 Profile 恢复不一定消除该层的问题。若是 `EADDRINUSE`，先核对端口与所属实例，不能据此认定插件损坏。[配置层与恢复边界](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/boot/app-boot/README.md#profiles)。
 
 ## 回退与首轮完成条件
 

@@ -15,6 +15,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { asarHas, readAsarText } from './asar-index.mjs'
+import { verifyWorkbench } from './lib/browser.mjs'
+import { verifyImportFlow } from './lib/import-check.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
@@ -154,6 +156,8 @@ function checkInstallation() {
   // 桌面端自带的宿主版本以 asar 内的 dsh/package.json 为准（全局 npm CLI 未必同版本）。
   const bundled = JSON.parse(readAsarText(asarPath, 'dsh/package.json'))
   require(bundled.version === lock.dsh, `桌面宿主版本 ${bundled.version} 与锁定值 ${lock.dsh} 一致`)
+  const cliVersion = hostVersion()
+  require(cliVersion === lock.dsh, `用于创建隔离 Profile 的 CLI 版本 ${cliVersion} 与锁定值 ${lock.dsh} 一致`)
   ok(`桌面宿主 CLI 入口：app.asar:dsh/lib/bin.js（插件管理走 app.asar:dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js）`)
   const versions = JSON.parse(readFileSync(path.join(resourcesDir, 'runtime', 'versions.json'), 'utf8'))
   console.log(`   运行时版本：node ${versions.node ?? '?'} / pnpm ${versions.pnpm ?? '?'}；锁定宿主 ${lock.dsh}`)
@@ -228,7 +232,7 @@ async function exercise(label) {
   try {
     const origin = await session.origin()
     console.log(`   桌面宿主 HTTP 地址：${origin}`)
-    const { cookie } = await loginToHost(origin, session)
+    const { token, cookie } = await loginToHost(origin, session)
     const api = (route, init) => requestJson(origin, route, init, cookie)
 
     const started = await waitFor(async () => {
@@ -280,14 +284,10 @@ async function exercise(label) {
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
 
-    // 桌面端把 Web 面板交给 Electron 渲染；这里核对客户端半体确实随插件装进了桌面 profile，
-    // 且形态仍是宿主约定的 __ModuleLoader__ 产物。
-    const clientBundle = path.join(profileDir, 'node_modules', packageName, 'dist', 'client.js')
-    const clientSource = existsSync(clientBundle) ? readFileSync(clientBundle, 'utf8') : ''
-    assert(
-      clientSource.includes('__ModuleLoader__.load') && clientSource.includes(packageName),
-      `${label}：Web 面板产物随插件装入桌面 profile（${path.relative(root, clientBundle)}）`,
-    )
+    // 在独立浏览器中验证桌面宿主实际提供的页面，不启动 Electron 窗口。
+    step(`${label}：在桌面宿主里通过插件入口完成一次真实的 CSV 导入`)
+    await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
+    await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)

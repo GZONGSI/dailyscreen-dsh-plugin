@@ -10,7 +10,7 @@
 
 **沿用 Lite 当前数据获取方式，按需提取到 Market Module；保留一个插件自管的 SQLite 文件。** 默认行情链为通达信原始日包＋新浪复权因子，真实历史日换手率、日历和停复牌沿用已使用的对应来源。CNEquity 保留为比较材料，不作为首版依赖或另一套默认数据后端。新增数据需求从 Market 的业务 Interface 使用，来源细节留在内部，不提前建设通用数据平台。
 
-本项目是个人轻量项目的插件化改造。目标是减少自行维护的职责、部署步骤和依赖，而非统一语言或搭建通用平台。基于本地 DSH Web 的公共插件能力开发，同时适配 `deepseek-ai/deepseek-harness` 的官方 Electron 桌面端，目标版本为 `0.2.2-rc.1`。两端共用领域 Core 和业务视图，宿主差异集中在 Adapter；业务数据仍在宿主机器。远程执行世界和多用户部署不属于首版支持范围。
+本项目是个人轻量项目的插件化改造。目标是减少自行维护的职责、部署步骤和依赖，而非统一语言或搭建通用平台。基于本地 DSH Web 的公共插件能力开发，同时适配 `deepseek-ai/deepseek-harness` 的官方 Electron 桌面端，两端验收版本见[宿主锁](../host-lock.json)。两端共用领域 Core 和业务视图，宿主差异集中在 Adapter；业务数据仍在宿主机器。远程执行世界和多用户部署不属于首版支持范围。
 
 DSH 拥有会话、模型、执行、聊天和通用工作区；DailyScreen 拥有证券业务事实、业务操作回执、固定证据和成果。工作台与 Agent 使用同一个业务 Interface。Skills 描述分析方法，确定性 Implementation 校验并提交业务动作。
 
@@ -144,7 +144,7 @@ Seam 可以放在规范化证券、行情和计算输入处，Python 不写业�
 
 | 位置 | 选择 | 原因与限制 |
 | --- | --- | --- |
-| 宿主 | 官方 DSH Web＋官方 Electron Desktop，目标 `0.2.2-rc.1` | 使用官方发行版；两端分别验证，不以社区桌面壳代替验收，不自带宿主安装/升级管理器 |
+| 宿主 | 官方 DSH Web＋官方 Electron Desktop，版本见[宿主锁](../host-lock.json) | 使用官方发行版；两端分别验证，不以社区桌面壳代替验收，不自带宿主安装/升级管理器 |
 | Host | TypeScript、宿主提供的 Node 兼容运行时、Cordis 公共扩展 | Web 以 Node 24 为基线；Desktop 使用其自带运行时，不额外打包 Electron 或独立 Node |
 | 工作台 | TypeScript＋宿主提供的 React | 本机 DSH renderer 声明 React `^18.2.0`，不能原封搬入 Lite 的 React 19；React/ReactDOM 使用宿主共享实例 |
 | 界面状态 | React 本地状态＋复用 TanStack Query 5 的业务查询 | 服务端投影为事实；查询缓存只负责展示，写后刷新；不再加全局状态框架 |
@@ -281,7 +281,7 @@ interface DailyScreenCore {
 
 两端使用同一个插件产品和同一套业务 Module；桌面端是明确适配目标。Host 插件运行在 Harness 运行时，不能因为外层是 Electron，就假定它能直接调用 Electron Main 的窗口、WebContents 或任意 IPC。桌面专属能力通过官方提供的桥接接入，公共界面继续复用。
 
-`0.2.2-rc.1` 的官方侧栏浏览器已经分别实现 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。
+[官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/client/ui-sidebar-browser/README.md)分别使用 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。
 
 桌面端的原生 guest 需经 `DesktopBrowserBridge.acquire(workspace)` 取得租约和分区，并由 `release` 收尾。只有在自有选股视图确有需要时，才参考官方受管 guest 接线封装窄 Adapter；不抓取其他页签的私有 DOM 或持有其内部对象。Host 路由与资源使用宿主认可的相对入口，验证 Desktop 自定义协议下的认证和来源转发，不硬编码 Web 的 localhost origin。
 
@@ -300,7 +300,7 @@ interface DailyScreenCore {
 
 Electron 提供 `webview.executeJavaScript`，但 DSH 的公共浏览器桥接本身只有租约/释放/打开链接，并未直接提供选股结果读取。上述 Desktop 路线是有源码依据的原型候选，尚未验证能在正式安装包内完成全部流程；不能把“能开页签”记成“一键代码交接已可用”。若使用独立 guest，应遵循官方租约与收尾契约，避免另建桌面壳或修改宿主源码。Web 端额外一次安装轻量页面助手已获用户接受；助手安装/连接、未连接时的说明及真实结果交接均纳入首轮，不要求两端使用同一种页面承载。
 
-`0.2.2-rc.1` 的 guest 禁止网页下载，且登录存储只在应用进程存活期间保留。因此由 guest 将代码返回插件：直接传入导入页无需文件下载；选择 TXT 时在插件主界面使用公共 `fileActions.save`，以 `read → Blob` 提供同一代码集合，复用 Web Download 与 Desktop 保存能力。不要将 `dsh-app:` 链接直接交给 native save；其协议白名单不接受该地址。这两种交接均需在 Desktop 实测。Web 侧没有页面助手时，一键读取能力尚未满足，不能将手动文件导入冒充等价实现。
+官方桌面 guest 禁止网页下载，且登录存储只在应用进程存活期间保留。因此由 guest 将代码返回插件：直接传入导入页无需文件下载；选择 TXT 时在插件主界面使用公共 `fileActions.save`，以 `read → Blob` 提供同一代码集合，复用 Web Download 与 Desktop 保存能力。不要将 `dsh-app:` 链接直接交给 native save；其协议白名单不接受该地址。这两种交接均需在 Desktop 实测。Web 侧没有页面助手时，一键读取能力尚未满足，不能将手动文件导入冒充等价实现。
 
 真正需要验证的是：问财正常登录和查询能否完成、当前代码是否已全部返回、分页如何汇总，以及宿主是否允许自有 guest 的只读执行。两端分别验收代码直接预填导入页并沿用正常导入流程，以及可选 TXT 输出；验证单纯交接不发布候选。可以内部使用总数核对完整性，但不保存其他指标。只有可见几十行时不宣称取得全部结果；重新查询也不等于取得用户刚才看到的那一批。
 
@@ -346,6 +346,8 @@ Agent 工具按业务意图提供少量入口：`dailyscreen_import`、`dailyscr
 Collaboration 是本项目最容易重新变重的部分。它只保留以上确有业务含义的事实，数据模型直接引用原生 ID，逐项从旧 Implementation 中提取。不能以“宿主负责”静默删掉已有语义，也不把 `AgentService`、全部 task/turn/control 表照搬过来。
 
 **兼容性门槛：** 本地路径二已使用 `agent/inbox/inserted`、`agent/pre-step`、Session 内工具注册和原生控制；这证明存在可参考的接线，并不证明它们在独立插件作用域下已满足全部契约。实施第一步必须用锁定的 DSH 包验证受理冻结、手动挂起、恢复和子会话关联。若公开 Interface 无法保留某项语义，应报告具体差异并单独决定产品变更；不通过修改宿主或自造第二套 Agent loop 来掩盖差异。
+
+工单 05 以锁定版本的原生协作契约为准。实现时核对从 [rc.2 开始变更的接口](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.2)，包括具名、多层子代理的归属、默认关闭的中断工具和 Session 批量追加事件。
 
 固定版本的 `agent/inbox/inserted` 是原生入队后的非等待通知，不能把异步 Python 持久化监听当作入队闸门。Adapter 需捕获该输入对应的固定领域依据，再在可等待的执行前 seam 核对其持久化就绪；不能在恢复时用当前设置替换旧授权。准确捕获、失败及崩溃恢复的接法需探针验证，仍保留原生唯一输入队列。
 
@@ -547,7 +549,7 @@ Lite 本机 HEAD 为 `0251153802023fa067bf01bc3c151af2f7185571`，但设计时�
 
 ### 纵向实施切片
 
-1. **宿主与环境探针。** 分别在官方 `0.2.2-rc.1` Web 与 Desktop 的隔离环境装载最小Host/Client；验证共享React、资源/路由转发、受管stdio、原生Session关联，以及受理/挂起所需公共扩展。同时做最小选股原型：Desktop 的租约 guest 能否读取测试页代码、直接预填导入页并可选下载 TXT，再验证问财登录、完整结果；Web 验证页面助手的等价交接。完成条件是装包后的实际行为有记录；能力差异在此暴露。
+1. **宿主与环境探针。** 分别在锁定的官方 Web 与 Desktop 环境装载最小 Host/Client；验证共享 React、资源/路由转发、受管 stdio、原生 Session 关联，以及受理/挂起所需公共扩展。同时做最小选股原型：Desktop 的租约 guest 能否读取测试页代码、直接预填导入页并可选下载 TXT，再验证问财登录、完整结果；Web 验证页面助手的等价交接。完成条件是装包后的实际行为有记录；能力差异在此暴露。
 2. **离线业务闭环。** 提取新领域schema和Import/Decision，贯通 CSV/文本/XLSX → 歧义处理 → 候选归类 → 观察/笔记 → 重启读回。验证同身份重试和人工浏览路径。此阶段不依赖真实网络来源。
 3. **原生协作闭环。** 对象交付到指定Session → 领域读取 → 版本化写入 → 相同回执在界面和工具读回；加入范围快照、实际冲突与手动挂起的必要语义，并验证普通Session不受影响。
 4. **数据与研究闭环。** 提取当前实际采集链与所需 schema，先以固定日包/因子及状态样本核对单位、复权、覆盖和统计，再用小范围证券做联网验证；单独记录完整日包的下载/解压成本。接入更新和有限补取，贯通固定输入 → 原生分析 → 结构化成果采用/版本比较/精确续谈 → 重启读回，并验证跨会话知识/方法修订、停用与旧版引用。Agent长操作按宿主支持情况接Jobs；首轮不迁入完整计算归档链，后续新数据按真实业务需求扩展。

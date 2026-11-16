@@ -1,0 +1,140 @@
+/**
+ * 工作台的同源 HTTP 客户端：只跟插件的 `/dailyscreen/api` 打交道。
+ *
+ * 这里把"明确失败"与"结果未知"分开：4xx（以及运行准备未完成）说明什么都没执行，
+ * 修正后可以重来；传输失败或 5xx 可能已经提交，必须沿用原 requestId 查回执或续跑。
+ * @module client/api
+ */
+
+import {
+  API_PREFIX,
+  type BatchesResponse,
+  type ExecuteResponse,
+  type ImportBatchDetail,
+  type ImportResult,
+  type QueueResponse,
+  type ReceiptResponse,
+  type RequestsResponse,
+  type StagingResponse,
+  type StatusPayload,
+} from '../contracts/api.ts'
+import type { Command, JsonObject } from '../contracts/protocol.ts'
+
+/** 一次调用失败；`status === 0` 表示连响应都没拿到（结果未知）。 */
+export class ApiFailure extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'ApiFailure'
+    this.status = status
+    this.code = code
+  }
+
+  /** 明确失败：没有任何业务写入，可以修正输入后重新提交。 */
+  get explicit(): boolean {
+    return this.status > 0 && (this.status < 500 || this.code === 'not-ready')
+  }
+}
+
+function readError(body: unknown, fallback: string): { code: string; message: string } {
+  if (typeof body === 'object' && body !== null && 'error' in body) {
+    const error = (body as { error?: { code?: unknown; message?: unknown } }).error
+    if (typeof error?.message === 'string' && error.message !== '') {
+      return { code: typeof error.code === 'string' ? error.code : 'error', message: error.message }
+    }
+  }
+  return { code: 'error', message: fallback }
+}
+
+async function readJson<T>(response: Response, path: string): Promise<T> {
+  const body: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const error = readError(body, `请求失败（HTTP ${response.status}）`)
+    throw new ApiFailure(response.status, error.code, error.message)
+  }
+  return body as T
+}
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${API_PREFIX}${path}`, { credentials: 'same-origin', cache: 'no-store', ...init })
+  } catch (cause) {
+    throw new ApiFailure(0, 'network', `连不上插件服务：${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+}
+
+/** 读运行准备状态。 */
+export async function fetchStatus(): Promise<StatusPayload> {
+  return readJson<StatusPayload>(await request('/status'), '/status')
+}
+
+/** 重新准备并启动 worker。 */
+export async function retryPreparation(): Promise<StatusPayload> {
+  return readJson<StatusPayload>(await request('/retry', { method: 'POST' }), '/retry')
+}
+
+/** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */
+export async function execute(requestId: string, command: Command): Promise<ExecuteResponse> {
+  const response = await request('/execute', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId, command }),
+  })
+  return readJson<ExecuteResponse>(response, '/execute')
+}
+
+/** 按 requestId 读回执；没有回执时返回 null。 */
+export async function fetchReceipt(requestId: string): Promise<ReceiptResponse | null> {
+  const response = await request(`/receipt?requestId=${encodeURIComponent(requestId)}`)
+  if (response.status === 404) return null
+  return readJson<ReceiptResponse>(response, '/receipt')
+}
+
+/** 上传一份来源原件，得到受理时用的暂存引用。 */
+export async function stageFile(name: string, file: File): Promise<StagingResponse> {
+  const response = await request(`/staging?name=${encodeURIComponent(name)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: file,
+  })
+  return readJson<StagingResponse>(response, '/staging')
+}
+
+/** 最近批次（摘要），可按页读取。 */
+export async function listBatches(limit = 20, offset = 0): Promise<BatchesResponse> {
+  return readJson<BatchesResponse>(
+    await request(`/import/batches?limit=${limit}&offset=${offset}`),
+    '/import/batches',
+  )
+}
+
+/** 一个批次的摘要与分页逐股明细。 */
+export async function fetchBatch(batchId: string, limit: number, offset: number): Promise<ImportBatchDetail> {
+  const query = `batchId=${encodeURIComponent(batchId)}&limit=${limit}&offset=${offset}`
+  return readJson<ImportBatchDetail>(await request(`/import/batch?${query}`), '/import/batch')
+}
+
+/** 已受理但没有回执的请求（可以按原 requestId 继续）。 */
+export async function listRequests(limit = 10): Promise<RequestsResponse> {
+  return readJson<RequestsResponse>(await request(`/import/requests?limit=${limit}`), '/import/requests')
+}
+
+/** 候选队列（待处理候选）。 */
+export async function listQueue(limit = 50, offset = 0): Promise<QueueResponse> {
+  return readJson<QueueResponse>(await request(`/candidates?limit=${limit}&offset=${offset}`), '/candidates')
+}
+
+/** 把 `execute` 的结果读成导入结果；结构不对就当成不可用结果，而不是静默当成功。 */
+export function readImportResult(result: JsonObject): ImportResult {
+  const candidate = result as unknown as ImportResult
+  if (
+    typeof candidate?.requestId !== 'string' ||
+    typeof candidate?.importDate !== 'string' ||
+    !Array.isArray(candidate?.sources)
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '导入结果的结构不完整，请刷新后用原 requestId 读回')
+  }
+  return candidate
+}

@@ -33,6 +33,8 @@ const receipt = {
 
 const seenActors: Actor[] = []
 let executeFailure: Error | null = null
+let stagingFailure: Error | null = null
+const reads: { kind: string; input: unknown }[] = []
 
 const runtime = {
   status: async (): Promise<StatusPayload> => statusPayload,
@@ -45,6 +47,14 @@ const runtime = {
   },
   receipt: async (requestId: string) => ({ ok: true, receipt: { ...receipt, requestId }, result: {} }),
   retry: async (): Promise<StatusPayload> => statusPayload,
+  stage: async (name: string, data: Buffer) => {
+    if (stagingFailure !== null) throw stagingFailure
+    return { ok: true, stagingId: 'staging-1', name, size: data.length }
+  },
+  read: async (kind: string, input?: JsonObject) => {
+    reads.push({ kind, input })
+    return { kind, total: 0, items: [], batches: [], requests: [] }
+  },
 } as unknown as PluginRuntime
 
 let server: Server
@@ -228,4 +238,69 @@ test('内部错误码映射到可区分的外部状态', async () => {
   } finally {
     executeFailure = null
   }
+})
+
+test('POST /staging 收原始字节并返回暂存引用，缺文件名与跨源写入被拒', async () => {
+  const missingName = await fetch(url('/staging'), { method: 'POST', body: 'x' })
+  assert.equal(missingName.status, 400)
+  const missingBody = (await missingName.json()) as { error: { code: string } }
+  assert.equal(missingBody.error.code, 'invalid-input')
+
+  const crossSite = await fetch(url('/staging?name=a.csv'), {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+    body: 'x',
+  })
+  assert.equal(crossSite.status, 403)
+
+  const uploaded = await fetch(url('/staging?name=a.csv'), { method: 'POST', body: '代码\n000001\n' })
+  assert.equal(uploaded.status, 200)
+  const body = (await uploaded.json()) as { ok: boolean; stagingId: string; name: string; size: number }
+  assert.equal(body.stagingId, 'staging-1')
+  assert.equal(body.name, 'a.csv')
+  assert.equal(body.size, 14)
+
+  stagingFailure = new CoreClientError('staging-missing', '上传原件已不在')
+  try {
+    const missing = await fetch(url('/staging?name=a.csv'), { method: 'POST', body: 'x' })
+    assert.equal(missing.status, 409)
+    const missingError = (await missing.json()) as { error: { code: string } }
+    assert.equal(missingError.error.code, 'staging-missing')
+  } finally {
+    stagingFailure = null
+  }
+})
+
+test('导入与候选读取路由只接受合法分页参数', async () => {
+  reads.length = 0
+  const batches = await fetch(url('/import/batches?limit=5'))
+  assert.equal(batches.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.batches', input: { limit: 5, offset: 0 } })
+
+  const paged = await fetch(url('/import/batches?limit=5&offset=40'))
+  assert.equal(paged.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.batches', input: { limit: 5, offset: 40 } })
+
+  const badLimit = await fetch(url('/import/batches?limit=10oops'))
+  assert.equal(badLimit.status, 400)
+  const badLimitBody = (await badLimit.json()) as { error: { code: string } }
+  assert.equal(badLimitBody.error.code, 'invalid-input')
+
+  const outOfRange = await fetch(url('/import/batch?batchId=b-1&limit=0'))
+  assert.equal(outOfRange.status, 400)
+
+  const noBatch = await fetch(url('/import/batch'))
+  assert.equal(noBatch.status, 400)
+
+  const batch = await fetch(url('/import/batch?batchId=b-1&limit=100&offset=200'))
+  assert.equal(batch.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.batch', input: { batchId: 'b-1', limit: 100, offset: 200 } })
+
+  const requests = await fetch(url('/import/requests'))
+  assert.equal(requests.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.requests', input: { limit: 10 } })
+
+  const candidates = await fetch(url('/candidates?limit=2&offset=4'))
+  assert.equal(candidates.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'candidate.queue', input: { limit: 2, offset: 4 } })
 })

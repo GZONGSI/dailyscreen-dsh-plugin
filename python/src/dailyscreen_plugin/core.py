@@ -2,70 +2,89 @@
 
 这一层不碰 stdin/stdout，也不认识 HTTP：它只接收已经校验过的调用意图，
 把业务事实写进 SQLite 并用回执回答"这件事到底有没有落库"。
+
+时间由一个可替换的时钟提供：生产用北京时间系统时钟，测试可固定或拨快时钟
+（跨日导入日的用例需要它），命令只在入口读一次时钟。
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import sys
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import protocol
+from .domain import DomainError, request_fingerprint
+from .imports.service import ImportService
+from .securities import SecurityCatalog
 from .storage import DB_FILENAME, Storage
+from .timekit import beijing_now, utc_stamp
 
 #: 冒烟命令的输入长度上限，避免把大段文本塞进一帧。
 MAX_MESSAGE_CHARS = 2000
 
-
-def utcnow() -> str:
-    """UTC ISO-8601（毫秒 + Z），与 TypeScript 的 `toISOString()` 同形。"""
-    now = datetime.now(timezone.utc)
-    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+#: 既有代码与测试使用 `CoreError` 这个名字；它是带错误码的业务异常。
+CoreError = DomainError
 
 
-def fingerprint(actor_id: str, name: str, payload: dict[str, Any]) -> str:
-    """按规范内容算请求指纹：同身份不同内容必须能被认出来。"""
-    canonical = json.dumps(
-        {"actorId": actor_id, "command": {"input": payload, "name": name}},
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+@dataclass(frozen=True)
+class CommandRequest:
+    """一次命令调用的固定上下文：业务身份、操作者、内容指纹与本次读到的时刻。"""
 
-
-class CoreError(Exception):
-    """带错误码的业务错误；传输层把它映射成 `{ok: false, error}` 帧。"""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
+    request_id: str
+    actor_id: str
+    fingerprint: str
+    now: datetime
 
 
 class Core:
     """一个数据目录一个 Core 实例，生命周期与 worker 进程相同。"""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        catalog: SecurityCatalog | None = None,
+    ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._clock = clock if clock is not None else beijing_now
         self.storage = Storage(data_dir / DB_FILENAME)
         self.schema_version = self.storage.migrate()
-        self.started_at = utcnow()
-        self._commands: dict[str, Any] = {"smoke.echo": self._command_smoke_echo}
+        # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
+        self.catalog = catalog if catalog is not None else SecurityCatalog.load()
+        self.started_at = utc_stamp(self._clock())
+        self.imports = ImportService(self.storage, self.catalog, self._clock, data_dir)
+        self.imports.prune()
+        self._commands: dict[str, Callable[[CommandRequest, dict[str, Any]], dict[str, Any]]] = {
+            "smoke.echo": self._command_smoke_echo,
+            "import.submit": self._command_import_submit,
+        }
+
+    # --- 读取 ---
 
     def read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """处理 `read` 请求；目前只有 `system.status`。"""
-        del payload
-        if kind not in protocol.READ_KINDS:
-            raise CoreError(
-                protocol.ERR_UNKNOWN_READ_KIND,
-                f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
-            )
+        """处理只读查询；返回与 `protocol.READ_KINDS` 对应的业务投影。"""
+        if kind == "system.status":
+            return self._status()
+        if kind == "import.batches":
+            return self.imports.list_batches(payload)
+        if kind == "import.batch":
+            return self.imports.batch_detail(payload)
+        if kind == "import.requests":
+            return self.imports.list_requests(payload)
+        if kind == "candidate.queue":
+            return self.imports.candidate_queue(payload)
+        raise CoreError(
+            protocol.ERR_UNKNOWN_READ_KIND,
+            f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
+        )
+
+    def _status(self) -> dict[str, Any]:
         return {
             "ready": True,
             "protocol": protocol.PROTOCOL_VERSION,
@@ -76,7 +95,11 @@ class Core:
             "workerPid": os.getpid(),
             "startedAt": self.started_at,
             "receipts": self.storage.count_receipts(),
+            "securities": len(self.catalog),
+            "securitiesSource": self.catalog.source.get("effective_trade_date"),
         }
+
+    # --- 执行 ---
 
     def execute(self, request_id: str, actor_id: str, command: dict[str, Any]) -> dict[str, Any]:
         """执行一条命令并落回执；同一个 requestId 只产生一条事实。"""
@@ -96,42 +119,42 @@ class Core:
         if not isinstance(payload, dict):
             raise CoreError(protocol.ERR_INVALID_INPUT, "command.input 必须是 JSON 对象")
 
-        digest = fingerprint(actor_id, name, payload)
+        digest = request_fingerprint(actor_id, name, payload)
         existing = self.storage.get_receipt(request_id)
         if existing is not None:
             self._assert_same_request(request_id, existing, digest)
-            return {
-                "requestId": request_id,
-                "status": "replayed",
-                "receipt": self._public_receipt(existing),
-                "result": existing["result"],
-            }
+            return self._answer(request_id, "replayed", existing)
 
-        result = handler(payload)
-        row, inserted = self.storage.record_receipt(
+        # 中断的导入已经把 requestId 记进受理记录：别的命令不能借走这个身份。
+        owner = self.imports.command_owner(request_id)
+        if owner is not None and owner != name:
+            raise CoreError(
+                protocol.ERR_REQUEST_CONFLICT,
+                f"requestId={request_id!r} 已经用于 {owner} 的受理记录；请换一个 requestId",
+            )
+
+        request = CommandRequest(
             request_id=request_id,
-            command_name=name,
             actor_id=actor_id,
-            status="committed",
-            created_at=utcnow(),
             fingerprint=digest,
-            result=result,
+            now=self._clock(),
         )
-        if inserted:
-            return {
-                "requestId": request_id,
-                "status": "committed",
-                "receipt": self._public_receipt(row),
-                "result": row["result"],
-            }
-        # 并发下别人先写了同一个 requestId：按既存事实回答，但内容不符就是冲突。
+        result = handler(request, payload)
+        row = self.storage.get_receipt(request_id)
+        if row is None:
+            row, inserted = self.storage.record_receipt(
+                request_id=request_id,
+                command_name=name,
+                actor_id=actor_id,
+                status="committed",
+                created_at=utc_stamp(request.now),
+                fingerprint=digest,
+                result=result,
+            )
+            return self._answer(request_id, "committed" if inserted else "replayed", row)
+        # 命令自己把回执与最后一批事实写在同一事务里，这里按刚提交的事实回答。
         self._assert_same_request(request_id, row, digest)
-        return {
-            "requestId": request_id,
-            "status": "replayed",
-            "receipt": self._public_receipt(row),
-            "result": row["result"],
-        }
+        return self._answer(request_id, "committed", row)
 
     def receipt(self, request_id: str) -> dict[str, Any]:
         """按 requestId 读回既存事实。"""
@@ -145,6 +168,17 @@ class Core:
     def close(self) -> None:
         """让 SQLite 落盘并关闭连接。"""
         self.storage.close()
+
+    # --- 内部 ---
+
+    @staticmethod
+    def _answer(request_id: str, status: str, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "requestId": request_id,
+            "status": status,
+            "receipt": Core._public_receipt(row),
+            "result": row["result"],
+        }
 
     @staticmethod
     def _assert_same_request(request_id: str, row: dict[str, Any], digest: str) -> None:
@@ -166,7 +200,9 @@ class Core:
             "createdAt": row["createdAt"],
         }
 
-    def _command_smoke_echo(self, payload: dict[str, Any]) -> dict[str, Any]:
+    # --- 命令 ---
+
+    def _command_smoke_echo(self, request: CommandRequest, payload: dict[str, Any]) -> dict[str, Any]:
         """最小跨进程验证命令：回显输入并带上真实 worker 身份。"""
         message = payload.get("message", "")
         if not isinstance(message, str):
@@ -181,5 +217,17 @@ class Core:
             "workerPid": os.getpid(),
             "protocol": protocol.PROTOCOL_VERSION,
             "dataDir": str(self.data_dir),
-            "executedAt": utcnow(),
+            "executedAt": utc_stamp(request.now),
         }
+
+    def _command_import_submit(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """导入：受理事实先落库，再逐来源发布；回执与最后一批同事务提交。"""
+        return self.imports.submit(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            request_digest=request.fingerprint,
+            payload=payload,
+            now=request.now,
+        )

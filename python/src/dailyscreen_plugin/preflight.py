@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import protocol
+from .securities import DEFAULT_SNAPSHOT, SecurityCatalog, SnapshotError
 from .storage import DB_FILENAME
 
 #: 与 pyproject.toml 的 requires-python 保持一致。
@@ -52,6 +53,18 @@ def collect_environment(data_dir: Path) -> dict[str, Any]:
         sqlite_ok = False
         reasons.append(f"SQLite 不可用：{error}")
 
+    # 证券名单是随包分发的只读参考数据：缺了导入就无法识别证券，属于准备未完成。
+    securities_count = 0
+    securities_ok = True
+    try:
+        securities_count = len(SecurityCatalog.load())
+    except SnapshotError as error:
+        securities_ok = False
+        reasons.append(f"{error}；请重新安装完整插件包")
+    except OSError as error:
+        securities_ok = False
+        reasons.append(f"证券名单快照无法读取：{error}")
+
     return {
         "ok": not reasons,
         "reasons": reasons,
@@ -66,4 +79,7 @@ def collect_environment(data_dir: Path) -> dict[str, Any]:
         "dbExists": db_path.exists(),
         "writable": writable,
         "sqliteOk": sqlite_ok,
+        "securities": securities_count,
+        "securitiesOk": securities_ok,
+        "securitiesPath": str(DEFAULT_SNAPSHOT),
     }

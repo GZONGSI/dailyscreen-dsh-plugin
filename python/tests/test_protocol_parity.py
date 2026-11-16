@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python" / "src"))
 
 from dailyscreen_plugin import protocol  # noqa: E402
+from dailyscreen_plugin.imports import models as import_models  # noqa: E402
 
 PROTOCOL_TS = ROOT / "src" / "contracts" / "protocol.ts"
 API_TS = ROOT / "src" / "contracts" / "api.ts"
@@ -43,7 +44,9 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(protocol.MAX_FRAME_BYTES, ts_number_const(source, "MAX_FRAME_BYTES"))
 
     def test_panel_sends_a_command_the_worker_accepts(self) -> None:
-        panel = read(ROOT / "src" / "client" / "index.tsx")
+        # 面板拆成多个模块后，命令名可能出现在任一客户端源文件里。
+        client_dir = ROOT / "src" / "client"
+        panel = "\n".join(path.read_text(encoding="utf-8") for path in sorted(client_dir.rglob("*.ts*")))
         for command in protocol.COMMANDS:
             with self.subTest(command=command):
                 self.assertIn(f"name: '{command}'", panel)
@@ -59,6 +62,12 @@ class ProtocolParityTest(unittest.TestCase):
         source = read(API_TS)
         self.assertEqual(ts_string_const(source, "API_PREFIX"), "/dailyscreen/api")
         self.assertEqual(ts_string_const(source, "PLUGIN_ID"), "dailyscreen-plugin")
+
+    def test_import_limits_match_between_host_and_core(self) -> None:
+        # 上传上限两边各写一份：宿主拦请求体、Core 拦受理，必须同一个数。
+        source = read(API_TS)
+        self.assertEqual(ts_number_const(source, "MAX_SOURCE_BYTES"), import_models.MAX_SOURCE_BYTES)
+        self.assertEqual(ts_number_const(source, "MAX_SOURCES"), import_models.MAX_SOURCES)
 
 
 

@@ -53,6 +53,11 @@ const required = [
   'python/src/dailyscreen_plugin/worker.py',
   'python/src/dailyscreen_plugin/worker_lock.py',
   'python/src/dailyscreen_plugin/transport.py',
+  'python/src/dailyscreen_plugin/imports/service.py',
+  'python/src/dailyscreen_plugin/imports/publishing.py',
+  'resources/securities.json',
+  'resources/samples/csv/watchlist-utf8.csv',
+  'resources/samples/csv/pool-gbk-semicolon.csv',
 ]
 const missing = required.filter((file) => !entries.includes(file))
 if (missing.length > 0) {

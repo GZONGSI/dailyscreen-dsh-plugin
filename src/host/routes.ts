@@ -7,10 +7,10 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SOURCE_BYTES } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
-import { HttpError, readJsonBody, writeError, writeJson } from './http.ts'
+import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
 import type { PluginRuntime } from './runtime.ts'
 
 /** 面板调用的 Actor：由 Host Adapter 填写，业务侧不信任请求体里的 actor。 */
@@ -20,6 +20,14 @@ const STATUS_PATH = `${API_PREFIX}/status`
 const EXECUTE_PATH = `${API_PREFIX}/execute`
 const RECEIPT_PATH = `${API_PREFIX}/receipt`
 const RETRY_PATH = `${API_PREFIX}/retry`
+const STAGING_PATH = `${API_PREFIX}/staging`
+const BATCHES_PATH = `${API_PREFIX}/import/batches`
+const BATCH_PATH = `${API_PREFIX}/import/batch`
+const REQUESTS_PATH = `${API_PREFIX}/import/requests`
+const CANDIDATES_PATH = `${API_PREFIX}/candidates`
+
+/** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
+const MAX_PAGE = 500
 
 type ConnectionGuard = (req: IncomingMessage) => 401 | 403 | 503 | undefined
 
@@ -33,6 +41,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   'unknown-method': 400,
   'data-dir-busy': 409,
   'request-conflict': 409,
+  'staging-missing': 409,
   'not-ready': 503,
   'handshake-timeout': 503,
   'protocol-mismatch': 503,
@@ -149,5 +158,69 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     return
   }
 
+  if (path === STAGING_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const name = (url.searchParams.get('name') ?? '').trim()
+    if (name === '' || name.length > 200) {
+      throw new HttpError(400, 'invalid-input', '缺少 name 查询参数（来源文件名，最多 200 字符）')
+    }
+    const data = await readRawBody(req, MAX_SOURCE_BYTES)
+    writeJson(res, 200, await runtime.stage(name, data))
+    return
+  }
+
+  if (path === BATCHES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input = {
+      limit: queryInteger(url, 'limit', 20, 1, 50),
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+    }
+    writeJson(res, 200, await runtime.read('import.batches', input))
+    return
+  }
+
+  if (path === BATCH_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const batchId = (url.searchParams.get('batchId') ?? '').trim()
+    if (batchId === '') throw new HttpError(400, 'invalid-input', '缺少 batchId 查询参数')
+    const input = {
+      batchId,
+      limit: queryInteger(url, 'limit', 100, 1, MAX_PAGE),
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+    }
+    writeJson(res, 200, await runtime.read('import.batch', input))
+    return
+  }
+
+  if (path === REQUESTS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const limit = queryInteger(url, 'limit', 10, 1, 50)
+    writeJson(res, 200, await runtime.read('import.requests', { limit }))
+    return
+  }
+
+  if (path === CANDIDATES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input = {
+      limit: queryInteger(url, 'limit', 50, 1, 200),
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+    }
+    writeJson(res, 200, await runtime.read('candidate.queue', input))
+    return
+  }
+
   writeError(res, 404, 'not-found', `未知路由 ${path}`)
+}
+
+/** 分页参数只收十进制整数：`10oops`、`-1` 一律 400，不做截断。 */
+function queryInteger(url: URL, name: string, fallback: number, min: number, max: number): number {
+  const raw = url.searchParams.get(name)
+  if (raw === null || raw === '') return fallback
+  if (!/^\d+$/.test(raw)) throw new HttpError(400, 'invalid-input', `${name} 必须是非负整数`)
+  const value = Number(raw)
+  if (value < min || value > max) {
+    throw new HttpError(400, 'invalid-input', `${name} 必须在 ${min}..${max} 之间`)
+  }
+  return value
 }

@@ -1,0 +1,233 @@
+"""中断与续跑：真实 worker 进程 + 同一数据目录，三个中断点各跑一遍。
+
+每个用例都用生产 worker 的 JSONL 入口提交请求；中断由 `support/crash_worker.py`
+在进程内直接退出模拟（受理后首批落库前、批次之间、已提交但响应未到达），
+随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from support.worker_client import WorkerProcess  # noqa: E402
+
+CRASH_SCRIPT = Path(__file__).resolve().parent / "support" / "crash_worker.py"
+FIRST_DAY = "2026-11-16T09:00:00+08:00"
+DAY_ONE = "2026-11-16"
+
+
+def execute_frame(request_id: str, sources: list[dict[str, str]], *, actor: str = "recovery-test") -> dict[str, Any]:
+    return {
+        "id": f"frame-{request_id}-0",
+        "method": "execute",
+        "requestId": request_id,
+        "actor": {"id": actor},
+        "command": {"name": "import.submit", "input": {"sources": sources}},
+    }
+
+
+def read_frame(kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"id": f"read-{kind}-{uuid.uuid4().hex[:8]}", "method": "read", "kind": kind, "input": payload or {}}
+
+
+def receipt_frame(request_id: str) -> dict[str, Any]:
+    return {"id": f"receipt-{request_id}", "method": "receipt", "requestId": request_id}
+
+
+class RecoveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name) / "data"
+
+    # --- 工具 ---
+
+    def stage(self, content: str) -> str:
+        staging = self.data_dir / "staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        staging_id = uuid.uuid4().hex
+        (staging / staging_id).write_bytes(content.encode("utf-8"))
+        return staging_id
+
+    def declaration(self, name: str, staging_id: str) -> dict[str, str]:
+        return {"kind": "csv", "name": name, "stagingId": staging_id}
+
+    def worker(self, *, now: str = FIRST_DAY, script: Path | None = None) -> WorkerProcess:
+        process = WorkerProcess(self.data_dir, script=script, env_extra={"DAILYSCREEN_NOW": now})
+        self.addCleanup(process.close)
+        process.ready()
+        return process
+
+    def crash(self, mode: str, request_id: str, sources: list[dict[str, str]], *, now: str = FIRST_DAY) -> None:
+        process = WorkerProcess(
+            self.data_dir,
+            script=CRASH_SCRIPT,
+            env_extra={"DAILYSCREEN_NOW": now, "DAILYSCREEN_CRASH_MODE": mode},
+        )
+        self.addCleanup(process.close)
+        process.ready()
+        process.send(execute_frame(request_id, sources))
+        with self.assertRaises(EOFError):
+            process.next_frame(timeout=60)
+        self.assertEqual(process.process.wait(timeout=30), 9)
+
+    def read(self, worker: WorkerProcess, kind: str, payload: dict[str, Any] | None = None) -> Any:
+        reply = worker.request(read_frame(kind, payload))
+        self.assertTrue(reply["ok"], reply)
+        return reply["result"]
+
+    # --- 用例 ---
+
+    def test_interrupted_before_the_first_batch_resumes_from_the_archived_original(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-before", sources)
+
+        # 受理时上传暂存已被正常清理：续跑只能靠原件副本
+        staging = self.data_dir / "staging"
+        self.assertEqual(list(staging.iterdir()), [])
+
+        worker = self.worker()
+        listed = self.read(worker, "import.requests")
+        self.assertEqual(listed["total"], 1)
+        entry = listed["requests"][0]
+        self.assertEqual(entry["requestId"], "rec-before")
+        self.assertEqual(entry["importDate"], DAY_ONE)
+        self.assertEqual([source["batchId"] for source in entry["sources"]], [None, None])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 0)
+        missing = worker.request(receipt_frame("rec-before"))
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["error"]["code"], "receipt-not-found")
+
+        resumed = worker.request(execute_frame("rec-before", sources))
+        self.assertTrue(resumed["ok"], resumed)
+        self.assertEqual(resumed["result"]["status"], "committed")
+        result = resumed["result"]["result"]
+        self.assertEqual(result["importDate"], DAY_ONE)
+        self.assertTrue(result["complete"])
+        self.assertEqual([source["status"] for source in result["sources"]], ["published", "published"])
+        self.assertEqual([source["importDate"] for source in result["sources"]], [DAY_ONE, DAY_ONE])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        self.assertEqual(
+            sorted(item["code"] for item in self.read(worker, "candidate.queue")["items"]),
+            ["000001", "600000"],
+        )
+        self.assertEqual(self.read(worker, "import.requests")["total"], 0)
+        # 同一身份再来一次：读回同一份回执，不再发布
+        replay = worker.request(execute_frame("rec-before", sources))
+        self.assertEqual(replay["result"]["status"], "replayed")
+        self.assertEqual(replay["result"]["result"], result)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+
+    def test_interrupted_between_batches_finishes_only_the_remaining_source(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("between-batches", "rec-between", sources)
+
+        worker = self.worker()
+        self.assertEqual(self.read(worker, "import.batches")["total"], 1)
+        listed = self.read(worker, "import.requests")["requests"][0]
+        self.assertEqual([source["batchId"] is None for source in listed["sources"]], [False, True])
+        self.assertIn("1 个来源", listed["nextStep"])
+
+        resumed = worker.request(execute_frame("rec-between", sources))
+        self.assertEqual(resumed["result"]["status"], "committed")
+        result = resumed["result"]["result"]
+        self.assertEqual([source["status"] for source in result["sources"]], ["published", "published"])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        # 第一批没有重复发布：每只股票只有一条来源证据
+        queue = self.read(worker, "candidate.queue")
+        self.assertEqual(sorted(item["code"] for item in queue["items"]), ["000001", "600000"])
+        self.assertEqual([item["sourceCount"] for item in queue["items"]], [1, 1])
+        receipt = worker.request(receipt_frame("rec-between"))
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt["result"]["result"], result)
+
+    def test_committed_but_lost_response_is_read_back_by_the_original_identity(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("after-commit", "rec-commit", sources)
+
+        worker = self.worker()
+        # 业务事实与回执都已提交：没有"未完成请求"，回执能按原身份读回
+        self.assertEqual(self.read(worker, "import.requests")["total"], 0)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        receipt = worker.request(receipt_frame("rec-commit"))
+        self.assertTrue(receipt["ok"], receipt)
+        recorded = receipt["result"]["result"]
+        self.assertEqual(recorded["importDate"], DAY_ONE)
+        self.assertEqual([source["status"] for source in recorded["sources"]], ["published", "published"])
+
+        replay = worker.request(execute_frame("rec-commit", sources))
+        self.assertTrue(replay["ok"], replay)
+        self.assertEqual(replay["result"]["status"], "replayed")
+        self.assertEqual(replay["result"]["result"], recorded)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        self.assertEqual(self.read(worker, "candidate.queue")["total"], 2)
+
+    def test_cross_day_resume_keeps_the_first_beijing_import_date(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-midnight", sources, now="2026-11-16T23:50:00+08:00")
+
+        worker = self.worker(now="2026-11-17T00:10:00+08:00")
+        listed = self.read(worker, "import.requests")["requests"][0]
+        self.assertEqual(listed["importDate"], DAY_ONE)
+        resumed = worker.request(execute_frame("rec-midnight", sources))
+        self.assertTrue(resumed["ok"], resumed)
+        result = resumed["result"]["result"]
+        self.assertEqual(result["importDate"], DAY_ONE)
+        self.assertEqual([source["importDate"] for source in result["sources"]], [DAY_ONE, DAY_ONE])
+        queue = self.read(worker, "candidate.queue")["items"]
+        self.assertEqual(sorted(item["lastSelectedOn"] for item in queue), [DAY_ONE, DAY_ONE])
+
+    def test_replacing_the_source_content_under_the_same_identity_conflicts(self) -> None:
+        first = self.declaration("a.csv", self.stage("代码\n000001\n"))
+        worker = self.worker()
+        committed = worker.request(execute_frame("rec-replace", [first]))
+        self.assertEqual(committed["result"]["status"], "committed")
+
+        replacement = self.declaration("a.csv", self.stage("代码\n600000\n"))
+        conflict = worker.request(execute_frame("rec-replace", [replacement]))
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["error"]["code"], "request-conflict")
+        self.assertEqual(self.read(worker, "import.batches")["total"], 1)
+
+        # 原样重放仍读回首次结果，候选没有多出一只
+        replay = worker.request(execute_frame("rec-replace", [first]))
+        self.assertEqual(replay["result"]["status"], "replayed")
+        self.assertEqual(replay["result"]["result"], committed["result"]["result"])
+        self.assertEqual([item["code"] for item in self.read(worker, "candidate.queue")["items"]], ["000001"])
+
+    def test_fixed_clock_is_honoured_on_a_fresh_submission(self) -> None:
+        sources = [self.declaration("a.csv", self.stage("代码\n000001\n"))]
+        worker = self.worker(now="2026-11-16T23:59:59+08:00")
+        submitted = worker.request(execute_frame("rec-clock", sources))
+        self.assertEqual(submitted["result"]["result"]["importDate"], DAY_ONE)
+        worker.close()
+
+        next_day = self.worker(now="2026-11-17T00:00:01+08:00")
+        listed = self.read(next_day, "import.batches")["batches"][0]
+        self.assertEqual(listed["importDate"], DAY_ONE)
+        queue = self.read(next_day, "candidate.queue")["items"]
+        self.assertEqual([item["lastSelectedOn"] for item in queue], [DAY_ONE])
+
+
+if __name__ == "__main__":
+    unittest.main()

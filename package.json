@@ -1,6 +1,6 @@
 {
   "name": "dailyscreen-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DailyScreen Lite 的 DSH 插件：工作台面板、隔离的 Python 领域 Core worker 与最小可信调用闭环",
   "type": "module",
   "license": "UNLICENSED",
@@ -34,7 +34,9 @@
     "python/src/**/*.py",
     "cordis.patch.yml",
     "icon.svg",
-    "locale/*.json"
+    "locale/*.json",
+    "resources/**/*.json",
+    "resources/samples/**/*.csv"
   ],
   "scripts": {
     "setup": "pnpm install && npm run python:prepare",

@@ -1,0 +1,283 @@
+"""导入受理与批次的 SQL。
+
+只做行与数据形状之间的搬运；事务边界与业务判断在服务层。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from .models import AcceptedSource, BatchDraft, BatchStock, SourceDeclaration
+
+
+def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "batchId": row["batch_id"],
+        "requestId": row["request_id"],
+        "position": row["position"],
+        "kind": row["source_kind"],
+        "name": row["source_name"],
+        "sourceRef": row["source_ref"],
+        "sourceDigest": row["content_digest"],
+        "importDate": row["import_date"],
+        "receivedAt": row["received_at"],
+        "status": row["status"],
+        "declaredTotal": row["declared_total"],
+        "parsedCount": row["parsed_count"],
+        "uniqueCount": row["unique_count"],
+        "recognizedCount": row["recognized_count"],
+        "skippedCount": row["skipped_count"],
+        "newCount": row["new_count"],
+        "mergedCount": row["merged_count"],
+        "reopenedCount": row["reopened_count"],
+        "errorCode": row["error_code"],
+        "errorMessage": row["error_message"],
+        "completedAt": row["completed_at"],
+        "readAs": json.loads(row["structure_json"]),
+    }
+
+
+def insert_request(
+    conn: sqlite3.Connection,
+    *,
+    request_id: str,
+    command: str,
+    actor_id: str,
+    fingerprint: str,
+    import_date: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO import_requests (request_id, command, actor_id, fingerprint, import_date, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (request_id, command, actor_id, fingerprint, import_date, created_at),
+    )
+
+
+def get_request(conn: sqlite3.Connection, request_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT request_id, command, actor_id, fingerprint, import_date, created_at"
+        " FROM import_requests WHERE request_id = ?",
+        (request_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "requestId": row["request_id"],
+        "command": row["command"],
+        "actorId": row["actor_id"],
+        "fingerprint": row["fingerprint"],
+        "importDate": row["import_date"],
+        "createdAt": row["created_at"],
+    }
+
+
+def command_owner(conn: sqlite3.Connection, request_id: str) -> str | None:
+    """这个 requestId 已经被哪条命令受理（没有则 None）。"""
+    row = conn.execute(
+        "SELECT command FROM import_requests WHERE request_id = ?", (request_id,)
+    ).fetchone()
+    return None if row is None else str(row["command"])
+
+
+def insert_sources(conn: sqlite3.Connection, request_id: str, sources: list[AcceptedSource]) -> None:
+    conn.executemany(
+        "INSERT INTO import_sources"
+        " (request_id, position, kind, source_name, staging_id, content_digest, archive_name)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                request_id,
+                source.position,
+                source.declaration.kind,
+                source.declaration.name,
+                source.declaration.staging_id,
+                source.digest,
+                source.archive_name,
+            )
+            for source in sources
+        ],
+    )
+
+
+def list_sources(conn: sqlite3.Connection, request_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT position, kind, source_name, staging_id, content_digest, archive_name"
+        " FROM import_sources WHERE request_id = ? ORDER BY position",
+        (request_id,),
+    ).fetchall()
+    return [
+        {
+            "position": row["position"],
+            "declaration": SourceDeclaration(
+                kind=row["kind"], name=row["source_name"], staging_id=row["staging_id"]
+            ),
+            "digest": row["content_digest"],
+            "archiveName": row["archive_name"],
+        }
+        for row in rows
+    ]
+
+
+def archive_names(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute("SELECT archive_name FROM import_sources").fetchall()
+    return {str(row["archive_name"]) for row in rows}
+
+
+def insert_batch(conn: sqlite3.Connection, draft: BatchDraft) -> None:
+    conn.execute(
+        "INSERT INTO import_batches"
+        " (batch_id, request_id, position, source_kind, source_name, source_ref, content_digest,"
+        "  import_date, received_at, status, declared_total, parsed_count, unique_count,"
+        "  recognized_count, skipped_count, new_count, merged_count, reopened_count, error_code,"
+        "  error_message, completed_at, structure_json)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            draft.batch_id,
+            draft.request_id,
+            draft.position,
+            draft.kind,
+            draft.name,
+            draft.source_ref,
+            draft.source_digest,
+            draft.import_date,
+            draft.received_at,
+            draft.status,
+            draft.declared_total,
+            draft.parsed_count,
+            draft.unique_count,
+            draft.recognized_count,
+            draft.skipped_count,
+            draft.new_count,
+            draft.merged_count,
+            draft.reopened_count,
+            draft.error_code,
+            draft.error_message,
+            draft.completed_at,
+            json.dumps(draft.structure, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+        ),
+    )
+    conn.executemany(
+        "INSERT INTO batch_stocks"
+        " (batch_id, row_no, position, label, raw_code, normalized_code, outcome, security_id, reason, effect)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                draft.batch_id,
+                index,
+                stock.position,
+                stock.label,
+                stock.raw_code,
+                stock.normalized_code,
+                stock.outcome,
+                stock.security_id,
+                stock.reason,
+                stock.effect,
+            )
+            for index, stock in enumerate(draft.stocks)
+        ],
+    )
+
+
+def batches_for_request(conn: sqlite3.Connection, request_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM import_batches WHERE request_id = ? ORDER BY position", (request_id,)
+    ).fetchall()
+    return [_batch_row(row) for row in rows]
+
+
+def get_batch(conn: sqlite3.Connection, batch_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM import_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+    return None if row is None else _batch_row(row)
+
+
+def list_batches(
+    conn: sqlite3.Connection, limit: int, offset: int = 0
+) -> tuple[list[dict[str, Any]], int]:
+    rows = conn.execute(
+        "SELECT * FROM import_batches ORDER BY received_at DESC, rowid DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    ).fetchall()
+    total = conn.execute("SELECT COUNT(*) AS total FROM import_batches").fetchone()["total"]
+    return [_batch_row(row) for row in rows], int(total)
+
+
+def candidate_rows(
+    conn: sqlite3.Connection, limit: int, offset: int
+) -> tuple[list[dict[str, Any]], int]:
+    """待归类候选（按队位先进先出）与每日入选/来源摘要。"""
+    rows = conn.execute(
+        "SELECT c.candidate_id, c.security_id, c.state, c.queue_order, c.first_seen_at,"
+        " (SELECT MAX(import_date) FROM daily_selections ds WHERE ds.security_id = c.security_id)"
+        "   AS last_selected_on,"
+        " (SELECT COUNT(*) FROM selection_sources ss WHERE ss.security_id = c.security_id)"
+        "   AS source_count"
+        " FROM candidates c ORDER BY c.queue_order ASC, c.candidate_id ASC LIMIT ? OFFSET ?",
+        (limit, offset),
+    ).fetchall()
+    total = conn.execute("SELECT COUNT(*) AS total FROM candidates").fetchone()["total"]
+    return (
+        [
+            {
+                "candidateId": row["candidate_id"],
+                "securityId": row["security_id"],
+                "state": row["state"],
+                "queueOrder": row["queue_order"],
+                "firstSeenAt": row["first_seen_at"],
+                "lastSelectedOn": row["last_selected_on"],
+                "sourceCount": row["source_count"],
+            }
+            for row in rows
+        ],
+        int(total),
+    )
+
+
+def batch_stocks(
+    conn: sqlite3.Connection, batch_id: str, limit: int, offset: int
+) -> tuple[list[BatchStock], int]:
+    rows = conn.execute(
+        "SELECT position, label, raw_code, normalized_code, outcome, security_id, reason, effect"
+        " FROM batch_stocks WHERE batch_id = ? ORDER BY row_no LIMIT ? OFFSET ?",
+        (batch_id, limit, offset),
+    ).fetchall()
+    total = conn.execute(
+        "SELECT COUNT(*) AS total FROM batch_stocks WHERE batch_id = ?", (batch_id,)
+    ).fetchone()["total"]
+    stocks = [
+        BatchStock(
+            position=row["position"],
+            label=row["label"],
+            raw_code=row["raw_code"],
+            normalized_code=row["normalized_code"],
+            outcome=row["outcome"],
+            security_id=row["security_id"],
+            reason=row["reason"],
+            effect=row["effect"],
+        )
+        for row in rows
+    ]
+    return stocks, int(total)
+
+
+def incomplete_requests(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+    """已受理但还没有回执（即还有来源没结束）的请求。"""
+    rows = conn.execute(
+        "SELECT r.request_id, r.created_at, r.import_date, r.actor_id"
+        " FROM import_requests r"
+        " LEFT JOIN receipts e ON e.request_id = r.request_id"
+        " WHERE e.request_id IS NULL"
+        " ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "requestId": row["request_id"],
+            "createdAt": row["created_at"],
+            "importDate": row["import_date"],
+            "actorId": row["actor_id"],
+        }
+        for row in rows
+    ]

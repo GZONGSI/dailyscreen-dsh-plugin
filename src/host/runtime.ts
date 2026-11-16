@@ -6,12 +6,17 @@
  * @module host/runtime
  */
 
+import { randomUUID } from 'node:crypto'
+import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 
 import {
+  MAX_SOURCE_BYTES,
   PLUGIN_ID,
   type ExecuteResponse,
   type ReceiptResponse,
+  type StagingResponse,
   type StatusPayload,
   type WorkerRuntime,
 } from '../contracts/api.ts'
@@ -121,6 +126,53 @@ export class PluginRuntime {
     const client = await this.#readyClient()
     const found = await client.receipt(requestId)
     return { ok: true, receipt: found.receipt, result: found.result }
+  }
+
+  /**
+   * 写一份上传暂存：只落原始字节，不解析、不发布。
+   *
+   * 受理时 Core 会把原件复制到自己的 `imports/` 再清掉暂存，所以这里只负责
+   * 把文件安全地放进数据目录并给面板一个引用；路径永远由插件生成，不信任文件名。
+   */
+  async stage(name: string, data: Buffer): Promise<StagingResponse> {
+    if (data.length > MAX_SOURCE_BYTES) {
+      throw new CoreClientError(
+        'invalid-input',
+        `文件超过 ${MAX_SOURCE_BYTES / (1024 * 1024)}MB 上限，请拆分后再提交`,
+      )
+    }
+    const preparation = await this.prepare()
+    this.#assertActive()
+    if (!preparation.ready || preparation.dataDir === null) {
+      throw new CoreClientError('not-ready', preparation.python.nextStep ?? '运行准备未通过：无法上传文件')
+    }
+    const directory = join(preparation.dataDir, 'staging')
+    await mkdir(directory, { recursive: true })
+    await this.#pruneStaging(directory)
+    const stagingId = randomUUID().replace(/-/g, '')
+    await writeFile(join(directory, stagingId), data)
+    return { ok: true, stagingId, name, size: data.length }
+  }
+
+  /** 只读查询的薄封装；`kind` 与入参由路由按白名单校验。 */
+  async read(kind: string, input?: JsonObject): Promise<JsonObject> {
+    const client = await this.#readyClient()
+    return client.read(kind, input)
+  }
+
+  /** 清掉超过 24 小时仍没人受理的上传暂存。 */
+  async #pruneStaging(directory: string): Promise<void> {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    try {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const path = join(directory, entry.name)
+        const info = await stat(path).catch(() => null)
+        if (info !== null && info.mtimeMs < cutoff) await unlink(path).catch(() => undefined)
+      }
+    } catch {
+      // 清理只是卫生工作，失败不影响这次上传。
+    }
   }
 
   /** 用户显式重试：丢掉旧结论与旧客户端，重新准备并启动。 */

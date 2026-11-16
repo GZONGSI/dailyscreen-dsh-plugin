@@ -9,7 +9,7 @@
 **2026-11-11 验收约定更新：** 用户授权窗口层改用当前 Electron 实例；测试后保留安装并停用，不卸载，清理本轮备份。Web 与桌面宿主后端仍分别在独立 Home/Profile/数据/venv 中验证。以下历史评论中的卸载回退、`wx` 锁与旧测试数量以末尾本轮记录为准。
 
 - [x] 使用锁定的官方宿主与实际插件包，具备可重复的环境准备、类型检查、构建、安装和测试启动入口；核心业务尚未迁入时也能验证实际跨进程调用。
-      — `pnpm run setup/typecheck/build/test/test:python/pack:plugin` 与 `host:{profile,install,start,verify}`、`desktop:verify`；`host-lock.json` 固定宿主 `0.2.2-rc.1`，脚本启动前比对 `dsh --version`。安装前先移除旧依赖再装刚打的 tarball，避免 pnpm 复用旧副本。
+      — `pnpm run setup/typecheck/build/test/test:python/pack:plugin` 与 `host:{profile,install,start,verify}`、`desktop:verify`；隔离脚本启动前核对 CLI 与桌面宿主版本是否符合 `host-lock.json`。隔离 Profile 安装前先移除旧依赖再装刚打的 tarball，避免 pnpm 复用旧副本。
 - [x] 验证独立 Home/Profile、插件数据与 Python 环境；Web 使用独立浏览器上下文和端口；Desktop 后端隔离，窗口按用户授权在当前实例测试并停用；协议关联保持一致。
       — Web：独立 `DSH_HOME`（`.local/dev/.dsh`）、Profile `dailyscreen-dev`、数据目录、隔离 venv、`--port 0`；核对脚本用 **headless Edge/Chrome + 独立资料目录 `.local/dev/browser-profile`** 打开页面、点侧栏 `DailyScreen`、点「执行一次测试调用」并核对页面上的回执与回显（CDP，`scripts/lib/browser.mjs`）。Desktop：隔离侧用 `.local/dev-desktop/` 独立 Home/Profile/数据/venv，以安装包内桌面宿主的同一 argv 启动（不进 Electron、不碰 userData），`dsh://` 启动前后比对未变；Electron 窗口按用户授权在当前实例测试，最终保留安装并停用，本轮备份已清理（末尾有结果）。
 - [x] 启动前显示并核对目标目录、宿主版本、CLI 与进程归属；隔离测试不覆盖日用安装、配置和数据；窗口验收只增添本插件，不结束日用实例。
@@ -110,3 +110,16 @@
 - 使用 `.local/dev-rework/` 和 `.local/dev-desktop-rework/` 重新初始化隔离测试库。两端新库为 schema 2，历史隔离库仍为 schema 8。使用历史库的临时副本核对重试返回 503 和具体 schema 错误。
 - `COMMIT` 失败进入回滚路径，后续写入可继续。Web 停用验收在成功或失败时都执行进程收尾。
 - 类型检查、41 项 Node 测试、32 项 Python 测试、17 文件打包、`host:verify` 和 `desktop:verify` 均通过。Web 通过实际浏览器点击与重新启用，桌面通过官方安装包的独立宿主验收。
+
+### 2026-11-12 官方宿主升级至 `0.2.2-rc.2`
+
+- 本机 Web CLI 与官方 Electron 内置宿主均为 `0.2.2-rc.2`，已更新验收锁。插件包、Python 业务逻辑和 SQLite schema 无需随宿主升级。
+- `pnpm run host:verify` 和 `pnpm run desktop:verify` 均通过。两端使用独立测试数据，登录后实际调用并读回回执，拒绝未登录写入和回执读取。两端都用独立浏览器从侧栏点击工作台并显示真实调用回执；Web 另核对停用与重新启用，桌面宿主退出后无残留进程，`dsh://` 关联未变。
+- 本轮桌面浏览器检查连接的是官方安装包启动的独立桌面宿主。日用 Electron 仍装旧工单 02 的 `0.4.4`（schema 8），重做包使用 schema 2，未替换日用插件或在日用窗口复测。
+
+### 2026-11-16 官方宿主升级至 `0.2.2-rc.3`
+
+- 本机 Web CLI 与官方 Electron 内置宿主均确认是 `0.2.2-rc.3`，已更新 `host-lock.json` 和当前开发、排障文档；插件包最低宿主版本声明与 SQLite schema 保持不变。
+- `pnpm run host:verify` 和 `pnpm run desktop:verify` 均通过。两端用各自隔离数据，通过浏览器打开工作台并调用 Python；登录后的写入、重放和回执读回通过，未登录写入和回执读取返回 401。Web 验证停用后路由返回 404、重新启用后可再次调用；桌面宿主和 worker 退出后无残留，`dsh://` 关联未变。
+- 首次验收曾在删除 Edge 测试目录时遇到 Windows `EPERM`。浏览器检查改为每轮新建独立资料目录，退出后用有界重试清理。两条验收命令完整重跑通过，浏览器临时目录已清理。
+- 类型检查、41 项 Node 测试、32 项 Python 测试及 17 文件打包均通过。本轮未替换日用桌面里的旧插件 `0.4.4`（schema 8），未在日用 Electron 窗口复测重做包。

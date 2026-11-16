@@ -1,0 +1,137 @@
+"""导入的数据形状与业务常量。
+
+这些类型只描述业务事实，不携带数据库行或文件句柄；服务层负责把它们与存储行互换。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+#: 批次状态。四态之外另有"待选择"（本版本只解析 CSV，歧义留给确认入口）。
+STATUS_PUBLISHED = "published"
+STATUS_EMPTY = "empty"
+STATUS_ALL_UNKNOWN = "all_unknown"
+STATUS_REJECTED = "rejected"
+STATUS_AWAITING_SELECTION = "awaiting_selection"
+
+#: 批次内逐行结果。
+OUTCOME_IMPORTED = "imported"
+OUTCOME_DUPLICATE = "duplicate"
+OUTCOME_SKIPPED = "skipped"
+
+#: 逐行发布影响：新增、合并、重新归类、仅追加来源。
+EFFECT_NEW = "new"
+EFFECT_MERGED = "merged"
+EFFECT_REOPENED = "reopened"
+EFFECT_SOURCE_ONLY = "source_only"
+
+#: 一次提交的上限：来源数、单来源字节数与总字节数（一次读进内存，必须封顶）。
+MAX_SOURCES = 30
+MAX_SOURCE_BYTES = 20 * 1024 * 1024
+MAX_TOTAL_BYTES = 40 * 1024 * 1024
+
+#: 逐股明细的分页上限（一次响应必须能装进一帧）。
+DEFAULT_STOCK_PAGE = 100
+MAX_STOCK_PAGE = 500
+
+#: 最近批次列表的上限。
+MAX_RECENT_BATCHES = 50
+
+
+@dataclass(frozen=True)
+class ParsedCandidate:
+    """来源里的一行代码：原始值、规范化值、显式市场与所在位置。"""
+
+    raw_code: str
+    normalized_code: str
+    position: str
+    market: str | None = None
+
+
+@dataclass(frozen=True)
+class ParseOutcome:
+    """一次解析的结论。
+
+    `declared_total` 是来源声明的记录行数（用于区分"真实零结果"与"解析不出代码"）；
+    `structure` 记录实际读法（编码、分隔符、代码列），供结果页与问题定位核对。
+    """
+
+    candidates: tuple[ParsedCandidate, ...]
+    declared_total: int
+    structure: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceDeclaration:
+    """调用方声明的一个来源：类型、显示名与上传暂存引用。"""
+
+    kind: str
+    name: str
+    staging_id: str
+
+
+@dataclass(frozen=True)
+class AcceptedSource:
+    """受理后固定的一个来源：声明、内容摘要、原件文件名与内容是否可读。
+
+    `content` 为 None 表示受理后原件丢失（只能记一条可查的失败事实）。
+    """
+
+    position: int
+    declaration: SourceDeclaration
+    digest: str
+    archive_name: str
+    content: bytes | None
+
+    @property
+    def readable(self) -> bool:
+        return self.content is not None
+
+    @property
+    def batch_id(self) -> str:
+        """批次身份与原件文件名同源：`<批次身份>.src`。"""
+        return self.archive_name.removesuffix(".src")
+
+
+@dataclass(frozen=True)
+class BatchStock:
+    """批次明细的一行：来源位置、代码、识别结果与本次发布影响。"""
+
+    position: int
+    label: str
+    raw_code: str
+    normalized_code: str
+    outcome: str
+    security_id: str | None = None
+    reason: str | None = None
+    effect: str | None = None
+
+
+@dataclass(frozen=True)
+class BatchDraft:
+    """准备落库的批次事实；发布影响（新增/合并/重新归类）在事务内回填。"""
+
+    batch_id: str
+    request_id: str
+    position: int
+    kind: str
+    name: str
+    source_ref: str
+    source_digest: str
+    import_date: str
+    received_at: str
+    status: str
+    declared_total: int | None
+    parsed_count: int
+    unique_count: int
+    recognized_count: int
+    skipped_count: int
+    new_count: int
+    merged_count: int
+    reopened_count: int
+    error_code: str | None
+    error_message: str | None
+    completed_at: str | None
+    stocks: tuple[BatchStock, ...] = ()
+    #: 实际读法（编码/分隔符/代码列/是否有表头），供结果页与问题定位核对。
+    structure: dict[str, str] = field(default_factory=dict)

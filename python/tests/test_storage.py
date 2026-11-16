@@ -73,17 +73,17 @@ class StorageTest(unittest.TestCase):
 
     def test_commit_failure_rolls_back_and_leaves_storage_usable(self) -> None:
         storage = self._open()
-        with storage._transaction() as connection:
+        with storage.transaction() as connection:
             connection.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
             connection.execute(
                 "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
             )
 
-        with self.assertRaises(sqlite3.IntegrityError), storage._transaction() as connection:
+        with self.assertRaises(sqlite3.IntegrityError), storage.transaction() as connection:
             connection.execute("INSERT INTO child VALUES (1)")
 
         self.assertFalse(connection.in_transaction)
-        with storage._transaction() as connection:
+        with storage.transaction() as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM child").fetchone()[0], 0)
             connection.execute("INSERT INTO parent VALUES (1)")
             connection.execute("INSERT INTO child VALUES (1)")
@@ -128,12 +128,42 @@ class StorageTest(unittest.TestCase):
 
         storage = Storage(self.db_path)
         self.addCleanup(storage.close)
-        self.assertEqual(storage.migrate(), 2)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
         kept = storage.get_receipt("req-old")
         assert kept is not None
         self.assertEqual(kept["result"], {"echo": "old"})
         # 旧库没有指纹可言：留空表示"未知"，重放时放行而不是误判冲突
         self.assertEqual(kept["fingerprint"], "")
+
+    def test_v3_database_is_upgraded_with_batch_evidence_columns(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (3)")
+        connection.execute(
+            "CREATE TABLE receipts ("
+            " request_id TEXT PRIMARY KEY, command_name TEXT NOT NULL, actor_id TEXT NOT NULL,"
+            " status TEXT NOT NULL, created_at TEXT NOT NULL, result_json TEXT NOT NULL,"
+            " fingerprint TEXT NOT NULL DEFAULT '')"
+        )
+        connection.execute(
+            "CREATE TABLE import_batches ("
+            " batch_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, position INTEGER NOT NULL,"
+            " source_kind TEXT NOT NULL, source_name TEXT NOT NULL, source_ref TEXT NOT NULL DEFAULT '',"
+            " import_date TEXT NOT NULL, received_at TEXT NOT NULL, status TEXT NOT NULL,"
+            " declared_total INTEGER, parsed_count INTEGER NOT NULL, unique_count INTEGER NOT NULL,"
+            " recognized_count INTEGER NOT NULL, skipped_count INTEGER NOT NULL,"
+            " new_count INTEGER NOT NULL, merged_count INTEGER NOT NULL, reopened_count INTEGER NOT NULL,"
+            " error_code TEXT, error_message TEXT, completed_at TEXT, UNIQUE (request_id, position))"
+        )
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        columns = {row[1] for row in storage.connection.execute("PRAGMA table_info(import_batches)")}
+        self.assertIn("content_digest", columns)
+        self.assertIn("structure_json", columns)
 
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)

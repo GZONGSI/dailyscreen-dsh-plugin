@@ -25,6 +25,7 @@ import {
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
+import { verifyImportFlow } from './lib/import-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -196,11 +197,12 @@ async function exercise(label) {
     })
     assert(conflict.status === 409, `${label}：同一 requestId 换内容被拒（HTTP ${conflict.status}）`)
 
-    const receiptPath = `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`
-    const anonymousReceipt = await requestJson(origin, receiptPath)
+    const receiptsPath = `${RECEIPT}?requestId=${encodeURIComponent(requestId)}`
+    const anonymousReceipt = await requestJson(origin, receiptsPath)
     assert(anonymousReceipt.status === 401, `${label}：无会话回执读取被拒绝（HTTP ${anonymousReceipt.status}）`)
-    const receipt = await api(receiptPath)
+    const receipt = await api(receiptsPath)
     assert(receipt.status === 200 && receipt.body?.receipt?.requestId === requestId, `${label}：回执可按 requestId 读回`)
+    assert(receipt.body?.result?.echo === `${label} 的真实调用`, `${label}：读回的回执带着同一次调用的结果`)
 
     const after = await api(STATUS)
     facts.workerPid = after.body?.worker?.pid ?? null
@@ -225,6 +227,10 @@ async function exercise(label) {
       assert(bundle.status === 200, `${label}：客户端半体可下载（HTTP ${bundle.status}）`)
       assert(bundle.body.includes(`id: "${packageName}"`), `${label}：客户端半体是宿主约定的模块形态`)
     }
+
+    step(`${label}：通过插件入口完成一次真实的 CSV 导入`)
+    await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
+
     await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
