@@ -46,6 +46,9 @@ const STOCK_PAGE = 100
 /** 最近批次一页的条数。 */
 const BATCH_PAGE = 20
 
+/** 原件不可用的错误码：这些批次没有原件，不能显示「原件已保存」。 */
+const ARCHIVE_PROBLEMS = new Set(['source-missing', 'source-corrupt', 'source-unreadable'])
+
 /** 待提交的一份来源：文件已上传到插件的数据目录。 */
 interface PendingSource {
   id: string
@@ -112,6 +115,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [pending, setPendingState] = React.useState<PendingSource[]>([])
   // 已选来源的当前值：分两次选文件时要按它算剩余名额，不能按首次渲染时的空列表算。
   const pendingRef = React.useRef<PendingSource[]>([])
+  // 正在上传、还没落进列表的份数：和 pendingRef 一起构成"已占用额度"。
+  const inFlight = React.useRef(0)
   const setPending = React.useCallback((next: PendingSource[]): void => {
     pendingRef.current = next
     setPendingState(next)
@@ -195,7 +200,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const uploadFiles = React.useCallback(async (files: File[]) => {
     const csvFiles = files.filter((file) => isCsvName(file.name))
     const rejected = files.length - csvFiles.length
-    const room = Math.max(0, MAX_SOURCES - pendingRef.current.length)
+    // 正在上传的占位也要算进额度：两次选择或拖放同时开始，不能共用同一份剩余名额。
+    const room = Math.max(0, MAX_SOURCES - pendingRef.current.length - inFlight.current)
     const accepted = csvFiles.slice(0, room)
     const overflow = csvFiles.length - accepted.length
     const skipped: string[] = []
@@ -204,24 +210,33 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     if (skipped.length > 0) setError(`已${skipped.join('；')}`)
     if (accepted.length === 0) return
     if (skipped.length === 0) setError(null)
-    for (let index = 0; index < accepted.length; index += 1) {
-      const file = accepted[index]!
-      setUploading({ done: index, total: accepted.length })
-      try {
-        const staged = await api.stageFile(file.name, file)
-        if (!alive.current) return
-        setPending([
-          ...pendingRef.current,
-          { id: staged.stagingId, name: staged.name, kind: 'csv', stagingId: staged.stagingId, size: staged.size },
-        ])
-      } catch (cause) {
-        if (alive.current) {
-          setError(`上传 ${file.name} 失败：${messageOf(cause)}；可以重新选择文件再试`)
+    inFlight.current += accepted.length
+    let landed = 0
+    try {
+      for (let index = 0; index < accepted.length; index += 1) {
+        const file = accepted[index]!
+        setUploading({ done: index, total: accepted.length })
+        try {
+          const staged = await api.stageFile(file.name, file)
+          if (!alive.current) return
+          landed += 1
+          inFlight.current -= 1
+          setPending([
+            ...pendingRef.current,
+            { id: staged.stagingId, name: staged.name, kind: 'csv', stagingId: staged.stagingId, size: staged.size },
+          ])
+        } catch (cause) {
+          if (alive.current) {
+            setError(`上传 ${file.name} 失败：${messageOf(cause)}；可以重新选择文件再试`)
+          }
+          break
         }
-        break
       }
+    } finally {
+      // 没落到列表里的占位要还回去，否则额度会被永久占住。
+      inFlight.current -= accepted.length - landed
+      if (alive.current) setUploading(null)
     }
-    if (alive.current) setUploading(null)
   }, [setPending])
 
   const onFilesPicked = (event: React.ChangeEvent<HTMLInputElement>): void => {
@@ -278,14 +293,18 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       applySuccess(api.readImportResult(response.result))
     } catch (cause) {
       if (!alive.current) return
-      if (cause instanceof api.ApiFailure && cause.explicit) {
+      if (cause instanceof api.ApiFailure && cause.rejected) {
         setRetry(null)
         setError(`${cause.message}（${cause.code}）`)
         refresh()
       } else {
+        const reason =
+          cause instanceof api.ApiFailure && (cause.status === 401 || cause.status === 403)
+            ? '宿主拒绝了这次请求（可能需要重新登录），目前不确定它是否已经提交。'
+            : `结果未知：${messageOf(cause)}。`
         setRetry({ requestId, sources })
         setError(
-          `结果未知：${messageOf(cause)}。这次提交的 ${sources.length} 个来源已锁定；` +
+          `${reason}这次提交的 ${sources.length} 个来源已锁定；` +
             '点「用原 requestId 重试」会先查回执，查不到再按当时的来源续跑。',
         )
       }
@@ -618,7 +637,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 <button type="button" style={button(false)} disabled={busy} onClick={refresh}>
                   刷新结果
                 </button>
-                {selected.sourceRef === '' ? null : <span style={note}>原件已保存（{selected.sourceRef}）</span>}
+                {selected.sourceRef === '' ? null : (
+                  <span style={note}>
+                    {selected.error !== null && ARCHIVE_PROBLEMS.has(selected.error.code)
+                      ? `原件不可用（${selected.error.code}）：见上方原因与下一步`
+                      : `原件已保存（${selected.sourceRef}）`}
+                  </span>
+                )}
               </div>
 
               {selected.detailAvailable ? (

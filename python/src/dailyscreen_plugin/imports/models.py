@@ -38,6 +38,18 @@ MAX_STOCK_PAGE = 500
 MAX_RECENT_BATCHES = 50
 
 
+#: 回显来源文本的上限：一整页明细要装得进一帧，完整内容以保存的原件为准。
+MAX_ECHO_CHARS = 40
+
+#: 错误/提示文本的上限：消息要能说清原因和下一步，但绝不能因为一段异常文本撑爆一帧。
+MAX_MESSAGE_CHARS = 200
+
+
+def clip_for_display(value: str, limit: int = MAX_ECHO_CHARS) -> str:
+    """回显用：超长文本截断并标记；逐股身份仍按全文判定，原件保留完整内容。"""
+    return value if len(value) <= limit else value[:limit] + "…"
+
+
 @dataclass(frozen=True)
 class ParsedCandidate:
     """来源里的一行代码：原始值、规范化值、显式市场与所在位置。"""

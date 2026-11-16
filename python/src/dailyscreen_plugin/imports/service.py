@@ -49,9 +49,9 @@ from .models import (
     ParseOutcome,
     ParsedCandidate,
     SourceDeclaration,
+    clip_for_display,
 )
 from .publishing import publish_selections
-from .tabular import clip_for_display
 
 COMMAND_NAME = "import.submit"
 
@@ -73,10 +73,11 @@ DEFAULT_LIMIT_CANDIDATES = 50
 DEFAULT_LIMIT_REQUESTS = 10
 MAX_LIMIT_REQUESTS = 50
 
-#: 原件不可用时的两种原因；批次结果和下一步都按这两种说清楚。
+#: 原件不可用时的原因；批次结果和下一步都按这几种说清楚。
 ARCHIVE_ERRORS = {
     "source-missing": "受理时保存的原件已丢失，无法继续这个来源",
     "source-corrupt": "受理时保存的原件与登记摘要不一致，无法继续这个来源",
+    "source-unreadable": "受理时保存的原件暂时读不出来（可能被其他程序占用），无法继续这个来源",
 }
 
 
@@ -321,35 +322,44 @@ class ImportService:
             recorded = record["declaration"]
             if (declaration.kind, declaration.name) != (recorded.kind, recorded.name):
                 raise _request_conflict(request_id, "来源类型或名称与首次受理不一致")
-            # 暂存引用只是上传位置：内容以受理摘要为准。暂存还在就顺便核对一次，
-            # 换过内容的重新上传在这里就会被拦下。
+            # 暂存引用只是上传位置：内容以受理摘要为准。
+            # 首次上传的那个引用允许已清理（正常收尾）；换成新的引用就必须能核对内容，
+            # 否则"未经核验的替换文件"会被当成本来那份内容重放。
             staged = self._staged_bytes(declaration.staging_id)
-            if staged is not None and sha256_bytes(staged) != record["digest"]:
-                raise _request_conflict(request_id, "来源内容与首次受理不一致")
+            if staged is not None:
+                if sha256_bytes(staged) != record["digest"]:
+                    raise _request_conflict(request_id, "来源内容与首次受理不一致")
+            elif declaration.staging_id != recorded.staging_id:
+                raise _request_conflict(
+                    request_id,
+                    "这次重新上传的暂存已不在，无法核对内容；请重新选择文件后再提交",
+                )
             sources.append(RecordedSource(record=record, declaration=declaration, staged=staged))
         return sources
 
     def _restore_source(self, source: RecordedSource) -> AcceptedSource:
-        """复原一份来源的内容；丢失或被改写的原件只让这一份落成可查的失败。
+        """复原一份来源的内容；丢失、被改写或读不出来的原件只让这一份落成可查的失败。
 
-        重新上传同一份文件（摘要一致）时用它补回原件：这份来源可以继续，
-        其他已提交的来源不受影响。
+        请求还没结束时重新上传同一份文件（摘要一致），就用它补回原件继续这一份；
+        已经写过回执的请求按原身份只读回结论，不再改动事实。
         """
         record = source.record
-        content = self._read_archive(record["archiveName"])
-        corrupt = content is not None and sha256_bytes(content) != record["digest"]
-        if corrupt:
-            content = None
+        content, error = self._read_archive(record["archiveName"])
+        if content is not None and sha256_bytes(content) != record["digest"]:
+            content, error = None, "source-corrupt"
         if content is None and source.staged is not None:
-            self._write_archive(record["archiveName"], source.staged)
-            content, corrupt = source.staged, False
+            try:
+                self._write_archive(record["archiveName"], source.staged)
+                content, error = source.staged, None
+            except OSError:
+                error = "source-unreadable"
         return AcceptedSource(
             position=record["position"],
             declaration=source.declaration,
             digest=record["digest"],
             archive_name=record["archiveName"],
             content=content,
-            archive_error=None if content is not None else ("source-corrupt" if corrupt else "source-missing"),
+            archive_error=error,
         )
 
     def _settle(self, context: SettleContext, accepted: list[AcceptedSource]) -> dict[str, Any]:
@@ -605,8 +615,8 @@ class ImportService:
         detail["stocks"] = [
             {
                 "label": stock.label,
-                "rawCode": stock.raw_code,
-                "normalizedCode": stock.normalized_code,
+                "rawCode": clip_for_display(stock.raw_code),
+                "normalizedCode": clip_for_display(stock.normalized_code),
                 "outcome": stock.outcome,
                 "securityId": stock.security_id,
                 "code": (stock.security_id or "").partition(".")[0] or None,
@@ -758,13 +768,21 @@ class ImportService:
         temporary.write_bytes(data)
         os.replace(temporary, target)
 
-    def _read_archive(self, archive_name: str) -> bytes | None:
+    def _read_archive(self, archive_name: str) -> tuple[bytes | None, str | None]:
+        """读原件；丢了、被改写或读不出来都只影响这一份，不抛到整次请求。
+
+        返回 `(内容, 不可用原因)`：能读时原因为 None；文件被占用、权限不足等
+        `OSError` 按 `source-unreadable` 处理（Windows 上另一个进程独占打开就会这样）。
+        """
         if not ARCHIVE_NAME_RE.match(archive_name or ""):
-            return None
+            return None, "source-missing"
         path = self._imports_dir / archive_name
-        if not path.is_file():
-            return None
-        return path.read_bytes()
+        try:
+            return path.read_bytes(), None
+        except FileNotFoundError:
+            return None, "source-missing"
+        except OSError:
+            return None, "source-unreadable"
 
     def _delete_staging(self, sources: list[AcceptedSource]) -> None:
         for source in sources:
@@ -844,10 +862,17 @@ def _batch_next_step(batch: dict[str, Any]) -> str:
         return "来源里的代码都不在权威证券名单中；核对代码列后重新选择文件提交。"
     if status == STATUS_AWAITING_SELECTION:
         return f"{batch['errorMessage']}；请只保留一列股票代码后重新提交。"
-    if batch["errorCode"] in ARCHIVE_ERRORS:
+    if batch["errorCode"] == "source-unreadable":
         return (
-            f"{batch['errorMessage']}；重新选择同一份文件（内容需与首次一致）再提交，"
-            "会把原件补回来继续这个来源，其他来源不受影响。"
+            f"{batch['errorMessage']}；先关掉占用这份文件的程序，再重新选择同一份文件提交，"
+            "这次提交的其他来源不受影响。"
+        )
+    if batch["errorCode"] in ARCHIVE_ERRORS:
+        # 这个来源在「续跑」时缺原件：它会按缺件结束并连同整次请求写入回执，之后按原
+        # requestId 只会读回这条结论。真正的下一步是把这份文件重新导入一次。
+        return (
+            f"{batch['errorMessage']}；重新选择同一份文件、在导入页重新提交（新的请求），"
+            "就会把这一份导入进来，其他来源已经结束、不受影响。"
         )
     return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
 

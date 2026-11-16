@@ -425,6 +425,43 @@ class DetailAndQueueTest(ImportTestBase):
         self.assertEqual(archive.read_bytes(), content.encode("utf-8"))
         self.assertNotIn("duplicate", {row["outcome"] for row in detail["stocks"]})
 
+    def test_long_rows_written_by_an_older_build_are_clipped_when_read_back(self) -> None:
+        sid = stage(self.core, "代码\n000001\n")
+        result = submit(self.core, "imp-legacy", [declaration("a.csv", sid)])
+        batch_id = result["result"]["sources"][0]["batchId"]
+        long_text = "9" * 20000
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "UPDATE batch_stocks SET raw_code = ?, normalized_code = ? WHERE batch_id = ?",
+                (long_text, long_text, batch_id),
+            )
+            conn.execute(
+                "UPDATE import_batches SET error_code = 'legacy-note', error_message = ? WHERE batch_id = ?",
+                ("很长的旧错误说明" * 4000, batch_id),
+            )
+
+        detail = self.batch_detail(batch_id)
+        self.assertLessEqual(len(json.dumps(detail, ensure_ascii=False).encode("utf-8")), 64 * 1024)
+        self.assertLessEqual(len(detail["stocks"][0]["rawCode"]), 41)
+        self.assertLessEqual(len(detail["stocks"][0]["normalizedCode"]), 41)
+        self.assertLessEqual(len(detail["error"]["message"]), 201)
+        self.assertLessEqual(len(self.core.read("import.batches", {})["batches"][0]["error"]["message"]), 201)
+
+    def test_wide_ambiguous_source_keeps_the_message_bounded(self) -> None:
+        columns = 300
+        header = ",".join(f"候选列{index}" for index in range(columns))
+        row = ",".join(f"{600000 + index % 1000:06d}" for index in range(columns))
+        sid = stage(self.core, f"{header}\n{row}\n{row}\n")
+        result = submit(self.core, "imp-wide", [declaration("wide.csv", sid)])
+        source = result["result"]["sources"][0]
+
+        self.assertEqual(source["status"], "awaiting_selection")
+        self.assertEqual(source["error"]["code"], "ambiguous-code-column")
+        self.assertLessEqual(len(source["error"]["message"]), 201)
+        self.assertIn("等 300 列", source["error"]["message"])
+        self.assertLessEqual(len(json.dumps(result["result"], ensure_ascii=False).encode("utf-8")), 64 * 1024)
+        self.assertEqual(self.core.receipt("imp-wide")["result"], result["result"])
+
     def test_recent_batches_can_be_paged(self) -> None:
         for index in range(3):
             submit(
@@ -606,6 +643,75 @@ class DetailAndQueueTest(ImportTestBase):
         self.assertEqual(archive.read_bytes(), content.encode("utf-8"))
         self.assertEqual(list((self.core.data_dir / "staging").iterdir()), [])
         self.assertEqual(sorted(item["code"] for item in self.core.read("candidate.queue", {})["items"]), ["000001", "600000"])
+
+    def test_a_new_staging_reference_must_be_verifiable_after_acceptance(self) -> None:
+        content = "代码\n000001\n"
+        submit(self.core, "imp-staged", [declaration("a.csv", stage(self.core, content))])
+        recorded = import_store.list_sources(self.core.storage.connection, "imp-staged")[0]["declaration"]
+
+        # 新的暂存引用但暂存里没有这份文件：无法核对内容，不能当成本来那份重放
+        with self.assertRaises(CoreError) as caught:
+            submit(self.core, "imp-staged", [declaration("a.csv", uuid.uuid4().hex)])
+        self.assertEqual(caught.exception.code, protocol.ERR_REQUEST_CONFLICT)
+
+        # 首次上传的那个引用允许已被正常清理：按原身份仍读回同一份回执
+        replay = submit(self.core, "imp-staged", [declaration("a.csv", recorded.staging_id)])
+        self.assertEqual(replay["status"], "replayed")
+
+    def test_missing_archive_rejection_tells_the_user_to_import_it_again(self) -> None:
+        content = "代码\n000001\n"
+        sources = [
+            declaration("a.csv", stage(self.core, content)),
+            declaration("b.csv", stage(self.core, "代码\n600000\n")),
+        ]
+        with mock.patch.object(import_store, "insert_batch", side_effect=RuntimeError("模拟首批落库前中断")):
+            with self.assertRaises(RuntimeError):
+                submit(self.core, "imp-reopen", sources)
+        self.restart()
+        (self.core.data_dir / "imports" / source_archive_name("imp-reopen", 0)).unlink()
+
+        # 第一次续跑：这份缺原件，落一条可查的拒绝；另一份照常发布
+        broken = submit(self.core, "imp-reopen", sources)
+        first, second = broken["result"]["sources"]
+        self.assertEqual((first["status"], first["error"]["code"]), ("rejected", "source-missing"))
+        self.assertEqual(second["status"], "published")
+        # 回执已经写了：再传同一份文件只会读回这条结论，所以指引必须指向新请求
+        self.assertIn("新的请求", first["nextStep"])
+        self.assertEqual([item["code"] for item in self.core.read("candidate.queue", {})["items"]], ["600000"])
+
+        replay = submit(self.core, "imp-reopen", [declaration("a.csv", stage(self.core, content)), sources[1]])
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual([source["status"] for source in replay["result"]["sources"]], ["rejected", "published"])
+
+        # 真正的下一步：按新的请求重新导入这一份
+        again = submit(self.core, "imp-reopen-2", [declaration("a.csv", stage(self.core, content))])
+        self.assertEqual(again["result"]["sources"][0]["status"], "published")
+        self.assertEqual(
+            sorted(item["code"] for item in self.core.read("candidate.queue", {})["items"]),
+            ["000001", "600000"],
+        )
+
+    def test_unreadable_archive_only_fails_its_own_source(self) -> None:
+        sources = [
+            declaration("a.csv", stage(self.core, "代码\n000001\n")),
+            declaration("b.csv", stage(self.core, "代码\n600000\n")),
+        ]
+        with mock.patch.object(import_store, "insert_batch", side_effect=RuntimeError("模拟首批落库前中断")):
+            with self.assertRaises(RuntimeError):
+                submit(self.core, "imp-unreadable", sources)
+        self.restart()
+        # 同名目录占住这份原件：读取抛 PermissionError，和 Windows 上被独占打开同类
+        archive = self.core.data_dir / "imports" / source_archive_name("imp-unreadable", 0)
+        archive.unlink()
+        archive.mkdir()
+
+        resumed = submit(self.core, "imp-unreadable", sources)
+        first, second = resumed["result"]["sources"]
+        self.assertEqual(first["status"], "rejected")
+        self.assertEqual(first["error"]["code"], "source-unreadable")
+        self.assertIn("占用", first["nextStep"])
+        self.assertEqual(second["status"], "published")
+        self.assertTrue(resumed["result"]["complete"])
 
     def test_import_date_stays_on_the_first_beijing_day_across_midnight(self) -> None:
         # 受理发生在北京时间 23:50，重试时已经是第二天

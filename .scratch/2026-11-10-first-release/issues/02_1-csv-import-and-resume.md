@@ -120,3 +120,61 @@
 - 「未完成的提交」区块只有服务级用例（`GET /import/requests` 投影），没有浏览器点击证据：造出「已受理但没有回执」的状态必须真的中断 worker，而正式插件不提供崩溃按钮。
 - 跨日仍用固定时钟；恢复用例仍直接写入 `staging/`（`POST /staging` 由两端 `verify` 覆盖，组合起来的"HTTP 上传 + 中途崩溃"没有单一用例）。
 - Electron 窗口级验收未在本轮进行，日用实例里的旧插件（`0.4.4`）未替换。
+
+### 2026-11-16 第三轮复审修复（agent）
+
+四项 P1 与三项 P2 逐条处理。
+
+**P1 · 响应超限仍会终止 worker**
+
+- 读取侧也截断：批次明细里的原始代码/代码、错误文本、`readAs` 各值在**读回时**按同样规则截断（`store._batch_row` 与 `batch_detail`），所以修复前写入的旧批次也不会再超过一帧。回归用例把一条批次的 `raw_code` 改成 20 000 字符、`error_message` 改成约 6 万字符后再读。
+- 歧义提示：`listed_columns` 最多列举 5 列并给出总列数（`… 等 300 列`），300 列宽表用例断言提交结果与回执都在一帧内。
+- 兜底：worker 写帧前再核一次大小，超限时回 `response-too-large` 错误帧并继续服务（`python/tests/test_worker.py`），不再让宿主按协议违例重启 worker。
+
+**P1 · 缺件批次给出无法执行的续跑指引**
+
+- 确认边界：请求一旦写过回执，按原 requestId 只会读回结论，缺件来源不会再被重新结掉。因此把下一步改成真正可执行的：**用新的请求**重新选择同一份文件导入这一份；请求还没结束时重传仍会补回原件继续（原有用例保留）。
+- 结果页不再对这类批次显示「原件已保存」，改为「原件不可用（code）：见上方原因与下一步」。
+- 用例：缺件拒绝后同 requestId 重传得到 `replayed`、用新的请求得到 `published`，候选最终两只都在。
+
+**P1 · 暂存丢失后，未经核验的替换文件被当作同内容重放**
+
+- 规则：沿用首次受理时的暂存引用 → 允许它已被正常清理；换成**新的**引用 → 必须能读到文件并核对摘要，否则 `request-conflict`。两条路线都有用例。
+
+**P1 · 一份归档不可读会阻断同请求的其他来源**
+
+- `_read_archive` 返回 `(内容, 原因)`：`FileNotFoundError` → `source-missing`，其他 `OSError` → 新增 `source-unreadable`（Windows 独占打开就是这一类）。每份来源独立失败，其他来源照常发布。
+- 服务级与真实 worker 用例都用同名**目录**占住原件（`read_bytes` 抛 `PermissionError`，与被独占同类）。
+
+**P2 · 重叠上传可突破 30 份上限**
+
+- 已占额度 = 已选来源 + 正在上传的占位（`inFlight`）；每落一项立刻还一个，失败或中断在 `finally` 里把未落地的占位还回去。
+
+**P2 · 重试时会话过期会清掉原提交 ID**
+
+- `ApiFailure.explicit` 换成 `rejected`（只认 400/409/413/415）。401/403、5xx、断链都保留 requestId 与来源快照；401/403 额外说明可能需要重新登录。
+
+**P2 · 共用恢复测试缺少「部分提交后替换未落库来源」**
+
+- `python/tests/test_import_recovery.py` 新增：批次之间中断 → 只换未落库那份 → `request-conflict`、第一批保留、批次仍为 1；按原内容续跑 → 两份都发布。
+
+**关于真实数据**
+
+- 本票只解析 CSV。Lite 侧能读到的真实原件是 12 份问财链接归档与 1 份 xlsx（`<Lite>/.scratch/_local/2026-10-20-analysis-tab-performance/instant-benchmark-data/runtime/archives/`），都属于 02_2 的来源类型，所以 CSV 仍用两份固定样本；这两类真实归档留给 02_2 直接回放。
+
+**验证证据（最终构建）**
+
+| 项 | 结果 |
+| --- | --- |
+| `pnpm run typecheck` | 通过 |
+| `pnpm test` | 43 pass / 0 fail |
+| `python -m unittest discover -s python/tests` | 96 tests, OK（本轮新增 8：读取侧截断 1、宽表提示 1、暂存引用核对 1、缺件下一步 1、不可读原件 1、真实 worker 不可读 1、部分提交替换 1、超限帧 1） |
+| `pnpm run pack:plugin` | 33 个文件 |
+| `pnpm run host:verify` | exit 0（`.local/verify-host-020n.log`） |
+| `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-020j.log`） |
+
+**本轮未覆盖**
+
+- Electron 窗口级验收；「未完成的提交」区块与中断后界面的点击级证据（造状态必须真的中断 worker，正式插件不提供崩溃按钮）。
+- 交互式选列、XLSX/文本/链接与批次内确认（02_2）；候选筛选、逐股动作、观察与笔记（02_3/02_4）。
+- 跨日仍用固定时钟；恢复用例仍直接写入 `staging/`。

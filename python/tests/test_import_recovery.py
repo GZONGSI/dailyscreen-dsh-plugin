@@ -240,6 +240,54 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.read(worker, "import.batches")["total"], 2)
         self.assertEqual(self.read(worker, "import.requests")["total"], 0)
 
+    def test_unreadable_archive_only_fails_its_own_source(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-locked", sources)
+        # 同名目录占住第一份原件：read_bytes 会抛 PermissionError（Windows 独占打开同类）
+        archive = self.data_dir / "imports" / source_archive_name("rec-locked", 0)
+        archive.unlink()
+        archive.mkdir()
+
+        worker = self.worker()
+        resumed = worker.request(execute_frame("rec-locked", sources))
+        self.assertTrue(resumed["ok"], resumed)
+        result = resumed["result"]["result"]
+        self.assertEqual([source["status"] for source in result["sources"]], ["rejected", "published"])
+        self.assertEqual(result["sources"][0]["error"]["code"], "source-unreadable")
+        self.assertTrue(result["complete"])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+
+    def test_replacing_the_unsettled_source_after_a_partial_commit_conflicts(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("between-batches", "rec-partial", sources)
+
+        worker = self.worker()
+        self.assertEqual(self.read(worker, "import.batches")["total"], 1)
+        # 已落库的来源不动，只换还没落库的那一份：整次续跑被拒，第一批保留
+        replaced = [sources[0], self.declaration("b.csv", self.stage("代码\n300750\n"))]
+        conflict = worker.request(execute_frame("rec-partial", replaced))
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["error"]["code"], "request-conflict")
+        self.assertEqual(self.read(worker, "import.batches")["total"], 1)
+
+        # 用原内容续跑：只补没落库的那一份
+        restored = [sources[0], self.declaration("b.csv", self.stage("代码\n600000\n"))]
+        resumed = worker.request(execute_frame("rec-partial", restored))
+        self.assertTrue(resumed["ok"], resumed)
+        result = resumed["result"]["result"]
+        self.assertEqual([source["status"] for source in result["sources"]], ["published", "published"])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        self.assertEqual(
+            sorted(item["code"] for item in self.read(worker, "candidate.queue")["items"]),
+            ["000001", "600000"],
+        )
+
     def test_same_content_reuploaded_after_commit_reads_back_the_receipt(self) -> None:
         worker = self.worker()
         committed = worker.request(execute_frame("rec-same", [self.declaration("a.csv", self.stage("代码\n000001\n"))]))

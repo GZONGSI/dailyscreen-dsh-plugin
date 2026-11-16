@@ -165,8 +165,9 @@ class Core:
                 result=result,
             )
             return self._answer(request_id, "committed" if inserted else "replayed", row)
-        # 命令自己把回执与最后一批事实写在同一事务里，这里按刚提交的事实回答。
-        self._verify(request_id, row, spec, actor_id, digest, payload)
+        # 命令自己把回执与最后一批事实写在同一事务里。身份已经由它在受理摘要上核对过，
+        # 这里不再重比一次：此时上传暂存已按正常流程清理，重比只会把好请求判成冲突。
+        self._assert_same_actor(request_id, row, actor_id)
         return self._answer(request_id, "committed", row)
 
     def receipt(self, request_id: str) -> dict[str, Any]:
@@ -192,6 +193,16 @@ class Core:
             "receipt": Core._public_receipt(row),
             "result": row["result"],
         }
+
+    @staticmethod
+    def _assert_same_actor(request_id: str, row: dict[str, Any], actor_id: str) -> None:
+        """同一 requestId 只能由同一个操作者继续；空记录来自旧库，按未知处理。"""
+        recorded = row.get("actorId") or ""
+        if recorded and recorded != actor_id:
+            raise CoreError(
+                protocol.ERR_REQUEST_CONFLICT,
+                f"requestId={request_id!r} 已经属于另一个操作者；请换一个 requestId 重新提交",
+            )
 
     @staticmethod
     def _verify(

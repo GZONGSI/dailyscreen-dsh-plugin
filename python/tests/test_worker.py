@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -95,6 +96,22 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(replies[1]["error"]["code"], protocol.ERR_UNKNOWN_METHOD)
         self.assertTrue(replies[2]["ok"])
+
+    def test_oversized_response_becomes_an_error_frame_instead_of_killing_the_worker(self) -> None:
+        big = {"padding": "x" * (protocol.MAX_FRAME_BYTES + 1024)}
+        with mock.patch.object(self.core, "read", side_effect=[big, {"small": True}]):
+            code, replies, stderr = self._run(
+                [
+                    {"id": "t1", "method": "read", "kind": "system.status"},
+                    {"id": "t2", "method": "read", "kind": "system.status"},
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(replies[1]["id"], "t1")
+        self.assertEqual(replies[1]["error"]["code"], protocol.ERR_RESPONSE_TOO_LARGE)
+        # 一帧超限只影响这一帧：worker 继续服务，宿主不必重启它。
+        self.assertTrue(replies[2]["ok"])
+        self.assertIn("响应超限", stderr)
 
     def test_closed_stdout_is_treated_as_disconnect(self) -> None:
         worker = Worker(self.core, stdin=io.BytesIO(b"{}"), stdout=_BrokenStream(), stderr=io.StringIO())

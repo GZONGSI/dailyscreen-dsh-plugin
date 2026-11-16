@@ -112,7 +112,9 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **逐来源发布**：解析在写事务外，每个来源一个短事务（批次行 + 逐股明细 + 候选/每日入选 + 来源证据）；只有最后一个短事务把整次命令的回执一起提交。批次状态：`published`、`empty`（真实零结果）、`all_unknown`（代码全未识别）、`rejected`（格式不支持/解码或解析失败）、`awaiting_selection`（多个候选代码列；交互式选择由 02_2 提供）。
 - **每日入选**：`candidates`（候选项身份 = 证券身份，含队位）与 `daily_selections`（同一证券同一天一条）、`selection_sources`（每条来源证据）。同一天再遇到同一证券只追加来源（`source_only`）；跨日未处理合并（`merged`，保留队位）；已处理项重新进入待处理（`reopened`，移到队尾）。
 - **身份与续跑**：`import_requests.fingerprint` 覆盖操作者、命令以及每个来源的类型/名称/内容摘要，它同时是 `import.submit` 的回执指纹。上传暂存引用只是上传位置、不参与身份：把同一份文件重新选一遍（内容相同、引用不同）仍能读回回执或续跑，内容变了才冲突。换命令、操作者、来源内容或声明 → `request-conflict`。有回执的请求按原 `requestId` 读回；没有回执的请求列在 `GET /import/requests`，用记录的来源声明原样续跑，内容从原件副本读，因此「暂存已正常清理」不影响恢复。批次身份只看请求与来源位置，续跑只补没有批次的来源，不会重复发布。
-- **原件缺失或被改写**：续跑时按受理摘要核对每份原件。丢失（`source-missing`）或内容与摘要不一致（`source-corrupt`）只让这一份落 `rejected`，其他来源照常续跑；重新选择同一份文件（摘要一致）会用它补回原件，这一份来源因此可以继续，不必换 `requestId`。
+- **原件缺失、被改写或读不出来**：续跑时按受理摘要核对每份原件。丢失（`source-missing`）、内容与摘要不一致（`source-corrupt`）、被其他程序占用读不出（`source-unreadable`）都只让这一份落 `rejected`，其他来源照常续跑。请求还没结束时重新选择同一份文件（摘要一致）会用它补回原件并继续这一份；**回执写过之后再传只会读回结论**，所以批次结果页给的是可行下一步：用新的请求重新导入这一份。
+- **身份核对**：换成新的暂存引用时必须能读到这份文件并核对摘要，否则返回 `request-conflict`（否则"暂存被清理后换了一份内容"会被当成本来那份重放）；沿用首次受理时的那个引用，则允许它已被正常清理。
+- **输出上限**：一帧 ≤1 MiB。批次明细里来自来源的文本（原始代码、代码、代码列表头）在写入与读取两侧都截断到 40 字符（旧批次按同样规则读回），错误/提示文本截断到 200 字符，歧义提示最多列举 5 列并给出总列数；worker 写帧前再核一次大小，超限时回 `response-too-large` 错误帧而不是写超长行，宿主不会因此重启 worker。
 - **读取**：`GET /import/batches?limit=&offset=`、`GET /import/batch?batchId=&limit=&offset=`、`GET /import/requests?limit=`、`GET /candidates?limit=&offset=`。分页参数只收十进制整数（`10oops`、`-1` → 400）；逐股明细默认 100 行、上限 500，结果摘要不带逐股明细，保证一次响应装得进一帧。明细里来自来源的文本（原始代码、代码、代码列表头）超过 40 字符会截断并加 `…`；逐股身份仍按全文判定，完整内容以 `<数据目录>/imports/` 里的原件为准。批次摘要带原件内容摘要（sha256）与实际读法（编码、分隔符、代码列、是否有表头），续跑和问题定位据此核对；最近批次可用 `offset` 翻页。
 - **固定时钟**：设置带时区的 `DAILYSCREEN_NOW`（例如 `2026-11-16T23:50:00+08:00`）让 worker 用固定时钟，跨日导入日与恢复用例因此可复现；生产不设这个变量。导入日只在首次受理时取一次北京时间日期。
 - **证券名单与样本**：`resources/securities.json` 由 Lite `data/securities/initial_snapshot.json` 抽取（有效交易日 2026-08-28、5551 条），`--check` 会核对它可读；两份固定 CSV 样本在 `resources/samples/csv/`（见同目录 README 的预期结果）。
@@ -125,7 +127,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 真实浏览器（headless Edge/Chrome + CDP）另外完成一条工作台路径：用 `DOM.setFileInputFiles` 往隐藏的 file input 里选文件 → 待提交列表出现两个来源 → 移除误选 → 重新选择 → 提交后停在结果页（自动选中本次批次并显示「平安银行」）→ 在最近批次里点开先经正式入口提交、文件名与证券都只属于它的历史批次（标题切换为该文件名、明细显示「贵州茅台」）→ 点「下一页」翻到第二页、再点「上一页」翻回第一页（区间等于 `第 1–20` / `第 21–min(40,总数)`，需要时先经正式入口把批次补到 21 个）→ 点「开始归类」进入候选队列并看到本次导入的证券。
 
-导入恢复：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍（受理后首批落库前、批次之间、业务已提交但响应未到达），中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖上传暂存已清理、跨日导入日不变、批次不重复、回执与首次提交一致、单份原件被改写只让该来源落 `source-corrupt`、同名同内容重传仍是 `replayed`。`python/tests/test_import_service.py` 另覆盖换命令/操作者/来源声明的冲突、原件丢失与重新上传补回、超长单元格的截断与一帧上限、未完成请求列表、逐股明细分页与数量上限；`python/tests/test_import_parsing.py` 覆盖分隔符、编码、表头/代码列与真实零结果。
+导入恢复：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍（受理后首批落库前、批次之间、业务已提交但响应未到达），中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖上传暂存已清理、跨日导入日不变、批次不重复、回执与首次提交一致、单份原件被改写只让该来源落 `source-corrupt`、单份原件被占用只让该来源落 `source-unreadable`、部分提交后替换未落库来源得到 409 且第一批保留、同名同内容重传仍是 `replayed`。`python/tests/test_import_service.py` 另覆盖换命令/操作者/来源声明的冲突、未完成请求列表、缺件拒绝后的下一步、超长单元格在一帧内的截断（含旧批次按读回路径截断）、宽表歧义提示的长度上限、逐股明细分页与数量上限；`tests/test_worker.py` 覆盖"一帧超限只回错误帧、worker 继续服务"。
 
 进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 注册了 `sidebar.panellist`（id `dailyscreen`）与 `main`（key `dailyscreen`）这一对、disposer 会把两处注册都交还。
 

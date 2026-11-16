@@ -12,7 +12,14 @@ from typing import Any, BinaryIO
 
 from . import protocol
 from .core import Core, CoreError
-from .transport import FrameWriter, ProtocolError, iter_frames
+from .transport import FrameWriter, ProtocolError, ResponseTooLarge, iter_frames
+
+#: 错误帧里的文本上限：异常原文再长也不能把错误帧自己撑爆。
+MAX_ERROR_CHARS = 500
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= MAX_ERROR_CHARS else text[:MAX_ERROR_CHARS] + "…"
 
 
 class Worker:
@@ -103,7 +110,7 @@ class Worker:
                 raise CoreError(protocol.ERR_UNKNOWN_METHOD, f"未知方法 {method!r}")
         except CoreError as error:
             self._writer.write(
-                {"id": transport_id, "ok": False, "error": {"code": error.code, "message": error.message}}
+                {"id": transport_id, "ok": False, "error": {"code": error.code, "message": _clip(error.message)}}
             )
             return False
         except Exception as error:  # 单帧失败不得拖垮 worker
@@ -114,11 +121,28 @@ class Worker:
                     "ok": False,
                     "error": {
                         "code": protocol.ERR_INTERNAL,
-                        "message": f"{type(error).__name__}: {error}",
+                        "message": _clip(f"{type(error).__name__}: {error}"),
                     },
                 }
             )
             return False
 
-        self._writer.write({"id": transport_id, "ok": True, "result": result})
+        try:
+            self._writer.write({"id": transport_id, "ok": True, "result": result})
+        except ResponseTooLarge as error:
+            # 结果装不进一帧：回一条可读的错误，worker 继续服务而不是被宿主重启。
+            self._log(f"响应超限：{error}")
+            self._writer.write(
+                {
+                    "id": transport_id,
+                    "ok": False,
+                    "error": {
+                        "code": protocol.ERR_RESPONSE_TOO_LARGE,
+                        "message": _clip(
+                            f"这次结果有 {error.size} 字节，超过单帧 {error.limit} 字节上限；"
+                            "请缩小分页或换更小的范围重试"
+                        ),
+                    },
+                }
+            )
         return False

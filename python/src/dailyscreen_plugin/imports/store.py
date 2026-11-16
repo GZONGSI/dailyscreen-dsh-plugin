@@ -9,7 +9,14 @@ import json
 import sqlite3
 from typing import Any
 
-from .models import AcceptedSource, BatchDraft, BatchStock, SourceDeclaration
+from .models import (
+    MAX_MESSAGE_CHARS,
+    AcceptedSource,
+    BatchDraft,
+    BatchStock,
+    SourceDeclaration,
+    clip_for_display,
+)
 
 
 def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -33,9 +40,16 @@ def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
         "mergedCount": row["merged_count"],
         "reopenedCount": row["reopened_count"],
         "errorCode": row["error_code"],
-        "errorMessage": row["error_message"],
+        # 旧批次可能存着很长的错误文本：读出来时统一截断，绝不让它撑爆一帧。
+        "errorMessage": (
+            None if row["error_message"] is None else clip_for_display(row["error_message"], MAX_MESSAGE_CHARS)
+        ),
         "completedAt": row["completed_at"],
-        "readAs": json.loads(row["structure_json"]),
+        # 读法里的值同样来自来源（例如代码列表头）：旧批次也要按回显上限读回。
+        "readAs": {
+            str(key): str(value) if not isinstance(value, str) else clip_for_display(value)
+            for key, value in json.loads(row["structure_json"] or "{}").items()
+        },
     }
 
 

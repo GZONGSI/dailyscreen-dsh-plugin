@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .codes import normalize_code
 from .errors import AmbiguousColumns, ParseFailed
-from .models import ParsedCandidate
+from .models import ParsedCandidate, clip_for_display
 
 #: 表头明确表示"股票代码"的别名，命中即可直接确定代码列。
 #: 不收录单独的"股票"：该列名常指向名称列，宁可让代码列按内容比例兜底判断。
@@ -80,10 +80,17 @@ NON_CODE_HEADER_ALIASES = {
 #: 列内容里形似代码的占比下限。
 MIN_CODE_RATIO = 0.6
 
-#: 回显来源文本的上限：一整页明细要装得进一帧，完整内容以保存的原件为准。
-MAX_ECHO_CHARS = 40
+#: 歧义提示最多列举几列：列名来自来源，不能把成千上万个名字拼进一条消息。
+MAX_LISTED_COLUMNS = 5
 
 _SOURCE_CREDIT = re.compile(r"^数据来源(?:于)?\s*[:：]\s*\S", re.IGNORECASE)
+
+
+def listed_columns(table: "Table", columns: list[int]) -> str:
+    """把列号写成一句可读的提示；超过上限只列举前几列并给出总数。"""
+    labels = [table.column_label(column) for column in columns[:MAX_LISTED_COLUMNS]]
+    text = "、".join(labels)
+    return text if len(columns) <= MAX_LISTED_COLUMNS else f"{text} 等 {len(columns)} 列"
 
 
 @dataclass(frozen=True)
@@ -103,11 +110,6 @@ class Table:
         if self.has_header and column < len(self.header) and self.header[column]:
             return clip_for_display(self.header[column])
         return f"第{column + 1}列"
-
-
-def clip_for_display(value: str, limit: int = MAX_ECHO_CHARS) -> str:
-    """回显用：超长文本截断并标记；逐股身份仍按全文判定，原件保留完整内容。"""
-    return value if len(value) <= limit else value[:limit] + "…"
 
 
 def clean_cell(value: object) -> str:
@@ -191,8 +193,7 @@ def select_code_column(table: Table) -> int:
     header_columns = find_header_columns(table.header) if table.has_header else []
     if len(header_columns) > 1:
         raise AmbiguousColumns(
-            "存在多个明确的股票代码列："
-            + "、".join(table.column_label(column) for column in header_columns),
+            "存在多个明确的股票代码列：" + listed_columns(table, header_columns),
             code="ambiguous-code-column",
         )
     if header_columns:
@@ -212,13 +213,12 @@ def select_code_column(table: Table) -> int:
     if not eligible:
         raise AmbiguousColumns(
             "内容形似股票代码的列名表示其他含义："
-            + "、".join(table.column_label(column) for column, _, _ in ratios),
+            + listed_columns(table, [column for column, _, _ in ratios]),
             code="ambiguous-code-column",
         )
     if len(eligible) > 1:
         raise AmbiguousColumns(
-            "存在多个候选股票代码列："
-            + "、".join(table.column_label(column) for column, _, _ in eligible),
+            "存在多个候选股票代码列：" + listed_columns(table, [column for column, _, _ in eligible]),
             code="ambiguous-code-column",
         )
     return eligible[0][0]

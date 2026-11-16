@@ -1,8 +1,9 @@
 /**
  * 工作台的同源 HTTP 客户端：只跟插件的 `/dailyscreen/api` 打交道。
  *
- * 这里把"明确失败"与"结果未知"分开：4xx（以及运行准备未完成）说明什么都没执行，
- * 修正后可以重来；传输失败或 5xx 可能已经提交，必须沿用原 requestId 查回执或续跑。
+ * 这里把"明确被拒"与"结果未知"分开：400/409/413/415 说明服务端看过这次内容并拒绝了它，
+ * 修正后可以用新 requestId 重来；401/403、5xx、鉴权过期与传输失败都可能已经提交，
+ * 必须沿用原 requestId 查回执或续跑。
  * @module client/api
  */
 
@@ -32,9 +33,12 @@ export class ApiFailure extends Error {
     this.code = code
   }
 
-  /** 明确失败：没有任何业务写入，可以修正输入后重新提交。 */
-  get explicit(): boolean {
-    return this.status > 0 && (this.status < 500 || this.code === 'not-ready')
+  /**
+   * 服务端看过这次内容并明确拒绝了它（400/409/413/415）：修正输入或换 requestId 即可，
+   * 不可能已经写入。401/403、429、5xx 与断链都不能证明这一点，必须保留原身份。
+   */
+  get rejected(): boolean {
+    return this.status === 400 || this.status === 409 || this.status === 413 || this.status === 415
   }
 }
 
