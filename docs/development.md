@@ -155,29 +155,38 @@ Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安�
 核对范围与边界：
 
 - 已核对：插件在桌面宿主进程内加载、`/dailyscreen/api/status` 就绪、真实 Python 调用（committed → replayed → 回执读回）、退出后无残留进程、协议关联未被改写。脚本还用独立浏览器打开桌面宿主实际提供的页面，从侧栏点开工作台并执行一次调用，验证客户端半体能加载、渲染并显示回执。
-- 窗口按用户要求在当前 Electron 实例上验收。插件常驻安装，测试后停用并保留安装与数据。步骤见下节，脚本核对桌面宿主进程。
+- 窗口按用户要求在当前 Electron 实例上验收。插件常驻安装，测试后停用并保留安装与数据。步骤见下节，脚本核对桌面宿主进程。2026-11-16 已按这一方式做过一次窗口级验收（工单 02_1），记录在同一节。
 
 ### 在当前实例上开发与验收（插件常驻安装）
 
 2026-11-11 起的工作方式（用户明确要求）：**插件保留安装在当前 Electron 实例的 `desktop` Profile**，开发与窗口验收直接在同一个实例上做；**测试后可停用（不卸载）**，继续改下一轮；**不保留回退备份，也不删除插件与数据目录**。
 
-`plugin_manager` 的安装对当前 Profile 是**热生效**的，不需要重启应用（重启会结束本实例里的会话）：宿主半体的路由立刻可用，但**客户端半体要刷新一次窗口（`F5`）才会注册**，因为页面在加载时就固定了插件清单。
+`plugin_manager` 的安装对当前 Profile 是**热生效**的，不需要重启应用（重启会结束本实例里的会话）：宿主半体的路由立刻可用。客户端半体在 2026-11-16 这轮里也直接出现在**已经打开的**窗口里（侧栏条目随即出现）；`F5` 之后重新加载的是已安装产物，面板与既有批次照常显示；停用与重新启用同样即时生效，不需要刷新。要确认页面用的确实是最新产物，按一次 `F5` 最稳。
 
 一轮改动的标准循环：
 
 1. 改代码 → `pnpm run pack:plugin`（会在 `.local/pkgs/` 产出 tarball，并核对包内容）。
 2. 原位更新：`plugin_manager install_bundle`（`target` 指新 tarball）或安装包内的公开 Desktop CLI `plugin --profile desktop add <tarball>`；必须拿到 `application: "applied"` 且 `warnings` 为空。
 3. 刷新窗口（`F5`），侧栏出现 `DailyScreen`。
-4. 核对宿主半体：`GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 应 200；`POST …/execute` 应 `committed`，同 requestId 重放 `replayed`，换内容 409。
+4. 核对宿主半体：路由注册生效时 `GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 会返回 **401**（未带会话）而不是 404；要看真实响应就在窗口里看面板，或换一份带会话的请求来核对 committed / replayed / 409。
 5. 核对窗口：点侧栏条目打开工作台，点「执行一次测试调用」，面板里应出现「上次调用 … 回执 committed · 回显「…」」。
-6. 这一轮做完需要让实例安静下来时，**停用即可**（`plugin_manager set_plugin` 把 `dailyscreen-plugin` 设为 `enabled: false`）：宿主半体路由消失、worker 从 stdin EOF 收尾并撤掉自己的锁、侧栏条目随 effect 一起撤掉；重新启用（`enabled: true`）后刷新窗口即恢复。**不要卸载、不要删 `<DSH_HOME>/dailyscreen`**——解释器 venv、数据库与回执都在里面。
+6. 这一轮做完需要让实例安静下来时，**停用即可**（`plugin_manager set_plugin`，`target` 用加载器条目 id `include:dailyscreen`，传 `enabled: false`；包名 `dailyscreen-plugin` 会被判 `unknown-plugin`）：宿主半体路由消失（再次请求变成 404）、worker 从 stdin EOF 收尾并撤掉自己的锁、侧栏条目随 effect 一起撤掉；重新启用（`enabled: true`）后条目与路由立即恢复。**不要卸载、不要删 `<DSH_HOME>/dailyscreen`**——解释器 venv、数据库与回执都在里面。
 
 不需要为验收做 Profile 备份或回退：插件始终从 `pnpm run pack:plugin` 的产物安装，出问题就改代码重新打包再原位更新。只有确实要彻底移除插件时才用 `remove_bundle`（那一步会同时移除 `node_modules/dailyscreen-plugin` 并让 bundles 列表回到原样）。
 
 2026-11-11 按此循环在本机 `0.2.2-rc.1` 上跑过：install_bundle 热启用（`application: "applied"`、无 warning）→ `F5` 后侧栏出现 `DailyScreen` → 面板显示 `Python 环境就绪` 与四项检查通过（venv 解释器 `C:\Users\user\.dsh\dailyscreen\venv\Scripts\python.exe`、可写数据目录、SQLite、随包模块入口）→ 点「执行一次测试调用」后出现 `上次调用 09:41:09 · requestId 8cebfac0-… · 回执 committed · 回显「来自工作台的一次真实调用」`；`worker.lock` 记录 `pid 19360`（worker）与 `hostPid 22736`（桌面宿主），与面板一致。截图见 `.local/desktop-installed-panel.png`（不入包）。
 
-2026-11-12 切到 `0.2.2-rc.2` 后，Web 与官方桌面宿主均通过隔离验收，包括浏览器实际点击。日用 Electron 的插件仍为旧工单 02 的 `0.4.4`，数据为 schema 8；重做包当前为 schema 4（工单 02_1 起），未覆盖该安装或重跑日用窗口。日用版本切换前按首轮规格单独确认旧数据如何接续。
+2026-11-12 切到 `0.2.2-rc.2` 后，Web 与官方桌面宿主均通过隔离验收，包括浏览器实际点击。日用 Electron 的插件当时仍是旧工单 02 的 `0.4.4`，数据为 schema 8；重做包的 schema 为 4（工单 02_1 起），两者表结构不同，不做就地迁移。
 
-2026-11-16 在 `0.2.2-rc.3` 上按同一循环复核了工单 02_1：导入工作台（选择/移除/提交/历史批次/开始归类）与恢复链路见[验证覆盖边界](#验证覆盖边界)，`host:verify` 与 `desktop:verify` 均通过；日用 Electron 仍是旧工单 02 的 `0.4.4`（schema 8），本轮没有替换或重跑日用窗口。
+2026-11-16 在 `0.2.2-rc.3` 上按同一循环复核了工单 02_1：导入工作台（选择/移除/提交/历史批次/开始归类）与恢复链路见[验证覆盖边界](#验证覆盖边界)，`host:verify` 与 `desktop:verify` 均通过。
+
+2026-11-16（用户授权）在日用 Electron 实例上做了窗口级验收，把 `desktop` Profile 的 `0.4.4` 换成了 `0.2.0`：
+
+- 旧库（旧工单 02 的 schema 8，888 832 字节）按原字节保留在同目录的 `dailyscreen.schema8-2026-11-16.sqlite3`（sha256 与改名前一致），venv 与 `worker.guard` 原地保留，新包在标准路径重建 schema 4 库；没有删除任何业务数据。
+- 窗口内核对：侧栏条目与工作台、「运行准备就绪」与四项检查、`worker.lock` 的 `hostPid` 就是桌面宿主进程 6028、一次真实调用 committed、两份固定 CSV 的提交（UTF-8 逗号与 GBK 分号）与批次明细、候选队列 6 只；以及停用→重新启用后侧栏条目、路由（401 ↔ 404）与 worker 收尾的即时变化。
+- 数据库逐条对过：`import_requests` 1、`import_sources` 2（摘要与读取方式与面板一致）、`import_batches` 2 条 published、`batch_stocks` 9 条（含未识别与批次内重复）、`daily_selections` 6 条、`selection_sources` 7 条、`imports/` 两份原件、`staging/` 已清理。证据见工单 02_1 的「窗口级验收」一节，截图在 `.local/window-acceptance/`（不入包）。
+- 操作方式：侧栏/按钮用窗口消息点击（不动真实光标、不改前台）；隐藏的 `<input type=file>` 只认真实用户激活，所以选文件用了一次真实光标点击，再用 `WM_SETTEXT` 把两份引号路径填进「打开」对话框。
+
+没有窗口级证据的两项：一是「中断后未完成的提交」（造状态必须真的中断 worker 或宿主，正式插件不提供崩溃入口，也不在日用实例上做故障注入）；二是 Electron `userData`/单实例锁隔离、干净机器安装与 Electron 主进程的更新退出（用户已豁免）。另外，面板打开时「运行与诊断」只取一次快照，业务读取已经把 worker 拉起来之后仍显示 `Worker stopped`，要按「刷新状态」才更新——已知的小问题，不阻塞。
 
 窗口验收范围及已豁免项目见[开发验证与宿主故障恢复](testing-and-recovery.md#与日用实例并行的规则)。

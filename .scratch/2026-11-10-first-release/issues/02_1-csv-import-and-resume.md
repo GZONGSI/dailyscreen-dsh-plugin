@@ -178,3 +178,41 @@
 - Electron 窗口级验收；「未完成的提交」区块与中断后界面的点击级证据（造状态必须真的中断 worker，正式插件不提供崩溃按钮）。
 - 交互式选列、XLSX/文本/链接与批次内确认（02_2）；候选筛选、逐股动作、观察与笔记（02_3/02_4）。
 - 跨日仍用固定时钟；恢复用例仍直接写入 `staging/`。
+
+### 2026-11-16 窗口级验收（agent，用户授权）
+
+用户授权在日用 Electron 实例（`desktop` Profile，当前宿主 `0.2.2-rc.3`、进程 6028）上做窗口级验收，按 `docs/development.md` 的常驻安装循环执行。
+
+**安装与数据接续**
+
+- `plugin_manager install_bundle` 装 `.local/pkgs/dailyscreen-plugin-0.2.0.tgz`：`application: "applied"`、`warnings: []`，`dailyscreen-plugin` 0.4.4 → 0.2.0，组合里出现 `include:dailyscreen`。
+- 日用数据目录里只有旧工单 02 实现的库（`schema_meta.version = 8`，888 832 字节，13 张表）。新包 schema 为 4，两套实现的表结构不同，不做就地迁移；把旧库按原字节保留为同目录的 `dailyscreen.schema8-2026-11-16.sqlite3`（sha256 `8FAC125E…5DC7EDF3`，与改名前一致），venv 与 `worker.guard` 原地保留，新包在标准路径 `C:\Users\user\.dsh\dailyscreen\` 重建 v4 库。没有删除任何业务数据。
+
+**窗口与本机证据**
+
+| 项 | 观察 |
+| --- | --- |
+| 侧栏与面板 | 安装后已打开的窗口侧栏出现 `DailyScreen`（`sidebar.panellist` occupant，order 40，active）；点开后是工作台。`F5` 之后重新加载的是已安装产物，面板与既有批次照常显示 |
+| 运行准备 | 「运行准备就绪 · 插件 0.2.0」；四项检查通过：python-interpreter 3.14.6（venv）、data-dir、sqlite 3.50.4、worker-module |
+| 谁的 worker | 面板「Worker ready · pid 34768 · 宿主进程 pid 6028」，与 `worker.lock` 的 `{pid: 34768, hostPid: 6028}` 一致 |
+| 真实调用 | 点「执行一次测试调用」→「上次调用 16:54:55 · requestId f1f71c6f… · 回执 committed · 回显「来自工作台的一次真实调用」」；库里 `receipts` 是同一 requestId 的 committed 行（actor `web-panel`，`workerPid` 34768） |
+| 导入 | 原生「打开」对话框选两份固定样本 → 待提交 2 个来源（202 B / 100 B）→ 提交 → 回执已提交、导入日 2026-11-16、2 个来源都已发布 |
+| 批次 1 | `watchlist-utf8.csv`：解析 6 · 识别 4 · 新增 4 · 跳过 1；UTF-8 / `,` / 代码列「代码」/ 有表头；原件摘要 `eb39757…` |
+| 批次 2 | `pool-gbk-semicolon.csv`：解析 3 · 识别 3 · 新增 2；GBK / `;` / 「证券代码」/ 有表头；000001 结果「仅追加来源」 |
+| 库内核对 | `import_requests` 1、`import_sources` 2（摘要/结构与面板一致）、`import_batches` 2 条 published、`batch_stocks` 9 条（含 999999「未在权威证券库中识别」与第 7 行「批次内重复」）、`daily_selections` 6 条（同一证券同一天一条）、`selection_sources` 7 条（000001 两条证据）、`imports/` 两份原件、`staging/` 已清理 |
+| 候选队列 | 「候选归类」待处理 6 只：000001 来源 2、队列 1；601318 / 688981 队列 2 |
+| 停用 | `set_plugin false`：侧栏条目立即消失、路由 401 → 404、worker 退出并删除 `worker.lock`（`worker.guard` 保留）、库与原件不动 |
+| 重新启用 | `set_plugin true`：侧栏条目立即回来（无需刷新）、路由恢复 401、重开面板批次与明细都在、worker 新 pid 35836 且 `hostPid` 仍是 6028 |
+
+**怎么点的**
+
+- 侧栏、提交、开始归类等用窗口消息点击（不发真实光标输入、不改前台窗口）。
+- 隐藏的 `<input type=file>` 只认真实用户激活：窗口消息点击不算，必须用一次真实光标点击才弹出原生对话框；对话框的文件名框用 `WM_SETTEXT` 填入两份引号路径再发 `IDOK`。
+- 截图按物理像素（Per-Monitor V2）取，避免 DPI 换算偏差；证据图在 `.local/window-acceptance/`（不入包）。
+
+**本轮未覆盖（窗口级）**
+
+- 「未完成的提交」与中断后界面：造这个状态必须真的中断 worker 或宿主，正式插件不提供崩溃入口，也不在日用实例上做故障注入。
+- Electron `userData`/单实例锁隔离、干净机器安装、Electron 主进程更新与退出（用户已豁免）。
+- 同一数据目录被两个宿主同时打开（`data-dir-busy`）：日用实例只有一个宿主。
+- 观察到的小问题（不阻塞）：面板打开时「运行与诊断」只取一次快照，业务读取已经把 worker 拉起来之后仍显示 `Worker stopped`，要按「刷新状态」才更新。
