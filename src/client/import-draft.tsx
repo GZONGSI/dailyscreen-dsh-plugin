@@ -1,0 +1,249 @@
+/**
+ * 导入草稿：用户正在编辑的代码清单，以及待处理的选股结果交接。
+ *
+ * 这里只做"编辑与保存"：保存带修订号（别处改过就冲突，由用户重新载入），
+ * 交接到达时先问用户怎么处理（替换/追加/保留当前编辑），草稿本身不会自动发布。
+ * 只有点「提交草稿」才把它作为文本来源走正常导入，由用户明确提交后才产生候选。
+ * @module client/import-draft
+ */
+
+import * as React from 'react'
+
+import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode } from '../contracts/api.ts'
+import * as api from './api.ts'
+import { messageOf } from './error.ts'
+import { badge, button, card, cardHeader, cardTitle, errorText, mono, note, row, stack } from './theme.ts'
+
+export interface ImportDraftProps {
+  /** 工作区是否可见：切回来时重新读一次草稿与交接。 */
+  active: boolean
+  /** 有提交在途或结果未知时，草稿不能再提交（避免混用身份）。 */
+  submitBlocked: boolean
+  /** 用户明确提交草稿：把它作为文本来源走正常导入。 */
+  onSubmitDraft: (body: string) => Promise<void>
+}
+
+function formatStamp(value: string): string {
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString()
+}
+
+/** 草稿卡：编辑、保存、处理交接、明确提交。 */
+export function ImportDraft(props: ImportDraftProps): React.ReactElement {
+  const [view, setView] = React.useState<DraftResponse | null>(null)
+  const [body, setBody] = React.useState('')
+  const [dirty, setDirty] = React.useState(false)
+  const [working, setWorking] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
+  const alive = React.useRef(true)
+
+  React.useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  const revision = view?.draft?.revision ?? 0
+
+  const load = React.useCallback(async () => {
+    try {
+      const next = await api.fetchDraft()
+      if (!alive.current) return
+      setView(next)
+      setBody(next.draft?.body ?? '')
+      setDirty(false)
+      setError(null)
+    } catch (cause) {
+      if (alive.current) setError(messageOf(cause))
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (props.active) void load()
+  }, [props.active, load])
+
+  const onEdit = (value: string): void => {
+    setBody(value)
+    setDirty(value !== (view?.draft?.body ?? ''))
+    setNotice(null)
+  }
+
+  const save = async (nextBody: string, message: string): Promise<void> => {
+    setWorking(true)
+    setError(null)
+    try {
+      await api.execute(crypto.randomUUID(), {
+        name: 'import.draft.write',
+        input: { body: nextBody, expectedRevision: revision },
+      })
+      await load()
+      if (alive.current) setNotice(message)
+    } catch (cause) {
+      if (alive.current) setError(messageOf(cause))
+    } finally {
+      if (alive.current) setWorking(false)
+    }
+  }
+
+  const applyHandoff = async (mode: HandoffMode): Promise<void> => {
+    const handoff = view?.handoff
+    if (handoff === null || handoff === undefined) return
+    setWorking(true)
+    setError(null)
+    try {
+      await api.execute(crypto.randomUUID(), {
+        name: 'import.draft.apply',
+        input: { handoffId: handoff.handoffId, mode, expectedRevision: revision },
+      })
+      await load()
+      if (alive.current) {
+        setNotice(
+          mode === 'keep'
+            ? '已保留当前编辑，这次交接没有改动草稿。'
+            : mode === 'append'
+              ? '已把交接里的代码追加到草稿。'
+              : '已用交接的代码替换草稿。',
+        )
+      }
+    } catch (cause) {
+      if (alive.current) setError(messageOf(cause))
+    } finally {
+      if (alive.current) setWorking(false)
+    }
+  }
+
+  const submit = async (): Promise<void> => {
+    if (dirty || body.trim() === '' || props.submitBlocked) return
+    setWorking(true)
+    setError(null)
+    try {
+      await props.onSubmitDraft(body)
+      if (alive.current) setNotice('已按草稿内容提交导入；候选只会在这次提交发布后出现。')
+    } catch (cause) {
+      if (alive.current) setError(messageOf(cause))
+    } finally {
+      if (alive.current) setWorking(false)
+    }
+  }
+
+  const busy = working || props.submitBlocked
+  const handoff = view?.handoff ?? null
+  const tooLong = body.length > MAX_DRAFT_CHARS
+  const lineCount = body.split('\n').filter((line) => line.trim() !== '').length
+
+  return (
+    <section style={card}>
+      <div style={cardHeader}>
+        <span style={cardTitle}>代码草稿</span>
+        {view?.draft === null || view?.draft === undefined ? (
+          <span style={badge('idle')}>还没有草稿</span>
+        ) : (
+          <span style={badge('ok')}>修订 {revision}</span>
+        )}
+        {dirty ? <span style={badge('warn')}>有未保存的修改</span> : null}
+        <span style={note}>{lineCount} 行</span>
+        {view?.draft === null || view?.draft === undefined ? null : (
+          <span style={note}>保存于 {formatStamp(view.draft.updatedAt)}</span>
+        )}
+      </div>
+      <span style={note}>
+        每行一个股票代码（前导零原样保留），也可以粘贴整张表格。保存后可随时回来继续编辑；
+        只有点「提交草稿」才会识别并发布候选。
+      </span>
+
+      {handoff === null ? null : (
+        <div style={{ ...stack, gap: '6px', borderTop: '1px solid rgba(128,128,140,0.3)', paddingTop: '8px' }}>
+          <div style={row}>
+            <span style={badge('warn')}>新交接</span>
+            <span style={note}>
+              {handoff.source} · {handoff.codeCount} 个代码 · {formatStamp(handoff.createdAt)}
+            </span>
+          </div>
+          <span style={note}>
+            {dirty
+              ? '当前有未保存的修改：先保存或放弃修改，再决定怎么处理这次交接。'
+              : '当前草稿已有内容，由你决定怎么处理这次交接：'}
+          </span>
+          <div style={row}>
+            <button type="button" style={button(true)} disabled={busy || dirty} onClick={() => void applyHandoff('append')}>
+              追加到草稿
+            </button>
+            <button type="button" style={button(false)} disabled={busy || dirty} onClick={() => void applyHandoff('replace')}>
+              替换草稿
+            </button>
+            <button type="button" style={button(false)} disabled={busy || dirty} onClick={() => void applyHandoff('keep')}>
+              保留当前编辑
+            </button>
+          </div>
+        </div>
+      )}
+
+      <textarea
+        value={body}
+        onChange={(event) => onEdit(event.target.value)}
+        spellCheck={false}
+        rows={8}
+        aria-label="代码草稿正文"
+        placeholder={'000001\n600519\n…'}
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: '12px',
+          lineHeight: '1.5',
+          padding: '8px',
+          borderRadius: '8px',
+          border: '1px solid rgba(128,128,140,0.45)',
+          background: 'transparent',
+          color: 'inherit',
+          resize: 'vertical',
+        }}
+      />
+      <div style={row}>
+        <button
+          type="button"
+          style={button(true)}
+          disabled={busy || tooLong || (!dirty && view?.draft !== null && view?.draft !== undefined)}
+          onClick={() => void save(body, '草稿已保存。')}
+        >
+          保存草稿
+        </button>
+        <button
+          type="button"
+          style={button(false)}
+          disabled={busy || body.trim() === '' || dirty}
+          onClick={() => void submit()}
+        >
+          提交草稿
+        </button>
+        <button type="button" style={button(false)} disabled={busy} onClick={() => void save('', '已清空草稿。')}>
+          清空
+        </button>
+        <button
+          type="button"
+          style={button(false)}
+          disabled={busy || !dirty}
+          onClick={() => {
+            void load()
+            setNotice(null)
+          }}
+        >
+          放弃修改
+        </button>
+        <button type="button" style={button(false)} disabled={busy} onClick={() => void load()}>
+          刷新草稿
+        </button>
+      </div>
+      {tooLong ? <p style={errorText}>草稿最多 {MAX_DRAFT_CHARS} 个字符，请删减后再保存。</p> : null}
+      {lineCount > MAX_CODE_LINES ? (
+        <p style={errorText}>一次最多提交 {MAX_CODE_LINES} 行代码，请拆分后再保存。</p>
+      ) : null}
+      {dirty ? <span style={note}>有未保存的修改：保存后才能提交，或点「放弃修改」恢复已保存的内容。</span> : null}
+      {view === null ? null : <span style={note}>{view.nextStep}</span>}
+      {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
+      {error === null ? null : <p style={errorText}>{error}</p>}
+    </section>
+  )
+}

@@ -77,7 +77,7 @@ export function QueueView(props: QueueViewProps): React.ReactElement {
           {error === null ? null : <p style={errorText}>{error}</p>}
           {loading ? <span style={note}>正在读取候选队列…</span> : null}
           {total === 0 ? (
-            <span style={note}>还没有候选：先在「导入」里提交一个 CSV 来源，发布成功后这里会出现待处理候选。</span>
+            <span style={note}>还没有候选：先在「导入」里提交一个来源，发布成功后这里会出现待处理候选。</span>
           ) : (
             <>
               <table style={table}>

@@ -1,18 +1,22 @@
 """表格解析核心（提取自 Lite `imports/parsers/tabular.py`）。
 
-CSV 与后续的粘贴表格、XLSX 共用同一套业务规则：先判断表头，再在"列内容中代码占比
+CSV、粘贴表格与 XLSX 共用同一套业务规则：先判断表头，再在"列内容中代码占比
 足够"的列里选代码列；多列同时符合时返回需要选择，而不是猜一个。价格、序号等即使
 命中证券库也不因数值形状被当作代码列。
+
+需要选择时给界面的是**可选项 + 最小预览**：选项只列举真正能选的列，预览最多 5 行、
+12 列，保证一次响应装得进一帧。
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from .codes import normalize_code
 from .errors import AmbiguousColumns, ParseFailed
-from .models import ParsedCandidate, clip_for_display
+from .models import MAX_PREVIEW_COLUMNS, MAX_PREVIEW_ROWS, ParsedCandidate, clip_for_display
 
 #: 表头明确表示"股票代码"的别名，命中即可直接确定代码列。
 #: 不收录单独的"股票"：该列名常指向名称列，宁可让代码列按内容比例兜底判断。
@@ -93,6 +97,62 @@ def listed_columns(table: "Table", columns: list[int]) -> str:
     return text if len(columns) <= MAX_LISTED_COLUMNS else f"{text} 等 {len(columns)} 列"
 
 
+def preview(table: "Table", *, columns: list[int] | None = None) -> dict[str, Any]:
+    """最小预览：前几行与前几列（超长单元格照回显上限截断）。
+
+    `columns` 给定时只预览这些列；界面用它说明"这几列里到底放了什么"。
+    """
+    width = table.width
+    visible = list(range(width)) if columns is None else [column for column in columns if column < width]
+    shown = visible[:MAX_PREVIEW_COLUMNS]
+    headers = [table.column_label(column) for column in shown]
+    rows = [
+        [clip_for_display(row[column]) if column < len(row) else "" for column in shown]
+        for row in table.rows[:MAX_PREVIEW_ROWS]
+    ]
+    return {"headers": headers, "rows": rows, "width": width}
+
+
+def column_options(
+    table: "Table", columns: list[int], *, detail: str | None = None
+) -> list[dict[str, str]]:
+    """列选项：值用 0 起的下标（跨语言稳定），标签用来源里的列名。"""
+    options: list[dict[str, str]] = []
+    for column in columns:
+        ratio = _column_ratio(table, column)
+        options.append(
+            {
+                "value": str(column),
+                "label": table.column_label(column),
+                "detail": detail
+                if detail is not None
+                else f"{ratio[1]} 个形似代码的值，占比 {ratio[0]:.0%}",
+            }
+        )
+    return options
+
+
+def _column_ratio(table: "Table", column: int) -> tuple[float, int]:
+    total = 0
+    codes = 0
+    for row in table.rows:
+        if column < len(row) and row[column]:
+            total += 1
+            if is_code_like(row[column]):
+                codes += 1
+    return (codes / total if total else 0.0, codes)
+
+
+def _ambiguous_columns(
+    table: "Table", message: str, columns: list[int], *, detail: str | None
+) -> AmbiguousColumns:
+    error = AmbiguousColumns(message, code="ambiguous-code-column")
+    error.kind = "column"
+    error.options = column_options(table, columns, detail=detail)
+    error.preview = preview(table, columns=columns)
+    return error
+
+
 @dataclass(frozen=True)
 class Table:
     """规整后的表格：可选表头与数据行（全部按字符串保存）。"""
@@ -116,15 +176,26 @@ def clean_cell(value: object) -> str:
     return ("" if value is None else str(value)).strip().strip('"').strip("'")
 
 
+#: 问财导出会用字面量 `undefined`/`null` 填充其余列：它们不是数据，不参与"是否独占一行"。
+_PLACEHOLDERS = {"undefined", "null"}
+
+
+def is_source_credit(cells: list[str]) -> bool:
+    """一行的有效内容只有一个单元格、且是"数据来源：…"时，视为来源声明而不是数据。"""
+    values = [
+        clean_cell(cell)
+        for cell in cells
+        if clean_cell(cell) and clean_cell(cell).lower() not in _PLACEHOLDERS
+    ]
+    return len(values) == 1 and bool(_SOURCE_CREDIT.match(values[0]))
+
+
 def strip_source_credit_footer(rows: list[list[str]]) -> list[list[str]]:
     """移除文件末尾独占一行的来源声明，不吞掉中间的异常数据行。"""
     end = len(rows)
     while end and not any(clean_cell(cell) for cell in rows[end - 1]):
         end -= 1
-    while end:
-        cells = [clean_cell(cell) for cell in rows[end - 1] if clean_cell(cell)]
-        if len(cells) != 1 or not _SOURCE_CREDIT.match(cells[0]):
-            break
+    while end and is_source_credit(rows[end - 1]):
         end -= 1
     return rows[:end]
 
@@ -188,13 +259,23 @@ def code_ratios(table: Table) -> list[tuple[int, float, int]]:
     return ratios
 
 
-def select_code_column(table: Table) -> int:
-    """确定代码列；明确不了时抛 `AmbiguousColumns` 或 `ParseFailed`。"""
+def select_code_column(table: Table, *, chosen: int | None = None) -> int:
+    """确定代码列；明确不了时抛 `AmbiguousColumns` 或 `ParseFailed`。
+
+    `chosen` 是用户在批次内确认过的列号（0 起）：给定时直接采用，不再重新判断。
+    """
+    if chosen is not None:
+        if 0 <= chosen < max(table.width, 1):
+            return chosen
+        raise ParseFailed(f"选择的代码列超出范围：第 {chosen + 1} 列")
+
     header_columns = find_header_columns(table.header) if table.has_header else []
     if len(header_columns) > 1:
-        raise AmbiguousColumns(
+        raise _ambiguous_columns(
+            table,
             "存在多个明确的股票代码列：" + listed_columns(table, header_columns),
-            code="ambiguous-code-column",
+            header_columns,
+            detail="列名明确指示股票代码",
         )
     if header_columns:
         return header_columns[0]
@@ -211,15 +292,18 @@ def select_code_column(table: Table) -> int:
         if not (table.has_header and is_non_code_label(table.header[column] if column < len(table.header) else ""))
     ]
     if not eligible:
-        raise AmbiguousColumns(
-            "内容形似股票代码的列名表示其他含义："
-            + listed_columns(table, [column for column, _, _ in ratios]),
-            code="ambiguous-code-column",
+        raise _ambiguous_columns(
+            table,
+            "内容形似股票代码的列名表示其他含义：" + listed_columns(table, [column for column, _, _ in ratios]),
+            [column for column, _, _ in ratios],
+            detail="列名指示非代码语义；如确为股票代码请手动选择",
         )
     if len(eligible) > 1:
-        raise AmbiguousColumns(
+        raise _ambiguous_columns(
+            table,
             "存在多个候选股票代码列：" + listed_columns(table, [column for column, _, _ in eligible]),
-            code="ambiguous-code-column",
+            [column for column, _, _ in eligible],
+            detail=None,
         )
     return eligible[0][0]
 

@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dailyscreen_plugin.imports.codes import normalize_code  # noqa: E402
 from dailyscreen_plugin.imports.csv_parser import detect_delimiter, parse_csv  # noqa: E402
 from dailyscreen_plugin.imports.errors import AmbiguousColumns, DecodeFailed, ParseFailed  # noqa: E402
-from dailyscreen_plugin.imports.models import ParseOutcome  # noqa: E402
+from dailyscreen_plugin.imports.models import ParseOptions, ParseOutcome  # noqa: E402
+from dailyscreen_plugin.imports.text_parser import parse_text  # noqa: E402
 
 
 def codes_of(outcome: ParseOutcome) -> list[str]:
@@ -144,6 +145,67 @@ class CsvParseTest(unittest.TestCase):
         data = "code\n000001.SZ\n600000.SH\n".encode("utf-8")
         outcome = parse_csv(data)
         self.assertEqual(codes_of(outcome), ["000001", "600000"])
+
+
+class TextParseTest(unittest.TestCase):
+    """纯代码文本与粘贴表格：两种入口分开，不互相混同（Lite `text_parser.py` 规则）。"""
+
+    def test_pure_code_text_is_not_treated_as_a_table(self) -> None:
+        outcome = parse_text("000001\n600519\n300750\n")
+        self.assertEqual(outcome.structure["input_mode"], "pure_codes")
+        self.assertEqual(codes_of(outcome), ["000001", "600519", "300750"])
+        self.assertEqual(outcome.declared_total, 3)
+        self.assertEqual([candidate.position for candidate in outcome.candidates], ["第1行", "第2行", "第3行"])
+
+    def test_pure_code_text_refuses_to_scan_a_non_code_line(self) -> None:
+        with self.assertRaises(ParseFailed):
+            parse_text("000001\n股票名称\n600519\n")
+
+    def test_pasted_tab_table_selects_the_code_column(self) -> None:
+        outcome = parse_text("股票代码\t名称\n000001\t平安银行\n600519\t贵州茅台\n")
+        self.assertEqual(codes_of(outcome), ["000001", "600519"])
+        self.assertEqual(outcome.structure["input_mode"], "table")
+        self.assertEqual(outcome.structure["delimiter"], "\t")
+        self.assertEqual(outcome.structure["code_column"], "股票代码")
+        self.assertEqual(outcome.declared_total, 2)
+
+    def test_pasted_table_with_whitespace_delimiter(self) -> None:
+        outcome = parse_text("代码 名称\n000001 平安银行\n")
+        self.assertEqual(codes_of(outcome), ["000001"])
+        self.assertEqual(outcome.structure["delimiter"], "whitespace")
+
+    def test_pasted_text_footer_is_removed_before_mode_detection(self) -> None:
+        # 问财页面复制出来的内容常带一行来源声明：纯代码与表格都要先去掉它。
+        pure = parse_text("000001\n600519\n数据来源：问财\n")
+        self.assertEqual(codes_of(pure), ["000001", "600519"])
+        table = parse_text("股票代码\t名称\n000001\t平安银行\n数据来源：问财\n")
+        self.assertEqual(table.declared_total, 1)
+
+    def test_two_code_columns_need_a_choice_with_options_and_preview(self) -> None:
+        with self.assertRaises(AmbiguousColumns) as caught:
+            parse_text("代码\t证券代码\n000001\t600000\n000002\t600519\n")
+        error = caught.exception
+        self.assertEqual(error.code, "ambiguous-code-column")
+        self.assertEqual([option["value"] for option in error.selection()["options"]], ["0", "1"])
+        self.assertEqual(error.selection()["preview"]["rows"][0], ["000001", "600000"])
+
+    def test_a_chosen_column_is_applied(self) -> None:
+        outcome = parse_text(
+            "代码\t证券代码\n000001\t600000\n",
+            options=ParseOptions(code_column=1),
+        )
+        self.assertEqual(codes_of(outcome), ["600000"])
+        self.assertEqual(outcome.structure["code_column"], "证券代码")
+
+    def test_gbk_pasted_text_is_decoded(self) -> None:
+        outcome = parse_text("代码\t名称\n000001\t平安银行\n".encode("gbk"))
+        self.assertEqual(outcome.structure["encoding"], "gbk")
+        self.assertEqual(codes_of(outcome), ["000001"])
+
+    def test_blank_text_is_a_real_zero_result(self) -> None:
+        outcome = parse_text("  \n\n")
+        self.assertEqual(outcome.candidates, ())
+        self.assertEqual(outcome.declared_total, 0)
 
 
 if __name__ == "__main__":

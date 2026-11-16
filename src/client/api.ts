@@ -10,12 +10,15 @@
 import {
   API_PREFIX,
   type BatchesResponse,
+  type DraftResponse,
   type ExecuteResponse,
+  type ImportActionOutcome,
   type ImportBatchDetail,
   type ImportResult,
   type QueueResponse,
   type ReceiptResponse,
   type RequestsResponse,
+  type SourceKind,
   type StagingResponse,
   type StatusPayload,
 } from '../contracts/api.ts'
@@ -97,11 +100,12 @@ export async function fetchReceipt(requestId: string): Promise<ReceiptResponse |
 }
 
 /** 上传一份来源原件，得到受理时用的暂存引用。 */
-export async function stageFile(name: string, file: File): Promise<StagingResponse> {
-  const response = await request(`/staging?name=${encodeURIComponent(name)}`, {
+export async function stageFile(name: string, kind: SourceKind, body: Blob): Promise<StagingResponse> {
+  const query = `name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`
+  const response = await request(`/staging?${query}`, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },
-    body: file,
+    body,
   })
   return readJson<StagingResponse>(response, '/staging')
 }
@@ -125,6 +129,11 @@ export async function listRequests(limit = 10): Promise<RequestsResponse> {
   return readJson<RequestsResponse>(await request(`/import/requests?limit=${limit}`), '/import/requests')
 }
 
+/** 代码草稿与最近一次待处理的选股结果交接。 */
+export async function fetchDraft(): Promise<DraftResponse> {
+  return readJson<DraftResponse>(await request('/import/draft'), '/import/draft')
+}
+
 /** 候选队列（待处理候选）。 */
 export async function listQueue(limit = 50, offset = 0): Promise<QueueResponse> {
   return readJson<QueueResponse>(await request(`/candidates?limit=${limit}&offset=${offset}`), '/candidates')
@@ -139,6 +148,21 @@ export function readImportResult(result: JsonObject): ImportResult {
     !Array.isArray(candidate?.sources)
   ) {
     throw new ApiFailure(0, 'invalid-result', '导入结果的结构不完整，请刷新后用原 requestId 读回')
+  }
+  return candidate
+}
+
+/** 批次内确认/重试的回执；结构不对同样明确报错，不当成成功。 */
+export function readActionOutcome(result: JsonObject): ImportActionOutcome {
+  const candidate = result as unknown as ImportActionOutcome
+  if (
+    typeof candidate?.requestId !== 'string' ||
+    typeof candidate?.batchId !== 'string' ||
+    typeof candidate?.importDate !== 'string' ||
+    (candidate?.outcome !== 'resolved' && candidate?.outcome !== 'awaiting') ||
+    typeof candidate?.batch?.status !== 'string'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '这次确认的结果结构不完整，请刷新后用原 requestId 读回')
   }
   return candidate
 }

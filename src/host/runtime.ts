@@ -16,6 +16,7 @@ import {
   PLUGIN_ID,
   type ExecuteResponse,
   type ReceiptResponse,
+  type SourceKind,
   type StagingResponse,
   type StatusPayload,
   type WorkerRuntime,
@@ -133,8 +134,9 @@ export class PluginRuntime {
    *
    * 受理时 Core 会把原件复制到自己的 `imports/` 再清掉暂存，所以这里只负责
    * 把文件安全地放进数据目录并给面板一个引用；路径永远由插件生成，不信任文件名。
+   * `kind` 是面板声明的来源类型（CSV/文本/XLSX/链接），随引用一起交回，提交时原样声明。
    */
-  async stage(name: string, data: Buffer): Promise<StagingResponse> {
+  async stage(name: string, kind: SourceKind, data: Buffer): Promise<StagingResponse> {
     if (data.length > MAX_SOURCE_BYTES) {
       throw new CoreClientError(
         'invalid-input',
@@ -151,7 +153,7 @@ export class PluginRuntime {
     await this.#pruneStaging(directory)
     const stagingId = randomUUID().replace(/-/g, '')
     await writeFile(join(directory, stagingId), data)
-    return { ok: true, stagingId, name, size: data.length }
+    return { ok: true, stagingId, name, kind, size: data.length }
   }
 
   /** 只读查询的薄封装；`kind` 与入参由路由按白名单校验。 */

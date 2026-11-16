@@ -153,7 +153,7 @@ Seam 可以放在规范化证券、行情和计算输入处，Python 不写业�
 | 构建 | 单个 npm 包；TypeScript 检查＋esbuild Host/Client 构建 | 不建立 monorepo；浏览器输出遵循锁定宿主的模块加载协议，外置宿主 React/DSH 包 |
 | Python | 3.14 系列，首个候选 3.14.6 | Lite 的 pyproject 和本机环境已使用该系列；不为追求旧版普及度另引入一轮兼容移植 |
 | 存储 | Python sqlite3＋固定文件；一个插件独立数据库 | 保存业务事实、所需行情/因子和覆盖；不部署数据库服务或另建数据湖 |
-| 基础 Python 依赖 | openpyxl、requests、tzdata（Windows）及标准库 | 覆盖离线业务；不自行运行 FastAPI 后端 |
+| 基础 Python 依赖 | 标准库（XLSX 用 `zipfile` + `xml` 读取，不引入 openpyxl）；行情切片实际用到的来源依赖随工单 03 单独锁定 | 离线业务不要求联网安装依赖；不自行运行 FastAPI 后端 |
 | 证券数据依赖 | 插件 `market` extra 安装提取后确实使用的来源依赖 | 沿用现有日包/因子、换手率、日历/状态来源；AKShare 等按实际调用锁定，不照搬旧完整依赖表 |
 | 测试 | pytest、Node 内置测试、Playwright＋实际官方 Desktop | 领域、少量接线、两端打包后纵向流程；真实 WebView 行为不能只由 Chromium iframe 测试代替 |
 

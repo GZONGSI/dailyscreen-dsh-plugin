@@ -55,9 +55,18 @@ const required = [
   'python/src/dailyscreen_plugin/transport.py',
   'python/src/dailyscreen_plugin/imports/service.py',
   'python/src/dailyscreen_plugin/imports/publishing.py',
+  'python/src/dailyscreen_plugin/imports/drafts.py',
+  'python/src/dailyscreen_plugin/imports/text_parser.py',
+  'python/src/dailyscreen_plugin/imports/xlsx.py',
   'resources/securities.json',
   'resources/samples/csv/watchlist-utf8.csv',
   'resources/samples/csv/pool-gbk-semicolon.csv',
+  'resources/samples/text/pure-codes.txt',
+  'resources/samples/xlsx/wencai-new-high-120d.xlsx',
+  'resources/samples/xlsx/two-code-columns.xlsx',
+  'resources/samples/xlsx/two-sheets.xlsx',
+  'resources/samples/xlsx/two-sheets-two-code-columns.xlsx',
+  'resources/samples/xlsx/formula-no-cache.xlsx',
 ]
 const missing = required.filter((file) => !entries.includes(file))
 if (missing.length > 0) {

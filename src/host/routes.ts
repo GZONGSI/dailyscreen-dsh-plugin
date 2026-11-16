@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MAX_SOURCE_BYTES } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SOURCE_BYTES, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
@@ -24,6 +24,7 @@ const STAGING_PATH = `${API_PREFIX}/staging`
 const BATCHES_PATH = `${API_PREFIX}/import/batches`
 const BATCH_PATH = `${API_PREFIX}/import/batch`
 const REQUESTS_PATH = `${API_PREFIX}/import/requests`
+const DRAFT_PATH = `${API_PREFIX}/import/draft`
 const CANDIDATES_PATH = `${API_PREFIX}/candidates`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
@@ -41,6 +42,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   'unknown-method': 400,
   'data-dir-busy': 409,
   'request-conflict': 409,
+  'state-conflict': 409,
   'staging-missing': 409,
   'not-ready': 503,
   'handshake-timeout': 503,
@@ -165,8 +167,9 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     if (name === '' || name.length > 200) {
       throw new HttpError(400, 'invalid-input', '缺少 name 查询参数（来源文件名，最多 200 字符）')
     }
+    const kind = readSourceKind(url.searchParams.get('kind'))
     const data = await readRawBody(req, MAX_SOURCE_BYTES)
-    writeJson(res, 200, await runtime.stage(name, data))
+    writeJson(res, 200, await runtime.stage(name, kind, data))
     return
   }
 
@@ -200,6 +203,12 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     return
   }
 
+  if (path === DRAFT_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('import.draft'))
+    return
+  }
+
   if (path === CANDIDATES_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     const input = {
@@ -223,4 +232,17 @@ function queryInteger(url: URL, name: string, fallback: number, min: number, max
     throw new HttpError(400, 'invalid-input', `${name} 必须在 ${min}..${max} 之间`)
   }
   return value
+}
+
+/**
+ * 上传暂存的来源类型：缺省按 CSV（兼容既有调用），其余必须是约定值。
+ * 类型参与受理身份，因此不能让面板随手发明一个值。
+ */
+function readSourceKind(raw: string | null): SourceKind {
+  if (raw === null || raw === '') return 'csv'
+  const kind = SOURCE_KINDS.find((candidate) => candidate === raw)
+  if (kind === undefined) {
+    throw new HttpError(400, 'invalid-input', `kind 必须是 ${SOURCE_KINDS.join(' / ')} 之一`)
+  }
+  return kind
 }

@@ -6,7 +6,9 @@
 - 每来源独立成批、各自一个短事务；一个来源失败（含原件丢失或被改写）不影响同一请求的其他来源；
 - 回执与最后一批业务事实同事务提交；响应丢失后按原 requestId 读回或续跑；
 - 同身份换命令、操作者、内容或解析参数返回 `request-conflict`；身份只看受理摘要，
-  上传暂存引用只是上传位置，同内容换一个引用重传仍算同一次提交。
+  上传暂存引用只是上传位置，同内容换一个引用重传仍算同一次提交；
+- 批次内确认（选工作表/代码列、补录链接代码）与重试都**在原批次内**完成：沿用原来源、
+  原原件与原导入日，只把这次实际读出来的结果记在同一个批次身份上。
 """
 
 from __future__ import annotations
@@ -27,11 +29,16 @@ from ..storage import Storage
 from ..timekit import beijing_day, utc_stamp
 from . import store
 from .csv_parser import parse_csv
-from .errors import AmbiguousColumns, ParseFailed, Rejected, UnsupportedFormat
+from .decoding import decode_bytes
+from .errors import ParseFailed, Rejected, UnsupportedFormat
 from .models import (
+    AWAITING_STATUSES,
     DEFAULT_STOCK_PAGE,
+    MAX_CODE_LINES,
+    MAX_DRAFT_CHARS,
     MAX_MESSAGE_CHARS,
     MAX_RECENT_BATCHES,
+    MAX_RESOLVE_STEPS,
     MAX_SOURCE_BYTES,
     MAX_SOURCES,
     MAX_STOCK_PAGE,
@@ -40,6 +47,7 @@ from .models import (
     OUTCOME_IMPORTED,
     OUTCOME_SKIPPED,
     STATUS_ALL_UNKNOWN,
+    STATUS_AWAITING_CONFIRMATION,
     STATUS_AWAITING_SELECTION,
     STATUS_EMPTY,
     STATUS_PUBLISHED,
@@ -47,6 +55,7 @@ from .models import (
     AcceptedSource,
     BatchDraft,
     BatchStock,
+    ParseOptions,
     ParseOutcome,
     ParsedCandidate,
     SourceDeclaration,
@@ -54,16 +63,23 @@ from .models import (
     clip_read_as,
 )
 from .publishing import publish_selections
+from .text_parser import parse_text
+from .xlsx import parse_xlsx
 
 COMMAND_NAME = "import.submit"
+RESOLVE_COMMAND = "import.resolve"
+RETRY_COMMAND = "import.retry"
 
 #: 上传暂存 id 与原件文件名的形状：都是数据目录里的普通文件名，不接受路径。
 STAGING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 ARCHIVE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.src$")
 KIND_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 
-#: 本版本实际能解析的来源类型；其余按格式不支持落成被拒批次（后续工单补齐）。
-SUPPORTED_KINDS = ("csv",)
+#: 本版本实际能解析的来源类型；其余按格式不支持落成被拒批次。
+SUPPORTED_KINDS = ("csv", "text", "xlsx", "link")
+
+#: 链接来源在自动读取（工单 04）之前要先补录代码才能发布。
+LINK_KIND = "link"
 
 #: 上传暂存超过这个时长仍未受理，视为遗留文件。
 STAGING_TTL_SECONDS = 24 * 60 * 60
@@ -81,6 +97,9 @@ ARCHIVE_ERRORS = {
     "source-corrupt": "受理时保存的原件与登记摘要不一致，无法继续这个来源",
     "source-unreadable": "受理时保存的原件暂时读不出来（可能被其他程序占用），无法继续这个来源",
 }
+
+#: 这几种原件问题没法靠重试恢复：只能作为新的来源重新提交同一份文件。
+UNRETRYABLE_ARCHIVE_ERRORS = {"source-missing", "source-corrupt"}
 
 
 def public_import_result(result: dict[str, Any]) -> dict[str, Any]:
@@ -137,6 +156,24 @@ class SettleContext:
     import_date: str
     received_at: str
     now: datetime
+
+
+@dataclass(frozen=True)
+class SourceFacts:
+    """一个批次的固定事实：身份、来源声明、原导入日与接收时刻。
+
+    批次内确认与重试都沿用这些事实——只在原批次里改"这次真的读出来了什么"。
+    """
+
+    batch_id: str
+    request_id: str
+    position: int
+    kind: str
+    name: str
+    source_ref: str
+    source_digest: str
+    import_date: str
+    received_at: str
 
 
 @dataclass(frozen=True)
@@ -402,27 +439,9 @@ class ImportService:
         `final` 为真时，回执与这批事实同一事务提交。
         """
         completed_at = utc_stamp(context.now)
-        draft, recognized = self._draft(context, source, completed_at)
+        draft, recognized = self._draft_from_source(context, source, completed_at)
         with self._storage.transaction() as conn:
-            published = publish_selections(
-                conn,
-                securities=recognized,
-                batch_id=draft.batch_id,
-                import_date=context.import_date,
-                published_at=completed_at,
-            )
-            draft = replace(
-                draft,
-                stocks=tuple(
-                    replace(stock, effect=published.effects.get(stock.security_id or ""))
-                    if stock.security_id is not None and stock.outcome == OUTCOME_IMPORTED
-                    else stock
-                    for stock in draft.stocks
-                ),
-                new_count=published.counts.new,
-                merged_count=published.counts.merged,
-                reopened_count=published.counts.reopened,
-            )
+            draft = self._publish_into(conn, draft, recognized)
             store.insert_batch(conn, draft)
             if final:
                 self._write_receipt(
@@ -430,6 +449,59 @@ class ImportService:
                     context,
                     self._result(context.request_id, context.import_date, conn=conn),
                 )
+
+    def _draft_from_source(
+        self, context: SettleContext, source: AcceptedSource, completed_at: str
+    ) -> tuple[BatchDraft, list[Security]]:
+        """受理后第一次结算一个来源：链接先停在待确认，其余按声明类型解析。"""
+        facts = SourceFacts(
+            batch_id=source.batch_id,
+            request_id=context.request_id,
+            position=source.position,
+            kind=source.declaration.kind,
+            name=source.declaration.name,
+            source_ref=source.archive_name,
+            source_digest=source.digest,
+            import_date=context.import_date,
+            received_at=context.received_at,
+        )
+        if not source.readable:
+            code = source.archive_error or "source-missing"
+            return self._draft_from_archive_error(facts, completed_at, code), []
+        content = source.content or b""
+        if facts.kind == LINK_KIND:
+            return self._draft_awaiting_link(facts, completed_at, _decode_link(content, facts.name)), []
+        try:
+            outcome = self._parse(facts.kind, content, facts.name)
+        except Rejected as rejected:
+            return self._draft_from_rejection(facts, completed_at, rejected), []
+        return self._draft_from_outcome(facts, completed_at, outcome)
+
+    def _publish_into(
+        self, conn: sqlite3.Connection, draft: BatchDraft, recognized: list[Security]
+    ) -> BatchDraft:
+        """发布候选与每日入选，并把发布影响回填到逐股明细（同一事务内）。"""
+        if draft.status not in (STATUS_PUBLISHED, STATUS_ALL_UNKNOWN) or not draft.stocks:
+            return draft
+        published = publish_selections(
+            conn,
+            securities=recognized,
+            batch_id=draft.batch_id,
+            import_date=draft.import_date,
+            published_at=draft.completed_at or draft.received_at,
+        )
+        return replace(
+            draft,
+            stocks=tuple(
+                replace(stock, effect=published.effects.get(stock.security_id or ""))
+                if stock.security_id is not None and stock.outcome == OUTCOME_IMPORTED
+                else stock
+                for stock in draft.stocks
+            ),
+            new_count=published.counts.new,
+            merged_count=published.counts.merged,
+            reopened_count=published.counts.reopened,
+        )
 
     def _write_receipt(self, conn: sqlite3.Connection, context: SettleContext, result: dict[str, Any]) -> None:
         """回执与业务事实同事务：调用方必须传入当前事务的连接。"""
@@ -444,85 +516,99 @@ class ImportService:
             result=result,
         )
 
-    def _draft(
+    def _base_draft(
+        self, facts: SourceFacts, completed_at: str, *, resolved: dict[str, Any] | None = None
+    ) -> BatchDraft:
+        """一个批次的公共事实；具体状态与计数由各自的 `_draft_from_*` 填。"""
+        return BatchDraft(
+            batch_id=facts.batch_id,
+            request_id=facts.request_id,
+            position=facts.position,
+            kind=facts.kind,
+            name=facts.name,
+            source_ref=facts.source_ref,
+            source_digest=facts.source_digest,
+            import_date=facts.import_date,
+            received_at=facts.received_at,
+            completed_at=completed_at,
+            status=STATUS_REJECTED,
+            declared_total=None,
+            parsed_count=0,
+            unique_count=0,
+            recognized_count=0,
+            skipped_count=0,
+            new_count=0,
+            merged_count=0,
+            reopened_count=0,
+            error_code=None,
+            error_message=None,
+            resolved=resolved or {},
+        )
+
+    def _draft_from_archive_error(self, facts: SourceFacts, completed_at: str, code: str) -> BatchDraft:
+        return replace(
+            self._base_draft(facts, completed_at),
+            status=STATUS_REJECTED,
+            error_code=code,
+            error_message=ARCHIVE_ERRORS[code],
+        )
+
+    def _draft_awaiting_link(self, facts: SourceFacts, completed_at: str, url: str) -> BatchDraft:
+        """链接来源已受理，但自动读取（工单 04）之前要先把这次结果里的代码补录进来。"""
+        return replace(
+            self._base_draft(facts, completed_at),
+            status=STATUS_AWAITING_CONFIRMATION,
+            error_code="link-needs-codes",
+            error_message="链接来源需要补录代码后才能发布",
+            structure={"kind": LINK_KIND, "url": clip_for_display(url), "mode": "补录"},
+            selection={"kind": LINK_KIND, "needs": "codes", "url": clip_for_display(url)},
+        )
+
+    def _draft_from_rejection(self, facts: SourceFacts, completed_at: str, rejected: Rejected) -> BatchDraft:
+        """需要选择时停在待选择；普通失败落成被拒批次。"""
+        selection = rejected.selection()
+        return replace(
+            self._base_draft(facts, completed_at),
+            status=STATUS_AWAITING_SELECTION if selection is not None else STATUS_REJECTED,
+            error_code=rejected.code,
+            error_message=rejected.message,
+            structure=rejected.structure,
+            selection=selection,
+        )
+
+    def _draft_from_outcome(
         self,
-        context: SettleContext,
-        source: AcceptedSource,
+        facts: SourceFacts,
         completed_at: str,
+        outcome: ParseOutcome,
+        *,
+        resolved: dict[str, Any] | None = None,
+        extra_structure: dict[str, str] | None = None,
     ) -> tuple[BatchDraft, list[Security]]:
-        """把来源内容变成待落库的批次事实；解析与识别都在事务外完成。"""
-        common = {
-            "batch_id": source.batch_id,
-            "request_id": context.request_id,
-            "position": source.position,
-            "kind": source.declaration.kind,
-            "name": source.declaration.name,
-            "source_ref": source.archive_name,
-            "source_digest": source.digest,
-            "import_date": context.import_date,
-            "received_at": context.received_at,
-            "completed_at": completed_at,
-        }
-        empty_counts: dict[str, Any] = {
-            "declared_total": None,
-            "parsed_count": 0,
-            "unique_count": 0,
-            "recognized_count": 0,
-            "skipped_count": 0,
-            "new_count": 0,
-            "merged_count": 0,
-            "reopened_count": 0,
-        }
-
-        if not source.readable:
-            code = source.archive_error or "source-missing"
-            return (
-                BatchDraft(
-                    **common,
-                    **empty_counts,
-                    status=STATUS_REJECTED,
-                    error_code=code,
-                    error_message=ARCHIVE_ERRORS[code],
-                ),
-                [],
-            )
-
-        try:
-            outcome = self._parse(source)
-        except Rejected as rejected:
-            return (
-                BatchDraft(
-                    **common,
-                    **empty_counts,
-                    status=STATUS_AWAITING_SELECTION if isinstance(rejected, AmbiguousColumns) else STATUS_REJECTED,
-                    error_code=rejected.code,
-                    error_message=rejected.message,
-                    structure=rejected.structure,
-                ),
-                [],
-            )
-
+        """把读出来的候选变成待落库的批次事实：真实零结果、无代码、全未识别各自可辨认。"""
+        structure = {**outcome.structure, **(extra_structure or {})}
+        base = self._base_draft(facts, completed_at, resolved=resolved)
         if outcome.declared_total == 0:
             return (
-                BatchDraft(
-                    **common,
-                    **{**empty_counts, "declared_total": 0},
+                replace(
+                    base,
                     status=STATUS_EMPTY,
+                    declared_total=0,
                     error_code="empty-source",
                     error_message="来源没有任何记录（真实零结果）",
-                    structure=outcome.structure,
+                    structure=structure,
                 ),
                 [],
             )
         if not outcome.candidates:
             return (
-                BatchDraft(
-                    **common,
-                    **{**empty_counts, "declared_total": outcome.declared_total},
+                replace(
+                    base,
                     status=STATUS_REJECTED,
+                    declared_total=outcome.declared_total,
                     error_code="no-codes",
                     error_message="未从来源中解析出任何股票代码",
-                    structure=outcome.structure,
+                    structure=structure,
                 ),
                 [],
             )
@@ -531,38 +617,40 @@ class ImportService:
         skipped = sum(1 for stock in stocks if stock.outcome == OUTCOME_SKIPPED)
         all_unknown = not recognized
         return (
-            BatchDraft(
-                **common,
-                **{
-                    **empty_counts,
-                    "declared_total": outcome.declared_total,
-                    "parsed_count": len(outcome.candidates),
-                    "unique_count": len(recognized) + skipped,
-                    "recognized_count": len(recognized),
-                    "skipped_count": skipped,
-                },
+            replace(
+                base,
                 status=STATUS_ALL_UNKNOWN if all_unknown else STATUS_PUBLISHED,
+                declared_total=outcome.declared_total,
+                parsed_count=len(outcome.candidates),
+                unique_count=len(recognized) + skipped,
+                recognized_count=len(recognized),
+                skipped_count=skipped,
                 error_code="all-securities-unknown" if all_unknown else None,
                 error_message="未导入任何股票：全部未识别" if all_unknown else None,
                 stocks=stocks,
-                structure=outcome.structure,
+                structure=structure,
             ),
             recognized,
         )
 
-    def _parse(self, source: AcceptedSource) -> ParseOutcome:
+    def _parse(
+        self, kind: str, content: bytes, name: str, options: ParseOptions | None = None
+    ) -> ParseOutcome:
         """按声明类型解析；解析器之外的意外异常也收敛成该来源的失败。"""
-        kind = source.declaration.kind
         if kind not in SUPPORTED_KINDS:
             raise UnsupportedFormat(
-                f"暂不支持的来源格式 {kind!r}；本版本先支持 CSV（文本、XLSX 与链接在后续工单提供）"
+                f"暂不支持的来源格式 {kind!r}；支持 CSV、文本、XLSX 与链接来源"
             )
         try:
-            return parse_csv(source.content or b"", source_name=source.declaration.name)
+            if kind == "csv":
+                return parse_csv(content, source_name=name, options=options)
+            if kind == "text":
+                return parse_text(content, source_name=name, options=options)
+            return parse_xlsx(content, source_name=name, options=options)
         except Rejected:
             raise
         except Exception as error:  # noqa: BLE001 - 解析器意外异常不能拖垮同一请求的其他来源
-            raise ParseFailed(f"{source.declaration.name} 读取失败：{type(error).__name__}") from error
+            raise ParseFailed(f"{name} 读取失败：{type(error).__name__}") from error
 
     def _classify(
         self, candidates: tuple[ParsedCandidate, ...]
@@ -597,6 +685,151 @@ class ImportService:
                 BatchStock(**common, outcome=OUTCOME_IMPORTED, security_id=security.security_id)
             )
         return tuple(stocks), recognized
+
+    # --- 批次内确认与重试 ---
+
+    def resolve(
+        self, *, request_id: str, actor_id: str, fingerprint: str, payload: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        """选工作表、选代码列或补录链接代码：在原批次内继续，沿用原来源与导入日。"""
+        batch_id, sheet, column_index, codes = _read_resolve_input(payload)
+        return self._act(
+            request_id=request_id,
+            actor_id=actor_id,
+            fingerprint=fingerprint,
+            now=now,
+            batch_id=batch_id,
+            action="resolve",
+            sheet=sheet,
+            column_index=column_index,
+            codes=codes,
+        )
+
+    def retry(
+        self, *, request_id: str, actor_id: str, fingerprint: str, payload: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        """从受理时保留的原件重试一个被拒绝的批次。"""
+        batch_id = _read_batch_id(payload, field="batchId")
+        return self._act(
+            request_id=request_id,
+            actor_id=actor_id,
+            fingerprint=fingerprint,
+            now=now,
+            batch_id=batch_id,
+            action="retry",
+            sheet=None,
+            column_index=None,
+            codes=None,
+        )
+
+    def _act(
+        self,
+        *,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        now: datetime,
+        batch_id: str,
+        action: str,
+        sheet: str | None,
+        column_index: int | None,
+        codes: str | None,
+    ) -> dict[str, Any]:
+        """一个批次动作：解析在事务外，批次事实与回执在同一事务里提交。"""
+        conn = self._storage.connection
+        batch = store.get_batch(conn, batch_id)
+        if batch is None:
+            raise DomainError(protocol.ERR_NOT_FOUND, f"没有批次 {batch_id!r}")
+        _assert_action_state(batch, action)
+        source = store.get_source(conn, batch["requestId"], batch["position"])
+        if source is None:
+            raise DomainError(protocol.ERR_NOT_FOUND, "受理记录里找不到这份来源；请把同一份文件作为新的来源重新提交")
+        content, archive_error = self._read_archive(source["archiveName"])
+        if content is None:
+            raise DomainError(
+                protocol.ERR_STATE_CONFLICT,
+                f"{ARCHIVE_ERRORS[archive_error or 'source-missing']}；"
+                "用新的请求重新选择同一份文件导入这一份即可，其他来源不受影响",
+            )
+
+        resolved = dict(batch["resolved"] or {})
+        options = dict(resolved.get("options") or {})
+        if sheet is not None:
+            options["sheet"] = sheet
+        if column_index is not None:
+            options["code_column"] = column_index
+        lines = _code_lines(codes) if codes is not None else []
+        if batch["kind"] == LINK_KIND and not lines:
+            raise DomainError(
+                protocol.ERR_INVALID_INPUT, "链接来源需要把这次查询结果里的代码补录进来后才能发布"
+            )
+        if action == "resolve" and batch["kind"] != LINK_KIND and sheet is None and column_index is None:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "需要选择工作表或代码列")
+        resolved = _record_step(
+            resolved,
+            action=action,
+            request_id=request_id,
+            now=now,
+            sheet=sheet,
+            column_index=column_index,
+            lines=lines,
+        )
+
+        facts = SourceFacts(
+            batch_id=batch["batchId"],
+            request_id=batch["requestId"],
+            position=batch["position"],
+            kind=batch["kind"],
+            name=batch["name"],
+            source_ref=batch["sourceRef"],
+            source_digest=batch["sourceDigest"],
+            import_date=batch["importDate"],
+            received_at=batch["receivedAt"],
+        )
+        completed_at = utc_stamp(now)
+        parse_kind = "text" if lines else batch["kind"]
+        parse_content = "\n".join(lines).encode("utf-8") if lines else content
+        parse_name = f"{batch['name']}（补录代码）" if lines else batch["name"]
+        extra = {"supplemented": "true"} if lines else None
+        try:
+            outcome = self._parse(parse_kind, parse_content, parse_name, ParseOptions(**options))
+        except Rejected as rejected:
+            draft = replace(self._draft_from_rejection(facts, completed_at, rejected), resolved=resolved)
+            recognized: list[Security] = []
+        else:
+            draft, recognized = self._draft_from_outcome(
+                facts, completed_at, outcome, resolved=resolved, extra_structure=extra
+            )
+
+        with self._storage.transaction() as write_conn:
+            draft = self._publish_into(write_conn, draft, recognized)
+            store.update_batch(write_conn, draft)
+            updated = store.get_batch(write_conn, batch_id) or {}
+            result = self._action_result(action, request_id, updated)
+            Storage.record_receipt_in(
+                write_conn,
+                request_id=request_id,
+                command_name=RETRY_COMMAND if action == "retry" else RESOLVE_COMMAND,
+                actor_id=actor_id,
+                status="committed",
+                created_at=completed_at,
+                fingerprint=fingerprint,
+                result=result,
+            )
+        return result
+
+    def _action_result(self, action: str, request_id: str, batch: dict[str, Any]) -> dict[str, Any]:
+        """批次动作的回执结果：实际状态、原导入日与下一步；逐股明细另行读取。"""
+        summary = {**self._summary(batch), "selection": batch["selection"] or None, "resolved": batch["resolved"] or {}}
+        return {
+            "action": action,
+            "requestId": request_id,
+            "batchId": batch["batchId"],
+            "importDate": batch["importDate"],
+            "outcome": "awaiting" if batch["status"] in AWAITING_STATUSES else "resolved",
+            "batch": summary,
+            "nextStep": summary["nextStep"],
+        }
 
     # --- 读取 ---
 
@@ -648,6 +881,9 @@ class ImportService:
         detail["stockTotal"] = total
         detail["limit"] = limit
         detail["offset"] = offset
+        # 待选择/待确认的选项与最小预览、以及已经确认过的实际选择，只在明细里给出。
+        detail["selection"] = batch["selection"] or None
+        detail["resolved"] = batch["resolved"] or {}
         return detail
 
     def list_requests(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -763,6 +999,10 @@ class ImportService:
                 else {"code": batch["errorCode"], "message": batch["errorMessage"] or ""}
             ),
             "detailAvailable": batch["parsedCount"] > 0,
+            # 被拒绝但原件还在的批次可以从原件重试；原件丢失或被改写只能作为新来源重新提交。
+            "retryable": batch["status"] == STATUS_REJECTED
+            and bool(batch["sourceRef"])
+            and (batch["errorCode"] or "") not in UNRETRYABLE_ARCHIVE_ERRORS,
             "nextStep": _batch_next_step(batch),
         }
 
@@ -865,6 +1105,91 @@ class ImportService:
         return declarations
 
 
+def _decode_link(content: bytes, name: str) -> str:
+    """链接来源的原件就是那一行 URL；解不开时留空，由界面提示重新提交。"""
+    try:
+        return decode_bytes(content).text.strip()
+    except Rejected:
+        return ""
+
+
+def _code_lines(codes: str) -> list[str]:
+    """补录/交接的代码行：去掉空行与首尾空白；前导零原样保留。"""
+    return [line.strip() for line in codes.replace("\r\n", "\n").splitlines() if line.strip()]
+
+
+def _read_batch_id(payload: dict[str, Any], *, field: str = "batchId") -> str:
+    value = payload.get(field)
+    if not isinstance(value, str) or not value:
+        raise DomainError(protocol.ERR_INVALID_INPUT, f"{field} 必须是非空字符串")
+    return value
+
+
+def _read_resolve_input(payload: dict[str, Any]) -> tuple[str, str | None, int | None, str | None]:
+    """确认动作的入参：批次身份 + 工作表名 / 代码列下标 / 补录代码（三者至少一个）。"""
+    batch_id = _read_batch_id(payload)
+    sheet = payload.get("sheet")
+    if sheet is not None and (not isinstance(sheet, str) or not sheet.strip()):
+        raise DomainError(protocol.ERR_INVALID_INPUT, "sheet 必须是非空字符串（工作表名）")
+    column_index = payload.get("columnIndex")
+    if column_index is not None:
+        if isinstance(column_index, bool) or not isinstance(column_index, int) or not 0 <= column_index <= 1_000:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "columnIndex 必须是 0 起、不超过 1000 的整数")
+    codes = payload.get("codes")
+    if codes is not None:
+        if not isinstance(codes, str) or not codes.strip():
+            raise DomainError(protocol.ERR_INVALID_INPUT, "codes 必须是非空字符串")
+        if len(codes) > MAX_DRAFT_CHARS:
+            raise DomainError(protocol.ERR_INVALID_INPUT, f"补录代码最多 {MAX_DRAFT_CHARS} 个字符")
+        if len(_code_lines(codes)) > MAX_CODE_LINES:
+            raise DomainError(protocol.ERR_INVALID_INPUT, f"补录代码最多 {MAX_CODE_LINES} 行")
+    return batch_id, (sheet.strip() if isinstance(sheet, str) else None), column_index, codes
+
+
+def _assert_action_state(batch: dict[str, Any], action: str) -> None:
+    """只有待选择/待确认的批次可以确认，只有被拒绝的批次可以从原件重试。"""
+    if action == "retry":
+        if batch["status"] != STATUS_REJECTED:
+            raise DomainError(
+                protocol.ERR_STATE_CONFLICT,
+                f"批次当前状态为 {batch['status']}；只有被拒绝的批次可以从保留的原件重试",
+            )
+        return
+    if batch["status"] not in AWAITING_STATUSES:
+        raise DomainError(
+            protocol.ERR_STATE_CONFLICT,
+            f"批次当前状态为 {batch['status']}；只有待选择或待确认的批次需要确认",
+        )
+
+
+def _record_step(
+    resolved: dict[str, Any],
+    *,
+    action: str,
+    request_id: str,
+    now: datetime,
+    sheet: str | None,
+    column_index: int | None,
+    lines: list[str],
+) -> dict[str, Any]:
+    """把这次的实际选择记到批次上：选项累积，步骤只留最近几次（一帧装得下）。"""
+    options = dict(resolved.get("options") or {})
+    if sheet is not None:
+        options["sheet"] = sheet
+    if column_index is not None:
+        options["code_column"] = column_index
+    step: dict[str, Any] = {"action": action, "at": utc_stamp(now), "requestId": request_id}
+    if sheet is not None:
+        step["sheet"] = sheet
+    if column_index is not None:
+        step["codeColumn"] = column_index
+    if lines:
+        step["codeLines"] = len(lines)
+        step["codesDigest"] = sha256_text(canonical_json(lines))[:12]
+    steps = (list(resolved.get("steps") or []) + [step])[-MAX_RESOLVE_STEPS:]
+    return {"options": options, "steps": steps}
+
+
 def _batch_next_step(batch: dict[str, Any]) -> str:
     """批次结果页的下一步：每句话都要说清现在是什么、用户能做什么。"""
     status = batch["status"]
@@ -878,17 +1203,24 @@ def _batch_next_step(batch: dict[str, Any]) -> str:
         return "来源里没有任何记录（真实零结果）；这个来源不用处理，可以继续提交其他来源。"
     if status == STATUS_ALL_UNKNOWN:
         return "来源里的代码都不在权威证券名单中；核对代码列后重新选择文件提交。"
+    if status == STATUS_AWAITING_CONFIRMATION:
+        return (
+            "链接来源已受理，链接本身保存在原件里；"
+            "把这次查询结果里的代码补录进来并确认后，会按原导入日期发布。"
+        )
     if status == STATUS_AWAITING_SELECTION:
-        return f"{batch['errorMessage']}；请只保留一列股票代码后重新提交。"
+        return f"{batch['errorMessage']}；在批次里确认工作表或代码列后会原批次继续，沿用原来源与导入日。"
     if batch["errorCode"] in ARCHIVE_ERRORS:
         return _archive_next_step(batch["errorCode"], batch["errorMessage"])
+    if batch["sourceRef"]:
+        return f"{batch['errorMessage']}；可以从保留的原件重试这个来源，其他来源不受影响。"
     return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
 
 
 def _archive_next_step(code: str, message: str) -> str:
     if code == "source-unreadable":
         return (
-            f"{message}；先关掉占用这份文件的程序，再重新选择同一份文件提交，"
+            f"{message}；关掉占用这份文件的程序后，可以从原件重试这一份，"
             "这次提交的其他来源不受影响。"
         )
     # 失败批次已结算，按原身份重放只会读回这条结论。
@@ -908,6 +1240,7 @@ def _request_next_step(batches: list[dict[str, Any]], accepted_count: int) -> st
         (STATUS_ALL_UNKNOWN, "全部未识别"),
         (STATUS_REJECTED, "被拒绝"),
         (STATUS_AWAITING_SELECTION, "待选择代码列"),
+        (STATUS_AWAITING_CONFIRMATION, "待确认"),
     )
     tallies: dict[str, int] = {}
     for batch in batches:

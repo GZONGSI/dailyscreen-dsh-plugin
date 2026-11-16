@@ -17,10 +17,27 @@ export function statusStyle(status: ImportStatus): { label: string; tone: LabelT
     case 'all_unknown':
       return { label: '全部未识别', tone: 'warn' }
     case 'awaiting_selection':
-      return { label: '待选择代码列', tone: 'warn' }
+      return { label: '待选择', tone: 'warn' }
+    case 'awaiting_confirmation':
+      return { label: '待确认', tone: 'warn' }
     case 'rejected':
     default:
       return { label: '已被拒绝', tone: 'error' }
+  }
+}
+
+/** 来源类型 → 中文。 */
+export function kindLabel(kind: string): string {
+  switch (kind) {
+    case 'text':
+      return '文本'
+    case 'xlsx':
+      return 'XLSX'
+    case 'link':
+      return '链接'
+    case 'csv':
+    default:
+      return 'CSV'
   }
 }
 

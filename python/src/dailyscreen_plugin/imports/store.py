@@ -19,8 +19,12 @@ from .models import (
     clip_read_as,
 )
 
+#: 每个数据目录只有一份导入草稿：它是"选股结果交接"的落点，也是用户正在编辑的那份。
+DRAFT_ID = "default"
+
 
 def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "batchId": row["batch_id"],
         "requestId": row["request_id"],
@@ -48,6 +52,8 @@ def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
         "completedAt": row["completed_at"],
         # 读法里的值同样来自来源（例如代码列表头）：旧批次也要按回显上限读回。
         "readAs": clip_read_as(json.loads(row["structure_json"] or "{}")),
+        "selection": json.loads(row["selection_json"] or "{}") if "selection_json" in keys else {},
+        "resolved": json.loads(row["resolved_json"] or "{}") if "resolved_json" in keys else {},
     }
 
 
@@ -138,6 +144,98 @@ def archive_names(conn: sqlite3.Connection) -> set[str]:
     return {str(row["archive_name"]) for row in rows}
 
 
+def get_source(conn: sqlite3.Connection, request_id: str, position: int) -> dict[str, Any] | None:
+    """受理记录里的一份来源：类型、名称、原件文件名与内容摘要。"""
+    row = conn.execute(
+        "SELECT position, kind, source_name, staging_id, content_digest, archive_name"
+        " FROM import_sources WHERE request_id = ? AND position = ?",
+        (request_id, position),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "position": row["position"],
+        "declaration": SourceDeclaration(
+            kind=row["kind"], name=row["source_name"], staging_id=row["staging_id"]
+        ),
+        "digest": row["content_digest"],
+        "archiveName": row["archive_name"],
+    }
+
+
+# --- 草稿与交接 ---
+
+
+def get_draft(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT body, revision, updated_at FROM import_drafts WHERE draft_id = ?", (DRAFT_ID,)
+    ).fetchone()
+    if row is None:
+        return None
+    return {"body": row["body"], "revision": int(row["revision"]), "updatedAt": row["updated_at"]}
+
+
+def put_draft(conn: sqlite3.Connection, *, body: str, revision: int, updated_at: str) -> None:
+    conn.execute(
+        "INSERT INTO import_drafts (draft_id, body, revision, updated_at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(draft_id) DO UPDATE SET body = excluded.body,"
+        " revision = excluded.revision, updated_at = excluded.updated_at",
+        (DRAFT_ID, body, revision, updated_at),
+    )
+
+
+def insert_handoff(
+    conn: sqlite3.Connection, *, handoff_id: str, source: str, codes: list[str], created_at: str
+) -> None:
+    conn.execute(
+        "INSERT INTO import_handoffs (handoff_id, source, codes, created_at) VALUES (?, ?, ?, ?)",
+        (handoff_id, source, json.dumps(codes, ensure_ascii=False), created_at),
+    )
+
+
+def _handoff_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "handoffId": row["handoff_id"],
+        "source": row["source"],
+        "codes": json.loads(row["codes"]),
+        "createdAt": row["created_at"],
+        "appliedAt": row["applied_at"],
+        "appliedMode": row["applied_mode"],
+        "appliedRevision": row["applied_revision"],
+    }
+
+
+def get_handoff(conn: sqlite3.Connection, handoff_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM import_handoffs WHERE handoff_id = ?", (handoff_id,)
+    ).fetchone()
+    return None if row is None else _handoff_row(row)
+
+
+def pending_handoff(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """最近一次还没处理的交接；有它就说明用户需要决定怎么处理新交接。"""
+    row = conn.execute(
+        "SELECT * FROM import_handoffs WHERE applied_at IS NULL"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1"
+    ).fetchone()
+    return None if row is None else _handoff_row(row)
+
+
+def mark_handoff_applied(
+    conn: sqlite3.Connection,
+    handoff_id: str,
+    *,
+    mode: str,
+    revision: int,
+    applied_at: str,
+) -> None:
+    conn.execute(
+        "UPDATE import_handoffs SET applied_at = ?, applied_mode = ?, applied_revision = ?"
+        " WHERE handoff_id = ? AND applied_at IS NULL",
+        (applied_at, mode, revision, handoff_id),
+    )
+
+
 def verified_uploads(conn: sqlite3.Connection, request_id: str) -> set[tuple[int, str]]:
     rows = conn.execute(
         "SELECT position, staging_id FROM import_verified_uploads WHERE request_id = ?",
@@ -155,14 +253,59 @@ def record_verified_uploads(
     )
 
 
+def _structure_json(value: dict[str, Any] | None) -> str:
+    return json.dumps(value or {}, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _batch_values(draft: BatchDraft) -> tuple[Any, ...]:
+    """批次行里会随解析/确认变化的那些字段（insert 与 update 共用同一个顺序）。"""
+    return (
+        draft.status,
+        draft.declared_total,
+        draft.parsed_count,
+        draft.unique_count,
+        draft.recognized_count,
+        draft.skipped_count,
+        draft.new_count,
+        draft.merged_count,
+        draft.reopened_count,
+        draft.error_code,
+        draft.error_message,
+        draft.completed_at,
+        draft.source_digest,
+        _structure_json(draft.structure),
+        _structure_json(draft.selection),
+        _structure_json(draft.resolved),
+    )
+
+
+_BATCH_MUTABLE_COLUMNS = (
+    "status",
+    "declared_total",
+    "parsed_count",
+    "unique_count",
+    "recognized_count",
+    "skipped_count",
+    "new_count",
+    "merged_count",
+    "reopened_count",
+    "error_code",
+    "error_message",
+    "completed_at",
+    "content_digest",
+    "structure_json",
+    "selection_json",
+    "resolved_json",
+)
+
+
 def insert_batch(conn: sqlite3.Connection, draft: BatchDraft) -> None:
     conn.execute(
         "INSERT INTO import_batches"
-        " (batch_id, request_id, position, source_kind, source_name, source_ref, content_digest,"
-        "  import_date, received_at, status, declared_total, parsed_count, unique_count,"
-        "  recognized_count, skipped_count, new_count, merged_count, reopened_count, error_code,"
-        "  error_message, completed_at, structure_json)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " (batch_id, request_id, position, source_kind, source_name, source_ref,"
+        "  import_date, received_at,"
+        f"  {', '.join(_BATCH_MUTABLE_COLUMNS)})"
+        f" VALUES ({', '.join('?' for _ in range(8 + len(_BATCH_MUTABLE_COLUMNS)))})",
         (
             draft.batch_id,
             draft.request_id,
@@ -170,24 +313,26 @@ def insert_batch(conn: sqlite3.Connection, draft: BatchDraft) -> None:
             draft.kind,
             draft.name,
             draft.source_ref,
-            draft.source_digest,
             draft.import_date,
             draft.received_at,
-            draft.status,
-            draft.declared_total,
-            draft.parsed_count,
-            draft.unique_count,
-            draft.recognized_count,
-            draft.skipped_count,
-            draft.new_count,
-            draft.merged_count,
-            draft.reopened_count,
-            draft.error_code,
-            draft.error_message,
-            draft.completed_at,
-            json.dumps(draft.structure, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+            *_batch_values(draft),
         ),
     )
+    _write_batch_stocks(conn, draft)
+
+
+def update_batch(conn: sqlite3.Connection, draft: BatchDraft) -> None:
+    """在原批次内确认/重试：沿用原批次身份、来源与导入日，只改这次真的读出来的结果。"""
+    assignments = ", ".join(f"{column} = ?" for column in _BATCH_MUTABLE_COLUMNS)
+    conn.execute(
+        f"UPDATE import_batches SET {assignments} WHERE batch_id = ?",
+        (*_batch_values(draft), draft.batch_id),
+    )
+    conn.execute("DELETE FROM batch_stocks WHERE batch_id = ?", (draft.batch_id,))
+    _write_batch_stocks(conn, draft)
+
+
+def _write_batch_stocks(conn: sqlite3.Connection, draft: BatchDraft) -> None:
     conn.executemany(
         "INSERT INTO batch_stocks"
         " (batch_id, row_no, position, label, raw_code, normalized_code, outcome, security_id, reason, effect)"

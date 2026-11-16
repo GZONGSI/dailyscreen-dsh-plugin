@@ -36,7 +36,9 @@
     "icon.svg",
     "locale/*.json",
     "resources/**/*.json",
-    "resources/samples/**/*.csv"
+    "resources/samples/**/*.csv",
+    "resources/samples/**/*.txt",
+    "resources/samples/**/*.xlsx"
   ],
   "scripts": {
     "setup": "pnpm install && npm run python:prepare",

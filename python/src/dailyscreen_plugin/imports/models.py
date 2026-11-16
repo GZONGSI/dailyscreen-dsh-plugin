@@ -7,12 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-#: 批次状态。四态之外另有"待选择"（本版本只解析 CSV，歧义留给确认入口）。
+#: 批次状态。四态之外另有"待选择"（多个工作表/代码列）与"待确认"（链接来源补录）。
 STATUS_PUBLISHED = "published"
 STATUS_EMPTY = "empty"
 STATUS_ALL_UNKNOWN = "all_unknown"
 STATUS_REJECTED = "rejected"
 STATUS_AWAITING_SELECTION = "awaiting_selection"
+STATUS_AWAITING_CONFIRMATION = "awaiting_confirmation"
+
+#: 需要用户在原批次里做一次选择才能继续的状态。
+AWAITING_STATUSES = (STATUS_AWAITING_SELECTION, STATUS_AWAITING_CONFIRMATION)
 
 #: 批次内逐行结果。
 OUTCOME_IMPORTED = "imported"
@@ -36,6 +40,18 @@ MAX_STOCK_PAGE = 500
 
 #: 最近批次列表的上限。
 MAX_RECENT_BATCHES = 50
+
+#: 待选择时给用户看的选项与预览上限：一帧要装得下，选项只列举真正可选的那些。
+MAX_SELECTION_OPTIONS = 20
+MAX_PREVIEW_ROWS = 5
+MAX_PREVIEW_COLUMNS = 12
+
+#: 一次补录/草稿的代码行数与正文字符上限：够用又不会把一帧撑爆。
+MAX_CODE_LINES = 5_000
+MAX_DRAFT_CHARS = 50_000
+
+#: 一个批次的解析选项累积条目上限（先选工作表、再选代码列）。
+MAX_RESOLVE_STEPS = 5
 
 
 #: 回显来源文本的上限：一整页明细要装得进一帧，完整内容以保存的原件为准。
@@ -75,6 +91,18 @@ class ParseOutcome:
     candidates: tuple[ParsedCandidate, ...]
     declared_total: int
     structure: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ParseOptions:
+    """用户在批次内确认过的解析选项：工作表名与代码列下标（0 起）。
+
+    同一批次里可以先选工作表、再选代码列；每次确认都把已选的选项累积下来，
+    所以"原件 + 累积选项"才是这一批次当前的实际读法。
+    """
+
+    sheet: str | None = None
+    code_column: int | None = None
 
 
 @dataclass(frozen=True)
@@ -153,3 +181,7 @@ class BatchDraft:
     stocks: tuple[BatchStock, ...] = ()
     #: 实际读法（编码/分隔符/代码列/是否有表头），供结果页与问题定位核对。
     structure: dict[str, str] = field(default_factory=dict)
+    #: 需要用户选择时的选项与最小预览（工作表/代码列/补录链接代码）。
+    selection: dict | None = None
+    #: 已经确认过的解析选项与确认记录：确认沿用原来源与导入日，只记录实际选择。
+    resolved: dict = field(default_factory=dict)

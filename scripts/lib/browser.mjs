@@ -6,13 +6,19 @@
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 
 import { requestBytes, requestJson, waitFor } from './isolation.mjs'
-import { SAMPLE_POOL, SAMPLE_WATCHLIST } from './import-check.mjs'
+import {
+  SAMPLE_LINK,
+  SAMPLE_POOL,
+  SAMPLE_WATCHLIST,
+  SAMPLE_XLSX_FORMULA,
+  SAMPLE_XLSX_SHEETS,
+} from './import-check.mjs'
 
 /** 轮询到第一个真值并把它返回（`isolation.mjs` 的 `waitFor` 只回布尔）。 */
 async function poll(predicate, timeoutMs, intervalMs = 250) {
@@ -303,7 +309,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(await waitForText('正在上传 1/1'), `${label}：第二份文件还在上传`)
       const actionsLocked = await evaluate(`(() => {
         const buttons = [...document.querySelectorAll('button')]
-        return buttons.find((el) => el.innerText.trim() === '选择 CSV 文件')?.disabled === true &&
+        return buttons.find((el) => el.innerText.trim() === '选择文件')?.disabled === true &&
           buttons.find((el) => el.innerText.trim().startsWith('提交导入'))?.disabled === true
       })()`)
       assert(actionsLocked === true, `${label}：上传结束前选择和提交均不可用`)
@@ -525,6 +531,247 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       30_000,
     )
     assert(queueRow === true, `${label}：候选队列里能看到本次导入的证券（000001 平安银行）`)
+
+    // —— 批次内确认与代码草稿（真实点击） ——
+    const backToImport = await evaluate(`(() => {
+      const tab = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '导入')
+      if (tab === undefined) return 'missing'
+      tab.click()
+      return 'clicked'
+    })()`)
+    assert(backToImport === 'clicked', `${label}：可以切回导入工作区（${backToImport}）`)
+
+    const setTextArea = (selector, value) =>
+      evaluate(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)})
+        if (element === null) return 'missing'
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+        setter.call(element, ${JSON.stringify(value)})
+        element.dispatchEvent(new Event('input', { bubbles: true }))
+        return element.value
+      })()`)
+    const textAreaValue = (selector) =>
+      evaluate(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)})
+        return element === null ? null : element.value
+      })()`)
+    const clickButton = (text) =>
+      evaluate(`(() => {
+        const target = ${JSON.stringify(text)}
+        const buttons = [...document.querySelectorAll('button')]
+        const button = buttons.find((el) => (el.innerText ?? '').trim().includes(target))
+        if (button === undefined) {
+          const labels = buttons.map((el) => (el.innerText ?? '').trim().slice(0, 40)).filter((line) => line !== '')
+          return 'missing: ' + labels.slice(0, 16).join(' | ') + ' ## ' + document.body.innerText.slice(0, 400)
+        }
+        if (button.disabled) return 'disabled: ' + (button.innerText ?? '').trim().slice(0, 40)
+        button.click()
+        return 'clicked'
+      })()`)
+    const detailText = () =>
+      evaluate(`(() => {
+        const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('读取方式'))
+        return cards.length === 0 ? null : cards[cards.length - 1].innerText
+      })()`)
+
+    // 一份多工作表 + 多代码列的 XLSX、一份链接来源和一份公式无缓存的 XLSX：经正式入口提交。
+    const chainName = path.basename(SAMPLE_XLSX_SHEETS)
+    const formulaName = path.basename(SAMPLE_XLSX_FORMULA)
+    const stageBytes = async (name, kind, bytes) =>
+      requestBytes(
+        origin,
+        `/dailyscreen/api/staging?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`,
+        bytes,
+        cookie,
+      )
+    const chainStaged = await stageBytes(chainName, 'xlsx', readFileSync(SAMPLE_XLSX_SHEETS))
+    const formulaStaged = await stageBytes(formulaName, 'xlsx', readFileSync(SAMPLE_XLSX_FORMULA))
+    const linkStaged = await stageBytes('问财链接', 'link', Buffer.from(SAMPLE_LINK, 'utf8'))
+    assert(
+      [chainStaged, formulaStaged, linkStaged].every((staged) => staged.status === 200),
+      `${label}：确认用的三个来源已上传到暂存（${[chainStaged.status, formulaStaged.status, linkStaged.status].join('/')}）`,
+    )
+    const confirmRequestId = `browser-confirm-${Date.now()}`
+    const confirmSubmit = await requestJson(
+      origin,
+      '/dailyscreen/api/execute',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: confirmRequestId,
+          command: {
+            name: 'import.submit',
+            input: {
+              sources: [
+                { kind: 'xlsx', name: chainName, stagingId: chainStaged.body?.stagingId },
+                { kind: 'link', name: '问财链接', stagingId: linkStaged.body?.stagingId },
+                { kind: 'xlsx', name: formulaName, stagingId: formulaStaged.body?.stagingId },
+              ],
+            },
+          },
+        }),
+      },
+      cookie,
+    )
+    const confirmSources = confirmSubmit.body?.result?.sources ?? []
+    assert(
+      confirmSources.length === 3,
+      `${label}：确认用的三个来源已受理（${confirmSources.length || confirmSubmit.body?.error?.code}）`,
+    )
+    const confirmByName = new Map(confirmSources.map((source) => [source.name, source]))
+    const chainBatch = confirmByName.get(chainName)
+    const linkBatch = confirmByName.get('问财链接')
+    const formulaBatch = confirmByName.get(formulaName)
+    assert(
+      [chainBatch?.status, linkBatch?.status, formulaBatch?.status].join(',') ===
+        'awaiting_selection,awaiting_confirmation,rejected',
+      `${label}：确认用的来源分别停在待选择/待确认/被拒绝（${[chainBatch?.status, linkBatch?.status, formulaBatch?.status].join(' / ')}）`,
+    )
+
+    const refreshBatches = await clickButton('刷新结果')
+    assert(refreshBatches === 'clicked', `${label}：刷新最近批次列表（${refreshBatches}）`)
+    const openBatchById = async (batchId, name) => {
+      // 按批次 id 点开：同名文件可能有多个批次，按名字找会点到旧的；列表刷新是异步的，先等它出现。
+      const present = await poll(
+        () => evaluate(`document.querySelector('[data-batch-id="${batchId}"]') !== null`),
+        30_000,
+      )
+      assert(present === true, `${label}：刷新后最近批次里有 ${name}（${batchId.slice(0, 8)}…）`)
+      const result = await evaluate(`(() => {
+        const row = document.querySelector('[data-batch-id="${batchId}"]')
+        if (row === null) return 'missing'
+        row.click()
+        return 'clicked'
+      })()`)
+      assert(result === 'clicked', `${label}：最近批次里能点开 ${name}（${result}）`)
+      let title = null
+      const matched = await poll(async () => {
+        title = await readDetailTitle()
+        return title === name ? title : null
+      }, 30_000)
+      assert(matched === name, `${label}：选中的批次是 ${name}（实际 ${title ?? '没有明细卡片'}）`)
+    }
+
+    // 多工作表：先在批次里选工作表，再选代码列，最后看到发布结果。
+    await openBatchById(chainBatch.batchId, chainName)
+    const sheetOffered = await poll(() => evaluate(`document.body.innerText.includes('工作表「候选」')`), 30_000)
+    assert(sheetOffered === true, `${label}：待选择批次里列出了工作表选项（工作簿有多个非空工作表）`)
+    const previewShown = await poll(() => evaluate(`document.body.innerText.includes('只预览了前') || document.body.innerText.includes('候选')`), 30_000)
+    assert(previewShown === true, `${label}：待选择批次带最小预览`)
+    const sheetClicked = await clickButton('工作表「候选」')
+    assert(sheetClicked === 'clicked', `${label}：可以点选工作表「候选」（${sheetClicked}）`)
+    const columnOffered = await poll(() => evaluate(`document.body.innerText.includes('代码列「股票代码」')`), 30_000)
+    assert(columnOffered === true, `${label}：选了工作表后要求选代码列`)
+    const columnClicked = await clickButton('代码列「股票代码」')
+    assert(columnClicked === 'clicked', `${label}：可以点选代码列「股票代码」（${columnClicked}）`)
+    let chainText = null
+    const chainPublished = await poll(async () => {
+      chainText = await detailText()
+      return chainText !== null && chainText.includes('已发布') && chainText.includes('贵州茅台') ? chainText : null
+    }, 30_000)
+    assert(
+      chainPublished !== null,
+      `${label}：选完后在原批次发布并显示选中的股票（${String(chainText ?? '没有明细').slice(0, 500).replace(/\n/g, ' ⏎ ')}）`,
+    )
+    assert(
+      typeof chainText === 'string' && chainText.includes('工作表「候选」') && chainText.includes('代码列「股票代码」'),
+      `${label}：结果页写明这次实际选的工作表与代码列`,
+    )
+    const chainDate = await evaluate(`/导入日 \\d{4}-\\d{2}-\\d{2}/.test(document.body.innerText)`)
+    assert(chainDate === true, `${label}：确认沿用原导入日`)
+
+    // 链接来源：在原批次里补录代码后才发布。
+    await openBatchById(linkBatch.batchId, '问财链接')
+    const supplementOffered = await poll(
+      () => evaluate(`document.querySelector('textarea[aria-label="补录代码"]') !== null`),
+      30_000,
+    )
+    assert(supplementOffered === true, `${label}：链接批次提供补录代码的输入框`)
+    const supplemented = await setTextArea('textarea[aria-label="补录代码"]', '000001\n600000\n600519')
+    assert(supplemented === '000001\n600000\n600519', `${label}：可以在批次里补录链接代码（${supplemented}）`)
+    const supplementClicked = await clickButton('补录并发布')
+    assert(supplementClicked === 'clicked', `${label}：补录后可以明确发布（${supplementClicked}）`)
+    let linkText = null
+    const linkPublished = await poll(async () => {
+      linkText = await detailText()
+      return linkText !== null && linkText.includes('已发布') && linkText.includes('补录代码') ? linkText : null
+    }, 30_000)
+    assert(linkPublished !== null, `${label}：补录链接代码后发布，读法里写明补录（${linkText === null ? '没有明细' : '见明细'}）`)
+
+    // 公式无缓存的 XLSX：显示原因与「从原件重试」，重试后仍是同样的结论。
+    await openBatchById(formulaBatch.batchId, formulaName)
+    const formulaReason = await poll(
+      () => evaluate(`document.body.innerText.includes('公式') && document.body.innerText.includes('从原件重试')`),
+      30_000,
+    )
+    assert(formulaReason === true, `${label}：被拒绝的 XLSX 说明公式没有缓存并给出重试入口`)
+    const retried = await clickButton('从原件重试')
+    assert(retried === 'clicked', `${label}：可以从保留的原件重试（${retried}）`)
+    let retryText = null
+    const retriedAgain = await poll(async () => {
+      retryText = await detailText()
+      return retryText !== null && retryText.includes('已被拒绝') && retryText.includes('公式') ? retryText : null
+    }, 30_000)
+    assert(retriedAgain !== null, `${label}：重试后仍是可查的拒绝结论（批次身份不变）`)
+
+    // 代码草稿：保存、接收交接（由用户决定）、明确提交后才发布。
+    const draftTyped = await setTextArea('textarea[aria-label="代码草稿正文"]', '000001\n600519')
+    assert(draftTyped === '000001\n600519', `${label}：可以在草稿里编辑代码（${draftTyped}）`)
+    const draftSaved = await clickButton('保存草稿')
+    assert(draftSaved === 'clicked', `${label}：草稿可以保存（${draftSaved}）`)
+    // 保存的完成标志是保存后的提示，不是修订号本身（修订号在保存请求返回前就已经显示）。
+    const savedShown = await poll(() => evaluate(`document.body.innerText.includes('草稿已保存')`), 30_000)
+    assert(savedShown === true, `${label}：保存后显示草稿修订号与保存结果`)
+    const revisionShown = await evaluate(`/修订 \\d+/.test(document.body.innerText)`)
+    assert(revisionShown === true, `${label}：草稿卡片显示当前修订号`)
+
+    const handoff = await requestJson(
+      origin,
+      '/dailyscreen/api/execute',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `browser-handoff-${Date.now()}`,
+          command: { name: 'import.draft.handoff', input: { codes: ['600000', '688981'], source: '问财结果' } },
+        }),
+      },
+      cookie,
+    )
+    assert(handoff.body?.status === 'committed', `${label}：交接已经登记（${handoff.body?.error?.code ?? handoff.body?.status}）`)
+    const draftRefreshed = await clickButton('刷新草稿')
+    assert(draftRefreshed === 'clicked', `${label}：可以刷新草稿与交接（${draftRefreshed}）`)
+    const handoffShown = await poll(() => evaluate(`document.body.innerText.includes('新交接')`), 30_000)
+    assert(handoffShown === true, `${label}：新交接到达后由用户决定怎么处理`)
+    const appended = await clickButton('追加到草稿')
+    assert(appended === 'clicked', `${label}：可以选「追加到草稿」（${appended}）`)
+    let draftAfter = null
+    const draftMerged = await poll(async () => {
+      draftAfter = await textAreaValue('textarea[aria-label="代码草稿正文"]')
+      return typeof draftAfter === 'string' && draftAfter.includes('688981') && draftAfter.split('\n').filter((line) => line.trim() === '000001').length === 1
+        ? draftAfter
+        : null
+    }, 30_000)
+    assert(draftMerged !== null, `${label}：追加后草稿包含交接的代码且没有重复行（${JSON.stringify(draftAfter)}）`)
+    const queueBeforeDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
+    const pinganBefore = (queueBeforeDraft.body?.items ?? []).find((item) => item.code === '000001')
+    const draftSubmitted = await clickButton('提交草稿')
+    assert(draftSubmitted === 'clicked', `${label}：可以明确提交草稿（${draftSubmitted}）`)
+    // 草稿卡自己的成功提示是这次提交真的发出去并拿到确定结果的标志。
+    const draftPublished = await poll(
+      () => evaluate(`document.body.innerText.includes('已按草稿内容提交导入')`),
+      60_000,
+    )
+    if (draftPublished !== true) {
+      const panelText = await evaluate(`document.body.innerText`)
+      console.log(`   · 提交草稿失败时面板末尾：${String(panelText).slice(-700).replace(/\n/g, ' ⏎ ')}`)
+    }
+    assert(draftPublished === true, `${label}：提交草稿后停在导入结果页并给出提交结果`)
+    const queueAfterDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
+    const pinganAfter = (queueAfterDraft.body?.items ?? []).find((item) => item.code === '000001')
+    assert(
+      (pinganAfter?.sourceCount ?? 0) > (pinganBefore?.sourceCount ?? 0),
+      `${label}：只有明确提交草稿才给 000001 追加来源证据（${pinganBefore?.sourceCount} → ${pinganAfter?.sourceCount}）`,
+    )
 
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)
   } finally {

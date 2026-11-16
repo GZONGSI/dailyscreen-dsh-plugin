@@ -11,8 +11,23 @@ MAX_FRAME_BYTES = 1024 * 1024
 
 READY_TYPE = "ready"
 CAPABILITIES = ("read", "execute", "receipt")
-READ_KINDS = ("system.status", "import.batches", "import.batch", "import.requests", "candidate.queue")
-COMMANDS = ("smoke.echo", "import.submit")
+READ_KINDS = (
+    "system.status",
+    "import.batches",
+    "import.batch",
+    "import.requests",
+    "import.draft",
+    "candidate.queue",
+)
+COMMANDS = (
+    "smoke.echo",
+    "import.submit",
+    "import.resolve",
+    "import.retry",
+    "import.draft.write",
+    "import.draft.handoff",
+    "import.draft.apply",
+)
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。
 WORKER_LOCK = "worker.lock"
@@ -28,6 +43,7 @@ ERR_RECEIPT_NOT_FOUND = "receipt-not-found"
 ERR_NOT_FOUND = "not-found"
 ERR_STAGING_MISSING = "staging-missing"
 ERR_REQUEST_CONFLICT = "request-conflict"
+ERR_STATE_CONFLICT = "state-conflict"
 ERR_RESPONSE_TOO_LARGE = "response-too-large"
 ERR_PROTOCOL = "protocol"
 ERR_INTERNAL = "internal"

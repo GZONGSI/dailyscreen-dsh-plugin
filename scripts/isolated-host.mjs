@@ -25,7 +25,7 @@ import {
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow } from './lib/import-check.mjs'
+import { verifyImportFlow, verifyFormatsAndDrafts } from './lib/import-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -230,6 +230,9 @@ async function exercise(label) {
 
     step(`${label}：通过插件入口完成一次真实的 CSV 导入`)
     await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
+
+    step(`${label}：通过插件入口核对文本、XLSX、链接来源与批次内确认`)
+    await verifyFormatsAndDrafts({ origin, cookie, label, reporter: { assert } })
 
     await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
   } finally {

@@ -11,7 +11,7 @@ import io
 
 from .decoding import decode_bytes
 from .errors import ParseFailed, Rejected
-from .models import ParseOutcome
+from .models import ParseOptions, ParseOutcome
 from .tabular import build_candidates, make_table, select_code_column, strip_source_credit_footer
 
 #: Lite 已确认的常用分隔符：逗号、分号、制表符、竖线。
@@ -27,7 +27,9 @@ def detect_delimiter(text: str) -> str:
         return ","
 
 
-def parse_csv(data: bytes, *, source_name: str = "") -> ParseOutcome:
+def parse_csv(
+    data: bytes, *, source_name: str = "", options: ParseOptions | None = None
+) -> ParseOutcome:
     """把 CSV 内容解析成候选列表（真实零结果返回空候选，不报错）。"""
     decoded = decode_bytes(data)
     text = decoded.text
@@ -48,7 +50,9 @@ def parse_csv(data: bytes, *, source_name: str = "") -> ParseOutcome:
             # 仅表头或全空：真实零结果
             return ParseOutcome(candidates=(), declared_total=0, structure=structure)
 
-        code_column = select_code_column(table)
+        code_column = select_code_column(
+            table, chosen=options.code_column if options is not None else None
+        )
         structure["code_column"] = table.column_label(code_column)
         structure["column_index"] = str(code_column)
         structure["has_header"] = "true" if table.has_header else "false"

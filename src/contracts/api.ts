@@ -93,16 +93,33 @@ export const MAX_SOURCE_BYTES = 20 * 1024 * 1024
 /** 一次提交最多包含的来源数；与 Python 侧 `imports.models.MAX_SOURCES` 一致。 */
 export const MAX_SOURCES = 30
 
-/** 上传暂存成功响应。 */
+/** 来源类型：文件（CSV/XLSX）、粘贴文本、保留的链接来源。 */
+export const SOURCE_KINDS = ['csv', 'text', 'xlsx', 'link'] as const
+export type SourceKind = (typeof SOURCE_KINDS)[number]
+
+/** 草稿正文字符上限；与 Python 侧 `imports.models.MAX_DRAFT_CHARS` 一致。 */
+export const MAX_DRAFT_CHARS = 50_000
+
+/** 一次交接/补录的代码行数上限；与 Python 侧 `imports.models.MAX_CODE_LINES` 一致。 */
+export const MAX_CODE_LINES = 5_000
+
+/** 上传暂存成功响应（`kind` 是这次上传声明的来源类型）。 */
 export interface StagingResponse {
   ok: true
   stagingId: string
   name: string
+  kind: SourceKind
   size: number
 }
 
 /** 批次状态：published 之外都是可辨认的"没有发布"结果。 */
-export type ImportStatus = 'published' | 'empty' | 'all_unknown' | 'rejected' | 'awaiting_selection'
+export type ImportStatus =
+  | 'published'
+  | 'empty'
+  | 'all_unknown'
+  | 'rejected'
+  | 'awaiting_selection'
+  | 'awaiting_confirmation'
 
 /** 批次的逐项数量；`declared` 只有在来源真的读出来时才有值。 */
 export interface ImportCounts {
@@ -132,12 +149,54 @@ export interface ImportBatchSummary {
   sourceRef: string
   /** 受理时的原件内容摘要（sha256），用于核对续跑读的是同一份内容。 */
   sourceDigest: string
-  /** 实际读法：`encoding`、`delimiter`、`code_column`、`has_header` 等。 */
+  /** 实际读法：`encoding`、`delimiter`、`code_column`、`has_header`、`sheet` 等。 */
   readAs: Record<string, string>
   counts: ImportCounts
   error: { code: string; message: string } | null
   detailAvailable: boolean
+  /** 被拒绝但原件还在：可以从原件重试这一份。 */
+  retryable: boolean
   nextStep: string
+}
+
+/** 待选择时的一个可选项（工作表名或代码列下标）。 */
+export interface ImportOption {
+  value: string
+  label: string
+  detail: string
+}
+
+/** 待选择时的最小预览：前几行与（最多 12）列。 */
+export interface ImportPreview {
+  headers: string[]
+  rows: string[][]
+  /** 表格的实际列数，超出预览范围时界面据此说明。 */
+  width: number
+}
+
+/** 批次内需要用户确认的东西：工作表、代码列，或补录链接代码。 */
+export interface ImportSelection {
+  kind: 'sheet' | 'column' | 'link'
+  message?: string
+  /** 链接来源需要补录代码。 */
+  needs?: 'codes'
+  url?: string
+  options?: ImportOption[]
+  preview?: ImportPreview
+}
+
+/** 已经确认过的解析选项：先选工作表、再选代码列会累积在这里。 */
+export interface ImportResolved {
+  options?: { sheet?: string; code_column?: number }
+  steps?: {
+    action: string
+    at: string
+    requestId: string
+    sheet?: string
+    codeColumn?: number
+    codeLines?: number
+    codesDigest?: string
+  }[]
 }
 
 /** 批次明细的一行。 */
@@ -154,12 +213,26 @@ export interface ImportStockRow {
   effect: 'new' | 'merged' | 'reopened' | 'source_only' | null
 }
 
-/** `GET /dailyscreen/api/import/batch` 响应：摘要 + 分页后的逐股明细。 */
+/** `GET /dailyscreen/api/import/batch` 响应：摘要 + 分页后的逐股明细 + 待选择信息。 */
 export interface ImportBatchDetail extends ImportBatchSummary {
   stocks: ImportStockRow[]
   stockTotal: number
   limit: number
   offset: number
+  selection: ImportSelection | null
+  resolved: ImportResolved
+}
+
+/** `import.resolve` / `import.retry` 的回执结果。 */
+export interface ImportActionOutcome {
+  action: 'resolve' | 'retry'
+  requestId: string
+  batchId: string
+  importDate: string
+  /** resolved：批次已有结论（发布/零结果/拒绝）；awaiting：还在等用户选。 */
+  outcome: 'resolved' | 'awaiting'
+  batch: ImportBatchSummary & { selection: ImportSelection | null; resolved: ImportResolved }
+  nextStep: string
 }
 
 /** `import.submit` 的业务结果（也会原样写进回执）。 */
@@ -226,3 +299,60 @@ export interface QueueResponse {
   limit: number
   offset: number
 }
+
+/** 导入草稿（用户正在编辑的代码清单）。 */
+export interface DraftView {
+  body: string
+  revision: number
+  updatedAt: string
+  lineCount: number
+}
+
+/** 一次选股结果交接；`appliedAt` 为空表示还没处理。 */
+export interface HandoffView {
+  handoffId: string
+  source: string
+  codeCount: number
+  createdAt: string
+  appliedAt: string | null
+  appliedMode: string | null
+}
+
+/** `GET /dailyscreen/api/import/draft` 响应。 */
+export interface DraftResponse {
+  draft: DraftView | null
+  handoff: HandoffView | null
+  nextStep: string
+}
+
+/** 草稿写入的回执摘要（正文按修订从 `import/draft` 读）。 */
+export interface DraftSummary {
+  revision: number
+  updatedAt: string
+  lineCount: number
+}
+
+/** `import.draft.write` 的回执结果。 */
+export interface DraftWriteResult {
+  requestId: string
+  draft: DraftSummary
+  nextStep: string
+}
+
+/** `import.draft.handoff` 的回执结果。 */
+export interface HandoffResult {
+  requestId: string
+  handoff: HandoffView
+  nextStep: string
+}
+
+/** `import.draft.apply` 的回执结果；`appliedMode` 是用户实际选的处理方式。 */
+export interface DraftApplyResult {
+  requestId: string
+  handoff: HandoffView
+  draft: DraftSummary
+  nextStep: string
+}
+
+/** 用户对一次交接的处理方式：替换草稿、追加到草稿、保留当前编辑。 */
+export type HandoffMode = 'replace' | 'append' | 'keep'

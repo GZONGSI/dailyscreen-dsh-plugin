@@ -43,6 +43,18 @@ def execute_frame(request_id: str, sources: list[dict[str, str]], *, actor: str 
     }
 
 
+def command_frame(
+    request_id: str, name: str, payload: dict[str, Any], *, actor: str = "recovery-test"
+) -> dict[str, Any]:
+    return {
+        "id": f"frame-{request_id}",
+        "method": "execute",
+        "requestId": request_id,
+        "actor": {"id": actor},
+        "command": {"name": name, "input": payload},
+    }
+
+
 def read_frame(kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"id": f"read-{kind}-{uuid.uuid4().hex[:8]}", "method": "read", "kind": kind, "input": payload or {}}
 
@@ -60,10 +72,13 @@ class RecoveryTest(unittest.TestCase):
     # --- 工具 ---
 
     def stage(self, content: str) -> str:
+        return self.stage_bytes(content.encode("utf-8"))
+
+    def stage_bytes(self, data: bytes) -> str:
         staging = self.data_dir / "staging"
         staging.mkdir(parents=True, exist_ok=True)
         staging_id = uuid.uuid4().hex
-        (staging / staging_id).write_bytes(content.encode("utf-8"))
+        (staging / staging_id).write_bytes(data)
         return staging_id
 
     def declaration(self, name: str, staging_id: str) -> dict[str, str]:
@@ -387,6 +402,179 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(listed["importDate"], DAY_ONE)
         queue = self.read(next_day, "candidate.queue")["items"]
         self.assertEqual([item["lastSelectedOn"] for item in queue], [DAY_ONE])
+
+    # --- 批次内确认与重试（重开同一数据目录） ---
+
+    def test_awaiting_selection_is_completed_after_reopening_the_data_dir(self) -> None:
+        samples = Path(__file__).resolve().parents[2] / "resources" / "samples" / "xlsx"
+        data = (samples / "two-sheets-two-code-columns.xlsx").read_bytes()
+        sources = [{"kind": "xlsx", "name": "two-sheets-two-code-columns.xlsx", "stagingId": self.stage_bytes(data)}]
+        worker = self.worker()
+        submitted = worker.request(execute_frame("rec-select", sources))
+        batch = submitted["result"]["result"]["sources"][0]
+        self.assertEqual(batch["status"], "awaiting_selection")
+        self.assertEqual(batch["importDate"], DAY_ONE)
+        worker.close()
+
+        # 重开同一数据目录：选项与预览还在，确认动作沿用原批次与原导入日。
+        reopened = self.worker(now="2026-11-17T10:00:00+08:00")
+        detail = self.read(reopened, "import.batch", {"batchId": batch["batchId"]})
+        self.assertEqual(detail["importDate"], DAY_ONE)
+        self.assertEqual(detail["selection"]["kind"], "sheet")
+        self.assertEqual([option["value"] for option in detail["selection"]["options"]], ["说明", "候选"])
+
+        first = reopened.request(
+            command_frame("rec-select-1", "import.resolve", {"batchId": batch["batchId"], "sheet": "候选"})
+        )
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["result"]["result"]["outcome"], "awaiting")
+        self.assertEqual(first["result"]["result"]["batch"]["selection"]["kind"], "column")
+        self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
+
+        second = reopened.request(
+            command_frame(
+                "rec-select-2", "import.resolve", {"batchId": batch["batchId"], "columnIndex": 0}
+            )
+        )
+        self.assertTrue(second["ok"], second)
+        published = second["result"]["result"]["batch"]
+        self.assertEqual(published["status"], "published")
+        self.assertEqual(published["importDate"], DAY_ONE)
+        self.assertEqual(published["batchId"], batch["batchId"])
+        self.assertEqual(self.read(reopened, "import.batches")["total"], 1)
+        queue = self.read(reopened, "candidate.queue")["items"]
+        self.assertEqual(sorted(item["code"] for item in queue), ["000001", "600519"])
+        self.assertEqual([item["lastSelectedOn"] for item in queue], [DAY_ONE, DAY_ONE])
+        receipt = reopened.request(receipt_frame("rec-select-2"))
+        self.assertEqual(receipt["result"]["result"], second["result"]["result"])
+        replay = reopened.request(
+            command_frame(
+                "rec-select-2", "import.resolve", {"batchId": batch["batchId"], "columnIndex": 0}
+            )
+        )
+        self.assertEqual(replay["result"]["status"], "replayed")
+
+    def test_link_codes_supplemented_after_reopen_keep_the_original_import_day(self) -> None:
+        sources = [
+            {
+                "kind": "link",
+                "name": "问财链接",
+                "stagingId": self.stage("https://www.iwencai.com/screener/result?w=test&querytype=stock"),
+            }
+        ]
+        worker = self.worker(now="2026-11-16T23:50:00+08:00")
+        submitted = worker.request(execute_frame("rec-link", sources))
+        batch = submitted["result"]["result"]["sources"][0]
+        self.assertEqual(batch["status"], "awaiting_confirmation")
+        self.assertEqual(batch["error"]["code"], "link-needs-codes")
+        worker.close()
+
+        reopened = self.worker(now="2026-11-17T00:10:00+08:00")
+        detail = self.read(reopened, "import.batch", {"batchId": batch["batchId"]})
+        self.assertEqual(detail["selection"]["kind"], "link")
+        resolved = reopened.request(
+            command_frame(
+                "rec-link-1",
+                "import.resolve",
+                {"batchId": batch["batchId"], "codes": "000001\n600000\n"},
+            )
+        )
+        self.assertTrue(resolved["ok"], resolved)
+        published = resolved["result"]["result"]["batch"]
+        self.assertEqual(published["status"], "published")
+        self.assertEqual(published["importDate"], DAY_ONE)
+        queue = self.read(reopened, "candidate.queue")["items"]
+        self.assertEqual([item["lastSelectedOn"] for item in queue], [DAY_ONE, DAY_ONE])
+
+    def test_rejected_source_is_retried_from_the_archive_once_it_is_readable(self) -> None:
+        content = "代码\n000001\n"
+        sources = [
+            self.declaration("a.csv", self.stage(content)),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-retry", sources)
+        archive = self.data_dir / "imports" / source_archive_name("rec-retry", 0)
+        original = archive.read_bytes()
+        archive.unlink()
+        archive.mkdir()
+
+        worker = self.worker()
+        resumed = worker.request(execute_frame("rec-retry", sources))
+        self.assertTrue(resumed["ok"], resumed)
+        result = resumed["result"]["result"]
+        self.assertEqual([source["status"] for source in result["sources"]], ["rejected", "published"])
+        rejected = result["sources"][0]
+        self.assertEqual(rejected["error"]["code"], "source-unreadable")
+        self.assertTrue(rejected["retryable"])
+
+        # 原件恢复可读后，从保留的原件重试这一份：批次身份、导入日不变。
+        archive.rmdir()
+        archive.write_bytes(original)
+        retried = worker.request(command_frame("rec-retry-1", "import.retry", {"batchId": rejected["batchId"]}))
+        self.assertTrue(retried["ok"], retried)
+        recovered = retried["result"]["result"]["batch"]
+        self.assertEqual(recovered["status"], "published")
+        self.assertEqual(recovered["batchId"], rejected["batchId"])
+        self.assertEqual(recovered["importDate"], DAY_ONE)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        queue = self.read(worker, "candidate.queue")["items"]
+        self.assertEqual({item["code"]: item["sourceCount"] for item in queue}, {"000001": 1, "600000": 1})
+        receipt = worker.request(receipt_frame("rec-retry-1"))
+        self.assertEqual(receipt["result"]["result"], retried["result"]["result"])
+
+    def test_draft_and_handoff_survive_a_restart_and_only_submit_publishes(self) -> None:
+        worker = self.worker()
+        written = worker.request(
+            command_frame(
+                "rec-draft-1",
+                "import.draft.write",
+                {"body": "000001\n600000", "expectedRevision": 0},
+            )
+        )
+        self.assertTrue(written["ok"], written)
+        handed = worker.request(
+            command_frame(
+                "rec-handoff-1",
+                "import.draft.handoff",
+                {"codes": ["600519", "000001"], "source": "问财结果"},
+            )
+        )
+        self.assertTrue(handed["ok"], handed)
+        worker.close()
+
+        reopened = self.worker(now="2026-11-17T09:00:00+08:00")
+        view = self.read(reopened, "import.draft")
+        self.assertEqual(view["draft"]["body"], "000001\n600000")
+        self.assertEqual(view["draft"]["revision"], 1)
+        self.assertEqual(view["handoff"]["source"], "问财结果")
+        self.assertEqual(view["handoff"]["codeCount"], 2)
+        self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
+
+        applied = reopened.request(
+            command_frame(
+                "rec-handoff-apply",
+                "import.draft.apply",
+                {"handoffId": view["handoff"]["handoffId"], "mode": "append", "expectedRevision": 1},
+            )
+        )
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["result"]["result"]["draft"]["revision"], 2)
+        body = self.read(reopened, "import.draft")["draft"]["body"]
+        self.assertEqual(body, "000001\n600000\n600519")
+        self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
+
+        submitted = reopened.request(
+            execute_frame("rec-draft-submit", [{"kind": "text", "name": "粘贴文本", "stagingId": self.stage(body)}])
+        )
+        self.assertTrue(submitted["ok"], submitted)
+        source = submitted["result"]["result"]["sources"][0]
+        self.assertEqual(source["status"], "published")
+        self.assertEqual(source["counts"]["recognized"], 3)
+        self.assertEqual(sorted(item["code"] for item in self.read(reopened, "candidate.queue")["items"]), [
+            "000001",
+            "600000",
+            "600519",
+        ])
 
 
 if __name__ == "__main__":

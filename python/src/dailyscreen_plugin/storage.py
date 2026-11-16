@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_V1 = (
     """
@@ -150,12 +150,43 @@ _SCHEMA_V5 = (
     """,
 )
 
+#: schema 6：批次内确认（待选择/待确认的选项与实际选择）与可编辑的代码草稿。
+#:
+#: `selection_json` 保存"需要用户选择什么"（工作表/代码列/补录链接代码的选项与最小预览），
+#: `resolved_json` 保存已确认的解析选项与每次确认的实际选择：两者都只描述业务事实，
+#: 重新解析仍按受理时保存的原件进行，因此确认沿用原来源与导入日。
+_SCHEMA_V6 = (
+    "ALTER TABLE import_batches ADD COLUMN selection_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE import_batches ADD COLUMN resolved_json TEXT NOT NULL DEFAULT '{}'",
+    """
+    CREATE TABLE import_drafts (
+      draft_id    TEXT PRIMARY KEY,
+      body        TEXT NOT NULL,
+      revision    INTEGER NOT NULL,
+      updated_at  TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE import_handoffs (
+      handoff_id  TEXT PRIMARY KEY,
+      source      TEXT NOT NULL,
+      codes       TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      applied_at  TEXT,
+      applied_mode TEXT,
+      applied_revision INTEGER
+    )
+    """,
+    "CREATE INDEX import_handoffs_pending ON import_handoffs (applied_at, created_at)",
+)
+
 #: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的语句。
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
     4: _SCHEMA_V4,
     5: _SCHEMA_V5,
+    6: _SCHEMA_V6,
 }
 
 

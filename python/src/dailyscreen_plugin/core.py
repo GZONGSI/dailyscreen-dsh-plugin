@@ -18,7 +18,19 @@ from typing import Any, Callable
 
 from . import protocol
 from .domain import DomainError, request_fingerprint
-from .imports.service import COMMAND_NAME as IMPORT_SUBMIT, ImportService, public_import_result
+from .imports.drafts import (
+    COMMAND_APPLY as DRAFT_APPLY,
+    COMMAND_HANDOFF as DRAFT_HANDOFF,
+    COMMAND_WRITE as DRAFT_WRITE,
+    DraftService,
+)
+from .imports.service import (
+    COMMAND_NAME as IMPORT_SUBMIT,
+    RESOLVE_COMMAND as IMPORT_RESOLVE,
+    RETRY_COMMAND as IMPORT_RETRY,
+    ImportService,
+    public_import_result,
+)
 from .securities import SecurityCatalog
 from .storage import DB_FILENAME, Storage
 from .timekit import beijing_now, utc_stamp
@@ -32,11 +44,12 @@ CoreError = DomainError
 
 @dataclass(frozen=True)
 class CommandRequest:
-    """一次命令调用的固定上下文：业务身份、操作者与本次读到的时刻。"""
+    """一次命令调用的固定上下文：业务身份、操作者、本次读到的时刻与入参指纹。"""
 
     request_id: str
     actor_id: str
     now: datetime
+    fingerprint: str
 
 
 @dataclass(frozen=True)
@@ -71,12 +84,18 @@ class Core:
         self.started_at = utc_stamp(self._clock())
         self.imports = ImportService(self.storage, self.catalog, data_dir)
         self.imports.prune()
+        self.drafts = DraftService(self.storage)
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
                 handler=self._command_import_submit,
                 identity=self.imports.verify_identity,
             ),
+            IMPORT_RESOLVE: CommandSpec(handler=self._command_import_resolve),
+            IMPORT_RETRY: CommandSpec(handler=self._command_import_retry),
+            DRAFT_WRITE: CommandSpec(handler=self._command_draft_write),
+            DRAFT_HANDOFF: CommandSpec(handler=self._command_draft_handoff),
+            DRAFT_APPLY: CommandSpec(handler=self._command_draft_apply),
         }
 
     # --- 读取 ---
@@ -91,6 +110,8 @@ class Core:
             return self.imports.batch_detail(payload)
         if kind == "import.requests":
             return self.imports.list_requests(payload)
+        if kind == "import.draft":
+            return self.drafts.read()
         if kind == "candidate.queue":
             return self.imports.candidate_queue(payload)
         raise CoreError(
@@ -151,6 +172,7 @@ class Core:
             request_id=request_id,
             actor_id=actor_id,
             now=self._clock(),
+            fingerprint=digest,
         )
         result = spec.handler(request, payload)
         row = self.storage.get_receipt(request_id)
@@ -270,6 +292,66 @@ class Core:
         return self.imports.submit(
             request_id=request.request_id,
             actor_id=request.actor_id,
+            payload=payload,
+            now=request.now,
+        )
+
+    def _command_import_resolve(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """批次内确认：选工作表/代码列或补录链接代码，沿用原来源与导入日。"""
+        return self.imports.resolve(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
+            payload=payload,
+            now=request.now,
+        )
+
+    def _command_import_retry(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """从受理时保留的原件重试一个被拒绝的批次。"""
+        return self.imports.retry(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
+            payload=payload,
+            now=request.now,
+        )
+
+    def _command_draft_write(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """保存代码草稿（带修订号，别处改过就冲突）。"""
+        return self.drafts.write(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
+            payload=payload,
+            now=request.now,
+        )
+
+    def _command_draft_handoff(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """登记一次选股结果交接：不改草稿、不发布候选。"""
+        return self.drafts.handoff(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
+            payload=payload,
+            now=request.now,
+        )
+
+    def _command_draft_apply(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """用户决定怎么处理这次交接：替换、追加或保留当前编辑。"""
+        return self.drafts.apply(
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
             payload=payload,
             now=request.now,
         )

@@ -60,6 +60,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 停实例时按本次隔离根路径或 Profile 名核对命令行归属。先等受管 worker 从 stdin EOF 自然收尾，再终止残留进程。
 - 插件的 Python 模块随包分发，**不执行 `pip install`**：宿主在跑自检和启动 worker 时都会设 `PYTHONPATH=<包根>/python/src`（`src/host/preparation.ts` 与 `src/host/core-client.ts` 各设一次），`scripts/prepare-python.mjs` 用同一套环境验证 `import dailyscreen_plugin`；venv 只用来固定解释器版本（Web 用 `.local/dev-rework/venv`，桌面用 `.local/dev-desktop-rework/venv`）。
 - 两个核对脚本只装 `pnpm run pack:plugin` 产出的 tarball，缺包直接失败——这样核对的是真正会被装进用户 Profile 的产物，而不是仓库目录。
+- 装包细节：tarball 先按内容摘要复制成新文件名再安装（pnpm 对同一个 `file:` 路径不会重新复制内容），装完核对 profile 里记录的版本；本机 pnpm 在隔离 profile 里会崩（见[测试与恢复](testing-and-recovery.md#已知插件管理器在本机隔离-profile-里装不上2026-11-16)），脚本会在插件管理器失败时把同一个 tarball 解到 profile 的 `node_modules` 并登记依赖与 bundle，停用同样兜底移除。
 - 客户端半体只依赖宿主模块表里的 `react`：`scripts/build.mjs` 用 `createElement` 且以空 `tsconfigRaw` 压住 tsconfig 的 `react-jsx`，产物不得出现 `react/jsx-runtime`（`tests/client-bundle.test.ts` 会盯着这条）。
 
 ## 插件装载方式
@@ -120,15 +121,32 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **固定时钟**：设置带时区的 `DAILYSCREEN_NOW`（例如 `2026-11-16T23:50:00+08:00`）让 worker 用固定时钟，跨日导入日与恢复用例因此可复现；生产不设这个变量。导入日只在首次受理时取一次北京时间日期。
 - **证券名单与样本**：`resources/securities.json` 由 Lite `data/securities/initial_snapshot.json` 抽取（有效交易日 2026-08-28、5551 条），`--check` 会核对它可读；两份固定 CSV 样本在 `resources/samples/csv/`（见同目录 README 的预期结果）。
 
+## 文本、XLSX、链接与批次内确认（工单 02_2）
+
+来源类型有四种：`csv`、`text`、`xlsx`、`link`（`POST /dailyscreen/api/staging?name=&kind=`，`kind` 缺省 `csv`）。一次 `import.submit` 可以混合提交，每个来源仍独立成批。
+
+- **解析规则**（业务规则提取自 Lite，提取记录见工单评论）：
+  - **文本**：每一行都是代码时走纯代码模式（`readAs.input_mode=pure_codes`），出现非代码行明确失败、不在正文里猜代码；有分隔符或空白分列时按粘贴表格走共享的代码列识别。尾行「数据来源：…」在判断模式与分隔符之前删掉——问财页面复制出来的内容常带这一行。
+  - **XLSX**：只用标准库 `zipfile` + `xml` 读取（不引入 openpyxl，隔离环境因此不需要联网装包）。数值单元格按显示格式还原文本：`000000` 这类纯零占位补回前导零；公式单元格没有缓存值时明确失败并说明"请在 Excel 里改为数值"；多个非空工作表停在待选择。旧版 `.xls` 与非 ZIP 内容按"无法读取 XLSX"拒绝。
+  - **链接**：只保留链接本身（原件就是那一行 URL）。自动读取问财由工单 04 交付；在那之前链接批次停在待确认，下一步是把这次查询结果里的代码补录进来。
+- **批次内确认** `import.resolve` `{batchId, sheet?, columnIndex?, codes?}`：确认沿用原批次身份、原来源与**原导入日**，把这次真的读出来的结果写回同一个批次；已确认的选项累积在 `resolved.options`，每次动作（含补录行数与内容摘要）记在 `resolved.steps`。仍然歧义时批次继续停在待选择（例如先选工作表、再选代码列）；不属于待选择/待确认的批次返回 409 `state-conflict`。取消就是不做动作，批次保持待确认，可以从最近批次回来继续。
+- **从原件重试** `import.retry` `{batchId}`：只有被拒绝的批次可以重试，重新读受理时保存的原件并在原批次发布。原件丢失或被改写时给出"用新的请求重新选择同一份文件"的下一步；原件暂时读不出来（被占用）可以先释放再用这个入口。批次摘要的 `retryable` 决定界面是否显示这个入口。
+- **选股结果交接与代码草稿**：数据目录里一份草稿（`import_drafts`）与待处理的交接（`import_handoffs`）。`GET /import/draft` 读草稿与最近一次待处理交接；`import.draft.write` 保存（带 `expectedRevision`，别处改过返回 409 `state-conflict`）；`import.draft.handoff` `{codes, source}` 只登记交接（去空白、按首次出现去重），**不改草稿、不发布候选**；`import.draft.apply` `{handoffId, mode, expectedRevision}` 由用户选择 `replace`/`append`/`keep`，追加只补草稿里还没有的代码。只有把草稿作为文本来源明确提交（`import.submit`）才会识别并发布候选。
+- **输出上限**：待选择选项最多 20 个、预览最多 5 行 12 列、单元格 40 字符；草稿正文 ≤ 50 000 字符、一次交接或补录 ≤ 5 000 行。草稿类命令的回执只带摘要（修订号、行数、时间），正文按修订从 `GET /import/draft` 读，避免把整份草稿塞进回执。
+- **样本**：`resources/samples/text/`（纯代码、粘贴表格）、`resources/samples/xlsx/`（真实问财工作簿 100 行、多工作表、多代码列与前导零、公式无缓存）。真实工作簿是 Lite 留存原件的原字节副本；边界样本由 `scripts/samples/make-xlsx-samples.py` 生成。预期结果见 `resources/samples/README.md`。
+- **与 Lite 的有意差异**：XLSX 读取只用标准库；粘贴文本先删「数据来源：…」尾行再判断模式；链接来源在工单 04 之前不能自动读取，只能补录；不保存来源附带的额外列。业务口径（识别、去重、导入日、同来源证据）不变。
+
 ## 验证覆盖边界
 
-已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写。
+已核对：Web 端（独立 Home/Profile/数据目录/解释器）与桌面宿主内的加载、一次真实跨进程调用（committed → replayed → 冲突拒绝 → 回执读回）、单 worker 锁、停用后路由消失、重新启用后可用、退出后无残留进程、`dsh://` 关联未被改写。2026-11-16 的两端核对（`host:verify`、`desktop:verify`，日志在 `.local/verify-host-022-selection.log` 与 `.local/verify-desktop-022-selection.log`）另外跑了工单 02_2 的整条新路径：五种来源的混合提交、批次内选工作表/代码列、补录链接代码、从原件重试、草稿保存与交接处理，以及真实浏览器里的同一串点击；两轮（启用态与重新启用）都通过，桌面端共 192 项断言。
 
 导入：`scripts/lib/import-check.mjs` 通过正式 HTTP 入口上传两份固定 CSV（UTF-8 逗号、GBK 分号）并一次提交，核对两个来源都是 `published` 与从结果页能看到的数量、北京时间导入日、代码前导零与权威名称、批次内重复与未识别原因、同日第二份来源只追加证据、同身份重放返回同一结果、同名同内容换一个暂存引用仍是 `replayed`（上传引用不参与身份）、同一个来源名换一份内容 409 `request-conflict`、批次只增两个、没有未完成请求，以及候选队列里 000001 只有一条每日入选且来源数正确。Web 与桌面两个核对脚本都跑这一套。
 
-真实浏览器（headless Edge/Chrome + CDP）另外完成一条工作台路径：用 `DOM.setFileInputFiles` 往隐藏的 file input 里选文件 → 待提交列表出现两个来源 → 移除误选 → 重新选择 → 提交后停在结果页（自动选中本次批次并显示「平安银行」）→ 在最近批次里点开先经正式入口提交、文件名与证券都只属于它的历史批次（标题切换为该文件名、明细显示「贵州茅台」）→ 点「下一页」翻到第二页、再点「上一页」翻回第一页（区间等于 `第 1–20` / `第 21–min(40,总数)`，需要时先经正式入口把批次补到 21 个）→ 点「开始归类」进入候选队列并看到本次导入的证券。
+文本/XLSX/链接与批次内确认：`scripts/lib/import-check.mjs` 的 `verifyFormatsAndDrafts` 经正式 HTTP 入口一次提交五个来源——纯代码文本、真实问财工作簿、多工作表+多代码列 XLSX、链接、公式无缓存的 XLSX——核对五个批次依次是已发布/已发布/待选择/待确认/被拒绝、共用北京时间导入日、实际读法（`input_mode`、工作表、代码列、工作表数）与逐来源 `retryable`；然后在原批次里选工作表（仍待选择、`resolved.options.sheet` 记住）→ 选代码列（发布，批次身份与导入日不变，逐股位置为「候选!第2行」）→ 补录链接代码（4 行按 3 只发布，`readAs.supplemented=true`）→ 从原件重试被拒批次（批次身份不变、`resolved.steps` 记录重试）→ 对已发布批次重试得到 409 `state-conflict`；再核对回执读回与重放、批次只增 5 个、没有未完成请求，以及候选里 000001 仍只有一条每日入选、来源证据 ≥3。草稿部分核对：保存（修订 +1）、旧修订保存 409、交接登记（3 个代码去重）、保存与处理交接不发布候选、用户选择追加后草稿无重复行且修订 +1、明确提交草稿后 000001 的来源证据增加。Web 与桌面两个核对脚本都跑这一套。
 
-导入恢复：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍（受理后首批落库前、批次之间、业务已提交但响应未到达），中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖上传暂存已清理、跨日导入日不变、批次不重复、回执与首次提交一致、单份原件被改写只让该来源落 `source-corrupt`、单份原件被占用只让该来源落 `source-unreadable`、部分提交后替换未落库来源得到 409 且第一批保留、同名同内容重传仍是 `replayed`。`python/tests/test_import_service.py` 另覆盖换命令/操作者/来源声明的冲突、未完成请求列表、缺件拒绝后的下一步、超长单元格在一帧内的截断（含旧批次按读回路径截断）、宽表歧义提示的长度上限、逐股明细分页与数量上限；`tests/test_worker.py` 覆盖"一帧超限只回错误帧、worker 继续服务"。
+真实浏览器（headless Edge/Chrome + CDP）另外完成一条工作台路径：用 `DOM.setFileInputFiles` 往隐藏的 file input 里选文件 → 待提交列表出现两个来源 → 移除误选 → 重新选择 → 提交后停在结果页（自动选中本次批次并显示「平安银行」）→ 在最近批次里点开先经正式入口提交、文件名与证券都只属于它的历史批次（标题切换为该文件名、明细显示「贵州茅台」）→ 点「下一页」翻到第二页、再点「上一页」翻回第一页（区间等于 `第 1–20` / `第 21–min(40,总数)`，需要时先经正式入口把批次补到 21 个）→ 点「开始归类」进入候选队列并看到本次导入的证券；再切回导入工作区，经正式入口提交三个需要确认的来源，按批次 id 点开多工作表批次 → 点「工作表「候选」」→ 点「代码列「股票代码」」→ 看到「已发布」「贵州茅台」与读法里的工作表/代码列 → 点开链接批次，在补录框里填代码并点「补录并发布」→ 点开公式无缓存批次，看到原因与「从原件重试」，重试后仍是拒绝结论 → 在草稿里输入代码并保存，经正式入口登记一次交接，点「刷新草稿」看到「新交接」，点「追加到草稿」确认没有重复行，点「提交草稿」并在结果页看到本次提交、000001 的来源证据增加。
+
+导入恢复：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍（受理后首批落库前、批次之间、业务已提交但响应未到达），中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖上传暂存已清理、跨日导入日不变、批次不重复、回执与首次提交一致、单份原件被改写只让该来源落 `source-corrupt`、单份原件被占用只让该来源落 `source-unreadable`、部分提交后替换未落库来源得到 409 且第一批保留、同名同内容重传仍是 `replayed`。同一文件另有重开数据目录后的批次内确认：多工作表+多代码列先选工作表（仍待选择）再选代码列（发布，批次身份与导入日不变、逐股位置带工作表名）、链接批次补录代码按原导入日发布、原件恢复可读后从原件重试同一个被拒批次、草稿与交接在重启后仍可读并由用户决定后再提交（提交前候选不增加）。`python/tests/test_import_service.py` 另覆盖换命令/操作者/来源声明的冲突、未完成请求列表、缺件拒绝后的下一步、超长单元格在一帧内的截断（含旧批次按读回路径截断）、宽表歧义提示的长度上限、逐股明细分页与数量上限；`python/tests/test_import_selection.py` 覆盖文本/XLSX/链接来源、待选择选项与预览、CSV 与 XLSX 的列选择、确认的重放与冲突、链接补录、从原件重试与缺件说明、草稿修订冲突与交接的替换/追加/保留；`python/tests/test_worker.py` 覆盖"一帧超限只回错误帧、worker 继续服务"。
 
 进程内生命周期由测试覆盖：`tests/plugin-apply.test.ts` 断言 `apply()` 只注册一条路由、disposer 会注销；`tests/plugin-lifecycle.test.ts` 用真 subprocess + 真 HTTP 跑完整的一轮「启用 → 调用 → 停用（effect disposer）→ 再启用 → 再调用」，证明重新启用后跨进程调用仍然成功；`tests/client-bundle.test.ts` 用 esbuild 现打客户端包，在 `node:vm` 里按宿主约定执行，断言 `__ModuleLoader__.load` 的 id、`apply()` 注册了 `sidebar.panellist`（id `dailyscreen`）与 `main`（key `dailyscreen`）这一对、disposer 会把两处注册都交还。
 
@@ -190,5 +208,7 @@ Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安�
 - 操作方式：侧栏/按钮用窗口消息点击（不动真实光标、不改前台）；隐藏的 `<input type=file>` 只认真实用户激活，所以选文件用了一次真实光标点击，再用 `WM_SETTEXT` 把两份引号路径填进「打开」对话框。
 
 没有窗口级证据的两项：一是「中断后未完成的提交」（造状态必须真的中断 worker 或宿主，正式插件不提供崩溃入口，也不在日用实例上做故障注入）；二是 Electron `userData`/单实例锁隔离、干净机器安装与 Electron 主进程的更新退出（用户已豁免）。另外，面板打开时「运行与诊断」只取一次快照，业务读取已经把 worker 拉起来之后仍显示 `Worker stopped`，要按「刷新状态」才更新——已知的小问题，不阻塞。
+
+2026-11-16 的工单 02_2 这一轮**没有**再做窗口级验收：两端隔离核对（含桌面宿主与真实浏览器点击）已经跑通新路径，而把新包装进日用 `desktop` Profile 需要走插件管理器，本轮在同一套插件管理器上撞到 pnpm 崩溃的已知问题（见[测试与恢复](testing-and-recovery.md#已知插件管理器在本机隔离-profile-里装不上2026-11-16)）。日用实例保持上一轮的 `0.2.0` 安装与数据不动；窗口级的批次内确认、补录与草稿仍待下一轮（或先解决插件管理器安装问题）再补。
 
 窗口验收范围及已豁免项目见[开发验证与宿主故障恢复](testing-and-recovery.md#与日用实例并行的规则)。

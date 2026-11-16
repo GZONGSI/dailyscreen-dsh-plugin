@@ -47,9 +47,9 @@ const runtime = {
   },
   receipt: async (requestId: string) => ({ ok: true, receipt: { ...receipt, requestId }, result: {} }),
   retry: async (): Promise<StatusPayload> => statusPayload,
-  stage: async (name: string, data: Buffer) => {
+  stage: async (name: string, kind: string, data: Buffer) => {
     if (stagingFailure !== null) throw stagingFailure
-    return { ok: true, stagingId: 'staging-1', name, size: data.length }
+    return { ok: true, stagingId: 'staging-1', name, kind, size: data.length }
   },
   read: async (kind: string, input?: JsonObject) => {
     reads.push({ kind, input })
@@ -225,6 +225,20 @@ test('内部错误码映射到可区分的外部状态', async () => {
     executeFailure = null
   }
 
+  executeFailure = new CoreClientError('state-conflict', '批次当前状态为 published；只有待选择的批次需要确认')
+  try {
+    const conflict = await fetch(url('/execute'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-1', command: { name: 'import.resolve' } }),
+    })
+    assert.equal(conflict.status, 409)
+    const body = (await conflict.json()) as { error: { code: string } }
+    assert.equal(body.error.code, 'state-conflict')
+  } finally {
+    executeFailure = null
+  }
+
   executeFailure = new Error('意外炸了')
   try {
     const boom = await fetch(url('/execute'), {
@@ -255,10 +269,19 @@ test('POST /staging 收原始字节并返回暂存引用，缺文件名与跨源
 
   const uploaded = await fetch(url('/staging?name=a.csv'), { method: 'POST', body: '代码\n000001\n' })
   assert.equal(uploaded.status, 200)
-  const body = (await uploaded.json()) as { ok: boolean; stagingId: string; name: string; size: number }
+  const body = (await uploaded.json()) as { ok: boolean; stagingId: string; name: string; kind: string; size: number }
   assert.equal(body.stagingId, 'staging-1')
   assert.equal(body.name, 'a.csv')
+  assert.equal(body.kind, 'csv')
   assert.equal(body.size, 14)
+
+  const typed = await fetch(url('/staging?name=pasted.txt&kind=text'), { method: 'POST', body: '000001\n' })
+  assert.equal(typed.status, 200)
+  assert.equal(((await typed.json()) as { kind: string }).kind, 'text')
+
+  const badKind = await fetch(url('/staging?name=x.bin&kind=exe'), { method: 'POST', body: 'x' })
+  assert.equal(badKind.status, 400)
+  assert.equal(((await badKind.json()) as { error: { code: string } }).error.code, 'invalid-input')
 
   stagingFailure = new CoreClientError('staging-missing', '上传原件已不在')
   try {
@@ -299,6 +322,10 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
   const requests = await fetch(url('/import/requests'))
   assert.equal(requests.status, 200)
   assert.deepEqual(reads.at(-1), { kind: 'import.requests', input: { limit: 10 } })
+
+  const draft = await fetch(url('/import/draft'))
+  assert.equal(draft.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.draft', input: undefined })
 
   const candidates = await fetch(url('/candidates?limit=2&offset=4'))
   assert.equal(candidates.status, 200)

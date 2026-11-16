@@ -6,11 +6,63 @@
 
 **Blocked by:** [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 在同一导入工作区把纯代码文本、粘贴表格、XLSX 和保留的链接来源加入待提交列表。可混合提交并逐批查看结果。当前方式决定编辑区显示哪些输入。用实际文件核对编码、工作表、代码列、前导零与证券身份，对缺少公式缓存等无法解析的输入给出批次结果与下一步。
-- [ ] 在原批次内查看最小预览，选择工作表、代码列或补录链接代码。取消后批次仍待确认，用户可从历史记录返回继续。确认沿用原来源与导入日，并记录实际选择。区分待确认、真实零结果、全未识别与被拒绝。可重试的失败来源从保留原件继续；原件缺失时说明应如何重新提交。
-- [ ] 接收[选股结果交接](../../../GLOSSARY.md#language)为可编辑代码草稿。已有编辑时由用户决定如何处理新交接。保存和重开草稿后仍可继续编辑，只有明确提交才发布候选。问财读取及 TXT 下载由[工单 04](04-wencai-code-handoff.md)交付。
-- [ ] 用正式入口生成一个混合来源请求，包含已发布、待确认和被拒来源。重开测试目录后完成确认或重试，核对原导入日、批次状态、逐来源证据与回执。至少使用一份有歧义的实际 XLSX，按界面完成选择并核对产生的股票；同时验证重开草稿与明确提交之间的差异。
+- [x] 在同一导入工作区把纯代码文本、粘贴表格、XLSX 和保留的链接来源加入待提交列表。可混合提交并逐批查看结果。当前方式决定编辑区显示哪些输入。用实际文件核对编码、工作表、代码列、前导零与证券身份，对缺少公式缓存等无法解析的输入给出批次结果与下一步。
+      — 提交区有三个方式（文件 / 粘贴文本 / 链接），文件接受 CSV/TSV、TXT 与 XLSX；待提交列表按来源类型标记，可以逐项移除并混合提交（一次 ≤30 个来源）。文本：纯代码模式与粘贴表格分开，纯代码不扫描正文数字；XLSX：标准库读取，多工作表/多代码列停在待选择，数值单元格按 `000000` 显示格式补回前导零，公式无缓存明确拒绝并说明"改为数值后重新上传"；链接：只保留 URL，停在待确认等补录（自动读取由工单 04 交付）。真实问财工作簿（100 行）逐行核对工作表「选股结果」、代码列「股票代码」与证券名称。
+- [x] 在原批次内查看最小预览，选择工作表、代码列或补录链接代码。取消后批次仍待确认，用户可从历史记录返回继续。确认沿用原来源与导入日，并记录实际选择。区分待确认、真实零结果、全未识别与被拒绝。可重试的失败来源从保留原件继续；原件缺失时说明应如何重新提交。
+      — `import.resolve` 在同一个批次身份上继续：选项累积在 `resolved.options`（先选工作表、再选代码列），每次动作（工作表与代码列下标、补录行数与内容摘要）记在 `resolved.steps`；仍歧义时保持待选择。结果页给选项（工作表名/列名 + 说明）与最小预览（前 5 行、最多 12 列），"不做选择"就是取消、批次保持待确认，可从最近批次回来继续。状态区分 `awaiting_selection`（选工作表/代码列）、`awaiting_confirmation`（链接补录）、`empty`（真实零结果）、`all_unknown` 与 `rejected`。`import.retry` 只对被拒批次生效、重新读受理时保留的原件并在原批次发布；原件丢失/被改写时下一步明确说明"用新的请求重新选择同一份文件"，原件暂时读不出来可以先释放占用再重试（批次摘要的 `retryable` 控制界面入口）。
+- [x] 接收[选股结果交接](../../../GLOSSARY.md#language)为可编辑代码草稿。已有编辑时由用户决定如何处理新交接。保存和重开草稿后仍可继续编辑，只有明确提交才发布候选。问财读取及 TXT 下载由[工单 04](04-wencai-code-handoff.md)交付。
+      — 草稿持久化在数据目录（`import_drafts`），带修订号；`import.draft.write` 用 `expectedRevision` 保存，别处改过返回 409 `state-conflict` 让用户重新载入。`import.draft.handoff` 只登记待处理交接（代码去空白、按首次出现去重），**不改草稿、不发布候选**；界面给出「追加到草稿 / 替换草稿 / 保留当前编辑」三个选择，`import.draft.apply` 记录用户实际选的方式，追加只补草稿里还没有的代码。只有把草稿作为文本来源走 `import.submit` 才会识别并发布候选；交接命令已是正式入口，工单 04 可直接复用。
+- [x] 用正式入口生成一个混合来源请求，包含已发布、待确认和被拒来源。重开测试目录后完成确认或重试，核对原导入日、批次状态、逐来源证据与回执。至少使用一份有歧义的实际 XLSX，按界面完成选择并核对产生的股票；同时验证重开草稿与明确提交之间的差异。
+      — `scripts/lib/import-check.mjs` 的 `verifyFormatsAndDrafts` 经正式 HTTP 入口一次提交五个来源（纯代码文本、真实 XLSX、多工作表+多代码列 XLSX、链接、公式无缓存 XLSX），五个批次分别是已发布/已发布/待选择/待确认/被拒绝、共用北京时间导入日；随后在原批次里选工作表（仍待选择，`resolved.options.sheet=候选`）→ 选代码列（发布、批次身份与导入日不变、逐股位置「候选!第2行/第3行」、股票 000001 平安银行 与 600519 贵州茅台）→ 补录链接代码（4 行按 3 只发布、批次内重复 1 行、`readAs.supplemented=true`）→ 从原件重试被拒批次（批次身份不变、`resolved.steps` 记录重试）→ 已发布批次重试得到 409 `state-conflict`；回执按原 requestId 读回、重放一致、批次只增 5 个、没有未完成请求。草稿：保存（修订 +1）、旧修订 409、交接登记（3 个代码）、用户选择追加（修订 +1、无重复行）、保存与处理交接不增加候选、明确提交草稿后 000001 的来源证据增加。真实浏览器再点完同一路径（按批次 id 打开、点「工作表「候选」」「代码列「股票代码」」、补录框填代码并发布、从原件重试、草稿保存/刷新/追加/提交）。重开同一数据目录后的确认与重试用真实 worker 在 `python/tests/test_import_recovery.py` 覆盖（含原件恢复可读后重试成功、草稿与交接在重启后仍可读）。
 
 **验证归属:** 维护新增格式、批次内确认与草稿的场景，复用 02_1 的请求与恢复规则测试。
+
+## Comments
+
+### 2026-11-16 实施与验收（agent）
+
+**落地内容**
+
+- Python：新增 `imports/text_parser.py`（纯代码/粘贴表格）、`imports/xlsx.py`（标准库 XLSX 读取与解析）、`imports/drafts.py`（草稿与交接）；`imports/tabular.py` 增加代码列选项与最小预览、可指定列号；`imports/errors.py` 增加 `AmbiguousSheets` 与待选择负载；`imports/service.py` 支持 `text`/`xlsx`/`link` 类型、`resolve`/`retry`、`selection_json`/`resolved_json`、`retryable` 与补录；`storage.py` 升到 schema v6（批次选择/确认列 + `import_drafts` + `import_handoffs`）；`core.py` 接 `import.resolve`/`import.retry`/`import.draft.write`/`import.draft.handoff`/`import.draft.apply` 与 `import.draft` 读取。
+- Host：`POST /staging` 增加 `kind`（`csv`/`text`/`xlsx`/`link`，缺省 `csv`）；新增 `GET /import/draft`；`state-conflict` 映射为 409。
+- Client：提交区三个方式（文件/粘贴文本/链接）、按类型的待提交列表；批次结果页的待选择块（选项 + 最小预览）、链接补录框、从原件重试入口、确认结果未知时按原 requestId 重试；新增 `import-draft.tsx`（草稿编辑、修订冲突、交接三选一、明确提交）；最近批次按批次 id 提供可点开的行，避免同名文件点错历史批次。
+- 脚本与资源：`resources/samples/text/`（纯代码、粘贴表格）、`resources/samples/xlsx/`（真实问财工作簿 100 行 + 多工作表/多代码列/公式无缓存边界样本）、`scripts/samples/make-xlsx-samples.py`（生成边界样本）、`scripts/lib/import-check.mjs` 的 `verifyFormatsAndDrafts`、`scripts/lib/browser.mjs` 的确认/草稿点击路径、`scripts/lib/dsh-cli.mjs` 的安装兜底（见下"环境问题"）。
+
+**Lite 提取记录**
+
+- 来源版本：Lite 仓库 `D:\Program Files\Dailyscreen\dailyscreenlite-main`，HEAD `0251153`（2026-11-06）。
+- 规则来源：`imports/parsers/text_parser.py`（纯代码/表格两种入口、空白分隔、非代码行明确失败）、`imports/parsers/xlsx_parser.py`（按显示格式还原前导零、公式无缓存阻断代码列、多工作表需要选择、`AmbiguousSheets` 选项）、`imports/parsers/tabular.py`（`select_code_column(chosen=...)`、列预览、列选项说明）、`imports/service.py`（`resolve_selection` 与 `confirm_link` 在原批次继续、沿用原来源与导入日）、`imports/commands.py`（批次动作的稳定身份、`_allowed`/`_applied` 状态门、动作结果含参数）、`domain/models.py`（`AWAITING_SELECTION`/`AWAITING_CONFIRMATION`）。真实样本来自 Lite `data/runtime/archives/`（`c6a51327…-创120日新高_上市满1年.xlsx` 与 `*-问财链接` 的 URL）。
+- 有意差异：XLSX 读取只用标准库（不引入 openpyxl，隔离环境无需联网装包）；问财链接的自动读取与 TXT 下载属工单 04，本票链接批次停在待确认等补录；粘贴文本在判断模式与分隔符前先删「数据来源：…」尾行（问财复制内容的常见尾注）；草稿是本插件新增的持久化对象（Lite 只有页面内的预填）。
+
+**契约与边界**
+
+- `import.resolve` `{batchId, sheet?, columnIndex?, codes?}`：不属于待选择/待确认 → 409 `state-conflict`；链接批次没有补录代码 → 400 `invalid-input`；原件丢失/被改写 → 409 并给出"用新的请求重新选择同一份文件"。确认沿用原批次身份、原来源与原导入日；选项累积、动作记录在批次上；仍歧义时保持待选择。回执与批次事实同一事务提交，同一 requestId 重放返回 `replayed`，换选择返回 `request-conflict`。
+- `import.retry` `{batchId}`：只对被拒批次生效；重新读原件并在原批次发布；`source-missing`/`source-corrupt` 不给重试入口（`retryable=false`），`source-unreadable` 可以先释放占用再重试。
+- 草稿：正文上限 50 000 字符、一次交接/补录 ≤5 000 行、每行 ≤32 字符；`import.draft.write`/`apply` 都要求 `expectedRevision`，旧修订返回 409；`apply` 的 `keep` 不改草稿只标记交接已处理；命令回执只带摘要（修订号/行数/时间），正文从 `GET /import/draft` 读，避免整份草稿进回执。
+- 输出上限沿用 02_1：一帧 ≤1 MiB；待选择选项 ≤20 个、预览 5 行 × 12 列、单元格 40 字符。
+
+**环境问题（与业务无关但影响本机安装）**
+
+- 隔离 profile 里的 `dsh plugin add/remove`（pnpm 12.3.4）在本机直接崩溃：退出码 `0xC000001D`（非法指令），`pnpm install` 同样；同一个 tarball 装进空目录成功。表现是"装完还是旧代码"或"卸载后依赖仍在"。`scripts/lib/dsh-cli.mjs` 因此按内容摘要复制 tarball 再安装，并在插件管理器失败时把同一个 tarball 解到 profile 的 `node_modules`、登记依赖与 bundle，停用同样兜底移除；脚本核对装进去的版本。记录见 `docs/testing-and-recovery.md`。
+
+**验证证据**
+
+| 项 | 结果 |
+| --- | --- |
+| `pnpm run typecheck` | 通过 |
+| `pnpm test` | 43 pass / 0 fail |
+| `python -m unittest discover -s python/tests` | 144 tests, OK（工单 02_1 结束时 96；本票新增文本解析、XLSX 解析、批次内确认与草稿、真实 worker 确认/重试/草稿用例，并调整 1 个混合状态用例） |
+| `pnpm run pack:plugin` | 43 个文件（含 `imports/text_parser.py`、`imports/xlsx.py`、`imports/drafts.py`、`resources/samples/text/`、`resources/samples/xlsx/`） |
+| `pnpm run host:verify` | exit 0（`.local/verify-host-022-selection.log`）：两轮都完成 CSV 与五种来源的 HTTP 核对，以及真实浏览器的确认/补录/重试/草稿路径；停用/重新启用照旧 |
+| `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-022-selection.log`，192 项断言）：桌面宿主内同一套 HTTP 与浏览器路径通过；退出无残留，`dsh://` 未改写 |
+
+实际观察到的关键值（两端一致）：真实 XLSX `declared 100 / parsed 100 / recognized 100`，读法 `工作表「选股结果」· 代码列「股票代码」`；多工作表批次 `ambiguous-sheet`（选项「说明」「候选」），选工作表后仍待选择、再选第 1 列发布（2 只识别，同日已入选的来源只追加证据），逐股位置 `候选!第2行`、`候选!第3行`；链接补录 4 行 → 3 只（批次内重复 1）；公式无缓存批次 `parse-failed` 且 `retryable=true`，重试后仍是同一批次身份的拒绝；草稿修订 1→2、旧修订 409，交接追加后正文 `000001\n600519\n600000\n688981` 无重复，000001 的来源证据在明确提交后增加（Web 端 247 → 248）。
+
+**未覆盖与边界**
+
+- 日用 Electron 窗口级验收：本轮未做（两端隔离核对已包含真实浏览器点击；把新包装进日用 `desktop` Profile 要经过插件管理器，本轮撞到上面的 pnpm 崩溃）。日用实例仍停在上轮 `0.2.0` 安装与 schema 6 之前的库，窗口内的确认/补录/草稿待下一轮补。
+- 问财链接的自动读取与 TXT 下载属工单 04；本票链接批次只能在界面上补录。草稿的"接收交接"目前由正式命令 `import.draft.handoff` 提供，真实问财预填由 04 接入。
+- 旧版二进制 `.xls` 不支持（明确拒绝并提示另存为 `.xlsx`）；XLSX 只读取单元格文本与显示格式，公式一律要求已有缓存值，不计算工作簿。
+- 大工作簿上限：单表 ≤20 000 行、解压后 ≤64 MiB；超出按拒绝处理并在读法里标记 `truncated`。

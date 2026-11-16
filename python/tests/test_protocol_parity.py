@@ -32,9 +32,9 @@ def ts_string_const(source: str, name: str) -> str:
 
 
 def ts_number_const(source: str, name: str) -> int:
-    match = re.search(rf"export const {name} = ([0-9*\s]+)$", source, re.MULTILINE)
+    match = re.search(rf"export const {name} = ([0-9_*\s]+)$", source, re.MULTILINE)
     assert match is not None, f"找不到 export const {name}"
-    return eval(match.group(1).strip())  # noqa: S307 - 只用来算字面量乘法
+    return eval(match.group(1).strip())  # noqa: S307 - 只用来算字面量乘法（含 5_000 这种写法）
 
 
 class ProtocolParityTest(unittest.TestCase):
@@ -43,13 +43,17 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(protocol.PROTOCOL_VERSION, ts_number_const(source, "PROTOCOL_VERSION"))
         self.assertEqual(protocol.MAX_FRAME_BYTES, ts_number_const(source, "MAX_FRAME_BYTES"))
 
-    def test_panel_sends_a_command_the_worker_accepts(self) -> None:
-        # 面板拆成多个模块后，命令名可能出现在任一客户端源文件里。
+    def test_panel_commands_are_known_to_the_worker(self) -> None:
+        # 面板拆成多个模块后，命令名可能出现在任一客户端源文件里。真正的漂移是
+        # "面板发了一个 worker 不认识的命令"；反过来 worker 有面板不直接发的命令
+        # （交接由问财适配器经 /execute 调用）不算问题。
         client_dir = ROOT / "src" / "client"
         panel = "\n".join(path.read_text(encoding="utf-8") for path in sorted(client_dir.rglob("*.ts*")))
-        for command in protocol.COMMANDS:
+        used = set(re.findall(r"name: '([a-z][a-z0-9.-]*)'", panel))
+        self.assertLessEqual({"smoke.echo", "import.submit"}, used)
+        for command in sorted(used):
             with self.subTest(command=command):
-                self.assertIn(f"name: '{command}'", panel)
+                self.assertIn(command, protocol.COMMANDS)
 
     def test_error_codes_are_kebab_case(self) -> None:
         codes = {name: value for name, value in vars(protocol).items() if name.startswith("ERR_")}
@@ -68,6 +72,8 @@ class ProtocolParityTest(unittest.TestCase):
         source = read(API_TS)
         self.assertEqual(ts_number_const(source, "MAX_SOURCE_BYTES"), import_models.MAX_SOURCE_BYTES)
         self.assertEqual(ts_number_const(source, "MAX_SOURCES"), import_models.MAX_SOURCES)
+        self.assertEqual(ts_number_const(source, "MAX_DRAFT_CHARS"), import_models.MAX_DRAFT_CHARS)
+        self.assertEqual(ts_number_const(source, "MAX_CODE_LINES"), import_models.MAX_CODE_LINES)
 
 
 

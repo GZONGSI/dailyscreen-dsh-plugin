@@ -1,0 +1,122 @@
+"""XLSX 解析：真实问财工作簿、多工作表、多代码列、前导零显示格式与公式缓存。
+
+真实样本 `wencai-new-high-120d.xlsx` 来自 Lite 留存的原件（`data/runtime/archives/`，
+查询"创120日新高，上市满1年"）；其余三份是精确构造的边界样本，生成脚本见
+`scripts/samples/make-xlsx-samples.py`。期望值是独立的字面量。
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from dailyscreen_plugin.imports.errors import AmbiguousColumns, AmbiguousSheets, ParseFailed  # noqa: E402
+from dailyscreen_plugin.imports.models import ParseOptions  # noqa: E402
+from dailyscreen_plugin.imports.xlsx import parse_xlsx  # noqa: E402
+
+SAMPLES = Path(__file__).resolve().parents[2] / "resources" / "samples" / "xlsx"
+
+
+def sample(name: str) -> bytes:
+    return (SAMPLES / name).read_bytes()
+
+
+def codes_of(outcome) -> list[str]:
+    return [candidate.normalized_code for candidate in outcome.candidates]
+
+
+class RealWorkbookTest(unittest.TestCase):
+    def test_reads_the_real_wencai_export_row_for_row(self) -> None:
+        outcome = parse_xlsx(sample("wencai-new-high-120d.xlsx"), source_name="wencai-new-high-120d.xlsx")
+
+        self.assertEqual(outcome.structure["sheet"], "选股结果")
+        self.assertEqual(outcome.structure["sheet_count"], "1")
+        self.assertEqual(outcome.structure["code_column"], "股票代码")
+        # 末行是问财导出的来源声明（其余列填了字面量 undefined）：不算数据行。
+        self.assertEqual(outcome.declared_total, 100)
+        self.assertEqual(len(outcome.candidates), 100)
+        self.assertEqual(
+            [candidate.raw_code for candidate in outcome.candidates[:3]],
+            ["300931.SZ", "300192.SZ", "688203.SH"],
+        )
+        self.assertEqual(
+            [candidate.normalized_code for candidate in outcome.candidates[:3]],
+            ["300931", "300192", "688203"],
+        )
+        self.assertEqual(outcome.candidates[0].position, "第2行")
+        # 显式写出市场的写法保留在原值里，逐股身份仍按代码判定。
+        self.assertEqual(outcome.candidates[0].market, "SZ")
+
+
+class SheetSelectionTest(unittest.TestCase):
+    def test_two_non_empty_sheets_need_a_choice(self) -> None:
+        with self.assertRaises(AmbiguousSheets) as caught:
+            parse_xlsx(sample("two-sheets.xlsx"))
+
+        error = caught.exception
+        self.assertEqual(error.code, "ambiguous-sheet")
+        selection = error.selection()
+        self.assertEqual(selection["kind"], "sheet")
+        self.assertEqual([option["value"] for option in selection["options"]], ["说明", "候选"])
+        self.assertEqual(selection["preview"]["headers"][0], "第1列")
+        self.assertEqual(selection["preview"]["rows"][0][0], "本次候选在第二个工作表")
+
+    def test_chosen_sheet_is_read(self) -> None:
+        outcome = parse_xlsx(sample("two-sheets.xlsx"), options=ParseOptions(sheet="候选"))
+        self.assertEqual(outcome.structure["sheet"], "候选")
+        self.assertEqual(codes_of(outcome), ["000001", "600519"])
+        self.assertEqual(outcome.declared_total, 2)
+        # 多个工作表时位置带工作表名，明细里能看出是哪张表。
+        self.assertEqual(outcome.candidates[0].position, "候选!第2行")
+
+    def test_unknown_sheet_is_rejected_with_the_name(self) -> None:
+        with self.assertRaises(ParseFailed):
+            parse_xlsx(sample("two-sheets.xlsx"), options=ParseOptions(sheet="没有这个表"))
+
+
+class ColumnSelectionTest(unittest.TestCase):
+    def test_two_code_columns_need_a_choice(self) -> None:
+        with self.assertRaises(AmbiguousColumns) as caught:
+            parse_xlsx(sample("two-code-columns.xlsx"))
+
+        selection = caught.exception.selection()
+        self.assertEqual(selection["kind"], "column")
+        self.assertEqual([option["value"] for option in selection["options"]], ["0", "1"])
+        self.assertEqual([option["label"] for option in selection["options"]], ["股票代码", "证券代码"])
+
+    def test_numeric_code_keeps_leading_zeros_after_choosing_the_column(self) -> None:
+        outcome = parse_xlsx(sample("two-code-columns.xlsx"), options=ParseOptions(code_column=0))
+        self.assertEqual([candidate.raw_code for candidate in outcome.candidates], ["000001", "600519"])
+        self.assertEqual(codes_of(outcome), ["000001", "600519"])
+
+    def test_second_code_column_can_be_chosen_explicitly(self) -> None:
+        outcome = parse_xlsx(sample("two-code-columns.xlsx"), options=ParseOptions(code_column=1))
+        self.assertEqual([candidate.raw_code for candidate in outcome.candidates], ["600000.SH", "600519.SH"])
+        self.assertEqual(codes_of(outcome), ["600000", "600519"])
+
+    def test_out_of_range_column_is_rejected(self) -> None:
+        with self.assertRaises(ParseFailed):
+            parse_xlsx(sample("two-code-columns.xlsx"), options=ParseOptions(code_column=9))
+
+
+class FormulaCacheTest(unittest.TestCase):
+    def test_formula_without_cache_is_reported_with_next_step(self) -> None:
+        with self.assertRaises(ParseFailed) as caught:
+            parse_xlsx(sample("formula-no-cache.xlsx"))
+        self.assertIn("公式", caught.exception.message)
+        self.assertIn("缓存", caught.exception.message)
+
+
+class UnreadableFileTest(unittest.TestCase):
+    def test_not_a_workbook_fails_without_crashing(self) -> None:
+        for data in (b"code\n000001\n", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64):
+            with self.subTest(prefix=data[:4]):
+                with self.assertRaises(ParseFailed):
+                    parse_xlsx(data)
+
+
+if __name__ == "__main__":
+    unittest.main()
