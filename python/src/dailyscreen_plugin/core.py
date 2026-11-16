@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from . import protocol
 from .domain import DomainError, request_fingerprint
-from .imports.service import ImportService
+from .imports.service import COMMAND_NAME as IMPORT_SUBMIT, ImportService, public_import_result
 from .securities import SecurityCatalog
 from .storage import DB_FILENAME, Storage
 from .timekit import beijing_now, utc_stamp
@@ -73,7 +73,7 @@ class Core:
         self.imports.prune()
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
-            "import.submit": CommandSpec(
+            IMPORT_SUBMIT: CommandSpec(
                 handler=self._command_import_submit,
                 identity=self.imports.verify_identity,
             ),
@@ -177,7 +177,7 @@ class Core:
         row = self.storage.get_receipt(request_id)
         if row is None:
             raise CoreError(protocol.ERR_RECEIPT_NOT_FOUND, f"没有 requestId={request_id!r} 的回执")
-        return {"receipt": self._public_receipt(row), "result": row["result"]}
+        return {"receipt": self._public_receipt(row), "result": self._receipt_result(row)}
 
     def close(self) -> None:
         """让 SQLite 落盘并关闭连接。"""
@@ -191,8 +191,13 @@ class Core:
             "requestId": request_id,
             "status": status,
             "receipt": Core._public_receipt(row),
-            "result": row["result"],
+            "result": Core._receipt_result(row),
         }
+
+    @staticmethod
+    def _receipt_result(row: dict[str, Any]) -> dict[str, Any]:
+        result = row["result"]
+        return public_import_result(result) if row["commandName"] == IMPORT_SUBMIT else result
 
     @staticmethod
     def _assert_same_actor(request_id: str, row: dict[str, Any], actor_id: str) -> None:

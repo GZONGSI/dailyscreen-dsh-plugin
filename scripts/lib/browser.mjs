@@ -282,7 +282,36 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const poolName = path.basename(SAMPLE_POOL)
     const onePicked = await pickFile(SAMPLE_WATCHLIST)
     assert(onePicked && (await waitForPendingCount(1)), `${label}：选择 ${watchlistName} 后进入待提交列表`)
-    const twoPicked = await pickFile(SAMPLE_POOL)
+    // 暂停一份真实上传，在上一份已就绪、这份仍在途时检查选择与提交的门禁。
+    await evaluate(`(() => {
+      const fetchOriginal = window.fetch
+      let release
+      const gate = new Promise((resolve) => { release = resolve })
+      window.fetch = async (...args) => {
+        if (String(args[0]).startsWith('/dailyscreen/api/staging?name=')) await gate
+        return fetchOriginal.apply(window, args)
+      }
+      window.releaseImportUpload = () => {
+        window.fetch = fetchOriginal
+        delete window.releaseImportUpload
+        release()
+      }
+    })()`)
+    let twoPicked
+    try {
+      twoPicked = await pickFile(SAMPLE_POOL)
+      assert(await waitForText('正在上传 1/1'), `${label}：第二份文件还在上传`)
+      const actionsLocked = await evaluate(`(() => {
+        const buttons = [...document.querySelectorAll('button')]
+        return buttons.find((el) => el.innerText.trim() === '选择 CSV 文件')?.disabled === true &&
+          buttons.find((el) => el.innerText.trim().startsWith('提交导入'))?.disabled === true
+      })()`)
+      assert(actionsLocked === true, `${label}：上传结束前选择和提交均不可用`)
+      await pickFile(SAMPLE_WATCHLIST)
+      assert(await waitForText('请等当前文件上传完成'), `${label}：连续选择不会启动重叠的上传`)
+    } finally {
+      await evaluate('window.releaseImportUpload?.()')
+    }
     assert(twoPicked && (await waitForPendingCount(2)), `${label}：再选择 ${poolName}，两份来源都在待提交列表`)
 
     const removeFirst = await evaluate(`(() => {

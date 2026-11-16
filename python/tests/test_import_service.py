@@ -679,9 +679,16 @@ class DetailAndQueueTest(ImportTestBase):
         self.assertIn("新的请求", first["nextStep"])
         self.assertEqual([item["code"] for item in self.core.read("candidate.queue", {})["items"]], ["600000"])
 
+        # 旧回执里的指引会让用户再次续跑。读回时采用批次详情所用的新请求指引。
+        legacy = json.loads(json.dumps(broken["result"]))
+        legacy["sources"][0]["nextStep"] = "重新选择同一份文件会把原件补回来继续这个来源。"
+        with self.core.storage.transaction() as conn:
+            conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (json.dumps(legacy), "imp-reopen"))
+        self.assertEqual(self.core.receipt("imp-reopen")["result"], broken["result"])
+
         replay = submit(self.core, "imp-reopen", [declaration("a.csv", stage(self.core, content)), sources[1]])
         self.assertEqual(replay["status"], "replayed")
-        self.assertEqual([source["status"] for source in replay["result"]["sources"]], ["rejected", "published"])
+        self.assertEqual(replay["result"], broken["result"])
 
         # 真正的下一步：按新的请求重新导入这一份
         again = submit(self.core, "imp-reopen-2", [declaration("a.csv", stage(self.core, content))])

@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import sys
 import tempfile
 import unittest
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,8 @@ from support.worker_client import WorkerProcess  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from dailyscreen_plugin.imports.service import source_archive_name  # noqa: E402
+from dailyscreen_plugin.storage import DB_FILENAME  # noqa: E402
+from dailyscreen_plugin.transport import encode_frame  # noqa: E402
 
 CRASH_SCRIPT = Path(__file__).resolve().parent / "support" / "crash_worker.py"
 FIRST_DAY = "2026-11-16T09:00:00+08:00"
@@ -293,11 +298,82 @@ class RecoveryTest(unittest.TestCase):
         committed = worker.request(execute_frame("rec-same", [self.declaration("a.csv", self.stage("代码\n000001\n"))]))
         self.assertEqual(committed["result"]["status"], "committed")
         # 同一份文件重新选了一遍：内容相同、暂存引用不同，仍是同一次提交
-        replay = worker.request(execute_frame("rec-same", [self.declaration("a.csv", self.stage("代码\n000001\n"))]))
+        new_staging = self.stage("代码\n000001\n")
+        resubmitted = execute_frame("rec-same", [self.declaration("a.csv", new_staging)])
+        replay = worker.request(resubmitted)
         self.assertTrue(replay["ok"], replay)
         self.assertEqual(replay["result"]["status"], "replayed")
         self.assertEqual(replay["result"]["result"], committed["result"]["result"])
         self.assertEqual(self.read(worker, "import.batches")["total"], 1)
+        (self.data_dir / "staging" / new_staging).unlink()
+        worker.close()
+        self.assertEqual(self.worker().request(resubmitted)["result"]["status"], "replayed")
+
+    def test_restored_source_can_replay_after_commit_response_is_lost(self) -> None:
+        content = "代码\n600000\n"
+        request_id = "rec-restored-lost-response"
+        original = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage(content)),
+        ]
+        self.crash("between-batches", request_id, original)
+        archive = self.data_dir / "imports" / source_archive_name(request_id, 1)
+        archive.unlink()
+        replacement = [original[0], self.declaration("b.csv", self.stage(content))]
+        self.crash("after-commit", request_id, replacement, now="2026-11-17T09:00:00+08:00")
+        self.assertEqual(archive.read_bytes(), content.encode("utf-8"))
+        self.assertFalse((self.data_dir / "staging" / replacement[1]["stagingId"]).exists())
+
+        worker = self.worker(now="2026-11-17T10:00:00+08:00")
+        original_receipt = worker.request(receipt_frame(request_id))["result"]["result"]
+        self.assertEqual(original_receipt["importDate"], DAY_ONE)
+        self.assertEqual([row["status"] for row in original_receipt["sources"]], ["published", "published"])
+        for declarations in (replacement, original):
+            replay = worker.request(execute_frame(request_id, declarations))
+            self.assertTrue(replay["ok"], replay)
+            self.assertEqual(replay["result"]["status"], "replayed")
+            self.assertEqual(replay["result"]["result"], original_receipt)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        queue = self.read(worker, "candidate.queue")["items"]
+        self.assertEqual({item["code"]: item["sourceCount"] for item in queue}, {"000001": 1, "600000": 1})
+
+    def test_legacy_oversized_receipt_can_be_queried_and_replayed(self) -> None:
+        request_id = "rec-old-wide"
+        command = execute_frame(request_id, [self.declaration("wide.csv", self.stage("code,代码\n000001,000001\n"))])
+        worker = self.worker()
+        receipt = worker.request(command)["result"]["result"]
+        worker.close()
+
+        # 模拟旧版已经保存的超长文本。只改变显示字段，保留真实提交生成的事实。
+        source = receipt["sources"][0]
+        message = "存在多个明确的股票代码列：" + "code、" * 110_000
+        next_step = "；请只保留一列股票代码后重新提交。"
+        source["error"]["message"] = message
+        source["nextStep"] = message + next_step
+        source["readAs"]["code_column"] = "x" * 5000
+        self.assertGreater(len(encode_frame(receipt)), 1024 * 1024)
+        stored = json.dumps(receipt, ensure_ascii=False)
+        db = self.data_dir / DB_FILENAME
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (stored, request_id))
+
+        restarted = self.worker()
+        queried = restarted.request(receipt_frame(request_id))
+        self.assertTrue(queried["ok"], queried)
+        replay = restarted.request(command)
+        self.assertTrue(replay["ok"], replay)
+        result = queried["result"]["result"]
+        self.assertEqual(replay["result"]["result"], result)
+        summary = result["sources"][0]
+        self.assertEqual(summary["counts"], source["counts"])
+        self.assertEqual(summary["status"], "awaiting_selection")
+        self.assertEqual(summary["sourceDigest"], source["sourceDigest"])
+        self.assertEqual(summary["error"]["message"], message[:200] + "…")
+        self.assertEqual(summary["nextStep"], summary["error"]["message"] + next_step)
+        self.assertEqual(summary["readAs"]["code_column"], "x" * 40 + "…")
+        with closing(sqlite3.connect(db)) as conn:
+            persisted = conn.execute("SELECT result_json FROM receipts WHERE request_id = ?", (request_id,)).fetchone()
+            self.assertTrue(persisted is not None and persisted[0] == stored)
 
     def test_fixed_clock_is_honoured_on_a_fresh_submission(self) -> None:
         sources = [self.declaration("a.csv", self.stage("代码\n000001\n"))]

@@ -115,8 +115,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [pending, setPendingState] = React.useState<PendingSource[]>([])
   // 已选来源的当前值：分两次选文件时要按它算剩余名额，不能按首次渲染时的空列表算。
   const pendingRef = React.useRef<PendingSource[]>([])
-  // 正在上传、还没落进列表的份数：和 pendingRef 一起构成"已占用额度"。
-  const inFlight = React.useRef(0)
+  // 在 React 更新按钮状态前也要挡住新的选文件、拖放和提交。
+  const uploadActive = React.useRef(false)
   const setPending = React.useCallback((next: PendingSource[]): void => {
     pendingRef.current = next
     setPendingState(next)
@@ -198,10 +198,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const refresh = React.useCallback(() => setReloadToken((value) => value + 1), [])
 
   const uploadFiles = React.useCallback(async (files: File[]) => {
+    if (uploadActive.current) {
+      setError('请等当前文件上传完成，再添加其他来源。')
+      return
+    }
     const csvFiles = files.filter((file) => isCsvName(file.name))
     const rejected = files.length - csvFiles.length
-    // 正在上传的占位也要算进额度：两次选择或拖放同时开始，不能共用同一份剩余名额。
-    const room = Math.max(0, MAX_SOURCES - pendingRef.current.length - inFlight.current)
+    const room = Math.max(0, MAX_SOURCES - pendingRef.current.length)
     const accepted = csvFiles.slice(0, room)
     const overflow = csvFiles.length - accepted.length
     const skipped: string[] = []
@@ -210,8 +213,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     if (skipped.length > 0) setError(`已${skipped.join('；')}`)
     if (accepted.length === 0) return
     if (skipped.length === 0) setError(null)
-    inFlight.current += accepted.length
-    let landed = 0
+    uploadActive.current = true
     try {
       for (let index = 0; index < accepted.length; index += 1) {
         const file = accepted[index]!
@@ -219,8 +221,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         try {
           const staged = await api.stageFile(file.name, file)
           if (!alive.current) return
-          landed += 1
-          inFlight.current -= 1
           setPending([
             ...pendingRef.current,
             { id: staged.stagingId, name: staged.name, kind: 'csv', stagingId: staged.stagingId, size: staged.size },
@@ -233,8 +233,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         }
       }
     } finally {
-      // 没落到列表里的占位要还回去，否则额度会被永久占住。
-      inFlight.current -= accepted.length - landed
+      uploadActive.current = false
       if (alive.current) setUploading(null)
     }
   }, [setPending])
@@ -242,14 +241,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const onFilesPicked = (event: React.ChangeEvent<HTMLInputElement>): void => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (files.length > 0 && !locked) void uploadFiles(files)
+    if (files.length > 0 && ready && !busy && !locked) void uploadFiles(files)
   }
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setDragging(false)
     const files = Array.from(event.dataTransfer?.files ?? [])
-    if (files.length > 0 && !locked) void uploadFiles(files)
+    if (files.length > 0 && ready && !busy && !locked) void uploadFiles(files)
   }
 
   const removeSource = (id: string): void => {
@@ -257,10 +256,12 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     setError(null)
   }
 
-  const applySuccess = (payload: ImportResult): void => {
+  const applySuccess = (payload: ImportResult, clearDraft: boolean): void => {
     setResult(payload)
-    setPending([])
-    setRetry(null)
+    if (clearDraft) {
+      setPending([])
+      setRetry(null)
+    }
     setError(null)
     setSelectedId(payload.sources[0]?.batchId ?? null)
     setDetailOffset(0)
@@ -272,7 +273,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     pendingRef.current.map((source) => ({ kind: source.kind, name: source.name, stagingId: source.stagingId }))
 
   const submit = async (): Promise<void> => {
-    if (busy) return
+    if (busy || uploadActive.current) return
     // 结果未知时只按首次提交的快照重试：来源此时已锁定，编辑过的列表不会混进原 requestId。
     const sources = retry?.sources ?? submittedSources()
     if (sources.length === 0) return
@@ -284,13 +285,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         // 第一次可能已经提交：先按原身份查回执，查到就直接读回，不再发一次。
         const receipt = await api.fetchReceipt(retry.requestId).catch(() => null)
         if (receipt !== null) {
-          if (alive.current) applySuccess(api.readImportResult(receipt.result))
+          if (alive.current) applySuccess(api.readImportResult(receipt.result), true)
           return
         }
       }
       const response = await api.execute(requestId, { name: 'import.submit', input: { sources } })
       if (!alive.current) return
-      applySuccess(api.readImportResult(response.result))
+      applySuccess(api.readImportResult(response.result), true)
     } catch (cause) {
       if (!alive.current) return
       if (cause instanceof api.ApiFailure && cause.rejected) {
@@ -314,7 +315,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }
 
   const resume = async (request: ImportRequest): Promise<void> => {
-    if (busy) return
+    if (busy || uploadActive.current) return
     setBusy(true)
     setError(null)
     try {
@@ -328,7 +329,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           })),
         },
       })
-      if (alive.current) applySuccess(api.readImportResult(response.result))
+      if (alive.current) applySuccess(api.readImportResult(response.result), retry?.requestId === request.requestId)
     } catch (cause) {
       if (alive.current) {
         setError(`继续 ${request.requestId} 失败：${messageOf(cause)}`)
@@ -412,7 +413,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               <button
                 type="button"
                 style={button(false)}
-                disabled={!ready || busy || locked}
+                disabled={!ready || busy || locked || uploading !== null}
                 onClick={() => fileInput.current?.click()}
               >
                 选择 CSV 文件
@@ -458,7 +459,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               <button
                 type="button"
                 style={button(false)}
-                disabled={busy || (retry === null && pending.length === 0)}
+                disabled={busy || uploading !== null || (retry === null && pending.length === 0)}
                 onClick={() => {
                   setPending([])
                   setRetry(null)
@@ -514,7 +515,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         </ul>
                         <span style={note}>{entry.nextStep}</span>
                       </div>
-                      <button type="button" style={button(false)} disabled={busy} onClick={() => void resume(entry)}>
+                      <button type="button" style={button(false)} disabled={busy || uploading !== null} onClick={() => void resume(entry)}>
                         继续
                       </button>
                     </li>

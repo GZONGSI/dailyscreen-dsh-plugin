@@ -16,6 +16,7 @@ from .models import (
     BatchStock,
     SourceDeclaration,
     clip_for_display,
+    clip_read_as,
 )
 
 
@@ -46,10 +47,7 @@ def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
         ),
         "completedAt": row["completed_at"],
         # 读法里的值同样来自来源（例如代码列表头）：旧批次也要按回显上限读回。
-        "readAs": {
-            str(key): str(value) if not isinstance(value, str) else clip_for_display(value)
-            for key, value in json.loads(row["structure_json"] or "{}").items()
-        },
+        "readAs": clip_read_as(json.loads(row["structure_json"] or "{}")),
     }
 
 
@@ -138,6 +136,23 @@ def list_sources(conn: sqlite3.Connection, request_id: str) -> list[dict[str, An
 def archive_names(conn: sqlite3.Connection) -> set[str]:
     rows = conn.execute("SELECT archive_name FROM import_sources").fetchall()
     return {str(row["archive_name"]) for row in rows}
+
+
+def verified_uploads(conn: sqlite3.Connection, request_id: str) -> set[tuple[int, str]]:
+    rows = conn.execute(
+        "SELECT position, staging_id FROM import_verified_uploads WHERE request_id = ?",
+        (request_id,),
+    )
+    return {(row["position"], row["staging_id"]) for row in rows}
+
+
+def record_verified_uploads(
+    conn: sqlite3.Connection, request_id: str, uploads: set[tuple[int, str]]
+) -> None:
+    conn.executemany(
+        "INSERT INTO import_verified_uploads (request_id, position, staging_id) VALUES (?, ?, ?)",
+        [(request_id, position, staging_id) for position, staging_id in uploads],
+    )
 
 
 def insert_batch(conn: sqlite3.Connection, draft: BatchDraft) -> None:

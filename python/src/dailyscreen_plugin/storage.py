@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA_V1 = (
     """
@@ -137,11 +137,25 @@ _SCHEMA_V4 = (
     "ALTER TABLE import_batches ADD COLUMN structure_json TEXT NOT NULL DEFAULT '{}'",
 )
 
+#: schema 5：重放可以核对已经验证且正常清理的重传引用。
+_SCHEMA_V5 = (
+    """
+    CREATE TABLE import_verified_uploads (
+      request_id TEXT NOT NULL,
+      position   INTEGER NOT NULL,
+      staging_id TEXT NOT NULL,
+      PRIMARY KEY (request_id, position, staging_id),
+      FOREIGN KEY (request_id, position) REFERENCES import_sources (request_id, position)
+    )
+    """,
+)
+
 #: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的语句。
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
     4: _SCHEMA_V4,
+    5: _SCHEMA_V5,
 }
 
 

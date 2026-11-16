@@ -30,6 +30,7 @@ from .csv_parser import parse_csv
 from .errors import AmbiguousColumns, ParseFailed, Rejected, UnsupportedFormat
 from .models import (
     DEFAULT_STOCK_PAGE,
+    MAX_MESSAGE_CHARS,
     MAX_RECENT_BATCHES,
     MAX_SOURCE_BYTES,
     MAX_SOURCES,
@@ -50,6 +51,7 @@ from .models import (
     ParsedCandidate,
     SourceDeclaration,
     clip_for_display,
+    clip_read_as,
 )
 from .publishing import publish_selections
 
@@ -79,6 +81,24 @@ ARCHIVE_ERRORS = {
     "source-corrupt": "受理时保存的原件与登记摘要不一致，无法继续这个来源",
     "source-unreadable": "受理时保存的原件暂时读不出来（可能被其他程序占用），无法继续这个来源",
 }
+
+
+def public_import_result(result: dict[str, Any]) -> dict[str, Any]:
+    """旧回执也按当前回显上限返回，保留首次提交的事实和下一步。"""
+    sources = []
+    for source in result["sources"]:
+        summary = {**source, "readAs": clip_read_as(source["readAs"])}
+        error = source["error"]
+        if error is not None:
+            message = error["message"]
+            clipped = clip_for_display(message, MAX_MESSAGE_CHARS)
+            summary["error"] = {**error, "message": clipped}
+            if error["code"] in ARCHIVE_ERRORS:
+                summary["nextStep"] = _archive_next_step(error["code"], clipped)
+            elif summary["nextStep"].startswith(message):
+                summary["nextStep"] = clipped + summary["nextStep"][len(message):]
+        sources.append(summary)
+    return {**result, "sources": sources}
 
 
 def source_archive_name(request_id: str, position: int) -> str:
@@ -185,17 +205,13 @@ class ImportService:
         declarations = self._declarations(payload)
         existing = store.get_request(self._storage.connection, request_id)
         if existing is not None:
-            if existing["command"] != COMMAND_NAME or existing["actorId"] != actor_id:
-                raise _request_conflict(request_id, "已经属于另一次提交")
-            accepted = self._accepted_from_records(request_id, declarations)
-            fingerprint = self._acceptance_fingerprint(actor_id, accepted)
-            if fingerprint != existing["fingerprint"]:
-                raise _request_conflict(request_id, "来源内容或解析参数与首次受理不一致")
+            recorded = self._verify_sources(existing, actor_id, declarations)
+            accepted = [self._restore_source(source) for source in recorded]
             result = self._settle(
                 SettleContext(
                     request_id=request_id,
                     actor_id=actor_id,
-                    fingerprint=fingerprint,
+                    fingerprint=existing["fingerprint"],
                     import_date=existing["importDate"],
                     received_at=existing["createdAt"],
                     now=now,
@@ -234,11 +250,7 @@ class ImportService:
         recorded = store.get_request(self._storage.connection, request_id)
         if recorded is None:
             raise _request_conflict(request_id, "已经属于另一次提交")
-        fingerprint = self._acceptance_fingerprint(
-            actor_id, self._recorded_sources(request_id, declarations)
-        )
-        if fingerprint != recorded["fingerprint"]:
-            raise _request_conflict(request_id, "来源内容或解析参数与首次受理不一致")
+        self._verify_sources(recorded, actor_id, declarations)
 
     def _accept(
         self,
@@ -304,37 +316,43 @@ class ImportService:
         self._delete_staging(accepted)
         return accepted, import_date, created_at
 
-    def _accepted_from_records(
-        self, request_id: str, declarations: list[SourceDeclaration]
-    ) -> list[AcceptedSource]:
-        """续跑：按受理记录复原来源；原件不可用只让这一份失败。"""
-        return [self._restore_source(entry) for entry in self._recorded_sources(request_id, declarations)]
-
-    def _recorded_sources(
-        self, request_id: str, declarations: list[SourceDeclaration]
+    def _verify_sources(
+        self, request: dict[str, Any], actor_id: str, declarations: list[SourceDeclaration]
     ) -> list[RecordedSource]:
-        """核对声明与受理记录：数量、类型/名称变了就是换了来源；重传内容要核对摘要。"""
-        records = store.list_sources(self._storage.connection, request_id)
+        """核对重传内容，在清理暂存前记下已验证的新引用。"""
+        request_id = request["requestId"]
+        if request["command"] != COMMAND_NAME or request["actorId"] != actor_id:
+            raise _request_conflict(request_id, "已经属于另一次提交")
+        conn = self._storage.connection
+        records = store.list_sources(conn, request_id)
         if len(records) != len(declarations):
             raise _request_conflict(request_id, "来源数量与首次受理不一致")
+        verified = store.verified_uploads(conn, request_id)
+        new_uploads: set[tuple[int, str]] = set()
         sources: list[RecordedSource] = []
         for record, declaration in zip(records, declarations):
             recorded = record["declaration"]
             if (declaration.kind, declaration.name) != (recorded.kind, recorded.name):
                 raise _request_conflict(request_id, "来源类型或名称与首次受理不一致")
-            # 暂存引用只是上传位置：内容以受理摘要为准。
-            # 首次上传的那个引用允许已清理（正常收尾）；换成新的引用就必须能核对内容，
-            # 否则"未经核验的替换文件"会被当成本来那份内容重放。
+            ref = (record["position"], declaration.staging_id)
+            known = declaration.staging_id == recorded.staging_id or ref in verified
             staged = self._staged_bytes(declaration.staging_id)
             if staged is not None:
                 if sha256_bytes(staged) != record["digest"]:
                     raise _request_conflict(request_id, "来源内容与首次受理不一致")
-            elif declaration.staging_id != recorded.staging_id:
+                if not known:
+                    new_uploads.add(ref)
+            elif not known:
                 raise _request_conflict(
                     request_id,
                     "这次重新上传的暂存已不在，无法核对内容；请重新选择文件后再提交",
                 )
             sources.append(RecordedSource(record=record, declaration=declaration, staged=staged))
+        if self._acceptance_fingerprint(actor_id, sources) != request["fingerprint"]:
+            raise _request_conflict(request_id, "来源内容或解析参数与首次受理不一致")
+        if new_uploads:
+            with self._storage.transaction() as write_conn:
+                store.record_verified_uploads(write_conn, request_id, new_uploads)
         return sources
 
     def _restore_source(self, source: RecordedSource) -> AcceptedSource:
@@ -862,19 +880,22 @@ def _batch_next_step(batch: dict[str, Any]) -> str:
         return "来源里的代码都不在权威证券名单中；核对代码列后重新选择文件提交。"
     if status == STATUS_AWAITING_SELECTION:
         return f"{batch['errorMessage']}；请只保留一列股票代码后重新提交。"
-    if batch["errorCode"] == "source-unreadable":
+    if batch["errorCode"] in ARCHIVE_ERRORS:
+        return _archive_next_step(batch["errorCode"], batch["errorMessage"])
+    return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
+
+
+def _archive_next_step(code: str, message: str) -> str:
+    if code == "source-unreadable":
         return (
-            f"{batch['errorMessage']}；先关掉占用这份文件的程序，再重新选择同一份文件提交，"
+            f"{message}；先关掉占用这份文件的程序，再重新选择同一份文件提交，"
             "这次提交的其他来源不受影响。"
         )
-    if batch["errorCode"] in ARCHIVE_ERRORS:
-        # 这个来源在「续跑」时缺原件：它会按缺件结束并连同整次请求写入回执，之后按原
-        # requestId 只会读回这条结论。真正的下一步是把这份文件重新导入一次。
-        return (
-            f"{batch['errorMessage']}；重新选择同一份文件、在导入页重新提交（新的请求），"
-            "就会把这一份导入进来，其他来源已经结束、不受影响。"
-        )
-    return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
+    # 失败批次已结算，按原身份重放只会读回这条结论。
+    return (
+        f"{message}；重新选择同一份文件、在导入页重新提交（新的请求），"
+        "就会把这一份导入进来，其他来源已经结束、不受影响。"
+    )
 
 
 def _request_next_step(batches: list[dict[str, Any]], accepted_count: int) -> str:

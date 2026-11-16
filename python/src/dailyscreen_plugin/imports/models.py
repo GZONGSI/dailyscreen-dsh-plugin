@@ -50,6 +50,10 @@ def clip_for_display(value: str, limit: int = MAX_ECHO_CHARS) -> str:
     return value if len(value) <= limit else value[:limit] + "…"
 
 
+def clip_read_as(structure: dict[str, str]) -> dict[str, str]:
+    return {key: clip_for_display(str(value)) for key, value in structure.items()}
+
+
 @dataclass(frozen=True)
 class ParsedCandidate:
     """来源里的一行代码：原始值、规范化值、显式市场与所在位置。"""
