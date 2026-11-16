@@ -411,6 +411,7 @@ class ImportService:
                     status=STATUS_AWAITING_SELECTION if isinstance(rejected, AmbiguousColumns) else STATUS_REJECTED,
                     error_code=rejected.code,
                     error_message=rejected.message,
+                    structure=rejected.structure,
                 ),
                 [],
             )
@@ -423,6 +424,7 @@ class ImportService:
                     status=STATUS_EMPTY,
                     error_code="empty-source",
                     error_message="来源没有任何记录（真实零结果）",
+                    structure=outcome.structure,
                 ),
                 [],
             )
@@ -434,6 +436,7 @@ class ImportService:
                     status=STATUS_REJECTED,
                     error_code="no-codes",
                     error_message="未从来源中解析出任何股票代码",
+                    structure=outcome.structure,
                 ),
                 [],
             )
@@ -444,15 +447,15 @@ class ImportService:
         return (
             BatchDraft(
                 **common,
+                **{
+                    **empty_counts,
+                    "declared_total": outcome.declared_total,
+                    "parsed_count": len(outcome.candidates),
+                    "unique_count": len(recognized) + skipped,
+                    "recognized_count": len(recognized),
+                    "skipped_count": skipped,
+                },
                 status=STATUS_ALL_UNKNOWN if all_unknown else STATUS_PUBLISHED,
-                declared_total=outcome.declared_total,
-                parsed_count=len(outcome.candidates),
-                unique_count=len(recognized) + skipped,
-                recognized_count=len(recognized),
-                skipped_count=skipped,
-                new_count=0,
-                merged_count=0,
-                reopened_count=0,
                 error_code="all-securities-unknown" if all_unknown else None,
                 error_message="未导入任何股票：全部未识别" if all_unknown else None,
                 stocks=stocks,
@@ -791,10 +794,9 @@ def _request_next_step(batches: list[dict[str, Any]], accepted_count: int) -> st
         (STATUS_REJECTED, "被拒绝"),
         (STATUS_AWAITING_SELECTION, "待选择代码列"),
     )
-    parts = [
-        f"{sum(1 for batch in batches if batch['status'] == status)} 个{label}"
-        for status, label in labels
-        if any(batch["status"] == status for batch in batches)
-    ]
+    tallies: dict[str, int] = {}
+    for batch in batches:
+        tallies[batch["status"]] = tallies.get(batch["status"], 0) + 1
+    parts = [f"{tallies.get(status, 0)} 个{label}" for status, label in labels if tallies.get(status, 0)]
     summary = "、".join(parts) if parts else "没有来源"
     return f"{accepted_count} 个来源已结束：{summary}。"

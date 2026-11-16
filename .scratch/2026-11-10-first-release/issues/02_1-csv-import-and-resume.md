@@ -61,7 +61,7 @@
 
 - `watchlist-utf8.csv`：`declared 6 / parsed 6 / unique 5 / recognized 4 / skipped 1`；`pool-gbk-semicolon.csv`：`declared 3 / parsed 3 / unique 3 / recognized 3 / skipped 0`。
 - 两个来源的 `importDate` 都是 `2026-11-16`（北京时间当天）；`000001` 的明细带名称「平安银行」、前导零与发布影响；重复行 `duplicate`、未知行 `skipped` 且原因为「未在权威证券库中识别」；第二份来源对 `000001` 是 `source_only`。
-- 两份样本文本的 `readAs` 分别是 UTF-8/逗号/代码列「代码」与 GBK/分号/代码列「证券代码」，`sourceDigest` 为 64 位十六进制，说明来源确实按预期读出且内容可核对。
+- 两份样本文本的 `readAs` 分别是 UTF-8/逗号/代码列「代码」与 GBK/分号/代码列「证券代码」，`sourceDigest` 为 64 位十六进制，说明来源确实按预期读出且内容可核对。未发布但已读出的批次同样保留读法：真实零结果与待选择代码列都能看到编码/分隔符，只有完全读不出（解码失败、格式不支持）才是空。
 - 同 requestId 重放 `replayed` 且结果与首次一致；换来源 409 `request-conflict`；批次总数只增 2；`/import/requests` 为 0；候选队列里 `000001` 只有一条每日入选、来源数 ≥2。
 
 真实 worker 恢复（`python/tests/test_import_recovery.py`）：受理后首批落库前、批次之间、已提交但响应未到达三个中断点各跑一遍；每次重启后按原 `requestId` 得到 `committed`（或 `replayed`）与首次一致的回执，`importDate` 不变（含 23:50 受理、次日续跑的用例），批次与候选没有重复；替换来源内容得到 `request-conflict`，原样重放仍读回首次结果。`python/tests/test_import_service.py` 另覆盖换操作者/来源数、未完成请求列表、原件缺失的 `source-missing` 结果、逐股明细分页与上限（来源数、单来源与总字节）。

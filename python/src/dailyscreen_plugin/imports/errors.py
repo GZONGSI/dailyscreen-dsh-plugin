@@ -8,13 +8,18 @@ from __future__ import annotations
 
 
 class Rejected(Exception):
-    """一个来源不能发布；`code` 与 `message` 会原样显示在批次结果里。"""
+    """一个来源不能发布；`code` 与 `message` 会原样显示在批次结果里。
+
+    `structure` 记录解析器已经读到的事实（编码、分隔符等），即使这个来源最终没有发布，
+    结果页也能说清"它是怎么被读出来的"。
+    """
 
     code = "import-rejected"
 
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.structure: dict[str, str] = {}
         if code is not None:
             self.code = code
 

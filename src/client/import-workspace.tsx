@@ -9,6 +9,7 @@
 import * as React from 'react'
 
 import {
+  MAX_SOURCES,
   type ImportBatchDetail,
   type ImportBatchSummary,
   type ImportRequest,
@@ -174,13 +175,17 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const refresh = React.useCallback(() => setReloadToken((value) => value + 1), [])
 
   const uploadFiles = React.useCallback(async (files: File[]) => {
-    const accepted = files.filter((file) => isCsvName(file.name))
-    const rejected = files.filter((file) => !isCsvName(file.name))
-    if (rejected.length > 0) {
-      setError(`本版本先支持 CSV / TSV 文件，已跳过：${rejected.map((file) => file.name).join('、')}`)
-    }
+    const csvFiles = files.filter((file) => isCsvName(file.name))
+    const rejected = files.length - csvFiles.length
+    const room = Math.max(0, MAX_SOURCES - pending.length)
+    const accepted = csvFiles.slice(0, room)
+    const overflow = csvFiles.length - accepted.length
+    const skipped: string[] = []
+    if (rejected > 0) skipped.push(`跳过 ${rejected} 个非 CSV 文件`)
+    if (overflow > 0) skipped.push(`一次最多 ${MAX_SOURCES} 个来源，忽略 ${overflow} 个`)
+    if (skipped.length > 0) setError(`已${skipped.join('；')}`)
     if (accepted.length === 0) return
-    setError(null)
+    if (skipped.length === 0) setError(null)
     for (let index = 0; index < accepted.length; index += 1) {
       const file = accepted[index]!
       setUploading({ done: index, total: accepted.length })

@@ -270,21 +270,41 @@ class SubmitTest(ImportTestBase):
             declaration("book.xlsx", stage(self.core, "", encoding="utf-8"), kind="xlsx"),
             declaration("ambiguous.csv", stage(self.core, "代码,证券代码\n000001,600000\n")),
             declaration("good.csv", stage(self.core, "代码\n000001\n")),
+            declaration("undecodable.csv", stage(self.core, "代码,名称\n000001,平安银行\n".encode("utf-16"))),
         ]
         result = submit(self.core, "imp-mixed", sources)
         self.assertEqual(result["status"], "committed")
-        statuses = [source["status"] for source in result["result"]["sources"]]
-        self.assertEqual(statuses, ["empty", "all_unknown", "rejected", "awaiting_selection", "published"])
-        codes = [source["error"]["code"] if source["error"] else None for source in result["result"]["sources"]]
-        self.assertEqual(codes, ["empty-source", "all-securities-unknown", "unsupported-format", "ambiguous-code-column", None])
-        self.assertIn("真实零结果", result["result"]["sources"][0]["nextStep"])
-        self.assertIn("不在权威证券名单", result["result"]["sources"][1]["nextStep"])
-        self.assertIn("暂不支持", result["result"]["sources"][2]["error"]["message"])
-        self.assertIn("只保留一列", result["result"]["sources"][3]["nextStep"])
-        self.assertEqual(result["result"]["sources"][4]["counts"]["recognized"], 1)
+        by_name = {source["name"]: source for source in result["result"]["sources"]}
+        statuses = [by_name[name]["status"] for name in ("empty.csv", "unknown.csv", "book.xlsx", "ambiguous.csv", "good.csv", "undecodable.csv")]
+        self.assertEqual(statuses, ["empty", "all_unknown", "rejected", "awaiting_selection", "published", "rejected"])
+        codes = [by_name[name]["error"]["code"] if by_name[name]["error"] else None for name in by_name]
+        self.assertEqual(
+            codes,
+            [
+                "empty-source",
+                "all-securities-unknown",
+                "unsupported-format",
+                "ambiguous-code-column",
+                None,
+                "decode-failed",
+            ],
+        )
+        self.assertIn("真实零结果", by_name["empty.csv"]["nextStep"])
+        self.assertIn("不在权威证券名单", by_name["unknown.csv"]["nextStep"])
+        self.assertIn("暂不支持", by_name["book.xlsx"]["error"]["message"])
+        self.assertIn("只保留一列", by_name["ambiguous.csv"]["nextStep"])
+        self.assertEqual(by_name["good.csv"]["counts"]["recognized"], 1)
+        # 没发布的来源也要能说清它是怎么被读出来的（编码/分隔符），只有完全读不出时才是空
+        self.assertEqual(by_name["empty.csv"]["readAs"]["encoding"], "utf-8")
+        self.assertEqual(by_name["empty.csv"]["readAs"]["delimiter"], ",")
+        self.assertEqual(by_name["ambiguous.csv"]["readAs"]["encoding"], "utf-8")
+        self.assertEqual(by_name["ambiguous.csv"]["readAs"]["delimiter"], ",")
+        self.assertIn("代码", by_name["ambiguous.csv"]["error"]["message"])
+        self.assertEqual(by_name["book.xlsx"]["readAs"], {})
+        self.assertEqual(by_name["undecodable.csv"]["readAs"], {})
 
         listed = self.batches()["batches"]
-        self.assertEqual(len(listed), 5)
+        self.assertEqual(len(listed), 6)
         self.assertEqual({batch["status"] for batch in listed}, set(statuses))
 
     def test_missing_staging_before_acceptance_prompts_reselection(self) -> None:
