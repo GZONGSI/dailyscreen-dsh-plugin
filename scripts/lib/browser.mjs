@@ -11,7 +11,7 @@ import { rm } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 
-import { waitFor } from './isolation.mjs'
+import { requestBytes, requestJson, waitFor } from './isolation.mjs'
 import { SAMPLE_POOL, SAMPLE_WATCHLIST } from './import-check.mjs'
 
 /** 轮询到第一个真值并把它返回（`isolation.mjs` 的 `waitFor` 只回布尔）。 */
@@ -98,9 +98,9 @@ class CdpSession {
 
 /**
  * 在真实浏览器里核对面板与调用链路。
- * @param {{ origin: string, token: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean } }} options
+ * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean } }} options
  */
-export async function verifyWorkbench({ origin, token, devRoot, label, reporter }) {
+export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter }) {
   const { assert } = reporter
   const port = await freePort()
   const browserPath = findBrowser()
@@ -234,7 +234,35 @@ export async function verifyWorkbench({ origin, token, devRoot, label, reporter 
       assert(requestId !== null, `${label}：结果里带着请求身份（${requestId?.[1] ?? '未出现'}）`)
     }
 
-    // 真实导入：选文件 → 移除误选 → 重新选 → 提交 → 打开批次 → 开始归类。
+    // 真实导入：先造一条可区分的历史批次，再选文件 → 移除误选 → 重新选 → 提交 → 点开历史批次 → 开始归类。
+    // 历史批次用唯一的文件名与只属于它的两只证券，后面在界面上点开它，核对的一定是它自己的明细。
+    const historyName = `history-${Date.now()}.csv`
+    const historyBytes = Buffer.from('代码,名称\n600519,贵州茅台\n688981,中芯国际\n', 'utf8')
+    const historyStaged = await requestBytes(
+      origin,
+      `/dailyscreen/api/staging?name=${encodeURIComponent(historyName)}`,
+      historyBytes,
+      cookie,
+    )
+    assert(historyStaged.status === 200, `${label}：历史批次的来源已上传到暂存（HTTP ${historyStaged.status}）`)
+    const historySubmit = await requestJson(
+      origin,
+      '/dailyscreen/api/execute',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `history-${Date.now()}`,
+          command: {
+            name: 'import.submit',
+            input: { sources: [{ kind: 'csv', name: historyName, stagingId: historyStaged.body?.stagingId }] },
+          },
+        }),
+      },
+      cookie,
+    )
+    const historyStatus = historySubmit.body?.result?.sources?.[0]?.status
+    assert(historyStatus === 'published', `${label}：历史批次已发布（${historyStatus ?? '未提交'}）`)
+
     await session.send('DOM.enable', {}, sessionId)
     const waitForText = (needle, timeoutMs = 30_000) =>
       poll(() => evaluate(`document.body.innerText.includes(${JSON.stringify(needle)})`), timeoutMs)
@@ -281,20 +309,53 @@ export async function verifyWorkbench({ origin, token, devRoot, label, reporter 
     assert(submitted === true, `${label}：提交后停在结果页`)
     const published = await waitForText('已发布', 30_000)
     assert(published === true, `${label}：结果页显示真实的发布状态（已发布）`)
-
-    const reopen = await evaluate(`(() => {
-      const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(${JSON.stringify(watchlistName)}))
-      if (button === undefined) return 'missing'
-      button.click()
-      return 'clicked'
-    })()`)
-    assert(reopen === 'clicked', `${label}：可以点开这次提交的批次（${reopen}）`)
-    const detail = await waitForText('开始归类', 30_000)
-    assert(detail === true, `${label}：批次结果里有「开始归类」入口`)
+    // 本次提交后自动选中的是本次提交的第一个来源。脚本先选了 watchlist 再移除它、
+    // 又选了 pool、最后重新选 watchlist，因此待提交列表里的第一个来源是 pool。
+    const firstSourceName = poolName
+    const readDetailTitle = () =>
+      evaluate(`(() => {
+        const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('读取方式'))
+        if (cards.length === 0) return null
+        const title = cards[cards.length - 1].querySelector('span')
+        return title === null ? '' : title.innerText.trim()
+      })()`)
+    let seenTitle = null
+    const autoTitle = await poll(async () => {
+      seenTitle = await readDetailTitle()
+      return seenTitle === firstSourceName ? seenTitle : null
+    }, 30_000)
+    assert(
+      autoTitle === firstSourceName,
+      `${label}：提交后自动选中本次提交的第一个来源（期望 ${firstSourceName}，实际 ${seenTitle ?? '没有找到明细卡片'}）`,
+    )
     const rows = await waitForText('平安银行', 30_000)
     assert(rows === true, `${label}：逐股明细显示权威证券名称（平安银行）`)
     const importDateShown = await evaluate(`/导入日 \\d{4}-\\d{2}-\\d{2}/.test(document.body.innerText)`)
     assert(importDateShown === true, `${label}：批次结果里显示北京时间导入日`)
+
+    // 从「最近导入批次」里点开那条历史批次：标题要换成它，明细要是它自己的证券。
+    const reopened = await evaluate(`(() => {
+      const row = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(${JSON.stringify(historyName)}))
+      if (row === undefined) return 'missing'
+      row.click()
+      return 'clicked'
+    })()`)
+    assert(reopened === 'clicked', `${label}：最近批次里能点开历史批次（${reopened}）`)
+    let switchedTo = null
+    const switched = await poll(async () => {
+      switchedTo = await readDetailTitle()
+      return switchedTo === historyName ? switchedTo : null
+    }, 30_000)
+    assert(
+      switched === historyName,
+      `${label}：选中批次切到了历史批次（期望 ${historyName}，实际 ${switchedTo ?? '没有找到明细卡片'}）`,
+    )
+    const historyRows = await waitForText('贵州茅台', 30_000)
+    assert(historyRows === true, `${label}：历史批次的逐股明细显示它自己的证券（贵州茅台）`)
+    const historyDate = await evaluate(`/导入日 \\d{4}-\\d{2}-\\d{2}/.test(document.body.innerText)`)
+    assert(historyDate === true, `${label}：历史批次也显示北京时间导入日`)
+    const historyAction = await waitForText('开始归类', 30_000)
+    assert(historyAction === true, `${label}：历史批次结果里有「开始归类」入口`)
 
     const startClassification = await evaluate(`(() => {
       const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '开始归类')

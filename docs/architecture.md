@@ -347,8 +347,6 @@ Collaboration 是本项目最容易重新变重的部分。它只保留以上确
 
 **兼容性门槛：** 本地路径二已使用 `agent/inbox/inserted`、`agent/pre-step`、Session 内工具注册和原生控制；这证明存在可参考的接线，并不证明它们在独立插件作用域下已满足全部契约。实施第一步必须用锁定的 DSH 包验证受理冻结、手动挂起、恢复和子会话关联。若公开 Interface 无法保留某项语义，应报告具体差异并单独决定产品变更；不通过修改宿主或自造第二套 Agent loop 来掩盖差异。
 
-工单 05 以锁定版本的原生协作契约为准。实现时核对从 [rc.2 开始变更的接口](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.2)，包括具名、多层子代理的归属、默认关闭的中断工具和 Session 批量追加事件。
-
 固定版本的 `agent/inbox/inserted` 是原生入队后的非等待通知，不能把异步 Python 持久化监听当作入队闸门。Adapter 需捕获该输入对应的固定领域依据，再在可等待的执行前 seam 核对其持久化就绪；不能在恢复时用当前设置替换旧授权。准确捕获、失败及崩溃恢复的接法需探针验证，仍保留原生唯一输入队列。
 
 官方 Session Controller 的停止使用 `keepInbox:true`，直接调用 Agent 的默认 cancel 则不同；两者都没有提供领域持久 `held`。`pre-step` reject 会结束已领取输入，不能当作暂停后可原样继续。公开 `runMaintenance` 能在真正 idle 时暂时阻止后续 inbox 被领取，可作为配合持久 `held` 和创建恢复的候选；暂停到 idle、释放及卸载竞态必须实测，不把该候选记为已实现的暂停能力。

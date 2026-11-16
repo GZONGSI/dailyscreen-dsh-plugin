@@ -3,9 +3,10 @@
 关键契约（见 `.scratch/2026-11-10-first-release/spec.md#写入与恢复契约`）：
 - 受理先于任何批次：固定请求身份、操作者、北京时间导入日与每个来源的内容摘要，
   原件复制到 `imports/<批次身份>.src`，之后上传暂存可以正常清理；
-- 每来源独立成批、各自一个短事务；一个来源失败不影响同一请求的其他来源；
+- 每来源独立成批、各自一个短事务；一个来源失败（含原件丢失或被改写）不影响同一请求的其他来源；
 - 回执与最后一批业务事实同事务提交；响应丢失后按原 requestId 读回或续跑；
-- 同身份换命令、操作者、内容或解析参数返回 `request-conflict`。
+- 同身份换命令、操作者、内容或解析参数返回 `request-conflict`；身份只看受理摘要，
+  上传暂存引用只是上传位置，同内容换一个引用重传仍算同一次提交。
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Sequence
 
 from .. import protocol
 from ..domain import DomainError, canonical_json, sha256_bytes, sha256_text
@@ -50,6 +51,7 @@ from .models import (
     SourceDeclaration,
 )
 from .publishing import publish_selections
+from .tabular import clip_for_display
 
 COMMAND_NAME = "import.submit"
 
@@ -70,6 +72,12 @@ DEFAULT_LIMIT_BATCHES = 20
 DEFAULT_LIMIT_CANDIDATES = 50
 DEFAULT_LIMIT_REQUESTS = 10
 MAX_LIMIT_REQUESTS = 50
+
+#: 原件不可用时的两种原因；批次结果和下一步都按这两种说清楚。
+ARCHIVE_ERRORS = {
+    "source-missing": "受理时保存的原件已丢失，无法继续这个来源",
+    "source-corrupt": "受理时保存的原件与登记摘要不一致，无法继续这个来源",
+}
 
 
 def source_archive_name(request_id: str, position: int) -> str:
@@ -96,29 +104,46 @@ def _request_conflict(request_id: str, detail: str) -> DomainError:
 
 @dataclass(frozen=True)
 class SettleContext:
-    """一次提交从受理到续跑都不变的事实；逐来源处理只读它。"""
+    """一次提交从受理到续跑都不变的事实；逐来源处理只读它。
+
+    `fingerprint` 是受理身份（操作者 + 命令 + 每个来源的类型、名称与内容摘要），
+    同时作为回执身份：上传引用不参与，同内容换引用重传也能读回同一份回执。
+    """
 
     request_id: str
     actor_id: str
-    request_digest: str
+    fingerprint: str
     import_date: str
     received_at: str
     now: datetime
 
 
+@dataclass(frozen=True)
+class RecordedSource:
+    """受理记录里的一份来源，加上这次重新上传的字节（内容已核对过）。
+
+    `position`/`digest` 来自受理记录：身份只看首次受理时固定的事实。
+    """
+
+    record: dict[str, Any]
+    declaration: SourceDeclaration
+    staged: bytes | None
+
+    @property
+    def position(self) -> int:
+        return int(self.record["position"])
+
+    @property
+    def digest(self) -> str:
+        return str(self.record["digest"])
+
+
 class ImportService:
     """一个数据目录一个实例；方法内部只开短事务，不做长事务搬运。"""
 
-    def __init__(
-        self,
-        storage: Storage,
-        catalog: SecurityCatalog,
-        clock: Callable[[], datetime],
-        data_dir: Path,
-    ) -> None:
+    def __init__(self, storage: Storage, catalog: SecurityCatalog, data_dir: Path) -> None:
         self._storage = storage
         self._catalog = catalog
-        self._clock = clock
         self._staging_dir = data_dir / "staging"
         self._imports_dir = data_dir / "imports"
 
@@ -152,7 +177,6 @@ class ImportService:
         *,
         request_id: str,
         actor_id: str,
-        request_digest: str,
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
@@ -163,13 +187,14 @@ class ImportService:
             if existing["command"] != COMMAND_NAME or existing["actorId"] != actor_id:
                 raise _request_conflict(request_id, "已经属于另一次提交")
             accepted = self._accepted_from_records(request_id, declarations)
-            if self._acceptance_fingerprint(actor_id, accepted) != existing["fingerprint"]:
+            fingerprint = self._acceptance_fingerprint(actor_id, accepted)
+            if fingerprint != existing["fingerprint"]:
                 raise _request_conflict(request_id, "来源内容或解析参数与首次受理不一致")
             result = self._settle(
                 SettleContext(
                     request_id=request_id,
                     actor_id=actor_id,
-                    request_digest=request_digest,
+                    fingerprint=fingerprint,
                     import_date=existing["importDate"],
                     received_at=existing["createdAt"],
                     now=now,
@@ -190,13 +215,29 @@ class ImportService:
             SettleContext(
                 request_id=request_id,
                 actor_id=actor_id,
-                request_digest=request_digest,
+                fingerprint=self._acceptance_fingerprint(actor_id, accepted),
                 import_date=import_date,
                 received_at=received_at,
                 now=now,
             ),
             accepted,
         )
+
+    def verify_identity(self, request_id: str, actor_id: str, payload: dict[str, Any]) -> None:
+        """有回执时的身份核对：按受理摘要判断是不是同一次提交。
+
+        通用请求指纹包含整份入参（含上传引用），而上传引用只是上传位置：同内容换一个
+        引用重传必须仍能读回已提交效果。这里只比受理身份，内容变了照样冲突。
+        """
+        declarations = self._declarations(payload)
+        recorded = store.get_request(self._storage.connection, request_id)
+        if recorded is None:
+            raise _request_conflict(request_id, "已经属于另一次提交")
+        fingerprint = self._acceptance_fingerprint(
+            actor_id, self._recorded_sources(request_id, declarations)
+        )
+        if fingerprint != recorded["fingerprint"]:
+            raise _request_conflict(request_id, "来源内容或解析参数与首次受理不一致")
 
     def _accept(
         self,
@@ -265,35 +306,51 @@ class ImportService:
     def _accepted_from_records(
         self, request_id: str, declarations: list[SourceDeclaration]
     ) -> list[AcceptedSource]:
-        """续跑：按受理记录复原来源；类型/名称变了就是换来源，内容以受理摘要为准。"""
+        """续跑：按受理记录复原来源；原件不可用只让这一份失败。"""
+        return [self._restore_source(entry) for entry in self._recorded_sources(request_id, declarations)]
+
+    def _recorded_sources(
+        self, request_id: str, declarations: list[SourceDeclaration]
+    ) -> list[RecordedSource]:
+        """核对声明与受理记录：数量、类型/名称变了就是换了来源；重传内容要核对摘要。"""
         records = store.list_sources(self._storage.connection, request_id)
         if len(records) != len(declarations):
             raise _request_conflict(request_id, "来源数量与首次受理不一致")
-        accepted: list[AcceptedSource] = []
+        sources: list[RecordedSource] = []
         for record, declaration in zip(records, declarations):
             recorded = record["declaration"]
             if (declaration.kind, declaration.name) != (recorded.kind, recorded.name):
                 raise _request_conflict(request_id, "来源类型或名称与首次受理不一致")
             # 暂存引用只是上传位置：内容以受理摘要为准。暂存还在就顺便核对一次，
             # 换过内容的重新上传在这里就会被拦下。
-            staged = self._staging_dir / declaration.staging_id
-            if staged.is_file():
-                staged_bytes = staged.read_bytes()
-                if sha256_bytes(staged_bytes) != record["digest"]:
-                    raise _request_conflict(request_id, "来源内容与首次受理不一致")
-            content = self._read_archive(record["archiveName"])
-            if content is not None and sha256_bytes(content) != record["digest"]:
-                raise _request_conflict(request_id, "保存的原件内容与受理时不一致")
-            accepted.append(
-                AcceptedSource(
-                    position=record["position"],
-                    declaration=declaration,
-                    digest=record["digest"],
-                    archive_name=record["archiveName"],
-                    content=content,
-                )
-            )
-        return accepted
+            staged = self._staged_bytes(declaration.staging_id)
+            if staged is not None and sha256_bytes(staged) != record["digest"]:
+                raise _request_conflict(request_id, "来源内容与首次受理不一致")
+            sources.append(RecordedSource(record=record, declaration=declaration, staged=staged))
+        return sources
+
+    def _restore_source(self, source: RecordedSource) -> AcceptedSource:
+        """复原一份来源的内容；丢失或被改写的原件只让这一份落成可查的失败。
+
+        重新上传同一份文件（摘要一致）时用它补回原件：这份来源可以继续，
+        其他已提交的来源不受影响。
+        """
+        record = source.record
+        content = self._read_archive(record["archiveName"])
+        corrupt = content is not None and sha256_bytes(content) != record["digest"]
+        if corrupt:
+            content = None
+        if content is None and source.staged is not None:
+            self._write_archive(record["archiveName"], source.staged)
+            content, corrupt = source.staged, False
+        return AcceptedSource(
+            position=record["position"],
+            declaration=source.declaration,
+            digest=record["digest"],
+            archive_name=record["archiveName"],
+            content=content,
+            archive_error=None if content is not None else ("source-corrupt" if corrupt else "source-missing"),
+        )
 
     def _settle(self, context: SettleContext, accepted: list[AcceptedSource]) -> dict[str, Any]:
         """逐来源处理没有批次的来源；最后一个短事务连同回执一起提交。"""
@@ -355,7 +412,7 @@ class ImportService:
             actor_id=context.actor_id,
             status="committed",
             created_at=utc_stamp(context.now),
-            fingerprint=context.request_digest,
+            fingerprint=context.fingerprint,
             result=result,
         )
 
@@ -390,13 +447,14 @@ class ImportService:
         }
 
         if not source.readable:
+            code = source.archive_error or "source-missing"
             return (
                 BatchDraft(
                     **common,
                     **empty_counts,
                     status=STATUS_REJECTED,
-                    error_code="source-missing",
-                    error_message="受理时保存的原件已丢失，无法继续这个来源",
+                    error_code=code,
+                    error_message=ARCHIVE_ERRORS[code],
                 ),
                 [],
             )
@@ -488,11 +546,12 @@ class ImportService:
         for index, candidate in enumerate(candidates):
             security = self._catalog.lookup(candidate.normalized_code, candidate.market)
             identity = security.security_id if security is not None else f"unknown:{candidate.normalized_code}"
+            # 回显截断只影响展示：身份仍按全文判定，完整内容以保存的原件为准。
             common = {
                 "position": index,
                 "label": candidate.position,
-                "raw_code": candidate.raw_code,
-                "normalized_code": candidate.normalized_code,
+                "raw_code": clip_for_display(candidate.raw_code),
+                "normalized_code": clip_for_display(candidate.normalized_code),
             }
             if identity in seen:
                 stocks.append(
@@ -686,6 +745,11 @@ class ImportService:
             raise DomainError(protocol.ERR_INVALID_INPUT, "stagingId 不合法")
         return self._staging_dir / staging_id
 
+    def _staged_bytes(self, staging_id: str) -> bytes | None:
+        """这次提交里重新上传的字节；暂存已清理（续跑常态）时为 None。"""
+        path = self._staging_path(staging_id)
+        return path.read_bytes() if path.is_file() else None
+
     def _write_archive(self, archive_name: str, data: bytes) -> None:
         """先写同目录临时文件再替换：崩溃不会留下半份原件。"""
         self._imports_dir.mkdir(parents=True, exist_ok=True)
@@ -712,7 +776,9 @@ class ImportService:
 
     # --- 身份 ---
 
-    def _acceptance_fingerprint(self, actor_id: str, sources: list[AcceptedSource]) -> str:
+    def _acceptance_fingerprint(
+        self, actor_id: str, sources: Sequence[AcceptedSource | RecordedSource]
+    ) -> str:
         """受理身份：操作者 + 命令 + 每个来源的类型、名称与内容摘要。
 
         上传暂存引用（stagingId）不参与身份——它只是上传位置，换一个引用重传同样的内容
@@ -778,8 +844,11 @@ def _batch_next_step(batch: dict[str, Any]) -> str:
         return "来源里的代码都不在权威证券名单中；核对代码列后重新选择文件提交。"
     if status == STATUS_AWAITING_SELECTION:
         return f"{batch['errorMessage']}；请只保留一列股票代码后重新提交。"
-    if batch["errorCode"] == "source-missing":
-        return "受理时保存的原件已丢失，无法继续这个来源；请重新选择文件提交。"
+    if batch["errorCode"] in ARCHIVE_ERRORS:
+        return (
+            f"{batch['errorMessage']}；重新选择同一份文件（内容需与首次一致）再提交，"
+            "会把原件补回来继续这个来源，其他来源不受影响。"
+        )
     return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
 
 

@@ -287,7 +287,7 @@ async function exercise(label) {
     // 在独立浏览器中验证桌面宿主实际提供的页面，不启动 Electron 窗口。
     step(`${label}：在桌面宿主里通过插件入口完成一次真实的 CSV 导入`)
     await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
-    await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)

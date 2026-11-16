@@ -193,7 +193,8 @@ export interface ImportRequest {
     /** 受理时的原件内容摘要，续跑时据此核对内容没有换。 */
     contentDigest: string
     batchId: string | null
-    status: string
+    /** 这个来源的批次状态；还没有批次时是 `unfinished`。 */
+    status: ImportStatus | 'unfinished'
   }[]
   nextStep: string
 }

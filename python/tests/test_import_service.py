@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -184,6 +185,24 @@ class SubmitTest(ImportTestBase):
         self.assertEqual(caught.exception.code, protocol.ERR_REQUEST_CONFLICT)
         self.assertEqual(self.batches()["total"], 1)
 
+    def test_same_content_uploaded_again_replays_the_committed_receipt(self) -> None:
+        content = "代码\n000001\n"
+        first = submit(self.core, "imp-same", [declaration("a.csv", stage(self.core, content))])
+        # 响应丢失后用户把同一份文件重新选了一遍：内容相同、上传引用不同，仍是同一次提交
+        replay = submit(self.core, "imp-same", [declaration("a.csv", stage(self.core, content))])
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"], first["result"])
+        self.assertEqual(self.batches()["total"], 1)
+        # 重放不产生新批次：候选与来源证据都没有增加
+        self.assertEqual(self.core.read("candidate.queue", {})["items"][0]["sourceCount"], 1)
+
+    def test_different_content_uploaded_after_commit_conflicts(self) -> None:
+        submit(self.core, "imp-other", [declaration("a.csv", stage(self.core, "代码\n000001\n"))])
+        with self.assertRaises(CoreError) as caught:
+            submit(self.core, "imp-other", [declaration("a.csv", stage(self.core, "代码\n600000\n"))])
+        self.assertEqual(caught.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        self.assertEqual(self.batches()["total"], 1)
+
     def test_changed_actor_or_source_count_conflicts(self) -> None:
         sid = stage(self.core, "代码\n000001\n")
         submit(self.core, "imp-actor", [declaration("a.csv", sid)])
@@ -312,7 +331,7 @@ class SubmitTest(ImportTestBase):
         with self.assertRaises(CoreError) as caught:
             submit(self.core, "imp-missing", [declaration("gone.csv", missing_id)])
         self.assertEqual(caught.exception.code, "staging-missing")
-        self.assertIn("重新选择文件", caught.exception.message)
+        self.assertIn("重新选择文件后再提交", caught.exception.message)
         # 什么都没受理：同一个 requestId 用重新上传的原件仍可提交
         good_id = stage(self.core, "代码\n000001\n")
         result = submit(self.core, "imp-missing", [declaration("gone.csv", good_id)])
@@ -385,6 +404,27 @@ class DetailAndQueueTest(ImportTestBase):
             self.core.read("import.batch", {"batchId": "nope"})
         self.assertEqual(missing.exception.code, "not-found")
 
+    def test_long_cells_are_clipped_so_one_detail_page_fits_in_a_frame(self) -> None:
+        # 代码列里塞了很长的文本：回显必须截断，否则一整页明细就会超过宿主的 1 MiB 帧上限。
+        long_rows = [f"{900000 + index:06d}" + "9" * 12000 for index in range(100)]
+        content = "代码\n000001\n" + "\n".join(long_rows) + "\n"
+        self.assertGreater(len(content), 1024 * 1024)
+        result = submit(self.core, "imp-long", [declaration("long.csv", stage(self.core, content))])
+        batch = result["result"]["sources"][0]
+        detail = self.batch_detail(batch["batchId"])
+
+        self.assertEqual(batch["counts"]["recognized"], 1)
+        self.assertEqual(batch["counts"]["skipped"], 100)
+        self.assertEqual(len(detail["stocks"]), 100)
+        self.assertLessEqual(len(json.dumps(detail, ensure_ascii=False).encode("utf-8")), 64 * 1024)
+        self.assertLessEqual(max(len(row["rawCode"]) for row in detail["stocks"]), 41)
+        self.assertLessEqual(max(len(row["normalizedCode"]) for row in detail["stocks"]), 41)
+        self.assertLessEqual(len(json.dumps(result["result"], ensure_ascii=False).encode("utf-8")), 16 * 1024)
+        # 截断只影响回显：受理时保存的原件仍是完整内容，逐股身份也按全文区分
+        archive = self.core.data_dir / "imports" / batch["sourceRef"]
+        self.assertEqual(archive.read_bytes(), content.encode("utf-8"))
+        self.assertNotIn("duplicate", {row["outcome"] for row in detail["stocks"]})
+
     def test_recent_batches_can_be_paged(self) -> None:
         for index in range(3):
             submit(
@@ -431,7 +471,7 @@ class DetailAndQueueTest(ImportTestBase):
             [hashlib.sha256("代码\n000001\n".encode("utf-8")).hexdigest(), hashlib.sha256("代码\n600000\n".encode("utf-8")).hexdigest()],
         )
         self.assertIn("2 个来源", entry["nextStep"])
-        # 重新选择文件不需要：原申请仍能用原身份续跑
+        # 不用重新选择文件：原申请仍能用原身份续跑
         self.assertEqual(list((self.core.data_dir / "staging").iterdir()), [])
 
         resumed = submit(self.core, "imp-unfinished", sources)
@@ -518,11 +558,54 @@ class DetailAndQueueTest(ImportTestBase):
         first, second = resumed["result"]["sources"]
         self.assertEqual(first["status"], "rejected")
         self.assertEqual(first["error"]["code"], "source-missing")
-        self.assertIn("重新选择文件", first["nextStep"])
+        self.assertIn("重新选择同一份文件", first["nextStep"])
         self.assertEqual(second["status"], "published")
         self.assertEqual(self.core.receipt("imp-lost")["result"], resumed["result"])
         queue = self.core.read("candidate.queue", {})
         self.assertEqual([item["code"] for item in queue["items"]], ["600000"])
+
+    def test_one_corrupt_archive_only_fails_its_own_source(self) -> None:
+        sources = [
+            declaration("a.csv", stage(self.core, "代码\n000001\n")),
+            declaration("b.csv", stage(self.core, "代码\n600000\n")),
+        ]
+        with mock.patch.object(import_store, "insert_batch", side_effect=RuntimeError("模拟首批落库前中断")):
+            with self.assertRaises(RuntimeError):
+                submit(self.core, "imp-corrupt", sources)
+        self.restart()
+        # 第一份原件被外部改写：只有这一份失败，另一份照常续跑并落批次
+        (self.core.data_dir / "imports" / source_archive_name("imp-corrupt", 0)).write_bytes("代码\n600000\n".encode("utf-8"))
+        resumed = submit(self.core, "imp-corrupt", sources)
+        self.assertEqual(resumed["status"], "committed")
+        first, second = resumed["result"]["sources"]
+        self.assertTrue(resumed["result"]["complete"])
+        self.assertEqual(first["status"], "rejected")
+        self.assertEqual(first["error"]["code"], "source-corrupt")
+        self.assertIn("重新选择同一份文件", first["nextStep"])
+        self.assertEqual(second["status"], "published")
+        self.assertEqual([item["code"] for item in self.core.read("candidate.queue", {})["items"]], ["600000"])
+
+    def test_reuploading_the_same_file_restores_a_missing_archive(self) -> None:
+        content = "代码\n000001\n"
+        sources = [
+            declaration("a.csv", stage(self.core, content)),
+            declaration("b.csv", stage(self.core, "代码\n600000\n")),
+        ]
+        with mock.patch.object(import_store, "insert_batch", side_effect=RuntimeError("模拟首批落库前中断")):
+            with self.assertRaises(RuntimeError):
+                submit(self.core, "imp-heal", sources)
+        self.restart()
+        archive = self.core.data_dir / "imports" / source_archive_name("imp-heal", 0)
+        archive.unlink()
+
+        # 用户把同一份文件重新选了一遍：这份来源可以继续，原件也随之补回
+        healed = submit(self.core, "imp-heal", [declaration("a.csv", stage(self.core, content)), sources[1]])
+        self.assertEqual(healed["status"], "committed")
+        first, second = healed["result"]["sources"]
+        self.assertEqual((first["status"], second["status"]), ("published", "published"))
+        self.assertEqual(archive.read_bytes(), content.encode("utf-8"))
+        self.assertEqual(list((self.core.data_dir / "staging").iterdir()), [])
+        self.assertEqual(sorted(item["code"] for item in self.core.read("candidate.queue", {})["items"]), ["000001", "600000"])
 
     def test_import_date_stays_on_the_first_beijing_day_across_midnight(self) -> None:
         # 受理发生在北京时间 23:50，重试时已经是第二天

@@ -19,6 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support.worker_client import WorkerProcess  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from dailyscreen_plugin.imports.service import source_archive_name  # noqa: E402
+
 CRASH_SCRIPT = Path(__file__).resolve().parent / "support" / "crash_worker.py"
 FIRST_DAY = "2026-11-16T09:00:00+08:00"
 DAY_ONE = "2026-11-16"
@@ -214,6 +218,38 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(replay["result"]["status"], "replayed")
         self.assertEqual(replay["result"]["result"], committed["result"]["result"])
         self.assertEqual([item["code"] for item in self.read(worker, "candidate.queue")["items"]], ["000001"])
+
+    def test_corrupt_archive_only_fails_its_own_source(self) -> None:
+        sources = [
+            self.declaration("a.csv", self.stage("代码\n000001\n")),
+            self.declaration("b.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-corrupt", sources)
+        # 第一份归档被外部改写：重启后这一份落成可查的失败，另一份照常续跑
+        (self.data_dir / "imports" / source_archive_name("rec-corrupt", 0)).write_bytes(
+            "代码\n600000\n".encode("utf-8")
+        )
+
+        worker = self.worker()
+        resumed = worker.request(execute_frame("rec-corrupt", sources))
+        self.assertTrue(resumed["ok"], resumed)
+        result = resumed["result"]["result"]
+        self.assertTrue(result["complete"])
+        self.assertEqual([source["status"] for source in result["sources"]], ["rejected", "published"])
+        self.assertEqual(result["sources"][0]["error"]["code"], "source-corrupt")
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        self.assertEqual(self.read(worker, "import.requests")["total"], 0)
+
+    def test_same_content_reuploaded_after_commit_reads_back_the_receipt(self) -> None:
+        worker = self.worker()
+        committed = worker.request(execute_frame("rec-same", [self.declaration("a.csv", self.stage("代码\n000001\n"))]))
+        self.assertEqual(committed["result"]["status"], "committed")
+        # 同一份文件重新选了一遍：内容相同、暂存引用不同，仍是同一次提交
+        replay = worker.request(execute_frame("rec-same", [self.declaration("a.csv", self.stage("代码\n000001\n"))]))
+        self.assertTrue(replay["ok"], replay)
+        self.assertEqual(replay["result"]["status"], "replayed")
+        self.assertEqual(replay["result"]["result"], committed["result"]["result"])
+        self.assertEqual(self.read(worker, "import.batches")["total"], 1)
 
     def test_fixed_clock_is_honoured_on_a_fresh_submission(self) -> None:
         sources = [self.declaration("a.csv", self.stage("代码\n000001\n"))]

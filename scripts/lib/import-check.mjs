@@ -38,17 +38,14 @@ const EXPECTED = {
 export async function verifyImportFlow({ origin, cookie, label, reporter }) {
   const { assert } = reporter
   const api = (route, init) => requestJson(origin, route, init, cookie)
+  const stageBytes = (name, bytes) =>
+    requestBytes(origin, `/dailyscreen/api/staging?name=${encodeURIComponent(name)}`, bytes, cookie)
   const before = await api('/dailyscreen/api/import/batches?limit=1')
   const baseline = before.body?.total ?? 0
 
   const upload = async (file) => {
     const name = path.basename(file)
-    const staged = await requestBytes(
-      origin,
-      `/dailyscreen/api/staging?name=${encodeURIComponent(name)}`,
-      readFileSync(file),
-      cookie,
-    )
+    const staged = await stageBytes(name, readFileSync(file))
     assert(
       staged.status === 200 && typeof staged.body?.stagingId === 'string',
       `${label}：CSV 样本 ${name} 经插件入口上传到暂存（HTTP ${staged.status}）`,
@@ -140,18 +137,43 @@ export async function verifyImportFlow({ origin, cookie, label, reporter }) {
     `${label}：回执可按原 requestId 读回同一结果（HTTP ${receipt.status}）`,
   )
 
-  // 换内容但沿用同一个 requestId：明确拒绝，不产生新批次。
-  const replaced = await upload(SAMPLE_POOL)
+  // 同一份文件重新上传（新的暂存引用）：内容没变，仍是同一次提交，读回同一份回执。
+  const reuploaded = await api('/dailyscreen/api/execute', {
+    method: 'POST',
+    body: JSON.stringify({
+      requestId,
+      command: { name: 'import.submit', input: { sources: [await upload(SAMPLE_WATCHLIST), await upload(SAMPLE_POOL)] } },
+    }),
+  })
+  assert(
+    reuploaded.body?.status === 'replayed',
+    `${label}：同名同内容换一个暂存引用仍是重放（HTTP ${reuploaded.status} / ${reuploaded.body?.error?.code ?? reuploaded.body?.status}）`,
+  )
+  assert(
+    JSON.stringify(reuploaded.body?.result) === JSON.stringify(result),
+    `${label}：同内容重新上传读回的回执与首次提交一致`,
+  )
+
+  // 同一个来源名换了一份内容：明确拒绝，不产生新批次。
+  const poolName = path.basename(SAMPLE_POOL)
+  const replacedStaged = await stageBytes(poolName, Buffer.from('证券代码;证券名称\n000001;平安银行\n', 'utf8'))
+  assert(
+    replacedStaged.status === 200 && typeof replacedStaged.body?.stagingId === 'string',
+    `${label}：同名另一份内容经插件入口上传到暂存（HTTP ${replacedStaged.status}）`,
+  )
   const conflict = await api('/dailyscreen/api/execute', {
     method: 'POST',
     body: JSON.stringify({
       requestId,
-      command: { name: 'import.submit', input: { sources: [watchlist, replaced] } },
+      command: {
+        name: 'import.submit',
+        input: { sources: [watchlist, { kind: 'csv', name: poolName, stagingId: replacedStaged.body?.stagingId }] },
+      },
     }),
   })
   assert(
     conflict.status === 409 && conflict.body?.error?.code === 'request-conflict',
-    `${label}：同一 requestId 换来源被拒（HTTP ${conflict.status} / ${conflict.body?.error?.code}）`,
+    `${label}：同一 requestId 换来源内容被拒（HTTP ${conflict.status} / ${conflict.body?.error?.code}）`,
   )
 
   const after = await api('/dailyscreen/api/import/batches?limit=1')

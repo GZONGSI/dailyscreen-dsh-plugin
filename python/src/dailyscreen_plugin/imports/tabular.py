@@ -80,6 +80,9 @@ NON_CODE_HEADER_ALIASES = {
 #: 列内容里形似代码的占比下限。
 MIN_CODE_RATIO = 0.6
 
+#: 回显来源文本的上限：一整页明细要装得进一帧，完整内容以保存的原件为准。
+MAX_ECHO_CHARS = 40
+
 _SOURCE_CREDIT = re.compile(r"^数据来源(?:于)?\s*[:：]\s*\S", re.IGNORECASE)
 
 
@@ -98,8 +101,13 @@ class Table:
 
     def column_label(self, column: int) -> str:
         if self.has_header and column < len(self.header) and self.header[column]:
-            return self.header[column]
+            return clip_for_display(self.header[column])
         return f"第{column + 1}列"
+
+
+def clip_for_display(value: str, limit: int = MAX_ECHO_CHARS) -> str:
+    """回显用：超长文本截断并标记；逐股身份仍按全文判定，原件保留完整内容。"""
+    return value if len(value) <= limit else value[:limit] + "…"
 
 
 def clean_cell(value: object) -> str:

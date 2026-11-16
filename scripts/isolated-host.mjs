@@ -231,7 +231,7 @@ async function exercise(label) {
     step(`${label}：通过插件入口完成一次真实的 CSV 导入`)
     await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
 
-    await verifyWorkbench({ origin, token, devRoot, label, reporter: { assert } })
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)

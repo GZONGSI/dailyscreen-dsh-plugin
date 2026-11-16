@@ -32,12 +32,23 @@ CoreError = DomainError
 
 @dataclass(frozen=True)
 class CommandRequest:
-    """一次命令调用的固定上下文：业务身份、操作者、内容指纹与本次读到的时刻。"""
+    """一次命令调用的固定上下文：业务身份、操作者与本次读到的时刻。"""
 
     request_id: str
     actor_id: str
-    fingerprint: str
     now: datetime
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    """一条命令：处理函数，以及命中回执时由谁核对"是不是同一件事"。
+
+    `identity` 为空时按通用入参指纹比较；导入要让"同内容换上传引用"读回同一份回执，
+    因此由导入服务按受理摘要核对（它才知道每个来源的实际内容）。
+    """
+
+    handler: Callable[[CommandRequest, dict[str, Any]], dict[str, Any]]
+    identity: Callable[[str, str, dict[str, Any]], None] | None = None
 
 
 class Core:
@@ -58,11 +69,14 @@ class Core:
         # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
         self.catalog = catalog if catalog is not None else SecurityCatalog.load()
         self.started_at = utc_stamp(self._clock())
-        self.imports = ImportService(self.storage, self.catalog, self._clock, data_dir)
+        self.imports = ImportService(self.storage, self.catalog, data_dir)
         self.imports.prune()
-        self._commands: dict[str, Callable[[CommandRequest, dict[str, Any]], dict[str, Any]]] = {
-            "smoke.echo": self._command_smoke_echo,
-            "import.submit": self._command_import_submit,
+        self._commands: dict[str, CommandSpec] = {
+            "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
+            "import.submit": CommandSpec(
+                handler=self._command_import_submit,
+                identity=self.imports.verify_identity,
+            ),
         }
 
     # --- 读取 ---
@@ -109,8 +123,8 @@ class Core:
         name = command.get("name")
         if not isinstance(name, str) or not name:
             raise CoreError(protocol.ERR_INVALID_COMMAND, "command.name 必须是非空字符串")
-        handler = self._commands.get(name)
-        if handler is None:
+        spec = self._commands.get(name)
+        if spec is None:
             raise CoreError(
                 protocol.ERR_UNKNOWN_COMMAND,
                 f"未知命令 {name!r}；已登记：{', '.join(sorted(self._commands))}",
@@ -122,7 +136,7 @@ class Core:
         digest = request_fingerprint(actor_id, name, payload)
         existing = self.storage.get_receipt(request_id)
         if existing is not None:
-            self._assert_same_request(request_id, existing, digest)
+            self._verify(request_id, existing, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
         # 中断的导入已经把 requestId 记进受理记录：别的命令不能借走这个身份。
@@ -136,10 +150,9 @@ class Core:
         request = CommandRequest(
             request_id=request_id,
             actor_id=actor_id,
-            fingerprint=digest,
             now=self._clock(),
         )
-        result = handler(request, payload)
+        result = spec.handler(request, payload)
         row = self.storage.get_receipt(request_id)
         if row is None:
             row, inserted = self.storage.record_receipt(
@@ -153,7 +166,7 @@ class Core:
             )
             return self._answer(request_id, "committed" if inserted else "replayed", row)
         # 命令自己把回执与最后一批事实写在同一事务里，这里按刚提交的事实回答。
-        self._assert_same_request(request_id, row, digest)
+        self._verify(request_id, row, spec, actor_id, digest, payload)
         return self._answer(request_id, "committed", row)
 
     def receipt(self, request_id: str) -> dict[str, Any]:
@@ -181,8 +194,22 @@ class Core:
         }
 
     @staticmethod
-    def _assert_same_request(request_id: str, row: dict[str, Any], digest: str) -> None:
-        """同身份必须是同一件事；空指纹来自旧库，按未知处理（放行重放）。"""
+    def _verify(
+        request_id: str,
+        row: dict[str, Any],
+        spec: CommandSpec,
+        actor_id: str,
+        digest: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """同身份必须是同一件事：导入按受理摘要核对，其余按通用入参指纹。
+
+        通用指纹包含整份入参，而上传引用只是上传位置：导入若按它比较，
+        "同内容换一个引用重传"会被误判成换了内容，读不回已提交的效果。
+        """
+        if spec.identity is not None:
+            spec.identity(request_id, actor_id, payload)
+            return
         recorded = row.get("fingerprint") or ""
         if recorded and recorded != digest:
             raise CoreError(
@@ -227,7 +254,6 @@ class Core:
         return self.imports.submit(
             request_id=request.request_id,
             actor_id=request.actor_id,
-            request_digest=request.fingerprint,
             payload=payload,
             now=request.now,
         )

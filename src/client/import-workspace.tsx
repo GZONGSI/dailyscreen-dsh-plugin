@@ -55,6 +55,12 @@ interface PendingSource {
   size: number
 }
 
+/** 已经发出去的一次提交（结果未知时锁住，重试只按这份快照续跑）。 */
+interface RetryState {
+  requestId: string
+  sources: { kind: 'csv'; name: string; stagingId: string }[]
+}
+
 export interface ImportWorkspaceProps {
   status: StatusPayload | null
   active: boolean
@@ -103,10 +109,16 @@ function isCsvName(name: string): boolean {
 /** 导入工作区。 */
 export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement {
   const ready = props.status?.ready === true
-  const [pending, setPending] = React.useState<PendingSource[]>([])
+  const [pending, setPendingState] = React.useState<PendingSource[]>([])
+  // 已选来源的当前值：分两次选文件时要按它算剩余名额，不能按首次渲染时的空列表算。
+  const pendingRef = React.useRef<PendingSource[]>([])
+  const setPending = React.useCallback((next: PendingSource[]): void => {
+    pendingRef.current = next
+    setPendingState(next)
+  }, [])
   const [uploading, setUploading] = React.useState<{ done: number; total: number } | null>(null)
   const [busy, setBusy] = React.useState(false)
-  const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
+  const [retry, setRetry] = React.useState<RetryState | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [result, setResult] = React.useState<ImportResult | null>(null)
   const [batches, setBatches] = React.useState<ImportBatchSummary[]>([])
@@ -120,6 +132,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [dragging, setDragging] = React.useState(false)
   const fileInput = React.useRef<HTMLInputElement | null>(null)
   const alive = React.useRef(true)
+  // 结果未知时来源已锁定：编辑过的列表不能混进原来那个 requestId。
+  const locked = retry !== null
 
   React.useEffect(() => {
     alive.current = true
@@ -177,7 +191,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const uploadFiles = React.useCallback(async (files: File[]) => {
     const csvFiles = files.filter((file) => isCsvName(file.name))
     const rejected = files.length - csvFiles.length
-    const room = Math.max(0, MAX_SOURCES - pending.length)
+    const room = Math.max(0, MAX_SOURCES - pendingRef.current.length)
     const accepted = csvFiles.slice(0, room)
     const overflow = csvFiles.length - accepted.length
     const skipped: string[] = []
@@ -192,8 +206,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       try {
         const staged = await api.stageFile(file.name, file)
         if (!alive.current) return
-        setPending((current) => [
-          ...current,
+        setPending([
+          ...pendingRef.current,
           { id: staged.stagingId, name: staged.name, kind: 'csv', stagingId: staged.stagingId, size: staged.size },
         ])
       } catch (cause) {
@@ -204,30 +218,30 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       }
     }
     if (alive.current) setUploading(null)
-  }, [])
+  }, [setPending])
 
   const onFilesPicked = (event: React.ChangeEvent<HTMLInputElement>): void => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (files.length > 0) void uploadFiles(files)
+    if (files.length > 0 && !locked) void uploadFiles(files)
   }
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setDragging(false)
     const files = Array.from(event.dataTransfer?.files ?? [])
-    if (files.length > 0) void uploadFiles(files)
+    if (files.length > 0 && !locked) void uploadFiles(files)
   }
 
   const removeSource = (id: string): void => {
-    setPending((current) => current.filter((source) => source.id !== id))
+    setPending(pendingRef.current.filter((source) => source.id !== id))
     setError(null)
   }
 
   const applySuccess = (payload: ImportResult): void => {
     setResult(payload)
     setPending([])
-    setPendingRequestId(null)
+    setRetry(null)
     setError(null)
     setSelectedId(payload.sources[0]?.batchId ?? null)
     setDetailOffset(0)
@@ -235,34 +249,40 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     refresh()
   }
 
+  const submittedSources = (): RetryState['sources'] =>
+    pendingRef.current.map((source) => ({ kind: source.kind, name: source.name, stagingId: source.stagingId }))
+
   const submit = async (): Promise<void> => {
-    if (pending.length === 0 || busy) return
-    const requestId = pendingRequestId ?? crypto.randomUUID()
+    if (busy) return
+    // 结果未知时只按首次提交的快照重试：来源此时已锁定，编辑过的列表不会混进原 requestId。
+    const sources = retry?.sources ?? submittedSources()
+    if (sources.length === 0) return
+    const requestId = retry?.requestId ?? crypto.randomUUID()
     setBusy(true)
     setError(null)
     try {
-      const response = await api.execute(requestId, {
-        name: 'import.submit',
-        input: {
-          sources: pending.map((source) => ({
-            kind: source.kind,
-            name: source.name,
-            stagingId: source.stagingId,
-          })),
-        },
-      })
+      if (retry !== null) {
+        // 第一次可能已经提交：先按原身份查回执，查到就直接读回，不再发一次。
+        const receipt = await api.fetchReceipt(retry.requestId).catch(() => null)
+        if (receipt !== null) {
+          if (alive.current) applySuccess(api.readImportResult(receipt.result))
+          return
+        }
+      }
+      const response = await api.execute(requestId, { name: 'import.submit', input: { sources } })
       if (!alive.current) return
       applySuccess(api.readImportResult(response.result))
     } catch (cause) {
       if (!alive.current) return
       if (cause instanceof api.ApiFailure && cause.explicit) {
-        setPendingRequestId(null)
+        setRetry(null)
         setError(`${cause.message}（${cause.code}）`)
         refresh()
       } else {
-        setPendingRequestId(requestId)
+        setRetry({ requestId, sources })
         setError(
-          `结果未知：${messageOf(cause)}。点「用原 requestId 重试」会沿用这一次提交。`,
+          `结果未知：${messageOf(cause)}。这次提交的 ${sources.length} 个来源已锁定；` +
+            '点「用原 requestId 重试」会先查回执，查不到再按当时的来源续跑。',
         )
       }
     } finally {
@@ -366,11 +386,20 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               onChange={onFilesPicked}
             />
             <div style={row}>
-              <button type="button" style={button(false)} disabled={!ready || busy} onClick={() => fileInput.current?.click()}>
+              <button
+                type="button"
+                style={button(false)}
+                disabled={!ready || busy || locked}
+                onClick={() => fileInput.current?.click()}
+              >
                 选择 CSV 文件
               </button>
               <span style={note}>
-                {uploading === null ? '支持 UTF-8、UTF-8 BOM 与 GBK，逗号/分号/制表符/竖线分隔' : `正在上传 ${uploading.done + 1}/${uploading.total}…`}
+                {uploading !== null
+                  ? `正在上传 ${uploading.done + 1}/${uploading.total}…`
+                  : locked
+                    ? '上一次提交的来源已锁定：重试会按当时那份来源续跑'
+                    : '支持 UTF-8、UTF-8 BOM 与 GBK，逗号/分号/制表符/竖线分隔'}
               </span>
             </div>
 
@@ -383,7 +412,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                     <span style={{ ...mono, fontSize: '12px' }}>{source.name}</span>
                     <span style={row}>
                       <span style={note}>{formatSize(source.size)}</span>
-                      <button type="button" style={button(false, true)} onClick={() => removeSource(source.id)}>
+                      <button type="button" style={button(false, true)} disabled={locked} onClick={() => removeSource(source.id)}>
                         移除
                       </button>
                     </span>
@@ -396,26 +425,31 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               <button
                 type="button"
                 style={button(true)}
-                disabled={!ready || busy || uploading !== null || pending.length === 0}
+                disabled={!ready || busy || uploading !== null || (retry === null && pending.length === 0)}
                 onClick={() => void submit()}
               >
-                {pendingRequestId === null ? `提交导入（${pending.length} 个来源）` : '用原 requestId 重试'}
+                {retry === null
+                  ? `提交导入（${pending.length} 个来源）`
+                  : `用原 requestId 重试（${retry.sources.length} 个来源）`}
               </button>
               <button
                 type="button"
                 style={button(false)}
-                disabled={busy || pending.length === 0}
+                disabled={busy || (retry === null && pending.length === 0)}
                 onClick={() => {
                   setPending([])
-                  setPendingRequestId(null)
+                  setRetry(null)
                   setError(null)
                 }}
               >
-                清空待提交
+                {retry === null ? '清空待提交' : '改用新来源重新提交'}
               </button>
             </div>
-            {pendingRequestId === null ? null : (
-              <span style={note}>上一次提交没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
+            {retry === null ? null : (
+              <span style={note}>
+                上一次提交没有拿到确定结果：requestId {retry.requestId}，共 {retry.sources.length} 个来源。
+                重试会先查这份回执，查不到再按当时的来源续跑；要换来源，点「改用新来源重新提交」。
+              </span>
             )}
             {error === null ? null : <p style={errorText}>{error}</p>}
           </section>
@@ -431,13 +465,32 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 {unfinished.map((entry) => {
                   const left = entry.sources.filter((source) => source.batchId === null).length
                   return (
-                    <li key={entry.requestId} style={{ ...listItem(false), flexWrap: 'wrap' }}>
-                      <span style={{ ...mono, fontSize: '11px' }}>{entry.requestId}</span>
-                      <span style={note}>导入日 {entry.importDate}</span>
-                      <span style={note}>{left} 个来源未结束</span>
-                      <span style={note}>
-                        原件摘要 {entry.sources.map((source) => source.contentDigest.slice(0, 8)).join(' / ')}
-                      </span>
+                    <li key={entry.requestId} style={{ ...listItem(false), flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                      <div style={{ ...stack, gap: '4px', flex: 1, minWidth: 0 }}>
+                        <div style={row}>
+                          <span style={{ ...mono, fontSize: '11px' }}>{entry.requestId}</span>
+                          <span style={note}>导入日 {entry.importDate}</span>
+                          <span style={note}>{left} 个来源未结束</span>
+                        </div>
+                        <ul style={list}>
+                          {entry.sources.map((source) => {
+                            const tone = source.status === 'unfinished' ? null : statusStyle(source.status)
+                            return (
+                              <li
+                                key={source.position}
+                                style={{ ...row, justifyContent: 'space-between', gap: '6px' }}
+                                title={`原件摘要 ${source.contentDigest.slice(0, 12)}…`}
+                              >
+                                <span style={{ ...mono, fontSize: '12px', flex: 1, minWidth: 0 }}>
+                                  {source.position + 1}. {source.name}
+                                </span>
+                                <span style={badge(tone?.tone ?? 'warn')}>{tone?.label ?? '未结束'}</span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                        <span style={note}>{entry.nextStep}</span>
+                      </div>
                       <button type="button" style={button(false)} disabled={busy} onClick={() => void resume(entry)}>
                         继续
                       </button>

@@ -74,7 +74,8 @@ class SourceDeclaration:
 class AcceptedSource:
     """受理后固定的一个来源：声明、内容摘要、原件文件名与内容是否可读。
 
-    `content` 为 None 表示受理后原件丢失（只能记一条可查的失败事实）。
+    `content` 为 None 表示这个来源的原件不可用，`archive_error` 说明原因：
+    原件丢失（`source-missing`）或内容与登记摘要不一致（`source-corrupt`）。
     """
 
     position: int
@@ -82,6 +83,7 @@ class AcceptedSource:
     digest: str
     archive_name: str
     content: bytes | None
+    archive_error: str | None = None
 
     @property
     def readable(self) -> bool:

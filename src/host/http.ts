@@ -27,17 +27,10 @@ export class HttpError extends Error {
  * @returns 解析后的 JSON 值；空体返回 `undefined`。
  */
 export async function readJsonBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer)
-    total += buffer.length
-    if (total > maxBytes) throw new HttpError(413, 'body-too-large', `请求体超过 ${maxBytes} 字节上限`)
-    chunks.push(buffer)
-  }
-  if (total === 0) return undefined
+  const body = await readRawBody(req, maxBytes)
+  if (body.length === 0) return undefined
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(body.toString('utf8'))
   } catch (error) {
     throw new HttpError(400, 'invalid-json', `请求体不是合法 JSON：${error instanceof Error ? error.message : String(error)}`)
   }

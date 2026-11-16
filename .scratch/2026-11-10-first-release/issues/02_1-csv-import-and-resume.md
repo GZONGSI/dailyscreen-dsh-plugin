@@ -9,15 +9,15 @@
 **Status:** done
 
 - [x] 参考 Lite 的 `ImportWorkspace`，将来源编辑、最近批次和选中批次的结果组织在同一工作区。选择或拖入 CSV 后可逐项移除，明确提交后停在结果页。可选中历史批次，核对日期、新增、合并、重新归类、跳过及逐股明细，并从结果点「开始归类」。支持 Lite 已确认的常用 CSV 分隔符和编码，保留代码前导零。交互式消歧由 02_2 补齐。
-      — 导入工作区左栏是提交区（选择/拖入、逐项移除、提交、清空）与最近批次、未完成提交；右栏是选中批次的导入日、状态、数量与逐股明细（分页 100 行）。提交成功后停在结果页并选中本次第一个来源，点「开始归类」打开候选队列。CSV 规则见下方提取记录；多候选代码列的批次停在 `awaiting_selection` 并说明下一步。
+      — 导入工作区左栏是提交区（选择/拖入、逐项移除、提交、清空）与最近批次、未完成提交；右栏是选中批次的导入日、状态、数量与逐股明细（分页 100 行）。提交成功后停在结果页并选中本次第一个来源，点「开始归类」打开候选队列。结果未知时这次提交的来源被锁定，重试只按当时的快照走（见下方复审记录）。CSV 规则见下方提取记录；多候选代码列的批次停在 `awaiting_selection` 并说明下一步。
 - [x] 一次可提交多个 CSV 来源，每来源独立成批。显示真实的发布、零结果、代码全未识别和拒绝状态，能看到混合结果中每个来源的实际进度。同一日同一证券只产生一条每日入选，保留每条来源证据。
-      — `import.submit` 一次最多 30 个来源，每个来源一个短事务、独立批次与状态（`published`/`empty`/`all_unknown`/`rejected`/`awaiting_selection`）；结果页逐来源显示状态与解析/识别/新增/合并/重新归类/跳过数量。每日入选是 `daily_selections` 的（证券, 导入日）唯一行，来源证据逐条写入 `selection_sources`；同日第二份来源只追加证据（`source_only`）。
+      — `import.submit` 一次最多 30 个来源（面板按当前列表算剩余名额，分几次选也不会突破上限），每个来源一个短事务、独立批次与状态（`published`/`empty`/`all_unknown`/`rejected`/`awaiting_selection`）；结果页逐来源显示状态与解析/识别/新增/合并/重新归类/跳过数量，中断后「未完成的提交」逐来源列出文件名与该来源的批次状态。每日入选是 `daily_selections` 的（证券, 导入日）唯一行，来源证据逐条写入 `selection_sources`；同日第二份来源只追加证据（`source_only`）。
 - [x] 在任何来源发布前，按[规格](../spec.md#写入与恢复契约)固定受理事实。来源内容从受理到续跑可查证。已提交的效果可按原身份读回，未完成的来源可继续。更换命令、操作者、内容或影响解释的参数返回 `request-conflict`。未受理就丢失原件时明确提示重选，续跑时缺少依据的来源保留可查的原因和下一步。
-      — 受理先写 `import_requests`（操作者、命令、北京时间导入日、逐来源内容摘要与声明）与 `import_sources`，原件复制到 `imports/<批次身份>.src`；上传暂存在受理成功后删除。有回执按原 `requestId` 读回；没有回执的请求列在 `GET /import/requests`，用记录声明原样续跑并从原件副本读内容。换命令（包括别的命令借用未完成导入的身份）、操作者、内容或声明 → HTTP 409 `request-conflict`；缺原件（未受理）→ `staging-missing` 并提示重新选择；受理后原件丢失 → 该来源落 `rejected`/`source-missing`，其余来源照常发布。
+      — 受理先写 `import_requests`（操作者、命令、北京时间导入日、逐来源内容摘要与声明）与 `import_sources`，原件复制到 `imports/<批次身份>.src`；上传暂存在受理成功后删除。回执指纹就是受理身份（操作者 + 命令 + 每个来源的类型/名称/内容摘要），上传暂存引用不参与：有回执时按原 `requestId` 用同一份内容读回，同名同内容换一个暂存引用仍读回同一份回执；没有回执的请求列在 `GET /import/requests`，用记录声明原样续跑并从原件副本读内容。换命令（包括别的命令借用未完成导入的身份）、操作者、内容或声明 → HTTP 409 `request-conflict`；缺原件（未受理）→ `staging-missing` 并提示重新选择；受理后原件丢失 → 该来源落 `rejected`/`source-missing`、被外部改写 → `rejected`/`source-corrupt`，其余来源照常发布，重新选择同一份文件会补回原件。
 - [x] 用正式入口在空的测试目录提交至少两个结果可区分的实际 CSV 文件。分别在受理后首批落库前、批次之间和业务已提交但响应尚未到达时中断，重启真实 worker 读取同一数据目录。覆盖原始上传暂存已正常清理的场景。核对原批次、证券、来源、北京时间导入日和回执，确认原样续跑或读回、替换内容冲突、没有重复发布。跨日用例可控制时钟，业务状态由正式操作生成。
-      — `python/tests/test_import_recovery.py` 在临时空目录用生产 worker 的 JSONL 入口提交两份可区分的 CSV，`support/crash_worker.py` 在三个中断点直接退出进程；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖暂存已清理、跨日导入日不变、批次与来源不重复、回执一致、替换内容 409。跨日用例用 `DAILYSCREEN_NOW` 固定时钟，业务事实由正式提交生成。恢复用例把字节直接写进 `<数据目录>/staging/<id>` 以精确控制中断点；`POST /staging` 这条上传入口由 `host:verify`/`desktop:verify` 用正式 HTTP 入口覆盖。
+      — `python/tests/test_import_recovery.py` 在临时空目录用生产 worker 的 JSONL 入口提交两份可区分的 CSV，`support/crash_worker.py` 在三个中断点直接退出进程；随后用同一数据目录重启真实 worker，按原 requestId 读回或续跑。覆盖暂存已清理、跨日导入日不变、批次与来源不重复、回执一致、替换内容 409、同一份内容重新上传仍是 `replayed`、单份归档被改写只让该来源落 `source-corrupt`。跨日用例用 `DAILYSCREEN_NOW` 固定时钟，业务事实由正式提交生成。恢复用例把字节直接写进 `<数据目录>/staging/<id>` 以精确控制中断点；`POST /staging` 这条上传入口由 `host:verify`/`desktop:verify` 用正式 HTTP 入口覆盖。
 - [x] 在实际 DSH Web 安装包中走通一次选择文件、移除误选来源、提交并打开历史批次的操作，核对可见的逐股结果和「开始归类」入口。故障恢复用例通过生产所用的 Core 入口运行，复用这套证据给后续格式和总验收。
-      — `pnpm run host:verify` 用打包产物安装到隔离 Web Home，`scripts/lib/browser.mjs` 通过 CDP `DOM.setFileInputFiles` 往隐藏的 file input 选两份样本、移除误选、重新选择、提交、停在结果页、打开批次并在逐股明细里看到权威名称与「开始归类」，点开后进入候选队列。`scripts/lib/import-check.mjs` 同时经正式 HTTP 入口核对批次、每日入选、重放、冲突与回执。
+      — `pnpm run host:verify` 用打包产物安装到隔离 Web Home，`scripts/lib/browser.mjs` 通过 CDP `DOM.setFileInputFiles` 往隐藏的 file input 选两份样本、移除误选、重新选择、提交、停在结果页（自动选中本次第一个来源并显示「平安银行」），再从「最近导入批次」点开一条先经正式入口提交、文件名与证券都只属于它的历史批次（标题切换为该文件名、明细显示「贵州茅台」）并看到「开始归类」，点开后进入候选队列。`scripts/lib/import-check.mjs` 同时经正式 HTTP 入口核对批次、每日入选、重放（含同内容换暂存引用）、换内容冲突与回执。
 
 **验证归属:** 维护 CSV 发布、受理身份、多来源事务及中断恢复的共用测试。记录提取的 Lite 规则、版本、样本和实际结果。
 
@@ -72,3 +72,49 @@
 - `reopened` 规则由测试夹具把候选状态改为 `processed` 后驱动；真实的人工处理动作在 02_3，届时补交互级证据。
 - 跨日用例用 `DAILYSCREEN_NOW` 固定时钟（生产不设该变量）；没有等待真实挂钟跨过午夜。
 - 桌面端本轮核对的是官方安装包的桌面宿主入口与独立浏览器（`desktop:verify`）；Electron 窗口级验收按工单 02/08 的约定在当前实例上进行，本轮未替换日用实例中的旧插件（`0.4.4`）。
+
+### 2026-11-16 复审修复（agent）
+
+复审以 `04a9582` 为基线审了两笔提交：Standards 6 项、Spec 5 项，其中 4 项 P1。逐项处理如下。
+
+**Standards**
+
+- [P1] 打开已发布批次的明细会终止 worker（默认明细页约 1.2 MB，超过宿主 1 MiB 帧上限）：来自 CSV 的回显文本统一截断到 40 字符（`tabular.clip_for_display`，覆盖原始代码、代码、代码列表头），逐股身份仍按全文判定，完整内容以 `imports/` 里的原件为准。回归用例用 1.2 MB、101 行的 CSV 断言一页明细 < 64 KiB；修复前同一份是 2.4 MB。
+- [P1] 「用原 requestId 重试」可能发出编辑过的来源：结果未知时把 requestId 与当时的来源快照一起锁住（选文件、拖入、移除都禁用），重试先 `GET /receipt` 读回已提交结果，查不到才按快照续跑；要换来源必须显式点「改用新来源重新提交」并使用新 requestId。
+- [P2] 分次选文件可以突破 30 份上限：已选来源改用 ref 记账，剩余名额按当前列表计算。
+- [P3] HTTP 请求体读取重复：`readJsonBody` 复用 `readRawBody`。
+- [P3] `ImportService.__init__` 里从未读取的 `clock` 移除；`CommandRequest.fingerprint` 随之无人使用，一并去掉。
+- [P3] `candidate_queue` 仍在导入服务里：02_3 引入 Decision 模块时与候选动作一起迁出，本票不动，避免先造一个马上要改的模块。
+
+**Spec**
+
+- [P1] 同内容重新上传后按原 ID 重放会冲突：`import.submit` 的回执指纹改为受理身份（操作者 + 命令 + 逐来源类型/名称/内容摘要），Core 命中回执时交给导入服务按受理摘要核对（`CommandSpec.identity`），上传暂存引用不再参与身份。HTTP 核对补了这条：同名同内容换一个暂存引用仍 `replayed` 且结果一致，换内容仍 409。
+- [P1] 一份归档损坏阻断整次续跑：续跑按受理摘要逐份复原来源，丢失 → `source-missing`、被改写 → `source-corrupt`，只让这一份落 `rejected`，其余来源照常发布；重新选择同一份文件（摘要一致）会补回原件并继续该来源，不再"拒绝后还把这份可用上传清掉"。
+- [P2] 中断后看不到逐来源进度：「未完成的提交」逐来源列出文件名与该来源的批次状态（未结束/已发布/…），并显示服务端给出的下一步。
+- [P2] Web 脚本没真正打开历史批次：先经正式入口提交一份文件名唯一（`history-<时间戳>.csv`）、证券只属于它的历史批次，再由界面点开它、核对明细标题切换与「贵州茅台」，不再靠自动选中的本次批次满足断言。
+- [P3] 提交顺带扩张了工单 05 的验收范围：撤回 `05-agent-collaboration-and-controls.md` 里的验收段与 `docs/architecture.md` 中对应的 rc.2 接口核对要求，是否纳入由 05 自己决定。
+
+**验证证据（修复后重跑）**
+
+| 项 | 结果 |
+| --- | --- |
+| `pnpm run typecheck` | 通过 |
+| `pnpm test` | 43 pass / 0 fail |
+| `python -m unittest discover -s python/tests` | 88 tests, OK（新增 7：回执重放 2、明细截断 1、原件缺失/被改写 2、真实 worker 单份归档损坏 1、同内容重传重放 1） |
+| `pnpm run pack:plugin` | 33 个文件 |
+| `pnpm run host:verify` | exit 0（`.local/verify-host-020h.log`），两轮都含新增断言 |
+| `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-020d.log`），同一套断言 |
+
+新增断言的实际输出（Web 与桌面各一份，内容相同）：
+
+- `同名同内容换一个暂存引用仍是重放（HTTP 200 / replayed）`、`同内容重新上传读回的回执与首次提交一致`。
+- `同一 requestId 换来源内容被拒（HTTP 409 / request-conflict）`——同名但另一份内容，不再靠"换暂存引用"触发冲突。
+- `提交后自动选中本次提交的第一个来源（期望 pool-gbk-semicolon.csv，实际 pool-gbk-semicolon.csv）`：脚本先移除又重选，第一个来源是 pool。
+- `选中批次切到了历史批次（期望 history-1794802964448.csv，实际 history-1794802964448.csv）`、`历史批次的逐股明细显示它自己的证券（贵州茅台）`、`历史批次结果里有「开始归类」入口`。
+
+**仍未覆盖**
+
+- 交互式选列、XLSX/文本/链接与批次内确认（02_2）；候选筛选、逐股动作、观察与笔记（02_3/02_4）；`reopened` 仍由状态夹具驱动。
+- `candidate_queue` 的模块归属留到 02_3 一并处理。
+- 跨日用固定时钟；恢复用例仍直接写入 `staging/`（`POST /staging` 由两端 `verify` 覆盖）。
+- Electron 窗口级验收未在本轮进行，日用实例里的旧插件（`0.4.4`）未替换。
