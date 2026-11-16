@@ -221,6 +221,19 @@ def pending_handoff(conn: sqlite3.Connection) -> dict[str, Any] | None:
     return None if row is None else _handoff_row(row)
 
 
+def supersede_pending_handoffs(conn: sqlite3.Connection, *, applied_at: str, revision: int) -> int:
+    """新的交接到达时，把还没处理的那次记为 superseded；返回被取代的条数。
+
+    只保留一次待处理交接，就不存在"旧的那次永远处理不了"的情况；被取代的事实照样留在库里。
+    """
+    cursor = conn.execute(
+        "UPDATE import_handoffs SET applied_at = ?, applied_mode = 'superseded', applied_revision = ?"
+        " WHERE applied_at IS NULL",
+        (applied_at, revision),
+    )
+    return int(cursor.rowcount)
+
+
 def mark_handoff_applied(
     conn: sqlite3.Connection,
     handoff_id: str,
@@ -279,6 +292,7 @@ def _batch_values(draft: BatchDraft) -> tuple[Any, ...]:
     )
 
 
+#: 这些列与 `_batch_values` 的返回值必须一一对应（同一个顺序）；一处改就两处一起改。
 _BATCH_MUTABLE_COLUMNS = (
     "status",
     "declared_total",

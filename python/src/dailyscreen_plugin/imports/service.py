@@ -98,9 +98,6 @@ ARCHIVE_ERRORS = {
     "source-unreadable": "受理时保存的原件暂时读不出来（可能被其他程序占用），无法继续这个来源",
 }
 
-#: 这几种原件问题没法靠重试恢复：只能作为新的来源重新提交同一份文件。
-UNRETRYABLE_ARCHIVE_ERRORS = {"source-missing", "source-corrupt"}
-
 
 def public_import_result(result: dict[str, Any]) -> dict[str, Any]:
     """旧回执也按当前回显上限返回，保留首次提交的事实和下一步。"""
@@ -748,8 +745,7 @@ class ImportService:
         if content is None:
             raise DomainError(
                 protocol.ERR_STATE_CONFLICT,
-                f"{ARCHIVE_ERRORS[archive_error or 'source-missing']}；"
-                "用新的请求重新选择同一份文件导入这一份即可，其他来源不受影响",
+                _archive_blocked_next_step(archive_error or "source-missing"),
             )
 
         resolved = dict(batch["resolved"] or {})
@@ -763,6 +759,9 @@ class ImportService:
             raise DomainError(
                 protocol.ERR_INVALID_INPUT, "链接来源需要把这次查询结果里的代码补录进来后才能发布"
             )
+        if batch["kind"] != LINK_KIND and lines:
+            # 补录只属于链接来源：别的来源必须按它们的原件解析，才能与保留的原件一致。
+            raise DomainError(protocol.ERR_INVALID_INPUT, "补录代码只用于链接来源；其他来源请选择工作表或代码列")
         if action == "resolve" and batch["kind"] != LINK_KIND and sheet is None and column_index is None:
             raise DomainError(protocol.ERR_INVALID_INPUT, "需要选择工作表或代码列")
         resolved = _record_step(
@@ -999,10 +998,9 @@ class ImportService:
                 else {"code": batch["errorCode"], "message": batch["errorMessage"] or ""}
             ),
             "detailAvailable": batch["parsedCount"] > 0,
-            # 被拒绝但原件还在的批次可以从原件重试；原件丢失或被改写只能作为新来源重新提交。
-            "retryable": batch["status"] == STATUS_REJECTED
-            and bool(batch["sourceRef"])
-            and (batch["errorCode"] or "") not in UNRETRYABLE_ARCHIVE_ERRORS,
+            # 只有"原件暂时读不出来"这类环境问题值得从原件重试；解析/解码失败重试也是同一个结论，
+            # 原件丢失或被改写则只能作为新的来源重新提交。
+            "retryable": batch["status"] == STATUS_REJECTED and batch["errorCode"] == "source-unreadable",
             "nextStep": _batch_next_step(batch),
         }
 
@@ -1210,11 +1208,21 @@ def _batch_next_step(batch: dict[str, Any]) -> str:
         )
     if status == STATUS_AWAITING_SELECTION:
         return f"{batch['errorMessage']}；在批次里确认工作表或代码列后会原批次继续，沿用原来源与导入日。"
+    if batch["errorCode"] == "source-unreadable":
+        return (
+            f"{batch['errorMessage']}；关掉占用这份文件的程序后，可以从原件重试这一份，"
+            "其他来源不受影响。"
+        )
     if batch["errorCode"] in ARCHIVE_ERRORS:
         return _archive_next_step(batch["errorCode"], batch["errorMessage"])
-    if batch["sourceRef"]:
-        return f"{batch['errorMessage']}；可以从保留的原件重试这个来源，其他来源不受影响。"
-    return f"{batch['errorMessage']}；这个来源没有发布，修正后重新选择文件提交。"
+    return f"{batch['errorMessage']}；这个来源没有发布，修正来源后用新的请求重新选择文件提交。"
+
+
+def _archive_blocked_next_step(code: str) -> str:
+    """原件读不出来时的下一步：能就地解决的就地解决，不能的重新提交。"""
+    if code == "source-unreadable":
+        return f"{ARCHIVE_ERRORS[code]}；关掉占用这份文件的程序后再重试这个批次，其他来源不受影响"
+    return f"{ARCHIVE_ERRORS[code]}；用新的请求重新选择同一份文件导入这一份即可，其他来源不受影响"
 
 
 def _archive_next_step(code: str, message: str) -> str:

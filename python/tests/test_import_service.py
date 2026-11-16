@@ -313,7 +313,7 @@ class SubmitTest(ImportTestBase):
         self.assertIn("不在权威证券名单", by_name["unknown.csv"]["nextStep"])
         self.assertIn("暂不支持", by_name["scan.pdf"]["error"]["message"])
         self.assertIn("确认工作表或代码列", by_name["ambiguous.csv"]["nextStep"])
-        self.assertTrue(by_name["scan.pdf"]["retryable"])
+        self.assertFalse(by_name["scan.pdf"]["retryable"])
         self.assertFalse(by_name["ambiguous.csv"]["retryable"])
         self.assertFalse(by_name["unknown.csv"]["retryable"])
         self.assertEqual(by_name["good.csv"]["counts"]["recognized"], 1)

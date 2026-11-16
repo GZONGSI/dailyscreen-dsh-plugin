@@ -216,6 +216,20 @@ class ColumnSelectionTest(ImportTestBase):
         detail = self.core.read("import.batch", {"batchId": batch["batchId"]})
         self.assertEqual([row["code"] for row in detail["stocks"]], ["600000"])
 
+    def test_only_link_batches_accept_supplemented_codes(self) -> None:
+        # 补录属于链接来源；表格来源必须按原件解析，否则批次内容与保留的原件对不上。
+        result = submit(self.core, "c-2", [declaration("a.csv", stage(self.core, "代码,证券代码\n000001,600000\n"))])
+        batch = result["result"]["sources"][0]
+        error = conflict(
+            self,
+            lambda: resolve(self.core, "r-codes-csv", batch["batchId"], codes="000001\n"),
+            protocol.ERR_INVALID_INPUT,
+        )
+        self.assertIn("只用于链接来源", error.message)
+        self.assertEqual(
+            self.core.read("import.batch", {"batchId": batch["batchId"]})["status"], "awaiting_selection"
+        )
+
 
 class LinkResolveTest(ImportTestBase):
     clock_start = "2026-11-16T23:50:00+08:00"
@@ -274,7 +288,8 @@ class RetryTest(ImportTestBase):
     def test_retry_reruns_from_the_retained_original(self) -> None:
         batch = self.rejected_batch()
         self.assertEqual(batch["status"], "rejected")
-        self.assertTrue(batch["retryable"])
+        # 解析失败是确定性的：重试不会改变结论，界面不把它标成"值得重试"。
+        self.assertFalse(batch["retryable"])
         again = retry(self.core, "retry-1", batch["batchId"])
         self.assertEqual(again["status"], "committed")
         self.assertEqual(again["result"]["outcome"], "resolved")
@@ -368,6 +383,19 @@ class DraftTest(ImportTestBase):
         self.assertEqual(view["handoff"]["source"], "问财结果")
         self.assertIn("有新的选股结果交接", view["nextStep"])
         self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
+
+    def test_a_new_handoff_supersedes_the_pending_one(self) -> None:
+        first = self.handoff("h-s1", ["600519"], source="问财结果 A")
+        first_id = first["result"]["handoff"]["handoffId"]
+        second = self.handoff("h-s2", ["600000"], source="问财结果 B")
+        second_id = second["result"]["handoff"]["handoffId"]
+        self.assertIn("取代", second["result"]["nextStep"])
+        self.assertEqual(self.draft()["handoff"]["handoffId"], second_id)
+        # 只保留一次待处理交接：被取代的那次已经结束，不能再应用。
+        conflict(self, lambda: self.apply("a-s1", first_id, "append", 0))
+        applied = self.apply("a-s2", second_id, "append", 0)
+        self.assertEqual(applied["status"], "committed")
+        self.assertEqual(self.draft()["draft"]["body"], "600000")
 
     def test_replace_append_and_keep_are_the_user_choices(self) -> None:
         self.write("d-6", "000001", 0)

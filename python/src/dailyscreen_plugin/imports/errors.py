@@ -43,6 +43,11 @@ class Rejected(Exception):
             value["preview"] = self.preview
         return value
 
+    def attach(self, structure: dict[str, str]) -> "Rejected":
+        """把解析器已经读到的读法挂到错误上，再抛给服务层。"""
+        self.structure = dict(structure)
+        return self
+
 
 class UnsupportedFormat(Rejected):
     """本版本还不支持的来源格式。"""

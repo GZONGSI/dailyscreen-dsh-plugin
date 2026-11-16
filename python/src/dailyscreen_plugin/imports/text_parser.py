@@ -98,8 +98,7 @@ def parse_text(
             table, chosen=options.code_column if options is not None else None
         )
     except Rejected as error:
-        error.structure = dict(structure)
-        raise
+        raise error.attach(structure)
     structure["code_column"] = table.column_label(code_column)
     structure["column_index"] = str(code_column)
     structure["has_header"] = "true" if table.has_header else "false"

@@ -42,6 +42,7 @@ import {
   row,
   stack,
   table,
+  tab as tabStyle,
   td,
   th,
 } from './theme.ts'
@@ -181,6 +182,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [actionNotice, setActionNotice] = React.useState<string | null>(null)
   const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
   const [supplement, setSupplement] = React.useState('')
+  // "稍后处理"：当前视图收起选项（不改业务事实，批次仍待确认）；切换批次后重新显示。
+  const [dismissedSelection, setDismissedSelection] = React.useState<string | null>(null)
   const fileInput = React.useRef<HTMLInputElement | null>(null)
   const alive = React.useRef(true)
   // 结果未知时来源已锁定：编辑过的列表不能混进原来那个 requestId。
@@ -238,11 +241,12 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     }
   }, [selectedId, detailOffset, reloadToken])
 
-  // 换到另一个批次时清掉上一个批次的补录文本与确认提示。
+  // 换到另一个批次时清掉上一个批次的补录文本、确认提示与"稍后处理"。
   React.useEffect(() => {
     setSupplement('')
     setResolveError(null)
     setActionNotice(null)
+    setDismissedSelection(null)
   }, [selectedId])
 
   const refresh = React.useCallback(() => setReloadToken((value) => value + 1), [])
@@ -496,7 +500,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       setActionNotice(
         outcome.outcome === 'awaiting'
           ? `还在等你的选择：${outcome.nextStep}`
-          : `${outcome.batch.status === 'published' ? '已发布' : '已结束'}：${outcome.nextStep}`,
+          : `${statusStyle(outcome.batch.status).label}：${outcome.nextStep}`,
       )
       refresh()
     } catch (cause) {
@@ -571,13 +575,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               <span style={note}>每个来源独立成批</span>
             </div>
             <div style={row}>
-              <button type="button" style={styleForMode(mode === 'file')} onClick={() => setMode('file')}>
+              <button type="button" style={tabStyle(mode === 'file')} onClick={() => setMode('file')}>
                 文件
               </button>
-              <button type="button" style={styleForMode(mode === 'text')} onClick={() => setMode('text')}>
+              <button type="button" style={tabStyle(mode === 'text')} onClick={() => setMode('text')}>
                 粘贴文本
               </button>
-              <button type="button" style={styleForMode(mode === 'link')} onClick={() => setMode('link')}>
+              <button type="button" style={tabStyle(mode === 'link')} onClick={() => setMode('link')}>
                 链接
               </button>
             </div>
@@ -654,6 +658,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   type="text"
                   value={linkInput}
                   onChange={(event) => setLinkInput(event.target.value)}
+                  aria-label="链接地址"
                   placeholder="https://www.iwencai.com/screener/result?w=…"
                   style={inputStyle}
                 />
@@ -968,60 +973,81 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                       ) : null}
                     </div>
                   )}
-                  {(selection.options ?? []).length === 0 ? null : (
+                  {dismissedSelection === selected.batchId ? (
                     <div style={row}>
-                      {(selection.options ?? []).map((option) => (
-                        <button
-                          key={`${selection.kind}-${option.value}`}
-                          type="button"
-                          style={button(false)}
-                          disabled={resolveBusy}
-                          title={option.detail}
-                          onClick={() =>
-                            void runAction(
-                              'resolve',
-                              selected.batchId,
-                              selection.kind === 'sheet'
-                                ? { sheet: option.value }
-                                : { columnIndex: Number(option.value) },
-                            )
-                          }
-                        >
-                          {selection.kind === 'sheet' ? `工作表「${option.label}」` : `代码列「${option.label}」`}
-                          <span style={note}> · {option.detail}</span>
-                        </button>
-                      ))}
+                      <span style={note}>
+                        已稍后处理：这个批次仍是待确认，可以从「最近导入批次」重新打开继续。
+                      </span>
+                      <button type="button" style={button(false)} onClick={() => setDismissedSelection(null)}>
+                        继续选择
+                      </button>
                     </div>
-                  )}
-                  {selection.kind === 'link' ? (
+                  ) : (
                     <>
-                      <textarea
-                        value={supplement}
-                        onChange={(event) => setSupplement(event.target.value)}
-                        spellCheck={false}
-                        rows={5}
-                        aria-label="补录代码"
-                        placeholder={'把这次结果里的代码粘进来：\n000001\n600519'}
-                        style={textareaStyle}
-                      />
+                      {(selection.options ?? []).length === 0 ? null : (
+                        <div style={row}>
+                          {(selection.options ?? []).map((option) => (
+                            <button
+                              key={`${selection.kind}-${option.value}`}
+                              type="button"
+                              style={button(false)}
+                              disabled={resolveBusy}
+                              title={option.detail}
+                              onClick={() =>
+                                void runAction(
+                                  'resolve',
+                                  selected.batchId,
+                                  selection.kind === 'sheet'
+                                    ? { sheet: option.value }
+                                    : { columnIndex: Number(option.value) },
+                                )
+                              }
+                            >
+                              {selection.kind === 'sheet' ? `工作表「${option.label}」` : `代码列「${option.label}」`}
+                              <span style={note}> · {option.detail}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {selection.kind === 'link' ? (
+                        <>
+                          <textarea
+                            value={supplement}
+                            onChange={(event) => setSupplement(event.target.value)}
+                            spellCheck={false}
+                            rows={5}
+                            aria-label="补录代码"
+                            placeholder={'把这次结果里的代码粘进来：\n000001\n600519'}
+                            style={textareaStyle}
+                          />
+                          <div style={row}>
+                            <button
+                              type="button"
+                              style={button(true)}
+                              disabled={resolveBusy || supplement.trim() === ''}
+                              onClick={() => void runAction('resolve', selected.batchId, { codes: supplement })}
+                            >
+                              补录并发布（{supplementLines} 行）
+                            </button>
+                            <span style={note}>最多 {MAX_CODE_LINES} 行；识别与去重沿用正常导入规则。</span>
+                          </div>
+                        </>
+                      ) : null}
                       <div style={row}>
                         <button
                           type="button"
-                          style={button(true)}
-                          disabled={resolveBusy || supplement.trim() === ''}
-                          onClick={() =>
-                            void runAction('resolve', selected.batchId, { codes: supplement })
-                          }
+                          style={button(false)}
+                          disabled={resolveBusy}
+                          onClick={() => setDismissedSelection(selected.batchId)}
                         >
-                          补录并发布（{supplementLines} 行）
+                          稍后处理
                         </button>
-                        <span style={note}>最多 {MAX_CODE_LINES} 行；识别与去重沿用正常导入规则。</span>
+                        <span style={note}>
+                          取消不会改动已保存的来源；这个批次会一直待确认，可以从「最近导入批次」回来继续。
+                        </span>
                       </div>
                     </>
-                  ) : null}
-                  <span style={note}>
-                    不做选择时这个批次会一直待确认；可以从「最近导入批次」回来继续。取消不会改动已保存的来源。
-                  </span>
+                  )}
                 </div>
               )}
 
@@ -1116,7 +1142,7 @@ const textareaStyle: React.CSSProperties = {
   lineHeight: '1.5',
   padding: '8px',
   borderRadius: '8px',
-  border: '1px solid rgba(128,128,140,0.45)',
+  border: `1px solid ${color.border}`,
   background: 'transparent',
   color: 'inherit',
   resize: 'vertical',
@@ -1128,19 +1154,7 @@ const inputStyle: React.CSSProperties = {
   fontSize: '12px',
   padding: '6px 8px',
   borderRadius: '8px',
-  border: '1px solid rgba(128,128,140,0.45)',
+  border: `1px solid ${color.border}`,
   background: 'transparent',
   color: 'inherit',
-}
-
-function styleForMode(active: boolean): React.CSSProperties {
-  return {
-    padding: '3px 10px',
-    borderRadius: '999px',
-    border: `1px solid ${active ? color.accent : color.border}`,
-    background: active ? color.surface2 : 'transparent',
-    color: active ? color.text : color.muted,
-    fontSize: '12px',
-    cursor: 'pointer',
-  }
 }

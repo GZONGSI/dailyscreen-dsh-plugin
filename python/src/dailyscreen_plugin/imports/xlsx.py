@@ -156,7 +156,11 @@ def _cell_text(cell: ET.Element, shared: tuple[str, ...], formats: tuple[str | N
 
 
 def _read_sheet(
-    archive: zipfile.ZipFile, target: str, shared: tuple[str, ...], formats: tuple[str | None, ...]
+    archive: zipfile.ZipFile,
+    name: str,
+    target: str,
+    shared: tuple[str, ...],
+    formats: tuple[str | None, ...],
 ) -> Sheet:
     info = archive.getinfo(target)
     if info.file_size > MAX_SHEET_XML_BYTES:
@@ -180,7 +184,7 @@ def _read_sheet(
             cells[column] = text
         width = max(cells) + 1 if cells else 0
         rows.append(tuple(cells.get(column, "") for column in range(width)))
-    return Sheet(name="", rows=tuple(rows), formula_columns=frozenset(formula_columns), truncated=truncated)
+    return Sheet(name=name, rows=tuple(rows), formula_columns=frozenset(formula_columns), truncated=truncated)
 
 
 def _sheet_targets(archive: zipfile.ZipFile) -> dict[str, str]:
@@ -221,10 +225,11 @@ def read_workbook(data: bytes) -> Workbook:
             if target is None:
                 continue
             try:
-                sheet = _read_sheet(archive, target, shared, formats)
+                sheets.append(
+                    _read_sheet(archive, name=name, target=target, shared=shared, formats=formats)
+                )
             except (KeyError, ET.ParseError, zipfile.BadZipFile, OSError) as error:
                 raise ParseFailed(f"工作表「{name}」无法读取，请用 Excel 重新另存为 .xlsx 后上传") from error
-            sheets.append(replace(sheet, name=name))
         return Workbook(sheets=tuple(sheets))
 
 
@@ -264,8 +269,7 @@ def parse_xlsx(
                 for sheet in non_empty[:MAX_SELECTION_OPTIONS]
             ]
             error.preview = _sheet_preview(non_empty[0])
-            error.structure = dict(structure)
-            raise error
+            raise error.attach(structure)
         selected = non_empty[0].name
 
     sheet = next((candidate for candidate in workbook.sheets if candidate.name == selected), None)
@@ -290,8 +294,7 @@ def parse_xlsx(
             table, chosen=options.code_column if options is not None else None
         )
     except Rejected as error:
-        error.structure = dict(structure)
-        raise
+        raise error.attach(structure)
     if code_column in sheet.formula_columns:
         raise ParseFailed(
             f"工作表「{selected}」的代码列里有公式且没有可信缓存值；"

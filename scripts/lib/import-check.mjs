@@ -304,8 +304,8 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     `${label}：链接来源停在待确认，链接按原样保留（${link.error?.code}）`,
   )
   assert(
-    formula.error?.code === 'parse-failed' && formula.error.message.includes('公式') && formula.retryable === true,
-    `${label}：公式无缓存的 XLSX 被拒绝并给出原因，且可从原件重试（${formula.error?.message}）`,
+    formula.error?.code === 'parse-failed' && formula.error.message.includes('公式') && formula.retryable === false,
+    `${label}：公式无缓存的 XLSX 被拒绝并给出原因；解析失败是确定性的，不标"值得重试"（${formula.error?.message}）`,
   )
   assert(chain.retryable === false && link.retryable === false, `${label}：待选择/待确认的批次不显示"从原件重试"`)
 
@@ -320,6 +320,14 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
       Array.isArray(chainSelection.preview?.rows) &&
       chainSelection.preview.rows.length > 0,
     `${label}：待选择批次带工作表选项与最小预览（${JSON.stringify(chainSelection?.options)}）`,
+  )
+  const codesOnTable = await execute(`verify-codes-on-table-${stamp}`, {
+    name: 'import.resolve',
+    input: { batchId: chain.batchId, codes: '000001\n' },
+  })
+  assert(
+    codesOnTable.status === 400 && codesOnTable.body?.error?.code === 'invalid-input',
+    `${label}：表格来源不接受补录代码（HTTP ${codesOnTable.status} / ${codesOnTable.body?.error?.code}）`,
   )
   const sheetResolve = await execute(`verify-sheet-${stamp}`, {
     name: 'import.resolve',
@@ -382,7 +390,7 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     `${label}：链接批次的读法写明"补录代码"，逐股明细保留 4 行（${JSON.stringify(linkDetail.body?.readAs)}）`,
   )
 
-  // 从原件重试：被拒绝的批次重试后仍是同样的结论；已发布的批次不能重试。
+  // 从原件重试：确定性失败的批次按原批次身份重新运行仍是同一结论；已发布的批次不能重试。
   const retried = await execute(`verify-retry-${stamp}`, {
     name: 'import.retry',
     input: { batchId: formula.batchId },
@@ -392,7 +400,7 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
       retried.body?.result?.outcome === 'resolved' &&
       retried.body?.result?.batch?.status === 'rejected' &&
       retried.body?.result?.batch?.batchId === formula.batchId,
-    `${label}：被拒绝的批次能从保留原件重试，批次身份不变（${retried.body?.result?.batch?.status ?? retried.body?.error?.code}）`,
+    `${label}：被拒绝的批次可以按原批次身份重新运行，批次身份不变（${retried.body?.result?.batch?.status ?? retried.body?.error?.code}）`,
   )
   assert(
     (retried.body?.result?.batch?.resolved?.steps ?? []).map((step) => step.action).join(',') === 'retry',

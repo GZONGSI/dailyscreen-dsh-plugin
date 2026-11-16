@@ -43,14 +43,16 @@ def _draft_summary(body: str, revision: int, updated_at: str) -> dict[str, Any]:
     return {"revision": revision, "updatedAt": updated_at, "lineCount": _line_count(body)}
 
 
-def _handoff_view(handoff: dict[str, Any]) -> dict[str, Any]:
+def _handoff_view(*, handoff_id: str, source: str, codes: list[str], created_at: str,
+                  applied_at: str | None = None, applied_mode: str | None = None) -> dict[str, Any]:
+    """交接的对外形状；存储读回与新建/处理后的回执都用这一份。"""
     return {
-        "handoffId": handoff["handoffId"],
-        "source": handoff["source"],
-        "codeCount": len(handoff["codes"]),
-        "createdAt": handoff["createdAt"],
-        "appliedAt": handoff["appliedAt"],
-        "appliedMode": handoff["appliedMode"],
+        "handoffId": handoff_id,
+        "source": source,
+        "codeCount": len(codes),
+        "createdAt": created_at,
+        "appliedAt": applied_at,
+        "appliedMode": applied_mode,
     }
 
 
@@ -77,7 +79,18 @@ class DraftService:
                     "lineCount": _line_count(draft["body"]),
                 }
             ),
-            "handoff": None if handoff is None else _handoff_view(handoff),
+            "handoff": (
+                None
+                if handoff is None
+                else _handoff_view(
+                    handoff_id=handoff["handoffId"],
+                    source=handoff["source"],
+                    codes=handoff["codes"],
+                    created_at=handoff["createdAt"],
+                    applied_at=handoff["appliedAt"],
+                    applied_mode=handoff["appliedMode"],
+                )
+            ),
             "nextStep": _next_step(draft, handoff),
         }
 
@@ -119,6 +132,10 @@ class DraftService:
         handoff_id = f"handoff-{request_id}"[:64]
         with self._storage.transaction() as conn:
             created_at = utc_stamp(now)
+            # 只保留一次待处理交接：新的交接会取代还没处理的那次（记为 superseded，不悄悄丢掉）。
+            superseded = store.supersede_pending_handoffs(
+                conn, applied_at=created_at, revision=self._revision(conn)
+            )
             store.insert_handoff(
                 conn,
                 handoff_id=handoff_id,
@@ -128,15 +145,15 @@ class DraftService:
             )
             result = {
                 "requestId": request_id,
-                "handoff": {
-                    "handoffId": handoff_id,
-                    "source": source.strip(),
-                    "codeCount": len(codes),
-                    "createdAt": created_at,
-                    "appliedAt": None,
-                    "appliedMode": None,
-                },
-                "nextStep": "交接已登记；请在草稿里选择替换、追加还是保留当前编辑。",
+                "handoff": _handoff_view(
+                    handoff_id=handoff_id, source=source.strip(), codes=codes, created_at=created_at
+                ),
+                "nextStep": (
+                    ("先前一次未处理的交接已被这次取代；")
+                    if superseded
+                    else ""
+                )
+                + "交接已登记；请在草稿里选择替换、追加还是保留当前编辑。",
             }
             self._record_receipt(conn, request_id, actor_id, fingerprint, now, COMMAND_HANDOFF, result)
         return result
@@ -179,14 +196,14 @@ class DraftService:
             store.mark_handoff_applied(conn, handoff_id, mode=mode, revision=next_revision, applied_at=updated_at)
             result = {
                 "requestId": request_id,
-                "handoff": {
-                    "handoffId": handoff_id,
-                    "source": handoff["source"],
-                    "codeCount": len(handoff["codes"]),
-                    "createdAt": handoff["createdAt"],
-                    "appliedAt": updated_at,
-                    "appliedMode": mode,
-                },
+                "handoff": _handoff_view(
+                    handoff_id=handoff_id,
+                    source=handoff["source"],
+                    codes=handoff["codes"],
+                    created_at=handoff["createdAt"],
+                    applied_at=updated_at,
+                    applied_mode=mode,
+                ),
                 "draft": _draft_summary(body, next_revision, updated_at),
                 "nextStep": (
                     "已保留当前编辑；这次交接没有改动草稿。"

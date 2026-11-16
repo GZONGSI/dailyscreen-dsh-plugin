@@ -574,6 +574,54 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return cards.length === 0 ? null : cards[cards.length - 1].innerText
       })()`)
 
+    // 三个来源方式各自的输入：粘贴文本与链接都能加入待提交，再逐项移除。
+    const textTab = await clickButton('粘贴文本')
+    assert(textTab === 'clicked', `${label}：可以切到「粘贴文本」方式（${textTab}）`)
+    const pasted = await setTextArea('textarea[aria-label="粘贴文本"]', '000001\n600519')
+    assert(pasted === '000001\n600519', `${label}：粘贴文本的编辑区可输入（${pasted}）`)
+    const addedText = await clickButton('加入待提交')
+    assert(addedText === 'clicked', `${label}：粘贴文本可以加入待提交（${addedText}）`)
+    const textPending = await poll(
+      () => evaluate(`document.body.innerText.includes('提交导入（1 个来源）')`),
+      30_000,
+    )
+    assert(textPending === true, `${label}：粘贴文本作为文本来源进入待提交列表`)
+    const removedText = await clickButton('移除')
+    assert(removedText === 'clicked', `${label}：可以移除刚加入的文本来源（${removedText}）`)
+    const textCleared = await poll(
+      () => evaluate(`document.body.innerText.includes('提交导入（0 个来源）')`),
+      30_000,
+    )
+    assert(textCleared === true, `${label}：移除后待提交列表为空`)
+
+    const linkTab = await clickButton('链接')
+    assert(linkTab === 'clicked', `${label}：可以切到「链接」方式（${linkTab}）`)
+    const linkTyped = await evaluate(`(() => {
+      const input = document.querySelector('input[aria-label="链接地址"]')
+      if (input === null) return 'missing'
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(input, ${JSON.stringify(SAMPLE_LINK)})
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return input.value
+    })()`)
+    assert(linkTyped === SAMPLE_LINK, `${label}：链接方式的地址框可输入（${String(linkTyped).slice(0, 48)}…）`)
+    const addedLink = await clickButton('加入待提交')
+    assert(addedLink === 'clicked', `${label}：链接可以加入待提交（${addedLink}）`)
+    const linkPending = await poll(
+      () => evaluate(`document.body.innerText.includes('问财链接') && document.body.innerText.includes('提交导入（1 个来源）')`),
+      30_000,
+    )
+    assert(linkPending === true, `${label}：链接作为链接来源进入待提交列表`)
+    const removedLink = await clickButton('移除')
+    assert(removedLink === 'clicked', `${label}：可以移除刚加入的链接来源（${removedLink}）`)
+    const linkCleared = await poll(
+      () => evaluate(`document.body.innerText.includes('提交导入（0 个来源）')`),
+      30_000,
+    )
+    assert(linkCleared === true, `${label}：移除后待提交列表为空`)
+    const fileTab = await clickButton('文件')
+    assert(fileTab === 'clicked', `${label}：可以切回「文件」方式（${fileTab}）`)
+
     // 一份多工作表 + 多代码列的 XLSX、一份链接来源和一份公式无缓存的 XLSX：经正式入口提交。
     const chainName = path.basename(SAMPLE_XLSX_SHEETS)
     const formulaName = path.basename(SAMPLE_XLSX_FORMULA)
@@ -652,12 +700,27 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(matched === name, `${label}：选中的批次是 ${name}（实际 ${title ?? '没有明细卡片'}）`)
     }
 
-    // 多工作表：先在批次里选工作表，再选代码列，最后看到发布结果。
+    // 多工作表：先看到选项与最小预览；「稍后处理」不改批次状态，回来还能继续。
     await openBatchById(chainBatch.batchId, chainName)
     const sheetOffered = await poll(() => evaluate(`document.body.innerText.includes('工作表「候选」')`), 30_000)
     assert(sheetOffered === true, `${label}：待选择批次里列出了工作表选项（工作簿有多个非空工作表）`)
-    const previewShown = await poll(() => evaluate(`document.body.innerText.includes('只预览了前') || document.body.innerText.includes('候选')`), 30_000)
-    assert(previewShown === true, `${label}：待选择批次带最小预览`)
+    const previewShown = await poll(
+      () =>
+        evaluate(`(() => {
+          const tables = [...document.querySelectorAll('table')]
+          return tables.some((table) => table.innerText.includes('候选在第二个工作表'))
+        })()`),
+      30_000,
+    )
+    assert(previewShown === true, `${label}：待选择批次用表格展示了来源的最小预览`)
+    const dismissed = await clickButton('稍后处理')
+    assert(dismissed === 'clicked', `${label}：待选择批次可以「稍后处理」（${dismissed}）`)
+    const dismissedShown = await poll(() => evaluate(`document.body.innerText.includes('已稍后处理')`), 30_000)
+    assert(dismissedShown === true, `${label}：稍后处理后说明批次仍待确认、可以从最近批次回来继续`)
+    const stillAwaiting = await evaluate(`document.body.innerText.includes('待选择')`)
+    assert(stillAwaiting === true, `${label}：稍后处理不改动批次状态（仍是待选择）`)
+    const resumed = await clickButton('继续选择')
+    assert(resumed === 'clicked', `${label}：可以回到这个批次继续选择（${resumed}）`)
     const sheetClicked = await clickButton('工作表「候选」')
     assert(sheetClicked === 'clicked', `${label}：可以点选工作表「候选」（${sheetClicked}）`)
     const columnOffered = await poll(() => evaluate(`document.body.innerText.includes('代码列「股票代码」')`), 30_000)
@@ -698,21 +761,21 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     }, 30_000)
     assert(linkPublished !== null, `${label}：补录链接代码后发布，读法里写明补录（${linkText === null ? '没有明细' : '见明细'}）`)
 
-    // 公式无缓存的 XLSX：显示原因与「从原件重试」，重试后仍是同样的结论。
+    // 公式无缓存的 XLSX：说明原因与下一步；解析失败是确定性的，不提供"从原件重试"。
     await openBatchById(formulaBatch.batchId, formulaName)
     const formulaReason = await poll(
-      () => evaluate(`document.body.innerText.includes('公式') && document.body.innerText.includes('从原件重试')`),
+      () =>
+        evaluate(`(() => {
+          const text = document.body.innerText
+          const retry = [...document.querySelectorAll('button')].some((el) => (el.innerText ?? '').trim() === '从原件重试')
+          return text.includes('公式') && text.includes('修正来源后用新的请求重新选择文件提交') && !retry
+        })()`),
       30_000,
     )
-    assert(formulaReason === true, `${label}：被拒绝的 XLSX 说明公式没有缓存并给出重试入口`)
-    const retried = await clickButton('从原件重试')
-    assert(retried === 'clicked', `${label}：可以从保留的原件重试（${retried}）`)
-    let retryText = null
-    const retriedAgain = await poll(async () => {
-      retryText = await detailText()
-      return retryText !== null && retryText.includes('已被拒绝') && retryText.includes('公式') ? retryText : null
-    }, 30_000)
-    assert(retriedAgain !== null, `${label}：重试后仍是可查的拒绝结论（批次身份不变）`)
+    assert(
+      formulaReason === true,
+      `${label}：确定性的解析失败说明原因与下一步，而且不提供"从原件重试"（重试只会得到同一结论）`,
+    )
 
     // 代码草稿：保存、接收交接（由用户决定）、明确提交后才发布。
     const draftTyped = await setTextArea('textarea[aria-label="代码草稿正文"]', '000001\n600519')

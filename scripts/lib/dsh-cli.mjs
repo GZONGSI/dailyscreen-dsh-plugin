@@ -116,6 +116,7 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
     const record = JSON.stringify(readProfile()?.dependencies ?? {})
     if (result.status === 0 && record.includes(stamped.digest)) {
       console.log(tailLines(result.stdout))
+      verifyInstalled()
       console.log(`已按构建摘要安装：${path.basename(stamped.path)}`)
       return
     }
@@ -123,6 +124,21 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
       `插件管理器安装未成功（退出码 ${String(result.status)}）：${tailLines(result.stderr, 3) || tailLines(result.stdout, 3)}`,
     )
     extractTarball(stamped.path)
+  }
+
+  /** 装完必须核对：profile 里装的就是这次构建（版本与入口文件都在）。 */
+  function verifyInstalled() {
+    const directory = path.join(profileDir, 'node_modules', packageName)
+    const manifest = path.join(directory, 'package.json')
+    if (!existsSync(path.join(directory, 'dist', 'index.js'))) {
+      throw new Error(`安装后找不到插件入口：${path.join(directory, 'dist', 'index.js')}`)
+    }
+    if (!existsSync(manifest)) throw new Error(`安装后找不到插件清单：${manifest}`)
+    const installed = JSON.parse(readFileSync(manifest, 'utf8'))
+    if (installed.version !== version) {
+      throw new Error(`安装后的插件版本是 ${installed.version}，期望 ${version}`)
+    }
+    return installed
   }
 
   /** 兜底安装：把 tarball 解到 profile 的 node_modules，并在 package.json 记下依赖。 */
@@ -146,10 +162,7 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
       profile.dsh.profile.bundles = [...bundles, packageName]
     }
     writeFileSync(path.join(profileDir, 'package.json'), `${JSON.stringify(profile, null, 2)}\n`)
-    const installed = JSON.parse(readFileSync(path.join(destination, 'package.json'), 'utf8'))
-    if (installed.version !== version || !existsSync(path.join(destination, 'dist', 'index.js'))) {
-      throw new Error(`解包后的插件与打包产物不一致：${installed.name}@${installed.version}`)
-    }
+    const installed = verifyInstalled()
     console.log(`已直接解包安装（pnpm 不可用时）：${path.basename(tarballPath)}（${installed.version}）`)
   }
 

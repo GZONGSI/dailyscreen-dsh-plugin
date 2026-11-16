@@ -75,6 +75,14 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(ts_number_const(source, "MAX_DRAFT_CHARS"), import_models.MAX_DRAFT_CHARS)
         self.assertEqual(ts_number_const(source, "MAX_CODE_LINES"), import_models.MAX_CODE_LINES)
 
+    def test_source_kinds_match_between_host_and_core(self) -> None:
+        # 宿主的暂存入口按这份名单校验 kind；Core 按自己的名单解析，两边必须一致。
+        from dailyscreen_plugin.imports import service as import_service
+
+        match = re.search(r"export const SOURCE_KINDS = \[([^\]]+)\]", read(API_TS))
+        assert match is not None, "找不到 export const SOURCE_KINDS"
+        self.assertEqual(tuple(re.findall(r"'([a-z]+)'", match.group(1))), import_service.SUPPORTED_KINDS)
+
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import * as React from 'react'
 import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode } from '../contracts/api.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
-import { badge, button, card, cardHeader, cardTitle, errorText, mono, note, row, stack } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack } from './theme.ts'
 
 export interface ImportDraftProps {
   /** 工作区是否可见：切回来时重新读一次草稿与交接。 */
@@ -154,7 +154,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       </span>
 
       {handoff === null ? null : (
-        <div style={{ ...stack, gap: '6px', borderTop: '1px solid rgba(128,128,140,0.3)', paddingTop: '8px' }}>
+        <div style={{ ...stack, gap: '6px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
           <div style={row}>
             <span style={badge('warn')}>新交接</span>
             <span style={note}>
@@ -195,7 +195,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
           lineHeight: '1.5',
           padding: '8px',
           borderRadius: '8px',
-          border: '1px solid rgba(128,128,140,0.45)',
+          border: `1px solid ${color.border}`,
           background: 'transparent',
           color: 'inherit',
           resize: 'vertical',

@@ -62,5 +62,4 @@ def parse_csv(
             structure=structure,
         )
     except Rejected as error:
-        error.structure = dict(structure)
-        raise
+        raise error.attach(structure)

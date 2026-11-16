@@ -207,6 +207,18 @@ class TextParseTest(unittest.TestCase):
         self.assertEqual(outcome.candidates, ())
         self.assertEqual(outcome.declared_total, 0)
 
+    def test_sample_files_match_their_documented_results(self) -> None:
+        # 随包样本（resources/samples/text/）的预期写在同目录 README 里，这里按文件核对。
+        samples = Path(__file__).resolve().parents[2] / "resources" / "samples" / "text"
+        pure = parse_text((samples / "pure-codes.txt").read_bytes(), source_name="pure-codes.txt")
+        self.assertEqual(codes_of(pure), ["000001", "600519", "300750"])
+        self.assertEqual(pure.structure["input_mode"], "pure_codes")
+        table = parse_text((samples / "pasted-table.txt").read_bytes(), source_name="pasted-table.txt")
+        self.assertEqual(codes_of(table), ["000001", "600000"])
+        self.assertEqual(table.declared_total, 2)
+        self.assertEqual(table.structure["delimiter"], "\t")
+        self.assertEqual(table.structure["code_column"], "股票代码")
+
 
 if __name__ == "__main__":
     unittest.main()
