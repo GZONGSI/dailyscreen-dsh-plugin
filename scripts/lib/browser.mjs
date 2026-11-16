@@ -357,6 +357,127 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const historyAction = await waitForText('开始归类', 30_000)
     assert(historyAction === true, `${label}：历史批次结果里有「开始归类」入口`)
 
+    // 最近批次翻页：先经正式入口补足到 21 个批次，再在界面上点「下一页」。
+    const listedBatches = await requestJson(origin, '/dailyscreen/api/import/batches?limit=1', undefined, cookie)
+    const existingBatches = listedBatches.body?.total ?? 0
+    const fillerNeeded = Math.max(0, 21 - existingBatches)
+    let fillerFailed = 0
+    for (let index = 0; index < fillerNeeded; index += 1) {
+      const fillerName = `paged-${Date.now()}-${index}.csv`
+      const fillerBytes = Buffer.from('代码\n600519\n', 'utf8')
+      const stagedFiller = await requestBytes(
+        origin,
+        `/dailyscreen/api/staging?name=${encodeURIComponent(fillerName)}`,
+        fillerBytes,
+        cookie,
+      )
+      const fillerSubmit = await requestJson(
+        origin,
+        '/dailyscreen/api/execute',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: `paged-${Date.now()}-${index}`,
+            command: {
+              name: 'import.submit',
+              input: { sources: [{ kind: 'csv', name: fillerName, stagingId: stagedFiller.body?.stagingId }] },
+            },
+          }),
+        },
+        cookie,
+      )
+      if (fillerSubmit.body?.result?.sources?.[0]?.status !== 'published') fillerFailed += 1
+    }
+    if (fillerNeeded > 0) {
+      assert(
+        fillerFailed === 0,
+        `${label}：经正式入口把批次补到 21 个（新增 ${fillerNeeded} 个，失败 ${fillerFailed} 个）`,
+      )
+    }
+    // 面板在提交后刷新过列表；补足批次后需要再刷新才能看到分页控件（「刷新结果」在结果卡片上）。
+    const refreshed = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '刷新结果')
+      if (button === undefined) return 'missing'
+      button.click()
+      return 'clicked'
+    })()`)
+    assert(refreshed === 'clicked', `${label}：刷新最近批次列表（${refreshed}）`)
+
+    const pagerLine = () =>
+      evaluate(`(() => {
+        const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('最近导入批次'))
+        const card = cards[cards.length - 1]
+        if (card === undefined) return null
+        const line = (card.innerText.match(/第 \\d+–\\d+ 个 \\/ 共 \\d+ 个/) ?? [])[0]
+        return line === undefined ? null : line
+      })()`)
+    /** `第 1–20 个 / 共 24 个` → { start, end, total }；不是这个形状就返回 null。 */
+    const parsePager = (line) => {
+      const match = /第 (\d+)–(\d+) 个 \/ 共 (\d+) 个/.exec(line ?? '')
+      return match === null
+        ? null
+        : { start: Number(match[1]), end: Number(match[2]), total: Number(match[3]) }
+    }
+    let pagerSeen = null
+    const firstPage = await poll(async () => {
+      pagerSeen = parsePager(await pagerLine())
+      return pagerSeen !== null && pagerSeen.start === 1 && pagerSeen.end === Math.min(20, pagerSeen.total)
+        ? pagerSeen
+        : null
+    }, 30_000)
+    assert(
+      firstPage !== null,
+      `${label}：最近批次显示第一页（${pagerSeen === null ? '没有分页控件' : JSON.stringify(pagerSeen)}，核对前有 ${existingBatches} 个批次）`,
+    )
+    const spilled = await evaluate(`(() => {
+      const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('最近导入批次'))
+      const card = cards[cards.length - 1]
+      if (card === undefined) return 'missing'
+      const next = [...card.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '下一页')
+      if (next === undefined) return 'missing'
+      if (next.disabled) return 'disabled'
+      next.click()
+      return 'clicked'
+    })()`)
+    assert(spilled === 'clicked', `${label}：最近批次可以点「下一页」（${spilled}）`)
+    let nextPageSeen = null
+    const nextPage = await poll(async () => {
+      nextPageSeen = parsePager(await pagerLine())
+      return nextPageSeen !== null &&
+        nextPageSeen.start === 21 &&
+        nextPageSeen.end === Math.min(40, nextPageSeen.total) &&
+        nextPageSeen.total >= 21
+        ? nextPageSeen
+        : null
+    }, 30_000)
+    assert(
+      nextPage !== null,
+      `${label}：翻页后显示第二页（${nextPageSeen === null ? '没有变化' : JSON.stringify(nextPageSeen)}）`,
+    )
+    // 翻回第一页：两次翻页都走界面按钮，页码与起止行按实际批次总数变化。
+    const pagedBack = await evaluate(`(() => {
+      const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('最近导入批次'))
+      const card = cards[cards.length - 1]
+      if (card === undefined) return 'missing'
+      const previous = [...card.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '上一页')
+      if (previous === undefined) return 'missing'
+      if (previous.disabled) return 'disabled'
+      previous.click()
+      return 'clicked'
+    })()`)
+    assert(pagedBack === 'clicked', `${label}：最近批次可以点「上一页」（${pagedBack}）`)
+    let backSeen = null
+    const backPage = await poll(async () => {
+      backSeen = parsePager(await pagerLine())
+      return backSeen !== null && backSeen.start === 1 && backSeen.end === Math.min(20, backSeen.total)
+        ? backSeen
+        : null
+    }, 30_000)
+    assert(
+      backPage !== null,
+      `${label}：翻回第一页（${backSeen === null ? '没有变化' : JSON.stringify(backSeen)}）`,
+    )
+
     const startClassification = await evaluate(`(() => {
       const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '开始归类')
       if (button === undefined) return 'missing'

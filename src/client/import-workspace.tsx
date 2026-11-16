@@ -124,6 +124,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [batches, setBatches] = React.useState<ImportBatchSummary[]>([])
   const [batchTotal, setBatchTotal] = React.useState(0)
   const [batchOffset, setBatchOffset] = React.useState(0)
+  // 已载入的批次属于哪一页：翻页请求还没回来时，区间要按已载入的那一页显示，
+  // 不能按新的 offset 算（否则会出现「第 21–40 个 / 共 27 个」这种不存在的范围）。
+  const [batchesFrom, setBatchesFrom] = React.useState(0)
   const [unfinished, setUnfinished] = React.useState<ImportRequest[]>([])
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [detail, setDetail] = React.useState<ImportBatchDetail | null>(null)
@@ -152,6 +155,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         if (!active) return
         setBatches(listed.batches)
         setBatchTotal(listed.total)
+        setBatchesFrom(listed.offset)
         setUnfinished(requests.requests)
         setSelectedId((current) => current ?? listed.batches[0]?.batchId ?? null)
       } catch (cause) {
@@ -545,7 +549,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   下一页
                 </button>
                 <span style={note}>
-                  第 {batchTotal === 0 ? 0 : batchOffset + 1}–{batchOffset + batches.length} 个 / 共 {batchTotal} 个
+                  第 {batchesFrom + 1}–{batchesFrom + batches.length} 个 / 共 {batchTotal} 个
                 </span>
               </div>
             ) : null}
