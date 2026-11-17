@@ -14,9 +14,11 @@ import type {
   ObservationGroup,
   ObservationMembershipResult,
 } from '../contracts/api.ts'
+import { MAX_GROUP_NAME } from '../contracts/api.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
+import { executeCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { candidateStateLabel } from './labels.ts'
 import { badge, button, color, errorText, note, row } from './theme.ts'
@@ -37,16 +39,8 @@ const TITLES = {
   membership: '调整观察关系',
 } as const
 
-function rejected(cause: unknown): boolean {
-  return cause instanceof ApiFailure && cause.rejected
-}
-
 function conflict(cause: unknown): boolean {
   return cause instanceof ApiFailure && cause.code === 'state-conflict'
-}
-
-async function execute(command: string, input: JsonObject, requestId: string): Promise<JsonObject> {
-  return (await api.execute(requestId, { name: command, input })).result
 }
 
 /** 组选择对话框；三种模式共用加载、新建与版本核对。 */
@@ -100,7 +94,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     setCreating(true)
     setError(null)
     try {
-      const result = (await execute('observation.group.create', { name }, crypto.randomUUID())) as unknown as {
+      const result = (await executeCommand('observation.group.create', { name }, crypto.randomUUID())) as unknown as {
         group: ObservationGroup
       }
       setGroups((values) => [...values, result.group])
@@ -156,7 +150,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     setBusy(true)
     setError(null)
     try {
-      const result = await execute(command, input, requestId)
+      const result = await executeCommand(command, input, requestId)
       const nextStep = typeof result.nextStep === 'string'
         ? result.nextStep
         : props.mode === 'membership'
@@ -174,8 +168,8 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
         setError(messageOf(cause))
         if (conflict(cause)) {
           await props.onChanged()
+          await loadGroups()
           props.onFeedback(messageOf(cause), true)
-          props.onClose()
         }
       } else {
         setPending({ command, input, requestId })
@@ -224,7 +218,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
               aria-label="新观察组名称"
               placeholder="新观察组名称"
               value={newName}
-              maxLength={30}
+              maxLength={MAX_GROUP_NAME}
               disabled={busy || creating || loading}
               onChange={(event) => setNewName(event.target.value)}
               style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
@@ -305,7 +299,7 @@ export function ObservationActions(props: ObservationActionsProps): React.ReactE
     setBusy(true)
     setError(null)
     try {
-      const result = (await execute(
+      const result = (await executeCommand(
         'observation.skip',
         { candidateId: props.candidate.candidateId, expectedRevision: props.candidate.revision },
         crypto.randomUUID(),

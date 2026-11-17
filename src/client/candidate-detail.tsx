@@ -145,12 +145,14 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         </button>
       </div>
 
-      <SecurityEvidence candidate={candidate} onReload={props.onReload} />
+      <SecurityEvidence candidate={candidate} />
       <NoteSection
         securityId={candidate.securityId}
         name={candidate.name}
         code={candidate.code}
         notes={notes}
+        noteTotal={candidate.noteTotal ?? notes.length}
+        notesLimit={candidate.notesLimit ?? 20}
         disabled={props.busy || props.navigationBusy}
         onChanged={props.onReload}
       />

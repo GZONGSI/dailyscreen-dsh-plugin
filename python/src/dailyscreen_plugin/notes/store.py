@@ -17,14 +17,27 @@ def _note(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def list_for_security(conn: sqlite3.Connection, security_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute(
+def list_for_security(
+    conn: sqlite3.Connection, security_id: str, limit: int | None = None, offset: int = 0
+) -> list[dict[str, Any]]:
+    query = (
         "SELECT note_id, security_id, body, created_at, updated_at, revision"
         " FROM notes WHERE security_id = ?"
-        " ORDER BY updated_at DESC, note_id DESC",
-        (security_id,),
-    ).fetchall()
+        " ORDER BY updated_at DESC, note_id DESC"
+    )
+    params: list[object] = [security_id]
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+    rows = conn.execute(query, params).fetchall()
     return [_note(row) for row in rows]
+
+
+def count_for_security(conn: sqlite3.Connection, security_id: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS total FROM notes WHERE security_id = ?", (security_id,)
+    ).fetchone()
+    return int(row["total"] if row is not None else 0)
 
 
 def get(conn: sqlite3.Connection, note_id: str) -> dict[str, Any] | None:

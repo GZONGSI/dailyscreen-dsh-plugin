@@ -33,7 +33,6 @@ export function historyActor(actorId: string): string {
 
 export interface SecurityEvidenceProps {
   candidate: CandidateDetail
-  onReload: () => void | Promise<void>
 }
 
 /** 来源、每日入选与处理记录，带独立分页。 */

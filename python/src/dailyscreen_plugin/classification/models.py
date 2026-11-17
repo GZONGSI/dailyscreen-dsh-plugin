@@ -40,9 +40,13 @@ TARGET_STATES = {
 }
 
 #: 动作在 `candidate_history.action` 里的名字。
+HISTORY_DISMISSED = "dismissed"
+HISTORY_OBSERVED = "observed"
+HISTORY_SKIPPED = "skipped"
+HISTORY_LEFT_GROUPS = "left_groups"
 HISTORY_ACTIONS = {
     "later": "later",
-    "dismiss": "dismissed",
+    "dismiss": HISTORY_DISMISSED,
     "reclassify": "reclassified",
 }
 

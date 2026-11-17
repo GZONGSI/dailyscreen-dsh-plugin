@@ -19,6 +19,7 @@ import {
   type ImportActionOutcome,
   type ImportBatchDetail,
   type ImportResult,
+  type NoteListResponse,
   type ObservationGroupsResponse,
   type ObservationView,
   type ReceiptResponse,
@@ -170,12 +171,19 @@ export async function searchSecurities(query: string, limit = 20): Promise<Secur
   return readJson<SecuritySearchResponse>(await request(`/search?${params}`), '/search')
 }
 
+/** 分页读取某证券的更早笔记。 */
+export async function fetchNotes(securityId: string, offset: number, limit = 20): Promise<NoteListResponse> {
+  const query = `securityId=${encodeURIComponent(securityId)}&offset=${offset}&limit=${limit}`
+  return readJson<NoteListResponse>(await request(`/notes?${query}`), '/notes')
+}
+
 /** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */
 export function readObservationView(result: JsonObject): ObservationView {
   const candidate = result as unknown as ObservationView
   if (
     !Array.isArray(candidate?.groups) ||
     !Array.isArray(candidate?.stocks) ||
+    typeof candidate?.total !== 'number' ||
     typeof candidate?.state?.sort !== 'string' ||
     typeof candidate?.navigationRevision !== 'number'
   ) {

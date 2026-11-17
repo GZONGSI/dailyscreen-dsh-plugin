@@ -16,10 +16,17 @@ from typing import Any
 from .. import protocol
 from ..classification import store as classification_store
 from ..domain import DomainError
-from ..observation.models import normalize_id, normalize_note_body, normalize_revision
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
+from .models import (
+    NOTE_PAGE,
+    MAX_NOTE_PAGE,
+    normalize_note_body,
+    normalize_note_id,
+    normalize_note_revision,
+    normalize_security_id,
+)
 
 COMMAND_CREATE = "note.create"
 COMMAND_UPDATE = "note.update"
@@ -31,6 +38,33 @@ class NoteService:
         self._storage = storage
         self._clock = clock
 
+    def read_page(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按证券分页读取笔记：详情首屏只带第一页，更早记录按 offset 读取。"""
+        payload = payload or {}
+        security_id = normalize_security_id(payload.get("securityId"))
+        offset = payload.get("offset", 0)
+        limit = payload.get("limit", NOTE_PAGE)
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > 1_000_000:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "offset 必须在 0..1000000 之间")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_NOTE_PAGE:
+            raise DomainError(protocol.ERR_INVALID_INPUT, f"limit 必须在 1..{MAX_NOTE_PAGE} 之间")
+        with self._storage.transaction(read_only=True) as conn:
+            if classification_store.candidate_by_security(conn, security_id) is None:
+                raise DomainError(
+                    protocol.ERR_NOT_FOUND,
+                    f"股票未经导入与识别，不能读取笔记：{security_id}",
+                )
+            notes = store.list_for_security(conn, security_id, limit + 1, offset)
+            total = store.count_for_security(conn, security_id)
+        return {
+            "securityId": security_id,
+            "notes": notes[:limit],
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "more": len(notes) > limit,
+        }
+
     def create(
         self,
         request_id: str,
@@ -39,7 +73,7 @@ class NoteService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        security_id = normalize_id(payload.get("securityId"), "securityId")
+        security_id = normalize_security_id(payload.get("securityId"))
         body = normalize_note_body(payload.get("body"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
@@ -71,9 +105,9 @@ class NoteService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        note_id = normalize_id(payload.get("noteId"), "noteId")
+        note_id = normalize_note_id(payload.get("noteId"))
         body = normalize_note_body(payload.get("body"))
-        expected = normalize_revision(payload.get("expectedRevision"))
+        expected = normalize_note_revision(payload.get("expectedRevision"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             note = store.get(conn, note_id)
@@ -108,8 +142,8 @@ class NoteService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        note_id = normalize_id(payload.get("noteId"), "noteId")
-        expected = normalize_revision(payload.get("expectedRevision"))
+        note_id = normalize_note_id(payload.get("noteId"))
+        expected = normalize_note_revision(payload.get("expectedRevision"))
         with self._storage.transaction() as conn:
             note = store.get(conn, note_id)
             if note is None:

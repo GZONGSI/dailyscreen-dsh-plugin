@@ -13,24 +13,15 @@ from collections.abc import Iterable
 from ..domain import DomainError
 from ..protocol import ERR_INVALID_INPUT, ERR_STATE_CONFLICT
 
-DEFAULT_GROUP_ID = "default"
-DEFAULT_GROUP_NAME = "默认观察组"
 MAX_GROUP_NAME = 30
 MAX_GROUP_IDS = 50
 MAX_GROUP_REVISIONS = 200
 
 OBSERVATION_SORTS = ("joined", "joined_asc", "name", "name_desc", "code", "code_desc")
-DEFAULT_SORT = "joined"
 
 #: 工作台一次证券查找最多返回的行数；只查已导入证券，不引入全市场搜索。
 MAX_SEARCH_ROWS = 20
 MAX_SEARCH_CHARS = 100
-
-#: 单条笔记正文上限；防止一帧里塞进无界文本。
-MAX_NOTE_CHARS = 10000
-#: 当前详情一次返回的笔记数；个人使用规模下足够覆盖「查看更早记录」，
-#: 同时把单帧正文控制在 1 MiB 以内。
-MAX_NOTES = 50
 
 
 def invalid(message: str) -> DomainError:
@@ -127,14 +118,3 @@ def normalize_query(raw: object) -> str:
     if len(query) > MAX_SEARCH_CHARS:
         raise invalid(f"查找内容不能超过 {MAX_SEARCH_CHARS} 个字符")
     return query
-
-
-def normalize_note_body(raw: object) -> str:
-    if not isinstance(raw, str):
-        raise invalid("笔记内容必须是字符串")
-    body = raw.strip()
-    if not body:
-        raise invalid("笔记内容不能为空")
-    if len(body) > MAX_NOTE_CHARS:
-        raise invalid(f"笔记内容不能超过 {MAX_NOTE_CHARS} 个字符")
-    return body

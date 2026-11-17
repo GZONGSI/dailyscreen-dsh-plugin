@@ -367,8 +367,12 @@ export interface CandidateDetail extends CandidateRow {
   /** 当前所属观察组（详情的组关系与观察工作区共用）。 */
   groupIds: string[]
   groups: ObservationGroup[]
-  /** 该证券跨导入日期与入口共用的全部笔记，最近在前。 */
+  /** 该证券跨导入日期与入口共用的笔记；首屏最多 20 条。 */
   notes: Note[]
+  noteTotal: number
+  notesOffset: number
+  notesLimit: number
+  moreNotes: boolean
   evidenceLimit: number
   evidenceOffset: number
   moreEvidence: boolean
@@ -402,7 +406,6 @@ export interface ObservationViewState {
 
 /** 观察列表的一行：按证券去重，带全部现存组与候选状态。 */
 export interface ObservationStock {
-  candidateId: string
   securityId: string
   code: string
   exchange: string
@@ -441,6 +444,16 @@ export interface Note {
   createdAt: string
   updatedAt: string
   revision: number
+}
+
+/** `GET /dailyscreen/api/notes` 的分页响应。 */
+export interface NoteListResponse {
+  securityId: string
+  notes: Note[]
+  total: number
+  offset: number
+  limit: number
+  more: boolean
 }
 
 /** 加入/保留观察、跳过或移出观察组的结果。 */
@@ -495,6 +508,9 @@ export const MAX_NOTE_CHARS = 10000
 
 /** 一次证券查找返回上限；与 Python 侧 `MAX_SEARCH_ROWS` 一致。 */
 export const MAX_SEARCH_ROWS = 20
+
+/** 查找词上限；与 Python 侧 `MAX_SEARCH_CHARS` 一致。 */
+export const MAX_SEARCH_CHARS = 100
 
 /** 本轮浏览统计：看过的候选数、其中已处理数与池内剩余数。 */
 export interface CandidateRound {

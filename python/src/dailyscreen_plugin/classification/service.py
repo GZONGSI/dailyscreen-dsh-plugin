@@ -20,6 +20,7 @@ from typing import Any
 from .. import protocol
 from ..domain import DomainError, canonical_json, sha256_text
 from ..notes import store as note_store
+from ..notes.models import NOTE_PAGE
 from ..observation import store as observation_store
 from ..securities import SecurityCatalog
 from ..storage import Storage
@@ -46,7 +47,6 @@ from .models import (
     state_rank,
     state_scope,
 )
-from ..observation.models import MAX_NOTES
 
 COMMAND_ACT = "candidate.act"
 COMMAND_NAVIGATE = "candidate.navigate"
@@ -76,6 +76,10 @@ def public_browse_result(result: dict[str, Any]) -> dict[str, Any]:
             "groupIds": current.get("groupIds", []),
             "groups": current.get("groups", []),
             "notes": current.get("notes", []),
+            "noteTotal": current.get("noteTotal", len(current.get("notes", []))),
+            "notesOffset": current.get("notesOffset", 0),
+            "notesLimit": current.get("notesLimit", NOTE_PAGE),
+            "moreNotes": current.get("moreNotes", False),
             "evidenceLimit": DETAIL_PAGE,
             "evidenceOffset": 0,
             "moreEvidence": any(len(current[key]) > DETAIL_PAGE for key in ("selections", "sources", "history")),
@@ -114,15 +118,6 @@ class ClassificationService:
         if detail is None:
             raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
         return detail
-
-    def detail_for_security(
-        self, conn: sqlite3.Connection, security_id: str, *, offset: int = 0
-    ) -> dict[str, Any] | None:
-        """共用个股详情：观察工作区与候选卡读取同一份来源、处理记录、组与笔记。"""
-        candidate = store.candidate_by_security(conn, security_id)
-        if candidate is None:
-            return None
-        return self._detail(conn, candidate["candidateId"], offset=offset)
 
     # --- 命令 ---
 
@@ -668,7 +663,8 @@ class ClassificationService:
         history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
         groups = observation_store.groups_for_security(conn, candidate["securityId"])
-        notes = note_store.list_for_security(conn, candidate["securityId"])[:MAX_NOTES]
+        notes_total = note_store.count_for_security(conn, candidate["securityId"])
+        notes = note_store.list_for_security(conn, candidate["securityId"], NOTE_PAGE, 0)
         base = self._base_view(
             candidate,
             selections=selections,
@@ -695,6 +691,10 @@ class ClassificationService:
             "groupIds": [group["groupId"] for group in groups],
             "groups": groups,
             "notes": notes,
+            "noteTotal": notes_total,
+            "notesOffset": 0,
+            "notesLimit": NOTE_PAGE,
+            "moreNotes": notes_total > NOTE_PAGE,
             "selections": selections[offset : offset + DETAIL_PAGE],
             "sources": sources,
             "history": history[:DETAIL_PAGE],

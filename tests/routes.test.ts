@@ -188,6 +188,17 @@ test('观察与证券查找读取路由保持只读并校验参数', async () =>
   assert.equal(missing.status, 400)
   const invalid = await fetch(url('/search?q=x&limit=21'))
   assert.equal(invalid.status, 400)
+
+  const notes = await fetch(url('/notes?securityId=000001.SZ&offset=20&limit=5'))
+  assert.equal(notes.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'note.list',
+    input: { securityId: '000001.SZ', offset: 20, limit: 5 },
+  })
+  const noSecurity = await fetch(url('/notes'))
+  assert.equal(noSecurity.status, 400)
+  const invalidNotes = await fetch(url('/notes?securityId=000001.SZ&limit=51'))
+  assert.equal(invalidNotes.status, 400)
 })
 
 test('内部错误码映射到可区分的外部状态', async () => {

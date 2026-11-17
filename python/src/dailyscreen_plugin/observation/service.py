@@ -21,19 +21,20 @@ from typing import Any
 from .. import protocol
 from ..classification import store as classification_store
 from ..classification.models import (
+    DISMISSED_STATE,
+    HISTORY_LEFT_GROUPS,
+    HISTORY_OBSERVED,
+    HISTORY_SKIPPED,
     OBSERVED_STATE,
     SKIPPED_STATE,
     UNPROCESSED_STATES,
 )
-from ..classification.service import ClassificationService
 from ..domain import DomainError
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
 from .models import (
-    DEFAULT_SORT,
-    MAX_NOTES,
     MAX_SEARCH_ROWS,
     normalize_group_ids,
     normalize_group_revisions,
@@ -71,13 +72,11 @@ class ObservationService:
         self,
         storage: Storage,
         catalog: SecurityCatalog,
-        classification: ClassificationService,
         *,
         clock,
     ) -> None:
         self._storage = storage
         self._catalog = catalog
-        self._classification = classification
         self._clock = clock
 
     # --- 读取 ---
@@ -428,6 +427,8 @@ class ObservationService:
                 if not current:
                     raise stale("只有已在观察组的股票可以跳过")
             else:
+                if candidate["state"] not in (*UNPROCESSED_STATES, OBSERVED_STATE, SKIPPED_STATE):
+                    raise stale("当前状态不允许移出观察组")
                 if not group_ids:
                     raise DomainError(protocol.ERR_INVALID_INPUT, "请至少选择一个要移出的观察组")
                 unknown = [group_id for group_id in group_ids if group_id not in current]
@@ -445,16 +446,16 @@ class ObservationService:
             if mode == "observe":
                 store.add_memberships(conn, candidate["securityId"], group_ids, stamp)
                 target = OBSERVED_STATE
-                action = "observed"
+                action = HISTORY_OBSERVED
                 next_step = "已加入或保留观察，并完成本次归类。"
             elif mode == "skip":
                 target = SKIPPED_STATE
-                action = "skipped"
+                action = HISTORY_SKIPPED
                 next_step = "已跳过本次归类，观察关系保持不变。"
             else:
                 store.remove_memberships(conn, candidate["securityId"], group_ids, stamp)
-                target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else "dismissed"
-                action = "skipped" if target == SKIPPED_STATE else "left_groups"
+                target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else DISMISSED_STATE
+                action = HISTORY_SKIPPED if target == SKIPPED_STATE else HISTORY_LEFT_GROUPS
                 next_step = (
                     "已移出所选观察组；仍在其他组的股票记为跳过。"
                     if target == SKIPPED_STATE
@@ -520,7 +521,6 @@ class ObservationService:
         names = self._catalog.names_for([row["securityId"] for row in stocks])
         for row in stocks:
             code, exchange = _split_id(row["securityId"])
-            row["candidateId"] = row["securityId"]
             row["code"] = code
             row["exchange"] = exchange
             row["name"] = names.get(row["securityId"], "")

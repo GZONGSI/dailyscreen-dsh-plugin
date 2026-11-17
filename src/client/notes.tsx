@@ -10,10 +10,11 @@ import * as React from 'react'
 
 import type { Note } from '../contracts/api.ts'
 import { MAX_NOTE_CHARS } from '../contracts/api.ts'
-import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
+import { executeCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
+import { formatTime } from './security-detail.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
 
 const MAX_BODY = MAX_NOTE_CHARS
@@ -36,22 +37,10 @@ export interface NoteSectionProps {
   name: string
   code: string
   notes: Note[]
+  noteTotal: number
+  notesLimit: number
   disabled?: boolean
   onChanged: () => void | Promise<void>
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
-}
-
-async function run(command: string, input: JsonObject, requestId: string): Promise<JsonObject> {
-  return (await api.execute(requestId, { name: command, input })).result
-}
-
-function rejected(cause: unknown): boolean {
-  return cause instanceof ApiFailure && cause.rejected
 }
 
 /** 笔记摘要 + 全部笔记/编辑器。 */
@@ -65,17 +54,42 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   const [pending, setPending] = React.useState<PendingWrite | null>(null)
   const [closing, setClosing] = React.useState<'surface' | 'editor' | null>(null)
   const [deleting, setDeleting] = React.useState<Note | null>(null)
+  const [older, setOlder] = React.useState<Note[]>([])
+  const [loadingOlder, setLoadingOlder] = React.useState(false)
+  const [olderError, setOlderError] = React.useState<string | null>(null)
   const [focusRequest, setFocusRequest] = React.useState(0)
+  const [conflict, setConflict] = React.useState(false)
+  const [reloadPending, setReloadPending] = React.useState(false)
   const fieldRef = React.useRef<HTMLTextAreaElement | null>(null)
   const flight = React.useRef(false)
   const composing = React.useRef(false)
   const latest = props.notes[0]
+  const shownNotes = React.useMemo(() => {
+    const seen = new Set(props.notes.map((item) => item.noteId))
+    return [...props.notes, ...older.filter((item) => !seen.has(item.noteId))]
+  }, [props.notes, older])
+  const more = shownNotes.length < props.noteTotal
   const dirty = editor !== null && draft !== editor.initial
+
+  React.useEffect(() => {
+    setOlder([])
+    setOlderError(null)
+  }, [props.securityId, latest?.noteId])
 
   React.useEffect(() => {
     if (focusRequest === 0 || busy) return
     requestAnimationFrame(() => fieldRef.current?.focus())
   }, [focusRequest, busy])
+
+  React.useEffect(() => {
+    if (!reloadPending || editor === null || editor.id === null) return
+    const latest = shownNotes.find((item) => item.noteId === editor.id)
+    if (latest === undefined || latest.revision === editor.revision) return
+    setEditor({ ...editor, initial: latest.body, revision: latest.revision })
+    setReloadPending(false)
+    setConflict(false)
+    setNotice('已读取最新版本，草稿保留；再次保存会覆盖最新正文。')
+  }, [shownNotes, reloadPending, editor])
 
   const start = (item: Note | null): void => {
     setEditor({
@@ -87,6 +101,8 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setError(null)
     setNotice(null)
     setPending(null)
+    setConflict(false)
+    setReloadPending(false)
     setFocusRequest((value) => value + 1)
   }
 
@@ -113,6 +129,20 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     if (target === 'surface') setSurface(null)
   }
 
+  const loadOlder = async (): Promise<void> => {
+    if (loadingOlder || !more) return
+    setLoadingOlder(true)
+    setOlderError(null)
+    try {
+      const page = await api.fetchNotes(props.securityId, shownNotes.length, props.notesLimit)
+      setOlder((values) => [...values, ...page.notes])
+    } catch (cause) {
+      setOlderError(messageOf(cause))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
   const save = async (retry = false): Promise<void> => {
     if (flight.current || editor === null) return
     if (!draft.trim()) {
@@ -125,18 +155,21 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setNotice(null)
     const requestId = retry && pending?.kind === 'save' ? pending.requestId : crypto.randomUUID()
     try {
-      if (editor.id === null) {
-        await run('note.create', { securityId: props.securityId, body: draft.slice(0, MAX_BODY) }, requestId)
-      } else {
-        await run(
-          'note.update',
-          { noteId: editor.id, body: draft.slice(0, MAX_BODY), expectedRevision: editor.revision },
-          requestId,
-        )
+      const result = editor.id === null
+        ? await executeCommand('note.create', { securityId: props.securityId, body: draft.slice(0, MAX_BODY) }, requestId)
+        : await executeCommand(
+            'note.update',
+            { noteId: editor.id, body: draft.slice(0, MAX_BODY), expectedRevision: editor.revision },
+            requestId,
+          )
+      const saved = result.note as unknown as Note | undefined
+      if (saved !== undefined) {
+        setOlder((values) => values.map((item) => item.noteId === saved.noteId ? saved : item))
       }
       setPending(null)
       setEditor(null)
       setDraft('')
+      setConflict(false)
       if (surface === 'new') setSurface(null)
       setNotice('笔记已保存；归类状态与观察关系保持不变。')
       await props.onChanged()
@@ -147,6 +180,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
         noteId: editor.id,
         body: draft,
       })
+      setConflict(cause instanceof ApiFailure && cause.code === 'state-conflict')
       setError(
         rejected(cause)
           ? messageOf(cause)
@@ -165,7 +199,8 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setError(null)
     const requestId = retry && pending?.kind === 'delete' ? pending.requestId : crypto.randomUUID()
     try {
-      await run('note.delete', { noteId: deleting.noteId, expectedRevision: deleting.revision }, requestId)
+      await executeCommand('note.delete', { noteId: deleting.noteId, expectedRevision: deleting.revision }, requestId)
+      setOlder((values) => values.filter((item) => item.noteId !== deleting.noteId))
       setPending(null)
       setDeleting(null)
       setNotice('笔记已删除；归类状态与观察关系保持不变。')
@@ -233,6 +268,19 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       </label>
       <span style={note}>Enter 换行 · Ctrl/Cmd+Enter 保存</span>
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+      {conflict && editor.id !== null ? (
+        <button
+          type="button"
+          style={button(false)}
+          disabled={busy || reloadPending}
+          onClick={() => {
+            setReloadPending(true)
+            void props.onChanged()
+          }}
+        >
+          {reloadPending ? '正在读取最新版本…' : '读取最新并保留草稿'}
+        </button>
+      ) : null}
       {pending?.kind === 'save' ? (
         <button type="button" style={button(false)} disabled={busy} onClick={() => void save(true)}>
           用原请求核对保存结果
@@ -256,7 +304,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
   const notesList = (
     <ul aria-label="个股笔记列表" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {props.notes.map((item) => (
+      {shownNotes.map((item) => (
         <li
           key={item.noteId}
           data-note-id={item.noteId}
@@ -280,8 +328,21 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           </div>
         </li>
       ))}
-      {props.notes.length === 0 ? <li style={note}>暂无笔记，记录你的跟踪想法。</li> : null}
+      {props.noteTotal === 0 ? <li style={note}>暂无笔记，记录你的跟踪想法。</li> : null}
     </ul>
+  )
+
+  const olderControls = (
+    <div style={row}>
+      {more ? (
+        <button type="button" style={button(false)} disabled={loadingOlder}
+          onClick={() => void loadOlder()}>
+          {loadingOlder ? '正在读取更早记录…' : '加载更早记录'}
+        </button>
+      ) : null}
+      <span style={note}>已显示 {shownNotes.length} / {props.noteTotal} 条</span>
+      {olderError === null ? null : <span style={{ ...note, color: color.error }} role="alert">{olderError}</span>}
+    </div>
   )
 
   return (
@@ -289,7 +350,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       <section aria-label="个股笔记" style={card}>
         <div style={cardHeader}>
           <span style={cardTitle}>个股笔记</span>
-          <span style={badge('idle')}>{props.notes.length} 条</span>
+          <span style={badge('idle')}>{props.noteTotal} 条</span>
           {latest === undefined ? null : <span style={note}>最近保存 {formatTime(latest.updatedAt)}</span>}
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={props.disabled || busy}
@@ -350,6 +411,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
             ) : null}
             {form}
             {surface === 'all' && editor === null ? notesList : null}
+            {surface === 'all' && editor === null ? olderControls : null}
             {surface === 'new' ? null : notice === null ? null : <span style={note} role="status">{notice}</span>}
             {error !== null && editor === null ? <p style={errorText} role="alert">{error}</p> : null}
           </section>

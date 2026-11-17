@@ -8,9 +8,10 @@
 
 import * as React from 'react'
 
-import { API_PREFIX, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SEARCH_CHARS, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
+import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
@@ -70,6 +71,11 @@ function DailyScreenPanel(): React.ReactElement {
   const [searching, setSearching] = React.useState(false)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
+  const [pendingOpen, setPendingOpen] = React.useState<{
+    item: SecuritySearchItem
+    target: 'queue' | 'observation'
+    requestId: string
+  } | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
   const alive = React.useRef(true)
@@ -153,6 +159,7 @@ function DailyScreenPanel(): React.ReactElement {
     }
     setSearching(true)
     setSearchError(null)
+    setPendingOpen(null)
     try {
       setSearch(await api.searchSecurities(term, MAX_SEARCH_ROWS))
     } catch (cause) {
@@ -163,26 +170,44 @@ function DailyScreenPanel(): React.ReactElement {
     }
   }
 
-  const openSearchResult = async (item: SecuritySearchItem, target: 'queue' | 'observation'): Promise<void> => {
+  const openSearchResult = async (
+    item: SecuritySearchItem,
+    target: 'queue' | 'observation',
+    retry = false,
+  ): Promise<void> => {
+    const operation = retry && pendingOpen !== null
+      ? pendingOpen
+      : { item, target, requestId: crypto.randomUUID() }
     setSearching(true)
     setSearchError(null)
     try {
-      if (target === 'queue') {
-        await api.execute(crypto.randomUUID(), {
-          name: 'candidate.view',
-          input: { candidateId: item.candidateId },
-        })
+      if (operation.target === 'queue') {
+        await recoverCommand(
+          'candidate.view',
+          { candidateId: operation.item.candidateId },
+          operation.requestId,
+          retry,
+        )
       } else {
-        await api.execute(crypto.randomUUID(), {
-          name: 'observation.focus',
-          input: { securityId: item.securityId },
-        })
+        await recoverCommand(
+          'observation.focus',
+          { securityId: operation.item.securityId },
+          operation.requestId,
+          retry,
+        )
       }
-      setTab(target)
+      setPendingOpen(null)
+      setTab(operation.target)
       setEpoch((value) => value + 1)
       setSearch(null)
     } catch (cause) {
-      setSearchError(messageOf(cause))
+      if (rejected(cause)) {
+        setPendingOpen(null)
+        setSearchError(messageOf(cause))
+      } else {
+        setPendingOpen(operation)
+        setSearchError('没有拿到打开结果的确定结果；可用原请求核对，不会重复移动。')
+      }
     } finally {
       setSearching(false)
     }
@@ -217,7 +242,7 @@ function DailyScreenPanel(): React.ReactElement {
             aria-label="查找已导入股票"
             placeholder="按名称或代码查找已导入股票"
             value={query}
-            maxLength={100}
+            maxLength={MAX_SEARCH_CHARS}
             onChange={(event) => setQuery(event.target.value)}
             style={{ minWidth: 220, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,140,0.5))', background: 'transparent', color: 'inherit' }}
           />
@@ -234,6 +259,12 @@ function DailyScreenPanel(): React.ReactElement {
       </div>
 
       {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
+      {pendingOpen === null ? null : (
+        <button type="button" style={button(false)} disabled={searching}
+          onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
+          用原请求重试打开
+        </button>
+      )}
       {search === null ? null : (
         <section style={card} aria-label="证券查找结果">
           <div style={cardHeader}>

@@ -67,12 +67,14 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         <span style={note}>观察关系调整不改变候选处理状态。</span>
       </div>
 
-      <SecurityEvidence candidate={candidate} onReload={props.onReload} />
+      <SecurityEvidence candidate={candidate} />
       <NoteSection
         securityId={candidate.securityId}
         name={candidate.name}
         code={candidate.code}
         notes={candidate.notes ?? []}
+        noteTotal={candidate.noteTotal ?? 0}
+        notesLimit={candidate.notesLimit ?? 20}
         disabled={props.busy}
         onChanged={props.onReload}
       />

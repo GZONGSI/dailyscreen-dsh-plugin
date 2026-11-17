@@ -237,6 +237,16 @@ class ObservationStateTest(ObservationTestBase):
             self.save_membership("600000.SH", [a["groupId"]])
         self.assertEqual(pending_membership.exception.code, "invalid-input")
 
+        # 已清理/暂不关注的对象不能借「移出观察组」改写状态；关系仍可用整组替换单独调整。
+        third = self.create_group("C")
+        self.save_membership("000001.SZ", [third["groupId"]])
+        self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
+        with self.assertRaises(CoreError) as leave_gate:
+            self.leave("000001.SZ", [third["groupId"]], revision=8)
+        self.assertEqual(leave_gate.exception.code, "state-conflict")
+        self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
+        self.delete_group(third["groupId"], 1)
+
     def test_reimport_reopens_candidate_but_keeps_groups(self) -> None:
         self.import_codes("imp-day-1", ["000001"])
         group = self.create_group("长期")
@@ -474,6 +484,26 @@ class NoteTest(ObservationTestBase):
         self.assertEqual(after_detail["revision"], before_detail["revision"])
         self.assertEqual(after_view["state"], before_view["state"])
         self.assertEqual(after_view["navigationRevision"], before_view["navigationRevision"])
+
+    def test_note_pagination_reads_older_records(self) -> None:
+        self.import_codes("imp-np", ["000001"])
+        for index in range(22):
+            self.clock.advance(seconds=1)
+            self.note("000001.SZ", f"笔记 {index:02d}")
+        detail = self.detail("000001.SZ")
+        self.assertEqual(detail["noteTotal"], 22)
+        self.assertEqual(len(detail["notes"]), 20)
+        self.assertTrue(detail["moreNotes"])
+        self.assertEqual(detail["notes"][0]["body"], "笔记 21")
+
+        first = self.core.read("note.list", {"securityId": "000001.SZ", "offset": 0, "limit": 20})
+        self.assertEqual((first["total"], len(first["notes"]), first["more"]), (22, 20, True))
+        older = self.core.read("note.list", {"securityId": "000001.SZ", "offset": 20, "limit": 20})
+        self.assertEqual((older["total"], len(older["notes"]), older["more"]), (22, 2, False))
+        self.assertEqual([row["body"] for row in older["notes"]], ["笔记 01", "笔记 00"])
+        with self.assertRaises(CoreError) as unknown:
+            self.core.read("note.list", {"securityId": "600000.SH"})
+        self.assertEqual(unknown.exception.code, "not-found")
 
 
 class RealSampleObservationTest(unittest.TestCase):

@@ -198,6 +198,37 @@ class StorageTest(unittest.TestCase):
             storage.connection.execute("SELECT COUNT(*) FROM observation_view").fetchone()[0], 1
         )
 
+    def test_v8_database_upgrades_observation_memberships_and_keeps_legacy_groups(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (8)")
+        connection.execute(
+            "CREATE TABLE observation_memberships (security_id TEXT NOT NULL, group_id TEXT NOT NULL,"
+            " PRIMARY KEY (security_id, group_id))"
+        )
+        connection.execute("INSERT INTO observation_memberships VALUES ('000001.SZ', 'group-legacy')")
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        columns = {
+            row[1] for row in storage.connection.execute("PRAGMA table_info(observation_memberships)")
+        }
+        self.assertIn("created_at", columns)
+        groups = {
+            row["group_id"]: row["name"]
+            for row in storage.connection.execute("SELECT group_id, name FROM observation_groups")
+        }
+        self.assertEqual(groups.get("group-legacy"), "group-legacy")
+        self.assertEqual(groups.get("default"), "默认观察组")
+        legacy = storage.connection.execute(
+            "SELECT security_id, group_id, created_at FROM observation_memberships"
+        ).fetchone()
+        self.assertEqual((legacy["security_id"], legacy["group_id"], legacy["created_at"]),
+                         ("000001.SZ", "group-legacy", ""))
+
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

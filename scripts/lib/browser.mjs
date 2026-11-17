@@ -1467,6 +1467,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：调整观察关系对话框读到第二个组`)
       assert((await setGroupInDialog('默认观察组', false)) === 'set', `${label}：调整关系时不保留默认组`)
       assert((await setGroupInDialog(secondGroup, true)) === 'set', `${label}：勾选第二个组`)
+      const saveRelationReady = await poll(() => evaluate(`(() => {
+        const labels = ['调整观察关系']
+        const dialog = [...document.querySelectorAll('[role=dialog]')].filter((el) => labels.includes(el.getAttribute('aria-label'))).at(-1)
+        const button = dialog === undefined ? undefined : [...dialog.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '保存观察关系')
+        return button !== undefined && !button.disabled
+      })()`), 15_000)
+      assert(saveRelationReady === true, `${label}：保存观察关系恢复可点`)
       assert((await clickExact('保存观察关系')) === 'clicked', `${label}：保存多组归属`)
       assert((await poll(async () => ((await httpCandidate(sampleFirst)).groupIds ?? []).length === 2, 30_000)) === true,
         `${label}：正式详情读回两个观察组`)
@@ -1515,6 +1522,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       )
 
       // 观察组、排序与当前证券由显式操作保存，worker 重开后恢复。
+      const groupReady = await poll(() => evaluate(`(() => {
+        const section = document.querySelector('[aria-label="观察工作区"]')
+        const button = section === null ? undefined : [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(${JSON.stringify(renamedGroup)}))
+        return button !== undefined && !button.disabled
+      })()`), 15_000)
+      assert(groupReady === true, `${label}：单组视图入口恢复可点`)
       assert((await clickObsWorkspace(renamedGroup, true)) === 'clicked', `${label}：切到单组视图`)
       assert((await poll(async () => (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.state?.groupId !== null, 30_000)) === true,
         `${label}：单组视图已保存`)

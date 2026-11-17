@@ -104,7 +104,7 @@ class ProtocolParityTest(unittest.TestCase):
                 self.assertIn(command, protocol.COMMANDS)
 
     def test_observation_and_note_reads_and_commands_are_registered(self) -> None:
-        for kind in ("observation.groups", "observation.view", "security.search"):
+        for kind in ("observation.groups", "observation.view", "security.search", "note.list"):
             with self.subTest(kind=kind):
                 self.assertIn(kind, protocol.READ_KINDS)
         for command in (
@@ -125,12 +125,14 @@ class ProtocolParityTest(unittest.TestCase):
                 self.assertIn(command, protocol.COMMANDS)
 
     def test_observation_and_note_limits_match_between_host_and_core(self) -> None:
+        from dailyscreen_plugin.notes import models as note_models
         from dailyscreen_plugin.observation import models as observation_models
 
         source = read(API_TS)
         self.assertEqual(ts_number_const(source, "MAX_GROUP_NAME"), observation_models.MAX_GROUP_NAME)
-        self.assertEqual(ts_number_const(source, "MAX_NOTE_CHARS"), observation_models.MAX_NOTE_CHARS)
+        self.assertEqual(ts_number_const(source, "MAX_NOTE_CHARS"), note_models.MAX_NOTE_CHARS)
         self.assertEqual(ts_number_const(source, "MAX_SEARCH_ROWS"), observation_models.MAX_SEARCH_ROWS)
+        self.assertEqual(ts_number_const(source, "MAX_SEARCH_CHARS"), observation_models.MAX_SEARCH_CHARS)
 
 
 

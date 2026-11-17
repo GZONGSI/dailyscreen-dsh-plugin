@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MAX_SOURCE_BYTES, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
@@ -30,6 +30,7 @@ const CANDIDATE_PATH = `${API_PREFIX}/candidate`
 const OBSERVATION_VIEW_PATH = `${API_PREFIX}/observation`
 const OBSERVATION_GROUPS_PATH = `${API_PREFIX}/observation/groups`
 const SEARCH_PATH = `${API_PREFIX}/search`
+const NOTES_PATH = `${API_PREFIX}/notes`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
@@ -248,8 +249,21 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     if (!requireMethod(req, 'GET', res)) return
     const query = (url.searchParams.get('q') ?? '').trim()
     if (query === '') throw new HttpError(400, 'invalid-input', '缺少 q 查询参数')
-    const limit = queryInteger(url, 'limit', 20, 1, 20)
+    const limit = queryInteger(url, 'limit', MAX_SEARCH_ROWS, 1, MAX_SEARCH_ROWS)
     writeJson(res, 200, await runtime.read('security.search', { query, limit }))
+    return
+  }
+
+  if (path === NOTES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const securityId = (url.searchParams.get('securityId') ?? '').trim()
+    if (securityId === '') throw new HttpError(400, 'invalid-input', '缺少 securityId 查询参数')
+    const input = {
+      securityId,
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', 20, 1, 50),
+    }
+    writeJson(res, 200, await runtime.read('note.list', input))
     return
   }
 

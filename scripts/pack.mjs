@@ -68,6 +68,7 @@ const required = [
   'python/src/dailyscreen_plugin/observation/store.py',
   'python/src/dailyscreen_plugin/observation/service.py',
   'python/src/dailyscreen_plugin/notes/__init__.py',
+  'python/src/dailyscreen_plugin/notes/models.py',
   'python/src/dailyscreen_plugin/notes/store.py',
   'python/src/dailyscreen_plugin/notes/service.py',
   'resources/securities.json',

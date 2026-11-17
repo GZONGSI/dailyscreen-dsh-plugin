@@ -22,6 +22,7 @@ READ_KINDS = (
     "observation.groups",
     "observation.view",
     "security.search",
+    "note.list",
 )
 COMMANDS = (
     "smoke.echo",

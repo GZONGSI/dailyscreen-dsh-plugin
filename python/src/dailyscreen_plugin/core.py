@@ -116,7 +116,7 @@ class Core:
         self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
         self.notes = NoteService(self.storage, clock=self._clock)
         self.observation = ObservationService(
-            self.storage, self.catalog, self.classification, clock=self._clock
+            self.storage, self.catalog, clock=self._clock
         )
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
@@ -173,6 +173,8 @@ class Core:
             return self.observation.read_view(payload)
         if kind == "security.search":
             return self.observation.search(payload)
+        if kind == "note.list":
+            return self.notes.read_page(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
