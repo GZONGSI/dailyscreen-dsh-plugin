@@ -508,7 +508,7 @@ dailyscreen-dsh-plugin/
     src/dailyscreen_plugin/
       core.py                  # 领域装配与Interface
       transport.py             # JSONL接线，不包含业务规则
-      imports/ classification/ market/ research/ collaboration/
+      imports/ classification/ observation/ notes/ market/ research/ collaboration/
       storage/                 # SQLite与固定文件内部Implementation
     tests/
   skills/                      # 少量领域方法，不复制通用工程技能

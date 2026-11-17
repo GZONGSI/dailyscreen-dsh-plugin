@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification } from './lib/import-check.mjs'
+import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
@@ -304,7 +304,16 @@ async function exercise(label) {
       dataDir: reportedDataDir,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification })
+    step(`${label}：在桌面宿主里核对观察组、关系版本与个股笔记`)
+    const observation = await verifyObservation({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+      classification,
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)

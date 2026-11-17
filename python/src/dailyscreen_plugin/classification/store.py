@@ -24,6 +24,14 @@ def candidate(conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | N
     return None if row is None else _to_candidate(row)
 
 
+def candidate_by_security(conn: sqlite3.Connection, security_id: str) -> dict[str, Any] | None:
+    """证券身份即候选身份；共用详情与观察关系按证券读取同一条候选。"""
+    row = conn.execute(
+        f"SELECT {_CANDIDATE_COLUMNS} FROM candidates WHERE security_id = ?", (security_id,)
+    ).fetchone()
+    return None if row is None else _to_candidate(row)
+
+
 def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         f"SELECT {_CANDIDATE_COLUMNS} FROM candidates ORDER BY queue_order ASC, security_id ASC"

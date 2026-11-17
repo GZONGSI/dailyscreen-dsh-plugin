@@ -8,11 +8,13 @@
 
 import * as React from 'react'
 
-import { API_PREFIX, type StatusPayload } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
+import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { ObservationWorkspace } from './observation-workspace.tsx'
 import { badge, button, card, cardHeader, cardTitle, errorText, header, list, mono, note, root, row, tab as tabStyle, title } from './theme.ts'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
@@ -46,7 +48,7 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
-type Tab = 'import' | 'queue'
+type Tab = 'import' | 'queue' | 'observation'
 
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
@@ -56,13 +58,18 @@ interface CallRecord {
   echo: string
 }
 
-/** 工作台：页头 + 两个直达工作区 + 常驻的运行与诊断。 */
+/** 工作台：页头 + 三个直达工作区 + 常驻的运行与诊断。 */
 function DailyScreenPanel(): React.ReactElement {
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const [tab, setTab] = React.useState<Tab>('import')
+  const [epoch, setEpoch] = React.useState(0)
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
+  const [query, setQuery] = React.useState('')
+  const [searching, setSearching] = React.useState(false)
+  const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
+  const [searchError, setSearchError] = React.useState<string | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
   const alive = React.useRef(true)
@@ -136,6 +143,51 @@ function DailyScreenPanel(): React.ReactElement {
     }
   }
 
+  const runSearch = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault()
+    const term = query.trim()
+    if (term === '') {
+      setSearch(null)
+      setSearchError(null)
+      return
+    }
+    setSearching(true)
+    setSearchError(null)
+    try {
+      setSearch(await api.searchSecurities(term, MAX_SEARCH_ROWS))
+    } catch (cause) {
+      setSearchError(messageOf(cause))
+      setSearch(null)
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  const openSearchResult = async (item: SecuritySearchItem, target: 'queue' | 'observation'): Promise<void> => {
+    setSearching(true)
+    setSearchError(null)
+    try {
+      if (target === 'queue') {
+        await api.execute(crypto.randomUUID(), {
+          name: 'candidate.view',
+          input: { candidateId: item.candidateId },
+        })
+      } else {
+        await api.execute(crypto.randomUUID(), {
+          name: 'observation.focus',
+          input: { securityId: item.securityId },
+        })
+      }
+      setTab(target)
+      setEpoch((value) => value + 1)
+      setSearch(null)
+    } catch (cause) {
+      setSearchError(messageOf(cause))
+    } finally {
+      setSearching(false)
+    }
+  }
+
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
@@ -153,7 +205,70 @@ function DailyScreenPanel(): React.ReactElement {
         <button type="button" style={tabStyle(tab === 'queue')} onClick={() => setTab('queue')}>
           候选归类
         </button>
+        <button type="button" style={tabStyle(tab === 'observation')} onClick={() => setTab('observation')}>
+          观察
+        </button>
       </div>
+
+      <div style={row}>
+        <form style={row} onSubmit={(event) => void runSearch(event)}>
+          <input
+            type="search"
+            aria-label="查找已导入股票"
+            placeholder="按名称或代码查找已导入股票"
+            value={query}
+            maxLength={100}
+            onChange={(event) => setQuery(event.target.value)}
+            style={{ minWidth: 220, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,140,0.5))', background: 'transparent', color: 'inherit' }}
+          />
+          <button type="submit" style={button(false)} disabled={searching} aria-label="查找证券">
+            {searching ? '正在查找…' : '查找证券'}
+          </button>
+          {search === null ? null : (
+            <button type="button" style={button(false)} onClick={() => setSearch(null)}>
+              清除查找
+            </button>
+          )}
+        </form>
+        <span style={note}>查找只读，不改变候选筛选、观察组、排序或当前证券。</span>
+      </div>
+
+      {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
+      {search === null ? null : (
+        <section style={card} aria-label="证券查找结果">
+          <div style={cardHeader}>
+            <span style={cardTitle}>查找「{search.query}」</span>
+            <span style={badge(search.items.length === 0 ? 'idle' : 'ok')}>{search.total} 只</span>
+            <span style={note}>选择要打开的详情；观察详情仅对已在观察组的证券可用。</span>
+          </div>
+          {search.items.length === 0 ? (
+            <span style={note}>没有找到已导入的证券；换一个名称或代码再试。</span>
+          ) : (
+            <ul style={list}>
+              {search.items.map((item) => (
+                <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,140,0.28))', paddingTop: 4 }}>
+                  <span style={{ minWidth: 160 }}>
+                    <strong>{item.name}</strong> <span style={mono}>{item.code}</span>
+                  </span>
+                  <span style={badge(candidateStateTone(item.state))}>
+                    {candidateStateLabel(item.state, item.viewedAt)}
+                  </span>
+                  {item.observed ? <span style={badge('ok')}>在观察组</span> : <span style={note}>未观察</span>}
+                  <span style={{ flex: 1 }} />
+                  <button type="button" style={button(false)} disabled={searching}
+                    onClick={() => void openSearchResult(item, 'queue')}>
+                    打开候选
+                  </button>
+                  <button type="button" style={button(false)} disabled={searching || !item.observed}
+                    onClick={() => void openSearchResult(item, 'observation')}>
+                    打开观察
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {statusError === null ? null : <p style={errorText}>{statusError}</p>}
       {statusError === null && startupError !== undefined ? <p style={errorText}>{startupError}</p> : null}
@@ -165,7 +280,19 @@ function DailyScreenPanel(): React.ReactElement {
         onReloadStatus={refreshStatus}
         onStartClassification={() => setTab('queue')}
       />
-      <CandidateWorkspace active={tab === 'queue'} onGoImport={() => setTab('import')} />
+      <CandidateWorkspace
+        active={tab === 'queue'}
+        refreshToken={epoch}
+        onGoImport={() => setTab('import')}
+      />
+      <ObservationWorkspace
+        active={tab === 'observation'}
+        refreshToken={epoch}
+        onOpenCandidate={() => {
+          setTab('queue')
+          setEpoch((value) => value + 1)
+        }}
+      />
 
       <section style={card}>
         <div style={cardHeader}>

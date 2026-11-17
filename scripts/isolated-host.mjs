@@ -25,7 +25,7 @@ import {
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification } from './lib/import-check.mjs'
+import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -247,7 +247,16 @@ async function exercise(label) {
       dataDir: facts.dataDir,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification })
+    step(`${label}：通过插件入口核对观察组、关系版本与个股笔记`)
+    const observation = await verifyObservation({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+      classification,
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)

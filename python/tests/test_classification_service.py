@@ -126,8 +126,15 @@ class FilterTest(ClassificationTestBase):
         self.import_codes("observation-filter", ["000001", "600000"])
         self.act("later", self.item("000001.SZ", 0))
         with self.core.storage.transaction() as conn:
-            conn.execute("INSERT INTO observation_memberships VALUES (?, ?)", ("000001.SZ", "group-1"))
-            conn.execute("INSERT INTO observation_memberships VALUES (?, ?)", ("000001.SZ", "group-2"))
+            conn.executemany(
+                "INSERT INTO observation_groups (group_id, name) VALUES (?, ?)",
+                [("group-1", "组一"), ("group-2", "组二")],
+            )
+            conn.executemany(
+                "INSERT INTO observation_memberships (security_id, group_id, created_at) VALUES (?, ?, ?)",
+                [("000001.SZ", "group-1", "2026-11-16T01:00:00.000Z"),
+                 ("000001.SZ", "group-2", "2026-11-16T01:00:00.000Z")],
+            )
         self.command("candidate.filter", {"filters": {"observation": "member"}})
         self.assertEqual([row["code"] for row in self.queue()["items"]], ["000001"])
         self.assertEqual(self.detail("000001.SZ")["state"], "later")

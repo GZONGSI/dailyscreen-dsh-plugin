@@ -1,5 +1,5 @@
 /**
- * 当前候选卡：状态、来源、每日入选与历次处理结果。
+ * 当前候选卡：状态、观察关系、来源、每日入选、处理记录与笔记。
  *
  * 动作按钮只提交业务动作；保存后的前进由工作台另行发起导航（动作与导航是两个确认
  * 步骤）。卡片不复制状态门：可执行哪些动作来自候选项当前状态，结果以服务端回执为准。
@@ -8,11 +8,12 @@
 
 import * as React from 'react'
 
-import type { CandidateAction, CandidateDetail, ImportStatus } from '../contracts/api.ts'
-import { fetchCandidate } from './api.ts'
-import { messageOf } from './error.ts'
-import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
-import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
+import type { CandidateAction, CandidateDetail } from '../contracts/api.ts'
+import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
+import { NoteSection } from './notes.tsx'
+import { ObservationActions } from './observation-actions.tsx'
+import { SecurityEvidence, formatTime } from './security-detail.tsx'
+import { badge, button, card, cardHeader, color, mono, note, row } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
@@ -29,45 +30,18 @@ export interface CandidateDetailCardProps {
   onNext: () => void
   /** 窄面板从列表进入详情时提供返回入口。 */
   onBack?: () => void
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
-}
-
-function historyActor(actorId: string): string {
-  switch (actorId) {
-    case 'import':
-      return '导入'
-    case 'web-panel':
-    case '':
-      return '工作台'
-    default:
-      return actorId
-  }
+  /** 观察关系或笔记变化后重新读取候选与队列。 */
+  onReload: () => void | Promise<void>
+  /** 观察动作的结果与错误回到工作台提示区。 */
+  onFeedback: (message: string, error?: boolean) => void
 }
 
 /** 当前候选卡。 */
 export function CandidateDetailCard(props: CandidateDetailCardProps): React.ReactElement {
   const { candidate } = props
-  const [evidence, setEvidence] = React.useState<CandidateDetail | null>(null)
-  const [evidenceLoading, setEvidenceLoading] = React.useState(false)
-  const [evidenceError, setEvidenceError] = React.useState<string | null>(null)
-  const evidencePage = evidence ?? candidate
-  const changeEvidencePage = async (offset: number): Promise<void> => {
-    setEvidenceLoading(true)
-    setEvidenceError(null)
-    try {
-      setEvidence(await fetchCandidate(candidate.candidateId, offset))
-    } catch (cause) {
-      setEvidenceError(messageOf(cause))
-    } finally {
-      setEvidenceLoading(false)
-    }
-  }
   const pendingStates = candidate.state === 'pending' || candidate.state === 'later'
+  const groups = candidate.groups ?? []
+  const notes = candidate.notes ?? []
   return (
     <section style={card} aria-label="当前候选">
       <div style={cardHeader}>
@@ -90,6 +64,12 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
           </span>
         )}
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
+        {groups.length === 0 ? null : (
+          <span style={{ ...note, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+            观察组：
+            {groups.map((group) => <span key={group.groupId} style={badge('ok')}>{group.name}</span>)}
+          </span>
+        )}
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 10, rowGap: 2, fontSize: 12 }}>
@@ -124,10 +104,17 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
               type="button"
               style={button(false, true)}
               disabled={props.busy || props.navigationBusy || candidate.observed}
+              title={candidate.observed ? '仍在观察组，请使用跳过或移出观察组' : undefined}
               onClick={() => props.onAction('dismiss')}
             >
               暂不关注
             </button>
+            <ObservationActions
+              candidate={candidate}
+              disabled={props.busy || props.navigationBusy}
+              onChanged={props.onReload}
+              onFeedback={props.onFeedback}
+            />
           </>
         ) : (
           <button
@@ -158,100 +145,18 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         </button>
       </div>
 
-      <div style={stack}>
-        <div>
-          <div style={{ ...cardTitle, marginBottom: 4 }}>来源</div>
-          <table style={table}>
-            <thead>
-              <tr>
-                <th style={th}>批次</th>
-                <th style={th}>类型</th>
-                <th style={th}>导入日</th>
-                <th style={th}>状态</th>
-                <th style={th}>收到</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evidencePage.sources.map((source) => {
-                const style = statusStyle(source.status as ImportStatus)
-                return (
-                  <tr key={source.batchId}>
-                    <td style={td}>{source.name}</td>
-                    <td style={td}>{kindLabel(source.kind)}</td>
-                    <td style={td}>{source.importDate}</td>
-                    <td style={td}>{style.label}</td>
-                    <td style={td}>{formatTime(source.receivedAt)}</td>
-                  </tr>
-                )
-              })}
-              {evidencePage.sources.length === 0 ? (
-                <tr>
-                  <td style={td} colSpan={5}>
-                    <span style={note}>还没有来源记录。</span>
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-
-        <div>
-          <div style={{ ...cardTitle, marginBottom: 4 }}>每日入选</div>
-          <div style={row}>
-            {evidencePage.selections.map((selection) => (
-              <span key={`${selection.importDate}-${selection.batchId}`} style={badge('idle')} title={selection.batchId}>
-                {selection.importDate}
-              </span>
-            ))}
-            {evidencePage.selections.length === 0 ? <span style={note}>本页没有每日入选记录。</span> : null}
-          </div>
-        </div>
-
-        <div>
-          <div style={{ ...cardTitle, marginBottom: 4 }}>处理记录</div>
-          <table style={table}>
-            <thead>
-              <tr>
-                <th style={th}>时间</th>
-                <th style={th}>动作</th>
-                <th style={th}>状态变化</th>
-                <th style={th}>操作者</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evidencePage.history.map((entry, index) => (
-                <tr key={`${entry.actedAt}-${index}`}>
-                  <td style={td}>{formatTime(entry.actedAt)}</td>
-                  <td style={td}>{candidateActionLabel(entry.action)}</td>
-                  <td style={td}>
-                    {candidateStateName(entry.fromState)} → {candidateStateName(entry.toState)}
-                  </td>
-                  <td style={td}>{historyActor(entry.actorId)}</td>
-                </tr>
-              ))}
-              {evidencePage.history.length === 0 ? (
-                <tr>
-                  <td style={td} colSpan={4}>
-                    <span style={note}>还没有人工处理记录。</span>
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        {evidencePage.evidenceOffset > 0 || evidencePage.moreEvidence ? (
-          <div style={row}>
-            <button type="button" style={button(false)} disabled={evidenceLoading || evidencePage.evidenceOffset === 0}
-              onClick={() => void changeEvidencePage(evidencePage.evidenceOffset - evidencePage.evidenceLimit)}>记录上一页</button>
-            <button type="button" style={button(false)} disabled={evidenceLoading || !evidencePage.moreEvidence}
-              onClick={() => void changeEvidencePage(evidencePage.evidenceOffset + evidencePage.evidenceLimit)}>记录下一页</button>
-          </div>
-        ) : null}
-        {evidenceError === null ? null : <span role="alert" style={note}>{evidenceError}</span>}
-        <span style={{ ...note, color: color.muted }}>
-          动作保存后工作台沿本轮路径前进；已提交的决定不会因为回看或重新打开而被改写。
-        </span>
-      </div>
+      <SecurityEvidence candidate={candidate} onReload={props.onReload} />
+      <NoteSection
+        securityId={candidate.securityId}
+        name={candidate.name}
+        code={candidate.code}
+        notes={notes}
+        disabled={props.busy || props.navigationBusy}
+        onChanged={props.onReload}
+      />
+      <span style={{ ...note, color: color.muted }}>
+        动作保存后工作台沿本轮路径前进；观察关系与笔记不改变候选处理状态。
+      </span>
     </section>
   )
 }

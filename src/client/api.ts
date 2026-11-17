@@ -19,8 +19,11 @@ import {
   type ImportActionOutcome,
   type ImportBatchDetail,
   type ImportResult,
+  type ObservationGroupsResponse,
+  type ObservationView,
   type ReceiptResponse,
   type RequestsResponse,
+  type SecuritySearchResponse,
   type SourceKind,
   type StagingResponse,
   type StatusPayload,
@@ -148,6 +151,37 @@ export async function fetchQueue(limit = 1000, offset = 0): Promise<CandidateQue
 export async function fetchCandidate(candidateId: string, offset = 0): Promise<CandidateDetail> {
   const query = `candidateId=${encodeURIComponent(candidateId)}&offset=${offset}`
   return readJson<CandidateDetail>(await request(`/candidate?${query}`), '/candidate')
+}
+
+/** 观察组列表（含成员数量与组版本）。 */
+export async function fetchObservationGroups(): Promise<ObservationGroupsResponse> {
+  return readJson<ObservationGroupsResponse>(await request('/observation/groups'), '/observation/groups')
+}
+
+/** 观察工作表：组、按证券去重的列表与已保存的浏览位置。 */
+export async function fetchObservationView(): Promise<ObservationView> {
+  const body = await readJson<ObservationView>(await request('/observation'), '/observation')
+  return readObservationView(body as unknown as JsonObject)
+}
+
+/** 按名称或代码查找已导入证券；只读，不改变任何工作区的位置。 */
+export async function searchSecurities(query: string, limit = 20): Promise<SecuritySearchResponse> {
+  const params = `q=${encodeURIComponent(query)}&limit=${limit}`
+  return readJson<SecuritySearchResponse>(await request(`/search?${params}`), '/search')
+}
+
+/** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */
+export function readObservationView(result: JsonObject): ObservationView {
+  const candidate = result as unknown as ObservationView
+  if (
+    !Array.isArray(candidate?.groups) ||
+    !Array.isArray(candidate?.stocks) ||
+    typeof candidate?.state?.sort !== 'string' ||
+    typeof candidate?.navigationRevision !== 'number'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '观察列表的结构不完整，请重新读取')
+  }
+  return candidate
 }
 
 /** 把 `execute` 的结果读成导入结果；结构不对就当成不可用结果，而不是静默当成功。 */

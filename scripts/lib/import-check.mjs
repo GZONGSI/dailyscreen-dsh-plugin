@@ -249,11 +249,10 @@ export async function verifyImportFlow({ origin, cookie, label, reporter }) {
   )
   const unfinished = await api('/dailyscreen/api/import/requests')
   assert(unfinished.body?.total === 0, `${label}：提交完成后没有未完成请求（${unfinished.body?.total}）`)
-  const queue = await api('/dailyscreen/api/candidates?limit=200')
-  const candidate = (queue.body?.items ?? []).find((item) => item.code === '000001')
+  const detail = await api('/dailyscreen/api/candidate?candidateId=000001.SZ')
   assert(
-    candidate !== undefined && candidate.name === '平安银行' && candidate.sourceCount >= 2,
-    `${label}：000001 在候选队列里只有一条每日入选、来源至少 2 条（${candidate?.sourceCount}）`,
+    detail.body?.name === '平安银行' && detail.body?.sourceCount >= 2,
+    `${label}：000001 在候选详情里只有一条每日入选、来源至少 2 条（${detail.body?.sourceCount}）`,
   )
   const batchesForOther = await api('/dailyscreen/api/import/batches?limit=50')
   const replacedBatches = (batchesForOther.body?.batches ?? []).filter(
@@ -555,8 +554,8 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     body === '000001\n600519\n600000\n688981' && draftAfter.body?.handoff === null,
     `${label}：追加后草稿里没有重复代码，交接已处理（${JSON.stringify(body)}）`,
   )
-  const queueBeforeSubmit = await api('/dailyscreen/api/candidates?limit=200')
-  const sourceCountBefore = (queueBeforeSubmit.body?.items ?? []).find((item) => item.code === '000001')?.sourceCount ?? 0
+  const beforeSubmit = await api('/dailyscreen/api/candidate?candidateId=000001.SZ')
+  const sourceCountBefore = beforeSubmit.body?.sourceCount ?? 0
   const draftSubmit = await execute(`verify-draft-submit-${stamp}`, {
     name: 'import.submit',
     input: { sources: [{ kind: 'text', name: '粘贴文本', stagingId: (await stage('粘贴文本', 'text', Buffer.from(body, 'utf8'))).body?.stagingId }] },
@@ -565,15 +564,15 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     draftSubmit.status === 200 && draftSubmit.body?.result?.sources?.[0]?.status === 'published',
     `${label}：明确提交草稿后才发布候选（${draftSubmit.body?.result?.sources?.[0]?.status ?? draftSubmit.body?.error?.code}）`,
   )
-  const queueAfterSubmit = await api('/dailyscreen/api/candidates?limit=200')
-  const pingan = (queueAfterSubmit.body?.items ?? []).find((item) => item.code === '000001')
+  const afterSubmit = await api('/dailyscreen/api/candidate?candidateId=000001.SZ')
+  const pingan = afterSubmit.body
   assert(
     (pingan?.sourceCount ?? 0) > sourceCountBefore,
     `${label}：提交草稿给 000001 追加了来源证据（${sourceCountBefore} → ${pingan?.sourceCount}）`,
   )
   assert(
-    pingan.lastSelectedOn === today && pingan.sourceCount >= 3,
-    `${label}：000001 今天有多条来源证据、仍只有一条每日入选（${pingan.sourceCount}）`,
+    pingan?.lastSelectedOn === today && pingan.sourceCount >= 3,
+    `${label}：000001 今天有多条来源证据、仍只有一条每日入选（${pingan?.sourceCount}）`,
   )
   return { requestId, chainBatchId: chain.batchId, linkBatchId: link.batchId, formulaBatchId: formula.batchId }
 }
@@ -820,5 +819,242 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
     today,
   }
 }
+
+/**
+ * 观察组与个股笔记：用归类核对生成的真实候选，经正式入口核对加入/保留观察、
+ * 多组归属、跳过/移出、笔记版本冲突、证券查找、观察位置恢复和删除组后的保留。
+ */
+export async function verifyObservation({ origin, cookie, label, reporter, classification }) {
+  const { assert } = reporter
+  const api = (route, init) => requestJson(origin, route, init, cookie)
+  const execute = (requestId, command) =>
+    api('/dailyscreen/api/execute', { method: 'POST', body: JSON.stringify({ requestId, command }) })
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  const pick = classification?.picks?.[0]
+  assert(pick !== undefined, `${label}：观察核对复用归类样本`)
+  if (pick === undefined) return null
+  let counter = 0
+  const invoke = async (command) => {
+    counter += 1
+    const reply = await execute(`verify-observation-${stamp}-${counter}`, command)
+    assert(reply.status === 200 && reply.body?.ok === true, `${label}：${command.name} 成功（HTTP ${reply.status} / ${reply.body?.error?.code}）`)
+    return reply.body?.result
+  }
+  const detail = async () => (await api(`/dailyscreen/api/candidate?candidateId=${encodeURIComponent(pick.securityId)}`)).body
+  const groups = async () => (await api('/dailyscreen/api/observation/groups')).body?.groups ?? []
+  const revisions = async (ids) => {
+    const all = await groups()
+    return ids.map((groupId) => ({
+      groupId,
+      revision: all.find((group) => group.groupId === groupId)?.revision ?? -1,
+    }))
+  }
+  const view = async () => (await api('/dailyscreen/api/observation')).body
+
+  let current = await detail()
+  if (!['pending', 'later'].includes(current.state)) {
+    current = (await invoke({
+      name: 'candidate.act',
+      input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
+    })).results?.[0]
+    current = await detail()
+  }
+  assert(['pending', 'later'].includes(current?.state), `${label}：观察核对从待归类候选开始（${current?.state}）`)
+
+  const groupA = (await invoke({ name: 'observation.group.create', input: { name: `核对组A-${stamp}` } })).group
+  const groupB = (await invoke({ name: 'observation.group.create', input: { name: `核对组B-${stamp}` } })).group
+  assert(groupA?.revision === 0 && groupB?.revision === 0, `${label}：新建两个观察组（版本 0）`)
+  const renamed = await invoke({
+    name: 'observation.group.rename',
+    input: { groupId: groupA.groupId, name: `核对核心组-${stamp}`, expectedRevision: 0 },
+  })
+  assert(renamed?.group?.revision === 1, `${label}：观察组改名推进组版本（${renamed?.group?.revision}）`)
+  const staleRename = await execute(`verify-observation-${stamp}-rename-stale`, {
+    name: 'observation.group.rename',
+    input: { groupId: groupA.groupId, name: `过期改名-${stamp}`, expectedRevision: 0 },
+  })
+  assert(staleRename.status === 409 && staleRename.body?.error?.code === 'state-conflict', `${label}：过期组版本改名被拒绝`)
+
+  const observed = await invoke({
+    name: 'observation.observe',
+    input: {
+      candidateId: pick.securityId,
+      groupIds: [groupA.groupId],
+      expectedRevision: current.revision,
+      expectedGroups: [{ groupId: groupA.groupId, revision: 1 }],
+    },
+  })
+  assert(
+    observed?.state === 'observed' && observed?.revision === current.revision + 1 && observed?.groupIds?.includes(groupA.groupId),
+    `${label}：加入观察完成本次归类并写入 observed（${observed?.state} / ${observed?.revision}）`,
+  )
+  current = await detail()
+  assert(
+    current.history?.[0]?.action === 'observed' && current.groups?.some((group) => group.groupId === groupA.groupId),
+    `${label}：候选详情读回观察组与 observed 处理记录`,
+  )
+
+  const saved = await invoke({
+    name: 'observation.membership.save',
+    input: {
+      securityId: pick.securityId,
+      groupIds: [groupA.groupId, groupB.groupId],
+      expectedGroups: await revisions([groupA.groupId, groupB.groupId]),
+    },
+  })
+  assert(
+    saved?.groupIds?.length === 2 && (await detail()).revision === current.revision,
+    `${label}：观察关系可调整到多组，且不推进候选版本（${saved?.groupIds?.length}）`,
+  )
+  const staleMembership = await execute(`verify-observation-${stamp}-membership-stale`, {
+    name: 'observation.membership.save',
+    input: {
+      securityId: pick.securityId,
+      groupIds: [groupA.groupId],
+      expectedGroups: [{ groupId: groupA.groupId, revision: 1 }, { groupId: groupB.groupId, revision: 0 }],
+    },
+  })
+  assert(
+    staleMembership.status === 409 && staleMembership.body?.error?.code === 'state-conflict',
+    `${label}：过期组版本的关系保存被拒绝且不盲写`,
+  )
+  assert((await detail()).groupIds?.length === 2, `${label}：被拒绝的关系保存没有改写现有多组归属`)
+
+  const found = await api(`/dailyscreen/api/search?q=${encodeURIComponent(pick.code)}`)
+  assert(
+    found.status === 200 && found.body?.items?.[0]?.securityId === pick.securityId && found.body.items[0].observed === true,
+    `${label}：按代码查找已导入证券并标注观察关系（${found.body?.items?.[0]?.code}）`,
+  )
+  const foundByName = await api(`/dailyscreen/api/search?q=${encodeURIComponent(pick.name)}`)
+  assert(
+    foundByName.body?.items?.some((item) => item.securityId === pick.securityId),
+    `${label}：按名称查找同一证券（${pick.name}）`,
+  )
+
+  const noted = await invoke({
+    name: 'note.create',
+    input: { securityId: pick.securityId, body: `观察笔记 ${stamp}\n第二行` },
+  })
+  assert(noted?.note?.revision === 1, `${label}：观察详情可新增笔记（版本 ${noted?.note?.revision}）`)
+  const noteDetail = await detail()
+  assert(noteDetail.notes?.[0]?.noteId === noted.note.noteId, `${label}：候选详情读回同一证券的笔记`)
+  const staleNote = await execute(`verify-observation-${stamp}-note-stale`, {
+    name: 'note.update',
+    input: { noteId: noted.note.noteId, body: '过期正文', expectedRevision: 99 },
+  })
+  assert(staleNote.status === 409 && staleNote.body?.error?.code === 'state-conflict', `${label}：过期笔记版本被拒绝`)
+  const edited = await invoke({
+    name: 'note.update',
+    input: { noteId: noted.note.noteId, body: `观察笔记 ${stamp}\n已编辑`, expectedRevision: 1 },
+  })
+  assert(edited?.note?.revision === 2, `${label}：按读取版本更新笔记（${edited?.note?.revision}）`)
+
+  const located = await invoke({
+    name: 'observation.update',
+    input: { groupId: groupA.groupId, sort: 'name', currentSecurityId: pick.securityId, expectedRevision: (await view()).navigationRevision },
+  })
+  assert(
+    located?.state?.groupId === groupA.groupId && located.state.sort === 'name' && located.state.currentSecurityId === pick.securityId,
+    `${label}：观察组、排序与当前证券由显式命令保存`,
+  )
+  await api('/dailyscreen/api/retry', { method: 'POST' })
+  const restored = await view()
+  assert(
+    restored?.state?.groupId === groupA.groupId && restored.state.sort === 'name' && restored.state.currentSecurityId === pick.securityId,
+    `${label}：重开 worker 后恢复观察组、排序与当前证券`,
+  )
+
+  current = await detail()
+  await invoke({
+    name: 'candidate.act',
+    input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
+  })
+  current = await detail()
+  const skipped = await invoke({
+    name: 'observation.skip',
+    input: { candidateId: pick.securityId, expectedRevision: current.revision },
+  })
+  assert(skipped?.state === 'skipped' && skipped?.groupIds?.length === 2, `${label}：再次待归类时跳到 skipped 并保留两组关系`)
+
+  current = await detail()
+  await invoke({
+    name: 'candidate.act',
+    input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
+  })
+  current = await detail()
+  const partialLeave = await invoke({
+    name: 'observation.leave',
+    input: {
+      candidateId: pick.securityId,
+      groupIds: [groupA.groupId],
+      expectedRevision: current.revision,
+      expectedGroups: await revisions([groupA.groupId, groupB.groupId]),
+    },
+  })
+  assert(
+    partialLeave?.state === 'skipped' && partialLeave.groupIds?.includes(groupB.groupId) && !partialLeave.groupIds.includes(groupA.groupId),
+    `${label}：移出部分组后记为跳过并保留其他组`,
+  )
+
+  current = await detail()
+  await invoke({
+    name: 'candidate.act',
+    input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
+  })
+  current = await detail()
+  const fullLeave = await invoke({
+    name: 'observation.leave',
+    input: {
+      candidateId: pick.securityId,
+      groupIds: [groupB.groupId],
+      expectedRevision: current.revision,
+      expectedGroups: await revisions([groupB.groupId]),
+    },
+  })
+  assert(fullLeave?.state === 'dismissed' && fullLeave.groupIds?.length === 0, `${label}：移出全部组后记为暂不关注`)
+
+  const groupC = (await invoke({ name: 'observation.group.create', input: { name: `保留组C-${stamp}` } })).group
+  await invoke({
+    name: 'observation.membership.save',
+    input: {
+      securityId: pick.securityId,
+      groupIds: [groupC.groupId],
+      expectedGroups: await revisions([groupC.groupId]),
+    },
+  })
+  const beforeDelete = await detail()
+  const deleted = await invoke({
+    name: 'observation.group.delete',
+    input: { groupId: groupA.groupId, expectedRevision: (await groups()).find((group) => group.groupId === groupA.groupId)?.revision ?? 1 },
+  })
+  assert(deleted?.deleted === groupA.groupId, `${label}：删除观察组只移除该组关系`)
+  const afterDelete = await detail()
+  assert(
+    afterDelete.groupIds?.length === 1 && afterDelete.groupIds.includes(groupC.groupId) &&
+      afterDelete.state === beforeDelete.state &&
+      afterDelete.notes?.[0]?.noteId === beforeDelete.notes?.[0]?.noteId &&
+      afterDelete.sources?.length === beforeDelete.sources?.length &&
+      afterDelete.history?.length === beforeDelete.history?.length,
+    `${label}：删除组后其他关系、笔记、来源与处理记录仍可读回`,
+  )
+  await invoke({
+    name: 'observation.group.delete',
+    input: { groupId: groupC.groupId, expectedRevision: (await groups()).find((group) => group.groupId === groupC.groupId)?.revision ?? 0 },
+  })
+  assert((await detail()).groupIds?.length === 0, `${label}：全部组删除后证券仍在候选与笔记中可读`)
+
+  // 后续浏览器核对仍以这只候选作为待归类目标：把关系核对结束后的状态恢复到待归类。
+  current = await detail()
+  if (!['pending', 'later'].includes(current.state)) {
+    await invoke({
+      name: 'candidate.act',
+      input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
+    })
+  }
+  assert(['pending', 'later'].includes((await detail()).state), `${label}：观察核对结束后候选回到待归类，供浏览器继续`)
+
+  return { pick, groupId: groupA.groupId, noteId: noted.note.noteId }
+}
+
 
 

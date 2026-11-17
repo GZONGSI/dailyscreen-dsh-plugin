@@ -359,15 +359,142 @@ export interface CandidateHistoryEntry {
   actorId: string
 }
 
-/** 当前候选的详细资料：来源、每日入选与处理记录。 */
+/** 当前候选的详细资料：来源、每日入选、处理记录、观察组与笔记。 */
 export interface CandidateDetail extends CandidateRow {
   selections: CandidateSelection[]
   sources: CandidateSource[]
   history: CandidateHistoryEntry[]
+  /** 当前所属观察组（详情的组关系与观察工作区共用）。 */
+  groupIds: string[]
+  groups: ObservationGroup[]
+  /** 该证券跨导入日期与入口共用的全部笔记，最近在前。 */
+  notes: Note[]
   evidenceLimit: number
   evidenceOffset: number
   moreEvidence: boolean
 }
+
+/** 观察组：只有创建、改名与删除，没有归档。 */
+export interface ObservationGroup {
+  groupId: string
+  name: string
+  isDefault: boolean
+  revision: number
+  createdAt: string
+  memberCount: number
+}
+
+/** 观察列表的排序取值；与服务端 `OBSERVATION_SORTS` 同形。 */
+export type ObservationSort =
+  | 'joined'
+  | 'joined_asc'
+  | 'name'
+  | 'name_desc'
+  | 'code'
+  | 'code_desc'
+
+/** 观察工作区自己的浏览位置；与候选归类分别保存。 */
+export interface ObservationViewState {
+  groupId: string | null
+  sort: ObservationSort
+  currentSecurityId: string | null
+}
+
+/** 观察列表的一行：按证券去重，带全部现存组与候选状态。 */
+export interface ObservationStock {
+  candidateId: string
+  securityId: string
+  code: string
+  exchange: string
+  name: string
+  groupIds: string[]
+  joinedAt: string
+  state: CandidateState
+  revision: number
+  viewedAt: string | null
+}
+
+/** `GET /dailyscreen/api/observation` 与 `observation.*` 的公共视图。 */
+export interface ObservationView {
+  groups: ObservationGroup[]
+  stocks: ObservationStock[]
+  /** 全部观察股票（按证券去重）的数量，不受当前组筛选影响。 */
+  total: number
+  state: ObservationViewState
+  navigationRevision: number
+  nextStep: string
+  /** 跨工作区打开时标记目标证券。 */
+  focusedSecurityId?: string
+}
+
+/** `GET /dailyscreen/api/observation/groups` 的响应。 */
+export interface ObservationGroupsResponse {
+  groups: ObservationGroup[]
+  nextStep: string
+}
+
+/** 个股笔记：只保存当前正文与最近保存时间；`revision` 用于编辑冲突核对。 */
+export interface Note {
+  noteId: string
+  securityId: string
+  body: string
+  createdAt: string
+  updatedAt: string
+  revision: number
+}
+
+/** 加入/保留观察、跳过或移出观察组的结果。 */
+export interface ObservationCandidateResult {
+  requestId: string
+  candidateId: string
+  securityId: string
+  state: CandidateState
+  revision: number
+  groupIds: string[]
+  groups: ObservationGroup[]
+  nextStep: string
+}
+
+/** 关系整组替换的结果；不改变候选处理状态。 */
+export interface ObservationMembershipResult {
+  requestId: string
+  securityId: string
+  groupIds: string[]
+  groups: ObservationGroup[]
+  addedGroupIds: string[]
+  removedGroupIds: string[]
+  nextStep: string
+}
+
+/** 证券查找结果：只包含已导入证券。 */
+export interface SecuritySearchItem {
+  candidateId: string
+  securityId: string
+  code: string
+  exchange: string
+  name: string
+  state: CandidateState
+  revision: number
+  viewedAt: string | null
+  observed: boolean
+  groupIds: string[]
+}
+
+/** `GET /dailyscreen/api/search` 的响应。 */
+export interface SecuritySearchResponse {
+  query: string
+  items: SecuritySearchItem[]
+  total: number
+}
+
+/** 观察组名称上限；与 Python 侧 `MAX_GROUP_NAME` 一致。 */
+export const MAX_GROUP_NAME = 30
+
+/** 笔记正文上限；与 Python 侧 `MAX_NOTE_CHARS` 一致。 */
+export const MAX_NOTE_CHARS = 10000
+
+/** 一次证券查找返回上限；与 Python 侧 `MAX_SEARCH_ROWS` 一致。 */
+export const MAX_SEARCH_ROWS = 20
 
 /** 本轮浏览统计：看过的候选数、其中已处理数与池内剩余数。 */
 export interface CandidateRound {

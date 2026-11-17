@@ -27,6 +27,9 @@ const REQUESTS_PATH = `${API_PREFIX}/import/requests`
 const DRAFT_PATH = `${API_PREFIX}/import/draft`
 const CANDIDATES_PATH = `${API_PREFIX}/candidates`
 const CANDIDATE_PATH = `${API_PREFIX}/candidate`
+const OBSERVATION_VIEW_PATH = `${API_PREFIX}/observation`
+const OBSERVATION_GROUPS_PATH = `${API_PREFIX}/observation/groups`
+const SEARCH_PATH = `${API_PREFIX}/search`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
@@ -226,6 +229,27 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     if (candidateId === '') throw new HttpError(400, 'invalid-input', '缺少 candidateId 查询参数')
     const offset = queryInteger(url, 'offset', 0, 0, 1_000_000)
     writeJson(res, 200, await runtime.read('candidate.detail', { candidateId, offset }))
+    return
+  }
+
+  if (path === OBSERVATION_GROUPS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('observation.groups'))
+    return
+  }
+
+  if (path === OBSERVATION_VIEW_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('observation.view'))
+    return
+  }
+
+  if (path === SEARCH_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const query = (url.searchParams.get('q') ?? '').trim()
+    if (query === '') throw new HttpError(400, 'invalid-input', '缺少 q 查询参数')
+    const limit = queryInteger(url, 'limit', 20, 1, 20)
+    writeJson(res, 200, await runtime.read('security.search', { query, limit }))
     return
   }
 

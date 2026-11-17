@@ -1,0 +1,404 @@
+/**
+ * 个股笔记：快捷新增、查看全部、编辑与删除。
+ *
+ * 笔记按证券归属，候选与观察详情共用同一份正文。写入只动笔记；编辑与删除带上
+ * 读取时的版本，冲突时保留输入并明确提示。Enter 换行，Ctrl/Cmd+Enter 保存。
+ * @module client/notes
+ */
+
+import * as React from 'react'
+
+import type { Note } from '../contracts/api.ts'
+import { MAX_NOTE_CHARS } from '../contracts/api.ts'
+import type { JsonObject } from '../contracts/protocol.ts'
+import * as api from './api.ts'
+import { ApiFailure } from './api.ts'
+import { messageOf } from './error.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
+
+const MAX_BODY = MAX_NOTE_CHARS
+
+interface Editor {
+  id: string | null
+  initial: string
+  revision: number
+}
+
+interface PendingWrite {
+  kind: 'save' | 'delete'
+  requestId: string
+  noteId: string | null
+  body: string
+}
+
+export interface NoteSectionProps {
+  securityId: string
+  name: string
+  code: string
+  notes: Note[]
+  disabled?: boolean
+  onChanged: () => void | Promise<void>
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function run(command: string, input: JsonObject, requestId: string): Promise<JsonObject> {
+  return (await api.execute(requestId, { name: command, input })).result
+}
+
+function rejected(cause: unknown): boolean {
+  return cause instanceof ApiFailure && cause.rejected
+}
+
+/** 笔记摘要 + 全部笔记/编辑器。 */
+export function NoteSection(props: NoteSectionProps): React.ReactElement {
+  const [surface, setSurface] = React.useState<'new' | 'all' | null>(null)
+  const [editor, setEditor] = React.useState<Editor | null>(null)
+  const [draft, setDraft] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState<PendingWrite | null>(null)
+  const [closing, setClosing] = React.useState<'surface' | 'editor' | null>(null)
+  const [deleting, setDeleting] = React.useState<Note | null>(null)
+  const [focusRequest, setFocusRequest] = React.useState(0)
+  const fieldRef = React.useRef<HTMLTextAreaElement | null>(null)
+  const flight = React.useRef(false)
+  const composing = React.useRef(false)
+  const latest = props.notes[0]
+  const dirty = editor !== null && draft !== editor.initial
+
+  React.useEffect(() => {
+    if (focusRequest === 0 || busy) return
+    requestAnimationFrame(() => fieldRef.current?.focus())
+  }, [focusRequest, busy])
+
+  const start = (item: Note | null): void => {
+    setEditor({
+      id: item?.noteId ?? null,
+      initial: item?.body ?? '',
+      revision: item?.revision ?? 0,
+    })
+    setDraft(item?.body ?? '')
+    setError(null)
+    setNotice(null)
+    setPending(null)
+    setFocusRequest((value) => value + 1)
+  }
+
+  const close = (target: 'surface' | 'editor'): void => {
+    if (flight.current || busy) return
+    if (dirty) {
+      setClosing(target)
+      return
+    }
+    setEditor(null)
+    setDraft('')
+    setError(null)
+    setPending(null)
+    if (target === 'surface') setSurface(null)
+  }
+
+  const discard = (): void => {
+    const target = closing
+    setClosing(null)
+    setEditor(null)
+    setDraft('')
+    setError(null)
+    setPending(null)
+    if (target === 'surface') setSurface(null)
+  }
+
+  const save = async (retry = false): Promise<void> => {
+    if (flight.current || editor === null) return
+    if (!draft.trim()) {
+      setError('笔记内容不能为空')
+      return
+    }
+    flight.current = true
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    const requestId = retry && pending?.kind === 'save' ? pending.requestId : crypto.randomUUID()
+    try {
+      if (editor.id === null) {
+        await run('note.create', { securityId: props.securityId, body: draft.slice(0, MAX_BODY) }, requestId)
+      } else {
+        await run(
+          'note.update',
+          { noteId: editor.id, body: draft.slice(0, MAX_BODY), expectedRevision: editor.revision },
+          requestId,
+        )
+      }
+      setPending(null)
+      setEditor(null)
+      setDraft('')
+      if (surface === 'new') setSurface(null)
+      setNotice('笔记已保存；归类状态与观察关系保持不变。')
+      await props.onChanged()
+    } catch (cause) {
+      setPending(rejected(cause) ? null : {
+        kind: 'save',
+        requestId,
+        noteId: editor.id,
+        body: draft,
+      })
+      setError(
+        rejected(cause)
+          ? messageOf(cause)
+          : '没有拿到确定结果；可用原请求核对，不会重复写入。',
+      )
+    } finally {
+      flight.current = false
+      setBusy(false)
+    }
+  }
+
+  const remove = async (retry = false): Promise<void> => {
+    if (flight.current || deleting === null) return
+    flight.current = true
+    setBusy(true)
+    setError(null)
+    const requestId = retry && pending?.kind === 'delete' ? pending.requestId : crypto.randomUUID()
+    try {
+      await run('note.delete', { noteId: deleting.noteId, expectedRevision: deleting.revision }, requestId)
+      setPending(null)
+      setDeleting(null)
+      setNotice('笔记已删除；归类状态与观察关系保持不变。')
+      await props.onChanged()
+    } catch (cause) {
+      setPending(rejected(cause) ? null : {
+        kind: 'delete',
+        requestId,
+        noteId: deleting.noteId,
+        body: '',
+      })
+      setError(
+        rejected(cause)
+          ? messageOf(cause)
+          : '没有拿到确定结果；可用原请求核对，不会重复删除。',
+      )
+    } finally {
+      flight.current = false
+      setBusy(false)
+    }
+  }
+
+  const form = editor === null ? null : (
+    <div style={stack}>
+      <label style={{ ...note, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span>笔记内容</span>
+        <textarea
+          ref={fieldRef}
+          aria-label="笔记内容"
+          rows={7}
+          maxLength={MAX_BODY}
+          value={draft}
+          disabled={busy}
+          onChange={(event) => setDraft(event.target.value)}
+          onCompositionStart={() => {
+            composing.current = true
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.key === 'Enter' &&
+              (event.ctrlKey || event.metaKey) &&
+              !event.nativeEvent.isComposing &&
+              !composing.current &&
+              event.keyCode !== 229
+            ) {
+              event.preventDefault()
+              void save()
+            }
+          }}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            resize: 'vertical',
+            padding: 6,
+            borderRadius: 6,
+            border: `1px solid ${color.borderStrong}`,
+            background: 'transparent',
+            color: 'inherit',
+            font: 'inherit',
+          }}
+        />
+      </label>
+      <span style={note}>Enter 换行 · Ctrl/Cmd+Enter 保存</span>
+      {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+      {pending?.kind === 'save' ? (
+        <button type="button" style={button(false)} disabled={busy} onClick={() => void save(true)}>
+          用原请求核对保存结果
+        </button>
+      ) : null}
+      <div style={row}>
+        <button
+          type="button"
+          style={button(false)}
+          disabled={busy}
+          onClick={() => close(surface === 'new' ? 'surface' : 'editor')}
+        >
+          取消编辑
+        </button>
+        <button type="button" style={button(true)} disabled={busy || !draft.trim()} onClick={() => void save()}>
+          {busy ? '正在保存…' : editor.id === null ? '保存笔记' : '保存修改'}
+        </button>
+      </div>
+    </div>
+  )
+
+  const notesList = (
+    <ul aria-label="个股笔记列表" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {props.notes.map((item) => (
+        <li
+          key={item.noteId}
+          data-note-id={item.noteId}
+          style={{ borderTop: `1px solid ${color.border}`, paddingTop: 8 }}
+        >
+          <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0 }}>{item.body}</p>
+          <div style={row}>
+            <span style={note}>保存于 {formatTime(item.updatedAt)} · 版本 {item.revision}</span>
+            <span style={{ flex: 1 }} />
+            <button type="button" style={button(false)} disabled={busy || editor !== null}
+              onClick={() => start(item)}>
+              编辑这条笔记
+            </button>
+            <button type="button" style={button(false, true)} disabled={busy || editor !== null}
+              onClick={() => {
+                setError(null)
+                setDeleting(item)
+              }}>
+              删除这条笔记
+            </button>
+          </div>
+        </li>
+      ))}
+      {props.notes.length === 0 ? <li style={note}>暂无笔记，记录你的跟踪想法。</li> : null}
+    </ul>
+  )
+
+  return (
+    <>
+      <section aria-label="个股笔记" style={card}>
+        <div style={cardHeader}>
+          <span style={cardTitle}>个股笔记</span>
+          <span style={badge('idle')}>{props.notes.length} 条</span>
+          {latest === undefined ? null : <span style={note}>最近保存 {formatTime(latest.updatedAt)}</span>}
+          <span style={{ flex: 1 }} />
+          <button type="button" style={button(false)} disabled={props.disabled || busy}
+            onClick={() => {
+              setSurface('new')
+              start(null)
+            }}>
+            新增笔记
+          </button>
+          <button type="button" style={button(false)} disabled={props.disabled || busy}
+            onClick={() => {
+              setSurface('all')
+              setEditor(null)
+              setDraft('')
+              setError(null)
+              setNotice(null)
+            }}>
+            查看全部笔记
+          </button>
+        </div>
+        {latest === undefined ? (
+          <span style={note}>暂无笔记；新增一条记录你对 {props.name}（{props.code}）的跟踪想法。</span>
+        ) : (
+          <button type="button" style={{ ...button(false), textAlign: 'left' }} disabled={props.disabled || busy}
+            onClick={() => {
+              setSurface('all')
+              setEditor(null)
+              setDraft('')
+              setError(null)
+            }}>
+            {latest.body.length > 80 ? `${latest.body.slice(0, 80)}…` : latest.body}
+          </button>
+        )}
+        {notice === null ? null : <span style={note} role="status">{notice}</span>}
+      </section>
+
+      {surface === null ? null : (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label={surface === 'new' ? '新增笔记' : '全部笔记'}
+            style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+          >
+            <div style={cardHeader}>
+              <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
+              <span style={note}>{props.name} · {props.code} · 同股跨导入日期共用</span>
+              <span style={{ flex: 1 }} />
+              <button type="button" style={button(false)} disabled={busy} aria-label="关闭笔记"
+                onClick={() => close('surface')}>
+                关闭
+              </button>
+            </div>
+            {surface === 'all' && editor === null ? (
+              <button type="button" style={button(false)} disabled={busy} onClick={() => start(null)}>
+                新增笔记
+              </button>
+            ) : null}
+            {form}
+            {surface === 'all' && editor === null ? notesList : null}
+            {surface === 'new' ? null : notice === null ? null : <span style={note} role="status">{notice}</span>}
+            {error !== null && editor === null ? <p style={errorText} role="alert">{error}</p> : null}
+          </section>
+        </div>
+      )}
+
+      {closing === null ? null : (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
+          <section role="dialog" aria-modal="true" aria-label="放弃未保存的修改" style={{ width: 'min(380px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong>放弃未保存的修改？</strong>
+            <span style={note}>已保存的笔记会保留，本次未保存的内容将丢弃。</span>
+            <div style={{ ...row, justifyContent: 'flex-end' }}>
+              <button type="button" style={button(false)} onClick={() => setClosing(null)}>
+                继续编辑
+              </button>
+              <button type="button" style={button(true)} onClick={discard}>
+                放弃草稿
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {deleting === null ? null : (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
+          <section role="dialog" aria-modal="true" aria-label="删除笔记" style={{ width: 'min(420px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong>删除这条笔记？</strong>
+            <span style={note}>删除后无法恢复；归类状态与观察关系不受影响。</span>
+            {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+            {pending?.kind === 'delete' ? (
+              <button type="button" style={button(false)} disabled={busy} onClick={() => void remove(true)}>
+                用原请求核对删除结果
+              </button>
+            ) : null}
+            <div style={{ ...row, justifyContent: 'flex-end' }}>
+              <button type="button" style={button(false)} disabled={busy} onClick={() => {
+                setDeleting(null)
+                setError(null)
+                setPending(null)
+              }}>
+                取消
+              </button>
+              <button type="button" style={button(false, true)} disabled={busy} onClick={() => void remove()}>
+                {busy ? '正在删除…' : '确认删除这条笔记'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  )
+}

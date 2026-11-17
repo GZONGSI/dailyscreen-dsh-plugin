@@ -19,6 +19,9 @@ READ_KINDS = (
     "import.draft",
     "candidate.queue",
     "candidate.detail",
+    "observation.groups",
+    "observation.view",
+    "security.search",
 )
 COMMANDS = (
     "smoke.echo",
@@ -34,6 +37,18 @@ COMMANDS = (
     "candidate.filter",
     "candidate.cleanup",
     "candidate.restart",
+    "observation.group.create",
+    "observation.group.rename",
+    "observation.group.delete",
+    "observation.membership.save",
+    "observation.observe",
+    "observation.skip",
+    "observation.leave",
+    "observation.update",
+    "observation.focus",
+    "note.create",
+    "note.update",
+    "note.delete",
 )
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。

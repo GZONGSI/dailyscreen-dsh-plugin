@@ -19,6 +19,8 @@ from typing import Any
 
 from .. import protocol
 from ..domain import DomainError, canonical_json, sha256_text
+from ..notes import store as note_store
+from ..observation import store as observation_store
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
@@ -44,6 +46,7 @@ from .models import (
     state_rank,
     state_scope,
 )
+from ..observation.models import MAX_NOTES
 
 COMMAND_ACT = "candidate.act"
 COMMAND_NAVIGATE = "candidate.navigate"
@@ -70,6 +73,9 @@ def public_browse_result(result: dict[str, Any]) -> dict[str, Any]:
         projected["current"] = {
             **current,
             **{key: current[key][:DETAIL_PAGE] for key in ("selections", "sources", "history")},
+            "groupIds": current.get("groupIds", []),
+            "groups": current.get("groups", []),
+            "notes": current.get("notes", []),
             "evidenceLimit": DETAIL_PAGE,
             "evidenceOffset": 0,
             "moreEvidence": any(len(current[key]) > DETAIL_PAGE for key in ("selections", "sources", "history")),
@@ -108,6 +114,15 @@ class ClassificationService:
         if detail is None:
             raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
         return detail
+
+    def detail_for_security(
+        self, conn: sqlite3.Connection, security_id: str, *, offset: int = 0
+    ) -> dict[str, Any] | None:
+        """共用个股详情：观察工作区与候选卡读取同一份来源、处理记录、组与笔记。"""
+        candidate = store.candidate_by_security(conn, security_id)
+        if candidate is None:
+            return None
+        return self._detail(conn, candidate["candidateId"], offset=offset)
 
     # --- 命令 ---
 
@@ -652,15 +667,14 @@ class ClassificationService:
         batches = store.batches(conn)
         history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
+        groups = observation_store.groups_for_security(conn, candidate["securityId"])
+        notes = note_store.list_for_security(conn, candidate["securityId"])[:MAX_NOTES]
         base = self._base_view(
             candidate,
             selections=selections,
             source_count=len(source_map),
             name=names.get(candidate["securityId"], ""),
-            observed=conn.execute(
-                "SELECT 1 FROM observation_memberships WHERE security_id = ? LIMIT 1",
-                (candidate["securityId"],),
-            ).fetchone() is not None,
+            observed=bool(groups),
         )
         sources = []
         for entry in source_map[offset : offset + DETAIL_PAGE]:
@@ -678,6 +692,9 @@ class ClassificationService:
             )
         return {
             **base,
+            "groupIds": [group["groupId"] for group in groups],
+            "groups": groups,
+            "notes": notes,
             "selections": selections[offset : offset + DETAIL_PAGE],
             "sources": sources,
             "history": history[:DETAIL_PAGE],

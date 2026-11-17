@@ -41,6 +41,24 @@ from .imports.service import (
     ImportService,
     public_import_result,
 )
+from .notes.service import (
+    COMMAND_CREATE as NOTE_CREATE,
+    COMMAND_DELETE as NOTE_DELETE,
+    COMMAND_UPDATE as NOTE_UPDATE,
+    NoteService,
+)
+from .observation.service import (
+    COMMAND_FOCUS as OBSERVATION_FOCUS,
+    COMMAND_GROUP_CREATE as OBSERVATION_GROUP_CREATE,
+    COMMAND_GROUP_DELETE as OBSERVATION_GROUP_DELETE,
+    COMMAND_GROUP_RENAME as OBSERVATION_GROUP_RENAME,
+    COMMAND_LEAVE as OBSERVATION_LEAVE,
+    COMMAND_MEMBERSHIP_SAVE as OBSERVATION_MEMBERSHIP_SAVE,
+    COMMAND_OBSERVE as OBSERVATION_OBSERVE,
+    COMMAND_SKIP as OBSERVATION_SKIP,
+    COMMAND_UPDATE as OBSERVATION_UPDATE,
+    ObservationService,
+)
 from .securities import SecurityCatalog
 from .storage import DB_FILENAME, Storage
 from .timekit import beijing_now, utc_stamp
@@ -96,6 +114,10 @@ class Core:
         self.imports.prune()
         self.drafts = DraftService(self.storage)
         self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
+        self.notes = NoteService(self.storage, clock=self._clock)
+        self.observation = ObservationService(
+            self.storage, self.catalog, self.classification, clock=self._clock
+        )
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -113,6 +135,18 @@ class Core:
             CANDIDATE_FILTER: CommandSpec(handler=self._command_candidate_filter),
             CANDIDATE_CLEANUP: CommandSpec(handler=self._command_candidate_cleanup),
             CANDIDATE_RESTART: CommandSpec(handler=self._command_candidate_restart),
+            OBSERVATION_GROUP_CREATE: CommandSpec(handler=self._command_observation_group_create),
+            OBSERVATION_GROUP_RENAME: CommandSpec(handler=self._command_observation_group_rename),
+            OBSERVATION_GROUP_DELETE: CommandSpec(handler=self._command_observation_group_delete),
+            OBSERVATION_MEMBERSHIP_SAVE: CommandSpec(handler=self._command_observation_membership_save),
+            OBSERVATION_OBSERVE: CommandSpec(handler=self._command_observation_observe),
+            OBSERVATION_SKIP: CommandSpec(handler=self._command_observation_skip),
+            OBSERVATION_LEAVE: CommandSpec(handler=self._command_observation_leave),
+            OBSERVATION_UPDATE: CommandSpec(handler=self._command_observation_update),
+            OBSERVATION_FOCUS: CommandSpec(handler=self._command_observation_focus),
+            NOTE_CREATE: CommandSpec(handler=self._command_note_create),
+            NOTE_UPDATE: CommandSpec(handler=self._command_note_update),
+            NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
         }
 
     # --- 读取 ---
@@ -133,6 +167,12 @@ class Core:
             return self.classification.read_queue(payload)
         if kind == "candidate.detail":
             return self.classification.read_detail(payload)
+        if kind == "observation.groups":
+            return self.observation.read_groups(payload)
+        if kind == "observation.view":
+            return self.observation.read_view(payload)
+        if kind == "security.search":
+            return self.observation.search(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -432,5 +472,89 @@ class Core:
     ) -> dict[str, Any]:
         """结束本轮并重新从当前筛选落位。"""
         return self.classification.restart(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_group_create(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.create_group(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_group_rename(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.rename_group(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_group_delete(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.delete_group(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_membership_save(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.save_membership(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_observe(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.observe(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_skip(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.skip(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_leave(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.leave(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_update(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.update_view(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_observation_focus(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.observation.focus(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_note_create(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.notes.create(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_note_update(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.notes.update(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_note_delete(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.notes.delete(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )

@@ -1,0 +1,563 @@
+/**
+ * 观察工作区：组列表、按证券去重的观察股票表与共用个股详情。
+ *
+ * 组、排序与当前证券保存在 Core；读取不改变位置，只有显式选择、排序、切组或跨工作区
+ * 打开才写入。窄面板在列表与详情间往返并恢复列表滚动位置。组关系编辑与候选归类
+ * 状态分开：这里只改观察关系，不替用户完成本次归类。
+ * @module client/observation-workspace
+ */
+
+import * as React from 'react'
+
+import type {
+  CandidateDetail,
+  ObservationGroup,
+  ObservationSort,
+  ObservationStock,
+  ObservationView,
+} from '../contracts/api.ts'
+import type { JsonObject } from '../contracts/protocol.ts'
+import * as api from './api.ts'
+import { ApiFailure } from './api.ts'
+import { messageOf } from './error.ts'
+import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { ObservationDetailCard } from './observation-detail.tsx'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack, table, td, th } from './theme.ts'
+
+const NARROW_WIDTH = 760
+
+export interface ObservationWorkspaceProps {
+  active: boolean
+  /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
+  refreshToken?: number
+  /** 详情里的「去归类/重新归类」已完成定位，切到候选工作区。 */
+  onOpenCandidate: (securityId: string) => void
+}
+
+async function execute(command: string, input: JsonObject, requestId: string): Promise<JsonObject> {
+  return (await api.execute(requestId, { name: command, input })).result
+}
+
+function rejected(cause: unknown): boolean {
+  return cause instanceof ApiFailure && cause.rejected
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+}
+
+function nextSort(current: ObservationSort, column: 'joined' | 'name' | 'code'): ObservationSort {
+  if (column === 'joined') return current === 'joined' ? 'joined_asc' : 'joined'
+  if (column === 'name') return current === 'name' ? 'name_desc' : 'name'
+  return current === 'code' ? 'code_desc' : 'code'
+}
+
+function sortDirection(current: ObservationSort, column: 'joined' | 'name' | 'code'): 'asc' | 'desc' | null {
+  if (column === 'joined') return current === 'joined' ? 'desc' : current === 'joined_asc' ? 'asc' : null
+  if (column === 'name') return current === 'name' ? 'asc' : current === 'name_desc' ? 'desc' : null
+  return current === 'code' ? 'asc' : current === 'code_desc' ? 'desc' : null
+}
+
+/** 观察工作区。 */
+export function ObservationWorkspace(props: ObservationWorkspaceProps): React.ReactElement {
+  const [view, setView] = React.useState<ObservationView | null>(null)
+  const [detail, setDetail] = React.useState<CandidateDetail | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const [detailLoading, setDetailLoading] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
+  const [narrow, setNarrow] = React.useState(false)
+  const [detailOpen, setDetailOpen] = React.useState(false)
+  const [newName, setNewName] = React.useState('')
+  const [editing, setEditing] = React.useState<ObservationGroup | null>(null)
+  const [editName, setEditName] = React.useState('')
+  const [deleting, setDeleting] = React.useState<ObservationGroup | null>(null)
+  const [pendingView, setPendingView] = React.useState<{ input: JsonObject; requestId: string } | null>(null)
+
+  const viewRef = React.useRef<ObservationView | null>(null)
+  const rootRef = React.useRef<HTMLDivElement | null>(null)
+  const listRef = React.useRef<HTMLDivElement | null>(null)
+  const listScroll = React.useRef(0)
+  const readSeq = React.useRef(0)
+  const detailSeq = React.useRef(0)
+  const writeRef = React.useRef(false)
+
+  const applyView = React.useCallback((next: ObservationView) => {
+    viewRef.current = next
+    setView(next)
+  }, [])
+
+  const loadDetail = React.useCallback(async (securityId: string | null): Promise<void> => {
+    const token = ++detailSeq.current
+    if (securityId === null) {
+      setDetail(null)
+      setDetailLoading(false)
+      return
+    }
+    setDetail((current) => (current?.securityId === securityId ? current : null))
+    setDetailLoading(true)
+    try {
+      const next = await api.fetchCandidate(securityId)
+      if (token === detailSeq.current) setDetail(next)
+    } catch (cause) {
+      if (token === detailSeq.current) {
+        if (cause instanceof ApiFailure && cause.code === 'not-found') {
+          setDetail(null)
+          setError('当前证券已不在候选或观察范围，请重新选择。')
+        } else {
+          setError(messageOf(cause))
+        }
+      }
+    } finally {
+      if (token === detailSeq.current) setDetailLoading(false)
+    }
+  }, [])
+
+  const load = React.useCallback(async (showSpinner = true, keepError = false): Promise<void> => {
+    const token = ++readSeq.current
+    if (showSpinner) setLoading(true)
+    try {
+      const next = await api.fetchObservationView()
+      if (token !== readSeq.current) return
+      applyView(next)
+      if (!keepError) setError(null)
+      await loadDetail(next.state.currentSecurityId)
+    } catch (cause) {
+      if (token === readSeq.current) setError(messageOf(cause))
+    } finally {
+      if (token === readSeq.current) setLoading(false)
+    }
+  }, [applyView, loadDetail])
+
+  React.useEffect(() => {
+    if (!props.active) return
+    void load()
+  }, [props.active, props.refreshToken, load])
+
+  React.useEffect(() => {
+    const element = rootRef.current
+    if (element === null) return undefined
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0
+      setNarrow(width < NARROW_WIDTH)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  React.useEffect(() => {
+    if (!narrow) setDetailOpen(false)
+  }, [narrow])
+
+  const writeView = React.useCallback(async (
+    input: JsonObject,
+    retry = false,
+  ): Promise<boolean> => {
+    const current = viewRef.current
+    if (current === null || writeRef.current) return false
+    writeRef.current = true
+    ++readSeq.current
+    ++detailSeq.current
+    setLoading(false)
+    setBusy(true)
+    setError(null)
+    const operation = retry && pendingView !== null
+      ? pendingView
+      : { input, requestId: crypto.randomUUID() }
+    try {
+      const result = await execute(
+        'observation.update',
+        { ...operation.input, expectedRevision: current.navigationRevision },
+        operation.requestId,
+      )
+      const next = api.readObservationView(result)
+      setPendingView(null)
+      applyView(next)
+      await loadDetail(next.state.currentSecurityId)
+      return true
+    } catch (cause) {
+      if (rejected(cause)) {
+        setPendingView(null)
+        setError(messageOf(cause))
+        await load(false, true)
+      } else {
+        setPendingView(operation)
+        setError('没有拿到观察位置的确定结果；可用原请求核对，不会重复移动。')
+      }
+      return false
+    } finally {
+      writeRef.current = false
+      setBusy(false)
+    }
+  }, [applyView, load, loadDetail, pendingView])
+
+  const selectGroup = (group: ObservationGroup | null): void => {
+    if (view === null || view.state.groupId === (group?.groupId ?? null)) return
+    void writeView({ groupId: group?.groupId ?? null })
+  }
+
+  const selectStock = (securityId: string): void => {
+    if (view === null) return
+    if (narrow) {
+      listScroll.current = listRef.current?.scrollTop ?? 0
+      setDetailOpen(true)
+    }
+    if (view.state.currentSecurityId === securityId) return
+    void writeView({ currentSecurityId: securityId })
+  }
+
+  const changeSort = (column: 'joined' | 'name' | 'code'): void => {
+    if (view === null) return
+    void writeView({ sort: nextSort(view.state.sort, column) })
+  }
+
+  const createGroup = async (): Promise<void> => {
+    const name = newName.trim()
+    if (!name || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await execute('observation.group.create', { name }, crypto.randomUUID())
+      setNewName('')
+      await load(false)
+      setNotice(`已创建观察组「${name}」。`)
+    } catch (cause) {
+      setError(messageOf(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const renameGroup = async (): Promise<void> => {
+    if (editing === null || busy) return
+    const name = editName.trim()
+    if (!name) return
+    setBusy(true)
+    setError(null)
+    try {
+      await execute(
+        'observation.group.rename',
+        { groupId: editing.groupId, name, expectedRevision: editing.revision },
+        crypto.randomUUID(),
+      )
+      setEditing(null)
+      await load(false)
+      setNotice('观察组已改名。')
+    } catch (cause) {
+      setError(messageOf(cause))
+      await load(false, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeGroup = async (): Promise<void> => {
+    if (deleting === null || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await execute(
+        'observation.group.delete',
+        { groupId: deleting.groupId, expectedRevision: deleting.revision },
+        crypto.randomUUID(),
+      )
+      setDeleting(null)
+      await load(false)
+      setNotice('观察组已删除；其他关系、来源、处理记录与笔记保留。')
+    } catch (cause) {
+      setError(messageOf(cause))
+      await load(false, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const classify = async (): Promise<void> => {
+    const current = detail
+    if (current === null || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      if (current.state !== 'pending' && current.state !== 'later') {
+        const result = await execute(
+          'candidate.act',
+          {
+            action: 'reclassify',
+            items: [{ candidateId: current.candidateId, expectedRevision: current.revision }],
+          },
+          crypto.randomUUID(),
+        )
+        const results = result.results as { success?: boolean; error?: { message?: string } }[] | undefined
+        if (results?.[0]?.success !== true) {
+          throw new Error(results?.[0]?.error?.message ?? '重新归类没有生效')
+        }
+      }
+      await execute('candidate.view', { candidateId: current.candidateId }, crypto.randomUUID())
+      props.onOpenCandidate(current.securityId)
+    } catch (cause) {
+      setError(messageOf(cause))
+      await load(false, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const backToList = (): void => {
+    setDetailOpen(false)
+    requestAnimationFrame(() => {
+      if (listRef.current !== null) listRef.current.scrollTop = listScroll.current
+    })
+  }
+
+  const currentId = view?.state.currentSecurityId ?? null
+  const showList = !narrow || !detailOpen
+  const showDetail = !narrow || detailOpen
+  const selectedGroup = view?.groups.find((group) => group.groupId === view.state.groupId) ?? null
+  const stocks = view?.stocks ?? []
+
+  return (
+    <div ref={rootRef} role="region" aria-label="观察工作区" style={{ display: props.active ? 'block' : 'none' }}>
+      <div style={stack}>
+        <section style={card} aria-label="观察筛选">
+          <div style={cardHeader}>
+            <span style={cardTitle}>观察</span>
+            <span style={badge((view?.total ?? 0) > 0 ? 'ok' : 'idle')}>观察 {view?.total ?? 0} 只</span>
+            <span style={note}>{selectedGroup === null ? '全部观察股票' : `当前组：${selectedGroup.name}`}</span>
+            <span style={{ flex: 1 }} />
+            <button type="button" style={button(false)} disabled={loading || busy} onClick={() => void load()}>
+              刷新
+            </button>
+          </div>
+          {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+          {notice === null ? null : <span style={note} role="status">{notice}</span>}
+          {pendingView === null ? null : (
+            <button type="button" style={button(false)} disabled={busy}
+              onClick={() => void writeView({}, true)}>
+              核对观察位置回执
+            </button>
+          )}
+          {loading ? <span style={note}>正在读取观察列表…</span> : null}
+        </section>
+
+        <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(300px, 380px) minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
+          {showList ? (
+            <div style={stack}>
+              <section style={card} aria-label="观察组列表">
+                <div style={cardHeader}>
+                  <span style={cardTitle}>观察组</span>
+                  <span style={badge('idle')}>{view?.groups.length ?? 0} 个</span>
+                </div>
+                <ul style={list}>
+                  <li>
+                    <button type="button" style={listItem(view?.state.groupId === null)}
+                      disabled={busy}
+                      onClick={() => selectGroup(null)}>
+                      <span style={{ flex: 1 }}>全部观察股票</span>
+                      <span style={note}>{view?.total ?? 0} 只</span>
+                    </button>
+                  </li>
+                  {(view?.groups ?? []).map((group) => (
+                    <li key={group.groupId}>
+                      {editing?.groupId === group.groupId ? (
+                        <form style={row} onSubmit={(event) => {
+                          event.preventDefault()
+                          void renameGroup()
+                        }}>
+                          <input
+                            aria-label={`重命名观察组 ${group.name}`}
+                            value={editName}
+                            maxLength={30}
+                            disabled={busy}
+                            onChange={(event) => setEditName(event.target.value)}
+                            style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+                          />
+                          <button type="submit" style={button(false)} disabled={busy || !editName.trim()}>
+                            保存组名
+                          </button>
+                          <button type="button" style={button(false)} disabled={busy} onClick={() => setEditing(null)}>
+                            取消
+                          </button>
+                        </form>
+                      ) : (
+                        <div style={row}>
+                          <button type="button" style={{ ...listItem(view?.state.groupId === group.groupId), flex: 1 }}
+                            disabled={busy}
+                            onClick={() => selectGroup(group)}>
+                            <span style={{ flex: 1 }}>{group.name}{group.isDefault ? '（默认）' : ''}</span>
+                            <span style={note}>{group.memberCount} 只</span>
+                          </button>
+                          <button type="button" style={button(false)} disabled={busy}
+                            aria-label={`重命名 ${group.name}`}
+                            onClick={() => {
+                              setEditing(group)
+                              setEditName(group.name)
+                            }}>
+                            重命名
+                          </button>
+                          <button type="button" style={button(false, true)} disabled={busy}
+                            aria-label={`删除 ${group.name}`}
+                            onClick={() => setDeleting(group)}>
+                            删除
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {view !== null && view.groups.length === 0 ? (
+                  <span style={note}>还没有观察组，先新建一个，再在候选归类里加入观察。</span>
+                ) : null}
+                <form style={row} onSubmit={(event) => {
+                  event.preventDefault()
+                  void createGroup()
+                }}>
+                  <input
+                    aria-label="新观察组名称"
+                    placeholder="新观察组名称"
+                    value={newName}
+                    maxLength={30}
+                    disabled={busy}
+                    onChange={(event) => setNewName(event.target.value)}
+                    style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+                  />
+                  <button type="submit" style={button(false)} disabled={busy || !newName.trim()}>
+                    新建观察组
+                  </button>
+                </form>
+              </section>
+
+              <section style={card} aria-label="观察股票">
+                <div style={cardHeader}>
+                  <span style={cardTitle}>{selectedGroup === null ? '全部观察股票' : selectedGroup.name}</span>
+                  <span style={badge('idle')}>{stocks.length} 只</span>
+                </div>
+                <div ref={listRef} data-observation-list style={{ overflow: 'auto', maxHeight: '52vh' }}>
+                  <table aria-label="观察股票列表" style={table}>
+                    <thead>
+                      <tr>
+                        <th style={th}>
+                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={busy}
+                            onClick={() => changeSort('name')}>
+                            名称 / 代码{sortDirection(view?.state.sort ?? 'joined', 'name') === null ? '' : sortDirection(view?.state.sort ?? 'joined', 'name') === 'asc' ? ' ↑' : ' ↓'}
+                          </button>
+                        </th>
+                        <th style={th}>状态</th>
+                        <th style={th}>所属组</th>
+                        <th style={th}>
+                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={busy}
+                            onClick={() => changeSort('joined')}>
+                            加入日期{sortDirection(view?.state.sort ?? 'joined', 'joined') === 'asc' ? ' ↑' : sortDirection(view?.state.sort ?? 'joined', 'joined') === 'desc' ? ' ↓' : ''}
+                          </button>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stocks.map((stock: ObservationStock) => (
+                        <tr
+                          key={stock.securityId}
+                          data-security-id={stock.securityId}
+                          aria-selected={stock.securityId === currentId}
+                          onClick={() => selectStock(stock.securityId)}
+                          style={{ cursor: 'pointer', background: stock.securityId === currentId ? color.surface2 : undefined }}
+                        >
+                          <td style={td}>
+                            <button type="button" style={{ ...button(false), padding: 0, border: 'none', textAlign: 'left' }}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                selectStock(stock.securityId)
+                              }}>
+                              <span style={{ display: 'block' }}>{stock.name}</span>
+                              <span style={{ display: 'block', fontSize: 11, color: color.muted }}>{stock.code}</span>
+                            </button>
+                          </td>
+                          <td style={td}>
+                            <span style={badge(candidateStateTone(stock.state))}>
+                              {candidateStateLabel(stock.state, stock.viewedAt)}
+                            </span>
+                          </td>
+                          <td style={td}>
+                            <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                              {stock.groupIds.map((groupId) => (
+                                <span key={groupId} style={badge('idle')}>
+                                  {(view?.groups.find((group) => group.groupId === groupId)?.name) ?? groupId}
+                                </span>
+                              ))}
+                            </span>
+                          </td>
+                          <td style={td}>{formatDate(stock.joinedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {stocks.length === 0 ? (
+                    <p style={{ ...note, padding: 12, margin: 0, textAlign: 'center' }}>
+                      {selectedGroup === null
+                        ? '还没有观察股票；在候选归类里加入观察后就会出现在这里。'
+                        : '这个组还没有股票；切到「全部观察股票」或在候选归类里加入本组。'}
+                    </p>
+                  ) : null}
+                </div>
+              </section>
+            </div>
+          ) : null}
+
+          {showDetail ? (
+            narrow && !detailOpen ? null : detailLoading && detail === null ? (
+              <section style={card} aria-label="观察详情"><span style={note}>正在读取个股详情…</span></section>
+            ) : detail === null ? (
+              <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有观察详情">
+                <span style={note}>
+                  {stocks.length === 0 ? '当前视图还没有股票。' : '从左侧选择一只股票查看详情。'}
+                </span>
+                {narrow ? (
+                  <button type="button" style={button(false)} onClick={backToList}>返回观察列表</button>
+                ) : null}
+              </section>
+            ) : (
+              <ObservationDetailCard
+                key={detail.securityId}
+                candidate={detail}
+                busy={busy}
+                onBack={narrow ? backToList : undefined}
+                onReload={() => load(false)}
+                onFeedback={(message, isError) => {
+                  if (isError === true) setError(message)
+                  else {
+                    setError(null)
+                    setNotice(message)
+                  }
+                }}
+                onClassify={() => void classify()}
+              />
+            )
+          ) : null}
+        </div>
+        <span style={note}>
+          观察关系与候选处理状态分开保存；切组、排序或重开会恢复已保存的当前证券。
+        </span>
+      </div>
+
+      {deleting === null ? null : (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
+          <section role="dialog" aria-modal="true" aria-label="删除观察组" style={{ width: 'min(420px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong>删除观察组「{deleting.name}」？</strong>
+            <span style={note}>只删除这个组的关系；股票在其他组的归属、来源、处理记录与笔记都保留。</span>
+            <div style={{ ...row, justifyContent: 'flex-end' }}>
+              <button type="button" style={button(false)} disabled={busy} onClick={() => setDeleting(null)}>
+                取消
+              </button>
+              <button type="button" style={button(false, true)} disabled={busy} onClick={() => void removeGroup()}>
+                删除这个组
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}

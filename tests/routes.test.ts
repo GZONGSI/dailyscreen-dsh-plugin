@@ -170,6 +170,26 @@ test('跨源写请求被拒绝，同源照常放行', async () => {
   assert.equal(sameOrigin.status, 200)
 })
 
+test('观察与证券查找读取路由保持只读并校验参数', async () => {
+  reads.length = 0
+  const groups = await fetch(url('/observation/groups'))
+  assert.equal(groups.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'observation.groups', input: undefined })
+
+  const view = await fetch(url('/observation'))
+  assert.equal(view.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'observation.view', input: undefined })
+
+  const search = await fetch(url('/search?q=%E5%B9%B3%E5%AE%89&limit=5'))
+  assert.equal(search.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'security.search', input: { query: '平安', limit: 5 } })
+
+  const missing = await fetch(url('/search'))
+  assert.equal(missing.status, 400)
+  const invalid = await fetch(url('/search?q=x&limit=21'))
+  assert.equal(invalid.status, 400)
+})
+
 test('内部错误码映射到可区分的外部状态', async () => {
   executeFailure = new CoreClientError('not-ready', '运行准备未通过')
   try {

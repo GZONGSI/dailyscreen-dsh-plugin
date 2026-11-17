@@ -183,6 +183,20 @@ class StorageTest(unittest.TestCase):
         }
         self.assertIn("candidate_history", tables)
         self.assertIn("classification_view", tables)
+        self.assertIn("observation_groups", tables)
+        self.assertIn("observation_view", tables)
+        self.assertIn("notes", tables)
+        membership_columns = {
+            row[1] for row in storage.connection.execute("PRAGMA table_info(observation_memberships)")
+        }
+        self.assertIn("created_at", membership_columns)
+        default_group = storage.connection.execute(
+            "SELECT name, is_default FROM observation_groups WHERE group_id = 'default'"
+        ).fetchone()
+        self.assertEqual((default_group["name"], default_group["is_default"]), ("默认观察组", 1))
+        self.assertEqual(
+            storage.connection.execute("SELECT COUNT(*) FROM observation_view").fetchone()[0], 1
+        )
 
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)

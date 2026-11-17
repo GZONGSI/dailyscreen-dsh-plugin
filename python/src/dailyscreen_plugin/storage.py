@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SCHEMA_V1 = (
     """
@@ -228,6 +228,54 @@ _SCHEMA_V8 = (
     )""",
 )
 
+#: schema 9：观察组、成员加入时间、观察浏览位置与个股笔记。
+#:
+#: 组只有创建、改名与删除：删除组只移除该组关系，不影响其他组、候选处理状态、
+#: 来源、处理记录与笔记。组版本在改名和成员变化时推进，跨入口保存关系时据此识别
+#: 过期操作。观察浏览位置与候选归类各自保存，读取不改变位置。
+_SCHEMA_V9 = (
+    """
+    CREATE TABLE observation_groups (
+      group_id    TEXT PRIMARY KEY,
+      name        TEXT NOT NULL,
+      is_default  INTEGER NOT NULL DEFAULT 0,
+      revision    INTEGER NOT NULL DEFAULT 0,
+      created_at  TEXT NOT NULL DEFAULT '',
+      updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE UNIQUE INDEX observation_groups_name ON observation_groups (name)",
+    "INSERT INTO observation_groups (group_id, name, is_default, revision)"
+    " VALUES ('default', '默认观察组', 1, 0)",
+    # 兼容 schema 8 里只有两列的关系：旧行没有加入时间，保留关系并补空时间。
+    "ALTER TABLE observation_memberships ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+    # schema 8 没有组表；旧关系里的组标识按原样补成组，避免已有关系在升级后消失。
+    "INSERT OR IGNORE INTO observation_groups (group_id, name, is_default, revision)"
+    " SELECT DISTINCT group_id, group_id, 0, 0 FROM observation_memberships",
+    """
+    CREATE TABLE observation_view (
+      id                   INTEGER PRIMARY KEY CHECK (id = 1),
+      group_id             TEXT,
+      sort                 TEXT NOT NULL DEFAULT 'joined',
+      current_security_id  TEXT,
+      navigation_revision  INTEGER NOT NULL DEFAULT 0,
+      updated_at           TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "INSERT INTO observation_view (id) VALUES (1)",
+    """
+    CREATE TABLE notes (
+      note_id     TEXT PRIMARY KEY,
+      security_id TEXT NOT NULL,
+      body        TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      updated_at  TEXT NOT NULL,
+      revision    INTEGER NOT NULL DEFAULT 1
+    )
+    """,
+    "CREATE INDEX notes_security ON notes (security_id, updated_at DESC, note_id DESC)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -236,6 +284,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     6: _SCHEMA_V6,
     7: _SCHEMA_V7,
     8: _SCHEMA_V8,
+    9: _SCHEMA_V9,
 }
 
 

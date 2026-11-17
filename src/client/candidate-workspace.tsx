@@ -46,6 +46,8 @@ const DEFAULT_FILTERS: CandidateFilters = { importDate: null, selectionKinds: ['
 
 export interface CandidateWorkspaceProps {
   active: boolean
+  /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
+  refreshToken?: number
   onGoImport: () => void
 }
 
@@ -189,7 +191,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   React.useEffect(() => {
     if (!props.active) return
     void load()
-  }, [props.active, load])
+  }, [props.active, props.refreshToken, load])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -756,7 +758,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 maxLength={MAX_CANDIDATE_SEARCH_CHARS}
                 onChange={(event) => setSearch(event.target.value)}
               />
-              <button type="submit" style={button(false)} disabled={busy}>
+              <button type="submit" style={button(false)} disabled={busy} aria-label="查找候选">
                 查找
               </button>
               {queue?.search ? (
@@ -959,6 +961,14 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
                 onBack={narrow ? backToList : undefined}
+                onReload={() => load(false)}
+                onFeedback={(message, error) => {
+                  if (error === true) setError(message)
+                  else {
+                    setError(null)
+                    setNotice(message)
+                  }
+                }}
               />
             )
           ) : null}
