@@ -316,6 +316,38 @@ class RetryTest(ImportTestBase):
         self.assertIn("用新的请求重新选择同一份文件", error.message)
         self.assertEqual(self.batches()["total"], 1)
 
+    def test_batch_actions_refuse_a_replaced_archive(self) -> None:
+        for action, filename, expected_status in (
+            ("resolve", "two-code-columns.xlsx", "awaiting_selection"),
+            ("retry", "formula-no-cache.xlsx", "rejected"),
+        ):
+            with self.subTest(action=action):
+                submitted = submit(
+                    self.core, f"original-{action}",
+                    [declaration(filename, stage(self.core, xlsx(filename)), kind="xlsx")],
+                )
+                batch = submitted["result"]["sources"][0]
+                archive = self.core.data_dir / "imports" / batch["sourceRef"]
+                archive.write_bytes(xlsx("wencai-new-high-120d.xlsx"))
+                request_id = f"replaced-{action}"
+                choice = {"columnIndex": 0} if action == "resolve" else {}
+                error = conflict(
+                    self, lambda: self.core.execute(
+                        request_id, "web-panel",
+                        {"name": f"import.{action}", "input": {"batchId": batch["batchId"], **choice}},
+                    ),
+                )
+                self.assertIn("用新的请求重新选择同一份文件", error.message)
+                detail = self.core.read("import.batch", {"batchId": batch["batchId"]})
+                self.assertEqual(detail["status"], expected_status)
+                self.assertEqual(detail["sourceDigest"], batch["sourceDigest"])
+                self.assertEqual(detail["stocks"], [])
+                conflict(
+                    self, lambda: self.core.receipt(request_id),
+                    protocol.ERR_RECEIPT_NOT_FOUND,
+                )
+        self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
+
 
 class DraftTest(ImportTestBase):
     def draft(self) -> dict:
@@ -446,6 +478,14 @@ class DraftTest(ImportTestBase):
         self.assertEqual(source["status"], "published")
         self.assertEqual(source["counts"]["recognized"], 3)
         self.assertEqual(self.core.read("candidate.queue", {})["total"], 3)
+
+
+    def test_handoff_request_ids_with_a_shared_prefix_are_distinct(self) -> None:
+        prefix = "query-session-" * 5
+        first = self.handoff(f"{prefix}-first", ["000001"])["result"]["handoff"]
+        second = self.handoff(f"{prefix}-second", ["600519"])["result"]["handoff"]
+        self.assertNotEqual(first["handoffId"], second["handoffId"])
+        self.assertEqual(self.draft()["handoff"]["handoffId"], second["handoffId"])
 
 
 if __name__ == "__main__":

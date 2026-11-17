@@ -10,6 +10,7 @@
 import * as React from 'react'
 
 import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode } from '../contracts/api.ts'
+import type { Command } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack } from './theme.ts'
@@ -20,7 +21,7 @@ export interface ImportDraftProps {
   /** 有提交在途或结果未知时，草稿不能再提交（避免混用身份）。 */
   submitBlocked: boolean
   /** 用户明确提交草稿：把它作为文本来源走正常导入。 */
-  onSubmitDraft: (body: string) => Promise<void>
+  onSubmitDraft: (body: string) => Promise<boolean>
 }
 
 function formatStamp(value: string): string {
@@ -28,15 +29,28 @@ function formatStamp(value: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString()
 }
 
+interface DraftEditor {
+  view: DraftResponse | null
+  base: DraftResponse['draft']
+  body: string
+}
+
+interface DraftWrite {
+  requestId: string
+  command: Command
+  message: string
+}
+
 /** 草稿卡：编辑、保存、处理交接、明确提交。 */
 export function ImportDraft(props: ImportDraftProps): React.ReactElement {
-  const [view, setView] = React.useState<DraftResponse | null>(null)
-  const [body, setBody] = React.useState('')
-  const [dirty, setDirty] = React.useState(false)
+  const [{ view, base, body }, setEditor] = React.useState<DraftEditor>({ view: null, base: null, body: '' })
   const [working, setWorking] = React.useState(false)
+  const [unconfirmed, setUnconfirmed] = React.useState<DraftWrite | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const alive = React.useRef(true)
+  const writeInFlight = React.useRef(false)
+  const loadId = React.useRef(0)
 
   React.useEffect(() => {
     alive.current = true
@@ -45,73 +59,95 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
     }
   }, [])
 
-  const revision = view?.draft?.revision ?? 0
+  const revision = base?.revision ?? 0
+  const dirty = body !== (base?.body ?? '')
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (discardEdits = false) => {
+    const id = ++loadId.current
+    const next = await api.fetchDraft()
+    if (!alive.current || id !== loadId.current) return
+    setEditor((current) => {
+      if (!discardEdits && current.body !== (current.base?.body ?? '')) {
+        return { ...current, view: next }
+      }
+      return { view: next, base: next.draft, body: next.draft?.body ?? '' }
+    })
+  }, [])
+
+  const refresh = React.useCallback(async (discardEdits = false) => {
+    if (writeInFlight.current) return
     try {
-      const next = await api.fetchDraft()
-      if (!alive.current) return
-      setView(next)
-      setBody(next.draft?.body ?? '')
-      setDirty(false)
-      setError(null)
+      await load(discardEdits)
     } catch (cause) {
       if (alive.current) setError(messageOf(cause))
     }
-  }, [])
+  }, [load])
 
   React.useEffect(() => {
-    if (props.active) void load()
-  }, [props.active, load])
+    if (props.active) void refresh()
+  }, [props.active, refresh])
 
   const onEdit = (value: string): void => {
-    setBody(value)
-    setDirty(value !== (view?.draft?.body ?? ''))
+    setEditor((current) => ({ ...current, body: value }))
     setNotice(null)
   }
 
-  const save = async (nextBody: string, message: string): Promise<void> => {
+  const write = async (operation: DraftWrite, recovering = false): Promise<void> => {
+    if (writeInFlight.current) return
+    writeInFlight.current = true
+    ++loadId.current
     setWorking(true)
     setError(null)
+    setNotice(null)
+    let committed = false
     try {
-      await api.execute(crypto.randomUUID(), {
-        name: 'import.draft.write',
-        input: { body: nextBody, expectedRevision: revision },
-      })
-      await load()
-      if (alive.current) setNotice(message)
+      const receipt = recovering ? await api.fetchReceipt(operation.requestId) : null
+      if (receipt === null) await api.execute(operation.requestId, operation.command)
+      committed = true
+      await load(true)
+      if (alive.current) {
+        setUnconfirmed(null)
+        setNotice(operation.message)
+      }
     } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
+      if (!alive.current) return
+      if (!committed && cause instanceof api.ApiFailure && (cause.rejected || cause.code === 'not-found')) {
+        setUnconfirmed(null)
+        setError(messageOf(cause))
+      } else {
+        setUnconfirmed(operation)
+        const state = committed ? '写入已确认，暂时读不到最新草稿' : '写入结果未知'
+        setError(`${state}：${messageOf(cause)}。请点「核对回执并重试」。`)
+      }
     } finally {
+      writeInFlight.current = false
       if (alive.current) setWorking(false)
     }
   }
 
-  const applyHandoff = async (mode: HandoffMode): Promise<void> => {
+  const save = (nextBody: string, message: string): void => {
+    void write({
+      requestId: crypto.randomUUID(),
+      command: { name: 'import.draft.write', input: { body: nextBody, expectedRevision: revision } },
+      message,
+    })
+  }
+
+  const applyHandoff = (mode: HandoffMode): void => {
     const handoff = view?.handoff
     if (handoff === null || handoff === undefined) return
-    setWorking(true)
-    setError(null)
-    try {
-      await api.execute(crypto.randomUUID(), {
+    void write({
+      requestId: crypto.randomUUID(),
+      command: {
         name: 'import.draft.apply',
         input: { handoffId: handoff.handoffId, mode, expectedRevision: revision },
-      })
-      await load()
-      if (alive.current) {
-        setNotice(
-          mode === 'keep'
-            ? '已保留当前编辑，这次交接没有改动草稿。'
-            : mode === 'append'
-              ? '已把交接里的代码追加到草稿。'
-              : '已用交接的代码替换草稿。',
-        )
-      }
-    } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
-    } finally {
-      if (alive.current) setWorking(false)
-    }
+      },
+      message: mode === 'keep'
+        ? '已保留当前编辑，这次交接没有改动草稿。'
+        : mode === 'append'
+          ? '已把交接里的代码追加到草稿。'
+          : '已用交接的代码替换草稿。',
+    })
   }
 
   const submit = async (): Promise<void> => {
@@ -119,8 +155,8 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
     setWorking(true)
     setError(null)
     try {
-      await props.onSubmitDraft(body)
-      if (alive.current) setNotice('已按草稿内容提交导入；候选只会在这次提交发布后出现。')
+      const submitted = await props.onSubmitDraft(body)
+      if (alive.current && submitted) setNotice('已按草稿内容提交导入；候选只会在这次提交发布后出现。')
     } catch (cause) {
       if (alive.current) setError(messageOf(cause))
     } finally {
@@ -128,7 +164,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
     }
   }
 
-  const busy = working || props.submitBlocked
+  const busy = working || props.submitBlocked || unconfirmed !== null
   const handoff = view?.handoff ?? null
   const tooLong = body.length > MAX_DRAFT_CHARS
   const lineCount = body.split('\n').filter((line) => line.trim() !== '').length
@@ -137,15 +173,15 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
     <section style={card}>
       <div style={cardHeader}>
         <span style={cardTitle}>代码草稿</span>
-        {view?.draft === null || view?.draft === undefined ? (
+        {base === null ? (
           <span style={badge('idle')}>还没有草稿</span>
         ) : (
           <span style={badge('ok')}>修订 {revision}</span>
         )}
         {dirty ? <span style={badge('warn')}>有未保存的修改</span> : null}
         <span style={note}>{lineCount} 行</span>
-        {view?.draft === null || view?.draft === undefined ? null : (
-          <span style={note}>保存于 {formatStamp(view.draft.updatedAt)}</span>
+        {base === null ? null : (
+          <span style={note}>保存于 {formatStamp(base.updatedAt)}</span>
         )}
       </div>
       <span style={note}>
@@ -182,6 +218,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
 
       <textarea
         value={body}
+        readOnly={working || unconfirmed !== null}
         onChange={(event) => onEdit(event.target.value)}
         spellCheck={false}
         rows={8}
@@ -205,7 +242,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         <button
           type="button"
           style={button(true)}
-          disabled={busy || tooLong || (!dirty && view?.draft !== null && view?.draft !== undefined)}
+          disabled={busy || tooLong || (!dirty && base !== null)}
           onClick={() => void save(body, '草稿已保存。')}
         >
           保存草稿
@@ -226,15 +263,24 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
           style={button(false)}
           disabled={busy || !dirty}
           onClick={() => {
-            void load()
+            setError(null)
+            void refresh(true)
             setNotice(null)
           }}
         >
           放弃修改
         </button>
-        <button type="button" style={button(false)} disabled={busy} onClick={() => void load()}>
+        <button type="button" style={button(false)} disabled={busy} onClick={() => {
+          setError(null)
+          void refresh()
+        }}>
           刷新草稿
         </button>
+        {unconfirmed === null ? null : (
+          <button type="button" style={button(true)} disabled={working} onClick={() => void write(unconfirmed, true)}>
+            核对回执并重试
+          </button>
+        )}
       </div>
       {tooLong ? <p style={errorText}>草稿最多 {MAX_DRAFT_CHARS} 个字符，请删减后再保存。</p> : null}
       {lineCount > MAX_CODE_LINES ? (

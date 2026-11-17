@@ -24,7 +24,7 @@ Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助
 
 用户已确认豁免独立 Electron 窗口、`userData` 与单实例锁隔离、多用户或干净机器安装、Electron 主进程的更新与退出检查，以及隔离浏览器逐页交互。实际 Web 和桌面窗口按各工单验收代表性流程。实测背景与操作步骤见[开发说明](development.md)。
 
-2026-11-16 按这个常设例外在日用 Electron 实例上完整做过一次窗口级验收（工单 02_1）：安装、面板与真实调用、两份固定 CSV 的提交与批次明细、候选队列，以及停用→重新启用的即时变化（侧栏条目、路由 401 ↔ 404、worker 退出并撤掉 `worker.lock`）。记录见[开发说明](development.md#在当前实例上开发与验收插件常驻安装)。仍未覆盖：中断后的「未完成的提交」界面（故障注入只在隔离环境做，正式插件不提供崩溃入口）与 Electron 主进程侧的更新/退出检查。工单 02_2 的批次内确认、补录与草稿目前只有两端隔离核对（桌面宿主＋真实浏览器）；把新包装进日用 `desktop` Profile 要经过插件管理器，而本轮在同一套插件管理器上撞到 pnpm 崩溃（见下节），所以日用实例保持上一轮安装与数据、未做窗口级回放。
+2026-11-16 按这个常设例外在日用 Electron 实例上完整做过一次窗口级验收（工单 02_1）：安装、面板与真实调用、两份固定 CSV 的提交与批次明细、候选队列，以及停用→重新启用的即时变化（侧栏条目、路由 401 ↔ 404、worker 退出并撤掉 `worker.lock`）。记录见[开发说明](development.md#在当前实例上开发与验收插件常驻安装)。仍未覆盖中断后的「未完成的提交」界面和 Electron 主进程侧的更新/退出检查。工单 02_2 已在两端隔离环境通过官方安装并用真实浏览器核对业务流程，日用窗口的确认、补录和草稿由 02/08 汇总验收。
 
 宿主与依赖按验证组合锁定，安装预构建包；不要用强制版本豁免掩盖不兼容。实际命令、包名与入口 id 见 `docs/development.md`。
 
@@ -47,9 +47,13 @@ DSH 本身仍在持续开发，宿主缺陷和版本回归也是排障对象。�
 
 上游建议先在隔离环境验证。若属于 DSH 缺陷，优先采用已验证的官方修复或必要的小范围兼容处理，保留本地复现与依据；宿主版本变更继续按锁定及兼容验证流程处理，保持日用环境不变。
 
-### 已知：插件管理器在本机隔离 profile 里装不上（2026-11-16）
+### Windows 下 pnpm 12.3.4 安装崩溃（2026-11-17）
 
-在隔离 profile 里运行 `dsh plugin add/remove`（内部调用 pnpm 12.3.4）会直接崩溃：退出码 `0xC000001D`（非法指令），pnpm 日志停在 `fetching`/`fetched` 之后；同一个 profile 里 `pnpm install` 也一样，而把**同一个 tarball** 装进空目录能成功。表现是"装完还是旧代码"（旧依赖登记还在、pnpm 认为 lockfile 已是最新）或"卸载后依赖仍在"，一开始很容易误判成插件缺陷。两个核对脚本因此按内容摘要复制 tarball 再安装（新 specifier 才会让 pnpm 重新解析），并在插件管理器失败时把同一个 tarball 解到 profile 的 `node_modules`、登记依赖与 bundle 条目，停用同样兜底移除；脚本会核对装进去的版本与 tarball 一致。这只是测试运行根的兜底，不涉及宿主源码；日用实例的安装仍走插件管理器，若同样失败会在`docs/development.md` 的窗口验收记录里写明。
+本机 npm 安装的 `dsh` 从 PATH 调用原生 `pnpm.exe` 12.3.4。DSH Profile 使用 `nodeLinker: hoisted`，安装或卸载会以 `0xC000001D` 退出。最小复现只需要一个空项目、同一个插件 tarball 和全新存储目录。原生 12.3.4 在 `hoisted` 下复现，在 `isolated` 下成功。官方桌面版随附的 pnpm 11.28.5 在同样的 `hoisted` 配置下成功。
+
+两套隔离脚本优先通过锁定版本的官方桌面 CLI 执行 `plugin add/remove`，使用随附 pnpm 和原有 Profile 布局。Windows 上可从安装目录直接调用 `resources/runtime/cli/bin/dsh.cmd`。没有匹配版本的桌面安装时，Web 脚本使用 npm CLI 和 PATH 中的 pnpm。安装结束后核对依赖登记指向候选 tarball，并逐文件比对包内容。两端正式验证均通过，日志为 `.local/verify-host-022-official-install.log` 和 `.local/verify-desktop-022-official-install.log`。[官方随附 CLI 说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/README.md#bundled-command-runtime)
+
+同版本 [DSH #13492](https://github.com/deepseek-ai/deepseek-harness/discussions/13492) 记录的是更新后随附 pnpm 文件缺失。本机随附文件存在。上游 [pnpm #15362](https://github.com/pnpm/pnpm/issues/15362) 记录了 Windows 原生 pnpm 处理 DSH Profile 配置时另一种退出码。本机按上述最小复现和退出码归因。
 
 ## 插件共存与自身错误
 
@@ -77,7 +81,7 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 导入恢复的当前证据（工单 02_1）：`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍——受理后首批落库前、批次之间、业务事实与回执已提交但响应未到达；中断由 `python/tests/support/crash_worker.py` 在进程内直接退出模拟，随后用**同一数据目录重启真实 worker**，按原 `requestId` 读回或续跑。用例覆盖上传暂存已正常清理（受理时已复制原件并删除暂存）、跨日重试沿用首次受理的北京时间导入日、批次与每日入选不重复、回执内容一致，以及单份原件被外部改写时只有该来源落 `rejected`/`source-corrupt`、另一份照常发布；同名同内容重新上传仍是 `replayed`。`host:verify` 与 `desktop:verify` 再用正式 HTTP 入口提交两份固定 CSV，并由真实浏览器完成选择/移除/提交/点开历史批次/进入候选队列。
 
-工单 02_2 的批次内确认与草稿沿用同一套证据：`python/tests/test_import_selection.py` 在真实 Core 上覆盖文本/XLSX/链接来源、待选择选项与最小预览、先选工作表再选代码列、补录链接代码沿用原导入日、确定性与环境性失败的不同重试口径、表格来源拒绝补录、草稿修订冲突与交接的替换/追加/保留及"新交接取代未处理的那次"；`test_import_recovery.py` 另用真实 worker 在**重开同一数据目录**后完成工作表/代码列确认、链接补录、原件恢复可读后的重试，以及草稿与交接重启后的读写，并确认"保存草稿/处理交接"不产生候选、只有明确提交才发布。`host:verify`/`desktop:verify` 再经正式 HTTP 入口一次提交五个来源（纯代码文本、真实 XLSX、多工作表+多代码列 XLSX、链接、公式无缓存）并完成确认与重试，真实浏览器点完同一路径（含粘贴文本/链接入口、稍后处理、草稿保存、交接追加与明确提交）。
+工单 02_2 通过正式 HTTP 入口混合提交五个来源，再调用 `POST /retry` 重开同一数据目录并核对 worker PID 变化，随后按原批次、原导入日完成确认或重试，并读回逐股结果与回执。浏览器从文件选择器加入 XLSX，与文本和链接一起提交，并在提交和草稿保存已落库后模拟响应中断，核对原回执、工作区解锁以及独立待提交来源仍在。真实 worker 另核对原件被替换时拒绝确认与重试，以及链接原件恢复可读后回到待补录。
 
 破坏宿主的场景使用独立测试 fixture，不给正式插件加公开“崩溃按钮”。实际假死不一定触发官方恢复对话框，也不保证有完整崩溃报告；需要宿主外部的停止与配置恢复路径。
 

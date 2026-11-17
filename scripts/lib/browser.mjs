@@ -17,6 +17,7 @@ import {
   SAMPLE_POOL,
   SAMPLE_WATCHLIST,
   SAMPLE_XLSX_FORMULA,
+  SAMPLE_XLSX_REAL,
   SAMPLE_XLSX_SHEETS,
 } from './import-check.mjs'
 
@@ -276,11 +277,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     // 不受历史批次列表里同名文件的影响。
     const waitForPendingCount = (count) => waitForText(`提交导入（${count} 个来源）`, 30_000)
 
-    const pickFile = async (filePath) => {
+    const pickFile = async (...files) => {
       const objectId = await evaluateHandle(`document.querySelector('input[type=file]')`)
       assert(objectId !== null, `${label}：面板上有文件选择入口`)
       if (objectId === null) return false
-      await session.send('DOM.setFileInputFiles', { files: [filePath], objectId }, sessionId)
+      await session.send('DOM.setFileInputFiles', { files, objectId }, sessionId)
       return true
     }
 
@@ -573,6 +574,24 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('读取方式'))
         return cards.length === 0 ? null : cards[cards.length - 1].innerText
       })()`)
+    const dropCommittedResponse = (commandName) =>
+      evaluate(`(() => {
+        const fetchOriginal = window.fetch
+        window.__dailyscreenDroppedResponse = null
+        window.fetch = async (...args) => {
+          const response = await fetchOriginal.apply(window, args)
+          if (String(args[0]) === '/dailyscreen/api/execute' && response.ok &&
+              JSON.parse(args[1].body).command.name === ${JSON.stringify(commandName)}) {
+            const result = await response.clone().json()
+            if (result.status === 'committed') {
+              window.fetch = fetchOriginal
+              window.__dailyscreenDroppedResponse = result
+              throw new TypeError('测试：丢弃已提交响应')
+            }
+          }
+          return response
+        }
+      })()`)
 
     // 三个来源方式各自的输入：粘贴文本与链接都能加入待提交，再逐项移除。
     const textTab = await clickButton('粘贴文本')
@@ -593,6 +612,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       30_000,
     )
     assert(textCleared === true, `${label}：移除后待提交列表为空`)
+    await setTextArea('textarea[aria-label="粘贴文本"]', '000001\n600519')
+    const readdedText = await clickButton('加入待提交')
+    assert(readdedText === 'clicked' && (await waitForPendingCount(1)), `${label}：重新把粘贴代码留在待提交列表`)
 
     const linkTab = await clickButton('链接')
     assert(linkTab === 'clicked', `${label}：可以切到「链接」方式（${linkTab}）`)
@@ -608,65 +630,34 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const addedLink = await clickButton('加入待提交')
     assert(addedLink === 'clicked', `${label}：链接可以加入待提交（${addedLink}）`)
     const linkPending = await poll(
-      () => evaluate(`document.body.innerText.includes('问财链接') && document.body.innerText.includes('提交导入（1 个来源）')`),
+      () => evaluate(`document.body.innerText.includes('问财链接') && document.body.innerText.includes('提交导入（2 个来源）')`),
       30_000,
     )
     assert(linkPending === true, `${label}：链接作为链接来源进入待提交列表`)
-    const removedLink = await clickButton('移除')
-    assert(removedLink === 'clicked', `${label}：可以移除刚加入的链接来源（${removedLink}）`)
-    const linkCleared = await poll(
-      () => evaluate(`document.body.innerText.includes('提交导入（0 个来源）')`),
-      30_000,
-    )
-    assert(linkCleared === true, `${label}：移除后待提交列表为空`)
     const fileTab = await clickButton('文件')
     assert(fileTab === 'clicked', `${label}：可以切回「文件」方式（${fileTab}）`)
 
-    // 一份多工作表 + 多代码列的 XLSX、一份链接来源和一份公式无缓存的 XLSX：经正式入口提交。
+    // 真实选择 XLSX 文件，与已经加入的文本和链接一起通过面板提交。
     const chainName = path.basename(SAMPLE_XLSX_SHEETS)
     const formulaName = path.basename(SAMPLE_XLSX_FORMULA)
-    const stageBytes = async (name, kind, bytes) =>
-      requestBytes(
-        origin,
-        `/dailyscreen/api/staging?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`,
-        bytes,
-        cookie,
-      )
-    const chainStaged = await stageBytes(chainName, 'xlsx', readFileSync(SAMPLE_XLSX_SHEETS))
-    const formulaStaged = await stageBytes(formulaName, 'xlsx', readFileSync(SAMPLE_XLSX_FORMULA))
-    const linkStaged = await stageBytes('问财链接', 'link', Buffer.from(SAMPLE_LINK, 'utf8'))
-    assert(
-      [chainStaged, formulaStaged, linkStaged].every((staged) => staged.status === 200),
-      `${label}：确认用的三个来源已上传到暂存（${[chainStaged.status, formulaStaged.status, linkStaged.status].join('/')}）`,
-    )
-    const confirmRequestId = `browser-confirm-${Date.now()}`
-    const confirmSubmit = await requestJson(
-      origin,
-      '/dailyscreen/api/execute',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          requestId: confirmRequestId,
-          command: {
-            name: 'import.submit',
-            input: {
-              sources: [
-                { kind: 'xlsx', name: chainName, stagingId: chainStaged.body?.stagingId },
-                { kind: 'link', name: '问财链接', stagingId: linkStaged.body?.stagingId },
-                { kind: 'xlsx', name: formulaName, stagingId: formulaStaged.body?.stagingId },
-              ],
-            },
-          },
-        }),
-      },
-      cookie,
-    )
-    const confirmSources = confirmSubmit.body?.result?.sources ?? []
-    assert(
-      confirmSources.length === 3,
-      `${label}：确认用的三个来源已受理（${confirmSources.length || confirmSubmit.body?.error?.code}）`,
-    )
+    const selectedWorkbooks = await pickFile(SAMPLE_XLSX_REAL, SAMPLE_XLSX_SHEETS, SAMPLE_XLSX_FORMULA)
+    assert(selectedWorkbooks && (await waitForPendingCount(5)), `${label}：从面板选择三份 XLSX 后共有五个待提交来源`)
+    await dropCommittedResponse('import.submit')
+    const confirmSubmit = await clickButton('提交导入（5 个来源）')
+    assert(confirmSubmit === 'clicked', `${label}：通过面板一次提交文本、链接和三份 XLSX`)
+    const unknown = await waitForText('用原 requestId 重试（5 个来源）')
+    assert(unknown === true, `${label}：服务已提交但响应丢失时显示原请求重试`)
+    const retriedImport = await clickButton('用原 requestId 重试（5 个来源）')
+    assert(retriedImport === 'clicked' && (await waitForPendingCount(0)), `${label}：原回执核对成功后清空这次提交并解锁`)
+    const captured = await evaluate('window.__dailyscreenDroppedResponse')
+    const recovered = await requestJson(origin, `/dailyscreen/api/receipt?requestId=${captured?.requestId}`, undefined, cookie)
+    const confirmSources = recovered.body?.result?.sources ?? []
+    assert(confirmSources.length === 5, `${label}：原回执保留五个批次（${confirmSources.length}）`)
     const confirmByName = new Map(confirmSources.map((source) => [source.name, source]))
+    assert(
+      confirmByName.get(path.basename(SAMPLE_XLSX_REAL))?.counts?.recognized === 100,
+      `${label}：文件入口上传的真实问财工作簿识别出 100 只证券`,
+    )
     const chainBatch = confirmByName.get(chainName)
     const linkBatch = confirmByName.get('问财链接')
     const formulaBatch = confirmByName.get(formulaName)
@@ -780,9 +771,20 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     // 代码草稿：保存、接收交接（由用户决定）、明确提交后才发布。
     const draftTyped = await setTextArea('textarea[aria-label="代码草稿正文"]', '000001\n600519')
     assert(draftTyped === '000001\n600519', `${label}：可以在草稿里编辑代码（${draftTyped}）`)
+    const leftDraft = await clickButton('候选归类')
+    const returnedToDraft = await clickButton('导入')
+    assert(leftDraft === 'clicked' && returnedToDraft === 'clicked', `${label}：切到候选再返回草稿`)
+    const refreshedDraft = await clickButton('刷新草稿')
+    assert(refreshedDraft === 'clicked', `${label}：编辑时可以刷新草稿与交接`)
+    await dropCommittedResponse('import.draft.write')
     const draftSaved = await clickButton('保存草稿')
     assert(draftSaved === 'clicked', `${label}：草稿可以保存（${draftSaved}）`)
-    // 保存的完成标志是保存后的提示，不是修订号本身（修订号在保存请求返回前就已经显示）。
+    const draftWriteUnknown = await waitForText('写入结果未知')
+    assert(draftWriteUnknown === true, `${label}：保存后的响应丢失时保留草稿写入身份`)
+    const preservedDraft = await textAreaValue('textarea[aria-label="代码草稿正文"]')
+    assert(preservedDraft === draftTyped, `${label}：切回及刷新均保留未保存的编辑`)
+    const draftRecovered = await clickButton('核对回执并重试')
+    assert(draftRecovered === 'clicked', `${label}：可以按原身份核对保存回执`)
     const savedShown = await poll(() => evaluate(`document.body.innerText.includes('草稿已保存')`), 30_000)
     assert(savedShown === true, `${label}：保存后显示草稿修订号与保存结果`)
     const revisionShown = await evaluate(`/修订 \\d+/.test(document.body.innerText)`)
@@ -817,18 +819,17 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     assert(draftMerged !== null, `${label}：追加后草稿包含交接的代码且没有重复行（${JSON.stringify(draftAfter)}）`)
     const queueBeforeDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
     const pinganBefore = (queueBeforeDraft.body?.items ?? []).find((item) => item.code === '000001')
+    await clickButton('粘贴文本')
+    await setTextArea('textarea[aria-label="粘贴文本"]', '600000')
+    const addedUnrelated = await clickButton('加入待提交')
+    assert(addedUnrelated === 'clicked' && (await waitForPendingCount(1)), `${label}：先留一份独立来源待提交`)
+    await dropCommittedResponse('import.submit')
     const draftSubmitted = await clickButton('提交草稿')
     assert(draftSubmitted === 'clicked', `${label}：可以明确提交草稿（${draftSubmitted}）`)
-    // 草稿卡自己的成功提示是这次提交真的发出去并拿到确定结果的标志。
-    const draftPublished = await poll(
-      () => evaluate(`document.body.innerText.includes('已按草稿内容提交导入')`),
-      60_000,
-    )
-    if (draftPublished !== true) {
-      const panelText = await evaluate(`document.body.innerText`)
-      console.log(`   · 提交草稿失败时面板末尾：${String(panelText).slice(-700).replace(/\n/g, ' ⏎ ')}`)
-    }
-    assert(draftPublished === true, `${label}：提交草稿后停在导入结果页并给出提交结果`)
+    const draftImportUnknown = await waitForText('用原 requestId 重试（1 个来源）')
+    assert(draftImportUnknown === true, `${label}：草稿提交丢失响应后锁定原请求`)
+    const draftRetry = await clickButton('用原 requestId 重试（1 个来源）')
+    assert(draftRetry === 'clicked' && (await waitForPendingCount(1)), `${label}：找回草稿回执并保留独立待提交来源`)
     const queueAfterDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
     const pinganAfter = (queueAfterDraft.body?.items ?? []).find((item) => item.code === '000001')
     assert(

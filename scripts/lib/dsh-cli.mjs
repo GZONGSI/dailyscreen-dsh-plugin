@@ -4,21 +4,38 @@
  * Web 与桌面两个核对脚本共用这一份；差异（Home、profile 名、env）由参数注入。
  * 规则：插件包必须是 `.local/pkgs` 里打好的 tarball——用仓库目录装会掩盖打包问题。
  *
- * 安装细节：pnpm 对同一个 `file:` 路径不会重新复制内容（即使 tarball 内容变了），
- * 而且 `plugin remove` 在 profile 里可能失败；直接 add 会让旧版代码继续生效。因此这里
- * 先把 tarball 复制成带内容摘要的文件名，再按这个新路径安装——新的 specifier 才会让
- * pnpm 重新解析并复制新代码，装完后还会核对 profile 里记录的确实是这个摘要。
+ * 包管理优先使用同版本官方桌面 CLI 自带的 pnpm，避开本机 PATH 上的 pnpm 12 崩溃。
+ * 给候选包使用带摘要的文件名，让包管理器重新解析变化后的 tarball。
  */
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
-import { dshCliEntry } from './isolation.mjs'
+import { assertInsideDev, dshCliEntry } from './isolation.mjs'
+import { asarHas, readAsarText } from '../asar-index.mjs'
+
+export function desktopInstallRoot() {
+  return process.env.DAILYSCREEN_DESKTOP_ROOT ?? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness')
+}
+
+function bundledPluginCli(dshVersion) {
+  if (process.platform !== 'win32') return null
+  const root = desktopInstallRoot()
+  const executable = path.join(root, 'DeepSeek Harness.exe')
+  const asar = path.join(root, 'resources', 'app.asar')
+  const innerEntry = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
+  if (!existsSync(executable) || !existsSync(asar) || !asarHas(asar, innerEntry)) return null
+  if (JSON.parse(readAsarText(asar, 'dsh/package.json')).version !== dshVersion) return null
+  // 按已锁定版本的 resources/runtime/cli/bin/dsh.cmd 调用，保留独立参数和环境。
+  return { executable, entry: path.join(asar, innerEntry) }
+}
 
 /**
  * @param {object} options
  * @param {string} options.root 仓库根
+ * @param {string} options.devRoot 隔离运行根
+ * @param {string} options.dshVersion 锁定的官方 DSH 版本
  * @param {string} options.home 隔离 DSH_HOME
  * @param {string} options.profile profile 名
  * @param {() => NodeJS.ProcessEnv} options.env 运行 CLI 用的环境
@@ -26,23 +43,43 @@ import { dshCliEntry } from './isolation.mjs'
  * @param {string} options.packageName 包名
  * @param {string} options.version 包版本
  */
-export function createDshCli({ root, home, profile, env, packagesDir, packageName, version }) {
+export function createDshCli({ root, devRoot, dshVersion, home, profile, env, packagesDir, packageName, version }) {
+  if (!/^[\w-][\w.-]*$/.test(profile)) throw new Error(`隔离 profile 名称不合法：${profile}`)
   const cliEntry = dshCliEntry()
   const profileDir = path.join(home, 'profiles', profile)
+  const profileManifest = path.join(profileDir, 'package.json')
+  const modules = path.join(profileDir, 'node_modules')
+  const destination = path.join(modules, packageName)
   const tarball = path.join(packagesDir, `${packageName}-${version}.tgz`)
 
-  function runDsh(args, { allowFailure = false } = {}) {
-    if (!existsSync(cliEntry)) {
+  function assertProfilePaths() {
+    const realDevRoot = path.resolve(realpathSync(root), path.relative(root, devRoot))
+    for (const target of [devRoot, home, path.dirname(profileDir), profileDir, profileManifest, modules, destination]) {
+      assertInsideDev(devRoot, target, '隔离安装路径')
+      if (existsSync(target)) assertInsideDev(realDevRoot, realpathSync(target), '隔离安装路径')
+    }
+  }
+
+  function runDsh(args) {
+    const bundled = args[0] === 'plugin' ? bundledPluginCli(dshVersion) : null
+    if (bundled === null && !existsSync(cliEntry)) {
       throw new Error(`找不到 dsh CLI 入口：${cliEntry}；可设置 DAILYSCREEN_DSH_ENTRY 指向 lib/bin.js`)
     }
-    const result = spawnSync(process.execPath, [cliEntry, ...args], {
+    const command = bundled === null ? [cliEntry, ...args] : ['--expose-internals', bundled.entry, ...args]
+    const childEnv = env()
+    if (bundled !== null) childEnv.ELECTRON_RUN_AS_NODE = '1'
+    if (args[0] === 'plugin') {
+      const launcher = bundled === null ? 'npm dsh（PATH 中的 pnpm）' : `DSH ${dshVersion} 自带插件管理器与 pnpm`
+      console.log(`通过 ${launcher} 执行 plugin ${args[3]}`)
+    }
+    const result = spawnSync(bundled?.executable ?? process.execPath, command, {
       cwd: root,
-      env: env(),
+      env: childEnv,
       encoding: 'utf8',
       timeout: 180_000,
     })
     if (result.error) throw new Error(`无法运行 dsh：${result.error.message}`)
-    if (result.status !== 0 && !allowFailure) {
+    if (result.status !== 0) {
       throw new Error(
         `dsh ${args.join(' ')} 退出码 ${String(result.status)}\n${(result.stdout ?? '').trim()}\n${(result.stderr ?? '').trim()}`,
       )
@@ -56,15 +93,15 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
   }
 
   function readProfile() {
-    const file = path.join(profileDir, 'package.json')
-    if (!existsSync(file)) return null
-    return JSON.parse(readFileSync(file, 'utf8'))
+    if (!existsSync(profileManifest)) return null
+    return JSON.parse(readFileSync(profileManifest, 'utf8'))
   }
 
   /** 建（或复用）以 web 模板为基础的隔离 profile。 */
   function ensureProfile() {
+    assertProfilePaths()
     mkdirSync(home, { recursive: true })
-    if (existsSync(path.join(profileDir, 'package.json'))) {
+    if (existsSync(profileManifest)) {
       console.log(`复用已有隔离 profile：${profileDir}`)
       return false
     }
@@ -96,57 +133,52 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
         rmSync(path.join(packagesDir, entry), { force: true })
       }
     }
-    return { path: stamped, digest }
+    return stamped
   }
 
-  /**
-   * 安装插件：先卸载再按带内容摘要的路径安装，装完核对 profile 记录的确实是这次构建。
-   *
-   * 首选插件管理器（`dsh plugin add`）；它在本机可能因为 pnpm 的存储层问题直接崩掉
-   * （退出码 0xC000001D，见 docs/testing-and-recovery.md），这时退回到"把打包产物解到
-   * profile 的 node_modules"——装的仍是同一个 tarball，并核对内容摘要，不碰宿主源码。
-   */
+  /** 通过官方插件管理器安装，再逐文件验证候选包。 */
   function installPlugin() {
+    assertProfilePaths()
     if (readProfile()?.dependencies?.[packageName] !== undefined) {
       console.log(`插件已装，先移除再装以确认真实打包产物：${packageName}`)
       removePlugin()
     }
     const stamped = stampedTarball()
-    const result = runDsh(['plugin', '--profile', profile, 'add', stamped.path], { allowFailure: true })
-    const record = JSON.stringify(readProfile()?.dependencies ?? {})
-    if (result.status === 0 && record.includes(stamped.digest)) {
-      console.log(tailLines(result.stdout))
-      verifyInstalled()
-      console.log(`已按构建摘要安装：${path.basename(stamped.path)}`)
-      return
+    const result = runDsh(['plugin', '--profile', profile, 'add', stamped])
+    console.log(tailLines(result.stdout))
+
+    assertProfilePaths()
+    const expected = mkdtempSync(path.join(devRoot, '.candidate-package-'))
+    assertInsideDev(devRoot, expected, '候选包校验目录')
+    try {
+      extractTarball(stamped, expected)
+      verifyInstalled(stamped, expected)
+      console.log(`已核对官方安装后的候选包全部文件：${path.basename(stamped)}`)
+    } finally {
+      rmSync(expected, { recursive: true, force: true })
     }
-    console.log(
-      `插件管理器安装未成功（退出码 ${String(result.status)}）：${tailLines(result.stderr, 3) || tailLines(result.stdout, 3)}`,
-    )
-    extractTarball(stamped.path)
   }
 
-  /** 装完必须核对：profile 里装的就是这次构建（版本与入口文件都在）。 */
-  function verifyInstalled() {
-    const directory = path.join(profileDir, 'node_modules', packageName)
-    const manifest = path.join(directory, 'package.json')
-    if (!existsSync(path.join(directory, 'dist', 'index.js'))) {
-      throw new Error(`安装后找不到插件入口：${path.join(directory, 'dist', 'index.js')}`)
+  function verifyInstalled(stamped, expected) {
+    const specifier = readProfile()?.dependencies?.[packageName]
+    if (typeof specifier !== 'string' || !specifier.startsWith('file:') ||
+        path.resolve(profileDir, specifier.slice(5)) !== stamped) {
+      throw new Error(`profile 中 ${packageName} 没有登记本次候选包：${stamped}`)
     }
-    if (!existsSync(manifest)) throw new Error(`安装后找不到插件清单：${manifest}`)
-    const installed = JSON.parse(readFileSync(manifest, 'utf8'))
-    if (installed.version !== version) {
-      throw new Error(`安装后的插件版本是 ${installed.version}，期望 ${version}`)
+    if (!existsSync(path.join(expected, 'dist', 'index.js'))) throw new Error('候选包缺少插件入口 dist/index.js')
+    for (const entry of readdirSync(expected, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const file = path.join(entry.parentPath, entry.name)
+      const relative = path.relative(expected, file)
+      const installed = path.join(destination, relative)
+      if (!existsSync(installed) || !readFileSync(installed).equals(readFileSync(file))) {
+        throw new Error(`安装后的文件与候选包不一致：${relative}`)
+      }
     }
-    return installed
   }
 
-  /** 兜底安装：把 tarball 解到 profile 的 node_modules，并在 package.json 记下依赖。 */
-  function extractTarball(tarballPath) {
-    const destination = path.join(profileDir, 'node_modules', packageName)
-    rmSync(destination, { recursive: true, force: true })
-    mkdirSync(destination, { recursive: true })
-    const unpacked = spawnSync('tar', ['-xzf', tarballPath, '-C', destination, '--strip-components=1'], {
+  function extractTarball(tarballPath, directory) {
+    const unpacked = spawnSync('tar', ['-xzf', tarballPath, '-C', directory, '--strip-components=1'], {
       encoding: 'utf8',
       timeout: 120_000,
     })
@@ -154,40 +186,13 @@ export function createDshCli({ root, home, profile, env, packagesDir, packageNam
     if (unpacked.status !== 0) {
       throw new Error(`解包插件失败（退出码 ${String(unpacked.status)}）：${(unpacked.stderr ?? '').trim()}`)
     }
-    const profile = readProfile()
-    if (profile === null) throw new Error(`profile 没有 package.json：${profileDir}`)
-    profile.dependencies = { ...(profile.dependencies ?? {}), [packageName]: `file:${tarballPath}` }
-    const bundles = profile.dsh?.profile?.bundles
-    if (Array.isArray(bundles) && !bundles.includes(packageName)) {
-      profile.dsh.profile.bundles = [...bundles, packageName]
-    }
-    writeFileSync(path.join(profileDir, 'package.json'), `${JSON.stringify(profile, null, 2)}\n`)
-    const installed = verifyInstalled()
-    console.log(`已直接解包安装（pnpm 不可用时）：${path.basename(tarballPath)}（${installed.version}）`)
   }
 
   function removePlugin() {
+    assertProfilePaths()
     if (readProfile()?.dependencies?.[packageName] === undefined) return
-    const result = runDsh(['plugin', '--profile', profile, 'remove', packageName], { allowFailure: true })
-    if (result.status === 0) {
-      console.log(tailLines(result.stdout))
-      return
-    }
-    console.log(
-      `卸载没有成功（退出码 ${String(result.status)}）：${tailLines(result.stderr, 3) || tailLines(result.stdout, 3)}`,
-    )
-    // 兜底卸载：与插件管理器等价地撤掉依赖登记、bundle 条目与已装文件。
-    const record = readProfile()
-    if (record !== null) {
-      const bundles = record.dsh?.profile?.bundles
-      if (Array.isArray(bundles)) {
-        record.dsh.profile.bundles = bundles.filter((entry) => entry !== packageName)
-      }
-      if (record.dependencies !== undefined) delete record.dependencies[packageName]
-      writeFileSync(path.join(profileDir, 'package.json'), `${JSON.stringify(record, null, 2)}\n`)
-    }
-    rmSync(path.join(profileDir, 'node_modules', packageName), { recursive: true, force: true })
-    console.log(`已直接移除 profile 里的插件登记与文件：${packageName}`)
+    const result = runDsh(['plugin', '--profile', profile, 'remove', packageName])
+    console.log(tailLines(result.stdout))
   }
 
   return { cliEntry, profileDir, tarball, runDsh, hostVersion, readProfile, ensureProfile, installPlugin, removePlugin }

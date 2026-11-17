@@ -309,6 +309,17 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
   )
   assert(chain.retryable === false && link.retryable === false, `${label}：待选择/待确认的批次不显示"从原件重试"`)
 
+  const beforeRestart = await api('/dailyscreen/api/status')
+  const restarted = await api('/dailyscreen/api/retry', { method: 'POST' })
+  const oldPid = beforeRestart.body?.worker?.pid
+  const newPid = restarted.body?.worker?.pid
+  const originalDataDir = beforeRestart.body?.isolation?.dataDir
+  assert(
+    restarted.status === 200 && Number.isInteger(oldPid) && Number.isInteger(newPid) && oldPid !== newPid &&
+      typeof originalDataDir === 'string' && originalDataDir === restarted.body?.isolation?.dataDir,
+    `${label}：混合提交后通过正式入口重开同一数据目录（worker ${oldPid} → ${newPid}）`,
+  )
+
   // 批次内确认：先选工作表（仍待选择代码列），再选代码列，批次身份与导入日不变。
   const chainDetail = await api(
     `/dailyscreen/api/import/batch?batchId=${encodeURIComponent(chain.batchId)}&limit=100`,
@@ -403,7 +414,8 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     `${label}：被拒绝的批次可以按原批次身份重新运行，批次身份不变（${retried.body?.result?.batch?.status ?? retried.body?.error?.code}）`,
   )
   assert(
-    (retried.body?.result?.batch?.resolved?.steps ?? []).map((step) => step.action).join(',') === 'retry',
+    retried.body?.result?.batch?.sourceDigest === formula.sourceDigest &&
+      (retried.body?.result?.batch?.resolved?.steps ?? []).map((step) => step.action).join(',') === 'retry',
     `${label}：重试记在批次的确认记录里（${JSON.stringify(retried.body?.result?.batch?.resolved)}）`,
   )
   const wrongState = await execute(`verify-retry-published-${stamp}`, {

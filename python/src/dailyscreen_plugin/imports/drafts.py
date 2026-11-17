@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import protocol
-from ..domain import DomainError
+from ..domain import DomainError, sha256_text
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
@@ -129,7 +129,7 @@ class DraftService:
         source = payload.get("source", "选股结果交接")
         if not isinstance(source, str) or not source.strip() or len(source.strip()) > MAX_SOURCE_LABEL:
             raise DomainError(protocol.ERR_INVALID_INPUT, f"source 必须是 1..{MAX_SOURCE_LABEL} 个字符的说明")
-        handoff_id = f"handoff-{request_id}"[:64]
+        handoff_id = f"handoff:{sha256_text(request_id)}"
         with self._storage.transaction() as conn:
             created_at = utc_stamp(now)
             # 只保留一次待处理交接：新的交接会取代还没处理的那次（记为 superseded，不悄悄丢掉）。

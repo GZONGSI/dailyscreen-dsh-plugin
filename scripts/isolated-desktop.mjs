@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts } from './lib/import-check.mjs'
-import { createDshCli } from './lib/dsh-cli.mjs'
+import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
   createReporter,
@@ -42,7 +42,7 @@ const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
 const packageName = meta.name
 
-const installRoot = process.env.DAILYSCREEN_DESKTOP_ROOT ?? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness')
+const installRoot = desktopInstallRoot()
 const exePath = path.join(installRoot, 'DeepSeek Harness.exe')
 const resourcesDir = path.join(installRoot, 'resources')
 const asarPath = path.join(resourcesDir, 'app.asar')
@@ -80,6 +80,8 @@ function dshEnv() {
 
 const dsh = createDshCli({
   root,
+  devRoot,
+  dshVersion: lock.dsh,
   home,
   profile,
   packagesDir,
@@ -290,6 +292,8 @@ async function exercise(label) {
 
     step(`${label}：在桌面宿主里核对文本、XLSX、链接来源与批次内确认`)
     await verifyFormatsAndDrafts({ origin, cookie, label, reporter: { assert } })
+    const afterImport = await requestJson(origin, STATUS, undefined, cookie)
+    facts.workerPid = afterImport.body?.worker?.pid ?? facts.workerPid
 
     await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
   } finally {

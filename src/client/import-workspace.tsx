@@ -73,6 +73,7 @@ interface PendingSource {
 interface RetryState {
   requestId: string
   sources: { kind: SourceKind; name: string; stagingId: string }[]
+  clearPending: boolean
 }
 
 /** 批次内确认的一次选择：工作表、代码列或补录代码。 */
@@ -372,12 +373,10 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     setError(null)
   }
 
-  const applySuccess = (payload: ImportResult, clearDraft: boolean): void => {
+  const applySuccess = (payload: ImportResult, requestId: string, clearPending: boolean): void => {
     setResult(payload)
-    if (clearDraft) {
-      setPending([])
-      setRetry(null)
-    }
+    if (clearPending) setPending([])
+    setRetry((current) => (current?.requestId === requestId ? null : current))
     setError(null)
     setSelectedId(payload.sources[0]?.batchId ?? null)
     setDetailOffset(0)
@@ -402,13 +401,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         // 第一次可能已经提交：先按原身份查回执，查到就直接读回，不再发一次。
         const receipt = await api.fetchReceipt(requestId).catch(() => null)
         if (receipt !== null) {
-          if (alive.current) applySuccess(api.readImportResult(receipt.result), clearPending)
+          if (alive.current) applySuccess(api.readImportResult(receipt.result), requestId, clearPending)
           return true
         }
       }
       const response = await api.execute(requestId, { name: 'import.submit', input: { sources } })
       if (!alive.current) return true
-      applySuccess(api.readImportResult(response.result), clearPending)
+      applySuccess(api.readImportResult(response.result), requestId, clearPending)
       return true
     } catch (cause) {
       if (!alive.current) return false
@@ -421,7 +420,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           cause instanceof api.ApiFailure && (cause.status === 401 || cause.status === 403)
             ? '宿主拒绝了这次请求（可能需要重新登录），目前不确定它是否已经提交。'
             : `结果未知：${messageOf(cause)}。`
-        setRetry({ requestId, sources })
+        setRetry({ requestId, sources, clearPending })
         setError(
           `${reason}这次提交的 ${sources.length} 个来源已锁定；` +
             '点「用原 requestId 重试」会先查回执，查不到再按当时的来源续跑。',
@@ -437,17 +436,22 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     // 结果未知时只按首次提交的快照重试：来源此时已锁定，编辑过的列表不会混进原 requestId。
     const sources = retry?.sources ?? submittedSources()
     if (sources.length === 0) return
-    await send(retry?.requestId ?? crypto.randomUUID(), sources, retry === null)
+    await send(retry?.requestId ?? crypto.randomUUID(), sources, retry?.clearPending ?? true)
   }
 
   /** 明确提交草稿：把它作为文本来源走同一条导入链，只有这次提交会发布候选。 */
-  const submitDraft = async (body: string): Promise<void> => {
+  const submitDraft = async (body: string): Promise<boolean> => {
     if (busy || uploadActive.current || locked) {
       throw new Error('先把上一个提交的结果处理完（重试或改用新来源），再提交草稿。')
     }
-    const staged = await api.stageFile(TEXT_SOURCE_NAME, 'text', new Blob([body], { type: 'text/plain' }))
-    const ok = await send(crypto.randomUUID(), [{ kind: 'text', name: TEXT_SOURCE_NAME, stagingId: staged.stagingId }], false)
-    if (!ok) throw new Error('这次提交没有拿到确定结果：见左侧「提交来源」里的原因与重试入口。')
+    uploadActive.current = true
+    setUploading({ done: 0, total: 1 })
+    const staged = await api.stageFile(TEXT_SOURCE_NAME, 'text', new Blob([body], { type: 'text/plain' })).finally(() => {
+      uploadActive.current = false
+      if (alive.current) setUploading(null)
+    })
+    if (!alive.current) return false
+    return send(crypto.randomUUID(), [{ kind: 'text', name: TEXT_SOURCE_NAME, stagingId: staged.stagingId }], false)
   }
 
   const resume = async (request: ImportRequest): Promise<void> => {
@@ -465,7 +469,10 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           })),
         },
       })
-      if (alive.current) applySuccess(api.readImportResult(response.result), retry?.requestId === request.requestId)
+      if (alive.current) {
+        const clearPending = retry?.requestId === request.requestId && retry.clearPending
+        applySuccess(api.readImportResult(response.result), request.requestId, clearPending)
+      }
     } catch (cause) {
       if (alive.current) {
         setError(`继续 ${request.requestId} 失败：${messageOf(cause)}`)
@@ -715,7 +722,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 style={button(false)}
                 disabled={busy || uploading !== null || (retry === null && pending.length === 0)}
                 onClick={() => {
-                  setPending([])
+                  if (retry?.clearPending ?? true) setPending([])
                   setRetry(null)
                   setError(null)
                 }}

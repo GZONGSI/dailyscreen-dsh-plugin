@@ -396,9 +396,7 @@ class ImportService:
         已经写过回执的请求按原身份只读回结论，不再改动事实。
         """
         record = source.record
-        content, error = self._read_archive(record["archiveName"])
-        if content is not None and sha256_bytes(content) != record["digest"]:
-            content, error = None, "source-corrupt"
+        content, error = self._read_archive(record["archiveName"], record["digest"])
         if content is None and source.staged is not None:
             try:
                 self._write_archive(record["archiveName"], source.staged)
@@ -741,7 +739,7 @@ class ImportService:
         source = store.get_source(conn, batch["requestId"], batch["position"])
         if source is None:
             raise DomainError(protocol.ERR_NOT_FOUND, "受理记录里找不到这份来源；请把同一份文件作为新的来源重新提交")
-        content, archive_error = self._read_archive(source["archiveName"])
+        content, archive_error = self._read_archive(source["archiveName"], source["digest"])
         if content is None:
             raise DomainError(
                 protocol.ERR_STATE_CONFLICT,
@@ -755,7 +753,7 @@ class ImportService:
         if column_index is not None:
             options["code_column"] = column_index
         lines = _code_lines(codes) if codes is not None else []
-        if batch["kind"] == LINK_KIND and not lines:
+        if action == "resolve" and batch["kind"] == LINK_KIND and not lines:
             raise DomainError(
                 protocol.ERR_INVALID_INPUT, "链接来源需要把这次查询结果里的代码补录进来后才能发布"
             )
@@ -790,15 +788,21 @@ class ImportService:
         parse_content = "\n".join(lines).encode("utf-8") if lines else content
         parse_name = f"{batch['name']}（补录代码）" if lines else batch["name"]
         extra = {"supplemented": "true"} if lines else None
-        try:
-            outcome = self._parse(parse_kind, parse_content, parse_name, ParseOptions(**options))
-        except Rejected as rejected:
-            draft = replace(self._draft_from_rejection(facts, completed_at, rejected), resolved=resolved)
-            recognized: list[Security] = []
-        else:
-            draft, recognized = self._draft_from_outcome(
-                facts, completed_at, outcome, resolved=resolved, extra_structure=extra
+        recognized: list[Security] = []
+        if action == "retry" and batch["kind"] == LINK_KIND:
+            draft = replace(
+                self._draft_awaiting_link(facts, completed_at, _decode_link(content, facts.name)),
+                resolved=resolved,
             )
+        else:
+            try:
+                outcome = self._parse(parse_kind, parse_content, parse_name, ParseOptions(**options))
+            except Rejected as rejected:
+                draft = replace(self._draft_from_rejection(facts, completed_at, rejected), resolved=resolved)
+            else:
+                draft, recognized = self._draft_from_outcome(
+                    facts, completed_at, outcome, resolved=resolved, extra_structure=extra
+                )
 
         with self._storage.transaction() as write_conn:
             draft = self._publish_into(write_conn, draft, recognized)
@@ -1024,7 +1028,7 @@ class ImportService:
         temporary.write_bytes(data)
         os.replace(temporary, target)
 
-    def _read_archive(self, archive_name: str) -> tuple[bytes | None, str | None]:
+    def _read_archive(self, archive_name: str, expected_digest: str) -> tuple[bytes | None, str | None]:
         """读原件；丢了、被改写或读不出来都只影响这一份，不抛到整次请求。
 
         返回 `(内容, 不可用原因)`：能读时原因为 None；文件被占用、权限不足等
@@ -1034,11 +1038,14 @@ class ImportService:
             return None, "source-missing"
         path = self._imports_dir / archive_name
         try:
-            return path.read_bytes(), None
+            content = path.read_bytes()
         except FileNotFoundError:
             return None, "source-missing"
         except OSError:
             return None, "source-unreadable"
+        if sha256_bytes(content) != expected_digest:
+            return None, "source-corrupt"
+        return content, None
 
     def _delete_staging(self, sources: list[AcceptedSource]) -> None:
         for source in sources:

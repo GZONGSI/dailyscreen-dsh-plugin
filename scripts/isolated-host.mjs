@@ -62,6 +62,8 @@ function dshEnv() {
 
 const dsh = createDshCli({
   root,
+  devRoot,
+  dshVersion: lock.dsh,
   home,
   profile,
   packagesDir,
@@ -233,6 +235,8 @@ async function exercise(label) {
 
     step(`${label}：通过插件入口核对文本、XLSX、链接来源与批次内确认`)
     await verifyFormatsAndDrafts({ origin, cookie, label, reporter: { assert } })
+    const afterImport = await requestJson(origin, STATUS, undefined, cookie)
+    facts.workerPid = afterImport.body?.worker?.pid ?? facts.workerPid
 
     await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
   } finally {

@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import io
 import sys
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -26,6 +28,22 @@ def sample(name: str) -> bytes:
 
 def codes_of(outcome) -> list[str]:
     return [candidate.normalized_code for candidate in outcome.candidates]
+
+
+def workbook_with_rows(rows: str) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(sample("formula-no-cache.xlsx"))) as template:
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as workbook:
+            for name in template.namelist():
+                if name == "xl/worksheets/sheet1.xml":
+                    xml = (
+                        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                        f"<sheetData>{rows}</sheetData></worksheet>"
+                    )
+                    workbook.writestr(name, xml.encode("utf-8"))
+                else:
+                    workbook.writestr(name, template.read(name))
+    return result.getvalue()
 
 
 class RealWorkbookTest(unittest.TestCase):
@@ -108,6 +126,20 @@ class FormulaCacheTest(unittest.TestCase):
             parse_xlsx(sample("formula-no-cache.xlsx"))
         self.assertIn("公式", caught.exception.message)
         self.assertIn("缓存", caught.exception.message)
+
+    def test_only_uncached_formula_is_not_an_empty_workbook(self) -> None:
+        data = workbook_with_rows('<row r="1"><c r="A1"><f>1</f></c></row>')
+        with self.assertRaisesRegex(ParseFailed, "公式.*缓存"):
+            parse_xlsx(data)
+
+    def test_oversized_sheet_is_rejected_instead_of_publishing_a_prefix(self) -> None:
+        rows = [
+            f'<row r="{index}"><c r="A{index}" t="inlineStr"><is><t>000001</t></is></c></row>'
+            for index in range(1, 20_001)
+        ]
+        rows.append('<row r="20001"><c r="A20001" t="inlineStr"><is><t>600519</t></is></c></row>')
+        with self.assertRaisesRegex(ParseFailed, "超过 20000 行"):
+            parse_xlsx(workbook_with_rows("".join(rows)))
 
 
 class UnreadableFileTest(unittest.TestCase):

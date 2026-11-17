@@ -522,6 +522,46 @@ class RecoveryTest(unittest.TestCase):
         receipt = worker.request(receipt_frame("rec-retry-1"))
         self.assertEqual(receipt["result"]["result"], retried["result"]["result"])
 
+    def test_retried_link_returns_to_confirmation_with_the_original_url(self) -> None:
+        url = "https://www.iwencai.com/screener/result?w=120&querytype=stock"
+        sources = [
+            {"kind": "link", "name": "问财链接", "stagingId": self.stage(url)},
+            self.declaration("actual.csv", self.stage("代码\n600000\n")),
+        ]
+        self.crash("before-first-batch", "rec-link-retry", sources)
+        archive = self.data_dir / "imports" / source_archive_name("rec-link-retry", 0)
+        original = archive.read_bytes()
+        archive.unlink()
+        archive.mkdir()
+        worker = self.worker()
+        submitted = worker.request(execute_frame("rec-link-retry", sources))
+        link, other = submitted["result"]["result"]["sources"]
+        self.assertEqual(other["status"], "published")
+        self.assertTrue(link["retryable"])
+        worker.close()
+
+        archive.rmdir()
+        archive.write_bytes(original)
+        worker = self.worker(now="2026-11-17T00:10:00+08:00")
+        batch_id = link["batchId"]
+        retried = worker.request(command_frame("link-retry", "import.retry", {"batchId": batch_id}))
+        self.assertTrue(retried["ok"], retried)
+        result = retried["result"]["result"]["batch"]
+        self.assertEqual(result["status"], "awaiting_confirmation")
+        self.assertEqual(result["selection"]["kind"], "link")
+        self.assertTrue(result["selection"]["url"].startswith("https://www.iwencai.com/screener/result"))
+        self.assertEqual(archive.read_bytes(), url.encode("utf-8"))
+        self.assertEqual(result["sourceDigest"], link["sourceDigest"])
+        self.assertEqual(result["importDate"], DAY_ONE)
+        self.assertEqual(self.read(worker, "candidate.queue")["total"], 1)
+        confirmed = worker.request(
+            command_frame("link-confirm", "import.resolve", {"batchId": batch_id, "codes": "000001"})
+        )
+        self.assertTrue(confirmed["ok"], confirmed)
+        self.assertEqual(confirmed["result"]["result"]["importDate"], DAY_ONE)
+        self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        self.assertEqual(self.read(worker, "candidate.queue")["total"], 2)
+
     def test_draft_and_handoff_survive_a_restart_and_only_submit_publishes(self) -> None:
         worker = self.worker()
         written = worker.request(

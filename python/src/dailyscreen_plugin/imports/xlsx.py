@@ -49,7 +49,7 @@ class Sheet:
 
     @property
     def has_content(self) -> bool:
-        return any(any(cell for cell in row) for row in self.rows)
+        return self.truncated or bool(self.formula_columns) or any(any(cell for cell in row) for row in self.rows)
 
 
 @dataclass(frozen=True)
@@ -134,18 +134,17 @@ def _format_number(raw: str, format_code: str | None) -> str:
 def _cell_text(cell: ET.Element, shared: tuple[str, ...], formats: tuple[str | None, ...]) -> tuple[str, bool]:
     """一个单元格的文本；第二个返回值表示"公式且没有缓存值"。"""
     kind = cell.get("t")
+    raw = cell.findtext(f"{_MAIN}v") or ""
+    if cell.find(f"{_MAIN}f") is not None and raw == "":
+        return "", True
     if kind == "inlineStr":
         return _text(cell.find(f"{_MAIN}is")), False
     if kind == "s":
-        raw = cell.findtext(f"{_MAIN}v") or ""
         try:
             index = int(raw)
         except ValueError:
             return "", False
         return (shared[index] if 0 <= index < len(shared) else ""), False
-    raw = cell.findtext(f"{_MAIN}v") or ""
-    if cell.find(f"{_MAIN}f") is not None and raw == "":
-        return "", True
     if raw == "":
         return "", False
     if kind in (None, "n"):
@@ -277,7 +276,9 @@ def parse_xlsx(
         raise ParseFailed(f"选择的工作表不存在：{selected}")
     structure["sheet"] = selected
     if sheet.truncated:
-        structure["truncated"] = "true"
+        raise ParseFailed(
+            f"工作表「{selected}」超过 {MAX_SHEET_ROWS} 行；请拆分成多个文件后重新上传"
+        ).attach(structure)
 
     rows = strip_source_credit_footer([list(row) for row in sheet.rows])
     table = make_table(rows)
