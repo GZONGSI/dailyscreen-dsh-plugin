@@ -9,10 +9,10 @@
 import * as React from 'react'
 
 import { API_PREFIX, type StatusPayload } from '../contracts/api.ts'
+import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
-import { QueueView } from './queue-view.tsx'
 import { badge, button, card, cardHeader, cardTitle, errorText, header, list, mono, note, root, row, tab as tabStyle, title } from './theme.ts'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
@@ -165,7 +165,7 @@ function DailyScreenPanel(): React.ReactElement {
         onReloadStatus={refreshStatus}
         onStartClassification={() => setTab('queue')}
       />
-      <QueueView active={tab === 'queue'} onGoImport={() => setTab('import')} />
+      <CandidateWorkspace active={tab === 'queue'} onGoImport={() => setTab('import')} />
 
       <section style={card}>
         <div style={cardHeader}>

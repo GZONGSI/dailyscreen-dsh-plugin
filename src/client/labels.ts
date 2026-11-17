@@ -3,7 +3,7 @@
  * @module client/labels
  */
 
-import type { ImportStatus } from '../contracts/api.ts'
+import type { CandidateState, ImportStatus } from '../contracts/api.ts'
 
 export type LabelTone = 'ok' | 'warn' | 'error' | 'idle'
 
@@ -68,5 +68,107 @@ export function outcomeLabel(outcome: string): string {
       return '跳过'
     default:
       return outcome
+  }
+}
+
+/** 处理记录里的状态名：不带「未查看/已查看」的浏览区分。 */
+export function candidateStateName(state: string | null): string {
+  switch (state) {
+    case 'pending':
+      return '待归类'
+    case 'later':
+      return '稍后处理'
+    case 'dismissed':
+      return '暂不关注'
+    case 'cleared':
+      return '已清理'
+    case 'observed':
+      return '已观察'
+    case 'skipped':
+      return '已跳过'
+    case null:
+    case undefined:
+      return '—'
+    default:
+      return state
+  }
+}
+
+/** 候选状态 → 中文；待归类项按是否打开过区分「未查看 / 已查看」。 */
+export function candidateStateLabel(state: CandidateState | string, viewedAt: string | null): string {
+  switch (state) {
+    case 'pending':
+      return viewedAt ? '已查看' : '未查看'
+    case 'later':
+      return '稍后处理'
+    case 'dismissed':
+      return '暂不关注'
+    case 'cleared':
+      return '已清理'
+    case 'observed':
+      return '已观察'
+    case 'skipped':
+      return '已跳过'
+    default:
+      return state
+  }
+}
+
+/** 候选状态 → 徽标色调；待归类（含稍后处理）仍是待办。 */
+export function candidateStateTone(state: CandidateState | string): LabelTone {
+  switch (state) {
+    case 'pending':
+    case 'later':
+      return 'warn'
+    case 'observed':
+      return 'ok'
+    case 'dismissed':
+    case 'skipped':
+    case 'cleared':
+      return 'idle'
+    default:
+      return 'idle'
+  }
+}
+
+/** 处理动作 → 中文（动作按钮与历次处理记录共用）。 */
+export function candidateActionLabel(action: string): string {
+  switch (action) {
+    case 'later':
+      return '稍后处理'
+    case 'dismiss':
+      return '暂不关注'
+    case 'dismissed':
+      return '暂不关注'
+    case 'reclassify':
+      return '重新归类'
+    case 'reclassified':
+      return '主动重新归类'
+    case 'cleared':
+      return '清理出待归类池'
+    case 'reopened':
+      return '新日期入选，重新待归类'
+    case 'observed':
+      return '加入或保留观察'
+    case 'skipped':
+      return '跳过（保持观察）'
+    case 'left_groups':
+      return '移出观察组并暂不关注'
+    case 'selected':
+      return '首次入选'
+    default:
+      return action
+  }
+}
+
+/** 处理范围页签 → 中文。 */
+export function candidateScopeLabel(scope: 'unprocessed' | 'processed' | 'all'): string {
+  switch (scope) {
+    case 'unprocessed':
+      return '待归类'
+    case 'processed':
+      return '已处理'
+    default:
+      return '全部'
   }
 }

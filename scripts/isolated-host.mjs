@@ -25,7 +25,7 @@ import {
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow, verifyFormatsAndDrafts } from './lib/import-check.mjs'
+import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification } from './lib/import-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -238,7 +238,16 @@ async function exercise(label) {
     const afterImport = await requestJson(origin, STATUS, undefined, cookie)
     facts.workerPid = afterImport.body?.worker?.pid ?? facts.workerPid
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
+    step(`${label}：通过插件入口核对候选队列、归类与连续导航`)
+    const classification = await verifyClassification({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+      dataDir: facts.dataDir,
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)

@@ -15,11 +15,8 @@ import sqlite3
 from dataclasses import dataclass
 
 from ..securities import Security
+from ..classification.models import PENDING_STATE, UNPROCESSED_STATES
 from .models import EFFECT_MERGED, EFFECT_NEW, EFFECT_REOPENED, EFFECT_SOURCE_ONLY
-
-#: 还没有人工处理过的候选项状态；处理状态由候选归类工单写入。
-PENDING_STATE = "pending"
-UNPROCESSED_STATES = (PENDING_STATE,)
 
 
 @dataclass(frozen=True)
@@ -67,12 +64,29 @@ def _link_source(
     )
 
 
-def _reopen(conn: sqlite3.Connection, candidate_id: str, acted_at: str) -> None:
-    """已处理的候选项跨日再次入选：回到待归类并移到队尾。"""
+def _reopen(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    from_state: str,
+    acted_at: str,
+    request_id: str,
+) -> None:
+    """已处理的候选项跨日再次入选：回到待归类并移到队尾。
+
+    处理记录里留一条「新日期入选，重新待归类」：这是候选重新进入工作池的原因，
+    与人工动作记录在同一张表里，详情页能按时间解释当前状态。
+    """
     conn.execute(
         "UPDATE candidates SET state = ?, last_action_at = ?, action_result = 'reopened',"
         " queue_order = ? WHERE candidate_id = ?",
         (PENDING_STATE, acted_at, _next_queue_order(conn), candidate_id),
+    )
+    conn.execute(
+        "INSERT INTO candidate_history"
+        " (candidate_id, action, from_state, to_state, acted_at, actor_id, request_id)"
+        " VALUES (?, 'reopened', ?, ?, ?, 'import', ?)",
+        (candidate_id, from_state, PENDING_STATE, acted_at, request_id),
     )
 
 
@@ -83,6 +97,7 @@ def publish_selections(
     batch_id: str,
     import_date: str,
     published_at: str,
+    request_id: str = "",
 ) -> PublishResult:
     """把一次成功发布的识别结果落到候选项与每日入选上。"""
     counts = PublishCounts()
@@ -140,7 +155,13 @@ def publish_selections(
             effects[security.security_id] = EFFECT_MERGED
             continue
         # 处理后另一个导入日期的首次有效入选：重新进入待归类，移到队尾。
-        _reopen(conn, candidate["candidate_id"], published_at)
+        _reopen(
+            conn,
+            candidate["candidate_id"],
+            from_state=candidate["state"],
+            acted_at=published_at,
+            request_id=request_id,
+        )
         counts = PublishCounts(counts.new, counts.merged, counts.reopened + 1)
         effects[security.security_id] = EFFECT_REOPENED
     return PublishResult(counts=counts, effects=effects)

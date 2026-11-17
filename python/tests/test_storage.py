@@ -155,6 +155,12 @@ class StorageTest(unittest.TestCase):
             " new_count INTEGER NOT NULL, merged_count INTEGER NOT NULL, reopened_count INTEGER NOT NULL,"
             " error_code TEXT, error_message TEXT, completed_at TEXT, UNIQUE (request_id, position))"
         )
+        connection.execute(
+            "CREATE TABLE candidates ("
+            " candidate_id TEXT PRIMARY KEY, security_id TEXT NOT NULL UNIQUE,"
+            " state TEXT NOT NULL, queue_order INTEGER NOT NULL, first_seen_at TEXT NOT NULL,"
+            " last_action_at TEXT, action_result TEXT)"
+        )
         connection.commit()
         connection.close()
 
@@ -164,6 +170,19 @@ class StorageTest(unittest.TestCase):
         columns = {row[1] for row in storage.connection.execute("PRAGMA table_info(import_batches)")}
         self.assertIn("content_digest", columns)
         self.assertIn("structure_json", columns)
+        candidate_columns = {
+            row[1] for row in storage.connection.execute("PRAGMA table_info(candidates)")
+        }
+        self.assertIn("viewed_at", candidate_columns)
+        self.assertIn("revision", candidate_columns)
+        tables = {
+            row[0]
+            for row in storage.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        self.assertIn("candidate_history", tables)
+        self.assertIn("classification_view", tables)
 
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)

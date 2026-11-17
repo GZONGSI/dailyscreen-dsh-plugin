@@ -330,4 +330,12 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
   const candidates = await fetch(url('/candidates?limit=2&offset=4'))
   assert.equal(candidates.status, 200)
   assert.deepEqual(reads.at(-1), { kind: 'candidate.queue', input: { limit: 2, offset: 4 } })
+
+  const candidate = await fetch(url('/candidate?candidateId=000001.SZ'))
+  assert.equal(candidate.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'candidate.detail', input: { candidateId: '000001.SZ' } })
+
+  const noCandidate = await fetch(url('/candidate'))
+  assert.equal(noCandidate.status, 400)
+  assert.equal(((await noCandidate.json()) as { error: { code: string } }).error.code, 'invalid-input')
 })

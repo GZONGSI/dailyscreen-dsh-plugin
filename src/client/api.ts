@@ -10,12 +10,15 @@
 import {
   API_PREFIX,
   type BatchesResponse,
+  type CandidateActionOutcome,
+  type CandidateCleanupResult,
+  type CandidateDetail,
+  type CandidateQueueResponse,
   type DraftResponse,
   type ExecuteResponse,
   type ImportActionOutcome,
   type ImportBatchDetail,
   type ImportResult,
-  type QueueResponse,
   type ReceiptResponse,
   type RequestsResponse,
   type SourceKind,
@@ -134,9 +137,20 @@ export async function fetchDraft(): Promise<DraftResponse> {
   return readJson<DraftResponse>(await request('/import/draft'), '/import/draft')
 }
 
-/** 候选队列（待处理候选）。 */
-export async function listQueue(limit = 50, offset = 0): Promise<QueueResponse> {
-  return readJson<QueueResponse>(await request(`/candidates?limit=${limit}&offset=${offset}`), '/candidates')
+/** 候选队列：已应用条件、当前候选与完整轻量列表。 */
+export async function fetchQueue(limit = 1000, offset = 0): Promise<CandidateQueueResponse> {
+  return readJson<CandidateQueueResponse>(
+    await request(`/candidates?limit=${limit}&offset=${offset}`),
+    '/candidates',
+  )
+}
+
+/** 单个候选的详细资料（来源、每日入选与处理记录）。 */
+export async function fetchCandidate(candidateId: string): Promise<CandidateDetail> {
+  return readJson<CandidateDetail>(
+    await request(`/candidate?candidateId=${encodeURIComponent(candidateId)}`),
+    '/candidate',
+  )
 }
 
 /** 把 `execute` 的结果读成导入结果；结构不对就当成不可用结果，而不是静默当成功。 */
@@ -163,6 +177,44 @@ export function readActionOutcome(result: JsonObject): ImportActionOutcome {
     typeof candidate?.batch?.status !== 'string'
   ) {
     throw new ApiFailure(0, 'invalid-result', '这次确认的结果结构不完整，请刷新后用原 requestId 读回')
+  }
+  return candidate
+}
+
+/** 归类命令的浏览结果；结构不对就明确报错，不把半份数据当成新位置。 */
+export function readCandidateQueue(result: JsonObject): CandidateQueueResponse {
+  const candidate = result as unknown as CandidateQueueResponse
+  if (
+    !Array.isArray(candidate?.items) ||
+    typeof candidate?.cursor !== 'number' ||
+    typeof candidate?.navigationRevision !== 'number' ||
+    typeof candidate?.ended !== 'boolean'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '归类结果的结构不完整，请重新读取候选队列')
+  }
+  return candidate
+}
+
+/** 单股/批量动作的回执结果。 */
+export function readCandidateAction(result: JsonObject): CandidateActionOutcome {
+  const candidate = result as unknown as CandidateActionOutcome
+  if (
+    typeof candidate?.requestId !== 'string' ||
+    typeof candidate?.action !== 'string' ||
+    !Array.isArray(candidate?.results) ||
+    typeof candidate?.succeeded !== 'number' ||
+    typeof candidate?.failed !== 'number'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '归类动作的结果结构不完整，请刷新后用原 requestId 读回')
+  }
+  return candidate
+}
+
+/** 清理待归类池的回执结果。 */
+export function readCandidateCleanup(result: JsonObject): CandidateCleanupResult {
+  const candidate = result as unknown as CandidateCleanupResult
+  if (typeof candidate?.requestId !== 'string' || typeof candidate?.cleared !== 'number') {
+    throw new ApiFailure(0, 'invalid-result', '清理结果的结构不完整，请刷新后用原 requestId 读回')
   }
   return candidate
 }

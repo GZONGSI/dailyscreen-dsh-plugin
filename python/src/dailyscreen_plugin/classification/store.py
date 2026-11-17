@@ -1,0 +1,203 @@
+"""候选归类与浏览位置的持久化读写（短事务由调用方持有）。
+
+候选项身份即证券身份：一只股票最多一个候选项。队列顺序由 ``queue_order`` 决定；
+``revision`` 每次人工动作加一，用于识别过期动作。处理记录与浏览状态各一张表：
+前者是业务事实，后者是人工浏览位置，不与业务判断混在一起。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+_CANDIDATE_COLUMNS = (
+    "candidate_id, security_id, state, queue_order, first_seen_at,"
+    " last_action_at, action_result, viewed_at, revision"
+)
+
+
+def candidate(conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        f"SELECT {_CANDIDATE_COLUMNS} FROM candidates WHERE candidate_id = ?", (candidate_id,)
+    ).fetchone()
+    return None if row is None else _to_candidate(row)
+
+
+def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"SELECT {_CANDIDATE_COLUMNS} FROM candidates ORDER BY queue_order ASC, security_id ASC"
+    ).fetchall()
+    return [_to_candidate(row) for row in rows]
+
+
+def _to_candidate(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "candidateId": row["candidate_id"],
+        "securityId": row["security_id"],
+        "state": row["state"],
+        "queueOrder": int(row["queue_order"]),
+        "firstSeenAt": row["first_seen_at"],
+        "lastActionAt": row["last_action_at"],
+        "lastAction": row["action_result"],
+        "viewedAt": row["viewed_at"],
+        "revision": int(row["revision"]),
+    }
+
+
+def selections(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """每个候选的每日入选（按日期升序）；供队列「首次/再次入选」与详情使用。"""
+    rows = conn.execute(
+        "SELECT security_id, import_date, batch_id, created_at FROM daily_selections"
+        " ORDER BY security_id ASC, import_date ASC"
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["security_id"], []).append(
+            {
+                "importDate": row["import_date"],
+                "batchId": row["batch_id"],
+                "selectedAt": row["created_at"],
+            }
+        )
+    return grouped
+
+
+def sources(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """每个候选的来源证据（按追加时间升序）。"""
+    rows = conn.execute(
+        "SELECT security_id, batch_id, import_date, created_at FROM selection_sources"
+        " ORDER BY security_id ASC, created_at ASC, batch_id ASC"
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["security_id"], []).append(
+            {
+                "batchId": row["batch_id"],
+                "importDate": row["import_date"],
+                "createdAt": row["created_at"],
+            }
+        )
+    return grouped
+
+
+def batches(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """来源批次的可读摘要，按批次身份索引。"""
+    rows = conn.execute(
+        "SELECT batch_id, source_kind, source_name, status, received_at FROM import_batches"
+    ).fetchall()
+    return {
+        row["batch_id"]: {
+            "name": row["source_name"],
+            "kind": row["source_kind"],
+            "status": row["status"],
+            "receivedAt": row["received_at"],
+        }
+        for row in rows
+    }
+
+
+def history(conn: sqlite3.Connection, limit: int) -> dict[str, list[dict[str, Any]]]:
+    """每个候选的处理记录，最近在前；单只最多返回 `limit` 条。"""
+    rows = conn.execute(
+        "SELECT candidate_id, action, from_state, to_state, acted_at, actor_id"
+        " FROM candidate_history ORDER BY candidate_id ASC, id DESC"
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        entries = grouped.setdefault(row["candidate_id"], [])
+        if len(entries) >= limit:
+            continue
+        entries.append(
+            {
+                "action": row["action"],
+                "fromState": row["from_state"],
+                "toState": row["to_state"],
+                "actedAt": row["acted_at"],
+                "actorId": row["actor_id"],
+            }
+        )
+    return grouped
+
+
+def update_candidate(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    state: str,
+    last_action_at: str,
+    last_action: str,
+) -> None:
+    """写入一次人工动作：状态、处理结果与版本同一语句推进。"""
+    conn.execute(
+        "UPDATE candidates SET state = ?, last_action_at = ?, action_result = ?,"
+        " revision = revision + 1 WHERE candidate_id = ?",
+        (state, last_action_at, last_action, candidate_id),
+    )
+
+
+def mark_viewed(conn: sqlite3.Connection, candidate_id: str, viewed_at: str) -> None:
+    conn.execute("UPDATE candidates SET viewed_at = ? WHERE candidate_id = ?", (viewed_at, candidate_id))
+
+
+def record_history(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    action: str,
+    from_state: str | None,
+    to_state: str,
+    acted_at: str,
+    actor_id: str,
+    request_id: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO candidate_history"
+        " (candidate_id, action, from_state, to_state, acted_at, actor_id, request_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (candidate_id, action, from_state, to_state, acted_at, actor_id, request_id),
+    )
+
+
+def next_queue_order(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT COALESCE(MAX(queue_order), 0) + 1 AS next FROM candidates").fetchone()
+    return int(row["next"])
+
+
+def set_queue_orders(conn: sqlite3.Connection, orders: list[tuple[int, str]]) -> None:
+    conn.executemany("UPDATE candidates SET queue_order = ? WHERE candidate_id = ?", orders)
+
+
+def view_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM classification_view WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    return {
+        "filters": json.loads(row["filters_json"]),
+        "search": row["search"],
+        "result": row["result"],
+        "sort": json.loads(row["sort_json"]),
+        "path": tuple(json.loads(row["path_json"])),
+        "cursor": int(row["cursor"]),
+        "roundStartedAt": row["round_started_at"],
+        "navigationRevision": int(row["navigation_revision"]),
+    }
+
+
+def save_view_state(conn: sqlite3.Connection, state: dict[str, Any], updated_at: str) -> None:
+    conn.execute(
+        "UPDATE classification_view SET filters_json = ?, search = ?, result = ?, sort_json = ?,"
+        " path_json = ?, cursor = ?, round_started_at = ?, navigation_revision = ?, updated_at = ?"
+        " WHERE id = 1",
+        (
+            json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
+            state["search"],
+            state["result"],
+            json.dumps(state["sort"], ensure_ascii=False, sort_keys=True),
+            json.dumps(list(state["path"]), ensure_ascii=False),
+            state["cursor"],
+            state["roundStartedAt"],
+            state["navigationRevision"],
+            updated_at,
+        ),
+    )

@@ -83,6 +83,26 @@ class ProtocolParityTest(unittest.TestCase):
         assert match is not None, "找不到 export const SOURCE_KINDS"
         self.assertEqual(tuple(re.findall(r"'([a-z]+)'", match.group(1))), import_service.SUPPORTED_KINDS)
 
+    def test_classification_limits_match_between_host_and_core(self) -> None:
+        from dailyscreen_plugin.classification import models as classification_models
+
+        source = read(API_TS)
+        self.assertEqual(
+            ts_number_const(source, "MAX_CANDIDATE_ACTION_ITEMS"),
+            classification_models.MAX_CANDIDATE_ACTION_ITEMS,
+        )
+        self.assertEqual(
+            ts_number_const(source, "MAX_CANDIDATE_SEARCH_CHARS"),
+            classification_models.MAX_CANDIDATE_SEARCH_CHARS,
+        )
+
+    def test_candidate_reads_and_commands_are_registered(self) -> None:
+        self.assertIn("candidate.queue", protocol.READ_KINDS)
+        self.assertIn("candidate.detail", protocol.READ_KINDS)
+        for command in ("candidate.act", "candidate.navigate", "candidate.view", "candidate.filter", "candidate.cleanup", "candidate.restart"):
+            with self.subTest(command=command):
+                self.assertIn(command, protocol.COMMANDS)
+
 
 
 if __name__ == "__main__":

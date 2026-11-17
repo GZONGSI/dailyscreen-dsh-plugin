@@ -392,37 +392,6 @@ def list_batches(
     return [_batch_row(row) for row in rows], int(total)
 
 
-def candidate_rows(
-    conn: sqlite3.Connection, limit: int, offset: int
-) -> tuple[list[dict[str, Any]], int]:
-    """待归类候选（按队位先进先出）与每日入选/来源摘要。"""
-    rows = conn.execute(
-        "SELECT c.candidate_id, c.security_id, c.state, c.queue_order, c.first_seen_at,"
-        " (SELECT MAX(import_date) FROM daily_selections ds WHERE ds.security_id = c.security_id)"
-        "   AS last_selected_on,"
-        " (SELECT COUNT(*) FROM selection_sources ss WHERE ss.security_id = c.security_id)"
-        "   AS source_count"
-        " FROM candidates c ORDER BY c.queue_order ASC, c.candidate_id ASC LIMIT ? OFFSET ?",
-        (limit, offset),
-    ).fetchall()
-    total = conn.execute("SELECT COUNT(*) AS total FROM candidates").fetchone()["total"]
-    return (
-        [
-            {
-                "candidateId": row["candidate_id"],
-                "securityId": row["security_id"],
-                "state": row["state"],
-                "queueOrder": row["queue_order"],
-                "firstSeenAt": row["first_seen_at"],
-                "lastSelectedOn": row["last_selected_on"],
-                "sourceCount": row["source_count"],
-            }
-            for row in rows
-        ],
-        int(total),
-    )
-
-
 def batch_stocks(
     conn: sqlite3.Connection, batch_id: str, limit: int, offset: int
 ) -> tuple[list[BatchStock], int]:

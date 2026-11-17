@@ -278,27 +278,181 @@ export interface RequestsResponse {
   total: number
 }
 
-/** 候选队列的一行；逐股处理动作由候选归类工单补齐。 */
-export interface QueueItem {
+/** 候选项状态；`observed`/`skipped` 由观察组动作（02_4）写入。 */
+export type CandidateState = 'pending' | 'later' | 'dismissed' | 'cleared' | 'observed' | 'skipped'
+
+/** 处理范围页签：未处理（待归类池）与已处理。 */
+export type CandidateScope = 'unprocessed' | 'processed'
+
+/** 一次每日入选是首次还是再次；按导入日筛选时看那一天的选择。 */
+export type CandidateSelectionKind = 'first' | 'repeat'
+
+/** 已应用的归类条件；与服务端持久化的条件同形。 */
+export interface CandidateFilters {
+  /** 只看在这一天入选过的候选；null 表示全部日期。 */
+  importDate: string | null
+  selectionKinds: CandidateSelectionKind[]
+  scopes: CandidateScope[]
+}
+
+export type CandidateSortColumn =
+  | 'queue'
+  | 'code'
+  | 'name'
+  | 'firstSeenAt'
+  | 'lastSelectedOn'
+  | 'sourceCount'
+  | 'state'
+
+export interface CandidateSort {
+  column: CandidateSortColumn
+  direction: 'asc' | 'desc'
+}
+
+/** 候选列表的一行：渲染列表与筛选所需字段。 */
+export interface CandidateRow {
   candidateId: string
   securityId: string
   code: string
   exchange: string
   name: string
-  state: string
+  state: CandidateState
   queueOrder: number
   firstSeenAt: string
+  lastActionAt: string | null
+  lastAction: string | null
+  viewedAt: string | null
+  /** 状态写入版本；提交动作时原样带回，过期动作由 Core 识别。 */
+  revision: number
+  firstSelectedOn: string | null
   lastSelectedOn: string | null
+  selectionCount: number
   sourceCount: number
 }
 
-/** `GET /dailyscreen/api/candidates` 响应。 */
-export interface QueueResponse {
-  items: QueueItem[]
+/** 一次每日入选（导入日 + 来源批次）。 */
+export interface CandidateSelection {
+  importDate: string
+  batchId: string
+  selectedAt: string
+}
+
+/** 一次来源证据（保留的批次与它的可读信息）。 */
+export interface CandidateSource {
+  batchId: string
+  name: string
+  kind: string
+  status: string
+  importDate: string
+  receivedAt: string
+  createdAt: string
+}
+
+/** 一次处理结果；`reopened` 来自跨日再次入选，其余是人工动作。 */
+export interface CandidateHistoryEntry {
+  action: string
+  fromState: string | null
+  toState: string
+  actedAt: string
+  actorId: string
+}
+
+/** 当前候选的详细资料：来源、每日入选与处理记录。 */
+export interface CandidateDetail extends CandidateRow {
+  selections: CandidateSelection[]
+  sources: CandidateSource[]
+  history: CandidateHistoryEntry[]
+}
+
+/** 本轮浏览统计：看过的候选数、其中已处理数与池内剩余数。 */
+export interface CandidateRound {
+  viewed: number
+  processed: number
+  remaining: number
+}
+
+/** 页签数量：按日期、入选类型与搜索计算，不受当前页签影响。 */
+export interface CandidateCounts {
+  unprocessed: number
+  processed: number
+}
+
+/** `GET /dailyscreen/api/candidates` 与 `candidate.*` 命令的公共浏览结果。 */
+export interface CandidateQueueResponse {
+  items: CandidateRow[]
+  /** 当前筛选结果里仍在待归类池的行（「第 N / 共 M」的队内位置）。 */
+  pending: CandidateRow[]
   total: number
   limit: number
   offset: number
+  /** 已有每日入选的导入日（降序），供筛选下拉。 */
+  dates: string[]
+  filters: CandidateFilters
+  search: string
+  result: CandidateState | null
+  sort: CandidateSort
+  /** 当前候选（可能是已处理的、或不在当前筛选范围内的）；结束卡时为 null。 */
+  current: CandidateDetail | null
+  cursor: number
+  navigationRevision: number
+  /** 当前停在结束卡上。 */
+  ended: boolean
+  /** 当前候选是否属于左侧列表的筛选结果。 */
+  inFilter: boolean
+  hasNext: boolean
+  counts: CandidateCounts
+  round: CandidateRound
+  nextStep: string
+  /** 导航命令：false 表示位置已变化，服务端只回报真实位置。 */
+  moved?: boolean
 }
+
+/** 兼容既有脚本与早期调用：候选队列读取的旧名字。 */
+export type QueueResponse = CandidateQueueResponse
+export type QueueItem = CandidateRow
+
+/** 单股/批量归类动作。 */
+export type CandidateAction = 'later' | 'dismiss' | 'reclassify'
+
+export interface CandidateActionItem {
+  candidateId: string
+  expectedRevision: number
+}
+
+/** 一只股票在批量动作里的实际结果。 */
+export interface CandidateActionResultEntry {
+  candidateId: string
+  code: string
+  name: string
+  success: boolean
+  state: CandidateState | null
+  revision: number | null
+  error: { code: string; message: string } | null
+}
+
+/** `candidate.act` 的回执结果：逐股结果与成功/失败数。 */
+export interface CandidateActionOutcome {
+  requestId: string
+  action: CandidateAction
+  results: CandidateActionResultEntry[]
+  succeeded: number
+  failed: number
+  nextStep: string
+}
+
+/** `candidate.cleanup` 的回执结果。 */
+export interface CandidateCleanupResult {
+  requestId: string
+  cleared: number
+  importDate: string | null
+  nextStep: string
+}
+
+/** 一次批量动作最多涉及的候选数；与 Python 侧 `MAX_CANDIDATE_ACTION_ITEMS` 一致。 */
+export const MAX_CANDIDATE_ACTION_ITEMS = 500
+
+/** 搜索词上限；与 Python 侧 `MAX_CANDIDATE_SEARCH_CHARS` 一致。 */
+export const MAX_CANDIDATE_SEARCH_CHARS = 100
 
 /** 导入草稿（用户正在编辑的代码清单）。 */
 export interface DraftView {

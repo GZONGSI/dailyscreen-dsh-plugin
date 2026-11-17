@@ -18,6 +18,7 @@ READ_KINDS = (
     "import.requests",
     "import.draft",
     "candidate.queue",
+    "candidate.detail",
 )
 COMMANDS = (
     "smoke.echo",
@@ -27,6 +28,12 @@ COMMANDS = (
     "import.draft.write",
     "import.draft.handoff",
     "import.draft.apply",
+    "candidate.act",
+    "candidate.navigate",
+    "candidate.view",
+    "candidate.filter",
+    "candidate.cleanup",
+    "candidate.restart",
 )
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。

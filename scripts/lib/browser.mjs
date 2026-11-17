@@ -19,6 +19,7 @@ import {
   SAMPLE_XLSX_FORMULA,
   SAMPLE_XLSX_REAL,
   SAMPLE_XLSX_SHEETS,
+  resetClassificationFilters,
 } from './import-check.mjs'
 
 /** 轮询到第一个真值并把它返回（`isolation.mjs` 的 `waitFor` 只回布尔）。 */
@@ -105,9 +106,9 @@ class CdpSession {
 
 /**
  * 在真实浏览器里核对面板与调用链路。
- * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean } }} options
+ * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null }} options
  */
-export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter }) {
+export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null }) {
   const { assert } = reporter
   const port = await freePort()
   const browserPath = findBrowser()
@@ -521,17 +522,423 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       return 'clicked'
     })()`)
     assert(startClassification === 'clicked', `${label}：「开始归类」可点击（${startClassification}）`)
-    const queueShown = await waitForText('候选队列', 30_000)
-    assert(queueShown === true, `${label}：点「开始归类」后打开候选队列`)
-    const queueRow = await poll(
-      () =>
-        evaluate(`(() => {
-          const text = document.body.innerText
-          return text.includes('平安银行') && text.includes('000001')
-        })()`),
+    const queueShown = await poll(
+      () => evaluate("document.querySelector('input[aria-label=\"按名称或代码查找\"]') !== null"),
       30_000,
     )
-    assert(queueRow === true, `${label}：候选队列里能看到本次导入的证券（000001 平安银行）`)
+    assert(queueShown === true, `${label}：点「开始归类」后打开候选归类工作台`)
+    const queueRow = await waitForText('000001', 30_000)
+    assert(queueRow === true, `${label}：候选列表里能看到本次导入的证券（000001）`)
+
+    // —— 候选归类：筛选、逐股处理与回看、批量、过期动作、重开恢复（真实点击） ——
+    const picks = classification?.picks ?? []
+    if (picks.length >= 5) {
+      // 无头浏览器默认窗口很窄，会走进列表/详情切换模式；批量勾选需要列表与详情同时可见。
+      await session.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false },
+        sessionId,
+      )
+      const wideList = await poll(
+        () => evaluate("document.querySelector('[data-candidate-list]') !== null"),
+        15_000,
+      )
+      assert(wideList === true, `${label}：宽面板同时显示候选列表（批量操作用）`)
+      // 记录这一段的同源请求：重试失败项若没有更新结果面板，用它区分"请求没回来"与"界面没应用"。
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.__classifyFetchLog = []
+        window.fetch = async (...args) => {
+          const started = performance.now()
+          const url = String(args[0])
+          try {
+            const response = await original.apply(window, args)
+            window.__classifyFetchLog.push({ url, status: response.status, ms: Math.round(performance.now() - started) })
+            return response
+          } catch (error) {
+            window.__classifyFetchLog.push({ url, error: String(error), ms: Math.round(performance.now() - started) })
+            throw error
+          }
+        }
+      })()`
+      )
+      const [first, second, third, fourth, fifth] = picks
+      const setInputValue = (selector, value) =>
+        evaluate(`(() => {
+          const element = document.querySelector(${JSON.stringify(selector)})
+          if (element === null) return 'missing'
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+          setter.call(element, ${JSON.stringify(value)})
+          element.dispatchEvent(new Event('input', { bubbles: true }))
+          return element.value
+        })()`)
+      const clickExact = (text) =>
+        evaluate(`(() => {
+          const target = ${JSON.stringify(text)}
+          const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === target)
+          if (button === undefined) return 'missing'
+          if (button.disabled) return 'disabled'
+          button.click()
+          return 'clicked'
+        })()`)
+      const clickContains = (text) =>
+        evaluate(`(() => {
+          const target = ${JSON.stringify(text)}
+          const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(target))
+          if (button === undefined) return 'missing'
+          if (button.disabled) return 'disabled'
+          button.click()
+          return 'clicked'
+        })()`)
+      const currentCard = () =>
+        evaluate(`(() => {
+          const card = document.querySelector('section[aria-label="当前候选"]')
+          return card === null ? null : card.innerText
+        })()`)
+      const clickRow = (securityId) =>
+        evaluate(`(() => {
+          const row = document.querySelector(${JSON.stringify('[data-candidate-id="' + securityId + '"]')})
+          if (row === null) return 'missing'
+          row.click()
+          return 'clicked'
+        })()`)
+      const toggleRow = (securityId, shift) =>
+        evaluate(`(() => {
+          const row = document.querySelector(${JSON.stringify('[data-candidate-id="' + securityId + '"]')})
+          if (row === null) return 'missing'
+          const box = row.querySelector('input[type=checkbox]')
+          if (box === null) return 'missing'
+          box.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shift ? 'true' : 'false'} }))
+          return 'clicked'
+        })()`)
+      /** 等「清除查找」按钮消失：说明清空搜索的响应已经应用，随后再输入新条件。 */
+      const waitSearchCleared = () =>
+        poll(
+          () =>
+            evaluate(`![...document.querySelectorAll('button')].some((el) => (el.innerText ?? '').trim() === '清除查找')`),
+          30_000,
+        )
+      /** 等「清除查找」按钮出现：说明新搜索条件已经生效。 */
+      const waitSearchApplied = () =>
+        poll(
+          () =>
+            evaluate(`[...document.querySelectorAll('button')].some((el) => (el.innerText ?? '').trim() === '清除查找')`),
+          30_000,
+        )
+      const httpCandidate = async (pick) =>
+        (await requestJson(origin, `/dailyscreen/api/candidate?candidateId=${encodeURIComponent(pick.securityId)}`, undefined, cookie)).body
+      const httpAct = async (action, pick, revision, suffix) =>
+        requestJson(
+          origin,
+          '/dailyscreen/api/execute',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              requestId: `browser-classify-${suffix}-${Date.now()}`,
+              command: { name: 'candidate.act', input: { action, items: [{ candidateId: pick.securityId, expectedRevision: revision }] } },
+            }),
+          },
+          cookie,
+        )
+
+      // 1) 按代码查找并打开候选；稍后处理后自动前进，再回看仍显示真实状态。
+      assert(
+        (await setInputValue('input[aria-label="按名称或代码查找"]', first.code)) === first.code,
+        `${label}：在查找框里输入 ${first.code}`,
+      )
+      assert((await clickExact('查找')) === 'clicked', `${label}：点「查找」应用搜索`)
+      const foundRow = await poll(
+        () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null`),
+        30_000,
+      )
+      assert(foundRow === true, `${label}：按代码查找到 ${first.name}（${first.code}）`)
+      assert((await clickRow(first.securityId)) === 'clicked', `${label}：点选候选打开详情`)
+      const firstCard = await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(first.code) ? text : null
+      }, 30_000)
+      assert(firstCard !== null, `${label}：详情显示当前候选 ${first.name}`)
+      assert(
+        (await clickExact('稍后处理')) === 'clicked',
+        `${label}：候选详情上的「稍后处理」可点击`,
+      )
+      const savedNotice = await waitForText('稍后处理已保存', 30_000)
+      assert(savedNotice === true, `${label}：动作保存后显示真实回执文案`)
+      const advanced = await poll(async () => {
+        const text = await currentCard()
+        if (typeof text === 'string' && !text.includes(first.code)) return text
+        const ended = await evaluate("document.body.innerText.includes('本轮结束')")
+        return ended === true ? '本轮结束' : null
+      }, 30_000)
+      assert(advanced !== null, `${label}：完成后自动沿本轮路径前进到下一只（或本轮结束）`)
+      assert((await clickExact('上一个')) === 'clicked', `${label}：可以点「上一个」回看`)
+      const reviewed = await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(first.code) ? text : null
+      }, 30_000)
+      assert(reviewed !== null, `${label}：回看回到刚才处理的候选`)
+      const reviewedState = await evaluate("document.body.innerText.includes('稍后处理')")
+      assert(reviewedState === true, `${label}：回看显示当前业务事实（稍后处理）`)
+
+      // 2) Shift 连选两只并批量稍后处理；确认框列出证券，结果留在列表。
+      await clickContains('清除查找')
+      assert((await waitSearchCleared()) === true, `${label}：清空查找条件已生效`)
+      await setInputValue('input[aria-label="按名称或代码查找"]', classification.searchPrefix)
+      await clickExact('查找')
+      assert((await waitSearchApplied()) === true, `${label}：共同代码前缀搜索已生效`)
+      const bothRows = await poll(
+        () =>
+          evaluate(
+            `document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null &&
+             document.querySelector(${JSON.stringify('[data-candidate-id="' + fourth.securityId + '"]')}) !== null`,
+          ),
+        30_000,
+      )
+      assert(bothRows === true, `${label}：按共同代码前缀筛出两只批量目标（${classification.searchPrefix}：${first.code}/${fourth.code}）`)
+      const visibleIds = await evaluate(
+        `[...document.querySelectorAll('[data-candidate-id]')].map((el) => el.getAttribute('data-candidate-id')).slice(0, 8)`,
+      )
+      assert(
+        Array.isArray(visibleIds) && visibleIds.length >= 2,
+        `${label}：筛选结果里至少有两只候选可供勾选（${Array.isArray(visibleIds) ? visibleIds.length : 0}）`,
+      )
+      // Shift 连选：以第一只为锚点、连选下一只，范围选中两只；随后清除，再用两次独立勾选做结果确定的批量。
+      assert((await toggleRow(visibleIds[0], false)) === 'clicked', `${label}：勾选锚点候选`)
+      assert((await toggleRow(visibleIds[1], true)) === 'clicked', `${label}：按住 Shift 连选下一只`)
+      const shiftRange = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
+      assert(shiftRange === true, `${label}：Shift 连选一次选中范围内的两只`)
+      assert((await clickExact('清除选择')) === 'clicked', `${label}：清除 Shift 选择`)
+      const batchTargets = [first, fourth]
+      assert((await toggleRow(batchTargets[0].securityId, false)) === 'clicked', `${label}：勾选第一只`)
+      assert((await toggleRow(batchTargets[1].securityId, false)) === 'clicked', `${label}：勾选第二只`)
+      const batchBar = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
+      assert(batchBar === true, `${label}：Shift 连选后批量操作条显示已选 2 只`)
+      assert((await clickExact('批量稍后处理')) === 'clicked', `${label}：打开批量确认`)
+      const dialogText = await poll(
+        () =>
+          evaluate(`(() => {
+            const dialog = document.querySelector('[role=dialog]')
+            return dialog === null ? null : dialog.innerText
+          })()`),
+        30_000,
+      )
+      assert(
+        typeof dialogText === 'string' && dialogText.includes(batchTargets[0].code) && dialogText.includes(batchTargets[1].code),
+        `${label}：确认框列出将处理的两只证券（${batchTargets.map((pick) => pick.code).join('/')}）`,
+      )
+      assert((await clickExact('确认稍后处理')) === 'clicked', `${label}：确认批量处理`)
+      const batchDone = await poll(() => evaluate("document.body.innerText.includes('成功 2')"), 30_000)
+      assert(batchDone === true, `${label}：批量结果逐股回报成功 2`)
+
+      // 3) 另一只先被正式入口改过：批量里逐项报冲突，刷新后可只重试失败项。
+      const staleTarget = fifth
+      const staleDetail = await httpCandidate(staleTarget)
+      const staleAct = await httpAct('later', staleTarget, staleDetail?.revision ?? 0, 'stale')
+      assert(
+        staleAct.status === 200 && staleAct.body?.result?.succeeded === 1,
+        `${label}：浏览器保留旧版本时，正式入口先改了一只候选（${staleAct.body?.result?.succeeded}）`,
+      )
+      const staleRows = await poll(
+        () =>
+          evaluate(
+            `document.querySelector(${JSON.stringify('[data-candidate-id="' + second.securityId + '"]')}) !== null &&
+             document.querySelector(${JSON.stringify('[data-candidate-id="' + staleTarget.securityId + '"]')}) !== null`,
+          ),
+        30_000,
+      )
+      assert(staleRows === true, `${label}：批量结果刷新后两只目标仍在同一筛选里`)
+      assert((await toggleRow(second.securityId, false)) === 'clicked', `${label}：勾选未处理候选`)
+      assert((await toggleRow(staleTarget.securityId, false)) === 'clicked', `${label}：勾选已被别处改过的候选`)
+      const staleCount = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
+      assert(staleCount === true, `${label}：过期批量只勾选两只目标（没有上次选择的残留）`)
+      await clickExact('批量稍后处理')
+      await clickExact('确认稍后处理')
+      const partial = await poll(
+        () =>
+          evaluate(`(() => {
+            const panel = document.querySelector('section[aria-label="批量处理结果"]')
+            return panel === null ? null : panel.innerText
+          })()`),
+        30_000,
+      )
+      assert(
+        typeof partial === 'string' && partial.includes('成功 1') && partial.includes('失败 1'),
+        `${label}：批量里一只成功、一只按过期版本拒绝（${partial?.slice(0, 80) ?? '未出现'}）`,
+      )
+      const partialReceipt = /回执 ([0-9a-f-]{8,})/.exec(partial ?? '')?.[1] ?? null
+      assert((await clickExact('重试失败项')) === 'clicked', `${label}：可以只重试失败项`)
+      const retried = await poll(
+        () =>
+          evaluate(`(() => {
+            const panel = document.querySelector('section[aria-label="批量处理结果"]')
+            if (panel === null) return null
+            const text = panel.innerText
+            const isNew = ${partialReceipt === null ? 'true' : `!text.includes(${JSON.stringify(partialReceipt)})`}
+            return text.includes('成功 1') && !text.includes('失败') && isNew ? text : null
+          })()`),
+        30_000,
+      )
+      const retriedLog = await evaluate(
+        `JSON.stringify((window.__classifyFetchLog ?? []).filter((entry) => entry.url.includes('/execute')).slice(-6))`,
+      )
+      assert(
+        typeof retried === 'string',
+        `${label}：刷新版本后重试失败项成功（${retried?.slice(0, 60) ?? '未出现'} / 请求 ${retriedLog ?? '无记录'}）`,
+      )
+      const actionIdle = await poll(
+        () =>
+          evaluate(`(() => {
+            const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '刷新')
+            return button === undefined ? null : !button.disabled
+          })()`),
+        30_000,
+      )
+      assert(actionIdle === true, `${label}：重试结果应用后工作台恢复可操作`)
+
+      // 4) 过期动作：详情里的旧版本提交被 Core 拒绝，并提示刷新。
+      await clickContains('清除查找')
+      assert((await waitSearchCleared()) === true, `${label}：清空查找条件已生效（过期动作前）`)
+      await setInputValue('input[aria-label="按名称或代码查找"]', first.code)
+      await clickExact('查找')
+      assert((await waitSearchApplied()) === true, `${label}：精确代码查找已生效`)
+      await poll(
+        () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null`),
+        30_000,
+      )
+      await clickRow(first.securityId)
+      await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(first.code) ? text : null
+      }, 30_000)
+      const currentDetail = await httpCandidate(first)
+      const staleSingle = await httpAct('later', first, currentDetail?.revision ?? 0, 'single')
+      assert(
+        staleSingle.status === 200 && staleSingle.body?.result?.succeeded === 1,
+        `${label}：正式入口先把当前候选改成新版本（${staleSingle.body?.result?.succeeded}）`,
+      )
+      assert((await clickExact('稍后处理')) === 'clicked', `${label}：用界面提交旧版本的动作可点击`)
+      const staleRejected = await waitForText('候选状态已变化', 30_000)
+      assert(staleRejected === true, `${label}：界面提交旧版本时 Core 拒绝并提示刷新`)
+      const refreshed = await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes('稍后处理') ? text : null
+      }, 30_000)
+      assert(refreshed !== null, `${label}：被拒绝后卡片刷新为真实状态`)
+
+      // 5) 重开页面：筛选、当前候选与浏览路径由 Core 恢复。
+      await clickContains('清除查找')
+      assert((await waitSearchCleared()) === true, `${label}：重开前清空查找条件已生效`)
+      await setInputValue('input[aria-label="按名称或代码查找"]', second.code)
+      await clickExact('查找')
+      assert((await waitSearchApplied()) === true, `${label}：重开前的精确代码查找已生效`)
+      await poll(
+        () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + second.securityId + '"]')}) !== null`),
+        30_000,
+      )
+      await clickRow(second.securityId)
+      await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(second.code) ? text : null
+      }, 30_000)
+      await session.send('Page.reload', {}, sessionId)
+      const reloaded = await poll(
+        () => evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50"),
+        60_000,
+      )
+      assert(reloaded === true, `${label}：候选工作台所在页面重新加载`)
+      await evaluate(`(() => {
+        const closer = [...document.querySelectorAll('button')].find((el) => (el.getAttribute('aria-label') ?? '') === '关闭')
+        if (closer !== undefined) closer.click()
+        return closer !== undefined
+      })()`)
+      await evaluate(`(() => {
+        const button = [...document.querySelectorAll('*')].find((el) => (el.getAttribute('aria-label') ?? '') === ${JSON.stringify(PANEL_LABEL)})
+        if (button !== undefined) button.click()
+        return button !== undefined
+      })()`)
+      await waitForText(CALL_BUTTON, 30_000)
+      await clickExact('候选归类')
+      const restoredSearch = await poll(
+        () =>
+          evaluate(
+            `(() => {
+              const input = document.querySelector('input[aria-label="按名称或代码查找"]')
+              return input === null ? null : input.value
+            })()`,
+          ),
+        30_000,
+      )
+      assert(
+        restoredSearch === second.code,
+        `${label}：重开后恢复已应用的搜索条件（${restoredSearch ?? '未出现'}）`,
+      )
+      const restoredCard = await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(second.code) ? text : null
+      }, 30_000)
+      assert(restoredCard !== null, `${label}：重开后恢复当前候选与浏览路径`)
+
+      // 6) 窄面板：列表与详情往返后回到列表。
+      await session.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 620, height: 900, deviceScaleFactor: 1, mobile: false },
+        sessionId,
+      )
+      const narrowApplied = await poll(
+        () => evaluate("document.querySelector('section[aria-label=\"当前候选\"]') === null"),
+        15_000,
+      )
+      assert(narrowApplied === true, `${label}：窄面板先显示列表（当前候选卡收起）`)
+      const narrowRowClicked = await clickRow(second.securityId)
+      assert(narrowRowClicked === 'clicked', `${label}：窄面板里点列表行打开详情`)
+      const backVisible = await poll(() => evaluate("document.body.innerText.includes('返回列表')"), 30_000)
+      assert(backVisible === true, `${label}：窄面板详情提供「返回列表」`)
+      assert((await clickExact('返回列表')) === 'clicked', `${label}：从详情返回列表`)
+      const listBack = await poll(
+        () => evaluate("document.querySelector('[data-candidate-list]') !== null"),
+        30_000,
+      )
+      assert(listBack === true, `${label}：返回后列表重新显示`)
+      await session.send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+
+      // 7) 清理待归类池：确认后列表如实变空。
+      await clickContains('清除查找')
+      assert((await waitSearchCleared()) === true, `${label}：清理前清空查找条件已生效`)
+      await clickContains('待归类')
+      const unprocessedScope = await poll(
+        () =>
+          evaluate(`(() => {
+            const list = document.querySelector('[data-candidate-list]')
+            if (list === null) return false
+            const text = list.innerText
+            return text.length > 0 && !text.includes('已清理') && !text.includes('暂不关注') && !text.includes('已观察')
+          })()`),
+        30_000,
+      )
+      assert(unprocessedScope === true, `${label}：切到「待归类」后列表只含未处理候选`)
+      assert((await clickExact('清理待归类池')) === 'clicked', `${label}：点「清理待归类池」`)
+      assert((await clickExact('确认清理')) === 'clicked', `${label}：确认清理`)
+      const cleared = await poll(() => evaluate("document.body.innerText.includes('已清理')"), 30_000)
+      assert(cleared === true, `${label}：清理后显示真实结果`)
+      const empty = await poll(
+        () =>
+          evaluate(`(() => {
+            const list = document.querySelector('[data-candidate-list]')
+            return list === null ? null : list.innerText.includes('没有符合筛选条件的股票。')
+          })()`),
+        30_000,
+      )
+      assert(empty === true, `${label}：清理后待归类列表为空`)
+      const afterCleanup = await requestJson(origin, '/dailyscreen/api/candidates?limit=1000', undefined, cookie)
+      assert(
+        (afterCleanup.body?.counts?.unprocessed ?? -1) === 0,
+        `${label}：清理后待归类计数为 0（${afterCleanup.body?.counts?.unprocessed}）`,
+      )
+      // 后面的草稿核对要看全部候选：恢复默认条件，避免停在「待归类」空列表上。
+      await resetClassificationFilters({ origin, cookie })
+    } else {
+      assert(true, `${label}：没有归类样本，跳过候选工作台点击（先运行 verifyClassification）`)
+    }
 
     // —— 批次内确认与代码草稿（真实点击） ——
     const backToImport = await evaluate(`(() => {

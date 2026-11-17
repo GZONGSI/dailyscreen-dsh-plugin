@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA_V1 = (
     """
@@ -180,6 +180,45 @@ _SCHEMA_V6 = (
     "CREATE INDEX import_handoffs_pending ON import_handoffs (applied_at, created_at)",
 )
 
+#: schema 7：候选归类的处理记录、已查看标记与浏览位置。
+#:
+#: `candidates.revision` 是候选状态的写入版本：界面按它提交过期动作时能被 Core 认出来。
+#: `candidate_history` 保留每次人工处理的来龙去脉（含导入发布时的首次入选与再次入选），
+#: 与处理动作在同一事务提交。`classification_view` 只有一行：已应用的筛选、搜索、排序
+#: 与浏览路径/游标都在这里持久化，重开后恢复同一位置；浏览路径本身由 service 解释。
+_SCHEMA_V7 = (
+    "ALTER TABLE candidates ADD COLUMN viewed_at TEXT",
+    "ALTER TABLE candidates ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
+    """
+    CREATE TABLE candidate_history (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      candidate_id TEXT NOT NULL,
+      action      TEXT NOT NULL,
+      from_state  TEXT,
+      to_state    TEXT NOT NULL,
+      acted_at    TEXT NOT NULL,
+      actor_id    TEXT NOT NULL DEFAULT '',
+      request_id  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX candidate_history_candidate ON candidate_history (candidate_id, id)",
+    """
+    CREATE TABLE classification_view (
+      id                   INTEGER PRIMARY KEY CHECK (id = 1),
+      filters_json         TEXT NOT NULL DEFAULT '{}',
+      search               TEXT NOT NULL DEFAULT '',
+      result               TEXT,
+      sort_json            TEXT NOT NULL DEFAULT '{}',
+      path_json            TEXT NOT NULL DEFAULT '[]',
+      cursor               INTEGER NOT NULL DEFAULT -1,
+      round_started_at     TEXT,
+      navigation_revision  INTEGER NOT NULL DEFAULT 0,
+      updated_at           TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "INSERT INTO classification_view (id) VALUES (1)",
+)
+
 #: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的语句。
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
@@ -187,6 +226,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     4: _SCHEMA_V4,
     5: _SCHEMA_V5,
     6: _SCHEMA_V6,
+    7: _SCHEMA_V7,
 }
 
 

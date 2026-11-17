@@ -217,7 +217,7 @@ SQLite 是嵌入 worker 的存储 Implementation，不是另一个常驻服务�
 | Module | 调用者学习的 Interface | Implementation 隐藏的复杂性 |
 | --- | --- | --- |
 | Import | 提交来源、处理歧义/确认、读取批次与回执 | CSV/XLSX/文本/链接解析，证券识别，日期固定，逐来源恢复，同日合并 |
-| Decision | 读取工作表、执行版本化决定、人工导航 | 候选状态、观察关系、组版本、笔记版本、浏览路径与事务回执 |
+| Decision | 读取候选、执行版本化决定、人工导航 | 候选状态、观察关系、组版本、笔记版本、浏览路径与事务回执 |
 | Market | 请求更新、查询覆盖/进度、读取规范序列 | 日包/因子与来源适配、单位/复权口径、所需覆盖、真实换手率及更新协调 |
 | Research | 查询统计、固定输入、采用/读取/选择成果、采用/修订领域知识 | 输入口径、覆盖、结构化成果与精确引用、知识/方法版本、文件发布与索引恢复 |
 | Collaboration | 关联 Session、固定输入上下文、控制/裁决领域动作 | 原生 ID 关联、范围继承、挂起标记、真实冲突与实际执行结果 |
@@ -508,7 +508,7 @@ dailyscreen-dsh-plugin/
     src/dailyscreen_plugin/
       core.py                  # 领域装配与Interface
       transport.py             # JSONL接线，不包含业务规则
-      imports/ decisions/ market/ research/ collaboration/
+      imports/ classification/ market/ research/ collaboration/
       storage/                 # SQLite与固定文件内部Implementation
     tests/
   skills/                      # 少量领域方法，不复制通用工程技能

@@ -17,6 +17,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import protocol
+from .classification.service import (
+    COMMAND_ACT as CANDIDATE_ACT,
+    COMMAND_CLEANUP as CANDIDATE_CLEANUP,
+    COMMAND_FILTER as CANDIDATE_FILTER,
+    COMMAND_NAVIGATE as CANDIDATE_NAVIGATE,
+    COMMAND_RESTART as CANDIDATE_RESTART,
+    COMMAND_VIEW as CANDIDATE_VIEW,
+    ClassificationService,
+)
 from .domain import DomainError, request_fingerprint
 from .imports.drafts import (
     COMMAND_APPLY as DRAFT_APPLY,
@@ -85,6 +94,7 @@ class Core:
         self.imports = ImportService(self.storage, self.catalog, data_dir)
         self.imports.prune()
         self.drafts = DraftService(self.storage)
+        self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -96,6 +106,12 @@ class Core:
             DRAFT_WRITE: CommandSpec(handler=self._command_draft_write),
             DRAFT_HANDOFF: CommandSpec(handler=self._command_draft_handoff),
             DRAFT_APPLY: CommandSpec(handler=self._command_draft_apply),
+            CANDIDATE_ACT: CommandSpec(handler=self._command_candidate_act),
+            CANDIDATE_NAVIGATE: CommandSpec(handler=self._command_candidate_navigate),
+            CANDIDATE_VIEW: CommandSpec(handler=self._command_candidate_view),
+            CANDIDATE_FILTER: CommandSpec(handler=self._command_candidate_filter),
+            CANDIDATE_CLEANUP: CommandSpec(handler=self._command_candidate_cleanup),
+            CANDIDATE_RESTART: CommandSpec(handler=self._command_candidate_restart),
         }
 
     # --- 读取 ---
@@ -113,7 +129,9 @@ class Core:
         if kind == "import.draft":
             return self.drafts.read()
         if kind == "candidate.queue":
-            return self.imports.candidate_queue(payload)
+            return self.classification.read_queue(payload)
+        if kind == "candidate.detail":
+            return self.classification.read_detail(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -355,3 +373,51 @@ class Core:
             payload=payload,
             now=request.now,
         )
+
+    def _command_candidate_act(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """逐股或批量归类：状态门、版本核对、处理记录与回执同一事务。"""
+        return self.classification.act(
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+        )
+
+    def _command_candidate_navigate(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """沿本轮浏览路径前进或回看；迟到的命令按当前真实位置回报。"""
+        return self.classification.navigate(request.request_id, request.actor_id, payload, request.now)
+
+    def _command_candidate_view(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """手动打开一只候选（列表点选、跨工作区跳转）。"""
+        return self.classification.view(request.request_id, request.actor_id, payload, request.now)
+
+    def _command_candidate_filter(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """应用筛选、搜索、结果范围与排序。"""
+        return self.classification.filter_view(request.request_id, request.actor_id, payload, request.now)
+
+    def _command_candidate_cleanup(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """把待归类池清出为已清理，保留导入与处理事实。"""
+        return self.classification.cleanup(
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+        )
+
+    def _command_candidate_restart(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """结束本轮并重新从当前筛选落位。"""
+        return self.classification.restart(request.request_id, request.actor_id, payload, request.now)

@@ -26,6 +26,7 @@ const BATCH_PATH = `${API_PREFIX}/import/batch`
 const REQUESTS_PATH = `${API_PREFIX}/import/requests`
 const DRAFT_PATH = `${API_PREFIX}/import/draft`
 const CANDIDATES_PATH = `${API_PREFIX}/candidates`
+const CANDIDATE_PATH = `${API_PREFIX}/candidate`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
@@ -212,10 +213,18 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
   if (path === CANDIDATES_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     const input = {
-      limit: queryInteger(url, 'limit', 50, 1, 200),
+      limit: queryInteger(url, 'limit', 50, 1, 1000),
       offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
     }
     writeJson(res, 200, await runtime.read('candidate.queue', input))
+    return
+  }
+
+  if (path === CANDIDATE_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const candidateId = (url.searchParams.get('candidateId') ?? '').trim()
+    if (candidateId === '') throw new HttpError(400, 'invalid-input', '缺少 candidateId 查询参数')
+    writeJson(res, 200, await runtime.read('candidate.detail', { candidateId }))
     return
   }
 

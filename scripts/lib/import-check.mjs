@@ -7,6 +7,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 
 import { requestBytes, requestJson } from './isolation.mjs'
@@ -34,6 +35,59 @@ export function beijingToday(now = new Date()) {
   }).format(now)
 }
 
+/**
+ * 今天已经入选过的证券身份（读业务库的业务事实，用来挑真正未入选的测试输入）。
+ *
+ * 只读、只用于选择测试代码；业务动作仍然全部经正式 HTTP 入口完成。
+ */
+function readSelectedToday(dataDir, today) {
+  if (typeof dataDir !== 'string' || dataDir === '') return new Set()
+  let database = null
+  try {
+    database = new DatabaseSync(path.join(dataDir, 'dailyscreen.sqlite3'), { readOnly: true })
+    return new Set(
+      database
+        .prepare('SELECT security_id FROM daily_selections WHERE import_date = ?')
+        .all(today)
+        .map((row) => String(row.security_id)),
+    )
+  } catch {
+    // 库还没建或正被写入：退化为"没有今天入选记录"，后面的断言会如实反映。
+    return new Set()
+  } finally {
+    database?.close()
+  }
+}
+
+/**
+ * 把候选工作台恢复到默认条件（全部日期、首次+再次、全部处理范围、队列顺序）。
+ *
+ * 已应用条件属于持久业务状态：核对脚本在同一个数据目录重复运行时，先恢复默认条件，
+ * 后面的队列读取才不会被上一轮留下的搜索或页签挡住。只改浏览条件，不动候选事实。
+ */
+export async function resetClassificationFilters({ origin, cookie }) {
+  return requestJson(
+    origin,
+    '/dailyscreen/api/execute',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requestId: `reset-filters-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+        command: {
+          name: 'candidate.filter',
+          input: {
+            filters: { importDate: null, selectionKinds: ['first', 'repeat'], scopes: ['unprocessed', 'processed'] },
+            search: '',
+            result: null,
+            sort: { column: 'queue', direction: 'asc' },
+          },
+        },
+      }),
+    },
+    cookie,
+  )
+}
+
 /** 两份样本的预期（与 resources/samples/README.md 一致）。 */
 const EXPECTED = {
   watchlist: { declared: 6, parsed: 6, unique: 5, recognized: 4, skipped: 1 },
@@ -47,6 +101,8 @@ const EXPECTED = {
 export async function verifyImportFlow({ origin, cookie, label, reporter }) {
   const { assert } = reporter
   const api = (route, init) => requestJson(origin, route, init, cookie)
+  // 候选工作台已应用的条件是持久状态：先恢复默认条件，队列读取不受上一轮影响。
+  await resetClassificationFilters({ origin, cookie })
   const stageBytes = (name, bytes) =>
     requestBytes(origin, `/dailyscreen/api/staging?name=${encodeURIComponent(name)}`, bytes, cookie)
   const before = await api('/dailyscreen/api/import/batches?limit=1')
@@ -216,6 +272,8 @@ export async function verifyImportFlow({ origin, cookie, label, reporter }) {
 export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }) {
   const { assert } = reporter
   const api = (route, init) => requestJson(origin, route, init, cookie)
+  // 后面的队列读取只按默认条件核对来源证据，不受候选工作台上一轮的条件影响。
+  await resetClassificationFilters({ origin, cookie })
   const stage = (name, kind, bytes) =>
     requestBytes(
       origin,
@@ -517,6 +575,247 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
     `${label}：000001 今天有多条来源证据、仍只有一条每日入选（${pingan.sourceCount}）`,
   )
   return { requestId, chainBatchId: chain.batchId, linkBatchId: link.batchId, formulaBatchId: formula.batchId }
+}
+
+/**
+ * 候选归类：真实 CSV 生成多只已知候选，经正式入口核对队列、状态门、逐股与批量动作、
+ * 连续导航、过期动作与重开恢复。返回本轮使用的证券，供真实浏览器接着点同一条路径。
+ *
+ * 每次运行从随包证券名单里挑一组没有在当前数据目录出现过的代码（按时间戳取偏移），
+ * 因此同一个数据目录重复跑、以及同一次核对的启用/重新启用两轮互不影响。
+ */
+export async function verifyClassification({ origin, cookie, label, reporter, dataDir = null }) {
+  const { assert } = reporter
+  const api = (route, init) => requestJson(origin, route, init, cookie)
+  const execute = (requestId, command) =>
+    api('/dailyscreen/api/execute', { method: 'POST', body: JSON.stringify({ requestId, command }) })
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  const today = beijingToday()
+  const securities = JSON.parse(readFileSync(path.join(root, 'resources', 'securities.json'), 'utf8')).securities
+  const reserved = new Set(['000001', '600000', '600519', '300750', '000002', '601318', '688981'])
+  // 同一个数据目录会被反复核对：今天已经入选过的代码再导入只会追加来源，不会回到待归类。
+  // 从业务库里读今天的每日入选，只挑今天还没有入选过的证券，保证 5 只都是真的待归类。
+  const selectedToday = readSelectedToday(dataDir, today)
+  const pool = securities.filter(
+    (entry) => !reserved.has(String(entry.code)) && !selectedToday.has(String(entry.security_id)),
+  )
+  let hash = 7
+  for (const character of stamp) hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  // 取同一 4 位代码前缀的一组成交候选：真实浏览器要用一个共同的查找词把两只同时筛出来，
+  // 否则数据目录里累积的候选会把它们挤到 1000 行之外。
+  const groups = new Map()
+  for (const entry of pool) {
+    const key = String(entry.code).slice(0, 4)
+    const list = groups.get(key) ?? []
+    list.push(entry)
+    groups.set(key, list)
+  }
+  const blocks = [...groups.values()].filter((list) => list.length >= 5)
+  const block =
+    blocks[hash % Math.max(1, blocks.length)] ??
+    pool.slice(hash % Math.max(1, pool.length - 6), hash % Math.max(1, pool.length - 6) + 5)
+  const picks = block.slice(0, 5).map((entry) => ({
+    securityId: String(entry.security_id),
+    code: String(entry.code),
+    name: String(entry.name),
+  }))
+  const searchPrefix = picks.length === 5 ? picks[0].code.slice(0, 4) : ''
+  assert(picks.length === 5, `${label}：从随包证券名单取到 5 只今天尚未入选的候选（${picks.map((pick) => pick.code).join('/')}）`)
+  if (picks.length !== 5) return null
+  const [first, second, third, fourth, fifth] = picks
+
+  const csv = `代码,名称\n${picks.map((entry) => `${entry.code},${entry.name}`).join('\n')}\n`
+  const sourceName = `classify-${stamp}.csv`
+  const staged = await requestBytes(
+    origin,
+    `/dailyscreen/api/staging?name=${encodeURIComponent(sourceName)}`,
+    Buffer.from(csv, 'utf8'),
+    cookie,
+  )
+  assert(staged.status === 200, `${label}：归类样本 ${sourceName} 上传到暂存（HTTP ${staged.status}）`)
+  const requestId = `verify-classify-${stamp}`
+  const submitted = await execute(requestId, {
+    name: 'import.submit',
+    input: { sources: [{ kind: 'csv', name: sourceName, stagingId: staged.body?.stagingId }] },
+  })
+  const source = submitted.body?.result?.sources?.[0]
+  assert(
+    submitted.status === 200 && source?.status === 'published' && source?.counts?.recognized === 5,
+    `${label}：5 只新证券一次发布（${source?.status} / 识别 ${source?.counts?.recognized}）`,
+  )
+  assert(source?.importDate === today, `${label}：候选沿用北京时间今天的导入日（${source?.importDate}）`)
+
+  let counter = 0
+  const invoke = async (command) => {
+    counter += 1
+    const reply = await execute(`verify-classify-${stamp}-${counter}`, command)
+    assert(reply.status === 200 && reply.body?.ok === true, `${label}：${command.name} 成功（HTTP ${reply.status} / ${reply.body?.error?.code}）`)
+    return reply.body?.result
+  }
+  const filter = (changes) =>
+    invoke({
+      name: 'candidate.filter',
+      input: {
+        filters: { importDate: today, selectionKinds: ['first', 'repeat'], scopes: ['unprocessed', 'processed'] },
+        search: '',
+        result: null,
+        sort: { column: 'queue', direction: 'asc' },
+        ...changes,
+      },
+    })
+  const detailOf = async (pick) => (await api(`/dailyscreen/api/candidate?candidateId=${encodeURIComponent(pick.securityId)}`)).body
+  const item = (pick, revision) => ({ candidateId: pick.securityId, expectedRevision: revision })
+  const act = async (action, items) =>
+    (await invoke({ name: 'candidate.act', input: { action, items } })).results
+
+  const seeded = await filter({})
+  const seededCodes = new Set((seeded?.items ?? []).map((row) => row.code))
+  assert(
+    picks.every((pick) => seededCodes.has(pick.code)),
+    `${label}：今天导入的 5 只候选都在已应用条件下可见（${picks.map((pick) => pick.code).join('/')}）`,
+  )
+
+  const detailFirst = await detailOf(first)
+  assert(
+    detailFirst?.state === 'pending' && detailFirst?.selections?.[0]?.importDate === today,
+    `${label}：候选详情带每日入选日期（${detailFirst?.state} / ${detailFirst?.selections?.[0]?.importDate}）`,
+  )
+  assert(
+    detailFirst?.sources?.[0]?.name === sourceName && detailFirst?.sources?.[0]?.kind === 'csv',
+    `${label}：候选详情带来源批次与类型（${detailFirst?.sources?.[0]?.name}）`,
+  )
+  assert(detailFirst?.history?.length === 0, `${label}：新候选还没有人工处理记录`)
+
+  const byName = await filter({ search: first.name })
+  assert(
+    (byName?.items ?? []).some((row) => row.code === first.code),
+    `${label}：按名称查找到 ${first.name}`,
+  )
+  const byCode = await filter({ search: first.code })
+  assert(
+    byCode?.items?.length === 1 && byCode.items[0].code === first.code,
+    `${label}：按代码查找只返回 ${first.code}（${byCode?.items?.length}）`,
+  )
+  const sorted = await filter({ search: '', sort: { column: 'code', direction: 'desc' } })
+  const codes = (sorted?.items ?? []).map((row) => row.code)
+  assert(
+    codes.length > 1 && codes.every((code, index) => index === 0 || codes[index - 1] >= code),
+    `${label}：列表按代码降序排序由服务端给出（前 3：${codes.slice(0, 3).join('/')}）`,
+  )
+
+  const later = await act('later', [item(first, 0)])
+  assert(
+    later?.[0]?.success === true && later[0].state === 'later' && later[0].revision === 1,
+    `${label}：稍后处理保存为 later，版本 1（${JSON.stringify(later?.[0])}）`,
+  )
+  const dismissed = await act('dismiss', [item(second, 0)])
+  assert(
+    dismissed?.[0]?.success === true && dismissed[0].state === 'dismissed',
+    `${label}：暂不关注离开待归类池（${dismissed?.[0]?.state}）`,
+  )
+  const reopened = await act('reclassify', [item(second, 1)])
+  assert(
+    reopened?.[0]?.success === true && reopened[0].state === 'pending' && reopened[0].revision === 2,
+    `${label}：主动重新归类复用同一候选，版本 2（${reopened?.[0]?.state} / ${reopened?.[0]?.revision}）`,
+  )
+  const history = (await detailOf(second))?.history ?? []
+  assert(
+    history.map((entry) => entry.action).join(',') === 'reclassified,dismissed',
+    `${label}：处理记录按时间留下「重新归类」「暂不关注」（${history.map((entry) => entry.action).join(',')}）`,
+  )
+
+  await act('later', [item(third, 0)])
+  const stale = await act('dismiss', [item(third, 0)])
+  assert(
+    stale?.[0]?.success === false && stale[0].error?.code === 'state-conflict',
+    `${label}：过期版本动作被 Core 拒绝（${stale?.[0]?.error?.code}）`,
+  )
+  assert((await detailOf(third))?.state === 'later', `${label}：被拒绝的过期动作没有改写候选状态`)
+  const staleRetry = await act('dismiss', [item(third, 1)])
+  assert(staleRetry?.[0]?.success === true, `${label}：刷新到最新版本后同一动作可以提交`)
+
+  const mixed = await act('later', [item(fourth, 0), item(fifth, 0), item(first, 1)])
+  assert(
+    mixed?.length === 3 && mixed.every((entry) => entry.success),
+    `${label}：批量稍后处理逐股提交成功（${mixed?.filter((entry) => entry.success).length}/3）`,
+  )
+  assert(
+    mixed?.every((entry) => entry.state === 'later'),
+    `${label}：批量结果逐股回报真实状态（${mixed?.map((entry) => entry.state).join('/')}）`,
+  )
+  const partial = await act('later', [item(fourth, 0), item(first, 2)])
+  const partialByCode = new Map((partial ?? []).map((entry) => [entry.code, entry]))
+  assert(
+    partialByCode.get(first.code)?.success === true && partialByCode.get(fourth.code)?.success === false,
+    `${label}：批量里一只成功、一只被过期版本拒绝（${JSON.stringify(partial?.map((entry) => [entry.code, entry.success]))}）`,
+  )
+  const failedRetry = await act('later', [item(fourth, 1)])
+  assert(
+    failedRetry?.[0]?.success === true,
+    `${label}：只重试失败项并带上刷新后的版本即可提交（${failedRetry?.[0]?.revision}）`,
+  )
+  const gate = await act('reclassify', [item(first, 3)])
+  assert(
+    gate?.[0]?.success === false && gate[0].error?.message.includes('无需重新归类'),
+    `${label}：对待归类候选重新归类被明确拒绝（${gate?.[0]?.error?.message}）`,
+  )
+
+  const narrowed = await filter({ search: fifth.code })
+  assert(
+    narrowed?.items?.length === 1 && narrowed.items[0].code === fifth.code,
+    `${label}：筛选后列表只保留目标候选（${narrowed?.items?.length}）`,
+  )
+  const viewed = await invoke({ name: 'candidate.view', input: { candidateId: fifth.securityId } })
+  assert(
+    viewed?.current?.candidateId === fifth.securityId && viewed?.cursor === 0 && viewed?.ended === false,
+    `${label}：打开候选建立本轮路径的第一步（cursor ${viewed?.cursor}）`,
+  )
+  const ended = await invoke({
+    name: 'candidate.navigate',
+    input: { direction: 'next', expectedCursor: viewed.cursor, expectedRevision: viewed.navigationRevision },
+  })
+  assert(
+    ended?.ended === true && ended?.current === null && ended?.hasNext === false,
+    `${label}：路径末端没有其他待归类项时显示本轮结束（ended ${ended?.ended} / hasNext ${ended?.hasNext}）`,
+  )
+  assert(
+    ended?.round?.viewed === 1 && ended?.round?.processed === 0,
+    `${label}：本轮统计与路径同源（${JSON.stringify(ended?.round)}）`,
+  )
+  const back = await invoke({
+    name: 'candidate.navigate',
+    input: { direction: 'previous', expectedCursor: ended.cursor, expectedRevision: ended.navigationRevision },
+  })
+  assert(
+    back?.current?.candidateId === fifth.securityId,
+    `${label}：上一个回到本轮访问过的候选（${back?.current?.candidateId}）`,
+  )
+  const restarted = await invoke({ name: 'candidate.restart', input: {} })
+  assert(
+    restarted?.current?.candidateId === fifth.securityId && restarted?.cursor === 0 && restarted?.round?.viewed === 1,
+    `${label}：开始新一轮后从当前筛选首项重新落位（${restarted?.cursor}）`,
+  )
+
+  // 重开同一数据目录：筛选、当前候选与浏览路径都由 Core 恢复。
+  const restartedWorker = await api('/dailyscreen/api/retry', { method: 'POST' })
+  assert(restartedWorker.status === 200, `${label}：归类后通过正式入口重开 worker（HTTP ${restartedWorker.status}）`)
+  const restored = await api('/dailyscreen/api/candidates?limit=1000')
+  assert(
+    restored.body?.current?.candidateId === fifth.securityId &&
+      restored.body?.search === fifth.code &&
+      restored.body?.ended === false,
+    `${label}：重开后恢复搜索条件、当前候选与浏览路径（${restored.body?.current?.candidateId} / ${restored.body?.search}）`,
+  )
+  // 后面的浏览器核对从默认条件开始：清掉本轮留下的搜索与页签。
+  await resetClassificationFilters({ origin, cookie })
+
+  return {
+    picks,
+    searchPrefix,
+    sourceName,
+    requestId,
+    today,
+  }
 }
 
 

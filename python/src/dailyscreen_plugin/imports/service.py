@@ -85,9 +85,7 @@ LINK_KIND = "link"
 STAGING_TTL_SECONDS = 24 * 60 * 60
 
 MAX_SOURCE_NAME = 200
-MAX_LIMIT_CANDIDATES = 200
 DEFAULT_LIMIT_BATCHES = 20
-DEFAULT_LIMIT_CANDIDATES = 50
 DEFAULT_LIMIT_REQUESTS = 10
 MAX_LIMIT_REQUESTS = 50
 
@@ -484,6 +482,7 @@ class ImportService:
             batch_id=draft.batch_id,
             import_date=draft.import_date,
             published_at=draft.completed_at or draft.received_at,
+            request_id=draft.request_id,
         )
         return replace(
             draft,
@@ -930,31 +929,6 @@ class ImportService:
             )
         return {"requests": requests, "total": len(requests)}
 
-    def candidate_queue(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        payload = payload or {}
-        limit = _require_int(
-            payload.get("limit"),
-            name="limit",
-            low=1,
-            high=MAX_LIMIT_CANDIDATES,
-            default=DEFAULT_LIMIT_CANDIDATES,
-        )
-        offset = _require_int(payload.get("offset"), name="offset", low=0, high=1_000_000, default=0)
-        rows, total = store.candidate_rows(self._storage.connection, limit, offset)
-        names = self._catalog.names_for([row["securityId"] for row in rows])
-        items = []
-        for row in rows:
-            security_id = row["securityId"]
-            code, _, exchange = security_id.partition(".")
-            items.append(
-                {
-                    **row,
-                    "code": code,
-                    "exchange": exchange,
-                    "name": names.get(security_id, ""),
-                }
-            )
-        return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     # --- 结果形状 ---
 
