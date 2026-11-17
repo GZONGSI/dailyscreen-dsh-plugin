@@ -333,7 +333,7 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
 
   const candidate = await fetch(url('/candidate?candidateId=000001.SZ'))
   assert.equal(candidate.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'candidate.detail', input: { candidateId: '000001.SZ' } })
+  assert.deepEqual(reads.at(-1), { kind: 'candidate.detail', input: { candidateId: '000001.SZ', offset: 0 } })
 
   const noCandidate = await fetch(url('/candidate'))
   assert.equal(noCandidate.status, 400)

@@ -15,6 +15,7 @@ import { requestBytes, requestJson, waitFor } from './isolation.mjs'
 import {
   SAMPLE_LINK,
   SAMPLE_POOL,
+  SAMPLE_WENCAI_API,
   SAMPLE_WATCHLIST,
   SAMPLE_XLSX_FORMULA,
   SAMPLE_XLSX_REAL,
@@ -578,6 +579,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const card = document.querySelector('section[aria-label="当前候选"]')
           return card === null ? null : card.innerText
         })()`)
+      const currentActionReady = (text) => evaluate(`[...document.querySelectorAll('section[aria-label="当前候选"] button')]
+        .some((element) => element.innerText.trim() === ${JSON.stringify(text)} && !element.disabled)`)
       const clickRow = (securityId) =>
         evaluate(`(() => {
           const row = document.querySelector(${JSON.stringify('[data-candidate-id="' + securityId + '"]')})
@@ -641,6 +644,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return typeof text === 'string' && text.includes(first.code) ? text : null
       }, 30_000)
       assert(firstCard !== null, `${label}：详情显示当前候选 ${first.name}`)
+      await poll(() => currentActionReady('稍后处理'), 30_000)
       assert(
         (await clickExact('稍后处理')) === 'clicked',
         `${label}：候选详情上的「稍后处理」可点击`,
@@ -660,22 +664,24 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return typeof text === 'string' && text.includes(first.code) ? text : null
       }, 30_000)
       assert(reviewed !== null, `${label}：回看回到刚才处理的候选`)
-      const reviewedState = await evaluate("document.body.innerText.includes('稍后处理')")
+      const reviewedState = await evaluate("document.querySelector('section[aria-label=\"当前候选\"] span')?.parentElement?.innerText.includes('稍后处理') ?? false")
       assert(reviewedState === true, `${label}：回看显示当前业务事实（稍后处理）`)
 
-      // 导航失败单独重试：只让下一次 candidate.navigate 的 fetch 失败，关系与动作都不重复。
+      // 导航成功落库后让队列读取失败，重试只读回原导航并刷新。
       await evaluate(`(() => {
         const original = window.fetch
-        window.__restoreNavigateFetch = () => {
-          window.fetch = original
-          delete window.__restoreNavigateFetch
-        }
+        let committed = false
         window.fetch = async (...args) => {
           const [url, init] = args
+          if (committed && String(url).startsWith('/dailyscreen/api/candidates?')) {
+            window.fetch = original
+            throw new Error('导航已提交，列表读取失败')
+          }
           if (String(url).includes('/dailyscreen/api/execute') && init?.body !== undefined &&
               String(init.body).includes('candidate.navigate')) {
-            window.__restoreNavigateFetch()
-            throw new Error('模拟切换失败')
+            const response = await original.apply(window, args)
+            committed = response.ok
+            return response
           }
           return original.apply(window, args)
         }
@@ -719,7 +725,27 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       )
       assert(allSelected === true, `${label}：全选后批量操作条显示当前筛选的 ${rowCount} 只`)
       assert((await clickExact('清除选择')) === 'clicked', `${label}：清除全选`)
-      // 快速从 A 切到 B：以较新的选择为准，不被先发出的 A 响应覆盖。
+      // 把 A 的请求留在浏览器，等 B 写入后再送给 Core。
+      await evaluate(`(() => {
+        const original = window.fetch
+        let release
+        const gate = new Promise((resolve) => { release = resolve })
+        window.__releaseOlderCandidateView = release
+        window.__olderCandidateStatus = null
+        window.fetch = async (...args) => {
+          if (String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body) {
+            const command = JSON.parse(args[1].body).command
+            if (command.name === 'candidate.view' && command.input.candidateId === ${JSON.stringify(first.securityId)}) {
+              window.fetch = original
+              await gate
+              const response = await original.apply(window, args)
+              window.__olderCandidateStatus = response.status
+              return response
+            }
+          }
+          return original.apply(window, args)
+        }
+      })()`)
       await clickRow(first.securityId)
       await clickRow(fourth.securityId)
       const latestSelection = await poll(async () => {
@@ -728,22 +754,64 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return text.includes(fourth.code) && !text.includes(first.code) ? text : null
       }, 30_000)
       assert(latestSelection !== null, `${label}：快速切换 A→B 时以较新的选择为准（${fourth.code}）`)
-      const visibleIds = await evaluate(
-        `[...document.querySelectorAll('[data-candidate-id]')].map((el) => el.getAttribute('data-candidate-id')).slice(0, 8)`,
-      )
+      await evaluate('window.__releaseOlderCandidateView()')
+      assert((await poll(() => evaluate('window.__olderCandidateStatus === 409'), 30_000)) === true,
+        `${label}：Core 拒绝在 B 之后到达的 A`)
+      const persistedSelection = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
+      assert(persistedSelection.body?.current?.candidateId === fourth.securityId,
+        `${label}：正式读取仍恢复较新的选择 B`)
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.fetch = async (...args) => {
+          const response = await original.apply(window, args)
+          if (String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body &&
+              JSON.parse(args[1].body).command.name === 'candidate.view' && response.ok) {
+            window.fetch = original
+            throw new Error('选股已落库，响应丢失')
+          }
+          return response
+        }
+      })()`)
+      assert((await clickRow(first.securityId)) === 'clicked' && (await waitForText('核对选股回执', 30_000)) === true,
+        `${label}：点选落库但响应丢失时保留选股回执入口`)
+      const externalView = await requestJson(origin, '/dailyscreen/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `browser-later-view-${Date.now()}`,
+          command: { name: 'candidate.view', input: { candidateId: fourth.securityId } },
+        }),
+      }, cookie)
+      assert(externalView.body?.result?.current?.candidateId === fourth.securityId, `${label}：另一入口已改变当前证券`)
+      await clickRow(first.securityId)
+      assert((await poll(async () => {
+        const status = await evaluate(`[...document.querySelectorAll('button')]
+          .some((button) => button.innerText.trim() === '核对选股回执')`)
+        return !status && (await currentCard())?.includes(fourth.code) && await currentActionReady('稍后处理')
+      }, 30_000)) === true,
+        `${label}：再次点同一行按原身份核对`)
+      const latestView = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
+      assert(latestView.body?.current?.candidateId === fourth.securityId, `${label}：读回选股回执不覆盖后来建立的位置`)
+      // 重复运行也只用当前待归类的候选，避免批量状态门受此前记录影响。
+      await clickContains('待归类（')
+      const visibleIds = await poll(async () => {
+        const page = await requestJson(origin, '/dailyscreen/api/candidates?limit=100', undefined, cookie)
+        if (page.body?.filters?.scopes?.join() !== 'unprocessed') return null
+        const ids = await evaluate(
+          `[...document.querySelectorAll('[data-candidate-id]')].map((el) => el.dataset.candidateId)`,
+        )
+        const expected = page.body.items.map((item) => item.candidateId)
+        return ids.length >= 2 && JSON.stringify(ids) === JSON.stringify(expected) ? ids : null
+      }, 30_000) ?? []
       assert(
         Array.isArray(visibleIds) && visibleIds.length >= 2,
         `${label}：筛选结果里至少有两只候选可供勾选（${Array.isArray(visibleIds) ? visibleIds.length : 0}）`,
       )
-      // Shift 连选：以第一只为锚点、连选下一只，范围选中两只；随后清除，再用两次独立勾选做结果确定的批量。
+      // 保留 Shift 产生的选区，直接交给批量确认。
       assert((await toggleRow(visibleIds[0], false)) === 'clicked', `${label}：勾选锚点候选`)
       assert((await toggleRow(visibleIds[1], true)) === 'clicked', `${label}：按住 Shift 连选下一只`)
       const shiftRange = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
       assert(shiftRange === true, `${label}：Shift 连选一次选中范围内的两只`)
-      assert((await clickExact('清除选择')) === 'clicked', `${label}：清除 Shift 选择`)
-      const batchTargets = [first, fourth]
-      assert((await toggleRow(batchTargets[0].securityId, false)) === 'clicked', `${label}：勾选第一只`)
-      assert((await toggleRow(batchTargets[1].securityId, false)) === 'clicked', `${label}：勾选第二只`)
+      const batchTargets = visibleIds.slice(0, 2).map((id) => id.split('.')[0])
       const batchBar = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
       assert(batchBar === true, `${label}：Shift 连选后批量操作条显示已选 2 只`)
       assert((await clickExact('批量稍后处理')) === 'clicked', `${label}：打开批量确认`)
@@ -756,8 +824,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         30_000,
       )
       assert(
-        typeof dialogText === 'string' && dialogText.includes(batchTargets[0].code) && dialogText.includes(batchTargets[1].code),
-        `${label}：确认框列出将处理的两只证券（${batchTargets.map((pick) => pick.code).join('/')}）`,
+        typeof dialogText === 'string' && batchTargets.every((code) => dialogText.includes(code)),
+        `${label}：确认框列出 Shift 选区的两只证券（${batchTargets.join('/')}）`,
       )
       assert((await clickExact('确认稍后处理')) === 'clicked', `${label}：确认批量处理`)
       const batchDone = await poll(() => evaluate("document.body.innerText.includes('成功 2')"), 30_000)
@@ -931,14 +999,20 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         15_000,
       )
       assert(narrowApplied === true, `${label}：窄面板先显示列表（当前候选卡收起）`)
+      // 面板内缩短列表视口，保证少量候选时也能验证非零滚动位置。
       const scrolledTo = await evaluate(`(() => {
         const list = document.querySelector('[data-candidate-list]')
         if (list === null) return null
+        const style = document.createElement('style')
+        style.id = 'dailyscreen-test-list-viewport'
+        style.textContent = '[data-candidate-list] { max-height: 80px !important; }'
+        document.head.append(style)
         list.scrollTop = 40
         return list.scrollTop
       })()`)
-      assert(scrolledTo === 40, `${label}：窄面板列表可以滚动到原位置（${scrolledTo}）`)
-      const narrowRowClicked = await clickRow(second.securityId)
+      assert(scrolledTo === 40, `${label}：窄面板列表滚动到 40 像素（${scrolledTo}）`)
+      const narrowRowId = await evaluate("document.querySelector('[data-candidate-id]')?.dataset.candidateId")
+      const narrowRowClicked = await clickRow(narrowRowId)
       assert(narrowRowClicked === 'clicked', `${label}：窄面板里点列表行打开详情`)
       const backVisible = await poll(() => evaluate("document.body.innerText.includes('返回列表')"), 30_000)
       assert(backVisible === true, `${label}：窄面板详情提供「返回列表」`)
@@ -952,12 +1026,117 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         () =>
           evaluate(`(() => {
             const list = document.querySelector('[data-candidate-list]')
-            return list === null ? null : list.scrollTop === 40
+            return list === null ? null : list.scrollTop === ${scrolledTo}
           })()`),
         5_000,
       )
       assert(restoredScroll === true, `${label}：返回列表后恢复原来的滚动位置`)
-      await session.send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+      await evaluate("document.getElementById('dailyscreen-test-list-viewport')?.remove()")
+      await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId)
+
+      // 在隔离运行日期上原样导入 Lite 的留存 CSV，用真实选区提交归类。
+      const evidenceStamp = Date.now()
+      await clickExact('全部')
+      await poll(async () => {
+        const page = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
+        const ready = await evaluate(`[...document.querySelectorAll('button')]
+          .some((button) => button.innerText.trim() === '查找' && !button.disabled)`)
+        return ready && page.body?.filters?.scopes?.length === 2
+      }, 30_000)
+      const realName = path.basename(SAMPLE_WENCAI_API)
+      const realStage = await requestBytes(origin, `/dailyscreen/api/staging?name=${encodeURIComponent(realName)}`,
+        readFileSync(SAMPLE_WENCAI_API), cookie)
+      const realSubmit = await requestJson(origin, '/dailyscreen/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `browser-retained-csv-${evidenceStamp}`,
+          command: { name: 'import.submit', input: { sources: [{ kind: 'csv', name: realName, stagingId: realStage.body?.stagingId }] } },
+        }),
+      }, cookie)
+      const sampleBatch = realSubmit.body?.result?.sources?.[0]
+      assert(sampleBatch?.counts?.recognized === 41, `${label}：Lite 留存 CSV 原样导入，识别 41 只`)
+      await setInputValue('input[aria-label="按名称或代码查找"]', '6001')
+      assert((await clickExact('查找')) === 'clicked', `${label}：查找留存 CSV 中的证券`)
+      const sampleTargets = ['600108.SH', '600121.SH', '600177.SH'].map((securityId) => ({ securityId }))
+      const sampleRows = await poll(() => evaluate(`(() => {
+        const ids = [...document.querySelectorAll('[data-candidate-id]')].map((row) => row.dataset.candidateId)
+        return ids.filter((id) => ${JSON.stringify(sampleTargets.map(({ securityId }) => securityId))}.includes(id)).length === 3
+      })()`), 30_000)
+      assert(sampleRows === true, `${label}：实际队列可见导出中的三只证券`)
+      const sampleFirst = sampleTargets[0]
+      const sampleNext = sampleTargets[1]
+      const nextBefore = await httpCandidate(sampleNext)
+      if (!['pending', 'later'].includes(nextBefore.state)) {
+        const nextReady = await httpAct('reclassify', sampleNext, nextBefore.revision, 'real-prepare')
+        assert(nextReady.body?.result?.succeeded === 1, `${label}：为重复回放重新归类真实候选`)
+      }
+      await clickRow(sampleNext.securityId)
+      await clickRow(sampleFirst.securityId)
+      assert((await poll(async () => {
+        const card = await currentCard()
+        return card?.includes(realName) && card.includes('600108')
+      }, 30_000)) === true,
+        `${label}：在真实导入候选卡读回原件来源`)
+      const initialSample = await httpCandidate(sampleFirst)
+      if (!['pending', 'later'].includes(initialSample.state)) {
+        await poll(() => currentActionReady('重新归类'), 30_000)
+        assert((await clickExact('重新归类')) === 'clicked', `${label}：将上次已处理的真实候选重新归类`)
+        assert((await poll(async () => {
+          const card = await currentCard()
+          return card?.includes('600108') && card.includes('暂不关注') && (await httpCandidate(sampleFirst)).state === 'pending'
+        }, 30_000)) === true,
+          `${label}：真实候选回到待归类`)
+      }
+      await poll(() => currentActionReady('暂不关注'), 30_000)
+      assert((await clickExact('暂不关注')) === 'clicked', `${label}：逐股处理真实 CSV 候选`)
+      assert((await poll(async () => {
+        const card = await currentCard()
+        const ended = await evaluate("document.querySelector('section[aria-label=\"本轮结束\"]') !== null")
+        return (card !== null && !card.includes('600108')) || ended
+      }, 30_000)) === true,
+        `${label}：归类提交后前进到下一只`)
+      await poll(() => evaluate(`[...document.querySelectorAll('button')]
+        .some((button) => button.innerText.trim() === '上一个' && !button.disabled && button.offsetParent !== null)`), 30_000)
+      assert((await clickExact('上一个')) === 'clicked', `${label}：回看刚才处理的真实候选`)
+      assert((await poll(async () => (await currentCard())?.includes('600108') &&
+        (await httpCandidate(sampleFirst)).state === 'dismissed', 30_000)) === true,
+        `${label}：回看的候选在 SQLite 与详情里仍为暂不关注`)
+      const orderedSample = await evaluate(`[...document.querySelectorAll('[data-candidate-id]')]
+        .map((row) => row.dataset.candidateId)
+        .filter((id) => ${JSON.stringify(sampleTargets.map(({ securityId }) => securityId))}.includes(id))`)
+      const firstSampleIndex = await evaluate(`[...document.querySelectorAll('[data-candidate-id]')]
+        .findIndex((row) => row.dataset.candidateId === ${JSON.stringify(orderedSample[0])})`)
+      const lastSampleIndex = await evaluate(`[...document.querySelectorAll('[data-candidate-id]')]
+        .findIndex((row) => row.dataset.candidateId === ${JSON.stringify(orderedSample.at(-1))})`)
+      const allSample = await evaluate(`[...document.querySelectorAll('[data-candidate-id]')]
+        .slice(${firstSampleIndex}, ${lastSampleIndex + 1}).map((row) => row.dataset.candidateId)`)
+      assert((await toggleRow(allSample[0], false)) === 'clicked' && (await toggleRow(allSample.at(-1), true)) === 'clicked',
+        `${label}：在真实候选间按 Shift 连选`)
+      assert((await clickExact('批量重新归类')) === 'clicked', `${label}：用 Shift 选区打开批量确认`)
+      const sampleDialog = await evaluate("document.querySelector('[role=dialog]')?.innerText")
+      assert(typeof sampleDialog === 'string' && sampleTargets.every(({ securityId }) => sampleDialog.includes(securityId.split('.')[0])),
+        `${label}：确认显示三只真实导出候选`)
+      await clickExact('确认重新归类')
+      assert((await poll(async () => evaluate("document.querySelector('section[aria-label=\"批量处理结果\"]')?.innerText.includes('600108') ?? false"), 30_000)) === true,
+        `${label}：同一 Shift 选区提交逐股批量并留在列表`)
+      const sampleAfter = await httpCandidate(sampleFirst)
+      assert(sampleAfter.state === 'pending' && sampleAfter.history[0]?.action === 'reclassified' &&
+        sampleAfter.sources.some((source) => source.batchId === sampleBatch?.batchId),
+        `${label}：归类状态、动作记录与真实 CSV 来源在正式详情一致`)
+      assert((await poll(() => evaluate(`document.querySelector('[data-candidate-list]') !== null &&
+        document.querySelector('[data-candidate-id="600108.SH"]') !== null`), 30_000)) === true,
+        `${label}：批量提交后保留真实候选所在列表`)
+      const reopenedWorker = await requestJson(origin, '/dailyscreen/api/retry', { method: 'POST' }, cookie)
+      assert(reopenedWorker.status === 200, `${label}：真实 CSV 归类后重开 worker`)
+      await clickExact('刷新')
+      const restoredReal = await requestJson(origin, '/dailyscreen/api/candidates?limit=100', undefined, cookie)
+      assert(restoredReal.body?.search === '6001' && restoredReal.body?.current?.candidateId === sampleFirst.securityId &&
+        restoredReal.body?.items?.some((item) => item.candidateId === sampleFirst.securityId && item.state === 'pending'),
+        `${label}：重开后恢复真实筛选、原列表与当前证券`)
+      assert((await poll(async () => {
+        const card = await currentCard()
+        return card?.includes(realName) && card.includes('重新归类')
+      }, 30_000)) === true, `${label}：重开后详情仍可读回原件与最新处理记录`)
 
       // 7) 清理待归类池：确认后列表如实变空。
       await clickContains('清除查找')
@@ -975,7 +1154,31 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       )
       assert(unprocessedScope === true, `${label}：切到「待归类」后列表只含未处理候选`)
       assert((await clickExact('清理待归类池')) === 'clicked', `${label}：点「清理待归类池」`)
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.__cleanupRequest = null
+        window.fetch = async (...args) => {
+          const response = await original.apply(window, args)
+          if (String(args[0]) === '/dailyscreen/api/execute' &&
+              args[1]?.body && JSON.parse(args[1].body).command.name === 'candidate.cleanup' && response.ok) {
+            window.fetch = original
+            window.__cleanupRequest = (await response.clone().json()).requestId
+            throw new Error('清理已提交，响应丢失')
+          }
+          return response
+        }
+      })()`)
       assert((await clickExact('确认清理')) === 'clicked', `${label}：确认清理`)
+      assert((await waitForText('清理结果未知', 30_000)) === true, `${label}：清理响应丢失后界面提供原回执入口`)
+      const lateCandidate = await httpCandidate(sampleNext)
+      const reclassified = await httpAct('reclassify', sampleNext, lateCandidate.revision, 'cleanup-after')
+      assert(reclassified.body?.result?.succeeded === 1, `${label}：响应丢失后另一次操作产生新的待归类项`)
+      const cleanupRequestId = await evaluate('window.__cleanupRequest')
+      assert((await clickExact('核对清理回执')) === 'clicked', `${label}：按原 requestId 核对清理回执`)
+      assert((await waitForText(`回执 ${cleanupRequestId}`, 30_000)) === true, `${label}：界面读回原清理回执`)
+      assert((await httpCandidate(sampleNext)).state === 'pending', `${label}：恢复回执保留后来进入池中的候选`)
+      assert((await clickExact('清理待归类池')) === 'clicked', `${label}：新一轮清理需要重新确认`)
+      assert((await clickExact('确认清理')) === 'clicked', `${label}：清理剩余的一只候选`)
       const cleared = await poll(() => evaluate("document.body.innerText.includes('已清理')"), 30_000)
       assert(cleared === true, `${label}：清理后显示真实结果`)
       const empty = await poll(

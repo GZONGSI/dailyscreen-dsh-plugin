@@ -224,7 +224,8 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     if (!requireMethod(req, 'GET', res)) return
     const candidateId = (url.searchParams.get('candidateId') ?? '').trim()
     if (candidateId === '') throw new HttpError(400, 'invalid-input', '缺少 candidateId 查询参数')
-    writeJson(res, 200, await runtime.read('candidate.detail', { candidateId }))
+    const offset = queryInteger(url, 'offset', 0, 0, 1_000_000)
+    writeJson(res, 200, await runtime.read('candidate.detail', { candidateId, offset }))
     return
   }
 

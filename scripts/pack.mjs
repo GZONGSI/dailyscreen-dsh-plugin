@@ -65,6 +65,7 @@ const required = [
   'python/src/dailyscreen_plugin/classification/service.py',
   'resources/securities.json',
   'resources/samples/csv/watchlist-utf8.csv',
+  'resources/samples/csv/wencai-api-20260910.csv',
   'resources/samples/csv/pool-gbk-semicolon.csv',
   'resources/samples/text/pure-codes.txt',
   'resources/samples/xlsx/wencai-new-high-120d.xlsx',

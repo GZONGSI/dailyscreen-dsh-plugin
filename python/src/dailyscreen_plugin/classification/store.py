@@ -31,6 +31,10 @@ def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [_to_candidate(row) for row in rows]
 
 
+def observed_ids(conn: sqlite3.Connection) -> set[str]:
+    return {row["security_id"] for row in conn.execute("SELECT DISTINCT security_id FROM observation_memberships")}
+
+
 def _to_candidate(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "candidateId": row["candidate_id"],
@@ -97,27 +101,23 @@ def batches(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     }
 
 
-def history(conn: sqlite3.Connection, limit: int) -> dict[str, list[dict[str, Any]]]:
-    """每个候选的处理记录，最近在前；单只最多返回 `limit` 条。"""
+def history(conn: sqlite3.Connection, candidate_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+    """当前候选的处理记录，最近在前。"""
     rows = conn.execute(
         "SELECT candidate_id, action, from_state, to_state, acted_at, actor_id"
-        " FROM candidate_history ORDER BY candidate_id ASC, id DESC"
+        " FROM candidate_history WHERE candidate_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+        (candidate_id, limit, offset),
     ).fetchall()
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        entries = grouped.setdefault(row["candidate_id"], [])
-        if len(entries) >= limit:
-            continue
-        entries.append(
-            {
-                "action": row["action"],
-                "fromState": row["from_state"],
-                "toState": row["to_state"],
-                "actedAt": row["acted_at"],
-                "actorId": row["actor_id"],
-            }
-        )
-    return grouped
+    return [
+        {
+            "action": row["action"],
+            "fromState": row["from_state"],
+            "toState": row["to_state"],
+            "actedAt": row["acted_at"],
+            "actorId": row["actor_id"],
+        }
+        for row in rows
+    ]
 
 
 def update_candidate(

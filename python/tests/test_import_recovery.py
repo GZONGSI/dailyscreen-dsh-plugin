@@ -110,6 +110,44 @@ class RecoveryTest(unittest.TestCase):
 
     # --- 用例 ---
 
+    def test_large_candidate_queue_and_legacy_browse_receipt_fit_worker_frames(self) -> None:
+        snapshot = Path(__file__).resolve().parents[2] / "resources" / "securities.json"
+        codes = [
+            row["security_id"] for row in json.loads(snapshot.read_text(encoding="utf-8"))["securities"]
+            if row["exchange"] in {"SH", "SZ"}
+        ][:4000]
+        worker = self.worker()
+        source = self.declaration("market.csv", self.stage("code\n" + "\n".join(codes)))
+        submitted = worker.request(execute_frame("large-queue", [source]))
+        self.assertEqual(submitted["result"]["result"]["sources"][0]["counts"]["recognized"], 4000)
+        first = self.read(worker, "candidate.queue", {"limit": 1})
+        self.assertEqual((first["total"], first["pendingTotal"], len(first["items"])), (4000, 4000, 1))
+        second = self.read(worker, "candidate.queue", {"limit": 1, "offset": 1000})
+        self.assertEqual(second["selectionToken"], first["selectionToken"])
+        self.assertNotEqual(second["items"], first["items"])
+        item = second["items"][0]
+        opened = worker.request(command_frame("large-open", "candidate.view", {"candidateId": item["candidateId"]}))
+        self.assertTrue(opened["ok"], opened)
+        result = opened["result"]["result"]
+        self.assertEqual(result["pendingPosition"], 1001)
+        self.assertEqual(worker.request(receipt_frame("large-open"))["result"]["result"], result)
+        worker.close()
+
+        # 旧版本把整个待归类池放进回执。重放只投影旧事实。
+        with closing(sqlite3.connect(self.data_dir / DB_FILENAME)) as conn:
+            saved = dict(result)
+            saved["pending"] = [
+                {**item, "candidateId": code} for code in codes
+            ]
+            saved.pop("pendingPosition")
+            saved.pop("pendingTotal")
+            conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (json.dumps(saved), "large-open"))
+            conn.commit()
+        reopened = self.worker()
+        old_receipt = reopened.request(receipt_frame("large-open"))
+        self.assertTrue(old_receipt["ok"], old_receipt)
+        self.assertEqual(old_receipt["result"]["result"]["current"]["candidateId"], item["candidateId"])
+
     def test_interrupted_before_the_first_batch_resumes_from_the_archived_original(self) -> None:
         sources = [
             self.declaration("a.csv", self.stage("代码\n000001\n")),

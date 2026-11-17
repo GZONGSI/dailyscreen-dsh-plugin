@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from . import protocol
 from .classification.service import (
+    public_browse_result,
     COMMAND_ACT as CANDIDATE_ACT,
     COMMAND_CLEANUP as CANDIDATE_CLEANUP,
     COMMAND_FILTER as CANDIDATE_FILTER,
@@ -237,7 +238,11 @@ class Core:
     @staticmethod
     def _receipt_result(row: dict[str, Any]) -> dict[str, Any]:
         result = row["result"]
-        return public_import_result(result) if row["commandName"] == IMPORT_SUBMIT else result
+        if row["commandName"] == IMPORT_SUBMIT:
+            return public_import_result(result)
+        if row["commandName"] in (CANDIDATE_VIEW, CANDIDATE_FILTER, CANDIDATE_NAVIGATE, CANDIDATE_RESTART):
+            return public_browse_result(result)
+        return result
 
     @staticmethod
     def _assert_same_actor(request_id: str, row: dict[str, Any], actor_id: str) -> None:

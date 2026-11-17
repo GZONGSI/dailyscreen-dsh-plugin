@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA_V1 = (
     """
@@ -220,6 +220,14 @@ _SCHEMA_V7 = (
 )
 
 #: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的语句。
+_SCHEMA_V8 = (
+    """CREATE TABLE observation_memberships (
+        security_id TEXT NOT NULL,
+        group_id TEXT NOT NULL,
+        PRIMARY KEY (security_id, group_id)
+    )""",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -227,6 +235,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     5: _SCHEMA_V5,
     6: _SCHEMA_V6,
     7: _SCHEMA_V7,
+    8: _SCHEMA_V8,
 }
 
 
@@ -257,9 +266,9 @@ class Storage:
         return self._connection
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """一个短写事务；异常一律回滚，绝不留半成品事实。"""
-        self._connection.execute("BEGIN IMMEDIATE")
+    def transaction(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+        """短事务；读投影用同一个快照，写事务提前取得写锁。"""
+        self._connection.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         try:
             yield self._connection
             self._connection.execute("COMMIT")

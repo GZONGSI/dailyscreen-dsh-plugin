@@ -122,6 +122,21 @@ class ClassificationTestBase(unittest.TestCase):
 
 
 class FilterTest(ClassificationTestBase):
+    def test_observation_scope_uses_membership_instead_of_candidate_state(self) -> None:
+        self.import_codes("observation-filter", ["000001", "600000"])
+        self.act("later", self.item("000001.SZ", 0))
+        with self.core.storage.transaction() as conn:
+            conn.execute("INSERT INTO observation_memberships VALUES (?, ?)", ("000001.SZ", "group-1"))
+            conn.execute("INSERT INTO observation_memberships VALUES (?, ?)", ("000001.SZ", "group-2"))
+        self.command("candidate.filter", {"filters": {"observation": "member"}})
+        self.assertEqual([row["code"] for row in self.queue()["items"]], ["000001"])
+        self.assertEqual(self.detail("000001.SZ")["state"], "later")
+        dismissed = self.act("dismiss", self.item("000001.SZ", 1))
+        self.assertEqual(dismissed["results"][0]["error"]["code"], "state-conflict")
+        self.assertEqual(self.detail("000001.SZ")["state"], "later")
+        self.command("candidate.filter", {"filters": {"observation": "nonmember"}})
+        self.assertEqual([row["code"] for row in self.queue()["items"]], ["600000"])
+
     def test_scope_result_and_import_date_filters(self) -> None:
         self.import_codes("imp-d1", ["000001", "600000"])
         self.clock.advance(days=1)
@@ -344,6 +359,17 @@ class ActionTest(ClassificationTestBase):
 
 
 class NavigationTest(ClassificationTestBase):
+    def test_an_out_of_order_view_cannot_overwrite_the_newer_position(self) -> None:
+        self.import_codes("reordered-view", ["000001", "600000"])
+        revision = self.queue()["navigationRevision"]
+        newer = self.command("candidate.view", {"candidateId": "600000.SH", "expectedRevision": revision})
+        self.assertEqual(newer["current"]["candidateId"], "600000.SH")
+        with self.assertRaises(CoreError) as caught:
+            self.execute("candidate.view", {"candidateId": "000001.SZ", "expectedRevision": revision})
+        self.assertEqual(caught.exception.code, "state-conflict")
+        self.restart()
+        self.assertEqual(self.queue()["current"]["candidateId"], "600000.SH")
+
     def test_view_and_next_walk_the_path_and_previous_retraces_it(self) -> None:
         self.import_codes("imp-n", ["000001", "600000", "600519"])
         first = self.view("000001.SZ")

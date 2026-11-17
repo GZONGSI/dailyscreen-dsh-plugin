@@ -50,11 +50,13 @@ SORT_COLUMNS = ("queue", "code", "name", "firstSeenAt", "lastSelectedOn", "sourc
 SORT_DIRECTIONS = ("asc", "desc")
 SELECTION_KINDS = ("first", "repeat")
 SCOPES = ("unprocessed", "processed")
+OBSERVATION_FILTERS = ("all", "member", "nonmember")
 
 DEFAULT_FILTERS = {
     "importDate": None,
     "selectionKinds": ["first", "repeat"],
     "scopes": ["unprocessed", "processed"],
+    "observation": "all",
 }
 DEFAULT_SORT = {"column": "queue", "direction": "asc"}
 
@@ -64,10 +66,6 @@ MAX_CANDIDATE_ACTION_ITEMS = 500
 MAX_CANDIDATE_SEARCH_CHARS = 100
 #: 一次队列读取最多装配的行数（个人数据规模下的明确上限）。
 MAX_QUEUE_ROWS = 1000
-#: 单个候选的处理记录最多返回条数（保留最近这些条）。
-MAX_HISTORY_ROWS = 100
-
-
 def invalid(message: str) -> DomainError:
     return DomainError(ERR_INVALID_INPUT, message)
 
@@ -94,7 +92,10 @@ def normalize_filters(raw: object) -> dict[str, object]:
     import_date = normalize_import_date(raw.get("importDate"))
     kinds = _choice_list(raw.get("selectionKinds"), SELECTION_KINDS, "selectionKinds")
     scopes = _choice_list(raw.get("scopes"), SCOPES, "scopes")
-    return {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes}
+    observation = raw.get("observation", "all")
+    if observation not in OBSERVATION_FILTERS:
+        raise invalid("observation 必须是 all、member 或 nonmember")
+    return {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes, "observation": observation}
 
 
 def normalize_sort(raw: object) -> dict[str, str]:

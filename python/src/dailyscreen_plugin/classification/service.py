@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import protocol
-from ..domain import DomainError
+from ..domain import DomainError, canonical_json, sha256_text
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
@@ -28,7 +28,6 @@ from .models import (
     DISMISSED_STATE,
     HISTORY_ACTIONS,
     MAX_CANDIDATE_ACTION_ITEMS,
-    MAX_HISTORY_ROWS,
     MAX_QUEUE_ROWS,
     PENDING_STATE,
     PROCESSED_STATES,
@@ -52,6 +51,34 @@ COMMAND_VIEW = "candidate.view"
 COMMAND_FILTER = "candidate.filter"
 COMMAND_CLEANUP = "candidate.cleanup"
 COMMAND_RESTART = "candidate.restart"
+DETAIL_PAGE = 100
+
+
+def public_browse_result(result: dict[str, Any]) -> dict[str, Any]:
+    """读回升级前的浏览回执，仍沿用当时的列表与位置。"""
+    if "pending" not in result:
+        return result
+    projected = dict(result)
+    pending = projected.pop("pending")
+    current = projected["current"]
+    projected["pendingTotal"] = len(pending)
+    projected["pendingPosition"] = next(
+        (index for index, item in enumerate(pending, 1) if current and item["candidateId"] == current["candidateId"]),
+        None,
+    )
+    if current:
+        projected["current"] = {
+            **current,
+            **{key: current[key][:DETAIL_PAGE] for key in ("selections", "sources", "history")},
+            "evidenceLimit": DETAIL_PAGE,
+            "evidenceOffset": 0,
+            "moreEvidence": any(len(current[key]) > DETAIL_PAGE for key in ("selections", "sources", "history")),
+        }
+    projected["filters"] = normalize_filters(projected["filters"])
+    projected["selectionToken"] = sha256_text(canonical_json(
+        [(item["candidateId"], item["revision"]) for item in projected["items"]]
+    ))
+    return projected
 
 
 class ClassificationService:
@@ -68,13 +95,16 @@ class ClassificationService:
         payload = payload or {}
         limit = _int(payload.get("limit"), "limit", 1, MAX_QUEUE_ROWS, MAX_QUEUE_ROWS)
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
-        conn = self._storage.connection
-        state = self._load_state(conn, persist=False)
-        return self._workspace(conn, state, limit=limit, offset=offset)
+        with self._storage.transaction(read_only=True) as conn:
+            state = self._load_state(conn, persist=False)
+            return self._workspace(conn, state, limit=limit, offset=offset)
 
     def read_detail(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        candidate_id = _candidate_id((payload or {}).get("candidateId"))
-        detail = self._detail(self._storage.connection, candidate_id)
+        payload = payload or {}
+        candidate_id = _candidate_id(payload.get("candidateId"))
+        offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
+        with self._storage.transaction(read_only=True) as conn:
+            detail = self._detail(conn, candidate_id, offset=offset)
         if detail is None:
             raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
         return detail
@@ -91,8 +121,13 @@ class ClassificationService:
     ) -> dict[str, Any]:
         """手动打开候选卡：截断前进分支后把目标作为新的一步追加，并标记已查看。"""
         candidate_id = _candidate_id(payload.get("candidateId"))
+        expected_revision = payload.get("expectedRevision")
+        if expected_revision is not None:
+            expected_revision = _int(expected_revision, "expectedRevision", 0, 1_000_000_000, None)
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now)
+            if expected_revision is not None and expected_revision != state["navigationRevision"]:
+                raise DomainError(protocol.ERR_STATE_CONFLICT, "浏览位置已变化，请刷新后打开候选")
             candidate = store.candidate(conn, candidate_id)
             if candidate is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
@@ -133,7 +168,7 @@ class ClassificationService:
                 self._reset_position(state)
                 state["roundStartedAt"] = utc_stamp(now)
                 self._settle(conn, state, now)
-                state["navigationRevision"] += 1
+            state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
             result = self._workspace(conn, state, moved=True)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_FILTER, result, now)
@@ -210,6 +245,7 @@ class ClassificationService:
             state = self._load_state(conn, persist=True, now=now)
             stamp = utc_stamp(now)
             results: list[dict[str, Any]] = []
+            observed = store.observed_ids(conn) if action == "dismiss" else set()
             later: list[str] = []
             reclassified: list[str] = []
             for item in items:
@@ -240,6 +276,8 @@ class ClassificationService:
                     )
                     continue
                 gate = _gate(action, candidate["state"])
+                if gate is None and candidate["securityId"] in observed:
+                    gate = (protocol.ERR_STATE_CONFLICT, "证券仍在观察组，请使用观察组的跳过操作")
                 if gate is not None:
                     results.append(
                         _result(candidate_id, code, name, candidate=candidate, error=gate)
@@ -513,6 +551,9 @@ class ClassificationService:
                 return False
             if state["result"] is not None and row["state"] != state["result"]:
                 return False
+        observation = state["filters"]["observation"]
+        if observation != "all" and row["observed"] != (observation == "member"):
+            return False
         import_date = state["filters"]["importDate"]
         if import_date is not None and not any(
             entry["importDate"] == import_date for entry in row["selections"]
@@ -561,6 +602,7 @@ class ClassificationService:
         candidates = store.candidates(conn)
         selections = store.selections(conn)
         source_map = store.sources(conn)
+        observed = store.observed_ids(conn)
         names = self._catalog.names_for([candidate["securityId"] for candidate in candidates])
         rows = []
         for candidate in candidates:
@@ -572,6 +614,7 @@ class ClassificationService:
                     selections=picks,
                     source_count=len(source_map.get(candidate_id, [])),
                     name=names.get(candidate["securityId"], ""),
+                    observed=candidate["securityId"] in observed,
                 )
             )
         return rows
@@ -583,6 +626,7 @@ class ClassificationService:
         selections: list[dict[str, Any]],
         source_count: int,
         name: str,
+        observed: bool,
     ) -> dict[str, Any]:
         """列表行与详情共用的字段：身份、名称、入选日期与来源数只有这一份算法。"""
         code, exchange = _split_id(candidate["securityId"])
@@ -591,6 +635,7 @@ class ClassificationService:
             "code": code,
             "exchange": exchange,
             "name": name,
+            "observed": observed,
             "selections": selections,
             "selectionCount": len(selections),
             "firstSelectedOn": selections[0]["importDate"] if selections else None,
@@ -598,23 +643,27 @@ class ClassificationService:
             "sourceCount": source_count,
         }
 
-    def _detail(self, conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | None:
+    def _detail(self, conn: sqlite3.Connection, candidate_id: str, *, offset: int = 0) -> dict[str, Any] | None:
         candidate = store.candidate(conn, candidate_id)
         if candidate is None:
             return None
         selections = store.selections(conn).get(candidate_id, [])
         source_map = store.sources(conn).get(candidate_id, [])
         batches = store.batches(conn)
-        history = store.history(conn, MAX_HISTORY_ROWS).get(candidate_id, [])
+        history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
         base = self._base_view(
             candidate,
             selections=selections,
             source_count=len(source_map),
             name=names.get(candidate["securityId"], ""),
+            observed=conn.execute(
+                "SELECT 1 FROM observation_memberships WHERE security_id = ? LIMIT 1",
+                (candidate["securityId"],),
+            ).fetchone() is not None,
         )
         sources = []
-        for entry in source_map:
+        for entry in source_map[offset : offset + DETAIL_PAGE]:
             batch = batches.get(entry["batchId"], {})
             sources.append(
                 {
@@ -627,14 +676,22 @@ class ClassificationService:
                     "createdAt": entry["createdAt"],
                 }
             )
-        return {**base, "sources": sources, "history": history}
+        return {
+            **base,
+            "selections": selections[offset : offset + DETAIL_PAGE],
+            "sources": sources,
+            "history": history[:DETAIL_PAGE],
+            "evidenceOffset": offset,
+            "evidenceLimit": DETAIL_PAGE,
+            "moreEvidence": max(len(selections), len(source_map)) > offset + DETAIL_PAGE or len(history) > DETAIL_PAGE,
+        }
 
     def _workspace(
         self,
         conn: sqlite3.Connection,
         state: dict[str, Any],
         *,
-        limit: int = MAX_QUEUE_ROWS,
+        limit: int = 100,
         offset: int = 0,
         moved: bool | None = None,
     ) -> dict[str, Any]:
@@ -643,7 +700,11 @@ class ClassificationService:
         ordered = self._ordered(matching, state["sort"])
         total = len(ordered)
         page = ordered[offset : offset + limit]
-        pending = [self._row_view(row) for row in ordered if row["state"] in UNPROCESSED_STATES]
+        pending = [
+            row["candidateId"]
+            for row in self._ordered(rows, state["sort"])
+            if row["state"] in UNPROCESSED_STATES
+        ]
         dates = sorted(
             {entry["importDate"] for row in rows for entry in row["selections"]},
             reverse=True,
@@ -667,8 +728,10 @@ class ClassificationService:
         }
         payload: dict[str, Any] = {
             "items": [self._row_view(row) for row in page],
-            "pending": pending,
+            "pendingPosition": pending.index(current_id) + 1 if current_id in pending else None,
+            "pendingTotal": len(pending),
             "total": total,
+            "selectionToken": sha256_text(canonical_json([(row["candidateId"], row["revision"]) for row in ordered])),
             "limit": limit,
             "offset": offset,
             "dates": dates,
@@ -701,6 +764,7 @@ class ClassificationService:
                 "code",
                 "exchange",
                 "name",
+                "observed",
                 "state",
                 "queueOrder",
                 "firstSeenAt",
@@ -815,7 +879,7 @@ def _act_next_step(action: str, succeeded: int, failed: int) -> str:
         )
     if action == "reclassify":
         return f"已重新归类 {succeeded} 只，队列位置调到队首，历次处理记录保留。"
-    return f"已处理 {succeeded} 只；工作台会沿本轮路径前进到下一只。"
+    return f"已处理 {succeeded} 只。"
 
 
 def _queue_next_step(

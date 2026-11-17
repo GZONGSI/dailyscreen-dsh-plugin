@@ -293,6 +293,7 @@ export interface CandidateFilters {
   importDate: string | null
   selectionKinds: CandidateSelectionKind[]
   scopes: CandidateScope[]
+  observation: 'all' | 'member' | 'nonmember'
 }
 
 export type CandidateSortColumn =
@@ -316,6 +317,7 @@ export interface CandidateRow {
   code: string
   exchange: string
   name: string
+  observed?: boolean
   state: CandidateState
   queueOrder: number
   firstSeenAt: string
@@ -362,6 +364,9 @@ export interface CandidateDetail extends CandidateRow {
   selections: CandidateSelection[]
   sources: CandidateSource[]
   history: CandidateHistoryEntry[]
+  evidenceLimit: number
+  evidenceOffset: number
+  moreEvidence: boolean
 }
 
 /** 本轮浏览统计：看过的候选数、其中已处理数与池内剩余数。 */
@@ -380,9 +385,10 @@ export interface CandidateCounts {
 /** `GET /dailyscreen/api/candidates` 与 `candidate.*` 命令的公共浏览结果。 */
 export interface CandidateQueueResponse {
   items: CandidateRow[]
-  /** 当前筛选结果里仍在待归类池的行（「第 N / 共 M」的队内位置）。 */
-  pending: CandidateRow[]
+  pendingPosition: number | null
+  pendingTotal: number
   total: number
+  selectionToken: string
   limit: number
   offset: number
   /** 已有每日入选的导入日（降序），供筛选下拉。 */
@@ -429,6 +435,7 @@ export interface CandidateActionResultEntry {
 /** `candidate.act` 的回执结果：逐股结果与成功/失败数。 */
 export interface CandidateActionOutcome {
   requestId: string
+  requestIds?: string[]
   action: CandidateAction
   results: CandidateActionResultEntry[]
   succeeded: number

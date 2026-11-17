@@ -14,6 +14,7 @@ import { requestBytes, requestJson } from './isolation.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 export const SAMPLE_WATCHLIST = path.join(root, 'resources', 'samples', 'csv', 'watchlist-utf8.csv')
+export const SAMPLE_WENCAI_API = path.join(root, 'resources', 'samples', 'csv', 'wencai-api-20260910.csv')
 export const SAMPLE_POOL = path.join(root, 'resources', 'samples', 'csv', 'pool-gbk-semicolon.csv')
 export const SAMPLE_TEXT_CODES = path.join(root, 'resources', 'samples', 'text', 'pure-codes.txt')
 export const SAMPLE_XLSX_REAL = path.join(root, 'resources', 'samples', 'xlsx', 'wencai-new-high-120d.xlsx')
@@ -669,7 +670,8 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
   const act = async (action, items) =>
     (await invoke({ name: 'candidate.act', input: { action, items } })).results
 
-  const seeded = await filter({})
+  await filter({})
+  const seeded = (await api('/dailyscreen/api/candidates?limit=1000')).body
   const seededCodes = new Set((seeded?.items ?? []).map((row) => row.code))
   assert(
     picks.every((pick) => seededCodes.has(pick.code)),

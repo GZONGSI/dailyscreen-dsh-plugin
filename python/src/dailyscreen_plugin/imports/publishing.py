@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from ..securities import Security
 from ..classification.models import PENDING_STATE, UNPROCESSED_STATES
+from ..classification import store as candidates
 from .models import EFFECT_MERGED, EFFECT_NEW, EFFECT_REOPENED, EFFECT_SOURCE_ONLY
 
 
@@ -34,11 +35,6 @@ class PublishResult:
 
     counts: PublishCounts
     effects: dict[str, str]
-
-
-def _next_queue_order(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COALESCE(MAX(queue_order), 0) AS top FROM candidates").fetchone()
-    return int(row["top"]) + 1
 
 
 def _record_selection(
@@ -77,16 +73,14 @@ def _reopen(
     处理记录里留一条「新日期入选，重新待归类」：这是候选重新进入工作池的原因，
     与人工动作记录在同一张表里，详情页能按时间解释当前状态。
     """
-    conn.execute(
-        "UPDATE candidates SET state = ?, last_action_at = ?, action_result = 'reopened',"
-        " queue_order = ?, revision = revision + 1 WHERE candidate_id = ?",
-        (PENDING_STATE, acted_at, _next_queue_order(conn), candidate_id),
+    order = candidates.next_queue_order(conn)
+    candidates.update_candidate(
+        conn, candidate_id, state=PENDING_STATE, last_action_at=acted_at, last_action="reopened"
     )
-    conn.execute(
-        "INSERT INTO candidate_history"
-        " (candidate_id, action, from_state, to_state, acted_at, actor_id, request_id)"
-        " VALUES (?, 'reopened', ?, ?, ?, 'import', ?)",
-        (candidate_id, from_state, PENDING_STATE, acted_at, request_id),
+    candidates.set_queue_orders(conn, [(order, candidate_id)])
+    candidates.record_history(
+        conn, candidate_id, action="reopened", from_state=from_state, to_state=PENDING_STATE,
+        acted_at=acted_at, actor_id="import", request_id=request_id,
     )
 
 
@@ -103,7 +97,7 @@ def publish_selections(
     counts = PublishCounts()
     effects: dict[str, str] = {}
     # 同批新建的候选项共用同一队列序号：同一次发布内按证券身份稳定排序。
-    batch_queue_order = _next_queue_order(conn)
+    batch_queue_order = candidates.next_queue_order(conn)
     for security in securities:
         candidate = conn.execute(
             "SELECT candidate_id, state FROM candidates WHERE security_id = ?", (security.security_id,)

@@ -13,6 +13,7 @@ import {
   type CandidateActionOutcome,
   type CandidateCleanupResult,
   type CandidateQueueResponse,
+  type CandidateDetail,
   type DraftResponse,
   type ExecuteResponse,
   type ImportActionOutcome,
@@ -142,6 +143,11 @@ export async function fetchQueue(limit = 1000, offset = 0): Promise<CandidateQue
     await request(`/candidates?limit=${limit}&offset=${offset}`),
     '/candidates',
   )
+}
+
+export async function fetchCandidate(candidateId: string, offset = 0): Promise<CandidateDetail> {
+  const query = `candidateId=${encodeURIComponent(candidateId)}&offset=${offset}`
+  return readJson<CandidateDetail>(await request(`/candidate?${query}`), '/candidate')
 }
 
 /** 把 `execute` 的结果读成导入结果；结构不对就当成不可用结果，而不是静默当成功。 */

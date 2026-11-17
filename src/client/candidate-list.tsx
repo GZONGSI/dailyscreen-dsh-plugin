@@ -15,7 +15,8 @@ import { badge, button, color, mono, note, table, td, th } from './theme.ts'
 export interface CandidateListProps {
   rows: CandidateRow[]
   currentId: string | null
-  selection: ReadonlySet<string>
+  selection: ReadonlyMap<string, CandidateRow>
+  allSelected: boolean
   sort: CandidateSort
   loading: boolean
   scrollRef: React.MutableRefObject<HTMLDivElement | null>
@@ -39,13 +40,12 @@ function sortMark(sort: CandidateSort, column: CandidateSortColumn): string {
 }
 
 export function CandidateList(props: CandidateListProps): React.ReactElement {
-  const all = props.rows.length > 0 && props.rows.every((row) => props.selection.has(row.candidateId))
-  const some = props.rows.some((row) => props.selection.has(row.candidateId))
+  const some = props.selection.size > 0
   const selectAllRef = React.useRef<HTMLInputElement>(null)
 
   React.useEffect(() => {
-    if (selectAllRef.current !== null) selectAllRef.current.indeterminate = some && !all
-  }, [some, all])
+    if (selectAllRef.current !== null) selectAllRef.current.indeterminate = some && !props.allSelected
+  }, [some, props.allSelected])
 
   return (
     <div
@@ -62,7 +62,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 ref={selectAllRef}
                 type="checkbox"
                 aria-label="全选当前筛选结果"
-                checked={all}
+                checked={props.allSelected}
                 disabled={props.rows.length === 0 || props.loading}
                 onChange={props.onToggleAll}
               />

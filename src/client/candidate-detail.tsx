@@ -9,6 +9,8 @@
 import * as React from 'react'
 
 import type { CandidateAction, CandidateDetail, ImportStatus } from '../contracts/api.ts'
+import { fetchCandidate } from './api.ts'
+import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
@@ -50,6 +52,21 @@ function historyActor(actorId: string): string {
 /** 当前候选卡。 */
 export function CandidateDetailCard(props: CandidateDetailCardProps): React.ReactElement {
   const { candidate } = props
+  const [evidence, setEvidence] = React.useState<CandidateDetail | null>(null)
+  const [evidenceLoading, setEvidenceLoading] = React.useState(false)
+  const [evidenceError, setEvidenceError] = React.useState<string | null>(null)
+  const evidencePage = evidence ?? candidate
+  const changeEvidencePage = async (offset: number): Promise<void> => {
+    setEvidenceLoading(true)
+    setEvidenceError(null)
+    try {
+      setEvidence(await fetchCandidate(candidate.candidateId, offset))
+    } catch (cause) {
+      setEvidenceError(messageOf(cause))
+    } finally {
+      setEvidenceLoading(false)
+    }
+  }
   const pendingStates = candidate.state === 'pending' || candidate.state === 'later'
   return (
     <section style={card} aria-label="当前候选">
@@ -106,7 +123,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             <button
               type="button"
               style={button(false, true)}
-              disabled={props.busy || props.navigationBusy}
+              disabled={props.busy || props.navigationBusy || candidate.observed}
               onClick={() => props.onAction('dismiss')}
             >
               暂不关注
@@ -155,7 +172,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
               </tr>
             </thead>
             <tbody>
-              {candidate.sources.map((source) => {
+              {evidencePage.sources.map((source) => {
                 const style = statusStyle(source.status as ImportStatus)
                 return (
                   <tr key={source.batchId}>
@@ -167,7 +184,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
                   </tr>
                 )
               })}
-              {candidate.sources.length === 0 ? (
+              {evidencePage.sources.length === 0 ? (
                 <tr>
                   <td style={td} colSpan={5}>
                     <span style={note}>还没有来源记录。</span>
@@ -181,12 +198,12 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         <div>
           <div style={{ ...cardTitle, marginBottom: 4 }}>每日入选</div>
           <div style={row}>
-            {candidate.selections.map((selection) => (
+            {evidencePage.selections.map((selection) => (
               <span key={`${selection.importDate}-${selection.batchId}`} style={badge('idle')} title={selection.batchId}>
                 {selection.importDate}
               </span>
             ))}
-            {candidate.selections.length === 0 ? <span style={note}>没有每日入选记录。</span> : null}
+            {evidencePage.selections.length === 0 ? <span style={note}>本页没有每日入选记录。</span> : null}
           </div>
         </div>
 
@@ -202,7 +219,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
               </tr>
             </thead>
             <tbody>
-              {candidate.history.map((entry, index) => (
+              {evidencePage.history.map((entry, index) => (
                 <tr key={`${entry.actedAt}-${index}`}>
                   <td style={td}>{formatTime(entry.actedAt)}</td>
                   <td style={td}>{candidateActionLabel(entry.action)}</td>
@@ -212,7 +229,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
                   <td style={td}>{historyActor(entry.actorId)}</td>
                 </tr>
               ))}
-              {candidate.history.length === 0 ? (
+              {evidencePage.history.length === 0 ? (
                 <tr>
                   <td style={td} colSpan={4}>
                     <span style={note}>还没有人工处理记录。</span>
@@ -222,6 +239,15 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             </tbody>
           </table>
         </div>
+        {evidencePage.evidenceOffset > 0 || evidencePage.moreEvidence ? (
+          <div style={row}>
+            <button type="button" style={button(false)} disabled={evidenceLoading || evidencePage.evidenceOffset === 0}
+              onClick={() => void changeEvidencePage(evidencePage.evidenceOffset - evidencePage.evidenceLimit)}>记录上一页</button>
+            <button type="button" style={button(false)} disabled={evidenceLoading || !evidencePage.moreEvidence}
+              onClick={() => void changeEvidencePage(evidencePage.evidenceOffset + evidencePage.evidenceLimit)}>记录下一页</button>
+          </div>
+        ) : null}
+        {evidenceError === null ? null : <span role="alert" style={note}>{evidenceError}</span>}
         <span style={{ ...note, color: color.muted }}>
           动作保存后工作台沿本轮路径前进；已提交的决定不会因为回看或重新打开而被改写。
         </span>

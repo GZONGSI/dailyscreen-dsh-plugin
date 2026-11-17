@@ -18,6 +18,7 @@ import {
   type CandidateActionOutcome,
   type CandidateFilters,
   type CandidateQueueResponse,
+  type CandidateRow,
   type CandidateScope,
   type CandidateSelectionKind,
   type CandidateSort,
@@ -40,25 +41,29 @@ const RESULT_OPTIONS: { value: CandidateState; label: string }[] = [
 ]
 
 const NARROW_WIDTH = 760
+const PAGE_SIZE = 100
+const DEFAULT_FILTERS: CandidateFilters = { importDate: null, selectionKinds: ['first', 'repeat'], scopes: ['unprocessed', 'processed'], observation: 'all' }
 
 export interface CandidateWorkspaceProps {
   active: boolean
   onGoImport: () => void
 }
 
-interface Invoked {
-  requestId: string
-  status: string
-  result: JsonObject
+async function invoke(name: string, input: Record<string, unknown>, requestId: string): Promise<JsonObject> {
+  return (await api.execute(requestId, { name, input: input as JsonObject })).result
 }
 
-async function invoke(name: string, input: Record<string, unknown>, requestId?: string): Promise<Invoked> {
-  const id = requestId ?? crypto.randomUUID()
-  const response = await api.execute(id, { name, input: input as JsonObject })
-  return { requestId: response.requestId, status: response.status, result: response.result }
+async function recover(name: string, input: Record<string, unknown>, requestId: string, retry: boolean): Promise<JsonObject> {
+  const receipt = retry ? await api.fetchReceipt(requestId) : null
+  return receipt === null ? invoke(name, input, requestId) : receipt.result
+}
+
+function rejected(cause: unknown): boolean {
+  return cause instanceof ApiFailure && (cause.rejected || cause.code === 'not-found')
 }
 
 interface PendingNavigation {
+  requestId: string
   direction: 'previous' | 'next'
   cursor: number
   revision: number
@@ -66,10 +71,28 @@ interface PendingNavigation {
 }
 
 interface PendingAction {
-  requestId: string
   action: CandidateAction
-  items: CandidateActionItem[]
+  requests: { requestId: string; items: CandidateActionItem[] }[]
   batch: boolean
+  navigation: Pick<PendingNavigation, 'cursor' | 'revision'> | null
+  unresolvedId?: string
+}
+
+interface PendingCleanup {
+  requestId: string
+  importDate: string | null
+}
+
+type PendingView = {
+  name: 'candidate.filter' | 'candidate.restart'
+  input: Record<string, unknown>
+  requestId: string
+}
+
+type PendingSelection = {
+  candidateId: string
+  expectedRevision: number
+  requestId: string
 }
 
 const inputStyle: React.CSSProperties = {
@@ -89,10 +112,15 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [notice, setNotice] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [navBusy, setNavBusy] = React.useState(false)
+  const [selectBusy, setSelectBusy] = React.useState(false)
   const [navError, setNavError] = React.useState<string | null>(null)
   const [pendingNav, setPendingNav] = React.useState<PendingNavigation | null>(null)
   const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
-  const [selection, setSelection] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [pendingCleanup, setPendingCleanup] = React.useState<PendingCleanup | null>(null)
+  const [pendingView, setPendingView] = React.useState<PendingView | null>(null)
+  const [pendingSelection, setPendingSelection] = React.useState<PendingSelection | null>(null)
+  const [selection, setSelection] = React.useState<ReadonlyMap<string, CandidateRow>>(() => new Map())
+  const [selectionToken, setSelectionToken] = React.useState<string | null>(null)
   const [anchor, setAnchor] = React.useState<string | null>(null)
   const [batchAction, setBatchAction] = React.useState<CandidateAction | null>(null)
   const [batchResult, setBatchResult] = React.useState<CandidateActionOutcome | null>(null)
@@ -102,43 +130,57 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [detailOpen, setDetailOpen] = React.useState(false)
 
   const queueRef = React.useRef<CandidateQueueResponse | null>(null)
+  const writeRef = React.useRef(false)
   const selectSeq = React.useRef(0)
+  const selecting = React.useRef<number | null>(null)
+  const readSeq = React.useRef(0)
   const settleRef = React.useRef(false)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const listScroll = React.useRef(0)
 
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
+    if (queueRef.current?.selectionToken !== next.selectionToken) {
+      const visible = new Set(next.items.map((item) => item.candidateId))
+      const previousOffset = queueRef.current?.offset
+      setSelection((previous) => previousOffset === next.offset && next.total <= PAGE_SIZE
+        ? new Map([...previous].filter(([id]) => visible.has(id)))
+        : previous)
+    }
     queueRef.current = next
     setQueue(next)
     setSearch(next.search)
-    setSelection((current) => {
-      if (current.size === 0) return current
-      const present = new Set(next.items.map((row) => row.candidateId))
-      const kept = [...current].filter((id) => present.has(id))
-      return kept.length === current.size ? current : new Set(kept)
-    })
   }, [])
 
   const load = React.useCallback(
-    async (showSpinner = true, keepError = false) => {
+    async (showSpinner = true, keepError = false, offset = queueRef.current?.offset ?? 0, propagate = false) => {
+      const generation = selectSeq.current
+      const read = ++readSeq.current
       if (showSpinner) setLoading(true)
       try {
-        const next = await api.fetchQueue()
+        let next = await api.fetchQueue(PAGE_SIZE, offset)
+        if (offset > 0 && next.items.length === 0) {
+          const lastOffset = Math.max(0, Math.ceil(next.total / PAGE_SIZE) - 1) * PAGE_SIZE
+          next = await api.fetchQueue(PAGE_SIZE, lastOffset)
+        }
+        if (generation !== selectSeq.current || read !== readSeq.current) return
         applyQueue(next)
         if (!keepError) setError(null)
-        if (!next.current && !next.ended && next.items.length > 0 && !settleRef.current) {
+        if (!next.current && !next.ended && next.items.length > 0 && !settleRef.current && !writeRef.current) {
           const first = next.items[0]
           if (first === undefined) return
           settleRef.current = true
           const token = ++selectSeq.current
-          const opened = await invoke('candidate.view', { candidateId: first.candidateId })
-          if (token === selectSeq.current) applyQueue(api.readCandidateQueue(opened.result))
+          await invoke('candidate.view', { candidateId: first.candidateId, expectedRevision: next.navigationRevision }, crypto.randomUUID())
+          const opened = await api.fetchQueue(PAGE_SIZE, next.offset)
+          if (token === selectSeq.current) applyQueue(opened)
         }
       } catch (cause) {
-        setError(messageOf(cause))
+        if (propagate) throw cause
+        settleRef.current = false
+        if (read === readSeq.current && generation === selectSeq.current) setError(messageOf(cause))
       } finally {
-        if (showSpinner) setLoading(false)
+        if (read === readSeq.current) setLoading(false)
       }
     },
     [applyQueue],
@@ -166,78 +208,143 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const selectCandidate = React.useCallback(
     async (candidateId: string) => {
+      const starting = queueRef.current
+      if (starting === null || writeRef.current) return
+      const previous = pendingSelection?.candidateId === candidateId ? pendingSelection : null
+      if (starting.current?.candidateId === candidateId && selecting.current === null && pendingSelection === null) return
+      let operation = previous ?? { candidateId, expectedRevision: starting.navigationRevision, requestId: crypto.randomUUID() }
       const token = ++selectSeq.current
+      ++readSeq.current
+      setLoading(false)
+      selecting.current = token
+      setSelectBusy(true)
       setNavError(null)
       setPendingNav(null)
+      setPendingSelection(null)
       try {
-        const opened = await invoke('candidate.view', { candidateId })
-        if (token !== selectSeq.current) return
-        applyQueue(api.readCandidateQueue(opened.result))
+        const recoverExisting = previous !== null
+        while (token === selectSeq.current) {
+          try {
+            await recover('candidate.view', { candidateId, expectedRevision: operation.expectedRevision },
+              operation.requestId, recoverExisting)
+            break
+          } catch (cause) {
+            if (!(cause instanceof ApiFailure) || cause.code !== 'state-conflict') throw cause
+            const latest = await api.fetchQueue(PAGE_SIZE, starting.offset)
+            if (recoverExisting) {
+              if (token === selectSeq.current) applyQueue(latest)
+              return
+            }
+            operation = { candidateId, expectedRevision: latest.navigationRevision, requestId: crypto.randomUUID() }
+          }
+        }
+        if (token === selectSeq.current) {
+          const read = ++readSeq.current
+          const opened = await api.fetchQueue(PAGE_SIZE, starting.offset)
+          if (token === selectSeq.current && read === readSeq.current) applyQueue(opened)
+        }
       } catch (cause) {
-        if (token === selectSeq.current) setError(messageOf(cause))
+        if (token === selectSeq.current) {
+          if (!rejected(cause)) setPendingSelection(operation)
+          setError(messageOf(cause))
+        }
+      } finally {
+        if (selecting.current === token) {
+          selecting.current = null
+          setSelectBusy(false)
+        }
       }
     },
-    [applyQueue],
+    [applyQueue, pendingSelection],
   )
 
   const navigateWith = React.useCallback(
-    async (direction: 'previous' | 'next', cursor: number, revision: number, afterSave: boolean) => {
+    async (navigation: PendingNavigation, retry = false) => {
+      const { requestId, direction, cursor, revision, afterSave } = navigation
+      const generation = ++selectSeq.current
       setNavBusy(true)
       setNavError(null)
       try {
-        const outcome = await invoke('candidate.navigate', {
+        await recover('candidate.navigate', {
           direction,
           expectedCursor: cursor,
           expectedRevision: revision,
-        })
-        setPendingNav(null)
-        applyQueue(api.readCandidateQueue(outcome.result))
+        }, requestId, retry)
+        if (generation !== selectSeq.current) return
+        await load(false, false, queueRef.current?.offset ?? 0, true)
+        if (generation === selectSeq.current) setPendingNav(null)
       } catch {
-        setPendingNav({ direction, cursor, revision, afterSave })
+        if (generation !== selectSeq.current) return
+        setPendingNav(navigation)
         setNavError(afterSave ? '已保存，切换失败。归类结果已保留。' : '切换失败，请重试。')
       } finally {
         setNavBusy(false)
       }
     },
-    [applyQueue],
+    [load],
   )
 
   const navigate = React.useCallback(
     (direction: 'previous' | 'next') => {
       const current = queueRef.current
-      if (current === null) return
-      void navigateWith(direction, current.cursor, current.navigationRevision, false)
+      if (current === null || writeRef.current || navBusy || selecting.current !== null) return
+      void navigateWith({ requestId: crypto.randomUUID(), direction, cursor: current.cursor,
+        revision: current.navigationRevision, afterSave: false })
     },
-    [navigateWith],
+    [navigateWith, navBusy],
   )
 
   const retryNavigation = React.useCallback(() => {
     if (pendingNav === null) return
-    void navigateWith(pendingNav.direction, pendingNav.cursor, pendingNav.revision, pendingNav.afterSave)
+    void navigateWith(pendingNav, true)
   }, [navigateWith, pendingNav])
 
   const performAction = React.useCallback(
-    async (
-      action: CandidateAction,
-      items: CandidateActionItem[],
-      batch: boolean,
-      requestId: string,
-    ) => {
+    async (operation: PendingAction, retry = false) => {
+      if (writeRef.current) return
+      writeRef.current = true
+      ++selectSeq.current
+      const { action, batch, navigation, requests } = operation
+      let unresolvedId = requests[0]!.requestId
       setBusy(true)
       setError(null)
       setNotice(null)
       try {
-        const outcome = await invoke('candidate.act', { action, items }, requestId)
-        const result = api.readCandidateAction(outcome.result)
+        const outcomes: CandidateActionOutcome[] = []
+        for (const request of requests) {
+          unresolvedId = request.requestId
+          try {
+            const outcome = await recover('candidate.act', { action, items: request.items }, request.requestId, retry)
+            outcomes.push(api.readCandidateAction(outcome))
+          } catch (cause) {
+            if (!rejected(cause) || !batch) throw cause
+            outcomes.push({
+              action, requestId: request.requestId, requestIds: [], succeeded: 0, failed: request.items.length,
+              nextStep: messageOf(cause),
+              results: request.items.map((item) => ({
+                candidateId: item.candidateId, code: item.candidateId.split('.')[0]!, name: '',
+                success: false, state: null, revision: null, error: { code: 'rejected', message: messageOf(cause) },
+              })),
+            })
+          }
+        }
         setPendingAction(null)
+        const result: CandidateActionOutcome = {
+          requestId: requests[0]!.requestId,
+          requestIds: outcomes.flatMap((outcome) => outcome.requestIds ?? [outcome.requestId]),
+          action,
+          results: outcomes.flatMap((outcome) => outcome.results),
+          succeeded: outcomes.reduce((sum, outcome) => sum + outcome.succeeded, 0),
+          failed: outcomes.reduce((sum, outcome) => sum + outcome.failed, 0),
+          nextStep: '处理结果已记录。',
+        }
         if (batch) {
           setBatchResult(result)
           await load(false)
           const failed = new Set(
             result.results.filter((entry) => !entry.success).map((entry) => entry.candidateId),
           )
-          const present = new Set((queueRef.current?.items ?? []).map((row) => row.candidateId))
-          setSelection(new Set([...failed].filter((id) => present.has(id))))
+          setSelection((previous) => new Map([...previous].filter(([id]) => failed.has(id))))
           setAnchor(null)
           return
         }
@@ -254,103 +361,123 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           return
         }
         setNotice(`${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
-        if (action === 'reclassify') {
-          await load(false)
-          return
-        }
+        await load(false)
         const current = queueRef.current
-        if (current !== null) {
-          await navigateWith('next', current.cursor, current.navigationRevision, true)
+        if (action !== 'reclassify' && navigation !== null &&
+            current?.current?.candidateId === entry.candidateId &&
+            current.cursor === navigation.cursor && current.navigationRevision === navigation.revision) {
+          await navigateWith({ ...navigation, direction: 'next', requestId: crypto.randomUUID(), afterSave: true })
         }
       } catch (cause) {
-        if (cause instanceof ApiFailure && cause.status === 0) {
-          setPendingAction({ requestId, action, items, batch })
+        if (!rejected(cause)) {
+          setPendingAction({ ...operation, unresolvedId })
           setError('没有拿到确定结果；可用原 requestId 重试，不会重复写入。')
         } else {
+          setPendingAction(null)
           setError(messageOf(cause))
           await load(false, true)
         }
       } finally {
+        writeRef.current = false
         setBusy(false)
       }
     },
     [load, navigateWith],
   )
 
+  const submitAction = React.useCallback((action: CandidateAction, items: CandidateActionItem[], batch: boolean) => {
+    const requests: PendingAction['requests'] = []
+    for (let start = 0; start < items.length; start += MAX_CANDIDATE_ACTION_ITEMS) {
+      requests.push({ requestId: crypto.randomUUID(), items: items.slice(start, start + MAX_CANDIDATE_ACTION_ITEMS) })
+    }
+    const current = queueRef.current
+    if (requests.length === 0 || pendingAction !== null || pendingCleanup !== null || navBusy) return
+    void performAction({
+      action, batch, requests,
+      navigation: batch || current === null ? null : { cursor: current.cursor, revision: current.navigationRevision },
+    })
+  }, [navBusy, pendingAction, pendingCleanup, performAction])
+
   const runSingleAction = React.useCallback(
     (action: CandidateAction) => {
       const current = queueRef.current?.current
-      if (current === null || current === undefined) return
-      void performAction(action, [{ candidateId: current.candidateId, expectedRevision: current.revision }], false, crypto.randomUUID())
+      if (current === null || current === undefined || selecting.current !== null) return
+      submitAction(action, [{ candidateId: current.candidateId, expectedRevision: current.revision }], false)
     },
-    [performAction],
+    [submitAction],
   )
 
   const retryAction = React.useCallback(() => {
     if (pendingAction === null) return
-    void performAction(pendingAction.action, pendingAction.items, pendingAction.batch, pendingAction.requestId)
+    void performAction(pendingAction, true)
   }, [pendingAction, performAction])
 
-  const applyView = React.useCallback(
-    async (changes: { filters?: CandidateFilters; search?: string; result?: CandidateState | null; sort?: CandidateSort }) => {
+  const writeView = React.useCallback(
+    async (operation: PendingView, retry = false) => {
+      if (writeRef.current) return
+      writeRef.current = true
+      ++selectSeq.current
       setBusy(true)
       setError(null)
       try {
-        const outcome = await invoke('candidate.filter', changes)
-        applyQueue(api.readCandidateQueue(outcome.result))
+        await recover(operation.name, operation.input, operation.requestId, retry)
+        setPendingView(null)
         settleRef.current = false
         setPendingNav(null)
         setNavError(null)
-        setSelection(new Set())
-        setAnchor(null)
-        setBatchResult(null)
+        if (operation.name === 'candidate.filter') {
+          setSelection(new Map())
+          setAnchor(null)
+          setBatchResult(null)
+        }
+        await load(false, false, 0, true)
       } catch (cause) {
+        setPendingView(rejected(cause) ? null : operation)
         setError(messageOf(cause))
       } finally {
+        writeRef.current = false
         setBusy(false)
       }
     },
-    [applyQueue],
+    [load],
   )
 
-  const restart = React.useCallback(async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      const outcome = await invoke('candidate.restart', {})
-      applyQueue(api.readCandidateQueue(outcome.result))
-      setPendingNav(null)
-      setNavError(null)
-    } catch (cause) {
-      setError(messageOf(cause))
-    } finally {
-      setBusy(false)
-    }
-  }, [applyQueue])
+  const applyView = (input: { filters?: CandidateFilters; search?: string; result?: CandidateState | null; sort?: CandidateSort }): void => {
+    if (pendingView === null) void writeView({ name: 'candidate.filter', input, requestId: crypto.randomUUID() })
+  }
 
-  const confirmCleanup = React.useCallback(async () => {
-    const current = queueRef.current
+  const confirmCleanup = React.useCallback(async (retry = false) => {
+    if (writeRef.current || (pendingCleanup !== null && !retry)) return
+    writeRef.current = true
+    ++selectSeq.current
+    const operation = pendingCleanup ?? {
+      requestId: crypto.randomUUID(), importDate: queueRef.current?.filters.importDate ?? null,
+    }
     setCleanupConfirm(false)
     setBusy(true)
     setError(null)
     try {
-      const outcome = await invoke('candidate.cleanup', { importDate: current?.filters.importDate ?? null })
-      const result = api.readCandidateCleanup(outcome.result)
+      const outcome = await recover('candidate.cleanup', { importDate: operation.importDate }, operation.requestId, retry)
+      const result = api.readCandidateCleanup(outcome)
+      setPendingCleanup(null)
       setNotice(`${result.nextStep}（回执 ${result.requestId}）`)
       await load(false)
-      setSelection(new Set())
+      setSelection(new Map())
       setBatchResult(null)
     } catch (cause) {
+      setPendingCleanup(rejected(cause) ? null : operation)
       setError(messageOf(cause))
     } finally {
+      writeRef.current = false
       setBusy(false)
     }
-  }, [load])
+  }, [load, pendingCleanup])
 
   const toggleSelected = React.useCallback(
     (candidateId: string, shift: boolean) => {
       const current = queueRef.current
-      if (current === null) return
+      if (current === null || writeRef.current) return
+      setSelectionToken(null)
       if (shift && anchor !== null) {
         const ids = current.items.map((row) => row.candidateId)
         const from = ids.indexOf(anchor)
@@ -358,18 +485,20 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         if (from >= 0 && to >= 0) {
           const [low, high] = from <= to ? [from, to] : [to, from]
           setSelection((previous) => {
-            const next = new Set(previous)
-            for (const id of ids.slice(low, high + 1)) next.add(id)
+            const next = new Map(previous)
+            for (const row of current.items.slice(low, high + 1)) next.set(row.candidateId, row)
             return next
           })
           setAnchor(candidateId)
           return
         }
       }
+      const selected = current.items.find((row) => row.candidateId === candidateId)
+      if (selected === undefined) return
       setSelection((previous) => {
-        const next = new Set(previous)
+        const next = new Map(previous)
         if (next.has(candidateId)) next.delete(candidateId)
-        else next.add(candidateId)
+        else next.set(candidateId, selected)
         return next
       })
       setAnchor(candidateId)
@@ -377,52 +506,82 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     [anchor],
   )
 
-  const toggleAll = React.useCallback(() => {
+  const toggleAll = React.useCallback(async () => {
     const current = queueRef.current
-    if (current === null) return
-    const all = current.items.every((row) => selection.has(row.candidateId))
+    if (current === null || writeRef.current) return
+    const all = selection.size === current.total && (
+      selectionToken === current.selectionToken ||
+      (current.items.length === current.total && current.items.every((item) => selection.has(item.candidateId)))
+    )
     if (all) {
-      setSelection(new Set())
+      setSelection(new Map())
+      setSelectionToken(null)
       setAnchor(null)
       return
     }
-    const capped = current.items.slice(0, MAX_CANDIDATE_ACTION_ITEMS)
-    setSelection(new Set(capped.map((row) => row.candidateId)))
-    setAnchor(null)
-    if (current.items.length > MAX_CANDIDATE_ACTION_ITEMS) {
-      setNotice(
-        `当前筛选有 ${current.items.length} 只，一次最多处理 ${MAX_CANDIDATE_ACTION_ITEMS} 只；已选择前 ${MAX_CANDIDATE_ACTION_ITEMS} 只。`,
-      )
+    writeRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const rows = new Map<string, CandidateRow>()
+      for (let offset = 0; offset < current.total; offset += PAGE_SIZE) {
+        const page = await api.fetchQueue(PAGE_SIZE, offset)
+        if (page.navigationRevision !== current.navigationRevision || page.selectionToken !== current.selectionToken) {
+          throw new Error('候选范围已变化，请刷新后重新全选。')
+        }
+        for (const row of page.items) rows.set(row.candidateId, row)
+      }
+      if (rows.size !== current.total) throw new Error('候选范围已变化，请刷新后重新全选。')
+      setSelection(rows)
+      setSelectionToken(current.selectionToken)
+      setAnchor(null)
+    } catch (cause) {
+      setError(messageOf(cause))
+    } finally {
+      writeRef.current = false
+      setBusy(false)
     }
-  }, [selection])
+  }, [selection, selectionToken])
 
   const confirmBatch = React.useCallback(() => {
     const current = queueRef.current
     if (current === null || batchAction === null) return
-    const items = current.items
-      .filter((row) => selection.has(row.candidateId))
+    const items = [...selection.values()]
       .map((row) => ({ candidateId: row.candidateId, expectedRevision: row.revision }))
     if (items.length === 0) return
-    if (items.length > MAX_CANDIDATE_ACTION_ITEMS) {
-      setError(`一次最多处理 ${MAX_CANDIDATE_ACTION_ITEMS} 只，请减少选择后重试。`)
+    setBatchAction(null)
+    submitAction(batchAction, items, true)
+  }, [batchAction, submitAction, selection])
+
+  const retryFailed = React.useCallback(async () => {
+    if (batchResult === null) return
+    const failed = batchResult.results.filter((entry) => !entry.success)
+    if (writeRef.current || failed.length === 0) return
+    writeRef.current = true
+    setBusy(true)
+    const items: CandidateActionItem[] = []
+    try {
+      for (const entry of failed) {
+        try {
+          const current = await api.fetchCandidate(entry.candidateId)
+          items.push({ candidateId: entry.candidateId, expectedRevision: current.revision })
+        } catch (cause) {
+          if (!(cause instanceof ApiFailure) || cause.code !== 'not-found') throw cause
+        }
+      }
+    } catch (cause) {
+      setError(messageOf(cause))
+      return
+    } finally {
+      writeRef.current = false
+      setBusy(false)
+    }
+    if (items.length === 0) {
+      setError('这些候选已不存在，无法重试。')
       return
     }
-    setBatchAction(null)
-    void performAction(batchAction, items, true, crypto.randomUUID())
-  }, [batchAction, performAction, selection])
-
-  const retryFailed = React.useCallback(() => {
-    const current = queueRef.current
-    if (current === null || batchResult === null) return
-    const failed = new Set(
-      batchResult.results.filter((entry) => !entry.success).map((entry) => entry.candidateId),
-    )
-    const items = current.items
-      .filter((row) => failed.has(row.candidateId))
-      .map((row) => ({ candidateId: row.candidateId, expectedRevision: row.revision }))
-    if (items.length === 0) return
-    void performAction(batchResult.action, items, true, crypto.randomUUID())
-  }, [batchResult, performAction])
+    submitAction(batchResult.action, items, true)
+  }, [batchResult, submitAction])
 
   const scope: CandidateScope | 'all' = (() => {
     const scopes = queue?.filters.scopes ?? ['unprocessed', 'processed']
@@ -485,12 +644,16 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const current = queue?.current ?? null
   const currentId = current?.candidateId ?? null
-  const pendingIndex = current === null ? -1 : (queue?.pending.findIndex((row) => row.candidateId === current.candidateId) ?? -1)
-  const selectedRows = (queue?.items ?? []).filter((row) => selection.has(row.candidateId))
+  const selectedRows = [...selection.values()]
+  const allSelected = queue !== null && queue.total > 0 && queue.total === selection.size && (
+    queue.selectionToken === selectionToken ||
+    (queue.items.length === queue.total && queue.items.every((item) => selection.has(item.candidateId)))
+  )
   const canPrevious = (queue?.cursor ?? -1) > 0
   const showList = !narrow || !detailOpen
   const showDetail = !narrow || detailOpen
-  const filters = queue?.filters ?? { importDate: null, selectionKinds: ['first', 'repeat'], scopes: ['unprocessed', 'processed'] }
+  const filters = queue?.filters ?? DEFAULT_FILTERS
+  const actionBlocked = busy || pendingAction !== null || pendingCleanup !== null
 
   return (
     <div ref={rootRef} style={{ display: props.active ? 'block' : 'none' }}>
@@ -522,12 +685,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               {candidateScopeLabel('all')}
             </button>
             <span style={{ flex: 1 }} />
-            <button type="button" style={button(false)} disabled={busy || loading} onClick={() => setCleanupConfirm(true)}>
+            <button type="button" style={button(false)} disabled={actionBlocked || loading} onClick={() => setCleanupConfirm(true)}>
               清理待归类池
             </button>
           </div>
 
           <div style={row}>
+            <label style={note}>
+              观察关系{' '}
+              <select style={inputStyle} value={filters.observation} disabled={busy}
+                onChange={(event) => void applyView({ filters: { ...filters, observation: event.target.value as CandidateFilters['observation'] } })}>
+                <option value="all">全部</option>
+                <option value="member">在观察组</option>
+                <option value="nonmember">未在观察组</option>
+              </select>
+            </label>
             <label style={note}>
               导入日{' '}
               <select style={inputStyle} value={filters.importDate ?? ''} disabled={busy} onChange={(event) => changeDate(event.target.value)}>
@@ -624,11 +796,30 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           {notice === null ? null : <span style={note} role="status">{notice}</span>}
           {pendingAction === null ? null : (
             <div style={row}>
-              <span style={note}>动作结果未知（requestId {pendingAction.requestId}）。</span>
+              <span style={note}>动作结果未知（requestId {pendingAction.unresolvedId}）。</span>
               <button type="button" style={button(false)} disabled={busy} onClick={retryAction}>
                 用原 requestId 重试
               </button>
             </div>
+          )}
+          {pendingCleanup === null ? null : (
+            <div style={row}>
+              <span style={note}>清理结果未知（requestId {pendingCleanup.requestId}）。</span>
+              <button type="button" style={button(false)} disabled={busy} onClick={() => void confirmCleanup(true)}>
+                核对清理回执
+              </button>
+            </div>
+          )}
+          {pendingView === null ? null : (
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void writeView(pendingView, true)}>
+              核对浏览回执
+            </button>
+          )}
+          {pendingSelection === null ? null : (
+            <button type="button" style={button(false)} disabled={busy || selectBusy}
+              onClick={() => void selectCandidate(pendingSelection.candidateId)}>
+              核对选股回执
+            </button>
           )}
           {navError === null ? null : (
             <div style={row}>
@@ -644,20 +835,20 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         {selection.size > 0 ? (
           <CandidateBatchBar
             count={selection.size}
-            busy={busy}
+            busy={actionBlocked}
             onOpen={(action) => {
               setBatchResult(null)
               setBatchAction(action)
             }}
             onClear={() => {
-              setSelection(new Set())
+              setSelection(new Map())
               setAnchor(null)
             }}
           />
         ) : null}
 
         {batchResult === null ? null : (
-          <CandidateBatchResults outcome={batchResult} busy={busy} onRetry={retryFailed} onClose={() => setBatchResult(null)} />
+          <CandidateBatchResults outcome={batchResult} busy={actionBlocked} onRetry={() => void retryFailed()} onClose={() => setBatchResult(null)} />
         )}
 
         <div
@@ -670,21 +861,39 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         >
           {showList ? (
             <div style={stack}>
+              {narrow && (current !== null || queue?.ended) ? (
+                <div style={row}>
+                  <button type="button" style={button(false)} onClick={() => {
+                    listScroll.current = listRef.current?.scrollTop ?? 0
+                    setDetailOpen(true)
+                  }}>{queue?.ended ? '回看本轮' : '打开当前证券'}</button>
+                </div>
+              ) : null}
               <CandidateList
                 rows={queue?.items ?? []}
                 currentId={currentId}
                 selection={selection}
+                allSelected={allSelected}
                 sort={queue?.sort ?? { column: 'queue', direction: 'asc' }}
-                loading={loading}
+                loading={loading || busy}
                 scrollRef={listRef}
                 onSelect={openDetail}
                 onToggle={toggleSelected}
-                onToggleAll={toggleAll}
+                onToggleAll={() => void toggleAll()}
                 onSort={changeSort}
               />
               <span style={note}>
                 共 {queue?.total ?? 0} 只；勾选后可用同一动作批量处理，Shift 连选，表头可排序。
               </span>
+              {queue !== null && queue.total > PAGE_SIZE ? (
+                <div style={row}>
+                  <button type="button" style={button(false)} disabled={loading || busy || queue.offset === 0}
+                    onClick={() => void load(true, false, Math.max(0, queue.offset - PAGE_SIZE))}>候选上一页</button>
+                  <span style={note}>{queue.offset + 1}–{queue.offset + queue.items.length} / {queue.total}</span>
+                  <button type="button" style={button(false)} disabled={loading || busy || queue.offset + queue.items.length >= queue.total}
+                    onClick={() => void load(true, false, queue.offset + PAGE_SIZE)}>候选下一页</button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -713,7 +922,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                   <button type="button" style={button(false)} disabled={!queue.hasNext || navBusy} onClick={() => navigate('next')}>
                     下一个
                   </button>
-                  <button type="button" style={button(true)} disabled={busy} onClick={() => void restart()}>
+                  <button type="button" style={button(true)} disabled={busy || pendingView !== null}
+                    onClick={() => void writeView({ name: 'candidate.restart', input: {}, requestId: crypto.randomUUID() })}>
                     开始新一轮
                   </button>
                   <button type="button" style={button(false)} onClick={props.onGoImport}>
@@ -736,12 +946,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               </section>
             ) : (
               <CandidateDetailCard
+                key={`${current.candidateId}:${current.revision}:${current.sourceCount}`}
                 candidate={current}
-                position={pendingIndex >= 0 ? pendingIndex + 1 : null}
-                queueSize={queue?.pending.length ?? 0}
+                position={queue?.pendingPosition ?? null}
+                queueSize={queue?.pendingTotal ?? 0}
                 inFilter={queue?.inFilter ?? true}
-                busy={busy}
-                navigationBusy={navBusy}
+                busy={actionBlocked}
+                navigationBusy={navBusy || selectBusy}
                 hasPrevious={canPrevious}
                 hasNext={queue?.hasNext ?? false}
                 onAction={runSingleAction}

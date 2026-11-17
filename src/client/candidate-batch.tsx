@@ -162,7 +162,9 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
         </span>
         <span style={badge('ok')}>成功 {props.outcome.succeeded}</span>
         {failed.length === 0 ? null : <span style={badge('error')}>失败 {failed.length}</span>}
-        <span style={note}>回执 {props.outcome.requestId}</span>
+        {props.outcome.requestIds?.length === 0 ? null : (
+          <span style={note}>回执 {(props.outcome.requestIds ?? [props.outcome.requestId]).join('、')}</span>
+        )}
         <span style={{ flex: 1 }} />
         {failed.length === 0 ? null : (
           <button type="button" style={button(false)} disabled={props.busy} onClick={props.onRetry}>
