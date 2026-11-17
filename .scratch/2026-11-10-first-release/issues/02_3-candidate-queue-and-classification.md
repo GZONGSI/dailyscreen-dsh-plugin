@@ -73,10 +73,10 @@
 | --- | --- |
 | `pnpm run typecheck` | 通过 |
 | `pnpm test` | 43 pass / 0 fail |
-| `python -m unittest discover -s python/tests` | 194 tests, OK（工单 02_2 结束时 148；本票新增路径 16、归类服务 23，并扩展 v7 升级与协议一致） |
+| `python -m unittest discover -s python/tests` | 195 tests, OK（工单 02_2 结束时 148；本票新增路径 14、归类服务 26，并扩展 v7 升级与协议一致） |
 | `pnpm run pack:plugin` | 48 个文件（含 `classification/` 与三个新客户端模块） |
-| `pnpm run host:verify` | exit 0（`.local/verify-host-023i.log`）：两轮共 660 项断言，其中 168 项覆盖候选归类；真实 CSV + 真实浏览器各走一遍，停用/重新启用照旧 |
-| `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-023.log`）：桌面宿主内同一套 HTTP 与浏览器路径通过（329 项断言，其中 85 项覆盖候选归类）；退出无残留、`dsh://` 未改写 |
+| `pnpm run host:verify` | exit 0（`.local/verify-host-023l.log`）：两轮共 686 项断言，其中 190 项覆盖候选归类；真实 CSV + 真实浏览器各走一遍，停用/重新启用照旧 |
+| `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-023c.log`）：桌面宿主内同一套 HTTP 与浏览器路径通过（342 项断言，其中 96 项覆盖候选归类）；退出无残留、`dsh://` 未改写 |
 
 实际观察到的关键值（Web 与桌面一致）：一次真实 CSV 导入 5 只**今天尚未入选**且同前缀的证券（例如 688800/688806）后全部是待归类；按名称与代码查找、按代码降序（920961/688981/688807）由服务端给出；稍后处理版本 1，暂不关注再重新归类版本 2、处理记录为 `reclassified,dismissed`；过期版本动作返回 `state-conflict` 且没有改写状态，刷新到最新版本后同一动作成功；批量 3/3 成功、批量里 1 成功 1 过期拒绝、只重试失败项成功；按搜索收窄到一只时按「下一个」进入结束卡（`ended true / hasNext false`，本轮 `{viewed:1, processed:0, remaining:4}`），按「上一个」回到该股；开始新一轮后游标回到 0；重开 worker 后恢复搜索条件、当前候选与路径（688807.SH / 688807）。
 
@@ -89,3 +89,28 @@
 - **行情列**：收盘价、涨幅等列随工单 03 的行情数据接入；本票列表只有代码、名称、入选日期、来源数、状态与队位。
 - **规模**：不做虚拟滚动与增量列表；一次读取 ≤1000 行并由服务端筛选排序。个人数据规模下足够，超过上限时列表会截断而 `total` 仍是真实匹配数。
 - **测试数据**：归类核对使用随包证券名单里的真实证券代码生成 CSV（每次挑今天未入选、同前缀的 5 只），确保经正式导入后是待归类而不是同日重复来源；格式与编码仍由 02_1/02_2 的 Lite 留存原件覆盖。没有使用 Lite 的候选状态数据库，因为候选与处理记录必须由本插件自己的生产入口生成。
+
+### 2026-11-17 代码审查修复（agent）
+
+以 `d51aa04` 为基线审了本票的改动（Standards 与 Spec 两轴并行）。逐项处理如下。
+
+**Standards**
+
+- [hard] `candidate.view/filter/navigate/restart` 的浏览状态落在自己的事务里，回执由 Core 在第二个事务补写，违反“短业务写入与回执同一事务”。改为在这些命令的事务内 `record_receipt_in`（与 `act`/`cleanup` 一致），并补“浏览命令重放不重复移动”的用例。
+- `_rows` 与 `_detail` 重复推导同一组字段：抽 `_base_view`，列表与详情共用。
+- `candidateStateTone` 零调用、列表与详情各自重写状态色调：统一使用该函数。
+- 未使用代码：`path.locate`（连同两条测试）、`ALL_STATES`、`QueueResponse/QueueItem` 兼容别名、客户端 `fetchCandidate`；删除。
+- `cleanup` 用伪造 filters 对象校验导入日：抽 `normalize_import_date`，筛选与清理共用。
+- 浏览器里只为诊断服务的 `window.fetch` 包装器：删除；失败信息保留面板文本。
+- 归类服务测试的 4 证券名单注明是精确边界夹具；新增“真实证券库 + Lite 留存 `watchlist-utf8.csv`”的纵向用例。
+
+**Spec**
+
+- 没有导入日时「首次入选」原来恒真：改为「首次」= 只有一次入选记录，「再次」= 多次入选；补用例并写进开发说明。
+- 单股动作与清理的提示没有回执身份：提示里带完整 requestId。
+- 全选当前筛选范围只有控件没有证据、`MAX_CANDIDATE_ACTION_ITEMS` 未使用：全选按上限截断并提示；浏览器补一次全选/清除。
+- 窄面板只核对列表重现，没有证明滚动位置恢复：真实浏览器在宽列表上滚到 40px，进详情再返回后断言恢复 40px。
+- 导航失败重试与快速 A→B 只有实现没有证据：浏览器分别模拟一次 `candidate.navigate` 的 fetch 失败后重试，以及连续点 A/B 后核对以 B 为准。
+- 处理结果下拉出现 02_4 才能产生的 `observed`/`skipped`：本票先从下拉移除，API 仍接受这些状态供 02_4 使用。
+- `round.processed` 是“本轮访问过、当前已处理”的数量，不是“本轮处理了多少”：开发说明写明口径；UI 文案沿用 Lite 的叫法。
+- 重新归类的 `min-1` 会让队位出现负数，列表原「队位」列也不是真实位置：动作成功后把队位归一为 1..N；列表移除原始队位列，当前卡继续显示「待归类第 N / 共 M」。

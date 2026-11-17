@@ -390,19 +390,25 @@ class Core:
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """沿本轮浏览路径前进或回看；迟到的命令按当前真实位置回报。"""
-        return self.classification.navigate(request.request_id, request.actor_id, payload, request.now)
+        return self.classification.navigate(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
 
     def _command_candidate_view(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """手动打开一只候选（列表点选、跨工作区跳转）。"""
-        return self.classification.view(request.request_id, request.actor_id, payload, request.now)
+        return self.classification.view(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
 
     def _command_candidate_filter(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """应用筛选、搜索、结果范围与排序。"""
-        return self.classification.filter_view(request.request_id, request.actor_id, payload, request.now)
+        return self.classification.filter_view(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
 
     def _command_candidate_cleanup(
         self, request: CommandRequest, payload: dict[str, Any]
@@ -420,4 +426,6 @@ class Core:
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """结束本轮并重新从当前筛选落位。"""
-        return self.classification.restart(request.request_id, request.actor_id, payload, request.now)
+        return self.classification.restart(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )

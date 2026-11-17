@@ -37,6 +37,7 @@ from .models import (
     UNPROCESSED_STATES,
     invalid,
     normalize_filters,
+    normalize_import_date,
     normalize_result,
     normalize_search,
     normalize_sort,
@@ -81,7 +82,12 @@ class ClassificationService:
     # --- 命令 ---
 
     def view(
-        self, request_id: str, actor_id: str, payload: dict[str, Any], now: datetime
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
     ) -> dict[str, Any]:
         """手动打开候选卡：截断前进分支后把目标作为新的一步追加，并标记已查看。"""
         candidate_id = _candidate_id(payload.get("candidateId"))
@@ -93,10 +99,17 @@ class ClassificationService:
             self._jump(conn, state, candidate_id, now)
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            return self._workspace(conn, state, moved=True)
+            result = self._workspace(conn, state, moved=True)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_VIEW, result, now)
+            return result
 
     def filter_view(
-        self, request_id: str, actor_id: str, payload: dict[str, Any], now: datetime
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
     ) -> dict[str, Any]:
         """改筛选、搜索、结果范围或排序：条件变化开启新一轮并落到范围首项。"""
         with self._storage.transaction() as conn:
@@ -110,23 +123,29 @@ class ClassificationService:
                 state["result"] = normalize_result(payload.get("result"))
             if "sort" in payload:
                 state["sort"] = normalize_sort(payload.get("sort"))
-            if "unprocessed" in state["filters"]["scopes"] and "processed" not in state["filters"]["scopes"]:
-                # 结果筛选只属于已处理范围：切到待归类时清掉，避免串范围。
-                state["result"] = None
-            if "result" in payload and state["result"] is not None:
-                validate_scopes = state["filters"]["scopes"]
-                if "processed" not in validate_scopes:
+            scopes = state["filters"]["scopes"]
+            if state["result"] is not None and "processed" not in scopes:
+                if "result" in payload:
                     raise invalid("result 只在已处理范围内可用")
+                # 切到待归类时清掉结果条件，避免串范围。
+                state["result"] = None
             if before != (state["filters"], state["search"], state["result"]):
                 self._reset_position(state)
                 state["roundStartedAt"] = utc_stamp(now)
                 self._settle(conn, state, now)
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            return self._workspace(conn, state, moved=True)
+            result = self._workspace(conn, state, moved=True)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_FILTER, result, now)
+            return result
 
     def navigate(
-        self, request_id: str, actor_id: str, payload: dict[str, Any], now: datetime
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
     ) -> dict[str, Any]:
         """沿持久化路径前后移动；到路径末端才寻找尚未查看的待归类候选。"""
         direction = payload.get("direction")
@@ -140,15 +159,24 @@ class ClassificationService:
             state = self._load_state(conn, persist=True, now=now)
             if state["cursor"] != expected_cursor or state["navigationRevision"] != expected_revision:
                 # 迟到或重复的导航：不改动位置，只回报当前真实位置。
-                return self._workspace(conn, state, moved=False)
+                result = self._workspace(conn, state, moved=False)
+                self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
+                return result
             moved = self._step_in(conn, state, direction, now)
             if moved:
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            return self._workspace(conn, state, moved=moved)
+            result = self._workspace(conn, state, moved=moved)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
+            return result
 
     def restart(
-        self, request_id: str, actor_id: str, payload: dict[str, Any], now: datetime
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
     ) -> dict[str, Any]:
         """结束本轮并从当前筛选重新落位（结束卡上的「开始新一轮」）。"""
         with self._storage.transaction() as conn:
@@ -158,7 +186,9 @@ class ClassificationService:
             self._settle(conn, state, now)
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            return self._workspace(conn, state, moved=True)
+            result = self._workspace(conn, state, moved=True)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_RESTART, result, now)
+            return result
 
     def act(
         self,
@@ -248,6 +278,8 @@ class ClassificationService:
                 store.set_queue_orders(
                     conn, [(start + index, cid) for index, cid in enumerate(reclassified)]
                 )
+            if later or reclassified:
+                store.renumber_queue(conn)
             succeeded = sum(1 for row in results if row["success"])
             result = {
                 "requestId": request_id,
@@ -257,16 +289,7 @@ class ClassificationService:
                 "failed": len(results) - succeeded,
                 "nextStep": _act_next_step(action, succeeded, len(results) - succeeded),
             }
-            Storage.record_receipt_in(
-                conn,
-                request_id=request_id,
-                command_name=COMMAND_ACT,
-                actor_id=actor_id,
-                status="committed",
-                created_at=stamp,
-                fingerprint=fingerprint,
-                result=result,
-            )
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_ACT, result, now)
             return result
 
     def cleanup(
@@ -278,9 +301,7 @@ class ClassificationService:
         now: datetime,
     ) -> dict[str, Any]:
         """把待归类池清出为「已清理」；保留导入、来源与处理记录。"""
-        import_date = payload.get("importDate")
-        if import_date is not None:
-            import_date = normalize_filters({"importDate": import_date, "selectionKinds": ["first"], "scopes": ["unprocessed"]})["importDate"]
+        import_date = normalize_import_date(payload.get("importDate"))
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now)
             stamp = utc_stamp(now)
@@ -323,19 +344,32 @@ class ClassificationService:
                 ),
             }
             store.save_view_state(conn, state, stamp)
-            Storage.record_receipt_in(
-                conn,
-                request_id=request_id,
-                command_name=COMMAND_CLEANUP,
-                actor_id=actor_id,
-                status="committed",
-                created_at=stamp,
-                fingerprint=fingerprint,
-                result=result,
-            )
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_CLEANUP, result, now)
             return result
 
     # --- 浏览状态 ---
+
+    @staticmethod
+    def _record(
+        conn: sqlite3.Connection,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        command_name: str,
+        result: dict[str, Any],
+        now: datetime,
+    ) -> None:
+        """浏览位置/动作事实与回执同一事务提交；重放读回同一份结果。"""
+        Storage.record_receipt_in(
+            conn,
+            request_id=request_id,
+            command_name=command_name,
+            actor_id=actor_id,
+            status="committed",
+            created_at=utc_stamp(now),
+            fingerprint=fingerprint,
+            result=result,
+        )
 
     def _load_state(self, conn: sqlite3.Connection, *, persist: bool, now: datetime | None = None) -> dict[str, Any]:
         raw = store.view_state(conn)
@@ -369,7 +403,11 @@ class ClassificationService:
         state["cursor"] = -1
 
     def _settle(self, conn: sqlite3.Connection, state: dict[str, Any], now: datetime) -> None:
-        """落到当前筛选范围的首项；没有匹配项就是空状态。"""
+        """落到当前筛选范围的首项；没有匹配项就是空状态。
+
+        落位等同打开首项，因此和手动打开一样标记已查看（Lite 的落位规则）；
+        切页签不会留下一个从未展示过却算「已查看」的候选。
+        """
         state["path"] = ()
         state["cursor"] = -1
         rows = self._rows(conn)
@@ -489,6 +527,10 @@ class ClassificationService:
                     return False
                 if kind == "repeat" and first_date == import_date:
                     return False
+            elif kind == "first" and row["selectionCount"] != 1:
+                # 没有指定导入日时，「首次入选」按只有一次入选记录解释；
+                # 「再次入选」表示有多次记录（Lite 的日期语义在没有日期时退化为恒真）。
+                return False
             elif kind == "repeat" and row["selectionCount"] < 2:
                 return False
         search = state["search"].strip().casefold()
@@ -523,22 +565,38 @@ class ClassificationService:
         rows = []
         for candidate in candidates:
             candidate_id = candidate["candidateId"]
-            code, exchange = _split_id(candidate["securityId"])
             picks = selections.get(candidate_id, [])
             rows.append(
-                {
-                    **candidate,
-                    "code": code,
-                    "exchange": exchange,
-                    "name": names.get(candidate["securityId"], ""),
-                    "selections": picks,
-                    "selectionCount": len(picks),
-                    "firstSelectedOn": picks[0]["importDate"] if picks else None,
-                    "lastSelectedOn": picks[-1]["importDate"] if picks else None,
-                    "sourceCount": len(source_map.get(candidate_id, [])),
-                }
+                self._base_view(
+                    candidate,
+                    selections=picks,
+                    source_count=len(source_map.get(candidate_id, [])),
+                    name=names.get(candidate["securityId"], ""),
+                )
             )
         return rows
+
+    @staticmethod
+    def _base_view(
+        candidate: dict[str, Any],
+        *,
+        selections: list[dict[str, Any]],
+        source_count: int,
+        name: str,
+    ) -> dict[str, Any]:
+        """列表行与详情共用的字段：身份、名称、入选日期与来源数只有这一份算法。"""
+        code, exchange = _split_id(candidate["securityId"])
+        return {
+            **candidate,
+            "code": code,
+            "exchange": exchange,
+            "name": name,
+            "selections": selections,
+            "selectionCount": len(selections),
+            "firstSelectedOn": selections[0]["importDate"] if selections else None,
+            "lastSelectedOn": selections[-1]["importDate"] if selections else None,
+            "sourceCount": source_count,
+        }
 
     def _detail(self, conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | None:
         candidate = store.candidate(conn, candidate_id)
@@ -549,7 +607,12 @@ class ClassificationService:
         batches = store.batches(conn)
         history = store.history(conn, MAX_HISTORY_ROWS).get(candidate_id, [])
         names = self._catalog.names_for([candidate["securityId"]])
-        code, exchange = _split_id(candidate["securityId"])
+        base = self._base_view(
+            candidate,
+            selections=selections,
+            source_count=len(source_map),
+            name=names.get(candidate["securityId"], ""),
+        )
         sources = []
         for entry in source_map:
             batch = batches.get(entry["batchId"], {})
@@ -564,19 +627,7 @@ class ClassificationService:
                     "createdAt": entry["createdAt"],
                 }
             )
-        return {
-            **candidate,
-            "code": code,
-            "exchange": exchange,
-            "name": names.get(candidate["securityId"], ""),
-            "selectionCount": len(selections),
-            "firstSelectedOn": selections[0]["importDate"] if selections else None,
-            "lastSelectedOn": selections[-1]["importDate"] if selections else None,
-            "sourceCount": len(sources),
-            "selections": selections,
-            "sources": sources,
-            "history": history,
-        }
+        return {**base, "sources": sources, "history": history}
 
     def _workspace(
         self,

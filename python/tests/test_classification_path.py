@@ -40,14 +40,6 @@ class JumpTest(unittest.TestCase):
         self.assertEqual(steps, ("A", "B", END, "D"))
         self.assertEqual(cursor, 3)
 
-    def test_locate_moves_the_cursor_to_an_existing_step(self) -> None:
-        steps, cursor = path.locate(("A", "B", "C"), "A", 2)
-        self.assertEqual((steps, cursor), (("A", "B", "C"), 0))
-
-    def test_locate_falls_back_to_a_new_visit(self) -> None:
-        steps, cursor = path.locate(("A", "B"), "D", 0)
-        self.assertEqual((steps, cursor), (("A", "D"), 1))
-
 
 class EndStepTest(unittest.TestCase):
     def test_append_end_adds_one_step_and_does_not_duplicate(self) -> None:

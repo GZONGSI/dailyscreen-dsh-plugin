@@ -12,7 +12,6 @@ import {
   type BatchesResponse,
   type CandidateActionOutcome,
   type CandidateCleanupResult,
-  type CandidateDetail,
   type CandidateQueueResponse,
   type DraftResponse,
   type ExecuteResponse,
@@ -142,14 +141,6 @@ export async function fetchQueue(limit = 1000, offset = 0): Promise<CandidateQue
   return readJson<CandidateQueueResponse>(
     await request(`/candidates?limit=${limit}&offset=${offset}`),
     '/candidates',
-  )
-}
-
-/** 单个候选的详细资料（来源、每日入选与处理记录）。 */
-export async function fetchCandidate(candidateId: string): Promise<CandidateDetail> {
-  return readJson<CandidateDetail>(
-    await request(`/candidate?candidateId=${encodeURIComponent(candidateId)}`),
-    '/candidate',
   )
 }
 

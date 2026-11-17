@@ -407,10 +407,6 @@ export interface CandidateQueueResponse {
   moved?: boolean
 }
 
-/** 兼容既有脚本与早期调用：候选队列读取的旧名字。 */
-export type QueueResponse = CandidateQueueResponse
-export type QueueItem = CandidateRow
-
 /** 单股/批量归类动作。 */
 export type CandidateAction = 'later' | 'dismiss' | 'reclassify'
 

@@ -593,6 +593,7 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
   const today = beijingToday()
   const securities = JSON.parse(readFileSync(path.join(root, 'resources', 'securities.json'), 'utf8')).securities
   const reserved = new Set(['000001', '600000', '600519', '300750', '000002', '601318', '688981'])
+  // 与 02_1/02_2 固定样本重叠的代码：归类核对避开它们，别让两套核对的候选状态互相影响。
   // 同一个数据目录会被反复核对：今天已经入选过的代码再导入只会追加来源，不会回到待归类。
   // 从业务库里读今天的每日入选，只挑今天还没有入选过的证券，保证 5 只都是真的待归类。
   const selectedToday = readSelectedToday(dataDir, today)

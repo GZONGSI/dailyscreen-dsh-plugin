@@ -28,7 +28,6 @@ SKIPPED_STATE = "skipped"
 UNPROCESSED_STATES = (PENDING_STATE, LATER_STATE)
 #: 已处理：离开待归类池；再次入选会重新进入待归类。
 PROCESSED_STATES = (DISMISSED_STATE, CLEARED_STATE, OBSERVED_STATE, SKIPPED_STATE)
-ALL_STATES = UNPROCESSED_STATES + PROCESSED_STATES
 
 #: 本票实现的人工动作；加入观察/跳过等观察组动作由 02_4 接入。
 ACTIONS = ("later", "dismiss", "reclassify")
@@ -73,20 +72,26 @@ def invalid(message: str) -> DomainError:
     return DomainError(ERR_INVALID_INPUT, message)
 
 
+def normalize_import_date(raw: object) -> str | None:
+    """校验 `YYYY-MM-DD` 导入日或 null。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raise invalid("importDate 必须是 YYYY-MM-DD 或 null")
+    try:
+        date.fromisoformat(raw)
+    except ValueError as error:
+        raise invalid("importDate 不是有效日期") from error
+    return raw
+
+
 def normalize_filters(raw: object) -> dict[str, object]:
     """校验并归一化已应用条件；缺省值来自 `DEFAULT_FILTERS`。"""
     if raw is None:
         return dict(DEFAULT_FILTERS)
     if not isinstance(raw, dict):
         raise invalid("filters 必须是 JSON 对象")
-    import_date = raw.get("importDate")
-    if import_date is not None:
-        if not isinstance(import_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", import_date):
-            raise invalid("importDate 必须是 YYYY-MM-DD 或 null")
-        try:
-            date.fromisoformat(import_date)
-        except ValueError as error:
-            raise invalid("importDate 不是有效日期") from error
+    import_date = normalize_import_date(raw.get("importDate"))
     kinds = _choice_list(raw.get("selectionKinds"), SELECTION_KINDS, "selectionKinds")
     scopes = _choice_list(raw.get("scopes"), SCOPES, "scopes")
     return {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes}
@@ -135,13 +140,9 @@ def _choice_list(raw: object, allowed: tuple[str, ...], name: str) -> list[str]:
     return [value for value in allowed if value in raw]
 
 
-def state_scope(state: str) -> str | None:
+def state_scope(state: str) -> str:
     """候选当前状态属于哪个页签；未知状态按已处理展示。"""
-    if state in UNPROCESSED_STATES:
-        return "unprocessed"
-    if state in PROCESSED_STATES:
-        return "processed"
-    return "processed"
+    return "unprocessed" if state in UNPROCESSED_STATES else "processed"
 
 
 def state_rank(state: str, viewed: bool) -> int:
@@ -155,7 +156,5 @@ def state_rank(state: str, viewed: bool) -> int:
 def state_counts(states: Iterable[str]) -> dict[str, int]:
     counts = {"unprocessed": 0, "processed": 0}
     for state in states:
-        scope = state_scope(state)
-        if scope is not None:
-            counts[scope] += 1
+        counts[state_scope(state)] += 1
     return counts

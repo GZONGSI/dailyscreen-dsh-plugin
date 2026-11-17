@@ -9,7 +9,7 @@
 import * as React from 'react'
 
 import type { CandidateAction, CandidateDetail, ImportStatus } from '../contracts/api.ts'
-import { candidateActionLabel, candidateStateLabel, candidateStateName, kindLabel, statusStyle } from './labels.ts'
+import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
 export interface CandidateDetailCardProps {
@@ -62,7 +62,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         <span style={{ fontWeight: 600, fontSize: 15 }}>{candidate.name}</span>
         <span style={mono}>{candidate.code}</span>
         <span style={note}>{candidate.exchange}</span>
-        <span style={badge(pendingStates ? 'warn' : candidate.state === 'observed' ? 'ok' : 'idle')}>
+        <span style={badge(candidateStateTone(candidate.state))}>
           {candidateStateLabel(candidate.state, candidate.viewedAt)}
         </span>
         {props.position === null ? (

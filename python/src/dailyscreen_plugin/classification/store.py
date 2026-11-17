@@ -168,6 +168,21 @@ def set_queue_orders(conn: sqlite3.Connection, orders: list[tuple[int, str]]) ->
     conn.executemany("UPDATE candidates SET queue_order = ? WHERE candidate_id = ?", orders)
 
 
+def renumber_queue(conn: sqlite3.Connection) -> None:
+    """把队位归一为 1..N，保持现有相对顺序。
+
+    主动重新归类会用 ``min - 1`` 把目标调到队首，长期使用会出现 0 或负数；队位是
+    内部排序依据，归一后既保持顺序，也让读取投影与诊断保持可读的连续序号。
+    """
+    rows = conn.execute(
+        "SELECT candidate_id FROM candidates ORDER BY queue_order ASC, security_id ASC"
+    ).fetchall()
+    conn.executemany(
+        "UPDATE candidates SET queue_order = ? WHERE candidate_id = ?",
+        [(index + 1, row["candidate_id"]) for index, row in enumerate(rows)],
+    )
+
+
 def view_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute("SELECT * FROM classification_view WHERE id = 1").fetchone()
     if row is None:

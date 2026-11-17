@@ -3,6 +3,9 @@
 规则来源是 Lite `classification/service.py` 与 `classification/path.py`（提取记录见
 工单 02_3）。这里只经生产入口生成状态：先用真实 ``import.submit`` 发布候选，再用
 ``candidate.*`` 命令与读取核对；期望值是手写的字面量。
+
+多数用例用 4 只证券的固定名单精确构造边界；`RealSampleQueueTest` 另用随包完整证券库
+与 Lite 留存 `watchlist-utf8.csv` 走一遍真实数据。
 """
 
 from __future__ import annotations
@@ -164,6 +167,24 @@ class FilterTest(ClassificationTestBase):
         self.assertEqual(reopened["firstSelectedOn"], "2026-11-16")
         self.assertEqual(reopened["lastSelectedOn"], "2026-11-17")
 
+    def test_first_and_repeat_without_a_date_mean_single_and_multiple_selections(self) -> None:
+        self.import_codes("imp-k1", ["000001", "600000"])
+        self.act("dismiss", self.item("000001.SZ", 0))
+        self.clock.advance(days=1)
+        self.import_codes("imp-k2", ["000001"])
+
+        first = self.command(
+            "candidate.filter",
+            {"filters": {"importDate": None, "selectionKinds": ["first"], "scopes": ["unprocessed", "processed"]}},
+        )
+        self.assertEqual([row["code"] for row in first["items"]], ["600000"])
+
+        repeat = self.command(
+            "candidate.filter",
+            {"filters": {"importDate": None, "selectionKinds": ["repeat"], "scopes": ["unprocessed", "processed"]}},
+        )
+        self.assertEqual([row["code"] for row in repeat["items"]], ["000001"])
+
     def test_search_matches_name_or_code_and_sorting_is_server_side(self) -> None:
         self.import_codes("imp-s1", ["300750", "000001", "600000"])
 
@@ -231,6 +252,7 @@ class ActionTest(ClassificationTestBase):
             {"filters": {"scopes": ["unprocessed", "processed"]}, "result": None},
         )
         self.assertEqual([row["code"] for row in queue["items"]], ["000001", "600000"])
+        self.assertEqual([row["queueOrder"] for row in queue["items"]], [1, 2])
         self.assertEqual(queue["items"][0]["state"], "pending")
         self.assertEqual(queue["items"][0]["revision"], 2)
 
@@ -443,6 +465,31 @@ class NavigationTest(ClassificationTestBase):
         onward = self.navigate("next", cursor=1, revision=2)
         self.assertEqual(onward["current"]["candidateId"], "600519.SH")
 
+    def test_browse_commands_record_receipts_and_replay_without_moving_twice(self) -> None:
+        self.import_codes("imp-receipt", ["000001", "600000", "600519"])
+        first = self.execute("candidate.view", {"candidateId": "000001.SZ"}, "view-1")
+        self.assertEqual(first["status"], "committed")
+        self.assertEqual(first["result"]["navigationRevision"], 1)
+        replayed = self.execute("candidate.view", {"candidateId": "000001.SZ"}, "view-1")
+        self.assertEqual(replayed["status"], "replayed")
+        self.assertEqual(replayed["result"]["navigationRevision"], 1)
+        self.assertEqual(self.queue()["navigationRevision"], 1)
+
+        move = self.execute(
+            "candidate.navigate",
+            {"direction": "next", "expectedCursor": 0, "expectedRevision": 1},
+            "nav-1",
+        )
+        self.assertEqual(move["result"]["cursor"], 1)
+        replayed_move = self.execute(
+            "candidate.navigate",
+            {"direction": "next", "expectedCursor": 0, "expectedRevision": 1},
+            "nav-1",
+        )
+        self.assertEqual(replayed_move["status"], "replayed")
+        self.assertEqual(replayed_move["result"]["cursor"], 1)
+        self.assertEqual(self.queue()["cursor"], 1)
+
     def test_current_candidate_can_be_outside_the_applied_filter(self) -> None:
         self.import_codes("imp-o", ["000001", "600000"])
         self.command("candidate.filter", {"filters": {"scopes": ["unprocessed"]}})
@@ -501,6 +548,7 @@ class SelectionLifecycleTest(ClassificationTestBase):
         self.assertEqual(reopened["state"], "pending")
         self.assertEqual(reopened["selectionCount"], 2)
         self.assertEqual(reopened["sourceCount"], 2)
+        self.assertEqual(reopened["revision"], 2)
 
         history = self.detail("000001.SZ")["history"]
         self.assertEqual([entry["action"] for entry in history], ["reopened", "dismissed"])
@@ -544,6 +592,41 @@ class QueueReadTest(ClassificationTestBase):
         with self.assertRaises(CoreError) as caught:
             self.detail("999999.SZ")
         self.assertEqual(caught.exception.code, "not-found")
+
+
+class RealSampleQueueTest(unittest.TestCase):
+    """用随包的真实证券名单与 Lite 留存 CSV 核对候选读取。
+
+    上面的服务用例用 4 只证券的固定名单精确构造边界；这里补一条真实数据的纵向
+    样本：完整证券库、真实 CSV 字节、正式导入入口，再按候选队列读取。
+    """
+
+    def test_watchlist_sample_publishes_candidates_with_authoritative_names(self) -> None:
+        sample = Path(__file__).resolve().parents[2] / "resources" / "samples" / "csv" / "watchlist-utf8.csv"
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(Path(tmp) / "data", clock=lambda: beijing("2026-11-16T09:00:00+08:00"))
+            try:
+                staging_id = stage(core, sample.read_text(encoding="utf-8"))
+                result = core.execute(
+                    "real-sample",
+                    "web-panel",
+                    {
+                        "name": "import.submit",
+                        "input": {"sources": [{"kind": "csv", "name": sample.name, "stagingId": staging_id}]},
+                    },
+                )
+                self.assertEqual(result["result"]["sources"][0]["status"], "published")
+                queue = core.read("candidate.queue", {})
+                by_code = {row["code"]: row for row in queue["items"]}
+                self.assertEqual(sorted(by_code), ["000001", "000002", "300750", "600000"])
+                self.assertEqual(by_code["000001"]["name"], "平安银行")
+                self.assertEqual(by_code["600000"]["name"], "浦发银行")
+                self.assertEqual(by_code["000001"]["lastSelectedOn"], "2026-11-16")
+                detail = core.read("candidate.detail", {"candidateId": "000001.SZ"})
+                self.assertEqual(detail["sources"][0]["name"], sample.name)
+                self.assertEqual(detail["selections"][0]["importDate"], "2026-11-16")
+            finally:
+                core.close()
 
 
 if __name__ == "__main__":

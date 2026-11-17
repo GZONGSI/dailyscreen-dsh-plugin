@@ -79,7 +79,7 @@ def _reopen(
     """
     conn.execute(
         "UPDATE candidates SET state = ?, last_action_at = ?, action_result = 'reopened',"
-        " queue_order = ? WHERE candidate_id = ?",
+        " queue_order = ?, revision = revision + 1 WHERE candidate_id = ?",
         (PENDING_STATE, acted_at, _next_queue_order(conn), candidate_id),
     )
     conn.execute(

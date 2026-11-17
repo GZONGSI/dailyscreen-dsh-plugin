@@ -532,6 +532,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
     // —— 候选归类：筛选、逐股处理与回看、批量、过期动作、重开恢复（真实点击） ——
     const picks = classification?.picks ?? []
+    assert(picks.length >= 5, `${label}：候选归类样本足够核对工作台（${picks.length}）`)
     if (picks.length >= 5) {
       // 无头浏览器默认窗口很窄，会走进列表/详情切换模式；批量勾选需要列表与详情同时可见。
       await session.send(
@@ -544,24 +545,6 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         15_000,
       )
       assert(wideList === true, `${label}：宽面板同时显示候选列表（批量操作用）`)
-      // 记录这一段的同源请求：重试失败项若没有更新结果面板，用它区分"请求没回来"与"界面没应用"。
-      await evaluate(`(() => {
-        const original = window.fetch
-        window.__classifyFetchLog = []
-        window.fetch = async (...args) => {
-          const started = performance.now()
-          const url = String(args[0])
-          try {
-            const response = await original.apply(window, args)
-            window.__classifyFetchLog.push({ url, status: response.status, ms: Math.round(performance.now() - started) })
-            return response
-          } catch (error) {
-            window.__classifyFetchLog.push({ url, error: String(error), ms: Math.round(performance.now() - started) })
-            throw error
-          }
-        }
-      })()`
-      )
       const [first, second, third, fourth, fifth] = picks
       const setInputValue = (selector, value) =>
         evaluate(`(() => {
@@ -680,6 +663,30 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const reviewedState = await evaluate("document.body.innerText.includes('稍后处理')")
       assert(reviewedState === true, `${label}：回看显示当前业务事实（稍后处理）`)
 
+      // 导航失败单独重试：只让下一次 candidate.navigate 的 fetch 失败，关系与动作都不重复。
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.__restoreNavigateFetch = () => {
+          window.fetch = original
+          delete window.__restoreNavigateFetch
+        }
+        window.fetch = async (...args) => {
+          const [url, init] = args
+          if (String(url).includes('/dailyscreen/api/execute') && init?.body !== undefined &&
+              String(init.body).includes('candidate.navigate')) {
+            window.__restoreNavigateFetch()
+            throw new Error('模拟切换失败')
+          }
+          return original.apply(window, args)
+        }
+      })()`)
+      assert((await clickExact('下一个')) === 'clicked', `${label}：切换失败前可以点「下一个」`)
+      const navFailed = await waitForText('切换失败，请重试。', 30_000)
+      assert(navFailed === true, `${label}：导航失败单独显示重试入口`)
+      assert((await clickExact('重试切换')) === 'clicked', `${label}：可以单独重试导航`)
+      const navRetried = await waitForText('本轮结束', 30_000)
+      assert(navRetried === true, `${label}：重试导航后进入本轮结束，没有重复归类`)
+
       // 2) Shift 连选两只并批量稍后处理；确认框列出证券，结果留在列表。
       await clickContains('清除查找')
       assert((await waitSearchCleared()) === true, `${label}：清空查找条件已生效`)
@@ -695,6 +702,32 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         30_000,
       )
       assert(bothRows === true, `${label}：按共同代码前缀筛出两只批量目标（${classification.searchPrefix}：${first.code}/${fourth.code}）`)
+      const rowCount = await evaluate(`document.querySelectorAll('[data-candidate-id]').length`)
+      const selectAllClicked = await evaluate(`(() => {
+        const box = document.querySelector('input[aria-label="全选当前筛选结果"]')
+        if (box === null) return 'missing'
+        box.click()
+        return 'clicked'
+      })()`)
+      assert(selectAllClicked === 'clicked', `${label}：表头「全选当前筛选结果」可点击`)
+      const allSelected = await poll(
+        () =>
+          evaluate(
+            `document.body.innerText.includes(${JSON.stringify(`已选 ${rowCount} 只`)})`,
+          ),
+        30_000,
+      )
+      assert(allSelected === true, `${label}：全选后批量操作条显示当前筛选的 ${rowCount} 只`)
+      assert((await clickExact('清除选择')) === 'clicked', `${label}：清除全选`)
+      // 快速从 A 切到 B：以较新的选择为准，不被先发出的 A 响应覆盖。
+      await clickRow(first.securityId)
+      await clickRow(fourth.securityId)
+      const latestSelection = await poll(async () => {
+        const text = await currentCard()
+        if (typeof text !== 'string') return null
+        return text.includes(fourth.code) && !text.includes(first.code) ? text : null
+      }, 30_000)
+      assert(latestSelection !== null, `${label}：快速切换 A→B 时以较新的选择为准（${fourth.code}）`)
       const visibleIds = await evaluate(
         `[...document.querySelectorAll('[data-candidate-id]')].map((el) => el.getAttribute('data-candidate-id')).slice(0, 8)`,
       )
@@ -766,6 +799,16 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：批量里一只成功、一只按过期版本拒绝（${partial?.slice(0, 80) ?? '未出现'}）`,
       )
       const partialReceipt = /回执 ([0-9a-f-]{8,})/.exec(partial ?? '')?.[1] ?? null
+      // 批量结果先于队列刷新渲染，按钮在刷新结束前是禁用的；等它真正可点再重试。
+      const retryReady = await poll(
+        () =>
+          evaluate(`(() => {
+            const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '重试失败项')
+            return button === undefined ? null : !button.disabled
+          })()`),
+        30_000,
+      )
+      assert(retryReady === true, `${label}：批量结果刷新后「重试失败项」恢复可点`)
       assert((await clickExact('重试失败项')) === 'clicked', `${label}：可以只重试失败项`)
       const retried = await poll(
         () =>
@@ -778,12 +821,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           })()`),
         30_000,
       )
-      const retriedLog = await evaluate(
-        `JSON.stringify((window.__classifyFetchLog ?? []).filter((entry) => entry.url.includes('/execute')).slice(-6))`,
-      )
       assert(
         typeof retried === 'string',
-        `${label}：刷新版本后重试失败项成功（${retried?.slice(0, 60) ?? '未出现'} / 请求 ${retriedLog ?? '无记录'}）`,
+        `${label}：刷新版本后重试失败项成功（${retried?.slice(0, 60) ?? '未出现'}）`,
       )
       const actionIdle = await poll(
         () =>
@@ -878,7 +918,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }, 30_000)
       assert(restoredCard !== null, `${label}：重开后恢复当前候选与浏览路径`)
 
-      // 6) 窄面板：列表与详情往返后回到列表。
+      // 6) 窄面板：列表与详情往返后回到列表，并恢复原滚动位置。
+      await clickContains('清除查找')
+      assert((await waitSearchCleared()) === true, `${label}：窄面板核对前清空查找条件`)
       await session.send(
         'Emulation.setDeviceMetricsOverride',
         { width: 620, height: 900, deviceScaleFactor: 1, mobile: false },
@@ -889,6 +931,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         15_000,
       )
       assert(narrowApplied === true, `${label}：窄面板先显示列表（当前候选卡收起）`)
+      const scrolledTo = await evaluate(`(() => {
+        const list = document.querySelector('[data-candidate-list]')
+        if (list === null) return null
+        list.scrollTop = 40
+        return list.scrollTop
+      })()`)
+      assert(scrolledTo === 40, `${label}：窄面板列表可以滚动到原位置（${scrolledTo}）`)
       const narrowRowClicked = await clickRow(second.securityId)
       assert(narrowRowClicked === 'clicked', `${label}：窄面板里点列表行打开详情`)
       const backVisible = await poll(() => evaluate("document.body.innerText.includes('返回列表')"), 30_000)
@@ -899,6 +948,15 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         30_000,
       )
       assert(listBack === true, `${label}：返回后列表重新显示`)
+      const restoredScroll = await poll(
+        () =>
+          evaluate(`(() => {
+            const list = document.querySelector('[data-candidate-list]')
+            return list === null ? null : list.scrollTop === 40
+          })()`),
+        5_000,
+      )
+      assert(restoredScroll === true, `${label}：返回列表后恢复原来的滚动位置`)
       await session.send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
 
       // 7) 清理待归类池：确认后列表如实变空。
@@ -936,8 +994,6 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       )
       // 后面的草稿核对要看全部候选：恢复默认条件，避免停在「待归类」空列表上。
       await resetClassificationFilters({ origin, cookie })
-    } else {
-      assert(true, `${label}：没有归类样本，跳过候选工作台点击（先运行 verifyClassification）`)
     }
 
     // —— 批次内确认与代码草稿（真实点击） ——

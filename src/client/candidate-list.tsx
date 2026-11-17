@@ -8,8 +8,8 @@
 
 import * as React from 'react'
 
-import type { CandidateRow, CandidateSort, CandidateSortColumn, CandidateState } from '../contracts/api.ts'
-import { candidateStateLabel } from './labels.ts'
+import type { CandidateRow, CandidateSort, CandidateSortColumn } from '../contracts/api.ts'
+import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { badge, button, color, mono, note, table, td, th } from './theme.ts'
 
 export interface CandidateListProps {
@@ -36,13 +36,6 @@ const SORTABLE: { key: CandidateSortColumn; label: string }[] = [
 function sortMark(sort: CandidateSort, column: CandidateSortColumn): string {
   if (sort.column !== column) return ''
   return sort.direction === 'asc' ? ' ↑' : ' ↓'
-}
-
-/** 候选行状态的徽标色调：待办醒目，已处理安静。 */
-function stateTone(state: CandidateState): 'ok' | 'warn' | 'idle' {
-  if (state === 'pending' || state === 'later') return 'warn'
-  if (state === 'observed') return 'ok'
-  return 'idle'
 }
 
 export function CandidateList(props: CandidateListProps): React.ReactElement {
@@ -87,7 +80,6 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 </button>
               </th>
             ))}
-            <th style={th}>队位</th>
           </tr>
         </thead>
         <tbody>
@@ -130,9 +122,8 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 <td style={td}>{row.lastSelectedOn ?? '—'}</td>
                 <td style={td}>{row.sourceCount}</td>
                 <td style={td}>
-                  <span style={badge(stateTone(row.state))}>{candidateStateLabel(row.state, row.viewedAt)}</span>
+                  <span style={badge(candidateStateTone(row.state))}>{candidateStateLabel(row.state, row.viewedAt)}</span>
                 </td>
-                <td style={{ ...td, color: color.muted }}>{row.queueOrder}</td>
               </tr>
             )
           })}

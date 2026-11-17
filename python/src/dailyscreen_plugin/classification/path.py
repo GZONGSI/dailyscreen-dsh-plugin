@@ -56,20 +56,6 @@ def jump_to(
     return next_steps, len(next_steps) - 1
 
 
-def locate(
-    steps: tuple[str, ...], candidate_id: str, cursor: int
-) -> tuple[tuple[str, ...], int]:
-    """就地打开某个候选：已是路径中的步骤就移动游标并保留前后历史。
-
-    不存在时按一次新访问处理（截断前进分支后追加），使命令在任何情况下都能落到
-    一张真实卡片上。
-    """
-    for index, step in enumerate(steps):
-        if step == candidate_id:
-            return steps, index
-    return jump_to(steps, cursor, candidate_id)
-
-
 def append_end(steps: tuple[str, ...], cursor: int) -> tuple[tuple[str, ...], int]:
     """在路径末端追加结束卡步骤并把游标停在那里。
 

@@ -11,6 +11,7 @@
 import * as React from 'react'
 
 import {
+  MAX_CANDIDATE_ACTION_ITEMS,
   MAX_CANDIDATE_SEARCH_CHARS,
   type CandidateAction,
   type CandidateActionItem,
@@ -36,8 +37,6 @@ import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row
 const RESULT_OPTIONS: { value: CandidateState; label: string }[] = [
   { value: 'dismissed', label: '暂不关注' },
   { value: 'cleared', label: '已清理' },
-  { value: 'observed', label: '已观察' },
-  { value: 'skipped', label: '已跳过' },
 ]
 
 const NARROW_WIDTH = 760
@@ -169,6 +168,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     async (candidateId: string) => {
       const token = ++selectSeq.current
       setNavError(null)
+      setPendingNav(null)
       try {
         const opened = await invoke('candidate.view', { candidateId })
         if (token !== selectSeq.current) return
@@ -253,7 +253,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           await load(false, true)
           return
         }
-        setNotice(`${entry.name}：${candidateActionLabel(action)}已保存`)
+        setNotice(`${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
         if (action === 'reclassify') {
           await load(false)
           return
@@ -299,6 +299,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         const outcome = await invoke('candidate.filter', changes)
         applyQueue(api.readCandidateQueue(outcome.result))
         settleRef.current = false
+        setPendingNav(null)
+        setNavError(null)
         setSelection(new Set())
         setAnchor(null)
         setBatchResult(null)
@@ -334,7 +336,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     try {
       const outcome = await invoke('candidate.cleanup', { importDate: current?.filters.importDate ?? null })
       const result = api.readCandidateCleanup(outcome.result)
-      setNotice(result.nextStep)
+      setNotice(`${result.nextStep}（回执 ${result.requestId}）`)
       await load(false)
       setSelection(new Set())
       setBatchResult(null)
@@ -378,12 +380,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const toggleAll = React.useCallback(() => {
     const current = queueRef.current
     if (current === null) return
-    setSelection((previous) => {
-      const all = current.items.every((row) => previous.has(row.candidateId))
-      if (all) return new Set()
-      return new Set(current.items.map((row) => row.candidateId))
-    })
-  }, [])
+    const all = current.items.every((row) => selection.has(row.candidateId))
+    if (all) {
+      setSelection(new Set())
+      setAnchor(null)
+      return
+    }
+    const capped = current.items.slice(0, MAX_CANDIDATE_ACTION_ITEMS)
+    setSelection(new Set(capped.map((row) => row.candidateId)))
+    setAnchor(null)
+    if (current.items.length > MAX_CANDIDATE_ACTION_ITEMS) {
+      setNotice(
+        `当前筛选有 ${current.items.length} 只，一次最多处理 ${MAX_CANDIDATE_ACTION_ITEMS} 只；已选择前 ${MAX_CANDIDATE_ACTION_ITEMS} 只。`,
+      )
+    }
+  }, [selection])
 
   const confirmBatch = React.useCallback(() => {
     const current = queueRef.current
@@ -391,8 +402,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     const items = current.items
       .filter((row) => selection.has(row.candidateId))
       .map((row) => ({ candidateId: row.candidateId, expectedRevision: row.revision }))
-    setBatchAction(null)
     if (items.length === 0) return
+    if (items.length > MAX_CANDIDATE_ACTION_ITEMS) {
+      setError(`一次最多处理 ${MAX_CANDIDATE_ACTION_ITEMS} 只，请减少选择后重试。`)
+      return
+    }
+    setBatchAction(null)
     void performAction(batchAction, items, true, crypto.randomUUID())
   }, [batchAction, performAction, selection])
 
