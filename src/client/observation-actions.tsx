@@ -10,7 +10,6 @@ import * as React from 'react'
 
 import type {
   CandidateDetail,
-  ObservationCandidateResult,
   ObservationGroup,
 } from '../contracts/api.ts'
 import { MAX_GROUP_NAME } from '../contracts/api.ts'
@@ -22,44 +21,15 @@ import { messageOf } from './error.ts'
 import { candidateStateLabel } from './labels.ts'
 import { badge, button, color, errorText, note, row } from './theme.ts'
 
-/** 响应丢失后保留在工作台的观察动作；刷新重建详情也不会丢掉原请求。 */
-export interface ObservationPending {
-  command: PendingCommand
-  candidateId: string
-  candidateName: string
-  candidateCode: string
-  kind: 'skip' | 'observe' | 'leave'
-  navigation: { cursor: number; revision: number } | null
-}
-
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
   candidate: CandidateDetail
   currentGroups: ObservationGroup[]
-  navigation?: { cursor: number; revision: number } | null
   disabled?: boolean
-  onChanged: () => void | Promise<void>
-  onFeedback: (message: string, error?: boolean) => void
-  onSaved?: (message: string) => void | Promise<void>
-  onPending?: (pending: ObservationPending) => void
-  onPendingCleared?: () => void
+  onSubmit?: (command: PendingCommand) => boolean
+  onChanged?: () => void | Promise<void>
+  onFeedback?: (message: string, error?: boolean) => void
   onClose: () => void
-}
-
-function pendingOf(
-  operation: PendingCommand,
-  candidate: CandidateDetail,
-  kind: ObservationPending['kind'],
-  navigation: ObservationPending['navigation'],
-): ObservationPending {
-  return {
-    command: { name: operation.name, input: operation.input, requestId: operation.requestId },
-    candidateId: candidate.candidateId,
-    candidateName: candidate.name,
-    candidateCode: candidate.code,
-    kind,
-    navigation,
-  }
 }
 
 const TITLES = {
@@ -81,7 +51,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
   const [error, setError] = React.useState<string | null>(null)
   const [newName, setNewName] = React.useState('')
   const [creating, setCreating] = React.useState(false)
-  const [pending, setPending] = React.useState<(PendingCommand & { onSaved: PickerProps['onSaved'] }) | null>(null)
+  const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [pendingCreate, setPendingCreate] = React.useState<PendingCommand | null>(null)
   const loaded = React.useRef(false)
   const flight = React.useRef(false)
@@ -187,41 +157,31 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     if (flight.current || pendingCreate !== null || (pending !== null && !retry)) return
     const command = retry ? pending : prepare()
     if (command === null) return
-    const operation = retry && pending !== null ? pending : { ...command, onSaved: props.onSaved }
+    if (props.onSubmit !== undefined) {
+      if (props.onSubmit(command)) props.onClose()
+      return
+    }
     flight.current = true
     setBusy(true)
     setError(null)
     try {
-      const result = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
-      const nextStep = typeof result.nextStep === 'string'
-        ? result.nextStep
-        : props.mode === 'membership'
-          ? '观察关系已保存。'
-          : '本次归类已保存。'
+      const result = await recoverCommand(command.name, command.input, command.requestId, retry)
+      const nextStep = typeof result.nextStep === 'string' ? result.nextStep : '观察关系已保存。'
       setPending(null)
-      props.onPendingCleared?.()
-      if (operation.onSaved !== undefined) {
-        await operation.onSaved(nextStep)
-      } else {
-        await props.onChanged()
-        props.onFeedback(nextStep)
-      }
+      await props.onChanged?.()
+      props.onFeedback?.(nextStep)
       props.onClose()
     } catch (cause) {
       if (rejected(cause)) {
         setPending(null)
-        props.onPendingCleared?.()
         setError(messageOf(cause))
         if (conflict(cause)) {
-          await props.onChanged()
+          await props.onChanged?.()
           await loadGroups()
-          props.onFeedback(messageOf(cause), true)
+          props.onFeedback?.(messageOf(cause), true)
         }
       } else {
-        setPending(operation)
-        if (props.mode !== 'membership') {
-          props.onPending?.(pendingOf(operation, props.candidate, props.mode, props.navigation ?? null))
-        }
+        setPending(command)
         setError('没有拿到确定结果；可用原请求核对，不会重复写入。')
       }
     } finally {
@@ -230,7 +190,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     }
   }
 
-  const locked = busy || creating || pending !== null || pendingCreate !== null
+  const locked = props.disabled || busy || creating || pending !== null || pendingCreate !== null
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
@@ -335,55 +295,23 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
 
 export interface ObservationActionsProps {
   candidate: CandidateDetail
-  /** 提交时的浏览位置；结果未知后即使详情按新修订重建，也能按原请求前进。 */
-  navigation: { cursor: number; revision: number } | null
   disabled?: boolean
-  onChanged: () => void | Promise<void>
-  onFeedback: (message: string, error?: boolean) => void
-  onSaved: (message: string) => Promise<void>
-  onPending: (pending: ObservationPending) => void
-  onPendingCleared: () => void
+  onSubmit: (command: PendingCommand) => boolean
 }
 
 /** 候选卡里的观察动作。 */
 export function ObservationActions(props: ObservationActionsProps): React.ReactElement | null {
   const [dialog, setDialog] = React.useState<'observe' | 'leave' | null>(null)
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const flight = React.useRef(false)
-  const [pending, setPending] = React.useState<(PendingCommand & { onSaved: ObservationActionsProps['onSaved'] }) | null>(null)
   const pendingStates = props.candidate.state === 'pending' || props.candidate.state === 'later'
   const canLeave = props.candidate.observed &&
     (pendingStates || props.candidate.state === 'observed' || props.candidate.state === 'skipped')
 
-  const skip = async (retry = false): Promise<void> => {
-    if (flight.current || (pending !== null && !retry)) return
-    const operation = retry && pending !== null ? pending : {
+  const skip = (): void => {
+    props.onSubmit({
       name: 'observation.skip',
       input: { candidateId: props.candidate.candidateId, expectedRevision: props.candidate.revision },
       requestId: crypto.randomUUID(),
-      onSaved: props.onSaved,
-    }
-    flight.current = true
-    setBusy(true)
-    setError(null)
-    try {
-      const result = (await recoverCommand(operation.name, operation.input, operation.requestId, retry)) as unknown as ObservationCandidateResult
-      setPending(null)
-      props.onPendingCleared()
-      await operation.onSaved(result.nextStep)
-    } catch (cause) {
-      setPending(rejected(cause) ? null : operation)
-      if (rejected(cause)) props.onPendingCleared()
-      else props.onPending(pendingOf(operation, props.candidate, 'skip', props.navigation))
-      const message = rejected(cause) ? messageOf(cause) : '跳过结果未知，可用原请求核对。'
-      setError(message)
-      props.onFeedback(message, true)
-      if (conflict(cause)) await props.onChanged()
-    } finally {
-      flight.current = false
-      setBusy(false)
-    }
+    })
   }
 
   return (
@@ -391,7 +319,7 @@ export function ObservationActions(props: ObservationActionsProps): React.ReactE
       {pendingStates ? <button
         type="button"
         style={button(false)}
-        disabled={props.disabled || busy || pending !== null}
+        disabled={props.disabled}
         onClick={() => setDialog('observe')}
       >
         加入 / 保留观察
@@ -399,38 +327,27 @@ export function ObservationActions(props: ObservationActionsProps): React.ReactE
       {pendingStates ? <button
         type="button"
         style={button(false)}
-        disabled={props.disabled || busy || pending !== null || !props.candidate.observed}
+        disabled={props.disabled || !props.candidate.observed}
         title={props.candidate.observed ? '完成本次归类，观察关系保持不变' : '只有已在观察组的股票可以跳过'}
-        onClick={() => void skip()}
+        onClick={skip}
       >
         跳过
       </button> : null}
       {pendingStates || canLeave ? <button
         type="button"
         style={button(false)}
-        disabled={props.disabled || busy || pending !== null || !canLeave}
+        disabled={props.disabled || !canLeave}
         onClick={() => setDialog('leave')}
       >
         移出观察组
       </button> : null}
-      {pending === null ? null : (
-        <button type="button" style={button(false)} disabled={busy} onClick={() => void skip(true)}>
-          核对跳过结果
-        </button>
-      )}
-      {error === null ? null : <span style={{ ...note, color: color.error }} role="alert">{error}</span>}
       {dialog === null ? null : (
         <GroupPickerDialog
           mode={dialog}
           candidate={props.candidate}
           currentGroups={props.candidate.groups ?? []}
-          navigation={props.navigation}
           disabled={props.disabled}
-          onChanged={props.onChanged}
-          onSaved={props.onSaved}
-          onFeedback={props.onFeedback}
-          onPending={props.onPending}
-          onPendingCleared={props.onPendingCleared}
+          onSubmit={props.onSubmit}
           onClose={() => setDialog(null)}
         />
       )}

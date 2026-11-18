@@ -1,6 +1,6 @@
-# 开发入口与隔离验证
+# 开发入口与验收
 
-本文件说明如何在**不动日用安装**的前提下准备、构建、安装并验证 DailyScreen 插件。架构与模块职责见 `docs/architecture.md`，隔离规则与故障归因见 `docs/testing-and-recovery.md`。
+日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
 ## 前置条件
 
@@ -28,6 +28,11 @@ pnpm run build               # esbuild 产出 dist/index.js（Host）与 dist/cl
 pnpm test                    # Node 侧测试（node --test，协议 / 客户端 / 路由 / 准备）
 pnpm run test:python         # Python 侧测试（unittest，零第三方依赖）
 pnpm run pack:plugin         # build + 核对包内容 + npm pack 到 .local/pkgs
+```
+
+需要隔离宿主时使用以下命令。
+
+```powershell
 pnpm run host:profile        # 在 .local/dev-rework/.dsh 建隔离 Profile（web 模板）
 pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
@@ -35,7 +40,7 @@ pnpm run host:verify         # Web 端到端核对：加载 → 调用 → 停�
 pnpm run desktop:verify      # 官方桌面宿主与其提供的页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
-`host:verify` 是工单验收的主入口：它依次核对宿主版本与目录、安装、一次真实的跨进程调用（`smoke.echo`，含 committed / replayed / 回执读回）、停用后路由消失、重新启用后再次可用，并检查进程归属、数据目录位置、单 worker 锁与收尾清理。任何一项失败都会以非零退出码列出原因。
+隔离验收脚本 `host:verify` 依次核对宿主版本与目录、安装、一次真实的跨进程调用（`smoke.echo`，含 committed / replayed / 回执读回）、停用后路由消失、重新启用后再次可用，并检查进程归属、数据目录位置、单 worker 锁与收尾清理。任何一项失败都会以非零退出码列出原因。
 
 ## 目录与隔离边界
 
@@ -52,7 +57,7 @@ dist/                     # 构建产物（不手工维护）
 python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 ```
 
-重做使用上述独立运行根，由实际调用初始化各自的 SQLite。废弃版 02 的验证数据在原 `.local/dev/` 和 `.local/dev-desktop/` 中。
+按需复用上面的隔离运行根，由实际调用初始化各自的 SQLite。旧版 02 的验证数据曾放在 `.local/dev/` 和 `.local/dev-desktop/` 中，退役前按 [`.local` 治理规则](local-artifacts.md) 核对用途。
 
 - 脚本里的 `assertInsideDev(devRoot, target)` 校验数据目录与解释器等目标位于各自的隔离根中。
 - 不修改日用 `~/.dsh`、不升级日用宿主、不改全局 PATH、不需要停用日用实例。

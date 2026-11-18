@@ -33,7 +33,7 @@ import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateScopeLabel } from './labels.ts'
-import type { ObservationPending } from './observation-actions.tsx'
+import type { PendingCommand } from './commands.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack, tab } from './theme.ts'
 
 const RESULT_OPTIONS: { value: CandidateState; label: string }[] = [
@@ -81,6 +81,14 @@ interface PendingAction {
   unresolvedId?: string
 }
 
+interface PendingObservation {
+  command: PendingCommand
+  candidateId: string
+  candidateName: string
+  candidateCode: string
+  navigation: Pick<PendingNavigation, 'cursor' | 'revision'>
+}
+
 interface PendingCleanup {
   requestId: string
   importDate: string | null
@@ -122,7 +130,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [pendingCleanup, setPendingCleanup] = React.useState<PendingCleanup | null>(null)
   const [pendingView, setPendingView] = React.useState<PendingView | null>(null)
   const [pendingSelection, setPendingSelection] = React.useState<PendingSelection | null>(null)
-  const [pendingObservation, setPendingObservation] = React.useState<ObservationPending | null>(null)
+  const [pendingObservation, setPendingObservation] = React.useState<PendingObservation | null>(null)
   const [selection, setSelection] = React.useState<ReadonlyMap<string, CandidateRow>>(() => new Map())
   const [selectionToken, setSelectionToken] = React.useState<string | null>(null)
   const [anchor, setAnchor] = React.useState<string | null>(null)
@@ -309,7 +317,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   )
 
   const retryNavigation = React.useCallback(() => {
-    if (pendingNav === null) return
+    if (pendingNav === null || writeRef.current) return
     void navigateWith(pendingNav, true)
   }, [navigateWith, pendingNav])
 
@@ -326,40 +334,55 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     }
   }, [load, navigateWith])
 
-  const retryObservation = React.useCallback(async () => {
-    const pending = pendingObservation
-    if (pending === null) return
-    if (writeRef.current) return
+  const performObservation = React.useCallback(async (operation: PendingObservation, retry = false) => {
+    if (writeRef.current || navBusy || selecting.current !== null) return
     writeRef.current = true
+    ++selectSeq.current
     setBusy(true)
     setError(null)
     setNotice(null)
-    let result: JsonObject
     try {
-      result = await recover(pending.command.name, pending.command.input, pending.command.requestId, true)
-    } catch (cause) {
-      if (rejected(cause)) {
-        setPendingObservation(null)
-        setError(messageOf(cause))
-        await load(false, true)
-      } else {
-        setError('仍未拿到观察动作的确定结果；可用原请求继续核对。')
+      const { command, candidateId, navigation } = operation
+      let result: JsonObject
+      try {
+        result = await recover(command.name, command.input, command.requestId, retry)
+      } catch (cause) {
+        if (rejected(cause)) {
+          setPendingObservation(null)
+          setError(messageOf(cause))
+          await load(false, true)
+        } else {
+          setPendingObservation(operation)
+        }
+        return
       }
-      writeRef.current = false
-      setBusy(false)
-      return
-    }
-    setPendingObservation(null)
-    const nextStep = typeof result.nextStep === 'string' ? result.nextStep : '观察动作已完成。'
-    try {
-      await finishSingleAction(pending.candidateId, pending.navigation, nextStep)
+      setPendingObservation(null)
+      const nextStep = typeof result.nextStep === 'string' ? result.nextStep : '观察动作已完成。'
+      await finishSingleAction(candidateId, navigation, nextStep)
     } catch (cause) {
       setError(messageOf(cause))
     } finally {
       writeRef.current = false
       setBusy(false)
     }
-  }, [finishSingleAction, load, pendingObservation])
+  }, [finishSingleAction, load, navBusy])
+
+  const submitObservation = (command: PendingCommand): boolean => {
+    const queue = queueRef.current
+    const current = queue?.current
+    if (!queue || !current || current.candidateId !== command.input.candidateId ||
+        current.revision !== command.input.expectedRevision || writeRef.current ||
+        navBusy || selecting.current !== null || pendingObservation !== null ||
+        pendingAction !== null || pendingCleanup !== null) return false
+    void performObservation({
+      command,
+      candidateId: current.candidateId,
+      candidateName: current.name,
+      candidateCode: current.code,
+      navigation: { cursor: queue.cursor, revision: queue.navigationRevision },
+    })
+    return true
+  }
 
   const performAction = React.useCallback(
     async (operation: PendingAction, retry = false) => {
@@ -447,12 +470,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       requests.push({ requestId: crypto.randomUUID(), items: items.slice(start, start + MAX_CANDIDATE_ACTION_ITEMS) })
     }
     const current = queueRef.current
-    if (requests.length === 0 || pendingAction !== null || pendingCleanup !== null || navBusy) return
+    if (requests.length === 0 || pendingAction !== null || pendingCleanup !== null || pendingObservation !== null || navBusy) return
     void performAction({
       action, batch, requests,
       navigation: batch || current === null ? null : { cursor: current.cursor, revision: current.navigationRevision },
     })
-  }, [navBusy, pendingAction, pendingCleanup, performAction])
+  }, [navBusy, pendingAction, pendingCleanup, pendingObservation, performAction])
 
   const runSingleAction = React.useCallback(
     (action: CandidateAction) => {
@@ -684,6 +707,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }
 
   const openDetail = (candidateId: string): void => {
+    if (writeRef.current) return
     if (narrow) revealDetail()
     void selectCandidate(candidateId)
   }
@@ -860,7 +884,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               <span style={note}>
                 观察动作结果未知（{pendingObservation.candidateName} · {pendingObservation.candidateCode}）。
               </span>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => void retryObservation()}>
+              <button type="button" style={button(false)} disabled={busy || navBusy || selectBusy}
+                onClick={() => void performObservation(pendingObservation, true)}>
                 核对观察结果
               </button>
             </div>
@@ -887,7 +912,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           {navError === null ? null : (
             <div style={row}>
               <span style={{ ...note, color: color.error }} role="alert">{navError}</span>
-              <button type="button" style={button(false)} disabled={navBusy} onClick={retryNavigation}>
+              <button type="button" style={button(false)} disabled={busy || navBusy} onClick={retryNavigation}>
                 重试切换
               </button>
             </div>
@@ -1014,30 +1039,15 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 queueSize={queue?.pendingTotal ?? 0}
                 inFilter={queue?.inFilter ?? true}
                 busy={actionBlocked}
-                navigationBusy={navBusy || selectBusy}
+                navigationBusy={busy || navBusy || selectBusy}
                 hasPrevious={canPrevious}
                 hasNext={queue?.hasNext ?? false}
                 onAction={runSingleAction}
-                navigation={queue === null ? null : { cursor: queue.cursor, revision: queue.navigationRevision }}
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
                 onBack={narrow ? backToList : undefined}
                 onReload={() => load(false)}
-                onObservationSaved={(message) => finishSingleAction(current.candidateId,
-                  queue === null ? null : { cursor: queue.cursor, revision: queue.navigationRevision }, message)}
-                onObservationPending={(pending) => {
-                  setPendingObservation(pending)
-                  setError(null)
-                  setNotice(null)
-                }}
-                onObservationPendingCleared={() => setPendingObservation(null)}
-                onFeedback={(message, error) => {
-                  if (error === true) setError(message)
-                  else {
-                    setError(null)
-                    setNotice(message)
-                  }
-                }}
+                onObservationSubmit={submitObservation}
               />
             )
           ) : null}

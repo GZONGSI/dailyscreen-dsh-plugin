@@ -11,7 +11,8 @@ import * as React from 'react'
 import type { CandidateAction, CandidateDetail } from '../contracts/api.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
 import { NoteSection } from './notes.tsx'
-import { ObservationActions, type ObservationPending } from './observation-actions.tsx'
+import type { PendingCommand } from './commands.ts'
+import { ObservationActions } from './observation-actions.tsx'
 import { SecurityEvidence, formatTime } from './security-detail.tsx'
 import { badge, button, card, cardHeader, color, mono, note, row } from './theme.ts'
 
@@ -26,19 +27,13 @@ export interface CandidateDetailCardProps {
   hasPrevious: boolean
   hasNext: boolean
   onAction: (action: CandidateAction) => void
-  /** 提交观察动作时的浏览位置，供响应丢失后按原请求恢复。 */
-  navigation: { cursor: number; revision: number } | null
   onPrevious: () => void
   onNext: () => void
   /** 窄面板从列表进入详情时提供返回入口。 */
   onBack?: () => void
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
-  onObservationSaved: (message: string) => Promise<void>
-  onObservationPending: (pending: ObservationPending) => void
-  onObservationPendingCleared: () => void
-  /** 观察动作的结果与错误回到工作台提示区。 */
-  onFeedback: (message: string, error?: boolean) => void
+  onObservationSubmit: (command: PendingCommand) => boolean
 }
 
 /** 当前候选卡。 */
@@ -127,13 +122,8 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         )}
         <ObservationActions
           candidate={candidate}
-          navigation={props.navigation}
           disabled={props.busy || props.navigationBusy}
-          onChanged={props.onReload}
-          onFeedback={props.onFeedback}
-          onSaved={props.onObservationSaved}
-          onPending={props.onObservationPending}
-          onPendingCleared={props.onObservationPendingCleared}
+          onSubmit={props.onObservationSubmit}
         />
         <span style={{ flex: 1 }} />
         <button

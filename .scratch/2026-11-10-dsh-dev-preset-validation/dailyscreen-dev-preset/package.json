@@ -1,0 +1,12 @@
+{
+  "name": "dailyscreen-dev-preset",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "description": "DailyScreen 开发预设：在 DSH Creator 能力基础上适配本仓库的插件开发",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

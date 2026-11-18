@@ -1070,10 +1070,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const candidateSearchScroll = await evaluate(`(() => {
         const list = document.querySelector('[data-candidate-list]')
         if (list === null) return null
-        list.scrollTop = 40
+        list.scrollTop = 20
         return list.scrollTop
       })()`)
-      assert(candidateSearchScroll === 40, `${label}：查找打开详情前候选列表滚动到 40 像素`)
+      assert(candidateSearchScroll === 20, `${label}：顶部查找前改用不同的滚动位置`)
       assert((await setInputValue('input[aria-label="查找已导入股票"]', first.code)) === first.code,
         `${label}：窄面板通过顶部查找定位候选`)
       assert((await evaluate("document.querySelector('button[aria-label=\\\"查找证券\\\"]')?.click(), true")) === true,
@@ -1088,7 +1088,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('返回列表')) === 'clicked', `${label}：从查找打开的候选详情返回列表`)
       assert((await poll(() => evaluate("document.querySelector('[data-candidate-list]') !== null"), 30_000)) === true,
         `${label}：返回后重新显示候选列表`)
-      assert((await poll(() => evaluate(`document.querySelector('[data-candidate-list]')?.scrollTop === 40`), 5_000)) === true,
+      assert((await poll(() => evaluate(`document.querySelector('[data-candidate-list]')?.scrollTop === 20`), 5_000)) === true,
         `${label}：从查找打开候选详情后返回仍恢复非零滚动位置`)
       const candidateAfterSearch = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
       assert(candidateAfterSearch?.current?.candidateId === first.securityId &&
@@ -1250,20 +1250,76 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const secondGroup = `浏览器第二组-${obsStamp}`
       const noteBody = `浏览器笔记 ${obsStamp}\n第二行`
       const editedNote = `浏览器笔记 ${obsStamp}\n已编辑`
-      const dropCommittedResponse = (name) => evaluate(`(() => {
+      const dropCommittedResponse = (name, hold = false) => evaluate(`(() => {
         const original = window.fetch
         window.__dailyscreenDroppedRequestId = null
+        window.__dailyscreenOtherSelections = 0
         window.fetch = async (...args) => {
+          const command = String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body
+            ? JSON.parse(args[1].body) : null
+          if (command?.command.name === 'candidate.view') window.__dailyscreenOtherSelections++
           const response = await original.apply(window, args)
-          if (String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body &&
-              JSON.parse(args[1].body).command.name === ${JSON.stringify(name)} && response.ok) {
+          if (command?.command.name === ${JSON.stringify(name)} && response.ok) {
+            window.__dailyscreenDroppedRequestId = command.requestId
+            if (${hold}) await new Promise((resolve) => { window.__releaseObservation = resolve })
             window.fetch = original
-            window.__dailyscreenDroppedRequestId = JSON.parse(args[1].body).requestId
             throw new Error('已提交，响应丢失')
           }
           return response
         }
       })()`)
+      const recoverObservation = async (message) => {
+        assert((await waitForText('核对观察结果', 30_000)) === true, `${label}：工作台保留待核对动作`)
+        const requestId = await evaluate('window.__dailyscreenDroppedRequestId')
+        assert(typeof requestId === 'string' && requestId !== '', `${label}：记录首次提交的请求身份`)
+        const beforeRefresh = await evaluate(`(() => {
+          const card = document.querySelector('section[aria-label="当前候选"]')
+          if (card === null) return false
+          card.dataset.beforeObservationRefresh = 'true'
+          return true
+        })()`)
+        assert(beforeRefresh === true && (await clickExact('刷新')) === 'clicked' &&
+          (await poll(() => evaluate(`(() => {
+            const card = document.querySelector('section[aria-label="当前候选"]')
+            return card !== null && !card.hasAttribute('data-before-observation-refresh')
+          })()`), 15_000)) === true, `${label}：刷新已按提交后的修订重建详情`)
+        await evaluate(`(() => {
+          const original = window.fetch
+          window.__dailyscreenObservationRecovery = { receipts: [], commands: [] }
+          window.__stopObservationTrace = () => { window.fetch = original }
+          window.fetch = async (...args) => {
+            const url = new URL(String(args[0]), location.origin)
+            if (url.pathname === '/dailyscreen/api/receipt') {
+              window.__dailyscreenObservationRecovery.receipts.push(url.searchParams.get('requestId'))
+            }
+            if (url.pathname === '/dailyscreen/api/execute' && args[1]?.body) {
+              window.__dailyscreenObservationRecovery.commands.push(JSON.parse(args[1].body).command.name)
+            }
+            return original.apply(window, args)
+          }
+        })()`)
+        try {
+          const clicked = await evaluate(`(() => {
+            const retryButtons = [...document.querySelectorAll('button')].filter((button) =>
+              button.textContent.trim() === '核对观察结果' || button.textContent.trim() === '核对跳过结果')
+            if (retryButtons.length !== 1 || retryButtons[0].disabled) return false
+            retryButtons[0].click()
+            retryButtons[0].click()
+            return true
+          })()`)
+          assert(clicked === true && (await waitForText(message, 30_000)) === true, `${label}：唯一核对入口显示原回执的完成提示`)
+          assert((await poll(() => evaluate(`(() => {
+            const refresh = [...document.querySelectorAll('button')].find((button) => button.offsetWidth && button.textContent.trim() === '刷新')
+            return refresh !== undefined && !refresh.disabled && !document.body.innerText.includes('核对观察结果')
+          })()`), 15_000)) === true, `${label}：一次核对完成后工作台解锁`)
+          const trace = await evaluate('window.__dailyscreenObservationRecovery')
+          assert(trace?.receipts?.length === 1 && trace.receipts[0] === requestId &&
+            trace.commands.length === 1 && trace.commands[0] === 'candidate.navigate',
+          `${label}：页面只按原身份读回执并发送一次导航（${JSON.stringify(trace)}）`)
+        } finally {
+          await evaluate('window.__stopObservationTrace()')
+        }
+      }
       const setObsInput = (selector, value) =>
         evaluate(`(() => {
           const element = document.querySelector(${JSON.stringify(selector)})
@@ -1396,7 +1452,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
       assert((await clickExact('候选归类')) === 'clicked', `${label}：从观察切回候选归类`)
       await poll(() => evaluate(`document.querySelector('input[aria-label="按名称或代码查找"]') !== null`), 30_000)
-      await setInputValue('input[aria-label="按名称或代码查找"]', sampleFirstCode)
+      await setInputValue('input[aria-label="按名称或代码查找"]', '6001')
       assert((await clickExact('查找')) === 'clicked', `${label}：观察前按代码查找候选`)
       assert((await poll(() => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + sampleFirst.securityId + '"]')}) !== null`), 30_000)) === true,
         `${label}：观察前候选 ${sampleFirstCode} 出现在列表（${String(await evaluate('document.body.innerText')).slice(0, 400)}）`)
@@ -1418,12 +1474,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('确认并完成归类')) === 'clicked', `${label}：确认加入观察并完成归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'observed', 30_000)) === true,
         `${label}：正式详情读回 observed 与观察组`)
-      assert((await waitForText('用原请求核对结果', 30_000)) === true &&
-        (await clickDialog('确认并完成归类')) === 'disabled' &&
-        (await clickDialog('用原请求核对结果')) === 'clicked',
-      `${label}：加入观察响应丢失后只允许按原请求恢复`)
-      assert((await poll(() => evaluate("document.body.innerText.includes('已加入或保留观察')"), 30_000)) === true,
-        `${label}：界面显示加入观察的完成提示`)
+      await recoverObservation('已加入或保留观察')
       assert((await poll(async () => {
         const current = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
         return current.navigationRevision === observationStart.navigationRevision + 1 &&
@@ -1440,24 +1491,32 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('重新归类')) === 'clicked', `${label}：跳过前先把已观察候选重新归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'pending', 30_000)) === true,
         `${label}：候选回到待归类且保留观察关系`)
-      await dropCommittedResponse('observation.skip')
+      assert((await poll(() => currentActionReady('跳过'), 15_000)) === true, `${label}：待归类候选可跳过`)
+      await dropCommittedResponse('observation.skip', true)
       assert((await clickExact('跳过')) === 'clicked', `${label}：提交跳过并丢弃已提交响应`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'skipped', 30_000)) === true,
         `${label}：正式详情读回跳过已落库`)
-      assert((await waitForText('跳过结果未知', 30_000)) === true, `${label}：跳过响应丢失后界面保留待核对状态`)
-      const skipRequestId = await evaluate('window.__dailyscreenDroppedRequestId')
-      assert(typeof skipRequestId === 'string' && skipRequestId !== '', `${label}：记录跳过动作的原 requestId`)
-      assert((await clickExact('刷新')) === 'clicked', `${label}：结果未知时刷新候选详情`)
-      assert((await waitForText('核对观察结果', 30_000)) === true,
-        `${label}：刷新重建详情后仍保留原跳过请求的核对入口`)
-      assert((await clickExact('核对观察结果')) === 'clicked', `${label}：按原请求核对跳过结果`)
-      assert((await poll(async () => {
-        const receipt = await requestJson(origin, `/dailyscreen/api/receipt?requestId=${encodeURIComponent(skipRequestId)}`, undefined, cookie)
-        const detail = await httpCandidate(sampleFirst)
-        return receipt.body?.result?.state === 'skipped' && detail.state === 'skipped'
-      }, 30_000)) === true, `${label}：刷新后核对仍读回同一跳过回执`)
-      assert((await poll(() => evaluate("!document.body.innerText.includes('核对观察结果')"), 15_000)) === true,
-        `${label}：核对完成后清除待核对入口`)
+      try {
+        assert((await poll(() => evaluate("typeof window.__releaseObservation === 'function'"), 15_000)) === true,
+          `${label}：已提交的跳过响应仍在等待返回`)
+        assert((await clickRow(sampleNext.securityId)) === 'clicked' &&
+          (await evaluate('window.__dailyscreenOtherSelections')) === 0 &&
+          (await currentCard())?.includes(sampleFirstCode),
+        `${label}：在途观察动作阻止另一只证券发出选股命令`)
+      } finally {
+        await evaluate('window.__releaseObservation()')
+      }
+      await recoverObservation('已跳过本次归类')
+
+      await clickRow(sampleFirst.securityId)
+      assert((await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
+        `${label}：重新点选已跳过的观察候选`)
+      assert((await clickExact('移出观察组')) === 'clicked', `${label}：打开移出观察组确认`)
+      await dropCommittedResponse('observation.leave')
+      assert((await poll(async () => (await clickDialog('确认移出')) === 'clicked', 15_000)) === true &&
+        (await poll(async () => (await httpCandidate(sampleFirst)).state === 'dismissed', 30_000)) === true,
+      `${label}：移出已落库且丢弃响应`)
+      await recoverObservation('已移出全部观察组')
       // 恢复成后续观察/笔记核对需要的已观察状态；这是测试准备，不是新的界面断言。
       let restoredSkip = await httpCandidate(sampleFirst)
       if (!['pending', 'later'].includes(restoredSkip.state)) {

@@ -2,29 +2,35 @@
 
 更新：2026-11-18。适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 与 Electron Desktop。首轮骨架已通过两端隔离加载核对，命令和窗口验收边界见 [开发说明](development.md)。
 
-## 开发环境先隔离
+## 环境选择
 
-重做的 Web 开发和加载核对使用 `.local/dev-rework/`，桌面宿主加载核对使用 `.local/dev-desktop-rework/`。两套各有独立 DSH Home、Profile、解释器和由正式调用初始化的 SQLite 数据。首轮干净安装验收另用独立运行根。
+日常开发与验收复用现有 Web 和官方 Electron 实例。涉及宿主接入的验证使用独立测试数据，写入前核对插件的实际 `dataDir`，临时改过的配置在验证结束后恢复。
 
-Desktop 还要隔离 Electron `userData`，其中有浏览器状态、窗口锁及诊断资料；仅换 DSH Profile 不够。官方开发启动器已有隔离目录，额外设置 `DSH_HOME` 只替换 Harness Home。验收打包客户端时，先记录并确认实际 Home、Profile、userData 与端口，再安装测试包；不凭一个环境变量推断已完成隔离。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/tests/README.md#verification-diagnostics)。
+只有场景确有验证必要，且在现有环境里难以控制或判断其影响时，才使用独立环境。可能需要隔离的场景包括验证安装器或宿主升级、注入会中断宿主的故障、复现影响范围不明的插件冲突。按实际需要隔离数据、浏览器状态、Profile 或宿主。需要启动隔离宿主时，优先复用已有的 `.local/dev-rework/`（Web）和 `.local/dev-desktop-rework/`（桌面宿主）。
 
-Web 测试还使用独立浏览器资料目录/测试上下文，包含页面助手和问财登录状态；同主机的 Cookie 不按端口隔离，不能只换 Web 端口就认为日用登录不会受影响。[Cookie 端口规则](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)。
+<a id="开发环境先隔离"></a>
+
+### 需要隔离时的启动边界
+
+验证涉及 Electron 浏览器状态、窗口锁或诊断资料时，单独核对 `userData`。`DSH_HOME` 只替换 Harness Home。安装前确认实际 Home、Profile、userData 与端口。[官方开发方式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/README.md#develop)、[官方故障验证要求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/tests/README.md#verification-diagnostics)。
+
+涉及 Web 登录态、页面助手或 Cookie 冲突时，按需使用独立浏览器资料目录或测试上下文。同主机的 Cookie 跨端口共享。[Cookie 端口规则](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)。
 
 ### 与日用实例并行的规则
 
-工单 01 起的常设例外（用户 2026-11-11 明确要求）：插件**保留安装在当前 Electron 实例的 `desktop` Profile**，窗口验收直接用这个实例；每轮开发/测试后可**停用而不卸载**，继续改下一轮；**不留回退备份，也不删插件与数据目录**（`<DSH_HOME>/dailyscreen` 里有解释器 venv、数据库与回执）。改代码后重新打包并原位更新、刷新窗口即可，不需要为验收做 Profile 备份或回退；详细循环与证据见 `docs/development.md`。此例外只覆盖本插件的安装、停用与窗口验收，不变更其他 Profile 内容、不重启宿主、不改 `dsh://` 关联。
+工单 01 起，插件**保留安装在当前 Electron 实例的 `desktop` Profile**，窗口验收直接用这个实例。改代码后重新打包、原位更新并刷新窗口。测试后按需停用，保留安装与日用数据。操作范围限于 DailyScreen 的安装、停用与窗口验收。详细步骤见[开发说明](development.md#在当前实例上开发与验收插件常驻安装)。
 
-- 测试使用独立宿主运行根、Home、数据和进程，不在本机其他 Web/desktop Profile 安装或链接开发包，不升级日用 DSH 或修改全局 PATH。无需为了开发停用或重启日用实例。唯一例外见上：本插件的窗口验收在常驻安装的 `desktop` Profile 上做。
+- 日常验收只更新当前目标 Profile 的 DailyScreen 插件及本轮测试所需的配置。宿主版本继续按 `host-lock.json` 管理。
 - Web 服务端口和 Desktop 调试端口检查占用后选择；端口冲突时停止本次测试启动或改用空闲端口，不能结束已有 DSH 来腾出端口。仅操作测试启动器记录的进程。
-- 启动前核对目标目录与进程归属；发现目标与日用目录重叠就拒绝启动。插件禁用、CLI 移除及恢复命令也限定本次测试 Home/Profile。
+- 启动独立环境前核对目标目录和进程归属，保证隔离根与日用目录分开。插件禁用、CLI 移除及恢复命令限定在需要操作的 Home/Profile。
 - Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/apps/desktop/src/main.ts#L1488)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。Electron 窗口验收按常设例外在当前实例进行。
+需要隔离核对时，`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。Electron 窗口验收在当前实例进行。
 
 用户已确认豁免独立 Electron 窗口、`userData` 与单实例锁隔离、多用户或干净机器安装、Electron 主进程的更新与退出检查，以及隔离浏览器逐页交互。实际 Web 和桌面窗口按各工单验收代表性流程。实测背景与操作步骤见[开发说明](development.md)。
 
-2026-11-16 按这个常设例外在日用 Electron 实例上完整做过一次窗口级验收（工单 02_1）：安装、面板与真实调用、两份固定 CSV 的提交与批次明细、候选队列，以及停用→重新启用的即时变化（侧栏条目、路由 401 ↔ 404、worker 退出并撤掉 `worker.lock`）。记录见[开发说明](development.md#在当前实例上开发与验收插件常驻安装)。仍未覆盖中断后的「未完成的提交」界面和 Electron 主进程侧的更新/退出检查。工单 02_2 已在两端隔离环境通过官方安装并用真实浏览器核对业务流程，日用窗口的确认、补录和草稿由 02/08 汇总验收。
+2026-11-16 在日用 Electron 实例上完整做过一次窗口级验收（工单 02_1）：安装、面板与真实调用、两份固定 CSV 的提交与批次明细、候选队列，以及停用→重新启用的即时变化（侧栏条目、路由 401 ↔ 404、worker 退出并撤掉 `worker.lock`）。记录见[开发说明](development.md#在当前实例上开发与验收插件常驻安装)。仍未覆盖中断后的「未完成的提交」界面和 Electron 主进程侧的更新/退出检查。工单 02_2 已在两端隔离环境通过官方安装并用真实浏览器核对业务流程，日用窗口的确认、补录和草稿由 02/08 汇总验收。
 
 2026-11-18 的工单 02 总验收继续在当前 Electron 窗口上做了一次：同一份 38 行问财样本完成导入、候选 600000 的暂不关注与回看、重新归类、加入两个观察组、笔记、窗口页内查找读回，并刷新页面和 `POST /retry` 重启 Core worker 后恢复观察组/排序/当前证券。截图与记录见工单 02。同一窗口内还完成了链接批次补录、草稿保存/明确提交，以及 800×1000 窄面板的列表/详情往返（详情有「返回观察列表」，返回后列表恢复当前组、代码排序和当前证券）；02_2 的真实歧义 XLSX 已在隔离 Web 界面用深交所官方 A 股列表完成。完整宿主重启和 Electron 主进程更新/退出仍按原豁免/未覆盖记录。
 
@@ -61,7 +67,7 @@ DSH 本身仍在持续开发，宿主缺陷和版本回归也是排障对象。�
 
 ## 插件共存与自身错误
 
-同一个候选包比较三种组合：干净 DSH、只装 DailyScreen、再加入实际常用的第三方插件。记录插件名称/版本和配置顺序；发现冲突后逐个增减或二分缩小组合，不承诺兼容未测试的整个市场。
+从出现问题的实际组合入手，记录候选包、插件版本和配置顺序。仍无法归因且确需隔离复现时，用同一候选包逐步缩小组合，按需要比较干净 DSH、只装 DailyScreen 和加入相关第三方插件的状态。
 
 - 自有入口 id、路由、CSS 和工具使用明确命名空间；不覆盖宿主核心行，不修改全局 React 实例、原生模型设置或其他插件配置。
 - 领域工具限定已关联会话；面板错误尽量由自身视图的错误处理承接，单一来源/guest 失败只影响对应功能。
@@ -72,7 +78,7 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 ## 首轮必须验证的故障
 
-故障注入只在独立 Home、userData、数据及测试进程上进行。停止进程时核对本次创建的进程身份，不按名称批量结束所有 Python、Node 或 DSH。
+会中断宿主、破坏数据或影响其他插件的故障注入使用独立测试环境，范围按上面的[环境选择](#环境选择)确定。停止进程时按本轮记录核对进程身份。
 
 | 场景 | 应观察的结果 |
 | --- | --- |
@@ -91,11 +97,11 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 ## 出问题时怎样恢复
 
-先记录版本、最近改动和日志；确定正在操作的 Home/Profile。恢复优先级是：恢复宿主可启动 → 定位冲突 → 修复插件 → 在独立环境验证 → 再重新启用。不要先删数据库、清空 DSH Home 或重装所有内容。
+先记录版本、最近改动和日志，确定正在操作的 Home/Profile。先恢复宿主启动，再定位冲突、修复并验证插件，最后重新启用。按[环境选择](#环境选择)决定验证位置，保留原数据库和 DSH Home。
 
 ### 宿主仍可打开
 
-在原生 Plugins 页面禁用 DailyScreen 或最近变更的 bundle，按页面提示重启。能恢复时，用相同包和配置在隔离环境复现，再逐项找出冲突来源；其他插件保持其原配置。[官方管理行为](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/boot/plugin-manager/README.md#use-this-package)。
+在原生 Plugins 页面禁用 DailyScreen 或最近变更的 bundle，按页面提示重启。恢复后先根据现有日志和配置查找冲突来源。确需隔离复现时，使用相同包和相关配置重现问题。[官方管理行为](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/boot/plugin-manager/README.md#use-this-package)。
 
 ### Desktop 已启动失败或发生致命错误
 

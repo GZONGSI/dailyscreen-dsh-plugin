@@ -6,7 +6,7 @@
 
 **Status:** done
 
-> 2026-11-18 总验收完成：Web 与当前官方 Electron 窗口已用同一份 38 行问财样本走通导入→归类→回看→观察→笔记→查找→重开；02_2 的真实歧义 XLSX 已在 Web 界面补齐；Electron 窗口另补了链接补录、草稿发布和窄面板列表/详情往返。完整宿主重启与日用 `dataDir` 独立测试目录配置仍按下述边界记录，不阻塞本单。
+> 2026-11-18 总验收完成。Web 与当前官方 Electron 窗口用同一份 38 行问财样本走通导入、归类、回看、观察、笔记、查找与重开。后续复验在独立数据目录补齐文件控件、观察详情写笔记和窄面板往返。完整宿主重启留给 08，各轮包与窗口证据见下方。
 
 - [x] [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md) 从实际提交产生数据，并验证原请求恢复。
 - [x] [02_2 文本、XLSX、链接与导入确认](02_2-import-formats-and-drafts.md) 走通批次内确认和草稿发布。
@@ -120,6 +120,19 @@
 - 完整 Electron 宿主重启仍未回放；页面刷新与 Core worker 重启已覆盖业务事实恢复，完整宿主重启留给 08。
 - 02_2「从原件重试」按钮点击证据仍缺；Electron 主进程更新/退出仍按既有豁免。
 - 日用 Electron 的验收数据已切回日用库；本轮隔离数据保留在 `.local/desktop-window-02/data` 供复核，未写入 `C:\Users\user\.dsh\dailyscreen`。
+
+### 观察动作并发与同样本笔记补验
+
+- 候选工作台在首次提交时锁定观察动作，保留请求身份、候选和当时的浏览位置。加入／保留、跳过与移出共用一个待核对入口。恢复后至多发起一次独立导航。
+- 两端浏览器回归覆盖三种动作提交后丢响应、刷新重建详情、从页面按原身份读取回执、重复点击核对按钮及单次导航。还扣住在途跳过响应并尝试选另一只证券。候选窄面板先在 40px 点击行，再在 20px 由顶部查找打开，返回须恢复到 20px。
+- 本次代码候选包仍为 0.2.2，59 文件，SHA-256 `525c43678e837bc206a3dc897d5b1ec65ab65e11e03b7bf22870fc67630cb6f2`。类型检查、44 项 Node 测试、217 项 Python 测试及打包通过。隔离 Web 和桌面宿主分别通过 1,191 和 597 项断言，见 [Web 日志](../../../.local/verify-host-02-recovery.log) 与 [桌面宿主日志](../../../.local/verify-desktop-02-recovery.log)。
+
+| 窗口或页面证据 | 包与数据 | 已核对内容 |
+| --- | --- | --- |
+| 首轮 Electron 窗口 | 0.2.1 57 文件 `06a5900e…`，`C:\Users\user\.dsh\dailyscreen` | 链接补录、草稿发布、Core worker 重启。见首轮记录 |
+| 复审 Electron 窗口 | 0.2.2 `2d9ceee0…`，`.local/desktop-window-02/data` | 同一样本文件控件提交 38/38、归类与回看、观察、查找、页面刷新及窄面板往返。见 [窗口报告](../../../.local/acceptance/electron-r2-report.json) |
+| 本次 Web 笔记补验 | 0.2.2 `525c4367…`，`.local/dev-rework/data` | 在批次 `37f98cc7…` 的 600000 观察详情新增笔记，通过顶部查找读回，归类状态及修订一致。见 [Web 笔记报告](../../../.local/acceptance/web-observation-note.json) |
+| 本次 Electron 笔记补验 | 当前窗口既有 0.2.2 安装，`.local/desktop-window-02/data` | 批次 `fa9c9e2b…` 对应的观察详情保存笔记，通过顶部查找读回。SQLite 确认原件摘要、笔记、归类状态／修订和观察位置。完成后按原字节还原 Profile 补丁。见 [窗口笔记报告](../../../.local/acceptance/electron-observation-note.json) |
 
 **提交**
 
