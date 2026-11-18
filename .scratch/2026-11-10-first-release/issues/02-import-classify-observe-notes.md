@@ -52,6 +52,17 @@
 
 深交所官网 A 股列表导出（`A股代码` 2905 / `B股代码` 33）在 Web 界面停在代码列选择；点 `A股代码` 后按原批次发布，`declared 2905 / parsed 2905 / recognized 2894`，第 2 行 `000001 平安银行`。样本、SHA、计数与截图见 [02_2 验收记录](02_2-import-formats-and-drafts.md)。
 
+**最终回归**
+
+| 项 | 结果 |
+| --- | --- |
+| `pnpm run typecheck` | 通过 |
+| `pnpm test` | 44 pass / 0 fail |
+| `python -m unittest discover -s python/tests` | 217 tests, OK（新增 SZSE 真实歧义样本、38 行问财样本回归） |
+| `pnpm run pack:plugin` | 59 文件（最终工作区包） |
+| `pnpm run host:verify` | exit 0，1,100 项断言，0 失败（重置隔离数据后；`.local/verify-host-02-acceptance.log`） |
+| `pnpm run desktop:verify` | exit 0，549 项断言，0 失败（`.local/verify-desktop-02-acceptance.log`） |
+
 **续跑证据（复用 02_1）**
 
 `python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍，并在同一数据目录重启真实 worker：
