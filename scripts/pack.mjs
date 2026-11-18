@@ -77,6 +77,7 @@ const required = [
   'resources/samples/csv/pool-gbk-semicolon.csv',
   'resources/samples/text/pure-codes.txt',
   'resources/samples/xlsx/wencai-new-high-120d.xlsx',
+  'resources/samples/xlsx/wencai-new-high-20261118.xlsx',
   'resources/samples/xlsx/szse-a-share-list-20261118.xlsx',
   'resources/samples/xlsx/two-code-columns.xlsx',
   'resources/samples/xlsx/two-sheets.xlsx',

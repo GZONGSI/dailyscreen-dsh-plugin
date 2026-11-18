@@ -27,6 +27,7 @@
 | --- | --- | --- |
 | `xlsx/wencai-new-high-120d.xlsx` | Lite 留存原件（`data/runtime/archives/c6a51327-创120日新高_上市满1年.xlsx`，同一份文件原字节复制） | 单工作表「选股结果」、代码列「股票代码」：100 行全部识别；末行「数据来源于：i问财网站（iwencai.com）」是来源声明（其余列填了字面量 `undefined`），不算数据行 |
 | `xlsx/szse-a-share-list-20261118.xlsx` | 深交所官网 A 股列表导出（`http://www.szse.cn/api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=1110`，2026-11-18 下载；SHA-256 `386f9c375365835454601ea08f6571feb343ae0a98bab9668262994f5a2de129`） | 单工作表「A股列表」：`A股代码`（第 5 列，2905 个）与 `B股代码`（第 10 列，33 个）同时形似代码，停在待选择；选「A股代码」后声明 2905、解析 2905、识别 2894，第 2 行 000001 平安银行 |
+| `xlsx/wencai-new-high-20261118.xlsx` | 用户 2026-11-18 从问财导出的「创120日新高，上市满1年」原件（SHA-256 `239f58687ae351f891715464e99b5b0e2202abb6e4545e4f54fe19cd993ca39b`） | 单工作表「选股结果」、代码列「股票代码」：38 行全部识别，第 2 行 002148 北纬科技；02 总验收的 Web 与 Electron 同一业务样本 |
 | `xlsx/two-code-columns.xlsx` | 生成脚本（`scripts/samples/make-xlsx-samples.py`） | 两个明确写着代码的列：批次停在待选择；选第 1 列得 000001、600519（数值单元格用 `000000` 显示格式，保留前导零），选第 2 列得 600000.SH、600519.SH |
 | `xlsx/two-sheets.xlsx` | 同上 | 两个非空工作表：「说明」「候选」；选「候选」后识别 000001、600519 |
 | `xlsx/two-sheets-two-code-columns.xlsx` | 同上 | 先选工作表「候选」仍待选择，再选第 1 列才发布（演示两步确认） |

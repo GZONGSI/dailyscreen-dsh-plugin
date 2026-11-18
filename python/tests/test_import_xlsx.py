@@ -69,6 +69,17 @@ class RealWorkbookTest(unittest.TestCase):
         # 显式写出市场的写法保留在原值里，逐股身份仍按代码判定。
         self.assertEqual(outcome.candidates[0].market, "SZ")
 
+    def test_reads_the_38_row_acceptance_export(self) -> None:
+        outcome = parse_xlsx(
+            sample("wencai-new-high-20261118.xlsx"), source_name="wencai-new-high-20261118.xlsx"
+        )
+        self.assertEqual(outcome.structure["sheet"], "选股结果")
+        self.assertEqual(outcome.structure["code_column"], "股票代码")
+        self.assertEqual(outcome.declared_total, 38)
+        self.assertEqual(len(outcome.candidates), 38)
+        self.assertEqual(codes_of(outcome)[:2], ["002148", "301288"])
+        self.assertEqual(codes_of(outcome)[-1], "301395")
+
 
 class RealAmbiguousWorkbookTest(unittest.TestCase):
     def test_real_szse_export_asks_to_choose_a_or_b_share_column(self) -> None:
