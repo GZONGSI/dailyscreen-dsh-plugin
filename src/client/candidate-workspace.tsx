@@ -136,6 +136,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const selectSeq = React.useRef(0)
   const selecting = React.useRef<number | null>(null)
   const readSeq = React.useRef(0)
+  const opened = React.useRef(0)
   const settleRef = React.useRef(false)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
@@ -190,6 +191,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   React.useEffect(() => {
     if (!props.active) return
+    if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
+      opened.current = props.refreshToken
+      setDetailOpen(true)
+    }
     void load()
   }, [props.active, props.refreshToken, load])
 
@@ -301,6 +306,19 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     void navigateWith(pendingNav, true)
   }, [navigateWith, pendingNav])
 
+  const finishSingleAction = React.useCallback(async (
+    candidateId: string, navigation: { cursor: number; revision: number } | null, message: string,
+  ) => {
+    setError(null)
+    setNotice(message)
+    await load(false)
+    const current = queueRef.current
+    if (navigation !== null && current?.current?.candidateId === candidateId &&
+        current.cursor === navigation.cursor && current.navigationRevision === navigation.revision) {
+      await navigateWith({ ...navigation, direction: 'next', requestId: crypto.randomUUID(), afterSave: true })
+    }
+  }, [load, navigateWith])
+
   const performAction = React.useCallback(
     async (operation: PendingAction, retry = false) => {
       if (writeRef.current) return
@@ -362,14 +380,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           await load(false, true)
           return
         }
-        setNotice(`${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
-        await load(false)
-        const current = queueRef.current
-        if (action !== 'reclassify' && navigation !== null &&
-            current?.current?.candidateId === entry.candidateId &&
-            current.cursor === navigation.cursor && current.navigationRevision === navigation.revision) {
-          await navigateWith({ ...navigation, direction: 'next', requestId: crypto.randomUUID(), afterSave: true })
-        }
+        await finishSingleAction(entry.candidateId, action === 'reclassify' ? null : navigation,
+          `${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
       } catch (cause) {
         if (!rejected(cause)) {
           setPendingAction({ ...operation, unresolvedId })
@@ -384,7 +396,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         setBusy(false)
       }
     },
-    [load, navigateWith],
+    [finishSingleAction, load],
   )
 
   const submitAction = React.useCallback((action: CandidateAction, items: CandidateActionItem[], batch: boolean) => {
@@ -962,6 +974,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onNext={() => navigate('next')}
                 onBack={narrow ? backToList : undefined}
                 onReload={() => load(false)}
+                onObservationSaved={(message) => finishSingleAction(current.candidateId,
+                  queue === null ? null : { cursor: queue.cursor, revision: queue.navigationRevision }, message)}
                 onFeedback={(message, error) => {
                   if (error === true) setError(message)
                   else {

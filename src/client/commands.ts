@@ -8,9 +8,15 @@ import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 
+export interface PendingCommand {
+  name: string
+  input: JsonObject
+  requestId: string
+}
+
 /** 服务端看过并明确拒绝：修正输入或换 requestId，不可能已经写入。 */
 export function rejected(cause: unknown): boolean {
-  return cause instanceof ApiFailure && cause.rejected
+  return cause instanceof ApiFailure && (cause.rejected || (cause.status === 404 && cause.code === 'not-found'))
 }
 
 /** 用稳定 requestId 执行一条命令。 */

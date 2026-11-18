@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.securities import SecurityCatalog  # noqa: E402
+from dailyscreen_plugin.protocol import MAX_FRAME_BYTES  # noqa: E402
+from dailyscreen_plugin.transport import encode_frame  # noqa: E402
 from test_classification_service import (  # noqa: E402
     CATALOG,
     ClassificationTestBase,
@@ -346,7 +348,12 @@ class ObservationViewTest(ObservationTestBase):
         self.assertEqual(updated["state"]["groupId"], a["groupId"])
         self.assertEqual(updated["state"]["sort"], "name")
         self.assertEqual(updated["state"]["currentSecurityId"], "600000.SH")
-        self.assertEqual([row["securityId"] for row in updated["stocks"]], ["000001.SZ", "600000.SH"])
+        self.assertNotIn("stocks", updated)
+        first_page = self.core.read("observation.view", {"limit": 1, "offset": 0})
+        second_page = self.core.read("observation.view", {"limit": 1, "offset": 1})
+        self.assertEqual(first_page["filteredTotal"], 2)
+        self.assertEqual([row["securityId"] for row in first_page["stocks"] + second_page["stocks"]],
+                         ["000001.SZ", "600000.SH"])
         revision = updated["navigationRevision"]
 
         with self.assertRaises(CoreError) as stale:
@@ -355,10 +362,15 @@ class ObservationViewTest(ObservationTestBase):
 
         focused = self.focus("300750.SZ")
         self.assertEqual(focused["state"]["currentSecurityId"], "300750.SZ")
-        self.assertIsNone(focused["state"]["groupId"])  # 目标不在 A，切到汇总视图
+        self.assertEqual(focused["state"]["groupId"], a["groupId"])
         self.assertEqual(focused["state"]["sort"], "name")
+        self.restart()
+        view = self.observation_view()
+        self.assertEqual(view["state"], focused["state"])
+        self.assertFalse(view["inFilter"])
+        self.assertEqual([row["securityId"] for row in view["stocks"]], ["000001.SZ", "600000.SH"])
         focused = self.focus("000001.SZ")
-        self.assertIsNone(focused["state"]["groupId"])
+        self.assertEqual(focused["state"]["groupId"], a["groupId"])
 
         self.update_view({"groupId": a["groupId"]})
         self.focus("000001.SZ")
@@ -504,6 +516,26 @@ class NoteTest(ObservationTestBase):
         with self.assertRaises(CoreError) as unknown:
             self.core.read("note.list", {"securityId": "600000.SH"})
         self.assertEqual(unknown.exception.code, "not-found")
+
+    def test_long_note_pages_fit_the_worker_frame(self) -> None:
+        self.import_codes("imp-long-notes", ["000001"])
+        for index in range(50):
+            self.clock.advance(seconds=1)
+            self.note("000001.SZ", f"{index:02d}" + "笔" * 9998)
+        offset = 0
+        bodies = []
+        while offset < 50:
+            page = self.core.read("note.list", {"securityId": "000001.SZ", "offset": offset, "limit": 50})
+            self.assertLess(len(encode_frame(page)), MAX_FRAME_BYTES)
+            self.assertTrue(page["notes"])
+            bodies.extend(note["body"][:2] for note in page["notes"])
+            offset += len(page["notes"])
+            self.assertEqual(page["more"], offset < 50)
+        self.assertEqual(bodies, [f"{index:02d}" for index in reversed(range(50))])
+        detail = self.detail("000001.SZ")
+        self.assertLess(len(encode_frame(detail)), MAX_FRAME_BYTES)
+        self.assertEqual(detail["noteTotal"], 50)
+        self.assertTrue(detail["moreNotes"])
 
 
 class RealSampleObservationTest(unittest.TestCase):

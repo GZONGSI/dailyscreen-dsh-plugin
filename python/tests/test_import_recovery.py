@@ -110,7 +110,7 @@ class RecoveryTest(unittest.TestCase):
 
     # --- 用例 ---
 
-    def test_large_candidate_queue_and_legacy_browse_receipt_fit_worker_frames(self) -> None:
+    def test_large_workspaces_and_legacy_browse_receipts_fit_worker_frames(self) -> None:
         snapshot = Path(__file__).resolve().parents[2] / "resources" / "securities.json"
         codes = [
             row["security_id"] for row in json.loads(snapshot.read_text(encoding="utf-8"))["securities"]
@@ -142,11 +142,37 @@ class RecoveryTest(unittest.TestCase):
             saved.pop("pendingPosition")
             saved.pop("pendingTotal")
             conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (json.dumps(saved), "large-open"))
+            conn.execute(
+                "INSERT INTO observation_memberships (security_id, group_id)"
+                " SELECT security_id, 'default' FROM candidates"
+            )
             conn.commit()
         reopened = self.worker()
         old_receipt = reopened.request(receipt_frame("large-open"))
         self.assertTrue(old_receipt["ok"], old_receipt)
         self.assertEqual(old_receipt["result"]["result"]["current"]["candidateId"], item["candidateId"])
+
+        view = self.read(reopened, "observation.view")
+        self.assertEqual((view["total"], view["filteredTotal"], len(view["stocks"])), (4000, 4000, 100))
+        later = self.read(reopened, "observation.view", {"offset": 100})
+        self.assertTrue({stock["securityId"] for stock in view["stocks"]}.isdisjoint(
+            stock["securityId"] for stock in later["stocks"]
+        ))
+        location = command_frame("large-focus", "observation.focus", {"securityId": codes[-1]})
+        focus = reopened.request(location)
+        self.assertTrue(focus["ok"], focus)
+        position = focus["result"]["result"]
+        self.assertEqual(position["state"]["currentSecurityId"], codes[-1])
+        self.assertNotIn("stocks", position)
+        reopened.close()
+
+        with closing(sqlite3.connect(self.data_dir / DB_FILENAME)) as conn:
+            legacy = {**position, "stocks": saved["pending"], "groups": view["groups"], "total": 4000}
+            conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (json.dumps(legacy), "large-focus"))
+            conn.commit()
+        restarted = self.worker()
+        self.assertEqual(restarted.request(receipt_frame("large-focus"))["result"]["result"], position)
+        self.assertEqual(restarted.request(location)["result"]["result"], position)
 
     def test_interrupted_before_the_first_batch_resumes_from_the_archived_original(self) -> None:
         sources = [

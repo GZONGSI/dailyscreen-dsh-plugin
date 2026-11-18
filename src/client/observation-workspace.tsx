@@ -19,7 +19,7 @@ import type {
 import { MAX_GROUP_NAME } from '../contracts/api.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
-import { executeCommand, recoverCommand, rejected } from './commands.ts'
+import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
@@ -56,6 +56,7 @@ function sortDirection(current: ObservationSort, column: 'joined' | 'name' | 'co
 
 interface PendingClassify {
   candidateId: string
+  securityId: string
   expectedRevision: number
   requestId: string
 }
@@ -81,7 +82,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [editing, setEditing] = React.useState<ObservationGroup | null>(null)
   const [editName, setEditName] = React.useState('')
   const [deleting, setDeleting] = React.useState<ObservationGroup | null>(null)
-  const [pendingView, setPendingView] = React.useState<{ input: JsonObject; requestId: string } | null>(null)
+  const [pendingView, setPendingView] = React.useState<PendingCommand | null>(null)
+  const [pendingGroup, setPendingGroup] = React.useState<PendingCommand | null>(null)
   const [pendingClassify, setPendingClassify] = React.useState<PendingClassify | null>(null)
   const [pendingOpen, setPendingOpen] = React.useState<PendingOpen | null>(null)
 
@@ -92,6 +94,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const readSeq = React.useRef(0)
   const detailSeq = React.useRef(0)
   const writeRef = React.useRef(false)
+  const opened = React.useRef(0)
 
   const applyView = React.useCallback((next: ObservationView) => {
     viewRef.current = next
@@ -124,11 +127,16 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }, [])
 
-  const load = React.useCallback(async (showSpinner = true, keepError = false): Promise<void> => {
+  const load = React.useCallback(async (
+    showSpinner = true, keepError = false, offset = viewRef.current?.offset ?? 0,
+  ): Promise<void> => {
     const token = ++readSeq.current
     if (showSpinner) setLoading(true)
     try {
-      const next = await api.fetchObservationView()
+      let next = await api.fetchObservationView(offset)
+      if (next.stocks.length === 0 && offset > 0) {
+        next = await api.fetchObservationView(Math.max(0, Math.ceil(next.filteredTotal / next.limit) - 1) * next.limit)
+      }
       if (token !== readSeq.current) return
       applyView(next)
       if (!keepError) setError(null)
@@ -142,6 +150,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
   React.useEffect(() => {
     if (!props.active) return
+    if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
+      opened.current = props.refreshToken
+      setDetailOpen(true)
+    }
     void load()
   }, [props.active, props.refreshToken, load])
 
@@ -165,7 +177,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     retry = false,
   ): Promise<boolean> => {
     const current = viewRef.current
-    if (current === null || writeRef.current) return false
+    if (current === null || writeRef.current || (pendingView !== null && !retry)) return false
     writeRef.current = true
     ++readSeq.current
     ++detailSeq.current
@@ -174,17 +186,15 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setError(null)
     const operation = retry && pendingView !== null
       ? pendingView
-      : { input, requestId: crypto.randomUUID() }
+      : {
+          name: 'observation.update',
+          input: { ...input, expectedRevision: current.navigationRevision },
+          requestId: crypto.randomUUID(),
+        }
     try {
-      const result = await executeCommand(
-        'observation.update',
-        { ...operation.input, expectedRevision: current.navigationRevision },
-        operation.requestId,
-      )
-      const next = api.readObservationView(result)
+      await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       setPendingView(null)
-      applyView(next)
-      await loadDetail(next.state.currentSecurityId)
+      await load(false, false, 'currentSecurityId' in operation.input ? current.offset : 0)
       return true
     } catch (cause) {
       if (rejected(cause)) {
@@ -200,7 +210,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyView, load, loadDetail, pendingView])
+  }, [load, pendingView])
 
   const selectGroup = (group: ObservationGroup | null): void => {
     if (view === null || view.state.groupId === (group?.groupId ?? null)) return
@@ -208,7 +218,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   }
 
   const selectStock = (securityId: string): void => {
-    if (view === null) return
+    if (view === null || busy || pendingView !== null) return
     if (narrow) {
       listScroll.current = listRef.current?.scrollTop ?? 0
       setDetailOpen(true)
@@ -222,66 +232,60 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     void writeView({ sort: nextSort(view.state.sort, column) })
   }
 
-  const createGroup = async (): Promise<void> => {
-    const name = newName.trim()
-    if (!name || busy) return
+  const saveGroup = async (operation: PendingCommand, retry = false): Promise<void> => {
+    if (writeRef.current || (pendingGroup !== null && !retry)) return
+    writeRef.current = true
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
-      await executeCommand('observation.group.create', { name }, crypto.randomUUID())
-      setNewName('')
+      const result = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      setPendingGroup(null)
+      if (operation.name === 'observation.group.create') setNewName('')
+      if (operation.name === 'observation.group.rename') setEditing(null)
+      if (operation.name === 'observation.group.delete') setDeleting(null)
       await load(false)
-      setNotice(`已创建观察组「${name}」。`)
+      if (typeof result.nextStep === 'string') setNotice(result.nextStep)
     } catch (cause) {
-      setError(messageOf(cause))
+      if (rejected(cause)) {
+        setPendingGroup(null)
+        setError(messageOf(cause))
+        await load(false, true)
+      } else {
+        setPendingGroup(operation)
+        setDeleting(null)
+        setError('观察组操作结果未知，可用原请求核对。')
+      }
     } finally {
+      writeRef.current = false
       setBusy(false)
     }
   }
 
-  const renameGroup = async (): Promise<void> => {
-    if (editing === null || busy) return
+  const createGroup = (): void => {
+    const name = newName.trim()
+    if (name && !busy) {
+      void saveGroup({ name: 'observation.group.create', input: { name }, requestId: crypto.randomUUID() })
+    }
+  }
+
+  const renameGroup = (): void => {
     const name = editName.trim()
-    if (!name) return
-    setBusy(true)
-    setError(null)
-    try {
-      await executeCommand(
-        'observation.group.rename',
-        { groupId: editing.groupId, name, expectedRevision: editing.revision },
-        crypto.randomUUID(),
-      )
-      setEditing(null)
-      await load(false)
-      setNotice('观察组已改名。')
-    } catch (cause) {
-      setError(messageOf(cause))
-      await load(false, true)
-    } finally {
-      setBusy(false)
-    }
+    if (editing === null || !name || busy) return
+    void saveGroup({
+      name: 'observation.group.rename',
+      input: { groupId: editing.groupId, name, expectedRevision: editing.revision },
+      requestId: crypto.randomUUID(),
+    })
   }
 
-  const removeGroup = async (): Promise<void> => {
+  const removeGroup = (): void => {
     if (deleting === null || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      await executeCommand(
-        'observation.group.delete',
-        { groupId: deleting.groupId, expectedRevision: deleting.revision },
-        crypto.randomUUID(),
-      )
-      setDeleting(null)
-      await load(false)
-      setNotice('观察组已删除；其他关系、来源、处理记录与笔记保留。')
-    } catch (cause) {
-      setError(messageOf(cause))
-      await load(false, true)
-    } finally {
-      setBusy(false)
-    }
+    void saveGroup({
+      name: 'observation.group.delete',
+      input: { groupId: deleting.groupId, expectedRevision: deleting.revision },
+      requestId: crypto.randomUUID(),
+    })
   }
 
   const openCandidate = async (operation: PendingOpen, retry: boolean): Promise<boolean> => {
@@ -302,7 +306,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         await load(false, true)
       } else {
         setPendingOpen(operation)
-        setError('候选位置已保存，切换到候选失败；可用原请求重试。')
+        setError('候选位置结果未知，可用原请求核对并打开候选。')
       }
       return false
     }
@@ -319,20 +323,21 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }
 
-  const classify = async (retry = false): Promise<void> => {
+  const classify = async (original: PendingClassify | null = null): Promise<void> => {
     const current = detail
-    if (current === null || busy) return
+    const target = original ?? current
+    if (target === null || busy || pendingOpen !== null || (original === null && pendingClassify !== null)) return
+    const operation = original ?? (current !== null && current.state !== 'pending' && current.state !== 'later'
+      ? {
+          candidateId: current.candidateId,
+          securityId: current.securityId,
+          expectedRevision: current.revision,
+          requestId: crypto.randomUUID(),
+        } : null)
     setBusy(true)
     setError(null)
     try {
-      if (current.state !== 'pending' && current.state !== 'later') {
-        const operation = retry && pendingClassify !== null
-          ? pendingClassify
-          : {
-              candidateId: current.candidateId,
-              expectedRevision: current.revision,
-              requestId: crypto.randomUUID(),
-            }
+      if (operation !== null) {
         let result: JsonObject
         try {
           result = await recoverCommand(
@@ -342,7 +347,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               items: [{ candidateId: operation.candidateId, expectedRevision: operation.expectedRevision }],
             },
             operation.requestId,
-            retry && pendingClassify !== null,
+            original !== null,
           )
         } catch (cause) {
           if (rejected(cause)) {
@@ -365,12 +370,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         setPendingClassify(null)
         setNotice('已重新归类，正在打开候选…')
       }
-      const operation = pendingOpen ?? {
-        candidateId: current.candidateId,
-        securityId: current.securityId,
+      await openCandidate({
+        candidateId: target.candidateId,
+        securityId: target.securityId,
         requestId: crypto.randomUUID(),
-      }
-      await openCandidate(operation, retry && pendingOpen !== null)
+      }, false)
     } finally {
       setBusy(false)
     }
@@ -384,6 +388,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   }
 
   const currentId = view?.state.currentSecurityId ?? null
+  const viewBusy = busy || pendingView !== null
+  const groupBusy = busy || pendingGroup !== null
   const showList = !narrow || !detailOpen
   const showDetail = !narrow || detailOpen
   const selectedGroup = view?.groups.find((group) => group.groupId === view.state.groupId) ?? null
@@ -405,7 +411,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
           {notice === null ? null : <span style={note} role="status">{notice}</span>}
           {pendingClassify === null ? null : (
-            <button type="button" style={button(false)} disabled={busy} onClick={() => void classify(true)}>
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void classify(pendingClassify)}>
               用原请求核对归类结果
             </button>
           )}
@@ -418,6 +424,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
             <button type="button" style={button(false)} disabled={busy}
               onClick={() => void writeView({}, true)}>
               核对观察位置回执
+            </button>
+          )}
+          {pendingGroup === null ? null : (
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void saveGroup(pendingGroup, true)}>
+              核对观察组操作回执
             </button>
           )}
           {loading ? <span style={note}>正在读取观察列表…</span> : null}
@@ -434,7 +445,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 <ul style={list}>
                   <li>
                     <button type="button" style={listItem(view?.state.groupId === null)}
-                      disabled={busy}
+                      disabled={viewBusy}
                       onClick={() => selectGroup(null)}>
                       <span style={{ flex: 1 }}>全部观察股票</span>
                       <span style={note}>{view?.total ?? 0} 只</span>
@@ -451,11 +462,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                             aria-label={`重命名观察组 ${group.name}`}
                             value={editName}
                             maxLength={MAX_GROUP_NAME}
-                            disabled={busy}
+                            disabled={groupBusy}
                             onChange={(event) => setEditName(event.target.value)}
                             style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
                           />
-                          <button type="submit" style={button(false)} disabled={busy || !editName.trim()}>
+                          <button type="submit" style={button(false)} disabled={groupBusy || !editName.trim()}>
                             保存组名
                           </button>
                           <button type="button" style={button(false)} disabled={busy} onClick={() => setEditing(null)}>
@@ -465,12 +476,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       ) : (
                         <div style={row}>
                           <button type="button" style={{ ...listItem(view?.state.groupId === group.groupId), flex: 1 }}
-                            disabled={busy}
+                            disabled={viewBusy}
                             onClick={() => selectGroup(group)}>
                             <span style={{ flex: 1 }}>{group.name}{group.isDefault ? '（默认）' : ''}</span>
                             <span style={note}>{group.memberCount} 只</span>
                           </button>
-                          <button type="button" style={button(false)} disabled={busy}
+                          <button type="button" style={button(false)} disabled={groupBusy}
                             aria-label={`重命名 ${group.name}`}
                             onClick={() => {
                               setEditing(group)
@@ -478,7 +489,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                             }}>
                             重命名
                           </button>
-                          <button type="button" style={button(false, true)} disabled={busy}
+                          <button type="button" style={button(false, true)} disabled={groupBusy}
                             aria-label={`删除 ${group.name}`}
                             onClick={() => setDeleting(group)}>
                             删除
@@ -500,11 +511,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     placeholder="新观察组名称"
                     value={newName}
                     maxLength={MAX_GROUP_NAME}
-                    disabled={busy}
+                    disabled={groupBusy}
                     onChange={(event) => setNewName(event.target.value)}
                     style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
                   />
-                  <button type="submit" style={button(false)} disabled={busy || !newName.trim()}>
+                  <button type="submit" style={button(false)} disabled={groupBusy || !newName.trim()}>
                     新建观察组
                   </button>
                 </form>
@@ -513,20 +524,38 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <section style={card} aria-label="观察股票">
                 <div style={cardHeader}>
                   <span style={cardTitle}>{selectedGroup === null ? '全部观察股票' : selectedGroup.name}</span>
-                  <span style={badge('idle')}>{stocks.length} 只</span>
+                  <span style={badge('idle')}>{view?.filteredTotal ?? 0} 只</span>
+                  {narrow && currentId !== null ? (
+                    <button type="button" style={button(false)} disabled={busy}
+                      onClick={() => {
+                        listScroll.current = listRef.current?.scrollTop ?? 0
+                        setDetailOpen(true)
+                      }}>
+                      打开当前观察证券
+                    </button>
+                  ) : null}
                 </div>
+                {view !== null && view.filteredTotal > view.limit ? (
+                  <div style={row}>
+                    <button type="button" style={button(false)} disabled={loading || busy || view.offset === 0}
+                      onClick={() => void load(true, false, Math.max(0, view.offset - view.limit))}>观察上一页</button>
+                    <span style={note}>{view.offset + 1}–{view.offset + stocks.length} / {view.filteredTotal}</span>
+                    <button type="button" style={button(false)} disabled={loading || busy || view.offset + stocks.length >= view.filteredTotal}
+                      onClick={() => void load(true, false, view.offset + view.limit)}>观察下一页</button>
+                  </div>
+                ) : null}
                 <div ref={listRef} data-observation-list style={{ overflow: 'auto', maxHeight: '52vh' }}>
                   <table aria-label="观察股票列表" style={table}>
                     <thead>
                       <tr>
                         <th style={th}>
-                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={busy}
+                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={viewBusy}
                             onClick={() => changeSort('name')}>
                             名称 / 代码{sortDirection(view?.state.sort ?? 'joined', 'name') === null ? '' : sortDirection(view?.state.sort ?? 'joined', 'name') === 'asc' ? ' ↑' : ' ↓'}
                           </button>
                         </th>
                         <th style={th}>
-                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={busy}
+                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={viewBusy}
                             onClick={() => changeSort('code')}>
                             代码{sortDirection(view?.state.sort ?? 'joined', 'code') === 'asc' ? ' ↑' : sortDirection(view?.state.sort ?? 'joined', 'code') === 'desc' ? ' ↓' : ''}
                           </button>
@@ -534,7 +563,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                         <th style={th}>状态</th>
                         <th style={th}>所属组</th>
                         <th style={th}>
-                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={busy}
+                          <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={viewBusy}
                             onClick={() => changeSort('joined')}>
                             加入日期{sortDirection(view?.state.sort ?? 'joined', 'joined') === 'asc' ? ' ↑' : sortDirection(view?.state.sort ?? 'joined', 'joined') === 'desc' ? ' ↓' : ''}
                           </button>
@@ -551,7 +580,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                           style={{ cursor: 'pointer', background: stock.securityId === currentId ? color.surface2 : undefined }}
                         >
                           <td style={td}>
-                            <button type="button" style={{ ...button(false), padding: 0, border: 'none', textAlign: 'left' }}
+                            <button type="button" disabled={viewBusy}
+                              style={{ ...button(false), padding: 0, border: 'none', textAlign: 'left' }}
                               onClick={(event) => {
                                 event.stopPropagation()
                                 selectStock(stock.securityId)
@@ -608,6 +638,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 key={detail.securityId}
                 candidate={detail}
                 busy={busy}
+                classifyBlocked={pendingClassify !== null || pendingOpen !== null}
+                inFilter={view?.inFilter ?? true}
                 onBack={narrow ? backToList : undefined}
                 onReload={() => load(false)}
                 onFeedback={(message, isError) => {

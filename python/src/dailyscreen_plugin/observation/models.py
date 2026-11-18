@@ -16,6 +16,9 @@ from ..protocol import ERR_INVALID_INPUT, ERR_STATE_CONFLICT
 MAX_GROUP_NAME = 30
 MAX_GROUP_IDS = 50
 MAX_GROUP_REVISIONS = 200
+GROUP_PAGE = 200
+STOCK_PAGE = 100
+DEFAULT_SORT = "joined"
 
 OBSERVATION_SORTS = ("joined", "joined_asc", "name", "name_desc", "code", "code_desc")
 
@@ -84,6 +87,15 @@ def normalize_revision(raw: object, label: str = "expectedRevision") -> int:
 
 def normalize_optional_revision(raw: object) -> int | None:
     return None if raw is None else normalize_revision(raw)
+
+
+def page_bounds(payload: dict | None, maximum: int) -> tuple[int, int]:
+    payload = payload or {}
+    offset = normalize_revision(payload.get("offset", 0), "offset")
+    limit = normalize_revision(payload.get("limit", maximum), "limit")
+    if offset > 1_000_000 or not 1 <= limit <= maximum:
+        raise invalid(f"offset 必须在 0..1000000 之间，limit 必须在 1..{maximum} 之间")
+    return offset, limit
 
 
 def normalize_group_revisions(raw: object, group_ids: Iterable[str]) -> dict[str, int]:

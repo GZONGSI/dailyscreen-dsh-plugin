@@ -977,11 +977,6 @@ export async function verifyObservation({ origin, cookie, label, reporter, class
   assert(skipped?.state === 'skipped' && skipped?.groupIds?.length === 2, `${label}：再次待归类时跳到 skipped 并保留两组关系`)
 
   current = await detail()
-  await invoke({
-    name: 'candidate.act',
-    input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
-  })
-  current = await detail()
   const partialLeave = await invoke({
     name: 'observation.leave',
     input: {
@@ -993,14 +988,9 @@ export async function verifyObservation({ origin, cookie, label, reporter, class
   })
   assert(
     partialLeave?.state === 'skipped' && partialLeave.groupIds?.includes(groupB.groupId) && !partialLeave.groupIds.includes(groupA.groupId),
-    `${label}：移出部分组后记为跳过并保留其他组`,
+    `${label}：已跳过证券可以直接移出部分组并保留其他组`,
   )
 
-  current = await detail()
-  await invoke({
-    name: 'candidate.act',
-    input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
-  })
   current = await detail()
   const fullLeave = await invoke({
     name: 'observation.leave',

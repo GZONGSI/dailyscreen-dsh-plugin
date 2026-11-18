@@ -54,15 +54,15 @@ class NoteService:
                     protocol.ERR_NOT_FOUND,
                     f"股票未经导入与识别，不能读取笔记：{security_id}",
                 )
-            notes = store.list_for_security(conn, security_id, limit + 1, offset)
+            notes = store.read_page(conn, security_id, limit, offset)
             total = store.count_for_security(conn, security_id)
         return {
             "securityId": security_id,
-            "notes": notes[:limit],
+            "notes": notes,
             "total": total,
             "offset": offset,
             "limit": limit,
-            "more": len(notes) > limit,
+            "more": offset + len(notes) < total,
         }
 
     def create(

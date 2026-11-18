@@ -5,6 +5,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from ..protocol import MAX_FRAME_BYTES
+from ..transport import encode_frame
+
 
 def _note(row: sqlite3.Row) -> dict[str, Any]:
     return {
@@ -38,6 +41,17 @@ def count_for_security(conn: sqlite3.Connection, security_id: str) -> int:
         "SELECT COUNT(*) AS total FROM notes WHERE security_id = ?", (security_id,)
     ).fetchone()
     return int(row["total"] if row is not None else 0)
+
+
+def read_page(conn: sqlite3.Connection, security_id: str, limit: int, offset: int = 0) -> list[dict[str, Any]]:
+    notes = []
+    remaining = MAX_FRAME_BYTES // 2
+    for entry in list_for_security(conn, security_id, limit, offset):
+        remaining -= len(encode_frame(entry))
+        if remaining < 0:
+            break
+        notes.append(entry)
+    return notes
 
 
 def get(conn: sqlite3.Connection, note_id: str) -> dict[str, Any] | None:

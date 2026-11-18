@@ -17,6 +17,8 @@ import { badge, button, card, cardHeader, color, mono, note, row } from './theme
 export interface ObservationDetailCardProps {
   candidate: CandidateDetail
   busy: boolean
+  classifyBlocked: boolean
+  inFilter: boolean
   onBack?: () => void
   onReload: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void
@@ -42,6 +44,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         <span style={badge(candidateStateTone(candidate.state))}>
           {candidateStateLabel(candidate.state, candidate.viewedAt)}
         </span>
+        {props.inFilter ? null : <span style={badge('idle')}>不在当前观察组</span>}
         <span style={{ flex: 1 }} />
       </div>
 
@@ -60,7 +63,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
           onChanged={props.onReload}
           onFeedback={props.onFeedback}
         />
-        <button type="button" style={button(false)} disabled={props.busy} onClick={props.onClassify}>
+        <button type="button" style={button(false)} disabled={props.busy || props.classifyBlocked} onClick={props.onClassify}>
           {pending ? '去归类' : '重新归类'}
         </button>
         <span style={{ flex: 1 }} />

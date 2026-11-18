@@ -64,7 +64,8 @@ function DailyScreenPanel(): React.ReactElement {
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const [tab, setTab] = React.useState<Tab>('import')
-  const [epoch, setEpoch] = React.useState(0)
+  const [candidateEpoch, setCandidateEpoch] = React.useState(0)
+  const [observationEpoch, setObservationEpoch] = React.useState(0)
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   const [query, setQuery] = React.useState('')
@@ -175,6 +176,7 @@ function DailyScreenPanel(): React.ReactElement {
     target: 'queue' | 'observation',
     retry = false,
   ): Promise<void> => {
+    if (searching || (pendingOpen !== null && !retry)) return
     const operation = retry && pendingOpen !== null
       ? pendingOpen
       : { item, target, requestId: crypto.randomUUID() }
@@ -198,7 +200,8 @@ function DailyScreenPanel(): React.ReactElement {
       }
       setPendingOpen(null)
       setTab(operation.target)
-      setEpoch((value) => value + 1)
+      if (operation.target === 'queue') setCandidateEpoch((value) => value + 1)
+      else setObservationEpoch((value) => value + 1)
       setSearch(null)
     } catch (cause) {
       if (rejected(cause)) {
@@ -286,11 +289,11 @@ function DailyScreenPanel(): React.ReactElement {
                   </span>
                   {item.observed ? <span style={badge('ok')}>在观察组</span> : <span style={note}>未观察</span>}
                   <span style={{ flex: 1 }} />
-                  <button type="button" style={button(false)} disabled={searching}
+                  <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
                     onClick={() => void openSearchResult(item, 'queue')}>
                     打开候选
                   </button>
-                  <button type="button" style={button(false)} disabled={searching || !item.observed}
+                  <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
                     onClick={() => void openSearchResult(item, 'observation')}>
                     打开观察
                   </button>
@@ -313,15 +316,15 @@ function DailyScreenPanel(): React.ReactElement {
       />
       <CandidateWorkspace
         active={tab === 'queue'}
-        refreshToken={epoch}
+        refreshToken={candidateEpoch}
         onGoImport={() => setTab('import')}
       />
       <ObservationWorkspace
         active={tab === 'observation'}
-        refreshToken={epoch}
+        refreshToken={observationEpoch}
         onOpenCandidate={() => {
           setTab('queue')
-          setEpoch((value) => value + 1)
+          setCandidateEpoch((value) => value + 1)
         }}
       />
 

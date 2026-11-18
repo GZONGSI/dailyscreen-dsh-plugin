@@ -417,22 +417,29 @@ export interface ObservationStock {
   viewedAt: string | null
 }
 
-/** `GET /dailyscreen/api/observation` 与 `observation.*` 的公共视图。 */
+/** `GET /dailyscreen/api/observation` 的当前列表页。 */
 export interface ObservationView {
   groups: ObservationGroup[]
+  groupTotal: number
   stocks: ObservationStock[]
   /** 全部观察股票（按证券去重）的数量，不受当前组筛选影响。 */
   total: number
+  filteredTotal: number
+  offset: number
+  limit: number
+  inFilter: boolean
   state: ObservationViewState
   navigationRevision: number
   nextStep: string
-  /** 跨工作区打开时标记目标证券。 */
-  focusedSecurityId?: string
 }
+
+export const OBSERVATION_STOCK_PAGE = 100
+export const OBSERVATION_GROUP_PAGE = 200
 
 /** `GET /dailyscreen/api/observation/groups` 的响应。 */
 export interface ObservationGroupsResponse {
   groups: ObservationGroup[]
+  total: number
   nextStep: string
 }
 

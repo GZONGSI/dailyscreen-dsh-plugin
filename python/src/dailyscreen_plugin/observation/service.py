@@ -35,7 +35,9 @@ from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
 from .models import (
+    GROUP_PAGE,
     MAX_SEARCH_ROWS,
+    STOCK_PAGE,
     normalize_group_ids,
     normalize_group_revisions,
     normalize_id,
@@ -44,6 +46,7 @@ from .models import (
     normalize_query,
     normalize_revision,
     normalize_sort,
+    page_bounds,
     stale,
 )
 
@@ -58,6 +61,10 @@ COMMAND_UPDATE = "observation.update"
 COMMAND_FOCUS = "observation.focus"
 
 ALL_GROUPS = "all"
+
+
+def public_view_position(result: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in result.items() if key not in ("groups", "stocks", "total")}
 
 
 def _group_filter(raw: object) -> str | None:
@@ -82,17 +89,20 @@ class ObservationService:
     # --- 读取 ---
 
     def read_groups(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        offset, limit = page_bounds(payload, GROUP_PAGE)
         with self._storage.transaction(read_only=True) as conn:
             groups = store.groups(conn)
         return {
-            "groups": groups,
+            "groups": groups[offset : offset + limit],
+            "total": len(groups),
             "nextStep": "新建一个观察组，或在候选归类里把股票加入观察。" if not groups else "选择一个观察组查看成员。",
         }
 
     def read_view(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        offset, limit = page_bounds(payload, STOCK_PAGE)
         with self._storage.transaction(read_only=True) as conn:
             state = store.view_state(conn)
-            return self._view(conn, state)
+            return self._view(conn, state, offset, limit)
 
     def search(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         query = normalize_query((payload or {}).get("query"))
@@ -172,13 +182,17 @@ class ObservationService:
                         state["currentSecurityId"] = None
                     else:
                         state["currentSecurityId"] = security_id
-            if state["currentSecurityId"] is not None and not self._visible(
-                conn, state, state["currentSecurityId"]
-            ):
-                state["currentSecurityId"] = None
+            current = state["currentSecurityId"]
+            if current is not None:
+                memberships = store.membership_ids(conn, current)
+                if not memberships or (
+                    "groupId" in payload and state["groupId"] is not None and state["groupId"] not in memberships
+                ):
+                    state["currentSecurityId"] = None
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            result = self._view(conn, state)
+            result = self._position(state)
+            result["nextStep"] = "已保存观察位置。"
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_UPDATE, result, now)
             return result
 
@@ -195,14 +209,12 @@ class ObservationService:
             if not store.membership_ids(conn, security_id):
                 raise DomainError(protocol.ERR_NOT_FOUND, f"股票不在观察组中：{security_id}")
             state = store.view_state(conn)
-            if state["groupId"] is not None and state["groupId"] not in store.membership_ids(conn, security_id):
-                # 目标不在当前组时切到汇总视图，保证详情真的能看到目标；排序保持不变。
-                state["groupId"] = None
             state["currentSecurityId"] = security_id
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now))
-            result = self._view(conn, state)
+            result = self._position(state)
             result["focusedSecurityId"] = security_id
+            result["nextStep"] = "已定位观察证券。"
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_FOCUS, result, now)
             return result
 
@@ -282,7 +294,6 @@ class ObservationService:
             changed = False
             if state["groupId"] == group_id:
                 state["groupId"] = None
-                state["navigationRevision"] += 1
                 changed = True
             if state["currentSecurityId"] is not None and not store.membership_ids(
                 conn, state["currentSecurityId"]
@@ -290,6 +301,7 @@ class ObservationService:
                 state["currentSecurityId"] = None
                 changed = True
             if changed:
+                state["navigationRevision"] += 1
                 store.save_view_state(conn, state, utc_stamp(now))
             result = {
                 "requestId": request_id,
@@ -514,7 +526,16 @@ class ObservationService:
             return False
         return state["groupId"] is None or state["groupId"] in memberships
 
-    def _view(self, conn: sqlite3.Connection, state: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _position(state: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "state": {key: state[key] for key in ("groupId", "sort", "currentSecurityId")},
+            "navigationRevision": state["navigationRevision"],
+        }
+
+    def _view(
+        self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int
+    ) -> dict[str, Any]:
         if state["groupId"] is not None and store.group(conn, state["groupId"]) is None:
             state["groupId"] = None
         stocks = store.observed_stocks(conn, state["groupId"])
@@ -524,24 +545,23 @@ class ObservationService:
             row["code"] = code
             row["exchange"] = exchange
             row["name"] = names.get(row["securityId"], "")
-        stocks = _sorted(stocks, state["sort"])
-        for row in stocks:
+        page = _sorted(stocks, state["sort"])[offset : offset + limit]
+        for row in page:
             row.pop("joinOrder", None)
-        if state["currentSecurityId"] is not None and not self._visible(
-            conn, state, state["currentSecurityId"]
-        ):
+        current = state["currentSecurityId"]
+        if current is not None and not store.membership_ids(conn, current):
             state["currentSecurityId"] = None
         groups = store.groups(conn)
         return {
-            "groups": groups,
-            "stocks": stocks,
+            **self._position(state),
+            "groups": groups[:GROUP_PAGE],
+            "groupTotal": len(groups),
+            "stocks": page,
             "total": len(store.observed_ids(conn)),
-            "state": {
-                "groupId": state["groupId"],
-                "sort": state["sort"],
-                "currentSecurityId": state["currentSecurityId"],
-            },
-            "navigationRevision": state["navigationRevision"],
+            "filteredTotal": len(stocks),
+            "offset": offset,
+            "limit": limit,
+            "inFilter": current is not None and self._visible(conn, state, current),
             "nextStep": _next_step(groups, stocks),
         }
 

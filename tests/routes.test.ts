@@ -174,11 +174,13 @@ test('观察与证券查找读取路由保持只读并校验参数', async () =>
   reads.length = 0
   const groups = await fetch(url('/observation/groups'))
   assert.equal(groups.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'observation.groups', input: undefined })
+  assert.deepEqual(reads.at(-1), { kind: 'observation.groups', input: { offset: 0, limit: 200 } })
 
-  const view = await fetch(url('/observation'))
+  const view = await fetch(url('/observation?offset=100&limit=50'))
   assert.equal(view.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'observation.view', input: undefined })
+  assert.deepEqual(reads.at(-1), { kind: 'observation.view', input: { offset: 100, limit: 50 } })
+  assert.equal((await fetch(url('/observation?limit=101'))).status, 400)
+  assert.equal((await fetch(url('/observation/groups?offset=-1'))).status, 400)
 
   const search = await fetch(url('/search?q=%E5%B9%B3%E5%AE%89&limit=5'))
   assert.equal(search.status, 200)

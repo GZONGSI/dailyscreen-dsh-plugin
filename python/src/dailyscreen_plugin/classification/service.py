@@ -664,7 +664,7 @@ class ClassificationService:
         names = self._catalog.names_for([candidate["securityId"]])
         groups = observation_store.groups_for_security(conn, candidate["securityId"])
         notes_total = note_store.count_for_security(conn, candidate["securityId"])
-        notes = note_store.list_for_security(conn, candidate["securityId"], NOTE_PAGE, 0)
+        notes = note_store.read_page(conn, candidate["securityId"], NOTE_PAGE)
         base = self._base_view(
             candidate,
             selections=selections,
@@ -694,7 +694,7 @@ class ClassificationService:
             "noteTotal": notes_total,
             "notesOffset": 0,
             "notesLimit": NOTE_PAGE,
-            "moreNotes": notes_total > NOTE_PAGE,
+            "moreNotes": notes_total > len(notes),
             "selections": selections[offset : offset + DETAIL_PAGE],
             "sources": sources,
             "history": history[:DETAIL_PAGE],

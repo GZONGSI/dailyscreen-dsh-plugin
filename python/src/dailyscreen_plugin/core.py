@@ -48,6 +48,7 @@ from .notes.service import (
     NoteService,
 )
 from .observation.service import (
+    public_view_position,
     COMMAND_FOCUS as OBSERVATION_FOCUS,
     COMMAND_GROUP_CREATE as OBSERVATION_GROUP_CREATE,
     COMMAND_GROUP_DELETE as OBSERVATION_GROUP_DELETE,
@@ -284,6 +285,8 @@ class Core:
             return public_import_result(result)
         if row["commandName"] in (CANDIDATE_VIEW, CANDIDATE_FILTER, CANDIDATE_NAVIGATE, CANDIDATE_RESTART):
             return public_browse_result(result)
+        if row["commandName"] in (OBSERVATION_UPDATE, OBSERVATION_FOCUS):
+            return public_view_position(result)
         return result
 
     @staticmethod

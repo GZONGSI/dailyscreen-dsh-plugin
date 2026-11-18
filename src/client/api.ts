@@ -156,13 +156,32 @@ export async function fetchCandidate(candidateId: string, offset = 0): Promise<C
 
 /** 观察组列表（含成员数量与组版本）。 */
 export async function fetchObservationGroups(): Promise<ObservationGroupsResponse> {
-  return readJson<ObservationGroupsResponse>(await request('/observation/groups'), '/observation/groups')
+  const first = await fetchObservationGroupPage(0)
+  const groups = [...first.groups]
+  let total = first.total
+  while (groups.length < total) {
+    const page = await fetchObservationGroupPage(groups.length)
+    if (page.groups.length === 0) break
+    groups.push(...page.groups)
+    total = page.total
+  }
+  return { ...first, groups, total }
+}
+
+async function fetchObservationGroupPage(offset: number): Promise<ObservationGroupsResponse> {
+  return readJson<ObservationGroupsResponse>(
+    await request(`/observation/groups?offset=${offset}`), '/observation/groups',
+  )
 }
 
 /** 观察工作表：组、按证券去重的列表与已保存的浏览位置。 */
-export async function fetchObservationView(): Promise<ObservationView> {
-  const body = await readJson<ObservationView>(await request('/observation'), '/observation')
-  return readObservationView(body as unknown as JsonObject)
+export async function fetchObservationView(offset = 0): Promise<ObservationView> {
+  const body = await readJson<ObservationView>(await request(`/observation?offset=${offset}`), '/observation')
+  const view = readObservationView(body)
+  if (view.groupTotal > view.groups.length) {
+    return { ...view, groups: (await fetchObservationGroups()).groups }
+  }
+  return view
 }
 
 /** 按名称或代码查找已导入证券；只读，不改变任何工作区的位置。 */
@@ -178,8 +197,7 @@ export async function fetchNotes(securityId: string, offset: number, limit = 20)
 }
 
 /** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */
-export function readObservationView(result: JsonObject): ObservationView {
-  const candidate = result as unknown as ObservationView
+function readObservationView(candidate: ObservationView): ObservationView {
   if (
     !Array.isArray(candidate?.groups) ||
     !Array.isArray(candidate?.stocks) ||

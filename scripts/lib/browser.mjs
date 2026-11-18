@@ -1205,6 +1205,18 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const secondGroup = `浏览器第二组-${obsStamp}`
       const noteBody = `浏览器笔记 ${obsStamp}\n第二行`
       const editedNote = `浏览器笔记 ${obsStamp}\n已编辑`
+      const dropCommittedResponse = (name) => evaluate(`(() => {
+        const original = window.fetch
+        window.fetch = async (...args) => {
+          const response = await original.apply(window, args)
+          if (String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body &&
+              JSON.parse(args[1].body).command.name === ${JSON.stringify(name)} && response.ok) {
+            window.fetch = original
+            throw new Error('已提交，响应丢失')
+          }
+          return response
+        }
+      })()`)
       const setObsInput = (selector, value) =>
         evaluate(`(() => {
           const element = document.querySelector(${JSON.stringify(selector)})
@@ -1354,22 +1366,39 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：加入观察对话框读到可用观察组`)
       assert((await setGroupInDialog('默认观察组', false)) === 'set', `${label}：不把候选加入默认组`)
       assert((await setGroupInDialog(renamedGroup, true)) === 'set', `${label}：勾选观察组 ${renamedGroup}`)
+      const observationStart = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
+      await dropCommittedResponse('observation.observe')
       assert((await clickExact('确认并完成归类')) === 'clicked', `${label}：确认加入观察并完成归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'observed', 30_000)) === true,
         `${label}：正式详情读回 observed 与观察组`)
+      assert((await waitForText('用原请求核对结果', 30_000)) === true &&
+        (await clickDialog('确认并完成归类')) === 'disabled' &&
+        (await clickDialog('用原请求核对结果')) === 'clicked',
+      `${label}：加入观察响应丢失后只允许按原请求恢复`)
       assert((await poll(() => evaluate("document.body.innerText.includes('已加入或保留观察')"), 30_000)) === true,
         `${label}：界面显示加入观察的完成提示`)
+      assert((await poll(async () => {
+        const current = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
+        return current.navigationRevision === observationStart.navigationRevision + 1 &&
+          (current.ended || current.current?.candidateId !== sampleFirst.securityId)
+      }, 30_000)) === true, `${label}：按原回执完成观察归类后只前进一步`)
+
+      await setObsInput('input[aria-label="查找已导入股票"]', sampleFirstCode)
+      await evaluate("document.querySelector('button[aria-label=\"查找证券\"]')?.click()")
+      assert((await poll(async () => (await clickExact('打开候选')) === 'clicked', 15_000)) === true &&
+        (await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
+      `${label}：已观察候选无需重新归类即可打开移出观察组`)
 
       assert((await clickExact('观察')) === 'clicked', `${label}：处理完成后切到观察工作区`)
       assert((await poll(() => evaluate(`document.querySelector(${JSON.stringify('[data-security-id="' + sampleFirst.securityId + '"]')}) !== null`), 30_000)) === true,
         `${label}：按证券去重的观察列表包含 ${sampleFirstCode}`)
-      const observationRow = evaluate(`(() => {
+      const observationRow = () => evaluate(`(() => {
         const row = document.querySelector(${JSON.stringify('[data-security-id="' + sampleFirst.securityId + '"]')})
         if (row === null) return 'missing'
         row.click()
         return 'clicked'
       })()`)
-      assert((await observationRow) === 'clicked', `${label}：点选观察股票打开详情`)
+      assert((await observationRow()) === 'clicked', `${label}：点选观察股票打开详情`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]') !== null"), 30_000)) === true,
         `${label}：观察详情加载共用个股资料`)
 
@@ -1378,14 +1407,22 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：新增笔记对话框打开`)
       assert((await setObsTextArea('textarea[aria-label="笔记内容"]', noteBody)) === noteBody,
         `${label}：笔记正文可输入多行`)
+      const beforeNoteSave = await httpCandidate(sampleFirst)
+      await dropCommittedResponse('note.create')
       await evaluate(`(() => {
         const area = document.querySelector('textarea[aria-label="笔记内容"]')
         area?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
       })()`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).notes?.[0]?.body === noteBody, 30_000)) === true,
         `${label}：Ctrl+Enter 保存后候选详情读回同一条笔记`)
+      assert((await waitForText('用原请求核对保存结果', 30_000)) === true &&
+        (await clickDialog('保存笔记')) === 'disabled' &&
+        (await clickDialog('用原请求核对保存结果')) === 'clicked',
+      `${label}：笔记响应丢失后保留原请求并禁用再次保存`)
       assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"新增笔记\\\"]') === null"), 30_000)) === true,
         `${label}：保存后新增笔记对话框关闭`)
+      assert((await httpCandidate(sampleFirst)).noteTotal === beforeNoteSave.noteTotal + 1,
+        `${label}：核对原回执后只新增一条笔记`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]') !== null"), 30_000)) === true,
         `${label}：保存后观察详情完成刷新`)
       assert((await clickObsRetry('查看全部笔记')) === 'clicked', `${label}：可以打开全部笔记`)
@@ -1448,6 +1485,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await closeTopDialogRetry()) === true, `${label}：冲突处理后关闭全部笔记面板`)
 
       // 工作台级查找：打开观察详情显式定位，且保留观察位置。
+      assert((await clickObsWorkspace(secondGroup, true)) === 'clicked', `${label}：先切到不包含目标股票的观察组`)
+      const crossGroupView = await poll(async () => {
+        const view = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
+        return view?.state?.groupId && view.filteredTotal === 0 ? view : null
+      }, 15_000)
+      assert(crossGroupView !== null, `${label}：工作区已保存空组筛选`)
+      await session.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId)
       assert((await evaluate("document.querySelector('input[aria-label=\\\"查找已导入股票\\\"]') !== null")) === true,
         `${label}：工作台提供按名称或代码查找入口`)
       assert((await setObsInput('input[aria-label="查找已导入股票"]', sampleFirstCode)) === sampleFirstCode,
@@ -1457,10 +1501,22 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"证券查找结果\\\"]') !== null"), 30_000)) === true,
         `${label}：查找结果显示已导入证券`)
       assert((await clickExact('打开观察')) === 'clicked', `${label}：从查找结果打开观察详情`)
-      assert((await poll(() => evaluate("document.body.innerText.includes('观察详情')"), 30_000)) === true,
-        `${label}：查找后切到观察详情并定位目标`)
+      assert((await poll(() => evaluate(`document.querySelector('section[aria-label="观察详情"]')?.innerText.includes(${JSON.stringify(sampleFirstCode)}) &&
+        document.body.innerText.includes('返回观察列表')`), 30_000)) === true,
+        `${label}：窄面板从查找直接定位观察详情`)
+      const crossGroupResult = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
+      assert(crossGroupResult.state.groupId === crossGroupView?.state.groupId &&
+        crossGroupResult.state.sort === crossGroupView?.state.sort && !crossGroupResult.inFilter &&
+        crossGroupResult.state.currentSecurityId === sampleFirst.securityId,
+      `${label}：跨组定位保留筛选与排序`)
+      await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId)
+      assert((await poll(() => evaluate("document.querySelector('[data-observation-list]') !== null"), 15_000)) === true,
+        `${label}：恢复宽面板列表`)
+      assert((await clickObsWorkspace('全部观察股票', true)) === 'clicked', `${label}：恢复汇总视图`)
 
-      assert((await clickObs('调整观察关系')) === 'clicked', `${label}：观察详情可以调整多组归属`)
+      const editGroups = await clickObsRetry('调整观察关系')
+      assert(editGroups === 'clicked', `${label}：观察详情可以调整多组归属（${editGroups}）`)
+      if (editGroups !== 'clicked') throw new Error(`${label}：观察详情尚未恢复可操作`)
       assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"调整观察关系\\\"]') !== null"), 30_000)) === true,
         `${label}：调整观察关系对话框打开`)
       assert((await poll(() => evaluate(`document.querySelector('[role=dialog][aria-label="调整观察关系"]')?.innerText.includes(${JSON.stringify(secondGroup)}) ?? false`), 30_000)) === true,
@@ -1481,14 +1537,31 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：调整观察关系没有改变候选处理状态`)
 
       // 观察详情「重新归类」→ 候选工作区；再次打开观察显示「去归类」。
+      await dropCommittedResponse('candidate.act')
       assert((await clickObs('重新归类')) === 'clicked', `${label}：观察详情可以重新归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'pending', 30_000)) === true,
         `${label}：重新归类把候选送回待归类并保留观察组`)
+      assert((await waitForText('用原请求核对归类结果', 30_000)) === true, `${label}：重新归类已提交但响应丢失`)
+      const clearObservation = await requestJson(origin, '/dailyscreen/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `browser-observation-other-${obsStamp}`,
+          command: { name: 'observation.update', input: { currentSecurityId: null } },
+        }),
+      }, cookie)
+      assert(clearObservation.status === 200 && (await clickObsWorkspace('刷新')) === 'clicked' &&
+        (await poll(() => evaluate("document.querySelector('section[aria-label=\"没有观察详情\"]') !== null"), 15_000)) === true,
+      `${label}：核对前刷新到其他入口保存的空位置`)
+      assert((await clickObsWorkspace('用原请求核对归类结果')) === 'clicked', `${label}：按原身份核对重新归类`)
       assert((await poll(() => workspaceVisible('候选筛选'), 30_000)) === true,
         `${label}：重新归类后切到候选工作区`)
+      assert((await poll(async () => (await currentCard())?.includes(sampleFirstCode), 30_000)) === true,
+        `${label}：原请求核对后打开原证券`)
       assert((await clickExact('观察')) === 'clicked', `${label}：再次切到观察工作区`)
       assert((await poll(() => workspaceVisible('观察工作区'), 30_000)) === true,
         `${label}：观察工作区成为可见页签`)
+      assert((await poll(async () => (await observationRow()) === 'clicked', 15_000)) === true,
+        `${label}：重新选中观察股票`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]')?.innerText.includes('去归类') ?? false"), 30_000)) === true,
         `${label}：待归类证券的观察详情显示「去归类」`)
       assert((await clickObs('去归类')) === 'clicked', `${label}：从观察详情进入候选归类`)
@@ -1536,6 +1609,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const button = section === null ? undefined : [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes('名称 / 代码'))
         return button !== undefined && !button.disabled
       })()`), 15_000)) === true, `${label}：观察排序入口恢复可点`)
+      await dropCommittedResponse('observation.update')
       assert((await clickObsWorkspace('名称 / 代码', true)) === 'clicked', `${label}：按名称排序`)
       const sortedView = await poll(async () => {
         const body = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
@@ -1543,6 +1617,20 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }, 30_000)
       assert(sortedView !== null, `${label}：排序由服务端保存`)
       if (sortedView === null) throw new Error(`${label}：观察排序没有保存，无法继续核对恢复`)
+      const sortedLabel = sortedView.state.sort === 'name' ? '名称 / 代码 ↑' : '名称 / 代码 ↓'
+      assert((await waitForText('核对观察位置回执', 30_000)) === true &&
+        (await clickObsWorkspace('刷新')) === 'clicked' &&
+        (await poll(() => evaluate(`document.querySelector('[aria-label="观察股票"]')?.innerText.includes(${JSON.stringify(sortedLabel)})`), 15_000)) === true,
+      `${label}：断链后刷新读回已提交的观察修订`)
+      assert((await clickObsWorkspace('核对观察位置回执')) === 'clicked' &&
+        (await poll(() => evaluate(`(() => {
+          const panel = document.querySelector('[aria-label="观察筛选"]')
+          return panel !== null && !panel.innerText.includes('核对观察位置回执') &&
+            panel.querySelector('[role="alert"]') === null
+        })()`), 15_000)) === true,
+      `${label}：刷新后仍能核对原观察位置回执`)
+      assert((await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.navigationRevision === sortedView.navigationRevision,
+        `${label}：核对观察位置没有重复写入`)
       await requestJson(origin, '/dailyscreen/api/retry', { method: 'POST' }, cookie)
       assert((await clickObsWorkspace('刷新')) === 'clicked', `${label}：重开 worker 后刷新观察工作区`)
       const restoredObservation = await poll(async () => {

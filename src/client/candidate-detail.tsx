@@ -32,6 +32,7 @@ export interface CandidateDetailCardProps {
   onBack?: () => void
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
+  onObservationSaved: (message: string) => Promise<void>
   /** 观察动作的结果与错误回到工作台提示区。 */
   onFeedback: (message: string, error?: boolean) => void
 }
@@ -109,12 +110,6 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             >
               暂不关注
             </button>
-            <ObservationActions
-              candidate={candidate}
-              disabled={props.busy || props.navigationBusy}
-              onChanged={props.onReload}
-              onFeedback={props.onFeedback}
-            />
           </>
         ) : (
           <button
@@ -126,6 +121,13 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             重新归类
           </button>
         )}
+        <ObservationActions
+          candidate={candidate}
+          disabled={props.busy || props.navigationBusy}
+          onChanged={props.onReload}
+          onFeedback={props.onFeedback}
+          onSaved={props.onObservationSaved}
+        />
         <span style={{ flex: 1 }} />
         <button
           type="button"

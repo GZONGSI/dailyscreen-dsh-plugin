@@ -12,7 +12,7 @@ import type { Note } from '../contracts/api.ts'
 import { MAX_NOTE_CHARS } from '../contracts/api.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
-import { executeCommand, rejected } from './commands.ts'
+import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { formatTime } from './security-detail.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
@@ -25,11 +25,8 @@ interface Editor {
   revision: number
 }
 
-interface PendingWrite {
+interface PendingWrite extends PendingCommand {
   kind: 'save' | 'delete'
-  requestId: string
-  noteId: string | null
-  body: string
 }
 
 export interface NoteSectionProps {
@@ -107,7 +104,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   }
 
   const close = (target: 'surface' | 'editor'): void => {
-    if (flight.current || busy) return
+    if (flight.current || busy || pending !== null) return
     if (dirty) {
       setClosing(target)
       return
@@ -144,7 +141,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   }
 
   const save = async (retry = false): Promise<void> => {
-    if (flight.current || editor === null) return
+    if (flight.current || editor === null || (pending !== null && !retry)) return
     if (!draft.trim()) {
       setError('笔记内容不能为空')
       return
@@ -153,15 +150,17 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setBusy(true)
     setError(null)
     setNotice(null)
-    const requestId = retry && pending?.kind === 'save' ? pending.requestId : crypto.randomUUID()
+    const body = draft.slice(0, MAX_BODY)
+    const operation: PendingWrite = retry && pending?.kind === 'save' ? pending : {
+      kind: 'save',
+      name: editor.id === null ? 'note.create' : 'note.update',
+      input: editor.id === null
+        ? { securityId: props.securityId, body }
+        : { noteId: editor.id, body, expectedRevision: editor.revision },
+      requestId: crypto.randomUUID(),
+    }
     try {
-      const result = editor.id === null
-        ? await executeCommand('note.create', { securityId: props.securityId, body: draft.slice(0, MAX_BODY) }, requestId)
-        : await executeCommand(
-            'note.update',
-            { noteId: editor.id, body: draft.slice(0, MAX_BODY), expectedRevision: editor.revision },
-            requestId,
-          )
+      const result = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       const saved = result.note as unknown as Note | undefined
       if (saved !== undefined) {
         setOlder((values) => values.map((item) => item.noteId === saved.noteId ? saved : item))
@@ -174,12 +173,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       setNotice('笔记已保存；归类状态与观察关系保持不变。')
       await props.onChanged()
     } catch (cause) {
-      setPending(rejected(cause) ? null : {
-        kind: 'save',
-        requestId,
-        noteId: editor.id,
-        body: draft,
-      })
+      setPending(rejected(cause) ? null : operation)
       setConflict(cause instanceof ApiFailure && cause.code === 'state-conflict')
       setError(
         rejected(cause)
@@ -193,25 +187,25 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   }
 
   const remove = async (retry = false): Promise<void> => {
-    if (flight.current || deleting === null) return
+    if (flight.current || deleting === null || (pending !== null && !retry)) return
     flight.current = true
     setBusy(true)
     setError(null)
-    const requestId = retry && pending?.kind === 'delete' ? pending.requestId : crypto.randomUUID()
+    const operation: PendingWrite = retry && pending?.kind === 'delete' ? pending : {
+      kind: 'delete',
+      name: 'note.delete',
+      input: { noteId: deleting.noteId, expectedRevision: deleting.revision },
+      requestId: crypto.randomUUID(),
+    }
     try {
-      await executeCommand('note.delete', { noteId: deleting.noteId, expectedRevision: deleting.revision }, requestId)
+      await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       setOlder((values) => values.filter((item) => item.noteId !== deleting.noteId))
       setPending(null)
       setDeleting(null)
       setNotice('笔记已删除；归类状态与观察关系保持不变。')
       await props.onChanged()
     } catch (cause) {
-      setPending(rejected(cause) ? null : {
-        kind: 'delete',
-        requestId,
-        noteId: deleting.noteId,
-        body: '',
-      })
+      setPending(rejected(cause) ? null : operation)
       setError(
         rejected(cause)
           ? messageOf(cause)
@@ -233,7 +227,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           rows={7}
           maxLength={MAX_BODY}
           value={draft}
-          disabled={busy}
+          disabled={busy || pending !== null}
           onChange={(event) => setDraft(event.target.value)}
           onCompositionStart={() => {
             composing.current = true
@@ -290,12 +284,12 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
         <button
           type="button"
           style={button(false)}
-          disabled={busy}
+          disabled={busy || pending !== null}
           onClick={() => close(surface === 'new' ? 'surface' : 'editor')}
         >
           取消编辑
         </button>
-        <button type="button" style={button(true)} disabled={busy || !draft.trim()} onClick={() => void save()}>
+        <button type="button" style={button(true)} disabled={busy || pending !== null || !draft.trim()} onClick={() => void save()}>
           {busy ? '正在保存…' : editor.id === null ? '保存笔记' : '保存修改'}
         </button>
       </div>
@@ -399,7 +393,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
               <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
               <span style={note}>{props.name} · {props.code} · 同股跨导入日期共用</span>
               <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} disabled={busy} aria-label="关闭笔记"
+              <button type="button" style={button(false)} disabled={busy || pending !== null} aria-label="关闭笔记"
                 onClick={() => close('surface')}>
                 关闭
               </button>
@@ -447,14 +441,14 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
               </button>
             ) : null}
             <div style={{ ...row, justifyContent: 'flex-end' }}>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => {
+              <button type="button" style={button(false)} disabled={busy || pending !== null} onClick={() => {
                 setDeleting(null)
                 setError(null)
                 setPending(null)
               }}>
                 取消
               </button>
-              <button type="button" style={button(false, true)} disabled={busy} onClick={() => void remove()}>
+              <button type="button" style={button(false, true)} disabled={busy || pending !== null} onClick={() => void remove()}>
                 {busy ? '正在删除…' : '确认删除这条笔记'}
               </button>
             </div>

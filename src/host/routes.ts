@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
+import { API_PREFIX, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
@@ -235,13 +235,21 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
 
   if (path === OBSERVATION_GROUPS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('observation.groups'))
+    const input = {
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', OBSERVATION_GROUP_PAGE, 1, OBSERVATION_GROUP_PAGE),
+    }
+    writeJson(res, 200, await runtime.read('observation.groups', input))
     return
   }
 
   if (path === OBSERVATION_VIEW_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('observation.view'))
+    const input = {
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', OBSERVATION_STOCK_PAGE, 1, OBSERVATION_STOCK_PAGE),
+    }
+    writeJson(res, 200, await runtime.read('observation.view', input))
     return
   }
 
