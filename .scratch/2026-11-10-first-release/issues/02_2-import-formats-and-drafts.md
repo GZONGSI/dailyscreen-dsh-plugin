@@ -125,11 +125,11 @@
 
 **界面验收**（隔离 Web 宿主 + 真实浏览器，插件 0.2.1）：
 
-1. 通过导入页的文件输入加入这份 XLSX，提交后批次状态为 `awaiting_selection`，错误码 `ambiguous-code-column`，批次保留原导入日 2026-11-18。
+1. 通过插件同源暂存接口提交这份 XLSX 的原字节（Web 回放脚本的正式 HTTP 入口），随后在导入页打开该批次、在界面选列。该步不是原生文件控件的选择；0.2.2 的 Web 与 Electron 38 行样本回放已用文件控件/原生「打开」对话框覆盖文件入口。
 2. 点开该批次，界面给出两个选项：`代码列「A股代码」· 2905 个形似代码的值，占比 100%` 与 `代码列「B股代码」· 33 个形似代码的值，占比 100%`。
 3. 点 `A股代码` 在原批次发布；发布计数 `declared 2905 / parsed 2905 / unique 2905 / recognized 2894 / skipped 11 / new 2877`，读法记录 `sheet=A股列表 / code_column=A股代码 / column_index=4`。
 4. 逐股明细第 2 行 `000001 平安银行`、第 3 行 `000002 万  科Ａ`、第 4 行 `000006 深振业Ａ`、第 5 行 `000007 全新好`、第 6 行 `000008 神州高铁`；确认后 `selection=null`，批次标题变为「已发布」。
 
-**证据**：`.local/acceptance/web-szse-report.json`、`.local/acceptance/web-szse-01-awaiting.png`、`.local/acceptance/web-szse-02-published.png`；解析回归在 `python/tests/test_import_xlsx.py` 的 `RealAmbiguousWorkbookTest`（真实 SZSE 样本，新增 1 项测试）。最终 Python 217 项、Node 44 项；最终工作区包 59 文件（两端验收安装包为 57 文件，差异只有两份样本）。
+**证据**：`.local/acceptance/web-szse-report.json`、`.local/acceptance/web-szse-01-awaiting.png`、`.local/acceptance/web-szse-02-published.png`；解析回归在 `python/tests/test_import_xlsx.py` 的 `RealAmbiguousWorkbookTest`（真实 SZSE 样本，新增 1 项测试）。该轮 Web 安装包为 0.2.1 的 57 文件 `06a5900e…`；最终工作区 59 文件包是 `7207a3e5…`，本轮复审修复后为 0.2.2 的 59 文件 `2d9ceee0…`。
 
 **边界**：这是 02_2 的“真实歧义 XLSX”实际样本验收；Electron 窗口里的链接补录与草稿发布已在父票 02 的窗口回放中完成（见父票“Electron 窗口补录、草稿与窄面板”）。原来的真实单表工作簿仍单独覆盖编码/工作表/代码列/证券身份；真实问财 40 行单表样本用于 02 主链的 Web 与 Electron 回放。

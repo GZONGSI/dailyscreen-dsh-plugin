@@ -841,7 +841,20 @@ export async function verifyObservation({ origin, cookie, label, reporter, class
     return reply.body?.result
   }
   const detail = async () => (await api(`/dailyscreen/api/candidate?candidateId=${encodeURIComponent(pick.securityId)}`)).body
-  const groups = async () => (await api('/dailyscreen/api/observation/groups')).body?.groups ?? []
+  const groups = async () => {
+    const all = []
+    let total = 0
+    for (let offset = 0; ;) {
+      const page = (await api(`/dailyscreen/api/observation/groups?offset=${offset}`)).body
+      const items = page?.groups ?? []
+      if (items.length === 0) break
+      all.push(...items)
+      total = page?.total ?? all.length
+      offset = all.length
+      if (all.length >= total) break
+    }
+    return all
+  }
   const revisions = async (ids) => {
     const all = await groups()
     return ids.map((groupId) => ({

@@ -111,6 +111,21 @@ class CdpSession {
  */
 export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null }) {
   const { assert } = reporter
+  // 观察组列表按 200 个一组分页；任何按组名找修订号的地方都必须读完全部页。
+  const allObservationGroups = async () => {
+    const groups = []
+    let total = 0
+    for (let offset = 0; ;) {
+      const page = (await requestJson(origin, `/dailyscreen/api/observation/groups?offset=${offset}`, undefined, cookie)).body
+      const items = page?.groups ?? []
+      if (items.length === 0) break
+      groups.push(...items)
+      total = page?.total ?? groups.length
+      offset = groups.length
+      if (groups.length >= total) break
+    }
+    return groups
+  }
   const port = await freePort()
   const browserPath = findBrowser()
   const browserRoot = realpathSync(devRoot)
@@ -1050,6 +1065,36 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         5_000,
       )
       assert(restoredScroll === true, `${label}：返回列表后恢复原来的滚动位置`)
+      // 从顶部查找直接打开详情也要保存隐藏前的列表位置。
+      const candidateBeforeSearch = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
+      const candidateSearchScroll = await evaluate(`(() => {
+        const list = document.querySelector('[data-candidate-list]')
+        if (list === null) return null
+        list.scrollTop = 40
+        return list.scrollTop
+      })()`)
+      assert(candidateSearchScroll === 40, `${label}：查找打开详情前候选列表滚动到 40 像素`)
+      assert((await setInputValue('input[aria-label="查找已导入股票"]', first.code)) === first.code,
+        `${label}：窄面板通过顶部查找定位候选`)
+      assert((await evaluate("document.querySelector('button[aria-label=\\\"查找证券\\\"]')?.click(), true")) === true,
+        `${label}：执行窄面板顶部查找`)
+      assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"证券查找结果\\\"]') !== null"), 30_000)) === true,
+        `${label}：窄面板查找结果显示目标候选`)
+      assert((await clickExact('打开候选')) === 'clicked', `${label}：从查找结果直接打开候选详情`)
+      assert((await poll(async () => {
+        const text = await currentCard()
+        return typeof text === 'string' && text.includes(first.code)
+      }, 30_000)) === true, `${label}：查找打开的是目标候选`)
+      assert((await clickExact('返回列表')) === 'clicked', `${label}：从查找打开的候选详情返回列表`)
+      assert((await poll(() => evaluate("document.querySelector('[data-candidate-list]') !== null"), 30_000)) === true,
+        `${label}：返回后重新显示候选列表`)
+      assert((await poll(() => evaluate(`document.querySelector('[data-candidate-list]')?.scrollTop === 40`), 5_000)) === true,
+        `${label}：从查找打开候选详情后返回仍恢复非零滚动位置`)
+      const candidateAfterSearch = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
+      assert(candidateAfterSearch?.current?.candidateId === first.securityId &&
+        candidateAfterSearch?.sort?.column === candidateBeforeSearch?.sort?.column &&
+        candidateAfterSearch?.sort?.direction === candidateBeforeSearch?.sort?.direction,
+      `${label}：查找打开候选往返保持当前证券与排序`)
       await evaluate("document.getElementById('dailyscreen-test-list-viewport')?.remove()")
       await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId)
 
@@ -1107,7 +1152,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：在真实导入候选卡读回原件来源`)
       const sampleBefore = await httpCandidate(sampleFirst)
       if ((sampleBefore.groupIds ?? []).length > 0) {
-        const allGroups = (await requestJson(origin, '/dailyscreen/api/observation/groups', undefined, cookie)).body?.groups ?? []
+        const allGroups = await allObservationGroups()
         const expectedGroups = sampleBefore.groupIds.map((groupId) => ({
           groupId,
           revision: allGroups.find((group) => group.groupId === groupId)?.revision ?? 0,
@@ -1207,11 +1252,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const editedNote = `浏览器笔记 ${obsStamp}\n已编辑`
       const dropCommittedResponse = (name) => evaluate(`(() => {
         const original = window.fetch
+        window.__dailyscreenDroppedRequestId = null
         window.fetch = async (...args) => {
           const response = await original.apply(window, args)
           if (String(args[0]) === '/dailyscreen/api/execute' && args[1]?.body &&
               JSON.parse(args[1].body).command.name === ${JSON.stringify(name)} && response.ok) {
             window.fetch = original
+            window.__dailyscreenDroppedRequestId = JSON.parse(args[1].body).requestId
             throw new Error('已提交，响应丢失')
           }
           return response
@@ -1388,6 +1435,54 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(async () => (await clickExact('打开候选')) === 'clicked', 15_000)) === true &&
         (await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
       `${label}：已观察候选无需重新归类即可打开移出观察组`)
+
+      // 跳过已提交但响应丢失：刷新会按新修订重建详情，待核对的原请求必须留在工作台。
+      assert((await clickExact('重新归类')) === 'clicked', `${label}：跳过前先把已观察候选重新归类`)
+      assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'pending', 30_000)) === true,
+        `${label}：候选回到待归类且保留观察关系`)
+      await dropCommittedResponse('observation.skip')
+      assert((await clickExact('跳过')) === 'clicked', `${label}：提交跳过并丢弃已提交响应`)
+      assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'skipped', 30_000)) === true,
+        `${label}：正式详情读回跳过已落库`)
+      assert((await waitForText('跳过结果未知', 30_000)) === true, `${label}：跳过响应丢失后界面保留待核对状态`)
+      const skipRequestId = await evaluate('window.__dailyscreenDroppedRequestId')
+      assert(typeof skipRequestId === 'string' && skipRequestId !== '', `${label}：记录跳过动作的原 requestId`)
+      assert((await clickExact('刷新')) === 'clicked', `${label}：结果未知时刷新候选详情`)
+      assert((await waitForText('核对观察结果', 30_000)) === true,
+        `${label}：刷新重建详情后仍保留原跳过请求的核对入口`)
+      assert((await clickExact('核对观察结果')) === 'clicked', `${label}：按原请求核对跳过结果`)
+      assert((await poll(async () => {
+        const receipt = await requestJson(origin, `/dailyscreen/api/receipt?requestId=${encodeURIComponent(skipRequestId)}`, undefined, cookie)
+        const detail = await httpCandidate(sampleFirst)
+        return receipt.body?.result?.state === 'skipped' && detail.state === 'skipped'
+      }, 30_000)) === true, `${label}：刷新后核对仍读回同一跳过回执`)
+      assert((await poll(() => evaluate("!document.body.innerText.includes('核对观察结果')"), 15_000)) === true,
+        `${label}：核对完成后清除待核对入口`)
+      // 恢复成后续观察/笔记核对需要的已观察状态；这是测试准备，不是新的界面断言。
+      let restoredSkip = await httpCandidate(sampleFirst)
+      if (!['pending', 'later'].includes(restoredSkip.state)) {
+        const reopen = await httpAct('reclassify', sampleFirst, restoredSkip.revision, 'skip-restore')
+        assert(reopen.body?.result?.succeeded === 1, `${label}：跳过核对后把候选重新归类，供后续观察流程使用`)
+        restoredSkip = await httpCandidate(sampleFirst)
+      }
+      const restoreGroup = (await allObservationGroups()).find((group) => group.name === renamedGroup)
+      const reobserved = await requestJson(origin, '/dailyscreen/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId: `browser-skip-restore-${Date.now()}`,
+          command: {
+            name: 'observation.observe',
+            input: {
+              candidateId: sampleFirst.securityId,
+              groupIds: [restoreGroup.groupId],
+              expectedRevision: restoredSkip.revision,
+              expectedGroups: [{ groupId: restoreGroup.groupId, revision: restoreGroup.revision }],
+            },
+          },
+        }),
+      }, cookie)
+      assert(reobserved.status === 200 && reobserved.body?.result?.state === 'observed',
+        `${label}：跳过核对后恢复已观察状态，供后续流程使用`)
 
       assert((await clickExact('观察')) === 'clicked', `${label}：处理完成后切到观察工作区`)
       assert((await poll(() => evaluate(`document.querySelector(${JSON.stringify('[data-security-id="' + sampleFirst.securityId + '"]')}) !== null`), 30_000)) === true,
@@ -1649,7 +1744,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           assert(prepared.body?.result?.succeeded === 1, `${label}：窄面板核对前把 ${extra.code} 重新归类`)
           extraDetail = await httpCandidate(extra)
         }
-        const groupNow = (await requestJson(origin, '/dailyscreen/api/observation/groups', undefined, cookie)).body?.groups
+        const groupNow = (await allObservationGroups())
           ?.find((group) => group.name === renamedGroup)
         const added = await requestJson(origin, '/dailyscreen/api/execute', {
           method: 'POST',
@@ -1691,6 +1786,30 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return list.scrollTop
       })()`)
       assert(obsScrolled === 40, `${label}：窄面板观察列表滚动到 40 像素（${obsScrolled}）`)
+      const narrowObsBefore = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
+      assert(narrowObsBefore?.state?.groupId !== null && typeof narrowObsBefore?.state?.sort === 'string' &&
+        narrowObsBefore?.state?.currentSecurityId === sampleFirst.securityId,
+      `${label}：查找打开详情前已保存同一观察组、排序与当前证券`)
+      // 从顶部证券查找直接打开详情：也必须保留隐藏前列表的滚动位置。
+      assert((await setObsInput('input[aria-label="查找已导入股票"]', sampleFirstCode)) === sampleFirstCode,
+        `${label}：窄面板通过顶部查找定位当前观察证券`)
+      assert((await evaluate("document.querySelector('button[aria-label=\\\"查找证券\\\"]')?.click(), true")) === true,
+        `${label}：执行窄面板顶部查找`)
+      assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"证券查找结果\\\"]') !== null"), 30_000)) === true,
+        `${label}：窄面板查找结果显示目标证券`)
+      assert((await clickExact('打开观察')) === 'clicked', `${label}：从查找结果直接打开观察详情`)
+      assert((await poll(() => evaluate("document.body.innerText.includes('返回观察列表')"), 30_000)) === true,
+        `${label}：查找打开的观察详情提供返回列表`)
+      assert((await clickExact('返回观察列表')) === 'clicked', `${label}：从查找打开的观察详情返回列表`)
+      assert((await poll(() => evaluate("document.querySelector('[data-observation-list]') !== null"), 30_000)) === true,
+        `${label}：返回后重新显示观察列表`)
+      assert((await poll(() => evaluate(`document.querySelector('[data-observation-list]')?.scrollTop === 40`), 5_000)) === true,
+        `${label}：从查找打开详情后返回仍恢复非零滚动位置`)
+      const narrowObsAfter = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
+      assert(narrowObsAfter?.state?.groupId === narrowObsBefore.state.groupId &&
+        narrowObsAfter?.state?.sort === narrowObsBefore.state.sort &&
+        narrowObsAfter?.state?.currentSecurityId === sampleFirst.securityId,
+      `${label}：查找打开详情往返保持同组、同排序与同一证券`)
       const obsNarrowRow = evaluate(`(() => {
         const row = document.querySelector(${JSON.stringify('[data-security-id="' + sampleFirst.securityId + '"]')})
         if (row === null) return 'missing'

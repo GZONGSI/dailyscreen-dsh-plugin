@@ -10,6 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  accessToken,
   assertInsideDev,
   authenticatedGet,
   comboResourcePath,
@@ -310,8 +311,16 @@ const commands = {
     checkTargets()
     const session = launchHost({ port: Number(process.env.DAILYSCREEN_PORT ?? 0) })
     const origin = await session.origin()
-    // 记录一次性登录 token，供本地验收脚本打开同一宿主页面；只写隔离根，不打印。
-    const token = /token=([A-Za-z0-9_-]+)/.exec(session.stdout)?.[1] ?? null
+    // 地址与 token 可能分段到达；与登录核对共用提取逻辑，并等到 token 真正出现。
+    const tokenReady = await waitFor(
+      () => accessToken(session.stdout) !== null || session.child.exitCode !== null || session.child.signalCode !== null,
+      20_000,
+    )
+    const token = accessToken(session.stdout)
+    if (!tokenReady || token === null) {
+      await stopSession(session)
+      throw new Error('隔离宿主没有在 20s 内提供登录 token，不能记录为已就绪')
+    }
     writeFileSync(
       recordFile,
       `${JSON.stringify({ profile, home, origin, token, hostPid: session.child.pid, startedAt: new Date().toISOString() }, null, 2)}\n`,

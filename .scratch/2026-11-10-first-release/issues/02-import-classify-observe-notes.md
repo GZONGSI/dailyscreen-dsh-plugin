@@ -28,7 +28,7 @@
 | 项 | 值 |
 | --- | --- |
 | 候选包 | `dailyscreen-plugin` 0.2.1，`.local/pkgs/dailyscreen-plugin-0.2.1.tgz` |
-| 包摘要 | 两端实际安装的验收包：SHA-256 `06a5900eea9547de63464db332858bda05ab45f261c2614ae74bc7b8becda187`，57 文件。加入两份验收样本后的最终工作区包为 SHA-256 `7207a3e59fd3ded36df087813d27388b860572422f52f732ca1e460d2d3fdb85`、59 文件；代码未变，未再重装 |
+| 包摘要 | 分开记录，不混为一份：同一 38 行主链首次回放使用 0.2.1 安装包（57 文件，SHA-256 `06a5900eea9547de63464db332858bda05ab45f261c2614ae74bc7b8becda187`）；随后的隔离回归日志实际安装的是加入两份样本后的 0.2.1 59 文件包（SHA-256 `7207a3e59fd3ded36df087813d27388b860572422f52f732ca1e460d2d3fdb85`）；本轮复审修复与重跑使用 0.2.2 59 文件包（SHA-256 `2d9ceee000ef0d675ebabbd3c199514736e300fa895cb08e41bcdd350b6deb4b`） |
 | 宿主 | 官方 DSH `0.2.2-rc.3`；Node `24.19.0`；Python `3.14.6` |
 | 样本 | 用户 2026-11-18 导出的「创120日新高，上市满1年」XLSX，38 行全部识别，SHA-256 `239f58687ae351f891715464e99b5b0e2202abb6e4545e4f54fe19cd993ca39b`；已随包保存为 `resources/samples/xlsx/wencai-new-high-20261118.xlsx` |
 | 证券 | `600000.SH` 浦发银行（样本内；跨 Web/Electron 同一条） |
@@ -84,9 +84,42 @@
 **仍未完成 / 未覆盖（边界）**
 
 - **完整宿主重启**：只刷新页面和重启 Core worker；没有关闭/重开 Electron 宿主。页面刷新 + `POST /retry` 已覆盖本次“重开恢复”的业务事实，完整宿主重启留给 08 的最终安装包验收。
-- **日用 `dataDir` 独立测试目录配置**：本轮窗口仍使用日用数据目录 `C:\Users\user\.dsh\dailyscreen`；通过配置切换到独立测试目录的窗口路径仍未验证。
+- **日用 `dataDir` 独立测试目录配置**：已在 2026-11-18 复审窗口回放中完成，不再作为未覆盖项（见下）。
 - 02_2 的「从原件重试」按钮点击证据仍缺（真实 worker 已覆盖数据恢复）；真实问财 40 行工作簿仍是单表，歧义样本使用深交所列表。
 - Electron 主进程的更新/退出检查仍按[测试与恢复](../../../docs/testing-and-recovery.md#与日用实例并行的规则)的既有豁免记录。
+
+### 2026-11-18 复审修复（Standards 5 / Spec 4）
+
+**修复**
+
+- **观察动作待核对请求**：候选工作台现在保存 `observation.skip` / `observe` / `leave` 的原 `requestId`、候选和提交时浏览位置；刷新按新修订重建详情后，工作台仍显示「核对观察结果」，按原身份读回执并继续前进。回归在两端浏览器流程里先丢响应、再刷新、再核对同一回执。
+- **窄面板查找打开详情**：候选与观察都在设置详情可见前保存列表 `scrollTop`；从顶部查找直接打开详情再返回，恢复同组、同排序、同证券和非零滚动。浏览器与 Electron 窗口均覆盖。
+- **验收脚本观察组分页**：HTTP 与浏览器核对按 200 个一组读完观察组；`isolated-host start` 复用 `accessToken` 并等待 token，不再把地址与 token 分段到达当成已就绪。
+- **Electron 独立测试数据**：临时在 `desktop` Profile 的 `cordis.patch.yml` 为 `dailyscreen` 行配置 `.local/desktop-window-02/data` 和 `.local/dev-desktop-rework` 解释器，HMR 生效后在当前窗口完成回放；完成后已还原补丁并切回 `C:\Users\user\.dsh\dailyscreen`。日用库未被本轮写入。
+- **同一样本的界面导入**：Web 用真实文件控件、Electron 用原生「打开」对话框提交 38 行 XLSX，不再直接调用暂存与 `import.submit`。
+- **Lite 对照**：用 Lite `0251153` + 独立 `.local/lite-acceptance-data` 回放同一文件，对照入口、确认/取消、可见计数、处理后回看、观察/笔记、查找与重开位置；详见 `.local/acceptance/lite-comparison.md`。
+- **记录更正**：02_2 的上传步骤改为“同源暂存接口提交原字节，再在界面选列”，不再声称文件控件；本票包摘要分开记录 57 文件 `06a5900e…`（0.2.1 主链）、59 文件 `7207a3e5…`（0.2.1 隔离回归）和 59 文件 `2d9ceee0…`（0.2.2 本轮修复）。
+
+**复验结果**
+
+| 项 | 结果 |
+| --- | --- |
+| 候选包 | 0.2.2，59 文件，SHA-256 `2d9ceee000ef0d675ebabbd3c199514736e300fa895cb08e41bcdd350b6deb4b` |
+| `pnpm run typecheck` | 通过 |
+| `pnpm test` | 44 pass / 0 fail |
+| `python -m unittest discover -s python/tests` | 217 tests, OK |
+| `pnpm run pack:plugin` | 59 文件 |
+| `pnpm run host:verify` | exit 0，1,161 项断言，0 失败（`.local/verify-host-02-r3.log`） |
+| `pnpm run desktop:verify` | exit 0，582 项断言，0 失败（`.local/verify-desktop-02-r2.log`） |
+| Web UI 导入 | `wencai-38-ui-1794975984096.xlsx`，批次 `37f98cc7a2f6d679fd9579ebe47a2363`，请求 `8579ec95-8994-4350-9912-85d6ddfb6b9d`，38/38，新增 38；完整链见 `.local/acceptance/web-report.json` |
+| Electron UI 导入 | `wencai-38-electron.xlsx`，批次 `fa9c9e2bd8520425a5381ba643a3bcb2`，请求 `75a83ba8-c89a-4c71-b55a-8cc06c3d7cb7`，38/38，新增 38；隔离数据目录、刷新恢复、查找读回与窄面板滚动见 `.local/acceptance/electron-r2-report.json` |
+| Lite 对照 | 同一 38 行样本；Lite 显示来源 39/解析 39/识别 38/跳过 1（尾注行），插件在解析前去掉尾注行，显示解析 38/识别 38/跳过 0。`lite-*.png` 与 `lite-comparison.md` |
+
+**剩余边界**
+
+- 完整 Electron 宿主重启仍未回放；页面刷新与 Core worker 重启已覆盖业务事实恢复，完整宿主重启留给 08。
+- 02_2「从原件重试」按钮点击证据仍缺；Electron 主进程更新/退出仍按既有豁免。
+- 日用 Electron 的验收数据已切回日用库；本轮隔离数据保留在 `.local/desktop-window-02/data` 供复核，未写入 `C:\Users\user\.dsh\dailyscreen`。
 
 **提交**
 

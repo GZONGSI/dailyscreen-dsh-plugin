@@ -148,14 +148,19 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }, [applyView, loadDetail])
 
+  const revealDetail = React.useCallback(() => {
+    listScroll.current = listRef.current?.scrollTop ?? listScroll.current
+    setDetailOpen(true)
+  }, [])
+
   React.useEffect(() => {
     if (!props.active) return
     if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
       opened.current = props.refreshToken
-      setDetailOpen(true)
+      revealDetail()
     }
     void load()
-  }, [props.active, props.refreshToken, load])
+  }, [props.active, props.refreshToken, load, revealDetail])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -219,10 +224,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
   const selectStock = (securityId: string): void => {
     if (view === null || busy || pendingView !== null) return
-    if (narrow) {
-      listScroll.current = listRef.current?.scrollTop ?? 0
-      setDetailOpen(true)
-    }
+    if (narrow) revealDetail()
     if (view.state.currentSecurityId === securityId) return
     void writeView({ currentSecurityId: securityId })
   }
@@ -527,10 +529,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   <span style={badge('idle')}>{view?.filteredTotal ?? 0} 只</span>
                   {narrow && currentId !== null ? (
                     <button type="button" style={button(false)} disabled={busy}
-                      onClick={() => {
-                        listScroll.current = listRef.current?.scrollTop ?? 0
-                        setDetailOpen(true)
-                      }}>
+                      onClick={revealDetail}>
                       打开当前观察证券
                     </button>
                   ) : null}

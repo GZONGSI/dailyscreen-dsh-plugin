@@ -22,15 +22,44 @@ import { messageOf } from './error.ts'
 import { candidateStateLabel } from './labels.ts'
 import { badge, button, color, errorText, note, row } from './theme.ts'
 
+/** 响应丢失后保留在工作台的观察动作；刷新重建详情也不会丢掉原请求。 */
+export interface ObservationPending {
+  command: PendingCommand
+  candidateId: string
+  candidateName: string
+  candidateCode: string
+  kind: 'skip' | 'observe' | 'leave'
+  navigation: { cursor: number; revision: number } | null
+}
+
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
   candidate: CandidateDetail
   currentGroups: ObservationGroup[]
+  navigation?: { cursor: number; revision: number } | null
   disabled?: boolean
   onChanged: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void
   onSaved?: (message: string) => void | Promise<void>
+  onPending?: (pending: ObservationPending) => void
+  onPendingCleared?: () => void
   onClose: () => void
+}
+
+function pendingOf(
+  operation: PendingCommand,
+  candidate: CandidateDetail,
+  kind: ObservationPending['kind'],
+  navigation: ObservationPending['navigation'],
+): ObservationPending {
+  return {
+    command: { name: operation.name, input: operation.input, requestId: operation.requestId },
+    candidateId: candidate.candidateId,
+    candidateName: candidate.name,
+    candidateCode: candidate.code,
+    kind,
+    navigation,
+  }
 }
 
 const TITLES = {
@@ -170,6 +199,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
           ? '观察关系已保存。'
           : '本次归类已保存。'
       setPending(null)
+      props.onPendingCleared?.()
       if (operation.onSaved !== undefined) {
         await operation.onSaved(nextStep)
       } else {
@@ -180,6 +210,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     } catch (cause) {
       if (rejected(cause)) {
         setPending(null)
+        props.onPendingCleared?.()
         setError(messageOf(cause))
         if (conflict(cause)) {
           await props.onChanged()
@@ -188,6 +219,9 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
         }
       } else {
         setPending(operation)
+        if (props.mode !== 'membership') {
+          props.onPending?.(pendingOf(operation, props.candidate, props.mode, props.navigation ?? null))
+        }
         setError('没有拿到确定结果；可用原请求核对，不会重复写入。')
       }
     } finally {
@@ -301,10 +335,14 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
 
 export interface ObservationActionsProps {
   candidate: CandidateDetail
+  /** 提交时的浏览位置；结果未知后即使详情按新修订重建，也能按原请求前进。 */
+  navigation: { cursor: number; revision: number } | null
   disabled?: boolean
   onChanged: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void
   onSaved: (message: string) => Promise<void>
+  onPending: (pending: ObservationPending) => void
+  onPendingCleared: () => void
 }
 
 /** 候选卡里的观察动作。 */
@@ -332,9 +370,12 @@ export function ObservationActions(props: ObservationActionsProps): React.ReactE
     try {
       const result = (await recoverCommand(operation.name, operation.input, operation.requestId, retry)) as unknown as ObservationCandidateResult
       setPending(null)
+      props.onPendingCleared()
       await operation.onSaved(result.nextStep)
     } catch (cause) {
       setPending(rejected(cause) ? null : operation)
+      if (rejected(cause)) props.onPendingCleared()
+      else props.onPending(pendingOf(operation, props.candidate, 'skip', props.navigation))
       const message = rejected(cause) ? messageOf(cause) : '跳过结果未知，可用原请求核对。'
       setError(message)
       props.onFeedback(message, true)
@@ -383,10 +424,13 @@ export function ObservationActions(props: ObservationActionsProps): React.ReactE
           mode={dialog}
           candidate={props.candidate}
           currentGroups={props.candidate.groups ?? []}
+          navigation={props.navigation}
           disabled={props.disabled}
           onChanged={props.onChanged}
           onSaved={props.onSaved}
           onFeedback={props.onFeedback}
+          onPending={props.onPending}
+          onPendingCleared={props.onPendingCleared}
           onClose={() => setDialog(null)}
         />
       )}
