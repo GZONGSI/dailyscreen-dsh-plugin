@@ -1,8 +1,9 @@
 """XLSX 解析：真实问财工作簿、多工作表、多代码列、前导零显示格式与公式缓存。
 
 真实样本 `wencai-new-high-120d.xlsx` 来自 Lite 留存的原件（`data/runtime/archives/`，
-查询"创120日新高，上市满1年"）；其余三份是精确构造的边界样本，生成脚本见
-`scripts/samples/make-xlsx-samples.py`。期望值是独立的字面量。
+查询"创120日新高，上市满1年"）；`szse-a-share-list-20261118.xlsx` 是深交所官网
+A 股列表导出（同一张表同时有 A 股代码与 B 股代码）；其余三份是精确构造的边界样本，
+生成脚本见 `scripts/samples/make-xlsx-samples.py`。期望值是独立的字面量。
 """
 
 from __future__ import annotations
@@ -67,6 +68,33 @@ class RealWorkbookTest(unittest.TestCase):
         self.assertEqual(outcome.candidates[0].position, "第2行")
         # 显式写出市场的写法保留在原值里，逐股身份仍按代码判定。
         self.assertEqual(outcome.candidates[0].market, "SZ")
+
+
+class RealAmbiguousWorkbookTest(unittest.TestCase):
+    def test_real_szse_export_asks_to_choose_a_or_b_share_column(self) -> None:
+        # 深交所官网导出的 A 股列表：同一张表里 A 股代码与 B 股代码都形似代码。
+        with self.assertRaises(AmbiguousColumns) as caught:
+            parse_xlsx(sample("szse-a-share-list-20261118.xlsx"))
+
+        error = caught.exception
+        self.assertEqual(error.code, "ambiguous-code-column")
+        selection = error.selection()
+        self.assertEqual(selection["kind"], "column")
+        self.assertEqual([option["value"] for option in selection["options"]], ["4", "9"])
+        self.assertEqual([option["label"] for option in selection["options"]], ["A股代码", "B股代码"])
+        self.assertIn("2905", selection["options"][0]["detail"])
+        self.assertIn("33", selection["options"][1]["detail"])
+
+        outcome = parse_xlsx(
+            sample("szse-a-share-list-20261118.xlsx"), options=ParseOptions(code_column=4)
+        )
+        self.assertEqual(outcome.structure["sheet"], "A股列表")
+        self.assertEqual(outcome.structure["code_column"], "A股代码")
+        self.assertEqual(outcome.declared_total, 2905)
+        self.assertEqual(len(outcome.candidates), 2905)
+        self.assertEqual(codes_of(outcome)[:2], ["000001", "000002"])
+        self.assertEqual(codes_of(outcome)[-1], "302132")
+        self.assertEqual(outcome.candidates[0].position, "第2行")
 
 
 class SheetSelectionTest(unittest.TestCase):
