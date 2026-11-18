@@ -310,9 +310,11 @@ const commands = {
     checkTargets()
     const session = launchHost({ port: Number(process.env.DAILYSCREEN_PORT ?? 0) })
     const origin = await session.origin()
+    // 记录一次性登录 token，供本地验收脚本打开同一宿主页面；只写隔离根，不打印。
+    const token = /token=([A-Za-z0-9_-]+)/.exec(session.stdout)?.[1] ?? null
     writeFileSync(
       recordFile,
-      `${JSON.stringify({ profile, home, origin, hostPid: session.child.pid, startedAt: new Date().toISOString() }, null, 2)}\n`,
+      `${JSON.stringify({ profile, home, origin, token, hostPid: session.child.pid, startedAt: new Date().toISOString() }, null, 2)}\n`,
       'utf8',
     )
     console.log(`\n隔离宿主运行中：${origin}`)
