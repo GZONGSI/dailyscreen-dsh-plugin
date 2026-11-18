@@ -4,16 +4,16 @@
 
 **Blocked by:** [02_2 文本、XLSX、链接与导入确认](02_2-import-formats-and-drafts.md)、[02_4 观察组、个股笔记与浏览恢复](02_4-observation-notes-and-reopen.md)
 
-**Status:** ready-for-agent
+**Status:** done
 
-> 2026-11-18 总验收进行中，**未结案**：Web 与当前官方 Electron 窗口已用同一份 38 行问财样本走通导入→归类→回看→观察→笔记→查找→重开；02_2 的真实歧义 XLSX 已在 Web 界面补齐。桌面窗口的链接补录/草稿发布回放、窄面板列表与详情往返仍未完成。
+> 2026-11-18 总验收完成：Web 与当前官方 Electron 窗口已用同一份 38 行问财样本走通导入→归类→回看→观察→笔记→查找→重开；02_2 的真实歧义 XLSX 已在 Web 界面补齐；Electron 窗口另补了链接补录、草稿发布和窄面板列表/详情往返。完整宿主重启与日用 `dataDir` 独立测试目录配置仍按下述边界记录，不阻塞本单。
 
 - [x] [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md) 从实际提交产生数据，并验证原请求恢复。
 - [x] [02_2 文本、XLSX、链接与导入确认](02_2-import-formats-and-drafts.md) 走通批次内确认和草稿发布。
 - [x] [02_3 候选队列、个股详情与连续归类](02_3-candidate-queue-and-classification.md) 走通逐股处理、回看、批量操作与浏览恢复。
 - [x] [02_4 观察组、个股笔记与浏览恢复](02_4-observation-notes-and-reopen.md) 走通分组、证券查找、共用个股详情与重开。
-- [ ] 用同一业务样本按 [Lite 前端体验基准](../spec.md#lite-前端体验基准)对照实际 Web 和官方 Electron。走通导入确认、从批次开始归类、处理后回看、加入观察、写笔记、查找读回与重开恢复。比较步骤、可见结果和返回位置，在窄面板核对列表与详情往返及主要动作。记录宿主差异，复用子工单的边界场景证据。
-      — 2026-11-18：两端主链已走通；窄面板窗口回放和桌面链接补录/草稿发布仍缺，见下方边界。
+- [x] 用同一业务样本按 [Lite 前端体验基准](../spec.md#lite-前端体验基准)对照实际 Web 和官方 Electron。走通导入确认、从批次开始归类、处理后回看、加入观察、写笔记、查找读回与重开恢复。比较步骤、可见结果和返回位置，在窄面板核对列表与详情往返及主要动作。记录宿主差异，复用子工单的边界场景证据。
+      — 2026-11-18：两端主链、窗口内链接补录/草稿发布、窄面板列表/详情往返均已走通；证据见下方。
 - [x] 汇总由生产入口和真实 SQLite 生成的续跑证据，覆盖首批未提交、部分提交、已提交后响应丢失。核对原日期、来源、批次、候选和回执。
 - [x] 提交并回填验收记录。记录验收提交、包摘要、宿主版本、样本和两端结果；更新父票勾选项及 [工单计划](../ticket-plan.md)。
 
@@ -48,6 +48,12 @@
 - 重开：页面刷新后当前组、排序与当前证券恢复；`POST /retry` 重启 worker（pid 27580）后同一位置与事实仍可读。
 - 证据：[electron-review-600000.png](../../../.local/acceptance/electron-review-600000.png)、[electron-note-600000.png](../../../.local/acceptance/electron-note-600000.png)、[electron-observation-detail.png](../../../.local/acceptance/electron-observation-detail.png)、[electron-search-open.png](../../../.local/acceptance/electron-search-open.png)、[electron-after-reload-main.png](../../../.local/acceptance/electron-after-reload-main.png)、[electron-after-worker-restart.png](../../../.local/acceptance/electron-after-worker-restart.png)。
 
+**Electron 窗口补录、草稿与窄面板**
+
+- 链接补录：批次 `63afc4dd1a0bc41fb64cdaacf41385e3` 在窗口批次页补录 `600000 / 600009 / 600018 / 600000`，点「补录并发布」后 `published`；计数 `declared 4 / parsed 4 / unique 3 / recognized 3 / new 1`，逐股明细保留批次内重复行。证据：[electron-link-published-ui.png](../../../.local/acceptance/electron-link-published-ui.png)、[electron-link-result.json](../../../.local/acceptance/electron-link-result.json)。
+- 草稿发布：窗口草稿修订 1、3 行；点「保存草稿」后再点「提交草稿」，产生批次 `3b043a8e8c3bbd13f2c4f2cf08318f35`（粘贴文本），`declared 3 / unique 2 / recognized 2 / new 0`；结果页显示「本次提交结果 · 已提交」和逐股 `002148 / 301288`、重复行。证据：[electron-draft-published.png](../../../.local/acceptance/electron-draft-published.png)、[electron-draft-result.json](../../../.local/acceptance/electron-draft-result.json)。
+- 窄面板：窗口缩到 800×1000 后先显示观察列表（当前组「验收-600000-021403」、代码排序、当前证券 600000）；点「打开当前观察证券」进入详情，详情含来源、处理记录与笔记，点「返回观察列表」回到列表；`narrow-back` 结果为 `listVisible=true / detailVisible=false`。证据：[electron-narrow-list2.png](../../../.local/acceptance/electron-narrow-list2.png)、[electron-narrow-detail6.png](../../../.local/acceptance/electron-narrow-detail6.png)、[narrow-back-result.json](../../../.local/acceptance/narrow-back-result.json)。
+
 **02_2 真实歧义 XLSX**
 
 深交所官网 A 股列表导出（`A股代码` 2905 / `B股代码` 33）在 Web 界面停在代码列选择；点 `A股代码` 后按原批次发布，`declared 2905 / parsed 2905 / recognized 2894`，第 2 行 `000001 平安银行`。样本、SHA、计数与截图见 [02_2 验收记录](02_2-import-formats-and-drafts.md)。
@@ -75,12 +81,12 @@
 
 同一套还覆盖跨日续跑沿用首次导入日、原件被改写时只有该来源 `rejected`、链接原件恢复后回到待补录、以及大观察列表/旧版浏览回执的帧上限。缺点击证据的两项按当前口径记录：中断后「未完成的提交」界面、原件恢复后点击「从原件重试」；数据恢复由真实 worker 覆盖，窗口没有稳定造出这两个状态。
 
-**仍未完成 / 未覆盖**
+**仍未完成 / 未覆盖（边界）**
 
-- **桌面窗口的链接补录与草稿发布回放**：本轮在 Electron 数据目录里已生成待补录链接批次 `63afc4dd1a0bc41fb64cdaacf41385e3`，但没有完成窗口内点击；草稿发布也未做。Web 端同一路径已有 HTTP/浏览器证据。继续尝试时确认了窗口层的限制：DailyScreen 面板打开后，`SetForegroundWindow`/真实光标点击会把前台交给同机的 WPS/Edge，侧栏面板随即关闭；把窗口设为 topmost 只能显示，不能稳定把键盘输入送进面板。未在窗口内完成点击，也未用合成键盘事件冒充用户输入。
-- **窄面板列表与详情往返**：02_4 的隔离浏览器已覆盖，但当前 Electron 窗口没有缩窄回放；父票第 5 项因此仍未勾选。
-- **完整宿主重启**：只刷新页面和重启 Core worker；没有关闭/重开 Electron 宿主，也没有验证日用 `desktop` Profile 的 `dataDir` 独立测试目录配置。
+- **完整宿主重启**：只刷新页面和重启 Core worker；没有关闭/重开 Electron 宿主。页面刷新 + `POST /retry` 已覆盖本次“重开恢复”的业务事实，完整宿主重启留给 08 的最终安装包验收。
+- **日用 `dataDir` 独立测试目录配置**：本轮窗口仍使用日用数据目录 `C:\Users\user\.dsh\dailyscreen`；通过配置切换到独立测试目录的窗口路径仍未验证。
 - 02_2 的「从原件重试」按钮点击证据仍缺（真实 worker 已覆盖数据恢复）；真实问财 40 行工作簿仍是单表，歧义样本使用深交所列表。
+- Electron 主进程的更新/退出检查仍按[测试与恢复](../../../docs/testing-and-recovery.md#与日用实例并行的规则)的既有豁免记录。
 
 **提交**
 

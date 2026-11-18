@@ -132,4 +132,4 @@
 
 **证据**：`.local/acceptance/web-szse-report.json`、`.local/acceptance/web-szse-01-awaiting.png`、`.local/acceptance/web-szse-02-published.png`；解析回归在 `python/tests/test_import_xlsx.py` 的 `RealAmbiguousWorkbookTest`（真实 SZSE 样本，新增 1 项测试）。最终 Python 217 项、Node 44 项；最终工作区包 59 文件（两端验收安装包为 57 文件，差异只有两份样本）。
 
-**边界**：这是 02_2 的“真实歧义 XLSX”实际样本验收；Electron 窗口里的链接补录与草稿发布仍未做，归父票 02 记录。原来的真实单表工作簿仍单独覆盖编码/工作表/代码列/证券身份；真实问财 40 行单表样本用于 02 主链的 Web 与 Electron 回放。
+**边界**：这是 02_2 的“真实歧义 XLSX”实际样本验收；Electron 窗口里的链接补录与草稿发布已在父票 02 的窗口回放中完成（见父票“Electron 窗口补录、草稿与窄面板”）。原来的真实单表工作簿仍单独覆盖编码/工作表/代码列/证券身份；真实问财 40 行单表样本用于 02 主链的 Web 与 Electron 回放。
