@@ -6,7 +6,7 @@
 
 **Blocked by:** [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md)
 
-**Status:** needs-info
+**Status:** done
 
 - [x] 在同一导入工作区把纯代码文本、粘贴表格、XLSX 和保留的链接来源加入待提交列表。可混合提交并逐批查看结果。当前方式决定编辑区显示哪些输入。用实际文件核对编码、工作表、代码列、前导零与证券身份，对缺少公式缓存等无法解析的输入给出批次结果与下一步。
       — 提交区有三个方式（文件 / 粘贴文本 / 链接），文件接受 CSV/TSV、TXT 与 XLSX；待提交列表按来源类型标记，可以逐项移除并混合提交（一次 ≤30 个来源）。文本：纯代码模式与粘贴表格分开，纯代码不扫描正文数字；XLSX：标准库读取，多工作表/多代码列停在待选择，数值单元格按 `000000` 显示格式补回前导零，公式无缓存明确拒绝并说明"改为数值后重新上传"；链接：只保留 URL，停在待确认等补录（自动读取由工单 04 交付）。真实问财工作簿（100 行）逐行核对工作表「选股结果」、代码列「股票代码」与证券名称。
@@ -19,7 +19,8 @@
 
 **验证归属:** 维护新增格式、批次内确认与草稿的场景，复用 02_1 的请求与恢复规则测试。
 
-- [ ] 使用一份有歧义的实际 XLSX，按界面完成选择并核对产生的股票。目前有真实单表单代码列原件及可精确复现歧义的生成样本。
+- [x] 使用一份有歧义的实际 XLSX，按界面完成选择并核对产生的股票。目前有真实单表单代码列原件及可精确复现歧义的生成样本。
+      — 2026-11-18 用深交所官网 A 股列表导出补齐：同一张表同时有 `A股代码`（2905 个）与 `B股代码`（33 个），在 Web 工作台停在待选择，选 `A股代码` 后按原批次发布并核对 000001 平安银行等股票。样本、SHA 与计数见下方验收记录。
 
 ## Comments
 
@@ -30,6 +31,7 @@
 - 隔离安装校验 Profile 和安装目标的实际路径，仅在 Windows `0xC000001D` 时直接解包，并核对安装文件与候选包字节。兼容性拒绝或同版本旧文件均会导致验收失败。
 - TypeScript 类型检查、43 项 Node 测试、153 项 Python 测试与 43 文件打包通过。`host:verify` 与 `desktop:verify` 均退出 0，日志为 `.local/verify-host-022-recovery-review.log` 与 `.local/verify-desktop-022-recovery-review.log`。两端通过 HTTP 混合提交并重启 worker 后继续确认。浏览器从文件选择器上传三份 XLSX，与文本、链接组成同一请求，核对提交和草稿保存丢失响应后的恢复。
 - **待验收**。真实歧义样本仍缺。Lite 的真实工作簿为单表单代码列，参考缓存里的两份真实板块工作簿均超过支持的行数上限。Electron 窗口里的确认、补录与草稿由 02/08 汇总。原件从不可读恢复后点击「从原件重试」的界面证据仍缺，真实 worker 已验证数据恢复。
+  — 2026-11-18：真实歧义样本已用深交所官方 A 股列表补齐并通过界面验收（见下）；Electron 窗口的链接补录/草稿回放仍未完成，归父票 02 记录。
 - **官方安装复验**。缩小到空项目后，原生 pnpm 12.3.4 在 `nodeLinker: hoisted` 下仍报 `0xC000001D`。验收脚本改用同版本官方桌面 CLI 和随附 pnpm 11.28.5，撤掉直接解包安装的兜底。两端重新验证均为退出码 0，日志为 `.local/verify-host-022-official-install.log` 和 `.local/verify-desktop-022-official-install.log`。日用 Electron 尚未安装本轮候选包。
 
 ### 2026-11-16 实施与验收（agent）
@@ -116,3 +118,18 @@
 | `pnpm run pack:plugin` | 43 个文件 |
 | `pnpm run host:verify` | exit 0（`.local/verify-host-022-selection.log`，两轮 418 项断言） |
 | `pnpm run desktop:verify` | exit 0（`.local/verify-desktop-022-selection.log`，208 项断言） |
+
+### 2026-11-18 真实歧义 XLSX 验收（agent）
+
+**样本**：深交所官网 A 股列表导出 `http://www.szse.cn/api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=1110`，2026-11-18 下载，随包保存为 `resources/samples/xlsx/szse-a-share-list-20261118.xlsx`，SHA-256 `386f9c375365835454601ea08f6571feb343ae0a98bab9668262994f5a2de129`。它是一份在支持范围内的真实工作簿：单工作表「A股列表」、2906 行、22 列，`A股代码`（第 5 列）与 `B股代码`（第 10 列）都通过内容比例判定，且表头没有命中自动代码列别名，因此稳定停在代码列选择。
+
+**界面验收**（隔离 Web 宿主 + 真实浏览器，插件 0.2.1）：
+
+1. 通过导入页的文件输入加入这份 XLSX，提交后批次状态为 `awaiting_selection`，错误码 `ambiguous-code-column`，批次保留原导入日 2026-11-18。
+2. 点开该批次，界面给出两个选项：`代码列「A股代码」· 2905 个形似代码的值，占比 100%` 与 `代码列「B股代码」· 33 个形似代码的值，占比 100%`。
+3. 点 `A股代码` 在原批次发布；发布计数 `declared 2905 / parsed 2905 / unique 2905 / recognized 2894 / skipped 11 / new 2877`，读法记录 `sheet=A股列表 / code_column=A股代码 / column_index=4`。
+4. 逐股明细第 2 行 `000001 平安银行`、第 3 行 `000002 万  科Ａ`、第 4 行 `000006 深振业Ａ`、第 5 行 `000007 全新好`、第 6 行 `000008 神州高铁`；确认后 `selection=null`，批次标题变为「已发布」。
+
+**证据**：`.local/acceptance/web-szse-report.json`、`.local/acceptance/web-szse-01-awaiting.png`、`.local/acceptance/web-szse-02-published.png`；解析回归在 `python/tests/test_import_xlsx.py` 的 `RealAmbiguousWorkbookTest`（真实 SZSE 样本，新增 1 项测试）。最终 Python 217 项、Node 44 项；最终工作区包 59 文件（两端验收安装包为 57 文件，差异只有两份样本）。
+
+**边界**：这是 02_2 的“真实歧义 XLSX”实际样本验收；Electron 窗口里的链接补录与草稿发布仍未做，归父票 02 记录。原来的真实单表工作簿仍单独覆盖编码/工作表/代码列/证券身份；真实问财 40 行单表样本用于 02 主链的 Web 与 Electron 回放。

@@ -6,11 +6,74 @@
 
 **Status:** ready-for-agent
 
-- [ ] [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md) 从实际提交产生数据，并验证原请求恢复。
-- [ ] [02_2 文本、XLSX、链接与导入确认](02_2-import-formats-and-drafts.md) 走通批次内确认和草稿发布。
-- [ ] [02_3 候选队列、个股详情与连续归类](02_3-candidate-queue-and-classification.md) 走通逐股处理、回看、批量操作与浏览恢复。
-- [ ] [02_4 观察组、个股笔记与浏览恢复](02_4-observation-notes-and-reopen.md) 走通分组、证券查找、共用个股详情与重开。
+> 2026-11-18 总验收进行中，**未结案**：Web 与当前官方 Electron 窗口已用同一份 38 行问财样本走通导入→归类→回看→观察→笔记→查找→重开；02_2 的真实歧义 XLSX 已在 Web 界面补齐。桌面窗口的链接补录/草稿发布回放、窄面板列表与详情往返仍未完成。
+
+- [x] [02_1 CSV 导入、批次结果与中断续跑](02_1-csv-import-and-resume.md) 从实际提交产生数据，并验证原请求恢复。
+- [x] [02_2 文本、XLSX、链接与导入确认](02_2-import-formats-and-drafts.md) 走通批次内确认和草稿发布。
+- [x] [02_3 候选队列、个股详情与连续归类](02_3-candidate-queue-and-classification.md) 走通逐股处理、回看、批量操作与浏览恢复。
+- [x] [02_4 观察组、个股笔记与浏览恢复](02_4-observation-notes-and-reopen.md) 走通分组、证券查找、共用个股详情与重开。
 - [ ] 用同一业务样本按 [Lite 前端体验基准](../spec.md#lite-前端体验基准)对照实际 Web 和官方 Electron。走通导入确认、从批次开始归类、处理后回看、加入观察、写笔记、查找读回与重开恢复。比较步骤、可见结果和返回位置，在窄面板核对列表与详情往返及主要动作。记录宿主差异，复用子工单的边界场景证据。
-- [ ] 汇总由生产入口和真实 SQLite 生成的续跑证据，覆盖首批未提交、部分提交、已提交后响应丢失。核对原日期、来源、批次、候选和回执。
+      — 2026-11-18：两端主链已走通；窄面板窗口回放和桌面链接补录/草稿发布仍缺，见下方边界。
+- [x] 汇总由生产入口和真实 SQLite 生成的续跑证据，覆盖首批未提交、部分提交、已提交后响应丢失。核对原日期、来源、批次、候选和回执。
+- [x] 提交并回填验收记录。记录验收提交、包摘要、宿主版本、样本和两端结果；更新父票勾选项及 [工单计划](../ticket-plan.md)。
 
 **验证归属:** 子工单维护各自的生产入口测试。本单复用其证据，并负责两端实际工作台的跨工单用户流程。宿主与测试数据范围遵循[开发验证与宿主故障恢复](../../../docs/testing-and-recovery.md)。
+
+## Comments
+
+### 2026-11-18 总验收记录（agent）
+
+**候选包与宿主**
+
+| 项 | 值 |
+| --- | --- |
+| 候选包 | `dailyscreen-plugin` 0.2.1，`.local/pkgs/dailyscreen-plugin-0.2.1.tgz` |
+| 包摘要 | 两端实际安装的验收包：SHA-256 `06a5900eea9547de63464db332858bda05ab45f261c2614ae74bc7b8becda187`，57 文件。加入两份验收样本后的最终工作区包为 SHA-256 `7207a3e59fd3ded36df087813d27388b860572422f52f732ca1e460d2d3fdb85`、59 文件；代码未变，未再重装 |
+| 宿主 | 官方 DSH `0.2.2-rc.3`；Node `24.19.0`；Python `3.14.6` |
+| 样本 | 用户 2026-11-18 导出的「创120日新高，上市满1年」XLSX，38 行全部识别，SHA-256 `239f58687ae351f891715464e99b5b0e2202abb6e4545e4f54fe19cd993ca39b`；已随包保存为 `resources/samples/xlsx/wencai-new-high-20261118.xlsx` |
+| 证券 | `600000.SH` 浦发银行（样本内；跨 Web/Electron 同一条） |
+
+**Web（隔离 Home/Profile/数据目录 + 真实 Edge）**
+
+- 导入：`import.submit` 经页面同源入口提交，38 行声明/解析/识别均为 38，新增 38；批次 `6f3885f6d202d575a42cf2e75c6670f2`。
+- 归类：从批次点「开始归类」，筛到 600000，暂不关注并回看处理记录，再重新归类；随后加入观察组（默认组 + `验收-600000-024542`），写笔记，观察页与查找结果都读回同一笔记和来源。
+- 重开：页面刷新后观察位置仍为 `groupId=group-a0fa9be410b4 / sort=code / currentSecurityId=600000.SH`；`POST /retry` 换 worker（pid 5344）后同一位置与事实仍可读。
+- 证据：[web-report.json](../../../.local/acceptance/web-report.json)、[web-03-observed.png](../../../.local/acceptance/web-03-observed.png)、[web-04-note.png](../../../.local/acceptance/web-04-note.png)、[web-06-search.png](../../../.local/acceptance/web-06-search.png)、[web-07-reload.png](../../../.local/acceptance/web-07-reload.png)。
+
+**官方 Electron 窗口（当前实例，`desktop` Profile）**
+
+- 插件 0.2.1 已在当前窗口热加载；数据目录 `C:\Users\user\.dsh\dailyscreen`，宿主进程 6028。
+- 导入同一 38 行样本：38 声明/识别，新增 37、合并 1；批次 `d3d5f694a6ffa239e80d4f8396e672a0`。
+- 同一证券 600000：暂不关注 → 已处理回看（处理记录「待归类 → 暂不关注」）→ 重新归类 → 加入默认组与 `验收-600000-021403` → 笔记 1 条；观察工作区与顶部「查找证券」都读回同一来源、关系和笔记。
+- 重开：页面刷新后当前组、排序与当前证券恢复；`POST /retry` 重启 worker（pid 27580）后同一位置与事实仍可读。
+- 证据：[electron-review-600000.png](../../../.local/acceptance/electron-review-600000.png)、[electron-note-600000.png](../../../.local/acceptance/electron-note-600000.png)、[electron-observation-detail.png](../../../.local/acceptance/electron-observation-detail.png)、[electron-search-open.png](../../../.local/acceptance/electron-search-open.png)、[electron-after-reload-main.png](../../../.local/acceptance/electron-after-reload-main.png)、[electron-after-worker-restart.png](../../../.local/acceptance/electron-after-worker-restart.png)。
+
+**02_2 真实歧义 XLSX**
+
+深交所官网 A 股列表导出（`A股代码` 2905 / `B股代码` 33）在 Web 界面停在代码列选择；点 `A股代码` 后按原批次发布，`declared 2905 / parsed 2905 / recognized 2894`，第 2 行 `000001 平安银行`。样本、SHA、计数与截图见 [02_2 验收记录](02_2-import-formats-and-drafts.md)。
+
+**续跑证据（复用 02_1）**
+
+`python/tests/test_import_recovery.py` 用生产 worker 的 JSONL 入口在三个中断点各跑一遍，并在同一数据目录重启真实 worker：
+
+| 中断点 | 结果 |
+| --- | --- |
+| 受理后首批落库前 | `import.requests` 保留原 `requestId`/北京时间导入日；暂存已清理，靠归档原件续跑；发布后候选 000001、600000，回执可按原身份读回 |
+| 批次之间 | 只续完未落库来源；首批不重复发布，两只候选各只有一条来源证据；回执与结果一致 |
+| 已提交但响应丢失 | 没有未完成请求，业务事实与回执已落库；按原 `requestId` 读回同一结果，重放返回 `replayed`，批次与候选不增加 |
+
+同一套还覆盖跨日续跑沿用首次导入日、原件被改写时只有该来源 `rejected`、链接原件恢复后回到待补录、以及大观察列表/旧版浏览回执的帧上限。缺点击证据的两项按当前口径记录：中断后「未完成的提交」界面、原件恢复后点击「从原件重试」；数据恢复由真实 worker 覆盖，窗口没有稳定造出这两个状态。
+
+**仍未完成 / 未覆盖**
+
+- **桌面窗口的链接补录与草稿发布回放**：本轮在 Electron 数据目录里已生成待补录链接批次 `63afc4dd1a0bc41fb64cdaacf41385e3`，但没有完成窗口内点击；草稿发布也未做。Web 端同一路径已有 HTTP/浏览器证据。
+- **窄面板列表与详情往返**：02_4 的隔离浏览器已覆盖，但当前 Electron 窗口没有缩窄回放；父票第 5 项因此仍未勾选。
+- **完整宿主重启**：只刷新页面和重启 Core worker；没有关闭/重开 Electron 宿主，也没有验证日用 `desktop` Profile 的 `dataDir` 独立测试目录配置。
+- 02_2 的「从原件重试」按钮点击证据仍缺（真实 worker 已覆盖数据恢复）；真实问财 40 行工作簿仍是单表，歧义样本使用深交所列表。
+
+**提交**
+
+- `31f53eb` 工单 02_4 最后一轮修复（分页、请求身份、观察恢复）
+- `c63160d` 深交所真实歧义 XLSX 样本与解析回归
+- `d47700a` 验收候选包 0.2.1 与隔离宿主登录 token 记录
+- `423df2b` 02 总验收使用的 38 行问财样本
