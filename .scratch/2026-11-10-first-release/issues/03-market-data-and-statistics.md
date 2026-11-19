@@ -120,7 +120,7 @@
 - 当前 `DeepSeek Harness.exe` 窗口（DSH `0.2.2-rc.5`），临时在 `desktop` Profile 的 `cordis.patch.yml` 配置验收 `dataDir`、解释器和 `marketFixture`；用 UI Automation 定位按钮、窗口消息点击、`PrintWindow` 截图，不修改宿主源码。
 - 窗口动作在插件 `0.3.2` 上完成（`0.3.3` 仅增加数据中心提交后等待轮次收尾的客户端刷新，该改动已在 Web `0.3.3` 用相同点击路径验证）。核对：从详情更新 000001 到 2026-11-18；看更早与返回列表后视口保持；同日再更新视口保持；数据中心成功轮次；推进到 2026-11-19；600000 更新成功、来源失败后旧图保留、数据中心显示「固定样本来源失败」与重试入口；重试 run `market-15bf6188def6` 为 `success`、total/done=1、逐股 `600000.SH/ok/2026-11-19`。
 - 证据：`.local/acceptance/03-window/electron-summary.json`、`electron-01-first-update.png`、`electron-02-data-center.png`、`electron-03-advanced-date.png`、`electron-retry.png`、`electron-datacenter-retry2.png`。测试 `cordis.patch.yml` 已恢复为原始 SHA-256 `68f6e6d8939f600a61584c43d5187f8959e8c02e02fb1f69564f09205a2a0e33`，测试数据留在 `.local/desktop-window-03/`，`0.3.3` 保留安装。
-- 最终包 `0.3.3` 的隔离 Host 与官方桌面宿主验收均 exit 0：`.local/verify-host-03-window-final.log`、`.local/verify-desktop-03-window-final.log`。
+- 最终包 `0.3.3`（SHA-256 `37d3b49d8c25124ffa6a27303e7770d1be85b4c2092e0fc3908e8842921cc649`）的隔离 Host 与官方桌面宿主验收均 exit 0：`.local/verify-host-03-window-final.log`、`.local/verify-desktop-03-window-final.log`；`pnpm run typecheck`、45 项 Node 测试、261 项 Python 测试通过。
 
 **仍保留的边界**
 
@@ -133,3 +133,4 @@
 - `bfe177f` 记录工单 03 提交
 - `497176e` 修复行情复审问题并保留工单进行中（连接/回执/覆盖/分页/游标/统计/取消，含 11 项回归；票据保持 in-progress）
 - `027c871` 重试实际处理失败证券并强化回归断言（失败证券不再被二次覆盖过滤；二次更新/重试均断言指定证券与读回日期）
+- `228f75f` 完成工单 03 两端窗口行情验收（固定来源配置、数据中心提交后等待轮次收尾、Web/Electron 证据与票据关闭）
