@@ -1,6 +1,6 @@
 {
   "name": "dailyscreen-plugin",
-  "version": "0.3.3",
+  "version": "0.3.3-market.1",
   "description": "DailyScreen Lite 的 DSH 插件：工作台面板、隔离的 Python 领域 Core worker 与最小可信调用闭环",
   "type": "module",
   "license": "UNLICENSED",

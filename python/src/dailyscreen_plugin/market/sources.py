@@ -167,6 +167,7 @@ class TdxDailySource:
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.directory / "hsjday.zip.part"
         url = build_url(f"{self.package_base}/hsjday.zip", {"v": version})
+        download_started = time.perf_counter()
         if self._http is urllib_get:
             # 默认生产路径：流式落盘，避免把 500MB+ 日包整块留在内存里。
             size, digest = download_to(url, partial, timeout=self.prepare_timeout)
@@ -176,6 +177,7 @@ class TdxDailySource:
                 raise MarketSourceError("通达信完整包为空，保留已校验缓存")
             partial.write_bytes(payload)
             size, digest = len(payload), hashlib.sha256(payload).hexdigest()
+        validation_started = time.perf_counter()
         try:
             latest = self._validate_package(partial, required, version_day)
         except (zipfile.BadZipFile, OSError) as exc:
@@ -185,6 +187,8 @@ class TdxDailySource:
             "date": latest.isoformat(),
             "sha256": digest,
             "bytes": size,
+            "downloadMs": round((validation_started - download_started) * 1000),
+            "decompressAndValidateMs": round((time.perf_counter() - validation_started) * 1000),
         }
         # 完整文件先落临时路径再原子替换，崩溃时旧缓存仍可用。
         temporary = self.directory / "package.json.tmp"

@@ -699,6 +699,8 @@ export interface MarketStockStatus {
   reason: string | null
   source: string | null
   lastError: string | null
+  needsRetry: boolean
+  turnoverPending: boolean
 }
 
 /** 一轮行情更新；`running` 期间进度持续更新。 */
@@ -777,6 +779,7 @@ export interface MarketStatusView {
   stocksHasMore: boolean
   pendingCount: number
   items: MarketStatusItem[]
+  retryCount: number
   lastRun: MarketRun | null
   history: MarketRun[]
   auto: MarketAutoInfo
@@ -896,7 +899,7 @@ export interface MarketRefreshResult {
 /** `market.cancel` 的回执结果。 */
 export interface MarketCancelResult {
   runId: string
-  status: 'cancelling' | 'not-running'
+  status: 'cancelling' | 'cancelled' | 'not-running'
   run: MarketRun | null
   nextStep: string
 }

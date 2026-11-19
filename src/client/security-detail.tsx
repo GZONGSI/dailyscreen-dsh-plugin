@@ -76,7 +76,7 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
           </div>
         </div>
       </header>
-      <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
+      <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
       <MarketStats securityId={candidate.securityId} />
       <NoteSection
         securityId={candidate.securityId}

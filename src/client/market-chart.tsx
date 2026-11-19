@@ -10,7 +10,6 @@ import * as React from 'react'
 import type {
   IChartApi,
   ISeriesApi,
-  LogicalRange,
   MouseEventParams,
   Time,
 } from 'lightweight-charts'
@@ -27,7 +26,8 @@ const PAGE = 400
 
 interface ViewState {
   period: MarketPeriod
-  range: LogicalRange | null
+  range: { from: string; to: string }
+  firstLoaded: string
 }
 
 /** 同一证券的图表视口缓存：组件卸载后仍能回到原来的周期与区间。 */
@@ -60,7 +60,7 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
     try {
       const update = await api.fetchMarketUpdate(runId)
       const status = update.run?.status
-      if (status !== undefined && status !== 'running') return status
+      if (update.run?.runId === runId && status !== undefined && status !== 'running' && status !== 'queued') return status
     } catch {
       // 读取失败不结束等待；下一次轮询继续核对。
     }
@@ -88,6 +88,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
   const [lastVisible, setLastVisible] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   const stateRef = React.useRef({ period, bars })
+  const loadEpoch = React.useRef(0)
 
   stateRef.current = { period, bars }
 
@@ -98,23 +99,15 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
     }
   }, [])
 
-  const storeView = React.useCallback((nextPeriod: MarketPeriod, range: LogicalRange | null) => {
-    VIEWS.set(securityId, { period: nextPeriod, range })
-  }, [securityId])
-
-  const applyRange = React.useCallback((range: LogicalRange | null, count: number, reset = false) => {
+  const applyRange = React.useCallback((range: ViewState['range'] | null, items: MarketBar[]) => {
     const chart = chartRef.current
-    if (chart === null || count === 0) return
-    if (!reset && range !== null) {
-      const from = Math.max(range.from, -0.5)
-      const to = Math.min(range.to, count - 1)
-      if (to > from) {
-        chart.timeScale().setVisibleLogicalRange({ from, to })
-        return
-      }
+    if (chart === null || items.length === 0) return
+    if (range !== null && items[0]!.date <= range.from && range.to <= items[items.length - 1]!.date) {
+      chart.timeScale().setVisibleRange(range)
+      return
     }
-    const from = Math.max(0, count - 120)
-    chart.timeScale().setVisibleLogicalRange({ from, to: count - 1 })
+    const from = Math.max(0, items.length - 120)
+    chart.timeScale().setVisibleLogicalRange({ from, to: items.length - 1 })
   }, [])
 
   const paint = React.useCallback((items: MarketBar[]) => {
@@ -201,31 +194,32 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
       chart.subscribeCrosshairMove(onMove)
 
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-        const range = chart?.timeScale().getVisibleLogicalRange()
-        if (range === null || range === undefined) return
-        storeView(stateRef.current.period, range)
         const visible = chart?.timeScale().getVisibleRange()
-        if (visible !== null && visible !== undefined) {
-          setLastVisible(`${String(visible.from)} — ${String(visible.to)}`)
+        const firstLoaded = stateRef.current.bars[0]?.date
+        if (visible !== null && visible !== undefined && firstLoaded !== undefined && element.clientWidth > 0) {
+          const range = { from: String(visible.from), to: String(visible.to) }
+          VIEWS.set(securityId, { period: stateRef.current.period, range, firstLoaded })
+          setLastVisible(`${range.from} — ${range.to}`)
         }
       })
 
       observer = new ResizeObserver(() => {
-        if (container.current === null || chart === null) return
-        chart.applyOptions({ width: container.current.clientWidth })
-        const range = VIEWS.get(securityId)?.range ?? null
-        applyRange(range, stateRef.current.bars.length)
+        if (element.clientWidth === 0 || chart === null) return
+        const cached = VIEWS.get(securityId)
+        chart.applyOptions({ width: element.clientWidth })
+        if (cached?.period === stateRef.current.period && stateRef.current.bars.length > 0) {
+          applyRange(cached.range, stateRef.current.bars)
+        }
       })
       observer.observe(element)
-      paint(stateRef.current.bars)
       const cached = VIEWS.get(securityId)
-      const range = cached !== null && cached !== undefined && cached.period === stateRef.current.period
-        ? cached.range
-        : null
-      applyRange(range, stateRef.current.bars.length, range === null)
+      paint(stateRef.current.bars)
+      applyRange(cached?.period === stateRef.current.period ? cached.range : null, stateRef.current.bars)
     }
 
-    void setup()
+    void setup().catch((cause) => {
+      if (!disposed) setError(messageOf(cause))
+    })
     return () => {
       disposed = true
       observer?.disconnect()
@@ -239,47 +233,40 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
     }
     // 主题跟随宿主；只在证券切换或首次挂载时重建，避免每次渲染丢视口。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [securityId, applyRange, storeView, paint])
+  }, [securityId, applyRange, paint])
 
   const load = React.useCallback(
-    async (nextPeriod: MarketPeriod, preserveViewport = false) => {
+    async (nextPeriod: MarketPeriod) => {
+      const epoch = ++loadEpoch.current
       setLoading(true)
+      setLoadingEarlier(false)
       setError(null)
-      const chart = chartRef.current
-      const visible = preserveViewport ? chart?.timeScale().getVisibleRange() ?? null : null
-      const visibleFrom = visible === null ? null : String(visible.from)
-      const visibleTo = visible === null ? null : String(visible.to)
-      const loaded = preserveViewport ? stateRef.current.bars.length : 0
+      const cached = VIEWS.get(securityId)
+      const savedView = cached?.period === nextPeriod ? cached : null
       try {
-        // 单股更新后重读时至少取回已加载的根数，避免更早的历史因固定 400 根而被截掉。
-        const limit = Math.min(1000, Math.max(PAGE, loaded + 50))
-        const view = await api.fetchMarketSeries(securityId, nextPeriod, limit)
-        if (!alive.current) return
-        setSeries(view)
-        setBars(view.bars)
-        paint(view.bars)
-        const cached = VIEWS.get(securityId)
-        const cachedRange =
-          cached !== null && cached !== undefined && cached.period === nextPeriod ? cached.range : null
-        if (visibleFrom !== null && visibleTo !== null) {
-          const from = view.bars.findIndex((bar) => bar.date >= visibleFrom)
-          let to = view.bars.length - 1
-          for (let index = view.bars.length - 1; index >= 0; index -= 1) {
-            if (view.bars[index]!.date <= visibleTo) {
-              to = index
-              break
-            }
-          }
-          if (from >= 0 && to >= from) {
-            chart?.timeScale().setVisibleLogicalRange({ from, to })
-            return
-          }
+        const latest = await api.fetchMarketSeries(securityId, nextPeriod, PAGE)
+        let view = latest
+        let items = latest.bars
+        while (alive.current && epoch === loadEpoch.current && savedView !== null &&
+               view.earlierAvailable && view.nextBefore && items[0]!.date > savedView.firstLoaded) {
+          const older = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, view.nextBefore)
+          if (older.seriesVersion !== latest.seriesVersion) throw new Error('行情刚有更新，请重新读取图表。')
+          if (older.bars.length === 0) break
+          items = [...older.bars, ...items]
+          view = older
         }
-        applyRange(cachedRange, view.bars.length, cachedRange === null)
+        if (!alive.current || epoch !== loadEpoch.current) return false
+        stateRef.current = { period: nextPeriod, bars: items }
+        setSeries({ ...latest, bars: items, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable })
+        setBars(items)
+        paint(items)
+        applyRange(savedView?.range ?? null, items)
+        return true
       } catch (cause) {
-        if (alive.current) setError(messageOf(cause))
+        if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
+        return false
       } finally {
-        if (alive.current) setLoading(false)
+        if (alive.current && epoch === loadEpoch.current) setLoading(false)
       }
     },
     [applyRange, paint, securityId],
@@ -299,40 +286,40 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
 
   const changePeriod = async (next: MarketPeriod): Promise<void> => {
     if (next === period) return
-    const chart = chartRef.current
-    storeView(period, chart?.timeScale().getVisibleLogicalRange() ?? null)
     setPeriod(next)
     setHover(null)
     await load(next)
   }
 
   const loadEarlier = async (): Promise<void> => {
-    if (loadingEarlier || series === null || bars.length === 0) return
+    if (loading || loadingEarlier || series === null || bars.length === 0) return
+    const epoch = ++loadEpoch.current
     setLoadingEarlier(true)
     setError(null)
-    const chart = chartRef.current
-    const range = chart?.timeScale().getVisibleLogicalRange() ?? null
+    const range = VIEWS.get(securityId)?.range ?? null
     try {
       const before = series?.nextBefore ?? bars[0]?.date
       if (before === undefined) return
       const view = await api.fetchMarketSeries(securityId, period, PAGE, before)
-      if (!alive.current) return
+      if (!alive.current || epoch !== loadEpoch.current) return
       if (view.bars.length === 0) {
-        setSeries({ ...view, earlierAvailable: false })
+        setSeries({ ...series, earlierAvailable: false })
         return
       }
-      const added = view.bars.length
-      const merged = [...view.bars, ...bars]
-      setBars(merged)
-      setSeries({ ...view, bars: merged, earlierAvailable: view.earlierAvailable })
-      paint(merged)
-      if (range !== null) {
-        chart?.timeScale().setVisibleLogicalRange({ from: range.from + added, to: range.to + added })
+      if (view.seriesVersion !== series.seriesVersion) {
+        await load(period)
+        return
       }
+      const merged = [...view.bars, ...bars]
+      stateRef.current = { period, bars: merged }
+      setBars(merged)
+      setSeries({ ...series, bars: merged, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable })
+      paint(merged)
+      applyRange(range, merged)
     } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
+      if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
     } finally {
-      if (alive.current) setLoadingEarlier(false)
+      if (alive.current && epoch === loadEpoch.current) setLoadingEarlier(false)
     }
   }
 
@@ -367,15 +354,15 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
             ? result.nextStep
             : '当前轮不含该证券；已排队，本轮结束后自动补取。',
         )
-        return
       }
       const runId = typeof result.runId === 'string' ? result.runId : null
-      const status = runId === null ? 'success' : await waitForRun(runId, alive)
-      await load(period, true)
+      const status = runId === null ? 'unknown' : await waitForRun(runId, alive)
+      if (!alive.current) return
+      const readBack = status === 'running' ? false : await load(stateRef.current.period)
       if (!alive.current) return
       setNotice(
         status === 'success'
-          ? '单股更新完成，已读回最新行情；仍留在当前证券与图表位置。'
+          ? readBack ? '单股更新完成，已读回最新行情。' : '单股更新完成，图表读回失败，可重新打开详情。'
           : status === 'partial'
             ? '更新已结束但仍有未补齐项；已保存的行情保留，可在数据中心重试。'
             : status === 'failed'

@@ -9,9 +9,9 @@
 import * as React from 'react'
 
 import type {
-  MarketRefreshResult,
   MarketRun,
   MarketStatusView,
+  MarketUpdateView,
 } from '../contracts/api.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
@@ -44,6 +44,7 @@ const ITEM_LABELS: Record<string, string> = {
 }
 
 const RUN_LABELS: Record<string, string> = {
+  queued: '已排队',
   running: '进行中',
   success: '成功',
   partial: '部分完成',
@@ -60,7 +61,9 @@ function toneForState(state: string): 'ok' | 'warn' | 'error' | 'idle' {
 
 function progressPercent(run: MarketRun | null, pending: number, total: number): number {
   if (run === null) return 0
-  if (run.status === 'running' && run.total > 0) return Math.round((run.done / run.total) * 100)
+  if (run.status === 'running' || run.status === 'queued') {
+    return run.total > 0 ? Math.round((run.done / run.total) * 100) : 0
+  }
   if (total === 0) return 100
   return Math.round(((total - pending) / total) * 100)
 }
@@ -85,10 +88,14 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
   const [status, setStatus] = React.useState<MarketStatusView | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
+  const [cancelling, setCancelling] = React.useState(false)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [showAll, setShowAll] = React.useState(false)
   const [selected, setSelected] = React.useState<string>('')
+  const [runItems, setRunItems] = React.useState<MarketUpdateView | null>(null)
+  const [runItemOffset, setRunItemOffset] = React.useState(0)
+  const [runItemError, setRunItemError] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   const statusRef = React.useRef<MarketStatusView | null>(null)
 
@@ -132,12 +139,30 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
     if (active) void refresh()
   }, [active, refresh])
 
-  const running = status?.lastRun?.status === 'running'
+  const run = status?.lastRun ?? null
+  const runId = run?.runId
+  const running = run?.status === 'running' || run?.status === 'queued'
   React.useEffect(() => {
     if (!active || !running) return
     const timer = window.setInterval(() => void refresh(), 2000)
     return () => window.clearInterval(timer)
   }, [active, running, refresh])
+
+  React.useEffect(() => {
+    setRunItemOffset(0)
+  }, [runId])
+
+  React.useEffect(() => {
+    if (!active || runId === undefined) return
+    let current = true
+    setRunItemError(null)
+    void api.fetchMarketUpdate(runId, 20, runItemOffset).then((result) => {
+      if (current) setRunItems(result)
+    }).catch((cause) => {
+      if (current) setRunItemError(messageOf(cause))
+    })
+    return () => { current = false }
+  }, [active, runId, run?.status, run?.done, runItemOffset])
 
   const send = React.useCallback(
     async (command: PendingCommand, retry = false): Promise<void> => {
@@ -148,23 +173,9 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
         const result = await recoverCommand(command.name, command.input, command.requestId, retry)
         if (!alive.current) return
         setPending(null)
-        const runId = typeof result.runId === 'string' ? result.runId : null
-        // 登记响应可能早于轮次投影可见；等这一轮实际收尾再刷新状态，
-        // 避免数据中心停留在上一轮失败结果直到重新切入页签。
-        if (runId !== null && (result.status === 'started' || result.status === 'already-running')) {
-          for (let attempt = 0; attempt < 120; attempt += 1) {
-            if (!alive.current) return
-            try {
-              const update = await api.fetchMarketUpdate(runId)
-              if (update.run === null || update.run.status !== 'running') break
-            } catch {
-              // 读取失败不结束等待；下一次继续核对同一轮。
-            }
-            await new Promise((resolve) => setTimeout(resolve, 500))
-          }
-        }
-        setNotice(`${command.label}已提交；进度与逐股结果会在本轮结束时按实际覆盖显示。`)
-        await refresh()
+        setNotice(typeof result.nextStep === 'string' ? result.nextStep : `${command.label}已提交。`)
+        // 回执和轮次同事务落盘，立即显示进度；终态由活动轮次的轮询读回。
+        void refresh()
       } catch (cause) {
         if (!alive.current) return
         if (rejected(cause) || (cause instanceof ApiFailure && cause.code === 'state-conflict')) {
@@ -202,7 +213,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
   const cancel = async (): Promise<void> => {
     const run = status?.lastRun
     if (run === null || run === undefined) return
-    setBusy(true)
+    setCancelling(true)
     setError(null)
     try {
       await recoverCommand(
@@ -216,17 +227,16 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
     } catch (cause) {
       setError(messageOf(cause))
     } finally {
-      if (alive.current) setBusy(false)
+      if (alive.current) setCancelling(false)
     }
   }
 
   const stocks = status?.stocks ?? []
-  const pendingStocks = stocks.filter((stock) => stock.state === 'pending' || stock.state === 'unconfirmed')
+  const pendingStocks = stocks.filter((stock) => stock.needsRetry)
   const visible = showAll ? stocks : pendingStocks
-  const run = status?.lastRun ?? null
+  const displayedItems = runItems?.run?.runId === runId ? runItems : null
   const pendingCount = status?.pendingCount ?? 0
-  const failedLastRun = run !== null && run.status !== 'running' ? run.failed : 0
-  const retryCount = Math.max(pendingCount, failedLastRun)
+  const retryCount = status?.retryCount ?? 0
   const percent = progressPercent(run, pendingCount, status?.scopeCount ?? stocks.length)
 
   return (
@@ -234,8 +244,8 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
       <section style={card}>
         <div style={cardHeader}>
           <span style={cardTitle}>数据中心</span>
-          <span style={badge(running ? 'warn' : status?.pendingCount ? 'warn' : 'ok')}>
-            {running ? '更新进行中' : status === null ? '正在读取' : status.pendingCount === 0 ? '行情已覆盖' : `待补齐 ${status.pendingCount} 只`}
+          <span style={badge(running || retryCount > 0 ? 'warn' : 'ok')}>
+            {running ? '更新进行中' : status === null ? '正在读取' : retryCount === 0 ? '行情已覆盖' : `待补齐或重试 ${retryCount} 只`}
           </span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(true)} disabled={busy || running} onClick={() => startUpdate('manual')}>
@@ -245,8 +255,8 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
             重试未完成（{retryCount}）
           </button>
           {running ? (
-            <button type="button" style={button(false, true)} disabled={busy} onClick={() => void cancel()}>
-              取消更新
+            <button type="button" style={button(false, true)} disabled={cancelling || run?.cancelRequested} onClick={() => void cancel()}>
+              {run?.cancelRequested ? '正在取消…' : '取消更新'}
             </button>
           ) : null}
         </div>
@@ -293,7 +303,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
             <div style={note}>数据来源：{status.sourceLabel}</div>
           </section>
 
-          <section style={card} aria-label="本轮进度">
+          <section style={card} aria-label="本轮进度" data-market-run={runId}>
             <div style={cardHeader}>
               <span style={cardTitle}>本轮更新</span>
               {run === null ? <span style={note}>还没有更新记录</span> : (
@@ -312,12 +322,34 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
                 </div>
                 <div style={row}>
                   <span style={note}>{run.done} / {run.total} 只</span>
-                  <span style={note}>{phaseLabel(run.phase)}</span>
+                  <span style={note}>{run.status === 'running' ? phaseLabel(run.phase) : RUN_LABELS[run.status]}</span>
                   {run.currentSecurity === null ? null : <span style={{ ...note, ...mono }}>正在处理 {run.currentSecurity}</span>}
                   <span style={{ flex: 1 }} />
-                  <span style={note}>成功 {Math.max(run.done - run.failed - run.skipped, 0)} · 失败 {run.failed} · 跳过 {run.skipped}</span>
+                  <span style={note}>成功 {Math.max(run.done - run.failed, 0)} · 失败 {run.failed} · 跳过 {run.skipped}</span>
                 </div>
                 {run.message === null ? null : <div style={note}>{run.message}</div>}
+                {runItemError === null ? null : <div style={note} role="alert">{runItemError}</div>}
+                {displayedItems !== null && displayedItems.items.length > 0 ? (
+                  <>
+                    <ul aria-label="本轮逐股结果">
+                      {displayedItems.items.map((item) => (
+                        <li key={item.securityId} style={note}>
+                          {item.securityId} · {item.status === 'ok' ? '成功' : item.status === 'failed' ? '失败' : '无数据'}
+                          {item.latestAfter === null ? '' : ` · ${item.latestAfter}`}
+                          {item.message === null ? '' : ` · ${item.message}`}
+                        </li>
+                      ))}
+                    </ul>
+                    <div style={row}>
+                      {runItemOffset === 0 ? null : (
+                        <button type="button" style={button(false)} onClick={() => setRunItemOffset(Math.max(0, runItemOffset - 20))}>上一页结果</button>
+                      )}
+                      {displayedItems.itemsHasMore ? (
+                        <button type="button" style={button(false)} onClick={() => setRunItemOffset(runItemOffset + 20)}>下一页结果</button>
+                      ) : null}
+                    </div>
+                  </>
+                ) : null}
               </>
             )}
             {status.turnover.windowDays === 0 ? null : (
@@ -334,9 +366,9 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
             ) : null}
           </section>
 
-          <section style={card} aria-label="逐股更新结果">
+          <section style={card} aria-label="逐股覆盖">
             <div style={cardHeader}>
-              <span style={cardTitle}>逐股结果</span>
+              <span style={cardTitle}>逐股覆盖</span>
               <span style={{ flex: 1 }} />
               <button type="button" style={button(false)} onClick={() => setShowAll((value) => !value)}>
                 {showAll ? '只看失败或未完成' : '显示全部证券'}
@@ -366,6 +398,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
                       <td style={td}>{stock.source ?? '暂无行情来源'}</td>
                       <td style={{ ...td, maxWidth: 320 }}>
                         <div style={note}>{stock.reason ?? ''}</div>
+                        {stock.turnoverPending ? <div style={note}>换手率待补齐</div> : null}
                         {stock.lastError === null ? null : <div style={{ ...note, color: color.error }}>{stock.lastError}</div>}
                       </td>
                       <td style={td}>
@@ -412,7 +445,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
                     <span style={badge(entry.status === 'success' ? 'ok' : entry.status === 'failed' ? 'error' : 'warn')}>
                       {RUN_LABELS[entry.status] ?? entry.status}
                     </span>
-                    <span style={note}>成功 {Math.max(entry.done - entry.failed - entry.skipped, 0)} / 失败 {entry.failed}</span>
+                    <span style={note}>成功 {Math.max(entry.done - entry.failed, 0)} / 失败 {entry.failed}</span>
                     <span style={{ ...note, flex: 1 }}>{entry.message ?? ''}</span>
                   </li>
                 ))}

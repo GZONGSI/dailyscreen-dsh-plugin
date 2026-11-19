@@ -57,6 +57,7 @@ READ_STATISTICS = "market.statistics"
 READ_UPDATE = "market.update"
 
 RUN_RUNNING = "running"
+RUN_QUEUED = "queued"
 RUN_SUCCESS = "success"
 RUN_PARTIAL = "partial"
 RUN_FAILED = "failed"
@@ -81,6 +82,10 @@ def _state_label(state: str) -> str:
         STATUS_PENDING: "待补齐",
         STATUS_UNCONFIRMED: "状态待确认",
     }.get(state, state)
+
+
+class UpdateCancelled(Exception):
+    """本轮收到取消，余下来源调用不再发起。"""
 
 
 class MarketService:
@@ -110,8 +115,6 @@ class MarketService:
         self._run_inline = run_inline
         self._start_lock = threading.RLock()
         self._cancel_events: dict[str, threading.Event] = {}
-        self._pending_lock = threading.Lock()
-        self._pending_new: list[str] = []
         self._thread: threading.Thread | None = None
         self._shutdown = threading.Event()
         self._scheduler: MarketScheduler | None = None
@@ -120,6 +123,7 @@ class MarketService:
         conn = self._connect()
         try:
             with self._transaction(conn):
+                store.requeue_interrupted_stock_runs(conn)
                 store.fail_stale_runs(conn, finished_at=utc_stamp(self._clock()))
         finally:
             conn.close()
@@ -127,6 +131,7 @@ class MarketService:
     # ------------------------------------------------------------------ 生命周期
 
     def start(self) -> None:
+        self._start_queued_run()
         if self.auto_enabled and self._scheduler is None:
             self._scheduler = MarketScheduler(self, self._clock, interval=self._auto_interval)
             self._scheduler.start()
@@ -166,14 +171,8 @@ class MarketService:
             snapshot_ok = store.latest_snapshot(conn, only_ok=True)
             history = store.recent_runs(conn, 10)
             rounds = store.auto_rounds(conn, now.astimezone(BEIJING).date().isoformat())
-            last_run = history[0] if history else None
-            failure_map: dict[str, str] = {}
-            if last_run is not None and last_run["status"] != RUN_RUNNING:
-                failure_map = {
-                    item["securityId"]: item["message"] or "更新失败"
-                    for item in store.run_items(conn, last_run["runId"])
-                    if item["status"] == ITEM_FAILED
-                }
+            last_run = store.active_run(conn) or store.queued_run(conn) or store.latest_finished_run(conn)
+            failure_map = store.unresolved_failures(conn)
             turnover_latest = store.turnover_latest(conn, scope)
             suspension_history = store.suspension_history(conn)
             target, target_source, calendar_available = resolve_target(
@@ -182,6 +181,10 @@ class MarketService:
             recent = self._recent_trade_days(trade_days, target)
             bar_days = (
                 store.bar_dates_between(conn, recent[0], target) if recent else {}
+            )
+            turnover_window = self._turnover_window(trade_days, target)
+            turnover_pending = self._turnover_pending(
+                scope, heads, turnover_window, snapshot_ok, suspension_history, conn=conn
             )
         trusted = (
             calendar_available
@@ -203,6 +206,7 @@ class MarketService:
             bar_days=bar_days,
             history=suspension_history,
         )
+        turnover_missing = set(turnover_pending)
         stocks = []
         for security_id in scope:
             code, exchange = _sid_parts(security_id)
@@ -219,17 +223,20 @@ class MarketService:
                     "reason": reason,
                     "source": None if head is None else head["source"],
                     "lastError": failure_map.get(security_id),
+                    "needsRetry": (
+                        state in (STATUS_PENDING, STATUS_UNCONFIRMED)
+                        or security_id in failure_map or security_id in turnover_missing
+                    ),
+                    "turnoverPending": security_id in turnover_missing,
                 }
             )
         pending = [stock for stock in stocks if stock["state"] in (STATUS_PENDING, STATUS_UNCONFIRMED)]
         # 待补齐优先，分页后的首屏就能看到需要处理的证券。
         rank = {STATUS_PENDING: 0, STATUS_UNCONFIRMED: 1, STATUS_UPDATED: 2, STATUS_SUSPENDED: 3}
-        stocks.sort(key=lambda stock: (rank.get(stock["state"], 9), stock["securityId"]))
+        stocks.sort(key=lambda stock: (
+            not stock["needsRetry"], rank.get(stock["state"], 9), stock["securityId"]
+        ))
         page = stocks[offset : offset + limit]
-        turnover_window = self._turnover_window(trade_days, target)
-        turnover_pending = self._turnover_pending(
-            scope, heads, turnover_window, snapshot_ok, suspension_history
-        )
         items = self._status_items(
             scope=scope,
             catalog_count=len(self._catalog),
@@ -261,6 +268,7 @@ class MarketService:
             "stockLimit": limit,
             "stocksHasMore": offset + len(page) < len(stocks),
             "pendingCount": len(pending),
+            "retryCount": sum(stock["needsRetry"] for stock in stocks),
             "items": items,
             "lastRun": last_run,
             "history": history,
@@ -308,6 +316,7 @@ class MarketService:
             head = store.series_head(conn, security_id)
             trade_days = store.trade_dates(conn)
             months = store.calendar_months(conn)
+            target, target_source, calendar_available = resolve_target(now, trade_days, months)
             if head is None:
                 raw: list[Bar] = []
                 turnover_points = []
@@ -316,7 +325,13 @@ class MarketService:
                 raw = store.raw_bars(conn, security_id, start=start, end=end)
                 factors = store.factors(conn, security_id)
                 turnover_points = store.turnover(conn, security_id)
-        target, target_source, calendar_available = resolve_target(now, trade_days, months)
+                up_to_date = (
+                    head["latestDate"] >= target.isoformat()
+                    and not self._missing_recent(
+                        conn, security_id, head, target, trade_days,
+                        self._snapshot(conn, only_ok=True), tuple(store.suspension_history(conn)),
+                    )
+                )
         if head is None:
             return {
                 "securityId": security_id,
@@ -367,7 +382,7 @@ class MarketService:
             "targetTradeDate": target.isoformat(),
             "targetSource": target_source,
             "calendarAvailable": calendar_available,
-            "upToDate": head["latestDate"] >= target.isoformat(),
+            "upToDate": up_to_date,
             "bars": [
                 {
                     **item.as_dict(),
@@ -382,7 +397,7 @@ class MarketService:
             "nextBefore": next_before,
             "nextStep": (
                 "单股更新可补齐最新交易日；失败时保留已保存的行情。"
-                if head["latestDate"] < target.isoformat()
+                if not up_to_date
                 else "可继续选择更早区间或查看区间统计。"
             ),
         }
@@ -515,8 +530,8 @@ class MarketService:
             run_id = str(data.get("runId") or "")
             run = store.run_row(conn, run_id) if run_id else None
             active = store.active_run(conn)
-            if run is None:
-                run = active or (store.recent_runs(conn, 1) or [None])[0]
+            if not run_id:
+                run = active or store.queued_run(conn) or store.latest_finished_run(conn)
             total = store.run_item_count(conn, run["runId"]) if run is not None else 0
             items = (
                 store.run_items(conn, run["runId"], offset=offset, limit=limit)
@@ -608,37 +623,30 @@ class MarketService:
                 receipt=receipt,
             )
         estimated_target = self._resolve_stored_target(now)
+        self._start_queued_run()
         slot: int | None = None
-        event = threading.Event()
         with self._start_lock:
             with self._write() as conn:
                 active = store.active_run(conn)
-                if active is not None:
-                    if mode == "single" and not store.run_covers(
-                        conn, active["runId"], security_ids[0]
-                    ):
-                        # 活动轮次是另一只证券；排队并在本轮结束后补取，不能把另一只的
-                        # 成功当作本股更新成功返回给详情页。
-                        self._queue_new(security_ids)
+                waiting = store.queued_run(conn) if active is None else None
+                if active is not None or waiting is not None:
+                    same_single = (
+                        mode == "single" and active is not None and active["trigger"] == "single"
+                        and not active["cancelRequested"]
+                        and store.run_covers(conn, active["runId"], security_ids[0])
+                    )
+                    if mode in ("single", "new") and not same_single:
+                        queued = self._queue_run(conn, mode, security_ids, now, estimated_target)
                         result = {
-                            "runId": active["runId"],
-                            "status": "queued",
-                            "run": active,
+                            "runId": queued["runId"], "status": RUN_QUEUED, "run": queued,
                             "queuedSecurityIds": security_ids,
-                            "nextStep": "当前轮不含该证券；已排队，本轮结束后自动补取，请稍后刷新图表。",
+                            "nextStep": "已排队，当前轮结束后开始，可按本轮编号查看进度。",
                         }
                     else:
-                        if mode == "new":
-                            self._queue_new(security_ids)
+                        current = active or waiting
                         result = {
-                            "runId": active["runId"],
-                            "status": "already-running",
-                            "run": active,
-                            "nextStep": (
-                                "已有更新在进行；新证券已排队，当前轮结束后会补取。"
-                                if mode == "new"
-                                else "已有更新在进行；完成后读取真实结果，不重复启动相同更新。"
-                            ),
+                            "runId": current["runId"], "status": "already-running", "run": current,
+                            "nextStep": "已有更新在进行；完成后读取实际结果。",
                         }
                     self._record_receipt(conn, now=now, receipt=receipt, result=result)
                     return result
@@ -743,26 +751,43 @@ class MarketService:
                 }
                 # 登记与回执同事务：回执写失败时这一轮也回滚，原请求重放只会登记一次。
                 self._record_receipt(conn, now=now, receipt=receipt, result=result)
-                self._cancel_events[run_id] = event
-            context = {
-                "run_id": run_id,
-                "mode": mode,
-                "security_ids": security_ids,
-                "force": mode == "single",
-                "now": now,
-            }
-            if self._run_inline:
-                self._execute(event=event, **context)
-            else:
-                thread = threading.Thread(
-                    target=self._execute,
-                    kwargs={**context, "event": event},
-                    name=f"dailyscreen-market-{run_id}",
-                    daemon=True,
-                )
-                self._thread = thread
-                thread.start()
+            self._launch_run(run_id, mode, security_ids, now)
         return result
+
+    def _queue_run(
+        self, conn: sqlite3.Connection, mode: str, security_ids: list[str], now: datetime, target: date,
+    ) -> dict[str, Any]:
+        queued = store.queued_run(
+            conn, mode=mode, security_id=security_ids[0] if mode == "single" else None
+        )
+        if queued is not None:
+            store.insert_run_targets(conn, queued["runId"], security_ids)
+            return queued
+        run_id = f"market-{uuid.uuid4().hex[:12]}"
+        store.insert_run(conn, {
+            "runId": run_id, "trigger": mode, "scope": mode, "status": RUN_QUEUED,
+            "phase": "queued", "targetDate": target.isoformat(), "startedAt": utc_stamp(now),
+            "message": "已排队，正在等待当前轮次结束。",
+        })
+        store.insert_run_targets(conn, run_id, security_ids)
+        return store.run_row(conn, run_id)
+
+    def _launch_run(
+        self, run_id: str, mode: str, security_ids: list[str], now: datetime,
+    ) -> None:
+        event = threading.Event()
+        self._cancel_events[run_id] = event
+        context = {
+            "run_id": run_id, "mode": mode, "security_ids": security_ids,
+            "force": mode == "single", "now": now, "event": event,
+        }
+        if self._run_inline:
+            self._execute(**context)
+            return
+        self._thread = threading.Thread(
+            target=self._execute, kwargs=context, name=f"dailyscreen-{run_id}", daemon=True
+        )
+        self._thread.start()
 
     def cancel(
         self,
@@ -778,7 +803,16 @@ class MarketService:
                 run = store.run_row(conn, run_id) if run_id else store.active_run(conn)
                 if run is None:
                     raise DomainError(protocol.ERR_NOT_FOUND, "没有可取消的行情更新")
-                if run["status"] != RUN_RUNNING:
+                if run["status"] == RUN_QUEUED:
+                    store.update_run(
+                        conn, run["runId"], status=RUN_CANCELLED, phase="finish", cancel_requested=1,
+                        finished_at=utc_stamp(now), message="已取消排队，未开始采集。",
+                    )
+                    result = {
+                        "runId": run["runId"], "status": "cancelled",
+                        "run": store.run_row(conn, run["runId"]), "nextStep": "已取消排队。",
+                    }
+                elif run["status"] != RUN_RUNNING:
                     result = {
                         "runId": run["runId"],
                         "status": "not-running",
@@ -806,6 +840,7 @@ class MarketService:
                     result=result,
                     command=COMMAND_CANCEL,
                 )
+            if result["status"] == "cancelling":
                 event = self._cancel_events.get(run["runId"])
                 if event is not None:
                     event.set()
@@ -881,12 +916,14 @@ class MarketService:
         conn = self._connect()
         calendar_ok = True
         status_ok = True
-        turnover_errors: list[str] = []
+        turnover_failed = 0
         processed: list[str] = []
         failed = 0
         no_data = 0
         try:
-            target, _target_source, calendar_ok = self._ensure_calendar(conn, now)
+            self._check_cancelled(event)
+            target, _target_source, calendar_ok = self._ensure_calendar(conn, now, event)
+            self._check_cancelled(event)
             self._update_run(conn, run_id, target_date=target.isoformat(), phase="status")
             status_ok = self._ensure_status(conn, target, now)
             # 登记时已经固定本轮覆盖范围；执行期间新发布的证券走待补队列。
@@ -945,7 +982,7 @@ class MarketService:
             for index, security_id in enumerate(targets):
                 if event.is_set() or self._shutdown.is_set():
                     break
-                self._update_run(conn, run_id, current_security=security_id)
+                self._update_run(conn, run_id, current_security=security_id, phase="quotes")
                 item = self._update_one(
                     conn,
                     security_id,
@@ -961,26 +998,33 @@ class MarketService:
                     failed += 1
                 elif item["status"] == ITEM_NO_DATA:
                     no_data += 1
+                if not event.is_set() and not self._shutdown.is_set():
+                    self._update_run(conn, run_id, phase="turnover")
+                    try:
+                        missing = self._update_turnover(
+                            conn, security_id, target, trade_days, snapshot, history
+                        )
+                        turnover_error = None if not missing else (
+                            "缺少换手率：" + "、".join(day.isoformat() for day in missing[:5])
+                        )
+                    except Exception as exc:
+                        turnover_error = f"换手率来源失败：{exc}"
+                    if turnover_error:
+                        if item["status"] == ITEM_OK:
+                            turnover_failed += 1
+                        item["status"] = ITEM_FAILED
+                        item["message"] = "；".join(
+                            part for part in (item["message"], turnover_error[:240]) if part
+                        )
                 with self._transaction(conn):
                     store.insert_run_item(conn, run_id, index, item)
                     store.update_run(
                         conn,
                         run_id,
                         done=len(processed),
-                        failed=failed,
+                        failed=failed + turnover_failed,
                         current_security=None,
                     )
-            if processed and not event.is_set():
-                self._update_run(conn, run_id, phase="turnover")
-                for security_id in processed:
-                    if event.is_set() or self._shutdown.is_set():
-                        break
-                    try:
-                        self._update_turnover(
-                            conn, security_id, target, trade_days, snapshot, history
-                        )
-                    except Exception as exc:
-                        turnover_errors.append(f"{security_id}: {exc}")
             self._update_run(conn, run_id, phase="finish")
             heads = {row["securityId"]: row for row in store.series_rows(conn)}
             recent = self._recent_trade_days(trade_days, target)
@@ -1022,19 +1066,17 @@ class MarketService:
                 status = RUN_SUCCESS if (calendar_ok and status_ok) else RUN_PARTIAL
             elif failed + no_data == len(processed):
                 status = RUN_FAILED
-            elif failed or pending or not calendar_ok or not status_ok or turnover_pending or turnover_errors:
+            elif failed or pending or not calendar_ok or not status_ok or turnover_pending or turnover_failed:
                 status = RUN_PARTIAL
             else:
                 status = RUN_SUCCESS
-            ok_count = len(processed) - failed - no_data
+            ok_count = len(processed) - failed - no_data - turnover_failed
             message = (
-                f"成功 {ok_count} 只，失败 {failed} 只（保留旧数据），"
+                f"成功 {ok_count} 只，失败 {failed + turnover_failed} 只（保留可用数据），"
                 f"无数据 {no_data} 只，未补齐 {pending + turnover_pending} 只。"
             )
             if not processed:
                 message = "本次无需补取日线。" + ("交易日历或状态快照未更新完整。" if not (calendar_ok and status_ok) else "")
-            if turnover_errors:
-                message += f"换手率失败 {len(turnover_errors)} 只：" + "；".join(turnover_errors[:3])
             if status == RUN_CANCELLED:
                 message += " 已按取消请求停止，尚未开始的采集没有发出。"
             self._finish_run(
@@ -1042,6 +1084,12 @@ class MarketService:
                 run_id,
                 status=status,
                 message=message,
+                elapsed_ms=round((time.perf_counter() - started_perf) * 1000),
+            )
+        except UpdateCancelled:
+            self._finish_run(
+                conn, run_id, status=RUN_CANCELLED,
+                message="已取消，尚未开始的来源请求没有发出。",
                 elapsed_ms=round((time.perf_counter() - started_perf) * 1000),
             )
         except BaseException as exc:  # 未预期异常也要落终态，不能留下永久进行中
@@ -1055,23 +1103,30 @@ class MarketService:
         finally:
             self._cancel_events.pop(run_id, None)
             conn.close()
-            self._drain_pending_new()
+            self._start_queued_run()
 
-    def _queue_new(self, security_ids: list[str]) -> None:
-        with self._pending_lock:
-            self._pending_new = list(dict.fromkeys([*self._pending_new, *security_ids]))
-
-    def _drain_pending_new(self) -> None:
-        """当前轮结束后补取更新期间新发布的证券；队列只保留尚未处理的证券。"""
-        with self._pending_lock:
-            queued = self._pending_new
-            self._pending_new = []
-        if not queued or self._shutdown.is_set():
-            return
-        try:
-            self.refresh({"mode": "new", "securityIds": queued}, now=self._clock())
-        except Exception:
-            pass
+    def _start_queued_run(self) -> None:
+        """一个更新通道。启动时和本轮结束后，领取最早受理的轮次。"""
+        with self._start_lock:
+            if self._shutdown.is_set():
+                return
+            with self._read() as conn:
+                if store.queued_run(conn) is None:
+                    return
+            with self._write() as conn:
+                if store.active_run(conn) is not None:
+                    return
+                queued = store.queued_run(conn)
+                if queued is None:
+                    return
+                run_id = queued["runId"]
+                security_ids = store.run_targets(conn, run_id)
+                now = self._clock()
+                store.update_run(
+                    conn, run_id, status=RUN_RUNNING, phase="prepare", started_at=utc_stamp(now),
+                    message="已开始更新；正在读取交易日历与状态。",
+                )
+            self._launch_run(run_id, queued["trigger"], security_ids, now)
 
     def _update_one(
         self,
@@ -1203,7 +1258,7 @@ class MarketService:
         return {
             "securityId": security_id,
             "status": status,
-            "message": message,
+            "message": None if message is None else message[:400],
             "source": source,
             "tradeDate": latest_after,
             "latestBefore": latest_before,
@@ -1220,22 +1275,22 @@ class MarketService:
         trade_days: list[date],
         snapshot: dict[str, Any] | None,
         history: tuple[Suspension, ...] = (),
-    ) -> None:
+    ) -> list[date]:
         window_days = self._turnover_window(trade_days, target)
         head = store.series_head(conn, security_id)
         if head is None or not window_days:
-            return
+            return []
         required = self._required_turnover_days(
             security_id, head, window_days, snapshot, history
         )
         if not required:
-            return
+            return []
         saved = store.turnover_dates(conn, [security_id], required).get(
             security_id, set()
         )
         missing = self._missing_turnover(required, saved)
         if not missing:
-            return
+            return []
         code, exchange = _sid_parts(security_id)
         points = self.sources.turnover.turnover(
             code=code, exchange=exchange, start=missing[0], end=target
@@ -1251,11 +1306,12 @@ class MarketService:
                 ),
                 fetched_at=utc_stamp(self._clock()),
             )
+        return self._missing_turnover(required, saved | {point.trade_date for point in points})
 
     # ------------------------------------------------------------------ 内部：日历与状态
 
     def _ensure_calendar(
-        self, conn: sqlite3.Connection, now: datetime
+        self, conn: sqlite3.Connection, now: datetime, event: threading.Event
     ) -> tuple[date, str, bool]:
         local = now.astimezone(BEIJING)
         current = local.date().replace(day=1)
@@ -1263,6 +1319,7 @@ class MarketService:
         months = store.calendar_months(conn)
         errors: list[str] = []
         for day in (previous, current):
+            self._check_cancelled(event)
             key = day.strftime("%Y-%m")
             # 当前月每次更新都重取，历史月只在缺失时补；失败保留可信旧缓存。
             if key in months and day != current:
@@ -1518,16 +1575,7 @@ class MarketService:
             turnover_ids = self._turnover_pending(
                 scope, heads, window_days, snapshot, history, conn=conn
             )
-            latest_runs = store.recent_runs(conn, 1)
-            failed = (
-                [
-                    item["securityId"]
-                    for item in store.run_items(conn, latest_runs[0]["runId"])
-                    if item["status"] == ITEM_FAILED
-                ]
-                if latest_runs
-                else []
-            )
+            failed = store.unresolved_failures(conn)
         scope_set = set(scope)
         return list(
             dict.fromkeys(
@@ -1855,6 +1903,10 @@ class MarketService:
     def _connect(self) -> sqlite3.Connection:
         return self._storage.connect_worker()
 
+    def _check_cancelled(self, event: threading.Event) -> None:
+        if event.is_set() or self._shutdown.is_set():
+            raise UpdateCancelled()
+
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
         """一次读取一条独立连接和快照：不与请求线程或调度线程共用事务状态。"""
@@ -1904,16 +1956,15 @@ class MarketService:
         message: str,
         elapsed_ms: int,
     ) -> None:
-        self._update_run(
-            conn,
-            run_id,
-            status=status,
-            phase="finish",
-            message=message,
-            finished_at=utc_stamp(self._clock()),
-            elapsed_ms=elapsed_ms,
-            current_security=None,
-        )
+        with self._transaction(conn):
+            run = store.run_row(conn, run_id)
+            if run is not None and run["cancelRequested"] and status != RUN_CANCELLED:
+                status = RUN_CANCELLED
+                message = "已取消。已保存的数据保留，可查看逐股结果。"
+            store.update_run(
+                conn, run_id, status=status, phase="finish", message=message,
+                finished_at=utc_stamp(self._clock()), elapsed_ms=elapsed_ms, current_security=None,
+            )
 
     @staticmethod
     def _require_security_id(raw: object) -> str:

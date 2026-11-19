@@ -314,6 +314,8 @@ class MarketStatusAndUpdateTest(MarketTestBase):
 
         # 恢复来源后「重试未完成项」必须真的处理这一只，不能以零目标报成功。
         build_fixture(self.fixture)
+        self.refresh("single", securityId="000001.SZ")
+        self.assertEqual(self.status()["retryCount"], 1)
         retry = self.refresh("retry")
         retry_update = self.core.read("market.update", {"runId": retry["runId"]})
         retry_run = retry_update["run"]
@@ -536,6 +538,7 @@ class MarketReviewRegressionTest(MarketTestBase):
 
     def test_single_update_of_other_security_is_queued_not_reported_as_success(self):
         self.import_codes(["000001", "600000"])
+        self.refresh()
         with self.core.storage.transaction() as conn:
             conn.execute(
                 "insert into market_runs (run_id, trigger, scope, status, phase, started_at)"
@@ -544,15 +547,32 @@ class MarketReviewRegressionTest(MarketTestBase):
             conn.execute(
                 "insert into market_run_targets (run_id, security_id) values ('active-a','000001.SZ')"
             )
-        result = self.core.market.refresh(
-            {"mode": "single", "securityId": "600000.SH"}, now=self.clock()
-        )
-        self.assertEqual(result["status"], "queued")
-        self.assertEqual(result["runId"], "active-a")
-        self.assertEqual(result["queuedSecurityIds"], ["600000.SH"])
+        command = {"name": "market.refresh", "input": {"mode": "single", "securityId": "600000.SH"}}
+        from dailyscreen_plugin.storage import Storage
+
+        with mock.patch.object(Storage, "record_receipt_in", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                self.core.execute("queued-stock", "web-panel", command)
         with self.core.storage.transaction(read_only=True) as conn:
-            runs = conn.execute("select count(*) from market_runs").fetchone()[0]
-        self.assertEqual(runs, 1, "不能为另一只证券重复启动活动轮次")
+            self.assertEqual(conn.execute("select count(*) from market_runs where status='queued'").fetchone()[0], 0)
+        result = self.core.execute("queued-stock", "web-panel", command)["result"]
+        self.assertEqual(result["status"], "queued")
+        self.assertNotEqual(result["runId"], "active-a")
+        self.assertEqual(result["queuedSecurityIds"], ["600000.SH"])
+        duplicate = self.core.execute("queued-stock-again", "web-panel", command)["result"]
+        self.assertEqual(duplicate["runId"], result["runId"])
+        self.restart()
+        replay = self.core.execute("queued-stock", "web-panel", command)
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"]["runId"], result["runId"])
+        updated = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(updated["run"]["status"], "success")
+        self.assertEqual(updated["run"]["trigger"], "single")
+        self.assertEqual(updated["run"]["done"], 1)
+        self.assertEqual(
+            [(item["securityId"], item["status"], item["latestAfter"]) for item in updated["items"]],
+            [("600000.SH", "ok", "2026-11-13")],
+        )
 
     def test_cancel_requested_before_update_thread_starts(self):
         self.import_codes(["000001", "600000"])
@@ -574,7 +594,13 @@ class MarketReviewRegressionTest(MarketTestBase):
         self.assertEqual(cancelled["status"], "cancelling")
         self.assertTrue(self.core.market._cancel_events[run_id].is_set())
 
-        captured[0].run()
+        with (
+            mock.patch.object(self.core.market.sources.calendar, "month") as calendar,
+            mock.patch.object(self.core.market.sources.status, "snapshot") as snapshots,
+        ):
+            captured[0].run()
+        calendar.assert_not_called()
+        snapshots.assert_not_called()
         run = self.core.read("market.update", {"runId": run_id})["run"]
         self.assertEqual(run["status"], "cancelled")
         self.assertEqual(run["done"], 0, "取消请求必须在线程首个采集前生效")
@@ -731,6 +757,33 @@ class MarketReviewRegressionTest(MarketTestBase):
         status = self.status()
         self.assertEqual(status["turnover"]["pendingCount"], 1)
         self.assertEqual(status["turnover"]["pendingSecurityIds"], ["600000.SH"])
+        self.assertEqual(status["retryCount"], 1)
+        self.assertTrue(status["stocks"][0]["turnoverPending"])
+
+    def test_turnover_only_failure_is_visible_and_retryable_for_the_stock(self):
+        payload = json.loads(self.fixture.read_text(encoding="utf-8"))
+        rows = payload["series"]["600000.SH"]["turnover"]
+        payload["series"]["600000.SH"]["turnover"] = [
+            row for row in rows if row["date"] != "2026-11-10"
+        ]
+        self.fixture.write_text(json.dumps(payload), encoding="utf-8")
+        self.import_codes(["000001", "600000"])
+        run_id = self.refresh()["runId"]
+        update = self.core.read("market.update", {"runId": run_id})
+        self.assertEqual(update["run"]["status"], "partial")
+        failed = next(item for item in update["items"] if item["securityId"] == "600000.SH")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("2026-11-10", failed["message"])
+        status = self.status()
+        self.assertEqual(status["pendingCount"], 0)
+        self.assertEqual(status["retryCount"], 1)
+        self.assertTrue(status["stocks"][0]["needsRetry"])
+        build_fixture(self.fixture)
+        retry = self.refresh("retry")
+        updated = self.core.read("market.update", {"runId": retry["runId"]})
+        self.assertEqual(updated["run"]["status"], "success")
+        self.assertEqual([(x["securityId"], x["status"]) for x in updated["items"]], [("600000.SH", "ok")])
+        self.assertEqual(self.status()["retryCount"], 0)
 
 
 class MarketValidationTest(MarketTestBase):

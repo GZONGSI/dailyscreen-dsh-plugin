@@ -646,6 +646,36 @@ def run_covers(conn: sqlite3.Connection, run_id: str, security_id: str) -> bool:
     return row is not None
 
 
+def queued_run(
+    conn: sqlite3.Connection, *, mode: str | None = None, security_id: str | None = None
+) -> dict[str, Any] | None:
+    filters = ["status='queued'"]
+    params: list[str] = []
+    if mode is not None:
+        filters.append("trigger=?")
+        params.append(mode)
+    if security_id is not None:
+        filters.append(
+            "exists (select 1 from market_run_targets t"
+            " where t.run_id=market_runs.run_id and t.security_id=?)"
+        )
+        params.append(security_id)
+    row = conn.execute(
+        f"select * from market_runs where {' and '.join(filters)} order by rowid limit 1",
+        params,
+    ).fetchone()
+    return None if row is None else _run_projection(row)
+
+
+def run_targets(conn: sqlite3.Connection, run_id: str) -> list[str]:
+    return [
+        row[0] for row in conn.execute(
+            "select security_id from market_run_targets where run_id=? order by security_id",
+            (run_id,),
+        )
+    ]
+
+
 def update_run(conn: sqlite3.Connection, run_id: str, **fields: Any) -> None:
     allowed = {
         "status",
@@ -658,6 +688,7 @@ def update_run(conn: sqlite3.Connection, run_id: str, **fields: Any) -> None:
         "current_security",
         "message",
         "cancel_requested",
+        "started_at",
         "finished_at",
         "elapsed_ms",
     }
@@ -693,6 +724,28 @@ def recent_runs(conn: sqlite3.Connection, limit: int = 10) -> list[dict[str, Any
     return [_run_projection(row) for row in rows]
 
 
+def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        "select * from market_runs where finished_at is not null"
+        " order by finished_at desc, rowid desc limit 1"
+    ).fetchone()
+    return None if row is None else _run_projection(row)
+
+
+def unresolved_failures(conn: sqlite3.Connection) -> dict[str, str]:
+    """仅后续实际处理同一证券的结果可以覆盖它的失败。"""
+    return {
+        row[0]: row[1] or "更新失败"
+        for row in conn.execute(
+            """select security_id, message from (
+              select security_id, message, status,
+                     row_number() over (partition by security_id order by rowid desc) as latest
+              from market_run_items
+            ) where latest=1 and status in ('failed', 'no_data')"""
+        )
+    }
+
+
 def _run_projection(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "runId": row["run_id"],
@@ -724,7 +777,7 @@ def insert_run_items(conn: sqlite3.Connection, run_id: str, items: list[dict[str
             (
                 run_id,
                 item["securityId"],
-                index,
+                item.get("position", index),
                 item["status"],
                 item.get("message"),
                 item.get("source"),
@@ -789,12 +842,23 @@ def run_items(
 
 def fail_stale_runs(conn: sqlite3.Connection, *, finished_at: str) -> int:
     cursor = conn.execute(
-        """update market_runs set status='failed', phase='finish', finished_at=?,
-        message='上次更新未结束（进程中断）；已保存的行情保留，可重试未完成项。'
+        """update market_runs set status=case when cancel_requested then 'cancelled' else 'failed' end,
+        phase='finish', finished_at=?, current_security=null,
+        message=case when cancel_requested then '更新已中断，取消标记与已保存的行情均已保留。'
+        else '上次更新未结束（进程中断）；已保存的行情保留，可重试未完成项。' end
         where status='running'""",
         (finished_at,),
     )
     return int(cursor.rowcount)
+
+
+def requeue_interrupted_stock_runs(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """update market_runs set status='queued', phase='queued', current_security=null,
+           message='上次进程中断，已重新排队。'
+           where status='running' and cancel_requested=0 and trigger in ('single', 'new')
+           and exists (select 1 from market_run_targets t where t.run_id=market_runs.run_id)"""
+    )
 
 
 def claim_auto_round(
