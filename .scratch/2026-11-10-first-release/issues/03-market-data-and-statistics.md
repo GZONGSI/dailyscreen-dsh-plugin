@@ -97,7 +97,7 @@
 - `pnpm run typecheck` 通过；`pnpm test` 45 项通过；`python -m unittest discover -s python/tests` 261 项通过（本轮新增 12 项复审回归，覆盖二次更新、连接隔离、回执/取消原子性、轮次覆盖、断档、分页上界、游标、统计首尾缺日、取消早于线程、换手率停牌掩盖、失败后重试推进交易日）。
 - 二次更新用例同时断言两只证券逐股 `ok`、`latestAfter` 与重新查询的 `latestDate/date` 均为 2026-11-13；失败后重试用例先把目标推进到 2026-11-16，再断言只处理 600000.SH、`total/done=1`、逐股 `ok` 且读回 2026-11-16，避免零目标重试再次误通过。
 - `pnpm run pack:plugin`：0.3.1，71 个文件；候选包 SHA-256 `68a6de27e4c495150a9213b03cca8beeabfde6bc92f3bd4be32238823d8c7bfd`。
-- 隔离 Host 验收（官方 DSH `0.2.2-rc.5`，最终包）exit 0：启用/重新启用、页面渲染与无未捕获异常均通过；日志 `.local/verify-host-03-review-final.log`。本轮的 Host 核对仍只覆盖渲染与既有业务链，窗口内行情点击验收未做。
+- 隔离 Host 验收（官方 DSH `0.2.2-rc.5`，最终包）exit 0：启用/重新启用、页面渲染与无未捕获异常均通过；日志 `.local/verify-host-03-review-final.log`。首次重跑曾在“重开 worker 后刷新观察工作区”瞬时失败一次，紧接着的同类断言与整轮重跑均通过，属观察链路的时序波动，与行情改动无关。本轮的 Host 核对仍只覆盖渲染与既有业务链，窗口内行情点击验收未做。
 - Lite 复用来源已固定到 [docs/lite-sources.md](../../../docs/lite-sources.md)：记录 HEAD `0251153` 与选取 25 个文件的 SHA-256，并说明工作树有未提交修改、该 SHA 不是全量版本证明。
 - `.local/market-verify` 的两份 553,542,804 字节日包（`cache/hsjday.zip`、`data/market-cache/hsjday.zip`）在记录摘要后删除；`.local` 由约 1.22 GiB 降到 0.20 GiB，低于 1 GiB 盘点阈值。
 
@@ -113,3 +113,4 @@
 - `7c28c66` 工单 03 真实行情更新、图表与业务统计（实现、测试与验收记录）
 - `bfe177f` 记录工单 03 提交
 - `497176e` 修复行情复审问题并保留工单进行中（连接/回执/覆盖/分页/游标/统计/取消，含 11 项回归；票据保持 in-progress）
+- `027c871` 重试实际处理失败证券并强化回归断言（失败证券不再被二次覆盖过滤；二次更新/重试均断言指定证券与读回日期）
