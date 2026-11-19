@@ -1,7 +1,7 @@
 /**
  * 候选列表：勾选与队列位置分开显示，当前证券与批量勾选互不覆盖。
  *
- * 行点击打开详情（服务端记录浏览步骤）；勾选框只改批量选择。Shift 连选以最近一次
+ * 行点击选择当前证券，名称按钮打开卡片。勾选框只改批量选择。Shift 连选以最近一次
  * 点击为锚点，勾选全部只作用于当前筛选结果。排序请求发回服务端，本地不复制规则。
  * @module client/candidate-list
  */
@@ -9,8 +9,9 @@
 import * as React from 'react'
 
 import type { CandidateRow, CandidateSort, CandidateSortColumn } from '../contracts/api.ts'
+import { candidateControlLabel, candidateControls, type CandidateControl, type CandidateRowPanelAction } from './candidate-actions.ts'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
-import { badge, button, color, mono, note, table, td, th } from './theme.ts'
+import { badge, button, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
 export interface CandidateListProps {
   rows: CandidateRow[]
@@ -19,8 +20,11 @@ export interface CandidateListProps {
   allSelected: boolean
   sort: CandidateSort
   loading: boolean
+  actionBlocked: boolean
   scrollRef: React.MutableRefObject<HTMLDivElement | null>
   onSelect: (candidateId: string) => void
+  onOpen: (candidateId: string) => void
+  onAction: (candidate: CandidateRow, action: CandidateControl | CandidateRowPanelAction) => void
   onToggle: (candidateId: string, shift: boolean) => void
   onToggleAll: () => void
   onSort: (column: CandidateSortColumn) => void
@@ -42,17 +46,22 @@ function sortMark(sort: CandidateSort, column: CandidateSortColumn): string {
 export function CandidateList(props: CandidateListProps): React.ReactElement {
   const some = props.selection.size > 0
   const selectAllRef = React.useRef<HTMLInputElement>(null)
+  const menu = React.useRef<HTMLDialogElement>(null)
+  const menuTitle = React.useId()
+  const [menuId, setMenuId] = React.useState<string | null>(null)
+  const menuRow = props.rows.find((candidate) => candidate.candidateId === menuId)
 
   React.useEffect(() => {
     if (selectAllRef.current !== null) selectAllRef.current.indeterminate = some && !props.allSelected
   }, [some, props.allSelected])
 
-  return (
+  return (<>
     <div
       ref={props.scrollRef}
       style={{ maxHeight: '62vh', overflow: 'auto', border: `1px solid ${color.border}`, borderRadius: 8 }}
       aria-busy={props.loading}
       data-candidate-list=""
+      tabIndex={-1}
     >
       <table style={table}>
         <thead>
@@ -80,6 +89,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 </button>
               </th>
             ))}
+            <th style={th} scope="col">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -94,7 +104,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 data-batch-selected={selected ? 'true' : undefined}
                 aria-current={current ? 'true' : undefined}
                 aria-selected={selected}
-                onClick={() => props.onSelect(row.candidateId)}
+                onClick={() => { if (!props.loading) props.onSelect(row.candidateId) }}
                 style={{
                   cursor: 'pointer',
                   background: current ? color.surface2 : selected ? color.surface : 'transparent',
@@ -115,7 +125,15 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                   />
                 </td>
                 <td style={{ ...td, fontWeight: current ? 600 : 400 }}>
-                  {row.name}
+                  <button type="button" disabled={props.loading} data-open-candidate=""
+                    aria-label={`打开 ${row.name}（${row.code}）卡片`}
+                    style={{ ...button(false), padding: 0, border: 'none', textAlign: 'left' }}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onOpen(row.candidateId)
+                    }}>
+                    {row.name}
+                  </button>
                   {current ? <span style={{ ...note, marginLeft: 6 }}>当前</span> : null}
                 </td>
                 <td style={{ ...td, ...mono }}>{row.code}</td>
@@ -124,6 +142,15 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 <td style={td}>
                   <span style={badge(candidateStateTone(row.state))}>{candidateStateLabel(row.state, row.viewedAt)}</span>
                 </td>
+                <td style={td} onClick={(event) => event.stopPropagation()}>
+                  <button type="button" aria-haspopup="dialog" aria-label={`${row.name}（${row.code}）快捷归类`} data-candidate-actions=""
+                    style={button(false)} disabled={props.loading || props.actionBlocked} onClick={() => {
+                      setMenuId(row.candidateId)
+                      menu.current?.showModal()
+                    }}>
+                    操作
+                  </button>
+                </td>
               </tr>
             )
           })}
@@ -131,5 +158,33 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
       </table>
       {props.rows.length === 0 ? <p style={{ ...note, padding: '10px 12px' }}>没有符合筛选条件的股票。</p> : null}
     </div>
-  )
+    <dialog ref={menu} aria-labelledby={menuTitle} data-candidate-menu="" onClose={() => setMenuId(null)}
+      style={{ maxWidth: 'calc(100% - 32px)', borderRadius: 10, color: color.text, border: `1px solid ${color.borderStrong}`, background: color.surface }}>
+      <div style={stack}>
+        <div style={{ ...row, justifyContent: 'space-between' }}>
+          <strong id={menuTitle}>{menuRow === undefined ? '快捷归类' : `${menuRow.name}（${menuRow.code}）`}</strong>
+          <button type="button" style={button(false)} onClick={() => menu.current?.close()}>取消</button>
+        </div>
+        {menuRow === undefined ? null : (
+          <div style={row}>
+            <button type="button" style={button(false)} onClick={() => {
+              menu.current?.close()
+              props.onOpen(menuRow.candidateId)
+            }}>查看股票卡</button>
+            {candidateControls(menuRow).filter(({ unavailable }) => unavailable === undefined).map(({ action }) => (
+              <button key={action} type="button" style={button(false, action === 'dismiss')} disabled={props.loading || props.actionBlocked}
+                onClick={() => {
+                  menu.current?.close()
+                  props.onAction(menuRow, action)
+                }}>
+                {candidateControlLabel[action]}
+              </button>
+            ))}
+            <button type="button" style={button(false)} onClick={() => { menu.current?.close(); props.onAction(menuRow, 'newNote') }}>新增笔记</button>
+            <button type="button" style={button(false)} onClick={() => { menu.current?.close(); props.onAction(menuRow, 'allNotes') }}>查看全部笔记</button>
+          </div>
+        )}
+      </div>
+    </dialog>
+  </>)
 }

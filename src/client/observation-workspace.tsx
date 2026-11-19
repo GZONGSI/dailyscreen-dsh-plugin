@@ -27,6 +27,12 @@ import { ObservationDetailCard } from './observation-detail.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack, table, td, th } from './theme.ts'
 
 const NARROW_WIDTH = 760
+const WIDE_WIDTH = 1100
+const columns = {
+  narrow: 'minmax(0, 1fr)',
+  medium: 'minmax(300px, 1fr) minmax(0, 1fr)',
+  wide: 'minmax(180px, 220px) minmax(320px, 1.2fr) minmax(0, 1fr)',
+} as const
 
 export interface ObservationWorkspaceProps {
   active: boolean
@@ -76,8 +82,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
-  const [narrow, setNarrow] = React.useState(false)
+  const [layout, setLayout] = React.useState<keyof typeof columns>('narrow')
+  const narrow = layout === 'narrow'
   const [detailOpen, setDetailOpen] = React.useState(false)
+  const [expanded, setExpanded] = React.useState(false)
+  const [manageGroups, setManageGroups] = React.useState(false)
   const [newName, setNewName] = React.useState('')
   const [editing, setEditing] = React.useState<ObservationGroup | null>(null)
   const [editName, setEditName] = React.useState('')
@@ -106,6 +115,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (securityId === null) {
       setDetail(null)
       setDetailLoading(false)
+      setExpanded(false)
       return
     }
     setDetail((current) => (current?.securityId === securityId ? current : null))
@@ -167,7 +177,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (element === null) return undefined
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0
-      setNarrow(width < NARROW_WIDTH)
+      if (width > 0) setLayout(width < NARROW_WIDTH ? 'narrow' : width < WIDE_WIDTH ? 'medium' : 'wide')
     })
     observer.observe(element)
     return () => observer.disconnect()
@@ -384,6 +394,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
   const backToList = (): void => {
     setDetailOpen(false)
+    setExpanded(false)
     requestAnimationFrame(() => {
       if (listRef.current !== null) listRef.current.scrollTop = listScroll.current
     })
@@ -392,20 +403,31 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const currentId = view?.state.currentSecurityId ?? null
   const viewBusy = busy || pendingView !== null
   const groupBusy = busy || pendingGroup !== null
-  const showList = !narrow || !detailOpen
-  const showDetail = !narrow || detailOpen
-  const selectedGroup = view?.groups.find((group) => group.groupId === view.state.groupId) ?? null
+  const showList = !expanded && (!narrow || !detailOpen)
+  const showDetail = expanded || !narrow || detailOpen
+  const groups = view?.groups ?? []
+  const selectedGroup = groups.find((group) => group.groupId === view?.state.groupId) ?? null
   const stocks = view?.stocks ?? []
 
   return (
-    <div ref={rootRef} role="region" aria-label="观察工作区" style={{ display: props.active ? 'block' : 'none' }}>
+    <div ref={rootRef} className="ds-observation-workspace" role="region" aria-label="观察工作区" style={{ display: props.active ? 'block' : 'none' }}>
       <div style={stack}>
-        <section style={card} aria-label="观察筛选">
+        <section className="ds-observation-toolbar" aria-label="观察筛选">
           <div style={cardHeader}>
-            <span style={cardTitle}>观察</span>
-            <span style={badge((view?.total ?? 0) > 0 ? 'ok' : 'idle')}>观察 {view?.total ?? 0} 只</span>
-            <span style={note}>{selectedGroup === null ? '全部观察股票' : `当前组：${selectedGroup.name}`}</span>
             <span style={{ flex: 1 }} />
+            {layout === 'medium' ? (
+              <>
+                <select aria-label="选择观察组" style={{ ...button(false), maxWidth: '100%', background: color.surface }}
+                  value={selectedGroup?.groupId ?? ''} disabled={view === null || viewBusy}
+                  onChange={(event) => selectGroup(groups.find((group) => group.groupId === event.target.value) ?? null)}>
+                  <option value="">全部观察股票</option>
+                  {groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}（{group.memberCount} 只）</option>)}
+                </select>
+                <button type="button" style={button(false)} aria-expanded={manageGroups} onClick={() => setManageGroups((open) => !open)}>
+                  管理观察组
+                </button>
+              </>
+            ) : null}
             <button type="button" style={button(false)} disabled={loading || busy} onClick={() => void load()}>
               刷新
             </button>
@@ -436,24 +458,23 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           {loading ? <span style={note}>正在读取观察列表…</span> : null}
         </section>
 
-        <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'minmax(300px, 380px) minmax(0, 1fr)', gap: 12, alignItems: 'start' }}>
-          {showList ? (
-            <div style={stack}>
-              <section style={card} aria-label="观察组列表">
+        <div className="ds-observation-grid" data-observation-layout={layout} style={{ display: 'grid', gridTemplateColumns: expanded ? columns.narrow : columns[layout], gap: 16, alignItems: 'start' }}>
+          {showList && (layout !== 'medium' || manageGroups) ? (
+              <section style={{ ...card, gridColumn: layout === 'medium' ? '1 / -1' : undefined }} aria-label="观察组列表">
                 <div style={cardHeader}>
                   <span style={cardTitle}>观察组</span>
                   <span style={badge('idle')}>{view?.groups.length ?? 0} 个</span>
                 </div>
-                <ul style={list}>
+                <ul style={{ ...list, maxHeight: '44vh', overflow: 'auto' }}>
                   <li>
-                    <button type="button" style={listItem(view?.state.groupId === null)}
+                    <button type="button" aria-current={view?.state.groupId === null} style={listItem(view?.state.groupId === null)}
                       disabled={viewBusy}
                       onClick={() => selectGroup(null)}>
                       <span style={{ flex: 1 }}>全部观察股票</span>
                       <span style={note}>{view?.total ?? 0} 只</span>
                     </button>
                   </li>
-                  {(view?.groups ?? []).map((group) => (
+                  {groups.map((group) => (
                     <li key={group.groupId}>
                       {editing?.groupId === group.groupId ? (
                         <form style={row} onSubmit={(event) => {
@@ -477,11 +498,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                         </form>
                       ) : (
                         <div style={row}>
-                          <button type="button" style={{ ...listItem(view?.state.groupId === group.groupId), flex: 1 }}
+                          <button type="button" style={{ ...listItem(view?.state.groupId === group.groupId), minWidth: 0 }}
+                            aria-current={view?.state.groupId === group.groupId}
                             disabled={viewBusy}
                             onClick={() => selectGroup(group)}>
-                            <span style={{ flex: 1 }}>{group.name}{group.isDefault ? '（默认）' : ''}</span>
-                            <span style={note}>{group.memberCount} 只</span>
+                            <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{group.name}{group.isDefault ? '（默认）' : ''}</span>
+                            <span style={{ ...note, whiteSpace: 'nowrap' }}>{group.memberCount} 只</span>
                           </button>
                           <button type="button" style={button(false)} disabled={groupBusy}
                             aria-label={`重命名 ${group.name}`}
@@ -522,8 +544,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   </button>
                 </form>
               </section>
+          ) : null}
 
-              <section style={card} aria-label="观察股票">
+          {showList ? (
+              <section className="ds-observation-stock-card" style={card} aria-label="观察股票">
                 <div style={cardHeader}>
                   <span style={cardTitle}>{selectedGroup === null ? '全部观察股票' : selectedGroup.name}</span>
                   <span style={badge('idle')}>{view?.filteredTotal ?? 0} 只</span>
@@ -544,17 +568,17 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   </div>
                 ) : null}
                 <div ref={listRef} data-observation-list style={{ overflow: 'auto', maxHeight: '52vh' }}>
-                  <table aria-label="观察股票列表" style={table}>
+                  <table className="ds-observation-table" aria-label="观察股票列表" style={{ ...table, overflowWrap: 'anywhere' }}>
                     <thead>
                       <tr>
                         <th style={th}>
                           <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={viewBusy}
                             onClick={() => changeSort('name')}>
-                            名称 / 代码{sortDirection(view?.state.sort ?? 'joined', 'name') === null ? '' : sortDirection(view?.state.sort ?? 'joined', 'name') === 'asc' ? ' ↑' : ' ↓'}
+                            名称{sortDirection(view?.state.sort ?? 'joined', 'name') === null ? '' : sortDirection(view?.state.sort ?? 'joined', 'name') === 'asc' ? ' ↑' : ' ↓'}
                           </button>
-                        </th>
-                        <th style={th}>
+                          <span aria-hidden="true"> / </span>
                           <button type="button" style={{ ...button(false), padding: 0, border: 'none' }} disabled={viewBusy}
+                            aria-label="按代码排序"
                             onClick={() => changeSort('code')}>
                             代码{sortDirection(view?.state.sort ?? 'joined', 'code') === 'asc' ? ' ↑' : sortDirection(view?.state.sort ?? 'joined', 'code') === 'desc' ? ' ↓' : ''}
                           </button>
@@ -590,20 +614,20 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                             </button>
                           </td>
                           <td style={td}>
-                            <span style={badge(candidateStateTone(stock.state))}>
+                            <span style={{ ...badge(candidateStateTone(stock.state)), whiteSpace: 'normal' }}>
                               {candidateStateLabel(stock.state, stock.viewedAt)}
                             </span>
                           </td>
                           <td style={td}>
                             <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                               {stock.groupIds.map((groupId) => (
-                                <span key={groupId} style={badge('idle')}>
-                                  {(view?.groups.find((group) => group.groupId === groupId)?.name) ?? groupId}
+                                <span key={groupId} style={{ ...badge('idle'), whiteSpace: 'normal' }}>
+                                  {groups.find((group) => group.groupId === groupId)?.name ?? groupId}
                                 </span>
                               ))}
                             </span>
                           </td>
-                          <td style={td}>{formatDate(stock.joinedAt)}</td>
+                          <td style={{ ...td, whiteSpace: 'nowrap' }}>{formatDate(stock.joinedAt)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -617,18 +641,17 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   ) : null}
                 </div>
               </section>
-            </div>
           ) : null}
 
           {showDetail ? (
-            narrow && !detailOpen ? null : detailLoading && detail === null ? (
+            detailLoading && detail === null ? (
               <section style={card} aria-label="观察详情"><span style={note}>正在读取个股详情…</span></section>
             ) : detail === null ? (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有观察详情">
                 <span style={note}>
-                  {stocks.length === 0 ? '当前视图还没有股票。' : '从左侧选择一只股票查看详情。'}
+                  {stocks.length === 0 ? '当前视图还没有股票。' : '从观察列表选择一只股票查看详情。'}
                 </span>
-                {narrow ? (
+                {narrow || expanded ? (
                   <button type="button" style={button(false)} onClick={backToList}>返回观察列表</button>
                 ) : null}
               </section>
@@ -639,7 +662,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 busy={busy}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
                 inFilter={view?.inFilter ?? true}
-                onBack={narrow ? backToList : undefined}
+                onBack={narrow || expanded ? backToList : undefined}
+                onExpand={narrow || expanded ? undefined : () => {
+                  listScroll.current = listRef.current?.scrollTop ?? 0
+                  setExpanded(true)
+                }}
                 onReload={() => load(false)}
                 onFeedback={(message, isError) => {
                   if (isError === true) setError(message)
@@ -653,14 +680,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
             )
           ) : null}
         </div>
-        <span style={note}>
-          观察关系与候选处理状态分开保存；切组、排序或重开会恢复已保存的当前证券。
-        </span>
       </div>
 
       {deleting === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
-          <section role="dialog" aria-modal="true" aria-label="删除观察组" style={{ width: 'min(420px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section role="dialog" aria-modal="true" aria-label="删除观察组" style={{ width: 'min(420px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <strong>删除观察组「{deleting.name}」？</strong>
             <span style={note}>只删除这个组的关系；股票在其他组的归属、来源、处理记录与笔记都保留。</span>
             <div style={{ ...row, justifyContent: 'flex-end' }}>

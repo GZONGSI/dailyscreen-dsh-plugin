@@ -38,12 +38,15 @@ export interface NoteSectionProps {
   notesLimit: number
   disabled?: boolean
   onChanged: () => void | Promise<void>
+  entry?: { surface: 'new' | 'all'; onClose: (notice?: string) => void }
 }
 
 /** 笔记摘要 + 全部笔记/编辑器。 */
 export function NoteSection(props: NoteSectionProps): React.ReactElement {
-  const [surface, setSurface] = React.useState<'new' | 'all' | null>(null)
-  const [editor, setEditor] = React.useState<Editor | null>(null)
+  const [surface, setSurface] = React.useState<'new' | 'all' | null>(props.entry?.surface ?? null)
+  const [editor, setEditor] = React.useState<Editor | null>(props.entry?.surface === 'new'
+    ? { id: null, initial: '', revision: 0 }
+    : null)
   const [draft, setDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -54,7 +57,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   const [older, setOlder] = React.useState<Note[]>([])
   const [loadingOlder, setLoadingOlder] = React.useState(false)
   const [olderError, setOlderError] = React.useState<string | null>(null)
-  const [focusRequest, setFocusRequest] = React.useState(0)
+  const [focusRequest, setFocusRequest] = React.useState(props.entry?.surface === 'new' ? 1 : 0)
   const [conflict, setConflict] = React.useState(false)
   const [reloadPending, setReloadPending] = React.useState(false)
   const fieldRef = React.useRef<HTMLTextAreaElement | null>(null)
@@ -103,6 +106,11 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setFocusRequest((value) => value + 1)
   }
 
+  const dismissSurface = (notice?: string): void => {
+    setSurface(null)
+    props.entry?.onClose(notice)
+  }
+
   const close = (target: 'surface' | 'editor'): void => {
     if (flight.current || busy || pending !== null) return
     if (dirty) {
@@ -113,7 +121,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setDraft('')
     setError(null)
     setPending(null)
-    if (target === 'surface') setSurface(null)
+    if (target === 'surface') dismissSurface()
   }
 
   const discard = (): void => {
@@ -123,7 +131,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     setDraft('')
     setError(null)
     setPending(null)
-    if (target === 'surface') setSurface(null)
+    if (target === 'surface') dismissSurface()
   }
 
   const loadOlder = async (): Promise<void> => {
@@ -169,9 +177,9 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       setEditor(null)
       setDraft('')
       setConflict(false)
-      if (surface === 'new') setSurface(null)
       setNotice('笔记已保存；归类状态与观察关系保持不变。')
       await props.onChanged()
+      if (surface === 'new') dismissSurface('笔记已保存。')
     } catch (cause) {
       setPending(rejected(cause) ? null : operation)
       setConflict(cause instanceof ApiFailure && cause.code === 'state-conflict')
@@ -341,7 +349,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
   return (
     <>
-      <section aria-label="个股笔记" style={card}>
+      {props.entry === undefined ? <section aria-label="个股笔记" style={card}>
         <div style={cardHeader}>
           <span style={cardTitle}>个股笔记</span>
           <span style={badge('idle')}>{props.noteTotal} 条</span>
@@ -379,7 +387,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           </button>
         )}
         {notice === null ? null : <span style={note} role="status">{notice}</span>}
-      </section>
+      </section> : null}
 
       {surface === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
@@ -387,7 +395,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
             role="dialog"
             aria-modal="true"
             aria-label={surface === 'new' ? '新增笔记' : '全部笔记'}
-            style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+            style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
           >
             <div style={cardHeader}>
               <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
@@ -414,7 +422,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
       {closing === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
-          <section role="dialog" aria-modal="true" aria-label="放弃未保存的修改" style={{ width: 'min(380px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section role="dialog" aria-modal="true" aria-label="放弃未保存的修改" style={{ width: 'min(380px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <strong>放弃未保存的修改？</strong>
             <span style={note}>已保存的笔记会保留，本次未保存的内容将丢弃。</span>
             <div style={{ ...row, justifyContent: 'flex-end' }}>
@@ -431,7 +439,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
       {deleting === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
-          <section role="dialog" aria-modal="true" aria-label="删除笔记" style={{ width: 'min(420px, 100%)', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section role="dialog" aria-modal="true" aria-label="删除笔记" style={{ width: 'min(420px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <strong>删除这条笔记？</strong>
             <span style={note}>删除后无法恢复；归类状态与观察关系不受影响。</span>
             {error === null ? null : <p style={errorText} role="alert">{error}</p>}

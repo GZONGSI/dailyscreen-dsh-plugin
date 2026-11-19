@@ -17,6 +17,8 @@
 
 开发期间默认将本机 Web CLI 和官方桌面端留在 `host-lock.json` 所列的已验收版本，跳过中间候选版。只有开发或交付确实需要新版时，才安排升级并用同一个插件包、两端各自的测试数据跑 `host:verify` 和 `desktop:verify`。两端通过后记录新基线。
 
+2026-11-19 核对本机 Web CLI、Electron 应用和内置宿主均为 `0.2.2-rc.5`。同一个 `dailyscreen-plugin` 0.2.2 候选包（59 文件，SHA-256 `525c43678e837bc206a3dc897d5b1ec65ab65e11e03b7bf22870fc67630cb6f2`）在 Web 通过 1,193 项断言，在官方桌面宿主通过 592 项断言。桌面首轮受旧测试库里已有的候选和处理记录影响，换用空的临时测试数据重跑通过，完成后恢复原测试数据目录。两端验证使用隔离 Profile，桌面通过安装包内置宿主和浏览器核对工作台。日志见 [Web](../.local/acceptance/20261119-dsh-rc5/host.log) 和 [桌面宿主](../.local/acceptance/20261119-dsh-rc5/desktop.log)。[RC5 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)
+
 ## 命令一览
 
 ```powershell
@@ -238,8 +240,10 @@ Electron 窗口内的渲染和点击在当前实例上验收（插件常驻安�
 2. 原位更新：`plugin_manager install_bundle`（`target` 指新 tarball）或安装包内的公开 Desktop CLI `plugin --profile desktop add <tarball>`；必须拿到 `application: "applied"` 且 `warnings` 为空。
 3. 刷新窗口（`F5`），侧栏出现 `DailyScreen`。
 4. 核对宿主半体：路由注册生效时 `GET http://127.0.0.1:<桌面宿主端口>/dailyscreen/api/status` 会返回 **401**（未带会话）而不是 404；要看真实响应就在窗口里看面板，或换一份带会话的请求来核对 committed / replayed / 409。
-5. 核对窗口：点侧栏条目打开工作台，点「执行一次测试调用」，面板里应出现「上次调用 … 回执 committed · 回显「…」」。
+5. 核对窗口。点侧栏条目打开工作台，从页头进入「运行与诊断」，点「执行一次测试调用」。诊断窗口应显示真实回执和回显。
 6. 这一轮做完需要让实例安静下来时，**停用即可**（`plugin_manager set_plugin`，`target` 用加载器条目 id `include:dailyscreen`，传 `enabled: false`；包名 `dailyscreen-plugin` 会被判 `unknown-plugin`）：宿主半体路由消失（再次请求变成 404）、worker 从 stdin EOF 收尾并撤掉自己的锁、侧栏条目随 effect 一起撤掉；重新启用（`enabled: true`）后条目与路由立即恢复。**不要卸载、不要删 `<DSH_HOME>/dailyscreen`**——解释器 venv、数据库与回执都在里面。
+
+2026-11-19 在 Windows RC5 桌面实例在线换包时，运行中的 DailyScreen worker 占用了本插件安装目录，随附 pnpm 在替换 `node_modules/dailyscreen-plugin` 时返回 `ERR_PNPM_EPERM`。遇到这一错误，先停用 DailyScreen 并确认其 worker 已退出，再用带摘要文件名的同一候选包重试。启用后刷新工作台，从「运行与诊断」确认 worker 状态。其他包路径的 `EPERM` 按实际占用归因。
 
 不需要为验收做 Profile 备份或回退：插件始终从 `pnpm run pack:plugin` 的产物安装，出问题就改代码重新打包再原位更新。只有确实要彻底移除插件时才用 `remove_bundle`（那一步会同时移除 `node_modules/dailyscreen-plugin` 并让 bundles 列表回到原样）。
 

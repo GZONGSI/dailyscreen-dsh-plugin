@@ -42,7 +42,6 @@ import {
   row,
   stack,
   table,
-  tab as tabStyle,
   td,
   th,
 } from './theme.ts'
@@ -574,29 +573,28 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px', alignItems: 'start' }}>
+      <div className="ds-import-columns">
         <div style={stack}>
-          <section style={card}>
+          <section className="ds-import-entry" style={card}>
             <div style={cardHeader}>
-              <span style={cardTitle}>提交来源</span>
-              <span style={note}>每个来源独立成批</span>
+              <h2>选择导入方式</h2>
             </div>
-            <div style={row}>
-              <button type="button" style={tabStyle(mode === 'file')} onClick={() => setMode('file')}>
+            <div className="ds-import-modes" role="group" aria-label="导入方式">
+              <button type="button" aria-pressed={mode === 'link'} onClick={() => setMode('link')}>
+                链接
+              </button>
+              <button type="button" aria-pressed={mode === 'file'} onClick={() => setMode('file')}>
                 文件
               </button>
-              <button type="button" style={tabStyle(mode === 'text')} onClick={() => setMode('text')}>
+              <button type="button" aria-pressed={mode === 'text'} onClick={() => setMode('text')}>
                 粘贴文本
-              </button>
-              <button type="button" style={tabStyle(mode === 'link')} onClick={() => setMode('link')}>
-                链接
               </button>
             </div>
 
             {mode === 'file' ? (
               <>
                 <div
-                  style={dropZone(dragging)}
+                  className="ds-import-drop" style={dropZone(dragging)}
                   onDragOver={(event) => {
                     event.preventDefault()
                     setDragging(true)
@@ -706,17 +704,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               </ul>
             )}
 
-            <div style={row}>
-              <button
-                type="button"
-                style={button(true)}
-                disabled={!ready || busy || uploading !== null || (retry === null && pending.length === 0)}
-                onClick={() => void submit()}
-              >
-                {retry === null
-                  ? `提交导入（${pending.length} 个来源）`
-                  : `用原 requestId 重试（${retry.sources.length} 个来源）`}
-              </button>
+            <div className="ds-submit-row" style={row}>
               <button
                 type="button"
                 style={button(false)}
@@ -729,6 +717,16 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               >
                 {retry === null ? '清空待提交' : '改用新来源重新提交'}
               </button>
+              <button
+                type="button"
+                style={button(true)}
+                disabled={!ready || busy || uploading !== null || (retry === null && pending.length === 0)}
+                onClick={() => void submit()}
+              >
+                {retry === null
+                  ? `提交导入（${pending.length} 个来源）`
+                  : `用原 requestId 重试（${retry.sources.length} 个来源）`}
+              </button>
             </div>
             {retry === null ? null : (
               <span style={note}>
@@ -738,12 +736,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             )}
             {error === null ? null : <p style={errorText}>{error}</p>}
           </section>
-
-          <ImportDraft
-            active={props.active}
-            submitBlocked={busy || locked || uploading !== null || !ready}
-            onSubmitDraft={submitDraft}
-          />
 
           {unfinished.length === 0 ? null : (
             <section style={card}>
@@ -792,9 +784,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             </section>
           )}
 
-          <section style={card}>
+          <section aria-label="导入历史" style={card}>
             <div style={cardHeader}>
-              <span style={cardTitle}>最近导入批次</span>
+              <h2 className="ds-import-heading">最近导入记录</h2>
               {batchTotal === 0 ? null : <span style={note}>共 {batchTotal} 个</span>}
             </div>
             {batches.length === 0 ? (
@@ -846,16 +838,21 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               </div>
             ) : null}
           </section>
+          <ImportDraft
+            active={props.active}
+            submitBlocked={busy || locked || uploading !== null || !ready}
+            onSubmitDraft={submitDraft}
+          />
         </div>
 
         <div style={stack}>
           {result === null ? null : (
-            <section style={card}>
-              <div style={cardHeader}>
+            <details className="ds-import-receipt" style={card} key={result.requestId} open={result.sources.length > 1}>
+              <summary>
                 <span style={cardTitle}>本次提交结果</span>
                 <span style={badge('ok')}>回执 {result.complete ? '已提交' : '部分完成'}</span>
                 <span style={note}>导入日 {result.importDate}</span>
-              </div>
+              </summary>
               <span style={note}>requestId {result.requestId}</span>
               <span style={note}>{result.nextStep}</span>
               <ul style={list}>
@@ -878,22 +875,27 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   )
                 })}
               </ul>
-            </section>
+            </details>
           )}
 
           {selected === null ? (
             <section style={card}>
+              <h2 className="ds-import-heading">本次导入结果</h2>
               <span style={note}>选中一个批次后，这里会显示导入日、新增/合并/重新归类/跳过数量与逐股明细。</span>
             </section>
           ) : (
-            <section style={card}>
-              <div style={cardHeader}>
-                <span style={cardTitle}>{selected.name}</span>
+            <section className="ds-import-result" style={card} aria-label="批次导入结果">
+              <div className="ds-import-result-header" style={cardHeader}>
+                <h2 className="ds-import-heading">本次导入结果</h2>
                 <span style={badge(statusStyle(selected.status).tone)}>{statusStyle(selected.status).label}</span>
-                <span style={note}>{kindLabel(selected.kind)}</span>
-                <span style={note}>导入日 {selected.importDate}</span>
-                <span style={note}>受理于 {formatStamp(selected.receivedAt)}</span>
+                <span className="ds-import-result-source" data-import-batch-name style={note}>{selected.name}</span>
+                <button type="button" style={button(true)} disabled={!recognizedInSelection} onClick={props.onStartClassification}>
+                  开始归类
+                </button>
               </div>
+              {selected.status === 'published' ? (
+                <strong style={{ color: color.success }}>已导入 {selected.counts.recognized} 只，跳过 {selected.counts.skipped} 只</strong>
+              ) : null}
               <span style={note}>{selected.nextStep}</span>
               {selected.error === null ? null : (
                 <p style={errorText}>
@@ -901,18 +903,18 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 </p>
               )}
               <span style={note}>{countsLine(selected.counts)}</span>
-              <span style={note}>
-                读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
-              </span>
+              <dl className="ds-import-metrics">
+                {([
+                  ['来源总数', selected.counts.declared ?? '—'], ['解析条数', selected.counts.parsed],
+                  ['去重股票', selected.counts.unique], ['识别股票', selected.counts.recognized],
+                  ['跳过', selected.counts.skipped], ['新增候选项', selected.counts.new],
+                  ['合并候选项', selected.counts.merged], ['重新归类', selected.counts.reopened],
+                  ['导入日', selected.importDate],
+                ] as const).map(([label, value]) => (
+                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                ))}
+              </dl>
               <div style={row}>
-                <button
-                  type="button"
-                  style={button(true)}
-                  disabled={!recognizedInSelection}
-                  onClick={props.onStartClassification}
-                >
-                  开始归类
-                </button>
                 <button type="button" style={button(false)} disabled={busy} onClick={refresh}>
                   刷新结果
                 </button>
@@ -934,6 +936,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   </span>
                 )}
               </div>
+              <span style={note}>
+                {kindLabel(selected.kind)} · 受理于 {formatStamp(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
+              </span>
 
               {selection === null ? null : (
                 <div style={{ ...stack, gap: '6px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
@@ -983,7 +988,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   {dismissedSelection === selected.batchId ? (
                     <div style={row}>
                       <span style={note}>
-                        已稍后处理：这个批次仍是待确认，可以从「最近导入批次」重新打开继续。
+                        已稍后处理：这个批次仍是待确认，可以从「最近导入记录」重新打开继续。
                       </span>
                       <button type="button" style={button(false)} onClick={() => setDismissedSelection(null)}>
                         继续选择
@@ -1050,7 +1055,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                           稍后处理
                         </button>
                         <span style={note}>
-                          取消不会改动已保存的来源；这个批次会一直待确认，可以从「最近导入批次」回来继续。
+                          这个批次仍待确认，可以从「最近导入记录」回来继续。
                         </span>
                       </div>
                     </>
@@ -1078,32 +1083,32 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
               {selected.detailAvailable ? (
                 <>
-                  <table style={table}>
+                  <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
                     <thead>
                       <tr>
                         <th style={th}>位置</th>
-                        <th style={th}>原始代码</th>
-                        <th style={th}>代码</th>
-                        <th style={th}>名称</th>
-                        <th style={th}>结果</th>
-                        <th style={th}>影响</th>
-                        <th style={th}>说明</th>
+                        <th style={th}>股票名称</th>
+                        <th style={th}>股票代码</th>
+                        <th style={th}>导入结果</th>
+                        <th style={th}>备注</th>
                       </tr>
                     </thead>
                     <tbody>
                       {selected.stocks.map((stock: ImportStockRow) => (
                         <tr key={`${stock.label}-${stock.rawCode}-${stock.outcome}`}>
                           <td style={td}>{stock.label}</td>
-                          <td style={{ ...td, ...mono }}>{stock.rawCode}</td>
-                          <td style={{ ...td, ...mono }}>{stock.code ?? stock.normalizedCode}</td>
                           <td style={td}>{stock.name === '' ? '—' : stock.name}</td>
-                          <td style={td}>{outcomeLabel(stock.outcome)}</td>
-                          <td style={td}>{effectLabel(stock.effect)}</td>
-                          <td style={{ ...td, color: color.muted }}>{stock.reason ?? ''}</td>
+                          <td style={{ ...td, ...mono }} title={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
+                          <td style={td}>
+                            <span style={badge(stock.effect === 'new' ? 'ok' : stock.effect === 'reopened' ? 'warn' : 'idle')}>
+                              {stock.effect ? effectLabel(stock.effect) : outcomeLabel(stock.outcome)}
+                            </span>
+                          </td>
+                          <td style={{ ...td, color: color.muted }}>{stock.reason ?? '—'}</td>
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </table></div>
                   <div style={row}>
                     <button
                       type="button"

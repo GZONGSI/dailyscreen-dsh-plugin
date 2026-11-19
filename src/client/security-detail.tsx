@@ -10,8 +10,9 @@ import * as React from 'react'
 import type { CandidateDetail, ImportStatus } from '../contracts/api.ts'
 import { fetchCandidate } from './api.ts'
 import { messageOf } from './error.ts'
-import { candidateActionLabel, candidateStateName, kindLabel, statusStyle } from './labels.ts'
-import { button, cardTitle, color, note, row, stack, table, td, th } from './theme.ts'
+import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
+import { NoteSection } from './notes.tsx'
+import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
 export function formatTime(value: string): string {
   const date = new Date(value)
@@ -31,13 +32,76 @@ export function historyActor(actorId: string): string {
   }
 }
 
-export interface SecurityEvidenceProps {
+interface SecurityDetailProps {
+  label: string
   candidate: CandidateDetail
+  busy: boolean
+  back?: { label: string; onClick: () => void }
+  onExpand?: () => void
+  context?: React.ReactNode
+  actions: React.ReactNode
+  onReload: () => void | Promise<void>
 }
 
-/** 来源、每日入选与处理记录，带独立分页。 */
-export function SecurityEvidence(props: SecurityEvidenceProps): React.ReactElement {
-  const { candidate } = props
+export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload }: SecurityDetailProps): React.ReactElement {
+  const dialog = React.useRef<HTMLDialogElement>(null)
+  const titleId = React.useId()
+  const notes = candidate.notes ?? []
+  const groups = candidate.groups ?? []
+
+  return (
+    <section className="ds-security-detail" style={card} aria-label={label}>
+      {back === undefined ? null : (
+        <div><button type="button" style={button(false)} onClick={back.onClick}>{back.label}</button></div>
+      )}
+      <header className="ds-security-heading">
+        <div>
+          <h3>{candidate.name}</h3>
+          <div style={row}>
+            <span style={mono}>{candidate.code}</span>
+            <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
+            {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+          </div>
+        </div>
+        <div className="ds-security-heading-tools">
+          {onExpand === undefined ? null : <button type="button" style={button(false)} onClick={onExpand}>展开详情</button>}
+          <button type="button" style={button(false)} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+            来源与处理记录（{candidate.sourceCount}）
+          </button>
+          <div style={{ ...cardHeader, justifyContent: 'flex-end' }}>
+            {context}
+            <span style={badge(candidateStateTone(candidate.state))}>{candidateStateLabel(candidate.state, candidate.viewedAt)}</span>
+          </div>
+        </div>
+      </header>
+      <NoteSection
+        securityId={candidate.securityId}
+        name={candidate.name}
+        code={candidate.code}
+        notes={notes}
+        noteTotal={candidate.noteTotal ?? notes.length}
+        notesLimit={candidate.notesLimit ?? 20}
+        disabled={busy}
+        onChanged={onReload}
+      />
+      <footer className="ds-security-actions" style={{ ...row, background: color.surface }}>
+        {actions}
+      </footer>
+      <dialog ref={dialog} aria-labelledby={titleId}
+        style={{ width: 'min(620px, calc(100% - 32px))', boxSizing: 'border-box', maxHeight: '80vh', overflow: 'auto', border: `1px solid ${color.borderStrong}`, borderRadius: 10, color: color.text, background: color.surface }}>
+        <div style={stack}>
+          <div style={{ ...row, justifyContent: 'space-between' }}>
+            <h3 id={titleId} style={{ margin: 0 }}>来源与处理记录</h3>
+            <button type="button" style={button(false)} onClick={() => dialog.current?.close()}>关闭记录</button>
+          </div>
+          <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} candidate={candidate} />
+        </div>
+      </dialog>
+    </section>
+  )
+}
+
+function SecurityEvidence({ candidate }: { candidate: CandidateDetail }): React.ReactElement {
   const [evidence, setEvidence] = React.useState<CandidateDetail | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -55,7 +119,7 @@ export function SecurityEvidence(props: SecurityEvidenceProps): React.ReactEleme
   }
   return (
     <div style={stack}>
-      <div>
+      <div style={{ overflowX: 'auto' }}>
         <div style={{ ...cardTitle, marginBottom: 4 }}>来源</div>
         <table style={table}>
           <thead>
@@ -92,7 +156,8 @@ export function SecurityEvidence(props: SecurityEvidenceProps): React.ReactEleme
       </div>
 
       <div>
-        <div style={{ ...cardTitle, marginBottom: 4 }}>每日入选</div>
+        <div style={{ ...cardTitle, marginBottom: 4 }}>入选日期</div>
+        <div style={note}>首次 {candidate.firstSelectedOn ?? '—'} · 最近 {candidate.lastSelectedOn ?? '—'}</div>
         <div style={row}>
           {page.selections.map((selection) => (
             <span key={`${selection.importDate}-${selection.batchId}`} style={{ ...note, border: `1px solid ${color.border}`, borderRadius: 999, padding: '0 8px' }} title={selection.batchId}>
@@ -103,7 +168,7 @@ export function SecurityEvidence(props: SecurityEvidenceProps): React.ReactEleme
         </div>
       </div>
 
-      <div>
+      <div style={{ overflowX: 'auto' }}>
         <div style={{ ...cardTitle, marginBottom: 4 }}>处理记录</div>
         <table style={table}>
           <thead>
@@ -144,9 +209,6 @@ export function SecurityEvidence(props: SecurityEvidenceProps): React.ReactEleme
         </div>
       ) : null}
       {error === null ? null : <span role="alert" style={note}>{error}</span>}
-      <span style={{ ...note, color: color.muted }}>
-        动作保存后工作台沿本轮路径前进；已提交的决定不会因为回看或重新打开而被改写。
-      </span>
     </div>
   )
 }

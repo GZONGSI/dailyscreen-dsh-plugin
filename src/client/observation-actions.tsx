@@ -26,7 +26,7 @@ interface PickerProps {
   candidate: CandidateDetail
   currentGroups: ObservationGroup[]
   disabled?: boolean
-  onSubmit?: (command: PendingCommand) => boolean
+  onSubmit?: (command: PendingCommand) => boolean | Promise<boolean>
   onChanged?: () => void | Promise<void>
   onFeedback?: (message: string, error?: boolean) => void
   onClose: () => void
@@ -43,7 +43,7 @@ function conflict(cause: unknown): boolean {
 }
 
 /** 组选择对话框；三种模式共用加载、新建与版本核对。 */
-function GroupPickerDialog(props: PickerProps): React.ReactElement {
+export function GroupPickerDialog(props: PickerProps): React.ReactElement {
   const [groups, setGroups] = React.useState<ObservationGroup[]>(props.mode === 'leave' ? props.currentGroups : [])
   const [selected, setSelected] = React.useState<string[]>([])
   const [loading, setLoading] = React.useState(props.mode !== 'leave')
@@ -158,7 +158,16 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
     const command = retry ? pending : prepare()
     if (command === null) return
     if (props.onSubmit !== undefined) {
-      if (props.onSubmit(command)) props.onClose()
+      flight.current = true
+      setBusy(true)
+      setError(null)
+      try {
+        if (await props.onSubmit(command)) props.onClose()
+        else setError('候选位置或状态已变化，请关闭窗口并核对工作台上的结果。')
+      } finally {
+        flight.current = false
+        setBusy(false)
+      }
       return
     }
     flight.current = true
@@ -198,7 +207,7 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
         role="dialog"
         aria-modal="true"
         aria-label={TITLES[props.mode]}
-        style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #1f1f24)', color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+        style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
       >
         <div style={row}>
           <strong>{TITLES[props.mode]}</strong>
@@ -290,68 +299,6 @@ function GroupPickerDialog(props: PickerProps): React.ReactElement {
         </div>
       </section>
     </div>
-  )
-}
-
-export interface ObservationActionsProps {
-  candidate: CandidateDetail
-  disabled?: boolean
-  onSubmit: (command: PendingCommand) => boolean
-}
-
-/** 候选卡里的观察动作。 */
-export function ObservationActions(props: ObservationActionsProps): React.ReactElement | null {
-  const [dialog, setDialog] = React.useState<'observe' | 'leave' | null>(null)
-  const pendingStates = props.candidate.state === 'pending' || props.candidate.state === 'later'
-  const canLeave = props.candidate.observed &&
-    (pendingStates || props.candidate.state === 'observed' || props.candidate.state === 'skipped')
-
-  const skip = (): void => {
-    props.onSubmit({
-      name: 'observation.skip',
-      input: { candidateId: props.candidate.candidateId, expectedRevision: props.candidate.revision },
-      requestId: crypto.randomUUID(),
-    })
-  }
-
-  return (
-    <>
-      {pendingStates ? <button
-        type="button"
-        style={button(false)}
-        disabled={props.disabled}
-        onClick={() => setDialog('observe')}
-      >
-        加入 / 保留观察
-      </button> : null}
-      {pendingStates ? <button
-        type="button"
-        style={button(false)}
-        disabled={props.disabled || !props.candidate.observed}
-        title={props.candidate.observed ? '完成本次归类，观察关系保持不变' : '只有已在观察组的股票可以跳过'}
-        onClick={skip}
-      >
-        跳过
-      </button> : null}
-      {pendingStates || canLeave ? <button
-        type="button"
-        style={button(false)}
-        disabled={props.disabled || !canLeave}
-        onClick={() => setDialog('leave')}
-      >
-        移出观察组
-      </button> : null}
-      {dialog === null ? null : (
-        <GroupPickerDialog
-          mode={dialog}
-          candidate={props.candidate}
-          currentGroups={props.candidate.groups ?? []}
-          disabled={props.disabled}
-          onSubmit={props.onSubmit}
-          onClose={() => setDialog(null)}
-        />
-      )}
-    </>
   )
 }
 

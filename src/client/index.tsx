@@ -1,8 +1,7 @@
 /**
  * DailyScreen 插件 client 半体：侧栏条目 + 主工作台。
  *
- * 工作台按用户任务组织：导入、候选归类（观察与笔记由后续工单接入），
- * 底下常驻"运行与诊断"，显示准备结论并能执行一次真实调用。
+ * 工作台按用户任务组织：导入、候选归类、观察与笔记，运行准备与诊断从页头打开。
  * @module client
  */
 
@@ -16,7 +15,10 @@ import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { ObservationWorkspace } from './observation-workspace.tsx'
-import { badge, button, card, cardHeader, cardTitle, errorText, header, list, mono, note, root, row, tab as tabStyle, title } from './theme.ts'
+import { readPreference, savePreference } from './preferences.ts'
+import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
+import css from './workbench.css'
+import liteLogo from './lite-logo.svg'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
 interface SlotRegistration {
@@ -49,7 +51,9 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
-type Tab = 'import' | 'queue' | 'observation'
+const TABS = ['import', 'queue', 'observation'] as const
+type Tab = typeof TABS[number]
+const tabLabels: Record<Tab, string> = { import: '导入', queue: '候选归类', observation: '观察组' }
 
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
@@ -59,17 +63,19 @@ interface CallRecord {
   echo: string
 }
 
-/** 工作台：页头 + 三个直达工作区 + 常驻的运行与诊断。 */
+/** 一套导航与查找服务三个独立滚动的业务页。 */
 function DailyScreenPanel(): React.ReactElement {
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
-  const [tab, setTab] = React.useState<Tab>('import')
+  const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS))
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
+  const [fullscreen, setFullscreen] = React.useState(false)
+  const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
   const [pendingOpen, setPendingOpen] = React.useState<{
@@ -80,6 +86,21 @@ function DailyScreenPanel(): React.ReactElement {
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
   const alive = React.useRef(true)
+  const workbench = React.useRef<HTMLDivElement>(null)
+  const diagnostics = React.useRef<HTMLDialogElement>(null)
+  const searchInput = React.useRef<HTMLInputElement>(null)
+
+  const setTab = (next: Tab): void => {
+    setActiveTab(next)
+    savePreference('tab', next)
+  }
+
+  const closeSearch = (restoreFocus = false): void => {
+    if (pendingOpen !== null || searching) return
+    setSearch(null)
+    setSearchError(null)
+    if (restoreFocus) searchInput.current?.focus()
+  }
 
   React.useEffect(() => {
     alive.current = true
@@ -87,6 +108,24 @@ function DailyScreenPanel(): React.ReactElement {
       alive.current = false
     }
   }, [])
+
+  React.useEffect(() => {
+    const syncFullscreen = (): void => {
+      setFullscreen(workbench.current !== null && document.fullscreenElement === workbench.current)
+    }
+    document.addEventListener('fullscreenchange', syncFullscreen)
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen)
+  }, [])
+
+  const toggleFullscreen = async (): Promise<void> => {
+    try {
+      if (document.fullscreenElement === workbench.current) await document.exitFullscreen()
+      else await workbench.current?.requestFullscreen()
+      setFullscreenError(null)
+    } catch {
+      setFullscreenError('当前窗口无法切换工作台全屏。')
+    }
+  }
 
   const refreshStatus = React.useCallback(async () => {
     try {
@@ -219,170 +258,196 @@ function DailyScreenPanel(): React.ReactElement {
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
+  const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined
 
   return (
-    <div style={root}>
-      <div style={header}>
-        <span style={title}>DailyScreen</span>
-        <span style={badge(ready ? 'ok' : 'warn')}>{ready ? '运行准备就绪' : '运行准备未完成'}</span>
-        {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
-        <span style={{ flex: 1 }} />
-        <button type="button" style={tabStyle(tab === 'import')} onClick={() => setTab('import')}>
-          导入
-        </button>
-        <button type="button" style={tabStyle(tab === 'queue')} onClick={() => setTab('queue')}>
-          候选归类
-        </button>
-        <button type="button" style={tabStyle(tab === 'observation')} onClick={() => setTab('observation')}>
-          观察
-        </button>
-      </div>
-
-      <div style={row}>
-        <form style={row} onSubmit={(event) => void runSearch(event)}>
-          <input
-            type="search"
-            aria-label="查找已导入股票"
-            placeholder="按名称或代码查找已导入股票"
-            value={query}
-            maxLength={MAX_SEARCH_CHARS}
-            onChange={(event) => setQuery(event.target.value)}
-            style={{ minWidth: 220, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,140,0.5))', background: 'transparent', color: 'inherit' }}
-          />
-          <button type="submit" style={button(false)} disabled={searching} aria-label="查找证券">
-            {searching ? '正在查找…' : '查找证券'}
-          </button>
-          {search === null ? null : (
-            <button type="button" style={button(false)} onClick={() => setSearch(null)}>
-              清除查找
+    <div className="dailyscreen-workbench" ref={workbench}>
+      <style>{css}</style>
+      <header className="ds-topbar" onKeyDown={(event) => {
+        if (event.key === 'Escape' && (search !== null || searchError !== null)) closeSearch(true)
+      }}>
+        <div className="ds-brand">
+          <img className="ds-brand-icon" src={liteLogo} width={32} height={32} alt="" />
+          DailyScreen Lite
+        </div>
+        <nav className="ds-nav" aria-label="DailyScreen 工作区">
+          {TABS.map((view) => (
+            <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
+              onClick={() => { closeSearch(); setTab(view) }}>
+              {tabLabels[view]}
             </button>
-          )}
-        </form>
-        <span style={note}>查找只读，不改变候选筛选、观察组、排序或当前证券。</span>
-      </div>
-
-      {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
-      {pendingOpen === null ? null : (
-        <button type="button" style={button(false)} disabled={searching}
-          onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
-          用原请求重试打开
-        </button>
-      )}
-      {search === null ? null : (
-        <section style={card} aria-label="证券查找结果">
-          <div style={cardHeader}>
-            <span style={cardTitle}>查找「{search.query}」</span>
-            <span style={badge(search.items.length === 0 ? 'idle' : 'ok')}>{search.total} 只</span>
-            <span style={note}>选择要打开的详情；观察详情仅对已在观察组的证券可用。</span>
-          </div>
-          {search.items.length === 0 ? (
-            <span style={note}>没有找到已导入的证券；换一个名称或代码再试。</span>
-          ) : (
-            <ul style={list}>
-              {search.items.map((item) => (
-                <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,140,0.28))', paddingTop: 4 }}>
-                  <span style={{ minWidth: 160 }}>
-                    <strong>{item.name}</strong> <span style={mono}>{item.code}</span>
-                  </span>
-                  <span style={badge(candidateStateTone(item.state))}>
-                    {candidateStateLabel(item.state, item.viewedAt)}
-                  </span>
-                  {item.observed ? <span style={badge('ok')}>在观察组</span> : <span style={note}>未观察</span>}
-                  <span style={{ flex: 1 }} />
-                  <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                    onClick={() => void openSearchResult(item, 'queue')}>
-                    打开候选
-                  </button>
-                  <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
-                    onClick={() => void openSearchResult(item, 'observation')}>
-                    打开观察
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {statusError === null ? null : <p style={errorText}>{statusError}</p>}
-      {statusError === null && startupError !== undefined ? <p style={errorText}>{startupError}</p> : null}
-      {nextStep === undefined ? null : <span style={note}>下一步：{nextStep}</span>}
-
-      <ImportWorkspace
-        status={status}
-        active={tab === 'import'}
-        onReloadStatus={refreshStatus}
-        onStartClassification={() => setTab('queue')}
-      />
-      <CandidateWorkspace
-        active={tab === 'queue'}
-        refreshToken={candidateEpoch}
-        onGoImport={() => setTab('import')}
-      />
-      <ObservationWorkspace
-        active={tab === 'observation'}
-        refreshToken={observationEpoch}
-        onOpenCandidate={() => {
-          setTab('queue')
-          setCandidateEpoch((value) => value + 1)
-        }}
-      />
-
-      <section style={card}>
-        <div style={cardHeader}>
-          <span style={cardTitle}>运行与诊断</span>
-          <span style={note}>数据、解释器与 worker 的实际位置</span>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '10px', rowGap: '2px', fontSize: '12px' }}>
-          <span style={note}>数据目录</span>
-          <span style={mono}>{status?.isolation.dataDir ?? '（待解析）'}</span>
-          <span style={note}>DSH Home</span>
-          <span style={mono}>{status?.isolation.dshHome ?? '（待解析）'}</span>
-          <span style={note}>Python</span>
-          <span style={mono}>
-            {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
-          </span>
-          <span style={note}>Worker</span>
-          <span style={mono}>
-            {status === null
-              ? '（未启动）'
-              : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
-          </span>
-          <span style={note}>宿主进程</span>
-          <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
-          <span style={note}>API 前缀</span>
-          <span style={mono}>{API_PREFIX}</span>
-        </div>
-        <ul style={list}>
-          {(status?.python.checks ?? []).map((check) => (
-            <li key={check.name} style={note}>
-              {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
-            </li>
           ))}
-        </ul>
-        <div style={row}>
-          <button type="button" style={button(true)} disabled={busy} onClick={() => void onDiagnosticCall()}>
-            {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
-          </button>
-          <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
-            刷新状态
-          </button>
-          <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
-            重新准备并重试
+        </nav>
+        <div className="ds-tools">
+          <form className="ds-search" onSubmit={(event) => void runSearch(event)}>
+            <input
+              ref={searchInput}
+              type="search"
+              aria-label="查找已导入股票"
+              placeholder="搜索已导入股票"
+              value={query}
+              maxLength={MAX_SEARCH_CHARS}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <button type="submit" disabled={searching} aria-label="查找证券" title="查找证券">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
+              </svg>
+            </button>
+          </form>
+          {document.fullscreenEnabled ? (
+            <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
+              title={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d={fullscreen ? 'M4 13h7v7m0-7-7 7m16-9h-7V4m0 7 7-7' : 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7'} />
+              </svg>
+            </button>
+          ) : null}
+          <button type="button" aria-haspopup="dialog" className={needsAttention ? 'ds-status-issue' : undefined}
+            onClick={() => diagnostics.current?.showModal()}>
+            {needsAttention ? '查看运行状态' : '运行与诊断'}
           </button>
         </div>
-        {pendingRequestId === null ? null : (
-          <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
+        {fullscreenError === null ? null : <p className="ds-fullscreen-error" style={errorText} role="alert">{fullscreenError}</p>}
+        {search === null && searchError === null && pendingOpen === null ? null : (
+          <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
+            <div style={cardHeader}>
+              <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
+              {search === null ? null : <span style={note}>{search.total} 只</span>}
+              <span style={{ flex: 1 }} />
+              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
+                onClick={() => closeSearch(true)}>关闭查找</button>
+            </div>
+            {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
+            {pendingOpen === null ? null : (
+              <button type="button" style={button(false)} disabled={searching}
+                onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
+                用原请求重试打开
+              </button>
+            )}
+            {search === null ? null : search.items.length === 0 ? (
+              <span style={note}>没有找到已导入的证券，换一个名称或代码再试。</span>
+            ) : (
+              <ul style={list}>
+                {search.items.map((item) => (
+                  <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 6 }}>
+                    <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
+                    <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
+                    <span style={{ flex: 1 }} />
+                    <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
+                      onClick={() => void openSearchResult(item, 'queue')}>打开候选</button>
+                    <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
+                      onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         )}
-        {lastCall === null ? null : (
-          <div style={note}>
-            上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
-            {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+      </header>
+
+      <WorkspacePage name="import" active={tab === 'import'}>
+        <ImportWorkspace
+          status={status}
+          active={tab === 'import'}
+          onReloadStatus={refreshStatus}
+          onStartClassification={() => setTab('queue')}
+        />
+      </WorkspacePage>
+      <WorkspacePage name="queue" active={tab === 'queue'}>
+        <CandidateWorkspace
+          active={tab === 'queue'}
+          refreshToken={candidateEpoch}
+          onGoImport={() => setTab('import')}
+        />
+      </WorkspacePage>
+      <WorkspacePage name="observation" active={tab === 'observation'}>
+        <ObservationWorkspace
+          active={tab === 'observation'}
+          refreshToken={observationEpoch}
+          onOpenCandidate={() => {
+            setTab('queue')
+            setCandidateEpoch((value) => value + 1)
+          }}
+        />
+      </WorkspacePage>
+
+      <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">
+        <div style={stack}>
+          <div style={cardHeader}>
+            <h2>运行与诊断</h2>
+            <span style={badge(ready ? 'ok' : 'warn')}>
+              {ready ? '运行准备就绪' : status === null && statusError === null ? '正在检查' : '运行准备未完成'}
+            </span>
+            {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
+            <span style={{ flex: 1 }} />
+            <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
           </div>
-        )}
-        <span style={note}>插件停用后 worker 会自行收尾；同一数据目录同时只有一个活动的核心进程。</span>
-      </section>
+          {statusError === null ? null : <p style={errorText} role="alert">{statusError}</p>}
+          {statusError === null && startupError !== undefined ? <p style={errorText} role="alert">{startupError}</p> : null}
+          {nextStep === undefined ? null : <span style={note}>下一步：{nextStep}</span>}
+          <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '10px', rowGap: '2px', fontSize: '12px' }}>
+            <span style={note}>数据目录</span>
+            <span style={mono}>{status?.isolation.dataDir ?? '（待解析）'}</span>
+            <span style={note}>DSH Home</span>
+            <span style={mono}>{status?.isolation.dshHome ?? '（待解析）'}</span>
+            <span style={note}>Python</span>
+            <span style={mono}>
+              {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
+            </span>
+            <span style={note}>Worker</span>
+            <span style={mono}>
+              {status === null
+                ? '（未启动）'
+                : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
+            </span>
+            <span style={note}>宿主进程</span>
+            <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
+            <span style={note}>API 前缀</span>
+            <span style={mono}>{API_PREFIX}</span>
+          </div>
+          <ul style={list}>
+            {(status?.python.checks ?? []).map((check) => (
+              <li key={check.name} style={note}>
+                {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
+              </li>
+            ))}
+          </ul>
+          <div style={row}>
+            <button type="button" style={button(true)} disabled={busy} onClick={() => void onDiagnosticCall()}>
+              {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
+            </button>
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
+              刷新状态
+            </button>
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
+              重新准备并重试
+            </button>
+          </div>
+          {pendingRequestId === null ? null : (
+            <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
+          )}
+          {lastCall === null ? null : (
+            <div style={note}>
+              上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
+              {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+            </div>
+          )}
+        </div>
+      </dialog>
     </div>
+  )
+}
+
+function WorkspacePage({ name, active, children }: { name: Tab; active: boolean; children: React.ReactNode }): React.ReactElement {
+  const heading = React.useId()
+  return (
+    <section className="ds-page" data-ds-page={name} hidden={!active} aria-labelledby={heading}>
+      <div className="ds-page-content">
+        <h1 id={heading} className="ds-page-title">{tabLabels[name]}</h1>
+        {children}
+      </div>
+    </section>
   )
 }
 

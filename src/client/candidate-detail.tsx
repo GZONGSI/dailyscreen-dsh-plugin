@@ -9,12 +9,11 @@
 import * as React from 'react'
 
 import type { CandidateAction, CandidateDetail } from '../contracts/api.ts'
-import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
-import { NoteSection } from './notes.tsx'
+import { candidateControlLabel, candidateControls, skipObservation } from './candidate-actions.ts'
 import type { PendingCommand } from './commands.ts'
-import { ObservationActions } from './observation-actions.tsx'
-import { SecurityEvidence, formatTime } from './security-detail.tsx'
-import { badge, button, card, cardHeader, color, mono, note, row } from './theme.ts'
+import { GroupPickerDialog } from './observation-actions.tsx'
+import { SecurityDetail } from './security-detail.tsx'
+import { badge, button, note } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
@@ -29,8 +28,7 @@ export interface CandidateDetailCardProps {
   onAction: (action: CandidateAction) => void
   onPrevious: () => void
   onNext: () => void
-  /** 窄面板从列表进入详情时提供返回入口。 */
-  onBack?: () => void
+  onBack: () => void
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
   onObservationSubmit: (command: PendingCommand) => boolean
@@ -39,92 +37,35 @@ export interface CandidateDetailCardProps {
 /** 当前候选卡。 */
 export function CandidateDetailCard(props: CandidateDetailCardProps): React.ReactElement {
   const { candidate } = props
-  const pendingStates = candidate.state === 'pending' || candidate.state === 'later'
-  const groups = candidate.groups ?? []
-  const notes = candidate.notes ?? []
+  const [groupAction, setGroupAction] = React.useState<'observe' | 'leave' | null>(null)
+  const disabled = props.busy || props.navigationBusy
   return (
-    <section style={card} aria-label="当前候选">
-      <div style={cardHeader}>
-        {props.onBack === undefined ? null : (
-          <button type="button" style={button(false)} onClick={props.onBack}>
-            返回列表
-          </button>
-        )}
-        <span style={{ fontWeight: 600, fontSize: 15 }}>{candidate.name}</span>
-        <span style={mono}>{candidate.code}</span>
-        <span style={note}>{candidate.exchange}</span>
-        <span style={badge(candidateStateTone(candidate.state))}>
-          {candidateStateLabel(candidate.state, candidate.viewedAt)}
-        </span>
-        {props.position === null ? (
-          <span style={note}>不在待归类池</span>
-        ) : (
-          <span style={note}>
-            待归类第 {props.position} / {props.queueSize} 只
-          </span>
-        )}
+    <SecurityDetail
+      label="当前候选"
+      candidate={candidate}
+      busy={disabled}
+      back={{ label: '返回列表', onClick: props.onBack }}
+      onReload={props.onReload}
+      context={<>
+        <span style={note}>{props.position === null ? '不在待归类池' : `待归类第 ${props.position} / ${props.queueSize} 只`}</span>
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
-        {groups.length === 0 ? null : (
-          <span style={{ ...note, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            观察组：
-            {groups.map((group) => <span key={group.groupId} style={badge('ok')}>{group.name}</span>)}
-          </span>
-        )}
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 10, rowGap: 2, fontSize: 12 }}>
-        <span style={note}>首次入选</span>
-        <span>{candidate.firstSelectedOn ?? '—'}</span>
-        <span style={note}>最近入选</span>
-        <span>{candidate.lastSelectedOn ?? '—'}</span>
-        <span style={note}>最近打开</span>
-        <span>{candidate.viewedAt === null ? '尚未打开' : formatTime(candidate.viewedAt)}</span>
-        <span style={note}>来源</span>
-        <span>{candidate.sourceCount} 个批次</span>
-        <span style={note}>最后处理</span>
-        <span>
-          {candidate.lastActionAt === null
-            ? '—'
-            : `${candidateActionLabel(candidate.lastAction ?? '')} · ${formatTime(candidate.lastActionAt)}`}
-        </span>
-      </div>
-
-      <div style={row}>
-        {pendingStates ? (
-          <>
-            <button
-              type="button"
-              style={button(false)}
-              disabled={props.busy || props.navigationBusy}
-              onClick={() => props.onAction('later')}
-            >
-              稍后处理
-            </button>
-            <button
-              type="button"
-              style={button(false, true)}
-              disabled={props.busy || props.navigationBusy || candidate.observed}
-              title={candidate.observed ? '仍在观察组，请使用跳过或移出观察组' : undefined}
-              onClick={() => props.onAction('dismiss')}
-            >
-              暂不关注
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            style={button(false)}
-            disabled={props.busy || props.navigationBusy}
-            onClick={() => props.onAction('reclassify')}
-          >
-            重新归类
+      </>}
+      actions={<>
+        {candidateControls(candidate).map(({ action, unavailable }) => (
+          <button key={action} type="button" style={button(action === 'observe', action === 'dismiss')}
+            title={unavailable} disabled={disabled || unavailable !== undefined}
+            onClick={() => {
+              if (action === 'observe' || action === 'leave') setGroupAction(action)
+              else if (action === 'skip') props.onObservationSubmit(skipObservation(candidate))
+              else props.onAction(action)
+            }}>
+            {candidateControlLabel[action]}
           </button>
+        ))}
+        {groupAction === null ? null : (
+          <GroupPickerDialog mode={groupAction} candidate={candidate} currentGroups={candidate.groups ?? []}
+            disabled={disabled} onSubmit={props.onObservationSubmit} onClose={() => setGroupAction(null)} />
         )}
-        <ObservationActions
-          candidate={candidate}
-          disabled={props.busy || props.navigationBusy}
-          onSubmit={props.onObservationSubmit}
-        />
         <span style={{ flex: 1 }} />
         <button
           type="button"
@@ -136,28 +77,13 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         </button>
         <button
           type="button"
-          style={button(false)}
+          style={button(true)}
           disabled={!props.hasNext || props.navigationBusy}
           onClick={props.onNext}
         >
           下一个
         </button>
-      </div>
-
-      <SecurityEvidence candidate={candidate} />
-      <NoteSection
-        securityId={candidate.securityId}
-        name={candidate.name}
-        code={candidate.code}
-        notes={notes}
-        noteTotal={candidate.noteTotal ?? notes.length}
-        notesLimit={candidate.notesLimit ?? 20}
-        disabled={props.busy || props.navigationBusy}
-        onChanged={props.onReload}
-      />
-      <span style={{ ...note, color: color.muted }}>
-        动作保存后工作台沿本轮路径前进；观察关系与笔记不改变候选处理状态。
-      </span>
-    </section>
+      </>}
+    />
   )
 }

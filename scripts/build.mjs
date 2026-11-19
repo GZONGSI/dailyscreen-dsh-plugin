@@ -40,6 +40,7 @@ const client = await build({
   jsxFragment: 'React.Fragment',
   tsconfigRaw: '{}',
   external: ['react'],
+  loader: { '.css': 'text', '.svg': 'dataurl' },
   logLevel: 'warning',
 })
 

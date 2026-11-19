@@ -86,7 +86,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
           width: 'min(560px, 100%)',
           maxHeight: '80vh',
           overflow: 'auto',
-          background: 'var(--dsw-alias-bg-layer-1, #1f1f24)',
+          background: color.surface,
           color: color.text,
           border: `1px solid ${color.borderStrong}`,
           borderRadius: 10,

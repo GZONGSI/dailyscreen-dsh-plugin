@@ -58,6 +58,7 @@ async function bundleClient(): Promise<string> {
     // 否则 esbuild 采信 tsconfig 的 react-jsx，产物会 require 'react/jsx-runtime'。
     tsconfigRaw: '{}',
     external: ['react'],
+    loader: { '.css': 'text', '.svg': 'dataurl' },
     logLevel: 'silent',
     absWorkingDir: repoRoot,
   })

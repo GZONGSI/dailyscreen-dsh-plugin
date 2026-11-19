@@ -1,48 +1,24 @@
 /**
- * 工作台的样式：只用宿主主题变量（`Theme/listTokens` 实测存在的那些 token），
- * 不再自己管深浅色；窄宽度由调用方的 auto-fit 网格折行。
+ * 工作台样式使用限定在插件内的 Lite 语义色，深浅模式跟随宿主。
  * @module client/theme
  */
 
 import * as React from 'react'
 
-/** 主题色；每个都用宿主变量并带可读的兜底。 */
+/** 工作台主题变量统一声明于 workbench.css。 */
 export const color = {
-  text: 'var(--dsw-alias-label-primary, inherit)',
-  muted: 'var(--dsw-alias-label-secondary, rgba(128,128,140,0.95))',
-  border: 'var(--dsw-alias-border-l1, rgba(128,128,140,0.28))',
-  borderStrong: 'var(--dsw-alias-border-l2, rgba(128,128,140,0.5))',
-  surface: 'var(--dsw-alias-bg-layer-1, rgba(128,128,140,0.06))',
-  surface2: 'var(--dsw-alias-bg-layer-2, rgba(128,128,140,0.11))',
-  accent: 'var(--dsw-alias-brand-primary, #4c7dff)',
-  success: 'var(--dsw-alias-state-success-primary, #2f7d32)',
-  warn: 'var(--dsw-alias-state-warn-primary, #b26a00)',
-  error: 'var(--dsw-alias-state-error-primary, #c62828)',
-  idle: 'var(--dsw-alias-state-idle-primary, rgba(128,128,140,0.85))',
+  text: 'var(--ds-ink)',
+  muted: 'var(--ds-muted)',
+  border: 'var(--ds-border)',
+  borderStrong: 'var(--ds-control-border)',
+  surface: 'var(--ds-surface)',
+  surface2: 'var(--ds-selected)',
+  accent: 'var(--ds-accent)',
+  success: 'var(--ds-success)',
+  warn: 'var(--ds-warn)',
+  error: 'var(--ds-error)',
+  idle: 'var(--ds-muted)',
 } as const
-
-/** 面板根布局：铺满宿主给的区域，纵向可滚动。 */
-export const root: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '12px',
-  padding: '16px 20px 24px',
-  color: color.text,
-  fontSize: '13px',
-  lineHeight: '1.6',
-  height: '100%',
-  overflow: 'auto',
-  boxSizing: 'border-box',
-}
-
-export const header: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '10px',
-  flexWrap: 'wrap',
-}
-
-export const title: React.CSSProperties = { fontWeight: 600, fontSize: '14px' }
 
 export const note: React.CSSProperties = { fontSize: '12px', color: color.muted }
 
@@ -55,12 +31,12 @@ export const errorText: React.CSSProperties = {
 
 export const card: React.CSSProperties = {
   border: `1px solid ${color.border}`,
-  borderRadius: '10px',
+  borderRadius: '16px',
   background: color.surface,
-  padding: '12px 14px',
+  padding: '16px',
   display: 'flex',
   flexDirection: 'column',
-  gap: '8px',
+  gap: '10px',
   minWidth: 0,
 }
 
@@ -71,7 +47,7 @@ export const cardHeader: React.CSSProperties = {
   flexWrap: 'wrap',
 }
 
-export const cardTitle: React.CSSProperties = { fontWeight: 600, fontSize: '13px' }
+export const cardTitle: React.CSSProperties = { fontWeight: 700, fontSize: '16px' }
 
 export const row: React.CSSProperties = {
   display: 'flex',
@@ -83,31 +59,21 @@ export const row: React.CSSProperties = {
 export const stack: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }
 
 export const button = (primary = false, danger = false): React.CSSProperties => ({
-  padding: '4px 10px',
-  borderRadius: '6px',
-  border: `1px solid ${danger ? color.error : color.borderStrong}`,
+  padding: '7px 11px',
+  borderRadius: '8px',
+  border: `1px solid ${primary ? color.accent : danger ? color.error : color.border}`,
   background: primary ? color.accent : 'transparent',
-  color: primary ? '#fff' : danger ? color.error : color.text,
-  fontSize: '13px',
+  color: primary ? 'var(--ds-on-accent)' : danger ? color.error : color.text,
+  fontSize: '14px',
   cursor: 'pointer',
   lineHeight: '1.4',
 })
 
-export const tab = (active: boolean): React.CSSProperties => ({
-  padding: '3px 10px',
-  borderRadius: '999px',
-  border: `1px solid ${active ? color.accent : color.border}`,
-  background: active ? color.surface2 : 'transparent',
-  color: active ? color.text : color.muted,
-  fontSize: '12px',
-  cursor: 'pointer',
-})
-
 /** 状态徽标：颜色跟状态走，文字由 labels 提供。 */
 export const badge = (tone: 'ok' | 'warn' | 'error' | 'idle' = 'idle'): React.CSSProperties => ({
-  padding: '0 8px',
+  padding: '1px 8px',
   borderRadius: '999px',
-  border: `1px solid currentColor`,
+  background: tone === 'idle' ? 'var(--ds-hover)' : `color-mix(in srgb, ${tone === 'ok' ? color.success : tone === 'warn' ? color.warn : color.error} 10%, ${color.surface})`,
   color: tone === 'ok' ? color.success : tone === 'warn' ? color.warn : tone === 'error' ? color.error : color.idle,
   fontSize: '12px',
   whiteSpace: 'nowrap',
@@ -129,11 +95,11 @@ export const listItem = (selected: boolean): React.CSSProperties => ({
   width: '100%',
   padding: '6px 8px',
   borderRadius: '8px',
-  border: `1px solid ${selected ? color.accent : 'transparent'}`,
+  border: `1px solid ${selected ? 'transparent' : color.border}`,
   background: selected ? color.surface2 : 'transparent',
   color: 'inherit',
   textAlign: 'left',
-  fontSize: '12px',
+  fontSize: '14px',
   cursor: 'pointer',
 })
 
@@ -145,20 +111,21 @@ export const mono: React.CSSProperties = {
 export const table: React.CSSProperties = {
   width: '100%',
   borderCollapse: 'collapse',
-  fontSize: '12px',
+  fontSize: '14px',
 }
 
 export const th: React.CSSProperties = {
   textAlign: 'left',
-  padding: '4px 6px',
-  borderBottom: `1px solid ${color.borderStrong}`,
-  color: color.muted,
+  padding: '9px 9px',
+  borderBottom: `1px solid ${color.border}`,
+  background: 'var(--ds-hover)',
+  color: color.text,
   fontWeight: 500,
   whiteSpace: 'nowrap',
 }
 
 export const td: React.CSSProperties = {
-  padding: '3px 6px',
+  padding: '8px 9px',
   borderBottom: `1px solid ${color.border}`,
   verticalAlign: 'top',
 }

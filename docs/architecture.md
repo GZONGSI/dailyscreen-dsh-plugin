@@ -148,7 +148,7 @@ Seam 可以放在规范化证券、行情和计算输入处，Python 不写业�
 | Host | TypeScript、宿主提供的 Node 兼容运行时、Cordis 公共扩展 | Web 以 Node 24 为基线；Desktop 使用其自带运行时，不额外打包 Electron 或独立 Node |
 | 工作台 | TypeScript＋宿主提供的 React | 本机 DSH renderer 声明 React `^18.2.0`，不能原封搬入 Lite 的 React 19；React/ReactDOM 使用宿主共享实例 |
 | 界面状态 | React 本地状态＋复用 TanStack Query 5 的业务查询 | 服务端投影为事实；查询缓存只负责展示，写后刷新；不再加全局状态框架 |
-| 样式 | 插件范围内的 CSS，使用宿主主题变量 | 按需改造 Lite 视图；不导入独立应用的全局 reset、根布局和主题管理 |
+| 样式 | 插件范围内的 CSS，采用 Lite 的语义色和工作区布局 | 跟随宿主明暗主题，仅在工作台内应用 Lite 的布局与样式 |
 | 图表 | 按页面加载 Lightweight Charts；确需统计图时保留 ECharts | 复用现有配置和数据口径；首次打开导入页不加载整套图表 |
 | 构建 | 单个 npm 包；TypeScript 检查＋esbuild Host/Client 构建 | 不建立 monorepo；浏览器输出遵循锁定宿主的模块加载协议，外置宿主 React/DSH 包 |
 | Python | 3.14 系列，首个候选 3.14.6 | Lite 的 pyproject 和本机环境已使用该系列；不为追求旧版普及度另引入一轮兼容移植 |
@@ -281,7 +281,7 @@ interface DailyScreenCore {
 
 两端使用同一个插件产品和同一套业务 Module；桌面端是明确适配目标。Host 插件运行在 Harness 运行时，不能因为外层是 Electron，就假定它能直接调用 Electron Main 的窗口、WebContents 或任意 IPC。桌面专属能力通过官方提供的桥接接入，公共界面继续复用。
 
-[官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/client/ui-sidebar-browser/README.md)分别使用 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。
+[官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-browser/README.md)分别使用 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。
 
 桌面端的原生 guest 需经 `DesktopBrowserBridge.acquire(workspace)` 取得租约和分区，并由 `release` 收尾。只有在自有选股视图确有需要时，才参考官方受管 guest 接线封装窄 Adapter；不抓取其他页签的私有 DOM 或持有其内部对象。Host 路由与资源使用宿主认可的相对入口，验证 Desktop 自定义协议下的认证和来源转发，不硬编码 Web 的 localhost origin。
 
