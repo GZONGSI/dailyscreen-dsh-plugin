@@ -373,7 +373,7 @@ function DailyScreenPanel(): React.ReactElement {
         />
       </WorkspacePage>
       <WorkspacePage name="data" active={tab === 'data'}>
-        <MarketWorkspace />
+        <MarketWorkspace active={tab === 'data'} />
       </WorkspacePage>
 
       <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">

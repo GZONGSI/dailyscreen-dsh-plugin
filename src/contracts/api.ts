@@ -671,6 +671,11 @@ export type MarketPeriod = (typeof MARKET_PERIODS)[number]
 /** 图表默认与最大根数；与 Python 侧 `market.models.SERIES_PAGE` / `MAX_SERIES_PAGE` 一致。 */
 export const MARKET_SERIES_PAGE = 250
 export const MARKET_SERIES_MAX = 1000
+/** 数据中心逐股状态与轮次逐股结果的单页上限；与 Python 侧常量一致。 */
+export const MARKET_STATUS_STOCK_PAGE = 200
+export const MARKET_STATUS_STOCK_MAX = 1000
+export const MARKET_UPDATE_ITEM_PAGE = 200
+export const MARKET_UPDATE_ITEM_MAX = 1000
 
 /** 逐股行情状态；`unconfirmed` 表示缺行情且状态无法确认。 */
 export type MarketStockState = 'updated' | 'suspended' | 'pending' | 'unconfirmed'
@@ -766,6 +771,10 @@ export interface MarketStatusView {
   scopeCount: number
   scopeLabel: string
   stocks: MarketStockStatus[]
+  stockTotal: number
+  stockOffset: number
+  stockLimit: number
+  stocksHasMore: boolean
   pendingCount: number
   items: MarketStatusItem[]
   lastRun: MarketRun | null
@@ -864,6 +873,10 @@ export interface MarketStatisticsView {
 export interface MarketUpdateView {
   run: MarketRun | null
   items: MarketRunItem[]
+  itemTotal: number
+  itemOffset: number
+  itemLimit: number
+  itemsHasMore: boolean
   active: boolean
   history: MarketRun[]
   nextStep: string
@@ -872,10 +885,11 @@ export interface MarketUpdateView {
 /** `market.refresh` 的回执结果。 */
 export interface MarketRefreshResult {
   runId?: string
-  status: 'started' | 'already-running' | 'not-due' | 'up-to-date'
+  status: 'started' | 'already-running' | 'queued' | 'not-due' | 'up-to-date'
   run: MarketRun | null
   slot?: number | null
   reason?: string
+  queuedSecurityIds?: string[]
   nextStep: string
 }
 

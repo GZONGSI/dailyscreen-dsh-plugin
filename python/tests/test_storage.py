@@ -235,8 +235,15 @@ class StorageTest(unittest.TestCase):
             )
         }
         self.assertTrue(
-            {"market_series", "market_raw_bars", "market_factors", "market_runs"} <= tables,
-            "schema 10 必须为行情事实与更新记录建表",
+            {
+                "market_series",
+                "market_raw_bars",
+                "market_factors",
+                "market_runs",
+                "market_run_targets",
+            }
+            <= tables,
+            "schema 11 必须为行情事实、更新记录与轮次覆盖范围建表",
         )
 
     def test_future_schema_is_refused(self) -> None:

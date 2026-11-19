@@ -81,7 +81,7 @@ interface PendingCommand {
   label: string
 }
 
-export function MarketWorkspace(): React.ReactElement {
+export function MarketWorkspace({ active }: { active: boolean }): React.ReactElement {
   const [status, setStatus] = React.useState<MarketStatusView | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
@@ -90,6 +90,7 @@ export function MarketWorkspace(): React.ReactElement {
   const [showAll, setShowAll] = React.useState(false)
   const [selected, setSelected] = React.useState<string>('')
   const alive = React.useRef(true)
+  const statusRef = React.useRef<MarketStatusView | null>(null)
 
   React.useEffect(() => {
     alive.current = true
@@ -98,14 +99,25 @@ export function MarketWorkspace(): React.ReactElement {
     }
   }, [])
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (append = false) => {
     try {
-      const next = await api.fetchMarketStatus()
+      const current = statusRef.current
+      const offset = append ? current?.stocks.length ?? 0 : 0
+      const next = await api.fetchMarketStatus(
+        append ? 200 : Math.min(1000, Math.max(200, current?.stocks.length ?? 0)),
+        offset,
+      )
       if (!alive.current) return
-      setStatus(next)
+      setStatus((previous) => {
+        const merged = append && previous !== null
+          ? { ...next, stocks: [...previous.stocks, ...next.stocks] }
+          : next
+        statusRef.current = merged
+        return merged
+      })
       setError(null)
-      setSelected((current) => {
-        if (current !== '') return current
+      setSelected((value) => {
+        if (value !== '') return value
         return next.stocks.find((stock) => stock.state !== 'updated')?.securityId
           ?? next.stocks[0]?.securityId
           ?? ''
@@ -115,16 +127,17 @@ export function MarketWorkspace(): React.ReactElement {
     }
   }, [])
 
+  // 数据中心一直挂载着；切到本页签时必须重新核对，不能沿用进入前的旧状态。
   React.useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (active) void refresh()
+  }, [active, refresh])
 
   const running = status?.lastRun?.status === 'running'
   React.useEffect(() => {
-    if (!running) return
+    if (!active || !running) return
     const timer = window.setInterval(() => void refresh(), 2000)
     return () => window.clearInterval(timer)
-  }, [running, refresh])
+  }, [active, running, refresh])
 
   const send = React.useCallback(
     async (command: PendingCommand, retry = false): Promise<void> => {
@@ -196,7 +209,10 @@ export function MarketWorkspace(): React.ReactElement {
   const pendingStocks = stocks.filter((stock) => stock.state === 'pending' || stock.state === 'unconfirmed')
   const visible = showAll ? stocks : pendingStocks
   const run = status?.lastRun ?? null
-  const percent = progressPercent(run, status?.pendingCount ?? 0, stocks.length)
+  const pendingCount = status?.pendingCount ?? 0
+  const failedLastRun = run !== null && run.status !== 'running' ? run.failed : 0
+  const retryCount = Math.max(pendingCount, failedLastRun)
+  const percent = progressPercent(run, pendingCount, status?.scopeCount ?? stocks.length)
 
   return (
     <div style={stack}>
@@ -210,8 +226,8 @@ export function MarketWorkspace(): React.ReactElement {
           <button type="button" style={button(true)} disabled={busy || running} onClick={() => startUpdate('manual')}>
             {running ? '更新进行中…' : '更新数据'}
           </button>
-          <button type="button" style={button(false)} disabled={busy || pendingStocks.length === 0 || running} onClick={() => startUpdate('retry')}>
-            重试未完成（{pendingStocks.length}）
+          <button type="button" style={button(false)} disabled={busy || retryCount === 0 || running} onClick={() => startUpdate('retry')}>
+            重试未完成（{retryCount}）
           </button>
           {running ? (
             <button type="button" style={button(false, true)} disabled={busy} onClick={() => void cancel()}>
@@ -358,6 +374,17 @@ export function MarketWorkspace(): React.ReactElement {
                 </tbody>
               </table>
             </div>
+            {status.stocksHasMore ? (
+              <div style={row}>
+                <span style={note}>已载入 {stocks.length} / {status.stockTotal} 只</span>
+                <span style={{ flex: 1 }} />
+                <button type="button" style={button(false)} disabled={busy} onClick={() => void refresh(true)}>
+                  加载更多证券
+                </button>
+              </div>
+            ) : (
+              <span style={note}>已载入全部 {status.stockTotal} 只。</span>
+            )}
           </section>
 
           <section style={card} aria-label="更新记录">

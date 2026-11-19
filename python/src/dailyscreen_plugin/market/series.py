@@ -12,12 +12,15 @@ from datetime import date, timedelta
 from .models import Bar, MarketDataError, PERIODS
 
 
-def _week_key(day: date) -> date:
-    return day - timedelta(days=day.weekday())
-
-
-def _month_key(day: date) -> tuple[int, int]:
-    return (day.year, day.month)
+def period_start(day: date, period: str) -> date:
+    """一根 K 线所属周期的第一天；聚合与「看更早」游标共用同一口径。"""
+    if period == "week":
+        return day - timedelta(days=day.weekday())
+    if period == "month":
+        return day.replace(day=1)
+    if period == "day":
+        return day
+    raise MarketDataError(f"不支持的周期 {period!r}；支持 day / week / month")
 
 
 def aggregate(bars: list[Bar], period: str) -> list[Bar]:
@@ -29,7 +32,7 @@ def aggregate(bars: list[Bar], period: str) -> list[Bar]:
     current_key: object = None
     current: list[Bar] = []
     for bar in bars:
-        key = _week_key(bar.trade_date) if period == "week" else _month_key(bar.trade_date)
+        key = period_start(bar.trade_date, period)
         if current and key != current_key:
             buckets.append((current_key, current))
             current = []

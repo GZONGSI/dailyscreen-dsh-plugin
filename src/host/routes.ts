@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
+import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
@@ -281,7 +281,10 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
 
   if (path === MARKET_STATUS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('market.status'))
+    writeJson(res, 200, await runtime.read('market.status', {
+      stockLimit: queryInteger(url, 'stockLimit', MARKET_STATUS_STOCK_PAGE, 1, MARKET_STATUS_STOCK_MAX),
+      stockOffset: queryInteger(url, 'stockOffset', 0, 0, 1_000_000),
+    }))
     return
   }
 
@@ -319,7 +322,12 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
   if (path === MARKET_UPDATE_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     const runId = (url.searchParams.get('runId') ?? '').trim()
-    writeJson(res, 200, await runtime.read('market.update', runId === '' ? {} : { runId }))
+    const input: Record<string, string | number> = {
+      itemLimit: queryInteger(url, 'itemLimit', MARKET_UPDATE_ITEM_PAGE, 1, MARKET_UPDATE_ITEM_MAX),
+      itemOffset: queryInteger(url, 'itemOffset', 0, 0, 1_000_000),
+    }
+    if (runId !== '') input.runId = runId
+    writeJson(res, 200, await runtime.read('market.update', input))
     return
   }
 

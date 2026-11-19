@@ -242,18 +242,40 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
   }, [securityId, applyRange, storeView, paint])
 
   const load = React.useCallback(
-    async (nextPeriod: MarketPeriod) => {
+    async (nextPeriod: MarketPeriod, preserveViewport = false) => {
       setLoading(true)
       setError(null)
+      const chart = chartRef.current
+      const visible = preserveViewport ? chart?.timeScale().getVisibleRange() ?? null : null
+      const visibleFrom = visible === null ? null : String(visible.from)
+      const visibleTo = visible === null ? null : String(visible.to)
+      const loaded = preserveViewport ? stateRef.current.bars.length : 0
       try {
-        const view = await api.fetchMarketSeries(securityId, nextPeriod, PAGE)
+        // 单股更新后重读时至少取回已加载的根数，避免更早的历史因固定 400 根而被截掉。
+        const limit = Math.min(1000, Math.max(PAGE, loaded + 50))
+        const view = await api.fetchMarketSeries(securityId, nextPeriod, limit)
         if (!alive.current) return
         setSeries(view)
         setBars(view.bars)
         paint(view.bars)
         const cached = VIEWS.get(securityId)
-        const range = cached !== null && cached !== undefined && cached.period === nextPeriod ? cached.range : null
-        applyRange(range, view.bars.length, range === null)
+        const cachedRange =
+          cached !== null && cached !== undefined && cached.period === nextPeriod ? cached.range : null
+        if (visibleFrom !== null && visibleTo !== null) {
+          const from = view.bars.findIndex((bar) => bar.date >= visibleFrom)
+          let to = view.bars.length - 1
+          for (let index = view.bars.length - 1; index >= 0; index -= 1) {
+            if (view.bars[index]!.date <= visibleTo) {
+              to = index
+              break
+            }
+          }
+          if (from >= 0 && to >= from) {
+            chart?.timeScale().setVisibleLogicalRange({ from, to })
+            return
+          }
+        }
+        applyRange(cachedRange, view.bars.length, cachedRange === null)
       } catch (cause) {
         if (alive.current) setError(messageOf(cause))
       } finally {
@@ -339,9 +361,17 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
     try {
       const result = await recoverCommand('market.refresh', { mode: 'single', securityId }, requestId, retry)
       setPendingRequest(null)
+      if (result.status === 'queued') {
+        setNotice(
+          typeof result.nextStep === 'string'
+            ? result.nextStep
+            : '当前轮不含该证券；已排队，本轮结束后自动补取。',
+        )
+        return
+      }
       const runId = typeof result.runId === 'string' ? result.runId : null
       const status = runId === null ? 'success' : await waitForRun(runId, alive)
-      await load(period)
+      await load(period, true)
       if (!alive.current) return
       setNotice(
         status === 'success'

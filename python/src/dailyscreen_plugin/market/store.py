@@ -119,6 +119,55 @@ def raw_bars(
     ]
 
 
+def bar_dates(
+    conn: sqlite3.Connection,
+    security_id: str,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> set[date]:
+    """一只股票在区间内实际保存的交易日；用于判断近期日线是否连续。"""
+    clauses = ["security_id=?"]
+    params: list[object] = [security_id]
+    if start is not None:
+        clauses.append("trade_date>=?")
+        params.append(start.isoformat())
+    if end is not None:
+        clauses.append("trade_date<=?")
+        params.append(end.isoformat())
+    rows = conn.execute(
+        "select trade_date from market_raw_bars"
+        f" where {' and '.join(clauses)}",
+        params,
+    ).fetchall()
+    return {date.fromisoformat(row[0]) for row in rows}
+
+
+def bar_dates_between(
+    conn: sqlite3.Connection, start: date, end: date
+) -> dict[str, set[date]]:
+    """区间内全部证券的已保存交易日；覆盖判定按整段一次读取，避免逐股查询。"""
+    rows = conn.execute(
+        "select security_id, trade_date from market_raw_bars"
+        " where trade_date>=? and trade_date<=?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchall()
+    result: dict[str, set[date]] = {}
+    for security_id, trade_date in rows:
+        result.setdefault(str(security_id), set()).add(
+            date.fromisoformat(str(trade_date))
+        )
+    return result
+
+
+def set_checked_through(conn: sqlite3.Connection, security_id: str, checked: date) -> None:
+    """记录来源已核对到的连续交易日；出现缺口时停在缺口前，重试仍会命中。"""
+    conn.execute(
+        "update market_series set checked_through=? where security_id=?",
+        (checked.isoformat(), security_id),
+    )
+
+
 def factors(conn: sqlite3.Connection, security_id: str) -> list[models.Factor]:
     rows = conn.execute(
         "select effective_date, factor from market_factors"
@@ -226,8 +275,9 @@ def publish(
     )
     factor_changes = conn.total_changes - before
 
+    # `series_head()` 已经解码 artifacts；这里再 json.loads 会抛 TypeError 并回滚整次发布。
     merged_artifacts = {
-        **(json.loads(old["artifacts"]) if old is not None else {}),
+        **(old["artifacts"] if old is not None else {}),
         **(artifacts or {}),
     }
     changed = (
@@ -300,6 +350,26 @@ def turnover(
     return [models.Turnover(date.fromisoformat(row[0]), float(row[1])) for row in rows]
 
 
+def turnover_dates(
+    conn: sqlite3.Connection, security_ids: list[str], window: list[date]
+) -> dict[str, set[date]]:
+    """给定交易窗口内每只股票已保存的换手率日期，逐日判定缺日而非只看总数。"""
+    if not security_ids or not window:
+        return {}
+    wanted = set(security_ids)
+    rows = conn.execute(
+        "select security_id, trade_date from market_turnover"
+        " where trade_date>=? and trade_date<=?",
+        (window[0].isoformat(), window[-1].isoformat()),
+    ).fetchall()
+    result: dict[str, set[date]] = {}
+    for security_id, trade_date in rows:
+        key = str(security_id)
+        if key in wanted:
+            result.setdefault(key, set()).add(date.fromisoformat(str(trade_date)))
+    return result
+
+
 def save_turnover(
     conn: sqlite3.Connection,
     security_id: str,
@@ -324,47 +394,27 @@ def save_turnover(
     return len(points)
 
 
-def turnover_coverage(
-    conn: sqlite3.Connection, security_ids: list[str], window: list[date]
-) -> dict[str, int]:
-    """每只股票在给定交易窗口里已保存的真实换手率天数。"""
-    if not security_ids or not window:
-        return {}
-    marks = ",".join("?" for _ in security_ids)
-    days = [day.isoformat() for day in window]
-    day_marks = ",".join("?" for _ in days)
-    rows = conn.execute(
-        "select security_id, count(*) from market_turnover"
-        f" where security_id in ({marks}) and trade_date in ({day_marks})"
-        " group by security_id",
-        [*security_ids, *days],
-    ).fetchall()
-    return {str(row[0]): int(row[1]) for row in rows}
-
-
 def turnover_latest(
     conn: sqlite3.Connection, security_ids: list[str]
 ) -> dict[str, dict[str, str]]:
     """每只股票已保存的最新换手率日期与来源，供数据中心显示时效。"""
     if not security_ids:
         return {}
-    marks = ",".join("?" for _ in security_ids)
     rows = conn.execute(
-        "select security_id, max(trade_date) from market_turnover"
-        f" where security_id in ({marks}) group by security_id",
-        security_ids,
+        "select t.security_id, t.trade_date, t.source from market_turnover t"
+        " join (select security_id, max(trade_date) as latest"
+        "       from market_turnover group by security_id) m"
+        " on t.security_id=m.security_id and t.trade_date=m.latest"
     ).fetchall()
-    result: dict[str, dict[str, str]] = {}
-    for security_id, latest in rows:
-        row = conn.execute(
-            "select source from market_turnover where security_id=? and trade_date=?",
-            (security_id, latest),
-        ).fetchone()
-        result[str(security_id)] = {
-            "latestDate": str(latest),
-            "source": str(row["source"]) if row is not None else "",
+    wanted = set(security_ids)
+    return {
+        str(row["security_id"]): {
+            "latestDate": str(row["trade_date"]),
+            "source": str(row["source"]),
         }
-    return result
+        for row in rows
+        if str(row["security_id"]) in wanted
+    }
 
 
 # --- 交易日历与状态 ---
@@ -576,6 +626,26 @@ def insert_run(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
     )
 
 
+def insert_run_targets(
+    conn: sqlite3.Connection, run_id: str, security_ids: list[str]
+) -> None:
+    """登记本轮计划覆盖的证券；单股请求据此判断活动轮次是否真的包含本股。"""
+    if not security_ids:
+        return
+    conn.executemany(
+        "insert or ignore into market_run_targets (run_id, security_id) values (?,?)",
+        [(run_id, security_id) for security_id in security_ids],
+    )
+
+
+def run_covers(conn: sqlite3.Connection, run_id: str, security_id: str) -> bool:
+    row = conn.execute(
+        "select 1 from market_run_targets where run_id=? and security_id=?",
+        (run_id, security_id),
+    ).fetchone()
+    return row is not None
+
+
 def update_run(conn: sqlite3.Connection, run_id: str, **fields: Any) -> None:
     allowed = {
         "status",
@@ -682,10 +752,25 @@ def _with_position(item: dict[str, Any], position: int) -> dict[str, Any]:
     return copy
 
 
-def run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "select * from market_run_items where run_id=? order by position", (run_id,)
-    ).fetchall()
+def run_item_count(conn: sqlite3.Connection, run_id: str) -> int:
+    row = conn.execute(
+        "select count(*) from market_run_items where run_id=?", (run_id,)
+    ).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def run_items(
+    conn: sqlite3.Connection, run_id: str, *, offset: int = 0, limit: int | None = None
+) -> list[dict[str, Any]]:
+    sql = "select * from market_run_items where run_id=? order by position"
+    params: list[object] = [run_id]
+    if limit is not None:
+        sql += " limit ? offset ?"
+        params.extend([limit, max(offset, 0)])
+    elif offset:
+        sql += " limit -1 offset ?"
+        params.append(offset)
+    rows = conn.execute(sql, params).fetchall()
     return [
         {
             "securityId": row["security_id"],

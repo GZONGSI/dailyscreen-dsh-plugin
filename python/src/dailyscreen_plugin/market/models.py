@@ -19,6 +19,13 @@ PERIOD_LABELS = {"day": "日", "week": "周", "month": "月"}
 HISTORY_START = date(2016, 1, 1)
 #: 最近 N 个交易日必须有真实换手率，才把该股算作换手率已覆盖。
 TURNOVER_WINDOW_DAYS = 20
+#: 覆盖判定回看最近 N 个交易日：发现近期断档，又不逐股扫描全部历史。
+RECENT_TRADE_DAYS = 20
+#: 数据中心逐股状态与轮次逐股结果的单页上限；状态响应必须小于 JSONL 帧上限。
+STATUS_STOCK_PAGE = 200
+MAX_STATUS_STOCK_PAGE = 1000
+UPDATE_ITEM_PAGE = 200
+MAX_UPDATE_ITEM_PAGE = 1000
 #: 单次图表读取的默认与最大根数（按所选周期聚合后的根数）。
 SERIES_PAGE = 250
 MAX_SERIES_PAGE = 1000

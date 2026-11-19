@@ -201,9 +201,13 @@ export async function fetchNotes(securityId: string, offset: number, limit = 20)
   return readJson<NoteListResponse>(await request(`/notes?${query}`), '/notes')
 }
 
-/** 行情覆盖与数据中心投影；更新进行中时界面按它显示进度。 */
-export async function fetchMarketStatus(): Promise<MarketStatusView> {
-  return readJson<MarketStatusView>(await request('/market/status'), '/market/status')
+/** 行情覆盖与数据中心投影；逐股状态分页，更新进行中时界面按它显示进度。 */
+export async function fetchMarketStatus(limit = 200, offset = 0): Promise<MarketStatusView> {
+  const query = new URLSearchParams({ stockLimit: String(limit), stockOffset: String(offset) })
+  return readJson<MarketStatusView>(
+    await request(`/market/status?${query.toString()}`),
+    '/market/status',
+  )
 }
 
 /** 规范行情序列；`before` 为排他游标，用于「看更早」。 */
@@ -237,10 +241,18 @@ export async function fetchMarketStatistics(
   )
 }
 
-/** 指定轮次或最近一轮的进度与逐股结果。 */
-export async function fetchMarketUpdate(runId?: string): Promise<MarketUpdateView> {
-  const query = runId === undefined ? '' : `?runId=${encodeURIComponent(runId)}`
-  return readJson<MarketUpdateView>(await request(`/market/update${query}`), '/market/update')
+/** 指定轮次或最近一轮的进度与逐股结果；逐股结果分页。 */
+export async function fetchMarketUpdate(
+  runId?: string,
+  limit = 200,
+  offset = 0,
+): Promise<MarketUpdateView> {
+  const query = new URLSearchParams({ itemLimit: String(limit), itemOffset: String(offset) })
+  if (runId !== undefined) query.set('runId', runId)
+  return readJson<MarketUpdateView>(
+    await request(`/market/update?${query.toString()}`),
+    '/market/update',
+  )
 }
 
 /** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */

@@ -377,7 +377,18 @@ test('行情读取路由校验证券、周期与日期，并把查询交给 Core
   reads.length = 0
   const status = await fetch(url('/market/status'))
   assert.equal(status.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'market.status', input: undefined })
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.status',
+    input: { stockLimit: 200, stockOffset: 0 },
+  })
+
+  const page = await fetch(url('/market/status?stockLimit=5&stockOffset=10'))
+  assert.equal(page.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.status',
+    input: { stockLimit: 5, stockOffset: 10 },
+  })
+  assert.equal((await fetch(url('/market/status?stockLimit=1001'))).status, 400)
 
   const series = await fetch(url('/market/series?securityId=600000.SH&period=week&limit=120&before=2026-11-10'))
   assert.equal(series.status, 200)
@@ -399,7 +410,11 @@ test('行情读取路由校验证券、周期与日期，并把查询交给 Core
   })
   assert.equal((await fetch(url('/market/statistics?securityId=000001.SZ&start=2026/10/01'))).status, 400)
 
-  const update = await fetch(url('/market/update?runId=run-1'))
+  const update = await fetch(url('/market/update?runId=run-1&itemLimit=7&itemOffset=2'))
   assert.equal(update.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'market.update', input: { runId: 'run-1' } })
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.update',
+    input: { runId: 'run-1', itemLimit: 7, itemOffset: 2 },
+  })
+  assert.equal((await fetch(url('/market/update?itemLimit=1001'))).status, 400)
 })

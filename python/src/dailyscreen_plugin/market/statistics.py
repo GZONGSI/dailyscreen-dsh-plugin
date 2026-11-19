@@ -45,8 +45,9 @@ def compute_statistics(
     ]
     actual_start = scoped[0].trade_date if scoped else None
     actual_end = scoped[-1].trade_date if scoped else None
-    coverage_start = actual_start or start
-    coverage_end = actual_end or end
+    # 覆盖按请求区间判定：首尾缺日必须计入；实际采用范围另由 actualStart/End 表示。
+    coverage_start = start
+    coverage_end = end
     expected = [
         day
         for day in trade_dates

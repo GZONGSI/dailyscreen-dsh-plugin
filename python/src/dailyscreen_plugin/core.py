@@ -650,11 +650,23 @@ class Core:
     def _command_market_refresh(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """登记一轮行情更新；采集在后台线程执行，命令立即返回业务操作 ID。"""
-        return self.market.refresh(payload, now=request.now)
+        """登记一轮行情更新；采集在后台线程执行，命令立即返回业务操作 ID。
+
+        注册与回执由 Market 在同一事务里落库：回执写失败时这一轮也回滚，
+        同一个 requestId 重放不会重复登记采集。
+        """
+        return self.market.refresh(
+            payload,
+            now=request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )
 
     def _command_market_cancel(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """取消尚未开始的采集；已保存的结果保留。"""
-        return self.market.cancel(payload, now=request.now)
+        """取消尚未开始的采集；取消标记与回执同事务，已保存的结果保留。"""
+        return self.market.cancel(
+            payload,
+            now=request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )

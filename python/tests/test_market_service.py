@@ -9,13 +9,17 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import Core  # noqa: E402
 from dailyscreen_plugin.market.calendar import automatic_slot  # noqa: E402
 from test_classification_service import CATALOG, StepClock, beijing  # noqa: E402
@@ -386,6 +390,289 @@ class MarketImportBackfillTest(MarketTestBase):
         self.assertEqual(run["status"], "success")
         status = self.status()
         self.assertEqual([stock["state"] for stock in status["stocks"]], ["updated", "updated"])
+
+
+class MarketReviewRegressionTest(MarketTestBase):
+    def test_second_update_advances_saved_series(self):
+        build_fixture(self.fixture, through=date(2026, 11, 12))
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        first = self.core.read("market.series", {"securityId": "000001.SZ", "limit": 1})
+        self.assertEqual(first["latestDate"], "2026-11-12")
+        version = first["seriesVersion"]
+
+        # 同一只股票已有行情后再发布新交易日：不能因 artifacts 二次解码而整轮回滚。
+        build_fixture(self.fixture, through=date(2026, 11, 13))
+        second = self.refresh()
+        run = self.core.read("market.update", {"runId": second["runId"]})["run"]
+        self.assertEqual(run["status"], "success")
+        self.assertEqual(run["done"], 2)
+        after = self.core.read("market.series", {"securityId": "000001.SZ", "limit": 1})
+        self.assertEqual(after["latestDate"], "2026-11-13")
+        self.assertGreater(after["seriesVersion"], version)
+        self.assertEqual(self.status()["pendingCount"], 0)
+
+    def test_refresh_does_not_share_foreground_transaction_connection(self):
+        self.import_codes(["000001", "600000"])
+        outcome: dict[str, object] = {}
+
+        def run_in_thread() -> None:
+            try:
+                outcome["result"] = self.core.market.refresh(
+                    {"mode": "manual"}, now=self.clock()
+                )
+            except BaseException as exc:  # 线程里的异常带回主线程断言
+                outcome["error"] = exc
+
+        # 前台事务持有写锁时，后台登记必须走自己的连接并等待，而不是复用同一条
+        # `BEGIN` 连接触发嵌套事务错误。
+        with self.core.storage.transaction():
+            thread = threading.Thread(target=run_in_thread)
+            thread.start()
+            time.sleep(0.3)
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome, outcome.get("error"))
+        result = outcome.get("result")
+        assert isinstance(result, dict)
+        self.assertEqual(result["status"], "started")
+        run = self.core.read("market.update", {"runId": result["runId"]})["run"]
+        self.assertEqual(run["status"], "success")
+
+    def test_failed_receipt_rolls_back_run_registration(self):
+        from dailyscreen_plugin.storage import Storage
+
+        self.import_codes(["000001", "600000"])
+        request_id = "market-receipt-atomic"
+        command = {"name": "market.refresh", "input": {"mode": "manual"}}
+        with mock.patch.object(
+            Storage, "record_receipt_in", side_effect=RuntimeError("injected")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.core.execute(request_id, "web-panel", command)
+        with self.core.storage.transaction(read_only=True) as conn:
+            runs = conn.execute("select count(*) from market_runs").fetchone()[0]
+            receipts = conn.execute(
+                "select count(*) from receipts where request_id=?", (request_id,)
+            ).fetchone()[0]
+        self.assertEqual(runs, 0, "回执写失败时轮次登记必须一起回滚")
+        self.assertEqual(receipts, 0)
+
+        result = self.core.execute(request_id, "web-panel", command)
+        self.assertEqual(result["status"], "committed")
+        self.assertEqual(result["result"]["status"], "started")
+        with self.core.storage.transaction(read_only=True) as conn:
+            runs = conn.execute("select count(*) from market_runs").fetchone()[0]
+            targets = conn.execute(
+                "select count(*) from market_run_targets where run_id=?",
+                (result["result"]["runId"],),
+            ).fetchone()[0]
+        self.assertEqual(runs, 1, "原请求重放只登记一轮")
+        self.assertEqual(targets, 2)
+        replayed = self.core.execute(request_id, "web-panel", command)
+        self.assertEqual(replayed["status"], "replayed")
+        self.assertEqual(replayed["result"]["runId"], result["result"]["runId"])
+        with self.core.storage.transaction(read_only=True) as conn:
+            runs = conn.execute("select count(*) from market_runs").fetchone()[0]
+        self.assertEqual(runs, 1)
+
+    def test_single_update_of_other_security_is_queued_not_reported_as_success(self):
+        self.import_codes(["000001", "600000"])
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "insert into market_runs (run_id, trigger, scope, status, phase, started_at)"
+                " values ('active-a','single','single','running','quotes','2026-11-16T08:00:00.000Z')"
+            )
+            conn.execute(
+                "insert into market_run_targets (run_id, security_id) values ('active-a','000001.SZ')"
+            )
+        result = self.core.market.refresh(
+            {"mode": "single", "securityId": "600000.SH"}, now=self.clock()
+        )
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(result["runId"], "active-a")
+        self.assertEqual(result["queuedSecurityIds"], ["600000.SH"])
+        with self.core.storage.transaction(read_only=True) as conn:
+            runs = conn.execute("select count(*) from market_runs").fetchone()[0]
+        self.assertEqual(runs, 1, "不能为另一只证券重复启动活动轮次")
+
+    def test_cancel_requested_before_update_thread_starts(self):
+        self.import_codes(["000001", "600000"])
+        self.core.market._run_inline = False
+        captured: list[threading.Thread] = []
+
+        class CapturingThread(threading.Thread):
+            def start(self) -> None:  # 先不启动，模拟后台线程尚未初始化
+                captured.append(self)
+
+        with mock.patch(
+            "dailyscreen_plugin.market.service.threading.Thread", CapturingThread
+        ):
+            result = self.core.market.refresh({"mode": "manual"}, now=self.clock())
+        self.assertEqual(result["status"], "started")
+        run_id = result["runId"]
+        self.assertIn(run_id, self.core.market._cancel_events)
+        cancelled = self.core.market.cancel({"runId": run_id}, now=self.clock())
+        self.assertEqual(cancelled["status"], "cancelling")
+        self.assertTrue(self.core.market._cancel_events[run_id].is_set())
+
+        captured[0].run()
+        run = self.core.read("market.update", {"runId": run_id})["run"]
+        self.assertEqual(run["status"], "cancelled")
+        self.assertEqual(run["done"], 0, "取消请求必须在线程首个采集前生效")
+
+    def test_cancel_mark_and_receipt_commit_together(self):
+        from dailyscreen_plugin.storage import Storage
+
+        self.import_codes(["000001", "600000"])
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "insert into market_runs (run_id, trigger, scope, status, phase, started_at)"
+                " values ('cancel-atomic','manual','manual','running','quotes','2026-11-16T08:00:00.000Z')"
+            )
+        request_id = "market-cancel-atomic"
+        with mock.patch.object(
+            Storage, "record_receipt_in", side_effect=RuntimeError("injected")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.core.execute(
+                    request_id,
+                    "web-panel",
+                    {"name": "market.cancel", "input": {"runId": "cancel-atomic"}},
+                )
+        with self.core.storage.transaction(read_only=True) as conn:
+            flag = conn.execute(
+                "select cancel_requested from market_runs where run_id='cancel-atomic'"
+            ).fetchone()[0]
+        self.assertEqual(flag, 0, "回执写失败时取消标记不能单独留下")
+
+        replayed = self.core.execute(
+            request_id,
+            "web-panel",
+            {"name": "market.cancel", "input": {"runId": "cancel-atomic"}},
+        )
+        self.assertEqual(replayed["result"]["status"], "cancelling")
+        with self.core.storage.transaction(read_only=True) as conn:
+            flag = conn.execute(
+                "select cancel_requested from market_runs where run_id='cancel-atomic'"
+            ).fetchone()[0]
+        self.assertEqual(flag, 1)
+
+    def test_daily_gap_fails_run_and_retry_fills_it(self):
+        build_fixture(
+            self.fixture, through=date(2026, 11, 13), omit={"600000.SH": {date(2026, 11, 10)}}
+        )
+        self.import_codes(["000001", "600000"])
+        first = self.refresh()
+        run = self.core.read("market.update", {"runId": first["runId"]})
+        gap_item = next(item for item in run["items"] if item["securityId"] == "600000.SH")
+        self.assertEqual(gap_item["status"], "failed")
+        self.assertIn("2026-11-10", gap_item["message"] or "")
+        self.assertEqual(run["run"]["status"], "partial")
+        status = self.status()
+        stock = next(row for row in status["stocks"] if row["securityId"] == "600000.SH")
+        self.assertEqual(stock["state"], "pending")
+        self.assertIn("2026-11-10", stock["reason"] or "")
+
+        # 完整来源重试：只补这一只，发布后覆盖恢复为完整。
+        build_fixture(self.fixture, through=date(2026, 11, 13))
+        retry = self.refresh("retry")
+        retry_run = self.core.read("market.update", {"runId": retry["runId"]})["run"]
+        self.assertEqual(retry_run["total"], 1)
+        self.assertEqual(retry_run["status"], "success")
+        after = self.core.read("market.series", {"securityId": "600000.SH", "limit": 2})
+        self.assertEqual(
+            [bar["date"] for bar in after["bars"]], ["2026-11-12", "2026-11-13"]
+        )
+        self.assertEqual(self.status()["pendingCount"], 0)
+
+    def test_status_and_run_items_are_paged_below_frame_limit(self):
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        with self.core.storage.transaction() as conn:
+            conn.executemany(
+                "insert into candidates (candidate_id, security_id, state, queue_order, first_seen_at)"
+                " values (?,?,'pending',?, '2026-11-16T00:00:00.000Z')",
+                [
+                    (f"synthetic-{index}", f"{100000 + index:06d}.SZ", index)
+                    for index in range(1, 5552)
+                ],
+            )
+        status = self.status()
+        self.assertEqual(status["stockTotal"], 5553)
+        self.assertEqual(len(status["stocks"]), 200)
+        self.assertTrue(status["stocksHasMore"])
+        self.assertLess(
+            len(json.dumps(status, ensure_ascii=False).encode("utf-8")),
+            protocol.MAX_FRAME_BYTES,
+            "数据中心状态响应必须小于一帧 JSONL 上限",
+        )
+        second = self.core.read(
+            "market.status", {"stockLimit": 1, "stockOffset": 1}
+        )
+        self.assertEqual(second["stockTotal"], 5553)
+        self.assertEqual(len(second["stocks"]), 1)
+        self.assertNotEqual(second["stocks"][0]["securityId"], status["stocks"][0]["securityId"])
+
+        update = self.core.read("market.update", {"itemLimit": 1, "itemOffset": 0})
+        self.assertEqual(update["itemTotal"], 2)
+        self.assertEqual(len(update["items"]), 1)
+        self.assertTrue(update["itemsHasMore"])
+        tail = self.core.read("market.update", {"itemLimit": 1, "itemOffset": 1})
+        self.assertFalse(tail["itemsHasMore"])
+        self.assertNotEqual(tail["items"][0]["securityId"], update["items"][0]["securityId"])
+
+    def test_daily_cursor_does_not_skip_a_day(self):
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        latest = self.core.read("market.series", {"securityId": "000001.SZ", "limit": 3})
+        self.assertEqual(latest["bars"][-1]["date"], "2026-11-13")
+        earlier = self.core.read(
+            "market.series",
+            {"securityId": "000001.SZ", "limit": 3, "before": latest["nextBefore"]},
+        )
+        self.assertEqual(earlier["bars"][-1]["date"], "2026-11-10")
+        self.assertLess(earlier["bars"][-1]["date"], latest["bars"][0]["date"])
+
+    def test_statistics_coverage_includes_first_and_last_missing_days(self):
+        build_fixture(
+            self.fixture,
+            through=date(2026, 11, 13),
+            omit={"600000.SH": {date(2026, 11, 10), date(2026, 11, 13)}},
+        )
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        stats = self.core.read(
+            "market.statistics",
+            {"securityId": "600000.SH", "start": "2026-11-09", "end": "2026-11-13"},
+        )
+        self.assertEqual(stats["actualEnd"], "2026-11-12")
+        self.assertEqual(stats["coverage"]["expectedDays"], 5)
+        self.assertEqual(stats["coverage"]["coveredDays"], 3)
+        self.assertEqual(stats["coverage"]["missingDates"], ["2026-11-10", "2026-11-13"])
+
+    def test_turnover_missing_day_is_not_masked_by_suspended_day(self):
+        build_fixture(self.fixture, through=date(2026, 11, 13))
+        payload = json.loads(self.fixture.read_text(encoding="utf-8"))
+        payload["suspensions"] = [
+            {
+                "securityId": "600000.SH",
+                "kind": "continuous",
+                "start": "2026-11-11",
+                "end": "2026-11-11",
+                "reason": "固定样本停牌",
+            }
+        ]
+        self.fixture.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "delete from market_turnover where security_id='600000.SH' and trade_date='2026-11-10'"
+            )
+        status = self.status()
+        self.assertEqual(status["turnover"]["pendingCount"], 1)
+        self.assertEqual(status["turnover"]["pendingSecurityIds"], ["600000.SH"])
 
 
 class MarketValidationTest(MarketTestBase):

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _SCHEMA_V1 = (
     """
@@ -426,6 +426,18 @@ _SCHEMA_V10 = (
     """,
 )
 
+#: schema 11：登记每轮计划覆盖的证券，单股请求可核对活动轮次是否包含本股。
+_SCHEMA_V11 = (
+    """
+    CREATE TABLE market_run_targets (
+      run_id      TEXT NOT NULL,
+      security_id TEXT NOT NULL,
+      PRIMARY KEY (run_id, security_id)
+    )
+    """,
+    "CREATE INDEX market_run_targets_security ON market_run_targets (security_id)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -436,6 +448,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     8: _SCHEMA_V8,
     9: _SCHEMA_V9,
     10: _SCHEMA_V10,
+    11: _SCHEMA_V11,
 }
 
 
@@ -475,10 +488,11 @@ class Storage:
             str(self.db_path), isolation_level=None, check_same_thread=False
         )
         connection.row_factory = sqlite3.Row
+        # 先设等待时间，再切 WAL：并发打开读连接时不会因短暂锁竞争直接失败。
+        connection.execute("PRAGMA busy_timeout=5000")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA synchronous=FULL")
-        connection.execute("PRAGMA busy_timeout=5000")
         return connection
 
     @contextmanager
