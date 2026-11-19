@@ -780,6 +780,7 @@ export interface MarketStatusView {
   pendingCount: number
   items: MarketStatusItem[]
   retryCount: number
+  retrySources: Array<'calendar' | 'marketStatus'>
   lastRun: MarketRun | null
   history: MarketRun[]
   auto: MarketAutoInfo

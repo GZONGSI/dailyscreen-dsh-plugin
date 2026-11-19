@@ -532,7 +532,7 @@ def insert_snapshot(
 
 def prune_snapshots(conn: sqlite3.Connection, keep: int = 30) -> None:
     rows = conn.execute(
-        "select snapshot_id from market_status_snapshots order by created_at desc"
+        "select snapshot_id from market_status_snapshots order by created_at desc, rowid desc"
     ).fetchall()
     stale = [row[0] for row in rows[keep:]]
     for snapshot_id in stale:
@@ -563,7 +563,7 @@ def latest_snapshot(conn: sqlite3.Connection, *, only_ok: bool = False) -> dict[
     sql = "select * from market_status_snapshots"
     if only_ok:
         sql += " where status='ok'"
-    sql += " order by created_at desc limit 1"
+    sql += " order by created_at desc, rowid desc limit 1"
     row = conn.execute(sql).fetchone()
     if row is None:
         return None
@@ -652,7 +652,7 @@ def queued_run(
     filters = ["status='queued'"]
     params: list[str] = []
     if mode is not None:
-        filters.append("trigger=?")
+        filters.extend(("trigger=?", "phase<>'resume'"))
         params.append(mode)
     if security_id is not None:
         filters.append(
@@ -812,6 +812,13 @@ def run_item_count(conn: sqlite3.Connection, run_id: str) -> int:
     return 0 if row is None else int(row[0])
 
 
+def run_item_progress(conn: sqlite3.Connection, run_id: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "select security_id, status, position from market_run_items where run_id=? order by position",
+        (run_id,),
+    ).fetchall()
+
+
 def run_items(
     conn: sqlite3.Connection, run_id: str, *, offset: int = 0, limit: int | None = None
 ) -> list[dict[str, Any]]:
@@ -854,7 +861,7 @@ def fail_stale_runs(conn: sqlite3.Connection, *, finished_at: str) -> int:
 
 def requeue_interrupted_stock_runs(conn: sqlite3.Connection) -> None:
     conn.execute(
-        """update market_runs set status='queued', phase='queued', current_security=null,
+        """update market_runs set status='queued', phase='resume', current_security=null,
            message='上次进程中断，已重新排队。'
            where status='running' and cancel_requested=0 and trigger in ('single', 'new')
            and exists (select 1 from market_run_targets t where t.run_id=market_runs.run_id)"""

@@ -574,6 +574,41 @@ class MarketReviewRegressionTest(MarketTestBase):
             [("600000.SH", "ok", "2026-11-13")],
         )
 
+    def test_interrupted_new_run_keeps_completed_items_and_target_day(self):
+        from dailyscreen_plugin.market import store
+
+        self.import_codes(["000001", "600000"])
+        first = self.refresh("single", securityId="000001.SZ")
+        saved = self.core.read("market.update", {"runId": first["runId"]})
+        run_id = "interrupted-new-two-stocks"
+        started_at = saved["run"]["startedAt"]
+        with self.core.storage.transaction() as conn:
+            store.insert_run(conn, {
+                "runId": run_id, "trigger": "new", "scope": "new", "status": "running",
+                "phase": "quotes", "targetDate": "2026-11-13", "total": 2, "done": 1,
+                "startedAt": started_at,
+            })
+            store.insert_run_targets(conn, run_id, ["000001.SZ", "600000.SH"])
+            store.insert_run_item(conn, run_id, 0, saved["items"][0])
+
+        self.clock.advance(hours=8)
+        build_fixture(self.fixture, through=date(2026, 11, 16))
+        self.restart()
+        update = self.core.read("market.update", {"runId": run_id})
+        run = update["run"]
+        self.assertEqual((run["status"], run["total"], run["done"], run["skipped"]), ("success", 2, 2, 0))
+        self.assertEqual(run["startedAt"], started_at)
+        self.assertEqual(run["targetDate"], "2026-11-13")
+        self.assertEqual(update["items"][0], saved["items"][0])
+        self.assertEqual(update["items"][1]["securityId"], "600000.SH")
+        self.assertEqual(update["items"][1]["latestAfter"], "2026-11-13")
+        with self.core.storage.transaction(read_only=True) as conn:
+            rows = conn.execute(
+                "select security_id, position from market_run_items where run_id=? order by position",
+                (run_id,),
+            )
+            self.assertEqual([tuple(row) for row in rows], [("000001.SZ", 0), ("600000.SH", 1)])
+
     def test_cancel_requested_before_update_thread_starts(self):
         self.import_codes(["000001", "600000"])
         self.core.market._run_inline = False
@@ -784,6 +819,33 @@ class MarketReviewRegressionTest(MarketTestBase):
         self.assertEqual(updated["run"]["status"], "success")
         self.assertEqual([(x["securityId"], x["status"]) for x in updated["items"]], [("600000.SH", "ok")])
         self.assertEqual(self.status()["retryCount"], 0)
+
+    def test_retry_repairs_failed_shared_sources_without_refetching_covered_stocks(self):
+        self.import_codes(["000001"])
+        self.refresh()
+        fixture = json.loads(self.fixture.read_text(encoding="utf-8"))
+        for error_key, source in (("statusError", "marketStatus"), ("calendarError", "calendar")):
+            with self.subTest(source=source):
+                self.fixture.write_text(
+                    json.dumps({**fixture, error_key: "固定样本来源失败"}), encoding="utf-8",
+                )
+                failed = self.refresh()
+                update = self.core.read("market.update", {"runId": failed["runId"]})
+                self.assertEqual(update["run"]["status"], "partial")
+                status = self.status()
+                self.assertEqual(status["retryCount"], 0)
+                self.assertIn(source, status["retrySources"])
+
+                self.fixture.write_text(json.dumps(fixture), encoding="utf-8")
+                with mock.patch.object(self.core.market.sources.daily, "fetch") as daily:
+                    result = self.refresh("retry")
+                daily.assert_not_called()
+                self.assertEqual(result["status"], "started")
+                retried = self.core.read("market.update", {"runId": result["runId"]})
+                self.assertEqual(retried["run"]["status"], "success")
+                self.assertEqual(retried["items"], [])
+                self.assertEqual(self.status()["retrySources"], [])
+                self.assertEqual(self.refresh("retry")["status"], "up-to-date")
 
 
 class MarketValidationTest(MarketTestBase):

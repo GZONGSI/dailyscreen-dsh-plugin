@@ -237,6 +237,10 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
   const displayedItems = runItems?.run?.runId === runId ? runItems : null
   const pendingCount = status?.pendingCount ?? 0
   const retryCount = status?.retryCount ?? 0
+  const retrySourceCount = status?.retrySources?.length ?? 0
+  const retryLabel = retrySourceCount === 0 ? String(retryCount)
+    : retryCount === 0 ? `${retrySourceCount} 项来源` : `${retryCount} 只、${retrySourceCount} 项来源`
+  const canRetry = retryCount > 0 || retrySourceCount > 0
   const percent = progressPercent(run, pendingCount, status?.scopeCount ?? stocks.length)
 
   return (
@@ -244,15 +248,16 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
       <section style={card}>
         <div style={cardHeader}>
           <span style={cardTitle}>数据中心</span>
-          <span style={badge(running || retryCount > 0 ? 'warn' : 'ok')}>
-            {running ? '更新进行中' : status === null ? '正在读取' : retryCount === 0 ? '行情已覆盖' : `待补齐或重试 ${retryCount} 只`}
+          <span style={badge(running || canRetry ? 'warn' : 'ok')}>
+            {running ? '更新进行中' : status === null ? '正在读取' : !canRetry ? '行情已覆盖'
+              : retrySourceCount === 0 ? `待补齐或重试 ${retryCount} 只` : `待补齐或重试 ${retryLabel}`}
           </span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(true)} disabled={busy || running} onClick={() => startUpdate('manual')}>
             {running ? '更新进行中…' : '更新数据'}
           </button>
-          <button type="button" style={button(false)} disabled={busy || retryCount === 0 || running} onClick={() => startUpdate('retry')}>
-            重试未完成（{retryCount}）
+          <button type="button" style={button(false)} disabled={busy || !canRetry || running} onClick={() => startUpdate('retry')}>
+            重试未完成（{retryLabel}）
           </button>
           {running ? (
             <button type="button" style={button(false, true)} disabled={cancelling || run?.cancelRequested} onClick={() => void cancel()}>
