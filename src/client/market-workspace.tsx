@@ -145,9 +145,24 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
       setError(null)
       setNotice(null)
       try {
-        await recoverCommand(command.name, command.input, command.requestId, retry)
+        const result = await recoverCommand(command.name, command.input, command.requestId, retry)
         if (!alive.current) return
         setPending(null)
+        const runId = typeof result.runId === 'string' ? result.runId : null
+        // 登记响应可能早于轮次投影可见；等这一轮实际收尾再刷新状态，
+        // 避免数据中心停留在上一轮失败结果直到重新切入页签。
+        if (runId !== null && (result.status === 'started' || result.status === 'already-running')) {
+          for (let attempt = 0; attempt < 120; attempt += 1) {
+            if (!alive.current) return
+            try {
+              const update = await api.fetchMarketUpdate(runId)
+              if (update.run === null || update.run.status !== 'running') break
+            } catch {
+              // 读取失败不结束等待；下一次继续核对同一轮。
+            }
+            await new Promise((resolve) => setTimeout(resolve, 500))
+          }
+        }
         setNotice(`${command.label}已提交；进度与逐股结果会在本轮结束时按实际覆盖显示。`)
         await refresh()
       } catch (cause) {

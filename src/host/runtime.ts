@@ -34,6 +34,8 @@ export interface PluginConfig {
   python?: string
   /** 自动补取；缺省关闭。生产包在 `cordis.patch.yml` 中启用。 */
   marketAuto?: boolean
+  /** 固定行情来源文件；隔离验收用。 */
+  marketFixture?: string
 }
 
 /** 运行态构造参数。 */
@@ -283,6 +285,7 @@ export class PluginRuntime {
       dataDir,
       pluginRoot: this.#options.pluginRoot,
       marketAuto: this.#marketAuto(),
+      marketFixture: this.#options.config?.marketFixture,
       ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
       onLog: (line) => this.#log(line),
       ...(this.#options.now === undefined ? {} : { now: this.#options.now }),

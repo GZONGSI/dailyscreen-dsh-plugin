@@ -70,6 +70,8 @@ export interface CoreClientOptions {
   maxManagedRestarts?: number
   /** 自动补取开关；传给 worker 的 `DAILYSCREEN_MARKET_AUTO`，默认关闭。 */
   marketAuto?: boolean
+  /** 固定行情来源文件；隔离验收用，传给 `DAILYSCREEN_MARKET_FIXTURE`。 */
+  marketFixture?: string
   now?: () => string
   onLog?: (line: string) => void
 }
@@ -92,13 +94,17 @@ function messageOf(error: unknown): string {
  */
 export class CoreClient {
   readonly #options: Required<
-    Omit<CoreClientOptions, 'env' | 'cwd' | 'now' | 'onLog' | 'marketAuto'>
+    Omit<
+      CoreClientOptions,
+      'env' | 'cwd' | 'now' | 'onLog' | 'marketAuto' | 'marketFixture'
+    >
   > & {
     env?: NodeJS.ProcessEnv
     cwd?: string
     now: () => string
     onLog?: (line: string) => void
     marketAuto: boolean
+    marketFixture?: string
   }
 
   readonly #stderr = new TailCollector(20)
@@ -123,6 +129,7 @@ export class CoreClient {
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 5_000,
       maxManagedRestarts: options.maxManagedRestarts ?? 1,
       marketAuto: options.marketAuto ?? false,
+      marketFixture: options.marketFixture,
       env: options.env,
       cwd: options.cwd,
       now: options.now ?? (() => new Date().toISOString()),
@@ -412,6 +419,9 @@ export class CoreClient {
       DAILYSCREEN_MARKET_AUTO: this.#options.marketAuto ? '1' : '0',
       // 自动补取关闭的隔离/测试环境也不触发导入后的真实行情下载。
       DAILYSCREEN_MARKET_FETCH_ON_IMPORT: this.#options.marketAuto ? '1' : '0',
+      ...(this.#options.marketFixture === undefined
+        ? {}
+        : { DAILYSCREEN_MARKET_FIXTURE: this.#options.marketFixture }),
       DAILYSCREEN_HOST_PID: String(process.pid),
     }
   }
