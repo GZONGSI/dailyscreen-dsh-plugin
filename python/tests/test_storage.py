@@ -228,6 +228,16 @@ class StorageTest(unittest.TestCase):
         ).fetchone()
         self.assertEqual((legacy["security_id"], legacy["group_id"], legacy["created_at"]),
                          ("000001.SZ", "group-legacy", ""))
+        tables = {
+            row["name"]
+            for row in storage.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        self.assertTrue(
+            {"market_series", "market_raw_bars", "market_factors", "market_runs"} <= tables,
+            "schema 10 必须为行情事实与更新记录建表",
+        )
 
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)

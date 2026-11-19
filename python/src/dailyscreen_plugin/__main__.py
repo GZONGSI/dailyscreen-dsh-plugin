@@ -31,6 +31,35 @@ ENV_DATA_DIR = "DAILYSCREEN_DATA_DIR"
 #: 固定时钟（测试与跨日用例）：带时区的 ISO 时刻，例如 `2026-11-16T23:50:00+08:00`。
 ENV_NOW = "DAILYSCREEN_NOW"
 
+#: 行情固定样本来源；设置后日线/换手率/日历/状态都从该 JSON 回放，不联网。
+ENV_MARKET_FIXTURE = "DAILYSCREEN_MARKET_FIXTURE"
+
+#: 自动补取开关；生产由 Host 显式设为 1，直接运行 worker 默认关闭，避免测试联网。
+ENV_MARKET_AUTO = "DAILYSCREEN_MARKET_AUTO"
+
+#: 更新在命令内同步执行（仅用于确定性测试）；默认在后台线程执行。
+ENV_MARKET_INLINE = "DAILYSCREEN_MARKET_INLINE"
+
+#: 导入发布后是否立即为新证券登记后台补取；Host 随自动补取开关一起设置。
+ENV_MARKET_FETCH_ON_IMPORT = "DAILYSCREEN_MARKET_FETCH_ON_IMPORT"
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw not in ("0", "false", "False")
+
+
+def _market_options() -> dict:
+    raw = os.environ.get(ENV_MARKET_FIXTURE, "")
+    return {
+        "market_fixture": Path(raw).expanduser() if raw else None,
+        "market_auto": _env_flag(ENV_MARKET_AUTO, default=False),
+        "market_run_inline": _env_flag(ENV_MARKET_INLINE, default=False),
+        "market_fetch_on_import": _env_flag(ENV_MARKET_FETCH_ON_IMPORT, default=True),
+    }
+
 
 def _startup_error(code: str, message: str) -> int:
     FrameWriter(sys.stdout.buffer).write({
@@ -101,7 +130,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _startup_error("storage-unavailable", f"无法锁定数据目录，请检查目录权限：{error}")
     try:
         try:
-            core = Core(data_dir, clock=clock) if clock is not None else Core(data_dir)
+            market_options = _market_options()
+            core = (
+                Core(data_dir, clock=clock, **market_options)
+                if clock is not None
+                else Core(data_dir, **market_options)
+            )
         except SnapshotError as error:
             return _startup_error("securities-missing", str(error))
         except StorageError as error:

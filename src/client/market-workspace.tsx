@@ -1,0 +1,398 @@
+/**
+ * 数据中心：行情覆盖、本轮进度、逐股结果与失败原因、更新与重试入口。
+ *
+ * 更新命令只负责登记业务操作；界面按轮次读取真实进度与覆盖，不把「采集结束」
+ * 显示成「数据完整」。重复点击不会启动相同共享更新。
+ * @module client/market-workspace
+ */
+
+import * as React from 'react'
+
+import type {
+  MarketRefreshResult,
+  MarketRun,
+  MarketStatusView,
+} from '../contracts/api.ts'
+import * as api from './api.ts'
+import { ApiFailure } from './api.ts'
+import { recoverCommand, rejected } from './commands.ts'
+import { messageOf } from './error.ts'
+import { MarketStats } from './market-stats.tsx'
+import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
+
+const STATE_LABELS: Record<string, string> = {
+  updated: '已更新',
+  suspended: '全天停牌',
+  pending: '待补齐',
+  unconfirmed: '状态待确认',
+}
+
+const ITEM_TONES: Record<string, 'ok' | 'warn' | 'error' | 'idle'> = {
+  ok: 'ok',
+  running: 'warn',
+  partial: 'warn',
+  failed: 'error',
+  unknown: 'idle',
+}
+
+const ITEM_LABELS: Record<string, string> = {
+  ok: '已更新',
+  running: '更新中',
+  partial: '部分完成',
+  failed: '待补齐',
+  unknown: '未确认',
+}
+
+const RUN_LABELS: Record<string, string> = {
+  running: '进行中',
+  success: '成功',
+  partial: '部分完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+function toneForState(state: string): 'ok' | 'warn' | 'error' | 'idle' {
+  if (state === 'updated') return 'ok'
+  if (state === 'suspended') return 'idle'
+  if (state === 'pending') return 'warn'
+  return 'error'
+}
+
+function progressPercent(run: MarketRun | null, pending: number, total: number): number {
+  if (run === null) return 0
+  if (run.status === 'running' && run.total > 0) return Math.round((run.done / run.total) * 100)
+  if (total === 0) return 100
+  return Math.round(((total - pending) / total) * 100)
+}
+
+function phaseLabel(phase: string): string {
+  if (phase === 'calendar') return '正在读取交易日历'
+  if (phase === 'status') return '正在读取股票状态'
+  if (phase === 'quotes') return '正在更新日线'
+  if (phase === 'turnover') return '正在补取日换手率'
+  if (phase === 'finish') return '正在按实际覆盖收尾'
+  return '正在准备更新'
+}
+
+interface PendingCommand {
+  name: string
+  input: Record<string, string>
+  requestId: string
+  label: string
+}
+
+export function MarketWorkspace(): React.ReactElement {
+  const [status, setStatus] = React.useState<MarketStatusView | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const [notice, setNotice] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState<PendingCommand | null>(null)
+  const [showAll, setShowAll] = React.useState(false)
+  const [selected, setSelected] = React.useState<string>('')
+  const alive = React.useRef(true)
+
+  React.useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  const refresh = React.useCallback(async () => {
+    try {
+      const next = await api.fetchMarketStatus()
+      if (!alive.current) return
+      setStatus(next)
+      setError(null)
+      setSelected((current) => {
+        if (current !== '') return current
+        return next.stocks.find((stock) => stock.state !== 'updated')?.securityId
+          ?? next.stocks[0]?.securityId
+          ?? ''
+      })
+    } catch (cause) {
+      if (alive.current) setError(messageOf(cause))
+    }
+  }, [])
+
+  React.useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const running = status?.lastRun?.status === 'running'
+  React.useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => void refresh(), 2000)
+    return () => window.clearInterval(timer)
+  }, [running, refresh])
+
+  const send = React.useCallback(
+    async (command: PendingCommand, retry = false): Promise<void> => {
+      setBusy(true)
+      setError(null)
+      setNotice(null)
+      try {
+        await recoverCommand(command.name, command.input, command.requestId, retry)
+        if (!alive.current) return
+        setPending(null)
+        setNotice(`${command.label}已提交；进度与逐股结果会在本轮结束时按实际覆盖显示。`)
+        await refresh()
+      } catch (cause) {
+        if (!alive.current) return
+        if (rejected(cause) || (cause instanceof ApiFailure && cause.code === 'state-conflict')) {
+          setPending(null)
+          setError(messageOf(cause))
+        } else {
+          setPending(command)
+          setError('没有拿到更新的确定结果；可用原请求核对，不会重复启动相同采集。')
+        }
+      } finally {
+        if (alive.current) setBusy(false)
+      }
+    },
+    [refresh],
+  )
+
+  const startUpdate = (mode: 'manual' | 'retry', securityId?: string): void => {
+    const label = securityId === undefined
+      ? mode === 'retry' ? '重试未完成项' : '更新数据'
+      : `更新 ${securityId}`
+    const input: Record<string, string> = { mode }
+    if (securityId !== undefined) {
+      input.mode = 'single'
+      input.securityId = securityId
+    }
+    const command: PendingCommand = {
+      name: 'market.refresh',
+      input,
+      requestId: crypto.randomUUID(),
+      label,
+    }
+    void send(command)
+  }
+
+  const cancel = async (): Promise<void> => {
+    const run = status?.lastRun
+    if (run === null || run === undefined) return
+    setBusy(true)
+    setError(null)
+    try {
+      await recoverCommand(
+        'market.cancel',
+        { runId: run.runId },
+        crypto.randomUUID(),
+        false,
+      )
+      setNotice('已请求取消；已保存的结果保留，尚未开始的采集不再请求。')
+      await refresh()
+    } catch (cause) {
+      setError(messageOf(cause))
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  const stocks = status?.stocks ?? []
+  const pendingStocks = stocks.filter((stock) => stock.state === 'pending' || stock.state === 'unconfirmed')
+  const visible = showAll ? stocks : pendingStocks
+  const run = status?.lastRun ?? null
+  const percent = progressPercent(run, status?.pendingCount ?? 0, stocks.length)
+
+  return (
+    <div style={stack}>
+      <section style={card}>
+        <div style={cardHeader}>
+          <span style={cardTitle}>数据中心</span>
+          <span style={badge(running ? 'warn' : status?.pendingCount ? 'warn' : 'ok')}>
+            {running ? '更新进行中' : status === null ? '正在读取' : status.pendingCount === 0 ? '行情已覆盖' : `待补齐 ${status.pendingCount} 只`}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button type="button" style={button(true)} disabled={busy || running} onClick={() => startUpdate('manual')}>
+            {running ? '更新进行中…' : '更新数据'}
+          </button>
+          <button type="button" style={button(false)} disabled={busy || pendingStocks.length === 0 || running} onClick={() => startUpdate('retry')}>
+            重试未完成（{pendingStocks.length}）
+          </button>
+          {running ? (
+            <button type="button" style={button(false, true)} disabled={busy} onClick={() => void cancel()}>
+              取消更新
+            </button>
+          ) : null}
+        </div>
+        <div style={note}>
+          {status?.auto.window ?? '16:30–22:30 每小时补取'} · 仅补未完成数据，错过时点合并补一次，截止后仍可手动更新。
+        </div>
+        {status === null ? null : (
+          <div style={row}>
+            <span style={note}>
+              今日已执行 {status.auto.rounds.length} 轮自动补取
+              {status.auto.rounds.some((round) => round.slot === 0) ? '（含启动补更）' : ''}
+            </span>
+            <span style={note}>{status.auto.reason ?? ''}</span>
+            <span style={{ flex: 1 }} />
+            <span style={note}>目标交易日 {status.targetTradeDate} · {status.targetSource === 'calendar' ? '交易日历' : '工作日回落'}</span>
+            <span style={note}>更新范围：{status.scopeLabel}（{status.scopeCount} 只）</span>
+          </div>
+        )}
+        {error === null ? null : <span role="alert" style={{ ...note, color: color.error }}>{error}</span>}
+        {notice === null ? null : <span style={note} role="status">{notice}</span>}
+        {pending === null ? null : (
+          <div style={row}>
+            <span style={note}>上一次{pending.label}没有拿到确定结果。</span>
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void send(pending, true)}>
+              用原请求核对
+            </button>
+          </div>
+        )}
+      </section>
+
+      {status === null ? null : (
+        <>
+          <section style={card} aria-label="分项状态">
+            <div style={cardHeader}><span style={cardTitle}>分项覆盖与时效</span></div>
+            <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: 6 }}>
+              {status.items.map((item) => (
+                <li key={item.key} style={{ ...row, alignItems: 'flex-start' }}>
+                  <span style={{ minWidth: 72, fontWeight: 600, fontSize: 13 }}>{item.label}</span>
+                  <span style={badge(ITEM_TONES[item.state] ?? 'idle')}>{ITEM_LABELS[item.state] ?? item.state}</span>
+                  <span style={{ ...note, flex: 1 }}>{item.message}</span>
+                </li>
+              ))}
+            </ul>
+            <div style={note}>数据来源：{status.sourceLabel}</div>
+          </section>
+
+          <section style={card} aria-label="本轮进度">
+            <div style={cardHeader}>
+              <span style={cardTitle}>本轮更新</span>
+              {run === null ? <span style={note}>还没有更新记录</span> : (
+                <>
+                  <span style={badge(run.status === 'success' ? 'ok' : run.status === 'failed' ? 'error' : 'warn')}>
+                    {RUN_LABELS[run.status] ?? run.status}
+                  </span>
+                  <span style={note}>开始 {run.startedAt.replace('T', ' ').slice(0, 19)}</span>
+                </>
+              )}
+            </div>
+            {run === null ? null : (
+              <>
+                <div style={{ height: 8, borderRadius: 999, background: 'var(--ds-hover)', overflow: 'hidden' }}>
+                  <div style={{ height: '100%', width: `${percent}%`, background: color.accent }} />
+                </div>
+                <div style={row}>
+                  <span style={note}>{run.done} / {run.total} 只</span>
+                  <span style={note}>{phaseLabel(run.phase)}</span>
+                  {run.currentSecurity === null ? null : <span style={{ ...note, ...mono }}>正在处理 {run.currentSecurity}</span>}
+                  <span style={{ flex: 1 }} />
+                  <span style={note}>成功 {Math.max(run.done - run.failed - run.skipped, 0)} · 失败 {run.failed} · 跳过 {run.skipped}</span>
+                </div>
+                {run.message === null ? null : <div style={note}>{run.message}</div>}
+              </>
+            )}
+            {status.turnover.windowDays === 0 ? null : (
+              <div style={note}>
+                日换手率窗口 {status.turnover.windowStart} — {status.turnover.windowEnd}
+                {status.turnover.latestDate === null ? '：尚未取得' : `（最新 ${status.turnover.latestDate}，来源 ${status.turnover.source ?? '未知'}）`}：
+                {status.turnover.pendingCount === 0 ? '已覆盖' : `仍有 ${status.turnover.pendingCount} 只待补齐，保留已有资料`}
+              </div>
+            )}
+            {run === null || run.status !== 'running' ? (
+              <span style={note}>最近一次：{run === null ? '无' : RUN_LABELS[run.status] ?? run.status}
+                {run?.elapsedMs != null ? `，用时 ${(run.elapsedMs / 1000).toFixed(1)} 秒` : ''}
+              </span>
+            ) : null}
+          </section>
+
+          <section style={card} aria-label="逐股更新结果">
+            <div style={cardHeader}>
+              <span style={cardTitle}>逐股结果</span>
+              <span style={{ flex: 1 }} />
+              <button type="button" style={button(false)} onClick={() => setShowAll((value) => !value)}>
+                {showAll ? '只看失败或未完成' : '显示全部证券'}
+              </button>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={table}>
+                <thead>
+                  <tr>
+                    <th style={th}>股票</th>
+                    <th style={th}>状态</th>
+                    <th style={th}>最新行情</th>
+                    <th style={th}>来源</th>
+                    <th style={th}>原因 / 失败</th>
+                    <th style={th}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((stock) => (
+                    <tr key={stock.securityId}>
+                      <td style={td}>
+                        <strong>{stock.name || stock.code}</strong>
+                        <div style={{ ...note, ...mono }}>{stock.securityId}</div>
+                      </td>
+                      <td style={td}><span style={badge(toneForState(stock.state))}>{STATE_LABELS[stock.state] ?? stock.state}</span></td>
+                      <td style={td}>{stock.latestDate ?? '—'}</td>
+                      <td style={td}>{stock.source ?? '暂无行情来源'}</td>
+                      <td style={{ ...td, maxWidth: 320 }}>
+                        <div style={note}>{stock.reason ?? ''}</div>
+                        {stock.lastError === null ? null : <div style={{ ...note, color: color.error }}>{stock.lastError}</div>}
+                      </td>
+                      <td style={td}>
+                        <button type="button" style={button(false)} disabled={busy || running} onClick={() => startUpdate('manual', stock.securityId)}>
+                          更新
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {visible.length === 0 ? (
+                    <tr>
+                      <td style={td} colSpan={6}>
+                        <span style={note}>
+                          {stocks.length === 0
+                            ? '更新范围内暂无股票：成功导入后，这里显示覆盖与失败结果。'
+                            : '暂无失败或未完成的股票更新结果。'}
+                        </span>
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section style={card} aria-label="更新记录">
+            <div style={cardHeader}><span style={cardTitle}>更新记录</span></div>
+            {status.history.length === 0 ? <span style={note}>暂无更新记录。</span> : (
+              <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: 4 }}>
+                {status.history.map((entry) => (
+                  <li key={entry.runId} style={row}>
+                    <span style={note}>{(entry.finishedAt ?? entry.startedAt).replace('T', ' ').slice(0, 19)}</span>
+                    <span style={badge(entry.status === 'success' ? 'ok' : entry.status === 'failed' ? 'error' : 'warn')}>
+                      {RUN_LABELS[entry.status] ?? entry.status}
+                    </span>
+                    <span style={note}>成功 {Math.max(entry.done - entry.failed - entry.skipped, 0)} / 失败 {entry.failed}</span>
+                    <span style={{ ...note, flex: 1 }}>{entry.message ?? ''}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section style={card} aria-label="区间统计入口">
+            <div style={cardHeader}>
+              <span style={cardTitle}>业务统计</span>
+              <select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="选择统计证券">
+                {stocks.map((stock) => (
+                  <option key={stock.securityId} value={stock.securityId}>
+                    {stock.name || stock.code} {stock.securityId}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selected === '' ? <span style={note}>更新范围内暂无证券。</span> : <MarketStats securityId={selected} compact />}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}

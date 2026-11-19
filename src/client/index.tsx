@@ -14,6 +14,7 @@ import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { MarketWorkspace } from './market-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { readPreference, savePreference } from './preferences.ts'
 import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
@@ -51,9 +52,9 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
-const TABS = ['import', 'queue', 'observation'] as const
+const TABS = ['import', 'queue', 'observation', 'data'] as const
 type Tab = typeof TABS[number]
-const tabLabels: Record<Tab, string> = { import: '导入', queue: '候选归类', observation: '观察组' }
+const tabLabels: Record<Tab, string> = { import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心' }
 
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
@@ -370,6 +371,9 @@ function DailyScreenPanel(): React.ReactElement {
             setCandidateEpoch((value) => value + 1)
           }}
         />
+      </WorkspacePage>
+      <WorkspacePage name="data" active={tab === 'data'}>
+        <MarketWorkspace />
       </WorkspacePage>
 
       <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">

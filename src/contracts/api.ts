@@ -663,3 +663,226 @@ export interface DraftApplyResult {
 
 /** 用户对一次交接的处理方式：替换草稿、追加到草稿、保留当前编辑。 */
 export type HandoffMode = 'replace' | 'append' | 'keep'
+
+/** 行情周期；与 Python 侧 `market.models.PERIODS` 一致。 */
+export const MARKET_PERIODS = ['day', 'week', 'month'] as const
+export type MarketPeriod = (typeof MARKET_PERIODS)[number]
+
+/** 图表默认与最大根数；与 Python 侧 `market.models.SERIES_PAGE` / `MAX_SERIES_PAGE` 一致。 */
+export const MARKET_SERIES_PAGE = 250
+export const MARKET_SERIES_MAX = 1000
+
+/** 逐股行情状态；`unconfirmed` 表示缺行情且状态无法确认。 */
+export type MarketStockState = 'updated' | 'suspended' | 'pending' | 'unconfirmed'
+
+/** 数据中心分项状态；与 Python 侧 `_status_items` 的 state 一致。 */
+export interface MarketStatusItem {
+  key: string
+  label: string
+  state: string
+  message: string
+}
+
+/** 逐股覆盖：实际最新行情日与失败原因。 */
+export interface MarketStockStatus {
+  securityId: string
+  code: string
+  exchange: string
+  name: string
+  state: MarketStockState
+  latestDate: string | null
+  reason: string | null
+  source: string | null
+  lastError: string | null
+}
+
+/** 一轮行情更新；`running` 期间进度持续更新。 */
+export interface MarketRun {
+  runId: string
+  trigger: string
+  scope: string
+  status: string
+  phase: string
+  targetDate: string | null
+  total: number
+  done: number
+  failed: number
+  skipped: number
+  currentSecurity: string | null
+  message: string | null
+  cancelRequested: boolean
+  startedAt: string
+  finishedAt: string | null
+  elapsedMs: number | null
+}
+
+/** 逐股更新结果；失败项保留最后可用数据。 */
+export interface MarketRunItem {
+  securityId: string
+  status: 'ok' | 'failed' | 'no_data'
+  message: string | null
+  source: string | null
+  tradeDate: string | null
+  latestBefore: string | null
+  latestAfter: string | null
+  elapsedMs: number | null
+  requestStart: string | null
+}
+
+export interface MarketAutoRound {
+  runDate: string
+  slot: number
+  runId: string
+  startedAt: string
+}
+
+export interface MarketAutoInfo {
+  enabled: boolean
+  window: string
+  slot: number | null
+  startupPending: boolean
+  rounds: MarketAutoRound[]
+  completable: boolean
+  reason: string | null
+}
+
+export interface MarketTurnoverCoverage {
+  windowDays: number
+  windowStart: string | null
+  windowEnd: string | null
+  pendingCount: number
+  pendingSecurityIds: string[]
+  latestDate: string | null
+  source: string | null
+}
+
+/** `GET /dailyscreen/api/market/status` 的响应。 */
+export interface MarketStatusView {
+  targetTradeDate: string
+  targetSource: string
+  calendarAvailable: boolean
+  adjust: string
+  adjustLabel: string
+  scopeCount: number
+  scopeLabel: string
+  stocks: MarketStockStatus[]
+  pendingCount: number
+  items: MarketStatusItem[]
+  lastRun: MarketRun | null
+  history: MarketRun[]
+  auto: MarketAutoInfo
+  turnover: MarketTurnoverCoverage
+  sourceLabel: string
+  nextStep: string
+}
+
+/** 一根规范 K 线；价格单位元、成交量单位手。 */
+export interface MarketBar {
+  date: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volumeLots: number
+  amountYuan: number | null
+  turnoverPct: number | null
+}
+
+/** `GET /dailyscreen/api/market/series` 的响应；没有行情时 `available=false`。 */
+export interface MarketSeriesView {
+  securityId: string
+  available: boolean
+  reason: string | null
+  adjust: string
+  adjustLabel: string
+  period: MarketPeriod
+  source?: string
+  seriesVersion?: number
+  firstDate?: string
+  latestDate?: string
+  targetTradeDate: string
+  targetSource: string
+  calendarAvailable: boolean
+  upToDate?: boolean
+  bars: MarketBar[]
+  total?: number
+  earlierAvailable: boolean
+  nextBefore: string | null
+  nextStep?: string
+}
+
+export interface MarketCoverage {
+  expectedDays: number
+  coveredDays: number
+  missingDays: number
+  missingDates: string[]
+  missingTruncated: boolean
+  turnoverCoveredDays: number
+  turnoverExpectedDays: number
+  calendarCovered?: boolean
+  calendarFrom?: string | null
+  calendarTo?: string | null
+}
+
+export interface MarketMetrics {
+  startClose: number
+  endClose: number
+  returnPct: number | null
+  high: number
+  highDate: string
+  low: number
+  lowDate: string
+  avgVolumeLots: number | null
+  avgAmountYuan: number | null
+  avgTurnoverPct: number | null
+  barCount: number
+}
+
+/** `GET /dailyscreen/api/market/statistics` 的响应。 */
+export interface MarketStatisticsView {
+  securityId: string
+  code: string
+  exchange: string
+  name: string
+  adjust: string
+  adjustLabel: string
+  source: string | null
+  seriesVersion: number | null
+  targetTradeDate: string
+  upToDate: boolean
+  requestedStart: string | null
+  requestedEnd: string | null
+  actualStart: string | null
+  actualEnd: string | null
+  coverage: MarketCoverage
+  metrics: MarketMetrics | null
+  reason: string | null
+  nextStep: string
+}
+
+/** `GET /dailyscreen/api/market/update` 的响应。 */
+export interface MarketUpdateView {
+  run: MarketRun | null
+  items: MarketRunItem[]
+  active: boolean
+  history: MarketRun[]
+  nextStep: string
+}
+
+/** `market.refresh` 的回执结果。 */
+export interface MarketRefreshResult {
+  runId?: string
+  status: 'started' | 'already-running' | 'not-due' | 'up-to-date'
+  run: MarketRun | null
+  slot?: number | null
+  reason?: string
+  nextStep: string
+}
+
+/** `market.cancel` 的回执结果。 */
+export interface MarketCancelResult {
+  runId: string
+  status: 'cancelling' | 'not-running'
+  run: MarketRun | null
+  nextStep: string
+}

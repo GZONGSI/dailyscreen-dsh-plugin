@@ -47,6 +47,17 @@ from .notes.service import (
     COMMAND_UPDATE as NOTE_UPDATE,
     NoteService,
 )
+from .market import store as market_store
+from .market.config import build_sources
+from .market.service import (
+    COMMAND_CANCEL as MARKET_CANCEL,
+    COMMAND_REFRESH as MARKET_REFRESH,
+    MarketService,
+    READ_SERIES as MARKET_SERIES,
+    READ_STATUS as MARKET_STATUS,
+    READ_STATISTICS as MARKET_STATISTICS,
+    READ_UPDATE as MARKET_UPDATE,
+)
 from .observation.service import (
     public_view_position,
     COMMAND_FOCUS as OBSERVATION_FOCUS,
@@ -102,10 +113,15 @@ class Core:
         *,
         clock: Callable[[], datetime] | None = None,
         catalog: SecurityCatalog | None = None,
+        market_fixture: Path | None = None,
+        market_auto: bool = False,
+        market_run_inline: bool = False,
+        market_fetch_on_import: bool = False,
     ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._clock = clock if clock is not None else beijing_now
+        self._market_fetch_on_import = market_fetch_on_import
         self.storage = Storage(data_dir / DB_FILENAME)
         self.schema_version = self.storage.migrate()
         # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
@@ -119,6 +135,16 @@ class Core:
         self.observation = ObservationService(
             self.storage, self.catalog, clock=self._clock
         )
+        self.market = MarketService(
+            self.storage,
+            self.catalog,
+            self._clock,
+            data_dir=data_dir,
+            sources=build_sources(data_dir, fixture=market_fixture),
+            auto_enabled=market_auto,
+            run_inline=market_run_inline,
+        )
+        self.market.start()
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -148,6 +174,8 @@ class Core:
             NOTE_CREATE: CommandSpec(handler=self._command_note_create),
             NOTE_UPDATE: CommandSpec(handler=self._command_note_update),
             NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
+            MARKET_REFRESH: CommandSpec(handler=self._command_market_refresh),
+            MARKET_CANCEL: CommandSpec(handler=self._command_market_cancel),
         }
 
     # --- 读取 ---
@@ -176,6 +204,14 @@ class Core:
             return self.observation.search(payload)
         if kind == "note.list":
             return self.notes.read_page(payload)
+        if kind == MARKET_STATUS:
+            return self.market.read_status(payload)
+        if kind == MARKET_SERIES:
+            return self.market.read_series(payload)
+        if kind == MARKET_STATISTICS:
+            return self.market.read_statistics(payload)
+        if kind == MARKET_UPDATE:
+            return self.market.read_update(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -264,7 +300,8 @@ class Core:
         return {"receipt": self._public_receipt(row), "result": self._receipt_result(row)}
 
     def close(self) -> None:
-        """让 SQLite 落盘并关闭连接。"""
+        """收尾：先停后台采集，再让 SQLite 落盘并关闭连接。"""
+        self.market.close()
         self.storage.close()
 
     # --- 内部 ---
@@ -356,37 +393,83 @@ class Core:
     def _command_import_submit(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """导入：受理事实先落库，再逐来源发布；回执与最后一批同事务提交。"""
-        return self.imports.submit(
+        """导入：受理事实先落库，再逐来源发布；回执与最后一批同事务提交。
+
+        发布成功后立即登记一轮只针对新证券的后台补取：用户可以继续归类，
+        行情在同一个更新流程里补齐，不阻塞导入结果。
+        """
+        result = self.imports.submit(
             request_id=request.request_id,
             actor_id=request.actor_id,
             payload=payload,
             now=request.now,
         )
+        self._trigger_market_for_import(result, request)
+        return result
 
     def _command_import_resolve(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """批次内确认：选工作表/代码列或补录链接代码，沿用原来源与导入日。"""
-        return self.imports.resolve(
+        result = self.imports.resolve(
             request_id=request.request_id,
             actor_id=request.actor_id,
             fingerprint=request.fingerprint,
             payload=payload,
             now=request.now,
         )
+        self._trigger_market_for_import(result, request)
+        return result
 
     def _command_import_retry(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """从受理时保留的原件重试一个被拒绝的批次。"""
-        return self.imports.retry(
+        result = self.imports.retry(
             request_id=request.request_id,
             actor_id=request.actor_id,
             fingerprint=request.fingerprint,
             payload=payload,
             now=request.now,
         )
+        self._trigger_market_for_import(result, request)
+        return result
+
+    def _trigger_market_for_import(
+        self, result: dict[str, Any], request: CommandRequest
+    ) -> None:
+        """按本次发布批次里真正新增的证券登记后台行情补取。"""
+        if not self._market_fetch_on_import:
+            return
+        batch_ids: list[str] = []
+        sources = result.get("sources")
+        if isinstance(sources, list):
+            batch_ids = [
+                str(source["batchId"])
+                for source in sources
+                if isinstance(source, dict) and source.get("batchId")
+            ]
+        batch = result.get("batch")
+        if isinstance(batch, dict) and batch.get("batchId"):
+            batch_ids.append(str(batch["batchId"]))
+        if not batch_ids:
+            return
+        try:
+            with self.storage.transaction(read_only=True) as conn:
+                new_ids = market_store.imported_ids_for_batches(conn, batch_ids)
+            if not new_ids:
+                return
+            self.market.refresh(
+                {"mode": "new", "securityIds": new_ids},
+                now=request.now,
+            )
+        except Exception as exc:
+            # 行情补取失败不能改变导入结果；用户可在数据中心看到失败并重试。
+            print(
+                f"[dailyscreen-core] 导入后行情补取登记失败：{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _command_draft_write(
         self, request: CommandRequest, payload: dict[str, Any]
@@ -563,3 +646,15 @@ class Core:
         return self.notes.delete(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
+
+    def _command_market_refresh(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """登记一轮行情更新；采集在后台线程执行，命令立即返回业务操作 ID。"""
+        return self.market.refresh(payload, now=request.now)
+
+    def _command_market_cancel(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """取消尚未开始的采集；已保存的结果保留。"""
+        return self.market.cancel(payload, now=request.now)

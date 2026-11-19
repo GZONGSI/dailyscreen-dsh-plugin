@@ -336,3 +336,20 @@
 
 .dailyscreen-workbench .ds-observation-toolbar { display: flex; flex-direction: column; gap: 6px; }
 .dailyscreen-workbench .ds-observation-grid table th { position: sticky; top: 0; }
+
+/* 行情图表与统计：跟随宿主主题的日期/下拉控件，图表容器宽度由面板决定。 */
+.dailyscreen-workbench .ds-market-control,
+.dailyscreen-workbench input[type='date'],
+.dailyscreen-workbench select {
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  padding: 4px 6px;
+  font: inherit;
+}
+.dailyscreen-workbench input[type='date'] { font-size: 12px; }
+.dailyscreen-workbench [data-ds-market-chart] { background: var(--ds-surface); }
+@media (max-width: 767px) {
+  .dailyscreen-workbench [data-ds-market-chart] { height: 280px !important; }
+}

@@ -11,6 +11,8 @@ import type { CandidateDetail, ImportStatus } from '../contracts/api.ts'
 import { fetchCandidate } from './api.ts'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
+import { MarketChart } from './market-chart.tsx'
+import { MarketStats } from './market-stats.tsx'
 import { NoteSection } from './notes.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
@@ -74,6 +76,8 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
           </div>
         </div>
       </header>
+      <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
+      <MarketStats securityId={candidate.securityId} />
       <NoteSection
         securityId={candidate.securityId}
         name={candidate.name}

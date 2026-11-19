@@ -11,3 +11,7 @@
 - insert:
     - id: dailyscreen
       name: dailyscreen-plugin
+      config:
+        # 生产包启用自动补取（北京时间 16:30–22:30 每小时、启动补更）。
+        # 隔离验收脚本通过 DAILYSCREEN_MARKET_AUTO=0 关闭，避免测试联网。
+        marketAuto: true

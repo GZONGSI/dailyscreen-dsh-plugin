@@ -372,3 +372,34 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
   assert.equal(noCandidate.status, 400)
   assert.equal(((await noCandidate.json()) as { error: { code: string } }).error.code, 'invalid-input')
 })
+
+test('行情读取路由校验证券、周期与日期，并把查询交给 Core', async () => {
+  reads.length = 0
+  const status = await fetch(url('/market/status'))
+  assert.equal(status.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'market.status', input: undefined })
+
+  const series = await fetch(url('/market/series?securityId=600000.SH&period=week&limit=120&before=2026-11-10'))
+  assert.equal(series.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.series',
+    input: { securityId: '600000.SH', period: 'week', limit: 120, before: '2026-11-10' },
+  })
+
+  assert.equal((await fetch(url('/market/series?securityId=600000&period=day'))).status, 400)
+  assert.equal((await fetch(url('/market/series?securityId=600000.SH&period=quarter'))).status, 400)
+  assert.equal((await fetch(url('/market/series?securityId=600000.SH&period=day&limit=1001'))).status, 400)
+  assert.equal((await fetch(url('/market/series?securityId=600000.SH&period=day&before=2026-13-01'))).status, 200)
+
+  const stats = await fetch(url('/market/statistics?securityId=000001.SZ&start=2026-10-01&end=2026-11-13'))
+  assert.equal(stats.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.statistics',
+    input: { securityId: '000001.SZ', start: '2026-10-01', end: '2026-11-13' },
+  })
+  assert.equal((await fetch(url('/market/statistics?securityId=000001.SZ&start=2026/10/01'))).status, 400)
+
+  const update = await fetch(url('/market/update?runId=run-1'))
+  assert.equal(update.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'market.update', input: { runId: 'run-1' } })
+})

@@ -56,6 +56,8 @@ function dshEnv() {
   assertInsideDev(devRoot, home, 'DSH_HOME')
   assertInsideDev(devRoot, dataDir, '数据目录')
   env.DAILYSCREEN_DATA_DIR = dataDir
+  // 隔离验收不触发真实行情下载；行情来源用固定样本或显式手动更新。
+  env.DAILYSCREEN_MARKET_AUTO = '0'
   const python = venvPython(devRoot)
   if (existsSync(python)) env.DAILYSCREEN_PYTHON = python
   return env

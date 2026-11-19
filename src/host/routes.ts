@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
+import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
@@ -31,6 +31,10 @@ const OBSERVATION_VIEW_PATH = `${API_PREFIX}/observation`
 const OBSERVATION_GROUPS_PATH = `${API_PREFIX}/observation/groups`
 const SEARCH_PATH = `${API_PREFIX}/search`
 const NOTES_PATH = `${API_PREFIX}/notes`
+const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
+const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
+const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
+const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
@@ -275,7 +279,70 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     return
   }
 
+  if (path === MARKET_STATUS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('market.status'))
+    return
+  }
+
+  if (path === MARKET_SERIES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const securityId = requiredSecurityId(url)
+    const period = url.searchParams.get('period') ?? 'day'
+    if (!MARKET_PERIODS.some((candidate) => candidate === period)) {
+      throw new HttpError(400, 'invalid-input', `period 必须是 ${MARKET_PERIODS.join(' / ')} 之一`)
+    }
+    const input: Record<string, string | number> = {
+      securityId,
+      period,
+      limit: queryInteger(url, 'limit', MARKET_SERIES_PAGE, 1, MARKET_SERIES_MAX),
+    }
+    const before = queryDate(url, 'before')
+    if (before !== undefined) input.before = before
+    const start = queryDate(url, 'start')
+    if (start !== undefined) input.start = start
+    writeJson(res, 200, await runtime.read('market.series', input))
+    return
+  }
+
+  if (path === MARKET_STATISTICS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input: Record<string, string> = { securityId: requiredSecurityId(url) }
+    const start = queryDate(url, 'start')
+    if (start !== undefined) input.start = start
+    const end = queryDate(url, 'end')
+    if (end !== undefined) input.end = end
+    writeJson(res, 200, await runtime.read('market.statistics', input))
+    return
+  }
+
+  if (path === MARKET_UPDATE_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const runId = (url.searchParams.get('runId') ?? '').trim()
+    writeJson(res, 200, await runtime.read('market.update', runId === '' ? {} : { runId }))
+    return
+  }
+
   writeError(res, 404, 'not-found', `未知路由 ${path}`)
+}
+
+/** 行情路由只接受 `代码.交易所` 形式的证券身份。 */
+function requiredSecurityId(url: URL): string {
+  const securityId = (url.searchParams.get('securityId') ?? '').trim()
+  if (!/^\d{6}\.(SH|SZ|BJ)$/.test(securityId)) {
+    throw new HttpError(400, 'invalid-input', 'securityId 必须是 `代码.交易所`（如 600000.SH）')
+  }
+  return securityId
+}
+
+/** 可选的 ISO 日期参数；缺省返回 undefined，格式不对直接 400。 */
+function queryDate(url: URL, name: string): string | undefined {
+  const raw = url.searchParams.get(name)
+  if (raw === null || raw === '') return undefined
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    throw new HttpError(400, 'invalid-input', `${name} 必须是 YYYY-MM-DD`)
+  }
+  return raw
 }
 
 /** 分页参数只收十进制整数：`10oops`、`-1` 一律 400，不做截断。 */

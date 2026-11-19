@@ -81,6 +81,8 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
       return connection == null ? 503 : connection.requestRejection(req)
     })
     const registration = ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, handler })
+    // 自动补取启用时，插件加载即准备并启动 worker；关闭时不占用进程。
+    void runtime.startForAutoUpdate()
     return () => {
       if (typeof registration === 'function') registration()
       else if (registration !== undefined && typeof registration.dispose === 'function') registration.dispose()

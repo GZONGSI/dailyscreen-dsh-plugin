@@ -68,6 +68,8 @@ export interface CoreClientOptions {
   shutdownTimeoutMs?: number
   /** 本进程生命周期内允许的受管重启次数；默认 1，避免崩溃循环。 */
   maxManagedRestarts?: number
+  /** 自动补取开关；传给 worker 的 `DAILYSCREEN_MARKET_AUTO`，默认关闭。 */
+  marketAuto?: boolean
   now?: () => string
   onLog?: (line: string) => void
 }
@@ -90,8 +92,14 @@ function messageOf(error: unknown): string {
  */
 export class CoreClient {
   readonly #options: Required<
-    Omit<CoreClientOptions, 'env' | 'cwd' | 'now' | 'onLog'>
-  > & { env?: NodeJS.ProcessEnv; cwd?: string; now: () => string; onLog?: (line: string) => void }
+    Omit<CoreClientOptions, 'env' | 'cwd' | 'now' | 'onLog' | 'marketAuto'>
+  > & {
+    env?: NodeJS.ProcessEnv
+    cwd?: string
+    now: () => string
+    onLog?: (line: string) => void
+    marketAuto: boolean
+  }
 
   readonly #stderr = new TailCollector(20)
   readonly #pending = new Map<string, PendingRequest>()
@@ -114,6 +122,7 @@ export class CoreClient {
       requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 5_000,
       maxManagedRestarts: options.maxManagedRestarts ?? 1,
+      marketAuto: options.marketAuto ?? false,
       env: options.env,
       cwd: options.cwd,
       now: options.now ?? (() => new Date().toISOString()),
@@ -400,6 +409,9 @@ export class CoreClient {
       PYTHONPATH: inherited ? `${packagePath}${path.delimiter}${inherited}` : packagePath,
       PYTHONIOENCODING: 'utf-8',
       PYTHONUNBUFFERED: '1',
+      DAILYSCREEN_MARKET_AUTO: this.#options.marketAuto ? '1' : '0',
+      // 自动补取关闭的隔离/测试环境也不触发导入后的真实行情下载。
+      DAILYSCREEN_MARKET_FETCH_ON_IMPORT: this.#options.marketAuto ? '1' : '0',
       DAILYSCREEN_HOST_PID: String(process.pid),
     }
   }

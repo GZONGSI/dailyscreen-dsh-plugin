@@ -23,6 +23,10 @@ READ_KINDS = (
     "observation.view",
     "security.search",
     "note.list",
+    "market.status",
+    "market.series",
+    "market.statistics",
+    "market.update",
 )
 COMMANDS = (
     "smoke.echo",
@@ -50,6 +54,8 @@ COMMANDS = (
     "note.create",
     "note.update",
     "note.delete",
+    "market.refresh",
+    "market.cancel",
 )
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。

@@ -32,6 +32,8 @@ export interface PluginConfig {
   dataDir?: string
   /** 显式 Python 解释器；缺省按 DAILYSCREEN_PYTHON → 隔离 venv → PATH 解析。 */
   python?: string
+  /** 自动补取；缺省关闭。生产包在 `cordis.patch.yml` 中启用。 */
+  marketAuto?: boolean
 }
 
 /** 运行态构造参数。 */
@@ -84,6 +86,27 @@ export class PluginRuntime {
   /** 当前数据目录（准备后可知）。 */
   get dataDir(): string | null {
     return this.#preparation?.dataDir ?? null
+  }
+
+  /** 自动补取是否启用：显式环境变量优先，其次插件配置，默认关闭。 */
+  #marketAuto(): boolean {
+    const raw = (this.#options.env ?? process.env).DAILYSCREEN_MARKET_AUTO
+    if (raw === '0' || raw === 'false') return false
+    if (raw === '1' || raw === 'true') return true
+    return this.#options.config?.marketAuto === true
+  }
+
+  /**
+   * 自动补取启用时，插件加载即准备并启动 worker（不必先打开工作台）。
+   * 启动失败只记日志：状态页仍会给出具体原因与重试入口。
+   */
+  async startForAutoUpdate(): Promise<void> {
+    if (!this.#marketAuto()) return
+    try {
+      await this.#readyClient()
+    } catch (error) {
+      this.#log(`自动补取启动准备失败：${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** 只读状态：准备结论 + worker 运行态。不会因准备失败而抛错。 */
@@ -259,6 +282,7 @@ export class PluginRuntime {
       python,
       dataDir,
       pluginRoot: this.#options.pluginRoot,
+      marketAuto: this.#marketAuto(),
       ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
       onLog: (line) => this.#log(line),
       ...(this.#options.now === undefined ? {} : { now: this.#options.now }),

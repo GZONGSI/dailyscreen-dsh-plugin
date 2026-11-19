@@ -127,6 +127,7 @@ function createHarness() {
     setTimeout,
     clearTimeout,
     AbortSignal,
+    navigator: { userAgent: 'node', userAgentData: undefined },
     fetch: async () => new Response('{}', { status: 200 }),
     crypto: { randomUUID: () => 'uuid-from-test' },
   }

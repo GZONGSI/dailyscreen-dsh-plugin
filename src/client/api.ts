@@ -19,6 +19,11 @@ import {
   type ImportActionOutcome,
   type ImportBatchDetail,
   type ImportResult,
+  type MarketPeriod,
+  type MarketSeriesView,
+  type MarketStatisticsView,
+  type MarketStatusView,
+  type MarketUpdateView,
   type NoteListResponse,
   type ObservationGroupsResponse,
   type ObservationView,
@@ -194,6 +199,48 @@ export async function searchSecurities(query: string, limit = 20): Promise<Secur
 export async function fetchNotes(securityId: string, offset: number, limit = 20): Promise<NoteListResponse> {
   const query = `securityId=${encodeURIComponent(securityId)}&offset=${offset}&limit=${limit}`
   return readJson<NoteListResponse>(await request(`/notes?${query}`), '/notes')
+}
+
+/** 行情覆盖与数据中心投影；更新进行中时界面按它显示进度。 */
+export async function fetchMarketStatus(): Promise<MarketStatusView> {
+  return readJson<MarketStatusView>(await request('/market/status'), '/market/status')
+}
+
+/** 规范行情序列；`before` 为排他游标，用于「看更早」。 */
+export async function fetchMarketSeries(
+  securityId: string,
+  period: MarketPeriod,
+  limit: number,
+  before?: string,
+): Promise<MarketSeriesView> {
+  const query = new URLSearchParams({
+    securityId,
+    period,
+    limit: String(limit),
+  })
+  if (before !== undefined) query.set('before', before)
+  return readJson<MarketSeriesView>(await request(`/market/series?${query.toString()}`), '/market/series')
+}
+
+/** 区间业务统计：只读已保存数据，不触发更新。 */
+export async function fetchMarketStatistics(
+  securityId: string,
+  start?: string,
+  end?: string,
+): Promise<MarketStatisticsView> {
+  const query = new URLSearchParams({ securityId })
+  if (start !== undefined) query.set('start', start)
+  if (end !== undefined) query.set('end', end)
+  return readJson<MarketStatisticsView>(
+    await request(`/market/statistics?${query.toString()}`),
+    '/market/statistics',
+  )
+}
+
+/** 指定轮次或最近一轮的进度与逐股结果。 */
+export async function fetchMarketUpdate(runId?: string): Promise<MarketUpdateView> {
+  const query = runId === undefined ? '' : `?runId=${encodeURIComponent(runId)}`
+  return readJson<MarketUpdateView>(await request(`/market/update${query}`), '/market/update')
 }
 
 /** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */

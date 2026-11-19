@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SCHEMA_V1 = (
     """
@@ -276,6 +276,156 @@ _SCHEMA_V9 = (
     "CREATE INDEX notes_security ON notes (security_id, updated_at DESC, note_id DESC)",
 )
 
+#: schema 10：Market 的行情事实、覆盖与更新记录。
+#:
+#: 原始日线与因子分开保存，前复权序列按（原始价 × 锚点 / 当日因子）读取时派生；
+#: `market_series` 只记录当前序列的来源、版本、锚点与检查到哪一天。更新轮次与逐股
+#: 结果单独保存，进度、失败原因和实际日期都可读回；`market_auto_rounds` 保证同一
+#: 自动时点只跑一次，重启后也不会重复执行。
+_SCHEMA_V10 = (
+    """
+    CREATE TABLE market_series (
+      security_id     TEXT PRIMARY KEY,
+      adjust          TEXT NOT NULL,
+      source          TEXT NOT NULL,
+      series_version  INTEGER NOT NULL DEFAULT 1,
+      fetched_at      TEXT NOT NULL,
+      first_date      TEXT NOT NULL,
+      latest_date     TEXT NOT NULL,
+      row_count       INTEGER NOT NULL,
+      anchor          REAL NOT NULL,
+      asof_date       TEXT NOT NULL,
+      checked_through TEXT NOT NULL,
+      artifacts_json  TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
+    """
+    CREATE TABLE market_raw_bars (
+      security_id TEXT NOT NULL,
+      trade_date  TEXT NOT NULL,
+      open        REAL NOT NULL,
+      high        REAL NOT NULL,
+      low         REAL NOT NULL,
+      close       REAL NOT NULL,
+      volume_lots REAL NOT NULL,
+      amount_yuan REAL,
+      PRIMARY KEY (security_id, trade_date)
+    ) WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE market_factors (
+      security_id   TEXT NOT NULL,
+      effective_date TEXT NOT NULL,
+      end_date      TEXT NOT NULL,
+      factor        REAL NOT NULL CHECK (factor > 0),
+      PRIMARY KEY (security_id, effective_date)
+    ) WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE market_turnover (
+      security_id TEXT NOT NULL,
+      trade_date  TEXT NOT NULL,
+      pct         REAL NOT NULL CHECK (pct >= 0),
+      source      TEXT NOT NULL,
+      fetched_at  TEXT NOT NULL,
+      PRIMARY KEY (security_id, trade_date)
+    ) WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE market_calendar_days (
+      trade_date TEXT PRIMARY KEY,
+      month      TEXT NOT NULL,
+      source     TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX market_calendar_days_month ON market_calendar_days (month)",
+    """
+    CREATE TABLE market_calendar_months (
+      month      TEXT PRIMARY KEY,
+      source     TEXT NOT NULL,
+      status     TEXT NOT NULL,
+      message    TEXT,
+      updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE market_status_snapshots (
+      snapshot_id       TEXT PRIMARY KEY,
+      target_trade_date TEXT NOT NULL,
+      status            TEXT NOT NULL,
+      source            TEXT NOT NULL,
+      calendar_source   TEXT,
+      covered_markets   TEXT NOT NULL DEFAULT '[]',
+      uncovered_markets TEXT NOT NULL DEFAULT '[]',
+      message           TEXT,
+      created_at        TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX market_status_snapshots_created ON market_status_snapshots (created_at DESC)",
+    """
+    CREATE TABLE market_suspensions (
+      snapshot_id TEXT NOT NULL,
+      security_id TEXT NOT NULL,
+      code        TEXT NOT NULL,
+      name        TEXT NOT NULL DEFAULT '',
+      kind        TEXT NOT NULL,
+      start_date  TEXT NOT NULL,
+      end_date    TEXT,
+      reason      TEXT,
+      source      TEXT NOT NULL,
+      PRIMARY KEY (snapshot_id, security_id, start_date)
+    )
+    """,
+    "CREATE INDEX market_suspensions_security ON market_suspensions (security_id, start_date)",
+    """
+    CREATE TABLE market_runs (
+      run_id           TEXT PRIMARY KEY,
+      trigger          TEXT NOT NULL,
+      scope            TEXT NOT NULL,
+      status           TEXT NOT NULL,
+      phase            TEXT NOT NULL,
+      target_date      TEXT,
+      total            INTEGER NOT NULL DEFAULT 0,
+      done             INTEGER NOT NULL DEFAULT 0,
+      failed           INTEGER NOT NULL DEFAULT 0,
+      skipped          INTEGER NOT NULL DEFAULT 0,
+      current_security TEXT,
+      message          TEXT,
+      cancel_requested INTEGER NOT NULL DEFAULT 0,
+      started_at       TEXT NOT NULL,
+      finished_at      TEXT,
+      elapsed_ms       INTEGER
+    )
+    """,
+    "CREATE INDEX market_runs_started ON market_runs (started_at DESC)",
+    """
+    CREATE TABLE market_run_items (
+      run_id         TEXT NOT NULL,
+      security_id    TEXT NOT NULL,
+      position       INTEGER NOT NULL,
+      status         TEXT NOT NULL,
+      message        TEXT,
+      source         TEXT,
+      trade_date     TEXT,
+      latest_before  TEXT,
+      latest_after   TEXT,
+      elapsed_ms     INTEGER,
+      request_start  TEXT,
+      PRIMARY KEY (run_id, security_id)
+    )
+    """,
+    """
+    CREATE TABLE market_auto_rounds (
+      run_date   TEXT NOT NULL,
+      slot       INTEGER NOT NULL,
+      run_id     TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      PRIMARY KEY (run_date, slot)
+    )
+    """,
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -285,6 +435,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     7: _SCHEMA_V7,
     8: _SCHEMA_V8,
     9: _SCHEMA_V9,
+    10: _SCHEMA_V10,
 }
 
 
@@ -313,6 +464,22 @@ class Storage:
     def connection(self) -> sqlite3.Connection:
         """只读查询用的连接；写操作一律走 `transaction()`。"""
         return self._connection
+
+    def connect_worker(self) -> sqlite3.Connection:
+        """后台线程专用连接：与主连接独立，但沿用同一 WAL/外键/等待策略。
+
+        行情更新在后台线程里逐股短事务发布，不能和 worker 主线程共用同一条
+        `BEGIN` 连接；两条连接由 SQLite 的 WAL 与 busy_timeout 协调。
+        """
+        connection = sqlite3.connect(
+            str(self.db_path), isolation_level=None, check_same_thread=False
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA busy_timeout=5000")
+        return connection
 
     @contextmanager
     def transaction(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
