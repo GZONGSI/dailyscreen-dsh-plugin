@@ -312,12 +312,63 @@ class MarketStatusAndUpdateTest(MarketTestBase):
         self.assertEqual(stock["state"], "updated")
         self.assertEqual(stock["latestDate"], "2026-11-13")
 
-        # 恢复来源后「重试未完成项」只应处理失败/未完成的这一只，而不是全范围重抓。
+        # 恢复来源后「重试未完成项」必须真的处理这一只，不能以零目标报成功。
         build_fixture(self.fixture)
         retry = self.refresh("retry")
-        retry_run = self.core.read("market.update", {"runId": retry["runId"]})["run"]
-        self.assertIn(retry_run["status"], ("success", "partial"))
-        self.assertLessEqual(retry_run["total"], 1)
+        retry_update = self.core.read("market.update", {"runId": retry["runId"]})
+        retry_run = retry_update["run"]
+        self.assertEqual(retry_run["status"], "success")
+        self.assertEqual(retry_run["total"], 1)
+        self.assertEqual(retry_run["done"], 1)
+        self.assertEqual(
+            [(item["securityId"], item["status"]) for item in retry_update["items"]],
+            [("600000.SH", "ok")],
+        )
+        self.assertEqual(retry_update["items"][0]["latestAfter"], "2026-11-13")
+
+    def test_retry_after_source_failure_advances_to_new_trading_day(self):
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+        build_fixture(self.fixture, fail={"600000.SH"})
+        failed = self.refresh("single", securityId="600000.SH")
+        failed_run = self.core.read("market.update", {"runId": failed["runId"]})["run"]
+        self.assertEqual(failed_run["status"], "failed")
+        self.assertEqual(
+            self.core.read("market.series", {"securityId": "600000.SH", "limit": 1})[
+                "latestDate"
+            ],
+            "2026-11-13",
+        )
+
+        # 第二个交易日：先让另一只证券走到新目标日，失败的那只仍停在 13 日；
+        # 恢复来源后「重试未完成项」必须只处理它，并把实际行情推进到 16 日。
+        self.clock.value = beijing("2026-11-17T09:00:00+08:00")
+        build_fixture(self.fixture, through=date(2026, 11, 16))
+        forward = self.refresh("single", securityId="000001.SZ")
+        forward_run = self.core.read("market.update", {"runId": forward["runId"]})["run"]
+        self.assertEqual(forward_run["status"], "success")
+        self.assertEqual(
+            self.core.read("market.series", {"securityId": "000001.SZ", "limit": 1})[
+                "latestDate"
+            ],
+            "2026-11-16",
+        )
+
+        retry = self.refresh("retry")
+        retry_update = self.core.read("market.update", {"runId": retry["runId"]})
+        retry_run = retry_update["run"]
+        self.assertEqual(retry_run["status"], "success")
+        self.assertEqual(retry_run["total"], 1)
+        self.assertEqual(retry_run["done"], 1)
+        self.assertEqual(
+            [(item["securityId"], item["status"]) for item in retry_update["items"]],
+            [("600000.SH", "ok")],
+        )
+        self.assertEqual(retry_update["items"][0]["latestAfter"], "2026-11-16")
+        series = self.core.read("market.series", {"securityId": "600000.SH", "limit": 1})
+        self.assertEqual(series["latestDate"], "2026-11-16")
+        self.assertEqual(series["bars"][-1]["date"], "2026-11-16")
+        self.assertEqual(self.status()["pendingCount"], 0)
 
     def test_restart_marks_interrupted_run_failed_but_keeps_data(self):
         self.import_codes(["000001", "600000"])
@@ -404,11 +455,18 @@ class MarketReviewRegressionTest(MarketTestBase):
         # 同一只股票已有行情后再发布新交易日：不能因 artifacts 二次解码而整轮回滚。
         build_fixture(self.fixture, through=date(2026, 11, 13))
         second = self.refresh()
-        run = self.core.read("market.update", {"runId": second["runId"]})["run"]
+        update = self.core.read("market.update", {"runId": second["runId"]})
+        run = update["run"]
         self.assertEqual(run["status"], "success")
         self.assertEqual(run["done"], 2)
+        by_security = {item["securityId"]: item for item in update["items"]}
+        self.assertEqual(set(by_security), {"000001.SZ", "600000.SH"})
+        for security_id, item in by_security.items():
+            self.assertEqual(item["status"], "ok", security_id)
+            self.assertEqual(item["latestAfter"], "2026-11-13", security_id)
         after = self.core.read("market.series", {"securityId": "000001.SZ", "limit": 1})
         self.assertEqual(after["latestDate"], "2026-11-13")
+        self.assertEqual(after["bars"][-1]["date"], "2026-11-13")
         self.assertGreater(after["seriesVersion"], version)
         self.assertEqual(self.status()["pendingCount"], 0)
 

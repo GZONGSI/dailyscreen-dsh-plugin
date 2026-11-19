@@ -897,7 +897,13 @@ class MarketService:
             if force:
                 targets = requested
             else:
-                targets = self._needs_update(conn, requested, target)
+                # 重试的 requested 已经只含失败/未完成项；不能再按覆盖过滤一次，
+                # 否则「来源失败但日线日期仍是目标日」的证券会被跳过并以零目标报成功。
+                targets = (
+                    requested
+                    if mode == "retry"
+                    else self._needs_update(conn, requested, target)
+                )
                 # 日线已是最新、但真实换手率窗口仍缺日的股票也要进入同一轮。
                 heads = {row["securityId"]: row for row in store.series_rows(conn)}
                 window_days = self._turnover_window(trade_days, target)

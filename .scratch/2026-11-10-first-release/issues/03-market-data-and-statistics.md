@@ -80,6 +80,7 @@
 - `store.publish` 直接合并已解码的 `old["artifacts"]`，修复首轮成功后二次发布因 `json.loads(dict)` 回滚、实际行情日期无法推进。
 - 覆盖判定回看最近 20 个交易日：按交易日历、证券起始日与停复牌排除应有交易日后逐日比对已存日线；有缺口时轮次为 partial、逐股失败并列出缺失日期，`checkedThrough` 停在缺口前，换回完整来源后重试会命中并补齐。
 - 单股请求遇到活动轮次时先核对该轮计划覆盖的证券；不含本股则排队并返回 `queued`，详情页不再把另一只证券的 `success` 显示成本股成功。
+- 「重试未完成项」不再对 `_retry_ids` 已筛出的失败证券二次按覆盖过滤：来源失败但日线日期仍停在目标日的证券会被实际处理，不再出现 `total=0` 却报 `success`。
 - 区间统计覆盖按请求区间计算，首尾缺日不再漏报；实际采用范围仍由 `actualStart/End` 单独显示。
 - 换手率覆盖与补取共用“应有日期 − 已存日期”的同一判定，不再用整窗口计数掩盖停牌日与另一日缺口。
 - 日线「看更早」游标改为当前页首根所属周期的起点，查询侧统一减一天；日线不再跳过 11-10，周/月仍按完整周期分页，聚合与游标共用 `series.period_start`。
@@ -93,8 +94,9 @@
 
 **验证与归档**
 
-- `pnpm run typecheck` 通过；`pnpm test` 45 项通过；`python -m unittest discover -s python/tests` 260 项通过（本轮新增 11 项复审回归，覆盖二次更新、连接隔离、回执/取消原子性、轮次覆盖、断档、分页上界、游标、统计首尾缺日、取消早于线程、换手率停牌掩盖）。
-- `pnpm run pack:plugin`：0.3.1，71 个文件；候选包 SHA-256 `476d3c4a1546fcd8a399ea75e505bd700e10e2540e042a8646bb2b068d1c12e4`。
+- `pnpm run typecheck` 通过；`pnpm test` 45 项通过；`python -m unittest discover -s python/tests` 261 项通过（本轮新增 12 项复审回归，覆盖二次更新、连接隔离、回执/取消原子性、轮次覆盖、断档、分页上界、游标、统计首尾缺日、取消早于线程、换手率停牌掩盖、失败后重试推进交易日）。
+- 二次更新用例同时断言两只证券逐股 `ok`、`latestAfter` 与重新查询的 `latestDate/date` 均为 2026-11-13；失败后重试用例先把目标推进到 2026-11-16，再断言只处理 600000.SH、`total/done=1`、逐股 `ok` 且读回 2026-11-16，避免零目标重试再次误通过。
+- `pnpm run pack:plugin`：0.3.1，71 个文件；候选包 SHA-256 `68a6de27e4c495150a9213b03cca8beeabfde6bc92f3bd4be32238823d8c7bfd`。
 - 隔离 Host 验收（官方 DSH `0.2.2-rc.5`，最终包）exit 0：启用/重新启用、页面渲染与无未捕获异常均通过；日志 `.local/verify-host-03-review-final.log`。本轮的 Host 核对仍只覆盖渲染与既有业务链，窗口内行情点击验收未做。
 - Lite 复用来源已固定到 [docs/lite-sources.md](../../../docs/lite-sources.md)：记录 HEAD `0251153` 与选取 25 个文件的 SHA-256，并说明工作树有未提交修改、该 SHA 不是全量版本证明。
 - `.local/market-verify` 的两份 553,542,804 字节日包（`cache/hsjday.zip`、`data/market-cache/hsjday.zip`）在记录摘要后删除；`.local` 由约 1.22 GiB 降到 0.20 GiB，低于 1 GiB 盘点阈值。
