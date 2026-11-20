@@ -318,9 +318,12 @@ export class CoreClient {
   }
 
   #spawn(): SubprocessHandle {
+    // 工作目录用数据目录，**不要用插件安装目录**：Windows 上以某目录为 cwd 的进程会锁住
+    // 该目录，pnpm 升级插件时无法 `rename` 旧的包目录（EPERM）。Python 模块靠环境里的
+    // PYTHONPATH 定位，不需要 cwd；数据目录本来就属于这个 worker。
     const handle = this.#options.subprocess.spawn({
       argv: [this.#options.python, '-m', 'dailyscreen_plugin', '--data-dir', this.#options.dataDir],
-      cwd: this.#options.cwd ?? this.#options.pluginRoot,
+      cwd: this.#options.cwd ?? this.#options.dataDir,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.#options.shutdownTimeoutMs,
       env: this.#workerEnv(),

@@ -37,7 +37,7 @@
 
 ### 2026-11-20 实现完成与分层验证
 
-**交付**：插件 `0.5.0-collab.1`（83 文件，最终 SHA-256 `30d580cf21f940a2e29bdadb7b74246a9e4236ad27255114275ce18b679570a9`）。宿主 `0.2.2-rc.5`，Python 3.14.6。
+**交付**：插件 `0.5.0-collab.1`（83 文件，最终 SHA-256 `231a1bf9d7526a40b6d6777e7af398dcdb5510359ceda010cc98e0e471395bd8`）。宿主 `0.2.2-rc.5`，Python 3.14.6。
 
 - **Core**（`python/src/dailyscreen_plugin/collaboration/`）：schema v12 五张协作表（会话关联、交付、输入依据、在途写入、冲突）；读取 `collaboration.overview/session/input/conflicts`；命令 `deliver`、`input.bind`、`child.register`、`write.begin`、`write.settle`、`hold`、`resume`、`conflict.choose`、`conflict.commit`。`Core.execute` 对人工领域写入做同对象在途检查，命中时返回 `status:"conflict"`（不写回执、不提交）；越界、挂起、未绑定输入分别拒绝。收尾用同一命令实现重放，并刷新过期版本。
 - **Host**（`src/host/collaboration.ts`、`collaboration-hold.ts`、`collaboration-tools.ts`）：`agent/inbox/inserted` 绑定 `dsi_` 标记，`agent/pre-step` 等待依据落库后才放行（失败/超时 `reject` 并留痕）；`cancel(keepInbox)` → `whenIdle` → `runMaintenance` 的持久挂起与显式继续；三个条件注册工具（`dailyscreen_read/decide/note`），身份由真实 agent/callId 填入；`subagent/start` 登记父子范围；关联时用 `agent.ctx.skills.register` 注册随包 Skill。路由 `GET /collaboration/overview`、`/collaboration/session?sessionId=`、`/collaboration/sessions`，`POST /collaboration/{deliver,hold,resume,conflict}`；`/execute` 原样透出 `conflict`。
@@ -50,8 +50,8 @@
 | --- | --- | --- |
 | 固定探针 | `pnpm run typecheck`、`pnpm test` **129 项**、`python -m unittest discover -s python/tests` **323 项**全通过 | Node 含 36 项协作 adapter/route 与 4 项契约夹具；Python 含 57 项 `test_collaboration_*` |
 | Host→真实 Core 探针 | 交付→绑定→读写→挂起拦截→继续→子会话范围→人工优先收尾全通过 | `.local/probe/05/integration-host-core.mjs` |
-| 实际宿主（隔离 Web） | `isolated-host.mjs verify` 通过；协作断言两轮各 88 条、0 失败 | `.local/acceptance/05/collaboration-*.json`（启用态与重新启用各一份）、`verify-final3.log` |
-| 实际宿主（官方 Electron 桌面宿主进程，隔离根） | `desktop:verify` 通过（插件加载、工作台点击、真实调用、停用收尾、协议关联未改写、无残留进程） | `.local/desktop-verify-05d.log` |
+| 实际宿主（隔离 Web） | `isolated-host.mjs verify` 通过；协作断言两轮各 88 条、0 失败 | `.local/acceptance/05/collaboration-*.json`（启用态与重新启用各一份）、`verify-final4.log` |
+| 实际宿主（官方 Electron 桌面宿主进程，隔离根） | `desktop:verify` 通过（插件加载、工作台点击、真实调用、停用收尾、协议关联未改写、无残留进程） | `.local/desktop-verify-05e.log` |
 | 真实模型 | **未覆盖** | 隔离 profile 无模型凭据，原生 turn 在模型请求处 `MISSING_CREDENTIAL` 失败 |
 
 隔离 Web 上核对到的事实：交付发送→输入依据落库 21ms；`resume` 返回到挂起消息被原生领取（`turn/start`）222ms；挂起期间消息进入原生 inbox 后 2.5s 内无 `turn/start`；未关联会话的普通消息不产生 input；重放同 requestId 返回同一 delivery、换内容 409 `request-conflict`；协作面板列出已关联会话与挂起历史。
@@ -79,6 +79,8 @@
 3. 子会话没有独立 input 行：范围取父输入的 `parentInputId`；`write.begin` 用合成的 `child-<sessionId>` 作为 inputId，Actor 仍带真实父 input 供追溯。
 4. `cleanup` 批量动作不做人工冲突裁决（Core 约定），Host 先核对整个待归类池都在固定范围内。
 5. 插件热重载后若无 `agent/created` 或协作面板读取，旧关联不会立刻回到内存；下一次交付/创建/面板打开时恢复。
+
+**目标 desktop Profile 的原位升级未完成**：`install_bundle` 在运行中的实例上被 worker 的 cwd（旧版以插件安装目录为 cwd）锁住包目录，pnpm `rename` 返回 `EPERM`；失败操作把该 Profile 的包目录清空，已用 `0.4.0-wencai.3` 原件恢复到 78 文件、版本与 lockfile 一致，`/dailyscreen/api/status` 仍为 401，随后把 worker 的 cwd 改成数据目录（本版修复，后续原位升级不会再被这个目录锁挡住）。因此目标 Profile 仍是旧版：新包要在完整重启 DSH 后安装，窗口内协作入口的点击证据本轮没有，按计划留给 08/下一轮。
 
 **下一步（留给 08 或独立轮次）**：用真实模型做一次最小范围内委派（读版本 → 归类/观察/笔记各一次 → 读回执）与一次真实冲突裁决；在 Electron 窗口里核对协作面板、交付草稿和挂起；做一次「挂起→重启宿主→继续」；把方法可见性接到模型侧证据。
 

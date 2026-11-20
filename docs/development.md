@@ -9,7 +9,7 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.5.0-collab.1`，83 文件，SHA-256 `30d580cf21f940a2e29bdadb7b74246a9e4236ad27255114275ce18b679570a9` |
+| 插件包 | `0.5.0-collab.1`，83 文件，SHA-256 `231a1bf9d7526a40b6d6777e7af398dcdb5510359ceda010cc98e0e471395bd8` |
 | 测试 | 129 项 Node、323 项 Python（含工单 05 协作用例与草稿正文跨语言夹具） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
@@ -95,9 +95,9 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 1. `pnpm run pack:plugin` 产出 tarball。
 2. 安装：`plugin_manager install_bundle`（`target` 指新 tarball），必须得到 `application: "applied"` 且没有失败项。
-3. **同一版本号**再次安装会被判为 `already-installed`：先 `remove_bundle`（只移除包，不删除 `<DSH_HOME>/dailyscreen` 的数据与 venv），再 `install_bundle`。运行中的 worker 占用插件目录时会出现 `EPERM`；先停用插件并确认 worker 退出，再重试。
+3. **同一版本号**再次安装会被判为 `already-installed`：先 `remove_bundle`（只移除包，不删除 `<DSH_HOME>/dailyscreen` 的数据与 venv），再 `install_bundle`。运行中的 worker 占用插件目录时会出现 `EPERM`；先停用插件并确认 worker 退出，再重试。`0.5.0-collab.1` 起 worker 的 cwd 改成数据目录（不再以包目录为 cwd），之后的原位升级不会再被这个目录锁挡住；**已经在跑的旧版 worker 仍会持有旧包目录**，所以从 `0.4.0-wencai.*` 升级到本版需要先完整重启宿主（或按原生 Plugins 页面的停用/重启流程）再安装。若无唯一 patch 目标而无法用 `set_plugin` 停用（条目显示 `unaddressable`），不要手工删包目录；重启宿主后安装，或通过原生 Plugins 页面操作。
 4. 刷新窗口（`F5`）。宿主半体路由注册生效时，`GET /dailyscreen/api/status` 在未带会话时返回 **401**（不是 404）；真实响应在面板里看。
-5. 停用时用 `plugin_manager set_plugin`，`target` 用加载器条目 id `include:dailyscreen`、`enabled: false`；路由消失、worker 从 stdin EOF 收尾、侧栏条目撤掉。重新启用（`enabled: true`）后立即恢复。
+5. 停用时用 `plugin_manager set_plugin`，`target` 用加载器条目 id `include:dailyscreen`、`enabled: false`；路由消失、worker 从 stdin EOF 收尾、侧栏条目撤掉。重新启用（`enabled: true`）后立即恢复。若该条目在本 Profile 由 bundle patch 提供（`readOnlyReason: "unaddressable"`），加载器不接受按 id 停用，改用原生 Plugins 页面或 Profile 补丁层。
 
 同版本更新需要短暂 `remove_bundle`；它只移除包，不删除数据与 venv。只有确实要彻底移除插件时才在完成后不再安装。
 
