@@ -31,6 +31,7 @@ from .models import (
     DISMISSED_STATE,
     HISTORY_ACTIONS,
     MAX_CANDIDATE_ACTION_ITEMS,
+    MAX_CLEANUP_POOL_ROWS,
     MAX_QUEUE_ROWS,
     PENDING_STATE,
     PROCESSED_STATES,
@@ -54,6 +55,7 @@ COMMAND_VIEW = "candidate.view"
 COMMAND_FILTER = "candidate.filter"
 COMMAND_CLEANUP = "candidate.cleanup"
 COMMAND_RESTART = "candidate.restart"
+READ_CLEANUP_POOL = "candidate.cleanup-pool"
 DETAIL_PAGE = 100
 
 
@@ -118,6 +120,23 @@ class ClassificationService:
         if detail is None:
             raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
         return detail
+
+    def read_cleanup_pool(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """只读地预览「清理待归类池」会选中哪些候选（与清理命令同一规则）。"""
+        payload = payload or {}
+        import_date = normalize_import_date(payload.get("importDate"))
+        with self._storage.transaction(read_only=True) as conn:
+            pool = store.cleanup_candidates(conn, import_date)
+        items = [
+            {"candidateId": candidate["candidateId"], "securityId": candidate["securityId"]}
+            for candidate in pool[:MAX_CLEANUP_POOL_ROWS]
+        ]
+        return {
+            "items": items,
+            "total": len(pool),
+            "truncated": len(pool) > MAX_CLEANUP_POOL_ROWS,
+            "importDate": import_date,
+        }
 
     # --- 命令 ---
 
@@ -353,16 +372,8 @@ class ClassificationService:
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now)
             stamp = utc_stamp(now)
-            selections = store.selections(conn)
             cleared = 0
-            for candidate in store.candidates(conn):
-                if candidate["state"] not in UNPROCESSED_STATES:
-                    continue
-                if import_date is not None and not any(
-                    entry["importDate"] == import_date
-                    for entry in selections.get(candidate["candidateId"], [])
-                ):
-                    continue
+            for candidate in store.cleanup_candidates(conn, import_date):
                 store.update_candidate(
                     conn,
                     candidate["candidateId"],

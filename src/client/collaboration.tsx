@@ -340,6 +340,22 @@ function holdText(hold: SessionHold): string {
   return '未挂起'
 }
 
+/** 冲突裁决涉及的会话：新 Core 给 sessions；旧结果只给 session 时回退成一条。 */
+function conflictSessions(result: CollaborationConflictResult): CollaborationSession[] {
+  if (Array.isArray(result.sessions) && result.sessions.length > 0) return result.sessions
+  return result.session === null ? [] : [result.session]
+}
+
+/** 单条按原说法；多条时明确“相关会话均已挂起”，不能只说其中一个。 */
+function conflictHoldSummary(sessions: CollaborationSession[]): string {
+  const held = sessions.filter((session) => session.hold.state === 'held')
+  if (held.length > 1) {
+    return `相关会话均已挂起（${held.map((session) => session.title ?? session.sessionId).join('、')}）`
+  }
+  const first = sessions[0]?.hold
+  return first === undefined ? '未返回会话状态' : holdText(first)
+}
+
 function conflictStateLabel(state: ConflictState): { label: string; tone: 'ok' | 'warn' | 'error' | 'idle' } {
   switch (state) {
     case 'pending':
@@ -552,6 +568,8 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
   const dialogRef = React.useRef<HTMLDialogElement | null>(null)
   const alive = React.useRef(true)
   const notified = React.useRef(false)
+  /** 交付登记的身份：失败重试沿用同一个 requestId，目标 Session 改变时才换。 */
+  const deliveryRequest = React.useRef<{ sessionId: string; requestId: string } | null>(null)
   const [localTargets] = React.useState<CollaborationTargetSession[] | null>(() => readSessionTargetsFromClient())
   const [remoteTargets, setRemoteTargets] = React.useState<CollaborationTargetSession[] | null>(null)
   const [targetsError, setTargetsError] = React.useState<string | null>(null)
@@ -622,6 +640,8 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
   const settingsNote = missingServices()
   const count = scope.securities.length
   const canConfirm = !delivering && !prefilling && chosenSessionId !== ''
+  const retryingDelivery = deliveryRequest.current !== null
+    && deliveryRequest.current.sessionId === chosenSessionId
 
   const close = (): void => {
     if (delivering || prefilling) return
@@ -648,6 +668,15 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     setPrefilling(false)
   }
 
+  /** 本次提交的 requestId：同一目标 Session 的重试沿用，换目标才重新生成。 */
+  const requestIdFor = (sessionId: string): string => {
+    const current = deliveryRequest.current
+    if (current !== null && current.sessionId === sessionId) return current.requestId
+    const requestId = crypto.randomUUID()
+    deliveryRequest.current = { sessionId, requestId }
+    return requestId
+  }
+
   const submit = async (): Promise<void> => {
     if (!canConfirm) return
     const sessionId = chosenSessionId
@@ -666,16 +695,18 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
       },
       label: scope.label,
     }
+    const requestId = requestIdFor(sessionId)
     let result: CollaborationDeliverResult
     try {
-      result = await api.deliverToSession(request)
+      result = await api.deliverToSession(request, requestId)
     } catch (cause) {
       if (!alive.current) return
-      setError(messageOf(cause))
+      setError(`${messageOf(cause)}（本次 requestId 为 ${requestId}；重试会沿用原 requestId，不会换身份重复登记）`)
       setDelivering(false)
       return
     }
     if (!alive.current) return
+    deliveryRequest.current = null
     setDelivery(result)
     setDelivering(false)
     notifyDelivered()
@@ -885,7 +916,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               <button type="button" style={button(false)} disabled={delivering} onClick={close}>取消</button>
               <button type="button" style={button(true)} disabled={!canConfirm} onClick={() => void submit()}>
-                {delivering ? '正在登记交付…' : '登记交付并填入草稿'}
+                {delivering ? '正在登记交付…' : (retryingDelivery ? '用原 requestId 重试' : '登记交付并填入草稿')}
               </button>
             </div>
           </section>
@@ -1085,6 +1116,20 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     })
   }, [])
 
+  /** 多会话冲突：一次合并全部相关会话，不能只更新主会话。 */
+  const mergeSessions = React.useCallback((list: CollaborationSession[]): void => {
+    if (list.length === 0) return
+    setOverview((previous) => {
+      if (previous === null) return previous
+      const byId = new Map(previous.sessions.map((item) => [item.sessionId, item] as const))
+      for (const session of list) {
+        if (typeof session.sessionId !== 'string' || session.sessionId === '') continue
+        byId.set(session.sessionId, session)
+      }
+      return { ...previous, sessions: [...byId.values()] }
+    })
+  }, [])
+
   const setStage = React.useCallback((
     conflictId: string,
     next: (previous: ConflictProgress) => ConflictProgress,
@@ -1155,20 +1200,20 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     }
     if (!alive.current) return 'done'
     mergeConflict(result.conflict)
-    if (result.session !== null) mergeSession(result.session)
-    const holdState = result.session?.hold ?? null
+    const related = conflictSessions(result)
+    mergeSessions(related)
     setStage(conflictId, (previous) => ({
       ...previous,
       stage: 'committed',
       choice: 'human',
       inflight: 0,
       receipt: result.receipt,
-      hold: holdState,
+      hold: related[0]?.hold ?? null,
       message: undefined,
     }))
     setError(null)
     setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
-      + `相关会话：${holdState === null ? '未返回会话状态' : holdText(holdState)}。`)
+      + `${conflictHoldSummary(related)}。`)
     notifyChanged()
     void load(false)
     return 'done'
@@ -1229,7 +1274,8 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     setBusy(null)
     if (!alive.current) return
     mergeConflict(result.conflict)
-    if (result.session !== null) mergeSession(result.session)
+    const related = conflictSessions(result)
+    mergeSessions(related)
     if (choice === 'agent') {
       setStage(conflictId, (previous) => ({ ...previous, stage: 'agent-decided' }))
       setNotice('已选择「Agent 优先，继续任务」：这次人工请求已撤销，Agent 按原任务继续。')
@@ -1245,11 +1291,12 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         inflight: 0,
         polls: 0,
         receipt: result.receipt,
-        hold: result.session?.hold ?? null,
+        hold: related[0]?.hold ?? null,
         message: undefined,
       }))
       setError(null)
-      setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}。`)
+      setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
+        + `${conflictHoldSummary(related)}。`)
       notifyChanged()
       void load(false)
       return

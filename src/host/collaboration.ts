@@ -260,6 +260,34 @@ function transportId(domainRequestId: string, suffix: 'begin' | 'settle'): strin
   return `write.${suffix}:${domainRequestId}`
 }
 
+/**
+ * 传输类失败：命令可能已被 worker 收到并提交，只是响应没回来。此时只能按原 requestId
+ * 查回执，不能当失败结算（会把已提交的写入标成 failed），也不能换身份重发。
+ */
+const UNKNOWN_WRITE_CODES = new Set([
+  'request-timeout',
+  'write-failed',
+  'worker-exited',
+  'stopped',
+  'disposed',
+  'invalid-result',
+  'protocol-violation',
+  'protocol-mismatch',
+  'handshake-timeout',
+  'spawn-failed',
+  'worker-still-running',
+  'stopping',
+  'data-dir-busy',
+])
+
+/** 这个错误是否属于“结果未知”的传输类失败（业务错误码不在此列）。 */
+function isUnknownWriteOutcome(error: unknown): boolean {
+  if (error instanceof CollaborationToolFailure) return false
+  if (typeof error !== 'object' || error === null) return false
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' && UNKNOWN_WRITE_CODES.has(code)
+}
+
 function readSkillMarkdown(path: string): { name: string; description: string; content: string } | null {
   const raw = readFileSync(path, 'utf8')
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw)
@@ -469,6 +497,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       sessions: asArray(raw.sessions) as unknown as CollaborationOverview['sessions'],
       conflicts: asArray(raw.conflicts) as unknown as CollaborationOverview['conflicts'],
       writes: asArray(raw.writes) as unknown as CollaborationOverview['writes'],
+      // 旧 Core 没有事实版本：回空串，轮询仍按计数回退，不影响面板读取。
+      factsRevision: asString(raw.factsRevision) ?? '',
     }
     this.#reconcile(overview)
     return overview
@@ -656,7 +686,29 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const kind = args.kind
     if (kind === 'receipt') {
       const requestId = requireToolString(args.requestId, 'requestId', 'kind=receipt 需要 requestId')
+      // 回执也是业务事实：先确认这条输入有固定依据，避免凭任意 requestId 探测别人的写入。
+      const context = await this.#contextOf(exec)
+      await this.#loadScopeView(context)
       const found = await this.#core.receipt(requestId)
+      const receiptActor = asString(found.receipt.actorId)
+      if (receiptActor !== context.sessionId) {
+        throw new CollaborationToolFailure(
+          'out-of-scope',
+          `回执 ${requestId} 属于另一个会话（${receiptActor ?? '未知'}），不能在这个会话读取`,
+          '只读取本会话产生的回执；跨会话核对请让操作者在对应会话里查',
+        )
+      }
+      // 同一会话里仍要区分输入：写行固定了它取自哪条输入，另一条输入不能借回执探测。
+      const writes = await this.#sessionWrites(context.sessionId)
+      const row = writes.find((write) => asString(write.requestId) === requestId)
+      const writeInputId = row === undefined ? null : asString(row.inputId)
+      if (writeInputId !== null && writeInputId !== context.inputId) {
+        throw new CollaborationToolFailure(
+          'out-of-scope',
+          `回执 ${requestId} 属于同一会话的另一条输入（${writeInputId}），不在本次输入依据内`,
+          '用当前输入发起的 requestId 重试，或让用户重新交付',
+        )
+      }
       return { requestId, receipt: found.receipt, result: found.result }
     }
     const context = await this.#contextOf(exec)
@@ -879,6 +931,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
           runId: childLink.runId,
           provider: childLink.provider,
           local: childLink.local,
+          // 父会话此刻正在执行的输入；父仍在等委派（或本身没有）时就是 null。
+          parentInputId: this.#activeInputOf(childLink.parentSessionId),
         }), 3_000)
       }
       // 安全网：正常情况下 persistence 的 maintenance 占位会挡住领取，走到这里说明
@@ -915,6 +969,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       }
       if (stepInput !== null) {
         this.#activeInputs.set(agent.id, stepInput)
+        // 父输入刚固化：把「先登记、当时没有父输入」的子会话补登记为真实输入。
+        this.#refreshChildren(agent.id)
       } else if (this.#childLinks.has(agent.id) || isChildHeader(agent.session?.header)) {
         // 子会话没有独立输入行：明确清掉普通会话的授权，统一走 Core 登记的父输入。
         this.#activeInputs.delete(agent.id)
@@ -945,6 +1001,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       runId: asString(info.runId) ?? '',
       provider: asString(info.provider) ?? '',
       local: info.local === true,
+      // 父会话正在执行哪条输入就登记哪条；父没有活动输入时不放这个字段。
+      parentInputId: this.#activeInputOf(parentSessionId),
     })
     if (link === null) return
     if (this.#links.has(parentSessionId)) {
@@ -970,12 +1028,23 @@ export class CollaborationAdapter implements CollaborationToolHost {
     runId: string
     provider: string
     local: boolean
+    parentInputId?: string | null
   }): Promise<ChildLink | null> {
     try {
+      // 空值不放字段：旧 Core 不认识这个可选字段，父还没有活动输入时载荷保持原样。
+      const command: Record<string, unknown> = {
+        parentSessionId: payload.parentSessionId,
+        childSessionId: payload.childSessionId,
+        runId: payload.runId,
+        provider: payload.provider,
+        local: payload.local,
+      }
+      const givenParentInputId = asString(payload.parentInputId)
+      if (givenParentInputId !== null) command.parentInputId = givenParentInputId
       const registered = await this.#core.execute({
         requestId: `child-${randomUUID()}`,
         actor: HOST_ACTOR,
-        command: { name: 'collaboration.child.register', input: payload as unknown as JsonObject },
+        command: { name: 'collaboration.child.register', input: command as JsonObject },
       })
       const parentInputId = asString(registered.result.parentInputId)
       if (parentInputId === null) {
@@ -997,8 +1066,22 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
   }
 
+  /**
+   * 这条会话当前真正在执行哪条输入：已登记子会话用 Core 固定的父输入，普通会话用本步
+   * 固化的授权。`subagent/start` 和补登记都按它，绝不猜“父会话最近一条输入”。
+   */
+  #activeInputOf(sessionId: string): string | null {
+    const child = this.#childLinks.get(sessionId)
+    if (child !== undefined) {
+      const parentInputId = asString(child.parentInputId)
+      if (parentInputId !== null) return parentInputId
+    }
+    return asString(this.#activeInputs.get(sessionId))
+  }
+
   /** 父输入刚绑定：给「先登记、当时没有父输入」的已登记子会话补一次登记。 */
   #refreshChildren(parentSessionId: string): void {
+    const parentInputId = this.#activeInputOf(parentSessionId)
     for (const [childSessionId, link] of this.#childLinks) {
       if (link.parentSessionId !== parentSessionId || link.parentInputId !== null) continue
       void this.#registerChild({
@@ -1007,6 +1090,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         runId: link.runId,
         provider: link.provider,
         local: link.local,
+        parentInputId,
       }).catch((error: unknown) => this.#log(`补登记子代理异常：${messageOf(error)}`))
     }
   }
@@ -1116,6 +1200,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
   }
 
+  /**
+   * 某会话最近的写行；回执范围核对用。读不到时直接失败：不能因为归属读不出来
+   * 就跳过“本次输入”的核对，把另一条输入的回执当成本次结果返回。
+   */
+  async #sessionWrites(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    const raw = await this.#core.read('collaboration.session', { sessionId })
+    return asArray(raw.writes)
+      .map((row) => asRecord(row))
+      .filter((row): row is Record<string, unknown> => row !== null)
+  }
+
   #assertInScope(allowed: ReadonlySet<string>, securityId: string): void {
     if (allowed.has(securityId)) return
     throw new CollaborationToolFailure(
@@ -1150,20 +1245,28 @@ export class CollaborationAdapter implements CollaborationToolHost {
     })
   }
 
-  /** 清理待归类池：先算清池内对象并走 write.begin，范围/挂起/冲突门与普通写入一致。 */
+  /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */
   async #runCleanup(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const view = await this.#loadScopeView(await this.#contextOf(exec))
     const allowed = new Set(view.scope.securities.map((item) => item.securityId))
-    // 读满 Core 的单页上限，用 pendingTotal 证明「池里每一只都看到了」。
-    const raw = await this.#core.read('candidate.queue', { limit: 1000, offset: 0 })
+    // 池的对象选择规则只在 Core 一处（classification.cleanup_candidates）：按导入日取
+    // pending/later 的同一批对象，Host 不再扫描全局队列，别的日期候选不会挡住按日清理。
+    const importDate = view.scope.filters?.importDate ?? null
+    const raw = await this.#core.read('candidate.cleanup-pool', { importDate })
     const rows = asArray(raw.items)
-    const pending: Array<{ candidateId: string; securityId: string }> = []
+    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : rows.length
+    if (raw.truncated === true || total > 500 || rows.length > 500) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `待归类池共 ${Math.max(total, rows.length)} 只，超过一次写入可登记的对象上限 500`,
+        '请用户缩小交付范围或按导入日分批，或逐只归类',
+      )
+    }
+    const pool: Array<{ candidateId: string; securityId: string }> = []
     const outside: string[] = []
     for (const row of rows) {
       const entry = asRecord(row)
       if (entry === null) continue
-      const state = asString(entry.state) ?? ''
-      if (state !== 'pending' && state !== 'later') continue
       const securityId = asString(entry.securityId) ?? asString(entry.candidateId)
       const candidateId = asString(entry.candidateId) ?? securityId
       if (securityId === null || candidateId === null) continue
@@ -1171,22 +1274,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         outside.push(securityId)
         continue
       }
-      pending.push({ candidateId, securityId })
-    }
-    const pendingTotal = typeof raw.pendingTotal === 'number' ? raw.pendingTotal : pending.length
-    if (pendingTotal > pending.length) {
-      throw new CollaborationToolFailure(
-        'out-of-scope',
-        `待归类池共 ${pendingTotal} 只，超过一次可核对的上限；不能证明全部在本次范围内`,
-        '请用户按导入日/选区缩小范围后重试，或逐只归类',
-      )
-    }
-    if (pending.length > 500) {
-      throw new CollaborationToolFailure(
-        'out-of-scope',
-        `待归类池有 ${pending.length} 只，超过一次写入可登记的对象上限 500`,
-        '请用户缩小交付范围或按导入日分批，或逐只归类',
-      )
+      pool.push({ candidateId, securityId })
     }
     if (outside.length > 0) {
       throw new CollaborationToolFailure(
@@ -1196,8 +1284,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       )
     }
     const input: JsonObject = {}
-    if (view.scope.filters?.importDate != null) input.importDate = view.scope.filters.importDate
-    const objects: WriteObjectRef[] = pending.map((item) => ({ kind: 'candidate', id: item.candidateId }))
+    if (importDate !== null) input.importDate = importDate
+    const objects: WriteObjectRef[] = pool.map((item) => ({ kind: 'candidate', id: item.candidateId }))
     if (objects.length === 0) {
       // 池已空：没有对象可登记，也没有范围/挂起之外的风险；仍走同一命令与回执规则。
       return this.#executeDomain(exec, 'candidate.cleanup', input, args.requestId)
@@ -1217,6 +1305,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
     const actor = this.#agentActor(context, exec)
     let begun = false
+    let settled = false
     let tracked: { promise: Promise<void>; settle: () => void } | null = null
     try {
       if (exec.signal?.aborted) {
@@ -1247,6 +1336,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       })
       if (result.status === 'conflict') {
         await this.#settleWrite(domainRequestId, 'failed', '人工裁决中的同对象写入')
+        settled = true
         throw new CollaborationToolFailure(
           'write-conflict-pending',
           '同对象正在等待人工裁决；这次写入没有提交',
@@ -1254,8 +1344,24 @@ export class CollaborationAdapter implements CollaborationToolHost {
         )
       }
       await this.#settleWrite(domainRequestId, 'committed')
+      settled = true
       return this.#domainResult(domainRequestId, result)
     } catch (error) {
+      if (settled) throw error
+      // 传输断开只代表结果未知：先读回执。有回执说明已提交，按 replayed 返回同一个结果；
+      // 没有回执保留在途，让用户/模型用同一个 requestId 查回执或重试，绝不结算 failed。
+      if (begun && isUnknownWriteOutcome(error)) {
+        const replayed = await this.#readReceiptResult(domainRequestId)
+        if (replayed !== null) {
+          await this.#settleWrite(domainRequestId, 'committed')
+          return replayed
+        }
+        throw new CollaborationToolFailure(
+          'write-unknown',
+          `写入结果未知（${errorCodeOf(error)}: ${messageOf(error)}），也没有读到回执；不能确认是否已提交`,
+          `用同一个 requestId（${domainRequestId}）调用 dailyscreen_read kind=receipt 核对，或按原身份重试；不要换 requestId`,
+        )
+      }
       if (begun) {
         await this.#settleWrite(domainRequestId, 'failed', `${errorCodeOf(error)}: ${messageOf(error)}`)
       }
@@ -1263,6 +1369,23 @@ export class CollaborationAdapter implements CollaborationToolHost {
     } finally {
       tracked?.settle()
       if (tracked !== null) this.#writes.delete(domainRequestId)
+    }
+  }
+
+  /** 结果未知时按原 requestId 读回执；读不到（不存在或读失败）返回 null。 */
+  async #readReceiptResult(domainRequestId: string): Promise<Record<string, unknown> | null> {
+    try {
+      const found = await this.#core.receipt(domainRequestId)
+      const replayed: DomainToolResult = {
+        requestId: domainRequestId,
+        status: 'replayed',
+        receipt: found.receipt as unknown as Record<string, unknown>,
+        result: found.result,
+      }
+      return replayed as unknown as Record<string, unknown>
+    } catch (error) {
+      this.#log(`结果未知后读取回执失败（requestId=${domainRequestId}）：${errorCodeOf(error)} ${messageOf(error)}`)
+      return null
     }
   }
 
@@ -1340,21 +1463,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const conflict = asRecord(raw.conflict) as unknown as CollaborationConflict | null
     if (conflict === null) throw new HttpError(502, 'invalid-result', 'Core 的冲突结果缺少 conflict')
     this.#conflicts.set(conflict.conflictId, conflict)
-    const session = asRecord(raw.session) as unknown as CollaborationSession | null
-    if (session !== null) {
-      const link = this.#links.get(conflict.agentSessionId)
-      this.#links.set(conflict.agentSessionId, {
-        linkedAt: link?.linkedAt ?? this.#now(),
-        parentSessionId: link?.parentSessionId ?? null,
-        hold: session.hold.state,
-      })
-      if (session.hold.state === 'held') {
-        this.#hold.markHeld(conflict.agentSessionId)
-        void this.#attachNative(conflict.agentSessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
-      } else {
-        this.#hold.release(conflict.agentSessionId)
-      }
-    }
+    // 多对象冲突可能涉及多条会话：以 Core 的 sessions 为准，旧 Core 只给 session 时回退成一条。
+    const primary = asRecord(raw.session) as unknown as CollaborationSession | null
+    const sessions = asArray(raw.sessions)
+      .map((row) => asRecord(row) as unknown as CollaborationSession | null)
+      .filter((row): row is CollaborationSession => row !== null && asString(row.sessionId) !== null)
+    if (sessions.length === 0 && primary !== null) sessions.push(primary)
+    this.#applyConflictSessions(sessions)
+    const session = sessions.find((item) => item.sessionId === conflict.agentSessionId) ?? sessions[0] ?? null
     const inflight = Array.isArray(raw.inflight)
       ? (raw.inflight as unknown as CollaborationWrite[])
       : undefined
@@ -1365,7 +1481,28 @@ export class CollaborationAdapter implements CollaborationToolHost {
       conflict,
       ...(inflight === undefined ? {} : { inflight }),
       session,
+      ...(sessions.length === 0 ? {} : { sessions }),
       ...(receipt === undefined ? {} : { receipt }),
+    }
+  }
+
+  /** 冲突裁决涉及的每条会话都同步 link 与原生占位；人工优先时逐条挂起。 */
+  #applyConflictSessions(sessions: CollaborationSession[]): void {
+    for (const session of sessions) {
+      const link = this.#links.get(session.sessionId)
+      this.#links.set(session.sessionId, {
+        linkedAt: link?.linkedAt ?? this.#now(),
+        parentSessionId: link?.parentSessionId ?? session.parentSessionId ?? null,
+        hold: session.hold.state,
+      })
+      if (session.hold.state === 'held') {
+        this.#hold.markHeld(session.sessionId)
+        void this.#attachNative(session.sessionId).catch((error: unknown) => {
+          this.#log(`原生挂起异常（session=${session.sessionId}）：${messageOf(error)}`)
+        })
+      } else {
+        this.#hold.release(session.sessionId)
+      }
     }
   }
 
@@ -1376,11 +1513,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
   #assertNoInflight(conflictId: string): void {
     const conflict = this.#conflicts.get(conflictId)
     if (conflict === undefined) return
-    if (!this.#writes.has(conflict.agentWriteRequestId)) return
+    const requestIds = new Set<string>()
+    const rawWrites = (conflict as { agentWrites?: unknown }).agentWrites
+    for (const entry of Array.isArray(rawWrites) ? rawWrites : []) {
+      const requestId = asRecord(entry) === null ? null : asString(asRecord(entry)?.requestId)
+      if (requestId !== null) requestIds.add(requestId)
+    }
+    const mainId = asString(conflict.agentWriteRequestId)
+    if (requestIds.size === 0 && mainId !== null) requestIds.add(mainId)
+    const pending = [...requestIds].filter((requestId) => this.#writes.has(requestId))
+    if (pending.length === 0) return
     throw new HttpError(
       409,
       'agent-still-writing',
-      `同对象仍有在途 Agent 写入（${conflict.agentWriteRequestId}）未结算；结算后再收尾`,
+      `同对象仍有在途 Agent 写入（${pending.join('、')}）未结算；结算后再收尾`,
     )
   }
 

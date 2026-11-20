@@ -172,6 +172,11 @@ export class HoldController {
         }
       }
       await this.#waitIdle(agent)
+      // 竞态：等待 idle 期间用户点了「显式继续」→ state 已移除，或插件已停用。
+      // 此时旧流程绝不能再去建立 maintenance（否则会话被永久占住）。
+      if (!this.#isCurrent(agent.id, state)) {
+        return { held: false, reason: '挂起意图已解除，未建立原生占位' }
+      }
       this.#start(agent, state)
       return state.active
         ? { held: true }
@@ -197,7 +202,9 @@ export class HoldController {
 
   /** 发起 maintenance；同步抛错（driver 仍有占用）时安排有界重试。 */
   #start(agent: HeldAgent, state: HoldState): void {
-    if (this.#disposed) return
+    // 迟到的 start（例如排队中的 retry 或刚 resolve 的 whenIdle）必须确认挂起意图
+    // 仍属于这个 state；release 会删表，旧流程不能借此再建立 maintenance。
+    if (!this.#isCurrent(agent.id, state)) return
     if (state.active) return
     let release = (): void => {}
     const task = new Promise<void>((resolve) => {
@@ -234,7 +241,7 @@ export class HoldController {
     const timer = setTimeout(() => {
       state.retryTimer = null
       if (this.#disposed) return
-      if (this.#states.get(sessionId) !== state) return
+      if (!this.#isCurrent(sessionId, state)) return
       state.agent = agent
       if (state.active || state.starting) return
       state.starting = true
@@ -254,6 +261,11 @@ export class HoldController {
       clearTimeout(state.retryTimer)
       state.retryTimer = null
     }
+  }
+
+  /** 这个 state 仍是当前挂起意图（未被 release/dispose 移除）。 */
+  #isCurrent(sessionId: string, state: HoldState): boolean {
+    return !this.#disposed && this.#states.get(sessionId) === state
   }
 
   #log(line: string): void {

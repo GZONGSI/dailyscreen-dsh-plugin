@@ -23,14 +23,14 @@ from typing import Any
 
 from .. import protocol
 from ..classification import store as classification_store
-from ..classification.models import UNPROCESSED_STATES
-from ..domain import DomainError
+from ..domain import DomainError, canonical_json, request_fingerprint
 from ..notes import store as note_store
 from ..observation import store as observation_store
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
 from .models import (
+    MAX_ID_CHARS,
     MAX_SCOPE_LABEL,
     MAX_WRITE_OBJECTS,
     build_delivery_draft,
@@ -120,7 +120,7 @@ class CollaborationService:
     # --- 读取 ---
 
     def read_overview(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """工作台协作面板：已关联会话、待裁决冲突与在途写入。"""
+        """工作台协作面板：已关联会话、待裁决冲突、在途写入与事实版本。"""
         with self._storage.transaction(read_only=True) as conn:
             sessions = [
                 store.session_projection(conn, row["session_id"])
@@ -128,7 +128,13 @@ class CollaborationService:
             ]
             conflicts = [store.conflict_view(conflict) for conflict in store.active_conflicts(conn)]
             writes = [store.write_view(write) for write in store.inflight_writes(conn)]
-        return {"sessions": sessions, "conflicts": conflicts, "writes": writes}
+            facts_revision = self._storage.receipt_revision()
+        return {
+            "sessions": sessions,
+            "conflicts": conflicts,
+            "writes": writes,
+            "factsRevision": facts_revision,
+        }
 
     def read_session(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = payload or {}
@@ -178,6 +184,35 @@ class CollaborationService:
                 conn, session_id=session_id, state=state, limit=limit
             )
         return {"conflicts": [store.conflict_view(conflict) for conflict in conflicts]}
+
+    def reconcile_writes(self) -> list[dict[str, Any]]:
+        """启动核对：把上次进程遗留的 inflight 写入按真实回执结算。
+
+        有回执说明领域命令已提交（进程在提交与结算之间中断）→ committed；没有回执
+        说明领域命令没有执行完 → failed。只更新写入行本身，不回滚已提交的业务事实，
+        也不替领域命令补写回执；旧进程来不及结算的写入不能一直拦住人工操作。
+        """
+        stamp = utc_stamp(self._clock())
+        settled: list[dict[str, Any]] = []
+        with self._storage.transaction() as conn:
+            for write in store.inflight_writes(conn):
+                receipt = self._storage.get_receipt(write["requestId"])
+                if receipt is not None:
+                    state = "committed"
+                    note = "重启核对：领域回执已存在，按已提交结算。"
+                else:
+                    state = "failed"
+                    note = "重启核对：没有领域回执，按未提交结算。"
+                settled.append(
+                    store.settle_write(
+                        conn,
+                        write["requestId"],
+                        state=state,
+                        settled_at=stamp,
+                        note=note,
+                    )
+                )
+        return settled
 
     # --- 交付与输入依据 ---
 
@@ -302,10 +337,12 @@ class CollaborationService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        """登记原生子会话：确定父输入范围；父尚未委派时先登记、scope 为 null（只读）。
+        """登记原生子会话：确定父输入范围。
 
-        登记时父会话已有已绑定输入就固定用它；没有则先成功登记，等父委派后由下一次
-        登记或子会话第一次写入按父会话当前已绑定输入固定，之后不再漂移。
+        `parentInputId` 由 Host 从 `child.register` 的返回或父输入绑定结果传入：它
+        必须属于父会话；父本身是子会话时，也接受父登记的 parent_input_id（嵌套）。
+        已固定的父输入不能换成另一个（会扩大范围），null 可以升级为给定值。没有任何
+        显式父输入时保持只读，绝不回退到「父会话最近一条已绑定输入」。
         """
         parent_session_id = normalize_session_id(payload.get("parentSessionId"))
         child_session_id = normalize_session_id(payload.get("childSessionId"))
@@ -316,9 +353,13 @@ class CollaborationService:
         local = payload.get("local", False)
         if not isinstance(local, bool):
             raise invalid("local 必须是布尔值")
+        requested_parent_input = normalize_optional_text(
+            payload.get("parentInputId"), "parentInputId", MAX_ID_CHARS
+        )
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
-            if store.session_row(conn, parent_session_id) is None:
+            parent = store.session_row(conn, parent_session_id)
+            if parent is None:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED,
                     f"父会话尚未关联 DailyScreen：{parent_session_id}",
@@ -332,10 +373,29 @@ class CollaborationService:
                     protocol.ERR_CONFLICT_STATE,
                     "这个子会话已经登记到另一个父会话；不能借登记扩大既有范围",
                 )
-            parent_input = self._child_parent_input(conn, child)
-            if parent_input is None:
-                # 登记时父尚未委派：保留父子关系，子会话只读；第一次写入时再固定范围。
-                parent_input = store.latest_input_for_session(conn, parent_session_id)
+            fixed_parent_input_id = child["parent_input_id"] if child is not None else None
+            if fixed_parent_input_id is not None:
+                if (
+                    requested_parent_input is not None
+                    and requested_parent_input != fixed_parent_input_id
+                ):
+                    raise DomainError(
+                        protocol.ERR_CONFLICT_STATE,
+                        "这个子会话已经固定到另一个父输入；不能换成别的输入扩大范围",
+                    )
+                parent_input = store.input_by_id(conn, fixed_parent_input_id)
+                if parent_input is None:
+                    raise DomainError(
+                        protocol.ERR_INPUT_MISSING,
+                        f"子会话的父输入依据已不存在：{fixed_parent_input_id}",
+                    )
+            elif requested_parent_input is not None:
+                parent_input = self._resolve_parent_input(
+                    conn, parent, requested_parent_input
+                )
+            else:
+                # 没有显式父输入：先保持只读；父委派后必须带 parentInputId 重新登记。
+                parent_input = None
             store.ensure_session(conn, child_session_id, linked_at=stamp)
             store.set_child_link(
                 conn,
@@ -356,6 +416,23 @@ class CollaborationService:
                 conn, request_id, actor_id, fingerprint, COMMAND_CHILD_REGISTER, result, now
             )
             return result
+
+    @staticmethod
+    def _resolve_parent_input(
+        conn: sqlite3.Connection, parent: sqlite3.Row, input_id: str
+    ) -> dict[str, Any]:
+        """显式父输入：属于父会话的输入，或父自己登记的父输入（嵌套委派）。"""
+        candidate = store.input_by_id(conn, input_id)
+        if candidate is not None and candidate["sessionId"] == parent["session_id"]:
+            return candidate
+        if parent["parent_input_id"] == input_id:
+            inherited = store.input_by_id(conn, input_id)
+            if inherited is not None:
+                return inherited
+        raise DomainError(
+            protocol.ERR_INPUT_MISSING,
+            f"父输入 {input_id} 不属于父会话 {parent['session_id']}；不能借登记扩大范围",
+        )
 
     # --- 在途写入 ---
 
@@ -387,10 +464,10 @@ class CollaborationService:
                 )
             existing = store.write_row(conn, domain_request_id)
             if existing is not None:
+                # toolCallId 是一次工具调用的传输身份：同一领域请求换一个调用重试不算换内容。
                 if (
                     existing["sessionId"] != session_id
                     or existing["inputId"] != input_id
-                    or existing["toolCallId"] != tool_call_id
                     or existing["objects"] != objects
                 ):
                     raise DomainError(
@@ -472,6 +549,39 @@ class CollaborationService:
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_WRITE_SETTLE, result, now)
             return result
 
+    def verify_begin_identity(
+        self, request_id: str, actor_id: str, payload: dict[str, Any]
+    ) -> None:
+        """`collaboration.write.begin` 命中既有回执时核对「是不是同一次登记」。
+
+        `request_id` 是外层 `write.begin:<domain>` 身份；真正的写入行按
+        `payload.requestId`（领域请求）查。只比较会话、输入与对象：toolCallId 是传输
+        细节，换一次工具调用重试必须读回同一条写入。变更由 Core 转成 request-conflict。
+        """
+        domain_request_id = payload.get("requestId")
+        if not isinstance(domain_request_id, str) or not domain_request_id.strip():
+            raise invalid("requestId 必须是非空字符串")
+        with self._storage.transaction(read_only=True) as conn:
+            write = store.write_row(conn, domain_request_id.strip())
+        if write is None:
+            raise DomainError(
+                protocol.ERR_REQUEST_CONFLICT,
+                f"领域 requestId={domain_request_id!r} 没有已登记的写入行；请换一个 requestId",
+            )
+        session_id = normalize_session_id(payload.get("sessionId"))
+        input_id = normalize_id(payload.get("inputId"), "inputId")
+        objects = normalize_object_refs(payload.get("objects"))
+        if (
+            write["sessionId"] != session_id
+            or write["inputId"] != input_id
+            or write["objects"] != objects
+        ):
+            raise DomainError(
+                protocol.ERR_REQUEST_CONFLICT,
+                f"领域 requestId={domain_request_id!r} 已经登记过另一组写入对象；"
+                "请换一个 requestId 重新登记",
+            )
+
     # --- 手动挂起 ---
 
     def hold(
@@ -530,46 +640,115 @@ class CollaborationService:
         session_id: str | None,
         command_name: str,
         payload: dict[str, Any],
+        fingerprint: str,
         now: datetime,
     ) -> dict[str, Any] | None:
         """人工领域写入前检查同对象在途 Agent 写入；命中则登记 pending 冲突。
 
         只登记，不写回执、不提交：原人工请求保留在冲突行里，裁决后才能重放或作废。
+        一次人工请求命中多个对象的在途写入时仍只建一条冲突，保存全部对象与全部写入；
+        对象列表也包含当前没有在途写入、但这次人工请求仍会提交的对象：裁决期间相关
+        Agent 不能抢先在那些对象上写入，收尾也必须等它们没有在途写入。
+        同 requestId 重试必须逐字节核对原始身份（command/actor/payload 指纹），
+        已是终态（agent-wins/abandoned）的请求明确拒绝，不能借重试重新提交。
         """
         with self._storage.transaction() as conn:
-            active = store.active_conflict_for_human_request(conn, request_id)
-            if active is not None:
-                return store.conflict_view(active)
+            existing = store.conflict_for_human_request(conn, request_id)
+            if existing is not None:
+                if existing["state"] in _CONFLICT_ACTIVE_STATES:
+                    if not self._same_human_request(
+                        existing, command_name, actor_id, payload, fingerprint
+                    ):
+                        raise DomainError(
+                            protocol.ERR_REQUEST_CONFLICT,
+                            f"requestId={request_id!r} 已经登记了另一组人工请求内容；"
+                            "请换一个 requestId 重新提交",
+                        )
+                    return store.conflict_view(existing)
+                if existing["state"] in ("agent-wins", "abandoned"):
+                    raise DomainError(
+                        protocol.ERR_REQUEST_CONFLICT,
+                        f"requestId={request_id!r} 的人工请求已被裁决作废；"
+                        "请换一个 requestId 重新提交",
+                    )
+                # human-wins 且已有回执时 Core.execute 会在进入这里之前重放；
+                # 读不到回执只能说明数据状态异常，不能重新提交。
+                raise DomainError(
+                    protocol.ERR_CONFLICT_STATE,
+                    f"requestId={request_id!r} 的冲突已经是 {existing['state']}，"
+                    "但按原 requestId 读不到回执",
+                )
             objects, truncated = self._human_objects(conn, command_name, payload)
-            for entry in objects:
-                writes = [
+            # 去重但保留第一次出现的顺序；这次人工请求涉及的全部对象都进入冲突，
+            # 不只保存当前撞上写入的那几个。
+            all_objects = list(
+                {(entry["kind"], entry["id"]): entry for entry in objects}.values()
+            )
+            conflicted: list[dict[str, str]] = []
+            writes: dict[str, dict[str, Any]] = {}
+            for entry in all_objects:
+                hits = [
                     write
                     for write in store.inflight_for_object(conn, entry["kind"], entry["id"])
                     if write["sessionId"] != (session_id or "")
                 ]
-                if not writes:
+                if not hits:
                     continue
-                agent = writes[0]
-                conflict = store.insert_conflict(
-                    conn,
-                    conflict_id=new_conflict_id(),
-                    object_kind=entry["kind"],
-                    object_id=entry["id"],
-                    agent_session_id=agent["sessionId"],
-                    agent_write_request_id=agent["requestId"],
-                    agent_input_id=agent["inputId"],
-                    agent_tool_call_id=agent["toolCallId"],
-                    human_request_id=request_id,
-                    human_actor_id=actor_id,
-                    human_command=command_name,
-                    human_input=payload,
-                    human_summary=self._human_summary(
-                        command_name, entry, truncated=truncated
-                    ),
-                    created_at=utc_stamp(now),
-                )
-                return store.conflict_view(conflict)
-        return None
+                conflicted.append(entry)
+                for write in hits:
+                    writes.setdefault(write["requestId"], write)
+            if not writes:
+                return None
+            agent_writes = list(writes.values())
+            primary = agent_writes[0]
+            conflict = store.insert_conflict(
+                conn,
+                conflict_id=new_conflict_id(),
+                object_kind=conflicted[0]["kind"],
+                object_id=conflicted[0]["id"],
+                agent_session_id=primary["sessionId"],
+                agent_write_request_id=primary["requestId"],
+                agent_input_id=primary["inputId"],
+                agent_tool_call_id=primary["toolCallId"],
+                human_request_id=request_id,
+                human_actor_id=actor_id,
+                human_command=command_name,
+                human_input=payload,
+                human_fingerprint=fingerprint,
+                objects=all_objects,
+                agent_writes=[
+                    {
+                        "requestId": write["requestId"],
+                        "sessionId": write["sessionId"],
+                        "inputId": write["inputId"],
+                        "toolCallId": write["toolCallId"],
+                    }
+                    for write in agent_writes
+                ],
+                human_summary=self._human_summary(
+                    command_name, all_objects, truncated=truncated
+                ),
+                created_at=utc_stamp(now),
+            )
+            return store.conflict_view(conflict)
+
+    @staticmethod
+    def _same_human_request(
+        conflict: dict[str, Any],
+        command_name: str,
+        actor_id: str,
+        payload: dict[str, Any],
+        fingerprint: str,
+    ) -> bool:
+        """同 requestId 的重试是否仍是原载荷；旧行没有指纹时逐字段比较。"""
+        recorded = conflict.get("humanFingerprint") or ""
+        if recorded:
+            return recorded == fingerprint
+        return (
+            conflict["humanCommand"] == command_name
+            and conflict["humanActorId"] == actor_id
+            and canonical_json(conflict["humanInput"] or {}) == canonical_json(payload)
+        )
 
     def choose_conflict(
         self,
@@ -579,7 +758,11 @@ class CollaborationService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        """裁决：Agent 优先作废人工请求；人工优先等待结算或立即按最新事实提交。"""
+        """裁决：Agent 优先作废人工请求；人工优先等待结算或立即按最新事实提交。
+
+        一个冲突可能涉及多个对象/多条 Agent 写入：人工优先挂起全部相关会话并返回全部
+        在途写入；Agent 优先释放全部相关会话（同会话还有其他待裁决冲突则保持挂起）。
+        """
         conflict_id = normalize_id(payload.get("conflictId"), "conflictId")
         choice = normalize_choice(payload.get("choice"))
         stamp = utc_stamp(now)
@@ -593,11 +776,7 @@ class CollaborationService:
                 )
             if choice == "agent":
                 if conflict["state"] == "agent-wins":
-                    result = {
-                        "conflict": store.conflict_view(conflict),
-                        "inflight": [],
-                        "session": store.session_projection(conn, conflict["agentSessionId"]),
-                    }
+                    result = self._agent_wins_answer(conn, conflict)
                 elif conflict["state"] in ("human-wins", "abandoned"):
                     raise DomainError(
                         protocol.ERR_CONFLICT_STATE,
@@ -611,12 +790,10 @@ class CollaborationService:
                         decided_at=stamp,
                         note="已选择 Agent 优先，这次人工请求作废，Agent 按原任务继续。",
                     )
-                    self._release_conflict_hold(conn, conflict, stamp)
-                    result = {
-                        "conflict": store.conflict_view(store.conflict_row(conn, conflict_id)),
-                        "inflight": [],
-                        "session": store.session_projection(conn, conflict["agentSessionId"]),
-                    }
+                    self._release_conflict_holds(conn, conflict, stamp)
+                    current = store.conflict_row(conn, conflict_id)
+                    assert current is not None
+                    result = self._agent_wins_answer(conn, current)
             else:
                 if conflict["state"] in ("agent-wins", "abandoned"):
                     raise DomainError(
@@ -626,9 +803,7 @@ class CollaborationService:
                 if conflict["state"] == "human-wins":
                     result = self._conflict_answer(conn, conflict)
                 else:
-                    inflight = store.inflight_for_object(
-                        conn, conflict["objectKind"], conflict["objectId"]
-                    )
+                    inflight = store.inflight_for_objects(conn, conflict["objects"])
                     if conflict["state"] == "pending":
                         store.set_conflict_state(
                             conn,
@@ -637,22 +812,24 @@ class CollaborationService:
                             decided_at=stamp,
                             note="等待在途 Agent 写入结算后，按最新事实提交人工动作。",
                         )
-                    session = self._hold_agent_session(
+                    sessions = self._hold_conflict_sessions(
                         conn,
-                        conflict["agentSessionId"],
+                        conflict,
                         reason=f"冲突 {conflict_id} 等待人工收尾",
                         now=now,
                     )
                     if inflight:
                         current = store.conflict_row(conn, conflict_id)
+                        assert current is not None
                         result = {
                             "conflict": store.conflict_view(current),
                             "inflight": [store.write_view(write) for write in inflight],
-                            "session": session,
+                            "session": sessions[0] if sessions else None,
+                            "sessions": sessions,
                         }
                     else:
                         try:
-                            finished, session, receipt = self._complete_human_win(
+                            finished, sessions, receipt = self._complete_human_win(
                                 conn, conflict, now
                             )
                         except DomainError as error:
@@ -666,7 +843,8 @@ class CollaborationService:
                             result = {
                                 "conflict": finished,
                                 "inflight": [],
-                                "session": session,
+                                "session": sessions[0] if sessions else None,
+                                "sessions": sessions,
                                 "receipt": receipt,
                             }
             if result is not None:
@@ -686,7 +864,7 @@ class CollaborationService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        """人工优先收尾：确认无在途、刷新过期版本，并经同一命令实现提交。"""
+        """人工优先收尾：确认全部对象无在途、按最新事实提交，并挂起全部相关会话。"""
         conflict_id = normalize_id(payload.get("conflictId"), "conflictId")
         stamp = utc_stamp(now)
         failure: DomainError | None = None
@@ -714,11 +892,13 @@ class CollaborationService:
                     conflict["humanCommand"],
                     conflict["humanInput"],
                     now,
-                    verify=False,
+                    digest=self._human_fingerprint(conflict),
                 )
+                sessions = self._conflict_session_projections(conn, conflict)
                 result = {
                     "conflict": store.conflict_view(conflict),
-                    "session": store.session_projection(conn, conflict["agentSessionId"]),
+                    "session": sessions[0] if sessions else None,
+                    "sessions": sessions,
                     "receipt": self._receipt_outcome(outcome),
                 }
             elif conflict["state"] != "awaiting-agent":
@@ -727,9 +907,7 @@ class CollaborationService:
                     "还没有选择人工优先；先调用 collaboration.conflict.choose",
                 )
             else:
-                inflight = store.inflight_for_object(
-                    conn, conflict["objectKind"], conflict["objectId"]
-                )
+                inflight = store.inflight_for_objects(conn, conflict["objects"])
                 if inflight:
                     pending = "、".join(write["requestId"] for write in inflight)
                     raise DomainError(
@@ -737,7 +915,7 @@ class CollaborationService:
                         f"同对象仍有在途 Agent 写入未结算：{pending}；结算后再收尾",
                     )
                 try:
-                    finished, session, receipt = self._complete_human_win(
+                    finished, sessions, receipt = self._complete_human_win(
                         conn, conflict, now
                     )
                 except DomainError as error:
@@ -748,7 +926,12 @@ class CollaborationService:
                     )
                     failure = error
                 else:
-                    result = {"conflict": finished, "session": session, "receipt": receipt}
+                    result = {
+                        "conflict": finished,
+                        "session": sessions[0] if sessions else None,
+                        "sessions": sessions,
+                        "receipt": receipt,
+                    }
             if result is not None:
                 self._record(
                     conn, request_id, actor_id, fingerprint, COMMAND_CONFLICT_COMMIT, result, now
@@ -760,14 +943,29 @@ class CollaborationService:
 
     # --- 内部 ---
 
+    @staticmethod
+    def _human_fingerprint(conflict: dict[str, Any]) -> str:
+        """人工请求的原始身份指纹；旧行没有保存时按原载荷重算。"""
+        recorded = conflict.get("humanFingerprint") or ""
+        if recorded:
+            return recorded
+        return request_fingerprint(
+            conflict["humanActorId"],
+            conflict["humanCommand"],
+            conflict["humanInput"] or {},
+        )
+
     def _complete_human_win(
         self, conn: sqlite3.Connection, conflict: dict[str, Any], now: datetime
-    ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]:
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
         """重放人工命令并落 human-wins；调用方持有外层事务。
 
         原请求若已被上次收尾提交（进程在回执与冲突状态之间中断），按原身份读回复执
-        而不是再次执行；否则先刷新过期版本再走同一命令实现。
+        而不是再次执行；否则先刷新过期版本再走同一命令实现。两种情况都以冲突行保存的
+        原始请求指纹记回执：刷新 `expectedRevision`/`expectedGroups` 只是按最新事实
+        重校验，不改变「这是同一个人工请求」的身份。
         """
+        human_fingerprint = self._human_fingerprint(conflict)
         existing = self._storage.get_receipt(conflict["humanRequestId"])
         if existing is not None:
             outcome = self._run_command(
@@ -776,7 +974,7 @@ class CollaborationService:
                 conflict["humanCommand"],
                 conflict["humanInput"],
                 now,
-                verify=False,
+                digest=human_fingerprint,
             )
         else:
             refreshed = self._refresh_human_payload(
@@ -788,6 +986,7 @@ class CollaborationService:
                 conflict["humanCommand"],
                 refreshed,
                 now,
+                digest=human_fingerprint,
             )
         error = self._human_result_error(conflict["humanCommand"], outcome.get("result") or {})
         if error is not None:
@@ -806,15 +1005,15 @@ class CollaborationService:
             decided_at=utc_stamp(now),
             note=note,
         )
-        session = self._hold_agent_session(
+        sessions = self._hold_conflict_sessions(
             conn,
-            conflict["agentSessionId"],
+            conflict,
             reason=f"冲突 {conflict['conflictId']} 人工优先已提交",
             now=now,
         )
         updated = store.conflict_row(conn, conflict["conflictId"])
         assert updated is not None
-        return store.conflict_view(updated), session, self._receipt_outcome(outcome)
+        return store.conflict_view(updated), sessions, self._receipt_outcome(outcome)
 
     def _refresh_human_payload(
         self, conn: sqlite3.Connection, command: str, payload: dict[str, Any]
@@ -883,38 +1082,93 @@ class CollaborationService:
             if group_id in groups
         ]
 
+    def _agent_wins_answer(
+        self, conn: sqlite3.Connection, conflict: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Agent 优先的结果：人工请求作废，不带在途清单，只回报全部相关会话。"""
+        sessions = self._conflict_session_projections(conn, conflict)
+        return {
+            "conflict": store.conflict_view(conflict),
+            "inflight": [],
+            "session": sessions[0] if sessions else None,
+            "sessions": sessions,
+        }
+
     def _conflict_answer(
         self, conn: sqlite3.Connection, conflict: dict[str, Any]
     ) -> dict[str, Any]:
+        """冲突的完整投影：全部对象的在途写入与全部相关会话。"""
+        sessions = self._conflict_session_projections(conn, conflict)
         return {
             "conflict": store.conflict_view(conflict),
             "inflight": [
                 store.write_view(write)
-                for write in store.inflight_for_object(
-                    conn, conflict["objectKind"], conflict["objectId"]
-                )
+                for write in store.inflight_for_objects(conn, conflict["objects"])
             ],
-            "session": store.session_projection(conn, conflict["agentSessionId"]),
+            "session": sessions[0] if sessions else None,
+            "sessions": sessions,
         }
 
-    def _release_conflict_hold(
+    @staticmethod
+    def _conflict_session_ids(conflict: dict[str, Any]) -> list[str]:
+        return list(
+            dict.fromkeys(
+                write["sessionId"]
+                for write in conflict["agentWrites"]
+                if write.get("sessionId")
+            )
+        )
+
+    def _conflict_session_projections(
+        self, conn: sqlite3.Connection, conflict: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        sessions = []
+        for session_id in self._conflict_session_ids(conflict):
+            projection = store.session_projection(conn, session_id)
+            if projection is not None:
+                sessions.append(projection)
+        return sessions
+
+    def _hold_conflict_sessions(
+        self,
+        conn: sqlite3.Connection,
+        conflict: dict[str, Any],
+        *,
+        reason: str,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        sessions = []
+        for session_id in self._conflict_session_ids(conflict):
+            projection = self._hold_agent_session(
+                conn, session_id, reason=reason, now=now
+            )
+            if projection is not None:
+                sessions.append(projection)
+        return sessions
+
+    def _release_conflict_holds(
         self, conn: sqlite3.Connection, conflict: dict[str, Any], at: str
     ) -> None:
-        """Agent 优先时解除本冲突造成的挂起；同会话还有其他待裁决冲突就保持挂起。"""
-        session = store.session_row(conn, conflict["agentSessionId"])
-        if session is None or session["hold_state"] != "held":
-            return
-        if not (session["hold_reason"] or "").startswith(f"冲突 {conflict['conflictId']}"):
-            return
-        others = [
-            other
-            for other in store.active_conflicts(conn, limit=500)
-            if other["agentSessionId"] == conflict["agentSessionId"]
-            and other["conflictId"] != conflict["conflictId"]
-        ]
-        if others:
-            return
-        store.release_session(conn, conflict["agentSessionId"], at)
+        """Agent 优先时解除本冲突建立的全部相关会话挂起；仍有待裁决冲突就保持挂起。
+
+        只释放挂起原因指向本冲突的占位：同一会话后来可能因另一个已经 human-wins 的
+        冲突保持挂起，那次人工优先的结果不能被当前这条 agent-wins 顺手解除。
+        """
+        prefix = f"冲突 {conflict['conflictId']}"
+        for session_id in self._conflict_session_ids(conflict):
+            session = store.session_row(conn, session_id)
+            if session is None or session["hold_state"] != "held":
+                continue
+            if not (session["hold_reason"] or "").startswith(prefix):
+                continue
+            others = [
+                other
+                for other in store.active_conflicts_for_session(conn, session_id)
+                if other["conflictId"] != conflict["conflictId"]
+            ]
+            if others:
+                continue
+            store.release_session(conn, session_id, at)
 
     def _hold_agent_session(
         self,
@@ -970,8 +1224,8 @@ class CollaborationService:
 
         子会话两种 inputId 都接受：父输入 ID（Host 从 child.register 取得）或本次
         子执行的真实 inputId；范围一律取登记的父输入，越界对象仍由调用方拒绝。
-        登记时父尚未委派（parent_input_id 为 null）的子会话，第一次写入时才固定
-        父输入范围，之后不再漂移。
+        登记时没有显式父输入的子会话保持只读：不回退到父会话「最近一条」输入，
+        必须带 parentInputId 重新登记后才能写入。
         """
         parent_input_id = session["parent_input_id"]
         parent_input: dict[str, Any] | None = None
@@ -1007,31 +1261,15 @@ class CollaborationService:
         )
 
     @staticmethod
-    def _child_parent_input(
-        conn: sqlite3.Connection, child: sqlite3.Row | None
-    ) -> dict[str, Any] | None:
-        """已登记子会话已固定的父输入；未绑定或父输入已不存在时返回 None。"""
-        if child is None or child["parent_input_id"] is None:
-            return None
-        return store.input_by_id(conn, child["parent_input_id"])
-
     def _lazy_child_parent_input(
-        self, conn: sqlite3.Connection, session: sqlite3.Row
+        conn: sqlite3.Connection, session: sqlite3.Row
     ) -> dict[str, Any]:
-        """父尚未委派时先登记的子会话：首次写入按父当前已绑定输入固定范围。"""
-        parent_session_id = session["parent_session_id"]
-        parent_input = (
-            store.latest_input_for_session(conn, parent_session_id)
-            if parent_session_id
-            else None
+        """父尚未固定输入的子会话：只读，必须带 parentInputId 重新登记后才能写入。"""
+        raise DomainError(
+            protocol.ERR_INPUT_NOT_READY,
+            "子会话还没有登记的父输入依据；请用 child.register 的 parentInputId"
+            " 固定父输入后再写入",
         )
-        if parent_input is None:
-            raise DomainError(
-                protocol.ERR_INPUT_NOT_READY,
-                "父会话还没有已绑定的输入依据；子会话当前只能只读，等父委派后再写入",
-            )
-        store.set_child_parent_input(conn, session["session_id"], parent_input["inputId"])
-        return parent_input
 
     @staticmethod
     def _object_security_id(
@@ -1097,28 +1335,16 @@ class CollaborationService:
     def _cleanup_objects(
         conn: sqlite3.Connection, payload: dict[str, Any]
     ) -> tuple[list[dict[str, str]], bool]:
-        """清理池展开：与 Core 清理命令一致（待归类池，可选按导入日过滤），按身份排序。"""
-        pool = [
-            candidate
-            for candidate in classification_store.candidates(conn)
-            if candidate["state"] in UNPROCESSED_STATES
-        ]
+        """清理池展开：与清理命令、`candidate.cleanup-pool` 共用同一选择规则。"""
         raw_date = payload.get("importDate")
         if raw_date is not None:
             if not isinstance(raw_date, str) or not raw_date.strip():
                 # 日期非法时不猜范围：让清理命令自己给出 invalid-input。
                 return [], False
-            import_date = raw_date.strip()
-            selections = classification_store.selections(conn)
-            pool = [
-                candidate
-                for candidate in pool
-                if any(
-                    entry["importDate"] == import_date
-                    for entry in selections.get(candidate["candidateId"], [])
-                )
-            ]
-        pool.sort(key=lambda candidate: candidate["securityId"])
+            import_date: str | None = raw_date.strip()
+        else:
+            import_date = None
+        pool = classification_store.cleanup_candidates(conn, import_date)
         truncated = len(pool) > MAX_WRITE_OBJECTS
         objects = [
             {"kind": "candidate", "id": candidate["candidateId"]}
@@ -1128,10 +1354,14 @@ class CollaborationService:
 
     @staticmethod
     def _human_summary(
-        command: str, entry: dict[str, str], *, truncated: bool = False
+        command: str, objects: list[dict[str, str]], *, truncated: bool = False
     ) -> str:
         action = _HUMAN_ACTIONS.get(command, command)
-        summary = f"{action}：{entry['kind']} {entry['id']}"
+        if len(objects) == 1:
+            summary = f"{action}：{objects[0]['kind']} {objects[0]['id']}"
+        else:
+            first = objects[0]
+            summary = f"{action}：{len(objects)} 个对象（{first['kind']} {first['id']} 等）"
         if truncated:
             summary += f"（前 {MAX_WRITE_OBJECTS} 个对象）"
         return summary

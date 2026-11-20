@@ -24,7 +24,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 只返回本次范围内的结果。 |
-| 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做。 |
+| 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
 `revision` 是写入的乐观版本。看不到它就不要提交写入。
 
@@ -44,7 +44,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 
 - 结果是 `committed`：按回执里的真实字段回答用户（状态、版本、组、下一步），不要复述参数。
 - 传输失败、超时或结果未知：先用 `dailyscreen_read` `kind: "receipt"` + 原 `requestId` 读回执。
-- 读不到回执才用**同一个** `requestId` 重试；换身份重试会变成另一次业务写入。
+- 读不到回执才用**同一个** `requestId` 重试；换身份重试会变成另一次业务写入。回执只在本会话、本次固定输入内可读；跨会话或同一会话的另一条输入会返回 `out-of-scope`。
 
 ## 歧义与冲突
 

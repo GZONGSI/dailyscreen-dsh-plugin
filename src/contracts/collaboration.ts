@@ -153,11 +153,23 @@ export type ConflictState = 'pending' | 'agent-wins' | 'awaiting-agent' | 'human
 
 export type ConflictChoice = 'agent' | 'human'
 
+/** 冲突里的一条 Agent 写入引用；一次人工动作可能同时撞上多条。 */
+export interface CollaborationAgentWrite {
+  requestId: string
+  sessionId: string
+  inputId: string
+  toolCallId: string | null
+}
+
 /** 人工动作与同对象在途 Agent 写入相撞时的待裁决请求。 */
 export interface CollaborationConflict {
   conflictId: string
   objectKind: string
   objectId: string
+  /** 本次人工动作涉及的全部业务对象；旧 Core 可能只给主对象。 */
+  objects: WriteObjectRef[]
+  /** 同一对象上仍在途的全部 Agent 写入；第一项与 `agentWriteRequestId` 一致。 */
+  agentWrites: CollaborationAgentWrite[]
   agentSessionId: string
   agentWriteRequestId: string
   agentInputId: string
@@ -177,6 +189,11 @@ export interface CollaborationOverview {
   sessions: CollaborationSession[]
   conflicts: CollaborationConflict[]
   writes: CollaborationWrite[]
+  /**
+   * 业务事实版本：回执数量 + 最新回执行。工作台轮询用它发现两次轮询之间提交的写入，
+   * 不能只看冲突/在途数量（已结算的写入不会留在 writes 里）。旧 Core 缺失时报空串。
+   */
+  factsRevision: string
   /** 可用 Session 选择列表（由 Host 从宿主会话目录读取，见 /collaboration/sessions）。 */
 }
 
@@ -224,7 +241,10 @@ export interface CollaborationHoldResult {
 export interface CollaborationConflictResult {
   conflict: CollaborationConflict
   inflight?: CollaborationWrite[]
+  /** 主会话（`agentSessionId` 对应的那条）；多会话冲突时取 `sessions` 的全部。 */
   session: CollaborationSession | null
+  /** 本次裁决涉及的全部会话；旧 Core 只给 `session` 时 Host 回退成一条。 */
+  sessions?: CollaborationSession[]
   receipt?: DomainReceiptEnvelope
 }
 
@@ -327,6 +347,11 @@ export interface ChildRegisterRequest {
   runId: string
   provider: string
   local: boolean
+  /**
+   * 父会话当时正在执行的那条输入（不是“最近一条”）。父还没有活动输入时省略；
+   * 父绑定后再补登记时带上真实值。
+   */
+  parentInputId?: string | null
 }
 
 export interface ChildRegisterResult {
@@ -348,6 +373,8 @@ export interface ChooseConflictResult {
   inflight: CollaborationWrite[]
   /** 选择人工优先时，相关会话已被 Core 置为挂起；Host 负责原生暂停。 */
   session: CollaborationSession | null
+  /** 多对象冲突涉及的全部会话；旧 Core 只给 session。 */
+  sessions?: CollaborationSession[]
 }
 
 export interface CommitConflictRequest {
@@ -357,6 +384,8 @@ export interface CommitConflictRequest {
 export interface CommitConflictResult {
   conflict: CollaborationConflict
   session: CollaborationSession
+  /** 多对象冲突涉及的全部会话；旧 Core 只给 session。 */
+  sessions?: CollaborationSession[]
   /** 人工动作的真实回执；提交失败时不返回（冲突停在 awaiting-agent 并说明原因）。 */
   receipt: {
     requestId: string

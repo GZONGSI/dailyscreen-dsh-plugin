@@ -19,6 +19,7 @@ READ_KINDS = (
     "import.draft",
     "candidate.queue",
     "candidate.detail",
+    "candidate.cleanup-pool",
     "observation.groups",
     "observation.view",
     "security.search",

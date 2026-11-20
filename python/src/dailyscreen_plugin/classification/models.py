@@ -66,6 +66,8 @@ DEFAULT_SORT = {"column": "queue", "direction": "asc"}
 
 #: 一次批量动作最多涉及的候选数；与 TS 侧 `MAX_CANDIDATE_ACTION_ITEMS` 一致。
 MAX_CANDIDATE_ACTION_ITEMS = 500
+#: `candidate.cleanup-pool` 一次最多返回的候选数；与写入对象上限（500）一致。
+MAX_CLEANUP_POOL_ROWS = 500
 #: 搜索词上限；与 TS 侧 `MAX_CANDIDATE_SEARCH_CHARS` 一致。
 MAX_CANDIDATE_SEARCH_CHARS = 100
 #: 一次队列读取最多装配的行数（个人数据规模下的明确上限）。

@@ -1,4 +1,4 @@
-# Lite 行情与数据页复用来源
+# Lite 复用来源：行情、数据页与协作
 
 本票的 Market 模块与个股图表、数据中心交互按 Lite 当前生产链提取。Lite 本机
 `HEAD` 为 `0251153802023fa067bf01bc3c151af2f7185571`，但工作树在设计时已有 40 项
@@ -45,3 +45,47 @@ venv、node_modules 或数据库，只按业务语义重写并保留接口差异
   React 组件按 DSH 主题与同源路由重写，图表库随插件 client 打包。
 - 首轮不迁入 Lite 的完整 Agent 装配、旧 schema 迁移、`DataWorkspace` 中的研究/成果
   模块；统计只保留本票定义的区间指标。
+
+## 协作与原生接线（工单 05）
+
+工单 05 的协作语义参考 Lite 的冲突、输入上下文与原生控制实现，并在 DSH 公开扩展点上重写。
+Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作树在
+`backend/src/dailyscreen_lite/agent/native.py`、`agent/service.py`、`app/routes/agent.py`、
+`agent/native-bundle/src/index.ts`、`agent/native-host/profile.patch.yml` 有未提交修改，
+因此下表用**实际读取到的文件内容**的 SHA-256 固定参考版本（2026-11-20 读取），
+不以 HEAD 代表这些文件的内容。
+
+| Lite 文件（相对 `dailyscreenlite-main/`） | SHA-256 | 参考内容 |
+| --- | --- | --- |
+| `backend/src/dailyscreen_lite/agent/conflicts.py` | `6fa2b47753a3083f038dae6e293fa5bff02ac5281f97810f25edcb4355d75810` | 人工/Agent 同对象冲突的登记、两种选择与收尾语义 |
+| `backend/src/dailyscreen_lite/agent/native_control.py` | `d8560ca6fb871e8e4049c20264d4442fcd0156fc224cbe62c9aa2519131caf0f` | 持久挂起、显式继续、原生命令与队列保持 |
+| `backend/src/dailyscreen_lite/agent/context.py` | `01e20b71b19e2db81e2517eb09632ab1c588dd9c46503e639e4c571c55fbb893` | 每条任务的固定输入范围与只读投影 |
+| `backend/src/dailyscreen_lite/agent/native.py` | `d90730ad0272795c22468b57244c5a64ad966b8c2c1ef7db699eb6c2a67038cb` | 原生会话事件、暂停/停止/继续接线 |
+| `backend/src/dailyscreen_lite/agent/service.py` | `a0f48c29184642e7bb64f6929b5c9392f27696f988d08f1aeaa9e88c2cc203bc` | 任务/输入/执行状态与领域调用边界的研究输入 |
+| `backend/src/dailyscreen_lite/app/routes/agent.py` | `0fb6467419b1a2cc8b63e8769e93b956fc4b8432bd1c69f5b4176599c2336ec3` | 人工入口与冲突/回执的 HTTP 行为 |
+| `agent/native-bundle/src/index.ts` | `221e0a9f966f4d21965a4273d1e543a2156d96aac534e8b299a7e6209133669b` | 工具注册、条件可见性与原生客户端接线 |
+| `agent/native-host/profile.patch.yml` | `9c3ab310d4a5ac84bc4c21a8e09bfa87ed996f940b744b4b411d7d3aadb0ed4f` | 原生宿主 Profile 补丁与入口声明 |
+
+提取位置：`python/src/dailyscreen_plugin/collaboration/`、`src/host/collaboration.ts`、
+`src/host/collaboration-hold.ts`、`src/host/collaboration-tools.ts`、
+`src/client/collaboration.tsx`、`skills/dailyscreen-collaboration/SKILL.md`。
+
+### 保留
+
+- 冲突只对「已领取且尚未结算」的同对象写入成立；人工请求保存精确内容；人工优先等在途
+  结算后按最新事实重新校验并经同一命令提交；已提交事实不回滚。
+- 「Agent 优先继续 / 人工优先暂停」两种产品选择，以及裁决待定期间拦住相关对象的新写入。
+- 手动挂起是持久意图，原生队列保留，只有显式继续才解除；刷新与重启不解除。
+- 输入受理时固定对象范围与授权快照；子代理只取父输入的受限子集并记录实际执行者。
+- 父子关系从实际原生事件登记，任务/回合/队列本身继续由宿主管理。
+
+### 差异
+
+- 请求身份按本仓库架构规则处理：同 `requestId` 同内容重放、不同内容返回
+  `request-conflict`。没有照搬 Lite 在 pending 冲突上按新请求改写（retarget）的做法。
+- 原生控制换成 DSH 公开的 `cancel(keepInbox)`、`whenIdle()` 与 `runMaintenance()`；
+  不复制 Lite 的 task/turn/control 表、`NativeControl` 类与完整 native bundle。
+- 冲突行保存一次人工请求涉及的全部对象与全部在途写入，而不是只保留一个对象；
+  这是本插件对批量动作的明确扩展。
+- 不迁入 `AgentService`、任务/回合历史表和 Lite 的完整 Agent 装配；插件运行时不引用
+  Lite 的源码、venv、node_modules 或数据库。

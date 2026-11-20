@@ -454,16 +454,29 @@ export async function fetchCollaborationOverview(): Promise<CollaborationOvervie
   ) {
     throw new ApiFailure(0, 'invalid-result', '协作状态的结构不完整，请重新读取')
   }
-  return body
+  // 旧 Core 不带事实版本：回空串，轮询仍按原有计数比较，不把缺失当结构错误。
+  return {
+    ...body,
+    factsRevision: typeof body.factsRevision === 'string' ? body.factsRevision : '',
+  }
 }
 
-/** 登记一次对象交付；草稿正文由 Host 生成，浏览器负责把它填进原生草稿。 */
-export async function deliverToSession(input: DeliveryRequest): Promise<CollaborationDeliverResult> {
+/**
+ * 登记一次对象交付；草稿正文由 Host 生成，浏览器负责把它填进原生草稿。
+ * `requestId` 是这次交付的幂等身份：失败重试必须沿用同一个值，否则会重复登记。
+ */
+export async function deliverToSession(
+  input: DeliveryRequest,
+  requestId?: string,
+): Promise<CollaborationDeliverResult> {
+  const payload = requestId === undefined || requestId === ''
+    ? input
+    : { ...input, requestId }
   const body = await readJson<CollaborationDeliverResult>(
     await request('/collaboration/deliver', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
+      body: JSON.stringify(payload),
     }),
     '/collaboration/deliver',
   )
@@ -534,10 +547,12 @@ export async function chooseCollaborationConflict(
     throw new ApiFailure(0, 'invalid-result', '冲突裁决结果的结构不完整，请刷新协作状态核对')
   }
   const receipt = readReceiptEnvelope(body.receipt)
+  const sessions = readConflictSessions(body.sessions, body.session)
   return {
     conflict: body.conflict,
     inflight: Array.isArray(body.inflight) ? body.inflight : [],
-    session: readConflictSession(body.session),
+    session: readConflictSession(body.session) ?? sessions[0] ?? null,
+    ...(sessions.length === 0 ? {} : { sessions }),
     ...(receipt === undefined ? {} : { receipt }),
   }
 }
@@ -546,6 +561,23 @@ function readConflictSession(value: unknown): CollaborationSession | null {
   if (typeof value !== 'object' || value === null) return null
   const row = value as Partial<CollaborationSession>
   return typeof row.sessionId === 'string' ? row as CollaborationSession : null
+}
+
+/** choose/commit 的多会话结果；旧 Host 只给 session 时回退成一条。 */
+function readConflictSessions(value: unknown, fallback: unknown): CollaborationSession[] {
+  const sessions: CollaborationSession[] = []
+  const seen = new Set<string>()
+  for (const entry of Array.isArray(value) ? value : []) {
+    const session = readConflictSession(entry)
+    if (session === null || seen.has(session.sessionId)) continue
+    seen.add(session.sessionId)
+    sessions.push(session)
+  }
+  if (sessions.length === 0) {
+    const single = readConflictSession(fallback)
+    if (single !== null) sessions.push(single)
+  }
+  return sessions
 }
 
 function readReceiptEnvelope(value: unknown): DomainReceiptEnvelope | undefined {
@@ -574,14 +606,17 @@ export async function commitCollaborationConflict(conflictId: string): Promise<C
     }),
     '/collaboration/conflict',
   )
-  if (typeof body?.conflict?.conflictId !== 'string' || typeof body?.session?.sessionId !== 'string') {
+  const sessions = readConflictSessions(body.sessions, body.session)
+  const session = readConflictSession(body.session) ?? sessions[0] ?? null
+  if (typeof body?.conflict?.conflictId !== 'string' || session === null) {
     throw new ApiFailure(0, 'invalid-result', '人工提交结果的结构不完整，请刷新协作状态核对')
   }
   const receipt = readReceiptEnvelope(body.receipt)
   return {
     conflict: body.conflict,
     inflight: Array.isArray(body.inflight) ? body.inflight : [],
-    session: body.session,
+    session,
+    ...(sessions.length === 0 ? {} : { sessions }),
     ...(receipt === undefined ? {} : { receipt }),
   }
 }

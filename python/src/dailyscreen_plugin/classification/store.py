@@ -11,6 +11,8 @@ import json
 import sqlite3
 from typing import Any
 
+from .models import UNPROCESSED_STATES
+
 _CANDIDATE_COLUMNS = (
     "candidate_id, security_id, state, queue_order, first_seen_at,"
     " last_action_at, action_result, viewed_at, revision"
@@ -37,6 +39,30 @@ def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         f"SELECT {_CANDIDATE_COLUMNS} FROM candidates ORDER BY queue_order ASC, security_id ASC"
     ).fetchall()
     return [_to_candidate(row) for row in rows]
+
+
+def cleanup_candidates(
+    conn: sqlite3.Connection, import_date: str | None = None
+) -> list[dict[str, Any]]:
+    """清理池对象的唯一选择规则：待归类（pending/later），按 securityId 排序。
+
+    指定导入日时只保留当天进入过每日入选的候选（`daily_selections`）；清理命令、
+    `candidate.cleanup-pool` 只读与协作冲突展开都调用这一处，避免三处各写一套
+    排序/过滤而在「读到的池」与「实际清掉的池」之间漂移。
+    """
+    pool = [candidate for candidate in candidates(conn) if candidate["state"] in UNPROCESSED_STATES]
+    if import_date is not None:
+        selection_map = selections(conn)
+        pool = [
+            candidate
+            for candidate in pool
+            if any(
+                entry["importDate"] == import_date
+                for entry in selection_map.get(candidate["candidateId"], [])
+            )
+        ]
+    pool.sort(key=lambda candidate: candidate["securityId"])
+    return pool
 
 
 def observed_ids(conn: sqlite3.Connection) -> set[str]:

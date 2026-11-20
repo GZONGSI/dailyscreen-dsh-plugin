@@ -25,6 +25,7 @@ from .classification.service import (
     COMMAND_NAVIGATE as CANDIDATE_NAVIGATE,
     COMMAND_RESTART as CANDIDATE_RESTART,
     COMMAND_VIEW as CANDIDATE_VIEW,
+    READ_CLEANUP_POOL as CANDIDATE_CLEANUP_POOL,
     ClassificationService,
 )
 from .collaboration.service import (
@@ -209,6 +210,9 @@ class Core:
         self.collaboration = CollaborationService(
             self.storage, clock=self._clock, run_command=self._run_command
         )
+        # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
+        # 无回执=未提交），已提交的领域事实不会被回滚。
+        self.collaboration.reconcile_writes()
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -243,7 +247,10 @@ class Core:
             COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
             COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
             COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
-            COLLAB_WRITE_BEGIN: CommandSpec(handler=self._command_collaboration_write_begin),
+            COLLAB_WRITE_BEGIN: CommandSpec(
+                handler=self._command_collaboration_write_begin,
+                identity=self.collaboration.verify_begin_identity,
+            ),
             COLLAB_WRITE_SETTLE: CommandSpec(handler=self._command_collaboration_write_settle),
             COLLAB_HOLD: CommandSpec(handler=self._command_collaboration_hold),
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
@@ -267,6 +274,8 @@ class Core:
             return self.drafts.read()
         if kind == "candidate.queue":
             return self.classification.read_queue(payload)
+        if kind == CANDIDATE_CLEANUP_POOL:
+            return self.classification.read_cleanup_pool(payload)
         if kind == "candidate.detail":
             return self.classification.read_detail(payload)
         if kind == "observation.groups":
@@ -370,6 +379,7 @@ class Core:
                 session_id=actor_context.session_id,
                 command_name=name,
                 payload=payload,
+                fingerprint=digest,
                 now=now,
             )
             if conflict is not None:
@@ -391,12 +401,11 @@ class Core:
         now: datetime,
         *,
         digest: str | None = None,
-        verify: bool = True,
     ) -> dict[str, Any]:
         """执行命令并返回 execute 形状的结果；可被协作收尾在既有事务里重放。
 
-        `verify=False` 只用于「回执已经存在、按原身份读回」的恢复路径：收尾刷新过
-        的载荷可能与首次提交的指纹不同，重比会把已提交的事实误判成换内容。
+        `digest` 允许收尾方按人工请求的原始身份记回执：它可能刷新过
+        `expectedRevision`/`expectedGroups` 再执行，但仍然是同一次请求。
         """
         spec = self._commands.get(name)
         if spec is None:
@@ -404,10 +413,7 @@ class Core:
         digest = digest if digest is not None else request_fingerprint(actor_id, name, payload)
         existing = self.storage.get_receipt(request_id)
         if existing is not None:
-            if verify:
-                self._verify(request_id, existing, spec, actor_id, digest, payload)
-            else:
-                self._assert_same_actor(request_id, existing, actor_id)
+            self._verify(request_id, existing, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
         request = CommandRequest(

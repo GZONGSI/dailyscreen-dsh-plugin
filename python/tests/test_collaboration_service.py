@@ -185,12 +185,12 @@ class CollaborationTestBase(ClassificationTestBase):
 
 
 class SchemaTest(unittest.TestCase):
-    def test_schema_v12_creates_collaboration_tables(self) -> None:
+    def test_schema_v13_creates_collaboration_tables_and_identity_columns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(Path(tmp) / "data", catalog=CATALOG)
             try:
-                self.assertEqual(SCHEMA_VERSION, 12)
-                self.assertEqual(core.schema_version, 12)
+                self.assertEqual(SCHEMA_VERSION, 13)
+                self.assertEqual(core.schema_version, 13)
                 tables = {
                     row[0]
                     for row in core.storage.connection.execute(
@@ -237,6 +237,9 @@ class SchemaTest(unittest.TestCase):
                 }
                 self.assertIn("human_input_json", conflict_columns)
                 self.assertIn("human_actor_id", conflict_columns)
+                self.assertIn("human_fingerprint", conflict_columns)
+                self.assertIn("objects_json", conflict_columns)
+                self.assertIn("agent_writes_json", conflict_columns)
             finally:
                 core.close()
 
@@ -499,6 +502,92 @@ class WriteTest(CollaborationTestBase):
         self.assertEqual(failed["state"], "failed")
         self.assertRegex(failed["settledAt"], r"Z$")
 
+    def test_begin_retry_ignores_tool_call_id_but_checks_content(self) -> None:
+        """同一次领域写入换工具调用重试读回同一条；换会话/输入/对象仍是 request-conflict。"""
+        _, input_row = self.deliver_bind(security_ids=("000001.SZ", "600000.SH"))
+        input_id = input_row["inputId"]
+        objects = [{"kind": "candidate", "id": "000001.SZ"}]
+        first = self.begin(
+            "domain-retry",
+            "session-a",
+            input_id,
+            objects,
+            request_id="begin-retry-1",
+            tool_call_id="call-old",
+        )["write"]
+        self.assertEqual(first["toolCallId"], "call-old")
+
+        # 同一外层 requestId（命中既有回执）换 toolCallId：身份回调忽略工具调用。
+        replay = self.begin(
+            "domain-retry",
+            "session-a",
+            input_id,
+            objects,
+            request_id="begin-retry-1",
+            tool_call_id="call-new",
+        )["write"]
+        self.assertEqual(replay, first)
+
+        # 换外层 requestId 与 toolCallId：写入行比较也忽略工具调用。
+        again = self.begin(
+            "domain-retry",
+            "session-a",
+            input_id,
+            objects,
+            request_id="begin-retry-2",
+            tool_call_id="call-newer",
+        )["write"]
+        self.assertEqual(again["requestId"], "domain-retry")
+        self.assertEqual(again["toolCallId"], "call-old")
+
+        with self.assertRaises(CoreError) as changed_objects:
+            self.begin(
+                "domain-retry",
+                "session-a",
+                input_id,
+                [{"kind": "candidate", "id": "600000.SH"}],
+                request_id="begin-retry-3",
+            )
+        self.assertEqual(changed_objects.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        # 同一外层 requestId 换对象：由 CommandSpec.identity 拒绝，不重写写入行。
+        with self.assertRaises(CoreError) as changed_objects_replay:
+            self.begin(
+                "domain-retry",
+                "session-a",
+                input_id,
+                [{"kind": "candidate", "id": "600000.SH"}],
+                request_id="begin-retry-1",
+            )
+        self.assertEqual(changed_objects_replay.exception.code, protocol.ERR_REQUEST_CONFLICT)
+
+        second_delivery = self.deliver(session_id="session-a", security_ids=("000001.SZ",))
+        second_input = self.bind(
+            "session-a", second_delivery["delivery"]["token"], "msg-2"
+        )["input"]
+        with self.assertRaises(CoreError) as changed_input:
+            self.begin(
+                "domain-retry",
+                "session-a",
+                second_input["inputId"],
+                objects,
+                request_id="begin-retry-4",
+            )
+        self.assertEqual(changed_input.exception.code, protocol.ERR_REQUEST_CONFLICT)
+
+        _, other_input = self.deliver_bind(session_id="session-b")
+        with self.assertRaises(CoreError) as changed_session:
+            self.begin(
+                "domain-retry",
+                "session-b",
+                other_input["inputId"],
+                objects,
+                request_id="begin-retry-5",
+            )
+        self.assertEqual(changed_session.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        self.assertEqual(
+            self.session_read("session-a")["writes"][0]["toolCallId"], "call-old"
+        )
+
     def test_begin_accepts_up_to_500_objects(self) -> None:
         """一次写入的对象上限与工具 schema/交付范围一致（500）。"""
         securities = [
@@ -646,28 +735,31 @@ class ChildScopeTest(CollaborationTestBase):
         self,
         parent_session_id: str = "session-a",
         child_session_id: str = "session-child",
+        *,
+        parent_input_id: str | None = None,
         **payload,
     ) -> dict:
-        return self.command(
-            "collaboration.child.register",
-            {
-                "parentSessionId": parent_session_id,
-                "childSessionId": child_session_id,
-                "runId": payload.get("runId", "run-1"),
-                "provider": payload.get("provider", "dsh-subagent"),
-                "local": payload.get("local", True),
-            },
-        )
+        body: dict = {
+            "parentSessionId": parent_session_id,
+            "childSessionId": child_session_id,
+            "runId": payload.get("runId", "run-1"),
+            "provider": payload.get("provider", "dsh-subagent"),
+            "local": payload.get("local", True),
+        }
+        if parent_input_id is not None:
+            body["parentInputId"] = parent_input_id
+        return self.command("collaboration.child.register", body)
 
     def test_registered_child_writes_only_within_parent_scope(self) -> None:
         _, input_row = self.deliver_bind(
             security_ids=("000001.SZ", "600000.SH")
         )
-        registered = self.register_child()
+        registered = self.register_child(parent_input_id=input_row["inputId"])
         child = registered["session"]
         self.assertEqual(child["sessionId"], "session-child")
         self.assertEqual(child["parentSessionId"], "session-a")
         self.assertEqual(registered["parentInputId"], input_row["inputId"])
+        self.assertEqual(registered["scope"], input_row["scope"])
 
         accepted = self.begin(
             "child-write-1", "session-child", "child-input-1",
@@ -687,7 +779,7 @@ class ChildScopeTest(CollaborationTestBase):
     def test_child_can_begin_with_parent_input_id(self) -> None:
         """Host 可以把 child.register 返回的 parentInputId 直接作为子会话 begin 的 inputId。"""
         _, input_row = self.deliver_bind(security_ids=("000001.SZ", "600000.SH"))
-        registered = self.register_child()
+        registered = self.register_child(parent_input_id=input_row["inputId"])
         self.assertEqual(registered["scope"], input_row["scope"])
         parent_input_id = registered["parentInputId"]
         self.assertEqual(parent_input_id, input_row["inputId"])
@@ -719,7 +811,7 @@ class ChildScopeTest(CollaborationTestBase):
             )
         self.assertEqual(caught.exception.code, protocol.ERR_SESSION_NOT_LINKED)
 
-    def test_child_can_register_before_parent_delegation_then_get_scope(self) -> None:
+    def test_child_register_fixes_parent_input_and_null_can_upgrade(self) -> None:
         delivered = self.deliver(session_id="session-a")
         first = self.register_child()
         self.assertIsNone(first["parentInputId"])
@@ -735,8 +827,15 @@ class ChildScopeTest(CollaborationTestBase):
         self.assertEqual(no_scope.exception.code, protocol.ERR_INPUT_NOT_READY)
 
         bound = self.bind("session-a", delivered["delivery"]["token"], "msg-1")
-        # 父委派后再次登记：同一子会话固定到父输入，返回 scope 与 parentInputId。
-        reregistered = self.register_child()
+        # 父委派后必须带 parentInputId 重新登记：不回退到「父最近一条输入」。
+        with self.assertRaises(CoreError) as still_read_only:
+            self.begin(
+                "child-still-lazy", "session-child", "child-input-1",
+                [{"kind": "candidate", "id": "000001.SZ"}],
+            )
+        self.assertEqual(still_read_only.exception.code, protocol.ERR_INPUT_NOT_READY)
+
+        reregistered = self.register_child(parent_input_id=bound["input"]["inputId"])
         self.assertEqual(reregistered["parentInputId"], bound["input"]["inputId"])
         self.assertEqual(reregistered["scope"], bound["input"]["scope"])
         write = self.begin(
@@ -751,31 +850,108 @@ class ChildScopeTest(CollaborationTestBase):
             self.register_child(parent_session_id="session-b", child_session_id="session-child")
         self.assertEqual(other_parent.exception.code, protocol.ERR_CONFLICT_STATE)
 
-    def test_child_registered_before_delegation_can_begin_after_parent_binds(self) -> None:
-        """未重新登记时，第一次真实写入按父当前已绑定输入固定范围，之后不再漂移。"""
+    def test_child_without_parent_input_is_read_only_after_parent_binds(self) -> None:
+        """父委派不会替子会话猜范围：未重新登记时写入是 input-not-ready。"""
         delivered = self.deliver(session_id="session-a")
         first = self.register_child()
         self.assertIsNone(first["parentInputId"])
-        bound = self.bind("session-a", delivered["delivery"]["token"], "msg-1")
+        self.bind("session-a", delivered["delivery"]["token"], "msg-1")
 
+        with self.assertRaises(CoreError) as no_scope:
+            self.begin(
+                "child-lazy-write", "session-child", "child-real-input",
+                [{"kind": "candidate", "id": "000001.SZ"}],
+            )
+        self.assertEqual(no_scope.exception.code, protocol.ERR_INPUT_NOT_READY)
+        self.assertIn("parentInputId", no_scope.exception.message)
+
+        bound = self.session_read("session-a")["inputs"][0]
+        registered = self.register_child(parent_input_id=bound["inputId"])
+        self.assertEqual(registered["parentInputId"], bound["inputId"])
         write = self.begin(
-            "child-lazy-write", "session-child", "child-real-input",
+            "child-lazy-write-fixed", "session-child", "child-real-input",
             [{"kind": "candidate", "id": "000001.SZ"}],
         )["write"]
         self.assertEqual(write["inputId"], "child-real-input")
+
+    def test_child_register_rejects_foreign_and_changed_parent_input(self) -> None:
+        delivered, input_row = self.deliver_bind(
+            security_ids=("000001.SZ", "600000.SH")
+        )
+        _, other_input = self.deliver_bind(session_id="session-b")
+
+        with self.assertRaises(CoreError) as foreign:
+            self.register_child(parent_input_id=other_input["inputId"])
+        self.assertEqual(foreign.exception.code, protocol.ERR_INPUT_MISSING)
+
+        fixed = self.register_child(parent_input_id=input_row["inputId"])
+        self.assertEqual(fixed["parentInputId"], input_row["inputId"])
+        again = self.register_child(parent_input_id=input_row["inputId"])
+        self.assertEqual(again["parentInputId"], input_row["inputId"])
+        self.assertEqual(again["scope"], fixed["scope"])
+
+        second = self.deliver(session_id="session-a")
+        second_input = self.bind(
+            "session-a", second["delivery"]["token"], "msg-2"
+        )["input"]
+        with self.assertRaises(CoreError) as changed:
+            self.register_child(parent_input_id=second_input["inputId"])
+        self.assertEqual(changed.exception.code, protocol.ERR_CONFLICT_STATE)
+
+    def test_nested_child_accepts_parents_registered_parent_input(self) -> None:
+        _, root_input = self.deliver_bind(security_ids=("000001.SZ", "600000.SH"))
+        middle = self.register_child(
+            parent_session_id="session-a",
+            child_session_id="session-middle",
+            parent_input_id=root_input["inputId"],
+        )
+        self.assertEqual(middle["parentInputId"], root_input["inputId"])
+
+        leaf = self.register_child(
+            parent_session_id="session-middle",
+            child_session_id="session-leaf",
+            parent_input_id=root_input["inputId"],
+        )
+        self.assertEqual(leaf["parentInputId"], root_input["inputId"])
+        self.assertEqual(leaf["scope"], root_input["scope"])
+
+        write = self.begin(
+            "leaf-write", "session-leaf", "leaf-input-1",
+            [{"kind": "candidate", "id": "600000.SH"}],
+        )["write"]
+        self.assertEqual(write["sessionId"], "session-leaf")
         with self.assertRaises(CoreError) as outside:
             self.begin(
-                "child-lazy-outside", "session-child", "child-real-input",
+                "leaf-outside", "session-leaf", "leaf-input-1",
                 [{"kind": "candidate", "id": "600519.SH"}],
             )
         self.assertEqual(outside.exception.code, protocol.ERR_OUT_OF_SCOPE)
 
-        again = self.register_child()
-        self.assertEqual(again["parentInputId"], bound["input"]["inputId"])
+        with self.assertRaises(CoreError) as foreign:
+            self.register_child(
+                parent_session_id="session-middle",
+                child_session_id="session-leaf-2",
+                parent_input_id="input-unknown",
+            )
+        self.assertEqual(foreign.exception.code, protocol.ERR_INPUT_MISSING)
+
+        with self.assertRaises(CoreError) as changed:
+            self.register_child(
+                parent_session_id="session-middle",
+                child_session_id="session-leaf",
+                parent_input_id="input-unknown",
+            )
+        self.assertEqual(changed.exception.code, protocol.ERR_CONFLICT_STATE)
 
 
 class RestartTest(CollaborationTestBase):
-    def test_collaboration_facts_survive_restart(self) -> None:
+    def _settle_note(self, request_id: str) -> str | None:
+        row = self.core.storage.connection.execute(
+            "SELECT settle_note FROM collab_writes WHERE request_id = ?", (request_id,)
+        ).fetchone()
+        return None if row is None else row["settle_note"]
+
+    def test_collaboration_facts_survive_restart_and_unexecuted_write_fails(self) -> None:
         delivered, input_row = self.deliver_bind(security_ids=("000001.SZ", "600000.SH"))
         write = self.begin(
             "restart-write", "session-a", input_row["inputId"],
@@ -791,17 +967,69 @@ class RestartTest(CollaborationTestBase):
         self.assertEqual(len(read["deliveries"]), 1)
         self.assertEqual(read["deliveries"][0]["deliveryId"], delivered["delivery"]["deliveryId"])
         self.assertEqual(read["writes"][0]["requestId"], write["requestId"])
-        self.assertEqual(read["writes"][0]["state"], "inflight")
+        # 领域命令没有执行：重启核对按未提交结算，不能继续拦住人工操作。
+        self.assertEqual(read["writes"][0]["state"], "failed")
+        self.assertIn("重启核对", self._settle_note("restart-write") or "")
         self.assertEqual(read["inputs"][0]["inputId"], input_row["inputId"])
-
-        settled = self.settle("restart-write")["write"]
-        self.assertEqual(settled["state"], "committed")
         self.assertEqual(self.overview()["writes"], [])
 
         rebound = self.bind(
             "session-a", delivered["delivery"]["token"], "msg-1", request_id="bind-after-restart"
         )
         self.assertEqual(rebound["input"]["inputId"], input_row["inputId"])
+
+    def test_reconcile_marks_committed_write_and_allows_human_write(self) -> None:
+        _, input_row = self.deliver_bind(security_ids=("000001.SZ",))
+        self.begin(
+            "restart-committed", "session-a", input_row["inputId"],
+            [{"kind": "candidate", "id": "000001.SZ"}],
+        )
+        agent_receipt = self.execute_as(
+            self.agent_actor("session-a", input_row["inputId"]),
+            "candidate.act",
+            {"action": "later", "items": [{"candidateId": "000001.SZ", "expectedRevision": 0}]},
+            "restart-committed",
+        )
+        self.assertEqual(agent_receipt["status"], "committed")
+
+        self.restart()
+
+        write = self.session_read("session-a")["writes"][0]
+        self.assertEqual(write["state"], "committed")
+        self.assertRegex(write["settledAt"], r"Z$")
+        self.assertIn("重启核对", self._settle_note("restart-committed") or "")
+
+        # 已提交的领域事实不再是在途写入：人工写入直接提交，不登记冲突。
+        human = self.execute_as(
+            self.human_actor(),
+            "candidate.act",
+            {"action": "dismiss", "items": [{"candidateId": "000001.SZ", "expectedRevision": 1}]},
+            "human-after-restart",
+        )
+        self.assertEqual(human["status"], "committed")
+        self.assertEqual(human["result"]["results"][0]["state"], "dismissed")
+        self.assertEqual(self.overview()["conflicts"], [])
+
+
+class FactsRevisionTest(CollaborationTestBase):
+    def test_facts_revision_advances_with_commits_and_holds_on_reads(self) -> None:
+        first = self.overview()["factsRevision"]
+        self.assertRegex(first, r"^\d+:\d+$")
+        for _ in range(2):
+            self.assertEqual(self.overview()["factsRevision"], first)
+        self.core.read("candidate.queue")
+        self.core.read("collaboration.conflicts")
+        self.core.read("system.status")
+        self.assertEqual(self.overview()["factsRevision"], first)
+
+        self.deliver(session_id="session-a")
+
+        after = self.overview()["factsRevision"]
+        self.assertNotEqual(after, first)
+        count, latest = (int(part) for part in after.split(":"))
+        self.assertEqual(count, self.core.read("system.status")["receipts"])
+        self.assertEqual(latest, count)
+        self.assertEqual(self.overview()["factsRevision"], after)
 
 
 if __name__ == "__main__":

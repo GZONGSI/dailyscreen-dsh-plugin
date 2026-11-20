@@ -31,7 +31,8 @@ _WRITE_COLUMNS = (
 _CONFLICT_COLUMNS = (
     "conflict_id, object_kind, object_id, agent_session_id, agent_write_request_id,"
     " agent_input_id, agent_tool_call_id, human_request_id, human_actor_id, human_command,"
-    " human_input_json, human_summary, state, created_at, decided_at, note"
+    " human_input_json, human_fingerprint, objects_json, agent_writes_json, human_summary,"
+    " state, created_at, decided_at, note"
 )
 
 
@@ -89,16 +90,6 @@ def set_child_link(
         "UPDATE collab_sessions SET parent_session_id = ?, parent_input_id = ?,"
         " run_id = ?, provider = ?, local = ? WHERE session_id = ?",
         (parent_session_id, parent_input_id, run_id, provider, 1 if local else 0, session_id),
-    )
-
-
-def set_child_parent_input(
-    conn: sqlite3.Connection, session_id: str, parent_input_id: str
-) -> None:
-    """父未委派时先登记的子会话，在第一次真实写入时固定父输入范围。"""
-    conn.execute(
-        "UPDATE collab_sessions SET parent_input_id = ? WHERE session_id = ?",
-        (parent_input_id, session_id),
     )
 
 
@@ -161,12 +152,7 @@ def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
             "SELECT COUNT(*) FROM collab_writes WHERE session_id = ? AND state = 'inflight'",
             (session_id,),
         ),
-        "pendingConflicts": _count(
-            conn,
-            "SELECT COUNT(*) FROM collab_conflicts WHERE agent_session_id = ?"
-            " AND state IN ('pending', 'awaiting-agent')",
-            (session_id,),
-        ),
+        "pendingConflicts": pending_conflicts_for_session(conn, session_id),
     }
 
 
@@ -271,16 +257,6 @@ def input_by_message(
 
 def input_by_id(conn: sqlite3.Connection, input_id: str) -> dict[str, Any] | None:
     row = _one(conn, f"SELECT {_INPUT_COLUMNS} FROM collab_inputs WHERE input_id = ?", (input_id,))
-    return None if row is None else _input(row)
-
-
-def latest_input_for_session(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    row = _one(
-        conn,
-        f"SELECT {_INPUT_COLUMNS} FROM collab_inputs WHERE session_id = ?"
-        " ORDER BY created_at DESC, input_id DESC LIMIT 1",
-        (session_id,),
-    )
     return None if row is None else _input(row)
 
 
@@ -425,10 +401,18 @@ def inflight_for_object(
     conn: sqlite3.Connection, object_kind: str, object_id: str
 ) -> list[dict[str, Any]]:
     """同对象的在途写入；对象列表存在 JSON 里，数据量小，按行过滤即可。"""
+    return inflight_for_objects(conn, [{"kind": object_kind, "id": object_id}])
+
+
+def inflight_for_objects(
+    conn: sqlite3.Connection, objects: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """任一对象被这条在途写入涉及就算命中（一次写入可覆盖多个对象）。"""
+    wanted = {(entry["kind"], entry["id"]) for entry in objects}
     return [
         write
         for write in inflight_writes(conn)
-        if {"kind": object_kind, "id": object_id} in write["objects"]
+        if any((entry["kind"], entry["id"]) in wanted for entry in write["objects"])
     ]
 
 
@@ -475,14 +459,24 @@ def insert_conflict(
     human_actor_id: str,
     human_command: str,
     human_input: dict[str, Any],
+    human_fingerprint: str,
+    objects: list[dict[str, str]],
+    agent_writes: list[dict[str, Any]],
     human_summary: str,
     created_at: str,
 ) -> dict[str, Any]:
+    """登记一条待裁决冲突。
+
+    主字段（object_kind/object_id 与 agent_*）保留首个对象与首条写入，供旧读取方与
+    索引继续使用；`objects_json`/`agent_writes_json` 保存这次冲突涉及的全部对象与
+    全部在途写入，批量裁决和提交前检查都以完整列表为准。
+    """
     conn.execute(
         "INSERT INTO collab_conflicts (conflict_id, object_kind, object_id, agent_session_id,"
         " agent_write_request_id, agent_input_id, agent_tool_call_id, human_request_id,"
-        " human_actor_id, human_command, human_input_json, human_summary, state, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+        " human_actor_id, human_command, human_input_json, human_fingerprint, objects_json,"
+        " agent_writes_json, human_summary, state, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
         (
             conflict_id,
             object_kind,
@@ -495,6 +489,9 @@ def insert_conflict(
             human_actor_id,
             human_command,
             canonical_json(human_input),
+            human_fingerprint,
+            canonical_json(objects),
+            canonical_json(agent_writes),
             human_summary,
             created_at,
         ),
@@ -535,20 +532,25 @@ def conflicts(
     state: str | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
+    """冲突投影，最近在前。
+
+    会话过滤按完整的 `agentWrites` 判断（批量冲突可能由多个会话的写入触发），
+    不能只看主字段里的第一个会话。
+    """
     query = f"SELECT {_CONFLICT_COLUMNS} FROM collab_conflicts"
-    clauses: list[str] = []
     params: list[object] = []
-    if session_id is not None:
-        clauses.append("agent_session_id = ?")
-        params.append(session_id)
     if state is not None:
-        clauses.append("state = ?")
+        query += " WHERE state = ?"
         params.append(state)
-    if clauses:
-        query += " WHERE " + " AND ".join(clauses)
-    query += " ORDER BY created_at DESC, conflict_id DESC LIMIT ?"
-    params.append(limit)
-    return [_conflict(row) for row in conn.execute(query, params).fetchall()]
+    query += " ORDER BY created_at DESC, conflict_id DESC"
+    rows = [_conflict(row) for row in conn.execute(query, params).fetchall()]
+    if session_id is not None:
+        rows = [
+            conflict
+            for conflict in rows
+            if any(write["sessionId"] == session_id for write in conflict["agentWrites"])
+        ]
+    return rows[:limit]
 
 
 def active_conflicts(conn: sqlite3.Connection, limit: int = 100) -> list[dict[str, Any]]:
@@ -565,32 +567,62 @@ def active_conflict_for_object(
     for conflict in conflicts(conn, limit=500):
         if conflict["state"] not in ("pending", "awaiting-agent"):
             continue
-        if conflict["objectKind"] == object_kind and conflict["objectId"] == object_id:
+        if any(
+            entry["kind"] == object_kind and entry["id"] == object_id
+            for entry in conflict["objects"]
+        ):
             return conflict
     return None
 
 
-def active_conflict_for_human_request(
+def conflict_for_human_request(
     conn: sqlite3.Connection, request_id: str
 ) -> dict[str, Any] | None:
+    """同 requestId 登记过的冲突（任何状态）；身份核对与终态重试都看这一条。"""
     for conflict in conflicts(conn, limit=500):
-        if conflict["state"] not in ("pending", "awaiting-agent"):
-            continue
         if conflict["humanRequestId"] == request_id:
             return conflict
     return None
 
 
+def active_conflicts_for_session(
+    conn: sqlite3.Connection, session_id: str, limit: int = 500
+) -> list[dict[str, Any]]:
+    """与某会话有关且仍待裁决的冲突；写入引用在 JSON 里，按完整列表判断。"""
+    return [
+        conflict
+        for conflict in conflicts(conn, limit=limit)
+        if conflict["state"] in ("pending", "awaiting-agent")
+        and any(write["sessionId"] == session_id for write in conflict["agentWrites"])
+    ]
+
+
+def pending_conflicts_for_session(conn: sqlite3.Connection, session_id: str) -> int:
+    return len(active_conflicts_for_session(conn, session_id))
+
+
 def conflict_view(conflict: dict[str, Any]) -> dict[str, Any]:
-    """wire 投影：人工请求的完整入参与操作者留在库里供收尾重放，不进入展示投影。"""
+    """wire 投影：人工请求的完整入参、操作者与请求指纹留在库里供收尾重放，不进入展示投影。"""
     return {
         key: value
         for key, value in conflict.items()
-        if key not in ("humanActorId", "humanInput")
+        if key not in ("humanActorId", "humanInput", "humanFingerprint")
     }
 
 
 def _conflict(row: sqlite3.Row) -> dict[str, Any]:
+    # 旧行（schema 13 之前）没有完整对象/写入列表：回退到主对象与主写入字段。
+    objects = _loads(row["objects_json"]) or [
+        {"kind": row["object_kind"], "id": row["object_id"]}
+    ]
+    agent_writes = _loads(row["agent_writes_json"]) or [
+        {
+            "requestId": row["agent_write_request_id"],
+            "sessionId": row["agent_session_id"],
+            "inputId": row["agent_input_id"],
+            "toolCallId": row["agent_tool_call_id"],
+        }
+    ]
     return {
         "conflictId": row["conflict_id"],
         "objectKind": row["object_kind"],
@@ -603,6 +635,9 @@ def _conflict(row: sqlite3.Row) -> dict[str, Any]:
         "humanActorId": row["human_actor_id"],
         "humanCommand": row["human_command"],
         "humanInput": _loads(row["human_input_json"]),
+        "humanFingerprint": row["human_fingerprint"] or "",
+        "objects": objects,
+        "agentWrites": agent_writes,
         "humanSummary": row["human_summary"],
         "state": row["state"],
         "createdAt": row["created_at"],

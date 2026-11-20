@@ -246,6 +246,88 @@ class StorageTest(unittest.TestCase):
             "schema 11 必须为行情事实、更新记录与轮次覆盖范围建表",
         )
 
+    def test_receipt_revision_is_count_and_max_rowid(self) -> None:
+        storage = self._open()
+        self.assertEqual(storage.receipt_revision(), "0:0")
+        storage.record_receipt(
+            request_id="rev-1",
+            command_name="smoke.echo",
+            actor_id="tester",
+            status="committed",
+            created_at="2026-11-10T00:00:00.000Z",
+            fingerprint="fp-1",
+            result={"echo": "one"},
+        )
+        self.assertEqual(storage.receipt_revision(), "1:1")
+        storage.record_receipt(
+            request_id="rev-2",
+            command_name="smoke.echo",
+            actor_id="tester",
+            status="committed",
+            created_at="2026-11-10T00:00:01.000Z",
+            fingerprint="fp-2",
+            result={"echo": "two"},
+        )
+        self.assertEqual(storage.receipt_revision(), "2:2")
+        # 只读与重复读取不推进事实版本。
+        self.assertEqual(storage.get_receipt("rev-2")["result"], {"echo": "two"})
+        self.assertEqual(storage.receipt_revision(), "2:2")
+
+    def test_v12_conflicts_gain_identity_and_multi_object_columns(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (12)")
+        connection.execute(
+            "CREATE TABLE collab_conflicts ("
+            " conflict_id TEXT PRIMARY KEY, object_kind TEXT NOT NULL, object_id TEXT NOT NULL,"
+            " agent_session_id TEXT NOT NULL, agent_write_request_id TEXT NOT NULL,"
+            " agent_input_id TEXT NOT NULL, agent_tool_call_id TEXT, human_request_id TEXT NOT NULL,"
+            " human_actor_id TEXT NOT NULL, human_command TEXT NOT NULL,"
+            " human_input_json TEXT NOT NULL, human_summary TEXT NOT NULL, state TEXT NOT NULL,"
+            " created_at TEXT NOT NULL, decided_at TEXT, note TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO collab_conflicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "conflict-old",
+                "candidate",
+                "000001.SZ",
+                "session-old",
+                "write-old",
+                "input-old",
+                "call-old",
+                "human-old",
+                "web-panel",
+                "candidate.act",
+                '{"action":"later","items":[]}',
+                "人工归类：candidate 000001.SZ",
+                "pending",
+                "2026-11-18T00:00:00.000Z",
+                None,
+                None,
+            ),
+        )
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        columns = {
+            row[1] for row in storage.connection.execute("PRAGMA table_info(collab_conflicts)")
+        }
+        self.assertIn("human_fingerprint", columns)
+        self.assertIn("objects_json", columns)
+        self.assertIn("agent_writes_json", columns)
+        row = storage.connection.execute(
+            "SELECT human_fingerprint, objects_json, agent_writes_json"
+            " FROM collab_conflicts WHERE conflict_id = 'conflict-old'"
+        ).fetchone()
+        self.assertEqual(
+            (row["human_fingerprint"], row["objects_json"], row["agent_writes_json"]),
+            ("", "[]", "[]"),
+        )
+
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

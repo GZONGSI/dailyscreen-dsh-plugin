@@ -4,7 +4,7 @@
 
 **Blocked by:** [02 导入、候选归类、观察与笔记](02-import-classify-observe-notes.md)（已完成）
 
-**Status:** ready-for-human（实现完成；固定探针与隔离 Web/桌面宿主已核对，真实模型与 Electron 窗口委派待下一轮）
+**Status:** ready-for-human（第二轮评审修复完成；固定探针、Node/Python 全量测试与隔离 Web/桌面宿主已复跑，真实模型与 Electron 窗口委派待下一轮）
 
 ## 背景与工单关系
 
@@ -43,6 +43,7 @@
 - **Host**（`src/host/collaboration.ts`、`collaboration-hold.ts`、`collaboration-tools.ts`）：`agent/inbox/inserted` 绑定 `dsi_` 标记，`agent/pre-step` 等待依据落库后才放行（失败/超时 `reject` 并留痕）；`cancel(keepInbox)` → `whenIdle` → `runMaintenance` 的持久挂起与显式继续；三个条件注册工具（`dailyscreen_read/decide/note`），身份由真实 agent/callId 填入；`subagent/start` 登记父子范围；关联时用 `agent.ctx.skills.register` 注册随包 Skill。路由 `GET /collaboration/overview`、`/collaboration/session?sessionId=`、`/collaboration/sessions`，`POST /collaboration/{deliver,hold,resume,conflict}`；`/execute` 原样透出 `conflict`。
 - **Client**（`src/client/collaboration.tsx` 等）：个股详情、候选批量、观察范围三个「交给会话」入口；目标会话选择与草稿预填（`retain → requestDraftInitialization → openSession`），按 applied/preserved/blocked/unavailable/failed 如实呈现；页头「协作」面板做挂起/继续与冲突两选一，并对人工优先轮询收尾。
 - **契约与文档**：`src/contracts/collaboration.ts` 是 wire 真源；草稿正文/token 有跨语言夹具 `tests/fixtures/collaboration-draft.json`（TS 与 Python 双侧断言）；`skills/dailyscreen-collaboration/SKILL.md` 随包分发；`docs/development.md` 增「Agent 协作、手动挂起与冲突裁决（工单 05）」一节，`GLOSSARY.md` 增「固定输入依据」「写入冲突裁决」。
+- **Lite 来源**：协作语义参考 Lite `agent/conflicts.py`、`agent/native_control.py`、`agent/context.py`、`agent/native.py` 与原生 bundle/profile 接线。Lite 本机 HEAD `0251153802023fa067bf01bc3c151af2f7185571`，工作树含未提交修改，因此按选取文件的实际 SHA-256 固定参考内容；保留项与差异见 [docs/lite-sources.md](../../../docs/lite-sources.md#协作与原生接线工单-05)。
 
 **验证（分层，如实记账）**
 
@@ -85,4 +86,36 @@
 **下一步（留给 08 或独立轮次）**：用真实模型做一次最小范围内委派（读版本 → 归类/观察/笔记各一次 → 读回执）与一次真实冲突裁决；在 Electron 窗口里核对协作面板、交付草稿和挂起；做一次「挂起→重启宿主→继续」；把方法可见性接到模型侧证据。
 
 **本轮未验证的接线**：浏览器侧草稿预填（`ctx.sessions.retain → requestDraftInitialization → openSession`）没有在真实宿主点过——隔离核对是把 `/collaboration/deliver` 返回的 `draftText` 直接输入原生 composer 再发送，所以「交给会话」按钮点下去草稿是否真的出现、`preserved`/`blocked` 如何呈现仍需一次真实点击。评审后新增的浏览器「写入冲突」提示条、「最近被拦下的执行」面板、20s 事实轮询与延迟释放引用只有离线渲染冒烟；`/execute status:'conflict'` 的真实触发同样需要真实模型在途写入。
+
+### 2026-11-20 第二轮评审修复（Standards 6 / Spec 7）
+
+审查范围 `0bae5a0...15f9914`。逐项处理如下；新增测试后全量为 **140 Node / 340 Python**（原 129/323）。
+
+**Standards**
+
+- **裁决后重试身份**：冲突行保存 `human_fingerprint`；同 `requestId` 换 command/actor/payload 返回 `request-conflict`，`agent-wins`/`abandoned` 终态再重试明确拒绝，不能提交已撤销动作；`human-wins` 刷新 `expectedRevision`/`expectedGroups` 后仍按原载荷指纹记回执，原请求重放可读回。
+- **子代理父输入**：`collaboration.child.register` 接受显式 `parentInputId`，只接受属于父会话的输入（父本身是子会话时接受其登记的父输入）；不再回退 `latest_input_for_session`，没有显式父输入时只读。
+- **传输未知**：Host 领域写入遇传输类错误先按原 requestId 查回执；有回执按 `committed`/`replayed` 返回，没有回执保留 `inflight` 并返回 `write-unknown`，不记 `failed`；Core 启动 `reconcile_writes` 按真实回执收尾。
+- **交付重试**：浏览器为每次交付生成并沿用 `requestId`（只有切换目标 Session 才换），避免「已落库但响应丢失」后再次确认产生第二次交付与另一枚草稿标记。
+- **Lite 来源**：[docs/lite-sources.md](../../../docs/lite-sources.md#协作与原生接线工单-05) 增「协作与原生接线」，记录 Lite `HEAD`、8 个选取文件的实际 SHA-256（含工作树修改的 `native.py`/`service.py`/`agent.py`/native bundle/profile）、保留项与差异；本票交付段已引用。
+- **清理池规则**：`classification.store.cleanup_candidates(conn, import_date)` 成为唯一对象选择规则；新增只读 `candidate.cleanup-pool`，Host 按交付的 `importDate` 取池，其他日期的候选不再挡住按日清理。
+
+**Spec**
+
+- **显式继续竞态**：`HoldController.#apply` 在 `whenIdle` 返回后、建立 maintenance 前复核 state 身份；`release` 后旧流程直接放弃，不再出现「第二次继续找不到占位」。新增 Host 单测。
+- **已提交写入重启**：见上面的 `reconcile_writes`；新增「领域命令已提交、未 settle、重启后人工优先仍可收尾」测试，无回执的写入按未提交结算。
+- **子代理拿到下一条委派范围**：Host 用 `#activeInputOf` 传父会话**当前执行**输入（父执行 A 时已入队的 B 不会被采用），普通 pre-step 固化输入后补登记；Core 无显式输入时保持只读。
+- **批量冲突**：一次人工请求只建一条冲突，保存全部 `objects`/`agentWrites`，`choose`/`commit` 返回 `sessions`；人工优先挂起全部相关会话，`commit` 等全部对象无在途才提交；Agent 优先只释放本冲突建立的占位（其他冲突保持挂起的回归测试）。
+- **回执读取范围**：`dailyscreen_read kind=receipt` 先核对固定输入依据、`receipt.actorId` 为当前会话、写行 `inputId` 为本次输入；无活动输入、跨会话、同会话另一条输入都拒绝，归属读不出来时失败关闭。
+- **轮询漏变更**：Core `overview` 增 `factsRevision`（回执数 + 最新回执行），client 事实签名纳入它；写入在两次轮询之间提交并结算也能触发回读。
+- **新工具调用重试**：`collaboration.write.begin` 注册 identity，只比较 domain requestId/session/input/objects，忽略 `toolCallId`；同一业务请求换新的原生工具调用可读回同一条写入，不同对象/会话/输入仍 `request-conflict`。
+
+**验证**
+
+- `pnpm run typecheck`；`pnpm test` **140/140**；`python -m unittest discover -s python/tests` **340/340**。
+- 隔离 Web 宿主（真实安装包 `0.5.0-collab.2`，83 文件，SHA-256 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691`）：`isolated-host.mjs verify` 全部通过；协作断言两轮各 **88/0**，停用与重新启用均通过。日志 `.local/acceptance/05/verify-review-fixes-final2.log`，协作证据 `collaboration-2026-11-20T13-13-40-287Z.json`、`collaboration-2026-11-20T13-14-50-423Z.json`。首轮与桌面核对并行时，两条「原生 turn 到达模型请求失败」的时序断言未在窗口内捕获（协作断言仍全过）；单独、干净数据目录重跑后两轮均 88/0。
+- 隔离官方桌面宿主进程：`desktop:verify` 通过（同一包；加载、窗口点击、真实调用、导入/候选/观察、停用收尾、无残留进程、`dsh://` 关联未改写）。日志 `.local/acceptance/05/desktop-verify-review-fixes-final.log`。
+- Core schema 升到 13；v12 库首次启动自动加列，旧冲突行回退主对象/主写入并有测试。
+
+**仍未覆盖**：真实模型的工具声明/调用、Skills 模型可见性、真实在途冲突裁决与父子委派；Electron 窗口内协作面板、交付草稿预填的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
 

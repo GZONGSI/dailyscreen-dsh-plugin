@@ -39,12 +39,21 @@ const session: CollaborationSession = {
   pendingConflicts: 0,
 }
 
-const overview: CollaborationOverview = { sessions: [session], conflicts: [], writes: [] }
+const overview: CollaborationOverview = {
+  sessions: [session],
+  conflicts: [],
+  writes: [],
+  factsRevision: '3:42',
+}
 
 const conflict = {
   conflictId: 'conflict-1',
   objectKind: 'candidate',
   objectId: '600000.SH',
+  objects: [{ kind: 'candidate', id: '600000.SH' }],
+  agentWrites: [
+    { requestId: 'request-1', sessionId: 'session-1', inputId: 'input-1', toolCallId: 'call-1' },
+  ],
   agentSessionId: 'session-1',
   agentWriteRequestId: 'request-1',
   agentInputId: 'input-1',

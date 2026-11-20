@@ -13,8 +13,11 @@ import {
   buildDeliveryDraft,
   describeScope,
   parseDeliveryToken,
+  type CollaborationOverview,
   type CollaborationScope,
+  type CollaborationSession,
 } from '../src/contracts/collaboration.ts'
+import { collaborationFactsSignature } from '../src/client/collaboration-facts.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -59,4 +62,51 @@ test('从原生消息正文里只取第一个固定依据标记', () => {
 test('范围摘要把种类、标签与数量说成一句', () => {
   const scope = fixture.cases[1]!.scope
   assert.equal(describeScope(scope), '候选/观察列表 · 候选列表 2 只 · 2 只')
+})
+
+function fakeOverview(
+  factsRevision: string,
+  session: Partial<CollaborationSession> = {},
+): CollaborationOverview {
+  return {
+    sessions: [{
+      sessionId: 'session-1',
+      title: null,
+      linkedAt: '2026-11-20T00:00:00.000Z',
+      hold: { state: 'none', reason: null, heldAt: null, releasedAt: null },
+      parentSessionId: null,
+      children: [],
+      deliveryCount: 1,
+      inputCount: 1,
+      inflightWrites: 0,
+      pendingConflicts: 0,
+      ...session,
+    }],
+    conflicts: [],
+    writes: [],
+    factsRevision,
+  }
+}
+
+test('协作事实签名纳入 factsRevision：写入在两次轮询之间提交也会触发回读', () => {
+  assert.equal(
+    collaborationFactsSignature(fakeOverview('1:10')),
+    collaborationFactsSignature(fakeOverview('1:10')),
+    '读数不变时签名稳定',
+  )
+  assert.notEqual(
+    collaborationFactsSignature(fakeOverview('1:10')),
+    collaborationFactsSignature(fakeOverview('2:11')),
+    '只提交了写入（冲突/在途数量都可能是 0）也要变化',
+  )
+  assert.notEqual(
+    collaborationFactsSignature(fakeOverview('1:10')),
+    collaborationFactsSignature(fakeOverview('1:10', { inputCount: 2 })),
+    '原有会话计数仍参与比较',
+  )
+  assert.equal(
+    collaborationFactsSignature(fakeOverview('')),
+    collaborationFactsSignature(fakeOverview('')),
+    '旧 Core 没有 factsRevision 时签名保持一致',
+  )
 })

@@ -365,6 +365,62 @@ class ActionTest(ClassificationTestBase):
         self.assertEqual(missing["results"][0]["error"]["code"], "not-found")
 
 
+class CleanupPoolTest(ClassificationTestBase):
+    def pool(self, **payload) -> dict:
+        return self.core.read("candidate.cleanup-pool", payload)
+
+    def test_cleanup_pool_read_matches_cleanup_selection_per_import_date(self) -> None:
+        self.import_codes("pool-16", ["000001", "600000", "600519"])
+        first = self.pool(importDate="2026-11-16")
+        self.assertEqual(
+            [item["candidateId"] for item in first["items"]],
+            ["000001.SZ", "600000.SH", "600519.SH"],
+        )
+        self.assertEqual(first["total"], 3)
+        self.assertFalse(first["truncated"])
+        self.assertEqual(first["importDate"], "2026-11-16")
+
+        self.clock.advance(days=1)
+        self.import_codes("pool-17", ["000001", "300750"])
+        second = self.pool(importDate="2026-11-17")
+        self.assertEqual(
+            [item["candidateId"] for item in second["items"]],
+            ["000001.SZ", "300750.SZ"],
+        )
+        self.assertEqual(second["total"], 2)
+
+        # 按导入日清理只覆盖该日进入过入选的候选。
+        selected = [item["candidateId"] for item in self.pool(importDate="2026-11-16")["items"]]
+        cleared = self.command("candidate.cleanup", {"importDate": "2026-11-16"})
+        self.assertEqual(cleared["cleared"], len(selected))
+        for candidate_id in selected:
+            self.assertEqual(self.detail(candidate_id)["state"], "cleared")
+        self.assertEqual(self.detail("300750.SZ")["state"], "pending")
+        self.assertEqual(self.pool(importDate="2026-11-16")["total"], 0)
+        self.assertEqual(
+            [item["candidateId"] for item in self.pool(importDate="2026-11-17")["items"]],
+            ["300750.SZ"],
+        )
+        self.assertEqual(self.pool()["total"], 1)
+
+    def test_cleanup_pool_is_capped_and_reports_truncation(self) -> None:
+        self.import_codes("pool-cap", ["000001"])
+        with self.core.storage.transaction() as conn:
+            for index in range(504):
+                security_id = f"7{index:04d}.SZ"
+                conn.execute(
+                    "INSERT INTO candidates (candidate_id, security_id, state, queue_order,"
+                    " first_seen_at) VALUES (?, ?, 'pending', ?, ?)",
+                    (security_id, security_id, 10 + index, "2026-11-16T01:00:00.000Z"),
+                )
+        pool = self.pool()
+        self.assertEqual(pool["total"], 505)
+        self.assertTrue(pool["truncated"])
+        self.assertEqual(len(pool["items"]), 500)
+        self.assertEqual(pool["items"][0]["candidateId"], "000001.SZ")
+        self.assertIsNone(pool["importDate"])
+
+
 class NavigationTest(ClassificationTestBase):
     def test_an_out_of_order_view_cannot_overwrite_the_newer_position(self) -> None:
         self.import_codes("reordered-view", ["000001", "600000"])

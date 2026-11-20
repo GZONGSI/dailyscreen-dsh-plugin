@@ -8,9 +8,9 @@
 import * as React from 'react'
 
 import { API_PREFIX, MAX_SEARCH_CHARS, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
-import type { CollaborationOverview } from '../contracts/collaboration.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
+import { collaborationFactsSignature } from './collaboration-facts.ts'
 import { CollaborationConflictToast, CollaborationPanel, installCollaborationClient, subscribeCollaborationPanelOpen } from './collaboration.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
@@ -78,25 +78,6 @@ interface CallRecord {
   requestId: string
   status: string
   echo: string
-}
-
-/** 协作事实的可比较读数：冲突/在途数量与每个关联会话的交付/输入计数。 */
-function collaborationFactsSignature(overview: CollaborationOverview): string {
-  const sessions = overview.sessions
-    .map((session) => [
-      session.sessionId,
-      session.inputCount,
-      session.deliveryCount,
-      session.hold.state,
-      session.inflightWrites,
-      session.pendingConflicts,
-    ].join(':'))
-    .sort()
-  return JSON.stringify({
-    conflicts: overview.conflicts.length,
-    writes: overview.writes.length,
-    sessions,
-  })
 }
 
 /** 一套导航与查找服务三个独立滚动的业务页。 */

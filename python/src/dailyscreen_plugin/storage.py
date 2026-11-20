@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _SCHEMA_V1 = (
     """
@@ -541,6 +541,18 @@ _SCHEMA_V12 = (
     "CREATE INDEX collab_conflicts_object ON collab_conflicts (object_kind, object_id, state)",
 )
 
+#: schema 13：冲突保存人工请求的原始身份与多对象/多写入。
+#:
+#: `human_fingerprint` 是 `Core.execute` 按规范内容算出的请求指纹：同 requestId 的
+#: 人工请求重试必须与此一致，human-wins 收尾也按它记回执，刷新过版本后仍算同一件事。
+#: `objects_json` / `agent_writes_json` 保存一次冲突涉及的全部对象与全部 Agent 写入；
+#: 旧行（默认空数组）读取时回退到主对象与主写入字段。
+_SCHEMA_V13 = (
+    "ALTER TABLE collab_conflicts ADD COLUMN human_fingerprint TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE collab_conflicts ADD COLUMN objects_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE collab_conflicts ADD COLUMN agent_writes_json TEXT NOT NULL DEFAULT '[]'",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -553,6 +565,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     10: _SCHEMA_V10,
     11: _SCHEMA_V11,
     12: _SCHEMA_V12,
+    13: _SCHEMA_V13,
 }
 
 
@@ -734,6 +747,18 @@ class Storage:
         """已提交的回执总数，供状态页显示。"""
         row = self._connection.execute("SELECT COUNT(*) AS total FROM receipts").fetchone()
         return int(row["total"])
+
+    def receipt_revision(self) -> str:
+        """事实版本：`<回执数>:<最大 rowid>`。
+
+        回执只增不改，纯读取与后台投影都不会推进它；工作台据此判断业务事实是否变化，
+        不需要轮询整份协作投影或比较内容。删除回执（正常流程不会发生）也会被 rowid
+        变化认出来，避免只数行数漏掉替换。
+        """
+        row = self._connection.execute(
+            "SELECT COUNT(*) AS total, COALESCE(MAX(rowid), 0) AS latest FROM receipts"
+        ).fetchone()
+        return f"{int(row['total'])}:{int(row['latest'])}"
 
     def close(self) -> None:
         """收尾：先落 WAL 再关闭连接。"""
