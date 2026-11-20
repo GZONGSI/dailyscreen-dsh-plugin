@@ -39,7 +39,7 @@
 - 包：`dailyscreen-plugin-0.4.0-wencai.1.tgz`，75 文件，SHA-256 `b6a679c88ed2d061960ce7e5808eea54bb595091c0d44fc08873c804154becd9`。
 - 静态/测试：`pnpm run typecheck`、84 项 Node 测试、265 项 Python 测试通过；`pnpm run host:verify` 与 `pnpm run desktop:verify` 在最终包上通过（桌面 verify 使用新的空测试数据目录 `data-04-final`）；`pnpm run pack:plugin` 核对包内 4 个页面助手文件。
 - Web：`pnpm run wencai:verify` 在隔离 Web 宿主（`.local/dev-rework`，DSH `0.2.2-rc.5`）上 73 项检查全部通过；真实问财读取 7/123 个代码（1/3 页）、传入导入草稿、TXT 下载与未连接状态；结果 `.local/acceptance/wencai-web-report.json`、日志 `.local/wencai-verify-final.log`。
-- Desktop：当前官方 Electron 窗口（DSH `0.2.2-rc.5`）用 UI Automation 完成：受管页面登录后读取 7 与 124 个代码；传入导入草稿（已有内容保留、不发布候选）；TXT 取消与保存；切页签前后“第 1/2 次创建”；停用→侧栏/路由消失→重新启用→分区登录态仍在。证据 `.local/acceptance/desktop-wencai-guest-login.png`、`desktop-wencai-multi-read.png`、`desktop-wencai-disabled.png`、`desktop-wencai-txt.txt`。
+- Desktop：当前官方 Electron 窗口（DSH `0.2.2-rc.5`）用 UI Automation 完成：受管页面登录后读取 7 与 124 个代码；传入导入草稿（已有内容保留、不发布候选）；TXT 取消与保存；切页签前后“第 1/2 次创建”；停用→侧栏/路由消失→重新启用→分区登录态仍在。最终包安装并刷新后，在窗口里再次读取 `股价大于500元`（7 个代码、声明 7）通过。证据 `.local/acceptance/desktop-wencai-guest-login.png`、`desktop-wencai-multi-read.png`、`desktop-wencai-final-read.png`、`desktop-wencai-disabled.png`、`desktop-wencai-txt.txt`。
 
 **边界与说明**
 
@@ -48,3 +48,8 @@
 - Desktop 真实登录由用户在当前窗口的受管页面完成一次；guest 分区登录态只在应用进程存活期间保留，宿主重启后需重新登录。
 - 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。自动化/嵌入可能受问财服务条款限制，个人使用之外的分发需先核对条款。
 - 本轮没有覆盖：完整宿主重启后的问财交接读回、独立 `dataDir` 的桌面窗口复验、显示缩放/窄面板下的完整问财视图、Windows 保存对话框之外的异常路径。
+
+
+**提交**
+
+- `fc73bc5` 工单 04 问财两端代码交接（实现、测试、页面助手包与两端验收记录）
