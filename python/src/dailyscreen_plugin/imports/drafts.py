@@ -31,6 +31,9 @@ COMMAND_APPLY = "import.draft.apply"
 #: 交接来源标签的显示上限（“问财结果”这类短说明）。
 MAX_SOURCE_LABEL = 40
 
+#: 交接回执里带几个代码作预览；完整代码仍由用户决定是否进入草稿。
+HANDOFF_PREVIEW_LIMIT = 8
+
 MODES = ("replace", "append", "keep")
 
 
@@ -50,6 +53,8 @@ def _handoff_view(*, handoff_id: str, source: str, codes: list[str], created_at:
         "handoffId": handoff_id,
         "source": source,
         "codeCount": len(codes),
+        # 只回前几个代码，让草稿卡能显示“预填了什么”；正文仍以草稿为准。
+        "codePreview": codes[:HANDOFF_PREVIEW_LIMIT],
         "createdAt": created_at,
         "appliedAt": applied_at,
         "appliedMode": applied_mode,

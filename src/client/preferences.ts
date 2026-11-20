@@ -1,11 +1,15 @@
 const workspace = 'dailyscreen.workbench'
 
-export function readPreference<T extends string>(key: string, choices: readonly [T, ...T[]]): T {
+export function readPreference<T extends string>(
+  key: string,
+  choices: readonly [T, ...T[]],
+  fallback: T = choices[0],
+): T {
   try {
     const saved = localStorage.getItem(`${workspace}.${key}`)
-    return choices.find((choice) => choice === saved) ?? choices[0]
+    return choices.find((choice) => choice === saved) ?? fallback
   } catch {
-    return choices[0]
+    return fallback
   }
 }
 

@@ -26,8 +26,8 @@ flowchart LR
   subgraph Browser[界面：Web 浏览器或官方 Electron 渲染进程]
     Workbench[DailyScreen 工作台<br/>选股 · 导入 · 归类 · 观察 · 数据 · 成果]
     Chat[DSH 原生会话界面<br/>输入 · 历史 · 过程 · 停止 · Jobs]
-    BrowserAdapter[选股页面 Adapter<br/>Web iframe / Desktop 受管 WebView]
-    Export[选股结果交接 Module：待原型验证<br/>读取完整代码集合 · 选择去向]
+    BrowserAdapter[选股页面 Adapter<br/>Web 页面助手 / Desktop 受管 WebView]
+    Export[选股结果交接 Module<br/>读取完整代码集合 · 选择去向]
     ImportDraft[导入页草稿<br/>预填股票代码 · 沿用现有导入流程]
   end
   subgraph Host[DSH Node 进程]
@@ -281,7 +281,7 @@ interface DailyScreenCore {
 
 两端使用同一个插件产品和同一套业务 Module；桌面端是明确适配目标。Host 插件运行在 Harness 运行时，不能因为外层是 Electron，就假定它能直接调用 Electron Main 的窗口、WebContents 或任意 IPC。桌面专属能力通过官方提供的桥接接入，公共界面继续复用。
 
-[官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-browser/README.md)分别使用 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。
+[官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-browser/README.md)分别使用 Web iframe 与 Desktop `<webview>`。可用 `ctx.sidebarRight.openTab('browser', { params: { url } })` 打开网页；Web Profile 需确认已启用该入口。优先复用这一入口，不开发通用地址栏、标签管理或浏览器内核。问财交接没有依赖该入口：Web 用插件打开的问财原网页（避免 Web Profile 是否启用浏览器入口成为前置条件），Desktop 用自有租约 guest。
 
 桌面端的原生 guest 需经 `DesktopBrowserBridge.acquire(workspace)` 取得租约和分区，并由 `release` 收尾。只有在自有选股视图确有需要时，才参考官方受管 guest 接线封装窄 Adapter；不抓取其他页签的私有 DOM 或持有其内部对象。Host 路由与资源使用宿主认可的相对入口，验证 Desktop 自定义协议下的认证和来源转发，不硬编码 Web 的 localhost origin。
 
@@ -293,16 +293,18 @@ interface DailyScreenCore {
 
 交接 Module 的小 Interface 是“读取当前完整代码集合，再交给导入页或文件输出”，浏览器差异留在内部 Adapter：
 
-| 运行端 | 页面承载 | 结果读取候选 |
+| 运行端 | 页面承载 | 结果读取 |
 | --- | --- | --- |
-| Web | 宿主侧栏 iframe 或问财原网页 | 经用户安装的轻量扩展/页面助手取得结果；普通父页面 JS 不能直接读跨域 iframe |
-| 官方 Desktop | 宿主受管 Electron WebView | 评估插件自有、已获租约的 guest，通过 Electron 的 `executeJavaScript` 读取当前查询代码；只返回代码集合，不向问财开放 Node 或业务库 |
+| Web | 问财原网页（由插件打开独立窗口） | 用户安装的轻量扩展/页面助手在问财页读取，经 `postMessage` 交回插件；普通父页面 JS 不能直接读跨域 iframe |
+| 官方 Desktop | 插件自有、已获租约的受管 Electron WebView | 通过 `webview.executeJavaScript` 注入同一份提取器读取当前查询代码；只返回代码集合，不向问财开放 Node 或业务库 |
 
-Electron 提供 `webview.executeJavaScript`，但 DSH 的公共浏览器桥接本身只有租约/释放/打开链接，并未直接提供选股结果读取。上述 Desktop 路线是有源码依据的原型候选，尚未验证能在正式安装包内完成全部流程；不能把“能开页签”记成“一键代码交接已可用”。若使用独立 guest，应遵循官方租约与收尾契约，避免另建桌面壳或修改宿主源码。Web 端额外一次安装轻量页面助手已获用户接受；助手安装/连接、未连接时的说明及真实结果交接均纳入首轮，不要求两端使用同一种页面承载。
+实现采用“一套提取器、两种承载”：`resources/page-assistant/extract.js` 只依赖 DOM，既作为扩展 content script 在问财页面运行，也由 Desktop guest 注入主世界执行；页面助手只做消息桥，不访问网络、Cookie 或名称/行情字段。Web 不依赖宿主侧栏浏览器是否启用：插件用 `window.open` 打开问财结果页并保留 opener，助手报到后插件再发读取请求；未安装助手时界面明确说明安装步骤，不把“打开页面”记成“已连接”。
 
-官方桌面 guest 禁止网页下载，且登录存储只在应用进程存活期间保留。因此由 guest 将代码返回插件：直接传入导入页无需文件下载；选择 TXT 时在插件主界面使用公共 `fileActions.save`，以 `read → Blob` 提供同一代码集合，复用 Web Download 与 Desktop 保存能力。不要将 `dsh-app:` 链接直接交给 native save；其协议白名单不接受该地址。这两种交接均需在 Desktop 实测。Web 侧没有页面助手时，一键读取能力尚未满足，不能将手动文件导入冒充等价实现。
+Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai')` 得到租约与分区，创建 `name=lease`、`partition=partition`、`src=about:blank#lease` 的 `<webview>`，等 `dom-ready` 后才导航；读取前后按事件重新注入提取器，页签切走或插件停用即释放租约与监听。登录存储在应用进程存活期间按分区保留，重启后需要重新登录；guest 不弹窗、不下载。
 
-真正需要验证的是：问财正常登录和查询能否完成、当前代码是否已全部返回、分页如何汇总，以及宿主是否允许自有 guest 的只读执行。两端分别验收代码直接预填导入页并沿用正常导入流程，以及可选 TXT 输出；验证单纯交接不发布候选。可以内部使用总数核对完整性，但不保存其他指标。只有可见几十行时不宣称取得全部结果；重新查询也不等于取得用户刚才看到的那一批。
+官方桌面 guest 禁止网页下载，且登录存储只在应用进程存活期间保留。因此由 guest 将代码返回插件：直接传入导入页无需文件下载；选择 TXT 时在插件主界面使用公共 `fileActions.save`，以 `read → Blob` 提供同一代码集合，复用 Web Download 与 Desktop 保存能力。不要将 `dsh-app:` 链接直接交给 native save；其协议白名单不接受该地址。这两条交接路线已在两端实测（见工单 04 证据）。
+
+真正需要验证的是：问财正常登录和查询能否完成、当前代码是否已全部返回、分页如何汇总，以及宿主是否允许自有 guest 的只读执行。两端分别验收代码直接预填导入页并沿用正常导入流程，以及可选 TXT 输出；验证单纯交接不发布候选。可以内部使用总数核对完整性，但不保存其他指标。只有可见几十行时不宣称取得全部结果；重新查询也不等于取得用户刚才看到的那一批。读取结果只有在“声明总数 == 去重代码数 == 实际读取页数覆盖”时才算完整；不完整时界面说明原因并拒绝交接。
 
 ### 工作台与领域工具
 

@@ -95,6 +95,10 @@ const required = [
   'resources/samples/xlsx/two-sheets.xlsx',
   'resources/samples/xlsx/two-sheets-two-code-columns.xlsx',
   'resources/samples/xlsx/formula-no-cache.xlsx',
+  'resources/page-assistant/manifest.json',
+  'resources/page-assistant/extract.js',
+  'resources/page-assistant/content.js',
+  'resources/page-assistant/README.md',
 ]
 const missing = required.filter((file) => !entries.includes(file))
 if (missing.length > 0) {

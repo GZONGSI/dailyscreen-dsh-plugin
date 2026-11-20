@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>问财结果页合成夹具</title>
+  <!--
+    DailyScreen 问财页面助手合成夹具。
+
+    规则来源：真实问财结果页探测结论——
+    - 结果总数在 .list-item-num（如“(4010个)”）；
+    - 结果表在 .result-page-wrapper，股票代码位于每行第 3 个 td，普通文本并保留前导零；
+    - 分页容器 .pcwencai-pagination-wrap .pcwencai-pagination，当前页 li.page-item.active，
+      下一页 .next-link（最后一页 disabled），上一页 .prev-link；
+    - 翻页后约 0.4-0.5 秒更新。
+
+    边界：这是测试夹具，不是真实问财页面；只在本机验证扩展读取逻辑，不随插件发布。
+    配置优先级：window.__fixture（测试脚本注入）> URL 查询参数 > 默认值。
+  -->
+  <style>
+    body { margin: 0; padding: 20px; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; color: #222; background: #f6f7f9; }
+    .fixture-header { margin-bottom: 12px; }
+    .fixture-query { color: #555; }
+    .list-item-num { margin-left: 6px; font-weight: 600; color: #c0392b; }
+    .result-page-wrapper { overflow-x: auto; background: #fff; border: 1px solid #e3e6ea; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 8px 12px; border-bottom: 1px solid #eef0f3; text-align: left; }
+    th { background: #f2f4f7; font-weight: 600; }
+    tbody tr:hover { background: #fafbfc; }
+    .empty-state { padding: 40px; text-align: center; color: #888; }
+    .pcwencai-pagination-wrap { margin-top: 14px; }
+    .pcwencai-pagination { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .pcwencai-pagination .page-item { padding: 4px 10px; border: 1px solid #d9dde3; border-radius: 4px; background: #fff; cursor: pointer; user-select: none; }
+    .pcwencai-pagination .page-item.active { border-color: #c0392b; color: #c0392b; font-weight: 600; }
+    .pcwencai-pagination .page-item.disabled { color: #b8bec7; cursor: default; }
+    .pcwencai-pagination .page-item a { color: inherit; text-decoration: none; }
+    .login-panel { max-width: 420px; margin: 60px auto; padding: 32px; background: #fff; border: 1px solid #e3e6ea; border-radius: 8px; }
+    .login-panel h1 { margin: 0 0 12px; font-size: 20px; }
+    .login-panel button { margin-top: 16px; padding: 8px 20px; border: 0; border-radius: 4px; background: #c0392b; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <script>
+    (() => {
+      'use strict'
+
+      const params = new URLSearchParams(location.search)
+      const defaults = {
+        total: 23,          // 实际结果行数
+        pageSize: 10,       // 每页条数（真实问财每页 50）
+        declared: null,     // 页面显示的总数；null 表示等于 total
+        emptyPage: null,    // 让第 N 页没有结果行
+        login: false,       // true 时渲染登录页
+        delayMs: 400,       // 翻页后延迟更新，贴近真实问财的 0.4-0.5 秒
+        query: params.get('w') || '合成夹具查询',
+      }
+      // 测试脚本可在 document_start 前注入 window.__fixture 覆盖配置。
+      const fixture = Object.assign({}, defaults, window.__fixture || {})
+      fixture.query = params.get('w') || fixture.query
+
+      for (const key of ['total', 'pageSize', 'declared', 'emptyPage', 'delayMs']) {
+        if (!params.has(key)) continue
+        const raw = params.get(key)
+        fixture[key] = raw === 'null' || raw === '' ? null : Number(raw)
+      }
+      if (params.get('login') === '1') fixture.login = true
+      if (!Number.isInteger(fixture.total) || fixture.total < 0) fixture.total = defaults.total
+      if (!Number.isInteger(fixture.pageSize) || fixture.pageSize < 1) fixture.pageSize = defaults.pageSize
+      if (!Number.isInteger(fixture.emptyPage) || fixture.emptyPage < 1) fixture.emptyPage = null
+      if (!Number.isInteger(fixture.delayMs) || fixture.delayMs < 0) fixture.delayMs = defaults.delayMs
+
+      const totalPages = Math.max(1, Math.ceil(fixture.total / fixture.pageSize))
+      const state = { page: 1, totalPages, delayMs: fixture.delayMs, pending: false }
+      window.__fixtureState = state
+
+      if (fixture.login) {
+        document.title = '同花顺账号登录'
+        document.body.innerHTML = `
+          <div class="login-panel">
+            <h1>同花顺账号登录</h1>
+            <p>账号登录后才能查看问财选股结果，请先登录。</p>
+            <button type="button">账号登录</button>
+          </div>`
+        return
+      }
+
+      document.title = `问财选股-${fixture.query}-合成夹具`
+      document.body.innerHTML = `
+        <div class="fixture-header">
+          <span class="fixture-query">查询：${escapeHtml(fixture.query)}</span>
+          <span class="list-item-num"></span>
+        </div>
+        <div class="result-page-wrapper">
+          <table>
+            <thead>
+              <tr><th>序号</th><th>股票名称</th><th>股票代码</th><th>最新价</th><th>涨跌幅</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div class="empty-state" hidden>暂无数据</div>
+        </div>
+        <div class="pcwencai-pagination-wrap">
+          <ul class="pcwencai-pagination">
+            <li class="page-item prev-link"><a href="javascript:void(0)">上一页</a></li>
+            <li class="page-item next-link"><a href="javascript:void(0)">下一页</a></li>
+          </ul>
+        </div>`
+
+      const body = document.querySelector('.result-page-wrapper tbody')
+      const emptyState = document.querySelector('.empty-state')
+      const listItemNum = document.querySelector('.list-item-num')
+      const pagination = document.querySelector('.pcwencai-pagination')
+      const prevItem = pagination.querySelector('.prev-link')
+      const nextItem = pagination.querySelector('.next-link')
+
+      listItemNum.textContent = `(${fixture.declared === null ? fixture.total : fixture.declared}个)`
+
+      function escapeHtml(value) {
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+      }
+
+      function makeCode(index) {
+        // 从 1 开始补零成 6 位字符串，确保前导零有意义且全页唯一。
+        return String(index + 1).padStart(6, '0')
+      }
+
+      function renderRows() {
+        const start = (state.page - 1) * fixture.pageSize
+        if (fixture.emptyPage === state.page) {
+          body.innerHTML = ''
+          emptyState.hidden = false
+          return
+        }
+        emptyState.hidden = true
+        const end = Math.min(start + fixture.pageSize, fixture.total)
+        const rows = []
+        for (let index = start; index < end; index += 1) {
+          const code = makeCode(index)
+          rows.push(
+            `<tr>` +
+              `<td>${index + 1}</td>` +
+              `<td>合成股份${index + 1}</td>` +
+              `<td>${code}</td>` +
+              `<td>${(10 + (index % 90) / 10).toFixed(2)}</td>` +
+              `<td>${((index % 11) - 3.5).toFixed(2)}%</td>` +
+            `</tr>`,
+          )
+        }
+        body.innerHTML = rows.join('')
+      }
+
+      function renderPagination() {
+        const items = []
+        for (let page = 1; page <= totalPages; page += 1) {
+          const active = page === state.page ? ' active' : ''
+          items.push(`<li class="page-item${active}" data-page="${page}"><a href="javascript:void(0)">${page}</a></li>`)
+        }
+        // 保持上一页、页码、下一页的顺序。
+        pagination.innerHTML = ''
+        prevItem.className = `page-item prev-link${state.page <= 1 ? ' disabled' : ''}`
+        nextItem.className = `page-item next-link${state.page >= totalPages ? ' disabled' : ''}`
+        pagination.appendChild(prevItem)
+        pagination.insertAdjacentHTML('beforeend', items.join(''))
+        pagination.appendChild(nextItem)
+      }
+
+      function render() {
+        renderRows()
+        renderPagination()
+        window.__fixtureState.page = state.page
+      }
+
+      function goTo(page) {
+        if (state.pending) return
+        if (!Number.isInteger(page) || page < 1 || page > totalPages || page === state.page) return
+        state.pending = true
+        // 真实问财在点击后约 0.4-0.5 秒才更新 active 和表格；夹具保留这个间隔。
+        setTimeout(() => {
+          state.page = page
+          state.pending = false
+          render()
+        }, fixture.delayMs)
+      }
+
+      pagination.addEventListener('click', (event) => {
+        const link = event.target.closest('a')
+        if (!link || !pagination.contains(link)) return
+        const item = link.closest('.page-item')
+        if (!item || item.classList.contains('disabled')) return
+        if (item.classList.contains('prev-link')) {
+          goTo(state.page - 1)
+        } else if (item.classList.contains('next-link')) {
+          goTo(state.page + 1)
+        } else {
+          goTo(Number(item.dataset.page))
+        }
+      })
+
+      render()
+    })()
+  </script>
+</body>
+</html>

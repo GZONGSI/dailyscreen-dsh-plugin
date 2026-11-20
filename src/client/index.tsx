@@ -18,6 +18,8 @@ import { MarketWorkspace } from './market-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { readPreference, savePreference } from './preferences.ts'
 import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
+import { WencaiWorkspace } from './wencai-workspace.tsx'
+import type { FileActions } from './wencai-transfer.ts'
 import css from './workbench.css'
 import liteLogo from './lite-logo.svg'
 
@@ -38,6 +40,10 @@ interface ClientSlots {
 interface ClientContext {
   slots: ClientSlots
   effect(callback: () => () => void, label?: string): unknown
+  /** Cordis 服务查找；`fileActions` 由宿主应用提供，可缺省。 */
+  get?(name: string): unknown
+  /** 等服务就绪后再取；服务可能晚于插件装载。 */
+  inject?(deps: string[], callback: (child: { fileActions?: FileActions }) => (() => void) | void): () => void
 }
 
 /** 侧栏条目与它打开的主面板共用同一个 id。 */
@@ -52,9 +58,9 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
-const TABS = ['import', 'queue', 'observation', 'data'] as const
+const TABS = ['wencai', 'import', 'queue', 'observation', 'data'] as const
 type Tab = typeof TABS[number]
-const tabLabels: Record<Tab, string> = { import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心' }
+const tabLabels: Record<Tab, string> = { wencai: '问财', import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心' }
 
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
@@ -65,10 +71,10 @@ interface CallRecord {
 }
 
 /** 一套导航与查找服务三个独立滚动的业务页。 */
-function DailyScreenPanel(): React.ReactElement {
+function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefined }): React.ReactElement {
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
-  const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS))
+  const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS, 'import'))
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
   const [busy, setBusy] = React.useState(false)
@@ -355,6 +361,13 @@ function DailyScreenPanel(): React.ReactElement {
           onStartClassification={() => setTab('queue')}
         />
       </WorkspacePage>
+      <WorkspacePage name="wencai" active={tab === 'wencai'}>
+        <WencaiWorkspace
+          active={tab === 'wencai'}
+          getFileActions={props.getFileActions}
+          onGoImport={() => setTab('import')}
+        />
+      </WorkspacePage>
       <WorkspacePage name="queue" active={tab === 'queue'}>
         <CandidateWorkspace
           active={tab === 'queue'}
@@ -482,6 +495,24 @@ function DailyScreenIcon(props: { size?: number; active?: boolean }): React.Reac
  * @param ctx - 宿主 client 上下文。
  */
 export function apply(ctx: ClientContext): void {
+  // 公共文件保存服务由宿主应用提供；缺省时 TXT 退回浏览器下载并在界面说明差异。
+  const fileActions: { current: FileActions | undefined } = { current: undefined }
+  if (typeof ctx.get === 'function') {
+    const direct = ctx.get('fileActions') as FileActions | undefined
+    if (direct !== undefined) fileActions.current = direct
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.effect(
+      () => ctx.inject!(['fileActions'], (child) => {
+        fileActions.current = child.fileActions
+        return () => {
+          fileActions.current = undefined
+        }
+      }),
+      'dailyscreen:file-actions',
+    )
+  }
+  const getFileActions = (): FileActions | undefined => fileActions.current
   ctx.effect(
     () =>
       ctx.slots.inject(SIDEBAR_SLOT, () =>
@@ -490,7 +521,10 @@ export function apply(ctx: ClientContext): void {
     'dailyscreen:sidebar',
   )
   ctx.effect(
-    () => ctx.slots.inject(MAIN_SLOT, () => ctx.slots.register({ name: MAIN_SLOT, key: PANEL_ID }, DailyScreenPanel)),
+    () =>
+      ctx.slots.inject(MAIN_SLOT, () =>
+        ctx.slots.register({ name: MAIN_SLOT, key: PANEL_ID }, () => <DailyScreenPanel getFileActions={getFileActions} />),
+      ),
     'dailyscreen:panel',
   )
 }

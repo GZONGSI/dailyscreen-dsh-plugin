@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { API_PREFIX, PLUGIN_ID } from './contracts/api.ts'
+import { createAssistantPackage } from './host/assistant-package.ts'
 import { createApiHandler } from './host/routes.ts'
 import { PluginRuntime, type PluginConfig } from './host/runtime.ts'
 import type { SubprocessService } from './host/subprocess.ts'
@@ -75,11 +76,13 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
   })
 
   ctx.effect(() => {
+    // 页面助手包随包分发；缺文件时只在访问相应路由时给出可诊断的失败。
+    const assistant = createAssistantPackage(pluginRoot)
     const handler = createApiHandler(runtime, (req) => {
       // connection 可以晚于插件装载，按请求读取服务，未就绪时拒绝调用。
       const connection = ctx.get('connection')
       return connection == null ? 503 : connection.requestRejection(req)
-    })
+    }, assistant)
     const registration = ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, handler })
     // 自动补取启用时，插件加载即准备并启动 worker；关闭时不占用进程。
     void runtime.startForAutoUpdate()

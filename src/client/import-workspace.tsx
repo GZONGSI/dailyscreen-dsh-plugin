@@ -677,7 +677,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                     加入待提交
                   </button>
                   <span style={note}>
-                    链接会按原样保留；自动读取问财由后续版本提供，现在提交后在批次里补录这次结果里的代码。
+                    链接会按原样保留；问财结果的完整读取与一键交接在「问财」页签。提交后仍可在批次里补录这次结果里的代码。
                   </span>
                 </div>
               </>

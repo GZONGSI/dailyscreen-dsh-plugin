@@ -410,11 +410,30 @@ class DraftTest(ImportTestBase):
         received = self.handoff("h-1", ["600519", "688981", "600519", " "])
         self.assertEqual(received["status"], "committed")
         self.assertEqual(received["result"]["handoff"]["codeCount"], 2)
+        # 草稿卡显示“预填了什么”：只带几个代码，完整正文仍由用户决定后才写入。
+        self.assertEqual(received["result"]["handoff"]["codePreview"], ["600519", "688981"])
         view = self.draft()
         self.assertEqual(view["draft"]["body"], "000001")
         self.assertEqual(view["handoff"]["source"], "问财结果")
+        self.assertEqual(view["handoff"]["codePreview"], ["600519", "688981"])
         self.assertIn("有新的选股结果交接", view["nextStep"])
         self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
+
+    def test_handoff_preview_is_capped_but_all_codes_reach_the_draft(self) -> None:
+        codes = [f"{index:06d}" for index in range(1, 11)]
+        received = self.handoff("h-preview", codes)
+        preview = received["result"]["handoff"]["codePreview"]
+        self.assertEqual(len(preview), 8)
+        self.assertEqual(preview, codes[:8])
+        self.assertEqual(received["result"]["handoff"]["codeCount"], 10)
+        applied = self.apply(
+            "h-preview-apply",
+            received["result"]["handoff"]["handoffId"],
+            "replace",
+            0,
+        )
+        self.assertEqual(applied["status"], "committed")
+        self.assertEqual(self.draft()["draft"]["body"], "\n".join(codes))
 
     def test_a_new_handoff_supersedes_the_pending_one(self) -> None:
         first = self.handoff("h-s1", ["600519"], source="问财结果 A")

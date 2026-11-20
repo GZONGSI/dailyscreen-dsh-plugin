@@ -620,6 +620,8 @@ export interface HandoffView {
   handoffId: string
   source: string
   codeCount: number
+  /** 前几个代码，供草稿卡显示“预填了什么”，不是完整正文。 */
+  codePreview: string[]
   createdAt: string
   appliedAt: string | null
   appliedMode: string | null

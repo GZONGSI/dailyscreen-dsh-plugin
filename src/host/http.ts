@@ -47,6 +47,25 @@ export function writeJson(res: ServerResponse, status: number, body: unknown): v
   res.end(payload)
 }
 
+/**
+ * 写原始字节响应（页面助手 ZIP 下载与源码注入）；与 `writeJson` 一样禁止缓存，
+ * `content-type` 等头部由调用方给定。
+ */
+export function writeBinary(
+  res: ServerResponse,
+  status: number,
+  body: Buffer,
+  headers: Record<string, string>,
+): void {
+  res.writeHead(status, {
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'content-length': String(body.length),
+    ...headers,
+  })
+  res.end(body)
+}
+
 /** 写一个 `ErrorResponse`。 */
 export function writeError(
   res: ServerResponse,

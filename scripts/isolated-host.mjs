@@ -27,6 +27,7 @@ import {
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
+import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -339,6 +340,48 @@ const commands = {
     process.on('SIGTERM', () => void shutdown())
     await new Promise((resolve) => session.child.on('exit', resolve))
     bad('隔离宿主自行退出')
+  },
+
+  async wencai() {
+    checkTargets()
+    await ensureProfile()
+    installPlugin()
+    const session = launchHost()
+    let facts = null
+    try {
+      const origin = await session.origin()
+      const { token, cookie } = await loginToHost(origin, session)
+      const ready = await waitFor(async () => {
+        const probe = await requestJson(origin, STATUS, undefined, cookie).catch(() => null)
+        return probe !== null && probe.status === 200
+      }, 120_000)
+      require(ready, '插件路由在 120s 内就绪')
+      step(`Web 端问财交接：真实登录态、完整分页、导入草稿与 TXT（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
+      facts = await verifyWencaiWeb({
+        origin,
+        token,
+        cookie,
+        label: 'Web 问财',
+        reporter,
+        devRoot,
+        extensionDir: path.join(root, 'resources', 'page-assistant'),
+      })
+      const acceptanceDir = path.join(root, '.local', 'acceptance')
+      mkdirSync(acceptanceDir, { recursive: true })
+      writeFileSync(
+        path.join(acceptanceDir, 'wencai-web-report.json'),
+        `${JSON.stringify({ at: new Date().toISOString(), queries: { single: SINGLE_QUERY, multi: MULTI_QUERY }, facts }, null, 2)}\n`,
+        'utf8',
+      )
+      ok('Web 问财核对结果已写入 .local/acceptance/wencai-web-report.json')
+    } finally {
+      step('停止隔离宿主并核对收尾')
+      await stopSession(session)
+      const exited = await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+      assert(exited, '隔离宿主已退出')
+      assert(await waitFor(() => session.newPids().length === 0, 20_000), '没有残留的受管进程')
+    }
+    return facts
   },
 
   async verify() {

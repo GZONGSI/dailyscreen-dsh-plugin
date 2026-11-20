@@ -197,6 +197,12 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
               {handoff.source} · {handoff.codeCount} 个代码 · {formatStamp(handoff.createdAt)}
             </span>
           </div>
+          <span style={{ ...note, ...mono }}>
+            预填：{(handoff.codePreview ?? []).join(' · ')}
+            {handoff.codeCount > (handoff.codePreview ?? []).length
+              ? ` … 共 ${handoff.codeCount} 个`
+              : ''}
+          </span>
           <span style={note}>
             {dirty
               ? '当前有未保存的修改：先保存或放弃修改，再决定怎么处理这次交接。'

@@ -652,6 +652,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(view["draft"]["revision"], 1)
         self.assertEqual(view["handoff"]["source"], "问财结果")
         self.assertEqual(view["handoff"]["codeCount"], 2)
+        self.assertEqual(view["handoff"]["codePreview"], ["600519", "000001"])
         self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
 
         applied = reopened.request(

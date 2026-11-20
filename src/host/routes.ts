@@ -9,8 +9,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
+import type { AssistantPackage } from './assistant-package.ts'
 import { CoreClientError } from './core-client.ts'
-import { HttpError, readJsonBody, readRawBody, writeError, writeJson } from './http.ts'
+import { HttpError, readJsonBody, readRawBody, writeBinary, writeError, writeJson } from './http.ts'
 import type { PluginRuntime } from './runtime.ts'
 
 /** 面板调用的 Actor：由 Host Adapter 填写，业务侧不信任请求体里的 actor。 */
@@ -35,6 +36,11 @@ const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
+
+/** 问财页面助手：描述、ZIP 下载、可直接注入的提取器源码。 */
+export const WENCAI_ASSISTANT_PATH = `${API_PREFIX}/wencai/assistant`
+export const WENCAI_ASSISTANT_ZIP_PATH = `${WENCAI_ASSISTANT_PATH}.zip`
+export const WENCAI_ASSISTANT_EXTRACT_PATH = `${WENCAI_ASSISTANT_PATH}/extract.js`
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
@@ -107,10 +113,12 @@ function requireSameOrigin(req: IncomingMessage): void {
  * 创建路由处理器；一个插件实例一个，内部持有 runtime。
  * @param runtime - 插件运行态。
  * @param authenticate - 由宿主判定请求是否具有已认证的会话。
+ * @param assistant - 页面助手包；不传时三个助手路由返回 503，其余端点不受影响。
  */
 export function createApiHandler(
   runtime: PluginRuntime,
   authenticate: ConnectionGuard,
+  assistant?: AssistantPackage,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     try {
@@ -118,7 +126,7 @@ export function createApiHandler(
       if (rejection === 503) throw new HttpError(503, 'connection-unavailable', '宿主认证尚未就绪，请稍后重试')
       if (rejection === 401) throw new HttpError(401, 'unauthenticated', '请通过宿主登录后重试')
       if (rejection === 403) throw new HttpError(403, 'forbidden', '宿主拒绝了该来源的请求')
-      await dispatch(runtime, req, res)
+      await dispatch(runtime, req, res, assistant)
     } catch (error) {
       // 兜底：任何未预期异常都要变成一个可读的 JSON 错误，绝不让连接悬着。
       if (error instanceof HttpError) {
@@ -134,7 +142,12 @@ export function createApiHandler(
   }
 }
 
-async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function dispatch(
+  runtime: PluginRuntime,
+  req: IncomingMessage,
+  res: ServerResponse,
+  assistant?: AssistantPackage,
+): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = url.pathname
 
@@ -331,7 +344,69 @@ async function dispatch(runtime: PluginRuntime, req: IncomingMessage, res: Serve
     return
   }
 
+  if (path === WENCAI_ASSISTANT_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    if (assistant === undefined) {
+      writeAssistantUnavailable(res, '插件没有随包提供页面助手文件')
+      return
+    }
+    try {
+      writeJson(res, 200, assistant.descriptor())
+    } catch (error) {
+      writeAssistantUnavailable(res, detailOf(error))
+    }
+    return
+  }
+
+  if (path === WENCAI_ASSISTANT_ZIP_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    if (assistant === undefined) {
+      writeAssistantUnavailable(res, '插件没有随包提供页面助手文件')
+      return
+    }
+    try {
+      const filename = assistant.descriptor().zip.filename
+      writeBinary(res, 200, assistant.zip(), {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${filename}"`,
+      })
+    } catch (error) {
+      writeAssistantUnavailable(res, detailOf(error))
+    }
+    return
+  }
+
+  if (path === WENCAI_ASSISTANT_EXTRACT_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    if (assistant === undefined) {
+      writeAssistantUnavailable(res, '插件没有随包提供页面助手文件')
+      return
+    }
+    try {
+      const asset = assistant.asset('extract.js')
+      if (asset === null) {
+        writeError(res, 404, 'assistant-asset-missing', '页面助手包缺少 extract.js；重新安装插件后再试')
+        return
+      }
+      writeBinary(res, 200, asset.body, { 'content-type': asset.type })
+    } catch (error) {
+      writeAssistantUnavailable(res, detailOf(error))
+    }
+    return
+  }
+
   writeError(res, 404, 'not-found', `未知路由 ${path}`)
+}
+
+/** 页面助手包不可用时的统一 503：讲清缺什么，并给用户一句可执行的下一步。 */
+function writeAssistantUnavailable(res: ServerResponse, detail: string): void {
+  writeError(res, 503, 'assistant-unavailable', `页面助手包不可用：${detail}`, {
+    nextStep: '重新安装 DailyScreen 插件（确认发行包内含 resources/page-assistant）后重试',
+  })
+}
+
+function detailOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /** 行情路由只接受 `代码.交易所` 形式的证券身份。 */

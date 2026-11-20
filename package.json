@@ -1,6 +1,6 @@
 {
   "name": "dailyscreen-plugin",
-  "version": "0.3.3-market.1",
+  "version": "0.4.0-wencai.1",
   "description": "DailyScreen Lite 的 DSH 插件：工作台面板、隔离的 Python 领域 Core worker 与最小可信调用闭环",
   "type": "module",
   "license": "UNLICENSED",
@@ -38,7 +38,11 @@
     "resources/**/*.json",
     "resources/samples/**/*.csv",
     "resources/samples/**/*.txt",
-    "resources/samples/**/*.xlsx"
+    "resources/samples/**/*.xlsx",
+    "resources/page-assistant/manifest.json",
+    "resources/page-assistant/extract.js",
+    "resources/page-assistant/content.js",
+    "resources/page-assistant/README.md"
   ],
   "scripts": {
     "setup": "pnpm install && npm run python:prepare",
@@ -52,6 +56,7 @@
     "host:install": "node scripts/isolated-host.mjs install",
     "host:start": "node scripts/isolated-host.mjs start",
     "host:verify": "node scripts/isolated-host.mjs verify",
+    "wencai:verify": "node scripts/isolated-host.mjs wencai",
     "desktop:verify": "node scripts/isolated-desktop.mjs verify"
   },
   "devDependencies": {

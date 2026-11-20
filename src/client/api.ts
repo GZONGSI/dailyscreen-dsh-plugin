@@ -35,6 +35,7 @@ import {
   type StatusPayload,
 } from '../contracts/api.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
+import { WENCAI_ASSISTANT_BASE, type WencaiAssistantDescriptor } from '../contracts/wencai.ts'
 
 /** 一次调用失败；`status === 0` 表示连响应都没拿到（结果未知）。 */
 export class ApiFailure extends Error {
@@ -144,6 +145,34 @@ export async function listRequests(limit = 10): Promise<RequestsResponse> {
 /** 代码草稿与最近一次待处理的选股结果交接。 */
 export async function fetchDraft(): Promise<DraftResponse> {
   return readJson<DraftResponse>(await request('/import/draft'), '/import/draft')
+}
+
+/** 问财页面助手包的描述（版本、文件与下载入口）。 */
+export async function fetchWencaiAssistant(): Promise<WencaiAssistantDescriptor> {
+  return readJson<WencaiAssistantDescriptor>(await request(WENCAI_ASSISTANT_BASE), WENCAI_ASSISTANT_BASE)
+}
+
+/** 页面助手 ZIP 的地址；保存时按同源请求读成 Blob。 */
+export const WENCAI_ASSISTANT_ZIP_PATH = `${API_PREFIX}${WENCAI_ASSISTANT_BASE}.zip`
+
+/** Desktop guest 注入用的提取器源码（与页面助手共用同一份文件）。 */
+export async function fetchWencaiExtractSource(): Promise<string> {
+  const response = await request(`${WENCAI_ASSISTANT_BASE}/extract.js`)
+  if (!response.ok) {
+    throw new ApiFailure(response.status, 'assistant-unavailable', `读取问财提取器失败（HTTP ${response.status}）`)
+  }
+  const source = await response.text()
+  if (source.trim() === '') throw new ApiFailure(0, 'assistant-unavailable', '问财提取器是空的')
+  return source
+}
+
+/** 页面助手 ZIP 的字节（保存/下载前先读成 Blob）。 */
+export async function fetchWencaiAssistantZip(): Promise<Blob> {
+  const response = await request(`${WENCAI_ASSISTANT_BASE}.zip`)
+  if (!response.ok) {
+    throw new ApiFailure(response.status, 'assistant-unavailable', `下载页面助手失败（HTTP ${response.status}）`)
+  }
+  return response.blob()
 }
 
 /** 候选队列：已应用条件、当前候选与完整轻量列表。 */

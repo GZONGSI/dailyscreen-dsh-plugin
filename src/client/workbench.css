@@ -353,3 +353,39 @@
 @media (max-width: 767px) {
   .dailyscreen-workbench [data-ds-market-chart] { height: 280px !important; }
 }
+
+/* 问财工作区：受管 guest 的容器与读取结果预览。 */
+.dailyscreen-workbench .ds-wencai-carrier-wrap { display: flex; flex-direction: column; gap: 4px; }
+.dailyscreen-workbench .ds-wencai-carrier {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: min(58vh, 620px);
+  overflow: hidden;
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+  background: var(--ds-surface);
+}
+.dailyscreen-workbench .ds-wencai-carrier webview {
+  width: 100%;
+  height: min(58vh, 620px);
+  border: 0;
+  background: #fff;
+}
+.dailyscreen-workbench .ds-wencai-codes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  max-height: 120px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-wencai-codes span { white-space: nowrap; }
+@media (max-width: 767px) {
+  .dailyscreen-workbench .ds-wencai-carrier,
+  .dailyscreen-workbench .ds-wencai-carrier webview { min-height: 380px; height: 380px; }
+}

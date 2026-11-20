@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "DailyScreen 问财页面助手",
+  "description": "在问财结果页读取当前查询的完整股票代码，交给 DailyScreen 导入页。",
+  "version": "1.0.0",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.iwencai.com/*",
+        "http://*.iwencai.com/*"
+      ],
+      "js": [
+        "extract.js",
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

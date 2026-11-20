@@ -19,6 +19,8 @@
 
 2026-11-19 核对本机 Web CLI、Electron 应用和内置宿主均为 `0.2.2-rc.5`。同一个 `dailyscreen-plugin` 0.2.2 候选包（59 文件，SHA-256 `525c43678e837bc206a3dc897d5b1ec65ab65e11e03b7bf22870fc67630cb6f2`）在 Web 通过 1,193 项断言，在官方桌面宿主通过 592 项断言。桌面首轮受旧测试库里已有的候选和处理记录影响，换用空的临时测试数据重跑通过，完成后恢复原测试数据目录。两端验证使用隔离 Profile，桌面通过安装包内置宿主和浏览器核对工作台。日志见 [Web](../.local/acceptance/20261119-dsh-rc5/host.log) 和 [桌面宿主](../.local/acceptance/20261119-dsh-rc5/desktop.log)。[RC5 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)
 
+2026-11-20 工单 04 的 `0.4.0-wencai.1`（75 文件，SHA-256 `b6a679c88ed2d061960ce7e5808eea54bb595091c0d44fc08873c804154becd9`）通过 Web 问财真实交接与 Desktop 窗口核对。Web `pnpm run wencai:verify` 在隔离 Web 宿主上 73 项检查全部通过（真实登录态读取 8/127 个代码，1/3 页；草稿交接、TXT 下载、未连接状态）；Desktop 在当前官方 Electron 窗口完成受管 guest 的单页/多页真实读取、草稿交接、TXT 取消/保存、切页签释放重建和停用/重新启用。详细证据与边界见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
+
 ## 命令一览
 
 ```powershell
@@ -39,6 +41,7 @@ pnpm run host:profile        # 在 .local/dev-rework/.dsh 建隔离 Profile（we
 pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
 pnpm run host:verify         # Web 端到端核对：加载 → 调用 → 停用 → 重新启用
+pnpm run wencai:verify       # Web 问财真实登录态、完整分页、导入草稿与 TXT 下载
 pnpm run desktop:verify      # 官方桌面宿主与其提供的页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
@@ -135,7 +138,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **解析规则**（业务规则提取自 Lite，提取记录见工单评论）：
   - **文本**：每一行都是代码时走纯代码模式（`readAs.input_mode=pure_codes`），出现非代码行明确失败、不在正文里猜代码；有分隔符或空白分列时按粘贴表格走共享的代码列识别。尾行「数据来源：…」在判断模式与分隔符之前删掉——问财页面复制出来的内容常带这一行。
   - **XLSX**：只用标准库 `zipfile` + `xml` 读取（不引入 openpyxl，隔离环境因此不需要联网装包）。数值单元格按显示格式还原文本：`000000` 这类纯零占位补回前导零；公式单元格没有缓存值时明确失败并说明"请在 Excel 里改为数值"；多个非空工作表停在待选择。旧版 `.xls` 与非 ZIP 内容按"无法读取 XLSX"拒绝。
-  - **链接**：只保留链接本身（原件就是那一行 URL）。自动读取问财由工单 04 交付；在那之前链接批次停在待确认，下一步是把这次查询结果里的代码补录进来。
+  - **链接**：只保留链接本身（原件就是那一行 URL）。问财结果的完整读取与一键交接在「问财」页签（工单 04）；链接批次仍停在待确认，下一步是把这次查询结果里的代码补录进来。
 - **批次内确认** `import.resolve` `{batchId, sheet?, columnIndex?, codes?}`：确认沿用原批次身份、原来源与**原导入日**，把这次真的读出来的结果写回同一个批次；已确认的选项累积在 `resolved.options`，每次动作（工作表与代码列下标、补录行数与内容摘要）记在 `resolved.steps`（只保留最近 5 次，避免批次记录无限增长）。仍然歧义时批次继续停在待选择（例如先选工作表、再选代码列）；不属于待选择/待确认的批次返回 409 `state-conflict`。补录代码只用于链接来源，表格来源给 `codes` 会被拒绝（否则批次内容与保留的原件对不上）。"稍后处理"只收起界面上的选项，不改业务事实，批次仍是待确认，可以从最近批次回来继续。
 - **从原件重试** `import.retry` `{batchId}`：只有被拒绝的批次可以重试。确认和重试都先核对原归档的摘要，原件丢失或被改写时提示用新请求重新提交。界面只在原件暂时读不出来时显示重试入口。链接原件恢复可读后，原批次回到待补录，导入日保持首次受理日期。
 - **选股结果交接与代码草稿**：数据目录里一份草稿（`import_drafts`）与待处理的交接（`import_handoffs`）。`GET /import/draft` 读草稿与最近一次待处理交接；`import.draft.write` 保存（带 `expectedRevision`，别处改过返回 409 `state-conflict`）；`import.draft.handoff` `{codes, source}` 只登记交接（去空白、按首次出现去重），**不改草稿、不发布候选**，新的交接会把还没处理的那次记为 `superseded`（只保留一次待处理，旧的不会永远处理不了）；`import.draft.apply` `{handoffId, mode, expectedRevision}` 由用户选择 `replace`/`append`/`keep`，追加只补草稿里还没有的代码。只有把草稿作为文本来源明确提交（`import.submit`）才会识别并发布候选。
@@ -145,6 +148,18 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **回执的边界**：`import.submit` 的回执是"当时"的事实（例如提交时批次还在待选择），确认动作有自己的回执与 `resolved` 记录；批次的**当前**状态以 `GET /import/batch`、`/import/batches` 为准，不拿旧回执冒充现状。
 
 切回导入或刷新草稿时，保留未保存的正文和编辑所基于的修订号；放弃修改才用服务端正文替换本地编辑。保存或处理交接的响应丢失时，可用「核对回执并重试」按原身份恢复。
+
+## 问财代码交接（工单 04）
+
+工作台第一个页签是「问财」，与「导入」相邻；首次打开仍默认落在「导入」，不打断既有导入/候选/观察流程，之后按用户上次选择的页签恢复。两种承载共用同一份提取器 `resources/page-assistant/extract.js`（只读 DOM，不访问网络/Cookie，只收 6 位代码字符串并保留前导零）：
+
+- **Web（问财原网页 + 页面助手）**：插件用 `window.open` 打开结果页并保留 opener；用户安装一次轻量 MV3 扩展（`resources/page-assistant/`），content script 在问财页报到、响应读取。插件只接受 `event.source` 是打开的窗口且 origin 属于 `*.iwencai.com` 的消息。页面助手未安装/未连接时，界面显示「没有检测到页面助手」、下载 ZIP 的入口和安装后刷新/重新连接的下一步；不把“打开了页面”当作已连接。
+- **Desktop（自有租约 guest）**：`acquire('dailyscreen-wencai')` → `name=lease`、`partition=partition`、`src=about:blank#lease` → `dom-ready` 后导航；通过 `webview.executeJavaScript` 注入同一份提取器并轮询读取 job。页签切走或插件停用即释放租约、webview、轮询和消息监听；页面标签显示“第 N 次创建”，切换后可核对。分区登录态在应用进程存活期间复用，宿主重启后丢失，需要重新登录。
+- **读取完整性**：读取从第 1 页开始翻完当前结果的所有分页，结果必须满足“页面声明总数 == 去重代码数 == 实际读取页数覆盖”。不完整（总数缺失、页数不够、重复页、空页、跳登录、超时）时结果卡明确说明原因并禁用交接；不把当前可见行或重新查询冒充完整结果。
+- **两个去向**：`传入导入页` 调用 `import.draft.handoff` 只登记一次待处理交接（`codePreview` 供草稿卡显示预填代码），不发布候选；用户在草稿卡选择追加/替换/保留当前编辑，只有明确提交草稿才走既有导入。`下载 TXT` 使用宿主公开的 `fileActions.save` 以 `read → Blob` 输出同一集合：Web 返回浏览器下载（不声称保存路径），Desktop 走原生保存对话框并返回实际保存路径或取消结果；两处都保留前导零。
+- **接口**：`GET /dailyscreen/api/wencai/assistant`（版本/文件/下载入口）、`/assistant.zip`（ZIP）、`/assistant/extract.js`（Desktop 注入源码）；三者都走现有会话认证。
+
+验证：`pnpm run wencai:verify` 在隔离 Web 宿主（`.local/dev-rework`、DSH `0.2.2-rc.5`）里启动独立 headless Edge（加载页面助手），从 Lite 运行目录读取已保存的问财登录态（只读，不打印 Cookie），完成真实单页与多页读取、传入导入草稿、TXT 下载和未安装助手状态，结果写入 `.local/acceptance/wencai-web-report.json`。Desktop 在当前官方 Electron 窗口用 UI Automation 核对：受管 guest 创建/重新检查登录/真实读取（单页与多页）、传入导入草稿、TXT 保存与取消、切页签释放并重建、停用后侧栏/路由消失且重新启用后登录态仍在。证据见 `.local/acceptance/desktop-wencai-*.png` 与 `.local/acceptance/desktop-wencai-txt.txt`。桌面窗口这一轮使用日用数据目录而非独立 `dataDir`：交接向草稿追加 7 个代码（修订 2，10 行），验收后已把草稿恢复为原 3 行（修订 3）；独立 `dataDir` 的窗口复验留作 08 的边界。
 
 ## 候选归类、逐股处理与连续导航（工单 02_3）
 
