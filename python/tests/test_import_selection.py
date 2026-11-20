@@ -360,11 +360,11 @@ class DraftTest(ImportTestBase):
             {"name": "import.draft.write", "input": {"body": body, "expectedRevision": expected_revision}},
         )
 
-    def handoff(self, request_id: str, codes: list[str], source: str = "问财结果") -> dict:
+    def handoff(self, request_id: str, codes: list[str], source: str = "问财结果", **input_fields) -> dict:
         return self.core.execute(
             request_id,
             "web-panel",
-            {"name": "import.draft.handoff", "input": {"codes": codes, "source": source}},
+            {"name": "import.draft.handoff", "input": {"codes": codes, "source": source, **input_fields}},
         )
 
     def apply(self, request_id: str, handoff_id: str, mode: str, expected_revision: int) -> dict:
@@ -434,6 +434,21 @@ class DraftTest(ImportTestBase):
         )
         self.assertEqual(applied["status"], "committed")
         self.assertEqual(self.draft()["draft"]["body"], "\n".join(codes))
+
+    def test_requested_prefill_is_atomic_and_preserves_a_nonempty_draft(self) -> None:
+        codes = ["000001", "600519"]
+        received = self.handoff("h-prefill", codes, prefillIfEmpty=True)
+        self.assertEqual(received["result"]["handoff"]["appliedMode"], "replace")
+        self.assertEqual(self.handoff("h-prefill", codes, prefillIfEmpty=True)["status"], "replayed")
+        self.restart()
+        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519")
+        self.assertEqual(self.draft()["draft"]["revision"], 1)
+        self.assertIsNone(self.draft()["handoff"])
+        waiting = self.handoff("h-preserve", ["000002"], prefillIfEmpty=True)
+        self.assertIsNone(waiting["result"]["handoff"]["appliedAt"])
+        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519")
+        self.assertEqual(self.draft()["handoff"]["codePreview"], ["000002"])
+        self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
 
     def test_a_new_handoff_supersedes_the_pending_one(self) -> None:
         first = self.handoff("h-s1", ["600519"], source="问财结果 A")

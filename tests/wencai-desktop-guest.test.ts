@@ -169,12 +169,18 @@ function fakeBridge(leases: readonly string[] = ['lease-1', 'lease-2', 'lease-3'
 /** 在假 webview 上装一套提取器：源码、probe、startRead、job 轮询都按真实协议应答。 */
 function installExtractor(element: FakeWebview, job: (poll: number) => string): { polls: () => number } {
   let polls = 0
+  let requestId: string | undefined
   element.executeJavaScriptImpl = async (code: string) => {
     if (code === EXTRACT_SOURCE) return undefined
-    if (code.includes('startRead()')) return undefined
+    const start = code.match(/\.startRead\(undefined, undefined, "([^"]+)"\);$/)
+    if (start !== null) {
+      requestId = start[1]
+      return undefined
+    }
     if (code.includes('__dailyscreenWencaiJob')) {
       polls += 1
-      return job(polls)
+      const payload = JSON.parse(job(polls))
+      return payload === null ? 'null' : JSON.stringify({ requestId, ...payload })
     }
     if (code.includes('.probe()')) return RESULTS_PROBE
     throw new Error(`测试未预期的注入脚本：${code.slice(0, 60)}`)
@@ -281,10 +287,11 @@ test('read 轮询提取器 job，回调进度并返回结果', async () => {
   const mounted = await mountedGuest()
   const progress: WencaiReadProgress[] = []
   const extractor = installExtractor(mounted.element, (poll) => {
-    if (poll <= 2) {
+    if (poll === 1) return JSON.stringify({ requestId: 'previous', state: 'done', result: READ_RESULT })
+    if (poll <= 3) {
       return JSON.stringify({
         state: 'running',
-        progress: { phase: 'reading', page: poll, totalPages: 3, codes: poll, declaredTotal: 3, message: null },
+        progress: { phase: 'reading', page: poll - 1, totalPages: 3, codes: poll - 1, declaredTotal: 3, message: null },
       })
     }
     return JSON.stringify({
@@ -299,11 +306,11 @@ test('read 轮询提取器 job，回调进度并返回结果', async () => {
   assert.deepEqual(result, READ_RESULT)
   assert.deepEqual(progress.map((item) => item.phase), ['reading', 'reading', 'done'])
   assert.equal(progress[1]?.page, 2)
-  assert.ok(extractor.polls() >= 3)
-  const startScript = mounted.element.scripts.find((code) => code.includes('__dailyscreenWencai.startRead();'))
-  assert.ok(startScript !== undefined, 'read 必须调用 startRead()')
+  assert.ok(extractor.polls() >= 4)
+  const startScript = mounted.element.scripts.find((code) => code.includes('__dailyscreenWencai.startRead('))
+  assert.ok(startScript !== undefined, 'read 必须调用 startRead')
   assert.ok(startScript?.startsWith(EXTRACT_SOURCE), '启动脚本必须先注入提取器源码')
-  assert.ok(startScript?.endsWith(';__dailyscreenWencai.startRead();'), '启动脚本必须以 startRead() 结尾且不 await')
+  assert.match(startScript, /;__dailyscreenWencai\.startRead\(undefined, undefined, "[^"]+"\);$/)
   await mounted.guest.release()
 })
 

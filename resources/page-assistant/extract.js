@@ -4,8 +4,8 @@
  * 规则来源：
  * - src/contracts/wencai.ts 是唯一契约：进度形状、结果形状、5000 条代码上限、
  *   200 页上限、单页 20 秒等待、整次 6 分钟上限与“总数 == 去重代码数”的完整性规则都来自这里。
- * - 真实问财探测结论：结果表在 .result-page-wrapper（代码位于每行第 3 个 td，普通文本、
- *   前导零有意义）；结果总数在 .list-item-num（如“(4010个)”）；分页容器是
+ * - 结果表在 .result-page-wrapper；按表头定位股票代码列，保留前导零。
+ *   结果总数在 .list-item-num（如“(4010个)”）；分页容器是
  *   .pcwencai-pagination-wrap .pcwencai-pagination，当前页 li.page-item.active，
  *   下一页 .next-link（最后一页 disabled），上一页 .prev-link；每页 50 条，
  *   点下一页后约 0.4-0.5 秒更新；查询问句在 URL 的 w 参数。
@@ -37,6 +37,7 @@
   const WENCAI_READ_TIMEOUT_MS = 6 * 60_000
   const JOB_KEY = '__dailyscreenWencaiJob'
   const CODE_PATTERN = /^\d{6}$/
+  const CODE_HEADER = /^(股票代码|证券代码)$/
   // 结果页加载中也可能出现普通“登录”入口，因此只把明确的登录页文案当作登录状态。
   const LOGIN_TEXT_PATTERN = /(扫码登录|账号登录|密码登录|立即登录|登录同花顺|请先登录)/
 
@@ -173,10 +174,7 @@
     }
   }
 
-  /**
-   * 读当前可见页的代码。优先取每行第 3 个 td 的完整文本；单元格不符合时回退为
-   * 扫描整行文本里的独立 6 位数字。全程使用字符串，保留前导零。
-   */
+  /** 只读取由表头确认的代码列。 */
   function readRows() {
     const tables = Array.from(document.querySelectorAll('.result-page-wrapper table'))
     const codes = []
@@ -184,22 +182,21 @@
     let firstCode = null
     let rowsPerPage = 0
     for (const table of tables) {
+      // 问财当前把固定列的表头与表体分别渲染。固定列和滚动区的列顺序不同。
+      const fixed = table.closest('.iwc-table-fixed')
+      const headerCells = fixed
+        ? fixed.querySelectorAll('.iwc-table-header > ul > li')
+        : table.querySelectorAll('thead th, thead td')
+      const codeIndex = Array.from(headerCells)
+        .findIndex((cell) => CODE_HEADER.test(elementText(cell).replace(/\s/g, '')))
+      if (codeIndex < 0) continue
       const rows = Array.from(table.querySelectorAll('tbody tr'))
       // 真实页面会同时渲染“固定列”副本表，两表行数相同；每页行数取单表最大行数，
       // 避免把副本表也累加导致总页数算小。
       rowsPerPage = Math.max(rowsPerPage, rows.length)
       for (const row of rows) {
-        let code = null
-        const cells = row.querySelectorAll('td')
-        if (cells.length >= 3) {
-          const cellText = elementText(cells[2])
-          if (CODE_PATTERN.test(cellText)) code = cellText
-        }
-        if (code === null) {
-          const tokens = elementText(row).match(/\b\d{6}\b/g)
-          if (tokens && tokens.length > 0) code = tokens[0]
-        }
-        if (code === null) continue
+        const code = elementText(row.cells[codeIndex])
+        if (!CODE_PATTERN.test(code)) continue
         if (firstCode === null) firstCode = code
         if (seen.has(code)) continue
         seen.add(code)
@@ -223,10 +220,11 @@
   }
 
   /** 等待结果表格出现（页面可能刚打开或刚查询完）；跳登录页时提前返回。 */
-  async function waitForResultTable(deadline) {
+  async function waitForResultTable(deadline, checkPage) {
     const startedAt = Date.now()
     while (Date.now() - startedAt < WENCAI_PAGE_TIMEOUT_MS) {
       if (detectLogin()) return { kind: 'login' }
+      checkPage()
       if (document.querySelector('.result-page-wrapper table tbody tr')) return { kind: 'results' }
       if (Date.now() > deadline) {
         return { kind: 'timeout', message: '读取超过 6 分钟上限，已停止等待问财页面。' }
@@ -243,18 +241,17 @@
    * 点翻页后等待：当前页 li.page-item.active 变为目标页，且首行代码与上一页不同。
    * 超时、页面跳登录都返回可解释的失败，不抛异常。
    */
-  async function waitForPageChange(targetPage, previousFirstCode, deadline) {
+  async function waitForPageChange(targetPage, previousFirstCode, deadline, checkPage) {
     const startedAt = Date.now()
     let lastSnapshot = null
     while (Date.now() - startedAt < WENCAI_PAGE_TIMEOUT_MS) {
       if (detectLogin()) return { ok: false, login: true }
+      checkPage()
       lastSnapshot = pageSnapshot()
       if (lastSnapshot.login) return { ok: false, login: true, snapshot: lastSnapshot }
       if (lastSnapshot.rows > 0) {
-        const activeMatches = lastSnapshot.active === null || lastSnapshot.active === targetPage
-        const firstChanged = previousFirstCode === null ||
-          lastSnapshot.firstCode === null ||
-          lastSnapshot.firstCode !== previousFirstCode
+        const activeMatches = lastSnapshot.active === targetPage
+        const firstChanged = lastSnapshot.firstCode !== null && lastSnapshot.firstCode !== previousFirstCode
         if (activeMatches && firstChanged) return { ok: true, snapshot: lastSnapshot }
       }
       if (Date.now() > deadline) {
@@ -266,10 +263,14 @@
   }
 
   /** 从当前页回到第 1 页（开始读取前）。按要求连续点“上一页”，最多 200 次。 */
-  async function ensureFirstPage(deadline) {
+  async function ensureFirstPage(deadline, checkPage) {
     for (let attempt = 0; attempt < WENCAI_MAX_PAGES; attempt += 1) {
       const pagination = readPagination()
-      if (pagination.active === null || pagination.active <= 1) return { ok: true }
+      checkPage()
+      if (pagination.active === 1 || (pagination.active === null && !pagination.hasNext && isDisabled(pagination.prev))) {
+        return { ok: true }
+      }
+      if (pagination.active === null) return { ok: false, message: '无法确认当前页码，请刷新问财结果页后重试。' }
       if (!pagination.prev || isDisabled(pagination.prev)) {
         return {
           ok: false,
@@ -281,7 +282,7 @@
       if (!clickLink(pagination.prev)) {
         return { ok: false, message: '点击“上一页”没有生效，无法回到第 1 页开始读取。' }
       }
-      const moved = await waitForPageChange(targetPage, previousFirstCode, deadline)
+      const moved = await waitForPageChange(targetPage, previousFirstCode, deadline, checkPage)
       if (moved.login) return { ok: false, login: true }
       if (!moved.ok) {
         return {
@@ -307,8 +308,9 @@
   }
 
   /** 读取结束后回到第 1 页；优先直接点第 1 页，失败时逐页点“上一页”。 */
-  async function restoreFirstPage(deadline) {
+  async function restoreFirstPage(deadline, checkPage) {
     try {
+      checkPage()
       let pagination = readPagination()
       if (pagination.active === null) return pagination.hasNext ? null : 1
       if (pagination.active <= 1) return pagination.active
@@ -317,13 +319,14 @@
       if (firstPageItem) {
         const previousFirstCode = readRows().firstCode
         if (clickLink(firstPageItem)) {
-          const moved = await waitForPageChange(1, previousFirstCode, deadline)
+          const moved = await waitForPageChange(1, previousFirstCode, deadline, checkPage)
           if (moved.ok) return 1
           if (moved.login) return null
         }
       }
 
       for (let attempt = 0; attempt < WENCAI_MAX_PAGES; attempt += 1) {
+        checkPage()
         if (Date.now() > deadline) break
         pagination = readPagination()
         if (pagination.active === null) return null
@@ -332,7 +335,7 @@
         const targetPage = pagination.active - 1
         const previousFirstCode = readRows().firstCode
         if (!clickLink(pagination.prev)) return pagination.active
-        const moved = await waitForPageChange(targetPage, previousFirstCode, deadline)
+        const moved = await waitForPageChange(targetPage, previousFirstCode, deadline, checkPage)
         if (!moved.ok) return pagination.active
       }
       return readPagination().active
@@ -345,7 +348,7 @@
    * 读取当前结果页的完整代码集合。返回 WencaiReadResult（见契约），不抛裸异常；
    * loginRequired / complete / reason 如实表达页面状态和完整性缺口。
    */
-  async function startRead(onProgress) {
+  async function startRead(onProgress, signal, requestId) {
     if (activeRead) {
       return Promise.reject(new Error('已有读取在进行中，请等这次读取结束。'))
     }
@@ -353,7 +356,7 @@
 
     const deadline = Date.now() + WENCAI_READ_TIMEOUT_MS
     const startedProgress = makeProgress('starting', 0, null, 0, null, '正在读取问财结果页…')
-    const job = { state: 'running', progress: startedProgress }
+    const job = { requestId, state: 'running', progress: startedProgress }
     globalThis[JOB_KEY] = job
 
     let lastProgress = startedProgress
@@ -378,11 +381,21 @@
     let loginRequired = false
     let restoredPage = null
     let incompleteReason = null
+    const pageUrl = location.href
+    const pageChanged = new Error('读取期间问财结果页已变化，请在当前结果页重新读取。')
+    const checkPage = () => {
+      signal?.throwIfAborted()
+      if (location.href !== pageUrl) throw pageChanged
+    }
 
     const addPageCodes = (pageCodes) => {
       let added = 0
       for (const code of pageCodes) {
         if (seen.has(code)) continue
+        if (codes.length === WENCAI_MAX_CODES) {
+          incompleteReason = `结果超过一次交接上限 ${WENCAI_MAX_CODES} 条，请缩小问财查询范围后重试。`
+          break
+        }
         seen.add(code)
         codes.push(code)
         added += 1
@@ -421,6 +434,7 @@
     }
 
     try {
+      signal?.throwIfAborted()
       const initialProbe = probe()
       if (initialProbe.state === 'login') return stopForLogin()
       if (initialProbe.state === 'other') {
@@ -430,7 +444,7 @@
       }
       emit(makeProgress('starting', 0, null, 0, initialProbe.declaredTotal, '正在读取问财结果页…'))
 
-      const ready = await waitForResultTable(deadline)
+      const ready = await waitForResultTable(deadline, checkPage)
       if (ready.kind === 'login') return stopForLogin()
       if (ready.kind !== 'results') {
         incompleteReason = ready.message
@@ -438,7 +452,7 @@
         return finish(false, 'failed')
       }
 
-      const firstPage = await ensureFirstPage(deadline)
+      const firstPage = await ensureFirstPage(deadline, checkPage)
       if (firstPage.login) return stopForLogin()
       if (!firstPage.ok) {
         incompleteReason = firstPage.message
@@ -446,16 +460,21 @@
         return finish(false, 'failed')
       }
 
+      checkPage()
       let snapshot = pageSnapshot()
       if (snapshot.login) return stopForLogin()
-      if (snapshot.rows === 0) {
-        incompleteReason = '第 1 页没有可读取的结果行，页面可能还没加载完，请稍后重试。'
+      if (snapshot.codes.length === 0) {
+        incompleteReason = '第 1 页没有可确认的股票代码，请检查结果表的股票代码列后重试。'
         emit(makeProgress('failed', 0, null, 0, parseDeclaredTotal(), incompleteReason))
         return finish(false, 'failed')
       }
 
       declaredTotal = parseDeclaredTotal()
       query = readQuery()
+      if (declaredTotal !== null && declaredTotal > WENCAI_MAX_CODES) {
+        incompleteReason = `结果超过一次交接上限 ${WENCAI_MAX_CODES} 条，请缩小问财查询范围后重试。`
+        return finish(false, 'failed')
+      }
       totalPages = resolveTotalPages(declaredTotal, snapshot.rows, readPagination())
       addPageCodes(snapshot.codes)
       pagesRead = 1
@@ -472,6 +491,7 @@
       }
 
       while (!incompleteReason && !loginRequired && (totalPages === null || pagesRead < totalPages)) {
+        checkPage()
         if (Date.now() > deadline) {
           incompleteReason = '读取超过 6 分钟上限，已停止。'
           break
@@ -496,7 +516,7 @@
           incompleteReason = '点击“下一页”没有生效。'
           break
         }
-        const moved = await waitForPageChange(targetPage, previousFirstCode, deadline)
+        const moved = await waitForPageChange(targetPage, previousFirstCode, deadline, checkPage)
         if (moved.login) {
           loginRequired = true
           incompleteReason = '读取过程中页面跳转到了问财登录页，请登录后重新读取。'
@@ -543,6 +563,7 @@
       }
 
       if (!loginRequired) {
+        checkPage()
         emit(makeProgress('verifying', pagesRead, totalPages, codes.length, declaredTotal, '正在核对结果总数与读取页数…'))
         if (incompleteReason === null) {
           if (codes.length === 0) {
@@ -554,16 +575,27 @@
           } else if (totalPages !== null && pagesRead < totalPages) {
             incompleteReason = `应有 ${totalPages} 页，实际只读取了 ${pagesRead} 页。`
           }
+          if (incompleteReason === null && parseDeclaredTotal() !== declaredTotal) {
+            incompleteReason = '读取期间问财声明总数已变化，请在当前结果页重新读取。'
+          }
         }
       }
 
       if (!loginRequired) {
         emit(makeProgress('restoring', pagesRead, totalPages, codes.length, declaredTotal, '正在回到第 1 页…'))
-        restoredPage = await restoreFirstPage(deadline)
+        restoredPage = await restoreFirstPage(deadline, checkPage)
+        signal?.throwIfAborted()
+        if (detectLogin()) return stopForLogin()
+        checkPage()
       }
 
       return finish(!loginRequired && incompleteReason === null)
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (error === pageChanged) {
+        incompleteReason = pageChanged.message
+        return finish(false, 'failed')
+      }
       // 不把堆栈、URL 或页面内容发给插件；Desktop 只读取 job.error / job.progress。
       const message = '读取问财结果时发生页面错误，请刷新问财结果页后重试。'
       job.state = 'error'

@@ -38,7 +38,7 @@ export interface WencaiAssistantDescriptor {
 export const WENCAI_ASSISTANT_KIND = 'dailyscreen-wencai'
 
 /** 页面助手协议版本；两端不匹配时说明下一步而不是勉强读取。 */
-export const WENCAI_ASSISTANT_PROTOCOL = 1
+export const WENCAI_ASSISTANT_PROTOCOL = 3
 
 /** 一次读取最多交接的代码数；与 Python 的 `MAX_CODE_LINES` 一致。 */
 export const WENCAI_MAX_CODES = 5000
@@ -102,6 +102,7 @@ export interface WencaiReadResult {
 
 /** 页面助手 → 插件。 */
 export type WencaiAssistantOutbound =
+  | { kind: typeof WENCAI_ASSISTANT_KIND; type: 'approval-required'; protocol: number }
   | {
     kind: typeof WENCAI_ASSISTANT_KIND
     type: 'hello'
@@ -140,8 +141,8 @@ export type WencaiAssistantOutbound =
 
 /** 插件 → 页面助手。 */
 export type WencaiAssistantInbound =
-  | { kind: typeof WENCAI_ASSISTANT_KIND; type: 'ping' }
-  | { kind: typeof WENCAI_ASSISTANT_KIND; type: 'read'; requestId: string }
+  | { type: 'connect' | 'ping' }
+  | { type: 'read' | 'cancel'; requestId: string }
 
 /** 页面承载 Adapter 的最小接口；Web 与 Desktop 各自实现，界面只认这一份。 */
 export interface WencaiCarrier {
@@ -158,7 +159,7 @@ export interface WencaiCarrier {
 }
 
 /** 页面助手连接状态（界面显示用）。 */
-export type WencaiConnectionState = 'unavailable' | 'idle' | 'opening' | 'waiting' | 'connected' | 'missing' | 'reading' | 'done' | 'failed'
+export type WencaiConnectionState = 'unavailable' | 'idle' | 'opening' | 'waiting' | 'approval' | 'connected' | 'missing' | 'reading' | 'done' | 'failed'
 
 /** 一次读取后界面保留的结果。 */
 export interface WencaiHandoffSnapshot {
@@ -169,15 +170,9 @@ export interface WencaiHandoffSnapshot {
   fileNotice: string | null
 }
 
-/** 判断消息来源是否是问财页面（允许 http/https 的 www 与裸域）。 */
+/** 消息只允许来自助手运行的问财来源。 */
 export function isWencaiOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin)
-    return (url.protocol === 'https:' || url.protocol === 'http:') &&
-      (url.hostname === 'www.iwencai.com' || url.hostname === 'iwencai.com')
-  } catch {
-    return false
-  }
+  return origin === WENCAI_ORIGIN
 }
 
 /**
@@ -189,6 +184,9 @@ export function parseWencaiAssistantMessage(data: unknown): WencaiAssistantOutbo
   const value = data as Record<string, unknown>
   if (value.kind !== WENCAI_ASSISTANT_KIND) return null
   if (typeof value.protocol !== 'number' || value.protocol !== WENCAI_ASSISTANT_PROTOCOL) return null
+  if (value.type === 'approval-required') {
+    return { kind: WENCAI_ASSISTANT_KIND, type: value.type, protocol: value.protocol }
+  }
   if (value.type === 'hello' || value.type === 'pong') {
     if (typeof value.version !== 'string' || value.version === '') return null
     const probe = parseProbe(value.probe)
@@ -214,7 +212,7 @@ export function parseWencaiAssistantMessage(data: unknown): WencaiAssistantOutbo
   return null
 }
 
-function parseProbe(value: unknown): WencaiPageProbe | null {
+export function parseProbe(value: unknown): WencaiPageProbe | null {
   if (typeof value !== 'object' || value === null) return null
   const probe = value as Record<string, unknown>
   if (probe.state !== 'login' && probe.state !== 'results' && probe.state !== 'loading' && probe.state !== 'other') return null
@@ -232,16 +230,17 @@ function parseProbe(value: unknown): WencaiPageProbe | null {
   }
 }
 
-function parseProgress(value: unknown): WencaiReadProgress | null {
+export function parseProgress(value: unknown): WencaiReadProgress | null {
   if (typeof value !== 'object' || value === null) return null
   const progress = value as Record<string, unknown>
-  if (!['starting', 'reading', 'verifying', 'restoring', 'done', 'failed'].includes(String(progress.phase))) return null
+  if (progress.phase !== 'starting' && progress.phase !== 'reading' && progress.phase !== 'verifying'
+    && progress.phase !== 'restoring' && progress.phase !== 'done' && progress.phase !== 'failed') return null
   if (typeof progress.page !== 'number' || typeof progress.codes !== 'number') return null
   if (progress.totalPages !== null && typeof progress.totalPages !== 'number') return null
   if (progress.declaredTotal !== null && typeof progress.declaredTotal !== 'number') return null
   if (progress.message !== null && typeof progress.message !== 'string') return null
   return {
-    phase: progress.phase as WencaiReadProgress['phase'],
+    phase: progress.phase,
     page: progress.page,
     totalPages: progress.totalPages as number | null,
     codes: progress.codes,
@@ -250,27 +249,18 @@ function parseProgress(value: unknown): WencaiReadProgress | null {
   }
 }
 
-function parseReadResult(value: unknown): WencaiReadResult | null {
+export function parseReadResult(value: unknown): WencaiReadResult | null {
   if (typeof value !== 'object' || value === null) return null
   const result = value as Record<string, unknown>
   if (!Array.isArray(result.codes) || typeof result.complete !== 'boolean') return null
   if (typeof result.pagesRead !== 'number' || typeof result.loginRequired !== 'boolean') return null
   if (result.query !== null && typeof result.query !== 'string') return null
-  if (result.declaredTotal !== null && typeof result.declaredTotal !== 'number') return null
+  if (result.declaredTotal !== null && (typeof result.declaredTotal !== 'number'
+    || !Number.isInteger(result.declaredTotal) || result.declaredTotal < 0)) return null
   if (result.reason !== null && typeof result.reason !== 'string') return null
   if (result.restoredPage !== null && typeof result.restoredPage !== 'number') return null
   if (typeof result.readAt !== 'string') return null
-  let codes = normalizeWencaiCodes(result.codes)
-  // 登录页/非结果页读不到代码是合法的“不完整结果”，要能让界面显示原因；
-  // 只有明确 loginRequired 且根本没有读到声明总数的情况才接受空代码。
-  if (
-    codes === null &&
-    result.loginRequired === true &&
-    result.declaredTotal === null &&
-    result.codes.length === 0
-  ) {
-    codes = []
-  }
+  const codes = result.codes.length === 0 && !result.complete ? [] : normalizeWencaiCodes(result.codes)
   if (codes === null) return null
   return {
     query: result.query,
@@ -309,6 +299,9 @@ export function normalizeWencaiCodes(codes: readonly unknown[]): string[] | null
 /** 完整性判定：声明总数、去重代码数与读取页数必须互相印证。 */
 export function isWencaiReadComplete(result: WencaiReadResult): boolean {
   return result.complete &&
+    !result.loginRequired &&
+    result.codes.length > 0 &&
+    result.codes.length <= WENCAI_MAX_CODES &&
     result.declaredTotal !== null &&
     result.codes.length === result.declaredTotal &&
     result.pagesRead > 0

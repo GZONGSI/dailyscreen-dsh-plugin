@@ -97,6 +97,7 @@ export interface ImportWorkspaceProps {
   active: boolean
   onReloadStatus: () => Promise<void>
   onStartClassification: () => void
+  onPrefillBlocked: (blocked: boolean) => void
 }
 
 function formatStamp(value: string | null): string {
@@ -842,6 +843,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             active={props.active}
             submitBlocked={busy || locked || uploading !== null || !ready}
             onSubmitDraft={submitDraft}
+              onPrefillBlocked={props.onPrefillBlocked}
           />
         </div>
 

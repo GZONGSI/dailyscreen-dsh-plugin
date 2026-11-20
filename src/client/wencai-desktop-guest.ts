@@ -17,7 +17,10 @@
  * @module client/wencai-desktop-guest
  */
 
-import { WENCAI_READ_TIMEOUT_MS, type WencaiPageProbe, type WencaiReadProgress, type WencaiReadResult } from '../contracts/wencai.ts'
+import {
+  parseProbe, parseProgress, parseReadResult, WENCAI_READ_TIMEOUT_MS, WENCAI_STALL_TIMEOUT_MS,
+  type WencaiPageProbe, type WencaiReadProgress, type WencaiReadResult,
+} from '../contracts/wencai.ts'
 import { messageOf } from './error.ts'
 
 /** 主进程返回的一个 guest 租约（`partition` 是 acquire 批准的存储分区）。 */
@@ -80,6 +83,7 @@ const JOB_SCRIPT = 'JSON.stringify(globalThis.__dailyscreenWencaiJob || null)'
 
 /** 提取器维护的读取 job（与页面助手对齐的形状）。 */
 interface ExtractorJob {
+  requestId: string
   state: 'running' | 'done' | 'error'
   progress: WencaiReadProgress | null
   result: unknown
@@ -214,7 +218,7 @@ export class DesktopWencaiGuest {
       if (this.epoch !== epoch || this.element !== element) return null
       const value = await element.executeJavaScript(PROBE_SCRIPT)
       if (this.epoch !== epoch || this.element !== element) return null
-      return normalizeProbe(value)
+      return parseProbe(value)
     } catch {
       return null
     }
@@ -223,8 +227,7 @@ export class DesktopWencaiGuest {
   /**
    * 读取当前结果页的完整代码集合。
    *
-   * 启动方式与 lead 约定一致：`executeJavaScript(提取器源码 + ';__dailyscreenWencai.startRead();')`
-   * 只负责启动，不等待整个 Promise；随后每 500ms 轮询
+   * 启动后不等待整个 Promise；随后每 500ms 轮询
    * `JSON.stringify(globalThis.__dailyscreenWencaiJob || null)`，按 job.progress 回调进度，
    * job.state 为 done 时校验并返回结果、error 时抛出带原因的异常。
    * 超时、登录页、页面加载失败、release 都会给出可解释的错误，不静默返回空数组。
@@ -241,14 +244,16 @@ export class DesktopWencaiGuest {
     const source = await this.loadSource()
     this.assertActive(epoch, element)
     this.injected = true
+    const requestId = crypto.randomUUID()
     let startFailure: Error | undefined
-    void element.executeJavaScript(`${source}\n;__dailyscreenWencai.startRead();`).catch((cause: unknown) => {
+    void element.executeJavaScript(`${source}\n;__dailyscreenWencai.startRead(undefined, undefined, ${JSON.stringify(requestId)});`).catch((cause: unknown) => {
       startFailure = cause instanceof Error ? cause : new Error(messageOf(cause))
     })
 
     const deadline = Date.now() + WENCAI_READ_TIMEOUT_MS
     let lastProgress = ''
     let lastJobAt = Date.now()
+    let lastProgressAt = lastJobAt
     for (;;) {
       this.assertActive(epoch, element)
       let raw: unknown
@@ -259,22 +264,30 @@ export class DesktopWencaiGuest {
       }
       this.assertActive(epoch, element)
       const job = normalizeJob(raw)
-      if (job !== null) {
+      if (job?.requestId === requestId) {
         lastJobAt = Date.now()
         if (job.progress !== null) {
           const key = JSON.stringify(job.progress)
           if (key !== lastProgress) {
             lastProgress = key
+            lastProgressAt = lastJobAt
             onProgress(job.progress)
           }
         }
-        if (job.state === 'done') return normalizeReadResult(job.result)
+        if (job.state === 'done') {
+          const result = parseReadResult(job.result)
+          if (result === null) throw new Error('问财提取器返回的结果格式不正确，不能交接。')
+          return result
+        }
         if (job.state === 'error') throw new Error(job.error ?? '问财页面报告读取失败，但没有给出原因。')
       } else if (startFailure !== undefined) {
         throw new Error(`问财提取器启动失败：${messageOf(startFailure)}`)
       } else if (Date.now() - lastJobAt > JOB_STALL_TIMEOUT_MS) {
         // 页面跳转到登录页/别的地址后，注入的读取器随文档一起消失；不要一直等到整次上限。
         throw new Error('问财读取长时间没有进度：页面可能跳到了登录页或已经停止响应；请回到结果页后重试。')
+      }
+      if (Date.now() - lastProgressAt >= WENCAI_STALL_TIMEOUT_MS) {
+        throw new Error('问财读取长时间没有进度，请刷新结果页后重试。')
       }
       if (this.loadFailure !== undefined) throw new Error(this.loadFailure)
       if (Date.now() >= deadline) throw await this.readTimeoutError()
@@ -746,25 +759,6 @@ function isAbortedNavigation(cause: unknown): boolean {
     && (cause as { code?: unknown }).code === 'ERR_ABORTED'
 }
 
-function normalizeProbe(value: unknown): WencaiPageProbe | null {
-  if (typeof value !== 'object' || value === null) return null
-  const probe = value as Record<string, unknown>
-  if (probe.state !== 'login' && probe.state !== 'results' && probe.state !== 'loading' && probe.state !== 'other') return null
-  if (typeof probe.href !== 'string' || typeof probe.title !== 'string') return null
-  if (probe.query !== null && typeof probe.query !== 'string') return null
-  if (probe.declaredTotal !== null
-    && (typeof probe.declaredTotal !== 'number' || !Number.isInteger(probe.declaredTotal) || probe.declaredTotal < 0)) return null
-  if (probe.message !== null && typeof probe.message !== 'string') return null
-  return {
-    state: probe.state,
-    href: probe.href,
-    title: probe.title,
-    query: probe.query as string | null,
-    declaredTotal: probe.declaredTotal as number | null,
-    message: probe.message as string | null,
-  }
-}
-
 function normalizeJob(raw: unknown): ExtractorJob | null {
   if (typeof raw !== 'string' || raw === '' || raw === 'null' || raw === 'undefined') return null
   let value: unknown
@@ -775,74 +769,12 @@ function normalizeJob(raw: unknown): ExtractorJob | null {
   }
   if (typeof value !== 'object' || value === null) return null
   const job = value as Record<string, unknown>
-  if (job.state !== 'running' && job.state !== 'done' && job.state !== 'error') return null
+  if (typeof job.requestId !== 'string' || (job.state !== 'running' && job.state !== 'done' && job.state !== 'error')) return null
   return {
+    requestId: job.requestId,
     state: job.state,
-    progress: normalizeProgress(job.progress),
+    progress: parseProgress(job.progress),
     result: job.result,
     error: typeof job.error === 'string' && job.error !== '' ? job.error : null,
-  }
-}
-
-function normalizeProgress(value: unknown): WencaiReadProgress | null {
-  if (typeof value !== 'object' || value === null) return null
-  const progress = value as Record<string, unknown>
-  if (progress.phase !== 'starting' && progress.phase !== 'reading' && progress.phase !== 'verifying'
-    && progress.phase !== 'restoring' && progress.phase !== 'done' && progress.phase !== 'failed') return null
-  if (typeof progress.page !== 'number' || typeof progress.codes !== 'number') return null
-  if (progress.totalPages !== null && typeof progress.totalPages !== 'number') return null
-  if (progress.declaredTotal !== null && typeof progress.declaredTotal !== 'number') return null
-  if (progress.message !== null && typeof progress.message !== 'string') return null
-  return {
-    phase: progress.phase,
-    page: progress.page,
-    totalPages: progress.totalPages as number | null,
-    codes: progress.codes,
-    declaredTotal: progress.declaredTotal as number | null,
-    message: progress.message as string | null,
-  }
-}
-
-/** 只接受契约形状；拒绝时说明具体缺什么，绝不把半份数据当结果。 */
-function normalizeReadResult(value: unknown): WencaiReadResult {
-  if (typeof value !== 'object' || value === null) throw new Error('问财提取器没有返回读取结果，不能交接。')
-  const result = value as Record<string, unknown>
-  if (!Array.isArray(result.codes)) throw new Error('问财提取器返回的结果缺少代码列表，不能交接。')
-  const codes: string[] = []
-  for (const code of result.codes) {
-    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
-      throw new Error('问财提取器返回的代码格式不正确（应为 6 位数字字符串），不能交接。')
-    }
-    codes.push(code)
-  }
-  const query = result.query
-  if (query !== null && typeof query !== 'string') throw new Error('问财提取器返回的查询问句格式不正确，不能交接。')
-  const declaredTotal = result.declaredTotal
-  if (declaredTotal !== null
-    && (typeof declaredTotal !== 'number' || !Number.isInteger(declaredTotal) || declaredTotal < 0)) {
-    throw new Error('问财提取器返回的结果总数格式不正确，不能交接。')
-  }
-  const pagesRead = result.pagesRead
-  if (typeof pagesRead !== 'number') throw new Error('问财提取器返回的结果缺少读取页数，不能交接。')
-  const complete = result.complete
-  if (typeof complete !== 'boolean') throw new Error('问财提取器返回的结果缺少完整性标记，不能交接。')
-  const reason = result.reason
-  if (reason !== null && typeof reason !== 'string') throw new Error('问财提取器返回的失败原因格式不正确，不能交接。')
-  const loginRequired = result.loginRequired
-  if (typeof loginRequired !== 'boolean') throw new Error('问财提取器返回的结果缺少登录标记，不能交接。')
-  const restoredPage = result.restoredPage
-  if (restoredPage !== null && typeof restoredPage !== 'number') throw new Error('问财提取器返回的恢复页码格式不正确，不能交接。')
-  const readAt = result.readAt
-  if (typeof readAt !== 'string') throw new Error('问财提取器返回的结果缺少读取时间，不能交接。')
-  return {
-    query: query as string | null,
-    declaredTotal: declaredTotal as number | null,
-    codes,
-    pagesRead,
-    complete,
-    reason: reason as string | null,
-    loginRequired,
-    restoredPage: restoredPage as number | null,
-    readAt,
   }
 }

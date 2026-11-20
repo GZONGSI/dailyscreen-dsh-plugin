@@ -98,6 +98,8 @@ const required = [
   'resources/page-assistant/manifest.json',
   'resources/page-assistant/extract.js',
   'resources/page-assistant/content.js',
+  'resources/page-assistant/connect.html',
+  'resources/page-assistant/connect.js',
   'resources/page-assistant/README.md',
 ]
 const missing = required.filter((file) => !entries.includes(file))

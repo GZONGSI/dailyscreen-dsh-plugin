@@ -1,8 +1,8 @@
 /**
- * Web 端问财页面承载：在独立浏览器窗口里打开问财，由用户安装的页面助手读结果。
+ * Web 端问财页面承载：在浏览器标签页打开问财，由用户安装的页面助手读结果。
  *
  * 普通页面的 JS 读不到跨域窗口的 DOM，因此这里只负责窗口生命周期与消息协议：
- * - 页面助手加载后主动向 opener 报到（hello），插件据此判断“已连接”；
+ * - 工作台发起连接，助手在用户确认来源后报到（hello）；
  * - 读取时插件发 `read`，助手回 progress/result/error；
  * - 只接受来自自己打开的窗口、且 origin 属于问财的消息。
  *
@@ -16,6 +16,7 @@ import {
   isWencaiOrigin,
   parseWencaiAssistantMessage,
   WENCAI_ASSISTANT_KIND,
+  WENCAI_ASSISTANT_PROTOCOL,
   WENCAI_CONNECT_TIMEOUT_MS,
   WENCAI_ORIGIN,
   WENCAI_READ_TIMEOUT_MS,
@@ -32,8 +33,8 @@ import {
 /** 打开问财用的窗口名；重复打开时浏览器会复用同名窗口。 */
 const WINDOW_NAME = 'dailyscreen-wencai'
 
-/** 独立窗口尺寸；用户仍可在自己的浏览器里调整大小。 */
-const WINDOW_FEATURES = 'popup=yes,width=1280,height=920'
+/** 新标签页导航完成后才能收到连接请求。 */
+const CONNECT_INTERVAL_MS = 400
 
 /** 探测连接的超时。 */
 const PROBE_TIMEOUT_MS = 4_000
@@ -71,6 +72,7 @@ export class WebWencaiCarrier implements WencaiCarrier {
   #probe: WencaiPageProbe | null = null
   #pending: PendingRead | null = null
   #connectTimer: ReturnType<typeof setTimeout> | null = null
+  #connectRetry: ReturnType<typeof setInterval> | null = null
   #watch: ReturnType<typeof setInterval> | null = null
   #listening = false
   #version: string | null = null
@@ -79,6 +81,7 @@ export class WebWencaiCarrier implements WencaiCarrier {
   #probeSeq = 0
   /** 固定引用，释放时能精确移除同一个监听。 */
   readonly #onMessage = (event: MessageEvent): void => {
+    if (!event.isTrusted) return
     if (this.#target === null || event.source !== this.#target) return
     if (!isWencaiOrigin(event.origin)) return
     const message = parseWencaiAssistantMessage(event.data)
@@ -119,14 +122,14 @@ export class WebWencaiCarrier implements WencaiCarrier {
     if (existing !== null && existing.closed !== true) {
       if (this.#lastUrl === url) {
         this.#setState('waiting', '正在重新连接已打开的问财页面…')
-        this.#post({ kind: WENCAI_ASSISTANT_KIND, type: 'ping' })
         this.#armConnectTimer()
+        this.#startClosureWatch()
         return
       }
       this.#setState('opening', '正在让已打开的问财页面转到新的结果页…')
-      const navigated = this.#browser.open(url, WINDOW_NAME, WINDOW_FEATURES)
+      const navigated = this.#browser.open(url, WINDOW_NAME)
       if (navigated === null) {
-        const message = '浏览器拦截了问财窗口的跳转：请允许本站打开弹出窗口，或手动切到问财结果页后点「重新连接」。'
+        const message = '浏览器拦截了问财标签页的跳转。请允许工作台打开弹出窗口，再重试。'
         this.#setState('failed', message)
         throw failure(message)
       }
@@ -137,10 +140,11 @@ export class WebWencaiCarrier implements WencaiCarrier {
       return
     }
     this.#setState('opening', '正在打开问财结果页…')
-    const opened = this.#browser.open(url, WINDOW_NAME, WINDOW_FEATURES)
+    const opened = this.#browser.open(url, WINDOW_NAME)
     if (opened === null) {
-      this.#setState('failed', '浏览器拦截了问财窗口：请允许本站打开弹出窗口，或手动打开问财后点「重新连接」。')
-      throw failure('浏览器拦截了问财窗口。')
+      const message = '浏览器拦截了问财标签页。请允许工作台打开弹出窗口，再点「连接」。'
+      this.#setState('failed', message)
+      throw failure(message)
     }
     this.#target = opened
     this.#lastUrl = url
@@ -155,7 +159,8 @@ export class WebWencaiCarrier implements WencaiCarrier {
     if (!this.windowOpen) return null
     this.#attachListener()
     const before = this.#probeSeq
-    this.#post({ kind: WENCAI_ASSISTANT_KIND, type: 'ping' })
+    this.#startClosureWatch()
+    this.#post({ type: 'ping' })
     const deadline = Date.now() + PROBE_TIMEOUT_MS
     while (Date.now() < deadline) {
       if (this.#probeSeq !== before) return this.#probe
@@ -176,26 +181,23 @@ export class WebWencaiCarrier implements WencaiCarrier {
       const timer = setTimeout(() => {
         const pending = this.#pending
         this.#pending = null
-        if (pending !== null) clearTimeout(pending.stallTimer)
+        if (pending !== null) {
+          this.#post({ type: 'cancel', requestId: pending.requestId })
+          clearTimeout(pending.stallTimer)
+        }
         this.#setState('failed', '读取超时：页面可能还在翻页或已经跳走。请回到结果页后重试。')
         reject(failure('读取超时：没有在限定时间内拿到完整结果。'))
       }, WENCAI_READ_TIMEOUT_MS)
       const stallTimer = setTimeout(() => this.#stall(), WENCAI_STALL_TIMEOUT_MS)
       this.#pending = { requestId, resolve, reject, onProgress, timer, stallTimer }
-      this.#post({ kind: WENCAI_ASSISTANT_KIND, type: 'read', requestId })
+      this.#post({ type: 'read', requestId })
     })
   }
 
   /** 解除监听与连接；不关闭用户正在看的问财标签页。 */
   async release(): Promise<void> {
     this.#clearTimers()
-    if (this.#pending !== null) {
-      const pending = this.#pending
-      this.#pending = null
-      clearTimeout(pending.timer)
-      clearTimeout(pending.stallTimer)
-      pending.reject(failure('读取已停止：问财连接被释放。'))
-    }
+    this.#cancelPending('读取已停止：问财连接被释放。')
     this.#detachListener()
     this.#setState('idle', this.windowOpen ? '已断开与问财页面的连接；重新打开会优先复用该页面。' : null)
   }
@@ -203,6 +205,7 @@ export class WebWencaiCarrier implements WencaiCarrier {
   /** 关闭并释放窗口（仅在用户明确要求时使用）。 */
   closeWindow(): void {
     this.#clearTimers()
+    this.#cancelPending('问财窗口已经关闭，读取没有完成。')
     this.#detachListener()
     try {
       this.#target?.close()
@@ -220,7 +223,7 @@ export class WebWencaiCarrier implements WencaiCarrier {
     const target = this.#target
     if (target === null || target.closed === true) return
     try {
-      target.postMessage(message, WENCAI_ORIGIN)
+      target.postMessage({ kind: WENCAI_ASSISTANT_KIND, protocol: WENCAI_ASSISTANT_PROTOCOL, ...message }, WENCAI_ORIGIN)
     } catch {
       // 页面还没到问财 origin 时 postMessage 会失败；由超时/重新握手给出下一步。
     }
@@ -239,6 +242,12 @@ export class WebWencaiCarrier implements WencaiCarrier {
   }
 
   #handle(message: WencaiAssistantOutbound): void {
+    if (message.type === 'approval-required') {
+      if (this.#state !== 'waiting' && this.#state !== 'approval' && this.#state !== 'missing') return
+      this.#clearConnectTimer()
+      this.#setState('approval', '在打开的问财标签页，打开浏览器扩展菜单里的「DailyScreen 问财页面助手」，点「允许连接」。')
+      return
+    }
     if (message.type === 'hello' || message.type === 'pong') {
       this.#version = message.version
       this.#probe = message.probe
@@ -278,22 +287,28 @@ export class WebWencaiCarrier implements WencaiCarrier {
 
   #armConnectTimer(): void {
     this.#clearConnectTimer()
-    this.#setState('waiting', '等待页面助手连接…如果长时间没有反应，请确认已安装页面助手并刷新问财页面。')
+    this.#setState('waiting', '正在连接问财页面助手…')
+    this.#connectRetry = setInterval(() => this.#post({ type: 'connect' }), CONNECT_INTERVAL_MS)
     this.#connectTimer = setTimeout(() => {
-      this.#connectTimer = null
+      this.#clearConnectTimer()
       if (this.#state === 'waiting' || this.#state === 'opening') {
         this.#setState(
           'missing',
-          '没有检测到页面助手：请按上方说明安装后刷新问财页面；已安装的话，确认扩展在当前浏览器里启用。',
+          '没有检测到页面助手。安装或更新助手后，回到这里点「连接」。已安装的话，请先刷新打开的问财标签页。',
         )
       }
     }, WENCAI_CONNECT_TIMEOUT_MS)
+    this.#post({ type: 'connect' })
   }
 
   #clearConnectTimer(): void {
     if (this.#connectTimer !== null) {
       clearTimeout(this.#connectTimer)
       this.#connectTimer = null
+    }
+    if (this.#connectRetry !== null) {
+      clearInterval(this.#connectRetry)
+      this.#connectRetry = null
     }
   }
 
@@ -305,12 +320,7 @@ export class WebWencaiCarrier implements WencaiCarrier {
         this.#target = null
         this.#probe = null
         this.#version = null
-        if (this.#pending !== null) {
-          const pending = this.#pending
-          this.#pending = null
-          clearTimeout(pending.timer)
-          pending.reject(failure('问财窗口已经关闭，读取没有完成。'))
-        }
+        this.#cancelPending('问财窗口已经关闭，读取没有完成。')
         this.#setState('idle', '问财窗口已关闭。重新打开后再读取。')
         this.#options.onProbe?.(null)
       }
@@ -331,13 +341,19 @@ export class WebWencaiCarrier implements WencaiCarrier {
 
   /** 长时间没有进度：页面可能跳到登录页、被后台节流或已经停止响应。 */
   #stall(): void {
+    if (this.#pending === null) return
+    const message = '长时间没有读取进度：问财页面可能跳到了登录页、被后台节流，或已经停止响应。请让问财窗口保持打开并回到结果页后重试。'
+    this.#cancelPending(message)
+    this.#setState('failed', message)
+  }
+
+  #cancelPending(message: string): void {
     const pending = this.#pending
     if (pending === null) return
+    this.#pending = null
+    this.#post({ type: 'cancel', requestId: pending.requestId })
     clearTimeout(pending.timer)
     clearTimeout(pending.stallTimer)
-    this.#pending = null
-    const message = '长时间没有读取进度：问财页面可能跳到了登录页、被后台节流，或已经停止响应。请让问财窗口保持打开并回到结果页后重试。'
-    this.#setState('failed', message)
     pending.reject(failure(message))
   }
 

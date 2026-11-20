@@ -16,7 +16,6 @@ import * as React from 'react'
 import {
   buildWencaiReadUrl,
   isWencaiReadComplete,
-  WENCAI_MAX_CODES,
   type WencaiAssistantDescriptor,
   type WencaiConnectionState,
   type WencaiPageProbe,
@@ -44,6 +43,7 @@ export interface WencaiWorkspaceProps {
   getFileActions?: () => FileActions | undefined
   /** 交接登记成功后切到导入页，让用户在草稿里选择追加/替换。 */
   onGoImport: () => void
+  canPrefillDraft: () => boolean
 }
 
 /** 读取结果预览的代码数。 */
@@ -53,7 +53,7 @@ const PREVIEW_CODES = 24
 function connectionTone(state: WencaiConnectionState): 'ok' | 'warn' | 'error' | 'idle' {
   if (state === 'connected' || state === 'done') return 'ok'
   if (state === 'missing' || state === 'failed') return 'error'
-  if (state === 'waiting' || state === 'opening' || state === 'reading') return 'warn'
+  if (state === 'waiting' || state === 'approval' || state === 'opening' || state === 'reading') return 'warn'
   return 'idle'
 }
 
@@ -62,6 +62,7 @@ function connectionLabel(state: WencaiConnectionState, web: boolean): string {
     case 'connected': return web ? '页面助手已连接' : '受管页面已就绪'
     case 'waiting': return '等待连接'
     case 'opening': return '正在打开'
+    case 'approval': return '等待确认连接'
     case 'missing': return '没有检测到页面助手'
     case 'reading': return '正在读取'
     case 'done': return '读取完成'
@@ -275,13 +276,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   }, [props.active, probe, connection, desktop, silentProbe])
 
   const openPage = async (): Promise<void> => {
-    if (busy) return
+    if (busy || reading) return
     setBusy(true)
     setError(null)
     setNotice(null)
     setFileNotice(null)
     probeAttempts.current = 0
     const url = buildWencaiReadUrl(queryRef.current)
+    if (lastUrlRef.current !== url) setResult(null)
     lastUrlRef.current = url
     try {
       if (desktop !== null) {
@@ -396,10 +398,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       const handoff = await registerHandoff(operation, retry)
       if (!alive.current) return
       setPendingHandoff(null)
-      setHandoffNotice(
-        `已把 ${handoff.handoff.codeCount} 个代码登记为一次待处理交接（${handoff.handoff.source}）；` +
-          '还没有发布候选。请在导入页的草稿里选择追加、替换或保留当前编辑。',
-      )
+      setHandoffNotice(handoff.nextStep)
       props.onGoImport()
     } catch (cause) {
       if (!alive.current) return
@@ -416,22 +415,25 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   }
 
   const onHandoff = (): void => {
-    if (result === null) return
+    if (result === null || busy || pendingHandoff !== null || !isWencaiReadComplete(result)) return
     const operation: HandoffOperation = {
       requestId: crypto.randomUUID(),
       codes: [...result.codes],
       source: HANDOFF_SOURCE,
+      prefillIfEmpty: props.canPrefillDraft(),
     }
     void register(operation, false)
   }
 
   const onDownloadTxt = async (): Promise<void> => {
-    if (result === null || busy) return
+    if (result === null || busy || !isWencaiReadComplete(result)) return
     setBusy(true)
     setError(null)
     setFileNotice(null)
     try {
-      const outcome = await saveCodesTxt(props.getFileActions?.(), result.codes, result.query)
+      const outcome = await saveCodesTxt(
+        props.getFileActions?.(), result.codes, result.query, desktop === null ? 'download' : 'saveAs',
+      )
       if (alive.current) setFileNotice(outcome.message)
     } catch (cause) {
       if (alive.current) setError(messageOf(cause))
@@ -498,7 +500,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         </div>
         <span style={note}>
           只交接当前条件选股结果里的股票代码（保留前导零），名称、行情等字段不会进入交接数据。
-          传入导入页只是登记一次待处理交接，不会立即发布候选；TXT 与「传入导入页」使用同一份代码集合。
+          空草稿会直接预填，已有编辑时由你选择如何处理。只有提交草稿才会发布候选。
         </span>
 
         <div style={row}>
@@ -513,12 +515,12 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             }}
             style={inputStyle}
           />
-          <button type="button" style={button(true)} disabled={busy} onClick={() => void openPage()}>
-            {desktop === null ? '打开问财结果页' : '在受管页面打开'}
+          <button type="button" style={button(true)} disabled={busy || reading} onClick={() => void openPage()}>
+            {showWeb ? (connected ? '打开问财结果页' : '连接') : '在受管页面打开'}
           </button>
-          <button type="button" style={button(false)} disabled={busy} onClick={() => void recheck()}>
+          {showWeb && !connected ? null : <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
             重新检查连接
-          </button>
+          </button>}
           {desktop === null ? null : (
             <span style={note}>
               {guestState.phase === 'acquiring' || guestState.phase === 'loading'
@@ -532,33 +534,26 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           )}
         </div>
 
-        {connectionMessage === null ? null : <span style={note}>{connectionMessage}</span>}
+        {connectionMessage === null ? null : <span style={note} role="status">{connectionMessage}</span>}
         {probe === null ? null : <span style={note}>页面状态：{probeLabel(probe)}{probe.query === null ? '' : ` · 问句「${probe.query}」`}</span>}
         {desktop === null && probe?.state === 'login' ? (
           <span style={note}>问财要求登录：请在问财窗口完成登录后点「重新检查连接」，再读取结果。</span>
         ) : null}
 
-        {showWeb ? (
-          <div style={{ ...stack, gap: '6px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
-            <div style={row}>
-              <span style={badge(assistant === null ? 'warn' : 'ok')}>
-                {assistant === null ? '页面助手包未读取' : `页面助手 ${assistant.version}`}
+        {showWeb && !connected && connection !== 'approval' ? (
+          <details style={{ borderTop: `1px solid ${color.border}`, paddingTop: '8px' }} open={connection === 'missing' || undefined}>
+            <summary>首次安装页面助手</summary>
+            <div style={{ ...stack, gap: '6px', marginTop: '8px' }}>
+              <span style={note}>
+                解压下载的 ZIP，在 Edge 或 Chrome 扩展管理页开启开发人员模式，选择「加载已解压的扩展程序」。装好后回到这里点「连接」。
+                从旧版升级时，请先停用旧助手。
               </span>
               <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadAssistant()}>
                 下载页面助手（ZIP）
               </button>
               {assistantError === null ? null : <span style={errorText}>{assistantError}</span>}
             </div>
-            <span style={note}>
-              一次安装：解压 ZIP，在 Edge/Chrome 的扩展管理里打开开发者模式，选择「加载解压缩的扩展」，
-              指向解压后的文件夹。安装后回到这里点「打开问财结果页」；如果问财窗口已经打开，刷新一次页面再点「重新检查连接」。
-            </span>
-            {assistant === null || assistant.files.length === 0 ? null : (
-              <span style={{ ...note, ...mono }}>
-                包内文件：{assistant.files.map((file) => `${file.name}（${file.size} 字节）`).join('、')}
-              </span>
-            )}
-          </div>
+          </details>
         ) : null}
 
         {desktop === null ? null : (
@@ -611,7 +606,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             <button
               type="button"
               style={button(true)}
-              disabled={busy || !isWencaiReadComplete(result) || result.codes.length > WENCAI_MAX_CODES}
+              disabled={busy || pendingHandoff !== null || !isWencaiReadComplete(result)}
               onClick={onHandoff}
             >
               传入导入页
@@ -619,7 +614,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             <button
               type="button"
               style={button(false)}
-              disabled={busy || result.codes.length === 0}
+              disabled={busy || !isWencaiReadComplete(result)}
               onClick={() => void onDownloadTxt()}
             >
               下载 TXT（{result.codes.length} 个）

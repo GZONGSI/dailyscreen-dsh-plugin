@@ -9,11 +9,11 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.4.0-wencai.1`，76 文件，SHA-256 `8fd8c7bc5d497c7a4c69955470c4b259ffe27334d129e54b591d41fb79fbc30f` |
-| 测试 | 84 项 Node、265 项 Python |
-| 两端核对 | `host:verify` 1,215 项、`desktop:verify` 604 项、`wencai:verify` 73 项检查通过 |
+| 插件包 | `0.4.0-wencai.3`，78 文件，SHA-256 `40abfdb849908833ddd30a23e33474047593c1b54801bc838ba7a7694178beec` |
+| 测试 | 89 项 Node、266 项 Python |
+| 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
-`host:verify` 与 `desktop:verify` 的代码包为 `b6a679c8…`；随后只在包内补充了 README 合规文本，代码和测试未变。
+真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
@@ -48,12 +48,13 @@ pnpm run host:profile        # 在 .local/dev-rework/.dsh 建隔离 Profile（we
 pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
 pnpm run host:verify         # 隔离 Web 宿主：工作台、导入/确认/草稿、归类、观察与生命周期
-pnpm run wencai:verify       # 真实问财登录态、完整分页、导入草稿与 TXT 下载
+pnpm run wencai:verify       # 本地夹具，验证助手连接、分页、草稿与 TXT
 pnpm run desktop:verify      # 官方桌面宿主与页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
 - `host:verify` 固定使用 `.local/dev-rework/data`。重复运行时，上一轮留下的候选、处理记录和草稿会让历史断言失败；先归档或清空这个**测试**数据目录（不要动日用的 `<DSH_HOME>/dailyscreen`）。
-- `wencai:verify` 复用同一个隔离 Web 根，要求本机 Lite 运行目录里有可用的问财登录态；它只读取已保存的 Cookie 启动测试浏览器，不打印、不上报 Cookie。会话失效时会在真实结果页断言处失败。
+- `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、草稿和 TXT。常规回归消耗 0 次选股额度。
+- 问财免费选股每日 50 次，以页面显示为准。确需核对真实页面变化时，每轮只发起一个代表性问句，把分页、草稿和 TXT 核对串在同一结果上。遇到额度提示后停止本轮真实查询。
 - `desktop:verify` 默认用 `.local/dev-desktop-rework/data`；需要干净数据时设置 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR=<子目录>`（相对 `dev-desktop-rework`）。Profile 名可用 `DAILYSCREEN_DESKTOP_PROFILE` 覆盖。
 
 ## 目录与隔离边界
@@ -166,13 +167,13 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 工作台第一个页签是「问财」，与「导入」相邻；首次打开仍默认落在「导入」，之后按用户上次选择的页签恢复。两种承载共用同一份提取器 `resources/page-assistant/extract.js`（只读 DOM，不访问网络/Cookie，只收 6 位代码字符串并保留前导零）：
 
-- **Web（问财原网页 + 页面助手）**：插件用 `window.open` 打开结果页并保留 opener；用户安装一次轻量 MV3 扩展（`resources/page-assistant/`），content script 在问财页报到、响应读取。插件只接受 `event.source` 是打开的窗口且 origin 属于 `*.iwencai.com` 的消息。页面助手未安装/未连接时，界面显示「没有检测到页面助手」、下载 ZIP 的入口和安装后刷新/重新连接的下一步；不把「打开了页面」当作已连接。
+- **Web（问财原网页 + 页面助手）**：安装通用 ZIP 一次，回工作台点「连接」。首次连接或地址变化时，在打开的问财标签页从浏览器扩展菜单确认工作台来源。扩展在当前浏览器配置中记住确认结果。双方校验窗口和来源，切走时取消本次读取，保留问财标签页。工作台使用 HTTPS 或本机回环地址。
 - **Desktop（自有租约 guest）**：`acquire('dailyscreen-wencai')` → `name=lease`、`partition=partition`、`src=about:blank#lease` → `dom-ready` 后导航；通过 `webview.executeJavaScript` 注入同一份提取器并轮询读取 job。页签切走或插件停用即释放租约、webview、轮询和消息监听；页面标签显示「第 N 次创建」。分区登录态在应用进程存活期间复用，宿主重启后丢失，需要重新登录。
 - **读取完整性**：读取从第 1 页开始翻完当前结果的所有分页，结果必须满足「页面声明总数 == 去重代码数 == 实际读取页数覆盖」。不完整（总数缺失、页数不够、重复页、空页、跳登录、超时）时结果卡明确说明原因并禁用交接；不把当前可见行或重新查询冒充完整结果。
-- **两个去向**：`传入导入页` 调用 `import.draft.handoff` 只登记一次待处理交接（`codePreview` 供草稿卡显示预填代码），不发布候选；用户在草稿卡选择追加/替换/保留当前编辑，只有明确提交草稿才走既有导入。`下载 TXT` 使用宿主公开的 `fileActions.save` 以 `read → Blob` 输出同一集合：Web 返回浏览器下载（不声称保存路径），Desktop 走原生保存对话框并返回实际保存路径或取消结果；两处都保留前导零。
-- **接口**：`GET /dailyscreen/api/wencai/assistant`（版本/文件/下载入口）、`/assistant.zip`（ZIP）、`/assistant/extract.js`（Desktop 注入源码）；三者都走现有会话认证。
+- **两个去向**：`传入导入页` 调用 `import.draft.handoff`。空草稿在交接事务内直接预填，已有内容或本地编辑时由用户选择追加、替换或保留。只有明确提交草稿才发布候选。`下载 TXT` 使用公共 `fileActions.save` 输出同一集合，保留前导零。Web 发起浏览器下载，Desktop 使用原生保存对话框并显示实际路径或取消结果。
+- **接口**：`GET /dailyscreen/api/wencai/assistant` 返回包描述，`/assistant.zip` 提供通用包，`/assistant/extract.js` 提供 Desktop 注入源码。三者沿用现有会话认证。
 
-验证见「验证覆盖」；完整证据与边界见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。桌面窗口这一轮使用日用数据目录：交接曾向草稿追加 7 个代码（修订 2，10 行），验收后已恢复为原 3 行（修订 3）；独立 `dataDir` 的窗口复验留给 08。
+复审使用独立测试数据。Web 可用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 指定 `.local/dev-rework/` 内的数据目录，证据按轮次写入 `.local/acceptance/04/`。真实 Web、官方桌面宿主与窗口验证分别记录在[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
 
 ## 候选归类、逐股处理与连续导航（工单 02_3）
 
@@ -208,15 +209,15 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 验证覆盖
 
-当前两端核对均以最终代码包为准，使用各自的隔离 Profile、数据目录和解释器：
+两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（84 项）、`pnpm run test:python`（265 项）通过。
-- `pnpm run wencai:verify`：真实问财登录态读取单页与多页结果（本次为 `股价大于500元` 7 个/1 页、`股价大于100元` 123 个/3 页），草稿交接、TXT 下载、未安装助手状态；73 项检查。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用；本次 1,215 项检查。
-- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾；本次 604 项检查。
+- `pnpm run typecheck`、`pnpm test`（89 项）、Python unittest（266 项）通过。
+- `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用。最近一次完整核对使用 `0.4.0-wencai.1` 的代码包。
+- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，本次使用独立测试数据。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)。
 
-`host:verify` 与 `desktop:verify` 不执行真实行情更新或问财读取：它们只覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的固定来源/窗口证据在工单 03，问财真实读取在 `wencai:verify` 和工单 04；不要把这两项算进上面的两端检查数。
+`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04。
 
 重复运行 `host:verify` 必须从空的 `.local/dev-rework/data` 开始，否则历史批次、候选处理记录和草稿会让断言失败；`desktop:verify` 用 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 指定干净目录。核对脚本只装 `pack:plugin` 的 tarball；失败时先看脚本日志里的第一处断言，不要用旧数据重跑掩盖问题。
 
@@ -240,7 +241,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
-- 问财交接的桌面窗口这一轮使用日用数据目录；独立 `dataDir` 的窗口复验留给 08。完整宿主重启后的问财交接读回、显示缩放/窄面板下的完整问财视图、Windows 保存对话框之外的异常路径未覆盖。
+- 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。
 - 自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的行情读回留给 08。
 - Electron `userData`/单实例锁隔离和干净机器安装不在本轮；`dsh://` 关联只做只读核对，不修改。
 - 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。

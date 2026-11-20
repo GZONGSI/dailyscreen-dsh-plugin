@@ -41,8 +41,10 @@ const SOURCES: Record<string, string> = {
     content_scripts: [{ matches: ['https://www.iwencai.com/*'], js: ['content.js'] }],
   }, null, 2)}\n`,
   'extract.js': '(() => { window.__dailyscreenWencai = { ready: true } })()\n',
-  'content.js': 'console.log("DailyScreen 页面助手已加载")\n',
-  'README.md': '# DailyScreen 问财页面助手\n\n解压后用「加载已解压的扩展程序」安装本目录。\n',
+  'content.js': 'console.log("页面助手桥")\n',
+  'connect.html': '<!doctype html><title>确认工作台</title>\n',
+  'connect.js': 'console.log("确认工作台")\n',
+  'README.md': '# DailyScreen 问财页面助手\n\n解压后用「加载解压后的助手文件夹」安装本目录。\n',
 }
 
 function sourceOf(name: string): string {
@@ -174,13 +176,11 @@ test('页面助手包：清单、版本与 ZIP 内容一致，且字节稳定', 
 
   assert.equal(descriptor.version, '1.2.3')
   assert.deepEqual(descriptor.files.map((file) => file.name), sortedSourceNames())
-  assert.equal(descriptor.files.length, 4)
   const manifest = descriptor.files.find((file) => file.name === 'manifest.json')
   assert.equal(manifest?.size, Buffer.byteLength(sourceOf('manifest.json'), 'utf8'))
   assert.equal(descriptor.zip.filename, ASSISTANT_PACKAGE_FILENAME)
   assert.equal(descriptor.zip.bytes, pkg.zip().length)
-  assert.ok(descriptor.nextStep.includes(ASSISTANT_ARCHIVE_ROOT))
-  assert.ok(descriptor.nextStep.includes(ASSISTANT_PACKAGE_FILENAME))
+  assert.match(descriptor.nextStep, /点「连接」/)
   assert.ok(!JSON.stringify(descriptor).includes(pluginRoot), '描述里不能出现宿主绝对路径')
 
   const zip = pkg.zip()
@@ -302,10 +302,11 @@ test('三个只读路由：描述、ZIP 下载与提取器源码都能取到', a
     assert.deepEqual(descriptor.files.map((file) => file.name), sortedSourceNames())
     assert.equal(descriptor.zip.filename, ASSISTANT_PACKAGE_FILENAME)
     assert.equal(descriptor.zip.bytes, pkg.zip().length)
-    assert.match(descriptor.nextStep, /加载已解压的扩展程序/)
+    assert.match(descriptor.nextStep, /加载解压后的助手文件夹/)
     assert.ok(!JSON.stringify(descriptor).includes(pluginRoot), '响应里不能出现宿主绝对路径')
 
-    const zipResponse = await fetch(`${running.origin}${WENCAI_ASSISTANT_ZIP_PATH}`)
+    const zipUrl = `${running.origin}${WENCAI_ASSISTANT_ZIP_PATH}`
+    const zipResponse = await fetch(zipUrl)
     assert.equal(zipResponse.status, 200)
     assert.equal(zipResponse.headers.get('content-type'), 'application/zip')
     assert.equal(zipResponse.headers.get('cache-control'), 'no-store')
@@ -314,8 +315,13 @@ test('三个只读路由：描述、ZIP 下载与提取器源码都能取到', a
       `attachment; filename="${ASSISTANT_PACKAGE_FILENAME}"`,
     )
     const downloaded = Buffer.from(await zipResponse.arrayBuffer())
-    assert.ok(downloaded.equals(pkg.zip()), '下载到的字节必须与打包结果一致')
-    assert.equal(parseZip(downloaded).size, 4)
+    assert.ok(downloaded.equals(pkg.zip()))
+    const entries = parseZip(downloaded)
+    for (const name of ['connect.html', 'connect.js']) {
+      assert.equal(entries.get(`${ASSISTANT_ARCHIVE_ROOT}/${name}`)?.data.toString(), sourceOf(name))
+    }
+    const fromAnotherAddress = await fetch(zipUrl, { headers: { referer: 'https://another-workbench.example/' } })
+    assert.deepEqual(Buffer.from(await fromAnotherAddress.arrayBuffer()), downloaded)
 
     const extractResponse = await fetch(`${running.origin}${WENCAI_ASSISTANT_EXTRACT_PATH}`)
     assert.equal(extractResponse.status, 200)
@@ -383,8 +389,9 @@ test('包目录存在但缺 manifest.json 时，三个路由返回带原因的 5
   try {
     const running = await startServer(createAssistantPackage(join(emptyRoot, 'plugin')))
     try {
+      const headers = { referer: `${running.origin}/`, 'sec-fetch-site': 'same-origin' }
       for (const path of ASSISTANT_PATHS) {
-        const response = await fetch(`${running.origin}${path}`)
+        const response = await fetch(`${running.origin}${path}`, { headers })
         assert.equal(response.status, 503)
         const body = (await response.json()) as { error: { code: string; message: string } }
         assert.equal(body.error.code, 'assistant-unavailable')
@@ -404,6 +411,7 @@ test('包内缺 extract.js 时提取器路由返回 404，描述与下载仍可�
   const assistantDir = join(partialRoot, 'resources', 'page-assistant')
   await mkdir(assistantDir, { recursive: true })
   await writeFile(join(assistantDir, 'manifest.json'), '{"version":"2.0.0"}', 'utf8')
+  await writeFile(join(assistantDir, 'content.js'), sourceOf('content.js'), 'utf8')
   try {
     const running = await startServer(createAssistantPackage(partialRoot))
     try {
@@ -416,9 +424,11 @@ test('包内缺 extract.js 时提取器路由返回 404，描述与下载仍可�
       assert.equal(descriptor.status, 200)
       assert.equal(((await descriptor.json()) as { version: string }).version, '2.0.0')
 
-      const zip = await fetch(`${running.origin}${WENCAI_ASSISTANT_ZIP_PATH}`)
+      const zip = await fetch(`${running.origin}${WENCAI_ASSISTANT_ZIP_PATH}`, {
+        headers: { referer: `${running.origin}/`, 'sec-fetch-site': 'same-origin' },
+      })
       assert.equal(zip.status, 200)
-      assert.equal(parseZip(Buffer.from(await zip.arrayBuffer())).size, 1)
+      assert.equal(parseZip(Buffer.from(await zip.arrayBuffer())).size, 2)
     } finally {
       await running.close()
     }

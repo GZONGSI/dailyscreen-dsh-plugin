@@ -35,7 +35,7 @@ const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 const devRoot = path.join(root, '.local', 'dev-rework')
 const home = path.join(devRoot, '.dsh')
-const dataDir = path.join(devRoot, 'data')
+const dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? 'data')
 const profile = process.env.DAILYSCREEN_PROFILE ?? 'dailyscreen-dev-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
@@ -356,7 +356,9 @@ const commands = {
         return probe !== null && probe.status === 200
       }, 120_000)
       require(ready, '插件路由在 120s 内就绪')
-      step(`Web 端问财交接：真实登录态、完整分页、导入草稿与 TXT（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
+      const status = await requestJson(origin, STATUS, undefined, cookie)
+      require(path.resolve(status.body?.isolation?.dataDir ?? '') === dataDir, '实际插件数据目录与本轮测试目录一致')
+      step(`Web 端问财交接：用本地夹具核对连接、分页、草稿与 TXT（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
       facts = await verifyWencaiWeb({
         origin,
         token,
@@ -364,16 +366,16 @@ const commands = {
         label: 'Web 问财',
         reporter,
         devRoot,
-        extensionDir: path.join(root, 'resources', 'page-assistant'),
       })
-      const acceptanceDir = path.join(root, '.local', 'acceptance')
+      const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const acceptanceDir = path.join(root, '.local', 'acceptance', '04', runStamp)
       mkdirSync(acceptanceDir, { recursive: true })
       writeFileSync(
         path.join(acceptanceDir, 'wencai-web-report.json'),
         `${JSON.stringify({ at: new Date().toISOString(), queries: { single: SINGLE_QUERY, multi: MULTI_QUERY }, facts }, null, 2)}\n`,
         'utf8',
       )
-      ok('Web 问财核对结果已写入 .local/acceptance/wencai-web-report.json')
+      ok(`Web 问财核对结果已写入 ${path.join(acceptanceDir, 'wencai-web-report.json')}`)
     } finally {
       step('停止隔离宿主并核对收尾')
       await stopSession(session)

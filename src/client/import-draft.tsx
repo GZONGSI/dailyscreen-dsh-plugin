@@ -22,6 +22,7 @@ export interface ImportDraftProps {
   submitBlocked: boolean
   /** 用户明确提交草稿：把它作为文本来源走正常导入。 */
   onSubmitDraft: (body: string) => Promise<boolean>
+  onPrefillBlocked: (blocked: boolean) => void
 }
 
 function formatStamp(value: string): string {
@@ -61,6 +62,12 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
 
   const revision = base?.revision ?? 0
   const dirty = body !== (base?.body ?? '')
+  const prefillBlocked = dirty || working || unconfirmed !== null
+  const { onPrefillBlocked } = props
+  React.useLayoutEffect(() => {
+    onPrefillBlocked(prefillBlocked)
+    return () => onPrefillBlocked(false)
+  }, [onPrefillBlocked, prefillBlocked])
 
   const load = React.useCallback(async (discardEdits = false) => {
     const id = ++loadId.current
@@ -206,7 +213,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
           <span style={note}>
             {dirty
               ? '当前有未保存的修改：先保存或放弃修改，再决定怎么处理这次交接。'
-              : '当前草稿已有内容，由你决定怎么处理这次交接：'}
+              : '请选择如何处理这次交接：'}
           </span>
           <div style={row}>
             <button type="button" style={button(true)} disabled={busy || dirty} onClick={() => void applyHandoff('append')}>

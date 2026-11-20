@@ -21,26 +21,27 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `manifest.json` | MV3 清单，只声明 `*.iwencai.com` 上的 content script，无权限、无后台、无网络请求 |
+| `manifest.json` | MV3 清单，在 `https://www.iwencai.com` 注入脚本，使用扩展本地存储保存已确认的工作台来源 |
 | `extract.js` | 两端共用的提取器：`globalThis.__dailyscreenWencai.probe()` / `startRead(onProgress)`；也供 Desktop 通过 `executeJavaScript` 注入 |
-| `content.js` | 页面助手桥：向 `window.opener ?? window.parent` 报到，转发 ping / read 的进度、结果与错误 |
+| `content.js` | 只向用户确认来源的 `window.opener` 报到，响应探测、读取和取消 |
+| `connect.html`、`connect.js` | 浏览器扩展弹窗，展示待连接的工作台地址，由用户确认 |
 
 ## 安装（Edge / Chrome）
 
-1. 打开扩展管理页：Edge 用 `edge://extensions`，Chrome 用 `chrome://extensions`。
-2. 打开右上（Chrome）或左侧（Edge）的「开发人员模式」。
-3. 点「加载解压缩的扩展」，选择解压后的 `dailyscreen-wencai-assistant` 文件夹（仓库源码目录是 `resources/page-assistant`，ZIP 顶层目录与其内容相同）。
-4. 确认扩展「DailyScreen 问财页面助手」已启用、版本为 1.0.0。
-5. 回到 DailyScreen，刷新或重新打开问财结果页，再读取。
+1. 在 DailyScreen「问财」工作区展开「首次安装页面助手」，下载 ZIP 并解压。
+2. 在浏览器扩展管理页（Edge 的 `edge://extensions` 或 Chrome 的 `chrome://extensions`）启用开发人员模式，加载解压后的 `dailyscreen-wencai-assistant` 文件夹。
+3. 回到工作台点「连接」。首次连接时，在打开的问财标签页，从浏览器扩展菜单打开「DailyScreen 问财页面助手」，核对工作台地址并点「允许连接」。
 
-修改扩展文件后，在扩展管理页点该扩展的「重新加载」，并刷新问财页面。
+助手记住当前浏览器配置最近确认的工作台地址。地址变动后点「连接」并确认新地址即可。工作台使用 HTTPS 或本机回环地址。
+
+从 1.1.0 或更早版本升级时，停用旧版并加载 1.2.0 一次。
 
 ## 能读什么、不读什么
 
 - 读：当前问财选股结果页全部页的 6 位股票代码（字符串，保留前导零），以及页面显示的
   结果总数，用于核对是否读全。
 - 不读：股票名称、行情、财务字段、Cookie、账号信息；不发起任何网络请求，不写文件。
-- 代码只通过 `postMessage` 发给打开该页面的 DailyScreen 页面（opener 或 iframe 父页面）。
+- 代码只通过 `postMessage` 发给打开该窗口、且来源已经确认的 DailyScreen 页面。
 - 上限沿用共享契约：最多 5000 个代码、200 页、整次读取 6 分钟；超限会在结果里说明未读完整。
 - 完整性规则：页面声明总数 == 实际去重代码数，且读取页数覆盖总页数，才标记 `complete`；
   页面没有总数、某页为空、翻页超时或跳登录页，都会返回 `complete:false` 和具体原因。
@@ -49,12 +50,12 @@
 
 DailyScreen 显示“未连接”或收不到页面助手时，按顺序检查：
 
-1. 扩展已安装并启用，版本 1.0.0；改动过扩展文件后已点「重新加载」。
+1. 扩展已安装并启用，版本 1.2.0 或更高。
 2. 问财页面是 `https://www.iwencai.com/...` 的结果页，不是登录页或首页。
 3. 在问财页面正常登录；登录后刷新结果页。
-4. 从 DailyScreen 里打开问财页面（而不是在普通浏览器标签页单独打开），
-   让页面能通过 `window.opener` 或 iframe 父页面与插件通信。
-5. 仍连不上时刷新问财结果页，或关闭后从 DailyScreen 重新打开。
+4. 回到 DailyScreen 点「连接」，根据页面提示确认工作台来源。
+
+问财免费选股每日 50 次，请以账号页面显示为准，优先复用已经打开的结果页。
 
 ## 合成夹具
 

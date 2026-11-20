@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连接 DailyScreen</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; padding: 16px; width: 290px; font: 14px/1.5 system-ui, sans-serif; }
+    h1 { margin: 0; font-size: 16px; }
+    p { margin: 10px 0; }
+    #origin { overflow-wrap: anywhere; font-weight: 600; }
+    button { min-height: 36px; padding: 4px 14px; font: inherit; }
+    button:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+  </style>
+  <script src="connect.js" defer></script>
+</head>
+<body>
+  <h1>连接 DailyScreen</h1>
+  <p id="status" role="status">正在检查连接请求…</p>
+  <p id="origin" hidden></p>
+  <button id="approve" type="button" hidden>允许连接</button>
+</body>
+</html>

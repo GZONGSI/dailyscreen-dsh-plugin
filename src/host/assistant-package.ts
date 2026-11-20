@@ -19,12 +19,15 @@ export const ASSISTANT_PACKAGE_FILENAME = 'dailyscreen-wencai-assistant.zip'
 export const ASSISTANT_ARCHIVE_ROOT = 'dailyscreen-wencai-assistant'
 
 /** 允许打包的扩展文件；其它文件（编辑器临时文件、无关素材）不参与。 */
-const ALLOWED_NAMES: ReadonlySet<string> = new Set(['manifest.json', 'extract.js', 'content.js', 'README.md'])
+const ALLOWED_NAMES: ReadonlySet<string> = new Set([
+  'manifest.json', 'extract.js', 'content.js', 'connect.html', 'connect.js', 'README.md',
+])
 
 /** 静态资产的内容类型；未识别的扩展名按二进制给出。 */
 const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
 }
 
@@ -53,7 +56,6 @@ export interface AssistantAsset {
 /** 路由需要的页面助手包能力；一个插件实例一个。 */
 export interface AssistantPackage {
   descriptor(): AssistantDescriptor
-  /** 稳定的 ZIP 字节；成功后缓存，重复调用返回同一份。 */
   zip(): Buffer
   /** 只允许 descriptor 列出的文件；其它名字（含路径穿越）返回 null。 */
   asset(name: string): AssistantAsset | null
@@ -134,19 +136,17 @@ export function createAssistantPackage(pluginRoot: string): AssistantPackage {
       name: `${ASSISTANT_ARCHIVE_ROOT}/${file.name}`,
       data: file.body,
     }))
-    archive = buildZip(entries)
-    return archive
+    return archive = buildZip(entries)
   }
 
   function descriptor(): AssistantDescriptor {
     if (summary !== null) return summary
     const loaded = loadFiles()
-    const bytes = zip()
     summary = {
       version: readManifestVersion(loaded),
       files: loaded.map((file) => ({ name: file.name, size: file.body.length })),
-      zip: { filename: ASSISTANT_PACKAGE_FILENAME, bytes: bytes.length },
-      nextStep: `下载 ${ASSISTANT_PACKAGE_FILENAME} 解压后，在浏览器扩展页打开「开发者模式」，用「加载已解压的扩展程序」选中 ${ASSISTANT_ARCHIVE_ROOT} 文件夹，然后刷新问财结果页`,
+      zip: { filename: ASSISTANT_PACKAGE_FILENAME, bytes: zip().length },
+      nextStep: '在浏览器扩展管理页加载解压后的助手文件夹，再回到 DailyScreen 点「连接」。',
     }
     return summary
   }

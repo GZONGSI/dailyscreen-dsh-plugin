@@ -24,7 +24,11 @@ pnpm run test:python  # Python 测试
 pnpm run pack:plugin  # 构建并打插件包
 ```
 
-`pnpm run host:verify`、`pnpm run desktop:verify` 和 `pnpm run wencai:verify` 分别核对隔离 Web 宿主、官方桌面宿主与问财真实交接。环境选择、测试数据和收尾要求见 [docs/testing-and-recovery.md](docs/testing-and-recovery.md)。
+`pnpm run host:verify` 和 `pnpm run desktop:verify` 分别核对 Web 与桌面宿主。`pnpm run wencai:verify` 用本地夹具核对 Web 助手连接、分页与交接，消耗 0 次问财选股额度。环境选择和真实联测规则见 [测试与恢复](docs/testing-and-recovery.md)。
+
+Web 页面助手安装一次，回到问财工作区点「连接」。首次连接或工作台地址变化时，在浏览器助手弹窗确认来源。日常使用可直接复用已确认的连接。
+
+**问财免费选股每日 50 次。** 请以问财页面显示的账号额度为准，复用已打开的结果，避免反复发起同一个问句。开发回归使用本地夹具，必要的真实联测每轮只选一个代表性问句，遇到额度提示就停止。
 
 ## 合规与使用边界（重要）
 

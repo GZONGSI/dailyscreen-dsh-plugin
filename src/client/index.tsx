@@ -72,6 +72,10 @@ interface CallRecord {
 
 /** 一套导航与查找服务三个独立滚动的业务页。 */
 function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefined }): React.ReactElement {
+  const prefillBlocked = React.useRef(false)
+  const onPrefillBlocked = React.useCallback((blocked: boolean) => {
+    prefillBlocked.current = blocked
+  }, [])
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS, 'import'))
@@ -359,12 +363,14 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
           active={tab === 'import'}
           onReloadStatus={refreshStatus}
           onStartClassification={() => setTab('queue')}
+          onPrefillBlocked={onPrefillBlocked}
         />
       </WorkspacePage>
       <WorkspacePage name="wencai" active={tab === 'wencai'}>
         <WencaiWorkspace
           active={tab === 'wencai'}
           getFileActions={props.getFileActions}
+          canPrefillDraft={() => !prefillBlocked.current}
           onGoImport={() => setTab('import')}
         />
       </WorkspacePage>
@@ -495,7 +501,7 @@ function DailyScreenIcon(props: { size?: number; active?: boolean }): React.Reac
  * @param ctx - 宿主 client 上下文。
  */
 export function apply(ctx: ClientContext): void {
-  // 公共文件保存服务由宿主应用提供；缺省时 TXT 退回浏览器下载并在界面说明差异。
+  // 公共文件保存服务由宿主应用提供，可能晚于插件挂载。
   const fileActions: { current: FileActions | undefined } = { current: undefined }
   if (typeof ctx.get === 'function') {
     const direct = ctx.get('fileActions') as FileActions | undefined

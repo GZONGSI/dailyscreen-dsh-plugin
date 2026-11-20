@@ -149,11 +149,10 @@ export async function fetchDraft(): Promise<DraftResponse> {
 
 /** 问财页面助手包的描述（版本、文件与下载入口）。 */
 export async function fetchWencaiAssistant(): Promise<WencaiAssistantDescriptor> {
-  return readJson<WencaiAssistantDescriptor>(await request(WENCAI_ASSISTANT_BASE), WENCAI_ASSISTANT_BASE)
+  return readJson<WencaiAssistantDescriptor>(
+    await request(WENCAI_ASSISTANT_BASE), WENCAI_ASSISTANT_BASE,
+  )
 }
-
-/** 页面助手 ZIP 的地址；保存时按同源请求读成 Blob。 */
-export const WENCAI_ASSISTANT_ZIP_PATH = `${API_PREFIX}${WENCAI_ASSISTANT_BASE}.zip`
 
 /** Desktop guest 注入用的提取器源码（与页面助手共用同一份文件）。 */
 export async function fetchWencaiExtractSource(): Promise<string> {
@@ -170,7 +169,8 @@ export async function fetchWencaiExtractSource(): Promise<string> {
 export async function fetchWencaiAssistantZip(): Promise<Blob> {
   const response = await request(`${WENCAI_ASSISTANT_BASE}.zip`)
   if (!response.ok) {
-    throw new ApiFailure(response.status, 'assistant-unavailable', `下载页面助手失败（HTTP ${response.status}）`)
+    const error = readError(await response.json().catch(() => null), `下载页面助手失败（HTTP ${response.status}）`)
+    throw new ApiFailure(response.status, error.code, error.message)
   }
   return response.blob()
 }

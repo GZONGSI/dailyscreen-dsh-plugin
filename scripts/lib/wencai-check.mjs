@@ -1,15 +1,9 @@
 /**
- * 工单 04 的 Web 端真实核对：隔离 Web 宿主 + 装了页面助手的独立 headless Edge
- * + 用户已保存的问财登录态，走完“打开结果页 → 读取完整分页 → 传入导入草稿 → 下载 TXT”。
- *
- * 登录态只从 Lite 的运行时 secrets.json 读 cookie，设置到独立测试浏览器的 .iwencai.com；
- * 不打印、不写日志、不提交 cookie 值。问财真实页面结构可能变化，断言以页面声明总数为准，
- * 不硬编码某天的股票数量。
- *
- * 这个模块只被 `scripts/isolated-host.mjs wencai` 调用；它不启动宿主，也不改安装。
+ * 工单 04 的离线 Web 回归。隔离宿主与浏览器运行实际助手包，问财请求由本地夹具应答。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 
@@ -22,14 +16,11 @@ const BROWSER_CANDIDATES = [
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
 ]
 
-/** 默认从 Lite 的独立运行目录读登录态；可用环境变量覆盖（只读）。 */
-const DEFAULT_SECRETS = 'D:/Program Files/Dailyscreen/dailyscreenlite-main/data/runtime/secrets.json'
+export const SINGLE_QUERY = '单页夹具'
+export const MULTI_QUERY = '多页夹具'
 
-/** 默认两次真实查询：单页与多页，用页面声明的总数核对完整性。 */
-export const SINGLE_QUERY = process.env.DAILYSCREEN_WENCAI_SINGLE_QUERY ?? '股价大于500元'
-export const MULTI_QUERY = process.env.DAILYSCREEN_WENCAI_MULTI_QUERY ?? '股价大于100元'
-
-const WENCAI_RESULT_PREFIX = 'https://www.iwencai.com/screener/result?querytype=stock&w='
+const WENCAI_ORIGIN = 'https://www.iwencai.com'
+const fixtureHtml = readFileSync(new URL('../../tests/fixtures/wencai-result-fixture.html', import.meta.url), 'utf8')
 
 function findBrowser() {
   const found = BROWSER_CANDIDATES.find((candidate) => existsSync(candidate))
@@ -49,41 +40,12 @@ function freePort() {
   })
 }
 
-/** 读 cookie 字符串；只解析成 name/value 对，不在任何输出里出现值。 */
-function readCookiePairs(secretsPath) {
-  if (!existsSync(secretsPath)) return null
-  let parsed
-  try {
-    parsed = JSON.parse(readFileSync(secretsPath, 'utf8'))
-  } catch {
-    return null
-  }
-  if (typeof parsed?.cookie !== 'string' || parsed.cookie.trim() === '') return null
-  const pairs = parsed.cookie.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
-    const index = part.indexOf('=')
-    return index <= 0 ? null : [part.slice(0, index), part.slice(index + 1)]
-  }).filter((pair) => pair !== null)
-  return pairs.length === 0 ? null : pairs
-}
-
-/** 只打印 cookie 名字，便于核对“用的是谁的登录态”而不泄漏值。 */
-function cookieNames(pairs) {
-  return pairs.map(([name]) => name).join(',')
-}
-
-/** 在页面 document_start 前把登录态写成 .iwencai.com 的 cookie。 */
-function cookieSeedScript(pairs) {
-  const assignments = pairs.map(([name, value]) =>
-    `document.cookie = ${JSON.stringify(`${name}=${value}; domain=.iwencai.com; path=/; secure`)};`,
-  )
-  return `try {\n${assignments.join('\n')}\n} catch (error) {}`
-}
-
 class Cdp {
   constructor(socket) {
     this.socket = socket
     this.nextId = 0
     this.pending = new Map()
+    this.listeners = new Map()
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined) {
@@ -92,8 +54,14 @@ class Cdp {
           this.pending.delete(message.id)
           settle(message)
         }
+      } else {
+        this.listeners.get(message.method)?.(message.params, message.sessionId)
       }
     })
+  }
+
+  on(method, listener) {
+    this.listeners.set(method, listener)
   }
 
   send(method, params = {}, sessionId) {
@@ -274,6 +242,9 @@ async function launchBrowser({ devRoot, extensionDir, label, reporter }) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
+    // 即使夹具安装失败，测试浏览器也无法访问实际的问财域名。
+    '--no-proxy-server',
+    '--host-resolver-rules=MAP *.iwencai.com ~NOTFOUND, MAP iwencai.com ~NOTFOUND',
     '--lang=zh-CN',
     'about:blank',
   ]
@@ -282,8 +253,9 @@ async function launchBrowser({ devRoot, extensionDir, label, reporter }) {
   }
   const browser = spawn(findBrowser(), args, { stdio: 'ignore', windowsHide: true })
   const cdp = await connectBrowser(port)
+  const fixtureQueries = await installFixture(cdp)
   reporter.ok(`${label}：独立 headless 浏览器已启动（profile ${path.basename(profileDir)}，${extensionDir === null ? '未加载页面助手' : '已加载页面助手'}）`)
-  return { browser, cdp, profileDir }
+  return { browser, cdp, profileDir, fixtureQueries }
 }
 
 async function stopBrowser({ browser, cdp, profileDir }) {
@@ -294,32 +266,97 @@ async function stopBrowser({ browser, cdp, profileDir }) {
   rmSync(profileDir, { recursive: true, force: true })
 }
 
-/** 在问财工作区里打开结果页并等页面助手报到（等新问句真正生效）。 */
-async function openResults(page, cdp, query, reporter, label) {
-  const { assert } = reporter
-  assert(await page.setInput('问财问句', query), `${label}：在问财工作区填入问句「${query}」`)
-  assert(await page.clickButton('打开问财结果页'), `${label}：点「打开问财结果页」`)
-  // 页面助手在问财标签页里工作；把它提到前台，避免浏览器把后台页的定时器/渲染节流。
-  await pollValue(async () => {
-    const targets = await cdp.send('Target.getTargets').catch(() => null)
-    const target = targets?.result?.targetInfos?.find((entry) =>
-      entry.type === 'page' && entry.url.startsWith('https://www.iwencai.com/screener/result'))
-    if (target === undefined) return null
-    await cdp.send('Target.activateTarget', { targetId: target.targetId }).catch(() => undefined)
-    return true
-  }, 20_000)
-  const ready = await waitFor(async () => {
-    const text = await page.text()
-    return text.includes('页面助手已连接') && text.includes(`问句「${query}」`) && /结果页 · 声明 \d+ 只/.test(text)
-  }, 90_000)
-  assert(ready, `${label}：页面助手完成报到，页面状态显示「${query}」的结果总数`)
+/** 在独立浏览器的各个页面请求发出前装好问财夹具。 */
+async function installFixture(cdp) {
+  const queries = []
+  cdp.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+    void (async () => {
+      try {
+        if (targetInfo.type === 'page') {
+          await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${WENCAI_ORIGIN}/*` }] }, sessionId)
+        }
+      } finally {
+        await cdp.send('Runtime.runIfWaitingForDebugger', {}, sessionId)
+      }
+    })()
+  })
+  cdp.on('Fetch.requestPaused', ({ requestId, request, resourceType }, sessionId) => {
+    if (resourceType !== 'Document') {
+      void cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId)
+      return
+    }
+    const query = new URL(request.url).searchParams.get('w')
+    const options = query === SINGLE_QUERY ? { total: 7 } : { total: 123, pageSize: 50 }
+    queries.push(query)
+    const html = fixtureHtml.replace('<script>', `<script>window.__fixture = ${JSON.stringify(options)}</script>
+<script>`)
+    void cdp.send('Fetch.fulfillRequest', {
+      requestId,
+      responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+      body: Buffer.from(html).toString('base64'),
+    }, sessionId)
+  })
+  const attached = await cdp.send('Target.setAutoAttach', {
+    autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+    filter: [{ type: 'page' }, { exclude: true }],
+  })
+  if (attached.error) throw new Error('无法为测试页面安装问财夹具')
+  return queries
+}
+
+/** 打开实际扩展的确认页。自动化把有待确认请求的测试标签页视为当前标签页。 */
+async function approveWorkbench(cdp, extensionDir, origin, reporter, label) {
+  const { key } = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'))
+  // Chromium 取公钥 SHA-256 的前 16 字节，把十六进制位映射到 a–p。
+  const id = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32)
+    .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)))
+  const approval = await openTarget(cdp, 'about:blank', { waitForReady: false })
+  try {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        if (location.protocol !== 'chrome-extension:') return;
+        const query = chrome.tabs.query.bind(chrome.tabs);
+        chrome.tabs.query = async (options) => {
+          if (!options.active) return query(options);
+          for (const tab of await query({})) {
+            const reply = await chrome.tabs.sendMessage(tab.id, {type:'pending-workbench'}).catch(() => null);
+            if (reply?.origin === ${JSON.stringify(origin)}) return [tab];
+          }
+          return [];
+        };
+      })()`,
+    }, approval.sessionId)
+    await cdp.send('Page.navigate', { url: `chrome-extension://${id}/connect.html` }, approval.sessionId)
+    reporter.require(await approval.waitText(origin, 15_000), `${label}：扩展确认页显示准确的工作台来源`)
+    reporter.require(await approval.clickButton('允许连接'), `${label}：在实际扩展页面确认来源`)
+    reporter.require(await approval.waitText('已连接，可以回到', 15_000), `${label}：扩展保存来源并反馈成功`)
+  } finally {
+    await approval.close()
+  }
+}
+
+async function openResults(page, query, reporter, label, firstConnection) {
+  const { require } = reporter
+  require(await page.setInput('问财问句', query), `${label}：填写夹具问句「${query}」`)
+  const action = firstConnection ? '连接' : '打开问财结果页'
+  require(await page.clickButton(action), `${label}：点「${action}」`)
+  if (firstConnection) {
+    require(await page.waitText('等待确认连接', 15_000), `${label}：新来源等待浏览器助手确认`)
+    require(!(await page.text()).includes('结果页 · 声明'), `${label}：确认前工作台没有收到结果页信息`)
+    await firstConnection()
+  }
+  return waitResults(page, query, reporter, label)
+}
+
+async function waitResults(page, query, reporter, label) {
   const declared = await pollValue(async () => {
     const text = await page.text()
-    if (!text.includes(`问句「${query}」`)) return null
+    if (!text.includes('页面助手已连接') || !text.includes(`问句「${query}」`)) return null
     const match = text.match(/结果页 · 声明 (\d+) 只/)
     return match === null ? null : Number(match[1])
-  }, 30_000)
-  assert(declared !== null && declared > 0, `${label}：读到「${query}」的声明总数（${declared ?? '未出现'}）`)
+  }, 20_000)
+  reporter.require(declared !== null && declared > 0, `${label}：已连接并读到「${query}」总数（${declared ?? '未出现'}）`)
   return declared
 }
 
@@ -353,6 +390,10 @@ async function readComplete(page, reporter, label) {
   assert(summary !== null, `${label}：读取返回并在界面显示结果`)
   if (summary === null) return null
   assert(summary.state === 'complete', `${label}：读取被判定为完整（${summary.state}）`)
+  if (summary.state !== 'complete') {
+    reporter.bad(`${label}：${summary.cardText}`)
+    return null
+  }
   const codes = Number((summary.cardText.match(/(\d+) 个代码/) ?? [])[1] ?? 0)
   const declared = Number((summary.cardText.match(/声明总数 (\d+)/) ?? [])[1] ?? 0)
   const pagesRead = Number((summary.cardText.match(/读 (\d+) 页/) ?? [])[1] ?? 0)
@@ -400,12 +441,12 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label 
     page = await openTarget(launched.cdp, `${origin}/?token=${encodeURIComponent(token)}`)
     await openWorkbench(page, reporter, `${label}（未安装助手）`)
     assert(await page.setInput('问财问句', SINGLE_QUERY), `${label}：未安装助手时仍可填入问句`)
-    assert(await page.clickButton('打开问财结果页'), `${label}：未安装助手时仍点「打开问财结果页」`)
+    assert(await page.clickButton('连接'), `${label}：未安装助手时仍可发起连接`)
     const missing = await page.waitText('没有检测到页面助手', 20_000)
     assert(missing, `${label}：未连接时明确显示「没有检测到页面助手」`)
     const nextStep = await page.text()
     assert(nextStep.includes('下载页面助手（ZIP）'), `${label}：未连接时给出下载页面助手的入口`)
-    assert(nextStep.includes('安装后刷新问财页面'), `${label}：未连接时给出具体的下一步`)
+    assert(nextStep.includes('安装或更新助手后'), `${label}：未连接时给出具体的下一步`)
     return { missing: true }
   } finally {
     if (page !== null) await page.close().catch(() => undefined)
@@ -417,53 +458,38 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label 
  * 主核对。
  * @returns 实际观察到的结果，供工单证据记录。
  */
-export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot, extensionDir }) {
+export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot }) {
   const { assert, require } = reporter
-  const facts = { cookieSource: null, single: null, multi: null, handoff: null, txt: null, missingAssistant: null }
-  const secretsPath = process.env.DAILYSCREEN_WENCAI_SECRETS ?? DEFAULT_SECRETS
-  const pairs = readCookiePairs(secretsPath)
-  require(pairs !== null, `${label}：找到可用的问财登录态（${secretsPath}）`)
-  facts.cookieSource = `${secretsPath}（cookie：${cookieNames(pairs)}）`
-  reporter.ok(`${label}：登录态来自 ${facts.cookieSource}`)
-  require(existsSync(path.join(extensionDir, 'manifest.json')), `${label}：页面助手扩展目录存在（${extensionDir}）`)
-
+  const facts = { fixture: 'wencai-result-fixture.html', single: null, multi: null, handoff: null, txt: null, missingAssistant: null }
   const downloadDir = mkdtempSync(path.join(devRoot, 'wencai-downloads-'))
-  const launched = await launchBrowser({ devRoot, extensionDir, label, reporter })
-  const { browser, cdp } = launched
+  let launched
   let workbench = null
   try {
+    const assistant = await fetch(`${origin}/dailyscreen/api/wencai/assistant.zip`, {
+      headers: { cookie },
+    })
+    require(assistant.ok, `${label}：下载通用页面助手（HTTP ${assistant.status}）`)
+    const zipPath = path.join(downloadDir, 'assistant.zip')
+    writeFileSync(zipPath, Buffer.from(await assistant.arrayBuffer()))
+    const extracted = spawnSync('tar', ['-xf', zipPath, '-C', downloadDir], { windowsHide: true })
+    const extensionDir = path.join(downloadDir, 'dailyscreen-wencai-assistant')
+    require(extracted.status === 0 && existsSync(path.join(extensionDir, 'manifest.json')), `${label}：解压页面助手`)
+    launched = await launchBrowser({ devRoot, extensionDir, label, reporter })
+    const { cdp } = launched
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir, eventsEnabled: true })
 
-    // 1) 用保存的登录态在独立浏览器里建立真实问财会话，并确认结果页真的打开。
-    const seed = await openTarget(cdp, 'about:blank', { waitForReady: false })
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: cookieSeedScript(pairs) }, seed.sessionId)
-    await cdp.send('Page.navigate', { url: `${WENCAI_RESULT_PREFIX}${encodeURIComponent(SINGLE_QUERY)}` }, seed.sessionId)
-    const seeded = await pollValue(async () => {
-      try {
-        const state = await seed.evaluate(`(() => ({
-          title: document.title,
-          href: location.href,
-          login: location.href.includes('upass.10jqka.com.cn') || document.title.includes('登录'),
-          resultPage: document.body !== null && (document.body.innerText.includes('已选条件') || document.querySelector('.result-page-wrapper') !== null),
-          total: document.querySelector('.list-item-num')?.innerText?.trim() ?? null,
-        }))()`)
-        return state.resultPage && !state.login ? state : null
-      } catch {
-        return null
-      }
-    }, 90_000)
-    await seed.close()
-    require(seeded !== null, `${label}：保存的登录态可以打开真实问财结果页（页面没有进入结果页，可能需要重新登录）`)
-    reporter.ok(`${label}：真实问财结果页已打开（${seeded.title}，${seeded.total ?? '总数未显示'}）`)
-
-    // 2) 打开隔离宿主页面，进入问财工作区。
     workbench = await openTarget(cdp, `${origin}/?token=${encodeURIComponent(token)}`)
     await openWorkbench(workbench, reporter, label)
+    await workbench.evaluate("document.querySelector('#root [data-wencai-connection] details').open = true")
+    assert(await workbench.clickButton('下载页面助手（ZIP）'), `${label}：从当前工作台下载页面助手`)
+    assert(await waitFor(() => existsSync(path.join(downloadDir, 'dailyscreen-wencai-assistant.zip')), 15_000),
+      `${label}：浏览器收到通用 ZIP`)
     const candidatesBefore = await candidateTotal(origin, cookie)
     assert(typeof candidatesBefore === 'number', `${label}：读取前可访问候选队列（total ${candidatesBefore}）`)
 
     // 3) 单页查询：读取、交接、草稿、TXT 完整链路。
-    const singleDeclared = await openResults(workbench, cdp, SINGLE_QUERY, reporter, label)
+    const singleDeclared = await openResults(workbench, SINGLE_QUERY, reporter, label,
+      () => approveWorkbench(cdp, extensionDir, origin, reporter, label))
     const singleRead = await readComplete(workbench, reporter, label)
     facts.single = singleRead === null ? null : { declared: singleDeclared, ...singleRead }
     if (singleRead === null) return facts
@@ -483,32 +509,30 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(await workbench.clickButton('传入导入页'), `${label}：点「传入导入页」`)
     assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
       `${label}：交接后切到导入工作区`)
-    assert(await workbench.waitText('新交接', 20_000), `${label}：导入草稿卡显示一次新交接`)
-    const handoffText = await workbench.evaluate(`(() => {
-      const input = document.querySelector('textarea[aria-label="代码草稿正文"]');
-      const card = input?.closest('section');
-      return card?.innerText ?? '';
-    })()`)
-    const handoffCount = Number((handoffText.match(/(\d+) 个代码/) ?? [])[1] ?? 0)
-    assert(handoffCount > 0 && handoffCount === singleRead.declared, `${label}：草稿卡显示预填 ${handoffCount} 个代码（声明 ${singleRead.declared}）`)
-    assert(handoffText.includes('预填：'), `${label}：草稿卡显示预填代码预览`)
+    const prefills = existingLines.length === 0
+    if (!prefills) {
+      assert(await workbench.waitText('新交接', 20_000), `${label}：已有草稿时，草稿卡显示一次新交接`)
+      const handoff = (await draftState(origin, cookie))?.handoff
+      assert(handoff?.codeCount === singleRead.declared, `${label}：待处理交接包含 ${singleRead.declared} 个代码`)
+      assert(await workbench.waitText('预填：', 20_000), `${label}：草稿卡显示待处理代码预览`)
+    }
     const afterHandoffCandidates = await candidateTotal(origin, cookie)
     assert(afterHandoffCandidates === candidatesBefore, `${label}：登记交接不发布候选（${candidatesBefore} → ${afterHandoffCandidates}）`)
 
-    assert(await workbench.clickButton('追加到草稿'), `${label}：用户选择「追加到草稿」`)
+    if (!prefills) assert(await workbench.clickButton('追加到草稿'), `${label}：用户选择「追加到草稿」`)
     const expectedDraft = [...existingLines]
     for (const code of previewCodes) if (!expectedDraft.includes(code)) expectedDraft.push(code)
     const revisionBefore = draftBefore?.draft?.revision ?? 0
     const draft = await pollValue(async () => {
       const state = await draftState(origin, cookie)
       const lines = (state?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
-      if ((state?.draft?.revision ?? 0) <= revisionBefore) return null
+      if ((state?.draft?.revision ?? 0) <= revisionBefore || state?.handoff !== null) return null
       if (previewCodes.length === singleRead.declared) {
         return JSON.stringify(lines) === JSON.stringify(expectedDraft) ? state : null
       }
       return existingLines.every((line) => lines.includes(line)) ? state : null
     }, 30_000)
-    assert(draft !== null, `${label}：追加后草稿保存完整（修订 ${revisionBefore} → ${draft?.draft?.revision ?? '未变'}）`)
+    assert(draft !== null, `${label}：${prefills ? '空草稿一键预填' : '追加后草稿保存完整'}（修订 ${revisionBefore} → ${draft?.draft?.revision ?? '未变'}）`)
     const draftCodes = (draft?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
     assert(existingLines.every((line) => draftCodes.includes(line)), `${label}：追加保留草稿里已有的 ${existingLines.length} 个代码`)
     if (previewCodes.length === singleRead.declared) {
@@ -537,12 +561,14 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
         assert(JSON.stringify([...txtCodes].sort()) === JSON.stringify([...previewCodes].sort()), `${label}：TXT 与读取结果是同一代码集合`)
       }
       facts.txt = { file: downloaded.name, lines: txtCodes.length, bytes: downloaded.body.length }
-      const publicSave = await workbench.evaluate("!document.body.innerText.includes('没有公共文件保存服务')")
-      assert(publicSave, `${label}：TXT 走宿主公共文件保存能力，没有退回私有下载`)
+      assert(await workbench.waitText('已交给浏览器下载', 10_000), `${label}：宿主公共文件服务已接收 TXT 下载`)
     }
 
-    // 5) 多页查询：真实翻页并核对完整性。
-    const multiDeclared = await openResults(workbench, cdp, MULTI_QUERY, reporter, label)
+    // 5) 同一连接导航到多页夹具并核对完整性。
+    require(await workbench.clickButton('连接'), `${label}：切回后只需点「连接」`)
+    await waitResults(workbench, SINGLE_QUERY, reporter, label)
+    assert(launched.fixtureQueries.length === 1, `${label}：复用已确认连接且无需重新打开结果页`)
+    const multiDeclared = await openResults(workbench, MULTI_QUERY, reporter, label)
     const multiRead = await readComplete(workbench, reporter, label)
     if (multiRead !== null) {
       facts.multi = { declared: multiDeclared, ...multiRead }
@@ -552,10 +578,24 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
           assert(multiRead.pagesRead === multiRead.totalPages, `${label}：结果卡页数与进度总页数一致（${multiRead.pagesRead}/${multiRead.totalPages}）`)
         }
       }
+      assert(await workbench.clickButton('传入导入页'), `${label}：多页结果交接到已有草稿`)
+      assert(await workbench.waitText('新交接', 20_000), `${label}：已有草稿时等待用户选择`)
+      const pending = await draftState(origin, cookie)
+      assert(pending?.handoff?.codeCount === multiRead.codes && pending?.draft?.body === draft?.draft?.body,
+        `${label}：交接保留原草稿及全部待处理代码`)
+      assert(await workbench.clickButton('保留当前编辑'), `${label}：可保留现有草稿`)
+      const kept = await pollValue(async () => {
+        const state = await draftState(origin, cookie)
+        return state?.handoff === null ? state : null
+      }, 20_000)
+      assert(kept?.draft?.body === draft?.draft?.body, `${label}：保留当前编辑后正文不变`)
     }
+    facts.fixtureNavigations = launched.fixtureQueries
+    assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([SINGLE_QUERY, MULTI_QUERY]),
+      `${label}：仅回放两个结果页夹具`)
   } finally {
     if (workbench !== null) await workbench.close().catch(() => undefined)
-    await stopBrowser(launched)
+    if (launched) await stopBrowser(launched)
     rmSync(downloadDir, { recursive: true, force: true })
   }
 

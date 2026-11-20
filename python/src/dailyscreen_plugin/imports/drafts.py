@@ -129,17 +129,22 @@ class DraftService:
     def handoff(
         self, *, request_id: str, actor_id: str, fingerprint: str, payload: dict[str, Any], now: datetime
     ) -> dict[str, Any]:
-        """接收一次选股结果交接：只登记待处理，不改草稿、不发布候选。"""
+        """接收一次选股结果交接，可预填空草稿；候选仍须用户提交。"""
         codes = _read_codes(payload.get("codes"))
         source = payload.get("source", "选股结果交接")
         if not isinstance(source, str) or not source.strip() or len(source.strip()) > MAX_SOURCE_LABEL:
             raise DomainError(protocol.ERR_INVALID_INPUT, f"source 必须是 1..{MAX_SOURCE_LABEL} 个字符的说明")
+        prefill = payload.get("prefillIfEmpty", False)
+        if not isinstance(prefill, bool):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "prefillIfEmpty 必须是布尔值")
         handoff_id = f"handoff:{sha256_text(request_id)}"
         with self._storage.transaction() as conn:
             created_at = utc_stamp(now)
+            current = store.get_draft(conn)
+            revision = current["revision"] if current is not None else 0
             # 只保留一次待处理交接：新的交接会取代还没处理的那次（记为 superseded，不悄悄丢掉）。
             superseded = store.supersede_pending_handoffs(
-                conn, applied_at=created_at, revision=self._revision(conn)
+                conn, applied_at=created_at, revision=revision
             )
             store.insert_handoff(
                 conn,
@@ -148,17 +153,29 @@ class DraftService:
                 codes=codes,
                 created_at=created_at,
             )
+            prefilled = prefill and (current is None or not current["body"].strip())
+            if prefilled:
+                body = "\n".join(codes)
+                store.put_draft(conn, body=body, revision=revision + 1, updated_at=created_at)
+                store.mark_handoff_applied(
+                    conn, handoff_id, mode="replace", revision=revision + 1, applied_at=created_at
+                )
+            next_step = (
+                "代码已预填到草稿；只有明确提交才会识别并发布候选。"
+                if prefilled else "交接已登记；请在草稿里选择替换、追加还是保留当前编辑。"
+            )
             result = {
                 "requestId": request_id,
                 "handoff": _handoff_view(
-                    handoff_id=handoff_id, source=source.strip(), codes=codes, created_at=created_at
+                    handoff_id=handoff_id, source=source.strip(), codes=codes, created_at=created_at,
+                    applied_at=created_at if prefilled else None, applied_mode="replace" if prefilled else None,
                 ),
                 "nextStep": (
                     ("先前一次未处理的交接已被这次取代；")
                     if superseded
                     else ""
                 )
-                + "交接已登记；请在草稿里选择替换、追加还是保留当前编辑。",
+                + next_step,
             }
             self._record_receipt(conn, request_id, actor_id, fingerprint, now, COMMAND_HANDOFF, result)
         return result

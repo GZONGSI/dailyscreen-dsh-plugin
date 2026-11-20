@@ -41,10 +41,11 @@ const result: WencaiReadResult = {
   readAt: '2026-11-20T00:00:00.000Z',
 }
 
-test('问财来源只接受 iwencai 的 http(s) 页面', () => {
+test('问财来源只接受安装助手匹配的 HTTPS 网页', () => {
   assert.equal(isWencaiOrigin('https://www.iwencai.com'), true)
-  assert.equal(isWencaiOrigin('https://iwencai.com'), true)
-  assert.equal(isWencaiOrigin('http://www.iwencai.com'), true)
+  assert.equal(isWencaiOrigin('https://iwencai.com'), false)
+  assert.equal(isWencaiOrigin('http://www.iwencai.com'), false)
+  assert.equal(isWencaiOrigin('https://www.iwencai.com:8443'), false)
   assert.equal(isWencaiOrigin('https://evil.example.com'), false)
   assert.equal(isWencaiOrigin('https://www.iwencai.com.evil.example'), false)
   assert.equal(isWencaiOrigin('not a url'), false)
@@ -79,6 +80,8 @@ test('页面助手消息只接受本协议与完整形状', () => {
   }
   assert.deepEqual(parseWencaiAssistantMessage(hello), hello)
   assert.equal(parseWencaiAssistantMessage({ ...hello, protocol: 2 }), null)
+  const approval = { kind: WENCAI_ASSISTANT_KIND, protocol: WENCAI_ASSISTANT_PROTOCOL, type: 'approval-required' }
+  assert.deepEqual(parseWencaiAssistantMessage(approval), approval)
   assert.equal(parseWencaiAssistantMessage({ ...hello, kind: 'other' }), null)
   assert.equal(parseWencaiAssistantMessage({ ...hello, probe: { ...probe, state: 'unknown' } }), null)
   assert.equal(parseWencaiAssistantMessage({ ...hello, probe: { ...probe, declaredTotal: -1 } }), null)
@@ -105,7 +108,7 @@ test('页面助手消息只接受本协议与完整形状', () => {
   assert.equal(parseWencaiAssistantMessage({ ...complete, result: { ...result, codes: ['bad'] } }), null)
   assert.equal(parseWencaiAssistantMessage({ ...complete, result: { ...result, complete: 'yes' } }), null)
 
-  // 登录页/非结果页可以返回空代码，但必须明确 loginRequired；完整结果不接受空列表。
+  // 没有可读代码时保留失败原因；完整结果不接受空列表。
   const loginResult = {
     ...result,
     codes: [],
@@ -119,14 +122,9 @@ test('页面助手消息只接受本协议与完整形状', () => {
   const loginMessage = { ...complete, result: loginResult }
   assert.deepEqual(parseWencaiAssistantMessage(loginMessage), loginMessage)
   assert.equal(isWencaiReadComplete(loginResult), false)
-  assert.equal(
-    parseWencaiAssistantMessage({ ...loginMessage, result: { ...loginResult, loginRequired: false } }),
-    null,
-  )
-  assert.equal(
-    parseWencaiAssistantMessage({ ...loginMessage, result: { ...loginResult, declaredTotal: 3, codes: [] } }),
-    null,
-  )
+  const noCodes = { ...complete, result: { ...loginResult, loginRequired: false, declaredTotal: 3, reason: '无法确认代码列' } }
+  assert.deepEqual(parseWencaiAssistantMessage(noCodes), noCodes)
+  assert.equal(parseWencaiAssistantMessage({ ...noCodes, result: { ...noCodes.result, complete: true } }), null)
 
   const error = {
     kind: WENCAI_ASSISTANT_KIND,

@@ -3,7 +3,9 @@
  * 不启动真实浏览器；跨域窗口只按协议收发消息。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import {
   WENCAI_ASSISTANT_KIND,
@@ -61,7 +63,7 @@ class FakeBrowser {
 
   dispatch(data: unknown, source: FakeTarget, origin = WENCAI_ORIGIN): void {
     for (const listener of [...this.listeners]) {
-      listener({ data, source, origin } as unknown as MessageEvent)
+      listener({ data, source, origin, isTrusted: true } as unknown as MessageEvent)
     }
   }
 }
@@ -218,7 +220,12 @@ test('Web 承载：释放会让未完成的读取明确失败，重复释放安�
   browser.dispatch(hello, target)
   // 先挂上拒绝处理器再释放，避免测试里出现未处理拒绝。
   const guarded = carrier.read(() => undefined).catch((error: unknown) => error)
+  const request = target.posted.at(-1)?.message as { requestId: string }
   await carrier.release()
+  assert.deepEqual(target.posted.at(-1), {
+    targetOrigin: WENCAI_ORIGIN,
+    message: { kind: WENCAI_ASSISTANT_KIND, protocol: WENCAI_ASSISTANT_PROTOCOL, type: 'cancel', requestId: request.requestId },
+  })
   assert.match(String(await guarded), /连接被释放/)
   await carrier.release()
   assert.equal(carrier.state, 'idle')
@@ -236,4 +243,110 @@ test('Web 承载：关闭窗口后读取会被拒绝，关闭动作复用窗口�
   assert.equal(carrier.state, 'idle')
   await assert.rejects(carrier.read(() => undefined), /已经关闭/)
   await carrier.release()
+})
+
+test('通用页面助手经用户确认后保存来源，可取消读取并重新配对', async () => {
+  const trustedOrigin = 'http://localhost:3010'
+  const newOrigin = 'http://localhost:3011'
+  const source = readFileSync(new URL('../resources/page-assistant/content.js', import.meta.url), 'utf8')
+  const opener = new FakeTarget()
+  let handleMessage: (event: unknown) => void = () => assert.fail('助手没有注册监听')
+  type ExtensionSender = { id?: string; url?: string }
+  type ExtensionListener = (message: unknown, sender: ExtensionSender, respond: (response: unknown) => void) => boolean | undefined
+  const extensionId = 'test-only-extension'
+  const getURL = (filename: string) => `chrome-extension://${extensionId}/${filename}`
+  const extensionSender = { id: extensionId, url: getURL('connect.html') }
+  let handleExtensionMessage: ExtensionListener = () => assert.fail('助手没有注册扩展监听')
+  let saved: { workbenchOrigin?: string } = {}
+  const reads: AbortSignal[] = []
+  runInNewContext(source, {
+    AbortController,
+    URL,
+    chrome: {
+      runtime: {
+        id: extensionId, getURL, getManifest: () => ({ version: '1.2.0' }),
+        onMessage: { addListener: (listener: ExtensionListener) => { handleExtensionMessage = listener } },
+      },
+      storage: {
+        onChanged: { addListener: () => undefined },
+        local: {
+          get: async () => saved,
+          set: async (value: typeof saved) => { saved = value },
+        },
+      },
+    },
+    window: {
+      opener,
+      addEventListener: (_type: string, listener: typeof handleMessage) => { handleMessage = listener },
+    },
+    __dailyscreenWencai: {
+      probe: () => probe,
+      startRead: (_onProgress: unknown, signal: AbortSignal) => {
+        reads.push(signal)
+        if (reads.length > 1) return Promise.resolve(readResult)
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      },
+    },
+  })
+  const send = (type: string, requestId: string, options = {}) => handleMessage({
+    isTrusted: true, origin: trustedOrigin, source: opener,
+    data: { type, requestId, kind: WENCAI_ASSISTANT_KIND, protocol: WENCAI_ASSISTANT_PROTOCOL },
+    ...options,
+  })
+  const popup = (type: string, origin?: string, sender = extensionSender) => new Promise((resolve) => {
+    if (handleExtensionMessage({ type, origin }, sender, (response) => resolve(structuredClone(response))) !== true) {
+      resolve(undefined)
+    }
+  })
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  send('read', 'unapproved')
+  send('connect', '', { origin: 'http://plain-http.example' })
+  send('connect', '', { source: new FakeTarget() })
+  send('connect', '', { isTrusted: false })
+  await flush()
+  assert.equal(opener.posted.length, 0)
+  assert.equal(reads.length, 0)
+
+  send('connect', '')
+  await flush()
+  assert.deepEqual(structuredClone(opener.posted), [{
+    targetOrigin: trustedOrigin,
+    message: { kind: WENCAI_ASSISTANT_KIND, protocol: WENCAI_ASSISTANT_PROTOCOL, type: 'approval-required' },
+  }])
+  assert.deepEqual(await popup('pending-workbench'), { origin: trustedOrigin })
+  assert.equal(await popup('approve-workbench', trustedOrigin, { ...extensionSender, url: 'https://example.test' }), undefined)
+  assert.equal(saved.workbenchOrigin, undefined)
+  assert.deepEqual(await popup('approve-workbench', trustedOrigin), { ok: true })
+  assert.equal(saved.workbenchOrigin, trustedOrigin)
+  assert.deepEqual(structuredClone(opener.posted.at(-1)?.message), { ...hello, version: '1.2.0' })
+
+  send('read', 'wrong-origin', { origin: newOrigin })
+  send('read', 'wrong-window', { source: new FakeTarget() })
+  send('read', 'synthetic', { isTrusted: false })
+  await flush()
+  assert.equal(reads.length, 0)
+  assert.deepEqual(opener.posted.map(({ targetOrigin }) => targetOrigin), [trustedOrigin, trustedOrigin])
+  send('read', 'released')
+  await flush()
+  assert.equal(reads.length, 1)
+  send('cancel', 'released')
+  send('read', 'current')
+  await flush()
+  assert.equal(reads[0]?.aborted, true)
+  assert.equal(reads.length, 2)
+  assert.equal(opener.posted.at(-1)?.targetOrigin, trustedOrigin)
+  assert.equal((opener.posted.at(-1)?.message as { requestId: string }).requestId, 'current')
+
+  send('connect', '', { origin: newOrigin })
+  await flush()
+  assert.deepEqual(await popup('approve-workbench', trustedOrigin), { ok: false })
+  assert.deepEqual(await popup('approve-workbench', newOrigin), { ok: true })
+  assert.equal(saved.workbenchOrigin, newOrigin)
+  send('read', 'old-origin')
+  send('read', 'new-origin', { origin: newOrigin })
+  await flush()
+  assert.equal(reads.length, 3)
+  assert.equal(opener.posted.at(-1)?.targetOrigin, newOrigin)
+  assert.equal((opener.posted.at(-1)?.message as { requestId: string }).requestId, 'new-origin')
 })

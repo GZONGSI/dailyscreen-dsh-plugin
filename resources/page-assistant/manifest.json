@@ -2,19 +2,23 @@
   "manifest_version": 3,
   "name": "DailyScreen 问财页面助手",
   "description": "在问财结果页读取当前查询的完整股票代码，交给 DailyScreen 导入页。",
-  "version": "1.0.0",
+  "version": "1.2.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvq5qY+EOotsLggD0uul+dCsZ5lS/2cOY7mVyrhZCCheAVbPrObwwcYfRyuf+xFbHSoFxlLXZ/qmXBQsEGFPZ3vgxST5snDlGPQjdx7cy4Vtv+rhqkFtHCg/G6qPVJ8+fU7gffgKQ2Y9MOZCzX4ffFaR9F2DFbRCEnyfkuNm4nzyMQDRGqF0XkrUlZ/rLRO9QNKSZGsuMvtR8Z/N8E3N5q8vTk6n4wkL/3QRNI9CExkHla7sXoXzuva7//Jubw9LQNRElbQusOncJT9qmTT/TXW9eCmSQ66SSbmDAMmUsZ2LHyD8Ov2p7YesWc7MYAgVvGTctl12MIvwiJX0i7q/GzwIDAQAB",
+  "permissions": ["storage"],
+  "action": {
+    "default_title": "DailyScreen 问财页面助手",
+    "default_popup": "connect.html"
+  },
   "content_scripts": [
     {
       "matches": [
-        "https://*.iwencai.com/*",
-        "http://*.iwencai.com/*"
+        "https://www.iwencai.com/*"
       ],
       "js": [
         "extract.js",
         "content.js"
       ],
-      "run_at": "document_start",
-      "all_frames": true
+      "run_at": "document_start"
     }
   ]
 }

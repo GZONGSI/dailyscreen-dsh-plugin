@@ -486,7 +486,7 @@ class Core:
     def _command_draft_handoff(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """登记一次选股结果交接：不改草稿、不发布候选。"""
+        """登记选股结果，可预填空草稿；不发布候选。"""
         return self.drafts.handoff(
             request_id=request.request_id,
             actor_id=request.actor_id,
