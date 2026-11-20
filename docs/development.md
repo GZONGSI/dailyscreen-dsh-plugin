@@ -19,7 +19,7 @@
 
 2026-11-19 核对本机 Web CLI、Electron 应用和内置宿主均为 `0.2.2-rc.5`。同一个 `dailyscreen-plugin` 0.2.2 候选包（59 文件，SHA-256 `525c43678e837bc206a3dc897d5b1ec65ab65e11e03b7bf22870fc67630cb6f2`）在 Web 通过 1,193 项断言，在官方桌面宿主通过 592 项断言。桌面首轮受旧测试库里已有的候选和处理记录影响，换用空的临时测试数据重跑通过，完成后恢复原测试数据目录。两端验证使用隔离 Profile，桌面通过安装包内置宿主和浏览器核对工作台。日志见 [Web](../.local/acceptance/20261119-dsh-rc5/host.log) 和 [桌面宿主](../.local/acceptance/20261119-dsh-rc5/desktop.log)。[RC5 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)
 
-2026-11-20 工单 04 的 `0.4.0-wencai.1`（75 文件，SHA-256 `b6a679c88ed2d061960ce7e5808eea54bb595091c0d44fc08873c804154becd9`）通过 Web 问财真实交接与 Desktop 窗口核对。Web `pnpm run wencai:verify` 在隔离 Web 宿主上 73 项检查全部通过（真实登录态读取 8/127 个代码，1/3 页；草稿交接、TXT 下载、未连接状态）；Desktop 在当前官方 Electron 窗口完成受管 guest 的单页/多页真实读取、草稿交接、TXT 取消/保存、切页签释放重建和停用/重新启用。最终包 `host:verify`（全新空测试数据）和 `desktop:verify`（空目录 `data-04-final`）均通过；详细证据与边界见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
+2026-11-20 工单 04 的 `0.4.0-wencai.1`（76 文件，SHA-256 `8fd8c7bc5d497c7a4c69955470c4b259ffe27334d129e54b591d41fb79fbc30f`）通过 Web 问财真实交接与 Desktop 窗口核对。Web `pnpm run wencai:verify` 在隔离 Web 宿主上 73 项检查全部通过（真实登录态读取 8/127 个代码，1/3 页；草稿交接、TXT 下载、未连接状态）；Desktop 在当前官方 Electron 窗口完成受管 guest 的单页/多页真实读取、草稿交接、TXT 取消/保存、切页签释放重建和停用/重新启用。代码包 `host:verify`（全新空测试数据）和 `desktop:verify`（空目录 `data-04-final`）均通过；随后仅补充 README 合规条款，代码与测试未变；详细证据与边界见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
 
 ## 命令一览
 

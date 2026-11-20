@@ -36,8 +36,8 @@
 
 **验证**
 
-- 包：`dailyscreen-plugin-0.4.0-wencai.1.tgz`，75 文件，SHA-256 `b6a679c88ed2d061960ce7e5808eea54bb595091c0d44fc08873c804154becd9`。
-- 静态/测试：`pnpm run typecheck`、84 项 Node 测试、265 项 Python 测试通过；`pnpm run host:verify` 与 `pnpm run desktop:verify` 在最终包上通过（桌面 verify 使用新的空测试数据目录 `data-04-final`）；`pnpm run pack:plugin` 核对包内 4 个页面助手文件。
+- 包：`dailyscreen-plugin-0.4.0-wencai.1.tgz`，76 文件，SHA-256 `8fd8c7bc5d497c7a4c69955470c4b259ffe27334d129e54b591d41fb79fbc30f`。
+- 静态/测试：`pnpm run typecheck`、84 项 Node 测试、265 项 Python 测试通过；`pnpm run host:verify` 与 `pnpm run desktop:verify` 在代码包 `b6a679c8…` 上通过（桌面 verify 使用新的空测试数据目录 `data-04-final`）；随后补充 README 合规条款，最终包仅文档不同，代码与测试未变；`pnpm run pack:plugin` 核对包内 4 个页面助手文件。
 - Web：`pnpm run wencai:verify` 在隔离 Web 宿主（`.local/dev-rework`，DSH `0.2.2-rc.5`）上 73 项检查全部通过；真实问财读取 7/123 个代码（1/3 页）、传入导入草稿、TXT 下载与未连接状态；结果 `.local/acceptance/wencai-web-report.json`、日志 `.local/wencai-verify-final.log`。
 - Desktop：当前官方 Electron 窗口（DSH `0.2.2-rc.5`）用 UI Automation 完成：受管页面登录后读取 7 与 124 个代码；传入导入草稿（已有内容保留、不发布候选）；TXT 取消与保存；切页签前后“第 1/2 次创建”；停用→侧栏/路由消失→重新启用→分区登录态仍在。最终包安装并刷新后，在窗口里再次读取 `股价大于500元`（7 个代码、声明 7）通过。证据 `.local/acceptance/desktop-wencai-guest-login.png`、`desktop-wencai-multi-read.png`、`desktop-wencai-final-read.png`、`desktop-wencai-disabled.png`、`desktop-wencai-txt.txt`。
 
