@@ -1,0 +1,1296 @@
+/**
+ * 协作 Adapter 的宿主接线测试：inbox/pre-step 等待与拒绝、领域工具的 begin/settle 顺序、
+ * 挂起状态机、冲突编排、子代理范围、会话列表与恢复。
+ *
+ * 全部用假 Core 与假 Agent/ctx：不启动 Python worker，也不依赖宿主包。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  DELIVERY_DRAFT_HEADLINE,
+  buildDeliveryDraft,
+  parseDeliveryToken,
+  type CollaborationInput,
+  type CollaborationScope,
+  type CollaborationSession,
+  type CollaborationSessionRead,
+  type DeliveryReference,
+  type SessionHoldState,
+} from '../src/contracts/collaboration.ts'
+import type { Actor, Command, ExecuteResult, JsonObject, Receipt } from '../src/contracts/protocol.ts'
+import { CollaborationAdapter, type CollaborationAgent, type CollaborationCore } from '../src/host/collaboration.ts'
+import { HoldController } from '../src/host/collaboration-hold.ts'
+import type { ToolDefinitionLike } from '../src/host/collaboration-tools.ts'
+
+// --- 测试替身 -----------------------------------------------------------
+
+interface RecordedCall {
+  method: 'read' | 'execute' | 'receipt'
+  kind?: string
+  input?: JsonObject
+  requestId?: string
+  actor?: Actor
+  command?: Command
+}
+
+interface RawExecute {
+  requestId: string
+  status: string
+  receipt?: Receipt | null
+  result?: unknown
+  conflict?: unknown
+}
+
+interface CoreHandlers {
+  read(kind: string, input?: JsonObject): Promise<unknown>
+  execute(input: { requestId: string; actor: Actor; command: Command }): Promise<RawExecute>
+  receipt(requestId: string): Promise<{ receipt: Receipt; result: unknown }>
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let release: () => void = () => {}
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { promise, resolve: () => release() }
+}
+
+function fakeReceipt(requestId: string): Receipt {
+  return {
+    requestId,
+    commandName: 'test.command',
+    actorId: 'test',
+    status: 'committed',
+    createdAt: '2026-11-20T00:00:00.000Z',
+  }
+}
+
+function makeCore(overrides: Partial<CoreHandlers> = {}) {
+  const calls: RecordedCall[] = []
+  const handlers: CoreHandlers = {
+    read: async () => ({}),
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: {},
+    }),
+    receipt: async (requestId) => ({ receipt: fakeReceipt(requestId), result: {} }),
+    ...overrides,
+  }
+  const core: CollaborationCore = {
+    read: async (kind, input) => {
+      calls.push({ method: 'read', kind, ...(input === undefined ? {} : { input }) })
+      return (await handlers.read(kind, input)) as JsonObject
+    },
+    execute: async (input) => {
+      calls.push({
+        method: 'execute',
+        requestId: input.requestId,
+        actor: input.actor,
+        command: input.command,
+      })
+      const raw = await handlers.execute(input)
+      return {
+        requestId: raw.requestId,
+        status: raw.status as ExecuteResult['status'],
+        receipt: raw.receipt ?? null,
+        result: (raw.result ?? {}) as JsonObject,
+        ...(raw.conflict === undefined ? {} : { conflict: raw.conflict as JsonObject }),
+      }
+    },
+    receipt: async (requestId) => {
+      calls.push({ method: 'receipt', requestId })
+      const raw = await handlers.receipt(requestId)
+      return { receipt: raw.receipt, result: raw.result as JsonObject }
+    },
+  }
+  return { core, calls, handlers }
+}
+
+interface FakeContext {
+  listeners: Map<string, Array<(...args: unknown[]) => unknown>>
+  tools: ToolDefinitionLike[]
+  whens: Array<(context: { agent: CollaborationAgent }) => boolean>
+  emit(event: string, ...args: unknown[]): unknown
+  listenerCount(event: string): number
+}
+
+function fakeContext(services: Record<string, unknown> = {}): FakeContext {
+  const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
+  const tools: ToolDefinitionLike[] = []
+  const whens: Array<(context: { agent: CollaborationAgent }) => boolean> = []
+  const context = {
+    on(event: string, listener: (...args: unknown[]) => unknown): () => void {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
+      return () => {
+        const index = list.indexOf(listener)
+        if (index >= 0) list.splice(index, 1)
+      }
+    },
+    get(name: string): unknown {
+      if (name === 'tools') {
+        return {
+          register(definition: ToolDefinitionLike, options?: { when?: (ctx: { agent: CollaborationAgent }) => boolean }) {
+            tools.push(definition)
+            if (options?.when !== undefined) whens.push(options.when)
+            return () => {
+              const index = tools.indexOf(definition)
+              if (index >= 0) tools.splice(index, 1)
+            }
+          },
+        }
+      }
+      return services[name]
+    },
+  }
+  return {
+    ...context,
+    listeners,
+    tools,
+    whens,
+    emit(event, ...args) {
+      const list = [...(listeners.get(event) ?? [])]
+      let result: unknown = undefined
+      for (const listener of list) result = listener(...args)
+      return result
+    },
+    listenerCount(event) {
+      return listeners.get(event)?.length ?? 0
+    },
+  }
+}
+
+interface FakeAgent extends CollaborationAgent {
+  status: 'idle' | 'running'
+  cancel: (cause: unknown, options?: { keepInbox?: boolean }) => void
+  whenIdle: () => Promise<void>
+  runMaintenance: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
+  calls: string[]
+  releases: number
+  cancelCause: unknown
+  keepInbox: boolean | undefined
+}
+
+function fakeAgent(id: string, options: { status?: 'idle' | 'running'; origin?: string; parent?: string } = {}): FakeAgent {
+  const calls: string[] = []
+  let releaseMaintenance: (() => void) | null = null
+  const agent: FakeAgent = {
+    id,
+    status: options.status ?? 'idle',
+    calls,
+    releases: 0,
+    cancelCause: undefined,
+    keepInbox: undefined,
+    session: {
+      header: {
+        ...(options.origin === undefined ? {} : { origin: options.origin }),
+        ...(options.parent === undefined ? {} : { parentSession: options.parent }),
+      },
+    },
+    ctx: {},
+    cancel(cause, cancelOptions) {
+      calls.push('cancel')
+      agent.cancelCause = cause
+      agent.keepInbox = cancelOptions?.keepInbox
+    },
+    async whenIdle() {
+      calls.push('whenIdle')
+    },
+    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+      calls.push('runMaintenance')
+      releaseMaintenance = () => {}
+      void releaseMaintenance
+      return task(new AbortController().signal)
+    },
+  }
+  return agent
+}
+
+// --- 领域夹具 -----------------------------------------------------------
+
+const SCOPE: CollaborationScope = {
+  kind: 'security',
+  label: '个股 600000 贵州茅台',
+  securities: [{ securityId: '600000.SH', code: '600000', name: '贵州茅台' }],
+  filters: null,
+  groupId: null,
+}
+
+const REFERENCE: DeliveryReference = {
+  source: 'security-detail',
+  applied: null,
+  securityCount: 1,
+  securities: SCOPE.securities,
+}
+
+const TOKEN = 'dsi_0123456789abcdef'
+
+function fakeInput(inputId = 'input-1', sessionId = 'session-1'): CollaborationInput {
+  return {
+    inputId,
+    sessionId,
+    nativeMessageId: 'message-1',
+    deliveryId: 'delivery-1',
+    parentInputId: null,
+    scope: SCOPE,
+    reference: REFERENCE,
+    authorization: { kind: 'delegation', actorId: sessionId, delegatedAt: '2026-11-20T00:00:00.000Z' },
+    createdAt: '2026-11-20T00:00:00.000Z',
+  }
+}
+
+function fakeSession(hold: SessionHoldState = 'none', sessionId = 'session-1'): CollaborationSession {
+  return {
+    sessionId,
+    title: null,
+    linkedAt: '2026-11-20T00:00:00.000Z',
+    hold: {
+      state: hold,
+      reason: hold === 'held' ? '用户挂起' : null,
+      heldAt: hold === 'held' ? '2026-11-20T00:01:00.000Z' : null,
+      releasedAt: null,
+    },
+    parentSessionId: null,
+    children: [],
+    deliveryCount: 1,
+    inputCount: 1,
+    inflightWrites: 0,
+    pendingConflicts: 0,
+  }
+}
+
+function fakeDelivery() {
+  return {
+    deliveryId: 'delivery-1',
+    sessionId: 'session-1',
+    scope: SCOPE,
+    reference: REFERENCE,
+    label: '个股 600000 贵州茅台',
+    token: TOKEN,
+    draftText: buildDeliveryDraft('个股 600000 贵州茅台', SCOPE, TOKEN),
+    createdAt: '2026-11-20T00:00:00.000Z',
+    state: 'draft',
+    inputId: null,
+    nativeMessageId: null,
+  }
+}
+
+function textMessage(id: string, token: string) {
+  return {
+    id,
+    role: 'user',
+    content: [{ type: 'text', text: `${DELIVERY_DRAFT_HEADLINE}\n输入依据 ${token}\n请处理。` }],
+    source: 'user',
+  }
+}
+
+function makeAdapter(handlers: Partial<CoreHandlers> = {}) {
+  const core = makeCore(handlers)
+  const ctx = fakeContext()
+  const logs: string[] = []
+  const adapter = new CollaborationAdapter({
+    core: core.core,
+    pluginRoot: process.cwd(),
+    log: (line) => logs.push(line),
+    hold: { retryDelayMs: 5, idleTimeoutMs: 50 },
+    preStepTimeoutMs: 50,
+  })
+  adapter.start(ctx as never)
+  return { adapter, ctx, logs, calls: core.calls, handlers: core.handlers }
+}
+
+async function tick(count = 3): Promise<void> {
+  for (let index = 0; index < count; index += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
+// --- 契约与可见性 -------------------------------------------------------
+
+test('token 解析与草稿正文与契约一致（Client/模型看到同一段文字）', () => {
+  const draft = buildDeliveryDraft('个股 600000 贵州茅台', SCOPE, TOKEN)
+  assert.match(draft, /^DailyScreen 委派 · 个股 600000 贵州茅台\n输入依据 dsi_[0-9a-f]{16}\n范围：个股详情（1 只）/)
+  assert.equal(parseDeliveryToken(draft), TOKEN)
+  assert.equal(parseDeliveryToken('普通聊天没有标记'), null)
+  assert.equal(parseDeliveryToken('dsi_0123456789ABCDEF'), null, '标记只接受小写十六进制')
+})
+
+test('领域工具只在已关联会话或已由 Core 登记的子会话可见', async () => {
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.child.register') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            session: { ...fakeSession('none', String((input.command.input as { childSessionId: string }).childSessionId)) },
+            parentInputId: 'input-1',
+            scope: SCOPE,
+          },
+        }
+      }
+      return {
+        requestId: input.requestId,
+        status: 'committed',
+        receipt: fakeReceipt(input.requestId),
+        result: { delivery: fakeDelivery(), session: fakeSession() },
+      }
+    },
+  })
+  assert.deepEqual(ctx.tools.map((tool) => tool.name).sort(), ['dailyscreen_decide', 'dailyscreen_note', 'dailyscreen_read'])
+  assert.equal(ctx.whens.length, 3)
+
+  const stranger = fakeAgent('stranger')
+  assert.equal(ctx.whens[0]!({ agent: stranger }), false, '普通 Session 看不到领域工具')
+
+  await adapter.deliver({
+    sessionId: 'session-1',
+    label: '个股 600000 贵州茅台',
+    scope: SCOPE,
+    reference: REFERENCE,
+  })
+  const linked = fakeAgent('session-1')
+  assert.equal(ctx.whens[0]!({ agent: linked }), true)
+
+  const child = fakeAgent('child-1', { origin: 'subagent', parent: 'session-1' })
+  assert.equal(ctx.whens[0]!({ agent: child }), false, '未登记的子会话即使父会话已关联也看不到工具')
+
+  ctx.emit('subagent/start', {
+    runId: 'run-visible',
+    provider: 'native',
+    parentSessionId: 'session-1',
+    id: 'child-1',
+    local: true,
+  })
+  await tick()
+  assert.equal(ctx.whens[0]!({ agent: child }), true, '已登记子会话继承父输入范围')
+
+  const unrelatedChild = fakeAgent('child-2', { origin: 'subagent', parent: 'session-other' })
+  assert.equal(ctx.whens[0]!({ agent: unrelatedChild }), false)
+})
+
+// --- 交付与 inbox/pre-step ---------------------------------------------
+
+test('交付原样返回 Core 的 draftText，并登记关联与会话投影', async () => {
+  const { adapter, handlers, calls } = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: { delivery: fakeDelivery(), session: fakeSession() },
+    }),
+  })
+  const result = await adapter.deliver({
+    sessionId: 'session-1',
+    label: '个股 600000 贵州茅台',
+    scope: SCOPE,
+    reference: REFERENCE,
+  })
+  assert.equal(result.draftText, fakeDelivery().draftText)
+  assert.equal(result.delivery.token, TOKEN)
+  const deliverCall = calls.find((call) => call.command?.name === 'collaboration.deliver')
+  assert.ok(deliverCall !== undefined)
+  assert.equal(deliverCall.actor?.kind, 'human', '工作台交付必须是人工身份')
+  assert.deepEqual(deliverCall.command?.input, {
+    sessionId: 'session-1',
+    label: '个股 600000 贵州茅台',
+    scope: SCOPE,
+    reference: REFERENCE,
+  })
+  const sessions = await adapter.sessions()
+  assert.equal(sessions.items.some((item) => item.sessionId === 'session-1' && item.linked), true)
+  void handlers
+})
+
+test('inbox 只发起绑定；pre-step 等绑定落库后才放行', async () => {
+  const bindGate = deferred()
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        await bindGate.promise
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { input: fakeInput() },
+        }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  let nextCalled = false
+  const decision = Promise.resolve(
+    ctx.emit('agent/pre-step', {
+      agent,
+      messages: [textMessage('message-1', TOKEN)],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    }, async () => {
+      nextCalled = true
+      return { kind: 'enter', messages: [] }
+    }),
+  )
+  await tick()
+  assert.equal(nextCalled, false, '绑定未落库前不能进入 step')
+  bindGate.resolve()
+  const settled = await decision
+  assert.deepEqual(settled, { kind: 'enter', messages: [] })
+  assert.equal(nextCalled, true)
+  assert.equal(adapter.blockedEvents().length, 0)
+})
+
+test('找不到输入依据时 pre-step 自己留痕并拒绝（不执行领域工具）', async () => {
+  const { adapter, ctx, logs } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        throw Object.assign(new Error('这个输入依据标记属于另一个会话'), { code: 'token-mismatch' })
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  const decision = await Promise.resolve(
+    ctx.emit('agent/pre-step', {
+      agent,
+      messages: [textMessage('message-1', TOKEN)],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [] })),
+  ) as { kind: string }
+  assert.equal(decision.kind, 'reject')
+  assert.equal(adapter.blockedEvents().length, 1)
+  assert.match(adapter.blockedEvents()[0]!.reason, /token-mismatch/)
+  assert.equal(logs.some((line) => line.includes('token-mismatch')), true)
+})
+
+test('挂起会话误领消息时 pre-step 拒绝并留痕', async () => {
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.hold') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { session: fakeSession('held') },
+        }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+  })
+  await adapter.hold({ sessionId: 'session-1', reason: '用户挂起' })
+  const decision = await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent: fakeAgent('session-1'),
+    messages: [textMessage('message-1', TOKEN)],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] }))) as { kind: string }
+  assert.equal(decision.kind, 'reject')
+  assert.match(adapter.blockedEvents()[0]!.reason, /挂起/)
+})
+
+// --- 挂起状态机 ---------------------------------------------------------
+
+test('挂起：先 cancel(keepInbox) 再 whenIdle 再 runMaintenance；继续时结算占位', async () => {
+  const controller = new HoldController({ idleTimeoutMs: 50 })
+  const agent = fakeAgent('session-1', { status: 'running' })
+  const outcome = await controller.hold(agent)
+  assert.equal(outcome.held, true)
+  assert.deepEqual(agent.calls.slice(0, 3), ['cancel', 'whenIdle', 'runMaintenance'])
+  assert.equal(agent.keepInbox, true)
+  assert.deepEqual(agent.cancelCause, { kind: 'user' })
+  assert.equal(controller.isHeld('session-1'), true)
+
+  assert.equal(controller.release('session-1'), true)
+  assert.equal(controller.isHeld('session-1'), false)
+  await tick()
+})
+
+test('runMaintenance 同步抛错时有界重试，而不是留下未处理拒绝', async () => {
+  const controller = new HoldController({ retryDelayMs: 10, idleTimeoutMs: 50 })
+  const calls: string[] = []
+  let attempts = 0
+  const agent = {
+    id: 'session-1',
+    status: 'idle' as const,
+    cancel() { calls.push('cancel') },
+    async whenIdle() { calls.push('whenIdle') },
+    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+      attempts += 1
+      calls.push(`runMaintenance:${attempts}`)
+      if (attempts === 1) throw new Error('turn still owns the agent')
+      return task(new AbortController().signal)
+    },
+  }
+  const outcome = await controller.hold(agent)
+  assert.equal(outcome.held, false)
+  assert.match(outcome.reason ?? '', /稍后会自动重试/)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(attempts, 2, '同步抛错后应重试一次并成功占位')
+  assert.equal(controller.isHeld('session-1'), true)
+  controller.release('session-1')
+  await tick()
+})
+
+test('agent 释放时结算占位但保留持久意图；dispose 清空', async () => {
+  const controller = new HoldController({ idleTimeoutMs: 50 })
+  const agent = fakeAgent('session-1')
+  await controller.hold(agent)
+  assert.equal(agent.calls.includes('runMaintenance'), true)
+  controller.detach(agent)
+  assert.equal(controller.isHeld('session-1'), true, 'agent 消失不等于用户继续')
+  controller.dispose()
+  assert.equal(controller.isHeld('session-1'), false)
+})
+
+// --- 工具写入 -----------------------------------------------------------
+
+test('工具写入顺序：begin(独立传输身份) → 领域命令 → settle(committed)，requestId 回显', async () => {
+  const { adapter, ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      if (input.command.name === 'collaboration.deliver') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { delivery: fakeDelivery(), session: fakeSession() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { requestId: input.requestId, ok: true } }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [textMessage('message-1', TOKEN)],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')
+  assert.ok(decide !== undefined)
+  const result = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 3 }], requestId: 'request-1' },
+    { callId: 'call-1', agent, signal: new AbortController().signal },
+  ) as Record<string, unknown>
+  assert.equal(result.requestId, 'request-1')
+  assert.equal(result.status, 'committed')
+
+  const sequence = calls
+    .filter((call) => call.method === 'execute')
+    .map((call) => call.command?.name)
+    .filter((name) => name !== 'collaboration.deliver' && name !== 'collaboration.input.bind')
+  assert.deepEqual(sequence, ['collaboration.write.begin', 'candidate.act', 'collaboration.write.settle'])
+
+  const begin = calls.find((call) => call.command?.name === 'collaboration.write.begin')
+  const act = calls.find((call) => call.command?.name === 'candidate.act')
+  const settle = calls.find((call) => call.command?.name === 'collaboration.write.settle')
+  assert.ok(begin !== undefined && act !== undefined && settle !== undefined)
+  assert.equal(begin.command?.input?.requestId, 'request-1')
+  assert.equal(begin.command?.input?.sessionId, 'session-1')
+  assert.equal(begin.command?.input?.inputId, 'input-1')
+  assert.equal(begin.command?.input?.toolCallId, 'call-1')
+  assert.notEqual(begin.requestId, 'request-1', 'begin 的传输身份必须与领域 requestId 不同')
+  assert.equal(begin.requestId, 'write.begin:request-1')
+  assert.equal(settle.requestId, 'write.settle:request-1')
+  assert.equal(act.actor?.kind, 'agent')
+  assert.equal(act.actor?.sessionId, 'session-1')
+  assert.equal(act.actor?.inputId, 'input-1')
+  assert.deepEqual(settle.command?.input, { requestId: 'request-1', status: 'committed' })
+})
+
+test('领域命令失败时先 settle(failed) 再返回结构化错误', async () => {
+  const { adapter, ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      if (input.command.name === 'candidate.act') {
+        throw Object.assign(new Error('候选状态已变化'), { code: 'state-conflict' })
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => (kind === 'collaboration.input' ? { input: fakeInput() } : {}),
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [textMessage('message-1', TOKEN)],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const result = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 3 }], requestId: 'request-2' },
+    { callId: 'call-2', agent, signal: new AbortController().signal },
+  ) as { error?: { code: string } }
+  assert.equal(result.error?.code, 'state-conflict')
+  const settled = calls.filter((call) => call.command?.name === 'collaboration.write.settle')
+  assert.equal(settled.length, 1)
+  assert.equal(settled[0]!.command?.input?.status, 'failed')
+  void adapter
+})
+
+test('exec.agent 缺失时工具返回 input-missing，而不是抛宿主异常', async () => {
+  const { ctx } = makeAdapter()
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+  const result = await read.execute({ kind: 'scope' }, { callId: 'call-3', signal: new AbortController().signal })
+  assert.deepEqual((result as { error: { code: string } }).error.code, 'input-missing')
+
+  const note = ctx.tools.find((tool) => tool.name === 'dailyscreen_note')!
+  const create = await note.execute(
+    { action: 'create', securityId: '600000.SH', body: '测试' },
+    { callId: 'call-4', signal: new AbortController().signal },
+  )
+  assert.equal((create as { error: { code: string } }).error.code, 'input-missing')
+})
+
+test('读取 scope 返回固定依据；范围外读取被拒绝', async () => {
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'candidate.detail') return { candidateId: '600000.SH', revision: 3 }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [textMessage('message-1', TOKEN)],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+  const view = await read.execute({ kind: 'scope' }, { callId: 'call-5', agent }) as Record<string, unknown>
+  assert.equal(view.sessionId, 'session-1')
+  assert.equal(view.inputId, 'input-1')
+  assert.deepEqual(view.scope, SCOPE)
+  assert.deepEqual(view.authorization, fakeInput().authorization)
+
+  const inside = await read.execute({ kind: 'candidate', candidateId: '600000.SH' }, { callId: 'call-6', agent })
+  assert.equal((inside as { candidateId: string }).candidateId, '600000.SH')
+
+  const outside = await read.execute({ kind: 'candidate', candidateId: '000001.SZ' }, { callId: 'call-7', agent })
+  assert.equal((outside as { error: { code: string } }).error.code, 'out-of-scope')
+  void adapter
+})
+
+test('普通消息不继承上一轮委派的授权；工具循环的空 messages 步骤保留授权', async () => {
+  const { ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => (kind === 'collaboration.input' ? { input: fakeInput() } : {}),
+  })
+  const agent = fakeAgent('session-1')
+  const tokenMessage = textMessage('message-token', TOKEN)
+  ctx.emit('agent/inbox/inserted', { agent, message: tokenMessage })
+  const preStep = (messages: unknown[]) => Promise.resolve(ctx.emit('agent/pre-step', {
+    agent, messages, turn: 1, step: 1, signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages })))
+
+  await preStep([tokenMessage])
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+  const first = await read.execute({ kind: 'scope' }, { callId: 'c1', agent }) as Record<string, unknown>
+  assert.equal(first.inputId, 'input-1')
+
+  // 同一 turn 的后续 step（工具循环）messages 为空：不能误清授权。
+  await preStep([])
+  const second = await read.execute({ kind: 'scope' }, { callId: 'c2', agent }) as Record<string, unknown>
+  assert.equal(second.inputId, 'input-1')
+
+  // 新的普通消息（没有 dsi_ 标记）：这条输入没有固定依据，旧授权必须失效。
+  const plain = { id: 'message-plain', role: 'user', content: [{ type: 'text', text: '普通聊天' }], source: 'user' }
+  await preStep([plain])
+  const denied = await read.execute({ kind: 'scope' }, { callId: 'c3', agent }) as { error: { code: string } }
+  assert.equal(denied.error.code, 'input-missing')
+
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const writeDenied = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 1 }] },
+    { callId: 'c4', agent },
+  ) as { error: { code: string } }
+  assert.equal(writeDenied.error.code, 'input-missing')
+})
+
+test('cleanup 先登记 write.begin（池内全部 candidate 对象）再执行并 settle', async () => {
+  const { ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      if (input.command.name === 'collaboration.write.begin') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { write: {} } }
+      }
+      if (input.command.name === 'candidate.cleanup') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { cleared: 2 } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      if (kind === 'candidate.queue') {
+        return {
+          items: [{ candidateId: '600000.SH', securityId: '600000.SH', state: 'pending' }],
+          total: 1,
+          pendingTotal: 1,
+        }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-token', TOKEN) })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent, messages: [textMessage('message-token', TOKEN)], turn: 1, step: 1, signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const result = await decide.execute(
+    { action: 'cleanup', requestId: 'cleanup-1' },
+    { callId: 'call-cleanup', agent },
+  ) as Record<string, unknown>
+  assert.equal(result.status, 'committed')
+  const sequence = calls
+    .filter((call) => call.method === 'execute')
+    .map((call) => call.command?.name)
+    .filter((name) => name !== 'collaboration.input.bind')
+  assert.deepEqual(sequence, ['collaboration.write.begin', 'candidate.cleanup', 'collaboration.write.settle'])
+  const begin = calls.find((call) => call.command?.name === 'collaboration.write.begin')
+  assert.deepEqual(begin?.command?.input?.objects, [{ kind: 'candidate', id: '600000.SH' }])
+})
+
+test('cleanup 遇到范围外对象或超过 500 只时拒绝，且不执行命令', async () => {
+  const makeCleanupAdapter = (queue: Record<string, unknown>) => makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      if (kind === 'candidate.queue') return queue
+      return {}
+    },
+  })
+
+  const outside = makeCleanupAdapter({
+    items: [{ candidateId: '000001.SZ', securityId: '000001.SZ', state: 'pending' }],
+    total: 1,
+    pendingTotal: 1,
+  })
+  const agent = fakeAgent('session-1')
+  outside.ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-token', TOKEN) })
+  await Promise.resolve(outside.ctx.emit('agent/pre-step', {
+    agent, messages: [textMessage('message-token', TOKEN)], turn: 1, step: 1, signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+  const decide = outside.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const denied = await decide.execute({ action: 'cleanup' }, { callId: 'c-out', agent }) as { error: { code: string } }
+  assert.equal(denied.error.code, 'out-of-scope')
+  assert.equal(outside.calls.some((call) => call.command?.name === 'candidate.cleanup'), false)
+
+  const tooMany = makeCleanupAdapter({
+    items: [{ candidateId: '600000.SH', securityId: '600000.SH', state: 'pending' }],
+    total: 501,
+    pendingTotal: 501,
+  })
+  const agent2 = fakeAgent('session-1')
+  tooMany.ctx.emit('agent/inbox/inserted', { agent: agent2, message: textMessage('message-token', TOKEN) })
+  await Promise.resolve(tooMany.ctx.emit('agent/pre-step', {
+    agent: agent2, messages: [textMessage('message-token', TOKEN)], turn: 1, step: 1, signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+  const decide2 = tooMany.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const bulk = await decide2.execute({ action: 'cleanup' }, { callId: 'c-many', agent: agent2 }) as { error: { code: string; message: string } }
+  assert.equal(bulk.error.code, 'out-of-scope')
+  assert.match(bulk.error.message, /500|核对/)
+})
+
+test('hold/resume 响应带出原生控制结果与原因', async () => {
+  const { adapter } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.hold') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { session: fakeSession('held') } }
+      }
+      if (input.command.name === 'collaboration.resume') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { session: fakeSession('released') } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+  })
+  const held = await adapter.hold({ sessionId: 'session-1', reason: '用户挂起' })
+  assert.equal(held.session.hold.state, 'held')
+  assert.equal(held.native?.held, false)
+  assert.match(held.native?.reason ?? '', /没有运行中的 Agent/)
+
+  const resumed = await adapter.resume({ sessionId: 'session-1' })
+  assert.equal(resumed.session.hold.state, 'released')
+  assert.equal(resumed.native?.held, false)
+
+  // 没有占位可释放时（例如重启后还没恢复）带上可定位原因。
+  const fresh = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: { session: fakeSession('released') },
+    }),
+  })
+  const noop = await fresh.adapter.resume({ sessionId: 'session-1' })
+  assert.equal(noop.native?.held, false)
+  assert.match(noop.native?.reason ?? '', /没有需要释放/)
+})
+
+// --- 冲突 ---------------------------------------------------------------
+
+test('choose(human) 上原生挂起；在途未结算时 commit 返回 agent-still-writing，结算后可收尾', async () => {
+  const commandGate = deferred()
+  const conflict = {
+    conflictId: 'conflict-1',
+    objectKind: 'candidate',
+    objectId: '600000.SH',
+    agentSessionId: 'session-1',
+    agentWriteRequestId: 'request-9',
+    agentInputId: 'input-1',
+    agentToolCallId: 'call-9',
+    humanRequestId: 'human-1',
+    humanCommand: 'candidate.act',
+    humanSummary: '人工把 600000.SH 标为稍后处理',
+    state: 'pending',
+    createdAt: '2026-11-20T00:02:00.000Z',
+    decidedAt: null,
+    note: null,
+  }
+  const { adapter, ctx, handlers } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      if (input.command.name === 'candidate.act') {
+        await commandGate.promise
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { ok: true } }
+      }
+      if (input.command.name === 'collaboration.conflict.choose') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            conflict: { ...conflict, state: 'awaiting-agent' },
+            inflight: [{ requestId: 'request-9', state: 'inflight' }],
+            session: fakeSession('held'),
+          },
+        }
+      }
+      if (input.command.name === 'collaboration.conflict.commit') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            conflict: { ...conflict, state: 'human-wins', decidedAt: '2026-11-20T00:03:00.000Z' },
+            session: fakeSession('held'),
+            receipt: { requestId: 'human-1', status: 'committed', receipt: {}, result: {} },
+          },
+        }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => (kind === 'collaboration.input' ? { input: fakeInput() } : {}),
+  })
+  const agent = fakeAgent('session-1')
+  ctx.emit('agent/created', { agent })
+  ctx.emit('agent/inbox/inserted', { agent, message: textMessage('message-1', TOKEN) })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [textMessage('message-1', TOKEN)],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+
+  const choose = await adapter.conflict({ action: 'choose', conflictId: 'conflict-1', choice: 'human' })
+  assert.equal(choose.conflict.state, 'awaiting-agent')
+  assert.equal(choose.session?.hold.state, 'held')
+  await tick()
+  assert.equal(agent.calls.includes('runMaintenance'), true, '人工优先应立即把会话原生挂起')
+
+  // 开始一次同 requestId 的 Agent 写入：命令停在在途状态。
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const inFlight = decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 3 }], requestId: 'request-9' },
+    { callId: 'call-9', agent },
+  )
+  await tick()
+  await assert.rejects(
+    adapter.conflict({ action: 'commit', conflictId: 'conflict-1' }),
+    (error: unknown) => (error as { code?: string }).code === 'agent-still-writing',
+  )
+  commandGate.resolve()
+  await inFlight
+  const committed = await adapter.conflict({ action: 'commit', conflictId: 'conflict-1' })
+  assert.equal(committed.conflict.state, 'human-wins')
+  assert.ok(committed.receipt !== undefined)
+  void handlers
+})
+
+// --- 子代理 -------------------------------------------------------------
+
+test('子代理登记后继承父范围，写入使用父输入核对范围', async () => {
+  const parentInput = fakeInput('input-parent', 'parent-1')
+  const { adapter, ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.deliver') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { delivery: fakeDelivery(), session: fakeSession('none', 'parent-1') },
+        }
+      }
+      if (input.command.name === 'collaboration.child.register') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            session: { ...fakeSession('none', 'child-1'), parentSessionId: 'parent-1' },
+            parentSessionId: 'parent-1',
+            parentInputId: 'input-parent',
+          },
+        }
+      }
+      if (input.command.name === 'collaboration.write.begin') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { write: {} } }
+      }
+      if (input.command.name === 'observation.observe') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { ok: true } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: parentInput }
+      if (kind === 'collaboration.session') return { session: fakeSession('none', 'child-1') }
+      return {}
+    },
+  })
+  // 父会话先关联（交付）。
+  await adapter.deliver({ sessionId: 'parent-1', label: '列表 1 只', scope: {
+    kind: 'securities', label: '候选列表 1 只', securities: SCOPE.securities, filters: null, groupId: null,
+  }, reference: { ...REFERENCE, source: 'candidate-list' } })
+
+  ctx.emit('subagent/start', {
+    runId: 'run-1',
+    provider: 'native',
+    parentSessionId: 'parent-1',
+    id: 'child-1',
+    local: true,
+  })
+  await tick()
+  const registered = calls.find((call) => call.command?.name === 'collaboration.child.register')
+  assert.ok(registered !== undefined)
+  assert.deepEqual(registered.command?.input, {
+    parentSessionId: 'parent-1',
+    childSessionId: 'child-1',
+    runId: 'run-1',
+    provider: 'native',
+    local: true,
+  })
+  const child = fakeAgent('child-1', { origin: 'subagent', parent: 'parent-1' })
+  assert.equal(ctx.whens[0]!({ agent: child }), true, '已登记子会话可见')
+
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const result = await decide.execute(
+    { action: 'observe', items: [{ candidateId: '600000.SH', expectedRevision: 2 }], groupIds: ['group-1'], requestId: 'child-write-1' },
+    { callId: 'call-child', agent: child },
+  ) as Record<string, unknown>
+  assert.equal(result.status, 'committed')
+  const begin = calls.find((call) => call.command?.name === 'collaboration.write.begin')
+  assert.ok(begin !== undefined)
+  assert.equal(begin.command?.input?.inputId, 'input-parent', '子会话 begin 使用 Core 登记的父输入')
+  assert.equal(begin.actor?.inputId, 'input-parent', 'Actor 带同一个真实父输入')
+})
+
+test('未登记的子会话即便父会话已关联也拿不到 input，且工具不可见', async () => {
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: { delivery: fakeDelivery(), session: fakeSession() },
+    }),
+  })
+  await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  const inherited = fakeAgent('child-inherited', { origin: 'subagent', parent: 'session-1' })
+  assert.equal(ctx.whens[0]!({ agent: inherited }), false, '未登记子会话不放行')
+})
+
+test('子会话先登记（父尚未委派）时按只读/等待处理，父输入绑定后自动补登记', async () => {
+  let parentInputId: string | null = null
+  let registerCalls = 0
+  const { adapter, ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.deliver') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { delivery: fakeDelivery(), session: fakeSession('none', 'parent-1') },
+        }
+      }
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      if (input.command.name === 'collaboration.child.register') {
+        registerCalls += 1
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            session: { ...fakeSession('none', 'child-40'), parentSessionId: 'parent-1' },
+            parentInputId,
+            scope: parentInputId === null ? null : SCOPE,
+          },
+        }
+      }
+      if (input.command.name === 'collaboration.write.begin') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { write: {} } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { ok: true } }
+    },
+    read: async (kind) => (kind === 'collaboration.input' ? { input: fakeInput() } : {}),
+  })
+  await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  ctx.emit('subagent/start', {
+    runId: 'run-40', provider: 'native', parentSessionId: 'parent-1', id: 'child-40', local: true,
+  })
+  await tick()
+  assert.equal(registerCalls, 1)
+  assert.equal(parentInputId, null)
+
+  const child = fakeAgent('child-40', { origin: 'subagent', parent: 'parent-1' })
+  assert.equal(ctx.whens[0]!({ agent: child }), true, '已登记子会话可见')
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const early = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 1 }] },
+    { callId: 'child-early', agent: child },
+  ) as { error: { code: string } }
+  assert.equal(early.error.code, 'input-not-ready', '父还没有委派输入时只能等待')
+
+  // 父会话原生发送委派：绑定成功后 Host 自动补登记，子会话拿到固定 parentInputId。
+  parentInputId = 'input-1'
+  const parent = fakeAgent('parent-1')
+  const message = textMessage('parent-msg', TOKEN)
+  ctx.emit('agent/inbox/inserted', { agent: parent, message })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent: parent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [message] })))
+  await tick()
+  assert.equal(registerCalls, 2, '父输入绑定后补一次 child.register')
+
+  const write = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 1 }], requestId: 'child-after' },
+    { callId: 'child-after', agent: child },
+  ) as Record<string, unknown>
+  assert.equal(write.status, 'committed')
+  const begin = calls.filter((call) => call.command?.name === 'collaboration.write.begin').at(-1)
+  assert.equal(begin?.command?.input?.inputId, 'input-1')
+})
+
+test('协作 Skill 只注册给已关联会话或已登记子会话，未登记继承历史的子代理不注册', async () => {
+  function fakeSkills() {
+    const names: string[] = []
+    return {
+      names,
+      service: {
+        register(skill: { name: string }) {
+          names.push(skill.name)
+          return () => {}
+        },
+      },
+    }
+  }
+  const parentSkills = fakeSkills()
+  const registeredSkills = fakeSkills()
+  const strangerSkills = fakeSkills()
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.child.register') {
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: {
+            session: { ...fakeSession('none', 'child-registered'), parentSessionId: 'parent-1' },
+            parentInputId: 'input-parent',
+            scope: SCOPE,
+          },
+        }
+      }
+      return {
+        requestId: input.requestId,
+        status: 'committed',
+        receipt: fakeReceipt(input.requestId),
+        result: { delivery: fakeDelivery(), session: fakeSession('none', 'parent-1') },
+      }
+    },
+  })
+
+  const parent = fakeAgent('parent-1')
+  ;(parent as unknown as { ctx: unknown }).ctx = { skills: parentSkills.service }
+  ctx.emit('agent/created', { agent: parent })
+  await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  await tick()
+  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration'], '已关联会话注册 Skill')
+
+  ctx.emit('subagent/start', {
+    runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
+  })
+  await tick()
+  const registeredChild = fakeAgent('child-registered', { origin: 'subagent', parent: 'parent-1' })
+  ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
+  ctx.emit('agent/created', { agent: registeredChild })
+  await tick()
+  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration'], '已登记子会话注册 Skill')
+
+  const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
+  ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
+  ctx.emit('agent/created', { agent: stranger })
+  await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent: stranger,
+    messages: [{ id: 'plain-1', role: 'user', content: [{ type: 'text', text: '普通聊天' }], source: 'user' }],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+  assert.deepEqual(strangerSkills.names, [], '未登记子代理不注册协作 Skill')
+})
+
+// --- 会话目录与恢复 -----------------------------------------------------
+
+test('会话目录映射宿主 summary，缺少服务时返回空列表与原因', async () => {
+  const controller = {
+    async list() {
+      return {
+        items: [
+          { sessionId: 'live-1', updatedAt: Date.parse('2026-11-20T01:00:00.000Z'), running: true },
+          { sessionId: 'idle-1', updatedAt: Date.parse('2026-11-20T00:30:00.000Z'), running: false },
+        ],
+      }
+    },
+  }
+  const core = makeCore({
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: { delivery: fakeDelivery(), session: fakeSession() },
+    }),
+  })
+  const ctx = fakeContext({ sessionController: controller })
+  const adapter = new CollaborationAdapter({ core: core.core, pluginRoot: process.cwd() })
+  adapter.start(ctx as never)
+  await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  const payload = await adapter.sessions()
+  assert.equal(payload.reason, undefined)
+  const live = payload.items.find((item) => item.sessionId === 'live-1')
+  assert.deepEqual(live, {
+    sessionId: 'live-1',
+    title: null,
+    updatedAt: '2026-11-20T01:00:00.000Z',
+    live: true,
+    linked: false,
+    held: false,
+  })
+  assert.equal(payload.items.some((item) => item.sessionId === 'session-1' && item.linked), true)
+
+  const without = fakeContext()
+  const degraded = new CollaborationAdapter({ core: core.core, pluginRoot: process.cwd() })
+  degraded.start(without as never)
+  const empty = await degraded.sessions()
+  assert.deepEqual(empty.items, [])
+  assert.match(empty.reason ?? '', /sessionController/)
+})
+
+test('启动恢复：从 Core overview 读回关联与挂起，并给 live agent 上原生控制', async () => {
+  const agent = fakeAgent('session-1', { status: 'running' })
+  const overview = {
+    sessions: [fakeSession('held')],
+    conflicts: [],
+    writes: [],
+  }
+  const core = makeCore({ read: async (kind) => (kind === 'collaboration.overview' ? overview : {}) })
+  const ctx = fakeContext()
+  const adapter = new CollaborationAdapter({
+    core: core.core,
+    pluginRoot: process.cwd(),
+    hold: { idleTimeoutMs: 50 },
+  })
+  adapter.start(ctx as never)
+  // 会话已关联但插件后装载：agent/created 触发一次恢复。
+  ctx.emit('agent/created', { agent })
+  await tick(5)
+  assert.equal(adapter.blockedEvents().length, 0)
+  assert.equal(agent.calls.includes('cancel'), true, '恢复出的挂起要立刻停掉在跑的动作')
+  assert.equal(agent.calls.includes('runMaintenance'), true)
+  const sessions = await adapter.sessions()
+  assert.equal(sessions.items.find((item) => item.sessionId === 'session-1')?.held, true)
+  adapter.dispose()
+})
+
+test('characterize: 未知动作与缺参数都返回结构化错误码', async () => {
+  const { ctx } = makeAdapter()
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const agent = fakeAgent('session-1')
+  const unknown = await decide.execute({ action: 'explode' }, { callId: 'c1', agent }) as { error: { code: string } }
+  assert.equal(unknown.error.code, 'invalid-input')
+})
+
+test('路由方法的请求体缺字段时给出可定位的 400', async () => {
+  const { adapter } = makeAdapter()
+  await assert.rejects(adapter.hold({ sessionId: 'session-1' }), (error: unknown) => {
+    assert.equal((error as { status?: number }).status, 400)
+    assert.equal((error as { code?: string }).code, 'invalid-input')
+    return true
+  })
+  await assert.rejects(adapter.deliver({ sessionId: 'session-1', label: 'x' }), (error: unknown) => {
+    assert.equal((error as { status?: number }).status, 400)
+    return true
+  })
+  await assert.rejects(adapter.resume({}), (error: unknown) => {
+    assert.equal((error as { status?: number }).status, 400)
+    return true
+  })
+})

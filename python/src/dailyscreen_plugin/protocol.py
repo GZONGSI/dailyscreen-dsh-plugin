@@ -27,6 +27,10 @@ READ_KINDS = (
     "market.series",
     "market.statistics",
     "market.update",
+    "collaboration.overview",
+    "collaboration.session",
+    "collaboration.input",
+    "collaboration.conflicts",
 )
 COMMANDS = (
     "smoke.echo",
@@ -56,6 +60,15 @@ COMMANDS = (
     "note.delete",
     "market.refresh",
     "market.cancel",
+    "collaboration.deliver",
+    "collaboration.input.bind",
+    "collaboration.child.register",
+    "collaboration.write.begin",
+    "collaboration.write.settle",
+    "collaboration.hold",
+    "collaboration.resume",
+    "collaboration.conflict.choose",
+    "collaboration.conflict.commit",
 )
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。
@@ -76,3 +89,17 @@ ERR_STATE_CONFLICT = "state-conflict"
 ERR_RESPONSE_TOO_LARGE = "response-too-large"
 ERR_PROTOCOL = "protocol"
 ERR_INTERNAL = "internal"
+
+# 协作错误码：值与 src/contracts/collaboration.ts 的 COLLABORATION_ERRORS 逐个一致。
+# Host 原样透出这些码，工具与工作台显示同一条可定位的原因。
+ERR_SESSION_NOT_LINKED = "session-not-linked"
+ERR_INPUT_MISSING = "input-missing"
+ERR_INPUT_NOT_READY = "input-not-ready"
+ERR_OUT_OF_SCOPE = "out-of-scope"
+ERR_SESSION_HELD = "session-held"
+ERR_CONFLICT_PENDING = "write-conflict-pending"
+ERR_CONFLICT_NOT_FOUND = "conflict-not-found"
+ERR_CONFLICT_STATE = "conflict-state"
+ERR_AGENT_STILL_WRITING = "agent-still-writing"
+ERR_DELIVERY_NOT_FOUND = "delivery-not-found"
+ERR_TOKEN_MISMATCH = "token-mismatch"

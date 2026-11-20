@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA_V1 = (
     """
@@ -438,6 +438,109 @@ _SCHEMA_V11 = (
     "CREATE INDEX market_run_targets_security ON market_run_targets (security_id)",
 )
 
+#: schema 12：协作的最小关联事实（Session、交付、输入依据、在途写入与冲突）。
+#:
+#: 只保存 DSH 没有的领域事实：原生 Session/消息/工具调用的 ID 关联、这条输入采用的
+#: 固定范围与授权、手动挂起标记、已领取且尚未结算的写入，以及人工请求与 Agent 写入
+#: 相撞时的待裁决请求。不复制会话正文、原生队列或完整执行状态机。
+#:
+#: 时间统一存 UTC 文本（`utc_stamp`），范围/引用/授权/对象列表存规范 JSON
+#: （`domain.canonical_json`）。索引只覆盖实际查询：按 Session 取交付/输入/写入/冲突，
+#: 按对象与状态找在途写入和待裁决冲突。
+_SCHEMA_V12 = (
+    """
+    CREATE TABLE collab_sessions (
+      session_id        TEXT PRIMARY KEY,
+      title             TEXT,
+      linked_at         TEXT NOT NULL,
+      hold_state        TEXT NOT NULL DEFAULT 'none',
+      hold_reason       TEXT,
+      held_at           TEXT,
+      released_at       TEXT,
+      parent_session_id TEXT,
+      parent_input_id   TEXT,
+      run_id            TEXT,
+      provider          TEXT,
+      local             INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX collab_sessions_parent ON collab_sessions (parent_session_id)",
+    """
+    CREATE TABLE collab_deliveries (
+      delivery_id       TEXT PRIMARY KEY,
+      request_id        TEXT NOT NULL UNIQUE,
+      session_id        TEXT NOT NULL,
+      scope_json        TEXT NOT NULL,
+      reference_json    TEXT NOT NULL,
+      label             TEXT NOT NULL,
+      token             TEXT NOT NULL UNIQUE,
+      draft_text        TEXT NOT NULL,
+      created_at        TEXT NOT NULL,
+      state             TEXT NOT NULL,
+      input_id          TEXT,
+      native_message_id TEXT,
+      FOREIGN KEY (session_id) REFERENCES collab_sessions (session_id)
+    )
+    """,
+    "CREATE INDEX collab_deliveries_session ON collab_deliveries (session_id, created_at)",
+    """
+    CREATE TABLE collab_inputs (
+      input_id            TEXT PRIMARY KEY,
+      session_id          TEXT NOT NULL,
+      native_message_id   TEXT NOT NULL,
+      delivery_id         TEXT,
+      parent_input_id     TEXT,
+      scope_json          TEXT NOT NULL,
+      reference_json      TEXT,
+      authorization_json  TEXT NOT NULL,
+      created_at          TEXT NOT NULL,
+      UNIQUE (session_id, native_message_id),
+      FOREIGN KEY (session_id) REFERENCES collab_sessions (session_id)
+    )
+    """,
+    "CREATE INDEX collab_inputs_session ON collab_inputs (session_id, created_at)",
+    """
+    CREATE TABLE collab_writes (
+      request_id    TEXT PRIMARY KEY,
+      session_id    TEXT NOT NULL,
+      input_id      TEXT NOT NULL,
+      tool_call_id  TEXT,
+      object_kind   TEXT NOT NULL,
+      object_id     TEXT NOT NULL,
+      objects_json  TEXT NOT NULL,
+      state         TEXT NOT NULL,
+      started_at    TEXT NOT NULL,
+      settled_at    TEXT,
+      settle_note   TEXT
+    )
+    """,
+    "CREATE INDEX collab_writes_state ON collab_writes (state, started_at)",
+    "CREATE INDEX collab_writes_session ON collab_writes (session_id, state)",
+    """
+    CREATE TABLE collab_conflicts (
+      conflict_id           TEXT PRIMARY KEY,
+      object_kind           TEXT NOT NULL,
+      object_id             TEXT NOT NULL,
+      agent_session_id      TEXT NOT NULL,
+      agent_write_request_id TEXT NOT NULL,
+      agent_input_id        TEXT NOT NULL,
+      agent_tool_call_id    TEXT,
+      human_request_id      TEXT NOT NULL,
+      human_actor_id        TEXT NOT NULL,
+      human_command         TEXT NOT NULL,
+      human_input_json      TEXT NOT NULL,
+      human_summary         TEXT NOT NULL,
+      state                 TEXT NOT NULL,
+      created_at            TEXT NOT NULL,
+      decided_at            TEXT,
+      note                  TEXT
+    )
+    """,
+    "CREATE INDEX collab_conflicts_state ON collab_conflicts (state, created_at)",
+    "CREATE INDEX collab_conflicts_session ON collab_conflicts (agent_session_id, state)",
+    "CREATE INDEX collab_conflicts_object ON collab_conflicts (object_kind, object_id, state)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -449,6 +552,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     9: _SCHEMA_V9,
     10: _SCHEMA_V10,
     11: _SCHEMA_V11,
+    12: _SCHEMA_V12,
 }
 
 
@@ -472,6 +576,7 @@ class Storage:
         self._connection.execute("PRAGMA synchronous=FULL")
         self._connection.execute("PRAGMA busy_timeout=5000")
         self.schema_version = 0
+        self._savepoint_seq = 0
 
     @property
     def connection(self) -> sqlite3.Connection:
@@ -497,7 +602,23 @@ class Storage:
 
     @contextmanager
     def transaction(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
-        """短事务；读投影用同一个快照，写事务提前取得写锁。"""
+        """短事务；读投影用同一个快照，写事务提前取得写锁。
+
+        已有事务时改用 SAVEPOINT：协作收尾要把人工命令的回执/事实与冲突状态放进
+        同一个提交，命令实现内部的短事务只是嵌套保存点，失败时只回滚这一段。
+        """
+        if self._connection.in_transaction:
+            self._savepoint_seq += 1
+            name = f"ds_sp_{self._savepoint_seq}"
+            self._connection.execute(f"SAVEPOINT {name}")
+            try:
+                yield self._connection
+                self._connection.execute(f"RELEASE {name}")
+            except BaseException:
+                self._connection.execute(f"ROLLBACK TO {name}")
+                self._connection.execute(f"RELEASE {name}")
+                raise
+            return
         self._connection.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         try:
             yield self._connection

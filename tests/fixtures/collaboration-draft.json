@@ -1,0 +1,95 @@
+{
+  "note": "工单 05 草稿正文跨语言一致性夹具：TS buildDeliveryDraft 与 Python build_delivery_draft 必须逐字符一致。改动任一实现都要同步这里。",
+  "cases": [
+    {
+      "name": "single-security",
+      "label": "个股 600000 浦发银行",
+      "token": "dsi_0123456789abcdef",
+      "scope": {
+        "kind": "security",
+        "label": "个股 600000 浦发银行",
+        "securities": [
+          { "securityId": "600000.SH", "code": "600000", "name": "浦发银行" }
+        ],
+        "filters": null,
+        "groupId": null
+      },
+      "expected": "DailyScreen 委派 · 个股 600000 浦发银行\n输入依据 dsi_0123456789abcdef\n范围：个股详情（1 只）\n证券：600000 浦发银行\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
+    },
+    {
+      "name": "candidate-list",
+      "label": "候选列表 2 只",
+      "token": "dsi_fedcba9876543210",
+      "scope": {
+        "kind": "securities",
+        "label": "候选列表 2 只",
+        "securities": [
+          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" },
+          { "securityId": "600519.SH", "code": "600519", "name": "贵州茅台" }
+        ],
+        "filters": {
+          "importDate": "2026-11-20",
+          "states": ["pending"],
+          "scope": "unprocessed",
+          "search": "银行",
+          "sort": "code",
+          "groupId": null
+        },
+        "groupId": null
+      },
+      "expected": "DailyScreen 委派 · 候选列表 2 只\n输入依据 dsi_fedcba9876543210\n范围：候选/观察列表（2 只）\n已应用条件：导入日 2026-11-20；状态 pending；未处理；搜索 银行；排序 code\n证券：000001 平安银行、600519 贵州茅台\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
+    },
+    {
+      "name": "candidate-list-selection-observation",
+      "label": "候选列表 2 只",
+      "token": "dsi_abcdef0123456789",
+      "scope": {
+        "kind": "securities",
+        "label": "候选列表 2 只",
+        "securities": [
+          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" },
+          { "securityId": "600519.SH", "code": "600519", "name": "贵州茅台" }
+        ],
+        "filters": {
+          "importDate": "2026-11-20",
+          "states": ["pending"],
+          "selectionKinds": ["first", "repeat"],
+          "observation": "member",
+          "scope": null,
+          "search": null,
+          "sort": "queue:asc",
+          "groupId": null
+        },
+        "groupId": null
+      },
+      "expected": "DailyScreen 委派 · 候选列表 2 只\n输入依据 dsi_abcdef0123456789\n范围：候选/观察列表（2 只）\n已应用条件：导入日 2026-11-20；状态 pending；入选 first/repeat；观察关系 member；排序 queue:asc\n证券：000001 平安银行、600519 贵州茅台\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
+    },
+    {
+      "name": "observation-group-many",
+      "label": "观察组 白酒",
+      "token": "dsi_00ff00ff00ff00ff",
+      "scope": {
+        "kind": "observation-group",
+        "label": "白酒",
+        "securities": [
+          { "securityId": "600000.SH", "code": "600000", "name": "样本0" },
+          { "securityId": "600001.SH", "code": "600001", "name": "样本1" },
+          { "securityId": "600002.SH", "code": "600002", "name": "样本2" },
+          { "securityId": "600003.SH", "code": "600003", "name": "样本3" },
+          { "securityId": "600004.SH", "code": "600004", "name": "样本4" },
+          { "securityId": "600005.SH", "code": "600005", "name": "样本5" },
+          { "securityId": "600006.SH", "code": "600006", "name": "样本6" },
+          { "securityId": "600007.SH", "code": "600007", "name": "样本7" },
+          { "securityId": "600008.SH", "code": "600008", "name": "样本8" },
+          { "securityId": "600009.SH", "code": "600009", "name": "样本9" },
+          { "securityId": "600010.SH", "code": "600010", "name": "样本10" },
+          { "securityId": "600011.SH", "code": "600011", "name": "样本11" },
+          { "securityId": "600012.SH", "code": "600012", "name": "样本12" }
+        ],
+        "filters": { "groupId": "group-1" },
+        "groupId": "group-1"
+      },
+      "expected": "DailyScreen 委派 · 观察组 白酒\n输入依据 dsi_00ff00ff00ff00ff\n范围：观察组（13 只）\n已应用条件：观察组 group-1\n证券：600000 样本0、600001 样本1、600002 样本2、600003 样本3、600004 样本4、600005 样本5、600006 样本6、600007 样本7、600008 样本8、600009 样本9、600010 样本10、600011 样本11 等（完整列表用 dailyscreen_read kind=scope 读取）\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
+    }
+  ]
+}

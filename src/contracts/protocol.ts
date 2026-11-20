@@ -43,10 +43,24 @@ export interface StartupErrorFrame {
   error: FrameError
 }
 
-/** 一次调用的发起者；由 Host Adapter 填写，worker 只记录不校验权限。 */
+/**
+ * 一次调用的发起者；由 Host Adapter 从真实调用填入，worker 只记录不校验权限。
+ *
+ * 工单 05 起 `kind`/`sessionId`/`inputId`/`toolCallId` 用于协作授权：Core 用它们
+ * 判定这条调用是人工写入还是某个已固定输入的 Agent 写入，不接受模型自报。
+ * 字段全部可选，旧调用（工作台、测试）只带 `id` 仍按人工处理。
+ */
 export interface Actor {
   id: string
   label?: string
+  /** `human`（工作台人工）、`agent`（原生 Session 的 Agent）或 `system`。 */
+  kind?: 'human' | 'agent' | 'system'
+  /** Agent 调用时由 Host 填入的真实 Session ID。 */
+  sessionId?: string
+  /** 本输入固定采用的 inputId；子会话可用其登记的父 input。 */
+  inputId?: string
+  /** 本次工具调用 id；同一次工具重试保持不变。 */
+  toolCallId?: string | null
 }
 
 /** 业务命令；ticket 01 只登记冒烟命令，后续模块按同一形状扩展。 */
@@ -124,12 +138,20 @@ export interface Receipt {
   createdAt: string
 }
 
-/** `execute` 的成功结果。 */
+/**
+ * `execute` 的结果。
+ *
+ * `conflict` 表示人工领域写入撞上同对象在途 Agent 写入：原请求**没有提交、没有回执**，
+ * 只登记了待裁决冲突；工作台据此打开裁决，而不用普通失败误导用户。
+ */
 export interface ExecuteResult {
   requestId: string
-  status: 'committed' | 'replayed'
-  receipt: Receipt
+  status: 'committed' | 'replayed' | 'conflict'
+  /** 冲突响应没有回执：原请求未提交。 */
+  receipt: Receipt | null
   result: JsonObject
+  /** 冲突形状见 `contracts/collaboration.ts` 的 CollaborationConflict。 */
+  conflict?: JsonObject
 }
 
 /** 判断未知值是否为普通对象。 */

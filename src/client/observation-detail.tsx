@@ -8,6 +8,8 @@
 import * as React from 'react'
 
 import type { CandidateDetail } from '../contracts/api.ts'
+import type { ScopeFilters } from '../contracts/collaboration.ts'
+import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { SecurityDetail } from './security-detail.tsx'
 import { badge, button } from './theme.ts'
@@ -23,6 +25,10 @@ export interface ObservationDetailCardProps {
   onFeedback: (message: string, error?: boolean) => void
   /** 去归类/重新归类并切到候选工作区；由工作区完成命令与跳转。 */
   onClassify: () => void
+  /** 交付时固定的观察条件（当前组与排序）。 */
+  deliverFilters?: ScopeFilters | null
+  /** 交付登记成功后回读当前事实；不移动浏览位置。 */
+  onDelivered?: () => void | Promise<void>
 }
 
 /** 观察工作区的当前个股详情。 */
@@ -44,6 +50,15 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
           disabled={props.busy}
           onChanged={props.onReload}
           onFeedback={props.onFeedback}
+        />
+        <DeliverToSessionButton
+          source="security-detail"
+          scope={securityScope(
+            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
+            props.deliverFilters ?? null,
+          )}
+          disabled={props.busy}
+          onDelivered={props.onDelivered}
         />
         <button type="button" style={button(false)} disabled={props.busy || props.classifyBlocked} onClick={props.onClassify}>
           {pending ? '去归类' : '重新归类'}

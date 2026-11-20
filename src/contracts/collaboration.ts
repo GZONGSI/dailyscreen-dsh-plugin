@@ -1,0 +1,527 @@
+/**
+ * 工单 05 的协作契约：对象交付、每条输入采用的固定依据、手动挂起、在途写入与
+ * 人工裁决。这里是 **wire 真源**（camelCase）；Python Core 的
+ * `dailyscreen_plugin/collaboration/` 必须逐字段一致，Host 路由与工具都按本文件
+ * 收发，浏览器只碰本文件的只读投影。
+ *
+ * 三条边界，照着写就不会把宿主的职责搬进插件：
+ * - Session、原生队列、执行、模型审批、子代理创建归 DSH；这里只保存“这条输入
+ *   当时采用的领域范围与授权”，不复制会话正文和完整执行状态机。
+ * - `Actor` 由 Host 从真实调用填入（`agent.session.id` + 本输入的
+ *   `inputId` + 工具调用 id），Core 不接受模型自报的身份。
+ * - 冲突只对“已领取且仍在途”的同对象写入成立；已提交的事实永不回滚。
+ *
+ * @module contracts/collaboration
+ */
+
+/** 一次交付最多固定的证券数；超出时交付被拒绝，提示缩小选区。 */
+export const MAX_SCOPE_SECURITIES = 500
+
+/** 交付标签上限（进入草稿正文与工作台列表）。 */
+export const MAX_DELIVERY_LABEL = 80
+
+/** 委派标记：草稿正文里的固定依据引用，原生发送后由 Host 解析并绑定输入。 */
+export const DELIVERY_TOKEN_PREFIX = 'dsi_'
+export const DELIVERY_TOKEN_LENGTH = 16
+export const DELIVERY_TOKEN_SOURCE = `${DELIVERY_TOKEN_PREFIX}[0-9a-f]{${DELIVERY_TOKEN_LENGTH}}`
+export const DELIVERY_TOKEN_PATTERN = new RegExp(DELIVERY_TOKEN_SOURCE)
+
+/** 草稿里标记行的人读前缀；模型和用户都靠它理解这是委派而不是普通聊天。 */
+export const DELIVERY_DRAFT_HEADLINE = 'DailyScreen 委派'
+
+/** 一条输入固定的范围种类。 */
+export type ScopeKind = 'security' | 'securities' | 'observation-group'
+
+/** 交付范围内的一只证券；身份含交易所，代码保留前导零。 */
+export interface ScopeSecurity {
+  securityId: string
+  code: string
+  name: string
+}
+
+/** 交付时已应用的列表条件（只在列表来源出现；不参与范围判定，只作依据）。 */
+export interface ScopeFilters {
+  importDate?: string | null
+  states?: string[]
+  scope?: 'unprocessed' | 'processed' | null
+  search?: string | null
+  sort?: string | null
+  groupId?: string | null
+  /** 候选的入选类型（首次/再次入选）；工作台已应用时一并固定。 */
+  selectionKinds?: string[]
+  /** 观察关系的筛选（例如只看已在观察组的）；工作台已应用时一并固定。 */
+  observation?: string | null
+}
+
+/** 交付/输入采用的固定范围。`securities` 是判定依据，其他字段只解释来源。 */
+export interface CollaborationScope {
+  kind: ScopeKind
+  label: string
+  securities: ScopeSecurity[]
+  filters?: ScopeFilters | null
+  groupId?: string | null
+}
+
+/** 交付来源，用于工作台回显“从哪里交给会话”。 */
+export type DeliverySource = 'security-detail' | 'candidate-list' | 'observation-list'
+
+/** 交付时固定的引用：对象快照 + 当时已应用的条件。 */
+export interface DeliveryReference {
+  source: DeliverySource
+  applied: ScopeFilters | null
+  securityCount: number
+  securities: ScopeSecurity[]
+}
+
+/** 草稿交付到指定 Session 的登记。`state` 只表示关联在插件侧走到哪一步。 */
+export interface CollaborationDelivery {
+  deliveryId: string
+  sessionId: string
+  scope: CollaborationScope
+  reference: DeliveryReference
+  label: string
+  token: string
+  draftText: string
+  createdAt: string
+  /** draft: 已登记并填入草稿；delegated: 用户已原生发送并绑定输入。 */
+  state: 'draft' | 'delegated'
+  inputId?: string | null
+  nativeMessageId?: string | null
+}
+
+/** 一次原生输入在该输入采用的固定依据。 */
+export interface CollaborationInput {
+  inputId: string
+  sessionId: string
+  nativeMessageId: string
+  deliveryId: string | null
+  parentInputId: string | null
+  scope: CollaborationScope
+  reference: DeliveryReference | null
+  authorization:
+    | { kind: 'delegation'; actorId: string; delegatedAt: string }
+    | { kind: 'child'; parentInputId: string }
+  createdAt: string
+}
+
+/** 挂起状态；`released` 保留历史，`none` 表示从未挂起。 */
+export type SessionHoldState = 'none' | 'held' | 'released'
+
+export interface SessionHold {
+  state: SessionHoldState
+  reason: string | null
+  heldAt: string | null
+  releasedAt: string | null
+}
+
+/** 已关联会话的工作台投影。 */
+export interface CollaborationSession {
+  sessionId: string
+  title: string | null
+  linkedAt: string
+  hold: SessionHold
+  parentSessionId: string | null
+  children: string[]
+  deliveryCount: number
+  inputCount: number
+  inflightWrites: number
+  pendingConflicts: number
+}
+
+/** 一次已领取的领域写入；`inflight` 才可能与人工写入相撞。 */
+export interface CollaborationWrite {
+  requestId: string
+  sessionId: string
+  inputId: string
+  toolCallId: string | null
+  objectKind: string
+  objectId: string
+  state: 'inflight' | 'committed' | 'failed'
+  startedAt: string
+  settledAt: string | null
+}
+
+/**
+ * 冲突状态：
+ * - `pending`：人工请求已登记，等用户选。
+ * - `agent-wins`：用户选 Agent 优先，人工请求已撤销。
+ * - `awaiting-agent`：用户选人工优先，等在途写入结算。
+ * - `human-wins`：人工动作已按最新事实提交，相关会话已挂起。
+ * - `abandoned`：等不到结算或收尾失败，保留已提交事实并说明原因。
+ */
+export type ConflictState = 'pending' | 'agent-wins' | 'awaiting-agent' | 'human-wins' | 'abandoned'
+
+export type ConflictChoice = 'agent' | 'human'
+
+/** 人工动作与同对象在途 Agent 写入相撞时的待裁决请求。 */
+export interface CollaborationConflict {
+  conflictId: string
+  objectKind: string
+  objectId: string
+  agentSessionId: string
+  agentWriteRequestId: string
+  agentInputId: string
+  agentToolCallId: string | null
+  humanRequestId: string
+  humanCommand: string
+  humanSummary: string
+  state: ConflictState
+  createdAt: string
+  decidedAt: string | null
+  /** 收尾结果或失败原因（人工优先提交成功、等不到结算等）。 */
+  note: string | null
+}
+
+/** 工作台协作面板的一次读取。 */
+export interface CollaborationOverview {
+  sessions: CollaborationSession[]
+  conflicts: CollaborationConflict[]
+  writes: CollaborationWrite[]
+  /** 可用 Session 选择列表（由 Host 从宿主会话目录读取，见 /collaboration/sessions）。 */
+}
+
+/** 选择目标 Session 时工作台需要的字段。 */
+export interface CollaborationTargetSession {
+  sessionId: string
+  title: string | null
+  updatedAt: string | null
+  live: boolean
+  linked: boolean
+  held: boolean
+}
+
+// --- 路由响应（Host 与浏览器共用同一份形状，不在任一端另造） -------------
+
+/** 人工动作的真实回执（与 Core 的 execute 结果同形）。 */
+export interface DomainReceiptEnvelope {
+  requestId: string
+  status: string
+  receipt: Record<string, unknown>
+  result: Record<string, unknown>
+}
+
+/** `GET /collaboration/sessions`：宿主会话目录 + 关联/挂起叠加。 */
+export interface CollaborationSessionsResult {
+  items: CollaborationTargetSession[]
+  /** 宿主没有会话目录服务时的原因；有 items 时不带。 */
+  reason?: string
+}
+
+/** `POST /collaboration/deliver`：交付登记 + 填草稿用的正文。 */
+export interface CollaborationDeliverResult {
+  delivery: CollaborationDelivery
+  session: CollaborationSession
+  draftText: string
+}
+
+/** `POST /collaboration/hold` 与 `/resume`：领域投影 + 原生控制的真实结果。 */
+export interface CollaborationHoldResult {
+  session: CollaborationSession
+  native?: NativeHoldOutcome
+}
+
+/** `POST /collaboration/conflict`：choose 与 commit 的并集。 */
+export interface CollaborationConflictResult {
+  conflict: CollaborationConflict
+  inflight?: CollaborationWrite[]
+  session: CollaborationSession | null
+  receipt?: DomainReceiptEnvelope
+}
+
+// --- 命令 ---------------------------------------------------------------
+
+export interface DeliveryRequest {
+  sessionId: string
+  scope: CollaborationScope
+  reference: DeliveryReference
+  label: string
+}
+
+export interface DeliverResult {
+  delivery: CollaborationDelivery
+  session: CollaborationSession
+}
+
+export interface BindInputRequest {
+  sessionId: string
+  nativeMessageId: string
+  token: string
+}
+
+export interface BindInputResult {
+  input: CollaborationInput
+}
+
+export interface WriteObjectRef {
+  kind: string
+  id: string
+}
+
+export interface BeginWriteRequest {
+  /** 领域命令本身的 requestId；在途行以它为主键。 */
+  requestId: string
+  sessionId: string
+  inputId: string
+  toolCallId: string | null
+  objects: WriteObjectRef[]
+}
+
+export interface BeginWriteResult {
+  write: CollaborationWrite
+}
+
+export interface SettleWriteRequest {
+  requestId: string
+  status: 'committed' | 'failed'
+  note?: string | null
+}
+
+export interface SettleWriteResult {
+  write: CollaborationWrite
+}
+
+export interface HoldRequest {
+  sessionId: string
+  reason: string
+}
+
+/** 原生控制的实际结果：`held:false` 时 `reason` 说明为什么没占住（直接给用户看）。 */
+export interface NativeHoldOutcome {
+  held: boolean
+  reason?: string
+}
+
+export interface HoldResult {
+  session: CollaborationSession
+  native?: NativeHoldOutcome
+}
+
+export interface ResumeResult {
+  session: CollaborationSession
+  native?: NativeHoldOutcome
+}
+
+/**
+ * 一次被 `pre-step` 拦下的执行：带 `dsi_` 标记但固定依据未就绪/找不到关联，
+ * 或会话挂起时原生占位没生效。只做诊断，不进用户主界面；工作台在协作面板
+ * 里给出「为什么这次没执行」的可定位原因。
+ */
+export interface BlockedExecution {
+  sessionId: string
+  messageIds: string[]
+  reason: string
+  at: string
+}
+
+export interface BlockedExecutionsResult {
+  blocked: BlockedExecution[]
+}
+
+/**
+ * 正式子代理的登记：范围取父输入的子集，回执保留实际执行者。外部 provider
+ * （`local: false`）也登记父子关系，但只承诺已实际验证的本地接线。
+ */
+export interface ChildRegisterRequest {
+  parentSessionId: string
+  childSessionId: string
+  runId: string
+  provider: string
+  local: boolean
+}
+
+export interface ChildRegisterResult {
+  session: CollaborationSession
+  /** 登记时确定的父输入；子会话的读写范围就取它，Host 不再猜“父会话最近一条输入”。 */
+  parentInputId: string | null
+  /** 子会话可写范围；父会话还没有已委派输入时为 null（子会话只能只读）。 */
+  scope: CollaborationScope | null
+}
+
+export interface ChooseConflictRequest {
+  conflictId: string
+  choice: ConflictChoice
+}
+
+export interface ChooseConflictResult {
+  conflict: CollaborationConflict
+  /** 选择人工优先时，仍需要在途结算的写入；Host 等它们结算后再 commit。 */
+  inflight: CollaborationWrite[]
+  /** 选择人工优先时，相关会话已被 Core 置为挂起；Host 负责原生暂停。 */
+  session: CollaborationSession | null
+}
+
+export interface CommitConflictRequest {
+  conflictId: string
+}
+
+export interface CommitConflictResult {
+  conflict: CollaborationConflict
+  session: CollaborationSession
+  /** 人工动作的真实回执；提交失败时不返回（冲突停在 awaiting-agent 并说明原因）。 */
+  receipt: {
+    requestId: string
+    status: string
+    receipt: Record<string, unknown>
+    result: Record<string, unknown>
+  } | null
+}
+
+// --- 只读 ---------------------------------------------------------------
+
+export interface CollaborationSessionRead {
+  session: CollaborationSession
+  deliveries: CollaborationDelivery[]
+  inputs: CollaborationInput[]
+  writes: CollaborationWrite[]
+  conflicts: CollaborationConflict[]
+}
+
+export interface InputLookupResult {
+  input: CollaborationInput | null
+}
+
+// --- 领域工具 -----------------------------------------------------------
+
+/** `dailyscreen_read` 的参数。 */
+export interface DailyscreenReadArgs {
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt'
+  candidateId?: string
+  securityId?: string
+  query?: string
+  requestId?: string
+  filter?: ScopeFilters
+  offset?: number
+  limit?: number
+}
+
+/** `dailyscreen_read kind=scope` 的返回：本次输入真正采用的依据。 */
+export interface ScopeView {
+  sessionId: string
+  inputId: string
+  scope: CollaborationScope
+  reference: DeliveryReference | null
+  authorization: CollaborationInput['authorization']
+  hold: SessionHold
+}
+
+/** `dailyscreen_decide` 的参数：归类与观察共用一组动作。 */
+export interface DailyscreenDecideArgs {
+  action: 'later' | 'dismiss' | 'reclassify' | 'cleanup' | 'observe' | 'skip' | 'leave'
+  items?: Array<{ candidateId: string; expectedRevision: number | string }>
+  groupIds?: string[]
+  expectedGroups?: Array<{ groupId: string; revision: number | string }>
+  /** 同身份重试与回执查询；缺省由 Host 生成并在返回里回显。 */
+  requestId?: string
+}
+
+/** `dailyscreen_note` 的参数。 */
+export interface DailyscreenNoteArgs {
+  action: 'create' | 'update' | 'delete'
+  securityId?: string
+  noteId?: string
+  body?: string
+  expectedRevision?: number | string
+  requestId?: string
+}
+
+/** 所有领域写入的返回：真实回执 + 业务结果 + 下一步。 */
+export interface DomainToolResult {
+  requestId: string
+  status: string
+  receipt: Record<string, unknown>
+  result: Record<string, unknown>
+}
+
+// --- 错误码 -------------------------------------------------------------
+
+/**
+ * Core 用这些码表达“这条输入为什么不能做这件事”；Host 原样透出，工具与工作台
+ * 都显示同一条可定位的原因。
+ */
+export const COLLABORATION_ERRORS = {
+  sessionNotLinked: 'session-not-linked',
+  inputMissing: 'input-missing',
+  inputNotReady: 'input-not-ready',
+  outOfScope: 'out-of-scope',
+  sessionHeld: 'session-held',
+  conflictPending: 'write-conflict-pending',
+  conflictNotFound: 'conflict-not-found',
+  conflictState: 'conflict-state',
+  agentStillWriting: 'agent-still-writing',
+  deliveryNotFound: 'delivery-not-found',
+  tokenMismatch: 'token-mismatch',
+} as const
+
+export type CollaborationErrorCode =
+  (typeof COLLABORATION_ERRORS)[keyof typeof COLLABORATION_ERRORS]
+
+// --- 草稿正文 -----------------------------------------------------------
+
+function scopeKindText(scope: CollaborationScope): string {
+  if (scope.kind === 'security') return '个股详情'
+  if (scope.kind === 'observation-group') return '观察组'
+  return '候选/观察列表'
+}
+
+function filtersText(filters: ScopeFilters | null | undefined): string | null {
+  if (filters === null || filters === undefined) return null
+  const parts: string[] = []
+  if (filters.importDate != null && filters.importDate !== '') parts.push(`导入日 ${filters.importDate}`)
+  if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
+  if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
+    parts.push(`入选 ${filters.selectionKinds.join('/')}`)
+  }
+  if (filters.observation != null && filters.observation !== '') parts.push(`观察关系 ${filters.observation}`)
+  if (filters.scope === 'unprocessed') parts.push('未处理')
+  if (filters.scope === 'processed') parts.push('已处理')
+  if (filters.search != null && filters.search !== '') parts.push(`搜索 ${filters.search}`)
+  if (filters.sort != null && filters.sort !== '') parts.push(`排序 ${filters.sort}`)
+  if (filters.groupId != null && filters.groupId !== '') parts.push(`观察组 ${filters.groupId}`)
+  return parts.length === 0 ? null : parts.join('；')
+}
+
+/** 草稿里列举证券的上限；更多的交给 `dailyscreen_read kind=scope`。 */
+const DRAFT_LIST_SECURITIES = 12
+
+/**
+ * 生成填进原生草稿的委派正文。用户看到的是同一段文字，模型看到的也是它；
+ * 唯一的机器可读部分是固定依据标记 `dsi_...`，Host 在原生发送后用它绑定输入。
+ * @param label - 交付标签（例如 `个股 600000 贵州茅台`）。
+ * @param scope - 固定范围。
+ * @param token - 本次交付的固定依据标记。
+ * @returns 可直接填入草稿的正文。
+ */
+export function buildDeliveryDraft(label: string, scope: CollaborationScope, token: string): string {
+  const lines: string[] = []
+  lines.push(`${DELIVERY_DRAFT_HEADLINE} · ${label}`)
+  lines.push(`输入依据 ${token}`)
+  lines.push(`范围：${scopeKindText(scope)}（${scope.securities.length} 只）`)
+  const applied = filtersText(scope.filters)
+  if (applied !== null) lines.push(`已应用条件：${applied}`)
+  const listed = scope.securities.slice(0, DRAFT_LIST_SECURITIES)
+  if (listed.length > 0) {
+    const text = listed.map(item => `${item.code} ${item.name}`).join('、')
+    const more = scope.securities.length > listed.length
+    lines.push(`证券：${text}${more ? ` 等（完整列表用 dailyscreen_read kind=scope 读取）` : ''}`)
+  }
+  lines.push(
+    '请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；'
+    + '范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。',
+  )
+  return lines.join('\n')
+}
+
+/**
+ * 从原生消息文本里取出固定依据标记。取不到就是普通聊天，不获得领域工具。
+ * @param text - 用户消息的纯文本。
+ * @returns 第一个标记，或 null。
+ */
+export function parseDeliveryToken(text: string): string | null {
+  const match = DELIVERY_TOKEN_PATTERN.exec(text)
+  return match === null ? null : match[0]
+}
+
+/** 工作台与工具共用的范围摘要，避免两个入口对同一范围说法不一致。 */
+export function describeScope(scope: CollaborationScope): string {
+  return `${scopeKindText(scope)} · ${scope.label} · ${scope.securities.length} 只`
+}

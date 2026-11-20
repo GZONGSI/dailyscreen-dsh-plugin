@@ -1,0 +1,1570 @@
+/**
+ * 协作 Adapter：把 DSH 的原生 Session 接到 DailyScreen 的协作领域。
+ *
+ * 职责边界（见 docs/architecture.md 第 4 节与 `.local/probe/05/wiring-report.md`）：
+ * - Session、原生队列、执行、模型审批、子代理创建归 DSH；这里只保存「显式关联」、
+ *   每条输入固定的领域依据、手动挂起的原生控制，以及在途写入/冲突的编排。
+ * - `agent/inbox/inserted` 是非等待通知，只能用来**先**把 `dsi_` 标记绑到 Core；
+ *   真正的执行前闸门是 `agent/pre-step`，在那里等待绑定落库并核对。
+ * - `pre-step` 的 reject 会结算掉已领取消息，所以**挂起绝不能靠 reject**：持久挂起靠
+ *   `cancel(..., {keepInbox:true})` + `runMaintenance` 占住领取（见 collaboration-hold）。
+ * - 工具只在关联会话中可见（root ctx 注册 + `when` 内存白名单），Execute 侧的身份
+ *   由这里从真实 agent/callId 填入，Core 不接受模型自报。
+ *
+ * 本文件不 import 宿主包：宿主服务（tools/skills/sessionController）一律按结构化切片
+ * 可选读取，缺服务时降级并记录，普通 DSH 会话不受影响。
+ * @module host/collaboration
+ */
+
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import type {
+  BlockedExecutionsResult,
+  ChooseConflictRequest,
+  CollaborationConflict,
+  CollaborationConflictResult,
+  CollaborationDeliverResult,
+  CollaborationDelivery,
+  CollaborationInput,
+  CollaborationOverview,
+  CollaborationScope,
+  CollaborationSession,
+  CollaborationSessionRead,
+  CollaborationSessionsResult,
+  CollaborationTargetSession,
+  CollaborationWrite,
+  DeliveryReference,
+  DeliveryRequest,
+  DomainReceiptEnvelope,
+  DailyscreenDecideArgs,
+  DailyscreenNoteArgs,
+  DailyscreenReadArgs,
+  DomainToolResult,
+  HoldRequest,
+  HoldResult,
+  NativeHoldOutcome,
+  ResumeResult,
+  ScopeFilters,
+  ScopeView,
+  WriteObjectRef,
+} from '../contracts/collaboration.ts'
+import { buildDeliveryDraft, parseDeliveryToken } from '../contracts/collaboration.ts'
+import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
+import { HoldController, type HeldAgent } from './collaboration-hold.ts'
+
+// 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
+export type {
+  BlockedExecutionsResult,
+  CollaborationConflictResult,
+  CollaborationDeliverResult,
+  CollaborationSessionsResult,
+  DomainReceiptEnvelope,
+  HoldResult,
+  ResumeResult,
+} from '../contracts/collaboration.ts'
+import {
+  CollaborationToolFailure,
+  createCollaborationToolDefinitions,
+  type CollaborationToolExecution,
+  type CollaborationToolHost,
+  type ToolDefinitionLike,
+} from './collaboration-tools.ts'
+import { HttpError } from './http.ts'
+
+/** 工作台调用的 Actor：由 Host 填写，浏览器不能伪造。 */
+const WEB_ACTOR: Actor = { id: 'web-panel', label: 'DailyScreen 工作台', kind: 'human' }
+
+/** Host 自己发起的系统动作（登记子代理、恢复关联）。 */
+const HOST_ACTOR: Actor = { id: 'dailyscreen-host', label: 'DailyScreen Host', kind: 'system' }
+
+/** 单次工具调用等待输入依据落库的默认上限。 */
+const DEFAULT_PRE_STEP_TIMEOUT_MS = 10_000
+
+/** 阻断记录最多保留的条数（内存诊断用；持久事实在 Core）。 */
+const MAX_BLOCKED_RECORDS = 50
+
+/** 协作 Adapter 需要的 Core 面；由 `PluginRuntime` 的薄包装提供。 */
+export interface CollaborationCore {
+  read(kind: string, input?: JsonObject): Promise<JsonObject>
+  execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult>
+  receipt(requestId: string): Promise<{ receipt: Receipt; result: JsonObject }>
+}
+
+/** 宿主 SessionHeader 的结构切片。 */
+interface SessionHeaderLike {
+  readonly origin?: string
+  readonly parentSession?: string
+  readonly cwd?: string
+}
+
+/** 宿主 Agent 的结构切片；可选成员避免依赖具体宿主包版本。 */
+export interface CollaborationAgent {
+  readonly id: string
+  readonly status?: 'idle' | 'running'
+  readonly session?: { readonly header?: SessionHeaderLike }
+  readonly ctx?: AgentContextLike
+  cancel?: (cause: unknown, options?: { keepInbox?: boolean }) => void
+  whenIdle?: () => Promise<void>
+  runMaintenance?: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
+}
+
+/** Agent ctx 上的 Skills 面（见 wiring-report 第 3 条）。 */
+interface SkillsService {
+  register(skill: {
+    name: string
+    description: string
+    content: string
+    invocation: { modelInvocable: boolean; userInvocable: boolean }
+  }): (() => void) | { dispose(): void } | void
+}
+
+interface AgentContextLike {
+  skills?: SkillsService
+  get?: (name: string) => unknown
+}
+
+/** root ctx 的结构切片：只声明本 Adapter 用到的成员。 */
+export interface CollaborationHostContext {
+  on?: (event: string, listener: (...args: never[]) => unknown) => unknown
+  get?: (name: string) => unknown
+}
+
+/** 宿主 `tools` 服务的结构切片。 */
+interface ToolsService {
+  register(
+    definition: ToolDefinitionLike,
+    options?: { when?: (context: { agent: CollaborationAgent }) => boolean },
+  ): (() => void) | { dispose(): void } | void
+}
+
+/** 宿主 `sessionController` 的结构切片（summary 没有 title）。 */
+interface SessionControllerService {
+  list(
+    request: { cursor?: string },
+    signal: AbortSignal,
+  ): Promise<{ items: Array<{ sessionId?: unknown; updatedAt?: unknown; running?: unknown }> }>
+}
+
+/** 关联的内存投影；持久事实在 Core。 */
+interface LinkState {
+  linkedAt: string
+  parentSessionId: string | null
+  hold: 'none' | 'held' | 'released'
+}
+
+/** 子会话登记结果：固定父输入与重登记所需的原生身份。 */
+interface ChildLink {
+  parentSessionId: string
+  /** 登记时固定的父输入；父会话那会儿还没委派时为 null（之后可重登记补上）。 */
+  parentInputId: string | null
+  runId: string
+  provider: string
+  local: boolean
+}
+
+interface BindOutcome {
+  ok: boolean
+  inputId?: string
+  reason?: string
+}
+
+interface BlockedRecord {
+  at: string
+  sessionId: string
+  messageIds: string[]
+  reason: string
+}
+
+/** 工具执行时的真实上下文。 */
+interface ToolContext {
+  sessionId: string
+  /** 本输入固定的 inputId；子会话用 Core 登记的父输入，Host 不猜“最近一条”。 */
+  inputId: string
+  exec: CollaborationToolExecution
+}
+
+export interface CollaborationAdapterOptions {
+  core: CollaborationCore
+  /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
+  pluginRoot: string
+  log?: (line: string) => void
+  now?: () => string
+  /** 挂起状态机参数（主要给测试缩短等待）。 */
+  hold?: { retryDelayMs?: number; idleTimeoutMs?: number }
+  /** 执行前等待输入依据的上限；默认 10s。 */
+  preStepTimeoutMs?: number
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function errorCodeOf(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string') return code
+  }
+  return 'internal'
+}
+
+/** 从原生消息的 content 块取纯文本；只拼 text 块，不复制其他内容。 */
+function textOfContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const block of content) {
+    if (isRecord(block) && block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+  }
+  return parts.join('\n')
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function isChildHeader(header: SessionHeaderLike | undefined): boolean {
+  return header?.origin === 'subagent' && typeof header.parentSession === 'string'
+}
+
+/** 等一个 promise + 有界超时；超时不取消底层工作。 */
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<{ value: T | null; timedOut: boolean }> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), ms)
+    timer.unref?.()
+  })
+  try {
+    const result = await Promise.race([promise, timeout])
+    if (result === 'timeout') return { value: null, timedOut: true }
+    return { value: result as T, timedOut: false }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
+ * begin/settle 的**外层** execute 身份必须与领域 requestId 不同：Core 用外层 id 落回执，
+ * 用 payload.requestId 识别领域写入行；两者相同会让领域命令无法再提交。
+ */
+function transportId(domainRequestId: string, suffix: 'begin' | 'settle'): string {
+  return `write.${suffix}:${domainRequestId}`
+}
+
+function readSkillMarkdown(path: string): { name: string; description: string; content: string } | null {
+  const raw = readFileSync(path, 'utf8')
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw)
+  if (match === null) throw new Error('SKILL.md 缺 frontmatter')
+  const meta: Record<string, string> = {}
+  for (const line of (match[1] ?? '').split(/\r?\n/)) {
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    if (kv === null) continue
+    meta[kv[1] ?? ''] = (kv[2] ?? '').trim().replace(/^["']|["']$/g, '')
+  }
+  const name = meta.name
+  const description = meta.description
+  if (name === undefined || description === undefined) throw new Error('SKILL.md frontmatter 需要 name/description')
+  return { name, description, content: match[2] ?? '' }
+}
+
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new HttpError(400, 'invalid-input', `缺少 ${field}（必须是非空字符串）`)
+  }
+  return value.trim()
+}
+
+function readDeliverRequest(body: unknown): { request: DeliveryRequest; requestId?: string } {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  const sessionId = requireString(body.sessionId, 'sessionId')
+  const label = requireString(body.label, 'label')
+  const scope = body.scope
+  const reference = body.reference
+  if (!isRecord(scope)) throw new HttpError(400, 'invalid-input', 'scope 必须是对象')
+  if (!isRecord(reference)) throw new HttpError(400, 'invalid-input', 'reference 必须是对象')
+  const requestId = body.requestId === undefined ? undefined : requireString(body.requestId, 'requestId')
+  const request: DeliveryRequest = {
+    sessionId,
+    label,
+    scope: scope as unknown as CollaborationScope,
+    reference: reference as unknown as DeliveryReference,
+  }
+  return requestId === undefined ? { request } : { request, requestId }
+}
+
+function readHoldRequest(body: unknown): HoldRequest {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  return {
+    sessionId: requireString(body.sessionId, 'sessionId'),
+    reason: requireString(body.reason, 'reason'),
+  }
+}
+
+function readSessionRequest(body: unknown): { sessionId: string } {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  return { sessionId: requireString(body.sessionId, 'sessionId') }
+}
+
+/**
+ * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
+ */
+export class CollaborationAdapter implements CollaborationToolHost {
+  readonly #core: CollaborationCore
+  readonly #options: CollaborationAdapterOptions
+  readonly #hold: HoldController
+  readonly #links = new Map<string, LinkState>()
+  readonly #agents = new Map<string, CollaborationAgent>()
+  readonly #childLinks = new Map<string, ChildLink>()
+  /** 关联会话当前步骤授权的 inputId（普通会话；子会话用 #childLinks）。 */
+  readonly #activeInputs = new Map<string, string>()
+  /** inbox 插入后异步绑定的结果；pre-step 等它。 */
+  readonly #bindings = new Map<string, Promise<BindOutcome>>()
+  /** 在途领域写入：requestId → 结算函数（供冲突 commit 判定 agent-still-writing）。 */
+  readonly #writes = new Map<string, { promise: Promise<void>; settle: () => void }>()
+  /** 已读取过的冲突：commit 时用其中的 agentWriteRequestId 对照本进程在途写入。 */
+  readonly #conflicts = new Map<string, CollaborationConflict>()
+  readonly #skillDisposers = new Map<string, () => void>()
+  readonly #blocked: BlockedRecord[] = []
+  readonly #skill: { name: string; description: string; content: string } | null
+  readonly #listeners: Array<() => void> = []
+  readonly #tools: Array<() => void> = []
+  #ctx: CollaborationHostContext | null = null
+  #disposed = false
+  #restoreStarted = false
+  #skillsSkipped = false
+
+  constructor(options: CollaborationAdapterOptions) {
+    this.#core = options.core
+    this.#options = options
+    this.#hold = new HoldController({
+      log: (line) => this.#log(line),
+      retryDelayMs: options.hold?.retryDelayMs,
+      idleTimeoutMs: options.hold?.idleTimeoutMs,
+    })
+    let skill: { name: string; description: string; content: string } | null = null
+    try {
+      skill = readSkillMarkdown(join(options.pluginRoot, 'skills', 'dailyscreen-collaboration', 'SKILL.md'))
+    } catch (error) {
+      // 缺 SKILL.md 只影响配套说明，领域工具仍可用。
+      this.#log(`未加载协作 SKILL.md：${messageOf(error)}`)
+    }
+    this.#skill = skill
+  }
+
+  // --- 生命周期 ---------------------------------------------------------
+
+  /**
+   * 挂到 root ctx：注册三个领域工具与全部监听。宿主服务都按可选读取，
+   * 缺 `tools`/`skills` 时只降级对应能力，不阻止插件加载。
+   */
+  start(ctx: CollaborationHostContext): void {
+    if (this.#disposed) return
+    this.#ctx = ctx
+    this.#registerTools()
+    this.#listen('agent/created', (payload: unknown) => {
+      const agent = this.#payloadAgent(payload)
+      if (agent === null) return
+      this.#rememberAgent(agent)
+      this.#onAgentCreated(agent)
+    })
+    this.#listen('agent/disposed', (payload: unknown) => {
+      const agent = this.#payloadAgent(payload)
+      if (agent === null) return
+      this.#onAgentDisposed(agent)
+    })
+    this.#listen('agent/status', (payload: unknown) => {
+      if (!isRecord(payload)) return
+      const agent = this.#payloadAgent(payload)
+      if (agent === null || typeof payload.status !== 'string') return
+      this.#rememberAgent(agent)
+      const status = payload.status === 'running' ? 'running' : 'idle'
+      const held = this.#heldAgent(agent)
+      if (held !== null) this.#hold.onStatus(held, status)
+    })
+    this.#listen('agent/inbox/inserted', (payload: unknown) => {
+      if (!isRecord(payload)) return
+      const agent = this.#payloadAgent(payload)
+      const message = asRecord(payload.message)
+      if (agent === null || message === null) return
+      this.#rememberAgent(agent)
+      this.#onInboxInserted(agent, message)
+    })
+    this.#listen('agent/inbox/discarded', (payload: unknown) => {
+      if (!isRecord(payload)) return
+      const agent = this.#payloadAgent(payload)
+      const message = asRecord(payload.message)
+      if (agent === null || message === null) return
+      const messageId = asString(message.id)
+      if (messageId !== null) this.#bindings.delete(`${agent.id}:${messageId}`)
+    })
+    this.#listen('agent/pre-step', (payload: unknown, next: unknown) =>
+      this.#onPreStep(payload, next))
+    this.#listen('subagent/start', (info: unknown) => {
+      const record = asRecord(info)
+      if (record === null) return
+      void this.#onSubagentStart(record).catch((error: unknown) => {
+        // 子代理登记失败不能变成未处理拒绝（否则可能带崩 Host 进程）。
+        this.#log(`子代理登记异常：${messageOf(error)}`)
+      })
+    })
+    this.#listen('subagent/end', (info: unknown) => {
+      const record = asRecord(info)
+      if (record === null) return
+      this.#log(`子代理结束：child=${String(record.id ?? '')} reason=${String(record.stopReason ?? '')}`)
+    })
+  }
+
+  /** 卸载监听、工具、Skills 与原生占位；幂等。 */
+  dispose(): void {
+    if (this.#disposed) return
+    this.#disposed = true
+    this.#hold.dispose()
+    for (const dispose of this.#tools.splice(0)) this.#disposeOne(dispose)
+    for (const dispose of this.#listeners.splice(0)) this.#disposeOne(dispose)
+    for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
+    this.#skillDisposers.clear()
+    for (const [, write] of this.#writes) write.settle()
+    this.#writes.clear()
+    this.#bindings.clear()
+    this.#activeInputs.clear()
+    this.#childLinks.clear()
+    this.#links.clear()
+    this.#conflicts.clear()
+    this.#agents.clear()
+    this.#ctx = null
+  }
+
+  /** 诊断：最近被 pre-step 拒绝的执行（内存，最多 50 条）。 */
+  blockedEvents(): readonly BlockedRecord[] {
+    return this.#blocked
+  }
+
+  /** `GET /collaboration/blocked`：给协作面板解释“为什么这次没执行”。 */
+  blocked(): BlockedExecutionsResult {
+    return {
+      blocked: this.#blocked.map((record) => ({
+        at: record.at,
+        sessionId: record.sessionId,
+        messageIds: [...record.messageIds],
+        reason: record.reason,
+      })),
+    }
+  }
+
+  // --- 工作台路由 -------------------------------------------------------
+
+  /** `GET /collaboration/overview`：读 Core 投影，并把关联/挂起同步回内存与原生控制。 */
+  async overview(): Promise<CollaborationOverview> {
+    const raw = await this.#core.read('collaboration.overview')
+    const overview: CollaborationOverview = {
+      sessions: asArray(raw.sessions) as unknown as CollaborationOverview['sessions'],
+      conflicts: asArray(raw.conflicts) as unknown as CollaborationOverview['conflicts'],
+      writes: asArray(raw.writes) as unknown as CollaborationOverview['writes'],
+    }
+    this.#reconcile(overview)
+    return overview
+  }
+
+  /**
+   * `GET /collaboration/session?sessionId=`：单个已关联会话的投影。
+   *
+   * 面板主要用 `overview`；这里给诊断与「两端核对同一冲突/回执」用，读的仍是 Core
+   * 的同一份事实，不在 Host 另拼一套状态。
+   */
+  async session(sessionId: string): Promise<CollaborationSessionRead> {
+    const id = sessionId.trim()
+    if (id === '') {
+      throw new CollaborationToolFailure('invalid-input', 'sessionId 不能为空', '请从协作面板选择一个已关联会话')
+    }
+    const raw = await this.#core.read('collaboration.session', { sessionId: id })
+    return {
+      session: raw.session as unknown as CollaborationSessionRead['session'],
+      deliveries: asArray(raw.deliveries) as unknown as CollaborationSessionRead['deliveries'],
+      inputs: asArray(raw.inputs) as unknown as CollaborationSessionRead['inputs'],
+      writes: asArray(raw.writes) as unknown as CollaborationSessionRead['writes'],
+      conflicts: asArray(raw.conflicts) as unknown as CollaborationSessionRead['conflicts'],
+    }
+  }
+
+  /** `GET /collaboration/sessions`：宿主的会话目录 + 内存关联/挂起叠加；失败不抛错。 */
+  async sessions(): Promise<CollaborationSessionsResult> {
+    const items: CollaborationTargetSession[] = []
+    const seen = new Set<string>()
+    const controller = this.#rootService<SessionControllerService>('sessionController')
+    let reason: string | undefined
+    if (controller === undefined || typeof controller.list !== 'function') {
+      reason = '宿主未提供 sessionController；请从原生会话列表选择目标后重试'
+    } else {
+      const abort = new AbortController()
+      let timer: NodeJS.Timeout | undefined
+      const deadline = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => {
+          abort.abort()
+          resolve('timeout')
+        }, 3_000)
+        timer.unref?.()
+      })
+      try {
+        const result = await Promise.race([controller.list({}, abort.signal), deadline])
+        if (result === 'timeout') {
+          reason = '读取宿主会话列表超时'
+        } else {
+          for (const summary of asArray(asRecord(result)?.items) as unknown[]) {
+            const entry = asRecord(summary)
+            const sessionId = entry === null ? null : asString(entry.sessionId)
+            if (sessionId === null || seen.has(sessionId)) continue
+            seen.add(sessionId)
+            items.push(this.#targetSession(sessionId, entry))
+          }
+        }
+      } catch (error) {
+        reason = `读取宿主会话列表失败：${messageOf(error)}`
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+    // 会话目录给不出 title（Host summary 没有），但已关联的会话必须出现在选择列表里。
+    for (const sessionId of this.#links.keys()) {
+      if (seen.has(sessionId)) continue
+      seen.add(sessionId)
+      items.push(this.#targetSession(sessionId, null))
+    }
+    return reason === undefined ? { items } : { items, reason }
+  }
+
+  /** `POST /collaboration/deliver`：Core 生成 token/正文；Host 只登记关联并原样返回。 */
+  async deliver(body: unknown): Promise<CollaborationDeliverResult> {
+    const { request, requestId } = readDeliverRequest(body)
+    const result = await this.#core.execute({
+      requestId: requestId ?? randomUUID(),
+      actor: WEB_ACTOR,
+      command: { name: 'collaboration.deliver', input: request as unknown as JsonObject },
+    })
+    const delivery = asRecord(result.result.delivery) as unknown as CollaborationDelivery | null
+    const session = asRecord(result.result.session) as unknown as CollaborationSession | null
+    if (delivery === null || session === null) {
+      throw new HttpError(502, 'invalid-result', 'Core 的交付结果缺少 delivery/session')
+    }
+    this.#links.set(request.sessionId, {
+      linkedAt: asString(session.linkedAt) ?? this.#now(),
+      parentSessionId: session.parentSessionId,
+      hold: session.hold.state,
+    })
+    const agent = this.#agents.get(request.sessionId)
+    if (agent !== undefined) void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+    const coreDraft = asString(delivery.draftText)
+    const draftText = coreDraft
+      ?? buildDeliveryDraft(request.label, request.scope, asString(delivery.token) ?? '')
+    return { delivery, session, draftText }
+  }
+
+  /** `POST /collaboration/hold`：Core 先写持久挂起，再上原生控制。 */
+  async hold(body: unknown): Promise<HoldResult> {
+    const request = readHoldRequest(body)
+    const result = await this.#core.execute({
+      requestId: randomUUID(),
+      actor: WEB_ACTOR,
+      command: { name: 'collaboration.hold', input: request as unknown as JsonObject },
+    })
+    const session = asRecord(result.result.session) as unknown as CollaborationSession | null
+    if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的挂起结果缺少 session')
+    this.#links.set(request.sessionId, {
+      linkedAt: asString(session.linkedAt) ?? this.#now(),
+      parentSessionId: session.parentSessionId,
+      hold: 'held',
+    })
+    this.#hold.markHeld(request.sessionId)
+    const native = await this.#attachNative(request.sessionId)
+    return { session, native }
+  }
+
+  /** `POST /collaboration/resume`：Core 解除持久挂起，Host 结算原生占位。 */
+  async resume(body: unknown): Promise<ResumeResult> {
+    const { sessionId } = readSessionRequest(body)
+    const result = await this.#core.execute({
+      requestId: randomUUID(),
+      actor: WEB_ACTOR,
+      command: { name: 'collaboration.resume', input: { sessionId } },
+    })
+    const session = asRecord(result.result.session) as unknown as CollaborationSession | null
+    if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的继续结果缺少 session')
+    const link = this.#links.get(sessionId)
+    if (link !== undefined) link.hold = 'released'
+    const released = this.#hold.release(sessionId)
+    return { session, native: { held: false, ...(released ? {} : { reason: '没有需要释放的原生占位' }) } }
+  }
+
+  /**
+   * `POST /collaboration/conflict`：
+   * - `choose`：Core 决定（人工优先且无在途时 Core 直接提交）；Host 只上原生挂起；
+   * - `commit`：先拦在途（内存表），再让 Core 按最新事实收尾；成功后挂起相关会话。
+   */
+  async conflict(body: unknown): Promise<CollaborationConflictResult> {
+    if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+    const action = body.action
+    if (action === 'choose') {
+      const conflictId = requireString(body.conflictId, 'conflictId')
+      const choice = body.choice
+      if (choice !== 'agent' && choice !== 'human') {
+        throw new HttpError(400, 'invalid-input', 'choice 必须是 agent 或 human')
+      }
+      const request: ChooseConflictRequest = { conflictId, choice }
+      const result = await this.#core.execute({
+        requestId: randomUUID(),
+        actor: WEB_ACTOR,
+        command: { name: 'collaboration.conflict.choose', input: request as unknown as JsonObject },
+      })
+      return await this.#conflictOutcome(result.result)
+    }
+    if (action === 'commit') {
+      const conflictId = requireString(body.conflictId, 'conflictId')
+      this.#assertNoInflight(conflictId)
+      const result = await this.#core.execute({
+        requestId: randomUUID(),
+        actor: WEB_ACTOR,
+        command: { name: 'collaboration.conflict.commit', input: { conflictId } },
+      })
+      return await this.#conflictOutcome(result.result)
+    }
+    throw new HttpError(400, 'invalid-input', "action 必须是 choose 或 commit")
+  }
+
+  /** 恢复 Core 里的关联与挂起投影（启动/重启/首次工作台读取时调用一次）。 */
+  async restore(): Promise<void> {
+    if (this.#disposed || this.#restoreStarted) return
+    this.#restoreStarted = true
+    try {
+      await this.overview()
+    } catch (error) {
+      this.#log(`恢复协作关联失败：${messageOf(error)}`)
+    }
+  }
+
+  // --- 工具实现 ---------------------------------------------------------
+
+  /** `dailyscreen_read` 的真实实现。 */
+  async runRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const kind = args.kind
+    if (kind === 'receipt') {
+      const requestId = requireToolString(args.requestId, 'requestId', 'kind=receipt 需要 requestId')
+      const found = await this.#core.receipt(requestId)
+      return { requestId, receipt: found.receipt, result: found.result }
+    }
+    const context = await this.#contextOf(exec)
+    const view = await this.#loadScopeView(context)
+    if (kind === 'scope') return view as unknown as Record<string, unknown>
+    const allowed = new Set(view.scope.securities.map((item) => item.securityId))
+    const offset = args.offset ?? 0
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), 500)
+    if (kind === 'candidate') {
+      const candidateId = requireToolString(args.candidateId ?? args.securityId, 'candidateId', 'candidate 读取需要 candidateId 或 securityId')
+      this.#assertInScope(allowed, candidateId)
+      return this.#core.read('candidate.detail', { candidateId, offset })
+    }
+    if (kind === 'notes') {
+      const securityId = requireToolString(args.securityId ?? args.candidateId, 'securityId', 'notes 读取需要 securityId')
+      this.#assertInScope(allowed, securityId)
+      return this.#core.read('note.list', { securityId, offset, limit: Math.min(limit, 50) })
+    }
+    if (kind === 'search') {
+      const query = requireToolString(args.query, 'query', 'search 读取需要 query')
+      const raw = await this.#core.read('security.search', { query, limit: Math.min(limit, 20) })
+      const items = asArray(raw.items).filter((item) => {
+        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
+        return securityId !== null && allowed.has(securityId)
+      })
+      return { ...raw, items, total: items.length }
+    }
+    if (kind === 'queue') {
+      const raw = await this.#core.read('candidate.queue', { limit, offset })
+      let items = asArray(raw.items).filter((item) => {
+        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
+        return securityId !== null && allowed.has(securityId)
+      })
+      items = this.#filterQueueRows(items, args.filter ?? null)
+      return { ...raw, items, total: items.length, poolTotal: raw.total ?? items.length }
+    }
+    if (kind === 'observation') {
+      const raw = await this.#core.read('observation.view', { limit: Math.min(limit, 100), offset })
+      const stocks = asArray(raw.stocks).filter((item) => {
+        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
+        return securityId !== null && allowed.has(securityId)
+      })
+      return { ...raw, stocks, filteredTotal: stocks.length, poolTotal: raw.total ?? stocks.length }
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的读取种类：${String(kind)}`)
+  }
+
+  /** `dailyscreen_decide` 的真实实现：归类 / 观察，写入前 begin、结束 settle。 */
+  async runDecide(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const action = args.action
+    if (
+      action !== 'later' && action !== 'dismiss' && action !== 'reclassify' && action !== 'cleanup'
+      && action !== 'observe' && action !== 'skip' && action !== 'leave'
+    ) {
+      throw new CollaborationToolFailure('invalid-input', `不支持的动作：${String(action)}`)
+    }
+    const items = Array.isArray(args.items) ? args.items : []
+    if (action === 'cleanup') {
+      return this.#runCleanup(args, exec)
+    }
+    if (items.length === 0) {
+      throw new CollaborationToolFailure('invalid-input', 'items 至少要包含一只证券；先读取事实再提交')
+    }
+    if (action === 'later' || action === 'dismiss' || action === 'reclassify') {
+      const commandItems = items.map((item) => ({
+        candidateId: requireToolString(item.candidateId, 'candidateId', 'items[].candidateId 不能为空'),
+        expectedRevision: item.expectedRevision,
+      }))
+      const objects: WriteObjectRef[] = commandItems.map((item) => ({ kind: 'candidate', id: item.candidateId }))
+      return this.#write(exec, 'candidate.act', { action, items: commandItems } as unknown as JsonObject, objects, args.requestId)
+    }
+    if (items.length !== 1) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        '观察类动作一次只处理一只证券；请逐只调用并各自保留 requestId',
+      )
+    }
+    const item = items[0]!
+    const candidateId = requireToolString(item.candidateId, 'candidateId', 'items[].candidateId 不能为空')
+    const groupIds = Array.isArray(args.groupIds) ? args.groupIds : []
+    if ((action === 'observe' || action === 'leave') && groupIds.length === 0) {
+      throw new CollaborationToolFailure('invalid-input', `${action} 需要 groupIds；先读取观察组再提交`)
+    }
+    const input: JsonObject = {
+      candidateId,
+      expectedRevision: item.expectedRevision,
+      groupIds,
+      ...(args.expectedGroups === undefined
+        ? {}
+        : { expectedGroups: args.expectedGroups as unknown as JsonObject }),
+    }
+    return this.#write(exec, `observation.${action}`, input, [{ kind: 'candidate', id: candidateId }], args.requestId)
+  }
+
+  /** `dailyscreen_note` 的真实实现。 */
+  async runNote(args: DailyscreenNoteArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const action = args.action
+    if (action === 'create') {
+      const securityId = requireToolString(args.securityId, 'securityId', 'note.create 需要 securityId')
+      const body = requireToolString(args.body, 'body', 'note.create 需要正文')
+      return this.#write(
+        exec,
+        'note.create',
+        { securityId, body } as unknown as JsonObject,
+        [{ kind: 'security', id: securityId }],
+        args.requestId,
+      )
+    }
+    if (action === 'update' || action === 'delete') {
+      const noteId = requireToolString(args.noteId, 'noteId', `note.${action} 需要 noteId`)
+      const input: JsonObject = { noteId }
+      if (args.expectedRevision !== undefined) input.expectedRevision = args.expectedRevision
+      if (action === 'update') input.body = requireToolString(args.body, 'body', 'note.update 需要正文')
+      return this.#write(exec, `note.${action}`, input, [{ kind: 'note', id: noteId }], args.requestId)
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的笔记动作：${String(action)}`)
+  }
+
+  // --- 监听实现 ---------------------------------------------------------
+
+  #onAgentCreated(agent: CollaborationAgent): void {
+    const link = this.#links.get(agent.id)
+    if (link === undefined) {
+      // 插件可能在会话都已存在后才被启用：第一个 agent 出现时从 Core 恢复一次。
+      if (!this.#restoreStarted) void this.restore()
+      return
+    }
+    void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+    if (link.hold === 'held') {
+      this.#hold.markHeld(agent.id)
+      void this.#attachNative(agent.id).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+    }
+  }
+
+  #onAgentDisposed(agent: CollaborationAgent): void {
+    this.#agents.delete(agent.id)
+    this.#activeInputs.delete(agent.id)
+    this.#childLinks.delete(agent.id)
+    const dispose = this.#skillDisposers.get(agent.id)
+    if (dispose !== undefined) {
+      this.#skillDisposers.delete(agent.id)
+      this.#disposeOne(dispose)
+    }
+    const held = this.#heldAgent(agent)
+    if (held !== null) this.#hold.detach(held)
+    for (const key of this.#bindings.keys()) {
+      if (key.startsWith(`${agent.id}:`)) this.#bindings.delete(key)
+    }
+  }
+
+  #onInboxInserted(agent: CollaborationAgent, message: Record<string, unknown>): void {
+    const messageId = asString(message.id)
+    if (messageId === null) return
+    const text = textOfContent(message.content)
+    const token = parseDeliveryToken(text)
+    if (token === null) return
+    const key = `${agent.id}:${messageId}`
+    if (this.#bindings.has(key)) return
+    const binding = this.#bindInput(agent, messageId, token)
+    this.#bindings.set(key, binding)
+    // 非等待通知：只负责发起绑定，失败在 pre-step 兜底；不能产生未处理拒绝。
+    void binding.catch((error: unknown) => {
+      this.#log(`绑定输入依据异常（session=${agent.id} message=${messageId}）：${messageOf(error)}`)
+    })
+  }
+
+  async #bindInput(agent: CollaborationAgent, messageId: string, token: string): Promise<BindOutcome> {
+    try {
+      const bound = await this.#core.execute({
+        requestId: `bind-${randomUUID()}`,
+        actor: { id: agent.id, kind: 'agent', sessionId: agent.id, label: 'DailyScreen Agent' },
+        command: {
+          name: 'collaboration.input.bind',
+          input: { sessionId: agent.id, nativeMessageId: messageId, token },
+        },
+      })
+      const input = asRecord(bound.result.input)
+      const inputId = input === null ? null : asString(input.inputId)
+      if (inputId === null) return { ok: false, reason: 'collaboration.input.bind 没有返回 inputId' }
+      // 内存里的成功不算数：读回持久事实，确认这条输入真的已落库。
+      const persisted = await this.#core.read('collaboration.input', { sessionId: agent.id, nativeMessageId: messageId })
+      const stored = asRecord(persisted.input)
+      const storedId = stored === null ? null : asString(stored.inputId)
+      if (storedId === null) return { ok: false, reason: '绑定后按 nativeMessageId 读不到输入依据' }
+      const existing = this.#links.get(agent.id)
+      this.#links.set(agent.id, {
+        linkedAt: existing?.linkedAt ?? asString(asRecord(stored)?.createdAt) ?? this.#now(),
+        parentSessionId: existing?.parentSessionId ?? null,
+        hold: existing?.hold ?? 'none',
+      })
+      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+      // 父输入固定后，为「先登记、当时没有父输入」的已登记子会话补一次登记。
+      this.#refreshChildren(agent.id)
+      return { ok: true, inputId: storedId }
+    } catch (error) {
+      return { ok: false, reason: `${errorCodeOf(error)}: ${messageOf(error)}` }
+    }
+  }
+
+  async #onPreStep(payload: unknown, next: unknown): Promise<unknown> {
+    if (!isRecord(payload)) return { kind: 'reject' }
+    const agent = this.#payloadAgent(payload)
+    const messages = asArray(payload.messages)
+      .map((message) => asRecord(message))
+      .filter((message): message is Record<string, unknown> => message !== null)
+    if (agent === null) return { kind: 'reject' }
+    this.#rememberAgent(agent)
+    // 关联可能先于 agent 出现（交付早于 /agent/created 的顺序不固定），进门时补一次 Skill。
+    if (this.#links.has(agent.id) || this.#childLinks.has(agent.id)) {
+      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+    }
+    const messageIds = messages.map((message) => asString(message.id) ?? '').filter((id) => id !== '')
+    try {
+      // 先登记、后委派的子会话：第一次执行前补一次登记，拿固定 parentInputId。
+      const childLink = this.#childLinks.get(agent.id)
+      if (childLink !== undefined && childLink.parentInputId === null) {
+        await withTimeout(this.#registerChild({
+          parentSessionId: childLink.parentSessionId,
+          childSessionId: agent.id,
+          runId: childLink.runId,
+          provider: childLink.provider,
+          local: childLink.local,
+        }), 3_000)
+      }
+      // 安全网：正常情况下 persistence 的 maintenance 占位会挡住领取，走到这里说明
+      // 占位未能建立；按误领处理并留下可定位记录（reject 会结算这条已领取输入）。
+      if (this.#hold.isHeld(agent.id)) {
+        this.#recordBlocked(agent.id, messageIds, '会话处于手动挂起且原生占位未生效；执行前拒绝')
+        return { kind: 'reject' }
+      }
+      let stepInput: string | null = null
+      for (const message of messages) {
+        const messageId = asString(message.id)
+        if (messageId === null) continue
+        const token = parseDeliveryToken(textOfContent(message.content))
+        if (token === null) continue
+        const key = `${agent.id}:${messageId}`
+        let binding = this.#bindings.get(key)
+        if (binding === undefined) {
+          // 恢复的会话可能没收到 inserted 通知：在闸门上直接补一次绑定。
+          binding = this.#bindInput(agent, messageId, token)
+          this.#bindings.set(key, binding)
+        }
+        const waited = await withTimeout(binding, this.#options.preStepTimeoutMs ?? DEFAULT_PRE_STEP_TIMEOUT_MS)
+        if (waited.timedOut) {
+          this.#recordBlocked(agent.id, messageIds, `等待输入依据落库超时（marker=${token}）`)
+          return { kind: 'reject' }
+        }
+        const outcome = waited.value
+        if (outcome === null || !outcome.ok || outcome.inputId === undefined) {
+          this.#recordBlocked(agent.id, messageIds, `输入依据未就绪（${outcome?.reason ?? '未知原因'}）`)
+          return { kind: 'reject' }
+        }
+        stepInput = outcome.inputId
+        this.#bindings.delete(key)
+      }
+      if (stepInput !== null) {
+        this.#activeInputs.set(agent.id, stepInput)
+      } else if (this.#childLinks.has(agent.id) || isChildHeader(agent.session?.header)) {
+        // 子会话没有独立输入行：明确清掉普通会话的授权，统一走 Core 登记的父输入。
+        this.#activeInputs.delete(agent.id)
+      } else if (messages.length > 0) {
+        // 每条原生输入各自固定依据：这一步是新领取的普通消息（没有任何 dsi_ 标记）时，
+        // 不得沿用上一轮交付的授权。messages 为空表示同一 turn 的后续 step（工具循环），
+        // 此时保留已固化的授权，否则一次委派里的后续工具调用会被误杀。
+        this.#activeInputs.delete(agent.id)
+      }
+      if (typeof next !== 'function') return { kind: 'reject' }
+      return await (next as () => Promise<unknown>)()
+    } catch (error) {
+      this.#recordBlocked(agent.id, messageIds, `执行前检查异常：${messageOf(error)}`)
+      return { kind: 'reject' }
+    }
+  }
+
+  async #onSubagentStart(info: Record<string, unknown>): Promise<void> {
+    const parentSessionId = asString(info.parentSessionId)
+    const childSessionId = asString(info.id)
+    if (parentSessionId === null || childSessionId === null) {
+      this.#log('子代理事件缺少 parentSessionId/id，跳过登记')
+      return
+    }
+    const link = await this.#registerChild({
+      parentSessionId,
+      childSessionId,
+      runId: asString(info.runId) ?? '',
+      provider: asString(info.provider) ?? '',
+      local: info.local === true,
+    })
+    if (link === null) return
+    if (this.#links.has(parentSessionId)) {
+      this.#links.set(childSessionId, {
+        linkedAt: this.#now(),
+        parentSessionId,
+        hold: 'none',
+      })
+      const childAgent = this.#agents.get(childSessionId)
+      if (childAgent !== undefined) {
+        void this.#ensureSkill(childAgent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+      }
+    }
+  }
+
+  /**
+   * 登记/重登记一个子会话。父会话尚未委派时 Core 允许先登记（parentInputId=null）；
+   * 父输入绑定后再调用一次即可固定真实 parentInputId（幂等）。
+   */
+  async #registerChild(payload: {
+    parentSessionId: string
+    childSessionId: string
+    runId: string
+    provider: string
+    local: boolean
+  }): Promise<ChildLink | null> {
+    try {
+      const registered = await this.#core.execute({
+        requestId: `child-${randomUUID()}`,
+        actor: HOST_ACTOR,
+        command: { name: 'collaboration.child.register', input: payload as unknown as JsonObject },
+      })
+      const parentInputId = asString(registered.result.parentInputId)
+      if (parentInputId === null) {
+        this.#log(`子代理已登记但没有父输入（child=${payload.childSessionId}），领域工具会以 input-not-ready 拒绝`)
+      }
+      const link: ChildLink = {
+        parentSessionId: payload.parentSessionId,
+        parentInputId,
+        runId: payload.runId,
+        provider: payload.provider,
+        local: payload.local,
+      }
+      this.#childLinks.set(payload.childSessionId, link)
+      return link
+    } catch (error) {
+      // 父会话未关联/未授权时 register 会失败；这是正常降级，不影响普通会话。
+      this.#log(`登记子代理失败（child=${payload.childSessionId}）：${errorCodeOf(error)} ${messageOf(error)}`)
+      return null
+    }
+  }
+
+  /** 父输入刚绑定：给「先登记、当时没有父输入」的已登记子会话补一次登记。 */
+  #refreshChildren(parentSessionId: string): void {
+    for (const [childSessionId, link] of this.#childLinks) {
+      if (link.parentSessionId !== parentSessionId || link.parentInputId !== null) continue
+      void this.#registerChild({
+        parentSessionId,
+        childSessionId,
+        runId: link.runId,
+        provider: link.provider,
+        local: link.local,
+      }).catch((error: unknown) => this.#log(`补登记子代理异常：${messageOf(error)}`))
+    }
+  }
+
+  // --- 原生挂起 ---------------------------------------------------------
+
+  #heldAgent(agent: CollaborationAgent): HeldAgent | null {
+    if (
+      typeof agent.cancel !== 'function'
+      || typeof agent.whenIdle !== 'function'
+      || typeof agent.runMaintenance !== 'function'
+    ) {
+      return null
+    }
+    return {
+      id: agent.id,
+      get status() {
+        return agent.status === 'running' ? 'running' : 'idle'
+      },
+      cancel: (cause, options) => agent.cancel?.(cause, options),
+      whenIdle: () => agent.whenIdle?.() ?? Promise.resolve(),
+      runMaintenance: (task) => agent.runMaintenance?.(task) ?? Promise.reject(new Error('缺少 runMaintenance')),
+    }
+  }
+
+  /** 把内存里的挂起意图落到原生控制；没有 live agent 时只保留意图。 */
+  async #attachNative(sessionId: string): Promise<NativeHoldOutcome> {
+    const agent = this.#agents.get(sessionId)
+    if (agent === undefined) {
+      return { held: false, reason: '会话当前没有运行中的 Agent；已在领域侧挂起，下次唤醒时自动接上' }
+    }
+    const held = this.#heldAgent(agent)
+    if (held === null) {
+      return { held: false, reason: '当前宿主没有提供原生挂起控制（cancel/whenIdle/runMaintenance）' }
+    }
+    return this.#hold.attach(held)
+  }
+
+  // --- 内部：Core 读写 --------------------------------------------------
+
+  async #contextOf(exec: CollaborationToolExecution): Promise<ToolContext> {
+    const agent = exec.agent
+    if (agent === undefined) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断身份',
+        '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
+      )
+    }
+    const sessionId = agent.id
+    // 普通会话只看本步固化的授权；子会话只看 Core 登记时返回的父输入（绝不猜最近一条）。
+    const child = this.#childLinks.get(sessionId)
+    if (child !== undefined) {
+      if (child.parentInputId !== null) return { sessionId, inputId: child.parentInputId, exec }
+      throw new CollaborationToolFailure(
+        'input-not-ready',
+        '子会话已登记，但父会话还没有已委派的输入依据；暂不能读写领域对象',
+        '父会话先完成交付、在原生输入区发送委派，再由子代理重试',
+      )
+    }
+    if (isChildHeader(agent.session?.header)) {
+      throw new CollaborationToolFailure(
+        'input-not-ready',
+        '子会话尚未登记到已委派的父输入，暂不能读写领域对象',
+        '父会话先完成交付与委派；仍失败时请在父会话重试或重新创建子代理',
+      )
+    }
+    const active = this.#activeInputs.get(sessionId)
+    if (active === undefined) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '这条输入没有固定的 DailyScreen 依据；只有从工作台交付并在原生输入区发送的委派才有写入权',
+        '请用户从工作台「交给会话」重新交付，并在原生输入区发送带输入依据标记的草稿',
+      )
+    }
+    return { sessionId, inputId: active, exec }
+  }
+
+  async #loadScopeView(context: ToolContext): Promise<ScopeView> {
+    const raw = await this.#core.read('collaboration.input', { inputId: context.inputId })
+    const input = asRecord(raw.input) as unknown as CollaborationInput | null
+    if (input === null) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '读不到本次输入固定的领域依据；请用户重新交付',
+        '从工作台重新「交给会话」并发送新的草稿',
+      )
+    }
+    let hold: ScopeView['hold'] = { state: 'none', reason: null, heldAt: null, releasedAt: null }
+    try {
+      const rawSession = await this.#core.read('collaboration.session', { sessionId: context.sessionId })
+      const session = asRecord(rawSession.session)
+      const stored = session === null ? null : asRecord(session.hold)
+      if (stored !== null && typeof stored.state === 'string') {
+        hold = stored as unknown as ScopeView['hold']
+      }
+    } catch {
+      // 会话投影读不到时只缺 hold 说明，不阻止读取范围。
+    }
+    return {
+      sessionId: context.sessionId,
+      inputId: input.inputId,
+      scope: input.scope,
+      reference: input.reference,
+      authorization: input.authorization,
+      hold,
+    }
+  }
+
+  #assertInScope(allowed: ReadonlySet<string>, securityId: string): void {
+    if (allowed.has(securityId)) return
+    throw new CollaborationToolFailure(
+      'out-of-scope',
+      `${securityId} 不在本次输入固定的范围内`,
+      '需要处理范围外的证券时，请用户从工作台重新交付那批对象',
+    )
+  }
+
+  #filterQueueRows(items: unknown[], filter: ScopeFilters | null): unknown[] {
+    if (filter === null) return items
+    return items.filter((item) => {
+      const row = asRecord(item)
+      if (row === null) return false
+      if (filter.scope === 'unprocessed' || filter.scope === 'processed') {
+        const state = asString(row.state)
+        if (state === null) return false
+        const processed = state !== 'pending' && state !== 'later'
+        if (filter.scope === 'unprocessed' && processed) return false
+        if (filter.scope === 'processed' && !processed) return false
+      }
+      if (filter.states !== undefined && filter.states.length > 0) {
+        if (!filter.states.includes(asString(row.state) ?? '')) return false
+      }
+      if (filter.search != null && filter.search !== '') {
+        const needle = filter.search.toLowerCase()
+        const code = asString(row.code)?.toLowerCase() ?? ''
+        const name = asString(row.name)?.toLowerCase() ?? ''
+        if (!code.includes(needle) && !name.includes(needle)) return false
+      }
+      return true
+    })
+  }
+
+  /** 清理待归类池：先算清池内对象并走 write.begin，范围/挂起/冲突门与普通写入一致。 */
+  async #runCleanup(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const view = await this.#loadScopeView(await this.#contextOf(exec))
+    const allowed = new Set(view.scope.securities.map((item) => item.securityId))
+    // 读满 Core 的单页上限，用 pendingTotal 证明「池里每一只都看到了」。
+    const raw = await this.#core.read('candidate.queue', { limit: 1000, offset: 0 })
+    const rows = asArray(raw.items)
+    const pending: Array<{ candidateId: string; securityId: string }> = []
+    const outside: string[] = []
+    for (const row of rows) {
+      const entry = asRecord(row)
+      if (entry === null) continue
+      const state = asString(entry.state) ?? ''
+      if (state !== 'pending' && state !== 'later') continue
+      const securityId = asString(entry.securityId) ?? asString(entry.candidateId)
+      const candidateId = asString(entry.candidateId) ?? securityId
+      if (securityId === null || candidateId === null) continue
+      if (!allowed.has(securityId)) {
+        outside.push(securityId)
+        continue
+      }
+      pending.push({ candidateId, securityId })
+    }
+    const pendingTotal = typeof raw.pendingTotal === 'number' ? raw.pendingTotal : pending.length
+    if (pendingTotal > pending.length) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `待归类池共 ${pendingTotal} 只，超过一次可核对的上限；不能证明全部在本次范围内`,
+        '请用户按导入日/选区缩小范围后重试，或逐只归类',
+      )
+    }
+    if (pending.length > 500) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `待归类池有 ${pending.length} 只，超过一次写入可登记的对象上限 500`,
+        '请用户缩小交付范围或按导入日分批，或逐只归类',
+      )
+    }
+    if (outside.length > 0) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `待归类池里有 ${outside.length} 只不在本次范围内（如 ${outside[0]}）；清理会影响范围外对象`,
+        '请分别对每个范围交付后再清理，或逐只归类',
+      )
+    }
+    const input: JsonObject = {}
+    if (view.scope.filters?.importDate != null) input.importDate = view.scope.filters.importDate
+    const objects: WriteObjectRef[] = pending.map((item) => ({ kind: 'candidate', id: item.candidateId }))
+    if (objects.length === 0) {
+      // 池已空：没有对象可登记，也没有范围/挂起之外的风险；仍走同一命令与回执规则。
+      return this.#executeDomain(exec, 'candidate.cleanup', input, args.requestId)
+    }
+    return this.#write(exec, 'candidate.cleanup', input, objects, args.requestId)
+  }
+
+  /** 一次写工具：begin → 领域命令 → settle；任何失败都先 settle(failed) 再返回结构化结果。 */
+  async #write(
+    exec: CollaborationToolExecution,
+    commandName: string,
+    input: JsonObject,
+    objects: WriteObjectRef[],
+    requestId: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    const context = await this.#contextOf(exec)
+    const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
+    const actor = this.#agentActor(context, exec)
+    let begun = false
+    let tracked: { promise: Promise<void>; settle: () => void } | null = null
+    try {
+      if (exec.signal?.aborted) {
+        throw new CollaborationToolFailure('aborted', '工具执行已取消，未提交任何写入')
+      }
+      if (objects.length > 0) {
+        await this.#core.execute({
+          requestId: transportId(domainRequestId, 'begin'),
+          actor,
+          command: {
+            name: 'collaboration.write.begin',
+            input: {
+              requestId: domainRequestId,
+              sessionId: context.sessionId,
+              inputId: context.inputId,
+              toolCallId: exec.callId,
+              objects: objects as unknown as JsonObject,
+            },
+          },
+        })
+        begun = true
+      }
+      tracked = this.#trackWrite(domainRequestId)
+      const result = await this.#core.execute({
+        requestId: domainRequestId,
+        actor,
+        command: { name: commandName, input },
+      })
+      if (result.status === 'conflict') {
+        await this.#settleWrite(domainRequestId, 'failed', '人工裁决中的同对象写入')
+        throw new CollaborationToolFailure(
+          'write-conflict-pending',
+          '同对象正在等待人工裁决；这次写入没有提交',
+          '等用户在协作面板完成裁决后再重试，不要重复提交',
+        )
+      }
+      await this.#settleWrite(domainRequestId, 'committed')
+      return this.#domainResult(domainRequestId, result)
+    } catch (error) {
+      if (begun) {
+        await this.#settleWrite(domainRequestId, 'failed', `${errorCodeOf(error)}: ${messageOf(error)}`)
+      }
+      throw error
+    } finally {
+      tracked?.settle()
+      if (tracked !== null) this.#writes.delete(domainRequestId)
+    }
+  }
+
+  /** 无需在途登记的空清理：仍走同一命令与回执规则。 */
+  async #executeDomain(
+    exec: CollaborationToolExecution,
+    commandName: string,
+    input: JsonObject,
+    requestId: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    const context = await this.#contextOf(exec)
+    const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
+    const result = await this.#core.execute({
+      requestId: domainRequestId,
+      actor: this.#agentActor(context, exec),
+      command: { name: commandName, input },
+    })
+    return this.#domainResult(domainRequestId, result)
+  }
+
+  #domainResult(domainRequestId: string, result: ExecuteResult): Record<string, unknown> {
+    const output: DomainToolResult = {
+      requestId: domainRequestId,
+      status: result.status,
+      receipt: (result.receipt ?? {}) as unknown as Record<string, unknown>,
+      result: result.result,
+    }
+    return output as unknown as Record<string, unknown>
+  }
+
+  async #settleWrite(domainRequestId: string, status: 'committed' | 'failed', note?: string): Promise<void> {
+    try {
+      await this.#core.execute({
+        requestId: transportId(domainRequestId, 'settle'),
+        actor: HOST_ACTOR,
+        command: {
+          name: 'collaboration.write.settle',
+          input: {
+            requestId: domainRequestId,
+            status,
+            ...(note === undefined ? {} : { note: note.slice(0, 500) }),
+          },
+        },
+      })
+    } catch (error) {
+      // 结算失败不能吞掉真实领域结果；Core 的 write 行会停在 inflight，交给工作台看。
+      this.#log(`写入结算失败（requestId=${domainRequestId} status=${status}）：${errorCodeOf(error)} ${messageOf(error)}`)
+    }
+  }
+
+  #trackWrite(domainRequestId: string): { promise: Promise<void>; settle: () => void } {
+    let release = (): void => {}
+    const promise = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tracked = { promise, settle: release }
+    this.#writes.set(domainRequestId, tracked)
+    return tracked
+  }
+
+  #agentActor(context: ToolContext, exec: CollaborationToolExecution): Actor {
+    return {
+      id: context.sessionId,
+      label: 'DailyScreen Agent',
+      kind: 'agent',
+      sessionId: context.sessionId,
+      inputId: context.inputId,
+      toolCallId: exec.callId,
+    }
+  }
+
+  // --- 内部：冲突 -------------------------------------------------------
+
+  async #conflictOutcome(raw: JsonObject): Promise<CollaborationConflictResult> {
+    const conflict = asRecord(raw.conflict) as unknown as CollaborationConflict | null
+    if (conflict === null) throw new HttpError(502, 'invalid-result', 'Core 的冲突结果缺少 conflict')
+    this.#conflicts.set(conflict.conflictId, conflict)
+    const session = asRecord(raw.session) as unknown as CollaborationSession | null
+    if (session !== null) {
+      const link = this.#links.get(conflict.agentSessionId)
+      this.#links.set(conflict.agentSessionId, {
+        linkedAt: link?.linkedAt ?? this.#now(),
+        parentSessionId: link?.parentSessionId ?? null,
+        hold: session.hold.state,
+      })
+      if (session.hold.state === 'held') {
+        this.#hold.markHeld(conflict.agentSessionId)
+        void this.#attachNative(conflict.agentSessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+      } else {
+        this.#hold.release(conflict.agentSessionId)
+      }
+    }
+    const inflight = Array.isArray(raw.inflight)
+      ? (raw.inflight as unknown as CollaborationWrite[])
+      : undefined
+    const receipt = raw.receipt === undefined
+      ? undefined
+      : (raw.receipt as unknown as DomainReceiptEnvelope)
+    return {
+      conflict,
+      ...(inflight === undefined ? {} : { inflight }),
+      session,
+      ...(receipt === undefined ? {} : { receipt }),
+    }
+  }
+
+  /**
+   * commit 前的本地闸门：本进程里这个冲突的 Agent 写入还没结算时直接 409，
+   * 让工作台按约定轮询；Core 仍有持久检查，这里只是更快的同一结论。
+   */
+  #assertNoInflight(conflictId: string): void {
+    const conflict = this.#conflicts.get(conflictId)
+    if (conflict === undefined) return
+    if (!this.#writes.has(conflict.agentWriteRequestId)) return
+    throw new HttpError(
+      409,
+      'agent-still-writing',
+      `同对象仍有在途 Agent 写入（${conflict.agentWriteRequestId}）未结算；结算后再收尾`,
+    )
+  }
+
+  // --- 内部：注册与恢复 -------------------------------------------------
+
+  #registerTools(): void {
+    const tools = this.#rootService<ToolsService>('tools')
+    if (tools === undefined || typeof tools.register !== 'function') {
+      this.#log('宿主未提供 tools 服务：DailyScreen 领域工具未注册（路由与协作面板仍可用）')
+      return
+    }
+    const definitions = createCollaborationToolDefinitions(this)
+    const when = (context: { agent: CollaborationAgent }): boolean => {
+      try {
+        const agent = context.agent
+        if (agent === undefined || typeof agent.id !== 'string') return false
+        // 普通会话：显式交付/绑定过；子会话：由 Core 登记过（未登记的继承历史子会话不放行）。
+        return this.#links.has(agent.id) || this.#childLinks.has(agent.id)
+      } catch {
+        // when 抛错会让整步准备失败：内存表读取一律兜底为不可见。
+        return false
+      }
+    }
+    for (const definition of definitions) {
+      try {
+        const dispose = tools.register(definition, { when })
+        this.#tools.push(() => this.#disposeOne(dispose))
+      } catch (error) {
+        this.#log(`注册领域工具 ${definition.name} 失败：${messageOf(error)}`)
+      }
+    }
+  }
+
+  #listen(event: string, listener: (...args: never[]) => unknown): void {
+    const on = this.#ctx?.on
+    if (typeof on !== 'function') return
+    try {
+      const dispose = on.call(this.#ctx, event, listener)
+      this.#listeners.push(() => this.#disposeOne(dispose))
+    } catch (error) {
+      this.#log(`监听 ${event} 失败：${messageOf(error)}`)
+    }
+  }
+
+  #payloadAgent(payload: unknown): CollaborationAgent | null {
+    if (!isRecord(payload)) return null
+    const agent = asRecord(payload.agent)
+    if (agent === null || typeof agent.id !== 'string') return null
+    return agent as unknown as CollaborationAgent
+  }
+
+  #rememberAgent(agent: CollaborationAgent): void {
+    this.#agents.set(agent.id, agent)
+  }
+
+  #targetSession(sessionId: string, summary: Record<string, unknown> | null): CollaborationTargetSession {
+    const link = this.#links.get(sessionId)
+    let updatedAt: string | null = null
+    if (summary !== null && typeof summary.updatedAt === 'number' && Number.isFinite(summary.updatedAt)) {
+      updatedAt = new Date(summary.updatedAt).toISOString()
+    } else if (summary !== null && typeof summary.updatedAt === 'string') {
+      updatedAt = summary.updatedAt
+    }
+    return {
+      sessionId,
+      title: null,
+      updatedAt,
+      live: summary !== null && summary.running === true,
+      linked: link !== undefined,
+      held: this.#hold.isHeld(sessionId) || link?.hold === 'held',
+    }
+  }
+
+  #reconcile(overview: CollaborationOverview): void {
+    for (const session of overview.sessions) {
+      if (typeof session.sessionId !== 'string') continue
+      this.#links.set(session.sessionId, {
+        linkedAt: session.linkedAt,
+        parentSessionId: session.parentSessionId,
+        hold: session.hold.state,
+      })
+      if (session.parentSessionId !== null) {
+        // 重启恢复时 overview 不带 parentInputId；登记关系仍以 child.register 为准，
+        // 这里只同步父子关系，绝不从父会话历史里猜“最近一条输入”。
+        const existing = this.#childLinks.get(session.sessionId)
+        if (existing !== undefined) existing.parentSessionId = session.parentSessionId
+      }
+    }
+    for (const [sessionId, agent] of this.#agents) {
+      const link = this.#links.get(sessionId)
+      if (link === undefined) continue
+      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+      if (link.hold === 'held') {
+        this.#hold.markHeld(sessionId)
+        void this.#attachNative(sessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+      } else {
+        this.#hold.release(sessionId)
+      }
+    }
+  }
+
+  async #ensureSkill(agent: CollaborationAgent): Promise<void> {
+    if (this.#disposed || this.#skill === null) return
+    // 只给「已关联会话」或「已由 Core 登记的子会话」注册；继承历史但没有显式授权的
+    // 子代理不应看到这套方法。
+    if (!this.#links.has(agent.id) && !this.#childLinks.has(agent.id)) return
+    if (this.#skillDisposers.has(agent.id)) return
+    const ctx = agent.ctx
+    if (ctx === undefined) return
+    let skills: SkillsService | undefined
+    try {
+      const direct = ctx.skills
+      if (direct !== undefined && typeof direct.register === 'function') {
+        skills = direct
+      } else if (typeof ctx.get === 'function') {
+        const looked = ctx.get('skills')
+        if (looked !== null && typeof looked === 'object' && typeof (looked as SkillsService).register === 'function') {
+          skills = looked as SkillsService
+        }
+      }
+    } catch (error) {
+      this.#log(`读取 skills 服务失败：${messageOf(error)}`)
+    }
+    if (skills === undefined) {
+      if (!this.#skillsSkipped) {
+        this.#skillsSkipped = true
+        this.#log('宿主未提供 skills 服务：协作 Skill 未注册（领域工具仍可用）')
+      }
+      return
+    }
+    try {
+      const dispose = skills.register({
+        name: this.#skill.name,
+        description: this.#skill.description,
+        content: this.#skill.content,
+        invocation: { modelInvocable: true, userInvocable: true },
+      })
+      this.#skillDisposers.set(agent.id, () => this.#disposeOne(dispose))
+    } catch (error) {
+      this.#log(`注册协作 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+    }
+  }
+
+  #rootService<T>(name: string): T | undefined {
+    const get = this.#ctx?.get
+    if (typeof get !== 'function') return undefined
+    try {
+      const service = get.call(this.#ctx, name)
+      return service === null || service === undefined ? undefined : (service as T)
+    } catch {
+      return undefined
+    }
+  }
+
+  #recordBlocked(sessionId: string, messageIds: string[], reason: string): void {
+    const record: BlockedRecord = { at: this.#now(), sessionId, messageIds, reason }
+    this.#blocked.push(record)
+    if (this.#blocked.length > MAX_BLOCKED_RECORDS) this.#blocked.shift()
+    this.#log(`协作执行前拒绝：session=${sessionId} messages=${messageIds.join(',')} 原因=${reason}`)
+  }
+
+  #disposeOne(dispose: unknown): void {
+    try {
+      if (typeof dispose === 'function') dispose()
+      else if (dispose !== null && typeof dispose === 'object' && typeof (dispose as { dispose?: unknown }).dispose === 'function') {
+        ;(dispose as { dispose: () => void }).dispose()
+      }
+    } catch (error) {
+      this.#log(`释放注册失败：${messageOf(error)}`)
+    }
+  }
+
+  #now(): string {
+    return this.#options.now?.() ?? new Date().toISOString()
+  }
+
+  #log(line: string): void {
+    this.#options.log?.(line)
+  }
+}
+
+function requireToolString(value: unknown, field: string, message: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new CollaborationToolFailure('invalid-input', `${field} 必须是非空字符串：${message}`)
+  }
+  return value.trim()
+}

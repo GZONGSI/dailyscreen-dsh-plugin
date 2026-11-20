@@ -246,7 +246,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     assert(shell === true, `${label}：导入是独立滚动的业务页，诊断信息默认不占用页面`)
 
     const clicked = await evaluate(`(() => {
-      const diagnostics = document.querySelector('.dailyscreen-workbench .ds-tools button[aria-haspopup="dialog"]')
+      // 页头的对话框按钮不止一个（诊断、协作），按稳定类名取诊断入口。
+      const diagnostics = document.querySelector('.dailyscreen-workbench .ds-tools .ds-diagnostics-trigger')
       diagnostics?.click()
       const button = [...document.querySelectorAll('.ds-diagnostics[open] button')].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(CALL_BUTTON)})
       if (button === undefined) return 'missing'

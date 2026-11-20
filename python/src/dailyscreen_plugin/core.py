@@ -27,6 +27,23 @@ from .classification.service import (
     COMMAND_VIEW as CANDIDATE_VIEW,
     ClassificationService,
 )
+from .collaboration.service import (
+    COMMAND_CHILD_REGISTER as COLLAB_CHILD_REGISTER,
+    COMMAND_CONFLICT_CHOOSE as COLLAB_CONFLICT_CHOOSE,
+    COMMAND_CONFLICT_COMMIT as COLLAB_CONFLICT_COMMIT,
+    COMMAND_DELIVER as COLLAB_DELIVER,
+    COMMAND_HOLD as COLLAB_HOLD,
+    COMMAND_INPUT_BIND as COLLAB_INPUT_BIND,
+    COMMAND_RESUME as COLLAB_RESUME,
+    COMMAND_WRITE_BEGIN as COLLAB_WRITE_BEGIN,
+    COMMAND_WRITE_SETTLE as COLLAB_WRITE_SETTLE,
+    HUMAN_WRITE_COMMANDS as COLLAB_HUMAN_WRITE_COMMANDS,
+    READ_CONFLICTS as COLLAB_READ_CONFLICTS,
+    READ_INPUT as COLLAB_READ_INPUT,
+    READ_OVERVIEW as COLLAB_READ_OVERVIEW,
+    READ_SESSION as COLLAB_READ_SESSION,
+    CollaborationService,
+)
 from .domain import DomainError, request_fingerprint
 from .imports.drafts import (
     COMMAND_APPLY as DRAFT_APPLY,
@@ -93,6 +110,50 @@ class CommandRequest:
 
 
 @dataclass(frozen=True)
+class ActorContext:
+    """一次调用的发起者。
+
+    生产里由 Host 从真实调用填 `kind`/`sessionId`/`inputId`/`toolCallId`；兼容旧接线
+    时只传一个操作者字符串，按人工处理（工作台写入）。Core 不接受模型自报身份。
+    """
+
+    actor_id: str
+    kind: str
+    session_id: str | None
+    input_id: str | None
+    tool_call_id: str | None
+
+
+def _actor_context(raw: object) -> ActorContext:
+    """把 Host 传入的 actor 解析成固定上下文；字符串保留为旧接口的人工身份。"""
+    if isinstance(raw, str):
+        return ActorContext(raw, "human", None, None, None)
+    if not isinstance(raw, dict):
+        raise CoreError(protocol.ERR_INVALID_INPUT, "actor 必须是对象或操作者字符串")
+    actor_id = raw.get("id", raw.get("actorId", ""))
+    if not isinstance(actor_id, str):
+        raise CoreError(protocol.ERR_INVALID_INPUT, "actor.id 必须是字符串")
+    kind = raw.get("kind")
+    if kind not in ("human", "agent", "system"):
+        # 旧 Host 只发 id：带 sessionId 的按 Agent，其余按工作台人工。
+        kind = "agent" if raw.get("sessionId") else "human"
+    return ActorContext(
+        actor_id=actor_id,
+        kind=str(kind),
+        session_id=_optional_id(raw.get("sessionId")),
+        input_id=_optional_id(raw.get("inputId")),
+        tool_call_id=_optional_id(raw.get("toolCallId")),
+    )
+
+
+def _optional_id(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text or None
+
+
+@dataclass(frozen=True)
 class CommandSpec:
     """一条命令：处理函数，以及命中回执时由谁核对"是不是同一件事"。
 
@@ -145,6 +206,9 @@ class Core:
             run_inline=market_run_inline,
         )
         self.market.start()
+        self.collaboration = CollaborationService(
+            self.storage, clock=self._clock, run_command=self._run_command
+        )
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -176,6 +240,15 @@ class Core:
             NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
             MARKET_REFRESH: CommandSpec(handler=self._command_market_refresh),
             MARKET_CANCEL: CommandSpec(handler=self._command_market_cancel),
+            COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
+            COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
+            COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
+            COLLAB_WRITE_BEGIN: CommandSpec(handler=self._command_collaboration_write_begin),
+            COLLAB_WRITE_SETTLE: CommandSpec(handler=self._command_collaboration_write_settle),
+            COLLAB_HOLD: CommandSpec(handler=self._command_collaboration_hold),
+            COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
+            COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
+            COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
         }
 
     # --- 读取 ---
@@ -212,6 +285,14 @@ class Core:
             return self.market.read_statistics(payload)
         if kind == MARKET_UPDATE:
             return self.market.read_update(payload)
+        if kind == COLLAB_READ_OVERVIEW:
+            return self.collaboration.read_overview(payload)
+        if kind == COLLAB_READ_SESSION:
+            return self.collaboration.read_session(payload)
+        if kind == COLLAB_READ_INPUT:
+            return self.collaboration.read_input(payload)
+        if kind == COLLAB_READ_CONFLICTS:
+            return self.collaboration.read_conflicts(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -234,8 +315,22 @@ class Core:
 
     # --- 执行 ---
 
-    def execute(self, request_id: str, actor_id: str, command: dict[str, Any]) -> dict[str, Any]:
-        """执行一条命令并落回执；同一个 requestId 只产生一条事实。"""
+    def execute(
+        self,
+        request_id: str,
+        actor: object,
+        command: dict[str, Any],
+    ) -> dict[str, Any]:
+        """执行一条命令并落回执；同一个 requestId 只产生一条事实。
+
+        `actor` 在正式接线下是 Host 从真实调用填好的对象（`kind`、`sessionId`、
+        `inputId`、`toolCallId`）；旧调用只传操作者字符串时按人工处理。
+
+        人工领域写入在提交前先查同对象的在途 Agent 写入：命中时只登记 pending
+        冲突并返回 `status="conflict"`，不写回执、不提交，原请求可用冲突行重放。
+        """
+        actor_context = _actor_context(actor)
+        actor_id = actor_context.actor_id
         if not isinstance(request_id, str) or not request_id:
             raise CoreError(protocol.ERR_INVALID_REQUEST_ID, "requestId 必须是非空字符串")
 
@@ -266,10 +361,59 @@ class Core:
                 f"requestId={request_id!r} 已经用于 {owner} 的受理记录；请换一个 requestId",
             )
 
+        # 命令入口只读一次时钟；冲突登记、回执与后续收尾都用这一时刻。
+        now = self._clock()
+        if actor_context.kind == "human" and name in COLLAB_HUMAN_WRITE_COMMANDS:
+            conflict = self.collaboration.detect_human_conflict(
+                request_id=request_id,
+                actor_id=actor_id,
+                session_id=actor_context.session_id,
+                command_name=name,
+                payload=payload,
+                now=now,
+            )
+            if conflict is not None:
+                return {
+                    "requestId": request_id,
+                    "status": "conflict",
+                    "conflict": conflict,
+                }
+        return self._run_command(
+            request_id, actor_id, name, payload, now, digest=digest
+        )
+
+    def _run_command(
+        self,
+        request_id: str,
+        actor_id: str,
+        name: str,
+        payload: dict[str, Any],
+        now: datetime,
+        *,
+        digest: str | None = None,
+        verify: bool = True,
+    ) -> dict[str, Any]:
+        """执行命令并返回 execute 形状的结果；可被协作收尾在既有事务里重放。
+
+        `verify=False` 只用于「回执已经存在、按原身份读回」的恢复路径：收尾刷新过
+        的载荷可能与首次提交的指纹不同，重比会把已提交的事实误判成换内容。
+        """
+        spec = self._commands.get(name)
+        if spec is None:
+            raise CoreError(protocol.ERR_UNKNOWN_COMMAND, f"未知命令 {name!r}")
+        digest = digest if digest is not None else request_fingerprint(actor_id, name, payload)
+        existing = self.storage.get_receipt(request_id)
+        if existing is not None:
+            if verify:
+                self._verify(request_id, existing, spec, actor_id, digest, payload)
+            else:
+                self._assert_same_actor(request_id, existing, actor_id)
+            return self._answer(request_id, "replayed", existing)
+
         request = CommandRequest(
             request_id=request_id,
             actor_id=actor_id,
-            now=self._clock(),
+            now=now,
             fingerprint=digest,
         )
         result = spec.handler(request, payload)
@@ -669,4 +813,78 @@ class Core:
             payload,
             now=request.now,
             receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )
+
+    # --- 协作 ---
+
+    def _command_collaboration_deliver(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """登记交付：固定范围与引用、生成标记与草稿正文、关联目标 Session。"""
+        return self.collaboration.deliver(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_input_bind(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """原生发送后按标记绑定输入；同 (sessionId, nativeMessageId) 幂等。"""
+        return self.collaboration.bind_input(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_child_register(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """登记原生子会话；范围取父会话最近一条已绑定输入。"""
+        return self.collaboration.register_child(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_write_begin(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """领域写入前登记在途行，校验关联、挂起、输入依据与对象范围。"""
+        return self.collaboration.begin_write(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_write_settle(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """按真实结果结算在途行。"""
+        return self.collaboration.settle_write(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_hold(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """手动挂起会话：拦住新的领域写入；原生暂停由 Host 负责。"""
+        return self.collaboration.hold(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_resume(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """显式继续：解除领域挂起。"""
+        return self.collaboration.resume(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_conflict_choose(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """两种裁决：Agent 优先作废人工请求；人工优先等待或立即收尾。"""
+        return self.collaboration.choose_conflict(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_conflict_commit(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """人工优先收尾：确认无在途、刷新版本后经同一命令实现提交。"""
+        return self.collaboration.commit_conflict(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )

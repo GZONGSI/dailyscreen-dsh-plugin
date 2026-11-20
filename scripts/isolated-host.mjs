@@ -27,6 +27,7 @@ import {
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
+import { verifyCollaboration } from './lib/collaboration-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
@@ -257,6 +258,20 @@ async function exercise(label) {
       cookie,
       label,
       reporter: { assert },
+      classification,
+    })
+
+    step(`${label}：工单05 协作（交付/原生发送/挂起/冲突）`)
+    await verifyCollaboration({
+      origin,
+      cookie,
+      token,
+      devRoot,
+      label,
+      reporter: { assert },
+      dataDir: typeof facts.dataDir === 'string' ? facts.dataDir : dataDir,
+      home,
+      installedRoot: path.join(profileDir, 'node_modules', packageName),
       classification,
     })
 

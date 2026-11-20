@@ -9,7 +9,9 @@
 import * as React from 'react'
 
 import type { CandidateAction, CandidateDetail } from '../contracts/api.ts'
+import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { candidateControlLabel, candidateControls, skipObservation } from './candidate-actions.ts'
+import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import type { PendingCommand } from './commands.ts'
 import { GroupPickerDialog } from './observation-actions.tsx'
 import { SecurityDetail } from './security-detail.tsx'
@@ -32,6 +34,10 @@ export interface CandidateDetailCardProps {
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
   onObservationSubmit: (command: PendingCommand) => boolean
+  /** 交付时固定的列表条件（当前候选队列已应用的筛选）。 */
+  deliverFilters?: ScopeFilters | null
+  /** 交付登记成功后回读当前事实；不移动浏览位置。 */
+  onDelivered?: () => void | Promise<void>
 }
 
 /** 当前候选卡。 */
@@ -66,6 +72,15 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
           <GroupPickerDialog mode={groupAction} candidate={candidate} currentGroups={candidate.groups ?? []}
             disabled={disabled} onSubmit={props.onObservationSubmit} onClose={() => setGroupAction(null)} />
         )}
+        <DeliverToSessionButton
+          source="security-detail"
+          scope={securityScope(
+            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
+            props.deliverFilters ?? null,
+          )}
+          disabled={disabled}
+          onDelivered={props.onDelivered}
+        />
         <span style={{ flex: 1 }} />
         <button
           type="button"

@@ -72,12 +72,14 @@ test('一次调用写入回执，重放返回 replayed，回执可按 requestId 
     const command = { name: 'smoke.echo', input: { message: '你好' } }
     const first = await client.execute({ requestId, actor, command })
     assert.equal(first.status, 'committed')
+    assert.ok(first.receipt !== null, 'committed 必须有回执')
     assert.equal(first.receipt.requestId, requestId)
     assert.equal(first.receipt.actorId, 'test-actor')
     assert.equal(first.result.echo, '你好')
 
     const replay = await client.execute({ requestId, actor, command })
     assert.equal(replay.status, 'replayed')
+    assert.ok(replay.receipt !== null, 'replayed 必须有回执')
     assert.equal(replay.receipt.createdAt, first.receipt.createdAt, '重放不得覆盖既有回执')
 
     // 同一个 requestId 换了内容：宁可报冲突，也不能悄悄改掉已经落库的事实

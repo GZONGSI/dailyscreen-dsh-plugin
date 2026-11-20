@@ -1,0 +1,350 @@
+/**
+ * 协作工作台路由测试：认证/同源/方法/错误码映射，以及 `/execute` 对
+ * `status:'conflict'` 的原样透出。
+ */
+import assert from 'node:assert/strict'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { after, before, test } from 'node:test'
+
+import type { StatusPayload } from '../src/contracts/api.ts'
+import type { CollaborationOverview, CollaborationSession } from '../src/contracts/collaboration.ts'
+import type { Actor, JsonObject } from '../src/contracts/protocol.ts'
+import type { CollaborationAdapter } from '../src/host/collaboration.ts'
+import { CoreClientError } from '../src/host/core-client.ts'
+import { HttpError } from '../src/host/http.ts'
+import { createApiHandler } from '../src/host/routes.ts'
+import type { PluginRuntime } from '../src/host/runtime.ts'
+
+const statusPayload: StatusPayload = {
+  plugin: { name: 'dailyscreen-plugin', version: '0.4.0' },
+  ready: true,
+  now: '2026-11-20T00:00:00.000Z',
+  isolation: { hostPid: 1, dshHome: null, dataDir: null },
+  python: { executable: '/p', source: 'venv', checks: [] },
+  worker: { phase: 'ready', restartCount: 0, stderrTail: [] },
+  protocol: 1,
+}
+
+const session: CollaborationSession = {
+  sessionId: 'session-1',
+  title: null,
+  linkedAt: '2026-11-20T00:00:00.000Z',
+  hold: { state: 'held', reason: '用户挂起', heldAt: '2026-11-20T00:01:00.000Z', releasedAt: null },
+  parentSessionId: null,
+  children: [],
+  deliveryCount: 1,
+  inputCount: 1,
+  inflightWrites: 0,
+  pendingConflicts: 0,
+}
+
+const overview: CollaborationOverview = { sessions: [session], conflicts: [], writes: [] }
+
+const conflict = {
+  conflictId: 'conflict-1',
+  objectKind: 'candidate',
+  objectId: '600000.SH',
+  agentSessionId: 'session-1',
+  agentWriteRequestId: 'request-1',
+  agentInputId: 'input-1',
+  agentToolCallId: 'call-1',
+  humanRequestId: 'human-1',
+  humanCommand: 'candidate.act',
+  humanSummary: '人工改状态',
+  state: 'pending' as const,
+  createdAt: '2026-11-20T00:00:00.000Z',
+  decidedAt: null,
+  note: null,
+}
+
+let failure: Error | null = null
+let executeFailure: Error | null = null
+const seen: { method: string; body?: unknown; sessionId?: string }[] = []
+
+const adapter = {
+  async overview() {
+    seen.push({ method: 'overview' })
+    if (failure !== null) throw failure
+    return overview
+  },
+  async sessions() {
+    seen.push({ method: 'sessions' })
+    if (failure !== null) throw failure
+    return { items: [{ sessionId: 'session-1', title: null, updatedAt: null, live: true, linked: true, held: true }] }
+  },
+  async session(sessionId: string) {
+    seen.push({ method: 'session', sessionId })
+    if (failure !== null) throw failure
+    if (sessionId === '') throw new Error('sessionId 不能为空')
+    return { session, deliveries: [], inputs: [], writes: [], conflicts: [] }
+  },
+  blocked() {
+    seen.push({ method: 'blocked' })
+    return {
+      blocked: [
+        { sessionId: 'session-1', messageIds: ['message-1'], reason: 'token-mismatch: 标记属于另一个会话', at: '2026-11-20T00:05:00.000Z' },
+      ],
+    }
+  },
+  async deliver(body: unknown) {
+    seen.push({ method: 'deliver', body })
+    if (failure !== null) throw failure
+    return {
+      delivery: { deliveryId: 'delivery-1', token: 'dsi_0123456789abcdef', draftText: '草稿正文' },
+      session,
+      draftText: '草稿正文',
+    }
+  },
+  async hold(body: unknown) {
+    seen.push({ method: 'hold', body })
+    if (failure !== null) throw failure
+    return { session, native: { held: true } }
+  },
+  async resume(body: unknown) {
+    seen.push({ method: 'resume', body })
+    if (failure !== null) throw failure
+    return { session, native: { held: false } }
+  },
+  async conflict(body: unknown) {
+    seen.push({ method: 'conflict', body })
+    if (failure !== null) throw failure
+    if ((body as { action?: string }).action === 'commit') {
+      return { conflict: { ...conflict, state: 'human-wins' }, session, receipt: { requestId: 'human-1' } }
+    }
+    return { conflict, inflight: [], session: null }
+  },
+} as unknown as CollaborationAdapter
+
+const runtime = {
+  status: async (): Promise<StatusPayload> => statusPayload,
+  execute: async (body: unknown, actor: Actor) => {
+    seen.push({ method: 'execute', body })
+    if (executeFailure !== null) throw executeFailure
+    const input = body as { requestId: string }
+    return {
+      ok: true,
+      requestId: input.requestId,
+      status: 'conflict',
+      receipt: null,
+      result: {} as JsonObject,
+      conflict,
+    }
+  },
+} as unknown as PluginRuntime
+
+let server: Server
+let origin = ''
+let rejected: 401 | undefined
+
+before(async () => {
+  const handler = createApiHandler(runtime, () => rejected, undefined, adapter)
+  server = createServer((req, res) => {
+    void handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500).end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as AddressInfo
+  origin = `http://127.0.0.1:${address.port}`
+})
+
+after(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+})
+
+function url(route: string): string {
+  return `${origin}/dailyscreen/api${route}`
+}
+
+function post(route: string, body: unknown): Promise<Response> {
+  return fetch(url(route), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin },
+    body: JSON.stringify(body),
+  })
+}
+
+test('GET /collaboration/overview 与 /sessions 返回协作投影', async () => {
+  seen.length = 0
+  const read = await fetch(url('/collaboration/overview'))
+  assert.equal(read.status, 200)
+  assert.deepEqual(await read.json(), overview)
+  assert.deepEqual(seen, [{ method: 'overview' }])
+
+  const sessions = await fetch(url('/collaboration/sessions'))
+  assert.equal(sessions.status, 200)
+  const body = (await sessions.json()) as { items: Array<{ sessionId: string; linked: boolean; held: boolean }> }
+  assert.equal(body.items[0]?.sessionId, 'session-1')
+  assert.equal(body.items[0]?.linked, true)
+  assert.equal(body.items[0]?.held, true)
+
+  const single = await fetch(url('/collaboration/session?sessionId=session-1'))
+  assert.equal(single.status, 200)
+  assert.equal(((await single.json()) as { session: { sessionId: string } }).session.sessionId, 'session-1')
+  assert.equal((await fetch(url('/collaboration/session'))).status, 400)
+})
+
+test('GET /collaboration/blocked 返回 pre-step 拦截原因', async () => {
+  seen.length = 0
+  const response = await fetch(url('/collaboration/blocked'))
+  assert.equal(response.status, 200)
+  const body = (await response.json()) as {
+    blocked: Array<{ sessionId: string; messageIds: string[]; reason: string; at: string }>
+  }
+  assert.equal(body.blocked.length, 1)
+  assert.equal(body.blocked[0]?.sessionId, 'session-1')
+  assert.deepEqual(body.blocked[0]?.messageIds, ['message-1'])
+  assert.match(body.blocked[0]?.reason ?? '', /token-mismatch/)
+  assert.deepEqual(seen, [{ method: 'blocked' }])
+})
+
+test('GET /collaboration/session 按 sessionId 读单个会话投影', async () => {
+  seen.length = 0
+  const response = await fetch(url('/collaboration/session?sessionId=session-1'))
+  assert.equal(response.status, 200)
+  const body = (await response.json()) as { session: CollaborationSession; inputs: unknown[] }
+  assert.equal(body.session.sessionId, 'session-1')
+  assert.equal(body.session.hold.state, 'held')
+  assert.deepEqual(body.inputs, [])
+  assert.deepEqual(seen, [{ method: 'session', sessionId: 'session-1' }])
+
+  const missing = await fetch(url('/collaboration/session'))
+  assert.equal(missing.status, 400, '缺 sessionId 是参数错误，不该落到 Adapter')
+  assert.equal(((await missing.json()) as { error: { code: string } }).error.code, 'invalid-input')
+  assert.deepEqual(seen, [{ method: 'session', sessionId: 'session-1' }])
+})
+
+test('POST /collaboration/deliver 原样转发范围并把 draftText 交给浏览器', async () => {
+  seen.length = 0
+  const body = {
+    sessionId: 'session-1',
+    label: '个股 600000 贵州茅台',
+    scope: { kind: 'security', label: '个股', securities: [] },
+    reference: { source: 'security-detail', applied: null, securityCount: 0, securities: [] },
+  }
+  const response = await post('/collaboration/deliver', body)
+  assert.equal(response.status, 200)
+  const payload = (await response.json()) as { draftText: string; delivery: { token: string } }
+  assert.equal(payload.draftText, '草稿正文')
+  assert.equal(payload.delivery.token, 'dsi_0123456789abcdef')
+  assert.deepEqual(seen, [{ method: 'deliver', body }])
+})
+
+test('POST /hold、/resume、/conflict 转发请求体并透出结果', async () => {
+  seen.length = 0
+  const hold = await post('/collaboration/hold', { sessionId: 'session-1', reason: '用户挂起' })
+  assert.equal(hold.status, 200)
+  assert.equal(((await hold.json()) as { native: { held: boolean } }).native.held, true)
+
+  const resume = await post('/collaboration/resume', { sessionId: 'session-1' })
+  assert.equal(resume.status, 200)
+
+  const choose = await post('/collaboration/conflict', { action: 'choose', conflictId: 'conflict-1', choice: 'agent' })
+  assert.equal(choose.status, 200)
+  const chooseBody = (await choose.json()) as { conflict: { conflictId: string }; session: null }
+  assert.equal(chooseBody.conflict.conflictId, 'conflict-1')
+  assert.equal(chooseBody.session, null)
+
+  const commit = await post('/collaboration/conflict', { action: 'commit', conflictId: 'conflict-1' })
+  assert.equal(commit.status, 200)
+  const commitBody = (await commit.json()) as { conflict: { state: string }; receipt: unknown }
+  assert.equal(commitBody.conflict.state, 'human-wins')
+  assert.ok(commitBody.receipt !== undefined)
+  assert.deepEqual(seen.map((call) => call.method), ['hold', 'resume', 'conflict', 'conflict'])
+})
+
+test('写路由沿用同源守卫与请求体校验', async () => {
+  const crossSite = await fetch(url('/collaboration/hold'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' },
+    body: JSON.stringify({ sessionId: 'session-1', reason: 'x' }),
+  })
+  assert.equal(crossSite.status, 403)
+  assert.equal(((await crossSite.json()) as { error: { code: string } }).error.code, 'cross-origin')
+
+  const wrongMethod = await fetch(url('/collaboration/hold'))
+  assert.equal(wrongMethod.status, 405)
+
+  const badJson = await fetch(url('/collaboration/hold'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin },
+    body: '{not json',
+  })
+  assert.equal(badJson.status, 400)
+  assert.equal(((await badJson.json()) as { error: { code: string } }).error.code, 'invalid-json')
+})
+
+test('认证失败时协作路由同样被拒绝', async () => {
+  rejected = 401
+  try {
+    assert.equal((await fetch(url('/collaboration/overview'))).status, 401)
+    assert.equal((await post('/collaboration/hold', { sessionId: 's', reason: 'r' })).status, 401)
+  } finally {
+    rejected = undefined
+  }
+})
+
+test('协作错误码映射到可区分的 HTTP 状态', async () => {
+  const cases: Array<[Error, number, string]> = [
+    [new CoreClientError('out-of-scope', '范围外'), 400, 'out-of-scope'],
+    [new CoreClientError('session-held', '已挂起'), 409, 'session-held'],
+    [new CoreClientError('delivery-not-found', '没有交付'), 404, 'delivery-not-found'],
+    [new CoreClientError('token-mismatch', '标记不属于该会话'), 400, 'token-mismatch'],
+    [new CoreClientError('conflict-state', '状态不对'), 409, 'conflict-state'],
+    [new CoreClientError('agent-still-writing', '仍在写'), 409, 'agent-still-writing'],
+    [new HttpError(409, 'agent-still-writing', '本地在途'), 409, 'agent-still-writing'],
+  ]
+  try {
+    for (const [error, status, code] of cases) {
+      failure = error
+      const response = await fetch(url('/collaboration/overview'))
+      assert.equal(response.status, status, `${code} 应映射为 ${status}`)
+      assert.equal(((await response.json()) as { error: { code: string } }).error.code, code)
+    }
+  } finally {
+    failure = null
+  }
+})
+
+test('未挂协作 Adapter 时协作路由返回可诊断 503，普通路由不受影响', async () => {
+  const handler = createApiHandler(runtime, () => undefined)
+  const bare = createServer((req, res) => {
+    void handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500).end()
+    })
+  })
+  await new Promise<void>((resolve) => bare.listen(0, '127.0.0.1', resolve))
+  const address = bare.address() as AddressInfo
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/dailyscreen/api/collaboration/overview`)
+    assert.equal(response.status, 503)
+    assert.equal(((await response.json()) as { error: { code: string } }).error.code, 'collaboration-unavailable')
+  } finally {
+    await new Promise<void>((resolve) => bare.close(() => resolve()))
+  }
+})
+
+test('/execute 原样透出 Core 的 conflict 状态与冲突对象', async () => {
+  seen.length = 0
+  const response = await post('/execute', { requestId: 'human-1', command: { name: 'candidate.act', input: { action: 'later', items: [] } } })
+  assert.equal(response.status, 200)
+  const body = (await response.json()) as {
+    status: string
+    receipt: unknown
+    conflict: { conflictId: string; humanCommand: string }
+  }
+  assert.equal(body.status, 'conflict')
+  assert.equal(body.receipt, null, '冲突时原人工请求未提交，没有回执')
+  assert.equal(body.conflict.conflictId, 'conflict-1')
+  assert.equal(body.conflict.humanCommand, 'candidate.act')
+  assert.deepEqual(seen, [{ method: 'execute', body: { requestId: 'human-1', command: { name: 'candidate.act', input: { action: 'later', items: [] } } } }])
+
+  executeFailure = new CoreClientError('out-of-scope', '范围外')
+  try {
+    const failed = await post('/execute', { requestId: 'human-2', command: { name: 'candidate.act', input: {} } })
+    assert.equal(failed.status, 400)
+  } finally {
+    executeFailure = null
+  }
+})

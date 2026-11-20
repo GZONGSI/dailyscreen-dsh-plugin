@@ -21,7 +21,8 @@ import {
   type StatusPayload,
   type WorkerRuntime,
 } from '../contracts/api.ts'
-import { isRecord, type Actor, type JsonObject } from '../contracts/protocol.ts'
+import type { CollaborationConflict } from '../contracts/collaboration.ts'
+import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject } from '../contracts/protocol.ts'
 import { CoreClient, CoreClientError } from './core-client.ts'
 import { type CheckRunner, type Preparation, prepare } from './preparation.ts'
 import type { SubprocessService } from './subprocess.ts'
@@ -90,6 +91,11 @@ export class PluginRuntime {
     return this.#preparation?.dataDir ?? null
   }
 
+  /** worker 是否已握手就绪；只读快照，不触发准备/启动。 */
+  get workerReady(): boolean {
+    return this.#client?.runtime.phase === 'ready'
+  }
+
   /** 自动补取是否启用：显式环境变量优先，其次插件配置，默认关闭。 */
   #marketAuto(): boolean {
     const raw = (this.#options.env ?? process.env).DAILYSCREEN_MARKET_AUTO
@@ -144,7 +150,19 @@ export class PluginRuntime {
       status: result.status,
       receipt: result.receipt,
       result: result.result,
+      ...(result.conflict === undefined
+        ? {}
+        : { conflict: result.conflict as unknown as CollaborationConflict }),
     }
+  }
+
+  /**
+   * 协作 Adapter 的原样命令通道：错误码原样抛出，由 Adapter 映射成工具/路由结果。
+   * 与 `execute` 的区别只是不解析 HTTP 请求体、不把结果包装成面板响应。
+   */
+  async command(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult> {
+    const client = await this.#readyClient()
+    return client.execute(input)
   }
 
   /** 按 requestId 读回既存回执。 */

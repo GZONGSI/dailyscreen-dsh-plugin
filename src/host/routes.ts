@@ -10,12 +10,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import type { Actor } from '../contracts/protocol.ts'
 import type { AssistantPackage } from './assistant-package.ts'
+import type { CollaborationAdapter } from './collaboration.ts'
 import { CoreClientError } from './core-client.ts'
 import { HttpError, readJsonBody, readRawBody, writeBinary, writeError, writeJson } from './http.ts'
 import type { PluginRuntime } from './runtime.ts'
 
 /** 面板调用的 Actor：由 Host Adapter 填写，业务侧不信任请求体里的 actor。 */
-const WEB_ACTOR: Actor = { id: 'web-panel', label: 'DailyScreen 工作台' }
+const WEB_ACTOR: Actor = { id: 'web-panel', label: 'DailyScreen 工作台', kind: 'human' }
 
 const STATUS_PATH = `${API_PREFIX}/status`
 const EXECUTE_PATH = `${API_PREFIX}/execute`
@@ -36,6 +37,14 @@ const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
+const COLLABORATION_OVERVIEW_PATH = `${API_PREFIX}/collaboration/overview`
+const COLLABORATION_SESSION_PATH = `${API_PREFIX}/collaboration/session`
+const COLLABORATION_SESSIONS_PATH = `${API_PREFIX}/collaboration/sessions`
+const COLLABORATION_BLOCKED_PATH = `${API_PREFIX}/collaboration/blocked`
+const COLLABORATION_DELIVER_PATH = `${API_PREFIX}/collaboration/deliver`
+const COLLABORATION_HOLD_PATH = `${API_PREFIX}/collaboration/hold`
+const COLLABORATION_RESUME_PATH = `${API_PREFIX}/collaboration/resume`
+const COLLABORATION_CONFLICT_PATH = `${API_PREFIX}/collaboration/conflict`
 
 /** 问财页面助手：描述、ZIP 下载、可直接注入的提取器源码。 */
 export const WENCAI_ASSISTANT_PATH = `${API_PREFIX}/wencai/assistant`
@@ -70,6 +79,18 @@ const STATUS_BY_CODE: Record<string, number> = {
   'write-failed': 503,
   'request-timeout': 503,
   disposed: 503,
+  // 协作错误码：4xx 是可解释的业务结果，冲突类统一 409（工作台据此轮询或提示）。
+  'session-not-linked': 404,
+  'input-missing': 400,
+  'input-not-ready': 400,
+  'out-of-scope': 400,
+  'session-held': 409,
+  'token-mismatch': 400,
+  'delivery-not-found': 404,
+  'write-conflict-pending': 409,
+  'conflict-not-found': 404,
+  'conflict-state': 409,
+  'agent-still-writing': 409,
 }
 
 /** 把内部错误码映射成对用户有意义的 HTTP 状态。 */
@@ -114,11 +135,13 @@ function requireSameOrigin(req: IncomingMessage): void {
  * @param runtime - 插件运行态。
  * @param authenticate - 由宿主判定请求是否具有已认证的会话。
  * @param assistant - 页面助手包；不传时三个助手路由返回 503，其余端点不受影响。
+ * @param collaboration - 协作 Adapter；不传时协作路由返回 503，其余端点不受影响。
  */
 export function createApiHandler(
   runtime: PluginRuntime,
   authenticate: ConnectionGuard,
   assistant?: AssistantPackage,
+  collaboration?: CollaborationAdapter,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     try {
@@ -126,7 +149,7 @@ export function createApiHandler(
       if (rejection === 503) throw new HttpError(503, 'connection-unavailable', '宿主认证尚未就绪，请稍后重试')
       if (rejection === 401) throw new HttpError(401, 'unauthenticated', '请通过宿主登录后重试')
       if (rejection === 403) throw new HttpError(403, 'forbidden', '宿主拒绝了该来源的请求')
-      await dispatch(runtime, req, res, assistant)
+      await dispatch(runtime, req, res, assistant, collaboration)
     } catch (error) {
       // 兜底：任何未预期异常都要变成一个可读的 JSON 错误，绝不让连接悬着。
       if (error instanceof HttpError) {
@@ -147,6 +170,7 @@ async function dispatch(
   req: IncomingMessage,
   res: ServerResponse,
   assistant?: AssistantPackage,
+  collaboration?: CollaborationAdapter,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = url.pathname
@@ -344,6 +368,60 @@ async function dispatch(
     return
   }
 
+  if (path === COLLABORATION_OVERVIEW_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await requireCollaboration(collaboration).overview())
+    return
+  }
+
+  if (path === COLLABORATION_SESSION_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const sessionId = (url.searchParams.get('sessionId') ?? '').trim()
+    if (sessionId === '') throw new HttpError(400, 'invalid-input', 'sessionId 不能为空；请从协作面板选择一个已关联会话')
+    writeJson(res, 200, await requireCollaboration(collaboration).session(sessionId))
+    return
+  }
+
+  if (path === COLLABORATION_SESSIONS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await requireCollaboration(collaboration).sessions())
+    return
+  }
+
+  if (path === COLLABORATION_BLOCKED_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, requireCollaboration(collaboration).blocked())
+    return
+  }
+
+  if (path === COLLABORATION_DELIVER_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    writeJson(res, 200, await requireCollaboration(collaboration).deliver(await readJsonBody(req, 512 * 1024)))
+    return
+  }
+
+  if (path === COLLABORATION_HOLD_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    writeJson(res, 200, await requireCollaboration(collaboration).hold(await readJsonBody(req)))
+    return
+  }
+
+  if (path === COLLABORATION_RESUME_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    writeJson(res, 200, await requireCollaboration(collaboration).resume(await readJsonBody(req)))
+    return
+  }
+
+  if (path === COLLABORATION_CONFLICT_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    writeJson(res, 200, await requireCollaboration(collaboration).conflict(await readJsonBody(req)))
+    return
+  }
+
   if (path === WENCAI_ASSISTANT_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     if (assistant === undefined) {
@@ -403,6 +481,14 @@ function writeAssistantUnavailable(res: ServerResponse, detail: string): void {
   writeError(res, 503, 'assistant-unavailable', `页面助手包不可用：${detail}`, {
     nextStep: '重新安装 DailyScreen 插件（确认发行包内含 resources/page-assistant）后重试',
   })
+}
+
+/** 协作 Adapter 未挂载（插件被裁剪或宿主上下文缺 tools）时的可诊断 503。 */
+function requireCollaboration(adapter: CollaborationAdapter | undefined): CollaborationAdapter {
+  if (adapter === undefined) {
+    throw new HttpError(503, 'collaboration-unavailable', '协作 Adapter 未装载；请在插件管理中重新启用 DailyScreen 后重试')
+  }
+  return adapter
 }
 
 function detailOf(error: unknown): string {

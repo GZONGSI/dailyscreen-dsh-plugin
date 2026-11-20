@@ -389,3 +389,146 @@
   .dailyscreen-workbench .ds-wencai-carrier,
   .dailyscreen-workbench .ds-wencai-carrier webview { min-height: 380px; height: 380px; }
 }
+
+/* 协作（工单 05）：交给会话对话框、协作面板、会话与控制行、冲突卡。
+   窄面板（约 380px）下按钮换行、正文换行，不横向溢出。 */
+.dailyscreen-workbench .ds-collab-dialog,
+.dailyscreen-workbench .ds-collab-panel {
+  box-sizing: border-box;
+  width: min(680px, calc(100% - 24px));
+  max-height: 84vh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--ds-border);
+  border-radius: 14px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+.dailyscreen-workbench .ds-collab-dialog::backdrop,
+.dailyscreen-workbench .ds-collab-panel::backdrop { background: rgba(0, 0, 0, .32); }
+.dailyscreen-workbench .ds-collab-title { margin: 0; font-size: 18px; }
+.dailyscreen-workbench .ds-collab-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 14px;
+}
+.dailyscreen-workbench .ds-collab-field input,
+.dailyscreen-workbench .ds-collab-field select {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  font: inherit;
+}
+.dailyscreen-workbench .ds-collab-targets { max-height: min(320px, 36vh); overflow: auto; }
+.dailyscreen-workbench .ds-collab-target {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  white-space: normal;
+}
+.dailyscreen-workbench .ds-collab-target-title { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-target-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ds-muted);
+}
+.dailyscreen-workbench .ds-collab-target-meta > span { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-securities { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-draft {
+  margin: 0;
+  padding: 10px;
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--ds-border);
+  border-radius: 9px;
+  background: var(--ds-hover);
+  color: var(--ds-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dailyscreen-workbench .ds-collab-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.dailyscreen-workbench .ds-collab-result > span { min-width: 0; overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-session,
+.dailyscreen-workbench .ds-collab-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+}
+.dailyscreen-workbench .ds-collab-conflict { border-color: var(--ds-warn); }
+.dailyscreen-workbench .ds-collab-session > div,
+.dailyscreen-workbench .ds-collab-conflict > span { min-width: 0; }
+.dailyscreen-workbench .ds-collab-name { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ds-muted);
+}
+.dailyscreen-workbench .ds-collab-meta > span { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.dailyscreen-workbench .ds-collab-write > span { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-collab-choices { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.dailyscreen-workbench .ds-collab-choices button { max-width: 100%; white-space: normal; }
+/* 人工写入撞上在途 Agent 写入：固定在视口右下，不挡住工作台主操作区。 */
+.dailyscreen-workbench .ds-collab-toast {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  z-index: 60;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(440px, calc(100% - 24px));
+  padding: 12px;
+  border: 1px solid var(--ds-error);
+  border-radius: 12px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
+}
+.dailyscreen-workbench .ds-collab-blocked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.dailyscreen-workbench .ds-collab-blocked-reason { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .dailyscreen-workbench .ds-collab-dialog,
+  .dailyscreen-workbench .ds-collab-panel { width: calc(100% - 16px); padding: 12px; }
+  .dailyscreen-workbench .ds-collab-choices button { width: 100%; }
+  .dailyscreen-workbench .ds-collab-toast { inset-inline: 8px; width: auto; }
+}

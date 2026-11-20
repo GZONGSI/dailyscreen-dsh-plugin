@@ -17,9 +17,16 @@ import type {
   ObservationView,
 } from '../contracts/api.ts'
 import { MAX_GROUP_NAME } from '../contracts/api.ts'
+import {
+  MAX_SCOPE_SECURITIES,
+  type CollaborationScope,
+  type ScopeFilters,
+  type ScopeSecurity,
+} from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
+import { DeliverToSessionButton, DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
@@ -38,6 +45,8 @@ export interface ObservationWorkspaceProps {
   active: boolean
   /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
   refreshToken?: number
+  /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
+  factsToken?: number
   /** 详情里的「去归类/重新归类」已完成定位，切到候选工作区。 */
   onOpenCandidate: (securityId: string) => void
 }
@@ -58,6 +67,17 @@ function sortDirection(current: ObservationSort, column: 'joined' | 'name' | 'co
   if (column === 'joined') return current === 'joined' ? 'desc' : current === 'joined_asc' ? 'asc' : null
   if (column === 'name') return current === 'name' ? 'asc' : current === 'name_desc' ? 'desc' : null
   return current === 'code' ? 'asc' : current === 'code_desc' ? 'desc' : null
+}
+
+/** 观察来源的已应用条件：有当前组才带 groupId，没有就不传（不伪造关系筛选）。 */
+function observationDeliveryFilters(
+  groupId: string | null,
+  sort: ObservationSort | null,
+): ScopeFilters {
+  return {
+    ...(groupId === null ? {} : { groupId }),
+    ...(sort === null ? {} : { sort }),
+  }
 }
 
 interface PendingClassify {
@@ -95,6 +115,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [pendingGroup, setPendingGroup] = React.useState<PendingCommand | null>(null)
   const [pendingClassify, setPendingClassify] = React.useState<PendingClassify | null>(null)
   const [pendingOpen, setPendingOpen] = React.useState<PendingOpen | null>(null)
+  const [groupScope, setGroupScope] = React.useState<CollaborationScope | null>(null)
+  const [collecting, setCollecting] = React.useState(false)
 
   const viewRef = React.useRef<ObservationView | null>(null)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
@@ -103,6 +125,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const readSeq = React.useRef(0)
   const detailSeq = React.useRef(0)
   const writeRef = React.useRef(false)
+  const collectingRef = React.useRef(false)
   const opened = React.useRef(0)
 
   const applyView = React.useCallback((next: ObservationView) => {
@@ -170,7 +193,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       revealDetail()
     }
     void load()
-  }, [props.active, props.refreshToken, load, revealDetail])
+  }, [props.active, props.refreshToken, props.factsToken, load, revealDetail])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -392,6 +415,61 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }
 
+  /**
+   * 把当前观察范围（当前组或全部观察股票）整理成一次交付。
+   * 只读分页，不写浏览位置；超过契约上限时明确拒绝而不是截断。
+   */
+  const collectGroupScope = async (): Promise<void> => {
+    const current = viewRef.current
+    if (current === null || collectingRef.current || busy || pendingView !== null) return
+    collectingRef.current = true
+    setCollecting(true)
+    setError(null)
+    try {
+      const securities: ScopeSecurity[] = []
+      let offset = 0
+      let total = current.filteredTotal
+      for (;;) {
+        const page = offset === 0 ? current : await api.fetchObservationView(offset)
+        if (page.state.groupId !== current.state.groupId) {
+          setError('观察视图的当前分组已经变化，请刷新后重新发起交付。')
+          return
+        }
+        total = page.filteredTotal
+        for (const stock of page.stocks) {
+          securities.push({ securityId: stock.securityId, code: stock.code, name: stock.name })
+        }
+        if (securities.length > MAX_SCOPE_SECURITIES) {
+          setError(`当前观察范围超过 ${MAX_SCOPE_SECURITIES} 只，请切到具体的观察组或缩小范围后再交付。`)
+          return
+        }
+        offset += page.stocks.length
+        if (page.stocks.length === 0 || offset >= total) break
+      }
+      if (securities.length === 0) {
+        setError('当前观察列表没有可交付的证券。')
+        return
+      }
+      const group = (viewRef.current?.groups ?? []).find((item) => item.groupId === current.state.groupId) ?? null
+      const filters = observationDeliveryFilters(current.state.groupId, current.state.sort)
+      if (current.state.groupId === null) {
+        setGroupScope(securitiesScope(`观察列表 ${securities.length} 只`, securities, filters))
+      } else {
+        setGroupScope(observationGroupScope(
+          group === null ? `观察组 ${current.state.groupId}` : `观察组 ${group.name}`,
+          securities,
+          current.state.groupId,
+          filters,
+        ))
+      }
+    } catch (cause) {
+      setError(messageOf(cause))
+    } finally {
+      collectingRef.current = false
+      setCollecting(false)
+    }
+  }
+
   const backToList = (): void => {
     setDetailOpen(false)
     setExpanded(false)
@@ -557,6 +635,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       打开当前观察证券
                     </button>
                   ) : null}
+                  <button type="button" style={button(false)}
+                    disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
+                    title={selectedGroup === null
+                      ? '把当前观察列表的全部股票固定为交付范围'
+                      : `把观察组「${selectedGroup.name}」的成员固定为交付范围`}
+                    onClick={() => void collectGroupScope()}>
+                    {collecting ? '正在整理观察范围…' : '把当前观察范围交给会话'}
+                  </button>
                 </div>
                 {view !== null && view.filteredTotal > view.limit ? (
                   <div style={row}>
@@ -676,11 +762,25 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   }
                 }}
                 onClassify={() => void classify()}
+                deliverFilters={observationDeliveryFilters(
+                  view?.state.groupId ?? null,
+                  view?.state.sort ?? null,
+                )}
+                onDelivered={() => load(false)}
               />
             )
           ) : null}
         </div>
       </div>
+
+      {groupScope === null ? null : (
+        <DeliverToSessionDialog
+          scope={groupScope}
+          source="observation-list"
+          onClose={() => setGroupScope(null)}
+          onDelivered={() => load(false)}
+        />
+      )}
 
       {deleting === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>

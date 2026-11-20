@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.4.0-wencai.3`，78 文件，SHA-256 `40abfdb849908833ddd30a23e33474047593c1b54801bc838ba7a7694178beec` |
-| 测试 | 89 项 Node、266 项 Python |
+| 插件包 | `0.5.0-collab.1`，83 文件，SHA-256 `30d580cf21f940a2e29bdadb7b74246a9e4236ad27255114275ce18b679570a9` |
+| 测试 | 129 项 Node、323 项 Python（含工单 05 协作用例与草稿正文跨语言夹具） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -207,17 +207,41 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/statistics`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回，统计日期范围由用户显式提交，失败与缺数据都保留原结果。
 - **边界**：自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的读回留给 08。候选/观察列表不新增行情列，避免把行情混进筛选、排序和业务状态。
 
+## Agent 协作、手动挂起与冲突裁决（工单 05）
+
+业务写入仍走 02 的 Core 命令；本票补的是「哪条原生输入、按什么固定范围、由谁执行」的接线，以及人机相撞时的收尾。
+
+- **交给会话（三个入口）**：个股详情（`kind:'security'`）、候选批量选区（`kind:'securities'`）、观察工作区当前组/全部（`kind:'observation-group'` 或 `securities`）。对话框列出目标 Session（优先 `ctx.sessions.list` 快照，`GET /collaboration/sessions` 兜底，都没有时允许手填）并显示 `describeScope`、来源与已应用条件；确认后 `POST /collaboration/deliver`，Core 生成 `deliveryId`/`token`/`draftText`（同一段正文由 TS `buildDeliveryDraft` 与 Python `build_delivery_draft` 逐字符一致，夹具是 `tests/fixtures/collaboration-draft.json`）。
+- **草稿预填**：浏览器 `ctx.sessions.retain(id, {source:'dailyscreen.delivery'})` → `await ref.ready` → `ctx.conversation.input.requestDraftInitialization(binding, {prompt, whenDraftExists})` → `ctx.uiWorkspace.openSession(id)`。结果分 `applied` / `preserved` / `blocked` / `unavailable`（缺宿主服务）/ `failed`；只有 `applied` 才说「已填入目标会话草稿」，其余给出可复制正文与下一步。**关联或打开草稿本身不授予写入**：原生发送后这条输入才固定依据。
+- **固定输入依据**：用户发送后，Host 在 `agent/inbox/inserted`（非等待通知）解析正文里的 `dsi_<16 hex>` 标记并调 Core `collaboration.input.bind`；真正的闸门是 `agent/pre-step`（waterfall）：带标记的消息必须等绑定落库才放行，未就绪/找不到关联就 `{kind:'reject'}` 并在 `GET /collaboration/blocked` 留下可定位记录。不带标记的消息**不获得也不沿用**领域授权（同一 turn 后续工具循环的空消息步骤保留本 turn 已固定的 input，避免多步调用被误杀）。`pre-step` reject 会结算已领取消息，所以它只当安全网，不当暂停。
+- **领域工具与 Skills**：`dailyscreen_read`（scope/candidate/queue/observation/notes/search/receipt）、`dailyscreen_decide`（later/dismiss/reclassify/cleanup/observe/skip/leave）、`dailyscreen_note`（create/update/delete）。root ctx 注册 + `when({agent})` 内存白名单 → 普通 Session 与未登记子会话看不到工具。参数是原生 JSON Schema，`output` 必填。Actor 由 Host 从真实调用填入（`sessionId`/`inputId`/`toolCallId`），Core 不接受模型自报；工具返回 `{requestId,status,receipt,result}`，失败返回 `{error:{code,message,nextStep}}`。方法说明随包分发在 `skills/dailyscreen-collaboration/SKILL.md`，关联建立时用 `agent.ctx.skills.register` 注册；宿主没有 `skills` 服务时降级（工具仍可用，日志说明原因）。
+- **写入门控与回执**：领域写入前 Core `collaboration.write.begin`（外层 requestId 是 `write.begin:<领域id>`，两者不能相同），核对会话已关联、未挂起、输入依据存在、对象都在固定范围内（一次交付最多 500 只），结束后 `collaboration.write.settle` 记真实结果。同 `requestId` 重放只产生一次效果；越界是 `out-of-scope`，挂起是 `session-held`。
+- **手动挂起与显式继续**：Core 先持久 `held`，Host 再上原生控制——`agent.cancel({kind:'user'}, {keepInbox:true})` → `await agent.whenIdle()` → `agent.runMaintenance(signal => 占位 Promise)`，后续输入留在原生 inbox；`maintenance` 期间公共 `status` 仍是 `idle`，只用 Adapter 自己的标记判断。继续时 Core `collaboration.resume` 再 resolve 占位，队列按宿主实际状态继续。重启/重载后从 Core 回填关联与挂起（`restore()` 在 worker 就绪、`agent/created`、协作面板读取时触发）。
+- **冲突裁决**：人工 `/execute` 撞上同对象在途 Agent 写入时，Core 登记 pending 冲突并返回 `status:'conflict'`（**没有回执、没有提交**）；浏览器把它显示为一条「没有提交、已在协作面板登记」的提示并提供打开面板，不会自动重试。工作台「协作」面板给两个选择：`Agent 优先，继续任务` 撤销这次待提交人工请求；`人工优先，暂停任务` 先把冲突置 `awaiting-agent` 并挂起相关会话，等写入结算后由浏览器轮询 `POST /collaboration/conflict {action:'commit'}`，Core 重新读取最新事实、刷新过期 `expectedRevision`/`expectedGroups`，**经同一命令实现**提交人工动作并保留真实回执。未结算返回 409 `agent-still-writing`；已提交事实不回滚。
+- **子代理**：`subagent/start` 登记父子（`runId/provider/parentSessionId/child/id/local`），子会话范围取父输入的子集，回执保留实际执行者；未登记的会话即使继承历史也没有范围。外部 ACP/SDK provider 只登记关系，不宣称已支持领域工具。
+- **读取入口**：`GET /collaboration/overview`、`/collaboration/session?sessionId=`、`/collaboration/sessions`、`/collaboration/blocked`（最近被 `pre-step` 拦下的执行及原因，内存诊断，重启清空）；`collaboration.overview/session/input/conflicts` 四个 Core 读取。错误码映射：`out-of-scope/input-missing/input-not-ready/token-mismatch`→400，`session-held/write-conflict-pending/conflict-state/agent-still-writing`→409，`session-not-linked/delivery-not-found/conflict-not-found`→404。
+
+验证入口：`pnpm run pack:plugin` 后用 `node scripts/isolated-host.mjs verify` 跑隔离 Web 宿主（协作断言在 `scripts/lib/collaboration-check.mjs`）。Core 规则用 `python -m unittest discover -s python/tests`（含 `test_collaboration_*`），Host/Client 用 `pnpm test` 与 `pnpm run typecheck`。
+
+隔离 Web 宿主上实测到的协作事实（`0.2.2-rc.5`，证据在 `.local/acceptance/05/`）：
+
+- 交付发送 → Core 输入依据落库 **21ms**；`resume` 返回到被挂起的消息被原生领取（`turn/start`）**222ms**。
+- 挂起期间消息进入原生 inbox（`agent/inbox/spliced`）后 2.5s 内没有 `turn/start`；`hold` 返回 `native.held=true`，`resume` 返回 `held=false` 后才有真实结算。
+- 原生 UI 的自动化入口：`button[aria-label="新建会话"]` 建会话、`[data-conversation-session]` 读 sessionId、`[data-composer-seat] [data-composer-input="true"]` 是 Lexical composer（聚焦后 CDP `Input.insertText` + `Input.dispatchKeyEvent` Enter 发送）；页头诊断按钮用 `.ds-diagnostics-trigger`（「协作」按钮也在 `.ds-tools` 里，不能按位置取）。
+- 隔离 profile 没有模型凭据，原生 turn 在模型请求处以 `MISSING_CREDENTIAL` 失败；工具声明/调用、Skills 的模型可见性、真实冲突裁决与子代理实测因此不在本轮覆盖内（见工单 05）。
+
+
 ## 验证覆盖
 
 两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（89 项）、Python unittest（266 项）通过。
+- `pnpm run typecheck`、`pnpm test`（129 项）、`python -m unittest discover -s python/tests`（323 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用。最近一次完整核对使用 `0.4.0-wencai.1` 的代码包。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，本次使用独立测试数据。
-- 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)。
+- 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
-`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04。
+`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05。
 
 重复运行 `host:verify` 必须从空的 `.local/dev-rework/data` 开始，否则历史批次、候选处理记录和草稿会让断言失败；`desktop:verify` 用 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 指定干净目录。核对脚本只装 `pack:plugin` 的 tarball；失败时先看脚本日志里的第一处断言，不要用旧数据重跑掩盖问题。
 
@@ -241,6 +265,9 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
+- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）；**真实模型调用未覆盖**：隔离 profile 没有模型凭据，原生 turn 在模型请求处失败，因此 `dailyscreen_*` 工具的模型侧声明与调用、Skills 对模型可见、真实 Agent 在途写入与冲突裁决、正式子代理继承范围都只有 Core/Node 单测与本机探针证据。Electron 侧的协作入口只核到官方桌面宿主进程与浏览器页面，窗口内真实点击待 08/下一轮。
+- **浏览器侧的草稿预填路径未在真实宿主验证**：隔离核对是直接把 `/collaboration/deliver` 返回的 `draftText` 输入原生 composer，再由用户式发送触发绑定；`ctx.sessions.retain → requestDraftInitialization → openSession` 这一段（第三方 client 半体能否拿到 `conversation.input` 与导航服务）只有渲染冒烟与静态核对，需要在真实 Window/Web 里点一次「交给会话」确认草稿真的出现、`preserved`/`blocked` 分支如实呈现。
+- 挂起在重启后维持只有 Core 与 Host 单测覆盖；宿主层未做「挂起→重启宿主→继续」的实测。原生 UI 在挂起期间没有可见的「排队」提示，队列事实要从原生日志或会话投影确认。
 - 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。
 - 自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的行情读回留给 08。
 - Electron `userData`/单实例锁隔离和干净机器安装不在本轮；`dsh://` 关联只做只读核对，不修改。

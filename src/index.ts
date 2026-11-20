@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 import { API_PREFIX, PLUGIN_ID } from './contracts/api.ts'
 import { createAssistantPackage } from './host/assistant-package.ts'
+import { CollaborationAdapter } from './host/collaboration.ts'
 import { createApiHandler } from './host/routes.ts'
 import { PluginRuntime, type PluginConfig } from './host/runtime.ts'
 import type { SubprocessService } from './host/subprocess.ts'
@@ -35,7 +36,8 @@ interface HostContext {
   webServer: WebServerService
   subprocess: SubprocessService
   effect(callback: () => () => void, label?: string): unknown
-  get(name: 'connection'): ConnectionService | undefined
+  get?(name: string): unknown
+  on?(event: string, listener: (...args: never[]) => unknown): unknown
 }
 
 /** 需要的宿主服务；缺任何一个插件都不会被启用。 */
@@ -78,17 +80,41 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
   ctx.effect(() => {
     // 页面助手包随包分发；缺文件时只在访问相应路由时给出可诊断的失败。
     const assistant = createAssistantPackage(pluginRoot)
+    // 协作 Adapter 的 Core 面：全部走 runtime 的懒启动与错误码，不绕开 worker 生命周期。
+    const collaboration = new CollaborationAdapter({
+      pluginRoot,
+      core: {
+        read: (kind, input) => runtime.read(kind, input),
+        execute: (input) => runtime.command(input),
+        receipt: async (requestId) => {
+          const found = await runtime.receipt(requestId)
+          return { receipt: found.receipt, result: found.result }
+        },
+      },
+      log: (line) => {
+        // 监听器与工具里的失败必须可定位；写到 stderr，绝不产生未处理拒绝。
+        console.error(`[dailyscreen:collaboration] ${line}`)
+      },
+    })
+    collaboration.start(ctx)
     const handler = createApiHandler(runtime, (req) => {
       // connection 可以晚于插件装载，按请求读取服务，未就绪时拒绝调用。
-      const connection = ctx.get('connection')
+      const connection = typeof ctx.get === 'function'
+        ? ctx.get('connection') as ConnectionService | undefined
+        : undefined
       return connection == null ? 503 : connection.requestRejection(req)
-    }, assistant)
+    }, assistant, collaboration)
     const registration = ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, handler })
     // 自动补取启用时，插件加载即准备并启动 worker；关闭时不占用进程。
-    void runtime.startForAutoUpdate()
+    void runtime.startForAutoUpdate().then(() => {
+      // 生产包启用自动补取：worker 就绪后从 Core 恢复已关联会话与持久挂起。
+      // 自动补取关闭时保持懒启动，等首个 agent/created 或协作面板读取再恢复。
+      if (runtime.workerReady) void collaboration.restore()
+    })
     return () => {
       if (typeof registration === 'function') registration()
       else if (registration !== undefined && typeof registration.dispose === 'function') registration.dispose()
+      collaboration.dispose()
       void runtime.dispose()
     }
   }, 'dailyscreen:api')

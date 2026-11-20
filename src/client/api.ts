@@ -34,19 +34,40 @@ import {
   type StagingResponse,
   type StatusPayload,
 } from '../contracts/api.ts'
+import {
+  COLLABORATION_ERRORS,
+  type BlockedExecution,
+  type BlockedExecutionsResult,
+  type CollaborationConflict,
+  type CollaborationConflictResult,
+  type CollaborationDeliverResult,
+  type CollaborationHoldResult,
+  type CollaborationOverview,
+  type CollaborationSession,
+  type CollaborationSessionsResult,
+  type CollaborationTargetSession,
+  type ConflictChoice,
+  type DeliveryRequest,
+  type DomainReceiptEnvelope,
+  type NativeHoldOutcome,
+} from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import { WENCAI_ASSISTANT_BASE, type WencaiAssistantDescriptor } from '../contracts/wencai.ts'
+import { noteWriteConflict } from './write-conflict.ts'
 
 /** 一次调用失败；`status === 0` 表示连响应都没拿到（结果未知）。 */
 export class ApiFailure extends Error {
   readonly status: number
   readonly code: string
+  /** `write-conflict-pending` 时携带待裁决的冲突对象，供工作台提示与跳转。 */
+  readonly conflict?: CollaborationConflict
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, conflict?: CollaborationConflict) {
     super(message)
     this.name = 'ApiFailure'
     this.status = status
     this.code = code
+    this.conflict = conflict
   }
 
   /**
@@ -102,7 +123,32 @@ export async function execute(requestId: string, command: Command): Promise<Exec
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ requestId, command }),
   })
-  return readJson<ExecuteResponse>(response, '/execute')
+  const body = await readJson<ExecuteResponse>(response, '/execute')
+  // 冲突不是传输失败：HTTP 200，但原请求未提交、没有回执。转成明确拒绝，
+  // 让调用方展示原因且不自动重试；协作面板负责后续裁决。
+  if (body?.status === 'conflict') {
+    const conflict = readExecuteConflict(body.conflict)
+    const object = conflict === null ? '同对象' : `${conflict.objectKind} ${conflict.objectId}`
+    const message = `这次人工写入没有提交（${object}）：同对象仍有在途 Agent 写入，已在「协作」面板登记，等待你选择谁先做；本次请求不会自动重试。`
+    noteWriteConflict({ message, conflict })
+    throw new ApiFailure(409, COLLABORATION_ERRORS.conflictPending, message, conflict ?? undefined)
+  }
+  return body
+}
+
+/** 只接受带身份与状态的冲突对象；形状不对时退化为通用提示。 */
+function readExecuteConflict(value: unknown): CollaborationConflict | null {
+  if (typeof value !== 'object' || value === null) return null
+  const row = value as Partial<CollaborationConflict>
+  if (
+    typeof row.conflictId !== 'string' ||
+    typeof row.state !== 'string' ||
+    typeof row.objectKind !== 'string' ||
+    typeof row.objectId !== 'string'
+  ) {
+    return null
+  }
+  return row as CollaborationConflict
 }
 
 /** 按 requestId 读回执；没有回执时返回 null。 */
@@ -362,4 +408,206 @@ export function readCandidateCleanup(result: JsonObject): CandidateCleanupResult
     throw new ApiFailure(0, 'invalid-result', '清理结果的结构不完整，请刷新后用原 requestId 读回')
   }
   return candidate
+}
+
+// --- 协作（工单 05） -----------------------------------------------------
+
+/** 会话选择列表：优先读宿主目录；拿不到时由响应里的原因说明下一步。 */
+export async function fetchCollaborationSessions(): Promise<CollaborationSessionsResult> {
+  const body = await readJson<CollaborationSessionsResult>(
+    await request('/collaboration/sessions'),
+    '/collaboration/sessions',
+  )
+  if (!Array.isArray(body?.items)) {
+    throw new ApiFailure(0, 'invalid-result', '会话列表的结构不完整，请重新读取')
+  }
+  return {
+    items: body.items.flatMap(readTargetSession),
+    ...(typeof body.reason === 'string' && body.reason !== '' ? { reason: body.reason } : {}),
+  }
+}
+
+function readTargetSession(value: unknown): CollaborationTargetSession[] {
+  if (typeof value !== 'object' || value === null) return []
+  const row = value as Partial<CollaborationTargetSession>
+  if (typeof row.sessionId !== 'string' || row.sessionId === '') return []
+  return [{
+    sessionId: row.sessionId,
+    title: typeof row.title === 'string' && row.title !== '' ? row.title : null,
+    updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : null,
+    live: row.live === true,
+    linked: row.linked === true,
+    held: row.held === true,
+  }]
+}
+
+/** 已关联会话、在途写入与待裁决冲突的工作台投影。 */
+export async function fetchCollaborationOverview(): Promise<CollaborationOverview> {
+  const body = await readJson<CollaborationOverview>(
+    await request('/collaboration/overview'),
+    '/collaboration/overview',
+  )
+  if (
+    !Array.isArray(body?.sessions) ||
+    !Array.isArray(body?.conflicts) ||
+    !Array.isArray(body?.writes)
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '协作状态的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 登记一次对象交付；草稿正文由 Host 生成，浏览器负责把它填进原生草稿。 */
+export async function deliverToSession(input: DeliveryRequest): Promise<CollaborationDeliverResult> {
+  const body = await readJson<CollaborationDeliverResult>(
+    await request('/collaboration/deliver', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    '/collaboration/deliver',
+  )
+  const draftText = typeof body?.draftText === 'string' && body.draftText !== ''
+    ? body.draftText
+    : body?.delivery?.draftText
+  if (
+    typeof draftText !== 'string' || draftText === '' ||
+    typeof body?.delivery?.sessionId !== 'string' ||
+    typeof body?.session?.sessionId !== 'string'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '交付结果的结构不完整；交付可能已登记，请在协作面板核对')
+  }
+  return { delivery: body.delivery, session: body.session, draftText }
+}
+
+/** 手动挂起：Core 保留 `held`，Host 再让原生队列停在这个会话。 */
+export async function holdCollaborationSession(sessionId: string, reason: string): Promise<CollaborationHoldResult> {
+  return readHoldResult(await request('/collaboration/hold', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId, reason }),
+  }), '/collaboration/hold')
+}
+
+/** 显式继续：解除 `held`，原生队列按宿主实际状态处理。 */
+export async function resumeCollaborationSession(sessionId: string): Promise<CollaborationHoldResult> {
+  return readHoldResult(await request('/collaboration/resume', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  }), '/collaboration/resume')
+}
+
+async function readHoldResult(response: Response, path: string): Promise<CollaborationHoldResult> {
+  const body = await readJson<CollaborationHoldResult>(response, path)
+  if (typeof body?.session?.sessionId !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '挂起结果的结构不完整，请重新读取协作状态')
+  }
+  const native = readNativeHold(body.native)
+  return native === undefined ? { session: body.session } : { session: body.session, native }
+}
+
+function readNativeHold(value: unknown): NativeHoldOutcome | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as { held?: unknown; reason?: unknown }
+  if (typeof record.held !== 'boolean') return undefined
+  return {
+    held: record.held,
+    ...(typeof record.reason === 'string' && record.reason !== '' ? { reason: record.reason } : {}),
+  }
+}
+
+/** 登记冲突裁决；选择人工优先时返回仍需等待的在途写入，或在无在途时直接收尾。 */
+export async function chooseCollaborationConflict(
+  conflictId: string,
+  choice: ConflictChoice,
+): Promise<CollaborationConflictResult> {
+  const body = await readJson<CollaborationConflictResult>(
+    await request('/collaboration/conflict', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'choose', conflictId, choice }),
+    }),
+    '/collaboration/conflict',
+  )
+  if (typeof body?.conflict?.conflictId !== 'string' || typeof body?.conflict?.state !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '冲突裁决结果的结构不完整，请刷新协作状态核对')
+  }
+  const receipt = readReceiptEnvelope(body.receipt)
+  return {
+    conflict: body.conflict,
+    inflight: Array.isArray(body.inflight) ? body.inflight : [],
+    session: readConflictSession(body.session),
+    ...(receipt === undefined ? {} : { receipt }),
+  }
+}
+
+function readConflictSession(value: unknown): CollaborationSession | null {
+  if (typeof value !== 'object' || value === null) return null
+  const row = value as Partial<CollaborationSession>
+  return typeof row.sessionId === 'string' ? row as CollaborationSession : null
+}
+
+function readReceiptEnvelope(value: unknown): DomainReceiptEnvelope | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as { requestId?: unknown; status?: unknown; receipt?: unknown; result?: unknown }
+  if (typeof record.requestId !== 'string' || typeof record.status !== 'string') return undefined
+  return {
+    requestId: record.requestId,
+    status: record.status,
+    receipt: typeof record.receipt === 'object' && record.receipt !== null
+      ? record.receipt as Record<string, unknown>
+      : {},
+    result: typeof record.result === 'object' && record.result !== null
+      ? record.result as Record<string, unknown>
+      : {},
+  }
+}
+
+/** 结算后按最新事实提交人工动作；在途未结算时服务端返回 409 `agent-still-writing`。 */
+export async function commitCollaborationConflict(conflictId: string): Promise<CollaborationConflictResult> {
+  const body = await readJson<CollaborationConflictResult>(
+    await request('/collaboration/conflict', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'commit', conflictId }),
+    }),
+    '/collaboration/conflict',
+  )
+  if (typeof body?.conflict?.conflictId !== 'string' || typeof body?.session?.sessionId !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '人工提交结果的结构不完整，请刷新协作状态核对')
+  }
+  const receipt = readReceiptEnvelope(body.receipt)
+  return {
+    conflict: body.conflict,
+    inflight: Array.isArray(body.inflight) ? body.inflight : [],
+    session: body.session,
+    ...(receipt === undefined ? {} : { receipt }),
+  }
+}
+
+/** 最近被 `pre-step` 拦下的执行：只做诊断，不影响其它协作区域。 */
+export async function fetchCollaborationBlocked(): Promise<BlockedExecutionsResult> {
+  const body = await readJson<BlockedExecutionsResult>(
+    await request('/collaboration/blocked'),
+    '/collaboration/blocked',
+  )
+  if (!Array.isArray(body?.blocked)) {
+    throw new ApiFailure(0, 'invalid-result', '被拦下的执行列表结构不完整，请重新读取')
+  }
+  return { blocked: body.blocked.flatMap(readBlockedExecution) }
+}
+
+function readBlockedExecution(value: unknown): BlockedExecution[] {
+  if (typeof value !== 'object' || value === null) return []
+  const row = value as Partial<BlockedExecution>
+  if (typeof row.sessionId !== 'string' || typeof row.reason !== 'string') return []
+  return [{
+    sessionId: row.sessionId,
+    messageIds: Array.isArray(row.messageIds)
+      ? row.messageIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    reason: row.reason,
+    at: typeof row.at === 'string' ? row.at : '',
+  }]
 }

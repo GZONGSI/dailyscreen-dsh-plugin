@@ -8,8 +8,10 @@
 import * as React from 'react'
 
 import { API_PREFIX, MAX_SEARCH_CHARS, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
+import type { CollaborationOverview } from '../contracts/collaboration.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
+import { CollaborationConflictToast, CollaborationPanel, installCollaborationClient, subscribeCollaborationPanelOpen } from './collaboration.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
@@ -49,6 +51,14 @@ interface ClientContext {
 /** 侧栏条目与它打开的主面板共用同一个 id。 */
 const PANEL_ID = 'dailyscreen'
 
+/**
+ * Agent 写入后的协作事实轮询间隔。工作台面板挂载且浏览器可见时每 20 秒读一次
+ * `/collaboration/overview`；只有计数或关联会话的交付/输入数变化才回读工作区。
+ * 没有采用「最近 5 分钟有活动才轮询」的折中：overview 是轻量投影，保持轮询能让
+ * Agent 刚写入的事实及时出现，同时读取不影响人工浏览位置。
+ */
+const COLLABORATION_POLL_MS = 20_000
+
 /** 侧栏的全局面板图标槽位（list，id 与主面板 key 对应）。 */
 const SIDEBAR_SLOT = 'sidebar.panellist'
 
@@ -70,6 +80,25 @@ interface CallRecord {
   echo: string
 }
 
+/** 协作事实的可比较读数：冲突/在途数量与每个关联会话的交付/输入计数。 */
+function collaborationFactsSignature(overview: CollaborationOverview): string {
+  const sessions = overview.sessions
+    .map((session) => [
+      session.sessionId,
+      session.inputCount,
+      session.deliveryCount,
+      session.hold.state,
+      session.inflightWrites,
+      session.pendingConflicts,
+    ].join(':'))
+    .sort()
+  return JSON.stringify({
+    conflicts: overview.conflicts.length,
+    writes: overview.writes.length,
+    sessions,
+  })
+}
+
 /** 一套导航与查找服务三个独立滚动的业务页。 */
 function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefined }): React.ReactElement {
   const prefillBlocked = React.useRef(false)
@@ -81,6 +110,10 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
   const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS, 'import'))
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
+  // 协作操作（交付/挂起/冲突收尾）只回读业务事实，不推进人工浏览位置。
+  const [candidateFacts, setCandidateFacts] = React.useState(0)
+  const [observationFacts, setObservationFacts] = React.useState(0)
+  const [collabOpen, setCollabOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   const [query, setQuery] = React.useState('')
@@ -117,6 +150,43 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
     alive.current = true
     return () => {
       alive.current = false
+    }
+  }, [])
+
+  // 人工写入撞上在途 Agent 写入时，API 层会记下提示；顶部提示条的按钮统一打开协作面板。
+  React.useEffect(() => subscribeCollaborationPanelOpen(() => setCollabOpen(true)), [])
+
+  // 有界轮询协作事实：面板挂载且浏览器可见时每 20 秒一次；关闭面板（卸载）或切走
+  // 页签（visibility）即停止。只有读数变化才递增工作区 factsToken，读取本身不推进游标。
+  React.useEffect(() => {
+    let disposed = false
+    let timer: number | undefined
+    let previous: string | null = null
+    const tick = async (): Promise<void> => {
+      if (document.visibilityState !== 'visible') return
+      // 宿主把工作台切走后可能只是隐藏而不卸载；隐藏时不再打扰 Host。
+      if (workbench.current === null || workbench.current.offsetParent === null) return
+      try {
+        const overview = await api.fetchCollaborationOverview()
+        if (disposed) return
+        const signature = collaborationFactsSignature(overview)
+        const changed = previous !== null && previous !== signature
+        previous = signature
+        if (changed) {
+          setCandidateFacts((value) => value + 1)
+          setObservationFacts((value) => value + 1)
+        }
+      } catch {
+        // Host 协作路由尚未装载或暂不可用时静默跳过；主动打开协作面板会看到可诊断错误。
+      }
+    }
+    void tick()
+    timer = window.setInterval(() => {
+      void tick()
+    }, COLLABORATION_POLL_MS)
+    return () => {
+      disposed = true
+      if (timer !== undefined) window.clearInterval(timer)
     }
   }, [])
 
@@ -314,7 +384,10 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
               </svg>
             </button>
           ) : null}
-          <button type="button" aria-haspopup="dialog" className={needsAttention ? 'ds-status-issue' : undefined}
+          <button type="button" aria-haspopup="dialog" onClick={() => setCollabOpen(true)}>
+            协作
+          </button>
+          <button type="button" aria-haspopup="dialog" className={needsAttention ? 'ds-diagnostics-trigger ds-status-issue' : 'ds-diagnostics-trigger'}
             onClick={() => diagnostics.current?.showModal()}>
             {needsAttention ? '查看运行状态' : '运行与诊断'}
           </button>
@@ -378,6 +451,7 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
         <CandidateWorkspace
           active={tab === 'queue'}
           refreshToken={candidateEpoch}
+          factsToken={candidateFacts}
           onGoImport={() => setTab('import')}
         />
       </WorkspacePage>
@@ -385,6 +459,7 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
         <ObservationWorkspace
           active={tab === 'observation'}
           refreshToken={observationEpoch}
+          factsToken={observationFacts}
           onOpenCandidate={() => {
             setTab('queue')
             setCandidateEpoch((value) => value + 1)
@@ -458,6 +533,17 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
           )}
         </div>
       </dialog>
+
+      <CollaborationConflictToast />
+
+      <CollaborationPanel
+        open={collabOpen}
+        onClose={() => setCollabOpen(false)}
+        onChanged={() => {
+          setCandidateFacts((value) => value + 1)
+          setObservationFacts((value) => value + 1)
+        }}
+      />
     </div>
   )
 }
@@ -519,6 +605,8 @@ export function apply(ctx: ClientContext): void {
     )
   }
   const getFileActions = (): FileActions | undefined => fileActions.current
+  // 协作入口在按钮/面板渲染时才解析宿主服务；服务晚于插件装载也能生效。
+  ctx.effect(() => installCollaborationClient(ctx), 'dailyscreen:collaboration-client')
   ctx.effect(
     () =>
       ctx.slots.inject(SIDEBAR_SLOT, () =>

@@ -6,6 +6,7 @@
  * @module contracts/api
  */
 
+import type { CollaborationConflict } from './collaboration.ts'
 import type { JsonObject, Receipt } from './protocol.ts'
 
 /** 路由前缀；插件 id 命名空间的一部分，改动需同步面板与验收脚本。 */
@@ -65,13 +66,19 @@ export interface StatusPayload {
   protocol: number | null
 }
 
-/** `POST /dailyscreen/api/execute` 成功响应。 */
+/**
+ * `POST /dailyscreen/api/execute` 响应。
+ *
+ * `status: 'conflict'` 表示人工领域写入撞上同对象在途 Agent 写入：原请求未提交，
+ * `receipt` 为 null，`conflict` 给出待裁决的冲突；工作台据此打开裁决卡。
+ */
 export interface ExecuteResponse {
   ok: true
   requestId: string
-  status: 'committed' | 'replayed'
-  receipt: Receipt
+  status: 'committed' | 'replayed' | 'conflict'
+  receipt: Receipt | null
   result: JsonObject
+  conflict?: CollaborationConflict
 }
 
 /** 任一失败响应。 */

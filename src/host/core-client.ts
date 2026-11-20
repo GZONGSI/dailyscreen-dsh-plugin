@@ -597,10 +597,26 @@ export class CoreClient {
 
   static toExecuteResult(value: JsonObject): ExecuteResult {
     const status = value.status
-    if (status !== 'committed' && status !== 'replayed') {
+    if (status !== 'committed' && status !== 'replayed' && status !== 'conflict') {
       throw new CoreClientError('invalid-result', 'worker 返回的执行状态不合法')
     }
-    if (typeof value.requestId !== 'string' || !isRecord(value.result)) {
+    if (typeof value.requestId !== 'string') {
+      throw new CoreClientError('invalid-result', 'worker 返回的执行结果不合法')
+    }
+    if (status === 'conflict') {
+      // 人工写入与在途 Agent 写入相撞：原请求没有提交，也没有回执。
+      if (!isRecord(value.conflict)) {
+        throw new CoreClientError('invalid-result', '冲突响应缺少 conflict 对象')
+      }
+      return {
+        requestId: value.requestId,
+        status: 'conflict',
+        receipt: null,
+        result: {},
+        conflict: value.conflict as JsonObject,
+      }
+    }
+    if (!isRecord(value.result)) {
       throw new CoreClientError('invalid-result', 'worker 返回的执行结果不合法')
     }
     return {

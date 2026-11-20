@@ -17,6 +17,8 @@ export interface CandidateBatchBarProps {
   busy: boolean
   onOpen: (action: CandidateAction) => void
   onClear: () => void
+  /** 「交给会话」入口：由工作区用当前选区与已应用条件构造，交付不改变归类状态。 */
+  deliverSlot?: React.ReactNode
 }
 
 /** 勾选后出现的批量操作条。 */
@@ -48,6 +50,7 @@ export function CandidateBatchBar(props: CandidateBatchBarProps): React.ReactEle
       <button type="button" style={button(false)} disabled={props.busy} onClick={() => props.onOpen('reclassify')}>
         批量重新归类
       </button>
+      {props.deliverSlot ?? null}
       <button type="button" style={button(false)} disabled={props.busy} onClick={props.onClear}>
         清除选择
       </button>

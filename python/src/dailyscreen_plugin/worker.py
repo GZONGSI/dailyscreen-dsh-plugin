@@ -93,12 +93,13 @@ class Worker:
             if method == "read":
                 result = self._core.read(str(frame.get("kind", "")), frame.get("input"))
             elif method == "execute":
+                # Actor 由 Host 从真实调用填入：人工是字符串，Agent 是带 session/input/
+                # toolCall 的字典。这里原样交给 Core，由它决定可信身份与冲突检查。
                 actor = frame.get("actor")
-                actor_id = actor.get("id") if isinstance(actor, dict) else ""
                 command = frame.get("command")
                 result = self._core.execute(
                     frame.get("requestId", ""),
-                    actor_id if isinstance(actor_id, str) else "",
+                    actor if isinstance(actor, (dict, str)) else "",
                     command if isinstance(command, dict) else {},
                 )
             elif method == "receipt":

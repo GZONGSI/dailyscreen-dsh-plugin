@@ -25,6 +25,7 @@ import {
   type CandidateSortColumn,
   type CandidateState,
 } from '../contracts/api.ts'
+import type { ScopeFilters } from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
@@ -33,6 +34,7 @@ import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults } from '
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
+import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateScopeLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
 import type { PendingCommand } from './commands.ts'
@@ -54,7 +56,23 @@ export interface CandidateWorkspaceProps {
   active: boolean
   /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
   refreshToken?: number
+  /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
+  factsToken?: number
   onGoImport: () => void
+}
+
+/** 把候选队列已应用的条件映射成交付依据；契约没有的字段不臆造。 */
+function deliveryFilters(queue: CandidateQueueResponse): ScopeFilters {
+  const scopes = queue.filters.scopes
+  return {
+    importDate: queue.filters.importDate,
+    selectionKinds: [...queue.filters.selectionKinds],
+    scope: scopes.length === 1 ? scopes[0] ?? null : null,
+    observation: queue.filters.observation,
+    search: queue.search === '' ? null : queue.search,
+    sort: `${queue.sort.column}:${queue.sort.direction}`,
+    groupId: null,
+  }
 }
 
 async function invoke(name: string, input: Record<string, unknown>, requestId: string): Promise<JsonObject> {
@@ -213,6 +231,22 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setMode('card')
   }, [])
 
+  /**
+   * 只回读业务事实：用于 Agent 写入/协作操作后的刷新。
+   * 不触发 `candidate.view`，所以不会替用户推进浏览游标。
+   */
+  const reloadFacts = React.useCallback(async () => {
+    const read = ++readSeq.current
+    try {
+      const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0)
+      if (read === readSeq.current) applyQueue(next)
+    } catch (cause) {
+      if (read === readSeq.current) setError(messageOf(cause))
+    }
+  }, [applyQueue])
+
+  const factsSeen = React.useRef(props.factsToken ?? 0)
+
   React.useEffect(() => {
     if (!props.active) return
     if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
@@ -221,6 +255,14 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     }
     void load()
   }, [props.active, props.refreshToken, load, revealDetail])
+
+  React.useEffect(() => {
+    const token = props.factsToken ?? 0
+    if (token === factsSeen.current) return
+    factsSeen.current = token
+    if (!props.active) return
+    void reloadFacts()
+  }, [props.active, props.factsToken, reloadFacts])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -973,6 +1015,23 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               setSelection(new Map())
               setAnchor(null)
             }}
+            deliverSlot={queue === null ? undefined : (
+              <DeliverToSessionButton
+                source="candidate-list"
+                scope={securitiesScope(
+                  `候选列表 ${selection.size} 只`,
+                  [...selection.values()].map((row) => ({
+                    securityId: row.securityId,
+                    code: row.code,
+                    name: row.name,
+                  })),
+                  deliveryFilters(queue),
+                )}
+                disabled={actionBlocked}
+                label={`把选中的 ${selection.size} 只交给会话`}
+                onDelivered={() => reloadFacts()}
+              />
+            )}
           />
         ) : null}
 
@@ -1109,6 +1168,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onBack={() => backToList(true)}
                 onReload={() => load(false)}
                 onObservationSubmit={submitObservation}
+                deliverFilters={queue === null ? null : deliveryFilters(queue)}
+                onDelivered={() => reloadFacts()}
               />
             )
           ) : null}
