@@ -4,7 +4,7 @@
 
 **Blocked by:** [02 导入、候选归类、观察与笔记](02-import-classify-observe-notes.md)（已完成）
 
-**Status:** ready-for-human（第二轮评审修复完成；固定探针、Node/Python 全量测试与隔离 Web/桌面宿主已复跑，真实模型与 Electron 窗口委派待下一轮）
+**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.2 并在主窗口加载；恢复补验发现重启后显式继续无法唤醒原生队列，真实模型与 Electron 协作交互待验收）
 
 ## 背景与工单关系
 
@@ -81,7 +81,7 @@
 4. `cleanup` 批量动作不做人工冲突裁决（Core 约定），Host 先核对整个待归类池都在固定范围内。
 5. 插件热重载后若无 `agent/created` 或协作面板读取，旧关联不会立刻回到内存；下一次交付/创建/面板打开时恢复。
 
-**目标 desktop Profile 的原位升级未完成**：`install_bundle` 在运行中的实例上被 worker 的 cwd（旧版以插件安装目录为 cwd）锁住包目录，pnpm `rename` 返回 `EPERM`；失败操作把该 Profile 的包目录清空，已用 `0.4.0-wencai.3` 原件恢复到 78 文件、版本与 lockfile 一致，`/dailyscreen/api/status` 仍为 401，随后把 worker 的 cwd 改成数据目录（本版修复，后续原位升级不会再被这个目录锁挡住）。因此目标 Profile 仍是旧版：新包要在完整重启 DSH 后安装，窗口内协作入口的点击证据本轮没有，按计划留给 08/下一轮。
+**目标 desktop Profile 原位升级已完成（2026-11-20 22:29；2026-11-21 08:27 完整重启后复验）**：安装 `0.5.0-collab.2` 得到 `application: "applied"`，Profile 依赖与 bundle 指向新 tarball；重启后 `include:dailyscreen` active，worker 启动，日用库 schema 11→13，32 条回执/44 个候选及所有既有表行数不变，`integrity_check ok`。主窗口已确认左侧 DailyScreen 入口和「运行准备就绪」。安装前已备份数据库与 Profile 配置；详情见 [升级记录](../../../.local/acceptance/05/target-profile-install-20261120-222851.md)。此前 `install_bundle` 被旧 worker 的 cwd 锁住包目录导致 `EPERM`，本版把 worker cwd 改为数据目录后原位升级已通过；旧版 `.3` 回滚包仍在 `.local/pkgs`。
 
 **下一步（留给 08 或独立轮次）**：用真实模型做一次最小范围内委派（读版本 → 归类/观察/笔记各一次 → 读回执）与一次真实冲突裁决；在 Electron 窗口里核对协作面板、交付草稿和挂起；做一次「挂起→重启宿主→继续」；把方法可见性接到模型侧证据。
 
@@ -119,3 +119,35 @@
 
 **仍未覆盖**：真实模型的工具声明/调用、Skills 模型可见性、真实在途冲突裁决与父子委派；Electron 窗口内协作面板、交付草稿预填的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
 
+### 2026-11-20 恢复与迁移补验
+
+官方 Web DSH `0.2.2-rc.5`，官方 CLI 安装 `0.5.0-collab.2` 并逐文件核对。包 SHA-256 为 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691`。隔离 Profile 为 `dailyscreen-05-recovery-20261120`，数据来自已验收的 v12 测试库副本。
+
+| 验证项 | 结果与证据 |
+| --- | --- |
+| 挂起、重启、停用与重新启用 | **部分通过。** A 的消息在原生 inbox 以 seq 19 入队。完整重启及停用再启用后，Core 仍为 `held`，没有提前领取。显式继续返回 `released`，10 秒内没有新 turn。随后在诊断轮用原生输入区发送新消息，宿主启动 turn，并在 seq 25 领取原来的消息 ID。原消息仍在队列，缺口是显式继续本身没有唤醒它。[恢复报告](../../../.local/acceptance/05-recovery/host-recovery.json) · [唤醒诊断](../../../.local/acceptance/05-recovery/delivery-loss.json) |
+| 独立 worker 强杀 | **通过。** 正式命令写入笔记并取得回执，确认在途记录仍为 `inflight` 后强杀本次受管 worker。新 PID 启动后该记录按原回执结算为 `committed`，同证券的后续人工写入成功。[worker 报告](../../../.local/acceptance/05-recovery/worker-recovery.json) |
+| 领域响应丢失 | **通过。** 执行真实 Adapter、CoreClient 和 Python worker，故障注入仅丢弃一次已提交的 JSONL 响应并等待超时。Adapter 按原身份查询回执，返回 `replayed`，数据库只保存一条笔记。在实际 Web 工作台打开同一测试库和证券，笔记正文及 API 中的笔记 ID 与回执一致。工具调用由探针驱动。[worker 报告](../../../.local/acceptance/05-recovery/worker-recovery.json) · [工作台读回](../../../.local/acceptance/05-recovery/workbench-readback.json) · [截图](../../../.local/acceptance/05-recovery/recovery-worker-loss-note-readback.png) |
+| 交付响应丢失 | **通过。** 从真实 Web 个股详情点击交付，宿主首次返回 200 后在浏览器向提交组件丢弃响应。点「用原 requestId 重试」，两次请求身份、交付 ID 和草稿标记一致，数据库交付数为 0 → 1 → 1。本探针验证登记和重试，原生草稿编辑区与各预填分支仍需单独核对。[交付报告](../../../.local/acceptance/05-recovery/delivery-loss.json) |
+| v12 数据迁移 | **通过。** 从 `data-05-final4-20261120-1949` 用 SQLite 备份复制旧测试库，再用旧包的真实 worker 创建一条旧格式冲突。新包 worker 启动后 schema 12 → 13，新增三列，旧冲突按主对象与主写入回退读回。候选、入选与来源、处理历史、观察组与关系、笔记和回执八张表的行数和内容哈希均相同。[迁移报告](../../../.local/acceptance/05-recovery/worker-recovery.json) |
+| 两个关联 Session 互相隔离 | **部分通过。** A 挂起且消息保持排队时，B 的原生委派正常绑定固定输入，进入并完成 turn。真实模型工具执行与 A 在冲突中的情形仍待实测。[并行会话报告](../../../.local/acceptance/05-recovery/host-recovery.json) |
+
+仅重启、不停用插件的独立复跑也得到相同结果。保留该隔离 Profile 和测试数据，供修复后通过同一原生入口复验。[仅重启复跑](../../../.local/acceptance/05-recovery/host-restart-only.json)
+
+锁定版 `runMaintenance` 创建占位时将唤醒标记初始化为 false，结束时只有该占位收到过唤醒才调用原生 driver。当前 DailyScreen 的 `resume` 释放占位，冷恢复队列的唤醒还待接线。上游有较早版本的队列丢失与唤醒问题，本轮用相同消息 ID 确认实际表现为消息仍在、继续未唤醒。同版本检索未找到已确认的直接修复。[锁定版 Agent Loop](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/agent.ts) · [官方 Discussion #12417](https://github.com/deepseek-ai/deepseek-harness/discussions/12417)
+
+### 2026-11-21 目标 desktop Profile 升级
+
+| 项目 | 结果 |
+| --- | --- |
+| Profile / DSH | `desktop` / `0.2.2-rc.5` |
+| 安装包 | `0.5.0-collab.2`，SHA-256 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691` |
+| 插件管理器 | `install_bundle` 返回 `application: "applied"`；pnpm 0.4.0-wencai.3 → 0.5.0-collab.2，退出码 0 |
+| 宿主 | `include:dailyscreen` active；worker 于 2026-11-21 08:27:19 启动 |
+| 数据 | schema 11→13；新建五张协作表；既有表行数逐一相同（回执 32、候选 44）；外键为空、`integrity_check ok` |
+| 窗口 | 主窗口左侧出现 DailyScreen，工作台显示「运行准备就绪」 |
+| 备份/回滚 | `.local/acceptance/05/target-desktop-20261120-222851/`；旧包 `0.4.0-wencai.3-40abfdb84990.tgz` |
+
+直接请求 `/dailyscreen/api/status` 在未带 GUI 会话时仍返回 401，与开发说明一致，以工作台内状态为准。Cordis inspect 的 Client Provider 连接到精简客户端页，其 Slot 树不含 `sidebar.panellist`，不作为主窗口失败证据。
+
+剩余验收包括冷恢复的原生唤醒、真实模型和 Skills、Electron 协作面板/交付草稿/挂起继续的真实点击。目标 `desktop` Profile 的安装、重启、schema 迁移与主窗口加载已在本轮完成。
