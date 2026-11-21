@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.5.0-collab.2`，83 文件，SHA-256 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691` |
-| 测试 | 140 项 Node、340 项 Python（含工单 05 协作用例、第二轮评审回归与草稿正文跨语言夹具） |
+| 插件包 | `0.5.0-collab.3`，83 文件，SHA-256 `beded0532f5ed64ef63d2160ca20b943df70db1a307b09023dfcdcd9d8c2c958` |
+| 测试 | 141 项 Node、340 项 Python（含工单 05 协作用例、第二轮评审回归、草稿正文跨语言夹具与客户端草稿预填 this 绑定） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -212,7 +212,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 业务写入仍走 02 的 Core 命令；本票补的是「哪条原生输入、按什么固定范围、由谁执行」的接线，以及人机相撞时的收尾。
 
 - **交给会话（三个入口）**：个股详情（`kind:'security'`）、候选批量选区（`kind:'securities'`）、观察工作区当前组/全部（`kind:'observation-group'` 或 `securities`）。对话框列出目标 Session（优先 `ctx.sessions.list` 快照，`GET /collaboration/sessions` 兜底，都没有时允许手填）并显示 `describeScope`、来源与已应用条件；确认后 `POST /collaboration/deliver`，Core 生成 `deliveryId`/`token`/`draftText`（同一段正文由 TS `buildDeliveryDraft` 与 Python `build_delivery_draft` 逐字符一致，夹具是 `tests/fixtures/collaboration-draft.json`）。浏览器为每次交付生成 `requestId`，失败重试沿用同一个值；只有切换目标 Session 才换身份，避免「已落库但响应丢失」被登记成第二次交付。
-- **草稿预填**：浏览器 `ctx.sessions.retain(id, {source:'dailyscreen.delivery'})` → `await ref.ready` → `ctx.conversation.input.requestDraftInitialization(binding, {prompt, whenDraftExists})` → `ctx.uiWorkspace.openSession(id)`。结果分 `applied` / `preserved` / `blocked` / `unavailable`（缺宿主服务）/ `failed`；只有 `applied` 才说「已填入目标会话草稿」，其余给出可复制正文与下一步。**关联或打开草稿本身不授予写入**：原生发送后这条输入才固定依据。
+- **草稿预填**：浏览器 `ctx.sessions.retain(id, {source:'dailyscreen.delivery'})` → `await ref.ready` → `ctx.conversation.input.requestDraftInitialization(binding, {prompt, whenDraftExists})` → `ctx.uiWorkspace.openSession(id)`。结果分 `applied` / `preserved` / `blocked` / `unavailable`（缺宿主服务）/ `failed`；只有 `applied` 才说「已填入目标会话草稿」，其余给出可复制正文与下一步。**宿主服务方法是类方法**：`retain` 读 `this.closed`，草稿初始化读 `this.snapshot`，导航依赖服务实例；取方法后必须绑定回服务对象，裸调用会丢 `this` 并报 `Cannot read properties of undefined (reading 'closed')`。**关联或打开草稿本身不授予写入**：原生发送后这条输入才固定依据。
 - **固定输入依据**：用户发送后，Host 在 `agent/inbox/inserted`（非等待通知）解析正文里的 `dsi_<16 hex>` 标记并调 Core `collaboration.input.bind`；真正的闸门是 `agent/pre-step`（waterfall）：带标记的消息必须等绑定落库才放行，未就绪/找不到关联就 `{kind:'reject'}` 并在 `GET /collaboration/blocked` 留下可定位记录。不带标记的消息**不获得也不沿用**领域授权（同一 turn 后续工具循环的空消息步骤保留本 turn 已固定的 input，避免多步调用被误杀）。`pre-step` reject 会结算已领取消息，所以它只当安全网，不当暂停。子代理登记只接受 Host 传来的父会话**当前执行**输入 `parentInputId`（不是最近一条）；父尚未委派时先登记为只读，父输入绑定后再带真实值补登记，之后不漂移。
 - **领域工具与 Skills**：`dailyscreen_read`（scope/candidate/queue/observation/notes/search/receipt）、`dailyscreen_decide`（later/dismiss/reclassify/cleanup/observe/skip/leave）、`dailyscreen_note`（create/update/delete）。root ctx 注册 + `when({agent})` 内存白名单 → 普通 Session 与未登记子会话看不到工具。参数是原生 JSON Schema，`output` 必填。Actor 由 Host 从真实调用填入（`sessionId`/`inputId`/`toolCallId`），Core 不接受模型自报；工具返回 `{requestId,status,receipt,result}`，失败返回 `{error:{code,message,nextStep}}`。方法说明随包分发在 `skills/dailyscreen-collaboration/SKILL.md`，关联建立时用 `agent.ctx.skills.register` 注册；宿主没有 `skills` 服务时降级（工具仍可用，日志说明原因）。`kind=receipt` 先核对本次输入依据与回执归属：无活动输入、跨会话、同会话但写行属于另一条输入都拒绝。
 - **写入门控与回执**：领域写入前 Core `collaboration.write.begin`（外层 requestId 是 `write.begin:<领域id>`，两者不能相同），核对会话已关联、未挂起、输入依据存在、对象都在固定范围内（一次交付最多 500 只），结束后 `collaboration.write.settle` 记真实结果。同 `requestId` 重放只产生一次效果；begin 的请求身份只含 domain requestId/session/input/objects，`toolCallId` 是传输细节，换一次工具调用重试仍读回同一条写入；越界是 `out-of-scope`，挂起是 `session-held`。传输超时/断链时先按原 requestId 查回执：有回执按已提交结算并返回同一结果，没有回执保留在途并返回 `write-unknown`，绝不把未知结果记 `failed`；Core 启动时 `reconcile_writes` 再按真实回执把遗留的 `inflight` 收成 `committed` 或 `failed`。
@@ -235,7 +235,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（140 项）、`python -m unittest discover -s python/tests`（340 项）通过。
+- `pnpm run typecheck`、`pnpm test`（141 项）、`python -m unittest discover -s python/tests`（340 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，本次使用独立测试数据。
@@ -265,8 +265,8 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
-- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）；**真实模型调用未覆盖**：隔离 profile 没有模型凭据，原生 turn 在模型请求处失败，因此 `dailyscreen_*` 工具的模型侧声明与调用、Skills 对模型可见、真实 Agent 在途写入与冲突裁决、正式子代理继承范围都只有 Core/Node 单测与本机探针证据。Electron 侧的协作入口只核到官方桌面宿主进程与浏览器页面，窗口内真实点击待 08/下一轮。
-- 已从隔离 Web 的个股详情点击交付，在浏览器丢弃第一次成功响应后，实测同身份重试只登记一次。原生草稿编辑区的预填以及 `applied`、`preserved`、`blocked` 分支仍需要单独核对，详情见[工单 05 恢复与迁移补验](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-20-恢复与迁移补验)。
+- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）；**真实模型调用未覆盖**：隔离 profile 没有模型凭据，原生 turn 在模型请求处失败，因此 `dailyscreen_*` 工具的模型侧声明与调用、Skills 对模型可见、真实 Agent 在途写入与冲突裁决、正式子代理继承范围都只有 Core/Node 单测与本机探针证据。Electron 侧的交付按钮与 `applied` 草稿预填已在主窗口点通（2026-11-21）；协作面板、冲突提示和挂起/继续的真实点击仍待。
+- 已从隔离 Web 的个股详情点击交付，在浏览器丢弃第一次成功响应后，实测同身份重试只登记一次。主窗口的交付按钮与 `applied` 草稿填现已点通；`preserved`、`blocked` 分支仍需单独核对，详情见[工单 05 恢复与迁移补验](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-20-恢复与迁移补验)与[草稿预填修复记录](../.local/acceptance/05/prefill-fix-20261121.md)。
 - 在隔离 Web 宿主上重启与停用再启用后，`held` 与原生排队消息均保留。显式继续可释放领域挂起，但旧消息未自动领取。诊断轮发送新消息后，原排队消息才获领取。原生 UI 的队列事实以会话日志为准。等待 idle 时继续的旧竞态已有 Host 单测，冷恢复唤醒仍需处理并在宿主复验。
 - 第二轮评审的三个定向缺陷已有固定探针/单测：resume 竞态、已提交写入未结算即重启（schema 13 启动核对）、`agent-wins` 后同 `requestId` 重试被拒；仍未在真实模型或 Electron 窗口里人为制造这些时序。旧版 0.5.0-collab.1 写到一半的冲突回执指纹（刷新后载荷）不在自动修正范围，升级前请先收尾待裁决冲突或按新请求重来。
 - 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。

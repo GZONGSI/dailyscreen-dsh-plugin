@@ -4,7 +4,7 @@
 
 **Blocked by:** [02 导入、候选归类、观察与笔记](02-import-classify-observe-notes.md)（已完成）
 
-**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.2 并在主窗口加载；恢复补验发现重启后显式继续无法唤醒原生队列，真实模型与 Electron 协作交互待验收）
+**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.3 并在主窗口加载；草稿预填已修复并点通；恢复补验发现重启后显式继续无法唤醒原生队列，真实模型与 Electron 协作面板待验收）
 
 ## 背景与工单关系
 
@@ -81,15 +81,15 @@
 4. `cleanup` 批量动作不做人工冲突裁决（Core 约定），Host 先核对整个待归类池都在固定范围内。
 5. 插件热重载后若无 `agent/created` 或协作面板读取，旧关联不会立刻回到内存；下一次交付/创建/面板打开时恢复。
 
-**目标 desktop Profile 原位升级已完成（2026-11-20 22:29；2026-11-21 08:27 完整重启后复验）**：安装 `0.5.0-collab.2` 得到 `application: "applied"`，Profile 依赖与 bundle 指向新 tarball；重启后 `include:dailyscreen` active，worker 启动，日用库 schema 11→13，32 条回执/44 个候选及所有既有表行数不变，`integrity_check ok`。主窗口已确认左侧 DailyScreen 入口和「运行准备就绪」。安装前已备份数据库与 Profile 配置；详情见 [升级记录](../../../.local/acceptance/05/target-profile-install-20261120-222851.md)。此前 `install_bundle` 被旧 worker 的 cwd 锁住包目录导致 `EPERM`，本版把 worker cwd 改为数据目录后原位升级已通过；旧版 `.3` 回滚包仍在 `.local/pkgs`。
+**目标 desktop Profile 原位升级已完成（2026-11-21）**：先安装 `0.5.0-collab.2` 得到 `application: "applied"`，重启后 `include:dailyscreen` active，worker 启动，日用库 schema 11→13，32 条回执/44 个候选及所有既有表行数不变，`integrity_check ok`，主窗口已确认 DailyScreen 入口和「运行准备就绪」。随后安装 `0.5.0-collab.3`（仅客户端草稿预填修复）仍为 `applied`。安装前已备份数据库与 Profile 配置；详情见 [升级记录](../../../.local/acceptance/05/target-profile-install-20261120-222851.md) 与 [草稿预填修复记录](../../../.local/acceptance/05/prefill-fix-20261121.md)。此前 `install_bundle` 被旧 worker 的 cwd 锁住包目录导致 `EPERM`，本版把 worker cwd 改为数据目录后原位升级已通过。
 
 **下一步（留给 08 或独立轮次）**：用真实模型做一次最小范围内委派（读版本 → 归类/观察/笔记各一次 → 读回执）与一次真实冲突裁决；在 Electron 窗口里核对协作面板、交付草稿和挂起；做一次「挂起→重启宿主→继续」；把方法可见性接到模型侧证据。
 
-**本轮未验证的接线**：浏览器侧草稿预填（`ctx.sessions.retain → requestDraftInitialization → openSession`）没有在真实宿主点过——隔离核对是把 `/collaboration/deliver` 返回的 `draftText` 直接输入原生 composer 再发送，所以「交给会话」按钮点下去草稿是否真的出现、`preserved`/`blocked` 如何呈现仍需一次真实点击。评审后新增的浏览器「写入冲突」提示条、「最近被拦下的执行」面板、20s 事实轮询与延迟释放引用只有离线渲染冒烟；`/execute status:'conflict'` 的真实触发同样需要真实模型在途写入。
+**草稿预填已在主窗口补验**：首次点击「交给会话」时交付已登记，但客户端报 `无法保留目标会话：Cannot read properties of undefined (reading 'closed')`。根因是 `prefillDeliveryDraft` 把 `ctx.sessions.retain`、`conversation.input.requestDraftInitialization`、`uiWorkspace.openSession` 三个类方法取出后裸调用，丢失 `this`；`retain` 读取 `this.closed` 即抛该错。已在 `0.5.0-collab.3` 中绑定回服务对象，新增客户端 bundle 回归测试（141 项 Node），并在主窗口对同一只 600000.SH 测试候选重新交付：草稿正常出现并填入（`delivery-99d3d63b5c6f`，初始 `draft`，未发送）。`preserved`/`blocked`、协作面板、冲突提示与挂起/继续仍未点。
 
 ### 2026-11-20 第二轮评审修复（Standards 6 / Spec 7）
 
-审查范围 `0bae5a0...15f9914`。逐项处理如下；新增测试后全量为 **140 Node / 340 Python**（原 129/323）。
+审查范围 `0bae5a0...15f9914`。逐项处理如下；新增测试后全量为 **141 Node / 340 Python**（原 129/323；`.3` 增加客户端草稿预填回归）。
 
 **Standards**
 
@@ -112,12 +112,12 @@
 
 **验证**
 
-- `pnpm run typecheck`；`pnpm test` **140/140**；`python -m unittest discover -s python/tests` **340/340**。
+- `pnpm run typecheck`；`pnpm test` **141/141**；`python -m unittest discover -s python/tests` **340/340**。其中 `.2` 的 140 项与 `.3` 新增的客户端草稿预填 this 绑定测试均通过。
 - 隔离 Web 宿主（真实安装包 `0.5.0-collab.2`，83 文件，SHA-256 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691`）：`isolated-host.mjs verify` 全部通过；协作断言两轮各 **88/0**，停用与重新启用均通过。日志 `.local/acceptance/05/verify-review-fixes-final2.log`，协作证据 `collaboration-2026-11-20T13-13-40-287Z.json`、`collaboration-2026-11-20T13-14-50-423Z.json`。首轮与桌面核对并行时，两条「原生 turn 到达模型请求失败」的时序断言未在窗口内捕获（协作断言仍全过）；单独、干净数据目录重跑后两轮均 88/0。
 - 隔离官方桌面宿主进程：`desktop:verify` 通过（同一包；加载、窗口点击、真实调用、导入/候选/观察、停用收尾、无残留进程、`dsh://` 关联未改写）。日志 `.local/acceptance/05/desktop-verify-review-fixes-final.log`。
 - Core schema 升到 13；v12 库首次启动自动加列，旧冲突行回退主对象/主写入并有测试。
 
-**仍未覆盖**：真实模型的工具声明/调用、Skills 模型可见性、真实在途冲突裁决与父子委派；Electron 窗口内协作面板、交付草稿预填的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
+**仍未覆盖**：真实模型的工具声明/调用、Skills 模型可见性、真实在途冲突裁决与父子委派；Electron 窗口内协作面板、交付草稿 `preserved`/`blocked` 与冲突提示的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
 
 ### 2026-11-20 恢复与迁移补验
 
@@ -141,8 +141,8 @@
 | 项目 | 结果 |
 | --- | --- |
 | Profile / DSH | `desktop` / `0.2.2-rc.5` |
-| 安装包 | `0.5.0-collab.2`，SHA-256 `9722ec1da571ace4a68034c954258623e9233ad3a3df286b23142ddd39dc8691` |
-| 插件管理器 | `install_bundle` 返回 `application: "applied"`；pnpm 0.4.0-wencai.3 → 0.5.0-collab.2，退出码 0 |
+| 安装包 | `0.5.0-collab.3`，83 文件，SHA-256 `beded0532f5ed64ef63d2160ca20b943df70db1a307b09023dfcdcd9d8c2c958`；`.2` 为中间升级 |
+| 插件管理器 | `install_bundle` 返回 `application: "applied"`；pnpm 0.4.0-wencai.3 → 0.5.0-collab.2 → 0.5.0-collab.3，退出码 0 |
 | 宿主 | `include:dailyscreen` active；worker 于 2026-11-21 08:27:19 启动 |
 | 数据 | schema 11→13；新建五张协作表；既有表行数逐一相同（回执 32、候选 44）；外键为空、`integrity_check ok` |
 | 窗口 | 主窗口左侧出现 DailyScreen，工作台显示「运行准备就绪」 |
@@ -150,4 +150,12 @@
 
 直接请求 `/dailyscreen/api/status` 在未带 GUI 会话时仍返回 401，与开发说明一致，以工作台内状态为准。Cordis inspect 的 Client Provider 连接到精简客户端页，其 Slot 树不含 `sidebar.panellist`，不作为主窗口失败证据。
 
-剩余验收包括冷恢复的原生唤醒、真实模型和 Skills、Electron 协作面板/交付草稿/挂起继续的真实点击。目标 `desktop` Profile 的安装、重启、schema 迁移与主窗口加载已在本轮完成。
+### 2026-11-21 草稿预填修复（0.5.0-collab.3）
+
+- **现场**：`delivery-1266cc93005b` 已登记，点击「交给会话」时报 `无法保留目标会话：Cannot read properties of undefined (reading 'closed')`。
+- **根因**：`prefillDeliveryDraft` 把 `ctx.sessions.retain`、`conversation.input.requestDraftInitialization`、`uiWorkspace.openSession` 三个类方法取出后裸调用，丢失 `this`；`ClientSessions.retain` 读取 `this.closed` 即抛该错。
+- **修复**：三个方法在取出时 `bind` 回服务对象；`src/client/index.tsx` 导出 `prefillDeliveryDraft` 供测试，`tests/client-bundle.test.ts` 新增假宿主用例，断言 `retain` 读取 `this.closed`、草稿初始化与导航检查接收者。
+- **验证**：`pnpm test` **141/141**，`pnpm run typecheck` 通过；目标 `desktop` Profile 安装 `0.5.0-collab.3`（`application: "applied"`，SHA-256 `beded0532f5ed64ef63d2160ca20b943df70db1a307b09023dfcdcd9d8c2c958`），主窗口强制刷新后对 600000.SH 重新交付，草稿正常填入（`delivery-99d3d63b5c6f`，初始 `draft`）。
+- **仍未点**：`preserved`/`blocked` 分支、协作面板、冲突提示、挂起/继续。
+
+剩余验收包括冷恢复的原生唤醒、真实模型和 Skills、Electron 协作面板/冲突提示/挂起继续的真实点击。目标 `desktop` Profile 的安装、重启、schema 迁移、主窗口加载与 `applied` 草稿预填已在本轮完成。

@@ -218,9 +218,11 @@ export async function prefillDeliveryDraft(
   const sessions = sessionsService()
   const input = draftResolver()
   const workspace = workspaceService()
-  const retain = sessions?.retain
-  const requestDraftInitialization = input?.requestDraftInitialization
-  const openSession = workspace?.openSession
+  // 宿主服务是类方法：retain 读 this.closed，requestDraftInitialization 读 this.snapshot/this.draftEditor。
+  // 先取方法再裸调用会丢 this（曾表现为 Cannot read properties of undefined (reading 'closed')）。
+  const retain = sessions?.retain?.bind(sessions)
+  const requestDraftInitialization = input?.requestDraftInitialization?.bind(input)
+  const openSession = workspace?.openSession?.bind(workspace)
   const missing: string[] = []
   if (typeof retain !== 'function') missing.push('会话服务（ctx.sessions）')
   if (typeof requestDraftInitialization !== 'function') missing.push('会话输入（ctx.conversation.input）')

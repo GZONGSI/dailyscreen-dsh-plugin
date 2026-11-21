@@ -30,6 +30,11 @@ interface LoadedModule {
   id?: string
   apply?: (ctx: unknown) => void
   inject?: string[]
+  prefillDeliveryDraft?: (
+    sessionId: string,
+    prompt: string,
+    whenDraftExists: 'keep' | 'append' | 'replace',
+  ) => Promise<unknown>
 }
 
 /** 假的 React：只要能被调用、返回可识别的结构即可，不需要真实渲染。 */
@@ -95,7 +100,42 @@ function createHarness() {
     },
   }
 
+  const calls = { retain: 0, draft: 0, opened: '' }
+  const sessions = {
+    closed: false,
+    retain(this: unknown, sessionId: string, options: { source: string }) {
+      // 模拟宿主 ClientSessions.retain：方法体读取 this.closed。裸调用会丢 this 并抛出
+      // "Cannot read properties of undefined (reading 'closed')"，正是真实窗口的失败形态。
+      assert.equal(this, sessions, 'sessions.retain 必须以 sessions 为接收者')
+      assert.equal(options.source, 'dailyscreen.delivery')
+      calls.retain += 1
+      return {
+        ready: Promise.resolve({ sessionId }),
+        release: () => undefined,
+      }
+    },
+  }
+  const conversation = {
+    input: {
+      requestDraftInitialization(this: unknown, _binding: unknown, _options: unknown) {
+        assert.equal(this, conversation.input, 'requestDraftInitialization 必须以 input 为接收者')
+        calls.draft += 1
+        return 'applied'
+      },
+    },
+  }
+  const uiWorkspace = {
+    openSession(this: unknown, sessionId: string) {
+      assert.equal(this, uiWorkspace, 'openSession 必须以 uiWorkspace 为接收者')
+      calls.opened = sessionId
+    },
+  }
+  const services: Record<string, unknown> = { sessions, conversation, uiWorkspace }
+
   const context = {
+    get(name: string): unknown {
+      return services[name]
+    },
     effect(callback: () => (() => void) | void, label?: string): void {
       const effect: Effect = { label }
       const dispose = callback()
@@ -138,6 +178,7 @@ function createHarness() {
     registrations,
     effects,
     state,
+    calls,
     run(script: string): void {
       new vm.Script(script).runInContext(sandbox)
     },
@@ -195,4 +236,26 @@ test('客户端半体在假宿主里注册侧栏条目与主面板，并随停�
   assert.equal(typeof freshModule.apply, 'function')
   freshModule.apply?.(fresh.context)
   expectWorkbench(fresh.registrations)
+})
+
+test('草稿预填以宿主服务对象为接收者调用三个方法', async () => {
+  const code = await bundleClient()
+  const fresh = createHarness()
+  fresh.run(
+    `window.__ModuleLoader__.load({ id: 'dailyscreen-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
+  )
+  const module = fresh.state.loaded
+  assert.ok(module !== null)
+  module.apply?.(fresh.context)
+  assert.equal(typeof module.prefillDeliveryDraft, 'function')
+
+  const outcome = await module.prefillDeliveryDraft?.('session-prefill', '测试草稿', 'keep') as
+    | { kind?: string; result?: string; openFailed?: boolean }
+    | undefined
+  assert.equal(outcome?.kind, 'result')
+  assert.equal(outcome?.result, 'applied')
+  assert.equal(outcome?.openFailed, false)
+  assert.equal(fresh.calls.retain, 1)
+  assert.equal(fresh.calls.draft, 1)
+  assert.equal(fresh.calls.opened, 'session-prefill')
 })

@@ -68,6 +68,12 @@ const MAIN_SLOT = 'main'
 /** 依赖的宿主 client 服务。 */
 export const inject = ['slots']
 
+/**
+ * 草稿预填的纯客户端入口。导出它是为了让 `client-bundle.test.ts` 在假宿主里
+ * 直接验证三个宿主服务都以正确接收者调用；它不属于宿主消费的模块面。
+ */
+export { prefillDeliveryDraft } from './collaboration.tsx'
+
 const TABS = ['wencai', 'import', 'queue', 'observation', 'data'] as const
 type Tab = typeof TABS[number]
 const tabLabels: Record<Tab, string> = { wencai: '问财', import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心' }
