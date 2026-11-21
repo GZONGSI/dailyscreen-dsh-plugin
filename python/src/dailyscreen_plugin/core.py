@@ -359,7 +359,7 @@ class Core:
         digest = request_fingerprint(actor_id, name, payload)
         existing = self.storage.get_receipt(request_id)
         if existing is not None:
-            self._verify(request_id, existing, spec, actor_id, digest, payload)
+            self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
         # 中断的导入已经把 requestId 记进受理记录：别的命令不能借走这个身份。
@@ -413,7 +413,7 @@ class Core:
         digest = digest if digest is not None else request_fingerprint(actor_id, name, payload)
         existing = self.storage.get_receipt(request_id)
         if existing is not None:
-            self._verify(request_id, existing, spec, actor_id, digest, payload)
+            self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
         request = CommandRequest(
@@ -490,6 +490,7 @@ class Core:
     def _verify(
         request_id: str,
         row: dict[str, Any],
+        command_name: str,
         spec: CommandSpec,
         actor_id: str,
         digest: str,
@@ -501,6 +502,15 @@ class Core:
         "同内容换一个引用重传"会被误判成换了内容，读不回已提交的效果。
         """
         if spec.identity is not None:
+            Core._assert_same_actor(request_id, row, actor_id)
+            if row["commandName"] != command_name or (
+                command_name == COLLAB_WRITE_BEGIN
+                and row["result"]["write"]["requestId"] != str(payload.get("requestId", "")).strip()
+            ):
+                raise CoreError(
+                    protocol.ERR_REQUEST_CONFLICT,
+                    f"requestId={request_id!r} 已经用于另一条命令或领域请求",
+                )
             spec.identity(request_id, actor_id, payload)
             return
         recorded = row.get("fingerprint") or ""

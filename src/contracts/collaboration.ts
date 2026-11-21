@@ -116,6 +116,12 @@ export interface SessionHold {
 
 /** 已关联会话的工作台投影。 */
 export interface CollaborationSession {
+  childDelegation?: {
+    parentInputId: string | null
+    runId: string
+    provider: string
+    local: boolean
+  }
   sessionId: string
   title: string | null
   linkedAt: string
@@ -245,6 +251,8 @@ export interface CollaborationConflictResult {
   session: CollaborationSession | null
   /** 本次裁决涉及的全部会话；旧 Core 只给 `session` 时 Host 回退成一条。 */
   sessions?: CollaborationSession[]
+  /** 本次请求实际尝试的原生挂起结果，持久挂起意图另见 sessions。 */
+  nativeHolds?: Record<string, NativeHoldOutcome>
   receipt?: DomainReceiptEnvelope
 }
 
@@ -541,13 +549,10 @@ export function buildDeliveryDraft(label: string, scope: CollaborationScope, tok
 }
 
 /**
- * 从原生消息文本里取出固定依据标记。取不到就是普通聊天，不获得领域工具。
- * @param text - 用户消息的纯文本。
- * @returns 第一个标记，或 null。
+ * 从原生输入中取出不同的固定依据标记。每条输入只允许采用一份交付。
  */
-export function parseDeliveryToken(text: string): string | null {
-  const match = DELIVERY_TOKEN_PATTERN.exec(text)
-  return match === null ? null : match[0]
+export function deliveryTokens(text: string): string[] {
+  return [...new Set(text.match(new RegExp(DELIVERY_TOKEN_PATTERN, 'g')) ?? [])]
 }
 
 /** 工作台与工具共用的范围摘要，避免两个入口对同一范围说法不一致。 */

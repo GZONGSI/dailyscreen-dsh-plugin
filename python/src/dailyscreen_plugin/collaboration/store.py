@@ -140,6 +140,12 @@ def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
             "releasedAt": row["released_at"],
         },
         "parentSessionId": row["parent_session_id"],
+        **({"childDelegation": {
+            "parentInputId": row["parent_input_id"],
+            "runId": row["run_id"] or "",
+            "provider": row["provider"] or "",
+            "local": bool(row["local"]),
+        }} if row["parent_session_id"] is not None else {}),
         "children": children(conn, session_id),
         "deliveryCount": _count(
             conn, "SELECT COUNT(*) FROM collab_deliveries WHERE session_id = ?", (session_id,)

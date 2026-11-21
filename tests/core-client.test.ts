@@ -224,7 +224,8 @@ for (const ending of ['startup-error', 'eof'] as const) {
     const real = createLocalSubprocess()
     let spawned = 0
     const client = newClient(dataDir, {
-      readyTimeoutMs: 500,
+      // 同一客户端还要启动真实 Python worker，给慢速 Windows CI 留握手余量。
+      readyTimeoutMs: 5_000,
       subprocess: {
         spawn(spec) {
           spawned += 1

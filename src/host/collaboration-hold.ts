@@ -16,6 +16,29 @@
  * @module host/collaboration-hold
  */
 
+import { randomUUID } from 'node:crypto'
+
+const RESUME_SOURCE = 'dailyscreen-resume'
+
+export function isResumeSignal(message: unknown): boolean {
+  if (message === null || typeof message !== 'object') return false
+  const candidate = message as Partial<ResumeSignal>
+  return candidate.source?.kind === RESUME_SOURCE && candidate.content?.length === 0
+}
+
+interface ResumeSignal {
+  id: string
+  role: 'user'
+  content: []
+  source: { kind: typeof RESUME_SOURCE }
+}
+
+export interface NativeInbox {
+  readonly nextTurn: readonly unknown[]
+  readonly nextStep: readonly unknown[]
+  remove(messageId: string): boolean
+}
+
 /** 挂起只需要 agent 的这几个公开成员（不 import 宿主包）。 */
 export interface HeldAgent {
   readonly id: string
@@ -23,12 +46,32 @@ export interface HeldAgent {
   cancel(cause: unknown, options?: { keepInbox?: boolean }): void
   whenIdle(): Promise<void>
   runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>
+  readonly inbox?: NativeInbox
+  send?: (message: ResumeSignal, target: 'next-step', wakeup: true) => void
 }
 
 /** 一次原生挂起尝试的结果；失败时 reason 是可直接展示给用户的原因。 */
 export interface NativeHoldOutcome {
   held: boolean
   reason?: string
+}
+
+/** 在原生 maintenance 占位内借用 send 的唤醒信号，保留原队列和消息身份。 */
+function wakePending(agent: HeldAgent): void {
+  const { inbox } = agent
+  if (!inbox || !agent.send) throw new Error('当前宿主未提供原生队列唤醒能力')
+  const pending = [...inbox.nextStep, ...inbox.nextTurn]
+  for (const message of pending.filter(isResumeSignal)) {
+    inbox.remove((message as ResumeSignal).id)
+  }
+  if (!pending.some(message => !isResumeSignal(message))) return
+  const id = randomUUID()
+  try {
+    agent.send({ id, role: 'user', content: [], source: { kind: RESUME_SOURCE } }, 'next-step', true)
+  } finally {
+    // 占位仍在，driver 尚不能领取。启动或 pre-step 也会清理意外中断留下的信号。
+    inbox.remove(id)
+  }
 }
 
 export interface HoldControllerOptions {
@@ -83,7 +126,7 @@ export class HoldController {
     this.#state(sessionId)
   }
 
-  /** 显式继续：结算占位。没有占位时什么也不做（原生队列自然继续）。 */
+  /** 只结算占位。用于同步或清理；显式继续还需要唤醒原生队列。 */
   release(sessionId: string): boolean {
     const state = this.#states.get(sessionId)
     if (state === undefined) return false
@@ -97,6 +140,36 @@ export class HoldController {
     return true
   }
 
+  async resume(agent: HeldAgent): Promise<NativeHoldOutcome> {
+    const { id } = agent
+    const active = this.#states.get(id)?.active === true
+    if (active) {
+      try {
+        // 同步设置唤醒后再结束当前占位，冷恢复的原消息才能被原生 driver 领取。
+        if (agent.inbox && agent.send) wakePending(agent)
+        return { held: false }
+      } catch (error) {
+        return { held: false, reason: messageOf(error) }
+      } finally {
+        this.release(id)
+      }
+    }
+    const released = this.release(id)
+    if (!agent.inbox || !agent.send) {
+      return { held: false, ...(released ? {} : { reason: '没有需要释放的原生占位' }) }
+    }
+    if (agent.inbox.nextStep.length === 0 && agent.inbox.nextTurn.length === 0) return { held: false }
+    try {
+      await this.#waitIdle(agent)
+      if (this.#disposed) return { held: false, reason: '插件已停用，请重新启用后继续' }
+      if (this.isHeld(id)) return { held: true, reason: '会话已再次挂起' }
+      await agent.runMaintenance(async () => { wakePending(agent) })
+      return { held: false }
+    } catch (error) {
+      return { held: false, reason: messageOf(error) }
+    }
+  }
+
   /** 当前是否有持久挂起意图（不包含已经被 remove 的）。 */
   isHeld(sessionId: string): boolean {
     return this.#states.has(sessionId)
@@ -107,7 +180,8 @@ export class HoldController {
     const state = this.#states.get(agent.id)
     if (state === undefined) return { held: false }
     state.agent = agent
-    if (state.active || state.starting) return { held: true }
+    if (state.active) return { held: true }
+    if (state.starting) return { held: false, reason: '正在等待原生会话空闲后挂起' }
     return this.#apply(agent, state)
   }
 
@@ -160,7 +234,8 @@ export class HoldController {
   /** 真正做原生挂起：停止在执行的动作 → 等 idle → 发起 maintenance 占位。 */
   async #apply(agent: HeldAgent, state: HoldState): Promise<NativeHoldOutcome> {
     if (this.#disposed) return { held: false, reason: '插件已停用，未执行原生挂起' }
-    if (state.active || state.starting) return { held: true }
+    if (state.active) return { held: true }
+    if (state.starting) return { held: false, reason: '正在等待原生会话空闲后挂起' }
     state.starting = true
     this.#clearRetry(state)
     try {

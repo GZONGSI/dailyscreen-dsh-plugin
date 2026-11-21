@@ -46,13 +46,12 @@ import type {
   HoldResult,
   NativeHoldOutcome,
   ResumeResult,
-  ScopeFilters,
   ScopeView,
   WriteObjectRef,
 } from '../contracts/collaboration.ts'
-import { buildDeliveryDraft, parseDeliveryToken } from '../contracts/collaboration.ts'
+import { buildDeliveryDraft, deliveryTokens } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
-import { HoldController, type HeldAgent } from './collaboration-hold.ts'
+import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
 
 // 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
 export type {
@@ -108,6 +107,8 @@ export interface CollaborationAgent {
   cancel?: (cause: unknown, options?: { keepInbox?: boolean }) => void
   whenIdle?: () => Promise<void>
   runMaintenance?: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
+  readonly inbox?: HeldAgent['inbox']
+  send?: HeldAgent['send']
 }
 
 /** Agent ctx 上的 Skills 面（见 wiring-report 第 3 条）。 */
@@ -116,6 +117,8 @@ interface SkillsService {
     name: string
     description: string
     content: string
+    /** 运行期注册的来源；rc.5 的 skill 装载会校验它存在。 */
+    source: string
     invocation: { modelInvocable: boolean; userInvocable: boolean }
   }): (() => void) | { dispose(): void } | void
 }
@@ -135,12 +138,13 @@ export interface CollaborationHostContext {
 interface ToolsService {
   register(
     definition: ToolDefinitionLike,
-    options?: { when?: (context: { agent: CollaborationAgent }) => boolean },
+    options?: { when?: (context: { agent: CollaborationAgent }) => boolean | Promise<boolean> },
   ): (() => void) | { dispose(): void } | void
 }
 
 /** 宿主 `sessionController` 的结构切片（summary 没有 title）。 */
 interface SessionControllerService {
+  resolveAgent?: (sessionId: string) => Promise<{ agent?: CollaborationAgent }>
   list(
     request: { cursor?: string },
     signal: AbortSignal,
@@ -352,6 +356,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #links = new Map<string, LinkState>()
   readonly #agents = new Map<string, CollaborationAgent>()
   readonly #childLinks = new Map<string, ChildLink>()
+  readonly #childRegistrations = new Map<string, Promise<boolean>>()
   /** 关联会话当前步骤授权的 inputId（普通会话；子会话用 #childLinks）。 */
   readonly #activeInputs = new Map<string, string>()
   /** inbox 插入后异步绑定的结果；pre-step 等它。 */
@@ -367,7 +372,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #tools: Array<() => void> = []
   #ctx: CollaborationHostContext | null = null
   #disposed = false
-  #restoreStarted = false
+  #restoring: Promise<void> | null = null
   #skillsSkipped = false
 
   constructor(options: CollaborationAdapterOptions) {
@@ -402,7 +407,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       const agent = this.#payloadAgent(payload)
       if (agent === null) return
       this.#rememberAgent(agent)
-      this.#onAgentCreated(agent)
+      return this.#onAgentCreated(agent)
     })
     this.#listen('agent/disposed', (payload: unknown) => {
       const agent = this.#payloadAgent(payload)
@@ -438,11 +443,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       this.#onPreStep(payload, next))
     this.#listen('subagent/start', (info: unknown) => {
       const record = asRecord(info)
-      if (record === null) return
-      void this.#onSubagentStart(record).catch((error: unknown) => {
-        // 子代理登记失败不能变成未处理拒绝（否则可能带崩 Host 进程）。
-        this.#log(`子代理登记异常：${messageOf(error)}`)
-      })
+      if (record !== null) this.#onSubagentStart(record)
     })
     this.#listen('subagent/end', (info: unknown) => {
       const record = asRecord(info)
@@ -465,6 +466,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     this.#bindings.clear()
     this.#activeInputs.clear()
     this.#childLinks.clear()
+    this.#childRegistrations.clear()
     this.#links.clear()
     this.#conflicts.clear()
     this.#agents.clear()
@@ -629,8 +631,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的继续结果缺少 session')
     const link = this.#links.get(sessionId)
     if (link !== undefined) link.hold = 'released'
-    const released = this.#hold.release(sessionId)
-    return { session, native: { held: false, ...(released ? {} : { reason: '没有需要释放的原生占位' }) } }
+    return { session, native: await this.#resumeNative(sessionId) }
   }
 
   /**
@@ -669,14 +670,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   /** 恢复 Core 里的关联与挂起投影（启动/重启/首次工作台读取时调用一次）。 */
-  async restore(): Promise<void> {
-    if (this.#disposed || this.#restoreStarted) return
-    this.#restoreStarted = true
-    try {
-      await this.overview()
-    } catch (error) {
+  restore(): Promise<void> {
+    if (this.#disposed) return Promise.resolve()
+    this.#restoring ??= this.overview().then(() => undefined).catch((error: unknown) => {
+      this.#restoring = null
       this.#log(`恢复协作关联失败：${messageOf(error)}`)
-    }
+    })
+    return this.#restoring
   }
 
   // --- 工具实现 ---------------------------------------------------------
@@ -714,7 +714,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const context = await this.#contextOf(exec)
     const view = await this.#loadScopeView(context)
     if (kind === 'scope') return view as unknown as Record<string, unknown>
-    const allowed = new Set(view.scope.securities.map((item) => item.securityId))
+    const securityIds = view.scope.securities.map((item) => item.securityId)
+    const allowed = new Set(securityIds)
     const offset = args.offset ?? 0
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 500)
     if (kind === 'candidate') {
@@ -729,29 +730,24 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     if (kind === 'search') {
       const query = requireToolString(args.query, 'query', 'search 读取需要 query')
-      const raw = await this.#core.read('security.search', { query, limit: Math.min(limit, 20) })
-      const items = asArray(raw.items).filter((item) => {
-        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
-        return securityId !== null && allowed.has(securityId)
-      })
-      return { ...raw, items, total: items.length }
+      return this.#core.read('security.search', { securityIds, query, limit: Math.min(limit, 20) })
     }
     if (kind === 'queue') {
-      const raw = await this.#core.read('candidate.queue', { limit, offset })
-      let items = asArray(raw.items).filter((item) => {
-        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
-        return securityId !== null && allowed.has(securityId)
+      const filter = args.filter
+      const [column, direction] = (filter?.sort ?? 'queue:asc').split(':')
+      return this.#core.read('candidate.queue', {
+        securityIds, limit, offset, search: filter?.search ?? null, states: filter?.states ?? [],
+        filters: {
+          importDate: filter?.importDate ?? null,
+          scopes: filter?.scope ? [filter.scope] : ['unprocessed', 'processed'],
+        },
+        sort: { column: column ?? 'queue', direction: direction ?? 'asc' },
       })
-      items = this.#filterQueueRows(items, args.filter ?? null)
-      return { ...raw, items, total: items.length, poolTotal: raw.total ?? items.length }
     }
     if (kind === 'observation') {
-      const raw = await this.#core.read('observation.view', { limit: Math.min(limit, 100), offset })
-      const stocks = asArray(raw.stocks).filter((item) => {
-        const securityId = asRecord(item) === null ? null : asString(asRecord(item)?.securityId)
-        return securityId !== null && allowed.has(securityId)
+      return this.#core.read('observation.view', {
+        securityIds, groupId: args.filter?.groupId ?? null, limit: Math.min(limit, 100), offset,
       })
-      return { ...raw, stocks, filteredTotal: stocks.length, poolTotal: raw.total ?? stocks.length }
     }
     throw new CollaborationToolFailure('invalid-input', `不支持的读取种类：${String(kind)}`)
   }
@@ -829,24 +825,22 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   // --- 监听实现 ---------------------------------------------------------
 
-  #onAgentCreated(agent: CollaborationAgent): void {
+  async #onAgentCreated(agent: CollaborationAgent): Promise<void> {
+    // agent/created 是宿主的串行初始化边界。先恢复持久意图，再让首条输入有机会领取。
+    if (!this.#links.has(agent.id)) await this.restore()
     const link = this.#links.get(agent.id)
-    if (link === undefined) {
-      // 插件可能在会话都已存在后才被启用：第一个 agent 出现时从 Core 恢复一次。
-      if (!this.#restoreStarted) void this.restore()
-      return
-    }
+    if (link === undefined) return
     void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
     if (link.hold === 'held') {
       this.#hold.markHeld(agent.id)
-      void this.#attachNative(agent.id).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+      const held = this.#heldAgent(agent)
+      if (held !== null) this.#hold.onStatus(held, held.status)
     }
   }
 
   #onAgentDisposed(agent: CollaborationAgent): void {
     this.#agents.delete(agent.id)
     this.#activeInputs.delete(agent.id)
-    this.#childLinks.delete(agent.id)
     const dispose = this.#skillDisposers.get(agent.id)
     if (dispose !== undefined) {
       this.#skillDisposers.delete(agent.id)
@@ -863,8 +857,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const messageId = asString(message.id)
     if (messageId === null) return
     const text = textOfContent(message.content)
-    const token = parseDeliveryToken(text)
-    if (token === null) return
+    const tokens = deliveryTokens(text)
+    const token = tokens[0]
+    if (tokens.length !== 1 || token === undefined) return
     const key = `${agent.id}:${messageId}`
     if (this.#bindings.has(key)) return
     const binding = this.#bindInput(agent, messageId, token)
@@ -911,9 +906,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async #onPreStep(payload: unknown, next: unknown): Promise<unknown> {
     if (!isRecord(payload)) return { kind: 'reject' }
     const agent = this.#payloadAgent(payload)
-    const messages = asArray(payload.messages)
+    const claimed = asArray(payload.messages)
       .map((message) => asRecord(message))
       .filter((message): message is Record<string, unknown> => message !== null)
+    const messages = claimed.filter((message) => !isResumeSignal(message))
+    if (messages.length === 0 && claimed.length > 0) return { kind: 'reject' }
     if (agent === null) return { kind: 'reject' }
     this.#rememberAgent(agent)
     // 关联可能先于 agent 出现（交付早于 /agent/created 的顺序不固定），进门时补一次 Skill。
@@ -922,6 +919,12 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     const messageIds = messages.map((message) => asString(message.id) ?? '').filter((id) => id !== '')
     try {
+      const tokens = new Set(messages.flatMap(message => deliveryTokens(textOfContent(message.content))))
+      if (tokens.size > 1) {
+        this.#activeInputs.delete(agent.id)
+        this.#recordBlocked(agent.id, messageIds, '本次输入含多个交付标记。请保留一份委派，再从原生输入区发送。')
+        return { kind: 'reject' }
+      }
       // 先登记、后委派的子会话：第一次执行前补一次登记，拿固定 parentInputId。
       const childLink = this.#childLinks.get(agent.id)
       if (childLink !== undefined && childLink.parentInputId === null) {
@@ -945,8 +948,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       for (const message of messages) {
         const messageId = asString(message.id)
         if (messageId === null) continue
-        const token = parseDeliveryToken(textOfContent(message.content))
-        if (token === null) continue
+        const [token] = deliveryTokens(textOfContent(message.content))
+        if (token === undefined) continue
         const key = `${agent.id}:${messageId}`
         let binding = this.#bindings.get(key)
         if (binding === undefined) {
@@ -971,9 +974,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
         this.#activeInputs.set(agent.id, stepInput)
         // 父输入刚固化：把「先登记、当时没有父输入」的子会话补登记为真实输入。
         this.#refreshChildren(agent.id)
-      } else if (this.#childLinks.has(agent.id) || isChildHeader(agent.session?.header)) {
-        // 子会话没有独立输入行：明确清掉普通会话的授权，统一走 Core 登记的父输入。
-        this.#activeInputs.delete(agent.id)
       } else if (messages.length > 0) {
         // 每条原生输入各自固定依据：这一步是新领取的普通消息（没有任何 dsi_ 标记）时，
         // 不得沿用上一轮交付的授权。messages 为空表示同一 turn 的后续 step（工具循环），
@@ -981,21 +981,26 @@ export class CollaborationAdapter implements CollaborationToolHost {
         this.#activeInputs.delete(agent.id)
       }
       if (typeof next !== 'function') return { kind: 'reject' }
-      return await (next as () => Promise<unknown>)()
+      const decision = await (next as () => Promise<unknown>)()
+      // 即使宿主在写入与删除唤醒信号之间停机，空信号也不会进入模型输入。
+      if (messages.length !== claimed.length && isRecord(decision) && decision.kind === 'enter') {
+        return { ...decision, messages: asArray(decision.messages).filter((message) => !isResumeSignal(message)) }
+      }
+      return decision
     } catch (error) {
       this.#recordBlocked(agent.id, messageIds, `执行前检查异常：${messageOf(error)}`)
       return { kind: 'reject' }
     }
   }
 
-  async #onSubagentStart(info: Record<string, unknown>): Promise<void> {
+  #onSubagentStart(info: Record<string, unknown>): void {
     const parentSessionId = asString(info.parentSessionId)
     const childSessionId = asString(info.id)
     if (parentSessionId === null || childSessionId === null) {
       this.#log('子代理事件缺少 parentSessionId/id，跳过登记')
       return
     }
-    const link = await this.#registerChild({
+    const registration = this.#registerChild({
       parentSessionId,
       childSessionId,
       runId: asString(info.runId) ?? '',
@@ -1003,19 +1008,26 @@ export class CollaborationAdapter implements CollaborationToolHost {
       local: info.local === true,
       // 父会话正在执行哪条输入就登记哪条；父没有活动输入时不放这个字段。
       parentInputId: this.#activeInputOf(parentSessionId),
-    })
-    if (link === null) return
-    if (this.#links.has(parentSessionId)) {
+    }).then(async (link) => {
+      if (link === null || !this.#links.has(parentSessionId)) return
       this.#links.set(childSessionId, {
         linkedAt: this.#now(),
         parentSessionId,
         hold: 'none',
       })
       const childAgent = this.#agents.get(childSessionId)
-      if (childAgent !== undefined) {
-        void this.#ensureSkill(childAgent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+      if (childAgent !== undefined) await this.#ensureSkill(childAgent)
+    }).catch((error: unknown) => {
+      this.#log(`子代理登记异常：${messageOf(error)}`)
+    }).finally(() => {
+      if (this.#childRegistrations.get(childSessionId) === readiness) {
+        this.#childRegistrations.delete(childSessionId)
       }
-    }
+    })
+    const readiness = withTimeout(registration, this.#options.preStepTimeoutMs ?? DEFAULT_PRE_STEP_TIMEOUT_MS)
+      .then(({ timedOut }) => !timedOut)
+      .catch(() => false)
+    this.#childRegistrations.set(childSessionId, readiness)
   }
 
   /**
@@ -1046,6 +1058,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         actor: HOST_ACTOR,
         command: { name: 'collaboration.child.register', input: command as JsonObject },
       })
+      if (this.#disposed) return null
       const parentInputId = asString(registered.result.parentInputId)
       if (parentInputId === null) {
         this.#log(`子代理已登记但没有父输入（child=${payload.childSessionId}），领域工具会以 input-not-ready 拒绝`)
@@ -1067,16 +1080,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   /**
-   * 这条会话当前真正在执行哪条输入：已登记子会话用 Core 固定的父输入，普通会话用本步
-   * 固化的授权。`subagent/start` 和补登记都按它，绝不猜“父会话最近一条输入”。
+   * 正在执行的直接交付优先；原生子委派使用已登记的父输入。
    */
   #activeInputOf(sessionId: string): string | null {
+    const active = asString(this.#activeInputs.get(sessionId))
+    if (active !== null) return active
     const child = this.#childLinks.get(sessionId)
     if (child !== undefined) {
       const parentInputId = asString(child.parentInputId)
       if (parentInputId !== null) return parentInputId
     }
-    return asString(this.#activeInputs.get(sessionId))
+    return null
   }
 
   /** 父输入刚绑定：给「先登记、当时没有父输入」的已登记子会话补一次登记。 */
@@ -1113,6 +1127,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       cancel: (cause, options) => agent.cancel?.(cause, options),
       whenIdle: () => agent.whenIdle?.() ?? Promise.resolve(),
       runMaintenance: (task) => agent.runMaintenance?.(task) ?? Promise.reject(new Error('缺少 runMaintenance')),
+      ...(agent.inbox === undefined ? {} : { inbox: agent.inbox }),
+      ...(agent.send === undefined ? {} : { send: agent.send.bind(agent) }),
     }
   }
 
@@ -1129,6 +1145,23 @@ export class CollaborationAdapter implements CollaborationToolHost {
     return this.#hold.attach(held)
   }
 
+  async #resumeNative(sessionId: string): Promise<NativeHoldOutcome> {
+    try {
+      let agent = this.#agents.get(sessionId)
+      if (agent === undefined) {
+        const controller = this.#rootService<SessionControllerService>('sessionController')
+        agent = (await controller?.resolveAgent?.(sessionId))?.agent
+      }
+      const held = agent === undefined ? null : this.#heldAgent(agent)
+      if (held !== null) return await this.#hold.resume(held)
+      this.#hold.release(sessionId)
+      return { held: false, reason: '挂起意图已解除，目标会话未能打开并唤醒原生队列' }
+    } catch (error) {
+      this.#hold.release(sessionId)
+      return { held: false, reason: messageOf(error) }
+    }
+  }
+
   // --- 内部：Core 读写 --------------------------------------------------
 
   async #contextOf(exec: CollaborationToolExecution): Promise<ToolContext> {
@@ -1141,9 +1174,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
       )
     }
     const sessionId = agent.id
-    // 普通会话只看本步固化的授权；子会话只看 Core 登记时返回的父输入（绝不猜最近一条）。
+    const active = this.#activeInputs.get(sessionId)
+    // 子会话的直接交付只能收窄本条输入。宿主仍从正式登记取默认继承范围。
     const child = this.#childLinks.get(sessionId)
     if (child !== undefined) {
+      if (child.parentInputId !== null && active !== undefined) return { sessionId, inputId: active, exec }
       if (child.parentInputId !== null) return { sessionId, inputId: child.parentInputId, exec }
       throw new CollaborationToolFailure(
         'input-not-ready',
@@ -1158,7 +1193,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
         '父会话先完成交付与委派；仍失败时请在父会话重试或重新创建子代理',
       )
     }
-    const active = this.#activeInputs.get(sessionId)
     if (active === undefined) {
       throw new CollaborationToolFailure(
         'input-missing',
@@ -1170,7 +1204,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   async #loadScopeView(context: ToolContext): Promise<ScopeView> {
-    const raw = await this.#core.read('collaboration.input', { inputId: context.inputId })
+    const raw = await this.#core.read('collaboration.input', { inputId: context.inputId, sessionId: context.sessionId })
     const input = asRecord(raw.input) as unknown as CollaborationInput | null
     if (input === null) {
       throw new CollaborationToolFailure(
@@ -1220,31 +1254,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     )
   }
 
-  #filterQueueRows(items: unknown[], filter: ScopeFilters | null): unknown[] {
-    if (filter === null) return items
-    return items.filter((item) => {
-      const row = asRecord(item)
-      if (row === null) return false
-      if (filter.scope === 'unprocessed' || filter.scope === 'processed') {
-        const state = asString(row.state)
-        if (state === null) return false
-        const processed = state !== 'pending' && state !== 'later'
-        if (filter.scope === 'unprocessed' && processed) return false
-        if (filter.scope === 'processed' && !processed) return false
-      }
-      if (filter.states !== undefined && filter.states.length > 0) {
-        if (!filter.states.includes(asString(row.state) ?? '')) return false
-      }
-      if (filter.search != null && filter.search !== '') {
-        const needle = filter.search.toLowerCase()
-        const code = asString(row.code)?.toLowerCase() ?? ''
-        const name = asString(row.name)?.toLowerCase() ?? ''
-        if (!code.includes(needle) && !name.includes(needle)) return false
-      }
-      return true
-    })
-  }
-
   /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */
   async #runCleanup(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const view = await this.#loadScopeView(await this.#contextOf(exec))
@@ -1283,7 +1292,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         '请分别对每个范围交付后再清理，或逐只归类',
       )
     }
-    const input: JsonObject = {}
+    const input: JsonObject = { expectedCandidateIds: pool.map((item) => item.candidateId) }
     if (importDate !== null) input.importDate = importDate
     const objects: WriteObjectRef[] = pool.map((item) => ({ kind: 'candidate', id: item.candidateId }))
     if (objects.length === 0) {
@@ -1469,7 +1478,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       .map((row) => asRecord(row) as unknown as CollaborationSession | null)
       .filter((row): row is CollaborationSession => row !== null && asString(row.sessionId) !== null)
     if (sessions.length === 0 && primary !== null) sessions.push(primary)
-    this.#applyConflictSessions(sessions)
+    const nativeHolds = await this.#applyConflictSessions(sessions)
     const session = sessions.find((item) => item.sessionId === conflict.agentSessionId) ?? sessions[0] ?? null
     const inflight = Array.isArray(raw.inflight)
       ? (raw.inflight as unknown as CollaborationWrite[])
@@ -1482,13 +1491,15 @@ export class CollaborationAdapter implements CollaborationToolHost {
       ...(inflight === undefined ? {} : { inflight }),
       session,
       ...(sessions.length === 0 ? {} : { sessions }),
+      ...(Object.keys(nativeHolds).length === 0 ? {} : { nativeHolds }),
       ...(receipt === undefined ? {} : { receipt }),
     }
   }
 
   /** 冲突裁决涉及的每条会话都同步 link 与原生占位；人工优先时逐条挂起。 */
-  #applyConflictSessions(sessions: CollaborationSession[]): void {
-    for (const session of sessions) {
+  async #applyConflictSessions(sessions: CollaborationSession[]): Promise<Record<string, NativeHoldOutcome>> {
+    const outcomes: Record<string, NativeHoldOutcome> = {}
+    await Promise.all(sessions.map(async (session) => {
       const link = this.#links.get(session.sessionId)
       this.#links.set(session.sessionId, {
         linkedAt: link?.linkedAt ?? this.#now(),
@@ -1497,13 +1508,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
       })
       if (session.hold.state === 'held') {
         this.#hold.markHeld(session.sessionId)
-        void this.#attachNative(session.sessionId).catch((error: unknown) => {
-          this.#log(`原生挂起异常（session=${session.sessionId}）：${messageOf(error)}`)
-        })
+        try {
+          outcomes[session.sessionId] = await this.#attachNative(session.sessionId)
+        } catch (error) {
+          outcomes[session.sessionId] = { held: false, reason: messageOf(error) }
+        }
       } else {
         this.#hold.release(session.sessionId)
       }
-    }
+    }))
+    return outcomes
   }
 
   /**
@@ -1539,16 +1553,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return
     }
     const definitions = createCollaborationToolDefinitions(this)
-    const when = (context: { agent: CollaborationAgent }): boolean => {
-      try {
-        const agent = context.agent
-        if (agent === undefined || typeof agent.id !== 'string') return false
-        // 普通会话：显式交付/绑定过；子会话：由 Core 登记过（未登记的继承历史子会话不放行）。
-        return this.#links.has(agent.id) || this.#childLinks.has(agent.id)
-      } catch {
-        // when 抛错会让整步准备失败：内存表读取一律兜底为不可见。
-        return false
-      }
+    const when = ({ agent }: { agent: CollaborationAgent }): boolean | Promise<boolean> => {
+      if (agent === undefined || typeof agent.id !== 'string') return false
+      const linked = () => this.#links.has(agent.id) || this.#childLinks.has(agent.id)
+      const registration = this.#childRegistrations.get(agent.id)
+      if (registration === undefined) return linked()
+      // rc.5 在 pre-step 前解析工具。首轮等待正式 start 事件触发的登记完成。
+      return registration.then((ready) => ready && linked())
     }
     for (const definition of definitions) {
       try {
@@ -1608,11 +1619,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
         parentSessionId: session.parentSessionId,
         hold: session.hold.state,
       })
-      if (session.parentSessionId !== null) {
-        // 重启恢复时 overview 不带 parentInputId；登记关系仍以 child.register 为准，
-        // 这里只同步父子关系，绝不从父会话历史里猜“最近一条输入”。
-        const existing = this.#childLinks.get(session.sessionId)
-        if (existing !== undefined) existing.parentSessionId = session.parentSessionId
+      if (session.parentSessionId !== null && session.childDelegation !== undefined) {
+        this.#childLinks.set(session.sessionId, {
+          parentSessionId: session.parentSessionId,
+          ...session.childDelegation,
+        })
       }
     }
     for (const [sessionId, agent] of this.#agents) {
@@ -1621,7 +1632,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
       void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
       if (link.hold === 'held') {
         this.#hold.markHeld(sessionId)
-        void this.#attachNative(sessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+        const held = this.#heldAgent(agent)
+        if (held?.status === 'idle') this.#hold.onStatus(held, 'idle')
+        else void this.#attachNative(sessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
       } else {
         this.#hold.release(sessionId)
       }
@@ -1629,45 +1642,33 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   async #ensureSkill(agent: CollaborationAgent): Promise<void> {
-    if (this.#disposed || this.#skill === null) return
+    const skill = this.#skill
+    if (this.#disposed || skill === null) return
     // 只给「已关联会话」或「已由 Core 登记的子会话」注册；继承历史但没有显式授权的
     // 子代理不应看到这套方法。
     if (!this.#links.has(agent.id) && !this.#childLinks.has(agent.id)) return
     if (this.#skillDisposers.has(agent.id)) return
     const ctx = agent.ctx
     if (ctx === undefined) return
-    let skills: SkillsService | undefined
     try {
-      const direct = ctx.skills
-      if (direct !== undefined && typeof direct.register === 'function') {
-        skills = direct
-      } else if (typeof ctx.get === 'function') {
-        const looked = ctx.get('skills')
-        if (looked !== null && typeof looked === 'object' && typeof (looked as SkillsService).register === 'function') {
-          skills = looked as SkillsService
-        }
+      // rc.5 的 ctx.get 保留调用作用域，也能读取未静态注入的服务。
+      const skills = (typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills) as SkillsService | undefined
+      if (typeof skills?.register === 'function') {
+        const dispose = skills.register({
+          ...skill,
+          source: 'runtime',
+          invocation: { modelInvocable: true, userInvocable: true },
+        })
+        this.#skillDisposers.set(agent.id, () => this.#disposeOne(dispose))
+        return
       }
-    } catch (error) {
-      this.#log(`读取 skills 服务失败：${messageOf(error)}`)
-    }
-    if (skills === undefined) {
-      if (!this.#skillsSkipped) {
-        this.#skillsSkipped = true
-        this.#log('宿主未提供 skills 服务：协作 Skill 未注册（领域工具仍可用）')
-      }
-      return
-    }
-    try {
-      const dispose = skills.register({
-        name: this.#skill.name,
-        description: this.#skill.description,
-        content: this.#skill.content,
-        invocation: { modelInvocable: true, userInvocable: true },
-      })
-      this.#skillDisposers.set(agent.id, () => this.#disposeOne(dispose))
     } catch (error) {
       this.#log(`注册协作 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
     }
+    // 根注册表会把同名 Skill 暴露到所有会话，也无法跟着单个 Agent 的生命周期卸载。
+    if (this.#skillsSkipped) return
+    this.#skillsSkipped = true
+    this.#log('宿主未提供会话作用域的 skills 服务：协作 Skill 未注册（领域工具仍可用）')
   }
 
   #rootService<T>(name: string): T | undefined {

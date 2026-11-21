@@ -34,6 +34,7 @@ interface LoadedModule {
     sessionId: string,
     prompt: string,
     whenDraftExists: 'keep' | 'append' | 'replace',
+    parentSessionId?: string | null,
   ) => Promise<unknown>
 }
 
@@ -258,4 +259,9 @@ test('草稿预填以宿主服务对象为接收者调用三个方法', async ()
   assert.equal(fresh.calls.retain, 1)
   assert.equal(fresh.calls.draft, 1)
   assert.equal(fresh.calls.opened, 'session-prefill')
+  const child = await module.prefillDeliveryDraft?.('child-prefill', '只交付已选证券', 'keep', 'session-prefill')
+  assert.equal((child as { result?: string }).result, 'applied')
+  assert.deepEqual(JSON.parse(JSON.stringify(fresh.calls.opened)), {
+    parentSessionId: 'session-prefill', childSessionId: 'child-prefill', mode: 'unknown',
+  })
 })

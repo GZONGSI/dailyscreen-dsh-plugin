@@ -2,15 +2,15 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-11-20）
+## 当前基线（2026-11-21）
 
 | 项 | 当前 |
 | --- | --- |
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.5.0-collab.3`，83 文件，SHA-256 `beded0532f5ed64ef63d2160ca20b943df70db1a307b09023dfcdcd9d8c2c958` |
-| 测试 | 141 项 Node、340 项 Python（含工单 05 协作用例、第二轮评审回归、草稿正文跨语言夹具与客户端草稿预填 this 绑定） |
+| 插件包 | `0.5.0-collab.5`，83 文件，SHA-256 `29951F8503795015F73E1450C83EDB3C1110AFE3D6BEDA4FD8C46BB9D515C770` |
+| 测试 | 143 项 Node、340 项 Python（含工单 05 协作用例、第二轮评审回归、草稿正文跨语言夹具、客户端草稿预填 this 绑定、Skills 注册回归与 queue 读取投影回归） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -235,7 +235,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（141 项）、`python -m unittest discover -s python/tests`（340 项）通过。
+- `pnpm run typecheck`、`pnpm test`（147 项）、`python -m unittest discover -s python/tests`（345 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，本次使用独立测试数据。
@@ -265,9 +265,10 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
-- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）。**真实模型已在目标 Profile 的子会话验证**：工具表出现 `dailyscreen_read/note/decide`，`scope` 返回固定单只范围，范围外 `000001.SZ` 得到 `out-of-scope`，笔记 create/delete 各得到 `committed` 回执，数据库无残留；记录见[真实模型子会话](../.local/acceptance/05/real-model-child-20261121.md)。**尚未覆盖**：`dailyscreen_decide` 的真实写入、真实在途冲突裁决、Skills 模型可见（目标 Profile 的 `tool-skill` 关闭）、升级前旧主会话的模型工具表；主窗口的交付按钮与 `applied` 草稿预填已点通，协作面板、冲突提示和挂起/继续仍待。
+- 协作的隔离 Web 证据覆盖实际安装包、原生会话与输入区。日用目标 Profile 已安装 `.8`，当前窗口待下次启动核对实际加载版本。`.7` 曾在官方 Electron 窗口切换独立数据，验证 `applied`、`preserved` 草稿分支、真实模型 Skill 加载、归类、观察、笔记、回执，以及原生队列挂起和继续。新版显式子范围、真实在途冲突裁决和其余窗口交互见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 - 已从隔离 Web 的个股详情点击交付，在浏览器丢弃第一次成功响应后，实测同身份重试只登记一次。主窗口的交付按钮与 `applied` 草稿填现已点通；`preserved`、`blocked` 分支仍需单独核对，详情见[工单 05 恢复与迁移补验](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-20-恢复与迁移补验)与[草稿预填修复记录](../.local/acceptance/05/prefill-fix-20261121.md)。
-- 在隔离 Web 宿主上重启与停用再启用后，`held` 与原生排队消息均保留。显式继续可释放领域挂起，但旧消息未自动领取。诊断轮发送新消息后，原排队消息才获领取。原生 UI 的队列事实以会话日志为准。等待 idle 时继续的旧竞态已有 Host 单测，冷恢复唤醒仍需处理并在宿主复验。
+- `0.5.0-collab.7` 在隔离 Web 宿主验证：重启与停用再启用后继续，宿主领取原消息 ID。显式继续在原生维护占位内设置唤醒，释放前移除专用空信号。原生正文和队列证据见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-21-冷恢复和子会话子范围050-collab7)。
+- `0.5.0-collab.8` 的首轮工具解析等待对应子会话的正式登记，适配锁定宿主先解析工具再触发 `agent/pre-step` 的顺序。宿主工具注册表与真实 worker 的定向探针已经通过，实际模型复验见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-21-补验交付与首轮子会话工具7--8)。
 - 第二轮评审的三个定向缺陷已有固定探针/单测：resume 竞态、已提交写入未结算即重启（schema 13 启动核对）、`agent-wins` 后同 `requestId` 重试被拒；仍未在真实模型或 Electron 窗口里人为制造这些时序。旧版 0.5.0-collab.1 写到一半的冲突回执指纹（刷新后载荷）不在自动修正范围，升级前请先收尾待裁决冲突或按新请求重来。
 - 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。
 - 自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的行情读回留给 08。

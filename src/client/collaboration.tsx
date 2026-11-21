@@ -62,9 +62,19 @@ interface SessionListStateLike {
   byId?: unknown
 }
 
+type NativeSessionTarget = string | {
+  parentSessionId: string
+  childSessionId: string
+  mode: 'unknown'
+}
+
+function nativeSessionTarget(sessionId: string, parentSessionId?: string | null): NativeSessionTarget {
+  return parentSessionId ? { parentSessionId, childSessionId: sessionId, mode: 'unknown' } : sessionId
+}
+
 interface SessionsServiceLike {
   list?: ObservableSnapshotLike<SessionListStateLike>
-  retain?(target: string, options: { source: string }): SessionReferenceLike
+  retain?(target: NativeSessionTarget, options: { source: string }): SessionReferenceLike
 }
 
 interface SessionReferenceLike {
@@ -85,7 +95,7 @@ interface ConversationServiceLike {
 }
 
 interface UiWorkspaceLike {
-  openSession?(target: string): void
+  openSession?(target: NativeSessionTarget): void
 }
 
 /** 插件自己的消费来源标签；宿主按字符串记账，不要求声明合并。 */
@@ -143,11 +153,11 @@ function canOpenSession(): boolean {
   return typeof workspaceService()?.openSession === 'function'
 }
 
-function openNativeSession(sessionId: string): boolean {
+function openNativeSession(sessionId: string, parentSessionId?: string | null): boolean {
   const workspace = workspaceService()
   if (typeof workspace?.openSession !== 'function') return false
   try {
-    workspace.openSession(sessionId)
+    workspace.openSession(nativeSessionTarget(sessionId, parentSessionId))
     return true
   } catch {
     return false
@@ -214,7 +224,9 @@ export async function prefillDeliveryDraft(
   sessionId: string,
   prompt: string,
   whenDraftExists: 'keep' | 'append' | 'replace',
+  parentSessionId?: string | null,
 ): Promise<DraftOutcome> {
+  const target = nativeSessionTarget(sessionId, parentSessionId)
   const sessions = sessionsService()
   const input = draftResolver()
   const workspace = workspaceService()
@@ -233,7 +245,7 @@ export async function prefillDeliveryDraft(
 
   let reference: SessionReferenceLike
   try {
-    reference = retain(sessionId, { source: DELIVERY_SOURCE })
+    reference = retain(target, { source: DELIVERY_SOURCE })
   } catch (cause) {
     return { kind: 'failed', message: `无法保留目标会话：${messageOf(cause)}` }
   }
@@ -263,13 +275,11 @@ export async function prefillDeliveryDraft(
     }
     let openFailed = false
     try {
-      openSession(sessionId)
+      openSession(target)
     } catch {
       openFailed = true
     }
-    if (openFailed) {
-      releaseNow()
-    } else {
+    if (!openFailed) {
       // 导航已同步 retain 目标代际；延迟释放我们这份引用，避免草稿在输入壳挂载前消失。
       releaseScheduled = true
       setTimeout(() => {
@@ -348,11 +358,15 @@ function conflictSessions(result: CollaborationConflictResult): CollaborationSes
   return result.session === null ? [] : [result.session]
 }
 
-/** 单条按原说法；多条时明确“相关会话均已挂起”，不能只说其中一个。 */
-function conflictHoldSummary(sessions: CollaborationSession[]): string {
+function conflictHoldSummary(sessions: CollaborationSession[], outcomes: CollaborationConflictResult['nativeHolds']): string {
   const held = sessions.filter((session) => session.hold.state === 'held')
-  if (held.length > 1) {
-    return `相关会话均已挂起（${held.map((session) => session.title ?? session.sessionId).join('、')}）`
+  if (held.length > 0) {
+    return held.map((session) => {
+      const outcome = outcomes?.[session.sessionId]
+      const name = session.title ?? session.sessionId
+      if (outcome?.held === true) return `${name} 已建立原生挂起`
+      return `${name} 已保存挂起意图（${outcome?.reason ?? '原生挂起尚未确认'}）`
+    }).join('；')
   }
   const first = sessions[0]?.hold
   return first === undefined ? '未返回会话状态' : holdText(first)
@@ -661,10 +675,10 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     }
   }
 
-  const fillDraft = async (draftText: string, sessionId: string): Promise<void> => {
+  const fillDraft = async (draftText: string, sessionId: string, parentSessionId: string | null): Promise<void> => {
     setPrefilling(true)
     setPrefill(null)
-    const outcome = await prefillDeliveryDraft(sessionId, draftText, draftMode)
+    const outcome = await prefillDeliveryDraft(sessionId, draftText, draftMode, parentSessionId)
     if (!alive.current) return
     setPrefill(outcome)
     setPrefilling(false)
@@ -712,7 +726,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     setDelivery(result)
     setDelivering(false)
     notifyDelivered()
-    await fillDraft(result.draftText, sessionId)
+    await fillDraft(result.draftText, sessionId, result.session.parentSessionId)
   }
 
   const copyDraft = async (): Promise<void> => {
@@ -729,7 +743,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
 
   const retryFill = async (): Promise<void> => {
     if (delivery === null || chosenSessionId === '') return
-    await fillDraft(delivery.draftText, chosenSessionId)
+    await fillDraft(delivery.draftText, chosenSessionId, delivery.session.parentSessionId)
   }
 
   const prefillView = (): React.ReactElement | null => {
@@ -906,7 +920,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
             </label>
             <span style={note}>
               交付只登记关联并生成草稿正文，不会替你发送；选「保留」时已有草稿不会被覆盖，
-              也就不会填入本次正文（之后可复制或改为替换/追加重试）。
+                也就不会填入本次正文（之后可复制或改为替换/追加重试）。已有委派时请选择替换，或分别发送两份委派。
             </span>
             {settingsNote.length === 0 ? null : (
               <span style={note}>
@@ -957,7 +971,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
               {openSessionAvailable ? (
                 <button type="button" style={button(false)} disabled={prefilling}
                   onClick={() => {
-                    if (!openNativeSession(chosenSessionId)) setError('打开会话失败：宿主会话导航不可用。')
+                    if (!openNativeSession(chosenSessionId, delivery.session.parentSessionId)) setError('打开会话失败：宿主会话导航不可用。')
                   }}>
                   打开会话
                 </button>
@@ -1215,7 +1229,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     }))
     setError(null)
     setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
-      + `${conflictHoldSummary(related)}。`)
+      + `${conflictHoldSummary(related, result.nativeHolds)}。`)
     notifyChanged()
     void load(false)
     return 'done'
@@ -1298,7 +1312,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       }))
       setError(null)
       setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
-        + `${conflictHoldSummary(related)}。`)
+        + `${conflictHoldSummary(related, result.nativeHolds)}。`)
       notifyChanged()
       void load(false)
       return
@@ -1380,7 +1394,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                 ? '收尾回执没有随结果返回；已提交事实以 Core 为准。'
                 : `回执 ${state.receipt.requestId} · ${state.receipt.status}`}
             </span>
-            <span style={note}>实际挂起结果：{state.hold === undefined || state.hold === null ? '未返回会话状态' : holdText(state.hold)}</span>
+            <span style={note}>持久挂起状态：{state.hold === undefined || state.hold === null ? '未返回会话状态' : holdText(state.hold)}</span>
           </div>
         )
       }
@@ -1531,7 +1545,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                           <span style={{ flex: 1 }} />
                           <button type="button" style={button(false)} disabled={!openAvailable}
                             onClick={() => {
-                              if (!openNativeSession(session.sessionId)) setError('打开会话失败：宿主会话导航不可用。')
+                              if (!openNativeSession(session.sessionId, session.parentSessionId)) setError('打开会话失败：宿主会话导航不可用。')
                             }}>
                             打开会话
                           </button>

@@ -164,6 +164,12 @@ class CollaborationService:
         with self._storage.transaction(read_only=True) as conn:
             if payload.get("inputId") is not None:
                 found = store.input_by_id(conn, normalize_id(payload.get("inputId"), "inputId"))
+                if found is not None and payload.get("sessionId") is not None:
+                    session_id = normalize_session_id(payload.get("sessionId"))
+                    session = store.session_row(conn, session_id)
+                    if session is None:
+                        raise DomainError(protocol.ERR_SESSION_NOT_LINKED, "会话尚未关联")
+                    self._write_scope(conn, session, found["inputId"])
             else:
                 session_id = normalize_session_id(payload.get("sessionId"))
                 native_message_id = normalize_message_id(payload.get("nativeMessageId"))
@@ -240,6 +246,9 @@ class CollaborationService:
                 }
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_DELIVER, result, now)
                 return result
+            session = store.session_row(conn, session_id)
+            if session is not None:
+                self._check_child_scope(conn, session, scope)
             store.ensure_session(conn, session_id, linked_at=stamp, title=title)
             token = new_token()
             delivery = store.insert_delivery(
@@ -275,7 +284,8 @@ class CollaborationService:
         token = normalize_token(payload.get("token"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
-            if store.session_row(conn, session_id) is None:
+            session = store.session_row(conn, session_id)
+            if session is None:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
@@ -289,6 +299,7 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_TOKEN_MISMATCH, "这个输入依据标记属于另一个会话，不能在此绑定"
                 )
+            parent_input_id = self._check_child_scope(conn, session, delivery["scope"])
             existing = store.input_by_message(conn, session_id, native_message_id)
             if existing is not None:
                 if existing["deliveryId"] != delivery["deliveryId"]:
@@ -309,7 +320,7 @@ class CollaborationService:
                 session_id=session_id,
                 native_message_id=native_message_id,
                 delivery_id=delivery["deliveryId"],
-                parent_input_id=None,
+                parent_input_id=parent_input_id,
                 scope=delivery["scope"],
                 reference=delivery["reference"],
                 authorization={
@@ -417,13 +428,13 @@ class CollaborationService:
             )
             return result
 
-    @staticmethod
     def _resolve_parent_input(
-        conn: sqlite3.Connection, parent: sqlite3.Row, input_id: str
+        self, conn: sqlite3.Connection, parent: sqlite3.Row, input_id: str
     ) -> dict[str, Any]:
         """显式父输入：属于父会话的输入，或父自己登记的父输入（嵌套委派）。"""
         candidate = store.input_by_id(conn, input_id)
         if candidate is not None and candidate["sessionId"] == parent["session_id"]:
+            self._check_child_scope(conn, parent, candidate["scope"])
             return candidate
         if parent["parent_input_id"] == input_id:
             inherited = store.input_by_id(conn, input_id)
@@ -433,6 +444,22 @@ class CollaborationService:
             protocol.ERR_INPUT_MISSING,
             f"父输入 {input_id} 不属于父会话 {parent['session_id']}；不能借登记扩大范围",
         )
+
+    @staticmethod
+    def _check_child_scope(
+        conn: sqlite3.Connection, session: sqlite3.Row, scope: dict[str, Any]
+    ) -> str | None:
+        """直接交付给子会话的输入，只能采用其登记父输入的子集。"""
+        if not session["parent_session_id"]:
+            return None
+        parent_id = session["parent_input_id"]
+        parent = None if parent_id is None else store.input_by_id(conn, parent_id)
+        if parent is None:
+            raise DomainError(protocol.ERR_INPUT_NOT_READY, "子会话尚未固定父输入，无法交付子范围")
+        allowed = {entry["securityId"] for entry in parent["scope"]["securities"]}
+        if any(entry["securityId"] not in allowed for entry in scope["securities"]):
+            raise DomainError(protocol.ERR_OUT_OF_SCOPE, "子会话的交付范围超出了已固定的父输入")
+        return parent_id
 
     # --- 在途写入 ---
 
@@ -464,16 +491,7 @@ class CollaborationService:
                 )
             existing = store.write_row(conn, domain_request_id)
             if existing is not None:
-                # toolCallId 是一次工具调用的传输身份：同一领域请求换一个调用重试不算换内容。
-                if (
-                    existing["sessionId"] != session_id
-                    or existing["inputId"] != input_id
-                    or existing["objects"] != objects
-                ):
-                    raise DomainError(
-                        protocol.ERR_REQUEST_CONFLICT,
-                        f"领域 requestId={domain_request_id!r} 已经登记过另一组写入对象",
-                    )
+                self._verify_write_identity(existing, session_id, input_id, objects)
                 result = {"write": store.write_view(existing)}
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_WRITE_BEGIN, result, now)
                 return result
@@ -571,6 +589,13 @@ class CollaborationService:
         session_id = normalize_session_id(payload.get("sessionId"))
         input_id = normalize_id(payload.get("inputId"), "inputId")
         objects = normalize_object_refs(payload.get("objects"))
+        self._verify_write_identity(write, session_id, input_id, objects)
+
+    @staticmethod
+    def _verify_write_identity(
+        write: dict[str, Any], session_id: str, input_id: str, objects: list[dict[str, str]]
+    ) -> None:
+        # toolCallId 是传输身份。原请求结果未知时可重试，终态失败后须重新确认业务动作。
         if (
             write["sessionId"] != session_id
             or write["inputId"] != input_id
@@ -578,8 +603,13 @@ class CollaborationService:
         ):
             raise DomainError(
                 protocol.ERR_REQUEST_CONFLICT,
-                f"领域 requestId={domain_request_id!r} 已经登记过另一组写入对象；"
+                f"领域 requestId={write['requestId']!r} 已经登记过另一组写入对象；"
                 "请换一个 requestId 重新登记",
+            )
+        if write["state"] == "failed":
+            raise DomainError(
+                protocol.ERR_STATE_CONFLICT,
+                "原写入已按失败结算。请重新读取对象与版本，确认后提交新请求。",
             )
 
     # --- 手动挂起 ---
@@ -1252,6 +1282,7 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_INPUT_NOT_READY, f"输入 {input_id} 的授权依据不完整"
                 )
+            self._check_child_scope(conn, session, input_row["scope"])
             return input_row["scope"]
         if parent_input is not None:
             return parent_input["scope"]

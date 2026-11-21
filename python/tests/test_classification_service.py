@@ -369,6 +369,16 @@ class CleanupPoolTest(ClassificationTestBase):
     def pool(self, **payload) -> dict:
         return self.core.read("candidate.cleanup-pool", payload)
 
+    def test_cleanup_refuses_pool_changed_after_agent_checks_scope(self) -> None:
+        self.import_codes("scope-before", ["000001"])
+        approved = [row["candidateId"] for row in self.pool()["items"]]
+        self.import_codes("new-candidate", ["600000"])
+        with self.assertRaises(CoreError) as caught:
+            self.command("candidate.cleanup", {"expectedCandidateIds": approved})
+        self.assertEqual(caught.exception.code, "state-conflict")
+        self.assertEqual(self.detail("000001.SZ")["state"], "pending")
+        self.assertEqual(self.detail("600000.SH")["state"], "pending")
+
     def test_cleanup_pool_read_matches_cleanup_selection_per_import_date(self) -> None:
         self.import_codes("pool-16", ["000001", "600000", "600519"])
         first = self.pool(importDate="2026-11-16")
@@ -648,6 +658,21 @@ class SelectionLifecycleTest(ClassificationTestBase):
 
 
 class QueueReadTest(ClassificationTestBase):
+    def test_scoped_queue_ignores_human_focus_and_filters_before_paging(self) -> None:
+        self.import_codes("scoped-queue", ["000001", "600000", "600519"])
+        self.view("000001.SZ")
+        self.command("candidate.filter", {"search": "000001"})
+        query = {"securityIds": ["600000.SH", "600519.SH"], "limit": 1}
+        first = self.queue(**query)
+        second = self.queue(**query, offset=1)
+        self.assertEqual([row["securityId"] for row in first["items"]], ["600000.SH"])
+        self.assertEqual([row["securityId"] for row in second["items"]], ["600519.SH"])
+        self.assertEqual(first["total"], 2)
+        self.assertIsNone(first["resultFilter"])
+        self.assertNotIn("result", first)
+        self.assertNotIn("current", first)
+        self.assertEqual(self.queue()["current"]["securityId"], "000001.SZ")
+
     def test_queue_and_detail_expose_sources_and_selection_dates(self) -> None:
         self.import_codes("imp-a", ["300750", "000001"])
         self.import_codes("imp-b", ["000001"])

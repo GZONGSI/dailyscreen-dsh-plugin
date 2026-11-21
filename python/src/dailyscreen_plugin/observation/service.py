@@ -29,7 +29,7 @@ from ..classification.models import (
     SKIPPED_STATE,
     UNPROCESSED_STATES,
 )
-from ..domain import DomainError
+from ..domain import DomainError, scoped_security_ids
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
@@ -100,13 +100,22 @@ class ObservationService:
 
     def read_view(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         offset, limit = page_bounds(payload, STOCK_PAGE)
+        allowed = scoped_security_ids(payload or {})
         with self._storage.transaction(read_only=True) as conn:
+            if allowed is not None:
+                group = (payload or {}).get("groupId")
+                state = {
+                    "groupId": None if group is None else normalize_id(group, "groupId"),
+                    "sort": "joined", "currentSecurityId": None,
+                }
+                return self._view(conn, state, offset, limit, allowed=allowed)
             state = store.view_state(conn)
             return self._view(conn, state, offset, limit)
 
     def search(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         query = normalize_query((payload or {}).get("query"))
         limit = (payload or {}).get("limit", MAX_SEARCH_ROWS)
+        allowed = scoped_security_ids(payload or {})
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_SEARCH_ROWS:
             raise DomainError(
                 protocol.ERR_INVALID_INPUT,
@@ -114,6 +123,8 @@ class ObservationService:
             )
         with self._storage.transaction(read_only=True) as conn:
             candidates = classification_store.candidates(conn)
+            if allowed is not None:
+                candidates = [row for row in candidates if row["securityId"] in allowed]
             names = self._catalog.names_for([row["securityId"] for row in candidates])
             memberships = store.membership_map(conn)
             term = query.casefold()
@@ -534,11 +545,16 @@ class ObservationService:
         }
 
     def _view(
-        self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int
+        self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int,
+        *, allowed: set[str] | None = None,
     ) -> dict[str, Any]:
         if state["groupId"] is not None and store.group(conn, state["groupId"]) is None:
+            if allowed is not None:
+                raise DomainError(protocol.ERR_NOT_FOUND, "观察组不存在")
             state["groupId"] = None
         stocks = store.observed_stocks(conn, state["groupId"])
+        if allowed is not None:
+            stocks = [row for row in stocks if row["securityId"] in allowed]
         names = self._catalog.names_for([row["securityId"] for row in stocks])
         for row in stocks:
             code, exchange = _split_id(row["securityId"])
@@ -548,10 +564,16 @@ class ObservationService:
         page = _sorted(stocks, state["sort"])[offset : offset + limit]
         for row in page:
             row.pop("joinOrder", None)
+        groups = store.groups(conn)
+        if allowed is not None:
+            return {
+                "groups": groups[:GROUP_PAGE], "groupTotal": len(groups),
+                "stocks": page, "total": len(stocks), "filteredTotal": len(stocks),
+                "offset": offset, "limit": limit, "groupId": state["groupId"],
+            }
         current = state["currentSecurityId"]
         if current is not None and not store.membership_ids(conn, current):
             state["currentSecurityId"] = None
-        groups = store.groups(conn)
         return {
             **self._position(state),
             "groups": groups[:GROUP_PAGE],

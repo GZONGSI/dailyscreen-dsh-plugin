@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import {
   DELIVERY_DRAFT_HEADLINE,
   buildDeliveryDraft,
-  parseDeliveryToken,
+  deliveryTokens,
   type CollaborationInput,
   type CollaborationScope,
   type CollaborationSession,
@@ -110,9 +110,10 @@ function makeCore(overrides: Partial<CoreHandlers> = {}) {
 }
 
 interface FakeContext {
+  get(name: string): unknown
   listeners: Map<string, Array<(...args: unknown[]) => unknown>>
   tools: ToolDefinitionLike[]
-  whens: Array<(context: { agent: CollaborationAgent }) => boolean>
+  whens: Array<(context: { agent: CollaborationAgent }) => boolean | Promise<boolean>>
   emit(event: string, ...args: unknown[]): unknown
   listenerCount(event: string): number
 }
@@ -120,7 +121,7 @@ interface FakeContext {
 function fakeContext(services: Record<string, unknown> = {}): FakeContext {
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const tools: ToolDefinitionLike[] = []
-  const whens: Array<(context: { agent: CollaborationAgent }) => boolean> = []
+  const whens: FakeContext['whens'] = []
   const context = {
     on(event: string, listener: (...args: unknown[]) => unknown): () => void {
       const list = listeners.get(event) ?? []
@@ -134,7 +135,7 @@ function fakeContext(services: Record<string, unknown> = {}): FakeContext {
     get(name: string): unknown {
       if (name === 'tools') {
         return {
-          register(definition: ToolDefinitionLike, options?: { when?: (ctx: { agent: CollaborationAgent }) => boolean }) {
+          register(definition: ToolDefinitionLike, options?: { when?: FakeContext['whens'][number] }) {
             tools.push(definition)
             if (options?.when !== undefined) whens.push(options.when)
             return () => {
@@ -325,9 +326,20 @@ async function enterWithDelegation(ctx: FakeContext, agent: FakeAgent, messageId
 test('token 解析与草稿正文与契约一致（Client/模型看到同一段文字）', () => {
   const draft = buildDeliveryDraft('个股 600000 贵州茅台', SCOPE, TOKEN)
   assert.match(draft, /^DailyScreen 委派 · 个股 600000 贵州茅台\n输入依据 dsi_[0-9a-f]{16}\n范围：个股详情（1 只）/)
-  assert.equal(parseDeliveryToken(draft), TOKEN)
-  assert.equal(parseDeliveryToken('普通聊天没有标记'), null)
-  assert.equal(parseDeliveryToken('dsi_0123456789ABCDEF'), null, '标记只接受小写十六进制')
+  assert.deepEqual(deliveryTokens(draft), [TOKEN])
+  assert.deepEqual(deliveryTokens('普通聊天没有标记'), [])
+  assert.deepEqual(deliveryTokens('dsi_0123456789ABCDEF'), [], '标记只接受小写十六进制')
+})
+
+test('追加两个不同交付时不绑定任何一个标记', async () => {
+  const { ctx, calls, adapter } = makeAdapter()
+  const agent = fakeAgent('session-1')
+  const message = textMessage('ambiguous', `${TOKEN}\n输入依据 dsi_fedcba9876543210`)
+  ctx.emit('agent/inbox/inserted', { agent, message })
+  const result = await Promise.resolve(ctx.emit('agent/pre-step', { agent, messages: [message] }, async () => ({ kind: 'enter' })))
+  assert.deepEqual(result, { kind: 'reject' })
+  assert.equal(calls.some(call => call.command?.name === 'collaboration.input.bind'), false)
+  assert.match(adapter.blocked().blocked[0]!.reason, /多个交付标记/)
 })
 
 test('领域工具只在已关联会话或已由 Core 登记的子会话可见', async () => {
@@ -838,6 +850,37 @@ test('读取 scope 返回固定依据；范围外读取被拒绝', async () => {
   void adapter
 })
 
+test('queue 工具把固定范围和分页一起交给 Core', async () => {
+  const { ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'candidate.queue') {
+        return {
+          items: [{ candidateId: '600000.SH', securityId: '600000.SH', state: 'pending' }],
+          total: 1,
+          resultFilter: null,
+        }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithDelegation(ctx, agent)
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+  const out = await read.execute({ kind: 'queue' }, { callId: 'queue-1', agent }) as Record<string, unknown>
+  assert.deepEqual(out.items, [{ candidateId: '600000.SH', securityId: '600000.SH', state: 'pending' }], '只返回范围内证券')
+  assert.deepEqual(calls.find((call) => call.kind === 'candidate.queue')?.input?.securityIds, ['600000.SH'])
+  assert.equal(out.resultFilter, null)
+  assert.equal('result' in out, false, '读取输出不能再带非对象 result；它会被工具输出 schema 拒绝')
+})
+
 test('回执读取需要固定输入依据：无输入、跨会话、同会话另一输入都被拒绝', async () => {
   let receiptActor = 'session-1'
   let writes: Array<Record<string, unknown>> = []
@@ -1088,7 +1131,68 @@ test('hold/resume 响应带出原生控制结果与原因', async () => {
   })
   const noop = await fresh.adapter.resume({ sessionId: 'session-1' })
   assert.equal(noop.native?.held, false)
-  assert.match(noop.native?.reason ?? '', /没有需要释放/)
+  assert.match(noop.native?.reason ?? '', /目标会话未能打开/)
+})
+
+test('显式继续冷会话用原生占位唤醒，并在释放前移除空信号', async () => {
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId, status: 'committed',
+      receipt: fakeReceipt(input.requestId), result: { session: fakeSession('released') },
+    }),
+  })
+  const original = textMessage('queued-original', TOKEN)
+  const pending = [original] as Array<{ id: string }>
+  const events: string[] = []
+  const agent: CollaborationAgent = {
+    ...fakeAgent('session-1'),
+    inbox: {
+      nextStep: [],
+      nextTurn: pending,
+      remove(id) {
+        events.push('remove')
+        const index = pending.findIndex(message => message.id === id)
+        if (index < 0) return false
+        pending.splice(index, 1)
+        return true
+      },
+    },
+    send(message, boundary, wake) {
+      assert.equal(boundary, 'next-step')
+      assert.equal(wake, true)
+      assert.equal(message.content.length, 0)
+      events.push('wake')
+      pending.push(message)
+    },
+    async runMaintenance(task) {
+      events.push('occupy')
+      const result = await task(new AbortController().signal)
+      events.push('release')
+      return result
+    },
+  }
+  const get = ctx.get.bind(ctx)
+  ctx.get = name => name === 'sessionController' ? {
+    async resolveAgent(id: string) {
+      assert.equal(id, agent.id)
+      return { agent }
+    },
+  } : get(name)
+  const result = await adapter.resume({ sessionId: agent.id })
+  assert.deepEqual(result.native, { held: false })
+  assert.deepEqual(events, ['occupy', 'wake', 'remove', 'release'])
+  assert.deepEqual(pending, [original])
+})
+
+test('废弃的唤醒空信号不进入模型输入', async () => {
+  const { ctx } = makeAdapter()
+  const agent = fakeAgent('session-1')
+  const signal = { id: 'old-resume-signal', content: [], source: { kind: 'dailyscreen-resume' } }
+  const ordinary = { id: 'real-input', content: [{ type: 'text', text: '继续检查' }] }
+  const next = async () => ({ kind: 'enter', messages: [signal, ordinary] })
+  const mixed = await ctx.emit('agent/pre-step', { agent, messages: [signal, ordinary] }, next)
+  assert.deepEqual(mixed, { kind: 'enter', messages: [ordinary] })
+  assert.deepEqual(await ctx.emit('agent/pre-step', { agent, messages: [signal] }, next), { kind: 'reject' })
 })
 
 // --- 冲突 ---------------------------------------------------------------
@@ -1240,6 +1344,7 @@ test('choose(human) 返回多条 held 会话时，两个 live agent 都上原生
   const choose = await adapter.conflict({ action: 'choose', conflictId: 'conflict-multi', choice: 'human' })
   await tick()
   assert.deepEqual(choose.sessions?.map((item) => item.sessionId), ['session-1', 'session-2'])
+  assert.deepEqual(choose.nativeHolds, { 'session-1': { held: true }, 'session-2': { held: true } })
   assert.equal(choose.session?.sessionId, 'session-1')
   assert.equal(agentA.calls.includes('runMaintenance'), true, '第一条会话要挂起')
   assert.equal(agentB.calls.includes('runMaintenance'), true, '第二条相关会话也必须挂起')
@@ -1409,6 +1514,36 @@ test('子代理登记后继承父范围，写入使用父输入核对范围', as
   assert.equal(begin.actor?.inputId, 'input-parent', 'Actor 带同一个真实父输入')
 })
 
+test('恢复后的子会话在原生发送直接交付后采用较窄范围', async () => {
+  const parent = fakeInput('input-parent', 'parent-1')
+  const child = fakeInput('input-child', 'child-1')
+  const childSession = {
+    ...fakeSession('none', 'child-1'), parentSessionId: 'parent-1',
+    childDelegation: { parentInputId: parent.inputId, runId: 'run-1', provider: 'native', local: true },
+  }
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId),
+      result: { input: child },
+    }),
+    read: async (kind, input) => {
+      if (kind === 'collaboration.overview') return { sessions: [childSession], writes: [], conflicts: [] }
+      if (kind === 'collaboration.session') return { session: childSession }
+      if (kind === 'collaboration.input') return { input: input?.inputId === parent.inputId ? parent : child }
+      return {}
+    },
+  })
+  const agent = fakeAgent('child-1', { origin: 'subagent', parent: 'parent-1' })
+  await adapter.restore()
+  const read = ctx.tools.find(tool => tool.name === 'dailyscreen_read')!
+  const readScope = async () => await read.execute({ kind: 'scope' }, { callId: 'scope', agent }) as { inputId: string }
+  assert.equal((await readScope()).inputId, parent.inputId)
+  await enterWithDelegation(ctx, agent, 'child-delivered')
+  assert.equal((await readScope()).inputId, child.inputId)
+  await ctx.emit('agent/pre-step', { agent, messages: [] }, async () => ({ kind: 'enter' }))
+  assert.equal((await readScope()).inputId, child.inputId, '同一 turn 的后续工具步骤仍采用直接交付')
+})
+
 test('未登记的子会话即便父会话已关联也拿不到 input，且工具不可见', async () => {
   const { adapter, ctx } = makeAdapter({
     execute: async (input) => ({
@@ -1534,6 +1669,36 @@ test('父输入绑定后补登记带真实 parentInputId', async () => {
   assert.equal(registerInputs.at(-1)?.parentInputId, 'input-1', '补登记要带父会话真正执行的那条输入')
   assert.equal(coreParentInputId, 'input-1')
   assert.equal(calls.filter((call) => call.command?.name === 'collaboration.child.register').length, 3)
+})
+
+test('首轮工具解析等待真实子会话登记，其他会话的工具可见性不受影响', async () => {
+  const registration = deferred()
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.deliver') {
+        return {
+          requestId: input.requestId, status: 'committed',
+          result: { delivery: fakeDelivery(), session: fakeSession('none', 'parent-1') },
+        }
+      }
+      assert.equal(input.command.name, 'collaboration.child.register')
+      await registration.promise
+      return { requestId: input.requestId, status: 'committed', result: { parentInputId: 'input-1' } }
+    },
+  })
+  await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  const child = fakeAgent('first-step-child', { origin: 'subagent', parent: 'parent-1' })
+  ctx.emit('subagent/start', {
+    runId: 'run-first-step', provider: 'native', parentSessionId: 'parent-1', id: child.id, local: true,
+  })
+
+  const when = ctx.whens[0]!
+  const admitted = when({ agent: child })
+  assert.ok(admitted instanceof Promise)
+  assert.equal(when({ agent: fakeAgent('parent-1') }), true)
+  assert.equal(when({ agent: fakeAgent('other-child', { origin: 'subagent', parent: 'parent-1' }) }), false)
+  registration.resolve()
+  assert.equal(await admitted, true)
 })
 
 test('子会话先登记（父尚未委派）时按只读/等待处理，父输入绑定后自动补登记', async () => {
@@ -1676,6 +1841,38 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
     signal: new AbortController().signal,
   }, async () => ({ kind: 'enter', messages: [] })))
   assert.deepEqual(strangerSkills.names, [], '未登记子代理不注册协作 Skill')
+})
+
+test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 Skill', async () => {
+  const names: string[] = []
+  const skills = {
+    register(skill: { name: string }) {
+      names.push(skill.name)
+      return () => {}
+    },
+  }
+  const { adapter, ctx } = makeAdapter({
+    execute: async (input) => ({
+      requestId: input.requestId,
+      status: 'committed',
+      receipt: fakeReceipt(input.requestId),
+      result: { delivery: fakeDelivery(), session: fakeSession('none', 'session-1') },
+    }),
+  })
+  const agent = fakeAgent('session-1')
+  // 真实 Cordis 的 agent 作用域没有注入 skills：读属性会抛错，而 ctx.get 仍能取到宿主服务。
+  ;(agent as unknown as { ctx: unknown }).ctx = {
+    get skills(): never {
+      throw new Error('cannot get property "skills" without inject')
+    },
+    get(name: string) {
+      return name === 'skills' ? skills : undefined
+    },
+  }
+  ctx.emit('agent/created', { agent })
+  await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
+  await tick()
+  assert.deepEqual(names, ['dailyscreen-collaboration'], '属性抛错后仍通过 ctx.get 完成注册')
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------

@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import protocol
-from ..domain import DomainError, canonical_json, sha256_text
+from ..domain import DomainError, canonical_json, scoped_security_ids, sha256_text
 from ..notes import store as note_store
 from ..notes.models import NOTE_PAGE
 from ..observation import store as observation_store
@@ -107,9 +107,35 @@ class ClassificationService:
         payload = payload or {}
         limit = _int(payload.get("limit"), "limit", 1, MAX_QUEUE_ROWS, MAX_QUEUE_ROWS)
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
+        allowed = scoped_security_ids(payload)
         with self._storage.transaction(read_only=True) as conn:
+            if allowed is not None:
+                return self._scoped_queue(conn, allowed, payload, limit=limit, offset=offset)
             state = self._load_state(conn, persist=False)
             return self._workspace(conn, state, limit=limit, offset=offset)
+
+    def _scoped_queue(
+        self, conn: sqlite3.Connection, allowed: set[str], payload: dict[str, Any],
+        *, limit: int, offset: int,
+    ) -> dict[str, Any]:
+        filters = normalize_filters(payload.get("filters"))
+        sort = normalize_sort(payload.get("sort"))
+        search = normalize_search(payload.get("search"))
+        states = payload.get("states", [])
+        if not isinstance(states, list) or any(not isinstance(state, str) for state in states):
+            raise invalid("states 必须是候选状态数组")
+        state = {"filters": filters, "search": search, "result": None}
+        rows = [
+            row for row in self._rows(conn)
+            if row["securityId"] in allowed and self._matches(state, row)
+            and (not states or row["state"] in states)
+        ]
+        page = self._ordered(rows, sort)[offset : offset + limit]
+        return {
+            "items": [self._row_view(row) for row in page],
+            "total": len(rows), "offset": offset, "limit": limit,
+            "filters": filters, "search": search, "sort": sort, "resultFilter": None,
+        }
 
     def read_detail(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = payload or {}
@@ -370,10 +396,15 @@ class ClassificationService:
         """把待归类池清出为「已清理」；保留导入、来源与处理记录。"""
         import_date = normalize_import_date(payload.get("importDate"))
         with self._storage.transaction() as conn:
+            pool = store.cleanup_candidates(conn, import_date)
+            if "expectedCandidateIds" in payload:
+                expected = scoped_security_ids({"securityIds": payload["expectedCandidateIds"]}) or set()
+                if expected != {candidate["candidateId"] for candidate in pool}:
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "待归类池已变化，请重新读取后再清理")
             state = self._load_state(conn, persist=True, now=now)
             stamp = utc_stamp(now)
             cleared = 0
-            for candidate in store.cleanup_candidates(conn, import_date):
+            for candidate in pool:
                 store.update_candidate(
                     conn,
                     candidate["candidateId"],

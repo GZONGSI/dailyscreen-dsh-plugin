@@ -4,7 +4,9 @@
 
 **Blocked by:** [02 导入、候选归类、观察与笔记](02-import-classify-observe-notes.md)（已完成）
 
-**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.3 并在主窗口加载；草稿预填已修复并点通；真实模型子会话的范围读取、范围外拒绝与笔记写入/回执已通过；主会话旧工具表、`decide`、真实冲突、挂起恢复与 Skills 待验收）
+**Status:** ready-for-human
+
+> 2026-11-21，日用 `desktop` Profile 已安装 `0.5.0-collab.8`。`.7` 在官方 Electron 窗口使用独立数据通过了真实模型读写、回执、挂起与继续、观察组保留草稿和候选批量交付。`.8` 的首轮子会话工具修复已通过隔离回归，完整验收留到最终版本。
 
 ## 背景与工单关系
 
@@ -168,3 +170,93 @@
 - 说明：升级前已存在的旧主会话工具表未刷新，不能据此判断主会话；本次用新子会话验证了新会话路径。`dailyscreen_decide`、Skills、真实在途冲突仍未验证。
 
 剩余验收包括冷恢复的原生唤醒、`dailyscreen_decide` 的真实写入、Skills、真实冲突裁决、协作面板/冲突提示/挂起继续的真实点击，以及升级前旧主会话的工具表刷新。目标 `desktop` Profile 的安装、重启、schema 迁移、主窗口加载、`applied` 草稿预填与真实模型子会话范围读写已完成。
+
+### 2026-11-21 Skills 注册路径根因与修复
+
+**现象**：`desktop` Profile 的 `include:tool-skill` 已是 enabled/active，但本会话 `skill({"name":"dailyscreen-collaboration"})` 仍返回 `Error: skill "dailyscreen-collaboration" is unknown or no longer available`；另建一个子会话同样失败，排除“旧会话工具表不刷新”。解压当前会话日志只有 seq 20 的一条 `skill-catalog`（18 个静态 Skill），交付后没有任何 catalog 更新。
+
+**根因**：`CollaborationAdapter.#ensureSkill` 先读 `agent.ctx.skills`，且与 `ctx.get('skills')` 放在同一个 `try` 里。rc.5 的 agent ctx 由 `dsh-agent-loop` 以 `createScope(loopCtx)` 创建，只继承 agent-loop 的依赖 API；其静态 `inject` 为 `['agents','sessions','llm','tools','systemPrompt','sessionProjections']`，没有 `skills`。Cordis 对未注入属性抛 `cannot get property "skills" without inject`，异常直接跳到 `catch`，同一个 `try` 里的 `ctx.get('skills')` 兜底永远走不到；`skills` 保持 undefined，注册被跳过。用本机 rc.5 CLI 包里的 `cordis` + `dsh-scope` 直接验证：`ctx.skills` 抛上述错误，`ctx.get('skills')` 能拿到同一个宿主服务，经它注册后根 registry 可见。此前把原因归到“tool-skill 开关”并不准确。
+
+**修复（工作区，未安装）**：
+- [collaboration.ts](../../../src/host/collaboration.ts)：属性读取与 `ctx.get` 兜底拆成两段（属性抛错不再吞掉兜底），并补 adapter 根 ctx 的 `get('skills')` 兜底，与宿主 `sessionSkillCatalog` 的取法一致。
+- 运行期注册补 `source: 'runtime'`：rc.5 的 `skills.get()` 校验 `source` 为字符串；否则 catalog 可见但加载会报 `loaded skill ... source must be a string`。
+- [collaboration-adapter.test.ts](../../../tests/collaboration-adapter.test.ts)：新增回归测试，伪造 agent ctx 的 `skills` getter 抛错、`get('skills')` 正常，断言仍完成注册；修复前断言失败（注册列表为空），修复后通过。
+
+**源码层验证**：`pnpm test` **142/142**（原 141 + 1），`pnpm run typecheck` 通过。当时没有打包、没有改 Profile、没有重启宿主，安装态仍是 `0.5.0-collab.3`；0.5.0-collab.4 的打包、安装与真实验证见下一节。
+
+**同一路径的另一个缺陷**：`dailyscreen_read kind=queue` 返回的分类筛选字段 `result`（`str | null`，见 [service.py](../../../python/src/dailyscreen_plugin/classification/service.py) 的 `_workspace`）与工具共用输出 schema 的 `result: object` 冲突，真实宿主报 `tool "dailyscreen_read" returned invalid output: "value.result" must be an object`；已在 `0.5.0-collab.5` 修复（见后续记录）。
+
+### 2026-11-21 0.5.0-collab.4 安装与 Skills 真实复验
+
+- **打包**：`0.5.0-collab.4`，83 文件，SHA-256 `C9F985755C2659F3E85EB73A04EE55706A0E022C09B1185845C5258E186CA7E4`；包内 `dist/index.js` 已核对包含 `ctx.get('skills')` 兜底与 `source: "runtime"`。
+- **安装**：`install_bundle` 返回 `application: "applied"`，依赖 `dailyscreen-plugin 0.5.0-collab.3 → 0.5.0-collab.4`（pnpm 退出码 0）；安装后 worker 于 10:24:21 重启（pid 15144），Profile 依赖指向 `.local/pkgs/dailyscreen-plugin-0.5.0-collab.4.tgz`。
+- **catalog**：插件重载后本会话收到完整 catalog 更新，`available_skills` 出现 `dailyscreen-collaboration`，描述与 `skills/dailyscreen-collaboration/SKILL.md` 一致；此前本会话只有 18 个静态 Skill、没有该条。
+- **加载**：`skill({"name":"dailyscreen-collaboration"})` 返回 `<skill_content name="dailyscreen-collaboration">`，`provider` 为 `runtime`，正文完整。真实宿主首次同时验证 catalog 与加载两段。
+- **仍待**：从工作台重新交付一条新委派，核对固定范围读取/写入与 `dailyscreen_decide` 往返；`dailyscreen_read kind=queue` 的 `result` schema 缺陷已在 `0.5.0-collab.5` 修复（见下一节）。
+
+### 2026-11-21 0.5.0-collab.5：queue 读取投影修正
+
+- **缺陷**：`dailyscreen_read kind=queue` 直接把 Core 的分类工作区投影展开进工具输出，其中 `result` 是筛选值（`str | null`）；工具共用输出 schema 把 `result` 声明为对象，真实宿主报 `tool "dailyscreen_read" returned invalid output: "value.result" must be an object`。工作台 HTTP 路由 `/dailyscreen/api/queue` 读的是 Core 原始投影，不受影响。
+- **修复**：[collaboration.ts](../../../src/host/collaboration.ts) 的 queue 工具投影先把 `result` 改名为 `resultFilter` 再返回，分页/范围过滤与 `items`/`total` 不变；[collaboration-adapter.test.ts](../../../tests/collaboration-adapter.test.ts) 新增回归（先红：`resultFilter` 缺失且 `result` 仍在；后绿：只返回范围内行、`resultFilter` 保留、无 `result` 键）。
+- **验证**：`pnpm test` **143/143**（原 142 + 1），`pnpm run typecheck` 通过。
+- **安装**：`0.5.0-collab.5`，83 文件，SHA-256 `29951F8503795015F73E1450C83EDB3C1110AFE3D6BEDA4FD8C46BB9D515C770`；`install_bundle` 返回 `application: "applied"`（`.4 → .5`），worker 于 10:37:18 重启（pid 472）；安装目录 `dist/index.js` 已核对包含 `resultFilter`。重载瞬间 catalog 曾回退到静态列表，恢复链接后重新出现 `dailyscreen-collaboration`；`skill` 在 `.5` 上仍能加载（provider `runtime`）。
+- **仍待**：从工作台重新交付一条新委派，验证真实 `kind=queue` 输出（含 `resultFilter`、无 `result`）与固定范围读取；`dailyscreen_decide` 往返仍待跑。
+
+### 2026-11-21 0.5.0-collab.5 真实交付复验：queue 输出与 decide 往返
+
+- **交付**：工作台重新交付 `000001 平安银行`（`dsi_49cef084c35b43b0`，输入 `input-21eb2f4a1cfd`，`2026-11-21T02:41:47.986Z`）。`kind=scope` 返回单只 `000001.SZ`、`authorization.kind=delegation`、`hold.state=none`。
+- **queue**：`dailyscreen_read kind=queue`（first/repeat、observation all、unprocessed、queue:asc）返回合法输出，含 `resultFilter: null`、无 `result` 键；`total: 1`（`poolTotal: 43`），仅范围内 1 行。`result` 与共用输出 schema 的冲突在真实宿主消除。
+- **decide 往返**（逐条保留回执）：
+  1. `later` `verify-real-decide-later-20261121-0925` → `committed`，`revision 0→1`、`state: later`。
+  2. 重读 candidate：`revision 1`、`state: later`，`history[0]` 为 `pending→later`。
+  3. `reclassify`（`expectedRevision: 1`）`verify-real-decide-reclassify-20261121-0925` → `state-conflict`「已在待归类池，无需重新归类」。核对 [service.py](../../../python/src/dailyscreen_plugin/classification/service.py#L859-L869) 的 `_gate`：`reclassify` 只允许从已处理状态发起。此前工单里的「later → reclassify」预期有误，该回执是正确状态门，不是缺陷。
+  4. `dismiss` `verify-real-decide-dismiss-20261121-0942` → `committed`，`revision 1→2`、`state: dismissed`；重读一致。
+  5. `reclassify`（`expectedRevision: 2`）`verify-real-decide-reclassify-20261121-0943` → `committed`，`revision 2→3`、`state: pending`，`nextStep`「已重新归类 1 只，队列位置调到队首，历次处理记录保留。」
+  6. 收尾事实：`queue` 再读为 `pending`、`queueOrder: 1`、`revision: 3`，`history` 三条 `pending→later→dismissed→pending`；对象状态回到交付时的 `pending` 基线（队列位置被调到队首、版本为 3），处理记录保留。
+- **回执读**：`kind=receipt` + `verify-real-decide-later-20261121-0925` 返回同一 `committed` 结果（`createdAt` `2026-11-21T02:42:15.389Z`），未知结果后的幂等读回执路径可用。
+- **仍待**：主会话旧工具表刷新；真实在途冲突与人工裁决、挂起/继续、协作面板/冲突提示真实点击；冷恢复原生唤醒。
+
+### 2026-11-21 .5 验收证据与剩余事项
+
+- **验收环境**：`desktop` Profile，DSH `0.2.2-rc.5`，包 `0.5.0-collab.5`（83 文件，SHA-256 `29951F8503795015F73E1450C83EDB3C1110AFE3D6BEDA4FD8C46BB9D515C770`，`install_bundle` 返回 `application: "applied"`）。
+- **本次新增通过项**：主会话真实委派 `000001.SZ`（`dsi_49cef084c35b43b0`）的固定范围、`kind=queue`（含 `resultFilter`、无 `result`）、`later → dismiss → reclassify` 回执与状态门、`kind=receipt` 幂等读；Skills 的 catalog 与 `skill` 加载；真实父子委派的子范围笔记写入、实际执行者与范围外拒绝。证据见上文各节与 [真实模型子会话记录](../../../.local/acceptance/05/real-model-child-20261121.md)。
+- **尚待验收**：
+  1. **冷恢复原生唤醒未通过**。重启或停用再启用后，显式继续只结算维护占位；排队消息要等下一次原生输入才被领取。
+  2. **真实在途冲突**当前为固定时序探针证据，真实模型工具与人工工作台操作相撞以及两种裁决需要实测。
+  3. **真实窗口点击**仍缺协作面板、冲突提示、挂起/继续与草稿 `preserved`/`blocked`。旧版隔离 Web 脚本覆盖协作流程；隔离 `desktop:verify` 的浏览器操作覆盖通用工作台路径。
+  4. **其余证据深度**：输入依据延迟落库/重启后缺失关联的阻止执行、插件停用竞态只有单测；观察类写入（`observe/skip/leave` 与组版本）未做真实模型写入；工作台 UI 对 Agent 写入的事实读回未逐项核对。
+  5. **旧主会话工具表刷新**未单独核对（本会话在 `.5` 上委派与工具调用正常）。
+- **数据归属**：子会话笔记验收使用日用库。删除测试笔记后仍有六条回执。主会话归类往返留下版本、历史与队首位置变化，记录未确认该轮的独立 `dataDir`。这些结果可用于核对真实模型工具契约，独立数据写入验收仍需重做。
+
+### 2026-11-21 第三轮复审修复（0.5.0-collab.6）
+
+- **固定范围读取**：候选、观察与搜索由 Core 在固定证券范围内筛选，再分页。工具查询与人工工作台的当前证券、筛选和观察组解耦。候选工具保留 `resultFilter`，并省去工作台当前详情等字段。
+- **写入与重放**：Agent 清理按预读时核对的对象集合提交，在同一事务复核集合；变化时按 `state-conflict` 返回。开始写入的回执重放核对操作者、命令与原领域请求。终态失败的登记保留原结算，重读确认后使用新请求。
+- **Skills 与草稿**：仅从已关联 Agent 的作用域注册，去掉根注册表兜底。锁定版 Cordis 实测关联作用域可加载，普通作用域与全局不可见，释放后移除。合并多个委派标记的原生输入提示保留一份后重新发送；打开会话失败时只释放一次草稿引用。[Skills 作用域探针](../../../.local/acceptance/05-review-20261121/skills-scope.json)
+- **冲突反馈与验证脚本**：人工优先返回每个相关会话的原生挂起结果，工作台区分持久意图与原生占位。Web 验收等同一原生输入的 turn 结束才核对缺凭据原因，修正此前偶发过早读取会话日志的问题。
+- **本轮验证**：类型检查、144 项 Node 与 344 项 Python 测试通过。候选包 83 个文件，SHA-256 `6ac16c15ec5842e14c655bfc9ba5458994be2fa4e63f0b3240d3a1bab26bf818`。官方工具在隔离 Web 和桌面宿主安装并逐文件核对同一包，均退出 0。Web 启用、停用与重新启用通过，两轮协作断言各 88 项通过。桌面宿主覆盖通用工作台及进程收尾。[Web 实测](../../../.local/acceptance/05-review-20261121/web-final.log) · [官方桌面宿主实测](../../../.local/acceptance/05-review-20261121/desktop-host-final.log)
+
+### 2026-11-21 冷恢复和子会话子范围（0.5.0-collab.7）
+
+- **冷恢复**。显式继续通过 Session Controller 取得目标会话。在原生维护占位内，通过公开 `send` 登记唤醒，再于释放占位前用 `inbox.remove` 移除专用空信号。原生队列仍只有原业务输入，ID 和位置保留；执行前过滤异常中断遗留的空信号。会话创建等待持久挂起意图恢复。使用锁定 DSH 的原生维护、发送和原生 inbox 公共接口。[锁定版 Agent Loop](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/agent.ts)
+- **实际 Web 验证**。使用独立测试 Profile 和旧验收数据副本，在 `0.2.2-rc.5` 对 `0.5.0-collab.7` 做了「挂起 → 重启 → 继续」和「挂起 → 停用 → 再启用 → 继续」。两次都先确认 `held` 且原消息未领取，然后只按显式继续，核对原生正文出现原消息 ID，空信号未进入正文。[冷恢复报告](../../../.local/acceptance/05-cold-20261121/host-cold-resume.json)
+- **子会话范围**。从工作台选中父输入的部分证券，交给已登记且可继续的子会话。工作台按宿主的父子会话地址预填草稿和导航。子会话发出草稿后，本条输入以及由它继续发起的原生子委派使用该范围。Core 在登记交付、绑定、读取与写入时核对父范围，登记关系可从持久投影恢复。普通的原生子委派继续采用登记时的父输入。Host 和真实 SQLite Core 测试覆盖父 A/B、子只采用 A、拒绝 B 写入、继续委派只传 A，以及重启后读回。
+- **候选包**。`0.5.0-collab.7`，83 个文件，SHA-256 `53c5567a7f38933f34b7d309b8243fa858deed26e2fbf5619fa0b6875e098afd`。
+- **全量回归**。类型检查、147 项 Node、345 项 Python 通过。隔离 Web 使用新测试数据目录，启用与重新启用各通过 88 项协作断言；复用旧隔离测试目录的一轮在观察页回执核对中止。用官方 Electron 安装包的宿主入口和独立浏览器完成桌面宿主核对。[Web 日志](../../../.local/acceptance/05-cold-20261121/web-final-clean.log) · [旧目录复测日志](../../../.local/acceptance/05-cold-20261121/web-final.log) · [桌面宿主日志](../../../.local/acceptance/05-cold-20261121/desktop-final.log)
+- **当时剩余的验收**。独立测试数据上的真实模型写入、在途冲突与两种裁决、子会话的窄范围工具调用，以及官方 Electron 窗口的协作验收。目标日用 Profile 的安装证据当时为 `.5`。
+
+### 2026-11-21 官方 Electron 与真实模型复验（0.5.0-collab.7）
+
+- **目标 Profile**。官方窗口和目标 Profile 的包清单均确认 `.7`，日用数据库核对为 `schema_meta.version=13`。本轮验证已安装版本的运行状态。
+- **数据与模型**。当前 `desktop` 模型复用 DeepSeek V4.1 Flash。在 `cordis.patch.yml` 临时覆盖插件 `dataDir`、`python` 和 `marketAuto`，使用隔离 Web 验收库的 SQLite 快照。发送写入委派前已从 worker 命令行确认独立数据路径。验后 Profile 补丁按原字节恢复，测试 worker 退出，日用 worker 回到原路径。日用库查不到本轮三笔测试回执。
+- **交付与业务闭环**。从个股详情将 `600121.SH` 交给新会话，原生草稿预填并显式发送。会话成功加载 `dailyscreen-collaboration` Skill，读候选版本 7，重新归类为版本 8，加入默认观察组后到版本 9，再创建笔记。归类、观察、笔记三笔都已提交，模型分别按原 `requestId` 读回；工作台显示同一候选已观察、默认观察组及笔记正文。
+- **原生挂起与继续**。在协作面板点击挂起，发送一条队列验收消息。原生事件 `seq=83` 已入队，继续前没有领取或新 turn。点击「显式继续」后，同一消息 ID 在 `seq=89` 进入正文，模型回复 `QUEUE-05-OK`。
+- **剩余**。观察组入口已打开包含四只证券的真实交付对话框。Windows 窗口工具重新获取句柄后仍无法激活窗口，本轮停在确认交付前。候选批量交付、`preserved` / `blocked` 草稿分支、真实旧版本提交、真实在途冲突与两种裁决、显式子范围委派仍待验证。证据包含原生工具事件、三笔领域回执、工作台读回与队列序号。[验收报告](../../../.local/acceptance/05-window-collab7-20261121/report.json)
+
+### 2026-11-21 补验交付与首轮子会话工具（`.7` / `.8`）
+
+- **`.7` 官方窗口**。观察组四只证券交付已登记，选择保留后原生会话仍显示原草稿，交付状态为 `draft`。候选列表选中 `600121.SH`、`601908.SH` 后，批量交付预填到父会话并成功绑定。真实模型启动可继续子会话，Core 登记的是该父输入。从个股详情再次交付，原生窗口按父子地址成功打开子会话，单只 `600121.SH` 的草稿发送后关联到原父输入。[窗口与持久事实](../../../.local/acceptance/05-window-followup-20261121/electron-collab7.json)
+- **首轮工具缺陷**。`.7` 子会话原生日志的首个请求缺少三个 DailyScreen 工具。锁定 DSH 的 `tools.resolve` 先于 `agent/pre-step`，`subagent/start` 回调中的异步 Core 登记当时尚未完成。直接交付后的请求清单已有三个工具，但该轮模型仍报告不可用，原生日志没有领域工具调用，真实子范围读写仍待验。[锁定版 Agent Loop](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/agent.ts) · [窗口与持久事实](../../../.local/acceptance/05-window-followup-20261121/electron-collab7.json)
+- **`.8` 修复与回归**。三种工具的可见性共用一次有界等待，仅等待同一个子会话通过正式 `subagent/start` 触发的登记。用宿主实际工具注册表、构建后的插件和真实 Python worker 验证工具首次可见，父范围两只，子会话显式交付后一只，越界写入被拒。探针由测试触发生命周期事件。类型检查和串行 148 项 Node 测试通过。隔离 Web 启用与重新启用各通过 88 项协作断言，官方安装包的隔离桌面宿主核对通过。候选包 83 文件，SHA-256 `e60c5393bc0dddc28ffb1e4ba2cb81d69e7e28f09ebd317a6817dd06e77138e2`。[工具探针](../../../.local/acceptance/05-window-followup-20261121/collab8-first-step.json) · [Web 日志](../../../.local/acceptance/05-window-followup-20261121/web-collab8.log) · [桌面宿主日志](../../../.local/acceptance/05-window-followup-20261121/desktop-collab8.log)
+- **剩余验收**。人工已将模型先前读过的候选从版本 9 更新到 10，模型旧版本提交未发出。`blocked` 草稿、真实在途冲突两种裁决、`.8` 真实子范围工具调用仍待验收。`.7` 本轮测试结束后已按原字节恢复日用配置。
+- **日用安装与中间版本收口**。经用户确认，使用锁定版官方桌面 CLI 将 `desktop` Profile 从 `.7` 升级至 `.8`，83 个安装文件与候选包逐一比对通过。日用数据库核对为 schema 13，Profile 补丁保持原内容。当前 Electron 窗口仍可读取工作台，窗口工具无法激活窗口，既有 worker 尚未退出，当前进程加载 `.8` 留待下次正常启动核对。完整冲突与真实子范围验收留到最终版本。[安装记录](../../../.local/acceptance/05-window-followup-20261121/desktop-install-collab8.json)

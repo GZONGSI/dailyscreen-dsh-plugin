@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import {
   buildDeliveryDraft,
   describeScope,
-  parseDeliveryToken,
+  deliveryTokens,
   type CollaborationOverview,
   type CollaborationScope,
   type CollaborationSession,
@@ -51,12 +51,12 @@ test('声明总数超过列举上限时明确说明完整列表的读法', () =>
   assert.ok(draft.includes(`（${many.scope.securities.length} 只）`))
 })
 
-test('从原生消息正文里只取第一个固定依据标记', () => {
-  assert.equal(parseDeliveryToken('无标记的普通聊天'), null)
-  assert.equal(parseDeliveryToken('输入依据 dsi_0123456789abcdef 后面还有 dsi_fedcba9876543210'),
-    'dsi_0123456789abcdef')
-  assert.equal(parseDeliveryToken('dsi_0123456789ABCDEF 大写不算'), null)
-  assert.equal(parseDeliveryToken('dsi_0123456789abcde 少一位不算'), null)
+test('区分原生输入里的不同交付标记', () => {
+  assert.deepEqual(deliveryTokens('无标记的普通聊天'), [])
+  assert.deepEqual(deliveryTokens('输入依据 dsi_0123456789abcdef 后面还有 dsi_fedcba9876543210'),
+    ['dsi_0123456789abcdef', 'dsi_fedcba9876543210'])
+  assert.deepEqual(deliveryTokens('dsi_0123456789ABCDEF 大写不算'), [])
+  assert.deepEqual(deliveryTokens('dsi_0123456789abcde 少一位不算'), [])
 })
 
 test('范围摘要把种类、标签与数量说成一句', () => {

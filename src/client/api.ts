@@ -553,6 +553,7 @@ export async function chooseCollaborationConflict(
     inflight: Array.isArray(body.inflight) ? body.inflight : [],
     session: readConflictSession(body.session) ?? sessions[0] ?? null,
     ...(sessions.length === 0 ? {} : { sessions }),
+    ...(body.nativeHolds === undefined ? {} : { nativeHolds: body.nativeHolds }),
     ...(receipt === undefined ? {} : { receipt }),
   }
 }
@@ -617,6 +618,7 @@ export async function commitCollaborationConflict(conflictId: string): Promise<C
     inflight: Array.isArray(body.inflight) ? body.inflight : [],
     session,
     ...(sessions.length === 0 ? {} : { sessions }),
+    ...(body.nativeHolds === undefined ? {} : { nativeHolds: body.nativeHolds }),
     ...(receipt === undefined ? {} : { receipt }),
   }
 }

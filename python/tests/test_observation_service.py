@@ -325,6 +325,26 @@ class ObservationStateTest(ObservationTestBase):
 
 
 class ObservationViewTest(ObservationTestBase):
+    def test_scoped_view_and_search_use_requested_securities_before_limit(self) -> None:
+        self.import_codes("scoped-observation", ["000001", "600000", "600519"])
+        a = self.create_group("人工查看组")
+        b = self.create_group("实际委派组")
+        for candidate_id, group in (
+            ("600000.SH", a), ("600519.SH", b), ("000001.SZ", a),
+        ):
+            self.observe(candidate_id, [group["groupId"]], revision=0)
+        self.update_view({"groupId": a["groupId"], "currentSecurityId": "600000.SH"})
+
+        scope = {"securityIds": ["600519.SH"], "limit": 1}
+        result = self.core.read("observation.view", scope)
+        self.assertEqual([row["securityId"] for row in result["stocks"]], ["600519.SH"])
+        self.assertNotIn("state", result)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(self.observation_view()["state"]["currentSecurityId"], "600000.SH")
+        search = self.core.read("security.search", {**scope, "query": "600"})
+        self.assertEqual([row["securityId"] for row in search["items"]], ["600519.SH"])
+        self.assertEqual(search["total"], 1)
+
     def test_view_sort_current_focus_and_restart(self) -> None:
         self.import_codes("imp-v", ["000001", "600000", "300750"])
         a = self.create_group("A")

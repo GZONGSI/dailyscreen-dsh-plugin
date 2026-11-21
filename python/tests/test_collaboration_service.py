@@ -454,6 +454,30 @@ class InputBindTest(CollaborationTestBase):
 
 
 class WriteTest(CollaborationTestBase):
+    def test_begin_receipt_rejects_changed_actor_command_and_domain_request(self) -> None:
+        _, input_row = self.deliver_bind()
+        input_id = input_row["inputId"]
+        objects = [{"kind": "candidate", "id": "000001.SZ"}]
+        self.begin("domain-original", "session-a", input_id, objects, request_id="begin-original")
+        self.begin("domain-other", "session-a", input_id, objects, request_id="begin-other")
+        self.command("smoke.echo", {"message": "unrelated"}, "echo-original")
+        payload = {
+            "requestId": "domain-original", "sessionId": "session-a",
+            "inputId": input_id, "toolCallId": "call-new", "objects": objects,
+        }
+        for request_id, actor_id, domain_id in (
+            ("begin-original", "other-actor", "domain-original"),
+            ("echo-original", "web-panel", "domain-original"),
+            ("begin-original", "web-panel", "domain-other"),
+        ):
+            with self.subTest(request_id=request_id, actor_id=actor_id, domain_id=domain_id):
+                with self.assertRaises(CoreError) as caught:
+                    self.core.execute(request_id, actor_id, {
+                        "name": "collaboration.write.begin",
+                        "input": {**payload, "requestId": domain_id},
+                    })
+                self.assertEqual(caught.exception.code, "request-conflict")
+
     def test_write_begin_and_settle_are_idempotent(self) -> None:
         _, input_row = self.deliver_bind()
         input_id = input_row["inputId"]
@@ -496,11 +520,19 @@ class WriteTest(CollaborationTestBase):
         self.assertEqual(missing.exception.code, protocol.ERR_NOT_FOUND)
 
         self.begin(
-            "domain-write-failed", "session-a", input_id, [{"kind": "candidate", "id": "000001.SZ"}]
+            "domain-write-failed", "session-a", input_id, [{"kind": "candidate", "id": "000001.SZ"}],
+            request_id="begin:domain-write-failed",
         )
         failed = self.settle("domain-write-failed", "failed")["write"]
         self.assertEqual(failed["state"], "failed")
         self.assertRegex(failed["settledAt"], r"Z$")
+        for outer_id in ("begin:domain-write-failed", "begin-failed-again"):
+            with self.assertRaises(CoreError) as terminal:
+                self.begin(
+                    "domain-write-failed", "session-a", input_id,
+                    [{"kind": "candidate", "id": "000001.SZ"}], request_id=outer_id,
+                )
+            self.assertEqual(terminal.exception.code, protocol.ERR_STATE_CONFLICT)
 
     def test_begin_retry_ignores_tool_call_id_but_checks_content(self) -> None:
         """同一次领域写入换工具调用重试读回同一条；换会话/输入/对象仍是 request-conflict。"""
@@ -775,6 +807,34 @@ class ChildScopeTest(CollaborationTestBase):
             )
         self.assertEqual(outside.exception.code, protocol.ERR_OUT_OF_SCOPE)
         self.assertIn("600519.SH", outside.exception.message)
+
+    def test_direct_child_delivery_fixes_subset_and_propagates_to_grandchild(self) -> None:
+        _, parent = self.deliver_bind(security_ids=("000001.SZ", "600000.SH"))
+        self.register_child(parent_input_id=parent["inputId"])
+        with self.assertRaises(CoreError) as outside:
+            self.deliver(session_id="session-child", security_ids=("600519.SH",))
+        self.assertEqual(outside.exception.code, protocol.ERR_OUT_OF_SCOPE)
+        _, child_input = self.deliver_bind(
+            session_id="session-child", security_ids=("000001.SZ",), native_message_id="child-direct"
+        )
+        self.assertEqual(child_input["parentInputId"], parent["inputId"])
+        self.restart()
+        session = self.core.read("collaboration.session", {"sessionId": "session-child"})["session"]
+        self.assertEqual(session["childDelegation"]["parentInputId"], parent["inputId"])
+        scoped = self.core.read("collaboration.input", {
+            "inputId": child_input["inputId"], "sessionId": "session-child",
+        })["input"]
+        self.assertEqual([item["securityId"] for item in scoped["scope"]["securities"]], ["000001.SZ"])
+        with self.assertRaises(CoreError) as widened:
+            self.begin("child-widened", "session-child", child_input["inputId"], [
+                {"kind": "candidate", "id": "600000.SH"},
+            ])
+        self.assertEqual(widened.exception.code, protocol.ERR_OUT_OF_SCOPE)
+        leaf = self.register_child(
+            parent_session_id="session-child", child_session_id="session-leaf",
+            parent_input_id=child_input["inputId"],
+        )
+        self.assertEqual(leaf["scope"], child_input["scope"])
 
     def test_child_can_begin_with_parent_input_id(self) -> None:
         """Host 可以把 child.register 返回的 parentInputId 直接作为子会话 begin 的 inputId。"""

@@ -20,6 +20,18 @@ class DomainError(Exception):
         self.message = message
 
 
+def scoped_security_ids(payload: dict[str, Any]) -> set[str] | None:
+    """只读查询可按固定交付范围限制证券；省略时仍走普通工作台查询。"""
+    if "securityIds" not in payload:
+        return None
+    ids = payload["securityIds"]
+    if not isinstance(ids, list) or len(ids) > 500 or any(
+        not isinstance(item, str) or not item for item in ids
+    ):
+        raise DomainError("invalid-input", "securityIds 必须是最多 500 个证券身份的数组")
+    return set(ids)
+
+
 def canonical_json(value: Any) -> str:
     """规范 JSON：键排序、紧凑分隔、非 ASCII 原样保留。"""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)

@@ -841,7 +841,9 @@ export async function verifyCollaboration({
         if (inserted === undefined) return null
         const message = inserted.data.inserted.find((entry) => textOfMessage(entry).includes(deliveryA.token))
         const user = userMessages(events).find((event) => event.data.id === message.id)
-        return { inserted, message, user }
+        if (user === undefined) return null
+        const end = turnEnds(events).find((event) => event.seq > user.seq)
+        return end === undefined ? null : { inserted, message, user, end }
       },
       20_000,
     )
@@ -850,7 +852,10 @@ export async function verifyCollaboration({
       journalA.hit?.message?.id === inputA?.native_message_id,
       `${label}：Core 的 nativeMessageId 与原生消息一致（${inputA?.native_message_id} = ${journalA.hit?.message?.id}）`,
     )
-    const failureA = modelFailureOf(journalA.events)
+    const failureA = journalA.hit === null
+      ? null
+      : modelFailureOf(journalA.events.filter((event) =>
+        event.seq >= journalA.hit.user.seq && event.seq <= journalA.hit.end.seq))
     check(typeof failureA === 'string' && /no API key|MISSING_CREDENTIAL/i.test(failureA), `${label}：原生 turn 真实到达模型请求并按预期失败（${failureA?.slice(0, 120)}）`)
     evidence.failures = { single: failureA }
     evidence.journal.single = journalTrace(journalA.events)
