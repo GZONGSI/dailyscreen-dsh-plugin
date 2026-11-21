@@ -104,6 +104,13 @@ export class PluginRuntime {
     return this.#options.config?.marketAuto === true
   }
 
+  /** 固定行情来源：显式环境变量优先（隔离验收），其次插件配置。 */
+  #marketFixture(): string | undefined {
+    const raw = (this.#options.env ?? process.env).DAILYSCREEN_MARKET_FIXTURE
+    if (raw !== undefined && raw !== '') return raw
+    return this.#options.config?.marketFixture
+  }
+
   /**
    * 自动补取启用时，插件加载即准备并启动 worker（不必先打开工作台）。
    * 启动失败只记日志：状态页仍会给出具体原因与重试入口。
@@ -303,7 +310,7 @@ export class PluginRuntime {
       dataDir,
       pluginRoot: this.#options.pluginRoot,
       marketAuto: this.#marketAuto(),
-      marketFixture: this.#options.config?.marketFixture,
+      marketFixture: this.#marketFixture(),
       ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
       onLog: (line) => this.#log(line),
       ...(this.#options.now === undefined ? {} : { now: this.#options.now }),

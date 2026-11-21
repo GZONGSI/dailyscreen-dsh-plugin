@@ -109,7 +109,7 @@ class CdpSession {
  * 在真实浏览器里核对面板与调用链路。
  * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null, observation?: { pick: { securityId: string, code: string, name: string }, groupId: string, noteId: string } | null }} options
  */
-export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null }) {
+export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null, research = null }) {
   const { assert } = reporter
   // 观察组列表按 200 个一组分页；任何按组名找修订号的地方都必须读完全部页。
   const allObservationGroups = async () => {
@@ -244,6 +244,107 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         !document.body.innerText.includes(${JSON.stringify(CALL_BUTTON)})
     })()`)
     assert(shell === true, `${label}：导入是独立滚动的业务页，诊断信息默认不占用页面`)
+
+    // —— 工单 06：成果页的固定输入阅读、预览截断与完整数据（真实点击） ——
+    if (research !== null && research !== undefined) {
+      const openResearch = await evaluate(`(() => {
+        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
+          .find((el) => (el.innerText ?? '').trim() === '成果')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(openResearch === 'clicked', `${label}：成果页签可点击（${openResearch}）`)
+      const listed = await poll(
+        () => evaluate(`(() => {
+          const list = document.querySelector('[aria-label="固定输入列表"]')
+          return list !== null && list.innerText.includes(${JSON.stringify(research.snapshotId)})
+        })()`),
+        30_000,
+      )
+      assert(listed === true, `${label}：成果页列出本次固定的输入（${research.snapshotId}）`)
+      const viewed = await evaluate(`(() => {
+        const item = [...document.querySelectorAll('[aria-label="固定输入列表"] li')]
+          .find((el) => el.innerText.includes(${JSON.stringify(research.snapshotId)}))
+        const button = [...(item?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '查看')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(viewed === 'clicked', `${label}：固定输入可以打开详情（${viewed}）`)
+      const preview = await poll(
+        () => evaluate(`(() => {
+          const detail = document.querySelector('[aria-label="固定输入详情"]')
+          if (detail === null) return null
+          const text = detail.innerText
+          return text.includes('预览') && text.includes('完整数据') ? text : null
+        })()`),
+        30_000,
+      )
+      assert(typeof preview === 'string', `${label}：详情标注预览截断与完整数据入口`)
+      assert(
+        preview.includes(`预览 ${research.previewBars}/${research.totalBars} 根`),
+        `${label}：预览行数与完整总量如实显示（${research.previewBars}/${research.totalBars}）`,
+      )
+      assert(preview.includes(research.missingDate), `${label}：缺失交易日 ${research.missingDate} 出现在固定输入详情`)
+      const loadClicked = await evaluate(`(() => {
+        const detail = document.querySelector('[aria-label="固定输入详情"]')
+        const button = [...(detail?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '读取完整数据')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(loadClicked === 'clicked', `${label}：完整数据读取入口可点击（${loadClicked}）`)
+      const complete = await poll(
+        () => evaluate(`(() => {
+          const text = document.querySelector('[aria-label="固定输入详情"]')?.innerText ?? ''
+          const match = text.match(/已读取 (\\d+)\\/(\\d+) 根/)
+          return match !== null && match[1] === match[2] ? match[0] : null
+        })()`),
+        30_000,
+      )
+      assert(typeof complete === 'string', `${label}：预览之外按页读到完整数据（${String(complete)}）`)
+      const deliverClicked = await evaluate(`(() => {
+        const item = [...document.querySelectorAll('[aria-label="固定输入列表"] li')]
+          .find((el) => el.innerText.includes(${JSON.stringify(research.snapshotId)}))
+        const button = [...(item?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '交给会话')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(deliverClicked === 'clicked', `${label}：固定输入可以交给会话（${deliverClicked}）`)
+      const dialogText = await poll(
+        () => evaluate("document.querySelector('.dailyscreen-workbench dialog.ds-collab-dialog[open]')?.innerText ?? null"),
+        20_000,
+      )
+      assert(
+        typeof dialogText === 'string'
+          && dialogText.includes('固定输入')
+          && dialogText.includes(research.snapshotId)
+          && dialogText.includes('交给会话'),
+        `${label}：交付确认区显示固定输入与目标会话`,
+      )
+      const canceled = await evaluate(`(() => {
+        const dialog = document.querySelector('.dailyscreen-workbench dialog.ds-collab-dialog[open]')
+        const button = [...(dialog?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '关闭')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(canceled === 'clicked', `${label}：取消交付确认不改动已登记状态`)
+      const backToImport = await evaluate(`(() => {
+        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
+          .find((el) => (el.innerText ?? '').trim() === '导入')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(backToImport === 'clicked', `${label}：核对后返回导入页继续后续步骤`)
+    }
 
     const clicked = await evaluate(`(() => {
       // 页头的对话框按钮不止一个（诊断、协作），按稳定类名取诊断入口。

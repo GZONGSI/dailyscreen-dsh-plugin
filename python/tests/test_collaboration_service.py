@@ -185,12 +185,12 @@ class CollaborationTestBase(ClassificationTestBase):
 
 
 class SchemaTest(unittest.TestCase):
-    def test_schema_v13_creates_collaboration_tables_and_identity_columns(self) -> None:
+    def test_schema_v14_creates_collaboration_and_research_tables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(Path(tmp) / "data", catalog=CATALOG)
             try:
-                self.assertEqual(SCHEMA_VERSION, 13)
-                self.assertEqual(core.schema_version, 13)
+                self.assertEqual(SCHEMA_VERSION, 14)
+                self.assertEqual(core.schema_version, 14)
                 tables = {
                     row[0]
                     for row in core.storage.connection.execute(
@@ -204,6 +204,10 @@ class SchemaTest(unittest.TestCase):
                         "collab_inputs",
                         "collab_writes",
                         "collab_conflicts",
+                        "research_snapshots",
+                        "research_artifacts",
+                        "research_artifact_versions",
+                        "research_publishes",
                     }
                     <= tables
                 )
@@ -218,6 +222,8 @@ class SchemaTest(unittest.TestCase):
                         "collab_writes_state",
                         "collab_conflicts_object",
                         "collab_inputs_session",
+                        "research_artifacts_updated",
+                        "research_artifact_versions_snapshot",
                     }
                     <= indexes
                 )

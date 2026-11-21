@@ -28,6 +28,13 @@ READ_KINDS = (
     "market.series",
     "market.statistics",
     "market.update",
+    "research.snapshots",
+    "research.snapshot",
+    "research.snapshot.data",
+    "research.artifacts",
+    "research.artifact",
+    "research.selection",
+    "research.compare",
     "collaboration.overview",
     "collaboration.session",
     "collaboration.input",
@@ -61,6 +68,9 @@ COMMANDS = (
     "note.delete",
     "market.refresh",
     "market.cancel",
+    "research.capture",
+    "research.artifact.adopt",
+    "research.followup",
     "collaboration.deliver",
     "collaboration.input.bind",
     "collaboration.child.register",
@@ -104,3 +114,27 @@ ERR_CONFLICT_STATE = "conflict-state"
 ERR_AGENT_STILL_WRITING = "agent-still-writing"
 ERR_DELIVERY_NOT_FOUND = "delivery-not-found"
 ERR_TOKEN_MISMATCH = "token-mismatch"
+
+# Research 错误码：值与 src/contracts/research.ts 的 RESEARCH_ERRORS 逐个一致。
+ERR_SNAPSHOT_NOT_FOUND = "snapshot-not-found"
+ERR_SNAPSHOT_FILE_MISSING = "snapshot-file-missing"
+ERR_SNAPSHOT_CORRUPT = "snapshot-corrupt"
+ERR_SNAPSHOT_NOT_FIXED = "snapshot-not-fixed"
+ERR_ARTIFACT_NOT_FOUND = "artifact-not-found"
+ERR_ARTIFACT_FILE_MISSING = "artifact-file-missing"
+ERR_ARTIFACT_CORRUPT = "artifact-corrupt"
+ERR_SELECTION_INVALID = "selection-invalid"
+ERR_FILE_WRITE_FAILED = "file-write-failed"
+
+#: Research 的全部可解释错误码；与 src/contracts/research.ts 的 RESEARCH_ERRORS 一致。
+RESEARCH_ERROR_CODES = (
+    ERR_SNAPSHOT_NOT_FOUND,
+    ERR_SNAPSHOT_FILE_MISSING,
+    ERR_SNAPSHOT_CORRUPT,
+    ERR_SNAPSHOT_NOT_FIXED,
+    ERR_ARTIFACT_NOT_FOUND,
+    ERR_ARTIFACT_FILE_MISSING,
+    ERR_ARTIFACT_CORRUPT,
+    ERR_SELECTION_INVALID,
+    ERR_FILE_WRITE_FAILED,
+)

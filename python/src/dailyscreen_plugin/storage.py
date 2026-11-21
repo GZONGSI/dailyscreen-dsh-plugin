@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 _SCHEMA_V1 = (
     """
@@ -553,6 +553,84 @@ _SCHEMA_V13 = (
     "ALTER TABLE collab_conflicts ADD COLUMN agent_writes_json TEXT NOT NULL DEFAULT '[]'",
 )
 
+#: schema 14：研究固定输入、结构化成果版本与未完成的发布。
+#:
+#: 完整行情数据与成果正文保存在插件数据目录的固定文件（`snapshots/`、`artifacts/`），
+#: 数据库只保存可查询的索引、采集口径、内容摘要与证据引用。发布顺序固定为
+#: 「写完整暂存文件 → 原子改名到固定位置 → 登记索引与回执」；`research_publishes`
+#: 保存发布意图，重启时核对文件与摘要后补登记，或清理未发布的暂存。
+_SCHEMA_V14 = (
+    """
+    CREATE TABLE research_snapshots (
+      snapshot_id      TEXT PRIMARY KEY,
+      request_id       TEXT NOT NULL UNIQUE,
+      actor_id         TEXT NOT NULL,
+      label            TEXT NOT NULL DEFAULT '',
+      captured_at      TEXT NOT NULL,
+      requested_start  TEXT,
+      requested_end    TEXT,
+      adjust           TEXT NOT NULL,
+      adjust_label     TEXT NOT NULL,
+      securities_json  TEXT NOT NULL,
+      summary_json     TEXT NOT NULL,
+      metadata_json    TEXT NOT NULL,
+      data_file        TEXT NOT NULL,
+      data_digest      TEXT NOT NULL,
+      row_count        INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX research_snapshots_captured ON research_snapshots (captured_at DESC)",
+    """
+    CREATE TABLE research_artifacts (
+      artifact_id        TEXT PRIMARY KEY,
+      title              TEXT NOT NULL,
+      latest_version     INTEGER NOT NULL,
+      latest_snapshot_id TEXT NOT NULL,
+      created_at         TEXT NOT NULL,
+      updated_at         TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX research_artifacts_updated ON research_artifacts (updated_at DESC)",
+    """
+    CREATE TABLE research_artifact_versions (
+      artifact_id    TEXT NOT NULL,
+      version        INTEGER NOT NULL,
+      snapshot_id    TEXT NOT NULL,
+      session_id     TEXT,
+      input_id       TEXT,
+      title          TEXT NOT NULL,
+      change_note    TEXT,
+      claims_count   INTEGER NOT NULL DEFAULT 0,
+      charts_count   INTEGER NOT NULL DEFAULT 0,
+      evidence_count INTEGER NOT NULL DEFAULT 0,
+      sources_json   TEXT NOT NULL DEFAULT '[]',
+      methods_json   TEXT NOT NULL DEFAULT '[]',
+      file           TEXT NOT NULL,
+      digest         TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'published',
+      error          TEXT,
+      created_at     TEXT NOT NULL,
+      PRIMARY KEY (artifact_id, version),
+      FOREIGN KEY (artifact_id) REFERENCES research_artifacts (artifact_id)
+    )
+    """,
+    "CREATE INDEX research_artifact_versions_snapshot"
+    " ON research_artifact_versions (snapshot_id, artifact_id)",
+    """
+    CREATE TABLE research_publishes (
+      request_id  TEXT PRIMARY KEY,
+      artifact_id TEXT NOT NULL,
+      version     INTEGER NOT NULL,
+      file        TEXT NOT NULL,
+      digest      TEXT NOT NULL,
+      actor_id    TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    )
+    """,
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -566,6 +644,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     11: _SCHEMA_V11,
     12: _SCHEMA_V12,
     13: _SCHEMA_V13,
+    14: _SCHEMA_V14,
 }
 
 

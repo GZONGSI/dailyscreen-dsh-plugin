@@ -52,6 +52,24 @@ import {
   type NativeHoldOutcome,
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
+import {
+  ARTIFACT_LIST_PAGE,
+  SNAPSHOT_DATA_PAGE,
+  SNAPSHOT_LIST_PAGE,
+  SNAPSHOT_PREVIEW_BARS,
+  type ArtifactComparison,
+  type ArtifactReadResult,
+  type ArtifactListResult,
+  type FollowupRequest,
+  type FollowupResult,
+  type SelectionReadResult,
+  type SelectionRef,
+  type SnapshotCaptureRequest,
+  type SnapshotCaptureResult,
+  type SnapshotDataResult,
+  type SnapshotListResult,
+  type SnapshotReadResult,
+} from '../contracts/research.ts'
 import { WENCAI_ASSISTANT_BASE, type WencaiAssistantDescriptor } from '../contracts/wencai.ts'
 import { noteWriteConflict } from './write-conflict.ts'
 
@@ -328,6 +346,179 @@ export async function fetchMarketUpdate(
     await request(`/market/update?${query.toString()}`),
     '/market/update',
   )
+}
+
+// --- 研究与成果（工单 06） -----------------------------------------------
+
+/** 从统计入口固定本次输入；`requestId` 是这次采集的幂等身份。 */
+export async function captureSnapshot(
+  input: SnapshotCaptureRequest,
+  requestId: string,
+): Promise<SnapshotCaptureResult> {
+  const body = await readJson<SnapshotCaptureResult>(
+    await request('/research/capture', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...input, requestId }),
+    }),
+    '/research/capture',
+  )
+  const result = body as unknown as SnapshotCaptureResult & { result?: SnapshotCaptureResult }
+  // 路由按 execute 返回，业务结果在 result 里；没有 result 的响应不能当作成功。
+  const payload = (result?.result ?? result) as SnapshotCaptureResult
+  if (typeof payload?.snapshotId !== 'string' || !Array.isArray(payload?.securities)) {
+    throw new ApiFailure(0, 'invalid-result', '固定输入结果的结构不完整；请在成果页核对是否已登记')
+  }
+  return payload
+}
+
+export async function listSnapshots(
+  limit = SNAPSHOT_LIST_PAGE,
+  offset = 0,
+): Promise<SnapshotListResult> {
+  const body = await readJson<SnapshotListResult>(
+    await request(`/research/snapshots?limit=${limit}&offset=${offset}`),
+    '/research/snapshots',
+  )
+  if (!Array.isArray(body?.items)) {
+    throw new ApiFailure(0, 'invalid-result', '固定输入列表的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 摘要 + 预览；预览是有意截断的，完整数据用 `fetchSnapshotData` 按页读取。 */
+export async function fetchSnapshot(
+  snapshotId: string,
+  previewLimit = SNAPSHOT_PREVIEW_BARS,
+): Promise<SnapshotReadResult> {
+  const query = new URLSearchParams({ snapshotId, previewLimit: String(previewLimit) })
+  const body = await readJson<SnapshotReadResult>(
+    await request(`/research/snapshot?${query.toString()}`),
+    '/research/snapshot',
+  )
+  if (typeof body?.snapshot?.snapshotId !== 'string' || !Array.isArray(body?.securities)) {
+    throw new ApiFailure(0, 'invalid-result', '固定输入读取结果的结构不完整，请重新读取')
+  }
+  return body
+}
+
+export async function fetchSnapshotData(
+  snapshotId: string,
+  securityId: string,
+  offset = 0,
+  limit = SNAPSHOT_DATA_PAGE,
+): Promise<SnapshotDataResult> {
+  const query = new URLSearchParams({
+    snapshotId,
+    securityId,
+    offset: String(offset),
+    limit: String(limit),
+  })
+  const body = await readJson<SnapshotDataResult>(
+    await request(`/research/snapshot/data?${query.toString()}`),
+    '/research/snapshot/data',
+  )
+  if (!Array.isArray(body?.bars) || typeof body?.total !== 'number') {
+    throw new ApiFailure(0, 'invalid-result', '固定输入完整数据的结构不完整，请重新读取')
+  }
+  return body
+}
+
+export async function listArtifacts(
+  limit = ARTIFACT_LIST_PAGE,
+  offset = 0,
+): Promise<ArtifactListResult> {
+  const body = await readJson<ArtifactListResult>(
+    await request(`/research/artifacts?limit=${limit}&offset=${offset}`),
+    '/research/artifacts',
+  )
+  if (!Array.isArray(body?.items)) {
+    throw new ApiFailure(0, 'invalid-result', '成果列表的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 读取一个具体版本（缺省最新）；版本文件缺失/损坏时由服务端给出可定位错误。 */
+export async function fetchArtifact(artifactId: string, version?: number): Promise<ArtifactReadResult> {
+  const query = new URLSearchParams({ artifactId })
+  if (version !== undefined) query.set('version', String(version))
+  const body = await readJson<ArtifactReadResult>(
+    await request(`/research/artifact?${query.toString()}`),
+    '/research/artifact',
+  )
+  if (typeof body?.artifact?.artifactId !== 'string' || !Array.isArray(body?.versions)) {
+    throw new ApiFailure(0, 'invalid-result', '成果读取结果的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 按成果版本与对象稳定标识解析选区（续谈确认框用）。 */
+export async function fetchSelection(ref: SelectionRef): Promise<SelectionReadResult> {
+  const query = new URLSearchParams({
+    artifactId: ref.artifactId,
+    version: String(ref.version),
+    objectKind: ref.objectKind,
+    objectId: ref.objectId,
+  })
+  const body = await readJson<SelectionReadResult>(
+    await request(`/research/selection?${query.toString()}`),
+    '/research/selection',
+  )
+  if (typeof body?.selection?.objectId !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '选区解析结果的结构不完整，请重新选择')
+  }
+  return body
+}
+
+export async function fetchComparison(
+  artifactId: string,
+  left: number,
+  right: number,
+): Promise<ArtifactComparison> {
+  const query = new URLSearchParams({
+    artifactId,
+    left: String(left),
+    right: String(right),
+  })
+  const body = await readJson<ArtifactComparison>(
+    await request(`/research/compare?${query.toString()}`),
+    '/research/compare',
+  )
+  if (typeof body?.left?.version !== 'number' || typeof body?.differences !== 'object') {
+    throw new ApiFailure(0, 'invalid-result', '版本对照结果的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/**
+ * 把成果版本里的选区交给指定会话；草稿正文由 Host 生成。
+ * `requestId` 是这次交付的幂等身份，失败重试必须沿用同一个值。
+ */
+export async function deliverFollowup(
+  input: FollowupRequest,
+  requestId?: string,
+): Promise<FollowupResult> {
+  const payload = requestId === undefined || requestId === '' ? input : { ...input, requestId }
+  const body = await readJson<FollowupResult>(
+    await request('/research/followup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+    '/research/followup',
+  )
+  const result = (body as unknown as { result?: FollowupResult }).result ?? body
+  const draftText = typeof result?.draftText === 'string' && result.draftText !== ''
+    ? result.draftText
+    : result?.delivery?.draftText
+  if (
+    typeof draftText !== 'string' || draftText === '' ||
+    typeof result?.delivery?.sessionId !== 'string' ||
+    typeof result?.session?.sessionId !== 'string'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '续谈交付的结构不完整；交付可能已登记，请在协作面板核对')
+  }
+  return { ...result, draftText }
 }
 
 /** 观察结果的结构校验：缺字段时明确报错，不把半份视图当成新位置。 */

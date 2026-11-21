@@ -51,6 +51,7 @@ import type {
 } from '../contracts/collaboration.ts'
 import { buildDeliveryDraft, deliveryTokens } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
+import type { DailyscreenArtifactArgs, DailyscreenResearchArgs } from '../contracts/research.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
 
 // 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
@@ -70,6 +71,7 @@ import {
   type CollaborationToolHost,
   type ToolDefinitionLike,
 } from './collaboration-tools.ts'
+import { createResearchToolDefinitions, type ResearchToolHost } from './research-tools.ts'
 import { HttpError } from './http.ts'
 
 /** 工作台调用的 Actor：由 Host 填写，浏览器不能伪造。 */
@@ -236,6 +238,11 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
+/** 快照读取结果里的证券列表；结构不对时返回空数组，由调用方的错误路径处理。 */
+function securitiesOf(snapshot: JsonObject): unknown[] {
+  return asArray((snapshot as Record<string, unknown>).securities)
+}
+
 function isChildHeader(header: SessionHeaderLike | undefined): boolean {
   return header?.origin === 'subagent' && typeof header.parentSession === 'string'
 }
@@ -349,7 +356,7 @@ function readSessionRequest(body: unknown): { sessionId: string } {
 /**
  * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
  */
-export class CollaborationAdapter implements CollaborationToolHost {
+export class CollaborationAdapter implements CollaborationToolHost, ResearchToolHost {
   readonly #core: CollaborationCore
   readonly #options: CollaborationAdapterOptions
   readonly #hold: HoldController
@@ -367,7 +374,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #conflicts = new Map<string, CollaborationConflict>()
   readonly #skillDisposers = new Map<string, () => void>()
   readonly #blocked: BlockedRecord[] = []
-  readonly #skill: { name: string; description: string; content: string } | null
+  /** 随包分发的领域说明：协作与研究工作方法。 */
+  readonly #skills: Array<{ name: string; description: string; content: string }> = []
   readonly #listeners: Array<() => void> = []
   readonly #tools: Array<() => void> = []
   #ctx: CollaborationHostContext | null = null
@@ -383,14 +391,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
       retryDelayMs: options.hold?.retryDelayMs,
       idleTimeoutMs: options.hold?.idleTimeoutMs,
     })
-    let skill: { name: string; description: string; content: string } | null = null
-    try {
-      skill = readSkillMarkdown(join(options.pluginRoot, 'skills', 'dailyscreen-collaboration', 'SKILL.md'))
-    } catch (error) {
-      // 缺 SKILL.md 只影响配套说明，领域工具仍可用。
-      this.#log(`未加载协作 SKILL.md：${messageOf(error)}`)
+    const skills = ['dailyscreen-collaboration', 'dailyscreen-research']
+    for (const name of skills) {
+      try {
+        const skill = readSkillMarkdown(join(options.pluginRoot, 'skills', name, 'SKILL.md'))
+        if (skill !== null) this.#skills.push(skill)
+      } catch (error) {
+        // 缺 SKILL.md 只影响配套说明，领域工具仍可用。
+        this.#log(`未加载 ${name} SKILL.md：${messageOf(error)}`)
+      }
     }
-    this.#skill = skill
   }
 
   // --- 生命周期 ---------------------------------------------------------
@@ -821,6 +831,159 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return this.#write(exec, `note.${action}`, input, [{ kind: 'note', id: noteId }], args.requestId)
     }
     throw new CollaborationToolFailure('invalid-input', `不支持的笔记动作：${String(action)}`)
+  }
+
+  /**
+   * `dailyscreen_research` 的真实实现：只读本条输入固定的快照。
+   *
+   * 白名单来自输入引用的 `snapshot`/`artifact.snapshotId`；Core 再核对一次，
+   * 模型不能靠参数读取别的快照。
+   */
+  async runResearch(
+    args: DailyscreenResearchArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const view = await this.#loadScopeView(await this.#contextOf(exec))
+    const allow = this.#fixedSnapshots(view.reference)
+    if (allow.length === 0) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '这条输入没有固定的研究输入（快照）',
+        '请用户从工作台「成果」页把固定输入交给本会话，并在原生输入区发送草稿',
+      )
+    }
+    const action = args.action
+    if (action === 'list') {
+      return this.#core.read('research.snapshots', {
+        snapshotIds: allow,
+        limit: Math.min(Math.max(args.limit ?? 20, 1), 100),
+        offset: Math.max(args.offset ?? 0, 0),
+      }) as unknown as Record<string, unknown>
+    }
+    if (action === 'read') {
+      const snapshotId = requireToolString(args.snapshotId, 'snapshotId', 'action=read 需要 snapshotId')
+      return this.#core.read('research.snapshot', {
+        snapshotId,
+        snapshotIds: allow,
+        previewLimit: 8,
+      }) as unknown as Record<string, unknown>
+    }
+    if (action === 'data') {
+      const snapshotId = requireToolString(args.snapshotId, 'snapshotId', 'action=data 需要 snapshotId')
+      const securityId = requireToolString(args.securityId, 'securityId', 'action=data 需要 securityId')
+      return this.#core.read('research.snapshot.data', {
+        snapshotId,
+        securityId,
+        snapshotIds: allow,
+        limit: Math.min(Math.max(args.limit ?? 200, 1), 1000),
+        offset: Math.max(args.offset ?? 0, 0),
+      }) as unknown as Record<string, unknown>
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的研究读取动作：${String(action)}`)
+  }
+
+  /** `dailyscreen_artifact` 的真实实现：读取/解析成果，或在固定输入上采用。 */
+  async runArtifact(
+    args: DailyscreenArtifactArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const view = await this.#loadScopeView(await this.#contextOf(exec))
+    const allow = this.#fixedSnapshots(view.reference)
+    if (allow.length === 0 && args.action !== 'list') {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '这条输入没有固定的研究输入（快照）',
+        '请用户从工作台「成果」页把固定输入交给本会话，并在原生输入区发送草稿',
+      )
+    }
+    if (args.action === 'list') {
+      return this.#core.read('research.artifacts', {
+        snapshotIds: allow,
+        limit: Math.min(Math.max(args.limit ?? 20, 1), 100),
+        offset: Math.max(args.offset ?? 0, 0),
+      }) as unknown as Record<string, unknown>
+    }
+    if (args.action === 'read') {
+      const artifactId = requireToolString(args.artifactId, 'artifactId', 'action=read 需要 artifactId')
+      const input: JsonObject = { artifactId, snapshotIds: allow }
+      if (args.version !== undefined) input.version = args.version
+      return this.#core.read('research.artifact', input) as unknown as Record<string, unknown>
+    }
+    if (args.action === 'resolve') {
+      const artifactId = requireToolString(args.artifactId, 'artifactId', 'action=resolve 需要 artifactId')
+      if (args.version === undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'action=resolve 需要明确 version，不能按最新版猜测')
+      }
+      const objectKind = args.objectKind
+      if (objectKind !== 'chart' && objectKind !== 'claim' && objectKind !== 'row') {
+        throw new CollaborationToolFailure('invalid-input', 'action=resolve 需要 objectKind（chart/claim/row）')
+      }
+      const objectId = requireToolString(args.objectId, 'objectId', 'action=resolve 需要 objectId')
+      return this.#core.read('research.selection', {
+        artifactId,
+        version: args.version,
+        objectKind,
+        objectId,
+        snapshotIds: allow,
+      }) as unknown as Record<string, unknown>
+    }
+    if (args.action === 'adopt') {
+      const snapshotId = requireToolString(args.snapshotId, 'snapshotId', 'action=adopt 需要 snapshotId')
+      if (!allow.includes(snapshotId)) {
+        throw new CollaborationToolFailure(
+          'snapshot-not-fixed',
+          `固定输入 ${snapshotId} 不是这条输入采用的依据`,
+          '采用前先从工作台把该快照交给本会话并发送草稿；不要用别的快照补报告',
+        )
+      }
+      if (args.title === undefined || args.body === undefined || !Array.isArray(args.claims) || args.claims.length === 0) {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          'adopt 需要 snapshotId、title、body、claims 与 evidence',
+        )
+      }
+      // 采用对象就是快照固定的证券：写入 begin 用它做范围核对。
+      const snapshot = await this.#core.read('research.snapshot', {
+        snapshotId,
+        snapshotIds: allow,
+        previewLimit: 1,
+      })
+      const securities = securitiesOf(snapshot)
+      if (securities.length === 0) {
+        throw new CollaborationToolFailure('snapshot-corrupt', '固定输入没有可采用的证券')
+      }
+      const objects: WriteObjectRef[] = securities.map((entry) => ({
+        kind: 'security',
+        id: requireToolString(asString(asRecord(entry)?.securityId), 'securityId', '固定输入缺少证券身份'),
+      }))
+      const input: JsonObject = {
+        snapshotId,
+        title: args.title,
+        body: args.body,
+        claims: args.claims as unknown as JsonObject,
+        evidence: args.evidence as unknown as JsonObject,
+      }
+      if (args.artifactId !== undefined) input.artifactId = args.artifactId
+      if (args.changeNote !== undefined) input.changeNote = args.changeNote
+      if (args.charts !== undefined) input.charts = args.charts as unknown as JsonObject
+      if (args.sources !== undefined) input.sources = args.sources as unknown as JsonObject
+      if (args.methods !== undefined) input.methods = args.methods as unknown as JsonObject
+      return this.#write(exec, 'research.artifact.adopt', input, objects, args.requestId)
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的成果动作：${String(args.action)}`)
+  }
+
+  /** 本条输入固定的快照 id：交付快照或成果续谈携带的快照。 */
+  #fixedSnapshots(reference: DeliveryReference | null | undefined): string[] {
+    if (reference === null || reference === undefined) return []
+    const fixed: string[] = []
+    if (reference.snapshot !== undefined && reference.snapshot.snapshotId !== '') {
+      fixed.push(reference.snapshot.snapshotId)
+    }
+    if (reference.artifact !== undefined && reference.artifact.snapshotId !== '') {
+      if (!fixed.includes(reference.artifact.snapshotId)) fixed.push(reference.artifact.snapshotId)
+    }
+    return fixed
   }
 
   // --- 监听实现 ---------------------------------------------------------
@@ -1552,7 +1715,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
       this.#log('宿主未提供 tools 服务：DailyScreen 领域工具未注册（路由与协作面板仍可用）')
       return
     }
-    const definitions = createCollaborationToolDefinitions(this)
+    const definitions = [
+      ...createCollaborationToolDefinitions(this),
+      ...createResearchToolDefinitions(this),
+    ]
     const when = ({ agent }: { agent: CollaborationAgent }): boolean | Promise<boolean> => {
       if (agent === undefined || typeof agent.id !== 'string') return false
       const linked = () => this.#links.has(agent.id) || this.#childLinks.has(agent.id)
@@ -1642,8 +1808,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   async #ensureSkill(agent: CollaborationAgent): Promise<void> {
-    const skill = this.#skill
-    if (this.#disposed || skill === null) return
+    if (this.#disposed || this.#skills.length === 0) return
     // 只给「已关联会话」或「已由 Core 登记的子会话」注册；继承历史但没有显式授权的
     // 子代理不应看到这套方法。
     if (!this.#links.has(agent.id) && !this.#childLinks.has(agent.id)) return
@@ -1654,21 +1819,27 @@ export class CollaborationAdapter implements CollaborationToolHost {
       // rc.5 的 ctx.get 保留调用作用域，也能读取未静态注入的服务。
       const skills = (typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills) as SkillsService | undefined
       if (typeof skills?.register === 'function') {
-        const dispose = skills.register({
-          ...skill,
-          source: 'runtime',
-          invocation: { modelInvocable: true, userInvocable: true },
+        const disposers: Array<() => void> = []
+        for (const skill of this.#skills) {
+          const dispose = skills.register({
+            ...skill,
+            source: 'runtime',
+            invocation: { modelInvocable: true, userInvocable: true },
+          })
+          disposers.push(() => this.#disposeOne(dispose))
+        }
+        this.#skillDisposers.set(agent.id, () => {
+          for (const dispose of disposers) dispose()
         })
-        this.#skillDisposers.set(agent.id, () => this.#disposeOne(dispose))
         return
       }
     } catch (error) {
-      this.#log(`注册协作 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+      this.#log(`注册领域 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
     }
     // 根注册表会把同名 Skill 暴露到所有会话，也无法跟着单个 Agent 的生命周期卸载。
     if (this.#skillsSkipped) return
     this.#skillsSkipped = true
-    this.#log('宿主未提供会话作用域的 skills 服务：协作 Skill 未注册（领域工具仍可用）')
+    this.#log('宿主未提供会话作用域的 skills 服务：领域 Skill 未注册（领域工具仍可用）')
   }
 
   #rootService<T>(name: string): T | undefined {

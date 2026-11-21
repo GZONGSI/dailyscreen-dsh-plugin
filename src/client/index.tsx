@@ -19,6 +19,7 @@ import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { MarketWorkspace } from './market-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { readPreference, savePreference } from './preferences.ts'
+import { ResearchWorkspace, subscribeResearchOpen } from './research-workspace.tsx'
 import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
@@ -74,9 +75,9 @@ export const inject = ['slots']
  */
 export { prefillDeliveryDraft } from './collaboration.tsx'
 
-const TABS = ['wencai', 'import', 'queue', 'observation', 'data'] as const
+const TABS = ['wencai', 'import', 'queue', 'observation', 'data', 'research'] as const
 type Tab = typeof TABS[number]
-const tabLabels: Record<Tab, string> = { wencai: '问财', import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心' }
+const tabLabels: Record<Tab, string> = { wencai: '问财', import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心', research: '成果' }
 
 /** 面板一次调用的可读记录。 */
 interface CallRecord {
@@ -142,6 +143,8 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
 
   // 人工写入撞上在途 Agent 写入时，API 层会记下提示；顶部提示条的按钮统一打开协作面板。
   React.useEffect(() => subscribeCollaborationPanelOpen(() => setCollabOpen(true)), [])
+  // 固定输入完成后可从统计入口直接切到成果页；事件只做导航，不推进任何业务位置。
+  React.useEffect(() => subscribeResearchOpen(() => setTab('research')), [])
 
   // 有界轮询协作事实：面板挂载且浏览器可见时每 20 秒一次；关闭面板（卸载）或切走
   // 页签（visibility）即停止。只有读数变化才递增工作区 factsToken，读取本身不推进游标。
@@ -455,6 +458,9 @@ function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefine
       </WorkspacePage>
       <WorkspacePage name="data" active={tab === 'data'}>
         <MarketWorkspace active={tab === 'data'} />
+      </WorkspacePage>
+      <WorkspacePage name="research" active={tab === 'research'}>
+        <ResearchWorkspace active={tab === 'research'} factsToken={candidateFacts} />
       </WorkspacePage>
 
       <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">

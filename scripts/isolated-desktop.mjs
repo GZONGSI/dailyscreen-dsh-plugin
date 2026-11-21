@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
+import { verifyResearch, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
@@ -74,6 +75,13 @@ function dshEnv() {
   env.DAILYSCREEN_DATA_DIR = dataDir
   // 隔离验收不触发真实行情下载；行情来源用固定样本或显式手动更新。
   env.DAILYSCREEN_MARKET_AUTO = '0'
+  // 工单 06：研究验收使用固定行情样本；与真实联网验证分开记录。
+  const fixture = process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE
+  if (fixture !== undefined && fixture !== '') {
+    assertInsideDev(devRoot, fixture, '桌面行情固定样本')
+    env.DAILYSCREEN_MARKET_FIXTURE = fixture
+    env.DAILYSCREEN_MARKET_INLINE = '1'
+  }
   const python = venvPython(devRoot)
   assertInsideDev(devRoot, python, '桌面 Python 解释器')
   if (existsSync(python)) env.DAILYSCREEN_PYTHON = python
@@ -315,7 +323,17 @@ async function exercise(label) {
       classification,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
+    step(`${label}：在桌面宿主里核对研究固定输入（预览/完整数据/交付绑定）`)
+    const research = await verifyResearch({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+      runKey: label,
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research })
+    facts.research = research
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)
@@ -358,7 +376,21 @@ const commands = {
     checkInstallation()
     ensureProfile()
     installPlugin()
-    await exercise('桌面端启用态')
+    const researchFixture = prepareResearchFixture(devRoot)
+    process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = researchFixture
+    ok(`研究固定样本：${researchFixture}`)
+    const facts = await exercise('桌面端启用态')
+    if (facts?.research !== undefined) {
+      const report = writeResearchReport({
+        root,
+        kind: 'desktop',
+        pluginVersion: meta.version,
+        hostVersion: lock.dsh,
+        fixture: researchFixture,
+        research: facts.research,
+      })
+      ok(`报告：${report}`)
+    }
     assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终桌面隔离 profile 仍登记本插件')
   },
 }

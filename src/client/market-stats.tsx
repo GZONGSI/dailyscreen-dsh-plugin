@@ -8,8 +8,10 @@
 import * as React from 'react'
 
 import type { MarketStatisticsView } from '../contracts/api.ts'
+import type { SnapshotSummary } from '../contracts/research.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
+import { SnapshotCapturedCard } from './research-workspace.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack } from './theme.ts'
 
 interface MarketStatsProps {
@@ -33,6 +35,94 @@ function formatAmount(value: number | null): string {
   if (value >= 100_000_000) return `${(value / 100_000_000).toFixed(2)} 亿`
   if (value >= 10_000) return `${(value / 10_000).toFixed(1)} 万`
   return value.toFixed(0)
+}
+
+/**
+ * 从统计入口固定本次输入：确认证券、请求区间与口径后，由 Research 保存完整数据、
+ * 采集时点、实际范围、覆盖/缺失、单位与来源。固定后不会因后续更新或筛选改变。
+ */
+function SnapshotCaptureButton(props: { securityId: string; start: string; end: string }): React.ReactElement {
+  const [open, setOpen] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [requestId, setRequestId] = React.useState<string | null>(null)
+  const [result, setResult] = React.useState<SnapshotSummary | null>(null)
+  const dialog = React.useRef<HTMLDialogElement | null>(null)
+
+  React.useEffect(() => {
+    if (!open) return
+    const element = dialog.current
+    if (element !== null && !element.open) element.showModal()
+  }, [open])
+
+  const capture = async (): Promise<void> => {
+    const identity = requestId ?? crypto.randomUUID()
+    setRequestId(identity)
+    setBusy(true)
+    setError(null)
+    try {
+      setResult(await api.captureSnapshot(
+        { securities: [{ securityId: props.securityId }], start: props.start, end: props.end },
+        identity,
+      ))
+      setRequestId(null)
+    } catch (cause) {
+      setError(`${messageOf(cause)}（本次 requestId 为 ${identity}；重试会沿用同一个身份，不会重复固定）`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const close = (): void => {
+    if (busy) return
+    setOpen(false)
+    setResult(null)
+    setError(null)
+    setRequestId(null)
+  }
+
+  return (
+    <>
+      <button type="button" style={button(false)} disabled={props.start === '' || props.end === ''}
+        aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        固定本次输入
+      </button>
+      {open ? (
+        <dialog ref={dialog} className="ds-collab-dialog" aria-label="固定本次输入" onCancel={(event) => {
+          event.preventDefault()
+          close()
+        }}>
+          <div style={stack}>
+            <div style={cardHeader}>
+              <h2 className="ds-collab-title">固定本次输入</h2>
+              <span style={{ flex: 1 }} />
+              <button type="button" style={button(false)} disabled={busy} onClick={close}>关闭</button>
+            </div>
+            {result === null ? (
+              <section style={{ ...card, gap: 6 }}>
+                <span style={note}>采用 {props.securityId} 在已保存行情中的以下口径；固定后不可被后续更新改写：</span>
+                <span style={note}>请求区间：{props.start} — {props.end}</span>
+                <span style={note}>复权与单位：前复权；价格/成交额/成交量/换手率以元、手、% 记录</span>
+                <span style={note}>
+                  保存内容：完整日线、真实换手率、区间统计、实际首末日、覆盖/缺失、来源与序列版本；
+                  预览只显示最近几根，完整数据按需读取。
+                </span>
+                {error === null ? null : <p style={{ ...note, color: color.error }} role="alert">{error}</p>}
+                <div style={{ ...row, justifyContent: 'flex-end' }}>
+                  <button type="button" style={button(false)} disabled={busy} onClick={close}>取消</button>
+                  <button type="button" style={button(true)} disabled={busy} onClick={() => void capture()}>
+                    {busy ? '正在固定…' : requestId === null ? '确认固定' : '用原 requestId 重试'}
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <SnapshotCapturedCard result={result} onClose={close} />
+            )}
+          </div>
+        </dialog>
+      ) : null}
+    </>
+  )
 }
 
 export function MarketStats({ securityId, compact = false }: MarketStatsProps): React.ReactElement {
@@ -88,6 +178,7 @@ export function MarketStats({ securityId, compact = false }: MarketStatsProps): 
         <button type="button" style={button(true)} disabled={loading} onClick={() => void load(start, end)}>
           {loading ? '统计中…' : '统计'}
         </button>
+        <SnapshotCaptureButton securityId={securityId} start={start} end={end} />
         {stats?.source === null || stats?.source === undefined ? null : (
           <span style={note}>来源 {stats.source} · 序列 v{stats.seriesVersion ?? '—'}</span>
         )}

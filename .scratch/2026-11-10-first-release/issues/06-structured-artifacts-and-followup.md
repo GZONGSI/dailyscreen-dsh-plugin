@@ -4,7 +4,9 @@
 
 **Blocked by:** [03 真实行情更新、图表与业务统计](03-market-data-and-statistics.md)（已完成）；[05 Agent 业务协作、手动挂起与冲突裁决](05-agent-collaboration-and-controls.md)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
+
+> 2026-11-21，`0.6.0-research.1` 已通过固定样本上的隔离 Web 与官方桌面宿主核对；成果采用/比较/续谈由真实 Core + 真实 Adapter 探针覆盖。官方 Electron 窗口仍需在下次重启后加载新包复验，真实模型调用与真实联网缺口样本留给最终包/08。
 
 ## 背景与工单关系
 
@@ -31,3 +33,29 @@
 ## 完成证据
 
 本票维护快照、成果发布与重开、比较、选区身份测试，以及一条成果到原生会话的正式接线证据。统计公式和数据口径复用 03 的业务样本及测试，会话授权和控制复用 05。Web 与官方 Electron 用实际安装包各走一条统计到成果阅读与续谈的代表路径，复用同一领域数据样本与固定时序用例。记录版本、快照实际范围、成果与选区引用、采用回执及失败后的可见结果，向 07 提供可直接复用的成果样本。测试环境按[测试与恢复约定](../../../docs/testing-and-recovery.md)执行。
+
+## Comments
+
+### 2026-11-21 实现与分层验证
+
+**交付**：候选插件 `0.6.0-research.1`（88 文件，SHA-256 `C328BB6D01CC9BF3AF0A26BADE1F5AA2B21FD1E1A97E83C1F6B54891C278DBBE`），宿主 `0.2.2-rc.5`，Python 3.14.6；schema 14。
+
+- Python `research/`：固定输入（请求/实际/覆盖/单位/复权/来源版本、完整日线与真实换手率、预览显式截断）、成果采用与校验（证据/证券/日期归属、正文/论断/图表/方法版本）、原子发布 + 发布意图恢复、版本比较、稳定选区与续谈交付；`MarketService.snapshot_dataset` 让统计与固定输入共用同一份序列与口径。
+- Host/Client：同源路由 `/research/*`（snapshots、snapshot、snapshot/data、artifacts、artifact、selection、compare、capture、followup）；`dailyscreen_research` 与 `dailyscreen_artifact` 两个条件注册工具（成果采用走 05 的 begin/settle）；`dailyscreen-research` Skill；工作台新增「成果」页与统计入口「固定本次输入」；交付对话框支持固定输入与成果续谈；比较视图显示两版正文、论断、图表数值、依据、来源与方法。
+- 契约：`src/contracts/research.ts`（含有效请求样例）、协作引用新增 `snapshot`/`artifact`、草稿正文夹具新增研究交付两例；Python/TS 草稿逐字符一致；schema v13→v14 有升级断言。
+
+**验证**（固定样本：600000.SH 在 2026-11-10 有意留缺口；快照 47 根、预览 8 根）：
+
+- `pnpm run typecheck`；160 项 Node；367 项 Python（新增研究 20 项，覆盖发布失败、发布后未登记恢复、响应丢失重放、文件丢失、孤儿快照清理、比较与选区身份）。
+- 真实接线探针 39 项通过：真实 Core worker + 真实 CollaborationAdapter，固定样本导入/更新 → 固定输入 → 模拟原生发送绑定 → 研究工具读取 → v1/v2 采用 → 比较 → 旧版选区续谈 → v3 后原引用不变 → 重启后读回两版与旧选区。证据见 `.local/probe/06/research-integration.mjs` 与 `.local/acceptance/06/2026-11-21T23-19-04-probe/`；该目录含 `artifact-v1.json`、`artifact-v2.json`、`snapshot-data.json`，可直接作为 07 的成果/固定输入样本。
+- 隔离 Web `pnpm run host:verify`：安装包来自 `.local/pkgs`，启用与重新启用通过；覆盖固定输入（缺口、单位/复权、预览 8/47、分页读满 47）、交付绑定与成果页点击。报告见 `.local/acceptance/06/web-*/web-research-report.json`。
+- 官方桌面宿主 `pnpm run desktop:verify`：同一安装包与同一组研究断言通过。报告见 `.local/acceptance/06/desktop-*/desktop-research-report.json`。
+- Lite 对照：`docs/lite-sources.md` 第「成果阅读、版本比较与精确续谈」节记录 `0251153` 及 `AgentReport.tsx`、`AgentReportChart.tsx`、`AgentVersionComparison.tsx`、`agent/artifacts.py` 等文件的 SHA-256 与保留/差异。
+
+**未覆盖 / 留给后续**
+
+- 官方 Electron 窗口的 06 代表路径未在本轮完成：当前窗口仍运行 `0.5.0-collab.8`，加载 `0.6.0-research.1` 需要重启当前 DSH 实例（会结束本会话）。两份宿主核对均使用官方桌面宿主入口，不等于窗口内交互证据。
+- 真实模型采用成果未复验：探针与宿主脚本模拟“原生发送绑定”；采用/比较/续谈的 Host↔Core 接线已验证，但模型实际调用与真实会话仍是证据缺口。
+- 06 的缺口样本使用固定样本回放；真实联网缺口样本、最终包与真实数据的读回留给 08（真实来源本身复用 03 的联网证据）。
+- 图表数值只校验结构与日期/证券归属，不逐点复算快照数值（ADR 0001：引用有效不等于计算正确）。
+- 固定输入的 UI 入口目前从单只证券的区间统计进入；Core/路由/交付/续谈范围已支持多只，待实际批量研究需求再接入列表入口。

@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.5.0-collab.5`，83 文件，SHA-256 `29951F8503795015F73E1450C83EDB3C1110AFE3D6BEDA4FD8C46BB9D515C770` |
-| 测试 | 143 项 Node、340 项 Python（含工单 05 协作用例、第二轮评审回归、草稿正文跨语言夹具、客户端草稿预填 this 绑定、Skills 注册回归与 queue 读取投影回归） |
+| 插件包 | `0.6.0-research.1`，88 文件，SHA-256 `C328BB6D01CC9BF3AF0A26BADE1F5AA2B21FD1E1A97E83C1F6B54891C278DBBE` |
+| 测试 | 160 项 Node、367 项 Python（含工单 05 协作用例、工单 06 固定输入/成果发布/比较/选区/续谈） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -231,14 +231,30 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - 隔离 profile 没有模型凭据，原生 turn 在模型请求处以 `MISSING_CREDENTIAL` 失败；工具声明/调用、Skills 的模型可见性、真实冲突裁决与子代理实测因此不在本轮覆盖内（见工单 05）。
 
 
+## 固定输入、结构化成果与精确续谈（工单 06）
+
+业务规则见 architecture 第 6 节与 [ADR 0001](adr/0001-input-and-report-evidence.md)：只固定输入与最终结构化报告，不迁入完整计算归档链，也不把「引用存在」当成计算正确。
+
+- **固定输入**：个股详情的「区间统计」里点「固定本次输入」，确认证券、请求区间与口径后由 Research 读取**同一份**已保存规范序列与统计结果，保存完整日线、真实换手率、区间统计、实际首末日、覆盖/缺失、单位、复权、来源与序列版本。数据文件是 `snapshots/<snapshotId>/data.json`，数据库 `research_snapshots` 保存同一引用的摘要/元数据与内容摘要；采集时点固定后，后续行情更新、筛选变化或缓存清理都不改变它。
+- **预览与完整数据**：`GET /research/snapshot` 只给最近 8 根并标注 `truncated`/`totalBars`；完整数据用 `GET /research/snapshot/data?snapshotId=&securityId=&offset=&limit=` 按页读取（默认 200、上限 1000）。总量以快照 `barCount`/`total` 为准，不能用预览行数当全量。
+- **交给会话与采用**：从「成果」页把快照交给会话（05 的交付对话框，reference 带 `snapshot`）。关联会话用 `dailyscreen_research`（`list`/`read`/`data`）按引用读取；用 `dailyscreen_artifact` `action:"adopt"` 提交正文、论断、图表数据、证据、来源与方法版本。采用只接受本条输入固定的快照（`snapshot-not-fixed`），证据里的证券/日期与图表日期必须在快照内；坏引用返回具体 `invalid-input`，不发布任何版本。采用前仍走 `collaboration.write.begin/settle`（对象=快照证券），挂起、范围与冲突规则与 05 相同。
+- **发布与恢复**：成果完整文件先写 `artifacts/.staging/`，再原子改名到 `artifacts/<artifactId>/v<N>.json`，最后在同一事务登记版本索引与回执；`research_publishes` 保存发布意图。重启时按文件摘要补登记并记回原身份回执（发布后未登记），未发布文件清理，索引存在但文件丢失标记 `missing` 并拒绝读取。同一 `requestId` 重放不重复发版。
+- **版本比较与选区**：修订带上次的 `artifactId` 生成可单独读取的新版本，旧版正文/图表/依据不变。`GET /research/compare?artifactId=&left=&right=` 返回两版内容与差异（图表对照只显示前 40 行，完整数据在阅读入口）。选区身份是 `artifactId + version + objectKind + objectId`；数据行是 `<chartId>:row:<1 起行号>`，图表标题可重复、两个版本的行位置可以变化。
+- **精确续谈**：`POST /research/followup` 解析选区后经 05 生成交付并返回草稿正文（reference 带 `artifact`，含成果版本与对象 id），界面用同一交付对话框填入目标会话；实际发送仍由用户在原生输入区完成。已交付引用固定原版原选区，切换工作台版本或发布新版不改变它。无效选区返回 `selection-invalid`。
+- **工具与可见性**：`dailyscreen_research` 与 `dailyscreen_artifact` 只对已关联会话可见；读取/解析时 Host 传入本条输入固定的 `snapshotIds` 白名单，Core 再核对一次。Skills 为 `skills/dailyscreen-research/SKILL.md`，随包分发并在关联时注册。
+- **路由与错误码**：`GET /research/snapshots`、`/research/snapshot`、`/research/snapshot/data`、`/research/artifacts`、`/research/artifact`、`/research/selection`、`/research/compare`；`POST /research/capture`、`/research/followup`。`research.capture` 由工作台人工触发；`research.artifact.adopt` 只由 Agent 工具提交。`snapshot-not-found`/`artifact-not-found`/`selection-invalid` 等业务码分别映射 404/400，`snapshot-file-missing`/`artifact-file-missing`/`snapshot-corrupt`/`artifact-corrupt` 映射 409，`file-write-failed` 映射 503。
+
+验证入口：`python/tests/test_research_service.py`（固定输入、引用校验、发布/恢复、比较、选区与续谈）、`tests/research-adapter.test.ts`（工具白名单与采用前的写入登记）、`tests/research-routes.test.ts`（路由、requestId 与错误码）。隔离 Web/官方桌面宿主通过 `scripts/lib/research-check.mjs` 走固定输入与阅读；成果采用与精确续谈的接线由真实 Core + 真实 Adapter 的 `.local/probe/06/research-integration.mjs` 探针覆盖（模拟原生发送绑定，不经过真实模型）。
+
 ## 验证覆盖
 
 两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（147 项）、`python -m unittest discover -s python/tests`（345 项）通过。
+- `pnpm run typecheck`、`pnpm test`（160 项）、`python -m unittest discover -s python/tests`（366 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）。
-- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，本次使用独立测试数据。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）与工单 06 的**固定输入与阅读**断言（固定样本更新、固定输入、预览/完整数据、交给会话与原生绑定、成果页阅读与交付确认）。
+- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读断言；本次使用独立测试数据。
+- 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
 `host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05。
@@ -274,4 +290,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - 自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的行情读回留给 08。
 - Electron `userData`/单实例锁隔离和干净机器安装不在本轮；`dsh://` 关联只做只读核对，不修改。
 - 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。
+- 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定，不经过真实模型）。隔离 Web 与官方桌面宿主走的是统计入口固定输入、预览/完整数据、交给会话与成果页阅读；**真实模型在 Electron 窗口里采用成果/比较/续谈尚未复验**。
+- 06 的固定输入使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口），真实联网来源的缺口样本与完整数据核对未单独进行；真实行情来源本身复用 03 的联网证据，最终包与真实数据的 06 读回留给 08。
+- 当前 Electron 窗口仍运行 `0.5.0-collab.8`；升级到 `0.6.0-research.1` 并验证官方窗口代表路径需要重启宿主（会结束当前会话），本轮没有在不中断当前实例的前提下重启，故窗口验收待下次正常启动。
 - 导入/候选/观察的既有边界以各工单为准；本文件只保留开发与验收入口，历史验收细节见工单和 `docs/testing-and-recovery.md`。

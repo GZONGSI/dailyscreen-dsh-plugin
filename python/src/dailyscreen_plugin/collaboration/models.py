@@ -43,7 +43,17 @@ DELIVERY_TOKEN_PATTERN = re.compile(
 DELIVERY_DRAFT_HEADLINE = "DailyScreen 委派"
 
 SCOPE_KINDS = ("security", "securities", "observation-group")
-DELIVERY_SOURCES = ("security-detail", "candidate-list", "observation-list")
+#: 交付来源：三个证券入口，以及工单 06 的固定输入/成果选区续谈。
+DELIVERY_SOURCES = (
+    "security-detail",
+    "candidate-list",
+    "observation-list",
+    "research-snapshot",
+    "artifact",
+)
+RESEARCH_SNAPSHOT_SOURCE = "research-snapshot"
+ARTIFACT_SOURCE = "artifact"
+SELECTION_OBJECT_KINDS = ("chart", "claim", "row")
 WRITE_OBJECT_KINDS = ("candidate", "security", "note")
 WRITE_STATES = ("inflight", "committed", "failed")
 SETTLE_STATUSES = ("committed", "failed")
@@ -243,7 +253,12 @@ def normalize_scope(raw: object) -> dict[str, object]:
 
 
 def normalize_reference(raw: object, scope: dict[str, object]) -> dict[str, object]:
-    """交付引用：对象快照与当时条件，必须与 scope 指向同一批证券、同一组条件。"""
+    """交付引用：对象快照与当时条件，必须与 scope 指向同一批证券、同一组条件。
+
+    工单 06 的两种研究交付额外固定：快照身份（`snapshot`）或成果版本与选区身份
+    （`artifact`）。它们是本条输入可读取/采用的固定依据，后续切换工作台版本或发布
+    新版本不改变已交付引用。
+    """
     if not isinstance(raw, dict):
         raise invalid("reference 必须是对象")
     source = raw.get("source")
@@ -260,11 +275,61 @@ def normalize_reference(raw: object, scope: dict[str, object]) -> dict[str, obje
     applied = normalize_filters(raw.get("applied"))
     if applied != scope["filters"]:
         raise invalid("reference.applied 必须与 scope.filters 是同一组条件")
-    return {
+    normalized: dict[str, object] = {
         "source": source,
         "applied": applied,
         "securityCount": security_count,
         "securities": securities,
+    }
+    if source == RESEARCH_SNAPSHOT_SOURCE:
+        normalized["snapshot"] = _reference_snapshot(raw.get("snapshot"))
+    elif source == ARTIFACT_SOURCE:
+        normalized["artifact"] = _reference_artifact(raw.get("artifact"))
+    return normalized
+
+
+def _reference_snapshot(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise invalid("reference.snapshot 必须是对象（含 snapshotId）")
+    snapshot_id = _text(raw.get("snapshotId"), "reference.snapshot.snapshotId", 128)
+    if not snapshot_id.startswith("snap-"):
+        raise invalid("reference.snapshot.snapshotId 必须以 snap- 开头")
+    captured = raw.get("capturedAt")
+    if captured is not None and not isinstance(captured, str):
+        raise invalid("reference.snapshot.capturedAt 必须是字符串或 null")
+    return {"snapshotId": snapshot_id, "capturedAt": captured}
+
+
+def _reference_artifact(raw: object) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise invalid("reference.artifact 必须是对象（含成果版本与选区）")
+    artifact_id = _text(raw.get("artifactId"), "reference.artifact.artifactId", 128)
+    if not artifact_id.startswith("artifact-"):
+        raise invalid("reference.artifact.artifactId 必须以 artifact- 开头")
+    version = raw.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise invalid("reference.artifact.version 必须是 >= 1 的整数")
+    object_kind = raw.get("objectKind")
+    if object_kind not in SELECTION_OBJECT_KINDS:
+        raise invalid(
+            f"reference.artifact.objectKind 必须是 {', '.join(SELECTION_OBJECT_KINDS)} 之一"
+        )
+    object_id = _text(raw.get("objectId"), "reference.artifact.objectId", 64)
+    title = _text(raw.get("title"), "reference.artifact.title", MAX_SCOPE_LABEL)
+    snapshot_id = _text(raw.get("snapshotId"), "reference.artifact.snapshotId", 128)
+    if not snapshot_id.startswith("snap-"):
+        raise invalid("reference.artifact.snapshotId 必须以 snap- 开头")
+    object_label = normalize_optional_text(
+        raw.get("objectLabel"), "reference.artifact.objectLabel", MAX_SCOPE_LABEL
+    )
+    return {
+        "artifactId": artifact_id,
+        "version": version,
+        "objectKind": object_kind,
+        "objectId": object_id,
+        "objectLabel": object_label,
+        "title": title,
+        "snapshotId": snapshot_id,
     }
 
 
@@ -325,6 +390,41 @@ def scope_kind_text(scope: dict[str, object]) -> str:
     return "候选/观察列表"
 
 
+def range_kind_text(scope: dict[str, object], reference: object = None) -> str:
+    """草稿里的范围说法：研究交付不冒充候选/观察列表。"""
+    if isinstance(reference, dict):
+        source = reference.get("source")
+        if source == RESEARCH_SNAPSHOT_SOURCE:
+            return "固定输入"
+        if source == ARTIFACT_SOURCE:
+            return "成果范围"
+    return scope_kind_text(scope)
+
+
+def _selection_kind_text(kind: object) -> str:
+    return {"chart": "图表", "claim": "论断", "row": "数据行"}.get(str(kind), "对象")
+
+
+def reference_text(reference: object) -> list[str]:
+    """研究交付的固定依据行；普通证券交付返回空列表。"""
+    if not isinstance(reference, dict):
+        return []
+    snapshot = reference.get("snapshot")
+    if isinstance(snapshot, dict) and isinstance(snapshot.get("snapshotId"), str):
+        captured = snapshot.get("capturedAt")
+        suffix = f"（采集于 {captured}）" if isinstance(captured, str) and captured else ""
+        return [f"固定输入：{snapshot['snapshotId']}{suffix}"]
+    artifact = reference.get("artifact")
+    if isinstance(artifact, dict) and isinstance(artifact.get("artifactId"), str):
+        object_label = artifact.get("objectLabel")
+        label = f"「{object_label}」" if isinstance(object_label, str) and object_label else ""
+        return [
+            f"成果：{artifact['artifactId']} 第 {artifact.get('version')} 版 · "
+            f"{_selection_kind_text(artifact.get('objectKind'))}{label}"
+        ]
+    return []
+
+
 def filters_text(filters: object) -> str | None:
     if filters is None or not isinstance(filters, dict):
         return None
@@ -358,16 +458,22 @@ def filters_text(filters: object) -> str | None:
     return None if not parts else "；".join(parts)
 
 
-def build_delivery_draft(label: str, scope: dict[str, object], token: str) -> str:
+def build_delivery_draft(
+    label: str,
+    scope: dict[str, object],
+    token: str,
+    reference: object = None,
+) -> str:
     """生成填进原生草稿的委派正文；与 TS `buildDeliveryDraft` 同形。"""
     securities = scope.get("securities") or []
     lines: list[str] = []
     lines.append(f"{DELIVERY_DRAFT_HEADLINE} · {label}")
     lines.append(f"输入依据 {token}")
-    lines.append(f"范围：{scope_kind_text(scope)}（{len(securities)} 只）")
+    lines.append(f"范围：{range_kind_text(scope, reference)}（{len(securities)} 只）")
     applied = filters_text(scope.get("filters"))
     if applied is not None:
         lines.append(f"已应用条件：{applied}")
+    lines.extend(reference_text(reference))
     listed = securities[:DRAFT_LIST_SECURITIES]
     if listed:
         text = "、".join(f"{item['code']} {item['name']}" for item in listed)

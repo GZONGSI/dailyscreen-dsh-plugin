@@ -413,11 +413,8 @@ class MarketService:
         """
         return period_start(shown[0].trade_date, period).isoformat()
 
-    def read_statistics(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = payload or {}
-        security_id = self._require_security_id(data.get("securityId"))
-        requested_start = self._optional_date(data.get("start"), "start")
-        requested_end = self._optional_date(data.get("end"), "end")
+    @staticmethod
+    def _check_stat_range(requested_start: date | None, requested_end: date | None) -> None:
         if requested_start is not None and requested_end is not None:
             if requested_start > requested_end:
                 raise DomainError(protocol.ERR_INVALID_INPUT, "统计起始日不能晚于结束日")
@@ -426,6 +423,19 @@ class MarketService:
                     protocol.ERR_INVALID_INPUT,
                     f"统计范围不得超过 {models.MAX_STAT_RANGE_DAYS} 天",
                 )
+
+    def _statistics_bundle(
+        self,
+        security_id: str,
+        requested_start: date | None,
+        requested_end: date | None,
+    ) -> dict[str, Any]:
+        """一次读取统计所需的规范序列、覆盖与来源；工作台统计与固定输入共用。
+
+        范围字段分开保存：`userStart`/`userEnd` 是调用方请求，`appliedStart`/`appliedEnd`
+        是统计真正采用的范围（缺省时由已保存行情推算）。`adjusted` 是全量前复权序列
+        （尚未按请求范围截断），`turnover` 是全部已保存真实换手率。
+        """
         with self._read() as conn:
             head = store.series_head(conn, security_id)
             trade_days = store.trade_dates(conn)
@@ -437,32 +447,40 @@ class MarketService:
         target, _target_source, _calendar_available = resolve_target(now, trade_days, months)
         name = self._catalog.names_for([security_id]).get(security_id, "")
         code, exchange = _sid_parts(security_id)
+        bundle: dict[str, Any] = {
+            "securityId": security_id,
+            "code": code,
+            "exchange": exchange,
+            "name": name,
+            "adjust": models.ADJUST_QFQ,
+            "adjustLabel": models.ADJUST_LABEL,
+            "source": None if head is None else head["source"],
+            "seriesVersion": None if head is None else head["seriesVersion"],
+            "targetTradeDate": target.isoformat(),
+            "upToDate": False if head is None else head["latestDate"] >= target.isoformat(),
+            "userStart": requested_start.isoformat() if requested_start else None,
+            "userEnd": requested_end.isoformat() if requested_end else None,
+            "appliedStart": requested_start.isoformat() if requested_start else None,
+            "appliedEnd": requested_end.isoformat() if requested_end else None,
+            "actualStart": None,
+            "actualEnd": None,
+            "coverage": {
+                "expectedDays": 0,
+                "coveredDays": 0,
+                "missingDays": 0,
+                "missingDates": [],
+                "missingTruncated": False,
+                "turnoverCoveredDays": 0,
+                "turnoverExpectedDays": 0,
+            },
+            "metrics": None,
+            "reason": "该证券还没有已保存的行情；请先在个股详情或数据中心更新。",
+            "adjusted": [],
+            "turnover": turnover,
+            "head": head,
+        }
         if head is None:
-            return {
-                "securityId": security_id,
-                "code": code,
-                "exchange": exchange,
-                "name": name,
-                "adjust": models.ADJUST_QFQ,
-                "adjustLabel": models.ADJUST_LABEL,
-                "source": None,
-                "seriesVersion": None,
-                "requestedStart": requested_start.isoformat() if requested_start else None,
-                "requestedEnd": requested_end.isoformat() if requested_end else None,
-                "actualStart": None,
-                "actualEnd": None,
-                "coverage": {
-                    "expectedDays": 0,
-                    "coveredDays": 0,
-                    "missingDays": 0,
-                    "missingDates": [],
-                    "missingTruncated": False,
-                    "turnoverCoveredDays": 0,
-                    "turnoverExpectedDays": 0,
-                },
-                "metrics": None,
-                "reason": "该证券还没有已保存的行情；请先在个股详情或数据中心更新。",
-            }
+            return bundle
         adjusted = build_qfq(
             raw, factors, anchor_date=date.fromisoformat(head["latestDate"])
         )
@@ -504,18 +522,135 @@ class MarketService:
             result["reason"] = (
                 f"{result['reason']} {note}" if result.get("reason") else note
             )
+        bundle.update(
+            {
+                "appliedStart": result["requestedStart"],
+                "appliedEnd": result["requestedEnd"],
+                "actualStart": result["actualStart"],
+                "actualEnd": result["actualEnd"],
+                "coverage": coverage,
+                "metrics": result["metrics"],
+                "reason": result["reason"],
+                "adjusted": adjusted,
+            }
+        )
+        return bundle
+
+    def snapshot_dataset(
+        self,
+        security_id: str,
+        requested_start: date | None,
+        requested_end: date | None,
+    ) -> dict[str, Any]:
+        """固定输入用：统计入口采用同一份已保存序列、复权口径与覆盖判定。
+
+        只读已保存行情，不触发更新；返回请求范围、实际首末日、覆盖/缺失、单位、
+        来源与序列版本，以及该范围内的完整日线与真实换手率。
+        """
+        self._check_stat_range(requested_start, requested_end)
+        bundle = self._statistics_bundle(security_id, requested_start, requested_end)
+        start = date.fromisoformat(bundle["appliedStart"]) if bundle["appliedStart"] else None
+        end = date.fromisoformat(bundle["appliedEnd"]) if bundle["appliedEnd"] else None
+        scoped = [
+            item
+            for item in bundle["adjusted"]
+            if (start is None or item.trade_date >= start)
+            and (end is None or item.trade_date <= end)
+        ]
+        turnover = [
+            {"date": point.trade_date.isoformat(), "pct": round(point.pct, 4)}
+            for point in bundle["turnover"]
+            if (start is None or point.trade_date >= start)
+            and (end is None or point.trade_date <= end)
+        ]
+        turnover_by_day = {
+            point.trade_date: point.pct for point in bundle["turnover"]
+        }
+        coverage = bundle["coverage"]
         return {
             "securityId": security_id,
-            "code": code,
-            "exchange": exchange,
-            "name": name,
+            "code": bundle["code"],
+            "exchange": bundle["exchange"],
+            "name": bundle["name"],
+            "adjust": bundle["adjust"],
+            "adjustLabel": bundle["adjustLabel"],
+            "source": bundle["source"],
+            "seriesVersion": bundle["seriesVersion"],
+            "targetTradeDate": bundle["targetTradeDate"],
+            "upToDate": bundle["upToDate"],
+            "requestedStart": bundle["userStart"],
+            "requestedEnd": bundle["userEnd"],
+            "appliedStart": bundle["appliedStart"],
+            "appliedEnd": bundle["appliedEnd"],
+            "actualStart": bundle["actualStart"],
+            "actualEnd": bundle["actualEnd"],
+            "coverage": coverage,
+            "metrics": bundle["metrics"],
+            "reason": bundle["reason"],
+            "available": bool(scoped),
+            "calendar": {
+                "covered": coverage.get("calendarCovered"),
+                "from": coverage.get("calendarFrom"),
+                "to": coverage.get("calendarTo"),
+            },
+            "turnoverWindowDays": models.TURNOVER_WINDOW_DAYS,
+            "bars": [
+                {
+                    **item.as_dict(),
+                    "turnoverPct": (
+                        None
+                        if turnover_by_day.get(item.trade_date) is None
+                        else round(turnover_by_day[item.trade_date], 4)
+                    ),
+                }
+                for item in scoped
+            ],
+            "turnover": turnover,
+        }
+
+    def read_statistics(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = payload or {}
+        security_id = self._require_security_id(data.get("securityId"))
+        requested_start = self._optional_date(data.get("start"), "start")
+        requested_end = self._optional_date(data.get("end"), "end")
+        self._check_stat_range(requested_start, requested_end)
+        bundle = self._statistics_bundle(security_id, requested_start, requested_end)
+        if bundle["head"] is None:
+            return {
+                "securityId": security_id,
+                "code": bundle["code"],
+                "exchange": bundle["exchange"],
+                "name": bundle["name"],
+                "adjust": models.ADJUST_QFQ,
+                "adjustLabel": models.ADJUST_LABEL,
+                "source": None,
+                "seriesVersion": None,
+                "requestedStart": bundle["userStart"],
+                "requestedEnd": bundle["userEnd"],
+                "actualStart": None,
+                "actualEnd": None,
+                "coverage": bundle["coverage"],
+                "metrics": None,
+                "reason": bundle["reason"],
+            }
+        return {
+            "securityId": security_id,
+            "code": bundle["code"],
+            "exchange": bundle["exchange"],
+            "name": bundle["name"],
             "adjust": models.ADJUST_QFQ,
             "adjustLabel": models.ADJUST_LABEL,
-            "source": head["source"],
-            "seriesVersion": head["seriesVersion"],
-            "targetTradeDate": target.isoformat(),
-            "upToDate": head["latestDate"] >= target.isoformat(),
-            **result,
+            "source": bundle["source"],
+            "seriesVersion": bundle["seriesVersion"],
+            "targetTradeDate": bundle["targetTradeDate"],
+            "upToDate": bundle["upToDate"],
+            "requestedStart": bundle["appliedStart"],
+            "requestedEnd": bundle["appliedEnd"],
+            "actualStart": bundle["actualStart"],
+            "actualEnd": bundle["actualEnd"],
+            "coverage": bundle["coverage"],
+            "metrics": bundle["metrics"],
+            "reason": bundle["reason"],
             "nextStep": "换一个日期范围可重新统计；统计只读取已保存行情，不触发更新。",
         }
 

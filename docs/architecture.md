@@ -461,6 +461,8 @@ stateDiagram-v2
 | `artifacts/` | 结构化成果固定版本与图表数据；数据库保存内容摘要、对象、选区和证据引用 | Research Module |
 | `tmp/`、日志 | 上传中间文件与可定位的诊断 | 可清理，不作事实来源 |
 
+工单 06 按上述约定落地：固定输入写 `snapshots/<snapshotId>/data.json`，成果版本写 `artifacts/<artifactId>/v<N>.json`；`research_snapshots`、`research_artifacts`、`research_artifact_versions` 只保存索引、摘要、对象身份与证据引用；`research_publishes` 保存发布意图，重启时按文件摘要补登记并记回原身份回执，未发布文件清理，索引存在但文件丢失的版本标记不可读。完整数据、预览与成果正文都不经过数据库大字段。
+
 新库提取必要 schema，剥离完整 `agent_tasks`、`agent_turns`、原生历史投影及旧执行链迁移。保留的协作事实用原生 ID 关联，不为 Session 再分配一套项目任务身份。旧 Lite 的生产数据不自动迁入；以后确需迁移时，使用离线副本和显式导入，分别验证，不能让插件启动迁移原库。
 
 数据库使用 WAL、外键、短事务与单调 schema 版本。只对真实 schema 升级实现迁移；不预建版本兼容框架或双写机制。回执与数据变更同事务。文件采用先在临时目录生成完整文件，再原子发布到固定版本位置，最后登记索引和回执；启动时识别尚未登记的文件并可恢复/清理。文件和 SQLite 不能假装是一个原子事务。

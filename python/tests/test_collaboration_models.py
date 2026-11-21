@@ -230,7 +230,7 @@ class DraftTest(unittest.TestCase):
         source = COLLABORATION_TS.read_text(encoding="utf-8")
         self.assertIn("export const DELIVERY_DRAFT_HEADLINE = 'DailyScreen 委派'", source)
         self.assertIn("输入依据 ${token}", source)
-        self.assertIn("范围：${scopeKindText(scope)}（${scope.securities.length} 只）", source)
+        self.assertIn("范围：${rangeKindText(scope, reference)}（${scope.securities.length} 只）", source)
         self.assertIn("已应用条件：${applied}", source)
         self.assertIn("证券：${text}", source)
         self.assertIn("等（完整列表用 dailyscreen_read kind=scope 读取）", source)
@@ -241,6 +241,9 @@ class DraftTest(unittest.TestCase):
         self.assertIn("个股详情", source)
         self.assertIn("观察组", source)
         self.assertIn("候选/观察列表", source)
+        # 研究交付的固定依据行与普通证券交付共用同一实现。
+        self.assertIn("固定输入：${reference.snapshot.snapshotId}${suffix}", source)
+        self.assertIn("成果：${artifact.artifactId} 第 ${artifact.version} 版", source)
         # 新增的筛选字段在契约里；文案两行由 TS filtersText 同步追加（顺序：states 后、scope 前）。
         self.assertIn("selectionKinds?: string[]", source)
         self.assertIn("observation?: string | null", source)

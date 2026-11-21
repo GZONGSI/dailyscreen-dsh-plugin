@@ -260,7 +260,7 @@ class CollaborationService:
                 reference=reference,
                 label=label,
                 token=token,
-                draft_text=build_delivery_draft(label, scope, token),
+                draft_text=build_delivery_draft(label, scope, token, reference),
                 created_at=stamp,
             )
             result = {

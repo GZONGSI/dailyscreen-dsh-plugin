@@ -28,6 +28,7 @@ import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { verifyCollaboration } from './lib/collaboration-check.mjs'
+import { verifyResearch, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
@@ -60,6 +61,13 @@ function dshEnv() {
   env.DAILYSCREEN_DATA_DIR = dataDir
   // 隔离验收不触发真实行情下载；行情来源用固定样本或显式手动更新。
   env.DAILYSCREEN_MARKET_AUTO = '0'
+  // 研究验收需要在固定样本上更新行情后才能从统计入口固定输入；不设时沿用无行情状态。
+  const fixture = process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE
+  if (fixture !== undefined && fixture !== '') {
+    assertInsideDev(devRoot, fixture, '行情固定样本')
+    env.DAILYSCREEN_MARKET_FIXTURE = fixture
+    env.DAILYSCREEN_MARKET_INLINE = '1'
+  }
   const python = venvPython(devRoot)
   if (existsSync(python)) env.DAILYSCREEN_PYTHON = python
   return env
@@ -275,7 +283,17 @@ async function exercise(label) {
       classification,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
+    step(`${label}：工单06 固定输入（预览/完整数据/交付绑定）`)
+    const research = await verifyResearch({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+      runKey: label,
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research })
+    facts.research = research
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)
@@ -405,8 +423,24 @@ const commands = {
     checkTargets()
     await ensureProfile()
     installPlugin()
+    // 工单 06 的研究验收使用固定行情样本（600000.SH 在 2026-11-10 有意留缺口），
+    // 与真实联网验证分开记录；宿主通过环境变量读取该样本。
+    const researchFixture = prepareResearchFixture(devRoot)
+    process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = researchFixture
+    ok(`研究固定样本：${researchFixture}`)
 
-    await exercise('启用态')
+    const enabledFacts = await exercise('启用态')
+    if (enabledFacts?.research !== undefined) {
+      const report = writeResearchReport({
+        root,
+        kind: 'web',
+        pluginVersion: meta.version,
+        hostVersion: lock.dsh,
+        fixture: researchFixture,
+        research: enabledFacts.research,
+      })
+      ok(`报告：${report}`)
+    }
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')

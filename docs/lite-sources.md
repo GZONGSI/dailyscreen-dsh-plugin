@@ -89,3 +89,35 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
   这是本插件对批量动作的明确扩展。
 - 不迁入 `AgentService`、任务/回合历史表和 Lite 的完整 Agent 装配；插件运行时不引用
   Lite 的源码、venv、node_modules 或数据库。
+
+## 成果阅读、版本比较与精确续谈（工单 06）
+
+成果界面按 Lite 的阅读、对照与 pin 交互重写；固定输入、发布恢复与引用校验参考其快照与成果实现。Lite 本机 `HEAD` 仍为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树有未提交修改，因此下表固定实际参考文件的内容摘要（2026-11-21 读取）。
+
+| Lite 文件（相对 `dailyscreenlite-main/`） | SHA-256 | 参考内容 |
+| --- | --- | --- |
+| `frontend/src/features/agent/AgentReport.tsx` | `3b296443111badbdb2f8306cffa4e4d094181184f303b9f394d0c175b150afd8` | 成果阅读：版本、依据、论断、图表、版本对照与 pin 入口 |
+| `frontend/src/features/agent/AgentReportBody.tsx` | `5a80104eef35d2c73d244bfdae9db8b8bdacc0334a0d4484634193937858803f` | 正文渲染 |
+| `frontend/src/features/agent/AgentReportChart.tsx` | `2ccf27ce7ecd313a7a1ac2ff17e7db9e7a3e26e4c66b88e8c2b4ae5f5adb9ef0` | 图表与数据行选择、整图/勾选行 pin |
+| `frontend/src/features/agent/AgentVersionComparison.tsx` | `15e080faa206a6a8543a18a691ab88db47396b621fdc4aa50333a98ec5ed4afd` | 两版并排：正文、论断、图表、依据 |
+| `frontend/src/features/agent/useAgentArtifact.ts` | `90dbb3d5195fbd17d193c7ba567345e92e203445d750e220e0e57064bce4e358` | 按版本读取成果 |
+| `frontend/src/features/agent/pin.ts` | `1b011f2d50c5e31ab3848be7ac5574ac03c1319ea7daaa19067d561bd9b13265` | 精确 pin 的身份形状 |
+| `backend/src/dailyscreen_lite/agent/artifacts.py` | `d4ea7f0db961bf0a1a4d4df5a0efdd65d341215f06053fb5c11db7288bf0920e` | 采用时校验证据、先写文件再登记索引、恢复核对、选区解析 |
+| `backend/src/dailyscreen_lite/analysis/snapshots.py` | `e18e968cb59907ca2979eb6d99cbb74def8fdf9d4e5b95c373ba1488ba03bfe7` | 显式固定分析范围、采集时点与覆盖 |
+| `backend/src/dailyscreen_lite/repository/analysis_snapshots_repo.py` | `52e03cfb5d8b15fddc9d000b702b20ca563ae28499daec41ba7489830ae2863c` | 快照文件与索引 |
+
+提取位置：`python/src/dailyscreen_plugin/research/`、`src/client/research-workspace.tsx`、`src/host/research-tools.ts`、`skills/dailyscreen-research/SKILL.md`。
+
+### 保留
+
+- 阅读入口的版本切换、依据/覆盖展示、论断与图表引用、两版对照，以及从具体图表/论断/数据行发起续谈。
+- 采用时校验结构化正文、论断、图表与数据引用；坏引用不发布版本。
+- 发布顺序：先完整写文件，再原子发布，最后登记索引与回执；重启核对可读状态，不把缺文件当成成功。
+- 选区按成果版本与对象身份解析，不随工作台切换到最新版。
+
+### 差异
+
+- 固定输入来自工单 03 的区间统计（当前单只或多只证券），不是 Lite 的任务选择集与分类快照；本插件只保存最终报告与固定输入，不迁入计算代码、完整执行环境或数据集平台（见 ADR 0001）。
+- 图表数值直接随成果版本固定并校验日期存在于固定输入；没有照搬 Lite 的「数据集引用 + 计算归档」链，也不提供通用数据集查询/导出。
+- 对象身份使用 `<chartId>:row:<行号>` 与显式 `chartId`/`claimId`；Lite 使用 `chart_index`/`statement_index`。两者都保证标题重复或行位置变化不影响解析。
+- 「交给会话」继续复用工单 05 的交付、输入固定依据与原生草稿；实际发送仍由用户完成，不新增第二套会话或草稿机制。
