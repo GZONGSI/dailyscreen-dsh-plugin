@@ -4,7 +4,7 @@
 
 **Blocked by:** [02 导入、候选归类、观察与笔记](02-import-classify-observe-notes.md)（已完成）
 
-**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.3 并在主窗口加载；草稿预填已修复并点通；恢复补验发现重启后显式继续无法唤醒原生队列，真实模型与 Electron 协作面板待验收）
+**Status:** ready-for-human（目标 desktop Profile 已升级到 0.5.0-collab.3 并在主窗口加载；草稿预填已修复并点通；真实模型子会话的范围读取、范围外拒绝与笔记写入/回执已通过；主会话旧工具表、`decide`、真实冲突、挂起恢复与 Skills 待验收）
 
 ## 背景与工单关系
 
@@ -117,7 +117,7 @@
 - 隔离官方桌面宿主进程：`desktop:verify` 通过（同一包；加载、窗口点击、真实调用、导入/候选/观察、停用收尾、无残留进程、`dsh://` 关联未改写）。日志 `.local/acceptance/05/desktop-verify-review-fixes-final.log`。
 - Core schema 升到 13；v12 库首次启动自动加列，旧冲突行回退主对象/主写入并有测试。
 
-**仍未覆盖**：真实模型的工具声明/调用、Skills 模型可见性、真实在途冲突裁决与父子委派；Electron 窗口内协作面板、交付草稿 `preserved`/`blocked` 与冲突提示的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
+**仍未覆盖**：`dailyscreen_decide` 的真实模型写入与回执、Skills 模型可见性、真实在途冲突裁决；升级前创建的旧主会话模型工具表未刷新，新主会话路径未单独再交付；Electron 窗口内协作面板、交付草稿 `preserved`/`blocked` 与冲突提示的真实点击；「挂起→重启宿主→继续」；旧版 `0.5.0-collab.1` 写到一半的 human-wins 回执指纹不在自动修正范围（升级前收尾待裁决冲突，或按新请求重来）。
 
 ### 2026-11-20 恢复与迁移补验
 
@@ -158,4 +158,13 @@
 - **验证**：`pnpm test` **141/141**，`pnpm run typecheck` 通过；目标 `desktop` Profile 安装 `0.5.0-collab.3`（`application: "applied"`，SHA-256 `beded0532f5ed64ef63d2160ca20b943df70db1a307b09023dfcdcd9d8c2c958`），主窗口强制刷新后对 600000.SH 重新交付，草稿正常填入（`delivery-99d3d63b5c6f`，初始 `draft`）。
 - **仍未点**：`preserved`/`blocked` 分支、协作面板、冲突提示、挂起/继续。
 
-剩余验收包括冷恢复的原生唤醒、真实模型和 Skills、Electron 协作面板/冲突提示/挂起继续的真实点击。目标 `desktop` Profile 的安装、重启、schema 迁移、主窗口加载与 `applied` 草稿预填已在本轮完成。
+### 2026-11-21 真实模型子会话读写
+
+- 父交付 `delivery-99d3d63b5c6f`（`dsi_af6b16f28b974397`）绑定 `input-011d6caa3b28`；在父 turn 有活动输入时创建子会话 `d6c6de99-7baf-4b24-b6d0-3dec7acbe3bd`，Core 的 `parent_input_id` 正确为 `input-011d...`。
+- 子会话工具表实际出现 `dailyscreen_read`、`dailyscreen_note`、`dailyscreen_decide`，证明模型侧声明与新会话注册路径可用。
+- `dailyscreen_read({"kind":"scope"})` 返回 `600000.SH` 单只固定范围、`reference.securityCount=1`、`authorization.kind=delegation`、`hold.state=none`；范围外 `000001.SZ` 返回 `out-of-scope`，nextStep 要求从工作台重新交付。
+- 可逆笔记 `create`（`note-959d89ca7600`，revision 1）与 `delete` 均返回 `committed`；数据库 `write.begin`/命令/`write.settle` 六条回执齐全，`input_id` 为父输入，`actor_id` 为子会话；最终笔记无残留，只剩先于本次验收存在的 `note-52dfd3752e29`。
+- 原始返回、回执与数据库核对见 [真实模型子会话记录](../../../.local/acceptance/05/real-model-child-20261121.md)。
+- 说明：升级前已存在的旧主会话工具表未刷新，不能据此判断主会话；本次用新子会话验证了新会话路径。`dailyscreen_decide`、Skills、真实在途冲突仍未验证。
+
+剩余验收包括冷恢复的原生唤醒、`dailyscreen_decide` 的真实写入、Skills、真实冲突裁决、协作面板/冲突提示/挂起继续的真实点击，以及升级前旧主会话的工具表刷新。目标 `desktop` Profile 的安装、重启、schema 迁移、主窗口加载、`applied` 草稿预填与真实模型子会话范围读写已完成。

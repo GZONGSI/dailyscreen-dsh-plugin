@@ -265,7 +265,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
-- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）；**真实模型调用未覆盖**：隔离 profile 没有模型凭据，原生 turn 在模型请求处失败，因此 `dailyscreen_*` 工具的模型侧声明与调用、Skills 对模型可见、真实 Agent 在途写入与冲突裁决、正式子代理继承范围都只有 Core/Node 单测与本机探针证据。Electron 侧的交付按钮与 `applied` 草稿预填已在主窗口点通（2026-11-21）；协作面板、冲突提示和挂起/继续的真实点击仍待。
+- 协作的宿主层证据来自隔离 Web 宿主（真实安装包、原生会话与 composer）。**真实模型已在目标 Profile 的子会话验证**：工具表出现 `dailyscreen_read/note/decide`，`scope` 返回固定单只范围，范围外 `000001.SZ` 得到 `out-of-scope`，笔记 create/delete 各得到 `committed` 回执，数据库无残留；记录见[真实模型子会话](../.local/acceptance/05/real-model-child-20261121.md)。**尚未覆盖**：`dailyscreen_decide` 的真实写入、真实在途冲突裁决、Skills 模型可见（目标 Profile 的 `tool-skill` 关闭）、升级前旧主会话的模型工具表；主窗口的交付按钮与 `applied` 草稿预填已点通，协作面板、冲突提示和挂起/继续仍待。
 - 已从隔离 Web 的个股详情点击交付，在浏览器丢弃第一次成功响应后，实测同身份重试只登记一次。主窗口的交付按钮与 `applied` 草稿填现已点通；`preserved`、`blocked` 分支仍需单独核对，详情见[工单 05 恢复与迁移补验](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-20-恢复与迁移补验)与[草稿预填修复记录](../.local/acceptance/05/prefill-fix-20261121.md)。
 - 在隔离 Web 宿主上重启与停用再启用后，`held` 与原生排队消息均保留。显式继续可释放领域挂起，但旧消息未自动领取。诊断轮发送新消息后，原排队消息才获领取。原生 UI 的队列事实以会话日志为准。等待 idle 时继续的旧竞态已有 Host 单测，冷恢复唤醒仍需处理并在宿主复验。
 - 第二轮评审的三个定向缺陷已有固定探针/单测：resume 竞态、已提交写入未结算即重启（schema 13 启动核对）、`agent-wins` 后同 `requestId` 重试被拒；仍未在真实模型或 Electron 窗口里人为制造这些时序。旧版 0.5.0-collab.1 写到一半的冲突回执指纹（刷新后载荷）不在自动修正范围，升级前请先收尾待裁决冲突或按新请求重来。
