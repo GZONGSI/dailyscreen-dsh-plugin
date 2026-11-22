@@ -808,7 +808,15 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
                         第 {item.version} 版{item.status === 'disabled' ? '（已停用）' : ''}
                       </option>
                     ))}
+                    {knowledgeDetail.history.some((item) => item.version === knowledgeDetail.version.version) ? null : (
+                      <option value={knowledgeDetail.version.version}>
+                        第 {knowledgeDetail.version.version} 版（当前读取）
+                      </option>
+                    )}
                   </select>
+                  {knowledgeDetail.historyTruncated ? (
+                    <span style={note}>（历史列表只显示最近 {knowledgeDetail.history.length} 版，共 {knowledgeDetail.historyTotal} 版；旧成果仍按固定版本读取）</span>
+                  ) : null}
                 </label>
                 <button type="button" style={button(false)} onClick={() => setKnowledgeDetail(null)}>收起</button>
               </div>

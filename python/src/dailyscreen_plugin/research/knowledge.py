@@ -73,7 +73,8 @@ class KnowledgeService:
         if payload.get("expectedVersion") not in (None, 0):
             raise models.invalid("首版 create 的 expectedVersion 必须是 0（或不传）；修订请用 revise")
         input_row = self._require_write_input(actor)
-        resolved = self._resolve_content(input_row, normalized, now)
+        session_id = _actor_session(actor, input_row)
+        resolved = self._resolve_content(input_row, normalized, now, session_id)
         created_at = utc_stamp(now)
         with self._storage.transaction() as conn:
             existing = store.knowledge_index(conn, normalized["kind"], normalized["name"])
@@ -117,7 +118,8 @@ class KnowledgeService:
         normalized = models.normalize_save(payload)
         expected = models.normalize_expected_version(payload.get("expectedVersion"))
         input_row = self._require_write_input(actor)
-        resolved = self._resolve_content(input_row, normalized, now)
+        session_id = _actor_session(actor, input_row)
+        resolved = self._resolve_content(input_row, normalized, now, session_id)
         created_at = utc_stamp(now)
         with self._storage.transaction() as conn:
             index = store.knowledge_index(conn, normalized["kind"], normalized["name"])
@@ -215,6 +217,7 @@ class KnowledgeService:
     ) -> dict[str, Any]:
         normalized = models.normalize_adopt(payload)
         input_row = self._require_write_input(actor)
+        session_id = _actor_session(actor, input_row)
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             index = store.knowledge_index(conn, normalized["kind"], normalized["name"])
@@ -241,6 +244,7 @@ class KnowledgeService:
                 )
             existing = store.adoption_for_input(
                 conn,
+                session_id,
                 input_row["inputId"],
                 normalized["kind"],
                 normalized["name"],
@@ -257,7 +261,7 @@ class KnowledgeService:
                 "name": normalized["name"],
                 "version": normalized["version"],
                 "contentDigest": version["digest"],
-                "sessionId": input_row["sessionId"],
+                "sessionId": session_id,
                 "inputId": input_row["inputId"],
                 "actorId": actor_id,
                 "toolCallId": getattr(actor, "tool_call_id", None),
@@ -325,9 +329,17 @@ class KnowledgeService:
                     protocol.ERR_KNOWLEDGE_NOT_FOUND,
                     f"共享{_kind_text(data['kind'])} {data['name']} 没有第 {data['version']} 版",
                 )
+            history_total = store.knowledge_history_count(
+                conn, data["kind"], data["name"]
+            )
             history = [
                 self._history_item(item)
-                for item in store.knowledge_versions(conn, data["kind"], data["name"])
+                for item in store.knowledge_history(
+                    conn,
+                    data["kind"],
+                    data["name"],
+                    limit=models.MAX_HISTORY_ROWS,
+                )
             ]
             adoptions = [
                 self._adoption_item(item)
@@ -340,6 +352,8 @@ class KnowledgeService:
             "knowledge": item,
             "version": {**self._version(item, version), "body": version["body"]},
             "history": history,
+            "historyTotal": history_total,
+            "historyTruncated": history_total > len(history),
             "adoptions": adoptions,
             "nextStep": _NEXT_DISCOVER,
         }
@@ -355,6 +369,7 @@ class KnowledgeService:
         """
         enriched: list[dict[str, Any]] = []
         input_row = None
+        session_id = str(getattr(actor, "session_id", "") or "")
         for method in methods:
             declared_kind = method.get("kind", "other")
             name = str(method.get("methodId", ""))
@@ -394,7 +409,7 @@ class KnowledgeService:
             self._assert_current(index, version, declared_kind, name)
             with self._storage.transaction(read_only=True) as conn:
                 adoption = store.adoption_for_input(
-                    conn, input_row["inputId"], declared_kind, name, version
+                    conn, session_id, input_row["inputId"], declared_kind, name, version
                 )
             if adoption is None:
                 raise DomainError(
@@ -425,12 +440,20 @@ class KnowledgeService:
         return self._research.require_linked_input(actor)
 
     def _resolve_content(
-        self, input_row: dict[str, Any], normalized: dict[str, Any], now: datetime
+        self,
+        input_row: dict[str, Any],
+        normalized: dict[str, Any],
+        now: datetime,
+        session_id: str,
     ) -> dict[str, Any]:
         sources = [
-            self._resolve_ref(input_row, ref, "sources") for ref in normalized["sources"]
+            self._resolve_ref(input_row, session_id, ref, "sources")
+            for ref in normalized["sources"]
         ]
-        cases = [self._resolve_ref(input_row, ref, "cases") for ref in normalized["cases"]]
+        cases = [
+            self._resolve_ref(input_row, session_id, ref, "cases")
+            for ref in normalized["cases"]
+        ]
         if not any(ref["kind"] in ("artifact", "selection") for ref in cases):
             raise models.invalid(
                 "cases 至少需要一条实际成果版本或选区；共享方法/知识本身不是验证案例"
@@ -438,7 +461,11 @@ class KnowledgeService:
         return {"sources": sources, "cases": cases}
 
     def _resolve_ref(
-        self, input_row: dict[str, Any], ref: dict[str, Any], role: str
+        self,
+        input_row: dict[str, Any],
+        session_id: str,
+        ref: dict[str, Any],
+        role: str,
     ) -> dict[str, Any]:
         reference = input_row["reference"] or {}
         kind = str(ref["kind"])
@@ -488,7 +515,7 @@ class KnowledgeService:
                 conn, kind, ref["name"], int(ref["version"])
             )
             adoption = store.adoption_for_input(
-                conn, input_row["inputId"], kind, ref["name"], int(ref["version"])
+                conn, session_id, input_row["inputId"], kind, ref["name"], int(ref["version"])
             )
         if version is None:
             raise DomainError(
@@ -525,6 +552,16 @@ class KnowledgeService:
                 protocol.ERR_KNOWLEDGE_NOT_ADOPTED,
                 f"{role} 引用的成果 {ref['artifactId']} 第 {ref['version']} 版"
                 "不是本条输入固定的成果版本；请重新交付该成果后再沉淀",
+            )
+        if ref["kind"] == "selection" and (
+            artifact.get("objectKind") != ref["objectKind"]
+            or artifact.get("objectId") != ref["objectId"]
+        ):
+            raise DomainError(
+                protocol.ERR_KNOWLEDGE_NOT_ADOPTED,
+                f"{role} 引用的选区 {ref['objectKind']}:{ref['objectId']} 不是本条输入"
+                f"固定的选区（{artifact.get('objectKind') or '未固定类型'}:"
+                f"{artifact.get('objectId') or '未固定对象'}）；请重新交付该选区后再沉淀",
             )
 
     # --- 内部：记录与投影 -------------------------------------------------
@@ -610,7 +647,6 @@ class KnowledgeService:
     def _item(
         self, conn: sqlite3.Connection, index: dict[str, Any], version: dict[str, Any]
     ) -> dict[str, Any]:
-        versions = store.knowledge_versions(conn, index["kind"], index["name"])
         return {
             "kind": index["kind"],
             "name": index["name"],
@@ -618,7 +654,9 @@ class KnowledgeService:
             "description": index["description"],
             "status": index["status"],
             "currentVersion": int(index["latestVersion"]),
-            "versionCount": len(versions),
+            "versionCount": store.knowledge_version_count(
+                conn, index["kind"], index["name"]
+            ),
             "scope": version["scope"],
             "sources": version["sources"],
             "cases": version["cases"],
@@ -655,11 +693,6 @@ class KnowledgeService:
             "version": version["version"],
             "status": version["status"],
             "title": version["title"],
-            "description": version["description"],
-            "body": version["body"],
-            "scope": version["scope"],
-            "sources": version["sources"],
-            "cases": version["cases"],
             "digest": version["digest"],
             "createdAt": version["createdAt"],
         }
@@ -728,3 +761,9 @@ class KnowledgeService:
 
 def _kind_text(kind: str) -> str:
     return "知识" if kind == "knowledge" else "方法"
+
+
+def _actor_session(actor, input_row: dict[str, Any]) -> str:
+    """采用/引用属于真正发起调用的会话；子会话用父输入时也不能记到父会话。"""
+    session_id = getattr(actor, "session_id", None)
+    return str(session_id or input_row["sessionId"])

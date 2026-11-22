@@ -446,6 +446,34 @@ def knowledge_versions(conn: sqlite3.Connection, kind: str, name: str) -> list[d
     return [_knowledge_version(row) for row in rows]
 
 
+def knowledge_version_count(conn: sqlite3.Connection, kind: str, name: str) -> int:
+    return _count(
+        conn,
+        "SELECT COUNT(*) FROM research_knowledge_versions WHERE kind = ? AND name = ?",
+        (kind, name),
+    )
+
+
+def knowledge_history(
+    conn: sqlite3.Connection, kind: str, name: str, *, limit: int
+) -> list[dict[str, Any]]:
+    """历史版本元数据（不含正文）；最新在前取一页，再按版本升序返回。"""
+    rows = conn.execute(
+        "SELECT version, status, title, digest, created_at FROM research_knowledge_versions"
+        " WHERE kind = ? AND name = ? ORDER BY version DESC LIMIT ?",
+        (kind, name, limit),
+    ).fetchall()
+    return [_knowledge_history(row) for row in reversed(rows)]
+
+
+def knowledge_history_count(conn: sqlite3.Connection, kind: str, name: str) -> int:
+    return _count(
+        conn,
+        "SELECT COUNT(*) FROM research_knowledge_versions WHERE kind = ? AND name = ?",
+        (kind, name),
+    )
+
+
 def knowledge_rows(
     conn: sqlite3.Connection,
     *,
@@ -534,13 +562,18 @@ def insert_adoption(conn: sqlite3.Connection, record: dict[str, Any]) -> None:
 
 
 def adoption_for_input(
-    conn: sqlite3.Connection, input_id: str, kind: str, name: str, version: int
+    conn: sqlite3.Connection,
+    session_id: str,
+    input_id: str,
+    kind: str,
+    name: str,
+    version: int,
 ) -> dict[str, Any] | None:
     row = _one(
         conn,
         "SELECT * FROM research_knowledge_adoptions"
-        " WHERE input_id = ? AND kind = ? AND name = ? AND version = ?",
-        (input_id, kind, name, version),
+        " WHERE session_id = ? AND input_id = ? AND kind = ? AND name = ? AND version = ?",
+        (session_id, input_id, kind, name, version),
     )
     return None if row is None else _adoption(row)
 
@@ -592,6 +625,17 @@ def _knowledge_version(row: sqlite3.Row) -> dict[str, Any]:
         "author": _loads(row["author_json"]) or {},
         "digest": row["digest"],
         "requestId": row["request_id"],
+        "createdAt": row["created_at"],
+    }
+
+
+def _knowledge_history(row: sqlite3.Row) -> dict[str, Any]:
+    """历史目录：只留版本选择需要的元数据，正文与引用按明确版本读取。"""
+    return {
+        "version": int(row["version"]),
+        "status": row["status"],
+        "title": row["title"],
+        "digest": row["digest"],
         "createdAt": row["created_at"],
     }
 

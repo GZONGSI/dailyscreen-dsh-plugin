@@ -44,6 +44,8 @@ MAX_DISABLE_REASON = 300
 MAX_LIST_PAGE = 100
 #: 读详情时最多返回的采用记录条数；正文按知识版本读取，不在列表里重复。
 MAX_ADOPTION_ROWS = 20
+#: 详情里的历史版本元数据上限；历史正文仍可按明确版本读取。
+MAX_HISTORY_ROWS = 100
 #: 名称必须能直接变成宿主 Skill 名的一部分（`dailyscreen-method-<name>`）。
 _NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _SECURITY_PATTERN = re.compile(r"\d{6}\.(SH|SZ|BJ)")

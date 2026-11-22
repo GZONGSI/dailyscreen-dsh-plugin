@@ -34,18 +34,18 @@
 
 ### 2026-11-22 实现与分层验证
 
-**交付**：插件 `0.7.0-knowledge.1`（91 文件，SHA-256 `FBA7980C73BEC010FE944BE8AA3F3679404DFB8F1D53076A742C72B8DE33F2FF`），宿主 `0.2.2-rc.5`，Python 3.14.6；schema 15。
+**交付**：插件 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194`），宿主 `0.2.2-rc.5`，Python 3.14.6；schema 16。
 
 - **Python `research/`**：`knowledge_models.py` 定义 `(kind,name)` 稳定身份、kebab-case、版本/状态、适用条件、来源/案例与错误码；`knowledge.py` 提供创建、修订、停用、发现/读取与采用。写入必须来自 05 的已委派、未挂起输入；来源/案例必须按 06 的契约可读取，且成果版本/选区确为本条输入固定、方法/知识确在本条输入已采用。修订/停用核对 `expectedVersion`，过期返回 `state-conflict`；采用绑定本次输入、实际版本与内容摘要，修订后旧版不能再被新成果引用，停用后移出有效发现。`ResearchService.adopt` 对 `methods[]` 里引用已发布方法/知识的条目要求本条输入的采用记录，并在成果版本中写入 `adoptionId`/`contentDigest`；旧成果仍按当时版本读回。启动恢复复用同一套版本事实，不额外引入知识文件或第二套存储。
 - **Host/Client**：`src/host/knowledge-tools.ts` 新增 `dailyscreen_knowledge`（list/read/adopt/create/revise/disable），只对已关联会话可见；动态把有效方法注册成 `dailyscreen-method-<name>` Skill（目录给摘要与适用条件，正文带步骤/依据/采用要求），修订替换、停用移除，普通 Session 不注册。工作台「成果」页新增共享知识与方法列表/筛选/含停用开关、正文/来源/案例/采用记录详情；成果的方法引用可点开读回当时采用的正文。
-- **契约与数据**：`src/contracts/research.ts` 新增 Knowledge 类型、方法引用 `adoptionId/contentDigest` 与 `knowledge-not-found`/`knowledge-not-adopted`；schema 15 新增版本、有效索引与采用表；新增 `skills/dailyscreen-knowledge/SKILL.md`；协议只读种类/命令与 Python `protocol.py` 同步。
+- **契约与数据**：`src/contracts/research.ts` 新增 Knowledge 类型、方法引用 `adoptionId/contentDigest` 与 `knowledge-not-found`/`knowledge-not-adopted`；schema 15 新增版本/有效索引/采用表，schema 16 将采用唯一键细化为按实际调用会话区分；新增 `skills/dailyscreen-knowledge/SKILL.md`；协议只读种类/命令与 Python `protocol.py` 同步。
 
 **验证**
 
-- `pnpm run typecheck`；166 项 Node；380 项 Python（新增知识服务 12 项，覆盖真实成果沉淀、授权/来源拒绝、知识/方法同名、修订/停用、采用幂等、旧版重发现、成果引用核对、错误 kind 绕过、子会话父输入授权与重启读回）。
-- 真实接线探针 37 项通过（真实 Core worker + 真实 CollaborationAdapter）：固定样本 → 真实成果 v1 → 会话 A/B 各自的成果选区输入 → 从成果沉淀方法/知识 → 动态方法 Skill 注册 → B 发现并采用 v1 → B 用 v1 生成成果 → A 修订 v2、B 重新发现并采用 v2 → 停用后当前发现为空/技能移除/旧采用被拒 → 两版成果各自保留 v1/v2 的采用记录 → 重启后版本、采用与旧成果读回。证据：`.local/probe/07/knowledge-integration.mjs`、`.local/acceptance/07/2026-11-22T02-59-14-791Z/probe-report.json`（含采用 id、会话/输入与断言）。
-- 隔离 Web `pnpm run host:verify`：安装上述最终 tarball；知识只读入口/空状态、类型筛选与含停用开关通过，并在真实宿主会话目录看到 `dailyscreen-knowledge`/`dailyscreen-collaboration`，发送 `/dailyscreen-knowledge` 后原生会话日志出现加载后的正文。报告：`.local/acceptance/07/web-2026-11-22T03-00-20-216Z/web-knowledge-report.json`。
-- 官方桌面宿主 `pnpm run desktop:verify`：同一 tarball 加载、知识入口/筛选/空状态与实际工作台页面通过。报告：`.local/acceptance/07/desktop-2026-11-22T02-59-58-636Z/desktop-knowledge-report.json`。
+- `pnpm run typecheck`；171 项 Node；384 项 Python（新增知识服务与边界回归：真实成果沉淀、授权/来源拒绝、未交付选区拒绝、知识/方法同名、修订/停用、采用幂等、子会话采用归属、历史正文按版本读取与历史上限、成果引用核对、错误 kind 绕过、父输入授权与重启读回）。
+- 真实接线探针 43 项通过（真实 Core worker + 真实 CollaborationAdapter）：固定样本 → 真实成果 v1 → 会话 A/B 各自的成果选区输入 → 从成果沉淀方法/知识 → provider 发现 v1 → B 明确采用 v1 → B 用 v1 生成成果 → A 修订 v2、B 在发现/加载之间收到重新发现提示、下一次执行加载 v2 → 停用后目录移除/采用被拒 → 两版成果各自保留 v1/v2 的采用记录 → 重启后版本、采用与旧成果读回。证据：`.local/probe/07/knowledge-integration.mjs`、`.local/acceptance/07/2026-11-22T04-57-47-936Z/probe-report.json`。
+- 隔离 Web `pnpm run host:verify`：安装上述最终 tarball；知识只读入口/空状态、类型筛选与含停用开关通过，并在真实宿主会话目录看到 `dailyscreen-knowledge`/`dailyscreen-collaboration`，发送 `/dailyscreen-knowledge` 后原生会话日志出现加载后的正文。报告：`.local/acceptance/07/web-2026-11-22T04-59-06-687Z/web-knowledge-report.json`。
+- 官方桌面宿主 `pnpm run desktop:verify`：同一 tarball 加载、知识入口/筛选/空状态与实际工作台页面通过；桌面脚本不运行宿主 Skill 目录/加载检查。报告：`.local/acceptance/07/desktop-2026-11-22T05-01-29-657Z/desktop-knowledge-report.json`。
 - Lite 对照：`docs/lite-sources.md` 新增「共享知识/方法版本与采用（工单 07）」节，记录 `0251153` 的 `agent/knowledge.py`、`repository/agent_knowledge_repo.py`、`AgentKnowledgeCitation.tsx` 等文件 SHA-256 与保留/差异。
 
 **评审修正（2026-11-22）**
@@ -56,10 +56,23 @@
 - 工作台只在方法条目确实带 `adoptionId` 时提供“读回当时采用的正文”，声明型方法不再给会 404 的入口；知识列表超过一页时显示总数与截断说明。
 - 清理未使用代码（`adoption_by_request`、`adoptions_for_input`、`ArtifactMethodKind`、未用 import/clock），合并重复的固定快照 helper；07 的宿主 Skill 断言只在 `skillProbe` 打开时运行，避免默认污染 05 的独立核对。
 
+### 2026-11-22 双轴评审修正
+
+以 `e952849` 为基线复审 `aae9876` 的 4 项 Standards、5 项 Spec 问题，逐项修正并补了回归测试；上面「交付/验证」数字已更新到最终包 `0.7.0-knowledge.2`。
+
+- **合法修订累积后版本不可读（P1）**：`research.knowledge` 详情只返回请求版本的正文，`history` 改为历史元数据（不含正文），最多 100 条并带 `historyTotal`/`historyTruncated`；`versionCount` 改为计数查询，不再为列表项加载全部历史正文。Python 回归用 18 个约 1.9 万字的版本确认响应小于 400 KiB（旧实现超过 1 MiB），并确认第 1 版与第 102 版仍可按明确版本读取。
+- **发现与加载版本错位（P1）**：动态方法改用 rc.5 的 `skills.registerProvider`，目录保留发现时的版本，`get()` 加载时再核对 Core 当前版本/状态；发现后修订或停用会返回“需要重新发现”的明确正文，不再静默换成 v2 或只报通用不可用。写入后下一次 `pre-step` 才 `invalidate` 目录缓存，让新输入发现新版/停用状态；新会话直接看到当前版本。Node、真实 Core+Adapter 探针与 Web/桌面安装包均重新验证。
+- **未交付选区被写成已采用证据（P1）**：来源/案例校验在成果 ID 与版本之外，比较选区 `objectKind`/`objectId`；本条输入固定第 2 行时，第 1 行案例返回 `knowledge-not-adopted` 且不落版本/回执，已补 Python 回归。
+- **写入超时丢失请求身份（P2）**：`#executeDomain` 在传输类失败后先按原 `requestId` 查回执；有回执按 `replayed` 返回，没有回执返回 `write-unknown`，错误信封顶层与 `error` 内都带自动生成的 `requestId`，`nextStep` 说明按原身份核对/重试。Node 回归覆盖有/无回执两条路径。
+- **子会话采用被归到父会话（P2）**：schema 16 将采用唯一键改为 `(session_id, input_id, kind, name, version)`，采用记录用实际调用会话，查询幂等也按会话区分；父子会话使用同一父输入时得到两条独立 `adoptionId`，子会话重复采用仍复用自己那条，已补 Python 回归。
+- **停用后迟到刷新/在途读取重新注册 Skill（P2）**：方法目录改为 provider 后不再在读取后“注册”正文；增加方法代次与 provider `active` 标志，迟到列表/正文读取发现代次变化会重读，停用后的旧读取不会把方法重新列出，插件停用后 provider 的 `list/get` 直接返回空。Node 回归覆盖“停用前开始的目录读取迟到返回”和“停用后在途正文读取”。
+- **第 31 个起的方法无法经宿主加载（P2）**：方法目录按 100 条分页读取全部有效方法，不再截取前 30 个；Node 回归覆盖 101 个方法全部进入目录。
+- **开发文档高估验收覆盖（P2）**：`docs/development.md` 明确 Web 只验证静态知识 Skill 目录/正文，桌面只验证知识入口/筛选/页面，不运行 Skill 目录/加载检查；动态方法 provider 由适配器单测与真实 Core 探针覆盖，真实模型/窗口采用仍留给 08/09。
+
 **未覆盖 / 留给后续**
 
-- **真实模型跨会话采用链未在窗口中跑通**：隔离 Web/桌面宿主没有模型凭据，真实原生 turn 按预期以缺凭据失败；因此“模型发现方法 → 通过 `skill` 加载动态方法正文 → adopt → 生成成果”的真实模型链路仍需 08 的最终窗口主流程。本轮实际验证的是：真实宿主 Skill 目录/正文加载（静态知识 Skill）、真实 Core+Adapter 的动态方法注册与采用（探针）、以及真实模型之外的完整领域事实。
-- 官方 Electron 窗口尚未用 `0.7.0-knowledge.1` 做真实模型跨会话采用或点击知识详情；桌面端本轮只覆盖安装包加载、知识入口/筛选/空状态与工作台渲染。窗口内知识详情、成果方法引用读回及真实采用结果由 08/09 补齐。
+- **真实模型跨会话采用链未在窗口中跑通**：隔离 Web/桌面宿主没有模型凭据，真实原生 turn 按预期以缺凭据失败；因此“模型发现方法 → 通过 `skill` 加载动态方法正文 → adopt → 生成成果”的真实模型链路仍需 08 的最终窗口主流程。本轮实际验证的是：真实宿主静态知识 Skill 的目录/正文加载、真实 Core+Adapter 的动态方法 provider 发现/加载/过期提示与采用（探针），以及真实模型之外的完整领域事实。
+- 官方 Electron 窗口尚未用 `0.7.0-knowledge.2` 做真实模型跨会话采用或点击知识详情；桌面端本轮只覆盖安装包加载、知识入口/筛选/空状态与工作台渲染，不运行宿主 Skill 目录/加载检查。窗口内知识详情、成果方法引用读回及真实采用结果由 08/09 补齐。
 - 共享知识的“进入当前输入”采用只记录领域事实；工作台没有独立的人工创建/采用按钮（本票以工具链为准，用户可见入口按 09 跟进）。
 - 采用记录与成果版本引用不做全文检索/引用图查询；按本票范围只提供窄读取/采用 Interface，不建设通用知识库。
 

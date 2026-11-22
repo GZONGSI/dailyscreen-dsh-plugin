@@ -51,7 +51,7 @@ import type {
 } from '../contracts/collaboration.ts'
 import { buildDeliveryDraft, deliveryTokens } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
-import type { DailyscreenArtifactArgs, DailyscreenKnowledgeArgs, DailyscreenResearchArgs } from '../contracts/research.ts'
+import { KNOWLEDGE_LIST_PAGE, type DailyscreenArtifactArgs, type DailyscreenKnowledgeArgs, type DailyscreenResearchArgs } from '../contracts/research.ts'
 import { createKnowledgeToolDefinition, type KnowledgeToolHost } from './knowledge-tools.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
 
@@ -87,6 +87,11 @@ const DEFAULT_PRE_STEP_TIMEOUT_MS = 10_000
 /** 阻断记录最多保留的条数（内存诊断用；持久事实在 Core）。 */
 const MAX_BLOCKED_RECORDS = 50
 
+/** 共享方法 Skill provider 的名称（每个会话层一个）。 */
+const METHOD_PROVIDER_NAME = 'dailyscreen-methods'
+/** 方法目录分页上限；只防无限循环，不再限制实际可加载的方法数。 */
+const MAX_METHOD_LIST_PAGES = 1000
+
 /** 协作 Adapter 需要的 Core 面；由 `PluginRuntime` 的薄包装提供。 */
 export interface CollaborationCore {
   read(kind: string, input?: JsonObject): Promise<JsonObject>
@@ -115,6 +120,44 @@ export interface CollaborationAgent {
 }
 
 /** Agent ctx 上的 Skills 面（见 wiring-report 第 3 条）。 */
+interface SkillInvocationPolicyLike {
+  modelInvocable: boolean
+  userInvocable: boolean
+}
+
+interface SkillCandidateLike {
+  name: string
+  description: string
+  whenToUse?: string
+  invocation: SkillInvocationPolicyLike
+  source: string
+  provider: string
+  rank: number
+  locator: unknown
+  metadata?: Record<string, unknown>
+}
+
+interface SkillDefinitionLike {
+  name: string
+  description: string
+  whenToUse?: string
+  invocation: SkillInvocationPolicyLike
+  source: string
+  provider: string
+  content: string
+}
+
+interface SkillProviderLike {
+  name: string
+  list(options: unknown): Promise<readonly SkillCandidateLike[] | { candidates: readonly SkillCandidateLike[]; complete: boolean }>
+  get(candidate: SkillCandidateLike, options: unknown): Promise<SkillDefinitionLike | undefined>
+}
+
+interface SkillProviderControlLike {
+  signal: AbortSignal
+  invalidate(): void
+}
+
 interface SkillsService {
   register(skill: {
     name: string
@@ -124,23 +167,18 @@ interface SkillsService {
     source: string
     invocation: { modelInvocable: boolean; userInvocable: boolean }
   }): (() => void) | { dispose(): void } | void
+  /**
+   * rc.5 的公开 provider 接口。方法 Skill 用它把「发现时的版本」留在目录缓存里，
+   * 加载时再核对当前版本；只在 runtime 注册会直接按名字替换正文，无法区分二者。
+   */
+  registerProvider?(
+    create: (control: SkillProviderControlLike) => SkillProviderLike,
+  ): (() => void) | { dispose(): void } | void
 }
 
 interface AgentContextLike {
   skills?: SkillsService
   get?: (name: string) => unknown
-}
-
-/** Core 读出的有效方法摘要（只用到生成 Skill 所需的字段）。 */
-interface EffectiveMethod {
-  name: string
-  title: string
-  description: string
-  currentVersion: number
-  scope: MethodScopeLike
-  sources: unknown[]
-  cases: unknown[]
-  digest: string
 }
 
 interface MethodScopeLike {
@@ -149,14 +187,6 @@ interface MethodScopeLike {
   start?: unknown
   end?: unknown
   topic?: unknown
-}
-
-/** 一个待注册的动态方法 Skill：版本变化时整体替换。 */
-interface MethodSkill {
-  skillName: string
-  versionKey: string
-  description: string
-  content: string
 }
 
 /** root ctx 的结构切片：只声明本 Adapter 用到的成员。 */
@@ -402,11 +432,13 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   /** 已读取过的冲突：commit 时用其中的 agentWriteRequestId 对照本进程在途写入。 */
   readonly #conflicts = new Map<string, CollaborationConflict>()
   readonly #skillDisposers = new Map<string, () => void>()
-  /** 每个关联会话动态注册的共享方法 Skill（name+version 变了就整体替换）。 */
-  readonly #methodSkillDisposers = new Map<string, () => void>()
-  readonly #methodSkillSignatures = new Map<string, string>()
-  /** 共享方法版本正文缓存：版本发布后不可变，按 `kind:name@version` 复用。 */
-  readonly #methodBodies = new Map<string, { title: string; description: string; body: string; scope: MethodScopeLike; sources: unknown[]; cases: unknown[] }>()
+  /** 每个关联会话一个共享方法 Skill provider；方法版本由 provider.get 现场核对。 */
+  readonly #methodProviderDisposers = new Map<string, () => void>()
+  readonly #methodProviderControls = new Map<string, () => void>()
+  /** 方法写入后需要在下一次执行前清掉目录缓存的会话。 */
+  readonly #methodCatalogDirty = new Set<string>()
+  /** 方法版本的全局代次；迟到的读取/刷新看到代次变化就丢弃结果。 */
+  #methodEpoch = 0
   /** 静态 Skill 注册的进行中标记；同会话并发 ensure 时只做一次。 */
   readonly #skillBusy = new Set<string>()
   readonly #blocked: BlockedRecord[] = []
@@ -507,10 +539,10 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     for (const dispose of this.#listeners.splice(0)) this.#disposeOne(dispose)
     for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
     this.#skillDisposers.clear()
-    for (const [, dispose] of this.#methodSkillDisposers) this.#disposeOne(dispose)
-    this.#methodSkillDisposers.clear()
-    this.#methodSkillSignatures.clear()
-    this.#methodBodies.clear()
+    for (const [, dispose] of this.#methodProviderDisposers) this.#disposeOne(dispose)
+    this.#methodProviderDisposers.clear()
+    this.#methodProviderControls.clear()
+    this.#methodCatalogDirty.clear()
     this.#skillBusy.clear()
     for (const [, write] of this.#writes) write.settle()
     this.#writes.clear()
@@ -1072,7 +1104,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         payload,
         args.requestId,
       )
-      await this.#refreshMethodSkills()
+      this.#markMethodCatalogDirty()
       return result
     }
     if (action === 'disable') {
@@ -1089,7 +1121,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         input,
         args.requestId,
       )
-      await this.#refreshMethodSkills()
+      this.#markMethodCatalogDirty()
       return result
     }
     throw new CollaborationToolFailure('invalid-input', `不支持的知识动作：${String(action)}`)
@@ -1123,110 +1155,167 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     }
   }
 
-  // --- 动态共享方法 Skill ------------------------------------------------
+  // --- 动态共享方法 Skill provider ---------------------------------------
 
   /**
-   * 读取当前有效的方法并为关联会话注册成 Skill。
+   * 每个关联会话一个 provider，而不是把当前正文塞进同名 runtime Skill。
    *
-   * 发现（Skill 目录）与采用（`dailyscreen_knowledge adopt`）分开：目录只给摘要，
-   * 加载正文后才允许采用；采用时 Core 再核对版本仍是当前有效版本。修订/停用后
-   * 这里会替换或移除同名 Skill，下一次 step 的目录随之更新。
+   * 目录里保留发现时的版本；`get()` 加载时再核对当前版本。若中间发生修订/停用，
+   * 返回“需要重新发现”的正文，而不是静默换成新版或只给通用不可用错误。写入后
+   * 下一次 pre-step 才 invalidate 目录缓存，让“发现 → 加载”仍能看到旧版本。
    */
-  async #refreshMethodSkillsFor(agent: CollaborationAgent, skills: SkillsService): Promise<void> {
-    if (this.#disposed) return
-    const agentId = agent.id
-    let methods: MethodSkill[]
-    try {
-      methods = await this.#loadMethodSkills()
-    } catch (error) {
-      this.#log(`读取共享方法失败（session=${agentId}）：${messageOf(error)}`)
-      return
+  #createMethodProvider(active: { value: boolean }): SkillProviderLike {
+    return {
+      name: METHOD_PROVIDER_NAME,
+      list: async () => {
+        if (this.#disposed || !active.value) return []
+        return this.#listMethodCandidates(active)
+      },
+      get: async (candidate) => {
+        if (this.#disposed || !active.value) return undefined
+        return this.#loadMethodSkill(candidate, active)
+      },
     }
-    const signature = methods.map((item) => item.versionKey).join('|')
-    if (this.#methodSkillSignatures.get(agentId) === signature && this.#methodSkillDisposers.has(agentId)) return
-    const previous = this.#methodSkillDisposers.get(agentId)
-    if (previous !== undefined) this.#disposeOne(previous)
-    this.#methodSkillDisposers.delete(agentId)
-    this.#methodSkillSignatures.set(agentId, signature)
-    if (methods.length === 0) return
-    const disposers: Array<() => void> = []
-    for (const method of methods) {
-      try {
-        const dispose = skills.register({
-          name: method.skillName,
-          description: method.description,
-          content: method.content,
-          source: 'runtime',
-          invocation: { modelInvocable: true, userInvocable: true },
-        })
-        disposers.push(() => this.#disposeOne(dispose))
-      } catch (error) {
-        this.#log(`注册共享方法 Skill ${method.skillName} 失败：${messageOf(error)}`)
-      }
-    }
-    if (disposers.length === 0) return
-    this.#methodSkillDisposers.set(agentId, () => {
-      for (const dispose of disposers) dispose()
-    })
   }
 
-  /** 读取所有有效方法及其正文；版本正文不可变，按 name@version 缓存。 */
-  async #loadMethodSkills(): Promise<MethodSkill[]> {
-    const raw = await this.#core.read('research.knowledge.list', { kind: 'method', limit: 100 })
-    const items = Array.isArray(raw.items) ? raw.items : []
-    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length
-    if (items.length > 30) {
-      this.#log(`有效方法共 ${total} 个，只把前 30 个注册为会话 Skill；其余不静默丢失，按需在工作台读取`)
-    }
-    const methods: MethodSkill[] = []
-    // 目录通常只有少量方法；正文逐个读取，避免一次帧里塞进全部正文。
-    for (const entry of items.slice(0, 30)) {
-      const item = asRecord(entry)
-      if (item === null) continue
+  async #listMethodCandidates(active: { value: boolean }): Promise<SkillCandidateLike[]> {
+    const epoch = this.#methodEpoch
+    let items = await this.#readMethodItems()
+    if (this.#disposed || !active.value) return []
+    // 读取期间方法有写入：旧列表可能包含已停用条目，重读一次再返回。
+    if (epoch !== this.#methodEpoch) items = await this.#readMethodItems()
+    const candidates: SkillCandidateLike[] = []
+    for (const item of items) {
       const name = asString(item.name)
       const version = typeof item.currentVersion === 'number' ? item.currentVersion : null
       if (name === null || version === null) continue
-      const cacheKey = `method:${name}@${version}`
-      let cached = this.#methodBodies.get(cacheKey)
-      if (cached === undefined) {
-        const detail = await this.#core.read('research.knowledge', { kind: 'method', name, version })
-        const itemRecord = asRecord(detail.knowledge) ?? item
-        const versionRecord = asRecord(detail.version)
-        if (versionRecord === null) continue
-        cached = {
-          title: asString(itemRecord.title) ?? name,
-          description: asString(itemRecord.description) ?? '',
-          body: asString(versionRecord.body) ?? '',
-          scope: (asRecord(itemRecord.scope) ?? {}) as MethodScopeLike,
-          sources: asArray(itemRecord.sources),
-          cases: asArray(itemRecord.cases),
-        }
-        this.#methodBodies.set(cacheKey, cached)
-      }
-      methods.push({
-        skillName: methodSkillName(name),
-        versionKey: `${name}@${version}`,
-        description: methodSkillDescription(name, version, cached.title, cached.description, cached.scope),
-        content: methodSkillContent(name, version, cached),
+      const title = asString(item.title) ?? name
+      const description = asString(item.description) ?? ''
+      const scope = (asRecord(item.scope) ?? {}) as MethodScopeLike
+      candidates.push({
+        name: methodSkillName(name),
+        description: methodSkillDescription(name, version, title, description, scope),
+        source: 'custom',
+        provider: METHOD_PROVIDER_NAME,
+        invocation: { modelInvocable: true, userInvocable: true },
+        rank: 250,
+        locator: { name, version },
+        metadata: { methodName: name, version },
       })
     }
-    return methods
+    return candidates
   }
 
-  /** 知识写入后刷新所有关联会话的方法 Skill；失败不回滚已提交的领域事实。 */
-  async #refreshMethodSkills(): Promise<void> {
-    const agents = [...this.#agents.values()].filter(
-      (agent) => this.#links.has(agent.id) || this.#childLinks.has(agent.id),
-    )
-    for (const agent of agents) {
-      const ctx = agent.ctx
-      if (ctx === undefined) continue
-      try {
-        const skills = this.#skillsServiceOf(ctx)
-        if (typeof skills?.register === 'function') await this.#refreshMethodSkillsFor(agent, skills)
-      } catch (error) {
-        this.#log(`刷新共享方法 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+  /** 分页读取全部有效方法摘要；不再固定截取前 30 个。 */
+  async #readMethodItems(): Promise<Array<Record<string, unknown>>> {
+    const items: Array<Record<string, unknown>> = []
+    let offset = 0
+    let total: number | null = null
+    for (let page = 0; page < MAX_METHOD_LIST_PAGES; page += 1) {
+      const raw = await this.#core.read('research.knowledge.list', {
+        kind: 'method',
+        limit: KNOWLEDGE_LIST_PAGE,
+        offset,
+      })
+      if (this.#disposed) return []
+      const pageItems = asArray(raw.items)
+        .map((entry) => asRecord(entry))
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+      items.push(...pageItems)
+      if (typeof raw.total === 'number' && Number.isFinite(raw.total)) total = raw.total
+      offset += pageItems.length
+      if (pageItems.length === 0) break
+      if (total !== null && offset >= total) break
+      if (pageItems.length < KNOWLEDGE_LIST_PAGE) break
+    }
+    if (total !== null && items.length < total) {
+      this.#log(`有效方法共 ${total} 个，只读到 ${items.length} 个；列表页已到上限`)
+    }
+    return items
+  }
+
+  async #loadMethodSkill(
+    candidate: SkillCandidateLike,
+    active: { value: boolean },
+  ): Promise<SkillDefinitionLike | undefined> {
+    const locator = asRecord(candidate.locator)
+    const name = asString(locator?.name)
+    const requested = typeof locator?.version === 'number' && Number.isInteger(locator.version)
+      ? locator.version
+      : null
+    if (name === null || requested === null) return undefined
+    const epoch = this.#methodEpoch
+    let detail = await this.#readMethodDetail(name, requested)
+    if (this.#disposed || !active.value) return undefined
+    // 正文读取期间若发生修订/停用，重新读取当前状态后再决定返回正文还是重新发现提示。
+    if (epoch !== this.#methodEpoch) detail = await this.#readMethodDetail(name, requested)
+    if (this.#disposed || !active.value || detail === null) return undefined
+    const knowledge = asRecord(detail.knowledge) ?? {}
+    const versionRecord = asRecord(detail.version)
+    if (versionRecord === null) return undefined
+    const currentVersion = typeof knowledge.currentVersion === 'number' ? knowledge.currentVersion : requested
+    const status = asString(knowledge.status)
+    const versionStatus = asString(versionRecord.status)
+    if (status !== 'active' || versionStatus !== 'active' || currentVersion !== requested) {
+      return methodStaleDefinition(
+        candidate,
+        name,
+        requested,
+        currentVersion,
+        status,
+        asString(knowledge.title) ?? name,
+      )
+    }
+    const body = asString(versionRecord.body)
+    if (body === null) return undefined
+    const title = asString(knowledge.title) ?? name
+    const description = asString(knowledge.description) ?? ''
+    const scope = (asRecord(knowledge.scope) ?? {}) as MethodScopeLike
+    return {
+      name: candidate.name,
+      description: candidate.description,
+      source: 'custom',
+      provider: METHOD_PROVIDER_NAME,
+      invocation: candidate.invocation,
+      content: methodSkillContent(name, requested, {
+        title,
+        description,
+        body,
+        scope,
+        sources: asArray(knowledge.sources),
+        cases: asArray(knowledge.cases),
+      }),
+    }
+  }
+
+  async #readMethodDetail(name: string, version: number): Promise<JsonObject | null> {
+    try {
+      return await this.#core.read('research.knowledge', { kind: 'method', name, version })
+    } catch (error) {
+      if (errorCodeOf(error) === 'knowledge-not-found') return null
+      // 基础设施/协议失败不能伪装成“方法不可用”，交给宿主保留真实错误。
+      throw error
+    }
+  }
+
+  /** 知识写入后标记目录缓存过期；下一次 pre-step 再 invalidate，保留“发现时版本”。 */
+  #markMethodCatalogDirty(): void {
+    this.#methodEpoch += 1
+    for (const agentId of this.#methodProviderControls.keys()) {
+      if (this.#links.has(agentId) || this.#childLinks.has(agentId)) {
+        this.#methodCatalogDirty.add(agentId)
       }
+    }
+  }
+
+  #invalidateMethodCatalog(agentId: string): void {
+    if (!this.#methodCatalogDirty.delete(agentId)) return
+    const invalidate = this.#methodProviderControls.get(agentId)
+    if (invalidate === undefined) return
+    try {
+      invalidate()
+    } catch (error) {
+      this.#log(`失效共享方法目录失败（session=${agentId}）：${messageOf(error)}`)
     }
   }
 
@@ -1266,12 +1355,13 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       this.#skillDisposers.delete(agent.id)
       this.#disposeOne(dispose)
     }
-    const methodDispose = this.#methodSkillDisposers.get(agent.id)
+    const methodDispose = this.#methodProviderDisposers.get(agent.id)
     if (methodDispose !== undefined) {
-      this.#methodSkillDisposers.delete(agent.id)
+      this.#methodProviderDisposers.delete(agent.id)
       this.#disposeOne(methodDispose)
     }
-    this.#methodSkillSignatures.delete(agent.id)
+    this.#methodProviderControls.delete(agent.id)
+    this.#methodCatalogDirty.delete(agent.id)
     this.#skillBusy.delete(agent.id)
     const held = this.#heldAgent(agent)
     if (held !== null) this.#hold.detach(held)
@@ -1408,6 +1498,9 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         this.#activeInputs.delete(agent.id)
       }
       if (typeof next !== 'function') return { kind: 'reject' }
+      // 方法写入后先让旧目录保留到这次 pre-step：同一步里的 skill 加载会得到
+      // “需重新发现”的提示；下一次目录快照才换成当前版本。
+      this.#invalidateMethodCatalog(agent.id)
       const decision = await (next as () => Promise<unknown>)()
       // 即使宿主在写入与删除唤醒信号之间停机，空信号也不会进入模型输入。
       if (messages.length !== claimed.length && isRecord(decision) && decision.kind === 'enter') {
@@ -1834,12 +1927,26 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   ): Promise<Record<string, unknown>> {
     const context = await this.#contextOf(exec)
     const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
-    const result = await this.#core.execute({
-      requestId: domainRequestId,
-      actor: this.#agentActor(context, exec),
-      command: { name: commandName, input },
-    })
-    return this.#domainResult(domainRequestId, result)
+    try {
+      const result = await this.#core.execute({
+        requestId: domainRequestId,
+        actor: this.#agentActor(context, exec),
+        command: { name: commandName, input },
+      })
+      return this.#domainResult(domainRequestId, result)
+    } catch (error) {
+      if (!isUnknownWriteOutcome(error)) throw error
+      // 传输超时只代表结果未知：先按原身份查回执；没有回执时把自动生成的
+      // requestId 一并返回，调用者才能核对或按原身份重试，而不是换身份重写。
+      const replayed = await this.#readReceiptResult(domainRequestId)
+      if (replayed !== null) return replayed
+      throw new CollaborationToolFailure(
+        'write-unknown',
+        `写入结果未知（${errorCodeOf(error)}: ${messageOf(error)}），也没有读到回执；不能确认是否已提交`,
+        `用同一个 requestId（${domainRequestId}）调用 dailyscreen_read kind=receipt 核对，或按原身份重试；不要换 requestId`,
+        domainRequestId,
+      )
+    }
   }
 
   #domainResult(domainRequestId: string, result: ExecuteResult): Record<string, unknown> {
@@ -2090,7 +2197,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       // rc.5 的 ctx.get 保留调用作用域，也能读取未静态注入的服务。
       const skills = this.#skillsServiceOf(ctx)
       if (typeof skills?.register === 'function') {
-        // 随包分发的协作/研究说明只注册一次；共享方法 Skill 每次对齐当前有效版本。
+        // 随包分发的协作/研究说明只注册一次；共享方法由 provider 按会话提供。
         if (this.#skills.length > 0 && !this.#skillDisposers.has(agent.id)) {
           const disposers: Array<() => void> = []
           for (const skill of this.#skills) {
@@ -2105,11 +2212,36 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
             for (const dispose of disposers) dispose()
           })
         }
-        await this.#refreshMethodSkillsFor(agent, skills)
+        if (this.#methodProviderDisposers.has(agent.id)) {
+          this.#invalidateMethodCatalog(agent.id)
+          return
+        }
+        if (typeof skills.registerProvider !== 'function') {
+          this.#log(`宿主 Skills 缺少 registerProvider，共享方法 Skill 无法按版本发现（session=${agent.id}）`)
+          return
+        }
+        const active = { value: true }
+        let invalidate: (() => void) | null = null
+        const provider = this.#createMethodProvider(active)
+        const dispose = skills.registerProvider((control) => {
+          invalidate = () => control.invalidate()
+          return provider
+        })
+        this.#methodProviderDisposers.set(agent.id, () => {
+          active.value = false
+          this.#methodProviderDisposers.delete(agent.id)
+          this.#methodProviderControls.delete(agent.id)
+          this.#disposeOne(dispose)
+        })
+        this.#methodProviderControls.set(agent.id, () => {
+          if (active.value) invalidate?.()
+        })
+        this.#invalidateMethodCatalog(agent.id)
         return
       }
     } catch (error) {
       this.#log(`注册领域 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+      return
     } finally {
       this.#skillBusy.delete(agent.id)
     }
@@ -2191,6 +2323,40 @@ function methodSkillDescription(
   )
 }
 
+/** 目录里发现的版本在加载前被修订/停用：返回明确的重新发现结果，而不是当前正文。 */
+function methodStaleDefinition(
+  candidate: SkillCandidateLike,
+  name: string,
+  requested: number,
+  currentVersion: number,
+  status: string | null,
+  title: string,
+): SkillDefinitionLike {
+  const disabled = status === 'disabled'
+  const reason = disabled
+    ? `共享方法 ${name} 已停用（你发现的是第 ${requested} 版）`
+    : `共享方法 ${name} 已从第 ${requested} 版更新到第 ${currentVersion} 版`
+  return {
+    name: candidate.name,
+    description: candidate.description,
+    source: 'custom',
+    provider: METHOD_PROVIDER_NAME,
+    invocation: candidate.invocation,
+    content: [
+      `# 需要重新发现：${title}`,
+      '',
+      `${reason}。`,
+      '这次加载发生在发现之后、使用之前；目录里的版本已经不能继续使用。',
+      '不要执行这次加载到的旧步骤，也不要按旧版本调用 adopt。',
+      '',
+      '## 下一步',
+      '1. 重新调用 `dailyscreen_knowledge`：action="list"，kind="method"，取得当前有效版本与适用条件。',
+      '2. 需要正文时用 action="read"，kind="method"，name="' + name + '"（或重新加载新的方法 Skill）。',
+      '3. 在本次输入用 action="adopt" 绑定当前版本后，才能在成果 methods[] 里引用。',
+    ].join('\n'),
+  }
+}
+
 /** 加载后的完整方法正文：步骤、依据与采用要求放在一起，避免模型只拿到摘要。 */
 function methodSkillContent(
   name: string,
@@ -2215,7 +2381,6 @@ function methodSkillContent(
     return lines.length === 0 ? [`- ${label}：未记录`] : lines
   }
   return [
-    `<skill_content name="${methodSkillName(name)}" version="${version}">`,
     `# DailyScreen 共享方法：${method.title}（v${version}）`,
     '',
     method.description,
@@ -2239,6 +2404,5 @@ function methodSkillContent(
     '## 来源与案例',
     ...refLines(method.sources, '来源'),
     ...refLines(method.cases, '案例'),
-    '</skill_content>',
   ].join('\n')
 }

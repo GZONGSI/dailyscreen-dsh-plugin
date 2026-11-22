@@ -922,7 +922,7 @@ class SchemaUpgradeTest(unittest.TestCase):
                     }
                     <= tables
                 )
-                self.assertEqual(SCHEMA_VERSION, 15)
+                self.assertEqual(SCHEMA_VERSION, 16)
             finally:
                 storage.close()
 

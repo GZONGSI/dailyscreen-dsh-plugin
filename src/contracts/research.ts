@@ -696,16 +696,11 @@ export interface KnowledgeVersion {
   body: string
 }
 
-/** 历史版本：旧成果按稳定引用读取当时的正文与依据。 */
+/** 历史目录：只给版本选择需要的元数据；正文与依据按明确版本读取。 */
 export interface KnowledgeHistoryItem {
   version: number
   status: KnowledgeStatus
   title: string
-  description: string
-  body: string
-  scope: KnowledgeScope
-  sources: KnowledgeRef[]
-  cases: KnowledgeRef[]
   digest: string
   createdAt: string
 }
@@ -741,11 +736,13 @@ export interface KnowledgeListResult {
   nextStep: string
 }
 
-/** `GET /research/knowledge/item`：当前/指定版本、历史与采用记录。 */
+/** `GET /research/knowledge/item`：当前/指定版本、历史元数据与采用记录。 */
 export interface KnowledgeReadResult {
   knowledge: KnowledgeItem
   version: KnowledgeVersion
   history: KnowledgeHistoryItem[]
+  historyTotal: number
+  historyTruncated: boolean
   adoptions: KnowledgeAdoptionItem[]
   nextStep: string
 }

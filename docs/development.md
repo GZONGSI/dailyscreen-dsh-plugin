@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.7.0-knowledge.1`，91 文件，SHA-256 `FBA7980C73BEC010FE944BE8AA3F3679404DFB8F1D53076A742C72B8DE33F2FF` |
-| 测试 | 166 项 Node、380 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用） |
+| 插件包 | `0.7.0-knowledge.2`，91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
+| 测试 | 171 项 Node、384 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -250,12 +250,12 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
 
-- `pnpm run typecheck`、`pnpm test`（166 项）、`python -m unittest discover -s python/tests`（380 项）通过。
+- `pnpm run typecheck`、`pnpm test`（171 项）、`python -m unittest discover -s python/tests`（384 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）、工单 06 的**固定输入与阅读**断言（固定样本更新、固定输入、预览/完整数据、交给会话与原生绑定、成果页阅读与交付确认），以及工单 07 的共享知识/方法只读入口与真实宿主 Skill 目录/正文加载断言。
-- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/宿主 Skill 断言；本次使用独立测试数据。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）、工单 06 的**固定输入与阅读**断言（固定样本更新、固定输入、预览/完整数据、交给会话与原生绑定、成果页阅读与交付确认），以及工单 07 的知识/方法只读入口与真实宿主**静态知识 Skill** 的目录/正文加载断言。
+- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
-- 工单 07 的**跨会话沉淀/采用、修订/停用与旧成果引用**由真实 Core worker + 真实 CollaborationAdapter 的探针（`.local/probe/07/knowledge-integration.mjs`，37 项）与 Python/Node 单元测试覆盖；探针还核对动态方法 Skill 的注册内容与修订/停用替换。隔离宿主没有模型凭据，真实模型在“发现 → 加载 → 采用”链路上的调用仍未覆盖。
+- 工单 07 的**跨会话沉淀/采用、修订/停用与旧成果引用**由真实 Core worker + 真实 CollaborationAdapter 的探针（`.local/probe/07/knowledge-integration.mjs`，43 项）与 Python/Node 单元测试覆盖；探针用与 rc.5 目录缓存/invalidate 语义一致的假 Skills registry，核对动态方法 provider 的发现版本、加载版本、重新发现提示与旧成果读回。隔离宿主没有模型凭据，真实模型在“发现 → 加载 → 采用”链路上的调用仍未覆盖。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
 `host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05。
@@ -294,7 +294,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定）。另外，官方 Electron 窗口已在测试数据上完成固定输入、预览/完整数据、交给会话与**真实模型采用 v1**（`artifact-3b27a366b38d`，7 论断/3 图表/10 依据；含一次 `invalid-input` 拒绝后重试）；**窗口内的 v2 修订与两版比较、选区续谈仍未覆盖**，真实模型样本的 `methods` 为空。
 - 06 的固定输入使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口），真实联网来源的缺口样本与完整数据核对未单独进行；窗口真实数据样本的请求 10-01 / 实际 10-08 是交易日历覆盖差异，不是补值。最终包与真实数据的 06 读回留给 08。
 - 官方 Electron 窗口已安装 `0.6.0-research.1` 并完成上述 06 补验；测试 `dataDir`、测试数据与临时 Profile 补丁均在验后移除，`cordis.patch.yml` 恢复原字节，worker 回到日用数据目录。
-- 工单 07 的领域/宿主接线证据：166 项 Node（含知识工具、动态方法 Skill 替换/移除、路由与契约）与 380 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 37 项通过（方法 v1/v2 采用、成果 v2/v3 各自绑定采用记录、停用后技能移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。
-- 安装包 `0.7.0-knowledge.1` 在隔离 Web 与官方桌面宿主通过；两端都核对了知识入口、空/预置状态与真实宿主 Skill 目录/正文加载。**真实模型在关联会话里完成“发现方法 → 加载正文 → adopt → 用其生成成果”仍需模型凭据，留给 08 的最终窗口主流程**；本工单没有用假模型或手工回执冒充这一段。
-- 官方 Electron 窗口尚未用 `0.7.0-knowledge.1` 做真实模型跨会话采用；窗口内共享知识/方法入口的最终前端对齐由 09 跟进。
+- 工单 07 的领域/宿主接线证据：171 项 Node（含知识工具、动态方法 provider、写入超时回执身份、迟到读取/停用竞态、路由与契约）与 384 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 43 项通过（方法 v1/v2 发现与采用、发现后修订/停用的重新发现提示、成果 v2/v3 各自绑定采用记录、停用后目录移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。
+- 安装包 `0.7.0-knowledge.2` 在隔离 Web 与官方桌面宿主通过；Web 核对了知识只读入口、空/预置状态和**静态** `dailyscreen-knowledge` Skill 的目录/正文加载；桌面只核对知识入口、筛选与工作台页面，**没有**运行宿主 Skill 目录/加载检查。动态方法 provider 的发现/加载/过期提示目前由适配器测试与真实 Core 探针覆盖，尚未在锁定宿主的真实会话目录里出现。**真实模型在关联会话里完成“发现方法 → 加载正文 → adopt → 用其生成成果”仍需模型凭据，留给 08 的最终窗口主流程**；本工单没有用假模型或手工回执冒充这一段。
+- 官方 Electron 窗口尚未用 `0.7.0-knowledge.2` 做真实模型跨会话采用；窗口内共享知识/方法入口的最终前端对齐由 09 跟进。
 - 导入/候选/观察的既有边界以各工单为准；本文件只保留开发与验收入口，历史验收细节见工单和 `docs/testing-and-recovery.md`。

@@ -45,12 +45,15 @@ export interface CollaborationToolHost {
 export class CollaborationToolFailure extends Error {
   readonly code: string
   readonly nextStep: string | undefined
+  /** 自动生成/调用方给定的领域请求身份；传输超时时必须回显以便按原身份查回执。 */
+  readonly requestId: string | undefined
 
-  constructor(code: string, message: string, nextStep?: string) {
+  constructor(code: string, message: string, nextStep?: string, requestId?: string) {
     super(message)
     this.name = 'CollaborationToolFailure'
     this.code = code
     this.nextStep = nextStep
+    this.requestId = requestId
   }
 }
 
@@ -61,10 +64,12 @@ export class CollaborationToolFailure extends Error {
 export function toolErrorEnvelope(error: unknown): Record<string, unknown> {
   if (error instanceof CollaborationToolFailure) {
     return {
+      ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
       error: {
         code: error.code,
         message: error.message,
         ...(error.nextStep === undefined ? {} : { nextStep: error.nextStep }),
+        ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
       },
     }
   }

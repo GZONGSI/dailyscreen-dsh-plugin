@@ -50,6 +50,7 @@ const OUTPUT_SCHEMA = {
         code: { type: 'string' },
         message: { type: 'string' },
         nextStep: { type: 'string' },
+        requestId: { type: 'string', description: '自动生成的领域请求身份；结果未知时按它查回执' },
       },
       required: ['code', 'message'],
     },

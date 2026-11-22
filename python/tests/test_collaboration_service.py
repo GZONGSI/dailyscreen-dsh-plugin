@@ -185,12 +185,12 @@ class CollaborationTestBase(ClassificationTestBase):
 
 
 class SchemaTest(unittest.TestCase):
-    def test_schema_v15_creates_collaboration_and_research_tables(self) -> None:
+    def test_schema_v16_creates_collaboration_and_research_tables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(Path(tmp) / "data", catalog=CATALOG)
             try:
-                self.assertEqual(SCHEMA_VERSION, 15)
-                self.assertEqual(core.schema_version, 15)
+                self.assertEqual(SCHEMA_VERSION, 16)
+                self.assertEqual(core.schema_version, 16)
                 tables = {
                     row[0]
                     for row in core.storage.connection.execute(

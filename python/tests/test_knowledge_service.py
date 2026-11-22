@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 import uuid
@@ -327,6 +328,26 @@ class CreateTest(KnowledgeTestBase):
             )
         self.assertEqual(caught.exception.code, protocol.ERR_KNOWLEDGE_NOT_ADOPTED)
 
+        # 同版成果但未交付的选区不能充当案例：本条输入固定的是第 2 行。
+        with self.assertRaises(CoreError) as caught:
+            self.create(
+                self.knowledge_payload(
+                    cases=[
+                        {
+                            "kind": "selection",
+                            "artifactId": self.artifact["artifactId"],
+                            "version": 1,
+                            "objectKind": "row",
+                            "objectId": "chart-close:row:1",
+                        }
+                    ]
+                ),
+                request_id="knowledge-create-wrong-selection",
+            )
+        self.assertEqual(caught.exception.code, protocol.ERR_KNOWLEDGE_NOT_ADOPTED)
+        self.assertIn("chart-close:row:1", caught.exception.message)
+        self.assertIsNone(self.core.storage.get_receipt("knowledge-create-wrong-selection"))
+
         # 案例引用不存在的选区同样被拒绝，且没有留下版本或回执。
         with self.assertRaises(CoreError) as caught:
             self.create(
@@ -366,11 +387,18 @@ class RevisionTest(KnowledgeTestBase):
         self.assertEqual(first["result"]["currentVersion"], 2)
         replay = self.revise(payload, 1, request_id=request)
         self.assertEqual(replay["status"], "replayed")
-        self.assertEqual(self.core.read("research.knowledge", {"kind": "method", "name": "range-breadth"})["version"]["version"], 2)
-        history = self.core.read("research.knowledge", {"kind": "method", "name": "range-breadth"})["history"]
-        self.assertEqual([item["version"] for item in history], [1, 2])
-        self.assertEqual(history[0]["body"], self.knowledge_payload()["body"])
-        self.assertEqual(history[1]["body"], payload["body"])
+        detail = self.core.read("research.knowledge", {"kind": "method", "name": "range-breadth"})
+        self.assertEqual(detail["version"]["version"], 2)
+        self.assertEqual(detail["historyTotal"], 2)
+        self.assertFalse(detail["historyTruncated"])
+        self.assertEqual([item["version"] for item in detail["history"]], [1, 2])
+        self.assertTrue(all("body" not in item for item in detail["history"]))
+        # 历史正文只在明确按版本读取时返回，不在每次详情里重复。
+        first = self.core.read(
+            "research.knowledge", {"kind": "method", "name": "range-breadth", "version": 1}
+        )
+        self.assertEqual(first["version"]["body"], self.knowledge_payload()["body"])
+        self.assertEqual(first["knowledge"]["currentVersion"], 2)
 
     def test_disable_removes_from_discovery_but_keeps_version_readable(self):
         with self.assertRaises(CoreError) as caught:
@@ -405,6 +433,44 @@ class RevisionTest(KnowledgeTestBase):
             )["version"]["version"],
             1,
         )
+
+
+class HistoryReadTest(KnowledgeTestBase):
+    def test_detail_returns_only_the_requested_body_and_bounded_history_metadata(self):
+        bodies = ["首版" + "测" * 18998]
+        self.create(self.knowledge_payload(body=bodies[0]))
+        for version in range(2, 19):
+            bodies.append(f"第 {version} 版" + "测" * 18994)
+            self.revise(self.knowledge_payload(body=bodies[-1]), version - 1)
+        detail = self.core.read(
+            "research.knowledge", {"kind": "method", "name": "range-breadth", "version": 1}
+        )
+        self.assertEqual(detail["version"]["body"], bodies[0])
+        self.assertEqual(detail["knowledge"]["currentVersion"], 18)
+        self.assertEqual(detail["historyTotal"], 18)
+        self.assertFalse(detail["historyTruncated"])
+        self.assertEqual(len(detail["history"]), 18)
+        self.assertTrue(all("body" not in item for item in detail["history"]))
+        encoded = json.dumps(detail, ensure_ascii=False).encode("utf-8")
+        # 旧实现把 18 个约 1.9 万字的正文一起返回，超过 1 MiB；现在只带请求版本正文。
+        self.assertLess(len(encoded), 400_000)
+
+    def test_history_metadata_is_capped_while_old_versions_remain_readable(self):
+        self.create(self.knowledge_payload(body="第 1 版正文"))
+        for version in range(2, 103):
+            self.revise(self.knowledge_payload(body=f"第 {version} 版正文"), version - 1)
+        detail = self.core.read("research.knowledge", {"kind": "method", "name": "range-breadth"})
+        self.assertEqual(detail["historyTotal"], 102)
+        self.assertTrue(detail["historyTruncated"])
+        self.assertEqual(len(detail["history"]), 100)
+        first = self.core.read(
+            "research.knowledge", {"kind": "method", "name": "range-breadth", "version": 1}
+        )
+        self.assertEqual(first["version"]["body"], "第 1 版正文")
+        last = self.core.read(
+            "research.knowledge", {"kind": "method", "name": "range-breadth", "version": 102}
+        )
+        self.assertEqual(last["version"]["body"], "第 102 版正文")
 
 
 class AdoptionTest(KnowledgeTestBase):
@@ -450,6 +516,57 @@ class AdoptionTest(KnowledgeTestBase):
             ),
             1,
         )
+
+    def test_child_adoption_is_recorded_against_the_child_session(self):
+        self.command_as(
+            "web-panel",
+            "collaboration.child.register",
+            {
+                "parentSessionId": self.author_session,
+                "childSessionId": "session-child-reader",
+                "parentInputId": self.author_input,
+                "runId": "run-knowledge-reader-child",
+                "provider": "local",
+                "local": True,
+            },
+        )
+        child = self.adopt_knowledge(
+            "method",
+            "range-breadth",
+            1,
+            session_id="session-child-reader",
+            input_id=self.author_input,
+            request_id="knowledge-adopt-child",
+        )["result"]["adoption"]
+        parent = self.adopt_knowledge(
+            "method",
+            "range-breadth",
+            1,
+            session_id=self.author_session,
+            input_id=self.author_input,
+            request_id="knowledge-adopt-parent",
+        )["result"]["adoption"]
+        self.assertEqual(child["sessionId"], "session-child-reader")
+        self.assertEqual(child["inputId"], self.author_input)
+        self.assertEqual(parent["sessionId"], self.author_session)
+        self.assertNotEqual(child["adoptionId"], parent["adoptionId"])
+        adoptions = self.core.read(
+            "research.knowledge", {"kind": "method", "name": "range-breadth"}
+        )["adoptions"]
+        self.assertEqual(len(adoptions), 2)
+        self.assertEqual({item["sessionId"] for item in adoptions}, {"session-child-reader", self.author_session})
+
+        # 子会话再次采用同一版本仍幂等复用自己那条，不会借用父会话的记录。
+        again = self.adopt_knowledge(
+            "method",
+            "range-breadth",
+            1,
+            session_id="session-child-reader",
+            input_id=self.author_input,
+            request_id="knowledge-adopt-child-again",
+        )["result"]
+        self.assertTrue(again["alreadyAdopted"])
+        self.assertEqual(again["adoption"]["adoptionId"], child["adoptionId"])
 
     def test_adoption_requires_linked_input_and_current_active_version(self):
         with self.assertRaises(CoreError) as caught:
@@ -565,9 +682,10 @@ class ArtifactCitationTest(KnowledgeTestBase):
             old["methods"][0]["adoptionId"], new["methods"][0]["adoptionId"]
         )
         old_content = self.core.read(
-            "research.knowledge", {"kind": "method", "name": "range-breadth"}
+            "research.knowledge", {"kind": "method", "name": "range-breadth", "version": 1}
         )
-        self.assertIn("第一版方法正文", old_content["history"][0]["body"])
+        self.assertIn("第一版方法正文", old_content["version"]["body"])
+        self.assertNotIn("第二版方法正文", old_content["version"]["body"])
 
     def test_artifact_method_kind_cannot_dodge_adoption_binding(self):
         self.adopt_knowledge("method", "range-breadth", 1)

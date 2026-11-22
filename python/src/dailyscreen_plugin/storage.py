@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _SCHEMA_V1 = (
     """
@@ -698,6 +698,48 @@ _SCHEMA_V15 = (
     " ON research_knowledge_adoptions (kind, name, version, adopted_at)",
 )
 
+#: schema 16：采用记录按实际调用会话区分。
+#:
+#: 子会话可以使用父会话登记的输入，但采用事实属于真正发起调用的会话；旧唯一键
+#: `(input_id, kind, name, version)` 会把父子两次调用合并成同一条记录。这里重建
+#: 采用表，保留旧行，并把唯一键改为 `(session_id, input_id, kind, name, version)`。
+_SCHEMA_V16 = (
+    """
+    CREATE TABLE research_knowledge_adoptions_v16 (
+      adoption_id    TEXT PRIMARY KEY,
+      kind           TEXT NOT NULL,
+      name           TEXT NOT NULL,
+      version        INTEGER NOT NULL,
+      content_digest TEXT NOT NULL,
+      session_id     TEXT NOT NULL,
+      input_id       TEXT NOT NULL,
+      actor_id       TEXT NOT NULL,
+      tool_call_id   TEXT,
+      scope_json     TEXT NOT NULL,
+      sources_json   TEXT NOT NULL,
+      cases_json     TEXT NOT NULL,
+      identity       TEXT NOT NULL,
+      request_id     TEXT NOT NULL UNIQUE,
+      adopted_at     TEXT NOT NULL,
+      UNIQUE (session_id, input_id, kind, name, version)
+    )
+    """,
+    "INSERT INTO research_knowledge_adoptions_v16"
+    " (adoption_id, kind, name, version, content_digest, session_id, input_id, actor_id,"
+    "  tool_call_id, scope_json, sources_json, cases_json, identity, request_id, adopted_at)"
+    " SELECT adoption_id, kind, name, version, content_digest, session_id, input_id, actor_id,"
+    "  tool_call_id, scope_json, sources_json, cases_json, identity, request_id, adopted_at"
+    " FROM research_knowledge_adoptions",
+    "DROP TABLE research_knowledge_adoptions",
+    "ALTER TABLE research_knowledge_adoptions_v16 RENAME TO research_knowledge_adoptions",
+    "CREATE INDEX research_knowledge_adoptions_input"
+    " ON research_knowledge_adoptions (input_id, adopted_at)",
+    "CREATE INDEX research_knowledge_adoptions_session"
+    " ON research_knowledge_adoptions (session_id, adopted_at)",
+    "CREATE INDEX research_knowledge_adoptions_name"
+    " ON research_knowledge_adoptions (kind, name, version, adopted_at)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -713,6 +755,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     13: _SCHEMA_V13,
     14: _SCHEMA_V14,
     15: _SCHEMA_V15,
+    16: _SCHEMA_V16,
 }
 
 

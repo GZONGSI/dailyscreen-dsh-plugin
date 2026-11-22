@@ -40,6 +40,77 @@ class StorageTest(unittest.TestCase):
         journal_mode = probe.execute("PRAGMA journal_mode").fetchone()[0]
         self.assertEqual(str(journal_mode).lower(), "wal")
 
+    def test_v15_adoption_rows_migrate_to_per_session_uniqueness(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute("DROP TABLE research_knowledge_adoptions")
+            conn.execute(
+                """
+                CREATE TABLE research_knowledge_adoptions (
+                  adoption_id    TEXT PRIMARY KEY,
+                  kind           TEXT NOT NULL,
+                  name           TEXT NOT NULL,
+                  version        INTEGER NOT NULL,
+                  content_digest TEXT NOT NULL,
+                  session_id     TEXT NOT NULL,
+                  input_id       TEXT NOT NULL,
+                  actor_id       TEXT NOT NULL,
+                  tool_call_id   TEXT,
+                  scope_json     TEXT NOT NULL,
+                  sources_json   TEXT NOT NULL,
+                  cases_json     TEXT NOT NULL,
+                  identity       TEXT NOT NULL,
+                  request_id     TEXT NOT NULL UNIQUE,
+                  adopted_at     TEXT NOT NULL,
+                  UNIQUE (input_id, kind, name, version)
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO research_knowledge_adoptions"
+                " (adoption_id, kind, name, version, content_digest, session_id, input_id,"
+                "  actor_id, tool_call_id, scope_json, sources_json, cases_json, identity,"
+                "  request_id, adopted_at)"
+                " VALUES ('adoption-old', 'method', 'range-breadth', 1, 'digest-old',"
+                " 'session-parent', 'input-1', 'actor-parent', NULL, '{}', '[]', '[]',"
+                " 'ai_judgment', 'request-old', '2026-11-22T00:00:00.000Z')"
+            )
+            conn.execute("UPDATE schema_meta SET version = 15")
+        storage.close()
+
+        migrated = Storage(self.db_path)
+        self.addCleanup(migrated.close)
+        self.assertEqual(migrated.migrate(), SCHEMA_VERSION)
+        with migrated.transaction(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT session_id, input_id FROM research_knowledge_adoptions"
+                " WHERE adoption_id = 'adoption-old'"
+            ).fetchone()
+        self.assertEqual((row["session_id"], row["input_id"]), ("session-parent", "input-1"))
+
+        # 新唯一键允许子会话用同一个父输入再采用一次；完全重复仍被拒绝。
+        with migrated.transaction() as conn:
+            conn.execute(
+                "INSERT INTO research_knowledge_adoptions"
+                " (adoption_id, kind, name, version, content_digest, session_id, input_id,"
+                "  actor_id, tool_call_id, scope_json, sources_json, cases_json, identity,"
+                "  request_id, adopted_at)"
+                " VALUES ('adoption-child', 'method', 'range-breadth', 1, 'digest-old',"
+                " 'session-child', 'input-1', 'actor-child', NULL, '{}', '[]', '[]',"
+                " 'ai_judgment', 'request-child', '2026-11-22T00:00:01.000Z')"
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            with migrated.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO research_knowledge_adoptions"
+                    " (adoption_id, kind, name, version, content_digest, session_id, input_id,"
+                    "  actor_id, tool_call_id, scope_json, sources_json, cases_json, identity,"
+                    "  request_id, adopted_at)"
+                    " VALUES ('adoption-dup', 'method', 'range-breadth', 1, 'digest-old',"
+                    " 'session-parent', 'input-1', 'actor-parent', NULL, '{}', '[]', '[]',"
+                    " 'ai_judgment', 'request-dup', '2026-11-22T00:00:02.000Z')"
+                )
+
     def test_record_receipt_reports_first_insert_only(self) -> None:
         storage = self._open()
         row, created = storage.record_receipt(
