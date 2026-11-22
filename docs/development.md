@@ -9,11 +9,11 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.7.0-knowledge.2`（首轮最终包，工单 08 已验收），91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
+| 插件包 | `0.7.0-knowledge.2`（首轮最终包；工单 08 验收执行完成，桌面窗口主流程待人工复核），91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
 | 测试 | 171 项 Node、384 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用；工单 08 未改代码，末轮复跑通过） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
-真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
+真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
@@ -262,13 +262,13 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 重复运行 `host:verify` 必须从空的 `.local/dev-rework/data` 开始，否则历史批次、候选处理记录和草稿会让断言失败；`desktop:verify` 用 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 指定干净目录。核对脚本只装 `pack:plugin` 的 tarball；失败时先看脚本日志里的第一处断言，不要用旧数据重跑掩盖问题。
 
-## 首轮最终包与两端主流程（工单 08，2026-11-22）
+## 首轮最终包与两端主流程（工单 08，2026-11-22/23）
 
-工单 08 用最终包 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）在实际 Web 运行根、当前官方 Electron 窗口与独立桌面宿主完成首轮验收；本票未改产品代码，领域/接线证据继续复用 01–07。验证使用独立运行根 `.local/dev-rework`、`.local/dev-08-coexist`、`.local/dev-08-recovery`、`.local/dev-08-desktop-readback`；桌面测试数据在 `~/.dsh/dailyscreen-08-window/`，日用库未被写入。类型检查、171 项 Node、384 项 Python 复跑日志见 `.local/acceptance/08/tests-final.log`。
+工单 08 用最终包 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）在实际 Web 运行根、当前官方 Electron 窗口与独立桌面宿主完成首轮验收**执行**；本票状态为 `ready-for-human`，未改产品代码，领域/接线证据继续复用 01–07。已验证共存、宿主故障恢复、备份读回和两端大部分主流程；**桌面窗口的问财一键交接、版本比较点击、跨会话采用，以及动态方法 Skill 的模型侧加载仍未完成**，不能据此宣称首轮验收已通过。验证使用独立运行根 `.local/dev-rework`、`.local/dev-08-coexist`、`.local/dev-08-recovery`、`.local/dev-08-desktop-recovery`、`.local/dev-08-desktop-readback`；桌面测试数据在 `~/.dsh/dailyscreen-08-window/`，日用库未被写入。类型检查、171 项 Node、384 项 Python 复跑日志见 `.local/acceptance/08/tests-final.log`。
 
 - **共存**：Web 与桌面各三组（基础宿主 / 仅 DailyScreen / DailyScreen+dshmarket@1.73.21）共六组全部通过；启动到打印地址约 6.1–7.8s（Web）/ 2.0–2.5s（桌面）。dshmarket 与锁定宿主兼容，默认隐藏侧栏行时用其 `POST /dsh-market/sidebar-entry {"enabled":true}` 打开。证据 `.local/acceptance/08/coexist/`。
-- **两端主流程**：Web 真实问财 7 代码 → 文本批次 `c989bfa3580c156124840dd7ede0482e` → 600519 观察/笔记 → 真实行情 → 固定输入 `snap-eedf46476ef6`（241 根）→ 真实模型 v1 `artifact-c9540baf7db3`（6 论断/3 图表/8 依据）→ v2（8/4/11）→ 共享方法 `maotai-range-review`、新会话采用 `adoption-0dee3a73fb64` 并用采用版本生成 `artifact-bb27dd14fe63`；桌面窗口从真实问财导出工作簿取 38 个代码，以「粘贴文本」纯代码来源导入（`kind=text`）→ 000530 观察/笔记 → 真实行情 → 固定输入 `snap-5351307767ff`（122 根）→ 真实模型 v1 `artifact-eb0de852a0b0`（7/4/21）→ v2（8/4/23）与数据行精确续谈。两端均完成冷启动读回与临时备份/恢复（Web 6 文件 915,920 B；桌面 DB 798,720 B + 4 业务文件 124,947 B，排除 market-cache）。细节、失败重试与未覆盖项见[工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)；证据 `.local/acceptance/08/web/`、`.local/acceptance/08/desktop/`、`.local/acceptance/08/backup/`。
-- **恢复与成本**：宿主外部恢复（可选加载失败继续、未捕获异常 exit 1、CLI 离线移除/重装、强杀后恢复）和成本数字见[测试与恢复](testing-and-recovery.md#工单-08-最终包组合与恢复证据2026-11-22)。桌面最终停用 `include:dailyscreen`（`application: "applied"`，status 404），保留安装与测试数据；Profile 补丁中的临时 `dataDir`/`python` 已移除，最终补丁另含 `id: dailyscreen, disabled: true`（SHA-256 `68B6A88A…`；原字节备份 `7217A116…` 在 `profile-backup/`）。
+- **两端主流程（部分）**：Web 真实问财 7 代码 → 文本批次 `c989bfa3580c156124840dd7ede0482e` → 600519 观察/笔记 → 真实行情 → 固定输入 `snap-eedf46476ef6`（241 根）→ 真实模型 v1 `artifact-c9540baf7db3`（6 论断/3 图表/8 依据）→ v2（8/4/11）→ 共享方法 `maotai-range-review`、新会话采用 `adoption-0dee3a73fb64` 并用采用版本生成 `artifact-bb27dd14fe63`；桌面窗口从真实问财导出工作簿取 38 个代码，以「粘贴文本」纯代码来源导入（`kind=text`）→ 000530 观察/笔记 → 真实行情 → 固定输入 `snap-5351307767ff`（122 根）→ 真实模型 v1 `artifact-eb0de852a0b0`（7/4/21）→ v2（8/4/23）与数据行精确续谈。两端均完成冷启动读回与临时备份/恢复（Web 6 文件 915,920 B；桌面 DB 798,720 B + 4 业务文件 124,947 B，排除 market-cache）。桌面窗口未点「比较版本」与共享知识/方法创建/采用；问财交接沿用 04 的旧包窗口证据，且受管 guest 重启后登录态失效。细节、失败重试与未覆盖项见[工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)；证据 `.local/acceptance/08/web/`、`.local/acceptance/08/desktop/`、`.local/acceptance/08/backup/`。
+- **恢复与成本**：宿主外部恢复（Web 根与官方桌面宿主进程；可选加载失败继续、未捕获异常 exit 1、CLI 离线移除/重装、强杀后恢复）和成本数字见[测试与恢复](testing-and-recovery.md)。成本测量条件（温缓存、`marketAuto=false`、同机并发 CPU 20–36%）与原始数据见[成本测量报告](../.local/acceptance/08/cost-audit/costs.md)，不要把温缓存安装耗时当首次安装成本。桌面最终停用 `include:dailyscreen`（`application: "applied"`，status 404），保留安装与测试数据；Profile 补丁中的临时 `dataDir`/`python` 已移除，最终停用项使补丁 SHA-256 为 `68B6A88A…`；操作前原字节备份 `7217A116…` 在 `profile-backup/`。
 
 ## 桌面端核对
 
@@ -301,7 +301,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。
 - 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定）。官方 Electron 窗口已在测试数据上完成固定输入、预览/完整数据、交给会话与**真实模型采用 v1**（`artifact-3b27a366b38d`，7 论断/3 图表/10 依据；含一次 `invalid-input` 拒绝后重试）。工单 08 又在最终包+独立测试数据上补验：真实模型采用 v1（`artifact-eb0de852a0b0`，7 论断/4 图表/21 依据）、从 v1 数据行精确续谈（row 选区）并修订 v2（8 论断/4 图表/23 依据），窗口同时显示两版；**窗口内「比较版本」两版对照的点击仍未做**（比较由 Web 端验收/探针覆盖）。
 - 06 的固定输入曾使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口）。工单 08 已用最终包与真实联网行情完成读回：Web 端 600519.SH（请求 2025-11-22—2026-11-22、实际 241 根）与桌面端 000530.SZ（122 根）；两边的请求/实际差异与换手率 20/32 限制均如实记录，不是补值。真实联网来源的缺口样本仍以工单 03 的样本证据为准。
-- 官方 Electron 窗口已在 `0.6.0-research.1` 上完成 06 补验；工单 08 又把 `desktop` Profile 原位升级到最终包 `0.7.0-knowledge.2`，同上测试数据完成导入/归类/观察/笔记/真实行情/固定输入/真实模型 v1+v2/续谈，验收后停用插件并保留安装与测试数据；临时 `dataDir` 补丁恢复原字节（`7217A116…`），日用库未被写入。
+- 官方 Electron 窗口已在 `0.6.0-research.1` 上完成 06 补验；工单 08 又把 `desktop` Profile 原位升级到最终包 `0.7.0-knowledge.2`，用独立测试数据完成导入/归类/观察/笔记/真实行情/固定输入/真实模型 v1+v2/续谈，验收后停用插件并保留安装与测试数据。临时 `dataDir`/`python` 已移除；停用项写入后补丁 SHA-256 为 `68B6A88A…`，操作前原字节备份为 `7217A116…`。本轮复核又按同一停用路径恢复为 `68B6A88A…`（status 404、worker 退出），日用库未被写入。
 - 工单 07 的领域/宿主接线证据：171 项 Node（含知识工具、动态方法 provider、写入超时回执身份、迟到读取/停用竞态、路由与契约）与 384 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 43 项通过（方法 v1/v2 发现与采用、发现后修订/停用的重新发现提示、成果 v2/v3 各自绑定采用记录、停用后目录移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。工单 08 又用最终包 + 真实模型在隔离 Web 上补验：会话 A 从成果 v1 `artifact-c9540baf7db3` 创建共享方法 `maotai-range-review` v1（来源快照 `snap-eedf46476ef6`、案例 v1），新会话 B 发现并采用（`adoption-0dee3a73fb64`，内容摘要绑定 v1），再用采用版本生成 `artifact-bb27dd14fe63`，成果中的 `adoptionId/contentDigest` 与实际采用一致；证据 `.local/acceptance/08/web/agent-knowledge.json` 与 `screenshots-agent/`。
 - 安装包 `0.7.0-knowledge.2` 在隔离 Web 与官方桌面宿主通过；Web 核对了知识只读入口、空/预置状态和**静态** `dailyscreen-knowledge` Skill 的目录/正文加载；桌面只核对知识入口、筛选与工作台页面，**没有**运行宿主 Skill 目录/加载检查。动态方法 provider 的发现/加载/过期提示由适配器测试与真实 Core 探针覆盖。工单 08 已在隔离 Web 用真实模型完成「从成果创建方法 → 新会话采用 → 用采用版本生成成果」，但**没有**在模型侧单独核对动态方法 Skill 的目录/加载正文（采用走 `dailyscreen_knowledge` 工具；Skills 可见性仍为静态目录证据）。
 - 官方 Electron 窗口已用 `0.7.0-knowledge.2` 在独立测试数据上完成真实模型成果 v1/v2 与成果续谈（见上文 08 节）；窗口内共享知识/方法的创建与跨会话采用未点，真实模型跨会话采用在隔离 Web 上完成。窗口内共享知识/方法入口的最终前端对齐由 09 跟进。

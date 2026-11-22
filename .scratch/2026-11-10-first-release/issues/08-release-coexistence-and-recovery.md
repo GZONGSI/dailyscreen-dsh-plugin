@@ -29,7 +29,7 @@
 
 **4. 宿主故障与外部恢复**：独立根 `.local/dev-08-recovery/`，8 阶段 143 项检查通过。一次性 fixture 在 `apply()` 同步抛错时宿主仍启动并打印地址，stderr 为 `dsh: warning: 1 entry did not activate` + 堆栈，DailyScreen status/真实调用/回执/客户端半体仍可用；分离定时器未捕获异常则宿主约 8.3s 后 exit 1、不打印地址、无残留进程。宿主退出后用官方桌面 CLI（隔离 Home）`plugin list`（600ms）→ `remove ds08-broken-plugin`（676ms）/`remove ds08-fatal-plugin`（692ms）→ 重启干净启动；再 `remove dailyscreen-plugin`（758ms）→ 404、原生 GUI 正常；重装最终包（882ms，91/91 文件一致）→ 401/登录 200/worker ready/真实调用 committed→replayed/回执读回/停用启用往返；恢复阶段约 23s。真实强杀宿主（只按命令行归属 `taskkill /F`）：worker 1ms 内退出、无残留、`worker.lock` 为陈旧 JSON、重启后首次调用直接成功（无 `data-dir-busy`），新 worker ready 约 7.3s。证据 `.local/acceptance/08/recovery/`。
 
-**5. 成本与归因**：tarball 1.06 MiB/91 文件、解包 3.35 MB；空 venv 3,825ms/12.4 MB；`pack:plugin` 2,871ms；profile 创建 199ms；官方 CLI `plugin add` 821ms；Web 宿主启动到 status 200 约 7.7–8.5s、worker ready 8.2–9.0s；闲置 3 分钟宿主 CPU 均值 0.93% 单核、RSS 约 305 MiB、worker 39 MiB；remove+add 1,440ms；停宿主→worker 退出约 52ms。归因（`.local/acceptance/08/upstream.md`）：本机 pnpm 12.3.4/Windows hoisted 的 `0xC000001D`/`ERR_PNPM_EPERM` 用官方随附 pnpm 11.28.5 绕过（官方提交 d9f6afeb），不在本机复现 #13492；`plugin remove` 残留、桌面恢复边界（#913/#917/#9658）仍为上游开放问题；可选插件加载失败属宿主 documented best-effort（[#2463](https://github.com/deepseek-ai/deepseek-harness/discussions/2463)），未捕获异常 fatal 属官方策略（[#9904](https://github.com/deepseek-ai/deepseek-harness/discussions/9904)）；client 白屏/required fatal 等为 DSH 限制（#3536/#2752）。文档已回写 `docs/development.md` 的 08 节与 `docs/testing-and-recovery.md` 的「工单 08 最终包组合与恢复证据」。
+**5. 成本与归因**：tarball 1.06 MiB/91 文件、解包 3.35 MB；空 venv 3,825ms/12.4 MB；`pack:plugin` 2,871ms；profile 创建 199ms；官方 CLI `plugin add` 821ms；Web 宿主启动到 status 200 约 7.7–8.5s、worker ready 8.2–9.0s；闲置 3 分钟宿主 CPU 均值 0.93% 单核、RSS 约 305 MiB、worker 39 MiB；remove+add 1,440ms；停宿主→worker 退出约 52ms。测量条件（温缓存、`marketAuto=false`、同机并发 CPU 20–36%）和原始数据见 `.local/acceptance/08/cost-audit/costs.md`，不能把温缓存安装耗时当首次安装成本。归因（`.local/acceptance/08/upstream.md`）：本机 pnpm 12.3.4/Windows hoisted 的 `0xC000001D`/`ERR_PNPM_EPERM` 用官方随附 pnpm 11.28.5 绕过（官方提交 d9f6afeb），不在本机复现 #13492；`plugin remove` 残留、桌面恢复边界（#913/#917/#9658）仍为上游开放问题；可选插件加载失败属宿主 documented best-effort（[#2463](https://github.com/deepseek-ai/deepseek-harness/discussions/2463)），未捕获异常 fatal 属官方策略（[#9904](https://github.com/deepseek-ai/deepseek-harness/discussions/9904)）。**归因修正**：#3536/#2752 记录的是 client 半体白屏，不能解释锁定版 required 条目启动失败；required 启动失败应按 rc.5 [启动/重载规则](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/boot/app-boot/README.md#startup-and-reload-failures) 归因。窗口 UIA 内容树塌缩只有现象与截图+坐标替代操作记录，根因未确认，不归为插件错误。文档已回写 `docs/development.md` 的 08 节与 `docs/testing-and-recovery.md` 的「工单 08 最终包组合与恢复证据」。
 
 **仍未覆盖 / 需要人复核**：
 - 官方 Electron 应用整体重启未做（窗口会话运行在宿主内，重启会中断当前会话）；用独立宿主进程在同一测试数据上冷启动读回替代，并已记录这一差异。
@@ -45,3 +45,19 @@
 
 **过程与治理记录**：本轮按 `docs/local-artifacts.md` 做了 `.local` 盘点：`dev-rework`（约 806 MB）、`dev-desktop-rework`（约 1.14 GB）、`.local/tmp/2026-11-22-08`（清理浏览器资料目录后余约 20 MB）与各 `dev-08-*` 隔离根保留到 09/复核；`.local/acceptance/08` 证据（约 107 MB）保留；已删除 web-agent 遗留的 Edge 浏览器资料目录（446 MB）。`~/.dsh/dailyscreen-08-window/` 测试数据（约 553 MB，含可再获取的 `market-cache`）按票面保留，复核日期 2026-12-06；日用库与 Profile 只保留安装与 `disabled: true`，未迁移/重建日常业务数据。
 
+### 2026-11-23 双轴评审修复补验
+
+**依据**：以 `6cc785d` 为基线审查 `8f1275f` 的四份验收文档；本轮只补验证据与修正记录，未改产品代码，最终包仍为 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）。
+
+**Standards 修复**：
+- **汇总不再提前标为已验收**：`docs/development.md` 的基线表和 08 节改为“验收执行完成，桌面窗口主流程待人工复核”，明确列出未完成的问财一键交接、版本比较点击、跨会话采用与动态方法 Skill 模型侧加载。
+- **桌面 Profile 摘要前后矛盾**：统一记录为“临时 `dataDir`/`python` 已移除；停用项写入后补丁 SHA-256 `68B6A88A…`，操作前原字节备份 `7217A116…`”。本轮复核再次停用后恢复同一 `68B6A88A…`，status 404、worker 退出，日用库未被写入。
+- **故障归因收紧**：#3536/#2752 只作为 client 半体白屏参考，不再解释 required 条目启动失败；required 失败按 rc.5 启动/重载规则归因。窗口 UIA 内容树塌缩只记录现象与截图+坐标替代操作，根因未确认。
+- **成本汇总直达测量报告**：08 节链接 `.local/acceptance/08/cost-audit/costs.md`，注明温缓存、`marketAuto=false`、同机并发 CPU 20–36% 等条件，并提示不能把温缓存安装耗时当首次安装成本。
+
+**Spec 补验**：
+- **桌面宿主故障后的外部恢复（P1）**：新增独立根 `.local/dev-08-desktop-recovery`，用官方 Electron 安装包内的 `dsh-desktop-host/lib/index.js` 入口和独立 Home/profile 启动桌面宿主。安装一次性致命 fixture 后宿主 exit 1、不监听端口；用同一安装包自带的桌面 CLI 离线 `list` → `remove ds08-desktop-fatal-plugin` → `remove dailyscreen-plugin`，宿主干净启动且插件路由 404；`plugin add` 重装最终包 91/91 文件一致，重启后无会话 401、登录后 200、`smoke.echo` committed/replayed、worker ready、客户端半体可访问。**50/50 项通过**，日用库 SHA-256 前后不变。证据 `.local/acceptance/08/recovery/desktop-host/desktop-host-recovery.json` 与 `logs/`。该证据是 desktop host 进程，不等同于 Electron 恢复对话框/应用整体重启，后者仍未点击。
+- **数据中心逐股结果（P1 证据缺口）**：从桌面测试库只读核对同一轮次 `market-3533cb93b943`（trigger=single，target 2026-11-20，total/done=1/1，failed=0），逐股行 `000530.SZ` status=ok、source `tdx.raw+sina.qfq-factor`、trade_date `2026-11-20`、elapsed 154ms。证据 `.local/acceptance/08/desktop/data-center-run.json`。窗口锁屏导致未补数据中心页面截图，页面/接口层复核仍建议在下一轮做一次。
+- **桌面窗口主流程仍未闭合**：本轮解锁后能打开问财和成果页，但 Windows 会话随后自动锁屏；受管 guest 未登录，guest 内坐标点击无法稳定到达（点击落到宿主会话列表），因此未完成：最终包上的真实问财一键交接、窗口「比较版本」点击、窗口共享方法创建/跨会话采用、动态方法 Skill 的模型侧加载正文。Web 端最终包已完成真实模型创建/采用，作为领域链路证据保留；这些窗口项继续未勾选，不冒充完成。
+
+**结论**：桌面宿主外部恢复与逐股数据中心证据已补齐；两端主流程的桌面窗口子项仍缺，工单继续 `ready-for-human`，主流程勾选项保持未勾选。

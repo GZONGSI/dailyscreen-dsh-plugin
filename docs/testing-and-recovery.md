@@ -103,7 +103,7 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 破坏宿主的场景使用独立测试 fixture，不给正式插件加公开“崩溃按钮”。实际假死不一定触发官方恢复对话框，也不保证有完整崩溃报告；需要宿主外部的停止与配置恢复路径。
 
-### 工单 08 最终包组合与恢复证据（2026-11-22）
+### 工单 08 最终包组合与恢复证据（2026-11-22/23）
 
 在独立 root/profile 与最终包 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）、宿主 `0.2.2-rc.5` 上实测，证据见[工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md) 与 `.local/acceptance/08/`：
 
@@ -113,9 +113,10 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 - **宿主外部离线移除**：宿主退出后用官方桌面 CLI（隔离 Home）执行 `plugin list`（600ms）→ `remove ds08-broken-plugin`（676ms）/ `remove ds08-fatal-plugin`（692ms）→ 重启干净启动；再 `remove dailyscreen-plugin`（758ms）后重启，`/dailyscreen/api/status` 404、原生 GUI 正常、无残留进程。恢复阶段总耗时约 23s。
 - **重装已知可用包**：`plugin add` 最终包退出 0（882ms），解包 91/91 文件与安装目录逐字节一致；启动到 status 401、登录后 200、worker ready、真实调用 committed→replayed、回执读回；停用/启用往返通过。数据目录前后同一份。
 - **真实强杀宿主**：按命令行归属只 `taskkill /PID <host> /F`；worker 在 1ms 内退出、无残留，`worker.lock` 留陈旧 JSON（pid 不再存活，OS 锁已释放）；重启后首次真实调用直接成功（无 `data-dir-busy`），新 worker ready 约 7.3s。
+- **桌面宿主进程故障恢复（补验）**：用官方 Electron 安装包内的 `dsh-desktop-host/lib/index.js` 入口和独立 Home/profile 启动桌面宿主；安装一个在 `apply()` 返回后由分离定时器抛未捕获异常的一次性 fixture 后，宿主 exit 1、不监听端口、stderr 为 `dsh: fatal uncaught exception`。宿主已退出时，用同一安装包自带的桌面 CLI 离线 `plugin list` → `remove ds08-desktop-fatal-plugin` → `remove dailyscreen-plugin`；随后桌面宿主干净启动，`/dailyscreen/api/status` 404、GUI 可访问；`plugin add` 重装最终包 91/91 文件一致，重启后无会话 401、登录后 200、`smoke.echo` committed/replayed、worker ready、客户端半体可访问；50 项检查全部通过。日用 `~/.dsh/dailyscreen` 库前后 SHA-256 不变。该证据覆盖的是 **desktop host 进程**，不是 Electron 恢复对话框/应用整体重启。详见 [`desktop-host-recovery.json`](../.local/acceptance/08/recovery/desktop-host/desktop-host-recovery.json)。
 - **备份与读回**：桌面测试数据用 SQLite backup API 取一致副本（798,720 B，`integrity_check=ok`，逻辑内容摘要与源库一致）并复制 `snapshots/`、`artifacts/`、`imports/` 4 个业务文件（124,947 B），排除 553,741,941 B 的 `market-cache/`；改名原目录模拟丢失后恢复到新目录，以同版本插件冷启动逐字段读回 18 组业务事实（diff=0），清理临时备份并把原目录还原（主库 SHA-256 与冷启动前一致）；共 124 项检查通过，安装 1.379s、冷启动+读回+备份 5.364s、恢复 4.873s。Web 端同样演练：备份 6 个文件 915,920 B（DB 802,816 B，schema 16）→ 改名 → 副本恢复冷启动读回批次/候选/笔记/固定输入 241 根/成果 v1+v2/方法采用/续谈引用一致 → 清理并复位原目录。详见 `.local/acceptance/08/desktop/readback-backup.json` 与 `.local/acceptance/08/backup/backup-report.json`。注意：`~/.dsh/dailyscreen/venv` 在本机带 Low 完整性标签，从它启动的解释器只能写 Low 标签目录；恢复目录在 D: 盘（Medium）时改用另一份同版本 3.14.6 venv，业务读回不受影响。
 - **归因与上游**：本机 pnpm 12.3.4 + Windows `hoisted` 的安装崩溃用官方随附 pnpm 11.28.5 绕过（官方提交 d9f6afeb）；`plugin remove` 残留与桌面恢复边界仍是上游开放问题（[#913](https://github.com/deepseek-ai/deepseek-harness/discussions/913)、[#917](https://github.com/deepseek-ai/deepseek-harness/discussions/917)、[#9658](https://github.com/deepseek-ai/deepseek-harness/discussions/9658)）；其余检索与逐条判断见 `.local/acceptance/08/upstream.md`。
-- **未覆盖**：桌面恢复对话框的实际点击、宿主假死（不是退出）、Electron 应用整体重启、Electron 渲染进程/userData/单实例锁、真实模型在隔离桌面宿主的对话（隔离 profile 无凭据）、自动补取跨 16:30–22:30 墙钟与来源/worker 失败注入（隔离验收 `marketAuto=false`，只在单股真实更新上验证成功路径）、桌面窗口内共享知识/方法创建与采用、比较版本点击、动态方法 Skill 模型侧加载、窗口问财重复登录、磁盘级损坏注入。官方 Electron 窗口验收后段出现 Chromium UIA 内容树塌缩（仅窗口按钮），改为截图+坐标真实点击完成；属宿主可访问性状态，不是插件错误。
+- **未覆盖**：桌面宿主进程的故障恢复已补验，但 Electron 恢复对话框的实际点击、宿主假死（不是退出）、Electron 应用整体重启、Electron 渲染进程/userData/单实例锁、真实模型在隔离桌面宿主的对话（隔离 profile 无凭据）、自动补取跨 16:30–22:30 墙钟与来源/worker 失败注入（隔离验收 `marketAuto=false`，只在单股真实更新上验证成功路径）、桌面窗口内共享知识/方法创建与采用、比较版本点击、动态方法 Skill 模型侧加载、窗口问财重复登录、磁盘级损坏注入。官方 Electron 窗口验收后段出现 Chromium UIA 内容树塌缩（仅窗口按钮），改为截图+坐标真实点击完成；属宿主可访问性状态，不是插件错误。桌面窗口本轮复核时 Windows 会话自动锁屏，未能补点问财 guest、比较与采用，因此这些项继续保留为未验证。
 
 ## 出问题时怎样恢复
 
@@ -139,7 +140,7 @@ dsh plugin --profile desktop list
 dsh plugin --profile desktop remove YOUR_PLUGIN_PACKAGE
 ```
 
-[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#bundled-command-runtime)。工单 08 已在**隔离** root/profile 上用官方桌面 CLI 实测 `list`/`remove`/`add`（未对日用 `desktop` Profile 执行移除）；日常恢复仍按上面的命令形状与边界执行。
+[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#bundled-command-runtime)。工单 08 已在**隔离** root/profile 上用官方桌面 CLI 实测 `list`/`remove`/`add`，并补验了官方 `dsh-desktop-host` 入口的故障→离线移除→干净启动→重装（未对日用 `desktop` Profile 执行移除）；日常恢复仍按上面的命令形状与边界执行。
 
 ### Web 无法启动，或恢复后仍失败
 
