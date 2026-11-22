@@ -40,7 +40,7 @@ description: 在已委派的 DailyScreen 会话里使用固定输入、采用结
 - `claims[]`：至少一条论断 `{claimId?, text, evidenceRefs?}`；`evidenceRefs` 指向下面 `evidence` 的 `evidenceId`。没有引用的论断会在回执里计入 `unreferencedClaims`，界面上也会提示。
 - `evidence[]`：至少一条可核对依据，`kind` 取 `snapshot`、`snapshot.security`（带 `securityId`）或 `snapshot.row`（带 `securityId` 与 `date`）。**不能引用固定输入之外的对象或日期。**
 - `charts[]`（可选）：`{chartId?, title, kind, x:{label, unit?}, categories, series:[{label, unit, values}], evidenceRef}`。`categories` 里像日期的值必须存在于固定输入；`values` 随本次采用固定，写数字或 `null`，不要造数。
-- `sources[]` / `methods[]`：实际采用的来源与方法版本。固定输入里的市场来源会自动合并，但你仍应写明实际使用的方法（`methodId` 供后续知识/方法版本接回）。
+- `sources[]` / `methods[]`：实际采用的来源与方法版本。固定输入里的市场来源会自动合并，但你仍应写明实际使用的方法（`methodId` 供后续知识/方法版本接回）。引用共享方法/知识时，必须是本条输入已用 `dailyscreen_knowledge` `adopt` 过的当前版本；先按 `dailyscreen-knowledge` Skill 完成采用，否则成果会被拒绝。
 - 修订同一成果时带上次返回的 `artifactId` 与 `changeNote`；每次修订生成可单独读取的新版本，旧版内容不变。
 - 图表标题可以重复、行位置可以变化：**稳定身份是 `chartId` / `claimId` / `<chartId>:row:<行号>`**，不是标题或顺序。
 

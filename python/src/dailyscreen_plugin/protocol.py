@@ -35,6 +35,8 @@ READ_KINDS = (
     "research.artifact",
     "research.selection",
     "research.compare",
+    "research.knowledge.list",
+    "research.knowledge",
     "collaboration.overview",
     "collaboration.session",
     "collaboration.input",
@@ -71,6 +73,10 @@ COMMANDS = (
     "research.capture",
     "research.artifact.adopt",
     "research.followup",
+    "research.knowledge.create",
+    "research.knowledge.revise",
+    "research.knowledge.disable",
+    "research.knowledge.adopt",
     "collaboration.deliver",
     "collaboration.input.bind",
     "collaboration.child.register",
@@ -126,6 +132,10 @@ ERR_ARTIFACT_CORRUPT = "artifact-corrupt"
 ERR_SELECTION_INVALID = "selection-invalid"
 ERR_FILE_WRITE_FAILED = "file-write-failed"
 
+# 共享知识/方法（工单 07）：与 src/contracts/research.ts 的 Knowledge 错误码一致。
+ERR_KNOWLEDGE_NOT_FOUND = "knowledge-not-found"
+ERR_KNOWLEDGE_NOT_ADOPTED = "knowledge-not-adopted"
+
 #: Research 的全部可解释错误码；与 src/contracts/research.ts 的 RESEARCH_ERRORS 一致。
 RESEARCH_ERROR_CODES = (
     ERR_SNAPSHOT_NOT_FOUND,
@@ -137,4 +147,6 @@ RESEARCH_ERROR_CODES = (
     ERR_ARTIFACT_CORRUPT,
     ERR_SELECTION_INVALID,
     ERR_FILE_WRITE_FAILED,
+    ERR_KNOWLEDGE_NOT_FOUND,
+    ERR_KNOWLEDGE_NOT_ADOPTED,
 )

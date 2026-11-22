@@ -356,3 +356,261 @@ def _in_clause(
         return "1 = 1", ()
     placeholders = ",".join("?" for _ in values)
     return f"{prefix}{column} IN ({placeholders})", tuple(values)
+
+
+# --- 共享知识与方法 -------------------------------------------------------
+
+
+def insert_knowledge_version(conn: sqlite3.Connection, record: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO research_knowledge_versions"
+        " (kind, name, version, status, title, description, body, scope_json,"
+        "  sources_json, cases_json, author_json, digest, request_id, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            record["kind"],
+            record["name"],
+            record["version"],
+            record["status"],
+            record["title"],
+            record["description"],
+            record["body"],
+            _dumps(record["scope"]),
+            _dumps(record["sources"]),
+            _dumps(record["cases"]),
+            _dumps(record["author"]),
+            record["digest"],
+            record["requestId"],
+            record["createdAt"],
+        ),
+    )
+
+
+def upsert_knowledge_index(
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    name: str,
+    version: int,
+    status: str,
+    title: str,
+    description: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO research_knowledge"
+        " (kind, name, latest_version, status, title, description, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (kind, name) DO UPDATE SET"
+        "  latest_version = MAX(research_knowledge.latest_version, excluded.latest_version),"
+        "  status = excluded.status,"
+        "  title = excluded.title,"
+        "  description = excluded.description,"
+        "  updated_at = excluded.updated_at",
+        (kind, name, version, status, title, description, created_at, created_at),
+    )
+
+
+def knowledge_index(conn: sqlite3.Connection, kind: str, name: str) -> dict[str, Any] | None:
+    row = _one(
+        conn,
+        "SELECT * FROM research_knowledge WHERE kind = ? AND name = ?",
+        (kind, name),
+    )
+    return None if row is None else _knowledge_index(row)
+
+
+def knowledge_version_row(
+    conn: sqlite3.Connection, kind: str, name: str, version: int | None
+) -> dict[str, Any] | None:
+    if version is None:
+        row = conn.execute(
+            "SELECT * FROM research_knowledge_versions WHERE kind = ? AND name = ?"
+            " ORDER BY version DESC LIMIT 1",
+            (kind, name),
+        ).fetchone()
+    else:
+        row = _one(
+            conn,
+            "SELECT * FROM research_knowledge_versions WHERE kind = ? AND name = ? AND version = ?",
+            (kind, name, version),
+        )
+    return None if row is None else _knowledge_version(row)
+
+
+def knowledge_versions(conn: sqlite3.Connection, kind: str, name: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM research_knowledge_versions WHERE kind = ? AND name = ? ORDER BY version ASC",
+        (kind, name),
+    ).fetchall()
+    return [_knowledge_version(row) for row in rows]
+
+
+def knowledge_rows(
+    conn: sqlite3.Connection,
+    *,
+    kind: str | None,
+    query: str | None,
+    include_disabled: bool,
+    limit: int,
+    offset: int,
+) -> list[dict[str, Any]]:
+    where, params = _knowledge_where(kind, query, include_disabled)
+    rows = conn.execute(
+        "SELECT * FROM research_knowledge"
+        f" WHERE {where}"
+        " ORDER BY updated_at DESC, kind, name LIMIT ? OFFSET ?",
+        (*params, limit, offset),
+    ).fetchall()
+    return [_knowledge_index(row) for row in rows]
+
+
+def knowledge_total(
+    conn: sqlite3.Connection,
+    *,
+    kind: str | None,
+    query: str | None,
+    include_disabled: bool,
+) -> int:
+    where, params = _knowledge_where(kind, query, include_disabled)
+    return _count(conn, f"SELECT COUNT(*) FROM research_knowledge WHERE {where}", params)
+
+
+def _knowledge_where(
+    kind: str | None, query: str | None, include_disabled: bool
+) -> tuple[str, tuple[object, ...]]:
+    clauses: list[str] = []
+    params: list[object] = []
+    if kind is not None:
+        clauses.append("kind = ?")
+        params.append(kind)
+    if not include_disabled:
+        clauses.append("status = 'active'")
+    if query:
+        like = f"%{query}%"
+        clauses.append("(name LIKE ? OR title LIKE ? OR description LIKE ?)")
+        params.extend([like, like, like])
+    return (" AND ".join(clauses) if clauses else "1 = 1"), tuple(params)
+
+
+def disable_knowledge(conn: sqlite3.Connection, kind: str, name: str, version: int, updated_at: str) -> None:
+    """停用最新版本：版本正文保留，索引状态改为 disabled。"""
+    conn.execute(
+        "UPDATE research_knowledge_versions SET status = 'disabled'"
+        " WHERE kind = ? AND name = ? AND version = ?",
+        (kind, name, version),
+    )
+    conn.execute(
+        "UPDATE research_knowledge SET status = 'disabled', updated_at = ?"
+        " WHERE kind = ? AND name = ? AND latest_version = ?",
+        (updated_at, kind, name, version),
+    )
+
+
+def insert_adoption(conn: sqlite3.Connection, record: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO research_knowledge_adoptions"
+        " (adoption_id, kind, name, version, content_digest, session_id, input_id, actor_id,"
+        "  tool_call_id, scope_json, sources_json, cases_json, identity, request_id, adopted_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            record["adoptionId"],
+            record["kind"],
+            record["name"],
+            record["version"],
+            record["contentDigest"],
+            record["sessionId"],
+            record["inputId"],
+            record["actorId"],
+            record["toolCallId"],
+            _dumps(record["scope"]),
+            _dumps(record["sources"]),
+            _dumps(record["cases"]),
+            record["identity"],
+            record["requestId"],
+            record["adoptedAt"],
+        ),
+    )
+
+
+def adoption_for_input(
+    conn: sqlite3.Connection, input_id: str, kind: str, name: str, version: int
+) -> dict[str, Any] | None:
+    row = _one(
+        conn,
+        "SELECT * FROM research_knowledge_adoptions"
+        " WHERE input_id = ? AND kind = ? AND name = ? AND version = ?",
+        (input_id, kind, name, version),
+    )
+    return None if row is None else _adoption(row)
+
+
+def adoptions_for_knowledge(
+    conn: sqlite3.Connection, kind: str, name: str, *, limit: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM research_knowledge_adoptions WHERE kind = ? AND name = ?"
+        " ORDER BY adopted_at DESC, adoption_id DESC LIMIT ?",
+        (kind, name, limit),
+    ).fetchall()
+    return [_adoption(row) for row in rows]
+
+
+def adoption_count(conn: sqlite3.Connection, kind: str, name: str) -> int:
+    return _count(
+        conn,
+        "SELECT COUNT(*) FROM research_knowledge_adoptions WHERE kind = ? AND name = ?",
+        (kind, name),
+    )
+
+
+def _knowledge_index(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "kind": row["kind"],
+        "name": row["name"],
+        "latestVersion": int(row["latest_version"]),
+        "status": row["status"],
+        "title": row["title"],
+        "description": row["description"],
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def _knowledge_version(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "kind": row["kind"],
+        "name": row["name"],
+        "version": int(row["version"]),
+        "status": row["status"],
+        "title": row["title"],
+        "description": row["description"],
+        "body": row["body"],
+        "scope": _loads(row["scope_json"]) or {},
+        "sources": _loads(row["sources_json"]) or [],
+        "cases": _loads(row["cases_json"]) or [],
+        "author": _loads(row["author_json"]) or {},
+        "digest": row["digest"],
+        "requestId": row["request_id"],
+        "createdAt": row["created_at"],
+    }
+
+
+def _adoption(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "adoptionId": row["adoption_id"],
+        "kind": row["kind"],
+        "name": row["name"],
+        "version": int(row["version"]),
+        "contentDigest": row["content_digest"],
+        "sessionId": row["session_id"],
+        "inputId": row["input_id"],
+        "actorId": row["actor_id"],
+        "toolCallId": row["tool_call_id"],
+        "scope": _loads(row["scope_json"]) or {},
+        "sources": _loads(row["sources_json"]) or [],
+        "cases": _loads(row["cases_json"]) or [],
+        "identity": row["identity"],
+        "requestId": row["request_id"],
+        "adoptedAt": row["adopted_at"],
+    }

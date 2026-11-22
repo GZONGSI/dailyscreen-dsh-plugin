@@ -51,7 +51,8 @@ import type {
 } from '../contracts/collaboration.ts'
 import { buildDeliveryDraft, deliveryTokens } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
-import type { DailyscreenArtifactArgs, DailyscreenResearchArgs } from '../contracts/research.ts'
+import type { DailyscreenArtifactArgs, DailyscreenKnowledgeArgs, DailyscreenResearchArgs } from '../contracts/research.ts'
+import { createKnowledgeToolDefinition, type KnowledgeToolHost } from './knowledge-tools.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
 
 // 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
@@ -128,6 +129,34 @@ interface SkillsService {
 interface AgentContextLike {
   skills?: SkillsService
   get?: (name: string) => unknown
+}
+
+/** Core 读出的有效方法摘要（只用到生成 Skill 所需的字段）。 */
+interface EffectiveMethod {
+  name: string
+  title: string
+  description: string
+  currentVersion: number
+  scope: MethodScopeLike
+  sources: unknown[]
+  cases: unknown[]
+  digest: string
+}
+
+interface MethodScopeLike {
+  conditions?: unknown
+  securityIds?: unknown
+  start?: unknown
+  end?: unknown
+  topic?: unknown
+}
+
+/** 一个待注册的动态方法 Skill：版本变化时整体替换。 */
+interface MethodSkill {
+  skillName: string
+  versionKey: string
+  description: string
+  content: string
 }
 
 /** root ctx 的结构切片：只声明本 Adapter 用到的成员。 */
@@ -356,7 +385,7 @@ function readSessionRequest(body: unknown): { sessionId: string } {
 /**
  * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
  */
-export class CollaborationAdapter implements CollaborationToolHost, ResearchToolHost {
+export class CollaborationAdapter implements CollaborationToolHost, ResearchToolHost, KnowledgeToolHost {
   readonly #core: CollaborationCore
   readonly #options: CollaborationAdapterOptions
   readonly #hold: HoldController
@@ -373,6 +402,13 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   /** 已读取过的冲突：commit 时用其中的 agentWriteRequestId 对照本进程在途写入。 */
   readonly #conflicts = new Map<string, CollaborationConflict>()
   readonly #skillDisposers = new Map<string, () => void>()
+  /** 每个关联会话动态注册的共享方法 Skill（name+version 变了就整体替换）。 */
+  readonly #methodSkillDisposers = new Map<string, () => void>()
+  readonly #methodSkillSignatures = new Map<string, string>()
+  /** 共享方法版本正文缓存：版本发布后不可变，按 `kind:name@version` 复用。 */
+  readonly #methodBodies = new Map<string, { title: string; description: string; body: string; scope: MethodScopeLike; sources: unknown[]; cases: unknown[] }>()
+  /** 静态 Skill 注册的进行中标记；同会话并发 ensure 时只做一次。 */
+  readonly #skillBusy = new Set<string>()
   readonly #blocked: BlockedRecord[] = []
   /** 随包分发的领域说明：协作与研究工作方法。 */
   readonly #skills: Array<{ name: string; description: string; content: string }> = []
@@ -391,7 +427,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       retryDelayMs: options.hold?.retryDelayMs,
       idleTimeoutMs: options.hold?.idleTimeoutMs,
     })
-    const skills = ['dailyscreen-collaboration', 'dailyscreen-research']
+    const skills = ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge']
     for (const name of skills) {
       try {
         const skill = readSkillMarkdown(join(options.pluginRoot, 'skills', name, 'SKILL.md'))
@@ -471,6 +507,11 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     for (const dispose of this.#listeners.splice(0)) this.#disposeOne(dispose)
     for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
     this.#skillDisposers.clear()
+    for (const [, dispose] of this.#methodSkillDisposers) this.#disposeOne(dispose)
+    this.#methodSkillDisposers.clear()
+    this.#methodSkillSignatures.clear()
+    this.#methodBodies.clear()
+    this.#skillBusy.clear()
     for (const [, write] of this.#writes) write.settle()
     this.#writes.clear()
     this.#bindings.clear()
@@ -973,6 +1014,222 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     throw new CollaborationToolFailure('invalid-input', `不支持的成果动作：${String(args.action)}`)
   }
 
+  /**
+   * `dailyscreen_knowledge` 的真实实现：发现/读取/采用，以及关联会话的授权写入。
+   *
+   * 方法正文经动态 Skill 提供；采用才绑定「本条输入 + 实际版本 + 内容摘要」。写入走
+   * Core 的同一命令与回执规则（不另建知识库目录），来源/案例与期望版本由 Core 核对。
+   */
+  async runKnowledge(
+    args: DailyscreenKnowledgeArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const action = args.action
+    const context = await this.#contextOf(exec)
+    await this.#loadScopeView(context)
+    if (action === 'list') {
+      const input: JsonObject = { limit: Math.min(Math.max(args.limit ?? 20, 1), 100), offset: Math.max(args.offset ?? 0, 0) }
+      if (args.kind !== undefined) input.kind = args.kind
+      if (args.query !== undefined) input.query = args.query
+      if (args.includeDisabled !== undefined) input.includeDisabled = args.includeDisabled
+      return this.#core.read('research.knowledge.list', input) as unknown as Record<string, unknown>
+    }
+    if (action === 'read') {
+      const kind = requireToolString(args.kind, 'kind', 'action=read 需要 kind（knowledge/method）')
+      const name = requireToolString(args.name, 'name', 'action=read 需要 name')
+      const input: JsonObject = { kind, name }
+      if (args.version !== undefined) input.version = args.version
+      return this.#core.read('research.knowledge', input) as unknown as Record<string, unknown>
+    }
+    if (action === 'adopt') {
+      const kind = requireToolString(args.kind, 'kind', 'action=adopt 需要 kind（knowledge/method）')
+      const name = requireToolString(args.name, 'name', 'action=adopt 需要 name')
+      if (args.version === undefined) {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          'action=adopt 需要明确 version：先 list/read 或加载 Skill 取得当前版本，不要按最新版猜测',
+        )
+      }
+      const result = await this.#executeDomain(
+        exec,
+        'research.knowledge.adopt',
+        { kind, name, version: args.version } as unknown as JsonObject,
+        args.requestId,
+      )
+      return result
+    }
+    if (action === 'create' || action === 'revise') {
+      const payload = this.#knowledgeSaveInput(args)
+      if (action === 'revise') {
+        if (args.expectedVersion === undefined) {
+          throw new CollaborationToolFailure('invalid-input', 'action=revise 需要 expectedVersion（读到的当前版本）')
+        }
+        payload.expectedVersion = args.expectedVersion
+      }
+      const result = await this.#executeDomain(
+        exec,
+        action === 'create' ? 'research.knowledge.create' : 'research.knowledge.revise',
+        payload,
+        args.requestId,
+      )
+      await this.#refreshMethodSkills()
+      return result
+    }
+    if (action === 'disable') {
+      const kind = requireToolString(args.kind, 'kind', 'action=disable 需要 kind')
+      const name = requireToolString(args.name, 'name', 'action=disable 需要 name')
+      if (args.expectedVersion === undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'action=disable 需要 expectedVersion（读到的当前版本）')
+      }
+      const input: JsonObject = { kind, name, expectedVersion: args.expectedVersion }
+      if (args.reason !== undefined) input.reason = args.reason
+      const result = await this.#executeDomain(
+        exec,
+        'research.knowledge.disable',
+        input,
+        args.requestId,
+      )
+      await this.#refreshMethodSkills()
+      return result
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的知识动作：${String(action)}`)
+  }
+
+  /** 写入知识/方法的公共参数；缺失时在工具边界给出可定位的下一步。 */
+  #knowledgeSaveInput(args: DailyscreenKnowledgeArgs): JsonObject {
+    const kind = requireToolString(args.kind, 'kind', '写入需要 kind（knowledge/method）')
+    const name = requireToolString(args.name, 'name', '写入需要稳定 kebab-case name')
+    const title = requireToolString(args.title, 'title', '写入需要 title')
+    const description = requireToolString(args.description, 'description', '写入需要 description')
+    const body = requireToolString(args.body, 'body', '写入需要 body')
+    if (args.scope === undefined || typeof args.scope.conditions !== 'string' || args.scope.conditions.trim() === '') {
+      throw new CollaborationToolFailure('invalid-input', '写入需要 scope.conditions（适用条件）')
+    }
+    if (!Array.isArray(args.sources) || args.sources.length === 0) {
+      throw new CollaborationToolFailure('invalid-input', '写入需要至少一条 sources 来源引用')
+    }
+    if (!Array.isArray(args.cases) || args.cases.length === 0) {
+      throw new CollaborationToolFailure('invalid-input', '写入需要至少一条 cases 案例引用')
+    }
+    return {
+      kind,
+      name,
+      title,
+      description,
+      body,
+      scope: args.scope as unknown as JsonObject,
+      sources: args.sources as unknown as JsonObject,
+      cases: args.cases as unknown as JsonObject,
+    }
+  }
+
+  // --- 动态共享方法 Skill ------------------------------------------------
+
+  /**
+   * 读取当前有效的方法并为关联会话注册成 Skill。
+   *
+   * 发现（Skill 目录）与采用（`dailyscreen_knowledge adopt`）分开：目录只给摘要，
+   * 加载正文后才允许采用；采用时 Core 再核对版本仍是当前有效版本。修订/停用后
+   * 这里会替换或移除同名 Skill，下一次 step 的目录随之更新。
+   */
+  async #refreshMethodSkillsFor(agent: CollaborationAgent, skills: SkillsService): Promise<void> {
+    if (this.#disposed) return
+    const agentId = agent.id
+    let methods: MethodSkill[]
+    try {
+      methods = await this.#loadMethodSkills()
+    } catch (error) {
+      this.#log(`读取共享方法失败（session=${agentId}）：${messageOf(error)}`)
+      return
+    }
+    const signature = methods.map((item) => item.versionKey).join('|')
+    if (this.#methodSkillSignatures.get(agentId) === signature && this.#methodSkillDisposers.has(agentId)) return
+    const previous = this.#methodSkillDisposers.get(agentId)
+    if (previous !== undefined) this.#disposeOne(previous)
+    this.#methodSkillDisposers.delete(agentId)
+    this.#methodSkillSignatures.set(agentId, signature)
+    if (methods.length === 0) return
+    const disposers: Array<() => void> = []
+    for (const method of methods) {
+      try {
+        const dispose = skills.register({
+          name: method.skillName,
+          description: method.description,
+          content: method.content,
+          source: 'runtime',
+          invocation: { modelInvocable: true, userInvocable: true },
+        })
+        disposers.push(() => this.#disposeOne(dispose))
+      } catch (error) {
+        this.#log(`注册共享方法 Skill ${method.skillName} 失败：${messageOf(error)}`)
+      }
+    }
+    if (disposers.length === 0) return
+    this.#methodSkillDisposers.set(agentId, () => {
+      for (const dispose of disposers) dispose()
+    })
+  }
+
+  /** 读取所有有效方法及其正文；版本正文不可变，按 name@version 缓存。 */
+  async #loadMethodSkills(): Promise<MethodSkill[]> {
+    const raw = await this.#core.read('research.knowledge.list', { kind: 'method', limit: 100 })
+    const items = Array.isArray(raw.items) ? raw.items : []
+    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length
+    if (items.length > 30) {
+      this.#log(`有效方法共 ${total} 个，只把前 30 个注册为会话 Skill；其余不静默丢失，按需在工作台读取`)
+    }
+    const methods: MethodSkill[] = []
+    // 目录通常只有少量方法；正文逐个读取，避免一次帧里塞进全部正文。
+    for (const entry of items.slice(0, 30)) {
+      const item = asRecord(entry)
+      if (item === null) continue
+      const name = asString(item.name)
+      const version = typeof item.currentVersion === 'number' ? item.currentVersion : null
+      if (name === null || version === null) continue
+      const cacheKey = `method:${name}@${version}`
+      let cached = this.#methodBodies.get(cacheKey)
+      if (cached === undefined) {
+        const detail = await this.#core.read('research.knowledge', { kind: 'method', name, version })
+        const itemRecord = asRecord(detail.knowledge) ?? item
+        const versionRecord = asRecord(detail.version)
+        if (versionRecord === null) continue
+        cached = {
+          title: asString(itemRecord.title) ?? name,
+          description: asString(itemRecord.description) ?? '',
+          body: asString(versionRecord.body) ?? '',
+          scope: (asRecord(itemRecord.scope) ?? {}) as MethodScopeLike,
+          sources: asArray(itemRecord.sources),
+          cases: asArray(itemRecord.cases),
+        }
+        this.#methodBodies.set(cacheKey, cached)
+      }
+      methods.push({
+        skillName: methodSkillName(name),
+        versionKey: `${name}@${version}`,
+        description: methodSkillDescription(name, version, cached.title, cached.description, cached.scope),
+        content: methodSkillContent(name, version, cached),
+      })
+    }
+    return methods
+  }
+
+  /** 知识写入后刷新所有关联会话的方法 Skill；失败不回滚已提交的领域事实。 */
+  async #refreshMethodSkills(): Promise<void> {
+    const agents = [...this.#agents.values()].filter(
+      (agent) => this.#links.has(agent.id) || this.#childLinks.has(agent.id),
+    )
+    for (const agent of agents) {
+      const ctx = agent.ctx
+      if (ctx === undefined) continue
+      try {
+        const skills = this.#skillsServiceOf(ctx)
+        if (typeof skills?.register === 'function') await this.#refreshMethodSkillsFor(agent, skills)
+      } catch (error) {
+        this.#log(`刷新共享方法 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+      }
+    }
+  }
+
   /** 本条输入固定的快照 id：交付快照或成果续谈携带的快照。 */
   #fixedSnapshots(reference: DeliveryReference | null | undefined): string[] {
     if (reference === null || reference === undefined) return []
@@ -1009,6 +1266,13 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       this.#skillDisposers.delete(agent.id)
       this.#disposeOne(dispose)
     }
+    const methodDispose = this.#methodSkillDisposers.get(agent.id)
+    if (methodDispose !== undefined) {
+      this.#methodSkillDisposers.delete(agent.id)
+      this.#disposeOne(methodDispose)
+    }
+    this.#methodSkillSignatures.delete(agent.id)
+    this.#skillBusy.delete(agent.id)
     const held = this.#heldAgent(agent)
     if (held !== null) this.#hold.detach(held)
     for (const key of this.#bindings.keys()) {
@@ -1718,6 +1982,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     const definitions = [
       ...createCollaborationToolDefinitions(this),
       ...createResearchToolDefinitions(this),
+      createKnowledgeToolDefinition(this),
     ]
     const when = ({ agent }: { agent: CollaborationAgent }): boolean | Promise<boolean> => {
       if (agent === undefined || typeof agent.id !== 'string') return false
@@ -1807,34 +2072,46 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     }
   }
 
+  /** 同一宿主 Skills 服务的两处读取（属性可能抛错）；失败由调用方降级。 */
+  #skillsServiceOf(ctx: AgentContextLike): SkillsService | undefined {
+    return (typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills) as SkillsService | undefined
+  }
+
   async #ensureSkill(agent: CollaborationAgent): Promise<void> {
-    if (this.#disposed || this.#skills.length === 0) return
+    if (this.#disposed) return
     // 只给「已关联会话」或「已由 Core 登记的子会话」注册；继承历史但没有显式授权的
     // 子代理不应看到这套方法。
     if (!this.#links.has(agent.id) && !this.#childLinks.has(agent.id)) return
-    if (this.#skillDisposers.has(agent.id)) return
+    if (this.#skillBusy.has(agent.id)) return
     const ctx = agent.ctx
     if (ctx === undefined) return
+    this.#skillBusy.add(agent.id)
     try {
       // rc.5 的 ctx.get 保留调用作用域，也能读取未静态注入的服务。
-      const skills = (typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills) as SkillsService | undefined
+      const skills = this.#skillsServiceOf(ctx)
       if (typeof skills?.register === 'function') {
-        const disposers: Array<() => void> = []
-        for (const skill of this.#skills) {
-          const dispose = skills.register({
-            ...skill,
-            source: 'runtime',
-            invocation: { modelInvocable: true, userInvocable: true },
+        // 随包分发的协作/研究说明只注册一次；共享方法 Skill 每次对齐当前有效版本。
+        if (this.#skills.length > 0 && !this.#skillDisposers.has(agent.id)) {
+          const disposers: Array<() => void> = []
+          for (const skill of this.#skills) {
+            const dispose = skills.register({
+              ...skill,
+              source: 'runtime',
+              invocation: { modelInvocable: true, userInvocable: true },
+            })
+            disposers.push(() => this.#disposeOne(dispose))
+          }
+          this.#skillDisposers.set(agent.id, () => {
+            for (const dispose of disposers) dispose()
           })
-          disposers.push(() => this.#disposeOne(dispose))
         }
-        this.#skillDisposers.set(agent.id, () => {
-          for (const dispose of disposers) dispose()
-        })
+        await this.#refreshMethodSkillsFor(agent, skills)
         return
       }
     } catch (error) {
       this.#log(`注册领域 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
+    } finally {
+      this.#skillBusy.delete(agent.id)
     }
     // 根注册表会把同名 Skill 暴露到所有会话，也无法跟着单个 Agent 的生命周期卸载。
     if (this.#skillsSkipped) return
@@ -1885,4 +2162,83 @@ function requireToolString(value: unknown, field: string, message: string): stri
     throw new CollaborationToolFailure('invalid-input', `${field} 必须是非空字符串：${message}`)
   }
   return value.trim()
+}
+
+/** 共享方法的 Skill 名：前缀避免与随包 Skill 或其他插件的名字冲突。 */
+function methodSkillName(name: string): string {
+  return `dailyscreen-method-${name}`
+}
+
+function clipText(text: string, limit: number): string {
+  const normalized = text.replaceAll(/\s+/g, ' ').trim()
+  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit - 1)}…`
+}
+
+/** 目录里的摘要：说清版本、适用条件与必须采用，正文只在 `skill` 加载时出现。 */
+function methodSkillDescription(
+  name: string,
+  version: number,
+  title: string,
+  description: string,
+  scope: MethodScopeLike,
+): string {
+  const conditions = typeof scope.conditions === 'string' ? scope.conditions : ''
+  return clipText(
+    `DailyScreen 共享方法 v${version}：${title}。适用条件：${conditions}。`
+    + `采用前调用 dailyscreen_knowledge action="adopt"、kind="method"、name="${name}"、version=${version}。`
+    + (description === '' ? '' : ` ${description}`),
+    480,
+  )
+}
+
+/** 加载后的完整方法正文：步骤、依据与采用要求放在一起，避免模型只拿到摘要。 */
+function methodSkillContent(
+  name: string,
+  version: number,
+  method: { title: string; description: string; body: string; scope: MethodScopeLike; sources: unknown[]; cases: unknown[] },
+): string {
+  const scope = method.scope
+  const conditions = typeof scope.conditions === 'string' ? scope.conditions : ''
+  const range: string[] = []
+  if (typeof scope.start === 'string' || typeof scope.end === 'string') {
+    range.push(`日期范围：${typeof scope.start === 'string' ? scope.start : '—'} 至 ${typeof scope.end === 'string' ? scope.end : '—'}`)
+  }
+  if (Array.isArray(scope.securityIds) && scope.securityIds.length > 0) {
+    range.push(`证券范围：${scope.securityIds.map((item) => String(item)).join('、')}`)
+  }
+  if (typeof scope.topic === 'string' && scope.topic !== '') range.push(`主题：${scope.topic}`)
+  const refLines = (refs: unknown[], label: string): string[] => {
+    const lines = refs.slice(0, 5).map((entry) => {
+      const ref = asRecord(entry)
+      return ref === null ? null : `- ${label}：${asString(ref.label) ?? asString(ref.kind) ?? '引用'}`
+    }).filter((line): line is string => line !== null)
+    return lines.length === 0 ? [`- ${label}：未记录`] : lines
+  }
+  return [
+    `<skill_content name="${methodSkillName(name)}" version="${version}">`,
+    `# DailyScreen 共享方法：${method.title}（v${version}）`,
+    '',
+    method.description,
+    '',
+    '这是已发布的 DailyScreen 共享方法版本，不是普通工程 Skill。执行前先核对适用条件；',
+    '它只提供步骤与依据，领域工具的权限仍由本条委派输入决定。',
+    '',
+    '## 适用条件',
+    conditions,
+    ...range,
+    '',
+    '## 步骤正文',
+    method.body,
+    '',
+    '## 采用要求（使用本方法生成成果前必须完成）',
+    `1. 在本次输入调用 \`dailyscreen_knowledge\`：action="adopt"，kind="method"，name="${name}"，version=${version}。`,
+    '2. 采用会绑定本条输入、实际版本与内容摘要；仅在列表里看到或加载本 Skill 不算采用。',
+    `3. 采用成果时在 methods[] 写入 {"methodId":"${name}","kind":"method","name":"${method.title}","version":"${version}"}；未采用或已过期的版本会被拒绝。`,
+    '4. 若 adopt 返回 state-conflict（已修订或停用），按返回的当前版本重新发现；不要继续使用本正文。',
+    '',
+    '## 来源与案例',
+    ...refLines(method.sources, '来源'),
+    ...refLines(method.cases, '案例'),
+    '</skill_content>',
+  ].join('\n')
 }

@@ -888,6 +888,9 @@ class SchemaUpgradeTest(unittest.TestCase):
 
             connection = sqlite3.connect(db_path)
             for table in (
+                "research_knowledge_adoptions",
+                "research_knowledge",
+                "research_knowledge_versions",
                 "research_publishes",
                 "research_artifact_versions",
                 "research_artifacts",
@@ -913,10 +916,13 @@ class SchemaUpgradeTest(unittest.TestCase):
                         "research_artifacts",
                         "research_artifact_versions",
                         "research_publishes",
+                        "research_knowledge_versions",
+                        "research_knowledge",
+                        "research_knowledge_adoptions",
                     }
                     <= tables
                 )
-                self.assertEqual(SCHEMA_VERSION, 14)
+                self.assertEqual(SCHEMA_VERSION, 15)
             finally:
                 storage.close()
 

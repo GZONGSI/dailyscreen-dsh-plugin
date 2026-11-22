@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 _SCHEMA_V1 = (
     """
@@ -631,6 +631,73 @@ _SCHEMA_V14 = (
     """,
 )
 
+#: schema 15：共享领域知识与方法版本、有效版本索引，以及关联输入的实际采用事实。
+#:
+#: 知识/方法版本正文随版本固定；索引表只保存最新版本与状态，发现默认只列有效版本。
+#: 采用记录绑定「输入 + 实际版本 + 内容摘要」，并复制采用时的适用条件、来源与案例；
+#: 之后修订/停用不改变已采用记录，旧成果仍可按稳定引用读回当时正文。
+_SCHEMA_V15 = (
+    """
+    CREATE TABLE research_knowledge_versions (
+      kind         TEXT NOT NULL,
+      name         TEXT NOT NULL,
+      version      INTEGER NOT NULL,
+      status       TEXT NOT NULL,
+      title        TEXT NOT NULL,
+      description  TEXT NOT NULL,
+      body         TEXT NOT NULL,
+      scope_json   TEXT NOT NULL,
+      sources_json TEXT NOT NULL,
+      cases_json   TEXT NOT NULL,
+      author_json  TEXT NOT NULL,
+      digest       TEXT NOT NULL,
+      request_id   TEXT NOT NULL UNIQUE,
+      created_at   TEXT NOT NULL,
+      PRIMARY KEY (kind, name, version)
+    )
+    """,
+    "CREATE INDEX research_knowledge_versions_created"
+    " ON research_knowledge_versions (created_at DESC, kind, name)",
+    """
+    CREATE TABLE research_knowledge (
+      kind           TEXT NOT NULL,
+      name           TEXT NOT NULL,
+      latest_version INTEGER NOT NULL,
+      status         TEXT NOT NULL,
+      title          TEXT NOT NULL,
+      description    TEXT NOT NULL,
+      created_at     TEXT NOT NULL,
+      updated_at     TEXT NOT NULL,
+      PRIMARY KEY (kind, name)
+    )
+    """,
+    "CREATE INDEX research_knowledge_updated ON research_knowledge (updated_at DESC)",
+    """
+    CREATE TABLE research_knowledge_adoptions (
+      adoption_id    TEXT PRIMARY KEY,
+      kind           TEXT NOT NULL,
+      name           TEXT NOT NULL,
+      version        INTEGER NOT NULL,
+      content_digest TEXT NOT NULL,
+      session_id     TEXT NOT NULL,
+      input_id       TEXT NOT NULL,
+      actor_id       TEXT NOT NULL,
+      tool_call_id   TEXT,
+      scope_json     TEXT NOT NULL,
+      sources_json   TEXT NOT NULL,
+      cases_json     TEXT NOT NULL,
+      identity       TEXT NOT NULL,
+      request_id     TEXT NOT NULL UNIQUE,
+      adopted_at     TEXT NOT NULL,
+      UNIQUE (input_id, kind, name, version)
+    )
+    """,
+    "CREATE INDEX research_knowledge_adoptions_input"
+    " ON research_knowledge_adoptions (input_id, adopted_at)",
+    "CREATE INDEX research_knowledge_adoptions_name"
+    " ON research_knowledge_adoptions (kind, name, version, adopted_at)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -645,6 +712,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     12: _SCHEMA_V12,
     13: _SCHEMA_V13,
     14: _SCHEMA_V14,
+    15: _SCHEMA_V15,
 }
 
 

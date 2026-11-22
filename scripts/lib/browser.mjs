@@ -107,9 +107,9 @@ class CdpSession {
 
 /**
  * 在真实浏览器里核对面板与调用链路。
- * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null, observation?: { pick: { securityId: string, code: string, name: string }, groupId: string, noteId: string } | null }} options
+ * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null, observation?: { pick: { securityId: string, code: string, name: string }, groupId: string, noteId: string } | null, research?: Record<string, unknown> | null, knowledge?: Record<string, unknown> | null }} options
  */
-export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null, research = null }) {
+export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null, research = null, knowledge = null }) {
   const { assert } = reporter
   // 观察组列表按 200 个一组分页；任何按组名找修订号的地方都必须读完全部页。
   const allObservationGroups = async () => {
@@ -344,6 +344,44 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return 'clicked'
       })()`)
       assert(backToImport === 'clicked', `${label}：核对后返回导入页继续后续步骤`)
+    }
+
+    // —— 工单 07：成果页的共享知识与方法入口（全新数据目录为空状态） ——
+    if (knowledge !== null && knowledge !== undefined) {
+      const openResearch = await evaluate(`(() => {
+        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
+          .find((el) => (el.innerText ?? '').trim() === '成果')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(openResearch === 'clicked', `${label}：成果页可再次进入共享知识入口（${openResearch}）`)
+      const card = await poll(
+        () => evaluate(`(() => {
+          const section = document.querySelector('[aria-label="共享知识与方法列表"]')
+          if (section === null) return null
+          const text = section.innerText
+          return text.includes('共享知识与方法') && text.includes('还没有有效的共享知识或方法') ? text : null
+        })()`),
+        30_000,
+      )
+      assert(typeof card === 'string', `${label}：全新数据目录显示共享知识/方法空状态`)
+      const controls = await evaluate(`(() => {
+        const section = document.querySelector('[aria-label="共享知识与方法列表"]')
+        if (section === null) return 'missing'
+        const select = section.querySelector('select')
+        const checkbox = section.querySelector('input[type="checkbox"]')
+        return select !== null && checkbox !== null && select.value === 'all' ? 'ok' : 'missing'
+      })()`)
+      assert(controls === 'ok', `${label}：共享知识/方法提供类型筛选与含停用开关（${controls}）`)
+      const backToImport = await evaluate(`(() => {
+        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
+          .find((el) => (el.innerText ?? '').trim() === '导入')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(backToImport === 'clicked', `${label}：核对共享知识入口后返回导入页`)
     }
 
     const clicked = await evaluate(`(() => {

@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import { isRecord, type Actor, type Command, type JsonObject, type JsonValue } from '../contracts/protocol.ts'
-import { ARTIFACT_LIST_PAGE, SNAPSHOT_DATA_MAX, SNAPSHOT_DATA_PAGE, SNAPSHOT_LIST_PAGE, SNAPSHOT_PREVIEW_BARS } from '../contracts/research.ts'
+import { ARTIFACT_LIST_PAGE, KNOWLEDGE_LIST_PAGE, KNOWLEDGE_MAX_PAGE, SNAPSHOT_DATA_MAX, SNAPSHOT_DATA_PAGE, SNAPSHOT_LIST_PAGE, SNAPSHOT_PREVIEW_BARS } from '../contracts/research.ts'
 import type { AssistantPackage } from './assistant-package.ts'
 import type { CollaborationAdapter } from './collaboration.ts'
 import { CoreClientError } from './core-client.ts'
@@ -55,6 +55,8 @@ const RESEARCH_SELECTION_PATH = `${API_PREFIX}/research/selection`
 const RESEARCH_COMPARE_PATH = `${API_PREFIX}/research/compare`
 const RESEARCH_CAPTURE_PATH = `${API_PREFIX}/research/capture`
 const RESEARCH_FOLLOWUP_PATH = `${API_PREFIX}/research/followup`
+const RESEARCH_KNOWLEDGE_PATH = `${API_PREFIX}/research/knowledge`
+const RESEARCH_KNOWLEDGE_ITEM_PATH = `${API_PREFIX}/research/knowledge/item`
 
 /** 问财页面助手：描述、ZIP 下载、可直接注入的提取器源码。 */
 export const WENCAI_ASSISTANT_PATH = `${API_PREFIX}/wencai/assistant`
@@ -109,6 +111,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   'artifact-corrupt': 409,
   'selection-invalid': 400,
   'file-write-failed': 503,
+  'knowledge-not-adopted': 400,
 }
 
 /** 把内部错误码映射成对用户有意义的 HTTP 状态。 */
@@ -530,6 +533,48 @@ async function dispatch(
     requireSameOrigin(req)
     const body = readResearchCommandBody(await readJsonBody(req), 'research.followup')
     writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
+  if (path === RESEARCH_KNOWLEDGE_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input: Record<string, string | number | boolean> = {
+      limit: queryInteger(url, 'limit', KNOWLEDGE_LIST_PAGE, 1, KNOWLEDGE_MAX_PAGE),
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+    }
+    const kind = (url.searchParams.get('kind') ?? '').trim()
+    if (kind !== '') {
+      if (kind !== 'knowledge' && kind !== 'method') {
+        throw new HttpError(400, 'invalid-input', 'kind 必须是 knowledge 或 method')
+      }
+      input.kind = kind
+    }
+    const query = (url.searchParams.get('query') ?? '').trim()
+    if (query !== '') input.query = query
+    const includeDisabled = url.searchParams.get('includeDisabled')
+    if (includeDisabled !== null && includeDisabled !== '') {
+      if (includeDisabled !== 'true' && includeDisabled !== 'false') {
+        throw new HttpError(400, 'invalid-input', 'includeDisabled 必须是 true 或 false')
+      }
+      input.includeDisabled = includeDisabled === 'true'
+    }
+    writeJson(res, 200, await runtime.read('research.knowledge.list', input))
+    return
+  }
+
+  if (path === RESEARCH_KNOWLEDGE_ITEM_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const kind = (url.searchParams.get('kind') ?? '').trim()
+    if (kind !== 'knowledge' && kind !== 'method') {
+      throw new HttpError(400, 'invalid-input', 'kind 必须是 knowledge 或 method')
+    }
+    const input: Record<string, string | number> = {
+      kind,
+      name: requiredQuery(url, 'name'),
+    }
+    const version = queryInteger(url, 'version', 0, 1, 100_000)
+    if (version > 0) input.version = version
+    writeJson(res, 200, await runtime.read('research.knowledge', input))
     return
   }
 

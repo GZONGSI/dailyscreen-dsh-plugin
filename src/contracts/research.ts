@@ -265,10 +265,14 @@ export interface ArtifactSource {
 }
 
 export interface ArtifactMethod {
+  /** 共享方法/知识的稳定名称；外部方法也可以只是声明。 */
   methodId: string
   kind: string
   name: string
   version: string
+  /** 工单 07：引用共享版本时绑定本条输入的实际采用记录。 */
+  adoptionId?: string
+  contentDigest?: string
 }
 
 /** 可引用的对象；阅读入口按它渲染「引用」按钮。 */
@@ -603,6 +607,227 @@ export interface DailyscreenArtifactArgs extends ArtifactAdoptRequest {
   limit?: number
 }
 
+// --- 共享领域知识与方法（工单 07） ---------------------------------------
+
+export type KnowledgeKind = 'knowledge' | 'method'
+export type KnowledgeStatus = 'active' | 'disabled'
+
+/** 适用范围：文字条件 + 可选证券/日期/主题；读取与采用都显示同一份。 */
+export interface KnowledgeScope {
+  conditions: string
+  securityIds: string[]
+  start: string | null
+  end: string | null
+  topic: string | null
+}
+
+/** 来源/案例引用：稳定身份 + 服务端解析后的人读标签。 */
+export type KnowledgeRefKind = 'artifact' | 'selection' | 'snapshot' | 'knowledge' | 'method'
+
+export interface KnowledgeRef {
+  kind: KnowledgeRefKind
+  label: string
+  artifactId?: string
+  version?: number
+  objectKind?: SelectionObjectKind
+  objectId?: string
+  snapshotId?: string
+  name?: string
+  title?: string
+  digest?: string
+}
+
+/** 写入时提交的引用：只带稳定身份，标签由 Core 解析。 */
+export interface KnowledgeRefInput {
+  kind: KnowledgeRefKind
+  artifactId?: string
+  version?: number
+  objectKind?: SelectionObjectKind
+  objectId?: string
+  snapshotId?: string
+  name?: string
+}
+
+/** AI 判断身份：谁在哪个会话/输入基于什么产出。 */
+export interface KnowledgeAuthor {
+  kind: 'agent'
+  identity: 'ai_judgment'
+  actorId: string
+  sessionId: string | null
+  inputId: string | null
+  toolCallId: string | null
+}
+
+/** 有效版本摘要（列表项与写入回执共用）。 */
+export interface KnowledgeItem {
+  kind: KnowledgeKind
+  name: string
+  title: string
+  description: string
+  status: KnowledgeStatus
+  currentVersion: number
+  versionCount: number
+  scope: KnowledgeScope
+  sources: KnowledgeRef[]
+  cases: KnowledgeRef[]
+  author: KnowledgeAuthor
+  digest: string
+  createdAt: string
+  updatedAt: string
+  adoptionCount: number
+  nextStep: string
+}
+
+export interface KnowledgeVersion {
+  kind: KnowledgeKind
+  name: string
+  version: number
+  status: KnowledgeStatus
+  title: string
+  description: string
+  scope: KnowledgeScope
+  sources: KnowledgeRef[]
+  cases: KnowledgeRef[]
+  author: KnowledgeAuthor
+  digest: string
+  createdAt: string
+  currentVersion: number
+  isCurrent: boolean
+  body: string
+}
+
+/** 历史版本：旧成果按稳定引用读取当时的正文与依据。 */
+export interface KnowledgeHistoryItem {
+  version: number
+  status: KnowledgeStatus
+  title: string
+  description: string
+  body: string
+  scope: KnowledgeScope
+  sources: KnowledgeRef[]
+  cases: KnowledgeRef[]
+  digest: string
+  createdAt: string
+}
+
+export interface KnowledgeAdoptionItem {
+  adoptionId: string
+  kind: KnowledgeKind
+  name: string
+  version: number
+  contentDigest: string
+  sessionId: string
+  inputId: string
+  identity: 'ai_judgment'
+  adoptedAt: string
+  scope: KnowledgeScope
+  sources: KnowledgeRef[]
+  cases: KnowledgeRef[]
+}
+
+/** 采用结果额外包含实际采用的正文，便于核对绑定的是哪一版内容。 */
+export interface KnowledgeAdoptionDetail extends KnowledgeAdoptionItem {
+  title: string
+  description: string
+  body: string
+}
+
+/** `GET /research/knowledge`。 */
+export interface KnowledgeListResult {
+  items: KnowledgeItem[]
+  total: number
+  offset: number
+  limit: number
+  nextStep: string
+}
+
+/** `GET /research/knowledge/item`：当前/指定版本、历史与采用记录。 */
+export interface KnowledgeReadResult {
+  knowledge: KnowledgeItem
+  version: KnowledgeVersion
+  history: KnowledgeHistoryItem[]
+  adoptions: KnowledgeAdoptionItem[]
+  nextStep: string
+}
+
+/** 写入回执：`knowledge` 是发布后的有效版本摘要。 */
+export interface KnowledgeChangeResult extends KnowledgeItem {
+  changed: boolean
+  reason?: string
+}
+
+/** `research.knowledge.adopt` 的回执结果。 */
+export interface KnowledgeAdoptionResult {
+  adoption: KnowledgeAdoptionDetail
+  knowledge: KnowledgeItem
+  alreadyAdopted: boolean
+  nextStep: string
+}
+
+/**
+ * 创建/修订请求。有效样例（通过 `dailyscreen_knowledge` `action:"create"` 提交）：
+ * ```json
+ * {
+ *   "action": "create",
+ *   "kind": "method",
+ *   "name": "range-breadth",
+ *   "title": "区间广度复盘",
+ *   "description": "先看区间涨跌分布，再看成交与换手。",
+ *   "body": "1. 读取固定输入的区间统计。\n2. 对照涨跌分布与换手率。",
+ *   "scope": {
+ *     "conditions": "日线覆盖完整；换手率缺失时只说明不推断。",
+ *     "securityIds": ["600000.SH"],
+ *     "start": "2026-09-01",
+ *     "end": "2026-11-13"
+ *   },
+ *   "sources": [{ "kind": "artifact", "artifactId": "artifact-0123456789ab", "version": 1 }],
+ *   "cases": [{ "kind": "selection", "artifactId": "artifact-0123456789ab", "version": 1,
+ *               "objectKind": "row", "objectId": "chart-close:row:2" }]
+ * }
+ * ```
+ */
+export interface KnowledgeSaveRequest {
+  kind: KnowledgeKind
+  name: string
+  title: string
+  description: string
+  body: string
+  scope: KnowledgeScope
+  sources: KnowledgeRefInput[]
+  cases: KnowledgeRefInput[]
+  expectedVersion?: number
+  requestId?: string
+}
+
+export interface KnowledgeDisableRequest {
+  kind: KnowledgeKind
+  name: string
+  expectedVersion: number
+  reason?: string
+  requestId?: string
+}
+
+/** `dailyscreen_knowledge`：发现、读取、采用与授权写入。 */
+export interface DailyscreenKnowledgeArgs {
+  action: 'list' | 'read' | 'adopt' | 'create' | 'revise' | 'disable'
+  kind?: KnowledgeKind
+  name?: string
+  version?: number
+  query?: string
+  includeDisabled?: boolean
+  title?: string
+  description?: string
+  body?: string
+  scope?: KnowledgeScope
+  sources?: KnowledgeRefInput[]
+  cases?: KnowledgeRefInput[]
+  expectedVersion?: number
+  reason?: string
+  requestId?: string
+  offset?: number
+  limit?: number
+}
+
 // --- 错误码 ---------------------------------------------------------------
 
 /**
@@ -619,6 +844,8 @@ export const RESEARCH_ERRORS = {
   artifactCorrupt: 'artifact-corrupt',
   selectionInvalid: 'selection-invalid',
   fileWriteFailed: 'file-write-failed',
+  knowledgeNotFound: 'knowledge-not-found',
+  knowledgeNotAdopted: 'knowledge-not-adopted',
 } as const
 
 export type ResearchErrorCode = (typeof RESEARCH_ERRORS)[keyof typeof RESEARCH_ERRORS]
@@ -629,3 +856,6 @@ export const SNAPSHOT_DATA_PAGE = 200
 export const SNAPSHOT_DATA_MAX = 1000
 export const SNAPSHOT_LIST_PAGE = 20
 export const ARTIFACT_LIST_PAGE = 20
+/** 共享知识/方法发现默认页与单页上限；与 Python 的 knowledge_models 一致。 */
+export const KNOWLEDGE_LIST_PAGE = 20
+export const KNOWLEDGE_MAX_PAGE = 100

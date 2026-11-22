@@ -26,6 +26,7 @@ const statusPayload: StatusPayload = {
 const reads: { kind: string; input: unknown }[] = []
 const executes: { requestId: string; actor: Actor; command: { name: string; input?: JsonObject } }[] = []
 let executeError: Error | null = null
+let readError: Error | null = null
 
 const runtime = {
   status: async (): Promise<StatusPayload> => statusPayload,
@@ -80,6 +81,7 @@ const runtime = {
   retry: async (): Promise<StatusPayload> => statusPayload,
   read: async (kind: string, input?: JsonObject) => {
     reads.push({ kind, input })
+    if (readError !== null) throw readError
     return { kind, items: [], total: 0 }
   },
 } as unknown as PluginRuntime
@@ -227,6 +229,62 @@ test('采集与续谈写入口使用调用方 requestId 与工作台人工身份
   assert.equal(missing.status, 400)
   const missingBody = (await missing.json()) as { error: { code: string } }
   assert.equal(missingBody.error.code, 'invalid-request-id')
+})
+
+test('共享知识/方法路由只读发现与读取，参数错误明确 400', async () => {
+  reads.length = 0
+  const list = await fetch(
+    url('/research/knowledge?kind=method&query=区间&includeDisabled=true&limit=10&offset=5'),
+  )
+  assert.equal(list.status, 200)
+  assert.deepEqual(reads[0], {
+    kind: 'research.knowledge.list',
+    input: { kind: 'method', query: '区间', includeDisabled: true, limit: 10, offset: 5 },
+  })
+  reads.length = 0
+  const item = await fetch(
+    url('/research/knowledge/item?kind=method&name=range-breadth&version=2'),
+  )
+  assert.equal(item.status, 200)
+  assert.deepEqual(reads[0], {
+    kind: 'research.knowledge',
+    input: { kind: 'method', name: 'range-breadth', version: 2 },
+  })
+  reads.length = 0
+  await fetch(url('/research/knowledge/item?kind=knowledge&name=breadth-note'))
+  assert.deepEqual(reads[0], {
+    kind: 'research.knowledge',
+    input: { kind: 'knowledge', name: 'breadth-note' },
+  })
+
+  const badKind = await fetch(url('/research/knowledge?kind=skills'))
+  assert.equal(badKind.status, 400)
+  const missingName = await fetch(url('/research/knowledge/item?kind=method'))
+  assert.equal(missingName.status, 400)
+  const badDisabled = await fetch(url('/research/knowledge?includeDisabled=yes'))
+  assert.equal(badDisabled.status, 400)
+})
+
+test('共享知识/方法的缺失与未采用分别映射为 404 与 400', async () => {
+  readError = new CoreClientError('knowledge-not-found', '没有这个共享方法')
+  try {
+    const response = await fetch(url('/research/knowledge/item?kind=method&name=missing'))
+    assert.equal(response.status, 404)
+    const body = (await response.json()) as { error: { code: string } }
+    assert.equal(body.error.code, 'knowledge-not-found')
+  } finally {
+    readError = null
+  }
+  // 采用没有在本条输入发生的版本，是业务事实不足而不是传输故障。
+  readError = new CoreClientError('knowledge-not-adopted', '成果引用的方法没有在本条输入采用')
+  try {
+    const response = await fetch(url('/research/knowledge/item?kind=method&name=range-breadth'))
+    assert.equal(response.status, 400)
+    const body = (await response.json()) as { error: { code: string } }
+    assert.equal(body.error.code, 'knowledge-not-adopted')
+  } finally {
+    readError = null
+  }
 })
 
 test('研究错误码映射为可解释的 HTTP 状态', async () => {

@@ -102,6 +102,15 @@ from .research.service import (
     READ_SNAPSHOTS as RESEARCH_SNAPSHOTS,
     ResearchService,
 )
+from .research.knowledge import (
+    COMMAND_ADOPT as KNOWLEDGE_ADOPT,
+    COMMAND_CREATE as KNOWLEDGE_CREATE,
+    COMMAND_DISABLE as KNOWLEDGE_DISABLE,
+    COMMAND_REVISE as KNOWLEDGE_REVISE,
+    READ_ITEM as KNOWLEDGE_ITEM,
+    READ_LIST as KNOWLEDGE_LIST,
+    KnowledgeService,
+)
 from .securities import SecurityCatalog
 from .storage import DB_FILENAME, Storage
 from .timekit import beijing_now, utc_stamp
@@ -118,6 +127,8 @@ _RESEARCH_READ_KINDS = (
     RESEARCH_ARTIFACT,
     RESEARCH_SELECTION,
     RESEARCH_COMPARE,
+    KNOWLEDGE_LIST,
+    KNOWLEDGE_ITEM,
 )
 
 #: 既有代码与测试使用 `CoreError` 这个名字；它是带错误码的业务异常。
@@ -246,6 +257,9 @@ class Core:
             data_dir=data_dir,
             collaboration=self.collaboration,
         )
+        self.knowledge = KnowledgeService(self.storage, self.research)
+        # 成果的 methods[] 引用共享方法/知识时，由 Knowledge 核对实际采用记录。
+        self.research.attach_knowledge(self.knowledge)
         # 重启核对：已发布但未登记的成果按文件摘要补登记并记回执；未发布文件清理；
         # 索引存在但文件丢失的版本标记为不可读，绝不当成成功结果。
         self.research_recovery = self.research.recover()
@@ -299,6 +313,10 @@ class Core:
             RESEARCH_CAPTURE: CommandSpec(handler=self._command_research_capture),
             RESEARCH_ADOPT: CommandSpec(handler=self._command_research_adopt),
             RESEARCH_FOLLOWUP: CommandSpec(handler=self._command_research_followup),
+            KNOWLEDGE_CREATE: CommandSpec(handler=self._command_knowledge_create),
+            KNOWLEDGE_REVISE: CommandSpec(handler=self._command_knowledge_revise),
+            KNOWLEDGE_DISABLE: CommandSpec(handler=self._command_knowledge_disable),
+            KNOWLEDGE_ADOPT: CommandSpec(handler=self._command_knowledge_adopt),
             COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
             COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
             COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
@@ -374,6 +392,8 @@ class Core:
             RESEARCH_ARTIFACT: self.research.read_artifact,
             RESEARCH_SELECTION: self.research.read_selection,
             RESEARCH_COMPARE: self.research.read_compare,
+            KNOWLEDGE_LIST: self.knowledge.list,
+            KNOWLEDGE_ITEM: self.knowledge.read,
         }
         return handlers[kind](payload)
 
@@ -948,6 +968,64 @@ class Core:
         """把成果版本中的选区交给指定会话；实际发送仍由用户在原生输入区完成。"""
         return self.research.followup(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    # --- 共享知识与方法 ---------------------------------------------------
+
+    def _command_knowledge_create(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """从实际成果沉淀共享知识/方法首版：输入授权与来源/案例由 Knowledge 核对。"""
+        return self.knowledge.create(
+            request.request_id,
+            request.actor,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )
+
+    def _command_knowledge_revise(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """修订生成新版本；expectedVersion 过期时返回 state-conflict。"""
+        return self.knowledge.revise(
+            request.request_id,
+            request.actor,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )
+
+    def _command_knowledge_disable(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """停用最新版本：从有效发现中移除，历史版本与已采用记录保留。"""
+        return self.knowledge.disable(
+            request.request_id,
+            request.actor,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
+        )
+
+    def _command_knowledge_adopt(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """在本次输入明确采用一个有效版本，并绑定实际内容与关联依据。"""
+        return self.knowledge.adopt(
+            request.request_id,
+            request.actor,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            receipt=(request.request_id, request.actor_id, request.fingerprint),
         )
 
     # --- 协作 ---

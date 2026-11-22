@@ -17,8 +17,12 @@ import {
   type ArtifactComparison,
   type ArtifactDocument,
   type ArtifactListResult,
+  type ArtifactMethod,
   type ArtifactReadResult,
   type ArtifactVersion,
+  type KnowledgeItem,
+  type KnowledgeKind,
+  type KnowledgeReadResult,
   type SelectionRef,
   type SelectionResolution,
   type SnapshotDataResult,
@@ -235,6 +239,12 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
   const [quote, setQuote] = React.useState<{ ref: SelectionRef; resolved: SelectionResolution } | null>(null)
   const [quoteError, setQuoteError] = React.useState<string | null>(null)
   const [deliverSnapshot, setDeliverSnapshot] = React.useState<SnapshotSummary | null>(null)
+  const [knowledgeItems, setKnowledgeItems] = React.useState<KnowledgeItem[] | null>(null)
+  const [knowledgeTotal, setKnowledgeTotal] = React.useState(0)
+  const [knowledgeFilter, setKnowledgeFilter] = React.useState<'all' | KnowledgeKind>('all')
+  const [knowledgeIncludeDisabled, setKnowledgeIncludeDisabled] = React.useState(false)
+  const [knowledgeDetail, setKnowledgeDetail] = React.useState<KnowledgeReadResult | null>(null)
+  const [knowledgeError, setKnowledgeError] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   React.useEffect(() => () => {
     alive.current = false
@@ -262,6 +272,51 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
     if (!active) return
     void reload()
   }, [active, factsToken, reload])
+
+  const reloadKnowledge = React.useCallback(async () => {
+    setKnowledgeError(null)
+    try {
+      const page = await api.listKnowledge({
+        ...(knowledgeFilter === 'all' ? {} : { kind: knowledgeFilter }),
+        includeDisabled: knowledgeIncludeDisabled,
+        limit: 50,
+      })
+      if (!alive.current) return
+      setKnowledgeItems(page.items)
+      setKnowledgeTotal(page.total)
+    } catch (cause) {
+      if (alive.current) {
+        setKnowledgeItems([])
+        setKnowledgeError(messageOf(cause))
+      }
+    }
+  }, [knowledgeFilter, knowledgeIncludeDisabled])
+
+  React.useEffect(() => {
+    if (!active) return
+    void reloadKnowledge()
+  }, [active, factsToken, reloadKnowledge])
+
+  const openKnowledge = async (
+    kind: KnowledgeKind,
+    name: string,
+    version?: number,
+  ): Promise<void> => {
+    setKnowledgeError(null)
+    try {
+      setKnowledgeDetail(await api.fetchKnowledge(kind, name, version))
+    } catch (cause) {
+      setKnowledgeDetail(null)
+      setKnowledgeError(messageOf(cause))
+    }
+  }
+
+  const openArtifactMethod = (method: ArtifactMethod): void => {
+    if (method.kind !== 'method' && method.kind !== 'knowledge') return
+    const version = Number(method.version)
+    if (!Number.isInteger(version) || version < 1) return
+    void openKnowledge(method.kind, method.methodId, version)
+  }
 
   const openSnapshot = async (snapshotId: string): Promise<void> => {
     setSnapshotData([])
@@ -474,6 +529,68 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
             )}
             {artifactError === null ? null : <p style={errorText} role="alert">{artifactError}</p>}
           </section>
+
+          <section style={{ ...card, gap: 8 }} aria-label="共享知识与方法列表">
+            <div style={cardHeader}>
+              <span style={cardTitle}>共享知识与方法</span>
+              <span style={{ flex: 1 }} />
+              <label style={note}>
+                筛选{' '}
+                <select value={knowledgeFilter} onChange={(event) => setKnowledgeFilter(event.target.value as 'all' | KnowledgeKind)}>
+                  <option value="all">全部</option>
+                  <option value="method">方法</option>
+                  <option value="knowledge">知识</option>
+                </select>
+              </label>
+              <label style={note}>
+                <input
+                  type="checkbox"
+                  checked={knowledgeIncludeDisabled}
+                  onChange={(event) => setKnowledgeIncludeDisabled(event.target.checked)}
+                />{' '}
+                含已停用
+              </label>
+            </div>
+            {knowledgeItems === null ? (
+              <span style={note}>正在读取共享知识/方法…</span>
+            ) : knowledgeItems.length === 0 ? (
+              <span style={note}>
+                还没有{knowledgeIncludeDisabled ? '' : '有效的'}共享知识或方法。关联会话可基于实际成果版本沉淀首版。
+              </span>
+            ) : (
+              <ul style={list}>
+                {knowledgeItems.map((item) => (
+                  <li key={`${item.kind}:${item.name}`} style={listItem(
+                    knowledgeDetail?.knowledge.kind === item.kind && knowledgeDetail?.knowledge.name === item.name,
+                  )}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                      <span>
+                        {item.title} <span style={mono}>{item.name}</span>{' '}
+                        <span style={badge(item.status === 'active' ? 'ok' : 'idle')}>
+                          {item.kind === 'method' ? '方法' : '知识'} v{item.currentVersion}
+                          {item.status === 'disabled' ? ' · 已停用' : ''}
+                        </span>
+                      </span>
+                      <span style={note}>{item.description}</span>
+                      <span style={note}>适用：{item.scope.conditions}</span>
+                      <span className="ds-research-chips">
+                        <button type="button" style={button(false)} onClick={() => void openKnowledge(item.kind, item.name)}>
+                          查看正文
+                        </button>
+                        <span style={note}>{item.adoptionCount} 次采用</span>
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {knowledgeItems !== null && knowledgeTotal > knowledgeItems.length ? (
+              <span style={note}>
+                只显示前 {knowledgeItems.length} 条（共 {knowledgeTotal} 条）；用类型筛选或查询缩小范围后再读取。
+              </span>
+            ) : null}
+            {knowledgeError === null ? null : <p style={errorText} role="alert">{knowledgeError}</p>}
+          </section>
         </div>
 
         <div className="ds-research-col">
@@ -628,6 +745,15 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
                   {document.methods.map((item) => (
                     <li key={item.methodId} style={note}>
                       方法 {item.methodId} · {item.name} · v{item.version}（{item.kind}）
+                      {item.adoptionId === undefined ? '' : ` · 采用 ${item.adoptionId}`}
+                      {item.adoptionId !== undefined && (item.kind === 'method' || item.kind === 'knowledge') ? (
+                        <>
+                          {' '}
+                          <button type="button" style={button(false)} onClick={() => openArtifactMethod(item)}>
+                            读回当时采用的正文
+                          </button>
+                        </>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -655,6 +781,73 @@ export function ResearchWorkspace({ active, factsToken }: ResearchWorkspaceProps
               </section>
 
               {quoteError === null ? null : <p style={errorText} role="alert">{quoteError}</p>}
+            </article>
+          )}
+
+          {knowledgeDetail === null ? null : (
+            <article style={{ ...card, gap: 10 }} aria-label={`共享${knowledgeDetail.knowledge.kind === 'method' ? '方法' : '知识'} ${knowledgeDetail.knowledge.title} 第 ${knowledgeDetail.version.version} 版`}>
+              <div style={cardHeader}>
+                <h2 style={{ ...cardTitle, margin: 0 }}>{knowledgeDetail.knowledge.title}</h2>
+                <span style={badge(knowledgeDetail.knowledge.status === 'active' ? 'ok' : 'idle')}>
+                  {knowledgeDetail.knowledge.kind === 'method' ? '方法' : '知识'} v{knowledgeDetail.version.version}
+                  {knowledgeDetail.knowledge.status === 'disabled' ? ' · 已停用' : ''}
+                </span>
+                <span style={{ flex: 1 }} />
+                <label style={note}>
+                  版本{' '}
+                  <select
+                    value={String(knowledgeDetail.version.version)}
+                    onChange={(event) => void openKnowledge(
+                      knowledgeDetail.knowledge.kind,
+                      knowledgeDetail.knowledge.name,
+                      Number(event.target.value),
+                    )}
+                  >
+                    {knowledgeDetail.history.map((item) => (
+                      <option key={item.version} value={item.version}>
+                        第 {item.version} 版{item.status === 'disabled' ? '（已停用）' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" style={button(false)} onClick={() => setKnowledgeDetail(null)}>收起</button>
+              </div>
+              <span style={note}>
+                稳定名称 <span style={mono}>{knowledgeDetail.knowledge.name}</span> · 当前第 {knowledgeDetail.knowledge.currentVersion} 版 ·
+                作者 {knowledgeDetail.knowledge.author.sessionId ?? '—'}（AI 判断）
+              </span>
+              <span style={note}>{knowledgeDetail.knowledge.description}</span>
+              <span style={note}>适用条件：{knowledgeDetail.version.scope.conditions}</span>
+              {knowledgeDetail.version.scope.securityIds.length === 0 ? null : (
+                <span style={note}>证券范围：{knowledgeDetail.version.scope.securityIds.join('、')}</span>
+              )}
+              {knowledgeDetail.version.scope.start === null && knowledgeDetail.version.scope.end === null ? null : (
+                <span style={note}>
+                  日期范围：{knowledgeDetail.version.scope.start ?? '—'} 至 {knowledgeDetail.version.scope.end ?? '—'}
+                </span>
+              )}
+              <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{knowledgeDetail.version.body}</p>
+              <details style={{ ...card, padding: 10, gap: 4 }}>
+                <summary style={note}>来源、案例与采用记录</summary>
+                <ul style={list}>
+                  {knowledgeDetail.version.sources.map((item) => (
+                    <li key={`source-${item.kind}-${item.label}`} style={note}>来源 {item.kind} · {item.label}</li>
+                  ))}
+                  {knowledgeDetail.version.cases.map((item) => (
+                    <li key={`case-${item.kind}-${item.label}`} style={note}>案例 {item.kind} · {item.label}</li>
+                  ))}
+                  {knowledgeDetail.adoptions.map((item) => (
+                    <li key={item.adoptionId} style={note}>
+                      采用 {item.adoptionId} · 第 {item.version} 版 · 会话 {item.sessionId} · 输入 {item.inputId} ·
+                      摘要 {item.contentDigest.slice(0, 12)}…
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <span style={note}>
+                仅查看本页不构成采用；关联会话需在本次输入调用 dailyscreen_knowledge adopt，成果 methods[] 才能引用该版本。
+              </span>
+              {knowledgeError === null ? null : <p style={errorText} role="alert">{knowledgeError}</p>}
             </article>
           )}
         </div>

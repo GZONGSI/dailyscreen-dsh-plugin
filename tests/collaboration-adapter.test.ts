@@ -370,12 +370,13 @@ test('领域工具只在已关联会话或已由 Core 登记的子会话可见',
     [
       'dailyscreen_artifact',
       'dailyscreen_decide',
+      'dailyscreen_knowledge',
       'dailyscreen_note',
       'dailyscreen_read',
       'dailyscreen_research',
     ],
   )
-  assert.equal(ctx.whens.length, 5)
+  assert.equal(ctx.whens.length, 6)
 
   const stranger = fakeAgent('stranger')
   assert.equal(ctx.whens[0]!({ agent: stranger }), false, '普通 Session 看不到领域工具')
@@ -1827,7 +1828,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ctx.emit('agent/created', { agent: parent })
   await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research'], '已关联会话注册 Skill')
+  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '已关联会话注册 Skill')
 
   ctx.emit('subagent/start', {
     runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
@@ -1837,7 +1838,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
   ctx.emit('agent/created', { agent: registeredChild })
   await tick()
-  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research'], '已登记子会话注册 Skill')
+  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '已登记子会话注册 Skill')
 
   const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
   ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
@@ -1881,7 +1882,7 @@ test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 S
   ctx.emit('agent/created', { agent })
   await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-research'], '属性抛错后仍通过 ctx.get 完成注册')
+  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '属性抛错后仍通过 ctx.get 完成注册')
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------

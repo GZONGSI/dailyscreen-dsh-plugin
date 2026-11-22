@@ -54,6 +54,7 @@ import {
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import {
   ARTIFACT_LIST_PAGE,
+  KNOWLEDGE_LIST_PAGE,
   SNAPSHOT_DATA_PAGE,
   SNAPSHOT_LIST_PAGE,
   SNAPSHOT_PREVIEW_BARS,
@@ -62,6 +63,9 @@ import {
   type ArtifactListResult,
   type FollowupRequest,
   type FollowupResult,
+  type KnowledgeKind,
+  type KnowledgeListResult,
+  type KnowledgeReadResult,
   type SelectionReadResult,
   type SelectionRef,
   type SnapshotCaptureRequest,
@@ -486,6 +490,45 @@ export async function fetchComparison(
   )
   if (typeof body?.left?.version !== 'number' || typeof body?.differences !== 'object') {
     throw new ApiFailure(0, 'invalid-result', '版本对照结果的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 发现有效共享知识/方法；默认只看有效版本，`includeDisabled` 用于核对停用状态。 */
+export async function listKnowledge(
+  options: { kind?: KnowledgeKind; query?: string; includeDisabled?: boolean; limit?: number; offset?: number } = {},
+): Promise<KnowledgeListResult> {
+  const query = new URLSearchParams({
+    limit: String(options.limit ?? KNOWLEDGE_LIST_PAGE),
+    offset: String(options.offset ?? 0),
+  })
+  if (options.kind !== undefined) query.set('kind', options.kind)
+  if (options.query !== undefined && options.query !== '') query.set('query', options.query)
+  if (options.includeDisabled === true) query.set('includeDisabled', 'true')
+  const body = await readJson<KnowledgeListResult>(
+    await request(`/research/knowledge?${query.toString()}`),
+    '/research/knowledge',
+  )
+  if (!Array.isArray(body?.items)) {
+    throw new ApiFailure(0, 'invalid-result', '共享知识/方法列表的结构不完整，请重新读取')
+  }
+  return body
+}
+
+/** 读取一个知识/方法版本；旧成果按当时的版本号读回正文与依据。 */
+export async function fetchKnowledge(
+  kind: KnowledgeKind,
+  name: string,
+  version?: number,
+): Promise<KnowledgeReadResult> {
+  const query = new URLSearchParams({ kind, name })
+  if (version !== undefined) query.set('version', String(version))
+  const body = await readJson<KnowledgeReadResult>(
+    await request(`/research/knowledge/item?${query.toString()}`),
+    '/research/knowledge/item',
+  )
+  if (typeof body?.knowledge?.name !== 'string' || typeof body?.version?.body !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '共享知识/方法读取结果的结构不完整，请重新读取')
   }
   return body
 }

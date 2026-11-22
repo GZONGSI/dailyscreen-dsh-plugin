@@ -28,7 +28,7 @@ import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { verifyCollaboration } from './lib/collaboration-check.mjs'
-import { verifyResearch, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
@@ -281,6 +281,7 @@ async function exercise(label) {
       home,
       installedRoot: path.join(profileDir, 'node_modules', packageName),
       classification,
+      skillProbe: true,
     })
 
     step(`${label}：工单06 固定输入（预览/完整数据/交付绑定）`)
@@ -292,8 +293,17 @@ async function exercise(label) {
       runKey: label,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research })
+    step(`${label}：工单07 共享知识/方法只读发现入口`)
+    const knowledge = await verifyKnowledge({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research, knowledge })
     facts.research = research
+    facts.knowledge = knowledge
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)
@@ -438,6 +448,7 @@ const commands = {
         hostVersion: lock.dsh,
         fixture: researchFixture,
         research: enabledFacts.research,
+        knowledge: enabledFacts.knowledge,
       })
       ok(`报告：${report}`)
     }

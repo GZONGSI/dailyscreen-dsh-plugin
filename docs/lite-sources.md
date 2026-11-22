@@ -121,3 +121,32 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 - 图表数值直接随成果版本固定并校验日期存在于固定输入；没有照搬 Lite 的「数据集引用 + 计算归档」链，也不提供通用数据集查询/导出。
 - 对象身份使用 `<chartId>:row:<行号>` 与显式 `chartId`/`claimId`；Lite 使用 `chart_index`/`statement_index`。两者都保证标题重复或行位置变化不影响解析。
 - 「交给会话」继续复用工单 05 的交付、输入固定依据与原生草稿；实际发送仍由用户完成，不新增第二套会话或草稿机制。
+
+## 共享知识/方法版本与采用（工单 07）
+
+知识/方法的版本语义参考 Lite 的 `Knowledge` 与共享版本仓库：稳定 kebab-case 身份、`expected_version` 乐观并发、`active`/`disabled`、来源/案例引用、适用范围，以及方法目录与正文加载分开。Lite 本机 `HEAD` 仍为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树有未提交修改，因此下表固定实际参考文件的内容摘要（2026-11-22 读取）。
+
+| Lite 文件（相对 `dailyscreenlite-main/`） | SHA-256 | 参考内容 |
+| --- | --- | --- |
+| `backend/src/dailyscreen_lite/agent/knowledge.py` | `5b4a4b10ee82983ee16453a721923997c01f0c140f3af7e6c5ef05bb6c0fc9f8` | 知识/方法版本写入（期望版本、来源与案例、适用范围、active/disabled）、目录与正文加载分离、采用时绑定内容 |
+| `backend/src/dailyscreen_lite/repository/agent_knowledge_repo.py` | `d024c85787bb3e78851ea5eca9a7320c9cb0b188acb34c79e6954f95a2251f9c` | 共享版本、引用与请求身份的查询/保存语义 |
+| `frontend/src/features/agent/AgentKnowledgeCitation.tsx` | `d5cb07e982e2de7e4f94ba3247e6d7f81f19ebba9fceb06bda518e9947788408` | 成果里显示实际采用的知识/方法引用与版本 |
+| `frontend/src/features/agent/AgentPolicyFields.tsx` | `116203df0f9f6a38cfb6e8fbcd4e976325b7199aa85d0c73f46c21a276444b76` | 知识/方法条目的适用范围与注入策略交互参考 |
+
+提取位置：`python/src/dailyscreen_plugin/research/knowledge.py`、`python/src/dailyscreen_plugin/research/knowledge_models.py`、`src/host/knowledge-tools.ts`、`src/client/research-workspace.tsx`、`skills/dailyscreen-knowledge/SKILL.md`；方法正文经 Host 动态注册为 `dailyscreen-method-<name>` Skill。
+
+### 保留
+
+- `(kind, name)` 稳定身份、单调版本、`expected_version` 冲突、`active`/`disabled` 以及历史版本可按稳定引用读回。
+- 来源与案例必须来自本条关联输入实际采用的成果/知识；案例至少是一条真实成果或选区，方法/知识本身不能当验证案例。
+- 发现（目录/摘要）与采用（绑定实际版本与内容）分开；修订后旧版不能再被新成果引用；停用后从有效发现移除。
+- 成果记录实际采用的知识/方法版本；旧成果保留当时采用的正文与依据，不随修订/停用改变。
+- 方法通过宿主 Skills Interface 提供正文；领域写入仍走 Core 的版本、回执与授权规则。
+
+### 差异
+
+- Lite 的“任务内引用（citation ref）”换成本插件的“关联会话输入 + 采用记录 + 成果版本引用”；不复制 Lite 的完整 task/agent 引用表，也不恢复 `project_*` 知识目录工具集。
+- 方法正文由 Host 从 Core 动态注册为会话 Skill，而不是把插件 `skills/` 目录全量暴露给所有会话；普通 Session 看不到这些方法。
+- 采用只绑定本次输入与版本内容摘要，不提供 Lite 的任意资料搜索/选段采用平台；知识仍通过窄领域读取/采用接口进入输入。
+- 写入不限原作者会话，但必须来自已委派、未挂起的关联会话输入，且来源/案例能在本条输入核对；这一授权依据与工单 05 一致。
+

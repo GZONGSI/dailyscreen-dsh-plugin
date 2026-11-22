@@ -58,18 +58,44 @@ export function prepareResearchFixture(devRoot) {
   return target
 }
 
-/** 把一次研究验收的标识写进 `.local/acceptance/06/`，供工单与 07 引用。 */
-export function writeResearchReport({ root, kind, pluginVersion, hostVersion, fixture, research }) {
+/** 把一次研究/共享知识验收的标识写进对应的 `.local/acceptance/06|07/`，供工单引用。 */
+export function writeResearchReport({ root, kind, pluginVersion, hostVersion, fixture, research, knowledge }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const directory = path.join(root, '.local', 'acceptance', '06', `${kind}-${stamp}`)
+  const ticket = knowledge === undefined ? '06' : '07'
+  const directory = path.join(root, '.local', 'acceptance', ticket, `${kind}-${stamp}`)
   mkdirSync(directory, { recursive: true })
-  const file = path.join(directory, `${kind}-research-report.json`)
+  const file = path.join(directory, `${kind}-${ticket === '06' ? 'research' : 'knowledge'}-report.json`)
   writeFileSync(
     file,
-    `${JSON.stringify({ at: new Date().toISOString(), plugin: pluginVersion, host: hostVersion, fixture, research }, null, 2)}\n`,
+    `${JSON.stringify({ at: new Date().toISOString(), plugin: pluginVersion, host: hostVersion, fixture, research, ...(knowledge === undefined ? {} : { knowledge }) }, null, 2)}\n`,
     'utf8',
   )
   return file
+}
+
+/**
+ * 工单 07 的只读入口核对：共享知识/方法路由在全新数据目录里如实给出空列表，
+ * 缺条目与参数错误可定位。写入/采用需要已委派会话，由真实 Host 适配器探针与
+ * Python 领域测试覆盖（隔离 Web 宿主没有模型凭据，不能伪造 Agent 身份）。
+ */
+export async function verifyKnowledge({ origin, cookie, label, reporter }) {
+  const { assert } = reporter
+  const list = await api(origin, cookie, `${API}/research/knowledge`)
+  assert(list.status === 200, `${label}：共享知识/方法列表可读（HTTP ${list.status}）`)
+  assert(Array.isArray(list.body?.items), `${label}：共享知识/方法列表返回 items 数组`)
+  assert(list.body?.total === 0, `${label}：全新数据目录没有共享条目（实际 ${list.body?.total}）`)
+  assert(
+    typeof list.body?.nextStep === 'string' && list.body.nextStep.length > 0,
+    `${label}：空列表说明下一步`,
+  )
+  const filtered = await api(origin, cookie, `${API}/research/knowledge?kind=method&includeDisabled=true`)
+  assert(filtered.status === 200, `${label}：按方法/含停用筛选可读（HTTP ${filtered.status}）`)
+  const missing = await api(origin, cookie, `${API}/research/knowledge/item?kind=method&name=missing`)
+  assert(missing.status === 404, `${label}：不存在的共享方法返回 404（实际 HTTP ${missing.status}）`)
+  assert(missing.body?.error?.code === 'knowledge-not-found', `${label}：缺失条目错误码可定位`)
+  const badKind = await api(origin, cookie, `${API}/research/knowledge?kind=skill`)
+  assert(badKind.status === 400, `${label}：不支持的 kind 返回 400（实际 HTTP ${badKind.status}）`)
+  return { total: list.body?.total ?? 0, missingCode: missing.body?.error?.code ?? null }
 }
 
 /**

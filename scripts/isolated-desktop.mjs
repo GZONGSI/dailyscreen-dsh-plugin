@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
-import { verifyResearch, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
@@ -332,8 +332,17 @@ async function exercise(label) {
       runKey: label,
     })
 
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research })
+    step(`${label}：在桌面宿主里核对共享知识/方法只读入口`)
+    const knowledge = await verifyKnowledge({
+      origin,
+      cookie,
+      label,
+      reporter: { assert },
+    })
+
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research, knowledge })
     facts.research = research
+    facts.knowledge = knowledge
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)
@@ -388,6 +397,7 @@ const commands = {
         hostVersion: lock.dsh,
         fixture: researchFixture,
         research: facts.research,
+        knowledge: facts.knowledge,
       })
       ok(`报告：${report}`)
     }

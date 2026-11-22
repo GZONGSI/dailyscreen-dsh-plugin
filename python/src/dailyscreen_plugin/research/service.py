@@ -22,7 +22,7 @@ import shutil
 import sqlite3
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .. import protocol
 from ..collaboration import store as collaboration_store
@@ -58,6 +58,14 @@ _SNAPSHOT_NEXT_STEP = "在「成果」页把固定输入交给指定会话，由
 _ARTIFACT_NEXT_STEP = "可在「成果」页切换版本、比较两版，或把某张图/某条论断/某行数据交给会话续谈。"
 
 
+class ArtifactMethodBinder(Protocol):
+    """成果采用时核对共享方法/知识引用的窄接口；由 KnowledgeService 实现。"""
+
+    def bind_artifact_methods(
+        self, actor: object, methods: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]: ...
+
+
 class ResearchService:
     """一个数据目录一个实例；文件与 SQLite 索引由同一个 worker 串行维护。"""
 
@@ -80,6 +88,12 @@ class ResearchService:
         self._snapshots_dir = self._data_dir / "snapshots"
         self._artifacts_dir = self._data_dir / "artifacts"
         self._staging_dir = self._artifacts_dir / ".staging"
+        # 工单 07：成果 methods[] 里引用已发布的共享方法时，由 Knowledge 核对实际采用
+        # 记录并补上 adoptionId/内容摘要；未接线时保持 06 的声明字段行为。
+        self._knowledge: ArtifactMethodBinder | None = None
+
+    def attach_knowledge(self, knowledge: ArtifactMethodBinder) -> None:
+        self._knowledge = knowledge
 
     # --- 启动核对 ---------------------------------------------------------
 
@@ -652,6 +666,11 @@ class ResearchService:
         document_data = self._load_snapshot_data(snapshot)
         self._authorize_adopt(actor, snapshot["snapshotId"])
         self._validate_references(normalized, snapshot, document_data)
+        if self._knowledge is not None and normalized["methods"]:
+            # 成果只能引用本条输入实际采用、且仍是当前有效版本的共享方法/知识。
+            normalized["methods"] = self._knowledge.bind_artifact_methods(
+                actor, normalized["methods"]
+            )
         sources = self._merge_sources(normalized["sources"], snapshot, document_data)
         artifact_id = normalized["artifactId"] or models.new_artifact_id()
         with self._storage.transaction(read_only=True) as conn:
@@ -808,6 +827,21 @@ class ResearchService:
 
     def _authorize_adopt(self, actor, snapshot_id: str) -> None:
         """成果只能由已委派输入采用，且固定输入必须是本条输入采用的快照。"""
+        input_row = self.require_linked_input(actor)
+        fixed = fixed_snapshot_ids(input_row["reference"])
+        if snapshot_id not in fixed:
+            raise DomainError(
+                protocol.ERR_SNAPSHOT_NOT_FIXED,
+                f"固定输入 {snapshot_id} 不是这条输入采用的依据；"
+                "请从工作台把该快照交给这个会话并发送草稿",
+            )
+
+    def require_linked_input(self, actor):
+        """核对调用者是已关联、未挂起会话的固定输入，并返回该输入行。
+
+        研究与共享知识/方法的写入共用这一授权依据（05 的接管契约）：模型参数里的
+        sessionId/inputId 不被信任，身份由 Host 从真实执行上下文填入。
+        """
         session_id = getattr(actor, "session_id", None)
         input_id = getattr(actor, "input_id", None)
         if not input_id or not session_id:
@@ -823,28 +857,29 @@ class ResearchService:
                     protocol.ERR_INPUT_MISSING,
                     f"这条输入没有固定的领域依据：{input_id}",
                 )
-            if input_row["sessionId"] != session_id:
-                raise DomainError(
-                    protocol.ERR_INPUT_MISSING,
-                    f"输入 {input_id} 不属于会话 {session_id}",
-                )
             session = collaboration_store.session_row(conn, session_id)
             if session is None:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
+            # 直接输入必须属于本会话；子会话也可以使用 05 登记的父输入（范围继承），
+            # 但父输入必须确实是这个子会话登记的 parent_input_id。
+            inherited = (
+                input_row["sessionId"] != session_id
+                and session["parent_session_id"] == input_row["sessionId"]
+                and session["parent_input_id"] == input_id
+            )
+            if input_row["sessionId"] != session_id and not inherited:
+                raise DomainError(
+                    protocol.ERR_INPUT_MISSING,
+                    f"输入 {input_id} 不属于会话 {session_id}",
+                )
             if session["hold_state"] == "held":
                 raise DomainError(
                     protocol.ERR_SESSION_HELD,
-                    f"会话已手动挂起：{session['hold_reason'] or '未说明原因'}；继续后再采用成果",
+                    f"会话已手动挂起：{session['hold_reason'] or '未说明原因'}；继续后再写入",
                 )
-            fixed = _fixed_snapshot_ids(input_row["reference"])
-        if snapshot_id not in fixed:
-            raise DomainError(
-                protocol.ERR_SNAPSHOT_NOT_FIXED,
-                f"固定输入 {snapshot_id} 不是这条输入采用的依据；"
-                "请从工作台把该快照交给这个会话并发送草稿",
-            )
+        return input_row
 
     def _validate_references(
         self,
@@ -1458,7 +1493,7 @@ class ResearchService:
         return {**document, "charts": charts}
 
 
-def _fixed_snapshot_ids(reference: object) -> set[str]:
+def fixed_snapshot_ids(reference: object) -> set[str]:
     """本条输入固定的快照：交付快照，或成果续谈携带的快照。"""
     fixed: set[str] = set()
     if not isinstance(reference, dict):
