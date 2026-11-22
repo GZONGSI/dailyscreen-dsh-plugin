@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.7.0-knowledge.2`，91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
-| 测试 | 171 项 Node、384 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用） |
+| 插件包 | `0.7.0-knowledge.2`（首轮最终包，工单 08 已验收），91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
+| 测试 | 171 项 Node、384 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用；工单 08 未改代码，末轮复跑通过） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的上一轮验收使用 `0.4.0-wencai.2`，新版连接流程使用本地夹具回归。证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)。
@@ -205,7 +205,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **单股更新**：详情里的「更新当前证券」走 `market.refresh`（`mode=single`），带原 `requestId` 可在响应丢失后核对回执；更新成功后重读图表并保留当前可见区间，失败保留旧图并给出数据中心入口。
 - **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
 - **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/statistics`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回，统计日期范围由用户显式提交，失败与缺数据都保留原结果。
-- **边界**：自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的读回留给 08。候选/观察列表不新增行情列，避免把行情混进筛选、排序和业务状态。
+- **边界**：自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的读回已由 08 用独立宿主进程冷启动补验（见本文件 08 节）。候选/观察列表不新增行情列，避免把行情混进筛选、排序和业务状态。
 
 ## Agent 协作、手动挂起与冲突裁决（工单 05）
 
@@ -262,6 +262,14 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 重复运行 `host:verify` 必须从空的 `.local/dev-rework/data` 开始，否则历史批次、候选处理记录和草稿会让断言失败；`desktop:verify` 用 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 指定干净目录。核对脚本只装 `pack:plugin` 的 tarball；失败时先看脚本日志里的第一处断言，不要用旧数据重跑掩盖问题。
 
+## 首轮最终包与两端主流程（工单 08，2026-11-22）
+
+工单 08 用最终包 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）在实际 Web 运行根、当前官方 Electron 窗口与独立桌面宿主完成首轮验收；本票未改产品代码，领域/接线证据继续复用 01–07。验证使用独立运行根 `.local/dev-rework`、`.local/dev-08-coexist`、`.local/dev-08-recovery`、`.local/dev-08-desktop-readback`；桌面测试数据在 `~/.dsh/dailyscreen-08-window/`，日用库未被写入。类型检查、171 项 Node、384 项 Python 复跑日志见 `.local/acceptance/08/tests-final.log`。
+
+- **共存**：Web 与桌面各三组（基础宿主 / 仅 DailyScreen / DailyScreen+dshmarket@1.73.21）共六组全部通过；启动到打印地址约 6.1–7.8s（Web）/ 2.0–2.5s（桌面）。dshmarket 与锁定宿主兼容，默认隐藏侧栏行时用其 `POST /dsh-market/sidebar-entry {"enabled":true}` 打开。证据 `.local/acceptance/08/coexist/`。
+- **两端主流程**：Web 真实问财 7 代码 → 文本批次 `c989bfa3580c156124840dd7ede0482e` → 600519 观察/笔记 → 真实行情 → 固定输入 `snap-eedf46476ef6`（241 根）→ 真实模型 v1 `artifact-c9540baf7db3`（6 论断/3 图表/8 依据）→ v2（8/4/11）→ 共享方法 `maotai-range-review`、新会话采用 `adoption-0dee3a73fb64` 并用采用版本生成 `artifact-bb27dd14fe63`；桌面窗口从真实问财导出工作簿取 38 个代码，以「粘贴文本」纯代码来源导入（`kind=text`）→ 000530 观察/笔记 → 真实行情 → 固定输入 `snap-5351307767ff`（122 根）→ 真实模型 v1 `artifact-eb0de852a0b0`（7/4/21）→ v2（8/4/23）与数据行精确续谈。两端均完成冷启动读回与临时备份/恢复（Web 6 文件 915,920 B；桌面 DB 798,720 B + 4 业务文件 124,947 B，排除 market-cache）。细节、失败重试与未覆盖项见[工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)；证据 `.local/acceptance/08/web/`、`.local/acceptance/08/desktop/`、`.local/acceptance/08/backup/`。
+- **恢复与成本**：宿主外部恢复（可选加载失败继续、未捕获异常 exit 1、CLI 离线移除/重装、强杀后恢复）和成本数字见[测试与恢复](testing-and-recovery.md#工单-08-最终包组合与恢复证据2026-11-22)。桌面最终停用 `include:dailyscreen`（`application: "applied"`，status 404），保留安装与测试数据；Profile 补丁中的临时 `dataDir`/`python` 已移除，最终补丁另含 `id: dailyscreen, disabled: true`（SHA-256 `68B6A88A…`；原字节备份 `7217A116…` 在 `profile-backup/`）。
+
 ## 桌面端核对
 
 官方 Electron 桌面端（`DeepSeek Harness.exe`）把「插件宿主」作为 **Node 模式的独立子进程**启动，argv 形如：
@@ -288,13 +296,14 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - `0.5.0-collab.8` 的首轮工具解析等待对应子会话的正式登记，适配锁定宿主先解析工具再触发 `agent/pre-step` 的顺序。宿主工具注册表与真实 worker 的定向探针已经通过，实际模型复验见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-21-补验交付与首轮子会话工具7--8)。
 - 第二轮评审的三个定向缺陷已有固定探针/单测：resume 竞态、已提交写入未结算即重启（schema 13 启动核对）、`agent-wins` 后同 `requestId` 重试被拒；仍未在真实模型或 Electron 窗口里人为制造这些时序。旧版 0.5.0-collab.1 写到一半的冲突回执指纹（刷新后载荷）不在自动修正范围，升级前请先收尾待裁决冲突或按新请求重来。
 - 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。
-- 自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的行情读回留给 08。
+- 自动补取未按真实墙钟跨 16:30–22:30 观察。工单 08 已在独立宿主进程与官方 Electron 窗口测试数据上完成重启/冷启动后的行情、固定输入与成果读回；Electron 应用整体重启仍未做（窗口内会话运行在宿主内，改用独立宿主进程冷启动验证数据持久性）。
 - Electron `userData`/单实例锁隔离和干净机器安装不在本轮；`dsh://` 关联只做只读核对，不修改。
 - 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。
-- 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定）。另外，官方 Electron 窗口已在测试数据上完成固定输入、预览/完整数据、交给会话与**真实模型采用 v1**（`artifact-3b27a366b38d`，7 论断/3 图表/10 依据；含一次 `invalid-input` 拒绝后重试）；**窗口内的 v2 修订与两版比较、选区续谈仍未覆盖**，真实模型样本的 `methods` 为空。
-- 06 的固定输入使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口），真实联网来源的缺口样本与完整数据核对未单独进行；窗口真实数据样本的请求 10-01 / 实际 10-08 是交易日历覆盖差异，不是补值。最终包与真实数据的 06 读回留给 08。
-- 官方 Electron 窗口已安装 `0.6.0-research.1` 并完成上述 06 补验；测试 `dataDir`、测试数据与临时 Profile 补丁均在验后移除，`cordis.patch.yml` 恢复原字节，worker 回到日用数据目录。
-- 工单 07 的领域/宿主接线证据：171 项 Node（含知识工具、动态方法 provider、写入超时回执身份、迟到读取/停用竞态、路由与契约）与 384 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 43 项通过（方法 v1/v2 发现与采用、发现后修订/停用的重新发现提示、成果 v2/v3 各自绑定采用记录、停用后目录移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。
-- 安装包 `0.7.0-knowledge.2` 在隔离 Web 与官方桌面宿主通过；Web 核对了知识只读入口、空/预置状态和**静态** `dailyscreen-knowledge` Skill 的目录/正文加载；桌面只核对知识入口、筛选与工作台页面，**没有**运行宿主 Skill 目录/加载检查。动态方法 provider 的发现/加载/过期提示目前由适配器测试与真实 Core 探针覆盖，尚未在锁定宿主的真实会话目录里出现。**真实模型在关联会话里完成“发现方法 → 加载正文 → adopt → 用其生成成果”仍需模型凭据，留给 08 的最终窗口主流程**；本工单没有用假模型或手工回执冒充这一段。
-- 官方 Electron 窗口尚未用 `0.7.0-knowledge.2` 做真实模型跨会话采用；窗口内共享知识/方法入口的最终前端对齐由 09 跟进。
-- 导入/候选/观察的既有边界以各工单为准；本文件只保留开发与验收入口，历史验收细节见工单和 `docs/testing-and-recovery.md`。
+- 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定）。官方 Electron 窗口已在测试数据上完成固定输入、预览/完整数据、交给会话与**真实模型采用 v1**（`artifact-3b27a366b38d`，7 论断/3 图表/10 依据；含一次 `invalid-input` 拒绝后重试）。工单 08 又在最终包+独立测试数据上补验：真实模型采用 v1（`artifact-eb0de852a0b0`，7 论断/4 图表/21 依据）、从 v1 数据行精确续谈（row 选区）并修订 v2（8 论断/4 图表/23 依据），窗口同时显示两版；**窗口内「比较版本」两版对照的点击仍未做**（比较由 Web 端验收/探针覆盖）。
+- 06 的固定输入曾使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口）。工单 08 已用最终包与真实联网行情完成读回：Web 端 600519.SH（请求 2025-11-22—2026-11-22、实际 241 根）与桌面端 000530.SZ（122 根）；两边的请求/实际差异与换手率 20/32 限制均如实记录，不是补值。真实联网来源的缺口样本仍以工单 03 的样本证据为准。
+- 官方 Electron 窗口已在 `0.6.0-research.1` 上完成 06 补验；工单 08 又把 `desktop` Profile 原位升级到最终包 `0.7.0-knowledge.2`，同上测试数据完成导入/归类/观察/笔记/真实行情/固定输入/真实模型 v1+v2/续谈，验收后停用插件并保留安装与测试数据；临时 `dataDir` 补丁恢复原字节（`7217A116…`），日用库未被写入。
+- 工单 07 的领域/宿主接线证据：171 项 Node（含知识工具、动态方法 provider、写入超时回执身份、迟到读取/停用竞态、路由与契约）与 384 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 43 项通过（方法 v1/v2 发现与采用、发现后修订/停用的重新发现提示、成果 v2/v3 各自绑定采用记录、停用后目录移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。工单 08 又用最终包 + 真实模型在隔离 Web 上补验：会话 A 从成果 v1 `artifact-c9540baf7db3` 创建共享方法 `maotai-range-review` v1（来源快照 `snap-eedf46476ef6`、案例 v1），新会话 B 发现并采用（`adoption-0dee3a73fb64`，内容摘要绑定 v1），再用采用版本生成 `artifact-bb27dd14fe63`，成果中的 `adoptionId/contentDigest` 与实际采用一致；证据 `.local/acceptance/08/web/agent-knowledge.json` 与 `screenshots-agent/`。
+- 安装包 `0.7.0-knowledge.2` 在隔离 Web 与官方桌面宿主通过；Web 核对了知识只读入口、空/预置状态和**静态** `dailyscreen-knowledge` Skill 的目录/正文加载；桌面只核对知识入口、筛选与工作台页面，**没有**运行宿主 Skill 目录/加载检查。动态方法 provider 的发现/加载/过期提示由适配器测试与真实 Core 探针覆盖。工单 08 已在隔离 Web 用真实模型完成「从成果创建方法 → 新会话采用 → 用采用版本生成成果」，但**没有**在模型侧单独核对动态方法 Skill 的目录/加载正文（采用走 `dailyscreen_knowledge` 工具；Skills 可见性仍为静态目录证据）。
+- 官方 Electron 窗口已用 `0.7.0-knowledge.2` 在独立测试数据上完成真实模型成果 v1/v2 与成果续谈（见上文 08 节）；窗口内共享知识/方法的创建与跨会话采用未点，真实模型跨会话采用在隔离 Web 上完成。窗口内共享知识/方法入口的最终前端对齐由 09 跟进。
+- 导入/候选/观察的既有边界以各工单为准；本文件只保留开发与验收入口，历史验收细节见工单和[测试与恢复](testing-and-recovery.md)。
+- Windows 完整性标签：本机 `~/.dsh/dailyscreen/venv` 带 Low 标签（`~/.dsh` 下创建并继承），从它启动的解释器只能写 Low 标签目录。桌面测试数据放在 `~/.dsh/dailyscreen-08-window/` 可正常读写；把恢复目录放到 D: 盘（Medium）时需改用另一份同版本 venv。这是环境限制，不是插件缺陷；后续隔离验收先核对目标目录的标签或直接用其它 venv。

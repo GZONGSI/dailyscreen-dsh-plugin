@@ -103,6 +103,20 @@ Host 插件仍与 DSH 共用进程。官方会将普通可选插件的部分加�
 
 破坏宿主的场景使用独立测试 fixture，不给正式插件加公开“崩溃按钮”。实际假死不一定触发官方恢复对话框，也不保证有完整崩溃报告；需要宿主外部的停止与配置恢复路径。
 
+### 工单 08 最终包组合与恢复证据（2026-11-22）
+
+在独立 root/profile 与最终包 `0.7.0-knowledge.2`（91 文件，SHA-256 `1389E695…`）、宿主 `0.2.2-rc.5` 上实测，证据见[工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md) 与 `.local/acceptance/08/`：
+
+- **共存矩阵**：Web 与桌面各三组（基础宿主 / 仅 DailyScreen / DailyScreen+dshmarket@1.73.21）共六组全部通过；dshmarket 与锁定宿主兼容，默认隐藏侧栏行时用其 `POST /dsh-market/sidebar-entry {"enabled":true}` 打开；分别停用任一插件不影响另一个。桌面宿主以 Node 模式直接启动时不带 Electron 壳的 telemetry 配置，stderr 会出现 `serviceVersion missing required value` 与 `2 entries did not activate`，空宿主同样出现，与插件无关。证据 `.local/acceptance/08/coexist/`。
+- **可选插件同步加载失败**：一次性 fixture 在 `apply()` 同步抛错，宿主仍正常启动并打印 Web 地址，stderr 给出 `dsh: warning: 1 entry did not activate` 与该 bundle 的堆栈；DailyScreen 的 status/真实调用/回执/客户端半体仍可用，普通原生界面仍在。没有生成 `$DSH_HOME/logs/startup-*.log`。归因为宿主 documented best-effort 策略（[Discussion #2463](https://github.com/deepseek-ai/deepseek-harness/discussions/2463)、[consumer-owned startup strictness](https://github.com/deepseek-ai/deepseek-harness/blob/8bd073392eef6f54e921a093b95076248eb08cbb/.agents/notes/implemented/architecture/2026-09-09-consumer-owned-startup-strictness.zh.md)）。
+- **插件致命异常**：fixture 在 `apply()` 返回后的分离定时器里抛未捕获异常，宿主约 8.3s 后 exit 1、不打印 Web 地址，stderr 为 `dsh: fatal uncaught exception: …`，无残留进程；与可选加载失败分开归因。
+- **宿主外部离线移除**：宿主退出后用官方桌面 CLI（隔离 Home）执行 `plugin list`（600ms）→ `remove ds08-broken-plugin`（676ms）/ `remove ds08-fatal-plugin`（692ms）→ 重启干净启动；再 `remove dailyscreen-plugin`（758ms）后重启，`/dailyscreen/api/status` 404、原生 GUI 正常、无残留进程。恢复阶段总耗时约 23s。
+- **重装已知可用包**：`plugin add` 最终包退出 0（882ms），解包 91/91 文件与安装目录逐字节一致；启动到 status 401、登录后 200、worker ready、真实调用 committed→replayed、回执读回；停用/启用往返通过。数据目录前后同一份。
+- **真实强杀宿主**：按命令行归属只 `taskkill /PID <host> /F`；worker 在 1ms 内退出、无残留，`worker.lock` 留陈旧 JSON（pid 不再存活，OS 锁已释放）；重启后首次真实调用直接成功（无 `data-dir-busy`），新 worker ready 约 7.3s。
+- **备份与读回**：桌面测试数据用 SQLite backup API 取一致副本（798,720 B，`integrity_check=ok`，逻辑内容摘要与源库一致）并复制 `snapshots/`、`artifacts/`、`imports/` 4 个业务文件（124,947 B），排除 553,741,941 B 的 `market-cache/`；改名原目录模拟丢失后恢复到新目录，以同版本插件冷启动逐字段读回 18 组业务事实（diff=0），清理临时备份并把原目录还原（主库 SHA-256 与冷启动前一致）；共 124 项检查通过，安装 1.379s、冷启动+读回+备份 5.364s、恢复 4.873s。Web 端同样演练：备份 6 个文件 915,920 B（DB 802,816 B，schema 16）→ 改名 → 副本恢复冷启动读回批次/候选/笔记/固定输入 241 根/成果 v1+v2/方法采用/续谈引用一致 → 清理并复位原目录。详见 `.local/acceptance/08/desktop/readback-backup.json` 与 `.local/acceptance/08/backup/backup-report.json`。注意：`~/.dsh/dailyscreen/venv` 在本机带 Low 完整性标签，从它启动的解释器只能写 Low 标签目录；恢复目录在 D: 盘（Medium）时改用另一份同版本 3.14.6 venv，业务读回不受影响。
+- **归因与上游**：本机 pnpm 12.3.4 + Windows `hoisted` 的安装崩溃用官方随附 pnpm 11.28.5 绕过（官方提交 d9f6afeb）；`plugin remove` 残留与桌面恢复边界仍是上游开放问题（[#913](https://github.com/deepseek-ai/deepseek-harness/discussions/913)、[#917](https://github.com/deepseek-ai/deepseek-harness/discussions/917)、[#9658](https://github.com/deepseek-ai/deepseek-harness/discussions/9658)）；其余检索与逐条判断见 `.local/acceptance/08/upstream.md`。
+- **未覆盖**：桌面恢复对话框的实际点击、宿主假死（不是退出）、Electron 应用整体重启、Electron 渲染进程/userData/单实例锁、真实模型在隔离桌面宿主的对话（隔离 profile 无凭据）、自动补取跨 16:30–22:30 墙钟与来源/worker 失败注入（隔离验收 `marketAuto=false`，只在单股真实更新上验证成功路径）、桌面窗口内共享知识/方法创建与采用、比较版本点击、动态方法 Skill 模型侧加载、窗口问财重复登录、磁盘级损坏注入。官方 Electron 窗口验收后段出现 Chromium UIA 内容树塌缩（仅窗口按钮），改为截图+坐标真实点击完成；属宿主可访问性状态，不是插件错误。
+
 ## 出问题时怎样恢复
 
 先记录版本、最近改动和日志，确定正在操作的 Home/Profile。先恢复宿主启动，再定位冲突、修复并验证插件，最后重新启用。按[环境选择](#环境选择)决定验证位置，保留原数据库和 DSH Home。
@@ -125,7 +139,7 @@ dsh plugin --profile desktop list
 dsh plugin --profile desktop remove YOUR_PLUGIN_PACKAGE
 ```
 
-[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#bundled-command-runtime)。本次未执行这些命令或移除任何插件。
+[Desktop 自带 CLI 的适用范围](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#bundled-command-runtime)。工单 08 已在**隔离** root/profile 上用官方桌面 CLI 实测 `list`/`remove`/`add`（未对日用 `desktop` Profile 执行移除）；日常恢复仍按上面的命令形状与边界执行。
 
 ### Web 无法启动，或恢复后仍失败
 
