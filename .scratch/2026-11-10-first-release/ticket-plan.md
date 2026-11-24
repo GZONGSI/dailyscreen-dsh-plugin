@@ -8,7 +8,7 @@
 
 `main` 以完成 01 的 `aff96cd` 为重做起点。先验证实际 CSV 发布和中断恢复，再扩展导入方式及人工处理。优先提取 Lite 的业务组件和交互，按 [Lite 前端体验基准](spec.md#lite-前端体验基准)核对步骤、反馈和返回位置。桌面窗口沿用[开发验证与宿主故障恢复](../../docs/testing-and-recovery.md)中的验收约定。
 
-重做按下表和新规格验收。旧版代码归档于 `codex/abandoned-issue-02-v0.4.4`，回顾历史问题时查阅[工单 02 旧实现与验证记录](archive/02-legacy-implementation.md)。
+重做按下表和新规格验收。
 
 ## 工单与依赖
 
