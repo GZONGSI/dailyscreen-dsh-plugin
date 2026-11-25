@@ -5,7 +5,8 @@
  * 用法：node scripts/isolated-host.mjs {profile|install|start|verify}
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -350,6 +351,77 @@ async function exercise(label) {
   return facts
 }
 
+/**
+ * 隔离宿主用真实模型核对工具调用时，把“当前桌面 profile”的模型配置与凭据复制进隔离
+ * Home/Profile。只读日用文件，只写 `.local/dev-rework`；凭据随后由 `removeModelConfig`
+ * 清理。真实模型核对的用法见工单 01 评论与 docs/development.md。
+ */
+const LIVE_HOME = path.join(os.homedir(), '.dsh')
+const LIVE_DESKTOP_PATCH = path.join(LIVE_HOME, 'profiles', 'desktop', 'cordis.patch.yml')
+const MODEL_BLOCK_IDS = new Set(['llm-pi-ai', 'agent-default-model'])
+
+function extractPatchBlocks(text) {
+  const blocks = []
+  let current = null
+  for (const line of text.split(/\r?\n/)) {
+    if (/^- id: /.test(line)) {
+      if (current !== null) blocks.push(current)
+      current = { id: line.replace(/^- id: /, '').trim(), lines: [line] }
+      continue
+    }
+    if (current !== null) current.lines.push(line)
+  }
+  if (current !== null) blocks.push(current)
+  return blocks
+}
+
+function seedModelConfig() {
+  if (!existsSync(LIVE_DESKTOP_PATCH)) throw new Error(`找不到当前桌面 profile 的补丁：${LIVE_DESKTOP_PATCH}`)
+  const liveCreds = path.join(LIVE_HOME, '.credentials.yaml')
+  if (!existsSync(liveCreds)) throw new Error(`找不到当前凭据库：${liveCreds}`)
+  const wanted = extractPatchBlocks(readFileSync(LIVE_DESKTOP_PATCH, 'utf8'))
+    .filter((block) => MODEL_BLOCK_IDS.has(block.id))
+  if (wanted.length !== MODEL_BLOCK_IDS.size) {
+    throw new Error(`桌面 profile 缺少模型配置块：${[...MODEL_BLOCK_IDS].join('、')}`)
+  }
+  const patchPath = path.join(profileDir, 'cordis.patch.yml')
+  const current = readFileSync(patchPath, 'utf8')
+  const header = current.split(/^- id: /m)[0].trimEnd()
+  const kept = extractPatchBlocks(current).filter((block) => !MODEL_BLOCK_IDS.has(block.id))
+  const text = [header, ...kept.map((block) => block.lines.join('\n')), ...wanted.map((block) => block.lines.join('\n'))]
+    .filter((part) => part.trim() !== '')
+    .join('\n') + '\n'
+  writeFileSync(patchPath, text)
+  // 只在隔离 Home 里临时放一份当前凭据；`unmodel` 用备份恢复隔离 Home 原有的凭据文件。
+  const isolatedCreds = path.join(home, '.credentials.yaml')
+  const backup = `${isolatedCreds}.dailyscreen-backup`
+  if (existsSync(isolatedCreds) && !existsSync(backup)) copyFileSync(isolatedCreds, backup)
+  copyFileSync(liveCreds, isolatedCreds)
+  ok(`隔离 profile 已使用当前桌面 profile 的模型配置与凭据（${[...MODEL_BLOCK_IDS].join('、')}）`)
+}
+
+function removeModelConfig() {
+  const patchPath = path.join(profileDir, 'cordis.patch.yml')
+  const current = readFileSync(patchPath, 'utf8')
+  const header = current.split(/^- id: /m)[0].trimEnd()
+  const kept = extractPatchBlocks(current).filter((block) => !MODEL_BLOCK_IDS.has(block.id))
+  const text = [header, ...kept.map((block) => block.lines.join('\n'))]
+    .filter((part) => part.trim() !== '')
+    .join('\n') + '\n'
+  writeFileSync(patchPath, text)
+  const isolatedCreds = path.join(home, '.credentials.yaml')
+  const backup = `${isolatedCreds}.dailyscreen-backup`
+  if (existsSync(backup)) {
+    copyFileSync(backup, isolatedCreds)
+    rmSync(backup, { force: true })
+  } else {
+    // 没有备份时（例如首次运行前就带着当前凭据做的核对）不能确定原状，保留文件但提示。
+    ok(`隔离 Home 没有凭据备份；保留 ${isolatedCreds}，如需完全还原请自行删除`)
+    return
+  }
+  ok('已从隔离 profile 移除模型配置并恢复隔离 Home 原有凭据')
+}
+
 const commands = {
   async profile() {
     checkTargets()
@@ -357,6 +429,17 @@ const commands = {
     await ensureProfile()
     const bundles = readProfile()?.dsh?.profile?.bundles ?? []
     assert(bundles.includes('@deepseek-ai/dsh-web-app'), `profile 含 Web GUI 束（${bundles.join(', ')}）`)
+  },
+
+  async model() {
+    checkTargets()
+    await ensureProfile()
+    seedModelConfig()
+  },
+
+  async unmodel() {
+    checkTargets()
+    removeModelConfig()
   },
 
   async install() {
