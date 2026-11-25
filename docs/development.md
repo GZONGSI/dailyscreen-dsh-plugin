@@ -9,7 +9,7 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.4`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复与工作台入口调整），91 文件，SHA-256 `076DBB362B8AF96D0200E8FC941DAE2086029D687C9FFF115EC4A9A31A0DFDF1` |
+| 插件包 | `0.8.0-native.5`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复与工作台入口调整），91 文件，SHA-256 `4B9EC70E2F6BEEB1E6A13C49DD18836FBA59D1824D7256BB12E468678C1437AE` |
 | 测试 | 190 项 Node、410 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册与北京时间显示用例；工单 01 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
@@ -89,7 +89,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签（会话内入口就是右栏页签菜单里的「DailyScreen 工作台」）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，并在右栏「开始」页「更多工具」注册「DailyScreen 工作台」行（`sidebar.right.tab.guide.actions`）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -235,7 +235,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 原生会话工作台与页面对象引用（后续工单 01）
 
-同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口就是右栏自身的页签菜单（`sidebar.right.tab.menu` 里的「DailyScreen 工作台」）；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
+同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页 →「更多工具」里的「DailyScreen 工作台」行（`sidebar.right.tab.guide.actions`）；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
 - **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。

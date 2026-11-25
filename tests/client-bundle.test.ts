@@ -336,6 +336,11 @@ function expectWorkbench(registrations: Registration[]): void {
   assert.ok(body !== undefined)
   assert.equal(body.options.key, 'dailyscreen-plugin', '右栏 body 的 key 必须是页签类型 id')
   assert.equal(typeof body.component, 'function')
+
+  const guideRows = registrations.filter((entry) => entry.name === 'sidebar.right.tab.guide.actions')
+  assert.deepEqual(guideRows.map((entry) => entry.options.id), ['dailyscreen-workbench'], '「更多工具」里应有一行 DailyScreen 工作台')
+  for (const entry of guideRows) assert.equal(typeof entry.component, 'function')
+  for (const entry of guideRows) assert.equal(typeof entry.options.label, 'function')
 }
 
 test('客户端半体在假宿主里注册工作台三条槽位，并随停用交还', async () => {
