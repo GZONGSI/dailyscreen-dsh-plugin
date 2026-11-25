@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.1`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效），91 文件，SHA-256 `03ABAB3AED2E0F01DCBB2041A42B8B9C33F064D4E4AD4F458B38EF92DB0D8AAE` |
-| 测试 | 185 项 Node、410 项 Python（含首轮全部用例与工单 01 的引用/绑定/右栏注册；工单 01 末轮复跑见本节） |
+| 插件包 | `0.8.0-native.4`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复与工作台入口调整），91 文件，SHA-256 `076DBB362B8AF96D0200E8FC941DAE2086029D687C9FFF115EC4A9A31A0DFDF1` |
+| 测试 | 190 项 Node、410 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册与北京时间显示用例；工单 01 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -89,7 +89,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签与页头「工作台」「挂起/继续」入口，并在 `inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签（会话内入口就是右栏页签菜单里的「DailyScreen 工作台」）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -205,7 +205,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 - **共用详情**：候选、观察、搜索打开的证券共用同一份个股详情；详情内渲染日/周/月行情图与业务统计。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，加载失败保留最后可用序列并说明原因。
 - **单股更新**：详情里的「更新当前证券」走 `market.refresh`（`mode=single`），带原 `requestId` 可在响应丢失后核对回执；更新成功后重读图表并保留当前可见区间，失败保留旧图并给出数据中心入口。
-- **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
+- **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。轮次时间按北京时间显示，落库与协议仍用 UTC。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
 - **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/statistics`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回，统计日期范围由用户显式提交，失败与缺数据都保留原结果。
 - **边界**：自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的读回已由 08 用独立宿主进程冷启动补验（见本文件 08 节）。候选/观察列表不新增行情列，避免把行情混进筛选、排序和业务状态。
 
@@ -235,7 +235,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 原生会话工作台与页面对象引用（后续工单 01）
 
-同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话页头 `conversation.session.header.utilities` 注册「工作台」与「挂起/继续」两个入口；宿主缺少右栏服务时只有主区，既有业务不受影响。
+同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口就是右栏自身的页签菜单（`sidebar.right.tab.menu` 里的「DailyScreen 工作台」）；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
 - **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
@@ -243,7 +243,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
 - **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。
 - **读取**：`dailyscreen_read` 新增 `kind: "context"` 与 `contextRef`；单引用可省略，多个不同引用必须显式指定，未领取或不可用的引用返回 `context-unavailable`。
-- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 轮询；改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」触发的按需回读。「协作」从页头移入「运行与诊断 → 协作诊断」，只在打开时读取 overview；会话页头可直接挂起/继续。
+- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 轮询；改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」触发的按需回读。「协作」从页头移入「运行与诊断 → 协作诊断」，只在打开时读取 overview；挂起/继续也在该面板里操作。
 - **新建分析会话**：独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并导航，`sidebarRight.mounted` 变为该会话时自动打开右栏工作台；服务缺失或失败给出中文原因与下一步。会话恢复与挂起仍由 Host 在启动和会话生命周期恢复。
 - **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`POST /collaboration/reference/bind`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。
 - **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论，官方 Electron 待人工验收。

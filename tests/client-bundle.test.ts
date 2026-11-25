@@ -1,6 +1,6 @@
 /**
  * 客户端半体的运行时验证：真的用 esbuild 打出浏览器包，在 vm 里按宿主约定执行，
- * 断言它注册了侧栏条目、主面板、会话右栏页签与会话页头入口，并且 disposer 会把
+ * 断言它注册了侧栏条目、主面板与会话右栏页签，并且 disposer 会把
  * 注册交还。
  *
  * 只读源码字符串（`includes('sidebar.panellist')`）证明不了任何运行时行为，
@@ -51,7 +51,6 @@ interface LoadedModule {
     parentSessionId?: string | null,
   ) => Promise<unknown>
   preferenceKey?: (key: string, surface?: 'main' | 'session') => string
-  holdActionFor?: (state?: 'none' | 'held' | 'released' | null) => { kind?: string; label?: string; ariaLabel?: string }
 }
 
 /** 假的 React：只要能被调用、返回可识别的结构即可，不需要真实渲染。 */
@@ -298,13 +297,22 @@ function createHarness(options: { rightbar?: boolean } = {}) {
   }
 }
 
-/** 断言：侧栏条目、主面板、右栏页签 body、会话页头两个入口都在，且标识正确。 */
+/** 断言：侧栏条目、主面板、右栏页签 body 都在，且会话内入口只靠右栏页签菜单。 */
 function expectWorkbench(registrations: Registration[]): void {
   const names = registrations.map((entry) => entry.name)
   assert.ok(names.includes('sidebar.panellist'), '应当注册侧栏条目')
   assert.ok(names.includes('main'), '应当注册主面板')
   assert.ok(names.includes('sidebar.right.pane.tab'), '应当注册会话右栏页签 body')
-  assert.ok(names.includes('conversation.session.header.utilities'), '应当注册会话页头入口')
+  assert.equal(
+    registrations.some((entry) => entry.name === 'conversation.input.left'),
+    false,
+    '会话内入口是右栏自身的页签菜单，不应再占输入工具行',
+  )
+  assert.equal(
+    registrations.some((entry) => entry.name === 'conversation.session.header.utilities'),
+    false,
+    '会话页头不应再占工作台或挂起入口（挂起/继续在协作诊断里）',
+  )
   assert.equal(
     registrations.some((entry) => entry.name === 'conversation.session.header.corner'),
     false,
@@ -328,17 +336,9 @@ function expectWorkbench(registrations: Registration[]): void {
   assert.ok(body !== undefined)
   assert.equal(body.options.key, 'dailyscreen-plugin', '右栏 body 的 key 必须是页签类型 id')
   assert.equal(typeof body.component, 'function')
-
-  const headerEntries = registrations.filter((entry) => entry.name === 'conversation.session.header.utilities')
-  assert.deepEqual(
-    headerEntries.map((entry) => entry.options.id).sort(),
-    ['dailyscreen-hold', 'dailyscreen-workbench'],
-    '会话页头应当同时有工作台入口和挂起入口',
-  )
-  for (const entry of headerEntries) assert.equal(typeof entry.component, 'function')
 }
 
-test('客户端半体在假宿主里注册工作台四条槽位，并随停用交还', async () => {
+test('客户端半体在假宿主里注册工作台三条槽位，并随停用交还', async () => {
   const code = await bundleClient()
 
   // 1) 真实构建产物：必须按宿主约定自注册，并带正确的包名与 apply。
@@ -362,7 +362,7 @@ test('客户端半体在假宿主里注册工作台四条槽位，并随停用�
   assert.equal(shipped.tabTypes[0]?.kind, 'dailyscreen')
   assert.equal(shipped.tabTypes[0]?.keepMounted, true)
   assert.equal(typeof shipped.tabTypes[0]?.title, 'function')
-  assert.equal((shipped.tabTypes[0]?.title as (address: string) => string)(''), 'DailyScreen')
+  assert.equal((shipped.tabTypes[0]?.title as (address: string) => string)(''), 'DailyScreen 工作台')
   assert.ok(
     shipped.injectCalls.some((deps) => deps.includes('sidebarRight') && deps.includes('sidebarRightTabs')),
     '右栏注册必须在 sidebarRight/sidebarRightTabs 的 inject 作用域里',
@@ -389,18 +389,12 @@ test('客户端半体在假宿主里注册工作台四条槽位，并随停用�
   freshModule.apply?.(fresh.context)
   expectWorkbench(fresh.registrations)
 
-  // 纯函数：两面的偏好键互不覆盖；挂起按钮文案映射稳定。
+  // 纯函数：两面的偏好键互不覆盖。
   assert.equal(freshModule.preferenceKey?.('tab', 'main'), 'dailyscreen.workbench.tab')
   assert.equal(freshModule.preferenceKey?.('tab', 'session'), 'dailyscreen.workbench.tab.session')
-  assert.deepEqual({ ...freshModule.holdActionFor?.('held') }, {
-    kind: 'resume', label: '已挂起 · 继续', ariaLabel: 'DailyScreen 继续',
-  })
-  assert.deepEqual({ ...freshModule.holdActionFor?.('none') }, {
-    kind: 'hold', label: '挂起', ariaLabel: 'DailyScreen 挂起',
-  })
 })
 
-test('宿主没有右栏服务时安静降级：主区与页头挂起入口仍在', async () => {
+test('宿主没有右栏服务时安静降级：只保留主区与侧栏', async () => {
   const code = await bundleClient()
   const degraded = createHarness({ rightbar: false })
   degraded.run(
@@ -412,12 +406,9 @@ test('宿主没有右栏服务时安静降级：主区与页头挂起入口仍�
 
   const names = degraded.registrations.map((entry) => entry.name).sort()
   assert.deepEqual(names, [
-    'conversation.session.header.utilities',
     'main',
     'sidebar.panellist',
-  ], '没有右栏服务时只保留主区与不依赖右栏的挂起入口')
-  const hold = degraded.registrations.find((entry) => entry.name === 'conversation.session.header.utilities')
-  assert.equal(hold?.options.id, 'dailyscreen-hold')
+  ], '没有右栏服务时只保留主区与侧栏，右栏页签也不注册')
   assert.equal(degraded.tabTypes.length, 0)
 
   // 引用源与右栏服务无关：没有右栏也应注册并能在停用时交还。

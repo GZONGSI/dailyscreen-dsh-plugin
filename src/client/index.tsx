@@ -1,11 +1,11 @@
 /**
- * DailyScreen 插件 client 半体：侧栏条目、独立主区工作台、会话右栏页签与会话页头入口。
+ * DailyScreen 插件 client 半体：侧栏条目、独立主区工作台与会话右栏页签。
  *
  * 工作台本体在 `workbench.tsx`，独立主区与会话右栏共用它；这里只做宿主挂载：
  * - `sidebar.panellist` 的 DailyScreen 条目打开 `main` 槽里的主工作台（沿用旧行为）。
  * - 宿主提供 `sidebarRight` / `sidebarRightTabs` 时注册右栏页签类型与 body；
- *   服务缺失时安静降级，主区照常。
- * - 会话页头注册「工作台」与「挂起/继续」两个小入口。
+ *   会话内入口就是右栏自身的页签菜单（「DailyScreen 工作台」），服务缺失时安静降级，主区照常。
+ * - 挂起/继续只在工作台「运行与诊断 → 协作诊断」里提供，不占会话页头。
  *
  * @module client
  */
@@ -15,7 +15,6 @@ import * as React from 'react'
 import { installCollaborationClient } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { installReferenceSource, type InputActionsLike } from './reference.tsx'
-import { SessionHoldAction } from './session-panel.tsx'
 import { Workbench, type StartAnalysisOutcome, type WorkbenchHostContext } from './workbench.tsx'
 import type { FileActions } from './wencai-transfer.ts'
 
@@ -112,22 +111,13 @@ export const MAIN_SLOT = 'main'
 /** 宿主右栏页签的 body 槽位。 */
 export const RIGHT_TAB_SLOT = 'sidebar.right.pane.tab'
 
-/** 会话页头的用具槽位（list）。 */
-export const HEADER_SLOT = 'conversation.session.header.utilities'
-
 /** 右栏页签实现 id（也是 body 注册的 key）。 */
 export const WORKBENCH_TAB_ID = 'dailyscreen-plugin'
 
 /** 右栏页签类型；`ctx.sidebarRight.openTab` 用它打开工作台。 */
 export const WORKBENCH_TAB_KIND = 'dailyscreen'
 
-/** 会话页头「工作台」入口的注册 id。 */
-export const HEADER_WORKBENCH_ID = 'dailyscreen-workbench'
-
-/** 会话页头「挂起/继续」入口的注册 id。 */
-export const HEADER_HOLD_ID = 'dailyscreen-hold'
-
-/** 依赖的宿主 client 服务。右栏与页头入口在 `ctx.inject` 里按可用性注册。 */
+/** 依赖的宿主 client 服务。右栏页签在 `ctx.inject` 里按可用性注册。 */
 export const inject = ['slots']
 
 /**
@@ -138,7 +128,6 @@ export { prefillDeliveryDraft } from './collaboration.tsx'
 
 /** 纯函数导出，供 `client-bundle.test.ts` 核对 surface 偏好键与按钮文案映射。 */
 export { preferenceKey } from './preferences.ts'
-export { holdActionFor } from './session-panel.tsx'
 
 // --- 服务查找 -------------------------------------------------------------
 
@@ -163,87 +152,6 @@ function readMounted(sidebarRight: SidebarRightLike): string | null {
   } catch {
     return null
   }
-}
-
-function workbenchShowing(sidebarRight: SidebarRightLike, sessionId: string): boolean {
-  try {
-    if (readMounted(sidebarRight) !== sessionId) return false
-    if (typeof sidebarRight.isExpanded === 'function' && !sidebarRight.isExpanded()) return false
-    const active = typeof sidebarRight.active === 'function' ? sidebarRight.active() : undefined
-    return active === undefined ? true : active.kind === WORKBENCH_TAB_KIND
-  } catch {
-    return false
-  }
-}
-
-// --- 会话页头：打开工作台 ------------------------------------------------
-
-/** 页头按钮的轻量样式：不依赖工作台内部的 `--ds-*` 变量。 */
-const headerButtonStyle: React.CSSProperties = {
-  padding: '3px 10px',
-  borderRadius: 8,
-  border: '1px solid transparent',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-  fontSize: 12,
-  lineHeight: 1.5,
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-}
-
-/**
- * 会话页头的「工作台」按钮。会话右栏服务由 inject 闭包捕获（槽组件拿不到 ctx）。
- * @param props - 宿主注入的 sessionId 与闭包捕获的右栏服务。
- */
-function WorkbenchHeaderAction(props: {
-  sessionId?: string
-  sidebarRight: SidebarRightLike
-}): React.ReactElement | null {
-  const { sessionId, sidebarRight } = props
-  const [pressed, setPressed] = React.useState(false)
-  const [notice, setNotice] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    if (sessionId === undefined) return undefined
-    const sync = (): void => setPressed(workbenchShowing(sidebarRight, sessionId))
-    sync()
-    const mounted = sidebarRight.mounted
-    if (typeof mounted?.subscribe !== 'function') return undefined
-    try {
-      return mounted.subscribe(sync)
-    } catch {
-      return undefined
-    }
-  }, [sidebarRight, sessionId])
-
-  if (sessionId === undefined) return null
-
-  const open = (): void => {
-    try {
-      if (typeof sidebarRight.openTab !== 'function') throw new Error('宿主没有提供 sidebarRight.openTab')
-      sidebarRight.openTab(WORKBENCH_TAB_KIND)
-      setPressed(true)
-      setNotice(null)
-    } catch (cause) {
-      setPressed(false)
-      setNotice(`右栏暂时无法打开：${messageOf(cause)}`)
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      style={headerButtonStyle}
-      className="ds-header-workbench"
-      aria-label="DailyScreen 工作台"
-      aria-pressed={pressed}
-      title={notice ?? '在当前会话右栏打开 DailyScreen 工作台'}
-      onClick={open}
-    >
-      工作台
-    </button>
-  )
 }
 
 // --- 主区页头：新建分析会话 ----------------------------------------------
@@ -389,13 +297,13 @@ function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promi
   if (uiWorkspace === null || (typeof uiWorkspace.connectWorkspace !== 'function' && typeof uiWorkspace.startSession !== 'function')) {
     return {
       ok: false,
-      message: '宿主没有提供工作区服务（uiWorkspace），无法新建分析会话。请先在 DSH 会话列表新建一个会话，再从会话页头点「工作台」进入。',
+      message: '宿主没有提供工作区服务（uiWorkspace），无法新建分析会话。请先在 DSH 会话列表新建一个会话，再从输入框左侧点「DailyScreen 工作台」进入。',
     }
   }
   if (sessions === null || typeof sessions.retain !== 'function') {
     return {
       ok: false,
-      message: '宿主没有提供会话服务（sessions），无法准备分析会话。请先在 DSH 会话列表新建会话，再从会话页头点「工作台」进入。',
+      message: '宿主没有提供会话服务（sessions），无法准备分析会话。请先在 DSH 会话列表新建会话，再从输入框左侧点「DailyScreen 工作台」进入。',
     }
   }
   const workspaceId = typeof uiWorkspace.connectWorkspace === 'function' ? recentWorkspaceId(root) : undefined
@@ -407,7 +315,7 @@ function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promi
         if (typeof sessionId !== 'string' || sessionId === '') {
           return {
             ok: false,
-            message: '宿主没有返回分析会话标识，无法在右栏打开工作台。请从 DSH 会话列表打开新会话，再从会话页头点「工作台」。',
+            message: '宿主没有返回分析会话标识，无法在右栏打开工作台。请从 DSH 会话列表打开新会话，再从输入框左侧点「DailyScreen 工作台」。',
           } satisfies StartAnalysisOutcome
         }
         let reference: SessionReferenceLike | undefined
@@ -458,7 +366,7 @@ function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promi
   }
   return {
     ok: false,
-    message: '宿主没有提供可用的新建会话入口（uiWorkspace.connectWorkspace / startSession）。请在 DSH 会话列表新建会话，再从会话页头点「工作台」。',
+    message: '宿主没有提供可用的新建会话入口（uiWorkspace.connectWorkspace / startSession）。请在 DSH 会话列表新建会话，再从输入框左侧点「DailyScreen 工作台」。',
   }
 }
 
@@ -520,7 +428,8 @@ function WorkbenchTabBody(props: {
 }
 
 /**
- * 安装右栏页签类型、body 与会话页头「工作台」入口；服务形状不满足时什么都不注册。
+ * 安装右栏页签类型与 body（页签菜单即会话内入口）；服务形状不满足时
+ * 什么都不注册（主区照常）。
  */
 function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, host: WorkbenchHostContext): void {
   const sidebarRight = readService(scope, 'sidebarRight') as SidebarRightLike | null
@@ -535,7 +444,7 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
       disposers.push(tabs.register({
         id: WORKBENCH_TAB_ID,
         kind: WORKBENCH_TAB_KIND,
-        title: () => 'DailyScreen',
+        title: () => 'DailyScreen 工作台',
         keepMounted: true,
       }))
     } catch (cause) {
@@ -551,15 +460,6 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
           useTabInfo={props.useTabInfo}
           useSession={props.useSession}
           host={host}
-        />
-      ),
-    )))
-    disposers.push(slots.inject(HEADER_SLOT, () => slots.register(
-      { name: HEADER_SLOT, id: HEADER_WORKBENCH_ID, order: 60 },
-      (props: Record<string, unknown>) => (
-        <WorkbenchHeaderAction
-          sessionId={typeof props.sessionId === 'string' ? props.sessionId : undefined}
-          sidebarRight={sidebarRight}
         />
       ),
     )))
@@ -627,18 +527,7 @@ export function apply(ctx: ClientContext): void {
     'dailyscreen:panel',
   )
 
-  // 会话页头的挂起/继续入口不依赖右栏服务：没有协作路由时按钮自己在运行时安静消失。
-  ctx.effect(
-    () =>
-      ctx.slots.inject(HEADER_SLOT, () =>
-        ctx.slots.register({ name: HEADER_SLOT, id: HEADER_HOLD_ID, order: 61 }, (props: Record<string, unknown>) => (
-          <SessionHoldAction sessionId={typeof props.sessionId === 'string' ? props.sessionId : undefined} />
-        )),
-      ),
-    'dailyscreen:session-hold',
-  )
-
-  // 右栏页签类型、body 与页头「工作台」入口：宿主没有右栏服务时安静降级（主区照常）。
+  // 右栏页签类型、body 与输入工具行入口：宿主没有右栏服务时安静降级（主区照常）。
   if (typeof ctx.inject === 'function') {
     ctx.effect(() => {
       const dispose = ctx.inject!(['sidebarRight', 'sidebarRightTabs'], (scope) => {

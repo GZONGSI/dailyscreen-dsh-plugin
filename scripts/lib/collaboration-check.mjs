@@ -50,7 +50,7 @@ const NEW_SESSION_SELECTOR = 'button[aria-label="新建会话"]'
 const SESSION_ROW_SELECTOR = '[data-row-key="session:<sessionId>"]'
 const COLLAB_DIALOG_SELECTOR = '.dailyscreen-workbench dialog[aria-label="协作"]'
 const TOKEN_PATTERN = /dsi_[0-9a-f]{16}/
-/** 工单 01：会话页头打开右栏工作台的按钮（src/client/session-panel.tsx 的 aria-label）。 */
+/** 工单 01：右栏页签菜单里的工作台条目文本（plugin tab 标题）。 */
 const WORKBENCH_OPEN_ARIA = 'DailyScreen 工作台'
 /** 会话右栏里的工作台根元素；`data-dailyscreen-surface` 由共用壳统一提供。 */
 const SESSION_WORKBENCH_SELECTOR = '[data-dailyscreen-surface="session"].dailyscreen-workbench'
@@ -446,19 +446,39 @@ class NativeUi {
     return ready === true ? 'open' : 'hidden'
   }
 
-  /** 会话页头「工作台」按钮：打开右栏 DailyScreen tab，并等它真的渲染出来。 */
-  async openRightWorkbench() {    const clicked = await this.clickByAria(WORKBENCH_OPEN_ARIA)
-    if (clicked !== 'clicked') {
-      // 兜底：按可见文本找（宿主把 aria-label 放在内层时）。
-      const byText = await this.evaluate(`(() => {
+  /** 会话右栏的页签菜单入口：打开「DailyScreen 工作台」页签并等它渲染出来。 */
+  async openRightWorkbench() {
+    // 先试页签菜单里的条目（宿主把已注册页签类型列在右栏工具菜单）。
+    const menuItem = await this.evaluate(`(() => {
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const trigger = [...document.querySelectorAll('button, [role="button"]')]
+        .find((el) => visible(el) && /更多工具|打开页签|添加页签|页签菜单/.test((el.getAttribute('aria-label') ?? '') + (el.getAttribute('title') ?? '')))
+      if (trigger !== undefined) trigger.click()
+      const item = [...document.querySelectorAll('[role="menuitem"], button, [role="button"]')]
+        .find((el) => visible(el) && ((el.innerText ?? '').trim()) === 'DailyScreen 工作台')
+      if (item === undefined) return trigger === undefined ? 'missing' : 'no-item'
+      item.click()
+      return 'clicked'
+    })()`)
+    if (menuItem === 'no-item') {
+      // 菜单可能稍后才渲染；再等一拍。
+      const late = await poll(() => this.evaluate(`(() => {
         const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-        const button = [...document.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '工作台' && el.closest('[data-conversation-session]') !== null)
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      if (byText !== 'clicked') return clicked
+        const item = [...document.querySelectorAll('[role="menuitem"], button, [role="button"]')]
+          .find((el) => visible(el) && ((el.innerText ?? '').trim()) === 'DailyScreen 工作台')
+        return item === undefined ? null : 'found'
+      })()`), 5_000)
+      if (late === 'found') {
+        await this.evaluate(`(() => {
+          const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+          const item = [...document.querySelectorAll('[role="menuitem"], button, [role="button"]')]
+            .find((el) => visible(el) && ((el.innerText ?? '').trim()) === 'DailyScreen 工作台')
+          item?.click()
+          return 'clicked'
+        })()`)
+      }
     }
+    if (menuItem === 'missing') return menuItem
     const ready = await poll(() => this.evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
       return el !== null && el.getBoundingClientRect().width > 0
@@ -524,7 +544,7 @@ class NativeUi {
     return { state: detailShown === true ? 'opened' : 'no-detail', rowText: opened }
   }
 
-  /** 确认右栏工作台在当前会话可见；切会话回来若被收起，用页头入口重新打开。 */
+  /** 确认右栏工作台在当前会话可见；切会话回来若被收起，用输入工具行入口重新打开。 */
   async ensureRightWorkbench() {
     const open = await this.evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
