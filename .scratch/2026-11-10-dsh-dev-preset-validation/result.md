@@ -61,9 +61,9 @@
 - **新会话实际行为**：预设行已激活，但没有以 `dailyscreen-dev` 身份新建会话，因此 persona 文本、技能目录、工具清单尚未在真实会话里核对。验证方法见下。
 - **PTC 变体**（`dailyscreen-dev-ptc`）：未创建，按交接文档为可选项。
 
-新会话验证消息（C 段探针，可直接发给新会话）：
+当时的新会话验证消息见[归档交接的 C 段](handoff.md#c-在新会话中验证)。
 
-> 请读取 `docs/dsh-development-handoff.md`，只执行 C 的最小检查：核对当前预设身份、读取项目文档、搜索、在验证目录写入并读回小文件、执行环境命令、检查 Cordis 工具与所需 Skills。复用 A 的探针，不开始业务工单；逐项报告实际通过和未通过内容。
+该探针核对当前预设身份、项目文档读取与搜索、小文件写入和读回、环境命令、Cordis 工具与所需 Skills。
 
 其中「Skills」一项要看目录里是否有 `cordis-plugin-development`、`editing-cordis-compositions`、`cordis-composition-reference`；缺这三项说明技能目录表达式回退成了空列表，需要改锚点。
 

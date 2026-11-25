@@ -1,125 +1,81 @@
 # DailyScreen DSH 插件架构
 
-本文记录首轮交付的架构与职责。工单 01 已完成安装与运行验证，业务工作台及后续接入按[首轮规格](../.scratch/2026-11-10-first-release/spec.md)推进。Lite 的路径二继续独立演进。
+本文记录 DailyScreen 的现行基线和 **2026-11-25 已接受的后续设计**。当前运行包仍包含首轮的交付草稿、Research、固定输入快照和结构化成果。现行版本和验证范围见[开发基线](development.md#当前基线2026-11-22)及[首轮工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)。目标接口、交互及验收条件见[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)。Lite 的路径二独立演进。
 
-图表：[完整总图 SVG](architecture/overview.svg) · [业务时序](architecture/workflow.svg) · [worker 生命周期](architecture/lifecycle.svg) · [数据关系](architecture/data.svg)。SVG 可放大查看；下面的 Mermaid 是图表源。
+| 后续决定 | ADR |
+| --- | --- |
+| 显式原生引用绑定单条消息，读取范围与写入授权分别核验 | [ADR 0002](adr/0002-native-page-object-reference.md) |
+| 主区与会话右栏共用工作台，临时查看与持久位置分开，按业务来源回读 | [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) |
+| Core 运行可调整的确定性监控规则，留存和发布结果，支持周期复盘 | [ADR 0004](adr/0004-monitoring-rules-and-publication.md) |
+| 观察关系拥有组内星标和关注理由 | [ADR 0005](adr/0005-observation-group-stars.md) |
+| 分析成果保存为普通工作区文件，Research 退出运行时 | [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md) |
 
 ## 1. 设计结论
 
-**采用 TypeScript DSH 插件、原生 React 工作台、一个持久 Python 领域 worker 和 SQLite。** 把现有业务规则提取为深 Module，去掉 FastAPI、独立应用外壳、旧 SDK 执行链和重复的会话管理。
+**采用 TypeScript DSH 插件、原生 React 工作台、一个持久 Python 领域 worker 和 SQLite。** DSH 管会话、模型、执行、文件和 Skills。DailyScreen 管证券业务事实、行情口径、监控结果、协作授权和业务操作回执。人工操作与 Agent 工具使用同一 Core Interface。
 
-**沿用 Lite 当前数据获取方式，按需提取到 Market Module；保留一个插件自管的 SQLite 文件。** 默认行情链为通达信原始日包＋新浪复权因子，真实历史日换手率、日历和停复牌沿用已使用的对应来源。CNEquity 保留为比较材料，不作为首版依赖或另一套默认数据后端。新增数据需求从 Market 的业务 Interface 使用，来源细节留在内部，不提前建设通用数据平台。
+**例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。周期复盘引用实际采用的监控结果。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
 
-本项目是个人轻量项目的插件化改造。目标是减少自行维护的职责、部署步骤和依赖，而非统一语言或搭建通用平台。基于本地 DSH Web 的公共插件能力开发，同时适配 `deepseek-ai/deepseek-harness` 的官方 Electron 桌面端，两端验收版本见[宿主锁](../host-lock.json)。两端共用领域 Core 和业务视图，宿主差异集中在 Adapter；业务数据仍在宿主机器。远程执行世界和多用户部署不属于首版支持范围。
-
-DSH 拥有会话、模型、执行、聊天和通用工作区；DailyScreen 拥有证券业务事实、业务操作回执、固定证据和成果。工作台与 Agent 使用同一个业务 Interface。Skills 描述分析方法，确定性 Implementation 校验并提交业务动作。
-
-首轮按[完整交付规格](../.scratch/2026-11-10-first-release/spec.md)验收，包含真实行情、Agent 协作和问财一键代码交接。业务规则与主要操作习惯以 Lite 为基准；插件从独立空库开始，旧数据迁移另行处理。2026-11-10裁决保留结构化成果、精确续谈及共享知识/方法版本，计算只固定输入与最终报告，Web 接受一次安装页面助手。详见[冲突复核](../.scratch/2026-11-10-design-conflicts/review.md)。下述切片是实现顺序，不能据此缩减首轮交付范围。
+**使用现有行情来源和独立数据目录。** 默认日线使用通达信原始日包和新浪复权因子。真实历史日换手率、交易日历和停复牌由 Market 的现有来源提供。CNEquity 保留为比较资料。已安装的首轮包与目标设计之间的迁移顺序见[源码复用与实施顺序](#8-源码复用与实施顺序)。
 
 ### 总体架构图
 
-图中外框标明实际运行位置；框内 Module 不等于独立进程或独立软件包。实线是调用或读写，虚线是通知或状态关联。
+下图是后续目标。宿主进程和 Python worker 都运行在本机，Web 浏览器与官方 Electron 使用同一套业务视图。
 
 ```mermaid
 flowchart LR
-  Person[用户]
-  subgraph Browser[界面：Web 浏览器或官方 Electron 渲染进程]
-    Workbench[DailyScreen 工作台<br/>选股 · 导入 · 归类 · 观察 · 数据 · 成果]
-    Chat[DSH 原生会话界面<br/>输入 · 历史 · 过程 · 停止 · Jobs]
-    BrowserAdapter[选股页面 Adapter<br/>Web 页面助手 / Desktop 受管 WebView]
-    Export[选股结果交接 Module<br/>读取完整代码集合 · 选择去向]
-    ImportDraft[导入页草稿<br/>预填股票代码 · 沿用现有导入流程]
+  Person["用户"]
+  subgraph UI["DSH Web 或 Electron 界面"]
+    Shell["共用工作台<br/>独立主区或会话右栏"]
+    Composer["原生会话与文件引用"]
+    Select["问财页面 Adapter<br/>Web 助手 / Desktop 受管 guest"]
   end
-  subgraph Host[DSH Node 进程]
-    Native[DSH 原生能力<br/>Session · Agent · 模型 · 工具 · 工作区]
-    subgraph Plugin[DailyScreen 插件 Host：TypeScript]
-      Web[Workbench Adapter<br/>插件同源路由与上传]
-      Tools[Agent Adapter<br/>领域工具 · Skills · 结果卡片]
-      Collaboration[Collaboration Adapter<br/>显式会话关联 · 对象交付 · 原生控制接线]
-      Client[CoreClient<br/>调用关联 · 进程生命周期 · 错误映射]
-    end
-    Jobs[DSH Jobs<br/>Agent 长操作的展示与取消]
-    Workspace[DSH 工作区与文件能力<br/>普通材料 · 脚本 · 可变草稿]
+  subgraph DSH["DSH Host"]
+    Native["原生 Session · Agent · Skills · 文件"]
+    Web["工作台 Adapter<br/>同源查询、上传、命令"]
+    Agent["Agent Adapter<br/>原生引用、领域工具、回执"]
+    Client["CoreClient<br/>进程管理和错误映射"]
   end
-  subgraph Python[一个 Python 领域 worker]
-    Facade[DailyScreen Core Interface<br/>read · execute · receipt]
-    Import[Import Module<br/>解析 · 识别 · 确认 · 发布]
-    Decisions[Decision Module<br/>归类 · 观察 · 笔记 · 人工浏览]
-    Research[Research Module<br/>统计 · 固定输入 · 结构化成果<br/>领域知识与方法版本]
-    Market[Market Module<br/>行情口径 · 覆盖 · 更新与有限补取]
-    Sources[市场来源 Adapter<br/>按数据能力选择 · 统一返回口径<br/>当前：日包/因子 · 换手率 · 日历/状态]
-    Policy[Collaboration Module<br/>范围快照 · 手动挂起 · 实际写入冲突]
-    Storage[内部 SQLite 与文件 Implementation<br/>事务 · 版本 · 回执 · 发布索引]
+  subgraph Core["一个 Python Core worker"]
+    Interface["Core Interface<br/>read · execute · receipt"]
+    Business["Import · Classification · Observation · Notes"]
+    Market["Market<br/>行情、统计、覆盖"]
+    Monitoring["monitoring<br/>规则、结果、周期复盘"]
+    Collaboration["Collaboration<br/>逐消息依据、授权、挂起、冲突"]
+    Storage[("SQLite · 插件独立数据")]
   end
-  subgraph Disk[插件独立数据目录]
-    DB[(一个 SQLite 文件<br/>业务事实 · 所需行情与因子<br/>知识/方法版本 · 最小协作关联)]
-    Files[文件<br/>导入原件 · 固定数据集 · 结构化成果]
-    MarketCache[市场文件缓存<br/>按版本复用的日包 · 下载暂存]
-  end
-  Provider[外部证券与行情来源]
-  Models[宿主配置的模型提供商]
-  Wencai[问财页面<br/>登录 · 条件选股]
-  CodeFile[股票代码 TXT<br/>每行一个代码]
-  Person --> Workbench
-  Person --> Chat
-  Workbench --> BrowserAdapter
-  BrowserAdapter --> Wencai
-  Workbench -->|获取股票代码| Export
-  BrowserAdapter -.另行验证的结果读取能力.-> Export
-  Export -->|默认：传入导入页| ImportDraft
-  ImportDraft -->|用户提交导入| Web
-  Export -->|可选：下载 TXT| CodeFile
-  CodeFile -->|使用现有导入入口| Workbench
-  Workbench -->|同源请求| Web
-  Chat --> Native
-  Native --> Models
-  Native --> Tools
-  Native <--> Collaboration
+  Workspace["DSH 工作区普通文件"]
+  Provider["证券数据来源"]
+  Person --> Shell
+  Person --> Composer
+  Shell --> Select
+  Select -->|"代码预填导入草稿"| Shell
+  Shell --> Web
+  Shell -->|"附送页面对象引用"| Composer
+  Composer --> Native
+  Native --> Agent
   Native --> Workspace
-  Tools --> Jobs
-  Jobs -->|启动或观察领域操作| Client
-  Tools --> Client
   Web --> Client
-  Collaboration --> Client
-  Client <-->|受管 stdio JSONL| Facade
-  Facade --> Import
-  Facade --> Decisions
-  Facade --> Research
-  Facade --> Market
-  Facade --> Policy
-  Policy --> Decisions
-  Import --> Storage
-  Decisions --> Storage
-  Research --> Storage
+  Agent --> Client
+  Client <-->|受管 JSONL| Interface
+  Interface --> Business
+  Interface --> Monitoring
+  Interface --> Market
+  Interface --> Collaboration
+  Market --> Provider
+  Monitoring -->|"已提交数据与覆盖"| Market
+  Monitoring -->|"按需取证券范围"| Business
+  Business --> Storage
   Market --> Storage
-  Policy --> Storage
-  Storage --> DB
-  Storage --> Files
-  Research -->|读取业务所需规范序列| Market
-  Market --> Sources
-  Sources --> Provider
-  Sources -->|按版本复用下载| MarketCache
-  Market -.进度与完成通知.-> Client
-  Web -.读取最新投影.-> Workbench
-  Tools -.业务结果与固定引用.-> Chat
-  Workspace -->|读取材料并显式采用| Web
-  classDef browser fill:#eaf3ff,stroke:#7397bf,color:#16314e
-  classDef host fill:#e6f5f0,stroke:#609e8c,color:#173e34
-  classDef core fill:#fff2df,stroke:#c49b5b,color:#513b1a
-  classDef disk fill:#f0eafa,stroke:#9a82ba,color:#3d2a57
-  class Workbench,Chat,BrowserAdapter,Export,ImportDraft browser
-  class Native,Web,Tools,Collaboration,Client,Jobs,Workspace host
-  class Facade,Import,Decisions,Research,Market,Sources,Policy,Storage core
-  class DB,Files,MarketCache disk
+  Monitoring --> Storage
+  Collaboration --> Storage
 ```
-
-基础运行是一个已有 DSH Node 进程加一个 Python worker；采集时可能临时增加子进程。Python worker 不监听端口。工作台没有独立 Web 服务或生产开发服务器。
 
 ## 2. 技术栈重选
 
 ### 候选 A：裁剪 Python Core，最小 Interface
 
-业务规则和事务继续集中在 Python，TypeScript 只做宿主和浏览器接入。代价是 Python 准备及一条进程通信链；收益是已有导入、去重、行情覆盖和恢复语义可以直接复用。这是首版推荐方案。
+业务规则和事务继续集中在 Python，TypeScript 只做宿主和浏览器接入。代价是 Python 准备及一条进程通信链；收益是已有导入、去重、行情覆盖和恢复语义可以直接复用。这是现行方案。
 
 ### 候选 B：全部业务迁到 TypeScript
 
@@ -142,41 +98,31 @@ Seam 可以放在规范化证券、行情和计算输入处，Python 不写业�
 
 ### 选定栈与版本策略
 
-| 位置 | 选择 | 原因与限制 |
-| --- | --- | --- |
-| 宿主 | 官方 DSH Web＋官方 Electron Desktop，版本见[宿主锁](../host-lock.json) | 使用官方发行版；两端分别验证，不以社区桌面壳代替验收，不自带宿主安装/升级管理器 |
-| Host | TypeScript、宿主提供的 Node 兼容运行时、Cordis 公共扩展 | Web 以 Node 24 为基线；Desktop 使用其自带运行时，不额外打包 Electron 或独立 Node |
-| 工作台 | TypeScript＋宿主提供的 React | 本机 DSH renderer 声明 React `^18.2.0`，不能原封搬入 Lite 的 React 19；React/ReactDOM 使用宿主共享实例 |
-| 界面状态 | React 本地状态＋复用 TanStack Query 5 的业务查询 | 服务端投影为事实；查询缓存只负责展示，写后刷新；不再加全局状态框架 |
-| 样式 | 插件范围内的 CSS，采用 Lite 的语义色和工作区布局 | 跟随宿主明暗主题，仅在工作台内应用 Lite 的布局与样式 |
-| 图表 | 按页面加载 Lightweight Charts；确需统计图时保留 ECharts | 复用现有配置和数据口径；首次打开导入页不加载整套图表 |
-| 构建 | 单个 npm 包；TypeScript 检查＋esbuild Host/Client 构建 | 不建立 monorepo；浏览器输出遵循锁定宿主的模块加载协议，外置宿主 React/DSH 包 |
-| Python | 3.14 系列，首个候选 3.14.6 | Lite 的 pyproject 和本机环境已使用该系列；不为追求旧版普及度另引入一轮兼容移植 |
-| 存储 | Python sqlite3＋固定文件；一个插件独立数据库 | 保存业务事实、所需行情/因子和覆盖；不部署数据库服务或另建数据湖 |
-| 基础 Python 依赖 | 标准库（XLSX 用 `zipfile` + `xml` 读取，不引入 openpyxl）；行情切片实际用到的来源依赖随工单 03 单独锁定 | 离线业务不要求联网安装依赖；不自行运行 FastAPI 后端 |
-| 证券数据依赖 | 插件 `market` extra 安装提取后确实使用的来源依赖 | 沿用现有日包/因子、换手率、日历/状态来源；AKShare 等按实际调用锁定，不照搬旧完整依赖表 |
-| 测试 | pytest、Node 内置测试、Playwright＋实际官方 Desktop | 领域、少量接线、两端打包后纵向流程；真实 WebView 行为不能只由 Chromium iframe 测试代替 |
+| 位置 | 选择与基线 |
+| --- | --- |
+| 宿主 | 官方 DSH Web 和官方 Electron，验收版本见 [宿主锁](../host-lock.json)。Host 通过 Cordis 公开扩展接入，Electron 使用自身运行时。 |
+| 构建 | 单个 npm 包，TypeScript 检查和 esbuild 构建 Host/Client。插件 Node 范围以 [package.json](../package.json) 为准，官方 Web CLI 的开发运行基线见 [开发说明](development.md)。 |
+| 工作台 | TypeScript、宿主共享 React、插件范围内 CSS、React 本地状态和业务查询。现行行情图表使用 Lightweight Charts。 |
+| Python | 最低 3.11，开发与验收使用的解释器见 [开发基线](development.md)。随包提供 Python 源码，通过 `PYTHONPATH` 启动。当前实现（含行情来源）使用 Python 标准库。 |
+| 存储 | Python `sqlite3` 和插件独立数据目录。普通分析成果、知识文件和 Skills 由 DSH 工作区承载。 |
+| 测试 | Node 内置测试、Python `unittest`、打包后的 Web 和官方 Electron 验证。真实窗口行为使用对应宿主取证。 |
 
-版本号是设计起点，不是兼容验收结果。实施时为 Python 与 Node 分别提交依赖锁；不直接照搬旧 requirements 的全部依赖。来源所需的 AKShare/pandas 等随 market 能力准备，基础离线业务仍可独立使用；不默认安装 CNEquity 或其数据湖依赖。DSH/Cordis/React 按已验证的 peer 范围声明，开发依赖精确锁定；不跟随主分支同时兼容多条预发行线。
-
-旧 FastAPI 应用、独立 HTTP 后端、python-multipart、harness Python SDK/runtime-bin，以及旧反向代理执行链退出；不另建 MCP 数据进程。生产工作台直接注册 DSH 原生界面，Vite 独立 SPA 入口、承载旧整套应用的 iframe、双窗口壳和独立模式切换退出。问财等外部页面的浏览器承载单独处理。
+现行 **TypeScript Host + Python Core** 保留首轮已经落地的导入、归类、行情与 SQLite 事务。通用文件、模型运行和开放式计算使用宿主能力。问财页面保留独立的 Web 助手与桌面 guest Adapter。
 
 ### 数据获取与轻量存储
 
-SQLite 是嵌入 worker 的存储 Implementation，不是另一个常驻服务；用户不需要安装、配置或管理数据库。插件首次使用时自动创建独立文件，随真实 schema 变化升级，业务仍通过同一 Core Interface 访问。一个文件同时容纳业务表和所需市场数据，不再增加数据库种类、连接池或通用 Repository 框架。
+SQLite 嵌入 Core worker。每个插件数据目录有一个独立数据库，业务记录、必要的行情和监控数据通过 Core Interface 读写。库在第一次运行时准备，后续使用对应的 schema 迁移。
 
-- **采集沿用当前生产链。** 日线使用通达信原始日包＋新浪因子；真实历史日换手率采用腾讯及现有东财备源；日历与停复牌按已使用来源提取。默认原始行情链不因失败就自动切换到整套旧逐股行情链，不把未使用的历史装配一起迁入。
-- **Market 拥有统一业务口径。** 原始数据、因子覆盖、前复权锚点、单位、目标交易日和有限补取集中处理。以后增加数据时，先满足实际业务查询，再补内部来源；不要求工作台或 Agent 学习每个供应商。
-- **持久化范围按业务需要确定。** 已导入、候选、观察和显式研究涉及的证券保存所需历史，不默认把日包里的全市场历史全部灌库，也不为减小体积截断统计必需区间。下载全市场日包和全市场落库是两件事；前者的网络、解压和磁盘成本必须单独测量。
-- **事实、可再获取数据与证据分清用途。** 归类、笔记、导入来源等业务事实可靠保存；可重新获取的下载包、临时文件和普通市场缓存可按需要清理。研究已采用的数据固定成快照，不能被缓存清理改变。
+- **行情来源。** 日线使用通达信原始日包和新浪复权因子。真实历史日换手率使用腾讯，东方财富作为备源。交易日历及停复牌采用现有来源。来源的原始 HTTP 读取使用 Python 标准库。
+- **统一口径。** Market 拥有复权锚点、单位、目标交易日、数据覆盖和有限补取。工作台、Agent 和 `monitoring` 使用 Market 提供的业务数据。
+- **落库范围。** 已导入、候选和观察涉及的证券保存业务需要的历史。日包可覆盖全市场，逐股数据按业务范围落库，统计查询保留所需区间。下载、解压与落库成本分别衡量。
+- **留存。** 归类、笔记、来源和业务操作回执保存在独立库。监控留存实际触发依据和复盘采用的结果。可重新获取的日包缓存和临时文件按用途清理。
 
-更新由插件现有生命周期和计划触发，网络请求、解析和计算放在数据库写事务之外，完成后短事务发布；不为每个 Session 重复更新同一数据。按版本复用日包，不保留每轮完整下载副本。持续新增数据仍有来源兼容成本，SQLite 不解决上游稳定性问题，但也不要求因此引入整套数据平台。
-
-数据库保留必要索引、真实 schema 迁移与简单备份/恢复能力即可；在线备份使用 SQLite backup API 取得一致副本，固定成果与证据文件一并保存。首版不建设数据库运维后台、自动调优或多库同步。实际安装体积、数据增长和更新峰值在提取后测量，不预先声称已达到轻量指标。
+网络采集、下载和解析放在数据库写事务之外，数据经过短事务发布。宿主与 worker 生命周期见 [`5](#5-进程协议与长操作)，备份、工作区文件与旧研究资料见 [`6](#6-数据与成果)。
 
 ### 可替换数据来源的最小 Interface
 
-工作台、Agent 和统计通过 Market 的业务 Interface 使用数据；供应商变化集中在 Market 内部的来源 Seam。这里需要统一 Interface，但只覆盖当前实际数据能力。生产来源与固定样本形成可验证的两个 Adapter；Tushare Pro、东财、通达信其他接口或 Wind 等在实际接入时新增 Adapter，不提前生成空实现或搭建数据源插件市场。
+工作台、Agent 和监控通过 Market 的业务 Interface 使用数据。供应商变化集中在 Market 内部的来源 Seam。这里需要统一 Interface，但只覆盖当前实际数据能力。生产来源与固定样本形成可验证的两个 Adapter；Tushare Pro、东财、通达信其他接口或 Wind 等在实际接入时新增 Adapter，不提前生成空实现或搭建数据源插件市场。
 
 按数据能力选择来源，不设置必须包办所有数据的全局供应商。当前日线来源可以是通达信日包＋新浪因子的组合，换手率仍使用腾讯/东财；以后可以只将日线换成 Tushare，其他来源保持各自配置。装配处用简单显式映射选择已实现的 Adapter，不加入动态发现、通用路由引擎或自动竞价选源。
 
@@ -192,88 +138,47 @@ SQLite 是嵌入 worker 的存储 Implementation，不是另一个常驻服务�
 
 复权因子的数值公式、方向和归一化也属于契约，不能只把不同来源的字段改成同名。Adapter 将已验证兼容的原始行情与因子交给 Market；不满足该口径的来源不宣称支持该能力。供应商只返回数据，不直接写业务库；Market 统一校验覆盖并发布到现有 SQLite 表，不按供应商复制一套候选、观察或行情业务结构。
 
-更换已实现来源可以集中改配置；接入全新来源仍需编写 Adapter 并核对实际权限、覆盖和口径。切换时对受影响的行情缓存做重叠区间核对，必要时重取所需历史，不直接拼接不同复权口径的序列；已固定研究快照保持原引用。使用同一批样本验证各 Adapter 的单位、复权、缺失和来源，再做少量真实联网核对；沿用已明确的备源策略，不扩建自动混合任意供应商的数据系统。
+更换已实现来源可以集中改配置；接入全新来源仍需编写 Adapter 并核对实际权限、覆盖和口径。切换时对受影响的行情缓存做重叠区间核对，必要时重取所需历史，不直接拼接不同复权口径的序列。已发布的监控结果保留当时采用的依据。使用同一批样本验证各 Adapter 的单位、复权、缺失和来源，再做少量真实联网核对；沿用已明确的备源策略，不扩建自动混合任意供应商的数据系统。
 
 ## 3. 能力归属与 Module
 
-| 能力 | 唯一拥有者 | 路径三处理 |
-| --- | --- | --- |
-| Session、历史、模型/密钥、Agent loop、输入队列、通用工具与审批 | DSH | 复用原生能力，不另建聊天或任务系统 |
-| 会话名称、归档、普通停止、子代理执行、Jobs 展示 | DSH | 插件只接自己的会话；按原生状态显示实际结果 |
-| 证券身份、来源与导入确认、每日入选、归类、观察、笔记 | Python Core | 提取业务 Module，人工与 Agent 共用规则 |
-| 浏览路径、筛选、观察工作位置 | Python Core | 显式人工导航命令持久化；Agent 读写不隐式推进页面 |
-| 市场数据采集、来源适配、增量与发布 | Market Module 的内部来源 Adapter | 提取当前实际使用的采集链，按版本复用日包、按业务范围落库 |
-| 业务数据口径、所需覆盖、目标日、停复牌采用、更新轮次 | Market Module | 消费已发布数据与质量说明；Jobs 不替代业务判断 |
-| 数据快照、来源引用、结构化成果版本、精确选区及索引 | Research Module | 保留稳定引用与版本比较；普通草稿放 DSH 工作区 |
-| 共享领域知识、方法版本与采用事实 | Research Module 的内部知识 Implementation | 保留来源、案例、适用范围、修订/停用；经宿主 Skills 接入 |
-| DailyScreen 会话关联、输入采用的对象/授权快照、手动挂起、写入冲突 | Collaboration Module＋原生 Adapter | 只保存 DSH 没有的领域事实；不复制会话正文和完整执行状态机 |
-| 领域分析方法 | 插件 Skills | 使用领域工具与原生通用工具；不在提示词里实现事务规则 |
-| 工作台外层布局、聊天输入区、宿主设置 | DSH | 插件贡献自己的入口、面板和必要结果卡片 |
-| 全市场条件选股 | 问财 | 用户在原网页完成选股，插件只接收股票代码列表 |
-| 当前筛选结果的代码交接 | 选股结果交接 Module＋浏览器 Adapter | 默认传入导入页，也可下载 TXT；两种去向复用同一代码集合 |
+下表描述五项 ADR 落地后的职责。界面通过 Host Adapter 调用 Core，Agent 通过原生工具调用同样的业务能力。普通工作区操作使用 DSH 的文件、执行与 Skills 接口。
 
-### Module 的 Interface 与深度
+| Module 或能力 | Interface 与职责 |
+| --- | --- |
+| DSH | Session、会话历史、模型、输入队列、审批、子代理、Jobs、工作区文件和 Skills。拥有右栏布局及原生输入组件。 |
+| 工作台 | 复用业务页面，管理当前页面、临时详情和返回位置。按各业务 Module 的变化依据回读。 |
+| Import | 提交与确认来源、读取批次和业务操作回执。统一处理 CSV、XLSX 和文本解析、证券识别、逐来源恢复、同日去重。 |
+| Classification | 候选列表与详情、版本化归类与显式导航。管理每日入选、状态转换、处理记录及持久候选位置。 |
+| Observation 与 Notes | 读取观察组、持久观察位置和笔记，保存观察关系与组内星标。各组内的星标与关注理由按实际关系保存。 |
+| Market | 采集并发布规范行情，提供范围读取、区间统计、交易日历、停复牌、覆盖与轮次状态。内部来源 Adapter 统一供应商口径。 |
+| `monitoring` | 评估确定性规则，管理规则版本、触发依据、结果留存、发布与按周期复盘。按需从业务查询取得对象范围，从 Market 取得已提交的数据。 |
+| Collaboration | 保存原生会话关联、逐消息读取依据、明确写入委派、持久挂起与冲突裁决。Host Adapter 提供可信调用身份并同步宿主状态。 |
+| 选股结果交接 | 取得当前完整股票代码，送入导入草稿或输出 TXT。Web 和 Desktop 的页面承载及读取差异留在浏览器 Adapter。 |
+| 成果文件、知识库 | 在 DSH 工作区保存、查找和引用。DailyScreen 提供正式成果的对象与必要元数据，原生会话组织正文及生成文件。 |
 
-| Module | 调用者学习的 Interface | Implementation 隐藏的复杂性 |
-| --- | --- | --- |
-| Import | 提交来源、处理歧义/确认、读取批次与回执 | CSV/XLSX/文本/链接解析，证券识别，日期固定，逐来源恢复，同日合并 |
-| Decision | 读取候选、执行版本化决定、人工导航 | 候选状态、观察关系、组版本、笔记版本、浏览路径与事务回执 |
-| Market | 请求更新、查询覆盖/进度、读取规范序列 | 日包/因子与来源适配、单位/复权口径、所需覆盖、真实换手率及更新协调 |
-| Research | 查询统计、固定输入、采用/读取/选择成果、采用/修订领域知识 | 输入口径、覆盖、结构化成果与精确引用、知识/方法版本、文件发布与索引恢复 |
-| Collaboration | 关联 Session、固定输入上下文、控制/裁决领域动作 | 原生 ID 关联、范围继承、挂起标记、真实冲突与实际执行结果 |
+Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, actor, command })` 和 `receipt(requestId)`。以 [现行协议](../src/contracts/protocol.ts) 为传输基线，具体查询和命令由各 Module 声明。以下列出现用入口与后续新增能力。
 
-这些是一个 Python 包中的逻辑 Module，不是五个后端。Core 的装配函数只构造实际需要的对象。SQLite、时钟和供应商在内部接入；不为每张表创建 Repository port，不做依赖注入容器或可替换数据库平台。
-
-### 外部 Interface 草图
-
-以下类型说明契约形状，尚不是已发布的 SDK。具体查询按业务 Module 分文件定义，响应保留查询与返回值的类型对应。
-
-```ts
-type QueryMap = {
-  'candidate.read': { input: { candidateId: string }; output: CandidateView }
-  'observation.sheet': { input: ObservationFilter; output: ObservationSheet }
-  'import.read': { input: { requestId: string }; output: ImportView }
-  'market.status': { input: MarketScope; output: CoverageView }
-  'research.snapshot': { input: { snapshotId: string }; output: SnapshotView }
-}
-
-type Command =
-  | { kind: 'import.submit'; sources: ImportSourceRef[] }
-  | { kind: 'import.resolve'; batchId: string; choice: ImportChoice }
-  | { kind: 'decision.apply'; items: VersionedDecision[] }
-  | { kind: 'note.write'; change: VersionedNoteChange }
-  | { kind: 'navigation.move'; move: HumanNavigation }
-  | { kind: 'market.refresh'; scope: MarketScope }
-  | { kind: 'research.capture'; selection: SnapshotSelection }
-  | { kind: 'artifact.adopt'; draftRef: string; evidenceRefs: string[] }
-
-type Actor =
-  | { kind: 'human' }
-  | { kind: 'agent'; sessionId: string; callId: string; inputContextId: string }
-
-interface DailyScreenCore {
-  read<K extends keyof QueryMap>(kind: K, input: QueryMap[K]['input']):
-    Promise<QueryMap[K]['output']>
-  execute(request: { requestId: string; actor: Actor; command: Command }):
-    Promise<DomainReceipt>
-  receipt(requestId: string): Promise<DomainReceipt | null>
-}
-```
-
-`Actor` 由可信的 Host Adapter 填入，不由模型参数或浏览器 JSON 自报。Agent 不获得 `navigation.move`。上传先转换为插件管理的来源引用，Core 不把浏览器给出的任意主机路径当成来源权限。此处是必要接线约束，不另建通用权限平台。
+| 用途 | Interface |
+| --- | --- |
+| 临时打开证券 | 现有 `candidate.detail(candidateId)` 查询。工作台保存返回点。 |
+| 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
+| 组内星标 | 目标命令 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本。 |
+| Agent 行情读取 | 目标接口从本条输入所允许的证券范围读取 Market 日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权和来源，完整序列按需要分页。 |
+| 监控与复盘 | 目标接口支持按需评估、版本化调整规则、查询已发布结果及按所采用的结果发布周期复盘。具体线协议随实现确定。 |
+| 普通成果文件 | 保存入口准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限链路落盘并返回实际路径。 |
 
 ### 所有调用者共用的规则
 
-1. 先读对象及版本，再提交修改；版本冲突返回 `state_conflict`，不静默覆盖人工操作。
-2. 同 `requestId`、同内容返回已保存结果；同身份不同内容返回 `request_conflict`。请求指纹由 Core 按规范内容计算。
-3. 短业务写入与回执同一事务提交。批量决定的预期业务失败逐项返回；非预期异常回滚整批。
-4. 导入保留逐来源提交/恢复；`accepted`、请求已完成、等待确认、来源已发布及真实零结果分别表达。跨午夜重试沿用首次受理的北京时间导入日。
-5. 来源获取和耗时计算在 SQLite 写事务之外。更新请求返回已登记的业务操作 ID；采集结束与数据完整是两回事。
-6. 传输断开只代表结果未知。读取回执后，用原身份补缺或重试，不能换身份盲目重复写入。
-7. 纯读取不改浏览位置。Agent 归类改变业务事实，但人工何时导航由独立动作决定。
-8. 冲突、待确认、未准备、缺数据是可解释的业务结果；传输/worker 故障才作为基础设施异常。回执要给出实际结果和下一步。
+1. `Actor` 由 Host Adapter 根据真实人工请求或 Agent 工具执行上下文填入。业务范围、组权限与规则调整权限由 Core 校验。
+2. 先读取对象及版本再提交修改。过期版本返回 `state-conflict`，界面或工具明确提示重新读取。
+3. 同 `requestId`、同业务内容返回已保存结果。相同身份提交不同内容返回 `request-conflict`。短写入和业务操作回执同事务提交。
+4. 导入逐来源记录受理、确认、发布与恢复结果。跨午夜重试采用首次受理的北京时间导入日。批量归类的预期业务失败逐项返回，非预期异常回滚整批。
+5. 网络采集与耗时计算在 SQLite 写事务之外完成。行情轮次受理、逐股发布及覆盖分别表达。
+6. 传输断开时，按原 `requestId` 查回执或重试。回执说明实际结果和下一步。
+7. 打开详情和回读采用只读查询。人工需要推进持久位置时调用显式导航命令。Agent 的业务事实变更通过回读反映在工作台。
 
-例如，用户和 Agent 都先读取候选，再提交带 `expected` 和组元数据版本的 `observe` 决定。股票进入观察组、候选处理历史和回执由同一个 Implementation 写入。工作台刷新最新工作表，Agent 得到相同业务结果，无需各自拼装状态。
+组内星标随 `(groupId, securityId)` 观察关系生效。`observation.star.set` 在同一事务校验当前关系和原组版本、保存标记、推进组版本并记变更前后的星标与理由。Agent 委派要覆盖实际目标组内的该证券。已有观察关系以普通观察迁移，移出后重新加入是一条新的观察关系，迟到请求仍须通过原版本校验。见 [ADR 0005](adr/0005-observation-group-stars.md)。
 
 ## 4. DSH 接入与协作语义
 
@@ -308,88 +213,72 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 ### 工作台与领域工具
 
-工作台采用宿主公开的 Slot/面板接入，保留选股、导入、归类、观察组、个股详情、数据中心与成果入口。DSH 原生会话区始终负责聊天；插件不接管整个 shell、默认首页或其他插件布局。CSS 和路由位于插件自己的命名空间 `/dailyscreen/`。
+独立主区和 DSH 原生会话右栏共用工作台。独立主区支持无活动会话时直接办理业务。右栏 Adapter 在原生会话中提供 Session 和页签身份，使用宿主的并排、折叠和全屏呈现。当前包的工作台注册在 `main`，右栏接入属于 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) 的后续改造。
 
-Web 与 Electron 复用同一套业务工作台。以首轮规格指定的 Lite 前端为参照，优先提取业务组件及其交互逻辑，保留导航、列表与详情的关系、操作顺序、键鼠行为和状态反馈。组件使用宿主共享 React，样式适配 DSH 主题与面板宽度，旧业务请求换接插件同源接口。窄面板可先显示列表、再打开详情，返回时恢复原位置。
+工作台复用问财、导入、候选归类、观察组、个股详情和数据中心。监控结果及周期复盘可以和候选待办同屏显示，两者各自通过所属 Module 查询。查看提示或业务操作回执中的对象时，工作台按 ID 读取详情并保存返回位置。从某只股票继续归类或定位观察对象时，由显式导航命令保存持久业务位置。
 
-导入、候选归类、观察组各有直达入口。工作台内搜索、候选和观察按同一身份定位证券，候选卡与观察详情共用来源、处理历史、笔记和行情，入口决定可用动作。列表返回摘要，选中证券后读取详情。候选浏览路径与观察组位置独立保存，跨工作区操作显式指定目标，普通查询保持位置。
+候选与观察根据业务操作回执版本回读。行情根据 Market 的更新状态回读，监控和周期复盘根据 `monitoring` 的发布状态回读。自动行情可以在无新业务操作回执时发布。各视图读回当前事实和覆盖，挂起恢复由 Host 生命周期触发。
 
-工作台的批量归类复用逐股决定的 Core 规则和回执。需要自动前进的人工决定保存后，Client 发起独立导航动作。切换失败可单独重试，Agent 写入和后台更新仅刷新业务事实。数据中心和个股详情共用 Market 的更新与覆盖结果。新证券发布后也通过同一更新通道后台补取。
+浏览器通过插件同源入口调用 Core，上传转换为插件管理的来源引用。Host 使用宿主认可的相对入口，并按宿主认证规则处理请求。Agent 工具按业务意图暴露少量查询和命令，通过已关联会话的作用域或公开条件注册。计划把日线、换手率、覆盖和统计接到 Market 的只读入口，监控查询与规则调整经 `monitoring`。通用文件、外部资料查询、开放式计算和 Skills 走 DSH 现有能力。
 
-浏览器通过同源路由访问 Core。Host 路由只处理展示所需的上传、查询和命令，不暴露通用 Python 对象代理。浏览器写入遵循宿主的认证、Origin 与请求校验规则，上传和文件读取有合理限额与目录约束；首版不另建账号、RBAC、密钥保险库或远程网络防护体系。
+#### 日常交互
 
-Agent 工具按业务意图提供少量入口：`dailyscreen_import`、`dailyscreen_read`、`dailyscreen_decide`、`dailyscreen_note`、`dailyscreen_market`、`dailyscreen_research`、`dailyscreen_artifact`、`dailyscreen_knowledge`。工具可以按只读/写入能力拆分配置；通用文件、历史和任意执行使用宿主，领域知识保留窄采用/修订 Interface，不复制旧 `project_*` 整套目录。通过 `agent.ctx` 或公开条件注册限定到已关联会话，不能在应用根注册后假定普通 Session 看不到它们。实际 JSON 参数有明确 Schema，返回结构化结果，Skills 负责教 Agent 如何组合使用。
-
-用户明确委派后，Agent 可在固定的指定范围内直接写入业务数据，正常范围内的每次写入不重复确认；歧义或冲突交给用户处理，宿主原有审批继续生效。会话关联或草稿交付本身不扩大写入范围。
-
-普通脚本和开放式计算使用宿主现有执行能力；Research 固定输入快照与最终报告。首轮不建立完整计算代码、运行参数、环境及执行输出的归档链，也不承诺恢复当时计算或重跑得到相同结果；输入采用的业务查询参数和统计口径继续保存，固定输入及引用不等于已验证报告计算。领域 worker 不执行 Agent 提供的任意代码。这项相对于 Lite 的主动裁剪见 [ADR 0001](adr/0001-input-and-report-evidence.md)。
-
-成果继续采用同一套结构化正文、论断、图表与数据引用，保留版本比较，以及选中某版图表、论断或数据行精确续谈。采用时校验结构、引用归属与版本；已采用的图表数据及选区身份随成果固定，后续脚本和工作区变化不能改变旧版内容。此处不恢复旧分析方案编辑器，也不把引用有效当作计算正确的证明。
-
-共享领域知识与方法保留创建、修订、停用、适用条件、来源/案例和 AI 判断身份；采用内容绑定实际版本，后续修订不改旧成果的依据。Core 管理这些领域版本与采用事实，方法通过宿主公开 Skills Interface 提供；不平行维护宿主通用插件管理或全量文件检索平台。首轮具体读写契约和宿主方法可见性随接线验证。
+- **进入工作台。** 候选和监控并列。再次打开工作台时恢复上次的位置。进入监控时默认查看最近一个已评估交易日的新增提示。独立主区可办理业务，边看边聊先采用 DSH 原生会话与右栏并排。全屏悬浮对话留作后续体验验证。
+- **查看监控提示。** 点开提示后，它仍留在该评估日的列表。列表为空时注明评估交易日，并区分本次没有新增命中和行情覆盖不足。需要后续关注时，可通过加星或归类记录决定。
+- **进入会话。** 在会话右栏时使用当前会话。从独立主区可以新建 DSH 分析会话。继续旧会话时，从 DSH 会话列表选中后在右栏引用对象。独立主区切到会话时能否一步附上引用，在锁定版 Web 和官方 Electron 分别验证。
+- **带着对象发问。** 从监控提示点「和 AI 讨论」时，输入框显示可移除的引用，带上证券及本次命中的依据。从普通个股详情发问时默认引用证券。用户自行撰写和发送问题。
+- **调整观察关系。** 个股详情显示所在的观察组及各组的星标。已在组内时可对指定组加星，尚未入组时可选择组并在加入时勾选加星。操作结束后留在详情，主动返回时恢复原列表的位置和筛选。
+- **周期复盘。** 从监控选择交易日范围，可按观察组、个股或规则筛选。从个股或观察组进入复盘时预填该对象。选好条件即可浏览，点击「留存本次复盘」后固定当时采用的结果。
+- **找回分析。** 成果文件从原会话或 DSH 工作区找回，可在新会话引用。按个股查找历史文件的需求留待实际使用验证。
 
 ### 显式会话关联
 
-“交给会话”先取得或创建一个明确的原生 Session ID，保存关联及固定对象引用，再向该会话草稿/输入区交付；正常发送动作继续归原生输入机制。不能用“下一个创建的 Session”这一宿主全局临时标记抢占归属。并行开两个会话时，各自关联必须准确。
+日常读取采用**显式原生页面对象引用**。插入引用时确定证券身份及采用条件，保存会话内可复用的只读引用。DSH 原生发送携带该引用，Host 取得实际消息 ID 后，使用 `(session_id, native_message_id)` 在 `collab_inputs` 中幂等绑定。浏览和筛选变化作用于之后选取的引用。队列中已绑定消息可编辑正文，改换引用时取消原消息后重新发送。见 [ADR 0002](adr/0002-native-page-object-reference.md)。
 
-只有显式关联的 Session 才获得 DailyScreen 身份、对象上下文和领域策略。普通 Session 不自动变成项目任务，插件也不安装宿主级模型并发限制。正式委派子代理从已关联父会话取得限定范围，并记录实际执行者；不能凭一个任意 Session ID 自行扩大范围。
+`agent/inbox/inserted` 是持久化入队后的通知，`agent/pre-step` 是可等待的执行前校验。Host 按消息保存当前领取的输入依据，并在执行前核验。只有一个页面对象引用时，读取工具可以默认使用。多个不同引用同时进入一步时，`dailyscreen_read` 通过本次已领取输入中的 `contextRef` 明确选择。入队前序列化失败保留草稿，入队后只读引用绑定失败以 `context-unavailable` 提示，原生会话可继续。锁定版采用公开的显式原生引用，旧包的交付草稿接线用于明确写入委派及现行兼容。
 
-### 现有重要语义怎样保留
+页面对象引用提供读取依据，写入由明确委派授权。Host 提供真实 Session、输入与工具调用身份，Core 核验该条输入的授权和实际写入范围。组内星标核验观察组与证券，监控规则调整核验单独授予的规则管理范围。旧输入的授权在后续消息中重新判定，子会话继承时校验父输入的实际授权和范围。
 
-| 现有语义 | 路径三的最小实现 |
-| --- | --- |
-| 输入受理时固定配置/对象范围 | 在原生输入受理的 seam 上保存 `nativeMessageId → inputContextId`，其中只有领域范围、授权快照、已采用引用和必要关联；不复制输入正文/完整历史 |
-| 手动暂停/停止后持久挂起 | 原生取消/暂停负责执行；领域侧保留 `held`，阻止后续项目输入领取和领域写入，显式继续才解除；刷新与重启不解除 |
-| 权限和范围冻结 | 项目写入采用该输入的固定上下文；后续设置变化不扩大已受理输入的权限。宿主原生审批仍独立生效 |
-| 正式委派范围与额度 | 子代理权限取父输入范围的子集；需要保留的领域工具额度/截止按父输入关联结算，不再实现宿主全局模型调度器 |
-| 人机冲突裁决 | 只对已领取且尚未完成的同对象写入建立冲突；人工请求保存精确内容。保留“Agent 优先继续 / 人工优先暂停”，在实际回执结算后重校验，不回滚已提交事实 |
-| 队列、历史、问题及任务归档 | 原生记录为权威；只存业务采用/控制结果，展示从原生投影读取。跳过问题不等于授权 |
+### 挂起、冲突与协作总览
 
-Collaboration 是本项目最容易重新变重的部分。它只保留以上确有业务含义的事实，数据模型直接引用原生 ID，逐项从旧 Implementation 中提取。不能以“宿主负责”静默删掉已有语义，也不把 `AgentService`、全部 task/turn/control 表照搬过来。
-
-**兼容性门槛：** 本地路径二已使用 `agent/inbox/inserted`、`agent/pre-step`、Session 内工具注册和原生控制；这证明存在可参考的接线，并不证明它们在独立插件作用域下已满足全部契约。实施第一步必须用锁定的 DSH 包验证受理冻结、手动挂起、恢复和子会话关联。若公开 Interface 无法保留某项语义，应报告具体差异并单独决定产品变更；不通过修改宿主或自造第二套 Agent loop 来掩盖差异。
-
-固定版本的 `agent/inbox/inserted` 是原生入队后的非等待通知，不能把异步 Python 持久化监听当作入队闸门。Adapter 需捕获该输入对应的固定领域依据，再在可等待的执行前 seam 核对其持久化就绪；不能在恢复时用当前设置替换旧授权。准确捕获、失败及崩溃恢复的接法需探针验证，仍保留原生唯一输入队列。
-
-官方 Session Controller 的停止使用 `keepInbox:true`，直接调用 Agent 的默认 cancel 则不同；两者都没有提供领域持久 `held`。`pre-step` reject 会结束已领取输入，不能当作暂停后可原样继续。公开 `runMaintenance` 能在真正 idle 时暂时阻止后续 inbox 被领取，可作为配合持久 `held` 和创建恢复的候选；暂停到 idle、释放及卸载竞态必须实测，不把该候选记为已实现的暂停能力。
+- **手动挂起。** 持久保存挂起意图，宿主控制实际执行与后续领取。显式继续后解除。用户从相关会话看到真实状态及可用操作。
+- **写入冲突裁决。** 人工请求撞上已领取且在途的同对象 Agent 写入时，保留待处理请求，引导选择 Agent 优先或人工优先。人工优先等待在途结算，从最新事实重新校验并提交。已有提交按实际回执保留。组内星标的迟到请求继续校验原观察关系的组版本。
+- **协作总览。** 作为按需诊断入口显示已关联会话、在途写入和待裁决冲突。发生冲突时，从实际业务操作进入；刷新后仍待裁决的冲突可找回。Host 在启动和会话生命周期上完成会话关联与挂起恢复。迁移工作台轮询前分别在 Web 和官方 Electron 核对这些行为。
+- **宿主状态。** 原生 Session 管队列、执行、历史、暂停过程与归档。当前实现的原生停止与持久挂起接线见 [开发说明](development.md#agent-协作手动挂起与冲突裁决工单-05)。
 
 ### 人工与 Agent 共用业务的时序
 
 ```mermaid
 sequenceDiagram
-  actor U as 用户
-  participant W as 原生工作台
-  participant H as TS Host Adapter
-  participant D as DSH 原生 Session
-  participant C as Python Core
-  participant S as SQLite与固定文件
-  U->>W: 导入来源
-  W->>H: 提交稳定 requestId
-  H->>C: execute(import.submit)
-  C->>S: 逐来源发布事实与回执
-  C-->>W: 经 Host 返回真实批次状态
-  U->>W: 把候选交给指定会话
-  W->>H: 固定对象和已应用参数
-  H->>C: 保存 Session 关联和引用
-  H->>D: 向明确的 Session 交付草稿
-  U->>D: 发送要求
-  D-->>H: 原生入队后通知
-  H->>C: 保存已捕获的固定领域上下文
-  D->>H: 执行前检查
-  H->>C: 核对该输入的持久依据
-  C-->>H: 依据已就绪
-  H-->>D: 放行领域执行
-  D->>H: 调用领域读取工具
-  H->>C: read(candidate)
-  C-->>D: 经 Host 返回对象、版本与证据
-  D->>H: 调用版本化业务决定
-  H->>C: execute(requestId, actor, decision)
-  C->>S: 同事务提交决定与回执
-  C-->>D: 经 Host 返回实际结果
-  W->>H: 刷新当前工作表
-  H->>C: read(workspace)
-  C-->>W: 经 Host 返回相同业务事实
-  Note over C,S: 若响应丢失，先查 receipt(requestId)，沿用原身份恢复
+  participant P as 用户
+  participant W as 工作台
+  participant S as DSH 原生会话
+  participant H as Host Adapter
+  participant C as Core
+  participant F as DSH 工作区
+
+  P->>W: 从候选、观察组或监控结果查看详情
+  W->>C: 按对象身份查询详情
+  P->>S: 插入页面对象引用
+  S->>H: 准备会话内只读引用
+  H->>C: 保存实际对象与条件
+  P->>S: 原生发送
+  S->>H: 入队通知含原生消息 ID
+  H->>C: 按会话和原生消息绑定读取依据
+  S->>H: 执行前核验本次领取的引用
+  H->>C: 按范围读取 Market 或监控结果
+  C-->>H: 返回数据、口径和覆盖
+  H-->>S: 返回领域查询结果
+  opt 用户明确委派业务写入
+    S->>H: 调用领域工具
+    H->>C: 校验授权并执行版本化命令
+    C-->>H: 返回业务操作回执
+    W->>C: 按业务状态回读
+  end
+  opt 用户需要留存分析
+    S->>F: 通过宿主文件链保存带戳成果
+    F-->>S: 返回文件位置以便打开和续谈
+  end
 ```
 
 ## 5. 进程、协议与长操作
@@ -398,218 +287,202 @@ sequenceDiagram
 
 每个数据目录只允许一个活动 Core worker。现有导入请求锁/批次锁是进程内锁，一次调用起一个 Core 会破坏并发假设。首次创建后保持到插件停用；首版不加入空闲淘汰、worker 池或进程常驻系统服务。
 
-- 自动更新启用时，插件启用即准备并启动 worker；不开工作台也能按时更新。
-- 自动更新禁用时，可以首次业务使用才启动；没有可用 Python 时仍能显示插件准备页面，不阻塞普通 DSH 会话。
+- 现行行情自动更新启用时，插件启用即准备并启动 worker，关闭工作台后可以继续更新。
+- 现行行情自动更新禁用时，可以在首次业务使用时启动。Python 准备失败时仍可显示准备状态，普通 DSH 会话可以继续使用。
 - 优先用锁定 DSH 的 subprocess provider 管理本地子进程；原始 pipe 承载协议。若宿主使用远程 provider，首版明确报告不支持，不能将本地数据库悄悄放到远端。
 - worker 监听 stdin EOF 并收尾。Host 停用时发关闭请求、停止接单、取消未完成采集、等待短事务结算，随后受管终止进程树。
 - 异常退出后，只有确认旧 worker 已退出才允许重新启动。启动失败给出一次清楚的准备/重试入口，不无限重启。
 
 ### 内部 JSONL 协议
 
-这条协议是 CoreClient 的 Implementation，不是用户需要部署的服务或公开 RPC 平台。首版采用一个固定协议版本，只服务同一安装包中的 Host/Python 组合。
+Host 与 Python 通过同一安装包内的协议版本 1 通信。启动握手返回协议版本、能力和数据目录，stdout 只写协议帧，日志写 stderr。帧 `id` 关联一次传输，`requestId` 关联持久业务身份。协议声明及帧大小上限见 [contracts/protocol.ts](../src/contracts/protocol.ts)。
 
 ```json
-{"id":"rpc-17","method":"execute","params":{"requestId":"decision-42","actor":{"kind":"human"},"command":{"kind":"decision.apply","items":[]}}}
-{"id":"rpc-17","result":{"requestId":"decision-42","status":"completed","results":[]}}
+{"id":"rpc-17","method":"read","kind":"candidate.detail","input":{"candidateId":"000001.SZ"}}
+{"id":"rpc-18","method":"receipt","requestId":"decision-42"}
 ```
 
-上面只展示信封，不是有效业务请求；真正的决定批次非空。启动握手返回协议版本及可用能力；stdout 只输出协议帧，日志写 stderr。帧 `id` 关联一次传输，`requestId` 关联持久业务身份，二者不可混用。大文件经暂存引用传递，避免把 Excel、行情和全部历史塞进一帧；请求大小、查询分页和输出有明确上限。
-
-stdin 读取不能被行情获取阻塞。使用有限的短请求执行线程与一个互斥数据更新通道，复用已有 SQLite 独立连接/短事务。取消和关闭请求仍可接收。无法及时返回的来源调用按实际需要使用可终止的短命子进程；下载与解压不放进数据库写事务。
-
-单条前台请求取消与共享 worker 生命周期分开。不得因为一个 Session 取消就杀掉所有业务。短事务开始提交后以实际结果为准；取消或断链后通过回执核对。耗时更新采用业务操作记录；只有独占操作可以由其调用者取消，共享补取的等待者取消只结束自己的等待。
+大文件经暂存引用传递，领域查询按业务需要分页。行情获取、解压和监控计算在 SQLite 写事务之外完成，stdin 仍可接收请求、取消和关闭。单次会话取消结束自己的等待或独占动作，多个调用者共享的更新按实际运行结果结算。断链后的业务结果按原请求身份核对。
 
 ### 自动更新与 DSH Jobs
 
-沿用 Market 内部的北京时间 16:30–22:30 每小时有限补取和白天启动补更规则。自动轮次与目标日期持久化；错过多个时点只合并补一次，手动更新不占自动轮次。Host 存活而浏览器关闭时继续；Host 关闭时停止，下次启动补最新缺失。失败保留最后可用数据及真实日期，北交所尽力获取不阻塞其他市场。
+Market 沿用北京时间 16:30–22:30 每小时有限补取和白天启动补更。自动轮次与目标交易日持久化，错过多个时点合并补取。浏览器关闭时已启动的 Host 与 worker 可以继续运行，Host 关闭后的缺失由下次启动核对。失败保留最后可用数据及实际日期，逐股结果和覆盖说明归 Market。
 
-DSH Jobs 是 Agent 长操作的展示/取消 Adapter；Python 的更新记录是数据进度和覆盖的权威。一个 Job 关联一个业务操作 ID，不另建作业队列。自动补更、工作台按钮不强行冒充某个 Agent 的 Job。锁定宿主缺少 Jobs 或控制器时，工具返回业务操作 ID 并允许查询进度，工作台继续用已有更新投影。
+需要通过 DSH Jobs 展示或取消 Agent 长操作时，以业务操作 ID 关联。工作台和 Agent 都从 Core 读取实际进度与覆盖，自动补取和监控运行各自按其业务状态呈现。
+
+### 监控运行与周期复盘
+
+`monitoring` 在现有 Core worker 内运行。worker 启动和行情更新后检查到期及待补周期，也提供按需运行入口。一轮开始时按需要固定证券范围、评估区间和规则版本，经 Market 读取已提交的规范行情。组内比较使用一致的读取视图，在读取事务结束后计算。
+
+规则函数由 Core 确定性执行。版本化配置可以调整阈值、窗口、适用范围和启停。人工和获准的 Agent 走同一命令，Core 校验规则管理权限及 `expectedVersion`。修改生成新版本，后续运行采用生效版本。
+
+每条规则检查实际使用的指标与窗口，区分命中、未命中和数据不足。日线按证券发布，换手率可单独补齐，轮次完成只能唤醒检查。评估身份使用规则版本、对象范围、评估区间和实际输入摘要。相同依据重跑返回已有结果，数据补齐或更正可发布新的结果。保留触发所用的测量值、阈值、区间与来源。
+
+同一规则版本、对象范围和评估区间，工作台和新发起的复盘默认采用最新有效结果。补数或更正后的结果归入原评估交易日。周期复盘按指定起止日期查询结果，已发布的复盘按实际采用的原结果 ID 读回。
+
+入选后表现的历史评估使用当时已有的归类证据。观察组评估首次固定成员范围，补数重评沿用。工作台可以合并同股同日的命中提示，并按规则展开依据。详见[历史评估与提示约定](adr/0004-monitoring-rules-and-publication.md#历史评估与提示)。
 
 ```mermaid
-stateDiagram-v2
-  [*] --> Disabled
-  Disabled --> Preparing: 启用插件
-  Preparing --> Waiting: 自动更新关闭且尚未使用
-  Preparing --> Starting: 自动更新开启
-  Preparing --> NeedsSetup: Python或基础依赖缺失
-  Waiting --> Starting: 首次业务调用
-  NeedsSetup --> Preparing: 完成准备后重试
-  Starting --> Ready: 协议与领域schema就绪
-  Starting --> Failed: 启动失败
-  Ready --> Ready: 读写与后台更新
-  Ready --> Failed: worker意外退出
-  Failed --> Starting: 明确重试且旧进程已结束
-  Ready --> Stopping: 停用插件或Host退出
-  Waiting --> Disabled: 停用插件
-  NeedsSetup --> Disabled: 停用插件
-  Failed --> Disabled: 停用插件
-  Stopping --> Disabled: 收尾并退出进程树
+flowchart TB
+  Boot["启动现有 worker"]
+  Update["Market 更新或恢复"]
+  Check["检查到期及待补周期"]
+  Manual["按需运行"]
+  Read["读取已提交数据和实际覆盖"]
+  Evaluate["按规则版本评估"]
+  Publish["保存并发布结果"]
+  Review["按周期查询或发布复盘"]
+  Boot --> Check
+  Boot --> Update
+  Update --> Check
+  Manual --> Check
+  Check --> Read
+  Read --> Evaluate
+  Evaluate --> Publish
+  Publish --> Review
 ```
+
+### 监控中的业务统计
+
+新增需求是从监控工作台按日期范围查看导入、候选归类和观察组的变化。可在同一日期范围内切换按天、按周和按月统计。可从统计数字打开构成它的批次、证券和业务动作，具体交互待细化。
+
+- **导入。** 查看新增、重复及多次导入的情况。指标口径需分别处理批次内重复行、同日多来源和跨日再次入选。
+- **归类。** 查看各期发生的归类动作与各归类状态的分布。区间内的动作和期末状态分别统计。首版按待归类、稍后处理、暂不关注、观察等业务状态统计分布。行业、题材属于另行扩展的统计维度。
+- **观察组。** 查看成员加入、移出和数量变化。分别计算各组的成员数和全体观察组去重后的证券数。
+
+折线图用于展示期末数量的走势，柱状图用于比较各期发生的动作和入选次数，饼图用于查看选定时点的状态分布。各图表遵循同一日期范围和统计口径。
+
+按北京时间的自然日、周一至周日和自然月分别汇总。导入按已保存的导入日期归集，归类和观察组变动按操作发生日期归集。批次和操作按发生次数计，区间涉及的证券按周期去重，期末数量按本周期的实际截止日读取。选择的日期范围只覆盖某周或某月的一部分时，图表注明实际起止日。
+
+浏览周期复盘时，可以查看相同日期范围的业务统计。留存复盘时固定当次采用的监控结果。业务统计由业务记录按所选范围查询。
+
+参考 Lite 已有的入选、归类和观察统计。具体指标和统计历史范围待细化，历史依据优先从插件已有的入选、归类和观察记录及操作回执核对。
 
 ## 6. 数据与成果
 
-一个插件数据目录包含一个领域数据库，按 DSH Home/Profile 分开。默认目录由 Host 的路径能力或明确配置解析，不从进程当前目录猜测。验收可在现有 DSH Home/Profile 中用 `dataDir` 指向独立测试数据。插件运行时不引用 Lite 的源码、venv、node_modules、数据库或用户 Profile。
+### 目标数据归属
 
-| 保存位置 | 保存内容 | 权威 |
-| --- | --- | --- |
-| DSH Session/Workspace | 会话正文、原生队列、执行与普通草稿 | DSH |
-| `domain.sqlite` | 业务证券身份、来源/每日入选、候选与处理、观察关系、笔记、工作位置、所需原始行情/因子/换手率、覆盖结论、回执及领域知识/方法版本正文与采用事实 | Python Core |
-| `market-cache/` | 按版本复用的通达信日包、来源缓存与下载暂存；不作为唯一研究证据 | Market Module，可清理的再获取数据 |
-| 同一数据库的最小协作表 | Session/输入关联、固定范围与授权、挂起标记、进行中写入和裁决结果 | Collaboration Module |
-| `imports/` | 原始导入资料和解析必要引用 | Import Module |
-| `snapshots/` | 固定数据集、采集口径、实际覆盖、采用的材料 | Research Module |
-| `artifacts/` | 结构化成果固定版本与图表数据；数据库保存内容摘要、对象、选区和证据引用 | Research Module |
-| `tmp/`、日志 | 上传中间文件与可定位的诊断 | 可清理，不作事实来源 |
+| 位置 | 保存内容 |
+| --- | --- |
+| 插件 `dailyscreen.sqlite3` | 证券身份、导入批次和每日入选、归类记录、观察关系及组内星标、笔记、显式保存的业务位置和业务操作回执。 |
+| 同一数据库的 Market 表 | 原始日线、复权因子、换手率、交易日历、停复牌状态、版本、覆盖和更新轮次。 |
+| 同一数据库的监控记录 | 规则及版本、评估身份、实际采用的对象范围与输入依据、触发结果和已发布的周期复盘引用。 |
+| 同一数据库的协作记录 | 原生 Session 关联、只读页面对象引用、逐消息绑定、授权、持久挂起、在途写入和裁决结果。 |
+| 插件独立目录 | 导入原件、市场日包缓存及暂存文件。可重新获取的缓存按用途清理。 |
+| DSH Session / 工作区 | 原生输入与会话历史、普通成果文件、知识文件和 Skills。 |
 
-工单 06 按上述约定落地：固定输入写 `snapshots/<snapshotId>/data.json`，成果版本写 `artifacts/<artifactId>/v<N>.json`；`research_snapshots`、`research_artifacts`、`research_artifact_versions` 只保存索引、摘要、对象身份与证据引用；`research_publishes` 保存发布意图，重启时按文件摘要补登记并记回原身份回执，未发布文件清理，索引存在但文件丢失的版本标记不可读。完整数据、预览与成果正文都不经过数据库大字段。
-
-新库提取必要 schema，剥离完整 `agent_tasks`、`agent_turns`、原生历史投影及旧执行链迁移。保留的协作事实用原生 ID 关联，不为 Session 再分配一套项目任务身份。旧 Lite 的生产数据不自动迁入；以后确需迁移时，使用离线副本和显式导入，分别验证，不能让插件启动迁移原库。
-
-数据库使用 WAL、外键、短事务与单调 schema 版本。只对真实 schema 升级实现迁移；不预建版本兼容框架或双写机制。回执与数据变更同事务。文件采用先在临时目录生成完整文件，再原子发布到固定版本位置，最后登记索引和回执；启动时识别尚未登记的文件并可恢复/清理。文件和 SQLite 不能假装是一个原子事务。
-
-快照固定输入及实际采集时点；“入选后采到的分类”不能冒充入选当时已知事实。发布成果引用固定快照和版本；不能只索引会被 Agent 后续改写的草稿。普通文件改动不自动变成已发布成果。
-
-首轮证据承诺止于固定输入、采用的来源/方法版本和最终结构化报告；报告引用可校验并可精确续谈，不保证完整计算复现。普通探索脚本与中间执行资料由宿主保管，不要求进入插件永久存储。
+插件库使用 WAL、外键、短事务和单调 schema 迁移。在线备份使用 SQLite backup 和需要一起保存的业务文件。DSH 工作区按其实际目录保管。已有数据升级通过匹配版本和独立测试副本核对。Lite 日用库保持独立，迁移时使用明确的离线来源和流程。
 
 ```mermaid
 erDiagram
-  SECURITY ||--o| CANDIDATE : identifies
-  CANDIDATE ||--o{ DAILY_SELECTION : selected_on
-  IMPORT_BATCH ||--o{ SELECTION_SOURCE : provides
-  DAILY_SELECTION ||--o{ SELECTION_SOURCE : supported_by
-  CANDIDATE ||--o{ DECISION_HISTORY : records
-  SECURITY ||--o{ GROUP_MEMBER : joins
-  OBSERVATION_GROUP ||--o{ GROUP_MEMBER : contains
-  SECURITY ||--o{ NOTE : has
-  SECURITY ||--o{ MARKET_RECORD : has
-  COMMAND_RECEIPT }o--o{ DECISION_HISTORY : explains
-  NATIVE_SESSION_REF ||--o{ INPUT_CONTEXT : adopts
-  INPUT_CONTEXT ||--o{ COMMAND_RECEIPT : originates
-  KNOWLEDGE_VERSION }o--o{ INPUT_CONTEXT : adopted_by
-  KNOWLEDGE_VERSION }o--o{ ARTIFACT_VERSION : cited_by
-  SNAPSHOT ||--o{ ARTIFACT_VERSION : supports
-  NATIVE_SESSION_REF ||--o{ ARTIFACT_VERSION : associates
+  SECURITY ||--o{ CANDIDATE_SELECTION : "每日入选"
+  SECURITY ||--o{ OBSERVATION_MEMBERSHIP : "被观察"
+  OBSERVATION_GROUP ||--o{ OBSERVATION_MEMBERSHIP : "含组内星标"
+  SECURITY ||--o{ NOTE : "有笔记"
+  SECURITY ||--o{ MARKET_SERIES : "有规范行情"
+  LINKED_SESSION ||--o{ PAGE_REFERENCE : "准备读取引用"
+  LINKED_SESSION ||--o{ INPUT_BASIS : "绑定原生消息"
+  PAGE_REFERENCE o|--o{ INPUT_BASIS : "可再引用"
+  MONITOR_RULE_VERSION ||--o{ MONITOR_RUN : "执行"
+  MONITOR_RUN ||--o{ MONITOR_RESULT : "发布"
+  MONITOR_RESULT }o--o{ PERIOD_REVIEW : "被复盘采用"
 ```
 
-这是概念关系图，不是提前冻结的建表规格。人工回执可以没有 Session；批量回执可涉及多个对象。底层关联应复用现有业务模型，不为图中的每个概念另造一张表。
+图中表达业务关系。具体表和索引按各 Module 实际查询和事务需求决定。
+
+### 普通成果文件与知识库
+
+用户在原生会话里做开放式分析，需要留存时按需保存 Markdown、PDF、Word 或 HTML。每份正式成果带可读的生成时间及其时区、实际对象戳和形成缘由。涉及行情时注明数据截至日期。对象戳保留稳定证券、组或批次身份及可读范围，集合分析记录实际采用对象。DailyScreen 准备并校验元数据，正文和版式按任务确定。
+
+文件生成、写入和找回使用 DSH 工作区及当前会话的文件权限。成功后返回实际工作区路径，用户可打开文件或通过原生文件引用继续讨论。Markdown 和 HTML 以及 PDF、Word 的实际生成、戳内容、写入和引用分别验收。值得反复使用的个人方法进入 DSH Skills，长期资料和经验进入工作区的普通知识文件。
+
+### 首轮 Research 资料与退役条件
+
+当前运行包的固定输入保存于 `snapshots/<snapshotId>/data.json`，结构化成果按 `artifacts/<artifactId>/v<N>.json` 保存，SQLite 保存版本索引、发布恢复记录和共享知识/方法采用信息。首次交付及恢复证据见 [开发说明](development.md#固定输入结构化成果与精确续谈工单-06)、[首轮工单 06](../.scratch/2026-11-10-first-release/issues/06-structured-artifacts-and-followup.md) 和 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md)。
+
+后续由 Market 支持 Agent 在页面对象引用范围内直接取数，由 DSH 提供普通成果路径。两条路径验证后，退役 Research 的工作台入口、工具、Core 装配和启动恢复，以及依赖旧证据链的动态知识/方法注册。实施前核对旧报告、方法、知识及未完成发布的处理，按需导出有用资料。库表和文件的清理由独立决定处理。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
 
 ## 7. 仓库与交付形态
 
-下面是目标布局，不要求立刻创建全部空目录或包：
+后续目标布局如下。
 
 ```text
 dailyscreen-dsh-plugin/
-  package.json                 # 一个插件包，Host/Client两个入口
+  package.json
   pnpm-lock.yaml
+  host-lock.json
   cordis.patch.yml
   src/
-    host/                      # 注册、同源路由、工具、会话关联、CoreClient
-    client/                    # 原生工作台、业务视图、主题适配
-    contracts/                 # TS调用类型、工具Schema、错误码
+    host/       # DSH 工具、同源路由、输入接线和 CoreClient
+    client/     # 共用工作台、业务视图和宿主挂载
+    contracts/  # 协议、工具 Schema 和业务读写契约
   python/
-    pyproject.toml             # 基础依赖与market extra
-    requirements*.lock         # 实施时选择一种锁定工具生成
+    pyproject.toml
     src/dailyscreen_plugin/
-      core.py                  # 领域装配与Interface
-      transport.py             # JSONL接线，不包含业务规则
-      imports/ classification/ observation/ notes/ market/ research/ collaboration/
-      storage/                 # SQLite与固定文件内部Implementation
+      core.py
+      transport.py
+      storage.py
+      imports/ classification/ observation/ notes/ market/ monitoring/ collaboration/
     tests/
-  skills/                      # 少量领域方法，不复制通用工程技能
-  resources/                   # 证券交付快照等必要静态资源
-  scripts/                     # 构建、Python准备、隔离宿主验证
-  tests/                       # TS接线、协议和宿主纵向验证
+  skills/       # 需要随包分发的领域方法
+  resources/    # 证券名单、页面助手等静态资源
+  scripts/      # 构建、准备与宿主验证
+  tests/        # Node 侧接线和协议验证
   docs/
-    architecture.md
-    agents/
-  .scratch/                    # 本地规格与工单
-  .local/                      # 开发宿主、数据、venv、日志；不入包
-  dist/                        # 生成的Host/Client；不手工维护
+    adr/
+  .scratch/     # 本地规格与工单
+  .local/       # 开发宿主及测试产物
+  dist/         # 构建输出
 ```
 
-Host、Client、Python 源码、Skills 和资源进入一个可安装插件包；Python 环境与 `market` extra 在插件专属目录准备。安装阶段与 Python 准备阶段明确区分：先能加载插件、查看准备状态，再提供一条明确操作完成环境准备；不在每次启动静默联网安装。优先复用系统符合版本的 Python 并创建独立 venv，缺失时说明安装步骤；首版不搭建解释器下载/多平台二进制分发平台。
-
-发布产物不包含 DSH、旧 Lite 应用、venv、node_modules、用户数据或系统配置。宿主依赖使用 peer，不把 React/Cordis 另打包一份。生产复用 DSH 的 Web 或官方 Desktop 入口，开发隔离宿主自行选择可用端口。若宿主提供可用 Python，只在满足版本与依赖要求后将其作为解释器候选，仍使用插件独立环境，不假定桌面随附 Python 与本项目兼容。
+插件包包含 Host、Client、Python 源码、Skills 和资源。安装与运行环境准备分开，界面显示解释器检查与启动结果。Python 源码通过 `PYTHONPATH` 使用符合要求的解释器，独立 venv 按开发说明准备。DSH 及其 React 运行时由宿主提供，用户的业务库和工作区跟随各自目录。打包和验证入口见 [开发说明](development.md)。
 
 ## 8. 源码复用与实施顺序
 
 ### 复用清单
 
-| Lite 输入 | 处理 |
+| 范围 | 复用方式 |
 | --- | --- |
-| `imports/`、`securities/`、`business/commands.py`、归类/观察/笔记规则 | 选取复用，保留业务断言和稳定请求身份 |
-| `analysis/`、`classification_data/`、`quotes/` | 选取统计、口径、覆盖和期限规则，以及当前实际使用的日包/因子、换手率、日历/状态来源 |
-| `repository/` | 提取仍被消费的 schema、SQL 与事务；重写领域初始化，不引入完整 Agent 表 |
-| `agent/conflicts.py`、固定引用/结构化成果、领域知识相关逻辑 | 提取领域语义、版本与精确引用，构造依赖改成 db/clock/明确操作记录 |
-| `agent/computations.py` 的完整计算归档链 | 首轮不迁入；固定输入与最终报告，执行继续使用宿主 |
-| `app/container.py`、`AgentService`、`NativeBridge` | 作为行为研究输入，不复制应用装配 |
-| `agent/native-bundle/` | 参考工具注册、控制与原生客户端接线；重做显式Session归属，去掉全宿主默认绑定与并发限制 |
-| Lite 导入、归类、观察、个股详情、笔记、数据中心和成果视图 | 优先提取现有组件、可独立复用的交互逻辑及代表性验收步骤；接入插件同源接口与宿主主题 |
-| `AppShell`、`NativeAgentFrame`、独立启动/升级器、旧SDK路径 | 不进入插件产品 |
-
-Lite 本机 HEAD 为 `0251153802023fa067bf01bc3c151af2f7185571`，但设计时工作树存在未提交修改，特别是原生接入和设置相关文件。因此该 SHA **不是当前工作树全部内容的版本证明**。真正提取前，明确选定来源提交或保存选取文件的补丁/哈希清单；记录在一份简短复用来源文档中，不靠相邻目录链接在运行时共享源码。
+| 导入、证券识别、候选归类、观察和笔记 | 复用已落地规则与测试。业务操作复用 Core 的版本、事务和回执。 |
+| 行情、统计、数据中心 | 复用 Market 的口径、覆盖、来源 Adapter 和真实样本。Agent 的只读取数使用同一份已保存数据。 |
+| DSH Agent 接入 | 复用锁定版公开会话、原生引用、工具和文件接口，以及必要的挂起与冲突语义。 |
+| 首轮 Research | 用其当前取数语义作为 Agent 迁移对照。按需迁出旧成果和知识资料，满足退役条件后移除运行时接线。 |
+| Lite 工作台 | 复用实际用到的业务视图和操作顺序。具体代码、版本和来源见 [Lite 复用记录](lite-sources.md)。 |
 
 ### 纵向实施切片
 
-1. **宿主与环境探针。** 分别在锁定的官方 Web 与 Desktop 环境装载最小 Host/Client；验证共享 React、资源/路由转发、受管 stdio、原生 Session 关联，以及受理/挂起所需公共扩展。同时做最小选股原型：Desktop 的租约 guest 能否读取测试页代码、直接预填导入页并可选下载 TXT，再验证问财登录、完整结果；Web 验证页面助手的等价交接。完成条件是装包后的实际行为有记录；能力差异在此暴露。
-2. **离线业务闭环。** 提取新领域schema和Import/Decision，贯通 CSV/文本/XLSX → 歧义处理 → 候选归类 → 观察/笔记 → 重启读回。验证同身份重试和人工浏览路径。此阶段不依赖真实网络来源。
-3. **原生协作闭环。** 对象交付到指定Session → 领域读取 → 版本化写入 → 相同回执在界面和工具读回；加入范围快照、实际冲突与手动挂起的必要语义，并验证普通Session不受影响。
-4. **数据与研究闭环。** 提取当前实际采集链与所需 schema，先以固定日包/因子及状态样本核对单位、复权、覆盖和统计，再用小范围证券做联网验证；单独记录完整日包的下载/解压成本。接入更新和有限补取，贯通固定输入 → 原生分析 → 结构化成果采用/版本比较/精确续谈 → 重启读回，并验证跨会话知识/方法修订、停用与旧版引用。Agent长操作按宿主支持情况接Jobs；首轮不迁入完整计算归档链，后续新数据按真实业务需求扩展。
-5. **装包、恢复与成本核对。** 用打包产物在实际 Web 和官方 Electron 分别走完首轮用户流程，包括两种选股结果交接。按[开发验证与宿主故障恢复](testing-and-recovery.md)选用窗口验收环境，在独立宿主运行根与测试数据中核对插件共存、停用/移除、故障后启动与匹配备份读回。记录基础/完整依赖、进程、首次准备、首次打开和闲置资源，以实际验证的平台和版本决定发布范围。
-
-每个切片交付可用流程，不按“先建完所有层”推进。用户已确认首轮完整交付，以上切片全部完成并通过两端验收才算达成；不能将真实行情、Agent 协作或问财交接自行延期。切片 2 的离线可用不等于完整行情功能已交付；切片 3 的原生聊天可用也不等于旧控制语义已等价保留。
+1. **原生引用和工作台。** 在同一会话旁打开工作台，查看详情和返回原位置。附送一个原生引用，确认发送后切页、排队及重启读回都按该条消息定位。读取范围与写入授权逐条核对。
+2. **Agent 直接取数与普通成果。** 在页面对象引用范围内读取 Market 行情、统计和覆盖，走一遍原生会话分析、保存带戳文件、重新打开和续谈。
+3. **监控与组内星标。** 首条监控用真实问财入选批次回放累计涨幅和期间回撤，找回原先搁置、暂不关注或未列为重点的对象。以这条规则跑通评估、发布、查看、星标、回读和周期复盘。用样本核对同一输入重试、补数后新结果及原复盘依旧可追溯。按星标选择范围时使用 Observation 的组内关系。首批其余规则及回放范围见[监控 ADR](adr/0004-monitoring-rules-and-publication.md#首批规则范围)。
+4. **Research 退役。** 确认直接取数和普通成果路径可用，处理需保留的首轮资料。移除旧界面、工具、动态方法注册、Core 装配和恢复接线，再回归基础业务与历史加载。
+5. **打包与两端验收。** 用锁定版 Web 和官方 Electron 分别验证受影响的主流程；记录安装、启动、worker 收尾、共存与必要的恢复证据。
 
 ### 验证放在 Interface 上
 
-- 纯规则直接经 Module Interface 测；真实 SQLite 临时库核对去重、版本、事务回滚、逐来源恢复、跨午夜、数据缺失、文件采用和重启。
-- 时钟有系统与固定两种实际 Adapter；来源有生产与固定样本两种实际 Adapter。SQLite 使用真实临时库，不再造全套内存Repository。
-- CoreClient/JSONL 只测协议关联、取消、EOF、异常退出、结果丢失后按原身份读回；不把全部领域测试在HTTP、工具、浏览器逐层重写。
-- 打包后的 Web 与官方 Desktop 分别测核心纵向流程与两Session并发关联；数据更新期间界面读写和普通会话仍可响应；停用后无遗留worker。Desktop 另验 guest 收尾、登录生命周期、导入页代码预填与可选文件交付。
-- 供应商样本测试与少量真实联网核对分别说明；没有凭据、未准备依赖、跳过网络测试不能写成真实来源验证通过。
+- **现有业务。** 经正常入口核对问财交接、导入、归类、观察、笔记、行情和重启读回。检查候选或观察的临时查看、返回和显式定位，各自保存正确的位置。
+- **原生会话。** 检查两条排队消息引用不同对象、发送后换页或会话、重启恢复、序列化失败及入队后只读绑定失败。确认只有明确授权的操作能够写入。协作总览迁移后，验证启动和会话事件仍能恢复挂起，未结算冲突仍可找回。
+- **监控。** 通过固定时钟和真实行情样本核对覆盖、缺失、周末、停牌、晚到换手率、规则修订、重跑及周期发布。用重复请求核对同一依据只产生一份评估结果。
+- **星标。** 同一证券在不同组分别操作。核对旧库默认值、并发组版本、移出再加入、Agent 的组与证券授权，以及星标和理由的回执。
+- **成果和迁移。** 在两端保存、打开和重新引用各格式带戳文件，验证实际文件权限及工作区路径。退役验证使用旧库副本，核对保留资料的导出以及基础业务的冷启动和读回。
 
 ### 开发验证与宿主恢复
 
-日常开发与验收复用现有 DSH 实例，宿主接入在 Web 与官方 Electron 上使用独立插件测试数据。静态/打包、领域/协议、宿主接入和实际业务验证各自覆盖受影响的行为。宿主隔离的使用条件、系统协议关联、已豁免的项目及外部恢复路径见[开发验证与宿主故障恢复](testing-and-recovery.md)。
-
-Host 插件与 DSH 共用进程，不能承诺绝对故障隔离。Python/来源故障应在插件内收敛；未处理的 Host 回调或后台异常可能按官方策略使进程退出。先使用官方 Desktop 的第三方插件禁用及补丁备份恢复，Web/无界面时使用对应官方 CLI 和已知可用配置；恢复不能依赖本插件成功加载，也不通过清空用户数据库实现。正常业务链与实际恢复演练都属于首轮验收。
-
-轻量化目前是设计收益，尚无安装包、内存或启动实测。分别记录 Python/来源依赖、worker 闲置内存、数据库及缓存大小、日包下载与更新峰值，不能把这些成本都归给 SQLite。若提取后仍需大量旧Agent装配，应继续缩小实际复用面；若未来维护数据显示Python准备成为主要成本，再用已有业务夹具评估TS迁移，不预建双后端或自动切换框架。
+日常开发与验收复用现有 DSH 实例。宿主接入在 Web 和官方 Electron 上分别核对，验证写入使用独立插件数据。业务测试优先回放 Lite 留存的原件或导出样本，用合成例补足边界条件。宿主故障按 [测试与恢复](testing-and-recovery.md) 取证与恢复，发布、版本和现行成本基线见 [开发说明](development.md)。
 
 ## 9. 依据与待验证事项
 
-本设计沿用原会话确定的“路径三独立并行、基于DSH Web、插件化必须轻量化”，并依2026-11-09用户明确要求，纳入官方 `0.2.2-rc.1` Electron Desktop 适配和只交接股票代码的选股入口；可直接传入导入页，也可选择下载文件。数据方案经比较后按用户最新取舍沿用当前采集方式，保留嵌入式 SQLite，并控制落库范围与缓存增长。旧讨论稿和路径二文档不是本插件的实施完成证明。
+### 现行基线与设计依据
 
-本地依据：
+- [首轮规格](../.scratch/2026-11-10-first-release/spec.md) 与 [最终包验收记录](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md) 记录已交付行为和验收边界。
+- [领域术语](../GLOSSARY.md) 与 [五项后续 ADR](#dailyscreen-dsh-插件架构) 说明新的职责与业务语义。
+- [宿主锁](../host-lock.json) 与 [开发基线](development.md#当前基线2026-11-22) 说明实际包、测试结果及 Web/官方 Electron 版本。
+- [DSH 右栏](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-right/README.md)、[原生输入引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-input-trigger/src/types.ts) 和 [原生入队](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/inbox.ts) 用于核对锁定宿主的挂载、提交与逐消息绑定。
+- [DSH 文件工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/fs/tool-fs/README.md) 与 [工作区文件引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/context/file-reference/README.md) 用于核对成果的写入、路径和后续引用。
+- [Lite 复用记录](lite-sources.md) 与 [CNEquity 比较](../.scratch/2026-11-09-data-sources/cnequity-review.md) 记录业务源码、行情来源及原有取舍。
 
-- 原讨论会话：`01a1af9e-9fff-78f1-9140-15b36f9cf04f`。
-- Lite 的 `.scratch/2026-11-06-dailyscreen-dsh-plugin/design.md`：已撤回完整Core/UI/任务体系照搬的预设。
-- Lite 的 `CONTEXT.md`、`docs/architecture.md` 与 ADR 0005：用于确认业务语义；路径二的正式决定不自动成为本仓库决定。
-- `business/commands.py`、`imports/commands.py`、XLSX解析器、`repository/database.py`、`quotes/scheduler.py`、Agent控制/冲突源码：用于确认实际事务、并发和恢复行为。
-- 本机 `agent/native-host/lock.json` 与 DSH包类型/manifest：候选DSH `0.2.2-rc.1`、Cordis `4.1.0`，renderer 的React peer为 `^18.2.0`；仅做只读核对，未启动或修改现役宿主。
+### 后续接线待验证
 
-公开一手参考（2026-11-07读取，主分支会变化）：
-
-- [DSH extension cookbook](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/extension-cookbook.md)：公开工具、hook及界面扩展形态。
-- [DSH tool contract](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/adding-a-tool.md)：结构化结果、取消与后台操作契约；具体用法须按锁定版本核对。
-- [DSH subprocess](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subprocess/subprocess/README.md)：受管进程与pipe能力。
-- [DSH Jobs](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/jobs/jobs/README.md)：Job的会话归属和生命周期；默认进程内Implementation不保证宿主重启后继续执行。
-- [Oh Story 架构](https://github.com/zenstory-ai/oh-story-dsh/blob/main/docs/ARCHITECTURE.md)：宿主拥有通用协作，插件提供领域能力；其文件事实策略不直接替代证券事务。
-- [歸藏 Host入口](https://github.com/op7418/dsh-guizang-design/blob/main/lib/index.js)：通过宿主注册Skills、工具和自己的路由，参考其小Interface，不照搬作品JSON索引。
-- [dsh_kline 依赖](https://github.com/FTShare-Lab/dsh_kline/blob/main/requirements.txt)：Python证券能力仍有真实准备成本，不能以“插件”一词忽略依赖。
-
-2026-11-09追加的固定版本一手依据（官方发行标签 `dsh-v0.2.2-rc.1`，提交 `66491b0`）：
-
-- [官方侧栏浏览器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/client/ui-sidebar-browser/README.md)：Web/桌面两种承载、打开入口、下载及登录存储限制；同时只读核对了本机同版本 npm 包。
-- [官方 DesktopBrowserBridge](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/client/ui-sidebar-browser/src/types.ts)：公开的租约、释放与打开链接契约。
-- [官方 guest 接线](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/apps/desktop/src/browser-guests.ts)：主进程批准 guest，网页下载被取消。
-- [官方 guest 创建](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/client/ui-sidebar-browser/src/client/electron/ElectronWebviewPresentation.ts)：使用租约、分区及惰性启动文档创建受管 webview 的参考。
-- [官方文件操作](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/client/ui-file-actions/README.md)：公开 `fileActions.save` 及原始内容读取、两端保存结果的差异。
-- [原生入队与通知](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/core/agent-loop/src/inbox.ts#L209-L216)、[Agent 维护及执行前契约](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/core/agent/src/runtime-types.ts#L205-L213)：精确受理与挂起接线必须区分通知、可等待检查与原生 inbox 的领取。
-- [官方 Session 停止](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/api/session-controller/src/commands.ts#L445-L462)：实际保留 inbox，不能与直接 Agent 默认取消混同。
-- [Electron webview.executeJavaScript](https://www.electronjs.org/docs/latest/api/webview-tag#webviewexecutejavascriptcode-usergesture)：页面执行可返回结果；它不证明 DSH 下的一键代码导出已经验证通过。
-
-实施前仍需取证的三项是：锁定宿主下的完整协作接线、从Lite工作树提取的实际来源版本、装包后Python基础/market依赖闭包。它们影响兼容与成本，不改变本提案的职责归属；出现相反证据时在本文修订取舍，不叠加临时架构。
-
-来源 Interface 的具体例子见 [Tushare 日线契约](https://tushare.pro/document/2?doc_id=27)：其 `daily` 是未复权行情，成交量为手、成交额为千元；进入本项目需将金额换算为元，并另行接入已验证的因子能力。接口形状统一不代表数据口径、账号权限或供应商运行环境天然相同。
-
-数据层比较依据见 [CNEquity复核](../.scratch/2026-11-09-data-sources/cnequity-review.md)，目前不采用该依赖。[SQLite 无服务进程说明](https://www.sqlite.org/serverless.html)、[适用场景](https://www.sqlite.org/whentouse.html)与 [Python sqlite3](https://docs.python.org/3.14/library/sqlite3.html)说明嵌入式应用存储及在线备份能力；它们不代替本插件的实际成本测量。
+- 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。
+- 协作总览收进诊断后的独立恢复。Web 与官方 Electron 的启动、会话创建与恢复各自保留证据。
+- 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。
+- 旧 Research 资料的保留和按需导出。先证明 Market 直读和普通成果路径，再验证移除运行时接线的实包。

@@ -1,10 +1,10 @@
-# Lite 复用来源：行情、数据页与协作
+# Lite 源码复用记录
 
-本票的 Market 模块与个股图表、数据中心交互按 Lite 当前生产链提取。Lite 本机
-`HEAD` 为 `0251153802023fa067bf01bc3c151af2f7185571`，但工作树在设计时已有 40 项
-未提交修改（原生接入、设置等）。因此该 SHA **不是工作树全部内容的版本证明**；
-下表用选取文件的 SHA-256 固定实际参考内容。插件运行时不引用该目录、其
-venv、node_modules 或数据库，只按业务语义重写并保留接口差异。
+本文记录首轮实现实际参考过的 Lite 文件及内容摘要。后续复用范围和 Research 退役条件见[后续开发架构](architecture.md#8-源码复用与实施顺序)。
+
+## 行情、数据页与区间统计（工单 03）
+
+Market、个股图表和数据中心参考了工单 03 实施时的 Lite 生产链。当时 Lite 的 `HEAD` 为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树另有 40 项未提交修改。下表用各文件的 SHA-256 标识实际参考内容。插件在独立运行环境中实现这些业务语义。
 
 提取位置：`python/src/dailyscreen_plugin/market/`、`src/client/market-chart.tsx`、
 `src/client/market-workspace.tsx`、`src/client/market-stats.tsx`。

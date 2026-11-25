@@ -15,6 +15,8 @@
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
+本指南中有关交付草稿、固定输入和结构化成果的说明适用于现行包。原生右栏、监控、业务统计、普通成果替代链路及 Research 退役由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其工单跟踪。
+
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
 ## 前置条件
@@ -52,7 +54,7 @@ pnpm run wencai:verify       # 本地夹具，验证助手连接、分页、草�
 pnpm run desktop:verify      # 官方桌面宿主与页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
-- `host:verify` 固定使用 `.local/dev-rework/data`。重复运行时，上一轮留下的候选、处理记录和草稿会让历史断言失败；先归档或清空这个**测试**数据目录（不要动日用的 `<DSH_HOME>/dailyscreen`）。
+- `host:verify` 默认使用 `.local/dev-rework/data`。需要干净数据时设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>`（相对 `dev-rework`），避免上轮留下的候选、处理记录和草稿干扰断言。
 - `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、草稿和 TXT。常规回归消耗 0 次选股额度。
 - 问财免费选股每日 50 次，以页面显示为准。确需核对真实页面变化时，每轮只发起一个代表性问句，把分页、草稿和 TXT 核对串在同一结果上。遇到额度提示后停止本轮真实查询。
 - `desktop:verify` 默认用 `.local/dev-desktop-rework/data`；需要干净数据时设置 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR=<子目录>`（相对 `dev-desktop-rework`）。Profile 名可用 `DAILYSCREEN_DESKTOP_PROFILE` 覆盖。
@@ -79,7 +81,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 停实例时按本次隔离根路径或 Profile 名核对命令行归属。先等受管 worker 从 stdin EOF 自然收尾，再终止残留进程。
 - 插件的 Python 模块随包分发，**不执行 `pip install`**：宿主在跑自检和启动 worker 时都会设 `PYTHONPATH=<包根>/python/src`（`src/host/preparation.ts` 与 `src/host/core-client.ts` 各设一次），`scripts/prepare-python.mjs` 用同一套环境验证 `import dailyscreen_plugin`；venv 只用来固定解释器版本。
 - 核对脚本只装 `pnpm run pack:plugin` 产出的 tarball，缺包直接失败，核对的是真正会被装进用户 Profile 的产物。
-- 装包细节：tarball 先按内容摘要复制成新文件名再安装（pnpm 对同一个 `file:` 路径不会重新复制内容），装完核对 profile 里记录的版本；本机 pnpm 在隔离 profile 里会崩时，脚本把同一个 tarball 解到 profile 的 `node_modules` 并登记依赖与 bundle，停用同样兜底移除。
+- 装包细节：先把 tarball 复制为带内容摘要的文件名，再通过官方 CLI 安装。脚本优先使用匹配锁定版本的 Desktop 随附插件管理器和 pnpm。安装后核对 Profile 的依赖登记及候选包的逐文件内容。Windows 上的安装失败见[已记录的 pnpm 问题](testing-and-recovery.md#windows-下-pnpm-1234-安装崩溃2026-11-17)。
 - 客户端半体只依赖宿主模块表里的 `react`：`scripts/build.mjs` 用 `createElement` 且以空 `tsconfigRaw` 压住 tsconfig 的 `react-jsx`，产物不得出现 `react/jsx-runtime`（`tests/client-bundle.test.ts` 会盯着这条）。
 
 ## 插件装载与更新
@@ -109,7 +111,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 解释器：`config.python` → `DAILYSCREEN_PYTHON` → `<数据目录>/venv` → 仓库内 `.local/dev-rework/venv`。已安装包没有独立环境时，PATH 上的 Python 只用于自检；面板显示创建独立 venv 的完整命令，完成后点「重新准备并重试」。不需要 `pip install`。
 - 检查项：`data-dir`、`python-interpreter`、`sqlite`、`preflight`、`worker-module`；PATH 回退时另加 `python-venv`。任一失败给出 `nextStep`，不阻塞普通 DSH 会话。
 - 生产 patch 设置 `marketAuto: true`，插件加载即准备并启动 worker（不必先打开工作台），以执行 16:30–22:30 每小时补取（22:30 最后一轮）和白天启动补更。隔离脚本用 `DAILYSCREEN_MARKET_AUTO=0` 关闭，避免测试联网；未启用自动补取时，worker 在第一次业务使用时才启动。
-- `worker.phase` 表示实际启动状态：`stopped`（未启用自动补取且尚未使用）、`starting`、`ready`、`stopping`、`failed`。`ready` 表示 Python 环境预检结论，不表示 worker 一定已启动。
+- 顶层 `ready` 表示 Python 环境预检通过。查看 `worker.phase` 确认实际进程状态，可为 `stopped`、`starting`、`ready`、`stopping` 或 `failed`。其中 `worker.phase = ready` 表示已完成启动握手。
 
 ## 单 worker 与重启
 
@@ -233,7 +235,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
-业务规则见 architecture 第 6 节与 [ADR 0001](adr/0001-input-and-report-evidence.md)：只固定输入与最终结构化报告，不迁入完整计算归档链，也不把「引用存在」当成计算正确。
+以下记录现行包的首轮 Research 行为，供维护与迁移核对。首轮证据范围见 [ADR 0001](adr/0001-input-and-report-evidence.md)。后续普通成果与 Research 退役见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
 
 - **固定输入**：个股详情的「区间统计」里点「固定本次输入」，确认证券、请求区间与口径后由 Research 读取**同一份**已保存规范序列与统计结果，保存完整日线、真实换手率、区间统计、实际首末日、覆盖/缺失、单位、复权、来源与序列版本。数据文件是 `snapshots/<snapshotId>/data.json`，数据库 `research_snapshots` 保存同一引用的摘要/元数据与内容摘要；采集时点固定后，后续行情更新、筛选变化或缓存清理都不改变它。
 - **预览与完整数据**：`GET /research/snapshot` 只给最近 8 根并标注 `truncated`/`totalBars`；完整数据用 `GET /research/snapshot/data?snapshotId=&securityId=&offset=&limit=` 按页读取（默认 200、上限 1000）。总量以快照 `barCount`/`total` 为准，不能用预览行数当全量。
@@ -248,19 +250,19 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 验证覆盖
 
-两端宿主核对使用各自的隔离 Profile、数据目录和解释器。
+以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
 - `pnpm run typecheck`、`pnpm test`（171 项）、`python -m unittest discover -s python/tests`（384 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）、工单 06 的**固定输入与阅读**断言（固定样本更新、固定输入、预览/完整数据、交给会话与原生绑定、成果页阅读与交付确认），以及工单 07 的知识/方法只读入口与真实宿主**静态知识 Skill** 的目录/正文加载断言。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
-- 工单 07 的**跨会话沉淀/采用、修订/停用与旧成果引用**由真实 Core worker + 真实 CollaborationAdapter 的探针（`.local/probe/07/knowledge-integration.mjs`，43 项）与 Python/Node 单元测试覆盖；探针用与 rc.5 目录缓存/invalidate 语义一致的假 Skills registry，核对动态方法 provider 的发现版本、加载版本、重新发现提示与旧成果读回。隔离宿主没有模型凭据，真实模型在“发现 → 加载 → 采用”链路上的调用仍未覆盖。
+- 工单 07 在真实 Core worker 和 Host Adapter 探针中验证了跨会话沉淀与采用、修订与停用及旧成果读回。工单 08 随后在 Web 用真实模型补验了创建、发现与工具采用。动态方法 Skill 在模型侧的目录与正文加载仍待验证。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
 `host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05。
 
-重复运行 `host:verify` 必须从空的 `.local/dev-rework/data` 开始，否则历史批次、候选处理记录和草稿会让断言失败；`desktop:verify` 用 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 指定干净目录。核对脚本只装 `pack:plugin` 的 tarball；失败时先看脚本日志里的第一处断言，不要用旧数据重跑掩盖问题。
+回归脚本中依赖空库的断言使用干净测试目录。Web 和桌面可分别用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 与 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 选择。脚本安装 `pack:plugin` 的 tarball。失败时从日志里的第一处断言、当前包和实际数据目录着手。
 
 ## 首轮最终包与两端主流程（工单 08，2026-11-22/23）
 
@@ -290,20 +292,10 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 已知边界
 
-- 协作的隔离 Web 证据覆盖实际安装包、原生会话与输入区。日用目标 Profile 已安装 `.8`，当前窗口待下次启动核对实际加载版本。`.7` 曾在官方 Electron 窗口切换独立数据，验证 `applied`、`preserved` 草稿分支、真实模型 Skill 加载、归类、观察、笔记、回执，以及原生队列挂起和继续。新版显式子范围、真实在途冲突裁决和其余窗口交互见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
-- 已从隔离 Web 的个股详情点击交付，在浏览器丢弃第一次成功响应后，实测同身份重试只登记一次。主窗口的交付按钮与 `applied` 草稿填现已点通；`preserved`、`blocked` 分支仍需单独核对，详情见[工单 05 恢复与迁移补验](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-20-恢复与迁移补验)与[草稿预填修复记录](../.local/acceptance/05/prefill-fix-20261121.md)。
-- `0.5.0-collab.7` 在隔离 Web 宿主验证：重启与停用再启用后继续，宿主领取原消息 ID。显式继续在原生维护占位内设置唤醒，释放前移除专用空信号。原生正文和队列证据见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-21-冷恢复和子会话子范围050-collab7)。
-- `0.5.0-collab.8` 的首轮工具解析等待对应子会话的正式登记，适配锁定宿主先解析工具再触发 `agent/pre-step` 的顺序。宿主工具注册表与真实 worker 的定向探针已经通过，实际模型复验见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md#2026-11-21-补验交付与首轮子会话工具7--8)。
-- 第二轮评审的三个定向缺陷已有固定探针/单测：resume 竞态、已提交写入未结算即重启（schema 13 启动核对）、`agent-wins` 后同 `requestId` 重试被拒；仍未在真实模型或 Electron 窗口里人为制造这些时序。旧版 0.5.0-collab.1 写到一半的冲突回执指纹（刷新后载荷）不在自动修正范围，升级前请先收尾待裁决冲突或按新请求重来。
-- 问财交接的官方桌面窗口复验覆盖了独立数据下的真实单页读取、草稿预填及原生保存和取消。问财当日用量上限阻止了本轮桌面多页复验。完整宿主重启后的问财交接读回、显示缩放/窄面板视图以及 Windows 保存对话框之外的异常路径未覆盖。
-- 自动补取未按真实墙钟跨 16:30–22:30 观察。工单 08 已在独立宿主进程与官方 Electron 窗口测试数据上完成重启/冷启动后的行情、固定输入与成果读回；Electron 应用整体重启仍未做（窗口内会话运行在宿主内，改用独立宿主进程冷启动验证数据持久性）。
-- Electron `userData`/单实例锁隔离和干净机器安装不在本轮；`dsh://` 关联只做只读核对，不修改。
-- 问财页面结构不是稳定契约；提取器依赖当前结果表/分页 DOM，结构变化时会如实报不完整而不是伪造完整。
-- 工单 06 的成果采用、版本比较与精确续谈由真实 Host 适配器 + 真实 Core worker 的固定时序探针覆盖（`.local/probe/06/research-integration.mjs`，39 项；模拟原生发送绑定）。官方 Electron 窗口已在测试数据上完成固定输入、预览/完整数据、交给会话与**真实模型采用 v1**（`artifact-3b27a366b38d`，7 论断/3 图表/10 依据；含一次 `invalid-input` 拒绝后重试）。工单 08 又在最终包+独立测试数据上补验：真实模型采用 v1（`artifact-eb0de852a0b0`，7 论断/4 图表/21 依据）、从 v1 数据行精确续谈（row 选区）并修订 v2（8 论断/4 图表/23 依据），窗口同时显示两版；**窗口内「比较版本」两版对照的点击仍未做**（比较由 Web 端验收/探针覆盖）。
-- 06 的固定输入曾使用固定行情样本回放（600000.SH 在 2026-11-10 有意留缺口）。工单 08 已用最终包与真实联网行情完成读回：Web 端 600519.SH（请求 2025-11-22—2026-11-22、实际 241 根）与桌面端 000530.SZ（122 根）；两边的请求/实际差异与换手率 20/32 限制均如实记录，不是补值。真实联网来源的缺口样本仍以工单 03 的样本证据为准。
-- 官方 Electron 窗口已在 `0.6.0-research.1` 上完成 06 补验；工单 08 又把 `desktop` Profile 原位升级到最终包 `0.7.0-knowledge.2`，用独立测试数据完成导入/归类/观察/笔记/真实行情/固定输入/真实模型 v1+v2/续谈，验收后停用插件并保留安装与测试数据。临时 `dataDir`/`python` 已移除；停用项写入后补丁 SHA-256 为 `68B6A88A…`，操作前原字节备份为 `7217A116…`。本轮复核又按同一停用路径恢复为 `68B6A88A…`（status 404、worker 退出），日用库未被写入。
-- 工单 07 的领域/宿主接线证据：171 项 Node（含知识工具、动态方法 provider、写入超时回执身份、迟到读取/停用竞态、路由与契约）与 384 项 Python（含版本、发现/采用、授权、来源/案例核对、停用与重启读回）。真实 Core worker + Host 适配器探针 43 项通过（方法 v1/v2 发现与采用、发现后修订/停用的重新发现提示、成果 v2/v3 各自绑定采用记录、停用后目录移除、重启后读回），见 `.local/probe/07/knowledge-integration.mjs` 与对应 `.local/acceptance/07/` 报告。工单 08 又用最终包 + 真实模型在隔离 Web 上补验：会话 A 从成果 v1 `artifact-c9540baf7db3` 创建共享方法 `maotai-range-review` v1（来源快照 `snap-eedf46476ef6`、案例 v1），新会话 B 发现并采用（`adoption-0dee3a73fb64`，内容摘要绑定 v1），再用采用版本生成 `artifact-bb27dd14fe63`，成果中的 `adoptionId/contentDigest` 与实际采用一致；证据 `.local/acceptance/08/web/agent-knowledge.json` 与 `screenshots-agent/`。
-- 安装包 `0.7.0-knowledge.2` 在隔离 Web 与官方桌面宿主通过；Web 核对了知识只读入口、空/预置状态和**静态** `dailyscreen-knowledge` Skill 的目录/正文加载；桌面只核对知识入口、筛选与工作台页面，**没有**运行宿主 Skill 目录/加载检查。动态方法 provider 的发现/加载/过期提示由适配器测试与真实 Core 探针覆盖。工单 08 已在隔离 Web 用真实模型完成「从成果创建方法 → 新会话采用 → 用采用版本生成成果」，但**没有**在模型侧单独核对动态方法 Skill 的目录/加载正文（采用走 `dailyscreen_knowledge` 工具；Skills 可见性仍为静态目录证据）。
-- 官方 Electron 窗口已用 `0.7.0-knowledge.2` 在独立测试数据上完成真实模型成果 v1/v2 与成果续谈（见上文 08 节）；窗口内共享知识/方法的创建与跨会话采用未点，真实模型跨会话采用在隔离 Web 上完成。窗口内共享知识/方法入口的最终前端对齐由 09 跟进。
-- 导入/候选/观察的既有边界以各工单为准；本文件只保留开发与验收入口，历史验收细节见工单和[测试与恢复](testing-and-recovery.md)。
-- Windows 完整性标签：本机 `~/.dsh/dailyscreen/venv` 带 Low 标签（`~/.dsh` 下创建并继承），从它启动的解释器只能写 Low 标签目录。桌面测试数据放在 `~/.dsh/dailyscreen-08-window/` 可正常读写；把恢复目录放到 D: 盘（Medium）时需改用另一份同版本 venv。这是环境限制，不是插件缺陷；后续隔离验收先核对目标目录的标签或直接用其它 venv。
+- **最终包的桌面窗口。** 独立测试数据上已跑过导入、观察、笔记、行情、固定输入、真实模型成果及数据行续谈。最终包的真实问财一键交接、版本比较点击和共享方法跨会话采用仍待复核。问财交接在工单 04 对应版本已有证据。 [工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
+- **会话与冲突。** 早期协作包的定向恢复及父子范围证据按工单 05 查阅。从 `0.5.0-collab.1` 升级时，旧的未结算冲突回执指纹超出自动修正范围，升级前先收尾或按新请求处理。 [工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)
+- **动态方法。** 最终包已在 Web 用真实模型从成果创建方法，再在新会话经工具采用并生成新成果。动态方法 Skill 在模型侧的目录和正文加载仍待验证。静态知识 Skill 的目录和正文有独立 Web 证据。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
+- **宿主恢复与行情时钟。** 现行包的冷启动、备份读回和桌面宿主进程故障后的外部恢复已有证据。Electron 应用整体重启与恢复对话框实际操作、按真实墙钟观察 16:30–22:30 自动补取仍待验证。 [最终包组合与恢复证据](testing-and-recovery.md#工单-08-最终包组合与恢复证据2026-11-2223)
+- **问财数据结构。** 提取器依赖实际结果表和分页。结果数、去重代码或读取页数出现不一致时，以不完整结果反馈。 [问财交接契约](architecture.md#问财选股与股票代码交接)
+
+后续开发按功能工单核对各自变更，候选包验收复用这些证据并检查两端组合流程。 [后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md) · [后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)
