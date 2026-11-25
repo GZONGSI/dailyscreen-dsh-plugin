@@ -8,12 +8,14 @@
 import * as React from 'react'
 
 import type { CandidateDetail, ImportStatus } from '../contracts/api.ts'
+import type { PageReferenceSource, ScopeFilters } from '../contracts/collaboration.ts'
 import { fetchCandidate } from './api.ts'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
 import { MarketChart } from './market-chart.tsx'
 import { MarketStats } from './market-stats.tsx'
 import { NoteSection } from './notes.tsx'
+import { AttachReferenceButton } from './reference.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 
 export function formatTime(value: string): string {
@@ -43,9 +45,15 @@ interface SecurityDetailProps {
   context?: React.ReactNode
   actions: React.ReactNode
   onReload: () => void | Promise<void>
+  /** 附上原生引用的来源页面与已应用条件；缺省按个股详情处理。 */
+  reference?: {
+    source: PageReferenceSource
+    filters?: ScopeFilters | null
+    groupId?: string | null
+  }
 }
 
-export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload }: SecurityDetailProps): React.ReactElement {
+export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload, reference }: SecurityDetailProps): React.ReactElement {
   const dialog = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
   const notes = candidate.notes ?? []
@@ -66,6 +74,14 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
           </div>
         </div>
         <div className="ds-security-heading-tools">
+          <AttachReferenceButton
+            securityId={candidate.securityId}
+            code={candidate.code}
+            name={candidate.name}
+            source={reference?.source ?? 'security-detail'}
+            filters={reference?.filters ?? null}
+            groupId={reference?.groupId ?? null}
+          />
           {onExpand === undefined ? null : <button type="button" style={button(false)} onClick={onExpand}>展开详情</button>}
           <button type="button" style={button(false)} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
             来源与处理记录（{candidate.sourceCount}）

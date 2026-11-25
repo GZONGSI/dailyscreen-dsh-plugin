@@ -75,6 +75,9 @@ class StorageTest(unittest.TestCase):
                 " 'session-parent', 'input-1', 'actor-parent', NULL, '{}', '[]', '[]',"
                 " 'ai_judgment', 'request-old', '2026-11-22T00:00:00.000Z')"
             )
+            # 建库时已经到最新版本：清掉 v17 的引用表，退回 v15 重放 16、17。
+            conn.execute("DROP TABLE collab_reference_bindings")
+            conn.execute("DROP TABLE collab_references")
             conn.execute("UPDATE schema_meta SET version = 15")
         storage.close()
 

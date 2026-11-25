@@ -34,6 +34,11 @@ _CONFLICT_COLUMNS = (
     " human_input_json, human_fingerprint, objects_json, agent_writes_json, human_summary,"
     " state, created_at, decided_at, note"
 )
+_REFERENCE_COLUMNS = (
+    "ref_id, session_id, object_kind, object_id, object_json, conditions_json,"
+    " label, digest, created_at"
+)
+_BINDING_COLUMNS = "binding_id, session_id, native_message_id, ref_id, bound_at"
 
 
 def _loads(text: str | None) -> Any:
@@ -650,3 +655,160 @@ def _conflict(row: sqlite3.Row) -> dict[str, Any]:
         "decidedAt": row["decided_at"],
         "note": row["note"],
     }
+
+
+# --- 原生页面对象引用 ---------------------------------------------------
+
+
+def reference_row(conn: sqlite3.Connection, ref_id: str) -> dict[str, Any] | None:
+    row = _one(
+        conn, f"SELECT {_REFERENCE_COLUMNS} FROM collab_references WHERE ref_id = ?", (ref_id,)
+    )
+    return None if row is None else _reference(row)
+
+
+def reference_by_digest(
+    conn: sqlite3.Connection, session_id: str, digest: str
+) -> dict[str, Any] | None:
+    """同一会话内同一内容摘要的引用；重复插入页面时返回同一条。"""
+    row = _one(
+        conn,
+        f"SELECT {_REFERENCE_COLUMNS} FROM collab_references"
+        " WHERE session_id = ? AND digest = ?",
+        (session_id, digest),
+    )
+    return None if row is None else _reference(row)
+
+
+def insert_reference(
+    conn: sqlite3.Connection,
+    *,
+    ref_id: str,
+    session_id: str,
+    object: dict[str, Any],
+    conditions: dict[str, Any],
+    label: str,
+    digest: str,
+    created_at: str,
+) -> dict[str, Any]:
+    conn.execute(
+        "INSERT INTO collab_references (ref_id, session_id, object_kind, object_id,"
+        " object_json, conditions_json, label, digest, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            ref_id,
+            session_id,
+            object["kind"],
+            object["id"],
+            canonical_json(object),
+            canonical_json(conditions),
+            label,
+            digest,
+            created_at,
+        ),
+    )
+    stored = reference_row(conn, ref_id)
+    assert stored is not None
+    return stored
+
+
+def _reference(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "refId": row["ref_id"],
+        "sessionId": row["session_id"],
+        "object": _loads(row["object_json"]),
+        "conditions": _loads(row["conditions_json"]),
+        "label": row["label"],
+        "fixedAt": row["created_at"],
+    }
+
+
+def binding_row(
+    conn: sqlite3.Connection, session_id: str, native_message_id: str, ref_id: str
+) -> sqlite3.Row | None:
+    row = _one(
+        conn,
+        f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings"
+        " WHERE session_id = ? AND native_message_id = ? AND ref_id = ?",
+        (session_id, native_message_id, ref_id),
+    )
+    return None if row is None else row
+
+
+def insert_binding(
+    conn: sqlite3.Connection,
+    *,
+    binding_id: str,
+    session_id: str,
+    native_message_id: str,
+    ref_id: str,
+    bound_at: str,
+) -> None:
+    """幂等插入绑定：同 (session, message, ref) 已存在时保留首次绑定时刻。"""
+    conn.execute(
+        "INSERT OR IGNORE INTO collab_reference_bindings"
+        " (binding_id, session_id, native_message_id, ref_id, bound_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (binding_id, session_id, native_message_id, ref_id, bound_at),
+    )
+
+
+def bindings_for_message(
+    conn: sqlite3.Connection, session_id: str, native_message_id: str
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings"
+        " WHERE session_id = ? AND native_message_id = ?"
+        " ORDER BY bound_at ASC, rowid ASC",
+        (session_id, native_message_id),
+    ).fetchall()
+    return _bindings(conn, rows)
+
+
+def bindings_for_reference(
+    conn: sqlite3.Connection, ref_id: str, native_message_id: str | None = None
+) -> list[dict[str, Any]]:
+    """一条引用被哪些原生消息采用；可按消息再收窄。"""
+    query = f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings WHERE ref_id = ?"
+    params: tuple[object, ...] = (ref_id,)
+    if native_message_id is not None:
+        query += " AND native_message_id = ?"
+        params += (native_message_id,)
+    query += " ORDER BY bound_at ASC, rowid ASC"
+    return _bindings(conn, conn.execute(query, params).fetchall())
+
+
+def bindings_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings WHERE session_id = ?"
+        " ORDER BY bound_at ASC, rowid ASC",
+        (session_id,),
+    ).fetchall()
+    return _bindings(conn, rows)
+
+
+def _bindings(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> list[dict[str, Any]]:
+    """绑定投影：每条都带完整引用；同一引用只解析一次。"""
+    references: dict[str, dict[str, Any]] = {}
+    bindings: list[dict[str, Any]] = []
+    for row in rows:
+        ref_id = row["ref_id"]
+        reference = references.get(ref_id)
+        if reference is None:
+            reference = reference_row(conn, ref_id)
+            if reference is None:
+                continue
+            references[ref_id] = reference
+        bindings.append(
+            {
+                "contextRef": ref_id,
+                "sessionId": row["session_id"],
+                "nativeMessageId": row["native_message_id"],
+                "reference": reference,
+                "boundAt": row["bound_at"],
+            }
+        )
+    return bindings
+

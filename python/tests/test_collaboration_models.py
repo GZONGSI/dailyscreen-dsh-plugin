@@ -271,6 +271,7 @@ class ContractConstantsTest(unittest.TestCase):
                 "agentStillWriting": protocol.ERR_AGENT_STILL_WRITING,
                 "deliveryNotFound": protocol.ERR_DELIVERY_NOT_FOUND,
                 "tokenMismatch": protocol.ERR_TOKEN_MISMATCH,
+                "contextUnavailable": protocol.ERR_CONTEXT_UNAVAILABLE,
             },
         )
         for value in pairs.values():

@@ -40,6 +40,7 @@ READ_KINDS = (
     "collaboration.overview",
     "collaboration.session",
     "collaboration.input",
+    "collaboration.context",
     "collaboration.conflicts",
 )
 COMMANDS = (
@@ -79,6 +80,8 @@ COMMANDS = (
     "research.knowledge.adopt",
     "collaboration.deliver",
     "collaboration.input.bind",
+    "collaboration.reference.fix",
+    "collaboration.reference.bind",
     "collaboration.child.register",
     "collaboration.write.begin",
     "collaboration.write.settle",
@@ -120,6 +123,8 @@ ERR_CONFLICT_STATE = "conflict-state"
 ERR_AGENT_STILL_WRITING = "agent-still-writing"
 ERR_DELIVERY_NOT_FOUND = "delivery-not-found"
 ERR_TOKEN_MISMATCH = "token-mismatch"
+#: 页面对象引用不可读/不属于本条消息；Host 的 GET 路由据此返回 404。
+ERR_CONTEXT_UNAVAILABLE = "context-unavailable"
 
 # Research 错误码：值与 src/contracts/research.ts 的 RESEARCH_ERRORS 逐个一致。
 ERR_SNAPSHOT_NOT_FOUND = "snapshot-not-found"

@@ -1540,6 +1540,36 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           button.click()
           return 'clicked'
         })()`)
+      /**
+       * 工单 01：观察列表行点击只打开临时详情，不写观察游标；需要持久定位时
+       * 显式点「定位观察对象」。返回 clicked 表示 `观察详情` 已出现。
+       */
+      const locateObservation = async () => {
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          const state = await evaluate(`(() => {
+            if (document.querySelector('section[aria-label="观察详情"]') !== null) return 'ready'
+            const preview = document.querySelector('section[aria-label="临时查看观察对象"]')
+            if (preview === null) return 'no-preview'
+            const button = [...preview.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '定位观察对象')
+            if (button === undefined) return 'no-button'
+            if (button.disabled) return 'disabled'
+            button.click()
+            return 'clicked'
+          })()`)
+          if (state === 'ready') return 'clicked'
+          if (state === 'clicked') {
+            const shown = await poll(() => evaluate(`document.querySelector('section[aria-label="观察详情"]') !== null`), 5_000)
+            if (shown === true) return 'clicked'
+            continue
+          }
+          if (state === 'no-preview') {
+            const shown = await poll(() => evaluate(`document.querySelector('section[aria-label="观察详情"]') !== null`), 3_000)
+            return shown === true ? 'clicked' : 'no-preview'
+          }
+          await new Promise((resolve) => setTimeout(resolve, 300))
+        }
+        return 'timeout'
+      }
       const clickObsRetry = async (text) => {
         let result = 'missing'
         for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -1739,10 +1769,32 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         row.click()
         return 'clicked'
       })()`)
-      assert((await observationRow()) === 'clicked', `${label}：点选观察股票打开详情`)
-      assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]') !== null"), 30_000)) === true,
-        `${label}：观察详情加载共用个股资料`)
-
+      /**
+       * 点观察行直到出现任一种详情（临时或当前）。工作区在写入/刷新期间会忽略
+       * 行点击，就地重试比假设一次成功可靠。
+       */
+      const openObservationRow = async () => {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const clicked = await observationRow()
+          if (clicked !== 'clicked') return clicked
+          const shown = await poll(() => evaluate(`document.querySelector('section[aria-label="临时查看观察对象"]') !== null || document.querySelector('section[aria-label="观察详情"]') !== null`), 3_000)
+          if (shown === true) return 'clicked'
+          await new Promise((resolve) => setTimeout(resolve, 300))
+        }
+        return 'no-detail'
+      }
+      const observationPositionBefore = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.state?.currentSecurityId ?? null
+      assert((await openObservationRow()) === 'clicked', `${label}：点选观察股票打开详情`)
+      const previewShown = await evaluate("document.querySelector('section[aria-label=\\\"临时查看观察对象\\\"]') !== null")
+      if (observationPositionBefore === sampleFirst.securityId) {
+        assert(previewShown !== true, `${label}：已定位证券直接显示当前详情（不进入临时态）`)
+      } else {
+        assert(previewShown === true, `${label}：观察列表打开临时详情（不写观察游标）`)
+      }
+      assert((await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.state?.currentSecurityId === observationPositionBefore,
+        `${label}：临时查看没有改变 Core 保存的观察位置`)
+      const located = await locateObservation()
+      assert(located === 'clicked', `${label}：显式定位观察对象后显示观察详情（${located}）`)
       assert((await clickObs('新增笔记')) === 'clicked', `${label}：观察详情可以快捷新增笔记`)
       assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"新增笔记\\\"]') !== null"), 30_000)) === true,
         `${label}：新增笔记对话框打开`)
@@ -1914,8 +1966,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('观察组')) === 'clicked', `${label}：再次切到观察工作区`)
       assert((await poll(() => workspaceVisible('观察工作区'), 30_000)) === true,
         `${label}：观察工作区成为可见页签`)
-      assert((await poll(async () => (await observationRow()) === 'clicked', 15_000)) === true,
-        `${label}：重新选中观察股票`)
+      assert((await openObservationRow()) === 'clicked', `${label}：重新选中观察股票`)
+      const locatedAgain = await locateObservation()
+      assert(locatedAgain === 'clicked', `${label}：显式定位后观察详情显示在观察页（${locatedAgain}）`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]')?.innerText.includes('去归类') ?? false"), 30_000)) === true,
         `${label}：待归类证券的观察详情显示「去归类」`)
       assert((await clickObs('去归类')) === 'clicked', `${label}：从观察详情进入候选归类`)

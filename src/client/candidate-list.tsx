@@ -127,6 +127,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 <td style={{ ...td, fontWeight: current ? 600 : 400 }}>
                   <button type="button" disabled={props.loading} data-open-candidate=""
                     aria-label={`打开 ${row.name}（${row.code}）卡片`}
+                    title={current ? '打开当前候选卡片' : '临时查看（不改变队列位置）'}
                     style={{ ...button(false), padding: 0, border: 'none', textAlign: 'left' }}
                     onClick={(event) => {
                       event.stopPropagation()

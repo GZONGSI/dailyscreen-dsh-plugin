@@ -127,6 +127,11 @@ const OUTPUT_SCHEMA = {
     reference: { type: 'object' },
     authorization: { type: 'object' },
     hold: { type: 'object' },
+    contextRef: { type: 'string' },
+    nativeMessageId: { type: 'string' },
+    conditions: { type: 'object' },
+    label: { type: 'string' },
+    fixedAt: { type: 'string' },
     items: { type: 'array' },
     total: { type: 'integer' },
     offset: { type: 'integer' },
@@ -174,6 +179,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
     [
       '读取 DailyScreen 领域事实。先用 kind="scope" 确认本次输入固定采用的证券范围与授权依据，',
       '再按需要读 candidate（含 revision）、queue、observation、notes、search，或按 requestId 读回执。',
+      '本条输入附有页面对象引用时，用 kind="context" 读取实际采用的引用依据；多条引用用 contextRef 指定。',
       '写入前必须读取对象当前版本；范围外的对象会被拒绝。',
     ].join(''),
     {
@@ -182,13 +188,17 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         kind: {
           type: 'string',
-          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt'],
-          description: '要读取的事实种类',
+          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt', 'context'],
+          description: '要读取的事实种类；context 读取本条输入采用的页面对象引用',
         },
         candidateId: { type: 'string', description: '候选 id（与 securityId 同形，如 000001.SZ）' },
         securityId: { type: 'string', description: '证券身份，如 600000.SH' },
         query: { type: 'string', description: '查找词（kind=search）' },
         requestId: { type: 'string', description: '要读回执的领域 requestId（kind=receipt）' },
+        contextRef: {
+          type: 'string',
+          description: '本条输入采用的页面对象引用 id（kind=context；多条引用时必须显式指定）',
+        },
         filter: {
           type: 'object',
           additionalProperties: false,

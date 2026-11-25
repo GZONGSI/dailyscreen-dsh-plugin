@@ -29,6 +29,153 @@ export const DELIVERY_TOKEN_PATTERN = new RegExp(DELIVERY_TOKEN_SOURCE)
 /** 草稿里标记行的人读前缀；模型和用户都靠它理解这是委派而不是普通聊天。 */
 export const DELIVERY_DRAFT_HEADLINE = 'DailyScreen 委派'
 
+// --- 原生页面对象引用（工单 01，ADR 0002） -------------------------------
+
+/**
+ * 一次插入固定的只读引用身份。引用 id 由 Core 在插入时分配，先于消息存在：
+ * 之后用户可能编辑、排队、切页或重启，原生消息正文里的标记仍是同一个 id。
+ */
+export const CONTEXT_REF_PREFIX = 'dsref_'
+export const CONTEXT_REF_LENGTH = 12
+export const CONTEXT_REF_SOURCE = `${CONTEXT_REF_PREFIX}[0-9a-f]{${CONTEXT_REF_LENGTH}}`
+
+/** 序列化进消息正文的标签名；Host 只按它提取引用 id，不解释其余属性。 */
+export const CONTEXT_REF_TAG = 'dailyscreen-context'
+
+/** 正文里出现的引用标记；解析只认 `ref` 属性，其余属性供模型阅读。 */
+export const CONTEXT_REF_PATTERN = new RegExp(
+  `<${CONTEXT_REF_TAG}\\b[^>]*?\\bref="(${CONTEXT_REF_SOURCE})"`,
+  'g',
+)
+
+/** 引用可指向的页面对象种类。工单 01 只用个股；其余种类留给后续票。 */
+export type PageObjectKind = 'security' | 'candidate' | 'observation-group'
+
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group']
+
+/** 引用固定的页面对象身份；`id` 含交易所且保留代码前导零。 */
+export interface PageObjectRef {
+  kind: PageObjectKind
+  id: string
+  code: string | null
+  name: string | null
+}
+
+/** 引用插入时的来源页面，只作依据，不参与范围判定。 */
+export type PageReferenceSource = 'security-detail' | 'candidate-list' | 'observation-list'
+
+/** 插入时固定的对象与条件：之后页面筛选变化不改变这条引用。 */
+export interface PageReferenceConditions {
+  source: PageReferenceSource
+  filters: ScopeFilters | null
+  groupId: string | null
+}
+
+/** 会话内可复用的只读引用（Core 事实，不随草稿消失）。 */
+export interface PageReference {
+  refId: string
+  sessionId: string
+  object: PageObjectRef
+  conditions: PageReferenceConditions
+  label: string
+  fixedAt: string
+}
+
+/** 一条原生消息固定采用的引用；`(sessionId, nativeMessageId)` 与引用组合唯一。 */
+export interface PageReferenceBinding {
+  contextRef: string
+  sessionId: string
+  nativeMessageId: string
+  reference: PageReference
+  boundAt: string
+}
+
+/** 引用标记的可读属性转义：只处理会破坏标签的四个字符。 */
+export function escapeContextAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/**
+ * 生成一条引用的模型可见序列化文本。用户看到的是输入框里的 chip，模型看到的是这行标签；
+ * 同一条引用在重新插入、编辑正文、队列和重启后都解析回同一个 `ref`。
+ * @param reference - 只要求固定身份与对象，便于 Core 与工作台共用同一实现。
+ * @returns 可直接放进消息正文的单行标签。
+ */
+export function buildContextRefLine(
+  reference: Pick<PageReference, 'refId' | 'object' | 'label'>,
+): string {
+  const object = `${reference.object.kind}:${reference.object.id}`
+  const label = escapeContextAttribute(reference.label)
+  return `<${CONTEXT_REF_TAG} ref="${reference.refId}" object="${object}" label="${label}" />`
+}
+
+/** 从消息正文里取出不同的引用 id（保持首次出现顺序）。 */
+export function contextRefIds(text: string): string[] {
+  const found: string[] = []
+  for (const match of text.matchAll(CONTEXT_REF_PATTERN)) {
+    const id = match[1]
+    if (id !== undefined && !found.includes(id)) found.push(id)
+  }
+  return found
+}
+
+/** 判断引用 id 形状是否合法；不是合法形状时按无法读取处理。 */
+export function isContextRef(value: string): boolean {
+  return new RegExp(`^${CONTEXT_REF_SOURCE}$`).test(value)
+}
+
+/** `POST /collaboration/reference`：插入时固定对象与条件。 */
+export interface FixReferenceRequest {
+  sessionId: string
+  object: PageObjectRef
+  conditions: PageReferenceConditions
+  label: string
+}
+
+export interface FixReferenceResult {
+  reference: PageReference
+  /** 该引用的模型可见序列化文本；与 Host 的 `GET /collaboration/reference` 一致。 */
+  serialized: string
+}
+
+/** `POST /collaboration/reference/bind`：原生消息入队后的幂等绑定。 */
+export interface BindReferenceRequest {
+  sessionId: string
+  nativeMessageId: string
+  contextRefs: string[]
+}
+
+export interface BindReferenceResult {
+  bindings: PageReferenceBinding[]
+}
+
+/** `GET /collaboration/context` 的读取键：按消息或按单条引用。 */
+export interface ContextReadInput {
+  sessionId: string
+  nativeMessageId?: string
+  contextRef?: string
+}
+
+export interface ContextReadResult {
+  sessionId: string
+  nativeMessageId: string | null
+  bindings: PageReferenceBinding[]
+}
+
+/** `dailyscreen_read kind=context` 返回：本条输入实际采用的引用依据。 */
+export interface ContextRefView {
+  contextRef: string
+  nativeMessageId: string
+  object: PageObjectRef
+  conditions: PageReferenceConditions
+  label: string
+  fixedAt: string
+}
+
 /** 一条输入固定的范围种类。 */
 export type ScopeKind = 'security' | 'securities' | 'observation-group'
 
@@ -450,11 +597,13 @@ export interface InputLookupResult {
 
 /** `dailyscreen_read` 的参数。 */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context'
   candidateId?: string
   securityId?: string
   query?: string
   requestId?: string
+  /** 本条输入采用的页面对象引用；多个不同引用同时被领取时必须显式给出。 */
+  contextRef?: string
   filter?: ScopeFilters
   offset?: number
   limit?: number
@@ -516,6 +665,8 @@ export const COLLABORATION_ERRORS = {
   agentStillWriting: 'agent-still-writing',
   deliveryNotFound: 'delivery-not-found',
   tokenMismatch: 'token-mismatch',
+  /** 入队后只读引用绑定失败/引用不属本条消息：读取工具返回它，原生会话继续。 */
+  contextUnavailable: 'context-unavailable',
 } as const
 
 export type CollaborationErrorCode =

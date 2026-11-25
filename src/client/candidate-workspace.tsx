@@ -16,6 +16,7 @@ import {
   type CandidateAction,
   type CandidateActionItem,
   type CandidateActionOutcome,
+  type CandidateDetail,
   type CandidateFilters,
   type CandidateQueueResponse,
   type CandidateRow,
@@ -39,6 +40,7 @@ import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateScopeLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
 import type { PendingCommand } from './commands.ts'
 import { readPreference, savePreference } from './preferences.ts'
+import { openCandidateIntent, previewInQueue } from './preview.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
 
 const RESULT_OPTIONS: { value: CandidateState; label: string }[] = [
@@ -167,6 +169,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [queueCollapsed, setQueueCollapsed] = React.useState(false)
   const [mode, setMode] = React.useState(() => readPreference('candidate-view', VIEW_MODES))
   const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction } | null>(null)
+  /** 临时详情：从列表只读打开、尚未写入业务游标的候选。 */
+  const [preview, setPreview] = React.useState<CandidateDetail | null>(null)
+  const [previewLoading, setPreviewLoading] = React.useState(false)
 
   const queueRef = React.useRef<CandidateQueueResponse | null>(null)
   const writeRef = React.useRef(false)
@@ -178,6 +183,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const listScroll = React.useRef(0)
+  const previewRef = React.useRef<CandidateDetail | null>(null)
+  const previewSeq = React.useRef(0)
+
+  const applyPreview = React.useCallback((next: CandidateDetail | null) => {
+    previewRef.current = next
+    setPreview(next)
+    if (next === null) setPreviewLoading(false)
+  }, [])
+
+  /** 收起临时详情，并作废仍在路上的只读读取（不发任何业务命令）。 */
+  const clearPreview = React.useCallback(() => {
+    ++previewSeq.current
+    applyPreview(null)
+    setPreviewLoading(false)
+  }, [applyPreview])
 
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
     if (queueRef.current?.selectionToken !== next.selectionToken) {
@@ -206,7 +226,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         if (generation !== selectSeq.current || read !== readSeq.current) return
         applyQueue(next)
         if (!keepError) setError(null)
-        if (!next.current && !next.ended && next.items.length > 0 && !settleRef.current && !writeRef.current) {
+        if (!next.current && !next.ended && next.items.length > 0 && !settleRef.current && !writeRef.current &&
+            previewRef.current === null) {
+          // 恢复上次位置只在没有临时详情时做：临时查看期间刷新不推进业务游标。
           const first = next.items[0]
           if (first === undefined) return
           settleRef.current = true
@@ -248,13 +270,19 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const factsSeen = React.useRef(props.factsToken ?? 0)
 
   React.useEffect(() => {
-    if (!props.active) return
+    if (!props.active) {
+      // 离开页签后不保留临时详情；回到工作台按 Core 保存的游标恢复当前位置。
+      clearPreview()
+      return
+    }
     if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
       opened.current = props.refreshToken
+      // 显式打开（例如顶部查找）已经写了业务游标：收起临时详情看当前卡。
+      clearPreview()
       revealDetail()
     }
     void load()
-  }, [props.active, props.refreshToken, load, revealDetail])
+  }, [props.active, props.refreshToken, load, revealDetail, clearPreview])
 
   React.useEffect(() => {
     const token = props.factsToken ?? 0
@@ -275,12 +303,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     return () => observer.disconnect()
   }, [])
 
+  /**
+   * 显式保存候选业务游标（`candidate.view`）：列表里点「从这里继续归类」、队列侧栏
+   * 选择、上一个/下一个与动作后的前进都走这里。成功后收起临时详情；返回 true
+   * 表示 Core 已经接受这次位置（失败按既有 requestId 恢复语义处理）。
+   */
   const selectCandidate = React.useCallback(
-    async (candidateId: string) => {
+    async (candidateId: string): Promise<boolean> => {
       const starting = queueRef.current
-      if (starting === null || writeRef.current) return
+      if (starting === null || writeRef.current) return false
       const previous = pendingSelection?.candidateId === candidateId ? pendingSelection : null
-      if (starting.current?.candidateId === candidateId && selecting.current === null && pendingSelection === null) return
+      if (starting.current?.candidateId === candidateId && selecting.current === null && pendingSelection === null) {
+        // 已经是 Core 保存的当前位置：只收起临时详情，不重复写游标。
+        clearPreview()
+        return true
+      }
       let operation = previous ?? { candidateId, expectedRevision: starting.navigationRevision, requestId: crypto.randomUUID() }
       const token = ++selectSeq.current
       ++readSeq.current
@@ -302,7 +339,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             const latest = await api.fetchQueue(PAGE_SIZE, starting.offset)
             if (recoverExisting) {
               if (token === selectSeq.current) applyQueue(latest)
-              return
+              return false
             }
             operation = { candidateId, expectedRevision: latest.navigationRevision, requestId: crypto.randomUUID() }
           }
@@ -310,13 +347,20 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         if (token === selectSeq.current) {
           const read = ++readSeq.current
           const opened = await api.fetchQueue(PAGE_SIZE, starting.offset)
-          if (token === selectSeq.current && read === readSeq.current) applyQueue(opened)
+          if (token === selectSeq.current && read === readSeq.current) {
+            applyQueue(opened)
+            // 显式继续成功：临时详情收起，详情卡回到 Core 保存的当前候选。
+            clearPreview()
+            return true
+          }
         }
+        return false
       } catch (cause) {
         if (token === selectSeq.current) {
           if (!rejected(cause)) setPendingSelection(operation)
           setError(messageOf(cause))
         }
+        return false
       } finally {
         if (selecting.current === token) {
           selecting.current = null
@@ -324,7 +368,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         }
       }
     },
-    [applyQueue, pendingSelection],
+    [applyQueue, clearPreview, pendingSelection],
   )
 
   const navigateWith = React.useCallback(
@@ -554,6 +598,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         settleRef.current = false
         setPendingNav(null)
         setNavError(null)
+        // 筛选、轮次或搜索变了：临时详情对应的列表范围可能已经不同，收起按新范围展示。
+        clearPreview()
         if (operation.name === 'candidate.filter') {
           setSelection(new Map())
           setAnchor(null)
@@ -568,7 +614,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         setBusy(false)
       }
     },
-    [load],
+    [clearPreview, load],
   )
 
   const applyView = (input: { filters?: CandidateFilters; search?: string; result?: CandidateState | null; sort?: CandidateSort }): void => {
@@ -590,6 +636,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       const result = api.readCandidateCleanup(outcome)
       setPendingCleanup(null)
       setNotice(`${result.nextStep}（回执 ${result.requestId}）`)
+      // 清理会改变候选状态：临时详情可能已过期，收起后按新队列展示。
+      clearPreview()
       await load(false)
       setSelection(new Map())
       setBatchResult(null)
@@ -600,7 +648,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [load, pendingCleanup])
+  }, [clearPreview, load, pendingCleanup])
 
   const toggleSelected = React.useCallback(
     (candidateId: string, shift: boolean) => {
@@ -756,20 +804,69 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     void applyView({ search: search.slice(0, MAX_CANDIDATE_SEARCH_CHARS) })
   }
 
-  const openDetail = (candidateId: string): void => {
-    if (writeRef.current) return
-    revealDetail()
-    void selectCandidate(candidateId)
+  /**
+   * 只读刷新临时详情（笔记、观察关系变化后）；不碰业务游标。
+   */
+  const refreshPreview = async (): Promise<void> => {
+    const shown = previewRef.current
+    if (shown === null) return
+    const token = ++previewSeq.current
+    try {
+      const next = await api.fetchCandidate(shown.candidateId)
+      if (token === previewSeq.current && previewRef.current?.candidateId === shown.candidateId) applyPreview(next)
+    } catch (cause) {
+      if (token === previewSeq.current) setError(messageOf(cause))
+    }
   }
 
-  const backToList = (focusRow = false): void => {
+  /** 返回列表：恢复滚动位置与行焦点，并收起临时详情。 */
+  const backToList = (focusRow = false, focusCandidateId?: string): void => {
+    clearPreview()
     setMode('list')
     savePreference('candidate-view', 'list')
     requestAnimationFrame(() => {
       if (listRef.current === null) return
       listRef.current.scrollTop = listScroll.current
-      if (focusRow) listRef.current.querySelector<HTMLButtonElement>('[data-current] [data-open-candidate]')?.focus({ preventScroll: true })
+      if (!focusRow) return
+      const selector = focusCandidateId === undefined
+        ? '[data-current] [data-open-candidate]'
+        : `[data-candidate-id="${CSS.escape(focusCandidateId)}"] [data-open-candidate]`
+      listRef.current.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
     })
+  }
+
+  /**
+   * 列表里打开详情：只读加载为临时详情，不发 `candidate.view`；
+   * 目标就是 Core 保存的当前位置时直接展示当前卡。
+   */
+  const openDetail = (candidateId: string): void => {
+    if (writeRef.current) return
+    revealDetail()
+    const intent = openCandidateIntent(queueRef.current?.current?.candidateId ?? null, candidateId)
+    if (intent === 'current') {
+      clearPreview()
+      return
+    }
+    void openPreview(candidateId)
+  }
+
+  /** 只读读取一只候选作为临时详情；失败时提示原因并回到列表。 */
+  const openPreview = async (candidateId: string): Promise<void> => {
+    const token = ++previewSeq.current
+    applyPreview(null)
+    setPreviewLoading(true)
+    setError(null)
+    try {
+      const next = await api.fetchCandidate(candidateId)
+      if (token === previewSeq.current) applyPreview(next)
+    } catch (cause) {
+      if (token !== previewSeq.current) return
+      applyPreview(null)
+      setError(messageOf(cause))
+      backToList()
+    } finally {
+      if (token === previewSeq.current) setPreviewLoading(false)
+    }
   }
 
   const changeMode = (next: ViewMode): void => {
@@ -931,7 +1028,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 </button>
               ) : null}
             </form>
-            <button type="button" style={button(false)} disabled={loading || busy} onClick={() => void load()}>刷新</button>
+            <button type="button" style={button(false)} disabled={loading || busy}
+              onClick={() => {
+                // 刷新队列事实；临时详情也按同一动作只读刷新，不移动游标。
+                void load()
+                void refreshPreview()
+              }}>刷新</button>
             <button type="button" style={button(false)} disabled={actionBlocked || loading} onClick={() => setCleanupConfirm(true)}>清理待归类池</button>
           </div>
 
@@ -1065,7 +1167,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 loading={loading || busy}
                 actionBlocked={rowActionBlocked}
                 scrollRef={listRef}
-                onSelect={(candidateId) => void selectCandidate(candidateId)}
+                onSelect={(candidateId) => openDetail(candidateId)}
                 onOpen={openDetail}
                 onAction={(candidate, action) => void runRowAction(candidate, action)}
                 onToggle={toggleSelected}
@@ -1113,7 +1215,33 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           ) : null}
 
           {mode === 'card' ? (
-            queue?.ended ? (
+            previewLoading && preview === null ? (
+              <section style={card} aria-label="正在读取临时详情">
+                <span style={note}>正在读取候选详情…</span>
+              </section>
+            ) : preview !== null ? (
+              <CandidateDetailCard
+                key={`preview:${preview.candidateId}:${preview.revision}:${preview.sourceCount}`}
+                candidate={preview}
+                position={null}
+                queueSize={queue?.pendingTotal ?? 0}
+                inFilter={previewInQueue(queue?.items ?? [], preview.candidateId)}
+                busy={actionBlocked}
+                navigationBusy={busy || navBusy || selectBusy}
+                hasPrevious={false}
+                hasNext={false}
+                preview
+                onContinue={() => void selectCandidate(preview.candidateId)}
+                onAction={runSingleAction}
+                onPrevious={() => undefined}
+                onNext={() => undefined}
+                onBack={() => backToList(true, preview.candidateId)}
+                onReload={refreshPreview}
+                onObservationSubmit={submitObservation}
+                deliverFilters={queue === null ? null : deliveryFilters(queue)}
+                onDelivered={() => reloadFacts()}
+              />
+            ) : queue?.ended ? (
               <section style={card} aria-label="本轮结束">
                 <div style={cardHeader}>
                   <span style={cardTitle}>本轮结束</span>

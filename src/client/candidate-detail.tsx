@@ -14,6 +14,7 @@ import { candidateControlLabel, candidateControls, skipObservation } from './can
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import type { PendingCommand } from './commands.ts'
 import { GroupPickerDialog } from './observation-actions.tsx'
+import { previewCopy } from './preview.ts'
 import { SecurityDetail } from './security-detail.tsx'
 import { badge, button, note } from './theme.ts'
 
@@ -38,25 +39,52 @@ export interface CandidateDetailCardProps {
   deliverFilters?: ScopeFilters | null
   /** 交付登记成功后回读当前事实；不移动浏览位置。 */
   onDelivered?: () => void | Promise<void>
+  /**
+   * 临时查看：由列表只读加载，不在队列位置上。状态类动作与上一个/下一个隐藏，
+   * 只有显式「从这里继续归类」才保存业务游标。
+   */
+  preview?: boolean
+  /** 临时查看时显式继续：由工作台提交 `candidate.view` 并收起临时详情。 */
+  onContinue?: () => void
 }
 
 /** 当前候选卡。 */
 export function CandidateDetailCard(props: CandidateDetailCardProps): React.ReactElement {
   const { candidate } = props
+  const preview = props.preview === true
+  const copy = previewCopy('candidate')
   const [groupAction, setGroupAction] = React.useState<'observe' | 'leave' | null>(null)
   const disabled = props.busy || props.navigationBusy
   return (
     <SecurityDetail
-      label="当前候选"
+      label={preview ? '临时查看候选' : '当前候选'}
       candidate={candidate}
       busy={disabled}
-      back={{ label: '返回列表', onClick: props.onBack }}
+      back={{ label: copy.backLabel, onClick: props.onBack }}
       onReload={props.onReload}
-      context={<>
+      reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
+      context={preview ? <>
+        <span style={note}>{copy.note}</span>
+        {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
+      </> : <>
         <span style={note}>{props.position === null ? '不在待归类池' : `待归类第 ${props.position} / ${props.queueSize} 只`}</span>
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
       </>}
-      actions={<>
+      actions={preview ? <>
+        <button type="button" style={button(true)} disabled={disabled} onClick={props.onContinue}>
+          {copy.continueLabel}
+        </button>
+        <DeliverToSessionButton
+          source="security-detail"
+          scope={securityScope(
+            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
+            props.deliverFilters ?? null,
+          )}
+          disabled={disabled}
+          onDelivered={props.onDelivered}
+        />
+        <span style={{ flex: 1 }} />
+      </> : <>
         {candidateControls(candidate).map(({ action, unavailable }) => (
           <button key={action} type="button" style={button(action === 'observe', action === 'dismiss')}
             title={unavailable} disabled={disabled || unavailable !== undefined}

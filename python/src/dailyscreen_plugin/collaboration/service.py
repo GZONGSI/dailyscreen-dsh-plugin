@@ -33,31 +33,42 @@ from .models import (
     MAX_ID_CHARS,
     MAX_SCOPE_LABEL,
     MAX_WRITE_OBJECTS,
+    build_context_ref_line,
     build_delivery_draft,
     invalid,
+    new_binding_id,
     new_conflict_id,
     new_delivery_id,
     new_input_id,
+    new_ref_id,
     new_token,
     normalize_choice,
     normalize_conflict_state_filter,
+    normalize_context_ref,
+    normalize_context_refs,
     normalize_delivery_label,
     normalize_id,
     normalize_message_id,
     normalize_object_refs,
     normalize_optional_text,
+    normalize_page_object,
     normalize_reason,
     normalize_reference,
+    normalize_reference_conditions,
+    normalize_reference_label,
     normalize_request_id,
     normalize_scope,
     normalize_session_id,
     normalize_settle_status,
     normalize_token,
     normalize_tool_call_id,
+    reference_digest,
 )
 
 COMMAND_DELIVER = "collaboration.deliver"
 COMMAND_INPUT_BIND = "collaboration.input.bind"
+COMMAND_REFERENCE_FIX = "collaboration.reference.fix"
+COMMAND_REFERENCE_BIND = "collaboration.reference.bind"
 COMMAND_CHILD_REGISTER = "collaboration.child.register"
 COMMAND_WRITE_BEGIN = "collaboration.write.begin"
 COMMAND_WRITE_SETTLE = "collaboration.write.settle"
@@ -69,6 +80,7 @@ COMMAND_CONFLICT_COMMIT = "collaboration.conflict.commit"
 READ_OVERVIEW = "collaboration.overview"
 READ_SESSION = "collaboration.session"
 READ_INPUT = "collaboration.input"
+READ_CONTEXT = "collaboration.context"
 READ_CONFLICTS = "collaboration.conflicts"
 
 #: 人工领域写入：命中同对象在途 Agent 写入时先登记冲突，而不是直接提交。
@@ -87,6 +99,15 @@ HUMAN_WRITE_COMMANDS = frozenset(
 )
 
 _CONFLICT_ACTIVE_STATES = ("pending", "awaiting-agent")
+
+
+def _ordered_bindings(
+    bindings: list[dict[str, Any]], ref_ids: list[str]
+) -> list[dict[str, Any]]:
+    """按请求里的引用顺序返回绑定；同一条消息已绑定的其他引用不属于本次结果。"""
+    by_ref = {binding["contextRef"]: binding for binding in bindings}
+    return [by_ref[ref_id] for ref_id in ref_ids if ref_id in by_ref]
+
 
 #: 人工命令的中文摘要，只用于工作台/工具展示。
 _HUMAN_ACTIONS = {
@@ -175,6 +196,79 @@ class CollaborationService:
                 native_message_id = normalize_message_id(payload.get("nativeMessageId"))
                 found = store.input_by_message(conn, session_id, native_message_id)
         return {"input": found}
+
+    def read_context(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按消息或引用读回只读依据；找不到绑定给空数组，不把普通查询当成错误。
+
+        读取键可组合：`refId`（可单独使用）优先于 `contextRef`；两者都给出时必须是
+        同一条引用。给出引用时返回它的全部绑定（可按 `nativeMessageId` 收窄）与完整
+        `reference`；只给会话时只返回绑定。按消息收窄时只有该消息确实绑定了这条引用
+        才返回 `reference`，Host 据此判断这条输入没有采用它。引用不存在或不属于该
+        会话时返回 `context-unavailable`，Host 据此给 GET 路由 404。
+        """
+        payload = payload or {}
+        session_id = normalize_optional_text(
+            payload.get("sessionId"), "sessionId", MAX_ID_CHARS
+        )
+        native_message_id = normalize_optional_text(
+            payload.get("nativeMessageId"), "nativeMessageId", MAX_ID_CHARS
+        )
+        ref_id = (
+            None
+            if payload.get("refId") is None
+            else normalize_context_ref(payload.get("refId"), "refId")
+        )
+        context_ref = (
+            None
+            if payload.get("contextRef") is None
+            else normalize_context_ref(payload.get("contextRef"), "contextRef")
+        )
+        if ref_id is not None and context_ref is not None and ref_id != context_ref:
+            raise invalid("refId 与 contextRef 必须是同一条引用")
+        target_ref = ref_id if ref_id is not None else context_ref
+        with self._storage.transaction(read_only=True) as conn:
+            if target_ref is not None:
+                reference = store.reference_row(conn, target_ref)
+                if reference is None or (
+                    session_id is not None and reference["sessionId"] != session_id
+                ):
+                    raise DomainError(
+                        protocol.ERR_CONTEXT_UNAVAILABLE,
+                        f"页面对象引用 {target_ref} 不存在或不属于会话 "
+                        f"{session_id or '（未指定）'}",
+                    )
+                bindings = store.bindings_for_reference(
+                    conn, target_ref, native_message_id
+                )
+                return {
+                    "sessionId": reference["sessionId"],
+                    "nativeMessageId": native_message_id,
+                    "reference": (
+                        reference
+                        if native_message_id is None or bindings
+                        else None
+                    ),
+                    "bindings": bindings,
+                }
+            if session_id is None or store.session_row(conn, session_id) is None:
+                # 还没绑定过任何引用的会话/消息不是错误，读取工具只回报空依据。
+                return {
+                    "sessionId": session_id,
+                    "nativeMessageId": native_message_id,
+                    "reference": None,
+                    "bindings": [],
+                }
+            bindings = (
+                store.bindings_for_message(conn, session_id, native_message_id)
+                if native_message_id is not None
+                else store.bindings_for_session(conn, session_id)
+            )
+            return {
+                "sessionId": session_id,
+                "nativeMessageId": native_message_id,
+                "reference": None,
+                "bindings": bindings,
+            }
 
     def read_conflicts(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = payload or {}
@@ -338,6 +432,97 @@ class CollaborationService:
             )
             result = {"input": input_row}
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_INPUT_BIND, result, now)
+            return result
+
+    # --- 原生页面对象引用 ---
+
+    def fix_reference(
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        """插入页面时固定只读引用：分配 refId、生成模型可见标签并幂等保存。
+
+        同一会话内 (object, conditions, label) 内容摘要相同就复用同一条引用：用户
+        反复插入同一个对象不会产生多个 refId，正文里的标记始终指向同一条事实。会话
+        尚未关联时按 deliver 的方式登记，让它之后能被工具访问。
+        """
+        session_id = normalize_session_id(payload.get("sessionId"))
+        page_object = normalize_page_object(payload.get("object"))
+        conditions = normalize_reference_conditions(payload.get("conditions"))
+        label = normalize_reference_label(payload.get("label"))
+        digest = reference_digest(page_object, conditions, label)
+        stamp = utc_stamp(now)
+        with self._storage.transaction() as conn:
+            store.ensure_session(conn, session_id, linked_at=stamp)
+            reference = store.reference_by_digest(conn, session_id, digest)
+            if reference is None:
+                reference = store.insert_reference(
+                    conn,
+                    ref_id=new_ref_id(),
+                    session_id=session_id,
+                    object=page_object,
+                    conditions=conditions,
+                    label=label,
+                    digest=digest,
+                    created_at=stamp,
+                )
+            result = {
+                "reference": reference,
+                "serialized": build_context_ref_line(reference),
+            }
+            self._record(
+                conn, request_id, actor_id, fingerprint, COMMAND_REFERENCE_FIX, result, now
+            )
+            return result
+
+    def bind_references(
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        """原生消息发送后按消息幂等绑定引用；重复调用返回同一组绑定。
+
+        每条引用必须存在且属于该会话，否则 ``context-unavailable``：原生会话继续，
+        读取工具据此告诉用户这条输入没有采用任何页面对象依据。
+        """
+        session_id = normalize_session_id(payload.get("sessionId"))
+        native_message_id = normalize_message_id(payload.get("nativeMessageId"))
+        context_refs = normalize_context_refs(payload.get("contextRefs"))
+        stamp = utc_stamp(now)
+        with self._storage.transaction() as conn:
+            for ref_id in context_refs:
+                reference = store.reference_row(conn, ref_id)
+                if reference is None or reference["sessionId"] != session_id:
+                    raise DomainError(
+                        protocol.ERR_CONTEXT_UNAVAILABLE,
+                        f"页面对象引用 {ref_id} 不存在或不属于会话 {session_id}",
+                    )
+            for ref_id in context_refs:
+                if store.binding_row(conn, session_id, native_message_id, ref_id) is None:
+                    store.insert_binding(
+                        conn,
+                        binding_id=new_binding_id(),
+                        session_id=session_id,
+                        native_message_id=native_message_id,
+                        ref_id=ref_id,
+                        bound_at=stamp,
+                    )
+            result = {
+                "bindings": _ordered_bindings(
+                    store.bindings_for_message(conn, session_id, native_message_id),
+                    context_refs,
+                )
+            }
+            self._record(
+                conn, request_id, actor_id, fingerprint, COMMAND_REFERENCE_BIND, result, now
+            )
             return result
 
     def register_child(

@@ -27,7 +27,7 @@ import {
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
-import { verifyCollaboration } from './lib/collaboration-check.mjs'
+import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-check.mjs'
 import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
@@ -283,6 +283,21 @@ async function exercise(label) {
       classification,
       skillProbe: true,
     })
+
+    step(`${label}：工单01 原生页面对象引用（右栏工作台/附引用/入队绑定）`)
+    const nativeReference = await verifyNativeReference({
+      origin,
+      cookie,
+      token,
+      devRoot,
+      label,
+      reporter: { assert },
+      dataDir: typeof facts.dataDir === 'string' ? facts.dataDir : dataDir,
+      home,
+      classification,
+    })
+    assert(nativeReference.blocked === null, `${label}：工单01 原生引用核对走完全部步骤（阻塞：${nativeReference.blocked ?? '无'}）`)
+    assert(nativeReference.firstFailure === null, `${label}：工单01 原生引用断言全部通过（第一处：${nativeReference.firstFailure ?? '无'}）`)
 
     step(`${label}：工单06 固定输入（预览/完整数据/交付绑定）`)
     const research = await verifyResearch({

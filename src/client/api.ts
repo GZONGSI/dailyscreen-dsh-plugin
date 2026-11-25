@@ -36,6 +36,8 @@ import {
 } from '../contracts/api.ts'
 import {
   COLLABORATION_ERRORS,
+  type BindReferenceRequest,
+  type BindReferenceResult,
   type BlockedExecution,
   type BlockedExecutionsResult,
   type CollaborationConflict,
@@ -44,12 +46,19 @@ import {
   type CollaborationHoldResult,
   type CollaborationOverview,
   type CollaborationSession,
+  type CollaborationSessionRead,
   type CollaborationSessionsResult,
   type CollaborationTargetSession,
   type ConflictChoice,
+  type ContextReadInput,
+  type ContextReadResult,
   type DeliveryRequest,
   type DomainReceiptEnvelope,
+  type FixReferenceRequest,
+  type FixReferenceResult,
   type NativeHoldOutcome,
+  type PageReference,
+  type PageReferenceBinding,
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import {
@@ -761,6 +770,116 @@ function readNativeHold(value: unknown): NativeHoldOutcome | undefined {
   return {
     held: record.held,
     ...(typeof record.reason === 'string' && record.reason !== '' ? { reason: record.reason } : {}),
+  }
+}
+
+// --- 原生页面对象引用（工单 01） -----------------------------------------
+
+/** 插入时固定页面对象与条件；同一会话内同对象同条件复用同一个 refId。 */
+export async function fixPageReference(input: FixReferenceRequest): Promise<FixReferenceResult> {
+  const body = await readJson<FixReferenceResult>(
+    await request('/collaboration/reference', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    '/collaboration/reference',
+  )
+  return readFixedReference(body, '/collaboration/reference')
+}
+
+/**
+ * 读取一条引用的模型可见序列化文本。发送前的序列化走这里：
+ * 失败即抛出，由宿主保留草稿，绝不降级成不可读的文本发出去。
+ */
+export async function fetchPageReference(refId: string): Promise<FixReferenceResult> {
+  return readFixedReference(
+    await readJson<FixReferenceResult>(
+      await request(`/collaboration/reference?refId=${encodeURIComponent(refId)}`),
+      '/collaboration/reference',
+    ),
+    '/collaboration/reference',
+  )
+}
+
+function readFixedReference(body: FixReferenceResult, path: string): FixReferenceResult {
+  const reference = readPageReference(body?.reference)
+  if (reference === null || typeof body?.serialized !== 'string' || body.serialized === '') {
+    throw new ApiFailure(0, 'invalid-result', `${path} 返回的引用结构不完整，请重新插入引用`)
+  }
+  return { reference, serialized: body.serialized }
+}
+
+function readPageReference(value: unknown): PageReference | null {
+  if (typeof value !== 'object' || value === null) return null
+  const row = value as Partial<PageReference>
+  if (
+    typeof row.refId !== 'string' || row.refId === '' ||
+    typeof row.sessionId !== 'string' || row.sessionId === '' ||
+    typeof row.label !== 'string' || row.label === '' ||
+    typeof row.object !== 'object' || row.object === null
+  ) {
+    return null
+  }
+  return row as PageReference
+}
+
+/** 原生消息入队后按消息身份幂等绑定引用；同一消息重复绑定返回同一结果。 */
+export async function bindPageReference(input: BindReferenceRequest): Promise<BindReferenceResult> {
+  const body = await readJson<BindReferenceResult>(
+    await request('/collaboration/reference/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    '/collaboration/reference/bind',
+  )
+  if (!Array.isArray(body?.bindings)) {
+    throw new ApiFailure(0, 'invalid-result', '引用绑定结果的结构不完整，请重新读取')
+  }
+  return { bindings: body.bindings.filter((binding): binding is PageReferenceBinding => (
+    typeof binding?.contextRef === 'string' && typeof binding?.nativeMessageId === 'string'
+  )) }
+}
+
+/** 读回一条原生消息实际采用的引用依据；`contextRef` 可只取其中一条。 */
+export async function fetchCollaborationContext(input: ContextReadInput): Promise<ContextReadResult> {
+  const params = new URLSearchParams({ sessionId: input.sessionId })
+  if (input.nativeMessageId !== undefined && input.nativeMessageId !== '') {
+    params.set('nativeMessageId', input.nativeMessageId)
+  }
+  if (input.contextRef !== undefined && input.contextRef !== '') {
+    params.set('contextRef', input.contextRef)
+  }
+  const body = await readJson<ContextReadResult>(
+    await request(`/collaboration/context?${params.toString()}`),
+    '/collaboration/context',
+  )
+  if (!Array.isArray(body?.bindings)) {
+    throw new ApiFailure(0, 'invalid-result', '引用依据的结构不完整，请重新读取')
+  }
+  return {
+    sessionId: typeof body.sessionId === 'string' ? body.sessionId : input.sessionId,
+    nativeMessageId: typeof body.nativeMessageId === 'string' ? body.nativeMessageId : null,
+    bindings: body.bindings,
+  }
+}
+
+/** 读一条会话的协作状态（挂起、在途写入、冲突）；用于会话内的挂起入口。 */
+export async function fetchCollaborationSession(sessionId: string): Promise<CollaborationSessionRead> {
+  const body = await readJson<CollaborationSessionRead>(
+    await request(`/collaboration/session?sessionId=${encodeURIComponent(sessionId)}`),
+    '/collaboration/session',
+  )
+  if (typeof body?.session?.sessionId !== 'string') {
+    throw new ApiFailure(0, 'invalid-result', '会话协作状态的结构不完整，请重新读取')
+  }
+  return {
+    session: body.session,
+    deliveries: Array.isArray(body.deliveries) ? body.deliveries : [],
+    inputs: Array.isArray(body.inputs) ? body.inputs : [],
+    writes: Array.isArray(body.writes) ? body.writes : [],
+    conflicts: Array.isArray(body.conflicts) ? body.conflicts : [],
   }
 }
 

@@ -213,7 +213,7 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 ### 工作台与领域工具
 
-独立主区和 DSH 原生会话右栏共用工作台。独立主区支持无活动会话时直接办理业务。右栏 Adapter 在原生会话中提供 Session 和页签身份，使用宿主的并排、折叠和全屏呈现。当前包的工作台注册在 `main`，右栏接入属于 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) 的后续改造。
+独立主区和 DSH 原生会话右栏共用工作台。独立主区支持无活动会话时直接办理业务。右栏 Adapter 在原生会话中提供 Session 和页签身份，使用宿主的并排、折叠和全屏呈现。现行包已把工作台注册在 `main`（侧栏条目）与 `sidebar.right.pane.tab`（会话右栏），并在会话页头提供「工作台」与「挂起/继续」入口；右栏服务缺失时退回只有独立主区。见 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) 与[工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)。
 
 工作台复用问财、导入、候选归类、观察组、个股详情和数据中心。监控结果及周期复盘可以和候选待办同屏显示，两者各自通过所属 Module 查询。查看提示或业务操作回执中的对象时，工作台按 ID 读取详情并保存返回位置。从某只股票继续归类或定位观察对象时，由显式导航命令保存持久业务位置。
 
@@ -233,7 +233,9 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 ### 显式会话关联
 
-日常读取采用**显式原生页面对象引用**。插入引用时确定证券身份及采用条件，保存会话内可复用的只读引用。DSH 原生发送携带该引用，Host 取得实际消息 ID 后，使用 `(session_id, native_message_id)` 在 `collab_inputs` 中幂等绑定。浏览和筛选变化作用于之后选取的引用。队列中已绑定消息可编辑正文，改换引用时取消原消息后重新发送。见 [ADR 0002](adr/0002-native-page-object-reference.md)。
+日常读取采用**显式原生页面对象引用**。插入引用时确定证券身份及采用条件，保存会话内可复用的只读引用。DSH 原生发送携带该引用，Host 取得实际消息 ID 后，使用 `(session_id, native_message_id)` 在协作记录中幂等绑定。浏览和筛选变化作用于之后选取的引用。队列中已绑定消息可编辑正文，改换引用时取消原消息后重新发送。见 [ADR 0002](adr/0002-native-page-object-reference.md)。
+
+现行实现（工单 01）：插入时由 Core 固定对象与条件（`dsref_` 引用），浏览器把引用 chip 插入原生输入；发送前由来源 codec 序列化成模型可见标签，`agent/inbox/inserted` 解析并绑定，`agent/pre-step` 等待落库。入队前序列化失败保留草稿；入队后只读绑定失败返回 `context-unavailable`，原生会话继续。`dailyscreen_read` 以 `kind=context` 与 `contextRef` 读取本条输入实际采用的引用。
 
 `agent/inbox/inserted` 是持久化入队后的通知，`agent/pre-step` 是可等待的执行前校验。Host 按消息保存当前领取的输入依据，并在执行前核验。只有一个页面对象引用时，读取工具可以默认使用。多个不同引用同时进入一步时，`dailyscreen_read` 通过本次已领取输入中的 `contextRef` 明确选择。入队前序列化失败保留草稿，入队后只读引用绑定失败以 `context-unavailable` 提示，原生会话可继续。锁定版采用公开的显式原生引用，旧包的交付草稿接线用于明确写入委派及现行兼容。
 
@@ -380,15 +382,16 @@ erDiagram
   OBSERVATION_GROUP ||--o{ OBSERVATION_MEMBERSHIP : "含组内星标"
   SECURITY ||--o{ NOTE : "有笔记"
   SECURITY ||--o{ MARKET_SERIES : "有规范行情"
-  LINKED_SESSION ||--o{ PAGE_REFERENCE : "准备读取引用"
-  LINKED_SESSION ||--o{ INPUT_BASIS : "绑定原生消息"
-  PAGE_REFERENCE o|--o{ INPUT_BASIS : "可再引用"
+  LINKED_SESSION ||--o{ PAGE_REFERENCE : "固定只读引用"
+  LINKED_SESSION ||--o{ PAGE_REFERENCE_BINDING : "按原生消息接收引用"
+  PAGE_REFERENCE ||--o{ PAGE_REFERENCE_BINDING : "绑定到消息"
+  LINKED_SESSION ||--o{ INPUT_BASIS : "绑定交付输入"
   MONITOR_RULE_VERSION ||--o{ MONITOR_RUN : "执行"
   MONITOR_RUN ||--o{ MONITOR_RESULT : "发布"
   MONITOR_RESULT }o--o{ PERIOD_REVIEW : "被复盘采用"
 ```
 
-图中表达业务关系。具体表和索引按各 Module 实际查询和事务需求决定。
+图中表达业务关系。具体表和索引按各 Module 实际查询和事务需求决定。只读页面对象引用单独成表并按 `(session_id, native_message_id, ref_id)` 绑定，避免只读依据进入交付输入的写入门控；交付输入的 `INPUT_BASIS` 保持原授权语义。
 
 ### 普通成果文件与知识库
 
@@ -482,7 +485,7 @@ dailyscreen-dsh-plugin/
 
 ### 后续接线待验证
 
-- 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。
+- 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。工单 01 已在隔离 Web 宿主用真实浏览器核对右栏工作台、chip 插入、序列化失败保草稿与入队绑定；真实模型工具调用与官方 Electron 窗口仍待补。
 - 协作总览收进诊断后的独立恢复。Web 与官方 Electron 的启动、会话创建与恢复各自保留证据。
 - 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。
 - 旧 Research 资料的保留和按需导出。先证明 Market 直读和普通成果路径，再验证移除运行时接线的实包。

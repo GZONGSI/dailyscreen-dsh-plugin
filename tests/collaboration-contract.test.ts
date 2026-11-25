@@ -10,16 +10,40 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  buildContextRefLine,
   buildDeliveryDraft,
+  contextRefIds,
   describeScope,
   deliveryTokens,
+  isContextRef,
   type CollaborationOverview,
   type CollaborationScope,
   type CollaborationSession,
+  type PageObjectRef,
+  type PageReferenceConditions,
 } from '../src/contracts/collaboration.ts'
 import { collaborationFactsSignature } from '../src/client/collaboration-facts.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
+
+interface ReferenceCase {
+  name: string
+  sessionId: string
+  object: PageObjectRef
+  conditions: PageReferenceConditions
+  label: string
+  serialized: string
+}
+
+interface ReferenceExtractCase {
+  name: string
+  text: string
+  refs: string[]
+}
+
+const referenceFixture = JSON.parse(
+  readFileSync(join(here, 'fixtures', 'collaboration-reference.json'), 'utf8'),
+) as { cases: ReferenceCase[]; extract: ReferenceExtractCase[] }
 
 interface FixtureCase {
   name: string
@@ -72,6 +96,40 @@ test('区分原生输入里的不同交付标记', () => {
 test('范围摘要把种类、标签与数量说成一句', () => {
   const scope = fixture.cases[1]!.scope
   assert.equal(describeScope(scope), '候选/观察列表 · 候选列表 2 只 · 2 只')
+})
+
+test('原生引用序列化与夹具逐字符一致', () => {
+  for (const item of referenceFixture.cases) {
+    assert.equal(
+      buildContextRefLine({
+        refId: 'dsref_0123456789ab',
+        object: item.object,
+        label: item.label,
+      }),
+      item.serialized,
+      `case ${item.name} 的引用序列化与夹具不一致`,
+    )
+  }
+})
+
+test('引用序列化只转义会破坏标签的字符', () => {
+  const line = buildContextRefLine({
+    refId: 'dsref_0123456789ab',
+    object: { kind: 'security', id: '000530.SZ', code: '000530', name: 'A&B <测试>' },
+    label: 'A&B <测试> 000530.SZ',
+  })
+  assert.ok(line.includes('label="A&amp;B &lt;测试&gt; 000530.SZ"'))
+  assert.ok(!line.includes('&amp;amp;'), '不重复转义 &')
+})
+
+test('从消息正文取出不同的页面对象引用 id', () => {
+  for (const item of referenceFixture.extract) {
+    assert.deepEqual(contextRefIds(item.text), item.refs, `case ${item.name} 的引用解析不一致`)
+  }
+  assert.equal(isContextRef('dsref_0123456789ab'), true)
+  assert.equal(isContextRef('dsref_0123456789a'), false)
+  assert.equal(isContextRef('dsref_0123456789AB'), false, '大写不算')
+  assert.equal(isContextRef('dsi_0123456789ab'), false)
 })
 
 function fakeOverview(

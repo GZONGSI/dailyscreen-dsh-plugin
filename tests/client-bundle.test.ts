@@ -1,6 +1,7 @@
 /**
  * 客户端半体的运行时验证：真的用 esbuild 打出浏览器包，在 vm 里按宿主约定执行，
- * 断言它注册了侧栏条目与主面板两条槽位，并且 disposer 会把注册交还。
+ * 断言它注册了侧栏条目、主面板、会话右栏页签与会话页头入口，并且 disposer 会把
+ * 注册交还。
  *
  * 只读源码字符串（`includes('sidebar.panellist')`）证明不了任何运行时行为，
  * 所以这里把产物跑一遍——这也是「面板注册」这条验收能被自动化核对的原因。
@@ -21,6 +22,19 @@ interface Registration {
   component: unknown
 }
 
+interface TabTypeRegistration {
+  id?: string
+  kind?: string
+  title?: unknown
+  keepMounted?: boolean
+}
+
+interface ReferenceSourceRegistration {
+  trigger?: string
+  name?: string
+  order?: number
+}
+
 interface Effect {
   label?: string
   dispose?: () => void
@@ -36,17 +50,23 @@ interface LoadedModule {
     whenDraftExists: 'keep' | 'append' | 'replace',
     parentSessionId?: string | null,
   ) => Promise<unknown>
+  preferenceKey?: (key: string, surface?: 'main' | 'session') => string
+  holdActionFor?: (state?: 'none' | 'held' | 'released' | null) => { kind?: string; label?: string; ariaLabel?: string }
 }
 
 /** 假的 React：只要能被调用、返回可识别的结构即可，不需要真实渲染。 */
 const reactStub = {
   createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
   Fragment: 'fragment',
+  createContext: (initial: unknown) => ({ Provider: 'provider', Consumer: 'consumer', _current: initial }),
+  useContext: (context: { _current?: unknown } | null) => context?._current,
   useState: (initial: unknown) => [initial, () => undefined],
   useEffect: () => undefined,
+  useLayoutEffect: () => undefined,
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
   useRef: (initial: unknown) => ({ current: initial }),
+  useId: () => 'id',
 }
 
 async function bundleClient(): Promise<string> {
@@ -78,10 +98,17 @@ async function bundleClient(): Promise<string> {
   return output.text
 }
 
-/** 一个最小宿主沙箱：记录插件注册了什么、暴露 React 与模块加载器。 */
-function createHarness() {
+/**
+ * 一个最小宿主沙箱：记录插件注册了什么、暴露 React 与模块加载器。
+ * `rightbar: false` 时不提供 `sidebarRight` / `sidebarRightTabs`，用来核对降级路径。
+ */
+function createHarness(options: { rightbar?: boolean } = {}) {
+  const withRightbar = options.rightbar !== false
   const registrations: Registration[] = []
+  const tabTypes: TabTypeRegistration[] = []
+  const sources: ReferenceSourceRegistration[] = []
   const effects: Effect[] = []
+  const injectCalls: string[][] = []
   const state: { loaded: LoadedModule | null; entryId: string | null } = { loaded: null, entryId: null }
 
   const slots = {
@@ -101,9 +128,17 @@ function createHarness() {
     },
   }
 
-  const calls = { retain: 0, draft: 0, opened: '' }
+  const calls = {
+    retain: 0,
+    draft: 0,
+    opened: '',
+    rightbarOpens: 0,
+    rightbarKind: '',
+    startSessions: 0,
+  }
   const sessions = {
     closed: false,
+    list: { getSnapshot: () => ({ ids: [], byId: {} }) },
     retain(this: unknown, sessionId: string, options: { source: string }) {
       // 模拟宿主 ClientSessions.retain：方法体读取 this.closed。裸调用会丢 this 并抛出
       // "Cannot read properties of undefined (reading 'closed')"，正是真实窗口的失败形态。
@@ -130,10 +165,73 @@ function createHarness() {
       assert.equal(this, uiWorkspace, 'openSession 必须以 uiWorkspace 为接收者')
       calls.opened = sessionId
     },
+    startSession(this: unknown, _workspaceId?: string) {
+      assert.equal(this, uiWorkspace, 'startSession 必须以 uiWorkspace 为接收者')
+      calls.startSessions += 1
+    },
+    connectWorkspace(this: unknown, _workspaceId: string) {
+      assert.equal(this, uiWorkspace, 'connectWorkspace 必须以 uiWorkspace 为接收者')
+      return Promise.resolve('session-from-connect')
+    },
   }
-  const services: Record<string, unknown> = { sessions, conversation, uiWorkspace }
+  const workspaces = {
+    list: { getSnapshot: () => ({ items: [] }) },
+  }
 
-  const context = {
+  const mountedListeners = new Set<() => void>()
+  let mountedValue: string | undefined
+  const sidebarRight = {
+    mounted: {
+      getSnapshot: () => mountedValue,
+      subscribe(listener: () => void) {
+        mountedListeners.add(listener)
+        return () => {
+          mountedListeners.delete(listener)
+        }
+      },
+    },
+    openTab(this: unknown, kind: string) {
+      assert.equal(this, sidebarRight, 'sidebarRight.openTab 必须以 sidebarRight 为接收者')
+      calls.rightbarOpens += 1
+      calls.rightbarKind = kind
+    },
+    isExpanded: () => false,
+    active: () => undefined,
+  }
+  const sidebarRightTabs = {
+    register(this: unknown, definition: TabTypeRegistration) {
+      assert.equal(this, sidebarRightTabs, 'sidebarRightTabs.register 必须以 sidebarRightTabs 为接收者')
+      tabTypes.push(definition)
+      return () => {
+        const index = tabTypes.indexOf(definition)
+        if (index >= 0) tabTypes.splice(index, 1)
+      }
+    },
+  }
+  const inputTriggers = {
+    registerSource(this: unknown, source: ReferenceSourceRegistration) {
+      assert.equal(this, inputTriggers, 'inputTriggers.registerSource 必须以 inputTriggers 为接收者')
+      sources.push(source)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const index = sources.indexOf(source)
+        if (index >= 0) sources.splice(index, 1)
+      }
+    },
+  }
+
+  const services: Record<string, unknown> = {
+    sessions,
+    conversation,
+    uiWorkspace,
+    workspaces,
+    inputTriggers,
+    ...(withRightbar ? { sidebarRight, sidebarRightTabs } : {}),
+  }
+
+  const context: Record<string, unknown> = {
     get(name: string): unknown {
       return services[name]
     },
@@ -145,8 +243,15 @@ function createHarness() {
     },
     slots,
     locale: { register: () => undefined },
-    inject: (_services: string[], callback: (scope: unknown) => void) => callback(context),
+    inject(deps: string[], callback: (scope: Record<string, unknown>) => (() => void) | void): (() => void) | void {
+      injectCalls.push([...deps])
+      // 与 Cordis 的依赖门控一致：服务不齐就不调用回调（静默等待）。
+      if (!deps.every((name) => services[name] !== undefined)) return undefined
+      return callback(context)
+    },
   }
+  // Cordis 把服务也暴露为 ctx 上的属性；引用源注册直接读 `scope.inputTriggers`。
+  Object.assign(context, services)
 
   const requireReact = (id: string): unknown => {
     if (id === 'react') return reactStub
@@ -163,6 +268,10 @@ function createHarness() {
           state.loaded = entry.factory(requireReact) as LoadedModule | null
         },
       },
+      setTimeout,
+      clearTimeout,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
     },
     console,
     setTimeout,
@@ -177,7 +286,10 @@ function createHarness() {
   return {
     context,
     registrations,
+    tabTypes,
+    sources,
     effects,
+    injectCalls,
     state,
     calls,
     run(script: string): void {
@@ -186,11 +298,18 @@ function createHarness() {
   }
 }
 
-/** 断言：侧栏一条 + 主面板一条，且都指向同一个 id。 */
+/** 断言：侧栏条目、主面板、右栏页签 body、会话页头两个入口都在，且标识正确。 */
 function expectWorkbench(registrations: Registration[]): void {
-  assert.equal(registrations.length, 2, '应当注册侧栏条目与主面板各一条')
-  const names = registrations.map((entry) => entry.name).sort()
-  assert.deepEqual(names, ['main', 'sidebar.panellist'])
+  const names = registrations.map((entry) => entry.name)
+  assert.ok(names.includes('sidebar.panellist'), '应当注册侧栏条目')
+  assert.ok(names.includes('main'), '应当注册主面板')
+  assert.ok(names.includes('sidebar.right.pane.tab'), '应当注册会话右栏页签 body')
+  assert.ok(names.includes('conversation.session.header.utilities'), '应当注册会话页头入口')
+  assert.equal(
+    registrations.some((entry) => entry.name === 'conversation.session.header.corner'),
+    false,
+    '不得占用会话页头的 corner 槽（会把官方右栏展开按钮顶掉）',
+  )
 
   const sidebar = registrations.find((entry) => entry.name === 'sidebar.panellist')
   assert.ok(sidebar !== undefined)
@@ -204,9 +323,22 @@ function expectWorkbench(registrations: Registration[]): void {
   assert.ok(panel !== undefined)
   assert.equal(panel.options.key, 'dailyscreen', '侧栏 id 与主面板 key 必须一致，否则点了不打开')
   assert.equal(typeof panel.component, 'function')
+
+  const body = registrations.find((entry) => entry.name === 'sidebar.right.pane.tab')
+  assert.ok(body !== undefined)
+  assert.equal(body.options.key, 'dailyscreen-plugin', '右栏 body 的 key 必须是页签类型 id')
+  assert.equal(typeof body.component, 'function')
+
+  const headerEntries = registrations.filter((entry) => entry.name === 'conversation.session.header.utilities')
+  assert.deepEqual(
+    headerEntries.map((entry) => entry.options.id).sort(),
+    ['dailyscreen-hold', 'dailyscreen-workbench'],
+    '会话页头应当同时有工作台入口和挂起入口',
+  )
+  for (const entry of headerEntries) assert.equal(typeof entry.component, 'function')
 }
 
-test('客户端半体在假宿主里注册侧栏条目与主面板，并随停用交还', async () => {
+test('客户端半体在假宿主里注册工作台四条槽位，并随停用交还', async () => {
   const code = await bundleClient()
 
   // 1) 真实构建产物：必须按宿主约定自注册，并带正确的包名与 apply。
@@ -224,8 +356,27 @@ test('客户端半体在假宿主里注册侧栏条目与主面板，并随停�
   startup(shipped.context)
   expectWorkbench(shipped.registrations)
 
+  // 右栏页签类型：id/kind/title/keepMounted 与打开入口使用的 kind 一致。
+  assert.equal(shipped.tabTypes.length, 1, '必须注册一个右栏页签类型')
+  assert.equal(shipped.tabTypes[0]?.id, 'dailyscreen-plugin')
+  assert.equal(shipped.tabTypes[0]?.kind, 'dailyscreen')
+  assert.equal(shipped.tabTypes[0]?.keepMounted, true)
+  assert.equal(typeof shipped.tabTypes[0]?.title, 'function')
+  assert.equal((shipped.tabTypes[0]?.title as (address: string) => string)(''), 'DailyScreen')
+  assert.ok(
+    shipped.injectCalls.some((deps) => deps.includes('sidebarRight') && deps.includes('sidebarRightTabs')),
+    '右栏注册必须在 sidebarRight/sidebarRightTabs 的 inject 作用域里',
+  )
+
+  // 原生 `@` 引用源：恰好一个，trigger/name 与进程内路由键一致。
+  assert.equal(shipped.sources.length, 1, '应当注册一个 @ 引用源')
+  assert.equal(shipped.sources[0]?.trigger, '@')
+  assert.equal(shipped.sources[0]?.name, 'dailyscreen')
+
   for (const effect of shipped.effects) effect.dispose?.()
   assert.equal(shipped.registrations.length, 0, '停用后注册必须交还')
+  assert.equal(shipped.tabTypes.length, 0, '停用后右栏页签类型必须交还')
+  assert.equal(shipped.sources.length, 0, '停用后引用源必须交还')
 
   // 2) 现打的源码产物：证明当前源码（而不只是过期的 dist）也符合约定。
   const fresh = createHarness()
@@ -237,6 +388,43 @@ test('客户端半体在假宿主里注册侧栏条目与主面板，并随停�
   assert.equal(typeof freshModule.apply, 'function')
   freshModule.apply?.(fresh.context)
   expectWorkbench(fresh.registrations)
+
+  // 纯函数：两面的偏好键互不覆盖；挂起按钮文案映射稳定。
+  assert.equal(freshModule.preferenceKey?.('tab', 'main'), 'dailyscreen.workbench.tab')
+  assert.equal(freshModule.preferenceKey?.('tab', 'session'), 'dailyscreen.workbench.tab.session')
+  assert.deepEqual({ ...freshModule.holdActionFor?.('held') }, {
+    kind: 'resume', label: '已挂起 · 继续', ariaLabel: 'DailyScreen 继续',
+  })
+  assert.deepEqual({ ...freshModule.holdActionFor?.('none') }, {
+    kind: 'hold', label: '挂起', ariaLabel: 'DailyScreen 挂起',
+  })
+})
+
+test('宿主没有右栏服务时安静降级：主区与页头挂起入口仍在', async () => {
+  const code = await bundleClient()
+  const degraded = createHarness({ rightbar: false })
+  degraded.run(
+    `window.__ModuleLoader__.load({ id: 'dailyscreen-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
+  )
+  const module = degraded.state.loaded
+  assert.ok(module !== null)
+  assert.doesNotThrow(() => module.apply?.(degraded.context))
+
+  const names = degraded.registrations.map((entry) => entry.name).sort()
+  assert.deepEqual(names, [
+    'conversation.session.header.utilities',
+    'main',
+    'sidebar.panellist',
+  ], '没有右栏服务时只保留主区与不依赖右栏的挂起入口')
+  const hold = degraded.registrations.find((entry) => entry.name === 'conversation.session.header.utilities')
+  assert.equal(hold?.options.id, 'dailyscreen-hold')
+  assert.equal(degraded.tabTypes.length, 0)
+
+  // 引用源与右栏服务无关：没有右栏也应注册并能在停用时交还。
+  assert.equal(degraded.sources.length, 1)
+  for (const effect of degraded.effects) effect.dispose?.()
+  assert.equal(degraded.registrations.length, 0)
+  assert.equal(degraded.sources.length, 0)
 })
 
 test('草稿预填以宿主服务对象为接收者调用三个方法', async () => {

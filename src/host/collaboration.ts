@@ -21,6 +21,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
+  BindReferenceRequest,
+  BindReferenceResult,
   BlockedExecutionsResult,
   ChooseConflictRequest,
   CollaborationConflict,
@@ -35,6 +37,7 @@ import type {
   CollaborationSessionsResult,
   CollaborationTargetSession,
   CollaborationWrite,
+  ContextRefView,
   DeliveryReference,
   DeliveryRequest,
   DomainReceiptEnvelope,
@@ -42,14 +45,29 @@ import type {
   DailyscreenNoteArgs,
   DailyscreenReadArgs,
   DomainToolResult,
+  FixReferenceRequest,
+  FixReferenceResult,
   HoldRequest,
   HoldResult,
   NativeHoldOutcome,
+  PageObjectKind,
+  PageObjectRef,
+  PageReference,
+  PageReferenceBinding,
+  PageReferenceConditions,
   ResumeResult,
+  ScopeFilters,
   ScopeView,
   WriteObjectRef,
 } from '../contracts/collaboration.ts'
-import { buildDeliveryDraft, deliveryTokens } from '../contracts/collaboration.ts'
+import {
+  buildContextRefLine,
+  buildDeliveryDraft,
+  contextRefIds,
+  deliveryTokens,
+  isContextRef,
+  COLLABORATION_ERRORS,
+} from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
 import { KNOWLEDGE_LIST_PAGE, type DailyscreenArtifactArgs, type DailyscreenKnowledgeArgs, type DailyscreenResearchArgs } from '../contracts/research.ts'
 import { createKnowledgeToolDefinition, type KnowledgeToolHost } from './knowledge-tools.ts'
@@ -86,6 +104,19 @@ const DEFAULT_PRE_STEP_TIMEOUT_MS = 10_000
 
 /** 阻断记录最多保留的条数（内存诊断用；持久事实在 Core）。 */
 const MAX_BLOCKED_RECORDS = 50
+
+/** 页面对象引用不可用的诊断记录上限（内存；绝不进用户主界面文案）。 */
+const MAX_CONTEXT_ISSUES = 50
+
+/** 引用可指向的页面对象种类；与契约 `PageObjectKind` 一致，用于请求体前置校验。 */
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group']
+
+/** 引用插入来源；与契约 `PageReferenceSource` 一致，用于请求体前置校验。 */
+const PAGE_REFERENCE_SOURCES: readonly PageReferenceConditions['source'][] = [
+  'security-detail',
+  'candidate-list',
+  'observation-list',
+]
 
 /** 共享方法 Skill provider 的名称（每个会话层一个）。 */
 const METHOD_PROVIDER_NAME = 'dailyscreen-methods'
@@ -240,6 +271,52 @@ interface BlockedRecord {
   sessionId: string
   messageIds: string[]
   reason: string
+}
+
+/** 一条原生消息实际采用的只读页面对象引用（本步可用集合的一项）。 */
+interface ActiveContext {
+  contextRef: string
+  nativeMessageId: string
+}
+
+/** 绑定一条消息的引用后的结果：可用引用与不可用原因（不抛错，原生会话继续）。 */
+interface RefBindOutcome {
+  /** contextRef → 已回读确认的完整引用。 */
+  references: Map<string, PageReference>
+  /** contextRef → 不可用原因；只做诊断，绝不阻断执行。 */
+  unavailable: Map<string, string>
+}
+
+/** 页面对象引用不可用的内存诊断记录（`GET /collaboration/blocked` 的 `contextIssues`）。 */
+export interface ContextIssue {
+  at: string
+  sessionId: string
+  nativeMessageId: string
+  contextRef: string
+  reason: string
+}
+
+/** `GET /collaboration/blocked` 响应：pre-step 拒绝 + 引用不可用诊断（旧字段保持兼容）。 */
+export interface BlockedWithContextIssues extends BlockedExecutionsResult {
+  /** 只在确有引用不可用时出现；只做诊断，不进用户主界面文案。 */
+  contextIssues?: ContextIssue[]
+}
+
+/** `GET /collaboration/context` 的读取键；`refId` 供按引用读取序列化文本。 */
+export interface CollaborationContextQuery {
+  sessionId?: string
+  nativeMessageId?: string
+  contextRef?: string
+  refId?: string
+}
+
+/** `GET /collaboration/context` 的响应：Core 读取的只读投影。 */
+export interface CollaborationContextRead {
+  sessionId: string | null
+  nativeMessageId: string | null
+  /** 按 `refId` 读取时给出的具体引用；按消息读取时可能为 null。 */
+  reference: PageReference | null
+  bindings: PageReferenceBinding[]
 }
 
 /** 工具执行时的真实上下文。 */
@@ -413,6 +490,72 @@ function readSessionRequest(body: unknown): { sessionId: string } {
 }
 
 /**
+ * `POST /collaboration/reference` 的请求体。这里只做形状与枚举的前置校验，
+ * 内容摘要、会话归属等业务规则由 Core 判定（错误码原样映射）。
+ */
+function readFixReferenceRequest(body: unknown): FixReferenceRequest {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  const sessionId = requireString(body.sessionId, 'sessionId')
+  const label = requireString(body.label, 'label')
+  if (label.length > 200) throw new HttpError(400, 'invalid-input', 'label 长度不得超过 200')
+  const object = asRecord(body.object)
+  if (object === null) throw new HttpError(400, 'invalid-input', 'object 必须是对象')
+  const kind = object.kind
+  if (typeof kind !== 'string' || !PAGE_OBJECT_KINDS.includes(kind as PageObjectKind)) {
+    throw new HttpError(400, 'invalid-input', `object.kind 必须是 ${PAGE_OBJECT_KINDS.join(' / ')} 之一`)
+  }
+  const id = requireString(object.id, 'object.id')
+  const conditions = asRecord(body.conditions)
+  if (conditions === null) throw new HttpError(400, 'invalid-input', 'conditions 必须是对象')
+  const source = conditions.source
+  if (typeof source !== 'string' || !PAGE_REFERENCE_SOURCES.includes(source as PageReferenceConditions['source'])) {
+    throw new HttpError(400, 'invalid-input', `conditions.source 必须是 ${PAGE_REFERENCE_SOURCES.join(' / ')} 之一`)
+  }
+  const filters = conditions.filters
+  if (filters !== undefined && filters !== null && !isRecord(filters)) {
+    throw new HttpError(400, 'invalid-input', 'conditions.filters 必须是对象或 null')
+  }
+  const groupId = conditions.groupId
+  if (groupId !== undefined && groupId !== null && typeof groupId !== 'string') {
+    throw new HttpError(400, 'invalid-input', 'conditions.groupId 必须是字符串或 null')
+  }
+  return {
+    sessionId,
+    label,
+    object: {
+      kind: kind as PageObjectKind,
+      id,
+      code: typeof object.code === 'string' ? object.code : null,
+      name: typeof object.name === 'string' ? object.name : null,
+    },
+    conditions: {
+      source: source as PageReferenceConditions['source'],
+      filters: (filters ?? null) as ScopeFilters | null,
+      groupId: typeof groupId === 'string' ? groupId : null,
+    },
+  }
+}
+
+/** `POST /collaboration/reference/bind` 的请求体：按原生消息幂等绑定 1..16 条引用。 */
+function readBindReferenceRequest(body: unknown): BindReferenceRequest {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  const sessionId = requireString(body.sessionId, 'sessionId')
+  const nativeMessageId = requireString(body.nativeMessageId, 'nativeMessageId')
+  if (!Array.isArray(body.contextRefs) || body.contextRefs.length === 0) {
+    throw new HttpError(400, 'invalid-input', 'contextRefs 必须是非空数组')
+  }
+  const contextRefs: string[] = []
+  for (const entry of body.contextRefs) {
+    if (typeof entry !== 'string' || !isContextRef(entry)) {
+      throw new HttpError(400, 'invalid-input', `contextRefs 含非法引用：${String(entry)}`)
+    }
+    if (!contextRefs.includes(entry)) contextRefs.push(entry)
+  }
+  if (contextRefs.length > 16) throw new HttpError(400, 'invalid-input', 'contextRefs 最多 16 条')
+  return { sessionId, nativeMessageId, contextRefs }
+}
+
+/**
  * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
  */
 export class CollaborationAdapter implements CollaborationToolHost, ResearchToolHost, KnowledgeToolHost {
@@ -427,6 +570,12 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   readonly #activeInputs = new Map<string, string>()
   /** inbox 插入后异步绑定的结果；pre-step 等它。 */
   readonly #bindings = new Map<string, Promise<BindOutcome>>()
+  /** 原生页面对象引用的入队绑定结果；pre-step 等它（失败不 reject）。 */
+  readonly #refBindings = new Map<string, Promise<RefBindOutcome>>()
+  /** 本条输入实际采用的只读引用（session → 本步可用引用）；工具按此解析 contextRef。 */
+  readonly #activeContexts = new Map<string, ActiveContext[]>()
+  /** 页面对象引用不可用的内存诊断（最多 50 条）。 */
+  readonly #contextIssues: ContextIssue[] = []
   /** 在途领域写入：requestId → 结算函数（供冲突 commit 判定 agent-still-writing）。 */
   readonly #writes = new Map<string, { promise: Promise<void>; settle: () => void }>()
   /** 已读取过的冲突：commit 时用其中的 agentWriteRequestId 对照本进程在途写入。 */
@@ -515,7 +664,10 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       const message = asRecord(payload.message)
       if (agent === null || message === null) return
       const messageId = asString(message.id)
-      if (messageId !== null) this.#bindings.delete(`${agent.id}:${messageId}`)
+      if (messageId !== null) {
+        this.#bindings.delete(`${agent.id}:${messageId}`)
+        this.#refBindings.delete(`${agent.id}:${messageId}`)
+      }
     })
     this.#listen('agent/pre-step', (payload: unknown, next: unknown) =>
       this.#onPreStep(payload, next))
@@ -547,6 +699,9 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     for (const [, write] of this.#writes) write.settle()
     this.#writes.clear()
     this.#bindings.clear()
+    this.#refBindings.clear()
+    this.#activeContexts.clear()
+    this.#contextIssues.length = 0
     this.#activeInputs.clear()
     this.#childLinks.clear()
     this.#childRegistrations.clear()
@@ -562,8 +717,8 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   }
 
   /** `GET /collaboration/blocked`：给协作面板解释“为什么这次没执行”。 */
-  blocked(): BlockedExecutionsResult {
-    return {
+  blocked(): BlockedWithContextIssues {
+    const payload: BlockedWithContextIssues = {
       blocked: this.#blocked.map((record) => ({
         at: record.at,
         sessionId: record.sessionId,
@@ -571,6 +726,9 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         reason: record.reason,
       })),
     }
+    // 引用绑定失败不是用户主界面的拦截：单独作为可选诊断透出，旧字段保持不变。
+    if (this.#contextIssues.length > 0) payload.contextIssues = this.#contextIssues.map((issue) => ({ ...issue }))
+    return payload
   }
 
   // --- 工作台路由 -------------------------------------------------------
@@ -682,6 +840,95 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     return { delivery, session, draftText }
   }
 
+  // --- 原生页面对象引用（工单 01） --------------------------------------
+
+  /**
+   * `POST /collaboration/reference`：插入时固定页面对象与条件。
+   *
+   * Core 负责幂等与持久事实；Host 只登记内存关联（让只读引用会话能看到领域工具）并
+   * 用契约里的 TS 实现重算序列化文本，保证模型看到的标签与浏览器/夹具逐字符一致。
+   */
+  async fixReference(body: unknown): Promise<FixReferenceResult> {
+    const request = readFixReferenceRequest(body)
+    const result = await this.#core.execute({
+      requestId: `ref-${randomUUID()}`,
+      actor: WEB_ACTOR,
+      command: { name: 'collaboration.reference.fix', input: request as unknown as JsonObject },
+    })
+    const reference = asRecord(result.result.reference) as unknown as PageReference | null
+    if (reference === null || asString(reference.refId) === null) {
+      throw new HttpError(502, 'invalid-result', 'Core 的引用结果缺少可用的 reference')
+    }
+    this.#rememberReferenceSession(request.sessionId)
+    return { reference, serialized: buildContextRefLine(reference) }
+  }
+
+  /**
+   * `GET /collaboration/reference?refId=`：按引用读取模型可见序列化文本。
+   *
+   * 发送前浏览器的 codec 走这里；读不到时返回 404 `context-unavailable`，宿主保留草稿，
+   * 绝不降级成不可读的文本发出去。
+   */
+  async fetchReference(refId: string): Promise<FixReferenceResult> {
+    const raw = await this.#core.read('collaboration.context', { refId })
+    const reference = asRecord(raw.reference) as unknown as PageReference | null
+    if (reference === null || asString(reference.refId) === null) {
+      throw new HttpError(404, 'context-unavailable', `引用 ${refId} 在 DailyScreen 中不可用；请移除引用后重新插入`)
+    }
+    return { reference, serialized: buildContextRefLine(reference) }
+  }
+
+  /** `POST /collaboration/reference/bind`：原生消息入队后按消息身份幂等绑定引用。 */
+  async bindReference(body: unknown): Promise<BindReferenceResult> {
+    const request = readBindReferenceRequest(body)
+    const result = await this.#core.execute({
+      requestId: `refbind-${randomUUID()}`,
+      actor: { id: request.sessionId, kind: 'agent', sessionId: request.sessionId, label: 'DailyScreen Agent' },
+      command: {
+        name: 'collaboration.reference.bind',
+        input: {
+          sessionId: request.sessionId,
+          nativeMessageId: request.nativeMessageId,
+          contextRefs: request.contextRefs,
+        },
+      },
+    })
+    const bindings = result.result.bindings
+    if (!Array.isArray(bindings)) {
+      throw new HttpError(502, 'invalid-result', 'Core 的引用绑定结果缺少 bindings')
+    }
+    return { bindings: bindings.filter((entry) => isRecord(entry)) as unknown as PageReferenceBinding[] }
+  }
+
+  /**
+   * `GET /collaboration/context`：透传 Core 的引用读取（消息 → 已绑定引用）。
+   * 会话内只读：不要求本条输入已固定写入依据，也不授予任何写权限。
+   */
+  async context(input: CollaborationContextQuery): Promise<CollaborationContextRead> {
+    const raw = await this.#core.read('collaboration.context', input as unknown as JsonObject)
+    return {
+      sessionId: asString(raw.sessionId) ?? null,
+      nativeMessageId: asString(raw.nativeMessageId) ?? null,
+      reference: asRecord(raw.reference) as unknown as PageReference | null,
+      bindings: asArray(raw.bindings)
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry)) as unknown as PageReferenceBinding[],
+    }
+  }
+
+  /** 引用固定成功后登记内存关联并补 Skill；不创建任何写入授权。 */
+  #rememberReferenceSession(sessionId: string): void {
+    const existing = this.#links.get(sessionId)
+    const created = existing === undefined
+    this.#links.set(sessionId, {
+      linkedAt: existing?.linkedAt ?? this.#now(),
+      parentSessionId: existing?.parentSessionId ?? null,
+      hold: existing?.hold ?? 'none',
+    })
+    if (!created) return
+    const agent = this.#agents.get(sessionId)
+    if (agent !== undefined) void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+  }
+
   /** `POST /collaboration/hold`：Core 先写持久挂起，再上原生控制。 */
   async hold(body: unknown): Promise<HoldResult> {
     const request = readHoldRequest(body)
@@ -767,6 +1014,19 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   /** `dailyscreen_read` 的真实实现。 */
   async runRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const kind = args.kind
+    // 页面对象引用是只读依据：不要求本条输入已固定写入依据，也不经过 #contextOf 的写入门控。
+    if (kind === 'context') {
+      const agent = exec.agent
+      if (agent === undefined) {
+        throw new CollaborationToolFailure(
+          'input-missing',
+          '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断身份',
+          '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
+        )
+      }
+      const view = await this.#readContextRef(agent.id, args.contextRef)
+      return view as unknown as Record<string, unknown>
+    }
     if (kind === 'receipt') {
       const requestId = requireToolString(args.requestId, 'requestId', 'kind=receipt 需要 requestId')
       // 回执也是业务事实：先确认这条输入有固定依据，避免凭任意 requestId 探测别人的写入。
@@ -1350,6 +1610,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   #onAgentDisposed(agent: CollaborationAgent): void {
     this.#agents.delete(agent.id)
     this.#activeInputs.delete(agent.id)
+    this.#activeContexts.delete(agent.id)
     const dispose = this.#skillDisposers.get(agent.id)
     if (dispose !== undefined) {
       this.#skillDisposers.delete(agent.id)
@@ -1368,16 +1629,29 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     for (const key of this.#bindings.keys()) {
       if (key.startsWith(`${agent.id}:`)) this.#bindings.delete(key)
     }
+    for (const key of this.#refBindings.keys()) {
+      if (key.startsWith(`${agent.id}:`)) this.#refBindings.delete(key)
+    }
   }
 
   #onInboxInserted(agent: CollaborationAgent, message: Record<string, unknown>): void {
     const messageId = asString(message.id)
     if (messageId === null) return
     const text = textOfContent(message.content)
+    const key = `${agent.id}:${messageId}`
+    // 页面对象引用与交付标记各自独立：即使正文没有 dsi_ token，也要发起引用绑定。
+    const refs = contextRefIds(text)
+    if (refs.length > 0 && !this.#refBindings.has(key)) {
+      const refBinding = this.#bindReferences(agent, messageId, refs)
+      this.#refBindings.set(key, refBinding)
+      // 非等待通知：只负责发起绑定，失败在 pre-step 兜底；不能产生未处理拒绝。
+      void refBinding.catch((error: unknown) => {
+        this.#log(`绑定页面对象引用异常（session=${agent.id} message=${messageId}）：${messageOf(error)}`)
+      })
+    }
     const tokens = deliveryTokens(text)
     const token = tokens[0]
     if (tokens.length !== 1 || token === undefined) return
-    const key = `${agent.id}:${messageId}`
     if (this.#bindings.has(key)) return
     const binding = this.#bindInput(agent, messageId, token)
     this.#bindings.set(key, binding)
@@ -1420,6 +1694,52 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     }
   }
 
+  /**
+   * 绑定一条原生消息的页面对象引用，并回读 `collaboration.context` 确认真实落库。
+   * 失败不抛错：只把不可用引用记入内存诊断，原生会话照常执行。
+   */
+  async #bindReferences(agent: CollaborationAgent, messageId: string, refs: string[]): Promise<RefBindOutcome> {
+    const outcome: RefBindOutcome = { references: new Map(), unavailable: new Map() }
+    try {
+      await this.#core.execute({
+        requestId: `refbind-${randomUUID()}`,
+        actor: { id: agent.id, kind: 'agent', sessionId: agent.id, label: 'DailyScreen Agent' },
+        command: {
+          name: 'collaboration.reference.bind',
+          input: { sessionId: agent.id, nativeMessageId: messageId, contextRefs: refs },
+        },
+      })
+      // 命令成功不等于可读：按消息回读绑定事实，确认该引用真的已经落库。
+      const persisted = await this.#core.read('collaboration.context', { sessionId: agent.id, nativeMessageId: messageId })
+      const bindings = asArray(persisted.bindings)
+        .map((entry) => asRecord(entry))
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+      for (const contextRef of refs) {
+        const row = bindings.find((entry) => asString(entry.contextRef) === contextRef)
+        const reference = row === undefined ? null : asRecord(row.reference)
+        if (reference === null || asString(reference.refId) !== contextRef) {
+          outcome.unavailable.set(contextRef, '绑定后按 nativeMessageId 读不到该引用')
+          continue
+        }
+        outcome.references.set(contextRef, reference as unknown as PageReference)
+      }
+      if (outcome.references.size > 0) this.#rememberReferenceSession(agent.id)
+    } catch (error) {
+      const reason = `${errorCodeOf(error)}: ${messageOf(error)}`
+      for (const contextRef of refs) outcome.unavailable.set(contextRef, reason)
+    }
+    for (const [contextRef, reason] of outcome.unavailable) {
+      this.#recordContextIssue({
+        at: this.#now(),
+        sessionId: agent.id,
+        nativeMessageId: messageId,
+        contextRef,
+        reason,
+      })
+    }
+    return outcome
+  }
+
   async #onPreStep(payload: unknown, next: unknown): Promise<unknown> {
     if (!isRecord(payload)) return { kind: 'reject' }
     const agent = this.#payloadAgent(payload)
@@ -1439,6 +1759,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       const tokens = new Set(messages.flatMap(message => deliveryTokens(textOfContent(message.content))))
       if (tokens.size > 1) {
         this.#activeInputs.delete(agent.id)
+        this.#activeContexts.delete(agent.id)
         this.#recordBlocked(agent.id, messageIds, '本次输入含多个交付标记。请保留一份委派，再从原生输入区发送。')
         return { kind: 'reject' }
       }
@@ -1462,10 +1783,48 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         return { kind: 'reject' }
       }
       let stepInput: string | null = null
+      /** 本步所有 claimed message 里已回读确认的只读引用；失败/超时只是不加入。 */
+      const stepContexts: ActiveContext[] = []
       for (const message of messages) {
         const messageId = asString(message.id)
         if (messageId === null) continue
-        const [token] = deliveryTokens(textOfContent(message.content))
+        const text = textOfContent(message.content)
+        // 页面对象引用是只读依据，绑定失败绝不 reject：记诊断后照常执行。
+        const refs = contextRefIds(text)
+        if (refs.length > 0) {
+          const refKey = `${agent.id}:${messageId}`
+          let refBinding = this.#refBindings.get(refKey)
+          if (refBinding === undefined) {
+            // 恢复的会话可能没收到 inserted 通知：在闸门上直接补一次绑定。
+            refBinding = this.#bindReferences(agent, messageId, refs)
+            this.#refBindings.set(refKey, refBinding)
+          }
+          const refWaited = await withTimeout(
+            refBinding,
+            this.#options.preStepTimeoutMs ?? DEFAULT_PRE_STEP_TIMEOUT_MS,
+          )
+          if (refWaited.timedOut) {
+            for (const contextRef of refs) {
+              this.#recordContextIssue({
+                at: this.#now(),
+                sessionId: agent.id,
+                nativeMessageId: messageId,
+                contextRef,
+                reason: '等待引用绑定落库超时；本条输入继续执行，只读引用不可用',
+              })
+            }
+          } else {
+            const outcome = refWaited.value
+            if (outcome !== null) {
+              for (const contextRef of refs) {
+                if (outcome.references.has(contextRef)) {
+                  stepContexts.push({ contextRef, nativeMessageId: messageId })
+                }
+              }
+            }
+          }
+        }
+        const [token] = deliveryTokens(text)
         if (token === undefined) continue
         const key = `${agent.id}:${messageId}`
         let binding = this.#bindings.get(key)
@@ -1496,6 +1855,10 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         // 不得沿用上一轮交付的授权。messages 为空表示同一 turn 的后续 step（工具循环），
         // 此时保留已固化的授权，否则一次委派里的后续工具调用会被误杀。
         this.#activeInputs.delete(agent.id)
+      }
+      if (messages.length > 0) {
+        // 引用与输入依据同规则：新领取的消息替换本步可用引用；空 messages 的工具循环保留。
+        this.#activeContexts.set(agent.id, stepContexts)
       }
       if (typeof next !== 'function') return { kind: 'reject' }
       // 方法写入后先让旧目录保留到这次 pre-step：同一步里的 skill 加载会得到
@@ -1751,6 +2114,98 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       reference: input.reference,
       authorization: input.authorization,
       hold,
+    }
+  }
+
+  /**
+   * `dailyscreen_read kind=context`：按本步已领取的只读引用解析。
+   *
+   * - 给了 `contextRef`：必须是本步可用引用，否则 `context-unavailable`；
+   * - 没给：0 条 → `context-unavailable`；1 条 → 默认使用；多条 → 要求显式指定。
+   * 引用内容每次都从 Core 的绑定事实读取，Host 只保存“本步可用的 contextRef 列表”。
+   */
+  async #readContextRef(sessionId: string, contextRef: string | undefined): Promise<ContextRefView> {
+    const active = this.#activeContexts.get(sessionId) ?? []
+    const requested = contextRef === undefined ? '' : contextRef.trim()
+    if (requested !== '') {
+      const entry = active.find((item) => item.contextRef === requested)
+      if (entry === undefined) {
+        throw new CollaborationToolFailure(
+          COLLABORATION_ERRORS.contextUnavailable,
+          `引用 ${requested} 不是本条输入采用的页面对象引用`,
+          '只用本条输入实际附上的 contextRef；需要别的对象时，请用户从工作台重新附上引用再发送',
+        )
+      }
+      return await this.#contextRefView(sessionId, entry)
+    }
+    const distinct = new Map<string, ActiveContext>()
+    for (const entry of active) {
+      if (!distinct.has(entry.contextRef)) distinct.set(entry.contextRef, entry)
+    }
+    const first = distinct.values().next()
+    if (first.done === true) {
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        '本条输入没有页面对象引用',
+        '请用户从工作台详情页「附上引用」并在原生输入区发送后再读取',
+      )
+    }
+    if (distinct.size > 1) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        '本条输入采用多条引用，请用 contextRef 指定',
+        `可选：${[...distinct.keys()].join('、')}`,
+      )
+    }
+    return await this.#contextRefView(sessionId, first.value)
+  }
+
+  /** 从 Core 回读一条引用的绑定事实，组装给模型的只读依据。 */
+  async #contextRefView(sessionId: string, entry: ActiveContext): Promise<ContextRefView> {
+    let raw: JsonObject
+    try {
+      raw = await this.#core.read('collaboration.context', {
+        sessionId,
+        nativeMessageId: entry.nativeMessageId,
+        contextRef: entry.contextRef,
+      })
+    } catch (error) {
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        `读取页面对象引用 ${entry.contextRef} 失败：${errorCodeOf(error)} ${messageOf(error)}`,
+        '请用户重新附上引用并原生发送；原生会话可以继续，不必修复引用',
+      )
+    }
+    const row = asArray(raw.bindings)
+      .map((item) => asRecord(item))
+      .find((item): item is Record<string, unknown> => item !== null && asString(item.contextRef) === entry.contextRef)
+    const reference = row === undefined ? null : asRecord(row.reference)
+    const actual = reference ?? asRecord(raw.reference)
+    if (actual === null) {
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        `页面对象引用 ${entry.contextRef} 已不可用`,
+        '请用户重新附上引用并原生发送；本条输入不能继续使用这条引用',
+      )
+    }
+    const object = asRecord(actual.object)
+    const conditions = asRecord(actual.conditions)
+    const label = asString(actual.label)
+    const fixedAt = asString(actual.fixedAt)
+    if (object === null || conditions === null || label === null || fixedAt === null) {
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        `页面对象引用 ${entry.contextRef} 的结构不完整`,
+        '请用户重新附上引用并原生发送',
+      )
+    }
+    return {
+      contextRef: entry.contextRef,
+      nativeMessageId: entry.nativeMessageId,
+      object: object as unknown as PageObjectRef,
+      conditions: conditions as unknown as PageReferenceConditions,
+      label,
+      fixedAt,
     }
   }
 
@@ -2267,6 +2722,16 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     this.#blocked.push(record)
     if (this.#blocked.length > MAX_BLOCKED_RECORDS) this.#blocked.shift()
     this.#log(`协作执行前拒绝：session=${sessionId} messages=${messageIds.join(',')} 原因=${reason}`)
+  }
+
+  /** 引用不可用只记内存诊断；绝不 reject，也绝不进用户主界面文案。 */
+  #recordContextIssue(issue: ContextIssue): void {
+    this.#contextIssues.push(issue)
+    if (this.#contextIssues.length > MAX_CONTEXT_ISSUES) this.#contextIssues.shift()
+    this.#log(
+      `页面对象引用不可用：session=${issue.sessionId} message=${issue.nativeMessageId} `
+      + `ref=${issue.contextRef} 原因=${issue.reason}`,
+    )
   }
 
   #disposeOne(dispose: unknown): void {

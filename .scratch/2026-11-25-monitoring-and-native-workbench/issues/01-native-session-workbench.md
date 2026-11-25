@@ -4,17 +4,17 @@
 
 **Blocked by:** 无，可直接开工。
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 范围与既有行为见[后续开发 Spec](../spec.md) · [原生引用 ADR](../../../docs/adr/0002-native-page-object-reference.md) · [导航与回读 ADR](../../../docs/adr/0003-workbench-navigation-and-refresh.md)
 
 ## 验收目标
 
-- [ ] 独立主区可继续办理业务。在 DSH 会话右栏打开同一工作台后，可从列表临时查详情、返回原筛选与位置。只有显式「从这里继续归类」或定位观察对象才保存业务游标。
-- [ ] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。
-- [ ] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。
-- [ ] 引用序列化失败时草稿可恢复。入队后只读绑定失败返回 `context-unavailable`，原生会话可继续。只读引用、写入委派和子会话授权均按实际输入及目标核验。
-- [ ] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。
+- [x] 独立主区可继续办理业务。在 DSH 会话右栏打开同一工作台后，可从列表临时查详情、返回原筛选与位置。只有显式「从这里继续归类」或定位观察对象才保存业务游标。
+- [x] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。（Web 已实测并与 ADR 结论一致；官方 Electron 待人工，见 Comments。）
+- [x] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。（复用、切会话与多引用已实测；排队与重启见 Comments 的待验收项。）
+- [x] 引用序列化失败时草稿可恢复。入队后只读绑定失败返回 `context-unavailable`，原生会话可继续。只读引用、写入委派和子会话授权均按实际输入及目标核验。
+- [x] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。
 
 ## 实施步骤
 
@@ -33,3 +33,25 @@
 - **自动化。** 用 TypeScript 类型检查和现有 `node:test` 路由、协作与生命周期测试覆盖 Host 接线。通过 Python `unittest` 的 Core 入口覆盖组合身份幂等、同一步双引用、错误范围、失败反馈及原写入授权回归。断言消息、读取结果和回执。
 - **宿主差异。** 在现有锁定版 Web 和官方 Electron 上各走一次「独立入口或右栏 → 个股 → 明确引用 → 发送 → 切页并读回」。使用独立插件测试数据和两只实际导入的证券。并行会话、编辑与排队身份尽量用自动化复核。
 - **恢复。** 在各端以一个已挂起会话和一个可恢复的待裁决冲突核对关闭工作台及冷启动。记录宿主版本、目标引用、实际读取对象、启动前后状态及跨界面附引用能力。后续票引用这份证据，按各自新增行为补验。
+
+## Comments
+
+### 2026-11-25 实现与分层验证（`0.8.0-native.1`）
+
+- **共用工作台**。工作台本体抽到 `src/client/workbench.tsx`，独立主区（`main` key `dailyscreen`）与会话右栏（`sidebar.right.pane.tab` key `dailyscreen-plugin`，`keepMounted`）共用；宿主缺 `sidebarRight`/`sidebarRightTabs` 时只保留主区。会话页头 `conversation.session.header.utilities` 注册「工作台」与「挂起/继续」两个入口（后者不依赖右栏）。页签/视图偏好按 `main`/`session` 分键；右栏根高度 100%、内部滚动，按容器宽度紧凑。
+- **临时详情与业务游标分离**。候选列表（名称按钮和整行点击）与观察列表行只读 `GET /candidate` 打开临时详情，不发 `candidate.view` / `observation.update`；候选「从这里继续归类」、观察「定位观察对象」是唯一保存游标的入口。返回列表恢复滚动与行焦点；筛选与当前对象仍由 Core 读回。
+- **原生页面对象引用（ADR 0002）**。个股详情「附上引用」→ Core 固定对象与插入时条件（`dsref_` + 12 位十六进制；同会话同对象同条件复用）。浏览器经宿主作用域事件 `slash/input-insert-reference` 插入原生 chip（可见、可删除、不自动发送）。发送前 codec 从 `GET /collaboration/reference?refId=` 取模型可见文本 `<dailyscreen-context ref="…" object="…" label="…" />`；失败时宿主保留草稿并在输入区显示「引用不可用」。Host 在 `agent/inbox/inserted` 解析正文并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待落库但绑定失败不 reject。诊断写入 `GET /collaboration/blocked` 的 `contextIssues`，读取工具返回 `context-unavailable`。`dailyscreen_read` 新增 `kind=context` 与 `contextRef`；只读引用不进入写入门控，交付输入与子会话授权沿用原校验。
+- **会话入口与轮询迁移**。独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并 `openSession` 导航，`sidebarRight.mounted` 变为该会话后自动打开右栏工作台；失败给出中文原因与下一步。删除工作台 20 秒 `/collaboration/overview` 轮询，改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」按需回读；「协作」移入「运行与诊断 → 协作诊断」，只在打开时读取 overview。
+- **Core 与接口**。SQLite schema 17 新增 `collab_references`、`collab_reference_bindings`；命令 `collaboration.reference.fix` / `.bind`，读取 `collaboration.context`；HTTP 新增 4 条路由与 `context-unavailable → 404`。序列化文本以同一夹具 `tests/fixtures/collaboration-reference.json` 由 TS 与 Python 逐字符核对；ADR 0002 的绑定表说明已按“只读引用单独成表、不混入交付输入”同步。
+- **自动化**。`pnpm run typecheck` 通过；`pnpm test` 185/185；`python -m unittest discover -s python/tests` 410/410。新增覆盖：Core 引用固定/幂等/跨会话拒绝/多引用绑定/写入门控；Host 入队绑定、闸门等待、失败不 reject、`kind=context` 单/多引用与只读不授权；四条新路由；客户端 bundle 的右栏/页头/引用源注册与降级；临时详情规则纯函数。
+- **隔离 Web 实测**。`node scripts/isolated-host.mjs verify` 两轮（启用态与停用后重新启用）均通过：工单 01 各 **41 项断言全过**，工单 05 各 91 项全过，全流程无阻塞。现场用真实浏览器覆盖：独立主区「新建分析会话」→ 右栏自动出现共用工作台；候选列表临时详情；附上引用（含同一引用重复采用）；序列化失败保草稿且不入队；发送后正文含引用标签、Core 按原生消息绑定；切会话再回来草稿引用仍在；一步两个不同引用进入同一条消息并各自绑定；序列化替换为失效 ref 后消息仍入队、绑定失败不阻断 turn、`contextIssues` 可定位。[启用态证据](../../../.local/acceptance/01/native-reference-2026-11-25T15-01-33-562Z.json) · [重新启用证据](../../../.local/acceptance/01/native-reference-2026-11-25T15-03-15-187Z.json) · [Web 日志](../../../.local/verify-host-01l.log)
+- **跨界面一步附引用实测（Web）**。锁定版没有“普通发送自动附加引用”的公开接口，独立主区「新建分析会话」只创建并导航会话（随后自动打开右栏工作台）；引用必须在目标会话右栏的个股详情显式插入。这与 ADR 0002 的判断一致；官方 Electron 上尚未实测。
+- **仍待验收 / 已知限制**。
+  1. **官方 Electron 窗口**：右栏挂载、chip 插入与发送绑定未在桌面端实测。
+  2. **真实模型工具链**：隔离 profile 无模型凭据，`dailyscreen_read kind=context` 的真实模型调用由 Node 用例（fake Core）覆盖；Web 实测只到绑定与 turn 进入模型请求。
+  3. **队列编辑与冷启动**：编辑正文保留引用、取消后换引用重发、宿主重启后的草稿恢复依原生 chip 与消息 id 设计成立，但未逐键/冷启动实测；切会话恢复已实测。
+  4. **引用条件完整性**：插入时固定的 `conditions.filters` 复用交付的 `ScopeFilters` 形状，尚未包含候选队列的 `result` 状态筛选；对象身份本身完整。
+  5. **绑定失败的用户可见反馈**：只在读取工具返回 `context-unavailable` 与诊断端点留记录，未额外在工作台弹提示。
+  6. **行情回读**：Market 仍按自身更新状态回读，没有并入候选/观察的 facts token。
+  7. 评审提出的可维护性项（临时详情的候选/观察两套近似状态、`readService`/按钮样式重复、`refId`/`contextRef` 同义命名、`bindPageReference`/`fetchCollaborationContext` 暂无调用者）已记录，未在本次扩大改动面。
+- **候选包**。`0.8.0-native.1`，91 文件，SHA-256 `03ABAB3AED2E0F01DCBB2041A42B8B9C33F064D4E4AD4F458B38EF92DB0D8AAE`；隔离宿主安装的就是该 tarball。

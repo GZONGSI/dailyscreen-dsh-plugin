@@ -35,11 +35,14 @@ from .collaboration.service import (
     COMMAND_DELIVER as COLLAB_DELIVER,
     COMMAND_HOLD as COLLAB_HOLD,
     COMMAND_INPUT_BIND as COLLAB_INPUT_BIND,
+    COMMAND_REFERENCE_BIND as COLLAB_REFERENCE_BIND,
+    COMMAND_REFERENCE_FIX as COLLAB_REFERENCE_FIX,
     COMMAND_RESUME as COLLAB_RESUME,
     COMMAND_WRITE_BEGIN as COLLAB_WRITE_BEGIN,
     COMMAND_WRITE_SETTLE as COLLAB_WRITE_SETTLE,
     HUMAN_WRITE_COMMANDS as COLLAB_HUMAN_WRITE_COMMANDS,
     READ_CONFLICTS as COLLAB_READ_CONFLICTS,
+    READ_CONTEXT as COLLAB_READ_CONTEXT,
     READ_INPUT as COLLAB_READ_INPUT,
     READ_OVERVIEW as COLLAB_READ_OVERVIEW,
     READ_SESSION as COLLAB_READ_SESSION,
@@ -319,6 +322,8 @@ class Core:
             KNOWLEDGE_ADOPT: CommandSpec(handler=self._command_knowledge_adopt),
             COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
             COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
+            COLLAB_REFERENCE_FIX: CommandSpec(handler=self._command_collaboration_reference_fix),
+            COLLAB_REFERENCE_BIND: CommandSpec(handler=self._command_collaboration_reference_bind),
             COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
             COLLAB_WRITE_BEGIN: CommandSpec(
                 handler=self._command_collaboration_write_begin,
@@ -375,6 +380,8 @@ class Core:
             return self.collaboration.read_session(payload)
         if kind == COLLAB_READ_INPUT:
             return self.collaboration.read_input(payload)
+        if kind == COLLAB_READ_CONTEXT:
+            return self.collaboration.read_context(payload)
         if kind == COLLAB_READ_CONFLICTS:
             return self.collaboration.read_conflicts(payload)
         raise CoreError(
@@ -1043,6 +1050,22 @@ class Core:
     ) -> dict[str, Any]:
         """原生发送后按标记绑定输入；同 (sessionId, nativeMessageId) 幂等。"""
         return self.collaboration.bind_input(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_reference_fix(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """插入页面对象时固定只读引用：分配 refId、序列化标签并幂等保存。"""
+        return self.collaboration.fix_reference(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_reference_bind(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """原生发送后按消息幂等绑定引用；引用不可读时返回 context-unavailable。"""
+        return self.collaboration.bind_references(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
 

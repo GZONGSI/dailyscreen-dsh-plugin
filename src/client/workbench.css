@@ -559,3 +559,100 @@
 @media (max-width: 980px) {
   .dailyscreen-workbench .ds-research-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* --- 工单 01：会话右栏与共用壳 ---------------------------------------------- */
+/* 右栏面占满宿主页签容器，滚动发生在工作台内部，不用 vh 撑破面板。 */
+.dailyscreen-workbench[data-dailyscreen-surface='session'] {
+  --ds-inset: 10px;
+  height: 100%;
+  min-height: 0;
+  font-size: 14px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-topbar {
+  gap: 4px 10px;
+  padding-block: 6px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand {
+  gap: 6px;
+  font-size: 15px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand-icon {
+  width: 24px;
+  height: 24px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-tools {
+  flex-basis: 220px;
+  gap: 6px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] :is(.ds-nav, .ds-tools) button {
+  min-height: 30px;
+  padding: 3px 9px;
+  font-size: 13px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-search {
+  flex-basis: 180px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-page-content {
+  padding: 12px var(--ds-inset) 16px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-candidate-toolbar {
+  margin-top: -12px;
+  padding-block: 6px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-candidate-queue {
+  min-height: min(42vh, 420px);
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-security-detail {
+  min-height: min(38vh, 420px);
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-import-columns {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-import-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+  gap: 10px 8px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-lookup {
+  inset-inline: var(--ds-inset);
+  width: auto;
+  max-height: min(360px, 46vh);
+}
+
+/* 容器宽度断点：更窄的右栏（例如被拖动缩小）进一步收紧间距与按钮。 */
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] {
+  --ds-inset: 8px;
+  font-size: 13px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-topbar {
+  padding-block: 5px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-brand {
+  font-size: 14px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
+  min-height: 28px;
+  padding: 2px 7px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-page-content {
+  padding: 10px var(--ds-inset) 14px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-security-heading h3 {
+  font-size: 18px;
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-collab-toast {
+  inset-inline: 8px;
+  inset-block-end: 8px;
+  width: auto;
+}
+
+/* 主区页头的分析会话入口与结果说明。 */
+.dailyscreen-workbench .ds-analysis-notice {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.dailyscreen-workbench .ds-analysis-notice.ds-analysis-failed {
+  color: var(--ds-error);
+}
+

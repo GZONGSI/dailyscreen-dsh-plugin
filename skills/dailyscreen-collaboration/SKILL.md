@@ -9,9 +9,15 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 
 ## 先确认这次输入的固定依据
 
-1. 先调用 `dailyscreen_read`，`kind: "scope"`。
-2. 核对返回的 `scope`（本次被交付的证券范围）、`reference`（交付时已应用的条件）与 `authorization`。
-3. 之后的每次读写都以这份依据为准：用户切了页面、改了筛选或换了观察组，都**不会**扩大这条输入的范围。
+一条输入可能带两种依据，先看清是哪一种：
+
+1. **页面对象引用**（用户从个股详情点「附上引用」插入的 chip）。调用 `dailyscreen_read`，`kind: "context"`。
+   - 只有一个引用时可以不传参数；同一条输入带多个引用时，必须用 `contextRef` 指定要读的那一个（消息里的引用标记给出了 id，读回也能看到）。
+   - 返回 `object`（证券/组身份）、`conditions`（插入时固定的来源与筛选）、`label` 与 `fixedAt`。引用**只授予读取**：没有交接委派时不能写入，请让用户从工作台「交给会话」再发一条委派。
+   - `context-unavailable` 表示这条消息的引用没绑定成功或已不属本次输入（例如宿主刚重启、用户取消了原件）。说明原因并请用户重新插入引用；不要凭猜测换成别的证券。
+2. **委派范围**（用户从工作台「交给会话」并在原生输入区亲手发送）。调用 `kind: "scope"`，核对 `scope`（本次被交付的证券范围）、`reference`（交付时已应用的条件）与 `authorization`。
+
+之后的每次读写都以这份依据为准：用户切了页面、改了筛选或换了观察组，都**不会**扩大这条输入的范围。
 
 范围外的请求会被 Core 拒绝（`out-of-scope`）。这不是权限提示，而是业务规则：需要处理别的证券时，请用户从工作台重新交付。
 
@@ -21,6 +27,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 
 | 目的 | 调用 | 说明 |
 | --- | --- | --- |
+| 本次输入的页面对象引用 | `dailyscreen_read` `kind: "context"`，多引用时带 `contextRef` | 返回对象、插入时固定的条件与固定时间；只读。 |
 | 候选事实与版本 | `dailyscreen_read` `kind: "candidate"` + `candidateId` | 返回 `state`、`revision`、来源与处理记录；**写入前必须读**。 |
 | 当前候选队列 | `kind: "queue"`，可带 `filter`、`offset`、`limit` | 只返回范围内的证券。 |
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
@@ -32,7 +39,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 
 ## 写
 
-三类工具，共用同一套 Core 规则：带 `expectedRevision`（观察关系还要带 `expectedGroups`），一次只产生一次业务效果。
+三类工具，共用同一套 Core 规则：带 `expectedRevision`（观察关系还要带 `expectedGroups`），一次只产生一次业务效果。写入依据来自委派范围；只有页面对象引用、没有委派的那条输入写入会被拒绝（`input-missing`/`input-not-ready`），不要尝试绕过。
 
 - **归类** `dailyscreen_decide`：`action` 取 `later`（稍后处理）、`dismiss`（暂不关注）、`reclassify`（主动重新归类）、`cleanup`（清理待归类池）。逐股 `items[{candidateId, expectedRevision}]`，一次最多 500 只；批量结果逐项返回，允许部分成功。
 - **观察** `dailyscreen_decide`：`action` 取 `observe`（加入或保留观察）、`skip`（跳过本次归类）、`leave`（移出所选组）。`groupIds` 必填，`expectedGroups` 带上读到的组版本。

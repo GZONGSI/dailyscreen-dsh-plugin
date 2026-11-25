@@ -12,9 +12,10 @@ SQL 的事实由 `store.py`/`service.py` 负责。
 from __future__ import annotations
 
 import re
+import secrets
 import uuid
 
-from ..domain import DomainError
+from ..domain import DomainError, canonical_json, sha256_text
 from ..protocol import ERR_INVALID_INPUT, ERR_TOKEN_MISMATCH
 
 #: 一次交付最多固定的证券数；超出时交付被拒绝，提示缩小选区。
@@ -41,6 +42,30 @@ DELIVERY_TOKEN_PATTERN = re.compile(
     rf"{DELIVERY_TOKEN_PREFIX}[0-9a-f]{{{DELIVERY_TOKEN_LENGTH}}}"
 )
 DELIVERY_DRAFT_HEADLINE = "DailyScreen 委派"
+
+# --- 原生页面对象引用（工单 01，ADR 0002） -------------------------------
+
+#: 引用 id 前缀与长度；插入页面时由 Core 分配，之后在正文里始终是同一个 id。
+CONTEXT_REF_PREFIX = "dsref_"
+CONTEXT_REF_LENGTH = 12
+CONTEXT_REF_SOURCE = rf"{CONTEXT_REF_PREFIX}[0-9a-f]{{{CONTEXT_REF_LENGTH}}}"
+#: 引用 id 的完整形状；读取时形状不合法按 invalid-input 拒绝。
+CONTEXT_REF_ID_PATTERN = re.compile(rf"^{CONTEXT_REF_SOURCE}$")
+#: 序列化进消息正文的标签名；只认 `ref` 属性，其余属性供模型阅读。
+CONTEXT_REF_TAG = "dailyscreen-context"
+#: 正文里出现的引用标记；与 TS `CONTEXT_REF_PATTERN` 逐字符一致。
+CONTEXT_REF_PATTERN = re.compile(
+    rf'<{CONTEXT_REF_TAG}\b[^>]*?\bref="({CONTEXT_REF_SOURCE})"'
+)
+#: 一次绑定消息最多固定的引用数；超出说明输入状态异常，交给用户重试。
+MAX_CONTEXT_REFS = 16
+#: 引用标签上限；引用可带页面标题，与交付标签（80）不同。
+MAX_REFERENCE_LABEL = 200
+
+#: 引用可指向的页面对象种类；工单 01 只用个股。
+PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group")
+#: 引用插入时的来源页面，只作依据，不参与范围判定。
+PAGE_REFERENCE_SOURCES = ("security-detail", "candidate-list", "observation-list")
 
 SCOPE_KINDS = ("security", "securities", "observation-group")
 #: 交付来源：三个证券入口，以及工单 06 的固定输入/成果选区续谈。
@@ -152,6 +177,126 @@ def new_input_id() -> str:
 
 def new_conflict_id() -> str:
     return f"conflict-{uuid.uuid4().hex[:12]}"
+
+
+# --- 原生页面对象引用（工单 01） -----------------------------------------
+
+
+def new_ref_id() -> str:
+    """分配一条引用的 id：`dsref_` + 12 位小写十六进制。"""
+    return CONTEXT_REF_PREFIX + secrets.token_hex(CONTEXT_REF_LENGTH // 2)
+
+
+def new_binding_id() -> str:
+    return f"binding-{secrets.token_hex(6)}"
+
+
+def is_context_ref(value: object) -> bool:
+    """判断引用 id 形状是否合法；不合法时读取按无法读取处理。"""
+    return isinstance(value, str) and CONTEXT_REF_ID_PATTERN.fullmatch(value) is not None
+
+
+def normalize_context_ref(raw: object, label: str = "contextRef") -> str:
+    """引用 id：`dsref_` + 12 位小写十六进制；形状不对按 invalid-input 拒绝。"""
+    if not isinstance(raw, str) or CONTEXT_REF_ID_PATTERN.fullmatch(raw.strip()) is None:
+        raise invalid(
+            f"{label} 必须是 {CONTEXT_REF_PREFIX} 加 {CONTEXT_REF_LENGTH} 位十六进制"
+        )
+    return raw.strip()
+
+
+def normalize_context_refs(raw: object) -> list[str]:
+    """一次绑定里的引用 id：保序去重、1..16 个；调用方按这个顺序返回绑定。"""
+    if not isinstance(raw, list) or not raw:
+        raise invalid("contextRefs 必须是非空数组")
+    refs: list[str] = []
+    for position, entry in enumerate(raw):
+        ref_id = normalize_context_ref(entry, f"contextRefs[{position}]")
+        if ref_id not in refs:
+            refs.append(ref_id)
+    if len(refs) > MAX_CONTEXT_REFS:
+        raise invalid(f"contextRefs 一次最多 {MAX_CONTEXT_REFS} 个引用")
+    return refs
+
+
+def normalize_page_object(raw: object) -> dict[str, object]:
+    """引用固定的页面对象身份；`id` 含交易所且保留代码前导零。"""
+    if not isinstance(raw, dict):
+        raise invalid("object 必须是对象")
+    kind = raw.get("kind")
+    if kind not in PAGE_OBJECT_KINDS:
+        raise invalid(f"object.kind 必须是 {', '.join(PAGE_OBJECT_KINDS)} 之一")
+    return {
+        "kind": kind,
+        "id": _text(raw.get("id"), "object.id", MAX_ID_CHARS),
+        "code": normalize_optional_text(raw.get("code"), "object.code", MAX_CODE_CHARS),
+        "name": normalize_optional_text(raw.get("name"), "object.name", MAX_NAME_CHARS),
+    }
+
+
+def normalize_reference_conditions(raw: object) -> dict[str, object]:
+    """插入时固定的对象与条件：之后页面筛选变化不改变这条引用。"""
+    if not isinstance(raw, dict):
+        raise invalid("conditions 必须是对象")
+    source = raw.get("source")
+    if source not in PAGE_REFERENCE_SOURCES:
+        raise invalid(
+            f"conditions.source 必须是 {', '.join(PAGE_REFERENCE_SOURCES)} 之一"
+        )
+    return {
+        "source": source,
+        "filters": normalize_filters(raw.get("filters")),
+        "groupId": normalize_optional_text(
+            raw.get("groupId"), "conditions.groupId", MAX_ID_CHARS
+        ),
+    }
+
+
+def normalize_reference_label(raw: object) -> str:
+    return _text(raw, "label", MAX_REFERENCE_LABEL)
+
+
+def reference_digest(
+    page_object: dict[str, object],
+    conditions: dict[str, object],
+    label: str,
+) -> str:
+    """同会话同 (object, conditions, label) 的内容摘要；相同内容复用同一条引用。"""
+    return sha256_text(
+        canonical_json({"object": page_object, "conditions": conditions, "label": label})
+    )
+
+
+def escape_context_attribute(value: str) -> str:
+    """只转义会破坏标签的四个字符；与 TS `escapeContextAttribute` 一致。"""
+    return (
+        value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def build_context_ref_line(reference: dict[str, object]) -> str:
+    """生成模型可见的引用标签；与 TS `buildContextRefLine` 逐字符一致。"""
+    page_object = reference["object"]
+    assert isinstance(page_object, dict)
+    object_text = f"{page_object['kind']}:{page_object['id']}"
+    label = escape_context_attribute(str(reference["label"]))
+    return (
+        f'<{CONTEXT_REF_TAG} ref="{reference["refId"]}"'
+        f' object="{object_text}" label="{label}" />'
+    )
+
+
+def context_ref_ids(text: str) -> list[str]:
+    """从消息正文取出不同的引用 id（保持首次出现顺序）。"""
+    found: list[str] = []
+    for match in CONTEXT_REF_PATTERN.finditer(text):
+        ref_id = match.group(1)
+        if ref_id not in found:
+            found.append(ref_id)
+    return found
 
 
 # --- 范围与引用 ---------------------------------------------------------

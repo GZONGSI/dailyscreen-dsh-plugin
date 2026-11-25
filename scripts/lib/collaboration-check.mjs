@@ -39,6 +39,10 @@ const DELIVER = `${API}/collaboration/deliver`
 const HOLD = `${API}/collaboration/hold`
 const RESUME = `${API}/collaboration/resume`
 const CONFLICT = `${API}/collaboration/conflict`
+const REFERENCE = `${API}/collaboration/reference`
+const REFERENCE_BIND = `${API}/collaboration/reference/bind`
+const CONTEXT = `${API}/collaboration/context`
+const BLOCKED = `${API}/collaboration/blocked`
 
 const PANEL_LABEL = 'DailyScreen'
 const COMPOSER_SELECTOR = '[data-composer-seat] [data-composer-input="true"]'
@@ -46,6 +50,14 @@ const NEW_SESSION_SELECTOR = 'button[aria-label="新建会话"]'
 const SESSION_ROW_SELECTOR = '[data-row-key="session:<sessionId>"]'
 const COLLAB_DIALOG_SELECTOR = '.dailyscreen-workbench dialog[aria-label="协作"]'
 const TOKEN_PATTERN = /dsi_[0-9a-f]{16}/
+/** 工单 01：会话页头打开右栏工作台的按钮（src/client/session-panel.tsx 的 aria-label）。 */
+const WORKBENCH_OPEN_ARIA = 'DailyScreen 工作台'
+/** 会话右栏里的工作台根元素；`data-dailyscreen-surface` 由共用壳统一提供。 */
+const SESSION_WORKBENCH_SELECTOR = '[data-dailyscreen-surface="session"].dailyscreen-workbench'
+/** 个股详情「附上引用」按钮（src/client/reference.tsx）。 */
+const ATTACH_REFERENCE_ARIA = '附上引用'
+/** 模型可见的引用标签；Host 只解析 `ref`。 */
+const CONTEXT_TAG_PATTERN = /<dailyscreen-context ref="(dsref_[0-9a-f]{12})" object="([^"]+)" label="([^"]*)"/
 
 const BROWSER_CANDIDATES = [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -408,6 +420,166 @@ class NativeUi {
     return true
   }
 
+  /** 打开独立主区工作台（侧栏 DailyScreen 条目）；右栏开着时不能拿它当主区。 */
+  async openMainWorkbench() {
+    const surface = await this.evaluate(`(() => {
+      const el = document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench')
+      return el !== null && el.getBoundingClientRect().width > 0
+    })()`)
+    if (surface === true) return 'open'
+    const clicked = await this.evaluate(`(() => {
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const entry = [...document.querySelectorAll('*')].find((el) => {
+        const label = el.getAttribute('aria-label') ?? ''
+        const title = el.getAttribute('title') ?? ''
+        return (label === '${PANEL_LABEL}' || title === '${PANEL_LABEL}') && visible(el)
+      })
+      if (entry === undefined) return 'missing'
+      entry.click()
+      return 'clicked'
+    })()`)
+    if (clicked !== 'clicked') return clicked
+    const ready = await poll(() => this.evaluate(`(() => {
+      const el = document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench')
+      return el !== null && el.getBoundingClientRect().width > 0
+    })()`), 20_000)
+    return ready === true ? 'open' : 'hidden'
+  }
+
+  /** 会话页头「工作台」按钮：打开右栏 DailyScreen tab，并等它真的渲染出来。 */
+  async openRightWorkbench() {    const clicked = await this.clickByAria(WORKBENCH_OPEN_ARIA)
+    if (clicked !== 'clicked') {
+      // 兜底：按可见文本找（宿主把 aria-label 放在内层时）。
+      const byText = await this.evaluate(`(() => {
+        const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+        const button = [...document.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '工作台' && el.closest('[data-conversation-session]') !== null)
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      if (byText !== 'clicked') return clicked
+    }
+    const ready = await poll(() => this.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      return el !== null && el.getBoundingClientRect().width > 0
+    })()`), 20_000)
+    return ready === true ? 'open' : 'hidden'
+  }
+
+  /** 在会话右栏工作台切到候选页，并只读打开一只候选详情。 */
+  async openRightCandidate(skipCodes = []) {
+    const nav = await this.evaluate(`(() => {
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      if (root === null) return 'missing'
+      const button = [...root.querySelectorAll('.ds-nav button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '候选归类')
+      if (button === undefined) return 'missing'
+      button.click()
+      return 'clicked'
+    })()`)
+    if (nav !== 'clicked') return { state: nav }
+    // 右栏可能沿用主区的卡片视图偏好：先切回列表，才能从列表点开临时详情。
+    await this.evaluate(`(() => {
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      if (root === null) return 'missing'
+      const button = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '列表')
+      if (button === undefined) return 'no-toggle'
+      if (button.getAttribute('aria-pressed') === 'true') return 'already-list'
+      button.click()
+      return 'clicked'
+    })()`)
+    const ready = await poll(() => this.evaluate(`(() => {
+      const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      if (root === null) return null
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
+      const detail = [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
+      return rows.length > 0 || detail ? 'ready' : null
+    })()`), 30_000)
+    if (ready === null) return { state: 'no-rows' }
+    const opened = await this.evaluate(`(() => {
+      const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      const back = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
+      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
+      if (rows.length === 0) {
+        // 已经是详情（例如上次偏好停在卡片）：直接采用当前详情。
+        return back === undefined ? null : 'already-detail'
+      }
+      const skip = ${JSON.stringify(skipCodes)}
+      const row = rows.find((el) => !skip.some((code) => (el.innerText ?? '').includes(code))) ?? rows[0]
+      if (row === undefined) return null
+      const trigger = row.querySelector('[data-open-candidate]') ?? row
+      trigger.click()
+      return (row.innerText ?? '').trim()
+    })()`)
+    if (opened === null) return { state: 'missing' }
+    const detailShown = await poll(() => this.evaluate(`(() => {
+      const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      if (root === null) return false
+      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
+      return [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '${ATTACH_REFERENCE_ARIA}')
+    })()`), 20_000)
+    return { state: detailShown === true ? 'opened' : 'no-detail', rowText: opened }
+  }
+
+  /** 确认右栏工作台在当前会话可见；切会话回来若被收起，用页头入口重新打开。 */
+  async ensureRightWorkbench() {
+    const open = await this.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+      return el !== null && el.getBoundingClientRect().width > 0
+    })()`)
+    if (open === true) return 'open'
+    const opened = await this.openRightWorkbench()
+    return opened === 'open' ? 'opened' : opened
+  }
+
+  /** 在个股详情点「附上引用」，等原生 composer 真的多出一个引用 chip。 */
+  async attachReference() {
+    const before = await this.composerText()
+    const beforeCount = typeof before === 'string' ? before.split('@').length - 1 : 0
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const clicked = await this.clickByAria(ATTACH_REFERENCE_ARIA)
+      if (clicked !== 'clicked') return clicked
+      const chip = await poll(async () => {
+        const text = await this.composerText()
+        if (typeof text !== 'string') return null
+        return text.split('@').length - 1 > beforeCount ? text : null
+      }, 20_000)
+      if (chip !== null) return chip
+    }
+    return 'missing-chip'
+  }
+
+  /** 工作台里点「返回列表」（临时详情 → 列表）。 */
+  clickWorkbenchBack() {
+    return this.clickWorkbenchButton('返回列表')
+  }
+
+  /**
+   * 协作总览已从页头移入「运行与诊断」（工单 01 第 8 条）：先打开诊断对话框，
+   * 再点「协作诊断」，最后等协作对话框渲染。
+   */
+  async openCollaborationPanel() {
+    const trigger = await this.evaluate(`(() => {
+      const button = document.querySelector('.dailyscreen-workbench .ds-diagnostics-trigger')
+      if (button === null) return 'missing'
+      button.click()
+      return 'clicked'
+    })()`)
+    if (trigger !== 'clicked') return { state: trigger }
+    const diagnostics = await poll(() => this.evaluate(`document.querySelector('.dailyscreen-workbench dialog[aria-label="运行与诊断"]')?.open === true`), 5_000)
+    if (diagnostics !== true) return { state: 'no-diagnostics' }
+    const opened = await this.clickWorkbenchButton('协作诊断')
+    if (opened !== 'clicked') return { state: opened }
+    const panel = await poll(
+      () => this.evaluate(`document.querySelector(${JSON.stringify(COLLAB_DIALOG_SELECTOR)})?.open === true`),
+      10_000,
+    )
+    return { state: panel === true ? 'clicked' : 'no-panel' }
+  }
+
   async screenshot(name) {
     const reply = await this.cdp.send('Page.captureScreenshot', { format: 'png' }, this.sessionId)
     const file = path.join(this.evidenceDir, `${this.stamp}-${name}.png`)
@@ -587,10 +759,52 @@ function readCollabDb(dataDir) {
       inputs: rows('collab_inputs'),
       writes: rows('collab_writes'),
       conflicts: rows('collab_conflicts'),
+      references: rows('collab_references'),
+      referenceBindings: rows('collab_reference_bindings'),
     }
   } finally {
     database.close()
   }
+}
+
+/** 只读轮询一条原生消息的引用绑定；用于确认入队绑定真的落库。 */
+async function waitForReferenceBinding(dataDir, sessionId, refId, timeoutMs = 20_000) {
+  return poll(() => {
+    const snapshot = readCollabDb(dataDir)
+    const row = snapshot?.referenceBindings.find((entry) => entry.session_id === sessionId && entry.ref_id === refId)
+    return row ?? null
+  }, timeoutMs, 150)
+}
+
+/**
+ * 在隔离数据目录的 Core 库里删除一条引用（只用于“入队后绑定失败”的场景）。
+ * 与 worker 的短事务并存：busy_timeout 等它让出写锁。
+ */
+function deleteReferenceRow(dataDir, refId) {
+  const file = path.join(dataDir, 'dailyscreen.sqlite3')
+  const database = new DatabaseSync(file)
+  try {
+    database.exec('PRAGMA busy_timeout = 5000')
+    const result = database.prepare('DELETE FROM collab_references WHERE ref_id = ?').run(refId)
+    return Number(result.changes ?? 0)
+  } finally {
+    database.close()
+  }
+}
+
+/** 从归类/候选数据里取至少两只本轮真实证券。 */
+async function referenceSecurities(origin, cookie, classification) {
+  const passed = (classification?.picks ?? []).map((pick) => ({
+    securityId: pick.securityId,
+    code: pick.code,
+    name: pick.name,
+  }))
+  if (passed.length >= 2) return passed.slice(0, 3)
+  const queue = await requestJson(origin, `${API}/candidates?limit=1000`, undefined, cookie)
+  return (queue.body?.items ?? [])
+    .filter((row) => typeof row?.securityId === 'string' && typeof row?.code === 'string' && typeof row?.name === 'string')
+    .slice(0, 5)
+    .map((row) => ({ securityId: row.securityId, code: row.code, name: row.name }))
 }
 
 async function waitForInputRow(dataDir, deliveryId, timeoutMs = 20_000) {
@@ -931,8 +1145,8 @@ export async function verifyCollaboration({
 
     const workbench = await ui.openWorkbench()
     check(workbench, `${label}：侧栏 DailyScreen 条目可打开工作台`)
-    const panelButton = await ui.clickWorkbenchButton('协作')
-    check(panelButton === 'clicked', `${label}：页头「协作」按钮可点击（${panelButton}）`)
+    const panelOpened = await ui.openCollaborationPanel()
+    check(panelOpened.state === 'clicked', `${label}：运行与诊断里的「协作诊断」可打开协作面板（${panelOpened.state}）`)
     const dialogOpen = await poll(
       () => ui.evaluate(`document.querySelector(${JSON.stringify(COLLAB_DIALOG_SELECTOR)})?.open === true`),
       10_000,
@@ -1188,8 +1402,8 @@ export async function verifyCollaboration({
       const reopened = await ui.openWorkbench()
       check(reopened, `${label}：重新打开工作台`)
     }
-    const openCollab = await ui.clickWorkbenchButton('协作')
-    check(openCollab === 'clicked', `${label}：再次打开协作面板（${openCollab}）`)
+    const openCollab = await ui.openCollaborationPanel()
+    check(openCollab.state === 'clicked', `${label}：再次从运行与诊断打开协作面板（${openCollab.state}）`)
     await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(COLLAB_DIALOG_SELECTOR)})?.open === true`), 10_000)
     const dialogText = await poll(
       () => ui.evaluate(`(() => {
@@ -1328,4 +1542,393 @@ export async function verifyCollaboration({
     console.log(`   阻塞点：${blocked}`)
   }
   return evidence
+}
+
+// --- 工单 01：原生页面对象引用核对 ----------------------------------------
+
+/**
+ * 工单 01 的宿主层核对：插入时固定引用、原生 chip、序列化失败保留草稿、
+ * 入队后按原生消息绑定、只读引用不授权写入、绑定失败的诊断与继续执行。
+ *
+ * 与工单 05 一样分三层：正式 HTTP 入口、真实原生 UI（CDP）、宿主持久事实
+ * （Core SQLite 与原生 Session 日志）。隔离 profile 没有模型凭据，turn 会在
+ * 模型请求处失败；绑定发生在模型请求之前，因此不影响本核对的断言。
+ *
+ * @param {{
+ *   origin: string, cookie: string, token: string, devRoot: string, label: string,
+ *   reporter: { assert(condition: boolean, message: string): boolean },
+ *   dataDir: string, home: string,
+ *   classification?: { picks: Array<{ securityId: string, code: string, name: string }> } | null,
+ * }} options
+ */
+export async function verifyNativeReference({
+  origin,
+  cookie,
+  token,
+  devRoot,
+  label,
+  reporter,
+  dataDir,
+  home,
+  classification = null,
+}) {
+  const { assert } = reporter
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const evidenceDir = path.join(root, '.local', 'acceptance', '01')
+  mkdirSync(evidenceDir, { recursive: true })
+  const evidence = {
+    ticket: '01',
+    kind: 'native-reference-host-verification',
+    label,
+    command: 'node scripts/isolated-host.mjs verify',
+    startedAt: new Date().toISOString(),
+    host: { origin, dsh: lock.dsh },
+    dataDir,
+    dshHome: home,
+    selectors: {
+      workbenchOpen: `aria-label="${WORKBENCH_OPEN_ARIA}"`,
+      sessionWorkbench: SESSION_WORKBENCH_SELECTOR,
+      attachReference: `aria-label="${ATTACH_REFERENCE_ARIA}"`,
+      composer: COMPOSER_SELECTOR,
+      contextTag: '<dailyscreen-context ref="dsref_..." object="security:<id>" label="..." />',
+      contextIssueSource: 'GET /collaboration/blocked → contextIssues',
+    },
+    sessions: {},
+    references: {},
+    screenshots: {},
+    timings: [],
+    journal: {},
+    checks: [],
+    uncovered: [],
+    notes: [],
+  }
+  let firstFailure = null
+  let blocked = null
+  const checks = evidence.checks
+  const check = (condition, message, { required = false } = {}) => {
+    const passed = Boolean(condition)
+    assert(passed, message)
+    checks.push({ status: passed ? 'passed' : 'failed', message })
+    if (!passed) {
+      if (firstFailure === null) firstFailure = message
+      if (required) throw new Error(`前置条件未成立：${message}`)
+    }
+    return passed
+  }
+  const api = (route, init) => requestJson(origin, route, init, cookie)
+  const post = (route, body) => api(route, { method: 'POST', body: JSON.stringify(body) })
+  const mark = (stepName, detail = {}) => evidence.timings.push({ at: new Date().toISOString(), step: stepName, ...detail })
+  const usedSessions = new Set()
+  let ui = null
+
+  try {
+    const securities = await referenceSecurities(origin, cookie, classification)
+    check(securities.length >= 2, `${label}：取到至少 2 只本轮真实证券用于引用核对（${securities.map((item) => item.code).join('/')}）`, { required: true })
+    const first = securities[0]
+    const second = securities[1]
+    evidence.securities = securities.slice(0, 3)
+
+    ui = await new NativeUi({ devRoot, origin, token, label, evidenceDir, stamp }).start()
+    mark('browser-ready')
+    await ui.screenshot('00-native-boot')
+
+    // --- 会话 A：独立主区新建分析会话 → 右栏工作台 → 从个股详情附引用 ---------
+    // 空白会话的原生页头不渲染 utilities 槽（hideChrome），所以主入口是从独立主区
+    // 「新建分析会话」：创建/复用空白会话、导航并自动打开右栏工作台。
+    const mainOpened = await ui.openMainWorkbench()
+    check(mainOpened === 'open', `${label}：侧栏 DailyScreen 条目可打开独立主区工作台（${mainOpened}）`)
+    const bootSessionId = await ui.currentSessionId()
+    const started = await ui.clickByAria('新建分析会话')
+    check(started === 'clicked', `${label}：独立主区「新建分析会话」可点击（${started}）`)
+    const sessionAId = await poll(async () => {
+      const surface = await ui.evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+        return el !== null && el.getBoundingClientRect().width > 0
+      })()`)
+      const current = await ui.currentSessionId()
+      return surface === true && typeof current === 'string' && current !== '' ? current : null
+    }, 30_000)
+    check(sessionAId !== null, `${label}：新建分析会话后右栏自动出现共用工作台（session=${sessionAId}）`, { required: true })
+    const sessionA = { sessionId: sessionAId }
+    usedSessions.add(sessionA.sessionId)
+    evidence.sessions.single = { sessionId: sessionA.sessionId, createdFrom: 'main-workbench 新建分析会话', bootSessionId }
+    evidence.screenshots.rightWorkbench = await ui.screenshot('01-right-workbench')
+
+    const candidateA = await ui.openRightCandidate()
+    check(candidateA.state === 'opened', `${label}：右栏工作台可临时打开个股详情（${candidateA.state}）`)
+    mark('candidate-detail', { row: candidateA.rowText ?? null })
+
+    const attached = await ui.attachReference()
+    check(typeof attached === 'string' && attached.includes('@'), `${label}：个股详情可把引用插入原生输入（chip=${typeof attached === 'string' ? attached.slice(0, 60) : attached}）`, { required: true })
+    evidence.screenshots.chip = await ui.screenshot('02-reference-chip')
+
+    // 同一会话同一对象再插一次：复用同一个 refId（同一引用可重复采用）。
+    const attachedAgain = await ui.attachReference()
+    check(typeof attachedAgain === 'string', `${label}：同一引用可在会话内再次采用（${typeof attachedAgain === 'string' ? 'chip' : attachedAgain}）`)
+    const refsAfterAttach = readCollabDb(dataDir)?.references.filter((row) => row.session_id === sessionA.sessionId) ?? []
+    check(refsAfterAttach.length === 1, `${label}：同一会话同一对象只固定一条引用（${refsAfterAttach.length} 条）`)
+    const refRow = refsAfterAttach[0]
+    check(typeof refRow?.ref_id === 'string' && /^dsref_[0-9a-f]{12}$/.test(refRow.ref_id), `${label}：引用 id 形状为 dsref_ + 12 位十六进制（${refRow?.ref_id}）`)
+    evidence.references.fixed = {
+      refId: refRow?.ref_id ?? null,
+      object: refRow?.object_json ?? null,
+      conditions: refRow?.conditions_json ?? null,
+      label: refRow?.label ?? null,
+      createdAt: refRow?.created_at ?? null,
+    }
+
+    // 正式 HTTP：用落库的同一对象与条件再插入，返回同一个 refId（幂等）。
+    const objectJson = JSON.parse(String(refRow?.object_json ?? '{}'))
+    const conditionsJson = JSON.parse(String(refRow?.conditions_json ?? '{}'))
+    const fixAgain = await post(REFERENCE, {
+      sessionId: sessionA.sessionId,
+      object: objectJson,
+      conditions: conditionsJson,
+      label: refRow?.label,
+    })
+    check(fixAgain.status === 200, `${label}：POST /collaboration/reference 成功（HTTP ${fixAgain.status}）`)
+    check(fixAgain.body?.reference?.refId === refRow?.ref_id, `${label}：同会话同对象同条件复用同一 refId（${fixAgain.body?.reference?.refId}）`)
+    check(
+      typeof fixAgain.body?.serialized === 'string' && fixAgain.body.serialized.includes(`ref="${refRow?.ref_id}"`) && fixAgain.body.serialized.includes('object="'),
+      `${label}：插入结果带模型可见序列化文本（${String(fixAgain.body?.serialized).slice(0, 100)}）`,
+    )
+    const readReference = await api(`${REFERENCE}?refId=${encodeURIComponent(String(refRow?.ref_id))}`)
+    check(readReference.status === 200 && readReference.body?.reference?.object?.id === objectJson.id, `${label}：GET /collaboration/reference 按 refId 读回对象（HTTP ${readReference.status}）`)
+    const missingReference = await api(`${REFERENCE}?refId=dsref_ffffffffffff`)
+    check(missingReference.status === 404 && missingReference.body?.error?.code === 'context-unavailable', `${label}：未知 refId 返回 404 context-unavailable（HTTP ${missingReference.status} / ${missingReference.body?.error?.code}）`)
+    mark('reference-api', { fix: fixAgain.status, read: readReference.status, missing: missingReference.status })
+
+    // --- 序列化失败：宿主必须保留草稿，不发消息 ----------------------------
+    const beforeFailInsertions = inboxInsertions(readSessionJournal(home, sessionA.sessionId)).length
+    await ui.evaluate(`(() => {
+      if (window.__dsOriginalFetch === undefined) window.__dsOriginalFetch = window.fetch
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || ''
+        if (url.includes('/collaboration/reference?refId=')) {
+          return Promise.resolve(new Response(JSON.stringify({ error: { code: 'context-unavailable', message: '模拟：引用序列化失败' } }), { status: 404, headers: { 'content-type': 'application/json' } }))
+        }
+        return window.__dsOriginalFetch(input, init)
+      }
+      return 'patched'
+    })()`)
+    await ui.focusComposer()
+    await ui.pressKey('Enter', 'Enter', 13)
+    const failureNotice = await poll(async () => {
+      const text = await ui.bodyText()
+      return text.includes('引用不可用') ? text : null
+    }, 15_000)
+    check(failureNotice !== null, `${label}：序列化失败在输入区给出可读原因（引用不可用）`)
+    const draftAfterFailure = await ui.composerText()
+    check(typeof draftAfterFailure === 'string' && draftAfterFailure.includes('@'), `${label}：序列化失败后引用草稿被保留（${String(draftAfterFailure).slice(0, 60)}）`)
+    const afterFailInsertions = inboxInsertions(readSessionJournal(home, sessionA.sessionId)).length
+    check(afterFailInsertions === beforeFailInsertions, `${label}：序列化失败时没有消息入队（${beforeFailInsertions} → ${afterFailInsertions}）`)
+    await ui.evaluate(`(() => { if (window.__dsOriginalFetch !== undefined) { window.fetch = window.__dsOriginalFetch; delete window.__dsOriginalFetch } return 'restored' })()`)
+
+    // --- 正常发送：按原生消息绑定引用 ---------------------------------------
+    const question = `这只股票值得继续观察吗？${stamp}`
+    const sent = await ui.sendText(question)
+    mark('send-with-reference', { sentAt: sent.sentAt })
+    const journalA = await waitForJournal(
+      home,
+      sessionA.sessionId,
+      (events) => {
+        const inserted = inboxInsertions(events).find((event) =>
+          (event.data.inserted ?? []).some((message) => CONTEXT_TAG_PATTERN.test(textOfMessage(message))))
+        if (inserted === undefined) return null
+        const message = inserted.data.inserted.find((entry) => CONTEXT_TAG_PATTERN.test(textOfMessage(entry)))
+        const user = userMessages(events).find((event) => event.data.id === message.id)
+        if (user === undefined) return null
+        const starts = turnStarts(events).filter((event) => event.seq > inserted.seq)
+        return starts.length > 0 ? { inserted, message, user, start: starts[0] } : null
+      },
+      25_000,
+    )
+    check(journalA.hit !== null, `${label}：带引用的原生消息入队并被领取（inbox + turn/start）`, { required: true })
+    if (journalA.hit !== null) {
+      const messageText = textOfMessage(journalA.hit.message)
+      const tagMatch = CONTEXT_TAG_PATTERN.exec(messageText)
+      check(tagMatch !== null, `${label}：模型可见正文含引用标签（${messageText.slice(0, 160)}）`)
+      check(tagMatch?.[1] === refRow?.ref_id, `${label}：正文里的 ref 与插入时固定的一致（${tagMatch?.[1]} = ${refRow?.ref_id}）`)
+      check(tagMatch?.[2] === `security:${objectJson.id}`, `${label}：正文标签的对象与插入时一致（${tagMatch?.[2]}）`)
+      const bindingRow = await waitForReferenceBinding(dataDir, sessionA.sessionId, String(refRow?.ref_id))
+      check(bindingRow !== null, `${label}：Core 按 (session, nativeMessageId, ref) 绑定引用（${bindingRow?.binding_id}）`)
+      check(bindingRow?.native_message_id === journalA.hit.message.id, `${label}：绑定的原生消息 id 与日志一致（${bindingRow?.native_message_id} = ${journalA.hit.message.id}）`)
+      const messageBindings = (readCollabDb(dataDir)?.referenceBindings ?? [])
+        .filter((row) => row.session_id === sessionA.sessionId && row.native_message_id === journalA.hit.message.id)
+      check(messageBindings.length === 1, `${label}：正文里重复采用同一引用只产生一条绑定（${messageBindings.length} 条）`)
+      evidence.references.binding = {
+        nativeMessageId: journalA.hit.message.id,
+        refId: refRow?.ref_id ?? null,
+        bindingId: bindingRow?.binding_id ?? null,
+        messageText: messageText.slice(0, 400),
+      }
+    }
+    // 真实 turn 会走到模型请求并以预期方式失败：证明会话继续，没有被引用阻断。
+    const failureA = journalA.hit === null ? null : modelFailureOf(journalA.events.filter((event) =>
+      event.seq >= journalA.hit.user.seq && event.seq <= (turnEnds(journalA.events).find((end) => end.seq > journalA.hit.user.seq)?.seq ?? Number.MAX_SAFE_INTEGER)))
+    check(typeof failureA === 'string' && /no API key|MISSING_CREDENTIAL/i.test(failureA), `${label}：引用没有阻断原生 turn（按预期到达模型请求：${String(failureA).slice(0, 80)}）`)
+    evidence.journal.send = journalTrace(journalA.events)
+
+    // 切会话再回来：原生草稿（含引用 chip）由宿主恢复，不是页面内状态。
+    // 会话 A 已经发送过消息（非空白），此时原生「新建会话」才会真的建新会话。
+    const attachedForDraft = await ui.attachReference()
+    check(typeof attachedForDraft === 'string', `${label}：切会话前再次采用同一引用形成草稿（${typeof attachedForDraft === 'string' ? 'chip' : attachedForDraft}）`)
+    const sessionB = await ui.newSession(usedSessions)
+    usedSessions.add(sessionB.sessionId)
+    evidence.sessions.switch = { from: sessionA.sessionId, to: sessionB.sessionId }
+    await ui.reloadSession(sessionA.sessionId)
+    const restoredDraft = await poll(async () => {
+      const text = await ui.composerText()
+      return typeof text === 'string' && text.includes('@') ? text : null
+    }, 15_000)
+    check(restoredDraft !== null, `${label}：切到另一会话再回来，草稿里的引用仍在（${restoredDraft === null ? '丢失' : '恢复'}）`)
+
+    // --- 一步两个不同引用：恢复的草稿 + 另一只证券 ---------------------------
+    const rightAfterSwitch = await ui.ensureRightWorkbench()
+    check(rightAfterSwitch === 'open' || rightAfterSwitch === 'opened', `${label}：切回会话后右栏工作台仍可用（${rightAfterSwitch}）`)
+    const firstCode = JSON.parse(String(refRow?.object_json ?? '{}')).code ?? first.code
+    const refsBefore = new Set((readCollabDb(dataDir)?.references ?? [])
+      .filter((row) => row.session_id === sessionA.sessionId).map((row) => row.ref_id))
+    const candidateB = await ui.openRightCandidate([firstCode])
+    check(candidateB.state === 'opened', `${label}：打开第二只候选详情（${candidateB.state}）`)
+    const attachedSecond = await ui.attachReference()
+    check(typeof attachedSecond === 'string', `${label}：第二只证券的引用进入同一条草稿（${typeof attachedSecond === 'string' ? 'chip' : attachedSecond}）`)
+    const refsNow = (readCollabDb(dataDir)?.references ?? []).filter((row) => row.session_id === sessionA.sessionId)
+    const refB = refsNow.find((row) => !refsBefore.has(row.ref_id))
+    check(refB !== undefined, `${label}：第二只证券固定出第二条引用（${refB?.ref_id ?? '无'}）`)
+    const secondQuestion = `这两只相比如何？${stamp}`
+    await ui.sendText(secondQuestion)
+    const journalMulti = await waitForJournal(
+      home,
+      sessionA.sessionId,
+      (events) => {
+        // user/message 出现即表示已领取；turn/start 可能在它之前（与第一条消息相同），
+        // 不再拿 seq 先后判断领取，只看正文里的不同引用数。
+        const messages = userMessages(events)
+          .filter((event) => contextRefIdsOf(textOfMessage(event.data)).length >= 2)
+        const last = messages.at(-1)
+        return last === undefined ? null : { last }
+      },
+      25_000,
+    )
+    check(journalMulti.hit !== null, `${label}：同一步两个不同引用进入同一条消息并被领取`, { required: true })
+    if (journalMulti.hit !== null) {
+      const refs = contextRefIdsOf(textOfMessage(journalMulti.hit.last.data))
+      const rows = (readCollabDb(dataDir)?.referenceBindings ?? [])
+        .filter((row) => row.session_id === sessionA.sessionId && row.native_message_id === journalMulti.hit.last.data.id)
+      check(refs.length === 2, `${label}：消息正文含两个不同 ref（${refs.join('、')}）`)
+      check(rows.length === 2, `${label}：两条引用都绑到同一原生消息（${rows.length} 条）`)
+      evidence.references.multi = { messageId: journalMulti.hit.last.data.id, refs, bindings: rows.map((row) => row.binding_id) }
+    }
+
+    // --- 入队后只读绑定失败：会话继续，读取工具给 context-unavailable --------
+    // 继续在会话 A 里做：引用绑定失败的语义与哪个会话无关，避免再受“新建分析会话”
+    // 复用已挂载空白会话时的自动打开时序影响（该路径已由会话 A 的创建覆盖）。
+    const rightForFailure = await ui.ensureRightWorkbench()
+    check(rightForFailure === 'open' || rightForFailure === 'opened', `${label}：绑定失败核对前右栏工作台可用（${rightForFailure}）`)
+    const candidateForFailure = await ui.openRightCandidate([first.code, second.code])
+    check(candidateForFailure.state === 'opened', `${label}：绑定失败核对可打开个股详情（${candidateForFailure.state}）`)
+    const attachedC = await ui.attachReference()
+    check(typeof attachedC === 'string', `${label}：绑定失败核对可附引用（${typeof attachedC === 'string' ? 'chip' : attachedC}）`)
+    // 发送时把序列化结果换成一条不存在的 ref：入队成功、绑定失败（模拟引用已失效）。
+    await ui.evaluate(`(() => {
+      if (window.__dsOriginalFetch === undefined) window.__dsOriginalFetch = window.fetch
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || ''
+        if (url.includes('/collaboration/reference?refId=')) {
+          const payload = {
+            reference: { refId: 'dsref_ffffffffffff', sessionId: '${sessionA.sessionId}', object: { kind: 'security', id: '000000.SZ', code: '000000', name: '已失效引用' }, conditions: { source: 'security-detail', filters: null, groupId: null }, label: '已失效引用 000000.SZ', fixedAt: '2026-11-25T00:00:00.000Z' },
+            serialized: '<dailyscreen-context ref="dsref_ffffffffffff" object="security:000000.SZ" label="已失效引用 000000.SZ" />',
+          }
+          return Promise.resolve(new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return window.__dsOriginalFetch(input, init)
+      }
+      return 'patched'
+    })()`)
+    const sentC = await ui.sendText(`引用失效时继续问 ${stamp}`)
+    const journalC = await waitForJournal(
+      home,
+      sessionA.sessionId,
+      (events) => {
+        const inserted = inboxInsertions(events).find((event) =>
+          (event.data.inserted ?? []).some((message) => textOfMessage(message).includes('dsref_ffffffffffff')))
+        if (inserted === undefined) return null
+        const message = inserted.data.inserted.find((entry) => textOfMessage(entry).includes('dsref_ffffffffffff'))
+        const user = userMessages(events).find((event) => event.data.id === message.id)
+        if (user === undefined) return null
+        const starts = turnStarts(events).filter((event) => event.seq > inserted.seq)
+        return starts.length > 0 ? { inserted, message, user, start: starts[0] } : null
+      },
+      25_000,
+    )
+    check(journalC.hit !== null, `${label}：引用绑定失败时原生消息仍入队并被领取（会话继续）`, { required: true })
+    const issues = await poll(async () => {
+      const response = await api(BLOCKED)
+      const list = response.body?.contextIssues ?? []
+      const found = list.find((entry) => entry.contextRef === 'dsref_ffffffffffff')
+      return found ?? null
+    }, 15_000)
+    check(issues !== null, `${label}：绑定失败在 GET /collaboration/blocked 的 contextIssues 留下可定位记录（${issues?.contextRef ?? '无'}）`)
+    const failedBindings = (readCollabDb(dataDir)?.referenceBindings ?? [])
+      .filter((row) => row.session_id === sessionA.sessionId && row.native_message_id === journalC.hit?.message?.id)
+    check(failedBindings.length === 0, `${label}：失效引用没有落绑定（${failedBindings.length} 条）`)
+    evidence.references.bindingFailure = {
+      sessionId: sessionA.sessionId,
+      nativeMessageId: journalC.hit?.message?.id ?? null,
+      contextIssue: issues,
+      turnStarted: journalC.hit?.start?.seq ?? null,
+    }
+    await ui.evaluate(`(() => { if (window.__dsOriginalFetch !== undefined) { window.fetch = window.__dsOriginalFetch; delete window.__dsOriginalFetch } return 'restored' })()`)
+    mark('binding-failure-checked', { sessionId: sessionA.sessionId })
+
+    check(ui.cdp.exceptions.length === 0, `${label}：原生页面没有未捕获异常（${ui.cdp.exceptions.join(' | ') || '无'}）`)
+  } catch (error) {
+    blocked = messageOf(error)
+    checks.push({ status: 'blocked', message: blocked })
+    console.log(`\n   ⛔ 工单01 原生引用核对停在这一步：${blocked}`)
+    if (firstFailure !== null) console.log(`   第一处失败断言：${firstFailure}`)
+  } finally {
+    if (ui !== null) {
+      try {
+        await ui.close()
+      } catch (error) {
+        console.log(`   ⚠️ 浏览器收尾失败：${messageOf(error)}`)
+      }
+    }
+  }
+
+  evidence.uncovered = [
+    '未覆盖：模型侧 dailyscreen_read kind=context 的真实工具调用。隔离 profile 没有模型凭据，turn 在模型请求处失败；工具解析由 tests/collaboration-adapter.test.ts 的 fake Core 用例覆盖。',
+    '未覆盖：官方 Electron 窗口中的同一流程；本核对只跑隔离 Web 宿主。',
+    '未覆盖：真实重启后的引用读回（草稿恢复由切会话覆盖，冷启动由工单 08 的通用恢复链路覆盖）。',
+    '未覆盖：编辑正文保留引用与取消重发换引用；二者由宿主原生 chip 语义保证，未在脚本里逐键模拟。',
+  ]
+  if (blocked === null && firstFailure !== null) {
+    evidence.notes.push(`本轮仍有失败断言（第一处：${firstFailure}）；已继续收集后续证据。`)
+  }
+  evidence.blocked = blocked
+  evidence.firstFailure = firstFailure
+  evidence.finishedAt = new Date().toISOString()
+  evidence.checksSummary = checks.reduce((summary, entry) => {
+    summary[entry.status] = (summary[entry.status] ?? 0) + 1
+    return summary
+  }, {})
+  const evidenceFile = path.join(evidenceDir, `native-reference-${stamp}.json`)
+  writeFileSync(evidenceFile, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
+  evidence.evidenceFile = evidenceFile
+  console.log(`   工单01 原生引用核对证据：${evidenceFile}`)
+  console.log(`   断言统计：通过 ${evidence.checksSummary.passed ?? 0} / 失败 ${evidence.checksSummary.failed ?? 0} / 阻塞 ${evidence.checksSummary.blocked ?? 0}`)
+  if (firstFailure !== null) console.log(`   第一处失败断言：${firstFailure}`)
+  if (blocked !== null) console.log(`   阻塞点：${blocked}`)
+  return evidence
+}
+
+/** 从一段正文里取出引用 id（与宿主解析同一正则）。 */
+function contextRefIdsOf(text) {
+  const found = []
+  for (const match of String(text).matchAll(new RegExp(CONTEXT_TAG_PATTERN.source, 'g'))) {
+    if (match[1] !== undefined && !found.includes(match[1])) found.push(match[1])
+  }
+  return found
 }

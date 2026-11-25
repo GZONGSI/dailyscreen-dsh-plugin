@@ -1,0 +1,46 @@
+{
+  "note": "工单 01 原生页面对象引用的序列化夹具。TypeScript 的 buildContextRefLine 与 Python 的 build_context_ref_line 都读这份，逐字符核对；引用的对象/条件形状与 src/contracts/collaboration.ts 一致。",
+  "cases": [
+    {
+      "name": "security-detail",
+      "sessionId": "session-a",
+      "object": { "kind": "security", "id": "600519.SH", "code": "600519", "name": "贵州茅台" },
+      "conditions": { "source": "security-detail", "filters": null, "groupId": null },
+      "label": "贵州茅台 600519.SH",
+      "serialized": "<dailyscreen-context ref=\"dsref_0123456789ab\" object=\"security:600519.SH\" label=\"贵州茅台 600519.SH\" />"
+    },
+    {
+      "name": "escaped-label",
+      "sessionId": "session-a",
+      "object": { "kind": "security", "id": "000530.SZ", "code": "000530", "name": "A&B <测试>" },
+      "conditions": { "source": "candidate-list", "filters": { "importDate": "2026-11-20", "states": ["pending"] }, "groupId": null },
+      "label": "A&B <测试> 000530.SZ",
+      "serialized": "<dailyscreen-context ref=\"dsref_0123456789ab\" object=\"security:000530.SZ\" label=\"A&amp;B &lt;测试&gt; 000530.SZ\" />"
+    },
+    {
+      "name": "observation-group",
+      "sessionId": "session-b",
+      "object": { "kind": "observation-group", "id": "group-1", "code": null, "name": "重点观察" },
+      "conditions": { "source": "observation-list", "filters": null, "groupId": "group-1" },
+      "label": "重点观察",
+      "serialized": "<dailyscreen-context ref=\"dsref_0123456789ab\" object=\"observation-group:group-1\" label=\"重点观察\" />"
+    }
+  ],
+  "extract": [
+    {
+      "name": "two-refs-in-one-message",
+      "text": "看看这两只 <dailyscreen-context ref=\"dsref_aaaaaaaaaaaa\" object=\"security:600519.SH\" label=\"贵州茅台 600519.SH\" /> 和 <dailyscreen-context ref=\"dsref_bbbbbbbbbbbb\" object=\"security:000001.SZ\" label=\"平安银行 000001.SZ\" /> 的差别。",
+      "refs": ["dsref_aaaaaaaaaaaa", "dsref_bbbbbbbbbbbb"]
+    },
+    {
+      "name": "repeated-ref-collapses",
+      "text": "<dailyscreen-context ref=\"dsref_aaaaaaaaaaaa\" object=\"security:600519.SH\" label=\"贵州茅台 600519.SH\" /> 再问一次 <dailyscreen-context ref=\"dsref_aaaaaaaaaaaa\" object=\"security:600519.SH\" label=\"贵州茅台 600519.SH\" />",
+      "refs": ["dsref_aaaaaaaaaaaa"]
+    },
+    {
+      "name": "no-ref",
+      "text": "普通问题，没有页面对象。",
+      "refs": []
+    }
+  ]
+}

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 _SCHEMA_V1 = (
     """
@@ -740,6 +740,45 @@ _SCHEMA_V16 = (
     " ON research_knowledge_adoptions (kind, name, version, adopted_at)",
 )
 
+#: schema 17：原生页面对象引用（工单 01，ADR 0002）。
+#:
+#: 引用在插入页面时固定，先于原生消息存在：`ref_id` 由 Core 分配，`digest` 是
+#: (object, conditions, label) 的规范内容摘要，同一会话内相同内容复用同一条引用。
+#: 绑定把引用挂到原生消息上，按 `(session_id, native_message_id, ref_id)` 唯一：
+#: 用户编辑、排队与重启后同一条正文仍解析回同一条引用，重复绑定不重复插入。
+_SCHEMA_V17 = (
+    """
+    CREATE TABLE collab_references (
+      ref_id          TEXT PRIMARY KEY,
+      session_id      TEXT NOT NULL,
+      object_kind     TEXT NOT NULL,
+      object_id       TEXT NOT NULL,
+      object_json     TEXT NOT NULL,
+      conditions_json TEXT NOT NULL,
+      label           TEXT NOT NULL,
+      digest          TEXT NOT NULL,
+      created_at      TEXT NOT NULL,
+      UNIQUE (session_id, digest),
+      FOREIGN KEY (session_id) REFERENCES collab_sessions (session_id)
+    )
+    """,
+    "CREATE INDEX collab_references_session ON collab_references (session_id, created_at)",
+    """
+    CREATE TABLE collab_reference_bindings (
+      binding_id        TEXT PRIMARY KEY,
+      session_id        TEXT NOT NULL,
+      native_message_id TEXT NOT NULL,
+      ref_id            TEXT NOT NULL,
+      bound_at          TEXT NOT NULL,
+      UNIQUE (session_id, native_message_id, ref_id),
+      FOREIGN KEY (session_id) REFERENCES collab_sessions (session_id),
+      FOREIGN KEY (ref_id) REFERENCES collab_references (ref_id)
+    )
+    """,
+    "CREATE INDEX collab_reference_bindings_message"
+    " ON collab_reference_bindings (session_id, native_message_id)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -756,6 +795,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     14: _SCHEMA_V14,
     15: _SCHEMA_V15,
     16: _SCHEMA_V16,
+    17: _SCHEMA_V17,
 }
 
 

@@ -9,6 +9,7 @@ import { test } from 'node:test'
 
 import {
   DELIVERY_DRAFT_HEADLINE,
+  buildContextRefLine,
   buildDeliveryDraft,
   deliveryTokens,
   type CollaborationInput,
@@ -16,6 +17,8 @@ import {
   type CollaborationSession,
   type CollaborationSessionRead,
   type DeliveryReference,
+  type PageReference,
+  type PageReferenceBinding,
   type SessionHoldState,
 } from '../src/contracts/collaboration.ts'
 import type { Actor, Command, ExecuteResult, JsonObject, Receipt } from '../src/contracts/protocol.ts'
@@ -230,6 +233,82 @@ const REFERENCE: DeliveryReference = {
 
 const TOKEN = 'dsi_0123456789abcdef'
 
+// --- 页面对象引用夹具（工单 01） ---------------------------------------
+
+const CONTEXT_REF = 'dsref_0123456789ab'
+const CONTEXT_REF_2 = 'dsref_fedcba987654'
+
+function fakePageReference(refId = CONTEXT_REF, sessionId = 'session-1'): PageReference {
+  return {
+    refId,
+    sessionId,
+    object: { kind: 'security', id: '600000.SH', code: '600000', name: '贵州茅台' },
+    conditions: { source: 'security-detail', filters: null, groupId: null },
+    label: '贵州茅台 600000.SH',
+    fixedAt: '2026-11-25T00:00:00.000Z',
+  }
+}
+
+function referenceBinding(reference: PageReference, nativeMessageId = 'message-ref'): PageReferenceBinding {
+  return {
+    contextRef: reference.refId,
+    sessionId: reference.sessionId,
+    nativeMessageId,
+    reference,
+    boundAt: '2026-11-25T00:00:01.000Z',
+  }
+}
+
+/** 原生消息正文里的引用标记；标签由契约的序列化函数生成，Host 只按 ref 提取。 */
+function referenceMessage(id: string, refs: string[], extra = ''): Record<string, unknown> {
+  const lines = refs.map((refId) => buildContextRefLine(fakePageReference(refId)))
+  const text = extra === '' ? lines.join('\n') : `${lines.join('\n')}\n${extra}`
+  return { id, role: 'user', content: [{ type: 'text', text }], source: 'user' }
+}
+
+/**
+ * 一个会持久化引用绑定的假 Core：execute 记录 bindings，read 按消息/contextRef 回读。
+ * 绑定失败或闸门由调用方通过 options 注入，用于验证 pre-step 的等待与失败路径。
+ */
+function makeRefCore(options: {
+  bindGate?: Promise<void>
+  bindFailure?: Error
+} = {}): Partial<CoreHandlers> {
+  const bound = new Map<string, PageReference[]>()
+  return {
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.reference.bind') {
+        if (options.bindGate !== undefined) await options.bindGate
+        if (options.bindFailure !== undefined) throw options.bindFailure
+        const payload = input.command.input as { nativeMessageId: string; contextRefs: string[] }
+        const references = payload.contextRefs.map((refId) => fakePageReference(refId))
+        bound.set(payload.nativeMessageId, references)
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { bindings: references.map((reference) => referenceBinding(reference, payload.nativeMessageId)) },
+        }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
+    },
+    read: async (kind, input) => {
+      if (kind !== 'collaboration.context') return {}
+      const payload = (input ?? {}) as { sessionId?: string; nativeMessageId?: string; contextRef?: string; refId?: string }
+      const references = payload.nativeMessageId === undefined ? [] : bound.get(payload.nativeMessageId) ?? []
+      const selected = payload.contextRef === undefined
+        ? references
+        : references.filter((reference) => reference.refId === payload.contextRef)
+      return {
+        sessionId: payload.sessionId ?? null,
+        nativeMessageId: payload.nativeMessageId ?? null,
+        reference: payload.refId === undefined ? null : fakePageReference(payload.refId),
+        bindings: selected.map((reference) => referenceBinding(reference, payload.nativeMessageId)),
+      }
+    },
+  }
+}
+
 function fakeInput(inputId = 'input-1', sessionId = 'session-1'): CollaborationInput {
   return {
     inputId,
@@ -313,6 +392,24 @@ async function enterWithDelegation(ctx: FakeContext, agent: FakeAgent, messageId
   const message = textMessage(messageId, TOKEN)
   ctx.emit('agent/inbox/inserted', { agent, message })
   await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+}
+
+/** 走一遍带页面对象引用的 inbox → pre-step，让本步引用进入 #activeContexts。 */
+async function enterWithReference(
+  ctx: FakeContext,
+  agent: FakeAgent,
+  messageId: string,
+  refs: string[],
+): Promise<unknown> {
+  const message = referenceMessage(messageId, refs)
+  ctx.emit('agent/inbox/inserted', { agent, message })
+  return await Promise.resolve(ctx.emit('agent/pre-step', {
     agent,
     messages: [message],
     turn: 1,
@@ -557,6 +654,152 @@ test('挂起会话误领消息时 pre-step 拒绝并留痕', async () => {
   }, async () => ({ kind: 'enter', messages: [] }))) as { kind: string }
   assert.equal(decision.kind, 'reject')
   assert.match(adapter.blockedEvents()[0]!.reason, /挂起/)
+})
+
+// --- 原生页面对象引用（工单 01） ---------------------------------------
+
+test('inbox 消息带页面对象引用时发起 reference.bind；pre-step 等绑定落库后才放行', async () => {
+  const gate = deferred()
+  const { adapter, ctx, calls } = makeAdapter(makeRefCore({ bindGate: gate.promise }))
+  const agent = fakeAgent('session-1')
+  const message = referenceMessage('message-ref', [CONTEXT_REF])
+  ctx.emit('agent/inbox/inserted', { agent, message })
+  let nextCalled = false
+  const decision = Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => {
+    nextCalled = true
+    return { kind: 'enter', messages: [] }
+  }))
+  await tick()
+  assert.equal(nextCalled, false, '引用绑定未落库前不能进入 step')
+  gate.resolve()
+  assert.deepEqual(await decision, { kind: 'enter', messages: [] })
+  assert.equal(nextCalled, true)
+
+  const bindCall = calls.find((call) => call.command?.name === 'collaboration.reference.bind')
+  assert.ok(bindCall !== undefined, '正文没有 dsi_ token 时也要绑定页面对象引用')
+  assert.equal(bindCall.actor?.kind, 'agent')
+  assert.deepEqual(bindCall.command?.input, {
+    sessionId: 'session-1',
+    nativeMessageId: 'message-ref',
+    contextRefs: [CONTEXT_REF],
+  })
+  const readBack = calls.find((call) => call.kind === 'collaboration.context')
+  assert.deepEqual(readBack?.input, { sessionId: 'session-1', nativeMessageId: 'message-ref' })
+  assert.equal(adapter.blocked().blocked.length, 0)
+  assert.equal(adapter.blocked().contextIssues, undefined, '成功绑定不应产生诊断记录')
+})
+
+test('pre-step 在缺失 inbox 通知时为带引用消息补绑定', async () => {
+  const { ctx, calls } = makeAdapter(makeRefCore())
+  const agent = fakeAgent('session-1')
+  const message = referenceMessage('message-ref', [CONTEXT_REF])
+  // 不模拟 agent/inbox/inserted：pre-step 必须自己补一次绑定（重启/恢复场景）。
+  const decision = await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] }))) as { kind: string }
+  assert.equal(decision.kind, 'enter')
+  assert.equal(calls.filter((call) => call.command?.name === 'collaboration.reference.bind').length, 1)
+})
+
+test('引用绑定失败不 reject：next 仍被调用，只记 contextIssues 诊断', async () => {
+  const { adapter, ctx, logs } = makeAdapter(makeRefCore({
+    bindFailure: Object.assign(new Error('引用不属于该会话'), { code: 'context-unavailable' }),
+  }))
+  const agent = fakeAgent('session-1')
+  const message = referenceMessage('message-ref', [CONTEXT_REF])
+  ctx.emit('agent/inbox/inserted', { agent, message })
+  let nextCalled = false
+  const decision = await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => {
+    nextCalled = true
+    return { kind: 'enter', messages: [] }
+  })) as { kind: string }
+  assert.equal(decision.kind, 'enter', '只读引用绑定失败不能拦住原生执行')
+  assert.equal(nextCalled, true)
+  const blocked = adapter.blocked()
+  assert.equal(blocked.blocked.length, 0, '引用绑定失败不是 pre-step 拒绝')
+  assert.equal(blocked.contextIssues?.length, 1)
+  assert.equal(blocked.contextIssues?.[0]?.contextRef, CONTEXT_REF)
+  assert.equal(blocked.contextIssues?.[0]?.nativeMessageId, 'message-ref')
+  assert.match(blocked.contextIssues?.[0]?.reason ?? '', /context-unavailable/)
+  assert.equal(logs.some((line) => line.includes('页面对象引用不可用')), true)
+})
+
+test('kind=context 单条引用可默认读取；只读引用不授予写入权限', async () => {
+  const { ctx, calls } = makeAdapter(makeRefCore())
+  const agent = fakeAgent('session-1')
+  await enterWithReference(ctx, agent, 'message-ref', [CONTEXT_REF])
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+
+  const view = await read.execute({ kind: 'context' }, { callId: 'ctx-1', agent }) as Record<string, unknown>
+  const reference = fakePageReference()
+  assert.equal(view.contextRef, CONTEXT_REF)
+  assert.equal(view.nativeMessageId, 'message-ref')
+  assert.deepEqual(view.object, reference.object)
+  assert.deepEqual(view.conditions, reference.conditions)
+  assert.equal(view.label, reference.label)
+  assert.equal(view.fixedAt, reference.fixedAt)
+  assert.equal(
+    calls.some((call) => call.kind === 'collaboration.input'),
+    false,
+    '读取引用依据不需要已绑定的交付输入',
+  )
+
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const denied = await decide.execute(
+    { action: 'later', items: [{ candidateId: '600000.SH', expectedRevision: 1 }] },
+    { callId: 'write-1', agent },
+  ) as { error: { code: string } }
+  assert.equal(denied.error.code, 'input-missing', '只读引用不能冒充写入委派')
+  assert.equal(calls.some((call) => call.command?.name === 'collaboration.write.begin'), false)
+})
+
+test('多条引用要求 contextRef；不在本步的引用与未领取的会话返回 context-unavailable', async () => {
+  const { ctx } = makeAdapter(makeRefCore())
+  const agent = fakeAgent('session-1')
+  await enterWithReference(ctx, agent, 'message-multi', [CONTEXT_REF, CONTEXT_REF_2])
+  const read = ctx.tools.find((tool) => tool.name === 'dailyscreen_read')!
+
+  const ambiguous = await read.execute({ kind: 'context' }, { callId: 'ctx-multi', agent }) as {
+    error: { code: string; message: string }
+  }
+  assert.equal(ambiguous.error.code, 'invalid-input')
+  assert.match(ambiguous.error.message, /多条引用/)
+
+  const picked = await read.execute(
+    { kind: 'context', contextRef: CONTEXT_REF_2 },
+    { callId: 'ctx-picked', agent },
+  ) as Record<string, unknown>
+  assert.equal(picked.contextRef, CONTEXT_REF_2)
+  assert.equal(picked.nativeMessageId, 'message-multi')
+
+  const foreign = await read.execute(
+    { kind: 'context', contextRef: 'dsref_aaaaaaaaaaaa' },
+    { callId: 'ctx-foreign', agent },
+  ) as { error: { code: string } }
+  assert.equal(foreign.error.code, 'context-unavailable', '本步没有采用的引用不能被读取')
+
+  const unclaimed = await read.execute(
+    { kind: 'context' },
+    { callId: 'ctx-none', agent: fakeAgent('session-other') },
+  ) as { error: { code: string; message: string } }
+  assert.equal(unclaimed.error.code, 'context-unavailable')
+  assert.match(unclaimed.error.message, /没有页面对象引用/)
 })
 
 // --- 挂起状态机 ---------------------------------------------------------

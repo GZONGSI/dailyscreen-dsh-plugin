@@ -887,7 +887,10 @@ class SchemaUpgradeTest(unittest.TestCase):
             import sqlite3
 
             connection = sqlite3.connect(db_path)
+            # 建库时已经到最新版本：先清掉 v17 的引用表，再退回 v13 重放 14..17。
             for table in (
+                "collab_reference_bindings",
+                "collab_references",
                 "research_knowledge_adoptions",
                 "research_knowledge",
                 "research_knowledge_versions",
@@ -922,7 +925,7 @@ class SchemaUpgradeTest(unittest.TestCase):
                     }
                     <= tables
                 )
-                self.assertEqual(SCHEMA_VERSION, 16)
+                self.assertEqual(SCHEMA_VERSION, 17)
             finally:
                 storage.close()
 

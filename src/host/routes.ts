@@ -43,6 +43,9 @@ const COLLABORATION_SESSION_PATH = `${API_PREFIX}/collaboration/session`
 const COLLABORATION_SESSIONS_PATH = `${API_PREFIX}/collaboration/sessions`
 const COLLABORATION_BLOCKED_PATH = `${API_PREFIX}/collaboration/blocked`
 const COLLABORATION_DELIVER_PATH = `${API_PREFIX}/collaboration/deliver`
+const COLLABORATION_REFERENCE_PATH = `${API_PREFIX}/collaboration/reference`
+const COLLABORATION_REFERENCE_BIND_PATH = `${API_PREFIX}/collaboration/reference/bind`
+const COLLABORATION_CONTEXT_PATH = `${API_PREFIX}/collaboration/context`
 const COLLABORATION_HOLD_PATH = `${API_PREFIX}/collaboration/hold`
 const COLLABORATION_RESUME_PATH = `${API_PREFIX}/collaboration/resume`
 const COLLABORATION_CONFLICT_PATH = `${API_PREFIX}/collaboration/conflict`
@@ -103,6 +106,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   'conflict-not-found': 404,
   'conflict-state': 409,
   'agent-still-writing': 409,
+  // 页面对象引用不可读：按“找不到这份依据”处理，浏览器保留草稿并提示重新插入。
+  'context-unavailable': 404,
   // Research 错误码：文件缺失/损坏是可解释的不可读结果，不能当成 500。
   'snapshot-file-missing': 409,
   'snapshot-corrupt': 409,
@@ -412,6 +417,41 @@ async function dispatch(
   if (path === COLLABORATION_BLOCKED_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     writeJson(res, 200, requireCollaboration(collaboration).blocked())
+    return
+  }
+
+  // 同一路径区分 GET（按 refId 读序列化）与 POST（插入时固定引用）。
+  if (path === COLLABORATION_REFERENCE_PATH) {
+    const adapter = requireCollaboration(collaboration)
+    if (req.method === 'POST') {
+      requireSameOrigin(req)
+      writeJson(res, 200, await adapter.fixReference(await readJsonBody(req)))
+      return
+    }
+    if (req.method === 'GET') {
+      writeJson(res, 200, await adapter.fetchReference(requiredQuery(url, 'refId')))
+      return
+    }
+    writeError(res, 405, 'method-not-allowed', `${path} 只接受 GET 或 POST`)
+    return
+  }
+
+  if (path === COLLABORATION_REFERENCE_BIND_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    writeJson(res, 200, await requireCollaboration(collaboration).bindReference(await readJsonBody(req)))
+    return
+  }
+
+  if (path === COLLABORATION_CONTEXT_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const sessionId = requiredQuery(url, 'sessionId')
+    const input: Record<string, string> = { sessionId }
+    const nativeMessageId = (url.searchParams.get('nativeMessageId') ?? '').trim()
+    if (nativeMessageId !== '') input.nativeMessageId = nativeMessageId
+    const contextRef = (url.searchParams.get('contextRef') ?? '').trim()
+    if (contextRef !== '') input.contextRef = contextRef
+    writeJson(res, 200, await requireCollaboration(collaboration).context(input))
     return
   }
 

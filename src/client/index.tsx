@@ -1,30 +1,23 @@
 /**
- * DailyScreen 插件 client 半体：侧栏条目 + 主工作台。
+ * DailyScreen 插件 client 半体：侧栏条目、独立主区工作台、会话右栏页签与会话页头入口。
  *
- * 工作台按用户任务组织：导入、候选归类、观察与笔记，运行准备与诊断从页头打开。
+ * 工作台本体在 `workbench.tsx`，独立主区与会话右栏共用它；这里只做宿主挂载：
+ * - `sidebar.panellist` 的 DailyScreen 条目打开 `main` 槽里的主工作台（沿用旧行为）。
+ * - 宿主提供 `sidebarRight` / `sidebarRightTabs` 时注册右栏页签类型与 body；
+ *   服务缺失时安静降级，主区照常。
+ * - 会话页头注册「工作台」与「挂起/继续」两个小入口。
+ *
  * @module client
  */
 
 import * as React from 'react'
 
-import { API_PREFIX, MAX_SEARCH_CHARS, MAX_SEARCH_ROWS, type SecuritySearchItem, type SecuritySearchResponse, type StatusPayload } from '../contracts/api.ts'
-import { CandidateWorkspace } from './candidate-workspace.tsx'
-import * as api from './api.ts'
-import { collaborationFactsSignature } from './collaboration-facts.ts'
-import { CollaborationConflictToast, CollaborationPanel, installCollaborationClient, subscribeCollaborationPanelOpen } from './collaboration.tsx'
-import { recoverCommand, rejected } from './commands.ts'
+import { installCollaborationClient } from './collaboration.tsx'
 import { messageOf } from './error.ts'
-import { ImportWorkspace } from './import-workspace.tsx'
-import { candidateStateLabel, candidateStateTone } from './labels.ts'
-import { MarketWorkspace } from './market-workspace.tsx'
-import { ObservationWorkspace } from './observation-workspace.tsx'
-import { readPreference, savePreference } from './preferences.ts'
-import { ResearchWorkspace, subscribeResearchOpen } from './research-workspace.tsx'
-import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
-import { WencaiWorkspace } from './wencai-workspace.tsx'
+import { installReferenceSource, type InputActionsLike } from './reference.tsx'
+import { SessionHoldAction } from './session-panel.tsx'
+import { Workbench, type StartAnalysisOutcome, type WorkbenchHostContext } from './workbench.tsx'
 import type { FileActions } from './wencai-transfer.ts'
-import css from './workbench.css'
-import liteLogo from './lite-logo.svg'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
 interface SlotRegistration {
@@ -36,37 +29,105 @@ interface SlotRegistration {
 }
 
 interface ClientSlots {
-  inject(key: string, callback: () => () => void): () => void
+  inject(key: string, callback: () => (() => void) | void): () => void
   register(options: SlotRegistration, component: (props: Record<string, unknown>) => React.ReactNode): () => void
 }
 
-interface ClientContext {
-  slots: ClientSlots
-  effect(callback: () => () => void, label?: string): unknown
-  /** Cordis 服务查找；`fileActions` 由宿主应用提供，可缺省。 */
+interface ClientScope {
+  effect(callback: () => (() => void) | void, label?: string): unknown
   get?(name: string): unknown
+  slots?: ClientSlots
+}
+
+interface ClientContext extends ClientScope {
+  slots: ClientSlots
   /** 等服务就绪后再取；服务可能晚于插件装载。 */
-  inject?(deps: string[], callback: (child: { fileActions?: FileActions }) => (() => void) | void): () => void
+  inject?(deps: string[], callback: (scope: Record<string, unknown>) => (() => void) | void): () => void
+}
+
+// --- 宿主服务 / 槽位的结构化切片（不 import 宿主包，避免包解析失败） --------
+
+/** 右栏页签类型注册面（`ctx.sidebarRightTabs` 的结构子集）。 */
+interface SidebarRightTabsLike {
+  register(definition: {
+    id: string
+    kind: string
+    title: (address: string) => string
+    keepMounted?: boolean
+  }): () => void
+}
+
+/** 右栏导航面（`ctx.sidebarRight` 的结构子集）。 */
+interface SidebarRightLike {
+  mounted?: {
+    getSnapshot?(): unknown
+    subscribe?(listener: () => void): () => void
+  }
+  openTab?(kind: string, options?: Record<string, unknown>): void
+  isExpanded?(): boolean
+  active?(): { kind?: string } | undefined
+}
+
+interface UiWorkspaceLike {
+  connectWorkspace?(workspaceId: string): Promise<string>
+  startSession?(workspaceId?: string): void
+  /** 把某个会话选为主列；connectWorkspace 只创建不导航，需要它让 mounted 变成新会话。 */
+  openSession?(target: string): void
+}
+
+interface SessionReferenceLike {
+  release?(): void
+}
+
+interface SessionsLike {
+  retain?(target: string, options: { source: string }): SessionReferenceLike | undefined
+  list?: {
+    getSnapshot?(): {
+      ids?: readonly unknown[]
+      byId?: Record<string, { updatedAt?: unknown } | undefined>
+    }
+  }
+}
+
+interface WorkspaceSummaryLike {
+  workspaceId?: unknown
+  sessionIds?: readonly unknown[]
+}
+
+interface WorkspacesLike {
+  list?: {
+    getSnapshot?(): { items?: readonly WorkspaceSummaryLike[] }
+  }
 }
 
 /** 侧栏条目与它打开的主面板共用同一个 id。 */
-const PANEL_ID = 'dailyscreen'
-
-/**
- * Agent 写入后的协作事实轮询间隔。工作台面板挂载且浏览器可见时每 20 秒读一次
- * `/collaboration/overview`；只有计数或关联会话的交付/输入数变化才回读工作区。
- * 没有采用「最近 5 分钟有活动才轮询」的折中：overview 是轻量投影，保持轮询能让
- * Agent 刚写入的事实及时出现，同时读取不影响人工浏览位置。
- */
-const COLLABORATION_POLL_MS = 20_000
+export const PANEL_ID = 'dailyscreen'
 
 /** 侧栏的全局面板图标槽位（list，id 与主面板 key 对应）。 */
-const SIDEBAR_SLOT = 'sidebar.panellist'
+export const SIDEBAR_SLOT = 'sidebar.panellist'
 
 /** 主区域的 keyed 面板槽位（key 是侧栏条目 id）。 */
-const MAIN_SLOT = 'main'
+export const MAIN_SLOT = 'main'
 
-/** 依赖的宿主 client 服务。 */
+/** 宿主右栏页签的 body 槽位。 */
+export const RIGHT_TAB_SLOT = 'sidebar.right.pane.tab'
+
+/** 会话页头的用具槽位（list）。 */
+export const HEADER_SLOT = 'conversation.session.header.utilities'
+
+/** 右栏页签实现 id（也是 body 注册的 key）。 */
+export const WORKBENCH_TAB_ID = 'dailyscreen-plugin'
+
+/** 右栏页签类型；`ctx.sidebarRight.openTab` 用它打开工作台。 */
+export const WORKBENCH_TAB_KIND = 'dailyscreen'
+
+/** 会话页头「工作台」入口的注册 id。 */
+export const HEADER_WORKBENCH_ID = 'dailyscreen-workbench'
+
+/** 会话页头「挂起/继续」入口的注册 id。 */
+export const HEADER_HOLD_ID = 'dailyscreen-hold'
+
+/** 依赖的宿主 client 服务。右栏与页头入口在 `ctx.inject` 里按可用性注册。 */
 export const inject = ['slots']
 
 /**
@@ -75,482 +136,526 @@ export const inject = ['slots']
  */
 export { prefillDeliveryDraft } from './collaboration.tsx'
 
-const TABS = ['wencai', 'import', 'queue', 'observation', 'data', 'research'] as const
-type Tab = typeof TABS[number]
-const tabLabels: Record<Tab, string> = { wencai: '问财', import: '导入', queue: '候选归类', observation: '观察组', data: '数据中心', research: '成果' }
+/** 纯函数导出，供 `client-bundle.test.ts` 核对 surface 偏好键与按钮文案映射。 */
+export { preferenceKey } from './preferences.ts'
+export { holdActionFor } from './session-panel.tsx'
 
-/** 面板一次调用的可读记录。 */
-interface CallRecord {
-  at: string
-  requestId: string
-  status: string
-  echo: string
-}
+// --- 服务查找 -------------------------------------------------------------
 
-/** 一套导航与查找服务三个独立滚动的业务页。 */
-function DailyScreenPanel(props: { getFileActions?: () => FileActions | undefined }): React.ReactElement {
-  const prefillBlocked = React.useRef(false)
-  const onPrefillBlocked = React.useCallback((blocked: boolean) => {
-    prefillBlocked.current = blocked
-  }, [])
-  const [status, setStatus] = React.useState<StatusPayload | null>(null)
-  const [statusError, setStatusError] = React.useState<string | null>(null)
-  const [tab, setActiveTab] = React.useState(() => readPreference('tab', TABS, 'import'))
-  const [candidateEpoch, setCandidateEpoch] = React.useState(0)
-  const [observationEpoch, setObservationEpoch] = React.useState(0)
-  // 协作操作（交付/挂起/冲突收尾）只回读业务事实，不推进人工浏览位置。
-  const [candidateFacts, setCandidateFacts] = React.useState(0)
-  const [observationFacts, setObservationFacts] = React.useState(0)
-  const [collabOpen, setCollabOpen] = React.useState(false)
-  const [busy, setBusy] = React.useState(false)
-  const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
-  const [query, setQuery] = React.useState('')
-  const [searching, setSearching] = React.useState(false)
-  const [fullscreen, setFullscreen] = React.useState(false)
-  const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
-  const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
-  const [searchError, setSearchError] = React.useState<string | null>(null)
-  const [pendingOpen, setPendingOpen] = React.useState<{
-    item: SecuritySearchItem
-    target: 'queue' | 'observation'
-    requestId: string
-  } | null>(null)
-  // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
-  const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
-  const alive = React.useRef(true)
-  const workbench = React.useRef<HTMLDivElement>(null)
-  const diagnostics = React.useRef<HTMLDialogElement>(null)
-  const searchInput = React.useRef<HTMLInputElement>(null)
-
-  const setTab = (next: Tab): void => {
-    setActiveTab(next)
-    savePreference('tab', next)
-  }
-
-  const closeSearch = (restoreFocus = false): void => {
-    if (pendingOpen !== null || searching) return
-    setSearch(null)
-    setSearchError(null)
-    if (restoreFocus) searchInput.current?.focus()
-  }
-
-  React.useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
-
-  // 人工写入撞上在途 Agent 写入时，API 层会记下提示；顶部提示条的按钮统一打开协作面板。
-  React.useEffect(() => subscribeCollaborationPanelOpen(() => setCollabOpen(true)), [])
-  // 固定输入完成后可从统计入口直接切到成果页；事件只做导航，不推进任何业务位置。
-  React.useEffect(() => subscribeResearchOpen(() => setTab('research')), [])
-
-  // 有界轮询协作事实：面板挂载且浏览器可见时每 20 秒一次；关闭面板（卸载）或切走
-  // 页签（visibility）即停止。只有读数变化才递增工作区 factsToken，读取本身不推进游标。
-  React.useEffect(() => {
-    let disposed = false
-    let timer: number | undefined
-    let previous: string | null = null
-    const tick = async (): Promise<void> => {
-      if (document.visibilityState !== 'visible') return
-      // 宿主把工作台切走后可能只是隐藏而不卸载；隐藏时不再打扰 Host。
-      if (workbench.current === null || workbench.current.offsetParent === null) return
-      try {
-        const overview = await api.fetchCollaborationOverview()
-        if (disposed) return
-        const signature = collaborationFactsSignature(overview)
-        const changed = previous !== null && previous !== signature
-        previous = signature
-        if (changed) {
-          setCandidateFacts((value) => value + 1)
-          setObservationFacts((value) => value + 1)
-        }
-      } catch {
-        // Host 协作路由尚未装载或暂不可用时静默跳过；主动打开协作面板会看到可诊断错误。
-      }
-    }
-    void tick()
-    timer = window.setInterval(() => {
-      void tick()
-    }, COLLABORATION_POLL_MS)
-    return () => {
-      disposed = true
-      if (timer !== undefined) window.clearInterval(timer)
-    }
-  }, [])
-
-  React.useEffect(() => {
-    const syncFullscreen = (): void => {
-      setFullscreen(workbench.current !== null && document.fullscreenElement === workbench.current)
-    }
-    document.addEventListener('fullscreenchange', syncFullscreen)
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen)
-  }, [])
-
-  const toggleFullscreen = async (): Promise<void> => {
+function readService(scope: unknown, name: string): unknown {
+  if (typeof scope !== 'object' || scope === null) return undefined
+  const get = (scope as { get?: unknown }).get
+  if (typeof get === 'function') {
     try {
-      if (document.fullscreenElement === workbench.current) await document.exitFullscreen()
-      else await workbench.current?.requestFullscreen()
-      setFullscreenError(null)
+      const found = (get as (this: unknown, name: string) => unknown).call(scope, name)
+      if (found !== undefined) return found
     } catch {
-      setFullscreenError('当前窗口无法切换工作台全屏。')
+      // 服务尚未装载时 Cordis 的读取可能抛出；按缺失处理。
     }
   }
+  return (scope as Record<string, unknown>)[name]
+}
 
-  const refreshStatus = React.useCallback(async () => {
-    try {
-      const next = await api.fetchStatus()
-      if (alive.current) {
-        setStatus(next)
-        setStatusError(null)
-      }
-    } catch (cause) {
-      if (alive.current) setStatusError(messageOf(cause))
-    }
-  }, [])
+function readMounted(sidebarRight: SidebarRightLike): string | null {
+  try {
+    const value = sidebarRight.mounted?.getSnapshot?.()
+    return typeof value === 'string' && value !== '' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function workbenchShowing(sidebarRight: SidebarRightLike, sessionId: string): boolean {
+  try {
+    if (readMounted(sidebarRight) !== sessionId) return false
+    if (typeof sidebarRight.isExpanded === 'function' && !sidebarRight.isExpanded()) return false
+    const active = typeof sidebarRight.active === 'function' ? sidebarRight.active() : undefined
+    return active === undefined ? true : active.kind === WORKBENCH_TAB_KIND
+  } catch {
+    return false
+  }
+}
+
+// --- 会话页头：打开工作台 ------------------------------------------------
+
+/** 页头按钮的轻量样式：不依赖工作台内部的 `--ds-*` 变量。 */
+const headerButtonStyle: React.CSSProperties = {
+  padding: '3px 10px',
+  borderRadius: 8,
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  fontSize: 12,
+  lineHeight: 1.5,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+}
+
+/**
+ * 会话页头的「工作台」按钮。会话右栏服务由 inject 闭包捕获（槽组件拿不到 ctx）。
+ * @param props - 宿主注入的 sessionId 与闭包捕获的右栏服务。
+ */
+function WorkbenchHeaderAction(props: {
+  sessionId?: string
+  sidebarRight: SidebarRightLike
+}): React.ReactElement | null {
+  const { sessionId, sidebarRight } = props
+  const [pressed, setPressed] = React.useState(false)
+  const [notice, setNotice] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    void refreshStatus()
-  }, [refreshStatus])
-
-  const onRetryPreparation = async (): Promise<void> => {
-    setBusy(true)
+    if (sessionId === undefined) return undefined
+    const sync = (): void => setPressed(workbenchShowing(sidebarRight, sessionId))
+    sync()
+    const mounted = sidebarRight.mounted
+    if (typeof mounted?.subscribe !== 'function') return undefined
     try {
-      const next = await api.retryPreparation().catch(() => null)
-      if (alive.current && next !== null) {
-        setStatus(next)
-        setStatusError(null)
-      }
-      await refreshStatus()
-    } finally {
-      if (alive.current) setBusy(false)
+      return mounted.subscribe(sync)
+    } catch {
+      return undefined
     }
-  }
+  }, [sidebarRight, sessionId])
 
-  const onDiagnosticCall = async (): Promise<void> => {
-    const requestId = pendingRequestId ?? crypto.randomUUID()
-    setBusy(true)
+  if (sessionId === undefined) return null
+
+  const open = (): void => {
     try {
-      const response = await api.execute(requestId, {
-        name: 'smoke.echo',
-        input: { message: '来自工作台的一次真实调用' },
-      })
-      // 回执单独再读一次，确认它真的落库了，而不是只拿到内存里的返回。
-      const receipt = await api.fetchReceipt(response.requestId).catch(() => null)
-      const echo = typeof response.result.echo === 'string' ? response.result.echo : ''
-      if (alive.current) {
-        setLastCall({
-          at: new Date().toLocaleTimeString(),
-          requestId: response.requestId,
-          status: receipt === null ? `${response.status}（回执读取失败）` : `${receipt.receipt.status}`,
-          echo,
-        })
-        setPendingRequestId(null)
-        setStatusError(null)
-      }
-      await refreshStatus()
+      if (typeof sidebarRight.openTab !== 'function') throw new Error('宿主没有提供 sidebarRight.openTab')
+      sidebarRight.openTab(WORKBENCH_TAB_KIND)
+      setPressed(true)
+      setNotice(null)
     } catch (cause) {
-      if (alive.current) {
-        setPendingRequestId(requestId)
-        setStatusError(messageOf(cause))
-      }
-    } finally {
-      if (alive.current) setBusy(false)
+      setPressed(false)
+      setNotice(`右栏暂时无法打开：${messageOf(cause)}`)
     }
   }
-
-  const runSearch = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault()
-    const term = query.trim()
-    if (term === '') {
-      setSearch(null)
-      setSearchError(null)
-      return
-    }
-    setSearching(true)
-    setSearchError(null)
-    setPendingOpen(null)
-    try {
-      setSearch(await api.searchSecurities(term, MAX_SEARCH_ROWS))
-    } catch (cause) {
-      setSearchError(messageOf(cause))
-      setSearch(null)
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  const openSearchResult = async (
-    item: SecuritySearchItem,
-    target: 'queue' | 'observation',
-    retry = false,
-  ): Promise<void> => {
-    if (searching || (pendingOpen !== null && !retry)) return
-    const operation = retry && pendingOpen !== null
-      ? pendingOpen
-      : { item, target, requestId: crypto.randomUUID() }
-    setSearching(true)
-    setSearchError(null)
-    try {
-      if (operation.target === 'queue') {
-        await recoverCommand(
-          'candidate.view',
-          { candidateId: operation.item.candidateId },
-          operation.requestId,
-          retry,
-        )
-      } else {
-        await recoverCommand(
-          'observation.focus',
-          { securityId: operation.item.securityId },
-          operation.requestId,
-          retry,
-        )
-      }
-      setPendingOpen(null)
-      setTab(operation.target)
-      if (operation.target === 'queue') setCandidateEpoch((value) => value + 1)
-      else setObservationEpoch((value) => value + 1)
-      setSearch(null)
-    } catch (cause) {
-      if (rejected(cause)) {
-        setPendingOpen(null)
-        setSearchError(messageOf(cause))
-      } else {
-        setPendingOpen(operation)
-        setSearchError('没有拿到打开结果的确定结果；可用原请求核对，不会重复移动。')
-      }
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  const ready = status?.ready === true
-  const nextStep = status?.python.nextStep
-  const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
-  const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined
 
   return (
-    <div className="dailyscreen-workbench" ref={workbench}>
-      <style>{css}</style>
-      <header className="ds-topbar" onKeyDown={(event) => {
-        if (event.key === 'Escape' && (search !== null || searchError !== null)) closeSearch(true)
-      }}>
-        <div className="ds-brand">
-          <img className="ds-brand-icon" src={liteLogo} width={32} height={32} alt="" />
-          DailyScreen Lite
-        </div>
-        <nav className="ds-nav" aria-label="DailyScreen 工作区">
-          {TABS.map((view) => (
-            <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
-              onClick={() => { closeSearch(); setTab(view) }}>
-              {tabLabels[view]}
-            </button>
-          ))}
-        </nav>
-        <div className="ds-tools">
-          <form className="ds-search" onSubmit={(event) => void runSearch(event)}>
-            <input
-              ref={searchInput}
-              type="search"
-              aria-label="查找已导入股票"
-              placeholder="搜索已导入股票"
-              value={query}
-              maxLength={MAX_SEARCH_CHARS}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <button type="submit" disabled={searching} aria-label="查找证券" title="查找证券">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
-              </svg>
-            </button>
-          </form>
-          {document.fullscreenEnabled ? (
-            <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
-              title={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <path d={fullscreen ? 'M4 13h7v7m0-7-7 7m16-9h-7V4m0 7 7-7' : 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7'} />
-              </svg>
-            </button>
-          ) : null}
-          <button type="button" aria-haspopup="dialog" onClick={() => setCollabOpen(true)}>
-            协作
-          </button>
-          <button type="button" aria-haspopup="dialog" className={needsAttention ? 'ds-diagnostics-trigger ds-status-issue' : 'ds-diagnostics-trigger'}
-            onClick={() => diagnostics.current?.showModal()}>
-            {needsAttention ? '查看运行状态' : '运行与诊断'}
-          </button>
-        </div>
-        {fullscreenError === null ? null : <p className="ds-fullscreen-error" style={errorText} role="alert">{fullscreenError}</p>}
-        {search === null && searchError === null && pendingOpen === null ? null : (
-          <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
-            <div style={cardHeader}>
-              <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
-              {search === null ? null : <span style={note}>{search.total} 只</span>}
-              <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                onClick={() => closeSearch(true)}>关闭查找</button>
-            </div>
-            {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
-            {pendingOpen === null ? null : (
-              <button type="button" style={button(false)} disabled={searching}
-                onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
-                用原请求重试打开
-              </button>
-            )}
-            {search === null ? null : search.items.length === 0 ? (
-              <span style={note}>没有找到已导入的证券，换一个名称或代码再试。</span>
-            ) : (
-              <ul style={list}>
-                {search.items.map((item) => (
-                  <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 6 }}>
-                    <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
-                    <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
-                    <span style={{ flex: 1 }} />
-                    <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                      onClick={() => void openSearchResult(item, 'queue')}>打开候选</button>
-                    <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
-                      onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-      </header>
-
-      <WorkspacePage name="import" active={tab === 'import'}>
-        <ImportWorkspace
-          status={status}
-          active={tab === 'import'}
-          onReloadStatus={refreshStatus}
-          onStartClassification={() => setTab('queue')}
-          onPrefillBlocked={onPrefillBlocked}
-        />
-      </WorkspacePage>
-      <WorkspacePage name="wencai" active={tab === 'wencai'}>
-        <WencaiWorkspace
-          active={tab === 'wencai'}
-          getFileActions={props.getFileActions}
-          canPrefillDraft={() => !prefillBlocked.current}
-          onGoImport={() => setTab('import')}
-        />
-      </WorkspacePage>
-      <WorkspacePage name="queue" active={tab === 'queue'}>
-        <CandidateWorkspace
-          active={tab === 'queue'}
-          refreshToken={candidateEpoch}
-          factsToken={candidateFacts}
-          onGoImport={() => setTab('import')}
-        />
-      </WorkspacePage>
-      <WorkspacePage name="observation" active={tab === 'observation'}>
-        <ObservationWorkspace
-          active={tab === 'observation'}
-          refreshToken={observationEpoch}
-          factsToken={observationFacts}
-          onOpenCandidate={() => {
-            setTab('queue')
-            setCandidateEpoch((value) => value + 1)
-          }}
-        />
-      </WorkspacePage>
-      <WorkspacePage name="data" active={tab === 'data'}>
-        <MarketWorkspace active={tab === 'data'} />
-      </WorkspacePage>
-      <WorkspacePage name="research" active={tab === 'research'}>
-        <ResearchWorkspace active={tab === 'research'} factsToken={candidateFacts} />
-      </WorkspacePage>
-
-      <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">
-        <div style={stack}>
-          <div style={cardHeader}>
-            <h2>运行与诊断</h2>
-            <span style={badge(ready ? 'ok' : 'warn')}>
-              {ready ? '运行准备就绪' : status === null && statusError === null ? '正在检查' : '运行准备未完成'}
-            </span>
-            {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
-            <span style={{ flex: 1 }} />
-            <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
-          </div>
-          {statusError === null ? null : <p style={errorText} role="alert">{statusError}</p>}
-          {statusError === null && startupError !== undefined ? <p style={errorText} role="alert">{startupError}</p> : null}
-          {nextStep === undefined ? null : <span style={note}>下一步：{nextStep}</span>}
-          <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '10px', rowGap: '2px', fontSize: '12px' }}>
-            <span style={note}>数据目录</span>
-            <span style={mono}>{status?.isolation.dataDir ?? '（待解析）'}</span>
-            <span style={note}>DSH Home</span>
-            <span style={mono}>{status?.isolation.dshHome ?? '（待解析）'}</span>
-            <span style={note}>Python</span>
-            <span style={mono}>
-              {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
-            </span>
-            <span style={note}>Worker</span>
-            <span style={mono}>
-              {status === null
-                ? '（未启动）'
-                : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
-            </span>
-            <span style={note}>宿主进程</span>
-            <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
-            <span style={note}>API 前缀</span>
-            <span style={mono}>{API_PREFIX}</span>
-          </div>
-          <ul style={list}>
-            {(status?.python.checks ?? []).map((check) => (
-              <li key={check.name} style={note}>
-                {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
-              </li>
-            ))}
-          </ul>
-          <div style={row}>
-            <button type="button" style={button(true)} disabled={busy} onClick={() => void onDiagnosticCall()}>
-              {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
-            </button>
-            <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
-              刷新状态
-            </button>
-            <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
-              重新准备并重试
-            </button>
-          </div>
-          {pendingRequestId === null ? null : (
-            <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
-          )}
-          {lastCall === null ? null : (
-            <div style={note}>
-              上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
-              {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
-            </div>
-          )}
-        </div>
-      </dialog>
-
-      <CollaborationConflictToast />
-
-      <CollaborationPanel
-        open={collabOpen}
-        onClose={() => setCollabOpen(false)}
-        onChanged={() => {
-          setCandidateFacts((value) => value + 1)
-          setObservationFacts((value) => value + 1)
-        }}
-      />
-    </div>
+    <button
+      type="button"
+      style={headerButtonStyle}
+      className="ds-header-workbench"
+      aria-label="DailyScreen 工作台"
+      aria-pressed={pressed}
+      title={notice ?? '在当前会话右栏打开 DailyScreen 工作台'}
+      onClick={open}
+    >
+      工作台
+    </button>
   )
 }
 
-function WorkspacePage({ name, active, children }: { name: Tab; active: boolean; children: React.ReactNode }): React.ReactElement {
-  const heading = React.useId()
+// --- 主区页头：新建分析会话 ----------------------------------------------
+
+interface PendingWorkbenchOpen {
+  /** 等这个会话出现；null 表示等任意新的原生会话（startSession 无参的降级路径）。 */
+  sessionId: string | null
+  /** `sessionId` 为 null 时用来判断“新的”会话。 */
+  before: string | null
+  unsubscribe: () => void
+  release?: () => void
+  timer?: number
+}
+
+/** 只保留一个待打开意图：再次点击会取代上一次，不叠加监听。 */
+let pendingOpen: PendingWorkbenchOpen | null = null
+
+/** 待打开的右栏页签在 React 提交后再执行；首帧 store 尚未 mint 时会稍后重试。 */
+let openRetryTimer: number | undefined
+
+function scheduleWorkbenchTabOpen(sidebarRight: SidebarRightLike, attempt = 0): void {
+  openRetryTimer = window.setTimeout(() => {
+    openRetryTimer = undefined
+    try {
+      sidebarRight.openTab?.(WORKBENCH_TAB_KIND)
+    } catch (cause) {
+      // mounted 先于 React 提交变化：目标会话的右栏 store 可能还没 mint，稍后再试。
+      if (attempt < 2) {
+        scheduleWorkbenchTabOpen(sidebarRight, attempt + 1)
+        return
+      }
+      console.warn('DailyScreen: 会话打开后自动打开右栏工作台失败', cause)
+    }
+  }, attempt === 0 ? 0 : 400)
+}
+
+function clearPendingOpen(): void {
+  const current = pendingOpen
+  if (current === null) return
+  pendingOpen = null
+  if (current.timer !== undefined) window.clearTimeout(current.timer)
+  if (openRetryTimer !== undefined) {
+    window.clearTimeout(openRetryTimer)
+    openRetryTimer = undefined
+  }
+  try {
+    current.unsubscribe()
+  } catch {
+    // 宿主 observable 的退订失败不影响结果。
+  }
+  try {
+    current.release?.()
+  } catch {
+    // 引用可能已随宿主代际释放。
+  }
+}
+
+/**
+ * 等 `sidebarRight.mounted` 变成目标会话后打开一次工作台。
+ * 订阅挂在 apply 的闭包上，主面板卸载后仍然有效。
+ */
+function scheduleWorkbenchOpen(
+  sidebarRight: SidebarRightLike,
+  target: { sessionId: string | null; before: string | null; release?: () => void },
+): void {
+  clearPendingOpen()
+  let unsubscribe: () => void = () => {}
+  const attempt = (): void => {
+    const current = pendingOpen
+    if (current === null) return
+    const now = readMounted(sidebarRight)
+    const matched = current.sessionId !== null
+      ? now === current.sessionId
+      : now !== null && now !== current.before
+    if (!matched) return
+    clearPendingOpen()
+    // mounted 先于 React 渲染改变；目标会话的右栏 seat 在同一提交里才 mint store，
+    // 所以把 openTab 推到提交之后再执行。
+    scheduleWorkbenchTabOpen(sidebarRight)
+  }
+  const mounted = sidebarRight.mounted
+  if (typeof mounted?.subscribe === 'function') {
+    try {
+      unsubscribe = mounted.subscribe(attempt)
+    } catch {
+      unsubscribe = () => {}
+    }
+  }
+  pendingOpen = {
+    sessionId: target.sessionId,
+    before: target.before,
+    unsubscribe,
+    ...(target.release === undefined ? {} : { release: target.release }),
+    timer: window.setTimeout(clearPendingOpen, 10 * 60 * 1000),
+  }
+  attempt()
+}
+
+/**
+ * 取当前工作区：优先最近有会话更新的工作区，其次注册表第一项。
+ * 拿不到时由调用方退回 `uiWorkspace.startSession()` 无参路径。
+ */
+function recentWorkspaceId(root: ClientContext): string | undefined {
+  const workspaces = readService(root, 'workspaces') as WorkspacesLike | undefined
+  const items = workspaces?.list?.getSnapshot?.().items
+  if (!Array.isArray(items) || items.length === 0) return undefined
+  const sessions = readService(root, 'sessions') as SessionsLike | undefined
+  const snapshot = sessions?.list?.getSnapshot?.()
+  const updatedAt = (sessionId: unknown): number => {
+    if (typeof sessionId !== 'string') return Number.NEGATIVE_INFINITY
+    const value = snapshot?.byId?.[sessionId]?.updatedAt
+    return typeof value === 'number' && Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY
+  }
+  let best: string | undefined
+  let bestTime = Number.NEGATIVE_INFINITY
+  for (const item of items) {
+    if (typeof item.workspaceId !== 'string' || item.workspaceId === '') continue
+    let latest = Number.NEGATIVE_INFINITY
+    for (const sessionId of item.sessionIds ?? []) latest = Math.max(latest, updatedAt(sessionId))
+    if (latest > bestTime) {
+      bestTime = latest
+      best = item.workspaceId
+    }
+  }
+  return best ?? (typeof items[0]?.workspaceId === 'string' ? items[0].workspaceId : undefined)
+}
+
+/**
+ * 主区「新建分析会话」：创建/复用当前工作区的空白会话，并准备在它成为会话页主体时
+ * 自动打开右栏工作台。失败时返回清楚的中文原因与下一步，绝不假装成功。
+ * @param root - client 根上下文。
+ */
+function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promise<StartAnalysisOutcome> {
+  const uiWorkspace = readService(root, 'uiWorkspace') as UiWorkspaceLike | null
+  const sidebarRight = readService(root, 'sidebarRight') as SidebarRightLike | null
+  const sessions = readService(root, 'sessions') as SessionsLike | null
+  if (sidebarRight === null || typeof sidebarRight.openTab !== 'function' || sidebarRight.mounted === undefined) {
+    return {
+      ok: false,
+      message: '宿主没有提供会话右栏（sidebarRight），无法把工作台挂到分析会话旁。可继续使用独立主区；确认 DSH 版本包含右栏扩展后再试。',
+    }
+  }
+  if (uiWorkspace === null || (typeof uiWorkspace.connectWorkspace !== 'function' && typeof uiWorkspace.startSession !== 'function')) {
+    return {
+      ok: false,
+      message: '宿主没有提供工作区服务（uiWorkspace），无法新建分析会话。请先在 DSH 会话列表新建一个会话，再从会话页头点「工作台」进入。',
+    }
+  }
+  if (sessions === null || typeof sessions.retain !== 'function') {
+    return {
+      ok: false,
+      message: '宿主没有提供会话服务（sessions），无法准备分析会话。请先在 DSH 会话列表新建会话，再从会话页头点「工作台」进入。',
+    }
+  }
+  const workspaceId = typeof uiWorkspace.connectWorkspace === 'function' ? recentWorkspaceId(root) : undefined
+  if (workspaceId !== undefined && typeof uiWorkspace.connectWorkspace === 'function') {
+    const connect = uiWorkspace.connectWorkspace.bind(uiWorkspace)
+    const retain = sessions.retain.bind(sessions)
+    return connect(workspaceId).then(
+      (sessionId) => {
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return {
+            ok: false,
+            message: '宿主没有返回分析会话标识，无法在右栏打开工作台。请从 DSH 会话列表打开新会话，再从会话页头点「工作台」。',
+          } satisfies StartAnalysisOutcome
+        }
+        let reference: SessionReferenceLike | undefined
+        try {
+          reference = retain(sessionId, { source: 'dailyscreen.workbench' })
+        } catch {
+          reference = undefined
+        }
+        scheduleWorkbenchOpen(sidebarRight, {
+          sessionId,
+          before: null,
+          ...(reference === undefined
+            ? {}
+            : { release: () => { try { reference?.release?.() } catch { /* 已释放 */ } } }),
+        })
+        // connectWorkspace 只创建不导航；显式打开新会话，mounted 变化后右栏自动打开。
+        let navigated = false
+        if (typeof uiWorkspace.openSession === 'function') {
+          try {
+            uiWorkspace.openSession.bind(uiWorkspace)(sessionId)
+            navigated = true
+          } catch {
+            navigated = false
+          }
+        }
+        return {
+          ok: true,
+          message: navigated
+            ? '已新建分析会话，右栏工作台正在打开。'
+            : '已准备好分析会话。在 DSH 会话列表打开它后，DailyScreen 工作台会自动出现在会话右栏。',
+        } satisfies StartAnalysisOutcome
+      },
+      (cause: unknown) => ({
+        ok: false,
+        message: `新建分析会话失败：${messageOf(cause)}。请确认工作区可用，或在 DSH 会话列表直接新建会话。`,
+      } satisfies StartAnalysisOutcome),
+    )
+  }
+  if (typeof uiWorkspace.startSession === 'function') {
+    const before = readMounted(sidebarRight)
+    try {
+      uiWorkspace.startSession.bind(uiWorkspace)()
+    } catch (cause) {
+      return { ok: false, message: `新建分析会话失败：${messageOf(cause)}。请在 DSH 会话列表直接新建会话。` }
+    }
+    scheduleWorkbenchOpen(sidebarRight, { sessionId: null, before })
+    return { ok: true, message: '已请求新建分析会话；会话打开后，DailyScreen 工作台会自动出现在右栏。' }
+  }
+  return {
+    ok: false,
+    message: '宿主没有提供可用的新建会话入口（uiWorkspace.connectWorkspace / startSession）。请在 DSH 会话列表新建会话，再从会话页头点「工作台」。',
+  }
+}
+
+// --- 会话右栏：工作台页签 -------------------------------------------------
+
+interface WorkbenchTabInfoLike {
+  tab?: { visible?: boolean }
+  panel?: { isFloating?: boolean }
+}
+
+/**
+ * 右栏 tab body 的 inputActions 可能是 undefined 或缺少 `captureInsertion`（宿主版本差异）；
+ * 只有结构满足时才交给引用按钮，否则按“没有会话输入”降级。
+ */
+function readInputActions(value: unknown): InputActionsLike | null {
+  if (typeof value !== 'object' || value === null) return null
+  const capture = (value as { captureInsertion?: unknown }).captureInsertion
+  return typeof capture === 'function' ? value as InputActionsLike : null
+}
+
+/**
+ * 会话右栏的工作台 body：把 sessionId / inputActions 交给共用壳，并在原生 turn
+ * 结束时递增一次回读信号。
+ * @param props - 宿主 session 槽标准 props（含 useTabInfo / useSession）。
+ */
+function WorkbenchTabBody(props: {
+  sessionId?: unknown
+  inputActions?: unknown
+  useTabInfo?: unknown
+  useSession?: unknown
+  host: WorkbenchHostContext
+}): React.ReactElement {
+  const sessionId = typeof props.sessionId === 'string' ? props.sessionId : undefined
+  const inputActions = readInputActions(props.inputActions)
+  const useTabInfo = props.useTabInfo as (() => WorkbenchTabInfoLike) | undefined
+  const useSession = props.useSession as
+    | ((selector: (snapshot: { running?: boolean }) => boolean) => boolean)
+    | undefined
+  const tabInfo = typeof useTabInfo === 'function' ? useTabInfo() : null
+  const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot.running === true) : false
+  const visible = tabInfo?.tab?.visible !== false
+  const [turnSignal, setTurnSignal] = React.useState(0)
+  const wasRunning = React.useRef(running)
+
+  React.useEffect(() => {
+    if (wasRunning.current && !running && visible) setTurnSignal((value) => value + 1)
+    wasRunning.current = running
+  }, [running, visible])
+
   return (
-    <section className="ds-page" data-ds-page={name} hidden={!active} aria-labelledby={heading}>
-      <div className="ds-page-content">
-        <h1 id={heading} className="ds-page-title">{tabLabels[name]}</h1>
-        {children}
-      </div>
-    </section>
+    <Workbench
+      surface="session"
+      sessionId={sessionId}
+      inputActions={inputActions}
+      host={props.host}
+      turnSignal={turnSignal}
+    />
   )
+}
+
+/**
+ * 安装右栏页签类型、body 与会话页头「工作台」入口；服务形状不满足时什么都不注册。
+ */
+function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, host: WorkbenchHostContext): void {
+  const sidebarRight = readService(scope, 'sidebarRight') as SidebarRightLike | null
+  const tabs = readService(scope, 'sidebarRightTabs') as SidebarRightTabsLike | null
+  if (sidebarRight === null || typeof sidebarRight.openTab !== 'function' || sidebarRight.mounted === undefined) return
+  if (tabs === null || typeof tabs.register !== 'function') return
+  const effect = (scope as { effect?: ClientScope['effect'] }).effect
+  if (typeof effect !== 'function') return
+  effect.call(scope, () => {
+    const disposers: (() => void)[] = []
+    try {
+      disposers.push(tabs.register({
+        id: WORKBENCH_TAB_ID,
+        kind: WORKBENCH_TAB_KIND,
+        title: () => 'DailyScreen',
+        keepMounted: true,
+      }))
+    } catch (cause) {
+      console.warn('DailyScreen: 右栏页签类型注册失败（宿主可能已注册同名类型）。', cause)
+      return () => {}
+    }
+    disposers.push(slots.inject(RIGHT_TAB_SLOT, () => slots.register(
+      { name: RIGHT_TAB_SLOT, key: WORKBENCH_TAB_ID },
+      (props: Record<string, unknown>) => (
+        <WorkbenchTabBody
+          sessionId={props.sessionId}
+          inputActions={props.inputActions}
+          useTabInfo={props.useTabInfo}
+          useSession={props.useSession}
+          host={host}
+        />
+      ),
+    )))
+    disposers.push(slots.inject(HEADER_SLOT, () => slots.register(
+      { name: HEADER_SLOT, id: HEADER_WORKBENCH_ID, order: 60 },
+      (props: Record<string, unknown>) => (
+        <WorkbenchHeaderAction
+          sessionId={typeof props.sessionId === 'string' ? props.sessionId : undefined}
+          sidebarRight={sidebarRight}
+        />
+      ),
+    )))
+    return () => {
+      for (const dispose of disposers.reverse()) {
+        try {
+          dispose()
+        } catch {
+          // 单项交还失败不阻断其余清理。
+        }
+      }
+    }
+  }, 'dailyscreen:rightbar')
+}
+
+/**
+ * client 半体加载入口。
+ * @param ctx - 宿主 client 上下文。
+ */
+export function apply(ctx: ClientContext): void {
+  // 公共文件保存服务由宿主应用提供，可能晚于插件挂载。
+  const fileActions: { current: FileActions | undefined } = { current: undefined }
+  const direct = readService(ctx, 'fileActions') as FileActions | undefined
+  if (direct !== undefined) fileActions.current = direct
+  if (typeof ctx.inject === 'function') {
+    ctx.effect(() => {
+      const dispose = ctx.inject!(['fileActions'], (child) => {
+        fileActions.current = readService(child, 'fileActions') as FileActions | undefined
+        return () => {
+          fileActions.current = undefined
+        }
+      })
+      return typeof dispose === 'function' ? dispose : () => {}
+    }, 'dailyscreen:file-actions')
+  }
+  const getFileActions = (): FileActions | undefined => fileActions.current
+
+  // 协作入口在按钮/面板渲染时才解析宿主服务；服务晚于插件装载也能生效。
+  ctx.effect(() => installCollaborationClient(ctx), 'dailyscreen:collaboration-client')
+  // 原生引用的 `@` 源：宿主没有 inputTriggers 时函数自己返回空卸载函数，不抛错。
+  ctx.effect(() => {
+    const dispose = installReferenceSource(ctx)
+    return typeof dispose === 'function' ? dispose : () => {}
+  }, 'dailyscreen:reference-source')
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject(SIDEBAR_SLOT, () =>
+        ctx.slots.register({ name: SIDEBAR_SLOT, id: PANEL_ID, order: 40, label: () => 'DailyScreen' }, DailyScreenIcon),
+      ),
+    'dailyscreen:sidebar',
+  )
+  ctx.effect(
+    () =>
+      ctx.slots.inject(MAIN_SLOT, () =>
+        ctx.slots.register({ name: MAIN_SLOT, key: PANEL_ID }, () => (
+          <Workbench
+            surface="main"
+            host={ctx}
+            getFileActions={getFileActions}
+            onStartAnalysis={() => startAnalysisSession(ctx)}
+          />
+        )),
+      ),
+    'dailyscreen:panel',
+  )
+
+  // 会话页头的挂起/继续入口不依赖右栏服务：没有协作路由时按钮自己在运行时安静消失。
+  ctx.effect(
+    () =>
+      ctx.slots.inject(HEADER_SLOT, () =>
+        ctx.slots.register({ name: HEADER_SLOT, id: HEADER_HOLD_ID, order: 61 }, (props: Record<string, unknown>) => (
+          <SessionHoldAction sessionId={typeof props.sessionId === 'string' ? props.sessionId : undefined} />
+        )),
+      ),
+    'dailyscreen:session-hold',
+  )
+
+  // 右栏页签类型、body 与页头「工作台」入口：宿主没有右栏服务时安静降级（主区照常）。
+  if (typeof ctx.inject === 'function') {
+    ctx.effect(() => {
+      const dispose = ctx.inject!(['sidebarRight', 'sidebarRightTabs'], (scope) => {
+        installRightBar(scope, ctx.slots, ctx)
+      })
+      return typeof dispose === 'function' ? dispose : () => {}
+    }, 'dailyscreen:rightbar')
+  }
+
+  // 插件停用时丢掉待打开的右栏意图与计时器，避免卸载后还去调用宿主服务。
+  ctx.effect(() => () => {
+    clearPendingOpen()
+    if (openRetryTimer !== undefined) {
+      window.clearTimeout(openRetryTimer)
+      openRetryTimer = undefined
+    }
+  }, 'dailyscreen:pending-open')
 }
 
 /** 侧栏条目的图标（尺寸与选中态由宿主传入）。 */
@@ -572,46 +677,5 @@ function DailyScreenIcon(props: { size?: number; active?: boolean }): React.Reac
       <path d="M7 20h10" />
       <path d="M7 8.5h4l2 3 2-5 2 2h0" />
     </svg>
-  )
-}
-
-/**
- * client 半体加载入口：在侧栏加一个 DailyScreen 条目，点击后在主区域打开工作台。
- * @param ctx - 宿主 client 上下文。
- */
-export function apply(ctx: ClientContext): void {
-  // 公共文件保存服务由宿主应用提供，可能晚于插件挂载。
-  const fileActions: { current: FileActions | undefined } = { current: undefined }
-  if (typeof ctx.get === 'function') {
-    const direct = ctx.get('fileActions') as FileActions | undefined
-    if (direct !== undefined) fileActions.current = direct
-  }
-  if (typeof ctx.inject === 'function') {
-    ctx.effect(
-      () => ctx.inject!(['fileActions'], (child) => {
-        fileActions.current = child.fileActions
-        return () => {
-          fileActions.current = undefined
-        }
-      }),
-      'dailyscreen:file-actions',
-    )
-  }
-  const getFileActions = (): FileActions | undefined => fileActions.current
-  // 协作入口在按钮/面板渲染时才解析宿主服务；服务晚于插件装载也能生效。
-  ctx.effect(() => installCollaborationClient(ctx), 'dailyscreen:collaboration-client')
-  ctx.effect(
-    () =>
-      ctx.slots.inject(SIDEBAR_SLOT, () =>
-        ctx.slots.register({ name: SIDEBAR_SLOT, id: PANEL_ID, order: 40, label: () => 'DailyScreen' }, DailyScreenIcon),
-      ),
-    'dailyscreen:sidebar',
-  )
-  ctx.effect(
-    () =>
-      ctx.slots.inject(MAIN_SLOT, () =>
-        ctx.slots.register({ name: MAIN_SLOT, key: PANEL_ID }, () => <DailyScreenPanel getFileActions={getFileActions} />),
-      ),
-    'dailyscreen:panel',
   )
 }

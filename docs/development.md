@@ -9,13 +9,13 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.7.0-knowledge.2`（首轮最终包；工单 08 验收执行完成，桌面窗口主流程待人工复核），91 文件，SHA-256 `1389E695DB1A9C0D6A601357A6890E61695FF6372EBC63A19C3BBAEEAA5EF194` |
-| 测试 | 171 项 Node、384 项 Python（含工单 05 协作、06 固定输入/成果/选区、07 共享知识/方法版本与采用；工单 08 未改代码，末轮复跑通过） |
+| 插件包 | `0.8.0-native.1`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效），91 文件，SHA-256 `03ABAB3AED2E0F01DCBB2041A42B8B9C33F064D4E4AD4F458B38EF92DB0D8AAE` |
+| 测试 | 185 项 Node、410 项 Python（含首轮全部用例与工单 01 的引用/绑定/右栏注册；工单 01 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
-真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
+真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
-本指南中有关交付草稿、固定输入和结构化成果的说明适用于现行包。原生右栏、监控、业务统计、普通成果替代链路及 Research 退役由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其工单跟踪。
+本指南中有关交付草稿、固定输入和结构化成果的说明适用于首轮包。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、业务统计、普通成果替代链路及 Research 退役由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其后续工单跟踪。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
@@ -89,7 +89,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板，打开后就是 DailyScreen 工作台。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签与页头「工作台」「挂起/继续」入口，并在 `inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -233,6 +233,22 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - 隔离 profile 没有模型凭据，原生 turn 在模型请求处以 `MISSING_CREDENTIAL` 失败；工具声明/调用、Skills 的模型可见性、真实冲突裁决与子代理实测因此不在本轮覆盖内（见工单 05）。
 
 
+## 原生会话工作台与页面对象引用（后续工单 01）
+
+同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话页头 `conversation.session.header.utilities` 注册「工作台」与「挂起/继续」两个入口；宿主缺少右栏服务时只有主区，既有业务不受影响。
+
+- **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
+- **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
+- **页面对象引用**：个股详情「附上引用」→ `POST /collaboration/reference` 在 Core 固定对象与插入时条件（`refId` 为 `dsref_` + 12 位十六进制；同一会话同一对象同一条件复用同一条引用）。浏览器通过宿主作用域事件 `slash/input-insert-reference` 把引用 chip 插入当前会话输入，chip 可见、可删除，用户自行输入和发送。
+- **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
+- **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。
+- **读取**：`dailyscreen_read` 新增 `kind: "context"` 与 `contextRef`；单引用可省略，多个不同引用必须显式指定，未领取或不可用的引用返回 `context-unavailable`。
+- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 轮询；改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」触发的按需回读。「协作」从页头移入「运行与诊断 → 协作诊断」，只在打开时读取 overview；会话页头可直接挂起/继续。
+- **新建分析会话**：独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并导航，`sidebarRight.mounted` 变为该会话时自动打开右栏工作台；服务缺失或失败给出中文原因与下一步。会话恢复与挂起仍由 Host 在启动和会话生命周期恢复。
+- **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`POST /collaboration/reference/bind`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。
+- **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论，官方 Electron 待人工验收。
+- **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言。
+
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
 以下记录现行包的首轮 Research 行为，供维护与迁移核对。首轮证据范围见 [ADR 0001](adr/0001-input-and-report-evidence.md)。后续普通成果与 Research 退役见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
@@ -252,9 +268,9 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（171 项）、`python -m unittest discover -s python/tests`（384 项）通过。
+- `pnpm run typecheck`、`pnpm test`（185 项）、`python -m unittest discover -s python/tests`（410 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 05 的协作断言（交付两种范围、原生发送绑定、挂起/继续、普通会话不受影响、面板入口）、工单 06 的**固定输入与阅读**断言（固定样本更新、固定输入、预览/完整数据、交给会话与原生绑定、成果页阅读与交付确认），以及工单 07 的知识/方法只读入口与真实宿主**静态知识 Skill** 的目录/正文加载断言。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
 - 工单 07 在真实 Core worker 和 Host Adapter 探针中验证了跨会话沉淀与采用、修订与停用及旧成果读回。工单 08 随后在 Web 用真实模型补验了创建、发现与工具采用。动态方法 Skill 在模型侧的目录与正文加载仍待验证。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)

@@ -8,7 +8,12 @@ import type { AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
 
 import type { StatusPayload } from '../src/contracts/api.ts'
-import type { CollaborationOverview, CollaborationSession } from '../src/contracts/collaboration.ts'
+import type {
+  CollaborationOverview,
+  CollaborationSession,
+  PageReference,
+  PageReferenceBinding,
+} from '../src/contracts/collaboration.ts'
 import type { Actor, JsonObject } from '../src/contracts/protocol.ts'
 import type { CollaborationAdapter } from '../src/host/collaboration.ts'
 import { CoreClientError } from '../src/host/core-client.ts'
@@ -46,6 +51,28 @@ const overview: CollaborationOverview = {
   factsRevision: '3:42',
 }
 
+const CONTEXT_REF = 'dsref_0123456789ab'
+const CONTEXT_REF_2 = 'dsref_fedcba987654'
+
+const pageReference: PageReference = {
+  refId: CONTEXT_REF,
+  sessionId: 'session-1',
+  object: { kind: 'security', id: '600000.SH', code: '600000', name: '贵州茅台' },
+  conditions: { source: 'security-detail', filters: null, groupId: null },
+  label: '贵州茅台 600000.SH',
+  fixedAt: '2026-11-25T00:00:00.000Z',
+}
+
+const pageBinding: PageReferenceBinding = {
+  contextRef: CONTEXT_REF,
+  sessionId: 'session-1',
+  nativeMessageId: 'message-ref',
+  reference: pageReference,
+  boundAt: '2026-11-25T00:00:01.000Z',
+}
+
+const SERIALIZED_REF = `<dailyscreen-context ref="${CONTEXT_REF}" object="security:600000.SH" label="贵州茅台 600000.SH" />`
+
 const conflict = {
   conflictId: 'conflict-1',
   objectKind: 'candidate',
@@ -69,7 +96,7 @@ const conflict = {
 
 let failure: Error | null = null
 let executeFailure: Error | null = null
-const seen: { method: string; body?: unknown; sessionId?: string }[] = []
+const seen: { method: string; body?: unknown; sessionId?: string; refId?: string }[] = []
 
 const adapter = {
   async overview() {
@@ -94,6 +121,40 @@ const adapter = {
       blocked: [
         { sessionId: 'session-1', messageIds: ['message-1'], reason: 'token-mismatch: 标记属于另一个会话', at: '2026-11-20T00:05:00.000Z' },
       ],
+      contextIssues: [
+        {
+          at: '2026-11-20T00:06:00.000Z',
+          sessionId: 'session-1',
+          nativeMessageId: 'message-ref',
+          contextRef: CONTEXT_REF,
+          reason: 'context-unavailable: 引用不可用',
+        },
+      ],
+    }
+  },
+  async fixReference(body: unknown) {
+    seen.push({ method: 'fix-reference', body })
+    if (failure !== null) throw failure
+    return { reference: pageReference, serialized: SERIALIZED_REF }
+  },
+  async fetchReference(refId: string) {
+    seen.push({ method: 'fetch-reference', refId })
+    if (failure !== null) throw failure
+    return { reference: pageReference, serialized: SERIALIZED_REF }
+  },
+  async bindReference(body: unknown) {
+    seen.push({ method: 'bind-reference', body })
+    if (failure !== null) throw failure
+    return { bindings: [pageBinding] }
+  },
+  async context(input: Record<string, string>) {
+    seen.push({ method: 'context', body: input })
+    if (failure !== null) throw failure
+    return {
+      sessionId: input.sessionId ?? null,
+      nativeMessageId: input.nativeMessageId ?? null,
+      reference: null,
+      bindings: [pageBinding],
     }
   },
   async deliver(body: unknown) {
@@ -200,12 +261,91 @@ test('GET /collaboration/blocked 返回 pre-step 拦截原因', async () => {
   assert.equal(response.status, 200)
   const body = (await response.json()) as {
     blocked: Array<{ sessionId: string; messageIds: string[]; reason: string; at: string }>
+    contextIssues?: Array<{ sessionId: string; nativeMessageId: string; contextRef: string; reason: string }>
   }
   assert.equal(body.blocked.length, 1)
   assert.equal(body.blocked[0]?.sessionId, 'session-1')
   assert.deepEqual(body.blocked[0]?.messageIds, ['message-1'])
   assert.match(body.blocked[0]?.reason ?? '', /token-mismatch/)
+  // 引用绑定失败是可选诊断：旧 blocked 字段不变，额外字段只在确有记录时出现。
+  assert.equal(body.contextIssues?.[0]?.contextRef, CONTEXT_REF)
+  assert.equal(body.contextIssues?.[0]?.nativeMessageId, 'message-ref')
   assert.deepEqual(seen, [{ method: 'blocked' }])
+})
+
+test('原生引用路由：固定、按 refId 读取、绑定与 context 透传', async () => {
+  seen.length = 0
+  const fixed = await post('/collaboration/reference', {
+    sessionId: 'session-1',
+    object: pageReference.object,
+    conditions: pageReference.conditions,
+    label: pageReference.label,
+  })
+  assert.equal(fixed.status, 200)
+  const fixedBody = (await fixed.json()) as { reference: PageReference; serialized: string }
+  assert.equal(fixedBody.reference.refId, CONTEXT_REF)
+  assert.equal(fixedBody.serialized, SERIALIZED_REF)
+
+  const fetched = await fetch(url(`/collaboration/reference?refId=${CONTEXT_REF}`))
+  assert.equal(fetched.status, 200)
+  assert.equal(((await fetched.json()) as { serialized: string }).serialized, SERIALIZED_REF)
+
+  const missingRef = await fetch(url('/collaboration/reference'))
+  assert.equal(missingRef.status, 400, 'GET 必须带 refId')
+  assert.equal(((await missingRef.json()) as { error: { code: string } }).error.code, 'invalid-input')
+
+  failure = new CoreClientError('context-unavailable', '引用不存在')
+  try {
+    const notFound = await fetch(url(`/collaboration/reference?refId=${CONTEXT_REF}`))
+    assert.equal(notFound.status, 404)
+    assert.equal(((await notFound.json()) as { error: { code: string } }).error.code, 'context-unavailable')
+  } finally {
+    failure = null
+  }
+
+  const bound = await post('/collaboration/reference/bind', {
+    sessionId: 'session-1',
+    nativeMessageId: 'message-ref',
+    contextRefs: [CONTEXT_REF, CONTEXT_REF_2],
+  })
+  assert.equal(bound.status, 200)
+  const boundBody = (await bound.json()) as { bindings: PageReferenceBinding[] }
+  assert.equal(boundBody.bindings[0]?.contextRef, CONTEXT_REF)
+
+  const context = await fetch(
+    url(`/collaboration/context?sessionId=session-1&nativeMessageId=message-ref&contextRef=${CONTEXT_REF}`),
+  )
+  assert.equal(context.status, 200)
+  const contextBody = (await context.json()) as { sessionId: string; bindings: PageReferenceBinding[] }
+  assert.equal(contextBody.sessionId, 'session-1')
+  assert.equal(contextBody.bindings[0]?.contextRef, CONTEXT_REF)
+
+  const missingSession = await fetch(url('/collaboration/context'))
+  assert.equal(missingSession.status, 400)
+  assert.equal(((await missingSession.json()) as { error: { code: string } }).error.code, 'invalid-input')
+
+  assert.deepEqual(seen.find((call) => call.method === 'fix-reference')?.body, {
+    sessionId: 'session-1',
+    object: pageReference.object,
+    conditions: pageReference.conditions,
+    label: pageReference.label,
+  })
+  assert.deepEqual(seen.find((call) => call.method === 'fetch-reference')?.refId, CONTEXT_REF)
+  assert.deepEqual(seen.find((call) => call.method === 'bind-reference')?.body, {
+    sessionId: 'session-1',
+    nativeMessageId: 'message-ref',
+    contextRefs: [CONTEXT_REF, CONTEXT_REF_2],
+  })
+  assert.deepEqual(seen.find((call) => call.method === 'context')?.body, {
+    sessionId: 'session-1',
+    nativeMessageId: 'message-ref',
+    contextRef: CONTEXT_REF,
+  })
+
+  const wrongMethod = await fetch(url('/collaboration/reference/bind'))
+  assert.equal(wrongMethod.status, 405)
+  const unsupported = await fetch(url('/collaboration/reference'), { method: 'DELETE' })
+  assert.equal(unsupported.status, 405)
 })
 
 test('GET /collaboration/session 按 sessionId 读单个会话投影', async () => {
@@ -271,6 +411,14 @@ test('写路由沿用同源守卫与请求体校验', async () => {
   })
   assert.equal(crossSite.status, 403)
   assert.equal(((await crossSite.json()) as { error: { code: string } }).error.code, 'cross-origin')
+
+  // 固定引用也是写路由：跨源请求同样被拒绝，且不会落到 Adapter。
+  const crossSiteReference = await fetch(url('/collaboration/reference'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' },
+    body: JSON.stringify({ sessionId: 'session-1', object: pageReference.object, conditions: pageReference.conditions, label: 'x' }),
+  })
+  assert.equal(crossSiteReference.status, 403)
 
   const wrongMethod = await fetch(url('/collaboration/hold'))
   assert.equal(wrongMethod.status, 405)
