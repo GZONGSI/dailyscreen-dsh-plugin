@@ -10,13 +10,13 @@
 
 ## 验收目标
 
-- [x] 用真实问财批次回放 R1。入选日收盘为基准，按评估时已经生效的归类及关注证据判断范围。核对累计涨幅、期间最大回撤、可评估股数和命中量，记录样本、选定窗口和阈值依据。缺少当时归类证据时标为未知。
-- [x] 现有 worker 在启动、Market 更新和按需请求时评估到期或待补周期。依据具体版本、实际范围、区间和输入数据识别同一评估。相同依据重跑读回已有结果，补数或更正可发布新结果并归入原评估交易日。
-- [x] 人工与获专门委派的 Agent 能通过同一命令调整规则的范围、启停、窗口和阈值。过期版本或越权操作有可核对反馈，新版本用于后续运行。
-- [x] 在监控默认看最近已评估交易日的新增提示。同股同日可合并并展开各条依据，保留已浏览提示及原列表位置。空结果注明评估日期，能区分无新增命中与覆盖不足。
-- [x] 从 R1 提示可打开证券和触发依据，附送原生引用。已入组时可对指定组加星或取消，未入组时可在合规加入时选择加星。人工和获准的 Agent 走同一星标命令，回执含目标组、证券、星标与理由前后值。
-- [x] 同一证券在不同组的星标分别生效。旧关系初始为普通观察，移出再加入时按新关系处理。过期组版本和迟到请求得到明确反馈，重试同一请求返回原回执。
-- [x] 从组或个股进入周期复盘时预填对象。可按评估交易日、组、证券或规则浏览。显式留存后固定实际采用的结果，后续补数、新版本或重新打开时仍可读回原版。
+- [x] 用真实问财批次回放 R1。入选日收盘为基准，按评估时已经生效的归类及关注证据判断范围。核对累计涨幅、期间最大回撤、可评估股数和命中量，记录样本、选定窗口和阈值依据。缺少当时归类证据时标为未知。（真实批次回放，证据见下方 Comments）
+- [x] 现有 worker 在启动、Market 更新和按需请求时评估到期或待补周期。依据具体版本、实际范围、区间和输入数据识别同一评估。相同依据重跑读回已有结果，补数或更正可发布新结果并归入原评估交易日。（语义由自动化测试覆盖；Web 仅挂载核对；Electron 未做）
+- [x] 人工与获专门委派的 Agent 能通过同一命令调整规则的范围、启停、窗口和阈值。过期版本或越权操作有可核对反馈，新版本用于后续运行。（版本、越权与路由由自动化测试覆盖；真实 Agent 原生会话未做；Electron 未做）
+- [x] 在监控默认看最近已评估交易日的新增提示。同股同日可合并并展开各条依据，保留已浏览提示及原列表位置。空结果注明评估日期，能区分无新增命中与覆盖不足。（列表、已浏览与空结果语义由自动化测试覆盖；Web 仅挂载核对；Electron 点击未做）
+- [x] 从 R1 提示可打开证券和触发依据，附送原生引用。已入组时可对指定组加星或取消，未入组时可在合规加入时选择加星。人工和获准的 Agent 走同一星标命令，回执含目标组、证券、星标与理由前后值。（星标回执与授权由自动化测试覆盖；Web 未点击；Electron 未做）
+- [x] 同一证券在不同组的星标分别生效。旧关系初始为普通观察，移出再加入时按新关系处理。过期组版本和迟到请求得到明确反馈，重试同一请求返回原回执。（按组生效、过期版本与重放由自动化测试覆盖；窗口未做）
+- [x] 从组或个股进入周期复盘时预填对象。可按评估交易日、组、证券或规则浏览。显式留存后固定实际采用的结果，后续补数、新版本或重新打开时仍可读回原版。（`resultIds` 固定与读回由自动化测试覆盖；预填接线由渲染测试核对；Web 与 Electron 点击未做）
 - [ ] 接入 R2 近期新高或新低、R3 放量上涨或下跌、R5 回撤后修复、R6 观察组走强或转弱、R9 波动收窄后突破。各规则用真实样本核对计算与覆盖，R6 固定首次采用的成员范围，补数重评沿用，并公布匹配、可评估和组内总数。（五条规则已接入同一链路并有边界样本/真实样本部分核对；R3、R6、R9 的真实样本覆盖仍待补：9 月 10 日真实批次区间内 R3 无命中、R6 无观察组、R9 历史窗口不足。）
 
 ## 实施步骤
@@ -45,16 +45,24 @@
 - **Core monitoring**：新增 `python/src/dailyscreen_plugin/monitoring/{models,rules,store,service}.py`。六条规则确定性计算；规则配置按版本只增不改，`monitoring.rule.update` 核对 `expectedVersion` 并生成新版本；评估身份为 `sha256(规则版本 + 目标评估日 + 对象范围摘要 + 实际使用数据摘要)`，相同身份读回已有结果，新身份归入原评估交易日并把旧发布标 `superseded`；R6 首次固定成员范围（`monitor_group_scopes`），补数重评沿用；结果区分 `evaluated/insufficient/unknown`（R1 缺少当时归类证据为 unknown）。`MarketService.read_monitoring_bars` 复用已提交原始日线、因子与覆盖，在读取事务结束后复权与计算；监控后台线程使用独立 SQLite 连接，不阻塞请求。
 - **运行时机**：启动后 2 秒检查一次；Market 每轮结束（含失败/取消）唤醒；手动 `monitoring.run`。检查最近 5 个交易日的缺失评估、最新交易日行情签名变化与规则版本变化。
 - **组内星标**：schema v18 给 `observation_memberships` 增加 `starred/star_reason` 与 `observation_star_events`；`observation.star.set` 在事务内核对关系与组版本、保存前后值、推进组版本并写回执；`observation.observe` 支持 `starGroupIds/starReason` 在加入时加星；移出再加入默认普通观察。`candidate.detail.groups`、观察列表带出星标。
-- **周期复盘**：`monitoring.review.save` 固定当次 matched 结果 ID；`monitoring.review` 按固定 ID 逐日读回（同日多规则合并、跨日不合并，修复了评审发现的跨日误合并），`isNew:false`；补数、新版本与重新打开不改变已留存复盘。
+- **周期复盘**：`monitoring.review.save` 固定当次 matched 结果 ID（评审后改为优先按显式浏览结果 ID 固定，见下方评审修复）；`monitoring.review` 按固定 ID 逐日读回（同日多规则合并、跨日不合并，修复了评审发现的跨日误合并），`isNew:false`；补数、新版本与重新打开不改变已留存复盘。
 - **Host 与工作台**：新增 6 条读路由与 4 条写路由（`monitoring/status|hits|hit|rules|reviews|review`、`run|rule/update|review/save|hit/view`）及 `contracts/monitoring.ts`、`src/client/api.ts` 包装；工作台新增「监控」页签（提示/详情/规则/复盘），详情复用行情图表与统计、附原生引用（`monitoring-hits` + `filters.monitoring`）、组内星标；个股详情新增「组内星标」区，加入观察对话框支持加入时加星；观察列表显示 ★。
 - **Agent 与授权**：`dailyscreen_decide` 新增 `action:"star"`；新增 `dailyscreen_monitor`（status/hits/hit/rules/run/rule.update）。`scope.kind` 增加 `monitoring`，规则调整要求本次输入单独固定该范围；Core 对 Agent 的星标（证券 + 目标组）与规则调整再做一次范围核验，`observation-star`/`monitoring-rule` 写入对象纳入 `begin_write` 与冲突检测。
-- **自动化**：新增 `python/tests/test_monitoring_service.py`（20 项：R1 发布/范围/unknown/重跑、空列表解释、规则版本与复盘读回、跨日复盘、同日 R2+R3 合并、R5/R9 边界、R6 固定成员、星标回执/过期/重入组/加入加星、Agent 范围）与 `tests/monitoring-routes.test.ts`（8 项）。`pnpm run typecheck` 0 错误；`pnpm test` **257/257**；Python **442/442**。
+- **自动化**：新增 `python/tests/test_monitoring_service.py`（20 项：R1 发布/范围/unknown/重跑、空列表解释、规则版本与复盘读回、跨日复盘、同日 R2+R3 合并、R5/R9 边界、R6 固定成员、星标回执/过期/重入组/加入加星、Agent 范围）与 `tests/monitoring-routes.test.ts`（8 项）。`pnpm run typecheck` 0 错误；`pnpm test` **257/257**；Python **442/442**（评审修复前计数；本轮修复后的计数见下方评审修复 Comment）。
 
 ### 2026-11-26 真实批次回放与未覆盖项
 
-- **真实批次 R1**：`wencai-api-20260910.csv`（84 行、识别 42、41 只归为暂不关注）经正式导入与 Market 更新；东方财富前复权日线 2026-08-01–11-25 取到 41/41 只。R1 v1（窗口 10、涨幅 ≥5%、回撤 ≤6%）于 2026-09-24 评估：41 可评估、4 命中（002011 +7.15%/回撤 4.61%，002913 +22.27%/4.47%，300154 +5.86%/4.34%，601579 +56.93%/3.42%）；601579 同日合并 R2；R5 命中 1 只；R3 无命中、R6 无观察组、R9 窗口不足。证据 `.local/acceptance/03/r1-calibration-csv-20261126T170310.json`，脚本 `scripts/calibrate-monitoring.py`。
+- **真实批次 R1**：`wencai-api-20260910.csv`（84 行、去重后 42 个代码；识别 41 只，920268.BJ 未在权威证券库中而跳过 1 个；41 只全部归为暂不关注）经正式导入与 Market 更新；东方财富前复权日线 2026-08-01–11-25 取到 41/41 只。R1 v1（窗口 10、涨幅 ≥5%、回撤 ≤6%）于 2026-09-24 评估：41 可评估、4 命中（002011 +7.15%/回撤 4.61%，002913 +22.27%/4.47%，300154 +5.86%/4.34%，601579 +56.93%/3.42%）；601579 同日合并 R2；R5 命中 1 只；R3 无命中、R6 无观察组、R9 窗口不足。证据 `.local/acceptance/03/r1-calibration-csv-20261126T170310.json`，脚本 `scripts/calibrate-monitoring.py`。校准 JSON 里的 `recognized` 取自批次 `counts.unique`（含被跳过的未识别代码），批次自身 `counts.recognized`=41、`counts.skipped`=1。
 - **另一真实批次**：`wencai-new-high-20261118.xlsx`（38 只）只有 5 个交易日后行情，按 5 日窗口回放 28 可评估、0 命中；仅作覆盖参照。9 月 29/30 批次未在本工作区留存，Spec 的 5/10/20 日试算数字保留为校准起点。
 - **复盘读回**：已留存 R1 复盘 `resultCount=4`；规则调整与数据更正后的读回由 `RuleVersionReviewTest` 与跨日复盘用例覆盖。
 - **Web 宿主**：隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 复跑（见 `.local/verify-host-03*.log`）覆盖了工作台加载、导入/归类/观察、协作、原生引用、固定输入与共享知识；监控页在侧栏页签中出现。**新增监控页、星标与复盘的真实浏览器点击尚未纳入脚本断言**，本轮只做了构建与页面挂载核对；`verify` 全量复跑（`.local/verify-host-03d.log`，末行「全部核对通过。」）通过，确认监控页签随工作台加载且既有流程无回归。
 - **未覆盖**：官方 Electron 的监控/星标/复盘窗口点击；真实 Agent 在原生会话中经 `dailyscreen_monitor` 调整规则；9 月 29/30 批次的实际行情回放；R3/R6/R9 的真实样本覆盖。
+
+### 2026-11-26 评审修复
+
+- **Core（Python）**：同一身份复用时，若已有评估被同日新结果标为 `superseded`，复用会恢复它发布并把当前 `published` 行降级（更正回退不再展示过期结果）；R6 用市场交易日历对齐同一评估日的窗口起止日，成员须两个边界日都有日线，边界缺失计入数据不足；`monitoring.review.save` 接受 `resultIds` 按显式结果 ID 固定（无 ID 时保留原地筛选回退）；已浏览提示只写 `viewedAt` 与回执，列表按证券身份排序、不再因浏览改变顺序；对象范围为空也发布空评估（`subjects:0`、`insufficient`），空列表据此区分无命中与覆盖不足；`monitoring.run` 正常路径的回执与运行结算同事务；schema 迁移只忽略 v18 已知重复列（`observation_memberships.starred/star_reason`），其他错误重抛；清理未用函数并抽出窗口边界与待评估日期的公共逻辑。
+- **Agent 授权与读取**：星标在 `group_id` 存在时要求本次委派的组与目标组一致，`begin_write` 的 `observation-group` 对象同样核验（未提供组委派不再放行）；监控读取收窄到本次输入固定的证券或观察组，无证券的 `monitoring` 委派只返回规则与状态；`dailyscreen_monitor rule.update` 支持 `scope` 调整 R6 的观察组范围；`DELIVERY_SOURCES` 增加 `monitoring-rules`，交付草稿对 `monitoring` 范围改用 `dailyscreen_monitor action="rule.update"` 说明。
+- **Host 与工作台**：复盘保存把当前浏览到的命中结果 ID（`resultIds`）一并提交，没有可固定命中时阻止留存并说明；个股详情与观察组新增「周期复盘」入口，进入监控页时预填证券/组；规则页可编辑 R6 观察组范围，并新增「交给会话调整规则」委派入口（`scope.kind="monitoring"`、无证券、来源 `monitoring-rules`）；工作台按区域分别回读，监控读取按输入证券/观察组过滤；R1 `states` 改为文本列表并删除未使用契约字段。
+- **证据级别**：上述语义由 Python/Node 自动化测试覆盖（补充到 `python/tests/test_monitoring_service.py`、`tests/monitoring-routes.test.ts` 与 `tests/workbench-render.test.ts`）。Web 只做了隔离宿主加载与页面挂载核对，**未做**监控页、星标、复盘预填与规则委派的真实浏览器点击；**未做**官方 Electron 窗口点击；**未做**真实 Agent 在原生会话中经 `dailyscreen_monitor` 调整规则。测试计数 `pnpm test` 263 项、Python `unittest` 456 项。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03f.log`，使用新的隔离数据目录），但仍未点击监控页、星标、复盘与规则委派。
+- **仍未覆盖**：官方 Electron 的监控/星标/复盘窗口点击；真实 Agent 原生会话中经 `dailyscreen_monitor` 调整规则；9 月 29/30 批次真实回放；R3/R6/R9 真实样本覆盖。
 

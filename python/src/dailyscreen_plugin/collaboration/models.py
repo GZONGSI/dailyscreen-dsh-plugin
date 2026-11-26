@@ -73,13 +73,14 @@ PAGE_REFERENCE_SOURCES = (
 )
 
 SCOPE_KINDS = ("security", "securities", "observation-group", "monitoring")
-#: 交付来源：三个证券入口，以及工单 06 的固定输入/成果选区续谈。
+#: 交付来源：三个证券入口、工单 06 的固定输入/成果选区续谈，以及监控规则调整。
 DELIVERY_SOURCES = (
     "security-detail",
     "candidate-list",
     "observation-list",
     "research-snapshot",
     "artifact",
+    "monitoring-rules",
 )
 RESEARCH_SNAPSHOT_SOURCE = "research-snapshot"
 ARTIFACT_SOURCE = "artifact"
@@ -586,7 +587,7 @@ def scope_kind_text(scope: dict[str, object]) -> str:
     if scope.get("kind") == "observation-group":
         return "观察组"
     if scope.get("kind") == "monitoring":
-        return "监控规则管理"
+        return "监控规则"
     return "候选/观察列表"
 
 
@@ -681,7 +682,9 @@ def build_delivery_draft(
     lines: list[str] = []
     lines.append(f"{DELIVERY_DRAFT_HEADLINE} · {label}")
     lines.append(f"输入依据 {token}")
-    lines.append(f"范围：{range_kind_text(scope, reference)}（{len(securities)} 只）")
+    # 规则管理委派不带证券：不要把「0 只」写成范围，改为说明不限定证券。
+    count_text = "不限定证券" if scope.get("kind") == "monitoring" else f"{len(securities)} 只"
+    lines.append(f"范围：{range_kind_text(scope, reference)}（{count_text}）")
     applied = filters_text(scope.get("filters"))
     if applied is not None:
         lines.append(f"已应用条件：{applied}")
@@ -693,6 +696,11 @@ def build_delivery_draft(
         lines.append(
             f"证券：{text}" + (" 等（完整列表用 dailyscreen_read kind=scope 读取）" if more else "")
         )
+    if scope.get("kind") == "monitoring":
+        lines.append(
+            '规则调整请用 dailyscreen_monitor action="rule.update"；'
+            '读取规则或评估状态用 action="rules"/"status"。'
+        )
     lines.append(
         "请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；"
         "范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
@@ -703,4 +711,9 @@ def build_delivery_draft(
 def describe_scope(scope: dict[str, object]) -> str:
     """工作台与工具共用的范围摘要，避免两个入口对同一范围说法不一致。"""
     securities = scope.get("securities") or []
+    if scope.get("kind") == "monitoring":
+        # 规则管理范围没有证券，不把「0 只」当成范围大小展示。
+        if scope.get("label") == "监控规则":
+            return "监控规则（不限定证券）"
+        return f"监控规则 · {scope.get('label')}（不限定证券）"
     return f"{scope_kind_text(scope)} · {scope.get('label')} · {len(securities)} 只"

@@ -106,6 +106,24 @@ test('范围摘要把种类、标签与数量说成一句', () => {
   assert.equal(describeScope(scope), '候选/观察列表 · 候选列表 2 只 · 2 只')
 })
 
+test('规则管理范围的摘要不把 0 只当成范围大小，草稿也不列举证券', () => {
+  const scope: CollaborationScope = {
+    kind: 'monitoring',
+    label: '监控规则',
+    securities: [],
+    filters: null,
+  }
+  assert.equal(describeScope(scope), '监控规则（不限定证券）')
+  assert.equal(
+    describeScope({ ...scope, label: '规则调整' }),
+    '监控规则 · 规则调整（不限定证券）',
+  )
+  const draft = buildDeliveryDraft('监控规则', scope, 'dsi_0123456789abcdef')
+  assert.ok(draft.includes('范围：监控规则（不限定证券）'))
+  assert.ok(draft.includes('dailyscreen_monitor action="rule.update"'))
+  assert.ok(!draft.includes('0 只'))
+})
+
 test('原生引用序列化与夹具逐字符一致', () => {
   for (const item of referenceFixture.cases) {
     assert.equal(

@@ -39,6 +39,8 @@ export interface ObservationDetailCardProps {
   preview?: boolean
   /** 临时查看时显式定位：由工作台提交 `observation.update` 并收起临时详情。 */
   onLocate?: () => void
+  /** 从这只观察证券进入周期复盘；缺省不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 /** 观察工作区的当前个股详情。 */
@@ -60,6 +62,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
       </> : (props.inFilter ? null : <span style={badge('idle')}>不在当前观察组</span>)}
       onReload={props.onReload}
       reference={{ source: 'observation-list', filters: props.deliverFilters ?? null }}
+      onOpenMonitoringReview={props.onOpenMonitoringReview}
       actions={<>
         {preview ? (
           <button type="button" style={button(true)} disabled={props.busy} onClick={props.onLocate}>

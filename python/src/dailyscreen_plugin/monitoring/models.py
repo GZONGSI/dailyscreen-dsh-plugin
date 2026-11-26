@@ -82,6 +82,8 @@ MAX_GROUPS = 200
 MAX_RULE_NOTE = 200
 MAX_REVIEW_LABEL = 60
 MAX_REVIEW_RANGE_DAYS = 400
+#: 一次复盘最多固定多少条已浏览结果；超过说明客户端把整页/整轮都塞进来了。
+MAX_REVIEW_RESULTS = 1000
 HITS_PAGE = 50
 MAX_HITS_PAGE = 200
 REVIEWS_PAGE = 20
@@ -102,6 +104,25 @@ DATA_UNKNOWN = "unknown"
 #: 一条评估的发布状态；新发布的同一 (rule_key, target_date) 会把旧发布标为 superseded。
 EVALUATION_PUBLISHED = "published"
 EVALUATION_SUPERSEDED = "superseded"
+
+#: 监控结果的固定身份：`评估ID:主体种类:主体ID`。复盘按它固定当次浏览到的结果，
+#: 之后补数或发布新版本都不改变读回内容。
+RESULT_ID_SEPARATOR = ":"
+
+
+def make_result_id(evaluation_id: str, subject_kind: str, subject_id: str) -> str:
+    return f"{evaluation_id}{RESULT_ID_SEPARATOR}{subject_kind}{RESULT_ID_SEPARATOR}{subject_id}"
+
+
+def parse_result_id(raw: str) -> tuple[str, str, str] | None:
+    """解析固定结果身份；格式不对返回 None（由存在性核对统一报 not-found）。"""
+    parts = raw.split(RESULT_ID_SEPARATOR)
+    if len(parts) != 3:
+        return None
+    evaluation_id, subject_kind, subject_id = parts
+    if not evaluation_id or subject_kind not in (SUBJECT_SECURITY, SUBJECT_GROUP) or not subject_id:
+        return None
+    return evaluation_id, subject_kind, subject_id
 
 
 def invalid(message: str) -> DomainError:
@@ -278,6 +299,26 @@ def normalize_review_label(raw: object) -> str:
     if len(label) > MAX_REVIEW_LABEL:
         raise invalid(f"label 不能超过 {MAX_REVIEW_LABEL} 个字符")
     return label
+
+
+def normalize_result_ids(raw: object) -> list[str]:
+    """复盘可选的结果 ID 列表：非空时才按显式结果固定，空数组表示沿用筛选回退。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise invalid("resultIds 必须是字符串数组")
+    ids: list[str] = []
+    for position, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise invalid(f"resultIds[{position}] 必须是字符串")
+        text = item.strip()
+        if not text:
+            raise invalid(f"resultIds[{position}] 不能为空")
+        if text not in ids:
+            ids.append(text)
+    if len(ids) > MAX_REVIEW_RESULTS:
+        raise invalid(f"resultIds 一次最多 {MAX_REVIEW_RESULTS} 项")
+    return ids
 
 
 def check_range(start: str, end: str) -> tuple[str, str]:

@@ -54,9 +54,11 @@ interface SecurityDetailProps {
     filters?: ScopeFilters | null
     groupId?: string | null
   }
+  /** 从这只证券进入周期复盘（预填证券筛选并切到监控页）；缺省时不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload, reference }: SecurityDetailProps): React.ReactElement {
+export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload, reference, onOpenMonitoringReview }: SecurityDetailProps): React.ReactElement {
   const dialog = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
   const notes = candidate.notes ?? []
@@ -96,6 +98,16 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
         </div>
       </header>
       <GroupStarSection candidate={candidate} busy={busy} onChanged={onReload} />
+      {onOpenMonitoringReview === undefined ? null : (
+        <div style={row}>
+          <button type="button" style={button(false)} disabled={busy}
+            title="按这只证券进入周期复盘：预填证券筛选并切到监控页的复盘子页"
+            onClick={() => onOpenMonitoringReview({ securityId: candidate.securityId })}>
+            周期复盘
+          </button>
+          <span style={note}>按这只证券查看已评估的监控命中；留存复盘时固定当时采用的结果。</span>
+        </div>
+      )}
       <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
       <MarketStats securityId={candidate.securityId} />
       <NoteSection

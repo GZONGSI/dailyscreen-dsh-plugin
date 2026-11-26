@@ -63,6 +63,8 @@ export interface CandidateWorkspaceProps {
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
   onGoImport: () => void
+  /** 从当前候选的个股详情进入周期复盘；缺省不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 /** 把候选队列已应用的条件映射成交付依据；契约没有的字段不臆造。 */
@@ -1239,6 +1241,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onObservationSubmit={submitObservation}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
+                onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             ) : queue?.ended ? (
               <section style={card} aria-label="本轮结束">
@@ -1297,6 +1300,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onObservationSubmit={submitObservation}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
+                onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             )
           ) : null}

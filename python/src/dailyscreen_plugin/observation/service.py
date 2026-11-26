@@ -443,33 +443,20 @@ class ObservationService:
                 raise stale(
                     f"观察组「{group['name']}」已变化，请重新读取后再设置星标"
                 )
-            before = store.set_star(
+            before, changed = _write_star(
                 conn,
-                security_id,
-                group_id,
+                security_id=security_id,
+                group_id=group_id,
                 starred=starred,
                 reason=reason,
-                changed_at=stamp,
+                actor_id=actor_id,
+                request_id=request_id,
+                acted_at=stamp,
             )
             if before is None:
                 raise DomainError(
                     protocol.ERR_NOT_FOUND,
                     f"股票不在观察组「{group['name']}」中：{security_id}；先加入观察再设置星标",
-                )
-            changed = before["starred"] != starred or (before["reason"] or "") != (reason or "")
-            if changed:
-                store.bump_group(conn, group_id, stamp)
-                store.record_star_event(
-                    conn,
-                    group_id=group_id,
-                    security_id=security_id,
-                    starred=starred,
-                    reason=reason,
-                    before_starred=before["starred"],
-                    before_reason=before["reason"],
-                    acted_at=stamp,
-                    actor_id=actor_id,
-                    request_id=request_id,
                 )
             updated = store.group(conn, group_id)
             result = {
@@ -563,30 +550,19 @@ class ObservationService:
                 # 「加入时选择加星」与星标命令走同一关系与前后值记录；已有关系的
                 # 星标变化同样推进组版本，迟到请求按原版本被识别。
                 for star_group_id in star_group_ids:
-                    before = store.set_star(
+                    before, changed = _write_star(
                         conn,
-                        candidate["securityId"],
-                        star_group_id,
+                        security_id=candidate["securityId"],
+                        group_id=star_group_id,
                         starred=True,
                         reason=star_reason,
-                        changed_at=stamp,
+                        actor_id=actor_id,
+                        request_id=request_id,
+                        acted_at=stamp,
                     )
                     if before is None:
                         continue
-                    if not before["starred"] or (before["reason"] or "") != (star_reason or ""):
-                        store.bump_group(conn, star_group_id, stamp)
-                        store.record_star_event(
-                            conn,
-                            group_id=star_group_id,
-                            security_id=candidate["securityId"],
-                            starred=True,
-                            reason=star_reason,
-                            before_starred=before["starred"],
-                            before_reason=before["reason"],
-                            acted_at=stamp,
-                            actor_id=actor_id,
-                            request_id=request_id,
-                        )
+                    if changed:
                         star_changes.append(
                             {
                                 "groupId": star_group_id,
@@ -739,6 +715,51 @@ class ObservationService:
             fingerprint=fingerprint,
             result=result,
         )
+
+
+def _write_star(
+    conn: sqlite3.Connection,
+    *,
+    security_id: str,
+    group_id: str,
+    starred: bool,
+    reason: str | None,
+    actor_id: str,
+    request_id: str,
+    acted_at: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """在已存在的观察关系上写星标；有变化时推进组版本并记录前后值。
+
+    `set_star` 与「加入观察时顺带加星」共用这一段，避免两处各写一份变更判定。
+    关系不存在时返回 (None, False)，由调用方决定是报错还是跳过。
+    """
+    before = store.set_star(
+        conn,
+        security_id,
+        group_id,
+        starred=starred,
+        reason=reason,
+        changed_at=acted_at,
+    )
+    if before is None:
+        return None, False
+    changed = before["starred"] != starred or (before["reason"] or "") != (reason or "")
+    if not changed:
+        return before, False
+    store.bump_group(conn, group_id, acted_at)
+    store.record_star_event(
+        conn,
+        group_id=group_id,
+        security_id=security_id,
+        starred=starred,
+        reason=reason,
+        before_starred=before["starred"],
+        before_reason=before["reason"],
+        acted_at=acted_at,
+        actor_id=actor_id,
+        request_id=request_id,
+    )
+    return before, True
 
 
 def _split_id(security_id: str) -> tuple[str, str]:

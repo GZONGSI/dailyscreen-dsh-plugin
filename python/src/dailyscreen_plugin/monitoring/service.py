@@ -33,6 +33,7 @@ from .models import (
     DATA_EVALUATED,
     DATA_INSUFFICIENT,
     DATA_UNKNOWN,
+    EVALUATION_SUPERSEDED,
     HITS_PAGE,
     MAX_HITS_PAGE,
     MAX_PENDING_DAYS,
@@ -43,12 +44,13 @@ from .models import (
     SUBJECT_GROUP,
     SUBJECT_SECURITY,
     check_range,
-    direction_text,
+    make_result_id,
     normalize_date,
     normalize_enabled,
     normalize_note,
     normalize_optional_date,
     normalize_params,
+    normalize_result_ids,
     normalize_review_filters,
     normalize_review_label,
     normalize_revision,
@@ -280,7 +282,8 @@ class MonitoringService:
             totals = _rule_totals(results, evaluations)
             no_matched = not hits
             insufficient = all(row["evaluated"] == 0 for row in totals)
-        hits.sort(key=lambda row: (row["viewedAt"] is not None, row["subjectId"]))
+        # 已浏览只补 viewedAt，不参与排序：看过一条提示不应改变它在列表里的位置。
+        hits.sort(key=lambda row: row["subjectId"])
         empty_reason = None
         if no_matched:
             empty_reason = "insufficient-coverage" if insufficient else "no-hits"
@@ -320,6 +323,9 @@ class MonitoringService:
                     matched_any = True
                     evidence.append(
                         {
+                            "resultId": make_result_id(
+                                evaluation["evaluationId"], subject_kind, subject_id
+                            ),
                             "ruleKey": evaluation["ruleKey"],
                             "ruleVersion": evaluation["ruleVersion"],
                             "evaluationId": evaluation["evaluationId"],
@@ -519,12 +525,9 @@ class MonitoringService:
                 target_dates=target_dates,
                 rule_keys=rule_keys,
                 now=now,
+                receipt=(request_id, actor_id, fingerprint),
             )
-            result = {"requestId": request_id, **run_result}
-            self._record(conn=None, request_id=request_id, actor_id=actor_id,
-                         fingerprint=fingerprint, command=COMMAND_RUN,
-                         result=result, now=now)
-            return result
+            return run_result
         finally:
             self._run_lock.release()
 
@@ -647,25 +650,31 @@ class MonitoringService:
         end_date = normalize_date(payload.get("endDate"), "endDate")
         start_date, end_date = check_range(start_date, end_date)
         filters = normalize_review_filters(payload)
+        result_ids = normalize_result_ids(payload.get("resultIds"))
         label = normalize_review_label(payload.get("label")) or f"{start_date} 至 {end_date} 复盘"
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
-            evaluations = store.evaluations_in_range(
-                conn, start=start_date, end=end_date, rule_key=filters["ruleKey"]
-            )
-            selected_evaluations: list[dict[str, Any]] = []
-            selected_results: list[dict[str, Any]] = []
-            for evaluation in evaluations:
-                results = store.results_for_evaluation(conn, evaluation["evaluationId"])
-                filtered = _filter_results(
-                    results,
-                    security_id=filters["securityId"],
-                    group_id=filters["groupId"],
+            if result_ids:
+                selected_evaluations, selected_results = _results_by_explicit_ids(
+                    conn, result_ids, start_date, end_date
                 )
-                if not filtered:
-                    continue
-                selected_evaluations.append(evaluation)
-                selected_results.extend(filtered)
+            else:
+                evaluations = store.evaluations_in_range(
+                    conn, start=start_date, end=end_date, rule_key=filters["ruleKey"]
+                )
+                selected_evaluations = []
+                selected_results = []
+                for evaluation in evaluations:
+                    results = store.results_for_evaluation(conn, evaluation["evaluationId"])
+                    filtered = _filter_results(
+                        results,
+                        security_id=filters["securityId"],
+                        group_id=filters["groupId"],
+                    )
+                    if not filtered:
+                        continue
+                    selected_evaluations.append(evaluation)
+                    selected_results.extend(filtered)
             matched = [row for row in selected_results if row["matched"]]
             summary = _review_summary(selected_evaluations, selected_results)
             if not matched and not selected_results:
@@ -725,7 +734,14 @@ class MonitoringService:
         rule_keys: list[str],
         now: datetime | None = None,
         conn: sqlite3.Connection | None = None,
+        receipt: tuple[str, str, str] | None = None,
     ) -> dict[str, Any]:
+        """跑一轮评估并结算运行状态。
+
+        正常评估路径把 `monitoring.run` 回执与 `finish_run` 放进同一个短事务：
+        回执写失败时整轮结算回滚，调用方重试只会读回已发布的结果。`no-data` /
+        `up-to-date` 没有业务写入，仍由 `run` 单独记录；后台到期检查不传 receipt。
+        """
         stamp = utc_stamp(now or self._clock())
         started = time.perf_counter()
         run_id = _new_id("monrun")
@@ -767,25 +783,27 @@ class MonitoringService:
                     evaluations.append(summary)
                     if summary["status"] == "published":
                         published_any = True
-        finally:
-            status = "success"
-            if failures:
-                status = "partial" if evaluations else "failed"
-            elif not published_any and evaluations:
-                status = "up-to-date"
-            message = _run_message(evaluations, failures)
-            finished = utc_stamp(self._clock() if now is None else now)
+        except BaseException:
+            # 未预料的异常：只把本轮按失败收尾，不写 monitoring.run 回执，让调用方重试。
             with self._tx(conn) as managed:
                 store.finish_run(
                     managed,
                     run_id,
-                    status=status,
-                    message=message,
-                    finished_at=finished,
+                    status="failed",
+                    message="评估未完成，按失败收尾。",
+                    finished_at=utc_stamp(self._clock() if now is None else now),
                     elapsed_ms=round((time.perf_counter() - started) * 1000),
                 )
+            raise
+        status = "success"
+        if failures:
+            status = "partial" if evaluations else "failed"
+        elif not published_any and evaluations:
+            status = "up-to-date"
+        message = _run_message(evaluations, failures)
+        finished = utc_stamp(self._clock() if now is None else now)
         if not evaluations and failures:
-            return {
+            result: dict[str, Any] = {
                 "status": "partial",
                 "targetDates": target_dates,
                 "runs": [
@@ -799,20 +817,37 @@ class MonitoringService:
                 ],
                 "nextStep": failures[0],
             }
-        return {
-            "status": "evaluated" if published_any else "up-to-date",
-            "targetDates": target_dates,
-            "runs": [
-                {
-                    "runId": run_id,
-                    "trigger": trigger,
-                    "status": "partial" if failures else "success",
-                    "targetDates": target_dates,
-                    "evaluations": evaluations,
-                }
-            ],
-            "nextStep": _run_next_step(published_any, failures, evaluations),
-        }
+        else:
+            result = {
+                "status": "evaluated" if published_any else "up-to-date",
+                "targetDates": target_dates,
+                "runs": [
+                    {
+                        "runId": run_id,
+                        "trigger": trigger,
+                        "status": "partial" if failures else "success",
+                        "targetDates": target_dates,
+                        "evaluations": evaluations,
+                    }
+                ],
+                "nextStep": _run_next_step(published_any, failures, evaluations),
+            }
+        if receipt is not None:
+            result = {"requestId": receipt[0], **result}
+        with self._tx(conn) as managed:
+            store.finish_run(
+                managed,
+                run_id,
+                status=status,
+                message=message,
+                finished_at=finished,
+                elapsed_ms=round((time.perf_counter() - started) * 1000),
+            )
+            if receipt is not None:
+                self._record_conn(
+                    managed, *receipt, COMMAND_RUN, result, now or self._clock()
+                )
+        return result
 
     def _evaluate_rule(
         self,
@@ -850,13 +885,16 @@ class MonitoringService:
             )
             names = self._security_names(managed)
             start = self._load_start(rule_key, target, r1_subjects)
-        if not scope_ids and not group_scopes:
-            return _skipped_summary(
-                rule_key,
-                config["version"],
-                target_date,
-                "当前没有可评估的对象范围（还没有导入候选、观察成员或行情）。",
+            window_start = (
+                _window_start_date(managed, target, int(config["params"]["window"]))
+                if rule_key == "R6"
+                else None
             )
+        # 空范围也发布空评估：评估日、空结果原因与待评估判断都以已发布事实为准，
+        # 否则同一交易日会被 `_due_dates/_pending_dates` 反复当成待评估。
+        # 取舍：范围后续出现（新候选、新组员）依赖行情更新、规则版本变化或显式
+        # targetDate 运行重新评估该日；这里不为空范围加轮询重算。
+        empty_scope = not scope_ids and not group_scopes
         view = self._market.read_monitoring_bars(
             scope_ids, start=start, end=target, conn=conn
         )
@@ -869,6 +907,7 @@ class MonitoringService:
             group_scopes=group_scopes,
             securities=securities,
             names=names,
+            window_start=window_start,
         )
         scope_digest, input_digest, interval = _evaluation_identity_parts(
             rule_key, scope, securities, target_date
@@ -883,9 +922,29 @@ class MonitoringService:
             }
         )
         summary = _outcome_summary(outcomes)
+        coverage = {
+            "targetDate": target_date,
+            "marketTargetDate": view.get("targetTradeDate"),
+            "calendarAvailable": view.get("calendarAvailable"),
+            "subjects": len(outcomes),
+            "evaluable": summary["evaluable"],
+            "insufficient": summary["insufficient"],
+            "unknown": summary["unknown"],
+        }
+        if empty_scope:
+            coverage["scopeNote"] = "没有可评估对象；已发布空评估并记为覆盖不足。"
         with self._tx(conn) as managed:
             existing = store.evaluation_by_identity(managed, identity)
             if existing is not None:
+                # 数据更正后又回退到旧输入：恢复旧评估为发布，同日新发布降级，
+                # 避免工作台继续展示按已不存在的更正数据算出的结果。
+                if existing["status"] == EVALUATION_SUPERSEDED:
+                    store.republish(
+                        managed,
+                        rule_key=rule_key,
+                        target_date=target_date,
+                        evaluation_id=existing["evaluationId"],
+                    )
                 return {
                     "ruleKey": rule_key,
                     "ruleVersion": config["version"],
@@ -912,15 +971,7 @@ class MonitoringService:
                 interval_start=interval["start"],
                 interval_end=interval["end"],
                 scope=scope,
-                coverage={
-                    "targetDate": target_date,
-                    "marketTargetDate": view.get("targetTradeDate"),
-                    "calendarAvailable": view.get("calendarAvailable"),
-                    "subjects": len(outcomes),
-                    "evaluable": summary["evaluable"],
-                    "insufficient": summary["insufficient"],
-                    "unknown": summary["unknown"],
-                },
+                coverage=coverage,
                 summary=summary,
                 created_at=stamp,
             )
@@ -981,6 +1032,7 @@ class MonitoringService:
         group_scopes: list[dict[str, Any]],
         securities: dict[str, Any],
         names: dict[str, str],
+        window_start: date | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         target = date.fromisoformat(target_date)
         params = config["params"]
@@ -1017,6 +1069,8 @@ class MonitoringService:
                     group_name=group["name"],
                     members=members,
                     params=params,
+                    window_start=window_start,
+                    window_end=target,
                 )
                 outcomes.append(_outcome(SUBJECT_GROUP, group["groupId"], result))
                 groups_scope.append(
@@ -1150,27 +1204,9 @@ class MonitoringService:
             latest = _latest_market_date(managed)
             if latest is None:
                 return []
-            trade_days = [row.isoformat() for row in market_store.trade_dates(managed)]
-            rules = [row for row in store.rules(managed) if row["enabled"]]
-            enabled = [row["ruleKey"] for row in rules]
-            if not enabled:
+            due = _pending_trade_days(managed, latest, pending_days)
+            if due is None:
                 return []
-            versions = {row["ruleKey"]: row["version"] for row in rules}
-            due: list[str] = []
-            candidates = [day for day in trade_days if day <= latest][-pending_days:]
-            for day in candidates:
-                published = {
-                    row["ruleKey"]: row for row in store.published_for_date(managed, day)
-                }
-                if any(rule_key not in published for rule_key in enabled):
-                    due.append(day)
-                    continue
-                # 最新交易日上，规则版本调整后应使用新版本重新评估；历史日期不追溯。
-                if day == latest and any(
-                    published[rule_key]["ruleVersion"] != versions[rule_key]
-                    for rule_key in enabled
-                ):
-                    due.append(day)
             # 数据补数或更正后：同一评估日的最新数据签名不同，重新评估最近一日，
             # 新结果归入原评估交易日并把旧发布标为 superseded。
             if latest not in due:
@@ -1183,21 +1219,7 @@ class MonitoringService:
     def _pending_dates(self, conn: sqlite3.Connection, latest: str | None) -> list[str]:
         if latest is None:
             return []
-        trade_days = [row.isoformat() for row in market_store.trade_dates(conn)]
-        rules = [row for row in store.rules(conn) if row["enabled"]]
-        enabled = [row["ruleKey"] for row in rules]
-        versions = {row["ruleKey"]: row["version"] for row in rules}
-        pending = []
-        for day in [item for item in trade_days if item <= latest][-MAX_PENDING_DAYS:]:
-            published = {row["ruleKey"]: row for row in store.published_for_date(conn, day)}
-            if any(rule_key not in published for rule_key in enabled):
-                pending.append(day)
-            elif day == latest and any(
-                published[rule_key]["ruleVersion"] != versions[rule_key]
-                for rule_key in enabled
-            ):
-                pending.append(day)
-        return pending
+        return _pending_trade_days(conn, latest, MAX_PENDING_DAYS) or []
 
     def _check_trade_date(self, target_date: str) -> None:
         with self._storage.transaction(read_only=True) as conn:
@@ -1214,9 +1236,6 @@ class MonitoringService:
     def _latest_market_date(self) -> str | None:
         with self._storage.transaction(read_only=True) as conn:
             return _latest_market_date(conn)
-
-    def _market_signature(self) -> str | None:
-        return self._market_signature_using(None)
 
     def _market_signature_using(self, conn: sqlite3.Connection | None) -> str | None:
         with self._tx(conn, read_only=True) as managed:
@@ -1288,9 +1307,45 @@ class MonitoringService:
 # --- 纯函数辅助 -----------------------------------------------------------
 
 
+def _pending_trade_days(
+    conn: sqlite3.Connection, latest: str, limit: int
+) -> list[str] | None:
+    """最近 limit 个交易日里尚未按当前规则版本完整发布的日期。
+
+    没有任何启用规则时返回 None：调用方据此区分「无需评估」与「已全部评估」。
+    """
+    trade_days = [row.isoformat() for row in market_store.trade_dates(conn)]
+    rules = [row for row in store.rules(conn) if row["enabled"]]
+    if not rules:
+        return None
+    enabled = [row["ruleKey"] for row in rules]
+    versions = {row["ruleKey"]: row["version"] for row in rules}
+    pending: list[str] = []
+    for day in [item for item in trade_days if item <= latest][-limit:]:
+        published = {row["ruleKey"]: row for row in store.published_for_date(conn, day)}
+        if any(rule_key not in published for rule_key in enabled):
+            pending.append(day)
+            continue
+        # 最新交易日上，规则版本调整后应使用新版本重新评估；历史日期不追溯。
+        if day == latest and any(
+            published[rule_key]["ruleVersion"] != versions[rule_key]
+            for rule_key in enabled
+        ):
+            pending.append(day)
+    return pending
+
+
 def _latest_market_date(conn: sqlite3.Connection) -> str | None:
     row = conn.execute("SELECT MAX(latest_date) AS latest FROM market_series").fetchone()
     return None if row is None or row["latest"] is None else str(row["latest"])
+
+
+def _window_start_date(conn: sqlite3.Connection, target: date, window: int) -> date | None:
+    """评估日之前第 window+1 个交易日；日历不足以确定时返回 None。"""
+    days = market_store.trade_dates(conn, end=target)
+    if len(days) < window + 1:
+        return None
+    return days[-window - 1]
 
 
 def _rules_with_versions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1373,10 +1428,11 @@ def _evaluation_identity_parts(
         if bars:
             first_dates.append(bars[0].trade_date.isoformat())
             latest_dates.append(bars[-1].trade_date.isoformat())
+        # 身份只取规则实际使用的日线内容，不取序列版本号：数据更正后又回退到
+        # 同一批日线时，重新评估应命中旧身份并恢复旧发布，而不是再发一版。
         parts.append(
             {
                 "securityId": security_id,
-                "seriesVersion": entry.get("seriesVersion"),
                 "bars": _bars_digest(bars),
             }
         )
@@ -1386,6 +1442,48 @@ def _evaluation_identity_parts(
         "end": max(latest_dates) if latest_dates else None,
     }
     return scope_digest, input_digest, interval
+
+
+def _results_by_explicit_ids(
+    conn: sqlite3.Connection, result_ids: list[str], start_date: str, end_date: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """按显式结果 ID 反推本次固定的评估与结果；越界或非命中明确报错。
+
+    结果 ID 来自浏览时读到的命中依据；之后同日发布了新评估也不影响旧结果，
+    复盘固定的正是用户当时看到的那些行。
+    """
+    rows = {row["resultId"]: row for row in store.results_by_ids(conn, result_ids)}
+    missing = [result_id for result_id in result_ids if result_id not in rows]
+    if missing:
+        raise DomainError(
+            protocol.ERR_NOT_FOUND,
+            f"没有监控结果：{missing[0]}；请重新浏览命中结果后再留存。",
+        )
+    selected = [rows[result_id] for result_id in result_ids]
+    for row in selected:
+        if not start_date <= row["targetDate"] <= end_date:
+            raise DomainError(
+                protocol.ERR_INVALID_INPUT,
+                f"结果 {row['resultId']} 的评估日 {row['targetDate']} 不在所选范围内",
+            )
+        if not row["matched"]:
+            raise DomainError(
+                protocol.ERR_INVALID_INPUT,
+                f"结果 {row['resultId']} 不是命中结果，不能留存",
+            )
+    evaluations = list(
+        {
+            row["evaluationId"]: {
+                "ruleKey": row["ruleKey"],
+                "ruleVersion": row["ruleVersion"],
+                "evaluationId": row["evaluationId"],
+                "targetDate": row["targetDate"],
+                "summary": {},
+            }
+            for row in selected
+        }.values()
+    )
+    return evaluations, selected
 
 
 def _merge_hits(
@@ -1434,6 +1532,7 @@ def _merge_hits(
         rule_key = evaluation.get("ruleKey")
         entry["evidence"].append(
             {
+                "resultId": make_result_id(row["evaluationId"], subject_kind, subject),
                 "ruleKey": rule_key,
                 "ruleVersion": evaluation.get("ruleVersion"),
                 "evaluationId": row["evaluationId"],
@@ -1659,7 +1758,3 @@ def _run_next_step(
     if not published:
         return "相同规则依据已经评估过，直接读回已有结果。"
     return "新结果已归入对应评估交易日；工作台按最新有效结果展示。"
-
-
-def _skipped_direction(direction: str | None) -> str:
-    return direction_text(direction)

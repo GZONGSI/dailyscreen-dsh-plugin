@@ -407,6 +407,25 @@ class StorageTest(unittest.TestCase):
             ("", "[]", "[]"),
         )
 
+    def test_v18_duplicate_star_columns_are_tolerated_on_replay(self) -> None:
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        with storage.transaction() as conn:
+            conn.execute("UPDATE schema_meta SET version = 17")
+        # v18 的两个星标列已经存在：回退版本号重放只跳过这两条 ALTER。
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+
+    def test_migration_does_not_swallow_other_duplicate_columns(self) -> None:
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        with storage.transaction() as conn:
+            conn.execute("UPDATE schema_meta SET version = 1")
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            storage.migrate()
+        self.assertIn("duplicate column name", str(caught.exception))
+
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

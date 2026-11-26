@@ -237,6 +237,7 @@ test('POST /monitoring/* 用 WEB_ACTOR 执行固定命令名并去掉请求体�
         ruleKey: 'R1',
         enabled: true,
         params: { window: 10 },
+        scope: { groupIds: ['group-a', 'group-b'] },
         expectedVersion: 1,
         note: '试算',
       },
@@ -250,6 +251,7 @@ test('POST /monitoring/* 用 WEB_ACTOR 执行固定命令名并去掉请求体�
         endDate: '2026-09-30',
         ruleKey: null,
         label: '九月复盘',
+        resultIds: ['monresult-1', 'monresult-2'],
       },
     },
     {
@@ -291,6 +293,39 @@ test('POST /monitoring/* 用 WEB_ACTOR 执行固定命令名并去掉请求体�
     const { requestId: _requestId, ...expectedInput } = item.body
     assert.deepEqual(parsed.command.input, expectedInput)
   }
+})
+
+test('POST /monitoring/rule/update 透传 R6 scope，review/save 透传固定结果 ID', async () => {
+  executions.length = 0
+  const rule = await post('/monitoring/rule/update', {
+    requestId: 'req-scope-1',
+    ruleKey: 'R6',
+    enabled: true,
+    scope: { groupIds: ['group-a', 'group-b'] },
+    expectedVersion: 3,
+  })
+  assert.equal(rule.status, 200)
+  const ruleSent = executions.at(-1)?.body as { command: { input?: JsonObject } }
+  assert.deepEqual(ruleSent.command.input, {
+    ruleKey: 'R6',
+    enabled: true,
+    scope: { groupIds: ['group-a', 'group-b'] },
+    expectedVersion: 3,
+  })
+
+  executions.length = 0
+  const resultIds = ['monresult-1', 'monresult-2', 'monresult-1']
+  const review = await post('/monitoring/review/save', {
+    requestId: 'req-ids-1',
+    startDate: '2026-09-01',
+    endDate: '2026-09-30',
+    ruleKey: null,
+    resultIds,
+  })
+  assert.equal(review.status, 200)
+  const reviewSent = executions.at(-1)?.body as { command: { input?: JsonObject } }
+  // 路由只透传，去重由客户端在浏览结果上完成。
+  assert.deepEqual(reviewSent.command.input?.resultIds, resultIds)
 })
 
 test('POST /monitoring/* 缺少 requestId 时拒绝且不进入 Core', async () => {

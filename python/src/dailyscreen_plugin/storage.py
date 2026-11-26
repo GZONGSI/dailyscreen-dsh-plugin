@@ -937,6 +937,14 @@ _SCHEMA_V18 = (
     " ON monitor_review_results (evaluation_id)",
 )
 
+#: 回退版本号重放 v18 时只允许忽略这两个已知重复列；其它表的重复列错误必须暴露。
+_V18_DUPLICATE_COLUMNS = frozenset(
+    {
+        "ALTER TABLE observation_memberships ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE observation_memberships ADD COLUMN star_reason TEXT",
+    }
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -1057,9 +1065,12 @@ class Storage:
                     try:
                         conn.execute(statement)
                     except sqlite3.OperationalError as error:
-                        # 测试与恢复会从新库回退版本号重放迁移；已经存在的列不再重复添加。
-                        if "duplicate column name" in str(error) and statement.lstrip().upper().startswith(
-                            "ALTER TABLE"
+                        # 测试与恢复会从新库回退版本号重放迁移；只有 v18 的两个星标列
+                        # 已经存在时可以跳过，其他重复列/表错误照常暴露。
+                        if (
+                            target == 18
+                            and statement in _V18_DUPLICATE_COLUMNS
+                            and "duplicate column name" in str(error)
                         ):
                             continue
                         raise

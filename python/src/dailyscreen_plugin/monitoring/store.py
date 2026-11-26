@@ -22,6 +22,8 @@ from .models import (
     EVALUATION_PUBLISHED,
     EVALUATION_SUPERSEDED,
     RULE_KEYS,
+    make_result_id,
+    parse_result_id,
 )
 
 
@@ -209,22 +211,10 @@ def finish_run(
     )
 
 
-def run_row(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
-    row = conn.execute("SELECT * FROM monitor_runs WHERE run_id = ?", (run_id,)).fetchone()
-    return None if row is None else _run_view(row)
-
-
 def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT * FROM monitor_runs WHERE finished_at IS NOT NULL"
         " ORDER BY finished_at DESC, rowid DESC LIMIT 1"
-    ).fetchone()
-    return None if row is None else _run_view(row)
-
-
-def active_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT * FROM monitor_runs WHERE finished_at IS NULL ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
     return None if row is None else _run_view(row)
 
@@ -259,15 +249,6 @@ def _run_view(row: sqlite3.Row) -> dict[str, Any]:
 def evaluation_by_identity(conn: sqlite3.Connection, identity: str) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT * FROM monitor_evaluations WHERE identity = ?", (identity,)
-    ).fetchone()
-    return None if row is None else _evaluation_view(row)
-
-
-def latest_published(conn: sqlite3.Connection, rule_key: str, target_date: str) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT * FROM monitor_evaluations WHERE rule_key = ? AND target_date = ?"
-        " AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (rule_key, target_date, EVALUATION_PUBLISHED),
     ).fetchone()
     return None if row is None else _evaluation_view(row)
 
@@ -371,6 +352,24 @@ def supersede_previous(
     )
 
 
+def republish(
+    conn: sqlite3.Connection, *, rule_key: str, target_date: str, evaluation_id: str
+) -> None:
+    """恢复一条被取代的评估为发布，并把同日其它发布降级。
+
+    数据更正后回退到旧输入时，同一身份会再次命中旧评估；若不复原，工作台会继续
+    展示按已不存在的更正数据算出的新发布。
+    """
+    supersede_previous(
+        conn, rule_key=rule_key, target_date=target_date, new_id=evaluation_id
+    )
+    conn.execute(
+        "UPDATE monitor_evaluations SET status = ?, superseded_by = NULL"
+        " WHERE evaluation_id = ?",
+        (EVALUATION_PUBLISHED, evaluation_id),
+    )
+
+
 def insert_result(
     conn: sqlite3.Connection,
     *,
@@ -435,6 +434,42 @@ def results_for_evaluations(
             "ruleKey": row["rule_key"],
             "ruleVersion": int(row["rule_version"]),
             "targetDate": row["target_date"],
+        }
+        for row in rows
+    ]
+
+
+def results_by_ids(conn: sqlite3.Connection, result_ids: list[str]) -> list[dict[str, Any]]:
+    """按固定结果身份读回结果行及所属评估的规则、版本与评估日。
+
+    不按评估状态过滤：浏览后同日发布了新结果，旧结果仍可按原 ID 留存。
+    """
+    parsed = [item for item in (parse_result_id(text) for text in result_ids) if item is not None]
+    rows: list[sqlite3.Row] = []
+    for start in range(0, len(parsed), 200):
+        chunk = parsed[start : start + 200]
+        marks = ",".join("(?, ?, ?)" for _ in chunk)
+        params = [value for triple in chunk for value in triple]
+        rows.extend(
+            conn.execute(
+                "SELECT r.*, e.rule_key, e.rule_version, e.target_date,"
+                " e.status AS evaluation_status"
+                " FROM monitor_results r JOIN monitor_evaluations e"
+                " ON e.evaluation_id = r.evaluation_id"
+                f" WHERE (r.evaluation_id, r.subject_kind, r.subject_id) IN ({marks})",
+                params,
+            ).fetchall()
+        )
+    return [
+        {
+            **_result_view(row),
+            "resultId": make_result_id(
+                row["evaluation_id"], row["subject_kind"], row["subject_id"]
+            ),
+            "ruleKey": row["rule_key"],
+            "ruleVersion": int(row["rule_version"]),
+            "targetDate": row["target_date"],
+            "evaluationStatus": row["evaluation_status"],
         }
         for row in rows
     ]

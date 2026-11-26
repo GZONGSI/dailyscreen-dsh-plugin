@@ -143,13 +143,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
-  // 业务事实回读只刷新页面数据，不推进人工浏览位置。
+  // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
+  // 信号：触发点只推进与本次变化相关的区域，不再无差别三连推（见下方 bumpFactsForTab）。
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
   /**
-   * 监控事实单独一个回读信号：它来自 `monitoring` 的发布/评估状态，而不是观察关系。
-   * 与候选/观察共用同一组触发点（可见性、行情发布、协作回执、原生 turn），
-   * 但不让监控页随着无关的观察列表变化重复读取。
+   * 监控事实的回读信号：当前页签是监控时，由可见性、行情发布、协作回执与原生 turn
+   * 推进；监控页每次进入页签也会自行读取运行状态、规则与当前提示，因此不再单独
+   * 轮询“发布状态”，也没有独立于其它区域的三连推。
    */
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
@@ -178,6 +179,17 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   /** 从监控提示打开候选后仍未确认的定位；失败时保留 requestId 供核对。 */
   const [monitorOpenPending, setMonitorOpenPending] = React.useState<{ securityId: string; requestId: string } | null>(null)
   const [monitorOpenError, setMonitorOpenError] = React.useState<string | null>(null)
+  /**
+   * 从个股详情/观察组进入周期复盘的预填。
+   *
+   * `nonce` 每次显式进入都递增，让“同一只证券/同一个组再次进入”也重新应用并切到
+   * 复盘页；工作台只传预填身份，不伪造任何浏览位置。
+   */
+  const [monitoringPrefill, setMonitoringPrefill] = React.useState<{
+    securityId?: string
+    groupId?: string
+    nonce: number
+  } | null>(null)
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
@@ -207,6 +219,23 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     saveSurfacePreference('tab', next, surface)
   }
 
+  /** 只推进候选事实：导入/归类等候选动作。 */
+  const bumpCandidateFacts = (): void => setCandidateFacts((value) => value + 1)
+  /** 只推进观察事实：观察关系与组内星标。 */
+  const bumpObservationFacts = (): void => setObservationFacts((value) => value + 1)
+  /** 只推进监控事实：监控运行、规则版本与提示浏览/已读。 */
+  const bumpMonitoringFacts = (): void => setMonitoringFacts((value) => value + 1)
+  /**
+   * 无法细分到具体业务对象的信号（可见性、行情发布、协作回执、原生 turn）只回读
+   * 当前可见区域；其它页签在切换时按 `active` 自行回读，不在这里无差别三连推。
+   * 候选与成果共用候选事实；导入页不维护业务列表，不推任何计数。
+   */
+  const bumpFactsForTab = (current: Tab): void => {
+    if (current === 'queue' || current === 'research') bumpCandidateFacts()
+    else if (current === 'observation') bumpObservationFacts()
+    else if (current === 'monitoring') bumpMonitoringFacts()
+  }
+
   const closeSearch = (restoreFocus = false): void => {
     if (pendingOpen !== null || searching) return
     setSearch(null)
@@ -229,15 +258,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 固定输入完成后可从统计入口直接切到成果页；事件只做导航，不推进任何业务位置。
   React.useEffect(() => subscribeResearchOpen(() => setTab('research')), [])
 
-  // 窗口重新可见（窗口 focus / visibilitychange）时各回读一次事实，不恢复 UI 轮询。
+  // 窗口重新可见（窗口 focus / visibilitychange）时回读当前区域的事实，不恢复 UI 轮询。
   React.useEffect(() => {
     const refreshIfVisible = (): void => {
       if (document.visibilityState !== 'visible') return
       // 宿主把工作台切走后可能只是隐藏而不卸载；隐藏时不再打扰 Host。
       if (workbench.current === null || workbench.current.offsetParent === null) return
-      setCandidateFacts((value) => value + 1)
-      setObservationFacts((value) => value + 1)
-      setMonitoringFacts((value) => value + 1)
+      bumpFactsForTab(tab)
       void refreshContextIssues()
     }
     window.addEventListener('focus', refreshIfVisible)
@@ -246,9 +273,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       window.removeEventListener('focus', refreshIfVisible)
       document.removeEventListener('visibilitychange', refreshIfVisible)
     }
-  }, [refreshContextIssues])
+  }, [tab, refreshContextIssues])
 
-  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读候选/观察/成果。
+  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读当前区域
+  // （行情发布也会唤醒监控评估，所以监控页可见时按同一信号回读）。
   React.useEffect(() => {
     let baseline: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
@@ -268,9 +296,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         }
         if (signature === baseline) return
         baseline = signature
-        setCandidateFacts((value) => value + 1)
-        setObservationFacts((value) => value + 1)
-        setMonitoringFacts((value) => value + 1)
+        bumpFactsForTab(tab)
       } catch {
         // 行情回读是可选增强：失败静默，等下一轮或下次可见时再试。
       }
@@ -305,10 +331,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       stopTimer()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [tab])
 
   // 其他会话的 Agent 写入不会给本工作台 turn 信号：在相关页签可见时每 20s 只比较
-  // 协作事实签名（回执数量/最新回执、冲突与在途数量），变化才回读候选/观察事实。
+  // 协作事实签名（回执数量/最新回执、冲突与在途数量），变化才回读当前区域。
   // 轮询不驱动任何界面状态，也不移动人工浏览位置。
   React.useEffect(() => {
     if (!COLLAB_FACT_TABS.includes(tab)) return undefined
@@ -330,9 +356,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         }
         if (signature === baseline) return
         baseline = signature
-        setCandidateFacts((value) => value + 1)
-        setObservationFacts((value) => value + 1)
-        setMonitoringFacts((value) => value + 1)
+        // 回执无法分辨影响区域：只回读当前可见区域，其它区域切换页签时自行回读。
+        bumpFactsForTab(tab)
         void refreshContextIssues()
       } catch {
         // 协作回读是可选增强：失败静默，等下一轮或下次可见时再试。
@@ -370,16 +395,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }, [tab, refreshContextIssues])
 
-  // 会话面的原生 turn 结束后由 tab Body 递增 turnSignal：回读一次业务事实。
+  // 会话面的原生 turn 结束后由 tab Body 递增 turnSignal：回读当前区域一次。
   React.useEffect(() => {
     const next = props.turnSignal ?? 0
     if (next === turnSeen.current) return
     turnSeen.current = next
-    setCandidateFacts((value) => value + 1)
-    setObservationFacts((value) => value + 1)
-    setMonitoringFacts((value) => value + 1)
+    bumpFactsForTab(tab)
     void refreshContextIssues()
-  }, [props.turnSignal, refreshContextIssues])
+  }, [props.turnSignal, tab, refreshContextIssues])
 
   // 右栏宽度由宿主决定：用容器宽度而不是视口宽度收紧间距。
   React.useEffect(() => {
@@ -427,10 +450,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     void refreshStatus()
   }, [refreshStatus])
 
+  /** 显式「刷新工作台事实」：用户主动要求，全部区域各回读一次。 */
   const refreshFacts = (): void => {
-    setCandidateFacts((value) => value + 1)
-    setObservationFacts((value) => value + 1)
-    setMonitoringFacts((value) => value + 1)
+    bumpCandidateFacts()
+    bumpObservationFacts()
+    bumpMonitoringFacts()
   }
 
   const onStartAnalysis = async (): Promise<void> => {
@@ -590,6 +614,19 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         setMonitorOpenError('没有拿到打开候选的确定结果；可用原请求核对，不会重复移动。')
       }
     }
+  }
+
+  /**
+   * 从个股详情/观察组进入周期复盘：记录预填身份并切到监控页签。
+   * 预填只带对象身份，日期范围沿用监控页默认值；真正浏览结果仍由用户显式发起。
+   */
+  const openMonitoringReview = (input: { securityId?: string; groupId?: string }): void => {
+    setMonitoringPrefill((current) => ({
+      ...(input.securityId === undefined ? {} : { securityId: input.securityId }),
+      ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+      nonce: (current?.nonce ?? 0) + 1,
+    }))
+    setTab('monitoring')
   }
 
   const ready = status?.ready === true
@@ -762,6 +799,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             refreshToken={candidateEpoch}
             factsToken={candidateFacts}
             onGoImport={() => setTab('import')}
+            onOpenMonitoringReview={(input) => openMonitoringReview(input)}
           />
         </WorkspacePage>
         <WorkspacePage name="observation" active={tab === 'observation'}>
@@ -769,6 +807,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             active={tab === 'observation'}
             refreshToken={observationEpoch}
             factsToken={observationFacts}
+            onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             onOpenCandidate={() => {
               setTab('queue')
               setCandidateEpoch((value) => value + 1)
@@ -779,6 +818,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <MonitoringWorkspace
             active={tab === 'monitoring'}
             factsToken={monitoringFacts}
+            initialSecurityId={monitoringPrefill?.securityId}
+            initialGroupId={monitoringPrefill?.groupId}
+            initialNonce={monitoringPrefill?.nonce}
             onOpenCandidate={(securityId) => void openCandidateFromMonitoring(securityId)}
           />
         </WorkspacePage>
@@ -871,9 +913,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             setPendingConflictId(null)
           }}
           onChanged={() => {
-            setCandidateFacts((value) => value + 1)
-            setObservationFacts((value) => value + 1)
-            setMonitoringFacts((value) => value + 1)
+            // 面板动作可能来自人工或 Agent，无法细分对象；只回读当前可见区域。
+            bumpFactsForTab(tab)
           }}
         />
       </div>

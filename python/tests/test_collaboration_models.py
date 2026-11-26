@@ -153,6 +153,38 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(models.scope_kind_text({"kind": "observation-group"}), "观察组")
         self.assertEqual(models.scope_kind_text({"kind": "securities"}), "候选/观察列表")
 
+    def test_monitoring_scope_allows_zero_securities_and_explains_rule_update(self) -> None:
+        scope = models.normalize_scope(
+            {
+                "kind": "monitoring",
+                "label": "监控规则管理",
+                "securities": [],
+                "filters": None,
+                "groupId": None,
+            }
+        )
+        self.assertEqual(scope["securities"], [])
+        reference = models.normalize_reference(
+            {
+                "source": "monitoring-rules",
+                "applied": None,
+                "securityCount": 0,
+                "securities": [],
+            },
+            scope,
+        )
+        self.assertIn("monitoring-rules", models.DELIVERY_SOURCES)
+        self.assertEqual(reference["source"], "monitoring-rules")
+        self.assertEqual(models.describe_scope(scope), "监控规则 · 监控规则管理（不限定证券）")
+        draft = models.build_delivery_draft(
+            "监控规则管理", scope, "dsi_0123456789abcdef", reference
+        )
+        self.assertIn("范围：监控规则（不限定证券）", draft)
+        self.assertIn('dailyscreen_monitor action="rule.update"', draft)
+        self.assertIn("读取规则或评估状态用", draft)
+        self.assertNotIn("证券：", draft)
+        self.assertNotIn("0 只", draft)
+
 
 class WriteObjectsTest(unittest.TestCase):
     def test_objects_are_typed_deduplicated_and_bounded(self) -> None:
@@ -253,10 +285,20 @@ class DraftTest(unittest.TestCase):
         source = COLLABORATION_TS.read_text(encoding="utf-8")
         self.assertIn("export const DELIVERY_DRAFT_HEADLINE = 'DailyScreen 委派'", source)
         self.assertIn("输入依据 ${token}", source)
-        self.assertIn("范围：${rangeKindText(scope, reference)}（${scope.securities.length} 只）", source)
+        self.assertIn("范围：${rangeKindText(scope, reference)}（${countText}）", source)
+        self.assertIn(
+            "const countText = scope.kind === 'monitoring' ? '不限定证券'"
+            " : `${scope.securities.length} 只`",
+            source,
+        )
         self.assertIn("已应用条件：${applied}", source)
         self.assertIn("证券：${text}", source)
         self.assertIn("等（完整列表用 dailyscreen_read kind=scope 读取）", source)
+        self.assertIn(
+            '规则调整请用 dailyscreen_monitor action="rule.update"；'
+            '读取规则或评估状态用 action="rules"/"status"。',
+            source,
+        )
         self.assertIn(
             "请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；", source
         )
@@ -264,6 +306,7 @@ class DraftTest(unittest.TestCase):
         self.assertIn("个股详情", source)
         self.assertIn("观察组", source)
         self.assertIn("候选/观察列表", source)
+        self.assertIn("监控规则（不限定证券）", source)
         # 研究交付的固定依据行与普通证券交付共用同一实现。
         self.assertIn("固定输入：${reference.snapshot.snapshotId}${suffix}", source)
         self.assertIn("成果：${artifact.artifactId} 第 ${artifact.version} 版", source)

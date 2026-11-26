@@ -221,6 +221,8 @@ export type DeliverySource =
   | 'observation-list'
   | 'research-snapshot'
   | 'artifact'
+  /** 监控规则页的规则调整委派：范围是规则管理，不带证券。 */
+  | 'monitoring-rules'
 
 /** 选区对象种类；与 `research.selection` 的 objectKind 同形。 */
 export type SelectionObjectKind = 'chart' | 'claim' | 'row'
@@ -693,6 +695,8 @@ export interface DailyscreenMonitorArgs {
   subjectId?: string
   ruleKeys?: string[]
   params?: Record<string, unknown>
+  /** rule.update 的作用范围；R6 用 `{ groupIds }`，空数组表示全部观察组。 */
+  scope?: Record<string, unknown>
   enabled?: boolean
   expectedVersion?: number
   note?: string
@@ -804,7 +808,7 @@ export type CollaborationErrorCode =
 function scopeKindText(scope: CollaborationScope): string {
   if (scope.kind === 'security') return '个股详情'
   if (scope.kind === 'observation-group') return '观察组'
-  if (scope.kind === 'monitoring') return '监控规则管理'
+  if (scope.kind === 'monitoring') return '监控规则'
   return '候选/观察列表'
 }
 
@@ -886,7 +890,9 @@ export function buildDeliveryDraft(
   const lines: string[] = []
   lines.push(`${DELIVERY_DRAFT_HEADLINE} · ${label}`)
   lines.push(`输入依据 ${token}`)
-  lines.push(`范围：${rangeKindText(scope, reference)}（${scope.securities.length} 只）`)
+  // 规则管理委派不带证券：不要把“0 只”写成范围，改为说明不限定证券。
+  const countText = scope.kind === 'monitoring' ? '不限定证券' : `${scope.securities.length} 只`
+  lines.push(`范围：${rangeKindText(scope, reference)}（${countText}）`)
   const applied = filtersText(scope.filters)
   if (applied !== null) lines.push(`已应用条件：${applied}`)
   lines.push(...deliveryReferenceLines(reference))
@@ -895,6 +901,9 @@ export function buildDeliveryDraft(
     const text = listed.map(item => `${item.code} ${item.name}`).join('、')
     const more = scope.securities.length > listed.length
     lines.push(`证券：${text}${more ? ` 等（完整列表用 dailyscreen_read kind=scope 读取）` : ''}`)
+  }
+  if (scope.kind === 'monitoring') {
+    lines.push('规则调整请用 dailyscreen_monitor action="rule.update"；读取规则或评估状态用 action="rules"/"status"。')
   }
   lines.push(
     '请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；'
@@ -912,5 +921,11 @@ export function deliveryTokens(text: string): string[] {
 
 /** 工作台与工具共用的范围摘要，避免两个入口对同一范围说法不一致。 */
 export function describeScope(scope: CollaborationScope): string {
+  // 规则管理范围没有证券，不把“0 只”当成范围大小展示。
+  if (scope.kind === 'monitoring') {
+    return scope.label === '监控规则'
+      ? '监控规则（不限定证券）'
+      : `监控规则 · ${scope.label}（不限定证券）`
+  }
   return `${scopeKindText(scope)} · ${scope.label} · ${scope.securities.length} 只`
 }

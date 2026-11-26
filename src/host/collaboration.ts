@@ -1241,22 +1241,68 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
     if (action === 'status' || action === 'rules') {
+      // 规则与运行状态不受证券范围限制：有固定输入即可读。
       await this.#contextOf(exec)
       const kind = action === 'status' ? 'monitoring.status' : 'monitoring.rules'
       return this.#core.read(kind, {}) as unknown as Record<string, unknown>
     }
     if (action === 'hits') {
-      await this.#contextOf(exec)
-      return this.#core.read('monitoring.hits', {
+      const scope = await this.#monitorHitScope(exec)
+      // 只读本次输入固定的证券/观察组范围；规则管理委派没有证券，不能读全天命中。
+      if (scope.allowed.size === 0 && scope.groupId === null) {
+        return {
+          date: args.date ?? null,
+          dates: [],
+          hits: [],
+          total: 0,
+          offset: 0,
+          limit: 50,
+          totals: { subjects: 0, rules: [] },
+          emptyReason: null,
+          scope: { securityIds: [], groupId: null },
+          nextStep: '本次输入只固定了监控规则管理范围，没有证券；只能读取规则或状态。要查看提示，请从工作台按证券或观察组重新交付。',
+        }
+      }
+      if (args.securityId !== undefined && !scope.allowed.has(args.securityId)) {
+        throw new CollaborationToolFailure(
+          'out-of-scope',
+          `${args.securityId} 不在本次输入固定的证券范围内`,
+          '只读取本次输入固定的对象；需要范围外的证券时，请用户从工作台重新交付',
+        )
+      }
+      if (args.groupId !== undefined && args.groupId !== scope.groupId) {
+        throw new CollaborationToolFailure(
+          'out-of-scope',
+          `观察组 ${args.groupId} 不在本次输入固定的范围内`,
+          '只读取本次输入固定的观察组；需要范围外的组时，请用户从工作台重新交付',
+        )
+      }
+      const raw = await this.#core.read('monitoring.hits', {
         ...(args.date === undefined ? {} : { date: args.date }),
         ...(args.ruleKey === undefined ? {} : { ruleKey: args.ruleKey }),
         ...(args.securityId === undefined ? {} : { securityId: args.securityId }),
         ...(args.groupId === undefined ? {} : { groupId: args.groupId }),
         limit: 50,
       }) as unknown as Record<string, unknown>
+      const hits = asArray(raw.hits)
+        .map((row) => asRecord(row))
+        .filter((row): row is Record<string, unknown> => row !== null && this.#monitorHitInScope(row, scope))
+      return {
+        date: raw.date ?? null,
+        dates: asArray(raw.dates),
+        hits,
+        total: hits.length,
+        offset: 0,
+        limit: typeof raw.limit === 'number' ? raw.limit : 50,
+        totals: { subjects: hits.length, rules: [] },
+        emptyReason: hits.length === 0
+          ? (raw.emptyReason === 'no-evaluation' || raw.emptyReason === 'insufficient-coverage' ? raw.emptyReason : 'no-hits')
+          : null,
+        scope: { securityIds: [...scope.allowed], groupId: scope.groupId },
+        nextStep: `只返回本次输入固定范围内的提示（${hits.length} 条）；逐规则覆盖统计未按该范围重算。范围外对象请从工作台重新交付后再读。`,
+      }
     }
     if (action === 'hit') {
-      await this.#contextOf(exec)
       if (args.date === undefined) {
         throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 date（评估交易日）')
       }
@@ -1264,6 +1310,18 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       const subjectId = args.subjectId ?? args.groupId ?? args.securityId
       if (subjectId === undefined) {
         throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 subjectId 或 securityId/groupId')
+      }
+      const scope = await this.#monitorHitScope(exec)
+      if (subjectKind === 'group') {
+        if (scope.groupId === null || subjectId !== scope.groupId) {
+          throw new CollaborationToolFailure(
+            'out-of-scope',
+            `观察组 ${subjectId} 不在本次输入固定的范围内`,
+            '只读取本次输入固定的对象；需要范围外的组时，请用户从工作台重新交付',
+          )
+        }
+      } else {
+        this.#assertInScope(scope.allowed, subjectId)
       }
       return this.#core.read('monitoring.hit', {
         date: args.date,
@@ -1308,6 +1366,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
           expectedVersion: args.expectedVersion,
           ...(args.enabled === undefined ? {} : { enabled: args.enabled }),
           ...(args.params === undefined ? {} : { params: args.params as unknown as JsonObject }),
+          ...(args.scope === undefined ? {} : { scope: args.scope as unknown as JsonObject }),
           ...(args.note === undefined ? {} : { note: args.note }),
         } as unknown as JsonObject,
         [{ kind: 'monitoring-rule', id: args.ruleKey }],
@@ -2885,6 +2944,32 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       `${securityId} 不在本次输入固定的范围内`,
       '需要处理范围外的证券时，请用户从工作台重新交付那批对象',
     )
+  }
+
+  /**
+   * 监控命中读取的固定范围：复用本条输入已固定的交付范围，不另造一套。
+   * 规则/状态/运行不受证券范围限制；只有 hits/hit 按这里收窄。
+   */
+  async #monitorHitScope(exec: CollaborationToolExecution): Promise<{
+    allowed: ReadonlySet<string>
+    groupId: string | null
+  }> {
+    const view = await this.#loadScopeView(await this.#contextOf(exec))
+    return {
+      allowed: new Set(view.scope.securities.map((item) => item.securityId)),
+      groupId: view.scope.kind === 'observation-group' ? view.scope.groupId ?? null : null,
+    }
+  }
+
+  /** 合并后的提示一行是否落在固定范围内：证券按身份，组提示只认本次交付的观察组。 */
+  #monitorHitInScope(
+    hit: Record<string, unknown>,
+    scope: { allowed: ReadonlySet<string>; groupId: string | null },
+  ): boolean {
+    const securityId = asString(hit.securityId)
+    if (securityId !== null) return scope.allowed.has(securityId)
+    if (asString(hit.subjectKind) !== 'group') return false
+    return scope.groupId !== null && asString(hit.groupId) === scope.groupId
   }
 
   /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */

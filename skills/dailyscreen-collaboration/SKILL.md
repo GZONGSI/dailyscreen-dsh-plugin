@@ -1,6 +1,6 @@
 ---
 name: dailyscreen-collaboration
-description: 在已委派的 DailyScreen 会话里处理证券候选、观察与笔记，按引用范围读取行情并保存带戳的普通成果文件：先读版本与覆盖、选动作、读回执，遇到歧义、版本冲突或人工裁决时停下来交还用户。
+description: 在已委派的 DailyScreen 会话里处理证券候选、观察与笔记，按引用范围读取行情并保存带戳的普通成果文件，按授权处理组内星标与监控规则：先读版本与覆盖、选动作、读回执，遇到歧义、版本冲突或人工裁决时停下来交还用户。
 ---
 
 # DailyScreen 领域协作
@@ -15,9 +15,9 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
    - 只有一个引用时可以不传参数；同一条输入带多个引用时，必须用 `contextRef` 指定要读的那一个（消息里的引用标记给出了 id，读回也能看到）。
    - 返回 `object`（证券/组身份）、`conditions`（插入时固定的来源与筛选）、`label` 与 `fixedAt`。引用**只授予读取**：没有交接委派时不能写入，请让用户从工作台「交给会话」再发一条委派。
    - `context-unavailable` 表示这条消息的引用没绑定成功或已不属本次输入（例如宿主刚重启、用户取消了原件）。说明原因并请用户重新插入引用；不要凭猜测换成别的证券。
-2. **委派范围**（用户从工作台「交给会话」并在原生输入区亲手发送）。调用 `kind: "scope"`，核对 `scope`（本次被交付的证券范围）、`reference`（交付时已应用的条件）与 `authorization`。
+2. **委派范围**（用户从工作台「交给会话」并在原生输入区亲手发送）。调用 `kind: "scope"`，核对 `scope`（本次被交付的证券范围）、`reference`（交付时已应用的条件）与 `authorization`。`scope.kind: "monitoring"` 表示这条输入只被授予监控规则管理：不含证券，用来查看规则/状态并用 `dailyscreen_monitor` `action: "rule.update"` 调整规则；它不是证券写入授权。
 
-之后的每次读写都以这份依据为准：用户切了页面、改了筛选或换了观察组，都**不会**扩大这条输入的范围。
+之后的每次读写都以这份依据为准：用户切了页面、改了筛选或换了观察组，都**不会**扩大这条输入的范围。监控委派同理：规则页的委派不带证券，只能查看规则/状态并调整规则；监控提示的读取只覆盖本条输入实际交付的证券。
 
 范围外的请求会被 Core 拒绝（`out-of-scope`）。这不是权限提示，而是业务规则：需要处理别的证券时，请用户从工作台重新交付。
 
@@ -34,6 +34,8 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 只返回本次范围内的结果。 |
+| 监控状态与规则 | `dailyscreen_monitor` `action: "status"` / `"rules"` | 最近评估交易日、运行状态与规则版本；调整规则需要本条输入固定 `monitoring` 范围。 |
+| 监控提示与依据 | `action: "hits"` / `"hit"`，可带 `date`、`ruleKey`、`securityId`、`groupId`、`subjectKind`/`subjectId` | 默认最近已评估交易日；同股同日多条规则合并；提示读取只返回本条输入固定的证券或观察组，`viewedAt`/`isNew` 区分已浏览。 |
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
 `revision` 是写入的乐观版本。看不到它就不要提交写入。
@@ -62,11 +64,13 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 
 ## 写
 
-三类工具，共用同一套 Core 规则：带 `expectedRevision`（观察关系还要带 `expectedGroups`），一次只产生一次业务效果。写入依据来自委派范围；只有页面对象引用、没有委派的那条输入写入会被拒绝（`input-missing`/`input-not-ready`），不要尝试绕过。
+以下写入口共用同一套 Core 规则：带 `expectedRevision`（观察关系还要带 `expectedGroups`），一次只产生一次业务效果。写入依据来自委派范围；只有页面对象引用、没有委派的那条输入写入会被拒绝（`input-missing`/`input-not-ready`），不要尝试绕过。
 
 - **归类** `dailyscreen_decide`：`action` 取 `later`（稍后处理）、`dismiss`（暂不关注）、`reclassify`（主动重新归类）、`cleanup`（清理待归类池）。逐股 `items[{candidateId, expectedRevision}]`，一次最多 500 只；批量结果逐项返回，允许部分成功。
 - **观察** `dailyscreen_decide`：`action` 取 `observe`（加入或保留观察）、`skip`（跳过本次归类）、`leave`（移出所选组）。`groupIds` 必填，`expectedGroups` 带上读到的组版本。
 - **笔记** `dailyscreen_note`：`action` 取 `create` / `update` / `delete`；`create` 只需 `securityId` 与 `body`，`update` / `delete` 需要 `noteId` 与 `expectedRevision`。
+- **组内星标** `dailyscreen_decide`：`action: "star"`，带 `groupId`、`securityId`、目标 `starred`、可选 `reason` 与读到的组版本 `expectedRevision`。只能改已存在的观察关系；本次委派必须覆盖目标组（只给了证券、没给该组的委派会被拒绝），回执含前后星标与理由。
+- **监控规则** `dailyscreen_monitor`：`action: "rule.update"`，带 `ruleKey`、`expectedVersion` 与可选 `enabled`/`params`/`scope`/`note`；只有本条输入固定 `monitoring`（规则管理）范围时才能提交（否则 `out-of-scope`），`scope` 用于调整 R6 的观察组范围。已发布结果与已留存复盘不会被版本调整改写；`action: "run"` 只是按需评估到期交易日，不调整规则。
 
 不要在一次调用里混装不同对象的意图；宁可分几次调用，让每个回执都能对上。
 
@@ -88,6 +92,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 ## 不要做
 
 - 不要用 `dailyscreen_*` 推进用户的浏览位置（点选、翻页、切换观察组是人工动作）。
+- 不要在 `monitoring` 委派里做证券写入；也不要拿证券委派去调整监控规则（两种授权不互相代替）。
 - 不要为范围内每次写入重复征求授权；用户已经用那条委派消息明确授权。
 - 不要把业务事实写进会话正文以外的地方（不要生成脚本去改数据库、不要解析导入原件）。
 - 不要绕过 `dailyscreen_outcome` 手写成果戳或伪造保存路径；文件正文可以自由撰写，戳与校验交给工具。

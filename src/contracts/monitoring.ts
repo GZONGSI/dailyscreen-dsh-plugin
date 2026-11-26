@@ -51,6 +51,8 @@ export interface MonitorRulesView {
 
 /** 一次评估在某个主体上的依据。 */
 export interface MonitorEvidence {
+  /** 这条命中结果的固定身份；复查留存时按它读回原版。 */
+  resultId: string
   ruleKey: MonitorRuleKey
   ruleVersion: number
   evaluationId: string
@@ -188,6 +190,29 @@ export interface MonitorRuleUpdateResult {
   nextStep: string
 }
 
+/** `monitoring.rule.update` 的输入：启停、参数、作用范围与读到的当前版本。 */
+export interface MonitorRuleUpdateInput {
+  ruleKey: MonitorRuleKey
+  enabled?: boolean
+  params?: Record<string, unknown>
+  /** 规则作用范围；R6 用 `{ groupIds }`，空数组表示全部观察组。 */
+  scope?: Record<string, unknown>
+  expectedVersion: number
+  note?: string
+}
+
+/** `monitoring.review.save` 的输入：按浏览时实际采用的结果 ID 固定本次复盘。 */
+export interface MonitorReviewSaveInput {
+  startDate: string
+  endDate: string
+  ruleKey?: MonitorRuleKey | null
+  groupId?: string | null
+  securityId?: string | null
+  label?: string
+  /** 浏览到的命中结果 ID（去重）；有值时 Core 只固定这些结果。 */
+  resultIds?: string[]
+}
+
 /** 一次留存的周期复盘。 */
 export interface MonitorReview {
   reviewId: string
@@ -247,11 +272,16 @@ export interface MonitorHitViewResult {
   nextStep: string
 }
 
-/** 规则默认参数与说明（界面编辑用）。 */
+/**
+ * 规则默认参数与说明（界面编辑用）。
+ *
+ * `kind` 只描述编辑方式：数值、数值列表或文本列表；界面按它拆分输入，
+ * 具体类型与合法性仍由 Core 校验。
+ */
 export interface MonitorRuleField {
   key: string
   label: string
-  kind: 'number' | 'number-list' | 'group-list' | 'text'
+  kind: 'number' | 'number-list' | 'text-list'
 }
 
 export const MONITOR_RULE_FIELDS: Record<MonitorRuleKey, MonitorRuleField[]> = {
@@ -259,7 +289,8 @@ export const MONITOR_RULE_FIELDS: Record<MonitorRuleKey, MonitorRuleField[]> = {
     { key: 'window', label: '观察交易日数', kind: 'number' },
     { key: 'minReturnPct', label: '累计涨幅下限（%）', kind: 'number' },
     { key: 'maxDrawdownPct', label: '期间最大回撤上限（%）', kind: 'number' },
-    { key: 'states', label: '纳入的归类状态', kind: 'number-list' },
+    // Core 的 states 是候选归类状态字符串数组，不是数值。
+    { key: 'states', label: '纳入的归类状态', kind: 'text-list' },
   ],
   R2: [{ key: 'window', label: '此前区间交易日数', kind: 'number' }],
   R3: [
@@ -285,13 +316,6 @@ export const MONITOR_RULE_FIELDS: Record<MonitorRuleKey, MonitorRuleField[]> = {
     { key: 'lookback', label: '带宽低位回看交易日数', kind: 'number' },
     { key: 'bandwidthPct', label: '带宽低位阈值（%）', kind: 'number' },
   ],
-}
-
-/** 组内星标在关系上的展示值。 */
-export interface ObservationMembershipStar {
-  groupId: string
-  starred: boolean
-  reason: string | null
 }
 
 /** 观察组在个股详情里的星标信息（组与关系合并展示）。 */

@@ -40,6 +40,49 @@ def _bars_between(bars: list[Bar], start: date, end: date) -> list[Bar]:
     return [item for item in bars if start <= item.trade_date <= end]
 
 
+def _target_bar(
+    bars: list[Bar],
+    target: date,
+    *,
+    purpose: str = "",
+    coverage: dict[str, object] | None = None,
+) -> tuple[int, Bar] | dict[str, Any]:
+    """评估交易日的 bar；缺失时返回统一的数据不足结果。
+
+    R1 的 target 判定只多一句用途说明与基准日覆盖，R2/R3/R5/R9 再要求目标日之前
+    的完整窗口（`_window_context`）；两处共用同一段缺失判定。
+    """
+    found = _bar_on(bars, target)
+    if found is None:
+        return _insufficient(
+            reason=f"缺少评估日 {target.isoformat()} 的行情{purpose}。",
+            coverage=coverage,
+        )
+    return found
+
+
+def _window_context(
+    bars: list[Bar],
+    target: date,
+    window: int,
+    *,
+    unit: str,
+    purpose: str,
+) -> tuple[Bar, list[Bar]] | dict[str, Any]:
+    """目标日 bar 与其前 window 根 bars；缺失时直接返回数据不足结果。"""
+    found = _target_bar(bars, target)
+    if isinstance(found, dict):
+        return found
+    index, current = found
+    previous = bars[max(0, index - window) : index]
+    if len(previous) < window:
+        return _insufficient(
+            reason=f"评估日前不足 {window} 个交易日的{unit}，{purpose}。",
+            coverage={"barsBefore": len(previous), "window": window},
+        )
+    return current, previous
+
+
 def _round(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(float(value), digits)
 
@@ -126,12 +169,14 @@ def evaluate_r1(
             reason=f"缺少入选日 {baseline_date.isoformat()} 的收盘行情，无法确定基准。",
             coverage={"baselineDate": baseline_date.isoformat()},
         )
-    target_found = _bar_on(bars, target)
-    if target_found is None:
-        return _insufficient(
-            reason=f"缺少评估日 {target.isoformat()} 的行情，无法计算累计表现。",
-            coverage={"baselineDate": baseline_date.isoformat()},
-        )
+    target_found = _target_bar(
+        bars,
+        target,
+        purpose="，无法计算累计表现",
+        coverage={"baselineDate": baseline_date.isoformat()},
+    )
+    if isinstance(target_found, dict):
+        return target_found
     _, target_bar = target_found
     used = _bars_between(bars, baseline_date, target)
     elapsed = max(len(used) - 1, 0)
@@ -189,16 +234,10 @@ def evaluate_r1(
 
 def evaluate_r2(*, bars: list[Bar], target: date, params: dict[str, object]) -> dict[str, Any]:
     window = int(params["window"])
-    target_bar = _bar_on(bars, target)
-    if target_bar is None:
-        return _insufficient(reason=f"缺少评估日 {target.isoformat()} 的行情。")
-    index, current = target_bar
-    previous = bars[max(0, index - window) : index]
-    if len(previous) < window:
-        return _insufficient(
-            reason=f"评估日前不足 {window} 个交易日的收盘价，无法判断是否突破。",
-            coverage={"barsBefore": len(previous), "window": window},
-        )
+    context = _window_context(bars, target, window, unit="收盘价", purpose="无法判断是否突破")
+    if isinstance(context, dict):
+        return context
+    current, previous = context
     prior_high = max(item.close for item in previous)
     prior_low = min(item.close for item in previous)
     direction = "up" if current.close > prior_high else "down" if current.close < prior_low else None
@@ -229,16 +268,10 @@ def evaluate_r3(*, bars: list[Bar], target: date, params: dict[str, object]) -> 
     window = int(params["window"])
     ratio = float(params["volumeRatio"])
     change_threshold = float(params["changePct"])
-    target_bar = _bar_on(bars, target)
-    if target_bar is None:
-        return _insufficient(reason=f"缺少评估日 {target.isoformat()} 的行情。")
-    index, current = target_bar
-    previous = bars[max(0, index - window) : index]
-    if len(previous) < window:
-        return _insufficient(
-            reason=f"评估日前不足 {window} 个交易日的成交量，无法比较均量。",
-            coverage={"barsBefore": len(previous), "window": window},
-        )
+    context = _window_context(bars, target, window, unit="成交量", purpose="无法比较均量")
+    if isinstance(context, dict):
+        return context
+    current, previous = context
     average_volume = sum(item.volume_lots for item in previous) / len(previous)
     previous_close = previous[-1].close
     if previous_close <= 0:
@@ -280,16 +313,10 @@ def evaluate_r5(*, bars: list[Bar], target: date, params: dict[str, object]) -> 
     window = int(params["window"])
     drawdown_threshold = float(params["drawdownPct"])
     repair_threshold = float(params["repairPct"])
-    target_bar = _bar_on(bars, target)
-    if target_bar is None:
-        return _insufficient(reason=f"缺少评估日 {target.isoformat()} 的行情。")
-    index, current = target_bar
-    previous = bars[max(0, index - window) : index]
-    if len(previous) < window:
-        return _insufficient(
-            reason=f"评估日前不足 {window} 个交易日的收盘价，无法判断阶段回撤。",
-            coverage={"barsBefore": len(previous), "window": window},
-        )
+    context = _window_context(bars, target, window, unit="收盘价", purpose="无法判断阶段回撤")
+    if isinstance(context, dict):
+        return context
+    current, previous = context
     peak = max(item.close for item in previous)
     peak_index = max(range(len(previous)), key=lambda position: previous[position].close)
     after_peak = previous[peak_index:]
@@ -348,9 +375,9 @@ def evaluate_r9(*, bars: list[Bar], target: date, params: dict[str, object]) -> 
     window = int(params["window"])
     lookback = int(params["lookback"])
     bandwidth_threshold = float(params["bandwidthPct"])
-    target_bar = _bar_on(bars, target)
-    if target_bar is None:
-        return _insufficient(reason=f"缺少评估日 {target.isoformat()} 的行情。")
+    target_bar = _target_bar(bars, target)
+    if isinstance(target_bar, dict):
+        return target_bar
     index, current = target_bar
     history = bars[:index]
     if len(history) < window + lookback:
@@ -415,11 +442,15 @@ def evaluate_r6(
     group_name: str,
     members: list[dict[str, Any]],
     params: dict[str, object],
+    window_start: date | None,
+    window_end: date,
 ) -> dict[str, Any]:
     """组内方向广度与涨跌幅中位数；覆盖不足时明确记为数据不足。
 
     `members` 每项是 `{securityId, bars, name}`，成员范围由调用方固定（首次评估
-    的成员后续补数重评沿用），这里只按同一窗口计算。
+    的成员后续补数重评沿用）。窗口按市场交易日历统一：`window_start` 是
+    `window_end` 之前第 `window+1` 个交易日，成员只有在这两个边界日都有日线才
+    参与计算；停牌、缺目标日 bar 或窗口起点缺 bar 的成员计入 missing。
     """
     window = int(params["window"])
     minimum = int(params["minCoverage"])
@@ -430,28 +461,38 @@ def evaluate_r6(
     returns: list[float] = []
     missing: list[str] = []
     matched_members: list[dict[str, Any]] = []
+    coverage: dict[str, Any] = {
+        "groupTotal": len(members),
+        "evaluable": 0,
+        "missing": len(members),
+        "missingSecurityIds": [],
+        "windowDays": window,
+        "windowStart": None if window_start is None else window_start.isoformat(),
+        "windowEnd": window_end.isoformat(),
+    }
+    if window_start is None:
+        coverage["missingSecurityIds"] = [
+            str(member["securityId"]) for member in members
+        ][:50]
+        return _insufficient(
+            reason="市场交易日历不足以确定组内统一窗口的起点，无法判断组内方向。",
+            coverage=coverage,
+        )
     for member in members:
         bars: list[Bar] = member["bars"]
-        if len(bars) < window + 1:
+        start_bar = _bar_on(bars, window_start)
+        end_bar = _bar_on(bars, window_end)
+        if start_bar is None or end_bar is None or start_bar[1].close <= 0:
             missing.append(str(member["securityId"]))
             continue
-        start = bars[-window - 1].close
-        end = bars[-1].close
-        if start <= 0:
-            missing.append(str(member["securityId"]))
-            continue
-        change = (end / start - 1.0) * 100.0
+        change = (end_bar[1].close / start_bar[1].close - 1.0) * 100.0
         returns.append(change)
         matched_members.append(
             {"securityId": member["securityId"], "name": member.get("name", ""), "returnPct": _round(change)}
         )
-    coverage = {
-        "groupTotal": len(members),
-        "evaluable": len(returns),
-        "missing": len(missing),
-        "missingSecurityIds": missing[:50],
-        "windowDays": window,
-    }
+    coverage["evaluable"] = len(returns)
+    coverage["missing"] = len(missing)
+    coverage["missingSecurityIds"] = missing[:50]
     if len(returns) < minimum:
         return _insufficient(
             reason=(

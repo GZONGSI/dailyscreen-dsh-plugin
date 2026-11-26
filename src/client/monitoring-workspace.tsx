@@ -14,6 +14,7 @@ import type {
   ObservationGroup,
   SecuritySearchItem,
 } from '../contracts/api.ts'
+import type { CollaborationScope } from '../contracts/collaboration.ts'
 import {
   MONITOR_RULE_FIELDS,
   MONITOR_RULE_KEYS,
@@ -22,10 +23,12 @@ import {
   type MonitorHit,
   type MonitorHitDetail,
   type MonitorHitsView,
+  type MonitorReviewSaveInput,
   type MonitorReviewView,
   type MonitorReviewsView,
   type MonitorRule,
   type MonitorRuleKey,
+  type MonitorRuleUpdateInput,
   type MonitorRuleUpdateResult,
   type MonitorRuleVersion,
   type MonitorRulesView,
@@ -35,6 +38,7 @@ import {
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { rejected } from './commands.ts'
+import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { MarketChart } from './market-chart.tsx'
 import { MarketStats } from './market-stats.tsx'
@@ -58,17 +62,10 @@ interface PendingCommand<T> {
   input: T
 }
 
-/** 周期复盘留存时固定的筛选条件。 */
-interface ReviewSaveInput {
-  startDate: string
-  endDate: string
-  ruleKey: string | null
-  groupId: string | null
-  securityId: string | null
-  label: string
-}
+/** 周期复盘留存时固定的筛选条件与本次浏览到的结果 ID。 */
+type ReviewSaveInput = MonitorReviewSaveInput
 
-interface ReviewFilterSnapshot {
+type ReviewFilterSnapshot = {
   startDate: string
   endDate: string
   ruleKey: string
@@ -92,6 +89,11 @@ export interface MonitoringWorkspaceProps {
   initialSecurityId?: string
   /** 从观察组进入周期复盘时预填组筛选。 */
   initialGroupId?: string
+  /**
+   * 预填身份：对象相同但用户再次点击入口时也要重新应用。
+   * 每次显式进入都递增；`initialSecurityId`/`initialGroupId` 相同的重复进入也生效。
+   */
+  initialNonce?: number
   /** 工作台其它区域的忙碌状态；只用于禁用会写业务事实的入口。 */
   busy?: boolean
 }
@@ -267,38 +269,25 @@ function hitKey(hit: Pick<MonitorHit, 'targetDate' | 'subjectKind' | 'subjectId'
   return `${hit.targetDate}|${hit.subjectKind}|${hit.subjectId}`
 }
 
-/** Core 已按同股同日合并；这里再按身份去重一次，防止分页/重试拼出重复行。 */
-function mergeHits(rows: readonly MonitorHit[]): MonitorHit[] {
-  const merged = new Map<string, MonitorHit>()
+/**
+ * 本次浏览到的全部命中结果 ID（跨规则、跨日去重，保持首次出现顺序）。
+ *
+ * Core 在同股同日合并与分页之间已经先合并再分页，读回的每一行就是最终展示行；
+ * 留存时把这些行实际采用的 `resultId` 一并提交，Core 按 ID 固定原版。
+ */
+function reviewResultIds(rows: readonly ReviewRow[]): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
   for (const row of rows) {
-    const key = hitKey(row)
-    const previous = merged.get(key)
-    if (previous === undefined) {
-      merged.set(key, { ...row, ruleKeys: [...row.ruleKeys], evidence: [...row.evidence] })
-      continue
+    for (const evidence of row.hit.evidence) {
+      // 旧 Core 可能还没有 resultId：不把空值当成固定依据，宁可明确阻止留存。
+      if (typeof evidence.resultId !== 'string' || evidence.resultId === '') continue
+      if (seen.has(evidence.resultId)) continue
+      seen.add(evidence.resultId)
+      ids.push(evidence.resultId)
     }
-    const evidence = [...previous.evidence]
-    for (const entry of row.evidence) {
-      if (!evidence.some((item) => item.ruleKey === entry.ruleKey && item.evaluationId === entry.evaluationId)) {
-        evidence.push(entry)
-      }
-    }
-    const directions = new Set(
-      evidence.map((item) => item.direction).filter((value): value is 'up' | 'down' => value !== null),
-    )
-    const direction: MonitorHit['direction'] = directions.size > 1
-      ? 'mixed'
-      : directions.has('up') ? 'up' : directions.has('down') ? 'down' : previous.direction
-    merged.set(key, {
-      ...previous,
-      ruleKeys: [...new Set([...previous.ruleKeys, ...row.ruleKeys])],
-      evidence,
-      direction,
-      viewedAt: previous.viewedAt ?? row.viewedAt,
-      isNew: previous.isNew && row.isNew,
-    })
   }
-  return [...merged.values()]
+  return ids
 }
 
 function sortedDates(values: readonly string[]): string[] {
@@ -577,10 +566,25 @@ function HitDetailCard(props: {
   )
 }
 
-/** 单条规则的编辑卡：启停、已知参数字段与版本历史。 */
+/** 规则卡一次编辑提交的输入；`ruleKey` 由卡片本身固定。 */
+type RuleUpdateDraft = Omit<MonitorRuleUpdateInput, 'ruleKey'>
+
+/** 规则范围里的观察组列表；缺失或旧字段按“全部观察组”处理。 */
+function scopeGroupIdsOf(scope: Record<string, unknown>): string[] {
+  const raw = scope.groupIds
+  return Array.isArray(raw)
+    ? raw.filter((item): item is string => typeof item === 'string' && item !== '')
+    : []
+}
+
+/** 单条规则的编辑卡：启停、已知参数字段、作用范围与版本历史。 */
 function RuleCard(props: {
   rule: RuleWithVersions
   disabled: boolean
+  /** 观察组选项：R6 的“作用观察组”多选与组名回退用。 */
+  groups: readonly ObservationGroup[]
+  groupsError?: string | null
+  onReloadGroups?: () => void | Promise<void>
   onChanged: (result: MonitorRuleUpdateResult) => void | Promise<void>
   onReload: () => void | Promise<void>
   /** 409 等需要重新读取的提示放到父级，避免规则重载后组件重挂载丢掉说明。 */
@@ -599,11 +603,8 @@ function RuleCard(props: {
     }
     return initial
   })
-  const [pending, setPending] = React.useState<PendingCommand<{
-    enabled: boolean
-    params: Record<string, unknown>
-    expectedVersion: number
-  }> | null>(null)
+  const [scopeGroupIds, setScopeGroupIds] = React.useState<string[]>(() => scopeGroupIdsOf(rule.scope))
+  const [pending, setPending] = React.useState<PendingCommand<RuleUpdateDraft> | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
@@ -623,24 +624,39 @@ function RuleCard(props: {
           .split(/[,，、\s]+/)
           .filter((token) => token !== '')
           .map((token) => (Number.isFinite(Number(token)) ? Number(token) : token))
-      } else if (field.kind === 'group-list') {
-        params[field.key] = raw.split(/[,，、\s]+/).filter((token) => token !== '')
       } else {
-        params[field.key] = raw
+        // text-list：Core 的 states 等字符串数组参数；按逗号/顿号/空白拆开。
+        params[field.key] = raw.split(/[,，、\s]+/).filter((token) => token !== '')
       }
     }
     return params
   }
 
+  /** R6 的作用观察组；其它规则沿用 Core 已有的范围，不主动改写。 */
+  const buildScope = (): Record<string, unknown> | undefined => {
+    if (rule.ruleKey !== 'R6') return undefined
+    return { groupIds: [...scopeGroupIds] }
+  }
+
+  const toggleScopeGroup = (groupId: string, checked: boolean): void => {
+    setScopeGroupIds((current) => checked
+      ? [...current.filter((id) => id !== groupId), groupId]
+      : current.filter((id) => id !== groupId))
+  }
+
   const submit = async (retry = false): Promise<void> => {
     if (busy || (pending !== null && !retry)) return
-    const operation: PendingCommand<{
-      enabled: boolean
-      params: Record<string, unknown>
-      expectedVersion: number
-    }> = retry && pending !== null
+    const operation: PendingCommand<RuleUpdateDraft> = retry && pending !== null
       ? pending
-      : { requestId: crypto.randomUUID(), input: { enabled, params: buildParams(), expectedVersion: rule.version } }
+      : {
+          requestId: crypto.randomUUID(),
+          input: {
+            enabled,
+            params: buildParams(),
+            scope: buildScope(),
+            expectedVersion: rule.version,
+          },
+        }
     setBusy(true)
     setError(null)
     setNotice(null)
@@ -649,6 +665,7 @@ function RuleCard(props: {
         ruleKey: rule.ruleKey,
         enabled: operation.input.enabled,
         params: operation.input.params,
+        ...(operation.input.scope === undefined ? {} : { scope: operation.input.scope }),
         expectedVersion: operation.input.expectedVersion,
       })
       setPending(null)
@@ -697,7 +714,7 @@ function RuleCard(props: {
             <span style={note}>{field.label}</span>
             <input
               type="text"
-              inputMode={field.kind === 'text' ? 'text' : 'decimal'}
+              inputMode={field.kind === 'text-list' ? 'text' : 'decimal'}
               value={drafts[field.key] ?? ''}
               disabled={locked || pending !== null}
               onChange={(event) => setDrafts((values) => ({ ...values, [field.key]: event.target.value }))}
@@ -706,7 +723,45 @@ function RuleCard(props: {
           </label>
         ))}
       </div>
-      <span style={note}>范围（Core 校验）：{JSON.stringify(rule.scope)}</span>
+      {rule.ruleKey === 'R6' ? (
+        <section aria-label="作用观察组" style={{ ...stack, gap: 6 }}>
+          <div style={row}>
+            <span style={note}>作用观察组（不选=全部观察组）</span>
+            {props.onReloadGroups === undefined ? null : (
+              <button type="button" style={button(false)} disabled={locked || pending !== null}
+                onClick={() => void props.onReloadGroups?.()}>
+                重新读取观察组
+              </button>
+            )}
+          </div>
+          {props.groupsError === null || props.groupsError === undefined ? null : (
+            <span style={{ ...note, color: color.warn }}>观察组列表读取失败：{props.groupsError}</span>
+          )}
+          {props.groups.length === 0 ? (
+            <span style={note}>还没有读到观察组；不选表示统计全部观察组。</span>
+          ) : (
+            <div style={row}>
+              {props.groups.map((group) => (
+                <label key={group.groupId} style={{ ...row, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={scopeGroupIds.includes(group.groupId)}
+                    disabled={locked || pending !== null}
+                    onChange={(event) => toggleScopeGroup(group.groupId, event.target.checked)}
+                  />
+                  <span>{group.name}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          <span style={note}>
+            当前范围：{scopeGroupIds.length === 0 ? '全部观察组' : scopeGroupIds.map((groupId) => groupName(groupId, props.groups)).join('、')}
+            （提交后生成新版本；留空表示全部组。）
+          </span>
+        </section>
+      ) : (
+        <span style={note}>范围（Core 校验）：{JSON.stringify(rule.scope)}</span>
+      )}
       {notice === null ? null : <span role="status" style={note}>{notice}</span>}
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
       <div style={row}>
@@ -754,6 +809,14 @@ function RuleCard(props: {
   )
 }
 
+/** 规则管理委派的固定范围：不带证券，授权在规则本身。 */
+const RULE_DELEGATION_SCOPE: CollaborationScope = {
+  kind: 'monitoring',
+  label: '监控规则',
+  securities: [],
+  filters: null,
+}
+
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.ReactElement {
   const [section, setSection] = React.useState<Section>('hits')
   const [status, setStatus] = React.useState<MonitorStatusView | null>(null)
@@ -763,6 +826,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [rulesLoading, setRulesLoading] = React.useState(false)
   const [rulesError, setRulesError] = React.useState<string | null>(null)
   const [rulesNotice, setRulesNotice] = React.useState<string | null>(null)
+  /** 规则管理委派对话框：把「调整规则」交给会话，Agent 在授权内提交 rule.update。 */
+  const [ruleDelegationOpen, setRuleDelegationOpen] = React.useState(false)
 
   const [date, setDate] = React.useState('')
   const [ruleFilter, setRuleFilter] = React.useState<'' | MonitorRuleKey>('')
@@ -831,7 +896,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const offsetRef = React.useRef(0)
   const effectiveDateRef = React.useRef<string | null>(null)
   const sectionRef = React.useRef<Section>('hits')
-  const initialApplied = React.useRef(false)
+  /** 已应用过的预填身份（nonce+对象）；相同身份不重复覆盖用户当前筛选。 */
+  const prefillSeen = React.useRef<string | null>(null)
   const factsSeen = React.useRef(props.factsToken ?? 0)
 
   const loadStatus = React.useCallback(async (): Promise<MonitorStatusView | null> => {
@@ -919,7 +985,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         limit: HIT_PAGE,
       })
       if (token !== hitsSeq.current) return
-      setHits({ ...next, hits: mergeHits(next.hits) })
+      // Core 已按同股同日先合并再分页，每页返回的就是最终展示行，不再二次合并。
+      setHits(next)
       setHitsError(null)
       setOffset(next.offset)
     } catch (cause) {
@@ -985,23 +1052,41 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     void loadHits(effectiveDate, 0)
   }, [props.active, effectiveDate, loadHits])
 
-  // 进入复盘页时读取组选项与已留存列表；失败只影响各自区域。
+  // 进入复盘页或规则页时读取组选项；规则页的 R6 需要它来编辑作用观察组。
   React.useEffect(() => {
-    if (!props.active || section !== 'review') return
+    if (!props.active) return
+    if (section !== 'review' && section !== 'rules') return
     void loadGroupOptions()
-    void loadReviews()
+    if (section === 'review') void loadReviews()
   }, [props.active, section, loadGroupOptions, loadReviews])
 
-  // 从个股/组进入时预填筛选（只做一次）：直接在复盘页展示，不伪造浏览位置。
+  /**
+   * 从个股/观察组进入时预填筛选并切到复盘页。
+   *
+   * `initialNonce` 让相同对象的重复进入也生效；身份未变（普通重渲染）时不覆盖用户
+   * 正在调整的筛选。日期范围保留默认值，只清空上一次浏览结果，不伪造浏览位置。
+   */
   React.useEffect(() => {
-    if (!props.active || initialApplied.current) return
-    initialApplied.current = true
+    if (!props.active) return
+    const identity = [
+      props.initialNonce ?? 0,
+      props.initialSecurityId ?? '',
+      props.initialGroupId ?? '',
+    ].join('|')
+    if (identity === prefillSeen.current) return
+    prefillSeen.current = identity
     const securityId = props.initialSecurityId ?? ''
     const groupId = props.initialGroupId ?? ''
-    if (securityId !== '') setReviewSecurityId(securityId)
-    if (groupId !== '') setReviewGroupId(groupId)
-    if (securityId !== '' || groupId !== '') setSection('review')
-  }, [props.active, props.initialSecurityId, props.initialGroupId])
+    if (securityId === '' && groupId === '') return
+    // 从新入口进入时只预填该对象：清掉上一次的证券/组筛选，避免两个入口叠加。
+    setReviewSecurityId(securityId)
+    setReviewGroupId(groupId)
+    setReviewRows(null)
+    setReviewSignature(null)
+    setReviewError(null)
+    setReviewNotice('已按进入入口预填周期复盘条件；点「浏览匹配结果」核对后留存。')
+    setSection('review')
+  }, [props.active, props.initialNonce, props.initialSecurityId, props.initialGroupId])
 
   // 复盘默认日期范围：最近一个已评估交易日往前 30 天；用户改过就不覆盖。
   React.useEffect(() => {
@@ -1194,7 +1279,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               offset: pageOffset,
               limit: REVIEW_PAGE_LIMIT,
             })
-            for (const hit of mergeHits(page.hits)) collected.push({ hit, readDate: page.date ?? day })
+            // Core 已按同股同日合并后再分页，这里逐页直接收下展示行。
+            for (const hit of page.hits) collected.push({ hit, readDate: page.date ?? day })
             pageOffset += page.hits.length
             if (page.hits.length === 0 || pageOffset >= page.total || pageOffset > 5000) break
           }
@@ -1211,7 +1297,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       if (failures.length > 0) {
         setReviewError(`有 ${failures.length} 个评估日读取失败，当前结果不完整：${failures.slice(0, 3).join('；')}${failures.length > 3 ? ' 等' : ''}。`)
       } else if (collected.length === 0) {
-        setReviewNotice('这些评估日没有匹配的提示；仍可留存本次复盘（结果为空）。')
+        setReviewNotice('这些评估日没有匹配的提示；没有可留存的结果，请调整日期范围或筛选后重新浏览。')
       }
     } finally {
       setReviewLoading(false)
@@ -1225,8 +1311,18 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setReviewError('请先浏览匹配结果，再留存本次复盘。')
       return
     }
+    if (reviewRows.length === 0) {
+      // 复盘固定的是命中结果 ID，没有结果就没有可固定的依据。
+      setReviewError('范围内没有命中结果，无法留存；请调整日期范围或筛选后重新浏览。')
+      return
+    }
     if (reviewSignature !== reviewSignatureOf(currentFilters())) {
       setReviewError('筛选条件已改动，请重新浏览匹配结果后再留存。')
+      return
+    }
+    const resultIds = reviewResultIds(reviewRows)
+    if (resultIds.length === 0) {
+      setReviewError('这次浏览没有读到可固定的结果 ID，无法留存；请重新浏览后再试。')
       return
     }
     const operation: PendingCommand<ReviewSaveInput> = retry && reviewSavePending !== null
@@ -1240,6 +1336,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             groupId: reviewGroupId === '' ? null : reviewGroupId,
             securityId: reviewSecurityId === '' ? null : reviewSecurityId,
             label: reviewLabel.trim(),
+            resultIds,
           },
         }
     setReviewSaving(true)
@@ -1298,8 +1395,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const totalHits = hits?.total ?? 0
   const showDetail = openKey !== null
-  // 留存结果按固定结果 ID 读回；这里再按同股同日合并一次，展示与提示列表一致。
-  const savedReviewRows = readReview === null ? [] : mergeHits(readReview.results)
+  // 留存结果按固定结果 ID 读回；Core 已按同日合并，这里直接展示返回行。
+  const savedReviewRows = readReview === null ? [] : readReview.results
 
   const sectionButton = (value: Section, label: string): React.ReactElement => (
     <button
@@ -1512,17 +1609,33 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               <div style={cardHeader}>
                 <span style={cardTitle}>六条规则</span>
                 <span style={{ flex: 1 }} />
+                <button type="button" style={button(false)} disabled={rulesLoading}
+                  title="把监控规则调整交给会话：委派范围只含规则管理授权，可核对修改后的版本"
+                  onClick={() => setRuleDelegationOpen(true)}>
+                  交给会话调整规则
+                </button>
                 <button type="button" style={button(false)} disabled={rulesLoading} onClick={() => void loadRules()}>
                   {rulesLoading ? '正在读取…' : '重新读取规则'}
                 </button>
               </div>
               <span style={note}>
-                版本化配置：提交后生成新版本，后续运行使用新版本。启停与参数修改与人工/Agent 共用同一命令；
-                版本过期会提示重新读取。
+                版本化配置：提交后生成新版本，后续运行使用新版本。启停、参数与 R6 作用观察组与人工/Agent 共用同一命令；
+                版本过期会提示重新读取。范围外的请求会被 Core 拒绝。
               </span>
               {rulesError === null ? null : <p style={errorText} role="alert">{rulesError}</p>}
               {rulesNotice === null ? null : <span role="status" style={note}>{rulesNotice}</span>}
             </section>
+            {ruleDelegationOpen ? (
+              <DeliverToSessionDialog
+                scope={RULE_DELEGATION_SCOPE}
+                source="monitoring-rules"
+                onClose={() => setRuleDelegationOpen(false)}
+                onDelivered={async () => {
+                  // Agent 调整规则后会生成新版本；读回规则与状态再让用户核对。
+                  await Promise.all([loadRules(), loadStatus()])
+                }}
+              />
+            ) : null}
             {rulesLoading && rulesView === null ? <span style={note}>正在读取规则…</span> : null}
             {rules.length === 0 && !rulesLoading ? (
               <section style={{ ...card, borderStyle: 'dashed' }}>
@@ -1534,6 +1647,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   key={`${rule.ruleKey}:${rule.version}`}
                   rule={rule}
                   disabled={rulesLoading}
+                  groups={groupOptions}
+                  groupsError={groupsError}
+                  onReloadGroups={loadGroupOptions}
                   onChanged={async (result) => {
                     setRulesNotice(result.nextStep)
                     await Promise.all([loadRules(), loadStatus()])
@@ -1647,7 +1763,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                         maxLength={60}
                         onChange={(event) => setReviewLabel(event.target.value)} />
                     </label>
-                    <button type="button" style={button(true)} disabled={reviewSaving || reviewLoading}
+                    <button type="button" style={button(true)}
+                      disabled={reviewSaving || reviewLoading || reviewRows.length === 0}
+                      title={reviewRows.length === 0 ? '范围内没有命中结果，无法留存' : '按当前浏览到的结果 ID 固定这次复盘'}
                       onClick={() => void saveReview(reviewSavePending !== null)}>
                       {reviewSaving ? '正在留存…' : reviewSavePending === null ? '留存本次复盘' : '用原请求重试留存'}
                     </button>
@@ -1658,7 +1776,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     </button>
                   )}
                   {reviewRows.length === 0 ? (
-                    <span style={note}>范围内没有匹配的提示；仍可留存本次复盘作为“当时为空”的记录。</span>
+                    <span style={note}>范围内没有命中结果，无法留存；请调整日期范围或筛选后重新浏览。</span>
                   ) : (
                     <ul style={list}>
                       {reviewRows.map((entry) => (

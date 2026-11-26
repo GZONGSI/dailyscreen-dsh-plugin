@@ -64,9 +64,11 @@ import {
   type MonitorHitDetail,
   type MonitorHitsView,
   type MonitorHitViewResult,
+  type MonitorReviewSaveInput,
   type MonitorReviewSaveResult,
   type MonitorReviewsView,
   type MonitorReviewView,
+  type MonitorRuleUpdateInput,
   type MonitorRuleUpdateResult,
   type MonitorRulesView,
   type MonitorRunResult,
@@ -477,14 +479,7 @@ export async function runMonitoring(
 /** 调整规则配置并生成新版本；`expectedVersion` 过期时返回 409 `state-conflict`。 */
 export async function updateMonitorRule(
   requestId: string,
-  input: {
-    ruleKey: string
-    enabled?: boolean
-    params?: Record<string, unknown>
-    scope?: Record<string, unknown>
-    expectedVersion: number
-    note?: string
-  },
+  input: MonitorRuleUpdateInput,
 ): Promise<MonitorRuleUpdateResult> {
   return postMonitoringCommand<MonitorRuleUpdateResult>(
     '/monitoring/rule/update',
@@ -496,14 +491,7 @@ export async function updateMonitorRule(
 /** 留存一次周期复盘，固定当时实际采用的结果 ID。 */
 export async function saveMonitoringReview(
   requestId: string,
-  input: {
-    startDate: string
-    endDate: string
-    ruleKey?: string | null
-    groupId?: string | null
-    securityId?: string | null
-    label?: string
-  },
+  input: MonitorReviewSaveInput,
 ): Promise<MonitorReviewSaveResult> {
   return postMonitoringCommand<MonitorReviewSaveResult>(
     '/monitoring/review/save',

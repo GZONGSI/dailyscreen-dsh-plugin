@@ -308,7 +308,10 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
     'dailyscreen_monitor',
     [
       '读取监控事实与调整监控规则。status/hits/hit/rules 只读；run 按需评估到期交易日；',
+      'hits/hit 只返回本次输入固定范围内的对象（按证券或观察组）；规则/状态/运行不受证券范围限制，',
+      '没有证券的规则管理委派不能读取全天命中。',
       'rule.update 生成新的规则版本，需要本次输入被单独授予 monitoring（规则管理）范围；',
+      'R6 可用 scope.groupIds 收窄作用观察组（空数组=全部观察组）。',
       '已发布结果与已留存复盘不会被版本调整改写。',
     ].join(''),
     {
@@ -322,12 +325,24 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
         },
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD（hits/hit）' },
         ruleKey: { type: 'string', description: '规则身份 R1/R2/R3/R5/R6/R9' },
-        securityId: { type: 'string', description: '按证券筛选（hits）' },
-        groupId: { type: 'string', description: '按观察组筛选（hits）' },
+        securityId: { type: 'string', description: '按证券筛选（hits）；hits/hit 只接受本次输入固定范围内的对象' },
+        groupId: { type: 'string', description: '按观察组筛选（hits）；hits/hit 只接受本次输入固定的观察组' },
         subjectKind: { type: 'string', enum: ['security', 'group'], description: 'hit 的主体种类' },
         subjectId: { type: 'string', description: 'hit 的主体身份（证券或组 id）' },
         ruleKeys: { type: 'array', items: { type: 'string' }, description: 'run 只评估这些规则' },
         params: { type: 'object', description: 'rule.update 的新参数（与当前版本合并）' },
+        scope: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'rule.update 的作用范围；R6 用 groupIds，空数组表示全部观察组',
+          properties: {
+            groupIds: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'R6 作用观察组 id 列表；空数组=全部观察组',
+            },
+          },
+        },
         enabled: { type: 'boolean', description: 'rule.update 的启停' },
         expectedVersion: { type: 'integer', minimum: 1, description: 'rule.update 读到的当前版本' },
         note: { type: 'string', description: 'rule.update 的调整说明' },

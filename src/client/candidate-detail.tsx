@@ -51,6 +51,8 @@ export interface CandidateDetailCardProps {
    * 另一次选股在途时允许用户改选（最新一次生效），其它列表动作仍按 navigationBusy 禁用。
    */
   continueDisabled?: boolean
+  /** 从这只证券进入周期复盘；缺省不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 /** 当前候选卡。 */
@@ -69,6 +71,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
       back={{ label: copy.backLabel, onClick: props.onBack }}
       onReload={props.onReload}
       reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
+      onOpenMonitoringReview={props.onOpenMonitoringReview}
       context={preview ? <>
         <span style={note}>{copy.note}</span>
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}

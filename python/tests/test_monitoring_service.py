@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +24,7 @@ from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.market.models import Bar  # noqa: E402
 from dailyscreen_plugin.monitoring import models as monitoring_models  # noqa: E402
 from dailyscreen_plugin.monitoring import rules  # noqa: E402
+from dailyscreen_plugin.monitoring import store as monitoring_store  # noqa: E402
 from dailyscreen_plugin.securities import Security, SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.timekit import BEIJING  # noqa: E402
 from test_classification_service import beijing, stage  # noqa: E402
@@ -302,6 +305,84 @@ class R1PipelineTest(MonitoringTestBase):
         self.assertEqual(detail["market"]["adjust"], "qfq")
         self.assertEqual(detail["evidence"][0]["ruleVersion"], 1)
 
+    def test_reused_superseded_evaluation_is_republished_after_data_revert(self) -> None:
+        self.prepare_r1()
+        first = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertEqual(first["status"], "published")
+        review = self.command(
+            "monitoring.review.save",
+            {"startDate": "2026-09-01", "endDate": TARGET, "ruleKey": "R1", "label": "回退前"},
+        )
+        self.assertEqual(review["review"]["resultCount"], 1)
+
+        # 更正 300750 的行情后同日发布 B，A 被标为 superseded。
+        corrected = make_closes()
+        corrected["300750.SZ"] = linear(30.0, 0.05)
+        build_fixture(self.fixture, corrected)
+        self.force_refresh(["300750.SZ"])
+        second = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertEqual(second["status"], "published")
+        self.assertNotEqual(second["evaluationId"], first["evaluationId"])
+
+        # 再回退到 A 的输入：同一身份命中 superseded 的 A，A 恢复发布、B 降级。
+        build_fixture(self.fixture, make_closes())
+        self.force_refresh(["300750.SZ"])
+        third = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertEqual(third["status"], "reused")
+        self.assertEqual(third["evaluationId"], first["evaluationId"])
+        with self.core.storage.transaction(read_only=True) as conn:
+            rows = conn.execute(
+                "SELECT evaluation_id, status, superseded_by FROM monitor_evaluations"
+                " WHERE rule_key = 'R1' AND target_date = ?",
+                (TARGET,),
+            ).fetchall()
+        statuses = {row["evaluation_id"]: (row["status"], row["superseded_by"]) for row in rows}
+        self.assertEqual(statuses[first["evaluationId"]], ("published", None))
+        self.assertEqual(statuses[second["evaluationId"]], ("superseded", first["evaluationId"]))
+
+        # 工作台按恢复后的 A 展示依据；旧复盘仍读回 A 的原值。
+        hits = self.hits(ruleKey="R1")
+        self.assertEqual(
+            {item["evidence"][0]["evaluationId"] for item in hits["hits"]},
+            {first["evaluationId"]},
+        )
+        readback = self.core.read("monitoring.review", {"reviewId": review["review"]["reviewId"]})
+        self.assertEqual(readback["results"][0]["evidence"][0]["evaluationId"], first["evaluationId"])
+        self.assertEqual(readback["review"]["resultCount"], 1)
+
+    def test_empty_scope_publishes_empty_evaluation_and_is_not_pending(self) -> None:
+        # 有行情，但待归类候选不在 R1 默认范围；其余规则停用，范围为空。
+        self.import_codes(["000001"])
+        self.refresh_market()
+        for rule_key in ("R2", "R3", "R5", "R6", "R9"):
+            self.command(
+                "monitoring.rule.update",
+                {"ruleKey": rule_key, "expectedVersion": 1, "enabled": False},
+            )
+        result = self.run_monitor()
+        evaluations = result["runs"][0]["evaluations"]
+        self.assertEqual([item["ruleKey"] for item in evaluations], ["R1"])
+        r1 = evaluations[0]
+        self.assertEqual(r1["status"], "insufficient")
+        self.assertEqual(r1["subjects"], 0)
+        self.assertEqual(r1["evaluable"], 0)
+
+        hits = self.hits()
+        self.assertEqual(hits["date"], TARGET)
+        self.assertEqual(hits["total"], 0)
+        self.assertEqual(hits["emptyReason"], "insufficient-coverage")
+        status = self.core.read("monitoring.status")
+        self.assertIn(TARGET, status["evaluatedDates"])
+        self.assertNotIn(TARGET, status["pendingDates"])
+        with self.core.storage.transaction(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT coverage_json FROM monitor_evaluations"
+                " WHERE rule_key = 'R1' AND target_date = ?",
+                (TARGET,),
+            ).fetchone()
+        coverage = json.loads(row["coverage_json"])
+        self.assertIn("没有可评估对象", coverage["scopeNote"])
+
     def test_review_readback_keeps_one_row_per_evaluation_day(self) -> None:
         self.prepare_r1()
         # 连续两个评估日都命中同一只证券：复盘读回必须按日各出一行。
@@ -420,6 +501,123 @@ class RuleVersionReviewTest(MonitoringTestBase):
         self.assertEqual(published, 1)
 
 
+class ReviewResultIdsTest(MonitoringTestBase):
+    def test_review_save_with_result_ids_fixes_browsed_results(self) -> None:
+        self.prepare_r1()
+        first = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertEqual(first["status"], "published")
+        hit = self.hits(ruleKey="R1")["hits"][0]
+        evidence = hit["evidence"][0]
+        result_id = evidence["resultId"]
+        self.assertEqual(result_id, f"{first['evaluationId']}:security:000001.SZ")
+        browsed_measurements = dict(evidence["measurements"])
+
+        # 浏览之后同日发布一条新评估：旧评估被 superseded，但结果行仍在。
+        corrected = make_closes()
+        corrected["300750.SZ"] = linear(30.0, 0.05)
+        build_fixture(self.fixture, corrected)
+        self.force_refresh(["300750.SZ"])
+        second = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertEqual(second["status"], "published")
+        self.assertNotEqual(second["evaluationId"], first["evaluationId"])
+
+        review = self.command(
+            "monitoring.review.save",
+            {
+                "startDate": "2026-09-01",
+                "endDate": TARGET,
+                "resultIds": [result_id, result_id],
+                "label": "浏览时固定",
+            },
+        )
+        self.assertEqual(review["review"]["resultCount"], 1)
+        readback = self.core.read("monitoring.review", {"reviewId": review["review"]["reviewId"]})
+        self.assertEqual(len(readback["results"]), 1)
+        fixed = readback["results"][0]["evidence"][0]
+        self.assertEqual(fixed["evaluationId"], first["evaluationId"])
+        self.assertEqual(fixed["resultId"], result_id)
+        self.assertEqual(fixed["measurements"], browsed_measurements)
+
+    def test_review_save_result_ids_reject_missing_foreign_and_non_matched(self) -> None:
+        self.prepare_r1()
+        first = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        matched_id = self.hits(ruleKey="R1")["hits"][0]["evidence"][0]["resultId"]
+        with self.core.storage.transaction(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT evaluation_id, subject_kind, subject_id FROM monitor_results"
+                " WHERE evaluation_id = ? AND matched = 0 LIMIT 1",
+                (first["evaluationId"],),
+            ).fetchone()
+        non_matched_id = (
+            f"{row['evaluation_id']}:{row['subject_kind']}:{row['subject_id']}"
+        )
+
+        with self.assertRaises(CoreError) as missing:
+            self.command(
+                "monitoring.review.save",
+                {
+                    "startDate": "2026-09-01",
+                    "endDate": TARGET,
+                    "resultIds": [matched_id, "monev-ffffffffffff:security:000001.SZ"],
+                },
+            )
+        self.assertEqual(missing.exception.code, protocol.ERR_NOT_FOUND)
+
+        with self.assertRaises(CoreError) as non_matched:
+            self.command(
+                "monitoring.review.save",
+                {
+                    "startDate": "2026-09-01",
+                    "endDate": TARGET,
+                    "resultIds": [non_matched_id],
+                },
+            )
+        self.assertEqual(non_matched.exception.code, protocol.ERR_INVALID_INPUT)
+
+        with self.assertRaises(CoreError) as out_of_range:
+            self.command(
+                "monitoring.review.save",
+                {
+                    "startDate": "2026-11-14",
+                    "endDate": "2026-11-20",
+                    "resultIds": [matched_id],
+                },
+            )
+        self.assertEqual(out_of_range.exception.code, protocol.ERR_INVALID_INPUT)
+
+
+class RunReceiptTest(MonitoringTestBase):
+    def test_run_receipt_is_committed_with_finish_run(self) -> None:
+        self.prepare_r1()
+        request_id = "mon-receipt-ok"
+        result = self.command(
+            "monitoring.run",
+            {"targetDate": TARGET, "ruleKeys": ["R1"]},
+            request_id,
+        )
+        stored = self.core.receipt(request_id)["result"]
+        self.assertEqual(stored["runs"][0]["runId"], result["runs"][0]["runId"])
+        self.assertEqual(stored["targetDates"], result["targetDates"])
+
+        # finish_run 失败时回执与结算同事务回滚：不会留下半截回执。
+        with mock.patch.object(
+            monitoring_store, "finish_run", side_effect=RuntimeError("模拟中断")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.command(
+                    "monitoring.run",
+                    {"targetDate": "2026-11-12", "ruleKeys": ["R1"]},
+                    "mon-receipt-fail",
+                )
+        with self.core.storage.transaction(read_only=True) as conn:
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM receipts WHERE request_id = ?", ("mon-receipt-fail",)
+                ).fetchone()
+            )
+        self.assertIsNotNone(self.core.receipt(request_id))
+
+
 class SameDayMergeTest(MonitoringTestBase):
     def test_r2_and_r3_merge_into_one_subject_row(self) -> None:
         self.import_codes(["000001", "600000", "600519", "300750", "002594"])
@@ -434,6 +632,23 @@ class SameDayMergeTest(MonitoringTestBase):
         self.assertEqual(
             hits["totals"]["rules"][0]["ruleKey"], "R2"
         )
+
+    def test_viewed_hit_keeps_its_list_position(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        self.run_monitor(["R2", "R3"])
+        before = [hit["subjectId"] for hit in self.hits()["hits"]]
+        self.assertGreaterEqual(len(before), 2)
+        first = before[0]
+        viewed = self.command(
+            "monitoring.hit.view",
+            {"targetDate": TARGET, "subjectKind": "security", "subjectId": first},
+        )
+        after = self.hits()["hits"]
+        self.assertEqual([hit["subjectId"] for hit in after], before)
+        marked = next(hit for hit in after if hit["subjectId"] == first)
+        self.assertEqual(marked["viewedAt"], viewed["viewedAt"])
+        self.assertFalse(marked["isNew"])
 
     def test_r5_and_r9_boundary_samples(self) -> None:
         self.import_codes(["000001", "600000", "600519", "300750", "002594"])
@@ -499,6 +714,47 @@ class GroupRuleTest(MonitoringTestBase):
         hit = self.hits(ruleKey="R6")["hits"][0]
         # 范围仍取首次评估的两名成员，不因后来加入的 002594 重算。
         self.assertEqual(hit["evidence"][0]["measurements"]["groupTotal"], 2)
+
+    def test_r6_aligns_members_to_same_trading_window(self) -> None:
+        """停牌/缺目标日或缺窗口起点的成员计入缺失，而不是按各自最后一根 bar 凑窗口。"""
+        self.import_codes(["000001", "600000", "600519"])
+        self.dismiss("000001.SZ")
+        self.dismiss("600000.SH")
+        self.observe("600519.SH")
+        group = self.default_group()
+        self.add_membership("000001.SZ", group["groupId"])
+        self.add_membership("600000.SH", group["groupId"])
+        self.refresh_market()
+        # 已提交行情里缺 000001 的目标日 bar 和 600000 的窗口起点 bar：
+        # 旧实现会各取自己最后六根 bar 凑窗口并把两只都算成可评估。
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "DELETE FROM market_raw_bars WHERE security_id = ? AND trade_date = ?",
+                ("000001.SZ", TARGET),
+            )
+            conn.execute(
+                "DELETE FROM market_raw_bars WHERE security_id = ? AND trade_date = ?",
+                ("600000.SH", DAYS[-6].isoformat()),
+            )
+        self.command(
+            "monitoring.rule.update",
+            {"ruleKey": "R6", "expectedVersion": 1, "params": {"minCoverage": 1}},
+        )
+        result = self.run_monitor(["R6"])
+        evaluation = result["runs"][0]["evaluations"][0]
+        self.assertEqual(evaluation["status"], "published")
+        hit = self.hits(ruleKey="R6")["hits"][0]
+        evidence = hit["evidence"][0]
+        self.assertEqual(evidence["coverage"]["windowStart"], DAYS[-6].isoformat())
+        self.assertEqual(evidence["coverage"]["windowEnd"], TARGET)
+        self.assertEqual(evidence["measurements"]["groupTotal"], 3)
+        self.assertEqual(evidence["measurements"]["evaluable"], 1)
+        self.assertEqual(evidence["coverage"]["groupTotal"], 3)
+        self.assertEqual(evidence["coverage"]["evaluable"], 1)
+        self.assertEqual(evidence["coverage"]["missing"], 2)
+        self.assertEqual(
+            evidence["coverage"]["missingSecurityIds"], ["000001.SZ", "600000.SH"]
+        )
 
     def test_group_without_members_records_insufficient_coverage(self) -> None:
         self.import_codes(["000001"])
@@ -664,9 +920,13 @@ class StarTest(MonitoringTestBase):
 
 
 class AgentScopeTest(MonitoringTestBase):
-    def _link_input(self, *, scope: dict) -> tuple[str, str]:
-        session_id = "session-monitor"
-        input_id = "input-monitor"
+    def _link_input(
+        self,
+        *,
+        scope: dict,
+        session_id: str = "session-monitor",
+        input_id: str = "input-monitor",
+    ) -> tuple[str, str]:
         with self.core.storage.transaction() as conn:
             conn.execute(
                 "INSERT INTO collab_sessions (session_id, title, linked_at, hold_state)"
@@ -795,6 +1055,212 @@ class AgentScopeTest(MonitoringTestBase):
             )
         self.assertEqual(caught.exception.code, protocol.ERR_OUT_OF_SCOPE)
 
+    def test_agent_star_without_group_delegation_is_rejected(self) -> None:
+        self.import_codes(["600519"])
+        self.observe("600519.SH")
+        group = self.default_group()
+        session_id, input_id = self._link_input(
+            scope={
+                "kind": "security",
+                "label": "个股 600519",
+                "securities": [
+                    {"securityId": "600519.SH", "code": "600519", "name": "贵州茅台"}
+                ],
+                "filters": None,
+                "groupId": None,
+            },
+            session_id="session-security",
+            input_id="input-security",
+        )
+        with self.assertRaises(CoreError) as caught:
+            self.core.execute(
+                "agent-star-security-scope",
+                {
+                    "id": "agent",
+                    "kind": "agent",
+                    "sessionId": session_id,
+                    "inputId": input_id,
+                },
+                {
+                    "name": "observation.star.set",
+                    "input": {
+                        "groupId": group["groupId"],
+                        "securityId": "600519.SH",
+                        "starred": True,
+                        "reason": "无组委派",
+                        "expectedRevision": group["revision"],
+                    },
+                },
+            )
+        self.assertEqual(caught.exception.code, protocol.ERR_OUT_OF_SCOPE)
+
+    def test_agent_observe_with_star_requires_group_delegation(self) -> None:
+        self.import_codes(["600519"])
+        group = self.default_group()
+        candidate = self.core.read("candidate.detail", {"candidateId": "600519.SH"})
+        security_session, security_input = self._link_input(
+            scope={
+                "kind": "security",
+                "label": "个股 600519",
+                "securities": [
+                    {"securityId": "600519.SH", "code": "600519", "name": "贵州茅台"}
+                ],
+                "filters": None,
+                "groupId": None,
+            },
+            session_id="session-observe-security",
+            input_id="input-observe-security",
+        )
+        with self.assertRaises(CoreError) as denied:
+            self.core.execute(
+                "agent-observe-star-denied",
+                {
+                    "id": "agent",
+                    "kind": "agent",
+                    "sessionId": security_session,
+                    "inputId": security_input,
+                },
+                {
+                    "name": "observation.observe",
+                    "input": {
+                        "candidateId": "600519.SH",
+                        "groupIds": [group["groupId"]],
+                        "starGroupIds": [group["groupId"]],
+                        "expectedRevision": candidate["revision"],
+                        "expectedGroups": [
+                            {"groupId": group["groupId"], "revision": group["revision"]}
+                        ],
+                    },
+                },
+            )
+        self.assertEqual(denied.exception.code, protocol.ERR_OUT_OF_SCOPE)
+
+        group_session, group_input = self._link_input(
+            scope={
+                "kind": "observation-group",
+                "label": "默认观察组",
+                "securities": [
+                    {"securityId": "600519.SH", "code": "600519", "name": "贵州茅台"}
+                ],
+                "filters": None,
+                "groupId": group["groupId"],
+            },
+            session_id="session-observe-group",
+            input_id="input-observe-group",
+        )
+        allowed = self.core.execute(
+            "agent-observe-star",
+            {
+                "id": "agent",
+                "kind": "agent",
+                "sessionId": group_session,
+                "inputId": group_input,
+            },
+            {
+                "name": "observation.observe",
+                "input": {
+                    "candidateId": "600519.SH",
+                    "groupIds": [group["groupId"]],
+                    "starGroupIds": [group["groupId"]],
+                    "starReason": "Agent 委派内",
+                    "expectedRevision": candidate["revision"],
+                    "expectedGroups": [
+                        {"groupId": group["groupId"], "revision": group["revision"]}
+                    ],
+                },
+            },
+        )
+        self.assertEqual(len(allowed["result"]["stars"]), 1)
+        detail = self.core.read("candidate.detail", {"candidateId": "600519.SH"})
+        self.assertTrue(detail["groups"][0]["starred"])
+
+    def test_agent_begin_write_observation_group_requires_group_delegation(self) -> None:
+        self.import_codes(["600519"])
+        self.observe("600519.SH")
+        group = self.default_group()
+        other = self.command("observation.group.create", {"name": "另一个组"})["group"]
+        securities = [
+            {"securityId": "600519.SH", "code": "600519", "name": "贵州茅台"}
+        ]
+        security_session, security_input = self._link_input(
+            scope={
+                "kind": "securities",
+                "label": "候选列表",
+                "securities": securities,
+                "filters": None,
+                "groupId": None,
+            },
+            session_id="session-begin-security",
+            input_id="input-begin-security",
+        )
+        with self.assertRaises(CoreError) as no_delegation:
+            self.core.execute(
+                "agent-begin-no-group",
+                {
+                    "id": "agent",
+                    "kind": "agent",
+                    "sessionId": security_session,
+                    "inputId": security_input,
+                },
+                {
+                    "name": "collaboration.write.begin",
+                    "input": {
+                        "requestId": "domain-begin-no-group",
+                        "sessionId": security_session,
+                        "inputId": security_input,
+                        "objects": [{"kind": "observation-group", "id": group["groupId"]}],
+                    },
+                },
+            )
+        self.assertEqual(no_delegation.exception.code, protocol.ERR_OUT_OF_SCOPE)
+
+        group_session, group_input = self._link_input(
+            scope={
+                "kind": "observation-group",
+                "label": "默认观察组",
+                "securities": securities,
+                "filters": None,
+                "groupId": group["groupId"],
+            },
+            session_id="session-begin-group",
+            input_id="input-begin-group",
+        )
+        actor = {
+            "id": "agent",
+            "kind": "agent",
+            "sessionId": group_session,
+            "inputId": group_input,
+        }
+        with self.assertRaises(CoreError) as wrong_group:
+            self.core.execute(
+                "agent-begin-wrong-group",
+                actor,
+                {
+                    "name": "collaboration.write.begin",
+                    "input": {
+                        "requestId": "domain-begin-wrong-group",
+                        "sessionId": group_session,
+                        "inputId": group_input,
+                        "objects": [{"kind": "observation-group", "id": other["groupId"]}],
+                    },
+                },
+            )
+        self.assertEqual(wrong_group.exception.code, protocol.ERR_OUT_OF_SCOPE)
+        allowed = self.core.execute(
+            "agent-begin-right-group",
+            actor,
+            {
+                "name": "collaboration.write.begin",
+                "input": {
+                    "requestId": "domain-begin-right-group",
+                    "sessionId": group_session,
+                    "inputId": group_input,
+                    "objects": [{"kind": "observation-group", "id": group["groupId"]}],
+                },
+            },
+        )
+        self.assertEqual(allowed["result"]["write"]["objectId"], group["groupId"])
+
 
 class RuleFunctionTest(unittest.TestCase):
     """规则函数的手算边界样本：每组一条命中、一条不命中。"""
@@ -862,6 +1328,27 @@ class RuleFunctionTest(unittest.TestCase):
                 self.assertIn("window", params)
                 if rule_key not in ("R1", "R6"):
                     self.assertIn(rule_key, rules.RULE_EVALUATORS)
+
+
+class ReviewResultIdsValidationTest(unittest.TestCase):
+    def test_result_ids_are_typed_deduplicated_and_bounded(self) -> None:
+        self.assertEqual(monitoring_models.normalize_result_ids(None), [])
+        self.assertEqual(monitoring_models.normalize_result_ids([]), [])
+        self.assertEqual(
+            monitoring_models.normalize_result_ids(["a:b:security", " a:b:security "]),
+            ["a:b:security"],
+        )
+        for raw in ("a:b", [1], ["a", None], [""], ["  "]):
+            with self.subTest(raw=raw), self.assertRaises(CoreError) as caught:
+                monitoring_models.normalize_result_ids(raw)
+            self.assertEqual(caught.exception.code, protocol.ERR_INVALID_INPUT)
+        too_many = [
+            f"monev-{index:012x}:security:000001.SZ"
+            for index in range(monitoring_models.MAX_REVIEW_RESULTS + 1)
+        ]
+        with self.assertRaises(CoreError) as bounded:
+            monitoring_models.normalize_result_ids(too_many)
+        self.assertEqual(bounded.exception.code, protocol.ERR_INVALID_INPUT)
 
 
 if __name__ == "__main__":

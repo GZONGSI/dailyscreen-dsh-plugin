@@ -695,10 +695,13 @@ class CollaborationService:
                 f"证券 {security_id} 不在本次输入固定的范围内",
             )
         delegated_group = scope.get("groupId")
-        if group_id is not None and delegated_group not in (None, group_id):
+        if group_id is not None and delegated_group != group_id:
+            # 没有组委派（groupId 为 null）不是「覆盖所有组」：证券范围/其他委派
+            # 不能对任意观察组加星或写入。
             raise DomainError(
                 protocol.ERR_OUT_OF_SCOPE,
-                f"目标观察组 {group_id} 不在本次委派范围（{delegated_group}）内",
+                f"目标观察组 {group_id} 不在本次委派范围"
+                f"（{delegated_group or '本次输入没有组委派'}）内",
             )
 
     def begin_write(
@@ -750,10 +753,11 @@ class CollaborationService:
                     continue
                 if entry["kind"] == "observation-group":
                     delegated_group = scope.get("groupId")
-                    if delegated_group is not None and delegated_group != entry["id"]:
+                    if delegated_group != entry["id"]:
                         raise DomainError(
                             protocol.ERR_OUT_OF_SCOPE,
-                            f"目标观察组 {entry['id']} 不在本次委派范围（{delegated_group}）内",
+                            f"目标观察组 {entry['id']} 不在本次委派范围"
+                            f"（{delegated_group or '本次输入没有组委派'}）内",
                         )
                     continue
                 security_id = self._object_security_id(conn, entry)

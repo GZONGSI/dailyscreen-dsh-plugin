@@ -901,6 +901,18 @@ class Core:
     def _command_observation_observe(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
+        """加入观察；Agent 在加入时附带星标时，逐个组复核委派范围（ADR 0005）。"""
+        if request.actor.kind == "agent":
+            raw_groups = payload.get("starGroupIds")
+            if isinstance(raw_groups, list):
+                for group_id in raw_groups:
+                    if isinstance(group_id, str) and group_id.strip():
+                        self.collaboration.check_agent_scope(
+                            actor_kind=request.actor.kind,
+                            session_id=request.actor.session_id,
+                            input_id=request.actor.input_id,
+                            group_id=group_id.strip(),
+                        )
         return self.observation.observe(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )

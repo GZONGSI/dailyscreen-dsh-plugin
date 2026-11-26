@@ -303,6 +303,7 @@ const SOURCE_LABELS: Record<DeliverySource, string> = {
   'observation-list': '观察列表',
   'research-snapshot': '固定输入',
   artifact: '成果续谈',
+  'monitoring-rules': '监控规则',
 }
 
 function sourceLabel(source: DeliverySource): string {
@@ -861,11 +862,11 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
         <section style={{ ...card, gap: 6 }}>
           <div style={cardHeader}>
             <span style={cardTitle}>{scope.label}</span>
-            <span style={badge('idle')}>{count} 只</span>
+            <span style={badge('idle')}>{count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
           </div>
           <span style={note}>范围：{describeScope(scope)}</span>
           <span style={note}>来源：{sourceLabel(source)}</span>
-          <span style={note}>已应用条件：{filtersSummary(scope.filters) ?? '无（按当前明细对象）'}</span>
+          <span style={note}>已应用条件：{filtersSummary(scope.filters) ?? (scope.kind === 'monitoring' ? '无（规则管理范围）' : '无（按当前明细对象）')}</span>
           {snapshot === undefined ? null : (
             <span style={note}>固定输入：{snapshot.snapshotId}（采集于 {snapshot.capturedAt ?? '—'}）</span>
           )}

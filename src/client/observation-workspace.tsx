@@ -50,6 +50,11 @@ export interface ObservationWorkspaceProps {
   factsToken?: number
   /** 详情里的「去归类/重新归类」已完成定位，切到候选工作区。 */
   onOpenCandidate: (securityId: string) => void
+  /**
+   * 进入周期复盘：观察组行带 `groupId`，个股详情带 `securityId`；
+   * 由工作台切到监控页并预填对象。缺省时不显示入口。
+   */
+  onOpenMonitoringReview?: (input: { securityId?: string; groupId?: string }) => void
 }
 
 function formatDate(value: string): string {
@@ -692,6 +697,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                             }}>
                             重命名
                           </button>
+                          {props.onOpenMonitoringReview === undefined ? null : (
+                            <button type="button" style={button(false)} disabled={groupBusy}
+                              aria-label={`按观察组 ${group.name} 进入周期复盘`}
+                              title={`预填观察组「${group.name}」进入周期复盘`}
+                              onClick={() => props.onOpenMonitoringReview?.({ groupId: group.groupId })}>
+                              周期复盘
+                            </button>
+                          )}
                           <button type="button" style={button(false, true)} disabled={groupBusy}
                             aria-label={`删除 ${group.name}`}
                             onClick={() => setDeleting(group)}>
@@ -874,6 +887,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   view?.state.sort ?? null,
                 )}
                 onDelivered={() => load(false)}
+                onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             ) : detailLoading && detail === null ? (
               <section style={card} aria-label="观察详情"><span style={note}>正在读取个股详情…</span></section>
@@ -912,6 +926,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   view?.state.sort ?? null,
                 )}
                 onDelivered={() => load(false)}
+                onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             )
           ) : null}

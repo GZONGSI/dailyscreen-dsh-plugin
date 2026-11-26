@@ -1136,6 +1136,176 @@ test('queue 工具把固定范围和分页一起交给 Core', async () => {
   assert.equal('result' in out, false, '读取输出不能再带非对象 result；它会被工具输出 schema 拒绝')
 })
 
+test('dailyscreen_monitor 的 hits/hit 只读固定输入证券范围，规则与状态不受限', async () => {
+  const hitsView = {
+    date: '2026-09-30',
+    dates: ['2026-09-30'],
+    hits: [
+      {
+        targetDate: '2026-09-30',
+        subjectKind: 'security',
+        subjectId: '600000.SH',
+        securityId: '600000.SH',
+        groupId: null,
+        code: '600000',
+        exchange: 'SH',
+        name: '贵州茅台',
+        direction: 'up',
+        ruleKeys: ['R1'],
+        viewedAt: null,
+        isNew: true,
+        evidence: [{ resultId: 'monresult-1', ruleKey: 'R1' }],
+      },
+      {
+        targetDate: '2026-09-30',
+        subjectKind: 'security',
+        subjectId: '000001.SZ',
+        securityId: '000001.SZ',
+        groupId: null,
+        code: '000001',
+        exchange: 'SZ',
+        name: '平安银行',
+        direction: 'down',
+        ruleKeys: ['R2'],
+        viewedAt: null,
+        isNew: true,
+        evidence: [{ resultId: 'monresult-2', ruleKey: 'R2' }],
+      },
+    ],
+    total: 2,
+    offset: 0,
+    limit: 50,
+    totals: {
+      subjects: 2,
+      rules: [{ ruleKey: 'R1', ruleVersion: 1, evaluated: 2, matched: 2, insufficient: 0, unknown: 0 }],
+    },
+    emptyReason: null,
+    nextStep: '读到了提示',
+  }
+  const { ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { nextStep: 'ok' } }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input: fakeInput() }
+      if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'monitoring.hits') return hitsView
+      if (kind === 'monitoring.hit') return { targetDate: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH', name: '贵州茅台' }
+      if (kind === 'monitoring.status') return { latestEvaluatedDate: '2026-09-30' }
+      if (kind === 'monitoring.rules') return { rules: [], nextStep: '' }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithDelegation(ctx, agent)
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+
+  const out = await monitor.execute({ action: 'hits' }, { callId: 'mon-hits', agent }) as {
+    hits: Array<{ securityId: string }>
+    total: number
+    scope: { securityIds: string[] }
+    totals: { rules: unknown[] }
+    nextStep: string
+  }
+  assert.deepEqual(out.hits.map((hit) => hit.securityId), ['600000.SH'], '范围外证券的命中不下发')
+  assert.equal(out.total, 1)
+  assert.deepEqual(out.scope.securityIds, ['600000.SH'])
+  assert.deepEqual(out.totals.rules, [], '全天逐规则覆盖不随范围过滤后的命中返回')
+  assert.match(out.nextStep, /固定范围内/)
+
+  const filteredOut = await monitor.execute(
+    { action: 'hits', securityId: '000001.SZ' },
+    { callId: 'mon-hits-out', agent },
+  ) as { error: { code: string } }
+  assert.equal(filteredOut.error.code, 'out-of-scope', '显式筛选范围外证券应拒绝而不是静默为空')
+
+  const inside = await monitor.execute(
+    { action: 'hit', date: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH' },
+    { callId: 'mon-hit-in', agent },
+  ) as Record<string, unknown>
+  assert.equal(inside.name, '贵州茅台')
+
+  const outside = await monitor.execute(
+    { action: 'hit', date: '2026-09-30', subjectKind: 'security', subjectId: '000001.SZ' },
+    { callId: 'mon-hit-out', agent },
+  ) as { error: { code: string } }
+  assert.equal(outside.error.code, 'out-of-scope', '范围外主体的依据读取应拒绝')
+
+  const status = await monitor.execute({ action: 'status' }, { callId: 'mon-status', agent }) as Record<string, unknown>
+  assert.equal(status.latestEvaluatedDate, '2026-09-30', '运行状态不受证券范围限制')
+
+  const ruleUpdate = await monitor.execute({
+    action: 'rule.update',
+    ruleKey: 'R6',
+    expectedVersion: 2,
+    scope: { groupIds: ['group-a'] },
+  }, { callId: 'mon-rule', agent }) as Record<string, unknown>
+  assert.equal('error' in ruleUpdate, false)
+  const written = calls.filter((call) => call.command?.name === 'monitoring.rule.update')
+  assert.equal(written.length, 1)
+  assert.deepEqual(
+    (written[0]?.command?.input as { scope?: unknown } | undefined)?.scope,
+    { groupIds: ['group-a'] },
+    'rule.update 的 scope 原样交给 Core',
+  )
+})
+
+test('无证券的监控规则委派只能读规则/状态，hits 为空且不读取全天命中', async () => {
+  const monitoringScope: CollaborationScope = {
+    kind: 'monitoring',
+    label: '监控规则',
+    securities: [],
+    filters: null,
+  }
+  const input: CollaborationInput = { ...fakeInput(), scope: monitoringScope, reference: null }
+  const { ctx, calls } = makeAdapter({
+    execute: async (raw) => {
+      if (raw.command.name === 'collaboration.input.bind') {
+        return { requestId: raw.requestId, status: 'committed', receipt: fakeReceipt(raw.requestId), result: { input } }
+      }
+      return { requestId: raw.requestId, status: 'committed', receipt: fakeReceipt(raw.requestId), result: { nextStep: 'ok' } }
+    },
+    read: async (kind) => {
+      if (kind === 'collaboration.input') return { input }
+      if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'monitoring.rules') return { rules: [{ ruleKey: 'R1' }], nextStep: '' }
+      if (kind === 'monitoring.status') return { latestEvaluatedDate: '2026-09-30' }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithDelegation(ctx, agent)
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+
+  const out = await monitor.execute({ action: 'hits' }, { callId: 'mon-plain-hits', agent }) as {
+    hits: unknown[]
+    total: number
+    nextStep: string
+  }
+  assert.deepEqual(out.hits, [], '没有固定证券时不泄露全天命中')
+  assert.equal(out.total, 0)
+  assert.match(out.nextStep, /规则管理范围/)
+  assert.equal(
+    calls.some((call) => call.kind === 'monitoring.hits'),
+    false,
+    '没有证券范围时不向 Core 读全天提示',
+  )
+
+  const rules = await monitor.execute({ action: 'rules' }, { callId: 'mon-plain-rules', agent }) as {
+    rules: unknown[]
+  }
+  assert.equal(rules.rules.length, 1, '规则读取不受证券范围限制')
+
+  const denied = await monitor.execute(
+    { action: 'hit', date: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH' },
+    { callId: 'mon-plain-hit', agent },
+  ) as { error: { code: string } }
+  assert.equal(denied.error.code, 'out-of-scope')
+})
+
 test('回执读取需要固定输入依据：无输入、跨会话、同会话另一输入都被拒绝', async () => {
   let receiptActor = 'session-1'
   let writes: Array<Record<string, unknown>> = []
