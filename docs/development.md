@@ -2,15 +2,15 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-11-22）
+## 当前基线（2026-11-26）
 
 | 项 | 当前 |
 | --- | --- |
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.5`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复与工作台入口调整），91 文件，SHA-256 `4B9EC70E2F6BEEB1E6A13C49DD18836FBA59D1824D7256BB12E468678C1437AE` |
-| 测试 | 190 项 Node、410 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册与北京时间显示用例；工单 01 末轮复跑见本节） |
+| 插件包 | `0.8.0-native.6`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复、工作台入口调整、引用 `result` 条件、绑定失败可见提示与行情回读并入 facts token），91 文件，SHA-256 `6243FE4F712BA555DFAB36EBAB84FBF09CF3AA26D4210BDA4ACE93091247726E` |
+| 测试 | 193 项 Node、411 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示与三项增强用例；工单 01 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -244,10 +244,11 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。
 - **读取**：`dailyscreen_read` 新增 `kind: "context"` 与 `contextRef`；单引用可省略，多个不同引用必须显式指定，未领取或不可用的引用返回 `context-unavailable`。
 - **协作入口**：删除工作台 20 秒 `/collaboration/overview` 轮询；改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」触发的按需回读。「协作」从页头移入「运行与诊断 → 协作诊断」，只在打开时读取 overview；挂起/继续也在该面板里操作。
+- **绑定失败与回读（0.8.0-native.6）**：绑定失败除工具返回 `context-unavailable` 与 `/collaboration/blocked` 的 `contextIssues` 外，会话面工作台按 turn 结束/焦点/可见性读取诊断，显示「有 N 条引用未绑定到消息」并可打开协作诊断；协作诊断面板新增「引用未绑定」小节。引用条件补齐候选队列 `result`（暂不关注/已清理）。数据中心行情轮次签名（runId/状态/待补数）变化时并入候选/观察 facts token，使行情更新后共用视图按同一信号回读。
 - **新建分析会话**：独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并导航，`sidebarRight.mounted` 变为该会话时自动打开右栏工作台；服务缺失或失败给出中文原因与下一步。会话恢复与挂起仍由 Host 在启动和会话生命周期恢复。
 - **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`POST /collaboration/reference/bind`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。
-- **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论，官方 Electron 待人工验收。
-- **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言。真实模型核对先运行 `node scripts/isolated-host.mjs model` 把当前桌面 profile 的模型配置与凭据临时复制进隔离 profile（隔离 Home 原凭据备份恢复），跑完 `unmodel` 还原；核对证据见工单 01（`dailyscreen_read kind=context` 真实调用）。
+- **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论；官方 Electron 的右栏入口、附引用与读回已由用户确认，重启后的草稿/挂起流程仍只在隔离 Web 核对。
+- **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言；`node scripts/isolated-host.mjs verify:restart` 用真实模型长轮次核对排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用恢复与冷启动挂起/冲突恢复（会临时复制当前桌面模型配置与凭据到隔离 profile 并恢复）。真实模型核对也可用 `node scripts/isolated-host.mjs model` / `unmodel` 手动准备（隔离 Home 原凭据备份恢复）。
 
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
@@ -268,9 +269,10 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（185 项）、`python -m unittest discover -s python/tests`（410 项）通过。
+- `pnpm run typecheck`、`pnpm test`（193 项）、`python -m unittest discover -s python/tests`（411 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
+- `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
 - 工单 07 在真实 Core worker 和 Host Adapter 探针中验证了跨会话沉淀与采用、修订与停用及旧成果读回。工单 08 随后在 Web 用真实模型补验了创建、发现与工具采用。动态方法 Skill 在模型侧的目录与正文加载仍待验证。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
@@ -312,6 +314,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **会话与冲突。** 早期协作包的定向恢复及父子范围证据按工单 05 查阅。从 `0.5.0-collab.1` 升级时，旧的未结算冲突回执指纹超出自动修正范围，升级前先收尾或按新请求处理。 [工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)
 - **动态方法。** 最终包已在 Web 用真实模型从成果创建方法，再在新会话经工具采用并生成新成果。动态方法 Skill 在模型侧的目录和正文加载仍待验证。静态知识 Skill 的目录和正文有独立 Web 证据。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
 - **宿主恢复与行情时钟。** 现行包的冷启动、备份读回和桌面宿主进程故障后的外部恢复已有证据。Electron 应用整体重启与恢复对话框实际操作、按真实墙钟观察 16:30–22:30 自动补取仍待验证。 [最终包组合与恢复证据](testing-and-recovery.md#工单-08-最终包组合与恢复证据2026-11-2223)
+- **原生引用重启与冲突触发。** 隔离 Web 已覆盖队列编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复，以及冷启动后挂起与待裁决冲突的恢复和收尾；官方 Electron 重启流程未复测，冷启动冲突为 synthetic 夹具（`choose`/`commit` 走真实 Core 命令与真实落库），真实在途 Agent 写入触发冲突的路径未制造。 [工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)
 - **问财数据结构。** 提取器依赖实际结果表和分页。结果数、去重代码或读取页数出现不一致时，以不完整结果反馈。 [问财交接契约](architecture.md#问财选股与股票代码交接)
 
 后续开发按功能工单核对各自变更，候选包验收复用这些证据并检查两端组合流程。 [后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md) · [后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)

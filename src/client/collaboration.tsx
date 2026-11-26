@@ -25,6 +25,7 @@ import {
   type CollaborationTargetSession,
   type ConflictChoice,
   type ConflictState,
+  type ContextIssue,
   type DeliveryRequest,
   type DeliverySnapshotRef,
   type DeliverySource,
@@ -332,6 +333,14 @@ function filtersSummary(filters: ScopeFilters | null | undefined): string | null
           : filters.observation
     parts.push(`观察关系 ${observation}`)
   }
+  if (filters.result !== null && filters.result !== undefined && filters.result !== '') {
+    const result = filters.result === 'dismissed'
+      ? '暂不关注'
+      : filters.result === 'cleared'
+        ? '已清理'
+        : filters.result
+    parts.push(`结果 ${result}`)
+  }
   if (filters.search !== null && filters.search !== undefined && filters.search !== '') parts.push(`搜索 ${filters.search}`)
   if (filters.sort !== null && filters.sort !== undefined && filters.sort !== '') parts.push(`排序 ${filters.sort}`)
   if (filters.groupId !== null && filters.groupId !== undefined && filters.groupId !== '') parts.push(`观察组 ${filters.groupId}`)
@@ -343,6 +352,11 @@ function formatWhen(value: string | null): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 诊断列表里只显示会话的短 id，完整 id 留给宿主日志定位。 */
+function shortSessionId(value: string): string {
+  return value.length <= 12 ? value : `${value.slice(0, 12)}…`
 }
 
 function holdText(hold: SessionHold): string {
@@ -1049,6 +1063,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
   const [busy, setBusy] = React.useState<string | null>(null)
   const [progress, setProgress] = React.useState<Record<string, ConflictProgress>>({})
   const [blocked, setBlocked] = React.useState<BlockedExecution[] | null>(null)
+  const [contextIssues, setContextIssues] = React.useState<ContextIssue[] | null>(null)
   const [blockedError, setBlockedError] = React.useState<string | null>(null)
   const generation = React.useRef(0)
 
@@ -1085,6 +1100,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       const result = await api.fetchCollaborationBlocked()
       if (!alive.current) return
       setBlocked(result.blocked)
+      setContextIssues(result.contextIssues ?? [])
       setBlockedError(null)
     } catch (cause) {
       // 诊断信息读取失败只影响这一节，不清空其它协作区域。
@@ -1691,6 +1707,37 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
               )}
               {blocked !== null && blocked.length > 8 ? (
                 <span style={note}>只显示最近 8 条，共 {blocked.length} 条。</span>
+              ) : null}
+            </section>
+
+            <section style={card} aria-label="引用未绑定">
+              <div style={cardHeader}>
+                <span style={cardTitle}>引用未绑定</span>
+                <span style={badge(contextIssues === null || contextIssues.length === 0 ? 'idle' : 'warn')}>
+                  {contextIssues?.length ?? 0} 条
+                </span>
+              </div>
+              {blockedError === null ? null : (
+                <span style={note}>读取引用绑定诊断失败：{blockedError}（会话照常继续，只读引用不可用）</span>
+              )}
+              {contextIssues === null ? null : contextIssues.length === 0 ? (
+                <span style={note}>没有未绑定的引用</span>
+              ) : (
+                <ul style={list}>
+                  {contextIssues.slice(0, 8).map((item, index) => (
+                    <li key={`${item.sessionId}:${item.nativeMessageId}:${item.contextRef}:${index}`}
+                      className="ds-collab-context-issue">
+                      <span style={badge('warn')}>未绑定</span>
+                      <span style={mono}>{item.contextRef}</span>
+                      <span style={note}>会话 {shortSessionId(item.sessionId)}</span>
+                      <span style={note}>{formatWhen(item.at)}</span>
+                      <span className="ds-collab-blocked-reason">{item.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {contextIssues !== null && contextIssues.length > 8 ? (
+                <span style={note}>只显示最近 8 条，共 {contextIssues.length} 条。</span>
               ) : null}
             </section>
           </>

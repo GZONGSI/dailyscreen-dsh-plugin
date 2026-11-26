@@ -18,8 +18,10 @@ import {
   type SecuritySearchResponse,
   type StatusPayload,
 } from '../contracts/api.ts'
+import type { ContextIssue } from '../contracts/collaboration.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
+import { marketFactsSignature } from './collaboration-facts.ts'
 import { CollaborationConflictToast, CollaborationPanel, subscribeCollaborationPanelOpen } from './collaboration.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
@@ -86,6 +88,9 @@ const tabLabels: Record<Tab, string> = {
 /** 右栏紧凑布局的容器宽度断点：更窄的右栏用更紧的间距。 */
 const COMPACT_WIDTH = 720
 
+/** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
+const MARKET_FACTS_POLL_MS = 15_000
+
 /** 工作台样式只注入一次：主区与右栏可能同时挂载，重复的 `<style>` 没有必要。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
 let styleInjected = false
@@ -135,6 +140,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
+  /** 最近一次读到的引用绑定诊断；渲染时按当前会话过滤。 */
+  const [contextIssues, setContextIssues] = React.useState<ContextIssue[]>([])
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   const [query, setQuery] = React.useState('')
@@ -158,6 +165,20 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const diagnostics = React.useRef<HTMLDialogElement>(null)
   const searchInput = React.useRef<HTMLInputElement>(null)
   const turnSeen = React.useRef(props.turnSignal ?? 0)
+
+  /**
+   * 读一次引用绑定诊断：绑定失败不阻断会话，这里只给会话面一行提示。
+   * 读取失败静默忽略（诊断不可用不影响工作台），渲染时再按当前会话过滤。
+   */
+  const refreshContextIssues = React.useCallback(async (): Promise<void> => {
+    if (surface !== 'session' || sessionId === undefined) return
+    try {
+      const result = await api.fetchCollaborationBlocked()
+      if (alive.current) setContextIssues(result.contextIssues ?? [])
+    } catch {
+      // 可选提示：读不到时保留上次读数，等下一次 turn/焦点再试。
+    }
+  }, [surface, sessionId])
 
   React.useLayoutEffect(() => {
     ensureWorkbenchStyle()
@@ -195,12 +216,71 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (workbench.current === null || workbench.current.offsetParent === null) return
       setCandidateFacts((value) => value + 1)
       setObservationFacts((value) => value + 1)
+      void refreshContextIssues()
     }
     window.addEventListener('focus', refreshIfVisible)
     document.addEventListener('visibilitychange', refreshIfVisible)
     return () => {
       window.removeEventListener('focus', refreshIfVisible)
       document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [refreshContextIssues])
+
+  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读候选/观察/成果。
+  React.useEffect(() => {
+    let baseline: string | null = null
+    let timer: ReturnType<typeof setInterval> | null = null
+    let stopped = false
+
+    const pollMarket = async (): Promise<void> => {
+      if (stopped || document.visibilityState !== 'visible') return
+      if (workbench.current === null || workbench.current.offsetParent === null) return
+      try {
+        const status = await api.fetchMarketStatus(1, 0)
+        if (stopped) return
+        const signature = marketFactsSignature(status)
+        // 第一次只记基线：启动时已有的历史轮次不触发一次无谓回读。
+        if (baseline === null) {
+          baseline = signature
+          return
+        }
+        if (signature === baseline) return
+        baseline = signature
+        setCandidateFacts((value) => value + 1)
+        setObservationFacts((value) => value + 1)
+      } catch {
+        // 行情回读是可选增强：失败静默，等下一轮或下次可见时再试。
+      }
+    }
+
+    const stopTimer = (): void => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const startTimer = (): void => {
+      stopTimer()
+      timer = setInterval(() => void pollMarket(), MARKET_FACTS_POLL_MS)
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'visible') {
+        stopTimer()
+        return
+      }
+      startTimer()
+      void pollMarket()
+    }
+
+    document.addEventListener('visibilitychange', onVisibility)
+    if (document.visibilityState === 'visible') {
+      startTimer()
+      void pollMarket()
+    }
+    return () => {
+      stopped = true
+      stopTimer()
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
@@ -211,7 +291,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     turnSeen.current = next
     setCandidateFacts((value) => value + 1)
     setObservationFacts((value) => value + 1)
-  }, [props.turnSignal])
+    void refreshContextIssues()
+  }, [props.turnSignal, refreshContextIssues])
 
   // 右栏宽度由宿主决定：用容器宽度而不是视口宽度收紧间距。
   React.useEffect(() => {
@@ -395,6 +476,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const nextStep = status?.python.nextStep
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
   const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined
+  const contextIssueCount = surface === 'session' && sessionId !== undefined
+    ? contextIssues.filter((issue) => issue.sessionId === sessionId).length
+    : 0
   const showFullscreen = surface === 'main' && typeof document !== 'undefined' && document.fullscreenEnabled
   const attachment = {
     sessionId: surface === 'session' ? sessionId ?? null : null,
@@ -471,6 +555,17 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               style={analysisNotice.ok ? note : errorText} role={analysisNotice.ok ? 'status' : 'alert'}>
               {analysisNotice.message}
             </p>
+          )}
+          {contextIssueCount === 0 ? null : (
+            <div className="ds-context-issue-notice" role="status"
+              style={{ ...row, alignItems: 'center', gap: 8, paddingBlock: 4 }}>
+              <span style={note}>
+                有 {contextIssueCount} 条引用未绑定到消息：只读依据不可用，会话照常继续。
+              </span>
+              <button type="button" style={button(false)} onClick={() => setCollabOpen(true)}>
+                查看协作诊断
+              </button>
+            </div>
           )}
           {search === null && searchError === null && pendingOpen === null ? null : (
             <section className="ds-lookup" aria-label="证券查找结果" style={stack}>

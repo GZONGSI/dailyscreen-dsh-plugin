@@ -13,6 +13,7 @@ import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { SnapshotCapturedCard } from './research-workspace.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack } from './theme.ts'
+import { beijingDate } from './time.ts'
 
 interface MarketStatsProps {
   securityId: string
@@ -20,9 +21,9 @@ interface MarketStatsProps {
 }
 
 function defaultRange(): { start: string; end: string } {
-  const end = new Date()
-  const start = new Date(end.getTime() - 180 * 24 * 60 * 60 * 1000)
-  return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) }
+  const end = beijingDate()
+  const start = beijingDate(new Date(Date.now() - 180 * 24 * 60 * 60 * 1000))
+  return { start, end }
 }
 
 function formatPct(value: number | null): string {

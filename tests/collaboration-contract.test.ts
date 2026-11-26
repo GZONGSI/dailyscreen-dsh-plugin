@@ -22,7 +22,8 @@ import {
   type PageObjectRef,
   type PageReferenceConditions,
 } from '../src/contracts/collaboration.ts'
-import { collaborationFactsSignature } from '../src/client/collaboration-facts.ts'
+import type { CandidateQueueResponse, MarketRun, MarketStatusView } from '../src/contracts/api.ts'
+import { collaborationFactsSignature, deliveryFilters, marketFactsSignature } from '../src/client/collaboration-facts.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -83,6 +84,13 @@ test('声明总数超过列举上限时明确说明完整列表的读法', () =>
   const draft = buildDeliveryDraft(many.label, many.scope, many.token)
   assert.ok(draft.includes('dailyscreen_read kind=scope'))
   assert.ok(draft.includes(`（${many.scope.securities.length} 只）`))
+})
+
+test('候选结果筛选以可读文案进入交付条件', () => {
+  const item = fixture.cases.find((entry) => entry.name === 'candidate-result-filter')
+  assert.ok(item !== undefined)
+  assert.ok(item.expected.includes('结果 暂不关注'))
+  assert.equal(buildDeliveryDraft(item.label, item.scope, item.token), item.expected)
 })
 
 test('区分原生输入里的不同交付标记', () => {
@@ -176,5 +184,94 @@ test('协作事实签名纳入 factsRevision：写入在两次轮询之间提交
     collaborationFactsSignature(fakeOverview('')),
     collaborationFactsSignature(fakeOverview('')),
     '旧 Core 没有 factsRevision 时签名保持一致',
+  )
+})
+
+function fakeQueue(overrides: Partial<CandidateQueueResponse> = {}): CandidateQueueResponse {
+  return {
+    filters: {
+      importDate: null,
+      selectionKinds: ['first', 'repeat'],
+      scopes: ['unprocessed', 'processed'],
+      observation: 'all',
+    },
+    search: '',
+    result: null,
+    sort: { column: 'queue', direction: 'asc' },
+    ...overrides,
+  } as unknown as CandidateQueueResponse
+}
+
+test('候选队列已应用条件映射成交付依据，并带上结果筛选', () => {
+  assert.deepEqual(deliveryFilters(fakeQueue({ result: 'dismissed' })), {
+    importDate: null,
+    selectionKinds: ['first', 'repeat'],
+    scope: null,
+    observation: 'all',
+    result: 'dismissed',
+    search: null,
+    sort: 'queue:asc',
+    groupId: null,
+  })
+  assert.equal(deliveryFilters(fakeQueue({ result: 'cleared' })).result, 'cleared')
+  assert.equal(deliveryFilters(fakeQueue()).result, null, '工作台没有应用结果筛选时应固定为 null')
+  const processed = deliveryFilters(fakeQueue({
+    filters: {
+      importDate: '2026-11-20',
+      selectionKinds: ['first'],
+      scopes: ['processed'],
+      observation: 'member',
+    },
+    search: '银行',
+    result: 'cleared',
+    sort: { column: 'code', direction: 'desc' },
+  }))
+  assert.equal(processed.scope, 'processed')
+  assert.equal(processed.importDate, '2026-11-20')
+  assert.deepEqual(processed.selectionKinds, ['first'])
+  assert.equal(processed.observation, 'member')
+  assert.equal(processed.search, '银行')
+  assert.equal(processed.sort, 'code:desc')
+})
+
+function fakeMarketStatus(lastRun: Partial<MarketRun> | null, pendingCount = 0): MarketStatusView {
+  return {
+    lastRun: lastRun === null
+      ? null
+      : { runId: 'run-1', status: 'running', done: 0, ...lastRun },
+    pendingCount,
+  } as unknown as MarketStatusView
+}
+
+test('行情事实签名忽略同一轮内的 done，只认轮次身份、状态与待补数', () => {
+  assert.equal(
+    marketFactsSignature(fakeMarketStatus({ done: 3 })),
+    marketFactsSignature(fakeMarketStatus({ done: 4 })),
+    '同一轮内每次轮询 done 都会变，不能触发回读',
+  )
+  assert.notEqual(
+    marketFactsSignature(fakeMarketStatus({})),
+    marketFactsSignature(fakeMarketStatus({ status: 'done' })),
+    '轮次进入终态要回读',
+  )
+  assert.notEqual(
+    marketFactsSignature(fakeMarketStatus({ runId: 'run-1' })),
+    marketFactsSignature(fakeMarketStatus({ runId: 'run-2' })),
+    '新一轮要回读',
+  )
+  assert.notEqual(
+    marketFactsSignature(fakeMarketStatus({}, 0)),
+    marketFactsSignature(fakeMarketStatus({}, 2)),
+    '待补数变化要回读',
+  )
+  assert.equal(
+    marketFactsSignature(fakeMarketStatus(null)),
+    marketFactsSignature(fakeMarketStatus(null)),
+    '没有轮次时签名稳定',
+  )
+  assert.notEqual(
+    marketFactsSignature(fakeMarketStatus(null)),
+    marketFactsSignature(fakeMarketStatus({})),
+    '出现新一轮时签名变化',
   )
 })

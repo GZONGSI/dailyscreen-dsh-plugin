@@ -198,6 +198,8 @@ export interface ScopeFilters {
   selectionKinds?: string[]
   /** 观察关系的筛选（例如只看已在观察组的）；工作台已应用时一并固定。 */
   observation?: string | null
+  /** 候选队列的结果筛选（暂不关注/已清理）；工作台已应用时一并固定，不参与范围判定。 */
+  result?: string | null
 }
 
 /** 交付/输入采用的固定范围。`securities` 是判定依据，其他字段只解释来源。 */
@@ -517,8 +519,22 @@ export interface BlockedExecution {
   at: string
 }
 
+/**
+ * 一条页面对象引用未能绑定到原生消息的诊断记录（Host 内存，最多 50 条）。
+ * 绑定失败只影响只读依据，会话照常继续；客户端据此在会话面给出提示。
+ */
+export interface ContextIssue {
+  at: string
+  sessionId: string
+  nativeMessageId: string
+  contextRef: string
+  reason: string
+}
+
 export interface BlockedExecutionsResult {
   blocked: BlockedExecution[]
+  /** 只在确有引用不可用时出现；旧 Host 不带这个字段。 */
+  contextIssues?: ContextIssue[]
 }
 
 /**
@@ -689,6 +705,10 @@ function filtersText(filters: ScopeFilters | null | undefined): string | null {
     parts.push(`入选 ${filters.selectionKinds.join('/')}`)
   }
   if (filters.observation != null && filters.observation !== '') parts.push(`观察关系 ${filters.observation}`)
+  if (filters.result != null && filters.result !== '') {
+    const label = filters.result === 'dismissed' ? '暂不关注' : filters.result === 'cleared' ? '已清理' : filters.result
+    parts.push(`结果 ${label}`)
+  }
   if (filters.scope === 'unprocessed') parts.push('未处理')
   if (filters.scope === 'processed') parts.push('已处理')
   if (filters.search != null && filters.search !== '') parts.push(`搜索 ${filters.search}`)

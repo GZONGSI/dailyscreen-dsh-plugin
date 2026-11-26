@@ -19,6 +19,7 @@ import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { MarketStats } from './market-stats.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
+import { beijingStamp } from './time.ts'
 
 const STATE_LABELS: Record<string, string> = {
   updated: '已更新',
@@ -267,6 +268,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
         </div>
         <div style={note}>
           {status?.auto.window ?? '16:30–22:30 每小时补取'} · 仅补未完成数据，错过时点合并补一次，截止后仍可手动更新。
+          时间均按北京时间显示。
         </div>
         {status === null ? null : (
           <div style={row}>
@@ -316,7 +318,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
                   <span style={badge(run.status === 'success' ? 'ok' : run.status === 'failed' ? 'error' : 'warn')}>
                     {RUN_LABELS[run.status] ?? run.status}
                   </span>
-                  <span style={note}>开始 {run.startedAt.replace('T', ' ').slice(0, 19)}</span>
+                  <span style={note}>开始 {beijingStamp(run.startedAt)}</span>
                 </>
               )}
             </div>
@@ -446,7 +448,7 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
               <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: 4 }}>
                 {status.history.map((entry) => (
                   <li key={entry.runId} style={row}>
-                    <span style={note}>{(entry.finishedAt ?? entry.startedAt).replace('T', ' ').slice(0, 19)}</span>
+                    <span style={note}>{beijingStamp(entry.finishedAt ?? entry.startedAt)}</span>
                     <span style={badge(entry.status === 'success' ? 'ok' : entry.status === 'failed' ? 'error' : 'warn')}>
                       {RUN_LABELS[entry.status] ?? entry.status}
                     </span>

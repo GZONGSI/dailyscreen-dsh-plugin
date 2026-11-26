@@ -1921,8 +1921,7 @@ export async function verifyNativeReference({
   evidence.uncovered = [
     '未覆盖：模型侧 dailyscreen_read kind=context 的真实工具调用。隔离 profile 没有模型凭据，turn 在模型请求处失败；工具解析由 tests/collaboration-adapter.test.ts 的 fake Core 用例覆盖。',
     '未覆盖：官方 Electron 窗口中的同一流程；本核对只跑隔离 Web 宿主。',
-    '未覆盖：真实重启后的引用读回（草稿恢复由切会话覆盖，冷启动由工单 08 的通用恢复链路覆盖）。',
-    '未覆盖：编辑正文保留引用与取消重发换引用；二者由宿主原生 chip 语义保证，未在脚本里逐键模拟。',
+    '本轮不核对真实宿主重启与队列编辑；由 `node scripts/isolated-host.mjs verify:restart` 在同一隔离根补验草稿引用读回、排队消息编辑与取消后换引用重发。',
   ]
   if (blocked === null && firstFailure !== null) {
     evidence.notes.push(`本轮仍有失败断言（第一处：${firstFailure}）；已继续收集后续证据。`)
@@ -1952,3 +1951,29 @@ function contextRefIdsOf(text) {
   }
   return found
 }
+
+// 工单01 的 `verify:restart` 复用同一套原生 UI 与只读事实读取（见 `lib/restart-check.mjs`）。
+export {
+  NativeUi,
+  COLLAB_DIALOG_SELECTOR,
+  COMPOSER_SELECTOR,
+  CONTEXT_TAG_PATTERN,
+  NEW_SESSION_SELECTOR,
+  SESSION_WORKBENCH_SELECTOR,
+  contextRefIdsOf,
+  freePort,
+  inboxInsertions,
+  journalTrace,
+  poll,
+  readCollabDb,
+  readSessionJournal,
+  referenceSecurities,
+  textOfMessage,
+  turnEnds,
+  turnStarts,
+  userMessages,
+  waitForInputRow,
+  waitForJournal,
+  waitForReferenceBinding,
+}
+

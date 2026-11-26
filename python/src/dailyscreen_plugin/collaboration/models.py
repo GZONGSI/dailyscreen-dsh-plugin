@@ -88,6 +88,8 @@ CONFLICT_STATES = ("pending", "agent-wins", "awaiting-agent", "human-wins", "aba
 SELECTION_KINDS = ("first", "repeat")
 #: 工作台可应用的观察关系筛选。
 OBSERVATION_FILTERS = ("all", "member", "nonmember")
+#: 工作台可应用的候选结果筛选（暂不关注/已清理）；只作交付依据，不参与范围判定。
+CANDIDATE_RESULTS = ("dismissed", "cleared")
 
 
 def invalid(message: str) -> DomainError:
@@ -376,6 +378,13 @@ def normalize_filters(raw: object) -> dict[str, object] | None:
                 f"filters.observation 必须是 {'、'.join(OBSERVATION_FILTERS)} 或 null"
             )
         filters["observation"] = observation
+    if raw.get("result") is not None:
+        result = raw["result"]
+        if result not in CANDIDATE_RESULTS:
+            raise invalid(
+                f"filters.result 必须是 {'、'.join(CANDIDATE_RESULTS)} 或 null"
+            )
+        filters["result"] = result
     return filters or None
 
 
@@ -586,6 +595,11 @@ def filters_text(filters: object) -> str | None:
     observation = filters.get("observation")
     if observation is not None and observation != "":
         parts.append(f"观察关系 {observation}")
+    result = filters.get("result")
+    if result == "dismissed":
+        parts.append("结果 暂不关注")
+    elif result == "cleared":
+        parts.append("结果 已清理")
     scope = filters.get("scope")
     if scope == "unprocessed":
         parts.append("未处理")

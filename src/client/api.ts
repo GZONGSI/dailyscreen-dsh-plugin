@@ -50,6 +50,7 @@ import {
   type CollaborationSessionsResult,
   type CollaborationTargetSession,
   type ConflictChoice,
+  type ContextIssue,
   type ContextReadInput,
   type ContextReadResult,
   type DeliveryRequest,
@@ -985,7 +986,31 @@ export async function fetchCollaborationBlocked(): Promise<BlockedExecutionsResu
   if (!Array.isArray(body?.blocked)) {
     throw new ApiFailure(0, 'invalid-result', '被拦下的执行列表结构不完整，请重新读取')
   }
-  return { blocked: body.blocked.flatMap(readBlockedExecution) }
+  const contextIssues = Array.isArray(body.contextIssues) ? body.contextIssues.flatMap(readContextIssue) : []
+  return {
+    blocked: body.blocked.flatMap(readBlockedExecution),
+    ...(contextIssues.length === 0 ? {} : { contextIssues }),
+  }
+}
+
+function readContextIssue(value: unknown): ContextIssue[] {
+  if (typeof value !== 'object' || value === null) return []
+  const row = value as Partial<ContextIssue>
+  if (
+    typeof row.sessionId !== 'string' ||
+    typeof row.nativeMessageId !== 'string' ||
+    typeof row.contextRef !== 'string' ||
+    typeof row.reason !== 'string'
+  ) {
+    return []
+  }
+  return [{
+    at: typeof row.at === 'string' ? row.at : '',
+    sessionId: row.sessionId,
+    nativeMessageId: row.nativeMessageId,
+    contextRef: row.contextRef,
+    reason: row.reason,
+  }]
 }
 
 function readBlockedExecution(value: unknown): BlockedExecution[] {

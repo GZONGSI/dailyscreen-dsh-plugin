@@ -11,10 +11,10 @@
 ## 验收目标
 
 - [x] 独立主区可继续办理业务。在 DSH 会话右栏打开同一工作台后，可从列表临时查详情、返回原筛选与位置。只有显式「从这里继续归类」或定位观察对象才保存业务游标。
-- [x] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。（Web 已实测并与 ADR 结论一致；官方 Electron 待人工，见 Comments。）
-- [x] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。（复用、切会话与多引用已实测；排队与重启见 Comments 的待验收项。）
+- [x] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。（Web 已实测并与 ADR 结论一致；官方 Electron 的右栏入口、附引用与读回已由用户在正式窗口确认，见 Comments。）
+- [x] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。（复用、切会话、多引用、队列编辑与宿主重启恢复均已实测，见 Comments。）
 - [x] 引用序列化失败时草稿可恢复。入队后只读绑定失败返回 `context-unavailable`，原生会话可继续。只读引用、写入委派和子会话授权均按实际输入及目标核验。
-- [x] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。
+- [x] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。（隔离 Web 冷启动已验证关联、挂起与冲突恢复，见 Comments；官方 Electron 重启后流程未覆盖。）
 
 ## 实施步骤
 
@@ -49,13 +49,23 @@
 - **真实模型 `kind=context` 核对（隔离 Web，2026-11-25）**。用当前桌面 profile 的模型配置与凭据（`opencode-go` / `deepseek-v4.1-flash`，reasoning `max`）在隔离 profile 跑真实 turn：模型自行调用 `dailyscreen_read`，参数 `{"kind":"context","contextRef":"dsref_73206fb8cecf"}`，工具结果返回 `600121.SH` 郑州煤电、`source=candidate-list` 与固定 `filters`（`observation=all`、`selectionKinds=["first","repeat"]`、`sort=queue:asc`、`groupId=null`），回复与结果一致，本轮只有这一个工具调用、无写入，turn 正常完成。[证据](../../../.local/acceptance/01/real-model-context-2026-11-25T15-21-16-418Z.json)。复跑方式：`node scripts/isolated-host.mjs model` 临时把当前桌面模型配置与凭据复制进隔离 profile，跑核对后 `node scripts/isolated-host.mjs unmodel` 还原（隔离 Home 原有凭据会备份恢复）。
 - **正式桌面 GUI 实测（2026-11-25，刷新后）**。当前 `desktop` profile 的官方 Electron 窗口（`DeepSeek Harness.exe`，`dsh-desktop-host`）刷新加载 `0.8.0-native.1` 客户端半体后，用户从观察列表打开浦发银行详情、点「附上引用」并把引用随消息发送；Host 按原生消息 `3c4654b9-83f3-48f0-abaf-e414f65d40ee` 绑定 `dsref_036ad9bb8a5d`，`dailyscreen_read kind=context` 读回 `600000.SH 浦发银行`、`source=observation-list`、`filters={"sort":"code"}`，与该会话 `collab_inputs` 计数 0 一致（只读引用不建立交付输入）。[证据](../../../.local/acceptance/01/live-gui-reference-2026-11-25T15-50-28-000Z.json)。本次记录未单独区分入口是会话右栏还是独立主区；客户端半体与两个入口共用同一实现。
 - **仍待验收 / 已知限制**。
-  1. **官方 Electron 右栏入口**：桌面窗口的 chip 插入、发送绑定与 `kind=context` 读回已由上面的正式 GUI 实测覆盖；该轮从主区还是会话右栏进入未单独记录（两入口共用同一客户端半体）。
-  2. **队列编辑与冷启动**：编辑正文保留引用、取消后换引用重发、宿主重启后的草稿恢复依原生 chip 与消息 id 设计成立，但未逐键/冷启动实测；切会话恢复已实测。
-  3. **引用条件完整性**：插入时固定的 `conditions.filters` 复用交付的 `ScopeFilters` 形状，尚未包含候选队列的 `result` 状态筛选；对象身份本身完整。
-  4. **绑定失败的用户可见反馈**：只在读取工具返回 `context-unavailable` 与诊断端点留记录，未额外在工作台弹提示。
-  5. **行情回读**：Market 仍按自身更新状态回读，没有并入候选/观察的 facts token。
+  1. **官方 Electron 重启流程**：右栏入口、附引用、发送绑定与 `kind=context` 读回已由用户确认；宿主/应用重启后的草稿恢复、挂起与冲突面板只在隔离 Web 自动化覆盖，官方 Electron 未重启复测。
+  2. **冲突触发源**：冷启动恢复的待裁决冲突用 synthetic 夹具插入（`choose`/`commit` 走 Core 真实命令并真实落库、真实回执）；真实在途 Agent 写入与人工写入相撞的触发路径未制造，手工复跑方式见新 Comments。
+  3. **队列边缘**：队列「插话发送」（steer）与多行队列折叠未覆盖；本轮只核对单行队列的编辑与删除。
+  4. **重启原子性**：重启核对在 turn 结束后的静止点执行，未覆盖会话文件正在写入时被强杀或断电的原子性。
+  5. **草稿载体**：重启核对断言了 composer chip 与 `localStorage` 记录，未覆盖 IndexedDB 形态与官方 Electron 的存储位置。
   6. 评审提出的可维护性项（临时详情的候选/观察两套近似状态、`readService`/按钮样式重复、`refId`/`contextRef` 同义命名、`bindPageReference`/`fetchCollaborationContext` 暂无调用者）已记录，未在本次扩大改动面。
 
 
 - **入口与挂起位置调整（2026-11-26）**。按使用反馈，右栏页签标题改为「DailyScreen 工作台」；会话内入口是右栏「开始」页 →「更多工具」里的同名行（公开槽位 `sidebar.right.tab.guide.actions`，点击调用 `sidebarRight.openTab`），不再新增输入工具行或会话页头入口。诊断确认：只注册页签类型时「更多工具」不会自动出现条目（页签菜单只有宿主内置行），必须显式注册 guide 行。「挂起/继续」不再显示在页头，只在「运行与诊断 → 协作诊断」里操作（功能与 Host 校验不变）。`pnpm test` 190/190（页签菜单入口与降级断言、删除页头挂起断言），隔离 Web 与正式 GUI 的刷新后复核见对应证据。
 - **候选包**。`0.8.0-native.1`，91 文件，SHA-256 `03ABAB3AED2E0F01DCBB2041A42B8B9C33F064D4E4AD4F458B38EF92DB0D8AAE`；隔离宿主安装的就是该 tarball。
+
+### 2026-11-26 验收补全与三项增强（`0.8.0-native.6`）
+
+- **用户确认（正式 GUI）**。用户在当前官方 Electron 窗口刷新后确认：从会话右栏进入 DailyScreen 工作台的路径已确认；右栏「开始」页 →「更多工具」中的「DailyScreen 工作台」行可打开工作台（`0.8.0-native.5` 安装后）。原 Comments 第 1 条的入口疑问关闭；重启后的草稿/挂起流程仍未在 Electron 复测。
+- **队列编辑保留引用 / 取消换引用（隔离 Web，真实模型长轮次；`node scripts/isolated-host.mjs verify:restart`）**。首轮真实 turn 运行中从个股详情附引用（`dsref_108b597012a5`，`000001.SZ` 平安银行）并发送第二条消息进入原生队列（消息 `2f6bcea8-109a-4045-85e9-be527ddd5d82`，`source.rpcId=4156f659-465a-49c1-a388-cdc0be63cf86`）；排队正文已含同一 ref 标签且 Core 已按原生消息提前绑定（`binding-f9b51def7ee5`）。用真实键盘 `Input.insertText` 在 `textarea[aria-label="编辑排队消息"]` 追加文字并「保存排队消息」后，会话日志以同一 message id 的 spliced 替换记录正文仍含同一 ref；首个 turn 结束后该消息被领取为 `user/message`+`turn/start`（seq 23），绑定仍是同一 `binding_id`、`native_message_id` 与排队时一致，`source.rpcId` 保持不变，且该消息只有 1 条绑定。取消路径：第二条 turn 运行中排队第三条（`dsref_1bcd7fe53ecc`，消息 `ae9cf12d-d74b-43f0-be4f-3f9ca5341e8e`）→「删除排队消息」→ 队列 DOM 与日志记录消失（removed seq 31），第二条 turn 结束后该消息既无 `user/message` 也无后续 `turn/start`（`canceledClaimed=false`，删除后 0 个 turn）；随后重新附另一只证券的引用发送，新绑定 `binding-3d88f1cb6b82` 指向同一 refId `dsref_1bcd7fe53ecc`，对象由 `000001.SZ` 换为 `000002.SZ`。
+- **宿主重启草稿与引用恢复**。同一隔离 profile、固定端口 55093 两次启动（origin 完全一致；首次宿主 SIGTERM 退出、worker 消失、端口释放）。重启前在原生「新建会话」附引用形成草稿（不发送）：composer 含 chip，`localStorage` 键 `dsh.conversation.<sessionId>` 保存 refId `dsref_470675219368`；重启并刷新页面后重新打开同一会话（`session-16ca1f60-ecf8-4dd5-b257-f8544c3798aa`），chip 与记录仍在。发送后 Host 按原生消息 `00b58e3a-4baf-45ef-ad86-822c5f0387b0` 绑定**重启前同一 refId**（`binding-c1f5eb9f57e9`），`GET /collaboration/context?sessionId=&nativeMessageId=` 读回对象 `000001.SZ` 与条件 `source=candidate-list`，与重启前一致。
+- **冷启动挂起与冲突恢复**。重启前：交付链接会话（`session-9440a28c-9b6f-41b0-8d6c-58b90f1adc34`）→ `POST /collaboration/hold`（`native.held=true`）→ 挂起期间普通消息（`6e50a095-6628-458f-a675-96a8015a06c4`）进入 inbox 但 2.5s 内未被领取；用 `node:sqlite` 直插 1 条 `pending` 冲突（`conflict-synthetic-2026-11-26T02-44-55-388Z`，**synthetic**：未由真实在途 Agent 写入触发，`human_fingerprint` 留空由 Core 按原载荷重算）。重启后：overview 仍 held、冲突仍 pending；「运行与诊断 → 协作诊断」显示「已挂起」「待裁决冲突」、对象 `000002.SZ`、人工请求 `note.create · 人工新建笔记`，以及「引用未绑定 0 条」；`POST /collaboration/resume` 返回 `released`、`native.held=false`，挂起期间消息随后被原生领取（turn seq 47）。冲突收尾：`choose('human')` → `human-wins`，Core 真实重放 `note.create` 并产生真实回执（`note-99a8f052dc3c`，actor `web:restart-verify`），相关会话按冲突规则再次原生挂起；`commit` → `human-wins` 且按原 requestId 读回同一回执（`replayed`），overview 中该冲突不再待裁决。
+- **三项增强（`0.8.0-native.6`）**。① **引用条件补 `result`**：`ScopeFilters.result` 纳入候选队列结果筛选（暂不关注/已清理），工作台 `deliveryFilters` 固定 `queue.result`，Core `normalize_filters` 校验、`filters_text` 输出可读文案；`reference.applied==scope.filters` 校验不变。② **绑定失败用户可见提示**：`fetchCollaborationBlocked` 透传 `contextIssues`；协作诊断新增「引用未绑定」小节（ref、短会话 id、时间、原因）；会话面工作台在 turn 结束/焦点/可见时读取并按当前会话过滤，页头显示「有 N 条引用未绑定到消息：只读依据不可用，会话照常继续。」并可打开协作诊断；未改变绑定失败不阻断会话的语义。③ **行情回读并入 facts token**：`marketFactsSignature`（runId+status+pendingCount，不含 done）；工作台可见时每 15s 读一次 `/market/status`，签名变化才递增 candidate/observation facts（research 共用），首读只记基线、失败静默。自动化：`pnpm run typecheck` 通过，`pnpm test` **193/193**，`python -m unittest discover -s python/tests` **411/411**。
+- **证据与复跑**。`verify:restart` 证据 [native-restart-2026-11-26T02-44-55-388Z.json](../../../.local/acceptance/01/native-restart-2026-11-26T02-44-55-388Z.json)（`pluginVersion=0.8.0-native.6`，114 项通过、0 失败、0 阻塞；截图前缀 `2026-11-26T02-44-55-388Z-`：`00-first-boot`、`01-before-restart`、`02-draft-before-restart`、`03-after-restart`、`04-draft-restored`、`05-panel-held-after-restart`），日志 `.local/verify-restart-native6.log`。复跑：`pnpm run pack:plugin` 后 `node scripts/isolated-host.mjs verify:restart`（会临时复制当前桌面模型配置与凭据到隔离 profile，结束时恢复；不要与 `verify` 并发）。`verify` 在干净数据目录重跑通过：`DAILYSCREEN_WEB_VERIFY_DATA_DIR=data-01p-20261126-1040 node scripts/isolated-host.mjs verify`，安装并核对 `0.8.0-native.6` tarball，启用态与重新启用两轮的原生引用核对各 **41/41**（[启用态](../../../.local/acceptance/01/native-reference-2026-11-26T02-42-18-354Z.json) · [重新启用](../../../.local/acceptance/01/native-reference-2026-11-26T02-43-46-263Z.json)），整轮日志 `.local/verify-host-01p-clean.log`（末行「全部核对通过。」）。
+- **候选包**。`0.8.0-native.6`，91 文件，SHA-256 `6243FE4F712BA555DFAB36EBAB84FBF09CF3AA26D4210BDA4ACE93091247726E`；安装到 `desktop` profile 与隔离宿主的就是该 tarball。

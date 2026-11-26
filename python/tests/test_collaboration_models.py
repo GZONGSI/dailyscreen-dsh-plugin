@@ -117,6 +117,29 @@ class ScopeTest(unittest.TestCase):
                 models.normalize_scope(scope_payload(filters=filters))
             self.assertEqual(caught.exception.code, protocol.ERR_INVALID_INPUT)
 
+    def test_candidate_result_filter_is_validated_and_readable(self) -> None:
+        scope = models.normalize_scope(scope_payload(filters={"result": "dismissed"}))
+        self.assertEqual(scope["filters"], {"result": "dismissed"})
+        self.assertEqual(
+            models.normalize_scope(scope_payload(filters={"result": "cleared"}))["filters"],
+            {"result": "cleared"},
+        )
+        self.assertIsNone(models.normalize_filters({"result": None}))
+        self.assertEqual(models.filters_text({"result": "dismissed"}), "结果 暂不关注")
+        self.assertEqual(models.filters_text({"result": "cleared"}), "结果 已清理")
+        for value in ("pending", "cleaned", 1, ["dismissed"]):
+            with self.subTest(value=value), self.assertRaises(models.DomainError) as caught:
+                models.normalize_filters({"result": value})
+            self.assertEqual(caught.exception.code, protocol.ERR_INVALID_INPUT)
+
+        # reference.applied 与 scope.filters 仍复用同一份规范化：结果筛选也要一致。
+        reference = models.normalize_reference(reference_payload(scope), scope)
+        self.assertEqual(reference["applied"], scope["filters"])
+        mismatched = reference_payload(scope)
+        mismatched["applied"] = {"result": "cleared"}
+        with self.assertRaises(models.DomainError):
+            models.normalize_reference(mismatched, scope)
+
     def test_delivery_label_and_scope_kind_are_bounded(self) -> None:
         with self.assertRaises(models.DomainError):
             models.normalize_delivery_label("x" * (models.MAX_DELIVERY_LABEL + 1))
@@ -244,9 +267,10 @@ class DraftTest(unittest.TestCase):
         # 研究交付的固定依据行与普通证券交付共用同一实现。
         self.assertIn("固定输入：${reference.snapshot.snapshotId}${suffix}", source)
         self.assertIn("成果：${artifact.artifactId} 第 ${artifact.version} 版", source)
-        # 新增的筛选字段在契约里；文案两行由 TS filtersText 同步追加（顺序：states 后、scope 前）。
+        # 新增的筛选字段在契约里；草稿文案由 TS filtersText 同步追加（顺序：observation 后、scope 前）。
         self.assertIn("selectionKinds?: string[]", source)
         self.assertIn("observation?: string | null", source)
+        self.assertIn("result?: string | null", source)
         # 子会话登记返回确定父输入，Host 不再猜“父会话最近一条输入”。
         self.assertIn("parentInputId: string | null", source)
         self.assertIn("scope: CollaborationScope | null", source)

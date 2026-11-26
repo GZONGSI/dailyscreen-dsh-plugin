@@ -2,11 +2,10 @@
  * 隔离开发宿主：在 `.local/dev-rework/` 准备独立 DSH Home + Profile，安装本插件，
  * 并做一次真实的端到端核对。绝不读取或改写日用 `~/.dsh`。
  *
- * 用法：node scripts/isolated-host.mjs {profile|install|start|verify}
+ * 用法：node scripts/isolated-host.mjs {profile|install|start|verify|verify:restart}
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
-import os from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -29,6 +28,8 @@ import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-check.mjs'
+import { verifyRestart } from './lib/restart-check.mjs'
+import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
@@ -38,7 +39,8 @@ const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 const devRoot = path.join(root, '.local', 'dev-rework')
 const home = path.join(devRoot, '.dsh')
-const dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? 'data')
+// `verify:restart` 会改成专用数据目录（见该命令）；其余命令沿用现有约定。
+let dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? 'data')
 const profile = process.env.DAILYSCREEN_PROFILE ?? 'dailyscreen-dev-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
@@ -354,73 +356,8 @@ async function exercise(label) {
 /**
  * 隔离宿主用真实模型核对工具调用时，把“当前桌面 profile”的模型配置与凭据复制进隔离
  * Home/Profile。只读日用文件，只写 `.local/dev-rework`；凭据随后由 `removeModelConfig`
- * 清理。真实模型核对的用法见工单 01 评论与 docs/development.md。
+ * 清理。实现见 `lib/model-config.mjs`（`verify:restart` 复用同一逻辑）。
  */
-const LIVE_HOME = path.join(os.homedir(), '.dsh')
-const LIVE_DESKTOP_PATCH = path.join(LIVE_HOME, 'profiles', 'desktop', 'cordis.patch.yml')
-const MODEL_BLOCK_IDS = new Set(['llm-pi-ai', 'agent-default-model'])
-
-function extractPatchBlocks(text) {
-  const blocks = []
-  let current = null
-  for (const line of text.split(/\r?\n/)) {
-    if (/^- id: /.test(line)) {
-      if (current !== null) blocks.push(current)
-      current = { id: line.replace(/^- id: /, '').trim(), lines: [line] }
-      continue
-    }
-    if (current !== null) current.lines.push(line)
-  }
-  if (current !== null) blocks.push(current)
-  return blocks
-}
-
-function seedModelConfig() {
-  if (!existsSync(LIVE_DESKTOP_PATCH)) throw new Error(`找不到当前桌面 profile 的补丁：${LIVE_DESKTOP_PATCH}`)
-  const liveCreds = path.join(LIVE_HOME, '.credentials.yaml')
-  if (!existsSync(liveCreds)) throw new Error(`找不到当前凭据库：${liveCreds}`)
-  const wanted = extractPatchBlocks(readFileSync(LIVE_DESKTOP_PATCH, 'utf8'))
-    .filter((block) => MODEL_BLOCK_IDS.has(block.id))
-  if (wanted.length !== MODEL_BLOCK_IDS.size) {
-    throw new Error(`桌面 profile 缺少模型配置块：${[...MODEL_BLOCK_IDS].join('、')}`)
-  }
-  const patchPath = path.join(profileDir, 'cordis.patch.yml')
-  const current = readFileSync(patchPath, 'utf8')
-  const header = current.split(/^- id: /m)[0].trimEnd()
-  const kept = extractPatchBlocks(current).filter((block) => !MODEL_BLOCK_IDS.has(block.id))
-  const text = [header, ...kept.map((block) => block.lines.join('\n')), ...wanted.map((block) => block.lines.join('\n'))]
-    .filter((part) => part.trim() !== '')
-    .join('\n') + '\n'
-  writeFileSync(patchPath, text)
-  // 只在隔离 Home 里临时放一份当前凭据；`unmodel` 用备份恢复隔离 Home 原有的凭据文件。
-  const isolatedCreds = path.join(home, '.credentials.yaml')
-  const backup = `${isolatedCreds}.dailyscreen-backup`
-  if (existsSync(isolatedCreds) && !existsSync(backup)) copyFileSync(isolatedCreds, backup)
-  copyFileSync(liveCreds, isolatedCreds)
-  ok(`隔离 profile 已使用当前桌面 profile 的模型配置与凭据（${[...MODEL_BLOCK_IDS].join('、')}）`)
-}
-
-function removeModelConfig() {
-  const patchPath = path.join(profileDir, 'cordis.patch.yml')
-  const current = readFileSync(patchPath, 'utf8')
-  const header = current.split(/^- id: /m)[0].trimEnd()
-  const kept = extractPatchBlocks(current).filter((block) => !MODEL_BLOCK_IDS.has(block.id))
-  const text = [header, ...kept.map((block) => block.lines.join('\n'))]
-    .filter((part) => part.trim() !== '')
-    .join('\n') + '\n'
-  writeFileSync(patchPath, text)
-  const isolatedCreds = path.join(home, '.credentials.yaml')
-  const backup = `${isolatedCreds}.dailyscreen-backup`
-  if (existsSync(backup)) {
-    copyFileSync(backup, isolatedCreds)
-    rmSync(backup, { force: true })
-  } else {
-    // 没有备份时（例如首次运行前就带着当前凭据做的核对）不能确定原状，保留文件但提示。
-    ok(`隔离 Home 没有凭据备份；保留 ${isolatedCreds}，如需完全还原请自行删除`)
-    return
-  }
-  ok('已从隔离 profile 移除模型配置并恢复隔离 Home 原有凭据')
-}
 
 const commands = {
   async profile() {
@@ -434,12 +371,12 @@ const commands = {
   async model() {
     checkTargets()
     await ensureProfile()
-    seedModelConfig()
+    seedModelConfig({ home, profileDir, ok })
   },
 
   async unmodel() {
     checkTargets()
-    removeModelConfig()
+    removeModelConfig({ home, profileDir, ok })
   },
 
   async install() {
@@ -524,6 +461,32 @@ const commands = {
       assert(exited, '隔离宿主已退出')
       assert(await waitFor(() => session.newPids().length === 0, 20_000), '没有残留的受管进程')
     }
+    return facts
+  },
+
+  async 'verify:restart'() {
+    // 专用数据目录：与 `verify`/`wencai` 的固定数据目录分开，避免共享 worker 锁。
+    const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? `data-01-restart-${runStamp}`)
+    assertInsideDev(devRoot, dataDir, '数据目录')
+    mkdirSync(dataDir, { recursive: true })
+    checkTargets()
+    await ensureProfile()
+    installPlugin()
+    const facts = await verifyRestart({
+      root,
+      devRoot,
+      home,
+      dataDir,
+      profileDir,
+      packageName,
+      dshVersion: lock.dsh,
+      pluginVersion: meta.version,
+      label: '工单01 重启恢复',
+      launchHost,
+      modelConfig: { seed: seedModelConfig, remove: removeModelConfig },
+      reporter: { assert, ok, bad, step },
+    })
     return facts
   },
 

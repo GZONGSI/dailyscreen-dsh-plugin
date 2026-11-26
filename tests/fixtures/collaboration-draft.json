@@ -65,6 +65,32 @@
       "expected": "DailyScreen 委派 · 候选列表 2 只\n输入依据 dsi_abcdef0123456789\n范围：候选/观察列表（2 只）\n已应用条件：导入日 2026-11-20；状态 pending；入选 first/repeat；观察关系 member；排序 queue:asc\n证券：000001 平安银行、600519 贵州茅台\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
     },
     {
+      "name": "candidate-result-filter",
+      "label": "候选列表 2 只",
+      "token": "dsi_2468135790abcdef",
+      "scope": {
+        "kind": "securities",
+        "label": "候选列表 2 只",
+        "securities": [
+          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" },
+          { "securityId": "600519.SH", "code": "600519", "name": "贵州茅台" }
+        ],
+        "filters": {
+          "importDate": "2026-11-20",
+          "states": ["processed"],
+          "selectionKinds": ["first"],
+          "observation": "all",
+          "result": "dismissed",
+          "scope": "processed",
+          "search": null,
+          "sort": null,
+          "groupId": null
+        },
+        "groupId": null
+      },
+      "expected": "DailyScreen 委派 · 候选列表 2 只\n输入依据 dsi_2468135790abcdef\n范围：候选/观察列表（2 只）\n已应用条件：导入日 2026-11-20；状态 processed；入选 first；观察关系 all；结果 暂不关注；已处理\n证券：000001 平安银行、600519 贵州茅台\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
+    },
+    {
       "name": "observation-group-many",
       "label": "观察组 白酒",
       "token": "dsi_00ff00ff00ff00ff",

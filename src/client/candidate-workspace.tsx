@@ -26,7 +26,6 @@ import {
   type CandidateSortColumn,
   type CandidateState,
 } from '../contracts/api.ts'
-import type { ScopeFilters } from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
@@ -35,6 +34,7 @@ import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults } from '
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
+import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateScopeLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
@@ -64,19 +64,6 @@ export interface CandidateWorkspaceProps {
 }
 
 /** 把候选队列已应用的条件映射成交付依据；契约没有的字段不臆造。 */
-function deliveryFilters(queue: CandidateQueueResponse): ScopeFilters {
-  const scopes = queue.filters.scopes
-  return {
-    importDate: queue.filters.importDate,
-    selectionKinds: [...queue.filters.selectionKinds],
-    scope: scopes.length === 1 ? scopes[0] ?? null : null,
-    observation: queue.filters.observation,
-    search: queue.search === '' ? null : queue.search,
-    sort: `${queue.sort.column}:${queue.sort.direction}`,
-    groupId: null,
-  }
-}
-
 async function invoke(name: string, input: Record<string, unknown>, requestId: string): Promise<JsonObject> {
   return (await api.execute(requestId, { name, input: input as JsonObject })).result
 }
