@@ -44,7 +44,6 @@ const COLLABORATION_SESSIONS_PATH = `${API_PREFIX}/collaboration/sessions`
 const COLLABORATION_BLOCKED_PATH = `${API_PREFIX}/collaboration/blocked`
 const COLLABORATION_DELIVER_PATH = `${API_PREFIX}/collaboration/deliver`
 const COLLABORATION_REFERENCE_PATH = `${API_PREFIX}/collaboration/reference`
-const COLLABORATION_REFERENCE_BIND_PATH = `${API_PREFIX}/collaboration/reference/bind`
 const COLLABORATION_CONTEXT_PATH = `${API_PREFIX}/collaboration/context`
 const COLLABORATION_HOLD_PATH = `${API_PREFIX}/collaboration/hold`
 const COLLABORATION_RESUME_PATH = `${API_PREFIX}/collaboration/resume`
@@ -433,13 +432,6 @@ async function dispatch(
       return
     }
     writeError(res, 405, 'method-not-allowed', `${path} 只接受 GET 或 POST`)
-    return
-  }
-
-  if (path === COLLABORATION_REFERENCE_BIND_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    writeJson(res, 200, await requireCollaboration(collaboration).bindReference(await readJsonBody(req)))
     return
   }
 

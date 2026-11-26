@@ -142,17 +142,6 @@ export interface FixReferenceResult {
   serialized: string
 }
 
-/** `POST /collaboration/reference/bind`：原生消息入队后的幂等绑定。 */
-export interface BindReferenceRequest {
-  sessionId: string
-  nativeMessageId: string
-  contextRefs: string[]
-}
-
-export interface BindReferenceResult {
-  bindings: PageReferenceBinding[]
-}
-
 /** `GET /collaboration/context` 的读取键：按消息或按单条引用。 */
 export interface ContextReadInput {
   sessionId: string

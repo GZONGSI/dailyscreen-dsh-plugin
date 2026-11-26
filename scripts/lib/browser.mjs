@@ -780,6 +780,64 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           target.click()
           return 'clicked'
         })()`)
+      /** 当前卡或临时查看卡的正文；浏览详情和持久位置都可能显示在这里。 */
+      const shownCard = () => evaluate(`(() => {
+        const card = document.querySelector('section[aria-label="当前候选"], section[aria-label="临时查看候选"]')
+        return card === null ? null : card.innerText
+      })()`)
+      /**
+       * 显式选择一只候选：点行后若进入「临时查看」，再点「从这里继续归类」保存业务游标。
+       * 工单 01 起，点行只浏览详情，不再隐式写 `candidate.view`；回归流程需要选择时走这里。
+       */
+      const selectRow = async (securityId, label = '从这里继续归类') => {
+        const clicked = await clickRow(securityId)
+        if (clicked !== 'clicked') return clicked
+        const code = String(securityId).split('.')[0] ?? ''
+        await poll(async () => {
+          const text = await shownCard()
+          return typeof text === 'string' && text.includes(code) ? text : null
+        }, 30_000)
+        const continued = await evaluate(`(() => {
+          const button = [...document.querySelectorAll('button')]
+            .find((element) => element.innerText.trim() === ${JSON.stringify(label)} && !element.disabled)
+          if (button === undefined) return 'missing'
+          button.click()
+          return 'clicked'
+        })()`)
+        if (continued !== 'clicked') {
+          // 行本来就是队列当前位置：详情直接显示当前卡，没有「继续」按钮。
+          const current = await currentCard()
+          return typeof current === 'string' && current.includes(code) ? 'clicked' : continued
+        }
+        await poll(async () => {
+          const text = await currentCard()
+          if (typeof text === 'string' && text.includes(code)) return text
+          // 响应丢失时界面会保留「核对选股回执」入口：继续流程同样算已发起选择。
+          const body = await evaluate('document.body.innerText')
+          return typeof body === 'string' && body.includes('核对选股回执') ? 'pending' : null
+        }, 30_000)
+        return 'clicked'
+      }
+      /**
+       * 与 selectRow 相同，但点击继续后立即返回，不等待 selection 完成。
+       * 用于复现「A 的选股请求在途时改选 B，最新选择生效」的并发场景。
+       */
+      const continueRow = async (securityId, label = '从这里继续归类') => {
+        const clicked = await clickRow(securityId)
+        if (clicked !== 'clicked') return clicked
+        const code = String(securityId).split('.')[0] ?? ''
+        await poll(async () => {
+          const text = await shownCard()
+          return typeof text === 'string' && text.includes(code) ? text : null
+        }, 30_000)
+        return evaluate(`(() => {
+          const button = [...document.querySelectorAll('button')]
+            .find((element) => element.innerText.trim() === ${JSON.stringify(label)} && !element.disabled)
+          if (button === undefined) return 'missing'
+          button.click()
+          return 'clicked'
+        })()`)
+      }
       const clickRowAction = (candidateId, caption) => evaluate(`(async () => {
           const row = document.querySelector(${JSON.stringify(`[data-candidate-id="${candidateId}"]`)})
           const trigger = row?.querySelector('[data-candidate-actions]')
@@ -842,7 +900,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         30_000,
       )
       assert(foundRow === true, `${label}：按代码查找到 ${first.name}（${first.code}）`)
-      assert((await poll(async () => (await clickRow(first.securityId)) === 'clicked', 15_000)) === true, `${label}：点选候选打开详情`)
+      assert((await poll(async () => (await selectRow(first.securityId)) === 'clicked', 15_000)) === true, `${label}：点选候选打开详情`)
       const firstCard = await poll(async () => {
         const text = await currentCard()
         return typeof text === 'string' && text.includes(first.code) ? text : null
@@ -958,8 +1016,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           return original.apply(window, args)
         }
       })()`)
-      await clickRow(first.securityId)
-      await clickRow(fourth.securityId)
+      await continueRow(first.securityId)
+      await selectRow(fourth.securityId)
       const latestSelection = await poll(async () => {
         const text = await currentCard()
         if (typeof text !== 'string') return null
@@ -984,7 +1042,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           return response
         }
       })()`)
-      assert((await clickRow(first.securityId)) === 'clicked' && (await waitForText('核对选股回执', 30_000)) === true,
+      assert((await selectRow(first.securityId)) === 'clicked' && (await waitForText('核对选股回执', 30_000)) === true,
         `${label}：点选落库但响应丢失时保留选股回执入口`)
       const externalView = await requestJson(origin, '/dailyscreen/api/execute', {
         method: 'POST',
@@ -994,7 +1052,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         }),
       }, cookie)
       assert(externalView.body?.result?.current?.candidateId === fourth.securityId, `${label}：另一入口已改变当前证券`)
-      await clickRow(first.securityId)
+      await selectRow(first.securityId)
       assert((await poll(async () => {
         const status = await evaluate(`[...document.querySelectorAll('button')]
           .some((button) => button.innerText.trim() === '核对选股回执')`)
@@ -1128,7 +1186,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null`),
         30_000,
       )
-      await clickRow(first.securityId)
+      await selectRow(first.securityId)
       await poll(async () => {
         const text = await currentCard()
         return typeof text === 'string' && text.includes(first.code) ? text : null
@@ -1158,7 +1216,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + second.securityId + '"]')}) !== null`),
         30_000,
       )
-      await clickRow(second.securityId)
+      await selectRow(second.securityId)
       await poll(async () => {
         const text = await currentCard()
         return typeof text === 'string' && text.includes(second.code) ? text : null
@@ -1320,10 +1378,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const nextReady = await httpAct('reclassify', sampleNext, nextBefore.revision, 'real-prepare')
         assert(nextReady.body?.result?.succeeded === 1, `${label}：为重复回放重新归类真实候选`)
       }
-      await clickRow(sampleNext.securityId)
+      await selectRow(sampleNext.securityId)
       let sampleFirstOpened = false
       for (let attempt = 0; attempt < 6 && !sampleFirstOpened; attempt += 1) {
-        await clickRow(sampleFirst.securityId)
+        await selectRow(sampleFirst.securityId)
         sampleFirstOpened = (await poll(async () => {
           const card = await currentCard()
           return typeof card === 'string' && card.includes('600108') ? true : null
@@ -1673,7 +1731,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('查找')) === 'clicked', `${label}：观察前按代码查找候选`)
       assert((await poll(() => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + sampleFirst.securityId + '"]')}) !== null`), 30_000)) === true,
         `${label}：观察前候选 ${sampleFirstCode} 出现在列表（${String(await evaluate('document.body.innerText')).slice(0, 400)}）`)
-      await clickRow(sampleFirst.securityId)
+      await selectRow(sampleFirst.securityId)
       assert((await poll(async () => (await currentCard())?.includes(sampleFirstCode) ?? false, 30_000)) === true,
         `${label}：观察前候选卡显示 ${sampleFirstCode}（${await currentCard()}）`)
       assert((await poll(() => currentActionReady('加入 / 保留观察'), 30_000)) === true,
@@ -1725,7 +1783,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }
       await recoverObservation('已跳过本次归类')
 
-      await clickRow(sampleFirst.securityId)
+      await selectRow(sampleFirst.securityId)
       assert((await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
         `${label}：重新点选已跳过的观察候选`)
       assert((await clickExact('移出观察组')) === 'clicked', `${label}：打开移出观察组确认`)

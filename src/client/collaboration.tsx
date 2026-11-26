@@ -38,7 +38,7 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { badge, button, card, cardHeader, cardTitle, errorText, list, listItem, mono, note, row, stack } from './theme.ts'
-import { currentWriteConflict, dismissWriteConflict, subscribeWriteConflict, type WriteConflictNotice } from './write-conflict.ts'
+import { currentWriteConflict, clearPersistedWriteConflict, dismissWriteConflict, subscribeWriteConflict, type WriteConflictNotice } from './write-conflict.ts'
 
 // --- 宿主服务（全部可选） ------------------------------------------------
 
@@ -447,15 +447,20 @@ export function observationGroupScope(
 
 // --- 面板打开与写入冲突提示 ---------------------------------------------
 
-type PanelOpenListener = () => void
+/** 打开协作面板时的可选定位；`conflictId` 指向要滚到并高亮的那条待裁决冲突。 */
+export interface OpenCollaborationPanelOptions {
+  conflictId?: string | null
+}
+
+type PanelOpenListener = (options?: OpenCollaborationPanelOptions) => void
 const panelOpenListeners = new Set<PanelOpenListener>()
 
 /** 请求打开协作面板（错误提示/冲突提示里的动作）；没有挂载监听时返回 false。 */
-export function requestOpenCollaborationPanel(): boolean {
+export function requestOpenCollaborationPanel(options?: OpenCollaborationPanelOptions): boolean {
   if (panelOpenListeners.size === 0) return false
   for (const listener of [...panelOpenListeners]) {
     try {
-      listener()
+      listener(options)
     } catch {
       // 某个入口失败不影响其它监听者。
     }
@@ -474,6 +479,7 @@ export function subscribeCollaborationPanelOpen(listener: PanelOpenListener): ()
 /**
  * 顶部提示条：人工领域写入撞上同对象在途 Agent 写入时，原请求没有提交也没有回执。
  * API 层已把原因写进 `write-conflict` 提示，这里只负责展示与跳转，不自动重试。
+ * 刷新后恢复的提示没有冲突对象，只用消息与 `conflictId` 让协作面板定位。
  */
 export function CollaborationConflictToast(): React.ReactElement | null {
   const [notice, setNotice] = React.useState<WriteConflictNotice | null>(() => currentWriteConflict())
@@ -489,8 +495,9 @@ export function CollaborationConflictToast(): React.ReactElement | null {
       <span style={errorText}>{notice.message}</span>
       <div className="ds-collab-choices">
         <button type="button" style={button(true)} onClick={() => {
+          const conflictId = notice.conflictId ?? notice.conflict?.conflictId ?? null
           dismissWriteConflict()
-          requestOpenCollaborationPanel()
+          requestOpenCollaborationPanel({ conflictId })
         }}>
           打开协作面板，选择谁先做
         </button>
@@ -1034,6 +1041,8 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
 export interface CollaborationPanelProps {
   open: boolean
   onClose: () => void
+  /** 需要定位的冲突：打开后读到总览时滚到对应行并高亮；找不到说明已收尾并清掉持久提示。 */
+  focusConflictId?: string | null
   /** 挂起/继续、冲突裁决或交付成功后回读工作区事实；不改变人工浏览位置。 */
   onChanged?: () => void | Promise<void>
 }
@@ -1066,13 +1075,17 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
   const [contextIssues, setContextIssues] = React.useState<ContextIssue[] | null>(null)
   const [blockedError, setBlockedError] = React.useState<string | null>(null)
   const generation = React.useRef(0)
+  /** 从写入冲突提示打开时要高亮的那一行；读到总览后确定。 */
+  const [highlightConflictId, setHighlightConflictId] = React.useState<string | null>(null)
+  const [focusMissed, setFocusMissed] = React.useState(false)
+  const focusHandled = React.useRef<string | null>(null)
 
-  const load = React.useCallback(async (showSpinner = true): Promise<void> => {
+  const load = React.useCallback(async (showSpinner = true): Promise<CollaborationOverview | null> => {
     const token = ++generation.current
     if (showSpinner) setLoading(true)
     try {
       const next = await api.fetchCollaborationOverview()
-      if (token !== generation.current) return
+      if (token !== generation.current) return null
       setOverview(next)
       // 刷新读到终态时清掉过期的「收尾中/失败」进度，避免旧状态盖住真实事实；
       // 已提交/已选 Agent 的进度保留，仍可展示本次回执。
@@ -1088,8 +1101,10 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         return Object.keys(kept).length === Object.keys(previous).length ? previous : kept
       })
       setError(null)
+      return next
     } catch (cause) {
       if (token === generation.current) setError(messageOf(cause))
+      return null
     } finally {
       if (token === generation.current) setLoading(false)
     }
@@ -1116,13 +1131,37 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
   }, [open])
 
   React.useEffect(() => {
-    if (open) {
-      void load()
-      void loadBlocked()
-    } else {
+    if (!open) {
       pollSeq.current += 1
+      focusHandled.current = null
+      setFocusMissed(false)
+      setHighlightConflictId(null)
+      return
     }
-  }, [open, load, loadBlocked])
+    const focusId = props.focusConflictId ?? null
+    if (focusId === null) focusHandled.current = null
+    void load().then((next) => {
+      if (!alive.current || next === null || focusId === null) return
+      // 一次打开只定位一次：后续裁决/刷新重读不重复滚动。
+      if (focusHandled.current === focusId) return
+      focusHandled.current = focusId
+      if (!next.conflicts.some((item) => item.conflictId === focusId)) {
+        // 冲突已收尾：清掉持久提示，避免刷新后继续指向一条不存在的冲突。
+        setHighlightConflictId(null)
+        setFocusMissed(true)
+        clearPersistedWriteConflict(focusId)
+        return
+      }
+      setFocusMissed(false)
+      setHighlightConflictId(focusId)
+      requestAnimationFrame(() => {
+        dialogRef.current
+          ?.querySelector<HTMLElement>(`[data-conflict-id="${CSS.escape(focusId)}"]`)
+          ?.scrollIntoView({ block: 'center' })
+      })
+    })
+    void loadBlocked()
+  }, [open, load, loadBlocked, props.focusConflictId])
 
   React.useEffect(() => {
     alive.current = true
@@ -1250,6 +1289,8 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       return 'done'
     }
     if (!alive.current) return 'done'
+    // 收尾成功：持久提示不再需要，刷新后不应继续指向这条冲突。
+    clearPersistedWriteConflict(conflictId)
     mergeConflict(result.conflict)
     const related = conflictSessions(result)
     mergeSessions(related)
@@ -1324,6 +1365,8 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     }
     setBusy(null)
     if (!alive.current) return
+    // 裁决已登记（Agent 优先/人工优先/收尾失败）：原提示不再需要，刷新后不再恢复。
+    clearPersistedWriteConflict(conflictId)
     mergeConflict(result.conflict)
     const related = conflictSessions(result)
     mergeSessions(related)
@@ -1643,14 +1686,19 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                 <span style={cardTitle}>待裁决冲突</span>
                 <span style={badge(conflicts.length === 0 ? 'idle' : 'warn')}>{conflicts.length} 条</span>
               </div>
+              {focusMissed ? (
+                <span style={note} role="status">这条冲突已不在待裁决列表（可能已收尾）。</span>
+              ) : null}
               {conflicts.length === 0 ? (
                 <span style={note}>没有待裁决的同对象写入冲突。</span>
               ) : (
                 <ul style={list}>
                   {conflicts.map((conflict) => {
                     const stateLabel = conflictStateLabel(conflict.state)
+                    const highlighted = conflict.conflictId === highlightConflictId
                     return (
-                      <li key={conflict.conflictId} className="ds-collab-conflict">
+                      <li key={conflict.conflictId} data-conflict-id={conflict.conflictId}
+                        className={highlighted ? 'ds-collab-conflict ds-collab-conflict-focus' : 'ds-collab-conflict'}>
                         <div style={row}>
                           <span style={cardTitle}>{conflict.objectKind}</span>
                           <span style={mono}>{conflict.objectId}</span>

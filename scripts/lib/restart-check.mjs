@@ -4,8 +4,9 @@
  * A) 队列编辑与取消换引用：首轮真实模型 turn 运行中发送第二条带 `dsref_` 引用的消息，
  *    进入原生排队；「编辑排队消息」追加正文并「保存排队消息」；首轮结束后第二条被领取，
  *    正文仍含同一 ref，绑定行的 native_message_id 就是该消息。再排队第三条带另一只证券
- *    引用的消息并「删除排队消息」，确认队列消失、该消息没有被领取；随后换引用重新发送，
- *    新绑定指向新 refId 且对象不同。
+ *    引用（ref2）的消息并「删除排队消息」，确认队列消失、该消息没有被领取；随后附上
+ *    另一条不同引用（ref1，第一只证券）重新发送，新消息正文断言 ref1、绑定 ref1，
+ *    且对象与被取消消息的 ref2 不同。
  * B) 宿主重启后的草稿与引用恢复：同一 profile、同一 origin 端口重启宿主，页面刷新后同一
  *    会话的 composer 仍有引用 chip；发送后 Host 按原生消息绑定重启前的同一 refId，
  *    `GET /collaboration/context` 按 nativeMessageId 读回同一对象与条件。
@@ -680,7 +681,17 @@ export async function verifyRestart({
     const sessionA = sessionAId
     usedSessions.add(sessionA)
     evidence.sessions.queue = { sessionId: sessionA, createdFrom: 'main-workbench 新建分析会话' }
-    const candidateA = await openRightCandidateScoped()
+    const candidateAState = async () => {
+      // 右栏在新会话创建后还要等宿主完成挂载/页签切换；首次点击可能落在旧帧上，
+      // 与 attach 流程一样重试几次再判定（不会写业务游标）。
+      let state = await openRightCandidateScoped()
+      for (let attempt = 0; attempt < 4 && state !== 'opened' && state !== 'already-detail'; attempt += 1) {
+        await sleep(1_000)
+        state = await openRightCandidateScoped()
+      }
+      return state
+    }
+    const candidateA = await candidateAState()
     check(candidateA === 'opened', `${label}：右栏工作台可临时打开个股详情（${candidateA}）`)
 
     // --- A-1：首轮长 turn 中排队带引用消息并编辑 ---------------------------
@@ -938,32 +949,53 @@ export async function verifyRestart({
         turnAfterRemoval: turnAfterRemoval.length,
       }
 
-      const attached3 = await attachOnSecurity([firstCode])
-      check(typeof attached3 === 'string' && attached3.includes('@'), `${label}：取消后重新附引用（${typeof attached3 === 'string' ? 'chip' : attached3}）`, { required: true })
+      // 被取消的 queued3 用 ref2（第二只证券）；重发必须换成另一条引用 ref1（第一只证券）。
+      // switchCandidate 跳过 ref2 的证券，把候选详情切回 ref1 的对象；同一会话同对象同条件
+      // 由 Core 复用原引用，因此重发正文应出现 ref1，才能证明“取消后换引用”而不是原样重发。
+      const attached3 = await attachOnSecurity([ref2Object.code], { switchCandidate: true })
+      check(typeof attached3 === 'string' && attached3.includes('@'), `${label}：取消后附上另一条不同引用（${typeof attached3 === 'string' ? 'chip' : attached3}）`, { required: true })
+      const attached3Code = typeof ref1Object.code === 'string' && ref1Object.code !== '' ? ref1Object.code : firstCode
+      const attached3Name = typeof ref1Object.name === 'string' ? ref1Object.name : ''
+      check(
+        typeof attached3 === 'string'
+          && attached3.includes(attached3Code)
+          && (attached3Name === '' || attached3.includes(attached3Name)),
+        `${label}：取消后附上的引用是 ref1 的证券（${attached3Code} ${attached3Name}），不是被取消消息的 ref2 对象（${ref2Object.code ?? '?'}）`,
+      )
       const replacementMarker = `REPLACED-${stamp}`
       await ui.sendText(`取消后换引用重新发送 ${replacementMarker}`)
       const replacement = await waitForJournal(home, sessionA, (events) => {
         const inserted = insertedMessages(events).find(({ message }) =>
-          textOfMessage(message).includes(replacementMarker) && textOfMessage(message).includes(`ref="${ref2.ref_id}"`))
+          textOfMessage(message).includes(replacementMarker) && textOfMessage(message).includes(`ref="${ref1.ref_id}"`))
         if (inserted === undefined) return null
         const user = userMessages(events).find((event) => event.data.id === inserted.message.id)
         const start = turnStarts(events).find((event) => event.seq > inserted.event.seq)
         return user !== undefined && start !== undefined ? { ...inserted, user, start } : null
       }, 120_000)
-      check(replacement.hit !== null, `${label}：换引用重新发送的消息被领取（含新 refId）`, { required: true })
+      check(
+        replacement.hit !== null,
+        `${label}：取消的消息用 ref2（${ref2.ref_id}），重发用不同引用 ref1（${ref1.ref_id}）并被领取`,
+        { required: true },
+      )
       const replacementBinding = await poll(() => {
         const rows = readCollabDb(dataDir)?.referenceBindings ?? []
-        return rows.find((row) => row.session_id === sessionA && row.native_message_id === replacement.hit.message.id && row.ref_id === ref2.ref_id) ?? null
+        return rows.find((row) => row.session_id === sessionA && row.native_message_id === replacement.hit.message.id && row.ref_id === ref1.ref_id) ?? null
       }, 20_000)
-      check(replacementBinding !== null, `${label}：新绑定指向新 refId（${ref2.ref_id}，native_message_id=${replacement.hit.message.id}）`)
-      check(ref2.object_id !== ref1.object_id, `${label}：新绑定对象与第一条引用不同（${ref1.object_id} → ${ref2.object_id}）`)
+      check(replacementBinding !== null, `${label}：重发消息绑定 ref1（${ref1.ref_id}），不是被取消消息的 ref2（${ref2.ref_id}）`)
+      check(ref1.object_id !== ref2.object_id, `${label}：重发引用对象与被取消消息引用对象不同（ref2 ${ref2.object_id} → ref1 ${ref1.object_id}）`)
+      const replacementRows = rowsForMessage(dataDir, sessionA, replacement.hit.message.id)
+      check(
+        replacementRows.length === 1 && replacementRows[0]?.ref_id === ref1.ref_id,
+        `${label}：重发消息只绑定 ref1（${replacementRows.map((row) => row.ref_id).join('/') || '无绑定'}），没有沿用被取消消息的 ref2`,
+      )
       evidence.queue.replacement = {
         nativeMessageId: replacement.hit.message.id,
-        refId: ref2.ref_id,
+        refId: ref1.ref_id,
         bindingId: replacementBinding?.binding_id ?? null,
-        previousRefId: ref1.ref_id,
-        previousObject: ref1.object_id,
-        newObject: ref2.object_id,
+        previousNativeMessageId: queued3Message.id,
+        previousRefId: ref2.ref_id,
+        previousObject: ref2.object_id,
+        newObject: ref1.object_id,
         turnStartSeq: replacement.hit.start.seq,
       }
       evidence.journal.queueCancel = journalTrace(readSessionJournal(home, sessionA), Math.max(0, queued3.hit.event.seq - 1))
@@ -1287,10 +1319,21 @@ export async function verifyRestart({
     }
     if (modelSeeded) {
       try {
-        modelConfig.remove({ home, profileDir, ok: reporter.ok })
+        const restore = modelConfig.remove({ home, profileDir, ok: reporter.ok })
+        // 模型配置/凭据是否还原是验收事实，不能只 console：写进 checks 与 evidence。
+        check(
+          restore.restored === true,
+          `${label}：模型配置与凭据已恢复（${restore.restored === true ? '补丁原文与 Home 原状均已还原' : restore.reason ?? '原因未知'}）`,
+        )
+        evidence.model.restore = { restored: restore.restored === true, reason: restore.reason ?? null }
+        if (restore.restored !== true) {
+          evidence.notes.push(`模型配置未完整还原：${restore.reason ?? '原因未知'}（隔离 Home/Profile 需要手工检查）`)
+        }
       } catch (error) {
         console.log(`   ⚠️ 模型配置还原失败：${messageOf(error)}`)
         evidence.notes.push(`模型配置还原失败：${messageOf(error)}（隔离 Home/Profile 需要手工检查）`)
+        check(false, `${label}：模型配置与凭据已恢复（还原时异常：${messageOf(error)}）`)
+        evidence.model.restore = { restored: false, reason: messageOf(error) }
       }
     }
   }

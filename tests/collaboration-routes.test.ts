@@ -52,7 +52,6 @@ const overview: CollaborationOverview = {
 }
 
 const CONTEXT_REF = 'dsref_0123456789ab'
-const CONTEXT_REF_2 = 'dsref_fedcba987654'
 
 const pageReference: PageReference = {
   refId: CONTEXT_REF,
@@ -141,11 +140,6 @@ const adapter = {
     seen.push({ method: 'fetch-reference', refId })
     if (failure !== null) throw failure
     return { reference: pageReference, serialized: SERIALIZED_REF }
-  },
-  async bindReference(body: unknown) {
-    seen.push({ method: 'bind-reference', body })
-    if (failure !== null) throw failure
-    return { bindings: [pageBinding] }
   },
   async context(input: Record<string, string>) {
     seen.push({ method: 'context', body: input })
@@ -273,7 +267,7 @@ test('GET /collaboration/blocked 返回 pre-step 拦截原因', async () => {
   assert.deepEqual(seen, [{ method: 'blocked' }])
 })
 
-test('原生引用路由：固定、按 refId 读取、绑定与 context 透传', async () => {
+test('原生引用路由：固定、按 refId 读取与 context 透传（消息绑定只经原生入队）', async () => {
   seen.length = 0
   const fixed = await post('/collaboration/reference', {
     sessionId: 'session-1',
@@ -303,14 +297,18 @@ test('原生引用路由：固定、按 refId 读取、绑定与 context 透传'
     failure = null
   }
 
-  const bound = await post('/collaboration/reference/bind', {
+  // HTTP 入口不再提供消息级引用绑定：绑定只由宿主在 `agent/inbox/inserted`
+  // 用真实原生消息身份发起。未注册路径按现有兜底返回 404，POST/GET 一致。
+  const removedBindPost = await post('/collaboration/reference/bind', {
     sessionId: 'session-1',
     nativeMessageId: 'message-ref',
-    contextRefs: [CONTEXT_REF, CONTEXT_REF_2],
+    contextRefs: [CONTEXT_REF],
   })
-  assert.equal(bound.status, 200)
-  const boundBody = (await bound.json()) as { bindings: PageReferenceBinding[] }
-  assert.equal(boundBody.bindings[0]?.contextRef, CONTEXT_REF)
+  assert.equal(removedBindPost.status, 404, 'POST /collaboration/reference/bind 已不再注册')
+  assert.equal(((await removedBindPost.json()) as { error: { code: string } }).error.code, 'not-found')
+  const removedBindGet = await fetch(url('/collaboration/reference/bind'))
+  assert.equal(removedBindGet.status, 404, 'GET /collaboration/reference/bind 同样不再注册')
+  assert.deepEqual(seen.filter((call) => call.method === 'bind-reference'), [])
 
   const context = await fetch(
     url(`/collaboration/context?sessionId=session-1&nativeMessageId=message-ref&contextRef=${CONTEXT_REF}`),
@@ -331,19 +329,12 @@ test('原生引用路由：固定、按 refId 读取、绑定与 context 透传'
     label: pageReference.label,
   })
   assert.deepEqual(seen.find((call) => call.method === 'fetch-reference')?.refId, CONTEXT_REF)
-  assert.deepEqual(seen.find((call) => call.method === 'bind-reference')?.body, {
-    sessionId: 'session-1',
-    nativeMessageId: 'message-ref',
-    contextRefs: [CONTEXT_REF, CONTEXT_REF_2],
-  })
   assert.deepEqual(seen.find((call) => call.method === 'context')?.body, {
     sessionId: 'session-1',
     nativeMessageId: 'message-ref',
     contextRef: CONTEXT_REF,
   })
 
-  const wrongMethod = await fetch(url('/collaboration/reference/bind'))
-  assert.equal(wrongMethod.status, 405)
   const unsupported = await fetch(url('/collaboration/reference'), { method: 'DELETE' })
   assert.equal(unsupported.status, 405)
 })

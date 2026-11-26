@@ -21,8 +21,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
-  BindReferenceRequest,
-  BindReferenceResult,
   BlockedExecutionsResult,
   ChooseConflictRequest,
   CollaborationConflict,
@@ -65,7 +63,6 @@ import {
   buildDeliveryDraft,
   contextRefIds,
   deliveryTokens,
-  isContextRef,
   COLLABORATION_ERRORS,
 } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
@@ -536,25 +533,6 @@ function readFixReferenceRequest(body: unknown): FixReferenceRequest {
   }
 }
 
-/** `POST /collaboration/reference/bind` 的请求体：按原生消息幂等绑定 1..16 条引用。 */
-function readBindReferenceRequest(body: unknown): BindReferenceRequest {
-  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
-  const sessionId = requireString(body.sessionId, 'sessionId')
-  const nativeMessageId = requireString(body.nativeMessageId, 'nativeMessageId')
-  if (!Array.isArray(body.contextRefs) || body.contextRefs.length === 0) {
-    throw new HttpError(400, 'invalid-input', 'contextRefs 必须是非空数组')
-  }
-  const contextRefs: string[] = []
-  for (const entry of body.contextRefs) {
-    if (typeof entry !== 'string' || !isContextRef(entry)) {
-      throw new HttpError(400, 'invalid-input', `contextRefs 含非法引用：${String(entry)}`)
-    }
-    if (!contextRefs.includes(entry)) contextRefs.push(entry)
-  }
-  if (contextRefs.length > 16) throw new HttpError(400, 'invalid-input', 'contextRefs 最多 16 条')
-  return { sessionId, nativeMessageId, contextRefs }
-}
-
 /**
  * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
  */
@@ -876,28 +854,6 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       throw new HttpError(404, 'context-unavailable', `引用 ${refId} 在 DailyScreen 中不可用；请移除引用后重新插入`)
     }
     return { reference, serialized: buildContextRefLine(reference) }
-  }
-
-  /** `POST /collaboration/reference/bind`：原生消息入队后按消息身份幂等绑定引用。 */
-  async bindReference(body: unknown): Promise<BindReferenceResult> {
-    const request = readBindReferenceRequest(body)
-    const result = await this.#core.execute({
-      requestId: `refbind-${randomUUID()}`,
-      actor: { id: request.sessionId, kind: 'agent', sessionId: request.sessionId, label: 'DailyScreen Agent' },
-      command: {
-        name: 'collaboration.reference.bind',
-        input: {
-          sessionId: request.sessionId,
-          nativeMessageId: request.nativeMessageId,
-          contextRefs: request.contextRefs,
-        },
-      },
-    })
-    const bindings = result.result.bindings
-    if (!Array.isArray(bindings)) {
-      throw new HttpError(502, 'invalid-result', 'Core 的引用绑定结果缺少 bindings')
-    }
-    return { bindings: bindings.filter((entry) => isRecord(entry)) as unknown as PageReferenceBinding[] }
   }
 
   /**

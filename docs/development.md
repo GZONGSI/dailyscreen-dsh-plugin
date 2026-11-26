@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.6`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示修复、工作台入口调整、引用 `result` 条件、绑定失败可见提示与行情回读并入 facts token），91 文件，SHA-256 `6243FE4F712BA555DFAB36EBAB84FBF09CF3AA26D4210BDA4ACE93091247726E` |
-| 测试 | 193 项 Node、411 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示与三项增强用例；工单 01 末轮复跑见本节） |
+| 插件包 | `0.8.0-native.7`（后续工单 01；工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；含数据中心北京时间显示、工作台入口、三项增强与评审修复：移除 HTTP 引用绑定入口、隔离模型配置完整恢复、隐藏期间回读、显式偏好面、正确换引用验证），91 文件，SHA-256 `90AE1CEC7D09A0B6F77FB99C93943A58FD20DEEFB2FD800C7EB41ABFF323B913` |
+| 测试 | 207 项 Node、411 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示、三项增强与评审修复用例；工单 01 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -241,12 +241,13 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
 - **页面对象引用**：个股详情「附上引用」→ `POST /collaboration/reference` 在 Core 固定对象与插入时条件（`refId` 为 `dsref_` + 12 位十六进制；同一会话同一对象同一条件复用同一条引用）。浏览器通过宿主作用域事件 `slash/input-insert-reference` 把引用 chip 插入当前会话输入，chip 可见、可删除，用户自行输入和发送。
 - **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
-- **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。
+- **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。不提供按请求体消息身份写入的 HTTP 绑定入口，消息身份只来自宿主真实的原生入队事件。
 - **读取**：`dailyscreen_read` 新增 `kind: "context"` 与 `contextRef`；单引用可省略，多个不同引用必须显式指定，未领取或不可用的引用返回 `context-unavailable`。
-- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 轮询；改为窗口 focus/visibility、会话原生 turn 结束与页头「刷新」触发的按需回读。「协作」从页头移入「运行与诊断 → 协作诊断」，只在打开时读取 overview；挂起/继续也在该面板里操作。
+- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 状态轮询；改为窗口 focus/visibility、会话原生 turn 结束（隐藏时也推进信号，重新可见补读）与页头「刷新」触发的按需回读。候选、观察与成果页可见时另每 20 秒只比较一次协作事实签名（`factsRevision` 与冲突/写入计数），签名变化才回读业务视图，用于补上其他会话 Agent 写入；overview 仍只在协作诊断按需完整读取。「协作」从页头移入「运行与诊断 → 协作诊断」，挂起/继续也在该面板里操作；写入冲突提示把 `conflictId` 留存在会话存储中，刷新后仍可直接打开诊断并定位该冲突。
 - **绑定失败与回读（0.8.0-native.6）**：绑定失败除工具返回 `context-unavailable` 与 `/collaboration/blocked` 的 `contextIssues` 外，会话面工作台按 turn 结束/焦点/可见性读取诊断，显示「有 N 条引用未绑定到消息」并可打开协作诊断；协作诊断面板新增「引用未绑定」小节。引用条件补齐候选队列 `result`（暂不关注/已清理）。数据中心行情轮次签名（runId/状态/待补数）变化时并入候选/观察 facts token，使行情更新后共用视图按同一信号回读。
+- **评审修复（0.8.0-native.7）**：移除客户端未使用、且用请求体消息身份构造 Agent 身份的 `POST /collaboration/reference/bind`，消息绑定只由宿主原生入队事件发起；隔离模型配置改为先备份原补丁与凭据原状、收尾按原状还原并检查 `restored`；右栏隐藏时 turn 结束也推进回读信号；候选视图偏好按挂载面显式读写，不再由焦点推断；卡片队列行点击只打开临时详情，不写 `candidate.view`；其他会话写入通过 20 秒协作事实签名比较触发候选/观察回读，已打开临时详情随同一信号只读刷新；写入冲突把 `conflictId` 留存在会话存储并可在面板定位。`verify:restart` 的取消换引用断言改为“取消消息用 ref2、重发用不同 ref1”。
 - **新建分析会话**：独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并导航，`sidebarRight.mounted` 变为该会话时自动打开右栏工作台；服务缺失或失败给出中文原因与下一步。会话恢复与挂起仍由 Host 在启动和会话生命周期恢复。
-- **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`POST /collaboration/reference/bind`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。
+- **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。绑定只由 Host 的原生入队事件触发。
 - **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论；官方 Electron 的右栏入口、附引用与读回已由用户确认，重启后的草稿/挂起流程仍只在隔离 Web 核对。
 - **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言；`node scripts/isolated-host.mjs verify:restart` 用真实模型长轮次核对排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用恢复与冷启动挂起/冲突恢复（会临时复制当前桌面模型配置与凭据到隔离 profile 并恢复）。真实模型核对也可用 `node scripts/isolated-host.mjs model` / `unmodel` 手动准备（隔离 Home 原凭据备份恢复）。
 
@@ -269,7 +270,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（193 项）、`python -m unittest discover -s python/tests`（411 项）通过。
+- `pnpm run typecheck`、`pnpm test`（207 项）、`python -m unittest discover -s python/tests`（411 项）通过。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。

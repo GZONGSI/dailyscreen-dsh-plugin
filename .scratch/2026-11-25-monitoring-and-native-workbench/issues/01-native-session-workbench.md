@@ -14,7 +14,7 @@
 - [x] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。（Web 已实测并与 ADR 结论一致；官方 Electron 的右栏入口、附引用与读回已由用户在正式窗口确认，见 Comments。）
 - [x] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。（复用、切会话、多引用、队列编辑与宿主重启恢复均已实测，见 Comments。）
 - [x] 引用序列化失败时草稿可恢复。入队后只读绑定失败返回 `context-unavailable`，原生会话可继续。只读引用、写入委派和子会话授权均按实际输入及目标核验。
-- [x] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。（隔离 Web 冷启动已验证关联、挂起与冲突恢复，见 Comments；官方 Electron 重启后流程未覆盖。）
+- [ ] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。（部分完成：隔离 Web 已验证关联、挂起与冲突恢复及修复后的刷卡游标/回读/冲突定位；官方 Electron 重启后流程尚未复测，按测试方法「在各端核对」保留未勾选。）
 
 ## 实施步骤
 
@@ -69,3 +69,19 @@
 - **三项增强（`0.8.0-native.6`）**。① **引用条件补 `result`**：`ScopeFilters.result` 纳入候选队列结果筛选（暂不关注/已清理），工作台 `deliveryFilters` 固定 `queue.result`，Core `normalize_filters` 校验、`filters_text` 输出可读文案；`reference.applied==scope.filters` 校验不变。② **绑定失败用户可见提示**：`fetchCollaborationBlocked` 透传 `contextIssues`；协作诊断新增「引用未绑定」小节（ref、短会话 id、时间、原因）；会话面工作台在 turn 结束/焦点/可见时读取并按当前会话过滤，页头显示「有 N 条引用未绑定到消息：只读依据不可用，会话照常继续。」并可打开协作诊断；未改变绑定失败不阻断会话的语义。③ **行情回读并入 facts token**：`marketFactsSignature`（runId+status+pendingCount，不含 done）；工作台可见时每 15s 读一次 `/market/status`，签名变化才递增 candidate/observation facts（research 共用），首读只记基线、失败静默。自动化：`pnpm run typecheck` 通过，`pnpm test` **193/193**，`python -m unittest discover -s python/tests` **411/411**。
 - **证据与复跑**。`verify:restart` 证据 [native-restart-2026-11-26T02-44-55-388Z.json](../../../.local/acceptance/01/native-restart-2026-11-26T02-44-55-388Z.json)（`pluginVersion=0.8.0-native.6`，114 项通过、0 失败、0 阻塞；截图前缀 `2026-11-26T02-44-55-388Z-`：`00-first-boot`、`01-before-restart`、`02-draft-before-restart`、`03-after-restart`、`04-draft-restored`、`05-panel-held-after-restart`），日志 `.local/verify-restart-native6.log`。复跑：`pnpm run pack:plugin` 后 `node scripts/isolated-host.mjs verify:restart`（会临时复制当前桌面模型配置与凭据到隔离 profile，结束时恢复；不要与 `verify` 并发）。`verify` 在干净数据目录重跑通过：`DAILYSCREEN_WEB_VERIFY_DATA_DIR=data-01p-20261126-1040 node scripts/isolated-host.mjs verify`，安装并核对 `0.8.0-native.6` tarball，启用态与重新启用两轮的原生引用核对各 **41/41**（[启用态](../../../.local/acceptance/01/native-reference-2026-11-26T02-42-18-354Z.json) · [重新启用](../../../.local/acceptance/01/native-reference-2026-11-26T02-43-46-263Z.json)），整轮日志 `.local/verify-host-01p-clean.log`（末行「全部核对通过。」）。
 - **候选包**。`0.8.0-native.6`，91 文件，SHA-256 `6243FE4F712BA555DFAB36EBAB84FBF09CF3AA26D4210BDA4ACE93091247726E`；安装到 `desktop` profile 与隔离宿主的就是该 tarball。
+
+### 2026-11-26 评审修复与复核（`0.8.0-native.7`）
+
+- **评审修复（Standards/Spec）**。
+  1. 删除 `POST /collaboration/reference/bind` 及客户端未使用的 `bindPageReference`、契约类型与路由测试；消息级引用绑定只由 Host 在 `agent/inbox/inserted`/`agent/pre-step` 用真实原生消息身份发起（`reference/bind` 现在 404）。
+  2. 隔离模型配置完整恢复：seed 前备份隔离 profile 补丁原文，凭据原本存在则备份内容、原本不存在则留 marker；remove 按原状整文件还原（原本无凭据时删除复制的桌面凭据），只有两者都确认才返回 `restored:true`；`unmodel` 在未完整恢复时失败退出，`verify:restart` 把恢复结果写进 checks/evidence。
+  3. 右栏隐藏时 turn 结束也推进回读信号；候选页离开时不再把 facts 信号记为已读后丢弃，切回时补读。
+  4. 候选视图偏好按挂载面显式读写（`surface` 传入 `CandidateWorkspace`），删除按焦点/最近渲染面推断；主区与右栏不会互相覆盖。
+  5. 卡片模式队列行点击改为只读临时详情（`openDetail`），不再隐式发 `candidate.view`；只有详情里的「从这里继续归类」保存业务游标。
+  6. 其他会话 Agent 写入：候选/观察/成果页可见时每 20s 只比较协作事实签名，签名变化才回读候选/观察事实并刷新引用诊断；overview 不驱动面板或导航。
+  7. 已打开的临时详情随同一信号只读刷新（`fetchCandidate`），不写游标、不重复读。
+  8. 写入冲突提示把 `conflictId` 持久到 `sessionStorage`，刷新后 toast 仍可恢复并直接打开协作诊断定位该冲突（滚动 + 高亮）；冲突已收尾时清除记录。
+  9. `verify:restart` 取消换引用断言改为：被取消的 queued3 用 ref2，重发附另一条引用 ref1，断言重发正文/绑定为 ref1 且对象与 ref2 不同，并确认重发消息只绑定 ref1。
+- **验收缺口**。官方 Electron 重启后的草稿、挂起与冲突面板流程仍未复测；工单第 5 条验收目标保持未勾选（部分完成），不再以“Web 已过”代替两端核对。
+- **复核证据（`0.8.0-native.7`）**。`verify:restart` 用 `0.8.0-native.7` tarball 重跑：证据 [native-restart-2026-11-26T04-24-22-856Z.json](../../../.local/acceptance/01/native-restart-2026-11-26T04-24-22-856Z.json)（**117 项通过、0 失败、0 阻塞**，含模型配置与凭据已恢复断言；日志 `.local/verify-restart-native7b.log`）。换引用断言已按要求修正：被取消的第三条消息用 ref2 `dsref_6d716746aad1`（`000002.SZ`，删除后未被领取），重发消息用不同引用 ref1 `dsref_e5301e6e0993`（`000001.SZ`，`binding-e0f3fd7d2c12`），对象由 `000002.SZ` 换为 `000001.SZ`，且重发消息只绑定 ref1。重启草稿在同一端口 55757 重开后按原生消息 `f05469cb-164d-46ed-8c25-a125eccb3ba9` 绑定 `dsref_394e2dc5643b`（`binding-ea8de18eacc3`）；冷启动后 held 会话与 synthetic 冲突 `conflict-synthetic-2026-11-26T04-24-22-856Z` 均恢复，`choose('human')` 产生真实回执、`commit` 按原 requestId 读回 `replayed`。`verify` 在干净数据目录重跑通过：`DAILYSCREEN_WEB_VERIFY_DATA_DIR=data-01p-20261126-1245 node scripts/isolated-host.mjs verify`，安装并核对 `0.8.0-native.7` tarball，启用态与重新启用两轮原生引用核对各 **41/41**（[启用态](../../../.local/acceptance/01/native-reference-2026-11-26T04-16-39-824Z.json) · [重新启用](../../../.local/acceptance/01/native-reference-2026-11-26T04-18-36-337Z.json)），整轮日志 `.local/verify-host-01p-r4.log`（末行「全部核对通过。」）。自动化：`pnpm run typecheck` 通过，`pnpm test` **207/207**，Python **411/411**。
+- **候选包**。`0.8.0-native.7`，91 文件，SHA-256 `90AE1CEC7D09A0B6F77FB99C93943A58FD20DEEFB2FD800C7EB41ABFF323B913`；安装到 `desktop` profile 与隔离宿主的就是该 tarball。

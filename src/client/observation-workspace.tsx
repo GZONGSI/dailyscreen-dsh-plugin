@@ -205,20 +205,41 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setDetailOpen(true)
   }, [])
 
+  /** 只读刷新临时详情（笔记、观察关系或其他会话写入后）；不碰观察游标。 */
+  const reloadPreview = React.useCallback(async (): Promise<void> => {
+    const shown = previewRef.current
+    if (shown === null) return
+    const token = ++previewSeq.current
+    try {
+      const next = await api.fetchCandidate(shown.securityId)
+      if (token === previewSeq.current && previewRef.current?.securityId === shown.securityId) applyPreview(next)
+    } catch (cause) {
+      if (token === previewSeq.current) setError(messageOf(cause))
+    }
+  }, [applyPreview])
+
+  const factsSeen = React.useRef(props.factsToken ?? 0)
+
   React.useEffect(() => {
     if (!props.active) {
-      // 离开页签后不保留临时详情；回到工作台按 Core 保存的游标恢复当前位置。
+      // 离开页签后不保留临时详情；隐藏期间的事实信号不记为已读，切回时随下面的
+      // load() 补一次回读。
       clearPreview()
       return
     }
+    const factsChanged = (props.factsToken ?? 0) !== factsSeen.current
+    factsSeen.current = props.factsToken ?? 0
     if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
       opened.current = props.refreshToken
       // 跨入口显式打开已经写了观察位置：收起临时详情看当前对象。
       clearPreview()
       revealDetail()
     }
-    void load()
-  }, [props.active, props.refreshToken, props.factsToken, load, revealDetail, clearPreview])
+    void load().then(() => {
+      // facts 信号可能来自其他会话：队列与当前详情读回后，已打开的临时详情再只读刷新一次。
+      if (factsChanged) void reloadPreview()
+    })
+  }, [props.active, props.refreshToken, props.factsToken, load, revealDetail, clearPreview, reloadPreview])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -305,19 +326,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       backToList()
     } finally {
       if (token === previewSeq.current) setPreviewLoading(false)
-    }
-  }
-
-  /** 只读刷新临时详情（笔记、观察关系变化后）；不碰观察游标。 */
-  const reloadPreview = async (): Promise<void> => {
-    const shown = previewRef.current
-    if (shown === null) return
-    const token = ++previewSeq.current
-    try {
-      const next = await api.fetchCandidate(shown.securityId)
-      if (token === previewSeq.current && previewRef.current?.securityId === shown.securityId) applyPreview(next)
-    } catch (cause) {
-      if (token === previewSeq.current) setError(messageOf(cause))
     }
   }
 

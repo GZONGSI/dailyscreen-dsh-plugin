@@ -36,8 +36,6 @@ import {
 } from '../contracts/api.ts'
 import {
   COLLABORATION_ERRORS,
-  type BindReferenceRequest,
-  type BindReferenceResult,
   type BlockedExecution,
   type BlockedExecutionsResult,
   type CollaborationConflict,
@@ -59,7 +57,6 @@ import {
   type FixReferenceResult,
   type NativeHoldOutcome,
   type PageReference,
-  type PageReferenceBinding,
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import {
@@ -823,24 +820,6 @@ function readPageReference(value: unknown): PageReference | null {
     return null
   }
   return row as PageReference
-}
-
-/** 原生消息入队后按消息身份幂等绑定引用；同一消息重复绑定返回同一结果。 */
-export async function bindPageReference(input: BindReferenceRequest): Promise<BindReferenceResult> {
-  const body = await readJson<BindReferenceResult>(
-    await request('/collaboration/reference/bind', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-    }),
-    '/collaboration/reference/bind',
-  )
-  if (!Array.isArray(body?.bindings)) {
-    throw new ApiFailure(0, 'invalid-result', '引用绑定结果的结构不完整，请重新读取')
-  }
-  return { bindings: body.bindings.filter((binding): binding is PageReferenceBinding => (
-    typeof binding?.contextRef === 'string' && typeof binding?.nativeMessageId === 'string'
-  )) }
 }
 
 /** 读回一条原生消息实际采用的引用依据；`contextRef` 可只取其中一条。 */

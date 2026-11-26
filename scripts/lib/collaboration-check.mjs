@@ -40,7 +40,6 @@ const HOLD = `${API}/collaboration/hold`
 const RESUME = `${API}/collaboration/resume`
 const CONFLICT = `${API}/collaboration/conflict`
 const REFERENCE = `${API}/collaboration/reference`
-const REFERENCE_BIND = `${API}/collaboration/reference/bind`
 const CONTEXT = `${API}/collaboration/context`
 const BLOCKED = `${API}/collaboration/blocked`
 

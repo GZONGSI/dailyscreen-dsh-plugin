@@ -376,7 +376,11 @@ const commands = {
 
   async unmodel() {
     checkTargets()
-    removeModelConfig({ home, profileDir, ok })
+    const restore = removeModelConfig({ home, profileDir, ok })
+    // 不能只打印“保留了文件”就成功退出：无法确认原状时隔离环境已经不可信。
+    if (restore.restored !== true) {
+      bad(`模型配置未完整恢复：${restore.reason ?? '原因未知'}；隔离 Home/Profile 需要手工检查后再使用`)
+    }
   },
 
   async install() {

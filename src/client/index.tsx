@@ -409,11 +409,6 @@ function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promi
 
 // --- 会话右栏：工作台页签 -------------------------------------------------
 
-interface WorkbenchTabInfoLike {
-  tab?: { visible?: boolean }
-  panel?: { isFloating?: boolean }
-}
-
 /**
  * 右栏 tab body 的 inputActions 可能是 undefined 或缺少 `captureInsertion`（宿主版本差异）；
  * 只有结构满足时才交给引用按钮，否则按“没有会话输入”降级。
@@ -438,20 +433,19 @@ function WorkbenchTabBody(props: {
 }): React.ReactElement {
   const sessionId = typeof props.sessionId === 'string' ? props.sessionId : undefined
   const inputActions = readInputActions(props.inputActions)
-  const useTabInfo = props.useTabInfo as (() => WorkbenchTabInfoLike) | undefined
   const useSession = props.useSession as
     | ((selector: (snapshot: { running?: boolean }) => boolean) => boolean)
     | undefined
-  const tabInfo = typeof useTabInfo === 'function' ? useTabInfo() : null
   const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot.running === true) : false
-  const visible = tabInfo?.tab?.visible !== false
   const [turnSignal, setTurnSignal] = React.useState(0)
   const wasRunning = React.useRef(running)
 
   React.useEffect(() => {
-    if (wasRunning.current && !running && visible) setTurnSignal((value) => value + 1)
+    // 右栏被宿主隐藏时 turn 仍会结束：信号照常推进，恢复可见后由工作台按信号补读；
+    // 隐藏期间的回读只是一次只读请求，不会移动人工浏览位置。
+    if (wasRunning.current && !running) setTurnSignal((value) => value + 1)
     wasRunning.current = running
-  }, [running, visible])
+  }, [running])
 
   return (
     <Workbench

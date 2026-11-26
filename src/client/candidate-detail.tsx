@@ -46,6 +46,11 @@ export interface CandidateDetailCardProps {
   preview?: boolean
   /** 临时查看时显式继续：由工作台提交 `candidate.view` 并收起临时详情。 */
   onContinue?: () => void
+  /**
+   * 临时查看「从这里继续归类」的独立禁用条件；不传时沿用 `busy || navigationBusy`。
+   * 另一次选股在途时允许用户改选（最新一次生效），其它列表动作仍按 navigationBusy 禁用。
+   */
+  continueDisabled?: boolean
 }
 
 /** 当前候选卡。 */
@@ -55,6 +60,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
   const copy = previewCopy('candidate')
   const [groupAction, setGroupAction] = React.useState<'observe' | 'leave' | null>(null)
   const disabled = props.busy || props.navigationBusy
+  const continueDisabled = props.continueDisabled ?? disabled
   return (
     <SecurityDetail
       label={preview ? '临时查看候选' : '当前候选'}
@@ -71,7 +77,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
       </>}
       actions={preview ? <>
-        <button type="button" style={button(true)} disabled={disabled} onClick={props.onContinue}>
+        <button type="button" style={button(true)} disabled={continueDisabled} onClick={props.onContinue}>
           {copy.continueLabel}
         </button>
         <DeliverToSessionButton

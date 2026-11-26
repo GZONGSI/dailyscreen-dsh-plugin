@@ -1,9 +1,10 @@
 /**
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
  *
- * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束或窗口重新
- * 可见时回读业务事实；页面内容（六页 + 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。
- * 引用能力由 `ReferenceProvider` 提供：会话面带上当前会话与原生输入动作，主区没有会话。
+ * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
+ * 可见或协作事实签名变化时回读业务事实；页面内容（六页 + 搜索 + 诊断 + 协作冲突提示）
+ * 与数据流保持不变。引用能力由 `ReferenceProvider` 提供：会话面带上当前会话与原生输入
+ * 动作，主区没有会话。
  *
  * @module client/workbench
  */
@@ -21,7 +22,7 @@ import {
 import type { ContextIssue } from '../contracts/collaboration.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
-import { marketFactsSignature } from './collaboration-facts.ts'
+import { marketFactsSignature, collaborationFactsSignature } from './collaboration-facts.ts'
 import { CollaborationConflictToast, CollaborationPanel, subscribeCollaborationPanelOpen } from './collaboration.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
@@ -32,7 +33,6 @@ import { ObservationWorkspace } from './observation-workspace.tsx'
 import {
   readSurfacePreference,
   saveSurfacePreference,
-  setPreferenceSurface,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
 import { ResearchWorkspace, subscribeResearchOpen } from './research-workspace.tsx'
@@ -91,6 +91,12 @@ const COMPACT_WIDTH = 720
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
 
+/** 协作回读的轮询间隔：其他会话的 Agent 写入没有本地 turn 结束信号可等。 */
+const COLLAB_FACTS_POLL_MS = 20_000
+
+/** 只有这些页签展示依赖协作事实（候选、观察、成果）；其它页签不轮询。 */
+const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'research']
+
 /** 工作台样式只注入一次：主区与右栏可能同时挂载，重复的 `<style>` 没有必要。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
 let styleInjected = false
@@ -123,8 +129,7 @@ interface CallRecord {
  */
 export function Workbench(props: WorkbenchProps): React.ReactElement {
   const { surface, host } = props
-  // 没有显式 surface 的偏好读取（候选/观察视图模式）跟随当前渲染面。
-  setPreferenceSurface(surface)
+  // 页签与页面内视图偏好都按挂载面显式读写；不再依赖焦点或渲染先后推断。
   const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined
   const inputActions = surface === 'session' ? props.inputActions ?? null : null
   const prefillBlocked = React.useRef(false)
@@ -140,6 +145,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
+  /** 从写入冲突提示打开面板时要定位的冲突；普通打开时为 null。 */
+  const [pendingConflictId, setPendingConflictId] = React.useState<string | null>(null)
   /** 最近一次读到的引用绑定诊断；渲染时按当前会话过滤。 */
   const [contextIssues, setContextIssues] = React.useState<ContextIssue[]>([])
   const [busy, setBusy] = React.useState(false)
@@ -203,12 +210,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }, [])
 
-  // 人工写入撞上在途 Agent 写入时，API 层会记下提示；提示条的按钮统一打开协作面板。
-  React.useEffect(() => subscribeCollaborationPanelOpen(() => setCollabOpen(true)), [])
+  // 人工写入撞上在途 Agent 写入时，API 层会记下提示；提示条的按钮带上冲突身份打开协作面板。
+  React.useEffect(() => subscribeCollaborationPanelOpen((options) => {
+    setPendingConflictId(options?.conflictId ?? null)
+    setCollabOpen(true)
+  }), [])
   // 固定输入完成后可从统计入口直接切到成果页；事件只做导航，不推进任何业务位置。
   React.useEffect(() => subscribeResearchOpen(() => setTab('research')), [])
 
-  // 不再定时轮询协作总览：工作台重新可见（窗口 focus / visibilitychange）时各回读一次事实。
+  // 窗口重新可见（窗口 focus / visibilitychange）时各回读一次事实，不恢复 UI 轮询。
   React.useEffect(() => {
     const refreshIfVisible = (): void => {
       if (document.visibilityState !== 'visible') return
@@ -283,6 +293,68 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
+
+  // 其他会话的 Agent 写入不会给本工作台 turn 信号：在相关页签可见时每 20s 只比较
+  // 协作事实签名（回执数量/最新回执、冲突与在途数量），变化才回读候选/观察事实。
+  // 轮询不驱动任何界面状态，也不移动人工浏览位置。
+  React.useEffect(() => {
+    if (!COLLAB_FACT_TABS.includes(tab)) return undefined
+    let baseline: string | null = null
+    let timer: ReturnType<typeof setInterval> | null = null
+    let stopped = false
+
+    const pollCollab = async (): Promise<void> => {
+      if (stopped || document.visibilityState !== 'visible') return
+      if (workbench.current === null || workbench.current.offsetParent === null) return
+      try {
+        const overview = await api.fetchCollaborationOverview()
+        if (stopped) return
+        const signature = collaborationFactsSignature(overview)
+        // 第一次只记基线：打开工作台前已存在的回执与冲突不触发一次无谓回读。
+        if (baseline === null) {
+          baseline = signature
+          return
+        }
+        if (signature === baseline) return
+        baseline = signature
+        setCandidateFacts((value) => value + 1)
+        setObservationFacts((value) => value + 1)
+        void refreshContextIssues()
+      } catch {
+        // 协作回读是可选增强：失败静默，等下一轮或下次可见时再试。
+      }
+    }
+
+    const stopTimer = (): void => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const startTimer = (): void => {
+      stopTimer()
+      timer = setInterval(() => void pollCollab(), COLLAB_FACTS_POLL_MS)
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'visible') {
+        stopTimer()
+        return
+      }
+      startTimer()
+      void pollCollab()
+    }
+
+    document.addEventListener('visibilitychange', onVisibility)
+    if (document.visibilityState === 'visible') {
+      startTimer()
+      void pollCollab()
+    }
+    return () => {
+      stopped = true
+      stopTimer()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [tab, refreshContextIssues])
 
   // 会话面的原生 turn 结束后由 tab Body 递增 turnSignal：回读一次业务事实。
   React.useEffect(() => {
@@ -624,6 +696,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <WorkspacePage name="queue" active={tab === 'queue'}>
           <CandidateWorkspace
             active={tab === 'queue'}
+            surface={surface}
             refreshToken={candidateEpoch}
             factsToken={candidateFacts}
             onGoImport={() => setTab('import')}
@@ -723,7 +796,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
         <CollaborationPanel
           open={collabOpen}
-          onClose={() => setCollabOpen(false)}
+          focusConflictId={pendingConflictId}
+          onClose={() => {
+            setCollabOpen(false)
+            setPendingConflictId(null)
+          }}
           onChanged={() => {
             setCandidateFacts((value) => value + 1)
             setObservationFacts((value) => value + 1)

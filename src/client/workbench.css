@@ -475,6 +475,12 @@
   border-radius: 10px;
 }
 .dailyscreen-workbench .ds-collab-conflict { border-color: var(--ds-warn); }
+/* 从写入冲突提示打开面板时定位到的那一行。 */
+.dailyscreen-workbench .ds-collab-conflict-focus {
+  outline: 2px solid var(--ds-warn);
+  outline-offset: 2px;
+  background: var(--ds-hover);
+}
 .dailyscreen-workbench .ds-collab-session > div,
 .dailyscreen-workbench .ds-collab-conflict > span { min-width: 0; }
 .dailyscreen-workbench .ds-collab-name { overflow-wrap: anywhere; }
