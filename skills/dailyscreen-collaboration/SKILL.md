@@ -1,6 +1,6 @@
 ---
 name: dailyscreen-collaboration
-description: 在已委派的 DailyScreen 会话里处理证券候选、观察与笔记：先读版本、选动作、读回执，遇到歧义、版本冲突或人工裁决时停下来交还用户。
+description: 在已委派的 DailyScreen 会话里处理证券候选、观察与笔记，按引用范围读取行情并保存带戳的普通成果文件：先读版本与覆盖、选动作、读回执，遇到歧义、版本冲突或人工裁决时停下来交还用户。
 ---
 
 # DailyScreen 领域协作
@@ -28,6 +28,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 | 目的 | 调用 | 说明 |
 | --- | --- | --- |
 | 本次输入的页面对象引用 | `dailyscreen_read` `kind: "context"`，多引用时带 `contextRef` | 返回对象、插入时固定的条件与固定时间；只读。 |
+| 引用范围内的行情 | `kind: "market"` + `securityId`，可带 `start`/`end`/`period`/`before`/`limit` | 读取同一份已提交行情的日线、换手率、区间统计与覆盖；无行情时 `available:false`，不要补值。 |
 | 候选事实与版本 | `dailyscreen_read` `kind: "candidate"` + `candidateId` | 返回 `state`、`revision`、来源与处理记录；**写入前必须读**。 |
 | 当前候选队列 | `kind: "queue"`，可带 `filter`、`offset`、`limit` | 只返回范围内的证券。 |
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
@@ -36,6 +37,27 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
 `revision` 是写入的乐观版本。看不到它就不要提交写入。
+
+## 分析行情
+
+`dailyscreen_read` `kind: "market"` 的读取范围就是本条输入的页面对象引用；没有引用时退回已交付范围。引用/交付之外的证券会被 `out-of-scope` 拒绝。
+
+- 返回里分开给出 `requested`（请求）、`applied`（统计实际采用）、`actual`（区间内实际首末日）和 `window`（当前页的首末日）。回答“实际用了多少数据”时用 `actual`/`window`，不要用请求区间冒充实际范围。
+- `statistics.coverage` 的 `missingDates`、`missingDays` 是真实缺口；`turnoverCoveredDays` 与 `turnoverExpectedDays` 分开说明换手率覆盖。缺失就写缺失，**绝不用 0、前值或估算补**。
+- 长序列用 `before`（排他游标，取当前页首日的前一日）向前翻页；`window.nextBefore` 就是下一页游标。`window.total` 是请求区间内的总根数。
+- `source`、`seriesVersion`、`adjustLabel`、`upToDate`、`targetTradeDate`、`marketDataAsOf` 是口径与数据截至事实；引用它们解释结论依据。
+- `available:false` 不是错误：照实说明“还没有已保存行情”及原因，不要改用别的证券或编造数值。
+
+## 保存成果
+
+需要留存分析时使用 `dailyscreen_outcome`，把成果保存为 DSH 工作区的普通文件（Markdown、HTML、Word、PDF）。分析正文与判断由你撰写，工具负责可核对的戳、渲染与落盘。
+
+1. **prepare**：传 `format`、`purpose`（形成缘由）、`start`/`end`（这次分析**实际采用**的行情区间）。返回 `stamp`、人读 `stampText`、机器标记 `marker`、默认 `fileName` 与 `requiredFields`。先核对对象、实际范围与 `marketDataAsOf`。
+2. **save**：在 prepare 的同一组参数外补 `title` 与 `body`（Markdown 风格正文），可给 `path`（缺省保存到工作区 `dailyscreen/outcomes/`）。保存走当前会话的文件/执行权限；成功后返回实际 `path`、`absolutePath` 与写后 `validation`。
+3. **validate**：按返回的 `path` 读回并核对戳与可见抬头。`valid:false` 时按 `missing` 修正；不要手写或篡改戳来“通过”校验。
+4. 把实际路径告诉用户；后续会话可以用 `@<path>` 或 `read` 找回。跨会话继续讨论时重新读取文件，不要凭记忆复述旧数字。
+
+失败时如实转述：`file-write-failed`（路径/权限/磁盘问题，修好后按原内容重试）、`sandbox-denied`（不要绕过权限；换工作区可写位置或请用户调整会话权限）、`not-ready`（Python 运行准备未完成）。保存成功但 `validation.valid:false` 时说明缺了哪些项，并按同一路径重试或换格式。
 
 ## 写
 
@@ -67,4 +89,5 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 - 不要用 `dailyscreen_*` 推进用户的浏览位置（点选、翻页、切换观察组是人工动作）。
 - 不要为范围内每次写入重复征求授权；用户已经用那条委派消息明确授权。
 - 不要把业务事实写进会话正文以外的地方（不要生成脚本去改数据库、不要解析导入原件）。
-- 不要宣称计算结果已被验证；本 Skill 只负责业务读写与回执。
+- 不要绕过 `dailyscreen_outcome` 手写成果戳或伪造保存路径；文件正文可以自由撰写，戳与校验交给工具。
+- 不要宣称计算结果已被验证；本 Skill 只负责业务读写、行情口径与回执。

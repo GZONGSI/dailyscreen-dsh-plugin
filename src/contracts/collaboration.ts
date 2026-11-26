@@ -14,6 +14,8 @@
  * @module contracts/collaboration
  */
 
+import type { OutcomeFormat, OutcomeStamp, OutcomeValidationResult } from './outcome.ts'
+
 /** 一次交付最多固定的证券数；超出时交付被拒绝，提示缩小选区。 */
 export const MAX_SCOPE_SECURITIES = 500
 
@@ -600,9 +602,18 @@ export interface InputLookupResult {
 
 // --- 领域工具 -----------------------------------------------------------
 
-/** `dailyscreen_read` 的参数。 */
+/** 行情序列周期；与工作台 `market.series` 的 period 一致。 */
+export type MarketPeriod = 'day' | 'week' | 'month'
+
+/**
+ * `dailyscreen_read` 的参数。
+ *
+ * `kind="market"` 走工单 02 的只读行情入口：按本条输入的页面对象引用（没有引用时
+ * 退回已交付范围）限定证券，返回同一份已提交行情的日线、换手率、区间统计与覆盖。
+ * `start`/`end` 同时限定分页窗口与统计区间；`before` 是「更早一页」的排他游标。
+ */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market'
   candidateId?: string
   securityId?: string
   query?: string
@@ -612,6 +623,13 @@ export interface DailyscreenReadArgs {
   filter?: ScopeFilters
   offset?: number
   limit?: number
+  /** kind=market：统计与分页窗口的起止日（YYYY-MM-DD）。 */
+  start?: string
+  end?: string
+  /** kind=market：只取该日之前的行情（排他），用于长序列向前翻页。 */
+  before?: string
+  /** kind=market：day / week / month，缺省 day。 */
+  period?: MarketPeriod
 }
 
 /** `dailyscreen_read kind=scope` 的返回：本次输入真正采用的依据。 */
@@ -642,6 +660,63 @@ export interface DailyscreenNoteArgs {
   body?: string
   expectedRevision?: number | string
   requestId?: string
+}
+
+/**
+ * `dailyscreen_outcome` 的参数（工单 02）。
+ *
+ * - `prepare`：准备正式成果戳（生成时间/时区、对象与实际范围、缘由、行情截至日），
+ *   不写文件；供模型先看清要记下什么。
+ * - `save`：用同一份戳渲染 Markdown/HTML/Word/PDF，经当前会话的文件/执行权限落盘，
+ *   返回实际工作区路径与写入后校验结论。
+ * - `validate`：按路径读回已保存文件，核对戳与可见正文；权限或读取失败给可重试原因。
+ */
+export interface DailyscreenOutcomeArgs {
+  action: 'prepare' | 'save' | 'validate'
+  format?: OutcomeFormat
+  title?: string
+  purpose?: string
+  /** save 的正文（Markdown 风格）；版式由渲染器按格式决定。 */
+  body?: string
+  /** 本次分析实际采用的行情区间；prepare/save 必填。 */
+  start?: string
+  end?: string
+  /** save 的保存位置；缺省为工作区 `dailyscreen/outcomes/<文件名>`。 */
+  path?: string
+  /** 只使用这些本步引用；缺省用本步全部引用。 */
+  contextRefs?: string[]
+}
+
+/** `dailyscreen_outcome action=prepare` 的返回。 */
+export interface OutcomePrepareView {
+  action: 'prepare'
+  format: OutcomeFormat
+  fileName: string
+  stamp: OutcomeStamp
+  stampText: string
+  marker: string
+  requiredFields: string[]
+}
+
+/** `dailyscreen_outcome action=save` 的返回：实际路径 + 写后校验。 */
+export interface OutcomeSaveView extends Omit<OutcomePrepareView, 'action'> {
+  action: 'save'
+  path: string
+  absolutePath: string
+  bytes: number
+  operation: 'create' | 'update'
+  validation: OutcomeValidationResult
+}
+
+/** `dailyscreen_outcome action=validate` 的返回。 */
+export interface OutcomeValidateView {
+  action: 'validate'
+  path: string
+  format: OutcomeFormat | null
+  valid: boolean
+  missing: string[]
+  checks: Record<string, boolean>
+  stamp: OutcomeStamp | null
 }
 
 /** 所有领域写入的返回：真实回执 + 业务结果 + 下一步。 */

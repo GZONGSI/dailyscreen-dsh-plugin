@@ -41,13 +41,18 @@ import type {
   DomainReceiptEnvelope,
   DailyscreenDecideArgs,
   DailyscreenNoteArgs,
+  DailyscreenOutcomeArgs,
   DailyscreenReadArgs,
   DomainToolResult,
   FixReferenceRequest,
   FixReferenceResult,
   HoldRequest,
   HoldResult,
+  MarketPeriod,
   NativeHoldOutcome,
+  OutcomePrepareView,
+  OutcomeSaveView,
+  OutcomeValidateView,
   PageObjectKind,
   PageObjectRef,
   PageReference,
@@ -65,10 +70,45 @@ import {
   deliveryTokens,
   COLLABORATION_ERRORS,
 } from '../contracts/collaboration.ts'
+import {
+  buildOutcomeFileName,
+  buildOutcomeStamp,
+  isOutcomeDate,
+  isOutcomeSecurityId,
+  MAX_OUTCOME_BODY,
+  MAX_OUTCOME_OBJECTS,
+  MAX_OUTCOME_PURPOSE,
+  MAX_OUTCOME_TITLE,
+  OUTCOME_DEFAULT_DIRECTORY,
+  OUTCOME_FORMATS,
+  outcomeFormatOfPath,
+  outcomeMarkerLine,
+  outcomeStampText,
+  parseOutcomeMarker,
+  validateOutcomeStamp,
+  type OutcomeFormat,
+  type OutcomeObjectInput,
+  type OutcomeStamp,
+  type OutcomeValidationResult,
+} from '../contracts/outcome.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
 import { KNOWLEDGE_LIST_PAGE, type DailyscreenArtifactArgs, type DailyscreenKnowledgeArgs, type DailyscreenResearchArgs } from '../contracts/research.ts'
 import { createKnowledgeToolDefinition, type KnowledgeToolHost } from './knowledge-tools.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
+import { extractOutcomeText, renderOutcomeFile } from './outcome-files.ts'
+import {
+  createOutcomeFileWriter,
+  OutcomeFileFailure,
+  readOutcomeFile,
+  type FileSystemLike,
+  type OutcomeReadResult,
+  type OutcomeWriteRequest,
+  type OutcomeWriteResult,
+  type OutcomeWriterEnvironment,
+  type SandboxPolicyServiceLike,
+  type SandboxProviderLike,
+} from './outcome-writer.ts'
+import type { SubprocessService } from './subprocess.ts'
 
 // 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
 export type {
@@ -104,6 +144,20 @@ const MAX_BLOCKED_RECORDS = 50
 
 /** 页面对象引用不可用的诊断记录上限（内存；绝不进用户主界面文案）。 */
 const MAX_CONTEXT_ISSUES = 50
+
+/** 成果校验的必需字段（返回给模型，说明 prepare/save 会核对什么）。 */
+const OUTCOME_REQUIRED_FIELDS: string[] = [
+  'generatedAt',
+  'generatedAtReadable',
+  'timezone',
+  'title',
+  'purpose',
+  'requestedRange',
+  'objects',
+  'objectIdentity',
+  'actualRange',
+  'marketDataAsOf',
+]
 
 /** 引用可指向的页面对象种类；与契约 `PageObjectKind` 一致，用于请求体前置校验。 */
 const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group']
@@ -324,6 +378,20 @@ interface ToolContext {
   exec: CollaborationToolExecution
 }
 
+/** 一条只读依据可解析出的证券（页面对象引用或已交付范围）。 */
+interface AuthorizedSecurity {
+  securityId: string
+  code: string | null
+  name: string | null
+}
+
+/** 本次调用实际可读的证券范围。`reference` 优先于交付范围。 */
+interface AuthorizedScope {
+  securities: AuthorizedSecurity[]
+  source: 'reference' | 'delivery'
+  contextRefs: string[]
+}
+
 export interface CollaborationAdapterOptions {
   core: CollaborationCore
   /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
@@ -334,6 +402,13 @@ export interface CollaborationAdapterOptions {
   hold?: { retryDelayMs?: number; idleTimeoutMs?: number }
   /** 执行前等待输入依据的上限；默认 10s。 */
   preStepTimeoutMs?: number
+  /** 普通成果文件链路（工单 02）；缺省从 root ctx 读取宿主服务。 */
+  outcome?: {
+    /** 已准备的 Python 解释器；二进制格式写入时使用。未准备时返回 null。 */
+    python?: () => Promise<string | null>
+    /** 测试注入：替代真实宿主写入；生产不传，按当前 ctx.fs/sandbox 执行。 */
+    writer?: (request: OutcomeWriteRequest) => Promise<OutcomeWriteResult>
+  }
 }
 
 function messageOf(error: unknown): string {
@@ -571,6 +646,8 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   readonly #blocked: BlockedRecord[] = []
   /** 随包分发的领域说明：协作与研究工作方法。 */
   readonly #skills: Array<{ name: string; description: string; content: string }> = []
+  /** 测试注入的成果写入；生产为 null，按当前 ctx 的 fs/sandbox 执行。 */
+  readonly #outcomeWriterOverride: ((request: OutcomeWriteRequest) => Promise<OutcomeWriteResult>) | null
   readonly #listeners: Array<() => void> = []
   readonly #tools: Array<() => void> = []
   #ctx: CollaborationHostContext | null = null
@@ -581,6 +658,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   constructor(options: CollaborationAdapterOptions) {
     this.#core = options.core
     this.#options = options
+    this.#outcomeWriterOverride = options.outcome?.writer ?? null
     this.#hold = new HoldController({
       log: (line) => this.#log(line),
       retryDelayMs: options.hold?.retryDelayMs,
@@ -1010,6 +1088,8 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       }
       return { requestId, receipt: found.receipt, result: found.result }
     }
+    // 行情读取按页面对象引用（没有引用时按交付范围）界定；不要求输入已建立写入门控。
+    if (kind === 'market') return this.#marketRead(args, exec)
     const context = await this.#contextOf(exec)
     const view = await this.#loadScopeView(context)
     if (kind === 'scope') return view as unknown as Record<string, unknown>
@@ -1120,6 +1200,441 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       return this.#write(exec, `note.${action}`, input, [{ kind: 'note', id: noteId }], args.requestId)
     }
     throw new CollaborationToolFailure('invalid-input', `不支持的笔记动作：${String(action)}`)
+  }
+
+  /**
+   * `dailyscreen_outcome` 的真实实现（工单 02）：准备/保存/校验普通成果文件。
+   *
+   * 对象范围与 `kind=context` 的只读引用一致：页面对象引用优先，没有引用才退回
+   * 已交付范围。行情截至日来自 Market 同一份已提交数据，不按当前日期或估算补齐。
+   */
+  async runOutcome(
+    args: DailyscreenOutcomeArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const action = args.action
+    if (action === 'validate') return this.#validateOutcomeFileTool(args, exec)
+    if (action !== 'prepare' && action !== 'save') {
+      throw new CollaborationToolFailure('invalid-input', `不支持的成果动作：${String(action)}`)
+    }
+    const format = args.format
+    if (format === undefined || !OUTCOME_FORMATS.includes(format)) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `action=${action} 需要 format（${OUTCOME_FORMATS.join(' / ')}）`,
+        '先选择格式；同一份分析可以按需要保存成不同格式',
+      )
+    }
+    const rawTitle = typeof args.title === 'string' ? args.title.trim() : ''
+    if (action === 'save' && rawTitle === '') {
+      throw new CollaborationToolFailure('invalid-input', 'save 需要成果标题（title）')
+    }
+    // prepare 允许省略标题：模型常常先看戳，再决定是否保存。
+    const title = rawTitle === '' ? 'DailyScreen 分析成果' : rawTitle
+    if ([...title].length > MAX_OUTCOME_TITLE) {
+      throw new CollaborationToolFailure('invalid-input', `标题不得超过 ${MAX_OUTCOME_TITLE} 字符`)
+    }
+    const purpose = requireToolString(args.purpose, 'purpose', `${action} 需要形成缘由（为什么保存这份成果）`)
+    if ([...purpose].length > MAX_OUTCOME_PURPOSE) {
+      throw new CollaborationToolFailure('invalid-input', `形成缘由不得超过 ${MAX_OUTCOME_PURPOSE} 字符`)
+    }
+    const start = requireToolDate(args.start, 'start')
+    const end = requireToolDate(args.end, 'end')
+    if (start > end) {
+      throw new CollaborationToolFailure('invalid-input', `分析区间起始日 ${start} 不能晚于结束日 ${end}`)
+    }
+    let body = ''
+    if (action === 'save') {
+      body = requireToolString(args.body, 'body', 'save 需要分析正文')
+      if ([...body].length > MAX_OUTCOME_BODY) {
+        throw new CollaborationToolFailure('invalid-input', `正文不得超过 ${MAX_OUTCOME_BODY} 字符；请拆成多份成果`)
+      }
+    }
+    const scope = await this.#authorizedScope(args.contextRefs, exec)
+    if (scope.securities.length > MAX_OUTCOME_OBJECTS) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `本次成果记录 ${scope.securities.length} 个对象，超过单份成果上限 ${MAX_OUTCOME_OBJECTS}`,
+        '请缩小页面对象引用或交付范围，分多份保存',
+      )
+    }
+    const objects = await this.#outcomeObjectStamps(scope, start, end)
+    const stamp = buildOutcomeStamp({
+      generatedAt: this.#now(),
+      format,
+      title,
+      purpose,
+      requestedStart: start,
+      requestedEnd: end,
+      objects,
+    })
+    const view: OutcomePrepareView = {
+      action: 'prepare',
+      format,
+      fileName: buildOutcomeFileName(title, format, stamp.generatedAt),
+      stamp,
+      stampText: outcomeStampText(stamp),
+      marker: outcomeMarkerLine(stamp),
+      requiredFields: OUTCOME_REQUIRED_FIELDS,
+    }
+    if (action === 'prepare') return view as unknown as Record<string, unknown>
+
+    const rendered = renderOutcomeFile({ format, title, stamp, body })
+    const requestedPath = args.path === undefined ? '' : args.path.trim()
+    if (requestedPath !== '' && args.path !== undefined && [...args.path].length > 400) {
+      throw new CollaborationToolFailure('invalid-input', '保存路径不得超过 400 字符')
+    }
+    const path = requestedPath === '' ? `${OUTCOME_DEFAULT_DIRECTORY}/${view.fileName}` : requestedPath
+    const write = await this.#writeOutcomeFile(exec, {
+      path,
+      format,
+      text: rendered.text,
+      bytes: rendered.text === null ? rendered.bytes : null,
+    })
+    let validation: OutcomeValidationResult
+    try {
+      validation = await this.#validateOutcomeBytes(exec, format, write.displayPath)
+    } catch (error) {
+      validation = {
+        valid: false,
+        missing: ['readback'],
+        checks: {},
+        nextStep: `文件已写入 ${write.displayPath}，但按路径读回失败：${messageOf(error)}。可稍后用 action="validate" 按实际路径复核。`,
+      }
+    }
+    const saved: OutcomeSaveView = {
+      action: 'save',
+      format,
+      fileName: view.fileName,
+      stamp,
+      stampText: view.stampText,
+      marker: view.marker,
+      requiredFields: OUTCOME_REQUIRED_FIELDS,
+      path: write.displayPath,
+      absolutePath: write.absolutePath,
+      bytes: write.bytes,
+      operation: write.operation,
+      validation,
+    }
+    return saved as unknown as Record<string, unknown>
+  }
+
+  /** `kind=market`：在只读引用/交付范围内读取一份一致的行情快照。 */
+  async #marketRead(
+    args: DailyscreenReadArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const securityId = requireToolString(args.securityId, 'securityId', 'kind=market 需要 securityId')
+    if (!isOutcomeSecurityId(securityId)) {
+      throw new CollaborationToolFailure('invalid-input', 'securityId 必须是 `代码.交易所`（如 600000.SH）')
+    }
+    const period = args.period ?? 'day'
+    if (period !== 'day' && period !== 'week' && period !== 'month') {
+      throw new CollaborationToolFailure('invalid-input', 'period 必须是 day / week / month 之一')
+    }
+    const input: JsonObject = {
+      securityId,
+      period,
+      limit: clampInteger(args.limit, 100, 1, 1000),
+    }
+    const start = optionalToolDate(args.start, 'start')
+    const end = optionalToolDate(args.end, 'end')
+    const before = optionalToolDate(args.before, 'before')
+    if (start !== null && end !== null && start > end) {
+      throw new CollaborationToolFailure('invalid-input', `start ${start} 不能晚于 end ${end}`)
+    }
+    if (start !== null) input.start = start
+    if (end !== null) input.end = end
+    if (before !== null) input.before = before
+    const scope = await this.#authorizedScope(
+      args.contextRef === undefined ? undefined : [args.contextRef],
+      exec,
+    )
+    const allowed = new Set(scope.securities.map((security) => security.securityId))
+    this.#assertInScope(allowed, securityId)
+    const raw = await this.#core.read('market.analysis', input)
+    return {
+      kind: 'market',
+      scope: {
+        source: scope.source,
+        securityIds: scope.securities.map((security) => security.securityId),
+        contextRefs: scope.contextRefs,
+      },
+      ...raw,
+    }
+  }
+
+  /**
+   * 解析本次调用可读的证券范围：
+   * 1. 本步已领取的页面对象引用（可只取 `contextRefs` 指定的子集）；
+   * 2. 没有引用时退回本条输入的已交付范围。
+   * 只接受能落到单只证券的引用；观察组引用留给后续票，不在这里猜成员。
+   */
+  async #authorizedScope(contextRefs: string[] | undefined, exec: CollaborationToolExecution): Promise<AuthorizedScope> {
+    const agent = exec.agent
+    if (agent === undefined) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断身份',
+        '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
+      )
+    }
+    const requested = Array.isArray(contextRefs)
+      ? [...new Set(contextRefs.map((ref) => ref.trim()).filter((ref) => ref !== ''))]
+      : []
+    const active = this.#activeContexts.get(agent.id) ?? []
+    const distinct = new Map<string, ActiveContext>()
+    for (const entry of active) {
+      if (!distinct.has(entry.contextRef)) distinct.set(entry.contextRef, entry)
+    }
+    const selected = requested.length === 0
+      ? [...distinct.values()]
+      : requested.map((ref) => {
+        const entry = distinct.get(ref)
+        if (entry === undefined) {
+          throw new CollaborationToolFailure(
+            COLLABORATION_ERRORS.contextUnavailable,
+            `引用 ${ref} 不是本条输入采用的页面对象引用`,
+            `只用本条输入实际附上的引用；可选：${[...distinct.keys()].join('、') || '无'}`,
+          )
+        }
+        return entry
+      })
+    if (selected.length > 0) {
+      const securities: AuthorizedSecurity[] = []
+      for (const entry of selected) {
+        const view = await this.#contextRefView(agent.id, entry)
+        const object = view.object
+        if (object.kind !== 'security' && object.kind !== 'candidate') {
+          throw new CollaborationToolFailure(
+            'invalid-input',
+            `引用 ${entry.contextRef} 指向${object.kind === 'observation-group' ? '观察组' : '非个股对象'}，不能直接当作单只证券的行情范围`,
+            '请从个股详情或个股所在列表行附上引用；观察组的集合分析留给后续能力',
+          )
+        }
+        if (!isOutcomeSecurityId(object.id)) {
+          throw new CollaborationToolFailure(
+            COLLABORATION_ERRORS.contextUnavailable,
+            `引用 ${entry.contextRef} 的证券身份不可识别：${object.id}`,
+            '请用户从工作台重新附上引用后再试',
+          )
+        }
+        if (!securities.some((security) => security.securityId === object.id)) {
+          securities.push({ securityId: object.id, code: object.code, name: object.name })
+        }
+      }
+      return { securities, source: 'reference', contextRefs: selected.map((entry) => entry.contextRef) }
+    }
+    let context: ToolContext
+    try {
+      context = await this.#contextOf(exec)
+    } catch (error) {
+      if (error instanceof CollaborationToolFailure && (error.code === 'input-missing' || error.code === 'input-not-ready')) {
+        throw new CollaborationToolFailure(
+          COLLABORATION_ERRORS.contextUnavailable,
+          '本条输入既没有页面对象引用，也没有已交付的证券范围',
+          '请用户从个股详情「附上引用」，或从工作台「交给会话」并在原生输入区发送草稿',
+        )
+      }
+      throw error
+    }
+    const view = await this.#loadScopeView(context)
+    const securities = view.scope.securities
+      .filter((item) => isOutcomeSecurityId(item.securityId))
+      .map((item) => ({ securityId: item.securityId, code: item.code, name: item.name }))
+    if (securities.length === 0) {
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        '本条输入的交付范围没有可用证券',
+        '请用户从工作台重新交付要分析的对象',
+      )
+    }
+    return { securities, source: 'delivery', contextRefs: [] }
+  }
+
+  /** 逐个对象读取 Market 的元数据与区间覆盖，形成成果戳；不写业务库。 */
+  async #outcomeObjectStamps(
+    scope: AuthorizedScope,
+    start: string,
+    end: string,
+  ): Promise<OutcomeObjectInput[]> {
+    const objects: OutcomeObjectInput[] = []
+    for (const security of scope.securities) {
+      let raw: JsonObject
+      try {
+        raw = await this.#core.read('market.analysis', {
+          securityId: security.securityId,
+          start,
+          end,
+          limit: 1,
+        })
+      } catch (error) {
+        throw new CollaborationToolFailure(
+          'market-unavailable',
+          `读取 ${security.securityId} 的行情覆盖失败：${errorCodeOf(error)} ${messageOf(error)}`,
+          '这是只读取数失败；稍后重试，或先让用户在工作台确认该证券的行情状态',
+        )
+      }
+      const statistics = asRecord(raw.statistics) ?? {}
+      const actual = asRecord(raw.actual) ?? {}
+      const coverageRaw = asRecord(statistics.coverage)
+      const reasons = asArray(raw.reasons)
+        .map((entry) => asString(entry))
+        .filter((entry): entry is string => entry !== null)
+      const coverage = coverageRaw === null
+        ? null
+        : {
+          expectedDays: numberValue(coverageRaw.expectedDays),
+          coveredDays: numberValue(coverageRaw.coveredDays),
+          missingDays: numberValue(coverageRaw.missingDays),
+        }
+      const reason = reasons.length > 0
+        ? reasons.join(' ')
+        : asString(statistics.reason) ?? asString(raw.reason)
+      objects.push({
+        securityId: security.securityId,
+        code: asString(raw.code) ?? security.code ?? security.securityId.slice(0, 6),
+        name: asString(raw.name) ?? security.name ?? '',
+        actualStart: asString(statistics.actualStart) ?? asString(actual.start),
+        actualEnd: asString(statistics.actualEnd) ?? asString(actual.end),
+        marketDataAsOf: asString(raw.marketDataAsOf),
+        targetTradeDate: asString(raw.targetTradeDate),
+        upToDate: raw.upToDate === true,
+        source: asString(raw.source),
+        adjustLabel: asString(raw.adjustLabel),
+        coverage,
+        reason,
+      })
+    }
+    return objects
+  }
+
+  /** 当前会话上下文里的宿主成果 I/O 环境；每次调用现读服务，支持晚到的服务。 */
+  #outcomeEnvironment(): OutcomeWriterEnvironment {
+    return {
+      pluginRoot: this.#options.pluginRoot,
+      subprocess: this.#rootService<SubprocessService>('subprocess'),
+      fs: this.#rootService<FileSystemLike>('fs'),
+      sandbox: this.#rootService<SandboxProviderLike>('sandbox'),
+      sandboxPolicy: this.#rootService<SandboxPolicyServiceLike>('sandboxPolicy'),
+      python: this.#options.outcome?.python ?? (async () => null),
+      log: (line) => this.#log(line),
+    }
+  }
+
+  /** 保存成果：测试可注入 writer；生产按当前会话的 fs/sandbox 权限落盘。 */
+  async #writeOutcomeFile(
+    exec: CollaborationToolExecution,
+    request: Pick<OutcomeWriteRequest, 'path' | 'format' | 'text' | 'bytes'>,
+  ): Promise<OutcomeWriteResult> {
+    const writer = this.#outcomeWriterOverride ?? createOutcomeFileWriter(this.#outcomeEnvironment())
+    const session = exec.agent?.session
+    const cwd = session?.header?.cwd
+    try {
+      return await writer({
+        ...request,
+        ...(session === undefined ? {} : { session }),
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+      })
+    } catch (error) {
+      if (error instanceof OutcomeFileFailure) {
+        throw new CollaborationToolFailure(error.code, error.message, error.nextStep, undefined, error.retryable)
+      }
+      throw new CollaborationToolFailure(
+        'file-write-failed',
+        `保存成果失败：${messageOf(error)}`,
+        '确认路径在工作区内且可写后按原内容重试',
+        undefined,
+        true,
+      )
+    }
+  }
+
+  /** `action=validate`：按路径读回并核对戳与可见正文。 */
+  async #validateOutcomeFileTool(
+    args: DailyscreenOutcomeArgs,
+    exec: CollaborationToolExecution,
+  ): Promise<Record<string, unknown>> {
+    const path = requireToolString(args.path, 'path', 'validate 需要已保存成果的路径')
+    const format = args.format ?? outcomeFormatOfPath(path)
+    if (format === undefined || format === null) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `无法从路径识别成果格式：${path}`,
+        `文件扩展名需为 ${OUTCOME_FORMATS.join(' / ')} 对应的 md、html、docx 或 pdf`,
+      )
+    }
+    const result = await this.#validateOutcomeBytes(exec, format, path)
+    const view: OutcomeValidateView = {
+      action: 'validate',
+      path: result.path,
+      format,
+      valid: result.valid,
+      missing: result.missing,
+      checks: result.checks,
+      stamp: result.stamp,
+    }
+    return {
+      ...view,
+      ...(result.valid ? {} : { nextStep: '按缺失项补全正文或重新保存；不要手工伪造戳。' }),
+    } as unknown as Record<string, unknown>
+  }
+
+  /** 读回一份成果并核对机器戳与可见抬头；读取失败原样映射为可重试错误。 */
+  async #validateOutcomeBytes(
+    exec: CollaborationToolExecution,
+    format: OutcomeFormat,
+    path: string,
+  ): Promise<ReturnType<typeof validateOutcomeStamp> & { path: string; stamp: OutcomeStamp | null }> {
+    const session = exec.agent?.session
+    const cwd = session?.header?.cwd
+    let read: OutcomeReadResult
+    try {
+      read = await readOutcomeFile(this.#outcomeEnvironment(), {
+        ...(cwd === undefined ? {} : { cwd }),
+        path,
+        ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+        maxBytes: 8 * 1024 * 1024,
+      })
+    } catch (error) {
+      if (error instanceof OutcomeFileFailure) {
+        throw new CollaborationToolFailure(error.code, error.message, error.nextStep, undefined, error.retryable)
+      }
+      throw new CollaborationToolFailure(
+        'file-read-failed',
+        `读取成果失败：${messageOf(error)}`,
+        '确认路径存在且当前会话有读取权限后重试',
+        undefined,
+        true,
+      )
+    }
+    const text = extractOutcomeText(format, read.bytes)
+    const stamp = text === null ? null : parseOutcomeMarker(text)
+    const validated = validateOutcomeStamp(stamp, format)
+    const checks = { ...validated.checks }
+    const missing = [...validated.missing]
+    const readable = text !== null
+    checks.readable = readable
+    if (!readable) missing.push('readable')
+    const visibleTime = readable && text.includes('生成时间：') && /（Asia\/Shanghai，UTC\+08:00）/.test(text)
+    checks.visibleGeneratedAt = visibleTime
+    if (!visibleTime) missing.push('visibleGeneratedAt')
+    const visiblePurpose = readable && text.includes('形成缘由：')
+    checks.visiblePurpose = visiblePurpose
+    if (!visiblePurpose) missing.push('visiblePurpose')
+    const needsMarketAsOf = stamp !== null && stamp.objects.some((object) => object.marketDataAsOf !== null)
+    const visibleMarket = !needsMarketAsOf || (readable && text.includes('行情数据截至：'))
+    checks.visibleMarketDataAsOf = visibleMarket
+    if (!visibleMarket) missing.push('visibleMarketDataAsOf')
+    const allPassed = missing.length === 0 && Object.values(checks).every(Boolean)
+    return {
+      path: read.displayPath,
+      valid: allPassed,
+      missing,
+      checks,
+      stamp,
+    }
   }
 
   /**
@@ -2715,6 +3230,35 @@ function requireToolString(value: unknown, field: string, message: string): stri
     throw new CollaborationToolFailure('invalid-input', `${field} 必须是非空字符串：${message}`)
   }
   return value.trim()
+}
+
+/** 必需的业务日期参数：只收 `YYYY-MM-DD` 且真实存在。 */
+function requireToolDate(value: unknown, field: string): string {
+  if (!isOutcomeDate(value)) {
+    throw new CollaborationToolFailure(
+      'invalid-input',
+      `${field} 必须是 YYYY-MM-DD 的真实日期`,
+      '按实际采用的分析区间传入起止日；不要用当前日期或估算日期代替',
+    )
+  }
+  return value
+}
+
+/** 可选的业务日期参数：缺省返回 null，给了就必须合法。 */
+function optionalToolDate(value: unknown, field: string): string | null {
+  if (value === undefined) return null
+  return requireToolDate(value, field)
+}
+
+/** 把可选数值钳在范围内；缺省或非法按 fallback 处理（Core 仍会再校验一次）。 */
+function clampInteger(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.trunc(value), min), max)
+}
+
+/** Core 覆盖字段里的计数；缺失或非法按 0（只影响可读说明，不参与判断）。 */
+function numberValue(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
 /** 共享方法的 Skill 名：前缀避免与随包 Skill 或其他插件的名字冲突。 */

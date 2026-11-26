@@ -102,6 +102,30 @@ function absentMarkerOf(file: string): string {
   return `${file}.dailyscreen-absent`
 }
 
+test('空模板补丁以 [] 结束时 seed 生成可解析的条目列表，remove 按原文还原', (t) => {
+  const fixture = makeFixture(t)
+  const template = '# 模板补丁注释\n[]\n'
+  writeFileSync(fixture.patchPath, template)
+  modelConfig.seedModelConfig({
+    home: fixture.home,
+    profileDir: fixture.profileDir,
+    liveHome: fixture.liveHome,
+    ok: () => {},
+  })
+  const seeded = readFileSync(fixture.patchPath, 'utf8')
+  assert.doesNotMatch(seeded, /^\[\]$/m, 'seed 后不能再留独占一行的空数组标记')
+  assert.match(seeded, /^# 模板补丁注释$/m)
+  assert.match(seeded, /^- id: llm-pi-ai$/m)
+  assert.match(seeded, /^- id: agent-default-model$/m)
+  // 最小 YAML 形状：每个顶层条目都以 `- id:` 开头，条目之间没有残留的空数组行。
+  const topLevel = seeded.split(/\r?\n/).filter((line) => line.startsWith('- id: ') || line.trim() === '[]')
+  assert.deepEqual(topLevel, ['- id: llm-pi-ai', '- id: agent-default-model'])
+
+  const restored = modelConfig.removeModelConfig({ home: fixture.home, profileDir: fixture.profileDir, ok: () => {} })
+  assert.equal(restored.restored, true)
+  assert.equal(readFileSync(fixture.patchPath, 'utf8'), template)
+})
+
 test('seed 备份原补丁；remove 按原文整文件恢复并还原原有凭据', (t) => {
   const fixture = makeFixture(t)
   writeFileSync(fixture.credsPath, ISOLATED_CREDENTIALS)

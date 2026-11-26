@@ -105,7 +105,13 @@ export function seedModelConfig({ home, profileDir, liveHome = LIVE_HOME, livePa
     throw new Error(`桌面 profile 缺少模型配置块：${MODEL_BLOCK_LIST.join('、')}`)
   }
   const original = readFileSync(patchPath, 'utf8')
-  const header = original.split(/^- id: /m)[0].trimEnd()
+  // 空模板补丁以 `[]` 结束；在它后面直接追加 `- id:` 会变成非法 YAML。
+  // 保留模板注释，去掉独占一行的空数组标记后再拼接模型块。
+  const header = original
+    .split(/^- id: /m)[0]
+    .trimEnd()
+    .replace(/(^|\r?\n)\[\]\s*$/, '')
+    .trimEnd()
   const kept = extractPatchBlocks(original).filter((block) => !MODEL_BLOCK_IDS.has(block.id))
   const text = [header, ...kept.map((block) => block.lines.join('\n')), ...wanted.map((block) => block.lines.join('\n'))]
     .filter((part) => part.trim() !== '')

@@ -31,6 +31,7 @@ import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-
 import { verifyRestart } from './lib/restart-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { verifyOutcome } from './lib/outcome-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
@@ -492,6 +493,30 @@ const commands = {
       reporter: { assert, ok, bad, step },
     })
     return facts
+  },
+
+  async outcome() {
+    const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? `data-02-outcome-${runStamp}`)
+    assertInsideDev(devRoot, dataDir, '数据目录')
+    mkdirSync(dataDir, { recursive: true })
+    checkTargets()
+    await ensureProfile()
+    installPlugin()
+    return verifyOutcome({
+      root,
+      devRoot,
+      home,
+      dataDir,
+      profileDir,
+      packageName,
+      pluginVersion: meta.version,
+      hostVersion: lock.dsh,
+      label: 'Web 成果',
+      launchHost,
+      modelConfig: { seed: seedModelConfig, remove: removeModelConfig },
+      reporter: { assert, ok, bad, step },
+    })
   },
 
   async verify() {

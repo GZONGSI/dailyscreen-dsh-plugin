@@ -469,11 +469,12 @@ test('领域工具只在已关联会话或已由 Core 登记的子会话可见',
       'dailyscreen_decide',
       'dailyscreen_knowledge',
       'dailyscreen_note',
+      'dailyscreen_outcome',
       'dailyscreen_read',
       'dailyscreen_research',
     ],
   )
-  assert.equal(ctx.whens.length, 6)
+  assert.equal(ctx.whens.length, 7)
 
   const stranger = fakeAgent('stranger')
   assert.equal(ctx.whens[0]!({ agent: stranger }), false, '普通 Session 看不到领域工具')

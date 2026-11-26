@@ -4,17 +4,17 @@
 
 **Blocked by:** [01 原生会话与共用工作台](01-native-session-workbench.md)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 范围与成果格式见[后续开发 Spec](../spec.md) · [成果文件与 Research 退役 ADR](../../../docs/adr/0006-workspace-outcomes-and-research-retirement.md)
 
 ## 验收目标
 
-- [ ] Agent 按本条输入的页面对象引用读取 Market 日线、换手率、区间统计与覆盖。返回请求范围、实际首末日、数据口径及来源，长序列可分页，行情缺失保留真实状态。
-- [ ] 用两个不同引用验证读取范围。超出引用证券或范围的查询被拒绝，合法查询与工作台使用相同的已提交行情和统计口径。
-- [ ] 在锁定版 Web 与官方 Electron 分别保存并打开 Markdown、PDF、Word、HTML 成果。文件含可读的生成时间和时区、稳定对象身份及实际采用范围、形成缘由。涉及行情的成果标注实际数据截至日。
-- [ ] 保存走当前 DSH 会话的权限，成功后返回实际工作区路径。文件能通过 DSH 原生引用重新带入当前或另一条会话。受权限或写入失败时给出可重试的真实结果。
-- [ ] 记录两条可供 05 使用的替代链路证据，即原生会话范围内直接读取 Market，以及普通成果成功落盘、打开和续谈。
+- [x] Agent 按本条输入的页面对象引用读取 Market 日线、换手率、区间统计与覆盖。返回请求范围、实际首末日、数据口径及来源，长序列可分页，行情缺失保留真实状态。
+- [x] 用两个不同引用验证读取范围。超出引用证券或范围的查询被拒绝，合法查询与工作台使用相同的已提交行情和统计口径。
+- [ ] 在锁定版 Web 与官方 Electron 分别保存并打开 Markdown、PDF、Word、HTML 成果。文件含可读的生成时间和时区、稳定对象身份及实际采用范围、形成缘由。涉及行情的成果标注实际数据截至日。（部分完成：锁定 Web CLI 与官方 Electron 内置宿主运行态均已用真实模型保存四种格式并核对戳；Markdown/HTML/PDF 在真实浏览器打开，Word 用 OOXML 正文提取核对，未启动 Microsoft Word 图形界面，实际 Electron 窗口中的打开仍待用户确认。）
+- [x] 保存走当前 DSH 会话的权限，成功后返回实际工作区路径。文件能通过 DSH 原生引用重新带入当前或另一条会话。受权限或写入失败时给出可重试的真实结果。
+- [x] 记录两条可供 05 使用的替代链路证据，即原生会话范围内直接读取 Market，以及普通成果成功落盘、打开和续谈。
 
 ## 实施步骤
 
@@ -32,3 +32,20 @@
 - **取数合同。** 用按生产入口写入的实际行情样本覆盖单股、多个对象、分页、部分覆盖和无行情。核对生产查询与工具返回的实际日期、数值、缺口及越界反馈。采用已有 Market `unittest` 与 Host 路由 `node:test` 的行为验证方式。
 - **格式和权限。** 在 Web 和官方 Electron 使用独立工作区，各用一次分析内容生成四种格式。以实际文件和打开后的正文核对戳、对象和截止日，再在新会话引用其中一份。核对一个权限受限或写入失败的路径以及成功后返回的真实位置。
 - **证据复用。** 沿用 01 已验证的原生引用、切页定位和排队依据，本票验收聚焦读取范围、Market 口径和实际文件。记录样本范围、宿主版本、格式、路径、打开和再次引用结果。
+
+## Comments
+
+### 2026-11-26 实现与两端宿主核对（`0.8.0-native.8`）
+
+- **Agent 行情读取（`dailyscreen_read kind="market"`）**。Core 新增只读 `market.analysis`：在一个读取事务里返回日线窗口、真实换手率、区间统计与覆盖，字段含 `requested/applied/actual`、`window{returned,limit,total,earlierAvailable,nextBefore}`、`statistics.coverage`、`source`、`seriesVersion`、`adjustLabel`、`upToDate`、`marketDataAsOf` 与去重后的 `reasons`。未传日期时统计范围与工作台 `market.statistics` 同一默认口径（缓存日历完整覆盖的最近区间，不足才退回 180 天）；`contextRef` 可把多引用读取收窄到其中一条；范围外返回 `out-of-scope`。`before` 是排他游标、`limit` 上限 1000，分页不改变请求区间与统计；区间内无行情返回 `available:false` 且 `marketDataAsOf:null`，不补 0/前值。
+- **普通成果（`dailyscreen_outcome`）**。`prepare` 固定生成时间与北京时间时区、稳定证券身份与实际采用区间、形成缘由、行情数据截至日（取该区间实际最后一日，多对象取最早；无行情写“无已保存行情”），返回人读戳与机器标记；标题可省略，save 仍要求标题。`save` 渲染 Markdown/HTML/Word/PDF：文本走 `ctx.fs.writeText`，二进制经 `ctx.subprocess` 启动随包 `resources/outcome-writer.py`（受限会话先 `ctx.sandbox.confine`；缺 `sandboxPolicy`/`sandbox` 时失败关闭），返回实际路径、`create/update` 与写后 `validation`；`validate` 按路径读回并核对机器戳与可见抬头。默认目录工作区 `dailyscreen/outcomes/`，可用 `path` 指定。失败码 `file-write-failed`/`sandbox-denied`/`file-read-failed`/`not-ready` 带实际路径、可重试下一步与 `retryable`。
+- **渲染与工具**。新增 `src/contracts/outcome.ts`、`src/host/outcome-files.ts`、`src/host/outcome-writer.ts`、`resources/outcome-writer.py`；`dailyscreen_read`/`dailyscreen_outcome` 的参数与返回统一在 `src/contracts/collaboration.ts`；Skill 增加行情读取与成果保存流程。PDF 使用非嵌入 `STSong-Light` + `UniGB-UCS2-H`，docx 是真实 OOXML（store ZIP）。
+- **自动化**。`pnpm run typecheck` 通过；`pnpm test` **240/240**（新增 outcome 16、writer 9、renderer 7，并同步工具列表断言）；`python -m unittest discover -s python/tests` **421/421**（新增 market.analysis 10）。评审修复：`marketDataAsOf` 改为实际采用区间末日、默认统计与工作台对齐、多引用 `contextRef` 收窄、`prepare` 可省略标题、`retryable` 进入工具信封、未知权限/缺 sandbox 服务失败关闭、隔离脚本只清理隔离根内产物。`seedModelConfig` 修复空模板补丁 `[]` 后追加导致 YAML 非法（桌面核对暴露），加回归测试。
+- **隔离 Web 实测（真实模型 + 真实文件）**。两条页面对象引用（`dsref_e7fc1132cb2f` 600000.SH、`dsref_d638f254da7c` 000001.SZ）一次发送：三次 `kind=market` 的 `requested`/`actual` 均为 2026-09-01—2026-11-13，`marketDataAsOf` 均为 2026-11-13，600000.SH 的 `missingDates` 为 **2026-11-10**，换手率覆盖 12 天；范围外 300750.SZ 返回 `out-of-scope`。同一分析再次采用同一批引用后保存四种格式：四条实际路径均在隔离根 `D:\...\.local\dev-rework\outcome-workspace\`，`operation=create`、`validation.valid=true`，戳含可读北京时间、`Asia/Shanghai`/`UTC+08:00`、缘由、区间、截至日与两个对象；写后按路径读回并解析戳通过。Markdown/HTML 在真实浏览器打开后正文含生成时间、缘由与截至日；PDF 在浏览器 PDF 查看器打开并截图；把 `path` 指向数据目录（目录）得到 `file-write-failed`，含实际路径、下一步与 `retryable`。另开一条原生会话用 `@<实际路径>` 引用 Markdown 并让模型 `read` 回读，回复原文形成缘由与行情数据截至行。成果使用隔离宿主的 `danger-full-access` 会话权限写入隔离根，结束时按实际返回路径清理；受限 `workspace-write` 的 sandbox/confine 由 Host writer 单元测试覆盖。 [Web 证据](../../../.local/acceptance/02/outcome-web-2026-11-26T05-53-48-746Z.json) · [PDF 打开截图](../../../.local/acceptance/02/2026-11-26T05-53-48-746Z-opened-pdf.png) · [跨会话](../../../.local/acceptance/02/2026-11-26T05-53-48-746Z-04-cross-session.png) · [日志](../../../.local/verify-outcome-web-final3.log)
+- **官方 Electron 内置宿主实测**。`node scripts/isolated-desktop.mjs outcome` 用 `DeepSeek Harness.exe` 的 `dsh-desktop-host` 入口（Node 模式）跑同一套真实模型与文件断言，结果与 Web 一致（含四种格式、浏览器打开与跨会话读回），证明桌面宿主运行态同样能走 `ctx.fs`/`ctx.subprocess`/`ctx.sandboxPolicy`。 [桌面宿主证据](../../../.local/acceptance/02/outcome-desktop-host-2026-11-26T05-58-50-310Z.json) · [PDF 打开截图](../../../.local/acceptance/02/2026-11-26T05-58-50-310Z-opened-pdf.png) · [日志](../../../.local/verify-outcome-desktop-final3.log)
+- **复跑方式**。`pnpm run pack:plugin` 后 `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`。脚本临时复制当前桌面模型配置与凭据、生成含缺口 2026-11-10 的固定行情、在 `.local` 隔离根内保存并清理本轮产物，收尾恢复模型配置与环境变量；不写日用 DSH 工作区。
+- **仍待验收 / 已知限制**。
+  1. **Word 图形界面**：docx 用真实 OOXML（含 Title/Heading 样式关系）并通过正文提取核对，未启动 Microsoft Word 实际打开；实际 Electron 窗口中的文件打开仍待用户确认。
+  2. **PDF 字体**：依赖阅读器 CJK 字体替换；Chrome/Edge PDF 查看器已实测打开并截图，无 CJK CMap 的阅读器可能不显示中文。
+  3. **外来文件**：`validate` 的 PDF/DOCX 文本提取只面向本插件生成的文件（PDF 自有内容流、docx store ZIP）；用户用 Word 重新保存为压缩 docx 后可能读不回。
+  4. **会话权限模式**：两端实测使用隔离宿主的 `danger-full-access`，避免写日用工作区；受限模式的拒绝、confine 与失败关闭由 `tests/outcome-writer.test.ts` 覆盖，未在真实受限 Web 会话再跑一遍。

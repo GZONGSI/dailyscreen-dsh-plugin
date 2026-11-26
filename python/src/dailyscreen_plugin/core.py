@@ -74,6 +74,7 @@ from .market.service import (
     COMMAND_CANCEL as MARKET_CANCEL,
     COMMAND_REFRESH as MARKET_REFRESH,
     MarketService,
+    READ_ANALYSIS as MARKET_ANALYSIS,
     READ_SERIES as MARKET_SERIES,
     READ_STATUS as MARKET_STATUS,
     READ_STATISTICS as MARKET_STATISTICS,
@@ -368,6 +369,8 @@ class Core:
             return self.market.read_status(payload)
         if kind == MARKET_SERIES:
             return self.market.read_series(payload)
+        if kind == MARKET_ANALYSIS:
+            return self.market.read_analysis(payload)
         if kind == MARKET_STATISTICS:
             return self.market.read_statistics(payload)
         if kind == MARKET_UPDATE:

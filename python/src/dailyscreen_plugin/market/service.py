@@ -53,6 +53,7 @@ COMMAND_CANCEL = "market.cancel"
 
 READ_STATUS = "market.status"
 READ_SERIES = "market.series"
+READ_ANALYSIS = "market.analysis"
 READ_STATISTICS = "market.statistics"
 READ_UPDATE = "market.update"
 
@@ -404,6 +405,197 @@ class MarketService:
             ),
         }
 
+    def read_analysis(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """一次只读查询：日线窗口、区间统计与覆盖来自同一份已保存行情。
+
+        与图表/统计入口共用原始日线、前复权口径与覆盖判定；不触发更新、不写库。
+        `before` 只移动返回的 K 线窗口：`requested`/`applied`/`actual`、区间统计与
+        `window.total` 始终描述请求范围，分页不会改变这些事实。
+        """
+        data = payload or {}
+        security_id = self._require_security_id(data.get("securityId"))
+        start = self._optional_date(data.get("start"), "start")
+        end = self._optional_date(data.get("end"), "end")
+        self._check_stat_range(start, end)
+        period = data.get("period") or "day"
+        if period not in models.PERIODS:
+            raise DomainError(
+                protocol.ERR_INVALID_INPUT,
+                f"period 必须是 {' / '.join(models.PERIODS)} 之一",
+            )
+        limit = self._integer(data.get("limit"), models.SERIES_PAGE, 1, models.MAX_SERIES_PAGE)
+        before = self._optional_date(data.get("before"), "before")
+        now = self._clock()
+        with self._read() as conn:
+            head = store.series_head(conn, security_id)
+            trade_days = store.trade_dates(conn)
+            months = store.calendar_months(conn)
+            target, target_source, calendar_available = resolve_target(now, trade_days, months)
+            raw = (
+                store.raw_bars(conn, security_id, start=start, end=end)
+                if head is not None
+                else []
+            )
+            factors = store.factors(conn, security_id) if head is not None else []
+            turnover = store.turnover(conn, security_id)
+            snapshot = self._snapshot(conn, only_ok=True)
+            history = tuple(store.suspension_history(conn))
+            # 与 read_series 同一套时效判定：已保存最新日到目标日，且近期没有缺口。
+            up_to_date = (
+                head is not None
+                and head["latestDate"] >= target.isoformat()
+                and not self._missing_recent(
+                    conn, security_id, head, target, trade_days, snapshot, history
+                )
+            )
+        code, exchange = _sid_parts(security_id)
+        result: dict[str, Any] = {
+            "securityId": security_id,
+            "code": code,
+            "exchange": exchange,
+            "name": self._catalog.names_for([security_id]).get(security_id, ""),
+            "available": False,
+            "reason": None,
+            "adjust": models.ADJUST_QFQ,
+            "adjustLabel": models.ADJUST_LABEL,
+            "period": period,
+            "requested": {
+                "start": start.isoformat() if start else None,
+                "end": end.isoformat() if end else None,
+            },
+            "applied": {"start": None, "end": None},
+            "actual": {"start": None, "end": None},
+            "source": None if head is None else head["source"],
+            "seriesVersion": None if head is None else head["seriesVersion"],
+            "firstDate": None if head is None else head["firstDate"],
+            "latestDate": None if head is None else head["latestDate"],
+            # 行情数据实际截至日；与 latestDate 同源，字段名与成果口径保持一致。
+            "marketDataAsOf": None if head is None else head["latestDate"],
+            "targetTradeDate": target.isoformat(),
+            "targetSource": target_source,
+            "calendarAvailable": calendar_available,
+            "upToDate": up_to_date,
+            "bars": [],
+            "window": {
+                "returned": 0,
+                "limit": limit,
+                "total": 0,
+                "earlierAvailable": False,
+                "nextBefore": None,
+                "actualStart": None,
+                "actualEnd": None,
+            },
+            "statistics": self._empty_statistics(None),
+            "reasons": [],
+        }
+        if head is None:
+            result["reason"] = "行情暂未取得；导入、候选归类与笔记不受影响。"
+            result["statistics"] = self._empty_statistics(
+                "该证券还没有已保存的行情；请先更新。"
+            )
+            result["reasons"] = [result["reason"], result["statistics"]["reason"]]
+            return result
+        try:
+            adjusted = build_qfq(
+                raw, factors, anchor_date=date.fromisoformat(head["latestDate"])
+            )
+        except MarketDataError as exc:
+            result["reason"] = f"已保存行情无法按前复权口径读取：{exc}"
+            result["statistics"] = self._empty_statistics(result["reason"])
+            result["reasons"] = [result["reason"]]
+            return result
+        merged = aggregate(adjusted, period)
+        # `before` 是排他游标：先按日线截断再聚合，与 read_series 的查询边界一致，
+        # 不会拼出重复或残缺的周/月 K 线。
+        cursor = (
+            adjusted
+            if before is None
+            else [item for item in adjusted if item.trade_date < before]
+        )
+        shown, earlier = window(aggregate(cursor, period), limit)
+        first_day = date.fromisoformat(head["firstDate"])
+        latest_day = date.fromisoformat(head["latestDate"])
+        # 与工作台区间统计相同的默认范围：未指定开始时用缓存日历能完整判定的最近
+        # 一段时间（不足时退回 180 天），未指定结束时用已保存的最新日。这样 Agent
+        # 不传日期时看到的统计口径与工作台一致，而不是悄悄统计全部历史。
+        applied_end = end or latest_day
+        calendar_floor = self._calendar_floor(trade_days, months, applied_end)
+        applied_start = start or max(
+            first_day,
+            calendar_floor or (applied_end - timedelta(days=180)),
+        )
+        if applied_start > applied_end:
+            # 请求范围完全落在已保存行情之外：按「区间无行情」返回，不构造反向范围。
+            statistics = self._empty_statistics("所选范围内没有已保存的行情。")
+        else:
+            statistics = self._enrich_coverage(
+                compute_statistics(
+                    adjusted,
+                    turnover,
+                    trade_days,
+                    requested_start=applied_start,
+                    requested_end=applied_end,
+                ),
+                months,
+                trade_days,
+            )
+        turnover_by_day = {point.trade_date: point.pct for point in turnover}
+        available = statistics.get("metrics") is not None
+        reason = None if available else (
+            statistics.get("reason") or "所选范围内没有已保存的行情。"
+        )
+        # 行情数据截至日取本次分析实际范围里的最后一天，而不是该证券在全历史上
+        # 的最新一天：请求 2025 年区间时不能标成 2026 年的数据。
+        market_as_of = statistics.get("actualEnd")
+        result.update(
+            {
+                "available": available,
+                "reason": reason,
+                "marketDataAsOf": market_as_of,
+                "applied": {
+                    "start": statistics.get("requestedStart"),
+                    "end": statistics.get("requestedEnd"),
+                },
+                "actual": {
+                    "start": statistics.get("actualStart"),
+                    "end": statistics.get("actualEnd"),
+                },
+                "bars": [
+                    {
+                        **item.as_dict(),
+                        "turnoverPct": (
+                            turnover_by_day.get(item.trade_date)
+                            if period == "day"
+                            else None
+                        ),
+                    }
+                    for item in shown
+                ],
+                "window": {
+                    "returned": len(shown),
+                    "limit": limit,
+                    "total": len(merged),
+                    "earlierAvailable": earlier,
+                    "nextBefore": self._next_before(shown, period) if shown else None,
+                    "actualStart": shown[0].trade_date.isoformat() if shown else None,
+                    "actualEnd": shown[-1].trade_date.isoformat() if shown else None,
+                },
+                "statistics": {
+                    "actualStart": statistics.get("actualStart"),
+                    "actualEnd": statistics.get("actualEnd"),
+                    "coverage": statistics.get("coverage"),
+                    "metrics": statistics.get("metrics"),
+                    "reason": statistics.get("reason"),
+                },
+            }
+        )
+        reasons: list[str] = []
+        for item in (result["reason"], statistics.get("reason")):
+            if item and item not in reasons:
+                reasons.append(item)
+        result["reasons"] = reasons
+        return result
+
     @staticmethod
     def _next_before(shown: list[Bar], period: str) -> str:
         """「看更早」排他游标：统一返回当前页首根所属周期的起点。
@@ -423,6 +615,76 @@ class MarketService:
                     protocol.ERR_INVALID_INPUT,
                     f"统计范围不得超过 {models.MAX_STAT_RANGE_DAYS} 天",
                 )
+
+    def _enrich_coverage(
+        self,
+        result: dict[str, Any],
+        months: set[str],
+        trade_days: list[date],
+    ) -> dict[str, Any]:
+        """按交易日历与换手率窗口补充覆盖说明；区间统计与一次性分析共用。
+
+        `result` 是 `compute_statistics` 的返回值：原地补充 `calendarCovered`、
+        `calendarFrom`/`calendarTo` 与相应原因。日历或换手率没有覆盖的日期如实
+        说明，不用 0 或当前股本估算填补。
+        """
+        coverage = result["coverage"]
+        start = (
+            date.fromisoformat(result["requestedStart"])
+            if result.get("requestedStart")
+            else None
+        )
+        end = (
+            date.fromisoformat(result["requestedEnd"])
+            if result.get("requestedEnd")
+            else None
+        )
+        calendar_covered = (
+            self._calendar_covers(months, start, end) if start and end else False
+        )
+        coverage["calendarCovered"] = calendar_covered
+        coverage["calendarFrom"] = trade_days[0].isoformat() if trade_days else None
+        coverage["calendarTo"] = trade_days[-1].isoformat() if trade_days else None
+        if not calendar_covered and start is not None and end is not None:
+            note = (
+                "交易日历只覆盖 "
+                f"{trade_days[0] if trade_days else '无记录'} — {trade_days[-1] if trade_days else '无记录'}"
+                "，更早区间的应有交易日无法完整判定；已保存行情与统计仍按实际数据计算。"
+            )
+            result["reason"] = (
+                f"{result['reason']} {note}" if result.get("reason") else note
+            )
+        if coverage["turnoverCoveredDays"] < coverage["expectedDays"]:
+            note = (
+                "换手率只保存最近 "
+                f"{models.TURNOVER_WINDOW_DAYS} 个交易日的真实值；更早日期没有已保存换手率，未用当前股本估算。"
+            )
+            result["reason"] = (
+                f"{result['reason']} {note}" if result.get("reason") else note
+            )
+        return result
+
+    @staticmethod
+    def _empty_statistics(reason: str | None) -> dict[str, Any]:
+        """没有任何可读行情时的统计形状：覆盖与指标为空，不用 0 或估算值填补。"""
+        return {
+            "actualStart": None,
+            "actualEnd": None,
+            "coverage": {
+                "expectedDays": 0,
+                "coveredDays": 0,
+                "missingDays": 0,
+                "missingDates": [],
+                "missingTruncated": False,
+                "turnoverCoveredDays": 0,
+                "turnoverExpectedDays": 0,
+                "calendarCovered": False,
+                "calendarFrom": None,
+                "calendarTo": None,
+            },
+            "metrics": None,
+            "reason": reason,
+        }
 
     def _statistics_bundle(
         self,
@@ -497,31 +759,8 @@ class MarketService:
             requested_start=start,
             requested_end=end,
         )
-        calendar_covered = self._calendar_covers(months, start, end)
+        result = self._enrich_coverage(result, months, trade_days)
         coverage = result["coverage"]
-        if isinstance(coverage, dict):
-            coverage["calendarCovered"] = calendar_covered
-            coverage["calendarFrom"] = (
-                trade_days[0].isoformat() if trade_days else None
-            )
-            coverage["calendarTo"] = trade_days[-1].isoformat() if trade_days else None
-        if not calendar_covered:
-            note = (
-                "交易日历只覆盖 "
-                f"{trade_days[0] if trade_days else '无记录'} — {trade_days[-1] if trade_days else '无记录'}"
-                "，更早区间的应有交易日无法完整判定；已保存行情与统计仍按实际数据计算。"
-            )
-            result["reason"] = (
-                f"{result['reason']} {note}" if result.get("reason") else note
-            )
-        if coverage["turnoverCoveredDays"] < coverage["expectedDays"]:
-            note = (
-                "换手率只保存最近 "
-                f"{models.TURNOVER_WINDOW_DAYS} 个交易日的真实值；更早日期没有已保存换手率，未用当前股本估算。"
-            )
-            result["reason"] = (
-                f"{result['reason']} {note}" if result.get("reason") else note
-            )
         bundle.update(
             {
                 "appliedStart": result["requestedStart"],

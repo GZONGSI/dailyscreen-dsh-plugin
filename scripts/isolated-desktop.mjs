@@ -18,6 +18,8 @@ import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { verifyOutcome } from './lib/outcome-check.mjs'
+import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
   assertInsideDev,
@@ -37,7 +39,7 @@ const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 const devRoot = path.join(root, '.local', 'dev-desktop-rework')
 const home = path.join(devRoot, '.dsh')
-const dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR ?? 'data')
+let dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR ?? 'data')
 const profile = process.env.DAILYSCREEN_DESKTOP_PROFILE ?? 'dailyscreen-desktop-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
@@ -402,6 +404,30 @@ const commands = {
       ok(`报告：${report}`)
     }
     assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终桌面隔离 profile 仍登记本插件')
+  },
+
+  async outcome() {
+    const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR ?? `data-02-outcome-${runStamp}`)
+    assertInsideDev(devRoot, dataDir, '桌面数据目录')
+    mkdirSync(dataDir, { recursive: true })
+    checkInstallation()
+    ensureProfile()
+    installPlugin()
+    return verifyOutcome({
+      root,
+      devRoot,
+      home,
+      dataDir,
+      profileDir,
+      packageName,
+      pluginVersion: meta.version,
+      hostVersion: lock.dsh,
+      label: '桌面宿主成果',
+      launchHost: launchDesktopHost,
+      modelConfig: { seed: seedModelConfig, remove: removeModelConfig },
+      reporter: { assert, ok, bad, step },
+    })
   },
 }
 

@@ -26,6 +26,7 @@ READ_KINDS = (
     "note.list",
     "market.status",
     "market.series",
+    "market.analysis",
     "market.statistics",
     "market.update",
     "research.snapshots",

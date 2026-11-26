@@ -91,6 +91,17 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
           return { receipt: found.receipt, result: found.result }
         },
       },
+      outcome: {
+        // 二进制成果（Word/PDF）通过随包 Python 助手写入；解释器仍走同一套运行准备。
+        python: async () => {
+          try {
+            const preparation = await runtime.prepare()
+            return preparation.ready ? preparation.python.executable : null
+          } catch {
+            return null
+          }
+        },
+      },
       log: (line) => {
         // 监听器与工具里的失败必须可定位；写到 stderr，绝不产生未处理拒绝。
         console.error(`[dailyscreen:collaboration] ${line}`)

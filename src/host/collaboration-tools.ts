@@ -15,8 +15,10 @@
 import type {
   DailyscreenDecideArgs,
   DailyscreenNoteArgs,
+  DailyscreenOutcomeArgs,
   DailyscreenReadArgs,
 } from '../contracts/collaboration.ts'
+import { OUTCOME_FORMATS } from '../contracts/outcome.ts'
 
 /** 工具执行上下文里 Adapter 真正需要的成员（`exec.agent` 契约上可能缺失）。 */
 export interface CollaborationToolExecution {
@@ -29,6 +31,8 @@ export interface CollaborationToolExecution {
       header?: {
         origin?: 'subagent' | string
         parentSession?: string
+        /** 会话当前工作目录；成果文件相对路径的解析基准。 */
+        cwd?: string
       }
     }
   }
@@ -39,6 +43,7 @@ export interface CollaborationToolHost {
   runRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
   runDecide(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
   runNote(args: DailyscreenNoteArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
+  runOutcome(args: DailyscreenOutcomeArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
 }
 
 /** 可定位的领域工具失败：Adapter 抛出它，工具边界统一转成结构化信封。 */
@@ -47,13 +52,16 @@ export class CollaborationToolFailure extends Error {
   readonly nextStep: string | undefined
   /** 自动生成/调用方给定的领域请求身份；传输超时时必须回显以便按原身份查回执。 */
   readonly requestId: string | undefined
+  /** 失败是否可通过修正条件/重试解决；工具信封会原样带出。 */
+  readonly retryable: boolean | undefined
 
-  constructor(code: string, message: string, nextStep?: string, requestId?: string) {
+  constructor(code: string, message: string, nextStep?: string, requestId?: string, retryable?: boolean) {
     super(message)
     this.name = 'CollaborationToolFailure'
     this.code = code
     this.nextStep = nextStep
     this.requestId = requestId
+    this.retryable = retryable
   }
 }
 
@@ -70,6 +78,7 @@ export function toolErrorEnvelope(error: unknown): Record<string, unknown> {
         message: error.message,
         ...(error.nextStep === undefined ? {} : { nextStep: error.nextStep }),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+        ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
       },
     }
   }
@@ -180,6 +189,8 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       '读取 DailyScreen 领域事实。先用 kind="scope" 确认本次输入固定采用的证券范围与授权依据，',
       '再按需要读 candidate（含 revision）、queue、observation、notes、search，或按 requestId 读回执。',
       '本条输入附有页面对象引用时，用 kind="context" 读取实际采用的引用依据；多条引用用 contextRef 指定。',
+      '要分析引用范围内的行情时用 kind="market" + securityId：返回同一份已提交行情的日线、换手率、',
+      '区间统计与覆盖；start/end 限定窗口与统计，before+limit 向前翻页，缺失与口径如实保留。',
       '写入前必须读取对象当前版本；范围外的对象会被拒绝。',
     ].join(''),
     {
@@ -188,16 +199,16 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         kind: {
           type: 'string',
-          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt', 'context'],
-          description: '要读取的事实种类；context 读取本条输入采用的页面对象引用',
+          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt', 'context', 'market'],
+          description: '要读取的事实种类；context 读取本条输入采用的页面对象引用，market 读取引用范围内的行情',
         },
         candidateId: { type: 'string', description: '候选 id（与 securityId 同形，如 000001.SZ）' },
-        securityId: { type: 'string', description: '证券身份，如 600000.SH' },
+        securityId: { type: 'string', description: '证券身份，如 600000.SH（kind=market 必填）' },
         query: { type: 'string', description: '查找词（kind=search）' },
         requestId: { type: 'string', description: '要读回执的领域 requestId（kind=receipt）' },
         contextRef: {
           type: 'string',
-          description: '本条输入采用的页面对象引用 id（kind=context；多条引用时必须显式指定）',
+          description: '页面对象引用 id：kind=context 选择要读的引用；kind=market 用它只取其中一条引用作为范围',
         },
         filter: {
           type: 'object',
@@ -205,8 +216,12 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
           description: '可选列表条件（只解释来源，不扩大固定范围）',
           properties: FILTER_PROPERTIES,
         },
+        start: { type: 'string', description: 'kind=market：统计与分页窗口起始日 YYYY-MM-DD' },
+        end: { type: 'string', description: 'kind=market：统计与分页窗口结束日 YYYY-MM-DD' },
+        before: { type: 'string', description: 'kind=market：只取该日之前的行情（排他游标，用于向前翻页）' },
+        period: { type: 'string', enum: ['day', 'week', 'month'], description: 'kind=market：序列周期，缺省 day' },
         offset: { type: 'integer', minimum: 0, description: '分页偏移，默认 0' },
-        limit: { type: 'integer', minimum: 1, maximum: 500, description: '分页大小' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, description: '分页大小（kind=market 的日线上限 1000）' },
       },
       required: ['kind'],
     },
@@ -304,5 +319,47 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
     },
   )
 
-  return [read, decide, note]
+  const outcome = toolDefinition(
+    'dailyscreen_outcome',
+    [
+      '把一次分析保存为 DSH 工作区的普通成果文件，或校验已保存的成果。',
+      'prepare 先返回可核对的戳：生成时间与时区、稳定证券对象及实际采用范围、形成缘由、行情数据截至日；只读不写。',
+      'save 用同一份戳渲染 Markdown/HTML/Word/PDF，经当前会话的文件与执行权限保存，返回实际工作区路径和写后校验。',
+      'validate 按路径读回文件并核对戳；权限或读取失败会给出可重试的真实原因。',
+      'start/end 必须是这次分析实际采用的行情区间；正文由你按任务撰写。',
+    ].join(''),
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['prepare', 'save', 'validate'], description: 'prepare / save / validate' },
+        format: {
+          type: 'string',
+          enum: [...OUTCOME_FORMATS],
+          description: 'prepare/save 的文件格式；validate 可省略（按扩展名判断）',
+        },
+        title: { type: 'string', maxLength: 200, description: '成果标题（save 必填；prepare 可用默认）' },
+        purpose: { type: 'string', maxLength: 1000, description: '形成缘由：为什么保存这份成果（prepare/save 必填）' },
+        body: { type: 'string', maxLength: 60000, description: 'save 的分析正文（Markdown 风格）' },
+        start: { type: 'string', description: '实际采用行情的起始日 YYYY-MM-DD（prepare/save 必填）' },
+        end: { type: 'string', description: '实际采用行情的结束日 YYYY-MM-DD（prepare/save 必填）' },
+        path: { type: 'string', description: 'save 的保存路径；validate 必填。缺省保存到工作区 dailyscreen/outcomes/' },
+        contextRefs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '只使用这些本步引用；缺省用本步全部页面对象引用，没有引用时用已交付范围',
+        },
+      },
+      required: ['action'],
+    },
+    async (args, exec) => {
+      try {
+        return await host.runOutcome(args as DailyscreenOutcomeArgs, exec)
+      } catch (error) {
+        return toolErrorEnvelope(error)
+      }
+    },
+  )
+
+  return [read, decide, note, outcome]
 }
