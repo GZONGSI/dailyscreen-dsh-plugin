@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 _SCHEMA_V1 = (
     """
@@ -962,6 +962,62 @@ _SCHEMA_V21 = (
     "CREATE INDEX IF NOT EXISTS monitor_runs_request_id ON monitor_runs(request_id)",
 )
 
+#: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
+#:
+#: `observation_memberships` 只保留当前关系，移出即删除；业务统计要按周期回放
+#: 「期末仍在组内」的历史成员，因此每次加入/移出都追加一条事件（只增不改）。
+#: 迁移回填现有关系的加入时间；旧关系没有加入时间时 `acted_at` 留空，统计把它
+#: 当作「起点未知但当前仍在组内」，不会把它算进某个具体周期的新增。
+#: 回填语句用 NOT EXISTS 保证回退版本号重放迁移时不会重复插入。
+#:
+#: 升级前已经删除的关系（移出/删组）没有事件可回填，无法从当前关系恢复。存在这类
+#: 遗留观察关系或自建组时，`observation_event_coverage` 记录本次迁移时刻：统计把
+#: 这个时刻之前各周期的期末成员标为未知，而不是把缺失的历史当成 0。全新库没有遗留
+#: 关系与自建组，不写这一行。
+_SCHEMA_V22 = (
+    """
+    CREATE TABLE IF NOT EXISTS observation_membership_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id    TEXT NOT NULL,
+      group_name  TEXT NOT NULL DEFAULT '',
+      security_id TEXT NOT NULL,
+      event       TEXT NOT NULL,
+      reason      TEXT NOT NULL DEFAULT '',
+      acted_at    TEXT NOT NULL,
+      actor_id    TEXT NOT NULL DEFAULT '',
+      request_id  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS observation_membership_events_acted"
+    " ON observation_membership_events (acted_at, id)",
+    "CREATE INDEX IF NOT EXISTS observation_membership_events_relation"
+    " ON observation_membership_events (group_id, security_id, id)",
+    """
+    INSERT INTO observation_membership_events
+      (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)
+    SELECT m.group_id, COALESCE(g.name, ''), m.security_id, 'join', 'legacy', m.created_at, '', ''
+    FROM observation_memberships m
+    LEFT JOIN observation_groups g ON g.group_id = m.group_id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM observation_membership_events e
+      WHERE e.group_id = m.group_id AND e.security_id = m.security_id
+        AND e.event = 'join' AND e.reason = 'legacy'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS observation_event_coverage (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      legacy_gap_until TEXT NOT NULL
+    )
+    """,
+    """
+    INSERT OR IGNORE INTO observation_event_coverage (id, legacy_gap_until)
+    SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE EXISTS (SELECT 1 FROM observation_memberships)
+       OR EXISTS (SELECT 1 FROM observation_groups WHERE is_default = 0)
+    """,
+)
+
 #: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
 _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     18: frozenset(
@@ -996,6 +1052,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     19: _SCHEMA_V19,
     20: _SCHEMA_V20,
     21: _SCHEMA_V21,
+    22: _SCHEMA_V22,
 }
 
 

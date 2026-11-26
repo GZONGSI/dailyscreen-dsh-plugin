@@ -296,13 +296,20 @@ class ObservationService:
     ) -> dict[str, Any]:
         group_id = normalize_id(payload.get("groupId"), "groupId")
         expected = normalize_revision(payload.get("expectedRevision"))
+        stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             group = store.group(conn, group_id)
             if group is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"观察组不存在：{group_id}")
             if group["revision"] != expected:
                 raise stale("观察组已变化，请重新读取后再删除")
-            affected = store.delete_group(conn, group_id)
+            affected = store.delete_group(
+                conn,
+                group_id,
+                removed_at=stamp,
+                actor_id=actor_id,
+                request_id=request_id,
+            )
             # 当前组被删时回到汇总视图；当前股票若已不在任何组，详情自然为空。
             state = store.view_state(conn)
             changed = False
@@ -316,7 +323,7 @@ class ObservationService:
                 changed = True
             if changed:
                 state["navigationRevision"] += 1
-                store.save_view_state(conn, state, utc_stamp(now))
+                store.save_view_state(conn, state, stamp)
             result = {
                 "requestId": request_id,
                 "deleted": group_id,
@@ -357,7 +364,10 @@ class ObservationService:
                 payload.get("expectedGroups"), [*current, *group_ids]
             )
             self._check_groups(conn, [*current, *group_ids], revisions)
-            added, removed = store.set_memberships(conn, security_id, group_ids, utc_stamp(now))
+            added, removed = store.set_memberships(
+                conn, security_id, group_ids, utc_stamp(now),
+                actor_id=actor_id, request_id=request_id,
+            )
             kept = store.memberships(conn, security_id)
             result = {
                 "requestId": request_id,
@@ -546,7 +556,10 @@ class ObservationService:
 
             star_changes: list[dict[str, Any]] = []
             if mode == "observe":
-                store.add_memberships(conn, candidate["securityId"], group_ids, stamp)
+                store.add_memberships(
+                    conn, candidate["securityId"], group_ids, stamp,
+                    actor_id=actor_id, request_id=request_id,
+                )
                 # 「加入时选择加星」与星标命令走同一关系与前后值记录；已有关系的
                 # 星标变化同样推进组版本，迟到请求按原版本被识别。
                 for star_group_id in star_group_ids:
@@ -583,7 +596,10 @@ class ObservationService:
                 action = HISTORY_SKIPPED
                 next_step = "已跳过本次归类，观察关系保持不变。"
             else:
-                store.remove_memberships(conn, candidate["securityId"], group_ids, stamp)
+                store.remove_memberships(
+                    conn, candidate["securityId"], group_ids, stamp,
+                    actor_id=actor_id, request_id=request_id,
+                )
                 target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else DISMISSED_STATE
                 action = HISTORY_SKIPPED if target == SKIPPED_STATE else HISTORY_LEFT_GROUPS
                 next_step = (

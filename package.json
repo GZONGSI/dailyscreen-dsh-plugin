@@ -1,6 +1,6 @@
 {
   "name": "dailyscreen-plugin",
-  "version": "0.8.0-native.16",
+  "version": "0.8.0-native.18",
   "description": "DailyScreen Lite 的 DSH 插件：共用工作台（主区与会话右栏）、隔离的 Python 领域 Core worker 与最小可信调用闭环",
   "type": "module",
   "license": "UNLICENSED",
@@ -66,6 +66,7 @@
   "devDependencies": {
     "@types/node": "^22.20.0",
     "@types/react": "~18.3.1",
+    "echarts": "^6.1.0",
     "esbuild": "^0.25.0",
     "lightweight-charts": "5.2.0",
     "react": "^18.2.0",

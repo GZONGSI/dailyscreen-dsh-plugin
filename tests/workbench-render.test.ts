@@ -40,6 +40,7 @@ interface ElementLike {
 interface BuiltModule {
   Workbench: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
+  BusinessStats: (props: Record<string, unknown>) => unknown
   HitRow: (props: Record<string, unknown>) => unknown
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
@@ -57,6 +58,8 @@ interface HookRuntime {
     options?: { runEffects?: boolean },
   ): unknown
   reset(): void
+  /** 只执行当前渲染收集到的 effect（可在状态更新后手动再跑一轮）。 */
+  runPendingEffects(): void
 }
 
 /**
@@ -114,6 +117,10 @@ function createHookRuntime(): HookRuntime {
       // effect 里的同步 setState 只让下一轮渲染看到新值；这里不重复跑 effect。
       for (const effect of effects.splice(0)) effect()
     },
+    runPendingEffects() {
+      // 状态更新后的下一轮渲染会收集新的 effect；测试可按需再跑一轮取数。
+      for (const effect of effects.splice(0)) effect()
+    },
     render(component, props, options = {}) {
       let tree: unknown = undefined
       for (let pass = 0; pass < 6; pass += 1) {
@@ -148,6 +155,7 @@ async function buildWorkbenchModule(react: unknown = reactStub): Promise<BuiltMo
       contents: [
         "export { Workbench } from './src/client/workbench.tsx'",
         "export { MonitoringWorkspace, HitRow } from './src/client/monitoring-workspace.tsx'",
+        "export { BusinessStats } from './src/client/business-stats.tsx'",
         "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
         "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
       ].join('\n'),
@@ -503,4 +511,196 @@ test('提示行：isNew 为未读，newRuleKeys 为新增原因/方向（复盘�
   const reviewText = elementText(reviewTree)
   assert.equal(reviewText.includes('未读'), false)
   assert.match(reviewText, /新增原因\/方向/, '复盘读回仍保留当时的新增原因标记')
+})
+
+/** 业务统计的固定响应：两条自然日分桶，三类数字与期末状态都可核对。 */
+const BUSINESS_STATS = {
+  range: { start: '2026-11-16', end: '2026-11-17' },
+  granularity: 'day',
+  groupId: null,
+  periods: [
+    { key: '2026-11-16', label: '11-16', start: '2026-11-16', end: '2026-11-16', partial: false, index: 0 },
+    { key: '2026-11-17', label: '11-17', start: '2026-11-17', end: '2026-11-17', partial: false, index: 1 },
+  ],
+  generatedAt: '2026-11-27T00:00:00.000Z',
+  import: {
+    totals: {
+      batches: 3, securities: 3, selections: 5, firstSelections: 3, repeatSelections: 2,
+      multiSelections: 2, sameDayMultiSource: 1, sources: 6, duplicateRows: 1,
+    },
+    series: [
+      {
+        periodKey: '2026-11-16', batches: 3, securities: 3, selections: 3,
+        firstSelections: 3, repeatSelections: 0, sameDayMultiSource: 1, sources: 4, duplicateRows: 1,
+      },
+      {
+        periodKey: '2026-11-17', batches: 1, securities: 2, selections: 2,
+        firstSelections: 0, repeatSelections: 2, sameDayMultiSource: 0, sources: 2, duplicateRows: 0,
+      },
+    ],
+    coverage: { start: '2026-11-16', end: '2026-11-17', complete: true, note: '记录覆盖 2026-11-16 至 2026-11-17。' },
+  },
+  classification: {
+    totals: {
+      actions: 2,
+      securities: 2,
+      byAction: {
+        later: 1, dismissed: 1, reclassified: 0, observed: 0, skipped: 0, left_groups: 0, reopened: 0, cleared: 0, other: 0,
+      },
+      enqueued: 3,
+      states: { pending: 1, later: 1, dismissed: 1, cleared: 0, observed: 0, skipped: 0, other: 0 },
+      stateTotal: 3,
+    },
+    series: [
+      {
+        periodKey: '2026-11-16', actions: 0, securities: 0,
+        byAction: {
+          later: 0, dismissed: 0, reclassified: 0, observed: 0, skipped: 0, left_groups: 0, reopened: 0, cleared: 0, other: 0,
+        },
+        enqueued: 3,
+        states: { pending: 3, later: 0, dismissed: 0, cleared: 0, observed: 0, skipped: 0, other: 0 },
+        stateTotal: 3,
+      },
+      {
+        periodKey: '2026-11-17', actions: 2, securities: 2,
+        byAction: {
+          later: 1, dismissed: 1, reclassified: 0, observed: 0, skipped: 0, left_groups: 0, reopened: 0, cleared: 0, other: 0,
+        },
+        enqueued: 0,
+        states: { pending: 1, later: 1, dismissed: 1, cleared: 0, observed: 0, skipped: 0, other: 0 },
+        stateTotal: 3,
+      },
+    ],
+    coverage: { start: '2026-11-16', end: '2026-11-17', complete: true, note: '记录覆盖 2026-11-16 至 2026-11-17。' },
+  },
+  observation: {
+    totals: {
+      joins: 2, leaves: 1, net: 1, endMembers: 2, endSecurities: 2,
+      startSecurities: 0, netSecurities: 2, movedSecurities: 0,
+      groups: [{ groupId: 'group-a', name: '观察组A', deleted: false, joins: 2, leaves: 1, net: 1, endMembers: 2 }],
+    },
+    series: [
+      {
+        periodKey: '2026-11-16', joins: 1, leaves: 0, net: 1, endMembers: 1, endSecurities: 1,
+        startSecurities: 0, netSecurities: 1, movedSecurities: 0,
+        groups: [{ groupId: 'group-a', name: '观察组A', deleted: false, joins: 1, leaves: 0, net: 1, endMembers: 1 }],
+      },
+      {
+        periodKey: '2026-11-17', joins: 1, leaves: 1, net: 0, endMembers: 2, endSecurities: 2,
+        startSecurities: 1, netSecurities: 1, movedSecurities: 0,
+        groups: [{ groupId: 'group-a', name: '观察组A', deleted: false, joins: 2, leaves: 1, net: 1, endMembers: 2 }],
+      },
+    ],
+    coverage: { start: '2026-11-16', end: '2026-11-17', complete: true, note: '记录覆盖 2026-11-16 至 2026-11-17。' },
+    groupsTruncated: false,
+    groupsSeriesOmitted: false,
+  },
+  nextStep: '',
+}
+
+test('业务统计：汇总数字、分类切换、粒度切换与点数字读明细都按同一范围', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/stats/business')) return BUSINESS_STATS
+    if (url.includes('/stats/import/items')) {
+      return {
+        metric: 'batches',
+        range: { start: '2026-11-16', end: '2026-11-17' },
+        items: [],
+        total: 0,
+        offset: 0,
+        limit: 50,
+        nextStep: '',
+      }
+    }
+    return {}
+  })
+  try {
+    runtime.render(workspace.BusinessStats, { active: true, factsToken: 0 })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const tree = runtime.render(workspace.BusinessStats, { active: true, factsToken: 0 }, { runEffects: false })
+    const text = elementText(tree)
+    assert.match(text, /业务统计/, '统计视图有明确标题')
+    assert.match(text, /记录覆盖 2026-11-16 至 2026-11-17/, '显示可核对的历史覆盖')
+
+    assert.ok(
+      fetchStub.calls.some((call) => call.url.includes('/stats/business') && call.url.includes('granularity=day')),
+      '默认按日读取统计',
+    )
+
+    // 汇总数字由 MetricCard 渲染；假 React 不展开函数组件，按 props 核对标签与数字。
+    const elements = collectElements(tree)
+    const metric = (label: string): ElementLike | undefined => (
+      elements.find((element) => element.props?.label === label)
+    )
+    assert.equal(metric('发布批次')?.props?.value, 3, '发布批次汇总数字来自 Core')
+    assert.equal(metric('按日入选')?.props?.value, 5, '按日入选按记录计数')
+    assert.equal(metric('首次入选')?.props?.value, 3, '首次入选单独统计')
+    assert.equal(metric('跨日再次入选')?.props?.value, 2, '跨日再次入选单独统计')
+    assert.equal(metric('区间内多次入选')?.props?.value, 2, '区间内多次入选按证券去重')
+    assert.equal(metric('批次内重复行')?.props?.value, 1, '批次内重复行可核对')
+
+    const batches = metric('发布批次')
+    assert.equal(typeof batches?.props?.onClick, 'function', '发布批次数字可点开构成')
+    ;(batches?.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => call.url.includes('/stats/import/items') && call.url.includes('metric=batches')),
+      '点发布批次读取构成明细',
+    )
+
+    const weekly = elements.find((element) => element.type === 'button' && elementText(element.children).trim() === '周')
+    assert.ok(weekly !== undefined, '粒度切换有「周」按钮')
+    ;(weekly.props?.onClick as () => void)()
+    runtime.render(workspace.BusinessStats, { active: true, factsToken: 0 }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => call.url.includes('/stats/business') && call.url.includes('granularity=week')),
+      '切到周后按周重新读取',
+    )
+
+    // 从周期复盘带入日期范围：prefill 生效后按同一范围读取。
+    runtime.reset()
+    const beforePrefill = fetchStub.calls.length
+    const prefilled = { startDate: '2026-09-08', endDate: '2026-09-13', nonce: 7 }
+    runtime.render(workspace.BusinessStats, { active: true, prefill: prefilled })
+    runtime.render(workspace.BusinessStats, { active: true, prefill: prefilled }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const prefillCall = fetchStub.calls
+      .slice(beforePrefill)
+      .find((call) => call.url.includes('/stats/business') && call.url.includes('start=2026-09-08'))
+    assert.ok(prefillCall !== undefined, '复盘预填后按带入的起始日读取业务统计')
+    assert.match(prefillCall.url, /end=2026-09-13/)
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('监控页把业务统计与周期复盘接在同一页，统计可返回复盘', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch(() => ({}))
+  try {
+    const props = { active: true, factsToken: 0, onOpenCandidate: () => undefined }
+    const tree = runtime.render(workspace.MonitoringWorkspace, props)
+    const elements = collectElements(tree)
+    const stats = elements.find((element) => element.type === workspace.BusinessStats)
+    assert.ok(stats !== undefined, '监控页挂载业务统计组件')
+    assert.equal(stats.props?.active, false, '默认在提示页签时不读取统计')
+    assert.equal(typeof stats.props?.onBackToReview, 'function', '业务统计可以返回周期复盘')
+    assert.ok(
+      elements.some((element) => element.type === 'button'
+        && elementText(element.children).trim() === '业务统计'),
+      '监控页有业务统计页签',
+    )
+    ;(stats.props?.onBackToReview as () => void)()
+    const next = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
+    const text = collectElements(next).map((element) => elementText(element.children)).join('\n')
+    assert.match(text, /周期复盘/, '返回后停在周期复盘区域')
+  } finally {
+    fetchStub.restore()
+  }
 })

@@ -89,15 +89,41 @@ def rename_group(conn: sqlite3.Connection, group_id: str, name: str, updated_at:
     )
 
 
-def delete_group(conn: sqlite3.Connection, group_id: str) -> list[str]:
-    """删除组与该组关系，返回受影响的证券；其他组、处理状态与笔记不动。"""
+def delete_group(
+    conn: sqlite3.Connection,
+    group_id: str,
+    *,
+    removed_at: str = "",
+    actor_id: str = "",
+    request_id: str = "",
+) -> list[str]:
+    """删除组与该组关系，返回受影响的证券；其他组、处理状态与笔记不动。
+
+    关系删除前先写移出事件（快照组名）：统计在工作台删除组后仍能按周期
+    回放该组当时的成员与移出，而不是只看到一条消失的当前关系。
+    """
     rows = conn.execute(
         "SELECT security_id FROM observation_memberships WHERE group_id = ?",
         (group_id,),
     ).fetchall()
+    affected = [row["security_id"] for row in rows]
+    existing = group(conn, group_id)
+    name = "" if existing is None else str(existing["name"])
+    for security_id in affected:
+        record_membership_event(
+            conn,
+            group_id=group_id,
+            group_name=name,
+            security_id=security_id,
+            event=EVENT_LEAVE,
+            reason=REASON_GROUP_DELETE,
+            acted_at=removed_at,
+            actor_id=actor_id,
+            request_id=request_id,
+        )
     conn.execute("DELETE FROM observation_memberships WHERE group_id = ?", (group_id,))
     conn.execute("DELETE FROM observation_groups WHERE group_id = ?", (group_id,))
-    return [row["security_id"] for row in rows]
+    return affected
 
 
 def memberships(conn: sqlite3.Connection, security_id: str) -> list[dict[str, Any]]:
@@ -216,6 +242,54 @@ def observed_ids(conn: sqlite3.Connection) -> set[str]:
     return {row["security_id"] for row in conn.execute("SELECT DISTINCT security_id FROM observation_memberships")}
 
 
+#: 观察关系事件类型与原因：业务统计按这些事实回放各周期的期初/期末成员。
+EVENT_JOIN = "join"
+EVENT_LEAVE = "leave"
+REASON_OBSERVE = "observe"
+REASON_MEMBERSHIP_SAVE = "membership.save"
+REASON_LEAVE = "leave"
+REASON_GROUP_DELETE = "group.delete"
+REASON_LEGACY = "legacy"
+
+
+def record_membership_event(
+    conn: sqlite3.Connection,
+    *,
+    group_id: str,
+    group_name: str,
+    security_id: str,
+    event: str,
+    reason: str,
+    acted_at: str,
+    actor_id: str = "",
+    request_id: str = "",
+) -> None:
+    """追加一条观察关系事件；只增不改，供周期统计回放。
+
+    `acted_at` 是 UTC 时间戳；旧关系没有加入时间时为空串，统计按「起点未知但当前
+    仍在组内」处理，不把它算进某个具体周期的新增。
+    """
+    conn.execute(
+        "INSERT INTO observation_membership_events"
+        " (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id),
+    )
+
+
+def group_names(conn: sqlite3.Connection, group_ids: list[str]) -> dict[str, str]:
+    """组名快照；事件里保留当时的名字，删除组后统计仍能显示它。"""
+    wanted = list(dict.fromkeys(group_ids))
+    if not wanted:
+        return {}
+    placeholders = ", ".join("?" for _ in wanted)
+    rows = conn.execute(
+        f"SELECT group_id, name FROM observation_groups WHERE group_id IN ({placeholders})",
+        wanted,
+    ).fetchall()
+    return {row["group_id"]: row["name"] for row in rows}
+
+
 def _bump(conn: sqlite3.Connection, group_ids: list[str], updated_at: str) -> None:
     for group_id in dict.fromkeys(group_ids):
         conn.execute(
@@ -231,7 +305,14 @@ def bump_group(conn: sqlite3.Connection, group_id: str, updated_at: str) -> None
 
 
 def add_memberships(
-    conn: sqlite3.Connection, security_id: str, group_ids: list[str], added_at: str
+    conn: sqlite3.Connection,
+    security_id: str,
+    group_ids: list[str],
+    added_at: str,
+    *,
+    actor_id: str = "",
+    request_id: str = "",
+    reason: str = REASON_OBSERVE,
 ) -> list[str]:
     """只增加关系；返回实际新增的组。已有关系保留原加入时间。"""
     changed: list[str] = []
@@ -245,13 +326,34 @@ def add_memberships(
             changed.append(group_id)
     if changed:
         _bump(conn, changed, added_at)
+        names = group_names(conn, changed)
+        for group_id in changed:
+            record_membership_event(
+                conn,
+                group_id=group_id,
+                group_name=names.get(group_id, ""),
+                security_id=security_id,
+                event=EVENT_JOIN,
+                reason=reason,
+                acted_at=added_at,
+                actor_id=actor_id,
+                request_id=request_id,
+            )
     return changed
 
 
 def remove_memberships(
-    conn: sqlite3.Connection, security_id: str, group_ids: list[str], removed_at: str
+    conn: sqlite3.Connection,
+    security_id: str,
+    group_ids: list[str],
+    removed_at: str,
+    *,
+    actor_id: str = "",
+    request_id: str = "",
+    reason: str = REASON_LEAVE,
 ) -> list[str]:
     changed: list[str] = []
+    names = group_names(conn, group_ids)
     for group_id in group_ids:
         cursor = conn.execute(
             "DELETE FROM observation_memberships WHERE security_id = ? AND group_id = ?",
@@ -259,28 +361,68 @@ def remove_memberships(
         )
         if cursor.rowcount == 1:
             changed.append(group_id)
+            record_membership_event(
+                conn,
+                group_id=group_id,
+                group_name=names.get(group_id, ""),
+                security_id=security_id,
+                event=EVENT_LEAVE,
+                reason=reason,
+                acted_at=removed_at,
+                actor_id=actor_id,
+                request_id=request_id,
+            )
     if changed:
         _bump(conn, changed, removed_at)
     return changed
 
 
 def set_memberships(
-    conn: sqlite3.Connection, security_id: str, group_ids: list[str], changed_at: str
+    conn: sqlite3.Connection,
+    security_id: str,
+    group_ids: list[str],
+    changed_at: str,
+    *,
+    actor_id: str = "",
+    request_id: str = "",
 ) -> tuple[list[str], list[str]]:
     """整组替换；保留的关系沿用加入时间。返回 (实际新增, 实际移出)。"""
     existing = [entry["groupId"] for entry in memberships(conn, security_id)]
     removed = [group_id for group_id in existing if group_id not in group_ids]
     added = [group_id for group_id in group_ids if group_id not in existing]
+    names = group_names(conn, [*removed, *added])
     for group_id in removed:
         conn.execute(
             "DELETE FROM observation_memberships WHERE security_id = ? AND group_id = ?",
             (security_id, group_id),
+        )
+        record_membership_event(
+            conn,
+            group_id=group_id,
+            group_name=names.get(group_id, ""),
+            security_id=security_id,
+            event=EVENT_LEAVE,
+            reason=REASON_MEMBERSHIP_SAVE,
+            acted_at=changed_at,
+            actor_id=actor_id,
+            request_id=request_id,
         )
     for group_id in added:
         conn.execute(
             "INSERT OR IGNORE INTO observation_memberships (security_id, group_id, created_at)"
             " VALUES (?, ?, ?)",
             (security_id, group_id, changed_at),
+        )
+        record_membership_event(
+            conn,
+            group_id=group_id,
+            group_name=names.get(group_id, ""),
+            security_id=security_id,
+            event=EVENT_JOIN,
+            reason=REASON_MEMBERSHIP_SAVE,
+            acted_at=changed_at,
+            actor_id=actor_id,
+            request_id=request_id,
         )
     _bump(conn, [*removed, *added], changed_at)
     return added, removed

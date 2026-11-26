@@ -701,6 +701,16 @@
 }
 .dailyscreen-workbench .ds-star-section ul { margin: 0; }
 
+/* 业务统计：折线/柱状/饼图自适应排列，容器宽度变化由 ECharts 自己 resize。 */
+.dailyscreen-workbench .ds-stats-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-business-stats [data-ds-stats-chart] { min-height: 180px; }
+.dailyscreen-workbench .ds-business-stats table { min-width: 520px; }
+
 @media (max-width: 720px) {
   .dailyscreen-workbench .ds-monitoring-nav { flex-wrap: wrap; }
   .dailyscreen-workbench .ds-monitoring-nav button { flex: 1 1 auto; }

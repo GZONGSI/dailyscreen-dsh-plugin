@@ -51,6 +51,10 @@ READ_KINDS = (
     "monitoring.review",
     "monitoring.signal",
     "monitoring.dates",
+    "stats.business",
+    "stats.import.items",
+    "stats.classification.items",
+    "stats.observation.items",
 )
 COMMANDS = (
     "smoke.echo",

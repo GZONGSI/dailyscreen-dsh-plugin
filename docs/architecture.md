@@ -1,6 +1,6 @@
 # DailyScreen DSH 插件架构
 
-本文记录 DailyScreen 的现行基线和 **2026-11-25 已接受的后续设计**。后续工单 01（原生右栏工作台与页面对象引用）、工单 02（引用范围行情与普通成果文件）和工单 03（监控、组内星标与周期复盘）已落地；业务统计与 Research 退役仍按后续工单推进。现行版本和验证范围见[开发基线](development.md#当前基线2026-11-26)及[首轮工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)。目标接口、交互及验收条件见[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)。Lite 的路径二独立演进。
+本文记录 DailyScreen 的现行基线和 **2026-11-25 已接受的后续设计**。后续工单 01（原生右栏工作台与页面对象引用）、工单 02（引用范围行情与普通成果文件）、工单 03（监控、组内星标与周期复盘）和工单 04（导入、归类与观察组的日周月业务统计）已落地；Research 退役仍按后续工单推进。现行版本和验证范围见[开发基线](development.md#当前基线2026-11-27)及[首轮工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)。目标接口、交互及验收条件见[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)。Lite 的路径二独立演进。
 
 | 后续决定 | ADR |
 | --- | --- |
@@ -166,6 +166,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后先写 `queued` 运行记录再交后台线程执行，返回 `status="accepted"`（不是已提交回执），worker 请求循环不被长评估占用；补评按每条评估最近一次核对的行情签名判断，无关或失败轮次不参与；行情覆盖按规则实际窗口的月份核对，窗口外月份未缓存不影响窗口内已知交易日。读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
+| 业务统计 | 已落地只读 `stats.business` 与三类明细 `stats.import.items/classification.items/observation.items`：三类共用日期范围，按北京时间自然日、周一至周日和自然月分桶（部分周/月标注实际起止日）；导入按已保存的导入日区分发布批次、去重证券、按日入选、首次/跨日再次入选、区间内多次入选、来源与批次内重复行；归类按动作发生日统计成功动作与涉及证券（含周末），并按周期实际截止日回放待归类/稍后处理/暂不关注/观察等期末状态；观察组按关系加入/移出事件（schema v22）回放各期成员、净变化与期末数量，全体观察组按证券去重并区分跨组移动。只读结果附历史覆盖起点；早于覆盖起点的期末状态返回 `null`。HTTP 路由 `GET /dailyscreen/api/stats/business|import/items|classification/items|observation/items`；工作台从监控页「业务统计」或周期复盘「查看同期业务统计」进入，点数字或图表项按同一条件打开批次、证券与动作明细。 |
 | 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
 
 ### 所有调用者共用的规则
@@ -425,7 +426,7 @@ dailyscreen-dsh-plugin/
       core.py
       transport.py
       storage.py
-      imports/ classification/ observation/ notes/ market/ monitoring/ collaboration/
+      imports/ classification/ observation/ notes/ market/ monitoring/ statistics/ collaboration/
     tests/
   skills/       # 需要随包分发的领域方法
   resources/    # 证券名单、页面助手等静态资源

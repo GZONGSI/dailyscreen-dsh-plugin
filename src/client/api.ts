@@ -98,6 +98,15 @@ import {
   type SnapshotListResult,
   type SnapshotReadResult,
 } from '../contracts/research.ts'
+import {
+  type BusinessStatsView,
+  type StatsClassificationItemsView,
+  type StatsGranularity,
+  type StatsImportItemsView,
+  type StatsImportMetric,
+  type StatsObservationItemsView,
+  type StatsObservationKind,
+} from '../contracts/statistics.ts'
 import { WENCAI_ASSISTANT_BASE, type WencaiAssistantDescriptor } from '../contracts/wencai.ts'
 import { noteWriteConflict } from './write-conflict.ts'
 
@@ -532,6 +541,90 @@ export async function markMonitoringHitViewed(
     '/monitoring/hit/view',
     requestId,
     input,
+  )
+}
+
+// --- 业务统计（工单 04） --------------------------------------------------
+
+/** 三类业务统计的汇总与日/周/月分桶；`groupId` 只影响观察组视图。 */
+export async function fetchBusinessStats(input: {
+  start: string
+  end: string
+  granularity: StatsGranularity
+  groupId?: string
+}): Promise<BusinessStatsView> {
+  const query = new URLSearchParams({
+    start: input.start,
+    end: input.end,
+    granularity: input.granularity,
+  })
+  if (input.groupId !== undefined && input.groupId !== '') query.set('groupId', input.groupId)
+  return readJson<BusinessStatsView>(
+    await request(`/stats/business?${query.toString()}`),
+    '/stats/business',
+  )
+}
+
+/** 导入统计某个数字的构成：批次、每日入选、来源或重复行。 */
+export async function fetchStatsImportItems(input: {
+  start: string
+  end: string
+  metric: StatsImportMetric
+  offset?: number
+  limit?: number
+}): Promise<StatsImportItemsView> {
+  const query = new URLSearchParams({
+    start: input.start,
+    end: input.end,
+    metric: input.metric,
+  })
+  if (input.offset !== undefined) query.set('offset', String(input.offset))
+  if (input.limit !== undefined) query.set('limit', String(input.limit))
+  return readJson<StatsImportItemsView>(
+    await request(`/stats/import/items?${query.toString()}`),
+    '/stats/import/items',
+  )
+}
+
+/** 归类统计明细：期间动作、某个期末的状态、涉及证券或首次入队候选。 */
+export async function fetchStatsClassificationItems(input: {
+  start: string
+  end: string
+  kind: 'actions' | 'states' | 'securities' | 'enqueued'
+  action?: string
+  state?: string
+  stateAt?: string
+  offset?: number
+  limit?: number
+}): Promise<StatsClassificationItemsView> {
+  const query = new URLSearchParams({ start: input.start, end: input.end, kind: input.kind })
+  if (input.action !== undefined && input.action !== '') query.set('action', input.action)
+  if (input.state !== undefined && input.state !== '') query.set('state', input.state)
+  if (input.stateAt !== undefined && input.stateAt !== '') query.set('stateAt', input.stateAt)
+  if (input.offset !== undefined) query.set('offset', String(input.offset))
+  if (input.limit !== undefined) query.set('limit', String(input.limit))
+  return readJson<StatsClassificationItemsView>(
+    await request(`/stats/classification/items?${query.toString()}`),
+    '/stats/classification/items',
+  )
+}
+
+/** 观察组统计明细：加入、移出或跨组移动。 */
+export async function fetchStatsObservationItems(input: {
+  start: string
+  end: string
+  kind: StatsObservationKind
+  groupId?: string
+  offset?: number
+  limit?: number
+}): Promise<StatsObservationItemsView> {
+  const query = new URLSearchParams({ start: input.start, end: input.end, kind: input.kind })
+  if (input.groupId !== undefined && input.groupId !== '') query.set('groupId', input.groupId)
+  if (input.offset !== undefined) query.set('offset', String(input.offset))
+  if (input.limit !== undefined) query.set('limit', String(input.limit))
+  return readJson<StatsObservationItemsView>(
+    await request(`/stats/observation/items?${query.toString()}`),
+    '/stats/observation/items',
   )
 }
 

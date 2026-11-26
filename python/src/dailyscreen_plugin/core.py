@@ -132,6 +132,13 @@ from .research.knowledge import (
     KnowledgeService,
 )
 from .securities import SecurityCatalog
+from .statistics.service import (
+    READ_BUSINESS as STATS_BUSINESS,
+    READ_CLASSIFICATION_ITEMS as STATS_CLASSIFICATION_ITEMS,
+    READ_IMPORT_ITEMS as STATS_IMPORT_ITEMS,
+    READ_OBSERVATION_ITEMS as STATS_OBSERVATION_ITEMS,
+    StatisticsService,
+)
 from .storage import DB_FILENAME, Storage
 from .timekit import beijing_now, utc_stamp
 
@@ -273,6 +280,8 @@ class Core:
             self.storage, self.catalog, self.market, self._clock,
             auto_check=monitoring_auto,
         )
+        # 业务统计只读取已保存的业务记录与操作回执，不参与任何写入或后台轮次。
+        self.statistics = StatisticsService(self.storage, self.catalog, self._clock)
         # 行情轮次结束时唤醒监控检查到期/待补周期；监控自身不改变 Market 结果。
         self.market.set_update_listener(self.monitoring.request_check)
         self.monitoring.start()
@@ -439,6 +448,14 @@ class Core:
             return self.monitoring.read_signal(payload)
         if kind == MONITOR_DATES:
             return self.monitoring.read_dates(payload)
+        if kind == STATS_BUSINESS:
+            return self.statistics.read_business(payload)
+        if kind == STATS_IMPORT_ITEMS:
+            return self.statistics.read_import_items(payload)
+        if kind == STATS_CLASSIFICATION_ITEMS:
+            return self.statistics.read_classification_items(payload)
+        if kind == STATS_OBSERVATION_ITEMS:
+            return self.statistics.read_observation_items(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",

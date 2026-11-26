@@ -37,6 +37,7 @@ import {
 } from '../contracts/monitoring.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
+import { BusinessStats } from './business-stats.tsx'
 import { rejected } from './commands.ts'
 import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
@@ -57,7 +58,7 @@ const RUN_POLL_INTERVAL_MS = 1_000
 /** 受理运行后等待完成的上限；超过后提示可重试而不是无限轮询。 */
 const RUN_POLL_TIMEOUT_MS = 60_000
 
-type Section = 'hits' | 'rules' | 'review'
+type Section = 'hits' | 'rules' | 'review' | 'stats'
 
 type RuleWithVersions = MonitorRule & { versions: MonitorRuleVersion[] }
 
@@ -892,6 +893,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const [startDate, setStartDate] = React.useState('')
   const [endDate, setEndDate] = React.useState('')
+  /** 从复盘带入业务统计的日期范围；nonce 变化才覆盖用户当前输入。 */
+  const [statsPrefill, setStatsPrefill] = React.useState<{
+    startDate: string
+    endDate: string
+    nonce: number
+  } | null>(null)
   const [reviewRuleKey, setReviewRuleKey] = React.useState<'' | MonitorRuleKey>('')
   const [reviewGroupId, setReviewGroupId] = React.useState('')
   const [reviewSecurityId, setReviewSecurityId] = React.useState('')
@@ -1537,6 +1544,21 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const rules: RuleWithVersions[] = rulesView?.rules
     ?? (status?.rules ?? []).map((rule) => ({ ...rule, versions: [] as MonitorRuleVersion[] }))
 
+  /**
+   * 把当前复盘日期范围带到业务统计；两者查看同一段时间，数字与提示对照。
+   * 复盘还没选范围时给出可执行的下一步，不擅自造日期。
+   */
+  const openStatsForRange = (rangeStart: string, rangeEnd: string): void => {
+    const start = rangeStart === '' ? startDate : rangeStart
+    const end = rangeEnd === '' ? endDate : rangeEnd
+    if (start === '' || end === '') {
+      setReviewNotice('先选择周期复盘的日期范围，再查看同一范围的业务统计。')
+      return
+    }
+    setStatsPrefill({ startDate: start, endDate: end, nonce: Date.now() })
+    setSection('stats')
+  }
+
   const totalHits = hits?.total ?? 0
   const showDetail = openKey !== null
   // 留存结果按固定结果 ID 读回；Core 已按同日合并，这里直接展示返回行。
@@ -1637,6 +1659,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           {sectionButton('hits', `提示${totalHits === 0 ? '' : `（${totalHits}）`}`)}
           {sectionButton('rules', `规则与版本${rules.length === 0 ? '' : `（${rules.length}）`}`)}
           {sectionButton('review', '周期复盘')}
+          {sectionButton('stats', '业务统计')}
         </nav>
 
         {section === 'hits' ? (
@@ -1879,6 +1902,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   </button>
                 )}
                 <span style={{ flex: 1 }} />
+                <button type="button" style={button(false)} disabled={reviewLoading}
+                  onClick={() => openStatsForRange(startDate, endDate)}>
+                  查看同期业务统计
+                </button>
                 <button type="button" style={button(true)} disabled={reviewLoading} onClick={() => void browseReview()}>
                   {reviewLoading ? '正在读取…' : '浏览匹配结果'}
                 </button>
@@ -1980,6 +2007,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                         {review.filters.securityId === null ? null : <span style={badge('idle')}>{review.filters.securityId}</span>}
                         <span style={{ flex: 1 }} />
                         <span style={note}>留存于 {formatStamp(review.createdAt)}</span>
+                        <button type="button" style={button(false)}
+                          onClick={() => openStatsForRange(review.startDate, review.endDate)}>
+                          查看同期业务统计
+                        </button>
                         <button type="button" style={button(false)} disabled={readReviewLoading}
                           onClick={() => void readSavedReview(review.reviewId)}>
                           {readReviewId === review.reviewId && readReviewLoading ? '正在读回…' : '读回留存结果'}
@@ -2025,6 +2056,15 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             </section>
           </section>
         ) : null}
+
+        {/* 业务统计与复盘共用日期范围；组件常驻以保留用户选择的粒度与明细。 */}
+        <BusinessStats
+          active={props.active && section === 'stats'}
+          {...(props.factsToken === undefined ? {} : { factsToken: props.factsToken })}
+          prefill={statsPrefill}
+          onBackToReview={() => setSection('review')}
+          {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })}
+        />
       </div>
     </div>
   )

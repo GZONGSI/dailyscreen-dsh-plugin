@@ -10,6 +10,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import { isRecord, type Actor, type Command, type JsonObject, type JsonValue } from '../contracts/protocol.ts'
 import { ARTIFACT_LIST_PAGE, KNOWLEDGE_LIST_PAGE, KNOWLEDGE_MAX_PAGE, SNAPSHOT_DATA_MAX, SNAPSHOT_DATA_PAGE, SNAPSHOT_LIST_PAGE, SNAPSHOT_PREVIEW_BARS } from '../contracts/research.ts'
+import {
+  STATS_CLASSIFICATION_KINDS,
+  STATS_GRANULARITIES,
+  STATS_IMPORT_METRICS,
+  STATS_ITEM_PAGE,
+  STATS_ITEM_PAGE_MAX,
+  STATS_OBSERVATION_KINDS,
+  type StatsGranularity,
+  type StatsImportMetric,
+  type StatsObservationKind,
+} from '../contracts/statistics.ts'
 import type { AssistantPackage } from './assistant-package.ts'
 import type { CollaborationAdapter } from './collaboration.ts'
 import { CoreClientError } from './core-client.ts'
@@ -50,6 +61,10 @@ const MONITORING_RUN_PATH = `${API_PREFIX}/monitoring/run`
 const MONITORING_RULE_UPDATE_PATH = `${API_PREFIX}/monitoring/rule/update`
 const MONITORING_REVIEW_SAVE_PATH = `${API_PREFIX}/monitoring/review/save`
 const MONITORING_HIT_VIEW_PATH = `${API_PREFIX}/monitoring/hit/view`
+const STATS_BUSINESS_PATH = `${API_PREFIX}/stats/business`
+const STATS_IMPORT_ITEMS_PATH = `${API_PREFIX}/stats/import/items`
+const STATS_CLASSIFICATION_ITEMS_PATH = `${API_PREFIX}/stats/classification/items`
+const STATS_OBSERVATION_ITEMS_PATH = `${API_PREFIX}/stats/observation/items`
 const COLLABORATION_OVERVIEW_PATH = `${API_PREFIX}/collaboration/overview`
 const COLLABORATION_SESSION_PATH = `${API_PREFIX}/collaboration/session`
 const COLLABORATION_SESSIONS_PATH = `${API_PREFIX}/collaboration/sessions`
@@ -525,6 +540,95 @@ async function dispatch(
     requireSameOrigin(req)
     const body = readCommandBody(await readJsonBody(req), 'monitoring.hit.view')
     writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
+  if (path === STATS_BUSINESS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const start = queryDate(url, 'start')
+    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+    const end = queryDate(url, 'end')
+    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const input: Record<string, string> = { start, end }
+    const granularity = optionalQuery(url, 'granularity')
+    if (granularity !== undefined) {
+      if (!STATS_GRANULARITIES.includes(granularity as StatsGranularity)) {
+        throw new HttpError(400, 'invalid-input', `granularity 必须是 ${STATS_GRANULARITIES.join(' / ')} 之一`)
+      }
+      input.granularity = granularity
+    }
+    const groupId = optionalQuery(url, 'groupId')
+    if (groupId !== undefined) input.groupId = groupId
+    writeJson(res, 200, await runtime.read('stats.business', input))
+    return
+  }
+
+  if (path === STATS_IMPORT_ITEMS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const start = queryDate(url, 'start')
+    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+    const end = queryDate(url, 'end')
+    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const metric = requiredQuery(url, 'metric')
+    if (!STATS_IMPORT_METRICS.includes(metric as StatsImportMetric)) {
+      throw new HttpError(400, 'invalid-input', `metric 必须是 ${STATS_IMPORT_METRICS.join(' / ')} 之一`)
+    }
+    writeJson(res, 200, await runtime.read('stats.import.items', {
+      start,
+      end,
+      metric,
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', STATS_ITEM_PAGE, 1, STATS_ITEM_PAGE_MAX),
+    }))
+    return
+  }
+
+  if (path === STATS_CLASSIFICATION_ITEMS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const start = queryDate(url, 'start')
+    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+    const end = queryDate(url, 'end')
+    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const input: Record<string, string | number> = { start, end }
+    const kind = optionalQuery(url, 'kind')
+    if (kind !== undefined) {
+      if (!(STATS_CLASSIFICATION_KINDS as readonly string[]).includes(kind)) {
+        throw new HttpError(400, 'invalid-input', `kind 必须是 ${STATS_CLASSIFICATION_KINDS.join(' / ')} 之一`)
+      }
+      input.kind = kind
+    }
+    const action = optionalQuery(url, 'action')
+    if (action !== undefined) input.action = action
+    const state = optionalQuery(url, 'state')
+    if (state !== undefined) input.state = state
+    const stateAt = queryDate(url, 'stateAt')
+    if (stateAt !== undefined) input.stateAt = stateAt
+    input.offset = queryInteger(url, 'offset', 0, 0, 1_000_000)
+    input.limit = queryInteger(url, 'limit', STATS_ITEM_PAGE, 1, STATS_ITEM_PAGE_MAX)
+    writeJson(res, 200, await runtime.read('stats.classification.items', input))
+    return
+  }
+
+  if (path === STATS_OBSERVATION_ITEMS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const start = queryDate(url, 'start')
+    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+    const end = queryDate(url, 'end')
+    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const kind = requiredQuery(url, 'kind')
+    if (!STATS_OBSERVATION_KINDS.includes(kind as StatsObservationKind)) {
+      throw new HttpError(400, 'invalid-input', `kind 必须是 ${STATS_OBSERVATION_KINDS.join(' / ')} 之一`)
+    }
+    const input: Record<string, string | number> = {
+      start,
+      end,
+      kind,
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', STATS_ITEM_PAGE, 1, STATS_ITEM_PAGE_MAX),
+    }
+    const groupId = optionalQuery(url, 'groupId')
+    if (groupId !== undefined) input.groupId = groupId
+    writeJson(res, 200, await runtime.read('stats.observation.items', input))
     return
   }
 

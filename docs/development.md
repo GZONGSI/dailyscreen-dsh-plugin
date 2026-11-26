@@ -9,13 +9,13 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.16`（后续工单 03 最终审核修复），97 文件，SHA-256 `C5FFBC689FA25310E3FE12D1F1FCB1DA7C9E9CCD9736BF45A89B6DC9067100D7`。历次包的验收结果按对应工单查阅。 |
-| 测试 | 273 项 Node、490 项 Python，含工单 03 的异步受理和终态回执、重启后请求身份、按日历覆盖及补评、复盘固定结果、组内星标和 Agent 授权。 |
+| 插件包 | `0.8.0-native.18`（后续工单 04 业务统计），101 文件，SHA-256 `4D1F97FD99A318C351E307625BA9466ECD5D54885757992976A555456776DE02`。历次包的验收结果按对应工单查阅。 |
+| 测试 | 295 项 Node、509 项 Python，含工单 03 的异步受理和终态回执、按日历覆盖及补评、复盘固定结果、组内星标和 Agent 授权，以及工单 04 的日周月统计、期末状态回放、真实问财样本回放与图表接线。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
-本指南中有关交付草稿、固定输入和结构化成果的说明适用于首轮包。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、业务统计、普通成果替代链路及 Research 退役由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其后续工单跟踪。
+本指南中有关交付草稿、固定输入和结构化成果的说明适用于首轮包。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、组内星标与周期复盘见[后续工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md)，导入、归类与观察组的日周月业务统计见[后续工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md)；Research 退役仍由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其后续工单跟踪。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
@@ -283,6 +283,16 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 - **2026-11-27 最终审核修复**：schema v21 把手动评估的 `requestId` 和请求摘要保存到受理记录，重启后仍按原身份核对。Agent 工具受理时返回 `receipt:null`，未知传输结果按原请求查终态回执并核对命令和会话。工作台等到该回执才展示本次评估结果。行情覆盖保留已缓存月份的交易日，其余月份才以已提交日线补充日期，日历修正也计入复评签名。验证和剩余验收项见[工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md#2026-11-27-最终审核修复)。
 
+## 业务统计（后续工单 04，2026-11-27）
+
+监控页新增「业务统计」页签；导入、归类与观察组共用日期范围，按北京时间自然日、周一至周日和自然月分桶。周期复盘的「查看同期业务统计」把同一日期范围带入统计。
+
+- **读取入口**：Core 新增只读 `stats.business` 与三类明细 `stats.import.items` / `stats.classification.items` / `stats.observation.items`；HTTP 路由 `GET /dailyscreen/api/stats/business|import/items|classification/items|observation/items`。`stats.business` 必填 `start`/`end`（最多 400 天）与 `granularity=day|week|month`，观察组可按 `groupId` 只看一组；明细与汇总使用同一日期范围与分桶口径，`offset`/`limit` 上限 200。
+- **口径**：导入用已保存的 `import_date` 与成功发布批次，分别统计发布批次、去重证券、按日入选、首次入选（全局最早入选日落在该期）、跨日再次入选、区间内多次入选、来源行（同一证券同日每个来源各一行）、批次内重复行与同日多来源证券；周/月桶按周期重新去重，不把日桶相加，范围只覆盖部分周/月时返回实际起止日并标 `partial`。归类按 `candidate_history.acted_at` 的北京日期统计成功动作与涉及证券（含周末），`reopened` 单列为重新入队；期末状态按候选首次入队（初始待归类）与处理记录回放到该桶实际截止日，清理等未列动作归入 `other`。观察组新增 schema v22 `observation_membership_events`：`observation.observe/skip/leave`、`observation.membership.save` 与 `observation.group.delete` 在关系写入的同一事务追加加入/移出事件（含组名快照），迁移回填现有关系的加入时间；统计按事件回放各期期末成员，全体观察组按证券去重，跨组移动用「期末仍在观察范围但组集合变化」判断，删除组保留当时组名并显示 `deleted`。早于覆盖起点的期末状态/成员返回 `null`，`coverage.note` 说明缺口。
+- **工作台**：`src/client/business-stats.tsx` 提供导入/归类/观察组三个视图、日期范围与日周月切换、时点选择；折线看期末走势与每期去重证券，分组柱比较各期动作量，饼图看状态分布或各组期末占比。点汇总数字打开批次、证券或动作明细，点柱、线、饼按对应周期区间打开明细；图表使用 ECharts（`stats-charts.tsx` + `stats-options.ts`，按需注册折线/柱状/饼图与 Canvas 渲染器，颜色从宿主主题解析，无 DOM 时回退），没有新增图表运行时依赖到 Python 侧。
+- **验证入口**：`python/tests/test_business_statistics.py`（分桶、周末、部分周月、期末回放、跨组移动、删组、覆盖未知、明细与汇总一致、参数校验）、`python/tests/test_business_statistics_sample.py`（真实问财 CSV 同日两个来源 + 真实 XLSX 跨日再次导入、同请求重放、周末动作、改组删组、重启后同身份读回）、`tests/statistics-routes.test.ts`（四条只读路由参数与透传）、`tests/stats-options.test.ts`（ECharts option 映射与空数据）、`tests/workbench-render.test.ts`（统计汇总、点数字读明细、切周重新读取）。真实样本回放证据：`.local/acceptance/04/business-stats-real-sample-*.json`（9 月 10 日 84 行去重 42、识别 41；9 月 11 日 38 只；区间 77 只、2 只跨日再次入选、来源 120 行、重复行 84 行、同日多来源 41 只）。
+- **验收**：隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 在监控页点击「业务统计」、切周、点数字看批次明细并确认折线/柱状/饼图真实渲染；`.local/verify-host-04-round1.log`（`0.8.0-native.17`）全通过，`.local/verify-host-04-final18c.log`（`0.8.0-native.18`）的业务统计断言在启用态与重新启用态均通过，只有“重新启用”阶段既有工单 01 原生 turn 等待超时（与工单 03 记录的同类时序问题一致）。官方 Electron 窗口内的业务统计点击与 05 的复盘同范围组合仍待补。
+
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
 以下记录现行包的首轮 Research 行为，供维护与迁移核对。首轮证据范围见 [ADR 0001](adr/0001-input-and-report-evidence.md)。后续普通成果与 Research 退役见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
@@ -305,7 +315,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - `pnpm run typecheck`、`pnpm test`（249 项）、`python -m unittest discover -s python/tests`（422 项）通过。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。

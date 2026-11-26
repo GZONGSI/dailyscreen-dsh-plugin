@@ -351,6 +351,13 @@ class StorageTest(unittest.TestCase):
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
         connection.execute("INSERT INTO schema_meta (version) VALUES (12)")
+        # v12 的实际库一定已有 v9 的观察组与关系表；统计迁移回填会读它们。
+        connection.execute(
+            "CREATE TABLE observation_groups ("
+            " group_id TEXT PRIMARY KEY, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0,"
+            " revision INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '',"
+            " updated_at TEXT NOT NULL DEFAULT '')"
+        )
         connection.execute(
             "CREATE TABLE observation_memberships ("
             " security_id TEXT NOT NULL, group_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '',"
@@ -489,6 +496,37 @@ class StorageTest(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError) as caught:
             storage.migrate()
         self.assertIn("duplicate column name", str(caught.exception))
+
+    def test_v22_backfills_membership_events_once(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute(
+                "INSERT INTO observation_groups (group_id, name, is_default, revision)"
+                " VALUES ('group-old', '旧组', 0, 0)"
+            )
+            conn.execute(
+                "INSERT INTO observation_memberships (security_id, group_id, created_at)"
+                " VALUES ('000001.SZ', 'group-old', '2026-11-16T01:00:00.000Z')"
+            )
+            conn.execute("DELETE FROM observation_membership_events")
+            conn.execute("UPDATE schema_meta SET version = 21")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        rows = storage.connection.execute(
+            "SELECT group_id, group_name, security_id, event, reason, acted_at"
+            " FROM observation_membership_events ORDER BY id"
+        ).fetchall()
+        self.assertEqual(
+            [tuple(row) for row in rows],
+            [("group-old", "旧组", "000001.SZ", "join", "legacy", "2026-11-16T01:00:00.000Z")],
+        )
+        # 回退版本号重放迁移时不重复插入已有的旧关系加入事件。
+        with storage.transaction() as conn:
+            conn.execute("UPDATE schema_meta SET version = 21")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        count = storage.connection.execute(
+            "SELECT COUNT(*) AS total FROM observation_membership_events"
+        ).fetchone()["total"]
+        self.assertEqual(count, 1)
 
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)

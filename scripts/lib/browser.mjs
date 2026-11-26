@@ -2603,6 +2603,64 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         assert(run?.finishedAt != null && ['success', 'up-to-date'].includes(run.status),
           `${label}：监控状态读回新结算的手工轮次（${run?.runId ?? '未找到'} / ${run?.status ?? '—'}）`)
       }
+
+      // 工单 04：业务统计在真实页面读取、切换日周月、点数字打开明细，并确认三类图表真的画出来。
+      const statsOpened = await clickButton('业务统计')
+      assert(statsOpened === 'clicked', `${label}：监控页「业务统计」页签可点击`)
+      const statsReady = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        if (panel === null) return false
+        const text = panel.innerText
+        return text.includes('发布批次') && text.includes('分桶：') && !text.includes('正在读取业务统计')
+      })()`), 30_000)
+      assert(statsReady === true, `${label}：业务统计读取汇总、覆盖与导入数字`)
+      const chartCount = await evaluate(
+        `document.querySelectorAll('[aria-label="业务统计"] .ds-stats-charts canvas').length`,
+      )
+      assert(chartCount >= 2, `${label}：折线与柱状图在真实页面完成渲染（canvas ${chartCount}）`)
+      const weekly = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])].find((el) => el.innerText.trim() === '周')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(weekly === 'clicked', `${label}：业务统计可切换到周`)
+      const weekShown = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        return panel !== null && /分桶：\\d+ 个/.test(panel.innerText)
+          && /当前范围包含 \\d+ 个部分周期/.test(panel.innerText)
+      })()`), 30_000)
+      assert(weekShown === true, `${label}：按周统计并注明范围只覆盖部分周`)
+      const metric = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').includes('发布批次'))
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(metric === 'clicked', `${label}：导入汇总数字可点开构成`)
+      const detailShown = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="统计明细"]')
+        return panel !== null && panel.innerText.includes('导入日') && panel.innerText.includes('批次')
+      })()`), 30_000)
+      assert(detailShown === true, `${label}：点数字按同一范围打开批次明细`)
+      const observationDomain = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])].find((el) => el.innerText.trim() === '观察组')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(observationDomain === 'clicked', `${label}：业务统计可切换到观察组`)
+      const pieShown = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        return panel !== null && panel.innerText.includes('各组期末与动作')
+          && panel.innerText.includes('期末观察证券（去重）')
+          && panel.querySelectorAll('.ds-stats-charts canvas').length >= 1
+      })()`), 30_000)
+      assert(pieShown === true, `${label}：观察组期末占比饼图与期末数量在真实页面渲染`)
     }
 
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)

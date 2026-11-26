@@ -200,6 +200,46 @@ class ProtocolParityTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn(command, protocol.COMMANDS)
 
+    def test_statistics_reads_are_registered_without_duplicates(self) -> None:
+        # 工单 04 的四条只读统计路由都经 `runtime.read` 进 Core；漏登记会变成
+        # unknown-read-kind，重复登记则说明 READ_KINDS 已失去唯一性。
+        for kind in (
+            "stats.business",
+            "stats.import.items",
+            "stats.classification.items",
+            "stats.observation.items",
+        ):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, protocol.READ_KINDS)
+        self.assertEqual(len(set(protocol.READ_KINDS)), len(protocol.READ_KINDS))
+
+    def test_statistics_enums_and_limits_match_between_host_and_core(self) -> None:
+        from dailyscreen_plugin.statistics import models as stats_models
+
+        source = read(ROOT / "src" / "contracts" / "statistics.ts")
+
+        def ts_array_const(name: str) -> tuple[str, ...]:
+            match = re.search(rf"export const {name} = \[([^\]]+)\]", source)
+            assert match is not None, f"找不到 export const {name}"
+            return tuple(re.findall(r"'([a-z_-]+)'", match.group(1)))
+
+        for name, expected in (
+            ("STATS_GRANULARITIES", stats_models.GRANULARITIES),
+            ("STATS_IMPORT_METRICS", stats_models.IMPORT_METRICS),
+            ("STATS_CLASSIFICATION_ACTIONS", stats_models.CLASSIFICATION_ACTIONS),
+            ("STATS_STATE_KEYS", stats_models.STATE_KEYS_WITH_OTHER),
+            ("STATS_OBSERVATION_KINDS", stats_models.OBSERVATION_KINDS),
+            ("STATS_CLASSIFICATION_KINDS", stats_models.CLASSIFICATION_KINDS),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(ts_array_const(name), tuple(expected))
+        for name, expected in (
+            ("STATS_ITEM_PAGE", stats_models.DEFAULT_PAGE),
+            ("STATS_ITEM_PAGE_MAX", stats_models.MAX_PAGE),
+            ("STATS_MAX_RANGE_DAYS", stats_models.MAX_RANGE_DAYS),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(ts_number_const(source, name), expected)
 
 
 if __name__ == "__main__":
