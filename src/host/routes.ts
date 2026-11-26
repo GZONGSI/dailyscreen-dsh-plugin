@@ -38,6 +38,16 @@ const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
+const MONITORING_STATUS_PATH = `${API_PREFIX}/monitoring/status`
+const MONITORING_HITS_PATH = `${API_PREFIX}/monitoring/hits`
+const MONITORING_HIT_PATH = `${API_PREFIX}/monitoring/hit`
+const MONITORING_RULES_PATH = `${API_PREFIX}/monitoring/rules`
+const MONITORING_REVIEWS_PATH = `${API_PREFIX}/monitoring/reviews`
+const MONITORING_REVIEW_PATH = `${API_PREFIX}/monitoring/review`
+const MONITORING_RUN_PATH = `${API_PREFIX}/monitoring/run`
+const MONITORING_RULE_UPDATE_PATH = `${API_PREFIX}/monitoring/rule/update`
+const MONITORING_REVIEW_SAVE_PATH = `${API_PREFIX}/monitoring/review/save`
+const MONITORING_HIT_VIEW_PATH = `${API_PREFIX}/monitoring/hit/view`
 const COLLABORATION_OVERVIEW_PATH = `${API_PREFIX}/collaboration/overview`
 const COLLABORATION_SESSION_PATH = `${API_PREFIX}/collaboration/session`
 const COLLABORATION_SESSIONS_PATH = `${API_PREFIX}/collaboration/sessions`
@@ -67,6 +77,14 @@ export const WENCAI_ASSISTANT_EXTRACT_PATH = `${WENCAI_ASSISTANT_PATH}/extract.j
 
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
+
+/** 监控提示列表的单页默认值与上限；与 Core 的读取钳位一致。 */
+const MONITORING_HIT_PAGE = 50
+const MONITORING_HIT_PAGE_MAX = 200
+
+/** 周期复盘列表的单页默认值与上限；与 Core 的 `REVIEWS_PAGE` / `MAX_REVIEWS_PAGE` 一致。 */
+const MONITORING_REVIEW_PAGE = 20
+const MONITORING_REVIEW_PAGE_MAX = 100
 
 type ConnectionGuard = (req: IncomingMessage) => 401 | 403 | 503 | undefined
 
@@ -393,6 +411,105 @@ async function dispatch(
     return
   }
 
+  if (path === MONITORING_STATUS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('monitoring.status'))
+    return
+  }
+
+  if (path === MONITORING_HITS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input: Record<string, string | number | boolean> = {
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', MONITORING_HIT_PAGE, 1, MONITORING_HIT_PAGE_MAX),
+    }
+    const date = queryDate(url, 'date')
+    if (date !== undefined) input.date = date
+    const ruleKey = optionalQuery(url, 'ruleKey')
+    if (ruleKey !== undefined) input.ruleKey = ruleKey
+    const securityId = optionalQuery(url, 'securityId')
+    if (securityId !== undefined) input.securityId = securityId
+    const groupId = optionalQuery(url, 'groupId')
+    if (groupId !== undefined) input.groupId = groupId
+    const includeViewed = optionalBoolean(url, 'includeViewed')
+    if (includeViewed !== undefined) input.includeViewed = includeViewed
+    writeJson(res, 200, await runtime.read('monitoring.hits', input))
+    return
+  }
+
+  if (path === MONITORING_HIT_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const date = queryDate(url, 'date')
+    if (date === undefined) {
+      throw new HttpError(400, 'invalid-input', '缺少 date 查询参数（YYYY-MM-DD）')
+    }
+    const subjectKind = requiredQuery(url, 'subjectKind')
+    if (subjectKind !== 'security' && subjectKind !== 'group') {
+      throw new HttpError(400, 'invalid-input', 'subjectKind 必须是 security 或 group')
+    }
+    writeJson(res, 200, await runtime.read('monitoring.hit', {
+      date,
+      subjectKind,
+      subjectId: requiredQuery(url, 'subjectId'),
+    }))
+    return
+  }
+
+  if (path === MONITORING_RULES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('monitoring.rules'))
+    return
+  }
+
+  if (path === MONITORING_REVIEWS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('monitoring.reviews', {
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', MONITORING_REVIEW_PAGE, 1, MONITORING_REVIEW_PAGE_MAX),
+    }))
+    return
+  }
+
+  if (path === MONITORING_REVIEW_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('monitoring.review', {
+      reviewId: requiredQuery(url, 'reviewId'),
+    }))
+    return
+  }
+
+  if (path === MONITORING_RUN_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = readCommandBody(await readJsonBody(req), 'monitoring.run')
+    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
+  if (path === MONITORING_RULE_UPDATE_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = readCommandBody(await readJsonBody(req), 'monitoring.rule.update')
+    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
+  if (path === MONITORING_REVIEW_SAVE_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = readCommandBody(await readJsonBody(req), 'monitoring.review.save')
+    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
+  if (path === MONITORING_HIT_VIEW_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = readCommandBody(await readJsonBody(req), 'monitoring.hit.view')
+    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    return
+  }
+
   if (path === COLLABORATION_OVERVIEW_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     writeJson(res, 200, await requireCollaboration(collaboration).overview())
@@ -555,7 +672,7 @@ async function dispatch(
   if (path === RESEARCH_CAPTURE_PATH) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
-    const body = readResearchCommandBody(await readJsonBody(req), 'research.capture')
+    const body = readCommandBody(await readJsonBody(req), 'research.capture')
     writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
     return
   }
@@ -563,7 +680,7 @@ async function dispatch(
   if (path === RESEARCH_FOLLOWUP_PATH) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
-    const body = readResearchCommandBody(await readJsonBody(req), 'research.followup')
+    const body = readCommandBody(await readJsonBody(req), 'research.followup')
     writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
     return
   }
@@ -699,6 +816,22 @@ function requiredQuery(url: URL, name: string): string {
   return value
 }
 
+/** 可选查询参数：缺省或全空白返回 undefined，由 Core 使用自己的默认值。 */
+function optionalQuery(url: URL, name: string): string | undefined {
+  const value = (url.searchParams.get(name) ?? '').trim()
+  return value === '' ? undefined : value
+}
+
+/** 可选布尔查询参数：只接受 `true` / `false`，其余值直接 400。 */
+function optionalBoolean(url: URL, name: string): boolean | undefined {
+  const raw = url.searchParams.get(name)
+  if (raw === null || raw === '') return undefined
+  if (raw !== 'true' && raw !== 'false') {
+    throw new HttpError(400, 'invalid-input', `${name} 必须是 true 或 false`)
+  }
+  return raw === 'true'
+}
+
 /** 必填正整数版本号（成果版本从 1 开始）。 */
 function requiredVersion(url: URL): number {
   const version = queryInteger(url, 'version', 0, 1, 100_000)
@@ -707,10 +840,10 @@ function requiredVersion(url: URL): number {
 }
 
 /**
- * 研究写请求体：`{ requestId, ...input }`。requestId 由浏览器持有并在重试时沿用；
+ * 领域写请求体：`{ requestId, ...input }`。requestId 由浏览器持有并在重试时沿用；
  * 服务端不代造身份，避免「已发布但响应丢失」被登记成第二次写入。
  */
-function readResearchCommandBody(
+function readCommandBody(
   body: unknown,
   name: string,
 ): { requestId: string; command: Command } {

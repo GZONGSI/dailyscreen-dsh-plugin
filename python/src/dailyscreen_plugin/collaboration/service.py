@@ -92,9 +92,11 @@ HUMAN_WRITE_COMMANDS = frozenset(
         "observation.skip",
         "observation.leave",
         "observation.membership.save",
+        "observation.star.set",
         "note.create",
         "note.update",
         "note.delete",
+        "monitoring.rule.update",
     )
 )
 
@@ -117,9 +119,11 @@ _HUMAN_ACTIONS = {
     "observation.skip": "人工跳过候选",
     "observation.leave": "人工移出观察组",
     "observation.membership.save": "人工保存观察关系",
+    "observation.star.set": "人工设置组内星标",
     "note.create": "人工新建笔记",
     "note.update": "人工修改笔记",
     "note.delete": "人工删除笔记",
+    "monitoring.rule.update": "人工调整监控规则",
 }
 
 
@@ -648,6 +652,55 @@ class CollaborationService:
 
     # --- 在途写入 ---
 
+    def check_agent_scope(
+        self,
+        *,
+        actor_kind: str,
+        session_id: str | None,
+        input_id: str | None,
+        security_id: str | None = None,
+        group_id: str | None = None,
+        monitoring: bool = False,
+    ) -> None:
+        """Core 对 Agent 命令的独立授权核验：人工调用直接放行。
+
+        Host 在调用领域工具前已经执行 `write.begin`；这里再做一次 Core 侧核验，
+        防止绕过 Host 的直接调用：会话必须已关联、输入依据固定、对象在范围内，
+        规则管理还要求单独授予的 `monitoring` 范围。
+        """
+        if actor_kind != "agent":
+            return
+        if not session_id or not input_id:
+            raise DomainError(
+                protocol.ERR_OUT_OF_SCOPE,
+                "Agent 写入需要固定的会话与输入依据；请从工作台委派后再操作",
+            )
+        with self._storage.transaction(read_only=True) as conn:
+            session = store.session_row(conn, session_id)
+            if session is None:
+                raise DomainError(
+                    protocol.ERR_SESSION_NOT_LINKED,
+                    f"会话尚未关联 DailyScreen：{session_id}",
+                )
+            scope = self._write_scope(conn, session, input_id)
+        if monitoring and scope.get("kind") != "monitoring":
+            raise DomainError(
+                protocol.ERR_OUT_OF_SCOPE,
+                "规则管理需要单独授予的 monitoring 范围；本次输入没有该授权",
+            )
+        allowed = {item["securityId"] for item in scope.get("securities", [])}
+        if security_id is not None and security_id not in allowed:
+            raise DomainError(
+                protocol.ERR_OUT_OF_SCOPE,
+                f"证券 {security_id} 不在本次输入固定的范围内",
+            )
+        delegated_group = scope.get("groupId")
+        if group_id is not None and delegated_group not in (None, group_id):
+            raise DomainError(
+                protocol.ERR_OUT_OF_SCOPE,
+                f"目标观察组 {group_id} 不在本次委派范围（{delegated_group}）内",
+            )
+
     def begin_write(
         self,
         request_id: str,
@@ -688,6 +741,21 @@ class CollaborationService:
             scope = self._write_scope(conn, session, input_id)
             allowed = {item["securityId"] for item in scope["securities"]}
             for entry in objects:
+                if entry["kind"] == "monitoring-rule":
+                    if scope.get("kind") != "monitoring":
+                        raise DomainError(
+                            protocol.ERR_OUT_OF_SCOPE,
+                            "规则管理需要单独授予的 monitoring 范围；本次输入没有该授权",
+                        )
+                    continue
+                if entry["kind"] == "observation-group":
+                    delegated_group = scope.get("groupId")
+                    if delegated_group is not None and delegated_group != entry["id"]:
+                        raise DomainError(
+                            protocol.ERR_OUT_OF_SCOPE,
+                            f"目标观察组 {entry['id']} 不在本次委派范围（{delegated_group}）内",
+                        )
+                    continue
                 security_id = self._object_security_id(conn, entry)
                 if security_id not in allowed:
                     raise DomainError(
@@ -1277,6 +1345,23 @@ class CollaborationService:
             note = note_store.get(conn, note_id) if isinstance(note_id, str) else None
             if note is not None:
                 refreshed["expectedRevision"] = note["revision"]
+        elif command == "observation.star.set":
+            group_id = refreshed.get("groupId")
+            group = (
+                observation_store.group(conn, group_id)
+                if isinstance(group_id, str)
+                else None
+            )
+            if group is not None:
+                refreshed["expectedRevision"] = group["revision"]
+        elif command == "monitoring.rule.update":
+            rule_key = refreshed.get("ruleKey")
+            if isinstance(rule_key, str):
+                from ..monitoring import store as monitoring_store
+
+                current = monitoring_store.rule(conn, rule_key)
+                if current is not None:
+                    refreshed["expectedVersion"] = current["version"]
         return refreshed
 
     @staticmethod
@@ -1535,10 +1620,20 @@ class CollaborationService:
             if isinstance(candidate_id, str) and candidate_id.strip():
                 return [{"kind": "candidate", "id": candidate_id.strip()}], False
             return [], False
-        if command in ("observation.membership.save", "note.create"):
+        if command in ("observation.membership.save", "note.create", "observation.star.set"):
             security_id = payload.get("securityId")
             if isinstance(security_id, str) and security_id.strip():
-                return [{"kind": "security", "id": security_id.strip()}], False
+                objects = [{"kind": "security", "id": security_id.strip()}]
+                if command == "observation.star.set":
+                    group_id = payload.get("groupId")
+                    if isinstance(group_id, str) and group_id.strip():
+                        objects.append({"kind": "observation-group", "id": group_id.strip()})
+                return objects, False
+            return [], False
+        if command == "monitoring.rule.update":
+            rule_key = payload.get("ruleKey")
+            if isinstance(rule_key, str) and rule_key.strip():
+                return [{"kind": "monitoring-rule", "id": rule_key.strip()}], False
             return [], False
         if command in ("note.update", "note.delete"):
             note_id = payload.get("noteId")

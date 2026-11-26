@@ -155,6 +155,16 @@ export interface ReferenceTarget {
   label: string
 }
 
+/**
+ * 监控提示的原生引用条件（工单 03）：固定评估日、命中的规则与结果 ID。
+ * 字段名与 Python `normalize_filters` 的 `monitoring` 逐项一致；发送时由 Host 序列化。
+ */
+export interface MonitoringReferenceFilter {
+  targetDate: string
+  ruleKeys: string[]
+  evaluationIds: string[]
+}
+
 const ReferenceContext = React.createContext<ReferenceAttachment | null>(null)
 
 /** 在工作台壳里提供当前会话与输入动作；独立主区传 null 会话。 */
@@ -223,7 +233,7 @@ export async function attachReference(
   return { kind: 'inserted', reference: { refId: fixed.reference.refId, label: fixed.reference.label } }
 }
 
-/** 从证券详情构造引用对象；个股详情是工单 01 的唯一来源。 */
+/** 从证券详情构造引用对象；个股详情、监控提示与列表来源共用。 */
 export function securityReferenceTarget(input: {
   securityId: string
   code: string
@@ -231,8 +241,13 @@ export function securityReferenceTarget(input: {
   source: PageReferenceSource
   filters?: ScopeFilters | null
   groupId?: string | null
+  /** 监控提示的评估条件；提供时并入 `conditions.filters.monitoring`。 */
+  monitoring?: MonitoringReferenceFilter | null
 }): ReferenceTarget {
   const suffix = input.code === '' ? input.securityId : input.code
+  const filters: ScopeFilters | null = input.monitoring === undefined || input.monitoring === null
+    ? input.filters ?? null
+    : { ...(input.filters ?? {}), monitoring: input.monitoring }
   return {
     object: {
       kind: 'security',
@@ -242,7 +257,7 @@ export function securityReferenceTarget(input: {
     },
     conditions: {
       source: input.source,
-      filters: input.filters ?? null,
+      filters,
       groupId: input.groupId ?? null,
     },
     label: `${input.name} ${suffix}`.trim(),
@@ -260,6 +275,8 @@ export function AttachReferenceButton(props: {
   source: PageReferenceSource
   filters?: ScopeFilters | null
   groupId?: string | null
+  /** 监控提示的评估条件；透传到引用条件。 */
+  monitoring?: MonitoringReferenceFilter | null
 }): React.ReactElement | null {
   const attachment = useReferenceAttachment()
   const [busy, setBusy] = React.useState(false)
@@ -298,6 +315,11 @@ export function AttachReferenceButton(props: {
         {busy ? '正在附上引用…' : '附上引用'}
       </button>
       {inserted === null ? null : <span style={note}>已插入引用「{inserted}」，可在输入框删除。</span>}
+      {props.monitoring == null ? null : (
+        <span style={note}>
+          引用固定 {props.monitoring.targetDate} 的监控依据（规则 {props.monitoring.ruleKeys.join('、') || '—'}，结果 {props.monitoring.evaluationIds.length} 条）。
+        </span>
+      )}
       {error === null ? null : <span role="alert" style={{ ...note, color: 'var(--ds-error)' }}>{error}</span>}
       {available ? null : <span style={note}>独立主区没有会话输入；请从会话右栏打开工作台再附引用。</span>}
     </span>

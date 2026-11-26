@@ -64,7 +64,11 @@ export interface PageObjectRef {
 }
 
 /** 引用插入时的来源页面，只作依据，不参与范围判定。 */
-export type PageReferenceSource = 'security-detail' | 'candidate-list' | 'observation-list'
+export type PageReferenceSource =
+  | 'security-detail'
+  | 'candidate-list'
+  | 'observation-list'
+  | 'monitoring-hits'
 
 /** 插入时固定的对象与条件：之后页面筛选变化不改变这条引用。 */
 export interface PageReferenceConditions {
@@ -168,7 +172,7 @@ export interface ContextRefView {
 }
 
 /** 一条输入固定的范围种类。 */
-export type ScopeKind = 'security' | 'securities' | 'observation-group'
+export type ScopeKind = 'security' | 'securities' | 'observation-group' | 'monitoring'
 
 /** 交付范围内的一只证券；身份含交易所，代码保留前导零。 */
 export interface ScopeSecurity {
@@ -191,6 +195,14 @@ export interface ScopeFilters {
   observation?: string | null
   /** 候选队列的结果筛选（暂不关注/已清理）；工作台已应用时一并固定，不参与范围判定。 */
   result?: string | null
+  /**
+   * 监控提示的筛选条件（工单 03，来源 `monitoring-hits`）。
+   *
+   * 字段名与 Python `normalize_filters` 逐项一致：`targetDate` 是 `YYYY-MM-DD`，
+   * `ruleKeys`/`evaluationIds` 去重后保留；数量上限（ruleKeys ≤ 10、
+   * evaluationIds ≤ 20）与格式校验由 Core 负责，TS 只描述形状。
+   */
+  monitoring?: { targetDate: string; ruleKeys: string[]; evaluationIds: string[] }
 }
 
 /** 交付/输入采用的固定范围。`securities` 是判定依据，其他字段只解释来源。 */
@@ -642,13 +654,48 @@ export interface ScopeView {
   hold: SessionHold
 }
 
-/** `dailyscreen_decide` 的参数：归类与观察共用一组动作。 */
+/** `dailyscreen_decide` 的参数：归类、观察与组内星标共用一组动作。 */
 export interface DailyscreenDecideArgs {
-  action: 'later' | 'dismiss' | 'reclassify' | 'cleanup' | 'observe' | 'skip' | 'leave'
+  action:
+    | 'later'
+    | 'dismiss'
+    | 'reclassify'
+    | 'cleanup'
+    | 'observe'
+    | 'skip'
+    | 'leave'
+    | 'star'
   items?: Array<{ candidateId: string; expectedRevision: number | string }>
   groupIds?: string[]
   expectedGroups?: Array<{ groupId: string; revision: number | string }>
+  /** action=star：目标组、证券、目标星标、可选理由与读到的组版本。 */
+  groupId?: string
+  securityId?: string
+  starred?: boolean
+  reason?: string | null
+  expectedRevision?: number | string
   /** 同身份重试与回执查询；缺省由 Host 生成并在返回里回显。 */
+  requestId?: string
+}
+
+/**
+ * `dailyscreen_monitor` 的参数（工单 03）：监控事实读取、按需评估、规则调整。
+ *
+ * 调整规则会生成新版本；只有本次输入被单独授予 `monitoring` 范围时才能提交。
+ */
+export interface DailyscreenMonitorArgs {
+  action: 'status' | 'hits' | 'hit' | 'rules' | 'run' | 'rule.update'
+  date?: string
+  ruleKey?: string
+  securityId?: string
+  groupId?: string
+  subjectKind?: 'security' | 'group'
+  subjectId?: string
+  ruleKeys?: string[]
+  params?: Record<string, unknown>
+  enabled?: boolean
+  expectedVersion?: number
+  note?: string
   requestId?: string
 }
 
@@ -757,6 +804,7 @@ export type CollaborationErrorCode =
 function scopeKindText(scope: CollaborationScope): string {
   if (scope.kind === 'security') return '个股详情'
   if (scope.kind === 'observation-group') return '观察组'
+  if (scope.kind === 'monitoring') return '监控规则管理'
   return '候选/观察列表'
 }
 

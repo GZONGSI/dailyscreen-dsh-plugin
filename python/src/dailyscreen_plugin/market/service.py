@@ -125,6 +125,8 @@ class MarketService:
         self._shutdown = threading.Event()
         self._scheduler: MarketScheduler | None = None
         self._startup_done = False
+        #: 行情发布完成后的监听器；监控用它检查到期或待补周期，不改变 Market 结果。
+        self.update_listener = None
         # 构造期只做一次收尾，也用独立连接；后台线程与请求线程从不共用事务连接。
         conn = self._connect()
         try:
@@ -141,6 +143,23 @@ class MarketService:
         if self.auto_enabled and self._scheduler is None:
             self._scheduler = MarketScheduler(self, self._clock, interval=self._auto_interval)
             self._scheduler.start()
+
+    def set_update_listener(self, listener) -> None:
+        """注册行情发布完成后的回调（监控到期检查）；失败不影响 Market。"""
+        self.update_listener = listener
+
+    def _notify_update_listener(self) -> None:
+        listener = self.update_listener
+        if listener is None:
+            return
+        try:
+            listener()
+        except Exception as exc:
+            print(
+                f"[dailyscreen-core] 行情发布后的监听器失败：{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def close(self) -> None:
         self._shutdown.set()
@@ -640,6 +659,108 @@ class MarketService:
                 reasons.append(item)
         result["reasons"] = reasons
         return result
+
+    def read_monitoring_bars(
+        self,
+        security_ids: list[str],
+        *,
+        start: date,
+        end: date,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict[str, Any]:
+        """监控专用只读行情视图：一次读取事务内取出已提交日线，再在事务外复权。
+
+        与工作台图表/统计共用同一份原始日线、因子、交易日历与覆盖判定；不做任何
+        网络采集或写入。`conn` 供监控后台线程传入自己的连接，避免与请求处理共用
+        同一条 SQLite 连接。返回按证券分组的规范前复权日线、实际首末日与序列版本，
+        监控规则在读取事务结束后自行计算。
+        """
+        ids = list(dict.fromkeys(security_ids))
+        with self._monitoring_read(conn) as reader:
+            heads = {security_id: store.series_head(reader, security_id) for security_id in ids}
+            raw = {
+                security_id: store.raw_bars(reader, security_id, start=start, end=end)
+                for security_id in ids
+            }
+            factors = {security_id: store.factors(reader, security_id) for security_id in ids}
+            trade_days = store.trade_dates(reader)
+            suspensions = tuple(store.suspension_history(reader))
+            target, target_source, calendar_available = resolve_target(
+                self._clock(), trade_days, store.calendar_months(reader)
+            )
+        suspension_by_security: dict[str, list[Suspension]] = {}
+        for item in suspensions:
+            suspension_by_security.setdefault(item.security_id, []).append(item)
+        securities: dict[str, Any] = {}
+        for security_id in ids:
+            head = heads[security_id]
+            suspended = any(
+                item.start_date <= end and (item.end_date is None or item.end_date >= start)
+                for item in suspension_by_security.get(security_id, [])
+            )
+            if head is None:
+                securities[security_id] = {
+                    "securityId": security_id,
+                    "available": False,
+                    "reason": "行情暂未取得；监控无法评估该证券。",
+                    "bars": [],
+                    "firstDate": None,
+                    "latestDate": None,
+                    "seriesVersion": None,
+                    "source": None,
+                    "suspended": suspended,
+                    "adjust": models.ADJUST_QFQ,
+                    "adjustLabel": models.ADJUST_LABEL,
+                }
+                continue
+            try:
+                bars = build_qfq(
+                    raw[security_id],
+                    factors[security_id],
+                    anchor_date=date.fromisoformat(head["latestDate"]),
+                )
+                reason = None if bars else "所选范围内没有已保存的行情。"
+            except MarketDataError as exc:
+                bars = []
+                reason = f"已保存行情无法按前复权口径读取：{exc}"
+            securities[security_id] = {
+                "securityId": security_id,
+                "available": bool(bars),
+                "reason": reason,
+                "bars": bars,
+                "firstDate": head["firstDate"],
+                "latestDate": head["latestDate"],
+                "seriesVersion": head["seriesVersion"],
+                "source": head["source"],
+                "suspended": suspended,
+                "adjust": models.ADJUST_QFQ,
+                "adjustLabel": models.ADJUST_LABEL,
+            }
+        return {
+            "targetTradeDate": target.isoformat(),
+            "targetSource": target_source,
+            "calendarAvailable": calendar_available,
+            "requestedStart": start.isoformat(),
+            "requestedEnd": end.isoformat(),
+            "tradeDays": [day.isoformat() for day in trade_days],
+            "securities": securities,
+        }
+
+    @contextmanager
+    def _monitoring_read(self, conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
+        """监控读取事务：后台线程用自己的连接，主线程沿用 `_read()` 快照。"""
+        if conn is None:
+            with self._read() as reader:
+                yield reader
+            return
+        conn.execute("BEGIN")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     @staticmethod
     def _next_before(shown: list[Bar], period: str) -> str:
@@ -1535,6 +1656,9 @@ class MarketService:
             self._cancel_events.pop(run_id, None)
             conn.close()
             self._start_queued_run()
+            # 轮次结束（含失败/取消）都唤醒监控到期检查：扫描已提交行情与新签名，
+            # 由监控自己决定发布新评估还是读回已有结果。
+            self._notify_update_listener()
 
     def _start_queued_run(self) -> None:
         """一个更新通道。启动时和本轮结束后，领取最早受理的轮次。"""

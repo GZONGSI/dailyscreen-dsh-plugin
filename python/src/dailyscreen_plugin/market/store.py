@@ -29,6 +29,20 @@ def scope_ids(conn: sqlite3.Connection) -> list[str]:
     return [str(row[0]) for row in rows]
 
 
+def signature(conn: sqlite3.Connection) -> str:
+    """已提交行情的轻量事实版本：序列数、最大序列版本与最后发布时间。
+
+    监控用它判断「行情是否可能变化」：没有变化时不必重算同一评估身份的输入摘要；
+    逐股发布或补数都会推进其中至少一项。
+    """
+    row = conn.execute(
+        "select count(*) as n, coalesce(max(series_version), 0) as v,"
+        " coalesce(max(fetched_at), '') as fetched, coalesce(max(latest_date), '') as latest"
+        " from market_series"
+    ).fetchone()
+    return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}"
+
+
 def imported_ids_for_batches(conn: sqlite3.Connection, batch_ids: list[str]) -> list[str]:
     """本次发布真正新增的证券身份；用于发布后立即后台补取行情。"""
     wanted = [batch_id for batch_id in dict.fromkeys(batch_ids) if batch_id]

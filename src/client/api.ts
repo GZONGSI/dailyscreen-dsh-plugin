@@ -26,6 +26,7 @@ import {
   type MarketUpdateView,
   type NoteListResponse,
   type ObservationGroupsResponse,
+  type ObservationStarResult,
   type ObservationView,
   type ReceiptResponse,
   type RequestsResponse,
@@ -59,6 +60,18 @@ import {
   type PageReference,
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
+import {
+  type MonitorHitDetail,
+  type MonitorHitsView,
+  type MonitorHitViewResult,
+  type MonitorReviewSaveResult,
+  type MonitorReviewsView,
+  type MonitorReviewView,
+  type MonitorRuleUpdateResult,
+  type MonitorRulesView,
+  type MonitorRunResult,
+  type MonitorStatusView,
+} from '../contracts/monitoring.ts'
 import {
   ARTIFACT_LIST_PAGE,
   KNOWLEDGE_LIST_PAGE,
@@ -357,6 +370,189 @@ export async function fetchMarketUpdate(
     await request(`/market/update?${query.toString()}`),
     '/market/update',
   )
+}
+
+// --- 监控、提示与周期复盘（工单 03） --------------------------------------
+
+/** 监控运行态：已评估交易日、规则摘要、最近一轮与待补日期。 */
+export async function fetchMonitoringStatus(): Promise<MonitorStatusView> {
+  return readJson<MonitorStatusView>(await request('/monitoring/status'), '/monitoring/status')
+}
+
+/** 某评估日的合并提示；`date` 缺省时由 Core 取最近一个已评估交易日。 */
+export async function fetchMonitoringHits(
+  input: {
+    date?: string
+    ruleKey?: string
+    securityId?: string
+    groupId?: string
+    includeViewed?: boolean
+    offset?: number
+    limit?: number
+  } = {},
+): Promise<MonitorHitsView> {
+  const query = new URLSearchParams()
+  if (input.date !== undefined) query.set('date', input.date)
+  if (input.ruleKey !== undefined) query.set('ruleKey', input.ruleKey)
+  if (input.securityId !== undefined) query.set('securityId', input.securityId)
+  if (input.groupId !== undefined) query.set('groupId', input.groupId)
+  if (input.includeViewed !== undefined) query.set('includeViewed', String(input.includeViewed))
+  if (input.offset !== undefined) query.set('offset', String(input.offset))
+  if (input.limit !== undefined) query.set('limit', String(input.limit))
+  const suffix = query.toString() === '' ? '' : `?${query.toString()}`
+  return readJson<MonitorHitsView>(
+    await request(`/monitoring/hits${suffix}`),
+    '/monitoring/hits',
+  )
+}
+
+/** 一条提示的完整依据（行情覆盖、前次结果与被复盘引用情况）。 */
+export async function fetchMonitoringHit(
+  date: string,
+  subjectKind: 'security' | 'group',
+  subjectId: string,
+): Promise<MonitorHitDetail> {
+  const query = new URLSearchParams({ date, subjectKind, subjectId })
+  return readJson<MonitorHitDetail>(
+    await request(`/monitoring/hit?${query.toString()}`),
+    '/monitoring/hit',
+  )
+}
+
+/** 六条监控规则的最新版本。 */
+export async function fetchMonitoringRules(): Promise<MonitorRulesView> {
+  return readJson<MonitorRulesView>(await request('/monitoring/rules'), '/monitoring/rules')
+}
+
+/** 已留存的周期复盘列表（按留存时间倒序）；结果按留存时的结果 ID 读回。 */
+export async function fetchMonitoringReviews(
+  offset = 0,
+  limit = 20,
+): Promise<MonitorReviewsView> {
+  const query = `offset=${offset}&limit=${limit}`
+  return readJson<MonitorReviewsView>(
+    await request(`/monitoring/reviews?${query}`),
+    '/monitoring/reviews',
+  )
+}
+
+/** 一次留存复盘的详情：当时的条件、摘要与按结果 ID 读回的提示行。 */
+export async function fetchMonitoringReview(reviewId: string): Promise<MonitorReviewView> {
+  return readJson<MonitorReviewView>(
+    await request(`/monitoring/review?reviewId=${encodeURIComponent(reviewId)}`),
+    '/monitoring/review',
+  )
+}
+
+/**
+ * 一次领域写命令的响应体：路由按 `execute` 信封返回，业务结果在 `result` 里。
+ * 与 `/execute` 共用同一错误映射；没有 `result` 的响应不能当成成功。
+ */
+async function postMonitoringCommand<T>(
+  path: string,
+  requestId: string,
+  input?: object,
+): Promise<T> {
+  const response = await request(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input === undefined ? { requestId } : { requestId, ...input }),
+  })
+  const body = await readJson<{ result?: unknown }>(response, path)
+  const result = body?.result
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+    throw new ApiFailure(0, 'invalid-result', `${path} 没有返回业务结果；请按原 requestId 读回执核对`)
+  }
+  return result as T
+}
+
+/** 按需运行监控评估；同一 requestId 重试不会重复发布结果。 */
+export async function runMonitoring(
+  requestId: string,
+  input: { targetDate?: string; ruleKeys?: string[]; pendingDays?: number } = {},
+): Promise<MonitorRunResult> {
+  return postMonitoringCommand<MonitorRunResult>('/monitoring/run', requestId, input)
+}
+
+/** 调整规则配置并生成新版本；`expectedVersion` 过期时返回 409 `state-conflict`。 */
+export async function updateMonitorRule(
+  requestId: string,
+  input: {
+    ruleKey: string
+    enabled?: boolean
+    params?: Record<string, unknown>
+    scope?: Record<string, unknown>
+    expectedVersion: number
+    note?: string
+  },
+): Promise<MonitorRuleUpdateResult> {
+  return postMonitoringCommand<MonitorRuleUpdateResult>(
+    '/monitoring/rule/update',
+    requestId,
+    input,
+  )
+}
+
+/** 留存一次周期复盘，固定当时实际采用的结果 ID。 */
+export async function saveMonitoringReview(
+  requestId: string,
+  input: {
+    startDate: string
+    endDate: string
+    ruleKey?: string | null
+    groupId?: string | null
+    securityId?: string | null
+    label?: string
+  },
+): Promise<MonitorReviewSaveResult> {
+  return postMonitoringCommand<MonitorReviewSaveResult>(
+    '/monitoring/review/save',
+    requestId,
+    input,
+  )
+}
+
+/** 记录“已浏览”某条提示；不改变结果或列表位置。 */
+export async function markMonitoringHitViewed(
+  requestId: string,
+  input: { targetDate: string; subjectKind: 'security' | 'group'; subjectId: string },
+): Promise<MonitorHitViewResult> {
+  return postMonitoringCommand<MonitorHitViewResult>(
+    '/monitoring/hit/view',
+    requestId,
+    input,
+  )
+}
+
+/**
+ * 设置某证券在目标观察组内的星标与关注理由（工单 03）。
+ *
+ * 走通用 `/execute` 的 `observation.star.set`；`expectedRevision` 是该组原先读到的
+ * 版本，过期返回 409 `state-conflict`，调用方须重新读取组关系后再提交。
+ */
+export async function setObservationStar(
+  requestId: string,
+  input: {
+    groupId: string
+    securityId: string
+    starred: boolean
+    reason?: string | null
+    expectedRevision: number
+  },
+): Promise<ObservationStarResult> {
+  const response = await execute(requestId, {
+    name: 'observation.star.set',
+    input: { ...input } as JsonObject,
+  })
+  const result = response.result as unknown as Partial<ObservationStarResult> | null | undefined
+  if (
+    typeof result?.groupId !== 'string' ||
+    typeof result.securityId !== 'string' ||
+    typeof result.starred !== 'boolean'
+  ) {
+    throw new ApiFailure(0, 'invalid-result', '星标结果的结构不完整；请刷新后用原 requestId 读回执核对')
+  }
+  return result as ObservationStarResult
 }
 
 // --- 研究与成果（工单 06） -----------------------------------------------

@@ -19,13 +19,15 @@ import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { candidateStateLabel } from './labels.ts'
-import { badge, button, color, errorText, note, row } from './theme.ts'
+import { badge, button, color, errorText, note, row, stack } from './theme.ts'
 
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
   candidate: CandidateDetail
   currentGroups: ObservationGroup[]
   disabled?: boolean
+  /** observe 模式打开时默认勾选「加入时加星」（从「加入观察组并加星」进入）。 */
+  initialStar?: boolean
   onSubmit?: (command: PendingCommand) => boolean | Promise<boolean>
   onChanged?: () => void | Promise<void>
   onFeedback?: (message: string, error?: boolean) => void
@@ -37,6 +39,9 @@ const TITLES = {
   leave: '移出观察组',
   membership: '调整观察关系',
 } as const
+
+/** 组内星标理由上限；与 Python 侧 `MAX_STAR_REASON` 一致。 */
+export const MAX_STAR_REASON = 200
 
 function conflict(cause: unknown): boolean {
   return cause instanceof ApiFailure && cause.code === 'state-conflict'
@@ -51,6 +56,9 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
   const [error, setError] = React.useState<string | null>(null)
   const [newName, setNewName] = React.useState('')
   const [creating, setCreating] = React.useState(false)
+  /** observe 模式：加入时一并给所选组加星；理由可为空。 */
+  const [star, setStar] = React.useState(props.initialStar === true)
+  const [starReason, setStarReason] = React.useState('')
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [pendingCreate, setPendingCreate] = React.useState<PendingCommand | null>(null)
   const loaded = React.useRef(false)
@@ -149,6 +157,10 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           groupIds: selected,
           expectedRevision: props.candidate.revision,
           expectedGroups,
+          // 「加入时加星」与「组内星标」走同一关系与前后值记录；理由为空按 null。
+          ...(props.mode === 'observe' && star && selected.length > 0
+            ? { starGroupIds: selected, starReason: starReason.trim() === '' ? null : starReason.trim() }
+            : {}),
         }
     return { name: command, input, requestId: crypto.randomUUID() }
   }
@@ -267,6 +279,35 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           ))}
           {!loading && groups.length === 0 ? <span style={note}>还没有观察组，先新建一个。</span> : null}
         </fieldset>
+        {props.mode === 'observe' ? (
+          <div style={{ ...stack, gap: 4, border: `1px solid ${color.border}`, borderRadius: 8, padding: '8px 10px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={star}
+                disabled={locked || loading}
+                onChange={(event) => setStar(event.target.checked)}
+              />
+              <span>加入时加星</span>
+              <span style={note}>只作用于本次加入 / 保留的组；可稍后在个股详情单独调整。</span>
+            </label>
+            <input
+              type="text"
+              aria-label="组内星标理由"
+              placeholder="为什么在组内重点盯（可选）"
+              value={starReason}
+              maxLength={MAX_STAR_REASON}
+              disabled={locked || loading || !star}
+              onChange={(event) => setStarReason(event.target.value)}
+              style={{ padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+            />
+            {star && selected.length > 0 ? (
+              <span style={note} role="status">
+                将给 {selected.length} 个组加星{starReason.trim() === '' ? '' : `，理由「${starReason.trim()}」`}。
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {props.mode === 'leave' && selected.length > 0 ? (
           <span style={note} role="status">
             {currentIds.some((id) => !selected.includes(id))

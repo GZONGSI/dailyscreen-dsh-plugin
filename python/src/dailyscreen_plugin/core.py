@@ -80,6 +80,19 @@ from .market.service import (
     READ_STATISTICS as MARKET_STATISTICS,
     READ_UPDATE as MARKET_UPDATE,
 )
+from .monitoring.service import (
+    COMMAND_HIT_VIEW as MONITOR_HIT_VIEW,
+    COMMAND_REVIEW_SAVE as MONITOR_REVIEW_SAVE,
+    COMMAND_RULE_UPDATE as MONITOR_RULE_UPDATE,
+    COMMAND_RUN as MONITOR_RUN,
+    READ_HIT as MONITOR_HIT,
+    READ_HITS as MONITOR_HITS,
+    READ_REVIEW as MONITOR_REVIEW,
+    READ_REVIEWS as MONITOR_REVIEWS,
+    READ_RULES as MONITOR_RULES,
+    READ_STATUS as MONITOR_STATUS,
+    MonitoringService,
+)
 from .observation.service import (
     public_view_position,
     COMMAND_FOCUS as OBSERVATION_FOCUS,
@@ -90,6 +103,7 @@ from .observation.service import (
     COMMAND_MEMBERSHIP_SAVE as OBSERVATION_MEMBERSHIP_SAVE,
     COMMAND_OBSERVE as OBSERVATION_OBSERVE,
     COMMAND_SKIP as OBSERVATION_SKIP,
+    COMMAND_STAR_SET as OBSERVATION_STAR_SET,
     COMMAND_UPDATE as OBSERVATION_UPDATE,
     ObservationService,
 )
@@ -219,6 +233,7 @@ class Core:
         market_auto: bool = False,
         market_run_inline: bool = False,
         market_fetch_on_import: bool = False,
+        monitoring_auto: bool = True,
     ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -247,6 +262,13 @@ class Core:
             run_inline=market_run_inline,
         )
         self.market.start()
+        self.monitoring = MonitoringService(
+            self.storage, self.catalog, self.market, self._clock,
+            auto_check=monitoring_auto,
+        )
+        # 行情轮次结束时唤醒监控检查到期/待补周期；监控自身不改变 Market 结果。
+        self.market.set_update_listener(self.monitoring.request_check)
+        self.monitoring.start()
         self.collaboration = CollaborationService(
             self.storage, clock=self._clock, run_command=self._run_command
         )
@@ -309,6 +331,7 @@ class Core:
             OBSERVATION_LEAVE: CommandSpec(handler=self._command_observation_leave),
             OBSERVATION_UPDATE: CommandSpec(handler=self._command_observation_update),
             OBSERVATION_FOCUS: CommandSpec(handler=self._command_observation_focus),
+            OBSERVATION_STAR_SET: CommandSpec(handler=self._command_observation_star_set),
             NOTE_CREATE: CommandSpec(handler=self._command_note_create),
             NOTE_UPDATE: CommandSpec(handler=self._command_note_update),
             NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
@@ -335,6 +358,10 @@ class Core:
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
+            MONITOR_RUN: CommandSpec(handler=self._command_monitoring_run),
+            MONITOR_RULE_UPDATE: CommandSpec(handler=self._command_monitoring_rule_update),
+            MONITOR_REVIEW_SAVE: CommandSpec(handler=self._command_monitoring_review_save),
+            MONITOR_HIT_VIEW: CommandSpec(handler=self._command_monitoring_hit_view),
         }
 
     # --- 读取 ---
@@ -387,6 +414,18 @@ class Core:
             return self.collaboration.read_context(payload)
         if kind == COLLAB_READ_CONFLICTS:
             return self.collaboration.read_conflicts(payload)
+        if kind == MONITOR_STATUS:
+            return self.monitoring.read_status(payload)
+        if kind == MONITOR_HITS:
+            return self.monitoring.read_hits(payload)
+        if kind == MONITOR_HIT:
+            return self.monitoring.read_hit(payload)
+        if kind == MONITOR_RULES:
+            return self.monitoring.read_rules(payload)
+        if kind == MONITOR_REVIEWS:
+            return self.monitoring.read_reviews(payload)
+        if kind == MONITOR_REVIEW:
+            return self.monitoring.read_review(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -557,7 +596,8 @@ class Core:
         return {"receipt": self._public_receipt(row), "result": self._receipt_result(row)}
 
     def close(self) -> None:
-        """收尾：先停后台采集，再让 SQLite 落盘并关闭连接。"""
+        """收尾：先停后台检查与采集，再让 SQLite 落盘并关闭连接。"""
+        self.monitoring.close()
         self.market.close()
         self.storage.close()
 
@@ -893,6 +933,24 @@ class Core:
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
 
+    def _command_observation_star_set(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """组内星标：人工与获准 Agent 走同一命令，Agent 的组与证券范围在这里复核。"""
+        if request.actor.kind == "agent":
+            group_id = payload.get("groupId")
+            security_id = payload.get("securityId")
+            self.collaboration.check_agent_scope(
+                actor_kind=request.actor.kind,
+                session_id=request.actor.session_id,
+                input_id=request.actor.input_id,
+                security_id=security_id if isinstance(security_id, str) else None,
+                group_id=group_id if isinstance(group_id, str) else None,
+            )
+        return self.observation.set_star(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
     def _command_note_create(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1125,5 +1183,46 @@ class Core:
     ) -> dict[str, Any]:
         """人工优先收尾：确认无在途、刷新版本后经同一命令实现提交。"""
         return self.collaboration.commit_conflict(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    # --- 监控与周期复盘 ---------------------------------------------------
+
+    def _command_monitoring_run(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """按需评估到期或指定交易日；相同依据重跑读回已有结果。"""
+        return self.monitoring.run(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_monitoring_rule_update(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """版本化调整规则；Agent 需要单独授予的规则管理范围。"""
+        if request.actor.kind == "agent":
+            self.collaboration.check_agent_scope(
+                actor_kind=request.actor.kind,
+                session_id=request.actor.session_id,
+                input_id=request.actor.input_id,
+                monitoring=True,
+            )
+        return self.monitoring.rule_update(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_monitoring_review_save(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """显式留存当次采用的监控结果；之后按固定结果 ID 读回。"""
+        return self.monitoring.review_save(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_monitoring_hit_view(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """记录一次已浏览；提示仍留在原评估日列表。"""
+        return self.monitoring.hit_view(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )

@@ -811,11 +811,21 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                           </td>
                           <td style={td}>
                             <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                              {stock.groupIds.map((groupId) => (
-                                <span key={groupId} style={{ ...badge('idle'), whiteSpace: 'normal' }}>
-                                  {groups.find((group) => group.groupId === groupId)?.name ?? groupId}
-                                </span>
-                              ))}
+                              {stock.groupIds.map((groupId) => {
+                                const group = groups.find((entry) => entry.groupId === groupId)
+                                // 组内星标是关系上的业务事实：只做展示，不改变浏览位置。
+                                const star = stock.groupStars?.find((entry) => entry.groupId === groupId)
+                                const starred = star?.starred === true
+                                return (
+                                  <span
+                                    key={groupId}
+                                    title={starred ? `已加星${star?.reason == null ? '' : `：${star.reason}`}` : undefined}
+                                    style={{ ...badge(starred ? 'ok' : 'idle'), whiteSpace: 'normal' }}
+                                  >
+                                    {starred ? '★ ' : ''}{group?.name ?? groupId}
+                                  </span>
+                                )
+                              })}
                             </span>
                           </td>
                           <td style={{ ...td, whiteSpace: 'nowrap' }}>{formatDate(stock.joinedAt)}</td>

@@ -2,7 +2,7 @@
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
  *
  * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
- * 可见或协作事实签名变化时回读业务事实；页面内容（六页 + 搜索 + 诊断 + 协作冲突提示）
+ * 可见或协作事实签名变化时回读业务事实；页面内容（七个页签 + 搜索 + 诊断 + 协作冲突提示）
  * 与数据流保持不变。引用能力由 `ReferenceProvider` 提供：会话面带上当前会话与原生输入
  * 动作，主区没有会话。
  *
@@ -29,6 +29,7 @@ import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { MarketWorkspace } from './market-workspace.tsx'
+import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import {
   readSurfacePreference,
@@ -74,13 +75,14 @@ export interface WorkbenchProps {
   getFileActions?: () => FileActions | undefined
 }
 
-const TABS = ['wencai', 'import', 'queue', 'observation', 'data', 'research'] as const
+const TABS = ['wencai', 'import', 'queue', 'observation', 'monitoring', 'data', 'research'] as const
 type Tab = typeof TABS[number]
 const tabLabels: Record<Tab, string> = {
   wencai: '问财',
   import: '导入',
   queue: '候选归类',
   observation: '观察组',
+  monitoring: '监控',
   data: '数据中心',
   research: '成果',
 }
@@ -94,8 +96,8 @@ const MARKET_FACTS_POLL_MS = 15_000
 /** 协作回读的轮询间隔：其他会话的 Agent 写入没有本地 turn 结束信号可等。 */
 const COLLAB_FACTS_POLL_MS = 20_000
 
-/** 只有这些页签展示依赖协作事实（候选、观察、成果）；其它页签不轮询。 */
-const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'research']
+/** 只有这些页签展示依赖协作事实（候选、观察、监控、成果）；其它页签不轮询。 */
+const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring', 'research']
 
 /** 工作台样式只注入一次：主区与右栏可能同时挂载，重复的 `<style>` 没有必要。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
@@ -144,6 +146,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
+  /**
+   * 监控事实单独一个回读信号：它来自 `monitoring` 的发布/评估状态，而不是观察关系。
+   * 与候选/观察共用同一组触发点（可见性、行情发布、协作回执、原生 turn），
+   * 但不让监控页随着无关的观察列表变化重复读取。
+   */
+  const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
   /** 从写入冲突提示打开面板时要定位的冲突；普通打开时为 null。 */
   const [pendingConflictId, setPendingConflictId] = React.useState<string | null>(null)
@@ -167,6 +175,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   } | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
+  /** 从监控提示打开候选后仍未确认的定位；失败时保留 requestId 供核对。 */
+  const [monitorOpenPending, setMonitorOpenPending] = React.useState<{ securityId: string; requestId: string } | null>(null)
+  const [monitorOpenError, setMonitorOpenError] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
@@ -226,6 +237,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (workbench.current === null || workbench.current.offsetParent === null) return
       setCandidateFacts((value) => value + 1)
       setObservationFacts((value) => value + 1)
+      setMonitoringFacts((value) => value + 1)
       void refreshContextIssues()
     }
     window.addEventListener('focus', refreshIfVisible)
@@ -258,6 +270,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         baseline = signature
         setCandidateFacts((value) => value + 1)
         setObservationFacts((value) => value + 1)
+        setMonitoringFacts((value) => value + 1)
       } catch {
         // 行情回读是可选增强：失败静默，等下一轮或下次可见时再试。
       }
@@ -319,6 +332,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         baseline = signature
         setCandidateFacts((value) => value + 1)
         setObservationFacts((value) => value + 1)
+        setMonitoringFacts((value) => value + 1)
         void refreshContextIssues()
       } catch {
         // 协作回读是可选增强：失败静默，等下一轮或下次可见时再试。
@@ -363,6 +377,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     turnSeen.current = next
     setCandidateFacts((value) => value + 1)
     setObservationFacts((value) => value + 1)
+    setMonitoringFacts((value) => value + 1)
     void refreshContextIssues()
   }, [props.turnSignal, refreshContextIssues])
 
@@ -415,6 +430,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const refreshFacts = (): void => {
     setCandidateFacts((value) => value + 1)
     setObservationFacts((value) => value + 1)
+    setMonitoringFacts((value) => value + 1)
   }
 
   const onStartAnalysis = async (): Promise<void> => {
@@ -544,6 +560,38 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }
 
+  /**
+   * 从监控提示打开候选队列：显式写候选定位命令，让队列真的停在目标证券。
+   * 结果未知时保留原 requestId，不换身份盲目重发。
+   */
+  const openCandidateFromMonitoring = async (securityId: string, retry = false): Promise<void> => {
+    if (monitorOpenPending !== null && !retry) {
+      setMonitorOpenError('上一次打开候选还没有确定结果；先核对或关闭提示后再试。')
+      return
+    }
+    const operation = retry && monitorOpenPending !== null
+      ? monitorOpenPending
+      : { securityId, requestId: crypto.randomUUID() }
+    setMonitorOpenError(null)
+    try {
+      await recoverCommand('candidate.view', { candidateId: securityId }, operation.requestId, retry)
+      setMonitorOpenPending(null)
+      setTab('queue')
+      setCandidateEpoch((value) => value + 1)
+    } catch (cause) {
+      // 打开失败也切到候选页，用户至少能继续手动定位；提示说明原因。
+      setTab('queue')
+      setCandidateEpoch((value) => value + 1)
+      if (rejected(cause)) {
+        setMonitorOpenPending(null)
+        setMonitorOpenError(`没有把候选队列定位到这只证券：${messageOf(cause)}`)
+      } else {
+        setMonitorOpenPending(operation)
+        setMonitorOpenError('没有拿到打开候选的确定结果；可用原请求核对，不会重复移动。')
+      }
+    }
+  }
+
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
@@ -598,7 +646,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 </svg>
               </button>
             </form>
-            <button type="button" aria-label="刷新工作台事实" title="重新读取候选、观察与协作事实（不改变浏览位置）"
+            <button type="button" aria-label="刷新工作台事实" title="重新读取候选、观察、监控与协作事实（不改变浏览位置）"
               onClick={refreshFacts}>
               刷新
             </button>
@@ -627,6 +675,20 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               style={analysisNotice.ok ? note : errorText} role={analysisNotice.ok ? 'status' : 'alert'}>
               {analysisNotice.message}
             </p>
+          )}
+          {monitorOpenError === null ? null : (
+            <div className="ds-monitor-open-notice" style={{ ...row, flexBasis: '100%', alignItems: 'center' }} role="alert">
+              <span style={errorText}>{monitorOpenError}</span>
+              {monitorOpenPending === null ? null : (
+                <button type="button" style={button(false)}
+                  onClick={() => void openCandidateFromMonitoring(monitorOpenPending.securityId, true)}>
+                  用原请求重试打开
+                </button>
+              )}
+              <button type="button" style={button(false)} onClick={() => setMonitorOpenError(null)}>
+                关闭提示
+              </button>
+            </div>
           )}
           {contextIssueCount === 0 ? null : (
             <div className="ds-context-issue-notice" role="status"
@@ -711,6 +773,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               setTab('queue')
               setCandidateEpoch((value) => value + 1)
             }}
+          />
+        </WorkspacePage>
+        <WorkspacePage name="monitoring" active={tab === 'monitoring'}>
+          <MonitoringWorkspace
+            active={tab === 'monitoring'}
+            factsToken={monitoringFacts}
+            onOpenCandidate={(securityId) => void openCandidateFromMonitoring(securityId)}
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
@@ -804,6 +873,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           onChanged={() => {
             setCandidateFacts((value) => value + 1)
             setObservationFacts((value) => value + 1)
+            setMonitoringFacts((value) => value + 1)
           }}
         />
       </div>

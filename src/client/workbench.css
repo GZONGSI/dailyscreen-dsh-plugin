@@ -658,7 +658,52 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.dailyscreen-workbench .ds-analysis-notice.ds-analysis-failed {
-  color: var(--ds-error);
+.dailyscreen-workbench .ds-analysis-notice.ds-analysis-failed { color: var(--ds-error); }
+.dailyscreen-workbench .ds-monitor-open-notice { flex-basis: 100%; }
+
+/* --- 工单 03：监控、提示依据、组内星标与周期复盘 ---------------------------- */
+.dailyscreen-workbench .ds-monitoring-workspace { min-width: 0; }
+.dailyscreen-workbench .ds-monitoring-nav {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-block: 2px;
+  background: var(--ds-base);
+}
+.dailyscreen-workbench .ds-monitoring-nav button { white-space: nowrap; }
+.dailyscreen-workbench .ds-monitoring-status .ds-monitoring-run-note { overflow-wrap: anywhere; }
+
+/* 提示行：同股同日合并后的一行；整行可点，保持列表宽度内换行。 */
+.dailyscreen-workbench .ds-monitoring-hit {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.dailyscreen-workbench button.ds-monitoring-hit:hover { background: var(--ds-hover); }
+.dailyscreen-workbench button.ds-monitoring-hit[aria-current='true'] { box-shadow: inset 2px 0 var(--ds-accent); }
+
+.dailyscreen-workbench .ds-monitoring-detail { min-width: 0; }
+.dailyscreen-workbench .ds-monitoring-detail table th { white-space: normal; }
+.dailyscreen-workbench .ds-monitoring-detail [data-ds-market-chart] { max-width: 100%; }
+
+.dailyscreen-workbench .ds-monitoring-rule input[type='text'],
+.dailyscreen-workbench .ds-monitoring-review input,
+.dailyscreen-workbench .ds-monitoring-review select { max-width: 100%; }
+
+/* 组内星标：个股详情与监控临时详情共用。 */
+.dailyscreen-workbench .ds-star-section { border-left: 3px solid var(--ds-accent); }
+.dailyscreen-workbench .ds-star-section li { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-star-section input[type='text'] {
+  box-sizing: border-box;
+  max-width: 100%;
+  font: inherit;
+}
+.dailyscreen-workbench .ds-star-section ul { margin: 0; }
+
+@media (max-width: 720px) {
+  .dailyscreen-workbench .ds-monitoring-nav { flex-wrap: wrap; }
+  .dailyscreen-workbench .ds-monitoring-nav button { flex: 1 1 auto; }
+  .dailyscreen-workbench .ds-monitoring-detail .ds-security-actions { position: static; }
 }
 

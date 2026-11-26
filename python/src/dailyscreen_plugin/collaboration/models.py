@@ -65,9 +65,14 @@ MAX_REFERENCE_LABEL = 200
 #: 引用可指向的页面对象种类；工单 01 只用个股。
 PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group")
 #: 引用插入时的来源页面，只作依据，不参与范围判定。
-PAGE_REFERENCE_SOURCES = ("security-detail", "candidate-list", "observation-list")
+PAGE_REFERENCE_SOURCES = (
+    "security-detail",
+    "candidate-list",
+    "observation-list",
+    "monitoring-hits",
+)
 
-SCOPE_KINDS = ("security", "securities", "observation-group")
+SCOPE_KINDS = ("security", "securities", "observation-group", "monitoring")
 #: 交付来源：三个证券入口，以及工单 06 的固定输入/成果选区续谈。
 DELIVERY_SOURCES = (
     "security-detail",
@@ -79,7 +84,13 @@ DELIVERY_SOURCES = (
 RESEARCH_SNAPSHOT_SOURCE = "research-snapshot"
 ARTIFACT_SOURCE = "artifact"
 SELECTION_OBJECT_KINDS = ("chart", "claim", "row")
-WRITE_OBJECT_KINDS = ("candidate", "security", "note")
+WRITE_OBJECT_KINDS = (
+    "candidate",
+    "security",
+    "note",
+    "observation-group",
+    "monitoring-rule",
+)
 WRITE_STATES = ("inflight", "committed", "failed")
 SETTLE_STATUSES = ("committed", "failed")
 CONFLICT_CHOICES = ("agent", "human")
@@ -385,7 +396,40 @@ def normalize_filters(raw: object) -> dict[str, object] | None:
                 f"filters.result 必须是 {'、'.join(CANDIDATE_RESULTS)} 或 null"
             )
         filters["result"] = result
+    if raw.get("monitoring") is not None:
+        filters["monitoring"] = _normalize_monitoring_filter(raw.get("monitoring"))
     return filters or None
+
+
+def _normalize_monitoring_filter(raw: object) -> dict[str, object]:
+    """监控提示来源的固定依据：评估日、实际采用的规则与结果 ID。
+
+    只作为引用/读取依据，不参与写入范围判定；形状不对按 invalid-input 拒绝。
+    """
+    if not isinstance(raw, dict):
+        raise invalid("filters.monitoring 必须是对象或 null")
+    target = raw.get("targetDate")
+    if not isinstance(target, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", target) is None:
+        raise invalid("filters.monitoring.targetDate 必须是 YYYY-MM-DD")
+    rule_keys = raw.get("ruleKeys")
+    if not isinstance(rule_keys, list) or any(not isinstance(item, str) for item in rule_keys):
+        raise invalid("filters.monitoring.ruleKeys 必须是字符串数组")
+    if len(rule_keys) > 10:
+        raise invalid("filters.monitoring.ruleKeys 最多 10 项")
+    evaluation_ids = raw.get("evaluationIds")
+    if evaluation_ids is None:
+        evaluation_ids = []
+    if not isinstance(evaluation_ids, list) or any(
+        not isinstance(item, str) for item in evaluation_ids
+    ):
+        raise invalid("filters.monitoring.evaluationIds 必须是字符串数组")
+    if len(evaluation_ids) > 20:
+        raise invalid("filters.monitoring.evaluationIds 最多 20 项")
+    return {
+        "targetDate": target,
+        "ruleKeys": list(dict.fromkeys(rule_keys)),
+        "evaluationIds": list(dict.fromkeys(evaluation_ids)),
+    }
 
 
 def normalize_scope(raw: object) -> dict[str, object]:
@@ -541,6 +585,8 @@ def scope_kind_text(scope: dict[str, object]) -> str:
         return "个股详情"
     if scope.get("kind") == "observation-group":
         return "观察组"
+    if scope.get("kind") == "monitoring":
+        return "监控规则管理"
     return "候选/观察列表"
 
 
@@ -600,6 +646,13 @@ def filters_text(filters: object) -> str | None:
         parts.append("结果 暂不关注")
     elif result == "cleared":
         parts.append("结果 已清理")
+    monitoring = filters.get("monitoring")
+    if isinstance(monitoring, dict) and isinstance(monitoring.get("targetDate"), str):
+        rule_text = "/".join(str(item) for item in monitoring.get("ruleKeys") or [])
+        parts.append(
+            f"监控 {monitoring['targetDate']}"
+            + (f" · {rule_text}" if rule_text else "")
+        )
     scope = filters.get("scope")
     if scope == "unprocessed":
         parts.append("未处理")

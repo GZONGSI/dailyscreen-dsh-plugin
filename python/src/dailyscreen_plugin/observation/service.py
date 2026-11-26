@@ -46,6 +46,8 @@ from .models import (
     normalize_query,
     normalize_revision,
     normalize_sort,
+    normalize_star,
+    normalize_star_reason,
     page_bounds,
     stale,
 )
@@ -59,6 +61,7 @@ COMMAND_SKIP = "observation.skip"
 COMMAND_LEAVE = "observation.leave"
 COMMAND_UPDATE = "observation.update"
 COMMAND_FOCUS = "observation.focus"
+COMMAND_STAR_SET = "observation.star.set"
 
 ALL_GROUPS = "all"
 
@@ -411,6 +414,81 @@ class ObservationService:
             command=COMMAND_LEAVE, mode="leave",
         )
 
+    # --- 组内星标 ---
+
+    def set_star(
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        """在已存在的观察关系上设置星标与理由（ADR 0005）。
+
+        同一事务内核验当前关系与原先读到的组版本、保存星标与理由、推进组版本并写
+        含前后值的回执。取消星标时理由一并无意义，按清除处理。
+        """
+        group_id = normalize_id(payload.get("groupId"), "groupId")
+        security_id = normalize_id(payload.get("securityId"), "securityId")
+        starred = normalize_star(payload.get("starred"))
+        reason = None if not starred else normalize_star_reason(payload.get("reason"))
+        expected = normalize_revision(payload.get("expectedRevision"))
+        stamp = utc_stamp(now)
+        with self._storage.transaction() as conn:
+            group = store.group(conn, group_id)
+            if group is None:
+                raise DomainError(protocol.ERR_NOT_FOUND, f"观察组不存在：{group_id}")
+            if group["revision"] != expected:
+                raise stale(
+                    f"观察组「{group['name']}」已变化，请重新读取后再设置星标"
+                )
+            before = store.set_star(
+                conn,
+                security_id,
+                group_id,
+                starred=starred,
+                reason=reason,
+                changed_at=stamp,
+            )
+            if before is None:
+                raise DomainError(
+                    protocol.ERR_NOT_FOUND,
+                    f"股票不在观察组「{group['name']}」中：{security_id}；先加入观察再设置星标",
+                )
+            changed = before["starred"] != starred or (before["reason"] or "") != (reason or "")
+            if changed:
+                store.bump_group(conn, group_id, stamp)
+                store.record_star_event(
+                    conn,
+                    group_id=group_id,
+                    security_id=security_id,
+                    starred=starred,
+                    reason=reason,
+                    before_starred=before["starred"],
+                    before_reason=before["reason"],
+                    acted_at=stamp,
+                    actor_id=actor_id,
+                    request_id=request_id,
+                )
+            updated = store.group(conn, group_id)
+            result = {
+                "requestId": request_id,
+                "groupId": group_id,
+                "securityId": security_id,
+                "starred": starred,
+                "reason": reason,
+                "before": before,
+                "changed": changed,
+                "group": updated,
+                "nextStep": (
+                    "星标与理由没有变化。" if not changed
+                    else f"已{'加星' if starred else '取消星标'}：" + f"「{group['name']}」{security_id}。"
+                ),
+            }
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_STAR_SET, result, now)
+            return result
+
     # --- 内部 ---
 
     def _complete_candidate(
@@ -431,6 +509,19 @@ class ObservationService:
             if mode in ("observe", "leave")
             else []
         )
+        star_group_ids = (
+            normalize_group_ids(payload.get("starGroupIds"))
+            if mode == "observe"
+            else []
+        )
+        star_reason = normalize_star_reason(payload.get("starReason")) if mode == "observe" else None
+        if star_group_ids:
+            unknown = [group_id for group_id in star_group_ids if group_id not in group_ids]
+            if unknown:
+                raise DomainError(
+                    protocol.ERR_INVALID_INPUT,
+                    "starGroupIds 只能包含本次加入 / 保留的观察组",
+                )
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             candidate = classification_store.candidate(conn, candidate_id)
@@ -466,11 +557,51 @@ class ObservationService:
                 conn, [] if mode == "skip" else [*current, *group_ids], revisions
             )
 
+            star_changes: list[dict[str, Any]] = []
             if mode == "observe":
                 store.add_memberships(conn, candidate["securityId"], group_ids, stamp)
+                # 「加入时选择加星」与星标命令走同一关系与前后值记录；已有关系的
+                # 星标变化同样推进组版本，迟到请求按原版本被识别。
+                for star_group_id in star_group_ids:
+                    before = store.set_star(
+                        conn,
+                        candidate["securityId"],
+                        star_group_id,
+                        starred=True,
+                        reason=star_reason,
+                        changed_at=stamp,
+                    )
+                    if before is None:
+                        continue
+                    if not before["starred"] or (before["reason"] or "") != (star_reason or ""):
+                        store.bump_group(conn, star_group_id, stamp)
+                        store.record_star_event(
+                            conn,
+                            group_id=star_group_id,
+                            security_id=candidate["securityId"],
+                            starred=True,
+                            reason=star_reason,
+                            before_starred=before["starred"],
+                            before_reason=before["reason"],
+                            acted_at=stamp,
+                            actor_id=actor_id,
+                            request_id=request_id,
+                        )
+                        star_changes.append(
+                            {
+                                "groupId": star_group_id,
+                                "starred": True,
+                                "reason": star_reason,
+                                "before": before,
+                            }
+                        )
                 target = OBSERVED_STATE
                 action = HISTORY_OBSERVED
-                next_step = "已加入或保留观察，并完成本次归类。"
+                next_step = (
+                    "已加入或保留观察并加星，完成本次归类。"
+                    if star_changes
+                    else "已加入或保留观察，并完成本次归类。"
+                )
             elif mode == "skip":
                 target = SKIPPED_STATE
                 action = HISTORY_SKIPPED
@@ -512,6 +643,7 @@ class ObservationService:
                 "revision": None if updated is None else updated["revision"],
                 "groupIds": [entry["groupId"] for entry in group_list],
                 "groups": group_list,
+                "stars": star_changes,
                 "nextStep": next_step,
             }
             self._record(conn, request_id, actor_id, fingerprint, command, result, now)

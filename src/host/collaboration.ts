@@ -40,6 +40,7 @@ import type {
   DeliveryRequest,
   DomainReceiptEnvelope,
   DailyscreenDecideArgs,
+  DailyscreenMonitorArgs,
   DailyscreenNoteArgs,
   DailyscreenOutcomeArgs,
   DailyscreenReadArgs,
@@ -1164,9 +1165,39 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     const action = args.action
     if (
       action !== 'later' && action !== 'dismiss' && action !== 'reclassify' && action !== 'cleanup'
-      && action !== 'observe' && action !== 'skip' && action !== 'leave'
+      && action !== 'observe' && action !== 'skip' && action !== 'leave' && action !== 'star'
     ) {
       throw new CollaborationToolFailure('invalid-input', `不支持的动作：${String(action)}`)
+    }
+    if (action === 'star') {
+      const groupId = requireToolString(args.groupId, 'groupId', 'star 需要目标观察组 groupId')
+      const securityId = requireToolString(args.securityId, 'securityId', 'star 需要 securityId')
+      if (typeof args.starred !== 'boolean') {
+        throw new CollaborationToolFailure('invalid-input', 'star 需要明确的目标状态 starred（true/false）')
+      }
+      const expectedRevision = args.expectedRevision
+      if (expectedRevision === undefined) {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          'star 需要读到的目标观察组 revision（expectedRevision）；先读取观察组再提交',
+        )
+      }
+      return this.#write(
+        exec,
+        'observation.star.set',
+        {
+          groupId,
+          securityId,
+          starred: args.starred,
+          ...(args.reason === undefined ? {} : { reason: args.reason }),
+          expectedRevision,
+        } as unknown as JsonObject,
+        [
+          { kind: 'security', id: securityId },
+          { kind: 'observation-group', id: groupId },
+        ],
+        args.requestId,
+      )
     }
     const items = Array.isArray(args.items) ? args.items : []
     if (action === 'cleanup') {
@@ -1204,6 +1235,86 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         : { expectedGroups: args.expectedGroups as unknown as JsonObject }),
     }
     return this.#write(exec, `observation.${action}`, input, [{ kind: 'candidate', id: candidateId }], args.requestId)
+  }
+
+  /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
+  async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const action = args.action
+    if (action === 'status' || action === 'rules') {
+      await this.#contextOf(exec)
+      const kind = action === 'status' ? 'monitoring.status' : 'monitoring.rules'
+      return this.#core.read(kind, {}) as unknown as Record<string, unknown>
+    }
+    if (action === 'hits') {
+      await this.#contextOf(exec)
+      return this.#core.read('monitoring.hits', {
+        ...(args.date === undefined ? {} : { date: args.date }),
+        ...(args.ruleKey === undefined ? {} : { ruleKey: args.ruleKey }),
+        ...(args.securityId === undefined ? {} : { securityId: args.securityId }),
+        ...(args.groupId === undefined ? {} : { groupId: args.groupId }),
+        limit: 50,
+      }) as unknown as Record<string, unknown>
+    }
+    if (action === 'hit') {
+      await this.#contextOf(exec)
+      if (args.date === undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 date（评估交易日）')
+      }
+      const subjectKind = args.subjectKind ?? (args.groupId !== undefined ? 'group' : 'security')
+      const subjectId = args.subjectId ?? args.groupId ?? args.securityId
+      if (subjectId === undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 subjectId 或 securityId/groupId')
+      }
+      return this.#core.read('monitoring.hit', {
+        date: args.date,
+        subjectKind,
+        subjectId,
+      }) as unknown as Record<string, unknown>
+    }
+    if (action === 'run') {
+      const context = await this.#contextOf(exec)
+      const domainRequestId = args.requestId === undefined || args.requestId.trim() === ''
+        ? randomUUID()
+        : args.requestId
+      const result = await this.#core.execute({
+        requestId: domainRequestId,
+        actor: this.#agentActor(context, exec),
+        command: {
+          name: 'monitoring.run',
+          input: {
+            ...(args.ruleKey === undefined ? {} : { ruleKeys: [args.ruleKey] }),
+            ...(args.ruleKeys === undefined ? {} : { ruleKeys: args.ruleKeys }),
+            ...(args.date === undefined ? {} : { targetDate: args.date }),
+          },
+        },
+      })
+      return this.#domainResult(domainRequestId, result)
+    }
+    if (action === 'rule.update') {
+      if (args.ruleKey === undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'rule.update 需要 ruleKey')
+      }
+      if (args.expectedVersion === undefined) {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          'rule.update 需要读到的当前版本 expectedVersion；先读取规则再调整',
+        )
+      }
+      return this.#write(
+        exec,
+        'monitoring.rule.update',
+        {
+          ruleKey: args.ruleKey,
+          expectedVersion: args.expectedVersion,
+          ...(args.enabled === undefined ? {} : { enabled: args.enabled }),
+          ...(args.params === undefined ? {} : { params: args.params as unknown as JsonObject }),
+          ...(args.note === undefined ? {} : { note: args.note }),
+        } as unknown as JsonObject,
+        [{ kind: 'monitoring-rule', id: args.ruleKey }],
+        args.requestId,
+      )
+    }
+    throw new CollaborationToolFailure('invalid-input', `不支持的监控动作：${String(action)}`)
   }
 
   /** `dailyscreen_note` 的真实实现。 */

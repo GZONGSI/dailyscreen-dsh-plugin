@@ -352,6 +352,11 @@ class StorageTest(unittest.TestCase):
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
         connection.execute("INSERT INTO schema_meta (version) VALUES (12)")
         connection.execute(
+            "CREATE TABLE observation_memberships ("
+            " security_id TEXT NOT NULL, group_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT '',"
+            " PRIMARY KEY (security_id, group_id))"
+        )
+        connection.execute(
             "CREATE TABLE collab_conflicts ("
             " conflict_id TEXT PRIMARY KEY, object_kind TEXT NOT NULL, object_id TEXT NOT NULL,"
             " agent_session_id TEXT NOT NULL, agent_write_request_id TEXT NOT NULL,"

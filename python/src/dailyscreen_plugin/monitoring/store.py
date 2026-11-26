@@ -1,0 +1,674 @@
+"""监控规则、评估、提示浏览与周期复盘的持久化读写（短事务由调用方持有）。
+
+设计要点：
+
+- 规则配置按版本只增不改：`monitor_rules.latest_version` 指向当前生效版本，
+  调整生成新版本，后续运行采用新版本；
+- 评估身份唯一：同一规则版本、对象范围、目标日与实际数据摘要只产生一行；
+- 同一 `(rule_key, target_date)` 发布新结果时把旧发布标记为 superseded，
+  但旧行保留，已留存复盘仍可按结果 ID 读回；
+- 周期复盘只保存当次搜索结果 ID，不复制测量值；读回时按固定 ID 取原行。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from .models import (
+    DEFAULT_PARAMS,
+    DEFAULT_SCOPES,
+    EVALUATION_PUBLISHED,
+    EVALUATION_SUPERSEDED,
+    RULE_KEYS,
+)
+
+
+def _loads(raw: str | None, fallback: Any) -> Any:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return fallback
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+# --- 规则配置 -------------------------------------------------------------
+
+
+def ensure_default_rules(conn: sqlite3.Connection, created_at: str) -> None:
+    """首次打开数据目录时种下六条规则的 v1；已存在的不覆盖。"""
+    for rule_key in RULE_KEYS:
+        row = conn.execute(
+            "SELECT latest_version FROM monitor_rules WHERE rule_key = ?", (rule_key,)
+        ).fetchone()
+        if row is not None:
+            continue
+        conn.execute(
+            "INSERT INTO monitor_rules (rule_key, latest_version, enabled, created_at, updated_at)"
+            " VALUES (?, 1, 1, ?, ?)",
+            (rule_key, created_at, created_at),
+        )
+        conn.execute(
+            "INSERT INTO monitor_rule_versions"
+            " (rule_key, version, enabled, params_json, scope_json, note, actor_id, request_id, created_at)"
+            " VALUES (?, 1, 1, ?, ?, NULL, '', ?, ?)",
+            (
+                rule_key,
+                _dumps(DEFAULT_PARAMS[rule_key]),
+                _dumps(DEFAULT_SCOPES[rule_key]),
+                f"seed:{rule_key}",
+                created_at,
+            ),
+        )
+
+
+def rule(conn: sqlite3.Connection, rule_key: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT r.rule_key, r.latest_version, r.enabled, r.updated_at,"
+        " v.params_json, v.scope_json"
+        " FROM monitor_rules r JOIN monitor_rule_versions v"
+        " ON v.rule_key = r.rule_key AND v.version = r.latest_version"
+        " WHERE r.rule_key = ?",
+        (rule_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "ruleKey": row["rule_key"],
+        "version": int(row["latest_version"]),
+        "enabled": bool(row["enabled"]),
+        "params": _loads(row["params_json"], {}),
+        "scope": _loads(row["scope_json"], {}),
+        "updatedAt": row["updated_at"],
+    }
+
+
+def rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT r.rule_key, r.latest_version, r.enabled, r.updated_at,"
+        " v.params_json, v.scope_json"
+        " FROM monitor_rules r JOIN monitor_rule_versions v"
+        " ON v.rule_key = r.rule_key AND v.version = r.latest_version"
+    ).fetchall()
+    by_key = {row["rule_key"]: row for row in rows}
+    result = []
+    for rule_key in RULE_KEYS:
+        row = by_key.get(rule_key)
+        if row is None:
+            continue
+        result.append(
+            {
+                "ruleKey": row["rule_key"],
+                "version": int(row["latest_version"]),
+                "enabled": bool(row["enabled"]),
+                "params": _loads(row["params_json"], {}),
+                "scope": _loads(row["scope_json"], {}),
+                "updatedAt": row["updated_at"],
+            }
+        )
+    return result
+
+
+def rule_versions(conn: sqlite3.Connection, rule_key: str, limit: int = 20) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT rule_key, version, enabled, params_json, scope_json, created_at, actor_id"
+        " FROM monitor_rule_versions WHERE rule_key = ? ORDER BY version DESC LIMIT ?",
+        (rule_key, limit),
+    ).fetchall()
+    return [
+        {
+            "ruleKey": row["rule_key"],
+            "version": int(row["version"]),
+            "enabled": bool(row["enabled"]),
+            "params": _loads(row["params_json"], {}),
+            "scope": _loads(row["scope_json"], {}),
+            "createdAt": row["created_at"],
+            "actorId": row["actor_id"],
+        }
+        for row in rows
+    ]
+
+
+def insert_rule_version(
+    conn: sqlite3.Connection,
+    *,
+    rule_key: str,
+    version: int,
+    enabled: bool,
+    params: dict[str, Any],
+    scope: dict[str, Any],
+    note: str | None,
+    actor_id: str,
+    request_id: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO monitor_rule_versions"
+        " (rule_key, version, enabled, params_json, scope_json, note, actor_id, request_id, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            rule_key,
+            version,
+            1 if enabled else 0,
+            _dumps(params),
+            _dumps(scope),
+            note,
+            actor_id,
+            request_id,
+            created_at,
+        ),
+    )
+    conn.execute(
+        "UPDATE monitor_rules SET latest_version = ?, enabled = ?, updated_at = ?"
+        " WHERE rule_key = ?",
+        (version, 1 if enabled else 0, created_at, rule_key),
+    )
+
+
+# --- 运行与评估 -----------------------------------------------------------
+
+
+def insert_run(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    trigger: str,
+    target_dates: list[str],
+    rule_keys: list[str],
+    market_signature: str | None,
+    started_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO monitor_runs"
+        " (run_id, trigger, status, phase, target_dates_json, rule_keys_json,"
+        "  market_signature, message, started_at)"
+        " VALUES (?, ?, 'running', 'evaluate', ?, ?, ?, NULL, ?)",
+        (run_id, trigger, _dumps(target_dates), _dumps(rule_keys), market_signature, started_at),
+    )
+
+
+def finish_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    *,
+    status: str,
+    message: str | None,
+    finished_at: str,
+    elapsed_ms: int,
+) -> None:
+    conn.execute(
+        "UPDATE monitor_runs SET status = ?, phase = 'done', message = ?,"
+        " finished_at = ?, elapsed_ms = ? WHERE run_id = ?",
+        (status, message, finished_at, elapsed_ms, run_id),
+    )
+
+
+def run_row(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM monitor_runs WHERE run_id = ?", (run_id,)).fetchone()
+    return None if row is None else _run_view(row)
+
+
+def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_runs WHERE finished_at IS NOT NULL"
+        " ORDER BY finished_at DESC, rowid DESC LIMIT 1"
+    ).fetchone()
+    return None if row is None else _run_view(row)
+
+
+def active_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_runs WHERE finished_at IS NULL ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+    return None if row is None else _run_view(row)
+
+
+def stale_runs(conn: sqlite3.Connection, finished_at: str) -> int:
+    """进程中断留下的进行中轮次按失败收尾，避免永久显示 running。"""
+    cursor = conn.execute(
+        "UPDATE monitor_runs SET status = 'failed', phase = 'done',"
+        " message = coalesce(message, '进程中断，未完成的评估按失败收尾。'), finished_at = ?"
+        " WHERE finished_at IS NULL",
+        (finished_at,),
+    )
+    return cursor.rowcount
+
+
+def _run_view(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "runId": row["run_id"],
+        "trigger": row["trigger"],
+        "status": row["status"],
+        "phase": row["phase"],
+        "targetDates": _loads(row["target_dates_json"], []),
+        "ruleKeys": _loads(row["rule_keys_json"], []),
+        "marketSignature": row["market_signature"],
+        "message": row["message"],
+        "startedAt": row["started_at"],
+        "finishedAt": row["finished_at"],
+        "elapsedMs": row["elapsed_ms"],
+    }
+
+
+def evaluation_by_identity(conn: sqlite3.Connection, identity: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_evaluations WHERE identity = ?", (identity,)
+    ).fetchone()
+    return None if row is None else _evaluation_view(row)
+
+
+def latest_published(conn: sqlite3.Connection, rule_key: str, target_date: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_evaluations WHERE rule_key = ? AND target_date = ?"
+        " AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (rule_key, target_date, EVALUATION_PUBLISHED),
+    ).fetchone()
+    return None if row is None else _evaluation_view(row)
+
+
+def published_for_date(conn: sqlite3.Connection, target_date: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM monitor_evaluations WHERE target_date = ? AND status = ?"
+        " ORDER BY rule_key ASC",
+        (target_date, EVALUATION_PUBLISHED),
+    ).fetchall()
+    return [_evaluation_view(row) for row in rows]
+
+
+def published_dates(conn: sqlite3.Connection, limit: int = 60) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT target_date FROM monitor_evaluations"
+        " WHERE status = ? ORDER BY target_date DESC LIMIT ?",
+        (EVALUATION_PUBLISHED, limit),
+    ).fetchall()
+    return [str(row["target_date"]) for row in rows]
+
+
+def evaluations_in_range(
+    conn: sqlite3.Connection,
+    *,
+    start: str,
+    end: str,
+    rule_key: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses = ["target_date >= ?", "target_date <= ?", "status = ?"]
+    params: list[object] = [start, end, EVALUATION_PUBLISHED]
+    if rule_key is not None:
+        clauses.append("rule_key = ?")
+        params.append(rule_key)
+    rows = conn.execute(
+        "SELECT * FROM monitor_evaluations WHERE " + " AND ".join(clauses)
+        + " ORDER BY target_date ASC, rule_key ASC",
+        params,
+    ).fetchall()
+    return [_evaluation_view(row) for row in rows]
+
+
+def insert_evaluation(
+    conn: sqlite3.Connection,
+    *,
+    evaluation_id: str,
+    run_id: str | None,
+    rule_key: str,
+    rule_version: int,
+    target_date: str,
+    scope_digest: str,
+    input_digest: str,
+    identity: str,
+    interval_start: str | None,
+    interval_end: str | None,
+    scope: dict[str, Any],
+    coverage: dict[str, Any],
+    summary: dict[str, Any],
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO monitor_evaluations"
+        " (evaluation_id, run_id, rule_key, rule_version, target_date, scope_digest,"
+        "  input_digest, identity, interval_start, interval_end, scope_json,"
+        "  coverage_json, summary_json, status, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            evaluation_id,
+            run_id,
+            rule_key,
+            rule_version,
+            target_date,
+            scope_digest,
+            input_digest,
+            identity,
+            interval_start,
+            interval_end,
+            _dumps(scope),
+            _dumps(coverage),
+            _dumps(summary),
+            EVALUATION_PUBLISHED,
+            created_at,
+        ),
+    )
+
+
+def supersede_previous(
+    conn: sqlite3.Connection, *, rule_key: str, target_date: str, new_id: str
+) -> None:
+    conn.execute(
+        "UPDATE monitor_evaluations SET status = ?, superseded_by = ?"
+        " WHERE rule_key = ? AND target_date = ? AND status = ? AND evaluation_id != ?",
+        (
+            EVALUATION_SUPERSEDED,
+            new_id,
+            rule_key,
+            target_date,
+            EVALUATION_PUBLISHED,
+            new_id,
+        ),
+    )
+
+
+def insert_result(
+    conn: sqlite3.Connection,
+    *,
+    evaluation_id: str,
+    position: int,
+    subject_kind: str,
+    subject_id: str,
+    matched: bool,
+    direction: str | None,
+    measurements: dict[str, Any],
+    thresholds: dict[str, Any],
+    coverage: dict[str, Any],
+    reasons: list[str],
+    data_status: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO monitor_results"
+        " (evaluation_id, position, subject_kind, subject_id, matched, direction,"
+        "  measurements_json, thresholds_json, coverage_json, reasons_json, data_status)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            evaluation_id,
+            position,
+            subject_kind,
+            subject_id,
+            1 if matched else 0,
+            direction,
+            _dumps(measurements),
+            _dumps(thresholds),
+            _dumps(coverage),
+            _dumps(reasons),
+            data_status,
+        ),
+    )
+
+
+def results_for_evaluation(conn: sqlite3.Connection, evaluation_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM monitor_results WHERE evaluation_id = ? ORDER BY position ASC",
+        (evaluation_id,),
+    ).fetchall()
+    return [_result_view(row) for row in rows]
+
+
+def results_for_evaluations(
+    conn: sqlite3.Connection, evaluation_ids: list[str]
+) -> list[dict[str, Any]]:
+    if not evaluation_ids:
+        return []
+    marks = ",".join("?" for _ in evaluation_ids)
+    rows = conn.execute(
+        "SELECT r.*, e.rule_key, e.rule_version, e.target_date"
+        " FROM monitor_results r JOIN monitor_evaluations e"
+        " ON e.evaluation_id = r.evaluation_id"
+        f" WHERE r.evaluation_id IN ({marks})"
+        " ORDER BY e.target_date ASC, e.rule_key ASC, r.position ASC",
+        evaluation_ids,
+    ).fetchall()
+    return [
+        {
+            **_result_view(row),
+            "ruleKey": row["rule_key"],
+            "ruleVersion": int(row["rule_version"]),
+            "targetDate": row["target_date"],
+        }
+        for row in rows
+    ]
+
+
+def previous_result(
+    conn: sqlite3.Connection,
+    *,
+    rule_key: str,
+    subject_kind: str,
+    subject_id: str,
+    before_date: str,
+) -> dict[str, Any] | None:
+    """同一规则/主体在更早评估日的最新结果；用于说明方向变化。"""
+    row = conn.execute(
+        "SELECT r.*, e.target_date, e.rule_key, e.rule_version"
+        " FROM monitor_results r JOIN monitor_evaluations e"
+        " ON e.evaluation_id = r.evaluation_id"
+        " WHERE e.rule_key = ? AND r.subject_kind = ? AND r.subject_id = ?"
+        " AND e.target_date < ? AND e.status = ?"
+        " ORDER BY e.target_date DESC, e.created_at DESC LIMIT 1",
+        (rule_key, subject_kind, subject_id, before_date, EVALUATION_PUBLISHED),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        **_result_view(row),
+        "ruleKey": row["rule_key"],
+        "ruleVersion": int(row["rule_version"]),
+        "targetDate": row["target_date"],
+    }
+
+
+def _evaluation_view(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "evaluationId": row["evaluation_id"],
+        "runId": row["run_id"],
+        "ruleKey": row["rule_key"],
+        "ruleVersion": int(row["rule_version"]),
+        "targetDate": row["target_date"],
+        "scopeDigest": row["scope_digest"],
+        "inputDigest": row["input_digest"],
+        "identity": row["identity"],
+        "intervalStart": row["interval_start"],
+        "intervalEnd": row["interval_end"],
+        "scope": _loads(row["scope_json"], {}),
+        "coverage": _loads(row["coverage_json"], {}),
+        "summary": _loads(row["summary_json"], {}),
+        "status": row["status"],
+        "supersededBy": row["superseded_by"],
+        "createdAt": row["created_at"],
+    }
+
+
+def _result_view(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "evaluationId": row["evaluation_id"],
+        "position": int(row["position"]),
+        "subjectKind": row["subject_kind"],
+        "subjectId": row["subject_id"],
+        "matched": bool(row["matched"]),
+        "direction": row["direction"],
+        "measurements": _loads(row["measurements_json"], {}),
+        "thresholds": _loads(row["thresholds_json"], {}),
+        "coverage": _loads(row["coverage_json"], {}),
+        "reasons": _loads(row["reasons_json"], []),
+        "dataStatus": row["data_status"],
+    }
+
+
+# --- R6 固定成员范围 ------------------------------------------------------
+
+
+def group_scope(
+    conn: sqlite3.Connection, rule_key: str, target_date: str, group_id: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_group_scopes WHERE rule_key = ? AND target_date = ? AND group_id = ?",
+        (rule_key, target_date, group_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "ruleKey": row["rule_key"],
+        "targetDate": row["target_date"],
+        "groupId": row["group_id"],
+        "members": _loads(row["members_json"], []),
+        "digest": row["digest"],
+        "createdAt": row["created_at"],
+    }
+
+
+def insert_group_scope(
+    conn: sqlite3.Connection,
+    *,
+    rule_key: str,
+    target_date: str,
+    group_id: str,
+    members: list[str],
+    digest: str,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO monitor_group_scopes"
+        " (rule_key, target_date, group_id, members_json, digest, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (rule_key, target_date, group_id, _dumps(members), digest, created_at),
+    )
+
+
+# --- 已浏览提示 -----------------------------------------------------------
+
+
+def mark_viewed(
+    conn: sqlite3.Connection,
+    *,
+    target_date: str,
+    subject_kind: str,
+    subject_id: str,
+    actor_id: str,
+    viewed_at: str,
+) -> str:
+    conn.execute(
+        "INSERT INTO monitor_hit_views"
+        " (target_date, subject_kind, subject_id, actor_id, viewed_at)"
+        " VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT (target_date, subject_kind, subject_id)"
+        " DO UPDATE SET actor_id = excluded.actor_id, viewed_at = excluded.viewed_at",
+        (target_date, subject_kind, subject_id, actor_id, viewed_at),
+    )
+    return viewed_at
+
+
+def views_for_date(conn: sqlite3.Connection, target_date: str) -> dict[tuple[str, str], str]:
+    rows = conn.execute(
+        "SELECT subject_kind, subject_id, viewed_at FROM monitor_hit_views WHERE target_date = ?",
+        (target_date,),
+    ).fetchall()
+    return {(row["subject_kind"], row["subject_id"]): row["viewed_at"] for row in rows}
+
+
+# --- 周期复盘 -------------------------------------------------------------
+
+
+def insert_review(
+    conn: sqlite3.Connection,
+    *,
+    review_id: str,
+    request_id: str,
+    actor_id: str,
+    label: str,
+    start_date: str,
+    end_date: str,
+    filters: dict[str, Any],
+    summary: dict[str, Any],
+    result_count: int,
+    created_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO monitor_reviews"
+        " (review_id, request_id, actor_id, label, start_date, end_date,"
+        "  filters_json, summary_json, result_count, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            review_id,
+            request_id,
+            actor_id,
+            label,
+            start_date,
+            end_date,
+            _dumps(filters),
+            _dumps(summary),
+            result_count,
+            created_at,
+        ),
+    )
+
+
+def insert_review_result(
+    conn: sqlite3.Connection,
+    *,
+    review_id: str,
+    evaluation_id: str,
+    subject_kind: str,
+    subject_id: str,
+) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO monitor_review_results"
+        " (review_id, evaluation_id, subject_kind, subject_id) VALUES (?, ?, ?, ?)",
+        (review_id, evaluation_id, subject_kind, subject_id),
+    )
+
+
+def review_row(conn: sqlite3.Connection, review_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM monitor_reviews WHERE review_id = ?", (review_id,)
+    ).fetchone()
+    return None if row is None else _review_view(row)
+
+
+def reviews_page(conn: sqlite3.Connection, offset: int, limit: int) -> tuple[list[dict[str, Any]], int]:
+    total = int(conn.execute("SELECT COUNT(*) AS n FROM monitor_reviews").fetchone()["n"])
+    rows = conn.execute(
+        "SELECT * FROM monitor_reviews ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    ).fetchall()
+    return [_review_view(row) for row in rows], total
+
+
+def review_result_refs(conn: sqlite3.Connection, review_id: str) -> list[dict[str, str]]:
+    rows = conn.execute(
+        "SELECT evaluation_id, subject_kind, subject_id FROM monitor_review_results"
+        " WHERE review_id = ? ORDER BY evaluation_id ASC, subject_kind ASC, subject_id ASC",
+        (review_id,),
+    ).fetchall()
+    return [
+        {
+            "evaluationId": row["evaluation_id"],
+            "subjectKind": row["subject_kind"],
+            "subjectId": row["subject_id"],
+        }
+        for row in rows
+    ]
+
+
+def _review_view(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "reviewId": row["review_id"],
+        "label": row["label"],
+        "startDate": row["start_date"],
+        "endDate": row["end_date"],
+        "filters": _loads(row["filters_json"], {}),
+        "summary": _loads(row["summary_json"], {}),
+        "resultCount": int(row["result_count"]),
+        "actorId": row["actor_id"],
+        "createdAt": row["created_at"],
+    }

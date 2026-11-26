@@ -43,6 +43,12 @@ READ_KINDS = (
     "collaboration.input",
     "collaboration.context",
     "collaboration.conflicts",
+    "monitoring.status",
+    "monitoring.hits",
+    "monitoring.hit",
+    "monitoring.rules",
+    "monitoring.reviews",
+    "monitoring.review",
 )
 COMMANDS = (
     "smoke.echo",
@@ -67,6 +73,7 @@ COMMANDS = (
     "observation.leave",
     "observation.update",
     "observation.focus",
+    "observation.star.set",
     "note.create",
     "note.update",
     "note.delete",
@@ -90,6 +97,10 @@ COMMANDS = (
     "collaboration.resume",
     "collaboration.conflict.choose",
     "collaboration.conflict.commit",
+    "monitoring.run",
+    "monitoring.rule.update",
+    "monitoring.review.save",
+    "monitoring.hit.view",
 )
 
 #: 数据目录里的单 worker 锁文件；内容为 `{pid, hostPid, startedAt}`。

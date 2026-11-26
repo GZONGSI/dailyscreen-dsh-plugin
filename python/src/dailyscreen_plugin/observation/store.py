@@ -47,10 +47,10 @@ def group_by_name(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
 
 
 def groups_for_security(conn: sqlite3.Connection, security_id: str) -> list[dict[str, Any]]:
-    """该证券当前所属的现存组，带组版本；详情与关系编辑共用。"""
+    """该证券当前所属的现存组，带组版本与组内星标；详情与关系编辑共用。"""
     rows = conn.execute(
         f"""
-        SELECT {_GROUP_COLUMNS}
+        SELECT {_GROUP_COLUMNS}, m.starred, m.star_reason
         FROM observation_groups g
         JOIN observation_memberships m ON m.group_id = g.group_id
         WHERE m.security_id = ?
@@ -58,7 +58,10 @@ def groups_for_security(conn: sqlite3.Connection, security_id: str) -> list[dict
         """,
         (security_id,),
     ).fetchall()
-    return [_group(row) for row in rows]
+    return [
+        {**_group(row), "starred": bool(row["starred"]), "reason": row["star_reason"]}
+        for row in rows
+    ]
 
 
 def group_map(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -99,11 +102,19 @@ def delete_group(conn: sqlite3.Connection, group_id: str) -> list[str]:
 
 def memberships(conn: sqlite3.Connection, security_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT group_id, created_at FROM observation_memberships WHERE security_id = ?"
-        " ORDER BY created_at ASC, rowid ASC",
+        "SELECT group_id, created_at, starred, star_reason FROM observation_memberships"
+        " WHERE security_id = ? ORDER BY created_at ASC, rowid ASC",
         (security_id,),
     ).fetchall()
-    return [{"groupId": row["group_id"], "createdAt": row["created_at"]} for row in rows]
+    return [
+        {
+            "groupId": row["group_id"],
+            "createdAt": row["created_at"],
+            "starred": bool(row["starred"]),
+            "reason": row["star_reason"],
+        }
+        for row in rows
+    ]
 
 
 def membership_ids(conn: sqlite3.Connection, security_id: str) -> list[str]:
@@ -121,6 +132,86 @@ def membership_map(conn: sqlite3.Connection) -> dict[str, list[str]]:
     return grouped
 
 
+def star_map(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """每一组关系上的星标与理由；观察列表按证券带出，不改变关系本身。"""
+    rows = conn.execute(
+        "SELECT security_id, group_id, starred, star_reason FROM observation_memberships"
+        " ORDER BY security_id ASC, created_at ASC, rowid ASC"
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["security_id"], []).append(
+            {
+                "groupId": row["group_id"],
+                "starred": bool(row["starred"]),
+                "reason": row["star_reason"],
+            }
+        )
+    return grouped
+
+
+def set_star(
+    conn: sqlite3.Connection,
+    security_id: str,
+    group_id: str,
+    *,
+    starred: bool,
+    reason: str | None,
+    changed_at: str,
+) -> dict[str, Any] | None:
+    """在已存在的观察关系上保存星标与理由；返回变更前的值。
+
+    `None` 表示关系不存在（调用方据此返回 not-found）。组版本推进由调用方在同一事务
+    里完成，迟到请求才能按原版本识别出来。
+    """
+    row = conn.execute(
+        "SELECT starred, star_reason FROM observation_memberships"
+        " WHERE security_id = ? AND group_id = ?",
+        (security_id, group_id),
+    ).fetchone()
+    if row is None:
+        return None
+    before = {"starred": bool(row["starred"]), "reason": row["star_reason"]}
+    conn.execute(
+        "UPDATE observation_memberships SET starred = ?, star_reason = ?"
+        " WHERE security_id = ? AND group_id = ?",
+        (1 if starred else 0, reason, security_id, group_id),
+    )
+    return before
+
+
+def record_star_event(
+    conn: sqlite3.Connection,
+    *,
+    group_id: str,
+    security_id: str,
+    starred: bool,
+    reason: str | None,
+    before_starred: bool,
+    before_reason: str | None,
+    acted_at: str,
+    actor_id: str,
+    request_id: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO observation_star_events"
+        " (group_id, security_id, starred, reason, before_starred, before_reason,"
+        "  acted_at, actor_id, request_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            group_id,
+            security_id,
+            1 if starred else 0,
+            reason,
+            1 if before_starred else 0,
+            before_reason,
+            acted_at,
+            actor_id,
+            request_id,
+        ),
+    )
+
+
 def observed_ids(conn: sqlite3.Connection) -> set[str]:
     return {row["security_id"] for row in conn.execute("SELECT DISTINCT security_id FROM observation_memberships")}
 
@@ -132,6 +223,11 @@ def _bump(conn: sqlite3.Connection, group_ids: list[str], updated_at: str) -> No
             " WHERE group_id = ?",
             (updated_at, group_id),
         )
+
+
+def bump_group(conn: sqlite3.Connection, group_id: str, updated_at: str) -> None:
+    """关系内容（含星标）变化时推进组版本；跨入口的过期请求据此识别。"""
+    _bump(conn, [group_id], updated_at)
 
 
 def add_memberships(
@@ -206,6 +302,7 @@ def observed_stocks(
             (group_id,),
         ).fetchall()
     groups_by_security = membership_map(conn)
+    stars_by_security = star_map(conn)
     candidates = {
         row["security_id"]: row
         for row in conn.execute(
@@ -222,6 +319,7 @@ def observed_stocks(
             {
                 "securityId": security_id,
                 "groupIds": groups_by_security.get(security_id, []),
+                "groupStars": stars_by_security.get(security_id, []),
                 "joinedAt": row["joined_at"] or "",
                 "joinOrder": int(row["join_order"] or 0),
                 "state": candidate["state"],

@@ -393,6 +393,15 @@ export interface ObservationGroup {
   revision: number
   createdAt: string
   memberCount: number
+  /**
+   * 目标证券在该组是否已加星（工单 03）。
+   *
+   * 只有按“证券 + 组”读取的关系投影（候选详情、组关系动作回执）带这个字段；
+   * 组列表这类没有目标证券的查询不带，缺省按未加星处理。
+   */
+  starred?: boolean
+  /** 组内关注理由；未加星或没有理由时为 null。 */
+  reason?: string | null
 }
 
 /** 观察列表的排序取值；与服务端 `OBSERVATION_SORTS` 同形。 */
@@ -422,6 +431,12 @@ export interface ObservationStock {
   state: CandidateState
   revision: number
   viewedAt: string | null
+  /**
+   * 每只证券在所属各组的组内星标与理由（工单 03）。
+   *
+   * 与 `groupIds` 一一对应；旧库或旧读取没有该字段时按未加星处理。
+   */
+  groupStars?: Array<{ groupId: string; starred: boolean; reason: string | null }>
 }
 
 /** `GET /dailyscreen/api/observation` 的当前列表页。 */
@@ -490,6 +505,27 @@ export interface ObservationMembershipResult {
   groups: ObservationGroup[]
   addedGroupIds: string[]
   removedGroupIds: string[]
+  nextStep: string
+}
+
+/**
+ * `observation.star.set` 的回执结果（工单 03）。
+ *
+ * 关系、星标、理由、组版本推进与回执同一事务；`before` 是改动前的星标与理由，
+ * 同一 `requestId` 重放读回同一回执。组版本已推进（移出再加入等）时 Core 返回
+ * 409 `state-conflict`，工作台据此提示重新读取。
+ */
+export interface ObservationStarResult {
+  requestId: string
+  groupId: string
+  securityId: string
+  starred: boolean
+  reason: string | null
+  before: { starred: boolean; reason: string | null }
+  /** Core 附带：本次提交是否真的改变了星标或理由（重复提交同一状态时为 false）。 */
+  changed?: boolean
+  /** 推进后的目标组摘要；`starred`/`reason` 是本次结果。 */
+  group: ObservationGroup
   nextStep: string
 }
 

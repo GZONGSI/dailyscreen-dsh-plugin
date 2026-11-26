@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 _SCHEMA_V1 = (
     """
@@ -779,6 +779,164 @@ _SCHEMA_V17 = (
     " ON collab_reference_bindings (session_id, native_message_id)",
 )
 
+#: schema 18：组内星标（ADR 0005）与监控规则、评估发布、周期复盘（ADR 0004）。
+#:
+#: 星标保存在实际观察关系 `(group_id, security_id)` 上：移出组即随关系消失，
+#: 重新加入是一条新关系并默认普通观察；`observation_star_events` 保留每次变更
+#: 的前后值，供回执与追溯。监控按「规则版本 + 对象范围 + 评估区间 + 实际数据摘要」
+#: 识别一次评估：`monitor_evaluations` 只增不改，同一 `(rule_key, target_date)`
+#: 发布新结果时把旧发布标为 `superseded`；`monitor_results` 保存每个主体实际采用
+#: 的测量值、阈值与覆盖；`monitor_group_scopes` 固定 R6 首次采用的成员范围；
+#: `monitor_reviews` 只保存当次采用的结果 ID，后续补数/新版本不改变已留存复盘。
+_SCHEMA_V18 = (
+    "ALTER TABLE observation_memberships ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE observation_memberships ADD COLUMN star_reason TEXT",
+    """
+    CREATE TABLE IF NOT EXISTS observation_star_events (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id        TEXT NOT NULL,
+      security_id     TEXT NOT NULL,
+      starred         INTEGER NOT NULL,
+      reason          TEXT,
+      before_starred  INTEGER NOT NULL DEFAULT 0,
+      before_reason   TEXT,
+      acted_at        TEXT NOT NULL,
+      actor_id        TEXT NOT NULL DEFAULT '',
+      request_id      TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS observation_star_events_relation"
+    " ON observation_star_events (group_id, security_id, id)",
+    """
+    CREATE TABLE IF NOT EXISTS monitor_rules (
+      rule_key       TEXT PRIMARY KEY,
+      latest_version INTEGER NOT NULL,
+      enabled        INTEGER NOT NULL DEFAULT 1,
+      created_at     TEXT NOT NULL,
+      updated_at     TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS monitor_rule_versions (
+      rule_key    TEXT NOT NULL,
+      version     INTEGER NOT NULL,
+      enabled     INTEGER NOT NULL,
+      params_json TEXT NOT NULL,
+      scope_json  TEXT NOT NULL,
+      note        TEXT,
+      actor_id    TEXT NOT NULL DEFAULT '',
+      request_id  TEXT NOT NULL UNIQUE,
+      created_at  TEXT NOT NULL,
+      PRIMARY KEY (rule_key, version)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS monitor_runs (
+      run_id            TEXT PRIMARY KEY,
+      trigger           TEXT NOT NULL,
+      status            TEXT NOT NULL,
+      phase             TEXT NOT NULL,
+      target_dates_json TEXT NOT NULL,
+      rule_keys_json    TEXT NOT NULL,
+      market_signature  TEXT,
+      message           TEXT,
+      started_at        TEXT NOT NULL,
+      finished_at       TEXT,
+      elapsed_ms        INTEGER
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS monitor_runs_started ON monitor_runs (started_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS monitor_evaluations (
+      evaluation_id  TEXT PRIMARY KEY,
+      run_id         TEXT,
+      rule_key       TEXT NOT NULL,
+      rule_version   INTEGER NOT NULL,
+      target_date    TEXT NOT NULL,
+      scope_digest   TEXT NOT NULL,
+      input_digest   TEXT NOT NULL,
+      identity       TEXT NOT NULL UNIQUE,
+      interval_start TEXT,
+      interval_end   TEXT,
+      scope_json     TEXT NOT NULL DEFAULT '{}',
+      coverage_json  TEXT NOT NULL DEFAULT '{}',
+      summary_json   TEXT NOT NULL DEFAULT '{}',
+      status         TEXT NOT NULL,
+      superseded_by  TEXT,
+      created_at     TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS monitor_evaluations_date"
+    " ON monitor_evaluations (target_date DESC, rule_key)",
+    "CREATE INDEX IF NOT EXISTS monitor_evaluations_latest"
+    " ON monitor_evaluations (rule_key, target_date, created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS monitor_results (
+      evaluation_id    TEXT NOT NULL,
+      position         INTEGER NOT NULL,
+      subject_kind     TEXT NOT NULL,
+      subject_id       TEXT NOT NULL,
+      matched          INTEGER NOT NULL DEFAULT 0,
+      direction        TEXT,
+      measurements_json TEXT NOT NULL DEFAULT '{}',
+      thresholds_json  TEXT NOT NULL DEFAULT '{}',
+      coverage_json    TEXT NOT NULL DEFAULT '{}',
+      reasons_json     TEXT NOT NULL DEFAULT '[]',
+      data_status      TEXT NOT NULL,
+      PRIMARY KEY (evaluation_id, subject_kind, subject_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS monitor_results_subject"
+    " ON monitor_results (subject_kind, subject_id)",
+    """
+    CREATE TABLE IF NOT EXISTS monitor_group_scopes (
+      rule_key   TEXT NOT NULL,
+      target_date TEXT NOT NULL,
+      group_id   TEXT NOT NULL,
+      members_json TEXT NOT NULL,
+      digest     TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (rule_key, target_date, group_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS monitor_hit_views (
+      target_date  TEXT NOT NULL,
+      subject_kind TEXT NOT NULL,
+      subject_id   TEXT NOT NULL,
+      actor_id     TEXT NOT NULL DEFAULT '',
+      viewed_at    TEXT NOT NULL,
+      PRIMARY KEY (target_date, subject_kind, subject_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS monitor_reviews (
+      review_id      TEXT PRIMARY KEY,
+      request_id     TEXT NOT NULL UNIQUE,
+      actor_id       TEXT NOT NULL DEFAULT '',
+      label          TEXT NOT NULL DEFAULT '',
+      start_date     TEXT NOT NULL,
+      end_date       TEXT NOT NULL,
+      filters_json   TEXT NOT NULL DEFAULT '{}',
+      summary_json   TEXT NOT NULL DEFAULT '{}',
+      result_count   INTEGER NOT NULL DEFAULT 0,
+      created_at     TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS monitor_reviews_created ON monitor_reviews (created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS monitor_review_results (
+      review_id     TEXT NOT NULL,
+      evaluation_id TEXT NOT NULL,
+      subject_kind  TEXT NOT NULL,
+      subject_id    TEXT NOT NULL,
+      PRIMARY KEY (review_id, evaluation_id, subject_kind, subject_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS monitor_review_results_evaluation"
+    " ON monitor_review_results (evaluation_id)",
+)
+
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -796,6 +954,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     15: _SCHEMA_V15,
     16: _SCHEMA_V16,
     17: _SCHEMA_V17,
+    18: _SCHEMA_V18,
 }
 
 
@@ -895,7 +1054,15 @@ class Storage:
             while version < SCHEMA_VERSION:
                 target = version + 1
                 for statement in _MIGRATIONS.get(target, ()):
-                    conn.execute(statement)
+                    try:
+                        conn.execute(statement)
+                    except sqlite3.OperationalError as error:
+                        # 测试与恢复会从新库回退版本号重放迁移；已经存在的列不再重复添加。
+                        if "duplicate column name" in str(error) and statement.lstrip().upper().startswith(
+                            "ALTER TABLE"
+                        ):
+                            continue
+                        raise
                 conn.execute("UPDATE schema_meta SET version = ?", (target,))
                 version = target
             self.schema_version = version

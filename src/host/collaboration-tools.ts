@@ -14,6 +14,7 @@
 
 import type {
   DailyscreenDecideArgs,
+  DailyscreenMonitorArgs,
   DailyscreenNoteArgs,
   DailyscreenOutcomeArgs,
   DailyscreenReadArgs,
@@ -43,6 +44,7 @@ export interface CollaborationToolHost {
   runRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
   runDecide(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
   runNote(args: DailyscreenNoteArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
+  runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
   runOutcome(args: DailyscreenOutcomeArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>>
 }
 
@@ -238,9 +240,10 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
   const decide = toolDefinition(
     'dailyscreen_decide',
     [
-      '写入选股结果：归类（later/dismiss/reclassify/cleanup）与观察（observe/skip/leave）。',
-      '必须带读到的最新版本；每次调用返回真实回执，同一个 requestId 只产生一次效果。',
-      '观察类动作一次只处理一只证券；需要批量时逐只调用并各自保留 requestId。',
+      '写入选股结果：归类（later/dismiss/reclassify/cleanup）、观察（observe/skip/leave）',
+      '与组内星标（star）。必须带读到的最新版本；每次调用返回真实回执，',
+      '同一个 requestId 只产生一次效果。观察类动作一次只处理一只证券；',
+      'star 需要已存在该观察关系，并带目标组、证券、目标星标、可选理由与读到的组版本。',
     ].join(''),
     {
       type: 'object',
@@ -248,7 +251,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         action: {
           type: 'string',
-          enum: ['later', 'dismiss', 'reclassify', 'cleanup', 'observe', 'skip', 'leave'],
+          enum: ['later', 'dismiss', 'reclassify', 'cleanup', 'observe', 'skip', 'leave', 'star'],
           description: '业务动作',
         },
         items: {
@@ -266,6 +269,15 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
           },
         },
         groupIds: { type: 'array', items: { type: 'string' }, description: '观察组 id（observe/leave 必填）' },
+        groupId: { type: 'string', description: 'action=star：目标观察组 id' },
+        securityId: { type: 'string', description: 'action=star：目标证券身份，如 600000.SH' },
+        starred: { type: 'boolean', description: 'action=star：目标星标状态（true 加星，false 取消）' },
+        reason: { type: 'string', description: 'action=star：可选关注理由（取消星标时忽略）' },
+        expectedRevision: {
+          type: 'integer',
+          minimum: 0,
+          description: 'action=star：读到的该观察组 revision',
+        },
         expectedGroups: {
           type: 'array',
           description: '观察组版本（写入前读到的 revision）',
@@ -286,6 +298,46 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
     async (args, exec) => {
       try {
         return await host.runDecide(args as DailyscreenDecideArgs, exec)
+      } catch (error) {
+        return toolErrorEnvelope(error)
+      }
+    },
+  )
+
+  const monitor = toolDefinition(
+    'dailyscreen_monitor',
+    [
+      '读取监控事实与调整监控规则。status/hits/hit/rules 只读；run 按需评估到期交易日；',
+      'rule.update 生成新的规则版本，需要本次输入被单独授予 monitoring（规则管理）范围；',
+      '已发布结果与已留存复盘不会被版本调整改写。',
+    ].join(''),
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'hits', 'hit', 'rules', 'run', 'rule.update'],
+          description: '读取（status/hits/hit/rules）、按需评估（run）或调整规则（rule.update）',
+        },
+        date: { type: 'string', description: '评估交易日 YYYY-MM-DD（hits/hit）' },
+        ruleKey: { type: 'string', description: '规则身份 R1/R2/R3/R5/R6/R9' },
+        securityId: { type: 'string', description: '按证券筛选（hits）' },
+        groupId: { type: 'string', description: '按观察组筛选（hits）' },
+        subjectKind: { type: 'string', enum: ['security', 'group'], description: 'hit 的主体种类' },
+        subjectId: { type: 'string', description: 'hit 的主体身份（证券或组 id）' },
+        ruleKeys: { type: 'array', items: { type: 'string' }, description: 'run 只评估这些规则' },
+        params: { type: 'object', description: 'rule.update 的新参数（与当前版本合并）' },
+        enabled: { type: 'boolean', description: 'rule.update 的启停' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'rule.update 读到的当前版本' },
+        note: { type: 'string', description: 'rule.update 的调整说明' },
+        requestId: { type: 'string', description: '幂等身份；缺省由 Host 生成并在返回里回显' },
+      },
+      required: ['action'],
+    },
+    async (args, exec) => {
+      try {
+        return await host.runMonitor(args as DailyscreenMonitorArgs, exec)
       } catch (error) {
         return toolErrorEnvelope(error)
       }
@@ -364,5 +416,5 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
     },
   )
 
-  return [read, decide, note, outcome]
+  return [read, decide, note, monitor, outcome]
 }

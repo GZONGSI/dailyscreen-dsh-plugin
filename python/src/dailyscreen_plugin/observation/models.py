@@ -20,6 +20,9 @@ GROUP_PAGE = 200
 STOCK_PAGE = 100
 DEFAULT_SORT = "joined"
 
+#: 组内关注理由上限；与 TS 侧星标界面一致。空串与 null 都表示没有理由。
+MAX_STAR_REASON = 200
+
 OBSERVATION_SORTS = ("joined", "joined_asc", "name", "name_desc", "code", "code_desc")
 
 #: 工作台一次证券查找最多返回的行数；只查已导入证券，不引入全市场搜索。
@@ -130,3 +133,24 @@ def normalize_query(raw: object) -> str:
     if len(query) > MAX_SEARCH_CHARS:
         raise invalid(f"查找内容不能超过 {MAX_SEARCH_CHARS} 个字符")
     return query
+
+
+def normalize_star(raw: object) -> bool:
+    """星标目标状态只能是明确的布尔值，不接受字符串。"""
+    if not isinstance(raw, bool):
+        raise invalid("starred 必须是 true 或 false")
+    return raw
+
+
+def normalize_star_reason(raw: object) -> str | None:
+    """可选关注理由：折叠首尾空白，空串按没有理由处理；最多 200 字符。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise invalid("reason 必须是字符串或 null")
+    reason = re.sub(r"\s+", " ", raw.strip())
+    if not reason:
+        return None
+    if len(reason) > MAX_STAR_REASON:
+        raise invalid(f"关注理由不能超过 {MAX_STAR_REASON} 个字符")
+    return reason

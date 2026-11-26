@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.9`（后续工单 02；工单 01 的 `0.8.0-native.7` 及工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；新增引用范围行情读取与普通成果文件，并含评审修复），92 文件，SHA-256 `1283882A4BC1C3390E6AA14FFB62879FE7A3EE40F0D7B88C89D76B48FACC4DFC` |
-| 测试 | 249 项 Node、422 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示、三项增强与评审修复用例、工单 02 的 market.analysis/成果渲染/宿主文件链路、引用范围、成果戳绑定与可见戳校验用例；工单 02 末轮复跑见本节） |
+| 插件包 | `0.8.0-native.10`（后续工单 03；工单 02 的 `0.8.0-native.9`、工单 01 的 `0.8.0-native.7` 及工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；新增监控、组内星标与周期复盘，并含同工评审修复），97 文件，SHA-256 `2797EF554C3839986E55F3D20296944230D663E3A6D51CE0CC307F89B32537C9` |
+| 测试 | 257 项 Node、442 项 Python（含首轮全部用例、工单 01/02 全部用例与评审修复，以及工单 03 的六规则、评估身份/发布、R6 固定成员、跨日复盘读回、组内星标回执/过期版本、Agent 范围与监控路由用例；工单 03 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -263,6 +263,21 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **验证入口**：`tests/collaboration-market-outcome.test.ts`（引用并集、`contextRef` 收窄、范围拒绝、无行情、prepare/save/validate、戳绑定同源读取、可见戳不一致、四种格式与失败路径）、`tests/outcome-stamp.test.ts`（区间倒置/越界/无行情带截至日/多对象最早截至日）、`tests/outcome-files.test.ts`（渲染/提取/分页/转义）、`tests/outcome-writer.test.ts`（`writeText`、助手 argv、sandbox confine、失败关闭、stdin 异步管道错误、真实 Python 助手）；Python `python/tests/test_market_analysis.py`（单股、默认统计与工作台一致、分页、部分覆盖、无行情、区间外截至日、前复权失败截至日为 null、换手率来源、周线一致）。宿主链路由 `node scripts/isolated-host.mjs outcome` 与 `node scripts/isolated-desktop.mjs outcome` 用真实模型与真实文件核对；两者都会临时复制当前桌面模型配置并在结束后恢复，临时把隔离 profile 的默认工作区指向隔离根内的 `outcome-session-workspace/`（成果因此可走原生 `@` 补全），结束时用预先构造的四个路径逐项核对真实路径与重解析点后清理，恢复工作区并删除空目录，不写日用 DSH 工作区。
 - **两端实测（`0.8.0-native.9`）**：Web CLI 与官方 Electron 内置宿主运行态均已通过同脚本的读取、四格式保存、浏览器打开、原生 `@` 文件引用与跨会话续谈断言；Word（docx）另用 Microsoft Word 16.0 实际只读窗口打开并读取正文核对；实际 Electron 窗口中四种格式均由用户确认可在右侧栏打开阅读，文件引用 chip 均可点击/引用。
 
+## 监控、组内星标与周期复盘（后续工单 03，2026-11-26）
+
+监控在现有 Core worker 内运行，读取 Market 已提交行情并在读取事务结束后计算。工作台新增「监控」页签（观察组与数据中心之间），提示详情可附原生引用、设置组内星标，并可留存周期复盘。
+
+- **规则与版本**：六条规则 `R1/R2/R3/R5/R6/R9` 由 Core 确定性执行（`python/src/dailyscreen_plugin/monitoring/rules.py`）。每条规则有稳定身份与版本化配置；`monitoring.rule.update` 提交 `{ruleKey, expectedVersion, enabled?, params?, scope?, note?}`，过期版本返回 409 `state-conflict`，新版本用于后续运行，历史版本与已发布结果保留。默认参数：R1 窗口 10、累计涨幅 ≥5%、收盘最大回撤 ≤6%、范围状态 `later/dismissed/cleared`；R2 窗口 20；R3 前量窗口 5、放量 1.8 倍、同向 2%；R5 窗口 20、回撤 8%、修复 4%；R6 窗口 5、走强广度 60%、转弱广度 40%、中位数 ±2%、最少可评估 3 人；R9 布林窗口 20、回看 60、带宽阈值 10%。R1 的试算参照是 9 月 30 日真实批次的第 10 个交易日（5/10/20 日试算命中 5/2/2 只），实际采用的版本与证据见下方回放与工单 03。
+- **真实批次回放**：用 Lite 留存的真实批次 `wencai-api-20260910.csv`（84 行、识别 42 只、41 只归为暂不关注）与东方财富前复权日线（2026-08-01–11-25，41 只全部取到）回放 R1：入选日 2026-09-10 收盘为基准、第 10 个交易日 2026-09-24 评估，41 只可评估、4 只命中（002011 +7.15%/回撤 4.61%，002913 +22.27%/4.47%，300154 +5.86%/4.34%，601579 +56.93%/3.42%），601579 同日同时命中 R2；R5 命中 1 只。R3、R6、R9 在该区间分别没有命中/未覆盖/窗口不足，证据文件 `.local/acceptance/03/r1-calibration-csv-20261126T170310.json`。另一份 2026-11-18 真实批次只有 5 个交易日后行情，按 5 日窗口回放没有命中；9 月 29/30 批次未在本工作区留存，spec 中的 5/10/20 日试算数字保留为参照。脚本 `scripts/calibrate-monitoring.py --sample csv|xlsx`，使用独立校准数据目录与可重放缓存；运行输出里的 Market 轮次 `failed` 来自真实换手率缺失，日线已按实际结果发布。
+- **评估身份与发布**：身份为 `sha256(规则版本 + 目标评估日 + 对象范围摘要 + 实际使用数据摘要)`。同一身份重跑读回已有结果；行情补数/更正或规则新版本产生新结果并归入原评估交易日，同一 `(ruleKey, targetDate)` 只保留一条 `published`，旧行标 `superseded` 但保留给已留存复盘。R6 首次评估固定组内成员范围（`monitor_group_scopes`），补数重评沿用，不因后续成员变化重算；结果分开记录组内总数、可评估、命中与数据不足。每条规则区分 `evaluated`（可评估）、`insufficient`（数据不足/窗口不够）与 `unknown`（R1 缺少评估时归类证据），空列表据此区分无命中与覆盖不足。
+- **运行时机**：worker 启动后（首次延迟约 2 秒）及每次 Market 轮次结束（含失败/取消）由监听器唤醒检查；检查最近 5 个交易日的缺失评估、最新交易日的数据签名变化（补数/更正）与规则版本变化，也可通过 `monitoring.run` 按需评估指定交易日或补评估。Market 不受监控结果影响。
+- **读取与命令**：读取 `monitoring.status/hits/hit/rules/reviews/review`；命令 `monitoring.run`、`monitoring.rule.update`、`monitoring.review.save`、`monitoring.hit.view`（记录已浏览，不改变列表位置）。HTTP 路由 `GET /dailyscreen/api/monitoring/status|hits|hit|rules|reviews|review` 与 `POST …/run|rule/update|review/save|hit/view`。`hits` 默认最近已评估交易日，同股同日多条规则合并为一行并展开各条依据；`viewedAt`/`isNew` 区分新增与已浏览。`hit` 返回逐规则测量值、阈值、覆盖、原因、前次结果与行情截至日。
+- **组内星标**：星标与可选理由保存在实际观察关系 `(groupId, securityId)`（schema v18 新增 `starred`/`star_reason` 与 `observation_star_events`）。`observation.star.set` 核对观察关系与读到的组版本，在同一事务保存、推进组版本并写含前后值的回执；同一 `requestId` 重放读回原回执。未入组时走 `observation.observe` 的 `starGroupIds`/`starReason` 在加入时加星；移出再重新加入是新关系、默认普通观察。`candidate.detail.groups` 与观察列表带出星标。
+- **周期复盘**：`monitoring.review.save` 按日期范围与规则/组/证券筛选，固定当次 matched 结果 ID；`monitoring.review` 按固定 ID 逐日读回（同一天多规则仍合并、跨日不合并），补数、新版本或重新打开不改变原版。复盘结果行标为已固定（`isNew:false`），保留实际浏览记录。
+- **Agent 与引用**：`dailyscreen_decide` 新增 `action:"star"`（目标组、证券、星标、理由、组版本），对象范围核验证券与目标组；`dailyscreen_monitor` 支持 status/hits/hit/rules/run/rule.update，`rule.update` 先 `collaboration.write.begin` 且本次输入需固定 `monitoring`（规则管理）范围。`ScopeKind` 增加 `monitoring`；页面引用来源增加 `monitoring-hits`，`conditions.filters.monitoring = {targetDate, ruleKeys, evaluationIds}` 由 Core 校验并进入原生引用序列化。
+- **验证入口**：`python/tests/test_monitoring_service.py`（R1 发布/范围/未知证据/重跑、六规则边界样本、同日合并、跨日复盘读回、R6 固定成员、星标回执/过期版本/移出再加入、Agent 组与证券范围）、`tests/monitoring-routes.test.ts`（路由与参数）、`tests/collaboration-adapter.test.ts`（工具可见性）；`pnpm test` 与 Python `unittest` 全绿。真实批次回放见 `scripts/calibrate-monitoring.py`。
+- **未覆盖**：官方 Electron 的监控/星标/复盘窗口点击、真实 Agent 在原生会话中经 `dailyscreen_monitor` 调整规则、9 月 30/29 批次的实际行情回放（本工作区没有留存批次及后续行情）仍待补；Web 端由隔离宿主验收覆盖工作台加载与既有业务回归，新增监控页的浏览器点击断言见工单 03。
+
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
 以下记录现行包的首轮 Research 行为，供维护与迁移核对。首轮证据范围见 [ADR 0001](adr/0001-input-and-report-evidence.md)。后续普通成果与 Research 退役见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
@@ -332,3 +347,4 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **问财数据结构。** 提取器依赖实际结果表和分页。结果数、去重代码或读取页数出现不一致时，以不完整结果反馈。 [问财交接契约](architecture.md#问财选股与股票代码交接)
 
 后续开发按功能工单核对各自变更，候选包验收复用这些证据并检查两端组合流程。 [后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md) · [后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)
+
