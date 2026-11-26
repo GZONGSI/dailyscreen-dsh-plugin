@@ -155,6 +155,7 @@ const OUTCOME_REQUIRED_FIELDS: string[] = [
   'requestedRange',
   'objects',
   'objectIdentity',
+  'objectRequestedRange',
   'actualRange',
   'marketDataAsOf',
 ]
@@ -392,6 +393,21 @@ interface AuthorizedScope {
   contextRefs: string[]
 }
 
+/** 已完成的行情读取；成果 prepare/save 只复用这里的同一份事实。 */
+interface MarketReadRecord {
+  at: string
+  raw: JsonObject
+}
+
+function marketReadKey(
+  agentId: string,
+  securityId: string,
+  start: string | null,
+  end: string | null,
+): string {
+  return [agentId, securityId, start ?? '', end ?? ''].join('\n')
+}
+
 export interface CollaborationAdapterOptions {
   core: CollaborationCore
   /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
@@ -413,6 +429,16 @@ export interface CollaborationAdapterOptions {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** HTML 成果里可见戳的转义形式；校验时两种都接受。 */
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
 function errorCodeOf(error: unknown): string {
@@ -627,6 +653,8 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   readonly #refBindings = new Map<string, Promise<RefBindOutcome>>()
   /** 本条输入实际采用的只读引用（session → 本步可用引用）；工具按此解析 contextRef。 */
   readonly #activeContexts = new Map<string, ActiveContext[]>()
+  /** 本会话已完成的行情读取；成果戳必须复用同一份，不在保存时重新取数。 */
+  readonly #marketReads = new Map<string, MarketReadRecord>()
   /** 页面对象引用不可用的内存诊断（最多 50 条）。 */
   readonly #contextIssues: ContextIssue[] = []
   /** 在途领域写入：requestId → 结算函数（供冲突 commit 判定 agent-still-writing）。 */
@@ -1258,7 +1286,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         '请缩小页面对象引用或交付范围，分多份保存',
       )
     }
-    const objects = await this.#outcomeObjectStamps(scope, start, end)
+    const objects = await this.#outcomeObjectStamps(scope, start, end, exec)
     const stamp = buildOutcomeStamp({
       generatedAt: this.#now(),
       format,
@@ -1353,6 +1381,9 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     const allowed = new Set(scope.securities.map((security) => security.securityId))
     this.#assertInScope(allowed, securityId)
     const raw = await this.#core.read('market.analysis', input)
+    if (exec.agent !== undefined) {
+      this.#rememberMarketRead(exec.agent.id, securityId, start, end, raw)
+    }
     return {
       kind: 'market',
       scope: {
@@ -1452,29 +1483,40 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     return { securities, source: 'delivery', contextRefs: [] }
   }
 
-  /** 逐个对象读取 Market 的元数据与区间覆盖，形成成果戳；不写业务库。 */
+  /**
+   * 用本会话已完成的行情读取形成成果戳；不重新取数。
+   *
+   * 保存时若重新读取，分析之后补齐的尾部行情会把旧正文盖上更晚的截至日。
+   * 这里只接受与 `start`/`end` 完全一致的那次 `kind=market` 读取；没有就先让
+   * 模型按同一区间读行情。
+   */
   async #outcomeObjectStamps(
     scope: AuthorizedScope,
     start: string,
     end: string,
+    exec: CollaborationToolExecution,
   ): Promise<OutcomeObjectInput[]> {
+    const agent = exec.agent
+    if (agent === undefined) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断成果依据',
+        '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
+      )
+    }
     const objects: OutcomeObjectInput[] = []
     for (const security of scope.securities) {
-      let raw: JsonObject
-      try {
-        raw = await this.#core.read('market.analysis', {
-          securityId: security.securityId,
-          start,
-          end,
-          limit: 1,
-        })
-      } catch (error) {
+      const recorded = this.#marketReads.get(
+        marketReadKey(agent.id, security.securityId, start, end),
+      )
+      if (recorded === undefined) {
         throw new CollaborationToolFailure(
-          'market-unavailable',
-          `读取 ${security.securityId} 的行情覆盖失败：${errorCodeOf(error)} ${messageOf(error)}`,
-          '这是只读取数失败；稍后重试，或先让用户在工作台确认该证券的行情状态',
+          'market-read-required',
+          `保存 ${security.securityId} 的成果前，需要先读取 ${start} 至 ${end} 的行情`,
+          `先调用 dailyscreen_read，参数 {"kind":"market","securityId":"${security.securityId}","start":"${start}","end":"${end}"}；prepare 与 save 会复用那次读取的截至日与覆盖，不会重新取数`,
         )
       }
+      const raw = recorded.raw
       const statistics = asRecord(raw.statistics) ?? {}
       const actual = asRecord(raw.actual) ?? {}
       const coverageRaw = asRecord(statistics.coverage)
@@ -1507,6 +1549,24 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       })
     }
     return objects
+  }
+
+  /** 记录一次成功的行情读取；同一会话最多保留 500 条，超出按最旧淘汰。 */
+  #rememberMarketRead(
+    agentId: string,
+    securityId: string,
+    start: string | null,
+    end: string | null,
+    raw: JsonObject,
+  ): void {
+    const key = marketReadKey(agentId, securityId, start, end)
+    this.#marketReads.delete(key)
+    this.#marketReads.set(key, { at: this.#now(), raw })
+    while (this.#marketReads.size > 500) {
+      const oldest = this.#marketReads.keys().next().value
+      if (oldest === undefined) break
+      this.#marketReads.delete(oldest)
+    }
   }
 
   /** 当前会话上下文里的宿主成果 I/O 环境；每次调用现读服务，支持晚到的服务。 */
@@ -1627,6 +1687,19 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     const visibleMarket = !needsMarketAsOf || (readable && text.includes('行情数据截至：'))
     checks.visibleMarketDataAsOf = visibleMarket
     if (!visibleMarket) missing.push('visibleMarketDataAsOf')
+    // 机器戳必须与文件里人读的对象、区间和截至日一致；只查抬头不够，篡改可见文本
+    // 或把旧正文配上新戳都要在校验时暴露。
+    const visibleExpected = stamp === null ? null : outcomeStampText(stamp)
+    const visibleBody = text ?? ''
+    const missingVisibleLines = visibleExpected === null
+      ? []
+      : visibleExpected
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
+        .filter((line) => !visibleBody.includes(line) && !(format === 'html' && visibleBody.includes(escapeHtmlText(line))))
+    checks.visibleStamp = text !== null && visibleExpected !== null && missingVisibleLines.length === 0
+    if (!checks.visibleStamp) missing.push('visibleStamp')
     const allPassed = missing.length === 0 && Object.values(checks).every(Boolean)
     return {
       path: read.displayPath,
@@ -2082,6 +2155,9 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     this.#agents.delete(agent.id)
     this.#activeInputs.delete(agent.id)
     this.#activeContexts.delete(agent.id)
+    for (const key of this.#marketReads.keys()) {
+      if (key.startsWith(`${agent.id}\n`)) this.#marketReads.delete(key)
+    }
     const dispose = this.#skillDisposers.get(agent.id)
     if (dispose !== undefined) {
       this.#skillDisposers.delete(agent.id)

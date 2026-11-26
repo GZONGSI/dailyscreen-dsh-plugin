@@ -71,6 +71,7 @@ interface FakeSpawn {
 function fakeSubprocess(options: {
   exitCode?: number
   stderr?: string
+  stdinError?: string
   onStdin?: (payload: string, spec: SubprocessSpawnSpec) => void
 } = {}): { service: SubprocessService; spawns: FakeSpawn[] } {
   const spawns: FakeSpawn[] = []
@@ -98,6 +99,15 @@ function fakeSubprocess(options: {
         stdin.on('end', finish)
         stdin.on('error', finish)
       })
+      // 模拟助手提前退出后管道异步报错：同一次 spawn 内先让 stdout/stderr 结束，
+      // 再在下一 tick 触发 stdin 的 EPIPE，writer 必须在同一操作里接住。
+      if (options.stdinError !== undefined) {
+        process.nextTick(() => {
+          const error = new Error(options.stdinError)
+          Object.assign(error, { code: 'EPIPE' })
+          stdin.emit('error', error)
+        })
+      }
       const handle: SubprocessHandle = {
         stdin,
         stdout,
@@ -172,8 +182,32 @@ test('二进制成果走助手写入：base64 经 stdin，路径与编码在 arg
   assert.deepEqual(fs.files.get(result.displayPath), Buffer.from(bytes))
 })
 
-test('受限会话在启动助手前用 ctx.sandbox.confine 包住同一 argv 与策略', async () => {
+test('助手 stdin 异步管道错误转为可重试失败，不逃出工具调用', async () => {
   const fs = fakeFs()
+  fs.dirs.add('C:\\work')
+  fs.dirs.add(path.resolve('C:\\work', 'dailyscreen', 'outcomes'))
+  const writer = createOutcomeFileWriter(baseEnv({
+    fs: fs.fs,
+    subprocess: fakeSubprocess({ stdinError: 'EPIPE: broken pipe' }).service,
+  }))
+  await assert.rejects(
+    writer({
+      cwd: 'C:\\work',
+      path: 'dailyscreen/outcomes/report.pdf',
+      format: 'pdf',
+      text: null,
+      bytes: new Uint8Array([1, 2, 3]),
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof OutcomeFileFailure)
+      assert.equal(error.code, 'file-write-failed')
+      assert.match(error.message, /EPIPE|stdin/)
+      return true
+    },
+  )
+})
+
+test('受限会话在启动助手前用 ctx.sandbox.confine 包住同一 argv 与策略', async () => {  const fs = fakeFs()
   fs.dirs.add('C:\\work')
   const child = fakeSubprocess({
     onStdin(payload, spec) {

@@ -164,9 +164,9 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 临时打开证券 | 现有 `candidate.detail(candidateId)` 查询。工作台保存返回点。 |
 | 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
 | 组内星标 | 目标命令 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本。 |
-| Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权和来源，完整序列按 `before`/`limit` 分页。 |
+| Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 监控与复盘 | 目标接口支持按需评估、版本化调整规则、查询已发布结果及按所采用的结果发布周期复盘。具体线协议随实现确定。 |
-| 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。 |
+| 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
 
 ### 所有调用者共用的规则
 
@@ -487,5 +487,5 @@ dailyscreen-dsh-plugin/
 
 - 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。工单 01 已在隔离 Web 宿主用真实浏览器核对右栏工作台、chip 插入、序列化失败保草稿与入队绑定；真实模型工具调用与官方 Electron 窗口仍待补。
 - 协作总览收进诊断后的独立恢复。Web 与官方 Electron 的启动、会话创建与恢复各自保留证据。
-- 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。工单 02 已在锁定 Web CLI 与官方 Electron 内置宿主运行态用真实模型核对引用范围读取、四种格式保存、写后校验、浏览器打开 Markdown/HTML/PDF，以及另一条会话用文件路径读回续谈；Word 未启动 Microsoft Word 图形界面（用 OOXML 正文提取核对），实际 Electron 窗口中的文件打开仍待用户确认。见[开发说明](development.md#引用范围行情与普通成果文件后续工单-022026-11-26)。
+- 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。工单 02 已在锁定 Web CLI 与官方 Electron 内置宿主运行态用真实模型核对引用范围读取、四种格式保存、写后校验、浏览器打开 Markdown/HTML/PDF，以及另一条会话用原生 `@` 补全插入文件引用并读回续谈；Word 另用 Microsoft Word 16.0 实际只读窗口打开核对，四种格式在实际 Electron 窗口中经用户确认均可在右侧栏打开并点击引用 chip。见[开发说明](development.md#引用范围行情与普通成果文件后续工单-022026-11-26)。
 - 旧 Research 资料的保留和按需导出。先证明 Market 直读和普通成果路径，再验证移除运行时接线的实包。

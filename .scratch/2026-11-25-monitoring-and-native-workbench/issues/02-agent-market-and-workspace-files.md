@@ -12,8 +12,8 @@
 
 - [x] Agent 按本条输入的页面对象引用读取 Market 日线、换手率、区间统计与覆盖。返回请求范围、实际首末日、数据口径及来源，长序列可分页，行情缺失保留真实状态。
 - [x] 用两个不同引用验证读取范围。超出引用证券或范围的查询被拒绝，合法查询与工作台使用相同的已提交行情和统计口径。
-- [ ] 在锁定版 Web 与官方 Electron 分别保存并打开 Markdown、PDF、Word、HTML 成果。文件含可读的生成时间和时区、稳定对象身份及实际采用范围、形成缘由。涉及行情的成果标注实际数据截至日。（部分完成：锁定 Web CLI 与官方 Electron 内置宿主运行态均已用真实模型保存四种格式并核对戳；Markdown/HTML/PDF 在真实浏览器打开，Word 用 OOXML 正文提取核对，未启动 Microsoft Word 图形界面，实际 Electron 窗口中的打开仍待用户确认。）
-- [x] 保存走当前 DSH 会话的权限，成功后返回实际工作区路径。文件能通过 DSH 原生引用重新带入当前或另一条会话。受权限或写入失败时给出可重试的真实结果。
+- [x] 在锁定版 Web 与官方 Electron 分别保存并打开 Markdown、PDF、Word、HTML 成果。文件含可读的生成时间和时区、稳定对象身份及实际采用范围、形成缘由。涉及行情的成果标注实际数据截至日。（已完成：锁定 Web CLI 与官方 Electron 内置宿主运行态均已用真实模型保存四种格式并核对戳；Markdown/HTML/PDF 在真实浏览器打开，Word 已用 Microsoft Word 16.0 实际只读窗口打开并读取正文核对；实际 Electron 窗口中四种格式均在右侧栏打开阅读，文件引用 chip 均可点击/引用，见下方 2026-11-26 手动核对。）
+- [x] 保存走当前 DSH 会话的权限，成功后返回实际工作区路径。文件能通过 DSH 原生引用重新带入当前或另一条会话。受权限或写入失败时给出可重试的真实结果。（已实测原生 `@` 补全菜单选中文件、插入引用 chip、随消息发送，并在另一条会话由模型 `read` 回读。）
 - [x] 记录两条可供 05 使用的替代链路证据，即原生会话范围内直接读取 Market，以及普通成果成功落盘、打开和续谈。
 
 ## 实施步骤
@@ -45,7 +45,29 @@
 - **官方 Electron 内置宿主实测**。`node scripts/isolated-desktop.mjs outcome` 用 `DeepSeek Harness.exe` 的 `dsh-desktop-host` 入口（Node 模式）跑同一套真实模型与文件断言，结果与 Web 一致（含四种格式、浏览器打开与跨会话读回），证明桌面宿主运行态同样能走 `ctx.fs`/`ctx.subprocess`/`ctx.sandboxPolicy`。 [桌面宿主证据](../../../.local/acceptance/02/outcome-desktop-host-2026-11-26T05-58-50-310Z.json) · [PDF 打开截图](../../../.local/acceptance/02/2026-11-26T05-58-50-310Z-opened-pdf.png) · [日志](../../../.local/verify-outcome-desktop-final3.log)
 - **复跑方式**。`pnpm run pack:plugin` 后 `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`。脚本临时复制当前桌面模型配置与凭据、生成含缺口 2026-11-10 的固定行情、在 `.local` 隔离根内保存并清理本轮产物，收尾恢复模型配置与环境变量；不写日用 DSH 工作区。
 - **仍待验收 / 已知限制**。
-  1. **Word 图形界面**：docx 用真实 OOXML（含 Title/Heading 样式关系）并通过正文提取核对，未启动 Microsoft Word 实际打开；实际 Electron 窗口中的文件打开仍待用户确认。
+  1. **实际 Electron 窗口（已补验）**：用户在实际 Electron 窗口（desktop profile、`0.8.0-native.9`）打开四种格式并点击文件引用 chip，全部通过；证据见下方 2026-11-26 手动核对。
   2. **PDF 字体**：依赖阅读器 CJK 字体替换；Chrome/Edge PDF 查看器已实测打开并截图，无 CJK CMap 的阅读器可能不显示中文。
   3. **外来文件**：`validate` 的 PDF/DOCX 文本提取只面向本插件生成的文件（PDF 自有内容流、docx store ZIP）；用户用 Word 重新保存为压缩 docx 后可能读不回。
   4. **会话权限模式**：两端实测使用隔离宿主的 `danger-full-access`，避免写日用工作区；受限模式的拒绝、confine 与失败关闭由 `tests/outcome-writer.test.ts` 覆盖，未在真实受限 Web 会话再跑一遍。
+
+### 2026-11-26 评审修复（`0.8.0-native.9`）
+
+基线 `e72b9b0`（`0.8.0-native.8`）。复跑 `pnpm run typecheck`、`pnpm test` **249/249**、`python -m unittest discover -s python/tests` **422/422**，并重跑两端真实模型验收。
+
+- **验收清理范围（P2）**：脚本只清理预先构造的四个成果路径，不再按工具返回值扩展删除；删除前逐项核对 `lstat` 为普通文件、文件及所有上级无重解析点、`realpath` 仍在隔离根内，目录只删除已空的 `outcomeRoot`/临时工作区。返回路径与预定路径不一致时直接判定失败，且不读取、不清理未核对文件。[清理逻辑](../../../scripts/lib/outcome-check.mjs) · [`.local` 治理规则](../../../docs/local-artifacts.md)
+- **Word/PDF 助手异步管道（P2）**：`stdin` 的 `error` 监听保留到句柄释放；`done` rejection、stdout/stderr 读取错误也进入同一失败归类。助手提前退出时的 `EPIPE` 不再逃出工具调用，转为可重试 `file-write-failed`。新增 `tests/outcome-writer.test.ts` 用例。[writer](../../../src/host/outcome-writer.ts)
+- **行情装载去重（判断项）**：`read_series` 与 `read_analysis` 共用 `_load_market_series`（日线、因子、换手率、目标日与近期缺失判定），复权锚点和来源口径不再两条路径各写一份。[service.py](../../../python/src/dailyscreen_plugin/market/service.py)
+- **保存戳绑定同一份行情读取（P2）**：`prepare`/`save` 只接受本会话已完成、`securityId`+`start`+`end` 完全一致的 `kind=market` 读取，不再重新取数；同一区间后续补齐行情不会改写旧分析戳。缺少读取返回 `market-read-required` 并给出先读行情的下一步。[collaboration.ts](../../../src/host/collaboration.ts) · 新增 Host 用例覆盖“无读取拒绝”“后续补齐不改戳”。
+- **戳校验加严（P2）**：`validateOutcomeStamp` 核对实际范围方向、请求区间包含关系、对象截至日等于实际末日、整体截至日为对象中最早值；`validate` 还逐行核对文件可见对象、区间、截至日与缘由是否与机器戳一致。新增 `tests/outcome-stamp.test.ts` 与可见文本篡改用例。[outcome.ts](../../../src/contracts/outcome.ts)
+- **前复权失败截至日（P2）**：`market.analysis` 复权失败时 `marketDataAsOf` 为 `null`，不再返回全历史最新日；`available:false`、`actual` 为空、统计为无数据。新增 Python 用例。[service.py](../../../python/src/dailyscreen_plugin/market/service.py)
+- **换手率来源（P3）**：`market.analysis`/`market.series` 返回 `turnoverSource`（备源补数后可为多个来源），与日线 `source` 分开；Skill 说明不能拿日线来源代替换手率来源。Python 用例断言固定样本来源为 `fixture.market`。
+- **原生文件引用验收（验收缺口）**：验收脚本临时把隔离 profile 的默认工作区指向隔离根内的 `outcome-session-workspace/`，成果落在会话工作区；跨会话步骤通过原生 `@` 补全菜单选中文件、确认 composer 出现 `data-composer-chip="reference"`，并在发送后的原生消息里核对同一个 `@outcome-workspace/...` 引用，模型再用 `read` 回读并回答。收尾恢复原工作区路径并删除空目录。[协作 UI 脚本](../../../scripts/lib/collaboration-check.mjs) · [成果脚本](../../../scripts/lib/outcome-check.mjs)
+- **Word 图形界面（验收缺口）**：用 Microsoft Word 16.0 以只读窗口实际打开插件生成的 docx，读取正文核对生成时间、缘由与行情数据截至日；截图与 Word 版本已留证。[Word 证据](../../../.local/acceptance/02/word-open-2026-11-26T07-13-17-980Z.json) · [窗口截图](../../../.local/acceptance/02/word-open-2026-11-26T07-13-17-980Z.png)
+
+**最终两端证据（`0.8.0-native.9`，92 文件，SHA-256 `1283882A4BC1C3390E6AA14FFB62879FE7A3EE40F0D7B88C89D76B48FACC4DFC`）**：[Web](<../../../.local/acceptance/02/outcome-Web 成果-2026-11-26T07-21-38-243Z.json>) · [桌面宿主](../../../.local/acceptance/02/outcome-桌面宿主成果-2026-11-26T07-23-37-802Z.json)。两端均为 `workspace.restored=true`、按四个预定路径清理、无失败项；Web 另留 PDF 打开截图，桌面宿主同脚本通过。
+
+**仍缺**：真实受限 `workspace-write` Web 会话未再跑（由 writer 单元测试覆盖）。
+
+### 2026-11-26 实际 Electron 窗口手动核对（`0.8.0-native.9`）
+
+用户在实际 Electron 窗口（官方 `DeepSeek Harness.exe`，desktop profile，已安装 `0.8.0-native.9`）对四个手动核对文件逐一操作：原生 `@` 引用 chip 均可点击/引用，Markdown、HTML、PDF、Word 均能在右侧栏打开阅读。核对码 `DS-ELECTRON-OPEN-2026-11-26`，文件为 `.local/acceptance/02/electron-window/` 下的同名四格式及 `confirmation.json`（含每个文件大小与 SHA-256）。至此工单 02 的 Electron 窗口打开验收补齐；剩余仅为受限 `workspace-write` 真实会话未复跑与 PDF CJK 字体依赖等已知限制。

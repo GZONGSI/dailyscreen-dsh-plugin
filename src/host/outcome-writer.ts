@@ -199,10 +199,15 @@ function collectTail(handle: SubprocessHandle, maxLines = 40): { text: () => str
   }
   const onStdout = (chunk: Buffer | string): void => collect(String(chunk))
   const onStderr = (chunk: Buffer | string): void => collect(String(chunk))
+  const onStreamError = (error: Error): void => collect(`读取助手输出失败：${error.message}`)
   handle.stdout?.setEncoding?.('utf8')
   handle.stderr?.setEncoding?.('utf8')
   handle.stdout?.on('data', onStdout)
   handle.stderr?.on('data', onStderr)
+  // 管道也可能以异步 error 事件失败；不接住会变成宿主进程的未捕获异常。
+  // 收尾只摘掉 data 监听，error 监听保留到句柄自然释放，避免迟到的 EPIPE 无人接。
+  handle.stdout?.on('error', onStreamError)
+  handle.stderr?.on('error', onStreamError)
   return {
     text: () => lines.join('\n').slice(-MAX_HELPER_STDERR),
     dispose: () => {
@@ -319,16 +324,33 @@ async function runHelper(
     )
   }
   const tail = collectTail(handle)
+  let stdinError: Error | null = null
+  const onStdinError = (error: Error): void => {
+    stdinError = error
+  }
+  // `stdin.end()` 只覆盖同步异常；助手提前退出时管道会异步发 error，必须接住。
+  handle.stdin?.on('error', onStdinError)
   try {
     if (stdin !== null) handle.stdin?.end(stdin)
     else handle.stdin?.end()
   } catch {
-    // stdin 写入失败会在退出码/stderr 上体现，不另造错误。
+    // 同步写入失败会在退出码/stderr 上体现，不另造错误。
   }
-  const outcome = await handle.done
-  const detail = tail.text() || `退出码 ${outcome.exitCode ?? 'null'}`
+  let doneFailure: unknown
+  const outcome = await handle.done.catch((error: unknown) => {
+    doneFailure = error
+    return { exitCode: null, signal: null }
+  })
+  // 不摘 stdin 的 error 监听：进程退出后迟到的 EPIPE 仍可能异步到达，监听器
+  // 保留到句柄自然释放，避免重新变成宿主未捕获异常。
+  const details = [tail.text()]
+  if (stdinError !== null) details.push(`stdin 写入失败：${(stdinError as Error).message}`)
+  if (doneFailure !== undefined) details.push(`读取助手退出状态失败：${messageOf(doneFailure)}`)
+  const detail = details.filter((item) => item !== '').join('；') || `退出码 ${outcome.exitCode ?? 'null'}`
   tail.dispose()
-  if (outcome.exitCode !== 0) classifyFailure(env, detail, request.path, confined, outcome.exitCode)
+  if (outcome.exitCode !== 0 || stdinError !== null || doneFailure !== undefined) {
+    classifyFailure(env, detail, request.path, confined, outcome.exitCode)
+  }
 }
 
 /** 父目录不存在时用助手创建；已存在则直接返回。 */

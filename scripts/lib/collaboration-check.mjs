@@ -307,6 +307,46 @@ class NativeUi {
     return active === true ? 'mouse click' : 'mouse click rejected'
   }
 
+  /**
+   * 用原生 `@` 补全插入文件引用：输入 `@<query>`，从候选菜单选中文件，核对
+   * composer 里出现引用 chip。返回候选、插入结果与当前 composer 文本，供验收记录。
+   */
+  async insertFileReference(query, expectedLabel, expectedMention) {
+    const focus = await this.focusComposer()
+    if (focus === 'missing' || focus === 'focus() rejected' || focus === 'mouse click rejected') {
+      throw new Error(`无法聚焦原生 composer（${focus}）`)
+    }
+    await this.cdp.send('Input.insertText', { text: `@${query}` }, this.sessionId)
+    const options = await poll(() => this.evaluate(`(() => {
+      const list = document.querySelector('[data-trigger-menu] [role="listbox"]')
+      if (list === null) return null
+      const items = [...list.querySelectorAll('[role="option"]')]
+      return items.length === 0 ? null : items.map((el) => ({ text: el.innerText ?? '' }))
+    })()`), 20_000)
+    if (options === null) throw new Error(`原生 @ 补全没有出现候选（query=${query}）`)
+    const picked = await this.evaluate(`(() => {
+      const list = document.querySelector('[data-trigger-menu] [role="listbox"]')
+      if (list === null) return 'missing'
+      const option = [...list.querySelectorAll('[role="option"]')]
+        .find((el) => (el.innerText ?? '').includes(${JSON.stringify(expectedLabel)}))
+      if (option === undefined) return 'no-match'
+      option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      return 'picked'
+    })()`)
+    const chip = await poll(() => this.evaluate(`(() => {
+      const seat = document.querySelector('[data-composer-seat]')
+      if (seat === null) return null
+      const chips = [...seat.querySelectorAll('[data-composer-chip]')]
+      const chip = chips.find((el) => (el.innerText ?? '').includes(${JSON.stringify(expectedLabel)}))
+      return chip === undefined ? null : {
+        source: chip.getAttribute('data-composer-chip'),
+        text: chip.innerText ?? '',
+      }
+    })()`), 10_000)
+    const composer = await this.composerText()
+    return { typed: `@${query}`, mention: expectedMention, options, picked, chip, composer }
+  }
+
   /** 原生发送：focus → `Input.insertText` → `Enter`（按下/抬起各一次）。 */
   async sendText(text, { expectToken = null } = {}) {
     const focus = await this.focusComposer()

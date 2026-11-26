@@ -45,19 +45,20 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 - 返回里分开给出 `requested`（请求）、`applied`（统计实际采用）、`actual`（区间内实际首末日）和 `window`（当前页的首末日）。回答“实际用了多少数据”时用 `actual`/`window`，不要用请求区间冒充实际范围。
 - `statistics.coverage` 的 `missingDates`、`missingDays` 是真实缺口；`turnoverCoveredDays` 与 `turnoverExpectedDays` 分开说明换手率覆盖。缺失就写缺失，**绝不用 0、前值或估算补**。
 - 长序列用 `before`（排他游标，取当前页首日的前一日）向前翻页；`window.nextBefore` 就是下一页游标。`window.total` 是请求区间内的总根数。
-- `source`、`seriesVersion`、`adjustLabel`、`upToDate`、`targetTradeDate`、`marketDataAsOf` 是口径与数据截至事实；引用它们解释结论依据。
+- `source`、`turnoverSource`、`seriesVersion`、`adjustLabel`、`upToDate`、`targetTradeDate`、`marketDataAsOf` 是口径与数据截至事实；引用它们解释结论依据。`turnoverSource` 是换手率实际采用的来源（备源补数后可能是多个），不能拿日线 `source` 代替。
 - `available:false` 不是错误：照实说明“还没有已保存行情”及原因，不要改用别的证券或编造数值。
 
 ## 保存成果
 
 需要留存分析时使用 `dailyscreen_outcome`，把成果保存为 DSH 工作区的普通文件（Markdown、HTML、Word、PDF）。分析正文与判断由你撰写，工具负责可核对的戳、渲染与落盘。
 
-1. **prepare**：传 `format`、`purpose`（形成缘由）、`start`/`end`（这次分析**实际采用**的行情区间）。返回 `stamp`、人读 `stampText`、机器标记 `marker`、默认 `fileName` 与 `requiredFields`。先核对对象、实际范围与 `marketDataAsOf`。
-2. **save**：在 prepare 的同一组参数外补 `title` 与 `body`（Markdown 风格正文），可给 `path`（缺省保存到工作区 `dailyscreen/outcomes/`）。保存走当前会话的文件/执行权限；成功后返回实际 `path`、`absolutePath` 与写后 `validation`。
-3. **validate**：按返回的 `path` 读回并核对戳与可见抬头。`valid:false` 时按 `missing` 修正；不要手写或篡改戳来“通过”校验。
-4. 把实际路径告诉用户；后续会话可以用 `@<path>` 或 `read` 找回。跨会话继续讨论时重新读取文件，不要凭记忆复述旧数字。
+1. **先读行情**：保存前必须先用 `dailyscreen_read` `kind: "market"` 按同一组 `start`/`end` 读取要写入成果的每只证券。`prepare`/`save` 只复用这次读取的 `actual`、`marketDataAsOf` 与覆盖；之后行情补齐也不会改写旧分析的戳。没有同区间读取时返回 `market-read-required`，先补读取，不要改参数硬存。
+2. **prepare**：传 `format`、`purpose`（形成缘由）、`start`/`end`（这次分析**实际采用**的行情区间）。返回 `stamp`、人读 `stampText`、机器标记 `marker`、默认 `fileName` 与 `requiredFields`。先核对对象、实际范围与 `marketDataAsOf`；对不上就重新读取或调整正文。
+3. **save**：在 prepare 的同一组参数外补 `title` 与 `body`（Markdown 风格正文），可给 `path`（缺省保存到工作区 `dailyscreen/outcomes/`）。保存走当前会话的文件/执行权限；成功后返回实际 `path`、`absolutePath` 与写后 `validation`。
+4. **validate**：按返回的 `path` 读回并核对戳与可见对象、区间、截至日、缘由。`valid:false` 时按 `missing` 修正；不要手写或篡改戳来“通过”校验。
+5. 把实际路径告诉用户；后续会话可以用 `@<path>` 或 `read` 找回。跨会话继续讨论时重新读取文件，不要凭记忆复述旧数字。
 
-失败时如实转述：`file-write-failed`（路径/权限/磁盘问题，修好后按原内容重试）、`sandbox-denied`（不要绕过权限；换工作区可写位置或请用户调整会话权限）、`not-ready`（Python 运行准备未完成）。保存成功但 `validation.valid:false` 时说明缺了哪些项，并按同一路径重试或换格式。
+失败时如实转述：`market-read-required`（先按同一区间读取行情再保存）、`file-write-failed`（路径/权限/磁盘问题，修好后按原内容重试）、`sandbox-denied`（不要绕过权限；换工作区可写位置或请用户调整会话权限）、`not-ready`（Python 运行准备未完成）。保存成功但 `validation.valid:false` 时说明缺了哪些项，并按同一路径重试或换格式。
 
 ## 写
 

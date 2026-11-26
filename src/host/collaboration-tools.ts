@@ -190,7 +190,8 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       '再按需要读 candidate（含 revision）、queue、observation、notes、search，或按 requestId 读回执。',
       '本条输入附有页面对象引用时，用 kind="context" 读取实际采用的引用依据；多条引用用 contextRef 指定。',
       '要分析引用范围内的行情时用 kind="market" + securityId：返回同一份已提交行情的日线、换手率、',
-      '区间统计与覆盖；start/end 限定窗口与统计，before+limit 向前翻页，缺失与口径如实保留。',
+      '区间统计与覆盖；start/end 限定窗口与统计，before+limit 向前翻页，缺失与口径如实保留；',
+      'turnoverSource 给出换手率实际采用的来源。',
       '写入前必须读取对象当前版本；范围外的对象会被拒绝。',
     ].join(''),
     {
@@ -326,7 +327,9 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       'prepare 先返回可核对的戳：生成时间与时区、稳定证券对象及实际采用范围、形成缘由、行情数据截至日；只读不写。',
       'save 用同一份戳渲染 Markdown/HTML/Word/PDF，经当前会话的文件与执行权限保存，返回实际工作区路径和写后校验。',
       'validate 按路径读回文件并核对戳；权限或读取失败会给出可重试的真实原因。',
-      'start/end 必须是这次分析实际采用的行情区间；正文由你按任务撰写。',
+      'start/end 必须是这次分析实际采用的行情区间，并且已先按同一区间调用 dailyscreen_read kind="market"；',
+      'prepare/save 复用那次读取的截至日与覆盖，不会重新取数。缺少读取时返回 market-read-required。',
+      '正文由你按任务撰写。',
     ].join(''),
     {
       type: 'object',

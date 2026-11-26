@@ -350,6 +350,16 @@ def turnover(
     return [models.Turnover(date.fromisoformat(row[0]), float(row[1])) for row in rows]
 
 
+def turnover_sources(conn: sqlite3.Connection, security_id: str) -> list[str]:
+    """该证券已保存换手率实际采用的来源（备源补数后可能不止一个）。"""
+    rows = conn.execute(
+        "select distinct source from market_turnover"
+        " where security_id=? and source is not null order by source",
+        (security_id,),
+    ).fetchall()
+    return [str(row[0]) for row in rows if row[0]]
+
+
 def turnover_dates(
     conn: sqlite3.Connection, security_ids: list[str], window: list[date]
 ) -> dict[str, set[date]]:

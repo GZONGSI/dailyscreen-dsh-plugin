@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import CoreError  # noqa: E402
+from dailyscreen_plugin.market.models import MarketDataError  # noqa: E402
 from test_market_service import MarketTestBase, build_fixture  # noqa: E402
 
 FIRST_DAY = "2026-01-05"
@@ -51,6 +52,7 @@ class MarketAnalysisReadTest(MarketTestBase):
         self.assertEqual(result["applied"], {"start": "2026-10-01", "end": LAST_DAY})
         self.assertEqual(result["actual"], {"start": "2026-10-09", "end": LAST_DAY})
         self.assertEqual(result["source"], "tdx.raw+sina.qfq-factor")
+        self.assertEqual(result["turnoverSource"], "fixture.market")
         self.assertGreaterEqual(result["seriesVersion"], 1)
         self.assertEqual(result["firstDate"], FIRST_DAY)
         self.assertEqual(result["latestDate"], LAST_DAY)
@@ -202,6 +204,27 @@ class MarketAnalysisReadTest(MarketTestBase):
         self.assertIn("缺少已保存行情", result["statistics"]["reason"])
         # 近期缺口与 read_series 的时效判定一致：不能报告已是最新。
         self.assertFalse(result["upToDate"])
+
+    def test_adjustment_failure_keeps_market_data_as_of_null(self):
+        """复权失败时没有实际采用的数据，不能把全历史最新日当成截至日。"""
+        self.import_codes(["000001"])
+        self.refresh()
+        with mock.patch(
+            "dailyscreen_plugin.market.service.build_qfq",
+            side_effect=MarketDataError("因子缺失"),
+        ):
+            result = self.analysis(
+                securityId="000001.SZ", start="2026-10-09", end="2026-10-15"
+            )
+
+        self.assertFalse(result["available"])
+        self.assertIsNone(result["marketDataAsOf"])
+        self.assertEqual(result["actual"], {"start": None, "end": None})
+        self.assertEqual(result["applied"], {"start": None, "end": None})
+        self.assertEqual(result["bars"], [])
+        self.assertIsNone(result["statistics"]["metrics"])
+        self.assertIn("无法按前复权口径读取", result["reason"])
+        self.assertEqual(result["latestDate"], LAST_DAY)
 
     def test_security_without_saved_market_data_is_unavailable(self):
         self.import_codes(["600000"])

@@ -334,13 +334,42 @@ export function validateOutcomeStamp(
       && typeof object.name === 'string'
     ))
     if (!checks.objectIdentity) missing.push('objectIdentity')
-    checks.actualRange = stamp.objects.every((object) => (
-      (object.actualStart === null && object.actualEnd === null)
-      || (isOutcomeDate(object.actualStart) && isOutcomeDate(object.actualEnd))
+    checks.objectRequestedRange = stamp.objects.every((object) => (
+      object.requestedStart === stamp.requestedStart && object.requestedEnd === stamp.requestedEnd
     ))
+    if (!checks.objectRequestedRange) missing.push('objectRequestedRange')
+    checks.actualRange = stamp.objects.every((object) => {
+      if (object.actualStart === null && object.actualEnd === null) {
+        return object.marketDataAsOf === null
+      }
+      if (
+        !isOutcomeDate(object.actualStart)
+        || !isOutcomeDate(object.actualEnd)
+        || object.actualStart > object.actualEnd
+      ) {
+        return false
+      }
+      // 实际采用范围必须落在请求区间内；截至日必须正好是该对象的实际末日，不能
+      // 用全历史最新日冒充本次分析采用的数据。
+      return checks.requestedRange === true
+        && object.actualStart >= stamp.requestedStart
+        && object.actualEnd <= stamp.requestedEnd
+        && object.marketDataAsOf === object.actualEnd
+    })
     if (!checks.actualRange) missing.push('actualRange')
   }
-  checks.marketDataAsOf = stamp.marketDataAsOf === null || isOutcomeDate(stamp.marketDataAsOf)
+  const asOfs = stamp.objects
+    .map((object) => object.marketDataAsOf)
+    .filter((value): value is string => value !== null)
+  const overallAsOf = stamp.marketDataAsOf
+  checks.marketDataAsOf = overallAsOf === null
+    ? asOfs.length === 0
+    : checks.requestedRange === true
+      && isOutcomeDate(overallAsOf)
+      && overallAsOf >= stamp.requestedStart
+      && overallAsOf <= stamp.requestedEnd
+      && asOfs.length > 0
+      && overallAsOf === [...asOfs].sort()[0]
   if (!checks.marketDataAsOf) missing.push('marketDataAsOf')
   const parsed = Object.values(checks).every(Boolean)
   return { valid: parsed && missing.length === 0, missing, checks }

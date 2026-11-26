@@ -7,13 +7,17 @@
  *    返回实际工作区路径，写后 validation 通过；文件戳、对象、缘由、实际范围与
  *    行情截至日可核对；Markdown/HTML/PDF 在真实浏览器里打开。
  * C. 一次写入失败（把目标指向目录）返回可重试的真实原因，而不是静默成功。
- * D. 另开一条原生会话，用文件路径引用读取成果并回答其中两行，证明跨会话续谈。
+ * D. 另开一条原生会话，用原生 `@` 补全插入文件引用并回答其中两行，证明跨会话续谈。
+ *
+ * 为让原生 `@` 只列会话工作区内的文件，脚本临时把隔离 profile 的默认工作区
+ * 指向隔离根内的 `outcome-session-workspace/`，收尾恢复；成果、清理与目录
+ * 都按脚本预先构造的路径逐项核对，不信任任意返回路径。
  *
  * 只操作本轮启动的隔离宿主、隔离数据目录与本次 headless 浏览器；真实模型配置由
  * `lib/model-config.mjs` 临时复制并在 finally 恢复。引用/临时详情等 01 已验收的
  * 行为不重复展开，只作为本票读取范围的前提。
  */
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -37,6 +41,79 @@ const RANGE = { start: '2026-09-01', end: TARGET_END }
 const TIMEOUT_TURN = 240_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 清理前核对真实路径是否仍在隔离根内，并且沿途没有重解析点。
+ * 这里只接受本轮显式构造的路径；绝不按工具返回值扩展删除范围。
+ */
+function isReparsePoint(target) {
+  try {
+    return lstatSync(target).isSymbolicLink()
+  } catch {
+    return true
+  }
+}
+
+function hasReparseAncestor(root, target) {
+  const resolvedRoot = path.resolve(root)
+  let current = path.resolve(target)
+  for (;;) {
+    if (isReparsePoint(current)) return true
+    if (current === resolvedRoot) return false
+    const parent = path.dirname(current)
+    if (parent === current || !current.startsWith(`${resolvedRoot}${path.sep}`)) return true
+    current = parent
+  }
+}
+
+function realPathInside(root, target) {
+  try {
+    const realRoot = realpathSync.native(root)
+    const realTarget = realpathSync.native(target)
+    return realTarget !== realRoot && realTarget.startsWith(`${realRoot}${path.sep}`)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 把隔离 profile 的默认工作区临时指向隔离目录。原生 @ 补全只列会话工作区内的
+ * 文件；这样既不写日用工作区，又能走真实的原生引用链路。收尾恢复原工作区路径。
+ */
+function switchProfileWorkspace(home, workspaceDir) {
+  const file = path.join(home, 'storages', 'workspace.json')
+  const text = readFileSync(file, 'utf8')
+  const data = JSON.parse(text)
+  const id = data?.global?.defaultWorkspaceId
+  const workspace = id === undefined ? undefined : data?.tables?.workspaces?.[id]
+  if (typeof id !== 'string' || workspace === undefined || typeof workspace.path !== 'string') return null
+  const record = {
+    file,
+    id,
+    path: workspace.path,
+    title: typeof workspace.title === 'string' ? workspace.title : null,
+    nextPath: path.resolve(workspaceDir),
+  }
+  workspace.path = record.nextPath
+  workspace.title = 'outcome-session-workspace'
+  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+  return record
+}
+
+function restoreProfileWorkspace(record) {
+  if (record === null) return { restored: false, reason: '没有临时切换工作区' }
+  const data = JSON.parse(readFileSync(record.file, 'utf8'))
+  const workspace = data?.tables?.workspaces?.[record.id]
+  if (workspace === undefined) return { restored: false, reason: '隔离 profile 里找不到原工作区记录' }
+  if (path.resolve(workspace.path) !== record.nextPath) {
+    return { restored: false, reason: `工作区已被改成 ${workspace.path}，不覆盖` }
+  }
+  workspace.path = record.path
+  if (record.title === null) delete workspace.title
+  else workspace.title = record.title
+  writeFileSync(record.file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+  return { restored: true }
+}
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -106,9 +183,9 @@ function parseJson(text) {
   }
 }
 
-async function sendAndWait(ui, home, sessionId, text, label) {
+async function sendAndWait(ui, home, sessionId, text, label, sendOptions = undefined) {
   const before = readSessionJournal(home, sessionId).filter((event) => event.type === 'turn/end').length
-  await ui.sendText(text)
+  await ui.sendText(text, sendOptions ?? {})
   const { hit, events } = await waitForJournal(home, sessionId, (events) => {
     const ends = turnEnds(events)
     return ends.length > before ? ends[ends.length - 1] : null
@@ -168,9 +245,19 @@ export async function verifyOutcome(options) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const evidenceDir = path.join(root, '.local', 'acceptance', '02')
   mkdirSync(evidenceDir, { recursive: true })
-  // 隔离根内的成果目录：不写日用 DSH 工作区，便于收尾只删除本轮产物。
-  const outcomeRoot = path.join(devRoot, 'outcome-workspace')
+  // 隔离根内的成果目录与会话工作区：不写日用 DSH 工作区，便于收尾只删除本轮产物。
+  // 原生 @ 补全只列会话工作区内的文件，所以成果必须落在这个隔离工作区里。
+  const workspaceDir = path.join(devRoot, 'outcome-session-workspace')
+  mkdirSync(workspaceDir, { recursive: true })
+  const outcomeRoot = path.join(workspaceDir, 'outcome-workspace')
   mkdirSync(outcomeRoot, { recursive: true })
+  // 本轮四个成果的预定路径：保存核对与收尾清理都只认这一份，不按工具返回值扩展。
+  const outcomePaths = {
+    markdown: path.join(outcomeRoot, `${stamp}-outcome.md`),
+    html: path.join(outcomeRoot, `${stamp}-outcome.html`),
+    docx: path.join(outcomeRoot, `${stamp}-outcome.docx`),
+    pdf: path.join(outcomeRoot, `${stamp}-outcome.pdf`),
+  }
   const evidenceFile = path.join(evidenceDir, `outcome-${label}-${stamp}.json`)
   const evidence = {
     at: new Date().toISOString(),
@@ -189,6 +276,7 @@ export async function verifyOutcome(options) {
     crossSession: null,
     model: { seeded: false, restored: null },
     outcomeRoot,
+    workspace: { dir: workspaceDir, switched: false, restored: null },
     permissionMode: null,
   }
   const check = (condition, message, opts = {}) => {
@@ -214,6 +302,14 @@ export async function verifyOutcome(options) {
   let ui = null
   let session = null
   let modelSeeded = false
+  let workspaceBackup = null
+  // 隔离 profile 的默认工作区临时指向隔离目录：原生 @ 补全只列会话工作区。收尾恢复。
+  workspaceBackup = switchProfileWorkspace(home, workspaceDir)
+  evidence.workspace.switched = workspaceBackup !== null
+  if (workspaceBackup === null) {
+    block('无法把隔离 profile 的默认工作区指向隔离目录，原生 @ 文件引用无法验收')
+    throw new Error('隔离 profile 缺少可切换的默认工作区')
+  }
   // 核对成果写入时让隔离宿主使用 danger-full-access：本轮成果固定写到隔离根内的
   // outcome-workspace，不依赖（也不写）日用 DSH 默认工作区。收尾恢复原环境值。
   const previousPermissionMode = process.env.DSH_PERMISSION_MODE
@@ -423,12 +519,6 @@ export async function verifyOutcome(options) {
     step(`${label}：真实模型用 dailyscreen_outcome 保存四种格式并核对失败路径`)
     const failureTarget = dataDir
     const runTitle = `银行股区间观察-${stamp}`
-    const outcomePaths = {
-      markdown: path.join(outcomeRoot, `${stamp}-outcome.md`),
-      html: path.join(outcomeRoot, `${stamp}-outcome.html`),
-      docx: path.join(outcomeRoot, `${stamp}-outcome.docx`),
-      pdf: path.join(outcomeRoot, `${stamp}-outcome.pdf`),
-    }
     const saveBody = '# 区间观察\\n\\n两只银行股在样本区间内稳步上行。' +
       '\\n\\n2026-11-10 缺少一根已保存行情，判断时已如实保留缺口。' +
       '\\n\\n覆盖与口径以工具返回的统计为准。'
@@ -457,20 +547,31 @@ export async function verifyOutcome(options) {
     const saves = outcomeCalls.filter((entry) => entry.args?.action === 'save' && entry.result?.action === 'save')
     check(saves.length >= 4, `${label}：四种格式都实际调用 save（实际 ${saves.length} 次成功 save）`, { required: true })
     const formats = ['markdown', 'html', 'docx', 'pdf']
+    const expectedSavedPaths = new Map()
+    for (const format of formats) expectedSavedPaths.set(format, path.resolve(outcomePaths[format]))
     const saved = new Map()
     for (const format of formats) {
       const entry = saves.find((item) => item.args?.format === format)
       check(entry !== undefined, `${label}：${format} 保存调用有返回`)
       if (entry === undefined) continue
-      saved.set(format, entry.result)
       check(entry.result.validation?.valid === true, `${label}：${format} 写后 validation 通过（missing=${(entry.result.validation?.missing ?? []).join(',')}）`)
-      check(typeof entry.result.path === 'string' && existsSync(entry.result.path), `${label}：${format} 返回真实工作区路径（${entry.result.path}）`)
-      const resolvedSaved = path.resolve(String(entry.result.path))
+      if (typeof entry.result.path !== 'string') {
+        check(false, `${label}：${format} 返回真实工作区路径（${String(entry.result.path)}）`, { required: true })
+        continue
+      }
+      check(existsSync(entry.result.path), `${label}：${format} 返回的文件真实存在（${entry.result.path}）`)
+      const resolvedSaved = path.resolve(entry.result.path)
+      const expectedSaved = expectedSavedPaths.get(format)
+      // 返回路径必须与脚本预先构造的路径逐字一致：不能靠“在隔离根内”就信任
+      // 工具返回的任意路径，更不能把它交给后面的读取或清理。
       check(
-        resolvedSaved === path.resolve(outcomePaths[format])
+        expectedSaved !== undefined
+          && resolvedSaved === expectedSaved
           && resolvedSaved.startsWith(`${path.resolve(devRoot)}${path.sep}`),
-        `${label}：${format} 路径在隔离根内且与请求一致（${entry.result.path}）`,
+        `${label}：${format} 路径与请求一致且在隔离根内（${entry.result.path}）`,
+        { required: true },
       )
+      saved.set(format, entry.result)
       check(entry.result.operation === 'create', `${label}：${format} 首次保存为 create（${entry.result.operation}）`)
       const stampData = entry.result.stamp ?? {}
       check(stampData.generatedAtBeijing?.length === 19, `${label}：${format} 戳含可读北京时间（${stampData.generatedAtBeijing}）`)
@@ -560,22 +661,48 @@ export async function verifyOutcome(options) {
       }
       await closeTarget(ui, target.targetId)
     }
-    uncover('Word（docx）未启动 Microsoft Word 打开；用 OOXML 正文提取核对戳与正文')
+    console.log('    Word（docx）：本脚本只做 OOXML 正文提取；Microsoft Word 图形界面打开由单独证据核对（见工单 02）')
 
-    step(`${label}：另一条原生会话通过文件路径引用成果并回答其中两行`)
+    step(`${label}：另一条原生会话用 @ 文件引用带入成果并回答其中两行`)
     const secondSession = await ui.newSession(usedSessions)
     usedSessions.add(secondSession.sessionId)
     const markdownPath = saved.get('markdown')?.path
-    check(typeof markdownPath === 'string', `${label}：跨会话引用使用 Markdown 实际路径`)
+    check(typeof markdownPath === 'string', `${label}：跨会话引用使用 Markdown 实际路径`, { required: true })
+    const relativeOutcomeRoot = path.relative(workspaceDir, outcomeRoot).split(path.sep).join('/')
+    const markdownRelative = path.relative(workspaceDir, markdownPath).split(path.sep).join('/')
+    check(
+      !markdownRelative.startsWith('..') && !path.isAbsolute(markdownRelative),
+      `${label}：成果路径在会话工作区内，可走原生 @ 补全（${markdownRelative}）`,
+    )
+    const native = await ui.insertFileReference(
+      `${relativeOutcomeRoot}/${path.basename(markdownPath)}`,
+      path.basename(markdownPath),
+      `@${markdownRelative}`,
+    )
+    check(native.options.length > 0, `${label}：输入 @ 后出现原生文件补全候选（${native.options.length} 项）`)
+    check(native.picked === 'picked', `${label}：从原生补全菜单选中成果文件（${native.picked}）`)
+    check(native.chip !== null, `${label}：composer 出现原生文件引用 chip`)
+    check(
+      native.chip?.source === 'reference'
+        && native.chip?.text.includes(path.basename(markdownPath)) === true,
+      `${label}：文件引用 chip 指向实际成果（${native.chip?.source ?? '无来源'} / ${native.chip?.text ?? '无文本'}）`,
+    )
     const crossPrompt = [
-      `@${markdownPath}`,
       '上面引用的是刚保存的 DailyScreen 成果文件。请用 read 工具读取它，然后只回复两行中文：',
       '1) 形成缘由：后面紧跟的原文；2) 文件里行情数据截至所在的那一行原文。',
       '不要调用任何 DailyScreen 工具，不要向用户提问。',
     ].join(' ')
-    const crossEvents = await sendAndWait(ui, home, secondSession.sessionId, crossPrompt, `${label} 跨会话续谈`)
+    const crossEvents = await sendAndWait(ui, home, secondSession.sessionId, crossPrompt, `${label} 跨会话续谈`, {
+      expectToken: path.basename(markdownPath),
+    })
+    const crossUserText = crossEvents
+      .filter((event) => event.type === 'user/message')
+      .flatMap((event) => (event.data?.content ?? []))
+      .map((block) => (typeof block?.text === 'string' ? block.text : ''))
+      .join('\n')
+    check(crossUserText.includes(native.mention), `${label}：发送后的原生消息带同一个 @ 文件引用（${native.mention}）`)
     const crossPairs = toolPairs(crossEvents)
-    const readPair = crossPairs.find((pair) => pair.name === 'read' && String(pair.arguments).includes('.md'))
+    const readPair = crossPairs.find((pair) => pair.name === 'read' && String(pair.arguments).includes(path.basename(markdownPath)))
     check(readPair !== undefined, `${label}：新会话用原生 read 读取了成果文件`)
     check(String(readPair?.result ?? '').includes('核对两个引用对象的区间表现与覆盖'), `${label}：新会话读到形成缘由`)
     const reply = assistantText(crossEvents)
@@ -584,6 +711,11 @@ export async function verifyOutcome(options) {
     evidence.crossSession = {
       sessionId: secondSession.sessionId,
       filePath: markdownPath,
+      nativeReference: {
+        mention: native.mention,
+        chip: native.chip,
+        options: native.options.map((option) => option.text).slice(0, 10),
+      },
       tool: readPair === undefined ? null : { name: readPair.name, arguments: readPair.arguments },
       reply: reply.slice(0, 2_000),
     }
@@ -603,6 +735,17 @@ export async function verifyOutcome(options) {
       evidence.failures.push(`停止隔离宿主失败：${messageOf(error)}`)
     }
     try {
+      if (workspaceBackup !== null) {
+        evidence.workspace.restored = restoreProfileWorkspace(workspaceBackup)
+        if (evidence.workspace.restored?.restored !== true) {
+          bad(`隔离工作区未恢复：${evidence.workspace.restored?.reason ?? '原因未知'}`)
+        }
+      }
+    } catch (error) {
+      evidence.workspace.restored = { restored: false, reason: messageOf(error) }
+      bad(`隔离工作区恢复异常：${messageOf(error)}`)
+    }
+    try {
       if (modelSeeded) {
         evidence.model.restored = modelConfig.remove({ home, profileDir, ok })
         if (evidence.model.restored?.restored !== true) {
@@ -619,32 +762,61 @@ export async function verifyOutcome(options) {
     else process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = previousWebFixture
     if (previousDesktopFixture === undefined) delete process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE
     else process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = previousDesktopFixture
-    // 只清理隔离根内的本轮成果；路径不在隔离根时绝不删除（不信任任意返回路径）。
-    const devPrefix = `${path.resolve(devRoot)}${path.sep}`
+    // 只清理本轮显式构造的四个成果路径；工具返回的其他路径一律不进入删除范围。
+    // 删除前核对真实路径仍在隔离根内，且沿途没有重解析点；失败只记录、不越界重试。
     evidence.cleanup = []
-    for (const file of evidence.files) {
-      const resolved = path.resolve(file.path)
-      if (!resolved.startsWith(devPrefix)) {
-        evidence.cleanup.push({ path: file.path, removed: false, reason: '路径不在隔离根内，拒绝删除' })
-        bad(`本轮成果路径不在隔离根内，未删除：${file.path}`)
+    const cleanupTargets = [...new Set(Object.values(outcomePaths).map((item) => path.resolve(item)))]
+    for (const resolved of cleanupTargets) {
+      let info
+      try {
+        info = lstatSync(resolved)
+      } catch {
+        continue
+      }
+      if (!info.isFile() || isReparsePoint(resolved) || hasReparseAncestor(devRoot, resolved)) {
+        evidence.cleanup.push({ path: resolved, removed: false, reason: '不是普通文件或路径含重解析点，拒绝删除' })
+        bad(`本轮成果路径不是普通文件或含重解析点，未删除：${resolved}`)
+        continue
+      }
+      if (!realPathInside(devRoot, resolved)) {
+        evidence.cleanup.push({ path: resolved, removed: false, reason: '解析后的真实路径不在隔离根内，拒绝删除' })
+        bad(`本轮成果路径解析后不在隔离根内，未删除：${resolved}`)
         continue
       }
       try {
-        rmSync(resolved, { force: true })
+        rmSync(resolved)
         evidence.cleanup.push({ path: resolved, removed: true })
       } catch (error) {
         evidence.cleanup.push({ path: resolved, removed: false, reason: messageOf(error) })
         bad(`清理本轮成果失败：${resolved}（${messageOf(error)}）`)
       }
     }
-    for (const directory of new Set(evidence.files.map((file) => path.dirname(path.resolve(file.path))))) {
-      if (!`${directory}${path.sep}`.startsWith(devPrefix)) continue
-      try {
-        rmdirSync(directory)
-        evidence.cleanup.push({ directory, removed: true })
-      } catch {
-        // 目录非空或不存在：保留，不递归删除。
+    const resolvedOutcomeRoot = path.resolve(outcomeRoot)
+    try {
+      const rootInfo = lstatSync(resolvedOutcomeRoot)
+      if (
+        rootInfo.isDirectory()
+        && !isReparsePoint(resolvedOutcomeRoot)
+        && realPathInside(devRoot, resolvedOutcomeRoot)
+      ) {
+        rmdirSync(resolvedOutcomeRoot)
+        evidence.cleanup.push({ directory: resolvedOutcomeRoot, removed: true })
       }
+    } catch {
+      // 目录不存在、非空或含重解析点：保留，不递归删除。
+    }
+    try {
+      const workspaceInfo = lstatSync(workspaceDir)
+      if (
+        workspaceInfo.isDirectory()
+        && !isReparsePoint(workspaceDir)
+        && realPathInside(devRoot, workspaceDir)
+      ) {
+        rmdirSync(workspaceDir)
+        evidence.cleanup.push({ directory: path.resolve(workspaceDir), removed: true })
+      }
+    } catch {
+      // 会话工作区仍非空或不存在：保留，不递归删除。
     }
     writeFileSync(evidenceFile, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
     ok(`证据：${evidenceFile}`)

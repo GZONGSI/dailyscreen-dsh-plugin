@@ -485,6 +485,23 @@ function tool(ctx: FakeContext, name: string): ToolDefinitionLike {
   return found
 }
 
+/** 成果 prepare/save 只复用已完成的同区间行情读取；测试先走真实读取入口。 */
+async function seedMarketReads(
+  ctx: FakeContext,
+  agent: FakeAgent,
+  securityIds: string[],
+  start = '2026-09-01',
+  end = '2026-11-25',
+): Promise<void> {
+  const read = tool(ctx, 'dailyscreen_read')
+  for (const [index, securityId] of securityIds.entries()) {
+    await read.execute(
+      { kind: 'market', securityId, start, end, limit: 1 },
+      { callId: `seed-market-${index}`, agent },
+    )
+  }
+}
+
 // --- 行情读取 -----------------------------------------------------------
 
 test('kind=market 用本步两条引用的并集读行情，并携带请求区间与分页参数', async () => {
@@ -624,6 +641,7 @@ test('成果 prepare 固定生成时间与时区、对象实际范围、缘由�
   const { ctx } = makeAdapter({ now: () => '2026-11-26T04:30:00.000Z' })
   const agent = fakeAgent()
   await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A), pageReference(REF_B, SECURITY_B)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId, SECURITY_B.securityId])
   const outcome = tool(ctx, 'dailyscreen_outcome')
   const result = await outcome.execute({
     action: 'prepare',
@@ -660,6 +678,7 @@ test('成果 prepare 可以省略标题，先看戳再决定保存；save 仍要
   const { ctx } = makeAdapter({ now: () => '2026-11-26T04:30:00.000Z' })
   const agent = fakeAgent()
   await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
   const outcome = tool(ctx, 'dailyscreen_outcome')
   const prepared = await outcome.execute({
     action: 'prepare',
@@ -727,6 +746,94 @@ test('成果 prepare 在对象超过单份上限时要求拆分', async () => {
   assert.match(result.error.message, /超过单份成果上限 50/)
 })
 
+test('成果 prepare/save 必须复用同一区间已完成的行情读取', async () => {
+  const { ctx, calls } = makeAdapter()
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  const outcome = tool(ctx, 'dailyscreen_outcome')
+  const args = {
+    action: 'prepare',
+    format: 'markdown',
+    title: '没有读取就保存',
+    purpose: '验证读取依据',
+    start: '2026-09-01',
+    end: '2026-11-25',
+  }
+  const missing = await outcome.execute(args, { callId: 'outcome-no-read', agent }) as { error: { code: string } }
+  assert.equal(missing.error.code, 'market-read-required')
+  assert.equal(calls.filter((call) => call.kind === 'market.analysis').length, 0, '保存不能偷偷重新取数')
+
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
+  const prepared = await outcome.execute(args, { callId: 'outcome-with-read', agent }) as Record<string, unknown>
+  assert.equal((prepared.stamp as Record<string, unknown>).marketDataAsOf, '2026-11-25')
+
+  // 只要区间不完全一致，就必须先按新区间读取；不能拿旧读取冒充新分析。
+  const otherRange = await outcome.execute(
+    { ...args, start: '2026-09-02' },
+    { callId: 'outcome-other-range', agent },
+  ) as { error: { code: string } }
+  assert.equal(otherRange.error.code, 'market-read-required')
+})
+
+test('成果保存复用读取时的行情截至日，后续补齐不改变旧分析的戳', async () => {
+  let latest = '2026-11-25'
+  const { ctx, calls } = makeAdapter({
+    analysis: (input) => {
+      const base = defaultAnalysis(input)
+      return {
+        ...base,
+        marketDataAsOf: latest,
+        statistics: { ...(base.statistics as Record<string, unknown>), actualEnd: latest },
+      }
+    },
+  })
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
+  const readsBefore = calls.filter((call) => call.kind === 'market.analysis').length
+  latest = '2026-11-26'
+  const outcome = tool(ctx, 'dailyscreen_outcome')
+  const prepared = await outcome.execute({
+    action: 'prepare',
+    format: 'markdown',
+    title: '旧分析',
+    purpose: '验证戳绑定同一份读取',
+    start: '2026-09-01',
+    end: '2026-11-25',
+  }, { callId: 'outcome-bound-stamp', agent }) as Record<string, unknown>
+  const stamp = prepared.stamp as Record<string, unknown>
+  assert.equal(stamp.marketDataAsOf, '2026-11-25')
+  assert.equal((stamp.objects as Array<Record<string, unknown>>)[0]?.marketDataAsOf, '2026-11-25')
+  assert.equal(calls.filter((call) => call.kind === 'market.analysis').length, readsBefore, 'prepare 不重新读取行情')
+})
+
+test('validate 发现文件里的可见对象/区间/截至日与机器戳不一致', async () => {
+  const { ctx, fs } = makeAdapter({ now: () => '2026-11-26T04:30:00.000Z' })
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
+  const outcome = tool(ctx, 'dailyscreen_outcome')
+  const saved = await outcome.execute({
+    action: 'save',
+    format: 'markdown',
+    title: '可见戳核对',
+    purpose: '验证可见文本与机器戳一致',
+    body: '# 正文',
+    start: '2026-09-01',
+    end: '2026-11-25',
+  }, { callId: 'outcome-visible-save', agent }) as Record<string, unknown>
+  const target = String(saved.path)
+  const original = fs.files.get(target)?.toString('utf8') ?? ''
+  assert.match(original, /行情数据截至：2026-11-25/)
+  fs.files.set(target, Buffer.from(original.replace('行情数据截至：2026-11-25', '行情数据截至：2026-11-30'), 'utf8'))
+  const checked = await outcome.execute(
+    { action: 'validate', path: target },
+    { callId: 'outcome-visible-check', agent },
+  ) as Record<string, unknown>
+  assert.equal(checked.valid, false)
+  assert.ok((checked.missing as string[]).includes('visibleStamp'))
+})
+
 // --- 成果 save / validate ----------------------------------------------
 
 for (const format of ['markdown', 'html', 'docx', 'pdf'] as const) {
@@ -734,6 +841,7 @@ for (const format of ['markdown', 'html', 'docx', 'pdf'] as const) {
     const { ctx, fs } = makeAdapter({ now: () => '2026-11-26T04:30:00.000Z' })
     const agent = fakeAgent()
     await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+    await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
     const outcome = tool(ctx, 'dailyscreen_outcome')
     const saved = await outcome.execute({
       action: 'save',
@@ -784,6 +892,7 @@ test('成果 save 失败时返回可重试的真实原因和实际尝试路径',
   const { ctx } = makeAdapter({ writer: makeInjectedWriter(fs, failure) })
   const agent = fakeAgent()
   await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
   const outcome = tool(ctx, 'dailyscreen_outcome')
   const result = await outcome.execute({
     action: 'save',

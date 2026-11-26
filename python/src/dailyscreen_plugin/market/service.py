@@ -76,6 +76,11 @@ def _sid_parts(security_id: str) -> tuple[str, str]:
     return code, exchange
 
 
+def _sources_text(sources: list[str]) -> str | None:
+    """把换手率实际来源拼成可读字段；没有已保存换手率时返回 null。"""
+    return "、".join(sources) if sources else None
+
+
 def _state_label(state: str) -> str:
     return {
         STATUS_UPDATED: "已更新",
@@ -302,6 +307,58 @@ class MarketService:
             "nextStep": self._status_next_step(pending, turnover_pending, retry_sources),
         }
 
+    def _load_market_series(
+        self,
+        conn: sqlite3.Connection,
+        security_id: str,
+        *,
+        start: date | None,
+        end: date | None,
+    ) -> dict[str, Any]:
+        """装载一次只读行情：日线、因子、换手率、目标日与时效判定。
+
+        `read_series` 与 `read_analysis` 共用这份装载，避免复权锚点、近期缺失判定
+        和来源口径在两条读取路径上分叉；聚合与统计仍由调用方在读取事务外完成。
+        """
+        head = store.series_head(conn, security_id)
+        trade_days = store.trade_dates(conn)
+        months = store.calendar_months(conn)
+        target, target_source, calendar_available = resolve_target(
+            self._clock(), trade_days, months
+        )
+        if head is None:
+            raw: list[Bar] = []
+            factors: list[models.Factor] = []
+            up_to_date = False
+        else:
+            raw = store.raw_bars(conn, security_id, start=start, end=end)
+            factors = store.factors(conn, security_id)
+            up_to_date = (
+                head["latestDate"] >= target.isoformat()
+                and not self._missing_recent(
+                    conn,
+                    security_id,
+                    head,
+                    target,
+                    trade_days,
+                    self._snapshot(conn, only_ok=True),
+                    tuple(store.suspension_history(conn)),
+                )
+            )
+        return {
+            "head": head,
+            "trade_days": trade_days,
+            "months": months,
+            "target": target,
+            "target_source": target_source,
+            "calendar_available": calendar_available,
+            "raw": raw,
+            "factors": factors,
+            "turnover": store.turnover(conn, security_id),
+            "turnover_sources": store.turnover_sources(conn, security_id),
+            "up_to_date": up_to_date,
+        }
+
     def read_series(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
         security_id = self._require_security_id(data.get("securityId"))
@@ -314,27 +371,16 @@ class MarketService:
         limit = self._integer(data.get("limit"), models.SERIES_PAGE, 1, models.MAX_SERIES_PAGE)
         before = self._optional_date(data.get("before"), "before")
         start = self._optional_date(data.get("start"), "start")
-        now = self._clock()
+        end = before - timedelta(days=1) if before is not None else None
         with self._read() as conn:
-            head = store.series_head(conn, security_id)
-            trade_days = store.trade_dates(conn)
-            months = store.calendar_months(conn)
-            target, target_source, calendar_available = resolve_target(now, trade_days, months)
-            if head is None:
-                raw: list[Bar] = []
-                turnover_points = []
-            else:
-                end = before - timedelta(days=1) if before is not None else None
-                raw = store.raw_bars(conn, security_id, start=start, end=end)
-                factors = store.factors(conn, security_id)
-                turnover_points = store.turnover(conn, security_id)
-                up_to_date = (
-                    head["latestDate"] >= target.isoformat()
-                    and not self._missing_recent(
-                        conn, security_id, head, target, trade_days,
-                        self._snapshot(conn, only_ok=True), tuple(store.suspension_history(conn)),
-                    )
-                )
+            loaded = self._load_market_series(
+                conn, security_id, start=start, end=end
+            )
+        head = loaded["head"]
+        target = loaded["target"]
+        target_source = loaded["target_source"]
+        calendar_available = loaded["calendar_available"]
+        up_to_date = loaded["up_to_date"]
         if head is None:
             return {
                 "securityId": security_id,
@@ -351,7 +397,9 @@ class MarketService:
             }
         try:
             adjusted = build_qfq(
-                raw, factors, anchor_date=date.fromisoformat(head["latestDate"])
+                loaded["raw"],
+                loaded["factors"],
+                anchor_date=date.fromisoformat(head["latestDate"]),
             )
         except MarketDataError as exc:
             return {
@@ -369,7 +417,9 @@ class MarketService:
             }
         merged = aggregate(adjusted, period)
         shown, earlier = window(merged, limit)
-        turnover_by_day = {point.trade_date: point.pct for point in turnover_points}
+        turnover_by_day = {
+            point.trade_date: point.pct for point in loaded["turnover"]
+        }
         next_before = self._next_before(shown, period) if shown else None
         return {
             "securityId": security_id,
@@ -379,13 +429,14 @@ class MarketService:
             "adjustLabel": models.ADJUST_LABEL,
             "period": period,
             "source": head["source"],
+            "turnoverSource": _sources_text(loaded["turnover_sources"]),
             "seriesVersion": head["seriesVersion"],
             "firstDate": head["firstDate"],
             "latestDate": head["latestDate"],
             "targetTradeDate": target.isoformat(),
             "targetSource": target_source,
             "calendarAvailable": calendar_available,
-            "upToDate": up_to_date,
+            "upToDate": loaded["up_to_date"],
             "bars": [
                 {
                     **item.as_dict(),
@@ -425,29 +476,18 @@ class MarketService:
             )
         limit = self._integer(data.get("limit"), models.SERIES_PAGE, 1, models.MAX_SERIES_PAGE)
         before = self._optional_date(data.get("before"), "before")
-        now = self._clock()
         with self._read() as conn:
-            head = store.series_head(conn, security_id)
-            trade_days = store.trade_dates(conn)
-            months = store.calendar_months(conn)
-            target, target_source, calendar_available = resolve_target(now, trade_days, months)
-            raw = (
-                store.raw_bars(conn, security_id, start=start, end=end)
-                if head is not None
-                else []
+            loaded = self._load_market_series(
+                conn, security_id, start=start, end=end
             )
-            factors = store.factors(conn, security_id) if head is not None else []
-            turnover = store.turnover(conn, security_id)
-            snapshot = self._snapshot(conn, only_ok=True)
-            history = tuple(store.suspension_history(conn))
-            # 与 read_series 同一套时效判定：已保存最新日到目标日，且近期没有缺口。
-            up_to_date = (
-                head is not None
-                and head["latestDate"] >= target.isoformat()
-                and not self._missing_recent(
-                    conn, security_id, head, target, trade_days, snapshot, history
-                )
-            )
+        head = loaded["head"]
+        trade_days = loaded["trade_days"]
+        months = loaded["months"]
+        target = loaded["target"]
+        target_source = loaded["target_source"]
+        calendar_available = loaded["calendar_available"]
+        up_to_date = loaded["up_to_date"]
+        turnover = loaded["turnover"]
         code, exchange = _sid_parts(security_id)
         result: dict[str, Any] = {
             "securityId": security_id,
@@ -466,11 +506,13 @@ class MarketService:
             "applied": {"start": None, "end": None},
             "actual": {"start": None, "end": None},
             "source": None if head is None else head["source"],
+            "turnoverSource": _sources_text(loaded["turnover_sources"]),
             "seriesVersion": None if head is None else head["seriesVersion"],
             "firstDate": None if head is None else head["firstDate"],
             "latestDate": None if head is None else head["latestDate"],
-            # 行情数据实际截至日；与 latestDate 同源，字段名与成果口径保持一致。
-            "marketDataAsOf": None if head is None else head["latestDate"],
+            # 行情数据实际截至日取本次采用范围的最后一天；复权失败或区间无行情时
+            # 保持 null，不能拿全历史最新日冒充本次分析的数据。
+            "marketDataAsOf": None,
             "targetTradeDate": target.isoformat(),
             "targetSource": target_source,
             "calendarAvailable": calendar_available,
@@ -497,10 +539,13 @@ class MarketService:
             return result
         try:
             adjusted = build_qfq(
-                raw, factors, anchor_date=date.fromisoformat(head["latestDate"])
+                loaded["raw"],
+                loaded["factors"],
+                anchor_date=date.fromisoformat(head["latestDate"]),
             )
         except MarketDataError as exc:
             result["reason"] = f"已保存行情无法按前复权口径读取：{exc}"
+            result["marketDataAsOf"] = None
             result["statistics"] = self._empty_statistics(result["reason"])
             result["reasons"] = [result["reason"]]
             return result

@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.8`（后续工单 02；工单 01 的 `0.8.0-native.7` 及工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；新增引用范围行情读取与普通成果文件），92 文件，SHA-256 `BFF36F2FC5C60E6E2AE1012ED25CE798A7B4848A457B715635C68C5394354004` |
-| 测试 | 240 项 Node、421 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示、三项增强与评审修复用例、工单 02 的 market.analysis/成果渲染/宿主文件链路与引用范围用例；工单 02 末轮复跑见本节） |
+| 插件包 | `0.8.0-native.9`（后续工单 02；工单 01 的 `0.8.0-native.7` 及工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；新增引用范围行情读取与普通成果文件，并含评审修复），92 文件，SHA-256 `1283882A4BC1C3390E6AA14FFB62879FE7A3EE40F0D7B88C89D76B48FACC4DFC` |
+| 测试 | 249 项 Node、422 项 Python（含首轮全部用例、工单 01 的引用/绑定/右栏注册/重启与队列编辑验证、北京时间显示、三项增强与评审修复用例、工单 02 的 market.analysis/成果渲染/宿主文件链路、引用范围、成果戳绑定与可见戳校验用例；工单 02 末轮复跑见本节） |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -256,11 +256,12 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 引用范围内的行情与需要留存的成果走 DSH 自己的会话、文件与执行权限，不再登记结构化成果。
 
-- **行情读取**：`dailyscreen_read` 新增 `kind: "market"` + `securityId`。Host 按本条输入已领取的页面对象引用并集确定可读证券；没有引用时退回已交付范围；范围外返回 `out-of-scope`。Core 新增只读 `market.analysis`，在一次读取事务内返回日线窗口、真实换手率、区间统计与覆盖，字段含 `requested/applied/actual`、`window{returned,limit,total,earlierAvailable,nextBefore}`、`statistics.coverage`（缺失日期与换手率覆盖）、`source`、`seriesVersion`、`adjustLabel`、`upToDate`、`marketDataAsOf`。`before` 是排他游标，分页不改变统计范围；无行情时 `available:false` 并保留原因，不补值。上限按 Core 的 1000 根/页。
-- **普通成果（`dailyscreen_outcome`）**：`prepare` 固定生成时间与北京时间时区、稳定证券身份、实际采用区间、形成缘由与行情数据截至日（多对象取最早），返回人读戳与机器标记；`save` 用同一份戳渲染 Markdown/HTML/Word/PDF，文本经 `ctx.fs.writeText`、二进制经 `ctx.subprocess` 启动随包 `resources/outcome-writer.py` 写入（受限会话先 `ctx.sandbox.confine`，缺 sandbox 服务时失败关闭），返回实际路径、`create/update` 与写后 `validation`；`validate` 按路径读回并核对机器戳与可见抬头。默认目录为工作区 `dailyscreen/outcomes/`，可用 `path` 指定。失败码 `file-write-failed`、`sandbox-denied`、`file-read-failed`、`not-ready` 都带实际路径和可重试下一步。
+- **行情读取**：`dailyscreen_read` 新增 `kind: "market"` + `securityId`。Host 按本条输入已领取的页面对象引用并集确定可读证券；没有引用时退回已交付范围；范围外返回 `out-of-scope`。Core 新增只读 `market.analysis`，在一次读取事务内返回日线窗口、真实换手率、区间统计与覆盖，字段含 `requested/applied/actual`、`window{returned,limit,total,earlierAvailable,nextBefore}`、`statistics.coverage`（缺失日期与换手率覆盖）、`source`、`turnoverSource`、`seriesVersion`、`adjustLabel`、`upToDate`、`marketDataAsOf`。`before` 是排他游标，分页不改变统计范围；无行情或前复权失败时 `available:false`、`marketDataAsOf:null` 并保留原因，不补值。上限按 Core 的 1000 根/页。`read_series` 与 `read_analysis` 共用同一份日线/因子/换手率装载与时效判定，避免复权锚点和缺失口径分叉。
+- **普通成果（`dailyscreen_outcome`）**：`prepare` 固定生成时间与北京时间时区、稳定证券身份、实际采用区间、形成缘由与行情数据截至日（多对象取最早），返回人读戳与机器标记；`save` 用同一份戳渲染 Markdown/HTML/Word/PDF，文本经 `ctx.fs.writeText`、二进制经 `ctx.subprocess` 启动随包 `resources/outcome-writer.py` 写入（受限会话先 `ctx.sandbox.confine`，缺 sandbox 服务时失败关闭），返回实际路径、`create/update` 与写后 `validation`；`validate` 按路径读回并核对机器戳与**可见**对象、区间、截至日与缘由。默认目录为工作区 `dailyscreen/outcomes/`，可用 `path` 指定。失败码 `file-write-failed`、`sandbox-denied`、`file-read-failed`、`not-ready`、`market-read-required` 都带实际路径和可重试下一步。
+- **戳与行情同源**：`prepare`/`save` 只复用本会话已完成的同 `securityId`+`start`+`end` 行情读取，不重新取数；缺少读取时返回 `market-read-required`，先让模型按同一区间读取。这样分析后补齐的尾部行情不会把旧正文盖上更晚的截至日。戳校验同时核对实际范围方向、是否落在请求区间内、对象截至日是否等于实际末日、整体截至日是否为对象中最早值，以及文件可见文本是否与机器戳一致。
 - **正文与版式**：模型写 Markdown 风格正文，渲染器负责标题、戳、正文与四种格式的版式；HTML 与 Word/PDF 的正文转义与分页由渲染器统一处理。PDF 使用非嵌入 `STSong-Light`/`UniGB-UCS2-H`，依赖阅读器的 CJK 字体替换；docx 是真实 OOXML（store ZIP），样式关系齐备。
-- **验证入口**：`tests/collaboration-market-outcome.test.ts`（引用并集、`contextRef` 收窄、范围拒绝、无行情、prepare/save/validate、四种格式与失败路径）、`tests/outcome-files.test.ts`（渲染/提取/分页/转义）、`tests/outcome-writer.test.ts`（`writeText`、助手 argv、sandbox confine、失败关闭、真实 Python 助手）；Python `python/tests/test_market_analysis.py`（单股、默认统计与工作台一致、分页、部分覆盖、无行情、区间外截至日、周线一致）。宿主链路由 `node scripts/isolated-host.mjs outcome` 与 `node scripts/isolated-desktop.mjs outcome` 用真实模型与真实文件核对；两者都会临时复制当前桌面模型配置并在结束后恢复，成果写到各自隔离根的 `outcome-workspace/`（隔离宿主使用 `danger-full-access`，受限模式由 writer 单元测试覆盖），结束时按实际返回路径清理，不写日用 DSH 工作区。
-- **两端实测（`0.8.0-native.8`）**：Web CLI 与官方 Electron 内置宿主运行态均已通过同脚本的读取、四格式保存、浏览器打开与跨会话续谈断言；Word 未启动 Microsoft Word 图形界面，改用 OOXML 正文提取核对。实际 Electron 窗口中的文件打开仍需用户确认。
+- **验证入口**：`tests/collaboration-market-outcome.test.ts`（引用并集、`contextRef` 收窄、范围拒绝、无行情、prepare/save/validate、戳绑定同源读取、可见戳不一致、四种格式与失败路径）、`tests/outcome-stamp.test.ts`（区间倒置/越界/无行情带截至日/多对象最早截至日）、`tests/outcome-files.test.ts`（渲染/提取/分页/转义）、`tests/outcome-writer.test.ts`（`writeText`、助手 argv、sandbox confine、失败关闭、stdin 异步管道错误、真实 Python 助手）；Python `python/tests/test_market_analysis.py`（单股、默认统计与工作台一致、分页、部分覆盖、无行情、区间外截至日、前复权失败截至日为 null、换手率来源、周线一致）。宿主链路由 `node scripts/isolated-host.mjs outcome` 与 `node scripts/isolated-desktop.mjs outcome` 用真实模型与真实文件核对；两者都会临时复制当前桌面模型配置并在结束后恢复，临时把隔离 profile 的默认工作区指向隔离根内的 `outcome-session-workspace/`（成果因此可走原生 `@` 补全），结束时用预先构造的四个路径逐项核对真实路径与重解析点后清理，恢复工作区并删除空目录，不写日用 DSH 工作区。
+- **两端实测（`0.8.0-native.9`）**：Web CLI 与官方 Electron 内置宿主运行态均已通过同脚本的读取、四格式保存、浏览器打开、原生 `@` 文件引用与跨会话续谈断言；Word（docx）另用 Microsoft Word 16.0 实际只读窗口打开并读取正文核对；实际 Electron 窗口中四种格式均由用户确认可在右侧栏打开阅读，文件引用 chip 均可点击/引用。
 
 ## 固定输入、结构化成果与精确续谈（工单 06）
 
@@ -281,8 +282,8 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（240 项）、`python -m unittest discover -s python/tests`（421 项）通过。
-- `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、跨会话 `@path` 续谈）；结束后恢复模型配置并按实际路径清理成果。
+- `pnpm run typecheck`、`pnpm test`（249 项）、`python -m unittest discover -s python/tests`（422 项）通过。
+- `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
