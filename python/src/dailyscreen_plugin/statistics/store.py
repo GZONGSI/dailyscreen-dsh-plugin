@@ -262,8 +262,15 @@ def current_groups(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def legacy_observation_gap(conn: sqlite3.Connection) -> str | None:
-    """升级到 schema v22 的时刻；有遗留观察关系时，此前的期末成员不可完整回放。"""
-    row = conn.execute(
-        "SELECT legacy_gap_until FROM observation_event_coverage WHERE id = 1"
-    ).fetchone()
+    """升级到 schema v22 的时刻；有遗留观察关系时，此前的期末成员不可完整回放。
+
+    早期 v22 构建的库可能还没有覆盖表；迁移会补建，读取端也对缺表做防御，避免
+    统计页因一个可选的历史覆盖标记整体失败。
+    """
+    try:
+        row = conn.execute(
+            "SELECT legacy_gap_until FROM observation_event_coverage WHERE id = 1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
     return None if row is None else str(row["legacy_gap_until"])

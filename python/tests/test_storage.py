@@ -528,6 +528,38 @@ class StorageTest(unittest.TestCase):
         ).fetchone()["total"]
         self.assertEqual(count, 1)
 
+    def test_v23_repairs_v22_database_missing_event_coverage(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute(
+                "INSERT INTO observation_groups (group_id, name, is_default, revision)"
+                " VALUES ('group-repair', '修复组', 0, 0)"
+            )
+            conn.execute(
+                "INSERT INTO observation_memberships (security_id, group_id, created_at)"
+                " VALUES ('000001.SZ', 'group-repair', '2026-11-16T01:00:00.000Z')"
+            )
+            # 模拟早期 v22 构建：版本已到 22，但覆盖表还没加入。
+            conn.execute("DROP TABLE observation_event_coverage")
+            conn.execute("UPDATE schema_meta SET version = 22")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        row = storage.connection.execute(
+            "SELECT legacy_gap_until FROM observation_event_coverage WHERE id = 1"
+        ).fetchone()
+        self.assertIsNotNone(row, "v23 补建覆盖表并记录遗留历史缺口")
+        legacy = storage.connection.execute(
+            "SELECT COUNT(*) AS total FROM observation_membership_events"
+            " WHERE group_id = 'group-repair' AND event = 'join' AND reason = 'legacy'"
+        ).fetchone()["total"]
+        self.assertEqual(legacy, 1)
+        # 再迁移一次不重复插入覆盖行或事件。
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        legacy_again = storage.connection.execute(
+            "SELECT COUNT(*) AS total FROM observation_membership_events"
+            " WHERE group_id = 'group-repair' AND event = 'join' AND reason = 'legacy'"
+        ).fetchone()["total"]
+        self.assertEqual(legacy_again, 1)
+
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

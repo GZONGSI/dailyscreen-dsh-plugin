@@ -16,6 +16,7 @@ import {
   STATS_STATE_KEYS,
   STATS_STATE_LABELS,
   type BusinessStatsView,
+  type StatsClassificationActionKey,
   type StatsClassificationItemsView,
   type StatsClassificationItem,
   type StatsGranularity,
@@ -63,6 +64,24 @@ const MEMBERSHIP_REASON_LABELS: Record<string, string> = {
   'group.delete': '删除观察组',
   legacy: '历史关系',
 }
+
+/** 导入分组柱的系列顺序 → 点开后读取的明细指标。 */
+const IMPORT_BAR_METRICS: StatsImportMetric[] = [
+  'batches',
+  'selections',
+  'first-selections',
+  'repeat-selections',
+]
+
+/** 归类分组柱的系列顺序 → 点开后筛选的动作；最后一个是其他动作。 */
+const CLASSIFICATION_BAR_ACTIONS: Array<StatsClassificationActionKey | undefined> = [
+  'later',
+  'dismissed',
+  'observed',
+  'reopened',
+  'cleared',
+  undefined,
+]
 
 type Domain = 'import' | 'classification' | 'observation'
 
@@ -361,6 +380,14 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     void loadDetail(
       { domain: 'classification', kind: 'states', state, stateAt },
       `期末状态 · ${STATS_STATE_LABELS[state]} · ${stateAt}`,
+      0,
+    )
+  }
+
+  const openStateList = (period: StatsPeriod): void => {
+    void loadDetail(
+      { domain: 'classification', kind: 'states', stateAt: period.end },
+      `期末状态 · ${periodRange(period)}`,
       0,
     )
   }
@@ -890,13 +917,13 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       onSelectIndex={(index) => {
                         const period = periods[index]
                         if (period === undefined) return
-                        openImport('selections', period)
+                        openImport('securities', period)
                       }} />
                   </section>
                   <section style={card}>
                     <div style={cardHeader}>
                       <span style={cardTitle}>各期活动量</span>
-                      <span style={note}>柱状：批次、按日入选与首次/跨日再次入选；点柱子看该期明细</span>
+                      <span style={note}>柱状：批次、按日入选与首次/跨日再次入选；点柱子看对应指标与周期</span>
                     </div>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
@@ -904,10 +931,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       ariaLabel="导入各期活动量柱状图"
                       formatValue={(value) => `${value}`}
                       palette={palette}
-                      onSelectIndex={(index) => {
+                      onSelectIndex={(index, seriesIndex) => {
                         const period = periods[index]
-                        if (period === undefined) return
-                        openImport('selections', period)
+                        const metric = IMPORT_BAR_METRICS[seriesIndex ?? 0]
+                        if (period === undefined || metric === undefined) return
+                        openImport(metric, period)
                       }}
                     />
                   </section>
@@ -1003,13 +1031,13 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         const period = periods[index]
                         if (period === undefined) return
                         setStatePeriodKey(period.key)
-                        openActions(undefined, period)
+                        openStateList(period)
                       }} />
                   </section>
                   <section style={card}>
                     <div style={cardHeader}>
                       <span style={cardTitle}>各期动作量</span>
-                      <span style={note}>柱状：按发生日统计的成功动作；点柱子看该期动作明细</span>
+                      <span style={note}>柱状：按发生日统计的成功动作；点柱子看对应动作与周期</span>
                     </div>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
@@ -1017,11 +1045,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       ariaLabel="归类各期动作量柱状图"
                       formatValue={(value) => `${value}`}
                       palette={palette}
-                      onSelectIndex={(index) => {
+                      onSelectIndex={(index, seriesIndex) => {
                         const period = periods[index]
                         if (period === undefined) return
                         setStatePeriodKey(period.key)
-                        openActions(undefined, period)
+                        openActions(CLASSIFICATION_BAR_ACTIONS[seriesIndex ?? 0], period)
                       }}
                     />
                   </section>
@@ -1051,19 +1079,30 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <section style={card}>
                   <div style={cardHeader}>
                     <span style={cardTitle}>观察组</span>
-                    <span style={note}>全部观察组按证券去重；单组期末数量按关系回放。</span>
+                    <span style={note}>
+                      {groupId === ''
+                        ? '全部观察组按证券去重；单组期末数量按关系回放。'
+                        : '当前只看一个观察组；期末数量为该组内的证券数。'}
+                    </span>
                     <span style={{ flex: 1 }} />
-                    <button type="button" style={button(false)} onClick={() => openObservation('moved')}>
-                      跨组移动（{view.observation.totals.movedSecurities}）
+                    <button type="button" style={button(false)}
+                      disabled={view.observation.totals.movedSecurities === null}
+                      onClick={() => openObservation('moved')}>
+                      跨组移动（{view.observation.totals.movedSecurities ?? '未知'}）
                     </button>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    <MetricCard label="加入" value={view.observation.totals.joins} onClick={() => openObservation('joins')} />
-                    <MetricCard label="移出" value={view.observation.totals.leaves} onClick={() => openObservation('leaves')} />
+                    <MetricCard label="加入" value={view.observation.totals.joins}
+                      onClick={view.observation.totals.joins === null ? undefined : () => openObservation('joins')} />
+                    <MetricCard label="移出" value={view.observation.totals.leaves}
+                      onClick={view.observation.totals.leaves === null ? undefined : () => openObservation('leaves')} />
                     <MetricCard label="净变化" value={view.observation.totals.net} />
-                    <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities} hint="全体观察组按证券身份去重" />
+                    <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities}
+                      hint={groupId === '' ? '全体观察组按证券身份去重' : '当前观察组按证券身份去重'} />
                     <MetricCard label="观察范围净变化" value={view.observation.totals.netSecurities} hint="期末去重数减范围开始前" />
-                    <MetricCard label="跨组移动" value={view.observation.totals.movedSecurities} onClick={() => openObservation('moved')} hint="期末仍在观察范围但所在组集合变化" />
+                    <MetricCard label="跨组移动" value={view.observation.totals.movedSecurities}
+                      onClick={view.observation.totals.movedSecurities === null ? undefined : () => openObservation('moved')}
+                      hint="期末仍在观察范围但所在组集合变化" />
                   </div>
                 </section>
                 <section style={card}>
@@ -1089,9 +1128,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                                 </button>
                                 {group.deleted ? <span style={{ ...badge('idle'), marginLeft: 6 }}>已删除</span> : null}
                               </td>
-                              <td style={td}>{group.joins}</td>
-                              <td style={td}>{group.leaves}</td>
-                              <td style={td}>{group.net}</td>
+                              <td style={td}>{group.joins === null ? '未知' : group.joins}</td>
+                              <td style={td}>{group.leaves === null ? '未知' : group.leaves}</td>
+                              <td style={td}>{group.net === null ? '未知' : group.net}</td>
                               <td style={td}>{group.endMembers === null ? '未知' : group.endMembers}</td>
                             </tr>
                           ))}
@@ -1111,13 +1150,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         const period = periods[index]
                         if (period === undefined) return
                         setStatePeriodKey(period.key)
-                        openObservation('joins', period)
                       }} />
                   </section>
                   <section style={card}>
                     <div style={cardHeader}>
                       <span style={cardTitle}>各期加入与移出</span>
-                      <span style={note}>柱状：关系事件按发生日；点柱子看该期加入明细</span>
+                      <span style={note}>柱状：关系事件按发生日；点柱子看对应事件与周期</span>
                     </div>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
@@ -1125,11 +1163,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       ariaLabel="观察组各期加入移出柱状图"
                       formatValue={(value) => `${value}`}
                       palette={palette}
-                      onSelectIndex={(index) => {
+                      onSelectIndex={(index, seriesIndex) => {
                         const period = periods[index]
                         if (period === undefined) return
                         setStatePeriodKey(period.key)
-                        openObservation('joins', period)
+                        openObservation(seriesIndex === 1 ? 'leaves' : 'joins', period)
                       }}
                     />
                   </section>

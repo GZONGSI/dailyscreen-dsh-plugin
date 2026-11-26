@@ -476,7 +476,33 @@ class BusinessStatisticsTest(ObservationTestBase):
         for entry in observation["series"]:
             self.assertIsNone(entry["endMembers"], entry["periodKey"])
             self.assertIsNone(entry["endSecurities"], entry["periodKey"])
+            # 缺口内的加入/移出同样可能缺项：不能把回填到的部分事件当成确定值。
+            self.assertIsNone(entry["joins"], entry["periodKey"])
+            self.assertIsNone(entry["leaves"], entry["periodKey"])
+            self.assertIsNone(entry["net"], entry["periodKey"])
+            self.assertIsNone(entry["movedSecurities"], entry["periodKey"])
         self.assertIsNone(observation["totals"]["endMembers"])
+        self.assertIsNone(observation["totals"]["joins"])
+        self.assertIsNone(observation["totals"]["leaves"])
+        self.assertIsNone(observation["totals"]["net"])
+        self.assertIsNone(observation["totals"]["movedSecurities"])
+        self.assertIsNone(observation["totals"]["startSecurities"])
+        self.assertIsNone(observation["totals"]["netSecurities"])
+
+    def test_v22_database_missing_coverage_table_is_repaired_on_open(self) -> None:
+        # 复现当前 Profile 的升级路径：schema 已是 22，但覆盖表是后来才加入的。
+        self.build_dataset()
+        with self.core.storage.transaction() as conn:
+            conn.execute("DROP TABLE observation_event_coverage")
+            conn.execute("UPDATE schema_meta SET version = 22")
+        self.core.close()
+        self.core = self._open()
+        self.assertEqual(self.core.schema_version, 23)
+        view = self.stats("2026-11-16", "2026-11-21")
+        observation = view["observation"]
+        self.assertEqual(observation["coverage"]["start"], beijing_now().date().isoformat())
+        self.assertFalse(observation["coverage"]["complete"])
+        self.assertIsNone(observation["totals"]["joins"])
 
     def test_range_and_input_validation(self) -> None:
         for payload in (

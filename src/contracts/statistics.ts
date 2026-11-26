@@ -186,37 +186,39 @@ export interface StatsObservationGroupRow {
   name: string
   /** 组已被删除；期末成员按删除前回放。 */
   deleted: boolean
-  joins: number
-  leaves: number
-  net: number
+  /** 范围跨过升级缺口时为 null（未知），不把不完整的加入/移出当成确定值。 */
+  joins: number | null
+  leaves: number | null
+  net: number | null
   endMembers: number | null
 }
 
 export interface StatsObservationBucket {
   periodKey: string
-  joins: number
-  leaves: number
-  net: number
+  /** 早于覆盖起点或跨过升级缺口时可为 null（未知）。 */
+  joins: number | null
+  leaves: number | null
+  net: number | null
   endMembers: number | null
   /** 全体观察组按证券去重的期末数量。 */
   endSecurities: number | null
   /** 该桶开始前一天的全体去重数量；用于对照净变化。 */
   startSecurities: number | null
   netSecurities: number | null
-  /** 期末仍在观察范围、但所在组集合发生变化的证券数（换组或加入第二个组）。 */
-  movedSecurities: number
+  /** 期末仍在观察范围、但所在组集合发生变化的证券数；未知时为 null。 */
+  movedSecurities: number | null
   groups: StatsObservationGroupRow[]
 }
 
 export interface StatsObservationTotals {
-  joins: number
-  leaves: number
-  net: number
+  joins: number | null
+  leaves: number | null
+  net: number | null
   endMembers: number | null
   endSecurities: number | null
   startSecurities: number | null
   netSecurities: number | null
-  movedSecurities: number
+  movedSecurities: number | null
   groups: StatsObservationGroupRow[]
 }
 

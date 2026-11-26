@@ -140,6 +140,12 @@ class RealSampleStatisticsTest(unittest.TestCase):
         # 同一请求重放：沿用原批次与回执，不新增批次。
         replay = self.submit("real-0910", declarations)
         self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["receipt"]["commandName"], "import.submit")
+        self.assertEqual(replay["result"]["importDate"], first["result"]["importDate"])
+        self.assertEqual(
+            [source["batchId"] for source in replay["result"]["sources"]],
+            [source["batchId"] for source in first["result"]["sources"]],
+        )
 
         batches_day1 = []
         day1_securities: set[str] = set()

@@ -53,7 +53,7 @@ export interface LineChartProps {
   color?: string
   ariaLabel?: string
   formatValue?: StatsFormatValue
-  /** 点击某个点时回传它在 points 里的下标。 */
+  /** 点击某个点时回传它在 points 里的下标（折线只有一个系列）。 */
   onSelectIndex?: (index: number) => void
   palette?: StatsPalette
 }
@@ -64,8 +64,8 @@ export interface BarChartProps {
   height?: number
   ariaLabel?: string
   formatValue?: StatsFormatValue
-  /** 点击某组柱子时回传它在 groups 里的下标。 */
-  onSelectIndex?: (index: number) => void
+  /** 点击某组柱子时回传分组下标与被点中的系列下标。 */
+  onSelectIndex?: (index: number, seriesIndex?: number) => void
   palette?: StatsPalette
 }
 
@@ -115,6 +115,7 @@ function hasPieData(slices: readonly StatsPieSlice[]): boolean {
 interface TooltipData {
   data?: unknown
   dataIndex?: unknown
+  seriesIndex?: unknown
 }
 
 /**
@@ -128,12 +129,14 @@ function useChart(
   height: number,
   hasData: boolean,
   onSelectKey?: (key: string) => void,
-  onSelectIndex?: (index: number) => void,
+  onSelectIndex?: (index: number, seriesIndex?: number) => void,
 ): React.MutableRefObject<HTMLDivElement | null> {
   const container = React.useRef<HTMLDivElement | null>(null)
   const chart = React.useRef<EChartsType | null>(null)
   const selectKey = React.useRef<((key: string) => void) | undefined>(onSelectKey)
-  const selectIndex = React.useRef<((index: number) => void) | undefined>(onSelectIndex)
+  const selectIndex = React.useRef<
+    ((index: number, seriesIndex?: number) => void) | undefined
+  >(onSelectIndex)
   selectKey.current = onSelectKey
   selectIndex.current = onSelectIndex
 
@@ -155,7 +158,12 @@ function useChart(
           return
         }
       }
-      if (typeof payload?.dataIndex === 'number') selectIndex.current?.(payload.dataIndex)
+      if (typeof payload?.dataIndex === 'number') {
+        selectIndex.current?.(
+          payload.dataIndex,
+          typeof payload.seriesIndex === 'number' ? payload.seriesIndex : undefined,
+        )
+      }
     })
 
     let observer: ResizeObserver | null = null

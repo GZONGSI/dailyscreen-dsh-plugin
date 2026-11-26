@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 _SCHEMA_V1 = (
     """
@@ -962,6 +962,56 @@ _SCHEMA_V21 = (
     "CREATE INDEX IF NOT EXISTS monitor_runs_request_id ON monitor_runs(request_id)",
 )
 
+#: schema 23：修复「数据库已是 v22 但缺少观察事件覆盖表」的升级路径。
+#:
+#: v22 的早期构建已把 `observation_membership_events` 与 schema 版本推进到 22，
+#: 之后才加入 `observation_event_coverage`；这些库再次启动时 v22 迁移不会重跑，
+#: 统计读取缺表会直接报错。v23 以幂等方式补建两张表、索引、回填与覆盖行，
+#: 无论缺哪一部分都能恢复到可读状态；全新库重复执行同样的 IF NOT EXISTS 语句。
+_SCHEMA_V23 = (
+    """
+    CREATE TABLE IF NOT EXISTS observation_membership_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id    TEXT NOT NULL,
+      group_name  TEXT NOT NULL DEFAULT '',
+      security_id TEXT NOT NULL,
+      event       TEXT NOT NULL,
+      reason      TEXT NOT NULL DEFAULT '',
+      acted_at    TEXT NOT NULL,
+      actor_id    TEXT NOT NULL DEFAULT '',
+      request_id  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS observation_membership_events_acted"
+    " ON observation_membership_events (acted_at, id)",
+    "CREATE INDEX IF NOT EXISTS observation_membership_events_relation"
+    " ON observation_membership_events (group_id, security_id, id)",
+    """
+    INSERT INTO observation_membership_events
+      (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)
+    SELECT m.group_id, COALESCE(g.name, ''), m.security_id, 'join', 'legacy', m.created_at, '', ''
+    FROM observation_memberships m
+    LEFT JOIN observation_groups g ON g.group_id = m.group_id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM observation_membership_events e
+      WHERE e.group_id = m.group_id AND e.security_id = m.security_id
+        AND e.event = 'join' AND e.reason = 'legacy'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS observation_event_coverage (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      legacy_gap_until TEXT NOT NULL
+    )
+    """,
+    """
+    INSERT OR IGNORE INTO observation_event_coverage (id, legacy_gap_until)
+    SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE EXISTS (SELECT 1 FROM observation_memberships)
+       OR EXISTS (SELECT 1 FROM observation_groups WHERE is_default = 0)
+    """,
+)
+
 #: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
 #:
 #: `observation_memberships` 只保留当前关系，移出即删除；业务统计要按周期回放
@@ -1053,6 +1103,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     20: _SCHEMA_V20,
     21: _SCHEMA_V21,
     22: _SCHEMA_V22,
+    23: _SCHEMA_V23,
 }
 
 

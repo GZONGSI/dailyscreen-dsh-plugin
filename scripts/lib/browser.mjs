@@ -2661,6 +2661,44 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           && panel.querySelectorAll('.ds-stats-charts canvas').length >= 1
       })()`), 30_000)
       assert(pieShown === true, `${label}：观察组期末占比饼图与期末数量在真实页面渲染`)
+
+      // 周期复盘 → 同期业务统计：把复盘日期范围带进统计页。
+      const reviewOpened = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="监控工作区"]')
+        const button = [...(panel?.querySelectorAll('nav button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '周期复盘')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(reviewOpened === 'clicked', `${label}：可以切到周期复盘页`)
+      const reviewRange = await poll(() => evaluate(`(() => {
+        const section = document.querySelector('[aria-label="周期复盘"]')
+        const inputs = [...(section?.querySelectorAll('input[type="date"]') ?? [])]
+        if (inputs.length < 2 || inputs[0].value === '' || inputs[1].value === '') return null
+        return { start: inputs[0].value, end: inputs[1].value }
+      })()`), 30_000)
+      assert(reviewRange !== null, `${label}：周期复盘有可带入的日期范围`)
+      const prefilled = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="监控工作区"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '查看同期业务统计')
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(prefilled === 'clicked', `${label}：复盘页可查看同期业务统计`)
+      const statsRange = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        const inputs = [...(panel?.querySelectorAll('input[type="date"]') ?? [])]
+        if (inputs.length < 2 || inputs[0].value === '' || inputs[1].value === '') return null
+        return { start: inputs[0].value, end: inputs[1].value }
+      })()`), 30_000)
+      assert(
+        statsRange !== null && reviewRange !== null
+          && statsRange.start === reviewRange.start && statsRange.end === reviewRange.end,
+        `${label}：业务统计带入复盘同一日期范围（${JSON.stringify(reviewRange)} → ${JSON.stringify(statsRange)}）`,
+      )
     }
 
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)

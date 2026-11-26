@@ -523,6 +523,8 @@ class StatisticsService:
             coverage_start = legacy_gap_day
         else:
             coverage_start = min(known_days) if known_days else None
+        # 范围跨过升级缺口时，缺口内的加入/移出同样可能缺项，汇总里的流量与净变化不冒充确定值。
+        legacy_gap_in_range = legacy_gap_day is not None and start < legacy_gap_day
 
         def replay(day: str) -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
             """按日期回放关系；`acted_at` 为空的旧关系视为起点未知、始终在组内。"""
@@ -574,6 +576,7 @@ class StatisticsService:
             end_active, end_grouped = replay(period["end"])
             _, start_grouped = replay(_day_before(period["start"]))
             unknown = is_unknown(period["end"])
+            gap_unknown = legacy_gap_day is not None and unknown
             moved = 0
             if group_id is None and not unknown:
                 moved = len(_moved_in_range(events, period["start"], period["end"])[0])
@@ -594,9 +597,11 @@ class StatisticsService:
                         "groupId": entry_group,
                         "name": group_names.get(entry_group, entry_group),
                         "deleted": entry_group not in current,
-                        "joins": counts["joins"],
-                        "leaves": counts["leaves"],
-                        "net": counts["joins"] - counts["leaves"],
+                        "joins": None if gap_unknown else counts["joins"],
+                        "leaves": None if gap_unknown else counts["leaves"],
+                        "net": None
+                        if gap_unknown
+                        else counts["joins"] - counts["leaves"],
                         "endMembers": None if unknown else end_members,
                     }
                 )
@@ -606,16 +611,16 @@ class StatisticsService:
             series.append(
                 {
                     "periodKey": period["key"],
-                    "joins": joins,
-                    "leaves": leaves,
-                    "net": joins - leaves,
+                    "joins": None if gap_unknown else joins,
+                    "leaves": None if gap_unknown else leaves,
+                    "net": None if gap_unknown else joins - leaves,
                     "endMembers": None if unknown else end_members,
                     "endSecurities": None if unknown else end_securities,
                     "startSecurities": None if unknown else start_securities,
                     "netSecurities": None
                     if unknown
                     else end_securities - start_securities,
-                    "movedSecurities": 0 if unknown else moved,
+                    "movedSecurities": None if gap_unknown else (0 if unknown else moved),
                     "groups": member_rows,
                 }
             )
@@ -629,9 +634,15 @@ class StatisticsService:
                 if unknown_end
                 else sum(1 for active_group, _ in end_active if active_group == row["groupId"])
             )
+            if legacy_gap_in_range:
+                row["joins"] = None
+                row["leaves"] = None
+                row["net"] = None
         moved_total = 0
         if group_id is None and not unknown_end:
             moved_total = len(_moved_in_range(events, start, end)[0])
+        totals_joins = sum(entry["joins"] or 0 for entry in series)
+        totals_leaves = sum(entry["leaves"] or 0 for entry in series)
 
         if legacy_gap_day is not None:
             complete = start >= legacy_gap_day
@@ -657,16 +668,20 @@ class StatisticsService:
             )
         return {
             "totals": {
-                "joins": sum(entry["joins"] for entry in series),
-                "leaves": sum(entry["leaves"] for entry in series),
-                "net": sum(entry["net"] for entry in series),
+                "joins": None if legacy_gap_in_range else totals_joins,
+                "leaves": None if legacy_gap_in_range else totals_leaves,
+                "net": None if legacy_gap_in_range else totals_joins - totals_leaves,
                 "endMembers": None if unknown_end else len(end_active),
                 "endSecurities": None if unknown_end else len(end_grouped),
-                "startSecurities": None if unknown_end else len(start_grouped),
+                "startSecurities": None
+                if unknown_end or legacy_gap_in_range
+                else len(start_grouped),
                 "netSecurities": None
-                if unknown_end
+                if unknown_end or legacy_gap_in_range
                 else len(end_grouped) - len(start_grouped),
-                "movedSecurities": moved_total,
+                "movedSecurities": None
+                if unknown_end or legacy_gap_in_range
+                else moved_total,
                 "groups": list(group_totals.values()),
             },
             "series": series,

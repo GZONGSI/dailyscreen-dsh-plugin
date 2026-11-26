@@ -650,6 +650,54 @@ test('业务统计：汇总数字、分类切换、粒度切换与点数字读�
       '点发布批次读取构成明细',
     )
 
+    // 点柱状图的系列按「该周期 + 该指标」打开明细，不再一律打开按日入选。
+    const importBar = elements.find((element) => (
+      Array.isArray(element.props?.series)
+      && (element.props?.series as Array<{ key: string }>)[0]?.key === 'batches'
+      && typeof element.props?.onSelectIndex === 'function'
+    ))
+    assert.ok(importBar !== undefined, '导入柱状图可点')
+    ;(importBar.props?.onSelectIndex as (index: number, seriesIndex?: number) => void)(0, 1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/import/items')
+        && call.url.includes('metric=selections')
+        && call.url.includes('start=2026-11-16')
+        && call.url.includes('end=2026-11-16')
+      )),
+      '点「按日入选」柱打开该周期的按日入选明细',
+    )
+
+    // 归类柱状图的第 2 个系列是暂不关注；点它按该周期和动作筛选。
+    const classificationNav = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '归类'
+    ))
+    assert.ok(classificationNav !== undefined, '分类切换有「归类」按钮')
+    ;(classificationNav.props?.onClick as () => void)()
+    const classificationTree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0 },
+      { runEffects: false },
+    )
+    const classificationBar = collectElements(classificationTree).find((element) => (
+      Array.isArray(element.props?.series)
+      && (element.props?.series as Array<{ label: string }>)[0]?.label === '稍后处理'
+      && typeof element.props?.onSelectIndex === 'function'
+    ))
+    assert.ok(classificationBar !== undefined, '归类柱状图可点')
+    ;(classificationBar.props?.onSelectIndex as (index: number, seriesIndex?: number) => void)(1, 1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/classification/items')
+        && call.url.includes('action=dismissed')
+        && call.url.includes('start=2026-11-17')
+        && call.url.includes('end=2026-11-17')
+      )),
+      '点「暂不关注」柱打开该周期的动作明细',
+    )
+
     const weekly = elements.find((element) => element.type === 'button' && elementText(element.children).trim() === '周')
     assert.ok(weekly !== undefined, '粒度切换有「周」按钮')
     ;(weekly.props?.onClick as () => void)()
