@@ -128,8 +128,9 @@ class MonitoringService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._run_lock = threading.Lock()
-        #: 手工运行队列与同 requestId 的在途受理；只保存待执行的意图，
-        #: 业务事实（run 行、评估、回执）仍由后台线程按正常事务写入。
+        #: 手工运行队列与同 requestId 的在途受理。受理时先写一条 queued 运行
+        #: 记录（runId 因此可找回），队列只保存待执行的意图；评估与回执仍由
+        #: 后台线程按正常事务写入。
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
         self._pending: dict[str, dict[str, Any]] = {}
@@ -155,17 +156,35 @@ class MonitoringService:
         self._thread.start()
 
     def close(self) -> None:
-        """停止后台线程：先清空队列，正在进行的轮次在规则/日期之间提前收尾。"""
+        """停止后台线程：先结算未开始的受理，正在进行的一轮在规则/日期之间收尾。
+
+        只把仍在队列里的受理按失败结算；已被后台线程取走的轮次继续走自己的
+        结算路径（可能写入已执行的部分），不会被这里误标为未执行。
+        """
         self._stop.set()
         self._wake.set()
         with self._queue_lock:
+            abandoned = [job["run_id"] for job in self._queue]
             self._queue.clear()
             self._pending.clear()
+        self._abandon_queued(abandoned)
         thread = self._thread
         self._thread = None
         if thread is not None and thread.is_alive():
             # 单条规则的计算不可中断；这里只等它在规则/日期之间看到停止标志后收尾。
             thread.join(timeout=3.0)
+
+    def _abandon_queued(self, run_ids: list[str]) -> None:
+        """把 worker 关闭时尚未开始的受理写成失败事实，保留可找回的 runId。"""
+        if not run_ids:
+            return
+        with self._storage.transaction() as conn:
+            store.fail_runs(
+                conn,
+                run_ids=run_ids,
+                finished_at=utc_stamp(self._clock()),
+                message="worker 正在关闭，这一轮尚未开始执行；可用原 requestId 重新受理。",
+            )
 
     def request_check(self) -> None:
         """Market 发布新行情后唤醒一次到期检查；不阻塞发布方。"""
@@ -277,6 +296,7 @@ class MonitoringService:
             pending = self._pending_dates(conn, latest_target)
             latest_evaluated = evaluated_dates[0] if evaluated_dates else None
             run_state = self._pending_run_state(conn)
+            recent_runs = store.recent_runs(conn, limit=5)
         reasons: list[str] = []
         if latest_target is None:
             reasons.append("还没有已提交的行情，监控暂时没有可评估的交易日。")
@@ -292,6 +312,7 @@ class MonitoringService:
             "evaluatedDates": evaluated_dates,
             "rules": rules,
             "lastRun": latest_run,
+            "recentRuns": recent_runs,
             "running": run_state["running"],
             "queued": run_state["queued"],
             "pendingDates": pending,
@@ -301,21 +322,25 @@ class MonitoringService:
         }
 
     def _pending_run_state(self, conn: sqlite3.Connection) -> dict[str, Any]:
-        """正在运行/排队中的轮次：未结算的 run 行 + 进程内队列长度。"""
-        with self._queue_lock:
-            queued = len(self._queue)
+        """正在运行/排队中的轮次：未结算的 run 行，与内存队列一一对应。
+
+        受理时已经写入 `queued` 运行记录，所以这里不再额外加进程内队列长度，
+        否则同一条受理会被重复计数。已被线程取走的轮次由 `_run` 标为 running。
+        """
         unfinished = store.unfinished_runs(conn)
+        running_rows = [row for row in unfinished if row["status"] == "running"]
+        queued = sum(1 for row in unfinished if row["status"] == "queued")
         running = None
-        if unfinished:
-            row = unfinished[-1]
+        if running_rows:
+            row = running_rows[-1]
             running = {
                 "runId": row["runId"],
                 "trigger": row["trigger"],
                 "targetDates": row["targetDates"],
                 "startedAt": row["startedAt"],
             }
-            # 正常只有一行未结算运行；多出来的（异常残留）按排队数如实报告。
-            queued += max(0, len(unfinished) - 1)
+            # 正常只有一行正在运行；异常残留的额外行按排队数如实报告。
+            queued += max(0, len(running_rows) - 1)
         return {"running": running, "queued": queued}
 
     def read_signal(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -437,7 +462,7 @@ class MonitoringService:
             if not evaluations:
                 return _empty_hits(target_date, dates, "no-evaluation", offset, limit)
             views = store.views_for_date(conn, target_date)
-            previous_matches = store.latest_previous_matches(conn, target_date)
+            previous_matches = store.latest_previous_results(conn, target_date)
             results: list[dict[str, Any]] = []
             for evaluation in evaluations:
                 results.extend(store.results_for_evaluation(conn, evaluation["evaluationId"]))
@@ -577,7 +602,7 @@ class MonitoringService:
                     for item in evidence
                 ],
                 views=views,
-                previous_matches=store.latest_previous_matches(conn, target_date),
+                previous_matches=store.latest_previous_results(conn, target_date),
                 names=names,
                 groups=groups,
                 security_id=subject_id if subject_kind == SUBJECT_SECURITY else None,
@@ -689,6 +714,11 @@ class MonitoringService:
         立即返回受理结果；回执由后台线程在 `finish_run` 同一事务写入，因此
         stdin 在长评估期间仍可读取、取消和关闭请求。没有到期日或没有行情时
         不写业务事实，直接记录回执并返回原有结果。
+
+        同一 `requestId` 先核对是否已在队列或运行中，再判断有没有待评估日期：
+        否则后台自动评估补齐日期后，原请求的重试会提前写成 `up-to-date` 回执，
+        而原任务仍在队列里。受理轮次先落一条 `queued` 运行记录，worker 关闭或
+        进程中断后仍可按 `status.lastRun` 找回该 `runId`（不会只存在于内存）。
         """
         target_date = normalize_optional_date(payload.get("targetDate"), "targetDate")
         rule_keys = normalize_rule_keys(payload.get("ruleKeys"))
@@ -697,6 +727,17 @@ class MonitoringService:
             isinstance(pending_days, bool) or not isinstance(pending_days, int) or not 1 <= pending_days <= 30
         ):
             raise DomainError(protocol.ERR_INVALID_INPUT, "pendingDays 必须在 1..30 之间")
+        # 已受理身份必须先于「还有没有到期日」判断：到期日可能被后台自动评估补齐，
+        # 但原请求并未结算，重试只能读回同一受理结果。
+        with self._queue_lock:
+            pending = self._pending.get(request_id)
+            if pending is not None:
+                if pending["fingerprint"] != fingerprint:
+                    raise DomainError(
+                        protocol.ERR_REQUEST_CONFLICT,
+                        f"requestId={request_id!r} 已经用于另一份监控运行；请换一个 requestId",
+                    )
+                return pending["result"]
         if target_date is not None:
             self._check_trade_date(target_date)
             target_dates = [target_date]
@@ -727,26 +768,32 @@ class MonitoringService:
                              fingerprint=fingerprint, command=COMMAND_RUN,
                              result=result, now=now)
                 return result
+        run_id = _new_id("monrun")
+        accepted = {
+            "requestId": request_id,
+            "status": "accepted",
+            "targetDates": target_dates,
+            "runId": run_id,
+            "nextStep": (
+                f"已受理评估 {len(target_dates)} 个交易日（{run_id}）；"
+                "可继续浏览，完成后按 monitoring.status 与最新发布结果读取。"
+            ),
+        }
+        # 入队与运行记录在同一临界区内完成：`status` 立即能看到 queued 轮次，
+        # 且不会出现「已返回 runId 但数据库里还没有这一轮」的窗口。
         with self._queue_lock:
-            pending = self._pending.get(request_id)
-            if pending is not None:
-                if pending["fingerprint"] != fingerprint:
-                    raise DomainError(
-                        protocol.ERR_REQUEST_CONFLICT,
-                        f"requestId={request_id!r} 已经用于另一份监控运行；请换一个 requestId",
-                    )
-                return pending["result"]
-            run_id = _new_id("monrun")
-            accepted = {
-                "requestId": request_id,
-                "status": "accepted",
-                "targetDates": target_dates,
-                "runId": run_id,
-                "nextStep": (
-                    f"已受理评估 {len(target_dates)} 个交易日（{run_id}）；"
-                    "可继续浏览，完成后按 monitoring.status 与最新发布结果读取。"
-                ),
-            }
+            with self._storage.transaction() as conn:
+                store.insert_run(
+                    conn,
+                    run_id=run_id,
+                    trigger="manual",
+                    target_dates=target_dates,
+                    rule_keys=rule_keys,
+                    market_signature=None,
+                    started_at=utc_stamp(now),
+                    status="queued",
+                    phase="queued",
+                )
             self._queue.append(
                 {
                     "run_id": run_id,
@@ -996,15 +1043,25 @@ class MonitoringService:
         run_id = run_id or _new_id("monrun")
         market_signature = self._market_signature_using(conn)
         with self._tx(conn) as managed:
-            store.insert_run(
-                managed,
-                run_id=run_id,
-                trigger=trigger,
-                target_dates=target_dates,
-                rule_keys=rule_keys,
-                market_signature=market_signature,
-                started_at=stamp,
-            )
+            if store.run_row(managed, run_id) is None:
+                store.insert_run(
+                    managed,
+                    run_id=run_id,
+                    trigger=trigger,
+                    target_dates=target_dates,
+                    rule_keys=rule_keys,
+                    market_signature=market_signature,
+                    started_at=stamp,
+                )
+            else:
+                # 受理时已写入 queued 行：开始执行时接续这一行并记录本轮行情签名，
+                # 不另插一行（工作台与回执都按同一个 runId 读回）。
+                store.start_run(
+                    managed,
+                    run_id,
+                    started_at=stamp,
+                    market_signature=market_signature,
+                )
         evaluations: list[dict[str, Any]] = []
         failures: list[str] = []
         published_any = False
@@ -1028,6 +1085,7 @@ class MonitoringService:
                             rule_key=rule_key,
                             target_date=target_date,
                             now=now,
+                            market_signature=market_signature,
                             conn=conn,
                         )
                     except DomainError as exc:
@@ -1116,6 +1174,7 @@ class MonitoringService:
         rule_key: str,
         target_date: str,
         now: datetime | None,
+        market_signature: str | None,
         conn: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         stamp = utc_stamp(now or self._clock())
@@ -1243,6 +1302,11 @@ class MonitoringService:
                         target_date=target_date,
                         evaluation_id=existing["evaluationId"],
                     )
+                # 同一依据重跑读回也代表「按当前行情核对过」：更新签名后待补判断
+                # 不会因为全局行情变化而每轮重复检查这一天。
+                store.mark_evaluation_checked(
+                    managed, existing["evaluationId"], market_signature
+                )
                 return {
                     "ruleKey": rule_key,
                     "ruleVersion": config["version"],
@@ -1272,6 +1336,7 @@ class MonitoringService:
                 coverage=coverage,
                 summary=summary,
                 created_at=stamp,
+                checked_signature=market_signature,
             )
             for position, outcome in enumerate(outcomes):
                 result = outcome["result"]
@@ -1559,34 +1624,55 @@ class MonitoringService:
     ) -> list[str]:
         """最近 `pending_days` 个交易日的待评估集合。
 
-        除了「缺规则发布」的日期，行情签名变化时还要重评已发布但可评估=0、
+        除了「缺规则发布」的日期，行情变化后还要重评已发布但可评估=0、
         有数据不足或未知的日期：补一个更早的缺行情日后，那一期的命中/覆盖
-        必须重新计算，不能只重跑最新日。签名没变时不重复做这轮扫描。
+        必须重新计算，不能只重跑最新日。
+
+        是否已处理按「这条已发布评估最近一次核对时的行情签名」判断，而不是看
+        进程里最近一次结束的轮次：一次无关的手动评估（或失败轮次）也会结束得
+        很晚，不能因此把同一签名下仍待补的日期当成已处理。
         """
         pending = self._pending_trade_days(conn, latest, pending_days)
         if pending is None:
             return []
         due = set(pending)
         signature = market_store.signature(conn)
-        last = store.latest_finished_run(conn)
-        if last is None or last.get("marketSignature") != signature:
-            enabled = [row["ruleKey"] for row in store.rules(conn) if row["enabled"]]
-            for day in self._recent_trade_days(conn, latest, pending_days):
-                if day in due:
+        enabled = [row["ruleKey"] for row in store.rules(conn) if row["enabled"]]
+        if not enabled:
+            return sorted(due)
+        recent = self._recent_trade_days(conn, latest, pending_days)
+        if not recent:
+            return sorted(due)
+        # 已发布评估 → 它最近一次核对时的行情签名。只有签名仍是当前值的评估
+        # 才算已处理；重跑读回同一依据时也会更新这个签名。
+        published_signatures = store.published_check_signatures(
+            conn, start=recent[0], end=latest
+        )
+        for day in recent:
+            if day in due:
+                continue
+            for evaluation in store.published_for_date(conn, day):
+                if evaluation["ruleKey"] not in enabled:
                     continue
-                for evaluation in store.published_for_date(conn, day):
-                    if evaluation["ruleKey"] not in enabled:
-                        continue
-                    summary = evaluation["summary"]
-                    if (
-                        int(summary.get("evaluable", 0)) == 0
-                        or int(summary.get("insufficient", 0)) > 0
-                        or int(summary.get("unknown", 0)) > 0
-                    ):
-                        due.add(day)
-                        break
-            # 数据补数或更正后，最新日的输入总可能变化：重新评估并按原评估日
-            # 发布，新结果取代同日旧发布。
+                summary = evaluation["summary"]
+                if (
+                    int(summary.get("evaluable", 0)) == 0
+                    or int(summary.get("insufficient", 0)) > 0
+                    or int(summary.get("unknown", 0)) > 0
+                ) and published_signatures.get((day, evaluation["ruleKey"])) != signature:
+                    due.add(day)
+                    break
+        # 最新日的全部启用规则都必须来自当前签名：数据补数或更正后重新评估并按
+        # 原评估日发布，新结果取代同日旧发布。
+        latest_published = {
+            evaluation["ruleKey"]: evaluation
+            for evaluation in store.published_for_date(conn, latest)
+        }
+        if any(
+            rule_key not in latest_published
+            or published_signatures.get((latest, rule_key)) != signature
+            for rule_key in enabled
+        ):
             due.add(latest)
         return sorted(due)
 
@@ -2050,7 +2136,8 @@ def _merge_hits(
                 for item in entry["evidence"]
             ]
         )
-        # 相对前一次同规则结果：没有前次=新命中；方向或 reasons 集合变化=新增原因。
+        # 相对前一次同规则结果（含未命中）：没有前次=新命中；上次未命中后再次
+        # 命中=新命中；方向或 reasons 集合变化=新增原因。
         changed: list[str] = []
         for item in entry["evidence"]:
             prior = previous_matches.get(
@@ -2058,6 +2145,7 @@ def _merge_hits(
             )
             if (
                 prior is None
+                or not prior["matched"]
                 or prior["direction"] != item["direction"]
                 or sorted(prior["reasons"]) != sorted(item["reasons"])
             ):
@@ -2078,7 +2166,9 @@ def _merge_hits(
             entry["newRuleKeys"] = changed
         else:
             entry["newRuleKeys"] = []
-        if include_viewed or viewed_at is None:
+        # 「只看新增」不能把已浏览后补数产生的新依据藏起来：这些行虽然已有
+        # viewedAt，但当前证据已不同于保存的摘要，仍应出现在新增列表里。
+        if include_viewed or viewed_at is None or is_new:
             hits.append(entry)
     return hits
 

@@ -185,14 +185,64 @@ def insert_run(
     rule_keys: list[str],
     market_signature: str | None,
     started_at: str,
+    status: str = "running",
+    phase: str = "evaluate",
 ) -> None:
     conn.execute(
         "INSERT INTO monitor_runs"
         " (run_id, trigger, status, phase, target_dates_json, rule_keys_json,"
         "  market_signature, message, started_at)"
-        " VALUES (?, ?, 'running', 'evaluate', ?, ?, ?, NULL, ?)",
-        (run_id, trigger, _dumps(target_dates), _dumps(rule_keys), market_signature, started_at),
+        " VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        (
+            run_id,
+            trigger,
+            status,
+            phase,
+            _dumps(target_dates),
+            _dumps(rule_keys),
+            market_signature,
+            started_at,
+        ),
     )
+
+
+def run_row(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM monitor_runs WHERE run_id = ?", (run_id,)).fetchone()
+    return None if row is None else _run_view(row)
+
+
+def start_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    *,
+    started_at: str,
+    market_signature: str | None,
+) -> None:
+    """把受理时写入的 queued 行接续为 running；不改变 runId。"""
+    conn.execute(
+        "UPDATE monitor_runs SET status = 'running', phase = 'evaluate',"
+        " started_at = ?, market_signature = ? WHERE run_id = ?",
+        (started_at, market_signature, run_id),
+    )
+
+
+def fail_runs(
+    conn: sqlite3.Connection,
+    *,
+    run_ids: list[str],
+    finished_at: str,
+    message: str,
+) -> int:
+    """把指定轮次按失败收尾（例如 worker 关闭时尚未开始的受理）。"""
+    if not run_ids:
+        return 0
+    marks = ",".join("?" for _ in run_ids)
+    cursor = conn.execute(
+        "UPDATE monitor_runs SET status = 'failed', phase = 'done', message = ?,"
+        f" finished_at = ? WHERE run_id IN ({marks}) AND finished_at IS NULL",
+        [message, finished_at, *run_ids],
+    )
+    return cursor.rowcount
 
 
 def finish_run(
@@ -228,6 +278,15 @@ def unfinished_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT * FROM monitor_runs WHERE finished_at IS NULL"
         " ORDER BY started_at ASC, rowid ASC"
+    ).fetchall()
+    return [_run_view(row) for row in rows]
+
+
+def recent_runs(conn: sqlite3.Connection, limit: int = 5) -> list[dict[str, Any]]:
+    """最近几轮（含已收尾的失败轮次）：受理返回的 runId 在这里仍可找回。"""
+    rows = conn.execute(
+        "SELECT * FROM monitor_runs ORDER BY started_at DESC, rowid DESC LIMIT ?",
+        (limit,),
     ).fetchall()
     return [_run_view(row) for row in rows]
 
@@ -273,6 +332,27 @@ def published_for_date(conn: sqlite3.Connection, target_date: str) -> list[dict[
         (target_date, EVALUATION_PUBLISHED),
     ).fetchall()
     return [_evaluation_view(row) for row in rows]
+
+
+def published_check_signatures(
+    conn: sqlite3.Connection, *, start: str, end: str
+) -> dict[tuple[str, str], str | None]:
+    """范围内每条已发布评估最近一次核对时的行情签名。
+
+    待补判断按「这条评估自己最近核对过哪一轮行情」比较，而不是看进程里最后
+    结束的轮次：无关的手动评估或失败轮次不能把仍待补的日期标成已处理；同一
+    依据被重跑读回时签名也会随核对更新，不会每轮重复补评。
+    """
+    rows = conn.execute(
+        "SELECT target_date, rule_key, checked_signature"
+        " FROM monitor_evaluations"
+        " WHERE status = ? AND target_date >= ? AND target_date <= ?",
+        (EVALUATION_PUBLISHED, start, end),
+    ).fetchall()
+    return {
+        (str(row["target_date"]), str(row["rule_key"])): row["checked_signature"]
+        for row in rows
+    }
 
 
 def published_dates(conn: sqlite3.Connection, limit: int = 60) -> list[str]:
@@ -368,13 +448,14 @@ def insert_evaluation(
     coverage: dict[str, Any],
     summary: dict[str, Any],
     created_at: str,
+    checked_signature: str | None,
 ) -> None:
     conn.execute(
         "INSERT INTO monitor_evaluations"
         " (evaluation_id, run_id, rule_key, rule_version, target_date, scope_digest,"
         "  input_digest, identity, interval_start, interval_end, scope_json,"
-        "  coverage_json, summary_json, status, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "  coverage_json, summary_json, status, created_at, checked_signature)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             evaluation_id,
             run_id,
@@ -391,7 +472,22 @@ def insert_evaluation(
             _dumps(summary),
             EVALUATION_PUBLISHED,
             created_at,
+            checked_signature,
         ),
+    )
+
+
+def mark_evaluation_checked(
+    conn: sqlite3.Connection, evaluation_id: str, checked_signature: str | None
+) -> None:
+    """记录这条评估最近一次核对时的行情签名（重跑读回同一依据时也要更新）。
+
+    评估身份不包含行情全局签名；同一依据被重新核对后仍是同一评估，但「还需
+    补评吗」应以这次核对过的行情为准，否则数据变化后会一直重复检查。
+    """
+    conn.execute(
+        "UPDATE monitor_evaluations SET checked_signature = ? WHERE evaluation_id = ?",
+        (checked_signature, evaluation_id),
     )
 
 
@@ -687,27 +783,30 @@ def views_for_date(
     }
 
 
-def latest_previous_matches(
+def latest_previous_results(
     conn: sqlite3.Connection, target_date: str
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """每条规则/主体在 `target_date` 之前最近一次已发布命中。
+    """每条规则/主体在 `target_date` 之前最近一次已发布评估结果（含未命中）。
 
-    一次查询取出全部前次结果（键为 `(ruleKey, subjectKind, subjectId)`），供提示
-    合并时判断「新命中、方向变化或 reasons 变化」，避免每个主体单独查询。
+    「上次命中」不足以判断新增：命中、未命中、再次同向命中时，中间那次未命中
+    应当让第三次重新算新命中。一次查询取出全部前次结果（键为
+    `(ruleKey, subjectKind, subjectId)`），避免每个主体单独查询。
     """
     rows = conn.execute(
-        "SELECT rule_key, subject_kind, subject_id, direction, reasons_json, target_date"
+        "SELECT rule_key, subject_kind, subject_id, matched, direction, reasons_json,"
+        " target_date"
         " FROM ("
         "   SELECT e.rule_key AS rule_key, r.subject_kind AS subject_kind,"
-        "          r.subject_id AS subject_id, r.direction AS direction,"
-        "          r.reasons_json AS reasons_json, e.target_date AS target_date,"
+        "          r.subject_id AS subject_id, r.matched AS matched,"
+        "          r.direction AS direction, r.reasons_json AS reasons_json,"
+        "          e.target_date AS target_date,"
         "          ROW_NUMBER() OVER ("
         "            PARTITION BY e.rule_key, r.subject_kind, r.subject_id"
         "            ORDER BY e.target_date DESC, e.created_at DESC"
         "          ) AS position"
         "   FROM monitor_results r JOIN monitor_evaluations e"
         "   ON e.evaluation_id = r.evaluation_id"
-        "   WHERE e.target_date < ? AND e.status = ? AND r.matched = 1"
+        "   WHERE e.target_date < ? AND e.status = ?"
         " ) WHERE position = 1",
         (target_date, EVALUATION_PUBLISHED),
     ).fetchall()
@@ -715,6 +814,7 @@ def latest_previous_matches(
         (row["rule_key"], row["subject_kind"], row["subject_id"]): {
             "ruleKey": row["rule_key"],
             "targetDate": row["target_date"],
+            "matched": bool(row["matched"]),
             "direction": row["direction"],
             "reasons": _loads(row["reasons_json"], []),
         }

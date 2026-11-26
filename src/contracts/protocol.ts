@@ -143,11 +143,14 @@ export interface Receipt {
  *
  * `conflict` 表示人工领域写入撞上同对象在途 Agent 写入：原请求**没有提交、没有回执**，
  * 只登记了待裁决冲突；工作台据此打开裁决，而不用普通失败误导用户。
+ *
+ * `accepted` 表示异步命令已经受理、但业务事实尚未结算：`receipt` 为空，不能用它
+ * 冒充已提交事实；调用方按同一 `requestId` 读回执或按 `runId` 查看运行状态。
  */
 export interface ExecuteResult {
   requestId: string
-  status: 'committed' | 'replayed' | 'conflict'
-  /** 冲突响应没有回执：原请求未提交。 */
+  status: 'committed' | 'replayed' | 'conflict' | 'accepted'
+  /** 冲突响应没有回执；`accepted` 也还没有回执。 */
   receipt: Receipt | null
   result: JsonObject
   /** 冲突形状见 `contracts/collaboration.ts` 的 CollaborationConflict。 */

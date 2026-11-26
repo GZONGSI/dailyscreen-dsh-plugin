@@ -683,7 +683,8 @@ class MarketService:
         `required_days`/`calendar_from` 只用于判断日历是否覆盖规则真正会用到的窗口：
         调用方可能从很久以前开始读取日线，但规则只需要评估日之前的 `required_days`
         个交易日。日历未覆盖所需窗口时退回本次日线的日期并集，避免把“日历还没缓存
-        到那么早”误判成所有证券都数据不足。
+        到那么早”误判成所有证券都数据不足。覆盖按窗口本身判断，而不是按自然日
+        估算的范围：窗口外的月份没有缓存，不影响窗口内已知交易日的完整性。
         """
         ids = list(dict.fromkeys(security_ids))
         with self._monitoring_read(conn) as reader:
@@ -702,16 +703,19 @@ class MarketService:
         suspension_by_security: dict[str, list[Suspension]] = {}
         for item in suspensions:
             suspension_by_security.setdefault(item.security_id, []).append(item)
-        coverage_start = start
-        if calendar_from is not None:
-            coverage_start = max(coverage_start, calendar_from)
+        # 只核对规则实际需要的日期范围：先用量到的交易日历倒推窗口起点。日历不足
+        # 以确定窗口起点时无法确认窗口完整，退回已提交日线并集（无法识别全市场
+        # 都缺的那一天，但不会把窗口外未缓存的月份当成窗口缺口）。
+        coverage_start: date | None = None
         if required_days is not None:
-            # 自然日约为交易日的 1.5 倍；取 2 倍再加缓冲，只判断窗口附近月份是否齐全。
-            coverage_start = max(
-                coverage_start, end - timedelta(days=max(required_days * 2 + 10, 30))
-            )
-        calendar_covered = self._calendar_covers(
-            set(calendar_months), coverage_start, end
+            until_end = [day for day in trade_days if day <= end]
+            if len(until_end) >= required_days and until_end[-1] == end:
+                coverage_start = until_end[-required_days]
+        elif calendar_from is not None:
+            coverage_start = max(calendar_from, start)
+        calendar_covered = (
+            coverage_start is not None
+            and self._calendar_covers(set(calendar_months), coverage_start, end)
         )
         interval_trade_days = [day for day in trade_days if start <= day <= end]
         securities: dict[str, Any] = {}

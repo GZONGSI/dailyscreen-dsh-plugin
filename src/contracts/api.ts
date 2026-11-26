@@ -71,11 +71,14 @@ export interface StatusPayload {
  *
  * `status: 'conflict'` 表示人工领域写入撞上同对象在途 Agent 写入：原请求未提交，
  * `receipt` 为 null，`conflict` 给出待裁决的冲突；工作台据此打开裁决卡。
+ *
+ * `status: 'accepted'` 表示异步命令只完成受理，`receipt` 仍为 null；之后按同一
+ * `requestId` 读回执，或用 `runId` 查看运行进度。
  */
 export interface ExecuteResponse {
   ok: true
   requestId: string
-  status: 'committed' | 'replayed' | 'conflict'
+  status: 'committed' | 'replayed' | 'conflict' | 'accepted'
   receipt: Receipt | null
   result: JsonObject
   conflict?: CollaborationConflict

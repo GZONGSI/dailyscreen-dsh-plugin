@@ -289,6 +289,15 @@ class MonitoringTestBase(unittest.TestCase):
             run = self.core.read("market.update", {"runId": result["runId"]})["run"]
             self.assertEqual(run["status"], "success", run.get("message"))
 
+    def remove_bars(self, day: str, security_ids: list[str]) -> None:
+        """从已提交行情里去掉指定日线，模拟某只/某天缺行情（不改序列头）。"""
+        with self.core.storage.transaction() as conn:
+            for security_id in security_ids:
+                conn.execute(
+                    "DELETE FROM market_raw_bars WHERE security_id = ? AND trade_date = ?",
+                    (security_id, day),
+                )
+
     def run_monitor(self, rule_keys: list[str] | None = None, target: str = TARGET) -> dict:
         accepted = self.run_monitor_accepted(rule_keys, target)
         self.assertEqual(accepted["status"], "accepted", accepted)
@@ -1725,6 +1734,225 @@ class AgentScopeTest(MonitoringTestBase):
             },
         )
         self.assertEqual(allowed["result"]["write"]["objectId"], group["groupId"])
+
+
+class CalendarWindowCoverageTest(MonitoringTestBase):
+    """窗口外的日历缺口不能把窗口内已知的缺日线藏掉。"""
+
+    def test_window_local_calendar_coverage_keeps_missing_trade_day(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        self.remove_bars(
+            "2026-11-12",
+            ["000001.SZ", "600000.SH", "600519.SH", "300750.SZ", "002594.SZ"],
+        )
+        # 只去掉窗口外的 9 月日历：R3 窗口 20 从 10 月 16 日到 11 月 13 日，
+        # 10/11 月仍完整缓存，11 月 12 日必须按已知交易日核对。
+        with self.core.storage.transaction() as conn:
+            conn.execute("DELETE FROM market_calendar_months WHERE month = '2026-09'")
+            conn.execute("DELETE FROM market_calendar_days WHERE month = '2026-09'")
+        self.command(
+            "monitoring.rule.update",
+            {"ruleKey": "R3", "expectedVersion": 1, "params": {"window": 20}},
+        )
+        result = self.run_monitor(["R3"])
+        evaluation = result["runs"][0]["evaluations"][0]
+        self.assertEqual(evaluation["status"], "insufficient", evaluation)
+        with self.core.storage.transaction(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT coverage_json FROM monitor_evaluations WHERE evaluation_id = ?",
+                (evaluation["evaluationId"],),
+            ).fetchone()
+            coverage = json.loads(row["coverage_json"])
+            reasons = [
+                reason
+                for result_row in conn.execute(
+                    "SELECT reasons_json FROM monitor_results"
+                    " WHERE evaluation_id = ? AND subject_id = '600519.SH'",
+                    (evaluation["evaluationId"],),
+                ).fetchall()
+                for reason in json.loads(result_row["reasons_json"])
+            ]
+        self.assertTrue(coverage["calendarCovered"], coverage)
+        self.assertEqual(coverage["tradeDateSource"], "calendar")
+        self.assertTrue(any("2026-11-12" in reason for reason in reasons), reasons)
+
+
+class DuePlanSignatureTest(MonitoringTestBase):
+    """补数后的待评估判断按评估自己的行情签名，而不是最后结束的轮次。"""
+
+    def test_unrelated_manual_or_failed_run_does_not_skip_filled_date(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        self.remove_bars("2026-11-13", ["600519.SH"])
+        # 先按缺日线发布一轮：目标日对 600519 记数据不足。
+        self.run_monitor()
+        monitor = self.core.monitoring
+
+        # 补齐 600519 的目标日行情后，目标日应重新进入待评估。
+        build_fixture(self.fixture, make_closes())
+        self.force_refresh(["600519.SH"])
+        self.assertIn(TARGET, monitor._due_dates())
+
+        # 无关日期的普通手动评估会结束得更晚，但不能把目标日的签名当成已处理。
+        self.run_monitor(["R2"], target="2026-11-12")
+        self.assertIn(TARGET, monitor._due_dates())
+
+        # 失败轮次也参与「最近结束」比较时同样不能冒充已处理。
+        with mock.patch.object(monitor, "_evaluate_rule", side_effect=RuntimeError("模拟失败")):
+            monitor._run(trigger="manual", target_dates=["2026-11-10"], rule_keys=["R1"])
+        self.assertIn(TARGET, monitor._due_dates())
+
+        # 重新核对后签名随评估更新：即使全局行情变化过一次，也不会每轮重复补评。
+        self.run_monitor()
+        self.assertNotIn(TARGET, monitor._due_dates())
+
+
+class NewnessTest(MonitoringTestBase):
+    """新增判定：命中、未命中、再次同向命中；同日补数的新依据不被旧浏览时间藏掉。"""
+
+    def test_reappearance_after_miss_is_new(self) -> None:
+        closes = make_closes()
+        values = [10.0] * len(DAYS)
+        values[INDEX[date(2026, 11, 11)]] = 10.5
+        values[INDEX[date(2026, 11, 12)]] = 10.2
+        values[INDEX[date(2026, 11, 13)]] = 10.6
+        closes["000001.SZ"] = values
+        build_fixture(self.fixture, closes)
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        for target in ("2026-11-11", "2026-11-12", "2026-11-13"):
+            self.run_monitor(["R2"], target=target)
+        hits = self.core.read("monitoring.hits", {"date": TARGET, "ruleKey": "R2"})
+        row = next(hit for hit in hits["hits"] if hit["subjectId"] == "000001.SZ")
+        self.assertTrue(row["isNew"], row)
+        self.assertEqual(row["newRuleKeys"], ["R2"])
+        previous = self.core.read(
+            "monitoring.hit",
+            {"date": TARGET, "subjectKind": "security", "subjectId": "000001.SZ"},
+        )["previous"]
+        self.assertEqual(previous[0]["targetDate"], "2026-11-12")
+        self.assertFalse(previous[0]["matched"], previous)
+
+    def test_same_day_evidence_change_stays_in_only_new_until_reviewed(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        self.run_monitor(["R2"])
+        self.command(
+            "monitoring.hit.view",
+            {"targetDate": TARGET, "subjectKind": "security", "subjectId": "600519.SH"},
+        )
+        before = self.hits(includeViewed=False)
+        self.assertNotIn("600519.SH", [hit["subjectId"] for hit in before["hits"]])
+
+        # 同日再发布 R3：已浏览的提示出现新依据，不能被「只看新增」过滤掉。
+        self.run_monitor(["R3"])
+        after = self.hits(includeViewed=False)
+        row = next(hit for hit in after["hits"] if hit["subjectId"] == "600519.SH")
+        self.assertTrue(row["isNew"], row)
+        self.assertIn("R3", row["newRuleKeys"])
+
+        # 打开详情等价于再次记录浏览摘要；之后「只看新增」不再保留这条。
+        self.command(
+            "monitoring.hit.view",
+            {"targetDate": TARGET, "subjectKind": "security", "subjectId": "600519.SH"},
+        )
+        cleared = self.hits(includeViewed=False)
+        self.assertNotIn("600519.SH", [hit["subjectId"] for hit in cleared["hits"]])
+
+
+class PendingRunSettlementTest(MonitoringTestBase):
+    """同一 requestId 在原受理仍排队时，重试不得提前写完成回执。"""
+
+    def test_retry_returns_same_accepted_after_due_dates_are_filled(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        request_id = "mon-retry-queued"
+        monitor._run_lock.acquire()
+        try:
+            accepted = monitor.run(request_id, "web-panel", "fp", {}, self.clock())
+            self.assertEqual(accepted["status"], "accepted")
+            self.assertTrue(accepted["targetDates"])
+            # 后台自动评估补齐了全部到期日；原受理仍在队列里没有结算。
+            monitor._run(
+                trigger="auto",
+                target_dates=accepted["targetDates"],
+                rule_keys=list(monitoring_models.RULE_KEYS),
+            )
+            again = monitor.run(request_id, "web-panel", "fp", {}, self.clock())
+            self.assertEqual(again, accepted)
+            self.assertIsNone(self.core.storage.get_receipt(request_id))
+            with self.assertRaises(CoreError) as changed:
+                monitor.run(request_id, "web-panel", "another", {}, self.clock())
+            self.assertEqual(changed.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        finally:
+            monitor._run_lock.release()
+        result = self.wait_run(accepted)
+        self.assertEqual(result["runs"][0]["runId"], accepted["runId"])
+
+
+class AcceptedStatusTest(MonitoringTestBase):
+    def test_accepted_has_no_receipt_and_a_queued_run_row(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        monitor._run_lock.acquire()
+        try:
+            response = self.core.execute(
+                "mon-accepted",
+                "web-panel",
+                {"name": "monitoring.run", "input": {}},
+            )
+            self.assertEqual(response["status"], "accepted")
+            self.assertIsNone(response["receipt"])
+            body = response["result"]
+            self.assertEqual(body["status"], "accepted")
+            with self.core.storage.transaction(read_only=True) as conn:
+                row = conn.execute(
+                    "SELECT status, phase FROM monitor_runs WHERE run_id = ?",
+                    (body["runId"],),
+                ).fetchone()
+            self.assertEqual((row["status"], row["phase"]), ("queued", "queued"))
+            status = self.core.read("monitoring.status")
+            self.assertEqual(status["queued"], 1)
+            self.assertIsNone(status["running"])
+            self.assertIn(body["runId"], [row["runId"] for row in status["recentRuns"]])
+            self.assertIsNone(self.core.storage.get_receipt("mon-accepted"))
+        finally:
+            monitor._run_lock.release()
+        result = self.wait_run(body, timeout=20.0)
+        self.assertEqual(result["runs"][0]["runId"], body["runId"])
+
+
+class CloseQueuedRunTest(MonitoringTestBase):
+    def test_close_fails_queued_run_and_keeps_run_id_readable(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        monitor._run_lock.acquire()
+        try:
+            response = self.core.execute(
+                "mon-close-queued",
+                "web-panel",
+                {
+                    "name": "monitoring.run",
+                    "input": {"targetDate": TARGET, "ruleKeys": ["R1"]},
+                },
+            )
+            run_id = response["result"]["runId"]
+            self.assertEqual(response["status"], "accepted")
+            started = time.perf_counter()
+            monitor.close()
+            self.assertLess(time.perf_counter() - started, 4.0)
+            self.assertIsNone(self.core.storage.get_receipt("mon-close-queued"))
+            status = self.core.read("monitoring.status")
+            self.assertIsNone(status["running"])
+            self.assertEqual(status["queued"], 0)
+            self.assertIsNotNone(status["lastRun"])
+            self.assertEqual(status["lastRun"]["runId"], run_id)
+            self.assertEqual(status["lastRun"]["status"], "failed")
+            self.assertIn("关闭", status["lastRun"]["message"] or "")
+            self.assertIn(run_id, [row["runId"] for row in status["recentRuns"]])
+        finally:
+            monitor._run_lock.release()
 
 
 class RuleFunctionTest(unittest.TestCase):

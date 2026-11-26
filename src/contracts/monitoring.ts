@@ -183,6 +183,13 @@ export interface MonitorStatusView {
   running?: MonitorRunProgress | null
   /** 已受理但还没开始的轮次数；旧 Core 没有该字段时按 0 处理。 */
   queued?: number
+  /**
+   * 最近几轮（含关闭时按失败收尾的受理）。`runId` 不只在内存队列里：
+   * worker 关闭或进程中断后也能在这里找回自己的轮次。
+   */
+  recentRuns?: Array<
+    MonitorRunProgress & { status: string; message: string | null; finishedAt: string | null }
+  >
   pendingDates: string[]
   marketSignature: string | null
   checkedAt?: string

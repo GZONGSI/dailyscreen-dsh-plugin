@@ -585,18 +585,12 @@ class Core:
         row = self.storage.get_receipt(request_id)
         if row is None and spec.deferred_receipt:
             # 异步命令只受理，不伪造已提交的回执：后台线程会在业务事实结算时
-            # 用同一个 requestId 写入真正回执。这里返回与最终结果同形的一问一答，
-            # 让 Host 能继续轮询状态而不必等待长评估。
+            # 用同一个 requestId 写入真正回执。这里明确返回 accepted（不是
+            # committed），receipt 为空，避免调用方把临时回执当成可读事实。
             return {
                 "requestId": request_id,
-                "status": "committed",
-                "receipt": {
-                    "requestId": request_id,
-                    "commandName": name,
-                    "actorId": actor_id,
-                    "status": "accepted",
-                    "createdAt": utc_stamp(request.now),
-                },
+                "status": "accepted",
+                "receipt": None,
                 "result": result,
             }
         if row is None:

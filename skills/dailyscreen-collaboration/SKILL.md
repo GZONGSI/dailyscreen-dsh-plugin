@@ -79,6 +79,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 每次写入都必须保留返回的 `requestId`：
 
 - 结果是 `committed`：按回执里的真实字段回答用户（状态、版本、组、下一步），不要复述参数。
+- 结果是 `accepted`（目前只有 `monitoring.run`）：只代表已受理，还没有回执；用 `runId` 或 `action: "status"` 跟踪，不要把临时 `nextStep` 或 `runId` 说成已发布。worker 关闭时尚未开始的受理会以失败轮次留下同一个 `runId`，可用原 `requestId` 重新受理。
 - 传输失败、超时或结果未知：先用 `dailyscreen_read` `kind: "receipt"` + 原 `requestId` 读回执。
 - 结果未知且读不到回执时，用**同一个** `requestId` 重试。若 Core 明确返回原写入已按失败结算，先重读对象及版本，确认意图后提交新请求。回执只在本会话、本次固定输入内可读；跨会话或同一会话的另一条输入会返回 `out-of-scope`。
 

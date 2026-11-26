@@ -76,3 +76,14 @@
 - **验证**：`pnpm run typecheck` 0 错误；`pnpm test` **271/271**；Python `unittest` **479/479**；隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03h.log`，新隔离数据目录；同一版本另一次运行 `.local/verify-host-03g.log` 在“重新启用”阶段的工单 01 原生 turn 断言偶发未等到模型请求，复跑通过，归因为验收等待时序而非本轮代码）；官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-03.log`，未启动 Electron 窗口，只验证桌面宿主与工作台链路）。
 - **仍未覆盖**：官方 Electron 窗口点击（监控页、星标、复盘、规则委派）；真实 Agent 原生会话仅带监控引用读取固定结果、以及经 `dailyscreen_monitor` 调整规则；接受式异步运行在真实监控页的点击轮询；9 月 29/30 批次与 R3/R6/R9 真实样本覆盖；R1 真实批次回放的归类记录仍是按当时口径重放的「暂不关注」，不是历史真实归类动作。
 
+### 2026-11-26 第三轮评审修复
+
+- **同 requestId 重试（P1）**：`monitoring.run` 先核对同一身份的已受理状态，再计算待评估日期。后台自动评估补齐到期日后，原请求的重试仍读回同一 `accepted`（同一 `runId`），不会再提前写 `up-to-date` 回执；换内容仍返回 `request-conflict`。回归用例 `PendingRunSettlementTest` 直接复现「受理、后台补齐、重试、原任务仍在队列」的顺序。
+- **受理事实（P2）**：Core 对未结算的异步命令返回顶层 `status:"accepted"` 与 `receipt:null`（不再把临时回执标成 `committed`），Host/CLI/Core client 契约同步；受理时先在与入队同一临界区写入 `queued` 运行记录，`runId` 不再只存在于内存。worker 关闭时只把仍在队列里的受理按失败收尾（已取走的轮次走自己的结算），`monitoring.status` 新增 `recentRuns`（最近 5 轮，含关闭/中断收尾），受理返回的 `runId` 可找回；`CloseQueuedRunTest` 覆盖关闭后 `lastRun` 为同一 `runId` 的失败轮次且没有回执。
+- **规则页回读（P2）**：工作台收到监控发布信号（含规则版本）时同时重读 `monitoring.rules`，规则页不再用缓存的旧版本和旧编辑器内容提交；版本变化时 `RuleCard` 以 `ruleKey:version` 重新挂载。
+- **窗口覆盖（P1）**：Market 的监控读取改为按规则实际窗口核对日历覆盖：先由交易日历倒推 `required_days` 个交易日的窗口起点，只要求窗口起止月份已缓存；窗口外的 9 月日历缺失不再把 10 月 16 日至 11 月 13 日的窗口切换成日线并集，从而保留已知的 11 月 12 日缺日并判数据不足。`CalendarWindowCoverageTest` 复现该边界并断言 `tradeDateSource=calendar`、缺日原因含 `2026-11-12`；窗口自身未缓存时仍退回日线并集。
+- **待补签名（P1）**：schema v20 给 `monitor_evaluations` 增加 `checked_signature`；每条已发布评估在发布或重跑读回时记录最近一次核对的行情签名。待补判断按评估自己的签名比较，无关日期的普通手动轮次和失败轮次不再把已补齐的日期当成已处理；同一依据重跑读回也会更新签名，避免全局行情变化后每轮重复补评。`DuePlanSignatureTest` 覆盖补齐后待评估、无关手动 R2、失败轮次和重新核对后不再重复。
+- **新增提示（P2）**：前次结果查询改为「前一次同规则评估结果（含未命中）」，命中、未命中、再次同向命中时第三次重新算新命中；`includeViewed=false` 也保留已浏览但证据摘要已变化的新依据，提示详情在 `isNew` 时重新记录浏览摘要，所以从完整列表点开也能清除。`NewnessTest` 覆盖两条路径。
+- **验证**：`pnpm run typecheck` 0 错误；`pnpm test` **272/272**；Python `unittest` **487/487**；真实批次复跑在清空监控结果后按当前代码重算，R1 仍为 41 可评估、4 命中，R2 1、R3 0、R5 1、R6 1 组数据不足、R9 41 只窗口不足，证据 `.local/acceptance/03/r1-calibration-csv-20261126T224431.json`；隔离 Web 宿主与官方 Electron 内置宿主验收见下条。
+- **验收结果**：隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03k.log`，新隔离数据目录 `data-03-round5`，插件包 `0.8.0-native.14`）；官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-03c.log`，新桌面数据目录 `data-03-round3`；默认 `data` 目录保留上轮固定输入会话绑定，重复使用会在工单 06 的 `collaboration.input.bind` 返回 400，同一 `.14` 包换新数据目录后通过；只验证桌面宿主与工作台链路，不启动 Electron 窗口）。
+- **仍未覆盖**：官方 Electron 窗口内实际点击监控页、星标、复盘、规则委派与运行轮询；真实 Agent 在原生会话中仅带监控引用读取固定结果、以及经 `dailyscreen_monitor` 调整规则；接受式异步运行在真实监控页的完整点击轮询；9 月 29/30 批次与 R3/R6/R9 真实样本覆盖；R1 回放仍使用统一重放的「暂不关注」归类，不是历史真实归类记录。

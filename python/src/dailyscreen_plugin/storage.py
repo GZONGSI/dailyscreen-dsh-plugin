@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 _SCHEMA_V1 = (
     """
@@ -946,6 +946,15 @@ _SCHEMA_V19 = (
     "ALTER TABLE monitor_hit_views ADD COLUMN evidence_digest TEXT",
 )
 
+#: schema 20：评估最近一次核对时的行情签名（工单 03 第三轮评审）。
+#:
+#: 「这条评估还需要补评吗」必须看它自己最近一次核对过哪一轮行情：无关的手动
+#: 轮次或失败轮次不能把仍待补的日期标成已处理；同一依据被重跑读回时也要更新
+#: 这个签名，否则数据变化后会每轮都重复检查。
+_SCHEMA_V20 = (
+    "ALTER TABLE monitor_evaluations ADD COLUMN checked_signature TEXT",
+)
+
 #: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
 _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     18: frozenset(
@@ -955,6 +964,7 @@ _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
         }
     ),
     19: frozenset({_SCHEMA_V19[0]}),
+    20: frozenset({_SCHEMA_V20[0]}),
 }
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -976,6 +986,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     17: _SCHEMA_V17,
     18: _SCHEMA_V18,
     19: _SCHEMA_V19,
+    20: _SCHEMA_V20,
 }
 
 

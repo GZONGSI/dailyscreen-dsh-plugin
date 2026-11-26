@@ -1056,6 +1056,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     if (!changed) return
     void loadStatus()
     void loadHits(effectiveDateRef.current, offsetRef.current)
+    // 发布信号也包含规则版本：规则页打开着时，别的入口（人工或 Agent）调整规则
+    // 后必须重读，不能继续用缓存的旧版本和旧编辑器内容提交。
+    void loadRules()
     if (sectionRef.current === 'review') void loadReviews()
     const shown = detailRef.current
     if (shown !== null) {
@@ -1068,7 +1071,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         // 详情回读失败保留当前内容；用户可再次打开或刷新。
       })
     }
-  }, [props.active, props.factsToken, loadStatus, loadHits, loadReviews, loadStars])
+  }, [props.active, props.factsToken, loadStatus, loadHits, loadRules, loadReviews, loadStars])
 
   // 离开页签只作废在途的详情读取，不丢弃已打开的详情：从监控提示打开候选
   // （只读定位）再返回时，应回到原来的提示详情位置，而不是列表顶部。
@@ -1164,11 +1167,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setHits((current) => current === null ? current : {
         ...current,
         hits: current.hits.map((entry) => hitKey(entry) === key
-          ? { ...entry, viewedAt: result.viewedAt, isNew: false }
+          ? { ...entry, viewedAt: result.viewedAt, isNew: false, newRuleKeys: [] }
           : entry),
       })
       setDetail((current) => current !== null && hitKey(current) === key
-        ? { ...current, viewedAt: result.viewedAt, isNew: false }
+        ? { ...current, viewedAt: result.viewedAt, isNew: false, newRuleKeys: [] }
         : current)
     } catch (cause) {
       if (rejected(cause)) {
@@ -1200,7 +1203,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       if (token !== detailSeq.current) return
       setDetail(next)
       if (next.securityId !== null) void loadStars(next.securityId)
-      if (next.viewedAt === null) void markViewed(next)
+      // 已浏览后同日补数可能产生新依据：此时 viewedAt 已有值但 isNew 为真，
+      // 打开详情必须刷新浏览摘要，否则「只看新增」里的这条永远清不掉。
+      if (next.viewedAt === null || next.isNew) void markViewed(next)
     } catch (cause) {
       if (token === detailSeq.current) setDetailError(messageOf(cause))
     } finally {

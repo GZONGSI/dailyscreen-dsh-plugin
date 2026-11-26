@@ -600,7 +600,12 @@ export class CoreClient {
 
   static toExecuteResult(value: JsonObject): ExecuteResult {
     const status = value.status
-    if (status !== 'committed' && status !== 'replayed' && status !== 'conflict') {
+    if (
+      status !== 'committed' &&
+      status !== 'replayed' &&
+      status !== 'conflict' &&
+      status !== 'accepted'
+    ) {
       throw new CoreClientError('invalid-result', 'worker 返回的执行状态不合法')
     }
     if (typeof value.requestId !== 'string') {
@@ -621,6 +626,15 @@ export class CoreClient {
     }
     if (!isRecord(value.result)) {
       throw new CoreClientError('invalid-result', 'worker 返回的执行结果不合法')
+    }
+    if (status === 'accepted') {
+      // 异步命令只完成受理：此时没有已提交回执，不能伪造一条。
+      return {
+        requestId: value.requestId,
+        status: 'accepted',
+        receipt: null,
+        result: value.result as JsonObject,
+      }
     }
     return {
       requestId: value.requestId,

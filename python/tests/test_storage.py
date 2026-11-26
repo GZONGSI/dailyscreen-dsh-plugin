@@ -413,8 +413,34 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
         with storage.transaction() as conn:
             conn.execute("UPDATE schema_meta SET version = 17")
-        # v18 的两个星标列与 v19 的证据摘要列已经存在：回退版本号重放只跳过这些 ALTER。
+        # v18 的两个星标列、v19 的证据摘要与 v20 的核对签名已经存在：
+        # 回退版本号重放只跳过这些 ALTER。
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+
+    def test_v20_adds_checked_signature_and_keeps_evaluations(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute("ALTER TABLE monitor_evaluations DROP COLUMN checked_signature")
+            conn.execute(
+                "INSERT INTO monitor_evaluations"
+                " (evaluation_id, rule_key, rule_version, target_date, scope_digest,"
+                "  input_digest, identity, status, created_at)"
+                " VALUES ('monev-old', 'R1', 1, '2026-11-13', 'scope', 'input',"
+                " 'identity-old', 'published', '2026-11-13T10:00:00.000Z')"
+            )
+            conn.execute("UPDATE schema_meta SET version = 19")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        columns = {
+            row[1]
+            for row in storage.connection.execute("PRAGMA table_info(monitor_evaluations)")
+        }
+        self.assertIn("checked_signature", columns)
+        row = storage.connection.execute(
+            "SELECT rule_key, checked_signature FROM monitor_evaluations"
+            " WHERE evaluation_id = 'monev-old'"
+        ).fetchone()
+        self.assertEqual(row["rule_key"], "R1")
+        self.assertIsNone(row["checked_signature"])
 
     def test_v19_adds_hit_view_evidence_digest_and_keeps_viewed_rows(self) -> None:
         storage = self._open()

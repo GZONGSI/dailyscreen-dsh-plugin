@@ -791,7 +791,12 @@ export interface OutcomeValidateView {
   stamp: OutcomeStamp | null
 }
 
-/** 所有领域写入的返回：真实回执 + 业务结果 + 下一步。 */
+/**
+ * 所有领域写入的返回：真实回执 + 业务结果 + 下一步。
+ *
+ * `status="accepted"` 是异步命令（如 `monitoring.run`）的受理结果：`receipt` 还不是
+ * 持久事实，调用方应继续按同一 `requestId` 读回执或按 `runId` 查看运行状态。
+ */
 export interface DomainToolResult {
   requestId: string
   status: string

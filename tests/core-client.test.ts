@@ -311,6 +311,24 @@ test('握手失败后立刻重试：旧进程的迟到退出不会破坏新 work
   }
 })
 
+test('异步命令受理（accepted）不伪造业务回执', () => {
+  const accepted = CoreClient.toExecuteResult({
+    requestId: 'req-async-accepted',
+    status: 'accepted',
+    receipt: null,
+    result: { status: 'accepted', runId: 'monrun-1', targetDates: ['2026-11-13'] },
+  })
+  assert.equal(accepted.status, 'accepted')
+  assert.equal(accepted.receipt, null, '受理阶段没有已提交回执')
+  assert.equal(accepted.result.runId, 'monrun-1')
+  assert.equal(accepted.result.status, 'accepted')
+
+  assert.throws(
+    () => CoreClient.toExecuteResult({ requestId: 'req-bad-status', status: 'unknown' }),
+    (error: unknown) => error instanceof CoreClientError && error.code === 'invalid-result',
+  )
+})
+
 test('worker 的 stdin 异步出错时拒绝等待中的请求，而不是抛出未捕获异常', async () => {
   const dataDir = newDataDir()
   const stdin = new PassThrough()

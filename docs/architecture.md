@@ -165,17 +165,17 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
-| 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后由后台线程执行，worker 请求循环不被长评估占用。读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
+| 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后先写 `queued` 运行记录再交后台线程执行，返回 `status="accepted"`（不是已提交回执），worker 请求循环不被长评估占用；补评按每条评估最近一次核对的行情签名判断，无关或失败轮次不参与；行情覆盖按规则实际窗口的月份核对，窗口外月份未缓存不影响窗口内已知交易日。读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
 | 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
 
 ### 所有调用者共用的规则
 
 1. `Actor` 由 Host Adapter 根据真实人工请求或 Agent 工具执行上下文填入。业务范围、组权限与规则调整权限由 Core 校验。
 2. 先读取对象及版本再提交修改。过期版本返回 `state-conflict`，界面或工具明确提示重新读取。
-3. 同 `requestId`、同业务内容返回已保存结果。相同身份提交不同内容返回 `request-conflict`。短写入和业务操作回执同事务提交。
+3. 同 `requestId`、同业务内容返回已保存结果。相同身份提交不同内容返回 `request-conflict`。短写入和业务操作回执同事务提交。异步命令受理后返回 `accepted`，此时**没有回执**；在原任务仍在排队或运行时，同一身份重试只能读回同一受理结果，不能因为后台已补齐到期日而提前写成完成回执。
 4. 导入逐来源记录受理、确认、发布与恢复结果。跨午夜重试采用首次受理的北京时间导入日。批量归类的预期业务失败逐项返回，非预期异常回滚整批。
 5. 网络采集与耗时计算在 SQLite 写事务之外完成。行情轮次受理、逐股发布及覆盖分别表达。
-6. 传输断开时，按原 `requestId` 查回执或重试。回执说明实际结果和下一步。
+6. 传输断开时，按原 `requestId` 查回执或重试。回执说明实际结果和下一步。异步受理的 `runId` 先落运行记录（`queued`/`running`）；worker 关闭或进程中断后，本轮按失败收尾，`monitoring.status` 仍能找回该 `runId`，不会只存在于内存。
 7. 打开详情和回读采用只读查询。人工需要推进持久位置时调用显式导航命令。Agent 的业务事实变更通过回读反映在工作台。
 
 组内星标随 `(groupId, securityId)` 观察关系生效。`observation.star.set` 在同一事务校验当前关系和原组版本、保存标记、推进组版本并记变更前后的星标与理由。Agent 委派要覆盖实际目标组内的该证券。已有观察关系以普通观察迁移，移出后重新加入是一条新的观察关系，迟到请求仍须通过原版本校验。见 [ADR 0005](adr/0005-observation-group-stars.md)。
@@ -217,7 +217,7 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 工作台复用问财、导入、候选归类、观察组、个股详情和数据中心。监控结果及周期复盘可以和候选待办同屏显示，两者各自通过所属 Module 查询。查看提示或业务操作回执中的对象时，工作台按 ID 读取详情并保存返回位置。从某只股票继续归类或定位观察对象时，由显式导航命令保存持久业务位置。
 
-候选与观察根据业务操作回执版本回读。行情根据 Market 的更新状态轮询；工作台把行情轮次签名的变化并入候选/观察的 facts token，行情更新完成后共用视图按同一信号回读。监控和周期复盘根据 `monitoring` 的发布状态回读。自动行情可以在无新业务操作回执时发布。各视图读回当前事实和覆盖，挂起恢复由 Host 生命周期触发。
+候选与观察根据业务操作回执版本回读。行情根据 Market 的更新状态轮询；工作台把行情轮次签名的变化并入候选/观察的 facts token，行情更新完成后共用视图按同一信号回读。监控和周期复盘根据 `monitoring` 的发布状态回读；发布签名包含规则版本，规则页打开时也必须随之重读，不能用缓存的旧版本提交。自动行情可以在无新业务操作回执时发布。各视图读回当前事实和覆盖，挂起恢复由 Host 生命周期触发。
 
 浏览器通过插件同源入口调用 Core，上传转换为插件管理的来源引用。Host 使用宿主认可的相对入口，并按宿主认证规则处理请求。Agent 工具按业务意图暴露少量查询和命令，通过已关联会话的作用域或公开条件注册。计划把日线、换手率、覆盖和统计接到 Market 的只读入口，监控查询与规则调整经 `monitoring`。通用文件、外部资料查询、开放式计算和 Skills 走 DSH 现有能力。
 
