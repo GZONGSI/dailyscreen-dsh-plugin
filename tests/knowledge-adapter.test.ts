@@ -698,7 +698,7 @@ test('知识写入超时先查回执；有回执按原 requestId 返回 replayed
       return undefined
     },
     receipt: async (requestId) => ({
-      receipt: fakeReceipt(requestId),
+      receipt: { ...fakeReceipt(requestId), commandName: 'research.knowledge.create', actorId: 'session-1' },
       result: { saved: true, knowledge: 'range-breadth' } as JsonObject,
     }),
   })

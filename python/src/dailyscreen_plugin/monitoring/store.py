@@ -187,12 +187,14 @@ def insert_run(
     started_at: str,
     status: str = "running",
     phase: str = "evaluate",
+    request_id: str | None = None,
+    fingerprint: str | None = None,
 ) -> None:
     conn.execute(
         "INSERT INTO monitor_runs"
         " (run_id, trigger, status, phase, target_dates_json, rule_keys_json,"
-        "  market_signature, message, started_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        "  market_signature, message, started_at, request_id, fingerprint)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
         (
             run_id,
             trigger,
@@ -202,6 +204,8 @@ def insert_run(
             _dumps(rule_keys),
             market_signature,
             started_at,
+            request_id,
+            fingerprint,
         ),
     )
 
@@ -209,6 +213,14 @@ def insert_run(
 def run_row(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
     row = conn.execute("SELECT * FROM monitor_runs WHERE run_id = ?", (run_id,)).fetchone()
     return None if row is None else _run_view(row)
+
+
+def request_fingerprint(conn: sqlite3.Connection, request_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT fingerprint FROM monitor_runs WHERE request_id = ? ORDER BY rowid DESC LIMIT 1",
+        (request_id,),
+    ).fetchone()
+    return None if row is None else row["fingerprint"]
 
 
 def start_run(

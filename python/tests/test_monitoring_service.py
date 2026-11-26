@@ -1777,9 +1777,33 @@ class CalendarWindowCoverageTest(MonitoringTestBase):
         self.assertEqual(coverage["tradeDateSource"], "calendar")
         self.assertTrue(any("2026-11-12" in reason for reason in reasons), reasons)
 
+        # 缺少窗口内的 10 月日历时，也要保留 11 月已知的缺日；10 月由已提交日线补充。
+        with self.core.storage.transaction() as conn:
+            conn.execute("DELETE FROM market_calendar_months WHERE month = '2026-10'")
+            conn.execute("DELETE FROM market_calendar_days WHERE month = '2026-10'")
+        result = self.run_monitor(["R3"])["runs"][0]["evaluations"][0]
+        self.assertEqual(result["evaluable"], 0, result)
+        with self.core.storage.transaction(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT reasons_json FROM monitor_results WHERE evaluation_id = ? AND subject_id = ?",
+                (result["evaluationId"], "600519.SH"),
+            ).fetchone()
+        self.assertTrue(any("2026-11-12" in reason for reason in json.loads(row["reasons_json"])))
+
 
 class DuePlanSignatureTest(MonitoringTestBase):
-    """补数后的待评估判断按评估自己的行情签名，而不是最后结束的轮次。"""
+    """补数或日历更正后的待评估判断按评估自己的行情签名，而不是最后结束的轮次。"""
+
+    def test_calendar_correction_without_bar_update_wakes_evaluation(self) -> None:
+        self.import_codes(["000001"])
+        self.refresh_market()
+        self.core.monitoring.check_due()
+        self.assertEqual(self.core.read("monitoring.status")["pendingDates"], [])
+        with self.core.storage.transaction() as conn:
+            conn.execute("DELETE FROM market_calendar_days WHERE trade_date = '2026-11-11'")
+        self.assertIn(TARGET, self.core.read("monitoring.status")["pendingDates"])
+        self.core.monitoring.check_due()
+        self.assertEqual(self.core.read("monitoring.status")["pendingDates"], [])
 
     def test_unrelated_manual_or_failed_run_does_not_skip_filled_date(self) -> None:
         self.import_codes(["000001", "600000", "600519", "300750", "002594"])
@@ -1892,6 +1916,48 @@ class PendingRunSettlementTest(MonitoringTestBase):
 
 
 class AcceptedStatusTest(MonitoringTestBase):
+    def test_retry_replays_receipt_that_arrives_after_core_lookup(self) -> None:
+        self.prepare_r1()
+        request_id = "mon-finishes-during-retry"
+        command = {"name": "monitoring.run", "input": {"targetDate": TARGET, "ruleKeys": ["R1"]}}
+        accepted = self.core.execute(request_id, "web-panel", command)
+        settled = self.wait_run(accepted["result"])
+        receipt = self.core.storage.get_receipt(request_id)
+        # The first two Core reads precede settlement; the monitor sees the committed receipt.
+        with mock.patch.object(self.core.storage, "get_receipt", side_effect=[None, None, receipt, receipt]):
+            replay = self.core.execute(request_id, "web-panel", command)
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"], settled)
+
+    def test_accepted_request_id_cannot_be_used_by_another_command_after_restart(self) -> None:
+        self.prepare_r1()
+        request_id = "mon-reserved"
+        payload = {"targetDate": TARGET, "ruleKeys": ["R1"]}
+        other = {"name": "smoke.echo", "input": {"text": "different command"}}
+        monitor = self.core.monitoring
+        monitor._run_lock.acquire()
+        try:
+            accepted = self.command("monitoring.run", payload, request_id)
+            with self.assertRaises(CoreError) as queued_conflict:
+                self.core.execute(request_id, "web-panel", other)
+            self.assertEqual(queued_conflict.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        finally:
+            # Stop before releasing the queue so the pending command needs a retry.
+            monitor._stop.set()
+            monitor._run_lock.release()
+        self.core.close()
+        self.core = Core(self.data_dir, clock=self.clock, catalog=CATALOG, monitoring_auto=False)
+        with self.assertRaises(CoreError) as restart_conflict:
+            self.core.execute(request_id, "web-panel", other)
+        self.assertEqual(restart_conflict.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        with self.assertRaises(CoreError) as changed:
+            self.command("monitoring.run", {**payload, "ruleKeys": ["R2"]}, request_id)
+        self.assertEqual(changed.exception.code, protocol.ERR_REQUEST_CONFLICT)
+        retry = self.command("monitoring.run", payload, request_id)
+        self.assertNotEqual(retry["runId"], accepted["runId"])
+        stored = self.wait_run(retry)
+        self.assertEqual(stored["runs"][0]["runId"], retry["runId"])
+
     def test_accepted_has_no_receipt_and_a_queued_run_row(self) -> None:
         self.prepare_r1()
         monitor = self.core.monitoring

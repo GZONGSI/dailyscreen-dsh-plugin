@@ -763,18 +763,16 @@ class MarketService:
                 "adjust": models.ADJUST_QFQ,
                 "adjustLabel": models.ADJUST_LABEL,
             }
-        # 交易日历完整时按日历判定交易日；日历未缓存完整月份时退回本次已读取
-        # 日线的实际日期并集。后者仍是真实已提交数据，能发现「某只证券缺日」，
-        # 但无法发现全市场都没有该日日线的缺口——这种缺口只能靠补全日历识别。
-        bar_days = sorted(
-            {
+        # 在未缓存的月份用已提交日线补充交易日，保留已知日历上的缺口。
+        effective_days = interval_trade_days
+        if not calendar_covered:
+            inferred_days = {
                 bar.trade_date
                 for node in securities.values()
                 for bar in node.get("bars", [])
-                if start <= bar.trade_date <= end
+                if bar.trade_date.isoformat()[:7] not in calendar_months
             }
-        )
-        effective_days = interval_trade_days if calendar_covered else bar_days
+            effective_days = sorted(set(interval_trade_days) | inferred_days)
         window_start = None
         if window is not None:
             until_end = [day for day in effective_days if day <= end]

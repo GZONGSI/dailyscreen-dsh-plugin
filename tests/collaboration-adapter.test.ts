@@ -1168,6 +1168,52 @@ test('queue 工具把固定范围和分页一起交给 Core', async () => {
   assert.equal('result' in out, false, '读取输出不能再带非对象 result；它会被工具输出 schema 拒绝')
 })
 
+test('监控评估已受理时没有回执，响应丢失时保留原请求身份', async () => {
+  let interrupted = false
+  let priorReceipt: ReturnType<typeof fakeReceipt> | null = null
+  const { ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'monitoring.run') {
+        if (interrupted) throw Object.assign(new Error('没有收到 worker 响应'), { code: 'request-timeout' })
+        return {
+          requestId: input.requestId, status: 'accepted', receipt: null,
+          result: { runId: 'monitor-run-1', status: 'accepted' },
+        }
+      }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
+    },
+    read: async (kind) => (kind === 'collaboration.input' ? { input: fakeInput() } : {}),
+    receipt: async () => {
+      if (priorReceipt !== null) return { receipt: priorReceipt, result: {} }
+      throw Object.assign(new Error('没有回执'), { code: 'receipt-not-found' })
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithDelegation(ctx, agent)
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+  const accepted = await monitor.execute({ action: 'run', requestId: 'monitor-request-1' }, { callId: 'monitor-call-1', agent })
+  const schema = monitor.output.schema as { properties: { receipt: unknown } }
+  assert.deepEqual(schema.properties.receipt, { oneOf: [{ type: 'object' }, { type: 'null' }] })
+  assert.deepEqual(accepted, {
+    requestId: 'monitor-request-1', status: 'accepted', receipt: null,
+    result: { runId: 'monitor-run-1', status: 'accepted' },
+  })
+  interrupted = true
+  const unknown = await monitor.execute({ action: 'run' }, { callId: 'monitor-call-2', agent }) as {
+    requestId: string; error: { code: string; nextStep: string }
+  }
+  const attempts = calls.filter((call) => call.command?.name === 'monitoring.run')
+  const retryId = attempts.at(-1)?.requestId
+  assert.ok(retryId)
+  assert.equal(unknown.error.code, 'write-unknown')
+  assert.match(unknown.error.nextStep, new RegExp(retryId))
+  assert.equal(calls.find((call) => call.method === 'receipt')?.requestId, retryId)
+
+  priorReceipt = { ...fakeReceipt('monitor-request-2'), commandName: 'monitoring.run', actorId: 'other-session' }
+  const mismatched = await monitor.execute({ action: 'run', requestId: 'monitor-request-2' }, { callId: 'monitor-call-3', agent }) as { error: { code: string } }
+  assert.equal(mismatched.error.code, 'write-unknown', '另一个会话的回执不能作为本次结果')
+})
+
 test('dailyscreen_monitor 的 hits/hit 只读固定输入证券范围，规则与状态不受限', async () => {
   const hitsView = {
     date: '2026-09-30',

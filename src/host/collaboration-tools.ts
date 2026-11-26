@@ -129,7 +129,7 @@ const OUTPUT_SCHEMA = {
   properties: {
     requestId: { type: 'string' },
     status: { type: 'string' },
-    receipt: { type: 'object' },
+    receipt: { oneOf: [{ type: 'object' }, { type: 'null' }] },
     result: { type: 'object' },
     kind: { type: 'string' },
     sessionId: { type: 'string' },

@@ -2577,6 +2577,34 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       `${label}：只有明确提交草稿才给 000001 追加来源证据（${pinganBefore?.sourceCount} → ${pinganAfter?.sourceCount}）`,
     )
 
+    if (research !== null) {
+      const before = await requestJson(origin, '/dailyscreen/api/monitoring/status', undefined, cookie)
+      const known = new Set((before.body?.recentRuns ?? []).map((run) => run.runId))
+      const opened = await clickButton('监控')
+      assert(opened === 'clicked', `${label}：监控页签可点击`)
+      const started = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="监控状态"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])]
+          .find((item) => item.textContent.trim() === '重评所选日期')
+        if (button === undefined || button.disabled) return false
+        button.click()
+        return true
+      })()`), 30_000)
+      assert(started === true, `${label}：从监控页提交所选日期的评估`)
+      if (started === true) {
+        const settled = await poll(() => evaluate(`(() => {
+          const text = document.querySelector('[aria-label="监控状态"]')?.innerText ?? ''
+          return text.includes('评估已完成') && /本次评估：(已评估|已是最新)/.test(text)
+            && !text.includes('本次评估：已受理')
+        })()`), 65_000)
+        assert(settled === true, `${label}：监控页轮询后显示评估完成和结果`)
+        const after = await requestJson(origin, '/dailyscreen/api/monitoring/status', undefined, cookie)
+        const run = (after.body?.recentRuns ?? []).find((row) => row.trigger === 'manual' && !known.has(row.runId))
+        assert(run?.finishedAt != null && ['success', 'up-to-date'].includes(run.status),
+          `${label}：监控状态读回新结算的手工轮次（${run?.runId ?? '未找到'} / ${run?.status ?? '—'}）`)
+      }
+    }
+
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)
   } finally {
     await session?.send('Browser.close').catch(() => undefined)

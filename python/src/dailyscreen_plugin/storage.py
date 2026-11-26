@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 _SCHEMA_V1 = (
     """
@@ -955,6 +955,13 @@ _SCHEMA_V20 = (
     "ALTER TABLE monitor_evaluations ADD COLUMN checked_signature TEXT",
 )
 
+#: Keep an accepted request's identity even if the worker stops before settlement.
+_SCHEMA_V21 = (
+    "ALTER TABLE monitor_runs ADD COLUMN request_id TEXT",
+    "ALTER TABLE monitor_runs ADD COLUMN fingerprint TEXT",
+    "CREATE INDEX IF NOT EXISTS monitor_runs_request_id ON monitor_runs(request_id)",
+)
+
 #: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
 _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     18: frozenset(
@@ -965,6 +972,7 @@ _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     ),
     19: frozenset({_SCHEMA_V19[0]}),
     20: frozenset({_SCHEMA_V20[0]}),
+    21: frozenset(_SCHEMA_V21[:2]),
 }
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -987,6 +995,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     18: _SCHEMA_V18,
     19: _SCHEMA_V19,
     20: _SCHEMA_V20,
+    21: _SCHEMA_V21,
 }
 
 

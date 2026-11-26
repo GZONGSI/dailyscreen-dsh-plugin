@@ -1341,23 +1341,11 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       }) as unknown as Record<string, unknown>
     }
     if (action === 'run') {
-      const context = await this.#contextOf(exec)
-      const domainRequestId = args.requestId === undefined || args.requestId.trim() === ''
-        ? randomUUID()
-        : args.requestId
-      const result = await this.#core.execute({
-        requestId: domainRequestId,
-        actor: this.#agentActor(context, exec),
-        command: {
-          name: 'monitoring.run',
-          input: {
-            ...(args.ruleKey === undefined ? {} : { ruleKeys: [args.ruleKey] }),
-            ...(args.ruleKeys === undefined ? {} : { ruleKeys: args.ruleKeys }),
-            ...(args.date === undefined ? {} : { targetDate: args.date }),
-          },
-        },
-      })
-      return this.#domainResult(domainRequestId, result)
+      return this.#executeDomain(exec, 'monitoring.run', {
+        ...(args.ruleKey === undefined ? {} : { ruleKeys: [args.ruleKey] }),
+        ...(args.ruleKeys === undefined ? {} : { ruleKeys: args.ruleKeys }),
+        ...(args.date === undefined ? {} : { targetDate: args.date }),
+      }, args.requestId)
     }
     if (action === 'rule.update') {
       if (args.ruleKey === undefined) {
@@ -3317,9 +3305,15 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   }
 
   /** 结果未知时按原 requestId 读回执；读不到（不存在或读失败）返回 null。 */
-  async #readReceiptResult(domainRequestId: string): Promise<Record<string, unknown> | null> {
+  async #readReceiptResult(
+    domainRequestId: string,
+    expected?: { commandName: string; actorId: string },
+  ): Promise<Record<string, unknown> | null> {
     try {
       const found = await this.#core.receipt(domainRequestId)
+      if (expected !== undefined && (
+        found.receipt.commandName !== expected.commandName || found.receipt.actorId !== expected.actorId
+      )) return null
       const replayed: DomainToolResult = {
         requestId: domainRequestId,
         status: 'replayed',
@@ -3333,7 +3327,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     }
   }
 
-  /** 无需在途登记的空清理：仍走同一命令与回执规则。 */
+  /** 无需在途登记的命令仍按原请求身份核对回执。 */
   async #executeDomain(
     exec: CollaborationToolExecution,
     commandName: string,
@@ -3353,7 +3347,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
       if (!isUnknownWriteOutcome(error)) throw error
       // 传输超时只代表结果未知：先按原身份查回执；没有回执时把自动生成的
       // requestId 一并返回，调用者才能核对或按原身份重试，而不是换身份重写。
-      const replayed = await this.#readReceiptResult(domainRequestId)
+      const replayed = await this.#readReceiptResult(domainRequestId, { commandName, actorId: context.sessionId })
       if (replayed !== null) return replayed
       throw new CollaborationToolFailure(
         'write-unknown',
@@ -3368,7 +3362,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     const output: DomainToolResult = {
       requestId: domainRequestId,
       status: result.status,
-      receipt: (result.receipt ?? {}) as unknown as Record<string, unknown>,
+      receipt: result.receipt as unknown as DomainToolResult['receipt'],
       result: result.result,
     }
     return output as unknown as Record<string, unknown>

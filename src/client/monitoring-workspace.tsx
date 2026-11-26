@@ -1204,7 +1204,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setDetail(next)
       if (next.securityId !== null) void loadStars(next.securityId)
       // 已浏览后同日补数可能产生新依据：此时 viewedAt 已有值但 isNew 为真，
-      // 打开详情必须刷新浏览摘要，否则「只看新增」里的这条永远清不掉。
+      // 打开详情时更新浏览摘要，让本次读过的依据从筛选结果中移除。
       if (next.viewedAt === null || next.isNew) void markViewed(next)
     } catch (cause) {
       if (token === detailSeq.current) setDetailError(messageOf(cause))
@@ -1224,38 +1224,35 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
-    // 只看新增时，刚浏览的提示应从列表消失；回到同一页而不是移动位置。
+    // 隐藏已浏览时按原页偏移回读，移除本次读过的提示。
     if (onlyNew) void loadHits(effectiveDateRef.current, offsetRef.current)
   }
 
   /**
    * 等受理的后台评估完成：每 1s 先读本次 requestId 的回执（后台结算时写入最终结果，
    * 不受后续自动轮次替换 `lastRun` 影响），再读 `monitoring.status` 作为兜底：
-   * `running == null` 且 `lastRun.runId` 就是本次受理的 runId 时也算完成。最多等 60 秒。
+   * 已失败且没有回执的轮次仍可用同一个请求重试。最多等 60 秒。
    *
    * 轮询只在监控页可见时进行；离开页签时停止，回来后发布签名变化会触发回读。
    */
-  const waitForRun = async (requestId: string, runId: string): Promise<'done' | 'timeout' | 'left'> => {
+  const waitForRun = async (requestId: string, runId: string): Promise<'done' | 'interrupted' | 'timeout' | 'left'> => {
+    const readSettlement = async (): Promise<'done' | 'pending' | 'left'> => {
+      const receipt = await api.fetchReceipt(requestId)
+      if (!activeRef.current) return 'left'
+      const settled = receipt?.result as unknown as MonitorRunResult | undefined
+      if (settled === undefined || settled.status === 'accepted') return 'pending'
+      setRunResult(settled)
+      setRunProgress(null)
+      return 'done'
+    }
     const deadline = Date.now() + RUN_POLL_TIMEOUT_MS
     while (Date.now() < deadline) {
       if (!activeRef.current) return 'left'
       await new Promise<void>((resolve) => setTimeout(resolve, RUN_POLL_INTERVAL_MS))
       if (!activeRef.current) return 'left'
       try {
-        // 回执是最终业务结果：存在且不是 accepted 说明本轮已结算。
-        const receipt = await api.fetchReceipt(requestId)
-        if (!activeRef.current) return 'left'
-        if (receipt !== null) {
-          const settled = receipt.result as { status?: unknown }
-          if (settled.status !== 'accepted') {
-            // 回执就是最终业务结果：有 status 时直接替换“已受理”的展示。
-            if (typeof settled.status === 'string') {
-              setRunResult(receipt.result as unknown as MonitorRunResult)
-            }
-            setRunProgress(null)
-            return 'done'
-          }
-        }
+        const outcome = await readSettlement()
+        if (outcome !== 'pending') return outcome
       } catch {
         // 回执暂时读不到：继续用状态兜底，下一轮再试。
       }
@@ -1264,10 +1261,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         if (!activeRef.current) return 'left'
         setStatus(next)
         setStatusError(null)
-        if (next.running == null && next.lastRun?.runId === runId) {
+        const finished = next.recentRuns?.find((run) => run.runId === runId && run.finishedAt !== null)
+          ?? (next.lastRun?.runId === runId ? next.lastRun : undefined)
+        if (finished?.status === 'failed') {
+          // 轮次可能在两次查询之间刚结算，先区分失败回执与没有回执的中断。
+          const outcome = await readSettlement()
+          if (outcome !== 'pending') return outcome
           setRunProgress(null)
-          return 'done'
+          setRunError(`${finished.message ?? '本轮评估未能完成。'} 可用原请求核对或重试。`)
+          return 'interrupted'
         }
+        if (finished != null) continue // 下次读取结算回执再更新本次评估结果。
         const runningDates = next.running == null ? [] : next.running.targetDates
         setRunProgress(next.running == null
           ? '评估已受理，正在等待运行开始…'
@@ -1306,6 +1310,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         if (outcome === 'left') {
           setRunProgress(null)
           setRunNotice('已离开监控页；评估在后台继续，发布状态变化后会自动回读。')
+          return
+        }
+        if (outcome === 'interrupted') {
+          setRunPending(operation)
           return
         }
         if (outcome === 'timeout') {
@@ -1657,7 +1665,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 </label>
                 <label style={{ ...row, fontSize: 13 }}>
                   <input type="checkbox" checked={onlyNew} onChange={(event) => setOnlyNew(event.target.checked)} />
-                  <span>只看新增（隐藏已浏览）</span>
+                  <span>隐藏已浏览且依据未变化的提示</span>
                 </label>
                 <span style={{ flex: 1 }} />
                 <span style={note}>{effectiveDate === null ? '评估日待定' : `评估日 ${effectiveDate}`}</span>
@@ -1730,7 +1738,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   <div style={{ ...stack, gap: 6 }}>
                     <span style={note} role="status">{emptyHitsText(hits, status, ruleFilter)}</span>
                     {hits.emptyReason === 'no-hits' ? (
-                      <span style={note}>评估日 {hits.date ?? effectiveDate ?? '—'} 的结果里没有新增命中；已浏览的提示可取消勾选「只看新增」后再看。</span>
+                      <span style={note}>评估日 {hits.date ?? effectiveDate ?? '—'} 没有可显示的命中。取消隐藏可查看已浏览的提示。</span>
                     ) : null}
                     {status?.evaluatedDates.length === 0 ? (
                       <span style={note}>还没有任何已评估交易日：先确认行情已更新，再点「立即评估」。</span>

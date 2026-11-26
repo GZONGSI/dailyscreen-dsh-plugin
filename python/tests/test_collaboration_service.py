@@ -189,8 +189,7 @@ class SchemaTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(Path(tmp) / "data", catalog=CATALOG, monitoring_auto=False)
             try:
-                self.assertEqual(SCHEMA_VERSION, 20)
-                self.assertEqual(core.schema_version, 20)
+                self.assertEqual(core.schema_version, SCHEMA_VERSION)
                 tables = {
                     row[0]
                     for row in core.storage.connection.execute(

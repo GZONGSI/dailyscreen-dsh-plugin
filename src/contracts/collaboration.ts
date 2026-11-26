@@ -800,7 +800,7 @@ export interface OutcomeValidateView {
 export interface DomainToolResult {
   requestId: string
   status: string
-  receipt: Record<string, unknown>
+  receipt: Record<string, unknown> | null
   result: Record<string, unknown>
 }
 

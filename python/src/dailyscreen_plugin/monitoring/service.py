@@ -225,6 +225,8 @@ class MonitoringService:
             # 先取得运行锁再出队：排队中的受理在 `monitoring.status.queued` 里如实
             # 可见，不会因为在等运行锁而暂时从队列消失。
             with self._run_lock:
+                if self._stop.is_set():
+                    return
                 with self._queue_lock:
                     job = self._queue.pop(0) if self._queue else None
                 if job is None:
@@ -245,6 +247,13 @@ class MonitoringService:
                         file=sys.stderr,
                         flush=True,
                     )
+                    with self._tx(conn) as managed:
+                        store.fail_runs(
+                            managed,
+                            run_ids=[job["run_id"]],
+                            finished_at=utc_stamp(self._clock()),
+                            message="评估未能结算；请按原请求核对或重试。",
+                        )
                 finally:
                     with self._queue_lock:
                         self._pending.pop(job["request_id"], None)
@@ -701,6 +710,16 @@ class MonitoringService:
 
     # --- 命令 ---
 
+    def check_request_identity(self, request_id: str, command: str, fingerprint: str) -> None:
+        """监控受理占用请求身份，关闭或重启后也不能被不同内容复用。"""
+        with self._storage.transaction(read_only=True) as conn:
+            accepted = store.request_fingerprint(conn, request_id)
+        if accepted is not None and (command != COMMAND_RUN or accepted != fingerprint):
+            raise DomainError(
+                protocol.ERR_REQUEST_CONFLICT,
+                f"requestId={request_id!r} 已用于一份监控评估；请换一个 requestId",
+            )
+
     def run(
         self,
         request_id: str,
@@ -708,7 +727,7 @@ class MonitoringService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """按需运行：同步只校验参数并算出到期日，再把本轮交给后台线程。
 
         立即返回受理结果；回执由后台线程在 `finish_run` 同一事务写入，因此
@@ -738,6 +757,9 @@ class MonitoringService:
                         f"requestId={request_id!r} 已经用于另一份监控运行；请换一个 requestId",
                     )
                 return pending["result"]
+            # 后台可能在 Core 查回执之后、进入本方法之前已经完成原请求。
+            if self._storage.get_receipt(request_id) is not None:
+                return None  # Core 按原身份回放刚提交的回执。
         if target_date is not None:
             self._check_trade_date(target_date)
             target_dates = [target_date]
@@ -793,6 +815,8 @@ class MonitoringService:
                     started_at=utc_stamp(now),
                     status="queued",
                     phase="queued",
+                    request_id=request_id,
+                    fingerprint=fingerprint,
                 )
             self._queue.append(
                 {

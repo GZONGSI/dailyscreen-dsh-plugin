@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from bisect import bisect_right
@@ -30,17 +31,15 @@ def scope_ids(conn: sqlite3.Connection) -> list[str]:
 
 
 def signature(conn: sqlite3.Connection) -> str:
-    """已提交行情的轻量事实版本：序列数、最大序列版本与最后发布时间。
-
-    监控用它判断「行情是否可能变化」：没有变化时不必重算同一评估身份的输入摘要；
-    逐股发布或补数都会推进其中至少一项。
-    """
+    """已提交日线及交易日历的事实版本，供监控判断是否需要重算。"""
     row = conn.execute(
-        "select count(*) as n, coalesce(max(series_version), 0) as v,"
+        "select count(*) as n, coalesce(sum(series_version), 0) as v,"
         " coalesce(max(fetched_at), '') as fetched, coalesce(max(latest_date), '') as latest"
         " from market_series"
     ).fetchone()
-    return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}"
+    calendar = "|".join([*sorted(calendar_months(conn)), *(day.isoformat() for day in trade_dates(conn))])
+    calendar_digest = hashlib.sha256(calendar.encode()).hexdigest()
+    return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}:{calendar_digest}"
 
 
 def latest_trade_date(conn: sqlite3.Connection) -> str | None:

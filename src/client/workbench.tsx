@@ -363,11 +363,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       try {
         const signal = await api.fetchMonitoringSignal()
         if (stopped) return
-        // 第一次只记基线：进入页签前已有的发布不触发一次无谓回读（页面激活时已自行读取）。
-        if (baseline === null) {
-          baseline = signal.publishedSignature
-          return
-        }
+        // 首份签名也触发回读，覆盖页面初读与签名读取之间的发布。
         if (signal.publishedSignature === baseline) return
         baseline = signal.publishedSignature
         bumpMonitoringFacts()

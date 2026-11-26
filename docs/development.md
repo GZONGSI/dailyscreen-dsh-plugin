@@ -2,15 +2,15 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-11-26）
+## 当前基线（2026-11-27）
 
 | 项 | 当前 |
 | --- | --- |
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.14`（后续工单 03 第三轮评审修复；工单 03 首版 `0.8.0-native.10`、一轮修复 `0.8.0-native.11`、二轮修复 `0.8.0-native.12`、工单 02 的 `0.8.0-native.9`、工单 01 的 `0.8.0-native.7` 及工单 08 首轮最终包 `0.7.0-knowledge.2` 的验收证据继续有效；新增监控、组内星标与周期复盘，并含三轮评审修复），97 文件，SHA-256 `E91F9DD615A964118796F5C3D49CFA5232075E2F6F24604F5CA72C82B5B33FFC` |
-| 测试 | 272 项 Node、487 项 Python（含首轮全部用例、工单 01/02 全部用例与三轮评审修复，以及工单 03 的六规则、异步运行与发布信号、同一身份复用、空范围发布、按日期覆盖、R6 单日对齐与固定成员、复盘显式结果读回、已浏览顺序、新增原因/方向、组内星标回执/过期版本、Agent 范围与监控路由用例） |
+| 插件包 | `0.8.0-native.16`（后续工单 03 最终审核修复），97 文件，SHA-256 `C5FFBC689FA25310E3FE12D1F1FCB1DA7C9E9CCD9736BF45A89B6DC9067100D7`。历次包的验收结果按对应工单查阅。 |
+| 测试 | 273 项 Node、490 项 Python，含工单 03 的异步受理和终态回执、重启后请求身份、按日历覆盖及补评、复盘固定结果、组内星标和 Agent 授权。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -280,6 +280,8 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **2026-11-26 评审修复**：复盘留存改为固定浏览到的结果 ID（无命中时阻止留存）；已浏览提示只记时间与回执、不改变列表位置与顺序；对象范围为空也发布空评估；同一身份复用会把曾被标 `superseded` 的结果恢复发布并降级同日旧发布；R6 按同一交易日区间对齐窗口边界；Agent 星标要求组委派覆盖实际目标组，监控读取收窄到本次输入证券或观察组；规则页新增「交给会话调整规则」委派（来源 `monitoring-rules`），`rule.update` 支持 `scope`，R6 观察组范围可编辑；个股/观察组可预填周期复盘；`monitoring.run` 正常路径的回执与运行结算同事务；迁移只忽略 v18 已知重复列。测试：`pnpm test` 263 项、`python -m unittest discover -s python/tests` 456 项。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03f.log`；本轮使用新的隔离数据目录，复用旧目录会命中上一轮同名研究会话的原生绑定记录而误报）。
 - **2026-11-26 第二轮评审修复**：`monitoring.run` 改为受理后由后台线程执行（`accepted` + `runId`，`status.running/queued`，worker 仍可读/关闭），回执随后台结算写入；新增 `monitoring.signal`，工作台监控页按发布签名回读，不再只靠 Market 签名；`hits` 的 `securityIds/groupIds/evaluationIds` 在分页前过滤，Agent 固定范围不再漏报；仅带监控页面引用时 `dailyscreen_monitor` 的 `hit/hits` 按引用固定的 `evaluationIds` 读回当时依据（`fixed:true`），status/rules 不再要求委派；新增 `monitoring.dates`，复盘按任意评估日范围浏览（最多 400 天，不受最近 60 天限制）；补数后自动重评最近已发布但数据不足/未知的日期；R2/R3/R5/R9 按 Market 交易日历（日历未覆盖时用已提交日线并集）核对该窗口每日都有 bar，缺日不再用更早日线凑根数；评估身份加入评估区间交易日摘要与 R6 窗口起点，日历更正会发布新结果；`monitor_hit_views` 增加证据摘要（schema v19），`isNew`/`newRuleKeys` 区分新命中、新增原因与方向变化，已读后补数新证据重新标新；个股/观察组可只读打开候选并在详情内加入观察、加星。测试：`pnpm test` 271 项、Python `unittest` 479 项。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03h.log`，新隔离数据目录；同版本另一次运行在“重新启用”阶段的工单 01 原生 turn 断言偶发等待超时，复跑通过）；官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-03.log`，不启动 Electron 窗口）。
 - **2026-11-26 第三轮评审修复**：`monitoring.run` 先核对同一 `requestId` 是否已在队列/运行中，再计算待评估日期；后台自动补齐到期日后，原请求的重试仍读回同一 `accepted`，不会提前写 `up-to-date` 回执。受理时先在与入队同一临界区写入 `queued` 运行记录，`runId` 不再只存在于内存；Core 对未结算的异步命令返回顶层 `status:"accepted"` 与 `receipt:null`（不再把临时回执标成 `committed`），worker 关闭时未开始的受理按失败轮次收尾，`monitoring.status` 的 `recentRuns` 仍能找回该 `runId`。待补判断改看每条评估最近一次核对时保存的行情签名（schema v20 新增 `monitor_evaluations.checked_signature`；重跑读回同一依据也更新它），无关日期的普通轮次与失败轮次不再把已补齐的日期标成已处理，也不会因全局行情变化每轮重复补评。行情覆盖改为按规则实际窗口的月份核对（窗口外的 9 月日历缺失不再把 10 月 16 日至 11 月 13 日窗口切换成日线并集而丢掉已知的 11 月 12 日缺日）；窗口自身未缓存时才退回日线并集。新增判定比较前一次同规则结果（含未命中，支持「命中、未命中、再次同向命中」的第三次算新命中）；`includeViewed=false` 保留已浏览但证据摘要已变化的新依据，提示详情在 `isNew` 时重新记录浏览摘要。工作台收到监控发布信号时同时重读规则版本，规则页不再用缓存旧版本提交。测试：`pnpm test` 272 项、Python `unittest` 487 项。真实批次复跑仍为 R1 41 可评估、4 命中（`.local/acceptance/03/r1-calibration-csv-20261126T224431.json`，清空监控结果后按当前代码重算）。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03k.log`，新隔离数据目录 `data-03-round5`）；官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-03c.log`，使用新桌面数据目录 `data-03-round3`；默认 `data` 目录会保留上轮固定输入与会话绑定，重复使用会在工单 06 绑定断言处返回 400，属验收数据目录残留，换新目录后同一 `.14` 包通过；不启动 Electron 窗口）。
+
+- **2026-11-27 最终审核修复**：schema v21 把手动评估的 `requestId` 和请求摘要保存到受理记录，重启后仍按原身份核对。Agent 工具受理时返回 `receipt:null`，未知传输结果按原请求查终态回执并核对命令和会话。工作台等到该回执才展示本次评估结果。行情覆盖保留已缓存月份的交易日，其余月份才以已提交日线补充日期，日历修正也计入复评签名。验证和剩余验收项见[工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md#2026-11-27-最终审核修复)。
 
 ## 固定输入、结构化成果与精确续谈（工单 06）
 

@@ -222,7 +222,7 @@ class CommandSpec:
     重放会读到后台写入的最终结果。
     """
 
-    handler: Callable[[CommandRequest, dict[str, Any]], dict[str, Any]]
+    handler: Callable[[CommandRequest, dict[str, Any]], dict[str, Any] | None]
     identity: Callable[[str, str, dict[str, Any]], None] | None = None
     deferred_receipt: bool = False
 
@@ -526,6 +526,7 @@ class Core:
                 protocol.ERR_REQUEST_CONFLICT,
                 f"requestId={request_id!r} 已经用于 {owner} 的受理记录；请换一个 requestId",
             )
+        self.monitoring.check_request_identity(request_id, name, digest)
 
         # 命令入口只读一次时钟；冲突登记、回执与后续收尾都用这一时刻。
         now = self._clock()
@@ -574,6 +575,8 @@ class Core:
             self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
+        if actor is None:
+            self.monitoring.check_request_identity(request_id, name, digest)
         request = CommandRequest(
             request_id=request_id,
             actor_id=actor_id,
@@ -583,6 +586,10 @@ class Core:
         )
         result = spec.handler(request, payload)
         row = self.storage.get_receipt(request_id)
+        if result is None:
+            assert row is not None
+            self._verify(request_id, row, name, spec, actor_id, digest, payload)
+            return self._answer(request_id, "replayed", row)
         if row is None and spec.deferred_receipt:
             # 异步命令只受理，不伪造已提交的回执：后台线程会在业务事实结算时
             # 用同一个 requestId 写入真正回执。这里明确返回 accepted（不是
@@ -1225,7 +1232,7 @@ class Core:
 
     def _command_monitoring_run(
         self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """按需评估到期或指定交易日；相同依据重跑读回已有结果。"""
         return self.monitoring.run(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
