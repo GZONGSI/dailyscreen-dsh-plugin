@@ -15,6 +15,7 @@ import * as React from 'react'
 
 import type {
   FixReferenceRequest,
+  MonitoringReferenceFilter,
   PageReferenceConditions,
   PageReferenceSource,
   PageObjectRef,
@@ -157,13 +158,9 @@ export interface ReferenceTarget {
 
 /**
  * 监控提示的原生引用条件（工单 03）：固定评估日、命中的规则与结果 ID。
- * 字段名与 Python `normalize_filters` 的 `monitoring` 逐项一致；发送时由 Host 序列化。
+ * 类型来自协作契约；发送时由 Host 序列化，`dailyscreen_monitor` 按同一形状读回。
  */
-export interface MonitoringReferenceFilter {
-  targetDate: string
-  ruleKeys: string[]
-  evaluationIds: string[]
-}
+export type { MonitoringReferenceFilter }
 
 const ReferenceContext = React.createContext<ReferenceAttachment | null>(null)
 

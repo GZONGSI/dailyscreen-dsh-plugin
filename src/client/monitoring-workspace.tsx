@@ -49,9 +49,13 @@ import { badge, button, card, cardHeader, cardTitle, color, errorText, list, lis
 /** 提示列表每页条数；与 Core 默认上限一致。 */
 const HIT_PAGE = 50
 /** 一次周期复盘最多逐日读取的评估日数，超出时要求缩小范围而不是静默截断。 */
-const REVIEW_DATE_LIMIT = 90
+const REVIEW_DATE_LIMIT = 400
 /** 复盘逐日分页读取的单页上限。 */
 const REVIEW_PAGE_LIMIT = 100
+/** 受理运行后的状态轮询间隔。 */
+const RUN_POLL_INTERVAL_MS = 1_000
+/** 受理运行后等待完成的上限；超过后提示可重试而不是无限轮询。 */
+const RUN_POLL_TIMEOUT_MS = 60_000
 
 type Section = 'hits' | 'rules' | 'review'
 
@@ -232,6 +236,7 @@ const RUN_TRIGGER_LABELS: Record<string, string> = {
 }
 
 const RUN_OUTCOME_LABELS: Record<MonitorRunResult['status'], string> = {
+  accepted: '已受理，后台评估中',
   evaluated: '已评估',
   'up-to-date': '已是最新',
   'no-data': '没有可用行情',
@@ -330,8 +335,13 @@ function emptyHitsText(view: MonitorHitsView, status: MonitorStatusView | null, 
   }
 }
 
-/** 单条提示的展示行；复盘读回的结果不提供打开动作，避免误写当前浏览状态。 */
-function HitRow(props: {
+/**
+ * 单条提示的展示行；复盘读回的结果不提供打开动作，避免误写当前浏览状态。
+ *
+ * 导出仅为渲染测试直接断言徽标含义（`isNew` 是未读或浏览后证据变化，`newRuleKeys` 是新增原因/方向）；
+ * 业务页面只通过本模块的列表与详情复用同一实现。
+ */
+export function HitRow(props: {
   hit: MonitorHit
   onOpen?: () => void
   active?: boolean
@@ -340,6 +350,8 @@ function HitRow(props: {
 }): React.ReactElement {
   const { hit } = props
   const direction = directionView(hit.direction)
+  // 新增原因/方向是相对前次评估的变化；旧结果没有该字段时按没有变化处理。
+  const newRuleKeys = hit.newRuleKeys ?? []
   const evidenceText = hit.evidence
     .map((evidence) => `${evidence.ruleKey}：${evidenceSummary(evidence)}`)
     .join('；')
@@ -352,8 +364,15 @@ function HitRow(props: {
           : <span style={mono}>{hit.code ?? hit.securityId}</span>}
         <span style={badge(direction.tone)}>{direction.label}</span>
         {props.showStatus === false ? null : hit.isNew
-          ? <span style={badge('warn')}>新增</span>
+          ? (hit.viewedAt === null
+            ? <span style={badge('warn')} title="还没有打开浏览过这条提示">未读</span>
+            : <span style={badge('warn')} title="浏览后补数新增了原因或方向变化">新增</span>)
           : <span style={badge('idle')}>已浏览</span>}
+        {newRuleKeys.length === 0 ? null : (
+          <span style={badge('warn')} title={`相对前次结果新增原因/方向：${newRuleKeys.join('、')}`}>
+            新增原因/方向
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         <span style={note}>{hit.targetDate}</span>
       </span>
@@ -416,7 +435,16 @@ function HitDetailCard(props: {
           ? <span style={badge('idle')}>观察组</span>
           : <span style={mono}>{detail.code ?? detail.securityId}</span>}
         <span style={badge(direction.tone)}>{direction.label}</span>
-        {detail.isNew ? <span style={badge('warn')}>新增</span> : <span style={badge('idle')}>已浏览</span>}
+        {detail.isNew
+          ? (detail.viewedAt === null
+            ? <span style={badge('warn')}>未读</span>
+            : <span style={badge('warn')}>新增</span>)
+          : <span style={badge('idle')}>已浏览</span>}
+        {(detail.newRuleKeys ?? []).length === 0 ? null : (
+          <span style={badge('warn')} title="相对前次同规则结果新增原因或方向">
+            新增原因/方向：{(detail.newRuleKeys ?? []).join('、')}
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         <span style={note}>评估日 {detail.targetDate}</span>
         {detail.securityId === null ? null : (
@@ -433,8 +461,9 @@ function HitDetailCard(props: {
           </span>
         )}
         {props.onOpenCandidate === undefined || detail.securityId === null ? null : (
-          <button type="button" style={button(false)} disabled={props.busy} onClick={props.onOpenCandidate}>
-            打开候选
+          <button type="button" style={button(false)} disabled={props.busy} onClick={props.onOpenCandidate}
+            title="只读定位到候选详情，不改变候选队列位置；在候选页点「从这里继续归类」才保存位置">
+            打开候选（只读）
           </button>
         )}
         <button type="button" style={button(false)} disabled={props.busy} onClick={props.onReview}>
@@ -539,13 +568,13 @@ function HitDetailCard(props: {
       ) : props.starCandidate === null ? (
         <section style={card} aria-label="所在观察组星标">
           <span style={{ ...note, color: props.starError === null ? color.muted : color.error }}>
-            {props.starError === null ? '所在观察组读取失败；可直接用「打开候选」在个股详情设置星标。' : props.starError}
+            {props.starError === null ? '所在观察组读取失败；可用「打开候选（只读）」在个股详情设置星标。' : props.starError}
           </span>
         </section>
       ) : (
         <GroupStarSection
           candidate={props.starCandidate}
-          allowJoin={false}
+          allowJoin
           onChanged={props.onStarsChanged}
         />
       )}
@@ -561,7 +590,10 @@ function HitDetailCard(props: {
           <MarketStats securityId={detail.securityId} />
         </>
       )}
-      <span style={note}>只读详情：打开、浏览与附引用都不写入业务游标，也不改变评估结果。</span>
+      <span style={note}>
+        只读详情：打开、浏览与附引用都不写入业务游标；加星或加入观察组只改观察关系，
+        不改变这次评估结果，操作后仍留在本详情。
+      </span>
     </section>
   )
 }
@@ -840,6 +872,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [running, setRunning] = React.useState(false)
   const [runResult, setRunResult] = React.useState<MonitorRunResult | null>(null)
   const [runError, setRunError] = React.useState<string | null>(null)
+  const [runNotice, setRunNotice] = React.useState<string | null>(null)
+  const [runProgress, setRunProgress] = React.useState<string | null>(null)
   const [runPending, setRunPending] = React.useState<PendingCommand<{
     targetDate?: string
     ruleKeys?: string[]
@@ -872,6 +906,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [reviewSignature, setReviewSignature] = React.useState<string | null>(null)
   const [reviewLoading, setReviewLoading] = React.useState(false)
   const [reviewProgress, setReviewProgress] = React.useState<string | null>(null)
+  /** 最近一次浏览时服务端返回的范围内评估日数；只用于说明，不参与过滤。 */
+  const [reviewDateCount, setReviewDateCount] = React.useState<number | null>(null)
   const [reviewError, setReviewError] = React.useState<string | null>(null)
   const [reviewNotice, setReviewNotice] = React.useState<string | null>(null)
   const [reviewSaving, setReviewSaving] = React.useState(false)
@@ -899,6 +935,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   /** 已应用过的预填身份（nonce+对象）；相同身份不重复覆盖用户当前筛选。 */
   const prefillSeen = React.useRef<string | null>(null)
   const factsSeen = React.useRef(props.factsToken ?? 0)
+  /** 当前页签是否可见；受理运行后的后台轮询在隐藏时停止，避免打扰 Host。 */
+  const activeRef = React.useRef(props.active)
+  activeRef.current = props.active
 
   const loadStatus = React.useCallback(async (): Promise<MonitorStatusView | null> => {
     const token = ++statusSeq.current
@@ -1031,20 +1070,29 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     }
   }, [props.active, props.factsToken, loadStatus, loadHits, loadReviews, loadStars])
 
-  // 离开页签时收起临时详情（与其它工作区一致）：不在隐藏状态下保留会过期的详情。
+  // 离开页签只作废在途的详情读取，不丢弃已打开的详情：从监控提示打开候选
+  // （只读定位）再返回时，应回到原来的提示详情位置，而不是列表顶部。
   React.useEffect(() => {
     if (props.active) return
     ++detailSeq.current
-    detailKeyRef.current = null
-    viewAttempt.current = null
-    setOpenKey(null)
-    setDetail(null)
-    setDetailError(null)
-    setStarCandidate(null)
-    setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
   }, [props.active])
+
+  // 返回监控页且详情仍打开时，按同一业务身份只读回读一次；不移动列表位置。
+  React.useEffect(() => {
+    if (!props.active) return
+    const shown = detailRef.current
+    if (shown === null) return
+    const token = ++detailSeq.current
+    void api.fetchMonitoringHit(shown.targetDate, shown.subjectKind, shown.subjectId).then((next) => {
+      if (token !== detailSeq.current) return
+      setDetail(next)
+      if (next.securityId !== null) void loadStars(next.securityId)
+    }).catch(() => {
+      // 回读失败保留当前内容；用户可再次刷新或重新打开详情。
+    })
+  }, [props.active, loadStars])
 
   // 筛选或日期变化时从第一页重新读取提示；不写任何位置。
   React.useEffect(() => {
@@ -1083,6 +1131,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setReviewGroupId(groupId)
     setReviewRows(null)
     setReviewSignature(null)
+    setReviewDateCount(null)
     setReviewError(null)
     setReviewNotice('已按进入入口预填周期复盘条件；点「浏览匹配结果」核对后留存。')
     setSection('review')
@@ -1174,6 +1223,57 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     if (onlyNew) void loadHits(effectiveDateRef.current, offsetRef.current)
   }
 
+  /**
+   * 等受理的后台评估完成：每 1s 先读本次 requestId 的回执（后台结算时写入最终结果，
+   * 不受后续自动轮次替换 `lastRun` 影响），再读 `monitoring.status` 作为兜底：
+   * `running == null` 且 `lastRun.runId` 就是本次受理的 runId 时也算完成。最多等 60 秒。
+   *
+   * 轮询只在监控页可见时进行；离开页签时停止，回来后发布签名变化会触发回读。
+   */
+  const waitForRun = async (requestId: string, runId: string): Promise<'done' | 'timeout' | 'left'> => {
+    const deadline = Date.now() + RUN_POLL_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      if (!activeRef.current) return 'left'
+      await new Promise<void>((resolve) => setTimeout(resolve, RUN_POLL_INTERVAL_MS))
+      if (!activeRef.current) return 'left'
+      try {
+        // 回执是最终业务结果：存在且不是 accepted 说明本轮已结算。
+        const receipt = await api.fetchReceipt(requestId)
+        if (!activeRef.current) return 'left'
+        if (receipt !== null) {
+          const settled = receipt.result as { status?: unknown }
+          if (settled.status !== 'accepted') {
+            // 回执就是最终业务结果：有 status 时直接替换“已受理”的展示。
+            if (typeof settled.status === 'string') {
+              setRunResult(receipt.result as unknown as MonitorRunResult)
+            }
+            setRunProgress(null)
+            return 'done'
+          }
+        }
+      } catch {
+        // 回执暂时读不到：继续用状态兜底，下一轮再试。
+      }
+      try {
+        const next = await api.fetchMonitoringStatus()
+        if (!activeRef.current) return 'left'
+        setStatus(next)
+        setStatusError(null)
+        if (next.running == null && next.lastRun?.runId === runId) {
+          setRunProgress(null)
+          return 'done'
+        }
+        const runningDates = next.running == null ? [] : next.running.targetDates
+        setRunProgress(next.running == null
+          ? '评估已受理，正在等待运行开始…'
+          : `正在评估${Array.isArray(runningDates) && runningDates.length === 0 ? '' : ` ${runningDates.join('、')}`}…`)
+      } catch {
+        // 轮询只是回读运行状态：一次失败不代表评估失败，下一轮再试。
+      }
+    }
+    return 'timeout'
+  }
+
   const runEvaluation = async (retry = false, scope: 'pending' | 'date' = 'pending'): Promise<void> => {
     if (running || (runPending !== null && !retry)) return
     const input = retry && runPending !== null
@@ -1188,10 +1288,32 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       : { requestId: crypto.randomUUID(), input }
     setRunning(true)
     setRunError(null)
+    setRunNotice(null)
+    setRunProgress(null)
     try {
       const result = await api.runMonitoring(operation.requestId, operation.input)
       setRunPending(null)
       setRunResult(result)
+      // 受理后由后台运行：轮询状态直到本轮完成，再回读提示与规则。
+      if (result.status === 'accepted' && typeof result.runId === 'string' && result.runId !== '') {
+        setRunProgress('评估已受理，正在等待完成…')
+        const outcome = await waitForRun(operation.requestId, result.runId)
+        if (outcome === 'left') {
+          setRunProgress(null)
+          setRunNotice('已离开监控页；评估在后台继续，发布状态变化后会自动回读。')
+          return
+        }
+        if (outcome === 'timeout') {
+          setRunPending(operation)
+          setRunProgress(null)
+          setRunError(
+            `评估已受理（运行 ${result.runId}），但 ${Math.round(RUN_POLL_TIMEOUT_MS / 1000)} 秒内没有看到完成；`
+            + '可用原请求核对评估结果，或稍后刷新监控事实。',
+          )
+          return
+        }
+        setRunNotice('评估已完成；已重新读取监控状态与提示。')
+      }
       await loadStatus()
       await loadHits(effectiveDateRef.current, 0)
       if (sectionRef.current === 'review') void loadReviews()
@@ -1245,25 +1367,31 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setReviewError('起始日期不能晚于结束日期。')
       return
     }
-    const targetDates = dates.filter((day) => day >= startDate && day <= endDate)
-    if (targetDates.length === 0) {
-      setReviewRows(null)
-      setReviewSignature(null)
-      setReviewError(`${startDate} 至 ${endDate} 之间还没有已评估交易日。可在「提示」页先立即评估，或调整日期范围。`)
-      return
-    }
-    if (targetDates.length > REVIEW_DATE_LIMIT) {
-      setReviewError(`范围内有 ${targetDates.length} 个已评估交易日，超过一次浏览上限 ${REVIEW_DATE_LIMIT} 个，请缩小日期范围。`)
-      return
-    }
     setReviewLoading(true)
     setReviewError(null)
     setReviewNotice(null)
     setReviewRows(null)
     setReviewSignature(null)
+    setReviewDateCount(null)
     const collected: ReviewRow[] = []
     const failures: string[] = []
     try {
+      // 复盘按实际评估日范围读取，不再用最近 60 天的 evaluatedDates 近似过滤。
+      setReviewProgress('正在读取范围内已评估交易日…')
+      const range = await api.fetchMonitoringDates(startDate, endDate)
+      const targetDates = sortedDates(range.dates).reverse()
+      setReviewDateCount(targetDates.length)
+      if (targetDates.length === 0) {
+        setReviewError(`${startDate} 至 ${endDate} 之间还没有已评估交易日。可在「提示」页先立即评估，或调整日期范围。`)
+        return
+      }
+      if (range.truncated || targetDates.length > REVIEW_DATE_LIMIT) {
+        setReviewError(
+          `范围内有 ${targetDates.length} 个已评估交易日（服务端${range.truncated ? '按上限截断' : '返回'}），`
+          + `超过一次浏览上限 ${REVIEW_DATE_LIMIT} 个；请缩小日期范围后重新浏览。`,
+        )
+        return
+      }
       for (let index = 0; index < targetDates.length; index += 1) {
         const day = targetDates[index]!
         setReviewProgress(`正在读取 ${index + 1} / ${targetDates.length}：${day}`)
@@ -1299,6 +1427,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       } else if (collected.length === 0) {
         setReviewNotice('这些评估日没有匹配的提示；没有可留存的结果，请调整日期范围或筛选后重新浏览。')
       }
+    } catch (cause) {
+      setReviewError(`读取范围内评估日失败：${messageOf(cause)}`)
     } finally {
       setReviewLoading(false)
       setReviewProgress(null)
@@ -1385,6 +1515,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setReviewLabel(`${hit.name} ${hit.targetDate} 复盘`)
     setReviewRows(null)
     setReviewSignature(null)
+    setReviewDateCount(null)
     setReviewError(null)
     setReviewNotice('已按这条提示预填周期复盘条件；点「浏览匹配结果」核对后留存。')
     setSection('review')
@@ -1420,6 +1551,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           <div style={cardHeader}>
             <span style={cardTitle}>监控</span>
             <span style={badge(lastRunTone(status))}>{lastRunLabel(status)}</span>
+            {status?.running == null ? null : (
+              <span style={badge('warn')} title="评估在后台运行；完成后这里会自动回读">
+                正在评估
+                {Array.isArray(status.running.targetDates) && status.running.targetDates.length > 0
+                  ? ` ${status.running.targetDates.join('、')}`
+                  : ''}
+              </span>
+            )}
+            {typeof status?.queued !== 'number' || status.queued <= 0 ? null : (
+              <span style={note}>排队 {status.queued} 轮</span>
+            )}
             <span style={note}>最近已评估交易日 {status?.latestEvaluatedDate ?? (statusLoading ? '读取中…' : '—')}</span>
             {status?.latestTargetDate === null || status?.latestTargetDate === undefined ? null : (
               <span style={note}>最近目标交易日 {status.latestTargetDate}</span>
@@ -1452,21 +1594,25 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           {status === null || status.pendingDates.length === 0 ? null : (
             <div style={note}>待补日期：{status.pendingDates.join('、')}</div>
           )}
+          {runProgress === null ? null : <div role="status" style={note}>{runProgress}</div>}
+          {runNotice === null ? null : <div role="status" style={note}>{runNotice}</div>}
           {runResult === null ? null : (
             <div role="status" style={note}>
               本次评估：{RUN_OUTCOME_LABELS[runResult.status] ?? runResult.status}
+              {runResult.runId === undefined ? '' : ` · 运行 ${runResult.runId}`}
               {runResult.targetDates.length === 0 ? '' : ` · ${runResult.targetDates.join('、')}`}
-              {runResult.runs.length === 0
+              {(runResult.runs?.reduce((sum, run) => sum + run.evaluations.length, 0) ?? 0) === 0
                 ? ''
-                : ` · ${runResult.runs.reduce((sum, run) => sum + run.evaluations.length, 0)} 条规则结果`}
-              {runResult.nextStep === '' ? '' : `。${runResult.nextStep}`}
+                : ` · ${runResult.runs?.reduce((sum, run) => sum + run.evaluations.length, 0)} 条规则结果`}
+              {runResult.nextStep === undefined || runResult.nextStep === '' ? '' : `。${runResult.nextStep}`}
+              {runResult.message === undefined || runResult.message === '' ? '' : `。${runResult.message}`}
             </div>
           )}
           {statusError === null ? null : <p style={errorText} role="alert">{statusError}</p>}
           {runError === null ? null : <p style={errorText} role="alert">{runError}</p>}
           {runPending === null ? null : (
             <div style={row}>
-              <span style={note}>上一次评估没有拿到确定结果。</span>
+              <span style={note}>上一次评估还没有确定完成（受理结果未知或等待超时）。</span>
               <button type="button" style={button(false)} disabled={running} onClick={() => void runEvaluation(true)}>
                 用原请求核对评估结果
               </button>
@@ -1676,12 +1822,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>起始评估日</span>
                   <input type="date" value={startDate} max={endDate === '' ? undefined : endDate} disabled={reviewLoading}
-                    onChange={(event) => { setStartDate(event.target.value); setReviewRows(null); setReviewSignature(null) }} />
+                    onChange={(event) => { setStartDate(event.target.value); setReviewRows(null); setReviewSignature(null); setReviewDateCount(null) }} />
                 </label>
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>结束评估日</span>
                   <input type="date" value={endDate} min={startDate === '' ? undefined : startDate} disabled={reviewLoading}
-                    onChange={(event) => { setEndDate(event.target.value); setReviewRows(null); setReviewSignature(null) }} />
+                    onChange={(event) => { setEndDate(event.target.value); setReviewRows(null); setReviewSignature(null); setReviewDateCount(null) }} />
                 </label>
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>规则</span>
@@ -1744,7 +1890,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               )}
               <div style={row}>
                 <span style={note}>
-                  已评估日期：{startDate === '' || endDate === '' ? '选择范围后' : `${startDate} 至 ${endDate} 内 ${dates.filter((day) => day >= startDate && day <= endDate).length} 个`}
+                  已评估日期：{startDate === '' || endDate === ''
+                    ? '选择范围后点「浏览匹配结果」读取'
+                    : reviewDateCount === null
+                      ? `${startDate} 至 ${endDate}（点「浏览匹配结果」读取范围内评估日）`
+                      : `${startDate} 至 ${endDate} 内 ${reviewDateCount} 个`}
                 </span>
                 {reviewSecurityId === '' ? null : <span style={note}>证券 {reviewSecurityId}</span>}
                 {reviewProgress === null ? null : <span style={note} role="status">{reviewProgress}</span>}

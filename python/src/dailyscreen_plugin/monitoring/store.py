@@ -219,6 +219,19 @@ def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
     return None if row is None else _run_view(row)
 
 
+def unfinished_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """尚未结算的轮次：同一线程一次只跑一轮，正常最多一行。
+
+    后台运行与请求读取分属不同连接；WAL 下读取方能看到已提交的 run 行，
+    因此「正在运行哪一轮」不依赖进程内缓存。
+    """
+    rows = conn.execute(
+        "SELECT * FROM monitor_runs WHERE finished_at IS NULL"
+        " ORDER BY started_at ASC, rowid ASC"
+    ).fetchall()
+    return [_run_view(row) for row in rows]
+
+
 def stale_runs(conn: sqlite3.Connection, finished_at: str) -> int:
     """进程中断留下的进行中轮次按失败收尾，避免永久显示 running。"""
     cursor = conn.execute(
@@ -269,6 +282,53 @@ def published_dates(conn: sqlite3.Connection, limit: int = 60) -> list[str]:
         (EVALUATION_PUBLISHED, limit),
     ).fetchall()
     return [str(row["target_date"]) for row in rows]
+
+
+def published_dates_range(
+    conn: sqlite3.Connection,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 400,
+) -> tuple[list[str], bool]:
+    """范围内已发布的评估日（倒序）；多取一行判断是否被截断。"""
+    clauses = ["status = ?"]
+    params: list[object] = [EVALUATION_PUBLISHED]
+    if start is not None:
+        clauses.append("target_date >= ?")
+        params.append(start)
+    if end is not None:
+        clauses.append("target_date <= ?")
+        params.append(end)
+    params.append(limit + 1)
+    rows = conn.execute(
+        "SELECT DISTINCT target_date FROM monitor_evaluations WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY target_date DESC LIMIT ?",
+        params,
+    ).fetchall()
+    dates = [str(row["target_date"]) for row in rows]
+    return dates[:limit], len(dates) > limit
+
+
+def evaluations_by_ids(
+    conn: sqlite3.Connection, evaluation_ids: list[str]
+) -> list[dict[str, Any]]:
+    """按评估 ID 读回评估行（不限发布状态）；固定读取与复盘不依赖最新发布。"""
+    if not evaluation_ids:
+        return []
+    rows: list[sqlite3.Row] = []
+    for start in range(0, len(evaluation_ids), 200):
+        chunk = evaluation_ids[start : start + 200]
+        marks = ",".join("?" for _ in chunk)
+        rows.extend(
+            conn.execute(
+                f"SELECT * FROM monitor_evaluations WHERE evaluation_id IN ({marks})"
+                " ORDER BY target_date ASC, rule_key ASC",
+                chunk,
+            ).fetchall()
+        )
+    return [_evaluation_view(row) for row in rows]
 
 
 def evaluations_in_range(
@@ -591,24 +651,75 @@ def mark_viewed(
     subject_id: str,
     actor_id: str,
     viewed_at: str,
+    evidence_digest: str | None = None,
 ) -> str:
+    """记录浏览，并保存当时看到的证据摘要。
+
+    摘要用于之后判断「已浏览后补数是否新增原因/方向」：同一天发布新结果时，
+    当前摘要与保存值不同就重新标为未读。
+    """
     conn.execute(
         "INSERT INTO monitor_hit_views"
-        " (target_date, subject_kind, subject_id, actor_id, viewed_at)"
-        " VALUES (?, ?, ?, ?, ?)"
+        " (target_date, subject_kind, subject_id, actor_id, viewed_at, evidence_digest)"
+        " VALUES (?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (target_date, subject_kind, subject_id)"
-        " DO UPDATE SET actor_id = excluded.actor_id, viewed_at = excluded.viewed_at",
-        (target_date, subject_kind, subject_id, actor_id, viewed_at),
+        " DO UPDATE SET actor_id = excluded.actor_id, viewed_at = excluded.viewed_at,"
+        " evidence_digest = excluded.evidence_digest",
+        (target_date, subject_kind, subject_id, actor_id, viewed_at, evidence_digest),
     )
     return viewed_at
 
 
-def views_for_date(conn: sqlite3.Connection, target_date: str) -> dict[tuple[str, str], str]:
+def views_for_date(
+    conn: sqlite3.Connection, target_date: str
+) -> dict[tuple[str, str], dict[str, Any]]:
     rows = conn.execute(
-        "SELECT subject_kind, subject_id, viewed_at FROM monitor_hit_views WHERE target_date = ?",
+        "SELECT subject_kind, subject_id, viewed_at, evidence_digest"
+        " FROM monitor_hit_views WHERE target_date = ?",
         (target_date,),
     ).fetchall()
-    return {(row["subject_kind"], row["subject_id"]): row["viewed_at"] for row in rows}
+    return {
+        (row["subject_kind"], row["subject_id"]): {
+            "viewedAt": row["viewed_at"],
+            "evidenceDigest": row["evidence_digest"],
+        }
+        for row in rows
+    }
+
+
+def latest_previous_matches(
+    conn: sqlite3.Connection, target_date: str
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """每条规则/主体在 `target_date` 之前最近一次已发布命中。
+
+    一次查询取出全部前次结果（键为 `(ruleKey, subjectKind, subjectId)`），供提示
+    合并时判断「新命中、方向变化或 reasons 变化」，避免每个主体单独查询。
+    """
+    rows = conn.execute(
+        "SELECT rule_key, subject_kind, subject_id, direction, reasons_json, target_date"
+        " FROM ("
+        "   SELECT e.rule_key AS rule_key, r.subject_kind AS subject_kind,"
+        "          r.subject_id AS subject_id, r.direction AS direction,"
+        "          r.reasons_json AS reasons_json, e.target_date AS target_date,"
+        "          ROW_NUMBER() OVER ("
+        "            PARTITION BY e.rule_key, r.subject_kind, r.subject_id"
+        "            ORDER BY e.target_date DESC, e.created_at DESC"
+        "          ) AS position"
+        "   FROM monitor_results r JOIN monitor_evaluations e"
+        "   ON e.evaluation_id = r.evaluation_id"
+        "   WHERE e.target_date < ? AND e.status = ? AND r.matched = 1"
+        " ) WHERE position = 1",
+        (target_date, EVALUATION_PUBLISHED),
+    ).fetchall()
+    return {
+        (row["rule_key"], row["subject_kind"], row["subject_id"]): {
+            "ruleKey": row["rule_key"],
+            "targetDate": row["target_date"],
+            "direction": row["direction"],
+            "reasons": _loads(row["reasons_json"], []),
+        }
+        for row in rows
+    }
 
 
 # --- 周期复盘 -------------------------------------------------------------

@@ -388,6 +388,41 @@ class MarketStatusAndUpdateTest(MarketTestBase):
         self.assertTrue(series["available"])
 
 
+class MarketMonitoringReadTest(MarketTestBase):
+    """监控使用的交易日历/窗口查询留在一个 Market 读视图里（工单 03 第二轮评审）。"""
+
+    def test_monitoring_read_view_and_calendar_queries(self) -> None:
+        self.import_codes(["000001"])
+        result = self.refresh()
+        run = self.core.read("market.update", {"runId": result["runId"]})["run"]
+        self.assertEqual(run["status"], "success")
+
+        market = self.core.market
+        self.assertEqual(market.latest_trade_date(), "2026-11-13")
+        self.assertEqual(
+            market.trade_dates(end=date(2026, 11, 13), limit=3),
+            [date(2026, 11, 11), date(2026, 11, 12), date(2026, 11, 13)],
+        )
+        self.assertEqual(market.window_start(date(2026, 11, 13), 5), date(2026, 11, 6))
+        self.assertIsNone(market.window_start(date(2026, 11, 13), 1000))
+        self.assertTrue(market.has_bar_on("2026-11-13"))
+        self.assertTrue(market.has_bar_on(date(2026, 11, 13), security_id="000001.SZ"))
+        self.assertFalse(market.has_bar_on("2026-11-13", security_id="600000.SH"))
+
+        view = market.read_monitoring_bars(
+            ["000001.SZ"],
+            start=date(2026, 11, 1),
+            end=date(2026, 11, 13),
+            window=5,
+        )
+        self.assertEqual(view["targetTradeDate"], "2026-11-13")
+        self.assertEqual(view["tradeDates"][-1], "2026-11-13")
+        self.assertEqual(view["tradeDates"][0], "2026-11-02")
+        self.assertEqual(view["windowStart"], "2026-11-06")
+        self.assertIn("2026-11", view["calendarMonths"])
+        self.assertEqual(view["securities"]["000001.SZ"]["latestDate"], "2026-11-13")
+
+
 class MarketAutoScheduleTest(MarketTestBase):
     clock_start = "2026-11-16T17:00:00+08:00"
     fixture_kwargs = {"through": date(2026, 11, 16)}

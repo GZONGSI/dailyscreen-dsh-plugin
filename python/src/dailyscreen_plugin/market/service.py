@@ -666,6 +666,9 @@ class MarketService:
         *,
         start: date,
         end: date,
+        window: int | None = None,
+        required_days: int | None = None,
+        calendar_from: date | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         """监控专用只读行情视图：一次读取事务内取出已提交日线，再在事务外复权。
@@ -673,7 +676,14 @@ class MarketService:
         与工作台图表/统计共用同一份原始日线、因子、交易日历与覆盖判定；不做任何
         网络采集或写入。`conn` 供监控后台线程传入自己的连接，避免与请求处理共用
         同一条 SQLite 连接。返回按证券分组的规范前复权日线、实际首末日与序列版本，
-        监控规则在读取事务结束后自行计算。
+        以及评估区间内的交易日 `tradeDates`、已缓存完整月份 `calendarMonths` 和
+        （给 R6 时）`window` 对应的窗口起点 `windowStart`；监控规则在读取事务结束后
+        只使用这一份视图计算，不再另开读事务查询窗口。
+
+        `required_days`/`calendar_from` 只用于判断日历是否覆盖规则真正会用到的窗口：
+        调用方可能从很久以前开始读取日线，但规则只需要评估日之前的 `required_days`
+        个交易日。日历未覆盖所需窗口时退回本次日线的日期并集，避免把“日历还没缓存
+        到那么早”误判成所有证券都数据不足。
         """
         ids = list(dict.fromkeys(security_ids))
         with self._monitoring_read(conn) as reader:
@@ -685,12 +695,25 @@ class MarketService:
             factors = {security_id: store.factors(reader, security_id) for security_id in ids}
             trade_days = store.trade_dates(reader)
             suspensions = tuple(store.suspension_history(reader))
+            calendar_months = store.calendar_months(reader)
             target, target_source, calendar_available = resolve_target(
-                self._clock(), trade_days, store.calendar_months(reader)
+                self._clock(), trade_days, calendar_months
             )
         suspension_by_security: dict[str, list[Suspension]] = {}
         for item in suspensions:
             suspension_by_security.setdefault(item.security_id, []).append(item)
+        coverage_start = start
+        if calendar_from is not None:
+            coverage_start = max(coverage_start, calendar_from)
+        if required_days is not None:
+            # 自然日约为交易日的 1.5 倍；取 2 倍再加缓冲，只判断窗口附近月份是否齐全。
+            coverage_start = max(
+                coverage_start, end - timedelta(days=max(required_days * 2 + 10, 30))
+            )
+        calendar_covered = self._calendar_covers(
+            set(calendar_months), coverage_start, end
+        )
+        interval_trade_days = [day for day in trade_days if start <= day <= end]
         securities: dict[str, Any] = {}
         for security_id in ids:
             head = heads[security_id]
@@ -736,15 +759,108 @@ class MarketService:
                 "adjust": models.ADJUST_QFQ,
                 "adjustLabel": models.ADJUST_LABEL,
             }
+        # 交易日历完整时按日历判定交易日；日历未缓存完整月份时退回本次已读取
+        # 日线的实际日期并集。后者仍是真实已提交数据，能发现「某只证券缺日」，
+        # 但无法发现全市场都没有该日日线的缺口——这种缺口只能靠补全日历识别。
+        bar_days = sorted(
+            {
+                bar.trade_date
+                for node in securities.values()
+                for bar in node.get("bars", [])
+                if start <= bar.trade_date <= end
+            }
+        )
+        effective_days = interval_trade_days if calendar_covered else bar_days
+        window_start = None
+        if window is not None:
+            until_end = [day for day in effective_days if day <= end]
+            if len(until_end) >= window + 1 and until_end[-1] == end:
+                window_start = until_end[-window - 1]
         return {
             "targetTradeDate": target.isoformat(),
             "targetSource": target_source,
             "calendarAvailable": calendar_available,
+            "calendarCovered": calendar_covered,
             "requestedStart": start.isoformat(),
             "requestedEnd": end.isoformat(),
+            "tradeDates": [day.isoformat() for day in effective_days],
+            "tradeDateSource": "calendar" if calendar_covered else "bars",
             "tradeDays": [day.isoformat() for day in trade_days],
+            "calendarMonths": sorted(calendar_months),
+            "windowStart": None if window_start is None else window_start.isoformat(),
             "securities": securities,
         }
+
+    def latest_trade_date(self, conn: sqlite3.Connection | None = None) -> str | None:
+        """已提交行情的最新日期；监控据此判断最近评估日，不自己查行情表。"""
+        with self._calendar_read(conn) as reader:
+            return store.latest_trade_date(reader)
+
+    def trade_dates(
+        self,
+        conn: sqlite3.Connection | None = None,
+        *,
+        end: date | None = None,
+        limit: int | None = None,
+    ) -> list[date]:
+        """已缓存交易日历的交易日（升序）；`limit` 取不晚于 `end` 的最近 N 个。"""
+        with self._calendar_read(conn) as reader:
+            days = store.trade_dates(reader, end=end)
+        if limit is None:
+            return days
+        if limit <= 0:
+            return []
+        return days[-limit:]
+
+    def window_start(
+        self,
+        target: date,
+        window: int,
+        conn: sqlite3.Connection | None = None,
+    ) -> date | None:
+        """`target` 之前第 `window+1` 个交易日。
+
+        日历不足以确定窗口或 `target` 不在日历内时返回 None；调用方据此记为
+        数据不足，不拿更早的日线凑窗口。
+        """
+        with self._calendar_read(conn) as reader:
+            days = store.trade_dates(reader, end=target)
+        if len(days) < window + 1 or days[-1] != target:
+            return None
+        return days[-window - 1]
+
+    def has_bar_on(
+        self,
+        day: date | str,
+        *,
+        security_id: str | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> bool:
+        """指定证券（缺省时任一只）在该日是否有已提交日线；监控判断目标日可评估。"""
+        text = day.isoformat() if isinstance(day, date) else day
+        with self._calendar_read(conn) as reader:
+            if security_id is None:
+                row = reader.execute(
+                    "select 1 from market_raw_bars where trade_date = ? limit 1", (text,)
+                ).fetchone()
+            else:
+                row = reader.execute(
+                    "select 1 from market_raw_bars where security_id = ? and trade_date = ?"
+                    " limit 1",
+                    (security_id, text),
+                ).fetchone()
+        return row is not None
+
+    @contextmanager
+    def _calendar_read(
+        self, conn: sqlite3.Connection | None
+    ) -> Iterator[sqlite3.Connection]:
+        """交易日历/覆盖查询：调用方已有事务时复用连接，否则开一份只读快照。"""
+        if conn is not None:
+            yield conn
+            return
+        with self._read() as reader:
+            yield reader
 
     @contextmanager
     def _monitoring_read(self, conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:

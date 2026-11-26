@@ -66,3 +66,13 @@
 - **证据级别**：上述语义由 Python/Node 自动化测试覆盖（补充到 `python/tests/test_monitoring_service.py`、`tests/monitoring-routes.test.ts` 与 `tests/workbench-render.test.ts`）。Web 只做了隔离宿主加载与页面挂载核对，**未做**监控页、星标、复盘预填与规则委派的真实浏览器点击；**未做**官方 Electron 窗口点击；**未做**真实 Agent 在原生会话中经 `dailyscreen_monitor` 调整规则。测试计数 `pnpm test` 263 项、Python `unittest` 456 项。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03f.log`，使用新的隔离数据目录），但仍未点击监控页、星标、复盘与规则委派。
 - **仍未覆盖**：官方 Electron 的监控/星标/复盘窗口点击；真实 Agent 原生会话中经 `dailyscreen_monitor` 调整规则；9 月 29/30 批次真实回放；R3/R6/R9 真实样本覆盖。
 
+### 2026-11-26 第二轮评审修复
+
+- **运行方式（P1）**：`monitoring.run` 只校验并受理（`status:"accepted"` + `runId`），由监控后台线程用独立 SQLite 连接执行，worker 请求循环仍可读、可关闭；回执随后台结算事务写入，`status` 增加 `running/queued`。新增 `monitoring.signal`（已发布评估/规则版本/最近结算摘要），工作台监控页按发布签名回读，不再只靠 Market 签名；运行按钮轮询原 requestId 回执与 `status.running` 后再读结果。
+- **读取范围与固定依据（P1/P2）**：`monitoring.hits` 支持 `securityIds/groupIds/evaluationIds` 并在合并/分页前过滤，Agent 固定范围不再先分页后过滤漏报；`monitoring.hit` 支持 `evaluationIds`，按固定评估读回（补数后仍读旧测量值，`fixed:true`）。仅带监控页面引用时 `dailyscreen_monitor` 的 hit/hits 直接使用引用固定的评估日与结果 ID，status/rules 不再要求委派；多引用用 `contextRef` 选择。新增 `monitoring.dates`，复盘按任意评估日范围浏览（最多 400 天），不再受最近 60 天列表限制。
+- **评估正确性（P1/P2）**：Market 签名变化时，除最新日外也重评最近 `pending_days` 内已发布但可评估为 0/数据不足/未知的日期；R2/R3/R5/R9 按规则实际窗口的每个交易日核对日线，缺日不得用更早日线凑根数（R1 按基准日到评估日；R6 两个边界日）。交易日历未缓存到评估区间时退回已提交日线并集并在 coverage 标 `tradeDateSource=bars`，避免历史评估被误判全不足；真实批次复跑仍为 41 可评估、4 命中（`.local/acceptance/03/r1-calibration-csv-20261126T202742.json`）。
+- **身份与新增判定（P2）**：评估身份纳入评估区间交易日摘要与 R6 窗口起点，日历更正后显式重跑产生新评估并 supersede 旧发布；schema v19 给 `monitor_hit_views` 增加 `evidence_digest`，`isNew`/`newRuleKeys` 比较前次同规则命中（无前次=新命中；方向或 reasons 变化=新增原因/方向；已浏览后补数新证据重新标新），连续同向命中不再每天标新。
+- **工作台**：提示详情未入组时可直接选择组加入并加星，操作后留在详情；「打开候选」改为只读定位（`candidate.detail`，不写 `candidate.view`），显式「从这里继续归类」才保存游标；复盘浏览改用日期范围接口。
+- **验证**：`pnpm run typecheck` 0 错误；`pnpm test` **271/271**；Python `unittest` **479/479**；隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 全量通过（`.local/verify-host-03h.log`，新隔离数据目录；同一版本另一次运行 `.local/verify-host-03g.log` 在“重新启用”阶段的工单 01 原生 turn 断言偶发未等到模型请求，复跑通过，归因为验收等待时序而非本轮代码）；官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-03.log`，未启动 Electron 窗口，只验证桌面宿主与工作台链路）。
+- **仍未覆盖**：官方 Electron 窗口点击（监控页、星标、复盘、规则委派）；真实 Agent 原生会话仅带监控引用读取固定结果、以及经 `dailyscreen_monitor` 调整规则；接受式异步运行在真实监控页的点击轮询；9 月 29/30 批次与 R3/R6/R9 真实样本覆盖；R1 真实批次回放的归类记录仍是按当时口径重放的「暂不关注」，不是历史真实归类动作。
+

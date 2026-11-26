@@ -2,9 +2,10 @@
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
  *
  * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
- * 可见或协作事实签名变化时回读业务事实；页面内容（七个页签 + 搜索 + 诊断 + 协作冲突提示）
- * 与数据流保持不变。引用能力由 `ReferenceProvider` 提供：会话面带上当前会话与原生输入
- * 动作，主区没有会话。
+ * 可见、协作事实签名变化或各自业务发布签名变化时回读业务事实；页面内容（七个页签 +
+ * 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。行情签名只回读候选/观察/成果，
+ * 监控按 `monitoring.signal` 的发布签名单独回读。引用能力由 `ReferenceProvider` 提供：
+ * 会话面带上当前会话与原生输入动作，主区没有会话。
  *
  * @module client/workbench
  */
@@ -93,6 +94,9 @@ const COMPACT_WIDTH = 720
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
 
+/** 监控发布回读的轮询间隔：只比较监控自身的发布签名，变化才回读。 */
+const MONITORING_FACTS_POLL_MS = 15_000
+
 /** 协作回读的轮询间隔：其他会话的 Agent 写入没有本地 turn 结束信号可等。 */
 const COLLAB_FACTS_POLL_MS = 20_000
 
@@ -148,9 +152,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
   /**
-   * 监控事实的回读信号：当前页签是监控时，由可见性、行情发布、协作回执与原生 turn
-   * 推进；监控页每次进入页签也会自行读取运行状态、规则与当前提示，因此不再单独
-   * 轮询“发布状态”，也没有独立于其它区域的三连推。
+   * 监控事实的回读信号：监控页签可见时按 `monitoring.signal` 的发布签名推进；
+   * 可见性、协作回执与原生 turn 也会推进当前区域。Market 行情签名只用于候选/
+   * 观察/成果，不再冒充监控发布状态。
    */
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
@@ -176,9 +180,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   } | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
-  /** 从监控提示打开候选后仍未确认的定位；失败时保留 requestId 供核对。 */
-  const [monitorOpenPending, setMonitorOpenPending] = React.useState<{ securityId: string; requestId: string } | null>(null)
-  const [monitorOpenError, setMonitorOpenError] = React.useState<string | null>(null)
+  /**
+   * 从监控提示只读定位候选：只带证券身份和递增 nonce 切到候选页，
+   * 由候选页按 `candidate.detail` 打开临时详情；不写 `candidate.view` 游标。
+   * 读取失败时再点一次「打开候选（只读）」即用新 nonce 重试。
+   */
+  const [candidateOpen, setCandidateOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
   /**
    * 从个股详情/观察组进入周期复盘的预填。
    *
@@ -236,6 +243,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     else if (current === 'monitoring') bumpMonitoringFacts()
   }
 
+  /**
+   * 行情发布只回读候选/观察/成果：监控有自己的发布签名（`monitoring.signal`），
+   * 不再靠行情轮次推断监控是否发布了新结果。
+   */
+  const bumpMarketFactsForTab = (current: Tab): void => {
+    if (current === 'queue' || current === 'research') bumpCandidateFacts()
+    else if (current === 'observation') bumpObservationFacts()
+  }
+
   const closeSearch = (restoreFocus = false): void => {
     if (pendingOpen !== null || searching) return
     setSearch(null)
@@ -275,8 +291,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }, [tab, refreshContextIssues])
 
-  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读当前区域
-  // （行情发布也会唤醒监控评估，所以监控页可见时按同一信号回读）。
+  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读当前区域。
+  // 行情只影响候选/观察/成果；监控发布由下面的 monitoring.signal 轮询。
   React.useEffect(() => {
     let baseline: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
@@ -296,7 +312,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         }
         if (signature === baseline) return
         baseline = signature
-        bumpFactsForTab(tab)
+        bumpMarketFactsForTab(tab)
       } catch {
         // 行情回读是可选增强：失败静默，等下一轮或下次可见时再试。
       }
@@ -325,6 +341,64 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (document.visibilityState === 'visible') {
       startTimer()
       void pollMarket()
+    }
+    return () => {
+      stopped = true
+      stopTimer()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [tab])
+
+  // 监控页签可见时每 15s 只比较监控自身的发布签名（publishedSignature）：
+  // 签名变化说明有新的发布结果，才回读监控事实。工作台隐藏时跳过，不打扰 Host。
+  React.useEffect(() => {
+    if (tab !== 'monitoring') return undefined
+    let baseline: string | null = null
+    let timer: ReturnType<typeof setInterval> | null = null
+    let stopped = false
+
+    const pollSignal = async (): Promise<void> => {
+      if (stopped || document.visibilityState !== 'visible') return
+      if (workbench.current === null || workbench.current.offsetParent === null) return
+      try {
+        const signal = await api.fetchMonitoringSignal()
+        if (stopped) return
+        // 第一次只记基线：进入页签前已有的发布不触发一次无谓回读（页面激活时已自行读取）。
+        if (baseline === null) {
+          baseline = signal.publishedSignature
+          return
+        }
+        if (signal.publishedSignature === baseline) return
+        baseline = signal.publishedSignature
+        bumpMonitoringFacts()
+      } catch {
+        // 监控发布回读是可选增强：失败静默，等下一轮或下次可见时再试。
+      }
+    }
+
+    const stopTimer = (): void => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const startTimer = (): void => {
+      stopTimer()
+      timer = setInterval(() => void pollSignal(), MONITORING_FACTS_POLL_MS)
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'visible') {
+        stopTimer()
+        return
+      }
+      startTimer()
+      void pollSignal()
+    }
+
+    document.addEventListener('visibilitychange', onVisibility)
+    if (document.visibilityState === 'visible') {
+      startTimer()
+      void pollSignal()
     }
     return () => {
       stopped = true
@@ -585,35 +659,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   /**
-   * 从监控提示打开候选队列：显式写候选定位命令，让队列真的停在目标证券。
-   * 结果未知时保留原 requestId，不换身份盲目重发。
+   * 从监控提示只读定位候选：切到候选页并给出证券身份 + nonce。
+   *
+   * 候选页按递增的 nonce 只读加载 `candidate.detail`，不写 `candidate.view` 游标；
+   * 只有用户在临时详情里点「从这里继续归类」才保存位置。读取失败时再次点击本按钮
+   * 即用新 nonce 重试，不会替用户移动队列。
    */
-  const openCandidateFromMonitoring = async (securityId: string, retry = false): Promise<void> => {
-    if (monitorOpenPending !== null && !retry) {
-      setMonitorOpenError('上一次打开候选还没有确定结果；先核对或关闭提示后再试。')
-      return
-    }
-    const operation = retry && monitorOpenPending !== null
-      ? monitorOpenPending
-      : { securityId, requestId: crypto.randomUUID() }
-    setMonitorOpenError(null)
-    try {
-      await recoverCommand('candidate.view', { candidateId: securityId }, operation.requestId, retry)
-      setMonitorOpenPending(null)
-      setTab('queue')
-      setCandidateEpoch((value) => value + 1)
-    } catch (cause) {
-      // 打开失败也切到候选页，用户至少能继续手动定位；提示说明原因。
-      setTab('queue')
-      setCandidateEpoch((value) => value + 1)
-      if (rejected(cause)) {
-        setMonitorOpenPending(null)
-        setMonitorOpenError(`没有把候选队列定位到这只证券：${messageOf(cause)}`)
-      } else {
-        setMonitorOpenPending(operation)
-        setMonitorOpenError('没有拿到打开候选的确定结果；可用原请求核对，不会重复移动。')
-      }
-    }
+  const openCandidateFromMonitoring = (securityId: string): void => {
+    setCandidateOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
+    setTab('queue')
   }
 
   /**
@@ -713,20 +767,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               {analysisNotice.message}
             </p>
           )}
-          {monitorOpenError === null ? null : (
-            <div className="ds-monitor-open-notice" style={{ ...row, flexBasis: '100%', alignItems: 'center' }} role="alert">
-              <span style={errorText}>{monitorOpenError}</span>
-              {monitorOpenPending === null ? null : (
-                <button type="button" style={button(false)}
-                  onClick={() => void openCandidateFromMonitoring(monitorOpenPending.securityId, true)}>
-                  用原请求重试打开
-                </button>
-              )}
-              <button type="button" style={button(false)} onClick={() => setMonitorOpenError(null)}>
-                关闭提示
-              </button>
-            </div>
-          )}
           {contextIssueCount === 0 ? null : (
             <div className="ds-context-issue-notice" role="status"
               style={{ ...row, alignItems: 'center', gap: 8, paddingBlock: 4 }}>
@@ -798,6 +838,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             surface={surface}
             refreshToken={candidateEpoch}
             factsToken={candidateFacts}
+            openSecurityId={candidateOpen?.securityId}
+            openNonce={candidateOpen?.nonce}
             onGoImport={() => setTab('import')}
             onOpenMonitoringReview={(input) => openMonitoringReview(input)}
           />

@@ -307,11 +307,12 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
   const monitor = toolDefinition(
     'dailyscreen_monitor',
     [
-      '读取监控事实与调整监控规则。status/hits/hit/rules 只读；run 按需评估到期交易日；',
-      'hits/hit 只返回本次输入固定范围内的对象（按证券或观察组）；规则/状态/运行不受证券范围限制，',
+      '读取监控事实与调整监控规则。status/rules 是全局只读事实，不需要委派；',
+      'hits/hit 优先读本条输入附上的监控提示引用（contextRef），按引用固定的评估日与结果 ID',
+      '读回当次发布的旧结果；没有引用时按本次交付固定的证券/观察组范围读取。',
       '没有证券的规则管理委派不能读取全天命中。',
-      'rule.update 生成新的规则版本，需要本次输入被单独授予 monitoring（规则管理）范围；',
-      'R6 可用 scope.groupIds 收窄作用观察组（空数组=全部观察组）。',
+      'run 按需评估到期交易日；rule.update 生成新的规则版本，需要本次输入被单独授予',
+      'monitoring（规则管理）范围；R6 可用 scope.groupIds 收窄作用观察组（空数组=全部观察组）。',
       '已发布结果与已留存复盘不会被版本调整改写。',
     ].join(''),
     {
@@ -323,12 +324,16 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
           enum: ['status', 'hits', 'hit', 'rules', 'run', 'rule.update'],
           description: '读取（status/hits/hit/rules）、按需评估（run）或调整规则（rule.update）',
         },
-        date: { type: 'string', description: '评估交易日 YYYY-MM-DD（hits/hit）' },
+        date: { type: 'string', description: '评估交易日 YYYY-MM-DD（hits/hit）；引用固定了评估日时必须一致' },
         ruleKey: { type: 'string', description: '规则身份 R1/R2/R3/R5/R6/R9' },
         securityId: { type: 'string', description: '按证券筛选（hits）；hits/hit 只接受本次输入固定范围内的对象' },
         groupId: { type: 'string', description: '按观察组筛选（hits）；hits/hit 只接受本次输入固定的观察组' },
         subjectKind: { type: 'string', enum: ['security', 'group'], description: 'hit 的主体种类' },
         subjectId: { type: 'string', description: 'hit 的主体身份（证券或组 id）' },
+        contextRef: {
+          type: 'string',
+          description: '本步采用的页面引用 id：hits/hit 用它读取监控提示固定的评估日与结果；多条引用时必填',
+        },
         ruleKeys: { type: 'array', items: { type: 'string' }, description: 'run 只评估这些规则' },
         params: { type: 'object', description: 'rule.update 的新参数（与当前版本合并）' },
         scope: {

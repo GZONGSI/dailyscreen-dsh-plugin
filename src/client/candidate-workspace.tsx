@@ -62,6 +62,16 @@ export interface CandidateWorkspaceProps {
   refreshToken?: number
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
+  /**
+   * 外部入口（例如监控提示「打开候选」）的只读定位证券。
+   *
+   * 按 `candidate.detail` 加载临时详情，不写 `candidate.view` 游标；只有用户点
+   * 「从这里继续归类」才保存位置。配合递增的 `openNonce` 使用：同一只证券再次
+   * 打开（失败重试）也会重新加载。
+   */
+  openSecurityId?: string
+  /** 外部只读定位的序号；每次显式打开都递增。 */
+  openNonce?: number
   onGoImport: () => void
   /** 从当前候选的个股详情进入周期复盘；缺省不显示入口。 */
   onOpenMonitoringReview?: (input: { securityId: string }) => void
@@ -176,6 +186,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const listScroll = React.useRef(0)
   const previewRef = React.useRef<CandidateDetail | null>(null)
   const previewSeq = React.useRef(0)
+  /** 外部只读定位已应用过的 `nonce|securityId`；重复渲染不重复读取。 */
+  const openSeen = React.useRef<string | null>(null)
 
   const applyPreview = React.useCallback((next: CandidateDetail | null) => {
     previewRef.current = next
@@ -866,6 +878,28 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (token === previewSeq.current) setPreviewLoading(false)
     }
   }
+
+  /**
+   * 外部只读定位（监控提示「打开候选」）：按 `candidate.detail` 打开临时详情，
+   * 不写 `candidate.view`。先置 `settleRef`，让队列回读不会顺便恢复业务游标；
+   * 只有用户点「从这里继续归类」才走 `selectCandidate` 保存位置。
+   */
+  React.useEffect(() => {
+    if (!props.active) return
+    const securityId = props.openSecurityId?.trim() ?? ''
+    if (securityId === '') return
+    const identity = `${props.openNonce ?? 0}|${securityId}`
+    if (openSeen.current === identity) return
+    openSeen.current = identity
+    // 只读定位不推进游标：挡住 load() 里“没有当前位置就写 candidate.view”的恢复。
+    settleRef.current = true
+    revealDetail()
+    if (openCandidateIntent(queueRef.current?.current?.candidateId ?? null, securityId) === 'current') {
+      clearPreview()
+      return
+    }
+    void openPreview(securityId)
+  }, [props.active, props.openSecurityId, props.openNonce, revealDetail, clearPreview])
 
   const changeMode = (next: ViewMode): void => {
     if (next === 'card') {

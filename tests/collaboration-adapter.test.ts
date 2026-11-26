@@ -249,6 +249,35 @@ function fakePageReference(refId = CONTEXT_REF, sessionId = 'session-1'): PageRe
   }
 }
 
+/** 监控提示引用：固定评估日与命中的评估结果 ID，Host 据此读回旧结果。 */
+function monitoringPageReference(
+  refId = CONTEXT_REF,
+  options: {
+    object?: PageReference['object']
+    conditions?: Partial<PageReference['conditions']>
+    monitoring?: { targetDate: string; ruleKeys: string[]; evaluationIds: string[] }
+  } = {},
+): PageReference {
+  const monitoring = options.monitoring ?? {
+    targetDate: '2026-09-30',
+    ruleKeys: ['R1'],
+    evaluationIds: ['moneval-1', 'moneval-2'],
+  }
+  return {
+    refId,
+    sessionId: 'session-1',
+    object: options.object ?? { kind: 'security', id: '600000.SH', code: '600000', name: '贵州茅台' },
+    conditions: {
+      source: 'monitoring-hits',
+      filters: { monitoring },
+      groupId: null,
+      ...options.conditions,
+    },
+    label: '贵州茅台 · 监控 2026-09-30',
+    fixedAt: '2026-11-26T00:00:00.000Z',
+  }
+}
+
 function referenceBinding(reference: PageReference, nativeMessageId = 'message-ref'): PageReferenceBinding {
   return {
     contextRef: reference.refId,
@@ -273,15 +302,18 @@ function referenceMessage(id: string, refs: string[], extra = ''): Record<string
 function makeRefCore(options: {
   bindGate?: Promise<void>
   bindFailure?: Error
+  /** 按 refId 生成引用对象；缺省用固定个股引用夹具。 */
+  reference?: (refId: string) => PageReference
 } = {}): Partial<CoreHandlers> {
   const bound = new Map<string, PageReference[]>()
+  const referenceOf = options.reference ?? ((refId: string) => fakePageReference(refId))
   return {
     execute: async (input) => {
       if (input.command.name === 'collaboration.reference.bind') {
         if (options.bindGate !== undefined) await options.bindGate
         if (options.bindFailure !== undefined) throw options.bindFailure
         const payload = input.command.input as { nativeMessageId: string; contextRefs: string[] }
-        const references = payload.contextRefs.map((refId) => fakePageReference(refId))
+        const references = payload.contextRefs.map((refId) => referenceOf(refId))
         bound.set(payload.nativeMessageId, references)
         return {
           requestId: input.requestId,
@@ -302,7 +334,7 @@ function makeRefCore(options: {
       return {
         sessionId: payload.sessionId ?? null,
         nativeMessageId: payload.nativeMessageId ?? null,
-        reference: payload.refId === undefined ? null : fakePageReference(payload.refId),
+        reference: payload.refId === undefined ? null : referenceOf(payload.refId),
         bindings: selected.map((reference) => referenceBinding(reference, payload.nativeMessageId)),
       }
     },
@@ -1189,10 +1221,19 @@ test('dailyscreen_monitor 的 hits/hit 只读固定输入证券范围，规则�
       }
       return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { nextStep: 'ok' } }
     },
-    read: async (kind) => {
+    read: async (kind, input) => {
       if (kind === 'collaboration.input') return { input: fakeInput() }
       if (kind === 'collaboration.session') return { session: fakeSession() }
-      if (kind === 'monitoring.hits') return hitsView
+      if (kind === 'monitoring.hits') {
+        // 模拟新 Core：分页前按固定范围过滤（证券 ∪ 观察组），total/totals 由 Core 计算。
+        const securityIds = Array.isArray(input?.securityIds) ? input.securityIds : []
+        const groupIds = Array.isArray(input?.groupIds) ? input.groupIds : []
+        const hits = hitsView.hits.filter((row) =>
+          securityIds.includes(row.securityId ?? '')
+          || (row.groupId !== null && groupIds.includes(row.groupId)),
+        )
+        return { ...hitsView, hits, total: hits.length }
+      }
       if (kind === 'monitoring.hit') return { targetDate: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH', name: '贵州茅台' }
       if (kind === 'monitoring.status') return { latestEvaluatedDate: '2026-09-30' }
       if (kind === 'monitoring.rules') return { rules: [], nextStep: '' }
@@ -1206,15 +1247,21 @@ test('dailyscreen_monitor 的 hits/hit 只读固定输入证券范围，规则�
   const out = await monitor.execute({ action: 'hits' }, { callId: 'mon-hits', agent }) as {
     hits: Array<{ securityId: string }>
     total: number
-    scope: { securityIds: string[] }
+    scope: { securityIds: string[]; groupIds: string[] }
     totals: { rules: unknown[] }
     nextStep: string
   }
   assert.deepEqual(out.hits.map((hit) => hit.securityId), ['600000.SH'], '范围外证券的命中不下发')
-  assert.equal(out.total, 1)
-  assert.deepEqual(out.scope.securityIds, ['600000.SH'])
-  assert.deepEqual(out.totals.rules, [], '全天逐规则覆盖不随范围过滤后的命中返回')
+  assert.equal(out.total, 1, '总数直接用 Core 过滤后的结果')
+  assert.deepEqual(out.scope, { securityIds: ['600000.SH'], groupIds: [] })
+  assert.equal(out.totals.rules.length, 1, '逐规则统计直接用 Core 返回，不在 Host 重算')
   assert.match(out.nextStep, /固定范围内/)
+  const hitsRead = calls.find((call) => call.kind === 'monitoring.hits')
+  assert.deepEqual(
+    { securityIds: hitsRead?.input?.securityIds, groupIds: hitsRead?.input?.groupIds },
+    { securityIds: ['600000.SH'], groupIds: [] },
+    '固定范围在 Core 分页前过滤，Host 不再后置过滤',
+  )
 
   const filteredOut = await monitor.execute(
     { action: 'hits', securityId: '000001.SZ' },
@@ -1253,7 +1300,66 @@ test('dailyscreen_monitor 的 hits/hit 只读固定输入证券范围，规则�
   )
 })
 
-test('无证券的监控规则委派只能读规则/状态，hits 为空且不读取全天命中', async () => {
+test('观察组委派把 groupIds 与固定成员一起交给 Core 过滤，仍校验显式筛选', async () => {
+  const scope: CollaborationScope = {
+    kind: 'observation-group',
+    label: '观察组 银行组',
+    securities: [{ securityId: '600000.SH', code: '600000', name: '贵州茅台' }],
+    filters: null,
+    groupId: 'group-a',
+  }
+  const input: CollaborationInput = { ...fakeInput(), scope }
+  const { ctx, calls } = makeAdapter({
+    execute: async (raw) => {
+      if (raw.command.name === 'collaboration.input.bind') {
+        return { requestId: raw.requestId, status: 'committed', receipt: fakeReceipt(raw.requestId), result: { input } }
+      }
+      return { requestId: raw.requestId, status: 'committed', receipt: fakeReceipt(raw.requestId), result: { nextStep: 'ok' } }
+    },
+    read: async (kind, payload) => {
+      if (kind === 'collaboration.input') return { input }
+      if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'monitoring.hits') {
+        const groupIds = Array.isArray(payload?.groupIds) ? payload.groupIds : []
+        const rows = groupIds.includes('group-a')
+          ? [{ subjectKind: 'group', subjectId: 'group-a', groupId: 'group-a', name: '银行组' }]
+          : []
+        return {
+          date: '2026-09-30',
+          dates: ['2026-09-30'],
+          hits: rows,
+          total: rows.length,
+          offset: 0,
+          limit: 50,
+          totals: { subjects: rows.length, rules: [] },
+          emptyReason: null,
+          nextStep: '',
+        }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithDelegation(ctx, agent)
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+
+  const out = await monitor.execute({ action: 'hits' }, { callId: 'mon-group-hits', agent }) as {
+    total: number
+    scope: { securityIds: string[]; groupIds: string[] }
+  }
+  assert.equal(out.total, 1)
+  assert.deepEqual(out.scope, { securityIds: ['600000.SH'], groupIds: ['group-a'] })
+  const hitsRead = calls.find((call) => call.kind === 'monitoring.hits')
+  assert.deepEqual(hitsRead?.input?.groupIds, ['group-a'], '观察组作为 groupIds 交给 Core，不靠 Host 后置过滤')
+
+  const foreignGroup = await monitor.execute(
+    { action: 'hits', groupId: 'group-b' },
+    { callId: 'mon-group-foreign', agent },
+  ) as { error: { code: string } }
+  assert.equal(foreignGroup.error.code, 'out-of-scope')
+})
+
+test('无证券的监控规则委派：hits 为空且不读取全天命中（规则/状态全局可读）', async () => {
   const monitoringScope: CollaborationScope = {
     kind: 'monitoring',
     label: '监控规则',
@@ -1304,6 +1410,169 @@ test('无证券的监控规则委派只能读规则/状态，hits 为空且不�
     { callId: 'mon-plain-hit', agent },
   ) as { error: { code: string } }
   assert.equal(denied.error.code, 'out-of-scope')
+})
+
+test('仅页面引用也能读监控固定结果：status/rules 无需委派，hit/hits 用引用评估条件', async () => {
+  const contextCore = makeRefCore({ reference: (refId) => monitoringPageReference(refId) })
+  const contextRead = contextCore.read!
+  const { ctx, calls } = makeAdapter({
+    execute: contextCore.execute,
+    read: async (kind, input) => {
+      if (kind === 'collaboration.context') return await contextRead(kind, input)
+      if (kind === 'monitoring.status') return { latestEvaluatedDate: '2026-09-30', rules: [] }
+      if (kind === 'monitoring.rules') return { rules: [{ ruleKey: 'R1' }], nextStep: '读到了规则' }
+      if (kind === 'monitoring.hit') {
+        return {
+          targetDate: '2026-09-30',
+          subjectKind: 'security',
+          subjectId: '600000.SH',
+          name: '贵州茅台',
+          fixed: true,
+          evidence: [{ resultId: 'monresult-1', evaluationId: 'moneval-1', ruleKey: 'R1' }],
+        }
+      }
+      if (kind === 'monitoring.hits') {
+        const evaluationIds = Array.isArray(input?.evaluationIds) ? input.evaluationIds as string[] : []
+        const matched = evaluationIds.includes('moneval-1')
+        return {
+          date: '2026-09-30',
+          dates: ['2026-09-30'],
+          hits: matched ? [{ securityId: '600000.SH', name: '贵州茅台' }] : [],
+          total: matched ? 1 : 0,
+          offset: 0,
+          limit: 50,
+          totals: {
+            subjects: matched ? 1 : 0,
+            rules: [{ ruleKey: 'R1', ruleVersion: 1, evaluated: 1, matched: 1, insufficient: 0, unknown: 0 }],
+          },
+          emptyReason: null,
+          nextStep: '按固定结果读回',
+        }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithReference(ctx, agent, 'message-monitor-ref', [CONTEXT_REF])
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+
+  // status/rules 是全局只读事实：没有页面引用、也没有交付输入的会话也能读。
+  const stranger = fakeAgent('session-no-input')
+  const status = await monitor.execute(
+    { action: 'status' },
+    { callId: 'mon-status-ref', agent: stranger },
+  ) as Record<string, unknown>
+  assert.equal(status.latestEvaluatedDate, '2026-09-30')
+  assert.equal(calls.some((call) => call.kind === 'monitoring.status'), true)
+  const rules = await monitor.execute(
+    { action: 'rules' },
+    { callId: 'mon-rules-ref', agent: stranger },
+  ) as { rules: unknown[] }
+  assert.equal(rules.rules.length, 1)
+
+  const hit = await monitor.execute(
+    { action: 'hit' },
+    { callId: 'mon-hit-ref', agent },
+  ) as Record<string, unknown>
+  assert.equal(hit.fixed, true, '固定读回保留 Core 的 fixed')
+  assert.equal(hit.contextRef, CONTEXT_REF)
+  const hitCall = calls.find((call) => call.kind === 'monitoring.hit')
+  assert.deepEqual(hitCall?.input, {
+    date: '2026-09-30',
+    subjectKind: 'security',
+    subjectId: '600000.SH',
+    evaluationIds: ['moneval-1', 'moneval-2'],
+  })
+
+  const mismatch = await monitor.execute(
+    { action: 'hit', date: '2026-09-29' },
+    { callId: 'mon-hit-date', agent },
+  ) as { error: { code: string } }
+  assert.equal(mismatch.error.code, 'invalid-input', '显式日期必须与引用固定的评估日一致')
+
+  const hits = await monitor.execute(
+    { action: 'hits' },
+    { callId: 'mon-hits-ref', agent },
+  ) as Record<string, unknown>
+  assert.equal(hits.total, 1)
+  assert.equal(hits.fixed, true)
+  const hitsCall = [...calls].reverse().find((call) => call.kind === 'monitoring.hits')
+  assert.deepEqual(hitsCall?.input, {
+    date: '2026-09-30',
+    evaluationIds: ['moneval-1', 'moneval-2'],
+    securityIds: ['600000.SH'],
+    groupIds: [],
+    limit: 50,
+  })
+
+  // 规则调整与按需运行仍要求本次输入被单独授予监控范围。
+  const runDenied = await monitor.execute(
+    { action: 'run' },
+    { callId: 'mon-run-denied', agent: stranger },
+  ) as { error: { code: string } }
+  assert.equal(runDenied.error.code, 'input-missing')
+  const ruleDenied = await monitor.execute(
+    { action: 'rule.update', ruleKey: 'R1', expectedVersion: 1 },
+    { callId: 'mon-rule-denied', agent: stranger },
+  ) as { error: { code: string } }
+  assert.equal(ruleDenied.error.code, 'input-missing')
+  assert.equal(calls.some((call) => call.command?.name === 'monitoring.rule.update'), false)
+})
+
+test('多条引用未指定 contextRef 时要求选择；组引用按 groupIds 读提示', async () => {
+  const contextCore = makeRefCore({
+    reference: (refId) => refId === CONTEXT_REF_2
+      ? monitoringPageReference(refId, {
+          object: { kind: 'observation-group', id: 'group-a', code: null, name: '银行组' },
+          conditions: { groupId: 'group-a' },
+        })
+      : monitoringPageReference(refId),
+  })
+  const contextRead = contextCore.read!
+  const { ctx, calls } = makeAdapter({
+    execute: contextCore.execute,
+    read: async (kind, input) => {
+      if (kind === 'collaboration.context') return await contextRead(kind, input)
+      if (kind === 'monitoring.hits') {
+        return {
+          date: '2026-09-30',
+          dates: ['2026-09-30'],
+          hits: [{ subjectKind: 'group', subjectId: 'group-a', groupId: 'group-a', name: '银行组' }],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          totals: { subjects: 1, rules: [] },
+          emptyReason: null,
+          nextStep: '',
+        }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  await enterWithReference(ctx, agent, 'message-multi-monitor', [CONTEXT_REF, CONTEXT_REF_2])
+  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
+
+  const ambiguous = await monitor.execute(
+    { action: 'hits' },
+    { callId: 'mon-hits-multi', agent },
+  ) as { error: { code: string; message: string } }
+  assert.equal(ambiguous.error.code, 'invalid-input')
+  assert.match(ambiguous.error.message, /多条引用/)
+
+  const picked = await monitor.execute(
+    { action: 'hits', contextRef: CONTEXT_REF_2 },
+    { callId: 'mon-hits-group', agent },
+  ) as { total: number }
+  assert.equal(picked.total, 1)
+  const call = calls.find((entry) => entry.kind === 'monitoring.hits')
+  assert.deepEqual(call?.input, {
+    date: '2026-09-30',
+    evaluationIds: ['moneval-1', 'moneval-2'],
+    securityIds: [],
+    groupIds: ['group-a'],
+    limit: 50,
+  })
 })
 
 test('回执读取需要固定输入依据：无输入、跨会话、同会话另一输入都被拒绝', async () => {

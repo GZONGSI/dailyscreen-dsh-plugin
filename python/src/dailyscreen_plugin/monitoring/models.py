@@ -88,6 +88,13 @@ HITS_PAGE = 50
 MAX_HITS_PAGE = 200
 REVIEWS_PAGE = 20
 MAX_REVIEWS_PAGE = 100
+#: 提示读取可按固定范围收窄：Host 在分页之前把委派范围交给 Core，避免先分页
+#: 后过滤漏报。评估 ID 只用于按固定结果回读，允许包含已 superseded 的评估。
+MAX_HITS_SECURITY_IDS = 1000
+MAX_HITS_GROUP_IDS = 200
+MAX_HITS_EVALUATION_IDS = 500
+#: `monitoring.dates` 一次最多返回多少个已发布评估日；默认全部（上限内）。
+MAX_MONITOR_DATES = 400
 
 #: 一次启动/行情变化检查最多补评估的交易日数；更早的历史由按需评估补齐。
 MAX_PENDING_DAYS = 5
@@ -318,6 +325,28 @@ def normalize_result_ids(raw: object) -> list[str]:
             ids.append(text)
     if len(ids) > MAX_REVIEW_RESULTS:
         raise invalid(f"resultIds 一次最多 {MAX_REVIEW_RESULTS} 项")
+    return ids
+
+
+def normalize_id_list(raw: object, label: str, maximum: int) -> list[str]:
+    """固定身份数组：去重、最多 `maximum` 项；缺省表示不按这一维过滤。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise invalid(f"{label} 必须是字符串数组")
+    if len(raw) > maximum:
+        raise invalid(f"{label} 一次最多 {maximum} 项")
+    ids: list[str] = []
+    for position, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise invalid(f"{label}[{position}] 必须是字符串")
+        text = item.strip()
+        if not text:
+            raise invalid(f"{label}[{position}] 不能为空")
+        if len(text) > 64:
+            raise invalid(f"{label}[{position}] 过长")
+        if text not in ids:
+            ids.append(text)
     return ids
 
 

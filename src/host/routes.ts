@@ -39,6 +39,8 @@ const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
 const MONITORING_STATUS_PATH = `${API_PREFIX}/monitoring/status`
+const MONITORING_SIGNAL_PATH = `${API_PREFIX}/monitoring/signal`
+const MONITORING_DATES_PATH = `${API_PREFIX}/monitoring/dates`
 const MONITORING_HITS_PATH = `${API_PREFIX}/monitoring/hits`
 const MONITORING_HIT_PATH = `${API_PREFIX}/monitoring/hit`
 const MONITORING_RULES_PATH = `${API_PREFIX}/monitoring/rules`
@@ -414,6 +416,22 @@ async function dispatch(
   if (path === MONITORING_STATUS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
     writeJson(res, 200, await runtime.read('monitoring.status'))
+    return
+  }
+
+  if (path === MONITORING_SIGNAL_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, await runtime.read('monitoring.signal'))
+    return
+  }
+
+  if (path === MONITORING_DATES_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const start = queryDate(url, 'start')
+    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+    const end = queryDate(url, 'end')
+    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    writeJson(res, 200, await runtime.read('monitoring.dates', { start, end }))
     return
   }
 

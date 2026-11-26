@@ -43,6 +43,15 @@ def signature(conn: sqlite3.Connection) -> str:
     return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}"
 
 
+def latest_trade_date(conn: sqlite3.Connection) -> str | None:
+    """已提交行情的最新日期（各证券 `latest_date` 的最大值）。
+
+    监控用它确定最近评估交易日；行情表查询留在 Market 内部，调用方不直接读表。
+    """
+    row = conn.execute("select max(latest_date) as latest from market_series").fetchone()
+    return None if row is None or row["latest"] is None else str(row["latest"])
+
+
 def imported_ids_for_batches(conn: sqlite3.Connection, batch_ids: list[str]) -> list[str]:
     """本次发布真正新增的证券身份；用于发布后立即后台补取行情。"""
     wanted = [batch_id for batch_id in dict.fromkeys(batch_ids) if batch_id]

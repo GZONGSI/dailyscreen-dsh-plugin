@@ -34,8 +34,8 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 只返回本次范围内的结果。 |
-| 监控状态与规则 | `dailyscreen_monitor` `action: "status"` / `"rules"` | 最近评估交易日、运行状态与规则版本；调整规则需要本条输入固定 `monitoring` 范围。 |
-| 监控提示与依据 | `action: "hits"` / `"hit"`，可带 `date`、`ruleKey`、`securityId`、`groupId`、`subjectKind`/`subjectId` | 默认最近已评估交易日；同股同日多条规则合并；提示读取只返回本条输入固定的证券或观察组，`viewedAt`/`isNew` 区分已浏览。 |
+| 监控状态与规则 | `dailyscreen_monitor` `action: "status"` / `"rules"` | 最近评估交易日、运行状态与规则版本；全局只读，不要求委派；调整规则需要本条输入固定 `monitoring` 范围。 |
+| 监控提示与依据 | `action: "hits"` / `"hit"`，可带 `contextRef` | 仅附监控页面引用时，按引用固定的评估日与结果 ID 读回当时依据（补数后仍读旧值）；有委派时只返回本次输入固定的证券或观察组。`viewedAt`/`isNew`/`newRuleKeys` 区分已浏览、未读与新增原因/方向。 |
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
 `revision` 是写入的乐观版本。看不到它就不要提交写入。
@@ -70,7 +70,7 @@ description: 在已委派的 DailyScreen 会话里处理证券候选、观察与
 - **观察** `dailyscreen_decide`：`action` 取 `observe`（加入或保留观察）、`skip`（跳过本次归类）、`leave`（移出所选组）。`groupIds` 必填，`expectedGroups` 带上读到的组版本。
 - **笔记** `dailyscreen_note`：`action` 取 `create` / `update` / `delete`；`create` 只需 `securityId` 与 `body`，`update` / `delete` 需要 `noteId` 与 `expectedRevision`。
 - **组内星标** `dailyscreen_decide`：`action: "star"`，带 `groupId`、`securityId`、目标 `starred`、可选 `reason` 与读到的组版本 `expectedRevision`。只能改已存在的观察关系；本次委派必须覆盖目标组（只给了证券、没给该组的委派会被拒绝），回执含前后星标与理由。
-- **监控规则** `dailyscreen_monitor`：`action: "rule.update"`，带 `ruleKey`、`expectedVersion` 与可选 `enabled`/`params`/`scope`/`note`；只有本条输入固定 `monitoring`（规则管理）范围时才能提交（否则 `out-of-scope`），`scope` 用于调整 R6 的观察组范围。已发布结果与已留存复盘不会被版本调整改写；`action: "run"` 只是按需评估到期交易日，不调整规则。
+- **监控规则** `dailyscreen_monitor`：`action: "rule.update"`，带 `ruleKey`、`expectedVersion` 与可选 `enabled`/`params`/`scope`/`note`；只有本条输入固定 `monitoring`（规则管理）范围时才能提交（否则 `out-of-scope`），`scope` 用于调整 R6 的观察组范围。已发布结果与已留存复盘不会被版本调整改写；`action: "run"` 只受理到期评估并返回 `runId`，完成前继续读 `action: "status"` 或原 `requestId` 回执，不要把 `accepted` 当成已发布。
 
 不要在一次调用里混装不同对象的意图；宁可分几次调用，让每个回执都能对上。
 

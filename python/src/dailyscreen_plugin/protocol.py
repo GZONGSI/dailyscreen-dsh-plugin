@@ -49,6 +49,8 @@ READ_KINDS = (
     "monitoring.rules",
     "monitoring.reviews",
     "monitoring.review",
+    "monitoring.signal",
+    "monitoring.dates",
 )
 COMMANDS = (
     "smoke.echo",

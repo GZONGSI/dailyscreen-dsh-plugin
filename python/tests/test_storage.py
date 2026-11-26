@@ -413,7 +413,45 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
         with storage.transaction() as conn:
             conn.execute("UPDATE schema_meta SET version = 17")
-        # v18 的两个星标列已经存在：回退版本号重放只跳过这两条 ALTER。
+        # v18 的两个星标列与 v19 的证据摘要列已经存在：回退版本号重放只跳过这些 ALTER。
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+
+    def test_v19_adds_hit_view_evidence_digest_and_keeps_viewed_rows(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            # 回到 v18 的真实表形：没有 evidence_digest，已有浏览记录必须保留。
+            conn.execute("DROP TABLE monitor_hit_views")
+            conn.execute(
+                """
+                CREATE TABLE monitor_hit_views (
+                  target_date  TEXT NOT NULL,
+                  subject_kind TEXT NOT NULL,
+                  subject_id   TEXT NOT NULL,
+                  actor_id     TEXT NOT NULL DEFAULT '',
+                  viewed_at    TEXT NOT NULL,
+                  PRIMARY KEY (target_date, subject_kind, subject_id)
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO monitor_hit_views"
+                " (target_date, subject_kind, subject_id, actor_id, viewed_at)"
+                " VALUES ('2026-11-13', 'security', '000001.SZ', 'web-panel',"
+                " '2026-11-13T10:00:00.000Z')"
+            )
+            conn.execute("UPDATE schema_meta SET version = 18")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        columns = {
+            row[1] for row in storage.connection.execute("PRAGMA table_info(monitor_hit_views)")
+        }
+        self.assertIn("evidence_digest", columns)
+        row = storage.connection.execute(
+            "SELECT viewed_at, evidence_digest FROM monitor_hit_views"
+            " WHERE target_date = '2026-11-13'"
+        ).fetchone()
+        self.assertEqual(row["viewed_at"], "2026-11-13T10:00:00.000Z")
+        self.assertIsNone(row["evidence_digest"])
+        # 再迁移一次不做任何改动。
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
 
     def test_migration_does_not_swallow_other_duplicate_columns(self) -> None:

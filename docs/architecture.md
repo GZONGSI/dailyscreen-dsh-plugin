@@ -165,7 +165,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
-| 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询、已浏览标记与周期复盘留存（按显式结果 ID 固定）；读取 `monitoring.status/hits/hit/rules/reviews/review`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
+| 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后由后台线程执行，worker 请求循环不被长评估占用。读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
 | 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
 
 ### 所有调用者共用的规则

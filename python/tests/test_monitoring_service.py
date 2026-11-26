@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 from datetime import date, datetime, timedelta
@@ -24,7 +26,6 @@ from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.market.models import Bar  # noqa: E402
 from dailyscreen_plugin.monitoring import models as monitoring_models  # noqa: E402
 from dailyscreen_plugin.monitoring import rules  # noqa: E402
-from dailyscreen_plugin.monitoring import store as monitoring_store  # noqa: E402
 from dailyscreen_plugin.securities import Security, SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.timekit import BEIJING  # noqa: E402
 from test_classification_service import beijing, stage  # noqa: E402
@@ -82,14 +83,22 @@ def make_closes() -> dict[str, list[float]]:
     return closes
 
 
-def build_fixture(path: Path, closes: dict[str, list[float]]) -> None:
+def build_fixture(
+    path: Path,
+    closes: dict[str, list[float]],
+    *,
+    volumes: dict[str, dict[int, float]] | None = None,
+) -> None:
+    overrides = volumes or {}
     series = {}
     for security_id, values in closes.items():
         rows = []
         for position, day in enumerate(DAYS):
             close = values[position]
             volume = 1000.0
-            if security_id == "600519.SH" and position == len(DAYS) - 1:
+            if position in overrides.get(security_id, {}):
+                volume = overrides[security_id][position]
+            elif security_id == "600519.SH" and position == len(DAYS) - 1:
                 volume = 3000.0
             if security_id == "002594.SZ" and position == len(DAYS) - 1:
                 volume = 2500.0
@@ -124,12 +133,54 @@ def build_fixture(path: Path, closes: dict[str, list[float]]) -> None:
     path.write_text(__import__("json").dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
+def seed_calendar(core: Core) -> None:
+    """把样本给出的完整月份写入本地日历，模拟长期运行已累积的交易日历。
+
+    Market 正常只补上一个和当前月；监控规则按日历核对 R1/R9 的长窗口，测试
+    需要样本里已经给出的更早月份，否则窗口只能判数据不足。
+    """
+    stamp = "2026-09-01T00:00:00.000Z"
+    with core.storage.transaction() as conn:
+        for month in range(1, 12):
+            key = f"2026-{month:02d}"
+            conn.execute(
+                "INSERT OR REPLACE INTO market_calendar_months"
+                " (month, source, status, message, updated_at) VALUES (?, ?, 'ok', ?, ?)",
+                (key, "fixture.market", "测试预置完整月份", stamp),
+            )
+            for item in month_payload(2026, month)["data"]:
+                if item["jybz"] != "1":
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO market_calendar_days"
+                    " (trade_date, month, source, updated_at) VALUES (?, ?, ?, ?)",
+                    (item["jyrq"], key, "fixture.market", stamp),
+                )
+
+
 class Clock:
     def __init__(self, value: datetime) -> None:
         self.value = value
 
     def __call__(self) -> datetime:
         return self.value
+
+
+#: 宽范围样本：65 只证券都在目标日创 20 日新高，用于验证「过滤先于分页」。
+WIDE_CODES = [f"10{index:04d}" for index in range(1, 66)]
+WIDE_SECURITIES = [
+    Security(f"{code}.SZ", code, "SZ", "main", f"宽样本{code}") for code in WIDE_CODES
+]
+WIDE_CATALOG = SecurityCatalog(WIDE_SECURITIES)
+
+
+def make_wide_closes() -> dict[str, list[float]]:
+    closes: dict[str, list[float]] = {}
+    for code in WIDE_CODES:
+        values = linear(10.0, 0.01)
+        values[-1] = 13.0
+        closes[f"{code}.SZ"] = values
+    return closes
 
 
 class MonitoringTestBase(unittest.TestCase):
@@ -149,6 +200,7 @@ class MonitoringTestBase(unittest.TestCase):
             market_run_inline=True,
             monitoring_auto=False,
         )
+        seed_calendar(self.core)
         self.addCleanup(self._close)
 
     def _close(self) -> None:
@@ -238,10 +290,39 @@ class MonitoringTestBase(unittest.TestCase):
             self.assertEqual(run["status"], "success", run.get("message"))
 
     def run_monitor(self, rule_keys: list[str] | None = None, target: str = TARGET) -> dict:
+        accepted = self.run_monitor_accepted(rule_keys, target)
+        self.assertEqual(accepted["status"], "accepted", accepted)
+        return self.wait_run(accepted)
+
+    def run_monitor_accepted(
+        self, rule_keys: list[str] | None = None, target: str = TARGET
+    ) -> dict:
         payload: dict = {"targetDate": target}
         if rule_keys is not None:
             payload["ruleKeys"] = rule_keys
         return self.command("monitoring.run", payload)
+
+    def wait_run(self, accepted: dict, timeout: float = 10.0) -> dict:
+        """等后台线程结算本轮并写入回执，再返回原有运行结果结构。
+
+        异步受理不写回执；回执由后台线程在 finish_run 同一事务提交，因此
+        「回执可读」就是完成信号。超时时带上运行状态，便于区分排队/失败。
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                stored = self.core.receipt(accepted["requestId"])["result"]
+                self.assertNotEqual(stored.get("status"), "accepted", stored)
+                return stored
+            except CoreError as error:
+                if error.code != protocol.ERR_RECEIPT_NOT_FOUND:
+                    raise
+            if time.monotonic() >= deadline:
+                self.fail(
+                    f"监控运行未在超时内完成：accepted={accepted} "
+                    f"status={self.core.read('monitoring.status')}"
+                )
+            time.sleep(0.005)
 
     def hits(self, **payload) -> dict:
         return self.core.read("monitoring.hits", {"date": TARGET, **payload})
@@ -585,29 +666,144 @@ class ReviewResultIdsTest(MonitoringTestBase):
             )
         self.assertEqual(out_of_range.exception.code, protocol.ERR_INVALID_INPUT)
 
+    def test_fixed_evaluation_ids_read_superseded_measurements(self) -> None:
+        self.prepare_r1()
+        first = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        browsed = self.core.read(
+            "monitoring.hit",
+            {"date": TARGET, "subjectKind": "security", "subjectId": "000001.SZ"},
+        )
+        self.assertFalse(browsed["fixed"])
+        browsed_measurements = browsed["evidence"][0]["measurements"]
+
+        # 补数后同日发布新评估：默认读取切换为新发布。
+        corrected = make_closes()
+        corrected["300750.SZ"] = linear(30.0, 0.05)
+        build_fixture(self.fixture, corrected)
+        self.force_refresh(["300750.SZ"])
+        second = self.run_monitor(["R1"])["runs"][0]["evaluations"][0]
+        self.assertNotEqual(second["evaluationId"], first["evaluationId"])
+
+        latest = self.core.read(
+            "monitoring.hit",
+            {"date": TARGET, "subjectKind": "security", "subjectId": "000001.SZ"},
+        )
+        self.assertFalse(latest["fixed"])
+        self.assertEqual(latest["evidence"][0]["evaluationId"], second["evaluationId"])
+
+        # 固定 evaluationIds 读回旧评估的测量值（即使它已被 superseded）。
+        fixed = self.core.read(
+            "monitoring.hit",
+            {
+                "date": TARGET,
+                "subjectKind": "security",
+                "subjectId": "000001.SZ",
+                "evaluationIds": [first["evaluationId"]],
+            },
+        )
+        self.assertTrue(fixed["fixed"])
+        self.assertEqual(fixed["evidence"][0]["evaluationId"], first["evaluationId"])
+        self.assertEqual(fixed["evidence"][0]["measurements"], browsed_measurements)
+        self.assertEqual(fixed["targetDate"], TARGET)
+        self.assertIn("market", fixed)
+        self.assertIn("previous", fixed)
+
+        # hits 同样支持固定评估：旧评估的命中行仍可读回；不给日期时用评估自己的评估日。
+        fixed_hits = self.core.read(
+            "monitoring.hits", {"evaluationIds": [first["evaluationId"]]}
+        )
+        self.assertEqual(fixed_hits["date"], TARGET)
+        self.assertEqual(fixed_hits["total"], 1)
+        self.assertEqual(
+            fixed_hits["hits"][0]["evidence"][0]["evaluationId"], first["evaluationId"]
+        )
+
+        # 不存在的评估 ID 明确报错。
+        with self.assertRaises(CoreError) as missing:
+            self.core.read(
+                "monitoring.hit",
+                {
+                    "date": TARGET,
+                    "subjectKind": "security",
+                    "subjectId": "000001.SZ",
+                    "evaluationIds": ["monev-ffffffffffff"],
+                },
+            )
+        self.assertEqual(missing.exception.code, protocol.ERR_NOT_FOUND)
+
+
+class HistoryDatesTest(MonitoringTestBase):
+    def test_oldest_of_sixty_one_evaluated_dates_stays_readable(self) -> None:
+        self.import_codes(["000001"])
+        self.refresh_market()
+        evaluated = [day.isoformat() for day in DAYS[-61:]]
+        for day in evaluated:
+            self.run_monitor(["R2"], target=day)
+        oldest, newest = evaluated[0], evaluated[-1]
+
+        # 第 61 个已评估交易日不再因不在最近 60 天导航列表里而返回 no-evaluation。
+        hits = self.core.read("monitoring.hits", {"date": oldest, "ruleKey": "R2"})
+        self.assertEqual(hits["date"], oldest)
+        self.assertIsNone(hits["emptyReason"])
+        self.assertGreaterEqual(hits["total"], 1)
+        self.assertEqual(len(hits["dates"]), 60)
+        self.assertNotIn(oldest, hits["dates"])
+        self.assertEqual(hits["dates"][0], newest)
+
+        detail = self.core.read(
+            "monitoring.hit",
+            {"date": oldest, "subjectKind": "security", "subjectId": "000001.SZ"},
+        )
+        self.assertEqual(detail["evidence"][0]["ruleKey"], "R2")
+        self.assertFalse(detail["fixed"])
+
+        # monitoring.dates 覆盖全部已发布评估日（倒序），并可按范围/数量收窄。
+        all_dates = self.core.read("monitoring.dates")
+        self.assertEqual(all_dates["dates"], list(reversed(evaluated)))
+        self.assertFalse(all_dates["truncated"])
+        window = self.core.read(
+            "monitoring.dates", {"start": evaluated[10], "end": evaluated[20]}
+        )
+        self.assertEqual(window["dates"], list(reversed(evaluated[10:21])))
+        self.assertEqual(window["start"], evaluated[10])
+        self.assertEqual(window["end"], evaluated[20])
+        limited = self.core.read("monitoring.dates", {"limit": 5})
+        self.assertEqual(len(limited["dates"]), 5)
+        self.assertTrue(limited["truncated"])
+
 
 class RunReceiptTest(MonitoringTestBase):
     def test_run_receipt_is_committed_with_finish_run(self) -> None:
         self.prepare_r1()
         request_id = "mon-receipt-ok"
-        result = self.command(
-            "monitoring.run",
-            {"targetDate": TARGET, "ruleKeys": ["R1"]},
-            request_id,
-        )
-        stored = self.core.receipt(request_id)["result"]
-        self.assertEqual(stored["runs"][0]["runId"], result["runs"][0]["runId"])
-        self.assertEqual(stored["targetDates"], result["targetDates"])
+        payload = {"targetDate": TARGET, "ruleKeys": ["R1"]}
+        monitor = self.core.monitoring
+        # 先占住运行锁：受理阶段不得先写一份「accepted」回执，真正的回执在结算时写入。
+        monitor._run_lock.acquire()
+        try:
+            accepted = self.command("monitoring.run", payload, request_id)
+            self.assertEqual(accepted["status"], "accepted")
+            self.assertEqual(accepted["targetDates"], [TARGET])
+            self.assertIsNone(self.core.storage.get_receipt(request_id))
+        finally:
+            monitor._run_lock.release()
 
-        # finish_run 失败时回执与结算同事务回滚：不会留下半截回执。
+        result = self.wait_run(accepted)
+        stored = self.core.receipt(request_id)["result"]
+        self.assertEqual(stored["runs"][0]["runId"], accepted["runId"])
+        self.assertEqual(stored["targetDates"], result["targetDates"])
+        self.assertEqual(result["status"], "evaluated")
+
+        # 回执写入失败时 finish_run 与回执同事务回滚：这一轮停在未结算，不会伪造完成。
         with mock.patch.object(
-            monitoring_store, "finish_run", side_effect=RuntimeError("模拟中断")
+            monitor, "_record_conn", side_effect=RuntimeError("模拟中断")
         ):
             with self.assertRaises(RuntimeError):
-                self.command(
-                    "monitoring.run",
-                    {"targetDate": "2026-11-12", "ruleKeys": ["R1"]},
-                    "mon-receipt-fail",
+                monitor._run(
+                    trigger="manual",
+                    target_dates=["2026-11-12"],
+                    rule_keys=["R1"],
+                    receipt=("mon-receipt-fail", "web-panel", "fp"),
                 )
         with self.core.storage.transaction(read_only=True) as conn:
             self.assertIsNone(
@@ -615,7 +811,184 @@ class RunReceiptTest(MonitoringTestBase):
                     "SELECT 1 FROM receipts WHERE request_id = ?", ("mon-receipt-fail",)
                 ).fetchone()
             )
+            row = conn.execute(
+                "SELECT status, finished_at FROM monitor_runs ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNone(row["finished_at"])
         self.assertIsNotNone(self.core.receipt(request_id))
+
+
+class MonitorRunQueueTest(MonitoringTestBase):
+    """异步 run：受理、运行期间读取、同 requestId 重入与关闭收尾。"""
+
+    def test_run_is_accepted_while_worker_keeps_reading(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        entered = threading.Event()
+        release = threading.Event()
+
+        def hold_rule(**kwargs):
+            entered.set()
+            release.wait(5.0)
+            return {
+                "ruleKey": kwargs["rule_key"],
+                "ruleVersion": 1,
+                "targetDate": kwargs["target_date"],
+                "status": "reused",
+                "evaluationId": "",
+                "subjects": 0,
+                "evaluable": 0,
+                "matched": 0,
+                "insufficient": 0,
+                "reason": None,
+            }
+
+        with mock.patch.object(monitor, "_evaluate_rule", side_effect=hold_rule):
+            accepted = self.run_monitor_accepted(["R1"])
+            self.assertEqual(accepted["status"], "accepted")
+            self.assertTrue(entered.wait(5.0), "后台线程没有开始评估")
+            # 运行期间同一条 stdin 循环仍能读状态、列表与发布信号。
+            status = self.core.read("monitoring.status")
+            self.assertEqual(status["running"]["runId"], accepted["runId"])
+            self.assertEqual(status["running"]["trigger"], "manual")
+            self.assertEqual(status["running"]["targetDates"], [TARGET])
+            self.assertTrue(status["running"]["startedAt"])
+            self.assertEqual(status["queued"], 0)
+            empty = self.core.read("monitoring.hits", {"date": TARGET})
+            self.assertEqual(empty["emptyReason"], "no-evaluation")
+            self.assertTrue(self.core.read("monitoring.signal")["publishedSignature"])
+            release.set()
+            result = self.wait_run(accepted)
+        self.assertEqual(result["runs"][0]["runId"], accepted["runId"])
+
+    def test_same_request_id_while_in_flight_returns_same_accepted(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        payload = {"targetDate": TARGET, "ruleKeys": ["R1"]}
+        monitor._run_lock.acquire()
+        try:
+            first = self.command("monitoring.run", payload, "mon-duplicate-run")
+            again = self.command("monitoring.run", payload, "mon-duplicate-run")
+            with self.assertRaises(CoreError) as changed:
+                self.command(
+                    "monitoring.run",
+                    {"targetDate": "2026-11-12", "ruleKeys": ["R1"]},
+                    "mon-duplicate-run",
+                )
+            self.assertEqual(changed.exception.code, protocol.ERR_REQUEST_CONFLICT)
+            # 运行锁被占住时受理仍在队列里：running 为空、queued 如实计数。
+            waiting = self.core.read("monitoring.status")
+            self.assertIsNone(waiting["running"])
+            self.assertEqual(waiting["queued"], 1)
+        finally:
+            monitor._run_lock.release()
+        self.assertEqual(first["status"], "accepted")
+        self.assertEqual(again["status"], "accepted")
+        self.assertEqual(again["runId"], first["runId"])
+        result = self.wait_run(first)
+        self.assertEqual(result["runs"][0]["runId"], first["runId"])
+        # 完成后按原 requestId 重放读回最终结果，不重复跑一轮。
+        replay = self.core.execute(
+            "mon-duplicate-run",
+            "web-panel",
+            {"name": "monitoring.run", "input": payload},
+        )
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"]["status"], result["status"])
+        self.assertEqual(replay["result"]["runs"][0]["runId"], first["runId"])
+
+    def test_run_without_market_data_records_no_data_receipt(self) -> None:
+        result = self.command("monitoring.run", {})
+        self.assertEqual(result["status"], "no-data")
+        self.assertEqual(result["targetDates"], [])
+        stored = self.core.receipt(result["requestId"])["result"]
+        self.assertEqual(stored["status"], "no-data")
+        status = self.core.read("monitoring.status")
+        self.assertIsNone(status["running"])
+        self.assertEqual(status["queued"], 0)
+
+    def test_run_with_nothing_due_records_up_to_date_receipt(self) -> None:
+        self.prepare_r1()
+        for rule_key in monitoring_models.RULE_KEYS:
+            self.command(
+                "monitoring.rule.update",
+                {"ruleKey": rule_key, "expectedVersion": 1, "enabled": False},
+            )
+        result = self.command("monitoring.run", {})
+        self.assertEqual(result["status"], "up-to-date")
+        self.assertEqual(result["targetDates"], [])
+        stored = self.core.receipt(result["requestId"])["result"]
+        self.assertEqual(stored["status"], "up-to-date")
+        status = self.core.read("monitoring.status")
+        self.assertIsNone(status["running"])
+        self.assertEqual(status["queued"], 0)
+
+    def test_close_stops_between_rules_and_returns_quickly(self) -> None:
+        self.prepare_r1()
+        monitor = self.core.monitoring
+        calls: list[str] = []
+
+        def slow_rule(**kwargs):
+            calls.append(kwargs["rule_key"])
+            time.sleep(0.6)
+            return {
+                "ruleKey": kwargs["rule_key"],
+                "ruleVersion": 1,
+                "targetDate": kwargs["target_date"],
+                "status": "reused",
+                "evaluationId": "",
+                "subjects": 0,
+                "evaluable": 0,
+                "matched": 0,
+                "insufficient": 0,
+                "reason": None,
+            }
+
+        with mock.patch.object(monitor, "_evaluate_rule", side_effect=slow_rule):
+            accepted = self.run_monitor_accepted(list(monitoring_models.RULE_KEYS))
+            self.assertEqual(accepted["status"], "accepted")
+            time.sleep(0.05)
+            started = time.perf_counter()
+            self.core.close()
+            elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 2.0, f"关闭被长评估拖住了：{elapsed:.2f}s")
+        # 停止标志在规则之间生效：不会跑完六条规则。
+        self.assertLessEqual(len(calls), 1)
+        self.assertFalse(monitor._queue)
+        self.assertIsNone(monitor._thread)
+
+
+class SignalTest(MonitoringTestBase):
+    def test_signal_tracks_publication_and_rule_version_only(self) -> None:
+        self.prepare_r1()
+        before = self.core.read("monitoring.signal")
+        self.assertIsNone(before["latestEvaluatedDate"])
+        self.assertIsNone(before["latestRunFinishedAt"])
+        self.assertTrue(before["publishedSignature"])
+        self.assertEqual(before["rulesVersion"], 111111)
+        self.assertTrue(before["checkedAt"])
+
+        self.run_monitor(["R1"])
+        published = self.core.read("monitoring.signal")
+        self.assertNotEqual(published["publishedSignature"], before["publishedSignature"])
+        self.assertEqual(published["latestEvaluatedDate"], TARGET)
+        self.assertIsNotNone(published["latestRunFinishedAt"])
+
+        # 同一依据重跑读回已有评估、没有新发布：发布签名保持不变。
+        self.run_monitor(["R1"])
+        reused = self.core.read("monitoring.signal")
+        self.assertEqual(reused["publishedSignature"], published["publishedSignature"])
+        self.assertEqual(reused["latestEvaluatedDate"], TARGET)
+
+        # 规则版本推进后，发布签名随之变化；已发布结果本身不变。
+        self.command(
+            "monitoring.rule.update",
+            {"ruleKey": "R2", "expectedVersion": 1, "params": {"window": 15}},
+        )
+        changed = self.core.read("monitoring.signal")
+        self.assertNotEqual(changed["publishedSignature"], reused["publishedSignature"])
+        self.assertEqual(changed["rulesVersion"], 121111)
+        self.assertEqual(changed["latestEvaluatedDate"], TARGET)
 
 
 class SameDayMergeTest(MonitoringTestBase):
@@ -765,6 +1138,98 @@ class GroupRuleTest(MonitoringTestBase):
         self.assertEqual(evaluation["evaluable"], 0)
         hits = self.hits(ruleKey="R6")
         self.assertEqual(hits["emptyReason"], "insufficient-coverage")
+
+    def test_group_ids_filter_narrows_hits_before_pagination(self) -> None:
+        self.import_codes(["000001", "600519"])
+        self.dismiss("000001.SZ")
+        self.observe("600519.SH")
+        default = self.default_group()
+        other = self.command("observation.group.create", {"name": "第二观察组"})["group"]
+        self.add_membership("000001.SZ", other["groupId"])
+        self.refresh_market()
+        self.command(
+            "monitoring.rule.update",
+            {
+                "ruleKey": "R6",
+                "expectedVersion": 1,
+                "params": {"minCoverage": 1, "upMedianPct": 0.2, "downMedianPct": -0.2},
+            },
+        )
+        self.run_monitor(["R6"])
+        all_hits = self.hits(ruleKey="R6")
+        self.assertEqual(all_hits["total"], 2)
+        narrowed = self.hits(ruleKey="R6", groupIds=[other["groupId"]])
+        self.assertEqual(narrowed["total"], 1)
+        self.assertEqual(narrowed["totals"]["subjects"], 1)
+        self.assertEqual(narrowed["hits"][0]["groupId"], other["groupId"])
+        self.assertEqual(narrowed["hits"][0]["subjectId"], other["groupId"])
+        self.assertNotEqual(default["groupId"], other["groupId"])
+        # 证券委派显式传 groupIds=[]：组提示不在范围内，不会因证券维未过滤而漏出。
+        dropped = self.hits(ruleKey="R6", securityIds=["000001.SZ"], groupIds=[])
+        self.assertEqual(dropped["total"], 0)
+        self.assertEqual(dropped["totals"]["subjects"], 0)
+        self.assertEqual(dropped["emptyReason"], "insufficient-coverage")
+
+
+class WideHitsFilterTest(MonitoringTestBase):
+    """65 只证券的宽范围样本：Host 传入固定范围后，第一页就能取到范围外证券。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.data_dir = root / "data"
+        self.fixture = root / "market-fixture.json"
+        build_fixture(self.fixture, make_wide_closes())
+        self.clock = Clock(beijing("2026-09-01T09:00:00+08:00"))
+        self.core = Core(
+            self.data_dir,
+            clock=self.clock,
+            catalog=WIDE_CATALOG,
+            market_fixture=self.fixture,
+            market_run_inline=True,
+            monitoring_auto=False,
+        )
+        seed_calendar(self.core)
+        self.addCleanup(self._close)
+
+    def test_security_ids_filter_before_pagination(self) -> None:
+        self.import_codes(WIDE_CODES)
+        self.refresh_market()
+        self.run_monitor(["R2"])
+        first_page = self.core.read("monitoring.hits", {"date": TARGET, "ruleKey": "R2"})
+        self.assertEqual(first_page["total"], len(WIDE_CODES))
+        self.assertEqual(len(first_page["hits"]), 50)
+        target_id = "100062.SZ"
+        self.assertNotIn(target_id, [hit["subjectId"] for hit in first_page["hits"]])
+
+        filtered = self.core.read(
+            "monitoring.hits",
+            {"date": TARGET, "ruleKey": "R2", "securityIds": [target_id, target_id]},
+        )
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["totals"]["subjects"], 1)
+        self.assertEqual(filtered["totals"]["rules"][0]["matched"], 1)
+        self.assertEqual([hit["subjectId"] for hit in filtered["hits"]], [target_id])
+        self.assertIsNone(filtered["emptyReason"])
+
+        # 分页在过滤之后：同一范围翻页越界时 total 仍是过滤后的数量。
+        beyond = self.core.read(
+            "monitoring.hits",
+            {"date": TARGET, "ruleKey": "R2", "securityIds": [target_id], "offset": 1},
+        )
+        self.assertEqual(beyond["hits"], [])
+        self.assertEqual(beyond["total"], 1)
+
+        # 范围外的证券：合并、统计与空原因都基于过滤后的集合。
+        missing = self.core.read(
+            "monitoring.hits",
+            {"date": TARGET, "ruleKey": "R2", "securityIds": ["999999.SZ"]},
+        )
+        self.assertEqual(missing["total"], 0)
+        self.assertEqual(missing["totals"]["subjects"], 0)
+        self.assertEqual(missing["totals"]["rules"][0]["evaluated"], 0)
+        self.assertEqual(missing["emptyReason"], "insufficient-coverage")
 
 
 class StarTest(MonitoringTestBase):

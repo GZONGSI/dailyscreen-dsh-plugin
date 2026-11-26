@@ -61,6 +61,7 @@ import {
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import {
+  type MonitorDatesView,
   type MonitorHitDetail,
   type MonitorHitsView,
   type MonitorHitViewResult,
@@ -72,6 +73,7 @@ import {
   type MonitorRuleUpdateResult,
   type MonitorRulesView,
   type MonitorRunResult,
+  type MonitorSignalView,
   type MonitorStatusView,
 } from '../contracts/monitoring.ts'
 import {
@@ -379,6 +381,27 @@ export async function fetchMarketUpdate(
 /** 监控运行态：已评估交易日、规则摘要、最近一轮与待补日期。 */
 export async function fetchMonitoringStatus(): Promise<MonitorStatusView> {
   return readJson<MonitorStatusView>(await request('/monitoring/status'), '/monitoring/status')
+}
+
+/**
+ * 监控发布状态的轻量签名：工作台监控页签可见时轮询它，只有发布签名变化才回读。
+ * 比每次读完整状态/提示便宜，也不需要借用 Market 的行情轮次推断。
+ */
+export async function fetchMonitoringSignal(): Promise<MonitorSignalView> {
+  return readJson<MonitorSignalView>(await request('/monitoring/signal'), '/monitoring/signal')
+}
+
+/**
+ * 指定起止范围内实际已评估的交易日；复盘浏览按它逐日读取。
+ *
+ * 日期过多时 Core 会截断并置 `truncated`，界面据此要求缩小范围，而不是静默漏读。
+ */
+export async function fetchMonitoringDates(start: string, end: string): Promise<MonitorDatesView> {
+  const query = new URLSearchParams({ start, end })
+  return readJson<MonitorDatesView>(
+    await request(`/monitoring/dates?${query.toString()}`),
+    '/monitoring/dates',
+  )
 }
 
 /** 某评估日的合并提示；`date` 缺省时由 Core 取最近一个已评估交易日。 */

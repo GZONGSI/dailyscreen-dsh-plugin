@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 _SCHEMA_V1 = (
     """
@@ -937,13 +937,25 @@ _SCHEMA_V18 = (
     " ON monitor_review_results (evaluation_id)",
 )
 
-#: 回退版本号重放 v18 时只允许忽略这两个已知重复列；其它表的重复列错误必须暴露。
-_V18_DUPLICATE_COLUMNS = frozenset(
-    {
-        "ALTER TABLE observation_memberships ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE observation_memberships ADD COLUMN star_reason TEXT",
-    }
+#: schema 19：提示浏览的证据摘要（工单 03 第二轮评审）。
+#:
+#: 已浏览提示不能只看 `viewed_at`：同一天补数新增原因或方向变化后要重新变新。
+#: 摘要只覆盖规则、方向与 reasons 集合，不含测量值；补数没改变证据时仍算已读。
+#: 迁移只加一列，旧库的已浏览行为 NULL，读取时按「没有保存摘要」处理。
+_SCHEMA_V19 = (
+    "ALTER TABLE monitor_hit_views ADD COLUMN evidence_digest TEXT",
 )
+
+#: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
+_DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
+    18: frozenset(
+        {
+            "ALTER TABLE observation_memberships ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE observation_memberships ADD COLUMN star_reason TEXT",
+        }
+    ),
+    19: frozenset({_SCHEMA_V19[0]}),
+}
 
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
@@ -963,6 +975,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     16: _SCHEMA_V16,
     17: _SCHEMA_V17,
     18: _SCHEMA_V18,
+    19: _SCHEMA_V19,
 }
 
 
@@ -1065,11 +1078,10 @@ class Storage:
                     try:
                         conn.execute(statement)
                     except sqlite3.OperationalError as error:
-                        # 测试与恢复会从新库回退版本号重放迁移；只有 v18 的两个星标列
-                        # 已经存在时可以跳过，其他重复列/表错误照常暴露。
+                        # 测试与恢复会从新库回退版本号重放迁移；只有已知的加列语句
+                        # 在列已存在时可以跳过，其他重复列/表错误照常暴露。
                         if (
-                            target == 18
-                            and statement in _V18_DUPLICATE_COLUMNS
+                            statement in _DUPLICATE_COLUMN_REPLAY.get(target, frozenset())
                             and "duplicate column name" in str(error)
                         ):
                             continue

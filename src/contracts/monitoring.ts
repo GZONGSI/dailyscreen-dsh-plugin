@@ -76,6 +76,15 @@ export interface MonitorHit {
   name: string
   direction: 'up' | 'down' | 'mixed'
   ruleKeys: MonitorRuleKey[]
+  /**
+   * 本次评估相对前一次同规则结果新增的原因/方向（工单 03 第二轮评审）。
+   *
+   * 没有前次结果时算新命中；方向变化或对外的 `reasons` 集合变化时包含该规则。
+   * `isNew` 表示这条提示在当前证据下“需要再看”：从未浏览，或浏览后证据摘要
+   * 发生变化（补数新增原因/方向）；与 `newRuleKeys` 一起用于呈现“新增”。
+   * 旧 Core / 旧留存结果没有该字段时按“没有新增原因”展示。
+   */
+  newRuleKeys?: MonitorRuleKey[]
   viewedAt: string | null
   isNew: boolean
   evidence: MonitorEvidence[]
@@ -125,7 +134,27 @@ export interface MonitorHitDetail extends MonitorHit {
   }
   previous: MonitorPreviousResult[]
   reviewedBy: Array<{ reviewId: string; label: string; createdAt: string }>
+  /**
+   * 按固定 `evaluationIds` 读回时为 true（页面引用只读命中）；普通读取缺省。
+   * 固定读回不改写当前评估结果，只把当时采用的原版依据取出来。
+   */
+  fixed?: boolean
   nextStep: string
+}
+
+/**
+ * `monitoring.status` 里的进行中轮次投影。
+ *
+ * Core 只给跟踪运行所需的身份与日期（不含 `status`；`status` 仍留在 `lastRun`）。
+ */
+export interface MonitorRunProgress {
+  runId: string
+  trigger: string
+  /** 旧 Core 投影可能带；新 Core 的 `running` 不带该字段。 */
+  status?: string
+  phase?: string | null
+  targetDates: string[]
+  startedAt: string
 }
 
 /** `GET /monitoring/status`。 */
@@ -147,10 +176,48 @@ export interface MonitorStatusView {
     finishedAt: string | null
     elapsedMs?: number | null
   } | null
+  /**
+   * 正在进行的评估轮次；`null`/缺省表示没有在跑。
+   * 运行按钮按它和 `lastRun.runId` 轮询 `monitoring.run` 受理后的结果。
+   */
+  running?: MonitorRunProgress | null
+  /** 已受理但还没开始的轮次数；旧 Core 没有该字段时按 0 处理。 */
+  queued?: number
   pendingDates: string[]
   marketSignature: string | null
   checkedAt?: string
   nextStep: string
+}
+
+/**
+ * `GET /monitoring/signal`：监控发布状态的轻量签名（工单 03 第二轮评审）。
+ *
+ * 工作台监控页签可见时按 `publishedSignature` 轮询：只有它变化才回读提示/规则，
+ * 不再依赖 Market 行情签名推断“监控可能发布了”。Core 的签名覆盖已发布评估身份、
+ * 产生发布轮次的结束时刻与规则版本：补数后重跑（只读回旧结果）不变化，发布新结果
+ * 或调整规则才变化。
+ */
+export interface MonitorSignalView {
+  /** 已发布结果的签名；补数、重跑或新规则版本发布后变化。 */
+  publishedSignature: string
+  latestEvaluatedDate: string | null
+  latestRunFinishedAt: string | null
+  /** 六条规则当前版本的组合数字标识（按 R1/R2/R3/R5/R6/R9 拼接；如全为 v1 → 111111）。 */
+  rulesVersion: number
+  checkedAt: string
+}
+
+/**
+ * `GET /monitoring/dates?start=&end=`：指定起止范围内实际已评估的交易日。
+ *
+ * 复盘浏览按它逐日读取，不再用 `status.evaluatedDates`（最近 60 天）近似过滤；
+ * 日期过多或服务器截断时 `truncated` 为 true，界面要求缩小范围。
+ */
+export interface MonitorDatesView {
+  dates: string[]
+  start: string
+  end: string
+  truncated: boolean
 }
 
 /** `monitoring.run` 里一条规则的结果。 */
@@ -167,19 +234,31 @@ export interface MonitorEvaluationSummary {
   reason: string | null
 }
 
-/** `monitoring.run` 的回执结果。 */
+/**
+ * `monitoring.run` 的回执结果。
+ *
+ * 运行改为受理后执行：`status="accepted"` 只表示轮次已登记；之后按原 requestId
+ * 读回执（结算时写入最终结果），或经 `monitoring.status` 跟踪到 `lastRun.runId`
+ * 相同且 `running == null`，才算完成。没有到期交易日时仍可能直接返回
+ * `up-to-date`（此时没有 `runId`）。
+ */
 export interface MonitorRunResult {
   requestId: string
-  status: 'evaluated' | 'up-to-date' | 'no-data' | 'partial'
+  status: 'accepted' | 'evaluated' | 'up-to-date' | 'no-data' | 'partial'
+  /** 已受理的后台运行；与 `status.lastRun.runId` 对照即可知道是否完成。 */
+  runId?: string
   targetDates: string[]
-  runs: Array<{
+  /** 同步完成的旧回执才带逐规则结果；受理回执没有。 */
+  runs?: Array<{
     runId: string
     trigger: string
     status: string
     targetDates: string[]
     evaluations: MonitorEvaluationSummary[]
   }>
-  nextStep: string
+  nextStep?: string
+  /** 无到期交易日等直接结论的说明。 */
+  message?: string
 }
 
 /** `monitoring.rule.update` 的回执结果。 */
@@ -269,6 +348,8 @@ export interface MonitorHitViewResult {
   subjectKind: 'security' | 'group'
   subjectId: string
   viewedAt: string
+  /** 浏览当时保存的证据摘要；之后补数新增原因/方向时与当前摘要不同会再次标新。 */
+  evidenceDigest?: string | null
   nextStep: string
 }
 

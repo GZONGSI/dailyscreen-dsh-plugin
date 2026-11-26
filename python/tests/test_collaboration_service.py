@@ -185,12 +185,12 @@ class CollaborationTestBase(ClassificationTestBase):
 
 
 class SchemaTest(unittest.TestCase):
-    def test_schema_v18_creates_collaboration_research_and_monitoring_tables(self) -> None:
+    def test_schema_v19_creates_collaboration_research_and_monitoring_tables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(Path(tmp) / "data", catalog=CATALOG, monitoring_auto=False)
             try:
-                self.assertEqual(SCHEMA_VERSION, 18)
-                self.assertEqual(core.schema_version, 18)
+                self.assertEqual(SCHEMA_VERSION, 19)
+                self.assertEqual(core.schema_version, 19)
                 tables = {
                     row[0]
                     for row in core.storage.connection.execute(
@@ -263,6 +263,13 @@ class SchemaTest(unittest.TestCase):
                 self.assertIn("human_fingerprint", conflict_columns)
                 self.assertIn("objects_json", conflict_columns)
                 self.assertIn("agent_writes_json", conflict_columns)
+                hit_view_columns = {
+                    row[1]
+                    for row in core.storage.connection.execute(
+                        "PRAGMA table_info(monitor_hit_views)"
+                    )
+                }
+                self.assertIn("evidence_digest", hit_view_columns)
             finally:
                 core.close()
 

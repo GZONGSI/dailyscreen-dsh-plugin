@@ -102,6 +102,36 @@ test('GET /monitoring/status 与 /monitoring/rules 只读透传，不传业务�
   assert.deepEqual(reads.at(-1), { kind: 'monitoring.rules', input: undefined })
 })
 
+test('GET /monitoring/signal 只读透传发布签名；GET /monitoring/dates 要求合法起止日', async () => {
+  reads.length = 0
+
+  const signal = await fetch(url('/monitoring/signal'))
+  assert.equal(signal.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'monitoring.signal', input: undefined })
+
+  const dates = await fetch(url('/monitoring/dates?start=2026-09-01&end=2026-09-30'))
+  assert.equal(dates.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'monitoring.dates',
+    input: { start: '2026-09-01', end: '2026-09-30' },
+  })
+
+  for (const query of [
+    '',
+    'start=2026-09-01',
+    'end=2026-09-30',
+    'start=2026/09/01&end=2026-09-30',
+    'start=2026-09-01&end=2026-9-30',
+  ]) {
+    const response = await fetch(url(`/monitoring/dates${query === '' ? '' : `?${query}`}`))
+    assert.equal(response.status, 400, `${query || '缺少参数'} 应被拒绝`)
+    assert.equal(await errorCode(response), 'invalid-input')
+  }
+
+  const wrongMethod = await post('/monitoring/dates', { start: '2026-09-01', end: '2026-09-30' })
+  assert.equal(wrongMethod.status, 405)
+})
+
 test('GET /monitoring/hits 校验分页与布尔参数，并按查询透传筛选', async () => {
   reads.length = 0
 

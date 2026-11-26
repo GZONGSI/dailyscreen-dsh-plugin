@@ -85,11 +85,13 @@ from .monitoring.service import (
     COMMAND_REVIEW_SAVE as MONITOR_REVIEW_SAVE,
     COMMAND_RULE_UPDATE as MONITOR_RULE_UPDATE,
     COMMAND_RUN as MONITOR_RUN,
+    READ_DATES as MONITOR_DATES,
     READ_HIT as MONITOR_HIT,
     READ_HITS as MONITOR_HITS,
     READ_REVIEW as MONITOR_REVIEW,
     READ_REVIEWS as MONITOR_REVIEWS,
     READ_RULES as MONITOR_RULES,
+    READ_SIGNAL as MONITOR_SIGNAL,
     READ_STATUS as MONITOR_STATUS,
     MonitoringService,
 )
@@ -214,10 +216,15 @@ class CommandSpec:
 
     `identity` 为空时按通用入参指纹比较；导入要让"同内容换上传引用"读回同一份回执，
     因此由导入服务按受理摘要核对（它才知道每个来源的实际内容）。
+
+    `deferred_receipt=True` 表示命令只把请求交给后台执行，回执由后台在业务事实
+    结算时写入：入口不代写回执，也不把"已受理"伪造成"已提交"，同一 requestId
+    重放会读到后台写入的最终结果。
     """
 
     handler: Callable[[CommandRequest, dict[str, Any]], dict[str, Any]]
     identity: Callable[[str, str, dict[str, Any]], None] | None = None
+    deferred_receipt: bool = False
 
 
 class Core:
@@ -358,7 +365,9 @@ class Core:
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
-            MONITOR_RUN: CommandSpec(handler=self._command_monitoring_run),
+            MONITOR_RUN: CommandSpec(
+                handler=self._command_monitoring_run, deferred_receipt=True
+            ),
             MONITOR_RULE_UPDATE: CommandSpec(handler=self._command_monitoring_rule_update),
             MONITOR_REVIEW_SAVE: CommandSpec(handler=self._command_monitoring_review_save),
             MONITOR_HIT_VIEW: CommandSpec(handler=self._command_monitoring_hit_view),
@@ -426,6 +435,10 @@ class Core:
             return self.monitoring.read_reviews(payload)
         if kind == MONITOR_REVIEW:
             return self.monitoring.read_review(payload)
+        if kind == MONITOR_SIGNAL:
+            return self.monitoring.read_signal(payload)
+        if kind == MONITOR_DATES:
+            return self.monitoring.read_dates(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
@@ -570,6 +583,22 @@ class Core:
         )
         result = spec.handler(request, payload)
         row = self.storage.get_receipt(request_id)
+        if row is None and spec.deferred_receipt:
+            # 异步命令只受理，不伪造已提交的回执：后台线程会在业务事实结算时
+            # 用同一个 requestId 写入真正回执。这里返回与最终结果同形的一问一答，
+            # 让 Host 能继续轮询状态而不必等待长评估。
+            return {
+                "requestId": request_id,
+                "status": "committed",
+                "receipt": {
+                    "requestId": request_id,
+                    "commandName": name,
+                    "actorId": actor_id,
+                    "status": "accepted",
+                    "createdAt": utc_stamp(request.now),
+                },
+                "result": result,
+            }
         if row is None:
             row, inserted = self.storage.record_receipt(
                 request_id=request_id,

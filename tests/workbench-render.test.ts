@@ -40,17 +40,114 @@ interface ElementLike {
 interface BuiltModule {
   Workbench: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
+  HitRow: (props: Record<string, unknown>) => unknown
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
 }
 
+/** 记录 effect 的假 React 扩展：让测试可以手动跑一次组件挂载后的 effect。 */
+interface HookRuntime {
+  react: Record<string, unknown>
+  /** 执行当前渲染收集到的 effect（只在第一次渲染后运行）。 */
+  runEffects(): void
+  /** 重新渲染；复用已有 hook 状态。 */
+  render(
+    component: (props: Record<string, unknown>) => unknown,
+    props: Record<string, unknown>,
+    options?: { runEffects?: boolean },
+  ): unknown
+  reset(): void
+}
+
+/**
+ * 极简 React hook 运行时：一次渲染按调用顺序分配 hook 单元，状态更新触发重渲染。
+ *
+ * 只覆盖工作台组件实际用到的 hook；不实现 DOM、生命周期或并发。这样可以在 Node 里
+ * 让组件真的跑一遍 mount effect（例如读取临时详情），并断言发出了哪些 HTTP 调用。
+ */
+function createHookRuntime(): HookRuntime {
+  const cells: Array<{ value: unknown } | undefined> = []
+  let index = 0
+  let dirty = false
+  let effects: Array<() => unknown> = []
+  let effectsRan = false
+
+  const react: Record<string, unknown> = {
+    createElement: reactStub.createElement,
+    Fragment: 'fragment',
+    createContext: (initial: unknown) => ({ Provider: 'provider', Consumer: 'consumer', _current: initial }),
+    useContext: (context: { _current?: unknown } | null) => context?._current,
+    useState: (initial: unknown) => {
+      const slot = index++
+      if (cells[slot] === undefined) {
+        cells[slot] = { value: typeof initial === 'function' ? (initial as () => unknown)() : initial }
+      }
+      const cell = cells[slot]!
+      const set = (next: unknown): void => {
+        const value = typeof next === 'function' ? (next as (previous: unknown) => unknown)(cell.value) : next
+        if (!Object.is(value, cell.value)) {
+          cell.value = value
+          dirty = true
+        }
+      }
+      return [cell.value, set]
+    },
+    useEffect: (effect: () => unknown) => {
+      effects.push(effect)
+    },
+    useLayoutEffect: () => undefined,
+    useCallback: (callback: unknown) => callback,
+    useMemo: (factory: () => unknown) => factory(),
+    useRef: (initial: unknown) => {
+      const slot = index++
+      cells[slot] ??= { value: { current: initial } }
+      return cells[slot]!.value
+    },
+    useId: () => `hook-${index++}`,
+  }
+
+  return {
+    react,
+    runEffects() {
+      if (effectsRan) return
+      effectsRan = true
+      // effect 里的同步 setState 只让下一轮渲染看到新值；这里不重复跑 effect。
+      for (const effect of effects.splice(0)) effect()
+    },
+    render(component, props, options = {}) {
+      let tree: unknown = undefined
+      for (let pass = 0; pass < 6; pass += 1) {
+        index = 0
+        effects = []
+        dirty = false
+        tree = component(props)
+        if (!effectsRan && options.runEffects !== false) this.runEffects()
+        if (!dirty) break
+      }
+      return tree
+    },
+    reset() {
+      cells.length = 0
+      index = 0
+      dirty = false
+      effects = []
+      effectsRan = false
+    },
+  }
+}
+
+/** 构造 `Response` 替身：只实现 api.ts 用到的 ok/json。 */
+function jsonResponse(body: unknown): Response {
+  return { ok: true, status: 200, json: async () => body } as unknown as Response
+}
+
 /** 把客户端工作台打成 CJS，在 Node 里用假 React 求值。 */
-async function buildWorkbenchModule(): Promise<BuiltModule> {
+async function buildWorkbenchModule(react: unknown = reactStub): Promise<BuiltModule> {
   const result = await build({
     stdin: {
       contents: [
         "export { Workbench } from './src/client/workbench.tsx'",
-        "export { MonitoringWorkspace } from './src/client/monitoring-workspace.tsx'",
+        "export { MonitoringWorkspace, HitRow } from './src/client/monitoring-workspace.tsx'",
         "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
         "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
       ].join('\n'),
@@ -79,7 +176,7 @@ async function buildWorkbenchModule(): Promise<BuiltModule> {
   assert.ok(output !== undefined, 'esbuild 应当产出工作台包')
   const module = { exports: {} as Record<string, unknown> }
   const requireStub = (id: string): unknown => {
-    if (id === 'react') return reactStub
+    if (id === 'react') return react
     throw new Error(`工作台包不应 require(${id})`)
   }
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -151,4 +248,259 @@ test('监控页本身能渲染：有预填身份时仍返回复盘区域元素',
     elements.some((element) => element.type === 'button' && element.children.includes('周期复盘')),
     '监控页应包含周期复盘入口',
   )
+})
+
+// --- 监控只读定位候选（工单 03 第二轮评审） -----------------------------
+
+const CANDIDATE_DETAIL = {
+  candidateId: '600000.SH',
+  securityId: '600000.SH',
+  code: '600000',
+  exchange: 'SH',
+  name: '贵州茅台',
+  state: 'pending',
+  queueOrder: 1,
+  firstSeenAt: '2026-11-20T00:00:00.000Z',
+  lastActionAt: null,
+  lastAction: null,
+  viewedAt: null,
+  revision: 1,
+  firstSelectedOn: '2026-11-20',
+  lastSelectedOn: '2026-11-20',
+  selectionCount: 1,
+  sourceCount: 1,
+  selections: [],
+  sources: [],
+  history: [],
+  groupIds: [],
+  groups: [],
+  notes: [],
+  noteTotal: 0,
+  notesOffset: 0,
+  notesLimit: 20,
+  moreNotes: false,
+  evidenceLimit: 20,
+  evidenceOffset: 0,
+  moreEvidence: false,
+}
+
+const EMPTY_QUEUE = {
+  items: [],
+  pendingPosition: null,
+  pendingTotal: 0,
+  total: 0,
+  selectionToken: 'token-1',
+  limit: 100,
+  offset: 0,
+  dates: [],
+  filters: {
+    importDate: null,
+    selectionKinds: ['first', 'repeat'],
+    scopes: ['unprocessed', 'processed'],
+    observation: 'all',
+  },
+  search: '',
+  result: null,
+  sort: { column: 'queue', direction: 'asc' },
+  current: null,
+  cursor: 0,
+  navigationRevision: 0,
+  ended: false,
+  inFilter: true,
+  hasNext: false,
+  counts: { unprocessed: 0, processed: 0 },
+  round: { viewed: 0, processed: 0, remaining: 0 },
+  nextStep: '',
+}
+
+/** 记录一次 HTTP 调用；只实现 api.ts 需要的 `ok`/`json`。 */
+function stubFetch(
+  handler: (url: string, init?: RequestInit) => unknown,
+): { calls: Array<{ url: string; method: string; body: string | null }>; restore(): void } {
+  const calls: Array<{ url: string; method: string; body: string | null }> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      body: typeof init?.body === 'string' ? init.body : null,
+    })
+    return jsonResponse(handler(url, init))
+  }) as typeof fetch
+  return {
+    calls,
+    restore() {
+      globalThis.fetch = original
+    },
+  }
+}
+
+test('监控只读打开候选：按 candidate.detail 加载临时详情，不发 candidate.view', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/candidate?')) return CANDIDATE_DETAIL
+    if (url.includes('/candidates?')) return EMPTY_QUEUE
+    return {}
+  })
+  try {
+    runtime.render(workspace.CandidateWorkspace, {
+      active: true,
+      surface: 'main',
+      openSecurityId: '600000.SH',
+      openNonce: 1,
+      onGoImport: () => undefined,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    assert.ok(
+      fetchStub.calls.some((call) => call.url.includes('/candidate?') && call.url.includes('candidateId=600000.SH')),
+      '外部只读定位应读取 candidate.detail',
+    )
+    assert.equal(
+      fetchStub.calls.filter((call) => call.url.endsWith('/execute')).length,
+      0,
+      '只读定位不应发任何命令（包括 candidate.view）',
+    )
+    assert.equal(
+      fetchStub.calls.some((call) => call.body?.includes('candidate.view')),
+      false,
+      '只读定位的请求体不应出现 candidate.view',
+    )
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('工作台把监控「打开候选」接成只读定位：只切页并传定位身份，不发写命令', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch(() => ({}))
+  try {
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    let tree = runtime.render(workspace.Workbench, props, { runEffects: false })
+    const monitoring = collectElements(tree).find((element) => element.type === workspace.MonitoringWorkspace)
+    assert.ok(monitoring !== undefined, '工作台应挂载监控页')
+    const open = monitoring.props?.onOpenCandidate as ((securityId: string) => void) | undefined
+    assert.equal(typeof open, 'function')
+
+    open?.('600000.SH')
+    tree = runtime.render(workspace.Workbench, props, { runEffects: false })
+    const candidate = collectElements(tree).find((element) => element.type === workspace.CandidateWorkspace)
+    assert.ok(candidate !== undefined, '工作台应挂载候选页')
+    assert.equal(candidate.props?.openSecurityId, '600000.SH', '打开候选只给出只读定位身份')
+    assert.equal(candidate.props?.openNonce, 1, '每次打开递增 nonce，便于失败重试')
+    assert.equal(fetchStub.calls.length, 0, '只读定位本身不调用任何接口，更不会写 candidate.view')
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+/** 把元素树里的文本递归拼起来，便于断言徽标与说明。 */
+function elementText(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map((item) => elementText(item)).join('')
+  if (typeof node === 'object' && node !== null && 'children' in node) {
+    return elementText((node as ElementLike).children)
+  }
+  return ''
+}
+
+test('监控页显示排队轮次（status.queued 为数字）', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/monitoring/status')) {
+      return {
+        latestTargetDate: '2026-09-30',
+        latestEvaluatedDate: '2026-09-30',
+        evaluatedDates: ['2026-09-30'],
+        rules: [],
+        lastRun: {
+          runId: 'run-1',
+          trigger: 'manual',
+          status: 'success',
+          targetDates: ['2026-09-30'],
+          message: null,
+          startedAt: '2026-11-26T10:00:00.000Z',
+          finishedAt: '2026-11-26T10:00:05.000Z',
+        },
+        running: null,
+        queued: 2,
+        pendingDates: [],
+        marketSignature: 'sig',
+        checkedAt: '2026-11-26T10:01:00.000Z',
+        nextStep: '',
+      }
+    }
+    if (url.includes('/monitoring/rules')) return { rules: [], nextStep: '' }
+    if (url.includes('/monitoring/hits')) {
+      return {
+        date: '2026-09-30',
+        dates: ['2026-09-30'],
+        hits: [],
+        total: 0,
+        offset: 0,
+        limit: 50,
+        totals: { subjects: 0, rules: [] },
+        emptyReason: 'no-hits',
+        nextStep: '',
+      }
+    }
+    return {}
+  })
+  try {
+    const props = { active: true, factsToken: 0, onOpenCandidate: () => undefined }
+    runtime.render(workspace.MonitoringWorkspace, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const tree = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
+    const text = collectElements(tree).map((element) => elementText(element.children)).join('\n')
+    assert.match(text, /排队 2 轮/, 'status.queued 是数字时显示排队轮次')
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('提示行：isNew 为未读，newRuleKeys 为新增原因/方向（复盘读回不显示未读）', async () => {
+  const workspace = await buildWorkbenchModule()
+  const hit = {
+    targetDate: '2026-09-30',
+    subjectKind: 'security',
+    subjectId: '600000.SH',
+    securityId: '600000.SH',
+    groupId: null,
+    code: '600000',
+    exchange: 'SH',
+    name: '贵州茅台',
+    direction: 'up',
+    ruleKeys: ['R1'],
+    newRuleKeys: ['R1'],
+    viewedAt: null,
+    isNew: true,
+    evidence: [{
+      resultId: 'monresult-1',
+      ruleKey: 'R1',
+      ruleVersion: 1,
+      evaluationId: 'moneval-1',
+      direction: 'up',
+      measurements: {},
+      thresholds: {},
+      coverage: {},
+      reasons: ['放量上涨'],
+      dataStatus: 'evaluated',
+    }],
+  }
+
+  const tree = workspace.HitRow({ hit, showStatus: true })
+  const text = elementText(tree)
+  assert.match(text, /未读/, 'isNew 的徽标含义仍是未读')
+  assert.match(text, /新增原因\/方向/, 'newRuleKeys 非空时显示新增原因/方向')
+  assert.match(text, /R1 · 入选后走得稳/, '规则标签照常显示')
+
+  // 留存的复盘结果用 showStatus=false：不把历史结果读成今天的未读。
+  const reviewTree = workspace.HitRow({ hit, showStatus: false })
+  const reviewText = elementText(reviewTree)
+  assert.equal(reviewText.includes('未读'), false)
+  assert.match(reviewText, /新增原因\/方向/, '复盘读回仍保留当时的新增原因标记')
 })

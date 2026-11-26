@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python" / "src"))
 
-from dailyscreen_plugin.core import Core  # noqa: E402
+from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.securities import SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.timekit import BEIJING  # noqa: E402
 
@@ -74,6 +74,21 @@ def stage(core: Core, name: str, content: bytes) -> str:
     staging_id = uuid.uuid4().hex
     (staging / staging_id).write_bytes(content)
     return staging_id
+
+
+def run_monitoring(core: Core, payload: dict) -> dict:
+    """提交异步监控运行并等回执：校准脚本不能把「已受理」当成「已发布」。"""
+    request_id = f"cal-run-{uuid.uuid4().hex[:10]}"
+    accepted = command(core, "monitoring.run", payload, request_id)
+    if accepted.get("status") != "accepted":
+        return accepted
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        try:
+            return core.receipt(request_id)["result"]
+        except CoreError:
+            time.sleep(0.2)
+    raise SystemExit(f"监控运行 {request_id} 超时，未取得回执")
 
 
 def phase_import(data_dir: Path, sample: Path, kind: str, selection_clock: str) -> dict:
@@ -370,8 +385,8 @@ def phase_evaluate(data_dir: Path, batch: dict, window_days: int) -> dict:
                     "note": f"真实批次可用的 {available_window} 个交易日窗口",
                 },
             )
-        r1 = command(core, "monitoring.run", {"targetDate": target, "ruleKeys": ["R1"]})
-        all_rules = command(core, "monitoring.run", {"targetDate": target})
+        r1 = run_monitoring(core, {"targetDate": target, "ruleKeys": ["R1"]})
+        all_rules = run_monitoring(core, {"targetDate": target})
         hits = core.read("monitoring.hits", {"date": target})
         status = core.read("monitoring.status")
         review = command(

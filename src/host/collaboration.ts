@@ -50,6 +50,7 @@ import type {
   HoldRequest,
   HoldResult,
   MarketPeriod,
+  MonitoringReferenceFilter,
   NativeHoldOutcome,
   OutcomePrepareView,
   OutcomeSaveView,
@@ -392,6 +393,17 @@ interface AuthorizedScope {
   securities: AuthorizedSecurity[]
   source: 'reference' | 'delivery'
   contextRefs: string[]
+}
+
+/**
+ * 本步采用的一条监控提示引用：页面对象与固定的评估依据（评估日 + 结果 ID）。
+ *
+ * 只有从监控提示详情附上的引用带 `filters.monitoring`；Host 按它读回当时发布的
+ * 旧结果，不重新评估、也不受后续补数或新规则版本影响。
+ */
+interface MonitorReferenceBinding {
+  view: ContextRefView
+  monitoring: MonitoringReferenceFilter
 }
 
 /** 已完成的行情读取；成果 prepare/save 只复用这里的同一份事实。 */
@@ -1241,15 +1253,21 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
     if (action === 'status' || action === 'rules') {
-      // 规则与运行状态不受证券范围限制：有固定输入即可读。
-      await this.#contextOf(exec)
+      // 规则与运行状态是全局只读事实：不需要页面引用或写入门控，任何已关联会话都能读。
       const kind = action === 'status' ? 'monitoring.status' : 'monitoring.rules'
       return this.#core.read(kind, {}) as unknown as Record<string, unknown>
     }
     if (action === 'hits') {
+      // 页面引用优先：从监控提示附上的引用固定评估日与结果 ID，可读回旧结果。
+      const reference = await this.#monitorReference(exec, args.contextRef)
+      if (reference !== null) return await this.#monitorHitsByReference(reference, args)
       const scope = await this.#monitorHitScope(exec)
-      // 只读本次输入固定的证券/观察组范围；规则管理委派没有证券，不能读全天命中。
-      if (scope.allowed.size === 0 && scope.groupId === null) {
+      // 固定范围前置交给 Core：securityIds 是交付证券，groupIds 是观察组引用。
+      // Core 在合并与分页之前过滤，Host 不再后置过滤或重算统计。
+      const securityIds = [...scope.allowed]
+      const groupIds = scope.groupId === null ? [] : [scope.groupId]
+      // 只读本次输入固定的范围；规则管理委派没有证券，不能读全天命中。
+      if (securityIds.length === 0 && groupIds.length === 0) {
         return {
           date: args.date ?? null,
           dates: [],
@@ -1259,7 +1277,7 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
           limit: 50,
           totals: { subjects: 0, rules: [] },
           emptyReason: null,
-          scope: { securityIds: [], groupId: null },
+          scope: { securityIds: [], groupIds: [] },
           nextStep: '本次输入只固定了监控规则管理范围，没有证券；只能读取规则或状态。要查看提示，请从工作台按证券或观察组重新交付。',
         }
       }
@@ -1282,27 +1300,20 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
         ...(args.ruleKey === undefined ? {} : { ruleKey: args.ruleKey }),
         ...(args.securityId === undefined ? {} : { securityId: args.securityId }),
         ...(args.groupId === undefined ? {} : { groupId: args.groupId }),
+        securityIds,
+        groupIds,
         limit: 50,
       }) as unknown as Record<string, unknown>
-      const hits = asArray(raw.hits)
-        .map((row) => asRecord(row))
-        .filter((row): row is Record<string, unknown> => row !== null && this.#monitorHitInScope(row, scope))
-      return {
-        date: raw.date ?? null,
-        dates: asArray(raw.dates),
-        hits,
-        total: hits.length,
-        offset: 0,
-        limit: typeof raw.limit === 'number' ? raw.limit : 50,
-        totals: { subjects: hits.length, rules: [] },
-        emptyReason: hits.length === 0
-          ? (raw.emptyReason === 'no-evaluation' || raw.emptyReason === 'insufficient-coverage' ? raw.emptyReason : 'no-hits')
-          : null,
-        scope: { securityIds: [...scope.allowed], groupId: scope.groupId },
-        nextStep: `只返回本次输入固定范围内的提示（${hits.length} 条）；逐规则覆盖统计未按该范围重算。范围外对象请从工作台重新交付后再读。`,
-      }
+      return this.#monitorHitsResult(
+        raw,
+        { scope: { securityIds, groupIds } },
+        '只返回本次输入固定范围内的提示；范围外对象请从工作台重新交付后再读。',
+      )
     }
     if (action === 'hit') {
+      // 页面引用优先：主体取引用对象，评估日与结果 ID 取引用的固定条件。
+      const reference = await this.#monitorReference(exec, args.contextRef)
+      if (reference !== null) return await this.#monitorHitByReference(reference, args)
       if (args.date === undefined) {
         throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 date（评估交易日）')
       }
@@ -2961,15 +2972,221 @@ export class CollaborationAdapter implements CollaborationToolHost, ResearchTool
     }
   }
 
-  /** 合并后的提示一行是否落在固定范围内：证券按身份，组提示只认本次交付的观察组。 */
-  #monitorHitInScope(
-    hit: Record<string, unknown>,
-    scope: { allowed: ReadonlySet<string>; groupId: string | null },
-  ): boolean {
-    const securityId = asString(hit.securityId)
-    if (securityId !== null) return scope.allowed.has(securityId)
-    if (asString(hit.subjectKind) !== 'group') return false
-    return scope.groupId !== null && asString(hit.groupId) === scope.groupId
+  /**
+   * 读取本步采用的监控提示引用（页面对象 + 固定的评估依据）。
+   *
+   * - 本步没有页面对象引用 → `null`（调用方按已交付范围处理）；
+   * - 显式 `contextRef` 必须是本步采用的那一条；多条引用未指定时给出可选列表
+   *   （与 `dailyscreen_read kind=context` 同一语义）；
+   * - 选中的引用不是监控提示引用（没有 `filters.monitoring`）→ `null`：仍按交付范围读，
+   *   不把普通个股引用当成固定评估依据。
+   */
+  async #monitorReference(
+    exec: CollaborationToolExecution,
+    contextRef: string | undefined,
+  ): Promise<MonitorReferenceBinding | null> {
+    const agent = exec.agent
+    if (agent === undefined) {
+      throw new CollaborationToolFailure(
+        'input-missing',
+        '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断身份',
+        '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
+      )
+    }
+    const requested = contextRef === undefined ? '' : contextRef.trim()
+    const distinct = new Map<string, ActiveContext>()
+    for (const entry of this.#activeContexts.get(agent.id) ?? []) {
+      if (!distinct.has(entry.contextRef)) distinct.set(entry.contextRef, entry)
+    }
+    if (distinct.size === 0) {
+      if (requested === '') return null
+      throw new CollaborationToolFailure(
+        COLLABORATION_ERRORS.contextUnavailable,
+        '本条输入没有页面对象引用',
+        '请用户从监控提示详情「附上引用」并在原生输入区发送后再读取',
+      )
+    }
+    let entry: ActiveContext | undefined
+    if (requested === '') {
+      if (distinct.size > 1) {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          '本条输入采用多条引用，请用 contextRef 指定要读取的监控提示',
+          `可选：${[...distinct.keys()].join('、')}`,
+        )
+      }
+      entry = distinct.values().next().value
+    } else {
+      entry = distinct.get(requested)
+      if (entry === undefined) {
+        throw new CollaborationToolFailure(
+          COLLABORATION_ERRORS.contextUnavailable,
+          `引用 ${requested} 不是本条输入采用的页面对象引用`,
+          `只用本条输入实际附上的 contextRef；可选：${[...distinct.keys()].join('、')}`,
+        )
+      }
+    }
+    if (entry === undefined) return null
+    const view = await this.#contextRefView(agent.id, entry)
+    const monitoring = monitorReferenceFilterOf(view.conditions)
+    if (monitoring === null) {
+      if (view.conditions.source === 'monitoring-hits') {
+        throw new CollaborationToolFailure(
+          'invalid-input',
+          `引用 ${view.contextRef} 缺少固定的监控评估依据`,
+          '请用户从监控提示详情重新附上引用；引用需要带评估日与结果 ID',
+        )
+      }
+      return null
+    }
+    return { view, monitoring }
+  }
+
+  /** 按引用固定的评估依据读提示列表；Core 在分页前按引用对象与结果 ID 过滤。 */
+  async #monitorHitsByReference(
+    reference: MonitorReferenceBinding,
+    args: DailyscreenMonitorArgs,
+  ): Promise<Record<string, unknown>> {
+    const filter = reference.monitoring
+    if (args.date !== undefined && args.date !== filter.targetDate) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `引用固定的是 ${filter.targetDate} 的评估结果，与 date ${args.date} 不一致`,
+        '要读取其他评估日，请用户从工作台重新附上那一天的提示引用',
+      )
+    }
+    const object = reference.view.object
+    const securityIds = object.kind === 'observation-group' ? [] : [object.id]
+    const groupIds = object.kind === 'observation-group' ? [object.id] : []
+    if (args.securityId !== undefined && !securityIds.includes(args.securityId)) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `${args.securityId} 不是引用的对象`,
+        '只读取引用固定的对象；需要其他证券时，请用户从工作台重新附上引用',
+      )
+    }
+    if (args.groupId !== undefined && !groupIds.includes(args.groupId)) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `观察组 ${args.groupId} 不是引用的对象`,
+        '只读取引用固定的观察组；需要其他组时，请用户从工作台重新附上引用',
+      )
+    }
+    const raw = await this.#core.read('monitoring.hits', {
+      date: filter.targetDate,
+      evaluationIds: filter.evaluationIds,
+      // 两个维度都传：空数组表示另一类主体不在引用范围内（与委派过滤同一语义）。
+      securityIds,
+      groupIds,
+      ...(args.ruleKey === undefined ? {} : { ruleKey: args.ruleKey }),
+      ...(args.securityId === undefined ? {} : { securityId: args.securityId }),
+      ...(args.groupId === undefined ? {} : { groupId: args.groupId }),
+      limit: 50,
+    }) as unknown as Record<string, unknown>
+    return this.#monitorHitsResult(
+      raw,
+      {
+        contextRef: reference.view.contextRef,
+        fixed: true,
+        evaluationIds: filter.evaluationIds,
+        scope: { securityIds, groupIds },
+      },
+      '按本条引用固定的评估结果读取；需要其他日期或对象时，请用户从工作台重新附上引用。',
+    )
+  }
+
+  /**
+   * 按引用读一条提示的完整依据：主体取引用对象，评估日与结果 ID 取固定条件。
+   * 显式传入的 date/subject 必须与引用一致，避免把另一天的结果当成本次依据。
+   */
+  async #monitorHitByReference(
+    reference: MonitorReferenceBinding,
+    args: DailyscreenMonitorArgs,
+  ): Promise<Record<string, unknown>> {
+    const filter = reference.monitoring
+    if (args.date !== undefined && args.date !== filter.targetDate) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `引用固定的是 ${filter.targetDate} 的评估结果，与 date ${args.date} 不一致`,
+        '要读取其他评估日，请用户从工作台重新附上那一天的提示引用',
+      )
+    }
+    const object = reference.view.object
+    const subjectKind: 'security' | 'group' = object.kind === 'observation-group' ? 'group' : 'security'
+    const subjectId = object.id
+    if (args.subjectKind !== undefined && args.subjectKind !== subjectKind) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `引用固定的主体是${subjectKind === 'group' ? '观察组' : '证券'}，与 subjectKind ${args.subjectKind} 不一致`,
+        '引用决定要读的对象；要读其他主体，请从工作台重新附上引用',
+      )
+    }
+    if (args.subjectId !== undefined && args.subjectId !== subjectId) {
+      throw new CollaborationToolFailure(
+        'invalid-input',
+        `引用固定的主体是 ${subjectId}，与 subjectId ${args.subjectId} 不一致`,
+        '引用决定要读的对象；要读其他主体，请从工作台重新附上引用',
+      )
+    }
+    if (args.securityId !== undefined && (subjectKind !== 'security' || args.securityId !== subjectId)) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `${args.securityId} 不是引用的对象`,
+        '只读取引用固定的对象；需要其他证券时，请用户从工作台重新附上引用',
+      )
+    }
+    if (args.groupId !== undefined && (subjectKind !== 'group' || args.groupId !== subjectId)) {
+      throw new CollaborationToolFailure(
+        'out-of-scope',
+        `观察组 ${args.groupId} 不是引用的对象`,
+        '只读取引用固定的观察组；需要其他组时，请用户从工作台重新附上引用',
+      )
+    }
+    const raw = await this.#core.read('monitoring.hit', {
+      date: filter.targetDate,
+      subjectKind,
+      subjectId,
+      evaluationIds: filter.evaluationIds,
+    }) as unknown as Record<string, unknown>
+    return {
+      ...raw,
+      contextRef: reference.view.contextRef,
+      evaluationIds: filter.evaluationIds,
+      // Core 在固定读回时给 fixed；旧 Core 没有该字段时按“固定读取”处理。
+      fixed: typeof raw.fixed === 'boolean' ? raw.fixed : true,
+    }
+  }
+
+  /**
+   * 提示列表读回的公共形状：范围过滤和统计都以 Core 返回为准，Host 不再二次过滤
+   * 或重算（重算会把“只读固定范围”伪装成全天覆盖）。
+   */
+  #monitorHitsResult(
+    raw: Record<string, unknown>,
+    extra: Record<string, unknown>,
+    fallbackNextStep: string,
+  ): Record<string, unknown> {
+    const hits = asArray(raw.hits)
+      .map((row) => asRecord(row))
+      .filter((row): row is Record<string, unknown> => row !== null)
+    const totals = asRecord(raw.totals)
+    const emptyReason = raw.emptyReason
+    const coreNextStep = typeof raw.nextStep === 'string' ? raw.nextStep.trim() : ''
+    return {
+      date: raw.date ?? null,
+      dates: asArray(raw.dates),
+      hits,
+      total: typeof raw.total === 'number' ? raw.total : hits.length,
+      offset: typeof raw.offset === 'number' ? raw.offset : 0,
+      limit: typeof raw.limit === 'number' ? raw.limit : 50,
+      totals: totals ?? { subjects: hits.length, rules: [] },
+      emptyReason: emptyReason === 'no-evaluation' || emptyReason === 'no-hits' || emptyReason === 'insufficient-coverage'
+        ? emptyReason
+        : null,
+      ...extra,
+      // Core 的业务说明在前，Host 只补“这是固定范围/引用”的读法，不覆盖 Core 的原因。
+      nextStep: coreNextStep === '' ? fallbackNextStep : `${coreNextStep} ${fallbackNextStep}`,
+    }
   }
 
   /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */
@@ -3531,6 +3748,29 @@ function clampInteger(value: unknown, fallback: number, min: number, max: number
 /** Core 覆盖字段里的计数；缺失或非法按 0（只影响可读说明，不参与判断）。 */
 function numberValue(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/**
+ * 从页面引用条件里读出监控提示的固定评估依据；不是监控引用时返回 null。
+ *
+ * Core 已经校验并保存过这份条件，这里只做形状与日期复核：缺少评估日或结果 ID
+ * 的引用不能当成“固定旧结果”的依据。
+ */
+function monitorReferenceFilterOf(conditions: PageReferenceConditions): MonitoringReferenceFilter | null {
+  const filters = conditions.filters
+  if (filters === null || filters === undefined) return null
+  const raw = filters.monitoring
+  if (raw === undefined || raw === null) return null
+  const targetDate = typeof raw.targetDate === 'string' ? raw.targetDate.trim() : ''
+  if (!isOutcomeDate(targetDate)) return null
+  const ruleKeys = Array.isArray(raw.ruleKeys)
+    ? raw.ruleKeys.filter((key): key is string => typeof key === 'string' && key.trim() !== '')
+    : []
+  const evaluationIds = Array.isArray(raw.evaluationIds)
+    ? raw.evaluationIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+    : []
+  if (evaluationIds.length === 0) return null
+  return { targetDate, ruleKeys, evaluationIds }
 }
 
 /** 共享方法的 Skill 名：前缀避免与随包 Skill 或其他插件的名字冲突。 */

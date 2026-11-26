@@ -6,7 +6,9 @@
 `insufficient` / `unknown`，工作台据此区分「没有命中」与「无法判断」。
 
 覆盖说明按规则实际使用的指标与窗口判断：R1 从入选日收盘起算；R2/R3/R5/R9
-需要目标日之前的完整窗口；R6 需要组内成员同一窗口的收盘价。
+需要目标日及之前的完整交易日窗口；R6 需要组内成员同一窗口的收盘价。调用方把
+Market 交易日历生成的 `required_dates` 传入时，证券缺少其中任一天就记数据不足，
+不再用更早的日线凑根数。
 """
 
 from __future__ import annotations
@@ -68,11 +70,19 @@ def _window_context(
     *,
     unit: str,
     purpose: str,
+    required_dates: list[date] | None = None,
 ) -> tuple[Bar, list[Bar]] | dict[str, Any]:
-    """目标日 bar 与其前 window 根 bars；缺失时直接返回数据不足结果。"""
+    """目标日 bar 与其前 window 根 bars；缺失时直接返回数据不足结果。
+
+    先核对目标日与交易日历要求的日期，再取根数：缺窗口内任一天时明确说明
+    缺哪一天，而不是让更早的日线补足根数。
+    """
     found = _target_bar(bars, target)
     if isinstance(found, dict):
         return found
+    gap = _required_gap(bars, required_dates)
+    if gap is not None:
+        return gap
     index, current = found
     previous = bars[max(0, index - window) : index]
     if len(previous) < window:
@@ -103,6 +113,38 @@ def _insufficient(
         "coverage": coverage or {},
         "reasons": [reason],
     }
+
+
+def insufficient_result(
+    *, reason: str, measurements: dict[str, object] | None = None, coverage: dict[str, object] | None = None
+) -> dict[str, Any]:
+    """监控侧（例如交易日历不足）构造与规则一致的数据不足结果。"""
+    return _insufficient(reason=reason, measurements=measurements, coverage=coverage)
+
+
+def _required_gap(
+    bars: list[Bar], required_dates: list[date] | None
+) -> dict[str, Any] | None:
+    """按交易日历检查证券是否缺少规则实际使用的任一交易日。
+
+    `required_dates` 为 None 表示调用方不提供日期集合（纯计算测试）；提供时
+    缺少任意一天就记为数据不足，不再用更早的日线凑足窗口。
+    """
+    if required_dates is None:
+        return None
+    present = {item.trade_date for item in bars}
+    missing = [day for day in required_dates if day not in present]
+    if not missing:
+        return None
+    shown = "、".join(day.isoformat() for day in missing[:10])
+    suffix = "" if len(missing) <= 10 else f" 等 {len(missing)} 个成交日"
+    return _insufficient(
+        reason=f"缺少 {shown}{suffix} 的行情，无法按完整交易日窗口判断。",
+        coverage={
+            "missingDates": [day.isoformat() for day in missing],
+            "requiredDays": len(required_dates),
+        },
+    )
 
 
 def _evaluated(
@@ -136,11 +178,14 @@ def evaluate_r1(
     selection_dates: list[str],
     state: str | None,
     evidence_known: bool,
+    required_dates: list[date] | None = None,
 ) -> dict[str, Any]:
     """入选日收盘起算的累计涨幅与收盘最大回撤。
 
     范围与归类证据由调用方先判断：只有当时属于暂不关注 / 稍后处理 / 已清理的入选
-    股票会进入计算。缺少当时证据时标为 unknown，不猜测当时状态。
+    股票会进入计算。缺少当时证据时标为 unknown，不猜测当时状态。`required_dates`
+    是入选基准日至评估日的全部交易日；缺少任一天就没有完整的累计口径，记为
+    数据不足，而不是跳过缺失日继续计算。
     """
     window = int(params["window"])
     min_return = float(params["minReturnPct"])
@@ -177,6 +222,9 @@ def evaluate_r1(
     )
     if isinstance(target_found, dict):
         return target_found
+    gap = _required_gap(bars, required_dates)
+    if gap is not None:
+        return gap
     _, target_bar = target_found
     used = _bars_between(bars, baseline_date, target)
     elapsed = max(len(used) - 1, 0)
@@ -232,9 +280,19 @@ def evaluate_r1(
 # --- R2 创近期新高或新低 ---------------------------------------------------
 
 
-def evaluate_r2(*, bars: list[Bar], target: date, params: dict[str, object]) -> dict[str, Any]:
+def evaluate_r2(
+    *, bars: list[Bar], target: date, params: dict[str, object],
+    required_dates: list[date] | None = None,
+) -> dict[str, Any]:
     window = int(params["window"])
-    context = _window_context(bars, target, window, unit="收盘价", purpose="无法判断是否突破")
+    context = _window_context(
+        bars,
+        target,
+        window,
+        unit="收盘价",
+        purpose="无法判断是否突破",
+        required_dates=required_dates,
+    )
     if isinstance(context, dict):
         return context
     current, previous = context
@@ -264,11 +322,21 @@ def evaluate_r2(*, bars: list[Bar], target: date, params: dict[str, object]) -> 
 # --- R3 放量上涨或下跌 -----------------------------------------------------
 
 
-def evaluate_r3(*, bars: list[Bar], target: date, params: dict[str, object]) -> dict[str, Any]:
+def evaluate_r3(
+    *, bars: list[Bar], target: date, params: dict[str, object],
+    required_dates: list[date] | None = None,
+) -> dict[str, Any]:
     window = int(params["window"])
     ratio = float(params["volumeRatio"])
     change_threshold = float(params["changePct"])
-    context = _window_context(bars, target, window, unit="成交量", purpose="无法比较均量")
+    context = _window_context(
+        bars,
+        target,
+        window,
+        unit="成交量",
+        purpose="无法比较均量",
+        required_dates=required_dates,
+    )
     if isinstance(context, dict):
         return context
     current, previous = context
@@ -309,11 +377,21 @@ def evaluate_r3(*, bars: list[Bar], target: date, params: dict[str, object]) -> 
 # --- R5 回撤后修复 ---------------------------------------------------------
 
 
-def evaluate_r5(*, bars: list[Bar], target: date, params: dict[str, object]) -> dict[str, Any]:
+def evaluate_r5(
+    *, bars: list[Bar], target: date, params: dict[str, object],
+    required_dates: list[date] | None = None,
+) -> dict[str, Any]:
     window = int(params["window"])
     drawdown_threshold = float(params["drawdownPct"])
     repair_threshold = float(params["repairPct"])
-    context = _window_context(bars, target, window, unit="收盘价", purpose="无法判断阶段回撤")
+    context = _window_context(
+        bars,
+        target,
+        window,
+        unit="收盘价",
+        purpose="无法判断阶段回撤",
+        required_dates=required_dates,
+    )
     if isinstance(context, dict):
         return context
     current, previous = context
@@ -371,13 +449,19 @@ def _bollinger(bars: list[Bar], window: int) -> tuple[float, float, float] | Non
     return mean, mean + 2 * deviation, mean - 2 * deviation
 
 
-def evaluate_r9(*, bars: list[Bar], target: date, params: dict[str, object]) -> dict[str, Any]:
+def evaluate_r9(
+    *, bars: list[Bar], target: date, params: dict[str, object],
+    required_dates: list[date] | None = None,
+) -> dict[str, Any]:
     window = int(params["window"])
     lookback = int(params["lookback"])
     bandwidth_threshold = float(params["bandwidthPct"])
     target_bar = _target_bar(bars, target)
     if isinstance(target_bar, dict):
         return target_bar
+    gap = _required_gap(bars, required_dates)
+    if gap is not None:
+        return gap
     index, current = target_bar
     history = bars[:index]
     if len(history) < window + lookback:
@@ -530,6 +614,8 @@ def evaluate_r6(
             "medianReturnPct": _round(median),
             "groupName": group_name,
             "groupId": group_id,
+            "windowStart": window_start.isoformat(),
+            "windowEnd": window_end.isoformat(),
             "members": matched_members[:100],
         },
         thresholds=_thresholds(params),

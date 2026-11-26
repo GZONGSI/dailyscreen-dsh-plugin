@@ -181,6 +181,19 @@ export interface ScopeSecurity {
   name: string
 }
 
+/**
+ * 监控提示引用固定的评估依据（工单 03，来源 `monitoring-hits`）。
+ *
+ * 字段名与 Python `normalize_filters` 逐项一致：`targetDate` 是 `YYYY-MM-DD`，
+ * `ruleKeys`/`evaluationIds` 去重后保留。Host 的 `dailyscreen_monitor` 只用它读回
+ * 固定的旧评估结果；工作台据此生成原生引用条件。
+ */
+export interface MonitoringReferenceFilter {
+  targetDate: string
+  ruleKeys: string[]
+  evaluationIds: string[]
+}
+
 /** 交付时已应用的列表条件（只在列表来源出现；不参与范围判定，只作依据）。 */
 export interface ScopeFilters {
   importDate?: string | null
@@ -202,7 +215,7 @@ export interface ScopeFilters {
    * `ruleKeys`/`evaluationIds` 去重后保留；数量上限（ruleKeys ≤ 10、
    * evaluationIds ≤ 20）与格式校验由 Core 负责，TS 只描述形状。
    */
-  monitoring?: { targetDate: string; ruleKeys: string[]; evaluationIds: string[] }
+  monitoring?: MonitoringReferenceFilter
 }
 
 /** 交付/输入采用的固定范围。`securities` 是判定依据，其他字段只解释来源。 */
@@ -701,6 +714,14 @@ export interface DailyscreenMonitorArgs {
   expectedVersion?: number
   note?: string
   requestId?: string
+  /**
+   * 本步采用的多条引用中要读取的那一条。
+   *
+   * 语义与 `dailyscreen_read kind=context` 相同：省略时，本步只有一条引用就用它，
+   * 多条引用会要求用 `contextRef` 指定。只有附带监控提示条件
+   * （`conditions.filters.monitoring`）的引用才能固定旧评估结果。
+   */
+  contextRef?: string
 }
 
 /** `dailyscreen_note` 的参数。 */
