@@ -7,7 +7,7 @@
  * 好处是不进入 Electron 浏览器进程，也就完全不碰 userData（`--user-data-dir` 会被该可执行文件拒绝），
  * 也不影响系统 `dsh://` 协议关联与日用实例。
  *
- * 用法：node scripts/isolated-desktop.mjs {profile|install|verify}
+ * 用法：node scripts/isolated-desktop.mjs {profile|install|verify|release|outcome}
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -434,7 +434,6 @@ const commands = {
         installCandidate: () => installTarball(dsh.tarball, { verify: true }),
       })
 
-      installTarball(dsh.tarball, { verify: true })
       dataDir = combinedDataDir
       step('桌面候选包组合路径：导入 → R1 → 原生引用 → 成果 → 星标 → 复盘 → 统计 → 冷启动')
       evidence.combined = await verifyCombinedPath({
@@ -446,6 +445,7 @@ const commands = {
         pluginVersion: meta.version,
         label: '桌面端',
         assert,
+        evidenceDir: acceptanceDir,
         modelConfig: {
           seed: () => {
             seedModelConfig({ home, profileDir: dsh.profileDir, ok })

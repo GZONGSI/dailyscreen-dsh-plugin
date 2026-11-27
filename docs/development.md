@@ -9,7 +9,7 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.23`（工单 05 Research 退役与候选包两端验收），94 文件，SHA-256 `3956AA2D02A28AE4351D3B2426D4545B99C23E45970C8B593BDB8566C09B06BD`。历次包的验收结果按对应工单查阅。 |
+| 插件包 | `0.8.0-native.24`（右栏「开始」页同级入口，2026-11-27），94 文件，SHA-256 `60223D20BF67B0FB2D56A196C7ED208E3AFC230FAB241453A485E4B0F8508954`。历次包的验收结果按对应工单查阅。 |
 | 测试 | 279 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
@@ -90,7 +90,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，并在右栏「开始」页「更多工具」注册「DailyScreen 工作台」行（`sidebar.right.tab.guide.actions`）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，页签类型自带「开始」页入口卡片（`guide` 条目，与工作区文件、新建终端、浏览器同级，不放进「更多工具」子菜单）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -236,7 +236,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 ## 原生会话工作台与页面对象引用（后续工单 01）
 
-同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页 →「更多工具」里的「DailyScreen 工作台」行（`sidebar.right.tab.guide.actions`）；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
+同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」卡片（页签类型自带的 `guide` 条目，排在浏览器之后），不放进「更多工具」子菜单；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
 - **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
@@ -251,6 +251,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。绑定只由 Host 的原生入队事件触发。
 - **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论；官方 Electron 的右栏入口、附引用与读回已由用户确认，重启后的草稿/挂起流程仍只在隔离 Web 核对。
 - **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言；`node scripts/isolated-host.mjs verify:restart` 用真实模型长轮次核对排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用恢复与冷启动挂起/冲突恢复（会临时复制当前桌面模型配置与凭据到隔离 profile 并恢复）。真实模型核对也可用 `node scripts/isolated-host.mjs model` / `unmodel` 手动准备（隔离 Home 原凭据备份恢复）。
+- **右栏「开始」页入口（`0.8.0-native.24`）**：页签类型自带 `guide` 卡片（order 40，排在文件 10、终端 20、浏览器 30 之后），不再注册 `sidebar.right.tab.guide.actions` 入口行；「更多工具」只保留宿主的浏览/创建插件。隔离 Web 与官方 Electron 内置宿主的安装后页面 DOM 核对（卡片同级、菜单无 DailyScreen 行、点卡片打开工作台）见 `.local/acceptance/2026-11-27-sidebar-guide-entry/`。
 
 ## 引用范围行情与普通成果文件（后续工单 02，2026-11-26）
 
@@ -309,13 +310,14 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（249 项）、`python -m unittest discover -s python/tests`（422 项）通过。
+- `pnpm run typecheck`、`pnpm test`（当前 279 项）、`python -m unittest discover -s python/tests`（当前 488 项）通过。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-range-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
+- `node scripts/isolated-host.mjs release` / `node scripts/isolated-desktop.mjs release`：工单 05 的候选包两端组合验收。每端先从首轮基线包独立数据升级，再导入真实样本、R1 提示与依据、原生引用与真实模型成果、星标、留存复盘、同期统计、另一会话文件引用，最后冷启动读回并核对停用/启用与 worker 收尾。使用隔离 Profile 与独立数据，临时启用当前模型配置并在结束后恢复；证据写入 `.local/acceptance/05/{web,desktop}/`。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
 `host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
@@ -324,13 +326,13 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 ## Research 退役与候选包两端验收（后续工单 05，2026-11-27）
 
-`0.8.0-native.23` 是 Research 退役后的候选包（94 文件，SHA-256 `3956AA2D02A28AE4351D3B2426D4545B99C23E45970C8B593BDB8566C09B06BD`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
+`0.8.0-native.24` 是 Research 退役后的候选包（94 文件，SHA-256 `60223D20BF67B0FB2D56A196C7ED208E3AFC230FAB241453A485E4B0F8508954`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
 
 - **实现与证据位置**：旧资料导出脚本 `scripts/export-research.py`；迁移方法 Skill `skills/dailyscreen-method-range-review/SKILL.md`；退役路由断言 `tests/research-retirement.test.ts`；协议退役断言 `python/tests/test_protocol_parity.py`；旧库表迁移仍由 `python/tests/test_storage.py` 覆盖。
-- **包内变化**：移除 `python/src/dailyscreen_plugin/research/`、`tests/research-*.test.ts`、`tests/knowledge-adapter.test.ts`、`skills/dailyscreen-research/`、`skills/dailyscreen-knowledge/` 以及对应 Host 工具/路由/客户端成果页；`pack:plugin` 额外核对迁移 Skill 存在、旧 Research/知识 Skill 不进入候选包。
-- **两端组合验收**：使用同一候选包在锁定版 DSH Web 与官方 Electron 内置宿主上，以首轮基线独立数据升级后完成导入 → R1 监控 → 原生引用分析并保存文件 → 加星 → 留存复盘 → 同期业务统计 → 另一会话引用文件，随后冷启动读回并验证停用/启用与 worker 收尾。实际结果、证据路径和剩余限制记录在[工单 05 评论](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md#comments)。
-- **实测结果（2026-11-27）**：Web（隔离根 `.local/dev-rework`）与官方 Electron 内置宿主（隔离根 `.local/dev-desktop-rework`）均以首轮基线 `0.7.0-knowledge.2` 的 schema 16 独立数据启动，候选包升级到 schema 25 后旧候选/旧文件仍可读；旧 `/research/*` 路由 404。组合路径两端均通过真实 41 只问财样本导入（`wencai-api-20260910.csv`）、R1 2026-09-24 命中与依据、原生页面对象引用、真实模型保存 Markdown 成果、组内加星、返回列表、留存同日复盘、查看同日业务统计、另一会话原生 `@` 引用成果文件；冷启动后候选、提示、星标、复盘与成果文件均读回，随后停用/重新启用与 worker 收尾通过。证据：Web `.local/acceptance/05/web/web-release-2026-11-27T03-39-45-232Z.json`、桌面 `.local/acceptance/05/desktop/desktop-release-2026-11-27T03-45-56-074Z.json`；`host:verify` 日志 `.local/verify-host-05-final-native23d.log`。
-- **剩余限制**：验收使用隔离 Web/桌面 Profile 与独立数据，未重启用户正在运行的桌面应用；候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.23`），运行中的 Electron 进程需下次启动/重载后才会加载新包。成果标题与正文由真实模型生成，脚本只核对戳、对象、区间和文件存在，不核对模型措辞。模型偶发先探索再保存，脚本用同会话追问补存一次；这属于验收脚本的容错，不代表产品写入路径有重试。
+- **包内变化**：包内移除 `python/src/dailyscreen_plugin/research/`、`skills/dailyscreen-research/`、`skills/dailyscreen-knowledge/` 以及对应 Host 工具/路由/客户端成果页；仓库同时删除旧的 `tests/research-adapter.test.ts`、`tests/research-routes.test.ts`、`tests/knowledge-adapter.test.ts`（测试不进包），并新增 `tests/research-retirement.test.ts`。`pack:plugin` 额外核对迁移 Skill 存在、旧 Research/知识 Skill 不进入候选包。
+- **两端组合验收**：使用同一候选包在锁定版 DSH Web 与官方 Electron 内置宿主上，以首轮基线独立数据升级后完成导入 → R1 监控 → 原生引用分析并保存文件 → 加星 → 留存复盘 → 同期业务统计 → 另一会话引用文件，随后冷启动读回并验证停用/启用与 worker 收尾。实际结果、证据路径和剩余限制记录在[工单 05 完成记录](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md#完成记录2026-11-27)。
+- **实测结果（2026-11-27）**：Web（隔离根 `.local/dev-rework`）与官方 Electron 内置宿主（隔离根 `.local/dev-desktop-rework`）均以首轮基线 `0.7.0-knowledge.2` 的 schema 16 独立数据启动，候选包升级到 schema 25 后旧候选/旧文件仍可读；旧 `/research/*` 路由 404。组合路径两端均通过真实 41 只问财样本导入（`wencai-api-20260910.csv`）、R1 2026-09-24 命中与依据、原生页面对象引用、真实模型保存 Markdown 成果、组内加星、返回列表、留存同日复盘、查看同日业务统计、另一会话原生 `@` 引用成果文件；冷启动后候选、提示、星标、复盘与成果文件均读回，随后停用/重新启用与 worker 收尾通过。证据：Web `.local/acceptance/05/web/web-release-2026-11-27T04-29-16-793Z.json`、桌面 `.local/acceptance/05/desktop/desktop-release-2026-11-27T04-19-03-779Z.json`；`host:verify` 日志 `.local/verify-host-05-final-native24.log`。
+- **剩余限制**：验收使用隔离 Web/桌面 Profile 与独立数据，未重启用户正在运行的桌面应用；候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.24`），运行中的 Electron 进程需下次启动/重载后才会加载新包。固定行情已到最新，补数断言是幂等刷新（`changed=false`），新增真实补数后的固定结果仍需另测；dshmarket 共存与备份恢复沿用 0.7.0 证据，未对新包重跑。六份报告已导出为仓库工作区普通文件，尚未复制到日常 DSH 工作区。成果正文由真实模型生成，脚本只核对戳、对象、区间、文件存在与写后校验，不核对措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
 
 ## 首轮最终包与两端主流程（工单 08，2026-11-22/23）
 

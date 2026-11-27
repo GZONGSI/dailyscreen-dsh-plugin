@@ -2,7 +2,7 @@
  * 隔离开发宿主：在 `.local/dev-rework/` 准备独立 DSH Home + Profile，安装本插件，
  * 并做一次真实的端到端核对。绝不读取或改写日用 `~/.dsh`。
  *
- * 用法：node scripts/isolated-host.mjs {profile|install|start|verify|verify:restart}
+ * 用法：node scripts/isolated-host.mjs {profile|model|unmodel|install|start|wencai|verify|verify:restart|outcome|release}
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -598,7 +598,6 @@ const commands = {
         installCandidate: () => dsh.installTarball(dsh.tarball, { verify: true }),
       })
 
-      dsh.installTarball(dsh.tarball, { verify: true })
       dataDir = combinedDataDir
       step('候选包组合路径：导入 → R1 → 原生引用 → 成果 → 星标 → 复盘 → 统计 → 冷启动')
       evidence.combined = await verifyCombinedPath({
@@ -610,6 +609,7 @@ const commands = {
         pluginVersion: meta.version,
         label: 'Web',
         assert,
+        evidenceDir: acceptanceDir,
         modelConfig: {
           seed: () => {
             seedModelConfig({ home, profileDir: dsh.profileDir, ok })

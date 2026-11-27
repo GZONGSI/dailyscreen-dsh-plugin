@@ -220,7 +220,7 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 ### 工作台与领域工具
 
-独立主区和 DSH 原生会话右栏共用工作台。独立主区支持无活动会话时直接办理业务。右栏 Adapter 在原生会话中提供 Session 和页签身份，使用宿主的并排、折叠和全屏呈现。现行包已把工作台注册在 `main`（侧栏条目）与 `sidebar.right.pane.tab`（会话右栏），会话内入口是右栏「开始」页 →「更多工具」里的「DailyScreen 工作台」行（`sidebar.right.tab.guide.actions`）；挂起/继续放在工作台「运行与诊断 → 协作诊断」，不占会话页头。右栏服务缺失时退回只有独立主区。见 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) 与[工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)。
+独立主区和 DSH 原生会话右栏共用工作台。独立主区支持无活动会话时直接办理业务。右栏 Adapter 在原生会话中提供 Session 和页签身份，使用宿主的并排、折叠和全屏呈现。现行包已把工作台注册在 `main`（侧栏条目）与 `sidebar.right.pane.tab`（会话右栏）；会话内入口是右栏页签类型自带的「开始」页卡片（`guide` 条目，与工作区文件、新建终端、浏览器同级，排在浏览器之后），不放进「更多工具」子菜单；挂起/继续放在工作台「运行与诊断 → 协作诊断」，不占会话页头。右栏服务缺失时退回只有独立主区。见 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) 与[工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)。
 
 工作台复用问财、导入、候选归类、观察组、个股详情和数据中心。监控结果及周期复盘可以和候选待办同屏显示，两者各自通过所属 Module 查询。查看提示或业务操作回执中的对象时，工作台按 ID 读取详情并保存返回位置。从某只股票继续归类或定位观察对象时，由显式导航命令保存持久业务位置。
 

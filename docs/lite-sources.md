@@ -106,7 +106,7 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 | `backend/src/dailyscreen_lite/analysis/snapshots.py` | `e18e968cb59907ca2979eb6d99cbb74def8fdf9d4e5b95c373ba1488ba03bfe7` | 显式固定分析范围、采集时点与覆盖 |
 | `backend/src/dailyscreen_lite/repository/analysis_snapshots_repo.py` | `52e03cfb5d8b15fddc9d000b702b20ca563ae28499daec41ba7489830ae2863c` | 快照文件与索引 |
 
-提取位置：`python/src/dailyscreen_plugin/research/`、`src/client/research-workspace.tsx`、`src/host/research-tools.ts`、`skills/dailyscreen-research/SKILL.md`。
+历史提取位置（当前已随 Research 退役移除）：`python/src/dailyscreen_plugin/research/`、`src/client/research-workspace.tsx`、`src/host/research-tools.ts`、`skills/dailyscreen-research/SKILL.md`。
 
 ### 保留
 
@@ -122,7 +122,9 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 - 对象身份使用 `<chartId>:row:<行号>` 与显式 `chartId`/`claimId`；Lite 使用 `chart_index`/`statement_index`。两者都保证标题重复或行位置变化不影响解析。
 - 「交给会话」继续复用工单 05 的交付、输入固定依据与原生草稿；实际发送仍由用户完成，不新增第二套会话或草稿机制。
 
-## 共享知识/方法版本与采用（工单 07）
+## shared 知识/方法版本与采用（工单 07）
+
+> `0.8.0-native.23` 已退役 Research/Knowledge 运行时；本节的路径只记录首轮提取来源，对应包内实现与 Skill 已移除，方法与资料已迁移/导出（见 [`docs/research-retirement/`](research-retirement/README.md)）。
 
 知识/方法的版本语义参考 Lite 的 `Knowledge` 与共享版本仓库：稳定 kebab-case 身份、`expected_version` 乐观并发、`active`/`disabled`、来源/案例引用、适用范围，以及方法目录与正文加载分开。Lite 本机 `HEAD` 仍为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树有未提交修改，因此下表固定实际参考文件的内容摘要（2026-11-22 读取）。
 
@@ -133,7 +135,7 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 | `frontend/src/features/agent/AgentKnowledgeCitation.tsx` | `d5cb07e982e2de7e4f94ba3247e6d7f81f19ebba9fceb06bda518e9947788408` | 成果里显示实际采用的知识/方法引用与版本 |
 | `frontend/src/features/agent/AgentPolicyFields.tsx` | `116203df0f9f6a38cfb6e8fbcd4e976325b7199aa85d0c73f46c21a276444b76` | 知识/方法条目的适用范围与注入策略交互参考 |
 
-提取位置：`python/src/dailyscreen_plugin/research/knowledge.py`、`python/src/dailyscreen_plugin/research/knowledge_models.py`、`src/host/knowledge-tools.ts`、`src/client/research-workspace.tsx`、`skills/dailyscreen-knowledge/SKILL.md`；方法正文经 Host 动态注册为 `dailyscreen-method-<name>` Skill。
+历史提取位置（当前已随 Research 退役移除）：`python/src/dailyscreen_plugin/research/knowledge.py`、`python/src/dailyscreen_plugin/research/knowledge_models.py`、`src/host/knowledge-tools.ts`、`src/client/research-workspace.tsx`、`skills/dailyscreen-knowledge/SKILL.md`；旧方法正文曾由 Host 动态注册为 `dailyscreen-method-<name>` Skill。
 
 ### 保留
 

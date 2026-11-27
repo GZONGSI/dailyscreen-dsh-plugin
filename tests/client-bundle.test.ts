@@ -22,11 +22,20 @@ interface Registration {
   component: unknown
 }
 
+interface GuideEntryRegistration {
+  id?: string
+  order?: number
+  title?: unknown
+  description?: unknown
+  icon?: unknown
+}
+
 interface TabTypeRegistration {
   id?: string
   kind?: string
   title?: unknown
   keepMounted?: boolean
+  guide?: readonly GuideEntryRegistration[]
 }
 
 interface ReferenceSourceRegistration {
@@ -337,13 +346,14 @@ function expectWorkbench(registrations: Registration[]): void {
   assert.equal(body.options.key, 'dailyscreen-plugin', '右栏 body 的 key 必须是页签类型 id')
   assert.equal(typeof body.component, 'function')
 
-  const guideRows = registrations.filter((entry) => entry.name === 'sidebar.right.tab.guide.actions')
-  assert.deepEqual(guideRows.map((entry) => entry.options.id), ['dailyscreen-workbench'], '「更多工具」里应有一行 DailyScreen 工作台')
-  for (const entry of guideRows) assert.equal(typeof entry.component, 'function')
-  for (const entry of guideRows) assert.equal(typeof entry.options.label, 'function')
+  assert.equal(
+    registrations.some((entry) => entry.name === 'sidebar.right.tab.guide.actions'),
+    false,
+    '会话内入口不应放进右栏「更多工具」子菜单，应与工作区文件/终端/浏览器同级',
+  )
 }
 
-test('客户端半体在假宿主里注册工作台三条槽位，并随停用交还', async () => {
+test('客户端半体在假宿主里注册工作台槽位与右栏「开始」页卡片，并随停用交还', async () => {
   const code = await bundleClient()
 
   // 1) 真实构建产物：必须按宿主约定自注册，并带正确的包名与 apply。
@@ -368,6 +378,15 @@ test('客户端半体在假宿主里注册工作台三条槽位，并随停用�
   assert.equal(shipped.tabTypes[0]?.keepMounted, true)
   assert.equal(typeof shipped.tabTypes[0]?.title, 'function')
   assert.equal((shipped.tabTypes[0]?.title as (address: string) => string)(''), 'DailyScreen 工作台')
+  // 「开始」页入口：页签类型自带 guide 卡片，与工作区文件（10）、新建终端（20）、浏览器（30）同级。
+  const guide = shipped.tabTypes[0]?.guide
+  assert.ok(Array.isArray(guide) && guide.length === 1, '右栏页签类型应自带一张「开始」页入口卡片')
+  assert.equal(guide[0]?.id, 'workbench')
+  assert.equal(guide[0]?.order, 40, '入口卡片应排在浏览器之后，同属顶层卡片')
+  assert.equal(typeof guide[0]?.title, 'function')
+  assert.equal((guide[0]?.title as () => string)(), 'DailyScreen 工作台')
+  assert.equal(typeof guide[0]?.description, 'function')
+  assert.equal(typeof guide[0]?.icon, 'function')
   assert.ok(
     shipped.injectCalls.some((deps) => deps.includes('sidebarRight') && deps.includes('sidebarRightTabs')),
     '右栏注册必须在 sidebarRight/sidebarRightTabs 的 inject 作用域里',

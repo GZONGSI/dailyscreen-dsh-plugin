@@ -467,19 +467,22 @@ export async function verifyRestart({
     await sleep(250)
   }
 
-  /** 找可见元素中心：按 aria-label 精确匹配或 innerText 精确匹配。 */
-  async function visibleCenter({ aria = null, text = null }) {
+  /** 找可见元素中心：按 selector、aria-label 精确匹配或 innerText 精确匹配。 */
+  async function visibleCenter({ aria = null, text = null, selector = null }) {
     return poll(async () => {
       const rect = await ui.evaluate(`(() => {
         const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
         const aria = ${JSON.stringify(aria)}
         const text = ${JSON.stringify(text)}
-        const el = [...document.querySelectorAll('button, [role="menuitem"], [role="button"], [role="tab"], a')]
-          .find((candidate) => {
-            if (!visible(candidate)) return false
-            if (aria !== null) return (candidate.getAttribute('aria-label') ?? '') === aria
-            return ((candidate.innerText ?? '').trim()) === text
-          })
+        const selector = ${JSON.stringify(selector)}
+        const el = selector !== null
+          ? (() => { const found = document.querySelector(selector); return found !== null && visible(found) ? found : undefined })()
+          : [...document.querySelectorAll('button, [role="menuitem"], [role="button"], [role="tab"], a')]
+            .find((candidate) => {
+              if (!visible(candidate)) return false
+              if (aria !== null) return (candidate.getAttribute('aria-label') ?? '') === aria
+              return ((candidate.innerText ?? '').trim()) === text
+            })
         if (el === undefined) return null
         const r = el.getBoundingClientRect()
         return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }
@@ -493,7 +496,7 @@ export async function verifyRestart({
    *
    * 原生「新建会话」不会触发插件的新建分析会话自动开页签；冷启动后右栏也可能整体折叠。
    * 这里按宿主公开入口固定为：自动打开 → 展开右侧边栏 → 激活已有工作台页签 →
-   * 右栏「开始」页 →「更多工具」菜单行（菜单行必须用真实鼠标点击）。
+   * 右栏「开始」页里与工作区文件/新建终端/浏览器同级的 DailyScreen 卡片。
    */
   async function openRightWorkbenchRobust() {
     const diag = { steps: [] }
@@ -513,6 +516,16 @@ export async function verifyRestart({
       await realClickRect(tab)
       if ((await poll(rightWorkbenchVisible, 8_000, 250)) === true) return 'tab-activated'
     }
+    // 「开始」页里的 DailyScreen 卡片与工作区文件、新建终端、浏览器同级（不是「更多工具」子菜单）。
+    const guide = await visibleCenter({ selector: '[data-sidebar-right-guide-entry="dailyscreen"]' })
+    note('guide', guide === null ? 'missing' : 'found')
+    if (guide !== null) {
+      await realClickRect(guide)
+      const visibleAfter = await poll(rightWorkbenchVisible, 10_000, 250)
+      note('after-guide', visibleAfter === true)
+      if (visibleAfter === true) return 'guide-entry'
+    }
+    // 兼容仍把入口放在「更多工具」菜单里的旧宿主/旧包。
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const more = await visibleCenter({ aria: '更多工具' })
       note(`more${attempt}`, more === null ? 'missing' : 'found')
@@ -1064,7 +1077,7 @@ export async function verifyRestart({
 
     // --- B-1：重启前的原生草稿（含引用 chip，不发送） ---------------------
     reporter.step(`${label}：B 重启前（新会话形成含引用 chip 的原生草稿）`)
-    // 先把 A 的右栏保持在打开状态，切到新会话后右栏会直接显示「开始 → 更多工具」。
+    // 先把 A 的右栏保持在打开状态，切到新会话后右栏会直接显示「开始」页与其中的 DailyScreen 卡片。
     const rightBeforeDraft = await openRightWorkbenchRobust()
     // 用宿主原生「新建会话」：A 非空白，因此会真的新建会话；不依赖主区新建分析会话的导航时序。
     const sessionB = await ui.newSession(usedSessions)
@@ -1074,7 +1087,7 @@ export async function verifyRestart({
     evidence.sessions.draft = { sessionId: sessionDId, createdBy: '原生「新建会话」', attempts: sessionB.attempts, rightPaneBefore: rightBeforeDraft }
     const rightD = await openRightWorkbenchRobust()
     check(
-      ['already-open', 'auto', 'sidebar-expanded', 'tab-activated', 'guide-menu', 'late-open'].includes(rightD),
+      ['already-open', 'auto', 'sidebar-expanded', 'tab-activated', 'guide-entry', 'guide-menu', 'late-open'].includes(rightD),
       `${label}：草稿会话右栏可打开共用工作台（${rightD}）`,
       { required: true },
     )

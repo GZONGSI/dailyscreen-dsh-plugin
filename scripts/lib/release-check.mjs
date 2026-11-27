@@ -33,6 +33,9 @@ const EXECUTE = `${API}/execute`
 const SAMPLE_CSV = 'resources/samples/csv/wencai-api-20260910.csv'
 const R1_DATE = '2026-09-24'
 const REVIEW_RANGE = { start: '2026-09-01', end: R1_DATE }
+const SCHEMA_BASELINE = 16
+const SCHEMA_COMBINED = 20
+const SCHEMA_CANDIDATE = 25
 const TIMEOUT_TURN = 300_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -41,7 +44,7 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 复制一份已停机的数据目录（不含锁、WAL/SHM 与可再生的行情缓存）。 */
+/** 复制一份已停机的数据目录（SQLite 用 VACUUM INTO 取一致副本，不含可再生的行情缓存）。 */
 export function copyBaselineData(source, target) {
   if (!existsSync(source)) throw new Error(`基线数据目录不存在：${source}`)
   if (path.resolve(source) === path.resolve(target)) throw new Error('基线数据目录与目标目录相同')
@@ -57,11 +60,16 @@ export function copyBaselineData(source, target) {
       throw new Error(`基线数据目录仍有活动 worker（pid ${recorded.pid}），不能在运行时复制：${source}`)
     }
   }
-  for (const name of ['dailyscreen.sqlite3', 'dailyscreen.sqlite3-wal', 'dailyscreen.sqlite3-shm', 'worker.guard']) {
-    const from = path.join(source, name)
-    if (existsSync(from)) writeFileSync(path.join(target, name), readFileSync(from))
+  // 不要直接抄 WAL/SHM：VACUUM INTO 在当前连接上取一致快照，目标库不带源端 WAL。
+  const sourceDb = new DatabaseSync(db, { readOnly: true })
+  try {
+    const targetDb = path.join(target, 'dailyscreen.sqlite3')
+    sourceDb.exec(`VACUUM INTO '${targetDb.replaceAll("'", "''")}'`)
+  } finally {
+    sourceDb.close()
   }
-  for (const name of ['imports', 'artifacts', 'snapshots', 'staging', 'market-cache']) {
+  // market-cache 是可按需重取的行情缓存，不进入验收副本。
+  for (const name of ['imports', 'artifacts', 'snapshots', 'staging']) {
     const from = path.join(source, name)
     if (!existsSync(from)) continue
     copyTree(from, path.join(target, name))
@@ -82,6 +90,57 @@ function copyTree(source, target) {
 
 function apiFactory(origin, cookie) {
   return (route, init) => requestJson(origin, route, init, cookie)
+}
+
+/** 旧业务与旧资料的可核对摘要：业务接口计数 + 旧文件内容。 */
+async function readHistoricalFacts(api, dataDir) {
+  const candidates = await api(`${API}/candidates?limit=1000`)
+  const first = candidates.body?.items?.[0] ?? null
+  const batches = await api(`${API}/import/batches?limit=1`)
+  const groups = await api(`${API}/observation/groups?limit=200`)
+  const market = await api(`${API}/market/status?stockLimit=1000`)
+  let detail = null
+  let notes = 0
+  if (typeof first?.securityId === 'string') {
+    detail = await api(`${API}/candidate?candidateId=${encodeURIComponent(first.securityId)}`)
+    const notePage = await api(`${API}/notes?securityId=${encodeURIComponent(first.securityId)}&limit=50`)
+    notes = notePage.body?.total ?? notePage.body?.items?.length ?? 0
+  }
+  const artifacts = oldFileSummary(path.join(dataDir, 'artifacts'))
+  const snapshots = oldFileSummary(path.join(dataDir, 'snapshots'))
+  return {
+    candidates: candidates.body?.total ?? 0,
+    firstCandidate: typeof first?.securityId === 'string' ? first.securityId : null,
+    firstCandidateState: detail?.body?.state ?? null,
+    batches: batches.body?.total ?? 0,
+    groups: groups.body?.total ?? 0,
+    marketStocks: (market.body?.stocks ?? []).length,
+    notes,
+    artifacts,
+    snapshots,
+  }
+}
+
+function oldFileSummary(dir) {
+  if (!existsSync(dir)) return { files: 0, bytes: 0, sample: null }
+  let files = 0
+  let bytes = 0
+  let sample = null
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const target = path.join(current, entry.name)
+      if (entry.isDirectory()) {
+        walk(target)
+        continue
+      }
+      if (!entry.isFile()) continue
+      files += 1
+      bytes += statSync(target).size
+      if (sample === null) sample = readFileSync(target).subarray(0, 120).toString('utf8')
+    }
+  }
+  walk(dir)
+  return { files, bytes, sample }
 }
 
 function commandBody(requestId, name, input) {
@@ -149,7 +208,7 @@ async function verifyUpgrade({ launchHost, installCandidate, dataDir, baselineVe
     facts.baselineVersion = status.body?.plugin?.version ?? null
     assert(facts.baselineVersion === baselineVersion, `${label}：首轮基线包已加载（${facts.baselineVersion}）`)
     facts.baselineSchema = schemaVersion(dataDir)
-    assert(facts.baselineSchema === 16, `${label}：首轮数据 schema 为 16（实际 ${facts.baselineSchema}）`)
+    assert(facts.baselineSchema === SCHEMA_BASELINE, `${label}：首轮数据 schema 为 ${SCHEMA_BASELINE}（实际 ${facts.baselineSchema}）`)
     facts.candidates = (await baseline.api(`${API}/candidates?limit=1000`)).body?.total ?? 0
     assert(facts.candidates > 0, `${label}：首轮候选仍可读（${facts.candidates}）`)
     const artifacts = await baseline.api(`${API}/research/artifacts?limit=100`)
@@ -160,6 +219,9 @@ async function verifyUpgrade({ launchHost, installCandidate, dataDir, baselineVe
     }
     assert(artifacts.status === 200 && snapshots.status === 200, `${label}：首轮 Research 入口在旧包内可读`)
     assert(facts.research.artifacts > 0 || facts.research.snapshots > 0, `${label}：首轮旧资料实际存在（${JSON.stringify(facts.research)}）`)
+    facts.baselineFacts = await readHistoricalFacts(baseline.api, dataDir)
+    assert(facts.baselineFacts.candidates > 0, `${label}：首轮候选事实可读`)
+    assert(facts.baselineFacts.artifacts.files > 0 && facts.baselineFacts.artifacts.bytes > 0, `${label}：首轮旧成果文件有正文`)
     workerPid = (await baseline.api(STATUS)).body?.worker?.pid ?? null
   } finally {
     await stopHost({ session: baseline.session, label: `${label} 基线收尾`, assert, workerPid })
@@ -175,25 +237,29 @@ async function verifyUpgrade({ launchHost, installCandidate, dataDir, baselineVe
     assert(facts.candidateVersion === pluginVersion, `${label}：候选包已加载（${facts.candidateVersion}）`)
     const candidates = await candidate.api(`${API}/candidates?limit=1000`)
     assert((candidates.body?.total ?? 0) >= facts.candidates, `${label}：升级后候选仍可读（${candidates.body?.total}）`)
+    facts.candidateFacts = await readHistoricalFacts(candidate.api, dataDir)
+    assert(
+      JSON.stringify(facts.candidateFacts) === JSON.stringify(facts.baselineFacts),
+      `${label}：升级前后旧业务与旧资料读回一致（${JSON.stringify(facts.candidateFacts)}）`,
+    )
     const artifacts = await candidate.api(`${API}/research/artifacts?limit=100`)
     assert(artifacts.status === 404, `${label}：升级后旧 Research 读入口已退役（HTTP ${artifacts.status}）`)
     // 旧文件仍在数据目录里，不能因为退役被删掉。
-    const artifactRoot = path.join(dataDir, 'artifacts')
-    assert(existsSync(artifactRoot), `${label}：旧 Research 文件仍留在数据目录（${artifactRoot}）`)
-    facts.oldResearchFiles = existsSync(artifactRoot) ? readdirSync(artifactRoot).length : 0
+    assert(existsSync(path.join(dataDir, 'artifacts')), `${label}：旧 Research 文件仍留在数据目录`)
+    facts.oldResearchFiles = facts.candidateFacts.artifacts.files + facts.candidateFacts.snapshots.files
     workerPid = (await candidate.api(STATUS)).body?.worker?.pid ?? null
   } finally {
     await stopHost({ session: candidate.session, label: `${label} 候选收尾`, assert, workerPid })
     // Python worker 在后台完成 schema 迁移；停宿主后读磁盘上的最终版本。
     facts.candidateSchema = schemaVersion(dataDir)
   }
-  assert(facts.candidateSchema === 25, `${label}：旧数据迁移到 schema 25（实际 ${facts.candidateSchema}）`)
+  assert(facts.candidateSchema === SCHEMA_CANDIDATE, `${label}：旧数据迁移到 schema ${SCHEMA_CANDIDATE}（实际 ${facts.candidateSchema}）`)
   return facts
 }
 
 /** 组合路径：真实批次 + R1 + 原生引用 + 成果文件 + 星标 + 复盘 + 统计 + 冷启动。 */
-async function verifyCombinedPath({ root, launchHost, devRoot, home, dataDir, pluginVersion, label, assert, modelConfig }) {
-  const facts = { toolCalls: [], journal: {}, checks: {} }
+async function verifyCombinedPath({ root, launchHost, devRoot, home, dataDir, pluginVersion, label, assert, modelConfig, evidenceDir }) {
+  const facts = { toolCalls: [] }
   let session = null
   let workerPid = null
   const modelSeeded = modelConfig.seed()
@@ -215,7 +281,7 @@ async function verifyCombinedPath({ root, launchHost, devRoot, home, dataDir, pl
     assert(status.body?.plugin?.version === pluginVersion, `${label}：候选包版本 ${pluginVersion}`)
     assert(status.body?.isolation?.dataDir === dataDir, `${label}：插件数据目录是本轮独立目录`)
     facts.schemaBefore = schemaVersion(dataDir)
-    assert(facts.schemaBefore >= 20, `${label}：组合数据升级前 schema >= 20（实际 ${facts.schemaBefore}）`)
+    assert(facts.schemaBefore >= SCHEMA_COMBINED, `${label}：组合数据升级前 schema >= ${SCHEMA_COMBINED}（实际 ${facts.schemaBefore}）`)
 
     // 1) 导入真实问财批次（9 月 10 日原始 CSV），确认批次实际发布。
     const sample = readFileSync(path.join(root, SAMPLE_CSV))
@@ -306,24 +372,44 @@ async function verifyCombinedPath({ root, launchHost, devRoot, home, dataDir, pl
     const oldReviewDetail = await api(`${API}/monitoring/review?reviewId=${encodeURIComponent(oldReview.reviewId)}`)
     const oldSignature = reviewSignature(oldReviewDetail.body)
     assert(oldSignature.length > 0, `${label}：已留存复盘带固定结果行`)
-    await execute(api, 'market.refresh', { mode: 'manual' })
+    const marketStatus = async () => {
+      const response = await api(`${API}/market/status?stockLimit=1000`)
+      const stock = (response.body?.stocks ?? []).find((item) => item.securityId === hit.securityId)
+      return {
+        latestDate: stock?.latestDate ?? null,
+        seriesVersion: stock?.seriesVersion ?? null,
+        stockCount: (response.body?.stocks ?? []).length,
+      }
+    }
+    const marketBefore = await marketStatus()
+    const refresh = await execute(api, 'market.refresh', { mode: 'manual' })
+    assert(refresh.status === 'committed', `${label}：补数请求已受理（${refresh.status}）`)
     const refreshed = await poll(async () => {
       const probe = await api(`${API}/market/status?stockLimit=1000`)
       const stocks = probe.body?.stocks ?? []
       return stocks.some((stock) => typeof stock.latestDate === 'string' && stock.latestDate >= R1_DATE) ? probe.body : null
     }, 120_000)
     assert(refreshed !== null, `${label}：补数后的行情仍覆盖评估日`)
+    const marketAfter = await marketStatus()
     const oldReviewAfter = await api(`${API}/monitoring/review?reviewId=${encodeURIComponent(oldReview.reviewId)}`)
     const oldSignatureAfter = reviewSignature(oldReviewAfter.body)
     assert(
       JSON.stringify(oldSignatureAfter) === JSON.stringify(oldSignature),
       `${label}：补数后已留存复盘仍读回原结果行（${oldSignature.length} 行）`,
     )
-    facts.reviewBackfill = { reviewId: oldReview.reviewId, rows: oldSignature.length, unchanged: true }
+    facts.reviewBackfill = {
+      reviewId: oldReview.reviewId,
+      rows: oldSignature.length,
+      unchanged: true,
+      marketBefore,
+      marketAfter,
+      // 固定样本已到 2026-11-25 时 refresh 是幂等的；changed=false 如实记录没有真实增量。
+      changed: marketBefore.latestDate !== marketAfter.latestDate || marketBefore.seriesVersion !== marketAfter.seriesVersion,
+    }
 
     // 5) 真实浏览器：监控提示 → 依据 → 原生引用 → 模型分析保存 → 加星 → 返回 → 留存复盘 → 业务统计。
-    mkdirSync(path.join(devRoot, 'release-evidence'), { recursive: true })
-    const ui = new NativeUi({ devRoot, origin, token, label, evidenceDir: path.join(devRoot, 'release-evidence'), stamp: new Date().toISOString().replace(/[:.]/g, '-') })
+    mkdirSync(evidenceDir, { recursive: true })
+    const ui = new NativeUi({ devRoot, origin, token, label, evidenceDir, stamp: new Date().toISOString().replace(/[:.]/g, '-') })
     await ui.start()
     let uiSession = null
     try {
@@ -663,11 +749,11 @@ async function verifyCombinedPath({ root, launchHost, devRoot, home, dataDir, pl
     const afterStatus = await api(STATUS)
     facts.restart = {
       version: afterStatus.body?.plugin?.version ?? null,
-      schema: await poll(() => schemaVersion(dataDir) === 25 ? 25 : null, 30_000),
+      schema: await poll(() => schemaVersion(dataDir) === SCHEMA_CANDIDATE ? SCHEMA_CANDIDATE : null, 30_000),
       workerPid: afterStatus.body?.worker?.pid ?? null,
     }
     assert(facts.restart.version === pluginVersion, `${label}：冷启动后仍是候选包`)
-    assert(facts.restart.schema === 25, `${label}：冷启动后 schema 为 25`)
+    assert(facts.restart.schema === SCHEMA_CANDIDATE, `${label}：冷启动后 schema 为 ${SCHEMA_CANDIDATE}`)
     const hitsAfter = await api(`${API}/monitoring/hits?date=${R1_DATE}&ruleKeys=R1&limit=50`)
     assert((hitsAfter.body?.hits ?? []).length > 0, `${label}：冷启动后 R1 提示仍可读`)
     const reviewsAfter = await api(`${API}/monitoring/reviews?limit=50`)
@@ -741,10 +827,6 @@ async function sendAndWait(ui, home, sessionId, text, label) {
   return events
 }
 
-function rootOf(url) {
-  return path.dirname(path.dirname(new URL(url).pathname)).replace(/^\/([A-Za-z]:)/, '$1')
-}
-
 /** 临时把隔离 profile 的默认工作区指向隔离目录；收尾按记录恢复。 */
 function switchProfileWorkspace(home, workspaceDir) {
   const file = path.join(home, 'storages', 'workspace.json')
@@ -777,4 +859,4 @@ function restoreProfileWorkspace(record) {
   return true
 }
 
-export { API, EXECUTE, STATUS, R1_DATE, REVIEW_RANGE, launchAndLogin, stopHost, verifyUpgrade, verifyCombinedPath, schemaVersion }
+export { verifyUpgrade, verifyCombinedPath }

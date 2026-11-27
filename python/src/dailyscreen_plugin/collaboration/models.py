@@ -531,11 +531,6 @@ def scope_kind_text(scope: dict[str, object]) -> str:
     return "候选/观察列表"
 
 
-def range_kind_text(scope: dict[str, object]) -> str:
-    """草稿里的范围说法。"""
-    return scope_kind_text(scope)
-
-
 def filters_text(filters: object) -> str | None:
     if filters is None or not isinstance(filters, dict):
         return None
@@ -593,7 +588,7 @@ def build_delivery_draft(
     lines.append(f"输入依据 {token}")
     # 规则管理委派不带证券：不要把「0 只」写成范围，改为说明不限定证券。
     count_text = "不限定证券" if scope.get("kind") == "monitoring" else f"{len(securities)} 只"
-    lines.append(f"范围：{range_kind_text(scope)}（{count_text}）")
+    lines.append(f"范围：{scope_kind_text(scope)}（{count_text}）")
     applied = filters_text(scope.get("filters"))
     if applied is not None:
         lines.append(f"已应用条件：{applied}")

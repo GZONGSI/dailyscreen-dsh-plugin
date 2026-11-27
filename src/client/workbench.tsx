@@ -3,7 +3,7 @@
  *
  * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
  * 可见、协作事实签名变化或各自业务发布签名变化时回读业务事实；页面内容（七个页签 +
- * 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。行情签名只回读候选/观察/成果，
+ * 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。行情签名只回读候选/观察/监控，
  * 监控按 `monitoring.signal` 的发布签名单独回读。引用能力由 `ReferenceProvider` 提供：
  * 会话面带上当前会话与原生输入动作，主区没有会话。
  *
@@ -152,7 +152,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   /**
    * 监控事实的回读信号：监控页签可见时按 `monitoring.signal` 的发布签名推进；
    * 可见性、协作回执与原生 turn 也会推进当前区域。Market 行情签名只用于候选/
-   * 观察/成果，不再冒充监控发布状态。
+   * 观察/监控，不再冒充监控发布状态。
    */
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
@@ -233,7 +233,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   /**
    * 无法细分到具体业务对象的信号（可见性、行情发布、协作回执、原生 turn）只回读
    * 当前可见区域；其它页签在切换时按 `active` 自行回读，不在这里无差别三连推。
-   * 候选与成果共用候选事实；导入页不维护业务列表，不推任何计数。
+   * 候选与观察共用候选事实；导入页不维护业务列表，不推任何计数。
    */
   const bumpFactsForTab = (current: Tab): void => {
     if (current === 'queue') bumpCandidateFacts()
@@ -288,7 +288,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }, [tab, refreshContextIssues])
 
   // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读当前区域。
-  // 行情只影响候选/观察/成果；监控发布由下面的 monitoring.signal 轮询。
+  // 行情只影响候选/观察/监控；监控发布由下面的 monitoring.signal 轮询。
   React.useEffect(() => {
     let baseline: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null

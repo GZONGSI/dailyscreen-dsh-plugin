@@ -4,7 +4,8 @@
  * 工作台本体在 `workbench.tsx`，独立主区与会话右栏共用它；这里只做宿主挂载：
  * - `sidebar.panellist` 的 DailyScreen 条目打开 `main` 槽里的主工作台（沿用旧行为）。
  * - 宿主提供 `sidebarRight` / `sidebarRightTabs` 时注册右栏页签类型与 body；
- *   会话内入口是右栏「开始」页 →「更多工具」里的「DailyScreen 工作台」行；服务缺失时安静降级，主区照常。
+ *   会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」
+ *   卡片（页签类型自带的 `guide` 条目），不再占「更多工具」子菜单；服务缺失时安静降级，主区照常。
  * - 挂起/继续只在工作台「运行与诊断 → 协作诊断」里提供，不占会话页头。
  *
  * @module client
@@ -53,7 +54,18 @@ interface SidebarRightTabsLike {
     kind: string
     title: (address: string) => string
     keepMounted?: boolean
+    /** 「开始」页的入口卡片；与宿主内置页签同级，而不是「更多工具」里的行。 */
+    guide?: readonly SidebarRightGuideEntryLike[]
   }): () => void
+}
+
+/** 「开始」页里的一张入口卡片（`SidebarRightTabDefinition.guide` 的结构子集）。 */
+interface SidebarRightGuideEntryLike {
+  id: string
+  order: number
+  title: () => string
+  description?: () => string
+  icon?: (props: { size?: number; active?: boolean; className?: string }) => React.ReactNode
 }
 
 /** 右栏导航面（`ctx.sidebarRight` 的结构子集）。 */
@@ -111,17 +123,17 @@ export const MAIN_SLOT = 'main'
 /** 宿主右栏页签的 body 槽位。 */
 export const RIGHT_TAB_SLOT = 'sidebar.right.pane.tab'
 
-/** 右栏「开始」页「更多工具」的行槽位（list）。 */
-export const GUIDE_ACTIONS_SLOT = 'sidebar.right.tab.guide.actions'
-
 /** 右栏页签实现 id（也是 body 注册的 key）。 */
 export const WORKBENCH_TAB_ID = 'dailyscreen-plugin'
 
 /** 右栏页签类型；`ctx.sidebarRight.openTab` 用它打开工作台。 */
 export const WORKBENCH_TAB_KIND = 'dailyscreen'
 
-/** 「更多工具」里打开工作台的行 id。 */
-export const GUIDE_ACTION_ID = 'dailyscreen-workbench'
+/** 工作台页签标题，也是「开始」页入口卡片的标题。 */
+export const WORKBENCH_TITLE = 'DailyScreen 工作台'
+
+/** 「开始」页入口卡片的 id（在页签类型内唯一）。 */
+export const GUIDE_ENTRY_ID = 'workbench'
 
 /** 依赖的宿主 client 服务。右栏页签在 `ctx.inject` 里按可用性注册。 */
 export const inject = ['slots']
@@ -161,34 +173,26 @@ function readMounted(sidebarRight: SidebarRightLike): string | null {
 }
 
 /**
- * 右栏「开始」页「更多工具」菜单里的「DailyScreen 工作台」行。点击直接打开
- * 当前会话右栏工作台；右栏服务由 inject 闭包捕获（槽组件拿不到 ctx）。
- * @param props - 闭包捕获的右栏服务。
+ * 右栏页签类型：页签本体、标题与「开始」页入口卡片一次注册。
+ * 不注册 `sidebar.right.tab.guide.actions`——那是「更多工具」子菜单，入口不应藏在那里。
+ * @param tabs - 右栏页签类型注册面。
+ * @returns 交还注册的函数。
  */
-function WorkbenchGuideAction(props: { sidebarRight: SidebarRightLike }): React.ReactElement {
-  const { sidebarRight } = props
-  const [notice, setNotice] = React.useState<string | null>(null)
-  const open = (): void => {
-    try {
-      if (typeof sidebarRight.openTab !== 'function') throw new Error('宿主没有提供 sidebarRight.openTab')
-      sidebarRight.openTab(WORKBENCH_TAB_KIND)
-      setNotice(null)
-    } catch (cause) {
-      setNotice(`右栏暂时打不开：${messageOf(cause)}`)
-      console.warn('DailyScreen: 从「更多工具」打开右栏工作台失败', cause)
-    }
-  }
-  return (
-    <button
-      type="button"
-      className="ds-guide-workbench"
-      style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '8px 10px', border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer', borderRadius: 8 }}
-      title={notice ?? '在会话右栏打开 DailyScreen 工作台'}
-      onClick={open}
-    >
-      DailyScreen 工作台
-    </button>
-  )
+function registerWorkbenchTab(tabs: SidebarRightTabsLike): () => void {
+  return tabs.register({
+    id: WORKBENCH_TAB_ID,
+    kind: WORKBENCH_TAB_KIND,
+    title: () => WORKBENCH_TITLE,
+    keepMounted: true,
+    guide: [{
+      id: GUIDE_ENTRY_ID,
+      // 文件 10、终端 20、浏览器 30 之后，作为第四张同级卡片。
+      order: 40,
+      title: () => WORKBENCH_TITLE,
+      description: () => '办理候选、观察组、行情与监控',
+      icon: DailyScreenIcon,
+    }],
+  })
 }
 
 // --- 主区页头：新建分析会话 ----------------------------------------------
@@ -459,7 +463,7 @@ function WorkbenchTabBody(props: {
 }
 
 /**
- * 安装右栏页签类型、body 与「更多工具」行（会话内入口）；服务形状不满足时
+ * 安装右栏页签类型、body 与「开始」页入口卡片（会话内入口）；服务形状不满足时
  * 什么都不注册（主区照常）。
  */
 function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, host: WorkbenchHostContext): void {
@@ -472,12 +476,7 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
   effect.call(scope, () => {
     const disposers: (() => void)[] = []
     try {
-      disposers.push(tabs.register({
-        id: WORKBENCH_TAB_ID,
-        kind: WORKBENCH_TAB_KIND,
-        title: () => 'DailyScreen 工作台',
-        keepMounted: true,
-      }))
+      disposers.push(registerWorkbenchTab(tabs))
     } catch (cause) {
       console.warn('DailyScreen: 右栏页签类型注册失败（宿主可能已注册同名类型）。', cause)
       return () => {}
@@ -493,10 +492,6 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
           host={host}
         />
       ),
-    )))
-    disposers.push(slots.inject(GUIDE_ACTIONS_SLOT, () => slots.register(
-      { name: GUIDE_ACTIONS_SLOT, id: GUIDE_ACTION_ID, order: 10, label: () => 'DailyScreen 工作台' },
-      () => <WorkbenchGuideAction sidebarRight={sidebarRight} />,
     )))
     return () => {
       for (const dispose of disposers.reverse()) {
@@ -582,11 +577,12 @@ export function apply(ctx: ClientContext): void {
   }, 'dailyscreen:pending-open')
 }
 
-/** 侧栏条目的图标（尺寸与选中态由宿主传入）。 */
-function DailyScreenIcon(props: { size?: number; active?: boolean }): React.ReactElement {
+/** 侧栏条目与右栏「开始」页卡片的图标（尺寸与选中态由宿主传入）。 */
+function DailyScreenIcon(props: { size?: number; active?: boolean; className?: string }): React.ReactElement {
   const size = props.size ?? 18
   return (
     <svg
+      className={props.className}
       width={size}
       height={size}
       viewBox="0 0 24 24"

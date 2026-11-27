@@ -485,9 +485,23 @@ class NativeUi {
     return ready === true ? 'open' : 'hidden'
   }
 
-  /** 会话右栏的页签菜单入口：打开「DailyScreen 工作台」页签并等它渲染出来。 */
+  /** 会话右栏的「开始」页入口：优先点同级卡片（页签类型自带的 guide 条目），再退回页签菜单。 */
   async openRightWorkbench() {
-    // 先试页签菜单里的条目（宿主把已注册页签类型列在右栏工具菜单）。
+    // 与工作区文件、新建终端、浏览器同级的 DailyScreen 卡片。
+    const guideEntry = await this.evaluate(`(() => {
+      const el = document.querySelector('[data-sidebar-right-guide-entry="dailyscreen"]')
+      if (el === null || el.getBoundingClientRect().width === 0) return 'missing'
+      el.click()
+      return 'clicked'
+    })()`)
+    if (guideEntry === 'clicked') {
+      const ready = await poll(() => this.evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
+        return el !== null && el.getBoundingClientRect().width > 0
+      })()`), 20_000)
+      if (ready === true) return 'open'
+    }
+    // 再试页签菜单里的条目（宿主把已注册页签类型列在右栏工具菜单）。
     const menuItem = await this.evaluate(`(() => {
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const trigger = [...document.querySelectorAll('button, [role="button"]')]
