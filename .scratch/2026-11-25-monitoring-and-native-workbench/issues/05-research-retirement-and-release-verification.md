@@ -38,7 +38,9 @@
 
 ## 完成记录（2026-11-27）
 
-候选包：`dailyscreen-plugin-0.8.0-native.24.tgz`，94 文件，SHA-256 `60223D20BF67B0FB2D56A196C7ED208E3AFC230FAB241453A485E4B0F8508954`。锁定宿主 `0.2.2-rc.5`，Web 与官方 Electron 内置宿主各跑一遍。
+候选包：`dailyscreen-plugin-0.8.0-native.25.tgz`，94 文件，SHA-256 `78581A49507B228CABEC6100E4F648ADDA07A3295104ECD19FC6E2B1ECC2F7CA`。锁定宿主 `0.2.2-rc.5`，Web 与官方 Electron 内置宿主各跑一遍。
+
+`.25` 是 `.24` 的封版重打：只删除 `src/host/routes.ts` 中已无调用的 `requiredVersion()` 并更新版本号；右栏「开始」页入口与 Research 退役行为均未变化。下表两端结果均用 `.25` 重新取证。
 
 ### 旧 Research 退役与资料迁存
 
@@ -67,7 +69,7 @@
 8. 补数后旧复盘仍读回固定结果行；停宿主重启后读回候选、提示、星标、复盘与成果文件；
 9. 从 profile 停用插件后路由 404、无残留进程；重新启用后路由可用、worker 随宿主退出。
 
-Web 证据：`.local/acceptance/05/web/web-release-2026-11-27T04-29-16-793Z.json`（含 3 张截图与成果文件副本）。桌面证据：`.local/acceptance/05/desktop/desktop-release-2026-11-27T04-19-03-779Z.json`（含 3 张截图与成果文件副本）。`host:verify` 全通过日志 `.local/verify-host-05-final-native24.log`。
+Web 证据：`.local/acceptance/05/web/web-release-2026-11-27T07-11-43-825Z.json`（含 3 张截图与成果文件副本）。桌面证据：`.local/acceptance/05/desktop/desktop-release-2026-11-27T07-15-30-761Z.json`（含 3 张截图与成果文件副本）。`host:verify` 全通过日志 `.local/verify-host-05-final-native25.log`。
 
 ### 跨界面一步附引用
 
@@ -80,10 +82,10 @@ Web 证据：`.local/acceptance/05/web/web-release-2026-11-27T04-29-16-793Z.json
 
 ### 验证与剩余限制
 
-- `pnpm run typecheck` 通过；`pnpm test` 279 项全通过；Python `unittest` 488 项全通过；`host:verify` 在 `data-05-final-native24` 全通过。
-- 验收使用隔离 Web/桌面 Profile 和独立数据，未重启用户正在运行的 Electron 应用。候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.24`），运行中的进程需下次启动/重载后加载新包。
+- `pnpm run typecheck` 通过；`pnpm test` 279 项全通过；Python `unittest` 488 项全通过；`host:verify` 在 `data-05-final-native25` 全通过。
+- 验收使用隔离 Web/桌面 Profile 和独立数据，未重启用户正在运行的 Electron 应用。候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.25`），运行中的进程需下次启动/重载后加载新包。
 - 两端成果正文由真实模型生成，脚本核对戳、对象、实际区间、文件存在与写后校验，不核对模型措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
 - **补数**：固定真实行情已到 2026-11-25，`market.refresh` 为幂等刷新（`changed=false`，无新增 bar/seriesVersion 变化）；因此本次只证明刷新后复盘仍读回原 4 行，未证明“新增真实补数后”的固定结果。需要真实增量数据时再补一次对照。
-- **共存与恢复**：0.8.0-native.24 两端只跑了启用/停用/worker 收尾与冷启动；dshmarket 共存矩阵沿用 0.7.0 的 `.local/acceptance/08/coexist/` 证据，未对新包重跑。备份恢复也沿用 0.7.0 演练，新包只验证了 SQLite/WAL 冷启动读回。
+- **共存与恢复**：0.8.0-native.25 两端只跑了启用/停用/worker 收尾与冷启动；dshmarket 共存矩阵沿用 0.7.0 的 `.local/acceptance/08/coexist/` 证据，未对新包重跑。备份恢复也沿用 0.7.0 演练，新包只验证了 SQLite/WAL 冷启动读回。
 - **长期知识位置**：六份报告和三个固定输入已导出为仓库工作区的普通文件（`docs/research-retirement/`），可由 DSH 会话直接引用；但尚未复制到用户日常 DSH 工作区，具体保留/归档条目仍需人工决定。
 - 旧 Research 库表/文件只保留未清理；其删除、归档保留期限和迁移到长期知识文件的具体条目仍需人工决定。

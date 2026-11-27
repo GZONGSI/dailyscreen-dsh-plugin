@@ -9,7 +9,7 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.24`（右栏「开始」页同级入口，2026-11-27），94 文件，SHA-256 `60223D20BF67B0FB2D56A196C7ED208E3AFC230FAB241453A485E4B0F8508954`。历次包的验收结果按对应工单查阅。 |
+| 插件包 | `0.8.0-native.25`（右栏「开始」页同级入口，2026-11-27），94 文件，SHA-256 `78581A49507B228CABEC6100E4F648ADDA07A3295104ECD19FC6E2B1ECC2F7CA`。历次包的验收结果按对应工单查阅。 |
 | 测试 | 279 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
@@ -251,7 +251,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **接口**：`POST /collaboration/reference`、`GET /collaboration/reference?refId=`、`GET /collaboration/context`；Core 命令 `collaboration.reference.fix` / `collaboration.reference.bind`，读取 `collaboration.context`；Core schema v17 新增 `collab_references` 与 `collab_reference_bindings`。绑定只由 Host 的原生入队事件触发。
 - **跨界面一步附引用**：锁定版没有普通发送自动附加引用的公开接口（[ADR 0002](adr/0002-native-page-object-reference.md)）。独立主区「新建分析会话」只负责创建并导航；引用需在目标会话右栏的个股详情里显式插入。Web 实测结果记录在工单 01 评论；官方 Electron 的右栏入口、附引用与读回已由用户确认，重启后的草稿/挂起流程仍只在隔离 Web 核对。
 - **验证入口**：`tests/collaboration-contract.test.ts` 与 `python/tests/test_collaboration_reference_parity.py` 逐字符核对同一份序列化夹具；`tests/collaboration-adapter.test.ts`、`tests/collaboration-routes.test.ts` 覆盖 Host 入队绑定、pre-step 不拦截、读取工具与四条路由；`python/tests/test_collaboration_references.py` 覆盖 Core 幂等、跨会话拒绝与写入门控；`node scripts/isolated-host.mjs verify` 增加真实浏览器的右栏工作台、chip 插入、序列化失败保草稿、入队绑定、多引用与绑定失败继续断言；`node scripts/isolated-host.mjs verify:restart` 用真实模型长轮次核对排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用恢复与冷启动挂起/冲突恢复（会临时复制当前桌面模型配置与凭据到隔离 profile 并恢复）。真实模型核对也可用 `node scripts/isolated-host.mjs model` / `unmodel` 手动准备（隔离 Home 原凭据备份恢复）。
-- **右栏「开始」页入口（`0.8.0-native.24`）**：页签类型自带 `guide` 卡片（order 40，排在文件 10、终端 20、浏览器 30 之后），不再注册 `sidebar.right.tab.guide.actions` 入口行；「更多工具」只保留宿主的浏览/创建插件。隔离 Web 与官方 Electron 内置宿主的安装后页面 DOM 核对（卡片同级、菜单无 DailyScreen 行、点卡片打开工作台）见 `.local/acceptance/2026-11-27-sidebar-guide-entry/`。
+- **右栏「开始」页入口（`0.8.0-native.24`，`0.8.0-native.25` 封版重打）**：页签类型自带 `guide` 卡片（order 40，排在文件 10、终端 20、浏览器 30 之后），不再注册 `sidebar.right.tab.guide.actions` 入口行；「更多工具」只保留宿主的浏览/创建插件。隔离 Web 与官方 Electron 内置宿主的安装后页面 DOM 核对见 `.local/acceptance/2026-11-27-sidebar-guide-entry/`；用户已在当前 Electron 窗口重载后目视确认卡片同级与点击。`.25` 只删除了已无调用的 `requiredVersion()` 并重打版本，入口行为不变。
 
 ## 引用范围行情与普通成果文件（后续工单 02，2026-11-26）
 
@@ -326,13 +326,13 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 ## Research 退役与候选包两端验收（后续工单 05，2026-11-27）
 
-`0.8.0-native.24` 是 Research 退役后的候选包（94 文件，SHA-256 `60223D20BF67B0FB2D56A196C7ED208E3AFC230FAB241453A485E4B0F8508954`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
+`0.8.0-native.25` 是 Research 退役后的候选包（94 文件，SHA-256 `78581A49507B228CABEC6100E4F648ADDA07A3295104ECD19FC6E2B1ECC2F7CA`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
 
 - **实现与证据位置**：旧资料导出脚本 `scripts/export-research.py`；迁移方法 Skill `skills/dailyscreen-method-range-review/SKILL.md`；退役路由断言 `tests/research-retirement.test.ts`；协议退役断言 `python/tests/test_protocol_parity.py`；旧库表迁移仍由 `python/tests/test_storage.py` 覆盖。
 - **包内变化**：包内移除 `python/src/dailyscreen_plugin/research/`、`skills/dailyscreen-research/`、`skills/dailyscreen-knowledge/` 以及对应 Host 工具/路由/客户端成果页；仓库同时删除旧的 `tests/research-adapter.test.ts`、`tests/research-routes.test.ts`、`tests/knowledge-adapter.test.ts`（测试不进包），并新增 `tests/research-retirement.test.ts`。`pack:plugin` 额外核对迁移 Skill 存在、旧 Research/知识 Skill 不进入候选包。
 - **两端组合验收**：首轮基线数据分别独立升级（与组合路径数据不共用）通过后，再用同一候选包在另一份独立校准数据上完成导入 → R1 监控 → 原生引用分析并保存文件 → 加星 → 留存复盘 → 同期业务统计 → 另一会话引用文件，随后冷启动读回并验证停用/启用与 worker 收尾。实际结果、证据路径和剩余限制记录在[工单 05 完成记录](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md#完成记录2026-11-27)。
-- **实测结果（2026-11-27）**：Web（隔离根 `.local/dev-rework`）与官方 Electron 内置宿主（隔离根 `.local/dev-desktop-rework`）均以首轮基线 `0.7.0-knowledge.2` 的 schema 16 独立数据启动，候选包升级到 schema 25 后旧候选/旧文件仍可读；旧 `/research/*` 路由 404。组合路径两端均通过真实 41 只问财样本导入（`wencai-api-20260910.csv`）、R1 2026-09-24 命中与依据、原生页面对象引用、真实模型保存 Markdown 成果、组内加星、返回列表、留存同日复盘、查看同日业务统计、另一会话原生 `@` 引用成果文件；冷启动后候选、提示、星标、复盘与成果文件均读回，随后停用/重新启用与 worker 收尾通过。证据：Web `.local/acceptance/05/web/web-release-2026-11-27T04-29-16-793Z.json`、桌面 `.local/acceptance/05/desktop/desktop-release-2026-11-27T04-19-03-779Z.json`；`host:verify` 日志 `.local/verify-host-05-final-native24.log`。
-- **剩余限制**：验收使用隔离 Web/桌面 Profile 与独立数据，未重启用户正在运行的桌面应用；候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.24`），运行中的 Electron 进程需下次启动/重载后才会加载新包。固定行情已到最新，补数断言是幂等刷新（`changed=false`），新增真实补数后的固定结果仍需另测；dshmarket 共存与备份恢复沿用 0.7.0 证据，未对新包重跑。六份报告已导出为仓库工作区普通文件，尚未复制到日常 DSH 工作区。成果正文由真实模型生成，脚本只核对戳、对象、区间、文件存在与写后校验，不核对措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
+- **实测结果（2026-11-27）**：Web（隔离根 `.local/dev-rework`）与官方 Electron 内置宿主（隔离根 `.local/dev-desktop-rework`）均以首轮基线 `0.7.0-knowledge.2` 的 schema 16 独立数据启动，候选包升级到 schema 25 后旧候选/旧文件仍可读；旧 `/research/*` 路由 404。组合路径两端均通过真实 41 只问财样本导入（`wencai-api-20260910.csv`）、R1 2026-09-24 命中与依据、原生页面对象引用、真实模型保存 Markdown 成果、组内加星、返回列表、留存同日复盘、查看同日业务统计、另一会话原生 `@` 引用成果文件；冷启动后候选、提示、星标、复盘与成果文件均读回，随后停用/重新启用与 worker 收尾通过。证据：Web `.local/acceptance/05/web/web-release-2026-11-27T07-11-43-825Z.json`、桌面 `.local/acceptance/05/desktop/desktop-release-2026-11-27T07-15-30-761Z.json`；`host:verify` 日志 `.local/verify-host-05-final-native25.log`。
+- **剩余限制**：验收使用隔离 Web/桌面 Profile 与独立数据，未重启用户正在运行的桌面应用；候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.25`），运行中的 Electron 进程需下次启动/重载后才会加载新包。固定行情已到最新，补数断言是幂等刷新（`changed=false`），新增真实补数后的固定结果仍需另测；dshmarket 共存与备份恢复沿用 0.7.0 证据，未对新包重跑。六份报告已导出为仓库工作区普通文件，尚未复制到日常 DSH 工作区。成果正文由真实模型生成，脚本只核对戳、对象、区间、文件存在与写后校验，不核对措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
 
 ## 首轮最终包与两端主流程（工单 08，2026-11-22/23）
 

@@ -13,7 +13,7 @@
 - [x] 右栏「开始」页出现「DailyScreen 工作台」卡片，与工作区文件、新建终端、浏览器同级；官方 Electron 内置宿主实际顺序为 `files → terminal → browser → dailyscreen`。
 - [x] 卡片不在「更多工具」菜单里；该菜单只保留宿主的「浏览更多插件 / 创建你的插件」。
 - [x] 点卡片在当前会话右栏打开共用工作台，`keepMounted` 与业务行为不变。
-- [ ] 用户在当前运行窗口重载后确认实际观感与点击。
+- [x] 用户在当前运行窗口重载后确认实际观感与点击。
 
 ## 实施
 
@@ -37,3 +37,7 @@
 - **改动**：页签类型一次注册 kind/body/title 与 guide 卡片；「更多工具」不再因本插件出现入口行。页签仍用 `ctx.sidebarRight.openTab('dailyscreen')` 打开，独立主区与业务视图不变。
 - **验收摘要**：`pnpm test` 279/279；隔离 Web 与官方 Electron 内置宿主各跑一次安装后页面的真实 DOM 断言，均通过。证据与摘要见 [`.local/acceptance/2026-11-27-sidebar-guide-entry/`](../../../.local/acceptance/2026-11-27-sidebar-guide-entry/summary.json)。
 - **仍待**：用户在运行窗口重载后的目视确认（当前窗口没有调试通道，无法在用户实例里自动点击）。
+
+### 2026-11-27 窗口目视确认
+
+用户在 Electron 当前窗口重载后确认：右栏「开始」页的 DailyScreen 卡片与工作区文件、新建终端、浏览器同级可见，点击可打开共用工作台；「更多工具」不再出现 DailyScreen 行。该确认补上本工单最后一项人工检查，代码与两端自动证据仍以 `0.8.0-native.24` 记录；后续 `0.8.0-native.25` 只做封版清理，不改变入口行为。

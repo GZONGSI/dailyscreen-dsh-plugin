@@ -789,13 +789,6 @@ function optionalBoolean(url: URL, name: string): boolean | undefined {
   return raw === 'true'
 }
 
-/** 必填正整数版本号（成果版本从 1 开始）。 */
-function requiredVersion(url: URL): number {
-  const version = queryInteger(url, 'version', 0, 1, 100_000)
-  if (version < 1) throw new HttpError(400, 'invalid-input', '缺少 version 查询参数')
-  return version
-}
-
 /**
  * 领域写请求体：`{ requestId, ...input }`。requestId 由浏览器持有并在重试时沿用；
  * 服务端不代造身份，避免「已发布但响应丢失」被登记成第二次写入。
