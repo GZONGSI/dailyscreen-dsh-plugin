@@ -30,13 +30,8 @@ class DraftParityTest(unittest.TestCase):
         for case in self.cases:
             with self.subTest(case=case["name"]):
                 scope = models.normalize_scope(case["scope"])
-                reference = (
-                    None
-                    if "reference" not in case
-                    else models.normalize_reference(case["reference"], scope)
-                )
                 self.assertEqual(
-                    models.build_delivery_draft(case["label"], scope, case["token"], reference),
+                    models.build_delivery_draft(case["label"], scope, case["token"]),
                     case["expected"],
                 )
 

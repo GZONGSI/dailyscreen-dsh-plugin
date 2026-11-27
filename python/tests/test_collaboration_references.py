@@ -201,7 +201,7 @@ class ReferenceFixTest(ReferenceTestBase):
             "unsupported-object-kind": {**base, "object": {**MAOTAI, "kind": "chart"}},
             "unsupported-source": {
                 **base,
-                "conditions": {**bad_conditions, "source": "artifact"},
+                "conditions": {**bad_conditions, "source": "artifact-followup"},
             },
             "missing-object": {**base, "object": None},
             "blank-label": {**base, "label": "   "},

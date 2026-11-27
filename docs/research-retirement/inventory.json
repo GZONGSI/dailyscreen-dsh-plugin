@@ -1,0 +1,155 @@
+{
+  "exportedAt": "2026-11-27T02:10:03Z",
+  "note": "Research 运行时已退役；本清单是一次性迁移导出的实际资料，不包含旧库表/文件的清理决定。",
+  "sources": [
+    {
+      "name": "web-main",
+      "dataDir": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\dev-rework\\data-08-web-main",
+      "dbPath": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\dev-rework\\data-08-web-main\\dailyscreen.sqlite3",
+      "dbPresent": true,
+      "tables": {
+        "research_snapshots": 1,
+        "research_artifacts": 2,
+        "research_artifact_versions": 3,
+        "research_knowledge": 1,
+        "research_knowledge_versions": 1,
+        "research_knowledge_adoptions": 1,
+        "research_publishes": 0
+      }
+    },
+    {
+      "name": "acceptance06",
+      "dataDir": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\acceptance\\06\\window\\test-data",
+      "dbPath": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\acceptance\\06\\window\\test-data\\dailyscreen.sqlite3",
+      "dbPresent": true,
+      "tables": {
+        "research_snapshots": 1,
+        "research_artifacts": 1,
+        "research_artifact_versions": 1,
+        "research_publishes": 0
+      }
+    },
+    {
+      "name": "desktop-window",
+      "dataDir": "C:\\Users\\user\\.dsh\\dailyscreen-08-window\\data",
+      "dbPath": "C:\\Users\\user\\.dsh\\dailyscreen-08-window\\data\\dailyscreen.sqlite3",
+      "dbPresent": true,
+      "tables": {
+        "research_snapshots": 1,
+        "research_artifacts": 1,
+        "research_artifact_versions": 2,
+        "research_knowledge": 0,
+        "research_knowledge_versions": 0,
+        "research_knowledge_adoptions": 0,
+        "research_publishes": 0
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "source": "web-main",
+      "artifactId": "artifact-c9540baf7db3",
+      "version": 1,
+      "title": "600519 贵州茅台 价格与量能复盘（2025-11-24 — 2026-11-20）",
+      "digest": "52ad75f9b32d1a10361b88cbaaac28d5e43393492bbc49a3635bd93aaaffe641",
+      "status": "published",
+      "exported": "reports/artifact-c9540baf7db3-v1-600519-贵州茅台-价格与量能复盘-2025-11-24-2026-11-20.md",
+      "raw": "raw/artifacts/web-main-artifact-c9540baf7db3-v1.json"
+    },
+    {
+      "source": "web-main",
+      "artifactId": "artifact-c9540baf7db3",
+      "version": 2,
+      "title": "600519 贵州茅台 价格与量能复盘（2025-11-24 — 2026-11-20）",
+      "digest": "344b9208e17f49243fe92f52b80e9940116c305bf07d82f360019c2ba9b7567e",
+      "status": "published",
+      "exported": "reports/artifact-c9540baf7db3-v2-600519-贵州茅台-价格与量能复盘-2025-11-24-2026-11-20.md",
+      "raw": "raw/artifacts/web-main-artifact-c9540baf7db3-v2.json"
+    },
+    {
+      "source": "web-main",
+      "artifactId": "artifact-bb27dd14fe63",
+      "version": 1,
+      "title": "600519 贵州茅台 日线区间复盘（2025-11-24 — 2026-11-20）：价格 + 量能",
+      "digest": "d890b0d7f24d43fc8af4573c7376820bc334c9752c3c90713fb3cdaabf938e42",
+      "status": "published",
+      "exported": "reports/artifact-bb27dd14fe63-v1-600519-贵州茅台-日线区间复盘-2025-11-24-2026-11-20-价格-量能.md",
+      "raw": "raw/artifacts/web-main-artifact-bb27dd14fe63-v1.json"
+    },
+    {
+      "source": "acceptance06",
+      "artifactId": "artifact-3b27a366b38d",
+      "version": 1,
+      "title": "000001 平安银行 · 2026-10-08 至 2026-11-20 区间盘面摘要",
+      "digest": "d151f9bb412e3e7f6c67b06667e922d44376b9cd4d0a28f1ebdf8626a29f90fa",
+      "status": "published",
+      "exported": "reports/artifact-3b27a366b38d-v1-000001-平安银行-2026-10-08-至-2026-11-20-区间盘面摘要.md",
+      "raw": "raw/artifacts/acceptance06-artifact-3b27a366b38d-v1.json"
+    },
+    {
+      "source": "desktop-window",
+      "artifactId": "artifact-eb0de852a0b0",
+      "version": 1,
+      "title": "000530 冰山冷热 2026-05-26 至 2026-11-20 前复权区间行情与量能结构",
+      "digest": "59e157d4bcc1e72d8eb1fcbf8e0684dbd0aae48a8f43a4113dab7291a7fbdc4b",
+      "status": "published",
+      "exported": "reports/artifact-eb0de852a0b0-v1-000530-冰山冷热-2026-05-26-至-2026-11-20-前复权区间行情与量能结构.md",
+      "raw": "raw/artifacts/desktop-window-artifact-eb0de852a0b0-v1.json"
+    },
+    {
+      "source": "desktop-window",
+      "artifactId": "artifact-eb0de852a0b0",
+      "version": 2,
+      "title": "000530 冰山冷热 2026-05-26 至 2026-11-20 区间行情与量能结构（修订版）",
+      "digest": "4b8828aafd1c767284ec52da59baf5356813782e0e4f8c04cfc8ab9441869277",
+      "status": "published",
+      "exported": "reports/artifact-eb0de852a0b0-v2-000530-冰山冷热-2026-05-26-至-2026-11-20-区间行情与量能结构-修订版.md",
+      "raw": "raw/artifacts/desktop-window-artifact-eb0de852a0b0-v2.json"
+    }
+  ],
+  "methods": [
+    {
+      "source": "web-main",
+      "kind": "method",
+      "name": "maotai-range-review",
+      "version": 1,
+      "title": "茅台 600519 日线区间复盘方法（价格 + 量能，缺失口径优先）",
+      "digest": "539367eefa32ec835ac961e17585dc634f9f0f7ea4475764640125ba1817af2f",
+      "exported": "methods/maotai-range-review-v1.md"
+    }
+  ],
+  "snapshots": [
+    {
+      "source": "web-main",
+      "snapshotId": "snap-eedf46476ef6",
+      "label": "600519 贵州茅台",
+      "capturedAt": "2026-11-22T06:19:33.708Z",
+      "rowCount": 241,
+      "digest": "d25073b50afdfb9abc958e7a654a9dd83d249ca3a484e04903ba352b4b17f207",
+      "exported": "snapshots/web-main-snap-eedf46476ef6.md",
+      "raw": "raw/snapshots/web-main-snap-eedf46476ef6.json"
+    },
+    {
+      "source": "acceptance06",
+      "snapshotId": "snap-44c328df259a",
+      "label": "000001 平安银行",
+      "capturedAt": "2026-11-22T00:10:23.768Z",
+      "rowCount": 32,
+      "digest": "4591600262df903c6dbdb8471077480250b517daa48c14f8d633bd68a25ce841",
+      "exported": "snapshots/acceptance06-snap-44c328df259a.md",
+      "raw": "raw/snapshots/acceptance06-snap-44c328df259a.json"
+    },
+    {
+      "source": "desktop-window",
+      "snapshotId": "snap-5351307767ff",
+      "label": "000530 冰山冷热",
+      "capturedAt": "2026-11-22T05:33:49.201Z",
+      "rowCount": 122,
+      "digest": "fbf56540c759f6640f1566251ba3473d6b4cb1d7a1781f11cf5167daaf1dad69",
+      "exported": "snapshots/desktop-window-snap-5351307767ff.md",
+      "raw": "raw/snapshots/desktop-window-snap-5351307767ff.json"
+    }
+  ],
+  "unfinishedPublishes": [],
+  "untrackedFiles": []
+}

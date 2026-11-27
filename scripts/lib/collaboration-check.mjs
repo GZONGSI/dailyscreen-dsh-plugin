@@ -1145,51 +1145,50 @@ export async function verifyCollaboration({
       note: '耗时按 Core 的 created_at（UTC ISO 文本）与 Enter 时刻之差；轮询间隔 150ms',
     })
 
-    // 工单 07：真实宿主 Skills 目录与正文加载。动态方法 Skill 的注册内容由
-    // `knowledge-integration.mjs` 的真实 Adapter + 真实 worker 探针覆盖；这里用
-    // 同一个宿主 Skill 服务上的静态知识 Skill 证明「关联会话目录可见 + 正文可加载」。
+    // Research 退役后，旧 DB 方法迁为随包静态 DSH Skill。这里用真实宿主 Skill
+    // 目录与正文加载证明：关联会话能看到并加载迁移后的方法 Skill。
     if (skillProbe) {
-    mark('skill-catalog-start')
-    const catalogText = journalA.events
-      .filter((event) => event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog')
-      .map((event) => textOfMessage(event.data))
-      .join('\n')
-    check(catalogText.includes('dailyscreen-knowledge'), `${label}：真实宿主会话目录列出 DailyScreen 知识 Skill`)
-    check(catalogText.includes('dailyscreen-collaboration'), `${label}：真实宿主会话目录列出 DailyScreen 协作 Skill`)
-    evidence.skillCatalog = {
-      hasKnowledge: catalogText.includes('dailyscreen-knowledge'),
-      hasCollaboration: catalogText.includes('dailyscreen-collaboration'),
-    }
-    const sendSkill = await ui.sendText('/dailyscreen-knowledge')
-    mark('skill-load-sent', { sentAt: sendSkill.sentAt })
-    const loadedSkill = await waitForJournal(
-      home,
-      sessionA.sessionId,
-      (events) => {
-        const messages = events
-          .filter((event) => event.type === 'user/message')
-          .map((event) => textOfMessage(event.data))
-        return messages.find((text) => text.includes('<skill_content name="dailyscreen-knowledge"')) ?? null
-      },
-      20_000,
-    )
-    check(
-      typeof loadedSkill.hit === 'string' && loadedSkill.hit.includes('共享知识与方法'),
-      `${label}：真实宿主按 /dailyscreen-knowledge 加载到知识 Skill 正文`,
-      { required: true },
-    )
-    evidence.skillLoad = {
-      command: '/dailyscreen-knowledge',
-      bytes: typeof loadedSkill.hit === 'string' ? loadedSkill.hit.length : 0,
-      loaded: typeof loadedSkill.hit === 'string',
-    }
-    await poll(
-      () => {
-        const ends = turnEnds(loadedSkill.events)
-        return ends.length > 0 || null
-      },
-      10_000,
-    )
+      mark('skill-catalog-start')
+      const catalogText = journalA.events
+        .filter((event) => event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog')
+        .map((event) => textOfMessage(event.data))
+        .join('\n')
+      check(catalogText.includes('dailyscreen-method-range-review'), `${label}：真实宿主会话目录列出迁移后的方法 Skill`)
+      check(catalogText.includes('dailyscreen-collaboration'), `${label}：真实宿主会话目录列出 DailyScreen 协作 Skill`)
+      evidence.skillCatalog = {
+        hasMethod: catalogText.includes('dailyscreen-method-range-review'),
+        hasCollaboration: catalogText.includes('dailyscreen-collaboration'),
+      }
+      const sendSkill = await ui.sendText('/dailyscreen-method-range-review')
+      mark('skill-load-sent', { sentAt: sendSkill.sentAt })
+      const loadedSkill = await waitForJournal(
+        home,
+        sessionA.sessionId,
+        (events) => {
+          const messages = events
+            .filter((event) => event.type === 'user/message')
+            .map((event) => textOfMessage(event.data))
+          return messages.find((text) => text.includes('<skill_content name="dailyscreen-method-range-review"')) ?? null
+        },
+        20_000,
+      )
+      check(
+        typeof loadedSkill.hit === 'string' && loadedSkill.hit.includes('区间复盘'),
+        `${label}：真实宿主按 /dailyscreen-method-range-review 加载到方法 Skill 正文`,
+        { required: true },
+      )
+      evidence.skillLoad = {
+        command: '/dailyscreen-method-range-review',
+        bytes: typeof loadedSkill.hit === 'string' ? loadedSkill.hit.length : 0,
+        loaded: typeof loadedSkill.hit === 'string',
+      }
+      await poll(
+        () => {
+          const ends = turnEnds(loadedSkill.events)
+          return ends.length > 0 || null
+        },
+        10_000,
+      )
     }
 
     // --- 挂起 + 面板（挂起态） --------------------------------------------

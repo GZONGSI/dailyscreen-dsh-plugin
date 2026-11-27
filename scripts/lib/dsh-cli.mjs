@@ -122,12 +122,12 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
    * 把 tarball 复制成带内容摘要的文件名；同一版本的其他构建会被清掉。
    * 只有 specifier 变了，pnpm 才会重新解析并复制新代码。
    */
-  function stampedTarball() {
-    const source = requireTarball()
+  function stampedTarball(source = requireTarball()) {
     const digest = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
     const base = path.basename(source, '.tgz')
     const stamped = path.join(packagesDir, `${base}-${digest}.tgz`)
     copyFileSync(source, stamped)
+    // 只清理同一来源版本的旧构建；基线包与候选包是不同的 base，不能互相删除。
     for (const entry of readdirSync(packagesDir)) {
       if (entry.startsWith(`${base}-`) && entry.endsWith('.tgz') && entry !== path.basename(stamped)) {
         rmSync(path.join(packagesDir, entry), { force: true })
@@ -136,16 +136,18 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     return stamped
   }
 
-  /** 通过官方插件管理器安装，再逐文件验证候选包。 */
-  function installPlugin() {
+  /** 安装指定 tarball（基线或候选）；不逐文件校验，调用方决定是否校验。 */
+  function installTarball(sourceTarball, { verify = false } = {}) {
     assertProfilePaths()
+    if (!existsSync(sourceTarball)) throw new Error(`缺少插件包：${sourceTarball}`)
     if (readProfile()?.dependencies?.[packageName] !== undefined) {
       console.log(`插件已装，先移除再装以确认真实打包产物：${packageName}`)
       removePlugin()
     }
-    const stamped = stampedTarball()
+    const stamped = stampedTarball(sourceTarball)
     const result = runDsh(['plugin', '--profile', profile, 'add', stamped])
     console.log(tailLines(result.stdout))
+    if (!verify) return stamped
 
     assertProfilePaths()
     const expected = mkdtempSync(path.join(devRoot, '.candidate-package-'))
@@ -157,6 +159,12 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     } finally {
       rmSync(expected, { recursive: true, force: true })
     }
+    return stamped
+  }
+
+  /** 通过官方插件管理器安装候选包，再逐文件验证。 */
+  function installPlugin() {
+    return installTarball(requireTarball(), { verify: true })
   }
 
   function verifyInstalled(stamped, expected) {
@@ -195,7 +203,7 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     console.log(tailLines(result.stdout))
   }
 
-  return { cliEntry, profileDir, tarball, runDsh, hostVersion, readProfile, ensureProfile, installPlugin, removePlugin }
+  return { cliEntry, profileDir, tarball, runDsh, hostVersion, readProfile, ensureProfile, installPlugin, installTarball, removePlugin }
 }
 
 function tailLines(text, count = 4) {

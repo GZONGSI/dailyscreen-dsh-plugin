@@ -51,7 +51,6 @@ interface FixtureCase {
   label: string
   token: string
   scope: CollaborationScope
-  reference?: import('../src/contracts/collaboration.ts').DeliveryReference
   expected: string
 }
 
@@ -62,20 +61,11 @@ const fixture = JSON.parse(
 test('草稿正文与夹具逐字符一致', () => {
   for (const item of fixture.cases) {
     assert.equal(
-      buildDeliveryDraft(item.label, item.scope, item.token, item.reference ?? null),
+      buildDeliveryDraft(item.label, item.scope, item.token),
       item.expected,
       `case ${item.name} 的草稿正文与夹具不一致`,
     )
   }
-})
-
-test('研究交付的草稿带固定输入或成果版本行', () => {
-  const snapshot = fixture.cases.find((item) => item.name === 'research-snapshot')
-  const artifact = fixture.cases.find((item) => item.name === 'artifact-selection')
-  assert.ok(snapshot?.expected.includes('范围：固定输入'))
-  assert.ok(snapshot?.expected.includes('固定输入：snap-0123456789ab'))
-  assert.ok(artifact?.expected.includes('范围：成果范围'))
-  assert.ok(artifact?.expected.includes('artifact-0123456789ab 第 2 版 · 数据行'))
 })
 
 test('声明总数超过列举上限时明确说明完整列表的读法', () => {

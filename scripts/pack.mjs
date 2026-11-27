@@ -106,10 +106,17 @@ const required = [
   'resources/page-assistant/connect.html',
   'resources/page-assistant/connect.js',
   'resources/page-assistant/README.md',
+  'skills/dailyscreen-collaboration/SKILL.md',
+  'skills/dailyscreen-method-range-review/SKILL.md',
 ]
 const missing = required.filter((file) => !entries.includes(file))
 if (missing.length > 0) {
   console.error(`包内容缺失：${missing.join('、')}`)
+  process.exit(1)
+}
+const retired = entries.filter((file) => file.includes('dailyscreen-research/') || file.includes('dailyscreen-knowledge/'))
+if (retired.length > 0) {
+  console.error(`包内仍含已退役的 Research/知识 Skill：${retired.join('、')}`)
   process.exit(1)
 }
 console.log(`包内容核对通过（${entries.length} 个文件）`)

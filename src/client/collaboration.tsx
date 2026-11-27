@@ -27,13 +27,11 @@ import {
   type ConflictState,
   type ContextIssue,
   type DeliveryRequest,
-  type DeliverySnapshotRef,
   type DeliverySource,
   type ScopeFilters,
   type ScopeSecurity,
   type SessionHold,
 } from '../contracts/collaboration.ts'
-import type { SelectionRef } from '../contracts/research.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
@@ -301,8 +299,6 @@ const SOURCE_LABELS: Record<DeliverySource, string> = {
   'security-detail': '个股详情',
   'candidate-list': '候选列表',
   'observation-list': '观察列表',
-  'research-snapshot': '固定输入',
-  artifact: '成果续谈',
   'monitoring-rules': '监控规则',
 }
 
@@ -559,12 +555,6 @@ export interface DeliverToSessionDialogProps {
   source: DeliverySource
   onClose: () => void
   onDelivered?: () => void | Promise<void>
-  /** 固定输入交付：写进 reference 的快照身份（source=research-snapshot）。 */
-  snapshot?: DeliverySnapshotRef
-  /** 成果续谈：改用 `/research/followup`，选区身份由服务端解析。 */
-  followup?: SelectionRef
-  /** 续谈确认区展示的「成果版本 · 所选对象」；只用于说明，不参与身份。 */
-  selectionSummary?: string
 }
 
 type DraftMode = 'keep' | 'append' | 'replace'
@@ -612,7 +602,7 @@ function mergeTargets(
 
 /** 确认交付范围、选择目标 Session，并把 Host 生成的正文填进原生草稿。 */
 export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): React.ReactElement {
-  const { scope, source, onClose, onDelivered, snapshot, followup, selectionSummary } = props
+  const { scope, source, onClose, onDelivered } = props
   const dialogRef = React.useRef<HTMLDialogElement | null>(null)
   const alive = React.useRef(true)
   const notified = React.useRef(false)
@@ -740,16 +730,13 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
         applied: scope.filters ?? null,
         securityCount: count,
         securities: scope.securities,
-        ...(snapshot === undefined ? {} : { snapshot }),
       },
       label: scope.label,
     }
     const requestId = requestIdFor(sessionId)
     let result: CollaborationDeliverResult
     try {
-      result = followup === undefined
-        ? await api.deliverToSession(request, requestId)
-        : await api.deliverFollowup({ ...followup, sessionId }, requestId)
+      result = await api.deliverToSession(request, requestId)
     } catch (cause) {
       if (!alive.current) return
       setError(`${messageOf(cause)}（本次 requestId 为 ${requestId}；重试会沿用原 requestId，不会换身份重复登记）`)
@@ -867,12 +854,6 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
           <span style={note}>范围：{describeScope(scope)}</span>
           <span style={note}>来源：{sourceLabel(source)}</span>
           <span style={note}>已应用条件：{filtersSummary(scope.filters) ?? (scope.kind === 'monitoring' ? '无（规则管理范围）' : '无（按当前明细对象）')}</span>
-          {snapshot === undefined ? null : (
-            <span style={note}>固定输入：{snapshot.snapshotId}（采集于 {snapshot.capturedAt ?? '—'}）</span>
-          )}
-          {selectionSummary === undefined ? null : (
-            <span style={note}>成果续谈：{selectionSummary}</span>
-          )}
           {count === 0 ? null : (
             <span className="ds-collab-securities" style={note}>
               {scope.securities.slice(0, 12).map((item) => `${item.code} ${item.name}`).join('、')}

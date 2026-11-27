@@ -37,7 +37,6 @@ import {
   saveSurfacePreference,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
-import { ResearchWorkspace, subscribeResearchOpen } from './research-workspace.tsx'
 import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
@@ -76,7 +75,7 @@ export interface WorkbenchProps {
   getFileActions?: () => FileActions | undefined
 }
 
-const TABS = ['wencai', 'import', 'queue', 'observation', 'monitoring', 'data', 'research'] as const
+const TABS = ['wencai', 'import', 'queue', 'observation', 'monitoring', 'data'] as const
 type Tab = typeof TABS[number]
 const tabLabels: Record<Tab, string> = {
   wencai: '问财',
@@ -85,7 +84,6 @@ const tabLabels: Record<Tab, string> = {
   observation: '观察组',
   monitoring: '监控',
   data: '数据中心',
-  research: '成果',
 }
 
 /** 右栏紧凑布局的容器宽度断点：更窄的右栏用更紧的间距。 */
@@ -100,8 +98,8 @@ const MONITORING_FACTS_POLL_MS = 15_000
 /** 协作回读的轮询间隔：其他会话的 Agent 写入没有本地 turn 结束信号可等。 */
 const COLLAB_FACTS_POLL_MS = 20_000
 
-/** 只有这些页签展示依赖协作事实（候选、观察、监控、成果）；其它页签不轮询。 */
-const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring', 'research']
+/** 只有这些页签展示依赖协作事实（候选、观察、监控）；其它页签不轮询。 */
+const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 工作台样式只注入一次：主区与右栏可能同时挂载，重复的 `<style>` 没有必要。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
@@ -238,17 +236,17 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 候选与成果共用候选事实；导入页不维护业务列表，不推任何计数。
    */
   const bumpFactsForTab = (current: Tab): void => {
-    if (current === 'queue' || current === 'research') bumpCandidateFacts()
+    if (current === 'queue') bumpCandidateFacts()
     else if (current === 'observation') bumpObservationFacts()
     else if (current === 'monitoring') bumpMonitoringFacts()
   }
 
   /**
-   * 行情发布只回读候选/观察/成果：监控有自己的发布签名（`monitoring.signal`），
+   * 行情发布只回读候选/观察：监控有自己的发布签名（`monitoring.signal`），
    * 不再靠行情轮次推断监控是否发布了新结果。
    */
   const bumpMarketFactsForTab = (current: Tab): void => {
-    if (current === 'queue' || current === 'research') bumpCandidateFacts()
+    if (current === 'queue') bumpCandidateFacts()
     else if (current === 'observation') bumpObservationFacts()
   }
 
@@ -271,8 +269,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     setPendingConflictId(options?.conflictId ?? null)
     setCollabOpen(true)
   }), [])
-  // 固定输入完成后可从统计入口直接切到成果页；事件只做导航，不推进任何业务位置。
-  React.useEffect(() => subscribeResearchOpen(() => setTab('research')), [])
 
   // 窗口重新可见（窗口 focus / visibilitychange）时回读当前区域的事实，不恢复 UI 轮询。
   React.useEffect(() => {
@@ -864,9 +860,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
           <MarketWorkspace active={tab === 'data'} />
-        </WorkspacePage>
-        <WorkspacePage name="research" active={tab === 'research'}>
-          <ResearchWorkspace active={tab === 'research'} factsToken={candidateFacts} />
         </WorkspacePage>
 
         <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">

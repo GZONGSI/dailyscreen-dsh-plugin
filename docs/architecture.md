@@ -1,6 +1,6 @@
 # DailyScreen DSH 插件架构
 
-本文记录 DailyScreen 的现行基线和 **2026-11-25 已接受的后续设计**。后续工单 01（原生右栏工作台与页面对象引用）、工单 02（引用范围行情与普通成果文件）、工单 03（监控、组内星标与周期复盘）和工单 04（导入、归类与观察组的日周月业务统计）已落地；Research 退役仍按后续工单推进。现行版本和验证范围见[开发基线](development.md#当前基线2026-11-27)及[首轮工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)。目标接口、交互及验收条件见[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)。Lite 的路径二独立演进。
+本文记录 DailyScreen 的现行基线和 **2026-11-25 已接受的后续设计**。后续工单 01（原生右栏工作台与页面对象引用）、工单 02（引用范围行情与普通成果文件）、工单 03（监控、组内星标与周期复盘）、工单 04（导入、归类与观察组的日周月业务统计）和工单 05（Research 退役与候选包两端验收）已落地；旧 Research 运行时已退出，资料按实际清单导出为普通文件并迁移一个可复用方法为 DSH Skill。现行版本和验证范围见[开发基线](development.md#当前基线2026-11-27)及[首轮工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)。目标接口、交互及验收条件见[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)。Lite 的路径二独立演进。
 
 | 后续决定 | ADR |
 | --- | --- |
@@ -407,11 +407,11 @@ erDiagram
 
 文件生成、写入和找回使用 DSH 工作区及当前会话的文件权限。成功后返回实际工作区路径，用户可打开文件或通过原生文件引用继续讨论。Markdown 和 HTML 以及 PDF、Word 的实际生成、戳内容、写入和引用分别验收。值得反复使用的个人方法进入 DSH Skills，长期资料和经验进入工作区的普通知识文件。
 
-### 首轮 Research 资料与退役条件
+### Research 退役与旧资料
 
-当前运行包的固定输入保存于 `snapshots/<snapshotId>/data.json`，结构化成果按 `artifacts/<artifactId>/v<N>.json` 保存，SQLite 保存版本索引、发布恢复记录和共享知识/方法采用信息。首次交付及恢复证据见 [开发说明](development.md#固定输入结构化成果与精确续谈工单-06)、[首轮工单 06](../.scratch/2026-11-10-first-release/issues/06-structured-artifacts-and-followup.md) 和 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md)。
+Research 运行时已在 `0.8.0-native.23` 退役：工作台「成果」页、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core 的 Research/Knowledge 装配与启动恢复、动态知识/方法注册均已移除。旧库表（schema 14/15 的研究表）与旧 `snapshots/`、`artifacts/` 文件只为兼容历史资料保留，运行时不再读写；其清理由独立决定处理。
 
-后续由 Market 支持 Agent 在页面对象引用范围内直接取数，由 DSH 提供普通成果路径。两条路径验证后，退役 Research 的工作台入口、工具、Core 装配和启动恢复，以及依赖旧证据链的动态知识/方法注册。实施前核对旧报告、方法、知识及未完成发布的处理，按需导出有用资料。库表和文件的清理由独立决定处理。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
+退役前按实际清单盘点并导出了旧报告、方法与固定输入：3 个旧数据目录中共 6 个报告版本、1 个共享方法、3 份固定输入，未完成发布和未登记文件均为 0。导出为普通 Markdown/JSON 知识文件，清单见 [`docs/research-retirement/`](research-retirement/README.md)；旧方法 `maotai-range-review` 改写为随包 DSH Skill `skills/dailyscreen-method-range-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧运行时。替代链路的验收沿用[工单 02](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/02-agent-market-and-workspace-files.md)，退役与两端组合见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
 
 ## 7. 仓库与交付形态
 
@@ -465,7 +465,7 @@ dailyscreen-dsh-plugin/
 1. **原生引用和工作台。** 在同一会话旁打开工作台，查看详情和返回原位置。附送一个原生引用，确认发送后切页、排队及重启读回都按该条消息定位。读取范围与写入授权逐条核对。
 2. **Agent 直接取数与普通成果。** 在页面对象引用范围内读取 Market 行情、统计和覆盖，走一遍原生会话分析、保存带戳文件、重新打开和续谈。
 3. **监控与组内星标。** 首条监控用真实问财入选批次回放累计涨幅和期间回撤，找回原先搁置、暂不关注或未列为重点的对象。以这条规则跑通评估、发布、查看、星标、回读和周期复盘。用样本核对同一输入重试、补数后新结果及原复盘依旧可追溯。按星标选择范围时使用 Observation 的组内关系。首批其余规则及回放范围见[监控 ADR](adr/0004-monitoring-rules-and-publication.md#首批规则范围)。
-4. **Research 退役。** 确认直接取数和普通成果路径可用，处理需保留的首轮资料。移除旧界面、工具、动态方法注册、Core 装配和恢复接线，再回归基础业务与历史加载。
+4. **Research 退役。** 已确认直接取数和普通成果路径可用，按实际清单导出首轮报告、方法与固定输入，把可复用方法迁为 DSH Skill。旧界面、工具、动态方法注册、Core 装配和恢复接线已移除；基础业务与历史数据仍可读，旧库表/文件保留待独立处置。
 5. **打包与两端验收。** 用锁定版 Web 和官方 Electron 分别验证受影响的主流程；记录安装、启动、worker 收尾、共存与必要的恢复证据。
 
 ### 验证放在 Interface 上
@@ -486,7 +486,7 @@ dailyscreen-dsh-plugin/
 
 - [首轮规格](../.scratch/2026-11-10-first-release/spec.md) 与 [最终包验收记录](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md) 记录已交付行为和验收边界。
 - [领域术语](../GLOSSARY.md) 与 [五项后续 ADR](#dailyscreen-dsh-插件架构) 说明新的职责与业务语义。
-- [宿主锁](../host-lock.json) 与 [开发基线](development.md#当前基线2026-11-22) 说明实际包、测试结果及 Web/官方 Electron 版本。
+- [宿主锁](../host-lock.json) 与 [开发基线](development.md#当前基线2026-11-27) 说明实际包、测试结果及 Web/官方 Electron 版本。
 - [DSH 右栏](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-right/README.md)、[原生输入引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-input-trigger/src/types.ts) 和 [原生入队](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/inbox.ts) 用于核对锁定宿主的挂载、提交与逐消息绑定。
 - [DSH 文件工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/fs/tool-fs/README.md) 与 [工作区文件引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/context/file-reference/README.md) 用于核对成果的写入、路径和后续引用。
 - [Lite 复用记录](lite-sources.md) 与 [CNEquity 比较](../.scratch/2026-11-09-data-sources/cnequity-review.md) 记录业务源码、行情来源及原有取舍。
@@ -496,4 +496,4 @@ dailyscreen-dsh-plugin/
 - 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。工单 01 已在隔离 Web 宿主用真实浏览器核对右栏工作台、chip 插入、序列化失败保草稿与入队绑定；真实模型工具调用与官方 Electron 窗口仍待补。
 - 协作总览收进诊断后的独立恢复。Web 与官方 Electron 的启动、会话创建与恢复各自保留证据。
 - 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。工单 02 已在锁定 Web CLI 与官方 Electron 内置宿主运行态用真实模型核对引用范围读取、四种格式保存、写后校验、浏览器打开 Markdown/HTML/PDF，以及另一条会话用原生 `@` 补全插入文件引用并读回续谈；Word 另用 Microsoft Word 16.0 实际只读窗口打开核对，四种格式在实际 Electron 窗口中经用户确认均可在右侧栏打开并点击引用 chip。见[开发说明](development.md#引用范围行情与普通成果文件后续工单-022026-11-26)。
-- 旧 Research 资料的保留和按需导出。先证明 Market 直读和普通成果路径，再验证移除运行时接线的实包。
+- 旧 Research 资料的保留和按需导出：已盘点 3 个旧数据目录并导出 6 个报告版本、1 个方法与 3 份固定输入，清单见 [`docs/research-retirement/`](research-retirement/README.md)；退役后的候选包两端组合、冷启动与恢复结果见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。

@@ -30,7 +30,7 @@ import {
   waitForJournal,
 } from './collaboration-check.mjs'
 import { SAMPLE_WATCHLIST } from './import-check.mjs'
-import { prepareResearchFixture } from './research-check.mjs'
+import { prepareMarketFixture } from './market-fixture.mjs'
 import { parseOutcomeMarker, validateOutcomeStamp } from '../../src/contracts/outcome.ts'
 import { extractOutcomeText } from '../../src/host/outcome-files.ts'
 
@@ -328,7 +328,7 @@ export async function verifyOutcome(options) {
       throw new Error('没有真实模型配置，无法核对 Agent 工具链路')
     }
 
-    const fixture = prepareResearchFixture(devRoot)
+    const fixture = prepareMarketFixture(devRoot)
     evidence.fixture.path = fixture
     process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = fixture
     process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = fixture

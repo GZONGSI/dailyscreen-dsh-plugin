@@ -109,28 +109,6 @@ from .observation.service import (
     COMMAND_UPDATE as OBSERVATION_UPDATE,
     ObservationService,
 )
-from .research.service import (
-    COMMAND_ADOPT as RESEARCH_ADOPT,
-    COMMAND_CAPTURE as RESEARCH_CAPTURE,
-    COMMAND_FOLLOWUP as RESEARCH_FOLLOWUP,
-    READ_ARTIFACT as RESEARCH_ARTIFACT,
-    READ_ARTIFACTS as RESEARCH_ARTIFACTS,
-    READ_COMPARE as RESEARCH_COMPARE,
-    READ_SELECTION as RESEARCH_SELECTION,
-    READ_SNAPSHOT as RESEARCH_SNAPSHOT,
-    READ_SNAPSHOT_DATA as RESEARCH_SNAPSHOT_DATA,
-    READ_SNAPSHOTS as RESEARCH_SNAPSHOTS,
-    ResearchService,
-)
-from .research.knowledge import (
-    COMMAND_ADOPT as KNOWLEDGE_ADOPT,
-    COMMAND_CREATE as KNOWLEDGE_CREATE,
-    COMMAND_DISABLE as KNOWLEDGE_DISABLE,
-    COMMAND_REVISE as KNOWLEDGE_REVISE,
-    READ_ITEM as KNOWLEDGE_ITEM,
-    READ_LIST as KNOWLEDGE_LIST,
-    KnowledgeService,
-)
 from .securities import SecurityCatalog
 from .statistics.service import (
     READ_BUSINESS as STATS_BUSINESS,
@@ -144,19 +122,6 @@ from .timekit import beijing_now, utc_stamp
 
 #: 冒烟命令的输入长度上限，避免把大段文本塞进一帧。
 MAX_MESSAGE_CHARS = 2000
-
-#: Research 的只读种类；读取实现集中在 `_read_research`，不让主分发表继续膨胀。
-_RESEARCH_READ_KINDS = (
-    RESEARCH_SNAPSHOTS,
-    RESEARCH_SNAPSHOT,
-    RESEARCH_SNAPSHOT_DATA,
-    RESEARCH_ARTIFACTS,
-    RESEARCH_ARTIFACT,
-    RESEARCH_SELECTION,
-    RESEARCH_COMPARE,
-    KNOWLEDGE_LIST,
-    KNOWLEDGE_ITEM,
-)
 
 #: 既有代码与测试使用 `CoreError` 这个名字；它是带错误码的业务异常。
 CoreError = DomainError
@@ -291,36 +256,6 @@ class Core:
         # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
         # 无回执=未提交），已提交的领域事实不会被回滚。
         self.collaboration.reconcile_writes()
-        self.research = ResearchService(
-            self.storage,
-            self.catalog,
-            self.market,
-            self._clock,
-            data_dir=data_dir,
-            collaboration=self.collaboration,
-        )
-        self.knowledge = KnowledgeService(self.storage, self.research)
-        # 成果的 methods[] 引用共享方法/知识时，由 Knowledge 核对实际采用记录。
-        self.research.attach_knowledge(self.knowledge)
-        # 重启核对：已发布但未登记的成果按文件摘要补登记并记回执；未发布文件清理；
-        # 索引存在但文件丢失的版本标记为不可读，绝不当成成功结果。
-        self.research_recovery = self.research.recover()
-        if (
-            self.research_recovery["recovered"]
-            or self.research_recovery["abandoned"]
-            or self.research_recovery["missing"]
-            or self.research_recovery["stagedCleaned"]
-            or self.research_recovery["snapshotsCleaned"]
-        ):
-            print(
-                "[dailyscreen-core] 研究成果恢复："
-                f"补登记 {len(self.research_recovery['recovered'])}，"
-                f"清理 {len(self.research_recovery['abandoned'])}，"
-                f"文件缺失 {len(self.research_recovery['missing'])}，"
-                f"残留文件 {self.research_recovery['stagedCleaned'] + self.research_recovery['snapshotsCleaned']}",
-                file=sys.stderr,
-                flush=True,
-            )
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -353,13 +288,6 @@ class Core:
             NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
             MARKET_REFRESH: CommandSpec(handler=self._command_market_refresh),
             MARKET_CANCEL: CommandSpec(handler=self._command_market_cancel),
-            RESEARCH_CAPTURE: CommandSpec(handler=self._command_research_capture),
-            RESEARCH_ADOPT: CommandSpec(handler=self._command_research_adopt),
-            RESEARCH_FOLLOWUP: CommandSpec(handler=self._command_research_followup),
-            KNOWLEDGE_CREATE: CommandSpec(handler=self._command_knowledge_create),
-            KNOWLEDGE_REVISE: CommandSpec(handler=self._command_knowledge_revise),
-            KNOWLEDGE_DISABLE: CommandSpec(handler=self._command_knowledge_disable),
-            KNOWLEDGE_ADOPT: CommandSpec(handler=self._command_knowledge_adopt),
             COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
             COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
             COLLAB_REFERENCE_FIX: CommandSpec(handler=self._command_collaboration_reference_fix),
@@ -420,8 +348,6 @@ class Core:
             return self.market.read_statistics(payload)
         if kind == MARKET_UPDATE:
             return self.market.read_update(payload)
-        if kind in _RESEARCH_READ_KINDS:
-            return self._read_research(kind, payload)
         if kind == COLLAB_READ_OVERVIEW:
             return self.collaboration.read_overview(payload)
         if kind == COLLAB_READ_SESSION:
@@ -461,21 +387,6 @@ class Core:
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
         )
 
-    def _read_research(self, kind: str, payload: dict[str, Any] | None) -> dict[str, Any]:
-        """Research 的只读分派：七个种类共用同一组实现，主分发表只留一个入口。"""
-        handlers = {
-            RESEARCH_SNAPSHOTS: self.research.read_snapshots,
-            RESEARCH_SNAPSHOT: self.research.read_snapshot,
-            RESEARCH_SNAPSHOT_DATA: self.research.read_snapshot_data,
-            RESEARCH_ARTIFACTS: self.research.read_artifacts,
-            RESEARCH_ARTIFACT: self.research.read_artifact,
-            RESEARCH_SELECTION: self.research.read_selection,
-            RESEARCH_COMPARE: self.research.read_compare,
-            KNOWLEDGE_LIST: self.knowledge.list,
-            KNOWLEDGE_ITEM: self.knowledge.read,
-        }
-        return handlers[kind](payload)
-
     def _status(self) -> dict[str, Any]:
         return {
             "ready": True,
@@ -489,11 +400,6 @@ class Core:
             "receipts": self.storage.count_receipts(),
             "securities": len(self.catalog),
             "securitiesSource": self.catalog.source.get("effective_trade_date"),
-            "researchRecovery": {
-                "recovered": len(self.research_recovery["recovered"]),
-                "abandoned": len(self.research_recovery["abandoned"]),
-                "missing": len(self.research_recovery["missing"]),
-            },
         }
 
     # --- 执行 ---
@@ -1052,106 +958,6 @@ class Core:
         return self.market.cancel(
             payload,
             now=request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    # --- 研究与成果 -------------------------------------------------------
-
-    def _command_research_capture(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """从统计入口固定本次输入；固定输入由工作台在确认口径后创建。"""
-        if request.actor.kind != "human":
-            raise CoreError(
-                protocol.ERR_OUT_OF_SCOPE,
-                "固定输入由工作台统计入口创建；关联会话可直接使用已交付的快照",
-            )
-        return self.research.capture(
-            request.request_id,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    def _command_research_adopt(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """采用结构化成果：调用者身份与固定输入依据由 Host 填入的 actor 决定。"""
-        return self.research.adopt(
-            request.request_id,
-            request.actor,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    def _command_research_followup(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """把成果版本中的选区交给指定会话；实际发送仍由用户在原生输入区完成。"""
-        return self.research.followup(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    # --- 共享知识与方法 ---------------------------------------------------
-
-    def _command_knowledge_create(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """从实际成果沉淀共享知识/方法首版：输入授权与来源/案例由 Knowledge 核对。"""
-        return self.knowledge.create(
-            request.request_id,
-            request.actor,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    def _command_knowledge_revise(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """修订生成新版本；expectedVersion 过期时返回 state-conflict。"""
-        return self.knowledge.revise(
-            request.request_id,
-            request.actor,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    def _command_knowledge_disable(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """停用最新版本：从有效发现中移除，历史版本与已采用记录保留。"""
-        return self.knowledge.disable(
-            request.request_id,
-            request.actor,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
-            receipt=(request.request_id, request.actor_id, request.fingerprint),
-        )
-
-    def _command_knowledge_adopt(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """在本次输入明确采用一个有效版本，并绑定实际内容与关联依据。"""
-        return self.knowledge.adopt(
-            request.request_id,
-            request.actor,
-            request.actor_id,
-            request.fingerprint,
-            payload,
-            request.now,
             receipt=(request.request_id, request.actor_id, request.fingerprint),
         )
 

@@ -1,6 +1,6 @@
 # 开发验证与宿主故障恢复
 
-本指南适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 和 Electron。现行包、运行命令与已验证范围见[开发基线](development.md#当前基线2026-11-22)。后续候选包的组合验收见[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。
+本指南适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 和 Electron。现行包、运行命令与已验证范围见[开发基线](development.md#当前基线2026-11-27)。后续候选包的组合验收见[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。
 
 ## 环境选择
 
@@ -149,7 +149,7 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 
 ## 候选包回退与恢复验收
 
-保留最后一个验收通过的插件包、锁定宿主版本和匹配配置。改变 Profile 前备份其 manifest、锁文件和补丁。改变数据库 schema 前取得一致数据库备份，并保存恢复所需的导入原件及现行包对应的 Research 文件。DSH 工作区文件按其实际目录保管。运行中的数据库通过 SQLite backup API 取副本。停机复制先确认写入进程已退出，并完整保留数据库及必要 WAL 文件。
+保留最后一个验收通过的插件包、锁定宿主版本和匹配配置。改变 Profile 前备份其 manifest、锁文件和补丁。改变数据库 schema 前取得一致数据库备份，并保存恢复所需的导入原件；Research 已退役，旧 `snapshots/`、`artifacts/` 与旧库表按历史资料保留，备份时一并复制，恢复不依赖旧运行时。DSH 工作区文件按其实际目录保管。运行中的数据库通过 SQLite backup API 取副本。停机复制先确认写入进程已退出，并完整保留数据库及必要 WAL 文件。
 
 软件版本回退不自动等于数据回退。旧版不能读新 schema 时，使用匹配版本与升级前副本验证恢复；保留失败现场与新产生的数据，不默认丢弃它们。宿主配置恢复和插件业务数据恢复分别核对。
 

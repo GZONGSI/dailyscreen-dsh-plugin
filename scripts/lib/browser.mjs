@@ -106,14 +106,32 @@ class CdpSession {
 }
 
 async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId }) {
+  // 先用固定行情样本提交一轮行情；监控评估只读已提交行情，不能靠导入或页面状态代替。
+  const refreshId = `verify-market-${Date.now()}`
+  await requestJson(origin, '/dailyscreen/api/execute', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId: refreshId, command: { name: 'market.refresh', input: { mode: 'manual' } } }),
+  }, cookie)
+  const marketReady = await poll(async () => {
+    const probe = await requestJson(origin, '/dailyscreen/api/market/status?stockLimit=1000', undefined, cookie).catch(() => null)
+    const stocks = probe?.body?.stocks ?? []
+    return stocks.some((stock) => typeof stock.latestDate === 'string' && stock.latestDate >= '2026-09-24')
+      ? probe.body
+      : null
+  }, 120_000)
+  assert(marketReady !== null, `${label}：固定行情已提交到监控评估所需日期`)
+
   const before = await requestJson(origin, '/dailyscreen/api/monitoring/status', undefined, cookie)
   const known = new Set((before.body?.recentRuns ?? []).map((run) => run.runId))
   const opened = await clickButton('监控')
   assert(opened === 'clicked', `${label}：监控页签可点击`)
   const started = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="监控状态"]')
-    const button = [...(panel?.querySelectorAll('button') ?? [])]
-      .find((item) => item.textContent.trim() === '重评所选日期')
+    const buttons = [...(panel?.querySelectorAll('button') ?? [])]
+    const redo = buttons.find((item) => item.textContent.trim() === '重评所选日期')
+    const immediate = buttons.find((item) => item.textContent.trim() === '立即评估')
+    const button = redo !== undefined && !redo.disabled ? redo : immediate
     if (button === undefined || button.disabled) return false
     button.click()
     return true
@@ -334,9 +352,9 @@ async function prepareStatsObservation(origin, cookie, candidateId) {
 
 /**
  * 在真实浏览器里核对面板与调用链路。
- * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null, observation?: { pick: { securityId: string, code: string, name: string }, groupId: string, noteId: string } | null, research?: Record<string, unknown> | null, knowledge?: Record<string, unknown> | null }} options
+ * @param {{ origin: string, token: string, cookie: string, devRoot: string, label: string, reporter: { assert(condition: boolean, message: string): boolean }, classification?: { picks: { securityId: string, code: string, name: string }[] } | null, observation?: { pick: { securityId: string, code: string, name: string }, groupId: string, noteId: string } | null }} options
  */
-export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null, research = null, knowledge = null }) {
+export async function verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification = null, observation = null }) {
   const { assert } = reporter
   // 观察组列表按 200 个一组分页；任何按组名找修订号的地方都必须读完全部页。
   const allObservationGroups = async () => {
@@ -461,6 +479,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const panel = await poll(() => evaluate(`document.querySelector('.dailyscreen-workbench .ds-nav [aria-current="page"]') !== null`), 30_000)
     assert(panel === true, `${label}：点开侧栏条目后主区域出现 DailyScreen 面板`)
     if (panel !== true) return
+    const retiredTab = await evaluate(`(() => {
+      const labels = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
+        .map((el) => (el.innerText ?? '').trim())
+      return labels.includes('成果') ? labels.join('|') : false
+    })()`)
+    assert(retiredTab === false, `${label}：Research 退役后工作台不再有「成果」页签（${retiredTab}）`)
     const clickButton = (text) =>
       evaluate(`(() => {
         const target = ${JSON.stringify(text)}
@@ -493,145 +517,6 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
       assert(session.exceptions.length === 0, `${label}：统计页没有未捕获异常`)
       return
-    }
-
-    // —— 工单 06：成果页的固定输入阅读、预览截断与完整数据（真实点击） ——
-    if (research !== null && research !== undefined) {
-      const openResearch = await evaluate(`(() => {
-        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
-          .find((el) => (el.innerText ?? '').trim() === '成果')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(openResearch === 'clicked', `${label}：成果页签可点击（${openResearch}）`)
-      const listed = await poll(
-        () => evaluate(`(() => {
-          const list = document.querySelector('[aria-label="固定输入列表"]')
-          return list !== null && list.innerText.includes(${JSON.stringify(research.snapshotId)})
-        })()`),
-        30_000,
-      )
-      assert(listed === true, `${label}：成果页列出本次固定的输入（${research.snapshotId}）`)
-      const viewed = await evaluate(`(() => {
-        const item = [...document.querySelectorAll('[aria-label="固定输入列表"] li')]
-          .find((el) => el.innerText.includes(${JSON.stringify(research.snapshotId)}))
-        const button = [...(item?.querySelectorAll('button') ?? [])]
-          .find((el) => (el.innerText ?? '').trim() === '查看')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(viewed === 'clicked', `${label}：固定输入可以打开详情（${viewed}）`)
-      const preview = await poll(
-        () => evaluate(`(() => {
-          const detail = document.querySelector('[aria-label="固定输入详情"]')
-          if (detail === null) return null
-          const text = detail.innerText
-          return text.includes('预览') && text.includes('完整数据') ? text : null
-        })()`),
-        30_000,
-      )
-      assert(typeof preview === 'string', `${label}：详情标注预览截断与完整数据入口`)
-      assert(
-        preview.includes(`预览 ${research.previewBars}/${research.totalBars} 根`),
-        `${label}：预览行数与完整总量如实显示（${research.previewBars}/${research.totalBars}）`,
-      )
-      assert(preview.includes(research.missingDate), `${label}：缺失交易日 ${research.missingDate} 出现在固定输入详情`)
-      const loadClicked = await evaluate(`(() => {
-        const detail = document.querySelector('[aria-label="固定输入详情"]')
-        const button = [...(detail?.querySelectorAll('button') ?? [])]
-          .find((el) => (el.innerText ?? '').trim() === '读取完整数据')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(loadClicked === 'clicked', `${label}：完整数据读取入口可点击（${loadClicked}）`)
-      const complete = await poll(
-        () => evaluate(`(() => {
-          const text = document.querySelector('[aria-label="固定输入详情"]')?.innerText ?? ''
-          const match = text.match(/已读取 (\\d+)\\/(\\d+) 根/)
-          return match !== null && match[1] === match[2] ? match[0] : null
-        })()`),
-        30_000,
-      )
-      assert(typeof complete === 'string', `${label}：预览之外按页读到完整数据（${String(complete)}）`)
-      const deliverClicked = await evaluate(`(() => {
-        const item = [...document.querySelectorAll('[aria-label="固定输入列表"] li')]
-          .find((el) => el.innerText.includes(${JSON.stringify(research.snapshotId)}))
-        const button = [...(item?.querySelectorAll('button') ?? [])]
-          .find((el) => (el.innerText ?? '').trim() === '交给会话')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(deliverClicked === 'clicked', `${label}：固定输入可以交给会话（${deliverClicked}）`)
-      const dialogText = await poll(
-        () => evaluate("document.querySelector('.dailyscreen-workbench dialog.ds-collab-dialog[open]')?.innerText ?? null"),
-        20_000,
-      )
-      assert(
-        typeof dialogText === 'string'
-          && dialogText.includes('固定输入')
-          && dialogText.includes(research.snapshotId)
-          && dialogText.includes('交给会话'),
-        `${label}：交付确认区显示固定输入与目标会话`,
-      )
-      const canceled = await evaluate(`(() => {
-        const dialog = document.querySelector('.dailyscreen-workbench dialog.ds-collab-dialog[open]')
-        const button = [...(dialog?.querySelectorAll('button') ?? [])]
-          .find((el) => (el.innerText ?? '').trim() === '关闭')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(canceled === 'clicked', `${label}：取消交付确认不改动已登记状态`)
-      const backToImport = await evaluate(`(() => {
-        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
-          .find((el) => (el.innerText ?? '').trim() === '导入')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(backToImport === 'clicked', `${label}：核对后返回导入页继续后续步骤`)
-    }
-
-    // —— 工单 07：成果页的共享知识与方法入口（全新数据目录为空状态） ——
-    if (knowledge !== null && knowledge !== undefined) {
-      const openResearch = await evaluate(`(() => {
-        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
-          .find((el) => (el.innerText ?? '').trim() === '成果')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(openResearch === 'clicked', `${label}：成果页可再次进入共享知识入口（${openResearch}）`)
-      const card = await poll(
-        () => evaluate(`(() => {
-          const section = document.querySelector('[aria-label="共享知识与方法列表"]')
-          if (section === null) return null
-          const text = section.innerText
-          return text.includes('共享知识与方法') && text.includes('还没有有效的共享知识或方法') ? text : null
-        })()`),
-        30_000,
-      )
-      assert(typeof card === 'string', `${label}：全新数据目录显示共享知识/方法空状态`)
-      const controls = await evaluate(`(() => {
-        const section = document.querySelector('[aria-label="共享知识与方法列表"]')
-        if (section === null) return 'missing'
-        const select = section.querySelector('select')
-        const checkbox = section.querySelector('input[type="checkbox"]')
-        return select !== null && checkbox !== null && select.value === 'all' ? 'ok' : 'missing'
-      })()`)
-      assert(controls === 'ok', `${label}：共享知识/方法提供类型筛选与含停用开关（${controls}）`)
-      const backToImport = await evaluate(`(() => {
-        const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
-          .find((el) => (el.innerText ?? '').trim() === '导入')
-        if (button === undefined) return 'missing'
-        button.click()
-        return 'clicked'
-      })()`)
-      assert(backToImport === 'clicked', `${label}：核对共享知识入口后返回导入页`)
     }
 
     const clicked = await evaluate(`(() => {
@@ -2815,9 +2700,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       `${label}：只有明确提交草稿才给 000001 追加来源证据（${pinganBefore?.sourceCount} → ${pinganAfter?.sourceCount}）`,
     )
 
-    if (research !== null) {
-      await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
-    }
+    await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
 
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)
   } finally {

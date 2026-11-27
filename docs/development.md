@@ -9,13 +9,13 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.22`（后续工单 04 最终审核修复），101 文件，SHA-256 `DB5D20F5855D48027129F17C36FB94B6FD2BD4E3E445B2835A87B5DD49C7E444`。历次包的验收结果按对应工单查阅。 |
-| 测试 | 299 项 Node、525 项 Python，含工单 04 的历史覆盖迁移、真实问财回放、期末与图表明细一致性及迟到响应。 |
+| 插件包 | `0.8.0-native.23`（工单 05 Research 退役与候选包两端验收），94 文件，SHA-256 `3956AA2D02A28AE4351D3B2426D4545B99C23E45970C8B593BDB8566C09B06BD`。历次包的验收结果按对应工单查阅。 |
+| 测试 | 279 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
-本指南中有关交付草稿、固定输入和结构化成果的说明适用于首轮包。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、组内星标与周期复盘见[后续工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md)，导入、归类与观察组的日周月业务统计见[后续工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md)；Research 退役仍由[后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md)与其后续工单跟踪。
+本指南中有关交付草稿、固定输入和结构化成果的说明适用于首轮包。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、组内星标与周期复盘见[后续工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md)，导入、归类与观察组的日周月业务统计见[后续工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md)；Research 运行时已由[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)退役，资料导出见 [`docs/research-retirement/`](research-retirement/README.md)。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
 
@@ -296,20 +296,14 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 - **2026-11-27 最终审核修复（`0.8.0-native.22`）**：schema v25 用操作回执恢复早期 v22 可能丢失的覆盖标记。观察汇总与明细共用缺口判断，完整历史在首个事件前显示真实零值。工作台按当前条件显示统计，观察饼图按所选组和时点下钻，长范围单独读取所选期末的组分布。设置 `DAILYSCREEN_VERIFY_STATS_ONLY=1` 后运行 Web 或桌面宿主的 `verify`，浏览器阶段直接核对监控和业务统计，使用隔离数据执行。版本对应的验收证据见[工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md#2026-11-27-最终审核修复080-native22)。
 
-## 固定输入、结构化成果与精确续谈（工单 06）
+## Research 退役与旧资料导存（后续工单 05，2026-11-27）
 
-以下记录现行包的首轮 Research 行为，供维护与迁移核对。首轮证据范围见 [ADR 0001](adr/0001-input-and-report-evidence.md)。后续普通成果与 Research 退役见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
+Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core 的 Research/Knowledge 装配与启动恢复、动态方法与知识注册均已移除。旧库表（schema 14/15 的研究表）与旧文件只为兼容历史资料保留，运行时不再读写；其清理由独立决定处理。
 
-- **固定输入**：个股详情的「区间统计」里点「固定本次输入」，确认证券、请求区间与口径后由 Research 读取**同一份**已保存规范序列与统计结果，保存完整日线、真实换手率、区间统计、实际首末日、覆盖/缺失、单位、复权、来源与序列版本。数据文件是 `snapshots/<snapshotId>/data.json`，数据库 `research_snapshots` 保存同一引用的摘要/元数据与内容摘要；采集时点固定后，后续行情更新、筛选变化或缓存清理都不改变它。
-- **预览与完整数据**：`GET /research/snapshot` 只给最近 8 根并标注 `truncated`/`totalBars`；完整数据用 `GET /research/snapshot/data?snapshotId=&securityId=&offset=&limit=` 按页读取（默认 200、上限 1000）。总量以快照 `barCount`/`total` 为准，不能用预览行数当全量。
-- **交给会话与采用**：从「成果」页把快照交给会话（05 的交付对话框，reference 带 `snapshot`）。关联会话用 `dailyscreen_research`（`list`/`read`/`data`）按引用读取；用 `dailyscreen_artifact` `action:"adopt"` 提交正文、论断、图表数据、证据、来源与方法版本。采用只接受本条输入固定的快照（`snapshot-not-fixed`），证据里的证券/日期与图表日期必须在快照内；坏引用返回具体 `invalid-input`，不发布任何版本。采用前仍走 `collaboration.write.begin/settle`（对象=快照证券），挂起、范围与冲突规则与 05 相同。
-- **发布与恢复**：成果完整文件先写 `artifacts/.staging/`，再原子改名到 `artifacts/<artifactId>/v<N>.json`，最后在同一事务登记版本索引与回执；`research_publishes` 保存发布意图。重启时按文件摘要补登记并记回原身份回执（发布后未登记），未发布文件清理，索引存在但文件丢失标记 `missing` 并拒绝读取。同一 `requestId` 重放不重复发版。
-- **版本比较与选区**：修订带上次的 `artifactId` 生成可单独读取的新版本，旧版正文/图表/依据不变。`GET /research/compare?artifactId=&left=&right=` 返回两版内容与差异（图表对照只显示前 40 行，完整数据在阅读入口）。选区身份是 `artifactId + version + objectKind + objectId`；数据行是 `<chartId>:row:<1 起行号>`，图表标题可重复、两个版本的行位置可以变化。
-- **精确续谈**：`POST /research/followup` 解析选区后经 05 生成交付并返回草稿正文（reference 带 `artifact`，含成果版本与对象 id），界面用同一交付对话框填入目标会话；实际发送仍由用户在原生输入区完成。已交付引用固定原版原选区，切换工作台版本或发布新版不改变它。无效选区返回 `selection-invalid`。
-- **工具与可见性**：`dailyscreen_research` 与 `dailyscreen_artifact` 只对已关联会话可见；读取/解析时 Host 传入本条输入固定的 `snapshotIds` 白名单，Core 再核对一次。Skills 为 `skills/dailyscreen-research/SKILL.md`，随包分发并在关联时注册。
-- **路由与错误码**：`GET /research/snapshots`、`/research/snapshot`、`/research/snapshot/data`、`/research/artifacts`、`/research/artifact`、`/research/selection`、`/research/compare`；`POST /research/capture`、`/research/followup`。`research.capture` 由工作台人工触发；`research.artifact.adopt` 只由 Agent 工具提交。`snapshot-not-found`/`artifact-not-found`/`selection-invalid` 等业务码分别映射 404/400，`snapshot-file-missing`/`artifact-file-missing`/`snapshot-corrupt`/`artifact-corrupt` 映射 409，`file-write-failed` 映射 503。
-
-验证入口：`python/tests/test_research_service.py`（固定输入、引用校验、发布/恢复、比较、选区与续谈）、`tests/research-adapter.test.ts`（工具白名单与采用前的写入登记）、`tests/research-routes.test.ts`（路由、requestId 与错误码）。隔离 Web/官方桌面宿主通过 `scripts/lib/research-check.mjs` 走固定输入与阅读；成果采用与精确续谈的接线由真实 Core + 真实 Adapter 的 `.local/probe/06/research-integration.mjs` 探针覆盖（模拟原生发送绑定，不经过真实模型）。
+- **资料盘点与导出**：实际盘点 3 个旧数据目录（`.local/dev-rework/data-08-web-main`、`.local/acceptance/06/window/test-data`、`~/.dsh/dailyscreen-08-window/data`），导出 6 个报告版本、1 个旧方法、3 份固定输入；未完成发布与未登记文件均为 0。导出清单与报告见 [`docs/research-retirement/`](research-retirement/README.md)，一次性脚本为 `scripts/export-research.py`。
+- **方法迁为 Skill**：旧共享方法 `maotai-range-review` v1 迁为随包 `skills/dailyscreen-method-range-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧 Research 工具；旧正文与来源同时保留在导出目录。
+- **替代链路**：普通成果仍走 `dailyscreen_outcome`（Markdown/HTML/Word/PDF），分析仍走 `dailyscreen_read kind="market"`。工单 02 的两端证据继续有效；退役后隔离 Web 与官方 Electron 内置宿主的核对增加「旧路由 404、工作台无成果页签、旧库与历史业务可读」断言。
+- **测试入口**：`tests/research-retirement.test.ts`（旧路由 404）、`tests/workbench-render.test.ts`（无成果页签）、`python/tests/test_protocol_parity.py`（旧读取/命令不再注册）、`python/tests/test_storage.py`（旧库表迁移仍可打开）。
 
 ## 验证覆盖
 
@@ -318,16 +312,25 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - `pnpm run typecheck`、`pnpm test`（249 项）、`python -m unittest discover -s python/tests`（422 项）通过。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言、工单 06 的固定输入/阅读断言与工单 07 的知识/方法只读入口仍在同一流程中。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
-- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 06 固定输入/阅读与工单 07 知识入口/筛选/页面断言；工单 04 的业务统计页签、切周、点数字明细与三类图表在同一桌面宿主页面核对。桌面脚本**不运行**宿主 Skill 目录/加载检查。
-- 工单 06 的**成果采用、版本比较与精确续谈**不在上述浏览器脚本里：它们由真实 Core worker + 真实 CollaborationAdapter 的固定时序探针（`.local/probe/06/research-integration.mjs`，39 项）与 Python/Node 单元测试覆盖；脚本用确定性的“原生发送绑定”模拟，不经过真实模型。
-- 工单 07 在真实 Core worker 和 Host Adapter 探针中验证了跨会话沉淀与采用、修订与停用及旧成果读回。工单 08 随后在 Web 用真实模型补验了创建、发现与工具采用。动态方法 Skill 在模型侧的目录与正文加载仍待验证。 [工单 07](../.scratch/2026-11-10-first-release/issues/07-shared-knowledge-and-methods.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md#comments)
+- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾，并复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
+- **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-range-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
-`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05。
+`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
 
 回归脚本中依赖空库的断言使用干净测试目录。Web 和桌面可分别用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 与 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 选择。脚本安装 `pack:plugin` 的 tarball。失败时从日志里的第一处断言、当前包和实际数据目录着手。
+
+## Research 退役与候选包两端验收（后续工单 05，2026-11-27）
+
+`0.8.0-native.23` 是 Research 退役后的候选包（94 文件，SHA-256 `3956AA2D02A28AE4351D3B2426D4545B99C23E45970C8B593BDB8566C09B06BD`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
+
+- **实现与证据位置**：旧资料导出脚本 `scripts/export-research.py`；迁移方法 Skill `skills/dailyscreen-method-range-review/SKILL.md`；退役路由断言 `tests/research-retirement.test.ts`；协议退役断言 `python/tests/test_protocol_parity.py`；旧库表迁移仍由 `python/tests/test_storage.py` 覆盖。
+- **包内变化**：移除 `python/src/dailyscreen_plugin/research/`、`tests/research-*.test.ts`、`tests/knowledge-adapter.test.ts`、`skills/dailyscreen-research/`、`skills/dailyscreen-knowledge/` 以及对应 Host 工具/路由/客户端成果页；`pack:plugin` 额外核对迁移 Skill 存在、旧 Research/知识 Skill 不进入候选包。
+- **两端组合验收**：使用同一候选包在锁定版 DSH Web 与官方 Electron 内置宿主上，以首轮基线独立数据升级后完成导入 → R1 监控 → 原生引用分析并保存文件 → 加星 → 留存复盘 → 同期业务统计 → 另一会话引用文件，随后冷启动读回并验证停用/启用与 worker 收尾。实际结果、证据路径和剩余限制记录在[工单 05 评论](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md#comments)。
+- **实测结果（2026-11-27）**：Web（隔离根 `.local/dev-rework`）与官方 Electron 内置宿主（隔离根 `.local/dev-desktop-rework`）均以首轮基线 `0.7.0-knowledge.2` 的 schema 16 独立数据启动，候选包升级到 schema 25 后旧候选/旧文件仍可读；旧 `/research/*` 路由 404。组合路径两端均通过真实 41 只问财样本导入（`wencai-api-20260910.csv`）、R1 2026-09-24 命中与依据、原生页面对象引用、真实模型保存 Markdown 成果、组内加星、返回列表、留存同日复盘、查看同日业务统计、另一会话原生 `@` 引用成果文件；冷启动后候选、提示、星标、复盘与成果文件均读回，随后停用/重新启用与 worker 收尾通过。证据：Web `.local/acceptance/05/web/web-release-2026-11-27T03-39-45-232Z.json`、桌面 `.local/acceptance/05/desktop/desktop-release-2026-11-27T03-45-56-074Z.json`；`host:verify` 日志 `.local/verify-host-05-final-native23d.log`。
+- **剩余限制**：验收使用隔离 Web/桌面 Profile 与独立数据，未重启用户正在运行的桌面应用；候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.23`），运行中的 Electron 进程需下次启动/重载后才会加载新包。成果标题与正文由真实模型生成，脚本只核对戳、对象、区间和文件存在，不核对模型措辞。模型偶发先探索再保存，脚本用同会话追问补存一次；这属于验收脚本的容错，不代表产品写入路径有重试。
 
 ## 首轮最终包与两端主流程（工单 08，2026-11-22/23）
 

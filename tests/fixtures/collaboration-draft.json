@@ -1,5 +1,5 @@
 {
-  "note": "工单 05 草稿正文跨语言一致性夹具：TS buildDeliveryDraft 与 Python build_delivery_draft 必须逐字符一致。改动任一实现都要同步这里。工单 06 增加固定输入与成果续谈两种研究交付。",
+  "note": "工单 05 草稿正文跨语言一致性夹具：TS buildDeliveryDraft 与 Python build_delivery_draft 必须逐字符一致。改动任一实现都要同步这里。Research 退役后不再有固定输入/成果续谈交付。",
   "cases": [
     {
       "name": "single-security",
@@ -116,65 +116,6 @@
         "groupId": "group-1"
       },
       "expected": "DailyScreen 委派 · 观察组 白酒\n输入依据 dsi_00ff00ff00ff00ff\n范围：观察组（13 只）\n已应用条件：观察组 group-1\n证券：600000 样本0、600001 样本1、600002 样本2、600003 样本3、600004 样本4、600005 样本5、600006 样本6、600007 样本7、600008 样本8、600009 样本9、600010 样本10、600011 样本11 等（完整列表用 dailyscreen_read kind=scope 读取）\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
-    },
-    {
-      "name": "research-snapshot",
-      "label": "统计固定输入 · 000001 平安银行",
-      "token": "dsi_1111222233334444",
-      "scope": {
-        "kind": "security",
-        "label": "统计固定输入 · 000001 平安银行",
-        "securities": [
-          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" }
-        ],
-        "filters": null,
-        "groupId": null
-      },
-      "reference": {
-        "source": "research-snapshot",
-        "applied": null,
-        "securityCount": 1,
-        "securities": [
-          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" }
-        ],
-        "snapshot": {
-          "snapshotId": "snap-0123456789ab",
-          "capturedAt": "2026-11-21T02:00:00.000Z"
-        }
-      },
-      "expected": "DailyScreen 委派 · 统计固定输入 · 000001 平安银行\n输入依据 dsi_1111222233334444\n范围：固定输入（1 只）\n固定输入：snap-0123456789ab（采集于 2026-11-21T02:00:00.000Z）\n证券：000001 平安银行\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
-    },
-    {
-      "name": "artifact-selection",
-      "label": "成果续谈 · 数据行 收盘价走势 · 2026-11-13",
-      "token": "dsi_5555666677778888",
-      "scope": {
-        "kind": "security",
-        "label": "区间收盘结构报告 v2",
-        "securities": [
-          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" }
-        ],
-        "filters": null,
-        "groupId": null
-      },
-      "reference": {
-        "source": "artifact",
-        "applied": null,
-        "securityCount": 1,
-        "securities": [
-          { "securityId": "000001.SZ", "code": "000001", "name": "平安银行" }
-        ],
-        "artifact": {
-          "artifactId": "artifact-0123456789ab",
-          "version": 2,
-          "objectKind": "row",
-          "objectId": "chart-1:row:3",
-          "objectLabel": "收盘价走势 · 2026-11-13",
-          "title": "区间收盘结构报告",
-          "snapshotId": "snap-0123456789ab"
-        }
-      },
-      "expected": "DailyScreen 委派 · 成果续谈 · 数据行 收盘价走势 · 2026-11-13\n输入依据 dsi_5555666677778888\n范围：成果范围（1 只）\n成果：artifact-0123456789ab 第 2 版 · 数据行「收盘价走势 · 2026-11-13」\n证券：000001 平安银行\n请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
     }
   ]
 }

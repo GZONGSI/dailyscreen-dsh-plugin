@@ -232,30 +232,8 @@ export type DeliverySource =
   | 'security-detail'
   | 'candidate-list'
   | 'observation-list'
-  | 'research-snapshot'
-  | 'artifact'
   /** 监控规则页的规则调整委派：范围是规则管理，不带证券。 */
   | 'monitoring-rules'
-
-/** 选区对象种类；与 `research.selection` 的 objectKind 同形。 */
-export type SelectionObjectKind = 'chart' | 'claim' | 'row'
-
-/** 固定输入交付额外固定的快照身份。 */
-export interface DeliverySnapshotRef {
-  snapshotId: string
-  capturedAt: string | null
-}
-
-/** 成果续谈额外固定的成果版本与选区身份。 */
-export interface DeliveryArtifactRef {
-  artifactId: string
-  version: number
-  objectKind: SelectionObjectKind
-  objectId: string
-  objectLabel: string | null
-  title: string
-  snapshotId: string
-}
 
 /** 交付时固定的引用：对象快照 + 当时已应用的条件。 */
 export interface DeliveryReference {
@@ -263,10 +241,6 @@ export interface DeliveryReference {
   applied: ScopeFilters | null
   securityCount: number
   securities: ScopeSecurity[]
-  /** 工单 06：固定输入交付时指定的快照。 */
-  snapshot?: DeliverySnapshotRef
-  /** 工单 06：成果续谈时指定的成果版本与选区。 */
-  artifact?: DeliveryArtifactRef
 }
 
 /** 草稿交付到指定 Session 的登记。`state` 只表示关联在插件侧走到哪一步。 */
@@ -862,66 +836,27 @@ function filtersText(filters: ScopeFilters | null | undefined): string | null {
 /** 草稿里列举证券的上限；更多的交给 `dailyscreen_read kind=scope`。 */
 const DRAFT_LIST_SECURITIES = 12
 
-function selectionKindText(kind: SelectionObjectKind): string {
-  if (kind === 'chart') return '图表'
-  if (kind === 'claim') return '论断'
-  return '数据行'
-}
-
-/** 选区对象种类的人读标签；工作台确认区与草稿正文共用同一份。 */
-export function selectionKindLabel(kind: SelectionObjectKind): string {
-  return selectionKindText(kind)
-}
-
-/** 研究交付的范围说法：固定输入/成果续谈不冒充候选或观察列表。 */
-function rangeKindText(scope: CollaborationScope, reference: DeliveryReference | null | undefined): string {
-  if (reference?.source === 'research-snapshot') return '固定输入'
-  if (reference?.source === 'artifact') return '成果范围'
-  return scopeKindText(scope)
-}
-
-/** 研究交付的固定依据行；普通证券交付返回空数组（与 Python 同一实现）。 */
-export function deliveryReferenceLines(reference: DeliveryReference | null | undefined): string[] {
-  if (reference?.snapshot !== undefined && reference.snapshot.snapshotId !== '') {
-    const captured = reference.snapshot.capturedAt
-    const suffix = captured !== null && captured !== '' ? `（采集于 ${captured}）` : ''
-    return [`固定输入：${reference.snapshot.snapshotId}${suffix}`]
-  }
-  if (reference?.artifact !== undefined && reference.artifact.artifactId !== '') {
-    const artifact = reference.artifact
-    const label = artifact.objectLabel !== null && artifact.objectLabel !== '' ? `「${artifact.objectLabel}」` : ''
-    return [
-      `成果：${artifact.artifactId} 第 ${artifact.version} 版 · `
-      + `${selectionKindText(artifact.objectKind)}${label}`,
-    ]
-  }
-  return []
-}
-
 /**
  * 生成填进原生草稿的委派正文。用户看到的是同一段文字，模型看到的也是它；
  * 唯一的机器可读部分是固定依据标记 `dsi_...`，Host 在原生发送后用它绑定输入。
  * @param label - 交付标签（例如 `个股 600000 贵州茅台`）。
  * @param scope - 固定范围。
  * @param token - 本次交付的固定依据标记。
- * @param reference - 交付引用；研究交付会多一行固定输入/成果版本。
  * @returns 可直接填入草稿的正文。
  */
 export function buildDeliveryDraft(
   label: string,
   scope: CollaborationScope,
   token: string,
-  reference?: DeliveryReference | null,
 ): string {
   const lines: string[] = []
   lines.push(`${DELIVERY_DRAFT_HEADLINE} · ${label}`)
   lines.push(`输入依据 ${token}`)
   // 规则管理委派不带证券：不要把“0 只”写成范围，改为说明不限定证券。
   const countText = scope.kind === 'monitoring' ? '不限定证券' : `${scope.securities.length} 只`
-  lines.push(`范围：${rangeKindText(scope, reference)}（${countText}）`)
+  lines.push(`范围：${scopeKindText(scope)}（${countText}）`)
   const applied = filtersText(scope.filters)
   if (applied !== null) lines.push(`已应用条件：${applied}`)
-  lines.push(...deliveryReferenceLines(reference))
   const listed = scope.securities.slice(0, DRAFT_LIST_SECURITIES)
   if (listed.length > 0) {
     const text = listed.map(item => `${item.code} ${item.name}`).join('、')

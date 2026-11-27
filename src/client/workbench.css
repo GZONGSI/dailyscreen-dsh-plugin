@@ -539,33 +539,6 @@
   .dailyscreen-workbench .ds-collab-toast { inset-inline: 8px; width: auto; }
 }
 
-/* --- 工单 06：固定输入与成果 ------------------------------------------------- */
-.dailyscreen-workbench .ds-research-grid {
-  display: grid;
-  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-  min-width: 0;
-}
-.dailyscreen-workbench .ds-research-col {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.dailyscreen-workbench .ds-research-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.dailyscreen-workbench .ds-research-chart {
-  max-height: 320px;
-  overflow: auto;
-}
-@media (max-width: 980px) {
-  .dailyscreen-workbench .ds-research-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
 /* --- 工单 01：会话右栏与共用壳 ---------------------------------------------- */
 /* 右栏面占满宿主页签容器，滚动发生在工作台内部，不用 vh 撑破面板。 */
 .dailyscreen-workbench[data-dailyscreen-surface='session'] {

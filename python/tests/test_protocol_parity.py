@@ -19,7 +19,6 @@ from dailyscreen_plugin.imports import models as import_models  # noqa: E402
 
 PROTOCOL_TS = ROOT / "src" / "contracts" / "protocol.ts"
 API_TS = ROOT / "src" / "contracts" / "api.ts"
-RESEARCH_TS = ROOT / "src" / "contracts" / "research.ts"
 
 
 def read(path: Path) -> str:
@@ -135,7 +134,8 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(ts_number_const(source, "MAX_SEARCH_ROWS"), observation_models.MAX_SEARCH_ROWS)
         self.assertEqual(ts_number_const(source, "MAX_SEARCH_CHARS"), observation_models.MAX_SEARCH_CHARS)
 
-    def test_research_reads_and_commands_are_registered(self) -> None:
+    def test_research_runtime_kinds_and_commands_are_retired(self) -> None:
+        """Research 退役后，旧运行时读取和命令不再注册；旧库表由迁移保留。"""
         for kind in (
             "research.snapshots",
             "research.snapshot",
@@ -144,61 +144,22 @@ class ProtocolParityTest(unittest.TestCase):
             "research.artifact",
             "research.selection",
             "research.compare",
+            "research.knowledge.list",
+            "research.knowledge",
         ):
             with self.subTest(kind=kind):
-                self.assertIn(kind, protocol.READ_KINDS)
-        for command in ("research.capture", "research.artifact.adopt", "research.followup"):
-            with self.subTest(command=command):
-                self.assertIn(command, protocol.COMMANDS)
-
-    def test_research_limits_and_error_codes_match_between_host_and_core(self) -> None:
-        from dailyscreen_plugin.research import knowledge_models as knowledge_models
-        from dailyscreen_plugin.research import models as research_models
-
-        source = read(RESEARCH_TS)
-        for name, expected in (
-            ("SNAPSHOT_PREVIEW_BARS", research_models.SNAPSHOT_PREVIEW_BARS),
-            ("SNAPSHOT_DATA_PAGE", research_models.SNAPSHOT_DATA_PAGE),
-            ("SNAPSHOT_DATA_MAX", research_models.MAX_SNAPSHOT_DATA_PAGE),
-            ("SNAPSHOT_LIST_PAGE", 20),
-            ("ARTIFACT_LIST_PAGE", 20),
-            ("KNOWLEDGE_LIST_PAGE", 20),
-            ("KNOWLEDGE_MAX_PAGE", knowledge_models.MAX_LIST_PAGE),
-        ):
-            with self.subTest(const=name):
-                self.assertEqual(ts_number_const(source, name), expected)
-
-        # 错误码真源在 Host 契约里；Core 的 protocol.py 必须包含同一组值。
-        declared = set(re.findall(r"'([a-z]+-[a-z-]+)'", source))
-        for code in (
-            protocol.ERR_SNAPSHOT_NOT_FOUND,
-            protocol.ERR_SNAPSHOT_FILE_MISSING,
-            protocol.ERR_SNAPSHOT_CORRUPT,
-            protocol.ERR_SNAPSHOT_NOT_FIXED,
-            protocol.ERR_ARTIFACT_NOT_FOUND,
-            protocol.ERR_ARTIFACT_FILE_MISSING,
-            protocol.ERR_ARTIFACT_CORRUPT,
-            protocol.ERR_SELECTION_INVALID,
-            protocol.ERR_FILE_WRITE_FAILED,
-            protocol.ERR_KNOWLEDGE_NOT_FOUND,
-            protocol.ERR_KNOWLEDGE_NOT_ADOPTED,
-        ):
-            with self.subTest(code=code):
-                self.assertIn(code, declared)
-                self.assertIn(code, protocol.RESEARCH_ERROR_CODES)
-
-    def test_knowledge_reads_and_commands_are_registered(self) -> None:
-        for kind in ("research.knowledge.list", "research.knowledge"):
-            with self.subTest(kind=kind):
-                self.assertIn(kind, protocol.READ_KINDS)
+                self.assertNotIn(kind, protocol.READ_KINDS)
         for command in (
+            "research.capture",
+            "research.artifact.adopt",
+            "research.followup",
             "research.knowledge.create",
             "research.knowledge.revise",
             "research.knowledge.disable",
             "research.knowledge.adopt",
         ):
             with self.subTest(command=command):
-                self.assertIn(command, protocol.COMMANDS)
+                self.assertNotIn(command, protocol.COMMANDS)
 
     def test_statistics_reads_are_registered_without_duplicates(self) -> None:
         # 工单 04 的四条只读统计路由都经 `runtime.read` 进 Core；漏登记会变成

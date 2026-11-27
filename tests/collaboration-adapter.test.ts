@@ -497,17 +497,14 @@ test('领域工具只在已关联会话或已由 Core 登记的子会话可见',
   assert.deepEqual(
     ctx.tools.map((tool) => tool.name).sort(),
     [
-      'dailyscreen_artifact',
       'dailyscreen_decide',
-      'dailyscreen_knowledge',
       'dailyscreen_monitor',
       'dailyscreen_note',
       'dailyscreen_outcome',
       'dailyscreen_read',
-      'dailyscreen_research',
     ],
   )
-  assert.equal(ctx.whens.length, 8)
+  assert.equal(ctx.whens.length, 5)
 
   const stranger = fakeAgent('stranger')
   assert.equal(ctx.whens[0]!({ agent: stranger }), false, '普通 Session 看不到领域工具')
@@ -2558,7 +2555,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ctx.emit('agent/created', { agent: parent })
   await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '已关联会话注册 Skill')
+  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '已关联会话注册 Skill')
 
   ctx.emit('subagent/start', {
     runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
@@ -2568,7 +2565,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
   ctx.emit('agent/created', { agent: registeredChild })
   await tick()
-  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '已登记子会话注册 Skill')
+  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '已登记子会话注册 Skill')
 
   const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
   ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
@@ -2612,7 +2609,7 @@ test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 S
   ctx.emit('agent/created', { agent })
   await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-research', 'dailyscreen-knowledge'], '属性抛错后仍通过 ctx.get 完成注册')
+  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '属性抛错后仍通过 ctx.get 完成注册')
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------
@@ -2709,6 +2706,31 @@ test('characterize: 未知动作与缺参数都返回结构化错误码', async 
   const agent = fakeAgent('session-1')
   const unknown = await decide.execute({ action: 'explode' }, { callId: 'c1', agent }) as { error: { code: string } }
   assert.equal(unknown.error.code, 'invalid-input')
+})
+
+test('监控提示来源的页面引用可以固定（修复 conditions.source 白名单）', async () => {
+  const calls: Array<{ name: string; input?: Record<string, unknown> }> = []
+  const reference = monitoringPageReference()
+  const { adapter } = makeAdapter({
+    execute: async (input) => {
+      calls.push({ name: input.command.name, input: input.command.input as Record<string, unknown> | undefined })
+      return {
+        requestId: input.requestId,
+        status: 'committed',
+        receipt: fakeReceipt(input.requestId),
+        result: { reference, serialized: '' },
+      }
+    },
+  })
+  const fixed = await adapter.fixReference({
+    sessionId: 'session-1',
+    object: reference.object,
+    conditions: reference.conditions,
+    label: reference.label,
+  })
+  assert.equal(calls[0]?.name, 'collaboration.reference.fix')
+  assert.equal(calls[0]?.input?.conditions && (calls[0].input.conditions as { source: string }).source, 'monitoring-hits')
+  assert.equal(fixed.reference.refId, CONTEXT_REF)
 })
 
 test('路由方法的请求体缺字段时给出可定位的 400', async () => {

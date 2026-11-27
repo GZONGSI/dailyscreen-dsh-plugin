@@ -177,7 +177,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(reference["source"], "monitoring-rules")
         self.assertEqual(models.describe_scope(scope), "监控规则 · 监控规则管理（不限定证券）")
         draft = models.build_delivery_draft(
-            "监控规则管理", scope, "dsi_0123456789abcdef", reference
+            "监控规则管理", scope, "dsi_0123456789abcdef"
         )
         self.assertIn("范围：监控规则（不限定证券）", draft)
         self.assertIn('dailyscreen_monitor action="rule.update"', draft)
@@ -285,7 +285,7 @@ class DraftTest(unittest.TestCase):
         source = COLLABORATION_TS.read_text(encoding="utf-8")
         self.assertIn("export const DELIVERY_DRAFT_HEADLINE = 'DailyScreen 委派'", source)
         self.assertIn("输入依据 ${token}", source)
-        self.assertIn("范围：${rangeKindText(scope, reference)}（${countText}）", source)
+        self.assertIn("范围：${scopeKindText(scope)}（${countText}）", source)
         self.assertIn(
             "const countText = scope.kind === 'monitoring' ? '不限定证券'"
             " : `${scope.securities.length} 只`",
@@ -307,9 +307,7 @@ class DraftTest(unittest.TestCase):
         self.assertIn("观察组", source)
         self.assertIn("候选/观察列表", source)
         self.assertIn("监控规则（不限定证券）", source)
-        # 研究交付的固定依据行与普通证券交付共用同一实现。
-        self.assertIn("固定输入：${reference.snapshot.snapshotId}${suffix}", source)
-        self.assertIn("成果：${artifact.artifactId} 第 ${artifact.version} 版", source)
+        self.assertNotIn("research-snapshot", source)
         # 新增的筛选字段在契约里；草稿文案由 TS filtersText 同步追加（顺序：observation 后、scope 前）。
         self.assertIn("selectionKinds?: string[]", source)
         self.assertIn("observation?: string | null", source)

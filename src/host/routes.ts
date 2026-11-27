@@ -9,7 +9,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
 import { isRecord, type Actor, type Command, type JsonObject, type JsonValue } from '../contracts/protocol.ts'
-import { ARTIFACT_LIST_PAGE, KNOWLEDGE_LIST_PAGE, KNOWLEDGE_MAX_PAGE, SNAPSHOT_DATA_MAX, SNAPSHOT_DATA_PAGE, SNAPSHOT_LIST_PAGE, SNAPSHOT_PREVIEW_BARS } from '../contracts/research.ts'
 import {
   STATS_CLASSIFICATION_KINDS,
   STATS_GRANULARITIES,
@@ -75,17 +74,6 @@ const COLLABORATION_CONTEXT_PATH = `${API_PREFIX}/collaboration/context`
 const COLLABORATION_HOLD_PATH = `${API_PREFIX}/collaboration/hold`
 const COLLABORATION_RESUME_PATH = `${API_PREFIX}/collaboration/resume`
 const COLLABORATION_CONFLICT_PATH = `${API_PREFIX}/collaboration/conflict`
-const RESEARCH_SNAPSHOTS_PATH = `${API_PREFIX}/research/snapshots`
-const RESEARCH_SNAPSHOT_PATH = `${API_PREFIX}/research/snapshot`
-const RESEARCH_SNAPSHOT_DATA_PATH = `${API_PREFIX}/research/snapshot/data`
-const RESEARCH_ARTIFACTS_PATH = `${API_PREFIX}/research/artifacts`
-const RESEARCH_ARTIFACT_PATH = `${API_PREFIX}/research/artifact`
-const RESEARCH_SELECTION_PATH = `${API_PREFIX}/research/selection`
-const RESEARCH_COMPARE_PATH = `${API_PREFIX}/research/compare`
-const RESEARCH_CAPTURE_PATH = `${API_PREFIX}/research/capture`
-const RESEARCH_FOLLOWUP_PATH = `${API_PREFIX}/research/followup`
-const RESEARCH_KNOWLEDGE_PATH = `${API_PREFIX}/research/knowledge`
-const RESEARCH_KNOWLEDGE_ITEM_PATH = `${API_PREFIX}/research/knowledge/item`
 
 /** 问财页面助手：描述、ZIP 下载、可直接注入的提取器源码。 */
 export const WENCAI_ASSISTANT_PATH = `${API_PREFIX}/wencai/assistant`
@@ -142,15 +130,6 @@ const STATUS_BY_CODE: Record<string, number> = {
   'agent-still-writing': 409,
   // 页面对象引用不可读：按“找不到这份依据”处理，浏览器保留草稿并提示重新插入。
   'context-unavailable': 404,
-  // Research 错误码：文件缺失/损坏是可解释的不可读结果，不能当成 500。
-  'snapshot-file-missing': 409,
-  'snapshot-corrupt': 409,
-  'snapshot-not-fixed': 400,
-  'artifact-file-missing': 409,
-  'artifact-corrupt': 409,
-  'selection-invalid': 400,
-  'file-write-failed': 503,
-  'knowledge-not-adopted': 400,
 }
 
 /** 把内部错误码映射成对用户有意义的 HTTP 状态。 */
@@ -704,140 +683,6 @@ async function dispatch(
     return
   }
 
-  if (path === RESEARCH_SNAPSHOTS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('research.snapshots', {
-      limit: queryInteger(url, 'limit', SNAPSHOT_LIST_PAGE, 1, 100),
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-    }))
-    return
-  }
-
-  if (path === RESEARCH_SNAPSHOT_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('research.snapshot', {
-      snapshotId: requiredQuery(url, 'snapshotId'),
-      previewLimit: queryInteger(url, 'previewLimit', SNAPSHOT_PREVIEW_BARS, 1, 60),
-    }))
-    return
-  }
-
-  if (path === RESEARCH_SNAPSHOT_DATA_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('research.snapshot.data', {
-      snapshotId: requiredQuery(url, 'snapshotId'),
-      securityId: requiredSecurityId(url),
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-      limit: queryInteger(url, 'limit', SNAPSHOT_DATA_PAGE, 1, SNAPSHOT_DATA_MAX),
-    }))
-    return
-  }
-
-  if (path === RESEARCH_ARTIFACTS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('research.artifacts', {
-      limit: queryInteger(url, 'limit', ARTIFACT_LIST_PAGE, 1, 100),
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-    }))
-    return
-  }
-
-  if (path === RESEARCH_ARTIFACT_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const input: Record<string, string | number> = { artifactId: requiredQuery(url, 'artifactId') }
-    const version = queryInteger(url, 'version', 0, 1, 100_000)
-    if (version > 0) input.version = version
-    writeJson(res, 200, await runtime.read('research.artifact', input))
-    return
-  }
-
-  if (path === RESEARCH_SELECTION_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const objectKind = requiredQuery(url, 'objectKind')
-    if (objectKind !== 'chart' && objectKind !== 'claim' && objectKind !== 'row') {
-      throw new HttpError(400, 'invalid-input', 'objectKind 必须是 chart、claim 或 row')
-    }
-    writeJson(res, 200, await runtime.read('research.selection', {
-      artifactId: requiredQuery(url, 'artifactId'),
-      version: requiredVersion(url),
-      objectKind,
-      objectId: requiredQuery(url, 'objectId'),
-    }))
-    return
-  }
-
-  if (path === RESEARCH_COMPARE_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const left = queryInteger(url, 'left', 0, 1, 100_000)
-    const right = queryInteger(url, 'right', 0, 1, 100_000)
-    if (left < 1 || right < 1) {
-      throw new HttpError(400, 'invalid-input', '对照需要 left 与 right 两个明确版本')
-    }
-    writeJson(res, 200, await runtime.read('research.compare', {
-      artifactId: requiredQuery(url, 'artifactId'),
-      left,
-      right,
-    }))
-    return
-  }
-
-  if (path === RESEARCH_CAPTURE_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'research.capture')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
-    return
-  }
-
-  if (path === RESEARCH_FOLLOWUP_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'research.followup')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
-    return
-  }
-
-  if (path === RESEARCH_KNOWLEDGE_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const input: Record<string, string | number | boolean> = {
-      limit: queryInteger(url, 'limit', KNOWLEDGE_LIST_PAGE, 1, KNOWLEDGE_MAX_PAGE),
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-    }
-    const kind = (url.searchParams.get('kind') ?? '').trim()
-    if (kind !== '') {
-      if (kind !== 'knowledge' && kind !== 'method') {
-        throw new HttpError(400, 'invalid-input', 'kind 必须是 knowledge 或 method')
-      }
-      input.kind = kind
-    }
-    const query = (url.searchParams.get('query') ?? '').trim()
-    if (query !== '') input.query = query
-    const includeDisabled = url.searchParams.get('includeDisabled')
-    if (includeDisabled !== null && includeDisabled !== '') {
-      if (includeDisabled !== 'true' && includeDisabled !== 'false') {
-        throw new HttpError(400, 'invalid-input', 'includeDisabled 必须是 true 或 false')
-      }
-      input.includeDisabled = includeDisabled === 'true'
-    }
-    writeJson(res, 200, await runtime.read('research.knowledge.list', input))
-    return
-  }
-
-  if (path === RESEARCH_KNOWLEDGE_ITEM_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const kind = (url.searchParams.get('kind') ?? '').trim()
-    if (kind !== 'knowledge' && kind !== 'method') {
-      throw new HttpError(400, 'invalid-input', 'kind 必须是 knowledge 或 method')
-    }
-    const input: Record<string, string | number> = {
-      kind,
-      name: requiredQuery(url, 'name'),
-    }
-    const version = queryInteger(url, 'version', 0, 1, 100_000)
-    if (version > 0) input.version = version
-    writeJson(res, 200, await runtime.read('research.knowledge', input))
-    return
-  }
 
   if (path === WENCAI_ASSISTANT_PATH) {
     if (!requireMethod(req, 'GET', res)) return

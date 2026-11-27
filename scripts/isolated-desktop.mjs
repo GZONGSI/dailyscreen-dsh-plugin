@@ -10,15 +10,18 @@
  * 用法：node scripts/isolated-desktop.mjs {profile|install|verify}
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
-import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { verifyOutcome } from './lib/outcome-check.mjs'
+import { copyBaselineData, verifyCombinedPath, verifyUpgrade } from './lib/release-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import {
@@ -101,7 +104,7 @@ const dsh = createDshCli({
   version: meta.version,
   env: dshEnv,
 })
-const { hostVersion, readProfile, ensureProfile, installPlugin, removePlugin } = dsh
+const { hostVersion, readProfile, ensureProfile, installPlugin, installTarball, removePlugin } = dsh
 
 /** 该 pid 正在监听的 TCP 端口（用 netstat 解析，避免依赖管理员权限的 Get-NetTCPConnection）。 */
 function listeningPorts(pid) {
@@ -325,26 +328,13 @@ async function exercise(label) {
       classification,
     })
 
-    step(`${label}：在桌面宿主里核对研究固定输入（预览/完整数据/交付绑定）`)
-    const research = await verifyResearch({
-      origin,
-      cookie,
-      label,
-      reporter: { assert },
-      runKey: label,
-    })
+    step(`${label}：在桌面宿主里确认 Research 运行时已退役（旧路由不存在）`)
+    for (const route of ['/research/snapshots', '/research/snapshot', '/research/artifacts', '/research/knowledge']) {
+      const probe = await requestJson(origin, route, undefined, cookie)
+      assert(probe.status === 404, `${label}：旧研究路由 ${route} 不再注册（HTTP ${probe.status}）`)
+    }
 
-    step(`${label}：在桌面宿主里核对共享知识/方法只读入口`)
-    const knowledge = await verifyKnowledge({
-      origin,
-      cookie,
-      label,
-      reporter: { assert },
-    })
-
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research, knowledge })
-    facts.research = research
-    facts.knowledge = knowledge
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
   } finally {
     step(`${label}：停止桌面宿主并核对收尾`)
     await stopSession(session)
@@ -387,23 +377,124 @@ const commands = {
     checkInstallation()
     ensureProfile()
     installPlugin()
-    const researchFixture = prepareResearchFixture(devRoot)
-    process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = researchFixture
-    ok(`研究固定样本：${researchFixture}`)
-    const facts = await exercise('桌面端启用态')
-    if (facts?.research !== undefined) {
-      const report = writeResearchReport({
-        root,
-        kind: 'desktop',
-        pluginVersion: meta.version,
-        hostVersion: lock.dsh,
-        fixture: researchFixture,
-        research: facts.research,
-        knowledge: facts.knowledge,
-      })
-      ok(`报告：${report}`)
-    }
+    const marketFixture = prepareMarketFixture(devRoot)
+    process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = marketFixture
+    ok(`行情固定样本：${marketFixture}`)
+    await exercise('桌面端启用态')
     assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终桌面隔离 profile 仍登记本插件')
+  },
+
+  async release() {
+    checkInstallation()
+    ensureProfile()
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const acceptanceDir = path.join(root, '.local', 'acceptance', '05', 'desktop')
+    mkdirSync(acceptanceDir, { recursive: true })
+    const upgradeDataDir = path.join(devRoot, 'data-05-upgrade-desktop')
+    const combinedDataDir = path.join(devRoot, 'data-05-combined-desktop')
+    const baselineDataDir = path.join(process.env.USERPROFILE ?? '', '.dsh', 'dailyscreen-08-window', 'data')
+    const calibrationDataDir = path.join(root, '.local', 'acceptance', '03', 'calibration-data')
+    const baselineTarball = path.join(packagesDir, `${packageName}-0.7.0-knowledge.2.tgz`)
+    require(existsSync(baselineTarball), `首轮基线包存在：${baselineTarball}`)
+    require(existsSync(baselineDataDir), `桌面首轮数据存在：${baselineDataDir}`)
+    copyBaselineData(baselineDataDir, upgradeDataDir)
+    copyBaselineData(calibrationDataDir, combinedDataDir)
+    ok(`升级数据：${upgradeDataDir}`)
+    ok(`组合数据：${combinedDataDir}`)
+    const fixtureSource = path.join(calibrationDataDir, 'real-market-fixture.json')
+    require(existsSync(fixtureSource), `真实行情样本存在：${fixtureSource}`)
+    const fixture = path.join(devRoot, 'market-fixture-release.json')
+    copyFileSync(fixtureSource, fixture)
+    process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = fixture
+
+    const evidence = {
+      at: new Date().toISOString(),
+      ticket: '05',
+      host: 'desktop',
+      dsh: lock.dsh,
+      candidate: { version: meta.version, tarball: dsh.tarball, sha256: createHash('sha256').update(readFileSync(dsh.tarball)).digest('hex') },
+      baseline: { version: '0.7.0-knowledge.2', tarball: baselineTarball },
+      data: { upgrade: upgradeDataDir, combined: combinedDataDir, marketFixture: fixture },
+      upgrade: null,
+      combined: null,
+      disabled: null,
+      failures: [],
+    }
+    try {
+      dataDir = upgradeDataDir
+      installTarball(baselineTarball)
+      step('桌面首轮基线包读取 schema 16 数据，再升级到候选包')
+      evidence.upgrade = await verifyUpgrade({
+        launchHost: launchDesktopHost,
+        dataDir: upgradeDataDir,
+        baselineVersion: '0.7.0-knowledge.2',
+        pluginVersion: meta.version,
+        label: '桌面端',
+        assert,
+        installCandidate: () => installTarball(dsh.tarball, { verify: true }),
+      })
+
+      installTarball(dsh.tarball, { verify: true })
+      dataDir = combinedDataDir
+      step('桌面候选包组合路径：导入 → R1 → 原生引用 → 成果 → 星标 → 复盘 → 统计 → 冷启动')
+      evidence.combined = await verifyCombinedPath({
+        root,
+        launchHost: launchDesktopHost,
+        devRoot,
+        home,
+        dataDir: combinedDataDir,
+        pluginVersion: meta.version,
+        label: '桌面端',
+        assert,
+        modelConfig: {
+          seed: () => {
+            seedModelConfig({ home, profileDir: dsh.profileDir, ok })
+            return () => {
+              const restored = removeModelConfig({ home, profileDir: dsh.profileDir, ok })
+              assert(restored.restored === true, `模型配置与凭据已还原（${restored.reason ?? 'ok'}）`)
+            }
+          },
+        },
+      })
+
+      step('桌面停用与重新启用候选包，核对路由与 worker 收尾')
+      removePlugin()
+      let session = launchDesktopHost()
+      try {
+        const origin = await session.origin()
+        const { cookie } = await loginToHost(origin, session)
+        const probe = await requestJson(origin, STATUS, undefined, cookie)
+        assert(probe.status === 404, `停用后插件路由返回 404（HTTP ${probe.status}）`)
+        evidence.disabled = { status: probe.status }
+      } finally {
+        await stopSession(session)
+        await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+        assert(await waitFor(() => session.newPids().length === 0, 15_000), '停用态没有残留的受管进程')
+      }
+      installTarball(dsh.tarball, { verify: true })
+      session = launchDesktopHost()
+      let workerPid = null
+      try {
+        const origin = await session.origin()
+        const { cookie } = await loginToHost(origin, session)
+        const probe = await requestJson(origin, STATUS, undefined, cookie)
+        assert(probe.status === 200 && probe.body?.plugin?.version === meta.version, '重新启用后候选包路由可用')
+        workerPid = probe.body?.worker?.pid ?? null
+      } finally {
+        await stopSession(session)
+        await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+        if (typeof workerPid === 'number') await waitFor(() => !isAlive(workerPid), 15_000)
+        assert(await waitFor(() => session.newPids().length === 0, 15_000), '重新启用态没有残留的受管进程')
+      }
+    } catch (error) {
+      evidence.failures.push(error instanceof Error ? error.message : String(error))
+      bad(`桌面候选包组合验收失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      const file = path.join(acceptanceDir, `desktop-release-${stamp}.json`)
+      writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
+      ok(`证据：${file}`)
+      if (evidence.failures.length > 0) bad(`本轮失败 ${evidence.failures.length} 项，证据已保留`)
+    }
   },
 
   async outcome() {

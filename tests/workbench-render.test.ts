@@ -227,6 +227,12 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   assert.ok(observation !== undefined, '工作台应挂载观察组页')
   assert.equal(typeof observation.props?.onOpenMonitoringReview, 'function', '观察组要能进入周期复盘')
 
+  const navTexts = elements
+    .filter((element) => element.type === 'button')
+    .map((element) => elementText(element.children).trim())
+  assert.ok(navTexts.includes('监控'), '监控入口仍在')
+  assert.ok(!navTexts.includes('成果'), 'Research 退役后没有「成果」页签')
+
   // 入口回调在未挂载浏览器服务时也只做状态切换，不应抛错。
   const openFromCandidate = candidate.props?.onOpenMonitoringReview as (input: { securityId: string }) => void
   const openFromObservation = observation.props?.onOpenMonitoringReview as (input: { groupId: string }) => void

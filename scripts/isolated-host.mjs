@@ -5,7 +5,9 @@
  * 用法：node scripts/isolated-host.mjs {profile|install|start|verify|verify:restart}
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -30,8 +32,9 @@ import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyO
 import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-check.mjs'
 import { verifyRestart } from './lib/restart-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
-import { verifyResearch, verifyKnowledge, prepareResearchFixture, writeResearchReport } from './lib/research-check.mjs'
+import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { verifyOutcome } from './lib/outcome-check.mjs'
+import { copyBaselineData, verifyCombinedPath, verifyUpgrade } from './lib/release-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
 import { venvPython } from './lib/venv.mjs'
 
@@ -303,26 +306,13 @@ async function exercise(label) {
     assert(nativeReference.blocked === null, `${label}：工单01 原生引用核对走完全部步骤（阻塞：${nativeReference.blocked ?? '无'}）`)
     assert(nativeReference.firstFailure === null, `${label}：工单01 原生引用断言全部通过（第一处：${nativeReference.firstFailure ?? '无'}）`)
 
-    step(`${label}：工单06 固定输入（预览/完整数据/交付绑定）`)
-    const research = await verifyResearch({
-      origin,
-      cookie,
-      label,
-      reporter: { assert },
-      runKey: label,
-    })
+    step(`${label}：Research 运行时已退役（旧路由不存在，工作台不再有成果页）`)
+    for (const route of ['/research/snapshots', '/research/snapshot', '/research/artifacts', '/research/knowledge']) {
+      const probe = await api(route)
+      assert(probe.status === 404, `${label}：旧研究路由 ${route} 不再注册（HTTP ${probe.status}）`)
+    }
 
-    step(`${label}：工单07 共享知识/方法只读发现入口`)
-    const knowledge = await verifyKnowledge({
-      origin,
-      cookie,
-      label,
-      reporter: { assert },
-    })
-
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation, research, knowledge })
-    facts.research = research
-    facts.knowledge = knowledge
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)
@@ -523,26 +513,12 @@ const commands = {
     checkTargets()
     await ensureProfile()
     installPlugin()
-    // 工单 06 的研究验收使用固定行情样本（600000.SH 在 2026-11-10 有意留缺口），
-    // 与真实联网验证分开记录；宿主通过环境变量读取该样本。
-    const researchFixture = prepareResearchFixture(devRoot)
-    process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = researchFixture
-    ok(`研究固定样本：${researchFixture}`)
-
+    // 监控与业务统计需要一个可重复的已提交行情样本；不是 Research 固定输入。
+    const marketFixture = prepareMarketFixture(devRoot)
+    process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = marketFixture
+    ok(`行情固定样本：${marketFixture}`)
     const enabledFacts = await exercise('启用态')
-    if (enabledFacts?.research !== undefined) {
-      const report = writeResearchReport({
-        root,
-        kind: 'web',
-        pluginVersion: meta.version,
-        hostVersion: lock.dsh,
-        fixture: researchFixture,
-        research: enabledFacts.research,
-        knowledge: enabledFacts.knowledge,
-      })
-      ok(`报告：${report}`)
-    }
-    if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') return
+    if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') return enabledFacts
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')
@@ -571,6 +547,118 @@ const commands = {
     await exercise('重新启用')
 
     assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终 profile 仍登记本插件')
+  },
+
+  async release() {
+    checkTargets()
+    await ensureProfile()
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const acceptanceDir = path.join(root, '.local', 'acceptance', '05', 'web')
+    mkdirSync(acceptanceDir, { recursive: true })
+    const upgradeDataDir = path.join(devRoot, 'data-05-upgrade-web')
+    const combinedDataDir = path.join(devRoot, 'data-05-combined-web')
+    const baselineDataDir = path.join(devRoot, 'data-08-web-main')
+    const calibrationDataDir = path.join(root, '.local', 'acceptance', '03', 'calibration-data')
+    const baselineTarball = path.join(packagesDir, `${packageName}-0.7.0-knowledge.2.tgz`)
+    require(existsSync(baselineTarball), `首轮基线包存在：${baselineTarball}`)
+    copyBaselineData(baselineDataDir, upgradeDataDir)
+    copyBaselineData(calibrationDataDir, combinedDataDir)
+    ok(`升级数据：${upgradeDataDir}`)
+    ok(`组合数据：${combinedDataDir}`)
+    const fixtureSource = path.join(calibrationDataDir, 'real-market-fixture.json')
+    require(existsSync(fixtureSource), `真实行情样本存在：${fixtureSource}`)
+    const fixture = path.join(devRoot, 'market-fixture-release.json')
+    copyFileSync(fixtureSource, fixture)
+    process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = fixture
+
+    const evidence = {
+      at: new Date().toISOString(),
+      ticket: '05',
+      host: 'web',
+      dsh: lock.dsh,
+      candidate: { version: meta.version, tarball: dsh.tarball, sha256: createHash('sha256').update(readFileSync(dsh.tarball)).digest('hex') },
+      baseline: { version: '0.7.0-knowledge.2', tarball: baselineTarball },
+      data: { upgrade: upgradeDataDir, combined: combinedDataDir, marketFixture: fixture },
+      upgrade: null,
+      combined: null,
+      disabled: null,
+      failures: [],
+    }
+    try {
+      dataDir = upgradeDataDir
+      dsh.installTarball(baselineTarball)
+      step('首轮基线包读取 schema 16 数据，再升级到候选包')
+      evidence.upgrade = await verifyUpgrade({
+        launchHost,
+        dataDir: upgradeDataDir,
+        baselineVersion: '0.7.0-knowledge.2',
+        pluginVersion: meta.version,
+        label: 'Web',
+        assert,
+        installCandidate: () => dsh.installTarball(dsh.tarball, { verify: true }),
+      })
+
+      dsh.installTarball(dsh.tarball, { verify: true })
+      dataDir = combinedDataDir
+      step('候选包组合路径：导入 → R1 → 原生引用 → 成果 → 星标 → 复盘 → 统计 → 冷启动')
+      evidence.combined = await verifyCombinedPath({
+        root,
+        launchHost,
+        devRoot,
+        home,
+        dataDir: combinedDataDir,
+        pluginVersion: meta.version,
+        label: 'Web',
+        assert,
+        modelConfig: {
+          seed: () => {
+            seedModelConfig({ home, profileDir: dsh.profileDir, ok })
+            return () => {
+              const restored = removeModelConfig({ home, profileDir: dsh.profileDir, ok })
+              assert(restored.restored === true, `模型配置与凭据已还原（${restored.reason ?? 'ok'}）`)
+            }
+          },
+        },
+      })
+
+      step('停用与重新启用候选包，核对路由与 worker 收尾')
+      dsh.removePlugin()
+      let session = launchHost()
+      try {
+        const origin = await session.origin()
+        const { cookie } = await loginToHost(origin, session)
+        const probe = await requestJson(origin, STATUS, undefined, cookie)
+        assert(probe.status === 404, `停用后插件路由返回 404（HTTP ${probe.status}）`)
+        evidence.disabled = { status: probe.status }
+      } finally {
+        await stopSession(session)
+        await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+        assert(await waitFor(() => session.newPids().length === 0, 15_000), '停用态没有残留的受管进程')
+      }
+      dsh.installTarball(dsh.tarball, { verify: true })
+      session = launchHost()
+      let workerPid = null
+      try {
+        const origin = await session.origin()
+        const { cookie } = await loginToHost(origin, session)
+        const probe = await requestJson(origin, STATUS, undefined, cookie)
+        assert(probe.status === 200 && probe.body?.plugin?.version === meta.version, '重新启用后候选包路由可用')
+        workerPid = probe.body?.worker?.pid ?? null
+      } finally {
+        await stopSession(session)
+        await waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 15_000)
+        if (typeof workerPid === 'number') await waitFor(() => !isAlive(workerPid), 15_000)
+        assert(await waitFor(() => session.newPids().length === 0, 15_000), '重新启用态没有残留的受管进程')
+      }
+    } catch (error) {
+      evidence.failures.push(error instanceof Error ? error.message : String(error))
+      bad(`候选包两端组合验收失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      const file = path.join(acceptanceDir, `web-release-${stamp}.json`)
+      writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8')
+      ok(`证据：${file}`)
+      if (evidence.failures.length > 0) bad(`本轮失败 ${evidence.failures.length} 项，证据已保留`)
+    }
   },
 }
 
