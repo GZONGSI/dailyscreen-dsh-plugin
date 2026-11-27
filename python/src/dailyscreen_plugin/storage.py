@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 _SCHEMA_V1 = (
     """
@@ -962,13 +962,8 @@ _SCHEMA_V21 = (
     "CREATE INDEX IF NOT EXISTS monitor_runs_request_id ON monitor_runs(request_id)",
 )
 
-#: schema 23：修复「数据库已是 v22 但缺少观察事件覆盖表」的升级路径。
-#:
-#: v22 的早期构建已把 `observation_membership_events` 与 schema 版本推进到 22，
-#: 之后才加入 `observation_event_coverage`；这些库再次启动时 v22 迁移不会重跑，
-#: 统计读取缺表会直接报错。v23 以幂等方式补建两张表、索引、回填与覆盖行，
-#: 无论缺哪一部分都能恢复到可读状态；全新库重复执行同样的 IF NOT EXISTS 语句。
-_SCHEMA_V23 = (
+#: 观察关系事件、索引与历史覆盖表（schema v22 引入，v23 起幂等补建）。
+_OBSERVATION_EVENT_SCHEMA = (
     """
     CREATE TABLE IF NOT EXISTS observation_membership_events (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -987,6 +982,18 @@ _SCHEMA_V23 = (
     "CREATE INDEX IF NOT EXISTS observation_membership_events_relation"
     " ON observation_membership_events (group_id, security_id, id)",
     """
+    CREATE TABLE IF NOT EXISTS observation_event_coverage (
+      id               INTEGER PRIMARY KEY CHECK (id = 1),
+      legacy_gap_until TEXT NOT NULL
+    )
+    """,
+)
+
+#: 给「还没有任何加入事件」的现有关系补一条 legacy 加入事件。
+#:
+#: 去重必须匹配任意加入事件，不能只匹配 legacy：曾经有构建只看 legacy，结果给
+#: 已由正常操作记录加入的关系又补了一条，升级后同一次加入会显示成两条明细。
+_BACKFILL_LEGACY_JOINS = """
     INSERT INTO observation_membership_events
       (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)
     SELECT m.group_id, COALESCE(g.name, ''), m.security_id, 'join', 'legacy', m.created_at, '', ''
@@ -995,22 +1002,60 @@ _SCHEMA_V23 = (
     WHERE NOT EXISTS (
       SELECT 1 FROM observation_membership_events e
       WHERE e.group_id = m.group_id AND e.security_id = m.security_id
-        AND e.event = 'join' AND e.reason = 'legacy'
+        AND e.event = 'join'
     )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS observation_event_coverage (
-      id               INTEGER PRIMARY KEY CHECK (id = 1),
-      legacy_gap_until TEXT NOT NULL
-    )
-    """,
-    """
-    INSERT OR IGNORE INTO observation_event_coverage (id, legacy_gap_until)
-    SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    WHERE EXISTS (SELECT 1 FROM observation_memberships)
-       OR EXISTS (SELECT 1 FROM observation_groups WHERE is_default = 0)
-    """,
+"""
+
+#: 事件记录开始之前的观察历史无法从当前关系恢复：写入迁移时刻，统计把此前周期的
+#: 加入/移出与期末成员标为未知，而不是把缺失的历史当成 0。
+_INSERT_LEGACY_GAP = (
+    "INSERT OR IGNORE INTO observation_event_coverage (id, legacy_gap_until)"
+    " SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 )
+
+#: 撤销 v23 对已有事件库的重复回填：同一关系同时有 legacy 与正常加入时，
+#: 只保留正常事件（正常事件与关系加入时间相同；移出后再加入的正常事件更晚）。
+#: 真正需要 legacy 基准的关系（先有旧关系、之后才移出/重加）不会命中。
+_DEDUPE_V23_LEGACY_JOINS = """
+    DELETE FROM observation_membership_events
+    WHERE event = 'join' AND reason = 'legacy'
+      AND EXISTS (
+        SELECT 1 FROM observation_membership_events normal
+        WHERE normal.group_id = observation_membership_events.group_id
+          AND normal.security_id = observation_membership_events.security_id
+          AND normal.event = 'join' AND normal.reason <> 'legacy'
+          AND normal.acted_at <= observation_membership_events.acted_at
+      )
+"""
+
+#: 撤销 v23 误写的覆盖缺口：缺口时刻之前已有正常事件（说明事件记录早于缺口）、
+#: 且现有关系都有加入事件时，历史本可核对，缺口是迁移自己写进去的。
+#: v22 的正确缺口不会命中：事件从升级时刻才开始，缺口之前没有正常事件。
+_DELETE_V23_SPURIOUS_GAP = """
+    DELETE FROM observation_event_coverage
+    WHERE id = 1
+      AND EXISTS (
+        SELECT 1 FROM observation_membership_events e
+        WHERE e.reason <> 'legacy' AND e.acted_at <> ''
+          AND e.acted_at < (SELECT legacy_gap_until FROM observation_event_coverage)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM observation_memberships m
+        WHERE NOT EXISTS (
+          SELECT 1 FROM observation_membership_events j
+          WHERE j.group_id = m.group_id AND j.security_id = m.security_id
+            AND j.event = 'join'
+        )
+      )
+"""
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone()
+    return row is not None
+
 
 #: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
 #:
@@ -1018,55 +1063,59 @@ _SCHEMA_V23 = (
 #: 「期末仍在组内」的历史成员，因此每次加入/移出都追加一条事件（只增不改）。
 #: 迁移回填现有关系的加入时间；旧关系没有加入时间时 `acted_at` 留空，统计把它
 #: 当作「起点未知但当前仍在组内」，不会把它算进某个具体周期的新增。
-#: 回填语句用 NOT EXISTS 保证回退版本号重放迁移时不会重复插入。
 #:
-#: 升级前已经删除的关系（移出/删组）没有事件可回填，无法从当前关系恢复。存在这类
-#: 遗留观察关系或自建组时，`observation_event_coverage` 记录本次迁移时刻：统计把
-#: 这个时刻之前各周期的期末成员标为未知，而不是把缺失的历史当成 0。全新库没有遗留
-#: 关系与自建组，不写这一行。
-_SCHEMA_V22 = (
-    """
-    CREATE TABLE IF NOT EXISTS observation_membership_events (
-      id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      group_id    TEXT NOT NULL,
-      group_name  TEXT NOT NULL DEFAULT '',
-      security_id TEXT NOT NULL,
-      event       TEXT NOT NULL,
-      reason      TEXT NOT NULL DEFAULT '',
-      acted_at    TEXT NOT NULL,
-      actor_id    TEXT NOT NULL DEFAULT '',
-      request_id  TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS observation_membership_events_acted"
-    " ON observation_membership_events (acted_at, id)",
-    "CREATE INDEX IF NOT EXISTS observation_membership_events_relation"
-    " ON observation_membership_events (group_id, security_id, id)",
-    """
-    INSERT INTO observation_membership_events
-      (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)
-    SELECT m.group_id, COALESCE(g.name, ''), m.security_id, 'join', 'legacy', m.created_at, '', ''
-    FROM observation_memberships m
-    LEFT JOIN observation_groups g ON g.group_id = m.group_id
-    WHERE NOT EXISTS (
-      SELECT 1 FROM observation_membership_events e
-      WHERE e.group_id = m.group_id AND e.security_id = m.security_id
-        AND e.event = 'join' AND e.reason = 'legacy'
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS observation_event_coverage (
-      id               INTEGER PRIMARY KEY CHECK (id = 1),
-      legacy_gap_until TEXT NOT NULL
-    )
-    """,
-    """
-    INSERT OR IGNORE INTO observation_event_coverage (id, legacy_gap_until)
-    SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    WHERE EXISTS (SELECT 1 FROM observation_memberships)
-       OR EXISTS (SELECT 1 FROM observation_groups WHERE is_default = 0)
-    """,
-)
+#: 已存在的库在升级前可能删过关系（移出/删组），删掉的历史没有事件可回填；即使
+#: 当前既无关系也无自建组，也无法证明历史为零。因此只要是升级既有库，就写入本次
+#: 迁移时刻作为缺口，统计把此前周期标为未知。全新库没有更早的业务，不写这一行。
+def _migrate_v22(conn: sqlite3.Connection, fresh: bool) -> None:
+    for statement in _OBSERVATION_EVENT_SCHEMA:
+        conn.execute(statement)
+    conn.execute(_BACKFILL_LEGACY_JOINS)
+    if not fresh:
+        conn.execute(_INSERT_LEGACY_GAP)
+
+
+#: schema 23：修复「数据库已是 v22 但缺少观察事件覆盖表」的升级路径。
+#:
+#: v22 的早期构建已把两张事件表与 schema 版本推进到 22，之后才加入覆盖表；这些库
+#: 再次启动时 v22 迁移不会重跑。v23 只补建缺的部分：覆盖表已经存在时保持 v22 的
+#: 判断不动，不按当前关系重新写缺口（否则会把事件记录完整的库误标成未知）；覆盖表
+#: 缺失时，只有确实存在「没有加入事件」的关系或旧回填行才补回填与缺口。
+def _migrate_v23(conn: sqlite3.Connection, fresh: bool) -> None:
+    has_coverage = _table_exists(conn, "observation_event_coverage")
+    for statement in _OBSERVATION_EVENT_SCHEMA:
+        conn.execute(statement)
+    if has_coverage:
+        return
+    missing = conn.execute(
+        "SELECT COUNT(*) AS total FROM observation_memberships m"
+        " WHERE NOT EXISTS ("
+        "   SELECT 1 FROM observation_membership_events e"
+        "   WHERE e.group_id = m.group_id AND e.security_id = m.security_id"
+        "     AND e.event = 'join'"
+        " )"
+    ).fetchone()["total"]
+    legacy = conn.execute(
+        "SELECT COUNT(*) AS total FROM observation_membership_events"
+        " WHERE event = 'join' AND reason = 'legacy'"
+    ).fetchone()["total"]
+    if not missing and not legacy:
+        return
+    conn.execute(_BACKFILL_LEGACY_JOINS)
+    conn.execute(_INSERT_LEGACY_GAP)
+
+
+#: schema 24：撤销 v23 已经落库的两类历史改写（工单 04 评审）。
+#:
+#: v23 曾给已有正常加入事件的关系再补一条 legacy，也曾在完整库上按当前关系写缺口。
+#: 这两件事都可以用事件自己证明：同期正常加入存在时 legacy 是重复；缺口之前已有
+#: 正常事件且现有关系都有加入事件时，缺口是迁移自己写进去的。修复只清理这两类
+#: 可证明的行，正常操作产生的加入/移出事件与 v22 的正确缺口都保留。
+def _migrate_v24(conn: sqlite3.Connection, fresh: bool) -> None:
+    for statement in _OBSERVATION_EVENT_SCHEMA:
+        conn.execute(statement)
+    conn.execute(_DEDUPE_V23_LEGACY_JOINS)
+    conn.execute(_DELETE_V23_SPURIOUS_GAP)
 
 #: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
 _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
@@ -1081,7 +1130,12 @@ _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     21: frozenset(_SCHEMA_V21[:2]),
 }
 
-_MIGRATIONS: dict[int, tuple[str, ...]] = {
+#: 每个版本号对应把库从 `版本号 - 1` 推进到 `版本号` 的步骤：多数是 SQL 列表，
+#: 需要看「是新库还是既有库」或做条件修复的版本用函数（第一个参数是连接，第二个
+#: 参数表示本次迁移是否在新建数据库上执行）。
+Migration = tuple[str, ...] | Callable[[sqlite3.Connection, bool], None]
+
+_MIGRATIONS: dict[int, Migration] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
     4: _SCHEMA_V4,
@@ -1102,8 +1156,9 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     19: _SCHEMA_V19,
     20: _SCHEMA_V20,
     21: _SCHEMA_V21,
-    22: _SCHEMA_V22,
-    23: _SCHEMA_V23,
+    22: _migrate_v22,
+    23: _migrate_v23,
+    24: _migrate_v24,
 }
 
 
@@ -1188,7 +1243,8 @@ class Storage:
         with self.transaction() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)")
             row = conn.execute("SELECT version FROM schema_meta").fetchone()
-            if row is None:
+            fresh = row is None
+            if fresh:
                 for statement in _SCHEMA_V1:
                     conn.execute(statement)
                 version = 1
@@ -1202,18 +1258,22 @@ class Storage:
                     )
             while version < SCHEMA_VERSION:
                 target = version + 1
-                for statement in _MIGRATIONS.get(target, ()):
-                    try:
-                        conn.execute(statement)
-                    except sqlite3.OperationalError as error:
-                        # 测试与恢复会从新库回退版本号重放迁移；只有已知的加列语句
-                        # 在列已存在时可以跳过，其他重复列/表错误照常暴露。
-                        if (
-                            statement in _DUPLICATE_COLUMN_REPLAY.get(target, frozenset())
-                            and "duplicate column name" in str(error)
-                        ):
-                            continue
-                        raise
+                steps = _MIGRATIONS.get(target, ())
+                if callable(steps):
+                    steps(conn, fresh)
+                else:
+                    for statement in steps:
+                        try:
+                            conn.execute(statement)
+                        except sqlite3.OperationalError as error:
+                            # 测试与恢复会从新库回退版本号重放迁移；只有已知的加列语句
+                            # 在列已存在时可以跳过，其他重复列/表错误照常暴露。
+                            if (
+                                statement in _DUPLICATE_COLUMN_REPLAY.get(target, frozenset())
+                                and "duplicate column name" in str(error)
+                            ):
+                                continue
+                            raise
                 conn.execute("UPDATE schema_meta SET version = ?", (target,))
                 version = target
             self.schema_version = version

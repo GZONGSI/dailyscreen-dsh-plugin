@@ -46,7 +46,8 @@
 - **自动化**：新增 `python/tests/test_business_statistics.py`（16 项：分桶、周末、部分周月、期末回放、跨组移动、删组、覆盖未知、长范围响应预算、参数校验、明细一致，含 `stateAt` 拒绝）、`python/tests/test_business_statistics_sample.py`（5 项真实问财样本回放）、`tests/statistics-routes.test.ts`（8 项路由）、`tests/stats-options.test.ts`（12 项图表 option）、`tests/workbench-render.test.ts` 新增统计渲染、点数字读明细、点柱按系列与周期读明细、切周、复盘预填与返回复盘用例；`python/tests/test_storage.py` 增加 v22 回填幂等，`test_protocol_parity.py` 增加 stats 读种类与枚举/分页同步。`pnpm run typecheck` 通过；`pnpm test` **295 项**、Python `unittest` **509 项**全部通过。
 - **真实样本回放**：`resources/samples/csv/wencai-api-20260910.csv`（84 行、去重 42、识别 41）在 9/10 同日两个来源导入，`wencai-new-high-20261118.xlsx`（38 只）在 9/11 跨日再次导入；9/12 周六做归类与观察组操作。区间 9/8–9/13 实测：批次 3、去重证券 77、按日入选 79、首次 77、跨日再次 2、区间多次 2、来源 120、批次内重复 84、同日多来源 41；归类动作 5、涉及证券 3、期末状态 75 待归类/1 暂不关注/1 观察；观察加入 4、移出 2、跨组移动 1、A 组期末 2、B 组已删除。证据 `.local/acceptance/04/business-stats-real-sample-20261127T021241.json`；重启 Core 后同身份读回一致。
 - **Web 宿主**：隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 使用独立数据目录 `data-04-stats-round1`（中间构建 `0.8.0-native.17`）全通过（`.local/verify-host-04-round1.log`）。最终候选 `0.8.0-native.19` 用 `data-04-stats-final19` 复跑：业务统计断言在启用态与重新启用态均通过（汇总/覆盖读取、折线+柱状 canvas 2、切周与部分周期提示、点数字看批次明细、观察组页签与饼图）。两次复跑都只在“重新启用”阶段的既有工单 01 原生 turn 等待上超时（`按预期到达模型请求：null`），与工单 03 记录的同类等待时序问题一致，本轮未改协作/引用代码，统计相关断言没有失败（`.local/verify-host-04-final19.log`）。候选包 `0.8.0-native.19`（101 文件，SHA-256 `D6B52C9BF8089C7C5274783F259B09B9822F2457160BDFAAD5EB56AD3432BB3B`）已装进当前 desktop Profile，`package.json` 版本与 `dist` 内容核对一致；浏览器新增「复盘页 → 查看同期业务统计」断言，带入范围一致。
-- **桌面宿主**：官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-04-final19.log`），桌面端启用态的业务统计读取、切周、点数字看批次明细、复盘同期范围带入、观察组饼图与折线/柱状 canvas 2 均通过。官方 Electron 窗口内的人工点击仍待 05 复核。\n- **仍缺证据**：官方 Electron 窗口内的业务统计人工点击；复盘同范围入口与 05 的留存复盘组合流程；图表项点击（柱/线/饼）有渲染测试与真实图表回调接线，但浏览器脚本仍只点了数字；暗色/窄屏/缩放只有代码路径；跨年周/月、23:30/00:30 边界和旧库升级后的统计语义只有部分自动化覆盖。
+- **桌面宿主**：官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 通过（`.local/verify-desktop-04-final19.log`），桌面端启用态的业务统计读取、切周、点数字看批次明细、复盘同期范围带入、观察组饼图与折线/柱状 canvas 2 均通过。官方 Electron 窗口内的人工点击仍待 05 复核。
+- **仍缺证据**：官方 Electron 窗口内的业务统计人工点击；复盘同范围入口与 05 的留存复盘组合流程；图表项点击（柱/线/饼）有渲染测试与真实图表回调接线，但浏览器脚本仍只点了数字；暗色/窄屏/缩放只有代码路径；跨年周/月、23:30/00:30 边界和旧库升级后的统计语义只有部分自动化覆盖。
 
 ### 2026-11-27 运行修复（`0.8.0-native.20`）
 
@@ -55,3 +56,15 @@
 - **修复**：schema v23 以幂等方式补建 `observation_membership_events`/`observation_event_coverage`、索引、legacy join 回填与覆盖行，无论早期 v22 库缺哪部分都能恢复；`legacy_observation_gap` 对缺表返回 `None` 兜底，避免一个可选覆盖标记拖垮整页。
 - **验证**：`python/tests/test_storage.py` 新增 v22→v23 缺表修复与重放幂等用例，`python/tests/test_business_statistics.py` 新增真实 Core 打开旧 v22 库后读取统计的用例；`pnpm run typecheck` 通过，Node **295** 项、Python **511** 项全部通过。
 - **现场修复**：安装 `0.8.0-native.20` 后停用并重新启用 `include:dailyscreen`，worker 重启执行 v23；实际 Profile 库 `schema_meta=23`，`observation_event_coverage` 已存在（worker 新 pid），业务统计恢复可读。候选包 101 文件，SHA-256 `A9AC48BB5678E2D7A702F1554235C17D9411102A224AF52CA0392BCD50A616C2`。官方桌面宿主 `desktop:verify` 用新数据目录复跑通过（`.local/verify-desktop-04-v20.log`）。
+
+### 2026-11-27 评审修复（`0.8.0-native.21`）
+
+- **迁移不再改写已有观察历史（P1）**：v23 回填只给「没有任何加入事件」的关系补 `legacy`；覆盖表已存在时保持 v22 的判断不动，不再按当前关系写缺口。完整 v22 库升级后事件数不变、没有重复 `legacy`、覆盖保持为空。新增 schema v24 撤销 `.20` 已经落库的两类损坏：同关系同时刻正常加入旁的重复 `legacy` 删除；缺口时刻之前已有正常事件且现有关系都有加入事件时，删除误写缺口。v22 的正确缺口（事件从升级时刻才开始、缺口前没有正常事件）保留；v21 删光关系后升级仍写缺口，历史期末返回未知而非 0。
+- **跨缺口分桶（P1）**：覆盖缺口从日期改为精确迁移时刻。加入/移出/净变化与跨组移动在桶第一天早于缺口时返回 `null`；期末成员按截止日独立判断，期初证券/净变化要求期初已知；缺口落在迁移当天或周中时不再给确定值，缺口之后的周期恢复真实零/确定值。无缺口库保持事件完整覆盖。新增缺口当天更晚时刻、跨缺口周桶、v21 删空关系等回归用例。
+- **候选入队日（P2）**：首次入队改按候选创建（发布）时刻的北京日期归属，不再取导入日与创建日的较早者。问财链接 11-16 受理、11-17 补录发布时，11-16 队列为已知 0、11-17 首次入队 1；归类覆盖起点纳入最早导入受理日，明细 `firstSeen` 同步为 11-17。
+- **首次同时加入多组（P2）**：观察事件按 `(request_id, 证券)` 合成一次操作，整体应用后再与基准比较；首次同时加入 A、B 两组不再计入跨组移动。观察期末回放、跨组移动和成员明细共用同一份关系回放实现。
+- **图表与明细同口径（P2）**：「其他动作」柱带 `action=other`，明细只返回重新归类/跳过/移出观察组/未识别动作；「待归类」折线打开新增的 `backlog` 明细（pending + later）。未知期末或缺口周期不打开加入/移出、成员清单等看似完整的明细；观察期末人数卡片、折线点、饼图扇区和各组期末成员数字都可打开 `members` 证券清单（含所在组与加入时间）。
+- **迟到响应（P2）**：关闭明细、切换日期、粒度或观察组都会推进明细请求序号并作废在途请求；延迟响应回归测试覆盖关闭与切换日期两种路径。
+- **维护**：四条统计路由共用 `requiredStatsRange`；`backlog`/`members` 同步到 Python 枚举、TS 契约、Host 路由与协议对齐测试。
+- **验证**：`pnpm run typecheck` 通过；`pnpm test` **298 项**、Python `unittest` **523 项**全部通过。隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 使用独立数据目录 `data-04-final21` 在启用态与重新启用态全部通过，包含业务统计读取、切周、批次明细与观察组期末人数追溯证券（`.local/verify-host-04-final21.log`）。官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 使用 `data-04-final21` 通过（`.local/verify-desktop-04-final21.log`），桌面启用态同样覆盖统计读取、切周、批次明细、观察期末追溯与图表渲染。候选包 `0.8.0-native.21`（101 文件，SHA-256 `3A186F155EED38BB73E4BC19326FA024B301880BF0DFC1E074778929BD07E66C`）已装进当前 desktop Profile；现场库 `schema_meta=24`，观察事件为两条不同组的 legacy 加入，覆盖缺口保留，统计读回 30 个日桶、导入 6 批次/44 只证券/46 次入选、归类 6 个动作、观察期末去重 1 只。
+- **仍缺**：官方 Electron **窗口**内的人工点击；05 复盘留存与同范围统计组合；暗色/窄屏/缩放；跨年周/月与 23:30/00:30 边界；真实浏览器未逐项点击柱/线/饼（Node 渲染测试覆盖回调与请求参数，Web/桌面脚本覆盖数字与观察期末追溯）。

@@ -2661,6 +2661,21 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           && panel.querySelectorAll('.ds-stats-charts canvas').length >= 1
       })()`), 30_000)
       assert(pieShown === true, `${label}：观察组期末占比饼图与期末数量在真实页面渲染`)
+      const memberMetric = await evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="业务统计"]')
+        const button = [...(panel?.querySelectorAll('button') ?? [])]
+          .find((el) => (el.innerText ?? '').includes('期末观察证券（去重）'))
+        if (button === undefined) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(memberMetric === 'clicked', `${label}：观察组期末人数可点开证券清单`)
+      const memberDetail = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="统计明细"]')
+        return panel !== null && panel.innerText.includes('所在观察组')
+          && panel.innerText.includes('加入时间')
+      })()`), 30_000)
+      assert(memberDetail === true, `${label}：期末人数按同一范围打开实际证券明细`)
 
       // 周期复盘 → 同期业务统计：把复盘日期范围带进统计页。
       const reviewOpened = await evaluate(`(() => {

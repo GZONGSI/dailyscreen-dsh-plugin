@@ -560,6 +560,89 @@ class StorageTest(unittest.TestCase):
         ).fetchone()["total"]
         self.assertEqual(legacy_again, 1)
 
+    def test_v23_does_not_duplicate_existing_joins_or_mark_complete_history_unknown(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute(
+                "INSERT INTO observation_groups (group_id, name, is_default, revision)"
+                " VALUES ('group-complete', '完整组', 0, 0)"
+            )
+            conn.execute(
+                "INSERT INTO observation_memberships (security_id, group_id, created_at)"
+                " VALUES ('600000.SH', 'group-complete', '2026-11-16T01:00:00.000Z')"
+            )
+            conn.execute(
+                "INSERT INTO observation_membership_events"
+                " (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)"
+                " VALUES ('group-complete', '完整组', '600000.SH', 'join', 'observe',"
+                " '2026-11-16T01:00:00.000Z', 'web', 'add-1')"
+            )
+            # 早期 v22 构建缺覆盖表；事件记录本身是完整的。
+            conn.execute("DROP TABLE observation_event_coverage")
+            conn.execute("UPDATE schema_meta SET version = 22")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        events = storage.connection.execute(
+            "SELECT event, reason FROM observation_membership_events ORDER BY id"
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in events], [("join", "observe")])
+        coverage = storage.connection.execute(
+            "SELECT COUNT(*) AS total FROM observation_event_coverage"
+        ).fetchone()["total"]
+        self.assertEqual(coverage, 0, "完整事件库不应被写成历史未知")
+
+    def test_v24_cleans_up_v23_duplicate_events_and_false_gap(self) -> None:
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute(
+                "INSERT INTO observation_groups (group_id, name, is_default, revision)"
+                " VALUES ('group-damaged', '受损组', 0, 0)"
+            )
+            conn.execute(
+                "INSERT INTO observation_memberships (security_id, group_id, created_at)"
+                " VALUES ('600000.SH', 'group-damaged', '2026-11-16T01:00:00.000Z')"
+            )
+            conn.execute(
+                "INSERT INTO observation_membership_events"
+                " (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)"
+                " VALUES ('group-damaged', '受损组', '600000.SH', 'join', 'observe',"
+                " '2026-11-16T01:00:00.000Z', 'web', 'add-1')"
+            )
+            # v23 的两种落库损坏：重复 legacy 加入 + 误写的升级缺口。
+            conn.execute(
+                "INSERT INTO observation_membership_events"
+                " (group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id)"
+                " VALUES ('group-damaged', '受损组', '600000.SH', 'join', 'legacy',"
+                " '2026-11-16T01:00:00.000Z', '', '')"
+            )
+            conn.execute(
+                "INSERT INTO observation_event_coverage (id, legacy_gap_until)"
+                " VALUES (1, '2026-11-27T00:00:00.000Z')"
+            )
+            conn.execute("UPDATE schema_meta SET version = 23")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        events = storage.connection.execute(
+            "SELECT event, reason FROM observation_membership_events ORDER BY id"
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in events], [("join", "observe")])
+        coverage = storage.connection.execute(
+            "SELECT COUNT(*) AS total FROM observation_event_coverage"
+        ).fetchone()["total"]
+        self.assertEqual(coverage, 0, "事件早于缺口时，缺口是迁移自己写的，应删除")
+
+    def test_v22_upgrade_marks_gap_even_when_no_relations_remain(self) -> None:
+        # 旧库把关系全部删光后升级：当前没有关系不能证明历史为零。
+        storage = self._open()
+        with storage.transaction() as conn:
+            conn.execute("DELETE FROM observation_memberships")
+            conn.execute("DELETE FROM observation_event_coverage")
+            conn.execute("DELETE FROM observation_membership_events")
+            conn.execute("UPDATE schema_meta SET version = 21")
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        row = storage.connection.execute(
+            "SELECT legacy_gap_until FROM observation_event_coverage WHERE id = 1"
+        ).fetchone()
+        self.assertIsNotNone(row, "既有库升级必须标记无法回填的历史缺口")
+
     def test_future_schema_is_refused(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

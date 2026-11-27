@@ -171,7 +171,7 @@ test('GET /stats/import/items 要求 metric 枚举，合法请求透传默认分
 test('GET /stats/classification/items 校验 kind 枚举，透传动作/状态筛选与分页', async () => {
   reads.length = 0
 
-  for (const kind of ['actions', 'states', 'securities', 'enqueued']) {
+  for (const kind of ['actions', 'states', 'backlog', 'securities', 'enqueued']) {
     const response = await fetch(url(
       `/stats/classification/items?start=2026-09-01&end=2026-09-30&kind=${kind}`,
     ))
@@ -258,7 +258,7 @@ test('GET /stats/observation/items 要求 kind 枚举，透传 groupId 与分页
   }
   assert.equal(reads.length, 0)
 
-  for (const kind of ['joins', 'leaves', 'moved']) {
+  for (const kind of ['joins', 'leaves', 'moved', 'members']) {
     const response = await fetch(url(
       `/stats/observation/items?start=2026-09-01&end=2026-09-30&kind=${kind}`,
     ))
@@ -270,8 +270,8 @@ test('GET /stats/observation/items 要求 kind 枚举，透传 groupId 与分页
   }
 
   const filtered = await fetch(url(
-    '/stats/observation/items?start=2026-09-01&end=2026-09-30&kind=joins'
-      + '&groupId=group-a&offset=40&limit=20',
+    '/stats/observation/items?start=2026-09-01&end=2026-09-30&kind=members'
+      + '&groupId=group-a&stateAt=2026-09-20&offset=40&limit=20',
   ))
   assert.equal(filtered.status, 200)
   assert.deepEqual(reads.at(-1), {
@@ -279,7 +279,8 @@ test('GET /stats/observation/items 要求 kind 枚举，透传 groupId 与分页
     input: {
       start: '2026-09-01',
       end: '2026-09-30',
-      kind: 'joins',
+      kind: 'members',
+      stateAt: '2026-09-20',
       offset: 40,
       limit: 20,
       groupId: 'group-a',

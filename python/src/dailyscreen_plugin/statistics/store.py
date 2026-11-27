@@ -237,9 +237,13 @@ def candidate_history(conn: sqlite3.Connection, until: str) -> list[dict[str, An
 
 
 def membership_events(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """全部观察关系事件；由服务层按北京日期回放。"""
+    """全部观察关系事件；由服务层按北京日期回放。
+
+    `requestId` 用来把同一次操作里对同一证券的多条事件合成一步，避免「首次同时
+    加入两组」被第一条事件当成一次换组。
+    """
     rows = conn.execute(
-        "SELECT group_id, group_name, security_id, event, reason, acted_at, actor_id"
+        "SELECT group_id, group_name, security_id, event, reason, acted_at, actor_id, request_id"
         " FROM observation_membership_events ORDER BY acted_at, id"
     ).fetchall()
     return [
@@ -251,6 +255,7 @@ def membership_events(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "reason": row["reason"],
             "actedAt": row["acted_at"],
             "actorId": row["actor_id"],
+            "requestId": row["request_id"],
         }
         for row in rows
     ]

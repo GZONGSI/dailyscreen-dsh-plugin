@@ -88,12 +88,18 @@ export const STATS_ACTION_LABELS: Record<StatsClassificationActionKey, string> =
   other: '其他动作',
 }
 
-/** 观察组明细构成。 */
-export const STATS_OBSERVATION_KINDS = ['joins', 'leaves', 'moved'] as const
+/** 观察组明细构成；`members` 是某一期末仍在观察范围的证券清单。 */
+export const STATS_OBSERVATION_KINDS = ['joins', 'leaves', 'moved', 'members'] as const
 export type StatsObservationKind = (typeof STATS_OBSERVATION_KINDS)[number]
 
-/** 归类明细的读取方式。 */
-export const STATS_CLASSIFICATION_KINDS = ['actions', 'states', 'securities', 'enqueued'] as const
+/** 归类明细的读取方式；`backlog` 是「待归类 + 稍后处理」的期末清单。 */
+export const STATS_CLASSIFICATION_KINDS = [
+  'actions',
+  'states',
+  'backlog',
+  'securities',
+  'enqueued',
+] as const
 export type StatsClassificationDetailKind = (typeof STATS_CLASSIFICATION_KINDS)[number]
 
 /** 统计日期范围（含首尾）。 */
@@ -400,7 +406,7 @@ export type StatsClassificationItem =
 
 /** `GET /stats/classification/items`。 */
 export interface StatsClassificationItemsView {
-  kind: 'actions' | 'states' | 'securities' | 'enqueued'
+  kind: StatsClassificationDetailKind
   range: StatsRange
   action: string | null
   state: string | null
@@ -438,13 +444,29 @@ export interface StatsObservationMovedItem {
   changedAt: string
 }
 
-export type StatsObservationItem = StatsObservationEventItem | StatsObservationMovedItem
+/** 某一期末仍在观察范围的证券；与汇总的 `endSecurities` 同口径。 */
+export interface StatsObservationMemberItem {
+  kind: 'member'
+  securityId: string
+  code: string
+  name: string
+  groups: Array<{ groupId: string; name: string; deleted: boolean }>
+  /** 当前仍在的组里最早的加入时刻；旧关系起点未知时为 null。 */
+  joinedAt: string | null
+}
+
+export type StatsObservationItem =
+  | StatsObservationEventItem
+  | StatsObservationMovedItem
+  | StatsObservationMemberItem
 
 /** `GET /stats/observation/items`。 */
 export interface StatsObservationItemsView {
   kind: StatsObservationKind
   range: StatsRange
   groupId: string | null
+  /** 期末成员清单的回放时点；其它明细等于范围结束日。 */
+  stateAt: string
   items: StatsObservationItem[]
   total: number
   offset: number

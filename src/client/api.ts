@@ -100,6 +100,7 @@ import {
 } from '../contracts/research.ts'
 import {
   type BusinessStatsView,
+  type StatsClassificationDetailKind,
   type StatsClassificationItemsView,
   type StatsGranularity,
   type StatsImportItemsView,
@@ -590,7 +591,7 @@ export async function fetchStatsImportItems(input: {
 export async function fetchStatsClassificationItems(input: {
   start: string
   end: string
-  kind: 'actions' | 'states' | 'securities' | 'enqueued'
+  kind: StatsClassificationDetailKind
   action?: string
   state?: string
   stateAt?: string
@@ -615,11 +616,13 @@ export async function fetchStatsObservationItems(input: {
   end: string
   kind: StatsObservationKind
   groupId?: string
+  stateAt?: string
   offset?: number
   limit?: number
 }): Promise<StatsObservationItemsView> {
   const query = new URLSearchParams({ start: input.start, end: input.end, kind: input.kind })
   if (input.groupId !== undefined && input.groupId !== '') query.set('groupId', input.groupId)
+  if (input.stateAt !== undefined && input.stateAt !== '') query.set('stateAt', input.stateAt)
   if (input.offset !== undefined) query.set('offset', String(input.offset))
   if (input.limit !== undefined) query.set('limit', String(input.limit))
   return readJson<StatsObservationItemsView>(

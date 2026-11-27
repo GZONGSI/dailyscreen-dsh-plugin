@@ -545,10 +545,7 @@ async function dispatch(
 
   if (path === STATS_BUSINESS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    const start = queryDate(url, 'start')
-    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
-    const end = queryDate(url, 'end')
-    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const { start, end } = requiredStatsRange(url)
     const input: Record<string, string> = { start, end }
     const granularity = optionalQuery(url, 'granularity')
     if (granularity !== undefined) {
@@ -565,10 +562,7 @@ async function dispatch(
 
   if (path === STATS_IMPORT_ITEMS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    const start = queryDate(url, 'start')
-    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
-    const end = queryDate(url, 'end')
-    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const { start, end } = requiredStatsRange(url)
     const metric = requiredQuery(url, 'metric')
     if (!STATS_IMPORT_METRICS.includes(metric as StatsImportMetric)) {
       throw new HttpError(400, 'invalid-input', `metric 必须是 ${STATS_IMPORT_METRICS.join(' / ')} 之一`)
@@ -585,10 +579,7 @@ async function dispatch(
 
   if (path === STATS_CLASSIFICATION_ITEMS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    const start = queryDate(url, 'start')
-    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
-    const end = queryDate(url, 'end')
-    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const { start, end } = requiredStatsRange(url)
     const input: Record<string, string | number> = { start, end }
     const kind = optionalQuery(url, 'kind')
     if (kind !== undefined) {
@@ -611,10 +602,7 @@ async function dispatch(
 
   if (path === STATS_OBSERVATION_ITEMS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    const start = queryDate(url, 'start')
-    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
-    const end = queryDate(url, 'end')
-    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+    const { start, end } = requiredStatsRange(url)
     const kind = requiredQuery(url, 'kind')
     if (!STATS_OBSERVATION_KINDS.includes(kind as StatsObservationKind)) {
       throw new HttpError(400, 'invalid-input', `kind 必须是 ${STATS_OBSERVATION_KINDS.join(' / ')} 之一`)
@@ -628,6 +616,8 @@ async function dispatch(
     }
     const groupId = optionalQuery(url, 'groupId')
     if (groupId !== undefined) input.groupId = groupId
+    const stateAt = queryDate(url, 'stateAt')
+    if (stateAt !== undefined) input.stateAt = stateAt
     writeJson(res, 200, await runtime.read('stats.observation.items', input))
     return
   }
@@ -995,6 +985,19 @@ function queryDate(url: URL, name: string): string | undefined {
     throw new HttpError(400, 'invalid-input', `${name} 必须是 YYYY-MM-DD`)
   }
   return raw
+}
+
+/** 四条统计路由共用的必填起止日；缺任一端给出同一条 400 说明。 */
+function requiredStatsRange(url: URL): { start: string; end: string } {
+  const start = queryDate(url, 'start')
+  if (start === undefined) {
+    throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
+  }
+  const end = queryDate(url, 'end')
+  if (end === undefined) {
+    throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
+  }
+  return { start, end }
 }
 
 /** 分页参数只收十进制整数：`10oops`、`-1` 一律 400，不做截断。 */

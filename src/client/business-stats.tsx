@@ -17,6 +17,7 @@ import {
   STATS_STATE_LABELS,
   type BusinessStatsView,
   type StatsClassificationActionKey,
+  type StatsClassificationDetailKind,
   type StatsClassificationItemsView,
   type StatsClassificationItem,
   type StatsGranularity,
@@ -73,14 +74,14 @@ const IMPORT_BAR_METRICS: StatsImportMetric[] = [
   'repeat-selections',
 ]
 
-/** 归类分组柱的系列顺序 → 点开后筛选的动作；最后一个是其他动作。 */
-const CLASSIFICATION_BAR_ACTIONS: Array<StatsClassificationActionKey | undefined> = [
+/** 归类分组柱的系列顺序 → 点开后筛选的动作；最后一个是合并后的其他动作。 */
+const CLASSIFICATION_BAR_ACTIONS: StatsClassificationActionKey[] = [
   'later',
   'dismissed',
   'observed',
   'reopened',
   'cleared',
-  undefined,
+  'other',
 ]
 
 type Domain = 'import' | 'classification' | 'observation'
@@ -89,13 +90,19 @@ type DetailRequest =
   | { domain: 'import'; metric: StatsImportMetric; range?: { start: string; end: string } }
   | {
     domain: 'classification'
-    kind: 'actions' | 'states' | 'securities' | 'enqueued'
+    kind: StatsClassificationDetailKind
     action?: string
     state?: string
     stateAt?: string
     range?: { start: string; end: string }
   }
-  | { domain: 'observation'; kind: StatsObservationKind; range?: { start: string; end: string } }
+  | {
+    domain: 'observation'
+    kind: StatsObservationKind
+    groupId?: string
+    stateAt?: string
+    range?: { start: string; end: string }
+  }
 
 interface DetailState {
   title: string
@@ -222,6 +229,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const factsSeen = React.useRef(props.factsToken ?? 0)
   const prefillSeen = React.useRef<number | null>(null)
 
+  // 关闭明细同时作废在途请求：迟到响应不能把用户已关闭的列表重新打开。
+  const closeDetail = React.useCallback((): void => {
+    detailSeq.current += 1
+    setDetail(null)
+  }, [])
+
   // 从周期复盘带入日期范围；相同 nonce 不重复覆盖用户当前输入。
   React.useEffect(() => {
     if (!props.active || props.prefill == null) return
@@ -229,7 +242,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     prefillSeen.current = props.prefill.nonce
     setStartDate(props.prefill.startDate)
     setEndDate(props.prefill.endDate)
-    setDetail(null)
+    closeDetail()
     setNotice('已按周期复盘的日期范围打开业务统计。')
   }, [props.active, props.prefill])
 
@@ -281,7 +294,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     if (!props.active) return
     if (startDate !== '' && endDate !== '') return
     setView(null)
-    setDetail(null)
+    closeDetail()
     setError(null)
   }, [props.active, startDate, endDate])
 
@@ -333,11 +346,13 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           limit: DETAIL_PAGE,
         })
       } else {
+        const scopedGroup = request.groupId ?? (groupId === '' ? undefined : groupId)
         next = await api.fetchStatsObservationItems({
           start: range.start,
           end: range.end,
           kind: request.kind,
-          ...(groupId === '' ? {} : { groupId }),
+          ...(scopedGroup === undefined ? {} : { groupId: scopedGroup }),
+          ...(request.stateAt === undefined ? {} : { stateAt: request.stateAt }),
           offset,
           limit: DETAIL_PAGE,
         })
@@ -384,10 +399,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     )
   }
 
-  const openStateList = (period: StatsPeriod): void => {
+  const openBacklog = (period: StatsPeriod): void => {
     void loadDetail(
-      { domain: 'classification', kind: 'states', stateAt: period.end },
-      `期末状态 · ${periodRange(period)}`,
+      {
+        domain: 'classification',
+        kind: 'backlog',
+        stateAt: period.end,
+        range: { start: period.start, end: period.end },
+      },
+      `期末待归类与稍后处理 · ${periodRange(period)}`,
       0,
     )
   }
@@ -402,11 +422,33 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       joins: '观察组加入',
       leaves: '观察组移出',
       moved: '跨组移动',
+      members: '期末观察证券',
     }
     const range = period === undefined ? undefined : { start: period.start, end: period.end }
     void loadDetail(
       { domain: 'observation', kind, ...(range === undefined ? {} : { range }) },
       `${labels[kind]}${period === undefined ? '' : ` · ${periodRange(period)}`}`,
+      0,
+    )
+  }
+
+  /** 某一期末仍在观察范围的证券；与期末人数卡片、折线和饼图共用同一时点。 */
+  const openObservationMembers = (period?: StatsPeriod, scopedGroupId?: string): void => {
+    const stateAt = period?.end ?? endDate
+    const group = scopedGroupId ?? (groupId === '' ? undefined : groupId)
+    const groupName = group === undefined
+      ? '全部观察组'
+      : (view?.observation.totals.groups.find((row) => row.groupId === group)?.name ?? group)
+    const range = period === undefined ? undefined : { start: period.start, end: period.end }
+    void loadDetail(
+      {
+        domain: 'observation',
+        kind: 'members',
+        ...(group === undefined ? {} : { groupId: group }),
+        stateAt,
+        ...(range === undefined ? {} : { range }),
+      },
+      `期末观察证券 · ${groupName} · ${stateAt}`,
       0,
     )
   }
@@ -732,6 +774,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           <thead>
             {data.kind === 'moved' ? (
               <tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>从组</th><th style={th}>到组</th><th style={th}>变更日</th></tr>
+            ) : data.kind === 'members' ? (
+              <tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>所在观察组</th><th style={th}>加入时间</th></tr>
             ) : (
               <tr><th style={th}>操作时间</th><th style={th}>组</th><th style={th}>证券</th><th style={th}>名称</th><th style={th}>原因</th></tr>
             )}
@@ -745,6 +789,24 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   }
 
   const renderObservationRow = (item: StatsObservationItem): React.ReactElement => {
+    if (item.kind === 'member') {
+      return (
+        <tr key={`${item.securityId}:${item.joinedAt ?? ''}`}>
+          <td style={td}>
+            {props.onOpenCandidate === undefined ? item.code : (
+              <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+                {item.code}
+              </button>
+            )}
+          </td>
+          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>
+            {item.groups.map((group) => group.deleted ? `${group.name}（已删除）` : group.name).join('、') || '—'}
+          </td>
+          <td style={td}>{formatStamp(item.joinedAt)}</td>
+        </tr>
+      )
+    }
     if (item.kind === 'moved') {
       return (
         <tr key={`${item.securityId}:${item.changedAt}`}>
@@ -807,26 +869,26 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             <label style={{ ...stack, gap: 2, fontSize: 12 }}>
               <span style={note}>起始日</span>
               <input type="date" value={startDate} max={endDate === '' ? undefined : endDate}
-                onChange={(event) => { setStartDate(event.target.value); setDetail(null) }} />
+                onChange={(event) => { setStartDate(event.target.value); closeDetail() }} />
             </label>
             <label style={{ ...stack, gap: 2, fontSize: 12 }}>
               <span style={note}>结束日</span>
               <input type="date" value={endDate} min={startDate === '' ? undefined : startDate}
-                onChange={(event) => { setEndDate(event.target.value); setDetail(null) }} />
+                onChange={(event) => { setEndDate(event.target.value); closeDetail() }} />
             </label>
             <div style={{ ...row, gap: 4 }} role="group" aria-label="统计粒度">
               {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
                 <button key={value} type="button"
                   style={granularity === value ? { ...button(true), borderColor: color.accent } : button(false)}
                   aria-pressed={granularity === value}
-                  onClick={() => { setGranularity(value); setDetail(null) }}>
+                  onClick={() => { setGranularity(value); closeDetail() }}>
                   {GRANULARITY_LABELS[value]}
                 </button>
               ))}
             </div>
             <label style={{ ...stack, gap: 2, fontSize: 12 }}>
               <span style={note}>观察组</span>
-              <select value={groupId} onChange={(event) => { setGroupId(event.target.value); setDetail(null) }}>
+              <select value={groupId} onChange={(event) => { setGroupId(event.target.value); closeDetail() }}>
                 <option value="">全部观察组（按证券去重）</option>
                 {groupOptions.map((group) => (
                   <option key={group.groupId} value={group.groupId}>
@@ -1029,9 +1091,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     <LineChart points={classificationLine} ariaLabel="归类期末待归类走势折线图" formatValue={(value) => `${value} 只`} palette={palette}
                       onSelectIndex={(index) => {
                         const period = periods[index]
-                        if (period === undefined) return
+                        const entry = view.classification.series[index]
+                        if (period === undefined || entry === undefined || entry.states === null) return
                         setStatePeriodKey(period.key)
-                        openStateList(period)
+                        // 折线是「待归类 + 稍后处理」：点它打开的明细必须同口径。
+                        openBacklog(period)
                       }} />
                   </section>
                   <section style={card}>
@@ -1098,7 +1162,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       onClick={view.observation.totals.leaves === null ? undefined : () => openObservation('leaves')} />
                     <MetricCard label="净变化" value={view.observation.totals.net} />
                     <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities}
-                      hint={groupId === '' ? '全体观察组按证券身份去重' : '当前观察组按证券身份去重'} />
+                      onClick={view.observation.totals.endSecurities === null ? undefined : () => openObservationMembers()}
+                      hint={groupId === '' ? '全体观察组按证券身份去重；点开可追溯到证券' : '当前观察组按证券身份去重；点开可追溯到证券'} />
                     <MetricCard label="观察范围净变化" value={view.observation.totals.netSecurities} hint="期末去重数减范围开始前" />
                     <MetricCard label="跨组移动" value={view.observation.totals.movedSecurities}
                       onClick={view.observation.totals.movedSecurities === null ? undefined : () => openObservation('moved')}
@@ -1108,7 +1173,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <section style={card}>
                   <div style={cardHeader}>
                     <span style={cardTitle}>各组期末与动作</span>
-                    <span style={note}>点组名只看该组；删除的组保留当时组名与移出记录</span>
+                    <span style={note}>点组名只看该组；点期末成员可追溯该组证券；删除的组保留当时组名与移出记录</span>
                   </div>
                   {view.observation.totals.groups.length === 0 ? (
                     <span style={note}>还没有观察组关系记录。</span>
@@ -1123,7 +1188,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                             <tr key={group.groupId}>
                               <td style={td}>
                                 <button type="button" style={button(groupId === group.groupId)}
-                                  onClick={() => { setGroupId(group.groupId === groupId ? '' : group.groupId); setDetail(null) }}>
+                                  onClick={() => { setGroupId(group.groupId === groupId ? '' : group.groupId); closeDetail() }}>
                                   {group.name}
                                 </button>
                                 {group.deleted ? <span style={{ ...badge('idle'), marginLeft: 6 }}>已删除</span> : null}
@@ -1131,7 +1196,14 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                               <td style={td}>{group.joins === null ? '未知' : group.joins}</td>
                               <td style={td}>{group.leaves === null ? '未知' : group.leaves}</td>
                               <td style={td}>{group.net === null ? '未知' : group.net}</td>
-                              <td style={td}>{group.endMembers === null ? '未知' : group.endMembers}</td>
+                              <td style={td}>
+                                {group.endMembers === null ? '未知' : (
+                                  <button type="button" style={button(false)}
+                                    onClick={() => openObservationMembers(undefined, group.groupId)}>
+                                    {group.endMembers}
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -1148,8 +1220,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     <LineChart points={observationLine} ariaLabel="观察组期末证券走势折线图" formatValue={(value) => `${value} 只`} palette={palette}
                       onSelectIndex={(index) => {
                         const period = periods[index]
+                        const entry = view.observation.series[index]
                         if (period === undefined) return
                         setStatePeriodKey(period.key)
+                        // 期末未知的周期不能打开看似完整的证券清单。
+                        if (entry === undefined || entry.endSecurities === null) return
+                        openObservationMembers(period)
                       }} />
                   </section>
                   <section style={card}>
@@ -1165,8 +1241,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       palette={palette}
                       onSelectIndex={(index, seriesIndex) => {
                         const period = periods[index]
-                        if (period === undefined) return
+                        const entry = view.observation.series[index]
+                        if (period === undefined || entry === undefined) return
+                        const value = seriesIndex === 1 ? entry.leaves : entry.joins
                         setStatePeriodKey(period.key)
+                        // 缺口内的加入/移出是未知，不能点开不完整的事件清单。
+                        if (value === null) return
                         openObservation(seriesIndex === 1 ? 'leaves' : 'joins', period)
                       }}
                     />
@@ -1182,9 +1262,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       formatValue={(value) => `${value} 只`}
                       palette={palette}
                       onSelect={(key) => {
-                        setGroupId(key === groupId ? '' : key)
-                        setDetail(null)
+                        const nextGroup = key === groupId ? '' : key
+                        setGroupId(nextGroup)
+                        closeDetail()
                         setNotice(`已切换到观察组「${periodEndGroups.find((slice) => slice.key === key)?.label ?? key}」。`)
+                        // 选中一个组时同时打开该期期末证券，图表与明细口径一致。
+                        if (nextGroup === key) openObservationMembers(activePeriod ?? undefined, key)
                       }}
                     />
                   </section>
@@ -1213,7 +1296,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       </button>
                     </>
                   )}
-                  <button type="button" style={button(false)} onClick={() => { setDetail(null); setNotice(null) }}>
+                  <button type="button" style={button(false)} onClick={() => { closeDetail(); setNotice(null) }}>
                     关闭明细
                   </button>
                 </div>

@@ -40,8 +40,9 @@ IMPORT_METRICS = (
     "duplicates",
 )
 
-#: 归类明细的读取方式：期间动作、某一期末的状态、期间涉及的证券、期间首次入队的候选。
-CLASSIFICATION_KINDS = ("actions", "states", "securities", "enqueued")
+#: 归类明细的读取方式：期间动作、某一期末的状态、期末待归类/稍后处理、
+#: 期间涉及的证券、期间首次入队的候选。
+CLASSIFICATION_KINDS = ("actions", "states", "backlog", "securities", "enqueued")
 
 #: 归类动作名（`candidate_history.action`）；`reopened` 是导入跨日再次入选后重新入队，
 #: `cleared` 是主动清理出待归类池。
@@ -60,8 +61,8 @@ CLASSIFICATION_ACTIONS = (
 STATE_KEYS = ("pending", "later", "dismissed", "cleared", "observed", "skipped")
 STATE_KEYS_WITH_OTHER = (*STATE_KEYS, "other")
 
-#: 观察组明细可点开的构成：加入、移出、跨组移动。
-OBSERVATION_KINDS = ("joins", "leaves", "moved")
+#: 观察组明细可点开的构成：加入、移出、跨组移动、某一期末仍在观察的证券。
+OBSERVATION_KINDS = ("joins", "leaves", "moved", "members")
 
 #: 一次查询的日期范围上限：起止日间隔与周期复盘逐日浏览的上限一致（最多 400 天差）。
 MAX_RANGE_DAYS = 400

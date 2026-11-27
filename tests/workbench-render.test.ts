@@ -727,6 +727,299 @@ test('业务统计：汇总数字、分类切换、粒度切换与点数字读�
   }
 })
 
+test('业务统计：图表与数字打开同口径明细，观察期末可追溯到证券', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const emptyItems = { items: [], total: 0, offset: 0, limit: 50, nextStep: '' }
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/stats/business')) return BUSINESS_STATS
+    if (url.includes('/stats/classification/items')) {
+      return { ...emptyItems, kind: 'actions', range: BUSINESS_STATS.range, action: null, state: null, stateAt: '2026-11-17' }
+    }
+    if (url.includes('/stats/observation/items')) {
+      return { ...emptyItems, kind: 'members', range: BUSINESS_STATS.range, groupId: null, stateAt: '2026-11-17' }
+    }
+    return {}
+  })
+  try {
+    const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 3 }
+    runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    let elements = collectElements(tree)
+
+    const classificationNav = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '归类'
+    ))
+    assert.ok(classificationNav !== undefined)
+    ;(classificationNav.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    ))
+    const classificationBar = elements.find((element) => (
+      Array.isArray(element.props?.series)
+      && (element.props?.series as Array<{ label: string }>)[0]?.label === '稍后处理'
+      && typeof element.props?.onSelectIndex === 'function'
+    ))
+    assert.ok(classificationBar !== undefined, '归类柱状图可点')
+    // 第 6 个系列是「其他动作」；必须带动作筛选，不能打开全部动作。
+    ;(classificationBar.props?.onSelectIndex as (index: number, seriesIndex?: number) => void)(1, 5)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/classification/items')
+        && call.url.includes('kind=actions')
+        && call.url.includes('action=other')
+        && call.url.includes('start=2026-11-17')
+        && call.url.includes('end=2026-11-17')
+      )),
+      '点「其他动作」柱按合并动作筛选明细',
+    )
+
+    // 待归类折线是 pending + later：打开 backlog，而不是所有期末状态。
+    const statusLine = elements.find((element) => element.props?.['ariaLabel'] === '归类期末待归类走势折线图')
+    assert.ok(statusLine !== undefined, '归类折线可点')
+    ;(statusLine.props?.onSelectIndex as (index: number) => void)(1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/classification/items')
+        && call.url.includes('kind=backlog')
+        && call.url.includes('stateAt=2026-11-17')
+        && call.url.includes('start=2026-11-17')
+        && call.url.includes('end=2026-11-17')
+      )),
+      '点待归类折线按待归类+稍后处理打开明细',
+    )
+
+    const observationNav = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '观察组'
+    ))
+    assert.ok(observationNav !== undefined)
+    ;(observationNav.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    ))
+    const endSecurities = elements.find((element) => element.props?.label === '期末观察证券（去重）')
+    assert.equal(typeof endSecurities?.props?.onClick, 'function', '期末人数可点开证券清单')
+    ;(endSecurities?.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/observation/items')
+        && call.url.includes('kind=members')
+        && call.url.includes('stateAt=2026-11-17')
+        && call.url.includes('start=2026-11-16')
+        && call.url.includes('end=2026-11-17')
+      )),
+      '期末人数卡片按范围结束时点打开成员证券',
+    )
+
+    const observationLine = elements.find((element) => element.props?.['ariaLabel'] === '观察组期末证券走势折线图')
+    assert.ok(observationLine !== undefined, '观察折线可点')
+    ;(observationLine.props?.onSelectIndex as (index: number) => void)(0)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/observation/items')
+        && call.url.includes('kind=members')
+        && call.url.includes('stateAt=2026-11-16')
+        && call.url.includes('start=2026-11-16')
+        && call.url.includes('end=2026-11-16')
+      )),
+      '点观察折线按该期期末打开成员证券',
+    )
+
+    const pie = elements.find((element) => element.props?.['ariaLabel'] === '观察组期末成员占比饼图')
+    assert.ok(pie !== undefined, '观察组饼图可点')
+    ;(pie.props?.onSelect as (key: string) => void)('group-a')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(
+      fetchStub.calls.some((call) => (
+        call.url.includes('/stats/observation/items')
+        && call.url.includes('kind=members')
+        && call.url.includes('groupId=group-a')
+      )),
+      '点饼图扇区按该组期末打开成员证券',
+    )
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('业务统计：关闭明细或切换日期后，迟到响应不会把列表重新打开', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const originalFetch = globalThis.fetch
+  let resolveDetail: (() => void) | null = null
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/stats/business')) return jsonResponse(BUSINESS_STATS)
+    if (url.includes('/stats/import/items')) {
+      return await new Promise<Response>((resolve) => {
+        resolveDetail = () => resolve(jsonResponse({
+          metric: 'batches',
+          range: { start: '2026-11-16', end: '2026-11-17' },
+          items: [],
+          total: 0,
+          offset: 0,
+          limit: 50,
+          nextStep: '',
+        }))
+      })
+    }
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 4 }
+    runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    let elements = collectElements(tree)
+    const batches = elements.find((element) => element.props?.label === '发布批次')
+    assert.equal(typeof batches?.props?.onClick, 'function')
+    ;(batches?.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(resolveDetail !== null, '明细请求处于在途状态')
+
+    tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    elements = collectElements(tree)
+    const close = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '关闭明细'
+    ))
+    assert.ok(close !== undefined, '明细打开后可以关闭')
+    ;(close?.props?.onClick as () => void)()
+    ;(resolveDetail as unknown as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(
+      collectElements(runtime.render(
+        workspace.BusinessStats,
+        { active: true, factsToken: 0, prefill: prefilled },
+        { runEffects: false },
+      )).some((element) => element.props?.['aria-label'] === '统计明细'),
+      false,
+      '关闭后迟到的明细响应不能重新打开列表',
+    )
+
+    // 切换日期同样作废在途请求：旧范围的迟到响应不能覆盖新条件下的显示。
+    tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    const reopened = collectElements(tree).find((element) => element.props?.label === '发布批次')
+    ;(reopened?.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(resolveDetail !== null)
+    const staleResolve = resolveDetail as unknown as () => void
+    tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    const dateInput = collectElements(tree).find((element) => (
+      element.type === 'input' && element.props?.type === 'date'
+    ))
+    assert.ok(dateInput !== undefined, '统计范围有日期输入')
+    ;(dateInput?.props?.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: '2026-11-15' },
+    })
+    staleResolve()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(
+      collectElements(runtime.render(
+        workspace.BusinessStats,
+        { active: true, factsToken: 0, prefill: prefilled },
+        { runEffects: false },
+      )).some((element) => element.props?.['aria-label'] === '统计明细'),
+      false,
+      '切换日期后迟到的明细响应不能重新打开列表',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('业务统计：未知的期末成员与缺口事件不打开看似完整的明细', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const unknown = JSON.parse(JSON.stringify(BUSINESS_STATS)) as unknown as {
+    observation: {
+      series: Array<Record<string, unknown>>
+      totals: Record<string, unknown>
+    }
+  }
+  const first = unknown.observation.series[0]!
+  first.joins = null
+  first.leaves = null
+  first.net = null
+  first.endSecurities = null
+  first.startSecurities = null
+  first.netSecurities = null
+  first.movedSecurities = null
+  unknown.observation.totals.endSecurities = null
+  unknown.observation.totals.joins = null
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/stats/business')) return unknown
+    return { items: [], total: 0, offset: 0, limit: 50, nextStep: '' }
+  })
+  try {
+    const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 5 }
+    runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let tree = runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    )
+    let elements = collectElements(tree)
+    const observationNav = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '观察组'
+    ))
+    assert.ok(observationNav !== undefined)
+    ;(observationNav.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    ))
+    const endSecurities = elements.find((element) => element.props?.label === '期末观察证券（去重）')
+    assert.equal(endSecurities?.props?.onClick, undefined, '期末人数未知时不给明细入口')
+    const line = elements.find((element) => element.props?.['ariaLabel'] === '观察组期末证券走势折线图')
+    const bar = elements.find((element) => (
+      Array.isArray(element.props?.series)
+      && (element.props?.series as Array<{ key: string }>)[0]?.key === 'joins'
+    ))
+    assert.ok(line !== undefined && bar !== undefined)
+    ;(line.props?.onSelectIndex as (index: number) => void)(0)
+    ;(bar.props?.onSelectIndex as (index: number, seriesIndex?: number) => void)(0, 0)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(
+      fetchStub.calls.some((call) => call.url.includes('/stats/observation/items')),
+      false,
+      '未知周期不应打开成员或加入/移出明细',
+    )
+  } finally {
+    fetchStub.restore()
+  }
+})
+
 test('监控页把业务统计与周期复盘接在同一页，统计可返回复盘', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
