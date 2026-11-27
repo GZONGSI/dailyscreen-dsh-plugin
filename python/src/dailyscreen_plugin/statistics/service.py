@@ -118,6 +118,16 @@ def _utc_day_start(day: str) -> str:
     return _utc_bound_after(_day_before(day))
 
 
+def _observation_activity_known(start: str, gap_stamp: str | None) -> bool:
+    return gap_stamp is None or _utc_day_start(start) >= gap_stamp
+
+
+def _observation_start(
+    dated: list[tuple[str | None, dict[str, Any]]], gap_stamp: str | None
+) -> str | None:
+    return beijing_date(gap_stamp) or min((day for day, _ in dated if day is not None), default=None)
+
+
 def _period_index(periods: list[dict[str, Any]], day: str | None) -> int | None:
     if day is None:
         return None
@@ -190,7 +200,7 @@ def _operation_groups(
 
 def _moved_in_range(
     events: list[dict[str, Any]], start: str, end: str
-) -> tuple[list[dict[str, Any]], dict[str, set[str]], dict[str, set[str]]]:
+) -> list[dict[str, Any]]:
     """范围内发生了跨组移动的证券：期初与期末都在观察范围但组集合不同。
 
     期初取范围开始前一天的组集合；范围内才第一次加入的证券，以**整次操作完成后**
@@ -209,7 +219,8 @@ def _moved_in_range(
     changed_at: dict[str, str] = {}
     for operation in _operation_groups(in_range):
         security_id = operation[0][1]["securityId"]
-        groups = set(running.get(security_id, set()))
+        previous_groups = running.get(security_id, set())
+        groups = set(previous_groups)
         for _, entry in operation:
             if entry["event"] == "join":
                 groups.add(entry["groupId"])
@@ -222,7 +233,7 @@ def _moved_in_range(
         if security_id not in before and security_id not in first_formed and groups:
             first_formed[security_id] = set(groups)
         base = before.get(security_id) if security_id in before else first_formed.get(security_id)
-        if base is not None and security_id not in changed_at and groups != base:
+        if base is not None and groups != previous_groups:
             changed_at[security_id] = operation[-1][0]
     moved = []
     for security_id, final_groups in running.items():
@@ -236,7 +247,7 @@ def _moved_in_range(
                     "changedAt": changed_at.get(security_id, start),
                 }
             )
-    return moved, before, running
+    return moved
 
 
 class StatisticsService:
@@ -571,23 +582,10 @@ class StatisticsService:
         gap_stamp = store.legacy_observation_gap(conn)
         gap_day = beijing_date(gap_stamp)
         coverage_end = max(known_days) if known_days else None
-        if gap_day is not None:
-            # 升级前的移出/删组没有事件；此前的期末成员只能标未知，不能当成 0。
-            coverage_start = gap_day
-        else:
-            coverage_start = min(known_days) if known_days else None
+        coverage_start = _observation_start(dated, gap_stamp)
 
         def is_unknown(day: str) -> bool:
-            """期末状态是否早于可核对的历史（按日判断）。"""
-            return coverage_start is not None and day < coverage_start
-
-        def flows_unknown(period_start: str) -> bool:
-            """加入/移出是否可能缺项：缺口落在该桶第一天之内或之后。
-
-            缺口是精确时刻，不是日期：迁移当天更早的加入/移出没有事件，不能把当天
-            当成完整日；跨过缺口的周/月桶也同样只能返回未知。
-            """
-            return gap_stamp is not None and _utc_day_start(period_start) < gap_stamp
+            return gap_day is not None and day < gap_day
 
         series: list[dict[str, Any]] = []
         group_totals: dict[str, dict[str, Any]] = {
@@ -611,6 +609,8 @@ class StatisticsService:
             for entry_day, entry in dated:
                 if entry_day is None or not (period["start"] <= entry_day <= period["end"]):
                     continue
+                if entry["reason"] == "legacy":
+                    continue
                 group = entry["groupId"]
                 if entry["event"] == "join":
                     joins += 1
@@ -626,10 +626,10 @@ class StatisticsService:
             start_grouped = _grouped_from_active(start_active)
             end_known = not is_unknown(period["end"])
             start_known = not is_unknown(_day_before(period["start"]))
-            flows_known = not flows_unknown(period["start"])
+            flows_known = _observation_activity_known(period["start"], gap_stamp)
             moved = 0
             if group_id is None and flows_known:
-                moved = len(_moved_in_range(events, period["start"], period["end"])[0])
+                moved = len(_moved_in_range(events, period["start"], period["end"]))
             member_rows = []
             for entry_group in group_order:
                 counts = bucket[entry_group]
@@ -680,7 +680,7 @@ class StatisticsService:
         start_grouped = _grouped_from_active(start_active)
         end_known = not is_unknown(end)
         start_known = not is_unknown(_day_before(start))
-        flows_known = not flows_unknown(start)
+        flows_known = _observation_activity_known(start, gap_stamp)
         for row in group_totals.values():
             row["endMembers"] = (
                 None
@@ -693,11 +693,13 @@ class StatisticsService:
                 row["net"] = None
         moved_total = 0
         if group_id is None and flows_known:
-            moved_total = len(_moved_in_range(events, start, end)[0])
+            moved_total = len(_moved_in_range(events, start, end))
         totals_joins = sum(entry["joins"] or 0 for entry in series)
         totals_leaves = sum(entry["leaves"] or 0 for entry in series)
 
-        if gap_stamp is not None:
+        if gap_day is not None:
+            if coverage_end is not None:
+                coverage_end = max(coverage_end, gap_day)
             complete = flows_known
             note = (
                 f"观察关系事件从升级时刻 {gap_day} 起完整记录；"
@@ -708,20 +710,13 @@ class StatisticsService:
                 )
             )
         elif coverage_start is None:
-            complete = not events
-            note = (
-                "还没有观察关系记录；统计从建立第一段观察关系开始。"
-                if not events
-                else "观察关系加入时间未知（旧数据）；只回放已知事件与当前成员。"
-            )
-        elif coverage_start > start:
-            complete = False
-            note = f"观察关系事件从 {coverage_start} 起；更早周期的期末成员未知。"
+            complete = True
+            note = "该范围还没有观察关系记录。"
         else:
             complete = True
             note = (
                 "依据观察关系加入/移出事件回放期末成员；"
-                f"记录覆盖 {coverage_start} 至 {coverage_end}。"
+                f"首末关系事件为 {coverage_start} 至 {coverage_end}。"
             )
         return {
             "totals": {
@@ -1182,28 +1177,36 @@ class StatisticsService:
             raise invalid("stateAt 不能晚于统计结束日")
         with self._storage.transaction(read_only=True) as conn:
             events = store.membership_events(conn)
-            current = store.current_groups(conn)
             scoped = events
             if group_id is not None:
                 scoped = [entry for entry in events if entry["groupId"] == group_id]
-            if kind == "moved":
+            gap = store.legacy_observation_gap(conn)
+            if kind == "members":
+                gap_day = beijing_date(gap)
+                known = gap_day is None or state_at >= gap_day
+            else:
+                known = _observation_activity_known(start, gap)
+            if not known:
+                items = []
+            elif kind == "moved":
                 items = self._observation_moved_items(scoped, start, end, group_id)
             elif kind == "members":
-                items = self._observation_member_items(events, state_at, group_id, current)
+                items = self._observation_member_items(scoped, state_at, group_id, store.current_groups(conn))
             else:
-                items = self._observation_event_items(scoped, start, end, kind, current)
+                items = self._observation_event_items(scoped, start, end, kind, store.current_groups(conn))
         return {
             "kind": kind,
             "range": {"start": start, "end": end},
             "groupId": group_id,
             "stateAt": state_at,
             "items": items[offset : offset + limit],
-            "total": len(items),
+            "total": len(items) if known else None,
             "offset": offset,
             "limit": limit,
             "nextStep": (
                 "加入/移出按操作发生日归集；跨组移动只统计期末仍在观察范围的证券；"
                 "期末成员按所选周期实际截止日回放。"
+                if known else "所选日期早于可核对的观察历史。请缩小到有记录的区间。"
             ),
         }
 
@@ -1220,6 +1223,7 @@ class StatisticsService:
             entry
             for entry in events
             if entry["event"] == wanted
+            and entry["reason"] != "legacy"
             and (day := beijing_date(entry["actedAt"])) is not None
             and start <= day <= end
         ]
@@ -1305,7 +1309,7 @@ class StatisticsService:
     ) -> list[dict[str, Any]]:
         if group_id is not None:
             return []
-        moved, _, _ = _moved_in_range(events, start, end)
+        moved = _moved_in_range(events, start, end)
         names = {entry["groupId"]: entry["groupName"] for entry in events}
         security_names = self._names([entry["securityId"] for entry in moved])
         items = []

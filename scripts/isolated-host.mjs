@@ -542,6 +542,7 @@ const commands = {
       })
       ok(`报告：${report}`)
     }
+    if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') return
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')

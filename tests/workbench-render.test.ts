@@ -744,6 +744,7 @@ test('业务统计：图表与数字打开同口径明细，观察期末可追�
   try {
     const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 3 }
     runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    runtime.runPendingEffects()
     await new Promise((resolve) => setTimeout(resolve, 30))
     let tree = runtime.render(
       workspace.BusinessStats,
@@ -855,6 +856,38 @@ test('业务统计：图表与数字打开同口径明细，观察期末可追�
   }
 })
 
+test('业务统计：长范围按所选期末补查观察组饼图', async () => {
+  const runtime = createHookRuntime()
+  const { BusinessStats } = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('start=2026-11-17') && url.includes('end=2026-11-17')) return BUSINESS_STATS
+    return {
+      ...BUSINESS_STATS,
+      observation: { ...BUSINESS_STATS.observation, groupsSeriesOmitted: true },
+    }
+  })
+  try {
+    const props = { active: true, prefill: { startDate: '2026-09-01', endDate: '2026-11-17', nonce: 6 } }
+    runtime.render(BusinessStats, props)
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const elements = collectElements(runtime.render(BusinessStats, props, { runEffects: false }))
+    const observation = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '观察组'
+    ))
+    ;(observation?.props?.onClick as () => void)()
+    runtime.render(BusinessStats, props, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(fetchStub.calls.some((call) => call.url.includes('start=2026-11-17&end=2026-11-17')))
+    const pie = collectElements(runtime.render(BusinessStats, props, { runEffects: false }))
+      .find((element) => element.props?.ariaLabel === '观察组期末成员占比饼图')
+    assert.deepEqual(pie?.props?.slices, [{ key: 'group-a', label: '观察组A', value: 2 }])
+  } finally {
+    fetchStub.restore()
+  }
+})
+
 test('业务统计：关闭明细或切换日期后，迟到响应不会把列表重新打开', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -881,6 +914,7 @@ test('业务统计：关闭明细或切换日期后，迟到响应不会把列�
   try {
     const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 4 }
     runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    runtime.runPendingEffects()
     await new Promise((resolve) => setTimeout(resolve, 30))
     let tree = runtime.render(
       workspace.BusinessStats,
@@ -940,6 +974,13 @@ test('业务统计：关闭明细或切换日期后，迟到响应不会把列�
     ;(dateInput?.props?.onChange as (event: { target: { value: string } }) => void)({
       target: { value: '2026-11-15' },
     })
+    const duringChange = collectElements(runtime.render(
+      workspace.BusinessStats,
+      { active: true, factsToken: 0, prefill: prefilled },
+      { runEffects: false },
+    ))
+    assert.ok(!duringChange.some((element) => element.props?.label === '发布批次'),
+      '新日期未加载时旧汇总已不可点击')
     staleResolve()
     await new Promise((resolve) => setTimeout(resolve, 30))
     assert.equal(
@@ -982,6 +1023,7 @@ test('业务统计：未知的期末成员与缺口事件不打开看似完整�
   try {
     const prefilled = { startDate: '2026-11-16', endDate: '2026-11-17', nonce: 5 }
     runtime.render(workspace.BusinessStats, { active: true, factsToken: 0, prefill: prefilled })
+    runtime.runPendingEffects()
     await new Promise((resolve) => setTimeout(resolve, 30))
     let tree = runtime.render(
       workspace.BusinessStats,

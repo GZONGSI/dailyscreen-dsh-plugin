@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 _SCHEMA_V1 = (
     """
@@ -1024,7 +1024,7 @@ _DEDUPE_V23_LEGACY_JOINS = """
         WHERE normal.group_id = observation_membership_events.group_id
           AND normal.security_id = observation_membership_events.security_id
           AND normal.event = 'join' AND normal.reason <> 'legacy'
-          AND normal.acted_at <= observation_membership_events.acted_at
+          AND normal.acted_at = observation_membership_events.acted_at
       )
 """
 
@@ -1117,6 +1117,64 @@ def _migrate_v24(conn: sqlite3.Connection, fresh: bool) -> None:
     conn.execute(_DEDUPE_V23_LEGACY_JOINS)
     conn.execute(_DELETE_V23_SPURIOUS_GAP)
 
+
+def _migrate_v25(conn: sqlite3.Connection, fresh: bool) -> None:
+    """用仍存的回执与旧关系识别早期 v22 库未记录的历史。"""
+    if fresh:
+        return
+    receipts = conn.execute(
+        """
+        WITH event_counts AS (
+          SELECT request_id, COUNT(*) AS total
+          FROM observation_membership_events WHERE request_id <> ''
+          GROUP BY request_id
+        )
+        SELECT r.command_name, r.created_at, r.result_json, COALESCE(e.total, 0) AS total
+        FROM receipts r LEFT JOIN event_counts e ON r.request_id = e.request_id
+        WHERE r.status = 'committed'
+          AND r.command_name IN ('observation.leave', 'observation.membership.save',
+                                 'observation.group.delete')
+        ORDER BY r.created_at DESC
+        """
+    ) if _table_exists(conn, "receipts") else ()
+    legacy = conn.execute(
+        "SELECT MAX(acted_at) FROM observation_membership_events"
+        " WHERE event = 'join' AND reason = 'legacy'"
+    ).fetchone()[0]
+    missing_at = None
+    for receipt in receipts:
+        result = json.loads(receipt["result_json"])
+        command = receipt["command_name"]
+        if command == "observation.leave":
+            expected = 1  # 成功的移出至少删除了一段关系。
+        elif command == "observation.group.delete":
+            expected = len(result.get("affectedSecurityIds", []))
+        else:
+            expected = len(result.get("addedGroupIds", [])) + len(result.get("removedGroupIds", []))
+        if receipt["total"] < expected:
+            missing_at = receipt["created_at"]
+            break
+    if legacy is None and missing_at is None:
+        return
+    cutoff = max(legacy or "", missing_at or "")
+    current = conn.execute(
+        "SELECT legacy_gap_until FROM observation_event_coverage WHERE id = 1"
+    ).fetchone()
+    if current is not None and current[0] > cutoff:
+        return
+    # 初版 v22 未记录事件覆盖的启用时刻。从有事件可核对的那一刻起统计，
+    # 并保留更早期间未知。只有回填记录时，以本次迁移建立覆盖。
+    conn.execute(
+        """
+        INSERT INTO observation_event_coverage (id, legacy_gap_until)
+        SELECT 1, COALESCE(MIN(acted_at), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        FROM observation_membership_events
+        WHERE request_id <> '' AND acted_at > ?
+        ON CONFLICT(id) DO UPDATE SET legacy_gap_until = excluded.legacy_gap_until
+        """,
+        (cutoff,),
+    )
+
 #: 回退版本号重放迁移时只允许忽略这些已知的重复列；其它重复列错误必须暴露。
 _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
     18: frozenset(
@@ -1159,6 +1217,7 @@ _MIGRATIONS: dict[int, Migration] = {
     22: _migrate_v22,
     23: _migrate_v23,
     24: _migrate_v24,
+    25: _migrate_v25,
 }
 
 

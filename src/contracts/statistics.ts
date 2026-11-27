@@ -468,7 +468,8 @@ export interface StatsObservationItemsView {
   /** 期末成员清单的回放时点；其它明细等于范围结束日。 */
   stateAt: string
   items: StatsObservationItem[]
-  total: number
+  /** 历史覆盖不足时为 null；没有事件或成员时为 0。 */
+  total: number | null
   offset: number
   limit: number
   nextStep: string

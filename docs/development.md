@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.21`（后续工单 04 评审修复：迁移去重/缺口、跨缺口分桶、入队日、跨组移动与统计明细口径），101 文件，SHA-256 `3A186F155EED38BB73E4BC19326FA024B301880BF0DFC1E074778929BD07E66C`。历次包的验收结果按对应工单查阅。 |
-| 测试 | 298 项 Node、523 项 Python，含工单 03 的异步受理和终态回执、按日历覆盖及补评、复盘固定结果、组内星标和 Agent 授权，以及工单 04 的日周月统计、期末状态回放、真实问财样本回放与图表接线。 |
+| 插件包 | `0.8.0-native.22`（后续工单 04 最终审核修复），101 文件，SHA-256 `DB5D20F5855D48027129F17C36FB94B6FD2BD4E3E445B2835A87B5DD49C7E444`。历次包的验收结果按对应工单查阅。 |
+| 测试 | 299 项 Node、525 项 Python，含工单 04 的历史覆盖迁移、真实问财回放、期末与图表明细一致性及迟到响应。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接和三页读取，`desktop:verify` 通过 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -293,6 +293,8 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **验证入口**：`python/tests/test_business_statistics.py`（分桶、周末、部分周月、期末回放、跨组移动与首次同时加入、删组、覆盖未知、跨缺口与缺口时刻、明细与汇总一致、backlog/other 明细、下次补录入队日、参数校验）、`python/tests/test_business_statistics_sample.py`（真实问财 CSV 同日两个来源 + 真实 XLSX 跨日再次导入、同请求重放、周末动作、改组删组、重启后同身份读回）、`python/tests/test_storage.py`（v22 回填幂等、v23 完整库不回填不写缺口、v24 清理已落库重复与误写缺口、v21 删除关系后仍标缺口）、`tests/statistics-routes.test.ts`（四条只读路由参数与透传、backlog/members/stateAt）、`tests/stats-options.test.ts`（ECharts option 映射与空数据）、`tests/workbench-render.test.ts`（统计汇总、点数字读明细、图表同口径筛选、观察成员追溯、迟到响应失效、切周重新读取）。真实样本回放证据：`.local/acceptance/04/business-stats-real-sample-*.json`（9 月 10 日 84 行去重 42、识别 41；9 月 11 日 38 只；区间 77 只、2 只跨日再次入选、来源 120 行、重复行 84 行、同日多来源 41 只）。
 - **验收**：隔离 Web 宿主 `node scripts/isolated-host.mjs verify` 在监控页点击「业务统计」、切周、点数字看批次明细、观察组期末人数追溯证券，并确认折线/柱状/饼图真实渲染；`0.8.0-native.19` 证据见 `.local/verify-host-04-final19.log`。`0.8.0-native.20` 同时包含统计缺口/图表口径修复与 schema v23 迁移，当时只记录了官方 Electron 内置宿主结果（`.local/verify-desktop-04-v20.log`），Web 端没有单独复跑；本轮 `0.8.0-native.21` 用新的隔离 Web 数据目录重新取证（见下方评审修复）。官方 Electron 内置宿主 `node scripts/isolated-desktop.mjs verify` 覆盖启用态的业务统计读取、切周、点数字明细、观察组期末人数追溯、复盘同期范围带入与折线/柱状/饼图渲染；官方 Electron 窗口内的人工点击与 05 的复盘同范围组合仍待补。
 - **2026-11-27 评审修复（`0.8.0-native.21`）**：v23 回填改为只给没有任何加入事件的关系补 `legacy`，覆盖表已存在时不再按当前关系写缺口；完整 v22 库升级不再出现第二条加入，也不再把可核对历史标成未知。新增 schema v24 清理 `.20` 已落库的重复 `legacy`（同关系已有同时刻正常加入）与误写缺口（缺口前已有正常事件且现有关系都有加入事件），保留 v22 的正确缺口。观察覆盖缺口按精确迁移时刻而非日期判断：跨缺口/缺口当天的加入、移出、净变化与跨组移动返回 `null`，期末成员与期初证券按各自截止日独立判断；既有库升级 v22 无论当前是否有关系都记录缺口（删光关系的 v21 库不再报 0）。候选首次入队改按创建（发布）时刻归属，问财链接次日补录不再提前到受理日，归类覆盖起点纳入最早导入受理日。观察事件按 `request_id` 整次操作回放，首次同时加入多组不再误报跨组移动；回放/移动/成员明细共用同一实现。图表与明细同口径（「其他动作」带动作筛选、待归类折线打开 `backlog`、未知周期不打开成员/事件明细），观察期末人数卡片、折线、饼图与各组期末成员可打开 `members` 证券清单。关闭明细或切换日期/粒度/观察组会作废在途请求。四条统计路由共用起止日校验。验证：`pnpm test` **298 项**、Python `unittest` **523 项**；隔离 Web 宿主使用 `data-04-final21` 在启用态与重新启用态全通过（`.local/verify-host-04-final21.log`）；官方 Electron 内置宿主使用 `data-04-final21` 通过（`.local/verify-desktop-04-final21.log`）；候选包 101 文件、SHA-256 `3A186F155EED38BB73E4BC19326FA024B301880BF0DFC1E074778929BD07E66C` 已装进当前 desktop Profile，现场库 `schema_meta=24`，统计读回正常。
+
+- **2026-11-27 最终审核修复（`0.8.0-native.22`）**：schema v25 用操作回执恢复早期 v22 可能丢失的覆盖标记。观察汇总与明细共用缺口判断，完整历史在首个事件前显示真实零值。工作台按当前条件显示统计，观察饼图按所选组和时点下钻，长范围单独读取所选期末的组分布。设置 `DAILYSCREEN_VERIFY_STATS_ONLY=1` 后运行 Web 或桌面宿主的 `verify`，浏览器阶段直接核对监控和业务统计，使用隔离数据执行。版本对应的验收证据见[工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md#2026-11-27-最终审核修复080-native22)。
 
 ## 固定输入、结构化成果与精确续谈（工单 06）
 

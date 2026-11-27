@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin.core import CoreError  # noqa: E402
+from dailyscreen_plugin.storage import SCHEMA_VERSION  # noqa: E402
 from dailyscreen_plugin.timekit import beijing_now  # noqa: E402
 from test_observation_service import ObservationTestBase, stage  # noqa: E402
 
@@ -190,7 +191,7 @@ class BusinessStatisticsTest(ObservationTestBase):
         self.assertEqual((totals["joins"], totals["leaves"], totals["net"]), (4, 2, 2))
         self.assertEqual(
             (totals["startSecurities"], totals["endSecurities"], totals["netSecurities"]),
-            (None, 2, None),
+            (0, 2, 2),
         )
         self.assertEqual(totals["movedSecurities"], 1)
         by_group = {row["groupId"]: row for row in totals["groups"]}
@@ -212,12 +213,12 @@ class BusinessStatisticsTest(ObservationTestBase):
         self.assertEqual((saturday["joins"], saturday["leaves"], saturday["net"]), (2, 2, 0))
         self.assertEqual((saturday["startSecurities"], saturday["endSecurities"]), (2, 2))
         self.assertEqual(saturday["movedSecurities"], 1)
-        # 覆盖从第一次加入开始；更早周期的期末成员是未知（null），不是 0。
+        # 完整事件库在首次加入前有可核对的零值。
         self.assertEqual(observation["coverage"]["start"], "2026-11-20")
-        self.assertFalse(observation["coverage"]["complete"])
+        self.assertTrue(observation["coverage"]["complete"])
         for day in ("2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"):
-            self.assertIsNone(series[day]["endMembers"], day)
-            self.assertIsNone(series[day]["endSecurities"], day)
+            self.assertEqual(series[day]["endMembers"], 0, day)
+            self.assertEqual(series[day]["endSecurities"], 0, day)
             self.assertEqual(series[day]["joins"], 0)
         # 只看一个组：加入/移出与期末成员按组计算，全体去重字段等于该组人数。
         filtered = self.stats("2026-11-16", "2026-11-22", groupId=group_a)
@@ -498,7 +499,7 @@ class BusinessStatisticsTest(ObservationTestBase):
             conn.execute("UPDATE schema_meta SET version = 22")
         self.core.close()
         self.core = self._open()
-        self.assertEqual(self.core.schema_version, 24)
+        self.assertEqual(self.core.schema_version, SCHEMA_VERSION)
         with self.core.storage.transaction(read_only=True) as conn:
             legacy = conn.execute(
                 "SELECT COUNT(*) AS total FROM observation_membership_events"
@@ -511,10 +512,10 @@ class BusinessStatisticsTest(ObservationTestBase):
         view = self.stats("2026-11-16", "2026-11-21")
         observation = view["observation"]
         self.assertEqual(observation["coverage"]["start"], "2026-11-20")
-        self.assertFalse(observation["coverage"]["complete"])
+        self.assertTrue(observation["coverage"]["complete"])
         self.assertEqual(observation["totals"]["joins"], 4)
         self.assertEqual(observation["totals"]["leaves"], 2)
-        self.assertIsNone(observation["totals"]["startSecurities"])
+        self.assertEqual(observation["totals"]["startSecurities"], 0)
 
     def test_complete_v22_upgrade_keeps_history_without_duplicates(self) -> None:
         # 事件记录完整、覆盖表为空的 v22 库：升级不能补 legacy 加入，也不能写缺口。
@@ -526,7 +527,7 @@ class BusinessStatisticsTest(ObservationTestBase):
             conn.execute("UPDATE schema_meta SET version = 22")
         self.core.close()
         self.core = self._open()
-        self.assertEqual(self.core.schema_version, 24)
+        self.assertEqual(self.core.schema_version, SCHEMA_VERSION)
         with self.core.storage.transaction(read_only=True) as conn:
             after = conn.execute(
                 "SELECT COUNT(*) AS total FROM observation_membership_events"
@@ -548,7 +549,7 @@ class BusinessStatisticsTest(ObservationTestBase):
         self.assertEqual(
             self.series_of(observation)["2026-11-16"]["joins"], 0
         )
-        self.assertIsNone(self.series_of(observation)["2026-11-19"]["endSecurities"])
+        self.assertEqual(self.series_of(observation)["2026-11-19"]["endSecurities"], 0)
 
     def test_v24_repairs_v23_duplicate_events_and_spurious_gap(self) -> None:
         # 复现 0.8.0-native.20 已经落库的损坏：v23 给正常加入再补 legacy，并误写缺口。
@@ -568,7 +569,7 @@ class BusinessStatisticsTest(ObservationTestBase):
             conn.execute("UPDATE schema_meta SET version = 23")
         self.core.close()
         self.core = self._open()
-        self.assertEqual(self.core.schema_version, 24)
+        self.assertEqual(self.core.schema_version, SCHEMA_VERSION)
         with self.core.storage.transaction(read_only=True) as conn:
             total = conn.execute(
                 "SELECT COUNT(*) AS total FROM observation_membership_events"
@@ -606,6 +607,47 @@ class BusinessStatisticsTest(ObservationTestBase):
             self.assertIsNone(entry["movedSecurities"], entry["periodKey"])
         self.assertIsNone(observation["totals"]["endSecurities"])
 
+    def test_early_v22_deleted_group_leaves_an_uncertain_history(self) -> None:
+        self.import_codes("import-before-events", ["000001", "600000"])
+        old_group = self.create_group("旧观察组")
+        old_id = old_group["groupId"]
+        self.observe("000001.SZ", [old_id], revision=0)
+        self.clock.advance(days=1)
+        self.delete_group(old_id, self.group_revisions(old_id)[0]["revision"])
+        self.clock.advance(days=2)
+        tracked_group = self.create_group("已记录组")["groupId"]
+        self.observe("600000.SH", [tracked_group], revision=0)
+        with self.core.storage.transaction() as conn:
+            # 早期 v22 只保留开始记录之后的事件。旧组已经删除，无法从现有关系回填。
+            conn.execute("DELETE FROM observation_membership_events WHERE group_id = ?", (old_id,))
+            conn.execute("DROP TABLE observation_event_coverage")
+            conn.execute("UPDATE schema_meta SET version = 22")
+        self.restart()
+        observation = self.stats("2026-11-16", "2026-11-20")["observation"]
+        self.assertEqual(observation["coverage"]["start"], "2026-11-19")
+        self.assertIsNone(self.series_of(observation)["2026-11-17"]["endSecurities"])
+        self.assertEqual(self.series_of(observation)["2026-11-19"]["endSecurities"], 1)
+        # 模拟已经通过 v24 清掉覆盖标记的库。重启到 v25 同样可从回执找回边界。
+        with self.core.storage.transaction() as conn:
+            conn.execute("DELETE FROM observation_event_coverage")
+            conn.execute("UPDATE schema_meta SET version = 24")
+        self.restart()
+        self.assertEqual(self.stats("2026-11-16", "2026-11-20")["observation"], observation)
+
+    def test_moved_row_reports_the_date_of_the_final_group_change(self) -> None:
+        self.import_codes("import-moved", ["000001"])
+        a, b, c = (self.create_group(name)["groupId"] for name in ("A", "B", "C"))
+        self.observe("000001.SZ", [a], revision=0)
+        for group in (b, a, c):
+            self.clock.advance(days=1)
+            self.save_membership("000001.SZ", [group])
+        moved = self.items("stats.observation.items", "2026-11-17", "2026-11-19", kind="moved")
+        self.assertEqual(moved["total"], 1)
+        row = moved["items"][0]
+        self.assertEqual(row["fromGroups"], [{"groupId": a, "name": "A"}])
+        self.assertEqual(row["toGroups"], [{"groupId": c, "name": "C"}])
+        self.assertEqual(row["changedAt"], "2026-11-19")
+
     def test_week_bucket_across_gap_returns_unknown_flows_with_known_end(self) -> None:
         # 缺口落在周中：同一周的加入/移出/净变化都未知，期末成员仍可按截止日核对。
         self.build_dataset()
@@ -625,6 +667,13 @@ class BusinessStatisticsTest(ObservationTestBase):
         self.assertEqual(entry["endSecurities"], 2)
         self.assertIsNone(weekly["observation"]["totals"]["joins"])
         self.assertEqual(weekly["observation"]["totals"]["endSecurities"], 2)
+        for kind in ("joins", "leaves", "moved", "members"):
+            detail = self.items(
+                "stats.observation.items", "2026-11-16", "2026-11-22",
+                kind=kind, **({"stateAt": "2026-11-19"} if kind == "members" else {}),
+            )
+            self.assertIsNone(detail["total"], kind)
+            self.assertEqual(detail["items"], [], kind)
         series = self.series_of(self.stats("2026-11-16", "2026-11-22")["observation"])
         # 缺口当天（11-20）的加入/移出未知，但当天结束时的期末成员已知。
         self.assertIsNone(series["2026-11-20"]["joins"])
@@ -786,7 +835,7 @@ class BusinessStatisticsTest(ObservationTestBase):
 
 
 class CoverageGapTest(ObservationTestBase):
-    """业务记录晚于查询范围：期末状态与观察成员保留未知。"""
+    """候选记录和观察关系的覆盖按各自依据判断。"""
 
     def test_state_before_recorded_history_is_unknown(self) -> None:
         self.clock.advance(days=9)  # 2026-11-25
@@ -813,14 +862,14 @@ class CoverageGapTest(ObservationTestBase):
             self.assertIsNone(entry["states"])
             self.assertIsNone(entry["stateTotal"])
         observation = view["observation"]
-        self.assertFalse(observation["coverage"]["complete"])
+        self.assertTrue(observation["coverage"]["complete"])
         self.assertEqual(observation["coverage"]["start"], "2026-11-25")
-        self.assertIsNone(observation["totals"]["endMembers"])
-        self.assertIsNone(observation["totals"]["endSecurities"])
+        self.assertEqual(observation["totals"]["endMembers"], 0)
+        self.assertEqual(observation["totals"]["endSecurities"], 0)
         for entry in observation["series"]:
-            self.assertIsNone(entry["endMembers"])
-            self.assertIsNone(entry["endSecurities"])
-            self.assertIsNone(entry["netSecurities"])
+            self.assertEqual(entry["endMembers"], 0)
+            self.assertEqual(entry["endSecurities"], 0)
+            self.assertEqual(entry["netSecurities"], 0)
 
     def stats(self, start: str, end: str) -> dict:
         return self.core.read(

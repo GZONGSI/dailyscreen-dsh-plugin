@@ -84,6 +84,8 @@ const CLASSIFICATION_BAR_ACTIONS: StatsClassificationActionKey[] = [
   'other',
 ]
 
+const OTHER_ACTIONS = ['reclassified', 'skipped', 'left_groups', 'other'] as const
+
 type Domain = 'import' | 'classification' | 'observation'
 
 type DetailRequest =
@@ -218,7 +220,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
   const [domain, setDomain] = React.useState<Domain>('import')
   const [groupId, setGroupId] = React.useState('')
-  const [view, setView] = React.useState<BusinessStatsView | null>(null)
+  const [summary, setSummary] = React.useState<{ key: string; view: BusinessStatsView } | null>(null)
+  const summaryKey = JSON.stringify([startDate, endDate, granularity, groupId])
+  const view = summary?.key === summaryKey ? summary.view : null
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [statePeriodKey, setStatePeriodKey] = React.useState('')
@@ -244,16 +248,21 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     setEndDate(props.prefill.endDate)
     closeDetail()
     setNotice('已按周期复盘的日期范围打开业务统计。')
-  }, [props.active, props.prefill])
+  }, [props.active, props.prefill, closeDetail])
 
   const load = React.useCallback(async (): Promise<void> => {
-    if (startDate === '' || endDate === '') return
-    if (startDate > endDate) {
-      setError('起始日不能晚于结束日。')
-      setView(null)
+    const token = ++seq.current
+    if (startDate === '' || endDate === '') {
+      setError(null)
+      setLoading(false)
       return
     }
-    const token = ++seq.current
+    if (startDate > endDate) {
+      setError('起始日不能晚于结束日。')
+      setLoading(false)
+      return
+    }
+    setError(null)
     setLoading(true)
     try {
       const next = await api.fetchBusinessStats({
@@ -263,7 +272,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         ...(groupId === '' ? {} : { groupId }),
       })
       if (token !== seq.current) return
-      setView(next)
+      setSummary({ key: summaryKey, view: next })
       setError(null)
       setStatePeriodKey((current) => (
         next.periods.some((period) => period.key === current)
@@ -277,26 +286,17 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     } catch (cause) {
       if (token === seq.current) {
         setError(messageOf(cause))
-        setView(null)
+        setSummary(null)
       }
     } finally {
       if (token === seq.current) setLoading(false)
     }
-  }, [startDate, endDate, granularity, groupId])
+  }, [startDate, endDate, granularity, groupId, summaryKey])
 
   React.useEffect(() => {
     if (!props.active) return
     void load()
   }, [props.active, startDate, endDate, granularity, groupId, load])
-
-  // 清空任一端日期时不继续展示旧范围的数字，避免把上一次结果当成当前条件。
-  React.useEffect(() => {
-    if (!props.active) return
-    if (startDate !== '' && endDate !== '') return
-    setView(null)
-    closeDetail()
-    setError(null)
-  }, [props.active, startDate, endDate])
 
   // 业务事实变化时回读；只有页签可见才发请求。
   React.useEffect(() => {
@@ -454,6 +454,35 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   }
 
   const activePeriod = view?.periods.find((period) => period.key === statePeriodKey) ?? null
+  const pieDay = activePeriod?.end
+  const pieQueryKey = props.active && domain === 'observation' && pieDay !== undefined
+    && view?.observation.groupsSeriesOmitted === true
+    ? JSON.stringify([pieDay, groupId, view.generatedAt])
+    : null
+  const [pieSnapshot, setPieSnapshot] = React.useState<{
+    key: string
+    groups: BusinessStatsView['observation']['totals']['groups']
+    error?: string
+  } | null>(null)
+  React.useEffect(() => {
+    if (pieQueryKey === null || pieDay === undefined) return
+    let current = true
+    void api.fetchBusinessStats({
+      start: pieDay,
+      end: pieDay,
+      granularity: 'day',
+      ...(groupId === '' ? {} : { groupId }),
+    }).then(
+      (result) => {
+        if (current) setPieSnapshot({ key: pieQueryKey, groups: result.observation.totals.groups })
+      },
+      (cause: unknown) => {
+        if (current) setPieSnapshot({ key: pieQueryKey, groups: [], error: messageOf(cause) })
+      },
+    )
+    return () => { current = false }
+  }, [pieQueryKey, pieDay, groupId])
+  const pieState = pieSnapshot?.key === pieQueryKey ? pieSnapshot : null
   const palette = React.useMemo(() => resolveStatsPalette(), [view?.generatedAt])
   const periods = view?.periods ?? []
   const partialPeriods = periods.filter((period) => period.partial)
@@ -480,7 +509,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       key: 'other',
       label: '其他动作',
       values: view.classification.series.map((entry) => (
-        entry.byAction.reclassified + entry.byAction.skipped + entry.byAction.left_groups + entry.byAction.other
+        OTHER_ACTIONS.reduce((sum, key) => sum + entry.byAction[key], 0)
       )),
     },
   ]
@@ -504,7 +533,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     if (view === null || activePeriod === null) return []
     const entry = view.observation.series.find((item) => item.periodKey === activePeriod.key)
     if (entry === undefined) return []
-    return entry.groups
+    const groups = view.observation.groupsSeriesOmitted ? (pieState?.groups ?? []) : entry.groups
+    return groups
       .filter((group) => group.endMembers !== null && group.endMembers > 0)
       .map((group) => ({
         key: group.groupId,
@@ -522,14 +552,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       .filter((slice) => slice.value > 0)
   })()
 
-  const groupOptions: ObservationGroup[] = view?.observation.totals.groups.map((group) => ({
+  const groupRows = summary?.view.observation.totals.groups ?? []
+  const groupOptions: ObservationGroup[] = groupRows.map((group) => ({
     groupId: group.groupId,
     name: group.name,
     isDefault: false,
     revision: 0,
     createdAt: '',
     memberCount: group.endMembers ?? 0,
-  })) ?? []
+  }))
 
   const importTotals = view?.import.totals ?? null
   const showDetail = detail !== null
@@ -767,6 +798,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   }
 
   const renderObservationDetail = (data: StatsObservationItemsView): React.ReactElement => {
+    if (data.total === null) return <span style={note}>{data.nextStep}</span>
     if (data.total === 0) return <span style={note}>这个条件在所选范围与分桶内没有记录。</span>
     return (
       <div style={{ overflow: 'auto' }}>
@@ -845,7 +877,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   }
 
   const detailView = detail?.view ?? null
-  const detailTotal = detailView === null ? 0 : detailView.total
+  const detailTotal = detailView?.total ?? 0
   const detailPageEnd = detail === null ? 0 : Math.min(detail.offset + DETAIL_PAGE, detailTotal)
 
   return (
@@ -892,7 +924,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <option value="">全部观察组（按证券去重）</option>
                 {groupOptions.map((group) => (
                   <option key={group.groupId} value={group.groupId}>
-                    {group.name}{view?.observation.totals.groups.find((row) => row.groupId === group.groupId)?.deleted ? '（已删除）' : ''}
+                    {group.name}{groupRows.find((row) => row.groupId === group.groupId)?.deleted ? '（已删除）' : ''}
                   </option>
                 ))}
               </select>
@@ -917,7 +949,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {coverageLine('归类', view.classification.coverage)}
               {coverageLine('观察组', view.observation.coverage)}
               {view.observation.groupsTruncated ? <span style={{ ...note, color: color.warn }}>观察组较多，只列出前若干组。</span> : null}
-              {view.observation.groupsSeriesOmitted ? <span style={{ ...note, color: color.warn }}>日期范围较长，逐期组明细已省略；缩小范围后可看各组期末占比。</span> : null}
             </div>
           )}
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
@@ -937,10 +968,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {label}
             </button>
           ))}
-          {view === null ? null : (
-            <span style={note}>
-              {activePeriod === null ? '' : `期末：${periodRange(activePeriod)}`}
-            </span>
+          {view === null || domain === 'import' ? null : (
+            <label style={{ ...row, fontSize: 12 }}>
+              <span style={note}>期末时点</span>
+              <select value={statePeriodKey} onChange={(event) => setStatePeriodKey(event.target.value)}>
+                {periods.map((period) => (
+                  <option key={period.key} value={period.key}>{periodRange(period)}</option>
+                ))}
+              </select>
+            </label>
           )}
         </nav>
 
@@ -1025,7 +1061,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     {STATS_CLASSIFICATION_ACTION_KEYS.filter((key) => key !== 'reopened').map((key) => (
                       <button key={key} type="button" style={button(false)} onClick={() => openActions(key)}>
-                        {STATS_ACTION_LABELS[key]}（{view.classification.totals.byAction[key]}）
+                        {STATS_ACTION_LABELS[key]}（{key === 'other'
+                          ? OTHER_ACTIONS.reduce((sum, action) => sum + view.classification.totals.byAction[action], 0)
+                          : view.classification.totals.byAction[key]}）
                       </button>
                     ))}
                   </div>
@@ -1033,14 +1071,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <section style={card}>
                   <div style={cardHeader}>
                     <span style={cardTitle}>期末状态分布</span>
-                    <label style={{ ...row, fontSize: 12 }}>
-                      <span style={note}>时点</span>
-                      <select value={statePeriodKey} onChange={(event) => setStatePeriodKey(event.target.value)}>
-                        {periods.map((period) => (
-                          <option key={period.key} value={period.key}>{periodRange(period)}</option>
-                        ))}
-                      </select>
-                    </label>
                     <span style={{ flex: 1 }} />
                     <span style={note}>
                       {(() => {
@@ -1256,20 +1286,16 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       <span style={cardTitle}>各组期末占比</span>
                       <span style={note}>{activePeriod === null ? '选择时点' : periodRange(activePeriod)}</span>
                     </div>
-                    <PieChart
+                    {pieQueryKey !== null && pieState === null ? <span style={note}>正在读取期末成员…</span>
+                      : pieState?.error !== undefined ? <span style={errorText} role="alert">{pieState.error}</span> : <PieChart
                       slices={periodEndGroups}
                       ariaLabel="观察组期末成员占比饼图"
                       formatValue={(value) => `${value} 只`}
                       palette={palette}
                       onSelect={(key) => {
-                        const nextGroup = key === groupId ? '' : key
-                        setGroupId(nextGroup)
-                        closeDetail()
-                        setNotice(`已切换到观察组「${periodEndGroups.find((slice) => slice.key === key)?.label ?? key}」。`)
-                        // 选中一个组时同时打开该期期末证券，图表与明细口径一致。
-                        if (nextGroup === key) openObservationMembers(activePeriod ?? undefined, key)
+                        if (activePeriod !== null) openObservationMembers(activePeriod, key)
                       }}
-                    />
+                    />}
                   </section>
                 </div>
               </section>
@@ -1280,11 +1306,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <div style={cardHeader}>
                   <span style={cardTitle}>{detail.title}</span>
                   <span style={note}>{detail.range.start} 至 {detail.range.end}</span>
-                  {detailView === null ? null : (
+                  {detailView === null || detailView.total === null ? null : (
                     <span style={note}>共 {detailTotal} 条 · 显示 {detailTotal === 0 ? 0 : detail.offset + 1}–{detailPageEnd}</span>
                   )}
                   <span style={{ flex: 1 }} />
-                  {detailView === null || detailView.total <= DETAIL_PAGE ? null : (
+                  {detailTotal <= DETAIL_PAGE ? null : (
                     <>
                       <button type="button" style={button(false)} disabled={detail.loading || detail.offset === 0}
                         onClick={() => void loadDetail(detail.request, detail.title, Math.max(0, detail.offset - DETAIL_PAGE))}>

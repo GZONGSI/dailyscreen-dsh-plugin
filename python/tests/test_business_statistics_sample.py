@@ -410,10 +410,9 @@ class RealSampleStatisticsTest(unittest.TestCase):
         totals = observation["totals"]
         self.assertEqual((totals["joins"], totals["leaves"], totals["net"]), (4, 2, 2))
         self.assertEqual(totals["movedSecurities"], 1)
-        # 范围从 09-08 开始，早于第一段观察关系（09-10）：期初与净变化没有依据，留作未知。
-        self.assertIsNone(totals["startSecurities"])
+        self.assertEqual(totals["startSecurities"], 0)
         self.assertEqual(totals["endSecurities"], 2)
-        self.assertIsNone(totals["netSecurities"])
+        self.assertEqual(totals["netSecurities"], 2)
         groups = {row["groupId"]: row for row in totals["groups"]}
         self.assertEqual(groups[facts["group_b"]]["endMembers"], 0)
         self.assertTrue(groups[facts["group_b"]]["deleted"])
