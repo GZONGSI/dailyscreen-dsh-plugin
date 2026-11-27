@@ -1,6 +1,6 @@
 # DailyScreen DSH 工作台、监控与原生会话后续开发规格
 
-Status: ready-for-agent
+Status: done
 
 规格日期为 2026-11-25。范围涵盖本轮已确认的技术与交互决策，包括后续新增的业务统计。
 
@@ -156,8 +156,15 @@ Status: ready-for-agent
 
 ## 补充说明
 
-- 这是后续开发规格。现行参考基线为首轮插件包 `0.7.0-knowledge.2`，其中仍有交付草稿和 Research 运行时。已接受的后续 ADR 给出目标职责、逐消息引用、组内星标、监控留存和退役条件。 [现行基线](../../docs/development.md#当前基线2026-11-22) · [目标架构](../../docs/architecture.md) · [领域术语](../../GLOSSARY.md)
+- 制定规格时的参考基线是首轮插件包 `0.7.0-knowledge.2`，其中仍有交付草稿和 Research 运行时。本轮发布候选为 `0.8.0-native.25`。后续 ADR 给出目标职责、逐消息引用、组内星标、监控留存和退役条件。 [发布基线](../../docs/development.md#当前基线2026-11-27) · [目标架构](../../docs/architecture.md) · [领域术语](../../GLOSSARY.md)
 - 实施顺序沿用已接受的纵向切片。先验证原生右栏工作台和逐消息引用，再打通 Market 直读及普通成果。用 R1 和组内星标交付首个监控闭环，在监控中交付业务统计，并用同一发布链路接入其余已选规则。Research 按已定条件退役，最后用候选包完成两端验收。 [实施顺序](../../docs/architecture.md#纵向实施切片)
 - 规则的具体公式细节、窗口、阈值、组内覆盖下限和新增提示判定，以实现阶段真实回放定稿。R1 已有试算参照，9 月 30 日真实问财批次中，47 只当时为暂不关注或搁置，45 只满足试算数据要求。以累计涨幅至少 5%、收盘最大回撤至多 6% 试算，第 5、10、20 个交易日当天分别命中 5、2、2 只。9 月 29 日另有样本，两批证券有重合。以上数字是校准起点。
-- 需实测的交接包括从独立主区跨到会话能否一步插入原生引用、两端文件权限与路径、协作恢复及拆除旧 Research 接线。业务统计的观察组历史覆盖起点和旧资料的实际导出清单，分别通过现有记录和迁移盘点确定。
+- 锁定版 Web 和正式 Electron 窗口均使用目标会话右栏显式附引用。观察组统计按已记录的覆盖起点报告历史缺口。需保留的旧资料已按逐文件摘要核对迁入工作区。 [原生会话](issues/01-native-session-workbench.md) · [业务统计](issues/04-business-statistics.md) · [迁移盘点](../../docs/research-retirement/README.md)
 - 主要技术依据见各 ADR。 [原生引用](../../docs/adr/0002-native-page-object-reference.md) · [导航与回读](../../docs/adr/0003-workbench-navigation-and-refresh.md) · [监控规则与发布](../../docs/adr/0004-monitoring-rules-and-publication.md) · [组内星标](../../docs/adr/0005-observation-group-stars.md) · [成果文件与 Research 退役](../../docs/adr/0006-workspace-outcomes-and-research-retirement.md)
+
+## 发布验收记录（2026-11-27）
+
+- **原生会话与恢复**　官方 Electron 窗口用独立数据冷启动，同一会话恢复正文、引用、挂起与待裁决冲突。冲突用合成记录构造，经正式窗口按人工优先提交，读回原请求回执。显式继续后，真实模型按原引用读出中百集团 11 月 25 日 R3/R5 两条固定结果。 [工单 01](issues/01-native-session-workbench.md) · [正式窗口证据](../../.local/acceptance/05/electron-window-closeout-20261127.json)
+- **监控和统计**　真实问财原件支撑 R1 回放。两份留存的前复权日线快照补齐了 R9 默认 60 日回看，2 只可评估、1 只向上突破。正式窗口核对了组内星标、真实 Agent 委派更新 R2、复盘及同期统计，点 9 月 10 日折线和柱子分别读回对应的 41 条明细。 [工单 03](issues/03-monitoring-stars-and-period-review.md) · [工单 04](issues/04-business-statistics.md) · [R9 证据](../../.local/acceptance/03/r9-default-60-20261127T201738.json)
+- **成果文件与权限**　Web 和官方 Electron 内置宿主的真实受限会话均通过四格式保存、工作区外拒绝与跨会话续谈，各 138 项。正式 Electron 窗口打开四格式及 Word 界面证据见工单 02。 [工单 02](issues/02-agent-market-and-workspace-files.md)
+- **发布与迁移**　同一 `0.8.0-native.25` 包的 Web 及官方 Electron 内置宿主组合验收分别通过 182 项和 185 项。复用真实 9 月 24 日行情作可核对更正，原复盘继续读回固定结果；旧库、普通会话、冷启动与共存均有证据。9 月 29/30 批次保留为规格中的校准参照，本轮 R1 验收使用留存的 9 月 10 日批次。 [工单 05](issues/05-research-retirement-and-release-verification.md)

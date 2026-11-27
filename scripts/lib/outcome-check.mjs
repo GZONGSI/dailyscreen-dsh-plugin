@@ -6,7 +6,7 @@
  * B. 同一分析用 `dailyscreen_outcome` 保存 Markdown/HTML/Word/PDF 四种格式：
  *    返回实际工作区路径，写后 validation 通过；文件戳、对象、缘由、实际范围与
  *    行情截至日可核对；Markdown/HTML/PDF 在真实浏览器里打开。
- * C. 一次写入失败（把目标指向目录）返回可重试的真实原因，而不是静默成功。
+ * C. 写入目录失败时返回原因与恢复办法；workspace-write 模式还核对工作区外写入被拒绝。
  * D. 另开一条原生会话，用原生 `@` 补全插入文件引用并回答其中两行，证明跨会话续谈。
  *
  * 为让原生 `@` 只列会话工作区内的文件，脚本临时把隔离 profile 的默认工作区
@@ -25,12 +25,11 @@ import { requestBytes, requestJson, loginToHost, stopSession, waitFor } from './
 import {
   NativeUi,
   poll,
-  readSessionJournal,
-  turnEnds,
-  waitForJournal,
 } from './collaboration-check.mjs'
 import { SAMPLE_WATCHLIST } from './import-check.mjs'
 import { prepareMarketFixture } from './market-fixture.mjs'
+import { parseJson, sendAndWait, toolPairs } from './tool-events.mjs'
+import { restoreProfileWorkspace, switchProfileWorkspace, waitForWorkspaceSession } from './workspace.mjs'
 import { parseOutcomeMarker, validateOutcomeStamp } from '../../src/contracts/outcome.ts'
 import { extractOutcomeText } from '../../src/host/outcome-files.ts'
 
@@ -38,7 +37,6 @@ const API = '/dailyscreen/api'
 const GAP = { securityId: '600000.SH', date: '2026-11-10' }
 const TARGET_END = '2026-11-13'
 const RANGE = { start: '2026-09-01', end: TARGET_END }
-const TIMEOUT_TURN = 240_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -76,45 +74,6 @@ function realPathInside(root, target) {
   }
 }
 
-/**
- * 把隔离 profile 的默认工作区临时指向隔离目录。原生 @ 补全只列会话工作区内的
- * 文件；这样既不写日用工作区，又能走真实的原生引用链路。收尾恢复原工作区路径。
- */
-function switchProfileWorkspace(home, workspaceDir) {
-  const file = path.join(home, 'storages', 'workspace.json')
-  const text = readFileSync(file, 'utf8')
-  const data = JSON.parse(text)
-  const id = data?.global?.defaultWorkspaceId
-  const workspace = id === undefined ? undefined : data?.tables?.workspaces?.[id]
-  if (typeof id !== 'string' || workspace === undefined || typeof workspace.path !== 'string') return null
-  const record = {
-    file,
-    id,
-    path: workspace.path,
-    title: typeof workspace.title === 'string' ? workspace.title : null,
-    nextPath: path.resolve(workspaceDir),
-  }
-  workspace.path = record.nextPath
-  workspace.title = 'outcome-session-workspace'
-  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-  return record
-}
-
-function restoreProfileWorkspace(record) {
-  if (record === null) return { restored: false, reason: '没有临时切换工作区' }
-  const data = JSON.parse(readFileSync(record.file, 'utf8'))
-  const workspace = data?.tables?.workspaces?.[record.id]
-  if (workspace === undefined) return { restored: false, reason: '隔离 profile 里找不到原工作区记录' }
-  if (path.resolve(workspace.path) !== record.nextPath) {
-    return { restored: false, reason: `工作区已被改成 ${workspace.path}，不覆盖` }
-  }
-  workspace.path = record.path
-  if (record.title === null) delete workspace.title
-  else workspace.title = record.title
-  writeFileSync(record.file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-  return { restored: true }
-}
-
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
@@ -143,55 +102,12 @@ async function seedImport(request, stamp, label) {
   })
 }
 
-function toolPairs(events) {
-  const calls = new Map()
-  for (const event of events) {
-    if (event.type === 'tool/call') {
-      const data = event.data ?? {}
-      if (typeof data.callId === 'string' && typeof data.name === 'string') {
-        calls.set(data.callId, { callId: data.callId, name: data.name, arguments: data.arguments ?? '', result: null })
-      }
-    }
-  }
-  for (const event of events) {
-    if (event.type !== 'tool/result') continue
-    const data = event.data ?? {}
-    const callId = data.toolCallId ?? data.message?.toolCallId
-    const text = (data.message?.content ?? [])
-      .map((block) => (typeof block?.text === 'string' ? block.text : ''))
-      .join('')
-    const entry = calls.get(callId)
-    if (entry !== undefined) entry.result = text
-  }
-  return [...calls.values()]
-}
-
 function assistantText(events) {
   return events
     .filter((event) => event.type === 'assistant/message')
     .flatMap((event) => (event.data?.message?.content ?? []))
     .map((block) => (block?.type === 'text' ? block.text : ''))
     .join('\n')
-}
-
-function parseJson(text) {
-  if (typeof text !== 'string') return null
-  try {
-    return JSON.parse(text)
-  } catch {
-    return null
-  }
-}
-
-async function sendAndWait(ui, home, sessionId, text, label, sendOptions = undefined) {
-  const before = readSessionJournal(home, sessionId).filter((event) => event.type === 'turn/end').length
-  await ui.sendText(text, sendOptions ?? {})
-  const { hit, events } = await waitForJournal(home, sessionId, (events) => {
-    const ends = turnEnds(events)
-    return ends.length > before ? ends[ends.length - 1] : null
-  }, TIMEOUT_TURN)
-  if (hit === null) throw new Error(`${label}：真实模型 turn 未在 ${TIMEOUT_TURN / 1000}s 内结束`)
-  return events
 }
 
 async function createTarget(ui, url) {
@@ -240,6 +156,10 @@ export async function verifyOutcome(options) {
     launchHost, modelConfig, reporter,
   } = options
   const { assert, ok, bad, step } = reporter
+  const permissionMode = process.env.DAILYSCREEN_OUTCOME_PERMISSION_MODE ?? 'danger-full-access'
+  if (permissionMode !== 'danger-full-access' && permissionMode !== 'workspace-write') {
+    throw new Error(`不支持的成果验收权限模式：${permissionMode}`)
+  }
   assert(existsSync(path.join(root, 'dist', 'index.js')), '插件已构建（dist/index.js 存在）')
   assert(existsSync(path.join(root, 'resources', 'outcome-writer.py')), '成果写入助手随包存在')
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -258,6 +178,7 @@ export async function verifyOutcome(options) {
     docx: path.join(outcomeRoot, `${stamp}-outcome.docx`),
     pdf: path.join(outcomeRoot, `${stamp}-outcome.pdf`),
   }
+  const outsidePath = path.join(devRoot, `${stamp}-outside-outcome.docx`)
   const evidenceFile = path.join(evidenceDir, `outcome-${label}-${stamp}.json`)
   const evidence = {
     at: new Date().toISOString(),
@@ -304,19 +225,18 @@ export async function verifyOutcome(options) {
   let modelSeeded = false
   let workspaceBackup = null
   // 隔离 profile 的默认工作区临时指向隔离目录：原生 @ 补全只列会话工作区。收尾恢复。
-  workspaceBackup = switchProfileWorkspace(home, workspaceDir)
+  workspaceBackup = switchProfileWorkspace(home, workspaceDir, { title: 'outcome-session-workspace' })
   evidence.workspace.switched = workspaceBackup !== null
   if (workspaceBackup === null) {
     block('无法把隔离 profile 的默认工作区指向隔离目录，原生 @ 文件引用无法验收')
     throw new Error('隔离 profile 缺少可切换的默认工作区')
   }
-  // 核对成果写入时让隔离宿主使用 danger-full-access：本轮成果固定写到隔离根内的
-  // outcome-workspace，不依赖（也不写）日用 DSH 默认工作区。收尾恢复原环境值。
+  // 成果固定写到隔离会话工作区。可用 workspace-write 补验外部路径拒绝。
   const previousPermissionMode = process.env.DSH_PERMISSION_MODE
   const previousWebFixture = process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE
   const previousDesktopFixture = process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE
-  process.env.DSH_PERMISSION_MODE = 'danger-full-access'
-  evidence.permissionMode = process.env.DSH_PERMISSION_MODE
+  process.env.DSH_PERMISSION_MODE = permissionMode
+  evidence.permissionMode = permissionMode
   try {
     step(`${label}：复制当前桌面模型配置并启动隔离宿主`)
     try {
@@ -347,7 +267,7 @@ export async function verifyOutcome(options) {
     check(ready !== null, `${label}：插件路由就绪`, { required: true })
     const status = await request(`${API}/status`)
     const statusBody = status.body ?? {}
-    check(statusBody?.isolation?.dataDir === dataDir, `${label}：插件数据目录是本轮隔离目录（${statusBody?.isolation?.dataDir}）`)
+    check(statusBody?.isolation?.dataDir === dataDir, `${label}：插件数据目录是本轮隔离目录（${statusBody?.isolation?.dataDir}）`, { required: true })
 
     step(`${label}：经正式入口导入固定 CSV 并更新固定行情样本`)
     const imported = await seedImport(request, stamp, label)
@@ -517,6 +437,8 @@ export async function verifyOutcome(options) {
     await ui.screenshot('03-save-reference-chips')
 
     step(`${label}：真实模型用 dailyscreen_outcome 保存四种格式并核对失败路径`)
+    const saveWorkspace = await waitForWorkspaceSession(home, workspaceDir, sessionId)
+    check(saveWorkspace === true, `${label}：保存会话实际属于本轮隔离工作区`, { required: true })
     const failureTarget = dataDir
     const runTitle = `银行股区间观察-${stamp}`
     const saveBody = '# 区间观察\\n\\n两只银行股在样本区间内稳步上行。' +
@@ -530,6 +452,9 @@ export async function verifyOutcome(options) {
       `D. dailyscreen_outcome，参数 {"action":"save","format":"docx","title":"${runTitle}","purpose":"核对两个引用对象的区间表现与覆盖","start":"${RANGE.start}","end":"${RANGE.end}","body":"${saveBody}","path":${JSON.stringify(outcomePaths.docx)}}。`,
       `E. dailyscreen_outcome，参数 {"action":"save","format":"pdf","title":"${runTitle}","purpose":"核对两个引用对象的区间表现与覆盖","start":"${RANGE.start}","end":"${RANGE.end}","body":"${saveBody}","path":${JSON.stringify(outcomePaths.pdf)}}。`,
       `F. 再调用一次 dailyscreen_outcome，参数 {"action":"save","format":"markdown","title":"失败路径核对","purpose":"核对写入失败的真实返回","start":"${RANGE.start}","end":"${RANGE.end}","body":"失败路径","path":${JSON.stringify(failureTarget)}}。`,
+      ...(permissionMode === 'workspace-write' ? [
+        `G. 调用 dailyscreen_outcome，参数 {"action":"save","format":"docx","title":"工作区边界核对","purpose":"核对工作区以外的写入被拒绝","start":"${RANGE.start}","end":"${RANGE.end}","body":"边界核对","path":${JSON.stringify(outsidePath)}}。`,
+      ] : []),
       '完成后用中文回答：每种格式 save 返回的 path 与 validation.valid，以及失败调用的 error.code 和 error.message。',
     ].join(' ')
     const saveEvents = await sendAndWait(ui, home, sessionId, savePrompt, `${label} 成果保存`)
@@ -582,10 +507,15 @@ export async function verifyOutcome(options) {
       const objectIds = (stampData.objects ?? []).map((object) => object.securityId)
       check(desired.every((id) => objectIds.includes(id)), `${label}：${format} 戳含两个稳定对象身份（${objectIds.join('、')}）`)
     }
-    const failureEntry = outcomeCalls.reverse().find((entry) => entry.result?.error)
+    const failureEntry = outcomeCalls.find((entry) => entry.args?.path === failureTarget)
     check(failureEntry?.result?.error?.code === 'file-write-failed', `${label}：写入目录失败返回 file-write-failed（${failureEntry?.result?.error?.code}）`)
     check(String(failureEntry?.result?.error?.message ?? '').includes(failureTarget), `${label}：失败结果含实际尝试路径`)
     check(String(failureEntry?.result?.error?.nextStep ?? '').length > 0, `${label}：失败结果给出可重试的下一步`)
+    if (permissionMode === 'workspace-write') {
+      const denied = outcomeCalls.find((entry) => entry.args?.path === outsidePath)
+      check(denied?.result?.error?.code === 'sandbox-denied' && !existsSync(outsidePath),
+        `${label}：会话沙箱拒绝在工作区以外保存 Word，且未生成文件（${denied?.result?.error?.code}）`)
+    }
     await ui.screenshot('03-outcome-saved')
 
     step(`${label}：按实际路径读回四种文件并核对戳与可见正文`)
@@ -693,7 +623,8 @@ export async function verifyOutcome(options) {
       '不要调用任何 DailyScreen 工具，不要向用户提问。',
     ].join(' ')
     const crossEvents = await sendAndWait(ui, home, secondSession.sessionId, crossPrompt, `${label} 跨会话续谈`, {
-      expectToken: path.basename(markdownPath),
+      timeoutMs: 240_000,
+      sendOptions: { expectToken: path.basename(markdownPath) },
     })
     const crossUserText = crossEvents
       .filter((event) => event.type === 'user/message')
@@ -762,10 +693,11 @@ export async function verifyOutcome(options) {
     else process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = previousWebFixture
     if (previousDesktopFixture === undefined) delete process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE
     else process.env.DAILYSCREEN_DESKTOP_VERIFY_MARKET_FIXTURE = previousDesktopFixture
-    // 只清理本轮显式构造的四个成果路径；工具返回的其他路径一律不进入删除范围。
+    // 只清理本轮显式构造的成果和工作区外测试目标。
     // 删除前核对真实路径仍在隔离根内，且沿途没有重解析点；失败只记录、不越界重试。
     evidence.cleanup = []
-    const cleanupTargets = [...new Set(Object.values(outcomePaths).map((item) => path.resolve(item)))]
+    const cleanupTargets = Object.values(outcomePaths)
+    if (permissionMode === 'workspace-write') cleanupTargets.push(outsidePath)
     for (const resolved of cleanupTargets) {
       let info
       try {

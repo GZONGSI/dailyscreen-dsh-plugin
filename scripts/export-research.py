@@ -12,8 +12,8 @@ JSON，并记录实际清单、摘要和未完成发布。它不写旧数据目�
       --source web-main=.local/dev-rework/data-08-web-main \
       --source desktop-window=~/.dsh/dailyscreen-08-window/data
 
-重复运行会先清理本脚本上次写出的 reports/methods/snapshots/raw 目录，再重新生成；
-不会删除源目录中的任何文件。
+重复运行先写同级临时目录，全部生成成功后才替换 reports/methods/snapshots/raw 与清单；
+中途失败保留上一轮导出。导出目录与任何源数据目录重合时直接拒绝，绝不删除源快照。
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -337,6 +338,9 @@ def main() -> int:
         data_dir = Path(os.path.expanduser(raw_path))
         if not data_dir.is_absolute():
             data_dir = ROOT / data_dir
+        if not data_dir.is_dir():
+            print(f"源数据目录不存在：{data_dir}", file=sys.stderr)
+            return 2
         db_path = data_dir / "dailyscreen.sqlite3"
         if not db_path.exists():
             print(f"源数据缺少数据库：{db_path}", file=sys.stderr)
@@ -350,11 +354,42 @@ def main() -> int:
     if resolved_out != ROOT / "docs" / "research-retirement" and out.name != "research-retirement":
         print("拒绝导出到非常规目录；请使用 docs/research-retirement 或以其结尾的路径", file=sys.stderr)
         return 2
-    for child in GENERATED_DIRS:
-        target = resolved_out / child
-        if target.exists():
-            shutil.rmtree(target)
-    resolved_out.mkdir(parents=True, exist_ok=True)
+
+    # 输出目录绝不能与任何旧资料源重合：清理生成目录时不能碰到源 snapshots/artifacts。
+    for name, data_dir, _ in resolved_sources:
+        source_resolved = data_dir.resolve()
+        if (
+            resolved_out == source_resolved
+            or resolved_out.is_relative_to(source_resolved)
+            or source_resolved.is_relative_to(resolved_out)
+        ):
+            print(
+                f"拒绝导出：输出目录 {resolved_out} 与源 {name}={source_resolved} 重合或互相包含",
+                file=sys.stderr,
+            )
+            return 2
+
+    # 先写到同级的临时目录，全部生成成功后才替换正式目录；中途失败保留上一轮导出。
+    staging = resolved_out.with_name(f"{resolved_out.name}.tmp-{os.getpid()}")
+    if staging.exists():
+        print(f"临时导出目录已存在，拒绝覆盖：{staging}", file=sys.stderr)
+        return 2
+    staging.mkdir(parents=True)
+    export_root = staging
+    # 生成中途失败时只清理临时目录，保留上一轮正式导出。
+    import atexit
+
+    atexit.register(lambda: shutil.rmtree(staging, ignore_errors=True) if staging.exists() else None)
+    if (out.is_symlink() or (out.exists() and getattr(out.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            or (resolved_out.exists() and not resolved_out.is_dir())):
+        raise RuntimeError(f"导出位置不是普通目录：{out}")
+    # 保留此目录中由用户维护的内容。
+    generated = {*GENERATED_DIRS, "inventory.json", "README.md"}
+    if resolved_out.exists():
+        shutil.copytree(
+            resolved_out, staging, dirs_exist_ok=True, symlinks=True,
+            ignore=lambda directory, names: generated if Path(directory) == resolved_out else (),
+        )
 
     inventory: dict[str, Any] = {
         "exportedAt": utc_now(),
@@ -391,7 +426,7 @@ def main() -> int:
             if version_row is None:
                 continue
             filename = f"{slug(index_row.get('name') or 'method', 'method')}-v{version_row.get('version')}.md"
-            target = resolved_out / "methods" / filename
+            target = export_root / "methods" / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(method_markdown(name, index_row, version_row), encoding="utf-8")
             inventory["methods"].append(
@@ -402,22 +437,22 @@ def main() -> int:
                     "version": version_row.get("version"),
                     "title": version_row.get("title"),
                     "digest": version_row.get("digest"),
-                    "exported": target.relative_to(resolved_out).as_posix(),
+                    "exported": target.relative_to(export_root).as_posix(),
                 }
             )
 
         for row in tables.get("research_snapshots", []):
             filename = f"{slug(name, 'source')}-{row.get('snapshot_id')}.md"
-            target = resolved_out / "snapshots" / filename
+            target = export_root / "snapshots" / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(snapshot_markdown(name, row), encoding="utf-8")
             data_file = data_dir / str(row.get("data_file") or "")
-            raw_target = resolved_out / "raw" / "snapshots" / f"{name}-{row.get('snapshot_id')}.json"
+            raw_target = export_root / "raw" / "snapshots" / f"{name}-{row.get('snapshot_id')}.json"
             raw_target.parent.mkdir(parents=True, exist_ok=True)
             exported_data = None
             if data_file.is_file():
                 shutil.copy2(data_file, raw_target)
-                exported_data = raw_target.relative_to(resolved_out).as_posix()
+                exported_data = raw_target.relative_to(export_root).as_posix()
             inventory["snapshots"].append(
                 {
                     "source": name,
@@ -426,7 +461,7 @@ def main() -> int:
                     "capturedAt": row.get("captured_at"),
                     "rowCount": row.get("row_count"),
                     "digest": row.get("data_digest"),
-                    "exported": target.relative_to(resolved_out).as_posix(),
+                    "exported": target.relative_to(export_root).as_posix(),
                     "raw": exported_data,
                 }
             )
@@ -454,10 +489,10 @@ def main() -> int:
             )
             title = document.get("title") or version_row.get("title") or "report"
             filename = f"{version_row.get('artifact_id')}-v{version_row.get('version')}-{slug(title, 'report')}.md"
-            target = resolved_out / "reports" / filename
+            target = export_root / "reports" / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(report_markdown(name, artifact_row, version_row, document), encoding="utf-8")
-            raw_target = resolved_out / "raw" / "artifacts" / f"{name}-{version_row.get('artifact_id')}-v{version_row.get('version')}.json"
+            raw_target = export_root / "raw" / "artifacts" / f"{name}-{version_row.get('artifact_id')}-v{version_row.get('version')}.json"
             raw_target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_file, raw_target)
             inventory["artifacts"].append(
@@ -468,8 +503,8 @@ def main() -> int:
                     "title": title,
                     "digest": version_row.get("digest"),
                     "status": version_row.get("status"),
-                    "exported": target.relative_to(resolved_out).as_posix(),
-                    "raw": raw_target.relative_to(resolved_out).as_posix(),
+                    "exported": target.relative_to(export_root).as_posix(),
+                    "raw": raw_target.relative_to(export_root).as_posix(),
                 }
             )
 
@@ -501,7 +536,7 @@ def main() -> int:
                 if not tracked:
                     inventory["untrackedFiles"].append({"source": name, "path": str(file)})
 
-    manifest = resolved_out / "inventory.json"
+    manifest = export_root / "inventory.json"
     manifest.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     index_lines = [
@@ -554,9 +589,25 @@ def main() -> int:
         "- 未删除或改写任何旧库表、旧报告文件、旧快照文件；迁移不再依赖旧运行时。",
         "",
     ]
-    (resolved_out / "README.md").write_text("\n".join(index_lines), encoding="utf-8")
+    (export_root / "README.md").write_text("\n".join(index_lines), encoding="utf-8")
 
-    print(f"导出完成：{manifest}")
+    # 数据与清单以同一个目录为单位发布。换入失败时恢复整份旧目录。
+    backup = resolved_out.with_name(f"{resolved_out.name}.old-{os.getpid()}")
+    if backup.exists() or backup.is_symlink():
+        raise RuntimeError(f"导出备份已存在：{backup}")
+    had_previous = resolved_out.exists()
+    if had_previous:
+        resolved_out.rename(backup)
+    try:
+        staging.rename(resolved_out)
+    except BaseException:
+        if had_previous:
+            backup.rename(resolved_out)
+        raise
+    if had_previous:
+        shutil.rmtree(backup)
+
+    print(f"导出完成：{resolved_out / 'inventory.json'}")
     print(
         f"报告 {len(inventory['artifacts'])} 个版本、方法 {len(inventory['methods'])} 个、"
         f"固定输入 {len(inventory['snapshots'])} 份；未完成发布 {len(inventory['unfinishedPublishes'])} 条，"

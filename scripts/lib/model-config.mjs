@@ -117,20 +117,35 @@ export function seedModelConfig({ home, profileDir, liveHome = LIVE_HOME, livePa
     .filter((part) => part.trim() !== '')
     .join('\n') + '\n'
   // 先留原文备份，再写模型块；收尾按备份整文件恢复，不靠“删块”猜原状。
-  writeFileSync(patchBackup, original)
-  writeFileSync(patchPath, text)
-
   const credentialsExisted = existsSync(isolatedCreds)
-  if (credentialsExisted) {
-    copyFileSync(isolatedCreds, credsBackup)
-  } else {
-    writeFileSync(
-      credsMarker,
-      `${JSON.stringify({ credentialsExisted: false, seededAt: new Date().toISOString(), liveHome }, null, 2)}\n`,
-    )
+  const credentialsBackup = credentialsExisted ? credsBackup : credsMarker
+  try {
+    writeFileSync(patchBackup, original)
+    if (credentialsExisted) {
+      copyFileSync(isolatedCreds, credsBackup)
+    } else {
+      writeFileSync(
+        credsMarker,
+        `${JSON.stringify({ credentialsExisted: false, seededAt: new Date().toISOString(), liveHome }, null, 2)}\n`,
+      )
+    }
+  } catch (error) {
+    rmSync(credentialsBackup, { force: true })
+    rmSync(patchBackup, { force: true })
+    throw error
   }
-  copyFileSync(liveCreds, isolatedCreds)
-  ok(`隔离 profile 已临时使用当前桌面 profile 的模型配置与凭据（${MODEL_BLOCK_LIST.join('、')}；原补丁与凭据已备份，收尾用 unmodel 还原）`)
+  try {
+    writeFileSync(patchPath, text)
+    copyFileSync(liveCreds, isolatedCreds)
+    ok(`隔离 profile 已临时使用当前桌面 profile 的模型配置与凭据（${MODEL_BLOCK_LIST.join('、')}；原补丁与凭据已备份，收尾用 unmodel 还原）`)
+  } catch (error) {
+    try {
+      removeModelConfig({ home, profileDir })
+    } catch (rollback) {
+      throw new AggregateError([error, rollback], '初始化模型配置失败，原配置尚未完全恢复')
+    }
+    throw error
+  }
   return { blocks: MODEL_BLOCK_LIST, patchPath, credentials: isolatedCreds, patchBackup, credentialsExisted }
 }
 

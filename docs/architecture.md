@@ -491,9 +491,8 @@ dailyscreen-dsh-plugin/
 - [DSH 文件工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/fs/tool-fs/README.md) 与 [工作区文件引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/context/file-reference/README.md) 用于核对成果的写入、路径和后续引用。
 - [Lite 复用记录](lite-sources.md) 与 [CNEquity 比较](../.scratch/2026-11-09-data-sources/cnequity-review.md) 记录业务源码、行情来源及原有取舍。
 
-### 后续接线待验证
+### 后续接线验收
 
-- 会话右栏中的显式原生引用从插入、发送到只读工具调用的完整链路。并行会话、同一步多条输入、故障或重启后核对原消息与依据。工单 01 已在隔离 Web 宿主用真实浏览器核对右栏工作台、chip 插入、序列化失败保草稿与入队绑定；真实模型工具调用与官方 Electron 窗口仍待补。
-- 协作总览收进诊断后的独立恢复。Web 与官方 Electron 的启动、会话创建与恢复各自保留证据。
+- 隔离 Web 核对了右栏原生引用、序列化失败保草稿、逐消息绑定和并行会话。正式 Electron 窗口用独立库冷启动后读回同一草稿、引用、挂起和合成待裁决记录。显式继续后真实模型读回原引用的固定监控结果。 [工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)
 - 宿主权限链下的 Markdown、PDF、Word 和 HTML 生成、戳内容、工作区落盘、预览和跨会话引用。工单 02 已在锁定 Web CLI 与官方 Electron 内置宿主运行态用真实模型核对引用范围读取、四种格式保存、写后校验、浏览器打开 Markdown/HTML/PDF，以及另一条会话用原生 `@` 补全插入文件引用并读回续谈；Word 另用 Microsoft Word 16.0 实际只读窗口打开核对，四种格式在实际 Electron 窗口中经用户确认均可在右侧栏打开并点击引用 chip。见[开发说明](development.md#引用范围行情与普通成果文件后续工单-022026-11-26)。
 - 旧 Research 资料的保留和按需导出：已盘点 3 个旧数据目录并导出 6 个报告版本、1 个方法与 3 份固定输入，清单见 [`docs/research-retirement/`](research-retirement/README.md)；退役后的候选包两端组合、冷启动与恢复结果见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。

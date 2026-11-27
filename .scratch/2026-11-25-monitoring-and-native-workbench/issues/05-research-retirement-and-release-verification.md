@@ -4,7 +4,9 @@
 
 **Blocked by:** [02 Agent 分析、成果保存与续谈](02-agent-market-and-workspace-files.md) · [03 监控、组内星标与周期复盘](03-monitoring-stars-and-period-review.md) · [04 日周月业务统计](04-business-statistics.md)
 
-**Status:** ready-for-human
+**Status:** done
+
+复审修复后复跑：2026-11-27 19:10（Asia/Shanghai），Web 182 项、官方 Electron 内置宿主 185 项断言，均无失败。
 
 验收范围见[后续开发 Spec](../spec.md) · [成果文件与 Research 退役 ADR](../../../docs/adr/0006-workspace-outcomes-and-research-retirement.md) · [开发验证与恢复](../../../docs/testing-and-recovery.md)
 
@@ -40,7 +42,7 @@
 
 候选包：`dailyscreen-plugin-0.8.0-native.25.tgz`，94 文件，SHA-256 `78581A49507B228CABEC6100E4F648ADDA07A3295104ECD19FC6E2B1ECC2F7CA`。锁定宿主 `0.2.2-rc.5`，Web 与官方 Electron 内置宿主各跑一遍。
 
-`.25` 是 `.24` 的封版重打：只删除 `src/host/routes.ts` 中已无调用的 `requiredVersion()` 并更新版本号；右栏「开始」页入口与 Research 退役行为均未变化。下表两端结果均用 `.25` 重新取证。
+`.25` 是 `.24` 的封版重打：只删除 `src/host/routes.ts` 中已无调用的 `requiredVersion()` 并更新版本号；右栏「开始」页入口与 Research 退役行为均未变化。本轮两端结果、升级、补数、恢复与共存证据均用 `.25` 重新取证。
 
 ### 旧 Research 退役与资料迁存
 
@@ -50,8 +52,10 @@
 
 ### 首轮基线升级
 
-- Web：`.local/dev-rework/data-08-web-main`（schema 16、1 个候选、2 个 artifact、1 个 snapshot）→ 候选包 schema 25；升级前后逐项读回候选（含状态）、导入批次、观察组、行情证券、笔记，以及 `artifacts/` 3 个文件（75,266 B）和 `snapshots/` 1 个文件（37,790 B）的摘要一致。旧 `/research/artifacts` 返回 404，文件仍在原目录。
-- 桌面：`~/.dsh/dailyscreen-08-window/data`（schema 16、38 个候选、1 个 artifact、1 个 snapshot）→ 候选包 schema 25；同样逐项读回一致（候选 38、批次 1、观察组 1、行情 38、笔记 1、artifact 2 文件 105,879 B、snapshot 1 文件 18,803 B）。两侧升级后均再次冷启动确认。
+- Web：`.local/dev-rework/data-08-web-main`（schema 16、1 个候选、1 个批次、1 个观察组、2 个 artifact 共 3 个文件、1 个 snapshot）→ 候选包 schema 25。升级前后逐项比较候选完整详情（状态、队列、首次入选、来源、每日入选、处理记录、观察组、笔记）、完整批次与观察组、行情证券（身份、最新日、状态、来源、重试标记）、`artifacts/` 3 个文件与 `snapshots/` 1 个文件的相对路径、字节数和 SHA-256，全部一致。旧 `/research/artifacts` 返回 404，文件仍在原目录。
+- 普通会话：升级前在基线宿主新建一条原生会话并发送带时间戳的用户消息；候选包升级后、旧库再次冷启动后均从原生会话列表重新打开原会话，并在界面与 Session 日志读回同一条消息。
+- 桌面：`~/.dsh/dailyscreen-08-window/data`（schema 16、38 个候选、1 个批次、1 个观察组、2 个 artifact 文件、1 个 snapshot）→ 候选包 schema 25；同样逐项读回一致，并在升级后再次冷启动读回候选、批次、旧文件与普通会话。
+- 本轮数据目录按运行戳新建（Web `data-05-upgrade-web-2026-11-27T11-10-33-607Z`，桌面 `data-05-upgrade-desktop-2026-11-27T11-10-33-683Z`），不再复用或清空固定目录。
 
 ### 两端组合路径
 
@@ -61,31 +65,58 @@
 
 1. 真实批次导入并发布；
 2. 监控页选择 R1 评估日，打开命中详情看到逐规则依据；
-3. 详情内一步「附上引用」把页面对象插入原生输入，发送消息里带 `<dailyscreen-context ref="dsref_…">`；
+3. 详情内一步「附上引用」把页面对象插入**当前会话的原生输入**，发送消息里带 `<dailyscreen-context ref="dsref_…">`；
 4. 真实模型在该会话读取同一区间行情，通过 `dailyscreen_outcome save` 生成带戳 Markdown；写后校验 `valid=true`；
 5. 详情内「加星」，正式候选读回 `starred=true`；返回提示列表；
-6. 从提示预填周期复盘，浏览匹配结果后留存；从复盘「查看同期业务统计」，统计与复盘使用同一日期范围；
+6. 从提示预填周期复盘，把范围改为 `2026-09-01—2026-09-24` 后浏览匹配结果并留存；从复盘「查看同期业务统计」，统计与复盘使用同一日期范围；
 7. 另一条原生会话用 `@` 引用该成果文件并完成真实模型 turn；
-8. 补数后旧复盘仍读回固定结果行；停宿主重启后读回候选、提示、星标、复盘与成果文件；
-9. 从 profile 停用插件后路由 404、无残留进程；重新启用后路由可用、worker 随宿主退出。
+8. 可核对的更正补数后，本轮留存的复盘仍读回原固定结果行，业务统计仍按同一日期范围返回同一组业务记录；停宿主重启后读回候选、提示、星标、复盘、统计与成果文件；
+9. 从 profile 停用插件后路由 404、无残留进程；重新启用后路由可用、worker 随宿主退出；停止宿主后用一致副本冷启动读回同一批复盘、星标与统计。
 
-Web 证据：`.local/acceptance/05/web/web-release-2026-11-27T07-11-43-825Z.json`（含 3 张截图与成果文件副本）。桌面证据：`.local/acceptance/05/desktop/desktop-release-2026-11-27T07-15-30-761Z.json`（含 3 张截图与成果文件副本）。`host:verify` 全通过日志 `.local/verify-host-05-final-native25.log`。
+**统计实际值（两端一致）**：`2026-09-01—2026-09-24` 的导入统计为发布批次 1、去重证券 41、按日入选 41、首次入选 41、来源行 41、批次内重复行 42；归类统计为成功动作 41、涉及证券 41、首次入队 41。观察组在该范围显示「未知」，因为旧观察关系事件从 schema 25 升级时刻才开始完整记录；界面与接口对该缺口给出一致的未知值。
 
-### 跨界面一步附引用
+**更正核对（两端一致）**：更正 R1 实际使用的 2026-09-24 收盘价 14.08 → 14.13，日线版本 1 → 2，其他行情字段及换手率保持原样。原有真实换手率缺口保留，因此行情轮次报告 partial。重新评估同一天后，两端发布不同于旧版的 R1 结果 ID，原留存复盘仍读回旧结果 ID。9 月同期业务统计保持一致。另按本轮新批次的实际业务日 11 月 27 日查询导入统计明细，两端均按 batchId 找到该批次。
 
-监控命中详情的「附上引用」只走一次点击：客户端固定页面对象与监控条件，宿主插入原生输入，消息发送后由 `agent/inbox/inserted` 绑定 `(session, nativeMessageId, ref)`。两端实测消息正文均带引用标签，模型可直接 `dailyscreen_read kind="context"` 读回同一对象与评估条件。01/03 的引用/协作证据继续有效；02 的直接取数与四格式保存证据复用；04 的统计汇总与明细证据复用。
+Web [验收 JSON](../../../.local/acceptance/05/web/web-release-2026-11-27T11-10-33-607Z.json) · [日志](../../../.local/acceptance/05/web-recheck-c45-r3.log)。桌面 [验收 JSON](../../../.local/acceptance/05/desktop/desktop-release-2026-11-27T11-10-33-683Z.json) · [日志](../../../.local/acceptance/05/desktop-recheck-c45-r3.log)。两端 `checks.failed=0`。
 
-### 本轮发现并修复
+### 跨界面能力记录更正
 
-- Host 的 `PAGE_REFERENCE_SOURCES` 白名单漏了 `monitoring-hits`，导致监控提示的「附上引用」在固定阶段被 400 拒绝。已补白名单并加 `tests/collaboration-adapter.test.ts` 回归。否则 ticket 03 的组合路径无法在真实 UI 完成。
-- 验收脚本补充了监控详情/复盘/统计的 session-surface 作用域、分组写入、星标与冷启动断言；这些只属于测试脚本，不改变产品行为。
+进入目标会话后，在**会话右栏**的监控命中详情点击「附上引用」，把页面对象插入原生输入。发送后由 `agent/inbox/inserted` 绑定 `(session, nativeMessageId, ref)`，模型经 `dailyscreen_read kind="context"` 读回同一对象与评估条件。桌面自动组合流程使用官方 Electron 内置宿主，正式 Electron 窗口的补验见下文。01/03 的引用和协作、02 的直接取数和四格式文件、04 的统计汇总和明细，分别见各工单证据。
+
+### 共存与恢复（0.8.0-native.25）
+
+- 共存矩阵重新用 `.25` 跑 Web 与桌面隔离宿主 A/B/C 三组：A 基础宿主、B 仅 DailyScreen、C DailyScreen + `dshmarket@1.73.21`。两端 A/B/C 全部通过；C 组核对两个插件同时加载、两个侧栏入口与面板均可打开、能力路由 200，并分别移除其中一个确认另一个仍可用后恢复。报告：[report.md](../../../.local/acceptance/05/coexist/report.md)，矩阵：[matrix.json](../../../.local/acceptance/05/coexist/matrix.json)。
+- 备份恢复在两端各做一次：宿主停止后用 SQLite `VACUUM INTO` + 文件复制取一致副本，换到新的恢复目录冷启动，读回候选（Web 41、桌面 41）、R1 提示、本轮复盘同一行结果、组内星标与同期业务统计；恢复目录与源目录都保留，便于复核。
+
+### 长期资料迁存
+
+`docs/research-retirement/` 的 21 个文件（6 份报告版本、1 个方法、3 份固定输入、原始 JSON、README 与 inventory）已复制到 DSH 默认工作区 `C:\Users\user\Documents\deepseek-harness\default-workspace\research-retirement\`。逐文件 SHA-256、字节数与源目录一致；README 标题、报告标题、来源库 `web-main` 与固定输入 `snap-eedf46476ef6` 均实际读回。证据：[knowledge-migration-2026-11-27T08-35-00-259Z.json](../../../.local/acceptance/05/knowledge-migration-2026-11-27T08-35-00-259Z.json)。旧 Research 库表/文件仍只保留、未清理，删除与归档期限仍需人工决定。
+
+### 评审修复
+
+- **清理安全**：验收数据目录改为本轮新建的 `data-05-*-<stamp>`；`copyBaselineData` 拒绝已存在目标、核对隔离根与重解析点、检测源目录活动 worker/进程引用，失败只清理本轮新建目录。导出脚本拒绝输出目录与任何旧资料源重合，并先写同级临时目录、全部成功后才替换正式目录。
+- **失败收尾**：宿主启动/登录失败时，`launchAndLogin` 在交出会话前停止进程树并核对无残留；模型配置与工作区恢复仍在 `finally`。
+- **写入前核对**：组合路径在发送模型写入前，从隔离 `workspace.json` 回读默认工作区与会话登记，确认会话实际使用本轮目录；另一会话引用前同样核对。
+- **证据保真**：升级报告改为逐文件 SHA-256 比较；两端 release JSON 合并 reporter 的普通断言失败，不再只收集抛出异常。
+- **真实补数**：先找到本轮新留存的复盘，再执行固定样本更正与 `market.refresh`，按 runId 等终态、核对日线与序列版本、读回复盘与统计；不再用预置复盘和幂等刷新冒充补数。
+- **共享流程**：工作区切换/恢复、停用/重装、证据收口提取为共用 helper，Web 与桌面不再各维护一套；`outcome-check` 同步复用工作区 helper。
 
 ### 验证与剩余限制
 
-- `pnpm run typecheck` 通过；`pnpm test` 279 项全通过；Python `unittest` 488 项全通过；`host:verify` 在 `data-05-final-native25` 全通过。
-- 验收使用隔离 Web/桌面 Profile 和独立数据，未重启用户正在运行的 Electron 应用。候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.25`），运行中的进程需下次启动/重载后加载新包。
-- 两端成果正文由真实模型生成，脚本核对戳、对象、实际区间、文件存在与写后校验，不核对模型措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
-- **补数**：固定真实行情已到 2026-11-25，`market.refresh` 为幂等刷新（`changed=false`，无新增 bar/seriesVersion 变化）；因此本次只证明刷新后复盘仍读回原 4 行，未证明“新增真实补数后”的固定结果。需要真实增量数据时再补一次对照。
-- **共存与恢复**：0.8.0-native.25 两端只跑了启用/停用/worker 收尾与冷启动；dshmarket 共存矩阵沿用 0.7.0 的 `.local/acceptance/08/coexist/` 证据，未对新包重跑。备份恢复也沿用 0.7.0 演练，新包只验证了 SQLite/WAL 冷启动读回。
-- **长期知识位置**：六份报告和三个固定输入已导出为仓库工作区的普通文件（`docs/research-retirement/`），可由 DSH 会话直接引用；但尚未复制到用户日常 DSH 工作区，具体保留/归档条目仍需人工决定。
-- 旧 Research 库表/文件只保留未清理；其删除、归档保留期限和迁移到长期知识文件的具体条目仍需人工决定。
+- `pnpm run typecheck` 通过；`pnpm test` 280 项全通过；Python `unittest` 488 项全通过；`host:verify` 沿用 `.25` 最终包全通过日志（产品代码本轮未改，验收脚本改动不进入包）。
+- 自动验收使用隔离 Web/桌面 Profile 和独立数据。正式 Electron 窗口补验也使用独立业务数据副本，结束后恢复到日用数据目录并确认 worker 就绪。候选包仍是 `0.8.0-native.25`，实际 `desktop` Profile 已加载，SHA-256 与封版一致。
+- 补数使用**可核对的固定样本更正**（spec 允许「补数或更正」），不是联网新增真实交易日；真实增量网络补数仍未执行。
+- 观察组统计在 `2026-09-01—2026-09-24` 为未知，原因是旧观察关系事件从升级时刻起才完整；这是历史缺口，不是本轮写入丢失。
+- 两端成果正文由真实模型生成，脚本核对戳、对象、实际区间、文件存在与写后校验，不核对模型措辞；模型偶发先探索或只调用 `prepare`，脚本会用同会话追问重新附引用并重试最多两次（验收容错，不是产品重试）。
+- 共存只覆盖加载、侧栏/面板与「移除一个不影响另一个」；dshmarket 的搜索、安装、更新、回滚未跑。备份恢复使用停机一致副本，没有模拟磁盘损坏或半写坏块。
+- 正式 Electron 窗口已在独立数据副本中核对右栏引用、固定监控结果、规则委派、观察组星标、冷启动、复盘留存与同期业务统计。独立主区个股详情提示在目标会话右栏显式附引用。 [正式窗口证据](../../../.local/acceptance/05/electron-window-closeout-20261127.json)
+- 旧 Research 库表/文件只保留未清理；长期资料的保留/归档条目已按全部导出物迁入默认工作区，后续可按需删减。
+
+
+## 复审修复
+
+导出按整份目录切换，换入失败恢复上一轮目录。组合验收在导入前确认实际数据目录，无法枚举进程时停止复制。工作区回读失败时使用写入前备份恢复，模型初始化失败时恢复本轮临时配置，浏览器启动纳入清理范围。重新启用后实际查询 Core，确认 worker 启动和退出。
+
+### 正式 Electron 窗口补验（2026-11-27）
+
+同一候选包用工单 05 桌面组合验收的业务库副本启动正式应用。原生草稿及引用、挂起、待裁决冲突跨应用冷启动恢复，按原命令裁决并显式继续。真实模型读回固定监控结果及规则委派回执。窗口验证组内星标、冷启动后读回复盘、同期业务统计和柱折图明细。冲突初始记录用合成夹具；行情与批次来自留存真实样本。验收通过进程环境切换数据目录，前后 Profile 补丁 SHA-256 相同。日用窗口已恢复到原会话、原数据目录及业务统计页。 [正式窗口证据](../../../.local/acceptance/05/electron-window-closeout-20261127.json)

@@ -9,18 +9,22 @@
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 
-/** 一次核对过程的报告器：同一个失败清单贯穿全部步骤。 */
+/** 一次核对过程的报告器：同一个失败清单贯穿全部步骤，并保留断言计数供证据收口。 */
 export function createReporter(label) {
   const failures = []
+  const stats = { passed: 0, failed: 0 }
   const ok = (message) => {
+    stats.passed += 1
     console.log(`   ✓ ${message}`)
   }
   const bad = (message) => {
+    stats.failed += 1
     failures.push(message)
     console.log(`   ✗ ${message}`)
   }
   return {
     failures,
+    stats,
     step(name) {
       console.log(`\n== ${name}`)
     },
@@ -95,7 +99,7 @@ export function assertInsideDev(devRoot, target, label) {
  * 读出候选进程的 pid 与完整命令行（CIM 查询，只读）。
  * 只收 node/python/桌面端这四类名字；归属判断仍由 `ownedProcesses()` 按命令行做。
  */
-export function listProcesses() {
+export function listProcesses({ strict = false } = {}) {
   const script =
     `Get-CimInstance Win32_Process -Filter "Name=$([char]39)node.exe$([char]39) OR Name=$([char]39)python.exe$([char]39) OR Name=$([char]39)pythonw.exe$([char]39) OR Name=$([char]39)DeepSeek Harness.exe$([char]39)" | ` +
     'Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress -Depth 3'
@@ -103,13 +107,17 @@ export function listProcesses() {
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
   })
-  if (result.status !== 0) return []
+  if (result.status !== 0) {
+    if (strict) throw new Error('无法枚举进程以确认数据目录处于停机状态')
+    return []
+  }
   const text = (result.stdout ?? '').trim()
   if (text === '') return []
   let parsed
   try {
     parsed = JSON.parse(text)
-  } catch {
+  } catch (error) {
+    if (strict) throw new Error('无法解析进程枚举结果', { cause: error })
     return []
   }
   const rows = Array.isArray(parsed) ? parsed : [parsed]

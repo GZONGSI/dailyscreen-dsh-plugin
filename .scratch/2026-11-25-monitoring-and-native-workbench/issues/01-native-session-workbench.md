@@ -4,7 +4,7 @@
 
 **Blocked by:** 无，可直接开工。
 
-**Status:** ready-for-human
+**Status:** done
 
 范围与既有行为见[后续开发 Spec](../spec.md) · [原生引用 ADR](../../../docs/adr/0002-native-page-object-reference.md) · [导航与回读 ADR](../../../docs/adr/0003-workbench-navigation-and-refresh.md)
 
@@ -14,7 +14,7 @@
 - [x] 在当前会话可从个股详情附上可见、可移除的原生页面对象引用。用户自行输入和发送。从独立主区可新建分析会话，继续旧会话可通过 DSH 列表选中目标会话后引用。记录 Web 与官方 Electron 上跨界面一步附引用的实测结果。（Web 已实测并与 ADR 结论一致；官方 Electron 的右栏入口、附引用与读回已由用户在正式窗口确认，见 Comments。）
 - [x] 同一会话可复用引用。切页、切会话、排队或重启后，发送的消息仍按原对象和条件读取。编辑正文保留引用，换引用通过取消并重新发送完成。多个不同引用进入同一步时，可通过已领取消息中的 `contextRef` 准确取回对应对象。（复用、切会话、多引用、队列编辑与宿主重启恢复均已实测，见 Comments。）
 - [x] 引用序列化失败时草稿可恢复。入队后只读绑定失败返回 `context-unavailable`，原生会话可继续。只读引用、写入委派和子会话授权均按实际输入及目标核验。
-- [ ] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。（部分完成：隔离 Web 已验证关联、挂起与冲突恢复及修复后的刷卡游标/回读/冲突定位；官方 Electron 重启后流程尚未复测，按测试方法「在各端核对」保留未勾选。）
+- [x] 从相关会话可挂起和继续，从实际业务操作可找回待裁决冲突。关闭工作台或冷启动后仍能恢复关联、挂起和冲突。协作总览作为按需诊断入口，工作台按业务状态回读。（隔离 Web 与官方 Electron 窗口均已核对，冲突恢复用合成待裁决记录，裁决和原回执走正式入口。）
 
 ## 实施步骤
 
@@ -63,6 +63,8 @@
 ### 2026-11-26 验收补全与三项增强（`0.8.0-native.6`）
 
 - **用户确认（正式 GUI）**。用户在当前官方 Electron 窗口刷新后确认：从会话右栏进入 DailyScreen 工作台的路径已确认；右栏「开始」页 →「更多工具」中的「DailyScreen 工作台」行可打开工作台（`0.8.0-native.5` 安装后）。原 Comments 第 1 条的入口疑问关闭；重启后的草稿/挂起流程仍未在 Electron 复测。
+
+- **正式 Electron 冷启动补验（2026-11-27，`0.8.0-native.25`）**。用进程环境指向工单 05 的独立数据库副本。在验收会话右栏附上中百集团 11 月 25 日的监控引用，保留草稿并挂起。应用、宿主、worker 全部退出后，以同一副本重启，原草稿、引用、会话身份、挂起时间和待裁决记录均可读回。提交恢复的草稿后，原生消息已绑定引用，执行等待超过一分钟直至显式继续。正式窗口按「人工优先」提交合成冲突，读回原请求的 `committed` 回执；继续后，真实模型以 `dailyscreen_monitor action=hit` 读取同一引用的 R3/R5 固定结果。独立主区个股详情也实测提示先到目标会话右栏附引用。 [正式窗口证据](../../../.local/acceptance/05/electron-window-closeout-20261127.json)
 - **队列编辑保留引用 / 取消换引用（隔离 Web，真实模型长轮次；`node scripts/isolated-host.mjs verify:restart`）**。首轮真实 turn 运行中从个股详情附引用（`dsref_108b597012a5`，`000001.SZ` 平安银行）并发送第二条消息进入原生队列（消息 `2f6bcea8-109a-4045-85e9-be527ddd5d82`，`source.rpcId=4156f659-465a-49c1-a388-cdc0be63cf86`）；排队正文已含同一 ref 标签且 Core 已按原生消息提前绑定（`binding-f9b51def7ee5`）。用真实键盘 `Input.insertText` 在 `textarea[aria-label="编辑排队消息"]` 追加文字并「保存排队消息」后，会话日志以同一 message id 的 spliced 替换记录正文仍含同一 ref；首个 turn 结束后该消息被领取为 `user/message`+`turn/start`（seq 23），绑定仍是同一 `binding_id`、`native_message_id` 与排队时一致，`source.rpcId` 保持不变，且该消息只有 1 条绑定。取消路径：第二条 turn 运行中排队第三条（`dsref_1bcd7fe53ecc`，消息 `ae9cf12d-d74b-43f0-be4f-3f9ca5341e8e`）→「删除排队消息」→ 队列 DOM 与日志记录消失（removed seq 31），第二条 turn 结束后该消息既无 `user/message` 也无后续 `turn/start`（`canceledClaimed=false`，删除后 0 个 turn）；随后重新附另一只证券的引用发送，新绑定 `binding-3d88f1cb6b82` 指向同一 refId `dsref_1bcd7fe53ecc`，对象由 `000001.SZ` 换为 `000002.SZ`。
 - **宿主重启草稿与引用恢复**。同一隔离 profile、固定端口 55093 两次启动（origin 完全一致；首次宿主 SIGTERM 退出、worker 消失、端口释放）。重启前在原生「新建会话」附引用形成草稿（不发送）：composer 含 chip，`localStorage` 键 `dsh.conversation.<sessionId>` 保存 refId `dsref_470675219368`；重启并刷新页面后重新打开同一会话（`session-16ca1f60-ecf8-4dd5-b257-f8544c3798aa`），chip 与记录仍在。发送后 Host 按原生消息 `00b58e3a-4baf-45ef-ad86-822c5f0387b0` 绑定**重启前同一 refId**（`binding-c1f5eb9f57e9`），`GET /collaboration/context?sessionId=&nativeMessageId=` 读回对象 `000001.SZ` 与条件 `source=candidate-list`，与重启前一致。
 - **冷启动挂起与冲突恢复**。重启前：交付链接会话（`session-9440a28c-9b6f-41b0-8d6c-58b90f1adc34`）→ `POST /collaboration/hold`（`native.held=true`）→ 挂起期间普通消息（`6e50a095-6628-458f-a675-96a8015a06c4`）进入 inbox 但 2.5s 内未被领取；用 `node:sqlite` 直插 1 条 `pending` 冲突（`conflict-synthetic-2026-11-26T02-44-55-388Z`，**synthetic**：未由真实在途 Agent 写入触发，`human_fingerprint` 留空由 Core 按原载荷重算）。重启后：overview 仍 held、冲突仍 pending；「运行与诊断 → 协作诊断」显示「已挂起」「待裁决冲突」、对象 `000002.SZ`、人工请求 `note.create · 人工新建笔记`，以及「引用未绑定 0 条」；`POST /collaboration/resume` 返回 `released`、`native.held=false`，挂起期间消息随后被原生领取（turn seq 47）。冲突收尾：`choose('human')` → `human-wins`，Core 真实重放 `note.create` 并产生真实回执（`note-99a8f052dc3c`，actor `web:restart-verify`），相关会话按冲突规则再次原生挂起；`commit` → `human-wins` 且按原 requestId 读回同一回执（`replayed`），overview 中该冲突不再待裁决。

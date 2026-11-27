@@ -4,7 +4,7 @@
 
 **Blocked by:** [01 原生会话与共用工作台](01-native-session-workbench.md)
 
-**Status:** ready-for-human
+**Status:** done
 
 范围与成果格式见[后续开发 Spec](../spec.md) · [成果文件与 Research 退役 ADR](../../../docs/adr/0006-workspace-outcomes-and-research-retirement.md)
 
@@ -71,3 +71,9 @@
 ### 2026-11-26 实际 Electron 窗口手动核对（`0.8.0-native.9`）
 
 用户在实际 Electron 窗口（官方 `DeepSeek Harness.exe`，desktop profile，已安装 `0.8.0-native.9`）对四个手动核对文件逐一操作：原生 `@` 引用 chip 均可点击/引用，Markdown、HTML、PDF、Word 均能在右侧栏打开阅读。核对码 `DS-ELECTRON-OPEN-2026-11-26`，文件为 `.local/acceptance/02/electron-window/` 下的同名四格式及 `confirmation.json`（含每个文件大小与 SHA-256）。至此工单 02 的 Electron 窗口打开验收补齐；剩余仅为受限 `workspace-write` 真实会话未复跑与 PDF CJK 字体依赖等已知限制。
+
+### 两端受限会话补验（2026-11-27）
+
+同一 `0.8.0-native.25` 在锁定 Web 和官方 Electron 内置宿主分别以 `workspace-write` 运行真实原生会话，各通过 138 项断言。四格式在工作区内写入并校验，工作区外的 Word 写入返回 `sandbox-denied` 且没有生成文件。Markdown/HTML/PDF 在浏览器打开，Word 提取 OOXML 正文，跨会话用原生 `@` 引用并读回 Markdown。实际 Electron 窗口打开四格式和 Word 图形界面沿用上文证据。运行后两端的临时成果、工作区和模型配置均已收尾。 [Web 证据](<../../../.local/acceptance/02/outcome-Web 成果-2026-11-27T12-57-49-634Z.json>) · [桌面内置宿主证据](<../../../.local/acceptance/02/outcome-桌面宿主成果-2026-11-27T13-00-46-726Z.json>)
+
+首次在数据盘继承 ACL 的独立工作区复现 DSH 的 Windows 沙箱准备错误 Win32 5，二进制助手未执行。仅对本轮新建隔离工作区为当前 Windows 账号授予宿主启动沙箱所需权限后，两端按 `workspace-write` 重跑通过。PDF 中文显示仍依赖打开环境中的字体。 [首次失败证据](<../../../.local/acceptance/02/outcome-Web 成果-2026-11-27T12-51-55-265Z.json>) · [DSH 同版本讨论](https://github.com/deepseek-ai/deepseek-harness/discussions/13864)

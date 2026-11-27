@@ -102,6 +102,23 @@ function absentMarkerOf(file: string): string {
   return `${file}.dailyscreen-absent`
 }
 
+test('模型配置写入后的失败会恢复原补丁与凭据', (t) => {
+  const fixture = makeFixture(t)
+  writeFileSync(fixture.credsPath, ISOLATED_CREDENTIALS)
+
+  assert.throws(() => modelConfig.seedModelConfig({
+    home: fixture.home,
+    profileDir: fixture.profileDir,
+    liveHome: fixture.liveHome,
+    ok: () => { throw new Error('模拟初始化失败') },
+  }), /模拟初始化失败/)
+
+  assert.equal(readFileSync(fixture.patchPath, 'utf8'), ORIGINAL_PATCH)
+  assert.equal(readFileSync(fixture.credsPath, 'utf8'), ISOLATED_CREDENTIALS)
+  assert.equal(existsSync(backupOf(fixture.patchPath)), false)
+  assert.equal(existsSync(backupOf(fixture.credsPath)), false)
+})
+
 test('空模板补丁以 [] 结束时 seed 生成可解析的条目列表，remove 按原文还原', (t) => {
   const fixture = makeFixture(t)
   const template = '# 模板补丁注释\n[]\n'
