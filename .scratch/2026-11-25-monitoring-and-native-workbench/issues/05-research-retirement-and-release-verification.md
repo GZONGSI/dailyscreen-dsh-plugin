@@ -42,7 +42,7 @@
 
 ### 旧 Research 退役与资料迁存
 
-- 实际盘点：3 个来源；0 个未完成发布；0 个未跟踪文件。导出产物在 `docs/research-retirement/`（6 份报告版本、1 个方法、3 个快照及原始 JSON）。导出脚本 `scripts/export-research.py` 只读 SQLite/JSON，不改旧库。
+- 实际盘点：3 个来源；0 个未完成发布；0 个未跟踪文件。导出产物在 `docs/research-retirement/`（6 份报告版本、1 个方法、3 个快照及原始 JSON）。导出脚本 `scripts/export-research.py` 只读 SQLite/JSON，不改旧库。导出文件已实际打开核对：`reports/artifact-c9540baf7db3-v2-…md` 的标题、来源库 `web-main`、成果/版本、固定输入 `snap-eedf46476ef6` 与实际区间与清单一致。
 - 迁移方法 `skills/dailyscreen-method-range-review/SKILL.md` 使用 `dailyscreen_read kind="market"` + `dailyscreen_outcome`，保留原方法来源摘要；旧 Research/Knowledge Skill 不再进入包。
 - 已删除旧工作台「成果」页、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core Research/Knowledge 装配、启动恢复与动态方法/知识注册。schema 14/15 旧表与 `artifacts/`、`snapshots/` 文件保留，供历史资料读取/导出；表与文件清理按独立决定处理。
 
@@ -80,7 +80,7 @@ Web 证据：`.local/acceptance/05/web/web-release-2026-11-27T04-29-16-793Z.json
 
 ### 验证与剩余限制
 
-- `pnpm run typecheck` 通过；`pnpm test` 279 项全通过；Python `unittest` 488 项全通过；`host:verify` 在 `data-05-final-native23d` 全通过。
+- `pnpm run typecheck` 通过；`pnpm test` 279 项全通过；Python `unittest` 488 项全通过；`host:verify` 在 `data-05-final-native24` 全通过。
 - 验收使用隔离 Web/桌面 Profile 和独立数据，未重启用户正在运行的 Electron 应用。候选包已装入用户实际 `desktop` Profile（`package.json` 与 `node_modules` 均为 `0.8.0-native.24`），运行中的进程需下次启动/重载后加载新包。
 - 两端成果正文由真实模型生成，脚本核对戳、对象、实际区间、文件存在与写后校验，不核对模型措辞；模型偶发先探索再保存，脚本用同会话追问补存一次（验收容错，不是产品重试）。
 - **补数**：固定真实行情已到 2026-11-25，`market.refresh` 为幂等刷新（`changed=false`，无新增 bar/seriesVersion 变化）；因此本次只证明刷新后复盘仍读回原 4 行，未证明“新增真实补数后”的固定结果。需要真实增量数据时再补一次对照。

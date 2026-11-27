@@ -37,6 +37,19 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def display_path(value: Path) -> str:
+    """清单里的路径尽量相对仓库或家目录，避免把本机绝对路径写进提交物。"""
+    try:
+        return str(value.resolve().relative_to(ROOT))
+    except ValueError:
+        pass
+    home = Path.home().resolve()
+    try:
+        return "~/" + str(value.resolve().relative_to(home))
+    except ValueError:
+        return str(value)
+
+
 def human_time(value: object) -> str:
     if not isinstance(value, str) or not value:
         return "—"
@@ -316,6 +329,20 @@ def main() -> int:
     if not args.source:
         parser.error("至少给一个 --source NAME=PATH")
 
+    resolved_sources: list[tuple[str, Path, Path]] = []
+    for spec in args.source:
+        if "=" not in spec:
+            parser.error(f"--source 需要 NAME=PATH，实际是 {spec!r}")
+        name, raw_path = spec.split("=", 1)
+        data_dir = Path(os.path.expanduser(raw_path))
+        if not data_dir.is_absolute():
+            data_dir = ROOT / data_dir
+        db_path = data_dir / "dailyscreen.sqlite3"
+        if not db_path.exists():
+            print(f"源数据缺少数据库：{db_path}", file=sys.stderr)
+            return 2
+        resolved_sources.append((name, data_dir, db_path))
+
     out = Path(args.out)
     if not out.is_absolute():
         out = ROOT / out
@@ -340,19 +367,12 @@ def main() -> int:
         "untrackedFiles": [],
     }
 
-    for spec in args.source:
-        if "=" not in spec:
-            parser.error(f"--source 需要 NAME=PATH，实际是 {spec!r}")
-        name, raw_path = spec.split("=", 1)
-        data_dir = Path(os.path.expanduser(raw_path))
-        if not data_dir.is_absolute():
-            data_dir = ROOT / data_dir
-        db_path = data_dir / "dailyscreen.sqlite3"
+    for name, data_dir, db_path in resolved_sources:
         tables = load_tables(db_path)
         source_entry: dict[str, Any] = {
             "name": name,
-            "dataDir": str(data_dir),
-            "dbPath": str(db_path),
+            "dataDir": display_path(data_dir),
+            "dbPath": display_path(db_path),
             "dbPresent": db_path.exists(),
             "tables": {key: len(value) for key, value in tables.items() if key != "__missing__"},
         }
@@ -529,7 +549,7 @@ def main() -> int:
         "",
         "## 处理约定",
         "",
-        "- 可复用方法已按同一份正文迁为随包 DSH Skill；本目录保留当时的完整正文、适用条件与来源。",
+        "- 可复用方法已按原文的适用条件与缺失口径改写成新工具链 Skill（`dailyscreen_read` + `dailyscreen_outcome`）；本目录保留当时的原始正文、适用条件与来源，旧正文中的 `dailyscreen_research` 调用只作历史对照。",
         "- 报告是普通知识文件，可用 DSH 会话或文件引用直接读取；原结构化 JSON 同时保留在 `raw/`。",
         "- 未删除或改写任何旧库表、旧报告文件、旧快照文件；迁移不再依赖旧运行时。",
         "",

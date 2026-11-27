@@ -122,7 +122,7 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 - 对象身份使用 `<chartId>:row:<行号>` 与显式 `chartId`/`claimId`；Lite 使用 `chart_index`/`statement_index`。两者都保证标题重复或行位置变化不影响解析。
 - 「交给会话」继续复用工单 05 的交付、输入固定依据与原生草稿；实际发送仍由用户完成，不新增第二套会话或草稿机制。
 
-## shared 知识/方法版本与采用（工单 07）
+## 共享知识/方法版本与采用（工单 07）
 
 > `0.8.0-native.23` 已退役 Research/Knowledge 运行时；本节的路径只记录首轮提取来源，对应包内实现与 Skill 已移除，方法与资料已迁移/导出（见 [`docs/research-retirement/`](research-retirement/README.md)）。
 
@@ -136,6 +136,8 @@ Lite 本机 `HEAD` 同为 `0251153802023fa067bf01bc3c151af2f7185571`；该工作
 | `frontend/src/features/agent/AgentPolicyFields.tsx` | `116203df0f9f6a38cfb6e8fbcd4e976325b7199aa85d0c73f46c21a276444b76` | 知识/方法条目的适用范围与注入策略交互参考 |
 
 历史提取位置（当前已随 Research 退役移除）：`python/src/dailyscreen_plugin/research/knowledge.py`、`python/src/dailyscreen_plugin/research/knowledge_models.py`、`src/host/knowledge-tools.ts`、`src/client/research-workspace.tsx`、`skills/dailyscreen-knowledge/SKILL.md`；旧方法正文曾由 Host 动态注册为 `dailyscreen-method-<name>` Skill。
+
+> 以下「保留/差异」记录的是首轮 Research 实现当时的取舍，0.8.0-native.24 已不再提供这些运行时能力；留作迁移与历史对照。
 
 ### 保留
 

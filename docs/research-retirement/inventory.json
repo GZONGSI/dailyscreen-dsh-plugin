@@ -1,11 +1,11 @@
 {
-  "exportedAt": "2026-11-27T02:10:03Z",
+  "exportedAt": "2026-11-27T04:52:35Z",
   "note": "Research 运行时已退役；本清单是一次性迁移导出的实际资料，不包含旧库表/文件的清理决定。",
   "sources": [
     {
       "name": "web-main",
-      "dataDir": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\dev-rework\\data-08-web-main",
-      "dbPath": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\dev-rework\\data-08-web-main\\dailyscreen.sqlite3",
+      "dataDir": ".local\\dev-rework\\data-08-web-main",
+      "dbPath": ".local\\dev-rework\\data-08-web-main\\dailyscreen.sqlite3",
       "dbPresent": true,
       "tables": {
         "research_snapshots": 1,
@@ -19,8 +19,8 @@
     },
     {
       "name": "acceptance06",
-      "dataDir": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\acceptance\\06\\window\\test-data",
-      "dbPath": "D:\\Program Files\\Dailyscreen\\dailyscreen-dsh-plugin\\.local\\acceptance\\06\\window\\test-data\\dailyscreen.sqlite3",
+      "dataDir": ".local\\acceptance\\06\\window\\test-data",
+      "dbPath": ".local\\acceptance\\06\\window\\test-data\\dailyscreen.sqlite3",
       "dbPresent": true,
       "tables": {
         "research_snapshots": 1,
@@ -31,8 +31,8 @@
     },
     {
       "name": "desktop-window",
-      "dataDir": "C:\\Users\\user\\.dsh\\dailyscreen-08-window\\data",
-      "dbPath": "C:\\Users\\user\\.dsh\\dailyscreen-08-window\\data\\dailyscreen.sqlite3",
+      "dataDir": "~/.dsh\\dailyscreen-08-window\\data",
+      "dbPath": "~/.dsh\\dailyscreen-08-window\\data\\dailyscreen.sqlite3",
       "dbPresent": true,
       "tables": {
         "research_snapshots": 1,

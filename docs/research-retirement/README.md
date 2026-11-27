@@ -1,12 +1,12 @@
 # 旧 Research 资料导存清单
 
-导出时间：2026-11-27T02:10:03Z。Research 运行时已退役；下面是本次实际盘点并导出的资料。旧库表与旧文件仍保留在原数据目录，清理由独立决定处理。
+导出时间：2026-11-27T04:52:35Z。Research 运行时已退役；下面是本次实际盘点并导出的资料。旧库表与旧文件仍保留在原数据目录，清理由独立决定处理。
 
 ## 资料来源
 
-- `web-main`：`D:\Program Files\Dailyscreen\dailyscreen-dsh-plugin\.local\dev-rework\data-08-web-main`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 2, "research_artifact_versions": 3, "research_knowledge": 1, "research_knowledge_versions": 1, "research_knowledge_adoptions": 1, "research_publishes": 0}
-- `acceptance06`：`D:\Program Files\Dailyscreen\dailyscreen-dsh-plugin\.local\acceptance\06\window\test-data`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 1, "research_artifact_versions": 1, "research_publishes": 0}
-- `desktop-window`：`C:\Users\user\.dsh\dailyscreen-08-window\data`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 1, "research_artifact_versions": 2, "research_knowledge": 0, "research_knowledge_versions": 0, "research_knowledge_adoptions": 0, "research_publishes": 0}
+- `web-main`：`.local\dev-rework\data-08-web-main`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 2, "research_artifact_versions": 3, "research_knowledge": 1, "research_knowledge_versions": 1, "research_knowledge_adoptions": 1, "research_publishes": 0}
+- `acceptance06`：`.local\acceptance\06\window\test-data`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 1, "research_artifact_versions": 1, "research_publishes": 0}
+- `desktop-window`：`~/.dsh\dailyscreen-08-window\data`；库存在；表计数 {"research_snapshots": 1, "research_artifacts": 1, "research_artifact_versions": 2, "research_knowledge": 0, "research_knowledge_versions": 0, "research_knowledge_adoptions": 0, "research_publishes": 0}
 
 ## 报告
 

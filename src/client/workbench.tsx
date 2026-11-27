@@ -2,7 +2,7 @@
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
  *
  * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
- * 可见、协作事实签名变化或各自业务发布签名变化时回读业务事实；页面内容（七个页签 +
+ * 可见、协作事实签名变化或各自业务发布签名变化时回读业务事实；页面内容（六个页签 +
  * 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。行情签名只回读候选/观察/监控，
  * 监控按 `monitoring.signal` 的发布签名单独回读。引用能力由 `ReferenceProvider` 提供：
  * 会话面带上当前会话与原生输入动作，主区没有会话。
@@ -152,7 +152,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   /**
    * 监控事实的回读信号：监控页签可见时按 `monitoring.signal` 的发布签名推进；
    * 可见性、协作回执与原生 turn 也会推进当前区域。Market 行情签名只用于候选/
-   * 观察/监控，不再冒充监控发布状态。
+   * 观察；监控按发布签名单独回读，不再冒充监控发布状态。
    */
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)

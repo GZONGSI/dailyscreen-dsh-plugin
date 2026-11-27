@@ -29,6 +29,7 @@ from test_collaboration_service import CollaborationTestBase  # noqa: E402
 REF_PATTERN = r"^dsref_[0-9a-f]{12}$"
 MAOTAI = {"kind": "security", "id": "600519.SH", "code": "600519", "name": "贵州茅台"}
 PINGAN = {"kind": "security", "id": "000001.SZ", "code": "000001", "name": "平安银行"}
+INVALID_REFERENCE_SOURCE = "artifact-followup"
 
 
 class ReferenceTestBase(CollaborationTestBase):
@@ -201,7 +202,7 @@ class ReferenceFixTest(ReferenceTestBase):
             "unsupported-object-kind": {**base, "object": {**MAOTAI, "kind": "chart"}},
             "unsupported-source": {
                 **base,
-                "conditions": {**bad_conditions, "source": "artifact-followup"},
+                "conditions": {**bad_conditions, "source": INVALID_REFERENCE_SOURCE},
             },
             "missing-object": {**base, "object": None},
             "blank-label": {**base, "label": "   "},
