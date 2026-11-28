@@ -608,6 +608,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     hasError: error !== null,
   })
   const showWeb = desktop === null
+  const showIntro = result === null && !reading && (showWeb || !connected)
+  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '10px 12px', gap: 8 }
   const showInstall = showWeb && (
     connection === 'missing'
     || (!hasConnectedOnce && !connected && (connection === 'idle' || connection === 'waiting' || connection === 'opening'))
@@ -616,19 +618,46 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const previewCodes = result === null ? [] : result.codes.slice(0, PREVIEW_CODES)
   const moreCodes = result !== null && result.codes.length > previewCodes.length
   const failure = error ?? (connection === 'failed' ? connectionMessage : null)
+  const statusLine = status === null ? null : (
+    <p className="ds-wencai-status" data-tone={status.tone} role="status">{status.text}</p>
+  )
+  const readControls = (
+    <>
+      <button
+        type="button"
+        data-wencai-read=""
+        data-wencai-primary={readPrimary ? '' : undefined}
+        style={button(readPrimary)}
+        disabled={!canRead}
+        onClick={() => void read()}
+      >
+        {reading ? '正在读取…' : '读取结果'}
+      </button>
+      {showWeb ? null : connected ? (
+        <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
+          重新检查连接
+        </button>
+      ) : canRetryGuest ? (
+        <button type="button" style={button(false)} disabled={busy} onClick={retryGuest}>
+          重新打开问财页面
+        </button>
+      ) : null}
+    </>
+  )
 
   return (
     <section
       className="ds-wencai-panel"
-      style={card}
+      style={panelStyle}
       aria-label="问财代码交接"
       data-wencai-workspace=""
+      data-wencai-mode={showWeb ? 'web' : 'desktop'}
       data-wencai-connection={connection}
       data-wencai-page-state={probe?.state ?? 'unknown'}
       data-wencai-declared-total={probe?.declaredTotal === null || probe?.declaredTotal === undefined ? '' : String(probe.declaredTotal)}
       data-wencai-query={probe?.query ?? ''}
     >
-      {result === null && !reading ? <p className="ds-wencai-intro">{INTRO}</p> : null}
+      {showIntro ? <p className="ds-wencai-intro">{INTRO}</p> : null}
 
       {showWeb ? (
         <form
@@ -665,49 +694,34 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         </form>
       ) : null}
 
-      {status === null ? null : (
-        <p className="ds-wencai-status" data-tone={status.tone} role="status">{status.text}</p>
+      {showWeb ? (
+        <>
+          {statusLine}
+          {showInstall ? (
+            <details className="ds-wencai-install" data-wencai-install="" open={connection === 'missing' || undefined}>
+              <summary>首次安装页面助手</summary>
+              <div className="ds-wencai-install-body">
+                <span style={note}>
+                  解压下载的 ZIP，在 Edge 或 Chrome 扩展管理页开启开发人员模式，加载解压后的文件夹；升级时先停用旧助手。
+                </span>
+                <div style={row}>
+                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadAssistant()}>
+                    下载页面助手（ZIP）
+                  </button>
+                </div>
+                {assistantError === null ? null : <span style={errorText}>{assistantError}</span>}
+                {notice === null ? null : <span style={note}>{notice}</span>}
+              </div>
+            </details>
+          ) : null}
+          <div className="ds-wencai-actions">{readControls}</div>
+        </>
+      ) : (
+        <div className="ds-wencai-toolbar" data-wencai-toolbar="">
+          {statusLine ?? <span style={{ flex: 1 }} />}
+          <div className="ds-wencai-actions">{readControls}</div>
+        </div>
       )}
-
-      {showInstall ? (
-        <details className="ds-wencai-install" data-wencai-install="" open={connection === 'missing' || undefined}>
-          <summary>首次安装页面助手</summary>
-          <div className="ds-wencai-install-body">
-            <span style={note}>
-              解压下载的 ZIP，在 Edge 或 Chrome 扩展管理页开启开发人员模式，加载解压后的文件夹；升级时先停用旧助手。
-            </span>
-            <div style={row}>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadAssistant()}>
-                下载页面助手（ZIP）
-              </button>
-            </div>
-            {assistantError === null ? null : <span style={errorText}>{assistantError}</span>}
-            {notice === null ? null : <span style={note}>{notice}</span>}
-          </div>
-        </details>
-      ) : null}
-
-      <div className="ds-wencai-actions">
-        <button
-          type="button"
-          data-wencai-read=""
-          data-wencai-primary={readPrimary ? '' : undefined}
-          style={button(readPrimary)}
-          disabled={!canRead}
-          onClick={() => void read()}
-        >
-          {reading ? '正在读取…' : '读取结果'}
-        </button>
-        {showWeb ? null : connected ? (
-          <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
-            重新检查连接
-          </button>
-        ) : canRetryGuest ? (
-          <button type="button" style={button(false)} disabled={busy} onClick={retryGuest}>
-            重新打开问财页面
-          </button>
-        ) : null}
-      </div>
 
       {result === null ? null : complete ? (
         <div

@@ -376,6 +376,18 @@
 }
 .dailyscreen-workbench .ds-wencai-status[data-tone='warn'] { color: var(--ds-warn); }
 .dailyscreen-workbench .ds-wencai-status[data-tone='error'] { color: var(--ds-error); }
+.dailyscreen-workbench .ds-wencai-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-wencai-toolbar .ds-wencai-status {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-wencai-toolbar .ds-wencai-actions { flex: 0 0 auto; }
 .dailyscreen-workbench .ds-wencai-result {
   display: flex;
   flex-direction: column;
@@ -384,6 +396,11 @@
   padding-top: 10px;
   border-top: 1px solid var(--ds-border);
 }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result {
+  padding-top: 6px;
+  gap: 6px;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes { padding-block: 5px; }
 .dailyscreen-workbench .ds-wencai-result-head {
   display: flex;
   flex-wrap: wrap;

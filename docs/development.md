@@ -9,8 +9,8 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.8.0-native.27`（问财页单面板、状态收敛与每阶段单一主操作，2026-11-28），94 文件，SHA-256 `71A0C92812CA7215A5991E47A3F216516D3132ABA435A7D7BA2144372AB5906D`。上一版 `0.8.0-native.25` 保留作回退。 |
-| 测试 | 280 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
+| 插件包 | `0.8.0-native.28`（问财页单面板、单一主操作与 Desktop 紧凑工具栏，2026-11-28），94 文件，SHA-256 `6F4783B25CAE4778525A72362C1BF1C7ADD16E2192E66352FFF03F7E12B73F77`。上一版 `0.8.0-native.25` 保留作回退。 |
+| 测试 | 281 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接和 380px 容器；`desktop:verify` 通过（宿主基线；问财 guest 新 UI 的官方窗口目视仍待补） |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
@@ -175,6 +175,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 - **读取完整性**：读取从第 1 页开始翻完当前结果的所有分页，结果必须满足「页面声明总数 == 去重代码数 == 实际读取页数覆盖」。不完整（总数缺失、页数不够、重复页、空页、跳登录、超时）时结果区只说明一次原因和重读下一步，隐藏交接、下载和代码预览；不把当前可见行或重新查询冒充完整结果。页面已显示零条时提示换问句并禁用读取；总数未知时仍尝试现有读取流程。
 - **两个去向**：`传入导入页` 调用 `import.draft.handoff`。空草稿在交接事务内直接预填，已有内容或本地编辑时由用户选择追加、替换或保留。只有明确提交草稿才发布候选。`下载 TXT` 使用公共 `fileActions.save` 输出同一集合，保留前导零。Web 发起浏览器下载，Desktop 使用原生保存对话框并显示实际路径或取消结果。交接结果未知时保留原 `requestId` 和代码集合；后续查询或切换页签不影响待核对请求。
 - **快照有效期**：切换页签后仍可使用上次读取结果；明确发起新查询、外部问句经重新检查确认变化、或 Desktop 嵌入页导航到另一个结果页时清除旧快照，避免把旧结果当成新查询的结果。连接等待、登录和失败提示不受旧快照影响。
+- **Desktop 紧凑面板**：连接成功后收起首屏用途说明，把状态和读取/重新检查收进同一行工具栏；面板内边距与结果间距收紧，结果仍按工单留在 guest 上方，代码预览默认折叠。Web 面板保留原有问句、安装说明和分行状态。
 - **接口**：`GET /dailyscreen/api/wencai/assistant` 返回包描述，`/assistant.zip` 提供通用包，`/assistant/extract.js` 提供 Desktop 注入源码。三者沿用现有会话认证。
 
 复审使用独立测试数据。Web 可用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 指定 `.local/dev-rework/` 内的数据目录；`wencai:verify` 的原始报告和截图写 `.local/tmp/wencai-verify/<runStamp>/`，工单只把最终通过的一轮复制到 `.local/acceptance/2026-11-28-workbench-ux/`，包含就绪、完整结果和缺少助手截图。真实 Web、官方桌面宿主与窗口验证分别记录在[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)与[工作台体验工单 01](../.scratch/2026-11-28-workbench-ux/issues/01-wencai-clean-ui.md)。
@@ -314,7 +315,7 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（当前 280 项）、`python -m unittest discover -s python/tests`（当前 488 项）通过。
+- `pnpm run typecheck`、`pnpm test`（当前 281 项）、`python -m unittest discover -s python/tests`（当前 488 项）通过。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。

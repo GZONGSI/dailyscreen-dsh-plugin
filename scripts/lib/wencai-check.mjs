@@ -359,6 +359,16 @@ async function openWorkbench(page, reporter, label) {
     `${label}：问财面板用一句话说明用途`)
 }
 
+/** 关掉 DSH 首次使用的欢迎层，避免它盖在受限宽度的问财面板上。 */
+async function dismissWelcome(page) {
+  await page.evaluate(`(() => {
+    const closer = [...document.querySelectorAll('button')].find((el) => (el.getAttribute('aria-label') ?? '') === '关闭');
+    if (closer !== undefined) closer.click();
+  })()`)
+  await page.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+  await new Promise((resolve) => setTimeout(resolve, 300))
+}
+
 /** 启动一个独立 headless 浏览器（可带页面助手扩展）。 */
 async function launchBrowser({ devRoot, extensionDir, label, reporter }) {
   const profileDir = mkdtempSync(path.join(devRoot, extensionDir === null ? 'wencai-browser-noext-' : 'wencai-browser-'))
@@ -764,6 +774,7 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label,
     assert(snapshot.text.includes('安装或更新助手后'), `${label}：未连接时给出具体的下一步`)
     assert(snapshot.readDisabled === true, `${label}：未连接时禁用读取`)
     await assertNoHorizontalOverflow(page, `${label}（未安装助手）`, reporter)
+    await dismissWelcome(page)
     const shot = await page.screenshot(path.join(evidenceDir, 'wencai-missing-assistant.png'))
     return { missing: true, installOpen: snapshot.install.open, screenshot: shot }
   } finally {

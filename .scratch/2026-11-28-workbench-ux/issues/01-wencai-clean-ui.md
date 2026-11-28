@@ -99,3 +99,11 @@ Web 切走时保留外部标签页，回来可重新连接；Desktop 切走时�
 
 - 已用 `plugin_manager install_bundle` 把 `.27` 装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.27`；安装后的 `dist/client.js` SHA-256 `F9A03B0C4413BBC2329278D2F8E32238277F784F2345687B3F534C778E0C9A18` 与候选包内文件一致。日用业务数据与配置未改。
 - **仍缺：官方 Electron 窗口目视。** 当前 Windows 会话处于锁屏/最小化状态（主窗口 rect 为 -32000，前台为“Windows 默认锁屏界面”），UI Automation 只读到会话正文，无法确认嵌入页位置、查询/登录入口、切页恢复、故障重开和真实窄栏。安装成功与 Web 回归不能替代该窗口验收；解锁并刷新后需补做。
+
+### 2026-11-28 面板压缩（`0.8.0-native.28`）
+
+- 用户指出 Desktop 嵌入页上方的状态/操作区占比过高。实现上改为：Desktop 连接成功后收起首屏用途说明；状态和「读取结果」/「重新检查连接」并进同一行工具栏；面板内边距收紧为 10/12px、间距 8px；结果仍保留在 guest 上方，只收紧间距与内边距，代码详情继续默认折叠。Web 面板保持原布局。
+- 新增 `tests/workbench-render.test.ts` 的 Desktop 结构断言（桌面桥存在时 `data-wencai-mode="desktop"`、工具栏包含读取按钮、初始仍显示用途说明）；`pnpm test` **281/281**。
+- 候选包 `0.8.0-native.28.tgz`，94 文件，SHA-256 `6F4783B25CAE4778525A72362C1BF1C7ADD16E2192E66352FFF03F7E12B73F77`；`wencai:verify` 使用新数据目录 `data-20261128-ux-compact2` 通过，最终轮 `.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/` 同时覆盖空草稿预填和已有草稿选择保留两条路径，候选始终 0。
+- 已把 `.28` 装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.28`；安装后的 `dist/client.js` SHA-256 `46F1EDDF91D1169A8C83B954ABEEDF0B6E3F3CD8E2CF6A1E66DE93A566801EB3` 与候选包内文件一致。
+- **仍缺**：官方 Electron 窗口中的紧凑工具栏目视和真实会话右栏挂载；当前 Windows 会话仍锁屏，UIA 只能点到 DailyScreen 入口，无法展开面板。解锁后刷新窗口即可加载 `.28`，需补看 guest 上方的实际高度、查询/登录、切页恢复和窄栏。

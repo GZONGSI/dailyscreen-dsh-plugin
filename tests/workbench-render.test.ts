@@ -149,16 +149,19 @@ function jsonResponse(body: unknown): Response {
 }
 
 /** 把客户端工作台打成 CJS，在 Node 里用假 React 求值。 */
-async function buildWorkbenchModule(react: unknown = reactStub): Promise<BuiltModule> {
+async function buildWorkbenchModule(
+  react: unknown = reactStub,
+  entries: string[] = [
+    "export { Workbench } from './src/client/workbench.tsx'",
+    "export { MonitoringWorkspace, HitRow } from './src/client/monitoring-workspace.tsx'",
+    "export { BusinessStats } from './src/client/business-stats.tsx'",
+    "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
+    "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
+  ],
+): Promise<BuiltModule> {
   const result = await build({
     stdin: {
-      contents: [
-        "export { Workbench } from './src/client/workbench.tsx'",
-        "export { MonitoringWorkspace, HitRow } from './src/client/monitoring-workspace.tsx'",
-        "export { BusinessStats } from './src/client/business-stats.tsx'",
-        "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
-        "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
-      ].join('\n'),
+      contents: entries.join('\n'),
       resolveDir: repoRoot,
       loader: 'ts',
     },
@@ -1091,5 +1094,42 @@ test('监控页把业务统计与周期复盘接在同一页，统计可返回�
     assert.match(text, /周期复盘/, '返回后停在周期复盘区域')
   } finally {
     fetchStub.restore()
+  }
+})
+
+test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async () => {
+  const host = globalThis as { window?: unknown }
+  host.window = {
+    dshDesktop: {
+      protocolVersion: 1,
+      browser: { acquire: () => undefined, release: () => undefined },
+    },
+  }
+  try {
+    const workspace = await buildWorkbenchModule(reactStub, [
+      "export { WencaiWorkspace } from './src/client/wencai-workspace.tsx'",
+    ]) as unknown as { WencaiWorkspace: (props: Record<string, unknown>) => unknown }
+    const tree = workspace.WencaiWorkspace({
+      active: true,
+      onGoImport: () => undefined,
+      canPrefillDraft: () => false,
+    })
+    const elements = collectElements(tree)
+    const root = elements.find((element) => element.props !== null && 'data-wencai-workspace' in element.props)
+    assert.ok(root !== undefined, '问财面板应渲染')
+    assert.equal(root.props?.['data-wencai-mode'], 'desktop', '有桌面桥时走 Desktop 分支')
+    assert.equal((root.props?.style as React.CSSProperties | undefined)?.padding, '10px 12px', '桌面面板收紧内边距')
+    const toolbar = elements.find((element) => element.props !== null && 'data-wencai-toolbar' in element.props)
+    assert.ok(toolbar !== undefined, '桌面分支应把状态与读取操作放在同一行')
+    assert.ok(
+      collectElements(toolbar).some((element) => element.props !== null && 'data-wencai-read' in element.props),
+      '读取按钮在工具栏内',
+    )
+    assert.ok(
+      elements.some((element) => element.props?.className === 'ds-wencai-intro'),
+      '未连接时仍保留用途说明',
+    )
+  } finally {
+    delete host.window
   }
 })
