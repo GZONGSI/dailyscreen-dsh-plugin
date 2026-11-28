@@ -56,6 +56,9 @@ const PREVIEW_CODES = 24
 /** 首屏唯一一句用途说明。 */
 const INTRO = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
 
+/** 状态行末尾的免费选股提示；由用户确认的固定文案。 */
+const FREE_PICKS = '50次免费选股'
+
 type StatusTone = 'muted' | 'warn' | 'error'
 
 interface StatusLine {
@@ -609,13 +612,13 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   })
   const showWeb = desktop === null
   const showIntro = result === null && !reading && (showWeb || !connected)
-  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '6px 8px', gap: 4, borderRadius: 12 }
+  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '8px 10px', gap: 6, borderRadius: 12 }
   const actionButton = (primary: boolean): React.CSSProperties => (
     showWeb
       ? button(primary)
-      : { ...button(primary), fontSize: 10, padding: '2px 7px', minHeight: 22, borderRadius: 7 }
+      : { ...button(primary), fontSize: 14, padding: '4px 10px', minHeight: 30, borderRadius: 8 }
   )
-  const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: 10 }
+  const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: 12 }
   const showInstall = showWeb && (
     connection === 'missing'
     || (!hasConnectedOnce && !connected && (connection === 'idle' || connection === 'waiting' || connection === 'opening'))
@@ -625,7 +628,9 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const moreCodes = result !== null && result.codes.length > previewCodes.length
   const failure = error ?? (connection === 'failed' ? connectionMessage : null)
   const statusLine = status === null ? null : (
-    <p className="ds-wencai-status" data-tone={status.tone} role="status">{status.text}</p>
+    <p className="ds-wencai-status" data-tone={status.tone} role="status">
+      {status.text}<span className="ds-wencai-free"> · {FREE_PICKS}</span>
+    </p>
   )
   const readControls = (
     <>

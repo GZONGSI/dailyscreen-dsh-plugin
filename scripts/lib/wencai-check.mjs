@@ -848,6 +848,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       () => approveWorkbench(cdp, extensionDir, origin, reporter, label))
     const ready = await assertCleanPanel(workbench, `${label}（就绪）`, reporter)
     assert(ready?.text.includes(`页面共 ${singleDeclared} 只`), `${label}：就绪时显示可读数量`)
+    assert(ready?.text.includes('50次免费选股'), `${label}：状态行显示 50 次免费选股`)
     assert(ready?.installCount === 0, `${label}：首次成功连接后收起安装入口`)
     assert(ready?.readDisabled === false, `${label}：结果页启用读取`)
     assert(ready?.buttons.includes('打开问财结果页'), `${label}：已连接时提供新问句入口`)

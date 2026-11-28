@@ -108,3 +108,11 @@ Web 切走时保留外部标签页，回来可重新连接；Desktop 切走时�
 - 已把最终 `.28` 重新装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.28`；安装后的 `dist/client.js` SHA-256 `1517CAA26075BE8C569891E2FA27C9AD55D292D2CB66B0DCBAC6FA214632FE1C` 与候选包内文件一致。
 - **官方窗口布局已确认**：应用重启并重新打开 DailyScreen 后加载最终 `.28`；UIA 读到状态行在 y=179、读取/重新检查按钮同在 y=173 一行，截图确认 guest 从工具栏下方铺到窗口底部，固定 620px 以下的空白消失。证据：`.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/official-window-wencai-28.png`。
 - **仍缺**：真实问财查询/登录与结果读取、切页恢复、guest 故障重开和真实会话右栏窄布局；这些没有用真实问财数据复验。
+
+### 2026-11-28 字号与免费提示（`0.8.0-native.29`）
+
+- 按后续反馈把 Desktop 工具栏/按钮字号调回 14px，结果摘要 15px；面板内边距 8/10px、间距 6px，保持 guest 全高。状态行末尾固定追加「50次免费选股」，与状态文案同一行。
+- Web 回归新增断言「状态行显示 50 次免费选股」；`pnpm test` **281/281**。
+- 候选包 `0.8.0-native.29.tgz`，94 文件，SHA-256 `921E3C34786E5126469ABF570176AFD73C9C22CC27A4DB90A7E25790364DDBB1`；最终 Web 轮 `.local/acceptance/2026-11-28-workbench-ux/2026-11-28T06-52-11-267Z/` 通过，单页/多页/零结果/不完整/登录/草稿/待核对仍全部通过。
+- 已把 `.29` 装入 `desktop` Profile 并重启官方窗口；UIA 读到状态文字与「50次免费选股」同处一行（y=399），按钮同为 14px 级别的 y=391，截图确认 guest 铺到底部。证据：同目录 `official-window-wencai-29.png`。安装后客户端 SHA-256 `DA84A66B5B4366B2B5C85146E7FF8D0A5BD0AF0AE05258DA37BC50AA1C661CC8`。
+- **仍缺**：真实问财查询/登录、切页恢复、guest 故障重开和真实会话右栏窄布局。

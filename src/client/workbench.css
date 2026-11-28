@@ -374,6 +374,7 @@
   color: var(--ds-muted);
   overflow-wrap: anywhere;
 }
+.dailyscreen-workbench .ds-wencai-free { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-wencai-status[data-tone='warn'] { color: var(--ds-warn); }
 .dailyscreen-workbench .ds-wencai-status[data-tone='error'] { color: var(--ds-error); }
 .dailyscreen-workbench .ds-wencai-toolbar {
@@ -389,15 +390,15 @@
 }
 .dailyscreen-workbench .ds-wencai-toolbar .ds-wencai-actions { flex: 0 0 auto; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-intro {
-  font-size: 10px;
-  line-height: 1.25;
+  font-size: 14px;
+  line-height: 1.4;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-status {
-  font-size: 10px;
-  line-height: 1.25;
+  font-size: 14px;
+  line-height: 1.4;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-toolbar,
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-actions { gap: 4px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-actions { gap: 6px; }
 .dailyscreen-workbench .ds-wencai-result {
   display: flex;
   flex-direction: column;
@@ -407,27 +408,27 @@
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result {
-  padding-top: 4px;
-  gap: 4px;
+  padding-top: 6px;
+  gap: 6px;
 }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 4px; }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 4px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 6px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 6px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary strong,
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 13px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 15px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes {
-  padding: 3px 6px;
-  font-size: 10px;
+  padding: 5px 8px;
+  font-size: 12px;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-code-list {
-  gap: 2px 8px;
-  padding-top: 4px;
-  font-size: 10px;
+  gap: 4px 8px;
+  padding-top: 6px;
+  font-size: 12px;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending {
-  padding: 4px 6px;
-  gap: 4px;
+  padding: 6px 8px;
+  gap: 6px;
 }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: 10px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: 12px; }
 /* Desktop：嵌入页占满面板剩余高度，避免全屏时在固定 620px 之后留下大块空白。 */
 .dailyscreen-workbench .ds-page[data-ds-page='wencai'] .ds-page-content {
   display: flex;
