@@ -202,6 +202,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const [pendingHandoff, setPendingHandoff] = React.useState<HandoffOperation | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [hasConnectedOnce, setHasConnectedOnce] = React.useState(false)
+  /** 临时固定只保留当前插件实例内的 guest；关闭插件/应用仍会释放。 */
+  const [pinned, setPinned] = React.useState(false)
 
   /** 清掉上一次读取快照及其附带的提示；不碰待核对的交接身份。 */
   const clearResult = React.useCallback((): void => {
@@ -264,10 +266,11 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     [],
   )
 
-  // Desktop guest：页签可见时挂载，切走立即释放；再回来自动重新 acquire 并加载上次有效地址。
+  // Desktop guest：默认页签可见时挂载，切走立即释放；临时固定后只要工作台还在就保留。
+  const keepGuest = desktop !== null && (props.active || pinned)
   React.useEffect(() => {
     if (desktop === null) return undefined
-    if (!props.active) {
+    if (!keepGuest) {
       const guest = guestRef.current
       guestRef.current = null
       if (guest !== null) {
@@ -333,7 +336,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       void guest.release()
       if (guestRef.current === guest) guestRef.current = null
     }
-  }, [desktop, props.active, guestRemount])
+  }, [desktop, keepGuest, guestRemount])
 
   // Web：切走时释放连接和监听（保留问财标签页），并清掉当前页面探测状态。
   React.useEffect(() => {
@@ -644,6 +647,18 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       >
         {reading ? '正在读取…' : '读取结果'}
       </button>
+      {showWeb ? null : (
+        <button
+          type="button"
+          data-wencai-pin=""
+          aria-pressed={pinned}
+          style={actionButton(false)}
+          title="本次工作台打开期间保留嵌入页；切换页签不重新加载"
+          onClick={() => setPinned((value) => !value)}
+        >
+          {pinned ? '取消固定' : '临时固定'}
+        </button>
+      )}
       {showWeb ? null : connected ? (
         <button type="button" style={actionButton(false)} disabled={busy || reading} onClick={() => void recheck()}>
           重新检查连接
@@ -663,6 +678,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       aria-label="问财代码交接"
       data-wencai-workspace=""
       data-wencai-mode={showWeb ? 'web' : 'desktop'}
+      data-wencai-pinned={pinned ? 'true' : 'false'}
       data-wencai-connection={connection}
       data-wencai-page-state={probe?.state ?? 'unknown'}
       data-wencai-declared-total={probe?.declaredTotal === null || probe?.declaredTotal === undefined ? '' : String(probe.declaredTotal)}
