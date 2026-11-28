@@ -432,7 +432,11 @@ const commands = {
       require(ready, '插件路由在 120s 内就绪')
       const status = await requestJson(origin, STATUS, undefined, cookie)
       require(path.resolve(status.body?.isolation?.dataDir ?? '') === dataDir, '实际插件数据目录与本轮测试目录一致')
-      step(`Web 端问财交接：用本地夹具核对连接、分页、草稿与 TXT（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
+      step(`Web 端问财交接：用本地夹具核对连接、分页、草稿、TXT 与状态恢复（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
+      const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+      // 例行回归写到 tmp；工单只把最终通过的一轮复制到 .local/acceptance。
+      const runDir = path.join(root, '.local', 'tmp', 'wencai-verify', runStamp)
+      mkdirSync(runDir, { recursive: true })
       facts = await verifyWencaiWeb({
         origin,
         token,
@@ -440,16 +444,14 @@ const commands = {
         label: 'Web 问财',
         reporter,
         devRoot,
+        evidenceDir: runDir,
       })
-      const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
-      const acceptanceDir = path.join(root, '.local', 'acceptance', '04', runStamp)
-      mkdirSync(acceptanceDir, { recursive: true })
       writeFileSync(
-        path.join(acceptanceDir, 'wencai-web-report.json'),
+        path.join(runDir, 'wencai-web-report.json'),
         `${JSON.stringify({ at: new Date().toISOString(), queries: { single: SINGLE_QUERY, multi: MULTI_QUERY }, facts }, null, 2)}\n`,
         'utf8',
       )
-      ok(`Web 问财核对结果已写入 ${path.join(acceptanceDir, 'wencai-web-report.json')}`)
+      ok(`Web 问财核对结果已写入 ${path.join(runDir, 'wencai-web-report.json')}`)
     } finally {
       step('停止隔离宿主并核对收尾')
       await stopSession(session)

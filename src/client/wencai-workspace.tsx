@@ -1,10 +1,13 @@
 /**
  * 问财工作区：把当前条件选股结果里的完整股票代码交给导入草稿，或下载同一集合的 TXT。
  *
- * 两种页面承载在这里汇合，界面只认同一份“已读取结果”：
+ * 两种页面承载在这里汇合，界面只认同一份“当前可读的页面状态”和“上一次读取结果”：
  * - Web：在新窗口打开问财结果页，靠用户安装的页面助手接收代码（跨域页面父窗口读不到 DOM）；
  * - Desktop：使用插件自有租约的受管 webview，页面由宿主批准，插件通过 executeJavaScript
  *   读取同一份结果；切换页签或停用时释放 guest、连接和监听。
+ *
+ * 面板只保留用户任务：打开/连接、读取、结果与两个去向。平台、地址、guest 次数和
+ * 完整性明细不再显示在界面上，验收需要的状态通过 `data-wencai-*` 暴露。
  *
  * 这里不发布候选：代码只登记为一次待处理交接，草稿里的「追加 / 替换 / 保留当前编辑」
  * 仍由用户决定，只有明确提交草稿才走既有导入流程。
@@ -15,6 +18,7 @@ import * as React from 'react'
 
 import {
   buildWencaiReadUrl,
+  isWencaiOrigin,
   isWencaiReadComplete,
   type WencaiAssistantDescriptor,
   type WencaiConnectionState,
@@ -25,7 +29,7 @@ import {
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { rejected } from './commands.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack } from './theme.ts'
+import { badge, button, card, color, errorText, mono, note, row } from './theme.ts'
 import { WebWencaiCarrier } from './wencai-assistant.ts'
 import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
 import {
@@ -49,44 +53,116 @@ export interface WencaiWorkspaceProps {
 /** 读取结果预览的代码数。 */
 const PREVIEW_CODES = 24
 
-/** 连接状态的徽标与文案。 */
-function connectionTone(state: WencaiConnectionState): 'ok' | 'warn' | 'error' | 'idle' {
-  if (state === 'connected' || state === 'done') return 'ok'
-  if (state === 'missing' || state === 'failed') return 'error'
-  if (state === 'waiting' || state === 'approval' || state === 'opening' || state === 'reading') return 'warn'
-  return 'idle'
+/** 首屏唯一一句用途说明。 */
+const INTRO = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
+
+type StatusTone = 'muted' | 'warn' | 'error'
+
+interface StatusLine {
+  text: string
+  tone: StatusTone
 }
 
-function connectionLabel(state: WencaiConnectionState, web: boolean): string {
-  switch (state) {
-    case 'connected': return web ? '页面助手已连接' : '受管页面已就绪'
-    case 'waiting': return '等待连接'
-    case 'opening': return '正在打开'
-    case 'approval': return '等待确认连接'
-    case 'missing': return '没有检测到页面助手'
-    case 'reading': return '正在读取'
-    case 'done': return '读取完成'
-    case 'failed': return '读取失败'
-    case 'unavailable': return '当前环境不支持'
-    default: return '未连接'
+/** 把状态、进度和结果收拢成面板上的一行提示；同一事件只解释一次。 */
+function wencaiStatus(input: {
+  desktop: boolean
+  connection: WencaiConnectionState
+  connectionMessage: string | null
+  probe: WencaiPageProbe | null
+  guestPhase: DesktopWencaiGuestState['phase']
+  reading: boolean
+  progress: WencaiReadProgress | null
+  hasResult: boolean
+  hasError: boolean
+}): StatusLine | null {
+  if (input.reading) {
+    return { text: input.progress === null ? '正在读取…' : progressLine(input.progress), tone: 'muted' }
+  }
+  if (input.hasError && !input.hasResult) return null
+  if (input.connection === 'unavailable') return { text: '当前浏览器环境不支持打开问财窗口。', tone: 'error' }
+  if (input.connection === 'failed') return null
+  if (input.connection === 'missing') {
+    return { text: input.connectionMessage ?? '没有检测到页面助手。', tone: 'warn' }
+  }
+  if (input.connection === 'approval') {
+    return { text: input.connectionMessage ?? '请在问财标签页的扩展菜单里确认连接。', tone: 'muted' }
+  }
+  if (input.connection === 'waiting' || input.connection === 'opening') {
+    return {
+      text: input.desktop ? '正在打开问财页面…' : input.connectionMessage ?? '正在连接问财页面…',
+      tone: 'muted',
+    }
+  }
+  if (input.connection !== 'connected' && input.connection !== 'done') return null
+  if (input.desktop
+    && (input.guestPhase === 'idle' || input.guestPhase === 'acquiring'
+      || input.guestPhase === 'loading' || input.guestPhase === 'released')) {
+    return { text: '正在打开问财页面…', tone: 'muted' }
+  }
+  const probe = input.probe
+  if (probe === null) {
+    if (input.hasResult) return null
+    return { text: '正在检查问财页面…', tone: 'muted' }
+  }
+  if (probe.state === 'login') {
+    return {
+      text: input.desktop
+        ? '问财需要登录：请先在下方问财页面登录，再点「重新检查连接」。'
+        : '问财需要登录：请先在问财页面登录，再点「重新检查连接」。',
+      tone: 'muted',
+    }
+  }
+  if (input.hasResult) return null
+  if (probe.declaredTotal === 0) {
+    return { text: '页面没有股票代码，换一个问句再试。', tone: 'warn' }
+  }
+  if (probe.state === 'results') {
+    return {
+      text: probe.declaredTotal === null
+        ? '已到问财结果页，可以读取。'
+        : `页面共 ${probe.declaredTotal} 只，可以读取。`,
+      tone: 'muted',
+    }
+  }
+  if (probe.state === 'loading') return { text: '问财页面正在加载…', tone: 'muted' }
+  return {
+    text: input.desktop ? '请先在下方问财页面完成条件选股。' : '请先在问财页面完成条件选股。',
+    tone: 'muted',
   }
 }
 
-function probeLabel(probe: WencaiPageProbe | null): string {
-  if (probe === null) return '页面状态未知'
-  if (probe.state === 'login') return '问财要求登录'
-  if (probe.state === 'results') return probe.declaredTotal === null ? '结果页（总数未知）' : `结果页 · 声明 ${probe.declaredTotal} 只`
-  if (probe.state === 'loading') return '页面正在加载'
-  return '还不是结果页'
-}
-
+/** 读取进度；保留“第 x / y 页”供验收脚本识别。 */
 function progressLine(progress: WencaiReadProgress): string {
   if (progress.phase === 'starting') return '准备读取当前结果…'
   if (progress.phase === 'restoring') return `正在回到第一页…已读 ${progress.codes} 个`
   if (progress.phase === 'verifying') return `正在核对完整性…已读 ${progress.codes} 个`
   if (progress.phase === 'failed') return progress.message ?? '读取失败'
-  const pages = progress.totalPages === null ? `第 ${progress.page} 页` : `第 ${progress.page} / ${progress.totalPages} 页`
-  return `读取中：${pages} · 已读 ${progress.codes} 个${progress.message === null ? '' : ` · ${progress.message}`}`
+  const pages = progress.totalPages === null
+    ? `第 ${progress.page} 页`
+    : `第 ${progress.page} / ${progress.totalPages} 页`
+  return `正在读取：${pages} · 已读 ${progress.codes} 个${progress.message === null ? '' : ` · ${progress.message}`}`
+}
+
+/** 只接受问财来源的页面地址；`about:blank` 等占位地址不会覆盖已保存的地址。 */
+function wencaiPageUrl(url: string | null): string | null {
+  if (url === null) return null
+  try {
+    const parsed = new URL(url)
+    return isWencaiOrigin(parsed.origin) ? url : null
+  } catch {
+    return null
+  }
+}
+
+/** 问财结果页地址；用于判断 Desktop 是否明确换了一个查询/结果页。 */
+function isWencaiResultUrl(url: string | null): boolean {
+  if (url === null) return false
+  try {
+    const parsed = new URL(url)
+    return isWencaiOrigin(parsed.origin) && parsed.pathname.includes('/screener/result')
+  } catch {
+    return false
+  }
 }
 
 /** 问财工作区。 */
@@ -98,13 +174,18 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const webRef = React.useRef<WebWencaiCarrier | null>(null)
   const queryRef = React.useRef('')
   const lastUrlRef = React.useRef<string | null>(null)
+  const readPageRef = React.useRef<string | null>(null)
+  const readProbeRef = React.useRef<WencaiPageProbe | null>(null)
+  const probeAttempts = React.useRef(0)
+  const probing = React.useRef(false)
 
   const [query, setQuery] = React.useState('')
-  const [connection, setConnection] = React.useState<WencaiConnectionState>(desktop ? 'idle' : 'idle')
+  const [connection, setConnection] = React.useState<WencaiConnectionState>('idle')
   const [connectionMessage, setConnectionMessage] = React.useState<string | null>(null)
   const [probe, setProbe] = React.useState<WencaiPageProbe | null>(null)
   const [guestState, setGuestState] = React.useState<DesktopWencaiGuestState>({ phase: 'idle', message: null, url: null, title: null })
   const [guestGeneration, setGuestGeneration] = React.useState(0)
+  const [guestRemount, setGuestRemount] = React.useState(0)
   const [progress, setProgress] = React.useState<WencaiReadProgress | null>(null)
   const [result, setResult] = React.useState<WencaiReadResult | null>(null)
   const [reading, setReading] = React.useState(false)
@@ -113,11 +194,22 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const [assistant, setAssistant] = React.useState<WencaiAssistantDescriptor | null>(null)
   const [assistantError, setAssistantError] = React.useState<string | null>(null)
   const [fileNotice, setFileNotice] = React.useState<string | null>(null)
+  const [fileError, setFileError] = React.useState<string | null>(null)
   const [handoffNotice, setHandoffNotice] = React.useState<string | null>(null)
   const [pendingHandoff, setPendingHandoff] = React.useState<HandoffOperation | null>(null)
   const [busy, setBusy] = React.useState(false)
-  const probeAttempts = React.useRef(0)
-  const probing = React.useRef(false)
+  const [hasConnectedOnce, setHasConnectedOnce] = React.useState(false)
+
+  /** 清掉上一次读取快照及其附带的提示；不碰待核对的交接身份。 */
+  const clearResult = React.useCallback((): void => {
+    setResult(null)
+    setHandoffNotice(null)
+    setFileNotice(null)
+    setFileError(null)
+    setError(null)
+    readPageRef.current = null
+    readProbeRef.current = null
+  }, [])
 
   React.useEffect(() => {
     alive.current = true
@@ -153,6 +245,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         if (!alive.current) return
         setConnection(state)
         setConnectionMessage(message)
+        if (state === 'connected' || state === 'done') setHasConnectedOnce(true)
       },
       onProbe: (next) => {
         if (alive.current) setProbe(next)
@@ -168,7 +261,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     [],
   )
 
-  // Desktop guest：页签可见时挂载，切走立即释放；再回来自动重新 acquire 并加载上次地址。
+  // Desktop guest：页签可见时挂载，切走立即释放；再回来自动重新 acquire 并加载上次有效地址。
   React.useEffect(() => {
     if (desktop === null) return undefined
     if (!props.active) {
@@ -178,30 +271,36 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         void guest.release()
         if (alive.current) {
           setGuestState({ phase: 'released', message: null, url: null, title: null })
+          setProbe(null)
+          setConnection('idle')
+          setConnectionMessage(null)
         }
       }
       return undefined
     }
     let cancelled = false
+    let mounted: DesktopWencaiGuest | undefined
     const guest = new DesktopWencaiGuest({
       bridge: desktop.bridge,
       loadExtractSource: api.fetchWencaiExtractSource,
       onState: (state) => {
-        if (alive.current) {
-          setGuestState(state)
-          if (state.phase === 'failed') {
-            setConnection('failed')
-            setConnectionMessage(state.message)
-          } else if (state.phase === 'ready') {
-            setConnection('connected')
-            setConnectionMessage('受管页面已就绪。')
-          } else if (state.phase === 'acquiring' || state.phase === 'loading') {
-            setConnection('opening')
-            setConnectionMessage(state.message)
-          }
+        if (!alive.current || guestRef.current !== mounted) return
+        const url = wencaiPageUrl(state.url)
+        if (url !== null) lastUrlRef.current = url
+        setGuestState(state)
+        if (state.phase === 'failed') {
+          setConnection('failed')
+          setConnectionMessage(state.message)
+        } else if (state.phase === 'ready') {
+          setConnection('connected')
+          setConnectionMessage(null)
+        } else if (state.phase === 'acquiring' || state.phase === 'loading') {
+          setConnection('opening')
+          setConnectionMessage(null)
         }
       },
     })
+    mounted = guest
     guestRef.current = guest
     void (async () => {
       if (hostRef.current === null) return
@@ -212,16 +311,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       }
       const url = lastUrlRef.current ?? buildWencaiReadUrl(queryRef.current)
       await guest.load(url)
-      if (alive.current) setGuestGeneration((value) => value + 1)
-      const next = await guest.probe()
-      if (alive.current && !cancelled) {
-        setProbe(next)
-        setConnection('connected')
-        setConnectionMessage(next?.state === 'login'
-          ? '请在下方受管页面完成问财登录；登录后点「重新检查」。'
-          : next?.state === 'results'
-            ? '受管页面已就绪，可以读取当前结果。'
-            : '受管页面已打开；请在页面里进入条件选股结果页。')
+      if (alive.current && !cancelled && guestRef.current === guest) {
+        setGuestGeneration((value) => value + 1)
+        const next = await guest.probe()
+        if (alive.current && !cancelled && guestRef.current === guest) {
+          setProbe(next)
+          setConnection('connected')
+          setConnectionMessage(null)
+        }
       }
     })().catch((cause) => {
       if (!alive.current || cancelled) return
@@ -233,12 +330,15 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       void guest.release()
       if (guestRef.current === guest) guestRef.current = null
     }
-  }, [desktop, props.active])
+  }, [desktop, props.active, guestRemount])
 
-  // Web：切走时释放连接和监听（保留问财标签页）。
+  // Web：切走时释放连接和监听（保留问财标签页），并清掉当前页面探测状态。
   React.useEffect(() => {
     if (desktop !== null) return
-    if (!props.active) void webRef.current?.release()
+    if (!props.active) {
+      void webRef.current?.release()
+      setProbe(null)
+    }
   }, [desktop, props.active])
 
   /**
@@ -275,36 +375,38 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     return () => clearTimeout(timer)
   }, [props.active, probe, connection, desktop, silentProbe])
 
+  // Web：用户在外部问财标签页换了问句后，点「重新检查连接」确认到新问句时清掉旧快照。
+  React.useEffect(() => {
+    if (desktop !== null || result === null) return
+    if (probe === null || probe === readProbeRef.current) return
+    if (probe.state !== 'results' || probe.query === null || result.query === null) return
+    if (probe.query !== result.query) clearResult()
+  }, [desktop, probe, result, clearResult])
+
+  // Desktop：嵌入页明确导航到另一个结果页后，旧快照不再代表当前页面。
+  React.useEffect(() => {
+    if (desktop === null || result === null) return
+    const current = wencaiPageUrl(guestState.url)
+    if (!isWencaiResultUrl(current)) return
+    if (readPageRef.current === null) return
+    if (current !== readPageRef.current) clearResult()
+  }, [desktop, guestState.url, result, clearResult])
+
   const openPage = async (): Promise<void> => {
-    if (busy || reading) return
+    if (busy || reading || desktop !== null) return
     setBusy(true)
     setError(null)
-    setNotice(null)
-    setFileNotice(null)
     probeAttempts.current = 0
+    const trimmed = queryRef.current.trim()
+    if (result !== null && (result.query === null || result.query !== (trimmed === '' ? null : trimmed))) {
+      clearResult()
+    }
     const url = buildWencaiReadUrl(queryRef.current)
-    if (lastUrlRef.current !== url) setResult(null)
     lastUrlRef.current = url
     try {
-      if (desktop !== null) {
-        const guest = guestRef.current
-        if (guest === null) throw new Error('受管页面还没有准备好，请稍后再试或切换页签重新打开。')
-        await guest.load(url)
-        const next = await guest.probe()
-        if (alive.current) {
-          setProbe(next)
-          setConnection('connected')
-          setConnectionMessage(next?.state === 'login'
-            ? '请在下方受管页面完成问财登录；登录后点「重新检查」。'
-            : next?.state === 'results'
-              ? '受管页面已就绪，可以读取当前结果。'
-              : '页面已打开；请在里面进入条件选股结果页。')
-        }
-      } else {
-        const carrier = webRef.current
-        if (carrier === null) throw new Error('当前浏览器环境不支持打开问财窗口。')
-        await carrier.open(queryRef.current)
-      }
+      const carrier = webRef.current
+      if (carrier === null) throw new Error('当前浏览器环境不支持打开问财窗口。')
+      await carrier.open(queryRef.current)
     } catch (cause) {
       if (alive.current) setError(messageOf(cause))
     } finally {
@@ -324,12 +426,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         const next = await guest.probe()
         if (alive.current) {
           setProbe(next)
-          setConnection(next?.state === 'login' ? 'connected' : 'connected')
-          setConnectionMessage(next?.state === 'login'
-            ? '页面仍在要求登录：完成登录后再点一次「重新检查」。'
-            : next?.state === 'results'
-              ? '页面已是结果页，可以读取当前结果。'
-              : '页面已打开，但还没有结果；请在里面完成条件选股。')
+          setConnection('connected')
+          setConnectionMessage(null)
         }
       } else {
         const carrier = webRef.current
@@ -347,9 +445,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const read = async (): Promise<void> => {
     if (reading || busy) return
     setReading(true)
-    setError(null)
-    setNotice(null)
-    setResult(null)
+    clearResult()
     setProgress({ phase: 'starting', page: 0, totalPages: null, codes: 0, declaredTotal: null, message: null })
     try {
       const outcome = desktop !== null
@@ -357,16 +453,20 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         : await readWeb()
       if (!alive.current) return
       setResult(outcome)
-      if (!isWencaiReadComplete(outcome)) {
-        setError(
-          `这次读取不完整：${outcome.reason ?? '结果与页面声明不一致'}。` +
-            '没有把当前可见行或部分分页当作完整结果，也不会据此预填草稿。',
-        )
+      if (desktop === null) {
+        readProbeRef.current = probe
       } else {
-        setNotice(`已读取完整结果：${outcome.codes.length} 个代码（声明总数 ${outcome.declaredTotal}）。`)
+        const page = wencaiPageUrl(guestState.url) ?? wencaiPageUrl(lastUrlRef.current)
+        readPageRef.current = isWencaiResultUrl(page) ? page : null
       }
+      // 不完整结果由结果区独占说明，不再额外写入 error，避免同一事件解释两次。
     } catch (cause) {
-      if (alive.current) setError(`读取失败：${messageOf(cause)}`)
+      if (alive.current) {
+        const reason = messageOf(cause)
+        const detail = reason.startsWith('读取失败') ? reason : `读取失败：${reason}`
+        const next = desktop === null ? '请回到问财结果页后重试。' : '请回到下方问财结果页后重试。'
+        setError(`${detail.replace(/[。.]$/, '')}。${next}`)
+      }
     } finally {
       if (alive.current) {
         setReading(false)
@@ -407,7 +507,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         setError(messageOf(cause))
       } else {
         setPendingHandoff(operation)
-        setError(`交接结果未知：${messageOf(cause)}。可以按原请求核对回执，不会重复登记。`)
+        setError(null)
       }
     } finally {
       if (alive.current) setBusy(false)
@@ -430,13 +530,17 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     setBusy(true)
     setError(null)
     setFileNotice(null)
+    setFileError(null)
     try {
       const outcome = await saveCodesTxt(
         props.getFileActions?.(), result.codes, result.query, desktop === null ? 'download' : 'saveAs',
       )
       if (alive.current) setFileNotice(outcome.message)
     } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
+      if (alive.current) {
+        const reason = messageOf(cause)
+        setFileError(reason.startsWith('保存 TXT 失败') ? reason : `保存 TXT 失败：${reason}`)
+      }
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -480,34 +584,64 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     }
   }
 
+  const retryGuest = (): void => {
+    setError(null)
+    setProbe(null)
+    setGuestRemount((value) => value + 1)
+  }
+
   const connected = connection === 'connected' || connection === 'done'
   const resultsReady = probe?.state === 'results'
-  const canRead = !reading && !busy && connected && resultsReady
+  const zeroResults = probe?.declaredTotal === 0
+  const canRead = !reading && !busy && connected && resultsReady && !zeroResults
+  const complete = result !== null && isWencaiReadComplete(result)
+  const readPrimary = canRead && (result === null || !complete) && pendingHandoff === null
+  const status = wencaiStatus({
+    desktop: desktop !== null,
+    connection,
+    connectionMessage,
+    probe,
+    guestPhase: guestState.phase,
+    reading,
+    progress,
+    hasResult: result !== null,
+    hasError: error !== null,
+  })
   const showWeb = desktop === null
+  const showInstall = showWeb && (
+    connection === 'missing'
+    || (!hasConnectedOnce && !connected && (connection === 'idle' || connection === 'waiting' || connection === 'opening'))
+  )
+  const canRetryGuest = !showWeb && (guestState.phase === 'failed' || connection === 'failed')
   const previewCodes = result === null ? [] : result.codes.slice(0, PREVIEW_CODES)
+  const moreCodes = result !== null && result.codes.length > previewCodes.length
+  const failure = error ?? (connection === 'failed' ? connectionMessage : null)
 
   return (
-    <div style={stack} data-wencai-connection={connection}>
-      <section style={card}>
-        <div style={cardHeader}>
-          <h2 className="ds-import-heading">问财代码交接</h2>
-          <span style={badge(connectionTone(connection))}>{connectionLabel(connection, desktop === null)}</span>
-          {desktop === null ? <span style={note}>Web · 页面助手</span> : <span style={note}>Desktop · 受管页面</span>}
-          <span style={{ flex: 1 }} />
-          {result === null ? null : <span style={badge(isWencaiReadComplete(result) ? 'ok' : 'error')}>
-            {isWencaiReadComplete(result) ? `完整 ${result.codes.length} 个代码` : '读取不完整'}
-          </span>}
-        </div>
-        <span style={note}>
-          只交接当前条件选股结果里的股票代码（保留前导零），名称、行情等字段不会进入交接数据。
-          空草稿会直接预填，已有编辑时由你选择如何处理。只有提交草稿才会发布候选。
-        </span>
+    <section
+      className="ds-wencai-panel"
+      style={card}
+      aria-label="问财代码交接"
+      data-wencai-workspace=""
+      data-wencai-connection={connection}
+      data-wencai-page-state={probe?.state ?? 'unknown'}
+      data-wencai-declared-total={probe?.declaredTotal === null || probe?.declaredTotal === undefined ? '' : String(probe.declaredTotal)}
+      data-wencai-query={probe?.query ?? ''}
+    >
+      {result === null && !reading ? <p className="ds-wencai-intro">{INTRO}</p> : null}
 
-        <div style={row}>
+      {showWeb ? (
+        <form
+          className="ds-wencai-actions"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void openPage()
+          }}
+        >
           <input
             type="text"
             aria-label="问财问句"
-            placeholder="可选：输入问句，例如 创120日新高"
+            placeholder="输入问句（可选）"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value)
@@ -515,141 +649,160 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             }}
             style={inputStyle}
           />
-          <button type="button" style={button(true)} disabled={busy || reading} onClick={() => void openPage()}>
-            {showWeb ? (connected ? '打开问财结果页' : '连接') : '在受管页面打开'}
+          <button
+            type="submit"
+            style={button(!connected)}
+            data-wencai-primary={connected ? undefined : ''}
+            disabled={busy || reading}
+          >
+            {connected ? '打开问财结果页' : '连接'}
           </button>
-          {showWeb && !connected ? null : <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
-            重新检查连接
-          </button>}
-          {desktop === null ? null : (
+          {connected ? (
+            <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
+              重新检查连接
+            </button>
+          ) : null}
+        </form>
+      ) : null}
+
+      {status === null ? null : (
+        <p className="ds-wencai-status" data-tone={status.tone} role="status">{status.text}</p>
+      )}
+
+      {showInstall ? (
+        <details className="ds-wencai-install" data-wencai-install="" open={connection === 'missing' || undefined}>
+          <summary>首次安装页面助手</summary>
+          <div className="ds-wencai-install-body">
             <span style={note}>
-              {guestState.phase === 'acquiring' || guestState.phase === 'loading'
-                ? '正在准备受管页面…'
-                : guestState.phase === 'failed'
-                  ? guestState.message ?? '受管页面没有准备好'
-                  : guestState.phase === 'released'
-                    ? '切回本页签会重新打开受管页面。'
-                    : `受管页面：第 ${guestGeneration} 次创建；切换页签或停用即释放。`}
+              解压下载的 ZIP，在 Edge 或 Chrome 扩展管理页开启开发人员模式，加载解压后的文件夹；升级时先停用旧助手。
             </span>
-          )}
-        </div>
-
-        {connectionMessage === null ? null : <span style={note} role="status">{connectionMessage}</span>}
-        {probe === null ? null : <span style={note}>页面状态：{probeLabel(probe)}{probe.query === null ? '' : ` · 问句「${probe.query}」`}</span>}
-        {desktop === null && probe?.state === 'login' ? (
-          <span style={note}>问财要求登录：请在问财窗口完成登录后点「重新检查连接」，再读取结果。</span>
-        ) : null}
-
-        {showWeb && !connected && connection !== 'approval' ? (
-          <details style={{ borderTop: `1px solid ${color.border}`, paddingTop: '8px' }} open={connection === 'missing' || undefined}>
-            <summary>首次安装页面助手</summary>
-            <div style={{ ...stack, gap: '6px', marginTop: '8px' }}>
-              <span style={note}>
-                解压下载的 ZIP，在 Edge 或 Chrome 扩展管理页开启开发人员模式，选择「加载已解压的扩展程序」。装好后回到这里点「连接」。
-                从旧版升级时，请先停用旧助手。
-              </span>
+            <div style={row}>
               <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadAssistant()}>
                 下载页面助手（ZIP）
               </button>
-              {assistantError === null ? null : <span style={errorText}>{assistantError}</span>}
             </div>
-          </details>
-        ) : null}
-
-        {desktop === null ? null : (
-          <div className="ds-wencai-carrier-wrap">
-            <div ref={hostRef} className="ds-wencai-carrier" data-wencai-guest>
-              {guestState.phase === 'idle' || guestState.phase === 'released' ? (
-                <span style={note}>受管页面在页签可见时创建；这里会显示真实的问财页面。</span>
-              ) : null}
-            </div>
-            <span style={note}>
-              {guestState.url === null ? '' : `当前地址：${guestState.url}`}
-              {guestState.title === null ? '' : ` · ${guestState.title}`}
-            </span>
+            {assistantError === null ? null : <span style={errorText}>{assistantError}</span>}
+            {notice === null ? null : <span style={note}>{notice}</span>}
           </div>
-        )}
+        </details>
+      ) : null}
 
-        <div style={{ ...row, borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
-          <button type="button" style={button(true)} disabled={!canRead} onClick={() => void read()}>
-            {reading ? '正在读取完整结果…' : '读取当前完整结果'}
+      <div className="ds-wencai-actions">
+        <button
+          type="button"
+          data-wencai-read=""
+          data-wencai-primary={readPrimary ? '' : undefined}
+          style={button(readPrimary)}
+          disabled={!canRead}
+          onClick={() => void read()}
+        >
+          {reading ? '正在读取…' : '读取结果'}
+        </button>
+        {showWeb ? null : connected ? (
+          <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
+            重新检查连接
           </button>
-          {reading ? <span style={note}>读取期间请让问财窗口保持打开；会自动翻完当前结果的分页。</span> : null}
-          {!reading && !resultsReady ? <span style={note}>先在页面里完成条件选股，停在结果页，再读取。</span> : null}
-        </div>
-        {progress === null ? null : <span style={{ ...mono, fontSize: '12px' }}>{progressLine(progress)}</span>}
-      </section>
+        ) : canRetryGuest ? (
+          <button type="button" style={button(false)} disabled={busy} onClick={retryGuest}>
+            重新打开问财页面
+          </button>
+        ) : null}
+      </div>
 
-      {result === null ? null : (
-        <section style={card} data-wencai-result={result.complete ? 'complete' : 'incomplete'}>
-          <div style={cardHeader}>
-            <h2 className="ds-import-heading">读取结果</h2>
-            <span style={badge(isWencaiReadComplete(result) ? 'ok' : 'error')}>
-              {isWencaiReadComplete(result) ? '完整' : '不完整'}
+      {result === null ? null : complete ? (
+        <div
+          className="ds-wencai-result"
+          data-wencai-result="complete"
+          data-wencai-result-codes={String(result.codes.length)}
+          data-wencai-result-declared={result.declaredTotal === null ? '' : String(result.declaredTotal)}
+          data-wencai-result-pages={String(result.pagesRead)}
+        >
+          <div className="ds-wencai-result-head">
+            <span className="ds-wencai-result-summary" role="status">
+              <strong>已读取 {result.codes.length} 个代码</strong>
+              <span style={badge('ok')}>完整</span>
             </span>
-            {result.query === null ? null : <span style={note}>问句「{result.query}」</span>}
-            <span style={note}>声明总数 {result.declaredTotal ?? '未知'} · 读 {result.pagesRead} 页 · {result.codes.length} 个代码</span>
-          </div>
-          {isWencaiReadComplete(result) ? null : (
-            <p style={errorText}>
-              这次读取没有满足完整性核对：{result.reason ?? '结果与页面声明不一致'}。
-              请回到问财结果页（必要时重新查询）后重试；此时不能交接，避免把部分结果当成完整结果。
-            </p>
-          )}
-          {previewCodes.length === 0 ? null : (
-            <div className="ds-wencai-codes" style={mono} aria-label="读取到的代码">
-              {previewCodes.map((code) => <span key={code}>{code}</span>)}
-              {result.codes.length > previewCodes.length ? <span>… 共 {result.codes.length} 个</span> : null}
-            </div>
-          )}
-          <div style={row}>
-            <button
-              type="button"
-              style={button(true)}
-              disabled={busy || pendingHandoff !== null || !isWencaiReadComplete(result)}
-              onClick={onHandoff}
-            >
-              传入导入页
-            </button>
-            <button
-              type="button"
-              style={button(false)}
-              disabled={busy || !isWencaiReadComplete(result)}
-              onClick={() => void onDownloadTxt()}
-            >
-              下载 TXT（{result.codes.length} 个）
-            </button>
-            {pendingHandoff === null ? null : (
+            <span style={{ flex: 1 }} />
+            <div className="ds-wencai-actions">
               <button
                 type="button"
-                style={button(false)}
-                disabled={busy}
-                onClick={() => void register(pendingHandoff, true)}
+                style={button(true)}
+                data-wencai-primary=""
+                disabled={busy || pendingHandoff !== null}
+                onClick={onHandoff}
               >
-                核对回执并重试交接
+                传入导入页
               </button>
-            )}
+              <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadTxt()}>
+                下载 TXT
+              </button>
+            </div>
           </div>
+          <details className="ds-wencai-codes">
+            <summary>查看代码（{result.codes.length} 个）</summary>
+            <div className="ds-wencai-code-list" style={mono} aria-label="读取到的代码">
+              {previewCodes.map((code) => <span key={code}>{code}</span>)}
+              {moreCodes ? <span>… 共 {result.codes.length} 个</span> : null}
+            </div>
+            {moreCodes ? <span style={note}>仅预览前 {PREVIEW_CODES} 个；交接和 TXT 使用完整集合。</span> : null}
+          </details>
           {handoffNotice === null ? null : <span style={note}>{handoffNotice}</span>}
           {fileNotice === null ? null : <span style={note}>{fileNotice}</span>}
-          {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
-          {error === null ? null : <p style={errorText}>{error}</p>}
-        </section>
+          {fileError === null ? null : <span style={errorText} role="alert">{fileError}</span>}
+        </div>
+      ) : (
+        <div
+          className="ds-wencai-result"
+          data-wencai-result="incomplete"
+          data-wencai-result-codes={String(result.codes.length)}
+          data-wencai-result-declared={result.declaredTotal === null ? '' : String(result.declaredTotal)}
+          data-wencai-result-pages={String(result.pagesRead)}
+        >
+          <strong style={{ color: color.error }}>读取不完整</strong>
+          <p style={errorText} role="alert">
+            这次读取不完整：{result.reason ?? '结果与页面声明不一致'}。请回到问财结果页后重试；不完整的结果不能交接。
+          </p>
+        </div>
       )}
 
-      {result === null && (error !== null || notice !== null) ? (
-        <section style={card}>
-          {notice === null ? null : <span style={note}>{notice}</span>}
-          {error === null ? null : <p style={errorText}>{error}</p>}
-        </section>
-      ) : null}
-    </div>
+      {pendingHandoff === null ? null : (
+        <div className="ds-wencai-pending" data-wencai-pending-handoff="">
+          <span>上次交接没有拿到确定结果，可以按原请求核对回执，不会重复登记。</span>
+          <button
+            type="button"
+            style={button(false)}
+            data-wencai-primary=""
+            disabled={busy}
+            onClick={() => void register(pendingHandoff, true)}
+          >
+            核对回执并重试交接
+          </button>
+        </div>
+      )}
+
+      {failure === null ? null : <p style={errorText} role="alert">{failure}</p>}
+
+      {showWeb ? null : (
+        <div
+          className="ds-wencai-carrier-wrap"
+          data-wencai-guest-phase={guestState.phase}
+          data-wencai-guest-generation={String(guestGeneration)}
+        >
+          <div
+            ref={hostRef}
+            className="ds-wencai-carrier"
+            data-wencai-guest=""
+            aria-busy={guestState.phase !== 'ready'}
+          />
+        </div>
+      )}
+    </section>
   )
 }
 
 const inputStyle: React.CSSProperties = {
-  flex: 1,
-  minWidth: '220px',
+  flex: '1 1 220px',
+  minWidth: 0,
   boxSizing: 'border-box',
   fontSize: '13px',
   padding: '7px 9px',

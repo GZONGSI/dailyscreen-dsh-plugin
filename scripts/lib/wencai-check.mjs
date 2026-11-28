@@ -3,7 +3,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 
@@ -18,9 +18,37 @@ const BROWSER_CANDIDATES = [
 
 export const SINGLE_QUERY = '单页夹具'
 export const MULTI_QUERY = '多页夹具'
+export const INCOMPLETE_QUERY = '不完整夹具'
+export const EMPTY_QUERY = '空结果夹具'
+export const LOGIN_QUERY = '登录夹具'
 
+const INTRO_TEXT = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
+/** 主区 380px 窄布局可能把侧栏改成覆盖层；截图前把工作台移出这个宽度。 */
+const NARROW_SIDEBAR_PX = 285
+const MAIN_WORKBENCH = '.dailyscreen-workbench[data-dailyscreen-surface="main"]'
+const FORBIDDEN_PANEL_TEXT = [
+  'Web · 页面助手',
+  'Desktop · 受管页面',
+  '页面状态：',
+  '当前地址：',
+  '声明总数',
+  '读 1 页',
+  '受管页面：',
+  '第 1 次创建',
+  'iwencai.com',
+]
 const WENCAI_ORIGIN = 'https://www.iwencai.com'
 const fixtureHtml = readFileSync(new URL('../../tests/fixtures/wencai-result-fixture.html', import.meta.url), 'utf8')
+
+/** 夹具按当前问句回放的结果形状；所有查询都走本地拦截，不会访问真实问财。 */
+function fixtureOptions(query) {
+  if (query === MULTI_QUERY) return { total: 123, pageSize: 50 }
+  if (query === INCOMPLETE_QUERY) return { total: 7, declared: 9 }
+  if (query === EMPTY_QUERY) return { total: 0 }
+  if (query === LOGIN_QUERY) return { login: true }
+  return { total: 7 }
+}
+
 
 function findBrowser() {
   const found = BROWSER_CANDIDATES.find((candidate) => existsSync(candidate))
@@ -168,9 +196,111 @@ class Page {
       const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set;
       setter.call(element, ${JSON.stringify(value)});
       element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.focus();
       return element.value;
     })()`)
     return result === value
+  }
+
+  /** 在真实键盘事件下提交表单，用于核对「问句输入按 Enter 提交」。 */
+  async pressEnter() {
+    await this.pressKey('Enter', 'Enter', 13, true)
+  }
+
+  async pressTab() {
+    await this.pressKey('Tab', 'Tab', 9, false)
+  }
+
+  async pressKey(key, code, keyCode, withText) {
+    const base = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }
+    await this.cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown', ...base, ...(withText ? { text: '\r', unmodifiedText: '\r' } : {}),
+    }, this.sessionId)
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }, this.sessionId)
+  }
+
+  async setViewport(width, height) {
+    await this.cdp.send('Emulation.setDeviceMetricsOverride', {
+      width, height, deviceScaleFactor: 1, mobile: false,
+    }, this.sessionId)
+  }
+
+  async screenshot(filePath) {
+    mkdirSync(path.dirname(filePath), { recursive: true })
+    const reply = await this.cdp.send('Page.captureScreenshot', { format: 'png' }, this.sessionId)
+    const data = reply.result?.data
+    if (typeof data !== 'string') throw new Error('页面截图失败')
+    writeFileSync(filePath, Buffer.from(data, 'base64'))
+    return filePath
+  }
+
+  /** 截取承载问财面板的那个工作台；避免命中同时挂载的其它工作台实例。 */
+  async screenshotWorkbench(filePath) {
+    const rect = await this.evaluate(`(() => {
+      const workbench = document.querySelector('[data-wencai-narrow="true"]')
+        ?? document.querySelector(${JSON.stringify(MAIN_WORKBENCH)})
+        ?? document.querySelector('.dailyscreen-workbench');
+      if (!workbench) return null;
+      const bounds = workbench.getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    })()`)
+    if (rect === null) throw new Error('截图工作台不存在')
+    mkdirSync(path.dirname(filePath), { recursive: true })
+    const reply = await this.cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      captureBeyondViewport: true,
+      clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 1 },
+    }, this.sessionId)
+    const data = reply.result?.data
+    if (typeof data !== 'string') throw new Error('工作台截图失败')
+    writeFileSync(filePath, Buffer.from(data, 'base64'))
+    return filePath
+  }
+
+  /** 当前问财面板的可核对状态；只读取 data 属性和可见行为。 */
+  async panel() {
+    return await this.evaluate(`(() => {
+      const panel = document.querySelector('#root [data-wencai-workspace]');
+      if (!panel) return null;
+      const result = panel.querySelector('[data-wencai-result]');
+      const install = panel.querySelector('[data-wencai-install]');
+      const read = panel.querySelector('[data-wencai-read]');
+      return {
+        text: panel.innerText,
+        connection: panel.getAttribute('data-wencai-connection'),
+        pageState: panel.getAttribute('data-wencai-page-state'),
+        declaredTotal: panel.getAttribute('data-wencai-declared-total'),
+        query: panel.getAttribute('data-wencai-query'),
+        resultState: result ? result.getAttribute('data-wencai-result') : null,
+        resultCodes: result ? result.getAttribute('data-wencai-result-codes') : null,
+        resultDeclared: result ? result.getAttribute('data-wencai-result-declared') : null,
+        resultPages: result ? result.getAttribute('data-wencai-result-pages') : null,
+        resultText: result ? result.innerText : '',
+        resultCount: panel.querySelectorAll('[data-wencai-result]').length,
+        resultActions: result ? [...result.querySelectorAll('button')].map((el) => (el.innerText ?? '').trim()) : [],
+        resultDetails: result ? [...result.querySelectorAll('details')].map((el) => ({
+          label: (el.querySelector('summary')?.innerText ?? '').trim(),
+          open: el.open,
+        })) : [],
+        readDisabled: read ? read.disabled : null,
+        primaryEnabled: [...panel.querySelectorAll('[data-wencai-primary]')]
+          .filter((el) => !el.disabled && el.offsetParent !== null).length,
+        install: install ? { open: install.open, text: install.innerText } : null,
+        installCount: panel.querySelectorAll('[data-wencai-install]').length,
+        pending: panel.querySelector('[data-wencai-pending-handoff]') !== null,
+        buttons: [...panel.querySelectorAll('button')].map((el) => (el.innerText ?? '').trim()).filter(Boolean),
+      };
+    })()`)
+  }
+
+  /** 展开首次安装说明；关闭状态返回 false。 */
+  async openInstall() {
+    return await this.evaluate(`(() => {
+      const details = document.querySelector('#root [data-wencai-install]');
+      if (!details) return false;
+      if (!details.open) details.querySelector('summary')?.click();
+      return details.open;
+    })()`)
   }
 
   async close() {
@@ -223,7 +353,10 @@ async function openWorkbench(page, reporter, label) {
   assert(entry === 'clicked', `${label}：侧栏出现 DailyScreen 条目并可点击（${entry}）`)
   assert(await page.waitExpression("document.querySelector('.dailyscreen-workbench') !== null", 30_000), `${label}：DailyScreen 工作台已打开`)
   assert(await page.clickButton('问财'), `${label}：工作台可以切到「问财」页签`)
-  assert(await page.waitText('问财代码交接', 20_000), `${label}：问财工作区出现代码交接入口`)
+  assert(await page.waitExpression("document.querySelector('#root [data-wencai-workspace]') !== null", 20_000),
+    `${label}：问财工作区已打开`)
+  assert(await page.waitText('读出问财结果中的股票代码，传入导入草稿或下载 TXT。', 20_000),
+    `${label}：问财面板用一句话说明用途`)
 }
 
 /** 启动一个独立 headless 浏览器（可带页面助手扩展）。 */
@@ -286,7 +419,7 @@ async function installFixture(cdp) {
       return
     }
     const query = new URL(request.url).searchParams.get('w')
-    const options = query === SINGLE_QUERY ? { total: 7 } : { total: 123, pageSize: 50 }
+    const options = fixtureOptions(query)
     queries.push(query)
     const html = fixtureHtml.replace('<script>', `<script>window.__fixture = ${JSON.stringify(options)}</script>
 <script>`)
@@ -336,71 +469,249 @@ async function approveWorkbench(cdp, extensionDir, origin, reporter, label) {
   }
 }
 
+/** 保证工作台停留在问财页签；交接后测试会落在导入页。 */
+async function ensureWencaiPage(page, reporter, label) {
+  const active = await page.evaluate("document.querySelector('#root [data-ds-page=\"wencai\"]:not([hidden])') !== null")
+  if (active) return
+  reporter.require(await page.clickButton('问财'), `${label}：切到问财页签`)
+  reporter.require(await page.waitExpression("document.querySelector('#root [data-ds-page=\"wencai\"]:not([hidden])') !== null", 10_000),
+    `${label}：问财页签已显示`)
+}
+
+/** 在问句输入里按 Enter 提交，覆盖表单键盘路径。 */
+async function submitQuery(page, query, reporter, label) {
+  const { require } = reporter
+  await ensureWencaiPage(page, reporter, label)
+  require(await page.setInput('问财问句', query), `${label}：填写夹具问句「${query}」`)
+  require(await page.evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="问财问句"]');
+    if (!input) return false;
+    input.focus();
+    return document.activeElement === input;
+  })()`), `${label}：问句输入可获得焦点`)
+  await page.pressEnter()
+}
+
 async function openResults(page, query, reporter, label, firstConnection) {
   const { require } = reporter
-  require(await page.setInput('问财问句', query), `${label}：填写夹具问句「${query}」`)
-  const action = firstConnection ? '连接' : '打开问财结果页'
-  require(await page.clickButton(action), `${label}：点「${action}」`)
   if (firstConnection) {
-    require(await page.waitText('等待确认连接', 15_000), `${label}：新来源等待浏览器助手确认`)
-    require(!(await page.text()).includes('结果页 · 声明'), `${label}：确认前工作台没有收到结果页信息`)
+    require(await page.setInput('问财问句', query), `${label}：填写夹具问句「${query}」`)
+    require(await page.clickButton('连接'), `${label}：点「连接」`)
+    const before = await pollValue(async () => {
+      const snapshot = await page.panel()
+      return snapshot?.connection === 'approval' ? snapshot : null
+    }, 15_000)
+    require(before !== null, `${label}：新来源等待浏览器助手确认`)
+    require(before.resultCount === 0, `${label}：确认前不显示读取结果`)
+    require(before.pageState !== 'results', `${label}：确认前工作台没有收到结果页状态`)
     await firstConnection()
+  } else {
+    await submitQuery(page, query, reporter, label)
   }
   return waitResults(page, query, reporter, label)
 }
 
 async function waitResults(page, query, reporter, label) {
-  const declared = await pollValue(async () => {
-    const text = await page.text()
-    if (!text.includes('页面助手已连接') || !text.includes(`问句「${query}」`)) return null
-    const match = text.match(/结果页 · 声明 (\d+) 只/)
-    return match === null ? null : Number(match[1])
+  const snapshot = await pollValue(async () => {
+    const current = await page.panel()
+    if (current === null) return null
+    if (current.connection !== 'connected' && current.connection !== 'done') return null
+    if (current.pageState !== 'results') return null
+    if (current.query !== query) return null
+    const total = Number(current.declaredTotal)
+    return Number.isInteger(total) ? current : null
   }, 20_000)
-  reporter.require(declared !== null && declared > 0, `${label}：已连接并读到「${query}」总数（${declared ?? '未出现'}）`)
-  return declared
+  reporter.require(snapshot !== null, `${label}：已连接并读到「${query}」结果页（${snapshot?.declaredTotal ?? '未出现'}）`)
+  if (snapshot === null) return null
+  const total = Number(snapshot.declaredTotal)
+  reporter.require(total > 0, `${label}：结果页声明总数大于零（${total}）`)
+  return total
+}
+
+async function waitZeroResults(page, query, reporter, label) {
+  const snapshot = await pollValue(async () => {
+    const current = await page.panel()
+    if (current === null || current.query !== query) return null
+    return current.declaredTotal === '0' ? current : null
+  }, 20_000)
+  reporter.require(snapshot !== null, `${label}：读到「${query}」零结果页面（${snapshot?.declaredTotal ?? '未出现'}）`)
+  return snapshot
+}
+
+async function waitLogin(page, reporter, label) {
+  const snapshot = await pollValue(async () => {
+    const current = await page.panel()
+    // 登录页的提取器有意把 query 置为 null；这里只按页面状态等待。
+    return current?.pageState === 'login' ? current : null
+  }, 20_000)
+  reporter.require(snapshot !== null, `${label}：探测到登录页（${snapshot?.pageState ?? '未出现'}）`)
+  return snapshot
+}
+
+/** 面板只能出现用户任务信息；技术状态通过 data 属性核对，不显示。 */
+async function assertCleanPanel(page, label, reporter) {
+  const snapshot = await page.panel()
+  reporter.assert(snapshot !== null, `${label}：问财面板存在`)
+  if (snapshot === null) return null
+  for (const forbidden of FORBIDDEN_PANEL_TEXT) {
+    reporter.assert(!snapshot.text.includes(forbidden), `${label}：面板不显示「${forbidden}」`)
+  }
+  reporter.assert(snapshot.primaryEnabled <= 1,
+    `${label}：每个阶段最多一个可用的主操作（${snapshot.primaryEnabled}）`)
+  reporter.assert(snapshot.resultCount <= 1, `${label}：最多只有一个读取结果区（${snapshot.resultCount}）`)
+  return snapshot
+}
+
+/** 约 380px 会话右栏不横向滚动；按钮和代码区可换行。 */
+async function assertNoHorizontalOverflow(page, label, reporter) {
+  const widths = await page.evaluate(`(() => {
+    const narrow = document.querySelector('[data-wencai-narrow="true"]');
+    const workbench = narrow ?? document.querySelector(${JSON.stringify(MAIN_WORKBENCH)});
+    const panel = (workbench ?? document).querySelector('[data-wencai-workspace]');
+    const pageEl = panel?.closest('.ds-page') ?? null;
+    return {
+      workbench: workbench ? Math.round(workbench.getBoundingClientRect().width) : null,
+      panel: panel ? { client: panel.clientWidth, scroll: panel.scrollWidth } : null,
+      page: pageEl ? { client: pageEl.clientWidth, scroll: pageEl.scrollWidth } : null,
+    };
+  })()`)
+  reporter.assert(widths.panel !== null && widths.panel.scroll <= widths.panel.client + 1,
+    `${label}：问财面板在 ${widths.workbench}px 工作台下没有横向溢出（${widths.panel?.scroll}/${widths.panel?.client}）`)
+  reporter.assert(widths.page !== null && widths.page.scroll <= widths.page.client + 1,
+    `${label}：问财页容器在 ${widths.workbench}px 工作台下没有横向溢出（${widths.page?.scroll}/${widths.page?.client}）`)
+}
+
+/** 保持宿主窗口不变，把工作台限制为会话右栏的 380px 宽；截图裁到工作台本身。 */
+async function narrowWorkbench(page, reporter, label) {
+  reporter.require(await page.evaluate(`(() => {
+    const workbench = document.querySelector(${JSON.stringify(MAIN_WORKBENCH)})
+      ?? document.querySelector('.dailyscreen-workbench');
+    if (!workbench) return false;
+    workbench.dataset.wencaiNarrow = 'true';
+    workbench.dataset.wencaiOriginalSurface = workbench.getAttribute('data-dailyscreen-surface') ?? '';
+    workbench.setAttribute('data-dailyscreen-surface', 'session');
+    workbench.style.width = '380px';
+    workbench.style.maxWidth = '380px';
+    workbench.style.height = '100vh';
+    workbench.style.minHeight = '100vh';
+    // 主区在窄布局下可能把侧栏改成覆盖层；把工作台移出侧栏，截图才能只看面板。
+    if (workbench.getBoundingClientRect().x < 10) {
+      workbench.style.marginInlineStart = '${NARROW_SIDEBAR_PX}px'
+    }
+    return true;
+  })()`), `${label}：可切换到 380px 工作台`)
+  reporter.require(await waitFor(async () => {
+    const width = await page.evaluate("document.querySelector('[data-wencai-narrow=\"true\"]')?.getBoundingClientRect().width ?? 0")
+    return width >= 370 && width <= 390
+  }, 5_000), `${label}：工作台实际宽度约为 380px`)
+}
+
+async function restoreWorkbench(page, reporter, label) {
+  reporter.require(await page.evaluate(`(() => {
+    const workbench = document.querySelector('[data-wencai-narrow="true"]')
+      ?? document.querySelector(${JSON.stringify(MAIN_WORKBENCH)});
+    if (!workbench) return false;
+    workbench.style.width = '';
+    workbench.style.maxWidth = '';
+    workbench.style.height = '';
+    workbench.style.minHeight = '';
+    workbench.style.marginInlineStart = '';
+    const original = workbench.dataset.wencaiOriginalSurface;
+    if (original) workbench.setAttribute('data-dailyscreen-surface', original);
+    delete workbench.dataset.wencaiOriginalSurface;
+    delete workbench.dataset.wencaiNarrow;
+    return true;
+  })()`), `${label}：可恢复工作台宽度`)
+  await waitFor(async () => {
+    const width = await page.evaluate("document.querySelector('.dailyscreen-workbench[data-dailyscreen-surface=\"main\"]')?.getBoundingClientRect().width ?? 0")
+    return width > 700
+  }, 5_000)
 }
 
 /** 点读取并采样进度，返回 UI 上的结果摘要。 */
 async function readComplete(page, reporter, label) {
   const { assert } = reporter
-  assert(await page.clickButton('读取当前完整结果'), `${label}：点「读取当前完整结果」`)
+  assert(await page.clickButton('读取结果'), `${label}：点「读取结果」`)
   let maxPage = 0
   let totalPages = null
   let sawProgress = false
   const summary = await pollValue(async () => {
-    const snapshot = await page.evaluate(`(() => {
-      const card = document.querySelector('[data-wencai-result]');
-      const text = document.body.innerText;
-      const progress = text.match(/第 (\\d+) \\/ (\\d+) 页/);
-      return {
-        state: card?.dataset.wencaiResult ?? null,
-        cardText: card?.innerText ?? '',
-        page: progress ? Number(progress[1]) : null,
-        totalPages: progress ? Number(progress[2]) : null,
-      };
-    })()`)
-    if (snapshot.page !== null) {
+    const snapshot = await page.panel()
+    if (snapshot === null) return null
+    const progress = snapshot.text.match(/第 (\d+) \/ (\d+) 页/)
+    if (progress) {
       sawProgress = true
-      maxPage = Math.max(maxPage, snapshot.page)
-      totalPages = snapshot.totalPages
+      maxPage = Math.max(maxPage, Number(progress[1]))
+      totalPages = Number(progress[2])
     }
-    if (snapshot.state === null) return null
+    if (snapshot.resultState === null) return null
     return { ...snapshot, maxPage, totalPages, sawProgress }
   }, 300_000)
   assert(summary !== null, `${label}：读取返回并在界面显示结果`)
   if (summary === null) return null
-  assert(summary.state === 'complete', `${label}：读取被判定为完整（${summary.state}）`)
-  if (summary.state !== 'complete') {
-    reporter.bad(`${label}：${summary.cardText}`)
+  assert(summary.resultState === 'complete', `${label}：读取被判定为完整（${summary.resultState}）`)
+  if (summary.resultState !== 'complete') {
+    reporter.bad(`${label}：${summary.resultText}`)
     return null
   }
-  const codes = Number((summary.cardText.match(/(\d+) 个代码/) ?? [])[1] ?? 0)
-  const declared = Number((summary.cardText.match(/声明总数 (\d+)/) ?? [])[1] ?? 0)
-  const pagesRead = Number((summary.cardText.match(/读 (\d+) 页/) ?? [])[1] ?? 0)
+  const codes = Number(summary.resultCodes)
+  const declared = Number(summary.resultDeclared)
+  const pagesRead = Number(summary.resultPages)
   assert(codes > 0 && codes === declared, `${label}：界面显示 ${codes} 个代码与声明总数 ${declared} 一致`)
-  const progressText = summary.sawProgress ? `读到第 ${summary.maxPage}/${summary.totalPages ?? '?'} 页` : `结果卡记录 ${pagesRead} 页`
+  assert(summary.resultCount === 1, `${label}：只出现一处读取结果区（${summary.resultCount}）`)
+  const occurrences = (summary.text.match(/已读取 /g) ?? []).length
+  assert(occurrences === 1, `${label}：只给一处读取摘要（${occurrences}）`)
+  assert(!summary.text.includes(INTRO_TEXT), `${label}：结果出现后收起首屏简介`)
+  const codeDetails = summary.resultDetails.find((detail) => detail.label.startsWith('查看代码'))
+  assert(codeDetails !== undefined && codeDetails.open === false, `${label}：「查看代码」默认折叠`)
+  assert(summary.resultActions.includes('传入导入页') && summary.resultActions.includes('下载 TXT'),
+    `${label}：完整结果提供交接与 TXT 操作`)
+  const progressText = summary.sawProgress ? `读到第 ${summary.maxPage}/${summary.totalPages ?? '?'} 页` : `结果区记录 ${pagesRead} 页`
   reporter.ok(`${label}：${progressText}；结果 ${codes} 个代码（声明 ${declared}）`)
   return { codes, declared, pagesRead, maxPage: summary.maxPage, totalPages: summary.totalPages, sawProgress: summary.sawProgress }
+}
+
+/** 不完整结果只解释一次，且不开放交接、下载和代码预览。 */
+async function readIncomplete(page, reporter, label) {
+  const { assert } = reporter
+  assert(await page.clickButton('读取结果'), `${label}：点「读取结果」`)
+  const snapshot = await pollValue(async () => {
+    const current = await page.panel()
+    return current?.resultState === 'incomplete' ? current : null
+  }, 300_000)
+  assert(snapshot !== null, `${label}：读取返回不完整结果`)
+  if (snapshot === null) return null
+  assert(snapshot.resultActions.length === 0, `${label}：不完整结果不显示交接/下载（${snapshot.resultActions.join('、')}）`)
+  assert(!snapshot.resultDetails.some((detail) => detail.label.startsWith('查看代码')),
+    `${label}：不完整结果不显示代码预览`)
+  assert(snapshot.text.includes('读取不完整'), `${label}：显示「读取不完整」`)
+  assert(snapshot.readDisabled === false, `${label}：可按当前页面状态重读`)
+  return snapshot
+}
+
+async function assertZeroResult(page, reporter, label) {
+  const { assert } = reporter
+  const snapshot = await page.panel()
+  assert(snapshot !== null, `${label}：零结果面板存在`)
+  if (snapshot === null) return null
+  assert(snapshot.declaredTotal === '0', `${label}：读到零结果总数（${snapshot.declaredTotal}）`)
+  assert(snapshot.resultCount === 0, `${label}：零结果不显示读取结果`)
+  assert(snapshot.readDisabled === true, `${label}：零结果禁用读取`)
+  assert(snapshot.text.includes('换一个问句'), `${label}：零结果提示换一个问句`)
+  return snapshot
+}
+
+async function assertLogin(page, reporter, label) {
+  const { assert } = reporter
+  const snapshot = await page.panel()
+  assert(snapshot !== null, `${label}：登录状态面板存在`)
+  if (snapshot === null) return null
+  assert(snapshot.pageState === 'login', `${label}：页面状态为登录（${snapshot.pageState}）`)
+  assert(snapshot.resultCount === 0, `${label}：登录提示替代结果区`)
+  assert(snapshot.readDisabled === true, `${label}：登录页禁用读取`)
+  assert(snapshot.text.includes('登录') && snapshot.text.includes('重新检查连接'),
+    `${label}：登录提示与重新检查入口`)
+  return snapshot
 }
 
 async function candidateTotal(origin, cookie) {
@@ -433,21 +744,28 @@ async function waitDownloadedTxt(downloadDir, timeoutMs = 60_000) {
 }
 
 /** 未安装页面助手时的连接状态：明确说明下一步且仍能下载助手包。 */
-async function verifyMissingAssistant({ origin, token, devRoot, reporter, label }) {
+async function verifyMissingAssistant({ origin, token, devRoot, reporter, label, evidenceDir }) {
   const { assert } = reporter
   const launched = await launchBrowser({ devRoot, extensionDir: null, label: `${label}（未安装助手）`, reporter })
   let page = null
   try {
     page = await openTarget(launched.cdp, `${origin}/?token=${encodeURIComponent(token)}`)
     await openWorkbench(page, reporter, `${label}（未安装助手）`)
+    await page.setViewport(1400, 900)
+    await narrowWorkbench(page, reporter, `${label}（未安装助手）`)
     assert(await page.setInput('问财问句', SINGLE_QUERY), `${label}：未安装助手时仍可填入问句`)
     assert(await page.clickButton('连接'), `${label}：未安装助手时仍可发起连接`)
     const missing = await page.waitText('没有检测到页面助手', 20_000)
     assert(missing, `${label}：未连接时明确显示「没有检测到页面助手」`)
-    const nextStep = await page.text()
-    assert(nextStep.includes('下载页面助手（ZIP）'), `${label}：未连接时给出下载页面助手的入口`)
-    assert(nextStep.includes('安装或更新助手后'), `${label}：未连接时给出具体的下一步`)
-    return { missing: true }
+    const snapshot = await assertCleanPanel(page, `${label}（未安装助手）`, reporter)
+    assert(snapshot?.installCount === 1 && snapshot.install?.open === true,
+      `${label}：检测到助手缺失时重新显示并展开安装说明`)
+    assert(snapshot.text.includes('下载页面助手（ZIP）'), `${label}：未连接时给出下载页面助手的入口`)
+    assert(snapshot.text.includes('安装或更新助手后'), `${label}：未连接时给出具体的下一步`)
+    assert(snapshot.readDisabled === true, `${label}：未连接时禁用读取`)
+    await assertNoHorizontalOverflow(page, `${label}（未安装助手）`, reporter)
+    const shot = await page.screenshot(path.join(evidenceDir, 'wencai-missing-assistant.png'))
+    return { missing: true, installOpen: snapshot.install.open, screenshot: shot }
   } finally {
     if (page !== null) await page.close().catch(() => undefined)
     await stopBrowser(launched)
@@ -458,9 +776,24 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label 
  * 主核对。
  * @returns 实际观察到的结果，供工单证据记录。
  */
-export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot }) {
+export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot, evidenceDir }) {
   const { assert, require } = reporter
-  const facts = { fixture: 'wencai-result-fixture.html', single: null, multi: null, handoff: null, txt: null, missingAssistant: null }
+  const facts = {
+    fixture: 'wencai-result-fixture.html',
+    single: null,
+    multi: null,
+    zero: null,
+    incomplete: null,
+    login: null,
+    handoff: null,
+    pendingHandoff: null,
+    txt: null,
+    missingAssistant: null,
+    narrow: { ready: false, complete: false },
+    keyboard: false,
+    screenshots: {},
+  }
+  mkdirSync(evidenceDir, { recursive: true })
   const downloadDir = mkdtempSync(path.join(devRoot, 'wencai-downloads-'))
   let launched
   let workbench = null
@@ -480,19 +813,78 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
 
     workbench = await openTarget(cdp, `${origin}/?token=${encodeURIComponent(token)}`)
     await openWorkbench(workbench, reporter, label)
-    await workbench.evaluate("document.querySelector('#root [data-wencai-connection] details').open = true")
+    await workbench.setViewport(1400, 900)
+
+    // 首次使用：一句话说明，安装入口默认折叠，读取不可用。
+    const idle = await assertCleanPanel(workbench, `${label}（首次使用）`, reporter)
+    assert(idle?.text.includes(INTRO_TEXT), `${label}：首屏一句话说明用途`)
+    assert(idle?.installCount === 1 && idle.install?.open === false, `${label}：「首次安装页面助手」默认折叠`)
+    assert(idle?.buttons.includes('连接'), `${label}：未连接时主操作为「连接」`)
+    assert(idle?.readDisabled === true, `${label}：未连接时禁用读取`)
+    await narrowWorkbench(workbench, reporter, `${label}（窄栏首次使用）`)
+    await assertNoHorizontalOverflow(workbench, `${label}（窄栏首次使用）`, reporter)
+    await restoreWorkbench(workbench, reporter, `${label}（窄栏首次使用）`)
+
+    assert(await workbench.openInstall(), `${label}：可展开首次安装说明`)
     assert(await workbench.clickButton('下载页面助手（ZIP）'), `${label}：从当前工作台下载页面助手`)
     assert(await waitFor(() => existsSync(path.join(downloadDir, 'dailyscreen-wencai-assistant.zip')), 15_000),
       `${label}：浏览器收到通用 ZIP`)
     const candidatesBefore = await candidateTotal(origin, cookie)
     assert(typeof candidatesBefore === 'number', `${label}：读取前可访问候选队列（total ${candidatesBefore}）`)
 
-    // 3) 单页查询：读取、交接、草稿、TXT 完整链路。
+    // 单页：连接、确认、就绪、读取、交接、草稿、TXT。
     const singleDeclared = await openResults(workbench, SINGLE_QUERY, reporter, label,
       () => approveWorkbench(cdp, extensionDir, origin, reporter, label))
+    const ready = await assertCleanPanel(workbench, `${label}（就绪）`, reporter)
+    assert(ready?.text.includes(`页面共 ${singleDeclared} 只`), `${label}：就绪时显示可读数量`)
+    assert(ready?.installCount === 0, `${label}：首次成功连接后收起安装入口`)
+    assert(ready?.readDisabled === false, `${label}：结果页启用读取`)
+    assert(ready?.buttons.includes('打开问财结果页'), `${label}：已连接时提供新问句入口`)
+    facts.screenshots.ready = await workbench.screenshot(path.join(evidenceDir, 'wencai-ready.png'))
+    await narrowWorkbench(workbench, reporter, `${label}（窄栏就绪）`)
+    await assertNoHorizontalOverflow(workbench, `${label}（窄栏就绪）`, reporter)
+    facts.narrow.ready = true
+    await restoreWorkbench(workbench, reporter, `${label}（窄栏就绪）`)
+
+    // 键盘：输入可获得焦点，Tab 进入主按钮并有可见焦点。
+    const focus = await workbench.evaluate(`(() => {
+      const panel = document.querySelector('#root [data-wencai-workspace]');
+      const input = panel?.querySelector('input[aria-label="问财问句"]');
+      if (!input) return { ok: false };
+      input.focus();
+      return { ok: document.activeElement === input };
+    })()`)
+    assert(focus?.ok === true, `${label}：问句输入可获得键盘焦点`)
+    await workbench.pressTab()
+    const afterTab = await workbench.evaluate(`(() => {
+      const element = document.activeElement;
+      const style = element ? getComputedStyle(element) : null;
+      return {
+        tag: element?.tagName ?? '',
+        label: (element?.innerText ?? element?.getAttribute?.('aria-label') ?? '').trim(),
+        outline: style?.outlineStyle ?? '',
+        outlineWidth: style?.outlineWidth ?? '',
+      };
+    })()`)
+    assert(afterTab?.tag === 'BUTTON', `${label}：Tab 从问句输入进入按钮（${afterTab?.tag ?? '无'}）`)
+    assert(afterTab?.outline !== 'none' && afterTab?.outlineWidth !== '0px', `${label}：键盘焦点有可见轮廓`)
+    facts.keyboard = true
+    await workbench.evaluate('document.activeElement instanceof HTMLElement ? document.activeElement.blur() : true')
+
     const singleRead = await readComplete(workbench, reporter, label)
     facts.single = singleRead === null ? null : { declared: singleDeclared, ...singleRead }
     if (singleRead === null) return facts
+    const resultPanel = await assertCleanPanel(workbench, `${label}（完整结果）`, reporter)
+    assert(resultPanel?.text.includes(`已读取 ${singleRead.codes} 个代码`), `${label}：结果摘要只显示代码数`)
+    facts.screenshots.result = await workbench.screenshot(path.join(evidenceDir, 'wencai-result.png'))
+    await narrowWorkbench(workbench, reporter, `${label}（窄栏完整结果）`)
+    await assertNoHorizontalOverflow(workbench, `${label}（窄栏完整结果）`, reporter)
+    facts.narrow.complete = true
+    facts.screenshots.narrowResult = await workbench.screenshotWorkbench(
+      path.join(evidenceDir, 'wencai-narrow-result.png'),
+    )
+    await restoreWorkbench(workbench, reporter, `${label}（窄栏完整结果）`)
+
     // 结果卡的代码预览（最多 24 个）。单页验收查询只有几个代码，预览就是完整集合。
     const previewCodes = await workbench.evaluate(`(() => {
       const card = document.querySelector('[data-wencai-result]');
@@ -548,9 +940,10 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     const afterDraftCandidates = await candidateTotal(origin, cookie)
     assert(afterDraftCandidates === candidatesBefore, `${label}：保存草稿仍不发布候选（${candidatesBefore} → ${afterDraftCandidates}）`)
 
-    // 4) TXT：使用宿主公共文件保存能力（Web 走浏览器下载），内容和这次读取是同一集合。
+    // TXT：使用宿主公共文件保存能力（Web 走浏览器下载），内容和这次读取是同一集合。
     assert(await workbench.clickButton('问财'), `${label}：切回问财工作区`)
-    assert(await workbench.waitText('读取结果', 20_000), `${label}：切回后仍显示上一次读取结果`)
+    assert(await waitFor(async () => (await workbench.panel())?.resultState === 'complete', 20_000),
+      `${label}：切回后仍显示上一次读取结果`)
     assert(await workbench.clickButton('下载 TXT', { exact: false }), `${label}：点「下载 TXT」`)
     const downloaded = await waitDownloadedTxt(downloadDir)
     assert(downloaded !== null, `${label}：浏览器下载得到 TXT（${downloaded?.name ?? '没有文件'}）`)
@@ -564,7 +957,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       assert(await workbench.waitText('已交给浏览器下载', 10_000), `${label}：宿主公共文件服务已接收 TXT 下载`)
     }
 
-    // 5) 同一连接导航到多页夹具并核对完整性。
+    // 同一连接导航到多页夹具，用 Enter 提交新问句并核对完整性。
     require(await workbench.clickButton('连接'), `${label}：切回后只需点「连接」`)
     await waitResults(workbench, SINGLE_QUERY, reporter, label)
     assert(launched.fixtureQueries.length === 1, `${label}：复用已确认连接且无需重新打开结果页`)
@@ -575,7 +968,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       if (multiDeclared !== null && multiDeclared > 50) {
         assert(multiRead.pagesRead >= 2, `${label}：多页查询实际读了至少 2 页（${multiRead.pagesRead}）`)
         if (multiRead.totalPages !== null) {
-          assert(multiRead.pagesRead === multiRead.totalPages, `${label}：结果卡页数与进度总页数一致（${multiRead.pagesRead}/${multiRead.totalPages}）`)
+          assert(multiRead.pagesRead === multiRead.totalPages, `${label}：结果区页数与进度总页数一致（${multiRead.pagesRead}/${multiRead.totalPages}）`)
         }
       }
       assert(await workbench.clickButton('传入导入页'), `${label}：多页结果交接到已有草稿`)
@@ -590,9 +983,91 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       }, 20_000)
       assert(kept?.draft?.body === draft?.draft?.body, `${label}：保留当前编辑后正文不变`)
     }
+
+    // 不完整结果：只有原因和重读，不开放交接、下载或代码预览。
+    await submitQuery(workbench, INCOMPLETE_QUERY, reporter, label)
+    const incompleteDeclared = await waitResults(workbench, INCOMPLETE_QUERY, reporter, label)
+    const incomplete = await readIncomplete(workbench, reporter, `${label}（不完整）`)
+    facts.incomplete = incomplete === null ? null : {
+      declared: incompleteDeclared,
+      codes: Number(incomplete.resultCodes),
+      pages: Number(incomplete.resultPages),
+    }
+    await assertCleanPanel(workbench, `${label}（不完整）`, reporter)
+
+    // 零结果：探测仍可能报加载中，但页面已显示零条时禁用读取并提示换问句。
+    await submitQuery(workbench, EMPTY_QUERY, reporter, label)
+    await waitZeroResults(workbench, EMPTY_QUERY, reporter, label)
+    const zero = await assertZeroResult(workbench, reporter, `${label}（零结果）`)
+    facts.zero = zero === null ? null : { declared: zero.declaredTotal, readDisabled: zero.readDisabled }
+    await assertCleanPanel(workbench, `${label}（零结果）`, reporter)
+
+    // 登录页：告诉用户在哪登录，读取保持禁用。
+    await submitQuery(workbench, LOGIN_QUERY, reporter, label)
+    await waitLogin(workbench, reporter, label)
+    const login = await assertLogin(workbench, reporter, `${label}（登录）`)
+    facts.login = login === null ? null : { pageState: login.pageState, readDisabled: login.readDisabled }
+
+    // 待核对交接：失败后仍保留原请求；新查询清掉旧结果但不清掉待核对请求。
+    await submitQuery(workbench, SINGLE_QUERY, reporter, label)
+    const pendingDeclared = await waitResults(workbench, SINGLE_QUERY, reporter, label)
+    const pendingRead = await readComplete(workbench, reporter, `${label}（待核对准备）`)
+    assert(pendingRead !== null, `${label}：待核对前读取完整结果`)
+    const pendingCandidates = await candidateTotal(origin, cookie)
+    await workbench.evaluate(`(() => {
+      if (window.__wencaiFetchPatched) return true;
+      window.__wencaiFetchPatched = true;
+      const original = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const body = typeof init?.body === 'string' ? init.body : '';
+        if (window.__wencaiFailNextHandoff && url.includes('/dailyscreen/api/execute') && body.includes('import.draft.handoff')) {
+          window.__wencaiFailNextHandoff = false;
+          throw new TypeError('模拟交接请求断链');
+        }
+        return original(input, init);
+      };
+      window.__wencaiFailNextHandoff = true;
+      return true;
+    })()`)
+    assert(await workbench.clickButton('传入导入页'), `${label}：模拟一次交接请求断链`)
+    const pending = await pollValue(async () => {
+      const current = await workbench.panel()
+      return current?.pending ? current : null
+    }, 20_000)
+    assert(pending !== null, `${label}：交接结果未知时显示待核对入口`)
+    assert(pending?.text.includes('核对回执并重试交接'), `${label}：待核对入口使用原请求重试`)
+    assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：未知交接不发布候选`)
+
+    await submitQuery(workbench, MULTI_QUERY, reporter, label)
+    const afterNewQuery = await pollValue(async () => {
+      const current = await workbench.panel()
+      return current && current.resultCount === 0 && current.pending ? current : null
+    }, 20_000)
+    assert(afterNewQuery !== null, `${label}：新查询清除旧结果并保留待核对交接`)
+    await waitFor(() => launched.fixtureQueries.includes(MULTI_QUERY), 10_000)
+    assert(await workbench.clickButton('核对回执并重试交接'), `${label}：按原请求重试交接`)
+    assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
+      `${label}：重试交接成功后切到导入工作区`)
+    const retried = await pollValue(async () => {
+      const state = await draftState(origin, cookie)
+      if (state?.handoff?.codeCount === (pendingRead?.codes ?? -1)) return state
+      const lines = (state?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
+      return lines.includes('000001') ? state : null
+    }, 20_000)
+    assert(retried !== null, `${label}：重试沿用原代码完成交接`)
+    assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：重试交接仍不发布候选`)
+    facts.pendingHandoff = {
+      declared: pendingDeclared,
+      codes: pendingRead?.codes ?? null,
+      candidateTotal: pendingCandidates,
+      retried: retried?.handoff?.codeCount ?? 'prefilled',
+    }
+
     facts.fixtureNavigations = launched.fixtureQueries
-    assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([SINGLE_QUERY, MULTI_QUERY]),
-      `${label}：仅回放两个结果页夹具`)
+    assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([
+      SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY,
+    ]), `${label}：仅回放已知的本地夹具查询`)
   } finally {
     if (workbench !== null) await workbench.close().catch(() => undefined)
     if (launched) await stopBrowser(launched)
@@ -600,7 +1075,9 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
   }
 
   try {
-    facts.missingAssistant = await verifyMissingAssistant({ origin, token, devRoot, reporter, label })
+    facts.missingAssistant = await verifyMissingAssistant({
+      origin, token, devRoot, reporter, label, evidenceDir,
+    })
   } catch (error) {
     reporter.bad(`${label}：未安装页面助手的连接状态核对失败：${error instanceof Error ? error.message : String(error)}`)
   }

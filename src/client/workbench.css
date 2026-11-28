@@ -354,8 +354,105 @@
   .dailyscreen-workbench [data-ds-market-chart] { height: 280px !important; }
 }
 
-/* 问财工作区：受管 guest 的容器与读取结果预览。 */
-.dailyscreen-workbench .ds-wencai-carrier-wrap { display: flex; flex-direction: column; gap: 4px; }
+/* 问财工作区：单面板、状态行、结果与受管 guest。 */
+.dailyscreen-workbench .ds-wencai-panel { min-width: 0; }
+.dailyscreen-workbench .ds-wencai-intro {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ds-muted);
+}
+.dailyscreen-workbench .ds-wencai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-wencai-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ds-muted);
+  overflow-wrap: anywhere;
+}
+.dailyscreen-workbench .ds-wencai-status[data-tone='warn'] { color: var(--ds-warn); }
+.dailyscreen-workbench .ds-wencai-status[data-tone='error'] { color: var(--ds-error); }
+.dailyscreen-workbench .ds-wencai-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-wencai-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-wencai-result-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 16px; font-weight: 700; }
+.dailyscreen-workbench .ds-wencai-codes {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--ds-border);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-wencai-codes summary {
+  cursor: pointer;
+  color: var(--ds-muted);
+}
+.dailyscreen-workbench .ds-wencai-code-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  max-height: 120px;
+  overflow: auto;
+  padding-top: 6px;
+}
+.dailyscreen-workbench .ds-wencai-code-list span { white-space: nowrap; }
+.dailyscreen-workbench .ds-wencai-install {
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-wencai-install summary {
+  cursor: pointer;
+  color: var(--ds-muted);
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-wencai-install-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 8px;
+}
+.dailyscreen-workbench .ds-wencai-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-warn);
+  border-radius: 9px;
+}
+.dailyscreen-workbench .ds-wencai-pending > span {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ds-warn);
+  overflow-wrap: anywhere;
+}
+.dailyscreen-workbench .ds-wencai-carrier-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .dailyscreen-workbench .ds-wencai-carrier {
   position: relative;
   display: flex;
@@ -373,21 +470,12 @@
   border: 0;
   background: #fff;
 }
-.dailyscreen-workbench .ds-wencai-codes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  max-height: 120px;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--ds-border);
-  border-radius: 8px;
-  font-size: 12px;
-}
-.dailyscreen-workbench .ds-wencai-codes span { white-space: nowrap; }
 @media (max-width: 767px) {
   .dailyscreen-workbench .ds-wencai-carrier,
   .dailyscreen-workbench .ds-wencai-carrier webview { min-height: 380px; height: 380px; }
+}
+@media (max-width: 480px) {
+  .dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 15px; }
 }
 
 /* 协作（工单 05）：交给会话对话框、协作面板、会话与控制行、冲突卡。
