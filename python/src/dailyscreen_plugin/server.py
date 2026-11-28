@@ -578,22 +578,25 @@ class CoreServer:
         drain = self._drain_thread
         if drain is not None and drain.is_alive():
             drain.join(timeout=1.0)
-        settled = self._wait_settle()
+        self._wait_settle()
         with self._settle:
-            settled = settled and self._pending_total == 0
+            settled = self._pending_total == 0
             connections = list(self._connections.values())
         for connection in connections:
             connection.close()
         self._queue.put(None)
-        if self._dispatch_thread.is_alive():
-            self._dispatch_thread.join(timeout=2.0)
         if not settled and self._dispatch_thread.is_alive():
             # 分发线程仍卡在一个 Core 调用里：直接结束进程，避免并发关闭 SQLite。
             # 端点记录先清掉，OS 锁随进程退出释放；异常收尾用非零退出码。
-            endpoint.clear_endpoint(self.data_dir, self.instance_id)
-            self._log("分发线程未在期限内结束；退出进程由 OS 释放数据目录锁")
-            sys.stderr.flush()
-            os._exit(1)
+            try:
+                endpoint.clear_endpoint(self.data_dir, self.instance_id)
+                self._log("分发线程未在期限内结束；退出进程由 OS 释放数据目录锁")
+                if sys.stderr is not None:
+                    sys.stderr.flush()
+            finally:
+                os._exit(1)
+        if self._dispatch_thread.is_alive():
+            self._dispatch_thread.join(timeout=2.0)
         endpoint.clear_endpoint(self.data_dir, self.instance_id)
         self._log(
             f"Core {self.instance_id} 收尾完成："

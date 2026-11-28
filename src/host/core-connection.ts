@@ -52,6 +52,7 @@ export interface CoreConnectionOptions {
   heartbeatTimeoutMs?: number
   /** 连接意外断开（非本端 close）时通知；用于启动重连。 */
   onClosed?: (reason: string) => void
+  onHeartbeat?: (connection: CoreConnection) => void
 }
 
 interface Pending {
@@ -96,7 +97,7 @@ export class CoreConnection {
       onViolation: (message) => this.#finish(`protocol-violation:${message}`),
       onEnd: (reason) => this.#finish(`closed:${reason}`),
     })
-    this.#startHeartbeat()
+    this.#startHeartbeat(options.onHeartbeat)
   }
 
   get instanceId(): string {
@@ -280,12 +281,12 @@ export class CoreConnection {
     this.#finish('intentional')
   }
 
-  #startHeartbeat(): void {
+  #startHeartbeat(onHeartbeat: CoreConnectionOptions['onHeartbeat']): void {
     this.#heartbeat = setInterval(() => {
       if (this.#closed) return
       // 心跳超时说明 Core 已不再回应：主动收尾连接，让 CoreClient 按
       // heartbeat-timeout 决定重连或在连续失败后进入 core-unresponsive。
-      this.ping().catch((error: unknown) => {
+      this.ping().then(() => onHeartbeat?.(this)).catch((error: unknown) => {
         if (this.#closed) return
         const code = error instanceof CoreConnectionError ? error.code : 'heartbeat-failed'
         this.#finish(code === 'request-timeout' ? 'heartbeat-timeout' : `heartbeat-failed:${code}`)

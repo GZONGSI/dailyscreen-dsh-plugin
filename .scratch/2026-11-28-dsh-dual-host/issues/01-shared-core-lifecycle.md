@@ -4,7 +4,7 @@
 
 **Blocked by** 无，可直接开始。
 
-**Status:** ready-for-human（第三轮复审修复已实测；Web 与官方 Electron 内置宿主进程已验收，官方 Electron 应用窗口内的双端首启仍待人工补验）
+**Status:** ready-for-human（最终复审修复已打包并完成定向回归，官方 Electron 应用窗口内的双端首启、正常退出和托盘核对仍待验收）
 
 [父规格 A 与验证决策](../spec.md)
 
@@ -65,4 +65,14 @@
   - **活体探针的身份边界。** 维护终止以「连接记录 + 锁记录 + 实例/PID + 端口能连上但不回应 hello」为身份证据；如果系统同时把 PID 和该回环端口复用给一个同样不回应 hello 的无关进程，理论上仍可能误判。没有引入进程创建时间或数字签名等更强的 OS 身份查询。
   - **连接凭据位置与目标架构的偏差。** 目标架构写的是「凭据保存在当前用户运行目录」；本轮把一次性凭据与实例信息一起放在数据目录的 `core-endpoint.json` 中原子发布，未另设运行目录。代价是本机同一用户可读，与 loopback 服务的权限模型一致；如需更严格隔离，留给后续维护阶段评估。
 - **清理边界：** 本轮复审修复只写 `.local/dev-rework` 与 `.local/dev-desktop-rework` 下的隔离 Home/Profile/数据目录；为排除上一轮残留候选状态，清理了 `.local/dev-rework/data` 后重跑；强杀只按 `core:verify` 记录的宿主 PID 执行，未操作日用 Web/Desktop 实例。验收结束后按用户要求把 `dailyscreen-plugin@0.9.0-core.3` 安装到日用 `desktop` profile（`C:\Users\user\.dsh\profiles\desktop`），并通过协议 `shutdown` 让旧 Core 正常收尾，继任 Core 已运行 0.9.0-core.3（pid 17256，`pythonw.exe`）；未强杀日用桌面端。另一个日用 `web` profile 仍是 `0.8.0-native.28`，本轮未动。
+
+## 最终复审（2026-11-28）
+
+候选 `0.9.0-core.4` 包含 97 个文件，SHA-256 为 `0D800466062EA8D65B8A75C5E1E899DF8675BE993598A107403BD3F97299B2EF`。本轮使用隔离数据和 Profile。
+
+- Core 完成启动核对后再启动写入线程，入口保留 Core 以处理部分启动失败。行情收尾用独立的线程锁和同一个轮次等待期限，暂停调度只发停止通知。监控保留未退出的线程。请求分发超期后保留 OS 锁直至进程退出，支持没有 stderr 的 `pythonw.exe`。
+- 启动发现和重试遵循本轮期限。维护取消后不接管连接或发后续信号。只有重新核验同一实例且完整探测仍无 hello 应答时才显示终止入口。争锁失败和能接回同一实例的单条断线不消耗预算，断线后确认的短命退出按原实例与运行版本记录。
+- 类型检查、320 项 Node 测试和 511 项 Python 测试通过，Python 全量复验采用 CPython 3.15.2 与 SQLite 3.53.4。用同一解释器和真实 Windows junction 验证两个 Core 客户端连到同一实例，并跨连接读回已提交回执。[测试日志](../../../.local/acceptance/01-core-lifecycle/2026-11-28-final-review/)
+- 最终包的隔离双 Web 宿主验收 80 项通过。Core 崩溃后两端约 438ms 连到同一继任实例，原回执可读。官方 Electron 内置宿主定向核对 207 项通过，覆盖 `pythonw.exe` 启动、认证、业务 HTTP 调用和真实 CSV、原回执及进程收尾。[双宿主证据](../../../.local/acceptance/01-core-lifecycle/2026-11-28T15-22-49-256Z/summary.md) · [桌面定向日志](../../../.local/acceptance/01-core-lifecycle/2026-11-28-final-review/desktop-host-lifecycle.log)
+- 初版 `core.4` 的广泛桌面浏览器验收出现「再次点同一行按原身份核对」和后续归类操作断言失败。停止了该轮隔离浏览器和测试进程，最终包的桌面定向核对未执行这些 UI 用例。官方 Electron 应用窗口仍有活动会话，本轮未退出或升级日用应用，窗口内双端首启、正常退出与托盘行为尚未验收。
 

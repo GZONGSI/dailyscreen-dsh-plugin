@@ -176,11 +176,13 @@ class MonitoringService:
             self._pending.clear()
         self._abandon_queued(abandoned)
         thread = self._thread
-        self._thread = None
         if thread is not None and thread.is_alive():
             # 单条规则的计算不可中断；这里只等它在规则/日期之间看到停止标志后收尾。
             thread.join(timeout=3.0)
-        return thread is None or not thread.is_alive()
+            if thread.is_alive():
+                return False
+        self._thread = None
+        return True
 
     def _abandon_queued(self, run_ids: list[str]) -> None:
         """把 worker 关闭时尚未开始的受理写成失败事实，保留可找回的 runId。"""

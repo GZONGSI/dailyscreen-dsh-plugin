@@ -125,6 +125,7 @@ const STATUS_BY_CODE: Record<string, number> = {
   'core-starting-timeout': 503,
   'core-locked': 409,
   'core-unresponsive': 503,
+  'core-heartbeat-timeout': 503,
   'core-closing': 409,
   'core-draining': 409,
   'busy': 429,

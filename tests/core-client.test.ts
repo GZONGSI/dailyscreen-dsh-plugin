@@ -869,6 +869,26 @@ test('连接保持期间连续心跳超时被判定为假死，可按身份维�
   }
 })
 
+test('Core 仍能握手但不回应心跳时不会显示终止入口', async () => {
+  const dataDir = newDataDir()
+  const fake = await startFakeCoreServer({ instanceId: 'core-no-pong', pid: process.pid, dataDir })
+  writeEndpoint(dataDir, { instanceId: 'core-no-pong', pid: process.pid, port: fake.port })
+  writeFileSync(path.join(dataDir, 'worker.lock'), JSON.stringify({ pid: process.pid }), 'utf8')
+  const client = newClient(dataDir, { heartbeatIntervalMs: 60, heartbeatTimeoutMs: 120 })
+  try {
+    await client.start()
+    await waitPhase(client, 'failed', 5_000)
+    assert.equal(client.runtime.code, 'core-heartbeat-timeout')
+    await assert.rejects(
+      () => client.recoverUnresponsive({ instanceId: 'core-no-pong', pid: process.pid }),
+      { code: 'not-unresponsive' },
+    )
+  } finally {
+    await client.stop()
+    await fake.close()
+  }
+})
+
 test('协议不相交是可区分的失败状态，维护入口不会终止它', async () => {
   const dataDir = newDataDir()
   const holderPid = startHolderProcess()
@@ -1144,6 +1164,7 @@ test('候选报告 data-dir-busy 时说明锁被活动进程持有，不提示�
       return true
     })
     assert.equal(client.runtime.code, 'core-locked')
+    assert.deepEqual(readFailureEvents(dataDir), [], '锁已被活动进程持有不应消耗启动预算')
   } finally {
     holder.stop()
     await client.stop()
@@ -1289,6 +1310,51 @@ test('SIGTERM 后 Core 已开始收尾时不再按数字 PID 补发 SIGKILL', as
       ['SIGTERM'],
       'Core 已停止监听并在结算时不得再发 SIGKILL',
     )
+  } finally {
+    await client.stop()
+    await fake.close()
+    if (isAlive(holderPid)) process.kill(holderPid, 'SIGKILL')
+  }
+})
+
+test('发送 SIGTERM 后停用插件会取消仍在进行的维护', async () => {
+  const dataDir = newDataDir()
+  const holderPid = startHolderProcess()
+  const fake = await startFakeCoreServer({ instanceId: 'core-stop-maintenance', pid: holderPid, dataDir, mode: 'hang' })
+  const record = writeEndpoint(dataDir, { pid: holderPid, port: fake.port, instanceId: 'core-stop-maintenance' })
+  writeFileSync(
+    path.join(dataDir, 'worker.lock'),
+    JSON.stringify({ pid: holderPid, startedAt: new Date(Date.now() - 10 * 60_000).toISOString() }),
+    'utf8',
+  )
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 8_000,
+    terminateGraceMs: 150,
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
+  })
+  try {
+    await assert.rejects(() => client.start(), { code: 'core-unresponsive' })
+    const originalKill = process.kill
+    const signals: Array<NodeJS.Signals | number | undefined> = []
+    process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid !== holderPid) return originalKill(pid, signal as NodeJS.Signals)
+      if (signal !== 0) signals.push(signal)
+      if (signal === 'SIGTERM') void client.stop()
+      return true
+    }) as typeof process.kill
+    try {
+      await assert.rejects(
+        () => client.recoverUnresponsive({ instanceId: record.instanceId, pid: holderPid }),
+        { code: 'stopped' },
+      )
+      assert.deepEqual(signals, ['SIGTERM'])
+      assert.equal(client.runtime.phase, 'stopped')
+    } finally {
+      process.kill = originalKill
+    }
   } finally {
     await client.stop()
     await fake.close()

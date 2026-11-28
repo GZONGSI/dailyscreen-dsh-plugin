@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import sys
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin.core import Core  # noqa: E402
+from dailyscreen_plugin.monitoring.service import MonitoringService  # noqa: E402
 
 
 class _FakeCloser:
@@ -69,6 +72,25 @@ class CoreCloseContractTest(unittest.TestCase):
         core.monitoring.stopped = True
         self.assertTrue(core.close())
         self.assertEqual(core.storage.calls, 1, "线程停下后第二次收尾仍可关闭一次 SQLite")
+
+    def test_monitoring_close_keeps_track_of_timed_out_writer(self) -> None:
+        monitor = MonitoringService.__new__(MonitoringService)
+        monitor._stop = threading.Event()
+        monitor._wake = threading.Event()
+        monitor._queue_lock = threading.Lock()
+        monitor._queue = []
+        monitor._pending = {}
+        monitor._abandon_queued = Mock()
+        writer = Mock()
+        writer.is_alive.return_value = True
+        monitor._thread = writer
+
+        self.assertFalse(monitor.close())
+        self.assertFalse(monitor.close())
+        self.assertIs(monitor._thread, writer)
+        writer.is_alive.return_value = False
+        self.assertTrue(monitor.close())
+        self.assertIsNone(monitor._thread)
 
 
 if __name__ == "__main__":

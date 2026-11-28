@@ -92,10 +92,11 @@ def _market_options() -> dict:
 
 
 def _startup_error(code: str, message: str) -> int:
-    FrameWriter(sys.stdout.buffer).write({
-        "type": protocol.STARTUP_ERROR_TYPE, "protocol": protocol.PROTOCOL_VERSION,
-        "error": {"code": code, "message": message},
-    })
+    if sys.stdout is not None:
+        FrameWriter(sys.stdout.buffer).write({
+            "type": protocol.STARTUP_ERROR_TYPE, "protocol": protocol.PROTOCOL_VERSION,
+            "error": {"code": code, "message": message},
+        })
     return 1
 
 
@@ -256,6 +257,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         core = _build_core(data_dir, instance_id=instance_id, attempt=attempt, started=started)
         if isinstance(core, int):
             return core
+        failure = _start_background(core, data_dir, instance_id=instance_id, attempt=attempt, started=started)
+        if failure is not None:
+            return failure
         server = CoreServer(
             core,
             data_dir,
@@ -313,7 +317,7 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
         options = _market_options()
         if clock is not None:
             options["clock"] = clock
-        return Core(data_dir, **options)
+        return Core(data_dir, start_background=False, **options)
     except SnapshotError as error:
         return _startup_failure(
             data_dir,
@@ -352,6 +356,24 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
         )
 
 
+def _start_background(
+    core: Core, data_dir: Path, *, instance_id: str, attempt: str, started: float
+) -> int | None:
+    # 由入口先持有 Core，再启动线程。部分启动失败时 finally 仍能等待这些写入线程。
+    try:
+        core.start_background()
+    except Exception as error:
+        return _startup_failure(
+            data_dir,
+            code=protocol.ERR_STARTUP_CRASHED,
+            message=f"无法启动后台任务：{type(error).__name__}: {error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    return None
+
+
 def _serve_stdio(data_dir: Path, started: float, attempt: str, instance_id: str, run_version: str) -> int:
     """stdio 测试入口保留原来的锁与 EOF 收尾语义。"""
     try:
@@ -379,6 +401,9 @@ def _serve_stdio(data_dir: Path, started: float, attempt: str, instance_id: str,
         core = _build_core(data_dir, instance_id=instance_id, attempt=attempt, started=started)
         if isinstance(core, int):
             return core
+        failure = _start_background(core, data_dir, instance_id=instance_id, attempt=attempt, started=started)
+        if failure is not None:
+            return failure
         _install_sigterm(None)
         return Worker(core, run_version=run_version, instance_id=instance_id).serve()
     finally:

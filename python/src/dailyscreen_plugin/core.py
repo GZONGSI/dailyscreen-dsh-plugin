@@ -213,6 +213,7 @@ class Core:
         market_run_inline: bool = False,
         market_fetch_on_import: bool = False,
         monitoring_auto: bool = True,
+        start_background: bool = True,
     ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -240,7 +241,6 @@ class Core:
             auto_enabled=market_auto,
             run_inline=market_run_inline,
         )
-        self.market.start()
         self.monitoring = MonitoringService(
             self.storage, self.catalog, self.market, self._clock,
             auto_check=monitoring_auto,
@@ -249,7 +249,6 @@ class Core:
         self.statistics = StatisticsService(self.storage, self.catalog, self._clock)
         # 行情轮次结束时唤醒监控检查到期/待补周期；监控自身不改变 Market 结果。
         self.market.set_update_listener(self.monitoring.request_check)
-        self.monitoring.start()
         self.collaboration = CollaborationService(
             self.storage, clock=self._clock, run_command=self._run_command
         )
@@ -309,6 +308,13 @@ class Core:
             MONITOR_REVIEW_SAVE: CommandSpec(handler=self._command_monitoring_review_save),
             MONITOR_HIT_VIEW: CommandSpec(handler=self._command_monitoring_hit_view),
         }
+        if start_background:
+            self.start_background()
+
+    def start_background(self) -> None:
+        """核对持久业务状态后再启动后台写入线程。"""
+        self.market.start()
+        self.monitoring.start()
 
     # --- 读取 ---
 

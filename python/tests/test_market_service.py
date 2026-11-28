@@ -205,8 +205,9 @@ class MarketSchedulerShutdownTest(MarketTestBase):
         release = threading.Event()
 
         def blocking_tick():
-            entered.set()
-            release.wait(5)
+            with service._start_lock:
+                entered.set()
+                release.wait(5)
             return None
 
         service.auto_tick = blocking_tick  # type: ignore[method-assign]
