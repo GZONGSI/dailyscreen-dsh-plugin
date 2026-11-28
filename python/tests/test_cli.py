@@ -55,7 +55,7 @@ class ProtocolLoopTest(unittest.TestCase):
     def test_concurrent_start_and_recovery_after_forced_exit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"
-            args = [*ARGS, "--data-dir", str(data_dir)]
+            args = [*ARGS, "--stdio", "--data-dir", str(data_dir)]
             processes: list[subprocess.Popen[str]] = []
 
             def start() -> subprocess.Popen[str]:
@@ -96,7 +96,7 @@ class ProtocolLoopTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"
             proc = subprocess.Popen(
-                [*ARGS, "--data-dir", str(data_dir)],
+                [*ARGS, "--stdio", "--data-dir", str(data_dir)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

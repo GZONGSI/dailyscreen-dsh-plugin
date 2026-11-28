@@ -127,6 +127,20 @@ interface CallRecord {
   echo: string
 }
 
+/** Core 连接状态的中文标签：用户看到的是「正在重连」，不是内部枚举。 */
+const WORKER_PHASE_LABELS: Record<StatusPayload['worker']['phase'], string> = {
+  stopped: '未连接',
+  starting: '正在启动',
+  ready: '已连接',
+  reconnecting: '正在重连',
+  failed: '不可用',
+  stopping: '正在收尾',
+}
+
+function workerPhaseLabel(phase: StatusPayload['worker']['phase']): string {
+  return WORKER_PHASE_LABELS[phase] ?? phase
+}
+
 /**
  * 共用工作台壳。
  * @param props - 挂载面、会话身份、输入动作、宿主服务与刷新信号。
@@ -162,6 +176,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [contextIssues, setContextIssues] = React.useState<ContextIssue[]>([])
   const [busy, setBusy] = React.useState(false)
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
+  /** 维护入口（终止无响应 Core）的最近结果；不影响普通业务提示。 */
+  const [recoverNotice, setRecoverNotice] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
@@ -545,8 +561,35 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (alive.current && next !== null) {
         setStatus(next)
         setStatusError(null)
+        setRecoverNotice(null)
       }
       await refreshStatus()
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  /**
+   * 维护入口：只按状态报文里实际报告的实例 ID 与 PID 终止无响应的 Core。
+   * 身份不一致时服务端拒绝；这里不猜测、不按进程名杀进程。
+   */
+  const onRecoverCore = async (): Promise<void> => {
+    const worker = status?.worker
+    if (worker?.instanceId === undefined || worker.pid === undefined) return
+    setBusy(true)
+    setRecoverNotice(null)
+    try {
+      const next = await api.recoverCore({
+        action: 'terminate-unresponsive',
+        instanceId: worker.instanceId,
+        pid: worker.pid,
+      })
+      if (!alive.current) return
+      setStatus(next)
+      setStatusError(null)
+      setRecoverNotice(`已按实例 ${worker.instanceId} 终止 pid ${worker.pid}；点「重新准备并重试」启动新实例。`)
+    } catch (cause) {
+      if (alive.current) setRecoverNotice(`终止失败：${messageOf(cause)}`)
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -893,12 +936,33 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <span style={mono}>
                 {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
               </span>
-              <span style={note}>Worker</span>
+              <span style={note}>Core</span>
               <span style={mono}>
                 {status === null
-                  ? '（未启动）'
-                  : `${status.worker.phase}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 重启 ${status.worker.restartCount} 次`}
+                  ? '（未连接）'
+                  : `${workerPhaseLabel(status.worker.phase)}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 自动重启 ${status.worker.restartCount} 次`}
               </span>
+              <span style={note}>Core 实例</span>
+              <span style={mono}>
+                {status?.worker.instanceId ?? '—'}
+                {status?.worker.port === undefined ? '' : ` · 127.0.0.1:${status.worker.port}`}
+                {status?.worker.runVersion === undefined ? '' : ` · 版本 ${status.worker.runVersion}`}
+              </span>
+              {status?.worker.detail === undefined ? null : (
+                <>
+                  <span style={note}>连接状态</span>
+                  <span style={mono}>{status.worker.detail}</span>
+                </>
+              )}
+              {status?.worker.code === undefined ? null : (
+                <>
+                  <span style={note}>原因码</span>
+                  <span style={mono}>
+                    {status.worker.code}
+                    {status.worker.retryAfter === undefined ? '' : ` · ${status.worker.retryAfter} 后可自动重试`}
+                  </span>
+                </>
+              )}
               <span style={note}>宿主进程</span>
               <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
               <span style={note}>API 前缀</span>
@@ -921,7 +985,21 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
                 重新准备并重试
               </button>
+              {status?.worker.code !== 'core-unresponsive' ||
+              status.worker.instanceId === undefined ||
+              status.worker.pid === undefined ? null : (
+                <button
+                  type="button"
+                  style={button(false)}
+                  disabled={busy}
+                  title="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
+                  onClick={() => void onRecoverCore()}
+                >
+                  终止无响应的 Core（pid {status.worker.pid}）
+                </button>
+              )}
             </div>
+            {recoverNotice === null ? null : <span style={note}>{recoverNotice}</span>}
             {pendingRequestId === null ? null : (
               <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
             )}

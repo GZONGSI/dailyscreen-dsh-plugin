@@ -1,7 +1,8 @@
 /**
- * 宿主侧的 JSONL 帧通道：把 worker 的 stdout 变成「握手帧 / 响应帧 / 违例」三种事件。
+ * 宿主侧的 JSONL 帧通道：把 Core 连接（stdio 测试入口或本机 TCP）的字节流
+ * 变成「握手帧 / 响应帧 / 违例」三种事件。
  *
- * 只有这一个地方解析 stdout。任何不合规的行都升级为协议违例（而不是猜着继续读），
+ * 只有这一个地方解析连接上的行。任何不合规的行都升级为协议违例（而不是猜着继续读），
  * 因为静默跳过会让一次调用的 `id` 永远等不到回帧。
  * @module host/frames
  */
@@ -33,7 +34,7 @@ export interface FrameChannelHandlers {
   onStartupError?(frame: StartupErrorFrame): void
   /** 一次请求的响应。 */
   onResponse(frame: ResponseFrame): void
-  /** 协议违例：调用方应当终止该 worker。 */
+  /** 协议违例：调用方应当关闭这条连接（候选进程则按失败处理）。 */
   onViolation(message: string): void
   /** stdout 结束或出错。 */
   onEnd(reason: string): void
@@ -64,23 +65,41 @@ export function parseFrameLine(line: string): ReadyFrame | StartupErrorFrame | R
     if (typeof value.protocol !== 'number' || !isRecord(value.error) || typeof value.error.code !== 'string' || typeof value.error.message !== 'string') {
       throw new FrameReadError('启动错误帧缺少 protocol/error')
     }
-    return { type: 'startup-error', protocol: value.protocol, error: { code: value.error.code, message: value.error.message } }
+    const frame: StartupErrorFrame = {
+      type: 'startup-error',
+      protocol: value.protocol,
+      error: { code: value.error.code, message: value.error.message },
+    }
+    if (typeof value.retryAfterMs === 'number' && Number.isFinite(value.retryAfterMs) && value.retryAfterMs >= 0) {
+      frame.retryAfterMs = value.retryAfterMs
+    }
+    return frame
   }
   if (value.type === 'ready') {
-    if (typeof value.protocol !== 'number' || typeof value.pid !== 'number' || typeof value.dataDir !== 'string') {
-      throw new FrameReadError('握手帧缺少 protocol/pid/dataDir')
+    if (
+      typeof value.protocol !== 'number' ||
+      typeof value.pid !== 'number' ||
+      typeof value.dataDir !== 'string' ||
+      typeof value.instanceId !== 'string' ||
+      value.instanceId === ''
+    ) {
+      throw new FrameReadError('握手帧缺少 protocol/instanceId/pid/dataDir')
     }
     return {
       type: 'ready',
       protocol: value.protocol,
+      instanceId: value.instanceId,
       pid: value.pid,
       dataDir: value.dataDir,
       dbPath: typeof value.dbPath === 'string' ? value.dbPath : '',
       schemaVersion: typeof value.schemaVersion === 'number' ? value.schemaVersion : 0,
       python: typeof value.python === 'string' ? value.python : '',
+      runVersion: typeof value.runVersion === 'string' ? value.runVersion : '',
+      startedAt: typeof value.startedAt === 'string' ? value.startedAt : '',
       capabilities: Array.isArray(value.capabilities)
         ? value.capabilities.filter((item): item is string => typeof item === 'string')
         : [],
+      ...(typeof value.connections === 'number' ? { connections: value.connections } : {}),
     }
   }
   if (typeof value.id !== 'string' || typeof value.ok !== 'boolean') {

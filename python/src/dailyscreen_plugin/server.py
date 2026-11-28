@@ -1,0 +1,622 @@
+"""本机多连接 Core 服务：一条数据目录只运行一个实例，Web 与 Desktop 各自连入。
+
+传输形态是 `127.0.0.1` 上的动态端口 + JSONL 帧（一行一帧，大小上限沿用
+protocol.MAX_FRAME_BYTES）。每条连接先 `hello` 核对凭据、协议、实例和实际
+数据目录；业务请求进入有界队列，由一个分发循环调用现有 Core Interface。
+握手、收发与心跳在连接线程里独立推进，长查询不会让连接失联。
+
+生命周期（见 docs/architecture/shared-core.md）：
+
+- 只有最后一条连接也断开并经过空闲等待后，才停止领取新的定时任务、明确拒收
+  新业务，再给已受理请求留出结算时间；
+- 空闲等待期间重连仍回到同一实例；
+- 进入最终关闭后，新连接收到 `core-closing`，由宿主等旧进程释放 OS 锁后启动继任实例；
+- 收尾时停止监听、只清理本实例的连接记录、保留有界诊断日志，最后才释放锁（由 __main__ 负责）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import secrets
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from . import endpoint, protocol
+from .core import Core
+from .dispatch import Dispatcher
+from .transport import ProtocolError, decode_frame, encode_frame
+
+RUNNING = "running"
+DRAINING = "draining"
+
+
+def _now_monotonic() -> float:
+    return time.monotonic()
+
+
+class _ConnectionWriter:
+    """一条连接的有界出站队列 + 独立写线程：慢客户端不阻塞业务分发。"""
+
+    def __init__(self, sock: socket.socket, *, max_frames: int) -> None:
+        self._socket = sock
+        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=max_frames)
+        self._thread = threading.Thread(target=self._run, name="dailyscreen-core-writer", daemon=True)
+        self._closed = False
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def offer(self, payload: bytes) -> bool:
+        """入队一帧；出站队列已满时返回 False（调用方应按故障连接收尾）。"""
+        try:
+            self._queue.put_nowait(payload)
+        except queue.Full:
+            return False
+        return True
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def _run(self) -> None:
+        while True:
+            payload = self._queue.get()
+            if payload is None:
+                return
+            try:
+                self._socket.sendall(payload)
+            except OSError:
+                return
+
+
+class _Connection:
+    """一条已接受的本机连接；握手成功后才登记到服务。"""
+
+    def __init__(self, server: "CoreServer", sock: socket.socket, address: tuple[str, int]) -> None:
+        self.server = server
+        self._socket = sock
+        self.address = address
+        self._reader = sock.makefile("rb")
+        self._writer = _ConnectionWriter(sock, max_frames=server.connection_queue + 8)
+        self._closed = False
+        self._close_lock = threading.Lock()
+        self._registered = False
+        self.pending = 0
+        self.client: dict[str, Any] = {}
+        self._read_thread = threading.Thread(target=self._read_loop, name="dailyscreen-core-conn", daemon=True)
+
+    # --- 线程 ---
+
+    def start(self) -> None:
+        self._writer.start()
+        self._read_thread.start()
+
+    def _read_loop(self) -> None:
+        try:
+            self._socket.settimeout(self.server.handshake_seconds)
+            hello = self._read_frame(handshake=True)
+            if hello is None:
+                return
+            if not self._handshake(hello):
+                return
+            self._socket.settimeout(self.server.connection_idle_seconds)
+            while not self._closed:
+                frame = self._read_frame()
+                if frame is None:
+                    return
+                if not self._handle(frame):
+                    return
+        except (ProtocolError, OSError, ValueError) as error:
+            self.server._log(f"连接 {self._peer()} 断开：{error}")
+        finally:
+            self.close()
+
+    def _read_frame(self, *, handshake: bool = False) -> dict[str, Any] | None:
+        try:
+            raw = self._reader.readline(protocol.MAX_FRAME_BYTES + 2)
+        except (socket.timeout, TimeoutError):
+            if handshake:
+                self._reject(protocol.ERR_HANDSHAKE_TIMEOUT, "连接建立后没有在期限内发送 hello")
+            else:
+                self.server._log(f"连接 {self._peer()} 心跳超时，按断开收尾")
+            return None
+        if not raw:
+            return None
+        if len(raw) > protocol.MAX_FRAME_BYTES:
+            self._reject(protocol.ERR_PROTOCOL, "帧超过单帧上限（疑似缺少换行或帧过大）")
+            return None
+        try:
+            return decode_frame(raw)
+        except ProtocolError as error:
+            self._reject(protocol.ERR_PROTOCOL, str(error))
+            return None
+
+    # --- 握手与请求 ---
+
+    def _handshake(self, frame: dict[str, Any]) -> bool:
+        if frame.get("method") != protocol.HELLO_METHOD:
+            self._reject(protocol.ERR_HANDSHAKE_TIMEOUT, "第一条帧必须是 hello")
+            return False
+        protocol_value = frame.get("protocol")
+        if protocol_value != protocol.PROTOCOL_VERSION:
+            self._reject(
+                protocol.ERR_PROTOCOL_MISMATCH,
+                f"Core 协议版本 {protocol.PROTOCOL_VERSION} 与调用方的 {protocol_value!r} 不相交",
+            )
+            return False
+        token = frame.get("token")
+        if not isinstance(token, str) or not secrets.compare_digest(token, self.server.token):
+            self._reject(protocol.ERR_INVALID_TOKEN, "连接凭据与当前 Core 实例不匹配；请重新读取数据目录的连接记录")
+            return False
+        requested_dir = frame.get("dataDir")
+        if not isinstance(requested_dir, str) or not endpoint.same_data_dir(requested_dir, self.server.data_dir):
+            self._reject(protocol.ERR_DIR_MISMATCH, "连接记录与请求方指向的数据目录不是同一实际路径")
+            return False
+        expected = frame.get("instanceId")
+        if isinstance(expected, str) and expected != "" and expected != self.server.instance_id:
+            self._reject(protocol.ERR_INSTANCE_MISMATCH, f"数据目录当前实例是 {self.server.instance_id}，不是 {expected}")
+            return False
+        client = frame.get("client")
+        self.client = client if isinstance(client, dict) else {}
+        rejection = self.server._register(self)
+        if rejection is not None:
+            code, message = rejection
+            self._reject(code, message)
+            return False
+        self._send(self.server._ready_frame())
+        self.server._log(
+            f"连接 {self._peer()} 已握手（{self.client.get('kind', 'unknown')}，pid {self.client.get('pid', '?')}）"
+        )
+        return True
+
+    def _handle(self, frame: dict[str, Any]) -> bool:
+        """处理一帧；返回 False 表示停止读取这条连接。"""
+        method = frame.get("method")
+        transport_id = frame.get("id")
+        if method == protocol.PING_METHOD:
+            self._send(
+                {
+                    "id": transport_id,
+                    "ok": True,
+                    "result": {
+                        "pong": True,
+                        "instanceId": self.server.instance_id,
+                        "connections": self.server.connection_count(),
+                        "queueDepth": self.server.pending_total(),
+                        "state": self.server.state,
+                        "uptimeMs": self.server.uptime_ms(),
+                    },
+                }
+            )
+            return True
+        if method == protocol.SHUTDOWN_METHOD:
+            self._send({"id": transport_id, "ok": True, "result": {"stopped": True}})
+            self.server.request_shutdown("客户端请求关闭")
+            return False
+        self.server.submit(self, frame)
+        return True
+
+    # --- 发送与收尾 ---
+
+    def _send(self, frame: dict[str, Any]) -> None:
+        payload = encode_frame(frame)
+        if len(payload) > protocol.MAX_FRAME_BYTES:
+            payload = encode_frame(
+                {
+                    "id": frame.get("id", ""),
+                    "ok": False,
+                    "error": {
+                        "code": protocol.ERR_RESPONSE_TOO_LARGE,
+                        "message": "这次结果超过单帧上限；请缩小分页或换更小的范围重试",
+                    },
+                }
+            )
+        if not self._writer.offer(payload):
+            self.server._log(f"连接 {self._peer()} 出站队列已满，按故障连接收尾")
+            self.close()
+
+    def _reject(self, code: str, message: str) -> None:
+        """握手阶段直接阻塞写一帧错误再关：此时还没有业务写线程在跑。"""
+        payload = encode_frame(
+            {
+                "type": protocol.STARTUP_ERROR_TYPE,
+                "protocol": protocol.PROTOCOL_VERSION,
+                "error": {"code": code, "message": message},
+            }
+        )
+        try:
+            self._socket.sendall(payload)
+        except OSError:
+            pass
+        self.close()
+
+    def close(self) -> None:
+        # 读、写、分发三个线程都可能触发收尾；只允许一个线程真正执行清理，
+        # 否则连接计数会被重复扣减，误判成「最后一端已离开」而提前收尾。
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._writer.close()
+            try:
+                self._socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                self._socket.close()
+            except OSError:
+                pass
+            if self._registered:
+                self._registered = False
+                self.server._drop(self)
+
+    def _peer(self) -> str:
+        return f"{self.address[0]}:{self.address[1]}"
+
+
+class CoreServer:
+    """一个数据目录上的 Core 服务；实例生命周期与进程相同。"""
+
+    def __init__(
+        self,
+        core: Core,
+        data_dir: Path,
+        *,
+        run_version: str = "",
+        instance_id: str | None = None,
+        token: str | None = None,
+        log: endpoint.DiagnosticsLog | None = None,
+        idle_seconds: float = protocol.DEFAULT_IDLE_SECONDS,
+        settle_seconds: float = protocol.DEFAULT_SETTLE_SECONDS,
+        handshake_seconds: float = protocol.DEFAULT_HANDSHAKE_SECONDS,
+        connection_idle_seconds: float = protocol.DEFAULT_CONNECTION_IDLE_SECONDS,
+        connection_queue: int = protocol.DEFAULT_CONNECTION_QUEUE,
+        total_queue: int = protocol.DEFAULT_TOTAL_QUEUE,
+        max_connections: int = protocol.DEFAULT_MAX_CONNECTIONS,
+    ) -> None:
+        self.core = core
+        self.data_dir = Path(data_dir)
+        self.run_version = run_version
+        self.instance_id = instance_id or endpoint.new_instance_id()
+        self.token = token or endpoint.new_token()
+        self.idle_seconds = idle_seconds
+        self.settle_seconds = settle_seconds
+        self.handshake_seconds = handshake_seconds
+        self.connection_idle_seconds = connection_idle_seconds
+        self.connection_queue = connection_queue
+        self.total_queue = total_queue
+        self.max_connections = max_connections
+        self.state = RUNNING
+        self.port: int | None = None
+
+        self._log_sink = log or endpoint.DiagnosticsLog(self.data_dir)
+        self._dispatcher = Dispatcher(core, log=self._log, hello_result=self._ready_frame)
+        self._listener: socket.socket | None = None
+        self._connections: dict[int, _Connection] = {}
+        self._lock = threading.RLock()
+        self._settle = threading.Condition(self._lock)
+        self._registered = 0
+        self._pending_total = 0
+        self._queue: queue.Queue[tuple[_Connection, dict[str, Any]] | None] = queue.Queue()
+        self._dispatch_thread = threading.Thread(target=self._dispatch_loop, name="dailyscreen-core-dispatch", daemon=True)
+        self._monitor_thread = threading.Thread(target=self._monitor_loop, name="dailyscreen-core-lifecycle", daemon=True)
+        self._drain_thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._started = _now_monotonic()
+        self._last_change = _now_monotonic()
+        self._exit_code = 0
+        self._closed = False
+
+    # --- 启动 ---
+
+    def prepare(self) -> None:
+        """绑定回环动态端口并发布连接记录；失败时由 __main__ 写启动失败记录。"""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(self.max_connections)
+        listener.settimeout(0.25)
+        self._listener = listener
+        address = listener.getsockname()
+        self.port = int(address[1])
+        record = {
+            "kind": "dailyscreen-core",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "instanceId": self.instance_id,
+            "dataDir": endpoint.canonical_data_dir(self.data_dir),
+            "host": "127.0.0.1",
+            "port": self.port,
+            "token": self.token,
+            "pid": os.getpid(),
+            "startedAt": endpoint.utc_stamp(),
+            "runVersion": self.run_version,
+            "python": sys.version.split()[0],
+            "schemaVersion": self.core.schema_version,
+            "capabilities": list(protocol.CAPABILITIES),
+        }
+        endpoint.publish_endpoint(self.data_dir, record)
+        self.state = RUNNING
+        self._started = _now_monotonic()
+        self._last_change = self._started
+        self._log(
+            f"Core {self.instance_id} 已发布连接记录：127.0.0.1:{self.port}，"
+            f"协议 {protocol.PROTOCOL_VERSION}，版本 {self.run_version or '未知'}"
+        )
+        self._dispatch_thread.start()
+        self._monitor_thread.start()
+
+    # --- 主循环 ---
+
+    def serve(self) -> int:
+        """接受连接直到收尾；返回进程退出码（0 = 正常收尾）。"""
+        try:
+            self._accept_loop()
+        except Exception as error:  # 接受循环异常也必须走统一收尾
+            self._log(f"接受连接失败：{type(error).__name__}: {error}")
+            self._exit_code = 1
+        finally:
+            self._shutdown()
+        return self._exit_code
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            listener = self._listener
+            if listener is None:
+                break
+            try:
+                client, address = listener.accept()
+            except (socket.timeout, TimeoutError):
+                continue
+            except OSError:
+                break
+            client.settimeout(None)
+            connection = _Connection(self, client, address)
+            with self._lock:
+                self._connections[id(connection)] = connection
+            connection.start()
+
+    # --- 请求队列 ---
+
+    def submit(self, connection: _Connection, frame: dict[str, Any]) -> None:
+        """把一帧业务请求放进有界队列；满了就明确告诉这一端繁忙。"""
+        with self._lock:
+            if self.state != RUNNING:
+                connection._send(
+                    _error_frame(
+                        frame.get("id", ""),
+                        protocol.ERR_CORE_DRAINING,
+                        "Core 正在结算最后一端离开后的已受理工作，暂不接受新业务；请稍后重试",
+                    )
+                )
+                return
+            if connection.pending >= self.connection_queue:
+                connection._send(
+                    _error_frame(
+                        frame.get("id", ""),
+                        protocol.ERR_BUSY,
+                        f"这条连接还有 {connection.pending} 个请求在处理；请稍后重试或减少并发",
+                    )
+                )
+                return
+            if self._pending_total >= self.total_queue:
+                connection._send(
+                    _error_frame(
+                        frame.get("id", ""),
+                        protocol.ERR_BUSY,
+                        "Core 当前排队请求已达上限；请稍后重试",
+                    )
+                )
+                return
+            connection.pending += 1
+            self._pending_total += 1
+        self._queue.put((connection, frame))
+
+    def _dispatch_loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            connection, frame = item
+            try:
+                outcome = self._dispatcher.dispatch(frame)
+                if outcome.reply is not None:
+                    connection._send(outcome.reply)
+            except Exception as error:  # 单帧失败不得拖垮唯一的分发线程
+                self._log(f"分发失败：{type(error).__name__}: {error}")
+                try:
+                    connection._send(
+                        _error_frame(frame.get("id", ""), protocol.ERR_INTERNAL, f"{type(error).__name__}: {error}")
+                    )
+                except Exception:
+                    # 连接本身已不可用；计数仍要在下面归还
+                    pass
+            finally:
+                with self._lock:
+                    connection.pending -= 1
+                    self._pending_total -= 1
+                    self._settle_check()
+
+    def _settle_check(self) -> None:
+        """调用方已持有锁；队列清空时唤醒等待结算的收尾线程。"""
+        if self._pending_total == 0:
+            self._settle.notify_all()
+
+    # --- 生命周期 ---
+
+    def _monitor_loop(self) -> None:
+        while not self._stop.wait(0.2):
+            with self._lock:
+                if self.state != RUNNING:
+                    return
+                if self._registered > 0:
+                    continue
+                idle_for = _now_monotonic() - self._last_change
+            if idle_for >= self.idle_seconds:
+                self._log(f"最后一条连接离开已 {idle_for:.1f}s，进入空闲收尾")
+                self.request_shutdown("最后一条连接离开后的空闲等待结束")
+                return
+
+    def request_shutdown(self, reason: str) -> None:
+        """开始收尾：更明确地拒收新业务，等已受理工作结算后再停止监听。
+
+        监听在结算期间保持打开，新来的宿主会收到 `core-closing` 并去等旧进程
+        释放锁；已有连接上的新业务收到 `core-draining`。
+        """
+        with self._lock:
+            if self.state != RUNNING:
+                return
+            self.state = DRAINING
+            self._log(f"开始收尾：{reason}")
+        try:
+            self.core.begin_drain()
+        except Exception as error:  # 收尾不能因为暂停调度失败而中止
+            self._log(f"暂停定时任务失败：{type(error).__name__}: {error}")
+        if self._drain_thread is None:
+            self._drain_thread = threading.Thread(
+                target=self._await_settle, name="dailyscreen-core-drain", daemon=True
+            )
+            self._drain_thread.start()
+
+    def _await_settle(self) -> None:
+        """等已受理请求结算（有上限），再进入最终关闭并停止监听。"""
+        self._wait_settle()
+        self._stop.set()
+        self._close_listener()
+        self._log("已停止监听，等待最终清理")
+
+    def _wait_settle(self) -> bool:
+        """等待在途请求结算；超过收尾期限返回 False（由业务记录恢复）。"""
+        deadline = _now_monotonic() + self.settle_seconds
+        with self._settle:
+            while self._pending_total > 0:
+                remaining = deadline - _now_monotonic()
+                if remaining <= 0:
+                    self._log(
+                        f"结算期限 {self.settle_seconds:.0f}s 内仍有 {self._pending_total} 个请求在途；"
+                        "保留现场后退出，由业务记录按类型恢复"
+                    )
+                    return False
+                # 分发线程结算一笔就会 notify，收尾不必等满整个期限。
+                self._settle.wait(remaining)
+        return True
+
+    def _close_listener(self) -> None:
+        listener = self._listener
+        self._listener = None
+        if listener is None:
+            return
+        try:
+            listener.close()
+        except OSError:
+            pass
+
+    def _shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.state == RUNNING:
+            self.state = DRAINING
+            try:
+                self.core.begin_drain()
+            except Exception as error:
+                self._log(f"暂停定时任务失败：{type(error).__name__}: {error}")
+        self._stop.set()
+        self._close_listener()
+        drain = self._drain_thread
+        if drain is not None and drain.is_alive():
+            drain.join(timeout=1.0)
+        settled = self._wait_settle()
+        with self._settle:
+            settled = settled and self._pending_total == 0
+            connections = list(self._connections.values())
+        for connection in connections:
+            connection.close()
+        self._queue.put(None)
+        if self._dispatch_thread.is_alive():
+            self._dispatch_thread.join(timeout=2.0)
+        if not settled and self._dispatch_thread.is_alive():
+            # 分发线程仍卡在一个 Core 调用里：直接结束进程，避免并发关闭 SQLite。
+            # 端点记录先清掉，OS 锁随进程退出释放。
+            endpoint.clear_endpoint(self.data_dir, self.instance_id)
+            self._log("分发线程未在期限内结束；退出进程由 OS 释放数据目录锁")
+            sys.stderr.flush()
+            os._exit(0)
+        endpoint.clear_endpoint(self.data_dir, self.instance_id)
+        self._log(
+            f"Core {self.instance_id} 收尾完成："
+            f"活动连接 {len(connections)}（已关闭），剩余在途 {self._pending_total}"
+        )
+
+    # --- 查询 ---
+
+    def connection_count(self) -> int:
+        with self._lock:
+            return self._registered
+
+    def pending_total(self) -> int:
+        with self._lock:
+            return self._pending_total
+
+    def uptime_ms(self) -> int:
+        return int((_now_monotonic() - self._started) * 1000)
+
+    # --- 内部 ---
+
+    def _register(self, connection: _Connection) -> tuple[str, str] | None:
+        """握手成功后登记连接；返回拒绝原因（如有）。"""
+        with self._lock:
+            if self.state == DRAINING:
+                # 收尾期间的新连接由宿主等到旧实例释放锁后再启动继任实例。
+                return (protocol.ERR_CORE_CLOSING, "Core 正在收尾；请等旧实例释放数据目录后重连")
+            if self._registered >= self.max_connections:
+                return (protocol.ERR_TOO_MANY_CONNECTIONS, f"Core 同时只接受 {self.max_connections} 条连接")
+            self._registered += 1
+            connection._registered = True
+            self._last_change = _now_monotonic()
+        return None
+
+    def _drop(self, connection: _Connection) -> None:
+        with self._lock:
+            self._connections.pop(id(connection), None)
+            if self._registered > 0:
+                self._registered -= 1
+            self._last_change = _now_monotonic()
+        self._log(f"连接 {connection._peer()} 已断开（剩余 {self.connection_count()} 条）")
+
+    def _ready_frame(self) -> dict[str, Any]:
+        return {
+            "type": protocol.READY_TYPE,
+            "protocol": protocol.PROTOCOL_VERSION,
+            "instanceId": self.instance_id,
+            "pid": os.getpid(),
+            "dataDir": endpoint.canonical_data_dir(self.data_dir),
+            "dbPath": str(self.core.storage.db_path),
+            "schemaVersion": self.core.schema_version,
+            "python": sys.version.split()[0],
+            "runVersion": self.run_version,
+            "startedAt": self.core.started_at,
+            "capabilities": list(protocol.CAPABILITIES),
+            "connections": self.connection_count(),
+        }
+
+    def _log(self, message: str) -> None:
+        self._log_sink.write(f"[dailyscreen-core] {message}")
+
+
+def _error_frame(transport_id: Any, code: str, message: str) -> dict[str, Any]:
+    return {
+        "id": transport_id if isinstance(transport_id, str) else "",
+        "ok": False,
+        "error": {"code": code, "message": message},
+    }

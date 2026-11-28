@@ -14,6 +14,7 @@ import type { Readable } from 'node:stream'
 import {
   MAX_SOURCE_BYTES,
   PLUGIN_ID,
+  type CoreRecoverRequest,
   type ExecuteResponse,
   type ReceiptResponse,
   type SourceKind,
@@ -24,6 +25,7 @@ import {
 import type { CollaborationConflict } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject } from '../contracts/protocol.ts'
 import { CoreClient, CoreClientError } from './core-client.ts'
+import type { CoreProcessSpawner } from './launcher.ts'
 import { type CheckRunner, type Preparation, prepare } from './preparation.ts'
 import type { SubprocessService } from './subprocess.ts'
 
@@ -45,6 +47,8 @@ export interface PluginRuntimeOptions {
   version: string
   config?: PluginConfig
   subprocess: SubprocessService
+  /** Core 进程启动器注入点；测试可替换，默认 detached 启动。 */
+  spawn?: CoreProcessSpawner
   env?: NodeJS.ProcessEnv
   home?: string
   now?: () => string
@@ -227,20 +231,35 @@ export class PluginRuntime {
     }
   }
 
-  /** 用户显式重试：丢掉旧结论与旧客户端，重新准备并启动。 */
+  /** 用户显式重试：清除共享启动失败预算，重新发现/启动 Core。 */
   async retry(): Promise<StatusPayload> {
     this.#assertActive()
-    const client = this.#client
     this.#preparation = null
     this.#preparing = null
-    await client?.stop().catch(() => undefined)
-    if (this.#client === client) this.#client = null
-    this.#assertActive()
     const preparation = await this.prepare()
     this.#assertActive()
     if (preparation.ready) {
-      await this.#readyClient()
+      const client = this.#ensureClient(preparation)
+      if (client !== null) await client.retry()
     }
+    return this.status()
+  }
+
+  /**
+   * 维护入口：按状态报文里的实例 ID 与 PID 终止一个无响应的 Core。
+   * 身份不匹配时拒绝；锁仍被持有时不会启动第二个写者。
+   */
+  async recoverCore(input: CoreRecoverRequest): Promise<StatusPayload> {
+    this.#assertActive()
+    if (input.action !== 'terminate-unresponsive') {
+      throw new CoreClientError('invalid-input', `不支持的维护动作：${String(input.action)}`)
+    }
+    if (typeof input.instanceId !== 'string' || input.instanceId === '' || !Number.isInteger(input.pid) || input.pid <= 0) {
+      throw new CoreClientError('invalid-input', '需要提供实际实例 ID 与 PID')
+    }
+    const client = this.#client
+    if (client === null) throw new CoreClientError('not-ready', '还没有 Core 连接可供维护')
+    await client.recoverUnresponsive({ instanceId: input.instanceId, pid: input.pid })
     return this.status()
   }
 
@@ -305,12 +324,13 @@ export class PluginRuntime {
     const python = preparation.python.executable
     if (!preparation.ready || dataDir === null || python === null) return null
     const client = new CoreClient({
-      subprocess: this.#options.subprocess,
       python,
       dataDir,
       pluginRoot: this.#options.pluginRoot,
+      runVersion: this.#options.version,
       marketAuto: this.#marketAuto(),
       marketFixture: this.#marketFixture(),
+      ...(this.#options.spawn === undefined ? {} : { spawn: this.#options.spawn }),
       ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
       onLog: (line) => this.#log(line),
       ...(this.#options.now === undefined ? {} : { now: this.#options.now }),
@@ -331,16 +351,13 @@ export class PluginRuntime {
     }
     const client = this.#ensureClient(preparation)
     if (client === null) throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
-    if (client.runtime.phase === 'failed') {
-      throw new CoreClientError('worker-failed', 'worker 已停止，请在 DailyScreen 面板选择「重新准备并重试」')
-    }
-    // 首次业务使用才启动 worker：插件启用时不占进程，启用即启动会拖慢宿主启动。
-    if (client.runtime.phase !== 'ready') await client.start()
+    // 失败状态由 CoreClient 给出可操作原因；这里不替它自动重试。
+    await client.start()
     if (this.#disposed) {
-      // 启动也是异步的：停用先到就把刚起来的实例收掉，别让它留到下一次启用。
+      // 启动也是异步的：停用先到就把刚建立的连接收掉，别让它留到下一次启用。
       if (this.#client === client) this.#client = null
       await client.stop().catch(() => undefined)
-      throw new CoreClientError('disposed', '插件已停用：worker 启动过程中被取消')
+      throw new CoreClientError('disposed', '插件已停用：Core 连接过程中被取消')
     }
     return client
   }

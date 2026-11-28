@@ -69,6 +69,9 @@ function dshEnv() {
   env.DAILYSCREEN_DATA_DIR = dataDir
   // 隔离验收不触发真实行情下载；行情来源用固定样本或显式手动更新。
   env.DAILYSCREEN_MARKET_AUTO = '0'
+  // 共享 Core 在最后一条宿主连接离开后按空闲规则退出；隔离验收缩短等待，
+  // 让「宿主退出→Core 收尾」在脚本的等待窗口内自然完成，而不是靠强杀兜底。
+  env.DAILYSCREEN_CORE_IDLE_SECONDS = process.env.DAILYSCREEN_CORE_IDLE_SECONDS ?? '3'
   // 研究验收需要在固定样本上更新行情后才能从统计入口固定输入；不设时沿用无行情状态。
   const fixture = process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE
   if (fixture !== undefined && fixture !== '') {

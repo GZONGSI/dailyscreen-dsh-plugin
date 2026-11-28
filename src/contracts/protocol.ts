@@ -1,22 +1,51 @@
 /**
- * Host ↔ Python Core 的最小内部协议（JSONL，协议版本 1）。
+ * Host ↔ Python Core 的最小内部协议（JSONL，协议版本 2）。
  *
- * 设计约束（见 docs/architecture.md）：
- * - stdout 只承载协议帧，日志一律写 stderr；
- * - `id` 关联一次传输（请求 → 响应），`requestId` 关联持久业务身份（回执）；
- * - 启动握手返回协议版本与能力，宿主据此判断 worker 是否可用；
+ * 设计约束（见 docs/architecture/shared-core.md）：
+ * - 一个数据目录只运行一个 Core，两端宿主各自经 `127.0.0.1` 上的本机 JSONL 连接它；
+ * - stdout（stdio 测试入口）与本机 TCP 连接复用同一套帧定义、大小上限和错误形状；
+ * - `id` 只关联当前连接上的一问一答，`requestId` 才是持久业务身份（回执）；
+ * - 每条连接先发 `hello` 核对实例、目录、协议与连接凭据，再进入 `read`/`execute`/`receipt`；
+ * - `ping` 与握手独立于业务分发，长查询也不能让心跳失联；
  * - 每帧有大小上限，超限视为协议违例而不是继续读下去。
  *
  * 本文件是 TypeScript 侧的唯一真源；Python 侧 python/src/dailyscreen_plugin/
- * protocol.py 必须与它逐字段保持一致（由 python/tests 与 tests/protocol 双向核对）。
+ * protocol.py 必须与它逐字段保持一致（由 python/tests/test_protocol_parity.py 核对）。
  * @module contracts/protocol
  */
 
-/** 协议版本；握手不一致时宿主拒绝该 worker。 */
-export const PROTOCOL_VERSION = 1
+/** 协议版本；握手不一致时宿主拒绝该 Core（版本兼容判定归工单 03）。 */
+export const PROTOCOL_VERSION = 2
 
 /** 单帧上限（1 MiB）：超过即协议违例，避免无界内存占用。 */
 export const MAX_FRAME_BYTES = 1024 * 1024
+
+/** Core 握手声明的基础能力；宿主按需关闭缺少可选能力的入口。 */
+export const CORE_CAPABILITIES = ['read', 'execute', 'receipt', 'heartbeat', 'multi-connection'] as const
+
+/** 握手/连接层错误码。业务错误码仍由各 Module 声明。 */
+export const CORE_ERRORS = {
+  /** 连接凭据与当前 Core 实例不匹配。 */
+  invalidToken: 'invalid-token',
+  /** 协议版本不相交。 */
+  protocolMismatch: 'protocol-mismatch',
+  /** 记录里的实例不再是当前监听的实例。 */
+  instanceMismatch: 'instance-mismatch',
+  /** 连接记录与请求方指向的数据目录不是同一实际路径。 */
+  dirMismatch: 'dir-mismatch',
+  /** 已进入最终关闭：宿主应等旧实例释放锁后重试。 */
+  coreClosing: 'core-closing',
+  /** 正在收尾：明确拒收新业务，已受理工作继续结算。 */
+  coreDraining: 'core-draining',
+  /** 单连接或整体分发队列已满。 */
+  busy: 'busy',
+  /** 同时连接数超过 Core 上限。 */
+  tooManyConnections: 'too-many-connections',
+  /** 首帧不是合法 hello 或超时。 */
+  handshakeTimeout: 'handshake-timeout',
+  /** 候选进程没能取得数据目录的 OS 锁（正常并发争锁，不是坏版本）。 */
+  dataDirBusy: 'data-dir-busy',
+} as const
 
 /** JSON 可序列化对象。 */
 export type JsonObject = { [key: string]: JsonValue }
@@ -24,31 +53,39 @@ export type JsonObject = { [key: string]: JsonValue }
 /** JSON 可序列化值。 */
 export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[]
 
-/** worker 启动后发出的第一帧。 */
+/** Core 启动后对一条已完成握手的连接发出的第一帧。 */
 export interface ReadyFrame {
   type: 'ready'
   protocol: number
+  /** Core 实例 ID：区分「同一实例重连」与「新实例」。 */
+  instanceId: string
   pid: number
   dataDir: string
   dbPath: string
   schemaVersion: number
   python: string
+  /** 数据目录选定的运行版本（当前即插件包版本）。 */
+  runVersion: string
+  startedAt: string
   capabilities: string[]
+  /** 握手完成时该实例的活动连接数。 */
+  connections?: number
 }
 
-/** 启动失败尚无请求 id，使用独立的握手错误帧。 */
+/** 握手失败或启动失败：尚无请求 id，使用独立的错误帧。 */
 export interface StartupErrorFrame {
   type: 'startup-error'
   protocol: number
   error: FrameError
+  /** `core-closing` 等场景给出的建议重试间隔。 */
+  retryAfterMs?: number
 }
 
 /**
- * 一次调用的发起者；由 Host Adapter 从真实调用填入，worker 只记录不校验权限。
+ * 一次调用的发起者；由 Host Adapter 从真实调用填入，Core 只记录不校验权限。
  *
- * 工单 05 起 `kind`/`sessionId`/`inputId`/`toolCallId` 用于协作授权：Core 用它们
- * 判定这条调用是人工写入还是某个已固定输入的 Agent 写入，不接受模型自报。
- * 字段全部可选，旧调用（工作台、测试）只带 `id` 仍按人工处理。
+ * `kind`/`sessionId`/`inputId`/`toolCallId` 用于协作授权：Core 用它们判定这条
+ * 调用是人工写入还是某个已固定输入的 Agent 写入，不接受模型自报。
  */
 export interface Actor {
   id: string
@@ -63,10 +100,34 @@ export interface Actor {
   toolCallId?: string | null
 }
 
-/** 业务命令；ticket 01 只登记冒烟命令，后续模块按同一形状扩展。 */
+/** 业务命令。 */
 export interface Command {
   name: string
   input?: JsonObject
+}
+
+/** 连接首帧：核对凭据、协议、实例与数据目录。 */
+export interface HelloRequestFrame {
+  id: string
+  method: 'hello'
+  protocol: number
+  /** 数据目录连接记录里发布的凭据；只用于宿主与 Core 的本机通信。 */
+  token: string
+  /** 调用方认为的实际数据目录（规范路径）；Core 再核对一次。 */
+  dataDir: string
+  /** 期望连接的实例 ID；省略表示任意当前实例。 */
+  instanceId?: string
+  client?: {
+    kind?: 'web' | 'desktop' | 'test'
+    pid?: number
+    version?: string
+  }
+}
+
+/** 轻量心跳：由连接线程直接回应，不进入业务分发队列。 */
+export interface PingRequestFrame {
+  id: string
+  method: 'ping'
 }
 
 /** 只读查询请求。 */
@@ -86,27 +147,29 @@ export interface ExecuteRequestFrame {
   command: Command
 }
 
-/** 按 requestId 读回既存回执。 */
+/** 按 requestId 读回回执。 */
 export interface ReceiptRequestFrame {
   id: string
   method: 'receipt'
   requestId: string
 }
 
-/** 请求 worker 有序退出（停用插件时先发它，再等待/受管终止）。 */
+/** 请求 Core 有序收尾；只用于显式维护入口和测试（宿主停用只关自己的连接）。 */
 export interface ShutdownRequestFrame {
   id: string
   method: 'shutdown'
 }
 
-/** 宿主发给 worker 的任一帧。 */
+/** 宿主发给 Core 的任一帧。 */
 export type RequestFrame =
+  | HelloRequestFrame
+  | PingRequestFrame
   | ReadRequestFrame
   | ExecuteRequestFrame
   | ReceiptRequestFrame
   | ShutdownRequestFrame
 
-/** worker 的错误形状。 */
+/** Core 的错误形状。 */
 export interface FrameError {
   code: string
   message: string
@@ -126,7 +189,7 @@ export interface ErrResponseFrame {
   error: FrameError
 }
 
-/** worker 发给宿主的任一帧。 */
+/** Core 发给宿主的任一帧。 */
 export type ResponseFrame = OkResponseFrame | ErrResponseFrame
 
 /** 业务回执：一次已提交命令的持久事实。 */

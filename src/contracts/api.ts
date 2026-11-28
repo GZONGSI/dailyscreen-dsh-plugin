@@ -24,10 +24,27 @@ export interface PreparationCheck {
   detail: string
 }
 
+/**
+ * 本端看到的 Core 运行态。
+ *
+ * `ready` 表示已与某个 Core 实例完成握手；`reconnecting` 表示原连接中断、
+ * 正在宽限期内找同一实例或启动新实例；`failed` 时看 `code`/`lastExit.reason`
+ * 与 `stderrTail` 的 Core 诊断日志尾部。
+ */
+export type WorkerPhase = 'stopped' | 'starting' | 'ready' | 'reconnecting' | 'failed' | 'stopping'
+
 /** worker 运行态。 */
 export interface WorkerRuntime {
-  phase: 'stopped' | 'starting' | 'ready' | 'failed' | 'stopping'
+  phase: WorkerPhase
+  /** Core 进程 PID（来自握手；未连接时为最近一次核对的记录值）。 */
   pid?: number
+  /** Core 实例 ID：重连后仍相同才是同一实例。 */
+  instanceId?: string
+  /** 数据目录选定的运行版本（当前即插件包版本）。 */
+  runVersion?: string
+  /** Core 本机监听端口；只用于诊断，凭据不进入状态报文。 */
+  port?: number
+  /** 本端连接建立时间。 */
   startedAt?: string
   /** 本进程生命周期内的受管重启次数（不含用户显式重试）。 */
   restartCount: number
@@ -38,8 +55,23 @@ export interface WorkerRuntime {
     unexpected: boolean
     reason?: string
   }
-  /** stderr 最近的若干行，用于给出具体失败原因。 */
+  /** 失败原因码：`startup-budget`、`core-unresponsive`、`protocol-mismatch` 等。 */
+  code?: string
+  /** 自动启动被目录级共享失败预算暂停时的恢复时间（ISO）；手动重试会清除。 */
+  retryAfter?: string
+  /** 正在等待锁释放、旧实例退出等中间状态的一句话说明。 */
+  detail?: string
+  /** Core 诊断日志（`core.log`）最近的若干行。 */
   stderrTail: string[]
+}
+
+/** `POST /dailyscreen/api/core/recover`：按真实进程身份处理一个无响应的 Core。 */
+export interface CoreRecoverRequest {
+  action: 'terminate-unresponsive'
+  /** 状态报文里报告的实例 ID；与当前记录不一致就拒绝。 */
+  instanceId: string
+  /** 状态报文里报告的 PID；与锁记录和连接记录不一致就拒绝。 */
+  pid: number
 }
 
 /** `GET /dailyscreen/api/status` 的响应体。 */

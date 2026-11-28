@@ -1,0 +1,625 @@
+/**
+ * 工单 01：两个隔离 Web 宿主共用同一数据目录的 Core 生命周期核对。
+ *
+ * 用真实 DSH Web 宿主（两个独立 DSH Home/Profile，指向同一个 `DAILYSCREEN_DATA_DIR`）
+ * 核对：并发首启只有一个 Core、跨端写入与回执、任一端正常退出/强杀/停用后另一端
+ * 继续使用原实例、宿主重启接回同一实例、陈旧记录替换、Core 崩溃后的双端有界恢复、
+ * 独立数据目录隔离，以及最后一端离开后的空闲收尾。
+ *
+ * 日用 `~/.dsh`、日用 Web 与桌面实例一律不读写。只操作 `.local/dev-rework/` 下的
+ * 隔离 Home、Profile、数据目录与解释器；只按本次记录的 PID 结束进程。
+ *
+ * 用法：node scripts/core-lifecycle-verify.mjs verify
+ */
+
+import { createHash } from 'node:crypto'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  assertInsideDev,
+  createReporter,
+  dshCliEntry,
+  hasExited,
+  isAlive,
+  loginToHost,
+  redactTokens,
+  requestJson,
+  startSession,
+  waitFor,
+} from './lib/isolation.mjs'
+import { createDshCli } from './lib/dsh-cli.mjs'
+import { venvPython } from './lib/venv.mjs'
+
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
+const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
+const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+const devRoot = path.join(root, '.local', 'dev-rework')
+const packagesDir = path.join(root, '.local', 'pkgs')
+const evidenceDir = path.join(root, '.local', 'acceptance', '01-core-lifecycle')
+const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+const baseDataDir = path.resolve(devRoot, `data-core-lifecycle-${runStamp}`)
+const otherDataDir = path.resolve(devRoot, `data-core-lifecycle-${runStamp}-b`)
+const python = venvPython(devRoot)
+const cliEntry = dshCliEntry()
+
+const reporter = createReporter('core')
+const { step, ok, bad, assert, require } = reporter
+
+const createdHosts = []
+const knownCorePids = new Set()
+const scenarios = []
+const recoveryTimes = {}
+const observations = { hosts: {}, cores: {}, requests: [], final: {} }
+
+function recordScenario(name, passed, detail) {
+  scenarios.push({ name, passed, detail, at: new Date().toISOString() })
+  console.log(`   ${passed ? '✓' : '✗'} ${name}（${detail}）`)
+}
+
+/** 本次隔离实例的进程环境；Home/Profile/数据目录/解释器都钉在隔离根内。 */
+function hostEnv(home, profile, dataDir = baseDataDir) {
+  assertInsideDev(devRoot, home, 'DSH_HOME')
+  assertInsideDev(devRoot, dataDir, '插件数据目录')
+  const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile }
+  delete env.DSH_PROFILE_DIR
+  env.DAILYSCREEN_DATA_DIR = dataDir
+  env.DAILYSCREEN_MARKET_AUTO = '0'
+  // 最后一个宿主离开后 Core 自行收尾；缩短等待以便脚本在有限时间内核对。
+  env.DAILYSCREEN_CORE_IDLE_SECONDS = process.env.DAILYSCREEN_CORE_IDLE_SECONDS ?? '2'
+  env.DAILYSCREEN_PYTHON = python
+  return env
+}
+
+/** 三个隔离 profile：A、B 共用主数据目录，C 用另一数据目录核对隔离。 */
+const nodes = {
+  A: { home: path.join(devRoot, 'core-a', '.dsh'), profile: 'dailyscreen-core-a', label: '宿主 A' },
+  B: { home: path.join(devRoot, 'core-b', '.dsh'), profile: 'dailyscreen-core-b', label: '宿主 B' },
+  C: { home: path.join(devRoot, 'core-c', '.dsh'), profile: 'dailyscreen-core-c', label: '宿主 C（独立目录）' },
+}
+
+for (const node of Object.values(nodes)) {
+  node.cli = createDshCli({
+    root,
+    devRoot,
+    dshVersion: lock.dsh,
+    home: node.home,
+    profile: node.profile,
+    env: () => hostEnv(node.home, node.profile),
+    packagesDir,
+    packageName: meta.name,
+    version: meta.version,
+  })
+}
+
+/** 启动前的目标核对：版本、CLI、tarball、解释器、隔离路径。 */
+function checkTargets() {
+  step('启动前核对隔离路径、宿主版本、解释器与插件包')
+  require(existsSync(cliEntry), `dsh CLI 入口存在：${cliEntry}`)
+  require(existsSync(python), `隔离 Python 解释器存在：${python}`)
+  assertInsideDev(devRoot, baseDataDir, '主数据目录')
+  assertInsideDev(devRoot, otherDataDir, '独立数据目录')
+  for (const node of Object.values(nodes)) {
+    assertInsideDev(devRoot, node.home, `${node.label} 的 DSH_HOME`)
+  }
+  const version = nodes.A.cli.hostVersion()
+  require(version === lock.dsh, `宿主版本 ${version} 与锁定值 ${lock.dsh} 一致`)
+  require(existsSync(nodes.A.cli.tarball), `插件包已打包：${nodes.A.cli.tarball}`)
+  ok(`隔离根：${devRoot}`)
+  ok(`插件包：${nodes.A.cli.tarball}`)
+}
+
+/** 准备并安装三个隔离 profile（已存在则复用）。 */
+function prepareProfiles() {
+  step('准备隔离 Profile 并安装候选包')
+  for (const node of Object.values(nodes)) {
+    node.cli.ensureProfile()
+  }
+  for (const node of Object.values(nodes)) {
+    node.cli.installPlugin()
+    assert(node.cli.readProfile()?.dependencies?.[meta.name] !== undefined, `${node.label} 的隔离 profile 已登记本插件`)
+  }
+}
+
+const STATUS = '/dailyscreen/api/status'
+const PROBE = '/dailyscreen/api/candidates?limit=1'
+const EXECUTE = '/dailyscreen/api/execute'
+const RECEIPT = '/dailyscreen/api/receipt'
+
+/**
+ * 启动一个隔离 Web 宿主并记录本次启动的进程归属。
+ * @returns 运行中的宿主句柄（origin/api 由 `ready()` 建立）
+ */
+function spawnHost(node, options = {}) {
+  const dataDir = options.dataDir ?? baseDataDir
+  const env = hostEnv(node.home, node.profile, dataDir)
+  // 只按本次隔离 profile 的 `--profile` 归属宿主进程；共享 Core 的命令行是
+  // `--data-dir <数据目录>`，不包含 profile 名，不会被误算进宿主会话。
+  const needles = [`--profile ${node.profile}`]
+  const child = spawn(
+    process.execPath,
+    [cliEntry, '--profile', node.profile, '--host', '127.0.0.1', '--no-open', '--port', '0'],
+    { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  const session = startSession({ child, needles })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk
+    process.stdout.write(redactTokens(chunk))
+  })
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const host = {
+    node,
+    dataDir,
+    child,
+    session,
+    exited: false,
+    get stdout() {
+      return stdout
+    },
+    get stderr() {
+      return stderr
+    },
+    async origin(timeoutMs = 120_000) {
+      const found = await waitFor(() => /https?:\/\/127\.0\.0\.1:\d+/.test(stdout), timeoutMs)
+      if (!found) throw new Error(`${node.label} 没有在 ${timeoutMs}ms 内打印 Web 地址\n${stdout}\n${stderr}`)
+      return /https?:\/\/127\.0\.0\.1:\d+/.exec(stdout)[0]
+    },
+    async ready(timeoutMs = 120_000) {
+      const origin = await this.origin(timeoutMs)
+      const { cookie } = await loginToHost(origin, this)
+      const api = (route, init) => requestJson(origin, route, init, cookie)
+      const ready = await waitFor(async () => {
+        const probe = await api(STATUS).catch(() => null)
+        return probe !== null && probe.status === 200 && probe.body?.ready === true
+      }, timeoutMs)
+      if (!ready) {
+        throw new Error(
+          `${node.label} 的插件路由没有在 ${timeoutMs}ms 内就绪\n${stderr.split(/\r?\n/).slice(-20).join('\n')}`,
+        )
+      }
+      this.originUrl = origin
+      this.cookie = cookie
+      this.api = api
+      return this
+    },
+  }
+  createdHosts.push(host)
+  return host
+}
+
+async function statusOf(host) {
+  const response = await host.api(STATUS)
+  return { status: response.status, body: response.body }
+}
+
+async function probeReady(host) {
+  const status = await statusOf(host).catch(() => null)
+  if (status?.status !== 200 || status.body?.worker?.phase !== 'ready' || !Number.isInteger(status.body?.worker?.pid)) {
+    return null
+  }
+  return status.body
+}
+
+/** 触发一次真实业务读取：Core 按需启动，`/status` 本身不会拉起进程。 */
+async function triggerBusiness(host) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const response = await host.api(PROBE).catch((error) => ({ status: 0, body: { error: String(error) } }))
+    if (response?.status === 200) return true
+    console.log(`   [${host.node.label}] 触发业务读取返回 ${response?.status}：${JSON.stringify(response?.body?.error ?? response?.body).slice(0, 300)}`)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  return false
+}
+
+async function waitHostReady(host, timeoutMs = 60_000, { trigger = true } = {}) {
+  if (trigger) await triggerBusiness(host)
+  const ready = await waitFor(async () => (await probeReady(host)) !== null, timeoutMs)
+  if (!ready) {
+    const status = await statusOf(host).catch((error) => ({ status: 0, body: { error: String(error) } }))
+    console.log(`   [${host.node.label}] 未就绪状态：${JSON.stringify(status.body).slice(0, 1500)}`)
+    console.log(`   [${host.node.label}] stderr 尾部：\n${host.stderr.split(/\r?\n/).slice(-15).join('\n')}`)
+  }
+  assert(ready, `${host.node.label} 在 ${timeoutMs}ms 内进入 ready`)
+  return probeReady(host)
+}
+
+async function execute(host, requestId, message, label) {
+  const response = await host.api(EXECUTE, {
+    method: 'POST',
+    body: JSON.stringify({ requestId, command: { name: 'smoke.echo', input: { message } } }),
+  })
+  const body = response.body
+  assert(
+    response.status === 200 && body?.status === 'committed' && body?.result?.echo === message,
+    `${label}：${host.node.label} 的写入 committed（HTTP ${response.status} / ${body?.result?.echo}）`,
+  )
+  return body
+}
+
+async function readReceipt(host, requestId, expectedEcho, label) {
+  const response = await host.api(`${RECEIPT}?requestId=${encodeURIComponent(requestId)}`)
+  const body = response.body
+  assert(
+    response.status === 200 && body?.receipt?.requestId === requestId && body?.result?.echo === expectedEcho,
+    `${label}：${host.node.label} 按原 requestId 读回跨端回执（HTTP ${response.status}）`,
+  )
+  return body
+}
+
+function endpointRecord(dataDir = baseDataDir) {
+  try {
+    return JSON.parse(readFileSync(path.join(dataDir, 'core-endpoint.json'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function lockRecord(dataDir = baseDataDir) {
+  try {
+    return JSON.parse(readFileSync(path.join(dataDir, 'worker.lock'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function trackCore(dataDir = baseDataDir) {
+  const record = endpointRecord(dataDir)
+  if (record !== null && Number.isInteger(record.pid)) knownCorePids.add(record.pid)
+  return record
+}
+
+async function stopHost(host, { force = false } = {}) {
+  const pid = host.child.pid
+  if (!force && !hasExited(host.child)) {
+    host.child.kill('SIGTERM')
+    await waitFor(() => hasExited(host.child), 20_000)
+  }
+  if (force && typeof pid === 'number') {
+    spawnSync('taskkill', ['/pid', String(pid), '/F'], { stdio: 'ignore' })
+    await waitFor(() => hasExited(host.child), 20_000)
+  }
+  host.exited = true
+}
+
+async function stopAllHosts() {
+  for (const host of createdHosts) {
+    if (!host.exited) await stopHost(host).catch(() => undefined)
+  }
+}
+
+/** 等数据目录空闲：连接记录与锁都释放（Core 进程随锁释放退出）。 */
+async function waitCoreIdle(dataDir = baseDataDir, timeoutMs = 40_000) {
+  return waitFor(() => endpointRecord(dataDir) === null && lockRecord(dataDir) === null, timeoutMs)
+}
+
+async function scenario(name, body) {
+  step(name)
+  const failuresBefore = reporter.failures.length
+  try {
+    await body()
+  } catch (error) {
+    bad(`${name} 异常：${error instanceof Error ? error.message : String(error)}`)
+  }
+  recordScenario(name, reporter.failures.length === failuresBefore, `失败 ${reporter.failures.length - failuresBefore} 项`)
+}
+
+async function main() {
+  checkTargets()
+  mkdirSync(evidenceDir, { recursive: true })
+  prepareProfiles()
+
+  let hostA = null
+  let hostB = null
+  let shared = null
+
+  await scenario('并发首启：两个隔离 Home 指向同一数据目录，只有一个 Core', async () => {
+    const first = spawnHost(nodes.A)
+    const second = spawnHost(nodes.B)
+    const [a, b] = await Promise.all([first.ready(), second.ready()])
+    hostA = a
+    hostB = b
+    // 两端并发触发首次业务读取：Core 按需启动，争锁的一方退出、另一端接上同一实例。
+    await Promise.all([triggerBusiness(a), triggerBusiness(b)])
+    const sa = await waitHostReady(a, 60_000, { trigger: false })
+    const sb = await waitHostReady(b, 60_000, { trigger: false })
+    shared = { instanceId: sa.worker.instanceId, pid: sa.worker.pid }
+    observations.hosts = {
+      A: { hostPid: sa.isolation.hostPid, corePid: sa.worker.pid, instanceId: sa.worker.instanceId },
+      B: { hostPid: sb.isolation.hostPid, corePid: sb.worker.pid, instanceId: sb.worker.instanceId },
+    }
+    observations.cores.initial = { pid: sa.worker.pid, instanceId: sa.worker.instanceId, dataDir: sa.isolation.dataDir }
+
+    assert(sa.worker.phase === 'ready' && sb.worker.phase === 'ready', '两端都完成握手')
+    assert(sa.worker.instanceId === sb.worker.instanceId, `两端连到同一实例（${sa.worker.instanceId} / ${sb.worker.instanceId}）`)
+    assert(sa.worker.pid === sb.worker.pid, `两端报告同一个 Core PID（${sa.worker.pid} / ${sb.worker.pid}）`)
+    assert(sa.worker.runVersion === meta.version, `连接记录里的运行版本是 ${meta.version}（实际 ${sa.worker.runVersion}）`)
+    assert(sa.isolation.dataDir === path.resolve(baseDataDir), `数据目录为本次隔离目录（${sa.isolation.dataDir}）`)
+    assert(sa.isolation.hostPid !== sb.isolation.hostPid, '两个宿主是不同进程')
+    assert(isAlive(sa.worker.pid), `Core 进程存活（pid ${sa.worker.pid}）`)
+
+    const record = trackCore()
+    assert(record !== null && record.instanceId === shared.instanceId && record.pid === shared.pid, '连接记录指向该 Core')
+    const lockRecordValue = lockRecord()
+    assert(lockRecordValue !== null && lockRecordValue.pid === shared.pid, `锁记录属于同一 Core（${lockRecordValue?.pid}）`)
+  })
+
+  await scenario('跨端业务：一端写入，另一端读回同一回执', async () => {
+    await execute(hostA, 'core-verify-a-1', 'A 端写入', '跨端业务')
+    await readReceipt(hostB, 'core-verify-a-1', 'A 端写入', '跨端业务')
+    await execute(hostB, 'core-verify-b-1', 'B 端写入', '跨端业务')
+    await readReceipt(hostA, 'core-verify-b-1', 'B 端写入', '跨端业务')
+    observations.requests.push(
+      { requestId: 'core-verify-a-1', echo: 'A 端写入', writtenBy: 'A', readBy: 'B' },
+      { requestId: 'core-verify-b-1', echo: 'B 端写入', writtenBy: 'B', readBy: 'A' },
+    )
+  })
+
+  await scenario('首端进程结束（SIGTERM）：另一端继续使用原实例', async () => {
+    await stopHost(hostA)
+    const record = endpointRecord()
+    assert(record !== null && record.pid === shared.pid, '一端退出后连接记录仍在、PID 不变')
+    assert(isAlive(shared.pid), '共享 Core 进程仍存活')
+    const sb = await waitHostReady(hostB)
+    assert(sb.worker.instanceId === shared.instanceId && sb.worker.pid === shared.pid, 'B 端仍报告原实例与 PID')
+    await execute(hostB, 'core-verify-after-a-exit', 'A 退出后 B 继续写', '首端进程结束')
+    await readReceipt(hostB, 'core-verify-after-a-exit', 'A 退出后 B 继续写', '首端进程结束')
+  })
+
+  await scenario('首端在空闲等待内重启：接回同一实例', async () => {
+    hostA = await spawnHost(nodes.A).ready()
+    const sa = await waitHostReady(hostA)
+    assert(sa.worker.instanceId === shared.instanceId, `重启后接回原实例（${sa.worker.instanceId}）`)
+    assert(sa.worker.pid === shared.pid, `重启后仍是原 PID（${sa.worker.pid}）`)
+    await execute(hostA, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')
+    await readReceipt(hostB, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')
+  })
+
+  await scenario('停用 A 的插件：B 继续使用原实例；重装后 A 接回原实例', async () => {
+    await stopHost(hostA)
+    nodes.A.cli.removePlugin()
+    assert(nodes.A.cli.readProfile()?.dependencies?.[meta.name] === undefined, 'A 的隔离 profile 已移除插件')
+    const plainAHost = spawnHost(nodes.A)
+    const plainA = await plainAHost.origin()
+    const { cookie } = await loginToHost(plainA, plainAHost)
+    const gone = await waitFor(async () => {
+      const probe = await requestJson(plainA, STATUS, undefined, cookie).catch(() => null)
+      return probe !== null && probe.status === 404
+    }, 60_000)
+    assert(gone, '停用后 A 的插件路由不再注册（404）')
+    assert(lockRecord()?.pid === shared.pid, 'A 停用期间 B 仍持有原实例')
+    await execute(hostB, 'core-verify-during-disable', 'A 停用期间 B 写入', '停用 A 插件')
+    await stopHost(plainAHost)
+
+    nodes.A.cli.installPlugin()
+    hostA = await spawnHost(nodes.A).ready()
+    const sa = await waitHostReady(hostA)
+    assert(sa.worker.instanceId === shared.instanceId && sa.worker.pid === shared.pid, '重装后 A 接回原实例')
+    await readReceipt(hostA, 'core-verify-during-disable', 'A 停用期间 B 写入', '停用 A 插件')
+  })
+
+  await scenario('强制终止 B 宿主：A 与原实例不受影响，B 重启后接回', async () => {
+    const bHostPid = hostB.child.pid
+    await stopHost(hostB, { force: true })
+    assert(!isAlive(bHostPid), 'B 宿主进程已按实际 PID 强制结束')
+    assert(isAlive(shared.pid), 'Core 未被宿主级强杀带走')
+    const sa = await waitHostReady(hostA)
+    assert(sa.worker.instanceId === shared.instanceId && sa.worker.pid === shared.pid, 'A 仍使用原实例')
+    await execute(hostA, 'core-verify-after-b-kill', 'B 强杀后 A 写入', '强制终止 B')
+    hostB = await spawnHost(nodes.B).ready()
+    const sb = await waitHostReady(hostB)
+    assert(sb.worker.instanceId === shared.instanceId && sb.worker.pid === shared.pid, 'B 重启后接回原实例')
+    await readReceipt(hostB, 'core-verify-after-b-kill', 'B 强杀后 A 写入', '强制终止 B')
+  })
+
+  await scenario('临时关闭全部宿主：Core 按空闲规则收尾并清理记录与锁', async () => {
+    await stopAllHosts()
+    const idle = await waitCoreIdle()
+    assert(idle, '最后一端离开后 Core 空闲收尾（端点与锁都清理）')
+    assert(!isAlive(shared.pid), `Core 进程已经退出（pid ${shared.pid}）`)
+    const log = readFileSync(path.join(baseDataDir, 'core.log'), 'utf8')
+    assert(/收尾完成/.test(log), '诊断日志记录了收尾完成')
+  })
+
+  await scenario('陈旧连接记录：新宿主启动新实例并替换记录', async () => {
+    const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
+    const deadPid = dead.pid ?? 2_147_483_000
+    const stale = {
+      kind: 'dailyscreen-core',
+      protocol: 2,
+      instanceId: 'core-stale-dead',
+      dataDir: path.resolve(baseDataDir),
+      host: '127.0.0.1',
+      port: 9,
+      token: '0'.repeat(64),
+      pid: deadPid,
+      startedAt: new Date().toISOString(),
+      runVersion: meta.version,
+      python: '3.14.6',
+      schemaVersion: 25,
+      capabilities: ['read', 'execute', 'receipt', 'heartbeat', 'multi-connection'],
+    }
+    writeFileSync(path.join(baseDataDir, 'core-endpoint.json'), JSON.stringify(stale), 'utf8')
+    writeFileSync(
+      path.join(baseDataDir, 'worker.lock'),
+      JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString() }),
+      'utf8',
+    )
+    hostA = await spawnHost(nodes.A).ready()
+    const sa = await waitHostReady(hostA)
+    assert(sa.worker.instanceId !== stale.instanceId, `新实例替换陈旧记录（${sa.worker.instanceId}）`)
+    assert(sa.worker.pid !== deadPid, `新 Core PID ${sa.worker.pid} 不是陈旧 PID ${deadPid}`)
+    const record = trackCore()
+    assert(record !== null && record.pid === sa.worker.pid, '连接记录已指向新实例')
+    await stopHost(hostA)
+    assert(await waitCoreIdle(), '独立启动后按空闲规则收尾')
+  })
+
+  await scenario('Core 崩溃：双端有界恢复并保留已提交事实', async () => {
+    const crashDir = baseDataDir
+    hostA = await spawnHost(nodes.A, { dataDir: crashDir }).ready()
+    hostB = await spawnHost(nodes.B, { dataDir: crashDir }).ready()
+    const sa = await waitHostReady(hostA)
+    const sb = await waitHostReady(hostB)
+    assert(sa.worker.instanceId === sb.worker.instanceId, '崩溃前两端连到同一实例')
+    await execute(hostA, 'core-verify-before-crash', '崩溃前写入', 'Core 崩溃恢复')
+    const oldPid = sa.worker.pid
+    knownCorePids.add(oldPid)
+
+    const startedAt = Date.now()
+    process.kill(oldPid, 'SIGKILL')
+    const recovered = await waitFor(async () => {
+      const a = await probeReady(hostA)
+      const b = await probeReady(hostB)
+      return a !== null && b !== null && a.worker.pid !== oldPid && b.worker.pid === a.worker.pid &&
+        a.worker.instanceId === b.worker.instanceId
+    }, 40_000)
+    recoveryTimes.coreCrashMs = Date.now() - startedAt
+    observations.cores.afterCrash = {
+      oldPid,
+      newPid: (await statusOf(hostA)).body.worker.pid,
+      instanceId: (await statusOf(hostA)).body.worker.instanceId,
+      recoveryMs: recoveryTimes.coreCrashMs,
+    }
+    assert(recovered, `两端在 ${recoveryTimes.coreCrashMs}ms 内连到同一继任实例`)
+
+    const afterA = await statusOf(hostA)
+    const afterB = await statusOf(hostB)
+    assert(afterA.body.worker.pid !== oldPid, `Core PID 已变化（${oldPid} → ${afterA.body.worker.pid}）`)
+    assert(afterA.body.worker.instanceId === afterB.body.worker.instanceId, '继任实例 ID 一致')
+    assert(afterA.body.worker.restartCount >= 1, `至少一端做了有界自动重启（${afterA.body.worker.restartCount}）`)
+    trackCore(crashDir)
+    await readReceipt(hostA, 'core-verify-before-crash', '崩溃前写入', 'Core 崩溃恢复')
+    await readReceipt(hostB, 'core-verify-before-crash', '崩溃前写入', 'Core 崩溃恢复')
+    assert(lockRecord()?.pid === afterA.body.worker.pid, '锁记录已指向继任实例')
+  })
+
+  await scenario('独立数据目录：各自运行自己的 Core，互不影响', async () => {
+    const mainPid = (await statusOf(hostA)).body.worker.pid
+    const hostC = await spawnHost(nodes.C, { dataDir: otherDataDir }).ready()
+    const sc = await waitHostReady(hostC)
+    assert(sc.worker.pid !== mainPid, `独立目录的 Core PID 不同（${sc.worker.pid} / ${mainPid}）`)
+    assert(sc.isolation.dataDir === path.resolve(otherDataDir), 'C 报告自己的数据目录')
+    knownCorePids.add(sc.worker.pid)
+    await execute(hostC, 'core-verify-c-1', '独立目录写入', '独立数据目录')
+    const mainAfter = await statusOf(hostA)
+    assert(mainAfter.body.worker.pid === mainPid, '主目录 Core 不受独立目录影响')
+    await stopHost(hostC)
+    const cGone = await waitFor(() => {
+      const record = endpointRecord(otherDataDir)
+      return record === null && lockRecord(otherDataDir) === null
+    }, 40_000)
+    assert(cGone, '独立目录 Core 按自己的空闲规则收尾')
+    assert(isAlive(mainPid), '主目录 Core 仍在服务另一端的宿主')
+  })
+
+  await scenario('最终收尾：最后一端离开后连接记录、锁与进程都释放', async () => {
+    await stopAllHosts()
+    const idle = await waitCoreIdle()
+    assert(idle, '连接记录与锁已清理')
+    const record = endpointRecord()
+    assert(record === null, '当前实例的连接记录已删除')
+    const log = readFileSync(path.join(baseDataDir, 'core.log'), 'utf8')
+    assert(/收尾完成/.test(log), '诊断日志记录最终收尾')
+    const survivors = [...knownCorePids].filter((pid) => isAlive(pid))
+    observations.final = { corePids: [...knownCorePids], survivors }
+    assert(survivors.length === 0, `没有本次启动的 Core 残留（${survivors.join(',') || '无'}）`)
+  })
+}
+
+function finalize() {
+  const report = {
+    run: runStamp,
+    ticket: '01-shared-core-lifecycle',
+    plugin: { name: meta.name, version: meta.version, tarball: nodes.A.cli.tarball },
+    host: { dsh: lock.dsh, cliEntry },
+    python,
+    devRoot,
+    dataDir: baseDataDir,
+    otherDataDir,
+    scenarios,
+    recoveryTimes,
+    observations,
+    tarball: {
+      path: nodes.A.cli.tarball,
+      sha256: createHash('sha256').update(readFileSync(nodes.A.cli.tarball)).digest('hex').toUpperCase(),
+    },
+    failures: reporter.failures,
+    counts: { passed: reporter.stats.passed, failed: reporter.stats.failed },
+    finishedAt: new Date().toISOString(),
+  }
+  mkdirSync(evidenceDir, { recursive: true })
+  writeFileSync(path.join(evidenceDir, 'evidence.json'), JSON.stringify(report, null, 2), 'utf8')
+  const lines = [
+    '# 工单 01 双端共用 Core 生命周期验收（真实隔离 Web 宿主）',
+    '',
+    `- 运行：${runStamp}`,
+    `- 插件：${meta.name}@${meta.version}`,
+    `- 宿主：DSH ${lock.dsh}（Web CLI）`,
+    `- 数据目录：\`${baseDataDir}\``,
+    `- 独立目录：\`${otherDataDir}\``,
+    `- 结果：${report.counts.failed === 0 ? '通过' : `失败 ${report.counts.failed} 项`}（${report.counts.passed} 项断言）`,
+    '',
+    '| 场景 | 结果 |',
+    '| --- | --- |',
+    ...scenarios.map((entry) => `| ${entry.name} | ${entry.passed ? '通过' : '失败'} |`),
+    '',
+    recoveryTimes.coreCrashMs === undefined ? '' : `Core 崩溃到双端恢复：${recoveryTimes.coreCrashMs}ms`,
+    '',
+  ]
+  writeFileSync(path.join(evidenceDir, 'summary.md'), lines.join('\n'), 'utf8')
+  return report
+}
+
+async function cleanup() {
+  for (const host of createdHosts) {
+    if (!host.exited && !hasExited(host.child)) {
+      try {
+        spawnSync('taskkill', ['/pid', String(host.child.pid), '/F'], { stdio: 'ignore' })
+      } catch {
+        // 已经退出
+      }
+    }
+  }
+  for (const pid of knownCorePids) {
+    if (isAlive(pid)) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // 已经退出
+      }
+    }
+  }
+}
+
+const commands = {
+  async verify() {
+    step('工单 01：双端共用 Core 与进程生命周期（真实隔离 Web 宿主）')
+    try {
+      await main()
+    } finally {
+      await stopAllHosts().catch(() => undefined)
+      await cleanup()
+      const report = finalize()
+      process.exitCode = reporter.finish(
+        report.counts.failed === 0
+          ? `双端共用 Core 生命周期核对通过（${report.counts.passed} 项断言）。证据：${evidenceDir}`
+          : `双端共用 Core 生命周期核对未通过（${report.counts.failed} 项）。证据：${evidenceDir}`,
+      )
+    }
+  },
+}
+
+const command = commands[process.argv[2]]
+if (command === undefined) {
+  console.error('用法：node scripts/core-lifecycle-verify.mjs verify')
+  process.exit(2)
+}
+await command()

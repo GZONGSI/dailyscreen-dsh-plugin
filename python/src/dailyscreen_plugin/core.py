@@ -548,6 +548,15 @@ class Core:
             raise CoreError(protocol.ERR_RECEIPT_NOT_FOUND, f"没有 requestId={request_id!r} 的回执")
         return {"receipt": self._public_receipt(row), "result": self._receipt_result(row)}
 
+    def begin_drain(self) -> None:
+        """收尾前停止领取新的定时任务；已受理请求与后台轮次继续到安全结算点。
+
+        由本机 Core 服务在最后一条宿主连接离开并经过空闲等待后调用；调度暂停后
+        不再启动新的自动补取或监控检查，`close()` 仍负责等待后台线程收尾。
+        """
+        self.monitoring.pause_auto()
+        self.market.pause_auto()
+
     def close(self) -> None:
         """收尾：先停后台检查与采集，再让 SQLite 落盘并关闭连接。"""
         self.monitoring.close()

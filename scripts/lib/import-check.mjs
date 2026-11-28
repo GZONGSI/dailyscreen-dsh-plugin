@@ -371,11 +371,16 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
   const restarted = await api('/dailyscreen/api/retry', { method: 'POST' })
   const oldPid = beforeRestart.body?.worker?.pid
   const newPid = restarted.body?.worker?.pid
+  const oldInstance = beforeRestart.body?.worker?.instanceId
+  const newInstance = restarted.body?.worker?.instanceId
   const originalDataDir = beforeRestart.body?.isolation?.dataDir
+  // 共享 Core 语义：健康实例不因本端「重新准备并重试」而重启；重试只清除
+  // 失败预算并重新走发现流程，仍应接回同一实例与同一数据目录。
   assert(
-    restarted.status === 200 && Number.isInteger(oldPid) && Number.isInteger(newPid) && oldPid !== newPid &&
+    restarted.status === 200 && Number.isInteger(oldPid) && newPid === oldPid &&
+      oldInstance === newInstance &&
       typeof originalDataDir === 'string' && originalDataDir === restarted.body?.isolation?.dataDir,
-    `${label}：混合提交后通过正式入口重开同一数据目录（worker ${oldPid} → ${newPid}）`,
+    `${label}：混合提交后重试接回同一健康 Core（pid ${oldPid} / 实例 ${oldInstance} → ${newInstance}）`,
   )
 
   // 批次内确认：先选工作表（仍待选择代码列），再选代码列，批次身份与导入日不变。
@@ -798,9 +803,10 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
     `${label}：开始新一轮后从当前筛选首项重新落位（${restarted?.cursor}）`,
   )
 
-  // 重开同一数据目录：筛选、当前候选与浏览路径都由 Core 恢复。
+  // 重开同一数据目录：筛选、当前候选与浏览路径都由 Core 恢复。共享 Core 下
+  // 健康实例继续服务，重试只重新发现并接回同一实例。
   const restartedWorker = await api('/dailyscreen/api/retry', { method: 'POST' })
-  assert(restartedWorker.status === 200, `${label}：归类后通过正式入口重开 worker（HTTP ${restartedWorker.status}）`)
+  assert(restartedWorker.status === 200, `${label}：归类后通过正式入口重新准备并接回 Core（HTTP ${restartedWorker.status}）`)
   const restored = await api('/dailyscreen/api/candidates?limit=1000')
   assert(
     restored.body?.current?.candidateId === fifth.securityId &&

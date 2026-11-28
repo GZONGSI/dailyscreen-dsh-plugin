@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type SourceKind } from '../contracts/api.ts'
+import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type CoreRecoverRequest, type SourceKind } from '../contracts/api.ts'
 import { isRecord, type Actor, type Command, type JsonObject, type JsonValue } from '../contracts/protocol.ts'
 import {
   STATS_CLASSIFICATION_KINDS,
@@ -33,6 +33,7 @@ const STATUS_PATH = `${API_PREFIX}/status`
 const EXECUTE_PATH = `${API_PREFIX}/execute`
 const RECEIPT_PATH = `${API_PREFIX}/receipt`
 const RETRY_PATH = `${API_PREFIX}/retry`
+const CORE_RECOVER_PATH = `${API_PREFIX}/core/recover`
 const STAGING_PATH = `${API_PREFIX}/staging`
 const BATCHES_PATH = `${API_PREFIX}/import/batches`
 const BATCH_PATH = `${API_PREFIX}/import/batch`
@@ -115,6 +116,23 @@ const STATUS_BY_CODE: Record<string, number> = {
   'storage-unavailable': 503,
   'write-failed': 503,
   'request-timeout': 503,
+  'connection-lost': 503,
+  'connection-refused': 503,
+  'connect-timeout': 503,
+  'connect-failed': 503,
+  'startup-budget': 429,
+  'startup-timeout': 503,
+  'core-starting-timeout': 503,
+  'core-locked': 409,
+  'core-unresponsive': 503,
+  'core-closing': 409,
+  'core-draining': 409,
+  'busy': 429,
+  'capability-missing': 503,
+  'handshake-failed': 503,
+  'spawn-failed': 503,
+  'identity-mismatch': 409,
+  'not-unresponsive': 409,
   disposed: 503,
   // 协作错误码：4xx 是可解释的业务结果，冲突类统一 409（工作台据此轮询或提示）。
   'session-not-linked': 404,
@@ -242,6 +260,14 @@ async function dispatch(
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     writeJson(res, 200, await runtime.retry())
+    return
+  }
+
+  if (path === CORE_RECOVER_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    writeJson(res, 200, await runtime.recoverCore(readRecoverRequest(body)))
     return
   }
 
@@ -861,4 +887,20 @@ function readSourceKind(raw: string | null): SourceKind {
     throw new HttpError(400, 'invalid-input', `kind 必须是 ${SOURCE_KINDS.join(' / ')} 之一`)
   }
   return kind
+}
+
+/** 维护入口入参：动作、实例 ID 与 PID 都由状态报文原样带回，不允许面板自造。 */
+function readRecoverRequest(body: unknown): CoreRecoverRequest {
+  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
+  const { action, instanceId, pid } = body
+  if (action !== 'terminate-unresponsive') {
+    throw new HttpError(400, 'invalid-input', 'action 目前只支持 terminate-unresponsive')
+  }
+  if (typeof instanceId !== 'string' || instanceId === '') {
+    throw new HttpError(400, 'invalid-input', '缺少 instanceId：请刷新状态后按实际实例重试')
+  }
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    throw new HttpError(400, 'invalid-input', '缺少有效 pid：请刷新状态后按实际实例重试')
+  }
+  return { action, instanceId, pid }
 }

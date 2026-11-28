@@ -155,6 +155,10 @@ class MonitoringService:
         self._thread = threading.Thread(target=self._scheduler, name="monitoring-check", daemon=True)
         self._thread.start()
 
+    def pause_auto(self) -> None:
+        """收尾前停止自动检查到期/待补周期；已受理的手工轮次仍按原路径结算。"""
+        self._auto_check = False
+
     def close(self) -> None:
         """停止后台线程：先结算未开始的受理，正在进行的一轮在规则/日期之间收尾。
 

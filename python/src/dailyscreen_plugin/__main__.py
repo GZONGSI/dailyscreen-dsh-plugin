@@ -1,7 +1,13 @@
 """CLI 入口。
 
-`python -m dailyscreen_plugin --data-dir <dir>` 进入协议循环（stdin/stdout 上的 JSONL）；
-`python -m dailyscreen_plugin --check --data-dir <dir>` 只做环境自检并打印一行 JSON。
+生产：`python -m dailyscreen_plugin --data-dir <dir>` 启动本机 TCP Core，
+先取得数据目录的 OS 锁、打开并恢复业务库，再发布连接记录，供 Web 与 Desktop 同时连接。
+
+测试/离线：`python -m dailyscreen_plugin --stdio --data-dir <dir>` 进入 stdin/stdout
+上的 JSONL 协议循环；`--check` 只做环境自检并打印一行 JSON。
+
+启动失败会在数据目录写入 `core-startup.json`，让发起候选的宿主按本次启动凭据读出
+真实原因；失败记录不改变「一个数据目录一个活动 Core」的判定，锁仍由 OS 决定。
 """
 
 from __future__ import annotations
@@ -12,18 +18,20 @@ import os
 import signal
 import sqlite3
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import endpoint, protocol
 from .core import Core
 from .preflight import collect_environment
 from .securities import SnapshotError
+from .server import CoreServer
 from .storage import StorageError
 from .timekit import fixed_clock
 from .worker import Worker
 from .worker_lock import WorkerBusyError, WorkerLock
 from .transport import FrameWriter
-from .protocol import PROTOCOL_VERSION
 
 #: 环境变量形式，方便宿主不拼命令行也能指定目录。
 ENV_DATA_DIR = "DAILYSCREEN_DATA_DIR"
@@ -43,12 +51,34 @@ ENV_MARKET_INLINE = "DAILYSCREEN_MARKET_INLINE"
 #: 导入发布后是否立即为新证券登记后台补取；Host 随自动补取开关一起设置。
 ENV_MARKET_FETCH_ON_IMPORT = "DAILYSCREEN_MARKET_FETCH_ON_IMPORT"
 
+#: 本次候选启动的凭据；启动失败记录用它让发起方只认领自己的失败。
+ENV_STARTUP_ATTEMPT = "DAILYSCREEN_STARTUP_ATTEMPT"
+
+#: 数据目录选定的运行版本（当前由插件包版本提供）。
+ENV_RUN_VERSION = "DAILYSCREEN_RUN_VERSION"
+
+#: 生命周期覆盖（测试与隔离验收用；生产沿用 protocol 里的默认值）。
+ENV_IDLE_SECONDS = "DAILYSCREEN_CORE_IDLE_SECONDS"
+ENV_SETTLE_SECONDS = "DAILYSCREEN_CORE_SETTLE_SECONDS"
+ENV_CONNECTION_IDLE_SECONDS = "DAILYSCREEN_CORE_CONNECTION_IDLE_SECONDS"
+
 
 def _env_flag(name: str, *, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
     return raw not in ("0", "false", "False")
+
+
+def _env_float(name: str, fallback: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if raw == "":
+        return fallback
+    try:
+        value = float(raw)
+    except ValueError:
+        return fallback
+    return value if value >= 0 else fallback
 
 
 def _market_options() -> dict:
@@ -63,7 +93,7 @@ def _market_options() -> dict:
 
 def _startup_error(code: str, message: str) -> int:
     FrameWriter(sys.stdout.buffer).write({
-        "type": "startup-error", "protocol": PROTOCOL_VERSION,
+        "type": protocol.STARTUP_ERROR_TYPE, "protocol": protocol.PROTOCOL_VERSION,
         "error": {"code": code, "message": message},
     })
     return 1
@@ -72,18 +102,22 @@ def _startup_error(code: str, message: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dailyscreen-core",
-        description="DailyScreen 领域 worker：stdin/stdout 上的 JSONL 协议，日志走 stderr。",
+        description="DailyScreen 领域 Core：默认在本机 TCP 上服务多个宿主连接；--stdio 为测试入口。",
     )
     parser.add_argument("--data-dir", default=None, help=f"数据目录；也接受环境变量 {ENV_DATA_DIR}")
+    parser.add_argument("--stdio", action="store_true", help="使用 stdin/stdout 的 JSONL 单连接入口（测试/离线）")
     parser.add_argument("--check", action="store_true", help="只做环境自检并输出 JSON，不进入协议循环")
     return parser
 
 
-def _install_sigterm() -> None:
-    """被受管终止时也走 finally，让 SQLite 正常 checkpoint。"""
+def _install_sigterm(server: CoreServer | None) -> None:
+    """被受管终止时也走统一收尾；TCP 模式让已受理请求结算后再退。"""
 
     def _stop(_signum: int, _frame: object) -> None:
-        raise SystemExit(0)
+        if server is not None:
+            server.request_shutdown("收到终止信号")
+        else:
+            raise SystemExit(0)
 
     try:
         signal.signal(signal.SIGTERM, _stop)
@@ -91,10 +125,35 @@ def _install_sigterm() -> None:
         return
 
 
+def _startup_failure(
+    data_dir: Path,
+    *,
+    code: str,
+    message: str,
+    attempt: str,
+    instance_id: str,
+    started: float,
+) -> int:
+    """写启动失败记录并按 stdio 形状回报；返回进程退出码。"""
+    endpoint.write_startup_failure(
+        data_dir,
+        code=code,
+        message=message,
+        attempt=attempt,
+        duration_seconds=time.monotonic() - started,
+        instance_id=instance_id,
+    )
+    endpoint.DiagnosticsLog(data_dir).write(f"[dailyscreen-core] 启动失败（{code}）：{message}")
+    print(f"[dailyscreen-core] 启动失败（{code}）：{message}", file=sys.stderr, flush=True)
+    return _startup_error(code, message)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     raw = args.data_dir or os.environ.get(ENV_DATA_DIR, "")
     data_dir = Path(raw).expanduser() if raw else None
+    attempt = os.environ.get(ENV_STARTUP_ATTEMPT, "") or endpoint.new_instance_id()
 
     if args.check:
         if data_dir is None:
@@ -114,39 +173,169 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[dailyscreen-core] 缺少数据目录：请传 --data-dir 或设置 {ENV_DATA_DIR}", file=sys.stderr, flush=True)
         return 2
 
-    _install_sigterm()
+    instance_id = endpoint.new_instance_id()
+    run_version = os.environ.get(ENV_RUN_VERSION, "")
+
+    if args.stdio:
+        return _serve_stdio(data_dir, started, attempt, instance_id, run_version)
+
+    try:
+        lock = WorkerLock(data_dir)
+    except WorkerBusyError as error:
+        return _startup_failure(
+            data_dir,
+            code=protocol.ERR_DATA_DIR_BUSY,
+            message=f"{error}；如果这是旧版插件的受管 worker，请先停用旧插件再重试",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    except OSError as error:
+        return _startup_failure(
+            data_dir,
+            code="storage-unavailable",
+            message=f"无法锁定数据目录，请检查目录权限：{error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+
+    server: CoreServer | None = None
+    core: Core | None = None
+    try:
+        core = _build_core(data_dir, instance_id=instance_id, attempt=attempt, started=started)
+        if isinstance(core, int):
+            return core
+        server = CoreServer(
+            core,
+            data_dir,
+            run_version=run_version,
+            instance_id=instance_id,
+            idle_seconds=_env_float(ENV_IDLE_SECONDS, protocol.DEFAULT_IDLE_SECONDS),
+            settle_seconds=_env_float(ENV_SETTLE_SECONDS, protocol.DEFAULT_SETTLE_SECONDS),
+            connection_idle_seconds=_env_float(
+                ENV_CONNECTION_IDLE_SECONDS, protocol.DEFAULT_CONNECTION_IDLE_SECONDS
+            ),
+        )
+        try:
+            server.prepare()
+        except OSError as error:
+            return _startup_failure(
+                data_dir,
+                code="listen-failed",
+                message=f"无法建立本机监听或发布连接记录：{error}",
+                attempt=attempt,
+                instance_id=instance_id,
+                started=started,
+            )
+        except Exception as error:
+            return _startup_failure(
+                data_dir,
+                code=protocol.ERR_STARTUP_CRASHED,
+                message=f"{type(error).__name__}: {error}",
+                attempt=attempt,
+                instance_id=instance_id,
+                started=started,
+            )
+        _install_sigterm(server)
+        return server.serve()
+    finally:
+        if core is not None and not isinstance(core, int):
+            core.close()
+        lock.close()
+
+
+def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: float) -> Core | int:
+    """打开业务库并做启动恢复；失败时写失败记录并返回退出码。"""
     clock = None
     raw_now = os.environ.get(ENV_NOW, "")
     if raw_now:
         try:
             clock = fixed_clock(raw_now)
         except ValueError as error:
-            return _startup_error("invalid-clock", str(error))
+            return _startup_failure(
+                data_dir,
+                code="invalid-clock",
+                message=str(error),
+                attempt=attempt,
+                instance_id=instance_id,
+                started=started,
+            )
+    try:
+        options = _market_options()
+        if clock is not None:
+            options["clock"] = clock
+        return Core(data_dir, **options)
+    except SnapshotError as error:
+        return _startup_failure(
+            data_dir,
+            code="securities-missing",
+            message=str(error),
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    except StorageError as error:
+        return _startup_failure(
+            data_dir,
+            code="storage-unavailable",
+            message=str(error),
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    except (OSError, sqlite3.Error) as error:
+        return _startup_failure(
+            data_dir,
+            code="storage-unavailable",
+            message=f"无法打开数据库，请检查数据目录：{error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    except Exception as error:  # 未预期构造异常也必须留下可核对原因
+        return _startup_failure(
+            data_dir,
+            code=protocol.ERR_STARTUP_CRASHED,
+            message=f"{type(error).__name__}: {error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+
+
+def _serve_stdio(data_dir: Path, started: float, attempt: str, instance_id: str, run_version: str) -> int:
+    """stdio 测试入口保留原来的锁与 EOF 收尾语义。"""
     try:
         lock = WorkerLock(data_dir)
     except WorkerBusyError as error:
-        return _startup_error("data-dir-busy", str(error))
+        return _startup_failure(
+            data_dir,
+            code=protocol.ERR_DATA_DIR_BUSY,
+            message=str(error),
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
     except OSError as error:
-        return _startup_error("storage-unavailable", f"无法锁定数据目录，请检查目录权限：{error}")
+        return _startup_failure(
+            data_dir,
+            code="storage-unavailable",
+            message=f"无法锁定数据目录，请检查目录权限：{error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    core: Core | None = None
     try:
-        try:
-            market_options = _market_options()
-            core = (
-                Core(data_dir, clock=clock, **market_options)
-                if clock is not None
-                else Core(data_dir, **market_options)
-            )
-        except SnapshotError as error:
-            return _startup_error("securities-missing", str(error))
-        except StorageError as error:
-            return _startup_error("storage-unavailable", str(error))
-        except (OSError, sqlite3.Error) as error:
-            return _startup_error("storage-unavailable", f"无法打开数据库，请检查数据目录：{error}")
-        try:
-            return Worker(core).serve()
-        finally:
-            core.close()
+        core = _build_core(data_dir, instance_id=instance_id, attempt=attempt, started=started)
+        if isinstance(core, int):
+            return core
+        _install_sigterm(None)
+        return Worker(core, run_version=run_version, instance_id=instance_id).serve()
     finally:
+        if core is not None and not isinstance(core, int):
+            core.close()
         lock.close()
 
 

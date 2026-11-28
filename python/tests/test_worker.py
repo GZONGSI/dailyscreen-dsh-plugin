@@ -73,12 +73,15 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(replies[3]["result"]["receipt"]["requestId"], "req-1")
         self.assertEqual(replies[4]["result"], {"stopped": True})
 
-    def test_frame_without_id_gets_no_reply(self) -> None:
+    def test_frame_without_id_gets_a_protocol_error(self) -> None:
+        # 没有 id 就无法关联一问一答：回一条 id 为空的协议错误，但进程继续服务。
         code, replies, stderr = self._run(
             [{"method": "read", "kind": "system.status"}, {"id": "t1", "method": "read", "kind": "system.status"}]
         )
         self.assertEqual(code, 0)
-        self.assertEqual([reply["id"] for reply in replies[1:]], ["t1"])
+        self.assertEqual([reply["id"] for reply in replies[1:]], ["", "t1"])
+        self.assertEqual(replies[1]["error"]["code"], protocol.ERR_PROTOCOL)
+        self.assertTrue(replies[2]["ok"])
         self.assertIn("缺少 id", stderr)
 
     def test_bad_frame_fails_the_process_with_protocol_error(self) -> None:

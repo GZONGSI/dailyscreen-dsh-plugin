@@ -10,10 +10,11 @@ import { FrameChannel, FrameReadError, parseFrameLine, writeFrame } from '../src
 
 test('握手帧带上协议版本、pid 与数据目录', () => {
   const frame = parseFrameLine(
-    JSON.stringify({ type: 'ready', protocol: 1, pid: 42, dataDir: '/tmp/ds', dbPath: '/tmp/ds/x.sqlite3', capabilities: ['read', 'execute'] }),
+    JSON.stringify({ type: 'ready', protocol: 2, instanceId: 'core-test', pid: 42, dataDir: '/tmp/ds', dbPath: '/tmp/ds/x.sqlite3', capabilities: ['read', 'execute'] }),
   )
   assert.ok('type' in frame && frame.type === 'ready')
-  assert.equal(frame.protocol, 1)
+  assert.equal(frame.protocol, 2)
+  assert.equal(frame.instanceId, 'core-test')
   assert.equal(frame.pid, 42)
   assert.deepEqual(frame.capabilities, ['read', 'execute'])
 })
@@ -52,7 +53,7 @@ test('通道能处理被 chunk 切断的多字节字符，并按顺序派发', a
   })
 
   const payload = Buffer.from(
-    `${JSON.stringify({ type: 'ready', protocol: 1, pid: 7, dataDir: '中文目录' })}\n${JSON.stringify({ id: 'r1', ok: true, result: {} })}\n`,
+    `${JSON.stringify({ type: 'ready', protocol: 2, instanceId: 'core-chunk', pid: 7, dataDir: '中文目录', dbPath: '', schemaVersion: 25, python: '3.14.6', runVersion: 'test', startedAt: '2026-11-28T00:00:00Z', capabilities: ['read', 'execute', 'receipt'] })}\n${JSON.stringify({ id: 'r1', ok: true, result: {} })}\n`,
     'utf8',
   )
   // 在第一个多字节字符中间切开，模拟真实管道分片。

@@ -161,6 +161,14 @@ class MarketService:
                 flush=True,
             )
 
+    def pause_auto(self) -> None:
+        """收尾前停止领取新的自动补取时点；已在执行的轮次照常结算。"""
+        self.auto_enabled = False
+        scheduler = self._scheduler
+        self._scheduler = None
+        if scheduler is not None:
+            scheduler.stop()
+
     def close(self) -> None:
         self._shutdown.set()
         for event in list(self._cancel_events.values()):

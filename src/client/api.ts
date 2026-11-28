@@ -14,6 +14,7 @@ import {
   type CandidateCleanupResult,
   type CandidateQueueResponse,
   type CandidateDetail,
+  type CoreRecoverRequest,
   type DraftResponse,
   type ExecuteResponse,
   type ImportActionOutcome,
@@ -148,6 +149,21 @@ export async function fetchStatus(): Promise<StatusPayload> {
 /** 重新准备并启动 worker。 */
 export async function retryPreparation(): Promise<StatusPayload> {
   return readJson<StatusPayload>(await request('/retry', { method: 'POST' }), '/retry')
+}
+
+/**
+ * 维护入口：按状态报文里的实例 ID 与 PID 终止一个无响应的 Core。
+ * 身份不一致时服务端拒绝；界面必须原样带回实际值，不能自造。
+ */
+export async function recoverCore(input: CoreRecoverRequest): Promise<StatusPayload> {
+  return readJson<StatusPayload>(
+    await request('/core/recover', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    '/core/recover',
+  )
 }
 
 /** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */

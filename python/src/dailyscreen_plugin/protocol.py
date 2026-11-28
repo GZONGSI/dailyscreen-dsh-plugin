@@ -1,16 +1,30 @@
-"""Host ↔ Core 的 JSONL 协议常量（版本 1）。
+"""Host ↔ Core 的 JSONL 协议常量（版本 2）。
 
 TypeScript 侧真源在 src/contracts/protocol.ts；本文件必须与它逐字段一致，
 tests/test_protocol_parity.py 会核对关键常量与帧形状。
+
+版本 2 的变化：一个数据目录一个 Core 通过本机 TCP 同时服务 Web 与 Electron；
+每条连接先发 `hello`（凭据、协议、实例、实际目录），再进入 `read`/`execute`/`receipt`；
+`ping` 由连接线程直接回应，不进入业务分发队列。stdio 入口保留为测试与离线入口。
 """
 
 from __future__ import annotations
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 MAX_FRAME_BYTES = 1024 * 1024
 
 READY_TYPE = "ready"
-CAPABILITIES = ("read", "execute", "receipt")
+STARTUP_ERROR_TYPE = "startup-error"
+CAPABILITIES = ("read", "execute", "receipt", "heartbeat", "multi-connection")
+HELLO_METHOD = "hello"
+PING_METHOD = "ping"
+SHUTDOWN_METHOD = "shutdown"
+
+#: 数据目录里的记录与诊断文件；与 src/contracts/protocol.ts 的同名常量一致。
+ENDPOINT_FILE = "core-endpoint.json"
+STARTUP_FILE = "core-startup.json"
+LOG_FILE = "core.log"
+
 READ_KINDS = (
     "system.status",
     "import.batches",
@@ -112,6 +126,19 @@ ERR_RESPONSE_TOO_LARGE = "response-too-large"
 ERR_PROTOCOL = "protocol"
 ERR_INTERNAL = "internal"
 
+# 握手与连接层错误码：值与 src/contracts/protocol.ts 的 CORE_ERRORS 逐个一致。
+ERR_INVALID_TOKEN = "invalid-token"
+ERR_PROTOCOL_MISMATCH = "protocol-mismatch"
+ERR_INSTANCE_MISMATCH = "instance-mismatch"
+ERR_DIR_MISMATCH = "dir-mismatch"
+ERR_CORE_CLOSING = "core-closing"
+ERR_CORE_DRAINING = "core-draining"
+ERR_BUSY = "busy"
+ERR_TOO_MANY_CONNECTIONS = "too-many-connections"
+ERR_HANDSHAKE_TIMEOUT = "handshake-timeout"
+ERR_DATA_DIR_BUSY = "data-dir-busy"
+ERR_STARTUP_CRASHED = "startup-crashed"
+
 # 协作错误码：值与 src/contracts/collaboration.ts 的 COLLABORATION_ERRORS 逐个一致。
 # Host 原样透出这些码，工具与工作台显示同一条可定位的原因。
 ERR_SESSION_NOT_LINKED = "session-not-linked"
@@ -127,3 +154,23 @@ ERR_DELIVERY_NOT_FOUND = "delivery-not-found"
 ERR_TOKEN_MISMATCH = "token-mismatch"
 #: 页面对象引用不可读/不属于本条消息；Host 的 GET 路由据此返回 404。
 ERR_CONTEXT_UNAVAILABLE = "context-unavailable"
+
+
+# ---------------------------------------------------------------------------
+# 本机连接生命周期默认值（秒）。测试用环境变量覆盖，生产沿用这几个值。
+# ---------------------------------------------------------------------------
+
+#: 最后一条连接断开后的空闲等待：期间重连仍回到同一实例。
+DEFAULT_IDLE_SECONDS = 60.0
+#: 进入最终关闭后等已受理请求结算的上限。
+DEFAULT_SETTLE_SECONDS = 30.0
+#: 单条连接上业务请求的排队上限；超过即返回 busy，另一端不受影响。
+DEFAULT_CONNECTION_QUEUE = 32
+#: 所有连接共享的业务分发队列上限。
+DEFAULT_TOTAL_QUEUE = 128
+#: 同时允许的宿主连接数。
+DEFAULT_MAX_CONNECTIONS = 16
+#: 第一条帧（hello）的等待上限。
+DEFAULT_HANDSHAKE_SECONDS = 10.0
+#: 已握手连接上两次收帧之间的最大间隔（宿主每几秒发一次 ping）。
+DEFAULT_CONNECTION_IDLE_SECONDS = 45.0

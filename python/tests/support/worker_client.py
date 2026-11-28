@@ -36,7 +36,7 @@ class WorkerProcess:
         env.pop("DAILYSCREEN_NOW", None)
         env.update(env_extra or {})
         argv = (
-            [sys.executable, "-m", "dailyscreen_plugin", "--data-dir", str(data_dir)]
+            [sys.executable, "-m", "dailyscreen_plugin", "--stdio", "--data-dir", str(data_dir)]
             if script is None
             else [sys.executable, str(script), str(data_dir)]
         )
