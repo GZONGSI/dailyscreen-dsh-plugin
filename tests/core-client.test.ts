@@ -105,6 +105,29 @@ function freePort(): Promise<number> {
   })
 }
 
+/** 伪造一次候选启动失败记录；attempt 必须与注入 spawner 收到的环境变量一致。 */
+function writeStartupFailure(
+  dataDir: string,
+  attempt: string | undefined,
+  code = 'data-dir-busy',
+  message = '数据目录已有活动 Core worker',
+): void {
+  assert.ok(attempt !== undefined && attempt !== '', '候选必须带 attempt')
+  writeFileSync(
+    path.join(dataDir, 'core-startup.json'),
+    JSON.stringify({
+      at: new Date().toISOString(),
+      pid: 4242,
+      attempt,
+      code,
+      message,
+      durationMs: 100,
+      dataDir: path.resolve(dataDir),
+    }),
+    'utf8',
+  )
+}
+
 /** 启动一个只持有数据目录锁、不开监听的 Python 进程，模拟旧版插件或卡住的候选。 */async function startLockHolder(dataDir: string): Promise<{ pid: number; stop: () => void }> {
   const script = [
     'import sys, time',
@@ -420,7 +443,13 @@ test('持有锁但未发布连接的进程被报告为旧版/启动中，不会�
   const dataDir = newDataDir()
   const holder = await startLockHolder(dataDir)
   ageLockRecord(dataDir)
-  const client = newClient(dataDir, { readyTimeoutMs: 900 })
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 900,
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
+  })
   try {
     await assert.rejects(() => client.start(), (error: unknown) => {
       assert.ok(error instanceof CoreClientError)
@@ -453,9 +482,13 @@ test('无响应实例可按实例与 PID 终止，身份不一致时拒绝', asy
     dataDir: path.resolve(dataDir),
   })
   const client = newClient(dataDir, {
-    readyTimeoutMs: 900,
-    // 这个用例只验证身份与终止；候选锁探针由其他用例覆盖，避免拉起真实解释器。
-    spawn: () => ({ pid: 4242, unref() {} }),
+    readyTimeoutMs: 8_000,
+    // 候选只用于核验锁：真实锁仍由 holder 持有，候选应报告 busy。这样宿主
+    // 仍按「端口能连上但不回应 hello」进入可维护的 core-unresponsive。
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
   })
   try {
     await assert.rejects(() => client.start(), (error: unknown) => {
@@ -648,6 +681,10 @@ interface FakeCoreServer {
   openConnections(): number
   /** 让之后的 hello 重新得到 ready（模拟假死实例恢复响应）。 */
   setResponsive(value: boolean): void
+  /** 只断开当前连接，服务仍监听：用于验证「单条连接关闭不等于 Core 退出」。 */
+  dropConnections(): void
+  /** 只停止监听、保留进程：模拟收到终止信号后开始正常结算的 Core。 */
+  stopListening(): void
   close(): Promise<void>
 }
 
@@ -658,6 +695,8 @@ async function startFakeCoreServer(input: {
   mode?: FakeMode
   /** frozen 模式在「停止回应」前要回应几次 hello（心跳重连需要 2 次）。 */
   readyCount?: number
+  /** 伪实例报告给宿主的运行版本；用于跨版本预算归属测试。 */
+  runVersion?: string
 }): Promise<FakeCoreServer> {
   // hang 模式从不回应 hello；frozen 模式只回应前 N 条，之后停止回应所有连接。
   let responsive = input.mode !== 'hang'
@@ -675,7 +714,7 @@ async function startFakeCoreServer(input: {
         dbPath: '',
         schemaVersion: 25,
         python: '3.14.6',
-        runVersion: '0.0.0-core-test',
+        runVersion: input.runVersion ?? '0.0.0-core-test',
         startedAt: new Date().toISOString(),
         capabilities: ['read', 'execute', 'receipt', 'heartbeat', 'multi-connection'],
       })}\n`,
@@ -745,11 +784,32 @@ async function startFakeCoreServer(input: {
       // 恢复后允许后续连接继续握手（探针会新建一条连接）。
       if (value) readyRemaining = Number.POSITIVE_INFINITY
     },
+    dropConnections: () => {
+      for (const socket of sockets) socket.destroy()
+    },
+    stopListening: () => {
+      try {
+        server.close()
+      } catch {
+        // 已经停止监听
+      }
+    },
     close: async () => {
       for (const socket of sockets) socket.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     },
   }
+}
+
+/** 读取共享预算的事件行；文件不存在时返回空数组。 */
+function readFailureEvents(dataDir: string): Array<Record<string, unknown>> {
+  const file = path.join(dataDir, 'core-failures.json')
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
 }
 
 /** 启动一个只占位、不监听端口的进程，用于伪造「锁记录里的 PID 仍存活」。 */
@@ -872,6 +932,11 @@ test('已握手但很快退出的实例计入共享失败预算', async () => {
   })
   try {
     await client.start()
+    // 伪 Core 在 ready 后很快断开；同时让锁/记录消失并结束占位进程，
+    // 表示这次是 Core 真的退出，而不是只断了一条 TCP 连接。
+    process.kill(holderPid, 'SIGKILL')
+    rmSync(path.join(dataDir, 'core-endpoint.json'), { force: true })
+    rmSync(path.join(dataDir, 'worker.lock'), { force: true })
     await waitPhase(client, 'failed', 15_000)
     const events = readFileSync(path.join(dataDir, 'core-failures.json'), 'utf8')
     assert.match(events, /core-exited/, '快速退出必须记入共享预算，而不是被握手成功清零')
@@ -1010,6 +1075,227 @@ test('陈旧 PID 被复用时先等候选核验，不按快照判死', async () 
   }
 })
 
+test('端点记录缺失但陈旧锁 PID 仍存活时，仍用候选抢锁核验', async () => {
+  const dataDir = newDataDir()
+  const holderPid = startHolderProcess()
+  // worker.guard 实际没有持有者，但 worker.lock 仍指向一个存活 PID；连接记录已清。
+  writeFileSync(
+    path.join(dataDir, 'worker.lock'),
+    JSON.stringify({ pid: holderPid, startedAt: new Date(Date.now() - 10 * 60_000).toISOString() }),
+    'utf8',
+  )
+  const fake = await startFakeCoreServer({ instanceId: 'core-empty-endpoint', pid: process.pid, dataDir })
+  let spawned = false
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 8_000,
+    spawn: () => {
+      spawned = true
+      setTimeout(() => {
+        writeFileSync(
+          path.join(dataDir, 'worker.lock'),
+          JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+          'utf8',
+        )
+        writeEndpoint(dataDir, {
+          pid: process.pid,
+          port: fake.port,
+          instanceId: 'core-empty-endpoint',
+          dataDir: path.resolve(dataDir),
+        })
+      }, 300)
+      return { pid: process.pid, unref() {} }
+    },
+  })
+  try {
+    await client.start()
+    assert.equal(spawned, true, '记录缺失时也必须启动候选尝试取得 OS 锁')
+    assert.equal(client.runtime.phase, 'ready')
+    assert.equal(client.runtime.instanceId, 'core-empty-endpoint')
+  } finally {
+    await client.stop()
+    await fake.close()
+    if (isAlive(holderPid)) process.kill(holderPid, 'SIGKILL')
+  }
+})
+
+test('候选报告 data-dir-busy 时说明锁被活动进程持有，不提示不可执行的终止', async () => {
+  const dataDir = newDataDir()
+  const holder = await startLockHolder(dataDir)
+  ageLockRecord(dataDir)
+  const closedPort = await freePort()
+  writeEndpoint(dataDir, {
+    pid: holder.pid,
+    port: closedPort,
+    instanceId: 'core-busy-closed',
+    dataDir: path.resolve(dataDir),
+  })
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 1_500,
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
+  })
+  try {
+    await assert.rejects(() => client.start(), (error: unknown) => {
+      assert.ok(error instanceof CoreClientError)
+      assert.equal(error.code, 'core-locked', '候选已证明锁被活动进程持有')
+      assert.match(error.message, /维护探针也会拒绝|旧插件/)
+      return true
+    })
+    assert.equal(client.runtime.code, 'core-locked')
+  } finally {
+    holder.stop()
+    await client.stop()
+  }
+})
+
+test('只断开一条 TCP 连接、同一实例仍存活时不写入 core-exited 预算', async () => {
+  const dataDir = newDataDir()
+  const holderPid = startHolderProcess()
+  const fake = await startFakeCoreServer({ instanceId: 'core-one-socket', pid: holderPid, dataDir })
+  writeEndpoint(dataDir, {
+    pid: holderPid,
+    port: fake.port,
+    instanceId: 'core-one-socket',
+    dataDir: path.resolve(dataDir),
+  })
+  writeFileSync(
+    path.join(dataDir, 'worker.lock'),
+    JSON.stringify({ pid: holderPid, startedAt: new Date().toISOString() }),
+    'utf8',
+  )
+  const client = newClient(dataDir, { reconnectGraceMs: 2_000, readyTimeoutMs: 5_000 })
+  try {
+    await client.start()
+    fake.dropConnections()
+    assert.equal(
+      await waitFor(() => client.runtime.phase === 'ready' && client.runtime.instanceId === 'core-one-socket', 10_000),
+      true,
+      '断线后应接回同一实例',
+    )
+    assert.equal(
+      readFailureEvents(dataDir).some((event) => event.code === 'core-exited'),
+      false,
+      '单条连接关闭不是 Core 退出，不能消耗共享启动预算',
+    )
+  } finally {
+    await client.stop()
+    await fake.close()
+    if (isAlive(holderPid)) process.kill(holderPid, 'SIGKILL')
+  }
+})
+
+test('跨版本连接的退出计入该 Core 的运行版本，而不是本端目标版本', async () => {
+  const dataDir = newDataDir()
+  const holderPid = startHolderProcess()
+  const fake = await startFakeCoreServer({
+    instanceId: 'core-v1',
+    pid: holderPid,
+    dataDir,
+    runVersion: 'core-v1',
+  })
+  writeEndpoint(dataDir, {
+    pid: holderPid,
+    port: fake.port,
+    instanceId: 'core-v1',
+    dataDir: path.resolve(dataDir),
+    runVersion: 'core-v1',
+  })
+  writeFileSync(
+    path.join(dataDir, 'worker.lock'),
+    JSON.stringify({ pid: holderPid, startedAt: new Date().toISOString() }),
+    'utf8',
+  )
+  const client = newClient(dataDir, {
+    runVersion: 'adapter-v2',
+    reconnectGraceMs: 300,
+    maxManagedRestarts: 0,
+    readyTimeoutMs: 5_000,
+  })
+  try {
+    await client.start()
+    process.kill(holderPid, 'SIGKILL')
+    await fake.close()
+    await waitPhase(client, 'failed', 15_000)
+    const events = readFailureEvents(dataDir)
+    const exited = events.find((event) => event.code === 'core-exited')
+    assert.ok(exited, '真实退出的 Core 必须写入预算')
+    assert.equal(exited.version, 'core-v1', '失败事件必须归属于实际运行的 Core 版本')
+    const adapterBudget = new CoreFailureStore({
+      dataDir,
+      runVersion: 'adapter-v2',
+      python: workerPython(),
+    }).state
+    assert.equal(adapterBudget, null, '另一个版本的失败不能占用本端目标版本预算')
+  } finally {
+    await client.stop()
+    await fake.close()
+    if (isAlive(holderPid)) process.kill(holderPid, 'SIGKILL')
+  }
+})
+
+test('SIGTERM 后 Core 已开始收尾时不再按数字 PID 补发 SIGKILL', async () => {
+  const dataDir = newDataDir()
+  const holderPid = startHolderProcess()
+  const fake = await startFakeCoreServer({
+    instanceId: 'core-settling',
+    pid: holderPid,
+    dataDir,
+    mode: 'hang',
+  })
+  const record = writeEndpoint(dataDir, {
+    pid: holderPid,
+    port: fake.port,
+    instanceId: 'core-settling',
+    dataDir: path.resolve(dataDir),
+  })
+  writeFileSync(
+    path.join(dataDir, 'worker.lock'),
+    JSON.stringify({ pid: holderPid, startedAt: new Date(Date.now() - 10 * 60_000).toISOString() }),
+    'utf8',
+  )
+  const client = newClient(dataDir, {
+    readyTimeoutMs: 8_000,
+    terminateGraceMs: 150,
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
+  })
+  const signals: Array<{ pid: number; signal: NodeJS.Signals | number }> = []
+  try {
+    await assert.rejects(() => client.start(), (error: unknown) => (error as CoreClientError).code === 'core-unresponsive')
+    const originalKill = process.kill
+    process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid !== holderPid) return originalKill(pid, signal as NodeJS.Signals)
+      signals.push({ pid, signal: signal as NodeJS.Signals })
+      if (signal === 'SIGTERM') {
+        // 收到终止信号后进入正常结算：停止监听，但进程仍在收尾。
+        fake.stopListening()
+      }
+      return true
+    }) as typeof process.kill
+    try {
+      await assert.rejects(
+        () => client.recoverUnresponsive({ instanceId: record.instanceId, pid: holderPid }),
+        (error: unknown) => (error as CoreClientError).code === 'terminate-failed',
+      )
+    } finally {
+      process.kill = originalKill
+    }
+    assert.deepEqual(
+      signals.filter((entry) => entry.signal !== 0).map((entry) => entry.signal),
+      ['SIGTERM'],
+      'Core 已停止监听并在结算时不得再发 SIGKILL',
+    )
+  } finally {
+    await client.stop()
+    await fake.close()
+    if (isAlive(holderPid)) process.kill(holderPid, 'SIGKILL')
+  }
+})
+
 test('重连时遇到被复用的陈旧锁也不先判死，等候选接管', async () => {
   const dataDir = newDataDir()
   const first = await startFakeCoreServer({ instanceId: 'core-before-reconnect', pid: process.pid, dataDir })
@@ -1095,8 +1381,12 @@ test('终止后进程仍在运行时报 terminate-failed，且保留记录', asy
     dataDir: path.resolve(dataDir),
   })
   const client = newClient(dataDir, {
-    readyTimeoutMs: 900,
-    spawn: () => ({ pid: 4242, unref() {} }),
+    readyTimeoutMs: 8_000,
+    terminateGraceMs: 150,
+    spawn: (spec) => {
+      writeStartupFailure(dataDir, spec.env.DAILYSCREEN_STARTUP_ATTEMPT)
+      return { pid: 4242, unref() {} }
+    },
   })
   try {
     await assert.rejects(() => client.start(), (error: unknown) => (error as CoreClientError).code === 'core-unresponsive')

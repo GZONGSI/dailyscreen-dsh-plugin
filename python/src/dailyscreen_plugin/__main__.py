@@ -169,6 +169,35 @@ def _exit_after_writer_timeout(data_dir: Path, instance_id: str) -> None:
     os._exit(1)
 
 
+def _finish_core(
+    core: Core | int | None,
+    lock: WorkerLock,
+    data_dir: Path,
+    instance_id: str,
+) -> None:
+    """TCP 与 stdio 共用同一条收尾锁约定。
+
+    `Core.close()` 只在所有后台写入线程（行情采集、行情调度、监控）都退出后
+    返回 True；异常也按未停处理。未停时保留 `worker.guard` 并结束进程，绝不
+    让继任实例在旧线程还能写库时取得锁。两个入口不能各自维护一份不同的规则。
+    """
+    stopped = True
+    if core is not None and not isinstance(core, int):
+        try:
+            stopped = core.close()
+        except Exception as error:
+            # 收尾异常按「线程未停」处理：宁可保留锁让进程退出，也不误放锁。
+            stopped = False
+            endpoint.DiagnosticsLog(data_dir).write(
+                f"[dailyscreen-core] 关闭 Core 时发生异常：{type(error).__name__}: {error}"
+            )
+    if stopped:
+        lock.close()
+    else:
+        # SQLite 未关闭且后台写入线程仍存活：保留 worker.guard，由进程退出释放。
+        _exit_after_writer_timeout(data_dir, instance_id)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     started = time.monotonic()
     args = build_parser().parse_args(argv)
@@ -261,21 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _install_sigterm(server)
         return server.serve()
     finally:
-        stopped = True
-        if core is not None and not isinstance(core, int):
-            try:
-                stopped = core.close()
-            except Exception as error:
-                # 收尾异常按「线程未停」处理：宁可保留锁让进程退出，也不误放锁。
-                stopped = False
-                endpoint.DiagnosticsLog(data_dir).write(
-                    f"[dailyscreen-core] 关闭 Core 时发生异常：{type(error).__name__}: {error}"
-                )
-        if stopped:
-            lock.close()
-        else:
-            # SQLite 未关闭且后台写入线程仍存活：保留 worker.guard，由进程退出释放。
-            _exit_after_writer_timeout(data_dir, instance_id)
+        _finish_core(core, lock, data_dir, instance_id)
 
 
 def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: float) -> Core | int:
@@ -367,21 +382,9 @@ def _serve_stdio(data_dir: Path, started: float, attempt: str, instance_id: str,
         _install_sigterm(None)
         return Worker(core, run_version=run_version, instance_id=instance_id).serve()
     finally:
-        # stdio 入口与 TCP 入口遵守同一条锁约定；正常关闭时释放锁，后台写入
-        # 线程超期未停则保留锁并由进程退出回收。
-        stopped = True
-        if core is not None and not isinstance(core, int):
-            try:
-                stopped = core.close()
-            except Exception as error:
-                stopped = False
-                endpoint.DiagnosticsLog(data_dir).write(
-                    f"[dailyscreen-core] 关闭 Core 时发生异常：{type(error).__name__}: {error}"
-                )
-        if stopped:
-            lock.close()
-        else:
-            _exit_after_writer_timeout(data_dir, instance_id)
+        # stdio 入口与 TCP 入口遵守同一条锁约定；共用 _finish_core，避免两套
+        # 收尾逻辑在「线程是否停止」上分叉。
+        _finish_core(core, lock, data_dir, instance_id)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import Core  # noqa: E402
 from dailyscreen_plugin.market.calendar import automatic_slot  # noqa: E402
+from dailyscreen_plugin.market.service import MarketScheduler  # noqa: E402
 from test_classification_service import CATALOG, StepClock, beijing  # noqa: E402
 
 HOLIDAYS = {
@@ -193,6 +194,62 @@ class MarketTestBase(unittest.TestCase):
 
     def status(self) -> dict:
         return self.core.read("market.status")
+
+
+class MarketSchedulerShutdownTest(MarketTestBase):
+    def test_scheduler_thread_still_writing_keeps_market_close_false(self):
+        """调度线程也能登记自动轮次；它没退出时不能报告后台写入已停止。"""
+        service = self.core.market
+        service.pause_auto()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocking_tick():
+            entered.set()
+            release.wait(5)
+            return None
+
+        service.auto_tick = blocking_tick  # type: ignore[method-assign]
+        scheduler = MarketScheduler(service, self.clock, interval=60.0, join_timeout=0.1)
+        service._scheduler = scheduler  # type: ignore[attr-defined]
+        scheduler.start()
+        self.assertTrue(entered.wait(2), "调度线程应当进入 auto_tick")
+
+        try:
+            self.assertFalse(
+                service.close(),
+                "auto_tick 仍持有写库路径时，close() 不能返回 True",
+            )
+            self.assertFalse(release.is_set())
+            release.set()
+            self.assertTrue(service.close(), "调度线程退出后再次收尾才可释放目录锁")
+        finally:
+            release.set()
+            service.close()
+
+    def test_tracked_run_threads_are_all_joined(self):
+        """一轮在 finally 中领取下一轮时，旧线程仍须被 close() 等待。"""
+        service = self.core.market
+        service.pause_auto()
+        first_entered = threading.Event()
+        release = threading.Event()
+
+        def slow_execute(**context):
+            first_entered.set()
+            release.wait(30)
+
+        service._execute = slow_execute  # type: ignore[attr-defined]
+        service._run_inline = False
+        service._launch_run("run-old", "manual", ["000001.SZ"], self.clock())
+        self.assertTrue(first_entered.wait(2))
+        service._launch_run("run-new", "manual", ["000001.SZ"], self.clock())
+        try:
+            self.assertFalse(service.close(), "两个采集线程都还在时不能报告已停止")
+            release.set()
+            self.assertTrue(service.close())
+        finally:
+            release.set()
+            service.close()
 
 
 class MarketStatusAndUpdateTest(MarketTestBase):

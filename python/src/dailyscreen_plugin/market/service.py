@@ -121,6 +121,9 @@ class MarketService:
         self._run_inline = run_inline
         self._start_lock = threading.RLock()
         self._cancel_events: dict[str, threading.Event] = {}
+        #: 所有已启动、尚未退出的行情后台轮次。不能只保存最后一次 `_thread`：
+        #: 一轮在 finally 里领取排队轮次时会启动下一轮，旧线程此时还没返回。
+        self._threads: set[threading.Thread] = set()
         self._thread: threading.Thread | None = None
         self._shutdown = threading.Event()
         self._scheduler: MarketScheduler | None = None
@@ -162,30 +165,37 @@ class MarketService:
             )
 
     def pause_auto(self) -> None:
-        """收尾前停止领取新的自动补取时点；已在执行的轮次照常结算。"""
+        """收尾前停止领取新的自动补取时点；已在执行的轮次照常结算。
+
+        调度线程本身也会写库（登记自动轮次），因此只有它确实退出后才丢掉引用；
+        join 超时则保留下来，让 ``close()`` 再次等待，并把「线程未停」如实返回给
+        Core 的锁决策。
+        """
         self.auto_enabled = False
         scheduler = self._scheduler
-        self._scheduler = None
-        if scheduler is not None:
-            scheduler.stop()
+        if scheduler is not None and scheduler.stop():
+            self._scheduler = None
 
     def close(self) -> bool:
         """停止调度与后台轮次，并取消尚未开始的采集。
 
         返回 True 表示后台线程已不再存活（没启动过也算）；False 表示它在 join
-        期限内仍在写库，此时调用方必须保留 SQLite 数据目录锁。
+        期限内仍在写库，此时调用方必须保留 SQLite 数据目录锁。行情调度线程与
+        采集线程都写库，任何一个没停都不能返回 True。
         """
         self._shutdown.set()
         for event in list(self._cancel_events.values()):
             event.set()
         scheduler = self._scheduler
-        self._scheduler = None
-        if scheduler is not None:
-            scheduler.stop()
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=3.0)
-        return thread is None or not thread.is_alive()
+        if scheduler is not None and scheduler.stop():
+            self._scheduler = None
+        with self._start_lock:
+            threads = list(self._threads)
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=3.0)
+        scheduler_alive = scheduler is not None and scheduler.is_alive()
+        return not scheduler_alive and all(not thread.is_alive() for thread in threads)
 
     # ------------------------------------------------------------------ 读取
 
@@ -1459,10 +1469,21 @@ class MarketService:
         if self._run_inline:
             self._execute(**context)
             return
-        self._thread = threading.Thread(
-            target=self._execute, kwargs=context, name=f"dailyscreen-{run_id}", daemon=True
+        thread = threading.Thread(
+            target=self._run_background, kwargs=context, name=f"dailyscreen-{run_id}", daemon=True
         )
-        self._thread.start()
+        with self._start_lock:
+            self._threads.add(thread)
+            self._thread = thread
+        thread.start()
+
+    def _run_background(self, **context) -> None:
+        """后台轮次入口：结束后把自己移出写线程集合，供 close() 精确等待。"""
+        try:
+            self._execute(**context)
+        finally:
+            with self._start_lock:
+                self._threads.discard(threading.current_thread())
 
     def cancel(
         self,
@@ -2694,10 +2715,13 @@ class MarketService:
 class MarketScheduler:
     """进程内轻量调度：每分钟判断一次自动时点，不引入常驻系统服务。"""
 
-    def __init__(self, service: MarketService, clock, *, interval: float = 60.0) -> None:
+    def __init__(
+        self, service: MarketService, clock, *, interval: float = 60.0, join_timeout: float = 3.0
+    ) -> None:
         self._service = service
         self._clock = clock
         self._interval = interval
+        self._join_timeout = join_timeout
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -2715,9 +2739,21 @@ class MarketScheduler:
         self._thread = threading.Thread(target=loop, name="dailyscreen-market-scheduler", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """停止调度；返回线程是否真的退出。
+
+        不能在 join 超时后清掉 `_thread`：调度线程可能正在 `auto_tick()` 里写库，
+        丢掉引用会让 `MarketService.close()` 误以为行情后台都已停止并释放目录锁。
+        """
         self._stop.set()
         thread = self._thread
         if thread is not None:
-            thread.join(timeout=3)
+            thread.join(timeout=self._join_timeout)
+            if thread.is_alive():
+                return False
             self._thread = None
+        return True
+
+    def is_alive(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()

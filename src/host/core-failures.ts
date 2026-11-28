@@ -283,13 +283,24 @@ export class CoreFailureStore {
    * 正常争锁（`data-dir-busy`）不是坏版本；活过 `shortLivedMs` 的进程失败在启动之后，
    * 也不构成启动循环——这两种都不计入预算。同一实例的重复记录（两个宿主同时观察
    * 到一次退出）在读取时按 `instanceId` 去重。
+   *
+   * `version` 是这次失败所属的 Core 运行版本。本端启动的候选默认使用目标版本；
+   * 接上另一端已有的 Core 时，失败必须记到实际连接的 `runVersion`，否则会把
+   * 另一个版本的失败算进本端目标版本的预算。
    */
-  recordFailure(input: { code: string; message: string; durationMs: number; instanceId?: string }): void {
+  recordFailure(input: {
+    code: string
+    message: string
+    durationMs: number
+    instanceId?: string
+    version?: string
+  }): void {
     if (input.code === 'data-dir-busy') return
     if (input.durationMs > this.#shortLivedMs) return
+    const version = input.version !== undefined && input.version.trim() !== '' ? input.version : this.#runVersion
 
     const event: CoreFailureEvent = {
-      version: this.#runVersion,
+      version,
       python: this.#python,
       at: new Date(this.#now()).toISOString(),
       code: input.code,
@@ -300,10 +311,11 @@ export class CoreFailureStore {
     appendEvent(this.#dataDir, event)
   }
 
-  /** 实例稳定存活后清空本目标的连续失败；不会动其他版本的预算。 */
-  recordSuccess(): void {
+  /** 实例稳定存活后清空对应运行版本的连续失败；不会动其他版本的预算。 */
+  recordSuccess(version?: string): void {
+    const resolved = version !== undefined && version.trim() !== '' ? version : this.#runVersion
     appendEvent(this.#dataDir, {
-      version: this.#runVersion,
+      version: resolved,
       at: new Date(this.#now()).toISOString(),
       ok: true,
     })

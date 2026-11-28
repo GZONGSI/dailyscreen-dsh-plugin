@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin import protocol  # noqa: E402
-from dailyscreen_plugin.server import DRAINING, RUNNING, CoreServer  # noqa: E402
+from dailyscreen_plugin.server import DRAINING, RUNNING, CoreServer, _Connection  # noqa: E402
 from support.tcp_client import CoreConnection, CoreProcess  # noqa: E402
 
 
@@ -377,6 +377,106 @@ class TcpCoreInProcessTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.harness.server.connection_count(), 1, "被拒绝的握手不得占用登记计数")
         self.assertEqual(len(self.harness.server._connections), 1, "被拒绝的握手连接必须从记录中移除")
+
+
+class TcpCoreQueueLockTest(unittest.TestCase):
+    """繁忙回包不能在持有服务锁时等待连接关闭锁。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name) / "data"
+        self.core = _BlockingCore(self.data_dir)
+        self.server = CoreServer(self.core, self.data_dir, settle_seconds=1.0)
+        self.connections: list[_Connection] = []
+        self.sockets: list[socket.socket] = []
+
+    def tearDown(self) -> None:
+        for connection in self.connections:
+            connection.close()
+            connection._reader.close()
+        for sock in self.sockets:
+            sock.close()
+
+    def _connection(self, peer_port: int) -> _Connection:
+        left, right = socket.socketpair()
+        self.sockets.append(right)
+        connection = _Connection(self.server, left, ("127.0.0.1", peer_port))
+        self.connections.append(connection)
+        with self.server._lock:
+            self.server._connections[id(connection)] = connection
+        return connection
+
+    def test_busy_close_does_not_block_other_connection_on_service_lock(self) -> None:
+        first = self._connection(1)
+        second = self._connection(2)
+        # first 的出站队列已满：submit 的繁忙回包会进入 close()，并停在
+        # _close_lock 上；此时另一条连接仍必须能拿到服务锁。
+        first.pending = self.server.connection_queue
+
+        class RejectingWriter:
+            def offer(self, payload: bytes) -> bool:
+                return False
+
+            def close(self) -> None:
+                return None
+
+        first._writer = RejectingWriter()  # type: ignore[assignment]
+
+        first._close_lock.acquire()
+        try:
+            first_submit = threading.Thread(
+                target=self.server.submit, args=(first, {"id": "busy", "method": "read"})
+            )
+            first_submit.start()
+            time.sleep(0.2)
+            self.assertTrue(first_submit.is_alive(), "first 应当停在连接关闭路径")
+
+            second_submit = threading.Thread(
+                target=self.server.submit,
+                args=(second, {"id": "healthy", "method": "read", "kind": "system.status"}),
+            )
+            second_submit.start()
+            second_submit.join(timeout=2.0)
+            self.assertFalse(
+                second_submit.is_alive(),
+                "单条连接关闭时，另一条连接不能被服务锁挡住",
+            )
+            self.assertEqual(self.server.pending_total(), 1)
+            self.assertEqual(self.server._queue.qsize(), 1)
+        finally:
+            first._close_lock.release()
+            first_submit.join(timeout=5.0)
+
+
+class TcpCoreSettleDeadlineTest(unittest.TestCase):
+    """结算总期限只从进入 DRAINING 起算一次，最终清理不得再等一轮。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name) / "data"
+        self.core = _BlockingCore(self.data_dir)
+        self.server = CoreServer(self.core, self.data_dir, settle_seconds=0.4)
+
+    def test_final_cleanup_reuses_drain_deadline(self) -> None:
+        # 没有分发线程消费：模拟接近期限仍未结算的在途请求。
+        self.server._pending_total = 1
+        self.server.request_shutdown("测试收尾")
+        drain = self.server._drain_thread
+        self.assertIsNotNone(drain)
+        assert drain is not None
+        drain.join(timeout=3.0)
+        self.assertFalse(drain.is_alive())
+
+        started = time.monotonic()
+        self.server._shutdown()
+        elapsed = time.monotonic() - started
+        self.assertLess(
+            elapsed,
+            0.2,
+            f"第一轮结算期限到期后，最终清理又等了 {elapsed:.2f}s；总期限不能被重置",
+        )
 
 
 class TcpCoreIdleRaceTest(unittest.TestCase):

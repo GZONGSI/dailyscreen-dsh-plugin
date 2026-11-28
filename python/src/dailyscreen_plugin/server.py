@@ -306,6 +306,9 @@ class CoreServer:
         self._connections: dict[int, _Connection] = {}
         self._lock = threading.RLock()
         self._settle = threading.Condition(self._lock)
+        #: 从进入 DRAINING 起算的单一结算截止时刻；最终清理复用同一期限，
+        #: 不能在第一轮到期后又重新等一个完整期限（两轮会超过宿主的冷启动等待）。
+        self._settle_deadline: float | None = None
         self._registered = 0
         self._pending_total = 0
         self._queue: queue.Queue[tuple[_Connection, dict[str, Any]] | None] = queue.Queue()
@@ -389,37 +392,39 @@ class CoreServer:
     # --- 请求队列 ---
 
     def submit(self, connection: _Connection, frame: dict[str, Any]) -> None:
-        """把一帧业务请求放进有界队列；满了就明确告诉这一端繁忙。"""
+        """把一帧业务请求放进有界队列；满了就明确告诉这一端繁忙。
+
+        拒绝响应必须在释放服务锁之后再发：`_send` 在出站队列满时会关闭这条连接，
+        而连接关闭路径要拿 `_lock` 摘除记录。若持锁调用 `_send`，就会和另一个
+        正在关闭连接的线程形成「服务锁 → 连接锁」与「连接锁 → 服务锁」的互等，
+        最后连另一条健康连接也拿不到服务锁。
+
+        返回繁忙/收尾原因时只记录错误形状，真正发送放到临界区外；接受请求则先
+        占用一次 pending 配额，再把帧放入队列。
+        """
+        rejection: dict[str, str] | None = None
         with self._lock:
             if self.state != RUNNING:
-                connection._send(
-                    _error_frame(
-                        frame.get("id", ""),
-                        protocol.ERR_CORE_DRAINING,
-                        "Core 正在结算最后一端离开后的已受理工作，暂不接受新业务；请稍后重试",
-                    )
-                )
-                return
-            if connection.pending >= self.connection_queue:
-                connection._send(
-                    _error_frame(
-                        frame.get("id", ""),
-                        protocol.ERR_BUSY,
-                        f"这条连接还有 {connection.pending} 个请求在处理；请稍后重试或减少并发",
-                    )
-                )
-                return
-            if self._pending_total >= self.total_queue:
-                connection._send(
-                    _error_frame(
-                        frame.get("id", ""),
-                        protocol.ERR_BUSY,
-                        "Core 当前排队请求已达上限；请稍后重试",
-                    )
-                )
-                return
-            connection.pending += 1
-            self._pending_total += 1
+                rejection = {
+                    "code": protocol.ERR_CORE_DRAINING,
+                    "message": "Core 正在结算最后一端离开后的已受理工作，暂不接受新业务；请稍后重试",
+                }
+            elif connection.pending >= self.connection_queue:
+                rejection = {
+                    "code": protocol.ERR_BUSY,
+                    "message": f"这条连接还有 {connection.pending} 个请求在处理；请稍后重试或减少并发",
+                }
+            elif self._pending_total >= self.total_queue:
+                rejection = {
+                    "code": protocol.ERR_BUSY,
+                    "message": "Core 当前排队请求已达上限；请稍后重试",
+                }
+            else:
+                connection.pending += 1
+                self._pending_total += 1
+        if rejection is not None:
+            connection._send(_error_frame(frame.get("id", ""), rejection["code"], rejection["message"]))
+            return
         self._queue.put((connection, frame))
 
     def _dispatch_loop(self) -> None:
@@ -501,6 +506,7 @@ class CoreServer:
         if self.state != RUNNING:
             return False
         self.state = DRAINING
+        self._settle_deadline = _now_monotonic() + self.settle_seconds
         self._log(f"开始收尾：{reason}")
         return True
 
@@ -525,9 +531,11 @@ class CoreServer:
         self._log("已停止监听，等待最终清理")
 
     def _wait_settle(self) -> bool:
-        """等待在途请求结算；超过收尾期限返回 False（由业务记录恢复）。"""
-        deadline = _now_monotonic() + self.settle_seconds
+        """等待在途请求结算；使用进入 DRAINING 时确定的同一个总期限。"""
         with self._settle:
+            if self._settle_deadline is None:
+                self._settle_deadline = _now_monotonic() + self.settle_seconds
+            deadline = self._settle_deadline
             while self._pending_total > 0:
                 remaining = deadline - _now_monotonic()
                 if remaining <= 0:
@@ -554,8 +562,13 @@ class CoreServer:
         if self._closed:
             return
         self._closed = True
-        if self.state == RUNNING:
-            self.state = DRAINING
+        started_drain = False
+        with self._lock:
+            if self.state == RUNNING:
+                started_drain = self._begin_drain_locked("服务退出")
+            if self._settle_deadline is None:
+                self._settle_deadline = _now_monotonic() + self.settle_seconds
+        if started_drain:
             try:
                 self.core.begin_drain()
             except Exception as error:

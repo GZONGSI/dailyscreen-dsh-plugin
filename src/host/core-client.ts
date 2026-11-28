@@ -72,6 +72,8 @@ export interface CoreClientOptions {
   heartbeatTimeoutMs?: number
   /** 本进程生命周期内允许的受管重启次数；默认 1，避免崩溃循环。 */
   maxManagedRestarts?: number
+  /** 维护终止时每一步等待进程退出的上限；默认 5s。 */
+  terminateGraceMs?: number
   /** 自动补取开关；传给候选的 `DAILYSCREEN_MARKET_AUTO`，默认关闭。 */
   marketAuto?: boolean
   /** 固定行情来源文件；隔离验收用，传给 `DAILYSCREEN_MARKET_FIXTURE`。 */
@@ -163,6 +165,7 @@ export class CoreClient {
   #lastExit: WorkerRuntime['lastExit'] | undefined
   #lastKnownPid: number | undefined
   #lastKnownInstanceId: string | undefined
+  #lastKnownRunVersion: string | undefined
   /** 连续心跳超时次数：一次可能只是暂时卡顿，两次即按假死进入维护状态。 */
   #heartbeatFailures = 0
   /** 上一次心跳超时的实例；只有换到新实例才清零计数。 */
@@ -190,6 +193,7 @@ export class CoreClient {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? 5_000,
       heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 15_000,
       maxManagedRestarts: options.maxManagedRestarts ?? 1,
+      terminateGraceMs: options.terminateGraceMs ?? 5_000,
       env: options.env,
       spawn: options.spawn,
       now: options.now ?? (() => new Date().toISOString()),
@@ -403,14 +407,55 @@ export class CoreClient {
     } catch (error) {
       this.#log(`发送终止信号失败：${messageOf(error)}`)
     }
-    if (!(await this.#waitProcessGone(input.pid, 5_000))) {
-      try {
-        process.kill(input.pid, 'SIGKILL')
-      } catch (error) {
-        this.#log(`发送强制终止失败：${messageOf(error)}`)
+
+    // SIGTERM 之后不能只按数字 PID 判断，更不能直接对同一个数字发 SIGKILL：
+    // 旧进程可能已开始正常结算并停止监听，或已经退出而 PID 被系统复用。先等
+    // 进程退出；仍在时重新核对记录/锁/实例身份，并重新做一次活体探针。
+    const grace = this.#options.terminateGraceMs
+    if (!(await this.#waitProcessGone(input.pid, grace))) {
+      const current = this.#terminationTarget(input.instanceId, input.pid)
+      if (current === null) {
+        if (isProcessAlive(input.pid)) {
+          const detail = `SIGTERM 后目标实例的记录或锁已变化，pid ${input.pid} 仍存活但不能确认是原 Core；未发送强制终止信号，请刷新状态`
+          this.#detail = detail
+          throw new CoreClientError('terminate-failed', detail)
+        }
+      } else {
+        const reprobe = await this.#probeEndpoint(current)
+        if (reprobe.kind === 'ready') {
+          this.#adopt(reprobe.connection)
+          this.#detail = 'Core 在收到终止信号后恢复响应；已接回，未发送强制终止信号'
+          return
+        }
+        if (reprobe.kind !== 'hung') {
+          // 端口关闭/被拒/正在收尾：这可能是正常的结算过程。强制终止会中断
+          // 已受理写入，因此只等它在同一期限内自行退出，绝不因 PID 仍在就补发。
+          const exited = await this.#waitProcessGone(input.pid, grace)
+          if (!exited && isProcessAlive(input.pid)) {
+            const detail = `Core 在收到终止信号后已停止监听（${reprobe.detail}），但进程 ${input.pid} 仍在运行；未发送强制终止信号，请检查后重试`
+            this.#detail = detail
+            throw new CoreClientError('terminate-failed', detail)
+          }
+        } else {
+          // 仍能建立 TCP 但不回应 hello，且记录/锁/实例/PID 都没有变化：
+          // 紧邻强制信号前再核对一次，避免命中已经换成继任实例或复用 PID 的进程。
+          const beforeKill = this.#terminationTarget(input.instanceId, input.pid)
+          if (beforeKill === null) {
+            const detail = '目标进程或数据目录记录在强制终止前发生变化；未发送强制终止信号，请刷新状态'
+            this.#detail = detail
+            throw new CoreClientError('identity-mismatch', detail)
+          }
+          this.#log(`Core 收到 SIGTERM 后仍未退出且不回应握手，发送强制终止（pid ${input.pid}）`)
+          try {
+            process.kill(input.pid, 'SIGKILL')
+          } catch (error) {
+            this.#log(`发送强制终止失败：${messageOf(error)}`)
+          }
+          await this.#waitProcessGone(input.pid, grace)
+        }
       }
-      await this.#waitProcessGone(input.pid, 5_000)
     }
+
     if (isProcessAlive(input.pid)) {
       // 进程仍在运行：绝不清记录、绝不报告成功，让用户继续看到可诊断的失败状态。
       const detail = `终止信号已发送，但进程 ${input.pid} 仍在运行；未清理任何记录，请检查后重试`
@@ -423,7 +468,28 @@ export class CoreClient {
     this.#lastExit = undefined
     this.#lastKnownPid = undefined
     this.#lastKnownInstanceId = undefined
+    this.#lastKnownRunVersion = undefined
     this.#detail = '已终止无响应的 Core；可以重新准备并重试'
+  }
+
+  /**
+   * 维护终止的身份核对：记录、锁、实例与 PID 必须仍指向同一个存活进程。
+   * 只读文件，不发信号；用于 SIGTERM 后和 SIGKILL 前的复验。
+   */
+  #terminationTarget(instanceId: string, pid: number): CoreEndpoint | null {
+    const record = readCoreEndpoint(this.#dataDir)
+    const lock = readCoreLock(this.#dataDir)
+    if (
+      record === null ||
+      record.instanceId !== instanceId ||
+      record.pid !== pid ||
+      lock === null ||
+      lock.pid !== pid ||
+      !isProcessAlive(pid)
+    ) {
+      return null
+    }
+    return record
   }
 
   /** 释放资源：关闭连接并停止自动重连（幂等）。 */
@@ -491,6 +557,8 @@ export class CoreClient {
     let sawClosing = false
     /** 无响应/陈旧记录时，最多用一次候选进程去核验 OS 锁的真实归属。 */
     let lockProbed = false
+    /** 候选已明确报告 data-dir-busy：锁确实由另一个活动进程持有。 */
+    let probeBusy = false
     while (this.#monotonic() < deadline) {
       if (this.#stopping || this.#disposed) throw new CoreClientError('disposed', '插件已停用')
       const remaining = Math.max(MIN_CONNECT_MS, deadline - this.#monotonic())
@@ -509,15 +577,44 @@ export class CoreClient {
       const lock = readCoreLock(this.#dataDir)
       const lockAlive = lock !== null && isProcessAlive(lock.pid)
       const record = readCoreEndpoint(this.#dataDir)
-      // 连接记录不属于仍存活的持锁进程，或端口拒绝连接：OS 锁才是归属真源，
-      // 但文件里的 PID 可能已被系统复用。启动一个候选去抢锁：抢到就会发布真实
-      // 新记录，报 busy 则说明锁确实被另一个活动 Core 持有。这样既不误杀复用
-      // PID 的无关进程，也不会被陈旧记录永久卡住。
+      // 候选结果必须在任何 continue 之前读取。旧实现先进入无响应分支等待候选，
+      // 永远读不到 data-dir-busy，超时后反而提示用户终止一个维护探针会拒绝
+      // （端口已关闭）的目标。
+      if (attempt !== null) {
+        const failure = readCoreStartupFailure(this.#dataDir)
+        if (failure !== null && failure.attempt === attempt) {
+          if (failure.code === CORE_ERRORS.dataDirBusy) {
+            // 正常并发争锁：另一个候选赢了就等它的记录；锁确实有人持有。
+            this.#log('候选没有取得数据目录锁，等待持有者发布连接记录或退出')
+            probeBusy = true
+            this.#setPhase('starting', '另一个进程持有数据目录锁，等待它发布连接记录')
+            attempt = null
+            await sleep(Math.max(POLL_MS, Math.min(400, deadline - this.#monotonic())))
+            continue
+          }
+          this.#failureStore.recordFailure({
+            code: failure.code,
+            message: failure.message,
+            durationMs: failure.durationMs,
+            ...(failure.instanceId === undefined ? {} : { instanceId: failure.instanceId }),
+          })
+          await this.#waitLockReleased(1_000)
+          throw this.#fail(failure.code, failure.message)
+        }
+      }
+      // 连接记录缺失、不属于仍存活的持锁进程，或端口拒绝连接：OS 锁才是
+      // 归属真源，但文件里的 PID 可能已被系统复用。启动一个候选去抢锁：
+      // 抢到就会发布真实新记录，报 busy 则说明锁确实被另一个活动 Core 持有。
+      // 记录缺失时也要探针：文件可能指向已释放锁的陈旧 PID，不尝试取锁
+      // 会把可用目录误报成 core-locked。
       const recordMismatch = lockAlive && lock !== null && record !== null && record.pid !== lock.pid
       const needsLockProbe =
-        outcome.kind === 'unresponsive' ||
-        (outcome.kind === 'starting' && (recordMismatch || outcome.unreachable === true))
-      if (needsLockProbe && !lockProbed && attempt === null && spawnCount < 3 && lockAlive && record !== null) {
+        lockAlive &&
+        (record === null ||
+          recordMismatch ||
+          outcome.kind === 'unresponsive' ||
+          (outcome.kind === 'starting' && outcome.unreachable === true))
+      if (needsLockProbe && !lockProbed && !probeBusy && attempt === null && spawnCount < 3) {
         lockProbed = true
         const blockedUntil = this.#failureStore.blockedUntil()
         if (blockedUntil !== null) {
@@ -538,8 +635,28 @@ export class CoreClient {
         // 候选进程启动需要几百毫秒（Python 导入、取锁、打开库、发布记录）。
         // 在它给出结论前按陈旧快照判死会误报 core-unresponsive，并在维护入口
         // 再拒绝（端口已关闭）后把用户卡住。等候选改写锁/记录或写出启动失败。
-        if (lockProbed && attempt !== null) {
+        if (attempt !== null) {
           this.#setPhase('starting', '正在核验数据目录锁归属，等待候选发布新记录')
+          await sleep(POLL_MS)
+          continue
+        }
+        if (lockProbed) {
+          if (probeBusy && outcome.code === 'handshake-timeout') {
+            // 锁确实被活动进程持有，且端口接受连接但不回应 hello：维护探针
+            // 会得到同样的结论，可以按实例身份终止。
+            throw this.#fail('core-unresponsive', outcome.message, {
+              instanceId: outcome.instanceId,
+              pid: outcome.pid,
+            })
+          }
+          if (probeBusy) {
+            // 候选明确报告锁被持有，但端点拒绝连接/正在关闭：维护入口对同一个
+            // 关闭端口会拒绝执行。等期限后按 core-locked 解释，不提供无法执行的动作。
+            this.#setPhase('starting', '候选确认数据目录锁由另一个活动 Core 持有')
+            await sleep(POLL_MS)
+            continue
+          }
+          this.#setPhase('starting', '候选已启动但尚未给出锁归属结论')
           await sleep(POLL_MS)
           continue
         }
@@ -559,27 +676,6 @@ export class CoreClient {
         attempt = this.#launchCandidate()
         spawnCount += 1
         this.#setPhase('starting', `已启动 Core 候选（${attempt}），等待本机连接记录`)
-      }
-      if (attempt !== null) {
-        const failure = readCoreStartupFailure(this.#dataDir)
-        if (failure !== null && failure.attempt === attempt) {
-          if (failure.code === CORE_ERRORS.dataDirBusy) {
-            // 正常并发争锁：另一个候选赢了就等它的记录；它随后退出则允许再试一次。
-            this.#log('候选没有取得数据目录锁，等待持有者发布连接记录或退出')
-            this.#setPhase('starting', '另一个进程持有数据目录锁，等待它发布连接记录')
-            attempt = null
-            await sleep(Math.max(POLL_MS, Math.min(400, deadline - this.#monotonic())))
-          } else {
-            this.#failureStore.recordFailure({
-              code: failure.code,
-              message: failure.message,
-              durationMs: failure.durationMs,
-              ...(failure.instanceId === undefined ? {} : { instanceId: failure.instanceId }),
-            })
-            await this.#waitLockReleased(1_000)
-            throw this.#fail(failure.code, failure.message)
-          }
-        }
       }
       await sleep(POLL_MS)
     }
@@ -602,11 +698,42 @@ export class CoreClient {
             : `Core（pid ${record.pid}）刚发布连接记录或正在收尾，本端还没完成握手；请稍后点「重新准备并重试」`,
         )
       }
+      if (probeBusy) {
+        // 候选已经明确报告 data-dir-busy，且端点无法连接：锁被另一个活动进程
+        // 持有，维护入口对同一个关闭端口也会拒绝。给出可执行诊断，不提示终止。
+        const detail =
+          record === null
+            ? `数据目录锁由活动 pid ${lock.pid} 持有，但该进程一直没有发布可连接的记录；请查看诊断日志或先停用旧版插件`
+            : `数据目录锁由活动 pid ${lock.pid} 持有，但连接记录（实例 ${record.instanceId}）无法在本机端口上连接；维护探针也会拒绝，请查看诊断日志或先停用旧版插件`
+        this.#failureStore.recordFailure({
+          code: 'core-locked',
+          message: detail,
+          durationMs: duration,
+          ...(record === null
+            ? { instanceId: `lock-${lock.pid}` }
+            : { instanceId: record.instanceId, version: record.runVersion }),
+        })
+        throw this.#fail('core-locked', detail)
+      }
+      if (attempt !== null || lockProbed) {
+        // 本端启动过候选但它在期限内没有给出可连接记录：不要把这个状态当成
+        // 「可终止的假死」，候选进程本身可能仍在启动或已失败退出。
+        throw this.#fail(
+          'core-starting-timeout',
+          `已启动 Core 候选，但数据目录锁或连接记录在 ${this.#options.readyTimeoutMs}ms 内没有稳定下来；请稍后点「重新准备并重试」`,
+        )
+      }
       if (record !== null && record.pid !== lock.pid) {
         // 记录与持锁进程不是同一个实例，且持锁者一直没发布记录：没有可安全
         // 终止的目标（维护入口会拒绝身份不一致），给用户可执行的诊断与下一步。
         const detail = `数据目录锁由 pid ${lock.pid} 持有，但连接记录属于 pid ${record.pid}；没有可安全终止的目标，请查看诊断日志或先停用占用目录的旧插件`
-        this.#failureStore.recordFailure({ code: 'core-locked', message: detail, durationMs: duration })
+        this.#failureStore.recordFailure({
+          code: 'core-locked',
+          message: detail,
+          durationMs: duration,
+          instanceId: record.instanceId,
+          version: record.runVersion,
+        })
         throw this.#fail('core-locked', detail)
       }
       if (record !== null && this.#isClosingObserved(record.instanceId)) {
@@ -621,22 +748,44 @@ export class CoreClient {
           code: 'core-locked',
           message: '数据目录被一个尚未发布本机连接的 Core 长期占用',
           durationMs: duration,
+          instanceId: `lock-${lock.pid}`,
         })
         throw this.#fail(
           'core-locked',
           `数据目录被另一个尚未发布本机连接的 Core 长期占用（pid ${lock.pid}）；更可能是旧版插件的受管 worker。请先停用旧插件，再点「重新准备并重试」`,
         )
       }
+      // 提示维护终止前先做一次活体探针：端口已关闭/被拒/正在收尾时维护入口
+      // 会拒绝执行，不能给用户一个无法完成的动作。
+      const probe = await this.#probeEndpoint(record)
+      if (probe.kind === 'ready') {
+        this.#adopt(probe.connection)
+        return probe.connection
+      }
+      if (probe.kind === 'hung') {
+        this.#failureStore.recordFailure({
+          code: 'core-unresponsive',
+          message: 'Core 持有数据目录锁但没有完成握手',
+          durationMs: duration,
+          instanceId: record.instanceId,
+          version: record.runVersion,
+        })
+        throw this.#fail(
+          'core-unresponsive',
+          `Core（pid ${record.pid}）持有数据目录锁，但在本机回环端口上无法完成握手；请用维护入口按实例 ID 与 PID 终止后重试`,
+          { instanceId: record.instanceId, pid: record.pid },
+        )
+      }
+      // 探针无法形成可终止目标：报告原因，不引导用户执行维护动作。
+      const detail = `Core（pid ${record.pid}）持有数据目录锁，但当前无法安全核对：${probe.detail}`
       this.#failureStore.recordFailure({
-        code: 'core-unresponsive',
-        message: 'Core 持有数据目录锁但没有完成握手',
+        code: 'core-locked',
+        message: detail,
         durationMs: duration,
+        instanceId: record.instanceId,
+        version: record.runVersion,
       })
-      throw this.#fail(
-        'core-unresponsive',
-        `Core（pid ${record.pid}）持有数据目录锁，但在本机回环端口上无法完成握手；请用维护入口按实例 ID 与 PID 终止后重试`,
-        { instanceId: record.instanceId, pid: record.pid },
-      )
+      throw this.#fail('core-locked', detail)
     }
     this.#failureStore.recordFailure({
       code: 'startup-timeout',
@@ -688,6 +837,7 @@ export class CoreClient {
       })
       this.#lastKnownPid = record.pid
       this.#lastKnownInstanceId = record.instanceId
+      this.#lastKnownRunVersion = record.runVersion
       return { kind: 'attached', connection }
     } catch (error) {
       const code = error instanceof CoreConnectionError ? error.code : 'connect-failed'
@@ -778,6 +928,7 @@ export class CoreClient {
       : Date.now()
     this.#lastKnownPid = connection.pid
     this.#lastKnownInstanceId = connection.instanceId
+    this.#lastKnownRunVersion = connection.ready.runVersion
     this.#heartbeatFailures = this.#heartbeatSuspect !== null && connection.instanceId !== this.#heartbeatSuspect
       ? 0
       : this.#heartbeatFailures
@@ -791,10 +942,11 @@ export class CoreClient {
     // 的循环被每次握手清零。
     this.#cancelStability()
     const instanceId = connection.instanceId
+    const runVersion = connection.ready.runVersion
     const timer = setTimeout(() => {
       if (this.#connection !== connection || connection.closed) return
       if (this.#connection.instanceId !== instanceId) return
-      this.#failureStore.recordSuccess()
+      this.#failureStore.recordSuccess(runVersion)
     }, this.#failureStore.shortLivedMs)
     timer.unref?.()
     this.#stabilityTimer = timer
@@ -811,15 +963,22 @@ export class CoreClient {
     this.#connection = null
     this.#cancelStability()
     // 已握手却很快退出的实例同样属于「启动循环」：两个宿主会同时看到同一次
-    // 退出，预算按 instanceId 去重，不会因观察者数量重复计数。
+    // 退出，预算按 instanceId 去重，不会因观察者数量重复计数。但单条 TCP 连接
+    // 断开不等于 Core 退出：同一实例仍持有锁并活着时，只走重连，不写退出预算。
     const lifetime = this.#instanceLifetimeMs()
-    if (reason !== 'heartbeat-timeout' && lifetime !== null && lifetime <= this.#failureStore.shortLivedMs) {
+    if (
+      reason !== 'heartbeat-timeout' &&
+      lifetime !== null &&
+      lifetime <= this.#failureStore.shortLivedMs &&
+      !this.#sameInstanceStillAlive()
+    ) {
       const instanceId = this.#lastKnownInstanceId
       this.#failureStore.recordFailure({
         code: 'core-exited',
         message: `Core 实例（${instanceId ?? '未知'}）在 ${Math.round(lifetime)}ms 后意外退出（${reason}）`,
         durationMs: lifetime,
         ...(instanceId === undefined ? {} : { instanceId }),
+        ...(this.#lastKnownRunVersion === undefined ? {} : { version: this.#lastKnownRunVersion }),
       })
     }
     this.#instanceStartedAtMs = null
@@ -850,6 +1009,27 @@ export class CoreClient {
       if (epoch !== this.#epoch || this.#disposed || this.#stopping) return
       this.#log(`重连失败：${messageOf(error)}`)
     })
+  }
+
+  /**
+   * 连接断开后，原实例是否仍活着并仍持有同一把锁。
+   *
+   * 单条 TCP 连接可能因为网络/本端队列问题关闭，而 Core 进程、实例和锁都没变。
+   * 这种情况不是一次 Core 启动失败；若按短命退出计入共享预算，两个宿主每次
+   * 断线都会重复累计，最终误触发冷却。
+   */
+  #sameInstanceStillAlive(): boolean {
+    if (this.#lastKnownInstanceId === undefined || this.#lastKnownPid === undefined) return false
+    const record = readCoreEndpoint(this.#dataDir)
+    const lock = readCoreLock(this.#dataDir)
+    return (
+      record !== null &&
+      lock !== null &&
+      record.instanceId === this.#lastKnownInstanceId &&
+      record.pid === this.#lastKnownPid &&
+      lock.pid === record.pid &&
+      isProcessAlive(lock.pid)
+    )
   }
 
   async #reconnect(epoch: number, reason: string): Promise<void> {
@@ -889,6 +1069,26 @@ export class CoreClient {
     if (epoch !== this.#epoch || this.#disposed || this.#stopping) return
     if (this.#restartCount >= this.#options.maxManagedRestarts) {
       if (unresponsive !== null) {
+        // 与启动路径一样，维护提示必须先经过活体探针：端口已关闭/被拒/正在
+        // 收尾时不能引导用户执行一个维护入口必然拒绝的终止动作。
+        const record = readCoreEndpoint(this.#dataDir)
+        if (
+          record !== null &&
+          record.instanceId === unresponsive.instanceId &&
+          record.pid === unresponsive.pid
+        ) {
+          const probe = await this.#probeEndpoint(record)
+          if (probe.kind === 'ready') {
+            this.#adopt(probe.connection)
+            return
+          }
+          if (probe.kind !== 'hung') {
+            throw this.#fail('core-locked', `Core 当前无法安全核对：${probe.detail}`, {
+              instanceId: record.instanceId,
+              pid: record.pid,
+            })
+          }
+        }
         throw this.#fail('core-unresponsive', unresponsive.message, {
           instanceId: unresponsive.instanceId,
           pid: unresponsive.pid,
