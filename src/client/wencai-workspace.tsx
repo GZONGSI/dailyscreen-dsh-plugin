@@ -4,7 +4,7 @@
  * 两种页面承载在这里汇合，界面只认同一份“当前可读的页面状态”和“上一次读取结果”：
  * - Web：在新窗口打开问财结果页，靠用户安装的页面助手接收代码（跨域页面父窗口读不到 DOM）；
  * - Desktop：使用插件自有租约的受管 webview，页面由宿主批准，插件通过 executeJavaScript
- *   读取同一份结果；切换页签或停用时释放 guest、连接和监听。
+ *   读取同一份结果；首次打开后默认保留 guest，切页签不释放、不重载，关闭插件或应用时释放。
  *
  * 面板只保留用户任务：打开/连接、读取、结果与两个去向。平台、地址、guest 次数和
  * 完整性明细不再显示在界面上，验收需要的状态通过 `data-wencai-*` 暴露。
@@ -41,7 +41,7 @@ import {
 } from './wencai-transfer.ts'
 
 export interface WencaiWorkspaceProps {
-  /** 工作区是否可见；切走时必须释放 guest/连接与监听。 */
+  /** 工作区是否可见；Web 切走时释放连接与监听，Desktop 默认保留 guest。 */
   active: boolean
   /** 宿主公开的文件保存服务读取器；点保存时再取，服务晚于插件装载也能用上。 */
   getFileActions?: () => FileActions | undefined
@@ -73,6 +73,7 @@ function wencaiStatus(input: {
   connectionMessage: string | null
   probe: WencaiPageProbe | null
   guestPhase: DesktopWencaiGuestState['phase']
+  confirmed: boolean
   reading: boolean
   progress: WencaiReadProgress | null
   hasResult: boolean
@@ -101,6 +102,9 @@ function wencaiStatus(input: {
     && (input.guestPhase === 'idle' || input.guestPhase === 'acquiring'
       || input.guestPhase === 'loading' || input.guestPhase === 'released')) {
     return { text: '正在打开问财页面…', tone: 'muted' }
+  }
+  if (input.desktop && !input.confirmed) {
+    return { text: '正在重新确认当前页面是否可读…', tone: 'muted' }
   }
   const probe = input.probe
   if (probe === null) {
@@ -146,26 +150,25 @@ function progressLine(progress: WencaiReadProgress): string {
   return `正在读取：${pages} · 已读 ${progress.codes} 个${progress.message === null ? '' : ` · ${progress.message}`}`
 }
 
-/** 只接受问财来源的页面地址；`about:blank` 等占位地址不会覆盖已保存的地址。 */
-function wencaiPageUrl(url: string | null): string | null {
+/** 解析问财来源地址；`about:blank` 等占位地址不会覆盖已保存的地址。 */
+function wencaiPage(url: string | null): { url: string; parsed: URL } | null {
   if (url === null) return null
   try {
     const parsed = new URL(url)
-    return isWencaiOrigin(parsed.origin) ? url : null
+    return isWencaiOrigin(parsed.origin) ? { url, parsed } : null
   } catch {
     return null
   }
 }
 
+/** 只接受问财来源的页面地址；保留原始字符串用于比较。 */
+function wencaiPageUrl(url: string | null): string | null {
+  return wencaiPage(url)?.url ?? null
+}
+
 /** 问财结果页地址；用于判断 Desktop 是否明确换了一个查询/结果页。 */
-function isWencaiResultUrl(url: string | null): boolean {
-  if (url === null) return false
-  try {
-    const parsed = new URL(url)
-    return isWencaiOrigin(parsed.origin) && parsed.pathname.includes('/screener/result')
-  } catch {
-    return false
-  }
+function isWencaiResultPath(parsed: URL): boolean {
+  return parsed.pathname.includes('/screener/result')
 }
 
 /** 问财工作区。 */
@@ -177,6 +180,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const webRef = React.useRef<WebWencaiCarrier | null>(null)
   const queryRef = React.useRef('')
   const lastUrlRef = React.useRef<string | null>(null)
+  const lastSeenUrlRef = React.useRef<string | null>(null)
   const readPageRef = React.useRef<string | null>(null)
   const readProbeRef = React.useRef<WencaiPageProbe | null>(null)
   const probeAttempts = React.useRef(0)
@@ -184,7 +188,9 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
 
   const [query, setQuery] = React.useState('')
   const [connection, setConnection] = React.useState<WencaiConnectionState>('idle')
+  const connecting = connection === 'waiting' || connection === 'opening' || connection === 'approval'
   const [connectionMessage, setConnectionMessage] = React.useState<string | null>(null)
+  const [pageConfirmed, setPageConfirmed] = React.useState(false)
   const [probe, setProbe] = React.useState<WencaiPageProbe | null>(null)
   const [guestState, setGuestState] = React.useState<DesktopWencaiGuestState>({ phase: 'idle', message: null, url: null, title: null })
   const [guestGeneration, setGuestGeneration] = React.useState(0)
@@ -208,6 +214,13 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   React.useEffect(() => {
     if (props.active) setEverOpened(true)
   }, [props.active])
+
+  // Desktop：切回页签后先按旧状态禁用读取，等当前页面重新探测通过再开放。
+  React.useEffect(() => {
+    if (desktop === null) return
+    probeAttempts.current = 0
+    setPageConfirmed(false)
+  }, [desktop, props.active])
 
   /** 清掉上一次读取快照及其附带的提示；不碰待核对的交接身份。 */
   const clearResult = React.useCallback((): void => {
@@ -296,17 +309,28 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       onState: (state) => {
         if (!alive.current || guestRef.current !== mounted) return
         const url = wencaiPageUrl(state.url)
-        if (url !== null) lastUrlRef.current = url
+        if (url !== null) {
+          if (lastSeenUrlRef.current !== null && lastSeenUrlRef.current !== url) {
+            setPageConfirmed(false)
+            probeAttempts.current = 0
+          }
+          lastSeenUrlRef.current = url
+          lastUrlRef.current = url
+        }
         setGuestState(state)
         if (state.phase === 'failed') {
+          setPageConfirmed(false)
           setConnection('failed')
           setConnectionMessage(state.message)
         } else if (state.phase === 'ready') {
           setConnection('connected')
           setConnectionMessage(null)
         } else if (state.phase === 'acquiring' || state.phase === 'loading') {
+          setPageConfirmed(false)
           setConnection('opening')
           setConnectionMessage(null)
+        } else if (state.phase === 'released') {
+          setPageConfirmed(false)
         }
       },
     })
@@ -326,12 +350,20 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         const next = await guest.probe()
         if (alive.current && !cancelled && guestRef.current === guest) {
           setProbe(next)
-          setConnection('connected')
-          setConnectionMessage(null)
+          if (next === null) {
+            setPageConfirmed(false)
+            setConnection('failed')
+            setConnectionMessage('问财页面没有响应，请重新打开问财页面。')
+          } else {
+            setPageConfirmed(true)
+            setConnection('connected')
+            setConnectionMessage(null)
+          }
         }
       }
     })().catch((cause) => {
       if (!alive.current || cancelled) return
+      setPageConfirmed(false)
       setConnection('failed')
       setConnectionMessage(messageOf(cause))
     })
@@ -362,7 +394,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     probing.current = true
     try {
       const next = await carrier.probe()
-      if (alive.current && next !== null) setProbe(next)
+      const current = desktop !== null ? guestRef.current : webRef.current
+      if (!alive.current || current !== carrier) return
+      if (next !== null) {
+        setProbe(next)
+        if (desktop !== null) setPageConfirmed(true)
+      } else if (desktop !== null) {
+        setPageConfirmed(false)
+      }
     } catch {
       // 自动重查失败不覆盖已有状态；用户点「重新检查连接」会看到具体原因。
     } finally {
@@ -372,7 +411,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
 
   React.useEffect(() => {
     if (!props.active) return undefined
-    if (probe?.state === 'results' || probe?.state === 'login') {
+    const confirmed = desktop === null || pageConfirmed
+    if ((probe?.state === 'results' || probe?.state === 'login') && confirmed) {
       probeAttempts.current = 0
       return undefined
     }
@@ -383,7 +423,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       void silentProbe()
     }, 1500)
     return () => clearTimeout(timer)
-  }, [props.active, probe, connection, desktop, silentProbe])
+  }, [props.active, probe, connection, desktop, pageConfirmed, silentProbe])
 
   // Web：用户在外部问财标签页换了问句后，点「重新检查连接」确认到新问句时清掉旧快照。
   React.useEffect(() => {
@@ -396,14 +436,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   // Desktop：嵌入页明确导航到另一个结果页后，旧快照不再代表当前页面。
   React.useEffect(() => {
     if (desktop === null || result === null) return
-    const current = wencaiPageUrl(guestState.url)
-    if (!isWencaiResultUrl(current)) return
+    const current = wencaiPage(guestState.url)
+    if (current === null || !isWencaiResultPath(current.parsed)) return
     if (readPageRef.current === null) return
-    if (current !== readPageRef.current) clearResult()
+    if (current.url !== readPageRef.current) clearResult()
   }, [desktop, guestState.url, result, clearResult])
 
   const openPage = async (): Promise<void> => {
-    if (busy || reading || desktop !== null) return
+    if (busy || reading || connecting || desktop !== null) return
     setBusy(true)
     setError(null)
     probeAttempts.current = 0
@@ -433,12 +473,26 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       if (desktop !== null) {
         const guest = guestRef.current
         if (guest === null) throw new Error('受管页面已经释放，请切回本页签重新打开。')
+        setPageConfirmed(false)
         const next = await guest.probe()
-        if (alive.current) {
-          setProbe(next)
-          setConnection('connected')
-          setConnectionMessage(null)
+        if (!alive.current || guestRef.current !== guest) return
+        const phase = guest.state.phase
+        if (next === null || phase === 'failed' || phase === 'released') {
+          setProbe(null)
+          setPageConfirmed(false)
+          if (next === null) {
+            setConnection('failed')
+            setConnectionMessage(phase === 'failed' ? guest.state.message : '问财页面没有响应，请重新打开问财页面。')
+          } else {
+            setConnection('idle')
+            setConnectionMessage(null)
+          }
+          return
         }
+        setProbe(next)
+        setPageConfirmed(true)
+        setConnection('connected')
+        setConnectionMessage(null)
       } else {
         const carrier = webRef.current
         if (carrier === null) throw new Error('页面助手还没有连接。')
@@ -466,8 +520,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       if (desktop === null) {
         readProbeRef.current = probe
       } else {
-        const page = wencaiPageUrl(guestState.url) ?? wencaiPageUrl(lastUrlRef.current)
-        readPageRef.current = isWencaiResultUrl(page) ? page : null
+        const page = wencaiPage(guestState.url) ?? wencaiPage(lastUrlRef.current)
+        readPageRef.current = page !== null && isWencaiResultPath(page.parsed) ? page.url : null
       }
       // 不完整结果由结果区独占说明，不再额外写入 error，避免同一事件解释两次。
     } catch (cause) {
@@ -597,14 +651,17 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const retryGuest = (): void => {
     setError(null)
     setProbe(null)
+    setPageConfirmed(false)
     setGuestRemount((value) => value + 1)
   }
 
   const connected = connection === 'connected' || connection === 'done'
   const resultsReady = probe?.state === 'results'
   const zeroResults = probe?.declaredTotal === 0
-  const canRead = !reading && !busy && connected && resultsReady && !zeroResults
+  const confirmed = desktop === null || pageConfirmed
+  const canRead = !reading && !busy && connected && resultsReady && !zeroResults && confirmed
   const complete = result !== null && isWencaiReadComplete(result)
+  const connectPrimary = !connected && !complete
   const readPrimary = canRead && (result === null || !complete) && pendingHandoff === null
   const status = wencaiStatus({
     desktop: desktop !== null,
@@ -612,6 +669,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     connectionMessage,
     probe,
     guestPhase: guestState.phase,
+    confirmed,
     reading,
     progress,
     hasResult: result !== null,
@@ -672,6 +730,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       data-wencai-mode={showWeb ? 'web' : 'desktop'}
       data-wencai-connection={connection}
       data-wencai-page-state={probe?.state ?? 'unknown'}
+      data-wencai-page-confirmed={confirmed ? 'true' : 'false'}
       data-wencai-declared-total={probe?.declaredTotal === null || probe?.declaredTotal === undefined ? '' : String(probe.declaredTotal)}
       data-wencai-query={probe?.query ?? ''}
     >
@@ -698,9 +757,9 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           />
           <button
             type="submit"
-            style={button(!connected)}
-            data-wencai-primary={connected ? undefined : ''}
-            disabled={busy || reading}
+            style={button(connectPrimary)}
+            data-wencai-primary={connectPrimary ? '' : undefined}
+            disabled={busy || reading || connecting}
           >
             {connected ? '打开问财结果页' : '连接'}
           </button>

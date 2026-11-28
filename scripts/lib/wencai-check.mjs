@@ -23,6 +23,8 @@ export const EMPTY_QUERY = '空结果夹具'
 export const LOGIN_QUERY = '登录夹具'
 
 const INTRO_TEXT = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
+/** 交接回执里的代码预览上限；与 Python `HANDOFF_PREVIEW_LIMIT` 一致。 */
+const HANDOFF_PREVIEW_CODES = 8
 /** 主区 380px 窄布局可能把侧栏改成覆盖层；截图前把工作台移出这个宽度。 */
 const NARROW_SIDEBAR_PX = 285
 const MAIN_WORKBENCH = '.dailyscreen-workbench[data-dailyscreen-surface="main"]'
@@ -514,6 +516,12 @@ async function openResults(page, query, reporter, label, firstConnection) {
     require(before !== null, `${label}：新来源等待浏览器助手确认`)
     require(before.resultCount === 0, `${label}：确认前不显示读取结果`)
     require(before.pageState !== 'results', `${label}：确认前工作台没有收到结果页状态`)
+    // 等待确认时再按 Enter 不应让正在握手的问财标签页转到新地址；确认后仍应回到原查询。
+    await submitQuery(page, MULTI_QUERY, reporter, label)
+    await wait(500)
+    const duringApproval = await page.panel()
+    require(duringApproval?.connection === 'approval', `${label}：等待确认时再次提交仍停在确认步骤`)
+    require(await page.setInput('问财问句', SINGLE_QUERY), `${label}：确认前恢复待审批问句`)
     await firstConnection()
   } else {
     await submitQuery(page, query, reporter, label)
@@ -732,6 +740,73 @@ async function candidateTotal(origin, cookie) {
 async function draftState(origin, cookie) {
   const response = await requestJson(origin, '/dailyscreen/api/import/draft', undefined, cookie)
   return response.body ?? null
+}
+
+/** 读取结果卡预览里的完整代码集合（单页夹具的预览即完整集合）。 */
+async function readResultCodes(page) {
+  return await page.evaluate(`(() => {
+    const card = document.querySelector('[data-wencai-result="complete"] .ds-wencai-code-list');
+    return card === null ? [] : [...card.querySelectorAll('span')]
+      .map((element) => (element.textContent ?? '').trim())
+      .filter((text) => /^\\d{6}$/.test(text));
+  })()`)
+}
+
+/**
+ * 在页面里记录交接请求。`before-commit` 在请求发出前断开，`after-commit` 等服务端提交后
+ * 丢掉响应，用于分别覆盖“没有提交”和“已提交但结果未知”两条恢复路径。
+ */
+async function patchHandoffFetch(page) {
+  return await page.evaluate(`(() => {
+    if (window.__wencaiHandoffPatched) return true;
+    window.__wencaiHandoffPatched = true;
+    window.__wencaiHandoffLog = [];
+    window.__wencaiHandoffMode = null;
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (url.includes('/dailyscreen/api/execute') && body.includes('import.draft.handoff')) {
+        let request = null;
+        try { request = JSON.parse(body); } catch (error) {}
+        window.__wencaiHandoffLog.push({
+          kind: 'execute',
+          requestId: request?.requestId ?? null,
+          name: request?.command?.name ?? null,
+          codes: Array.isArray(request?.command?.input?.codes) ? request.command.input.codes : null,
+        });
+        if (window.__wencaiHandoffMode === 'before-commit') {
+          window.__wencaiHandoffMode = null;
+          throw new TypeError('模拟交接请求未送达');
+        }
+        if (window.__wencaiHandoffMode === 'after-commit') {
+          window.__wencaiHandoffMode = null;
+          const response = await original(input, init);
+          await response.clone().arrayBuffer().catch(() => undefined);
+          throw new TypeError('模拟交接响应丢失（服务端已提交）');
+        }
+      } else if (url.includes('/dailyscreen/api/receipt')) {
+        const parsed = new URL(url, location.href);
+        window.__wencaiHandoffLog.push({
+          kind: 'receipt',
+          requestId: parsed.searchParams.get('requestId'),
+        });
+      }
+      return original(input, init);
+    };
+    return true;
+  })()`)
+}
+
+async function setHandoffFailure(page, mode) {
+  return await page.evaluate(`(() => {
+    window.__wencaiHandoffMode = ${JSON.stringify(mode)};
+    return window.__wencaiHandoffMode === ${JSON.stringify(mode)};
+  })()`)
+}
+
+async function handoffLog(page) {
+  return await page.evaluate('window.__wencaiHandoffLog || []')
 }
 
 /** 等下载目录里出现 txt 并读回内容。 */
@@ -956,6 +1031,11 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(await workbench.clickButton('问财'), `${label}：切回问财工作区`)
     assert(await waitFor(async () => (await workbench.panel())?.resultState === 'complete', 20_000),
       `${label}：切回后仍显示上一次读取结果`)
+    const backToWencai = await assertCleanPanel(workbench, `${label}（切回问财）`, reporter)
+    assert(backToWencai?.primaryEnabled === 1,
+      `${label}：切回问财后仍只有一个可用主操作（${backToWencai?.primaryEnabled ?? '无'}）`)
+    assert(backToWencai?.buttons.includes('传入导入页') && backToWencai?.buttons.includes('连接'),
+      `${label}：切回问财后同时保留交接和重新连接入口`)
     assert(await workbench.clickButton('下载 TXT', { exact: false }), `${label}：点「下载 TXT」`)
     const downloaded = await waitDownloadedTxt(downloadDir)
     assert(downloaded !== null, `${label}：浏览器下载得到 TXT（${downloaded?.name ?? '没有文件'}）`)
@@ -1020,29 +1100,18 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     const login = await assertLogin(workbench, reporter, `${label}（登录）`)
     facts.login = login === null ? null : { pageState: login.pageState, readDisabled: login.readDisabled }
 
-    // 待核对交接：失败后仍保留原请求；新查询清掉旧结果但不清掉待核对请求。
+    // 待核对交接：先模拟请求未送达；重试必须沿用同一身份和完整代码集合。
+    await patchHandoffFetch(workbench)
     await submitQuery(workbench, SINGLE_QUERY, reporter, label)
     const pendingDeclared = await waitResults(workbench, SINGLE_QUERY, reporter, label)
     const pendingRead = await readComplete(workbench, reporter, `${label}（待核对准备）`)
     assert(pendingRead !== null, `${label}：待核对前读取完整结果`)
+    const pendingCodes = await readResultCodes(workbench)
+    assert(pendingCodes.length === (pendingRead?.codes ?? -1),
+      `${label}：待核对读取的代码预览与读取数量一致（${pendingCodes.length}/${pendingRead?.codes ?? '无'}）`)
     const pendingCandidates = await candidateTotal(origin, cookie)
-    await workbench.evaluate(`(() => {
-      if (window.__wencaiFetchPatched) return true;
-      window.__wencaiFetchPatched = true;
-      const original = window.fetch.bind(window);
-      window.fetch = async (input, init) => {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        const body = typeof init?.body === 'string' ? init.body : '';
-        if (window.__wencaiFailNextHandoff && url.includes('/dailyscreen/api/execute') && body.includes('import.draft.handoff')) {
-          window.__wencaiFailNextHandoff = false;
-          throw new TypeError('模拟交接请求断链');
-        }
-        return original(input, init);
-      };
-      window.__wencaiFailNextHandoff = true;
-      return true;
-    })()`)
-    assert(await workbench.clickButton('传入导入页'), `${label}：模拟一次交接请求断链`)
+    await setHandoffFailure(workbench, 'before-commit')
+    assert(await workbench.clickButton('传入导入页'), `${label}：模拟一次交接请求未送达`)
     const pending = await pollValue(async () => {
       const current = await workbench.panel()
       return current?.pending ? current : null
@@ -1050,6 +1119,17 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(pending !== null, `${label}：交接结果未知时显示待核对入口`)
     assert(pending?.text.includes('核对回执并重试交接'), `${label}：待核对入口使用原请求重试`)
     assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：未知交接不发布候选`)
+    const beforeCommitState = await draftState(origin, cookie)
+    assert(beforeCommitState?.handoff === null, `${label}：请求未送达时服务端没有交接记录`)
+    const firstLog = await handoffLog(workbench)
+    const firstExecutions = firstLog.filter((entry) => entry.kind === 'execute')
+    assert(firstExecutions.length === 1, `${label}：未送达的交接只发出一次请求（${firstExecutions.length}）`)
+    const originalRequest = firstExecutions[0]
+    assert(originalRequest?.name === 'import.draft.handoff', `${label}：记录到交接命令名`)
+    assert(typeof originalRequest?.requestId === 'string' && originalRequest.requestId !== '',
+      `${label}：原交接带 requestId`)
+    assert(JSON.stringify(originalRequest?.codes) === JSON.stringify(pendingCodes),
+      `${label}：原交接请求包含完整代码集合（${pendingCodes.length} 个）`)
 
     await submitQuery(workbench, MULTI_QUERY, reporter, label)
     const afterNewQuery = await pollValue(async () => {
@@ -1063,22 +1143,88 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       `${label}：重试交接成功后切到导入工作区`)
     const retried = await pollValue(async () => {
       const state = await draftState(origin, cookie)
-      if (state?.handoff?.codeCount === (pendingRead?.codes ?? -1)) return state
-      const lines = (state?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
-      return lines.includes('000001') ? state : null
+      if (state?.handoff?.codeCount !== pendingCodes.length) return null
+      if (JSON.stringify(state.handoff.codePreview) !== JSON.stringify(pendingCodes.slice(0, HANDOFF_PREVIEW_CODES))) return null
+      return state
     }, 20_000)
     assert(retried !== null, `${label}：重试沿用原代码完成交接`)
     assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：重试交接仍不发布候选`)
+    const retryLog = await handoffLog(workbench)
+    const retriedExecutions = retryLog.filter((entry) => entry.kind === 'execute')
+    assert(retriedExecutions.length === 2, `${label}：未送达的交接重试只再发一次请求（${retriedExecutions.length}）`)
+    assert(retriedExecutions[1]?.requestId === originalRequest?.requestId,
+      `${label}：重试请求沿用原 requestId`)
+    assert(JSON.stringify(retriedExecutions[1]?.codes) === JSON.stringify(originalRequest?.codes),
+      `${label}：重试请求沿用完整代码集合`)
+    assert(retryLog.some((entry) => entry.kind === 'receipt' && entry.requestId === originalRequest?.requestId),
+      `${label}：重试前按原 requestId 读回执`)
     facts.pendingHandoff = {
       declared: pendingDeclared,
       codes: pendingRead?.codes ?? null,
       candidateTotal: pendingCandidates,
-      retried: retried?.handoff?.codeCount ?? 'prefilled',
+      requestId: originalRequest?.requestId ?? null,
+      retried: retried?.handoff?.codeCount ?? null,
+    }
+
+    // 已提交但响应丢失：重试先读回执，不能重复登记，也不能换一组代码。
+    await submitQuery(workbench, SINGLE_QUERY, reporter, label)
+    const committedDeclared = await waitResults(workbench, SINGLE_QUERY, reporter, label)
+    const committedRead = await readComplete(workbench, reporter, `${label}（已提交断链准备）`)
+    assert(committedRead !== null, `${label}：已提交断链前读取完整结果`)
+    const committedCodes = await readResultCodes(workbench)
+    assert(committedCodes.length === (committedRead?.codes ?? -1),
+      `${label}：已提交断链读取的代码预览与读取数量一致（${committedCodes.length}/${committedRead?.codes ?? '无'}）`)
+    const committedCandidates = await candidateTotal(origin, cookie)
+    await setHandoffFailure(workbench, 'after-commit')
+    assert(await workbench.clickButton('传入导入页'), `${label}：模拟服务端已提交但响应丢失`)
+    const committedPending = await pollValue(async () => {
+      const current = await workbench.panel()
+      return current?.pending ? current : null
+    }, 20_000)
+    assert(committedPending !== null, `${label}：响应丢失后仍显示待核对入口`)
+    const committedState = await pollValue(async () => {
+      const state = await draftState(origin, cookie)
+      return state?.handoff?.codeCount === committedCodes.length ? state : null
+    }, 20_000)
+    assert(committedState !== null, `${label}：服务端已保存完整交接（${committedCodes.length} 个）`)
+    assert(JSON.stringify(committedState?.handoff?.codePreview)
+      === JSON.stringify(committedCodes.slice(0, HANDOFF_PREVIEW_CODES)),
+    `${label}：服务端交接保留同一组代码`)
+    const committedHandoffId = committedState?.handoff?.handoffId ?? null
+    const committedRequest = (await handoffLog(workbench))
+      .filter((entry) => entry.kind === 'execute').at(-1)
+    assert(committedRequest?.requestId !== originalRequest?.requestId, `${label}：已提交交接使用新的 requestId`)
+    assert(JSON.stringify(committedRequest?.codes) === JSON.stringify(committedCodes),
+      `${label}：已提交交接请求包含完整代码集合（${committedCodes.length} 个）`)
+    assert(await candidateTotal(origin, cookie) === committedCandidates, `${label}：已提交交接不发布候选`)
+    assert(await workbench.clickButton('核对回执并重试交接'), `${label}：按原请求核对已提交交接`)
+    assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
+      `${label}：核对已提交交接后切到导入工作区`)
+    const recovered = await pollValue(async () => {
+      const state = await draftState(origin, cookie)
+      if (state?.handoff?.handoffId !== committedHandoffId) return null
+      if (state.handoff.codeCount !== committedCodes.length) return null
+      return state
+    }, 20_000)
+    assert(recovered !== null, `${label}：读回执后保留同一次交接`)
+    const finalLog = await handoffLog(workbench)
+    assert(finalLog.filter((entry) => entry.kind === 'execute' && entry.requestId === committedRequest?.requestId).length === 1,
+      `${label}：已提交的交接重试不重复发送请求`)
+    assert(finalLog.some((entry) => entry.kind === 'receipt' && entry.requestId === committedRequest?.requestId),
+      `${label}：已提交交接重试先读回执`)
+    assert(await candidateTotal(origin, cookie) === committedCandidates, `${label}：核对已提交交接仍不发布候选`)
+    facts.committedHandoff = {
+      declared: committedDeclared,
+      codes: committedRead?.codes ?? null,
+      candidateTotal: committedCandidates,
+      requestId: committedRequest?.requestId ?? null,
+      handoffId: committedHandoffId,
+      recovered: recovered?.handoff?.codeCount ?? null,
     }
 
     facts.fixtureNavigations = launched.fixtureQueries
     assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([
-      SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY,
+      SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY, SINGLE_QUERY,
     ]), `${label}：仅回放已知的本地夹具查询`)
   } finally {
     if (workbench !== null) await workbench.close().catch(() => undefined)

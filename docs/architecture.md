@@ -212,7 +212,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 
 两端共用 `resources/page-assistant/extract.js`。提取器根据表头确认代码列，分页时核对结果页地址，完成后核对总数和页数。Web 的助手包可通用安装，工作台打开问财标签页时发起连接。扩展弹窗展示并确认打开方来源，本地记住已确认的工作台。助手只向该来源发送实际页面状态和结果。切走时取消本次读取并解除连接。Desktop 注入同一提取器，按本次读取身份轮询。
 
-Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai')` 得到租约与分区，创建 `name=lease`、`partition=partition`、`src=about:blank#lease` 的 `<webview>`，等 `dom-ready` 后才导航；读取前后按事件重新注入提取器，页签切走或插件停用即释放租约与监听。登录存储在应用进程存活期间按分区保留，重启后需要重新登录；guest 不弹窗、不下载。
+Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai')` 得到租约与分区，创建 `name=lease`、`partition=partition`、`src=about:blank#lease` 的 `<webview>`，等 `dom-ready` 后才导航；读取前后按事件重新注入提取器。首次打开后 guest 默认在本次工作台存活期间保留，切走页签不释放、不重载，关闭插件或应用时释放租约与监听；切回后重新确认当前页面可读才开放读取，故障重开按最后一个有效地址恢复。登录存储在应用进程存活期间按分区保留，重启后需要重新登录；guest 不弹窗、不下载。
 
 插件主界面通过公共 `fileActions.save` 输出 TXT，以 `read → Blob` 提供同一代码集合。Web 发起下载，Desktop 使用原生保存对话框，保存服务暂不可用时提示重试。导入页已有内容或未保存编辑时，交接等待用户选择。否则在同一事务内预填空草稿并写入回执。两端验收证据见工单 04。
 

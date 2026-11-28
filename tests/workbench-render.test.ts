@@ -1118,6 +1118,7 @@ test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async 
     const root = elements.find((element) => element.props !== null && 'data-wencai-workspace' in element.props)
     assert.ok(root !== undefined, '问财面板应渲染')
     assert.equal(root.props?.['data-wencai-mode'], 'desktop', '有桌面桥时走 Desktop 分支')
+    assert.equal(root.props?.['data-wencai-page-confirmed'], 'false', 'Desktop 初始未确认页面可读')
     assert.equal((root.props?.style as React.CSSProperties | undefined)?.padding, '8px 10px', '桌面面板收紧内边距')
     const toolbar = elements.find((element) => element.props !== null && 'data-wencai-toolbar' in element.props)
     assert.ok(toolbar !== undefined, '桌面分支应把状态与读取操作放在同一行')
