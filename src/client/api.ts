@@ -166,6 +166,31 @@ export async function recoverCore(input: CoreRecoverRequest): Promise<StatusPayl
   )
 }
 
+/**
+ * 维护入口返回后给用户的一句话。
+ *
+ * 服务端允许「Core 已恢复响应」或「继任实例接管」时直接返回状态而不终止进程；
+ * 此时不能沿用「已终止」的提示，否则用户会以为旧进程被杀掉了。
+ */
+export function recoverNotice(
+  before: { instanceId: string; pid: number },
+  next: StatusPayload,
+): string {
+  const worker = next.worker
+  if (worker.phase === 'ready') {
+    if (worker.instanceId !== undefined && worker.instanceId !== before.instanceId) {
+      const pidText = worker.pid === undefined ? '' : `（pid ${worker.pid}）`
+      return `旧实例已退出，当前由实例 ${worker.instanceId}${pidText}接管；未终止任何进程。`
+    }
+    return `Core 已恢复响应（实例 ${before.instanceId}），未终止任何进程。`
+  }
+  if (worker.phase === 'stopped' && worker.code === undefined) {
+    return `已按实例 ${before.instanceId} 终止 pid ${before.pid}；点「重新准备并重试」启动新实例。`
+  }
+  const code = worker.code === undefined ? '' : ` / ${worker.code}`
+  return `维护操作未终止进程（当前 ${worker.phase}${code}）；请刷新状态。`
+}
+
 /** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */
 export async function execute(requestId: string, command: Command): Promise<ExecuteResponse> {
   const response = await request('/execute', {

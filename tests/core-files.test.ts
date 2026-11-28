@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -17,11 +17,11 @@ import {
   CORE_STARTUP_FILE,
   canonicalDir,
   isProcessAlive,
+  readActiveCoreEndpoint,
   readCoreEndpoint,
   readCoreLock,
   readCoreLogTail,
   readCoreStartupFailure,
-  removeCoreEndpoint,
   sameDir,
 } from '../src/host/core-files.ts'
 import type { CoreEndpoint, CoreStartupFailure } from '../src/host/core-files.ts'
@@ -181,15 +181,25 @@ test('诊断日志只返回尾部若干行，缺失时为空的数组', () => {
   assert.equal(tail.at(-1), 'line-25')
 })
 
-test('removeCoreEndpoint 只在实例 ID 匹配时删除', () => {
+test('readActiveCoreEndpoint 只返回仍属于活动锁持有者的记录', async () => {
   const dir = tempDir()
-  writeJson(dir, CORE_ENDPOINT_FILE, endpoint)
+  assert.equal(readActiveCoreEndpoint(dir), null, '没有锁和记录时为 null')
 
-  removeCoreEndpoint(dir, 'another-core')
-  assert.equal(existsSync(path.join(dir, CORE_ENDPOINT_FILE)), true)
+  // 有记录但没有锁：按陈旧记录处理，绝不据此展示 PID。
+  writeJson(dir, CORE_ENDPOINT_FILE, { ...endpoint, pid: process.pid })
+  assert.equal(readActiveCoreEndpoint(dir), null)
 
-  removeCoreEndpoint(dir, endpoint.instanceId)
-  assert.equal(existsSync(path.join(dir, CORE_ENDPOINT_FILE)), false)
-  // 文件已不存在时仍然幂等
-  removeCoreEndpoint(dir, endpoint.instanceId)
+  // 锁与记录属于同一活进程：返回记录。
+  writeJson(dir, CORE_LOCK_FILE, { pid: process.pid })
+  assert.deepEqual(readActiveCoreEndpoint(dir), { ...endpoint, pid: process.pid })
+
+  // 锁指向另一个活进程，记录不属于持锁者：不返回。
+  writeJson(dir, CORE_LOCK_FILE, { pid: process.ppid })
+  assert.equal(readActiveCoreEndpoint(dir), null)
+
+  // 锁的进程已退出：不返回，即使记录里的 PID 恰好还被系统复用。
+  const dead = await exitedPid()
+  writeJson(dir, CORE_LOCK_FILE, { pid: dead })
+  writeJson(dir, CORE_ENDPOINT_FILE, { ...endpoint, pid: dead })
+  assert.equal(readActiveCoreEndpoint(dir), null)
 })

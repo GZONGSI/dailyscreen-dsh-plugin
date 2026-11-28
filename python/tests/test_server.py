@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -21,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin import protocol  # noqa: E402
-from dailyscreen_plugin.server import DRAINING, CoreServer  # noqa: E402
+from dailyscreen_plugin.server import DRAINING, RUNNING, CoreServer  # noqa: E402
 from support.tcp_client import CoreConnection, CoreProcess  # noqa: E402
 
 
@@ -327,6 +328,159 @@ class TcpCoreInProcessTest(unittest.TestCase):
         self.harness.thread.join(timeout=20)
         self.assertFalse(self.harness.thread.is_alive())
         self.assertFalse((self.data_dir / protocol.ENDPOINT_FILE).exists())
+
+    def test_idle_decision_keeps_running_with_registered_connection(self) -> None:
+        connection = self.harness.connect()
+        self.addCleanup(connection.close)
+        self.harness.server._last_change = time.monotonic() - 60.0
+
+        self.assertFalse(self.harness.server._maybe_idle_shutdown())
+        self.assertEqual(self.harness.server.state, RUNNING)
+        self.assertEqual(self.harness.server.connection_count(), 1)
+
+    def test_idle_decision_drains_when_no_connection_is_registered(self) -> None:
+        # 持锁调用，模拟监视线程拿锁的同一时刻；避免后台监视线程先做出同样判定。
+        with self.harness.server._lock:
+            self.harness.server._last_change = time.monotonic() - 60.0
+            self.assertTrue(self.harness.server._maybe_idle_shutdown())
+            self.assertEqual(self.harness.server.state, DRAINING)
+        self.assertTrue(self.harness.core.drained, "进入空闲收尾时必须先暂停定时任务")
+        self.assertIsNotNone(self.harness.server._drain_thread)
+
+    def test_rejected_handshakes_are_removed_from_connection_records(self) -> None:
+        healthy = self.harness.connect()
+        self.addCleanup(healthy.close)
+        record = self.harness.record
+        for _ in range(5):
+            with closing(socket.create_connection(("127.0.0.1", int(record["port"])), timeout=10)) as sock:
+                sock.settimeout(10)
+                rejected = CoreConnection(sock, {})
+                rejected.send(
+                    {
+                        "id": "hello",
+                        "method": "hello",
+                        "protocol": protocol.PROTOCOL_VERSION,
+                        "token": "0" * 64,
+                        "dataDir": record["dataDir"],
+                    }
+                )
+                frame = rejected.next_frame()
+                self.assertEqual(frame.get("type"), protocol.STARTUP_ERROR_TYPE)
+                self.assertEqual(frame["error"]["code"], protocol.ERR_INVALID_TOKEN)
+
+        # 连接可能读完拒绝帧后稍晚才在服务端收尾；用有界等待而不是固定 sleep。
+        deadline = time.monotonic() + 5.0
+        while (
+            self.harness.server.connection_count() != 1
+            or len(self.harness.server._connections) != 1
+        ) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.harness.server.connection_count(), 1, "被拒绝的握手不得占用登记计数")
+        self.assertEqual(len(self.harness.server._connections), 1, "被拒绝的握手连接必须从记录中移除")
+
+
+class TcpCoreIdleRaceTest(unittest.TestCase):
+    """空闲判定与握手登记并发时的不变量：拿到 ready 的连接绝不被同一次判定收尾。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_idle_decision_never_drains_a_connection_that_just_registered(self) -> None:
+        for round_index in range(10):
+            with self.subTest(round=round_index):
+                harness = _ServerHarness(
+                    Path(self._tmp.name) / f"race-{round_index}" / "data",
+                    # 监视线程先不参与判定，由测试在同一位置并发触发；收尾结算期留足
+                    # 窗口，让先进入 DRAINING 时那条连接能收到 core-closing。
+                    idle_seconds=3600.0,
+                    settle_seconds=5.0,
+                )
+                try:
+                    self._run_race_round(harness)
+                finally:
+                    harness.core.gate.set()
+                    harness.close()
+
+    def _run_race_round(self, harness: _ServerHarness) -> None:
+        # 先让分发线程卡在一个已受理请求上：空闲判定一旦进入 DRAINING，结算期
+        # 保持监听与已接受连接可用，握手方因此总能收到 core-closing。
+        busy = harness.connect(client={"kind": "race-busy"})
+        busy.send({"id": "slow", "method": "read", "kind": "system.status"})
+        self.assertTrue(harness.core.started.wait(5), "阻塞 Core 读取没有开始")
+        busy.close()
+        deadline = time.monotonic() + 5.0
+        while harness.server.connection_count() != 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(harness.server.connection_count(), 0)
+        while harness.server._connections and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(harness.server._connections)
+
+        harness.server._last_change = time.monotonic() - 60.0
+        harness.server.idle_seconds = 0.05
+
+        record = harness.record
+        race_socket = socket.create_connection(("127.0.0.1", int(record["port"])), timeout=10)
+        race_socket.settimeout(10)
+        client = CoreConnection(race_socket, {})
+        try:
+            # 等 accept 循环真正接收这条连接（尚未发送 hello、尚未登记）。
+            deadline = time.monotonic() + 5.0
+            while not harness.server._connections and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(harness.server._connections, "服务端没有接受竞态连接")
+
+            barrier = threading.Barrier(2)
+            outcome: dict[str, Any] = {}
+
+            def handshake() -> None:
+                barrier.wait(timeout=10)
+                try:
+                    client.send(self._hello_frame(record))
+                    outcome["frame"] = client.next_frame(timeout=10)
+                except (EOFError, OSError, AssertionError) as error:
+                    outcome["error"] = error
+
+            thread = threading.Thread(target=handshake, name="race-handshake", daemon=True)
+            thread.start()
+            try:
+                barrier.wait(timeout=10)
+                drained = harness.server._maybe_idle_shutdown()
+            finally:
+                thread.join(timeout=15)
+            self.assertFalse(thread.is_alive(), "握手线程没有在期限内结束")
+
+            frame = outcome.get("frame")
+            if frame is not None and frame.get("type") == protocol.READY_TYPE:
+                # 握手先登记：同一次空闲判定必须看到计数 > 0 并保持 RUNNING。
+                self.assertEqual(
+                    harness.server.state,
+                    RUNNING,
+                    "刚完成握手的连接不能被同一次空闲判定推进 DRAINING",
+                )
+                self.assertFalse(drained)
+            else:
+                # 空闲判定先进入 DRAINING：这条握手必须被明确拒绝为 core-closing。
+                self.assertEqual(harness.server.state, DRAINING, "握手失败只能发生在已进入收尾的实例")
+                self.assertIsNotNone(frame, f"进入收尾时必须先收到 core-closing：{outcome.get('error')!r}")
+                assert frame is not None
+                self.assertEqual(frame.get("type"), protocol.STARTUP_ERROR_TYPE)
+                self.assertEqual(frame["error"]["code"], protocol.ERR_CORE_CLOSING)
+        finally:
+            client.close()
+
+    @staticmethod
+    def _hello_frame(record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": "hello",
+            "method": "hello",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "token": record["token"],
+            "dataDir": record["dataDir"],
+            "instanceId": record["instanceId"],
+            "client": {"kind": "race", "pid": os.getpid(), "version": "test"},
+        }
 
 
 if __name__ == "__main__":

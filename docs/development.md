@@ -9,10 +9,10 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.1`（双端共用按需 Core：本机 TCP 连接记录、握手、心跳、断线重连、目录级启动失败预算与空闲收尾），97 文件。上一版 `0.8.0-native.30` 为每宿主独立受管 worker，保留作回退。 |
-| 测试 | 295 项 Node、498 项 Python，含共享 Core 的进程级双端生命周期、失败预算、陈旧记录与空闲收尾用例。 |
+| 插件包 | `0.9.0-core.2`（双端共用按需 Core：本机 TCP 连接记录、握手、心跳、断线重连、目录级启动失败预算、空闲收尾与维护探针；Windows 用 `pythonw.exe` 避免 GUI 宿主弹出 Core 控制台），97 文件。上一版 `0.8.0-native.30` 为每宿主独立受管 worker，保留作回退。 |
+| 测试 | 313 项 Node、506 项 Python，含共享 Core 的进程级双端生命周期、失败预算、陈旧记录、维护身份/探针与空闲收尾用例。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）和 380px 容器；`desktop:verify` 通过（宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、guest 故障重开和真实会话右栏挂载；真实查询/登录仍待补 |
-| 共享 Core 验收 | `core:verify` 用两个隔离 DSH Home/Profile 指向同一数据目录，核对并发首启唯一 Core、跨端写入与回执、首端正常退出与强杀后另一端继续、宿主重启/停用插件后接回原实例、陈旧记录替换、Core 崩溃后的有界重连、独立目录隔离与最后离开后的空闲收尾。证据在 `.local/acceptance/01-core-lifecycle/`，未覆盖的真实 Electron 窗口部分记录在工单 01。 |
+| 共享 Core 验收 | `core:verify` 用两个隔离 DSH Home/Profile 指向同一数据目录，核对并发首启唯一 Core、跨端写入与回执、首端正常退出与强杀后另一端继续、宿主重启/停用插件后接回原实例、陈旧记录替换、Core 崩溃后的有界重连、独立目录隔离与最后离开后的空闲收尾。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/<run-stamp>/`，未覆盖的真实 Electron 窗口部分记录在工单 01。 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
@@ -120,14 +120,14 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 一个数据目录只运行一个按需启动的 Python Core；Web 与官方 Electron 各用自己的 DSH Adapter 通过 `127.0.0.1` 上的 JSONL 连接它。Core 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统文件锁（Windows `msvcrt.locking`、POSIX `flock`）：
 
-- 候选先取得锁，再打开/迁移/恢复数据库、建立动态端口监听，最后原子发布 `<数据目录>/core-endpoint.json`（`instanceId`、端口、一次性凭据、`pid`、运行版本、schema 与能力）。`worker.lock` 的 `{pid, hostPid, startedAt}` 仍只用于诊断。
+- 候选先取得锁，再打开/迁移/恢复数据库、建立动态端口监听，最后原子发布 `<数据目录>/core-endpoint.json`（`instanceId`、端口、一次性凭据、`pid`、运行版本、schema 与能力）。`worker.lock` 的 `{pid, hostPid, startedAt}` 仍只用于诊断。宿主**不删除**连接记录：锁记录与连接记录是两次独立读取，按旧锁快照删除可能误删刚被胜出实例发布的记录；陈旧文件由下一次发布覆盖。持锁 PID 仍存活但记录连不上时，宿主启动候选抢锁核验归属（抢到=陈旧 PID 被复用，报 `data-dir-busy`=锁确实被活动 Core 持有）。
 - 两个宿主同时启动时，只有一个候选取得锁；另一端读连接记录、核对实际数据目录/实例/协议后连到同一实例。退出锁竞争的一方以 `data-dir-busy` 退出，宿主继续查找赢家的连接记录。
-- 宿主退出、崩溃或停用插件只关闭自己的连接，Core 与另一端继续使用原 PID、实例和已受理任务。最后一端离开后 Core 进入空闲等待，期间重连仍回到原实例；等待结束后停止调度、拒收新业务、结算在途请求，再清理本实例的连接记录并退出。
-- 连接中断后在宽限期内重连同一实例；原实例确实退出时本进程只做一次自动重启，再失败停在 `failed`，需要点「重新准备并重试」。连续快速启动失败按数据目录与目标运行版本共享计数，3 次后暂停自动重试 60s；正常争锁不计入，另一数据目录独立。
-- 旧版插件的受管 worker 仍持锁且未发布本机连接时，状态显示 `core-locked` 并提示先停用旧插件；协议/凭据/实例不匹配或不再响应显示 `core-unresponsive`，维护入口会按状态报文里的实例 ID 与 PID、并与锁记录交叉核对后再终止。锁未被释放前不会启动第二个写者。
-- 隔离验收用 `DAILYSCREEN_CORE_IDLE_SECONDS`（默认 60）和 `DAILYSCREEN_CORE_SETTLE_SECONDS`（默认 30）缩短等待。
+- 宿主退出、崩溃或停用插件只关闭自己的连接，Core 与另一端继续使用原 PID、实例和已受理任务。最后一端离开后 Core 进入空闲等待，期间重连仍回到原实例；「没有登记连接」与「进入收尾」在同一临界区完成，刚完成握手的宿主不会被这一轮收尾断开。等待结束后停止调度、拒收新业务、结算在途请求，再清理本实例的连接记录并退出；行情/监控写入线程都停止后才释放锁，否则保留锁并让进程退出、由 OS 回收。
+- 连接中断后在宽限期内重连同一实例；原实例确实退出时本进程只做一次自动重启，再失败停在 `failed`，需要点「重新准备并重试」。连续快速启动失败按数据目录与目标运行版本共享计数，3 次后暂停自动重试 60s；预算文件是只追加事件流，两个宿主同时记录不丢计数，已握手但很快退出的实例也计入并按实例 ID 去重。正常争锁不计入，另一数据目录独立。
+- 旧版插件的受管 worker 仍持锁且未发布本机连接时，状态显示 `core-locked` 并提示先停用旧插件；协议/凭据/实例不匹配或不再响应显示 `core-unresponsive`。维护入口在发信号前重新核对连接记录、锁记录、实例与 PID，并用 hello 探针确认「端口能连上但不回应握手」；Core 已恢复响应就接回，端口已关闭/被拒或正在收尾时只报告原因。终止失败会保留记录并报 `terminate-failed`，锁未被释放前不会启动第二个写者。
+- Windows 上优先用同目录 `pythonw.exe` 启动 Core：官方 Electron 宿主没有控制台，detached 的 `python.exe` 子进程会新建可见控制台窗口，`windowsHide` 不能可靠隐藏。隔离验收用 `DAILYSCREEN_CORE_IDLE_SECONDS`（默认 60）和 `DAILYSCREEN_CORE_SETTLE_SECONDS`（默认 30）缩短等待。
 
-诊断文件都在数据目录：`core.log`（有界轮换的诊断日志，状态面板显示尾部）、`core-startup.json`（最近一次候选启动失败；宿主按本次启动凭据认领）、`core-failures.json`（共享启动失败预算）。`worker.guard` 始终保留，不能在运行时删除。
+诊断文件都在数据目录：`core.log`（有界轮换的诊断日志，状态面板显示尾部）、`core-startup.json`（最近一次候选启动失败；宿主按本次启动凭据认领）、`core-failures.json`（只追加的共享启动失败预算事件）。`worker.guard` 始终保留，不能在运行时删除。
 
 ## 请求身份与冲突
 
@@ -320,13 +320,13 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 以下是首轮已执行的测试入口与覆盖。隔离脚本使用各自的 Profile、数据目录和解释器。官方 Electron 窗口验收复用现有实例并切换独立插件测试数据。
 
-- `pnpm run typecheck`、`pnpm test`（当前 291 项）、`python -m unittest discover -s python/tests`（当前 498 项）通过。
-- `pnpm run core:verify`：两个隔离 Web 宿主（不同 DSH Home/Profile）指向同一数据目录，80 项断言通过。核对并发首启唯一 Core、跨端写入与回执、首端正常退出/强杀/重启与停用插件后接回原实例、陈旧连接记录替换、Core 崩溃后的双端有界恢复（约 1.1s）、独立数据目录隔离，以及最后一端离开后的空闲收尾（连接记录、锁与进程都释放）。证据在 `.local/acceptance/01-core-lifecycle/`。
+- `pnpm run typecheck`、`pnpm test`（当前 313 项）、`python -m unittest discover -s python/tests`（当前 506 项）通过。
+- `pnpm run core:verify`：两个隔离 Web 宿主（不同 DSH Home/Profile）指向同一数据目录，80 项断言通过。核对并发首启唯一 Core、跨端写入与回执、首端正常退出/强杀/重启与停用插件后接回原实例、陈旧连接记录替换、Core 崩溃后的双端有界恢复（约 0.5s）、独立数据目录隔离，以及最后一端离开后的空闲收尾（连接记录、锁与进程都释放）。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/<run-stamp>/`。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。干净数据目录本轮 1544 项通过；共享 Core 下 `/retry` 对健康实例保持原 PID/实例。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
-- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾（干净数据目录本轮 635 项通过），并复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
+- `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾（干净数据目录本轮 636 项通过），并核对 Core 进程映像是 `pythonw.exe`；复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-range-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
 - `node scripts/isolated-host.mjs release` / `node scripts/isolated-desktop.mjs release`：工单 05 的候选包两端组合验收。每端先从首轮基线包独立数据升级，再导入真实样本、R1 提示与依据、原生引用与真实模型成果、星标、留存复盘、同期统计、另一会话文件引用，最后冷启动读回并核对停用/启用与 worker 收尾。使用隔离 Profile 与独立数据，临时启用当前模型配置并在结束后恢复；证据写入 `.local/acceptance/05/{web,desktop}/`。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。

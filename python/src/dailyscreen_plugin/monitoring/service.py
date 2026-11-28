@@ -159,11 +159,14 @@ class MonitoringService:
         """收尾前停止自动检查到期/待补周期；已受理的手工轮次仍按原路径结算。"""
         self._auto_check = False
 
-    def close(self) -> None:
+    def close(self) -> bool:
         """停止后台线程：先结算未开始的受理，正在进行的一轮在规则/日期之间收尾。
 
         只把仍在队列里的受理按失败结算；已被后台线程取走的轮次继续走自己的
         结算路径（可能写入已执行的部分），不会被这里误标为未执行。
+
+        返回 True 表示后台线程已不再存活（没启动过也算）；False 表示它在 join
+        期限内仍在写库，此时调用方必须保留 SQLite 数据目录锁。
         """
         self._stop.set()
         self._wake.set()
@@ -177,6 +180,7 @@ class MonitoringService:
         if thread is not None and thread.is_alive():
             # 单条规则的计算不可中断；这里只等它在规则/日期之间看到停止标志后收尾。
             thread.join(timeout=3.0)
+        return thread is None or not thread.is_alive()
 
     def _abandon_queued(self, run_ids: list[str]) -> None:
         """把 worker 关闭时尚未开始的受理写成失败事实，保留可找回的 runId。"""

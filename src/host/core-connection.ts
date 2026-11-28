@@ -127,6 +127,9 @@ export class CoreConnection {
 
     // 句柄放在对象里：TS 不会把回调内的赋值当作外层变量的类型收窄依据。
     const holder: { channel: FrameChannel | null } = { channel: null }
+    // TCP 已连上但迟迟没有 ready，说明端口后面有一个不回应握手的进程（假死），
+    // 与「根本没有监听」必须区分：维护入口只允许终止前者。
+    let connected = false
     try {
       const ready = await new Promise<ReadyFrame>((resolve, reject) => {
         let settled = false
@@ -138,7 +141,14 @@ export class CoreConnection {
           else reject(error ?? new Error('握手失败'))
         }
         const timer = setTimeout(() => {
-          settle(new CoreConnectionError('connect-timeout', `Core 没有在 ${timeoutMs}ms 内完成握手`))
+          settle(
+            connected
+              ? new CoreConnectionError(
+                  'handshake-timeout',
+                  `Core 已接受本机连接，但没有在 ${timeoutMs}ms 内完成握手`,
+                )
+              : new CoreConnectionError('connect-timeout', `Core 没有在 ${timeoutMs}ms 内建立连接`),
+          )
         }, timeoutMs)
         timer.unref?.()
         socket.once('error', (error: Error) => {
@@ -151,6 +161,7 @@ export class CoreConnection {
           )
         })
         socket.once('connect', () => {
+          connected = true
           holder.channel = new FrameChannel(socket, {
             onReady: (frame) => settle(undefined, frame),
             onStartupError: (frame) =>

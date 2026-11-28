@@ -244,6 +244,8 @@ class _Connection:
     def close(self) -> None:
         # 读、写、分发三个线程都可能触发收尾；只允许一个线程真正执行清理，
         # 否则连接计数会被重复扣减，误判成「最后一端已离开」而提前收尾。
+        # 每条连接（包括握手被拒或首帧畸形的）都必须从服务记录里移除；登记计数
+        # 只在 _drop 中按是否登记过归还，避免未登记的连接永久留在 _connections。
         with self._close_lock:
             if self._closed:
                 return
@@ -257,9 +259,7 @@ class _Connection:
                 self._socket.close()
             except OSError:
                 pass
-            if self._registered:
-                self._registered = False
-                self.server._drop(self)
+            self.server._drop(self)
 
     def _peer(self) -> str:
         return f"{self.address[0]}:{self.address[1]}"
@@ -456,16 +456,34 @@ class CoreServer:
 
     def _monitor_loop(self) -> None:
         while not self._stop.wait(0.2):
+            if self._maybe_idle_shutdown():
+                return
             with self._lock:
                 if self.state != RUNNING:
                     return
-                if self._registered > 0:
-                    continue
-                idle_for = _now_monotonic() - self._last_change
-            if idle_for >= self.idle_seconds:
-                self._log(f"最后一条连接离开已 {idle_for:.1f}s，进入空闲收尾")
-                self.request_shutdown("最后一条连接离开后的空闲等待结束")
-                return
+
+    def _maybe_idle_shutdown(self) -> bool:
+        """空闲到期就进入收尾；判定与状态切换在同一临界区里完成。
+
+        旧实现分两次取锁：先在锁内确认 `_registered == 0`，再在锁外调用
+        `request_shutdown`。这中间可能有一条 TCP 连接完成握手并收到 `ready`，
+        却随即被这次空闲判定推进 DRAINING 并断开。现在「仍 RUNNING、没有登记
+        连接、空闲到期、切成 DRAINING」是一个不可分割的判定，握手要么先登记
+        （计数 > 0，本次不收尾），要么后到（`_register` 收到 core-closing）。
+
+        返回 True 表示本次调用把状态推进到了 DRAINING；不睡眠，便于测试直接调用。
+        """
+        with self._lock:
+            if self.state != RUNNING or self._registered > 0:
+                return False
+            idle_for = _now_monotonic() - self._last_change
+            if idle_for < self.idle_seconds:
+                return False
+            self._log(f"最后一条连接离开已 {idle_for:.1f}s，进入空闲收尾")
+            if not self._begin_drain_locked("最后一条连接离开后的空闲等待结束"):
+                return False
+        self._after_drain_started()
+        return True
 
     def request_shutdown(self, reason: str) -> None:
         """开始收尾：更明确地拒收新业务，等已受理工作结算后再停止监听。
@@ -474,19 +492,30 @@ class CoreServer:
         释放锁；已有连接上的新业务收到 `core-draining`。
         """
         with self._lock:
-            if self.state != RUNNING:
+            if not self._begin_drain_locked(reason):
                 return
-            self.state = DRAINING
-            self._log(f"开始收尾：{reason}")
+        self._after_drain_started()
+
+    def _begin_drain_locked(self, reason: str) -> bool:
+        """调用方必须持有 `self._lock`：RUNNING → DRAINING 的检查与切换是原子的。"""
+        if self.state != RUNNING:
+            return False
+        self.state = DRAINING
+        self._log(f"开始收尾：{reason}")
+        return True
+
+    def _after_drain_started(self) -> None:
+        """状态已进入 DRAINING 后（不持锁）暂停调度并启动唯一的结算线程。"""
         try:
             self.core.begin_drain()
         except Exception as error:  # 收尾不能因为暂停调度失败而中止
             self._log(f"暂停定时任务失败：{type(error).__name__}: {error}")
-        if self._drain_thread is None:
-            self._drain_thread = threading.Thread(
-                target=self._await_settle, name="dailyscreen-core-drain", daemon=True
-            )
-            self._drain_thread.start()
+        with self._lock:
+            if self._drain_thread is None:
+                self._drain_thread = threading.Thread(
+                    target=self._await_settle, name="dailyscreen-core-drain", daemon=True
+                )
+                self._drain_thread.start()
 
     def _await_settle(self) -> None:
         """等已受理请求结算（有上限），再进入最终关闭并停止监听。"""
@@ -547,11 +576,11 @@ class CoreServer:
             self._dispatch_thread.join(timeout=2.0)
         if not settled and self._dispatch_thread.is_alive():
             # 分发线程仍卡在一个 Core 调用里：直接结束进程，避免并发关闭 SQLite。
-            # 端点记录先清掉，OS 锁随进程退出释放。
+            # 端点记录先清掉，OS 锁随进程退出释放；异常收尾用非零退出码。
             endpoint.clear_endpoint(self.data_dir, self.instance_id)
             self._log("分发线程未在期限内结束；退出进程由 OS 释放数据目录锁")
             sys.stderr.flush()
-            os._exit(0)
+            os._exit(1)
         endpoint.clear_endpoint(self.data_dir, self.instance_id)
         self._log(
             f"Core {self.instance_id} 收尾完成："
@@ -587,12 +616,21 @@ class CoreServer:
         return None
 
     def _drop(self, connection: _Connection) -> None:
+        """移除连接记录；只有登记过的连接才归还登记计数并刷新空闲起点。
+
+        握手被拒或首帧畸形的连接从未登记到 `_registered`，但它们仍在
+        `_connections` 里，必须由这里一并移除，否则会永久泄漏。
+        """
         with self._lock:
             self._connections.pop(id(connection), None)
-            if self._registered > 0:
-                self._registered -= 1
-            self._last_change = _now_monotonic()
-        self._log(f"连接 {connection._peer()} 已断开（剩余 {self.connection_count()} 条）")
+            registered = connection._registered
+            if registered:
+                connection._registered = False
+                if self._registered > 0:
+                    self._registered -= 1
+                self._last_change = _now_monotonic()
+        if registered:
+            self._log(f"连接 {connection._peer()} 已断开（剩余 {self.connection_count()} 条）")
 
     def _ready_frame(self) -> dict[str, Any]:
         return {

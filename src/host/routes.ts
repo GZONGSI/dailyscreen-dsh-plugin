@@ -133,6 +133,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   'spawn-failed': 503,
   'identity-mismatch': 409,
   'not-unresponsive': 409,
+  'terminate-failed': 503,
+  stopped: 503,
   disposed: 503,
   // 协作错误码：4xx 是可解释的业务结果，冲突类统一 409（工作台据此轮询或提示）。
   'session-not-linked': 404,

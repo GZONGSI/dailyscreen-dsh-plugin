@@ -3,12 +3,12 @@
  * 以及 attempt / pid / unref 的返回值契约。默认 spawner 不在这里执行（那会真的起 Python）。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 
-import { spawnCore } from '../src/host/launcher.ts'
+import { detachedExecutable, spawnCore } from '../src/host/launcher.ts'
 import type { CoreChildHandle, CoreProcessSpawner, CoreSpawnSpec } from '../src/host/launcher.ts'
 
 const temps: string[] = []
@@ -24,7 +24,7 @@ interface CapturedSpawn {
   unrefs: number
 }
 
-function capturingSpawner(handle: CoreChildHandle = { pid: 4242, unref() {}, kill: () => true }): {
+function capturingSpawner(handle: CoreChildHandle = { pid: 4242, unref() {} }): {
   captured: CapturedSpawn
   spawn: CoreProcessSpawner
 } {
@@ -38,7 +38,6 @@ function capturingSpawner(handle: CoreChildHandle = { pid: 4242, unref() {}, kil
         captured.unrefs += 1
         handle.unref()
       },
-      kill: (signal) => handle.kill(signal),
     }
   }
   return { captured, spawn }
@@ -51,6 +50,9 @@ after(() => {
 test('注入 spawner 收到可分离规格，argv 与环境按契约拼装', () => {
   const dataDir = tempDir()
   const pluginRoot = path.join(tempDir(), 'plugin')
+  const interpreterDir = tempDir()
+  const python = path.join(interpreterDir, 'python.exe')
+  writeFileSync(python, '', 'utf8')
   const inputEnv: NodeJS.ProcessEnv = {
     PATH: 'C:/bin',
     PYTHONPATH: 'C:/inherited',
@@ -61,7 +63,7 @@ test('注入 spawner 收到可分离规格，argv 与环境按契约拼装', () 
   const { captured, spawn } = capturingSpawner()
 
   const result = spawnCore({
-    python: 'C:/Python314/python.exe',
+    python,
     pluginRoot,
     dataDir,
     env: inputEnv,
@@ -72,7 +74,7 @@ test('注入 spawner 收到可分离规格，argv 与环境按契约拼装', () 
   const spec = captured.spec
   assert.notEqual(spec, null, 'spawner 必须被调用')
   if (spec === null) return
-  assert.deepEqual(result.argv, ['C:/Python314/python.exe', '-m', 'dailyscreen_plugin', '--data-dir', dataDir])
+  assert.deepEqual(result.argv, [python, '-m', 'dailyscreen_plugin', '--data-dir', dataDir])
   assert.deepEqual(spec.argv, result.argv)
   assert.equal(result.attempt, 'attempt-1')
   assert.equal(result.pid, 4242)
@@ -121,7 +123,7 @@ test('句柄没有 pid 时返回 null，spawn 同步错误原样抛给调用方'
     pluginRoot,
     dataDir,
     env: {},
-    spawn: () => ({ unref() {}, kill: () => true }),
+    spawn: () => ({ unref() {} }),
   })
   assert.equal(noPid.pid, null)
 
@@ -138,4 +140,34 @@ test('句柄没有 pid 时返回 null，spawn 同步错误原样抛给调用方'
       }),
     /spawn 失败/,
   )
+})
+
+test('Windows 上优先用同目录的 pythonw.exe 启动 Core，避免 GUI 宿主弹出控制台', () => {
+  const dataDir = tempDir()
+  const pluginRoot = path.join(tempDir(), 'plugin')
+  const interpreterDir = tempDir()
+  const python = path.join(interpreterDir, 'python.exe')
+  const pythonw = path.join(interpreterDir, 'pythonw.exe')
+  writeFileSync(python, '', 'utf8')
+  writeFileSync(pythonw, '', 'utf8')
+
+  if (process.platform === 'win32') {
+    assert.equal(detachedExecutable(python), pythonw)
+    assert.equal(detachedExecutable(pythonw), pythonw)
+    const { captured, spawn } = capturingSpawner()
+    const result = spawnCore({ python, pluginRoot, dataDir, env: {}, spawn })
+    assert.equal(result.argv[0], pythonw)
+    assert.equal(captured.spec?.argv[0], pythonw)
+  } else {
+    assert.equal(detachedExecutable(python), python)
+  }
+
+  // 没有同目录 pythonw.exe 时回退到调用方给出的解释器（旧行为）。
+  const fallbackDir = tempDir()
+  const fallbackPython = path.join(fallbackDir, 'python.exe')
+  writeFileSync(fallbackPython, '', 'utf8')
+  const { captured, spawn } = capturingSpawner()
+  const result = spawnCore({ python: fallbackPython, pluginRoot, dataDir, env: {}, spawn })
+  assert.equal(result.argv[0], fallbackPython)
+  assert.equal(captured.spec?.argv[0], fallbackPython)
 })

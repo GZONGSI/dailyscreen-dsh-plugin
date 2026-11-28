@@ -298,18 +298,18 @@ sequenceDiagram
 
 每个数据目录只有一个活动 Core，由本机 Web 与官方 Electron 各自的 Adapter 按需启动或连接。Python Core 独占打开业务库、迁移和调度；宿主只做发现、连接和业务调用。
 
-- **启动与发现。** 候选先取得 `worker.guard` 的 OS 锁，打开并恢复 SQLite，建立 `127.0.0.1` 动态端口监听，再原子发布 `core-endpoint.json`（实例 ID、端口、一次性凭据、PID、运行版本、schema 与能力）。未取得锁的候选以 `data-dir-busy` 退出，其宿主回到发现流程。两端同时启动时只有一个候选取得锁，另一端读记录并连接同一实例。
+- **启动与发现。** 候选先取得 `worker.guard` 的 OS 锁，打开并恢复 SQLite，建立 `127.0.0.1` 动态端口监听，再原子发布 `core-endpoint.json`（实例 ID、端口、一次性凭据、PID、运行版本、schema 与能力）。未取得锁的候选以 `data-dir-busy` 退出，其宿主回到发现流程。两端同时启动时只有一个候选取得锁，另一端读记录并连接同一实例。宿主**不删除**连接记录：锁记录与连接记录是两次独立读取，按旧锁快照删除可能误删刚被胜出实例发布的记录；陈旧文件由下一次发布覆盖。持锁 PID 仍存活但记录连不上时，宿主启动一个候选去抢锁核验归属——抢到说明是陈旧 PID 被复用，报 `data-dir-busy` 说明锁确实由另一个活动 Core 持有。
 - **握手。** 每条连接首帧发 `hello`（协议版本、连接凭据、实际数据目录、可选期望实例）；Core 核对凭据、协议、实际目录与实例后回 `ready`。记录与 `worker.lock` 用于定位与诊断，OS 锁决定谁可以写。
 - **并发。** 每条连接独立关联 JSONL 帧 `id`，业务请求进入有界队列，由一个分发循环调用现有 Core Interface；`ping` 由连接线程直接回应，长查询不阻塞心跳。单连接或整体队列满时只拒绝该请求（`busy`），其他连接继续工作。
-- **离开、崩溃与停用。** 宿主退出、崩溃或停用插件只关闭自己的连接；Core 与另一端继续使用原 PID、实例和已受理任务。最后一端离开后进入空闲等待（默认 60s，`DAILYSCREEN_CORE_IDLE_SECONDS`）；期间回来仍接回原实例。等待结束后停止领取定时任务、明确拒收新业务，给已受理请求留结算时间（默认 30s），再停止监听、删除本实例连接记录并退出；锁随进程退出释放。
-- **重连与有界重启。** 连接中断后在宽限期（默认 15s）内重连同一实例。原实例确实退出时，本进程做一次有界重启（`maxManagedRestarts=1`）；仍失败则停到 `failed`，由用户「重新准备并重试」。两个宿主共享按数据目录与目标运行版本记录的启动失败预算：连续快速失败 3 次后暂停自动重试 60s；正常争锁 `data-dir-busy` 不计入，另一数据目录独立。
-- **状态与维护。** `worker.phase` 区分 `starting`/`ready`/`reconnecting`/`failed`，失败带 `code`、原因与诊断日志尾部（`core.log`、`core-startup.json`）。`core-unresponsive` 由维护入口按状态报文里的实例 ID 与 PID、并与锁记录交叉核对后终止；锁仍被持有时绝不启动第二个写者。旧版受管 worker 持锁且未发布本机连接时显示 `core-locked` 并提示先停用旧插件。
+- **离开、崩溃与停用。** 宿主退出、崩溃或停用插件只关闭自己的连接；Core 与另一端继续使用原 PID、实例和已受理任务。最后一端离开后进入空闲等待（默认 60s，`DAILYSCREEN_CORE_IDLE_SECONDS`）；「没有登记连接」与「切换到收尾」在同一临界区完成，期间回来并完成握手的宿主不会被这一轮空闲收尾断开。等待结束后停止领取定时任务、明确拒收新业务，给已受理请求留结算时间（默认 30s），再停止监听、删除本实例连接记录并退出。最终关闭先停监听、后释放锁；宿主见过 `core-closing` 后把随后的连接拒绝按收尾等待处理，不误判成假死。行情与监控的写入线程都停止后才释放 `worker.guard`；任一 join 超时就保留锁并让进程退出，由 OS 回收。
+- **重连与有界重启。** 连接中断后在宽限期（默认 15s）内重连同一实例。原实例确实退出时，本进程做一次有界重启（`maxManagedRestarts=1`）；仍失败则停到 `failed`，由用户「重新准备并重试」。两个宿主共享按数据目录与目标运行版本记录的启动失败预算：连续快速失败 3 次后暂停自动重试 60s；正常争锁 `data-dir-busy` 不计入，另一数据目录独立。预算文件是只追加的事件流，两个宿主同时记录不会丢计数；已握手但很快退出的实例同样计入，并按实例 ID 去重，避免一次崩溃被两端重复计算。
+- **状态与维护。** `worker.phase` 区分 `starting`/`ready`/`reconnecting`/`failed`，失败带 `code`、原因与诊断日志尾部（`core.log`、`core-startup.json`）。`core-unresponsive` 的维护入口在发信号前重新核对：连接记录与锁记录必须属于同一实例、同一 PID 且进程存活；新开一条本机连接做 hello 探针，只有「TCP 能连上但不回应握手」才允许终止。Core 已恢复响应时直接接回，不再终止；端口已关闭、握手被拒或正在收尾时只报告原因，不发信号。终止后进程仍在运行则保留记录并报 `terminate-failed`，绝不显示已终止。旧版受管 worker 持锁且未发布本机连接时显示 `core-locked` 并提示先停用旧插件。
 
 宿主启用且自动补取开启时，插件加载即准备并连接/启动 Core；关闭时不占进程，首次业务使用时再连接或启动。Python 准备失败仍只影响准备状态，普通 DSH 会话可以继续使用。
 
 ### 启动器
 
-独立 Core 使用 `node:child_process` 的 detached 启动、隐藏窗口与忽略的 stdio，工作目录为数据目录。这样它不依赖宿主的 stdout 管道，也不会被宿主 `ctx.subprocess` 在 Windows 上的 kill-on-close Job 一起结束；宿主退出后另一端的连接和已受理任务继续。Python 模块仍随包分发，靠 `PYTHONPATH` 定位，不需要安装进解释器。宿主停用不终止共享 Core；显式维护与测试使用 `shutdown` 帧或按身份终止。真实 Web 与官方 Electron 内置宿主进程的双端验收见[工单 01](../.scratch/2026-11-28-dsh-dual-host/issues/01-shared-core-lifecycle.md)。
+独立 Core 使用 `node:child_process` 的 detached 启动、忽略的 stdio，工作目录为数据目录。这样它不依赖宿主的 stdout 管道，也不会被宿主 `ctx.subprocess` 在 Windows 上的 kill-on-close Job 一起结束；宿主退出后另一端的连接和已受理任务继续。Windows 上优先用同目录的 `pythonw.exe`：官方 Electron 宿主本身没有控制台，detached 的控制台子进程会新建一个可见窗口，而 `windowsHide` 在这种情形下不可靠；没有 `pythonw.exe` 时回退到 `python.exe` 并用 `windowsHide`。Python 模块仍随包分发，靠 `PYTHONPATH` 定位，不需要安装进解释器。宿主停用不终止共享 Core；显式维护与测试使用 `shutdown` 帧或按身份终止。真实 Web 与官方 Electron 内置宿主进程的双端验收见[工单 01](../.scratch/2026-11-28-dsh-dual-host/issues/01-shared-core-lifecycle.md)。
 
 ### 内部 JSONL 协议（版本 2）
 

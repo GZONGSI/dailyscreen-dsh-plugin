@@ -7,7 +7,7 @@
  * @module host/core-files
  */
 
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import * as path from 'node:path'
 
 import { isRecord } from '../contracts/protocol.ts'
@@ -48,6 +48,8 @@ export interface CoreStartupFailure {
   at: string
   pid: number
   attempt: string
+  /** 失败候选自己的实例 ID；用于预算去重（旧记录可能没有）。 */
+  instanceId?: string
   code: string
   message: string
   durationMs: number
@@ -142,7 +144,7 @@ function toStartupFailure(value: Record<string, unknown>): CoreStartupFailure | 
   ) {
     return null
   }
-  return {
+  const failure: CoreStartupFailure = {
     at: value.at,
     pid: value.pid,
     attempt: value.attempt,
@@ -151,6 +153,8 @@ function toStartupFailure(value: Record<string, unknown>): CoreStartupFailure | 
     durationMs: value.durationMs,
     dataDir: value.dataDir,
   }
+  if (isText(value.instanceId)) failure.instanceId = value.instanceId
+  return failure
 }
 
 function toLockRecord(value: Record<string, unknown>): CoreLockRecord | null {
@@ -190,6 +194,21 @@ export function sameDir(left: string, right: string): boolean {
 export function readCoreEndpoint(dataDir: string): CoreEndpoint | null {
   const record = readJsonRecord(path.join(dataDir, CORE_ENDPOINT_FILE))
   return record === null ? null : toEndpoint(record)
+}
+
+/**
+ * 读取仍属于当前持锁进程的连接记录；陈旧记录一律按 null 处理。
+ *
+ * 连接记录与锁记录不是一次原子读取：另一个 Core 可能刚取得锁并发布新记录。
+ * 因此这里只做「组合快照」判断，**不删除任何文件**——删除会在两次读取之间
+ * 误删新实例的记录。真正的清理由 Core 自己在收尾时按实例 ID 完成。
+ */
+export function readActiveCoreEndpoint(dataDir: string): CoreEndpoint | null {
+  const lock = readCoreLock(dataDir)
+  if (lock === null || !isProcessAlive(lock.pid)) return null
+  const record = readCoreEndpoint(dataDir)
+  if (record === null || record.pid !== lock.pid) return null
+  return record
 }
 
 /** 读取最近一次启动失败；只用于说明「为什么没起来」。 */
@@ -245,19 +264,5 @@ export function readCoreLogTail(dataDir: string, maxLines = 20): string[] {
         // 文件已经不可用；尾部读取本来也只是诊断
       }
     }
-  }
-}
-
-/**
- * 只在记录仍属于 `instanceId` 时删除连接文件。
- * Core 正常收尾时用本实例 ID 清理，避免误删另一端刚发布的新实例。
- */
-export function removeCoreEndpoint(dataDir: string, instanceId: string): void {
-  const record = readCoreEndpoint(dataDir)
-  if (record === null || record.instanceId !== instanceId) return
-  try {
-    unlinkSync(path.join(dataDir, CORE_ENDPOINT_FILE))
-  } catch {
-    // 另一进程可能刚清理过；这里只做尽力而为
   }
 }

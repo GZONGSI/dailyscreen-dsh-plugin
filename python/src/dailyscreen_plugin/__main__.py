@@ -148,6 +148,27 @@ def _startup_failure(
     return _startup_error(code, message)
 
 
+def _exit_after_writer_timeout(data_dir: Path, instance_id: str) -> None:
+    """后台写入线程超期还没停：保留数据目录锁，直接结束进程。
+
+    先清掉本实例的连接记录，避免宿主继续连到正在退出的端口；再把原因写进诊断
+    日志并冲刷 stderr。不调用 `lock.close()`、也不走正常返回：daemon 线程随进程
+    终止，SQLite 与 OS 锁都由进程退出回收。这样继任实例不可能在旧线程仍写库时
+    拿到 `worker.guard`。
+    """
+    endpoint.clear_endpoint(data_dir, instance_id)
+    endpoint.DiagnosticsLog(data_dir).write(
+        "[dailyscreen-core] 后台写入线程未在期限内停止；保留数据目录锁，随进程退出由 OS 释放"
+    )
+    try:
+        if sys.stderr is not None:
+            sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+    # 异常收尾用非零退出码，避免被脚本/上层误认为一次正常关闭。
+    os._exit(1)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     started = time.monotonic()
     args = build_parser().parse_args(argv)
@@ -240,9 +261,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         _install_sigterm(server)
         return server.serve()
     finally:
+        stopped = True
         if core is not None and not isinstance(core, int):
-            core.close()
-        lock.close()
+            try:
+                stopped = core.close()
+            except Exception as error:
+                # 收尾异常按「线程未停」处理：宁可保留锁让进程退出，也不误放锁。
+                stopped = False
+                endpoint.DiagnosticsLog(data_dir).write(
+                    f"[dailyscreen-core] 关闭 Core 时发生异常：{type(error).__name__}: {error}"
+                )
+        if stopped:
+            lock.close()
+        else:
+            # SQLite 未关闭且后台写入线程仍存活：保留 worker.guard，由进程退出释放。
+            _exit_after_writer_timeout(data_dir, instance_id)
 
 
 def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: float) -> Core | int:
@@ -334,9 +367,21 @@ def _serve_stdio(data_dir: Path, started: float, attempt: str, instance_id: str,
         _install_sigterm(None)
         return Worker(core, run_version=run_version, instance_id=instance_id).serve()
     finally:
+        # stdio 入口与 TCP 入口遵守同一条锁约定；正常关闭时释放锁，后台写入
+        # 线程超期未停则保留锁并由进程退出回收。
+        stopped = True
         if core is not None and not isinstance(core, int):
-            core.close()
-        lock.close()
+            try:
+                stopped = core.close()
+            except Exception as error:
+                stopped = False
+                endpoint.DiagnosticsLog(data_dir).write(
+                    f"[dailyscreen-core] 关闭 Core 时发生异常：{type(error).__name__}: {error}"
+                )
+        if stopped:
+            lock.close()
+        else:
+            _exit_after_writer_timeout(data_dir, instance_id)
 
 
 if __name__ == "__main__":

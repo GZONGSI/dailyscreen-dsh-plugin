@@ -557,11 +557,19 @@ class Core:
         self.monitoring.pause_auto()
         self.market.pause_auto()
 
-    def close(self) -> None:
-        """收尾：先停后台检查与采集，再让 SQLite 落盘并关闭连接。"""
-        self.monitoring.close()
-        self.market.close()
+    def close(self) -> bool:
+        """收尾：后台线程都停下后才让 SQLite 落盘并关闭连接。
+
+        返回 True 表示可以安全释放数据目录锁。返回 False 表示监控或行情的后台
+        写入线程没有在 join 期限内停止；此时不关闭 SQLite 连接（交给进程退出
+        回收），调用方也必须保留数据目录锁，避免继任实例在旧线程仍写库时启动。
+        """
+        monitoring_stopped = self.monitoring.close()
+        market_stopped = self.market.close()
+        if not monitoring_stopped or not market_stopped:
+            return False
         self.storage.close()
+        return True
 
     # --- 内部 ---
 

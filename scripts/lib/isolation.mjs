@@ -87,6 +87,19 @@ export function isAlive(pid) {
   }
 }
 
+/** 读取一个进程的可执行文件路径；仅 Windows，读不到时返回 null。 */
+export function processExecutable(pid) {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return null
+  const script = `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | Select-Object -ExpandProperty ExecutablePath`
+  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  if (result.status !== 0) return null
+  const value = (result.stdout ?? '').trim()
+  return value === '' ? null : value
+}
+
 /** 目标必须落在隔离根内，否则拒绝执行（防止误触日用安装/数据）。 */
 export function assertInsideDev(devRoot, target, label) {
   const relative = path.relative(devRoot, path.resolve(target))

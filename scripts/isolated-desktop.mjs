@@ -30,6 +30,7 @@ import {
   createReporter,
   isAlive,
   loginToHost,
+  processExecutable,
   redactTokens,
   requestJson,
   startSession,
@@ -304,6 +305,15 @@ async function exercise(label) {
     facts.workerPid = after.body?.worker?.pid ?? null
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
+    if (process.platform === 'win32') {
+      // 官方桌面宿主是没有控制台的 GUI 子系统进程：控制台子进程会新建可见窗口。
+      // 这里直接核对真实进程映像，确保启动器用的是 pythonw.exe 而不是 python.exe。
+      const workerExe = processExecutable(facts.workerPid)
+      assert(
+        /pythonw\.exe$/i.test(workerExe ?? ''),
+        `${label}：Core 由 pythonw 启动，不创建控制台窗口（${workerExe ?? '无法读取进程映像'}）`,
+      )
+    }
 
     // 在独立浏览器中验证桌面宿主实际提供的页面，不启动 Electron 窗口。
     step(`${label}：在桌面宿主里通过插件入口完成一次真实的 CSV 导入`)

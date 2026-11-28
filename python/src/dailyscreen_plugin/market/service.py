@@ -169,7 +169,12 @@ class MarketService:
         if scheduler is not None:
             scheduler.stop()
 
-    def close(self) -> None:
+    def close(self) -> bool:
+        """停止调度与后台轮次，并取消尚未开始的采集。
+
+        返回 True 表示后台线程已不再存活（没启动过也算）；False 表示它在 join
+        期限内仍在写库，此时调用方必须保留 SQLite 数据目录锁。
+        """
         self._shutdown.set()
         for event in list(self._cancel_events.values()):
             event.set()
@@ -180,6 +185,7 @@ class MarketService:
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+        return thread is None or not thread.is_alive()
 
     # ------------------------------------------------------------------ 读取
 

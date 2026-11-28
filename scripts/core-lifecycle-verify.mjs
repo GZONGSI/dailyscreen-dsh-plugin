@@ -40,6 +40,8 @@ const devRoot = path.join(root, '.local', 'dev-rework')
 const packagesDir = path.join(root, '.local', 'pkgs')
 const evidenceDir = path.join(root, '.local', 'acceptance', '01-core-lifecycle')
 const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+// 每轮证据写自己的时间戳子目录：通过/失败的轮次互不覆盖，旧轮次保持原样供排查与复核。
+const runEvidenceDir = path.join(evidenceDir, runStamp)
 const baseDataDir = path.resolve(devRoot, `data-core-lifecycle-${runStamp}`)
 const otherDataDir = path.resolve(devRoot, `data-core-lifecycle-${runStamp}-b`)
 const python = venvPython(devRoot)
@@ -313,7 +315,7 @@ async function scenario(name, body) {
 
 async function main() {
   checkTargets()
-  mkdirSync(evidenceDir, { recursive: true })
+  mkdirSync(runEvidenceDir, { recursive: true })
   prepareProfiles()
 
   let hostA = null
@@ -537,6 +539,7 @@ async function main() {
 function finalize() {
   const report = {
     run: runStamp,
+    evidenceDir: runEvidenceDir,
     ticket: '01-shared-core-lifecycle',
     plugin: { name: meta.name, version: meta.version, tarball: nodes.A.cli.tarball },
     host: { dsh: lock.dsh, cliEntry },
@@ -555,8 +558,9 @@ function finalize() {
     counts: { passed: reporter.stats.passed, failed: reporter.stats.failed },
     finishedAt: new Date().toISOString(),
   }
-  mkdirSync(evidenceDir, { recursive: true })
-  writeFileSync(path.join(evidenceDir, 'evidence.json'), JSON.stringify(report, null, 2), 'utf8')
+  // 每轮证据不可变：只写本轮目录，不改动或删除此前轮次的 evidence.json / summary.md。
+  mkdirSync(runEvidenceDir, { recursive: true })
+  writeFileSync(path.join(runEvidenceDir, 'evidence.json'), JSON.stringify(report, null, 2), 'utf8')
   const lines = [
     '# 工单 01 双端共用 Core 生命周期验收（真实隔离 Web 宿主）',
     '',
@@ -574,8 +578,8 @@ function finalize() {
     recoveryTimes.coreCrashMs === undefined ? '' : `Core 崩溃到双端恢复：${recoveryTimes.coreCrashMs}ms`,
     '',
   ]
-  writeFileSync(path.join(evidenceDir, 'summary.md'), lines.join('\n'), 'utf8')
-  return report
+  writeFileSync(path.join(runEvidenceDir, 'summary.md'), lines.join('\n'), 'utf8')
+  return runEvidenceDir
 }
 
 async function cleanup() {
@@ -607,11 +611,13 @@ const commands = {
     } finally {
       await stopAllHosts().catch(() => undefined)
       await cleanup()
-      const report = finalize()
+      const dir = finalize()
+      // finish 失败时只打印失败清单，这里补印本轮证据目录，失败证据也能直接找到。
+      if (reporter.stats.failed > 0) console.log(`证据：${dir}`)
       process.exitCode = reporter.finish(
-        report.counts.failed === 0
-          ? `双端共用 Core 生命周期核对通过（${report.counts.passed} 项断言）。证据：${evidenceDir}`
-          : `双端共用 Core 生命周期核对未通过（${report.counts.failed} 项）。证据：${evidenceDir}`,
+        reporter.stats.failed === 0
+          ? `双端共用 Core 生命周期核对通过（${reporter.stats.passed} 项断言）。证据：${dir}`
+          : `双端共用 Core 生命周期核对未通过（${reporter.stats.failed} 项）。证据：${dir}`,
       )
     }
   },

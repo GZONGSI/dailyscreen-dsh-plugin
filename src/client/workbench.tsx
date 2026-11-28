@@ -587,7 +587,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (!alive.current) return
       setStatus(next)
       setStatusError(null)
-      setRecoverNotice(`已按实例 ${worker.instanceId} 终止 pid ${worker.pid}；点「重新准备并重试」启动新实例。`)
+      setRecoverNotice(api.recoverNotice({ instanceId: worker.instanceId, pid: worker.pid }, next))
     } catch (cause) {
       if (alive.current) setRecoverNotice(`终止失败：${messageOf(cause)}`)
     } finally {
