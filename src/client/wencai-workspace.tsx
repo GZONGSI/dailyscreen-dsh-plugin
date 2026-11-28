@@ -609,7 +609,13 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   })
   const showWeb = desktop === null
   const showIntro = result === null && !reading && (showWeb || !connected)
-  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '10px 12px', gap: 8 }
+  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '6px 8px', gap: 4, borderRadius: 12 }
+  const actionButton = (primary: boolean): React.CSSProperties => (
+    showWeb
+      ? button(primary)
+      : { ...button(primary), fontSize: 10, padding: '2px 7px', minHeight: 22, borderRadius: 7 }
+  )
+  const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: 10 }
   const showInstall = showWeb && (
     connection === 'missing'
     || (!hasConnectedOnce && !connected && (connection === 'idle' || connection === 'waiting' || connection === 'opening'))
@@ -627,18 +633,18 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         type="button"
         data-wencai-read=""
         data-wencai-primary={readPrimary ? '' : undefined}
-        style={button(readPrimary)}
+        style={actionButton(readPrimary)}
         disabled={!canRead}
         onClick={() => void read()}
       >
         {reading ? '正在读取…' : '读取结果'}
       </button>
       {showWeb ? null : connected ? (
-        <button type="button" style={button(false)} disabled={busy || reading} onClick={() => void recheck()}>
+        <button type="button" style={actionButton(false)} disabled={busy || reading} onClick={() => void recheck()}>
           重新检查连接
         </button>
       ) : canRetryGuest ? (
-        <button type="button" style={button(false)} disabled={busy} onClick={retryGuest}>
+        <button type="button" style={actionButton(false)} disabled={busy} onClick={retryGuest}>
           重新打开问财页面
         </button>
       ) : null}
@@ -740,14 +746,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             <div className="ds-wencai-actions">
               <button
                 type="button"
-                style={button(true)}
+                style={actionButton(true)}
                 data-wencai-primary=""
                 disabled={busy || pendingHandoff !== null}
                 onClick={onHandoff}
               >
                 传入导入页
               </button>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => void onDownloadTxt()}>
+              <button type="button" style={actionButton(false)} disabled={busy} onClick={() => void onDownloadTxt()}>
                 下载 TXT
               </button>
             </div>
@@ -762,7 +768,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           </details>
           {handoffNotice === null ? null : <span style={note}>{handoffNotice}</span>}
           {fileNotice === null ? null : <span style={note}>{fileNotice}</span>}
-          {fileError === null ? null : <span style={errorText} role="alert">{fileError}</span>}
+          {fileError === null ? null : <span style={denseErrorText} role="alert">{fileError}</span>}
         </div>
       ) : (
         <div
@@ -773,7 +779,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           data-wencai-result-pages={String(result.pagesRead)}
         >
           <strong style={{ color: color.error }}>读取不完整</strong>
-          <p style={errorText} role="alert">
+          <p style={denseErrorText} role="alert">
             这次读取不完整：{result.reason ?? '结果与页面声明不一致'}。请回到问财结果页后重试；不完整的结果不能交接。
           </p>
         </div>
@@ -784,7 +790,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           <span>上次交接没有拿到确定结果，可以按原请求核对回执，不会重复登记。</span>
           <button
             type="button"
-            style={button(false)}
+            style={actionButton(false)}
             data-wencai-primary=""
             disabled={busy}
             onClick={() => void register(pendingHandoff, true)}
@@ -794,7 +800,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         </div>
       )}
 
-      {failure === null ? null : <p style={errorText} role="alert">{failure}</p>}
+      {failure === null ? null : <p style={denseErrorText} role="alert">{failure}</p>}
 
       {showWeb ? null : (
         <div

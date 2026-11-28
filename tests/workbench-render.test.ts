@@ -1118,13 +1118,12 @@ test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async 
     const root = elements.find((element) => element.props !== null && 'data-wencai-workspace' in element.props)
     assert.ok(root !== undefined, '问财面板应渲染')
     assert.equal(root.props?.['data-wencai-mode'], 'desktop', '有桌面桥时走 Desktop 分支')
-    assert.equal((root.props?.style as React.CSSProperties | undefined)?.padding, '10px 12px', '桌面面板收紧内边距')
+    assert.equal((root.props?.style as React.CSSProperties | undefined)?.padding, '6px 8px', '桌面面板进一步收紧内边距')
     const toolbar = elements.find((element) => element.props !== null && 'data-wencai-toolbar' in element.props)
     assert.ok(toolbar !== undefined, '桌面分支应把状态与读取操作放在同一行')
-    assert.ok(
-      collectElements(toolbar).some((element) => element.props !== null && 'data-wencai-read' in element.props),
-      '读取按钮在工具栏内',
-    )
+    const read = collectElements(toolbar).find((element) => element.props !== null && 'data-wencai-read' in element.props)
+    assert.ok(read !== undefined, '读取按钮在工具栏内')
+    assert.equal((read.props?.style as React.CSSProperties | undefined)?.fontSize, 10, '桌面工具栏按钮使用更小字号')
     assert.ok(
       elements.some((element) => element.props?.className === 'ds-wencai-intro'),
       '未连接时仍保留用途说明',

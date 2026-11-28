@@ -102,8 +102,8 @@ Web 切走时保留外部标签页，回来可重新连接；Desktop 切走时�
 
 ### 2026-11-28 面板压缩（`0.8.0-native.28`）
 
-- 用户指出 Desktop 嵌入页上方的状态/操作区占比过高。实现上改为：Desktop 连接成功后收起首屏用途说明；状态和「读取结果」/「重新检查连接」并进同一行工具栏；面板内边距收紧为 10/12px、间距 8px；结果仍保留在 guest 上方，只收紧间距与内边距，代码详情继续默认折叠。Web 面板保持原布局。
-- 新增 `tests/workbench-render.test.ts` 的 Desktop 结构断言（桌面桥存在时 `data-wencai-mode="desktop"`、工具栏包含读取按钮、初始仍显示用途说明）；`pnpm test` **281/281**。
-- 候选包 `0.8.0-native.28.tgz`，94 文件，SHA-256 `6F4783B25CAE4778525A72362C1BF1C7ADD16E2192E66352FFF03F7E12B73F77`；`wencai:verify` 使用新数据目录 `data-20261128-ux-compact2` 通过，最终轮 `.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/` 同时覆盖空草稿预填和已有草稿选择保留两条路径，候选始终 0。
-- 已把 `.28` 装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.28`；安装后的 `dist/client.js` SHA-256 `46F1EDDF91D1169A8C83B954ABEEDF0B6E3F3CD8E2CF6A1E66DE93A566801EB3` 与候选包内文件一致。
-- **仍缺**：官方 Electron 窗口中的紧凑工具栏目视和真实会话右栏挂载；当前 Windows 会话仍锁屏，UIA 只能点到 DailyScreen 入口，无法展开面板。解锁后刷新窗口即可加载 `.28`，需补看 guest 上方的实际高度、查询/登录、切页恢复和窄栏。
+- 用户指出 Desktop 嵌入页上方的状态/操作区占比过高、全屏时 guest 底部留白。实现上改为：Desktop 连接成功后收起首屏用途说明；状态和「读取结果」/「重新检查连接」并进同一行工具栏；状态/按钮字号降到 10px、结果摘要 13px，面板内边距 6/8px、间距 4px；结果仍留在 guest 上方，代码详情继续折叠。问财页内容改为全高 flex，guest 和 `webview` 占满剩余高度，不再固定 620px。Web 面板保持原布局。
+- 新增并更新 `tests/workbench-render.test.ts` 的 Desktop 结构断言（`data-wencai-mode="desktop"`、工具栏包含 10px 读取按钮、面板 6/8px 内边距、初始仍显示用途说明）；`pnpm test` **281/281**。
+- 候选包 `0.8.0-native.28.tgz`，94 文件，SHA-256 `93564A791865B8074BCA0A2833D113A6CE7E17F7216149B83278E655FEDC2663`；Web 分支未变，沿用 `.28` 最终轮 `.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/`（空草稿预填和已有草稿保留两条路径，候选始终 0）。
+- 已把最终 `.28` 重新装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.28`；安装后的 `dist/client.js` SHA-256 `1517CAA26075BE8C569891E2FA27C9AD55D292D2CB66B0DCBAC6FA214632FE1C` 与候选包内文件一致。
+- **仍缺**：官方 Electron 窗口中的紧凑工具栏和全高 guest 目视、真实会话右栏挂载；当前 Windows 会话仍锁屏，UIA 只能点到 DailyScreen 入口，无法展开面板。解锁后刷新窗口即可加载 `.28`，需补看 guest 是否填到底部、查询/登录、切页恢复和窄栏。

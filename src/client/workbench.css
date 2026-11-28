@@ -388,6 +388,16 @@
   min-width: 0;
 }
 .dailyscreen-workbench .ds-wencai-toolbar .ds-wencai-actions { flex: 0 0 auto; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-intro {
+  font-size: 10px;
+  line-height: 1.25;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-status {
+  font-size: 10px;
+  line-height: 1.25;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-toolbar,
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-actions { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-result {
   display: flex;
   flex-direction: column;
@@ -397,10 +407,48 @@
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result {
-  padding-top: 6px;
-  gap: 6px;
+  padding-top: 4px;
+  gap: 4px;
 }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes { padding-block: 5px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 4px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 4px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary strong,
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 13px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes {
+  padding: 3px 6px;
+  font-size: 10px;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-code-list {
+  gap: 2px 8px;
+  padding-top: 4px;
+  font-size: 10px;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending {
+  padding: 4px 6px;
+  gap: 4px;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: 10px; }
+/* Desktop：嵌入页占满面板剩余高度，避免全屏时在固定 620px 之后留下大块空白。 */
+.dailyscreen-workbench .ds-page[data-ds-page='wencai'] .ds-page-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-carrier-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-carrier,
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-carrier webview {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
 .dailyscreen-workbench .ds-wencai-result-head {
   display: flex;
   flex-wrap: wrap;
