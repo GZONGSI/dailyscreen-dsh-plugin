@@ -337,6 +337,9 @@ class ContractConstantsTest(unittest.TestCase):
                 "deliveryNotFound": protocol.ERR_DELIVERY_NOT_FOUND,
                 "tokenMismatch": protocol.ERR_TOKEN_MISMATCH,
                 "contextUnavailable": protocol.ERR_CONTEXT_UNAVAILABLE,
+                "sessionNotOwned": protocol.ERR_SESSION_NOT_OWNED,
+                "claimConflict": protocol.ERR_CLAIM_CONFLICT,
+                "sessionAmbiguous": protocol.ERR_SESSION_AMBIGUOUS,
             },
         )
         for value in pairs.values():

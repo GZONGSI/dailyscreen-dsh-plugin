@@ -7,13 +7,16 @@ JSON（`domain.canonical_json`），投影时解析回 camelCase 结构；时间
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from typing import Any
 
 from ..domain import canonical_json
 
 _SESSION_COLUMNS = (
-    "session_id, title, linked_at, hold_state, hold_reason, held_at, released_at,"
+    "session_id, native_session_id, profile_key, host_label, claim_state,"
+    " native_hold_state, native_hold_at, native_hold_note, title, linked_at,"
+    " hold_state, hold_reason, held_at, released_at,"
     " parent_session_id, parent_input_id, run_id, provider, local"
 )
 _DELIVERY_COLUMNS = (
@@ -26,7 +29,7 @@ _INPUT_COLUMNS = (
 )
 _WRITE_COLUMNS = (
     "request_id, session_id, input_id, tool_call_id, object_kind, object_id,"
-    " objects_json, state, started_at, settled_at, settle_note"
+    " objects_json, state, started_at, settled_at, settle_note, connection_id"
 )
 _CONFLICT_COLUMNS = (
     "conflict_id, object_kind, object_id, agent_session_id, agent_write_request_id,"
@@ -54,11 +57,61 @@ def _count(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> in
     return int(row[0] if row is not None else 0)
 
 
+def _current_profile() -> str | None:
+    from ..request_context import current_context
+
+    return current_context().profile_key
+
+
+def _resolve(
+    conn: sqlite3.Connection,
+    session_id: str,
+    *,
+    create: bool = False,
+    linked_at: str = "",
+    title: str | None = None,
+    host_label: str | None = None,
+) -> str | None:
+    """把业务层传入的原生 ID 解析成内部键；已是内部键时原样返回。
+
+    Profile 从当前调用的请求上下文读取：同一段服务代码在两端调用时各自落到
+    自己的会话记录，不把 Profile 塞进业务载荷或回执身份。
+    """
+    raw = session_row_raw(conn, session_id)
+    if raw is not None:
+        owner = raw["profile_key"]
+        profile = _current_profile()
+        if owner is None or profile is None or owner == profile:
+            return session_id
+    return resolve_session(
+        conn,
+        session_id,
+        _current_profile(),
+        create=create,
+        linked_at=linked_at,
+        title=title,
+        host_label=host_label,
+    )
+
+
+def session_row_raw(conn: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
+    return _one(conn, f"SELECT {_SESSION_COLUMNS} FROM collab_sessions WHERE session_id = ?", (session_id,))
+
+
 # --- Session -----------------------------------------------------------
 
 
 def session_row(conn: sqlite3.Connection, session_id: str) -> sqlite3.Row | None:
-    return _one(conn, f"SELECT {_SESSION_COLUMNS} FROM collab_sessions WHERE session_id = ?", (session_id,))
+    key = _resolve(conn, session_id)
+    return None if key is None else session_row_raw(conn, key)
+
+
+def native_session_id(conn: sqlite3.Connection, session_id: str) -> str:
+    """内部会话键对应的宿主可见 ID；老记录没有独立列时就是内部键本身。"""
+    row = conn.execute(
+        "SELECT native_session_id FROM collab_sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return str(row[0]) if row is not None and row[0] else session_id
 
 
 def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -67,21 +120,134 @@ def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def ensure_session(
-    conn: sqlite3.Connection, session_id: str, *, linked_at: str, title: str | None = None
-) -> None:
-    """登记会话关联；已存在时只更新可展示标题，不改首次关联时间与挂起状态。"""
-    conn.execute(
-        "INSERT OR IGNORE INTO collab_sessions (session_id, title, linked_at, hold_state, local)"
-        " VALUES (?, ?, ?, 'none', 0)",
-        (session_id, title, linked_at),
-    )
-    if title is not None:
-        conn.execute("UPDATE collab_sessions SET title = ? WHERE session_id = ?", (title, session_id))
-
-
-def set_child_link(
+def resolve_session(
     conn: sqlite3.Connection,
+    native_id: str,
+    profile_key: str | None,
+    *,
+    create: bool = False,
+    linked_at: str = "",
+    title: str | None = None,
+    host_label: str | None = None,
+) -> str | None:
+    """把宿主看到的原生 Session ID 解析成 Core 内部键。
+
+    - 同一 Profile 同一原生 ID 复用一条记录；
+    - 旧包留下的无归属记录由第一个能核验它的 Profile 认领（原子 UPDATE）；
+    - 另一个 Profile 使用相同原生 ID 时创建独立内部键（带 Profile 后缀），
+      两个会话的交付、输入、写入与挂起各自隔离；
+    - `create=False` 时找不到就返回 None，由调用方按未关联处理。
+    """
+    if not isinstance(native_id, str) or native_id == "":
+        return None
+    if profile_key is None:
+        if session_row_raw(conn, native_id) is not None:
+            return native_id
+        if not create:
+            return None
+        conn.execute(
+            "INSERT INTO collab_sessions (session_id, native_session_id, claim_state, title,"
+            " linked_at, hold_state, local) VALUES (?, ?, 'unclaimed', ?, ?, 'none', 0)",
+            (native_id, native_id, title, linked_at),
+        )
+        return native_id
+    row = conn.execute(
+        "SELECT session_id FROM collab_sessions WHERE native_session_id = ? AND profile_key = ?",
+        (native_id, profile_key),
+    ).fetchone()
+    if row is not None:
+        return str(row["session_id"])
+    legacy = conn.execute(
+        "SELECT session_id FROM collab_sessions WHERE session_id = ? AND profile_key IS NULL",
+        (native_id,),
+    ).fetchone()
+    if legacy is not None:
+        # 旧记录先保留为无归属，等宿主核验后显式认领；不能由第一个写入者顺带占有。
+        return str(legacy["session_id"])
+    if not create:
+        return None
+    internal = native_id
+    if session_row_raw(conn, internal) is not None:
+        suffix = profile_key[-10:] if len(profile_key) >= 10 else profile_key
+        internal = f"{native_id}@{suffix}"
+        counter = 1
+        while session_row_raw(conn, internal) is not None:
+            internal = f"{native_id}@{suffix}-{counter}"
+            counter += 1
+    conn.execute(
+        "INSERT INTO collab_sessions (session_id, native_session_id, profile_key, host_label,"
+        " claim_state, title, linked_at, hold_state, local) VALUES (?, ?, ?, ?, 'owned', ?, ?, 'none', 0)",
+        (internal, native_id, profile_key, host_label, title, linked_at),
+    )
+    return internal
+
+
+def ensure_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    *,
+    linked_at: str,
+    title: str | None = None,
+    profile_key: str | None = None,
+    host_label: str | None = None,
+) -> str:
+    """登记会话关联；已存在时只更新可展示标题，不改首次关联时间与挂起状态。"""
+    key = resolve_session(
+        conn,
+        session_id,
+        profile_key if profile_key is not None else _current_profile(),
+        create=True,
+        linked_at=linked_at,
+        title=title,
+        host_label=host_label,
+    )
+    assert key is not None
+    if title is not None:
+        conn.execute("UPDATE collab_sessions SET title = ? WHERE session_id = ?", (title, key))
+    return key
+
+
+def claim_session(
+    conn: sqlite3.Connection, session_id: str, profile_key: str, host_label: str | None
+) -> bool:
+    """显式认领一条无归属旧会话；已被其他 Profile 认领时不覆盖。"""
+    row = session_row(conn, session_id)
+    if row is None or row["profile_key"] not in (None, profile_key):
+        return False
+    conn.execute(
+        "UPDATE collab_sessions SET profile_key = ?, host_label = ?, claim_state = 'owned'"
+        " WHERE session_id = ? AND (profile_key IS NULL OR profile_key = ?)",
+        (profile_key, host_label, session_id, profile_key),
+    )
+    return True
+
+
+def mark_ambiguous(conn: sqlite3.Connection, session_id: str, note: str, at: str) -> None:
+    conn.execute(
+        "UPDATE collab_sessions SET claim_state = 'ambiguous', native_hold_note = ?"
+        " WHERE session_id = ? AND claim_state <> 'owned'",
+        (note, session_id),
+    )
+
+
+def set_native_hold(
+    conn: sqlite3.Connection, session_id: str, state: str, *, at: str, note: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE collab_sessions SET native_hold_state = ?, native_hold_at = ?, native_hold_note = ?"
+        " WHERE session_id = ?",
+        (state, at, note, session_id),
+    )
+
+
+def set_session_title(conn: sqlite3.Connection, session_id: str, title: str) -> None:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return
+    conn.execute("UPDATE collab_sessions SET title = ? WHERE session_id = ?", (title, key))
+
+
+def set_child_link(    conn: sqlite3.Connection,
     session_id: str,
     *,
     parent_session_id: str,
@@ -91,30 +257,40 @@ def set_child_link(
     local: bool,
 ) -> None:
     """把子会话关联到父输入的范围；子会话本身仍由原生父子关系创建。"""
+    child = _resolve(conn, session_id)
+    parent = _resolve(conn, parent_session_id)
+    if child is None or parent is None:
+        return
     conn.execute(
         "UPDATE collab_sessions SET parent_session_id = ?, parent_input_id = ?,"
         " run_id = ?, provider = ?, local = ? WHERE session_id = ?",
-        (parent_session_id, parent_input_id, run_id, provider, 1 if local else 0, session_id),
+        (parent, parent_input_id, run_id, provider, 1 if local else 0, child),
     )
 
 
 def hold_session(conn: sqlite3.Connection, session_id: str, reason: str, at: str) -> None:
-    row = session_row(conn, session_id)
+    key = session_id if session_row_raw(conn, session_id) is not None else _resolve(conn, session_id)
+    if key is None:
+        return
+    row = session_row_raw(conn, key)
     if row is None:
         return
     held_at = row["held_at"] if row["hold_state"] == "held" and row["held_at"] else at
     conn.execute(
         "UPDATE collab_sessions SET hold_state = 'held', hold_reason = ?, held_at = ?,"
         " released_at = NULL WHERE session_id = ?",
-        (reason, held_at, session_id),
+        (reason, held_at, key),
     )
 
 
 def release_session(conn: sqlite3.Connection, session_id: str, at: str) -> None:
+    key = session_id if session_row_raw(conn, session_id) is not None else _resolve(conn, session_id)
+    if key is None:
+        return
     conn.execute(
         "UPDATE collab_sessions SET hold_state = 'released', released_at = ?"
         " WHERE session_id = ? AND hold_state = 'held'",
-        (at, session_id),
+        (at, key),
     )
 
 
@@ -127,15 +303,71 @@ def children(conn: sqlite3.Connection, session_id: str) -> list[str]:
     return [row["session_id"] for row in rows]
 
 
+def session_by_native(conn: sqlite3.Connection, native_id: str) -> sqlite3.Row | None:
+    """按宿主可见 ID 找记录（不区分 Profile）；只用于认领/诊断。"""
+    return _one(
+        conn,
+        f"SELECT {_SESSION_COLUMNS} FROM collab_sessions WHERE native_session_id = ?"
+        " ORDER BY linked_at ASC, session_id ASC LIMIT 1",
+        (native_id,),
+    )
+
+
+def foreign_session(
+    conn: sqlite3.Connection, native_id: str, profile_key: str | None
+) -> sqlite3.Row | None:
+    """另一端唯一拥有的同名会话；用于跨端发起挂起/继续，不授予本端写入。
+
+    同一 Profile 自己已有记录时由正常解析命中，不走这里；只有一条外部记录
+    且本端没有同名记录时才允许引用，避免同 ID 隔离后误操作另一端的会话。
+    """
+    if profile_key is None:
+        return None
+    own = conn.execute(
+        "SELECT 1 FROM collab_sessions WHERE native_session_id = ? AND profile_key = ?",
+        (native_id, profile_key),
+    ).fetchone()
+    if own is not None:
+        return None
+    rows = conn.execute(
+        f"SELECT {_SESSION_COLUMNS} FROM collab_sessions"
+        " WHERE native_session_id = ? AND profile_key IS NOT NULL AND profile_key <> ?",
+        (native_id, profile_key),
+    ).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
+def session_projection_any(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """按内部键投影（overview 诊断用）：不按当前 Profile 收窄。"""
+    row = session_row_raw(conn, session_id)
+    return None if row is None else _session(row, conn)
+
+
 def session_projection(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    row = session_row(conn, session_id)
+    row = session_row_raw(conn, session_id)
+    profile = _current_profile()
+    if row is not None and row["profile_key"] not in (None, profile):
+        row = None
+    if row is None:
+        row = session_row(conn, session_id)
     return None if row is None else _session(row, conn)
 
 
 def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
     session_id = row["session_id"]
+    native = row["native_session_id"] or session_id
+    parent_key = row["parent_session_id"]
     return {
-        "sessionId": session_id,
+        "sessionId": native,
+        "sessionKey": session_id,
+        "ownerProfileKey": row["profile_key"],
+        "ownerLabel": row["host_label"],
+        "claimState": row["claim_state"],
+        "nativeHold": {
+            "state": row["native_hold_state"],
+            "at": row["native_hold_at"],
+            "note": row["native_hold_note"],
+        },
         "title": row["title"],
         "linkedAt": row["linked_at"],
         "hold": {
@@ -144,14 +376,17 @@ def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
             "heldAt": row["held_at"],
             "releasedAt": row["released_at"],
         },
-        "parentSessionId": row["parent_session_id"],
+        "parentSessionId": (
+            native_session_id(conn, parent_key) if parent_key is not None else None
+        ),
+        "parentSessionKey": parent_key,
         **({"childDelegation": {
             "parentInputId": row["parent_input_id"],
             "runId": row["run_id"] or "",
             "provider": row["provider"] or "",
             "local": bool(row["local"]),
-        }} if row["parent_session_id"] is not None else {}),
-        "children": children(conn, session_id),
+        }} if parent_key is not None else {}),
+        "children": [native_session_id(conn, child) for child in children(conn, session_id)],
         "deliveryCount": _count(
             conn, "SELECT COUNT(*) FROM collab_deliveries WHERE session_id = ?", (session_id,)
         ),
@@ -195,6 +430,9 @@ def insert_delivery(
     draft_text: str,
     created_at: str,
 ) -> dict[str, Any]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        raise ValueError(f"会话尚未关联：{session_id}")
     conn.execute(
         "INSERT INTO collab_deliveries (delivery_id, request_id, session_id, scope_json,"
         " reference_json, label, token, draft_text, created_at, state)"
@@ -202,7 +440,7 @@ def insert_delivery(
         (
             delivery_id,
             request_id,
-            session_id,
+            key,
             canonical_json(scope),
             canonical_json(reference),
             label,
@@ -227,10 +465,13 @@ def mark_delivery_delegated(
 
 
 def deliveries_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return []
     rows = conn.execute(
         f"SELECT {_DELIVERY_COLUMNS} FROM collab_deliveries WHERE session_id = ?"
         " ORDER BY created_at DESC, delivery_id DESC",
-        (session_id,),
+        (key,),
     ).fetchall()
     return [_delivery(row) for row in rows]
 
@@ -239,6 +480,7 @@ def _delivery(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "deliveryId": row["delivery_id"],
         "sessionId": row["session_id"],
+        "sessionKey": row["session_id"],
         "scope": _loads(row["scope_json"]),
         "reference": _loads(row["reference_json"]),
         "label": row["label"],
@@ -257,11 +499,14 @@ def _delivery(row: sqlite3.Row) -> dict[str, Any]:
 def input_by_message(
     conn: sqlite3.Connection, session_id: str, native_message_id: str
 ) -> dict[str, Any] | None:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return None
     row = _one(
         conn,
         f"SELECT {_INPUT_COLUMNS} FROM collab_inputs"
         " WHERE session_id = ? AND native_message_id = ?",
-        (session_id, native_message_id),
+        (key, native_message_id),
     )
     return None if row is None else _input(row)
 
@@ -284,13 +529,16 @@ def insert_input(
     authorization: dict[str, Any],
     created_at: str,
 ) -> dict[str, Any]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        raise ValueError(f"会话尚未关联：{session_id}")
     conn.execute(
         "INSERT INTO collab_inputs (input_id, session_id, native_message_id, delivery_id,"
         " parent_input_id, scope_json, reference_json, authorization_json, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             input_id,
-            session_id,
+            key,
             native_message_id,
             delivery_id,
             parent_input_id,
@@ -306,10 +554,13 @@ def insert_input(
 
 
 def inputs_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return []
     rows = conn.execute(
         f"SELECT {_INPUT_COLUMNS} FROM collab_inputs WHERE session_id = ?"
         " ORDER BY created_at DESC, input_id DESC",
-        (session_id,),
+        (key,),
     ).fetchall()
     return [_input(row) for row in rows]
 
@@ -318,6 +569,7 @@ def _input(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "inputId": row["input_id"],
         "sessionId": row["session_id"],
+        "sessionKey": row["session_id"],
         "nativeMessageId": row["native_message_id"],
         "deliveryId": row["delivery_id"],
         "parentInputId": row["parent_input_id"],
@@ -345,20 +597,26 @@ def insert_write(
     tool_call_id: str | None,
     objects: list[dict[str, str]],
     started_at: str,
+    connection_id: str | None = None,
 ) -> dict[str, Any]:
     first = objects[0]
+    key = _resolve(conn, session_id)
+    if key is None:
+        raise ValueError(f"会话尚未关联：{session_id}")
     conn.execute(
         "INSERT INTO collab_writes (request_id, session_id, input_id, tool_call_id, object_kind,"
-        " object_id, objects_json, state, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'inflight', ?)",
+        " object_id, objects_json, state, started_at, connection_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'inflight', ?, ?)",
         (
             request_id,
-            session_id,
+            key,
             input_id,
             tool_call_id,
             first["kind"],
             first["id"],
             canonical_json(objects),
             started_at,
+            connection_id,
         ),
     )
     stored = write_row(conn, request_id)
@@ -384,10 +642,13 @@ def settle_write(
 
 
 def writes_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return []
     rows = conn.execute(
         f"SELECT {_WRITE_COLUMNS} FROM collab_writes WHERE session_id = ?"
         " ORDER BY started_at DESC, request_id DESC",
-        (session_id,),
+        (key,),
     ).fetchall()
     return [_write(row) for row in rows]
 
@@ -399,11 +660,14 @@ def inflight_writes(conn: sqlite3.Connection, session_id: str | None = None) -> 
             " ORDER BY started_at ASC, request_id ASC"
         ).fetchall()
     else:
+        key = _resolve(conn, session_id)
+        if key is None:
+            return []
         rows = conn.execute(
             f"SELECT {_WRITE_COLUMNS} FROM collab_writes"
             " WHERE state = 'inflight' AND session_id = ?"
             " ORDER BY started_at ASC, request_id ASC",
-            (session_id,),
+            (key,),
         ).fetchall()
     return [_write(row) for row in rows]
 
@@ -435,6 +699,7 @@ def _write(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "requestId": row["request_id"],
         "sessionId": row["session_id"],
+        "sessionKey": row["session_id"],
         "inputId": row["input_id"],
         "toolCallId": row["tool_call_id"],
         "objectKind": row["object_kind"],
@@ -443,6 +708,7 @@ def _write(row: sqlite3.Row) -> dict[str, Any]:
         "state": row["state"],
         "startedAt": row["started_at"],
         "settledAt": row["settled_at"],
+        "connectionId": row["connection_id"],
     }
 
 
@@ -664,20 +930,23 @@ def reference_row(conn: sqlite3.Connection, ref_id: str) -> dict[str, Any] | Non
     row = _one(
         conn, f"SELECT {_REFERENCE_COLUMNS} FROM collab_references WHERE ref_id = ?", (ref_id,)
     )
-    return None if row is None else _reference(row)
+    return None if row is None else _reference(row, conn)
 
 
 def reference_by_digest(
     conn: sqlite3.Connection, session_id: str, digest: str
 ) -> dict[str, Any] | None:
     """同一会话内同一内容摘要的引用；重复插入页面时返回同一条。"""
+    key = _resolve(conn, session_id)
+    if key is None:
+        return None
     row = _one(
         conn,
         f"SELECT {_REFERENCE_COLUMNS} FROM collab_references"
         " WHERE session_id = ? AND digest = ?",
-        (session_id, digest),
+        (key, digest),
     )
-    return None if row is None else _reference(row)
+    return None if row is None else _reference(row, conn)
 
 
 def insert_reference(
@@ -691,13 +960,16 @@ def insert_reference(
     digest: str,
     created_at: str,
 ) -> dict[str, Any]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        raise ValueError(f"会话尚未关联：{session_id}")
     conn.execute(
         "INSERT INTO collab_references (ref_id, session_id, object_kind, object_id,"
         " object_json, conditions_json, label, digest, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             ref_id,
-            session_id,
+            key,
             object["kind"],
             object["id"],
             canonical_json(object),
@@ -712,10 +984,12 @@ def insert_reference(
     return stored
 
 
-def _reference(row: sqlite3.Row) -> dict[str, Any]:
+def _reference(row: sqlite3.Row, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    key = row["session_id"]
     return {
         "refId": row["ref_id"],
-        "sessionId": row["session_id"],
+        "sessionId": native_session_id(conn, key) if conn is not None else key,
+        "sessionKey": key,
         "object": _loads(row["object_json"]),
         "conditions": _loads(row["conditions_json"]),
         "label": row["label"],
@@ -726,11 +1000,14 @@ def _reference(row: sqlite3.Row) -> dict[str, Any]:
 def binding_row(
     conn: sqlite3.Connection, session_id: str, native_message_id: str, ref_id: str
 ) -> sqlite3.Row | None:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return None
     row = _one(
         conn,
         f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings"
         " WHERE session_id = ? AND native_message_id = ? AND ref_id = ?",
-        (session_id, native_message_id, ref_id),
+        (key, native_message_id, ref_id),
     )
     return None if row is None else row
 
@@ -745,22 +1022,28 @@ def insert_binding(
     bound_at: str,
 ) -> None:
     """幂等插入绑定：同 (session, message, ref) 已存在时保留首次绑定时刻。"""
+    key = _resolve(conn, session_id)
+    if key is None:
+        return
     conn.execute(
         "INSERT OR IGNORE INTO collab_reference_bindings"
         " (binding_id, session_id, native_message_id, ref_id, bound_at)"
         " VALUES (?, ?, ?, ?, ?)",
-        (binding_id, session_id, native_message_id, ref_id, bound_at),
+        (binding_id, key, native_message_id, ref_id, bound_at),
     )
 
 
 def bindings_for_message(
     conn: sqlite3.Connection, session_id: str, native_message_id: str
 ) -> list[dict[str, Any]]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return []
     rows = conn.execute(
         f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings"
         " WHERE session_id = ? AND native_message_id = ?"
         " ORDER BY bound_at ASC, rowid ASC",
-        (session_id, native_message_id),
+        (key, native_message_id),
     ).fetchall()
     return _bindings(conn, rows)
 
@@ -779,10 +1062,13 @@ def bindings_for_reference(
 
 
 def bindings_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    key = _resolve(conn, session_id)
+    if key is None:
+        return []
     rows = conn.execute(
         f"SELECT {_BINDING_COLUMNS} FROM collab_reference_bindings WHERE session_id = ?"
         " ORDER BY bound_at ASC, rowid ASC",
-        (session_id,),
+        (key,),
     ).fetchall()
     return _bindings(conn, rows)
 
@@ -805,10 +1091,102 @@ def _bindings(
             {
                 "contextRef": ref_id,
                 "sessionId": row["session_id"],
+                "sessionKey": row["session_id"],
                 "nativeMessageId": row["native_message_id"],
                 "reference": reference,
                 "boundAt": row["bound_at"],
             }
         )
     return bindings
+
+
+# --- 宿主连接身份 -------------------------------------------------------
+
+
+def connection_row(conn: sqlite3.Connection, connection_id: str) -> sqlite3.Row | None:
+    return _one(
+        conn,
+        "SELECT connection_id, profile_key, host_label, token, state, opened_at,"
+        " last_seen_at, disconnected_at, settled_at, resume_count"
+        " FROM collab_connections WHERE connection_id = ?",
+        (connection_id,),
+    )
+
+
+def resume_connection(
+    conn: sqlite3.Connection, connection_id: str, token: str, profile_key: str | None, at: str
+) -> sqlite3.Row | None:
+    """宽限内按原凭据接回同一连接身份；跨 Profile 或凭据不符不接。"""
+    row = connection_row(conn, connection_id)
+    if row is None or row["token"] != token:
+        return None
+    if row["profile_key"] not in (None, profile_key):
+        return None
+    if row["state"] == "settled":
+        return None
+    conn.execute(
+        "UPDATE collab_connections SET state = 'active', disconnected_at = NULL,"
+        " last_seen_at = ?, resume_count = resume_count + 1 WHERE connection_id = ?",
+        (at, connection_id),
+    )
+    return connection_row(conn, connection_id)
+
+
+def open_connection(
+    conn: sqlite3.Connection,
+    *,
+    connection_id: str,
+    profile_key: str | None,
+    host_label: str | None,
+    token: str,
+    at: str,
+) -> sqlite3.Row:
+    conn.execute(
+        "INSERT INTO collab_connections (connection_id, profile_key, host_label, token, state,"
+        " opened_at, last_seen_at) VALUES (?, ?, ?, ?, 'active', ?, ?)"
+        " ON CONFLICT(connection_id) DO UPDATE SET profile_key = excluded.profile_key,"
+        " host_label = excluded.host_label, token = excluded.token, state = 'active',"
+        " opened_at = excluded.opened_at, last_seen_at = excluded.last_seen_at,"
+        " disconnected_at = NULL, settled_at = NULL",
+        (connection_id, profile_key, host_label, token, at, at),
+    )
+    row = connection_row(conn, connection_id)
+    assert row is not None
+    return row
+
+
+def disconnect_connection(conn: sqlite3.Connection, connection_id: str, at: str) -> None:
+    conn.execute(
+        "UPDATE collab_connections SET state = 'disconnected', disconnected_at = ?"
+        " WHERE connection_id = ? AND state = 'active'",
+        (at, connection_id),
+    )
+
+
+def expired_connections(
+    conn: sqlite3.Connection, *, before: str, profile_key: str | None = None
+) -> list[sqlite3.Row]:
+    """断线时间早于 `before` 且还没结算的连接；按 Profile 可选收窄。"""
+    query = (
+        "SELECT connection_id, profile_key, host_label, token, state, opened_at,"
+        " last_seen_at, disconnected_at, settled_at, resume_count"
+        " FROM collab_connections WHERE state = 'disconnected' AND disconnected_at <= ?"
+    )
+    params: tuple[object, ...] = (before,)
+    if profile_key is not None:
+        query += " AND profile_key = ?"
+        params += (profile_key,)
+    return conn.execute(query, params).fetchall()
+
+
+def mark_connection_settled(conn: sqlite3.Connection, connection_id: str, at: str) -> None:
+    conn.execute(
+        "UPDATE collab_connections SET state = 'settled', settled_at = ?"
+        " WHERE connection_id = ?",
+        (at, connection_id),
+    )
+
+
+def new_connection_token() -> str:
+    return secrets.token_hex(16)
 

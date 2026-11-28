@@ -1595,11 +1595,26 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                   {sessions.map((session) => {
                     const holdBusy = busy === `hold:${session.sessionId}` || busy === `resume:${session.sessionId}`
                     return (
-                      <li key={session.sessionId} className="ds-collab-session">
+                      <li key={session.sessionKey ?? session.sessionId} className="ds-collab-session">
                         <div style={row}>
                           <strong className="ds-collab-name">{session.title ?? session.sessionId}</strong>
+                          {session.claimState === 'ambiguous'
+                            ? <span style={badge('error')}>归属待确认</span>
+                            : null}
+                          {session.claimState === 'unclaimed'
+                            ? <span style={badge('warn')}>等待所属端认领</span>
+                            : null}
                           {session.hold.state === 'held' ? <span style={badge('warn')}>已挂起</span> : null}
                           {session.hold.state === 'released' ? <span style={badge('idle')}>已继续</span> : null}
+                          {session.nativeHold?.state === 'pending'
+                            ? <span style={badge('warn')}>原生挂起待所属端执行</span>
+                            : null}
+                          {session.nativeHold?.state === 'release-pending'
+                            ? <span style={badge('warn')}>原生继续待所属端执行</span>
+                            : null}
+                          {session.ownerLabel === undefined || session.ownerLabel === null
+                            ? null
+                            : <span style={badge('idle')}>所属端 {session.ownerLabel}</span>}
                           {session.inflightWrites > 0 ? <span style={badge('warn')}>在途写入 {session.inflightWrites}</span> : null}
                           {session.pendingConflicts > 0 ? <span style={badge('error')}>待裁决 {session.pendingConflicts}</span> : null}
                           <span style={{ flex: 1 }} />

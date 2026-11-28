@@ -29,6 +29,8 @@ import {
   type ObservationGroupsResponse,
   type ObservationStarResult,
   type ObservationView,
+  type PendingOperationView,
+  type PendingOperationsResponse,
   type ReceiptResponse,
   type RequestsResponse,
   type SecuritySearchResponse,
@@ -231,6 +233,36 @@ export async function fetchReceipt(requestId: string): Promise<ReceiptResponse |
   const response = await request(`/receipt?requestId=${encodeURIComponent(requestId)}`)
   if (response.status === 404) return null
   return readJson<ReceiptResponse>(response, '/receipt')
+}
+
+/** 本端待核对操作：重开页面或宿主后按原 requestId 找回。 */
+export async function fetchPendingOperations(): Promise<PendingOperationView[]> {
+  const body = await readJson<PendingOperationsResponse>(await request('/pending'), '/pending')
+  return body.items
+}
+
+/** 按原 requestId 重试一条待核对操作。 */
+export async function retryPendingOperation(requestId: string): Promise<ExecuteResponse> {
+  return readJson<ExecuteResponse>(
+    await request('/pending/retry', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId }),
+    }),
+    '/pending/retry',
+  )
+}
+
+/** 用户确认不再需要后清理待核对记录；已提交的事实不受影响。 */
+export async function dismissPendingOperation(requestId: string): Promise<void> {
+  await readJson<{ ok: true }>(
+    await request('/pending/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId }),
+    }),
+    '/pending/dismiss',
+  )
 }
 
 /** 上传一份来源原件，得到受理时用的暂存引用。 */

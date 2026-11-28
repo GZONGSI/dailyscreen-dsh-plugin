@@ -32,6 +32,7 @@ import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { MarketWorkspace } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
+import { PendingOperationsBanner } from './pending-operations.tsx'
 import {
   readSurfacePreference,
   saveSurfacePreference,
@@ -849,6 +850,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             </section>
           )}
         </header>
+
+        <PendingOperationsBanner />
 
         <WorkspacePage name="import" active={tab === 'import'}>
           <ImportWorkspace

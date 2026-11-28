@@ -84,6 +84,10 @@ export interface StatusPayload {
     hostPid: number
     dshHome: string | null
     dataDir: string | null
+    /** 本端 Profile 身份；跨端浏览位置与协作归属按它区分。 */
+    hostKey?: string
+    profileKey?: string
+    profileLabel?: string
   }
   python: {
     executable: string | null
@@ -127,6 +131,26 @@ export interface ReceiptResponse {
   ok: true
   receipt: Receipt
   result: JsonObject
+}
+
+/** 一条已发送但还没拿到明确结果的操作；重开后按原 requestId 核对。 */
+export interface PendingOperationView {
+  requestId: string
+  commandName: string
+  input: JsonObject
+  hostKey: string
+  label: string
+  createdAt: string
+  updatedAt: string
+  /** `committed` 表示已有回执；`accepted`/`publishing` 表示已受理；`unknown` 待核对。 */
+  status: string
+  /** Core 是否有这条请求的持久记录（回执或导入受理）。 */
+  known?: boolean
+}
+
+/** `GET /dailyscreen/api/pending` 响应。 */
+export interface PendingOperationsResponse {
+  items: PendingOperationView[]
 }
 
 /** 单来源上限（20 MiB）；与 Python 侧 `imports.models.MAX_SOURCE_BYTES` 一致。 */

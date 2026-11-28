@@ -223,6 +223,15 @@ def request_fingerprint(conn: sqlite3.Connection, request_id: str) -> str | None
     return None if row is None else row["fingerprint"]
 
 
+def run_for_request(conn: sqlite3.Connection, request_id: str) -> dict[str, Any] | None:
+    """按受理 requestId 找最近一轮监控；用于重开后确认已受理任务。"""
+    row = conn.execute(
+        "SELECT * FROM monitor_runs WHERE request_id = ? ORDER BY rowid DESC LIMIT 1",
+        (request_id,),
+    ).fetchone()
+    return None if row is None else _run_view(row)
+
+
 def start_run(
     conn: sqlite3.Connection,
     run_id: str,

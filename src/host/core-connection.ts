@@ -31,11 +31,20 @@ export class CoreConnectionError extends Error {
   }
 }
 
-/** 连接时由本端声明的信息；只用于 Core 诊断与连接记录。 */
+/** 连接时由本端声明的信息；只用于 Core 诊断、跨端隔离与连接恢复。 */
 export interface CoreClientIdentity {
   kind: 'web' | 'desktop' | 'test'
   pid: number
   version: string
+  /** 宿主的稳定 Profile 身份。 */
+  hostKey?: string
+  profileKey?: string
+  label?: string
+  /** Core 上一次握手发回的可恢复连接身份。 */
+  resume?: {
+    connectionId?: string
+    token?: string
+  }
 }
 
 /** 连接配置。 */
@@ -180,7 +189,15 @@ export class CoreConnection {
             token: endpoint.token,
             dataDir,
             ...(options.expectedInstanceId === undefined ? {} : { instanceId: options.expectedInstanceId }),
-            client: { kind: client.kind, pid: client.pid, version: client.version },
+            client: {
+              kind: client.kind,
+              pid: client.pid,
+              version: client.version,
+              ...(client.hostKey === undefined ? {} : { hostKey: client.hostKey }),
+              ...(client.profileKey === undefined ? {} : { profileKey: client.profileKey }),
+              ...(client.label === undefined ? {} : { label: client.label }),
+              ...(client.resume === undefined ? {} : { resume: client.resume }),
+            },
           })
         })
       })

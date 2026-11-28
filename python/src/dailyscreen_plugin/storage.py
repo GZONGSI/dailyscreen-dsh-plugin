@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 27
 
 _SCHEMA_V1 = (
     """
@@ -1049,6 +1049,103 @@ _DELETE_V23_SPURIOUS_GAP = """
 """
 
 
+#: schema 26：浏览位置按宿主 Profile 分别保存（工单 02）。
+#:
+#: 两个端共享业务事实，但各自的筛选、排序、浏览路径与当前位置必须互不覆盖。
+#: 旧表单行 `classification_view` / `observation_view` 继续保留：某个 Profile
+#: 第一次使用时从中复制初始位置（旧库的浏览状态就是两端首次位置），之后读写
+#: 各自的 `*_views` 行。没有宿主上下文的老客户端/stdio 入口仍使用旧单行。
+_SCHEMA_V26 = (
+    """
+    CREATE TABLE IF NOT EXISTS classification_views (
+      viewer_key          TEXT PRIMARY KEY,
+      filters_json        TEXT NOT NULL DEFAULT '{}',
+      search              TEXT NOT NULL DEFAULT '',
+      result              TEXT,
+      sort_json           TEXT NOT NULL DEFAULT '{}',
+      path_json           TEXT NOT NULL DEFAULT '[]',
+      cursor              INTEGER NOT NULL DEFAULT -1,
+      round_started_at    TEXT,
+      navigation_revision INTEGER NOT NULL DEFAULT 0,
+      updated_at          TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS observation_views (
+      viewer_key          TEXT PRIMARY KEY,
+      group_id            TEXT,
+      sort                TEXT NOT NULL DEFAULT 'joined',
+      current_security_id TEXT,
+      navigation_revision INTEGER NOT NULL DEFAULT 0,
+      updated_at          TEXT NOT NULL DEFAULT ''
+    )
+    """,
+)
+
+#: schema 27：协作的 Profile 归属、旧会话认领、原生挂起意图与连接身份。
+#:
+#: 协作记录原来只有原生 Session ID；两个 Profile 各自可能看到相同 ID 的会话。
+#: `native_session_id` 保留宿主可见 ID，`session_id` 是 Core 内部键（冲突时带
+#: Profile 后缀），子记录继续引用内部键。`profile_key` 为空表示旧包留下的未认领
+#: 记录：能通过宿主核验原生会话的 Profile 认领一次后转为 owned。
+#:
+#: `native_hold_state` 区分「Core 已挂起/业务写入已受约束」与「所属端是否已经
+#: 执行原生挂起」：任一端都可以发起挂起，只有会话所属端执行并回报实际结果。
+#: `collab_connections` 让每条宿主连接有可恢复身份；断线后按该连接结算在途写入。
+def _migrate_v27(conn: sqlite3.Connection, fresh: bool) -> None:
+    """协作 Profile 归属与连接身份；人工构造的旧库可能缺协作表，按实际表补。"""
+    if _table_exists(conn, "collab_sessions"):
+        for column, definition in (
+            ("native_session_id", "TEXT NOT NULL DEFAULT ''"),
+            ("profile_key", "TEXT"),
+            ("host_label", "TEXT"),
+            ("claim_state", "TEXT NOT NULL DEFAULT 'unclaimed'"),
+            ("native_hold_state", "TEXT NOT NULL DEFAULT 'none'"),
+            ("native_hold_at", "TEXT"),
+            ("native_hold_note", "TEXT"),
+        ):
+            _ensure_column(conn, "collab_sessions", column, definition)
+        conn.execute(
+            "UPDATE collab_sessions SET native_session_id = session_id"
+            " WHERE native_session_id = ''"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS collab_sessions_owner_native"
+            " ON collab_sessions (profile_key, native_session_id) WHERE profile_key IS NOT NULL"
+        )
+    if _table_exists(conn, "collab_writes"):
+        _ensure_column(conn, "collab_writes", "connection_id", "TEXT")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS collab_connections (
+          connection_id   TEXT PRIMARY KEY,
+          profile_key     TEXT,
+          host_label      TEXT,
+          token           TEXT NOT NULL,
+          state           TEXT NOT NULL,
+          opened_at       TEXT NOT NULL,
+          last_seen_at    TEXT NOT NULL,
+          disconnected_at TEXT,
+          settled_at      TEXT,
+          resume_count    INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS collab_connections_profile"
+        " ON collab_connections (profile_key, state)"
+    )
+
+
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, column: str, definition: str
+) -> None:
+    """只在列确实不存在时加列；其他迁移错误照常暴露。"""
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
@@ -1217,6 +1314,8 @@ _MIGRATIONS: dict[int, Migration] = {
     23: _migrate_v23,
     24: _migrate_v24,
     25: _migrate_v25,
+    26: _SCHEMA_V26,
+    27: _migrate_v27,
 }
 
 

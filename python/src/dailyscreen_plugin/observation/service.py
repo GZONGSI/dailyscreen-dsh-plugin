@@ -101,7 +101,9 @@ class ObservationService:
             "nextStep": "新建一个观察组，或在候选归类里把股票加入观察。" if not groups else "选择一个观察组查看成员。",
         }
 
-    def read_view(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def read_view(
+        self, payload: dict[str, Any] | None = None, *, viewer: str | None = None
+    ) -> dict[str, Any]:
         offset, limit = page_bounds(payload, STOCK_PAGE)
         allowed = scoped_security_ids(payload or {})
         with self._storage.transaction(read_only=True) as conn:
@@ -112,8 +114,28 @@ class ObservationService:
                     "sort": "joined", "currentSecurityId": None,
                 }
                 return self._view(conn, state, offset, limit, allowed=allowed)
-            state = store.view_state(conn)
+            state = self._view_state(conn, viewer)
             return self._view(conn, state, offset, limit)
+
+    def _view_state(
+        self, conn, viewer: str | None, *, persist: bool = False, stamp: str = ""
+    ) -> dict[str, Any]:
+        """读取宿主自己的观察位置；首次使用从旧库单行复制一份。
+
+        旧单行没有宿主键，作为各端第一次打开的初始位置；之后各端只写自己的
+        行，另一端改筛选/定位不会覆盖这里。
+        """
+        state = store.view_state(conn, viewer)
+        if state is None and viewer is not None:
+            state = store.view_state(conn) or {
+                "groupId": None,
+                "sort": "joined",
+                "currentSecurityId": None,
+                "navigationRevision": 0,
+            }
+            if persist:
+                store.save_view_state(conn, state, stamp, viewer)
+        return state
 
     def search(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         query = normalize_query((payload or {}).get("query"))
@@ -173,10 +195,12 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         expected = normalize_optional_revision(payload.get("expectedRevision"))
         with self._storage.transaction() as conn:
-            state = store.view_state(conn)
+            state = self._view_state(conn, viewer, persist=True, stamp=utc_stamp(now))
             if expected is not None and expected != state["navigationRevision"]:
                 raise stale("观察浏览位置已变化，请重新读取后再操作")
             if "groupId" in payload:
@@ -204,7 +228,7 @@ class ObservationService:
                 ):
                     state["currentSecurityId"] = None
             state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._position(state)
             result["nextStep"] = "已保存观察位置。"
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_UPDATE, result, now)
@@ -217,15 +241,17 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         security_id = normalize_id(payload.get("securityId"), "securityId")
         with self._storage.transaction() as conn:
             if not store.membership_ids(conn, security_id):
                 raise DomainError(protocol.ERR_NOT_FOUND, f"股票不在观察组中：{security_id}")
-            state = store.view_state(conn)
+            state = self._view_state(conn, viewer, persist=True, stamp=utc_stamp(now))
             state["currentSecurityId"] = security_id
             state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._position(state)
             result["focusedSecurityId"] = security_id
             result["nextStep"] = "已定位观察证券。"
@@ -293,6 +319,8 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         group_id = normalize_id(payload.get("groupId"), "groupId")
         expected = normalize_revision(payload.get("expectedRevision"))
@@ -311,7 +339,7 @@ class ObservationService:
                 request_id=request_id,
             )
             # 当前组被删时回到汇总视图；当前股票若已不在任何组，详情自然为空。
-            state = store.view_state(conn)
+            state = self._view_state(conn, viewer, persist=True, stamp=stamp)
             changed = False
             if state["groupId"] == group_id:
                 state["groupId"] = None
@@ -323,7 +351,7 @@ class ObservationService:
                 changed = True
             if changed:
                 state["navigationRevision"] += 1
-                store.save_view_state(conn, state, stamp)
+                store.save_view_state(conn, state, stamp, viewer)
             result = {
                 "requestId": request_id,
                 "deleted": group_id,

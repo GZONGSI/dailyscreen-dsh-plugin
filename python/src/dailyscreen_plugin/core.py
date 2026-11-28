@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,9 +36,11 @@ from .collaboration.service import (
     COMMAND_DELIVER as COLLAB_DELIVER,
     COMMAND_HOLD as COLLAB_HOLD,
     COMMAND_INPUT_BIND as COLLAB_INPUT_BIND,
+    COMMAND_NATIVE_HOLD_SETTLE as COLLAB_NATIVE_HOLD_SETTLE,
     COMMAND_REFERENCE_BIND as COLLAB_REFERENCE_BIND,
     COMMAND_REFERENCE_FIX as COLLAB_REFERENCE_FIX,
     COMMAND_RESUME as COLLAB_RESUME,
+    COMMAND_SESSION_CLAIM as COLLAB_SESSION_CLAIM,
     COMMAND_WRITE_BEGIN as COLLAB_WRITE_BEGIN,
     COMMAND_WRITE_SETTLE as COLLAB_WRITE_SETTLE,
     HUMAN_WRITE_COMMANDS as COLLAB_HUMAN_WRITE_COMMANDS,
@@ -49,6 +52,7 @@ from .collaboration.service import (
     CollaborationService,
 )
 from .domain import DomainError, request_fingerprint
+from .request_context import RequestContext, current_context, use_context
 from .imports.drafts import (
     COMMAND_APPLY as DRAFT_APPLY,
     COMMAND_HANDOFF as DRAFT_HANDOFF,
@@ -136,6 +140,7 @@ class CommandRequest:
     now: datetime
     fingerprint: str
     actor: ActorContext
+    context: RequestContext = RequestContext()
 
 
 @dataclass(frozen=True)
@@ -252,6 +257,8 @@ class Core:
         self.collaboration = CollaborationService(
             self.storage, clock=self._clock, run_command=self._run_command
         )
+        self._collab_stop = threading.Event()
+        self._collab_maintenance: threading.Thread | None = None
         # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
         # 无回执=未提交），已提交的领域事实不会被回滚。
         self.collaboration.reconcile_writes()
@@ -299,6 +306,12 @@ class Core:
             COLLAB_WRITE_SETTLE: CommandSpec(handler=self._command_collaboration_write_settle),
             COLLAB_HOLD: CommandSpec(handler=self._command_collaboration_hold),
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
+            COLLAB_NATIVE_HOLD_SETTLE: CommandSpec(
+                handler=self._command_collaboration_native_hold_settle
+            ),
+            COLLAB_SESSION_CLAIM: CommandSpec(
+                handler=self._command_collaboration_session_claim
+            ),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
             MONITOR_RUN: CommandSpec(
@@ -315,13 +328,48 @@ class Core:
         """核对持久业务状态后再启动后台写入线程。"""
         self.market.start()
         self.monitoring.start()
+        self._collab_maintenance = threading.Thread(
+            target=self._collab_maintenance_loop,
+            name="dailyscreen-core-collab-maintenance",
+            daemon=True,
+        )
+        self._collab_maintenance.start()
+
+    def _collab_maintenance_loop(self) -> None:
+        """宽限期结束后结算断线连接登记的在途写入。"""
+        while not self._collab_stop.wait(1.0):
+            try:
+                self.collaboration.settle_expired()
+            except Exception:
+                # 结算失败由下一次启动核对兜底，维护线程不能把 Core 拖垮。
+                pass
+
+    def open_host_connection(self, client: dict[str, Any]) -> dict[str, Any]:
+        return self.collaboration.open_connection(client)
+
+    def close_host_connection(self, connection_id: str) -> None:
+        self.collaboration.close_connection(connection_id)
+
+    def host_connection_token(self, connection_id: str) -> str | None:
+        return self.collaboration.connection_token(connection_id)
 
     # --- 读取 ---
 
-    def read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def read(
+        self, kind: str, payload: dict[str, Any] | None = None, context: object | None = None
+    ) -> dict[str, Any]:
+        """处理只读查询；宿主上下文只影响按 Profile 隔离的读取。"""
+        ctx = RequestContext.from_raw(context)
+        with use_context(ctx):
+            return self._read(kind, payload)
+
+    def _read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """处理只读查询；返回与 `protocol.READ_KINDS` 对应的业务投影。"""
+        ctx = current_context()
         if kind == "system.status":
             return self._status()
+        if kind == "request.status":
+            return self._request_status(payload)
         if kind == "import.batches":
             return self.imports.list_batches(payload)
         if kind == "import.batch":
@@ -331,7 +379,7 @@ class Core:
         if kind == "import.draft":
             return self.drafts.read()
         if kind == "candidate.queue":
-            return self.classification.read_queue(payload)
+            return self.classification.read_queue(payload, viewer=ctx.viewer)
         if kind == CANDIDATE_CLEANUP_POOL:
             return self.classification.read_cleanup_pool(payload)
         if kind == "candidate.detail":
@@ -339,7 +387,7 @@ class Core:
         if kind == "observation.groups":
             return self.observation.read_groups(payload)
         if kind == "observation.view":
-            return self.observation.read_view(payload)
+            return self.observation.read_view(payload, viewer=ctx.viewer)
         if kind == "security.search":
             return self.observation.search(payload)
         if kind == "note.list":
@@ -393,6 +441,46 @@ class Core:
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",
         )
 
+    def _request_status(self, payload: dict[str, Any] | None) -> dict[str, Any]:
+        """按 requestId 找回回执或已受理记录，供页面/宿主重开后核对。
+
+        只返回真实持久事实：没有回执时区分「导入已受理、正在逐来源发布」与
+        「Core 没有这条请求」；不把未知结果猜成成功或失败。
+        """
+        request_id = (payload or {}).get("requestId")
+        if not isinstance(request_id, str) or request_id.strip() == "":
+            raise CoreError(protocol.ERR_INVALID_REQUEST_ID, "requestId 必须是非空字符串")
+        request_id = request_id.strip()
+        receipt = self.storage.get_receipt(request_id)
+        if receipt is not None:
+            return {
+                "requestId": request_id,
+                "known": True,
+                "kind": "receipt",
+                "state": "committed",
+                "receipt": self._public_receipt(receipt),
+                "result": self._receipt_result(receipt),
+            }
+        imported = self.imports.request_state(request_id)
+        if imported is not None:
+            return {
+                "requestId": request_id,
+                "known": True,
+                "kind": "import",
+                "state": imported["state"],
+                **imported,
+            }
+        monitoring = self.monitoring.request_state(request_id)
+        if monitoring is not None:
+            return {
+                "requestId": request_id,
+                "known": True,
+                "kind": "monitoring",
+                "state": monitoring["state"],
+                **monitoring,
+            }
+        return {"requestId": request_id, "known": False, "kind": "none", "state": "unknown"}
+
     def _status(self) -> dict[str, Any]:
         return {
             "ready": True,
@@ -415,6 +503,19 @@ class Core:
         request_id: str,
         actor: object,
         command: dict[str, Any],
+        context: object | None = None,
+    ) -> dict[str, Any]:
+        """执行一条命令并落回执；同一个 requestId 只产生一条事实。"""
+        request_context = RequestContext.from_raw(context)
+        with use_context(request_context):
+            return self._execute(request_id, actor, command, request_context)
+
+    def _execute(
+        self,
+        request_id: str,
+        actor: object,
+        command: dict[str, Any],
+        request_context: RequestContext,
     ) -> dict[str, Any]:
         """执行一条命令并落回执；同一个 requestId 只产生一条事实。
 
@@ -476,7 +577,14 @@ class Core:
                     "conflict": conflict,
                 }
         return self._run_command(
-            request_id, actor_id, name, payload, now, digest=digest, actor=actor_context
+            request_id,
+            actor_id,
+            name,
+            payload,
+            now,
+            digest=digest,
+            actor=actor_context,
+            context=request_context,
         )
 
     def _run_command(
@@ -489,6 +597,7 @@ class Core:
         *,
         digest: str | None = None,
         actor: ActorContext | None = None,
+        context: RequestContext | None = None,
     ) -> dict[str, Any]:
         """执行命令并返回 execute 形状的结果；可被协作收尾在既有事务里重放。
 
@@ -512,6 +621,7 @@ class Core:
             now=now,
             fingerprint=digest,
             actor=actor if actor is not None else ActorContext(actor_id, "human", None, None, None),
+            context=context or RequestContext(),
         )
         result = spec.handler(request, payload)
         row = self.storage.get_receipt(request_id)
@@ -572,8 +682,19 @@ class Core:
         """
         monitoring_stopped = self.monitoring.close()
         market_stopped = self.market.close()
+        collab_stop = getattr(self, "_collab_stop", None)
+        if collab_stop is not None:
+            collab_stop.set()
+        maintenance = getattr(self, "_collab_maintenance", None)
+        if maintenance is not None and maintenance.is_alive():
+            maintenance.join(timeout=2.0)
+            if maintenance.is_alive():
+                return False
         if not monitoring_stopped or not market_stopped:
             return False
+        collaboration = getattr(self, "collaboration", None)
+        if collaboration is not None:
+            collaboration.close()
         self.storage.close()
         return True
 
@@ -800,6 +921,7 @@ class Core:
             request.fingerprint,
             payload,
             request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_candidate_navigate(
@@ -807,7 +929,12 @@ class Core:
     ) -> dict[str, Any]:
         """沿本轮浏览路径前进或回看；迟到的命令按当前真实位置回报。"""
         return self.classification.navigate(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_candidate_view(
@@ -815,7 +942,12 @@ class Core:
     ) -> dict[str, Any]:
         """手动打开一只候选（列表点选、跨工作区跳转）。"""
         return self.classification.view(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_candidate_filter(
@@ -823,7 +955,12 @@ class Core:
     ) -> dict[str, Any]:
         """应用筛选、搜索、结果范围与排序。"""
         return self.classification.filter_view(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_candidate_cleanup(
@@ -836,6 +973,7 @@ class Core:
             request.fingerprint,
             payload,
             request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_candidate_restart(
@@ -843,7 +981,12 @@ class Core:
     ) -> dict[str, Any]:
         """结束本轮并重新从当前筛选落位。"""
         return self.classification.restart(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_observation_group_create(
@@ -864,7 +1007,12 @@ class Core:
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         return self.observation.delete_group(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_observation_membership_save(
@@ -911,14 +1059,24 @@ class Core:
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         return self.observation.update_view(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_observation_focus(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         return self.observation.focus(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id,
+            request.actor_id,
+            request.fingerprint,
+            payload,
+            request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_observation_star_set(
@@ -1055,6 +1213,22 @@ class Core:
     ) -> dict[str, Any]:
         """显式继续：解除领域挂起。"""
         return self.collaboration.resume(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_native_hold_settle(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """所属端回报原生挂起/继续的实际结果。"""
+        return self.collaboration.settle_native_hold(
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+        )
+
+    def _command_collaboration_session_claim(
+        self, request: CommandRequest, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """由能核验原生会话的 Profile 认领旧包留下的记录。"""
+        return self.collaboration.claim_session(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
 

@@ -284,6 +284,15 @@ export interface SessionHold {
   releasedAt: string | null
 }
 
+/** 原生挂起意图：Core 先约束业务写入，会话所属端执行后回报。 */
+export type NativeHoldState = 'none' | 'pending' | 'applied' | 'release-pending'
+
+export interface CollaborationNativeHold {
+  state: NativeHoldState
+  at: string | null
+  note: string | null
+}
+
 /** 已关联会话的工作台投影。 */
 export interface CollaborationSession {
   childDelegation?: {
@@ -293,6 +302,13 @@ export interface CollaborationSession {
     local: boolean
   }
   sessionId: string
+  /** Core 内部键；同一原生 ID 在两个 Profile 各自隔离时用于诊断。 */
+  sessionKey?: string
+  /** 所属 Profile；旧包记录认领前为 null。 */
+  ownerProfileKey?: string | null
+  ownerLabel?: string | null
+  claimState?: 'unclaimed' | 'owned' | 'ambiguous'
+  nativeHold?: CollaborationNativeHold
   title: string | null
   linkedAt: string
   hold: SessionHold
@@ -796,6 +812,12 @@ export const COLLABORATION_ERRORS = {
   agentStillWriting: 'agent-still-writing',
   deliveryNotFound: 'delivery-not-found',
   tokenMismatch: 'token-mismatch',
+  /** 会话归另一个 Profile 所有：本端不能替它执行原生操作。 */
+  sessionNotOwned: 'session-not-owned',
+  /** 旧会话已被另一个 Profile 认领。 */
+  claimConflict: 'claim-conflict',
+  /** 旧会话归属歧义：暂停原生写入，等待用户确认。 */
+  sessionAmbiguous: 'session-ambiguous',
   /** 入队后只读引用绑定失败/引用不属本条消息：读取工具返回它，原生会话继续。 */
   contextUnavailable: 'context-unavailable',
 } as const

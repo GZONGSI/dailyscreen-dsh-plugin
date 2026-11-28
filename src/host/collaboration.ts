@@ -93,7 +93,7 @@ import {
   type OutcomeStamp,
   type OutcomeValidationResult,
 } from '../contracts/outcome.ts'
-import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject, type Receipt } from '../contracts/protocol.ts'
+import { isRecord, type Actor, type Command, type ExecuteResult, type HostIdentity, type JsonObject, type Receipt } from '../contracts/protocol.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
 import { extractOutcomeText, renderOutcomeFile } from './outcome-files.ts'
 import {
@@ -368,6 +368,8 @@ function marketReadKey(
 
 export interface CollaborationAdapterOptions {
   core: CollaborationCore
+  /** 本端 Profile 身份；决定会话归属、旧会话认领与原生挂起由谁执行。 */
+  identity?: HostIdentity
   /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
   pluginRoot: string
   log?: (line: string) => void
@@ -593,6 +595,7 @@ function readFixReferenceRequest(body: unknown): FixReferenceRequest {
 export class CollaborationAdapter implements CollaborationToolHost {
   readonly #core: CollaborationCore
   readonly #options: CollaborationAdapterOptions
+  readonly #identity: HostIdentity
   readonly #hold: HoldController
   readonly #links = new Map<string, LinkState>()
   readonly #agents = new Map<string, CollaborationAgent>()
@@ -632,6 +635,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
   constructor(options: CollaborationAdapterOptions) {
     this.#core = options.core
     this.#options = options
+    this.#identity = options.identity ?? {
+      hostKey: 'profile-default',
+      profileKey: 'profile-default',
+      label: 'default',
+    }
     this.#outcomeWriterOverride = options.outcome?.writer ?? null
     this.#hold = new HoldController({
       log: (line) => this.#log(line),
@@ -837,6 +845,21 @@ export class CollaborationAdapter implements CollaborationToolHost {
       seen.add(sessionId)
       items.push(this.#targetSession(sessionId, null))
     }
+    // 旧包记录：只有本端确实能从原生会话目录看到它，才由本 Profile 认领。
+    try {
+      const raw = await this.#core.read('collaboration.overview')
+      const native = new Set(items.map((item) => item.sessionId))
+      for (const entry of asArray(raw.sessions)) {
+        const session = asRecord(entry)
+        if (session === null) continue
+        const sessionId = asString(session.sessionId)
+        if (sessionId === null || !native.has(sessionId)) continue
+        if (session.ownerProfileKey !== null) continue
+        await this.#claimSession(sessionId)
+      }
+    } catch (error) {
+      this.#log(`核对旧会话归属失败：${messageOf(error)}`)
+    }
     return reason === undefined ? { items } : { items, reason }
   }
 
@@ -948,8 +971,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
       parentSessionId: session.parentSessionId,
       hold: 'held',
     })
+    if (!this.#owns(session)) {
+      return {
+        session,
+        native: {
+          held: false,
+          reason: `业务写入已立即挂起；原生暂停由所属端 ${session.ownerLabel ?? '另一个 Profile'} 执行。`,
+        },
+      }
+    }
     this.#hold.markHeld(request.sessionId)
     const native = await this.#attachNative(request.sessionId)
+    await this.#settleNativeIntent(request.sessionId, native.held, native.reason)
     return { session, native }
   }
 
@@ -965,7 +998,44 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的继续结果缺少 session')
     const link = this.#links.get(sessionId)
     if (link !== undefined) link.hold = 'released'
-    return { session, native: await this.#resumeNative(sessionId) }
+    if (!this.#owns(session)) {
+      return {
+        session,
+        native: {
+          held: false,
+          reason: `业务写入已恢复；原生占位由所属端 ${session.ownerLabel ?? '另一个 Profile'} 结束。`,
+        },
+      }
+    }
+    const native = await this.#resumeNative(sessionId)
+    await this.#settleNativeIntent(sessionId, native.held, native.reason)
+    return { session, native }
+  }
+
+  /** 本端是否持有该会话的原生执行权（旧记录认领前按可执行处理）。 */
+  #owns(session: CollaborationSession): boolean {
+    const owner = session.ownerProfileKey
+    return owner === undefined || owner === null || owner === this.#identity.profileKey
+  }
+
+  /** 所属端执行原生挂起/继续后回报实际结果，避免另一端一直显示待执行。 */
+  async #settleNativeIntent(sessionId: string, applied: boolean, note?: string): Promise<void> {
+    try {
+      await this.#core.execute({
+        requestId: randomUUID(),
+        actor: WEB_ACTOR,
+        command: {
+          name: 'collaboration.native-hold.settle',
+          input: {
+            sessionId,
+            applied,
+            ...(note === undefined ? {} : { note: note.slice(0, 200) }),
+          },
+        },
+      })
+    } catch (error) {
+      this.#log(`回报原生挂起结果失败（session=${sessionId}）：${messageOf(error)}`)
+    }
   }
 
   /**
@@ -2937,6 +3007,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async #applyConflictSessions(sessions: CollaborationSession[]): Promise<Record<string, NativeHoldOutcome>> {
     const outcomes: Record<string, NativeHoldOutcome> = {}
     await Promise.all(sessions.map(async (session) => {
+      if (!this.#owns(session)) {
+        outcomes[session.sessionId] = {
+          held: false,
+          reason: `挂起意图已保存；原生占位由所属端 ${session.ownerLabel ?? '另一个 Profile'} 执行。`,
+        }
+        return
+      }
       const link = this.#links.get(session.sessionId)
       this.#links.set(session.sessionId, {
         linkedAt: link?.linkedAt ?? this.#now(),
@@ -3053,6 +3130,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
   #reconcile(overview: CollaborationOverview): void {
     for (const session of overview.sessions) {
       if (typeof session.sessionId !== 'string') continue
+      if (!this.#owns(session)) {
+        // 另一端拥有的会话不进入本端原生关联；它仍会出现在 Core 的冲突里。
+        this.#links.delete(session.sessionId)
+        this.#hold.release(session.sessionId)
+        continue
+      }
+      if (session.ownerProfileKey === null && this.#agents.has(session.sessionId)) {
+        void this.#claimSession(session.sessionId).catch((error: unknown) =>
+          this.#log(`认领旧会话失败（session=${session.sessionId}）：${messageOf(error)}`),
+        )
+      }
       this.#links.set(session.sessionId, {
         linkedAt: session.linkedAt,
         parentSessionId: session.parentSessionId,
@@ -3063,6 +3151,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
           parentSessionId: session.parentSessionId,
           ...session.childDelegation,
         })
+      }
+      const nativeHold = session.nativeHold?.state
+      if (nativeHold === 'pending' && session.hold.state === 'held') {
+        void this.#applyPendingNativeHold(session.sessionId).catch((error: unknown) =>
+          this.#log(`执行待处理原生挂起失败（session=${session.sessionId}）：${messageOf(error)}`),
+        )
+      } else if (nativeHold === 'release-pending' && session.hold.state !== 'held') {
+        void this.#applyPendingNativeRelease(session.sessionId).catch((error: unknown) =>
+          this.#log(`结束原生占位失败（session=${session.sessionId}）：${messageOf(error)}`),
+        )
       }
     }
     for (const [sessionId, agent] of this.#agents) {
@@ -3078,6 +3176,29 @@ export class CollaborationAdapter implements CollaborationToolHost {
         this.#hold.release(sessionId)
       }
     }
+  }
+
+  /** 旧包记录首次由能核验它的 Profile 认领；失败只影响归属，不拦业务。 */
+  async #claimSession(sessionId: string): Promise<void> {
+    await this.#core.execute({
+      requestId: randomUUID(),
+      actor: WEB_ACTOR,
+      command: {
+        name: 'collaboration.session.claim',
+        input: { sessionId, evidence: { nativeVisible: true } },
+      },
+    })
+  }
+
+  async #applyPendingNativeHold(sessionId: string): Promise<void> {
+    this.#hold.markHeld(sessionId)
+    const native = await this.#attachNative(sessionId)
+    await this.#settleNativeIntent(sessionId, native.held, native.reason)
+  }
+
+  async #applyPendingNativeRelease(sessionId: string): Promise<void> {
+    const native = await this.#resumeNative(sessionId)
+    await this.#settleNativeIntent(sessionId, native.held, native.reason)
   }
 
   /** 同一宿主 Skills 服务的两处读取（属性可能抛错）；失败由调用方降级。 */

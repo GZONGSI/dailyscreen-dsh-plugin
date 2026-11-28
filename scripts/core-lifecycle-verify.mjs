@@ -1,10 +1,11 @@
 /**
- * 工单 01：两个隔离 Web 宿主共用同一数据目录的 Core 生命周期核对。
+ * 工单 01/02：两个隔离 Web 宿主共用同一数据目录的 Core 生命周期与跨端业务核对。
  *
  * 用真实 DSH Web 宿主（两个独立 DSH Home/Profile，指向同一个 `DAILYSCREEN_DATA_DIR`）
- * 核对：并发首启只有一个 Core、跨端写入与回执、任一端正常退出/强杀/停用后另一端
- * 继续使用原实例、宿主重启接回同一实例、陈旧记录替换、Core 崩溃后的双端有界恢复、
- * 独立数据目录隔离，以及最后一端离开后的空闲收尾。
+ * 核对：并发首启只有一个 Core、跨端写入与回执、跨批导入与两端独立浏览位置、
+ * 待核对操作恢复、协作 Profile 归属/挂起意图与同 ID 隔离、任一端正常退出/强杀/
+ * 停用后另一端继续使用原实例、宿主重启接回同一实例、陈旧记录替换、Core 崩溃后的
+ * 双端有界恢复、独立数据目录隔离，以及最后一端离开后的空闲收尾。
  *
  * 日用 `~/.dsh`、日用 Web 与桌面实例一律不读写。只操作 `.local/dev-rework/` 下的
  * 隔离 Home、Profile、数据目录与解释器；只按本次记录的 PID 结束进程。
@@ -12,7 +13,7 @@
  * 用法：node scripts/core-lifecycle-verify.mjs verify
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -256,6 +257,49 @@ async function readReceipt(host, requestId, expectedEcho, label) {
   return body
 }
 
+/** 两步同源调用：先上传暂存，再在指定宿主提交业务命令。 */
+async function runCommand(host, requestId, name, input, label = name) {
+  const response = await host.api(EXECUTE, {
+    method: 'POST',
+    body: JSON.stringify({ requestId, command: { name, input } }),
+  })
+  assert(
+    response.status === 200 && response.body?.ok === true,
+    `${label}：${host.node.label} 执行 ${name} 成功（HTTP ${response.status} / ${JSON.stringify(response.body?.error ?? '').slice(0, 200)}）`,
+  )
+  return response.body
+}
+
+async function stageFile(host, filePath, name, kind = 'csv') {
+  const bytes = readFileSync(filePath)
+  const response = await fetch(
+    `${host.originUrl}/dailyscreen/api/staging?name=${encodeURIComponent(name)}&kind=${kind}`,
+    {
+      method: 'POST',
+      headers: { cookie: host.cookie, 'content-type': 'application/octet-stream' },
+      body: bytes,
+      signal: AbortSignal.timeout(20_000),
+    },
+  )
+  const body = await response.json().catch(() => null)
+  assert(response.status === 200 && typeof body?.stagingId === 'string', `上传 ${name} 取得暂存引用（HTTP ${response.status}）`)
+  return body
+}
+
+/** 与 Host 相同的 Profile 身份算法：待核对文件落在本轮隔离数据目录。 */
+function hostKeyOf(node) {
+  const profileDir = path.join(node.home, 'profiles', node.profile)
+  return `profile-${createHash('sha256').update(profileDir).digest('hex').slice(0, 24)}`
+}
+
+function writePendingRecord(node, record, hostKey = hostKeyOf(node)) {
+  const directory = path.join(baseDataDir, 'pending', hostKey)
+  mkdirSync(directory, { recursive: true })
+  const file = path.join(directory, `${createHash('sha256').update(record.requestId).digest('hex').slice(0, 32)}.json`)
+  writeFileSync(file, JSON.stringify(record), 'utf8')
+  return file
+}
+
 function endpointRecord(dataDir = baseDataDir) {
   try {
     return JSON.parse(readFileSync(path.join(dataDir, 'core-endpoint.json'), 'utf8'))
@@ -321,6 +365,7 @@ async function main() {
   let hostA = null
   let hostB = null
   let shared = null
+  let pendingAfterRestart = null
 
   await scenario('并发首启：两个隔离 Home 指向同一数据目录，只有一个 Core', async () => {
     const first = spawnHost(nodes.A)
@@ -354,17 +399,170 @@ async function main() {
   })
 
   await scenario('跨端业务：一端写入，另一端读回同一回执', async () => {
-    await execute(hostA, 'core-verify-a-1', 'A 端写入', '跨端业务')
-    await readReceipt(hostB, 'core-verify-a-1', 'A 端写入', '跨端业务')
-    await execute(hostB, 'core-verify-b-1', 'B 端写入', '跨端业务')
-    await readReceipt(hostA, 'core-verify-b-1', 'B 端写入', '跨端业务')
+    const run = randomUUID().slice(0, 8)
+    const requestA = `core-verify-a-${run}`
+    const requestB = `core-verify-b-${run}`
+    await execute(hostA, requestA, 'A 端写入', '跨端业务')
+    await readReceipt(hostB, requestA, 'A 端写入', '跨端业务')
+    await execute(hostB, requestB, 'B 端写入', '跨端业务')
+    await readReceipt(hostA, requestB, 'B 端写入', '跨端业务')
     observations.requests.push(
-      { requestId: 'core-verify-a-1', echo: 'A 端写入', writtenBy: 'A', readBy: 'B' },
-      { requestId: 'core-verify-b-1', echo: 'B 端写入', writtenBy: 'B', readBy: 'A' },
+      { requestId: requestA, echo: 'A 端写入', writtenBy: 'A', readBy: 'B' },
+      { requestId: requestB, echo: 'B 端写入', writtenBy: 'B', readBy: 'A' },
+    )
+  })
+
+  await scenario('跨端业务事实、各自浏览位置与待核对操作', async () => {
+    const run = randomUUID().slice(0, 8)
+    const sample = path.join(root, 'resources', 'samples', 'csv', 'watchlist-utf8.csv')
+    const secondSample = path.join(root, 'resources', 'samples', 'csv', 'pool-gbk-semicolon.csv')
+    const staging = await stageFile(hostA, sample, `core02-watchlist-${run}.csv`)
+    const stagingSecond = await stageFile(hostA, secondSample, `core02-pool-${run}.csv`)
+    const importRequest = `core02-import-${run}`
+    const submitted = await runCommand(
+      hostA,
+      importRequest,
+      'import.submit',
+      {
+        sources: [
+          { kind: 'csv', name: `core02-watchlist-${run}.csv`, stagingId: staging.stagingId },
+          { kind: 'csv', name: `core02-pool-${run}.csv`, stagingId: stagingSecond.stagingId },
+        ],
+      },
+      '跨端导入',
+    )
+    assert(submitted.status === 'committed', `跨批导入已提交（${submitted.status}）`)
+
+    // 另一端读到同一份跨批批次与候选事实。
+    const batchesB = await hostB.api('/dailyscreen/api/import/batches?limit=5')
+    const batchRows = Array.isArray(batchesB.body?.batches) ? batchesB.body.batches : []
+    assert(
+      batchesB.status === 200 && batchRows.filter((row) => row?.requestId === importRequest).length === 2,
+      `B 端读到 A 端提交的两个导入批次（${batchRows.length} 条）`,
+    )
+    const candidatesB = await hostB.api('/dailyscreen/api/candidates?limit=50')
+    assert(
+      candidatesB.status === 200 && Array.isArray(candidatesB.body?.items) && candidatesB.body.items.length >= 4,
+      `B 端读到共享候选（${candidatesB.body?.items?.length ?? 0} 只）`,
+    )
+
+    // 两端分别筛选：条件与当前位置互不覆盖。
+    await runCommand(hostA, `core02-filter-a-${run}`, 'candidate.filter', {
+      filters: { scopes: ['unprocessed'] },
+      sort: { column: 'name', direction: 'desc' },
+    }, 'A 端筛选')
+    await runCommand(hostB, `core02-filter-b-${run}`, 'candidate.filter', {
+      filters: { scopes: ['unprocessed'] },
+      sort: { column: 'code', direction: 'asc' },
+    }, 'B 端筛选')
+    const viewA = await hostA.api('/dailyscreen/api/candidates?limit=1')
+    const viewB = await hostB.api('/dailyscreen/api/candidates?limit=1')
+    assert(
+      viewA.body?.sort?.column === 'name' && viewB.body?.sort?.column === 'code',
+      `两端保留各自排序（A=${viewA.body?.sort?.column} / B=${viewB.body?.sort?.column}）`,
+    )
+
+    // 应答丢失的写操作在宿主重开后按原 requestId 找回并重试。
+    const statusA = await statusOf(hostA)
+    const pendingRequest = `core02-pending-${run}`
+    writePendingRecord(nodes.A, {
+      requestId: pendingRequest,
+      commandName: 'candidate.filter',
+      input: { filters: { scopes: ['unprocessed'] }, sort: { column: 'queue', direction: 'asc' } },
+      hostKey: statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A),
+      label: nodes.A.label,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }, statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A))
+    const pending = await hostA.api('/dailyscreen/api/pending')
+    assert(
+      pending.status === 200 && pending.body?.items?.some((item) => item.requestId === pendingRequest),
+      '重开后待核对列表按原 requestId 找到未确认操作',
+    )
+    const retried = await hostA.api('/dailyscreen/api/pending/retry', {
+      method: 'POST',
+      body: JSON.stringify({ requestId: pendingRequest }),
+    })
+    assert(retried.status === 200 && retried.body?.status === 'committed', `按原 requestId 重试读回提交结果（HTTP ${retried.status}）`)
+    const pendingAfter = await hostA.api('/dailyscreen/api/pending')
+    assert(
+      !pendingAfter.body?.items?.some((item) => item.requestId === pendingRequest),
+      '拿到明确结果后待核对记录已清理',
+    )
+  })
+
+  await scenario('跨端原生协作：Profile 归属、挂起意图与同 ID 隔离', async () => {
+    const run = randomUUID().slice(0, 8)
+    const scope = {
+      kind: 'securities',
+      label: '跨端协作',
+      securities: [{ securityId: '000001.SZ', code: '000001', name: '平安银行' }],
+      filters: null,
+      groupId: null,
+    }
+    const reference = {
+      source: 'candidate-list',
+      applied: null,
+      securityCount: 1,
+      securities: scope.securities,
+    }
+    const deliver = (host, requestId) => runCommand(host, requestId, 'collaboration.deliver', {
+      sessionId: `core02-native-${run}`,
+      scope,
+      reference,
+      label: '跨端协作',
+    }, '协作交付')
+    // 所属端 A 先建立会话；B 尚未投递，跨端挂起应命中 A 的记录。
+    const a = await deliver(hostA, `core02-deliver-a-${run}`)
+    const hold = await runCommand(hostB, `core02-hold-b-${run}`, 'collaboration.hold', {
+      sessionId: `core02-native-${run}`,
+      reason: '跨端验收挂起',
+    }, '跨端挂起')
+    assert(hold.result?.session?.hold?.state === 'held', 'Core 立即记录挂起状态')
+    assert(hold.result?.session?.nativeHold?.state === 'pending', '原生挂起意图等待所属端执行')
+    assert(hold.result?.session?.ownerProfileKey === a.result?.session?.ownerProfileKey, '跨端挂起命中所属端会话')
+    assert(hold.result?.native === undefined || hold.result?.native?.held !== true, '非所属端不声称已完成原生挂起')
+    const overviewA = await hostA.api('/dailyscreen/api/collaboration/overview')
+    const sessionA = (overviewA.body?.sessions ?? []).find((row) => row?.sessionId === `core02-native-${run}`)
+    assert(sessionA !== undefined, '所属端读到同一会话')
+    assert(
+      sessionA?.hold?.state === 'held' && sessionA?.nativeHold?.state === 'pending',
+      `所属端看到待执行的原生挂起意图（${sessionA?.nativeHold?.state}）`,
+    )
+
+    // 显式继续后恢复业务写入；原生释放同样由所属端执行。
+    const resumed = await runCommand(hostB, `core02-resume-b-${run}`, 'collaboration.resume', {
+      sessionId: `core02-native-${run}`,
+    }, '跨端继续')
+    assert(resumed.result?.session?.hold?.state === 'released', '显式继续解除业务挂起')
+    assert(
+      resumed.result?.session?.nativeHold?.state === 'release-pending',
+      '原生继续仍等待所属端执行',
+    )
+
+    // 同一原生会话 ID 在另一个 Profile 投递时建立独立记录，不与所属端混用。
+    const b = await deliver(hostB, `core02-deliver-b-${run}`)
+    assert(a.result?.session?.sessionKey !== b.result?.session?.sessionKey, '同一原生会话 ID 在两个 Profile 各有一条记录')
+    assert(
+      a.result?.session?.ownerProfileKey !== b.result?.session?.ownerProfileKey,
+      `两端各自的所属 Profile 不同（${a.result?.session?.ownerProfileKey} / ${b.result?.session?.ownerProfileKey}）`,
     )
   })
 
   await scenario('首端进程结束（SIGTERM）：另一端继续使用原实例', async () => {
+    // 提交结果未知的写操作：记录落在 A 的宿主目录，A 重开后仍可按原 requestId 找回。
+    const run = randomUUID().slice(0, 8)
+    const statusA = await statusOf(hostA)
+    pendingAfterRestart = `core02-restart-pending-${run}`
+    writePendingRecord(nodes.A, {
+      requestId: pendingAfterRestart,
+      commandName: 'candidate.filter',
+      input: { filters: { scopes: ['unprocessed'] }, sort: { column: 'name', direction: 'desc' } },
+      hostKey: statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A),
+      label: nodes.A.label,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }, statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A))
     await stopHost(hostA)
     const record = endpointRecord()
     assert(record !== null && record.pid === shared.pid, '一端退出后连接记录仍在、PID 不变')
@@ -375,11 +573,28 @@ async function main() {
     await readReceipt(hostB, 'core-verify-after-a-exit', 'A 退出后 B 继续写', '首端进程结束')
   })
 
-  await scenario('首端在空闲等待内重启：接回同一实例', async () => {
+  await scenario('首端在空闲等待内重启：接回同一实例与待核对操作', async () => {
     hostA = await spawnHost(nodes.A).ready()
     const sa = await waitHostReady(hostA)
     assert(sa.worker.instanceId === shared.instanceId, `重启后接回原实例（${sa.worker.instanceId}）`)
     assert(sa.worker.pid === shared.pid, `重启后仍是原 PID（${sa.worker.pid}）`)
+    const statusAfter = await statusOf(hostA)
+    assert(
+      statusAfter.body?.isolation?.hostKey !== undefined,
+      `重开后仍有稳定 Profile 身份（${statusAfter.body?.isolation?.hostKey}）`,
+    )
+    if (pendingAfterRestart !== null) {
+      const pending = await hostA.api('/dailyscreen/api/pending')
+      assert(
+        pending.status === 200 && pending.body?.items?.some((item) => item.requestId === pendingAfterRestart),
+        'A 重开后找回关闭前的未确认操作',
+      )
+      const retried = await hostA.api('/dailyscreen/api/pending/retry', {
+        method: 'POST',
+        body: JSON.stringify({ requestId: pendingAfterRestart }),
+      })
+      assert(retried.status === 200 && retried.body?.status === 'committed', '按原 requestId 读回重开前的提交结果')
+    }
     await execute(hostA, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')
     await readReceipt(hostB, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')
   })
@@ -425,7 +640,8 @@ async function main() {
     await stopAllHosts()
     const idle = await waitCoreIdle()
     assert(idle, '最后一端离开后 Core 空闲收尾（端点与锁都清理）')
-    assert(!isAlive(shared.pid), `Core 进程已经退出（pid ${shared.pid}）`)
+    const exited = await waitFor(() => !isAlive(shared.pid), 10_000)
+    assert(exited, `Core 进程已经退出（pid ${shared.pid}）`)
     const log = readFileSync(path.join(baseDataDir, 'core.log'), 'utf8')
     assert(/收尾完成/.test(log), '诊断日志记录了收尾完成')
   })
@@ -540,7 +756,7 @@ function finalize() {
   const report = {
     run: runStamp,
     evidenceDir: runEvidenceDir,
-    ticket: '01-shared-core-lifecycle',
+    ticket: '01-shared-core-lifecycle,02-cross-host-business-and-collaboration',
     plugin: { name: meta.name, version: meta.version, tarball: nodes.A.cli.tarball },
     host: { dsh: lock.dsh, cliEntry },
     python,
@@ -562,7 +778,7 @@ function finalize() {
   mkdirSync(runEvidenceDir, { recursive: true })
   writeFileSync(path.join(runEvidenceDir, 'evidence.json'), JSON.stringify(report, null, 2), 'utf8')
   const lines = [
-    '# 工单 01 双端共用 Core 生命周期验收（真实隔离 Web 宿主）',
+    '# 工单 01/02 双端共用 Core 与跨端业务验收（真实隔离 Web 宿主）',
     '',
     `- 运行：${runStamp}`,
     `- 插件：${meta.name}@${meta.version}`,
@@ -605,7 +821,7 @@ async function cleanup() {
 
 const commands = {
   async verify() {
-    step('工单 01：双端共用 Core 与进程生命周期（真实隔离 Web 宿主）')
+    step('工单 01/02：双端共用 Core 生命周期与跨端业务（真实隔离 Web 宿主）')
     try {
       await main()
     } finally {

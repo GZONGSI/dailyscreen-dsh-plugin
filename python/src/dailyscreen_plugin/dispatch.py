@@ -41,7 +41,9 @@ class Dispatcher:
         self._log = log or (lambda _message: None)
         self._hello_result = hello_result
 
-    def dispatch(self, frame: dict[str, Any]) -> DispatchOutcome:
+    def dispatch(
+        self, frame: dict[str, Any], *, context: dict[str, Any] | None = None
+    ) -> DispatchOutcome:
         """处理一帧；返回响应帧与是否应结束服务。"""
         # 传输 id 只负责关联一问一答；业务身份是另一层的 requestId，两者不可混用。
         transport_id = frame.get("id")
@@ -56,10 +58,15 @@ class Dispatcher:
                 }
             )
 
+        # stdio 入口没有 TCP 握手；测试可以把同样的宿主上下文直接放进帧。
+        call_context = context if isinstance(context, dict) else frame.get("context")
         method = frame.get("method")
+        context_kwargs = {} if call_context is None else {"context": call_context}
         try:
             if method == "read":
-                result = self._core.read(str(frame.get("kind", "")), frame.get("input"))
+                result = self._core.read(
+                    str(frame.get("kind", "")), frame.get("input"), **context_kwargs
+                )
             elif method == "execute":
                 # Actor 由 Host 从真实调用填入：人工是字符串，Agent 是带 session/input/
                 # toolCall 的字典。这里原样交给 Core，由它决定可信身份与冲突检查。
@@ -69,6 +76,7 @@ class Dispatcher:
                     frame.get("requestId", ""),
                     actor if isinstance(actor, (dict, str)) else "",
                     command if isinstance(command, dict) else {},
+                    **context_kwargs,
                 )
             elif method == "receipt":
                 result = self._core.receipt(frame.get("requestId", ""))

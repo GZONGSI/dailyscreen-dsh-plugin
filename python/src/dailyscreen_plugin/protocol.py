@@ -27,6 +27,7 @@ LOG_FILE = "core.log"
 
 READ_KINDS = (
     "system.status",
+    "request.status",
     "import.batches",
     "import.batch",
     "import.requests",
@@ -99,6 +100,8 @@ COMMANDS = (
     "collaboration.write.settle",
     "collaboration.hold",
     "collaboration.resume",
+    "collaboration.native-hold.settle",
+    "collaboration.session.claim",
     "collaboration.conflict.choose",
     "collaboration.conflict.commit",
     "monitoring.run",
@@ -152,6 +155,12 @@ ERR_CONFLICT_STATE = "conflict-state"
 ERR_AGENT_STILL_WRITING = "agent-still-writing"
 ERR_DELIVERY_NOT_FOUND = "delivery-not-found"
 ERR_TOKEN_MISMATCH = "token-mismatch"
+#: 会话归另一个 Profile 所有；本端不能替它执行原生操作。
+ERR_SESSION_NOT_OWNED = "session-not-owned"
+#: 旧会话已被另一个 Profile 认领；本端按自己的会话身份独立继续。
+ERR_CLAIM_CONFLICT = "claim-conflict"
+#: 旧会话归属存在歧义；暂停原生写操作，等待用户确认。
+ERR_SESSION_AMBIGUOUS = "session-ambiguous"
 #: 页面对象引用不可读/不属于本条消息；Host 的 GET 路由据此返回 404。
 ERR_CONTEXT_UNAVAILABLE = "context-unavailable"
 
@@ -174,3 +183,5 @@ DEFAULT_MAX_CONNECTIONS = 16
 DEFAULT_HANDSHAKE_SECONDS = 10.0
 #: 已握手连接上两次收帧之间的最大间隔（宿主每几秒发一次 ping）。
 DEFAULT_CONNECTION_IDLE_SECONDS = 45.0
+#: 连接断开后仍可用原连接身份接回的宽限；超期后只结算该连接已受理的写入。
+DEFAULT_CONNECTION_GRACE_SECONDS = 15.0

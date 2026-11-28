@@ -1,0 +1,213 @@
+/**
+ * 已发送但还没拿到明确结果的工作台写操作。
+ *
+ * 浏览器/宿主在断链、崩溃或提交后关闭时可能收不到应答；请求已提交却没有回执，
+ * 用户重开后必须能按原 `requestId` 找到它。这里在**发送前**把命令与载荷落到
+ * 数据目录（每个宿主一份），成功后删除；下次打开工作台时逐条核对回执或受理记录。
+ *
+ * 只保存定位与重试所需的最小信息：命令、输入、请求身份与时间。文件按 requestId
+ * 的摘要命名，避免任意 requestId 变成路径。
+ * @module host/pending-store
+ */
+
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import type { Command, JsonObject } from '../contracts/protocol.ts'
+
+/** 有业务结果、值得跨重开核对的命令；只读查询与纯浏览不记录。 */
+const DURABLE_COMMANDS = new Set([
+  'import.submit',
+  'import.resolve',
+  'import.retry',
+  'import.draft.write',
+  'import.draft.handoff',
+  'import.draft.apply',
+  'candidate.act',
+  'candidate.cleanup',
+  'candidate.restart',
+  'observation.group.create',
+  'observation.group.rename',
+  'observation.group.delete',
+  'observation.membership.save',
+  'observation.observe',
+  'observation.skip',
+  'observation.leave',
+  'observation.update',
+  'observation.focus',
+  'observation.star.set',
+  'note.create',
+  'note.update',
+  'note.delete',
+  'market.refresh',
+  'market.cancel',
+  'monitoring.run',
+  'monitoring.rule.update',
+  'monitoring.review.save',
+  'monitoring.hit.view',
+  'collaboration.deliver',
+  'collaboration.hold',
+  'collaboration.resume',
+  'collaboration.conflict.choose',
+  'collaboration.conflict.commit',
+])
+
+export function isDurableCommand(name: string): boolean {
+  return DURABLE_COMMANDS.has(name)
+}
+
+/** 一条待核对操作。 */
+export interface PendingRecord {
+  requestId: string
+  commandName: string
+  input: JsonObject
+  hostKey: string
+  label: string
+  createdAt: string
+  updatedAt: string
+}
+
+const MAX_RECORDS = 100
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+function fileKey(requestId: string): string {
+  return createHash('sha256').update(requestId).digest('hex').slice(0, 32)
+}
+
+/** 一个 Profile 的待核对操作目录。 */
+export class PendingStore {
+  readonly #directory: string
+  readonly #hostKey: string
+  readonly #label: string
+  readonly #now: () => string
+
+  constructor(options: { dataDir: string; hostKey: string; label: string; now?: () => string }) {
+    this.#directory = join(options.dataDir, 'pending', options.hostKey)
+    this.#hostKey = options.hostKey
+    this.#label = options.label
+    this.#now = options.now ?? (() => new Date().toISOString())
+  }
+
+  /** 发送前记录；同 requestId 只保留一份，已记录的载荷不被后来的同 ID 请求覆盖。 */
+  record(requestId: string, command: Command): void {
+    const existing = this.get(requestId)
+    if (existing !== null) {
+      // 同一 requestId 换了载荷：Core 会按指纹拒绝；保留原载荷才能用原身份核对/重试。
+      return
+    }
+    const stamp = this.#now()
+    const record: PendingRecord = {
+      requestId,
+      commandName: command.name,
+      input: command.input ?? {},
+      hostKey: this.#hostKey,
+      label: this.#label,
+      createdAt: stamp,
+      updatedAt: stamp,
+    }
+    try {
+      mkdirSync(this.#directory, { recursive: true })
+      const target = this.#path(requestId)
+      const temporary = `${target}.${process.pid}.tmp`
+      writeFileSync(temporary, JSON.stringify(record), 'utf8')
+      renameSync(temporary, target)
+      this.prune()
+    } catch {
+      // 记录失败不能拦业务：最坏情况是重开后少一条待核对提示。
+    }
+  }
+
+  /** 拿到明确结果后删除。 */
+  remove(requestId: string): void {
+    try {
+      unlinkSync(this.#path(requestId))
+    } catch {
+      // 文件本来就不存在。
+    }
+  }
+
+  get(requestId: string): PendingRecord | null {
+    return this.#read(this.#path(requestId))
+  }
+
+  /** 本宿主全部待核对操作；按最后写入时间倒序。 */
+  list(): PendingRecord[] {
+    let names: string[]
+    try {
+      names = readdirSync(this.#directory)
+    } catch {
+      return []
+    }
+    const records: PendingRecord[] = []
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const record = this.#read(join(this.#directory, name))
+      if (record !== null) records.push(record)
+    }
+    records.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    return records
+  }
+
+  /** 只保留最近 100 条与 7 天内的记录。 */
+  prune(): void {
+    const cutoff = Date.now() - MAX_AGE_MS
+    let names: string[]
+    try {
+      names = readdirSync(this.#directory)
+    } catch {
+      return
+    }
+    const kept: Array<{ path: string; mtime: number }> = []
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const path = join(this.#directory, name)
+      let mtime = 0
+      try {
+        mtime = statSync(path).mtimeMs
+      } catch {
+        continue
+      }
+      if (mtime < cutoff) {
+        try { unlinkSync(path) } catch { /* 下一轮再清 */ }
+        continue
+      }
+      kept.push({ path, mtime })
+    }
+    kept.sort((left, right) => right.mtime - left.mtime)
+    for (const entry of kept.slice(MAX_RECORDS)) {
+      try { unlinkSync(entry.path) } catch { /* 下一轮再清 */ }
+    }
+  }
+
+  #path(requestId: string): string {
+    return join(this.#directory, `${fileKey(requestId)}.json`)
+  }
+
+  #read(path: string): PendingRecord | null {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+      if (raw === null || typeof raw !== 'object') return null
+      const row = raw as Partial<PendingRecord>
+      if (
+        typeof row.requestId !== 'string' ||
+        typeof row.commandName !== 'string' ||
+        typeof row.createdAt !== 'string' ||
+        typeof row.updatedAt !== 'string'
+      ) {
+        return null
+      }
+      return {
+        requestId: row.requestId,
+        commandName: row.commandName,
+        input: (row.input ?? {}) as JsonObject,
+        hostKey: typeof row.hostKey === 'string' ? row.hostKey : this.#hostKey,
+        label: typeof row.label === 'string' ? row.label : this.#label,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      }
+    } catch {
+      return null
+    }
+  }
+}

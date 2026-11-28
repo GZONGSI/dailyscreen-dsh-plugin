@@ -217,8 +217,18 @@ def renumber_queue(conn: sqlite3.Connection) -> None:
     )
 
 
-def view_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    row = conn.execute("SELECT * FROM classification_view WHERE id = 1").fetchone()
+def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[str, Any] | None:
+    """读取一个宿主的浏览位置；没有宿主键时沿用旧单行。
+
+    `viewer_key` 行不存在返回 None，由 service 决定是否用旧单行初始化；
+    这样旧库的浏览状态可以成为两端首次打开的初始位置。
+    """
+    if viewer_key is None:
+        row = conn.execute("SELECT * FROM classification_view WHERE id = 1").fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM classification_views WHERE viewer_key = ?", (viewer_key,)
+        ).fetchone()
     if row is None:
         return None
     return {
@@ -233,20 +243,39 @@ def view_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
     }
 
 
-def save_view_state(conn: sqlite3.Connection, state: dict[str, Any], updated_at: str) -> None:
+def save_view_state(
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    updated_at: str,
+    viewer_key: str | None = None,
+) -> None:
+    values = (
+        json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
+        state["search"],
+        state["result"],
+        json.dumps(state["sort"], ensure_ascii=False, sort_keys=True),
+        json.dumps(list(state["path"]), ensure_ascii=False),
+        state["cursor"],
+        state["roundStartedAt"],
+        state["navigationRevision"],
+        updated_at,
+    )
+    if viewer_key is None:
+        conn.execute(
+            "UPDATE classification_view SET filters_json = ?, search = ?, result = ?, sort_json = ?,"
+            " path_json = ?, cursor = ?, round_started_at = ?, navigation_revision = ?, updated_at = ?"
+            " WHERE id = 1",
+            values,
+        )
+        return
     conn.execute(
-        "UPDATE classification_view SET filters_json = ?, search = ?, result = ?, sort_json = ?,"
-        " path_json = ?, cursor = ?, round_started_at = ?, navigation_revision = ?, updated_at = ?"
-        " WHERE id = 1",
-        (
-            json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
-            state["search"],
-            state["result"],
-            json.dumps(state["sort"], ensure_ascii=False, sort_keys=True),
-            json.dumps(list(state["path"]), ensure_ascii=False),
-            state["cursor"],
-            state["roundStartedAt"],
-            state["navigationRevision"],
-            updated_at,
-        ),
+        "INSERT INTO classification_views (viewer_key, filters_json, search, result, sort_json,"
+        " path_json, cursor, round_started_at, navigation_revision, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(viewer_key) DO UPDATE SET filters_json = excluded.filters_json,"
+        " search = excluded.search, result = excluded.result, sort_json = excluded.sort_json,"
+        " path_json = excluded.path_json, cursor = excluded.cursor,"
+        " round_started_at = excluded.round_started_at,"
+        " navigation_revision = excluded.navigation_revision, updated_at = excluded.updated_at",
+        (viewer_key, *values),
     )

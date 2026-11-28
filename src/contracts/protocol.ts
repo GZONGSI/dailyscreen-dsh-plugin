@@ -70,6 +70,22 @@ export interface ReadyFrame {
   capabilities: string[]
   /** 握手完成时该实例的活动连接数。 */
   connections?: number
+  /** 本端连接的稳定身份；协作在途写入按它结算，宽限内可恢复。 */
+  connectionId?: string
+  /** 恢复同一连接身份的凭据；只用于本机 Core 通信。 */
+  resumeToken?: string
+  /** true 表示本次握手接回了断线宽限内的原连接身份。 */
+  resumed?: boolean
+}
+
+/** 一个 DSH Profile 的稳定身份；由宿主按 `profileContext` 或 DSH Home 解析。 */
+export interface HostIdentity {
+  /** 浏览位置等按宿主保存的状态键。 */
+  hostKey: string
+  /** Profile 身份；协作会话归属与旧会话认领按它判定。 */
+  profileKey: string
+  /** 面板可读的 Profile 名称（不包含本机绝对路径）。 */
+  label: string
 }
 
 /** 握手失败或启动失败：尚无请求 id，使用独立的错误帧。 */
@@ -121,6 +137,16 @@ export interface HelloRequestFrame {
     kind?: 'web' | 'desktop' | 'test'
     pid?: number
     version?: string
+    /** 本端 Profile 身份；跨端浏览位置与协作归属按它区分。 */
+    hostKey?: string
+    profileKey?: string
+    /** 面板可读的 Profile 名称。 */
+    label?: string
+    /** 宽限内接回原连接身份；由 Core 上一次 `ready` 发回。 */
+    resume?: {
+      connectionId?: string
+      token?: string
+    }
   }
 }
 

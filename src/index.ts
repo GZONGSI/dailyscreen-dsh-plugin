@@ -70,10 +70,13 @@ function readVersion(): string {
  * @param config - `cordis.patch.yml` 里的 `config`，全部可选。
  */
 export function apply(ctx: HostContext, config?: PluginConfig): void {
+  // 锁定版宿主在根上下文提供 profileContext（name/dir/home）；测试或旧宿主可能没有。
+  const profile = typeof ctx.get === 'function' ? ctx.get('profileContext') : undefined
   const runtime = new PluginRuntime({
     pluginRoot,
     version: readVersion(),
     ...(config === undefined ? {} : { config }),
+    ...(profile === undefined ? {} : { profile }),
     subprocess: ctx.subprocess,
   })
 
@@ -83,6 +86,7 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
     // 协作 Adapter 的 Core 面：全部走 runtime 的懒启动与错误码，不绕开 worker 生命周期。
     const collaboration = new CollaborationAdapter({
       pluginRoot,
+      identity: runtime.identity,
       core: {
         read: (kind, input) => runtime.read(kind, input),
         execute: (input) => runtime.command(input),

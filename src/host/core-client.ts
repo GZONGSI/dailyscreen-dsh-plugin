@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import * as path from 'node:path'
 
 import type { WorkerRuntime } from '../contracts/api.ts'
@@ -20,6 +21,7 @@ import {
   type Actor,
   type Command,
   type ExecuteResult,
+  type HostIdentity,
   type JsonObject,
   type Receipt,
 } from '../contracts/protocol.ts'
@@ -78,6 +80,8 @@ export interface CoreClientOptions {
   marketAuto?: boolean
   /** 固定行情来源文件；隔离验收用，传给 `DAILYSCREEN_MARKET_FIXTURE`。 */
   marketFixture?: string
+  /** 本端 Profile 身份；跨端浏览位置、协作归属与连接恢复按它区分。 */
+  identity?: HostIdentity
   /** 本端身份；只用于 Core 日志与连接记录。 */
   clientKind?: 'web' | 'desktop' | 'test'
   /** 进程启动器注入点；测试可替换，默认 detached 启动。 */
@@ -139,7 +143,7 @@ export class CoreClient {
   readonly #options: Required<
     Omit<
       CoreClientOptions,
-      'env' | 'spawn' | 'now' | 'onLog' | 'marketAuto' | 'marketFixture' | 'clientKind'
+      'env' | 'spawn' | 'now' | 'onLog' | 'marketAuto' | 'marketFixture' | 'clientKind' | 'identity'
     >
   > & {
     env?: NodeJS.ProcessEnv
@@ -149,6 +153,7 @@ export class CoreClient {
     marketAuto: boolean
     marketFixture?: string
     clientKind: 'web' | 'desktop' | 'test'
+    identity: HostIdentity
   }
   readonly #failureStore: CoreFailureStore
 
@@ -200,6 +205,11 @@ export class CoreClient {
       marketAuto: options.marketAuto ?? false,
       marketFixture: options.marketFixture,
       clientKind: options.clientKind ?? 'web',
+      identity: options.identity ?? {
+        hostKey: `profile-${options.clientKind ?? 'web'}`,
+        profileKey: `profile-${options.clientKind ?? 'web'}`,
+        label: options.clientKind ?? 'web',
+      },
     }
     this.#failureStore = new CoreFailureStore({
       dataDir: this.#dataDir,
@@ -216,6 +226,11 @@ export class CoreClient {
   /** 已握手 Core 的协议版本；未连接为 null。 */
   get protocol(): number | null {
     return this.#connection?.ready.protocol ?? null
+  }
+
+  /** 当前连接在 Core 侧的身份；未连接为 null。协作写入按它结算。 */
+  get connectionId(): string | null {
+    return this.#connection?.ready.connectionId ?? null
   }
 
   /** 当前运行态快照（含 Core 诊断日志尾部）。 */
@@ -781,7 +796,7 @@ export class CoreClient {
         endpoint: record,
         dataDir: this.#dataDir,
         expectedInstanceId: record.instanceId,
-        client: this.#identity(),
+        client: this.#identity(true),
         connectTimeoutMs,
         requestTimeoutMs: this.#options.requestTimeoutMs,
         heartbeatIntervalMs: this.#options.heartbeatIntervalMs,
@@ -907,6 +922,47 @@ export class CoreClient {
     this.#log(
       `已连接 Core ${connection.instanceId}（pid ${connection.pid}，端口 ${connection.address.port}）`,
     )
+    this.#saveResume(connection)
+  }
+
+  /** 连接身份持久文件：同一 Profile 在宽限内重启后接回原连接。 */
+  #resumePath(): string {
+    return path.join(this.#dataDir, '.core-host', `${this.#options.identity.profileKey}.json`)
+  }
+
+  #readResume(): { instanceId?: string; connectionId?: string; token?: string } | null {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(this.#resumePath(), 'utf8'))
+      if (!isRecord(raw)) return null
+      const resume: { instanceId?: string; connectionId?: string; token?: string } = {}
+      for (const key of ['instanceId', 'connectionId', 'token'] as const) {
+        const value = raw[key]
+        if (typeof value === 'string' && value !== '') resume[key] = value
+      }
+      return resume.connectionId === undefined || resume.token === undefined ? null : resume
+    } catch {
+      return null
+    }
+  }
+
+  #saveResume(connection: CoreConnection): void {
+    const ready = connection.ready
+    if (ready.connectionId === undefined || ready.resumeToken === undefined) return
+    const directory = path.dirname(this.#resumePath())
+    try {
+      mkdirSync(directory, { recursive: true })
+      const target = this.#resumePath()
+      const temporary = `${target}.${process.pid}.tmp`
+      writeFileSync(temporary, JSON.stringify({
+        instanceId: ready.instanceId,
+        connectionId: ready.connectionId,
+        token: ready.resumeToken,
+        savedAt: this.#now(),
+      }), 'utf8')
+      renameSync(temporary, target)
+    } catch {
+      // 恢复身份只是优化：写不了文件时仍可正常使用新连接。
+    }
   }
 
   #handleConnectionClosed(reason: string): void {
@@ -1188,8 +1244,19 @@ export class CoreClient {
     }
   }
 
-  #identity(): CoreClientIdentity {
-    return { kind: this.#options.clientKind, pid: process.pid, version: this.#options.runVersion }
+  #identity(resume = false): CoreClientIdentity {
+    const stored = resume ? this.#readResume() : null
+    return {
+      kind: this.#options.clientKind,
+      pid: process.pid,
+      version: this.#options.runVersion,
+      hostKey: this.#options.identity.hostKey,
+      profileKey: this.#options.identity.profileKey,
+      label: this.#options.identity.label,
+      ...(stored === null
+        ? {}
+        : { resume: { connectionId: stored.connectionId, token: stored.token } }),
+    }
   }
 
   #workerEnv(): NodeJS.ProcessEnv {

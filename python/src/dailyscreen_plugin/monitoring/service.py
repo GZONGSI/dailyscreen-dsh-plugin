@@ -720,6 +720,20 @@ class MonitoringService:
 
     # --- 命令 ---
 
+    def request_state(self, request_id: str) -> dict[str, Any] | None:
+        """按受理身份读回监控轮次；重开后确认已受理任务而不是猜成功。"""
+        with self._storage.transaction(read_only=True) as conn:
+            run = store.run_for_request(conn, request_id)
+        if run is None:
+            return None
+        return {
+            "kind": "monitoring",
+            "state": run.get("status") or "unknown",
+            "runId": run.get("runId"),
+            "phase": run.get("phase"),
+            "message": run.get("message"),
+        }
+
     def check_request_identity(self, request_id: str, command: str, fingerprint: str) -> None:
         """监控受理占用请求身份，关闭或重启后也不能被不同内容复用。"""
         with self._storage.transaction(read_only=True) as conn:

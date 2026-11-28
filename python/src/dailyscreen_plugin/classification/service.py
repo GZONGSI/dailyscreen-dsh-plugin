@@ -103,7 +103,9 @@ class ClassificationService:
 
     # --- 读取 ---
 
-    def read_queue(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def read_queue(
+        self, payload: dict[str, Any] | None = None, *, viewer: str | None = None
+    ) -> dict[str, Any]:
         payload = payload or {}
         limit = _int(payload.get("limit"), "limit", 1, MAX_QUEUE_ROWS, MAX_QUEUE_ROWS)
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
@@ -111,7 +113,7 @@ class ClassificationService:
         with self._storage.transaction(read_only=True) as conn:
             if allowed is not None:
                 return self._scoped_queue(conn, allowed, payload, limit=limit, offset=offset)
-            state = self._load_state(conn, persist=False)
+            state = self._load_state(conn, persist=False, viewer=viewer)
             return self._workspace(conn, state, limit=limit, offset=offset)
 
     def _scoped_queue(
@@ -173,6 +175,8 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """手动打开候选卡：截断前进分支后把目标作为新的一步追加，并标记已查看。"""
         candidate_id = _candidate_id(payload.get("candidateId"))
@@ -180,7 +184,7 @@ class ClassificationService:
         if expected_revision is not None:
             expected_revision = _int(expected_revision, "expectedRevision", 0, 1_000_000_000, None)
         with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             if expected_revision is not None and expected_revision != state["navigationRevision"]:
                 raise DomainError(protocol.ERR_STATE_CONFLICT, "浏览位置已变化，请刷新后打开候选")
             candidate = store.candidate(conn, candidate_id)
@@ -188,7 +192,7 @@ class ClassificationService:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
             self._jump(conn, state, candidate_id, now)
             state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, moved=True)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_VIEW, result, now)
             return result
@@ -200,10 +204,12 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """改筛选、搜索、结果范围或排序：条件变化开启新一轮并落到范围首项。"""
         with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             before = (state["filters"], state["search"], state["result"])
             if "filters" in payload:
                 state["filters"] = normalize_filters(payload.get("filters"))
@@ -224,7 +230,7 @@ class ClassificationService:
                 state["roundStartedAt"] = utc_stamp(now)
                 self._settle(conn, state, now)
             state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, moved=True)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_FILTER, result, now)
             return result
@@ -236,6 +242,8 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """沿持久化路径前后移动；到路径末端才寻找尚未查看的待归类候选。"""
         direction = payload.get("direction")
@@ -246,7 +254,7 @@ class ClassificationService:
             payload.get("expectedRevision"), "expectedRevision", 0, 1_000_000_000, None
         )
         with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             if state["cursor"] != expected_cursor or state["navigationRevision"] != expected_revision:
                 # 迟到或重复的导航：不改动位置，只回报当前真实位置。
                 result = self._workspace(conn, state, moved=False)
@@ -255,7 +263,7 @@ class ClassificationService:
             moved = self._step_in(conn, state, direction, now)
             if moved:
                 state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, moved=moved)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
             return result
@@ -267,15 +275,17 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """结束本轮并从当前筛选重新落位（结束卡上的「开始新一轮」）。"""
         with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             self._reset_position(state)
             state["roundStartedAt"] = utc_stamp(now)
             self._settle(conn, state, now)
             state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now))
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, moved=True)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_RESTART, result, now)
             return result
@@ -287,6 +297,8 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """逐项执行归类动作：可预期的业务失败逐项返回，其余异常回滚整批。
 
@@ -297,7 +309,7 @@ class ClassificationService:
             raise invalid(f"action 必须是 {', '.join(ACTIONS)} 之一")
         items = _action_items(payload.get("items"))
         with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             stamp = utc_stamp(now)
             results: list[dict[str, Any]] = []
             observed = store.observed_ids(conn) if action == "dismiss" else set()
@@ -392,6 +404,8 @@ class ClassificationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """把待归类池清出为「已清理」；保留导入、来源与处理记录。"""
         import_date = normalize_import_date(payload.get("importDate"))
@@ -401,7 +415,7 @@ class ClassificationService:
                 expected = scoped_security_ids({"securityIds": payload["expectedCandidateIds"]}) or set()
                 if expected != {candidate["candidateId"] for candidate in pool}:
                     raise DomainError(protocol.ERR_STATE_CONFLICT, "待归类池已变化，请重新读取后再清理")
-            state = self._load_state(conn, persist=True, now=now)
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             stamp = utc_stamp(now)
             cleared = 0
             for candidate in pool:
@@ -433,7 +447,7 @@ class ClassificationService:
                     else "待归类池里没有可清理的候选。"
                 ),
             }
-            store.save_view_state(conn, state, stamp)
+            store.save_view_state(conn, state, stamp, viewer)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_CLEANUP, result, now)
             return result
 
@@ -461,8 +475,20 @@ class ClassificationService:
             result=result,
         )
 
-    def _load_state(self, conn: sqlite3.Connection, *, persist: bool, now: datetime | None = None) -> dict[str, Any]:
-        raw = store.view_state(conn)
+    def _load_state(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        persist: bool,
+        now: datetime | None = None,
+        viewer: str | None = None,
+    ) -> dict[str, Any]:
+        raw = store.view_state(conn, viewer)
+        seeded = False
+        if raw is None and viewer is not None:
+            # 旧库的单行浏览状态是各端第一次打开时的初始位置；之后各自保存。
+            raw = store.view_state(conn)
+            seeded = True
         filters = normalize_filters(None if raw is None else raw["filters"])
         sort = normalize_sort(None if raw is None else raw["sort"])
         steps = () if raw is None else tuple(raw["path"])
@@ -483,8 +509,8 @@ class ClassificationService:
             "navigationRevision": revision,
         }
         if persist:
-            if changed or raw is None:
-                store.save_view_state(conn, state, utc_stamp(now or self._clock()))
+            if changed or raw is None or seeded:
+                store.save_view_state(conn, state, utc_stamp(now or self._clock()), viewer)
         return state
 
     @staticmethod

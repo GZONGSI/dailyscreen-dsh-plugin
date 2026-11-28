@@ -94,6 +94,11 @@ class _Connection:
         self._registered = False
         self.pending = 0
         self.client: dict[str, Any] = {}
+        self.connection_id: str | None = None
+        self.profile_key: str | None = None
+        self.host_key: str | None = None
+        self.label: str | None = None
+        self.resumed = False
         self._read_thread = threading.Thread(target=self._read_loop, name="dailyscreen-core-conn", daemon=True)
 
     # --- 线程 ---
@@ -174,11 +179,47 @@ class _Connection:
             code, message = rejection
             self._reject(code, message)
             return False
-        self._send(self.server._ready_frame())
+        self._bind_identity()
+        self._send(self.server._ready_frame(self))
         self.server._log(
-            f"连接 {self._peer()} 已握手（{self.client.get('kind', 'unknown')}，pid {self.client.get('pid', '?')}）"
+            f"连接 {self._peer()} 已握手（{self.client.get('kind', 'unknown')}，pid {self.client.get('pid', '?')}，"
+            f"profile {self.label or '未知'}）"
         )
         return True
+
+    def _bind_identity(self) -> None:
+        """解析宿主声明的 Profile 与可恢复连接身份；失败不拦业务。"""
+        self.host_key = _client_text(self.client.get("hostKey"))
+        self.profile_key = _client_text(self.client.get("profileKey"))
+        self.label = _client_text(self.client.get("label"))
+        resume = self.client.get("resume")
+        if self.profile_key is None and not isinstance(resume, dict):
+            # 旧宿主/维护探针没有 Profile：不创建协作连接身份，业务仍可正常转发。
+            self.connection_id = None
+            self.resumed = False
+            return
+        try:
+            opened = self.server.core.open_host_connection(self.client)
+        except Exception as error:  # 连接身份是协作增强，失败也要能继续业务
+            self.server._log(f"连接身份登记失败：{type(error).__name__}: {error}")
+            opened = None
+        if isinstance(opened, dict):
+            self.connection_id = opened.get("connectionId")
+            self.resumed = bool(opened.get("resumed"))
+        else:
+            self.connection_id = None
+            self.resumed = False
+
+    def context(self) -> dict[str, Any] | None:
+        """交给业务分发的宿主上下文；没有身份时不伪造。"""
+        if self.connection_id is None and self.profile_key is None and self.host_key is None:
+            return None
+        return {
+            "connectionId": self.connection_id,
+            "hostKey": self.host_key,
+            "profileKey": self.profile_key,
+            "label": self.label,
+        }
 
     def _handle(self, frame: dict[str, Any]) -> bool:
         """处理一帧；返回 False 表示停止读取这条连接。"""
@@ -434,7 +475,7 @@ class CoreServer:
                 return
             connection, frame = item
             try:
-                outcome = self._dispatcher.dispatch(frame)
+                outcome = self._dispatcher.dispatch(frame, context=connection.context())
                 if outcome.reply is not None:
                     connection._send(outcome.reply)
             except Exception as error:  # 单帧失败不得拖垮唯一的分发线程
@@ -647,9 +688,14 @@ class CoreServer:
                 self._last_change = _now_monotonic()
         if registered:
             self._log(f"连接 {connection._peer()} 已断开（剩余 {self.connection_count()} 条）")
+            if connection.connection_id is not None:
+                try:
+                    self.core.close_host_connection(connection.connection_id)
+                except Exception as error:  # 结算失败由启动核对兜底
+                    self._log(f"连接身份结算登记失败：{type(error).__name__}: {error}")
 
-    def _ready_frame(self) -> dict[str, Any]:
-        return {
+    def _ready_frame(self, connection: _Connection | None = None) -> dict[str, Any]:
+        frame = {
             "type": protocol.READY_TYPE,
             "protocol": protocol.PROTOCOL_VERSION,
             "instanceId": self.instance_id,
@@ -663,6 +709,13 @@ class CoreServer:
             "capabilities": list(protocol.CAPABILITIES),
             "connections": self.connection_count(),
         }
+        if connection is not None and connection.connection_id is not None:
+            frame["connectionId"] = connection.connection_id
+            frame["resumed"] = connection.resumed
+            token = self.core.host_connection_token(connection.connection_id)
+            if token is not None:
+                frame["resumeToken"] = token
+        return frame
 
     def _log(self, message: str) -> None:
         self._log_sink.write(f"[dailyscreen-core] {message}")
@@ -674,3 +727,11 @@ def _error_frame(transport_id: Any, code: str, message: str) -> dict[str, Any]:
         "ok": False,
         "error": {"code": code, "message": message},
     }
+
+
+def _client_text(raw: Any) -> str | None:
+    """宿主声明的身份字段：只接受有界非空字符串，不把任意对象写进日志/DB。"""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text[:200] if text else None

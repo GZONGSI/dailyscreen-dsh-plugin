@@ -472,12 +472,21 @@ def observed_stocks(
     return stocks
 
 
-def view_state(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute(
-        "SELECT group_id, sort, current_security_id, navigation_revision"
-        " FROM observation_view WHERE id = 1"
-    ).fetchone()
+def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[str, Any] | None:
+    if viewer_key is None:
+        row = conn.execute(
+            "SELECT group_id, sort, current_security_id, navigation_revision"
+            " FROM observation_view WHERE id = 1"
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT group_id, sort, current_security_id, navigation_revision"
+            " FROM observation_views WHERE viewer_key = ?",
+            (viewer_key,),
+        ).fetchone()
     if row is None:
+        if viewer_key is not None:
+            return None
         return {
             "groupId": None,
             "sort": "joined",
@@ -492,15 +501,31 @@ def view_state(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def save_view_state(conn: sqlite3.Connection, state: dict[str, Any], updated_at: str) -> None:
+def save_view_state(
+    conn: sqlite3.Connection,
+    state: dict[str, Any],
+    updated_at: str,
+    viewer_key: str | None = None,
+) -> None:
+    values = (
+        state["groupId"],
+        state["sort"],
+        state["currentSecurityId"],
+        state["navigationRevision"],
+        updated_at,
+    )
+    if viewer_key is None:
+        conn.execute(
+            "UPDATE observation_view SET group_id = ?, sort = ?, current_security_id = ?,"
+            " navigation_revision = ?, updated_at = ? WHERE id = 1",
+            values,
+        )
+        return
     conn.execute(
-        "UPDATE observation_view SET group_id = ?, sort = ?, current_security_id = ?,"
-        " navigation_revision = ?, updated_at = ? WHERE id = 1",
-        (
-            state["groupId"],
-            state["sort"],
-            state["currentSecurityId"],
-            state["navigationRevision"],
-            updated_at,
-        ),
+        "INSERT INTO observation_views (viewer_key, group_id, sort, current_security_id,"
+        " navigation_revision, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(viewer_key) DO UPDATE SET group_id = excluded.group_id, sort = excluded.sort,"
+        " current_security_id = excluded.current_security_id,"
+        " navigation_revision = excluded.navigation_revision, updated_at = excluded.updated_at",
+        (viewer_key, *values),
     )

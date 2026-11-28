@@ -16,6 +16,7 @@ import {
   PLUGIN_ID,
   type CoreRecoverRequest,
   type ExecuteResponse,
+  type PendingOperationView,
   type ReceiptResponse,
   type SourceKind,
   type StagingResponse,
@@ -25,7 +26,9 @@ import {
 import type { CollaborationConflict } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject } from '../contracts/protocol.ts'
 import { CoreClient, CoreClientError } from './core-client.ts'
+import { resolveHostIdentity } from './identity.ts'
 import type { CoreProcessSpawner } from './launcher.ts'
+import { PendingStore, isDurableCommand, type PendingRecord } from './pending-store.ts'
 import { type CheckRunner, type Preparation, prepare } from './preparation.ts'
 import type { SubprocessService } from './subprocess.ts'
 
@@ -51,6 +54,8 @@ export interface PluginRuntimeOptions {
   spawn?: CoreProcessSpawner
   env?: NodeJS.ProcessEnv
   home?: string
+  /** 宿主注入的 `profileContext`；用于解析跨端稳定的 Profile 身份。 */
+  profile?: unknown
   now?: () => string
   onLog?: (line: string) => void
 }
@@ -79,15 +84,23 @@ function readStream(stream: Readable | undefined, maxBytes: number): Promise<str
  */
 export class PluginRuntime {
   readonly #options: PluginRuntimeOptions
+  /** 本端 Profile 身份；同一 Profile 内稳定，跨 DSH Home/Profile 隔离。 */
+  readonly identity: ReturnType<typeof resolveHostIdentity>
   #preparation: Preparation | null = null
   #preparing: Promise<Preparation> | null = null
   #client: CoreClient | null = null
+  #pending: PendingStore | null = null
   #disposed = false
   #disposing: Promise<void> | null = null
   readonly #checks = new Set<ReturnType<SubprocessService['spawn']>>()
 
   constructor(options: PluginRuntimeOptions) {
     this.#options = options
+    this.identity = resolveHostIdentity({
+      profile: options.profile,
+      ...(options.env === undefined ? {} : { env: options.env }),
+      ...(options.home === undefined ? {} : { home: options.home }),
+    })
   }
 
   /** 当前数据目录（准备后可知）。 */
@@ -140,6 +153,9 @@ export class PluginRuntime {
         hostPid: process.pid,
         dshHome: preparation.dshHome,
         dataDir: preparation.dataDir,
+        hostKey: this.identity.hostKey,
+        profileKey: this.identity.profileKey,
+        profileLabel: this.identity.label,
       },
       python: preparation.python,
       worker: client?.runtime ?? EMPTY_WORKER,
@@ -154,16 +170,101 @@ export class PluginRuntime {
   async execute(body: unknown, actor: Actor): Promise<ExecuteResponse> {
     const parsed = readExecute(body)
     const client = await this.#readyClient()
-    const result = await client.execute({ requestId: parsed.requestId, actor, command: parsed.command })
-    return {
-      ok: true,
-      requestId: result.requestId,
-      status: result.status,
-      receipt: result.receipt,
-      result: result.result,
-      ...(result.conflict === undefined
-        ? {}
-        : { conflict: result.conflict as unknown as CollaborationConflict }),
+    const pending = isDurableCommand(parsed.command.name) ? await this.#pendingStore() : null
+    pending?.record(parsed.requestId, parsed.command)
+    try {
+      const result = await client.execute({ requestId: parsed.requestId, actor, command: parsed.command })
+      // 已提交/重放/明确受理都算拿到确定结果；只有传输失败或 5xx 才保留待核对。
+      pending?.remove(parsed.requestId)
+      return {
+        ok: true,
+        requestId: result.requestId,
+        status: result.status,
+        receipt: result.receipt,
+        result: result.result,
+        ...(result.conflict === undefined
+          ? {}
+          : { conflict: result.conflict as unknown as CollaborationConflict }),
+      }
+    } catch (error) {
+      // 服务端已经看过并明确拒绝：这次结果确定，不再留在待核对列表里。
+      if (error instanceof CoreClientError && definitiveWriteError(error.code)) {
+        pending?.remove(parsed.requestId)
+      }
+      throw error
+    }
+  }
+
+  /** 当前宿主的待核对操作；逐条按回执/受理记录核对后再返回。 */
+  async pendingOperations(): Promise<PendingOperationView[]> {
+    const store = await this.#pendingStore()
+    if (store === null) return []
+    const items: PendingOperationView[] = []
+    for (const record of store.list()) {
+      const view = await this.#pendingView(store, record)
+      if (view !== null) items.push(view)
+    }
+    return items
+  }
+
+  /** 按原 requestId 重试一条待核对操作；相同载荷不会重复产生业务事实。 */
+  async retryPending(requestId: string, actor: Actor): Promise<ExecuteResponse> {
+    const store = await this.#pendingStore()
+    const record = store?.get(requestId) ?? null
+    if (record === null) {
+      throw new CoreClientError('pending-not-found', '没有这条待核对操作；可能已经在另一端处理或已清理')
+    }
+    return this.execute(
+      { requestId: record.requestId, command: { name: record.commandName, input: record.input } },
+      actor,
+    )
+  }
+
+  /** 用户确认不再需要后清理一条待核对记录；不改变 Core 里已经提交的事实。 */
+  async dismissPending(requestId: string): Promise<void> {
+    const store = await this.#pendingStore()
+    store?.remove(requestId)
+  }
+
+  async #pendingStore(): Promise<PendingStore | null> {
+    if (this.#pending !== null) return this.#pending
+    const preparation = await this.prepare()
+    if (!preparation.ready || preparation.dataDir === null) return null
+    this.#pending = new PendingStore({
+      dataDir: preparation.dataDir,
+      hostKey: this.identity.hostKey,
+      label: this.identity.label,
+      ...(this.#options.now === undefined ? {} : { now: this.#options.now }),
+    })
+    return this.#pending
+  }
+
+  async #pendingView(
+    store: PendingStore,
+    record: PendingRecord,
+  ): Promise<PendingOperationView | null> {
+    try {
+      const found = await this.receipt(record.requestId)
+      if (found.receipt !== null) {
+        // 回执已存在：这条待核对已经完成，列表不再显示；用户可从操作结果或回执页查看。
+        store.remove(record.requestId)
+        return null
+      }
+    } catch (error) {
+      if (!(error instanceof CoreClientError) || error.code !== 'receipt-not-found') {
+        // Core 暂不可用：保留记录，让界面显示待核对而不是误报成功/失败。
+        return { ...record, status: 'unknown', known: false }
+      }
+    }
+    try {
+      const status = await this.read('request.status', { requestId: record.requestId })
+      return {
+        ...record,
+        status: typeof status.state === 'string' ? status.state : 'unknown',
+        known: status.known === true,
+      }
+    } catch {
+      return { ...record, status: 'unknown', known: false }
     }
   }
 
@@ -328,6 +429,7 @@ export class PluginRuntime {
       dataDir,
       pluginRoot: this.#options.pluginRoot,
       runVersion: this.#options.version,
+      identity: this.identity,
       marketAuto: this.#marketAuto(),
       marketFixture: this.#marketFixture(),
       ...(this.#options.spawn === undefined ? {} : { spawn: this.#options.spawn }),
@@ -392,6 +494,39 @@ export class PluginRuntime {
       }
     }
   }
+}
+
+/** 结果已确定、不需要继续保留待核对记录的失败码。 */
+const RETRYABLE_WRITE_ERRORS = new Set([
+  'request-timeout',
+  'connection-lost',
+  'connect-timeout',
+  'connect-failed',
+  'connection-refused',
+  'worker-exited',
+  'worker-failed',
+  'worker-still-running',
+  'not-ready',
+  'startup-budget',
+  'startup-timeout',
+  'core-starting-timeout',
+  'core-unresponsive',
+  'core-heartbeat-timeout',
+  'core-closing',
+  'core-draining',
+  'busy',
+  'handshake-timeout',
+  'handshake-failed',
+  'protocol-mismatch',
+  'protocol-violation',
+  'storage-unavailable',
+  'write-failed',
+  'disposed',
+  'stopped',
+])
+
+function definitiveWriteError(code: string): boolean {
+  return !RETRYABLE_WRITE_ERRORS.has(code)
 }
 
 /** 校验并收敛 `execute` 的业务入参；`requestId` 由调用方提供，缺了就拒绝。 */

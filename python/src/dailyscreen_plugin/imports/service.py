@@ -225,6 +225,30 @@ class ImportService:
     def command_owner(self, request_id: str) -> str | None:
         return store.command_owner(self._storage.connection, request_id)
 
+    def request_state(self, request_id: str) -> dict[str, Any] | None:
+        """按 requestId 读回导入受理/批次进度；没有受理记录返回 None。"""
+        with self._storage.transaction(read_only=True) as conn:
+            accepted = store.get_request(conn, request_id)
+            if accepted is None:
+                return None
+            batches = store.batches_for_request(conn, request_id)
+            sources = store.list_sources(conn, request_id)
+        return {
+            "kind": "import",
+            "state": "publishing" if len(batches) < len(sources) else "accepted",
+            "importDate": accepted.get("importDate") or accepted.get("import_date"),
+            "acceptedSources": len(sources),
+            "completedBatches": len(batches),
+            "batches": [
+                {
+                    "batchId": batch.get("batchId"),
+                    "status": batch.get("status"),
+                    "error": batch.get("error"),
+                }
+                for batch in batches
+            ],
+        }
+
     def submit(
         self,
         *,

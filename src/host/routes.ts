@@ -32,6 +32,9 @@ const WEB_ACTOR: Actor = { id: 'web-panel', label: 'DailyScreen 工作台', kind
 const STATUS_PATH = `${API_PREFIX}/status`
 const EXECUTE_PATH = `${API_PREFIX}/execute`
 const RECEIPT_PATH = `${API_PREFIX}/receipt`
+const PENDING_PATH = `${API_PREFIX}/pending`
+const PENDING_RETRY_PATH = `${API_PREFIX}/pending/retry`
+const PENDING_DISMISS_PATH = `${API_PREFIX}/pending/dismiss`
 const RETRY_PATH = `${API_PREFIX}/retry`
 const CORE_RECOVER_PATH = `${API_PREFIX}/core/recover`
 const STAGING_PATH = `${API_PREFIX}/staging`
@@ -143,6 +146,9 @@ const STATUS_BY_CODE: Record<string, number> = {
   'input-not-ready': 400,
   'out-of-scope': 400,
   'session-held': 409,
+  'session-not-owned': 409,
+  'session-ambiguous': 409,
+  'claim-conflict': 409,
   'token-mismatch': 400,
   'delivery-not-found': 404,
   'write-conflict-pending': 409,
@@ -256,6 +262,37 @@ async function dispatch(
       throw new HttpError(400, 'invalid-request-id', '缺少 requestId 查询参数')
     }
     writeJson(res, 200, await runtime.receipt(requestId))
+    return
+  }
+
+  if (path === PENDING_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    writeJson(res, 200, { items: await runtime.pendingOperations() })
+    return
+  }
+
+  if (path === PENDING_RETRY_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    const requestId = (isRecord(body) ? body.requestId : undefined)
+    if (typeof requestId !== 'string' || requestId.trim() === '') {
+      throw new HttpError(400, 'invalid-request-id', '缺少 requestId：请从待核对列表选择一条操作')
+    }
+    writeJson(res, 200, await runtime.retryPending(requestId.trim(), WEB_ACTOR))
+    return
+  }
+
+  if (path === PENDING_DISMISS_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    const requestId = (isRecord(body) ? body.requestId : undefined)
+    if (typeof requestId !== 'string' || requestId.trim() === '') {
+      throw new HttpError(400, 'invalid-request-id', '缺少 requestId：请从待核对列表选择一条操作')
+    }
+    await runtime.dismissPending(requestId.trim())
+    writeJson(res, 200, { ok: true, requestId: requestId.trim() })
     return
   }
 
