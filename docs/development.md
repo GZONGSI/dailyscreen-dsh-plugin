@@ -11,7 +11,7 @@
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
 | 插件包 | `0.8.0-native.28`（问财页单面板、单一主操作、Desktop 紧凑全高布局，2026-11-28），94 文件，SHA-256 `93564A791865B8074BCA0A2833D113A6CE7E17F7216149B83278E655FEDC2663`。上一版 `0.8.0-native.25` 保留作回退。 |
 | 测试 | 281 项 Node、488 项 Python，含工单 05 的 Research 退役断言、旧库资料导出与既有业务回归。 |
-| 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接和 380px 容器；`desktop:verify` 通过（宿主基线；问财 guest 新 UI 的官方窗口目视仍待补） |
+| 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接和 380px 容器；`desktop:verify` 通过（宿主基线；问财页紧凑/全高布局已在官方窗口确认，真实查询/登录仍待补） |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
@@ -180,7 +180,7 @@ worker 在打开 SQLite 前持有 `<数据目录>/worker.guard` 的操作系统�
 
 复审使用独立测试数据。Web 可用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 指定 `.local/dev-rework/` 内的数据目录；`wencai:verify` 的原始报告和截图写 `.local/tmp/wencai-verify/<runStamp>/`，工单只把最终通过的一轮复制到 `.local/acceptance/2026-11-28-workbench-ux/`，包含就绪、完整结果和缺少助手截图。真实 Web、官方桌面宿主与窗口验证分别记录在[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)与[工作台体验工单 01](../.scratch/2026-11-28-workbench-ux/issues/01-wencai-clean-ui.md)。
 
-**当前边界（2026-11-28）**：Desktop guest 的重挂载、最后有效地址恢复和旧回调拦截由组件逻辑与既有 guest 单测覆盖，安装包已核对；官方 Electron 窗口里的嵌入页位置、查询/登录入口、切页恢复、故障重开和真实窄栏目视仍待补（当前 Windows 会话锁屏、目标窗口最小化）。Web 的 380px 检查是在隔离主区把工作台约束到该宽度模拟紧凑布局，不等同会话右栏挂载；真实右栏随上述窗口验收补做。
+**当前边界（2026-11-28）**：官方 Electron 窗口在重启加载最终 `.28` 后，已确认紧凑工具栏与 guest 全高布局（见验收截图）；真实问财查询/登录、切页恢复、guest 故障重开和真实会话右栏窄布局仍待补。Web 的 380px 检查是在隔离主区把工作台约束到该宽度模拟紧凑布局，不等同会话右栏挂载；真实右栏随上述窗口验收补做。
 
 ## 候选归类、逐股处理与连续导航（工单 02_3）
 

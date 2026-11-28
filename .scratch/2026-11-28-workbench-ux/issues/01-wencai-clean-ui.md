@@ -106,4 +106,5 @@ Web 切走时保留外部标签页，回来可重新连接；Desktop 切走时�
 - 新增并更新 `tests/workbench-render.test.ts` 的 Desktop 结构断言（`data-wencai-mode="desktop"`、工具栏包含 10px 读取按钮、面板 6/8px 内边距、初始仍显示用途说明）；`pnpm test` **281/281**。
 - 候选包 `0.8.0-native.28.tgz`，94 文件，SHA-256 `93564A791865B8074BCA0A2833D113A6CE7E17F7216149B83278E655FEDC2663`；Web 分支未变，沿用 `.28` 最终轮 `.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/`（空草稿预填和已有草稿保留两条路径，候选始终 0）。
 - 已把最终 `.28` 重新装入当前 `desktop` Profile：`application: "applied"`，实际版本 `0.8.0-native.28`；安装后的 `dist/client.js` SHA-256 `1517CAA26075BE8C569891E2FA27C9AD55D292D2CB66B0DCBAC6FA214632FE1C` 与候选包内文件一致。
-- **仍缺**：官方 Electron 窗口中的紧凑工具栏和全高 guest 目视、真实会话右栏挂载；当前 Windows 会话仍锁屏，UIA 只能点到 DailyScreen 入口，无法展开面板。解锁后刷新窗口即可加载 `.28`，需补看 guest 是否填到底部、查询/登录、切页恢复和窄栏。
+- **官方窗口布局已确认**：应用重启并重新打开 DailyScreen 后加载最终 `.28`；UIA 读到状态行在 y=179、读取/重新检查按钮同在 y=173 一行，截图确认 guest 从工具栏下方铺到窗口底部，固定 620px 以下的空白消失。证据：`.local/acceptance/2026-11-28-workbench-ux/2026-11-28T03-00-39-000Z/official-window-wencai-28.png`。
+- **仍缺**：真实问财查询/登录与结果读取、切页恢复、guest 故障重开和真实会话右栏窄布局；这些没有用真实问财数据复验。
