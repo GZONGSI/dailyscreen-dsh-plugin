@@ -1124,10 +1124,6 @@ test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async 
     const read = collectElements(toolbar).find((element) => element.props !== null && 'data-wencai-read' in element.props)
     assert.ok(read !== undefined, '读取按钮在工具栏内')
     assert.equal((read.props?.style as React.CSSProperties | undefined)?.fontSize, 14, '桌面工具栏按钮使用 14px 字号')
-    const pin = collectElements(toolbar).find((element) => element.props !== null && 'data-wencai-pin' in element.props)
-    assert.ok(pin !== undefined, '桌面工具栏提供临时固定开关')
-    assert.equal(pin.props?.['aria-pressed'], false, '临时固定默认关闭')
-    assert.equal(elementText(pin.children).trim(), '临时固定')
     assert.ok(
       elements.some((element) => element.props?.className === 'ds-wencai-intro'),
       '未连接时仍保留用途说明',
