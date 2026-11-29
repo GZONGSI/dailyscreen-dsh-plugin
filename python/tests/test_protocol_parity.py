@@ -43,6 +43,49 @@ class ProtocolParityTest(unittest.TestCase):
         self.assertEqual(protocol.PROTOCOL_VERSION, ts_number_const(source, "PROTOCOL_VERSION"))
         self.assertEqual(protocol.MAX_FRAME_BYTES, ts_number_const(source, "MAX_FRAME_BYTES"))
 
+    def test_protocol_sets_and_capabilities_match(self) -> None:
+        source = read(PROTOCOL_TS)
+
+        def array(name: str) -> tuple[str, ...]:
+            match = re.search(rf"export const {name} = \[([^\]]+)\] as const", source)
+            assert match is not None, f"找不到 export const {name}"
+            return tuple(re.findall(r"'([a-z-]+)'", match.group(1)))
+
+        def numbers(name: str) -> tuple[int, ...]:
+            match = re.search(rf"export const {name} = \[([^\]]+)\] as const", source)
+            assert match is not None, f"找不到 export const {name}"
+            return tuple(int(value) for value in re.findall(r"\d+", match.group(1)))
+
+        self.assertEqual(protocol.SUPPORTED_PROTOCOLS, (protocol.PROTOCOL_VERSION,))
+        self.assertEqual(numbers("SUPPORTED_PROTOCOLS"), (protocol.PROTOCOL_VERSION,))
+        self.assertEqual(array("REQUIRED_CAPABILITIES"), protocol.REQUIRED_CAPABILITIES)
+        self.assertEqual(array("OPTIONAL_CAPABILITIES"), protocol.OPTIONAL_CAPABILITIES)
+        # Core 可声明的能力由必需 + 可选拼成；两边顺序与集合必须一致。
+        self.assertIn('[...REQUIRED_CAPABILITIES, ...OPTIONAL_CAPABILITIES]', source)
+        self.assertEqual(protocol.CAPABILITIES, protocol.REQUIRED_CAPABILITIES + protocol.OPTIONAL_CAPABILITIES)
+
+    def test_core_error_codes_match(self) -> None:
+        source = read(PROTOCOL_TS)
+        match = re.search(r"export const CORE_ERRORS = \{(.*?)\n\} as const", source, re.S)
+        assert match is not None, "找不到 export const CORE_ERRORS"
+        self.assertEqual(tuple(re.findall(r"'([a-z-]+)'", match.group(1))), protocol.CORE_ERRORS)
+
+    def test_maintenance_frame_and_runtime_files_match(self) -> None:
+        source = read(PROTOCOL_TS)
+        match = re.search(r"export type MaintenanceAction = ([^\n]+)", source)
+        assert match is not None, "找不到 MaintenanceAction"
+        actions = tuple(re.findall(r"'([a-z]+)'", match.group(1)))
+        self.assertEqual(actions, ("status", "freeze", "backup", "handover", "abort"))
+        self.assertIn("maintenance", source)
+        self.assertEqual(protocol.MAINTENANCE_METHOD, "maintenance")
+
+        runtime_ts = read(ROOT / "src" / "contracts" / "runtime.ts")
+        self.assertIn(protocol.RUNTIME_FILE, runtime_ts)
+        self.assertEqual(protocol.VERSIONS_DIR, "versions")
+        self.assertEqual(protocol.BACKUPS_DIR, "backups")
+        for phase in protocol.MAINTENANCE_PHASES:
+            self.assertIn(f"'{phase}'", runtime_ts)
+
     def test_panel_commands_are_known_to_the_worker(self) -> None:
         # 面板拆成多个模块后，命令名可能出现在任一客户端源文件里。真正的漂移是
         # "面板发了一个 worker 不认识的命令"；反过来 worker 有面板不直接发的命令

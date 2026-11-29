@@ -117,6 +117,7 @@ class MonitoringService:
         *,
         auto_check: bool = True,
         check_interval: float = 30.0,
+        defer_recovery: bool = False,
     ) -> None:
         self._storage = storage
         self._catalog = catalog
@@ -134,8 +135,21 @@ class MonitoringService:
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
         self._pending: dict[str, dict[str, Any]] = {}
+        self._recovery_done = False
+        if not defer_recovery:
+            self.recover_startup()
+
+    def recover_startup(self) -> None:
+        """启动收尾：补齐默认规则并把上次中断的运行按持久记录标为待核对。
+
+        维护自检阶段推迟这一步：只有恢复接单边界持久化之后才允许监控写入。
+        重复调用幂等。
+        """
+        if self._recovery_done:
+            return
+        self._recovery_done = True
         stamp = utc_stamp(self._clock())
-        with storage.transaction() as conn:
+        with self._storage.transaction() as conn:
             store.ensure_default_rules(conn, stamp)
             store.stale_runs(conn, stamp)
 

@@ -17,6 +17,16 @@ function status(worker: Partial<WorkerRuntime>): StatusPayload {
     python: { executable: null, source: 'missing', checks: [] },
     worker: { phase: 'ready', restartCount: 0, stderrTail: [], ...worker },
     protocol: 2,
+    runtime: {
+      hostVersion: '0.9.0-core.2',
+      currentVersion: null,
+      launch: null,
+      versions: [],
+      maintenance: null,
+      shared: { marketAuto: null, confirmed: false, values: [], decisionRequired: false, claims: [] },
+      legacyLock: false,
+      problem: null,
+    },
   }
 }
 

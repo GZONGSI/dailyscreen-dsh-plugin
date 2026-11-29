@@ -219,18 +219,23 @@ class Core:
         market_fetch_on_import: bool = False,
         monitoring_auto: bool = True,
         start_background: bool = True,
+        defer_business_start: bool = False,
     ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._clock = clock if clock is not None else beijing_now
         self._market_fetch_on_import = market_fetch_on_import
+        self._defer_business_start = defer_business_start
+        self._frozen = False
+        self._business_started = False
         self.storage = Storage(data_dir / DB_FILENAME)
         self.schema_version = self.storage.migrate()
         # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
         self.catalog = catalog if catalog is not None else SecurityCatalog.load()
         self.started_at = utc_stamp(self._clock())
         self.imports = ImportService(self.storage, self.catalog, data_dir)
-        self.imports.prune()
+        if not defer_business_start:
+            self.imports.prune()
         self.drafts = DraftService(self.storage)
         self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
         self.notes = NoteService(self.storage, clock=self._clock)
@@ -245,10 +250,12 @@ class Core:
             sources=build_sources(data_dir, fixture=market_fixture),
             auto_enabled=market_auto,
             run_inline=market_run_inline,
+            defer_recovery=defer_business_start,
         )
         self.monitoring = MonitoringService(
             self.storage, self.catalog, self.market, self._clock,
             auto_check=monitoring_auto,
+            defer_recovery=defer_business_start,
         )
         # 业务统计只读取已保存的业务记录与操作回执，不参与任何写入或后台轮次。
         self.statistics = StatisticsService(self.storage, self.catalog, self._clock)
@@ -259,11 +266,12 @@ class Core:
         )
         self._collab_stop = threading.Event()
         self._collab_maintenance: threading.Thread | None = None
-        # 上个进程的活动连接已没有 socket：先转入宽限结算，再按真实回执核对写入。
-        self.collaboration.reconcile_connections()
-        # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
-        # 无回执=未提交），已提交的领域事实不会被回滚。
-        self.collaboration.reconcile_writes()
+        if not defer_business_start:
+            # 上个进程的活动连接已没有 socket：先转入宽限结算，再按真实回执核对写入。
+            self.collaboration.reconcile_connections()
+            # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
+            # 无回执=未提交），已提交的领域事实不会被回滚。
+            self.collaboration.reconcile_writes()
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -328,6 +336,9 @@ class Core:
 
     def start_background(self) -> None:
         """核对持久业务状态后再启动后台写入线程。"""
+        if self._business_started:
+            return
+        self._business_started = True
         self.market.start()
         self.monitoring.start()
         self._collab_maintenance = threading.Thread(
@@ -336,6 +347,70 @@ class Core:
             daemon=True,
         )
         self._collab_maintenance.start()
+
+    def begin_business(self) -> None:
+        """启用业务写入与后台轮次；恢复接单边界必须已经持久化。
+
+        维护切换的候选在自检期间保持冻结：不清理原件、不启动行情或监控、也不做
+        协作在途写入核对。只有通过自检并写下 `resumed` 阶段后才调用这里，把被推迟
+        的启动动作补上。正常启动同样走这一入口，两条路径共用一套顺序。
+        """
+        if self._defer_business_start:
+            # 自检阶段禁止的写入按既有启动恢复顺序补上：行情轮次、监控默认规则、
+            # 原件清理与协作在途核对都只在这里发生，且恢复接单边界已经落盘。
+            self.market.recover_startup()
+            self.monitoring.recover_startup()
+            self.imports.prune()
+            self.collaboration.reconcile_connections()
+            self.collaboration.reconcile_writes()
+        self.start_background()
+
+    @property
+    def frozen(self) -> bool:
+        """维护冻结：业务写入被明确拒绝，读取与维护动作仍可用。"""
+        return self._frozen
+
+    def freeze_for_maintenance(self) -> dict[str, Any]:
+        """冻结业务写入、定时任务与后台写入线程，供切换前取一致备份。
+
+        冻结是单向的：维护切换要么交班给候选版本，要么按备份回到原版本重启。
+        因此这里可以直接停掉行情、监控与协作结算线程并等它们退出；仍在队列里的
+        已受理请求由服务层等待结算，不再产生新的后台写入。
+        """
+        self._frozen = True
+        self.monitoring.pause_auto()
+        self.market.pause_auto()
+        try:
+            monitoring_stopped = self.monitoring.close()
+        except Exception:
+            monitoring_stopped = False
+        try:
+            market_stopped = self.market.close()
+        except Exception:
+            market_stopped = False
+        collab_stop = getattr(self, "_collab_stop", None)
+        if collab_stop is not None:
+            collab_stop.set()
+        maintenance = getattr(self, "_collab_maintenance", None)
+        if maintenance is not None and maintenance.is_alive():
+            maintenance.join(timeout=2.0)
+            collab_stopped = not maintenance.is_alive()
+        else:
+            collab_stopped = True
+        return {
+            "monitoringStopped": monitoring_stopped,
+            "marketStopped": market_stopped,
+            "collaborationStopped": collab_stopped,
+            "receipts": self.storage.count_receipts(),
+        }
+
+    def thaw(self) -> None:
+        """中止维护切换时恢复接单。
+
+        冻结已经停掉行情、监控与协作结算线程，无法在原地重新启动；这里只恢复业务
+        写入，定时任务由下一次 Core 启动重新启用。数据目录的维护记录同时改为已回退。
+        """
+        self._frozen = False
 
     def _collab_maintenance_loop(self) -> None:
         """宽限期结束后结算断线连接登记的在途写入。"""
@@ -546,6 +621,12 @@ class Core:
         if existing is not None:
             self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
+        if self._frozen:
+            # 维护冻结：新写入明确拒绝（不是排队），已提交请求按回执重放，读取照常。
+            raise CoreError(
+                protocol.ERR_MAINTENANCE_FROZEN,
+                "Core 已冻结业务写入，正在切换运行版本；读取与既有回执仍可用，切换完成后自动恢复",
+            )
 
         # 中断的导入已经把 requestId 记进受理记录：别的命令不能借走这个身份。
         owner = self.imports.command_owner(request_id)

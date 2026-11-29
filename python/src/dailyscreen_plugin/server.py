@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import endpoint, protocol
+from . import endpoint, maintenance, protocol, runtime_record
 from .core import Core
 from .dispatch import Dispatcher
 from .transport import ProtocolError, decode_frame, encode_frame
@@ -100,6 +100,12 @@ class _Connection:
         self.host_key: str | None = None
         self.label: str | None = None
         self.resumed = False
+        #: 本条连接协商出的协议版本；ready 帧与维护兼容性核对都按它。
+        self.protocol_version = protocol.PROTOCOL_VERSION
+        #: 宿主在 hello 里声明的必需能力；缺一项就拒绝握手。
+        self.required_capabilities: list[str] = []
+        #: 本条连接所在宿主包版本；维护兼容性核对读它。
+        self.host_version: str | None = None
         #: 同一 Profile 的新连接接续了本连接的身份：本 socket 不再负责断开结算。
         self._superseded = False
         self._read_thread = threading.Thread(target=self._read_loop, name="dailyscreen-core-conn", daemon=True)
@@ -156,11 +162,41 @@ class _Connection:
         if frame.get("method") != protocol.HELLO_METHOD:
             self._reject(protocol.ERR_HANDSHAKE_TIMEOUT, "第一条帧必须是 hello")
             return False
-        protocol_value = frame.get("protocol")
-        if protocol_value != protocol.PROTOCOL_VERSION:
+        raw_protocols = frame.get("protocols")
+        requested: list[int] = []
+        if isinstance(raw_protocols, list):
+            requested = [value for value in raw_protocols if isinstance(value, int)]
+        if not requested:
+            single = frame.get("protocol")
+            if isinstance(single, int):
+                requested = [single]
+        common = sorted(set(self.server.supported_protocols) & set(requested))
+        if not common:
             self._reject(
                 protocol.ERR_PROTOCOL_MISMATCH,
-                f"Core 协议版本 {protocol.PROTOCOL_VERSION} 与调用方的 {protocol_value!r} 不相交",
+                f"协议版本不相交：Core 支持 {list(self.server.supported_protocols)}，调用方支持 {requested}",
+                details={
+                    "supportedProtocols": list(self.server.supported_protocols),
+                    "clientProtocols": requested,
+                    "runVersion": self.server.run_version,
+                },
+            )
+            return False
+        self.protocol_version = common[-1]
+        required_raw = frame.get("requiredCapabilities")
+        required = [value for value in required_raw if isinstance(value, str)] if isinstance(required_raw, list) else []
+        self.required_capabilities = required
+        missing = [name for name in required if name not in self.server.capabilities]
+        if missing:
+            self._reject(
+                protocol.ERR_CAPABILITY_MISSING,
+                f"Core 缺少本端必需能力：{'、'.join(missing)}；可用能力 {list(self.server.capabilities)}",
+                details={
+                    "missing": missing,
+                    "capabilities": list(self.server.capabilities),
+                    "supportedProtocols": list(self.server.supported_protocols),
+                    "runVersion": self.server.run_version,
+                },
             )
             return False
         token = frame.get("token")
@@ -177,6 +213,7 @@ class _Connection:
             return False
         client = frame.get("client")
         self.client = client if isinstance(client, dict) else {}
+        self.host_version = _client_text(self.client.get("version"))
         rejection = self.server._register(self)
         if rejection is not None:
             code, message = rejection
@@ -189,7 +226,7 @@ class _Connection:
         self._send(self.server._ready_frame(self))
         self.server._log(
             f"连接 {self._peer()} 已握手（{self.client.get('kind', 'unknown')}，pid {self.client.get('pid', '?')}，"
-            f"profile {self.label or '未知'}）"
+            f"version {self.host_version or '?'}，协议 {self.protocol_version}，profile {self.label or '未知'}）"
         )
         return True
 
@@ -241,9 +278,11 @@ class _Connection:
                     "result": {
                         "pong": True,
                         "instanceId": self.server.instance_id,
+                        "runVersion": self.server.run_version,
                         "connections": self.server.connection_count(),
                         "queueDepth": self.server.pending_total(),
                         "state": self.server.state,
+                        "frozen": getattr(self.server.core, "frozen", False),
                         "uptimeMs": self.server.uptime_ms(),
                     },
                 }
@@ -253,8 +292,26 @@ class _Connection:
             self._send({"id": transport_id, "ok": True, "result": {"stopped": True}})
             self.server.request_shutdown("客户端请求关闭")
             return False
+        if method == protocol.MAINTENANCE_METHOD:
+            self._handle_maintenance(frame, transport_id)
+            return True
         self.server.submit(self, frame)
         return True
+
+    def _handle_maintenance(self, frame: dict[str, Any], transport_id: Any) -> None:
+        """显式维护动作：串行执行，回包形状与业务响应一致。"""
+        action = frame.get("action")
+        payload = frame.get("input") if isinstance(frame.get("input"), dict) else {}
+        try:
+            result = self.server.maintenance(self, action, payload)
+        except maintenance.MaintenanceError as error:
+            self._send(_error_frame(transport_id, error.code, str(error)))
+            return
+        except Exception as error:  # 维护动作异常也必须给出可核对原因
+            self.server._log(f"维护动作失败：{type(error).__name__}: {error}")
+            self._send(_error_frame(transport_id, protocol.ERR_MAINTENANCE_FAILED, f"{type(error).__name__}: {error}"))
+            return
+        self._send({"id": transport_id, "ok": True, "result": result})
 
     # --- 发送与收尾 ---
 
@@ -275,17 +332,17 @@ class _Connection:
             self.server._log(f"连接 {self._peer()} 出站队列已满，按故障连接收尾")
             self.close()
 
-    def _reject(self, code: str, message: str) -> None:
+    def _reject(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
         """握手阶段直接阻塞写一帧错误再关：此时还没有业务写线程在跑。"""
-        payload = encode_frame(
-            {
-                "type": protocol.STARTUP_ERROR_TYPE,
-                "protocol": protocol.PROTOCOL_VERSION,
-                "error": {"code": code, "message": message},
-            }
-        )
+        payload = {
+            "type": protocol.STARTUP_ERROR_TYPE,
+            "protocol": protocol.PROTOCOL_VERSION,
+            "error": {"code": code, "message": message},
+        }
+        if details is not None:
+            payload["details"] = details
         try:
-            self._socket.sendall(payload)
+            self._socket.sendall(encode_frame(payload))
         except OSError:
             pass
         self.close()
@@ -333,10 +390,15 @@ class CoreServer:
         connection_queue: int = protocol.DEFAULT_CONNECTION_QUEUE,
         total_queue: int = protocol.DEFAULT_TOTAL_QUEUE,
         max_connections: int = protocol.DEFAULT_MAX_CONNECTIONS,
+        supported_protocols: tuple[int, ...] | None = None,
+        capabilities: tuple[str, ...] | None = None,
     ) -> None:
         self.core = core
         self.data_dir = Path(data_dir)
         self.run_version = run_version
+        self.supported_protocols = supported_protocols or protocol.SUPPORTED_PROTOCOLS
+        #: 本 Core 声明的能力；测试/隔离验收可用环境变量收缩，真实版本用默认集合。
+        self.capabilities = capabilities or protocol.CAPABILITIES
         self.instance_id = instance_id or endpoint.new_instance_id()
         self.token = token or endpoint.new_token()
         self.idle_seconds = idle_seconds
@@ -357,6 +419,7 @@ class CoreServer:
         self._identity_connections: dict[str, set[_Connection]] = {}
         self._identity_lock = threading.Lock()
         self._lock = threading.RLock()
+        self._maintenance_lock = threading.Lock()
         self._settle = threading.Condition(self._lock)
         #: 从进入 DRAINING 起算的单一结算截止时刻；最终清理复用同一期限，
         #: 不能在第一轮到期后又重新等一个完整期限（两轮会超过宿主的冷启动等待）。
@@ -398,7 +461,8 @@ class CoreServer:
             "runVersion": self.run_version,
             "python": sys.version.split()[0],
             "schemaVersion": self.core.schema_version,
-            "capabilities": list(protocol.CAPABILITIES),
+            "capabilities": list(self.capabilities),
+            "supportedProtocols": list(self.supported_protocols),
         }
         endpoint.publish_endpoint(self.data_dir, record)
         self.state = RUNNING
@@ -662,7 +726,284 @@ class CoreServer:
             f"活动连接 {len(connections)}（已关闭），剩余在途 {self._pending_total}"
         )
 
-    # --- 查询 ---
+    # --- 维护切换 ---------------------------------------------------------
+
+    def maintenance(
+        self, connection: _Connection, action: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """显式维护动作；同一实例上的动作串行执行。
+
+        动作走独立帧而不是业务命令：冻结之后业务写入会被拒绝，但维护仍要能继续
+        备份和交班。阶段写入数据目录的运行记录，中断后由下一个进程按记录继续。
+        """
+        with self._maintenance_lock:
+            if action == "status":
+                return self._maintenance_status()
+            if self.state != RUNNING:
+                raise maintenance.MaintenanceError(
+                    protocol.ERR_MAINTENANCE_BUSY, "Core 正在收尾，不能再执行维护动作"
+                )
+            if action == "freeze":
+                return self._maintenance_freeze(payload)
+            if action == "backup":
+                return self._maintenance_backup()
+            if action == "handover":
+                return self._maintenance_handover(payload)
+            if action == "abort":
+                return self._maintenance_abort()
+            raise maintenance.MaintenanceError(
+                protocol.ERR_INVALID_INPUT,
+                f"未知维护动作 {action!r}；支持 status/freeze/backup/handover/abort",
+            )
+
+    def _maintenance_status(self) -> dict[str, Any]:
+        record = runtime_record.read_record(self.data_dir)
+        with self._lock:
+            clients = [
+                {
+                    "kind": item.client.get("kind"),
+                    "version": item.host_version,
+                    "pid": item.client.get("pid"),
+                    "hostKey": item.host_key,
+                    "profileKey": item.profile_key,
+                    "label": item.label,
+                    "protocols": list(item.client.get("protocols") or [item.protocol_version]),
+                    "requiredCapabilities": list(item.required_capabilities),
+                    "protocol": item.protocol_version,
+                }
+                for item in self._connections.values()
+                if item._registered
+            ]
+            pending = self._pending_total
+        return {
+            "state": self.state,
+            "frozen": getattr(self.core, "frozen", False),
+            "instanceId": self.instance_id,
+            "pid": os.getpid(),
+            "runVersion": self.run_version,
+            "schemaVersion": self.core.schema_version,
+            "protocol": protocol.PROTOCOL_VERSION,
+            "supportedProtocols": list(self.supported_protocols),
+            "capabilities": list(self.capabilities),
+            "clients": clients,
+            "pending": pending,
+            "current": record.get("current"),
+            "versions": record.get("versions"),
+            "maintenance": record.get("maintenance"),
+            "shared": record.get("shared"),
+        }
+
+    def _maintenance_freeze(self, payload: dict[str, Any]) -> dict[str, Any]:
+        record = runtime_record.read_record(self.data_dir)
+        current = runtime_record.maintenance_of(record)
+        phase = current.get("phase") if current is not None else None
+        if self.state != RUNNING:
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "Core 正在收尾，不能再开始维护切换"
+            )
+        if phase in ("handover", "migrating", "self-checking"):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, f"另一个维护切换仍在阶段 {phase}，不能重复冻结"
+            )
+        freeze = getattr(self.core, "freeze_for_maintenance", None)
+        if freeze is None:
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "当前 Core 不支持维护冻结"
+            )
+        if getattr(self.core, "frozen", False):
+            # 幂等：重复冻结只回报当前冻结状态，不重复停线程。
+            return {
+                "frozen": True,
+                "phase": phase,
+                "settled": self._wait_pending_settle(),
+                "pending": self.pending_total(),
+                "maintenance": current,
+            }
+        target = payload.get("target")
+        if not isinstance(target, dict) or not isinstance(target.get("version"), str):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_INVALID_INPUT, "冻结需要提供目标运行版本（target.version）"
+            )
+        source = record.get("current")
+        if not isinstance(source, dict):
+            source = {"version": self.run_version, "schemaVersion": self.core.schema_version}
+        stopped = freeze()
+        started_at = (
+            current.get("startedAt") if current is not None and isinstance(current.get("startedAt"), str)
+            else endpoint.utc_stamp()
+        )
+        state = {
+            "phase": "frozen",
+            "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else "user",
+            "source": source,
+            "target": target,
+            "startedAt": started_at,
+            "updatedAt": endpoint.utc_stamp(),
+            "backup": None,
+            "backupDir": None,
+            "resumeBoundary": None,
+            "failure": None,
+        }
+
+        def mutate(record_value: dict[str, Any]) -> None:
+            record_value["maintenance"] = state
+
+        runtime_record.update_record(self.data_dir, mutate)
+        settled = self._wait_pending_settle()
+        self._log(f"维护冻结：暂停调度与后台写入，已受理工作{'已结算' if settled else '未在期限内结算'}")
+        return {
+            "frozen": True,
+            "phase": "frozen",
+            "settled": settled,
+            "pending": self.pending_total(),
+            "maintenance": state,
+            **stopped,
+        }
+
+    def _maintenance_backup(self) -> dict[str, Any]:
+        record = runtime_record.read_record(self.data_dir)
+        current = runtime_record.maintenance_of(record)
+        phase = current.get("phase") if current is not None else None
+        if not getattr(self.core, "frozen", False):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "必须先冻结业务写入，才能取得一致备份"
+            )
+        if phase not in ("frozen", "backed-up"):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 不能备份"
+            )
+        if phase == "backed-up" and current is not None and isinstance(current.get("backupDir"), str):
+            return {
+                "phase": "backed-up",
+                "backupDir": current["backupDir"],
+                "backup": current.get("backup"),
+                "already": True,
+            }
+        try:
+            backup = maintenance.create_backup(
+                self.data_dir,
+                self.core.storage.db_path,
+                label="switch",
+            )
+        except maintenance.MaintenanceError as error:
+            maintenance.record_failure(self.data_dir, "backup", error.code, str(error))
+            raise
+        summary = {
+            key: backup[key]
+            for key in ("at", "dbBytes", "dbSha256", "schemaVersion", "receipts", "originals")
+        }
+        state = dict(current or {})
+        state.update({
+            "phase": "backed-up",
+            "backupDir": backup["backupDir"],
+            "backup": summary,
+            "updatedAt": endpoint.utc_stamp(),
+        })
+        runtime_record.update_record(
+            self.data_dir, lambda record_value: record_value.__setitem__("maintenance", state)
+        )
+        self._log(
+            f"维护备份完成：{backup['backupDir']}（{summary['dbBytes']} B，"
+            f"{summary['receipts']} 条回执，schema {summary['schemaVersion']}）"
+        )
+        return {"phase": "backed-up", "backupDir": backup["backupDir"], "backup": summary}
+
+    def _maintenance_handover(self, payload: dict[str, Any]) -> dict[str, Any]:
+        record = runtime_record.read_record(self.data_dir)
+        current = runtime_record.maintenance_of(record)
+        phase = current.get("phase") if current is not None else None
+        if current is None:
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "没有进行中的维护切换"
+            )
+        if phase == "handover":
+            return {
+                "phase": "handover",
+                "target": current.get("target"),
+                "backupDir": current.get("backupDir"),
+                "instanceId": self.instance_id,
+                "runVersion": self.run_version,
+                "already": True,
+            }
+        if phase != "backed-up":
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 不能交班；必须先完成一致备份"
+            )
+        target = payload.get("target")
+        if isinstance(target, dict) and isinstance(target.get("version"), str):
+            current["target"] = target
+        state = dict(current)
+        state.update({"phase": "handover", "updatedAt": endpoint.utc_stamp()})
+        runtime_record.update_record(
+            self.data_dir, lambda record_value: record_value.__setitem__("maintenance", state)
+        )
+        self._log(
+            f"维护交班：目标版本 {state.get('target', {}).get('version', '?')}；"
+            f"备份 {state.get('backupDir')}；本实例退出后由候选取得同一把锁"
+        )
+        # 回包会先入队；收尾在独立线程里稍后开始，避免在发送前关闭连接。
+        threading.Thread(
+            target=self._handover_shutdown, name="dailyscreen-core-handover", daemon=True
+        ).start()
+        return {
+            "phase": "handover",
+            "target": state.get("target"),
+            "backupDir": state.get("backupDir"),
+            "instanceId": self.instance_id,
+            "runVersion": self.run_version,
+        }
+
+    def _maintenance_abort(self) -> dict[str, Any]:
+        """中止尚未交班的维护切换：恢复业务写入并留下已回退阶段。
+
+        冻结已经停止调度与后台写入线程，不能原地重启；这里只保证读取、写入和查回执
+        继续可用，自动行情与监控在下一次 Core 启动时恢复。
+        """
+        if not getattr(self.core, "frozen", False):
+            raise maintenance.MaintenanceError(protocol.ERR_MAINTENANCE_STATE, "当前没有进行中的维护冻结")
+        record = runtime_record.read_record(self.data_dir)
+        state = runtime_record.maintenance_of(record)
+        phase = state.get("phase") if state is not None else None
+        if phase in ("handover", "migrating", "self-checking"):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 已进入交班/迁移，不能中止"
+            )
+        thaw = getattr(self.core, "thaw", None)
+        if thaw is not None:
+            thaw()
+        stamp = endpoint.utc_stamp()
+        updated = dict(state or {})
+        updated.update({
+            "phase": "rolled-back",
+            "updatedAt": stamp,
+            "rollback": {"at": stamp, "reason": "维护动作中止", "restoredBackup": False},
+        })
+        runtime_record.update_record(
+            self.data_dir, lambda record_value: record_value.__setitem__("maintenance", updated)
+        )
+        self._log("维护切换已中止：恢复业务写入；定时任务在 Core 重启后恢复")
+        return {
+            "frozen": False,
+            "phase": "rolled-back",
+            "scheduling": "行情自动补取与监控在 Core 重启后恢复",
+        }
+
+    def _handover_shutdown(self) -> None:
+        time.sleep(0.2)
+        self.request_shutdown("运行版本切换交接")
+
+    def _wait_pending_settle(self) -> bool:
+        """冻结后等已受理请求结算；使用进入收尾时相同的单一期限语义。"""
+        deadline = _now_monotonic() + self.settle_seconds
+        with self._settle:
+            while self._pending_total > 0:
+                remaining = deadline - _now_monotonic()
+                if remaining <= 0:
+                    return False
+                self._settle.wait(remaining)
+            return True
+
+    # --- 查询 -------------------------------------------------------------
 
     def connection_count(self) -> int:
         with self._lock:
@@ -752,9 +1093,11 @@ class CoreServer:
             self._identity_connections.pop(connection_id, None)
 
     def _ready_frame(self, connection: _Connection | None = None) -> dict[str, Any]:
+        selected = connection.protocol_version if connection is not None else protocol.PROTOCOL_VERSION
         frame = {
             "type": protocol.READY_TYPE,
-            "protocol": protocol.PROTOCOL_VERSION,
+            "protocol": selected,
+            "supportedProtocols": list(self.supported_protocols),
             "instanceId": self.instance_id,
             "pid": os.getpid(),
             "dataDir": endpoint.canonical_data_dir(self.data_dir),
@@ -763,7 +1106,7 @@ class CoreServer:
             "python": sys.version.split()[0],
             "runVersion": self.run_version,
             "startedAt": self.core.started_at,
-            "capabilities": list(protocol.CAPABILITIES),
+            "capabilities": list(self.capabilities),
             "connections": self.connection_count(),
         }
         if connection is not None and connection.connection_id is not None:

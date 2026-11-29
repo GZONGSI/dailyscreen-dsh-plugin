@@ -73,6 +73,7 @@ export function parseFrameLine(line: string): ReadyFrame | StartupErrorFrame | R
     if (typeof value.retryAfterMs === 'number' && Number.isFinite(value.retryAfterMs) && value.retryAfterMs >= 0) {
       frame.retryAfterMs = value.retryAfterMs
     }
+    if (isRecord(value.details)) frame.details = value.details as JsonObject
     return frame
   }
   if (value.type === 'ready') {
@@ -99,6 +100,13 @@ export function parseFrameLine(line: string): ReadyFrame | StartupErrorFrame | R
       capabilities: Array.isArray(value.capabilities)
         ? value.capabilities.filter((item): item is string => typeof item === 'string')
         : [],
+      ...(Array.isArray(value.supportedProtocols)
+        ? {
+            supportedProtocols: value.supportedProtocols.filter(
+              (item): item is number => typeof item === 'number' && Number.isFinite(item),
+            ),
+          }
+        : {}),
       ...(typeof value.connections === 'number' ? { connections: value.connections } : {}),
       ...(typeof value.connectionId === 'string' && value.connectionId !== ''
         ? { connectionId: value.connectionId }

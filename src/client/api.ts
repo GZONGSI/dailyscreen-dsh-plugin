@@ -193,6 +193,35 @@ export function recoverNotice(
   return `维护操作未终止进程（当前 ${worker.phase}${code}）；请刷新状态。`
 }
 
+/**
+ * 显式维护切换：把数据目录运行版本切到已准备的候选版本。
+ *
+ * 服务端按「核对在线端兼容 → 冻结 → 备份 → 交班 → 迁移自检 → 重连」推进；
+ * 失败时返回维护阶段、失败原因和备份位置，不会静默回退数据。
+ */
+export async function switchRunVersion(targetVersion: string): Promise<StatusPayload> {
+  return readJson<StatusPayload>(
+    await request('/maintenance/switch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ targetVersion }),
+    }),
+    '/maintenance/switch',
+  )
+}
+
+/** 确认数据目录采用的行情自动补取配置；之后两端启动与重连都遵循它。 */
+export async function adoptDirectoryConfig(marketAuto: boolean): Promise<StatusPayload> {
+  return readJson<StatusPayload>(
+    await request('/maintenance/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ marketAuto }),
+    }),
+    '/maintenance/config',
+  )
+}
+
 /** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */
 export async function execute(requestId: string, command: Command): Promise<ExecuteResponse> {
   const response = await request('/execute', {

@@ -72,6 +72,7 @@ def collect_environment(data_dir: Path) -> dict[str, Any]:
         "implementation": sys.implementation.name,
         "sqlite": sqlite3.sqlite_version,
         "protocol": protocol.PROTOCOL_VERSION,
+        "protocols": list(protocol.SUPPORTED_PROTOCOLS),
         "capabilities": list(protocol.CAPABILITIES),
         "dataDir": str(data_dir),
         "dbPath": str(db_path),

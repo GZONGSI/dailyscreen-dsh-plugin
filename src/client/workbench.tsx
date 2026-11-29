@@ -142,6 +142,17 @@ function workerPhaseLabel(phase: StatusPayload['worker']['phase']): string {
   return WORKER_PHASE_LABELS[phase] ?? phase
 }
 
+/** 缺可选能力时给用户看的后果，而不是内部能力名。 */
+const DISABLED_CAPABILITY_LABELS: Record<string, string> = {
+  heartbeat: '心跳保活不可用，改按请求超时判断连接',
+  'multi-connection': '这个 Core 只服务单端连接，另一端会被拒绝',
+  'version-switch': '维护切换入口已关闭，需先停用旧版包迁移',
+}
+
+function disabledCapabilityLabel(name: string): string {
+  return DISABLED_CAPABILITY_LABELS[name] ?? name
+}
+
 /**
  * 共用工作台壳。
  * @param props - 挂载面、会话身份、输入动作、宿主服务与刷新信号。
@@ -179,6 +190,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [lastCall, setLastCall] = React.useState<CallRecord | null>(null)
   /** 维护入口（终止无响应 Core）的最近结果；不影响普通业务提示。 */
   const [recoverNotice, setRecoverNotice] = React.useState<string | null>(null)
+  /** 版本切换或目录配置确认的最近一句话结果。 */
+  const [maintenanceNotice, setMaintenanceNotice] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
@@ -596,6 +609,48 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }
 
+  /**
+   * 显式维护切换：只对运行记录里已经准备完整的候选发起。
+   * 切换会短暂冻结写入；失败时服务端保留维护阶段、备份位置和原因。
+   */
+  const onSwitchVersion = async (targetVersion: string): Promise<void> => {
+    setBusy(true)
+    setMaintenanceNotice(null)
+    try {
+      const next = await api.switchRunVersion(targetVersion)
+      if (!alive.current) return
+      setStatus(next)
+      setStatusError(null)
+      const maintenance = next.runtime.maintenance
+      setMaintenanceNotice(
+        maintenance?.phase === 'resumed'
+          ? `已切换到运行版本 ${next.runtime.currentVersion ?? targetVersion}；原回执与既有业务事实保留。`
+          : `切换已完成，但维护阶段是 ${maintenance?.phase ?? '未知'}；请刷新状态核对。`,
+      )
+    } catch (cause) {
+      if (alive.current) setMaintenanceNotice(`切换未完成：${messageOf(cause)}`)
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  /** 确认目录级自动补取采用值；之后两端不再按启动顺序决定日程。 */
+  const onAdoptConfig = async (marketAuto: boolean): Promise<void> => {
+    setBusy(true)
+    setMaintenanceNotice(null)
+    try {
+      const next = await api.adoptDirectoryConfig(marketAuto)
+      if (!alive.current) return
+      setStatus(next)
+      setStatusError(null)
+      setMaintenanceNotice(`已确认目录采用「自动补取${marketAuto ? '开启' : '关闭'}」；下次启动或重连生效。`)
+    } catch (cause) {
+      if (alive.current) setMaintenanceNotice(`确认目录配置失败：${messageOf(cause)}`)
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
   const onDiagnosticCall = async (): Promise<void> => {
     const requestId = pendingRequestId ?? crypto.randomUUID()
     setBusy(true)
@@ -722,7 +777,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
-  const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined
+  const runtime = status?.runtime ?? null
+  const maintenance = runtime?.maintenance ?? null
+  const maintenanceCandidates = (runtime?.versions ?? []).filter((entry) => entry.ready && !entry.selected)
+  const versionSwitchOff = (status?.worker.disabledCapabilities ?? []).includes('version-switch')
+  const sharedConfig = runtime?.shared ?? null
+  const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined || runtime?.problem != null
   const contextIssueCount = surface === 'session' && sessionId !== undefined
     ? contextIssues.filter((issue) => issue.sessionId === sessionId).length
     : 0
@@ -951,6 +1011,88 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 {status?.worker.port === undefined ? '' : ` · 127.0.0.1:${status.worker.port}`}
                 {status?.worker.runVersion === undefined ? '' : ` · 版本 ${status.worker.runVersion}`}
               </span>
+              <span style={note}>运行版本</span>
+              <span style={mono}>
+                {runtime === null || runtime.currentVersion === null
+                  ? '（数据目录尚未确认运行版本）'
+                  : `${runtime.currentVersion}${runtime.launch === null ? '' : ` · 启动计划 ${runtime.launch.version}（${runtime.launch.mode}）`}`}
+                {runtime?.launch === undefined || runtime?.launch === null ? '' : ` · ${runtime.launch.python}`}
+              </span>
+              {runtime?.launch === null || runtime?.launch === undefined ? null : (
+                <>
+                  <span style={note}>运行目录</span>
+                  <span style={mono}>{runtime.launch.dir}</span>
+                </>
+              )}
+              {sharedConfig === null ? null : (
+                <>
+                  <span style={note}>目录配置</span>
+                  <span style={mono}>
+                    自动补取
+                    {sharedConfig.confirmed
+                      ? sharedConfig.marketAuto === true ? '开启（已确认）' : '关闭（已确认）'
+                      : `待确认：${sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ') || '尚未登记'}`}
+                  </span>
+                </>
+              )}
+              {maintenance === null ? null : (
+                <>
+                  <span style={note}>维护阶段</span>
+                  <span style={mono}>
+                    {maintenance.phase}
+                    {maintenance.sourceVersion === undefined ? '' : ` · 原版本 ${maintenance.sourceVersion}`}
+                    {maintenance.targetVersion === undefined ? '' : ` · 目标 ${maintenance.targetVersion}`}
+                  </span>
+                  {maintenance.backupDir === null ? null : (
+                    <>
+                      <span style={note}>切换备份</span>
+                      <span style={mono}>
+                        {maintenance.backupDir}
+                        {maintenance.backupAvailable ? '' : '（清单不可读）'}
+                      </span>
+                    </>
+                  )}
+                  {maintenance.resumeBoundary === undefined ? null : (
+                    <>
+                      <span style={note}>恢复接单</span>
+                      <span style={mono}>
+                        {maintenance.resumeBoundary.at} · {maintenance.resumeBoundary.receipts} 条回执 · schema {maintenance.resumeBoundary.schemaVersion}
+                      </span>
+                    </>
+                  )}
+                  {maintenance.failure === undefined ? null : (
+                    <>
+                      <span style={note}>维护失败</span>
+                      <span style={mono}>
+                        {maintenance.failure.stage} / {maintenance.failure.code}：{maintenance.failure.message}
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
+              {status?.worker.disabledCapabilities === undefined || status.worker.disabledCapabilities.length === 0 ? null : (
+                <>
+                  <span style={note}>关闭的入口</span>
+                  <span style={mono}>
+                    {status.worker.disabledCapabilities.map(disabledCapabilityLabel).join('；')}
+                  </span>
+                </>
+              )}
+              {status?.worker.supportedProtocols === undefined ? null : (
+                <>
+                  <span style={note}>可用协议</span>
+                  <span style={mono}>{status.worker.supportedProtocols.join('、')}</span>
+                </>
+              )}
+              {status?.worker.missingCapabilities === undefined ? null : (
+                <>
+                  <span style={note}>能力缺口</span>
+                  <span style={mono}>
+                    缺少 {status.worker.missingCapabilities.join('、')}；该 Core 可用
+                    {` ${(status.worker.availableCapabilities ?? []).join('、') || '未知'}`}
+                  </span>
+                </>
+              )}
               {status?.worker.detail === undefined ? null : (
                 <>
                   <span style={note}>连接状态</span>
@@ -971,6 +1113,57 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <span style={note}>API 前缀</span>
               <span style={mono}>{API_PREFIX}</span>
             </div>
+            {runtime?.legacyLock === true ? (
+              <p style={note} role="status">
+                旧版受管 worker 仍占用数据目录：请先在 Web 与桌面端停用旧插件，等它退出后点「重新准备并重试」，
+                新版会沿用原数据库、原件与缓存。
+              </p>
+            ) : null}
+            {runtime?.problem === null || runtime?.problem === undefined ? null : (
+              <p style={errorText} role="alert">
+                运行版本：{runtime.problem.message}（{runtime.problem.code}）
+              </p>
+            )}
+            {sharedConfig?.decisionRequired === true ? (
+              <div style={row}>
+                <span style={note}>
+                  两端登记的自动补取配置不一致（{sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ')}）：
+                  确认目录采用值后，两端启动与重连都按它执行。
+                </span>
+                <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(true)}>
+                  采用「自动补取开启」
+                </button>
+                <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(false)}>
+                  采用「自动补取关闭」
+                </button>
+              </div>
+            ) : null}
+            {maintenanceCandidates.length === 0 ? null : (
+              <div style={row}>
+                {maintenanceCandidates.map((entry) => (
+                  <button
+                    key={entry.version}
+                    type="button"
+                    style={button(false)}
+                    disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
+                    title={
+                      versionSwitchOff
+                        ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
+                        : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
+                    }
+                    onClick={() => void onSwitchVersion(entry.version)}
+                  >
+                    切换到运行版本 {entry.version}
+                  </button>
+                ))}
+              </div>
+            )}
+            {versionSwitchOff ? (
+              <span style={note}>
+                当前 Core 缺少 version-switch 能力：维护切换入口已关闭。先停用两端旧版插件，等旧 Core 释放数据目录后再启动新版。
+              </span>
+            ) : null}
+            {maintenanceNotice === null ? null : <span style={note}>{maintenanceNotice}</span>}
             <ul style={list}>
               {(status?.python.checks ?? []).map((check) => (
                 <li key={check.name} style={note}>

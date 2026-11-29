@@ -8,6 +8,7 @@
 
 import type { CollaborationConflict } from './collaboration.ts'
 import type { JsonObject, Receipt } from './protocol.ts'
+import type { MaintenancePhase } from './runtime.ts'
 
 /** 路由前缀；插件 id 命名空间的一部分，改动需同步面板与验收脚本。 */
 export const API_PREFIX = '/dailyscreen/api'
@@ -61,6 +62,16 @@ export interface WorkerRuntime {
   retryAfter?: string
   /** 正在等待锁释放、旧实例退出等中间状态的一句话说明。 */
   detail?: string
+  /** Core 声明的能力；未连接时保留最近一次握手快照。 */
+  capabilities?: string[]
+  /** Core 缺失的可选能力：对应入口应关闭，其余业务照常。 */
+  disabledCapabilities?: string[]
+  /** `capability-missing` 时缺少的必需能力。 */
+  missingCapabilities?: string[]
+  /** 该 Core 实际可用的能力集合（诊断用）。 */
+  availableCapabilities?: string[]
+  /** 该 Core 能协商的协议集合。 */
+  supportedProtocols?: number[]
   /** Core 诊断日志（`core.log`）最近的若干行。 */
   stderrTail: string[]
 }
@@ -100,6 +111,67 @@ export interface StatusPayload {
   worker: WorkerRuntime
   /** worker 握手中声明的协议版本；未握手时为 null。 */
   protocol: number | null
+  /** 数据目录运行版本、维护阶段与目录级共享配置。 */
+  runtime: RuntimeView
+}
+
+/** 一个已准备运行版本的只读投影。 */
+export interface RunVersionView {
+  version: string
+  ready: boolean
+  dir: string
+  python: string
+  schemaVersion: number | null
+  protocols: number[]
+  capabilities: string[]
+  /** 数据目录当前采用这个版本。 */
+  selected: boolean
+}
+
+/** 维护切换的只读投影；失败原因与备份位置都能从这里读回。 */
+export interface MaintenanceView {
+  phase: MaintenancePhase
+  reason?: string
+  sourceVersion?: string
+  targetVersion?: string
+  backupDir: string | null
+  backupAvailable: boolean
+  resumeBoundary?: {
+    at: string
+    version: string
+    schemaVersion: number
+    receipts: number
+    instanceId: string
+  }
+  failure?: { stage: string; code: string; message: string; at: string }
+  rollback?: { at: string; reason: string; restoredBackup: boolean }
+  updatedAt?: string
+}
+
+/** 目录级共享配置视图。 */
+export interface SharedConfigView {
+  marketAuto: boolean | null
+  confirmed: boolean
+  /** 已确认时只有采用值；未确认时是各端主张的去重取值。 */
+  values: boolean[]
+  decisionRequired: boolean
+  claims: Array<{ hostKey: string; marketAuto: boolean; at: string }>
+}
+
+/** 运行版本与维护状态的只读视图。 */
+export interface RuntimeView {
+  /** 本端插件包版本（不是数据目录运行版本）。 */
+  hostVersion: string
+  currentVersion: string | null
+  /** 这次启动会用的版本目录；解析失败时为 null。 */
+  launch: { version: string; dir: string; python: string; mode: string } | null
+  versions: RunVersionView[]
+  maintenance: MaintenanceView | null
+  shared: SharedConfigView
+  /** `worker.lock` 由未发布本机连接的旧版受管 worker 持有：应先停用旧插件。 */
+  legacyLock: boolean
+  /** 运行版本准备/启动计划解析失败的明确原因。 */
+  problem: { code: string; message: string } | null
 }
 
 /**

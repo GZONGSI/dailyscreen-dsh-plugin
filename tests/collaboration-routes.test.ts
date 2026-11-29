@@ -29,6 +29,16 @@ const statusPayload: StatusPayload = {
   python: { executable: '/p', source: 'venv', checks: [] },
   worker: { phase: 'ready', restartCount: 0, stderrTail: [] },
   protocol: 1,
+  runtime: {
+    hostVersion: '0.4.0',
+    currentVersion: null,
+    launch: null,
+    versions: [],
+    maintenance: null,
+    shared: { marketAuto: null, confirmed: false, values: [], decisionRequired: false, claims: [] },
+    legacyLock: false,
+    problem: null,
+  },
 }
 
 const session: CollaborationSession = {

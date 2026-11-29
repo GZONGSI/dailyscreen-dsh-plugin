@@ -14,14 +14,34 @@
  * @module contracts/protocol
  */
 
-/** 协议版本；握手不一致时宿主拒绝该 Core（版本兼容判定归工单 03）。 */
+/** 当前协议版本；`SUPPORTED_PROTOCOLS` 的最高项。 */
 export const PROTOCOL_VERSION = 2
+
+/**
+ * 本端能说的协议版本集合。
+ *
+ * 握手不再要求「版本完全相等」：两端各自声明支持的集合，取交集里最高的一项。
+ * 集合不相交才是 `protocol-mismatch`；旧端因此仍可与新 Core 协商到共同版本。
+ */
+export const SUPPORTED_PROTOCOLS = [2] as const
 
 /** 单帧上限（1 MiB）：超过即协议违例，避免无界内存占用。 */
 export const MAX_FRAME_BYTES = 1024 * 1024
 
-/** Core 握手声明的基础能力；宿主按需关闭缺少可选能力的入口。 */
-export const CORE_CAPABILITIES = ['read', 'execute', 'receipt', 'heartbeat', 'multi-connection'] as const
+/** 适配器必需能力：任缺一项就拒绝该 Core 并给出可读原因。 */
+export const REQUIRED_CAPABILITIES = ['read', 'execute', 'receipt'] as const
+
+/**
+ * 可选能力：缺一项只关闭对应入口，连接和其余业务照常。
+ *
+ * - `heartbeat`：轻量保活；缺失时退化为按请求超时判断连接。
+ * - `multi-connection`：Core 同时服务多个宿主；缺失时只提示不能双端共用。
+ * - `version-switch`：运行版本目录与维护切换；缺失时关闭切换入口。
+ */
+export const OPTIONAL_CAPABILITIES = ['heartbeat', 'multi-connection', 'version-switch'] as const
+
+/** Core 可声明的全部能力（必需 + 可选）。 */
+export const CORE_CAPABILITIES = [...REQUIRED_CAPABILITIES, ...OPTIONAL_CAPABILITIES] as const
 
 /** 握手/连接层错误码。业务错误码仍由各 Module 声明。 */
 export const CORE_ERRORS = {
@@ -47,6 +67,28 @@ export const CORE_ERRORS = {
   connectionInUse: 'connection-in-use',
   /** 候选进程没能取得数据目录的 OS 锁（正常并发争锁，不是坏版本）。 */
   dataDirBusy: 'data-dir-busy',
+  /** Core 缺少本端必需能力；`details.missing` 列出缺口。 */
+  capabilityMissing: 'capability-missing',
+  /** 维护冻结期间的新业务写入；已受理工作仍在结算。 */
+  maintenanceFrozen: 'maintenance-frozen',
+  /** 维护动作与当前持久阶段不符（例如未冻结就要求备份）。 */
+  maintenanceState: 'maintenance-state',
+  /** 维护动作失败；阶段、备份与原因留在数据目录的维护记录里。 */
+  maintenanceFailed: 'maintenance-failed',
+  /** 运行中的 Core 不支持维护切换（缺 `version-switch`），只能停用旧包后迁移。 */
+  maintenanceUnsupported: 'maintenance-unsupported',
+  /** 在线宿主与目标运行版本的协议或必需能力不相交。 */
+  maintenanceIncompatible: 'maintenance-incompatible',
+  /** 维护动作与正在进行的其它动作或收尾冲突。 */
+  maintenanceBusy: 'maintenance-busy',
+  /** 两端的目录级共享配置尚未确认采用值。 */
+  configUnconfirmed: 'config-unconfirmed',
+  /** 运行版本目录缺失、不完整或自检未通过，暂不能用它启动。 */
+  runVersionUnavailable: 'run-version-unavailable',
+  /** 记录里的解释器已不存在；不能静默换用另一份解释器。 */
+  interpreterMissing: 'interpreter-missing',
+  /** 启动参数与数据目录已确认的共享配置不一致。 */
+  configMismatch: 'config-mismatch',
 } as const
 
 /** JSON 可序列化对象。 */
@@ -66,10 +108,12 @@ export interface ReadyFrame {
   dbPath: string
   schemaVersion: number
   python: string
-  /** 数据目录选定的运行版本（当前即插件包版本）。 */
+  /** 数据目录选定的运行版本（来自数据目录的运行记录，不是宿主包版本）。 */
   runVersion: string
   startedAt: string
   capabilities: string[]
+  /** Core 能协商的协议版本集合；旧 Core 没有该字段时按 `[protocol]` 处理。 */
+  supportedProtocols?: number[]
   /** 握手完成时该实例的活动连接数。 */
   connections?: number
   /** 本端连接的稳定身份；协作在途写入按它结算，宽限内可恢复。 */
@@ -97,6 +141,8 @@ export interface StartupErrorFrame {
   error: FrameError
   /** `core-closing` 等场景给出的建议重试间隔。 */
   retryAfterMs?: number
+  /** 结构化补充：可用协议/能力缺口/缺失的运行版本等，便于面板给出下一步。 */
+  details?: JsonObject
 }
 
 /**
@@ -129,6 +175,10 @@ export interface HelloRequestFrame {
   id: string
   method: 'hello'
   protocol: number
+  /** 本端支持的协议版本集合；新宿主发送，旧 Core 只读 `protocol`。 */
+  protocols?: number[]
+  /** 本端必需能力；Core 必须全部满足，否则回 `capability-missing`。 */
+  requiredCapabilities?: string[]
   /** 数据目录连接记录里发布的凭据；只用于宿主与 Core 的本机通信。 */
   token: string
   /** 调用方认为的实际数据目录（规范路径）；Core 再核对一次。 */
@@ -150,6 +200,22 @@ export interface HelloRequestFrame {
       token?: string
     }
   }
+}
+
+/** 维护动作：冻结、备份、交班、中止、状态。由宿主在显式维护入口发起。 */
+export type MaintenanceAction = 'status' | 'freeze' | 'backup' | 'handover' | 'abort'
+
+/**
+ * 显式维护请求。
+ *
+ * 走独立帧而不是业务命令：它必须能在业务分发队列排空、调度暂停后继续执行，
+ * 且不属于任何一端的业务写入身份。同一个 Core 上的维护动作串行执行。
+ */
+export interface MaintenanceRequestFrame {
+  id: string
+  method: 'maintenance'
+  action: MaintenanceAction
+  input?: JsonObject
 }
 
 /** 轻量心跳：由连接线程直接回应，不进入业务分发队列。 */
@@ -196,6 +262,7 @@ export type RequestFrame =
   | ExecuteRequestFrame
   | ReceiptRequestFrame
   | ShutdownRequestFrame
+  | MaintenanceRequestFrame
 
 /** Core 的错误形状。 */
 export interface FrameError {

@@ -22,12 +22,12 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import endpoint, protocol
+from . import endpoint, maintenance, protocol, runtime_record
 from .core import Core
 from .preflight import collect_environment
 from .securities import SnapshotError
 from .server import CoreServer
-from .storage import StorageError
+from .storage import DB_FILENAME, SCHEMA_VERSION, StorageError
 from .timekit import fixed_clock
 from .worker import Worker
 from .worker_lock import WorkerBusyError, WorkerLock
@@ -56,6 +56,13 @@ ENV_STARTUP_ATTEMPT = "DAILYSCREEN_STARTUP_ATTEMPT"
 
 #: 数据目录选定的运行版本（当前由插件包版本提供）。
 ENV_RUN_VERSION = "DAILYSCREEN_RUN_VERSION"
+
+#: 实际运行版本目录；宿主从数据目录的版本目录启动 Core 时传入。
+ENV_RUN_DIR = "DAILYSCREEN_RUN_DIR"
+
+#: 本 Core 声明的能力与协议集合；只用于隔离验收收缩能力，生产留空。
+ENV_CORE_CAPABILITIES = "DAILYSCREEN_CORE_CAPABILITIES"
+ENV_CORE_PROTOCOLS = "DAILYSCREEN_CORE_PROTOCOLS"
 
 #: 生命周期覆盖（测试与隔离验收用；生产沿用 protocol 里的默认值）。
 ENV_IDLE_SECONDS = "DAILYSCREEN_CORE_IDLE_SECONDS"
@@ -126,6 +133,309 @@ def _install_sigterm(server: CoreServer | None) -> None:
         return
 
 
+def _env_text_list(name: str) -> tuple[str, ...] | None:
+    raw = os.environ.get(name, "").strip()
+    if raw == "":
+        return None
+    values = tuple(part.strip() for part in raw.split(",") if part.strip() != "")
+    return values or None
+
+
+def _env_int_list(name: str) -> tuple[int, ...] | None:
+    raw = os.environ.get(name, "").strip()
+    if raw == "":
+        return None
+    values: list[int] = []
+    for part in raw.split(","):
+        try:
+            values.append(int(part.strip()))
+        except ValueError:
+            continue
+    return tuple(values) or None
+
+
+#: 没有记录版本的迁移来源：旧受管包、未知来源或直接运行。这些来源回到原版本时
+#: 不要求版本号相等，由实际 schema 与备份决定能否继续。
+LEGACY_SOURCE_VERSIONS = (None, "", "legacy", "unknown")
+
+
+def _source_matches(source_version: str | None, run_version: str) -> bool:
+    return source_version in LEGACY_SOURCE_VERSIONS or source_version == run_version
+
+
+def _run_dir(data_dir: Path) -> Path:
+    """本进程实际加载的运行版本目录；宿主传入，缺省按模块位置回推。"""
+    raw = os.environ.get(ENV_RUN_DIR, "").strip()
+    if raw != "":
+        return Path(raw).expanduser().resolve()
+    # python/src/dailyscreen_plugin/__main__.py → 版本目录（含 resources/）。
+    return Path(__file__).resolve().parents[3]
+
+
+def _mark_rolled_back(data_dir: Path, reason: str, *, restored: bool) -> None:
+    """冻结/失败后按原版本回到接单：留下已回退证据，下次启动不再当作进行中切换。"""
+    stamp = endpoint.utc_stamp()
+
+    def mutate(record: dict[str, object]) -> None:
+        state = dict(runtime_record.maintenance_of(record) or {})
+        state.update({
+            "phase": "rolled-back",
+            "updatedAt": stamp,
+            "rollback": {"at": stamp, "reason": reason, "restoredBackup": restored},
+        })
+        record["maintenance"] = state
+
+    runtime_record.update_record(data_dir, mutate)
+
+
+def _record_resumed(
+    data_dir: Path,
+    *,
+    run_version: str,
+    version_dir: Path,
+    schema_version: int,
+    receipts: int,
+    instance_id: str,
+    reason: str,
+) -> None:
+    """确认当前运行版本并持久化恢复接单边界；必须在启用写入与调度之前调用。"""
+    stamp = endpoint.utc_stamp()
+
+    def mutate(record: dict[str, object]) -> None:
+        versions = record.get("versions")
+        entry = versions.get(run_version) if isinstance(versions, dict) else None
+        entry = entry if isinstance(entry, dict) else {}
+        protocols = entry.get("protocols")
+        capabilities = entry.get("capabilities")
+        current = {
+            "version": run_version,
+            "dir": entry.get("dir") or str(version_dir),
+            "python": entry.get("python") or sys.executable,
+            "protocols": protocols if isinstance(protocols, list) and protocols else list(protocol.SUPPORTED_PROTOCOLS),
+            "capabilities": (
+                capabilities if isinstance(capabilities, list) and capabilities else list(protocol.CAPABILITIES)
+            ),
+            "schemaVersion": schema_version,
+            "preparedAt": entry.get("preparedAt") or stamp,
+        }
+        record["current"] = current
+        if reason in ("switch", "legacy", "first-start"):
+            state = dict(runtime_record.maintenance_of(record) or {})
+            state.update({
+                "phase": "resumed",
+                "updatedAt": stamp,
+                "resumeBoundary": {
+                    "at": stamp,
+                    "version": run_version,
+                    "schemaVersion": schema_version,
+                    "receipts": receipts,
+                    "instanceId": instance_id,
+                    "backupDir": state.get("backupDir"),
+                },
+            })
+            record["maintenance"] = state
+
+    runtime_record.update_record(data_dir, mutate)
+
+
+def _resolve_startup(
+    data_dir: Path,
+    run_version: str,
+    *,
+    attempt: str,
+    instance_id: str,
+    started: float,
+) -> dict | int:
+    """按持久运行记录与维护阶段决定这次启动做什么。
+
+    返回 `mode`（`maintenance_mode` 表示先迁移/自检、恢复边界落盘后才启用业务）
+    或已写好的启动失败退出码。判定只看数据目录里的记录与实际 schema，不看宿主
+    包版本：两端按不同顺序启动或重连时都得到同一个结论。
+    """
+    version_dir = _run_dir(data_dir)
+    record = runtime_record.read_record(data_dir)
+    state = runtime_record.maintenance_of(record)
+    phase = runtime_record.maintenance_phase(record)
+    current_version = runtime_record.current_version(record)
+    db_path = data_dir / DB_FILENAME
+    db_exists = db_path.is_file()
+    db_schema = maintenance.schema_version(db_path)
+
+    def fail(code: str, message: str, *, stage: str | None = None) -> int:
+        return _startup_failure(
+            data_dir,
+            code=code,
+            message=message,
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+            maintenance_stage=stage,
+        )
+
+    # 目录级配置只在“已确认”后强制：两端不一致时宿主会先要求用户确认采用值，
+    # 这里兜底拒绝按本端配置绕过，保证不同启动顺序不会改变自动补取日程。
+    adopted_market_auto = runtime_record.shared_market_auto(record)
+    if adopted_market_auto is not None:
+        requested_market_auto = _env_flag(ENV_MARKET_AUTO, default=False)
+        if requested_market_auto != adopted_market_auto:
+            return fail(
+                protocol.ERR_CONFIG_MISMATCH,
+                "数据目录已确认行情自动补取"
+                f"{'开启' if adopted_market_auto else '关闭'}，本次启动参数是"
+                f"{'开启' if requested_market_auto else '关闭'}；请按目录采用值启动",
+            )
+
+    if phase in ("handover", "migrating", "self-checking"):
+        target = dict((state or {}).get("target") or {})
+        target_version = target.get("version")
+        if target_version != run_version:
+            return fail(
+                protocol.ERR_RUN_VERSION_UNAVAILABLE,
+                f"维护切换目标是 {target_version!r}，本进程是 {run_version!r}；宿主应按运行记录启动目标版本",
+            )
+        backup_dir = (state or {}).get("backupDir")
+        if not isinstance(backup_dir, str) or not backup_dir:
+            return fail(protocol.ERR_MAINTENANCE_FAILED, "切换记录缺少备份位置，不能继续迁移", stage="migrate")
+        if maintenance.read_manifest(backup_dir) is None:
+            return fail(protocol.ERR_MAINTENANCE_FAILED, f"备份目录不可读：{backup_dir}", stage="migrate")
+        if phase != "migrating":
+            def mark(record_value: dict) -> None:
+                value = dict(runtime_record.maintenance_of(record_value) or {})
+                value.update({"phase": "migrating", "updatedAt": endpoint.utc_stamp()})
+                record_value["maintenance"] = value
+
+            runtime_record.update_record(data_dir, mark)
+        return {
+            "maintenance_mode": True,
+            "reason": "switch",
+            "versionDir": str(version_dir),
+            "backupDir": backup_dir,
+            "target": target,
+        }
+
+    if phase == "failed":
+        source = dict((state or {}).get("source") or {})
+        source_version = source.get("version") or current_version
+        if not _source_matches(source_version, run_version):
+            return fail(
+                protocol.ERR_RUN_VERSION_UNAVAILABLE,
+                f"上次切换失败，应回到原版本 {source_version!r}；本进程是 {run_version!r}",
+            )
+        backup_dir = (state or {}).get("backupDir")
+        backup = dict((state or {}).get("backup") or {})
+        restored = False
+        # 只有显式维护切换失败才自动恢复匹配备份；首次迁移失败保留现场，让用户
+        # 修正数据后按原版本重试，不能用同一份坏数据覆盖用户已经做的修复。
+        switch_failure = (state or {}).get("reason") in ("switch", "user")
+        if switch_failure and isinstance(backup_dir, str) and backup_dir and backup:
+            ok, why = maintenance.verify_no_new_writes(backup, db_path)
+            if not ok:
+                return fail(
+                    protocol.ERR_MAINTENANCE_FAILED,
+                    f"切换失败后不能自动恢复旧副本：{why}；备份在 {backup_dir}，请确认后再恢复",
+                    stage="rollback",
+                )
+            try:
+                maintenance.restore_backup(data_dir, Path(backup_dir), db_path)
+                restored = True
+            except maintenance.MaintenanceError as error:
+                return fail(error.code, f"恢复切换备份失败：{error}", stage="rollback")
+        return {
+            "maintenance_mode": False,
+            "reason": "rollback",
+            "versionDir": str(version_dir),
+            "backupDir": backup_dir,
+            # 回退阶段要等原版本成功打开库之后才落盘，避免“没有真正恢复”被记成已回退。
+            "rollbackReason": "切换失败后按原版本恢复",
+            "restoredBackup": restored,
+        }
+
+    if phase in ("frozen", "backed-up"):
+        source = dict((state or {}).get("source") or {})
+        source_version = source.get("version") or current_version
+        if not _source_matches(source_version, run_version):
+            return fail(
+                protocol.ERR_RUN_VERSION_UNAVAILABLE,
+                f"维护冻结后应在原版本 {source_version!r} 恢复；本进程是 {run_version!r}",
+            )
+        backup_dir = (state or {}).get("backupDir")
+        backup = dict((state or {}).get("backup") or {})
+        if isinstance(backup_dir, str) and backup_dir and backup:
+            ok, why = maintenance.verify_no_new_writes(backup, db_path)
+            if not ok:
+                return fail(
+                    protocol.ERR_MAINTENANCE_FAILED,
+                    f"冻结后出现了新的业务写入，不能自动回到原副本：{why}；备份在 {backup_dir}",
+                    stage="rollback",
+                )
+        return {
+            "maintenance_mode": False,
+            "reason": "frozen-recovery",
+            "versionDir": str(version_dir),
+            "backupDir": backup_dir,
+            "rollbackReason": "冻结后未完成交班，按原版本恢复接单",
+            "restoredBackup": False,
+        }
+
+    if current_version is not None and current_version != run_version:
+        return fail(
+            protocol.ERR_RUN_VERSION_UNAVAILABLE,
+            f"数据目录当前运行版本是 {current_version!r}，本进程是 {run_version!r}；"
+            "请从运行版本目录启动，或用维护入口切换",
+        )
+
+    if current_version is not None and (db_schema is None or db_schema >= SCHEMA_VERSION):
+        return {
+            "maintenance_mode": False,
+            "reason": "normal",
+            "versionDir": str(version_dir),
+            "backupDir": None,
+        }
+
+    # 首次迁移（旧受管 stdio 包或全新目录），或同一版本换包后 schema 前进。
+    backup_dir: str | None = None
+    backup_summary: dict | None = None
+    if db_exists:
+        try:
+            backup = maintenance.create_backup(data_dir, db_path, label="legacy")
+        except maintenance.MaintenanceError as error:
+            return fail(error.code, f"迁移前无法取得一致备份：{error}", stage="migrate")
+        backup_dir = backup["backupDir"]
+        backup_summary = {
+            key: backup[key]
+            for key in ("at", "dbBytes", "dbSha256", "schemaVersion", "receipts", "originals")
+        }
+    stamp = endpoint.utc_stamp()
+    state_value = {
+        "phase": "migrating",
+        "reason": "legacy" if current_version is not None else "first-start",
+        "source": {"version": current_version or "legacy", "schemaVersion": db_schema},
+        "target": {
+            "version": run_version,
+            "dir": str(version_dir),
+            "schemaVersion": SCHEMA_VERSION,
+        },
+        "startedAt": stamp,
+        "updatedAt": stamp,
+        "backupDir": backup_dir,
+        "backup": backup_summary,
+        "resumeBoundary": None,
+        "failure": None,
+    }
+
+    def start(record_value: dict) -> None:
+        record_value["maintenance"] = state_value
+
+    runtime_record.update_record(data_dir, start)
+    return {
+        "maintenance_mode": True,
+        "reason": "legacy" if current_version is not None else "first-start",
+        "versionDir": str(version_dir),
+        "backupDir": backup_dir,
+        "target": state_value["target"],
+    }
+
+
 def _startup_failure(
     data_dir: Path,
     *,
@@ -134,6 +444,7 @@ def _startup_failure(
     attempt: str,
     instance_id: str,
     started: float,
+    maintenance_stage: str | None = None,
 ) -> int:
     """写启动失败记录并按 stdio 形状回报；返回进程退出码。"""
     endpoint.write_startup_failure(
@@ -144,6 +455,8 @@ def _startup_failure(
         duration_seconds=time.monotonic() - started,
         instance_id=instance_id,
     )
+    if maintenance_stage is not None:
+        maintenance.record_failure(data_dir, maintenance_stage, code, message)
     endpoint.DiagnosticsLog(data_dir).write(f"[dailyscreen-core] 启动失败（{code}）：{message}")
     print(f"[dailyscreen-core] 启动失败（{code}）：{message}", file=sys.stderr, flush=True)
     return _startup_error(code, message)
@@ -225,7 +538,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     instance_id = endpoint.new_instance_id()
-    run_version = os.environ.get(ENV_RUN_VERSION, "")
+    # 直接运行（测试/离线）没有宿主声明的版本时记成 unknown，避免每次启动都被当成
+    # 未登记版本重复迁移与备份。
+    run_version = os.environ.get(ENV_RUN_VERSION, "").strip() or "unknown"
 
     if args.stdio:
         return _serve_stdio(data_dir, started, attempt, instance_id, run_version)
@@ -251,26 +566,132 @@ def main(argv: Sequence[str] | None = None) -> int:
             started=started,
         )
 
+    try:
+        mode = _resolve_startup(
+            data_dir, run_version, attempt=attempt, instance_id=instance_id, started=started
+        )
+    except OSError as error:
+        lock.close()
+        return _startup_failure(
+            data_dir,
+            code=protocol.ERR_MAINTENANCE_FAILED,
+            message=f"无法读写数据目录的运行记录：{error}",
+            attempt=attempt,
+            instance_id=instance_id,
+            started=started,
+        )
+    if isinstance(mode, int):
+        lock.close()
+        return mode
+    maintenance_mode = mode.get("maintenance_mode") is True
+    version_dir = Path(str(mode.get("versionDir")))
+    reason = str(mode.get("reason"))
+    rollback_reason = mode.get("rollbackReason")
+
     server: CoreServer | None = None
     core: Core | None = None
     try:
-        core = _build_core(data_dir, instance_id=instance_id, attempt=attempt, started=started)
+        core = _build_core(
+            data_dir,
+            instance_id=instance_id,
+            attempt=attempt,
+            started=started,
+            maintenance_mode=maintenance_mode,
+            failure_stage=(
+                "migrate" if maintenance_mode
+                else ("rollback" if isinstance(rollback_reason, str) else None)
+            ),
+        )
         if isinstance(core, int):
             return core
+        if maintenance_mode:
+            # 迁移已完成；先把阶段单独记为 self-checking，再只读自检。
+            def mark_self_checking(record: dict) -> None:
+                state = dict(runtime_record.maintenance_of(record) or {})
+                state.update({"phase": "self-checking", "updatedAt": endpoint.utc_stamp()})
+                record["maintenance"] = state
+
+            try:
+                runtime_record.update_record(data_dir, mark_self_checking)
+            except OSError as error:
+                return _startup_failure(
+                    data_dir,
+                    code=protocol.ERR_MAINTENANCE_FAILED,
+                    message=f"无法写入维护阶段：{error}",
+                    attempt=attempt,
+                    instance_id=instance_id,
+                    started=started,
+                    maintenance_stage="self-check",
+                )
+            check = maintenance.self_check(data_dir, version_dir, expected_schema=SCHEMA_VERSION)
+            if not check["ok"]:
+                detail = "；".join(
+                    f"{item['name']}：{item['detail']}"
+                    for item in check["checks"]
+                    if not item["ok"]
+                )
+                return _startup_failure(
+                    data_dir,
+                    code=protocol.ERR_MAINTENANCE_FAILED,
+                    message=f"维护自检未通过：{detail}",
+                    attempt=attempt,
+                    instance_id=instance_id,
+                    started=started,
+                    maintenance_stage="self-check",
+                )
+            # 先确认当前版本并持久化恢复接单边界，再允许第一笔业务与后台写入。
+            _record_resumed(
+                data_dir,
+                run_version=run_version,
+                version_dir=version_dir,
+                schema_version=core.schema_version,
+                receipts=int(check.get("receipts") or 0),
+                instance_id=instance_id,
+                reason=reason,
+            )
+        else:
+            if isinstance(rollback_reason, str):
+                # 原版本已经成功打开业务库，才把回退阶段落盘。
+                _mark_rolled_back(
+                    data_dir,
+                    rollback_reason,
+                    restored=bool(mode.get("restoredBackup")),
+                )
+            _record_resumed(
+                data_dir,
+                run_version=run_version,
+                version_dir=version_dir,
+                schema_version=core.schema_version,
+                receipts=core.storage.count_receipts(),
+                instance_id=instance_id,
+                reason=reason,
+            )
         failure = _start_background(core, data_dir, instance_id=instance_id, attempt=attempt, started=started)
         if failure is not None:
             return failure
-        server = CoreServer(
-            core,
-            data_dir,
-            run_version=run_version,
-            instance_id=instance_id,
-            idle_seconds=_env_float(ENV_IDLE_SECONDS, protocol.DEFAULT_IDLE_SECONDS),
-            settle_seconds=_env_float(ENV_SETTLE_SECONDS, protocol.DEFAULT_SETTLE_SECONDS),
-            connection_idle_seconds=_env_float(
-                ENV_CONNECTION_IDLE_SECONDS, protocol.DEFAULT_CONNECTION_IDLE_SECONDS
-            ),
-        )
+        try:
+            server = CoreServer(
+                core,
+                data_dir,
+                run_version=run_version,
+                instance_id=instance_id,
+                idle_seconds=_env_float(ENV_IDLE_SECONDS, protocol.DEFAULT_IDLE_SECONDS),
+                settle_seconds=_env_float(ENV_SETTLE_SECONDS, protocol.DEFAULT_SETTLE_SECONDS),
+                connection_idle_seconds=_env_float(
+                    ENV_CONNECTION_IDLE_SECONDS, protocol.DEFAULT_CONNECTION_IDLE_SECONDS
+                ),
+                supported_protocols=_env_int_list(ENV_CORE_PROTOCOLS),
+                capabilities=_env_text_list(ENV_CORE_CAPABILITIES),
+            )
+        except Exception as error:
+            return _startup_failure(
+                data_dir,
+                code=protocol.ERR_STARTUP_CRASHED,
+                message=f"{type(error).__name__}: {error}",
+                attempt=attempt,
+                instance_id=instance_id,
+                started=started,
+            )
         try:
             server.prepare()
         except OSError as error:
@@ -297,8 +718,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         _finish_core(core, lock, data_dir, instance_id)
 
 
-def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: float) -> Core | int:
-    """打开业务库并做启动恢复；失败时写失败记录并返回退出码。"""
+def _build_core(
+    data_dir: Path,
+    *,
+    instance_id: str,
+    attempt: str,
+    started: float,
+    maintenance_mode: bool = False,
+    failure_stage: str | None = None,
+) -> Core | int:
+    """打开业务库并做启动恢复；失败时写失败记录并返回退出码。
+
+    `maintenance_mode=True` 时推迟原件清理、行情与监控的启动收尾和协作在途核对：
+    自检阶段只允许 schema 迁移这一项写入，接单边界持久化后再由 `begin_business()`
+    补做。`failure_stage` 让「维护迁移」或「失败回退」的异常归到正确的维护阶段。
+    """
+    stage = failure_stage if failure_stage is not None else ("migrate" if maintenance_mode else None)
     clock = None
     raw_now = os.environ.get(ENV_NOW, "")
     if raw_now:
@@ -312,12 +747,18 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
                 attempt=attempt,
                 instance_id=instance_id,
                 started=started,
+                maintenance_stage=stage,
             )
     try:
         options = _market_options()
         if clock is not None:
             options["clock"] = clock
-        return Core(data_dir, start_background=False, **options)
+        return Core(
+            data_dir,
+            start_background=False,
+            defer_business_start=maintenance_mode,
+            **options,
+        )
     except SnapshotError as error:
         return _startup_failure(
             data_dir,
@@ -326,6 +767,7 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
             attempt=attempt,
             instance_id=instance_id,
             started=started,
+            maintenance_stage=stage,
         )
     except StorageError as error:
         return _startup_failure(
@@ -335,6 +777,7 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
             attempt=attempt,
             instance_id=instance_id,
             started=started,
+            maintenance_stage=stage,
         )
     except (OSError, sqlite3.Error) as error:
         return _startup_failure(
@@ -344,6 +787,7 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
             attempt=attempt,
             instance_id=instance_id,
             started=started,
+            maintenance_stage=stage,
         )
     except Exception as error:  # 未预期构造异常也必须留下可核对原因
         return _startup_failure(
@@ -353,6 +797,7 @@ def _build_core(data_dir: Path, *, instance_id: str, attempt: str, started: floa
             attempt=attempt,
             instance_id=instance_id,
             started=started,
+            maintenance_stage=stage,
         )
 
 
@@ -361,7 +806,7 @@ def _start_background(
 ) -> int | None:
     # 由入口先持有 Core，再启动线程。部分启动失败时 finally 仍能等待这些写入线程。
     try:
-        core.start_background()
+        core.begin_business()
     except Exception as error:
         return _startup_failure(
             data_dir,

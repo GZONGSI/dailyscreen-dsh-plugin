@@ -9,10 +9,10 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.7`，98 文件，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 02 最终复审](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#最终复审修订2026-11-29)。 |
-| 测试 | 330 项 Node、532 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图和连接竞态。 |
+| 插件包 | `0.9.0-core.8`，100 文件，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 03 完成记录](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
+| 测试 | 345 项 Node、548 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换与中断恢复。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）和 380px 容器；`desktop:verify` 通过（宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、guest 故障重开和真实会话右栏挂载；真实查询/登录仍待补 |
-| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T06-33-11-429Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言。正式 Electron 窗口部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)。 |
+| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.8`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T08-35-08-335Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 

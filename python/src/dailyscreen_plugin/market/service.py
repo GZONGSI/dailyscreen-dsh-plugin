@@ -109,6 +109,7 @@ class MarketService:
         auto_enabled: bool = False,
         auto_interval: float = 60.0,
         run_inline: bool = False,
+        defer_recovery: bool = False,
     ) -> None:
         self._storage = storage
         self._catalog = catalog
@@ -130,6 +131,20 @@ class MarketService:
         self._startup_done = False
         #: 行情发布完成后的监听器；监控用它检查到期或待补周期，不改变 Market 结果。
         self.update_listener = None
+        #: 维护自检期间推迟启动收尾；恢复接单边界持久化后由 begin_business 调用。
+        self._recovery_done = False
+        if not defer_recovery:
+            self.recover_startup()
+
+    def recover_startup(self) -> None:
+        """启动收尾：把上次中断的逐股轮次按持久记录接回或标失败。
+
+        只有维护切换的自检会推迟它：自检阶段不允许行情写入，接单边界写好后
+        再由 `Core.begin_business()` 补做。重复调用是幂等的。
+        """
+        if self._recovery_done:
+            return
+        self._recovery_done = True
         # 构造期只做一次收尾，也用独立连接；后台线程与请求线程从不共用事务连接。
         conn = self._connect()
         try:

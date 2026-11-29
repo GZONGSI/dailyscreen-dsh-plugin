@@ -38,6 +38,8 @@ const PENDING_DISMISS_PATH = `${API_PREFIX}/pending/dismiss`
 const PENDING_ACK_PATH = `${API_PREFIX}/pending/ack`
 const RETRY_PATH = `${API_PREFIX}/retry`
 const CORE_RECOVER_PATH = `${API_PREFIX}/core/recover`
+const MAINTENANCE_SWITCH_PATH = `${API_PREFIX}/maintenance/switch`
+const MAINTENANCE_CONFIG_PATH = `${API_PREFIX}/maintenance/config`
 const STAGING_PATH = `${API_PREFIX}/staging`
 const BATCHES_PATH = `${API_PREFIX}/import/batches`
 const BATCH_PATH = `${API_PREFIX}/import/batch`
@@ -139,6 +141,17 @@ const STATUS_BY_CODE: Record<string, number> = {
   'identity-mismatch': 409,
   'not-unresponsive': 409,
   'terminate-failed': 503,
+  // 运行版本与维护切换：可解释的冲突用 409，暂时不可用用 503。
+  'maintenance-frozen': 409,
+  'maintenance-state': 409,
+  'maintenance-failed': 503,
+  'maintenance-unsupported': 409,
+  'maintenance-incompatible': 409,
+  'config-unconfirmed': 409,
+  'config-mismatch': 409,
+  'run-version-unavailable': 409,
+  'interpreter-missing': 503,
+  'launch-plan-failed': 503,
   stopped: 503,
   disposed: 503,
   // 协作错误码：4xx 是可解释的业务结果，冲突类统一 409（工作台据此轮询或提示）。
@@ -310,6 +323,30 @@ async function dispatch(
     requireSameOrigin(req)
     const body = await readJsonBody(req)
     writeJson(res, 200, await runtime.recoverCore(readRecoverRequest(body)))
+    return
+  }
+
+  if (path === MAINTENANCE_SWITCH_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    const targetVersion = isRecord(body) ? body.targetVersion : undefined
+    if (typeof targetVersion !== 'string' || targetVersion.trim() === '') {
+      throw new HttpError(400, 'invalid-input', '缺少 targetVersion：必须在运行记录里已准备完整')
+    }
+    writeJson(res, 200, await runtime.switchVersion(targetVersion.trim()))
+    return
+  }
+
+  if (path === MAINTENANCE_CONFIG_PATH) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    const marketAuto = isRecord(body) ? body.marketAuto : undefined
+    if (typeof marketAuto !== 'boolean') {
+      throw new HttpError(400, 'invalid-input', 'marketAuto 必须是布尔值：决定数据目录采用的自动补取配置')
+    }
+    writeJson(res, 200, await runtime.adoptDirectoryConfig(marketAuto))
     return
   }
 

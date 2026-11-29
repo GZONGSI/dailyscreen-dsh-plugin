@@ -11,19 +11,44 @@ tests/test_protocol_parity.py 会核对关键常量与帧形状。
 from __future__ import annotations
 
 PROTOCOL_VERSION = 2
+#: 本端能协商的协议版本；握手取双方集合交集的最高项，不相交才拒连。
+SUPPORTED_PROTOCOLS = (2,)
 MAX_FRAME_BYTES = 1024 * 1024
 
 READY_TYPE = "ready"
 STARTUP_ERROR_TYPE = "startup-error"
-CAPABILITIES = ("read", "execute", "receipt", "heartbeat", "multi-connection")
+#: 适配器必需能力：任缺一项，Core 以 `capability-missing` 拒绝握手并给出缺口。
+REQUIRED_CAPABILITIES = ("read", "execute", "receipt")
+#: 可选能力：缺一项只关闭对应入口，连接和其余业务照常。
+OPTIONAL_CAPABILITIES = ("heartbeat", "multi-connection", "version-switch")
+CAPABILITIES = REQUIRED_CAPABILITIES + OPTIONAL_CAPABILITIES
 HELLO_METHOD = "hello"
 PING_METHOD = "ping"
 SHUTDOWN_METHOD = "shutdown"
+#: 显式维护帧：冻结、备份、交班、状态；独立于业务分发队列。
+MAINTENANCE_METHOD = "maintenance"
 
 #: 数据目录里的记录与诊断文件；与 src/contracts/protocol.ts 的同名常量一致。
 ENDPOINT_FILE = "core-endpoint.json"
 STARTUP_FILE = "core-startup.json"
 LOG_FILE = "core.log"
+#: 运行版本、目录级共享配置与维护阶段的持久记录。
+RUNTIME_FILE = "core-runtime.json"
+#: 运行版本目录与维护备份目录（都在数据目录下，随数据一起保留）。
+VERSIONS_DIR = "versions"
+BACKUPS_DIR = "backups"
+
+#: 维护阶段。切换只能沿这些阶段前进，回退与恢复按持久阶段和实际 schema 决定。
+MAINTENANCE_PHASES = (
+    "frozen",
+    "backed-up",
+    "handover",
+    "migrating",
+    "self-checking",
+    "resumed",
+    "failed",
+    "rolled-back",
+)
 
 READ_KINDS = (
     "system.status",
@@ -143,6 +168,55 @@ ERR_DATA_DIR_BUSY = "data-dir-busy"
 ERR_STARTUP_CRASHED = "startup-crashed"
 #: 同一 Profile 仍有一条活跃或宽限期内的协作连接；宿主应稍后重试或带凭据接回。
 ERR_CONNECTION_IN_USE = "connection-in-use"
+#: Core 缺少适配器必需能力；details.missing 列出缺口。
+ERR_CAPABILITY_MISSING = "capability-missing"
+#: 维护冻结期间的新业务写入；已受理工作仍在结算。
+ERR_MAINTENANCE_FROZEN = "maintenance-frozen"
+#: 维护动作与当前持久阶段不符（例如未冻结就要求备份）。
+ERR_MAINTENANCE_STATE = "maintenance-state"
+#: 维护动作失败；阶段、备份与原因留在数据目录的维护记录里。
+ERR_MAINTENANCE_FAILED = "maintenance-failed"
+#: 运行中的 Core 不支持维护切换（缺 version-switch），只能停用旧包后迁移。
+ERR_MAINTENANCE_UNSUPPORTED = "maintenance-unsupported"
+#: 在线宿主与目标运行版本的协议或必需能力不相交。
+ERR_MAINTENANCE_INCOMPATIBLE = "maintenance-incompatible"
+#: 关闭期间收到维护请求，或维护动作与业务互斥。
+ERR_MAINTENANCE_BUSY = "maintenance-busy"
+#: 两端的目录级共享配置尚未确认采用值。
+ERR_CONFIG_UNCONFIRMED = "config-unconfirmed"
+#: 数据目录记录与本次启动的运行版本不一致；不能悄悄换版本打开同一份数据。
+ERR_RUN_VERSION_UNAVAILABLE = "run-version-unavailable"
+#: 记录里的解释器已不存在；不能静默换用另一份解释器。
+ERR_INTERPRETER_MISSING = "interpreter-missing"
+#: 本次启动参数与数据目录已确认的共享配置不一致。
+ERR_CONFIG_MISMATCH = "config-mismatch"
+
+#: 握手/连接与维护层错误码的完整集合，顺序与 TS `CORE_ERRORS` 一致。
+#: python/tests/test_protocol_parity.py 会逐个核对，避免一端新增原因码后另一端沉默。
+CORE_ERRORS = (
+    ERR_INVALID_TOKEN,
+    ERR_PROTOCOL_MISMATCH,
+    ERR_INSTANCE_MISMATCH,
+    ERR_DIR_MISMATCH,
+    ERR_CORE_CLOSING,
+    ERR_CORE_DRAINING,
+    ERR_BUSY,
+    ERR_TOO_MANY_CONNECTIONS,
+    ERR_HANDSHAKE_TIMEOUT,
+    ERR_CONNECTION_IN_USE,
+    ERR_DATA_DIR_BUSY,
+    ERR_CAPABILITY_MISSING,
+    ERR_MAINTENANCE_FROZEN,
+    ERR_MAINTENANCE_STATE,
+    ERR_MAINTENANCE_FAILED,
+    ERR_MAINTENANCE_UNSUPPORTED,
+    ERR_MAINTENANCE_INCOMPATIBLE,
+    ERR_MAINTENANCE_BUSY,
+    ERR_CONFIG_UNCONFIRMED,
+    ERR_RUN_VERSION_UNAVAILABLE,
+    ERR_INTERPRETER_MISSING,
+    ERR_CONFIG_MISMATCH,
+)
 
 # 协作错误码：值与 src/contracts/collaboration.ts 的 COLLABORATION_ERRORS 逐个一致。
 # Host 原样透出这些码，工具与工作台显示同一条可定位的原因。

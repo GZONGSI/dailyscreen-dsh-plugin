@@ -25,6 +25,7 @@ import {
   type JsonObject,
   type Receipt,
 } from '../contracts/protocol.ts'
+import type { LaunchPlan } from '../contracts/runtime.ts'
 import { CoreConnection, CoreConnectionError, type CoreClientIdentity } from './core-connection.ts'
 import {
   isProcessAlive,
@@ -61,6 +62,16 @@ export interface CoreClientOptions {
   pluginRoot: string
   /** 数据目录选定的运行版本；传给候选并写进连接记录。 */
   runVersion: string
+  /**
+   * 本端插件包版本（`hello.client.version`）。与数据目录运行版本分开：维护切换
+   * 需要判断在线宿主包与目标 Core 版本的兼容性。
+   */
+  clientVersion?: string
+  /**
+   * 每次启动时解析版本目录与解释器；不传时用上面三项构造「当前版本」计划。
+   * 维护切换后同一客户端会按运行记录改从目标版本目录启动。
+   */
+  resolveLaunch?: () => LaunchPlan
   env?: NodeJS.ProcessEnv
   /** 发现已有实例 + 启动候选的总期限。 */
   readyTimeoutMs?: number
@@ -143,7 +154,16 @@ export class CoreClient {
   readonly #options: Required<
     Omit<
       CoreClientOptions,
-      'env' | 'spawn' | 'now' | 'onLog' | 'marketAuto' | 'marketFixture' | 'clientKind' | 'identity'
+      | 'env'
+      | 'spawn'
+      | 'now'
+      | 'onLog'
+      | 'marketAuto'
+      | 'marketFixture'
+      | 'clientKind'
+      | 'identity'
+      | 'clientVersion'
+      | 'resolveLaunch'
     >
   > & {
     env?: NodeJS.ProcessEnv
@@ -154,8 +174,11 @@ export class CoreClient {
     marketFixture?: string
     clientKind: 'web' | 'desktop' | 'test'
     identity: HostIdentity
+    clientVersion: string
+    resolveLaunch?: () => LaunchPlan
   }
-  readonly #failureStore: CoreFailureStore
+  /** 失败预算按目标运行版本分别持有：切换后换版本不能让旧预算挡住新版本。 */
+  readonly #failureStores = new Map<string, CoreFailureStore>()
 
   #connection: CoreConnection | null = null
   #connecting: Promise<CoreConnection> | null = null
@@ -166,10 +189,17 @@ export class CoreClient {
   #code: string | undefined
   #retryAfter: string | undefined
   #detail: string | undefined
+  /** 本次维护入口增加的最大等待时间（切换后迁移/自检可能更久）。 */
+  #readyTimeoutOverrideMs: number | undefined
   #lastExit: WorkerRuntime['lastExit'] | undefined
   #lastKnownPid: number | undefined
   #lastKnownInstanceId: string | undefined
   #lastKnownRunVersion: string | undefined
+  /** 最近一次不兼容握手给出的能力缺口与可用集合；面板据此给原因。 */
+  #incompatible: { missing?: string[]; available?: string[]; supportedProtocols?: number[] } | null = null
+  /** 最近一次连接已协商的能力；未连接时保留上一次快照供状态页展示。 */
+  #capabilities: string[] = []
+  #disabledCapabilities: string[] = []
   /** 连续心跳超时次数：一次可能只是暂时卡顿，两次即按假死进入维护状态。 */
   #heartbeatFailures = 0
   /** 上一次心跳超时的实例；只有换到新实例才清零计数。 */
@@ -211,12 +241,22 @@ export class CoreClient {
         profileKey: `profile-${options.clientKind ?? 'web'}`,
         label: options.clientKind ?? 'web',
       },
+      clientVersion: options.clientVersion ?? options.runVersion,
+      resolveLaunch: options.resolveLaunch,
     }
-    this.#failureStore = new CoreFailureStore({
+  }
+
+  /** 某个目标运行版本的共享失败预算；同一实例上按版本隔离。 */
+  #failureStoreFor(version: string): CoreFailureStore {
+    const cached = this.#failureStores.get(version)
+    if (cached !== undefined) return cached
+    const store = new CoreFailureStore({
       dataDir: this.#dataDir,
-      runVersion: this.#options.runVersion,
+      runVersion: version,
       python: this.#options.python,
     })
+    this.#failureStores.set(version, store)
+    return store
   }
 
   /** 数据目录（绝对值）。 */
@@ -258,6 +298,15 @@ export class CoreClient {
     if (this.#code !== undefined) snapshot.code = this.#code
     if (this.#retryAfter !== undefined) snapshot.retryAfter = this.#retryAfter
     if (this.#detail !== undefined) snapshot.detail = this.#detail
+    if (this.#capabilities.length > 0) snapshot.capabilities = [...this.#capabilities]
+    if (this.#disabledCapabilities.length > 0) snapshot.disabledCapabilities = [...this.#disabledCapabilities]
+    if (this.#incompatible !== null) {
+      if (this.#incompatible.missing !== undefined) snapshot.missingCapabilities = [...this.#incompatible.missing]
+      if (this.#incompatible.available !== undefined) snapshot.availableCapabilities = [...this.#incompatible.available]
+      if (this.#incompatible.supportedProtocols !== undefined) {
+        snapshot.supportedProtocols = [...this.#incompatible.supportedProtocols]
+      }
+    }
     return snapshot
   }
 
@@ -289,6 +338,33 @@ export class CoreClient {
   }
 
   /**
+   * 显式维护动作：冻结、备份、交班、状态。
+   *
+   * 走独立维护帧而不是业务命令：冻结会明确拒绝业务写入，但维护仍要能继续。
+   * 调用方负责按阶段顺序执行并处理失败；这里只把错误原样映射成 CoreClientError。
+   */
+  async maintenance(action: string, input?: JsonObject): Promise<JsonObject> {
+    const connection = await this.#ensureConnection()
+    return this.#map(() => connection.maintenance(action, input))
+  }
+
+  /** 当前连接是否支持运行版本切换（缺 `version-switch` 时入口应关闭）。 */
+  get versionSwitchSupported(): boolean {
+    const connection = this.#connection
+    if (connection !== null) return connection.supports('version-switch')
+    return !this.#disabledCapabilities.includes('version-switch')
+  }
+
+  /** 当前连接声明的能力与缺少的可选能力；未连接时保留上一次快照。 */
+  get capabilities(): { available: string[]; disabled: string[] } {
+    const connection = this.#connection
+    if (connection !== null) {
+      return { available: [...connection.capabilities], disabled: [...connection.disabledCapabilities] }
+    }
+    return { available: [...this.#capabilities], disabled: [...this.#disabledCapabilities] }
+  }
+
+  /**
    * 本端停用：只关闭自己的连接，不结束共享 Core。
    * 幂等；停用后不再自动重连。
    */
@@ -315,21 +391,28 @@ export class CoreClient {
     current?.close()
   }
 
-  /** 用户显式重试：清除共享失败预算，重新发现/启动。 */
-  async retry(): Promise<void> {
+  /**
+   * 用户显式重试：清除共享失败预算，重新发现/启动。
+   *
+   * `readyTimeoutMs` 只给显式维护使用：交班后要等旧实例结算、候选迁移和自检，
+   * 比日常冷启动允许更长的单次等待；成功后恢复默认。
+   */
+  async retry(options: { readyTimeoutMs?: number } = {}): Promise<void> {
     if (this.#disposed) throw new CoreClientError('disposed', '插件已停用')
     this.#stopping = false
     this.#epoch += 1
     this.#cancelStability()
     this.#instanceStartedAtMs = null
     this.#closingObserved.clear()
-    this.#failureStore.clear()
+    for (const store of this.#failureStores.values()) store.clear()
     this.#restartCount = 0
     this.#heartbeatFailures = 0
     this.#heartbeatSuspect = null
     this.#code = undefined
     this.#retryAfter = undefined
     this.#lastExit = undefined
+    this.#incompatible = null
+    this.#readyTimeoutOverrideMs = options.readyTimeoutMs
     const connection = this.#connection
     this.#connection = null
     connection?.close()
@@ -563,11 +646,13 @@ export class CoreClient {
       throw new CoreClientError(this.#disposed ? 'disposed' : 'stopped', 'Core 连接尝试已被停用或重试取消')
     }
     const startedAt = this.#monotonic()
-    const deadline = startedAt + this.#options.readyTimeoutMs
+    const deadline = startedAt + this.#readyTimeoutMs()
     const remaining = (): number => Math.max(0, deadline - this.#monotonic())
     const pause = (ms = POLL_MS): Promise<void> => sleep(Math.min(ms, remaining()))
     this.#setPhase('starting', '正在查找数据目录已有的 Core，或按需启动候选')
     let attempt: string | null = null
+    /** 当前候选的目标运行版本；失败预算按它归属。 */
+    let attemptVersion: string | null = null
     let spawnCount = 0
     let sawClosing = false
     /** 无响应/陈旧记录时，最多用一次候选进程去核验 OS 锁的真实归属。 */
@@ -608,7 +693,7 @@ export class CoreClient {
             await pause(400)
             continue
           }
-          this.#failureStore.recordFailure({
+          this.#failureStoreFor(attemptVersion ?? this.#options.runVersion).recordFailure({
             code: failure.code,
             message: failure.message,
             durationMs: failure.durationMs,
@@ -633,7 +718,8 @@ export class CoreClient {
           (outcome.kind === 'starting' && outcome.unreachable === true))
       if (needsLockProbe && !lockProbed && !probeBusy && attempt === null && spawnCount < 3) {
         lockProbed = true
-        const blockedUntil = this.#failureStore.blockedUntil()
+        const plan = this.#planOrFail()
+        const blockedUntil = this.#failureStoreFor(plan.version).blockedUntil()
         if (blockedUntil !== null) {
           const until = isoMs(blockedUntil)
           throw this.#fail(
@@ -642,7 +728,8 @@ export class CoreClient {
             { retryAfter: until },
           )
         }
-        attempt = this.#launchCandidate()
+        attempt = this.#launchCandidate(plan)
+        attemptVersion = plan.version
         spawnCount += 1
         this.#setPhase('starting', '正在用候选核验数据目录锁是否仍由记录中的实例持有')
         await pause()
@@ -685,7 +772,8 @@ export class CoreClient {
       }
       if (attempt === null && !lockAlive && spawnCount < 3) {
         // 只限制「自动启动」；已有健康实例时仍优先发现并接回，不因预算跳过发现。
-        const blockedUntil = this.#failureStore.blockedUntil()
+        const plan = this.#planOrFail()
+        const blockedUntil = this.#failureStoreFor(plan.version).blockedUntil()
         if (blockedUntil !== null) {
           const until = isoMs(blockedUntil)
           throw this.#fail(
@@ -694,7 +782,8 @@ export class CoreClient {
             { retryAfter: until },
           )
         }
-        attempt = this.#launchCandidate()
+        attempt = this.#launchCandidate(plan)
+        attemptVersion = plan.version
         spawnCount += 1
         this.#setPhase('starting', `已启动 Core 候选（${attempt}），等待本机连接记录`)
       }
@@ -734,7 +823,7 @@ export class CoreClient {
         // 「可终止的假死」，候选进程本身可能仍在启动或已失败退出。
         throw this.#fail(
           'core-starting-timeout',
-          `已启动 Core 候选，但数据目录锁或连接记录在 ${this.#options.readyTimeoutMs}ms 内没有稳定下来；请稍后点「重新准备并重试」`,
+          `已启动 Core 候选，但数据目录锁或连接记录在 ${this.#readyTimeoutMs()}ms 内没有稳定下来；请稍后点「重新准备并重试」`,
         )
       }
       if (record !== null && record.pid !== lock.pid) {
@@ -761,14 +850,14 @@ export class CoreClient {
         `Core（pid ${record.pid}）仍持有数据目录锁；连接期限已结束，请稍后点「重新准备并重试」`,
       )
     }
-    this.#failureStore.recordFailure({
+    this.#failureStoreFor(attemptVersion ?? this.#options.runVersion).recordFailure({
       code: 'startup-timeout',
       message: '候选没有在期限内发布可连接的连接记录',
       durationMs: duration,
     })
     throw this.#fail(
       'startup-timeout',
-      `Core 没有在 ${this.#options.readyTimeoutMs}ms 内就绪；可查看诊断日志尾部后点「重新准备并重试」${
+      `Core 没有在 ${this.#readyTimeoutMs()}ms 内就绪；可查看诊断日志尾部后点「重新准备并重试」${
         sawClosing ? '（旧实例可能仍在收尾）' : ''
       }`,
     )
@@ -860,6 +949,20 @@ export class CoreClient {
         }
       }
       if (code === 'capability-missing' || code === CORE_ERRORS.protocolMismatch) {
+        if (error instanceof CoreConnectionError && error.details !== undefined) {
+          const details = error.details
+          this.#incompatible = {
+            missing: Array.isArray(details.missing)
+              ? details.missing.filter((item): item is string => typeof item === 'string')
+              : undefined,
+            available: Array.isArray(details.capabilities)
+              ? details.capabilities.filter((item): item is string => typeof item === 'string')
+              : undefined,
+            supportedProtocols: Array.isArray(details.supportedProtocols)
+              ? details.supportedProtocols.filter((item): item is number => typeof item === 'number')
+              : undefined,
+          }
+        }
         return {
           kind: 'incompatible',
           pid: record.pid,
@@ -879,22 +982,52 @@ export class CoreClient {
     }
   }
 
-  #launchCandidate(): string {
+  /** 解析本端启动计划；失败映射成可区分的 CoreClientError。 */
+  #planOrFail(): LaunchPlan {
+    try {
+      return this.#resolveLaunch()
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : 'launch-plan-failed'
+      throw this.#fail(code, messageOf(error))
+    }
+  }
+
+  #resolveLaunch(): LaunchPlan {
+    const plan = this.#options.resolveLaunch?.()
+    if (plan !== undefined) return plan
+    return {
+      version: this.#options.runVersion,
+      pluginRoot: this.#options.pluginRoot,
+      python: this.#options.python,
+      marketAuto: this.#options.marketAuto,
+      mode: 'current',
+    }
+  }
+
+  /** 维护切换后允许单次更长等待；其它路径沿用配置的期限。 */
+  #readyTimeoutMs(): number {
+    return this.#readyTimeoutOverrideMs ?? this.#options.readyTimeoutMs
+  }
+
+  #launchCandidate(plan: LaunchPlan): string {
     const attempt = randomUUID()
     try {
       spawnCore({
-        python: this.#options.python,
-        pluginRoot: this.#options.pluginRoot,
+        python: plan.python,
+        pluginRoot: plan.pluginRoot,
         dataDir: this.#dataDir,
-        env: this.#workerEnv(),
+        env: this.#workerEnv(plan),
         attempt,
         ...(this.#options.spawn === undefined ? {} : { spawn: this.#options.spawn }),
       })
     } catch (error) {
-      this.#failureStore.recordFailure({ code: 'spawn-failed', message: messageOf(error), durationMs: 0 })
+      this.#failureStoreFor(plan.version).recordFailure({ code: 'spawn-failed', message: messageOf(error), durationMs: 0 })
       throw this.#fail('spawn-failed', `无法启动 Core 进程：${messageOf(error)}`)
     }
-    this.#log(`已启动 Core 候选进程（attempt ${attempt}）`)
+    this.#log(`已启动 Core 候选进程（attempt ${attempt}，运行版本 ${plan.version}，${plan.mode}）`)
     return attempt
   }
 
@@ -903,6 +1036,10 @@ export class CoreClient {
     if (previous !== null && previous !== connection) previous.close()
     this.#connection = connection
     this.#connectedAt = this.#now()
+    this.#readyTimeoutOverrideMs = undefined
+    this.#capabilities = [...connection.capabilities]
+    this.#disabledCapabilities = [...connection.disabledCapabilities]
+    this.#incompatible = null
     // Core 自己报告的实例开始时刻（epoch ms）；时钟异常时以本端当前时刻兜底。
     const parsedStarted = Date.parse(connection.ready.startedAt)
     this.#instanceStartedAtMs = Number.isFinite(parsedStarted)
@@ -928,8 +1065,8 @@ export class CoreClient {
     const timer = setTimeout(() => {
       if (this.#connection !== connection || connection.closed) return
       if (this.#connection.instanceId !== instanceId) return
-      this.#failureStore.recordSuccess(runVersion)
-    }, this.#failureStore.shortLivedMs)
+      this.#failureStoreFor(runVersion).recordSuccess(runVersion)
+    }, this.#failureStoreFor(runVersion).shortLivedMs)
     timer.unref?.()
     this.#stabilityTimer = timer
     this.#log(
@@ -1000,7 +1137,7 @@ export class CoreClient {
         isProcessAlive(pid)
       ) return
       recordedExit = true
-      this.#failureStore.recordFailure({
+      this.#failureStoreFor(runVersion ?? this.#options.runVersion).recordFailure({
         code: 'core-exited',
         message: `Core 实例（${instanceId}）在 ${Math.round(lifetime)}ms 后断开并退出（${reason}）`,
         durationMs: lifetime,
@@ -1269,12 +1406,15 @@ export class CoreClient {
   }
 
   #identity(resume = false): CoreClientIdentity {
-    if (!resume) return { kind: this.#options.clientKind, pid: process.pid, version: this.#options.runVersion }
+    // `version` 是本端插件包版本；数据目录运行版本由 ready.runVersion 单独报告。
+    if (!resume) {
+      return { kind: this.#options.clientKind, pid: process.pid, version: this.#options.clientVersion }
+    }
     if (this.#resume === undefined) this.#resume = this.#readResume()
     return {
       kind: this.#options.clientKind,
       pid: process.pid,
-      version: this.#options.runVersion,
+      version: this.#options.clientVersion,
       hostKey: this.#options.identity.hostKey,
       profileKey: this.#options.identity.profileKey,
       label: this.#options.identity.label,
@@ -1282,14 +1422,15 @@ export class CoreClient {
     }
   }
 
-  #workerEnv(): NodeJS.ProcessEnv {
+  #workerEnv(plan: LaunchPlan): NodeJS.ProcessEnv {
     const base = this.#options.env ?? process.env
     return {
       ...base,
-      DAILYSCREEN_MARKET_AUTO: this.#options.marketAuto ? '1' : '0',
+      DAILYSCREEN_MARKET_AUTO: plan.marketAuto ? '1' : '0',
       // 自动补取关闭的隔离/测试环境也不触发导入后的真实行情下载。
-      DAILYSCREEN_MARKET_FETCH_ON_IMPORT: this.#options.marketAuto ? '1' : '0',
-      DAILYSCREEN_RUN_VERSION: this.#options.runVersion,
+      DAILYSCREEN_MARKET_FETCH_ON_IMPORT: plan.marketAuto ? '1' : '0',
+      DAILYSCREEN_RUN_VERSION: plan.version,
+      DAILYSCREEN_RUN_DIR: plan.pluginRoot,
       ...(this.#options.marketFixture === undefined
         ? {}
         : { DAILYSCREEN_MARKET_FIXTURE: this.#options.marketFixture }),

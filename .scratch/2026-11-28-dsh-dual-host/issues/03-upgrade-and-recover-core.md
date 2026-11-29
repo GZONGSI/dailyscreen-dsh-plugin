@@ -4,9 +4,44 @@
 
 **Blocked by** [02 跨端业务、任务恢复和原生协作](02-cross-host-business-and-collaboration.md)。
 
-**Status:** ready-for-agent
+**Status:** ready-for-human（实现与进程级验证完成；真实 Web 与官方 Electron 的旧包迁移、窗口内维护切换仍待人工补验）
 
 [父规格 D 与验证决策](../spec.md)
+
+## 完成记录（2026-11-29）
+
+候选包 `dailyscreen-plugin-0.9.0-core.8.tgz`，100 文件，1,611,027 B，SHA-256 `05CBA177E1F4B4BA491FEF615BB8076DF19C57A63EABAACC54C470159CE9A9DF`。锁定宿主 DSH `0.2.2-rc.5`。自动化测试使用隔离 venv 的 CPython 3.14.6 与 SQLite 3.50.4；两端 Profile 指向的 CPython 3.15.2 + SQLite 3.53.4 解释器未在本轮改动中切换。上一版 `0.9.0-core.7` 保留为回退包。
+
+### 实现
+
+- **协议与能力协商**：握手改为声明协议集合（`protocols`）并取交集最高项，不再要求版本相等；宿主声明必需能力（`read`、`execute`、`receipt`），Core 缺一项就返回带 `details` 的 `capability-missing`；可选能力 `heartbeat`、`multi-connection`、`version-switch` 缺失时只关闭对应入口，诊断页把后果写成「心跳保活不可用」「只服务单端连接」「维护切换入口已关闭」，并显示 Core 的可用协议。`ready` 返回 `supportedProtocols`。
+- **运行版本目录**：宿主把完整 Core 代码与 `resources/securities.json` 复制成 `<数据目录>/versions/<版本>/` 不可变目录，写入带内容摘要与协议/能力的 `version.json`，并用候选目录真实跑一次 `--check`；只有 `ready` 的目录能被选用。同名版本已有不同完整内容时拒绝替换，必须提升包版本；版本目录不完整且正被 Core 使用时拒绝重新准备。日常、重连与冷启动都从 `core-runtime.json` 的 `current` 版本目录与记录的解释器启动（`DAILYSCREEN_RUN_DIR`）。首启动端更新或卸载插件包后，运行中的 Core 与下一次启动都不再依赖该包。
+- **目录级共享配置**：各端把 `marketAuto` 登记为目录主张。单一取值自动确认；两端不一致时撤销自动确认、拒绝启动并给出两个采用值，用户在工作台明确确认后两端后续启动与重连都用它。Core 启动时再核对启动参数与已确认采用值，不一致直接拒绝，避免绕开目录配置。
+- **显式维护切换**：新增独立维护帧 `status`/`freeze`/`backup`/`handover`/`abort`，不进入业务分发队列。宿主先核对每个在线宿主的协议与必需能力是否与目标版本兼容，再冻结写入与调度。冻结期间新写入被拒绝，但已提交请求按原 `requestId` 重放回执；必须确认已受理工作结算且行情、监控、协作结算线程都已停止，才用 SQLite backup API 取一致副本并复制 `imports/`、`staging/` 原件、登记交接后退出。候选取得同一把锁后先记 `migrating`，迁移后记 `self-checking` 再只读自检（只读业务库与运行文件，推迟原件清理与行情/监控启动收尾），确认 `current` 并持久化恢复接单边界，之后才启用写入与调度。结算未完成、后台线程未停或备份失败时用 `abort` 中止：恢复业务写入、记 `rolled-back` 并保留失败原因，定时任务在下一次 Core 启动时恢复。
+- **中断与恢复**：维护阶段持久化在 `core-runtime.json`。`handover`/`migrating`/`self-checking` 继续启动目标版本；`frozen`/`backed-up`/`failed` 回到原版本。冻结未交班时核对备份后没有新回执即可恢复接单；显式切换失败且回执数与备份一致时自动恢复匹配备份，否则保留现场并给出备份位置与失败原因。回退阶段只在原版本成功打开业务库之后才落盘，避免把未发生的恢复记成已回退。首次从旧受管 stdio 包迁移会先取迁移前备份，再迁移并登记当前版本。
+- **状态与入口**：`/status` 新增运行版本、候选、维护阶段、备份位置、失败原因、恢复接单边界、目录配置与能力缺口；新增 `POST /maintenance/switch` 与 `POST /maintenance/config`。诊断页显示运行版本与阶段、关闭缺少能力的入口、提示旧受管 worker 需先停用旧插件，并提供候选切换与目录配置确认。
+
+### 验证
+
+- `pnpm run typecheck`、`pnpm run build`、`pnpm run pack:plugin` 通过；候选包 100 文件，`0.9.0-core.8`。
+- Node **345 项**、Python **548 项**测试通过（含新增运行版本目录、协议与能力协商、维护切换、冻结后未交班、候选失败恢复备份、备份后新写入阻止自动恢复、自检只读与启动收尾延迟、成功笔记与导入原件后中断恢复）。
+- `pnpm run core:verify` 使用真实隔离 Web 双宿主安装候选包，**130 项断言通过**；证据见下方“共享 Core 回归”。
+- 进程级新增证据：
+  - `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `test-run-a → test-run-b` 显式切换，切换后按原 `requestId` 读回切换前回执并提交新回执；删除首启动端插件包后杀掉 Core，仍从数据目录的版本目录重启并继续业务。候选未准备完整时拒绝切换；两端目录配置不一致时拒绝启动，确认采用值后启动。
+  - `python/tests/test_maintenance.py`：冻结期间新写入返回 `maintenance-frozen`、读取与已提交回执重放可用；备份包含回执数与原件；交班后候选写入恢复接单边界并读回原回执；冻结后异常退出按原版本恢复；候选自检失败后原版本恢复匹配备份；备份后出现新回执时拒绝自动恢复并保留现场；`abort` 中止后恢复写入并记 `rolled-back`；成功笔记、回执与导入原件在故障后冷启动仍可读回；自检不改变数据库字节；维护模式不清理上传暂存。
+  - `python/tests/test_negotiation.py`、`tests/core-capability.test.ts`：协议交集最高项、协议不相交带可用协议、缺必需能力列出缺口、仅缺可选能力仍可连接与办理业务。
+  - `tests/run-versions.test.ts`：候选准备完整性/摘要、自检失败不留半成品、同名版本内容不同拒绝替换、启动计划按维护阶段选版本、缺失解释器拒绝、目录配置主张与确认。
+
+### 待人工补验
+
+- 用现行受管 stdio 包（`0.8.0-native.28`，协议 1）与旧库副本，在真实 Web 与官方 Electron 各做一次迁移：旧 worker 持锁时的停用提示、两端停用后候选接入原目录、数据库/原件/缓存/既有回执/监控/会话历史核对。本轮只验证了进程级首次迁移备份与锁提示，未在真实两端窗口完成。
+- 在真实窗口发起维护切换并核对在线端兼容性、冻结、备份位置、自检期间无原件清理和行情/监控写入、兼容端重连后阶段与失败原因可查。本轮断言来自进程内与服务层测试。
+- 更新或卸载首启动端宿主插件包后，另一真实窗口继续业务与重连。进程级已用删除插件包副本验证。
+- 真实旧软件（上一版包）打开当前库的 schema 兼容检查、以及固定时钟与行情样本仅用于测试目录的现场核对。
+
+### 共享 Core 回归
+
+`pnpm run core:verify`（真实隔离 Web 宿主、双 Profile、候选包 `0.9.0-core.8`）通过 **130 项断言**，证据 `.local/acceptance/01-core-lifecycle/2026-11-29T08-35-08-335Z/`。初始 Core `pid 42816 / core-764958961f4c86c0`；崩溃后 `pid 12860 / core-ae25d1d2d8f30378`，双端恢复 **503 ms**。本轮未修改 `host-lock.json`、两端 Profile 或日用数据目录。
 
 ## 验收
 

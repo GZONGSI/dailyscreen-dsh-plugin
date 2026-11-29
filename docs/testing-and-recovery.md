@@ -33,7 +33,7 @@
 - Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/src/main.ts#L1488)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-需要隔离核对时，`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。`pnpm run core:verify` 另在双端真实隔离 Web 宿主上核对工单 01 的生命周期与工单 02 的跨批导入、两端独立筛选、提交后应答丢失的待核对恢复、同名会话输入绑定与冲突归属、跨端挂起意图和连接接回；官方 Electron 窗口内的跨端业务与原生协作仍需人工按[工单 02](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#完成记录)补验。Electron 窗口验收在当前实例进行。工单 01 的重启与队列补充核对单独运行 `node scripts/isolated-host.mjs verify:restart`：用真实模型长轮次验证排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用与冷启动挂起/冲突恢复；它会临时复制当前桌面模型配置与凭据到隔离 profile 并在结束后恢复，不与 `host:verify` 并发。
+需要隔离核对时，`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。`pnpm run core:verify` 另在双端真实隔离 Web 宿主上核对工单 01 的生命周期与工单 02 的跨批导入、两端独立筛选、提交后应答丢失的待核对恢复、同名会话输入绑定与冲突归属、跨端挂起意图和连接接回；候选包首次启动会从数据目录的版本目录运行，可在证据目录核对 `core-runtime.json`、`versions/` 与迁移前备份。官方 Electron 窗口内的跨端业务与原生协作仍需人工按[工单 02](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#完成记录)补验。Electron 窗口验收在当前实例进行。工单 01 的重启与队列补充核对单独运行 `node scripts/isolated-host.mjs verify:restart`：用真实模型长轮次验证排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用与冷启动挂起/冲突恢复；它会临时复制当前桌面模型配置与凭据到隔离 profile 并在结束后恢复，不与 `host:verify` 并发。
 
 首轮的隔离范围和窗口验证记录按对应工单查阅。工单 02 覆盖导入、归类、观察和返回位置，工单 04 记录当时版本的真实问财交接，工单 08 记录最终包的主流程、冷启动、恢复和仍待复核的桌面窗口子项。 [工单 02](../.scratch/2026-11-10-first-release/issues/02-import-classify-observe-notes.md) · [工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)
 
@@ -169,3 +169,15 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 软件版本回退不自动等于数据回退。旧版不能读新 schema 时，使用匹配版本与升级前副本验证恢复；保留失败现场与新产生的数据，不默认丢弃它们。宿主配置恢复和插件业务数据恢复分别核对。
 
 后续候选包在 Web 与官方 Electron 各验证一次受影响的组合流程，复用各功能工单已留存的证据。改动涉及安装、迁移或恢复时，按范围补验启用停用、worker 收尾、冷启动读回及必要的备份恢复。记录包摘要、路径、命令、结果和未覆盖项。 [后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)
+
+### 运行版本切换与旧包迁移（工单 03）
+
+数据目录运行版本由 `core-runtime.json` 的 `current` 决定，插件包只把候选准备成 `<数据目录>/versions/<版本>/`。切换只能从工作台「运行与诊断」显式发起，或对已准备完整的候选调用 `POST /dailyscreen/api/maintenance/switch`；读取该接口或维护状态时不要手改记录文件。相关自动化：
+
+- `tests/run-versions.test.ts`：候选复制完整性、内容摘要、自检失败不留半成品、按维护阶段选择启动版本、缺失解释器拒绝、两端目录配置主张与确认。
+- `tests/core-capability.test.ts`：协议交集最高项、协议不相交带可用协议、缺必需能力列出缺口、只缺可选能力仍可连接与办理业务（用 `DAILYSCREEN_CORE_PROTOCOLS` / `DAILYSCREEN_CORE_CAPABILITIES` 收缩隔离 Core）。
+- `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `A → B` 切换、冻结期间写入被拒、备份目录保留、切换后读回切换前回执、删除首启动端插件包并杀掉 Core 后仍从版本目录重启；目录配置不一致时拒绝启动。
+- `python/tests/test_maintenance.py`：冻结/备份/交班/恢复接单边界、冻结后未交班回原版本、候选自检失败恢复匹配备份、备份后出现新回执时拒绝自动恢复、自检不改数据库字节、维护模式不清理暂存。
+- `python/tests/test_negotiation.py`：线上握手帧的协议选择、`protocol-mismatch` / `capability-missing` 的 `details` 形状。
+
+按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。真实 Web 与 Electron 的旧受管包迁移、窗口内切换与旧软件 schema 兼容检查仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。

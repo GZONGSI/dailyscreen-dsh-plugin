@@ -16,8 +16,12 @@ import {
   PLUGIN_ID,
   type CoreRecoverRequest,
   type ExecuteResponse,
+  type MaintenanceView,
   type PendingOperationView,
   type ReceiptResponse,
+  type RunVersionView,
+  type RuntimeView,
+  type SharedConfigView,
   type SourceKind,
   type StagingResponse,
   type StatusPayload,
@@ -25,11 +29,22 @@ import {
 } from '../contracts/api.ts'
 import type { CollaborationConflict } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject } from '../contracts/protocol.ts'
+import type { LaunchPlan, MaintenanceState, RunVersionEntry } from '../contracts/runtime.ts'
 import { CoreClient, CoreClientError } from './core-client.ts'
+import { isProcessAlive, readCoreEndpoint, readCoreLock } from './core-files.ts'
 import { resolveHostIdentity } from './identity.ts'
 import type { CoreProcessSpawner } from './launcher.ts'
 import { PendingStore, isDurableCommand, type PendingRecord } from './pending-store.ts'
 import { type CheckRunner, type Preparation, prepare } from './preparation.ts'
+import {
+  backupAvailable,
+  adoptSharedConfig,
+  launchPlanFor,
+  prepareRunVersion,
+  readRuntimeRecord,
+  registerConfigClaim,
+  sharedConfigDecision,
+} from './run-versions.ts'
 import type { SubprocessService } from './subprocess.ts'
 
 /** 插件配置（来自 `cordis.patch.yml` 的 `config`）。 */
@@ -62,6 +77,53 @@ export interface PluginRuntimeOptions {
 
 const EMPTY_WORKER: WorkerRuntime = { phase: 'stopped', restartCount: 0, stderrTail: [] }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 等旧 Core 真正退出再重连：交班后短时间内它仍在结算，不能接回旧实例。 */
+async function waitForPidGone(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) return true
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return !isProcessAlive(pid)
+}
+
+function errorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code
+  }
+  return 'runtime-unavailable'
+}
+
+/** 维护记录投影：备份位置与失败原因都原样交给面板。 */
+function maintenanceViewOf(state: MaintenanceState | null): MaintenanceView | null {
+  if (state === null) return null
+  const view: MaintenanceView = {
+    phase: state.phase,
+    backupDir: state.backupDir ?? null,
+    backupAvailable: backupAvailable(state.backupDir),
+  }
+  if (typeof state.reason === 'string') view.reason = state.reason
+  if (typeof state.source?.version === 'string') view.sourceVersion = state.source.version
+  if (typeof state.target?.version === 'string') view.targetVersion = state.target.version
+  if (state.resumeBoundary !== undefined && state.resumeBoundary !== null) {
+    view.resumeBoundary = {
+      at: state.resumeBoundary.at,
+      version: state.resumeBoundary.version,
+      schemaVersion: state.resumeBoundary.schemaVersion,
+      receipts: state.resumeBoundary.receipts,
+      instanceId: state.resumeBoundary.instanceId,
+    }
+  }
+  if (state.failure !== undefined && state.failure !== null) view.failure = { ...state.failure }
+  if (state.rollback !== undefined && state.rollback !== null) view.rollback = { ...state.rollback }
+  if (typeof state.updatedAt === 'string') view.updatedAt = state.updatedAt
+  return view
+}
+
 function readStream(stream: Readable | undefined, maxBytes: number): Promise<string> {
   if (stream === undefined) return Promise.resolve('')
   return new Promise((resolve) => {
@@ -88,6 +150,10 @@ export class PluginRuntime {
   readonly identity: ReturnType<typeof resolveHostIdentity>
   #preparation: Preparation | null = null
   #preparing: Promise<Preparation> | null = null
+  /** 本端准备出来的运行版本（候选）；启动计划由数据目录运行记录决定。 */
+  #runVersion: RunVersionEntry | null = null
+  /** 运行版本准备或启动计划解析失败的原因；不阻塞普通 DSH 会话。 */
+  #runVersionProblem: { code: string; message: string } | null = null
   #client: CoreClient | null = null
   #pending: PendingStore | null = null
   readonly #sendingPending = new Set<string>()
@@ -161,6 +227,7 @@ export class PluginRuntime {
       python: preparation.python,
       worker: client?.runtime ?? EMPTY_WORKER,
       protocol: client?.protocol ?? null,
+      runtime: this.#runtimeView(),
     }
   }
 
@@ -373,17 +440,155 @@ export class PluginRuntime {
     }
   }
 
-  /** 用户显式重试：清除共享启动失败预算，重新发现/启动 Core。 */
+  /** 用户显式重试：清除共享启动失败预算，重新准备运行版本并连接/启动 Core。 */
   async retry(): Promise<StatusPayload> {
     this.#assertActive()
     this.#preparation = null
     this.#preparing = null
+    this.#runVersion = null
+    this.#runVersionProblem = null
     const preparation = await this.prepare()
     this.#assertActive()
     if (preparation.ready) {
       const client = this.#ensureClient(preparation)
       if (client !== null) await client.retry()
     }
+    return this.status()
+  }
+
+  /**
+   * 显式维护切换：核对在线宿主兼容性 → 冻结 → 一致备份 → 交班 → 候选迁移自检。
+   *
+   * 目标版本必须是数据目录里已经准备完整（`ready`）的目录。切换的推进与中断恢复
+   * 都由 Core 按持久维护阶段完成；这里只负责发起、等待重连并把阶段回读给面板。
+   */
+  async switchVersion(targetVersion: string): Promise<StatusPayload> {
+    this.#assertActive()
+    const preparation = await this.prepare()
+    this.#assertActive()
+    if (!preparation.ready || preparation.dataDir === null) {
+      throw new CoreClientError('not-ready', preparation.python.nextStep ?? '运行准备未通过：不能切换运行版本')
+    }
+    if (this.#runVersionProblem !== null) {
+      throw new CoreClientError(this.#runVersionProblem.code, this.#runVersionProblem.message)
+    }
+    const dataDir = preparation.dataDir
+    const record = readRuntimeRecord(dataDir)
+    const target = record.versions[targetVersion]
+    if (target === undefined || !target.ready) {
+      throw new CoreClientError(
+        'run-version-unavailable',
+        `运行版本 ${targetVersion} 还没有准备完整；请先在对应端更新插件包并刷新状态`,
+      )
+    }
+    if (record.current !== null && record.current.version === targetVersion) {
+      throw new CoreClientError('state-conflict', `数据目录已经在运行版本 ${targetVersion}`)
+    }
+    const client = await this.#readyClient()
+    const capabilities = client.capabilities
+    if (capabilities.disabled.includes('version-switch')) {
+      const available = capabilities.available.length > 0 ? capabilities.available.join('、') : '未知'
+      throw new CoreClientError(
+        'maintenance-unsupported',
+        `运行中的 Core（${client.runtime.runVersion ?? '未知版本'}）不支持维护切换；可用能力 ${available}。` +
+          '请先停用两端的旧版插件，等旧 Core 释放数据目录后再启动新版',
+      )
+    }
+
+    // 先核对在线宿主与目标版本的协议/必需能力，避免冻结后才发现切换不可用。
+    const status = await client.maintenance('status')
+    const rawClients: unknown = status.clients
+    const clients = (Array.isArray(rawClients) ? rawClients : [])
+      .map((item) => (isRecord(item) ? item : null))
+      .filter((item): item is Record<string, unknown> => item !== null)
+    const problems: string[] = []
+    for (const entry of clients) {
+      const label = typeof entry.label === 'string' && entry.label !== '' ? entry.label : '未知宿主'
+      const protocols = Array.isArray(entry.protocols)
+        ? entry.protocols.filter((item): item is number => typeof item === 'number')
+        : []
+      const required = Array.isArray(entry.requiredCapabilities)
+        ? entry.requiredCapabilities.filter((item): item is string => typeof item === 'string')
+        : []
+      if (protocols.length > 0 && target.protocols.length > 0 && !protocols.some((item) => target.protocols.includes(item))) {
+        problems.push(`${label} 只支持协议 ${protocols.join('、')}，目标版本支持 ${target.protocols.join('、')}`)
+        continue
+      }
+      const missing = required.filter((capability) => !target.capabilities.includes(capability))
+      if (missing.length > 0) {
+        problems.push(`${label} 需要能力 ${missing.join('、')}，目标版本没有声明`)
+      }
+    }
+    if (problems.length > 0) {
+      throw new CoreClientError(
+        'maintenance-incompatible',
+        `目标版本 ${targetVersion} 与在线宿主不兼容：${problems.join('；')}。请先更新或停用对应端，再切换`,
+      )
+    }
+
+    const targetRef = {
+      version: target.version,
+      dir: target.dir,
+      python: target.python,
+      schemaVersion: target.schemaVersion,
+    }
+    const frozen = await client.maintenance('freeze', { target: targetRef, reason: 'user' })
+    const writersStopped =
+      frozen.monitoringStopped === true &&
+      frozen.marketStopped === true &&
+      frozen.collaborationStopped === true
+    if (frozen.settled !== true || !writersStopped) {
+      // 结算未完成或后台写入线程没停下：取消本次切换并恢复写入，别把健康 Core 冻住。
+      await client.maintenance('abort').catch(() => undefined)
+      throw new CoreClientError(
+        'maintenance-failed',
+        frozen.settled !== true
+          ? '已受理工作未在期限内结算，本次切换已取消；业务写入恢复，自动行情与监控在 Core 重启后恢复。请稍后重试'
+          : '行情、监控或协作结算线程未在期限内停止，本次切换已取消；业务写入恢复，后台任务在 Core 重启后恢复。请查看诊断日志后重试',
+      )
+    }
+    try {
+      await client.maintenance('backup')
+    } catch (error) {
+      // 备份失败：没有交班，中止并恢复写入；维护记录保留失败原因与备份位置。
+      await client.maintenance('abort').catch(() => undefined)
+      throw new CoreClientError(
+        'maintenance-failed',
+        `取得一致备份失败，本次切换已取消：${messageOf(error)}。业务写入恢复，自动行情与监控在 Core 重启后恢复`,
+      )
+    }
+    const handoverPid = client.runtime.pid
+    await client.maintenance('handover')
+
+    // 交班后旧实例退出；候选取得同一把锁迁移、自检并写下恢复接单边界。
+    // 先断开本端并等旧进程真正退出，避免重连窗口里又接回仍会收尾的旧实例。
+    await client.stop()
+    if (typeof handoverPid === 'number') await waitForPidGone(handoverPid, 120_000)
+    await client.retry({ readyTimeoutMs: 120_000 })
+    const after = readRuntimeRecord(dataDir)
+    if (after.current === null || after.current.version !== targetVersion) {
+      const state = after.maintenance
+      const detail =
+        state?.failure !== undefined && state.failure !== null
+          ? `失败阶段 ${state.failure.stage}：${state.failure.message}；备份在 ${state.backupDir ?? '未取得'}`
+          : `当前版本仍为 ${after.current?.version ?? '未记录'}，维护阶段 ${state?.phase ?? '无'}`
+      throw new CoreClientError('maintenance-failed', `切换未完成：${detail}。可用「重新准备并重试」回到原版本`)
+    }
+    return this.status()
+  }
+
+  /** 确认目录级行情自动补取采用值；之后两端启动与重连都用它。 */
+  async adoptDirectoryConfig(marketAuto: boolean): Promise<StatusPayload> {
+    this.#assertActive()
+    const preparation = await this.prepare()
+    this.#assertActive()
+    if (preparation.dataDir === null) {
+      throw new CoreClientError('not-ready', preparation.python.nextStep ?? '运行准备未通过：没有可用的数据目录')
+    }
+    adoptSharedConfig(preparation.dataDir, marketAuto, this.identity.hostKey, this.#options.now)
+    // 之前的启动可能因配置未确认停在 failed；用户已明确采用值，清除该失败并重连。
+    const client = this.#client
+    if (client !== null) await client.retry().catch(() => undefined)
     return this.status()
   }
 
@@ -422,10 +627,54 @@ export class PluginRuntime {
     this.#preparing = task
     try {
       const preparation = await task
+      if (preparation.ready && preparation.dataDir !== null && preparation.python.executable !== null) {
+        await this.#prepareRuntime(preparation)
+      }
       if (this.#preparing === task) this.#preparation = preparation
       return preparation
     } finally {
       if (this.#preparing === task) this.#preparing = null
+    }
+  }
+
+  /**
+   * 准备本端可选的运行版本并登记目录配置主张。
+   *
+   * 只把完整文件复制进数据目录的版本目录并跑一次候选自检；失败时不阻止普通
+   * 会话和准备页面，而是把原因留在 `runtime.problem`，由诊断页给出下一步。
+   */
+  async #prepareRuntime(preparation: Preparation): Promise<void> {
+    const dataDir = preparation.dataDir
+    const python = preparation.python.executable
+    if (dataDir === null || python === null) return
+    this.#runVersionProblem = null
+    try {
+      registerConfigClaim(dataDir, this.identity.hostKey, this.#marketAuto(), this.#options.now)
+    } catch (error) {
+      this.#runVersionProblem = {
+        code: 'config-unconfirmed',
+        message: `无法登记目录级配置主张：${messageOf(error)}`,
+      }
+      return
+    }
+    try {
+      this.#runVersion = await prepareRunVersion({
+        pluginRoot: this.#options.pluginRoot,
+        dataDir,
+        version: this.#options.version,
+        python,
+        runCheck: this.#checkRunner(),
+        ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
+        ...(this.#options.now === undefined ? {} : { now: this.#options.now }),
+        onLog: (line) => this.#log(line),
+      })
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : 'run-version-unavailable'
+      this.#runVersion = null
+      this.#runVersionProblem = { code, message: messageOf(error) }
+      this.#log(`运行版本 ${this.#options.version} 准备未完成：${messageOf(error)}`)
     }
   }
 
@@ -452,6 +701,67 @@ export class PluginRuntime {
     if (this.#disposed) throw new CoreClientError('disposed', '插件已停用')
   }
 
+  /** 运行版本、维护阶段与目录级配置的只读视图；任何读取失败都变成可见原因。 */
+  #runtimeView(): RuntimeView {
+    const shared: SharedConfigView = {
+      marketAuto: null,
+      confirmed: false,
+      values: [],
+      decisionRequired: false,
+      claims: [],
+    }
+    const view: RuntimeView = {
+      hostVersion: this.#options.version,
+      currentVersion: null,
+      launch: null,
+      versions: [],
+      maintenance: null,
+      shared,
+      legacyLock: false,
+      problem: this.#runVersionProblem,
+    }
+    const dataDir = this.#preparation?.dataDir ?? null
+    if (dataDir === null) return view
+    const record = readRuntimeRecord(dataDir)
+    const decision = sharedConfigDecision(record)
+    view.currentVersion = record.current?.version ?? null
+    view.shared = {
+      marketAuto: decision.marketAuto,
+      confirmed: decision.confirmed,
+      values: [...decision.values],
+      decisionRequired: decision.decisionRequired,
+      claims: Object.entries(decision.claims)
+        .map(([hostKey, claim]) => ({ hostKey, marketAuto: claim.marketAuto, at: claim.at }))
+        .sort((left, right) => left.hostKey.localeCompare(right.hostKey)),
+    }
+    if (this.#preparation !== null && this.#preparation.python.executable !== null) {
+      try {
+        const plan = this.#launchPlan(this.#preparation)
+        view.launch = { version: plan.version, dir: plan.pluginRoot, python: plan.python, mode: plan.mode }
+      } catch (error) {
+        if (view.problem === null) view.problem = { code: errorCode(error), message: messageOf(error) }
+      }
+    }
+    view.versions = Object.values(record.versions)
+      .map((entry) => ({
+        version: entry.version,
+        ready: entry.ready,
+        dir: entry.dir,
+        python: entry.python,
+        schemaVersion: entry.schemaVersion,
+        protocols: [...entry.protocols],
+        capabilities: [...entry.capabilities],
+        selected: entry.version === view.currentVersion,
+      }))
+      .sort((left, right) => left.version.localeCompare(right.version))
+    view.maintenance = maintenanceViewOf(record.maintenance)
+    const lock = readCoreLock(dataDir)
+    const endpoint = readCoreEndpoint(dataDir)
+    view.legacyLock =
+      lock !== null && isProcessAlive(lock.pid) && endpoint === null && view.currentVersion === null
+    return view
+  }
+
   #now(): string {
     return this.#options.now?.() ?? new Date().toISOString()
   }
@@ -469,7 +779,9 @@ export class PluginRuntime {
       python,
       dataDir,
       pluginRoot: this.#options.pluginRoot,
-      runVersion: this.#options.version,
+      runVersion: this.#runVersion?.version ?? this.#options.version,
+      clientVersion: this.#options.version,
+      resolveLaunch: () => this.#launchPlan(preparation),
       identity: this.identity,
       marketAuto: this.#marketAuto(),
       marketFixture: this.#marketFixture(),
@@ -480,6 +792,22 @@ export class PluginRuntime {
     })
     this.#client = client
     return client
+  }
+
+  /** 每次启动都按数据目录的运行记录选择版本目录、解释器与目录级配置。 */
+  #launchPlan(preparation: Preparation): LaunchPlan {
+    const dataDir = preparation.dataDir
+    const python = preparation.python.executable
+    if (dataDir === null || python === null) {
+      throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
+    }
+    const record = readRuntimeRecord(dataDir)
+    return launchPlanFor(record, {
+      version: this.#options.version,
+      pluginRoot: this.#options.pluginRoot,
+      python,
+      marketAuto: this.#marketAuto(),
+    })
   }
 
   async #readyClient(): Promise<CoreClient> {

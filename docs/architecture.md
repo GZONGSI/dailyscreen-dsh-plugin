@@ -294,7 +294,7 @@ sequenceDiagram
 
 ### 一个共享 Core
 
-[Web 与 Desktop 共用 Core 的目标架构](architecture/shared-core.md)记录独立 Core 的启动、恢复与版本切换方案。工单 01 已落地「双端共用 Core 与进程生命周期」，工单 02 已实现跨端业务、浏览位置、请求恢复与原生协作（候选包 `0.9.0-core.7`，官方 Electron 窗口补验待完成），运行版本切换归工单 03。
+[Web 与 Desktop 共用 Core 的目标架构](architecture/shared-core.md)记录独立 Core 的启动、恢复与版本切换方案。工单 01 已落地「双端共用 Core 与进程生命周期」，工单 02 已实现跨端业务、浏览位置、请求恢复与原生协作（候选包 `0.9.0-core.7`，官方 Electron 窗口补验待完成），工单 03 已实现运行版本目录、协议/能力协商、显式维护切换与中断恢复（候选包 `0.9.0-core.8`；真实 Web 与 Electron 的旧包迁移和窗口内切换仍待补验，见[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)）。
 
 每个数据目录只有一个活动 Core，由本机 Web 与官方 Electron 各自的 Adapter 按需启动或连接。Python Core 独占打开业务库、迁移和调度；宿主只做发现、连接和业务调用。
 

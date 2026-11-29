@@ -11,7 +11,10 @@ import { connect, type Socket } from 'node:net'
 
 import {
   CORE_ERRORS,
+  OPTIONAL_CAPABILITIES,
   PROTOCOL_VERSION,
+  REQUIRED_CAPABILITIES,
+  SUPPORTED_PROTOCOLS,
   type JsonObject,
   type ReadyFrame,
 } from '../contracts/protocol.ts'
@@ -22,12 +25,15 @@ import { sameDir, type CoreEndpoint } from './core-files.ts'
 export class CoreConnectionError extends Error {
   readonly code: string
   readonly retryAfterMs?: number
+  /** Core 给出的结构化补充：可用协议、能力缺口、运行版本等。 */
+  readonly details?: JsonObject
 
-  constructor(code: string, message: string, retryAfterMs?: number) {
+  constructor(code: string, message: string, retryAfterMs?: number, details?: JsonObject) {
     super(message)
     this.name = 'CoreConnectionError'
     this.code = code
     if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
+    if (details !== undefined) this.details = details
   }
 }
 
@@ -74,6 +80,10 @@ interface Pending {
 export class CoreConnection {
   readonly ready: ReadyFrame
   readonly address: { host: string; port: number }
+  /** Core 声明的全部能力；`ready.capabilities` 的只读副本。 */
+  readonly capabilities: string[]
+  /** 本端可选能力中 Core 没有声明的部分；对应入口应关闭而不是假装可用。 */
+  readonly disabledCapabilities: string[]
   #socket: Socket
   #channel: FrameChannel
   #pending = new Map<string, Pending>()
@@ -94,6 +104,8 @@ export class CoreConnection {
     this.#socket = socket
     this.ready = ready
     this.address = address
+    this.capabilities = [...ready.capabilities]
+    this.disabledCapabilities = OPTIONAL_CAPABILITIES.filter((name) => !ready.capabilities.includes(name))
     this.#onClosed = options.onClosed
     this.#requestTimeoutMs = options.requestTimeoutMs ?? 30_000
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 5_000
@@ -107,6 +119,11 @@ export class CoreConnection {
       onEnd: (reason) => this.#finish(`closed:${reason}`),
     })
     this.#startHeartbeat(options.onHeartbeat)
+  }
+
+  /** 本端可选能力是否仍可用；缺 `version-switch` 时维护切换入口应关闭。 */
+  supports(capability: string): boolean {
+    return this.capabilities.includes(capability)
   }
 
   get instanceId(): string {
@@ -175,7 +192,7 @@ export class CoreConnection {
           holder.channel = new FrameChannel(socket, {
             onReady: (frame) => settle(undefined, frame),
             onStartupError: (frame) =>
-              settle(new CoreConnectionError(frame.error.code, frame.error.message, frame.retryAfterMs)),
+              settle(new CoreConnectionError(frame.error.code, frame.error.message, frame.retryAfterMs, frame.details)),
             onResponse: () => undefined,
             onViolation: (message) =>
               settle(new CoreConnectionError('protocol-violation', `Core 输出不合规：${message}`)),
@@ -186,6 +203,8 @@ export class CoreConnection {
             id: randomUUID(),
             method: 'hello',
             protocol: PROTOCOL_VERSION,
+            protocols: [...SUPPORTED_PROTOCOLS],
+            requiredCapabilities: [...REQUIRED_CAPABILITIES],
             token: endpoint.token,
             dataDir,
             ...(options.expectedInstanceId === undefined ? {} : { instanceId: options.expectedInstanceId }),
@@ -202,10 +221,13 @@ export class CoreConnection {
         })
       })
 
-      if (ready.protocol !== PROTOCOL_VERSION) {
+      const supported = ready.supportedProtocols ?? [ready.protocol]
+      if (!SUPPORTED_PROTOCOLS.includes(ready.protocol as (typeof SUPPORTED_PROTOCOLS)[number])) {
         throw new CoreConnectionError(
           CORE_ERRORS.protocolMismatch,
-          `Core 协议版本 ${ready.protocol} 与本端支持的 ${PROTOCOL_VERSION} 不相交`,
+          `Core 选定协议 ${ready.protocol}，本端只支持 ${SUPPORTED_PROTOCOLS.join('、')}（Core 支持 ${supported.join('、')}）`,
+          undefined,
+          { supportedProtocols: supported, clientProtocols: [...SUPPORTED_PROTOCOLS] },
         )
       }
       if (!sameDir(ready.dataDir, dataDir)) {
@@ -217,9 +239,19 @@ export class CoreConnection {
           `期望连接实例 ${options.expectedInstanceId}，实际是 ${ready.instanceId}`,
         )
       }
-      const missing = ['read', 'execute', 'receipt'].filter((capability) => !ready.capabilities.includes(capability))
+      const missing = REQUIRED_CAPABILITIES.filter((capability) => !ready.capabilities.includes(capability))
       if (missing.length > 0) {
-        throw new CoreConnectionError('capability-missing', `Core 缺少必需能力：${missing.join('、')}`)
+        throw new CoreConnectionError(
+          CORE_ERRORS.capabilityMissing,
+          `Core 缺少本端必需能力：${missing.join('、')}；可用能力 ${ready.capabilities.join('、') || '无'}`,
+          undefined,
+          {
+            missing,
+            capabilities: ready.capabilities,
+            supportedProtocols: supported,
+            runVersion: ready.runVersion,
+          },
+        )
       }
       holder.channel?.close()
       return new CoreConnection(socket, ready, { host: endpoint.host, port: endpoint.port }, options)
@@ -250,6 +282,16 @@ export class CoreConnection {
   /** 按 requestId 读回回执。 */
   receipt(requestId: string): Promise<JsonObject> {
     return this.request({ method: 'receipt', requestId })
+  }
+
+  /** 显式维护动作：冻结、备份、交班、状态；走独立帧，不进业务队列。 */
+  maintenance(action: string, input?: JsonObject): Promise<JsonObject> {
+    const payload: { method: 'maintenance'; action: string; input?: JsonObject } = {
+      method: 'maintenance',
+      action,
+    }
+    if (input !== undefined) payload.input = input
+    return this.request(payload)
   }
 
   /**
@@ -299,6 +341,7 @@ export class CoreConnection {
   }
 
   #startHeartbeat(onHeartbeat: CoreConnectionOptions['onHeartbeat']): void {
+    if (this.disabledCapabilities.includes('heartbeat')) return
     this.#heartbeat = setInterval(() => {
       if (this.#closed) return
       // 心跳超时说明 Core 已不再回应：主动收尾连接，让 CoreClient 按
