@@ -9,10 +9,10 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.5`（跨端业务与原生协作：按 Profile 保存浏览位置、待核对操作恢复、协作会话归属/认领、原生挂起意图与连接身份），98 文件。上一版 `0.8.0-native.30` 为每宿主独立受管 worker，保留作回退。 |
-| 测试 | 324 项 Node、524 项 Python，含共享 Core 的进程级双端生命周期、跨端筛选位置、待核对操作、协作会话 Profile 隔离与连接宽限恢复用例。 |
+| 插件包 | `0.9.0-core.6`（跨端业务与原生协作：按 Profile 保存浏览位置、待核对操作恢复、协作会话归属/认领、原生挂起意图与单活连接身份），98 文件。上一版 `0.9.0-core.5` 保留作同日回退。 |
+| 测试 | 328 项 Node、529 项 Python，含共享 Core 的进程级双端生命周期、跨端筛选位置、待核对操作（含提交后应答丢失）、协作会话 Profile 隔离、同名会话绑定/裁决与连接接续用例。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）和 380px 容器；`desktop:verify` 通过（宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、guest 故障重开和真实会话右栏挂载；真实查询/登录仍待补 |
-| 共享 Core 验收 | `core:verify` 用两个隔离 DSH Home/Profile 指向同一数据目录，核对并发首启唯一 Core、跨端写入与回执、跨批导入、两端独立筛选、待核对恢复、跨端挂起意图与同 ID 隔离、首端正常退出与强杀后另一端继续、宿主重启/停用插件后接回原实例、陈旧记录替换、Core 崩溃后的有界重连、独立目录隔离与最后离开后的空闲收尾。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/2026-11-28T17-47-43-620Z/`；未覆盖的真实 Electron 窗口部分记录在工单 02。 |
+| 共享 Core 验收 | `core:verify` 用两个隔离 DSH Home/Profile 指向同一数据目录，核对并发首启唯一 Core、跨端写入与回执、跨批导入、两端独立筛选、提交后应答丢失的待核对恢复、同名会话输入绑定与双向冲突归属、跨端挂起意图、首端正常退出与强杀后另一端继续、宿主重启/停用插件后按原连接身份接回、陈旧记录替换、Core 崩溃后的有界重连、独立目录隔离与最后离开后的空闲收尾。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/2026-11-29T02-48-15-133Z/`（130 项断言）；未覆盖的真实 Electron 窗口部分记录在工单 02。 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
@@ -135,11 +135,11 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 - **宿主身份**：`profileContext.dir`（缺失时 `DSH_HOME` + `DSH_PROFILE`）解析成稳定 `hostKey`/`profileKey`，随 `hello` 交给 Core；`/status` 的 `isolation` 也返回它供诊断。同一 Profile 的主区与右栏共用位置，不同 DSH Home/Profile 各自独立。
 - **浏览位置**：schema v26 新增 `classification_views` / `observation_views`，按宿主保存筛选、排序、路径与当前位置；旧单行浏览状态作为各端第一次打开的初始位置。`candidate.filter`、`candidate.view/navigate/restart/act/cleanup` 与 `observation.update/focus/group.delete` 都带当前连接身份。
-- **待核对操作**：`/execute` 在发送前把命令与载荷写到 `<数据目录>/pending/<hostKey>/`（按 `requestId` 摘要命名）；拿到回执、明确拒绝或已确认受理后清理。`GET /pending` 逐条核对回执与 `request.status`（导入受理记录），`POST /pending/retry` 复用原 `requestId`，`POST /pending/dismiss` 只清理提示、不改已提交事实。工作台顶部的「有 N 个操作结果未确认」条可查看与重试。
-- **协作归属**：schema v27 给 `collab_sessions` 增加 `native_session_id`、`profile_key`、`claim_state`、`native_hold_*`；内部键在相同原生 ID 冲突时带 Profile 后缀，两个 Profile 各自隔离。旧包留下的无归属记录由能从宿主会话目录核验该 ID 的 Profile 认领；已属另一 Profile 时返回 `claim-conflict` 并保留历史。`deliver` 建立会话时按当前连接身份记录归属。
-- **跨端挂起**：`collaboration.hold` 在 Core 立即写入 `hold_state=held` 与 `nativeHold.state=pending`，业务写入马上被 `session-held` 拒绝；任一端的 Adapter 若判定会话属于自己，执行原生挂起并调 `collaboration.native-hold.settle` 回报，另一端只显示意图与所属端。显式继续先恢复业务写入，再把原生释放标为 `release-pending` 等所属端执行。非所属端没有本 Profile 记录时，只有另一端唯一一条同名会话才被当作挂起目标，不授予本端写入。
-- **连接身份**：握手时 Core 返回 `connectionId` 与 `resumeToken`，Host 把二者存到 `<数据目录>/.core-host/<profileKey>.json`。宽限（默认 15s）内重连用原身份接回；超期后 Core 只按真实回执结算该连接登记的 `collab_writes`，新连接再以新身份接续。维护线程每秒检查一次到期连接。
-- **验证入口**：`pnpm run core:verify` 在双端真实隔离 Web 宿主上新增跨批导入、两端各自排序、待核对恢复、跨端挂起意图与同 ID 隔离断言；Python `python/tests/test_cross_host_business.py` 覆盖同一 Core 入口的 Profile 视图、请求状态、认领与连接宽限；Node `tests/cross-host.test.ts` 覆盖身份解析、待核对文件与路由。
+- **待核对操作**：`/execute` 在发送前把命令与载荷写到 `<数据目录>/pending/<hostKey>/`（按 `requestId` 摘要命名）；明确拒绝时清理，成功时不先删——浏览器收到应答后调 `POST /pending/ack` 才清理。`GET /pending` 逐条核对回执与 `request.status`（导入受理记录），已提交的仍保留入口并显示「已提交」；`POST /pending/retry` 复用原 `requestId`，`POST /pending/dismiss` 只清理提示、不改已提交事实。工作台顶部的「有 N 个操作需要核对」条可查看与重试。
+- **协作归属**：schema v27 给 `collab_sessions` 增加 `native_session_id`、`profile_key`、`claim_state`、`native_hold_*`；内部键在相同原生 ID 冲突时带 Profile 后缀，两个 Profile 各自隔离。交付、输入、写入和绑定投影都向宿主返回原生 `sessionId`，内部键只放在 `sessionKey`；同名会话按内部键绑定输入、挂起与裁决。旧包留下的无归属记录由能从宿主会话目录核验该 ID 的 Profile 认领；已属另一 Profile 时返回 `claim-conflict` 并保留历史。`deliver` 建立会话时按当前连接身份记录归属。
+- **跨端挂起**：`collaboration.hold` 在 Core 立即写入 `hold_state=held` 与 `nativeHold.state=pending`，业务写入马上被 `session-held` 拒绝；任一端的 Adapter 若判定会话属于自己，执行原生挂起并调 `collaboration.native-hold.settle` 回报，另一端只显示意图与所属端。显式继续先恢复业务写入，再把原生释放标为 `release-pending` 等所属端执行；继续成功按 `applied` 回报，不再把 `held=false` 当成失败。所属端在原生领取前读 Core 挂起状态，并每 15s 自主回读一次，不依赖工作台是否打开。非所属端没有本 Profile 记录时，只有另一端唯一一条同名会话才被当作挂起目标，不授予本端写入。
+- **连接身份**：握手时 Core 返回 `connectionId`、`resumeToken` 与 `resumed`，Host 把身份存到 `<数据目录>/.core-host/<profileKey>.json`。同一 Profile 同时只允许一条未结算的协作连接：带有效凭据的握手接回原身份并关闭旧 socket；没有凭据时，活跃连接或宽限期内的断线连接返回 `connection-in-use`，宿主稍后重试；宽限（默认 15s）到期先等该端已受理帧执行完，再按真实回执结算 `collab_writes`，之后新连接才取得新身份。Core 启动时把上个进程的 `active` 连接统一转入宽限核对。
+- **验证入口**：`pnpm run core:verify` 在双端真实隔离 Web 宿主上新增跨批导入、两端各自排序、提交后应答丢失的待核对恢复、同名会话绑定/冲突裁决与跨端挂起意图断言；Python `python/tests/test_cross_host_business.py` 覆盖同一 Core 入口的 Profile 视图、请求状态、同名会话绑定、冲突归属、连接单活与按回执结算；Node `tests/cross-host.test.ts` 覆盖身份解析、待核对文件与路由，`tests/core-client.test.ts` 核对宽限内接回原 `connectionId`。
 
 
 

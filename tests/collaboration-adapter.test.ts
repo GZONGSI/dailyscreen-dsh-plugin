@@ -1857,7 +1857,7 @@ test('hold/resume 响应带出原生控制结果与原因', async () => {
   assert.equal(resumed.session.hold.state, 'released')
   assert.equal(resumed.native?.held, false)
 
-  // 没有占位可释放时（例如重启后还没恢复）带上可定位原因。
+  // 没有占位可释放时（例如重启后还没恢复）也算意图完成，留待领取时正常继续。
   const fresh = makeAdapter({
     execute: async (input) => ({
       requestId: input.requestId,
@@ -1868,7 +1868,7 @@ test('hold/resume 响应带出原生控制结果与原因', async () => {
   })
   const noop = await fresh.adapter.resume({ sessionId: 'session-1' })
   assert.equal(noop.native?.held, false)
-  assert.match(noop.native?.reason ?? '', /目标会话未能打开/)
+  assert.equal(noop.native?.applied, true)
 })
 
 test('显式继续冷会话用原生占位唤醒，并在释放前移除空信号', async () => {
@@ -1916,7 +1916,7 @@ test('显式继续冷会话用原生占位唤醒，并在释放前移除空信�
     },
   } : get(name)
   const result = await adapter.resume({ sessionId: agent.id })
-  assert.deepEqual(result.native, { held: false })
+  assert.deepEqual(result.native, { held: false, applied: true })
   assert.deepEqual(events, ['occupy', 'wake', 'remove', 'release'])
   assert.deepEqual(pending, [original])
 })
@@ -2081,7 +2081,10 @@ test('choose(human) 返回多条 held 会话时，两个 live agent 都上原生
   const choose = await adapter.conflict({ action: 'choose', conflictId: 'conflict-multi', choice: 'human' })
   await tick()
   assert.deepEqual(choose.sessions?.map((item) => item.sessionId), ['session-1', 'session-2'])
-  assert.deepEqual(choose.nativeHolds, { 'session-1': { held: true }, 'session-2': { held: true } })
+  assert.deepEqual(choose.nativeHolds, {
+    'session-1': { held: true, applied: true },
+    'session-2': { held: true, applied: true },
+  })
   assert.equal(choose.session?.sessionId, 'session-1')
   assert.equal(agentA.calls.includes('runMaintenance'), true, '第一条会话要挂起')
   assert.equal(agentB.calls.includes('runMaintenance'), true, '第二条相关会话也必须挂起')
@@ -2748,4 +2751,60 @@ test('路由方法的请求体缺字段时给出可定位的 400', async () => {
     assert.equal((error as { status?: number }).status, 400)
     return true
   })
+})
+
+test('继续成功按 applied 回报，而不是把 held=false 当成挂起未落实', async () => {
+  const settled: Array<Record<string, unknown>> = []
+  const { adapter, ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.native-hold.settle') {
+        settled.push(input.command.input as Record<string, unknown>)
+        return {
+          requestId: input.requestId,
+          status: 'committed',
+          receipt: fakeReceipt(input.requestId),
+          result: { session: fakeSession('none') },
+        }
+      }
+      return {
+        requestId: input.requestId,
+        status: 'committed',
+        receipt: fakeReceipt(input.requestId),
+        result: { session: fakeSession('none') },
+      }
+    },
+  })
+  const agent = fakeAgent('session-1', { status: 'idle' })
+  ctx.emit('agent/status', { agent, status: 'idle' })
+  const result = await adapter.resume({ sessionId: 'session-1' })
+  assert.deepEqual(result.native, { held: false, applied: true })
+  assert.deepEqual(settled.at(-1), { sessionId: 'session-1', applied: true })
+  assert.equal(calls.some((call) => call.command?.name === 'collaboration.resume'), true)
+})
+
+test('领取前按 Core 的挂起状态拒绝，不依赖工作台先轮询', async () => {
+  const { adapter, ctx, calls } = makeAdapter({
+    read: async (kind) => {
+      if (kind === 'collaboration.session') {
+        return { session: fakeSession('held') }
+      }
+      return {}
+    },
+  })
+  const agent = fakeAgent('session-1')
+  const message = { id: 'message-plain', role: 'user', content: [{ type: 'text', text: '普通问题' }], source: 'user' }
+  const result = await Promise.resolve(ctx.emit('agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [] })))
+  assert.deepEqual(result, { kind: 'reject' })
+  assert.equal(
+    calls.some((call) => call.command?.name === 'collaboration.input.bind'),
+    false,
+    '挂起会话不应再绑定新的输入依据',
+  )
+  adapter.dispose()
 })

@@ -174,8 +174,8 @@ export class PluginRuntime {
     pending?.record(parsed.requestId, parsed.command)
     try {
       const result = await client.execute({ requestId: parsed.requestId, actor, command: parsed.command })
-      // 已提交/重放/明确受理都算拿到确定结果；只有传输失败或 5xx 才保留待核对。
-      pending?.remove(parsed.requestId)
+      // 拿到结果也不在这里删记录：HTTP 应答可能还没到页面。浏览器确认已收到后
+      // 调 `/pending/ack` 再清理；页面此刻断开时，重开后仍能按原 requestId 找回。
       return {
         ok: true,
         requestId: result.requestId,
@@ -195,13 +195,19 @@ export class PluginRuntime {
     }
   }
 
+  /** 浏览器已收到本次应答：确认后清理本端的待核对记录。 */
+  async ackPending(requestId: string): Promise<void> {
+    const store = await this.#pendingStore()
+    store?.remove(requestId)
+  }
+
   /** 当前宿主的待核对操作；逐条按回执/受理记录核对后再返回。 */
   async pendingOperations(): Promise<PendingOperationView[]> {
     const store = await this.#pendingStore()
     if (store === null) return []
     const items: PendingOperationView[] = []
     for (const record of store.list()) {
-      const view = await this.#pendingView(store, record)
+      const view = await this.#pendingView(record)
       if (view !== null) items.push(view)
     }
     return items
@@ -239,16 +245,13 @@ export class PluginRuntime {
     return this.#pending
   }
 
-  async #pendingView(
-    store: PendingStore,
-    record: PendingRecord,
-  ): Promise<PendingOperationView | null> {
+  async #pendingView(record: PendingRecord): Promise<PendingOperationView | null> {
     try {
       const found = await this.receipt(record.requestId)
       if (found.receipt !== null) {
-        // 回执已存在：这条待核对已经完成，列表不再显示；用户可从操作结果或回执页查看。
-        store.remove(record.requestId)
-        return null
+        // 回执已存在：保留入口并显示「已提交」。清理必须等页面确认收到应答
+        // （`/pending/ack`）或用户手动处理；否则页面在应答到达前断开就失去入口。
+        return { ...record, status: 'committed', known: true }
       }
     } catch (error) {
       if (!(error instanceof CoreClientError) || error.code !== 'receipt-not-found') {

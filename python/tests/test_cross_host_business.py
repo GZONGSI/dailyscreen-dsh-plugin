@@ -38,6 +38,20 @@ class _CrossHostBase(CollaborationTestBase):
     def read_in(self, host: dict | None, kind: str, payload: dict | None = None) -> dict:
         return self.core.read(kind, payload, context=host)
 
+    def _delivery_payload(self, session_id: str) -> dict:
+        scope = self.stock_scope(["000001.SZ"])
+        return {
+            "sessionId": session_id,
+            "scope": scope,
+            "reference": {
+                "source": "candidate-list",
+                "applied": scope["filters"],
+                "securityCount": len(scope["securities"]),
+                "securities": scope["securities"],
+            },
+            "label": "候选 1 只",
+        }
+
 
 class PerHostViewTest(_CrossHostBase):
     def test_legacy_view_is_initial_position_for_both_hosts(self) -> None:
@@ -275,22 +289,195 @@ class ProfileSessionIsolationTest(_CrossHostBase):
         )["result"]
         self.assertEqual(settled["session"]["nativeHold"]["state"], "applied")
 
-    def _delivery_payload(self, session_id: str) -> dict:
-        scope = self.stock_scope(["000001.SZ"])
-        return {
-            "sessionId": session_id,
-            "scope": scope,
-            "reference": {
-                "source": "candidate-list",
-                "applied": scope["filters"],
-                "securityCount": len(scope["securities"]),
-                "securities": scope["securities"],
+    def test_same_native_session_id_can_bind_input_and_write_in_each_profile(self) -> None:
+        delivered_a = self.core.execute(
+            "deliver-bind-a",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
+            context=HOST_A,
+        )["result"]
+        delivered_b = self.core.execute(
+            "deliver-bind-b",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
+            context=HOST_B,
+        )["result"]
+        # 投影给宿主的是原生 ID，内部键只用于隔离；两者对同名会话不能混用。
+        self.assertEqual(delivered_a["delivery"]["sessionId"], "session-shared")
+        self.assertEqual(delivered_b["delivery"]["sessionId"], "session-shared")
+        self.assertNotEqual(delivered_a["delivery"]["sessionKey"], delivered_b["delivery"]["sessionKey"])
+
+        bound_a = self.core.execute(
+            "bind-shared-a",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.input.bind",
+                "input": {
+                    "sessionId": "session-shared",
+                    "nativeMessageId": "msg-a",
+                    "token": delivered_a["delivery"]["token"],
+                },
             },
-            "label": "候选 1 只",
-        }
+            context=HOST_A,
+        )["result"]
+        bound_b = self.core.execute(
+            "bind-shared-b",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.input.bind",
+                "input": {
+                    "sessionId": "session-shared",
+                    "nativeMessageId": "msg-b",
+                    "token": delivered_b["delivery"]["token"],
+                },
+            },
+            context=HOST_B,
+        )["result"]
+        self.assertEqual(bound_a["input"]["sessionId"], "session-shared")
+        self.assertEqual(bound_b["input"]["sessionId"], "session-shared")
+        self.assertNotEqual(bound_a["input"]["sessionKey"], bound_b["input"]["sessionKey"])
+
+        begin_a = self.core.execute(
+            "begin-shared-a",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.write.begin",
+                "input": {
+                    "requestId": "domain-shared-a",
+                    "sessionId": "session-shared",
+                    "inputId": bound_a["input"]["inputId"],
+                    "objects": [{"kind": "security", "id": "000001.SZ"}],
+                },
+            },
+            context=HOST_A,
+        )["result"]
+        begin_b = self.core.execute(
+            "begin-shared-b",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.write.begin",
+                "input": {
+                    "requestId": "domain-shared-b",
+                    "sessionId": "session-shared",
+                    "inputId": bound_b["input"]["inputId"],
+                    "objects": [{"kind": "security", "id": "000001.SZ"}],
+                },
+            },
+            context=HOST_B,
+        )["result"]
+        self.assertEqual(begin_a["write"]["sessionId"], "session-shared")
+        self.assertEqual(begin_b["write"]["sessionId"], "session-shared")
+        self.assertNotEqual(begin_a["write"]["sessionKey"], begin_b["write"]["sessionKey"])
+
+    def test_conflict_holds_and_releases_the_agent_profile_session(self) -> None:
+        candidate = next(
+            item
+            for item in self.read_in(HOST_A, "candidate.queue", {"limit": 50})["items"]
+            if item["securityId"] == "000001.SZ"
+        )
+        delivered_a = self.core.execute(
+            "deliver-conflict-a",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
+            context=HOST_A,
+        )["result"]
+        # B 也建立同名会话：冲突挂起若按裁决者的 Profile 解析，就会挂错这一条。
+        self.core.execute(
+            "deliver-conflict-b",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
+            context=HOST_B,
+        )
+        bound_a = self.core.execute(
+            "bind-conflict-a",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.input.bind",
+                "input": {
+                    "sessionId": "session-shared",
+                    "nativeMessageId": "msg-a",
+                    "token": delivered_a["delivery"]["token"],
+                },
+            },
+            context=HOST_A,
+        )["result"]
+        self.core.execute(
+            "begin-conflict-a",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.write.begin",
+                "input": {
+                    "requestId": "domain-conflict-a",
+                    "sessionId": "session-shared",
+                    "inputId": bound_a["input"]["inputId"],
+                    "objects": [{"kind": "candidate", "id": candidate["candidateId"]}],
+                },
+            },
+            context=HOST_A,
+        )
+        conflict = self.core.execute(
+            "human-conflict-b",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "candidate.act",
+                "input": {
+                    "action": "later",
+                    "items": [
+                        {
+                            "candidateId": candidate["candidateId"],
+                            "expectedRevision": candidate["revision"],
+                        }
+                    ],
+                },
+            },
+            context=HOST_B,
+        )
+        self.assertEqual(conflict["status"], "conflict")
+        conflict_id = conflict["conflict"]["conflictId"]
+
+        # B 选择人工优先：应挂起 A 的会话；B 自己的同名会话不受影响。
+        chosen = self.core.execute(
+            "choose-human-b",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.conflict.choose",
+                "input": {"conflictId": conflict_id, "choice": "human"},
+            },
+            context=HOST_B,
+        )["result"]
+        self.assertEqual(chosen["sessions"][0]["sessionKey"], delivered_a["delivery"]["sessionKey"])
+        a_session = self.core.read(
+            "collaboration.session", {"sessionId": "session-shared"}, context=HOST_A
+        )["session"]
+        b_session = self.core.read(
+            "collaboration.session", {"sessionId": "session-shared"}, context=HOST_B
+        )["session"]
+        self.assertEqual(a_session["hold"]["state"], "held")
+        self.assertEqual(b_session["hold"]["state"], "none")
+
+        # B 改判 Agent 优先：解除的是冲突里保存的 A 会话，并让所属端结束原生占位。
+        released = self.core.execute(
+            "choose-agent-b",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.conflict.choose",
+                "input": {"conflictId": conflict_id, "choice": "agent"},
+            },
+            context=HOST_B,
+        )["result"]
+        self.assertEqual(released["sessions"][0]["sessionKey"], delivered_a["delivery"]["sessionKey"])
+        a_after = self.core.read(
+            "collaboration.session", {"sessionId": "session-shared"}, context=HOST_A
+        )["session"]
+        self.assertEqual(a_after["hold"]["state"], "released")
+        self.assertEqual(a_after["nativeHold"]["state"], "release-pending")
+        b_after = self.core.read(
+            "collaboration.session", {"sessionId": "session-shared"}, context=HOST_B
+        )["session"]
+        self.assertEqual(b_after["hold"]["state"], "none")
 
 
-class ConnectionIdentityTest(CollaborationTestBase):
+class ConnectionIdentityTest(_CrossHostBase):
     def test_resume_within_grace_and_settle_after_expiry(self) -> None:
         service = self.core.collaboration
         client = {"profileKey": "profile-a", "label": "Web A"}
@@ -309,6 +496,109 @@ class ConnectionIdentityTest(CollaborationTestBase):
             {**client, "resume": {"connectionId": opened["connectionId"], "token": opened["token"]}}
         )
         self.assertFalse(fresh["resumed"])
+        self.assertNotEqual(fresh["connectionId"], opened["connectionId"])
+
+    def test_same_profile_cannot_open_a_second_collaboration_identity(self) -> None:
+        service = self.core.collaboration
+        client = {"profileKey": "profile-a", "label": "Web A"}
+        opened = service.open_connection(client)
+
+        # 活跃连接存在时不得取得第二个身份。
+        with self.assertRaises(Exception) as active:
+            service.open_connection(client)
+        self.assertEqual(getattr(active.exception, "code", ""), "connection-in-use")
+
+        # 同一身份带凭据接回：不新增身份，服务层会关闭旧 socket。
+        resumed = service.open_connection(
+            {**client, "resume": {"connectionId": opened["connectionId"], "token": opened["token"]}}
+        )
+        self.assertTrue(resumed["resumed"])
+        self.assertTrue(resumed.get("superseded"))
+        self.assertEqual(resumed["connectionId"], opened["connectionId"])
+
+        # 断线宽限期内仍不得取得新身份。
+        service.close_connection(opened["connectionId"])
+        with self.assertRaises(Exception) as grace:
+            service.open_connection(client)
+        self.assertEqual(getattr(grace.exception, "code", ""), "connection-in-use")
+
+        # 宽限期结束：按真实回执结算旧连接后，新连接可以接续同一 Profile。
+        self.clock.advance(seconds=30)
+        fresh = service.open_connection(client)
+        self.assertFalse(fresh["resumed"])
+        self.assertNotEqual(fresh["connectionId"], opened["connectionId"])
+
+    def test_settlement_uses_receipts_and_other_profile_keeps_working(self) -> None:
+        from dailyscreen_plugin.collaboration import store as collab_store
+
+        service = self.core.collaboration
+        opened = service.open_connection({"profileKey": "profile-a", "label": "Web A"})
+        other = service.open_connection({"profileKey": "profile-b", "label": "Desktop B"})
+        ctx_a = {**HOST_A, "connectionId": opened["connectionId"]}
+        ctx_b = {**HOST_B, "connectionId": other["connectionId"]}
+
+        delivered = self.core.execute(
+            "deliver-settle-a",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "collaboration.deliver", "input": self._delivery_payload("session-settle")},
+            context=ctx_a,
+        )["result"]
+        bound = self.core.execute(
+            "bind-settle-a",
+            {"id": "web-panel", "kind": "human"},
+            {
+                "name": "collaboration.input.bind",
+                "input": {
+                    "sessionId": "session-settle",
+                    "nativeMessageId": "msg-settle",
+                    "token": delivered["delivery"]["token"],
+                },
+            },
+            context=ctx_a,
+        )["result"]
+        for domain_request in ("domain-settle-committed", "domain-settle-failed"):
+            self.core.execute(
+                f"begin-{domain_request}",
+                {"id": "web-panel", "kind": "human"},
+                {
+                    "name": "collaboration.write.begin",
+                    "input": {
+                        "requestId": domain_request,
+                        "sessionId": "session-settle",
+                        "inputId": bound["input"]["inputId"],
+                        "objects": [{"kind": "security", "id": "000001.SZ"}],
+                    },
+                },
+                context=ctx_a,
+            )
+        # 第一条写入留下真实回执，第二条没有：结算必须按回执区分。
+        self.core.execute(
+            "domain-settle-committed",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "candidate.filter", "input": {"sort": {"column": "name", "direction": "asc"}}},
+            context=ctx_a,
+        )
+
+        service.close_connection(opened["connectionId"])
+        self.clock.advance(seconds=30)
+        # 另一端在结算期间仍可完成业务写入。
+        self.core.execute(
+            "other-during-settle",
+            {"id": "web-panel", "kind": "human"},
+            {"name": "candidate.filter", "input": {"sort": {"column": "code", "direction": "desc"}}},
+            context=ctx_b,
+        )
+        service.settle_expired()
+        with self.core.storage.transaction(read_only=True) as conn:
+            committed = collab_store.write_row(conn, "domain-settle-committed")
+            failed = collab_store.write_row(conn, "domain-settle-failed")
+        self.assertIsNotNone(committed)
+        self.assertIsNotNone(failed)
+        self.assertEqual(committed["state"], "committed")
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(committed["connectionId"], opened["connectionId"])
+        # 旧连接结算后，新连接可以接续同一 Profile，其它 Profile 不受影响。
+        fresh = service.open_connection({"profileKey": "profile-a", "label": "Web A"})
         self.assertNotEqual(fresh["connectionId"], opened["connectionId"])
 
 

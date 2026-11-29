@@ -16,6 +16,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -244,6 +245,7 @@ async function execute(host, requestId, message, label) {
     response.status === 200 && body?.status === 'committed' && body?.result?.echo === message,
     `${label}：${host.node.label} 的写入 committed（HTTP ${response.status} / ${body?.result?.echo}）`,
   )
+  await ackPending(host, requestId)
   return body
 }
 
@@ -267,7 +269,80 @@ async function runCommand(host, requestId, name, input, label = name) {
     response.status === 200 && response.body?.ok === true,
     `${label}：${host.node.label} 执行 ${name} 成功（HTTP ${response.status} / ${JSON.stringify(response.body?.error ?? '').slice(0, 200)}）`,
   )
+  // 模拟工作台页面已收到应答：Host 收到确认后才清理待核对记录。
+  await ackPending(host, requestId)
   return response.body
+}
+
+/** 页面已收到应答的确认；普通命令由工作台自动发，脚本按同一语义模拟。 */
+async function ackPending(host, requestId) {
+  await host.api('/dailyscreen/api/pending/ack', {
+    method: 'POST',
+    body: JSON.stringify({ requestId }),
+  }).catch(() => undefined)
+}
+
+/**
+ * 提交后不等应答：请求已完整发出，服务端处理完并开始应答时立刻断开，
+ * 页面既读不到正文也不会发 ack。用于验证「已提交但应答丢失」的恢复入口。
+ */
+function submitWithoutResponse(host, requestId, name, input) {
+  return new Promise((resolve, reject) => {
+    const origin = new URL(host.originUrl)
+    const payload = JSON.stringify({ requestId, command: { name, input } })
+    let settled = false
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      if (error === undefined) resolve()
+      else reject(error)
+    }
+    const req = httpRequest({
+      hostname: origin.hostname,
+      port: origin.port,
+      path: EXECUTE,
+      method: 'POST',
+      headers: {
+        cookie: host.cookie,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      // 服务端已经开始应答：业务已经执行完；页面侧丢弃正文并断开。
+      res.destroy()
+      req.destroy()
+      finish()
+    })
+    req.setTimeout(15_000, () => {
+      req.destroy()
+      finish()
+    })
+    req.on('error', (error) => {
+      // 主动 destroy 后也可能收到 ECONNRESET；应答头已经到达时按成功处理。
+      if (!settled) finish(error)
+    })
+    req.end(payload)
+  })
+}
+
+/** 等一条已提交的待核对记录出现（页面没 ack，所以 Host 必须保留它）。 */
+async function waitPendingCommitted(host, requestId, label) {
+  let item = null
+  const found = await waitFor(async () => {
+    const response = await host.api('/dailyscreen/api/pending')
+    item = Array.isArray(response.body?.items)
+      ? response.body.items.find((row) => row?.requestId === requestId)
+      : undefined
+    return item?.status === 'committed' ? item : null
+  }, 20_000)
+  assert(found && item !== null, `${label}：重开后按原 requestId 找到已提交的待核对记录`)
+  return item
+}
+
+async function noteCount(host, securityId, body) {
+  const response = await host.api(`/dailyscreen/api/notes?securityId=${encodeURIComponent(securityId)}`)
+  const notes = Array.isArray(response.body?.notes) ? response.body.notes : []
+  return notes.filter((note) => note?.body === body).length
 }
 
 async function stageFile(host, filePath, name, kind = 'csv') {
@@ -284,20 +359,6 @@ async function stageFile(host, filePath, name, kind = 'csv') {
   const body = await response.json().catch(() => null)
   assert(response.status === 200 && typeof body?.stagingId === 'string', `上传 ${name} 取得暂存引用（HTTP ${response.status}）`)
   return body
-}
-
-/** 与 Host 相同的 Profile 身份算法：待核对文件落在本轮隔离数据目录。 */
-function hostKeyOf(node) {
-  const profileDir = path.join(node.home, 'profiles', node.profile)
-  return `profile-${createHash('sha256').update(profileDir).digest('hex').slice(0, 24)}`
-}
-
-function writePendingRecord(node, record, hostKey = hostKeyOf(node)) {
-  const directory = path.join(baseDataDir, 'pending', hostKey)
-  mkdirSync(directory, { recursive: true })
-  const file = path.join(directory, `${createHash('sha256').update(record.requestId).digest('hex').slice(0, 32)}.json`)
-  writeFileSync(file, JSON.stringify(record), 'utf8')
-  return file
 }
 
 function endpointRecord(dataDir = baseDataDir) {
@@ -366,6 +427,7 @@ async function main() {
   let hostB = null
   let shared = null
   let pendingAfterRestart = null
+  let restartNoteBody = null
 
   await scenario('并发首启：两个隔离 Home 指向同一数据目录，只有一个 Core', async () => {
     const first = spawnHost(nodes.A)
@@ -462,32 +524,36 @@ async function main() {
       `两端保留各自排序（A=${viewA.body?.sort?.column} / B=${viewB.body?.sort?.column}）`,
     )
 
-    // 应答丢失的写操作在宿主重开后按原 requestId 找回并重试。
-    const statusA = await statusOf(hostA)
-    const pendingRequest = `core02-pending-${run}`
-    writePendingRecord(nodes.A, {
-      requestId: pendingRequest,
-      commandName: 'candidate.filter',
-      input: { filters: { scopes: ['unprocessed'] }, sort: { column: 'queue', direction: 'asc' } },
-      hostKey: statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A),
-      label: nodes.A.label,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }, statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A))
-    const pending = await hostA.api('/dailyscreen/api/pending')
+    // 应答丢失：请求已提交，页面在收到正文前断开且没有确认；重开后必须找回原结果。
+    const lostRequest = `core02-lost-note-${run}`
+    const lostBody = `应答丢失的笔记 ${run}`
+    await submitWithoutResponse(hostA, lostRequest, 'note.create', {
+      securityId: '000001.SZ',
+      body: lostBody,
+    })
+    const pendingItem = await waitPendingCommitted(hostA, lostRequest, '应答丢失')
+    assert(pendingItem.known === true, '待核对记录能核对到真实回执，而不是靠重试才首次提交')
     assert(
-      pending.status === 200 && pending.body?.items?.some((item) => item.requestId === pendingRequest),
-      '重开后待核对列表按原 requestId 找到未确认操作',
+      await noteCount(hostA, '000001.SZ', lostBody) === 1,
+      '应答丢失前业务已经提交且只有一份笔记事实',
     )
     const retried = await hostA.api('/dailyscreen/api/pending/retry', {
       method: 'POST',
-      body: JSON.stringify({ requestId: pendingRequest }),
+      body: JSON.stringify({ requestId: lostRequest }),
     })
-    assert(retried.status === 200 && retried.body?.status === 'committed', `按原 requestId 重试读回提交结果（HTTP ${retried.status}）`)
+    assert(
+      retried.status === 200 && ['replayed', 'committed'].includes(retried.body?.status),
+      `按原 requestId 重试读回原回执（HTTP ${retried.status} / ${retried.body?.status}）`,
+    )
+    assert(
+      await noteCount(hostA, '000001.SZ', lostBody) === 1,
+      '同一 requestId 重试不产生第二份业务事实',
+    )
+    await ackPending(hostA, lostRequest)
     const pendingAfter = await hostA.api('/dailyscreen/api/pending')
     assert(
-      !pendingAfter.body?.items?.some((item) => item.requestId === pendingRequest),
-      '拿到明确结果后待核对记录已清理',
+      !pendingAfter.body?.items?.some((item) => item.requestId === lostRequest),
+      '页面确认收到应答后才清理待核对入口',
     )
   })
 
@@ -547,22 +613,87 @@ async function main() {
       a.result?.session?.ownerProfileKey !== b.result?.session?.ownerProfileKey,
       `两端各自的所属 Profile 不同（${a.result?.session?.ownerProfileKey} / ${b.result?.session?.ownerProfileKey}）`,
     )
+
+    // 两端各自用本端交付令牌绑定固定输入：同名原生 ID 不得互相串用。
+    const bindA = await runCommand(hostA, `core02-bind-a-${run}`, 'collaboration.input.bind', {
+      sessionId: `core02-native-${run}`,
+      nativeMessageId: `core02-msg-a-${run}`,
+      token: a.result.delivery.token,
+    }, 'A 端绑定输入')
+    const bindB = await runCommand(hostB, `core02-bind-b-${run}`, 'collaboration.input.bind', {
+      sessionId: `core02-native-${run}`,
+      nativeMessageId: `core02-msg-b-${run}`,
+      token: b.result.delivery.token,
+    }, 'B 端绑定输入')
+    assert(
+      bindA.result?.input?.sessionKey === a.result?.session?.sessionKey &&
+      bindB.result?.input?.sessionKey === b.result?.session?.sessionKey,
+      '同名会话的固定输入各自落在所属端的内部记录',
+    )
+
+    // A 的 Agent 在途写入撞上 B 的人工操作：挂起与解除都必须命中 A 的会话。
+    const candidates = await hostA.api('/dailyscreen/api/candidates?limit=50')
+    const candidate = (candidates.body?.items ?? []).find((item) => item?.securityId === '000001.SZ')
+    assert(candidate !== undefined, '跨端协作找到共享候选对象')
+    const domainRequest = `core02-domain-${run}`
+    await runCommand(hostA, `core02-begin-a-${run}`, 'collaboration.write.begin', {
+      requestId: domainRequest,
+      sessionId: `core02-native-${run}`,
+      inputId: bindA.result.input.inputId,
+      objects: [{ kind: 'candidate', id: candidate.candidateId }],
+    }, 'A 端登记 Agent 在途写入')
+    const conflicted = await runCommand(hostB, `core02-human-b-${run}`, 'candidate.act', {
+      action: 'later',
+      items: [{ candidateId: candidate.candidateId, expectedRevision: candidate.revision }],
+    }, 'B 端人工写入')
+    assert(conflicted.status === 'conflict' && conflicted.conflict?.conflictId, '人工写入登记冲突而不是直接提交')
+    const conflictId = conflicted.conflict.conflictId
+    const choseHuman = await runCommand(hostB, `core02-choose-human-${run}`, 'collaboration.conflict.choose', {
+      conflictId,
+      choice: 'human',
+    }, 'B 端选择人工优先')
+    assert(
+      choseHuman.result?.sessions?.[0]?.sessionKey === a.result?.session?.sessionKey,
+      '人工优先挂起的是写入所属端 A 的会话，而不是 B 自己的同名会话',
+    )
+    const heldA = await hostA.api('/dailyscreen/api/collaboration/overview')
+    const heldSessionA = (heldA.body?.sessions ?? []).find((row) => row?.sessionKey === a.result?.session?.sessionKey)
+    assert(heldSessionA?.hold?.state === 'held', 'A 的会话被挂起')
+    const choseAgent = await runCommand(hostB, `core02-choose-agent-${run}`, 'collaboration.conflict.choose', {
+      conflictId,
+      choice: 'agent',
+    }, 'B 端改判 Agent 优先')
+    assert(
+      choseAgent.result?.sessions?.[0]?.sessionKey === a.result?.session?.sessionKey,
+      '改判 Agent 优先解除的仍是 A 的会话',
+    )
+    const releasedA = await hostA.api('/dailyscreen/api/collaboration/overview')
+    const releasedSessionA = (releasedA.body?.sessions ?? []).find((row) => row?.sessionKey === a.result?.session?.sessionKey)
+    assert(releasedSessionA?.hold?.state === 'released', '改判后 A 的业务挂起解除')
+    assert(
+      releasedSessionA?.nativeHold?.state === 'release-pending',
+      '改判后 A 收到结束原生占位的意图，而不是继续挂起',
+    )
+    const overviewBAfter = await hostB.api('/dailyscreen/api/collaboration/overview')
+    const sessionBAfter = (overviewBAfter.body?.sessions ?? []).find((row) => row?.sessionKey === b.result?.session?.sessionKey)
+    assert(sessionBAfter?.hold?.state === 'none', 'B 自己的同名会话没有被误挂起')
+    await runCommand(hostA, `core02-settle-a-${run}`, 'collaboration.write.settle', {
+      requestId: domainRequest,
+      status: 'failed',
+      note: '跨端验收占位写入，不提交业务事实',
+    }, '结算 A 端占位写入')
   })
 
   await scenario('首端进程结束（SIGTERM）：另一端继续使用原实例', async () => {
-    // 提交结果未知的写操作：记录落在 A 的宿主目录，A 重开后仍可按原 requestId 找回。
+    // 真实提交后丢弃应答：记录落在 A 的宿主目录，A 重开后仍可按原 requestId 找回。
     const run = randomUUID().slice(0, 8)
-    const statusA = await statusOf(hostA)
-    pendingAfterRestart = `core02-restart-pending-${run}`
-    writePendingRecord(nodes.A, {
-      requestId: pendingAfterRestart,
-      commandName: 'candidate.filter',
-      input: { filters: { scopes: ['unprocessed'] }, sort: { column: 'name', direction: 'desc' } },
-      hostKey: statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A),
-      label: nodes.A.label,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }, statusA.body?.isolation?.hostKey ?? hostKeyOf(nodes.A))
+    pendingAfterRestart = `core02-restart-note-${run}`
+    restartNoteBody = `重启前的应答丢失笔记 ${run}`
+    await submitWithoutResponse(hostA, pendingAfterRestart, 'note.create', {
+      securityId: '000001.SZ',
+      body: restartNoteBody,
+    })
+    await waitPendingCommitted(hostA, pendingAfterRestart, 'A 退出前')
     await stopHost(hostA)
     const record = endpointRecord()
     assert(record !== null && record.pid === shared.pid, '一端退出后连接记录仍在、PID 不变')
@@ -584,16 +715,20 @@ async function main() {
       `重开后仍有稳定 Profile 身份（${statusAfter.body?.isolation?.hostKey}）`,
     )
     if (pendingAfterRestart !== null) {
-      const pending = await hostA.api('/dailyscreen/api/pending')
-      assert(
-        pending.status === 200 && pending.body?.items?.some((item) => item.requestId === pendingAfterRestart),
-        'A 重开后找回关闭前的未确认操作',
-      )
+      await waitPendingCommitted(hostA, pendingAfterRestart, 'A 重开后')
       const retried = await hostA.api('/dailyscreen/api/pending/retry', {
         method: 'POST',
         body: JSON.stringify({ requestId: pendingAfterRestart }),
       })
-      assert(retried.status === 200 && retried.body?.status === 'committed', '按原 requestId 读回重开前的提交结果')
+      assert(
+        retried.status === 200 && ['replayed', 'committed'].includes(retried.body?.status),
+        '按原 requestId 读回重开前的提交结果',
+      )
+      assert(
+        restartNoteBody !== null && await noteCount(hostA, '000001.SZ', restartNoteBody) === 1,
+        '重开后重试仍只有一份业务事实',
+      )
+      await ackPending(hostA, pendingAfterRestart)
     }
     await execute(hostA, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')
     await readReceipt(hostB, 'core-verify-a-return', 'A 重启后写入', '首端重启接回')

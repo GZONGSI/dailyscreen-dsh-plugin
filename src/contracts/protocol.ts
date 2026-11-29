@@ -43,6 +43,8 @@ export const CORE_ERRORS = {
   tooManyConnections: 'too-many-connections',
   /** 首帧不是合法 hello 或超时。 */
   handshakeTimeout: 'handshake-timeout',
+  /** 同一 Profile 仍有一条活跃或宽限期内的协作连接；稍后重试或带 resumeToken 接回。 */
+  connectionInUse: 'connection-in-use',
   /** 候选进程没能取得数据目录的 OS 锁（正常并发争锁，不是坏版本）。 */
   dataDirBusy: 'data-dir-busy',
 } as const

@@ -19,6 +19,25 @@ test('握手帧带上协议版本、pid 与数据目录', () => {
   assert.deepEqual(frame.capabilities, ['read', 'execute'])
 })
 
+test('握手帧保留可恢复连接身份与恢复标记', () => {
+  const frame = parseFrameLine(
+    JSON.stringify({
+      type: 'ready',
+      protocol: 2,
+      instanceId: 'core-test',
+      pid: 42,
+      dataDir: '/tmp/ds',
+      connectionId: 'conn-1',
+      resumeToken: 'token-1',
+      resumed: true,
+    }),
+  )
+  assert.ok('type' in frame && frame.type === 'ready')
+  assert.equal(frame.connectionId, 'conn-1')
+  assert.equal(frame.resumeToken, 'token-1')
+  assert.equal(frame.resumed, true)
+})
+
 test('响应帧区分成功与失败，并保留关联 id', () => {
   const ok = parseFrameLine(JSON.stringify({ id: 'a', ok: true, result: { receipts: 0 } }))
   assert.ok('ok' in ok)

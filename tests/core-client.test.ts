@@ -239,7 +239,9 @@ test('本端停用只关闭自己的连接，另一端接入同一实例并读�
       command: { name: 'smoke.echo', input: { message: '两端共用' } },
     })
 
-    // 第一端停用：不再主动关闭共享 Core。
+    // 第一端停用：不再主动关闭共享 Core。握手身份应先拿到，再用于核对接回。
+    const connectionId = web.connectionId
+    assert.equal(typeof connectionId, 'string', '握手应返回可恢复的连接身份')
     await web.stop()
     assert.equal(web.runtime.phase, 'stopped')
     const record = readCoreEndpoint(dataDir)
@@ -248,6 +250,7 @@ test('本端停用只关闭自己的连接，另一端接入同一实例并读�
     await desktop.start()
     assert.equal(desktop.runtime.instanceId, instanceId)
     assert.equal(pidOf(desktop), pid, '另一端必须连到同一个 Core 进程')
+    assert.equal(desktop.connectionId, connectionId, '宽限期内按原连接身份接回，而不是另开一条')
     const receipt = await desktop.receipt('shared-write-1')
     assert.equal(receipt.result.echo, '两端共用')
 
@@ -267,8 +270,14 @@ test('本端停用只关闭自己的连接，另一端接入同一实例并读�
 
 test('两个宿主同时首启只打开一个 Core，连接与回执各自可用', async () => {
   const dataDir = newDataDir()
-  const web = newClient(dataDir)
-  const desktop = newClient(dataDir)
+  const web = newClient(dataDir, {
+    clientKind: 'web',
+    identity: { hostKey: 'host-web', profileKey: 'profile-web', label: 'Web' },
+  })
+  const desktop = newClient(dataDir, {
+    clientKind: 'desktop',
+    identity: { hostKey: 'host-desktop', profileKey: 'profile-desktop', label: 'Desktop' },
+  })
   try {
     await Promise.all([web.start(), desktop.start()])
     await waitReady(web)

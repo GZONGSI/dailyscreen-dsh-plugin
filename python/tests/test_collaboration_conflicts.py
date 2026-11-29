@@ -762,6 +762,7 @@ class LegacyConflictViewTest(ConflictTestBase):
                 {
                     "requestId": "legacy-write",
                     "sessionId": "session-a",
+                    "sessionKey": "session-a",
                     "inputId": self.input_id,
                     "toolCallId": "call-1",
                 }

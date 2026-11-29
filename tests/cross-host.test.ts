@@ -100,6 +100,7 @@ test('GET /pending 与重试、清理路由把待核对操作交给面板', asyn
   ]
   const retried: string[] = []
   const dismissed: string[] = []
+  const acked: string[] = []
   const runtime = {
     pendingOperations: async () => items,
     retryPending: async (requestId: string) => {
@@ -110,6 +111,7 @@ test('GET /pending 与重试、清理路由把待核对操作交给面板', asyn
       return { ok: true, requestId, status: 'committed', receipt: null, result: {} }
     },
     dismissPending: async (requestId: string) => { dismissed.push(requestId) },
+    ackPending: async (requestId: string) => { acked.push(requestId) },
   } as unknown as PluginRuntime
 
   const handler = createApiHandler(runtime, () => undefined)
@@ -144,6 +146,14 @@ test('GET /pending 与重试、清理路由把待核对操作交给面板', asyn
     })
     assert.equal(dismiss.status, 200)
     assert.deepEqual(dismissed, ['req-1'])
+
+    const ack = await fetch(`${origin}/dailyscreen/api/pending/ack`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-1' }),
+    })
+    assert.equal(ack.status, 200)
+    assert.deepEqual(acked, ['req-1'])
 
     const missing = await fetch(`${origin}/dailyscreen/api/pending/retry`, {
       method: 'POST',

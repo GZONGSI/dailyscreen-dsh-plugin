@@ -362,6 +362,7 @@ export interface CollaborationConflict {
   objects: WriteObjectRef[]
   /** 同一对象上仍在途的全部 Agent 写入；第一项与 `agentWriteRequestId` 一致。 */
   agentWrites: CollaborationAgentWrite[]
+  /** 主写入所属会话的宿主可见 ID；旧 Core 可能是内部键。 */
   agentSessionId: string
   agentWriteRequestId: string
   agentInputId: string
@@ -502,6 +503,8 @@ export interface HoldRequest {
 /** 原生控制的实际结果：`held:false` 时 `reason` 说明为什么没占住（直接给用户看）。 */
 export interface NativeHoldOutcome {
   held: boolean
+  /** 意图是否已在原生侧落实；继续成功同样是 held:false。 */
+  applied?: boolean
   reason?: string
 }
 

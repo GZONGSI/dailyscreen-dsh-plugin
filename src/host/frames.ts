@@ -100,6 +100,13 @@ export function parseFrameLine(line: string): ReadyFrame | StartupErrorFrame | R
         ? value.capabilities.filter((item): item is string => typeof item === 'string')
         : [],
       ...(typeof value.connections === 'number' ? { connections: value.connections } : {}),
+      ...(typeof value.connectionId === 'string' && value.connectionId !== ''
+        ? { connectionId: value.connectionId }
+        : {}),
+      ...(typeof value.resumeToken === 'string' && value.resumeToken !== ''
+        ? { resumeToken: value.resumeToken }
+        : {}),
+      ...(typeof value.resumed === 'boolean' ? { resumed: value.resumed } : {}),
     }
   }
   if (typeof value.id !== 'string' || typeof value.ok !== 'boolean') {

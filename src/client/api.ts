@@ -208,9 +208,30 @@ export async function execute(requestId: string, command: Command): Promise<Exec
     const object = conflict === null ? '同对象' : `${conflict.objectKind} ${conflict.objectId}`
     const message = `这次人工写入没有提交（${object}）：同对象仍有在途 Agent 写入，已在「协作」面板登记，等待你选择谁先做；本次请求不会自动重试。`
     noteWriteConflict({ message, conflict })
+    // 冲突是明确结果（没有提交）；后续由协作面板按冲突身份继续，不再挂在待核对里。
+    acknowledgePending(requestId)
     throw new ApiFailure(409, COLLABORATION_ERRORS.conflictPending, message, conflict ?? undefined)
   }
+  // 应答已经到页面：确认后 Host 才清理待核对记录。页面在应答前断开时不会
+  // 走到这里，重开后仍能按原 requestId 找回。
+  acknowledgePending(requestId)
   return body
+}
+
+/** 页面已收到应答的确认；失败只留下待核对提示，不影响本次业务结果。 */
+function acknowledgePending(requestId: string): void {
+  void (async () => {
+    try {
+      const response = await request('/pending/ack', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId }),
+      })
+      await readJson<{ ok: true }>(response, '/pending/ack')
+    } catch {
+      // 下一次打开工作台时仍会按回执核对；这里不打扰用户。
+    }
+  })()
 }
 
 /** 只接受带身份与状态的冲突对象；形状不对时退化为通用提示。 */
@@ -243,7 +264,7 @@ export async function fetchPendingOperations(): Promise<PendingOperationView[]> 
 
 /** 按原 requestId 重试一条待核对操作。 */
 export async function retryPendingOperation(requestId: string): Promise<ExecuteResponse> {
-  return readJson<ExecuteResponse>(
+  const body = await readJson<ExecuteResponse>(
     await request('/pending/retry', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -251,6 +272,8 @@ export async function retryPendingOperation(requestId: string): Promise<ExecuteR
     }),
     '/pending/retry',
   )
+  acknowledgePending(requestId)
+  return body
 }
 
 /** 用户确认不再需要后清理待核对记录；已提交的事实不受影响。 */

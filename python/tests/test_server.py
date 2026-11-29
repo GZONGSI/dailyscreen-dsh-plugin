@@ -42,14 +42,43 @@ class _BlockingCore:
         self.started = threading.Event()
         self.gate = threading.Event()
         self.drained = False
+        self.opened_connections = 0
+        self.closed_connections: list[str] = []
 
-    def read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    # --- 协作连接身份（只验证断开结算时点，不碰真实 SQLite） ---
+
+    def open_host_connection(self, client: dict[str, Any]) -> dict[str, Any]:
+        self.opened_connections += 1
+        return {
+            "connectionId": f"conn-test-{self.opened_connections}",
+            "token": f"token-{self.opened_connections}",
+            "resumed": False,
+        }
+
+    def host_connection_token(self, connection_id: str) -> str:
+        return f"token-{connection_id.rsplit('-', 1)[-1]}"
+
+    def close_host_connection(self, connection_id: str) -> None:
+        self.closed_connections.append(connection_id)
+
+    def read(
+        self,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         self.started.set()
         if not self.gate.wait(10):
             raise AssertionError("测试没有放行阻塞的 Core 读取")
         return {"kind": kind}
 
-    def execute(self, request_id: str, actor: Any, command: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self,
+        request_id: str,
+        actor: Any,
+        command: dict[str, Any],
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         return {"requestId": request_id, "status": "committed", "receipt": {}, "result": {}}
 
     def receipt(self, request_id: str) -> dict[str, Any]:
@@ -377,6 +406,40 @@ class TcpCoreInProcessTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.harness.server.connection_count(), 1, "被拒绝的握手不得占用登记计数")
         self.assertEqual(len(self.harness.server._connections), 1, "被拒绝的握手连接必须从记录中移除")
+
+
+class TcpCoreConnectionSettlementTest(unittest.TestCase):
+    """断开结算必须等这条连接已受理的帧执行完，否则会把在途写入提前判失败。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_close_waits_for_accepted_frames_before_notifying_core(self) -> None:
+        harness = _ServerHarness(Path(self._tmp.name) / "data", settle_seconds=5.0)
+        try:
+            connection = harness.connect(
+                client={"kind": "test", "profileKey": "profile-a", "label": "宿主 A"}
+            )
+            connection_id = connection.ready.get("connectionId")
+            self.assertIsInstance(connection_id, str)
+            connection.send({"id": "slow", "method": "read", "kind": "system.status"})
+            self.assertTrue(harness.core.started.wait(5.0), "阻塞读取应当已被分发线程领取")
+            connection.close()
+            time.sleep(0.3)
+            self.assertEqual(
+                harness.core.closed_connections,
+                [],
+                "连接 socket 已关闭，但已受理的帧还没执行完，不能开始宽限结算",
+            )
+            harness.core.gate.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not harness.core.closed_connections:
+                time.sleep(0.02)
+            self.assertEqual(harness.core.closed_connections, [connection_id])
+        finally:
+            harness.core.gate.set()
+            harness.close()
 
 
 class TcpCoreQueueLockTest(unittest.TestCase):

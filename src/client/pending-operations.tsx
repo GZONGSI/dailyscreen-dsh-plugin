@@ -173,7 +173,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
   return (
     <div>
       <div style={styles.banner} role="status">
-        <span>有 {items.length} 个操作结果未确认：已提交而应答丢失时，可按原请求找回。</span>
+        <span>有 {items.length} 个操作需要核对：已提交而应答丢失时，可按原请求找回。</span>
         <button type="button" style={styles.button} onClick={() => setOpen((value) => !value)}>
           {open ? '收起' : '查看与核对'}
         </button>

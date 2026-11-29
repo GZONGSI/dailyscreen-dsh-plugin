@@ -294,3 +294,73 @@ test('维护入口拒绝非法的恢复请求', async () => {
     await waitFor(() => !existsSync(path.join(dataDir, 'worker.lock')), 20_000)
   }
 })
+
+test('待核对操作保留已提交入口，直到页面确认收到应答', async () => {
+  process.env.DAILYSCREEN_CORE_IDLE_SECONDS = '0.6'
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const { ctx, routes, disposers } = hostContext()
+  const { server, origin } = await listen(routes)
+  const headers = { 'content-type': 'application/json', cookie: testCookie }
+  try {
+    apply(ctx as never, { dataDir, python: workerPython() })
+    const requestId = 'pending-committed-1'
+    // 页面已提交但还没确认应答：模拟页面此时断开，只有请求本身到达 Host。
+    const executed = await fetch(`${origin}${API_PREFIX}/execute`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        requestId,
+        command: { name: 'observation.update', input: { sort: 'name_desc' } },
+      }),
+    })
+    assert.equal(executed.status, 200)
+    const executedBody = await executed.json() as { status: string }
+    assert.equal(executedBody.status, 'committed')
+
+    const listed = await fetch(`${origin}${API_PREFIX}/pending`, {
+      headers: { cookie: testCookie },
+    })
+    const items = (await listed.json() as { items: Array<Record<string, unknown>> }).items
+    const row = items.find((item) => item.requestId === requestId)
+    assert.ok(row, '已提交但未确认的操作必须仍出现在列表中')
+    assert.equal(row.status, 'committed')
+    assert.equal(row.known, true)
+
+    // 按原 requestId 重试只读回原回执，不重复推进业务事实。
+    const retry = await fetch(`${origin}${API_PREFIX}/pending/retry`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ requestId }),
+    })
+    assert.equal(retry.status, 200)
+    const retried = await retry.json() as { status: string }
+    assert.equal(retried.status, 'replayed')
+    const view = await fetch(`${origin}${API_PREFIX}/observation`, {
+      headers: { cookie: testCookie },
+    })
+    const viewBody = await view.json() as {
+      state: { sort: string }
+      navigationRevision: number
+    }
+    assert.equal(viewBody.state.sort, 'name_desc')
+    assert.equal(viewBody.navigationRevision, 1, '同 requestId 重试不得重复推进位置版本')
+
+    // 页面确认收到应答后才清理。
+    const ack = await fetch(`${origin}${API_PREFIX}/pending/ack`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ requestId }),
+    })
+    assert.equal(ack.status, 200)
+    const after = await fetch(`${origin}${API_PREFIX}/pending`, {
+      headers: { cookie: testCookie },
+    })
+    const remaining = (await after.json() as { items: Array<Record<string, unknown>> }).items
+    assert.equal(remaining.some((item) => item.requestId === requestId), false)
+  } finally {
+    for (const dispose of disposers.splice(0)) dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await waitFor(() => !existsSync(path.join(dataDir, 'worker.lock')), 20_000)
+  }
+})

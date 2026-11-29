@@ -259,6 +259,8 @@ class Core:
         )
         self._collab_stop = threading.Event()
         self._collab_maintenance: threading.Thread | None = None
+        # 上个进程的活动连接已没有 socket：先转入宽限结算，再按真实回执核对写入。
+        self.collaboration.reconcile_connections()
         # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
         # 无回执=未提交），已提交的领域事实不会被回滚。
         self.collaboration.reconcile_writes()

@@ -52,7 +52,13 @@ export interface HeldAgent {
 
 /** 一次原生挂起尝试的结果；失败时 reason 是可直接展示给用户的原因。 */
 export interface NativeHoldOutcome {
+  /** 当前是否仍处于原生占位（继续成功后为 false）。 */
   held: boolean
+  /**
+   * 这次意图是否已在原生侧落实（挂起成功或继续完成）。继续成功同样是
+   * `held:false`，不能只凭 `held` 判断；缺省时调用方按 `held` 兼容旧结果。
+   */
+  applied?: boolean
   reason?: string
 }
 
@@ -115,7 +121,7 @@ export class HoldController {
 
   /** 记录持久挂起意图（Core 已经写入后调用），并给 live agent 上原生控制。 */
   async hold(agent: HeldAgent): Promise<NativeHoldOutcome> {
-    if (this.#disposed) return { held: false, reason: '插件已停用，未执行原生挂起' }
+    if (this.#disposed) return { held: false, applied: false, reason: '插件已停用，未执行原生挂起' }
     const state = this.#state(agent.id)
     state.agent = agent
     return this.#apply(agent, state)
@@ -147,26 +153,31 @@ export class HoldController {
       try {
         // 同步设置唤醒后再结束当前占位，冷恢复的原消息才能被原生 driver 领取。
         if (agent.inbox && agent.send) wakePending(agent)
-        return { held: false }
+        return { held: false, applied: true }
       } catch (error) {
-        return { held: false, reason: messageOf(error) }
+        return { held: false, applied: false, reason: messageOf(error) }
       } finally {
         this.release(id)
       }
     }
-    const released = this.release(id)
+    this.release(id)
     if (!agent.inbox || !agent.send) {
-      return { held: false, ...(released ? {} : { reason: '没有需要释放的原生占位' }) }
+      // 没有原生队列可唤醒；本地占位已经结算，意图可以视为完成。
+      return { held: false, applied: true }
     }
-    if (agent.inbox.nextStep.length === 0 && agent.inbox.nextTurn.length === 0) return { held: false }
+    if (agent.inbox.nextStep.length === 0 && agent.inbox.nextTurn.length === 0) {
+      return { held: false, applied: true }
+    }
     try {
       await this.#waitIdle(agent)
-      if (this.#disposed) return { held: false, reason: '插件已停用，请重新启用后继续' }
-      if (this.isHeld(id)) return { held: true, reason: '会话已再次挂起' }
+      if (this.#disposed) {
+        return { held: false, applied: false, reason: '插件已停用，请重新启用后继续' }
+      }
+      if (this.isHeld(id)) return { held: true, applied: false, reason: '会话已再次挂起' }
       await agent.runMaintenance(async () => { wakePending(agent) })
-      return { held: false }
+      return { held: false, applied: true }
     } catch (error) {
-      return { held: false, reason: messageOf(error) }
+      return { held: false, applied: false, reason: messageOf(error) }
     }
   }
 
@@ -178,10 +189,12 @@ export class HoldController {
   /** agent 出现（或恢复）时：如果这个 session 有挂起意图，立刻尝试占位。 */
   async attach(agent: HeldAgent): Promise<NativeHoldOutcome> {
     const state = this.#states.get(agent.id)
-    if (state === undefined) return { held: false }
+    if (state === undefined) return { held: false, applied: false }
     state.agent = agent
-    if (state.active) return { held: true }
-    if (state.starting) return { held: false, reason: '正在等待原生会话空闲后挂起' }
+    if (state.active) return { held: true, applied: true }
+    if (state.starting) {
+      return { held: false, applied: false, reason: '正在等待原生会话空闲后挂起' }
+    }
     return this.#apply(agent, state)
   }
 
@@ -233,9 +246,11 @@ export class HoldController {
 
   /** 真正做原生挂起：停止在执行的动作 → 等 idle → 发起 maintenance 占位。 */
   async #apply(agent: HeldAgent, state: HoldState): Promise<NativeHoldOutcome> {
-    if (this.#disposed) return { held: false, reason: '插件已停用，未执行原生挂起' }
-    if (state.active) return { held: true }
-    if (state.starting) return { held: false, reason: '正在等待原生会话空闲后挂起' }
+    if (this.#disposed) return { held: false, applied: false, reason: '插件已停用，未执行原生挂起' }
+    if (state.active) return { held: true, applied: true }
+    if (state.starting) {
+      return { held: false, applied: false, reason: '正在等待原生会话空闲后挂起' }
+    }
     state.starting = true
     this.#clearRetry(state)
     try {
@@ -250,12 +265,12 @@ export class HoldController {
       // 竞态：等待 idle 期间用户点了「显式继续」→ state 已移除，或插件已停用。
       // 此时旧流程绝不能再去建立 maintenance（否则会话被永久占住）。
       if (!this.#isCurrent(agent.id, state)) {
-        return { held: false, reason: '挂起意图已解除，未建立原生占位' }
+        return { held: false, applied: false, reason: '挂起意图已解除，未建立原生占位' }
       }
       this.#start(agent, state)
       return state.active
-        ? { held: true }
-        : { held: false, reason: '当前执行尚未结束，稍后会自动重试挂起' }
+        ? { held: true, applied: true }
+        : { held: false, applied: false, reason: '当前执行尚未结束，稍后会自动重试挂起' }
     } finally {
       state.starting = false
     }

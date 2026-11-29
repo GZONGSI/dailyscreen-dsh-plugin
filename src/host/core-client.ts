@@ -811,6 +811,16 @@ export class CoreClient {
     } catch (error) {
       const code = error instanceof CoreConnectionError ? error.code : 'connect-failed'
       const message = messageOf(error)
+      if (code === CORE_ERRORS.connectionInUse) {
+        // 同一 Profile 已有活跃连接或旧连接仍在宽限期：不创建第二个身份，
+        // 由启动/重连循环稍后重试；旧连接带着 resumeToken 时应在上面直接接回。
+        this.#log(`同一 Profile 的协作连接仍在活跃或宽限期内：${message}`)
+        return {
+          kind: 'starting',
+          pid: record.pid,
+          detail: `同一 Profile 的协作连接仍活跃或在宽限期内：${message}`,
+        }
+      }
       if (code === CORE_ERRORS.coreClosing || code === CORE_ERRORS.coreDraining) {
         this.#noteClosing(record.instanceId)
         return { kind: 'closing', pid: record.pid, detail: `${message}（${code}）` }
@@ -1213,7 +1223,7 @@ export class CoreClient {
       const connection = await CoreConnection.open({
         endpoint: record,
         dataDir: this.#dataDir,
-        client: this.#identity(),
+        client: this.#identity(true),
         // 回环连接本身是瞬时的；2.5s 主要用于区分「端口在但不回应」。
         connectTimeoutMs: 2_500,
         requestTimeoutMs: this.#options.requestTimeoutMs,

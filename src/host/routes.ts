@@ -35,6 +35,7 @@ const RECEIPT_PATH = `${API_PREFIX}/receipt`
 const PENDING_PATH = `${API_PREFIX}/pending`
 const PENDING_RETRY_PATH = `${API_PREFIX}/pending/retry`
 const PENDING_DISMISS_PATH = `${API_PREFIX}/pending/dismiss`
+const PENDING_ACK_PATH = `${API_PREFIX}/pending/ack`
 const RETRY_PATH = `${API_PREFIX}/retry`
 const CORE_RECOVER_PATH = `${API_PREFIX}/core/recover`
 const STAGING_PATH = `${API_PREFIX}/staging`
@@ -283,7 +284,7 @@ async function dispatch(
     return
   }
 
-  if (path === PENDING_DISMISS_PATH) {
+  if (path === PENDING_ACK_PATH || path === PENDING_DISMISS_PATH) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     const body = await readJsonBody(req)
@@ -291,7 +292,8 @@ async function dispatch(
     if (typeof requestId !== 'string' || requestId.trim() === '') {
       throw new HttpError(400, 'invalid-request-id', '缺少 requestId：请从待核对列表选择一条操作')
     }
-    await runtime.dismissPending(requestId.trim())
+    if (path === PENDING_ACK_PATH) await runtime.ackPending(requestId.trim())
+    else await runtime.dismissPending(requestId.trim())
     writeJson(res, 200, { ok: true, requestId: requestId.trim() })
     return
   }

@@ -141,6 +141,8 @@ ERR_TOO_MANY_CONNECTIONS = "too-many-connections"
 ERR_HANDSHAKE_TIMEOUT = "handshake-timeout"
 ERR_DATA_DIR_BUSY = "data-dir-busy"
 ERR_STARTUP_CRASHED = "startup-crashed"
+#: 同一 Profile 仍有一条活跃或宽限期内的协作连接；宿主应稍后重试或带凭据接回。
+ERR_CONNECTION_IN_USE = "connection-in-use"
 
 # 协作错误码：值与 src/contracts/collaboration.ts 的 COLLABORATION_ERRORS 逐个一致。
 # Host 原样透出这些码，工具与工作台显示同一条可定位的原因。

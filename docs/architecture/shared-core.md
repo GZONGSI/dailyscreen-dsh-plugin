@@ -1,6 +1,6 @@
 # Web 与 Desktop 共用 DailyScreen Core
 
-**状态** 工单 01（双端共用 Core 与进程生命周期）已落地 · 2026-11-28；工单 02（跨端业务、任务恢复和原生协作）已实现候选包 `0.9.0-core.5` 并完成双 Web 宿主与单元验证，官方 Electron 窗口补验仍待；工单 03（运行版本切换与发布）待实施。
+**状态** 工单 01（双端共用 Core 与进程生命周期）已落地 · 2026-11-28；工单 02（跨端业务、任务恢复和原生协作）已实现候选包 `0.9.0-core.6` 并完成双 Web 宿主与单元验证，官方 Electron 窗口补验仍待；工单 03（运行版本切换与发布）待实施。
 
 交付、验收和工单依赖见[共用 Core 规格](../../.scratch/2026-11-28-dsh-dual-host/spec.md)，工单 01 的实测记录和未覆盖项见[工单 01](../../.scratch/2026-11-28-dsh-dual-host/issues/01-shared-core-lifecycle.md#完成记录2026-11-28含同日两轮复审修复)。已落地的常量：连接记录 `core-endpoint.json`、诊断 `core.log`/`core-startup.json`、失败预算 `core-failures.json`（只追加事件流）；空闲等待 60s（`DAILYSCREEN_CORE_IDLE_SECONDS`）、结算期限 30s（`DAILYSCREEN_CORE_SETTLE_SECONDS`）、重连宽限 15s、单连接/整体队列 32/128、连续 3 次快速启动失败后冷却 60s。
 

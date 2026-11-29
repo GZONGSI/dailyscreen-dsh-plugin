@@ -407,14 +407,14 @@ def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
 
 def delivery_by_token(conn: sqlite3.Connection, token: str) -> dict[str, Any] | None:
     row = _one(conn, f"SELECT {_DELIVERY_COLUMNS} FROM collab_deliveries WHERE token = ?", (token,))
-    return None if row is None else _delivery(row)
+    return None if row is None else _delivery(row, conn)
 
 
 def delivery_by_request(conn: sqlite3.Connection, request_id: str) -> dict[str, Any] | None:
     row = _one(
         conn, f"SELECT {_DELIVERY_COLUMNS} FROM collab_deliveries WHERE request_id = ?", (request_id,)
     )
-    return None if row is None else _delivery(row)
+    return None if row is None else _delivery(row, conn)
 
 
 def insert_delivery(
@@ -473,13 +473,14 @@ def deliveries_for_session(conn: sqlite3.Connection, session_id: str) -> list[di
         " ORDER BY created_at DESC, delivery_id DESC",
         (key,),
     ).fetchall()
-    return [_delivery(row) for row in rows]
+    return [_delivery(row, conn) for row in rows]
 
 
-def _delivery(row: sqlite3.Row) -> dict[str, Any]:
+def _delivery(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "deliveryId": row["delivery_id"],
-        "sessionId": row["session_id"],
+        # 宿主只认原生会话 ID；内部键只用于本模块与冲突定位。
+        "sessionId": native_session_id(conn, row["session_id"]),
         "sessionKey": row["session_id"],
         "scope": _loads(row["scope_json"]),
         "reference": _loads(row["reference_json"]),
@@ -508,12 +509,12 @@ def input_by_message(
         " WHERE session_id = ? AND native_message_id = ?",
         (key, native_message_id),
     )
-    return None if row is None else _input(row)
+    return None if row is None else _input(row, conn)
 
 
 def input_by_id(conn: sqlite3.Connection, input_id: str) -> dict[str, Any] | None:
     row = _one(conn, f"SELECT {_INPUT_COLUMNS} FROM collab_inputs WHERE input_id = ?", (input_id,))
-    return None if row is None else _input(row)
+    return None if row is None else _input(row, conn)
 
 
 def insert_input(
@@ -562,13 +563,13 @@ def inputs_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[s
         " ORDER BY created_at DESC, input_id DESC",
         (key,),
     ).fetchall()
-    return [_input(row) for row in rows]
+    return [_input(row, conn) for row in rows]
 
 
-def _input(row: sqlite3.Row) -> dict[str, Any]:
+def _input(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "inputId": row["input_id"],
-        "sessionId": row["session_id"],
+        "sessionId": native_session_id(conn, row["session_id"]),
         "sessionKey": row["session_id"],
         "nativeMessageId": row["native_message_id"],
         "deliveryId": row["delivery_id"],
@@ -585,7 +586,7 @@ def _input(row: sqlite3.Row) -> dict[str, Any]:
 
 def write_row(conn: sqlite3.Connection, request_id: str) -> dict[str, Any] | None:
     row = _one(conn, f"SELECT {_WRITE_COLUMNS} FROM collab_writes WHERE request_id = ?", (request_id,))
-    return None if row is None else _write(row)
+    return None if row is None else _write(row, conn)
 
 
 def insert_write(
@@ -650,7 +651,7 @@ def writes_for_session(conn: sqlite3.Connection, session_id: str) -> list[dict[s
         " ORDER BY started_at DESC, request_id DESC",
         (key,),
     ).fetchall()
-    return [_write(row) for row in rows]
+    return [_write(row, conn) for row in rows]
 
 
 def inflight_writes(conn: sqlite3.Connection, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -669,7 +670,7 @@ def inflight_writes(conn: sqlite3.Connection, session_id: str | None = None) -> 
             " ORDER BY started_at ASC, request_id ASC",
             (key,),
         ).fetchall()
-    return [_write(row) for row in rows]
+    return [_write(row, conn) for row in rows]
 
 
 def inflight_for_object(
@@ -695,10 +696,10 @@ def write_view(write: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in write.items() if key != "objects"}
 
 
-def _write(row: sqlite3.Row) -> dict[str, Any]:
+def _write(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "requestId": row["request_id"],
-        "sessionId": row["session_id"],
+        "sessionId": native_session_id(conn, row["session_id"]),
         "sessionKey": row["session_id"],
         "inputId": row["input_id"],
         "toolCallId": row["tool_call_id"],
@@ -719,7 +720,7 @@ def conflict_row(conn: sqlite3.Connection, conflict_id: str) -> dict[str, Any] |
     row = _one(
         conn, f"SELECT {_CONFLICT_COLUMNS} FROM collab_conflicts WHERE conflict_id = ?", (conflict_id,)
     )
-    return None if row is None else _conflict(row)
+    return None if row is None else _conflict(row, conn)
 
 
 def insert_conflict(
@@ -820,12 +821,15 @@ def conflicts(
         query += " WHERE state = ?"
         params.append(state)
     query += " ORDER BY created_at DESC, conflict_id DESC"
-    rows = [_conflict(row) for row in conn.execute(query, params).fetchall()]
+    rows = [_conflict(row, conn) for row in conn.execute(query, params).fetchall()]
     if session_id is not None:
+        key = _resolve(conn, session_id)
+        if key is None:
+            return []
         rows = [
             conflict
             for conflict in rows
-            if any(write["sessionId"] == session_id for write in conflict["agentWrites"])
+            if any(_conflict_write_key(write) == key for write in conflict["agentWrites"])
         ]
     return rows[:limit]
 
@@ -865,17 +869,33 @@ def conflict_for_human_request(
 def active_conflicts_for_session(
     conn: sqlite3.Connection, session_id: str, limit: int = 500
 ) -> list[dict[str, Any]]:
-    """与某会话有关且仍待裁决的冲突；写入引用在 JSON 里，按完整列表判断。"""
+    """与某会话有关且仍待裁决的冲突；写入引用在 JSON 里，按完整列表判断。
+
+    调用方传的是内部会话键（会话投影/冲突行里的身份），不能再次按当前 Profile
+    解析：同名原生 ID 的另一端会话会被解析到本端自己的记录上。
+    """
+    key = session_id if session_row_raw(conn, session_id) is not None else _resolve(conn, session_id)
+    if key is None:
+        return []
     return [
         conflict
         for conflict in conflicts(conn, limit=limit)
         if conflict["state"] in ("pending", "awaiting-agent")
-        and any(write["sessionId"] == session_id for write in conflict["agentWrites"])
+        and any(_conflict_write_key(write) == key for write in conflict["agentWrites"])
     ]
 
 
 def pending_conflicts_for_session(conn: sqlite3.Connection, session_id: str) -> int:
     return len(active_conflicts_for_session(conn, session_id))
+
+
+def _conflict_write_key(write: dict[str, Any]) -> str:
+    """冲突里保存的会话内部键。
+
+    schema 27 之前的旧行没有 `sessionKey`，其 `sessionId` 就是内部键；新行
+    `sessionId` 是宿主可见的原生 ID，`sessionKey` 才是内部键。
+    """
+    return str(write.get("sessionKey") or write.get("sessionId") or "")
 
 
 def conflict_view(conflict: dict[str, Any]) -> dict[str, Any]:
@@ -887,15 +907,17 @@ def conflict_view(conflict: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _conflict(row: sqlite3.Row) -> dict[str, Any]:
+def _conflict(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
     # 旧行（schema 13 之前）没有完整对象/写入列表：回退到主对象与主写入字段。
     objects = _loads(row["objects_json"]) or [
         {"kind": row["object_kind"], "id": row["object_id"]}
     ]
+    agent_session_key = row["agent_session_id"]
     agent_writes = _loads(row["agent_writes_json"]) or [
         {
             "requestId": row["agent_write_request_id"],
             "sessionId": row["agent_session_id"],
+            "sessionKey": row["agent_session_id"],
             "inputId": row["agent_input_id"],
             "toolCallId": row["agent_tool_call_id"],
         }
@@ -904,7 +926,8 @@ def _conflict(row: sqlite3.Row) -> dict[str, Any]:
         "conflictId": row["conflict_id"],
         "objectKind": row["object_kind"],
         "objectId": row["object_id"],
-        "agentSessionId": row["agent_session_id"],
+        # 宿主可见的原生 ID；内部键只留在 agentWrites 的 sessionKey 中。
+        "agentSessionId": native_session_id(conn, agent_session_key),
         "agentWriteRequestId": row["agent_write_request_id"],
         "agentInputId": row["agent_input_id"],
         "agentToolCallId": row["agent_tool_call_id"],
@@ -1090,7 +1113,7 @@ def _bindings(
         bindings.append(
             {
                 "contextRef": ref_id,
-                "sessionId": row["session_id"],
+                "sessionId": native_session_id(conn, row["session_id"]),
                 "sessionKey": row["session_id"],
                 "nativeMessageId": row["native_message_id"],
                 "reference": reference,
@@ -1113,6 +1136,51 @@ def connection_row(conn: sqlite3.Connection, connection_id: str) -> sqlite3.Row 
     )
 
 
+def connection_for_profile(conn: sqlite3.Connection, profile_key: str) -> sqlite3.Row | None:
+    """该 Profile 尚未结算的协作连接；同一 Profile 同时最多一条。"""
+    return _one(
+        conn,
+        "SELECT connection_id, profile_key, host_label, token, state, opened_at,"
+        " last_seen_at, disconnected_at, settled_at, resume_count"
+        " FROM collab_connections WHERE profile_key = ? AND state <> 'settled'"
+        " ORDER BY opened_at DESC LIMIT 1",
+        (profile_key,),
+    )
+
+
+def rotate_connection_token(
+    conn: sqlite3.Connection,
+    connection_id: str,
+    *,
+    token: str,
+    at: str,
+    host_label: str | None,
+) -> sqlite3.Row:
+    """接续同一连接身份时换发新凭据；旧 socket 随新握手失效。"""
+    conn.execute(
+        "UPDATE collab_connections SET token = ?, host_label = ?, state = 'active',"
+        " disconnected_at = NULL, last_seen_at = ? WHERE connection_id = ?",
+        (token, host_label, at, connection_id),
+    )
+    row = connection_row(conn, connection_id)
+    assert row is not None
+    return row
+
+
+def disconnect_active_connections(conn: sqlite3.Connection, at: str) -> int:
+    """Core 启动核对：上个进程留下的活动连接已没有 socket，统一进入宽限结算。
+
+    不立刻按回执结算：宿主可能在这段时间里用原 resumeToken 接回同一身份；
+    宽限到期后仍由 `settle_expired` 按真实回执结算。
+    """
+    cursor = conn.execute(
+        "UPDATE collab_connections SET state = 'disconnected', disconnected_at = ?"
+        " WHERE state = 'active'",
+        (at,),
+    )
+    return int(cursor.rowcount or 0)
+
+
 def resume_connection(
     conn: sqlite3.Connection, connection_id: str, token: str, profile_key: str | None, at: str
 ) -> sqlite3.Row | None:
@@ -1126,8 +1194,9 @@ def resume_connection(
         return None
     conn.execute(
         "UPDATE collab_connections SET state = 'active', disconnected_at = NULL,"
-        " last_seen_at = ?, resume_count = resume_count + 1 WHERE connection_id = ?",
-        (at, connection_id),
+        " last_seen_at = ?, resume_count = resume_count + 1,"
+        " profile_key = COALESCE(profile_key, ?) WHERE connection_id = ?",
+        (at, profile_key, connection_id),
     )
     return connection_row(conn, connection_id)
 
