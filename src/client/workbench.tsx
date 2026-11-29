@@ -1043,15 +1043,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     {maintenance.sourceVersion === undefined ? '' : ` · 原版本 ${maintenance.sourceVersion}`}
                     {maintenance.targetVersion === undefined ? '' : ` · 目标 ${maintenance.targetVersion}`}
                   </span>
-                  {maintenance.owner === undefined ? null : (
-                    <>
-                      <span style={note}>维护发起端</span>
-                      <span style={mono}>
-                        {maintenance.owner.label ?? maintenance.owner.profileKey ?? maintenance.owner.hostKey ?? '未知宿主'}
-                        {maintenance.ownerOnline === undefined ? '' : maintenance.ownerOnline ? '（在线）' : '（已断开）'}
-                      </span>
-                    </>
-                  )}
                   {maintenance.backupDir === null ? null : (
                     <>
                       <span style={note}>切换备份</span>

@@ -7,8 +7,8 @@
 | 项 | 值 |
 | --- | --- |
 | 候选包 | `dailyscreen-plugin-0.9.0-core.9.tgz` |
-| 文件数 / 大小 | 100 文件 / 1,620,611 B |
-| SHA-256 | `F25DA9D74D0C01BEFF71FA01D3B9D2773C88AB38DD1625EF1E4070D4DCC2B98B` |
+| 文件数 / 大小 | 100 文件 / 1,621,014 B |
+| SHA-256 | `460927C762FDDB33D7F537F3B7AEDAD709104D3A3A48BFB3972F79FFC0B8FD9E` |
 | 宿主 | DSH `0.2.2-rc.5`（`host-lock.json`；官方 Web CLI 与 Electron 内置宿主） |
 | 自动化 Python | `.local/dev-rework/venv` 的 CPython 3.14.6，SQLite 3.50.4 |
 | 两端 Profile 解释器（本轮未改） | `~/.dsh/dailyscreen/venv-python-3.15.2`，CPython 3.15.2，SQLite 3.53.4 |
@@ -24,7 +24,7 @@
 - **恢复不再先删当前库**：临时副本 + 摘要核对 + 原子替换/回滚；恢复阶段持久化，复制或替换中断后可续跑；新增写入判据改为数据库快照摘要，非回执写入和不可读库都会阻止自动覆盖。
 - **首次迁移与不可变发布**：空库首次迁移中断后不索要备份并继续；同名版本发布在运行记录锁内重新核对，已发布目录不会被后完成候选替换。
 - **协议在线清单**：维护状态返回宿主声明的完整协议集合，避免把 `[1, 2]` 误报成 `[2]` 而拒绝仅支持协议 1 的候选。
-- **验收改为真实入口**：`migration:verify` 通过官方插件管理器更新第二端，走插件自身的候选准备入口，并新增全部原件/行情缓存摘要、旧包 schema 拒绝、卸载首启动端包后另一端继续业务等场景。
+- **验收改为真实入口**：`migration:verify` 通过官方插件管理器更新一端，走插件自身的候选准备入口，并新增全部原件/行情缓存摘要、旧包 schema 拒绝、卸载首启动端包后另一端继续业务等场景。
 
 ## 引用的前序结果
 
@@ -37,11 +37,11 @@
 ### 真实隔离 Web 双端（`pnpm run core:verify`）
 
 - 插件：`dailyscreen-plugin@0.9.0-core.9`；宿主 `0.2.2-rc.5` Web CLI。
-- 数据目录：`.local/dev-rework/data-core-lifecycle-2026-11-29T10-27-17-713Z`（独立目录 `…-b`）。
-- 结果：**130 项断言通过**，13 个场景全部通过；证据 `.local/acceptance/01-core-lifecycle/2026-11-29T10-27-17-713Z/`（`summary.md`、`evidence.json`）。
-- Core 实例：初始 `pid 24424 / core-fa0f1ad47e94a9cd`；崩溃后 `pid 6556 / core-ddc875ecbf70eb6c`；结束后无残留进程。
-- 恢复耗时：Core 崩溃 → 双端接到同一继任实例 **506 ms**。
-- 跨端请求：`core-verify-a-552d6e03`（A 写入、B 读回）与 `core-verify-b-552d6e03`（B 写入、A 读回）。
+- 数据目录：`.local/dev-rework/data-core-lifecycle-2026-11-29T11-16-13-765Z`（独立目录 `…-b`）。
+- 结果：**130 项断言通过**，13 个场景全部通过；证据 `.local/acceptance/01-core-lifecycle/2026-11-29T11-16-13-765Z/`（`summary.md`、`evidence.json`）。
+- Core 实例：初始 `pid 36908 / core-7125d1ba3f22c3c0`；崩溃后 `pid 29884 / core-1dffe16c8fe7159b`；结束后无残留进程。
+- 恢复耗时：Core 崩溃 → 双端接到同一继任实例 **733 ms**。
+- 跨端请求：`core-verify-a-e21c9e6d`（A 写入、B 读回）与 `core-verify-b-e21c9e6d`（B 写入、A 读回）。
 
 ### 进程级维护切换（`tests/maintenance-switch.test.ts`）
 
@@ -55,18 +55,19 @@
 
 ### 旧包迁移与真实宿主维护切换（`pnpm run migration:verify`）
 
-用日用旧包 `0.8.0-native.28`（只读复制安装目录）和日用数据目录的一致 SQLite 副本（schema 25，720 条回执、7 个导入批次、121 次监控运行、18 个协作会话、7 个导入原件、2 个行情缓存文件），在隔离 Home/Profile 的真实 Web 宿主中完成（**12 项场景全部通过**）：
+用日用旧包 `0.8.0-native.28`（只读复制安装目录）和日用数据目录的一致 SQLite 副本（schema 25，720 条回执、7 个导入批次、121 次监控运行、18 个协作会话、7 个导入原件、2 个行情缓存文件），在隔离 Home/Profile 的真实 Web 宿主中完成（**14 项场景全部通过**）：
 
 - 旧受管 worker 持锁：新端 `runtime.legacyLock=true`；显式重试后得到可操作的 `core-locked` 原因。停用旧端后旧 worker 退出，锁按规定释放。
 - 候选接入原目录：迁移前备份为 schema 25、721 条回执（旧端在副本里新增 1 条 smoke.echo）；迁移后 schema 28，回执/批次/监控运行/协作会话与全部 7 个导入原件、2 个行情缓存文件的摘要保持一致。按旧库原 `requestId`（`collaboration.reference.fix`）读回回执 HTTP 200。
 - 旧包自己的 Python 代码打开当前 schema：以 `storage-unavailable` 明确拒绝，退出码 1，数据库摘要不变。
-- 两端连到同一 Core `core-767132870a077fcc / pid 25752`。
-- 第二端通过官方插件管理器更新到 `0.9.0-core.9-b`，插件准备入口在 `<数据目录>/versions/0.9.0-core.9-b/` 发布完整目录，摘要 `0eed2b0260f47330a6c60428d23087f3c138ab7b3fcbce4ab87c44a0c5429a57`。
-- 真实宿主维护切换到 `0.9.0-core.9-b`：**827 ms** 完成，`maintenance.phase=resumed`、备份可用；另一兼容端重连到目标版本并仍按原 `requestId` 读回回执。
+- 真实宿主 Core 冻结后由发起端中止：**19 ms** 恢复业务，阶段 `rolled-back`。
+- 两端连到同一 Core `core-cea0dafef14f1c84 / pid 41008`。
+- 一端通过官方插件管理器更新到 `0.9.0-core.9-b`，插件准备入口在 `<数据目录>/versions/0.9.0-core.9-b/` 发布完整目录，摘要 `0eed2b0260f47330a6c60428d23087f3c138ab7b3fcbce4ab87c44a0c5429a57`。
+- 真实宿主维护切换到 `0.9.0-core.9-b`：**960 ms** 完成，`maintenance.phase=resumed`、备份可用；自检阶段已捕获，7 个导入原件与 2 个行情缓存的摘要保持不变；另一兼容端重连到目标版本并仍按原 `requestId` 读回回执。
 - 卸载首启动端插件包后，另一端仍使用原 Core 和版本目录继续提交。
-- 迁移就绪（含候选启动与迁移）**7,249 ms**；验收结束两端退出后 Core 按空闲规则收尾。
+- 迁移就绪（含候选启动与迁移）**8,896 ms**；验收结束两端退出后 Core 按空闲规则收尾。
 
-证据：`.local/acceptance/03-upgrade-and-recover/2026-11-29T10-28-45-658Z/`（`evidence.json`、`summary.md`）。脚本只读日用旧包与 `~/.dsh/dailyscreen`，所有写入在 `.local/dev-migration-03/`。
+证据：`.local/acceptance/03-upgrade-and-recover/2026-11-29T11-06-22-002Z/`（`evidence.json`、`summary.md`）。脚本只读日用旧包与 `~/.dsh/dailyscreen`，所有写入在 `.local/dev-migration-03/`。
 
 ### 中断与恢复（`python/tests/test_maintenance.py`、`python/tests/test_upgrade_recovery.py`、`tests/runtime-record.test.ts`）
 
@@ -89,14 +90,14 @@
 | `pnpm run build` | 通过（`dist/index.js`、`dist/client.js`，`0.9.0-core.9`） |
 | `pnpm run pack:plugin` | 通过（100 文件，包内容核对通过） |
 | Node 全量 | **351 项通过**（新增跨语言锁、并发同名候选、坏目标回退、旧来源回退） |
-| Python 全量 | **561 项通过**（新增首次迁移续跑、恢复阶段续跑、快照判据、冻结握手不写库、维护归属/自动恢复、冻结快速回包、后台消费者恢复） |
+| Python 全量 | **565 项通过**（新增首次迁移续跑、恢复阶段续跑、快照判据、冻结握手不写库、维护归属/自动恢复、冻结快速回包、后台消费者恢复） |
 | `pnpm run core:verify` | **130 项断言通过** |
-| `pnpm run migration:verify` | **12 项场景通过** |
+| `pnpm run migration:verify` | **14 项场景通过** |
 
 ## 产物与清理
 
 - 候选包：`.local/pkgs/dailyscreen-plugin-0.9.0-core.9.tgz`（当前版本，按规则保留）。
-- 证据：`.local/acceptance/01-core-lifecycle/2026-11-29T10-27-17-713Z/`（共享 Core 回归）与 `.local/acceptance/03-upgrade-and-recover/2026-11-29T10-28-45-658Z/`（旧包迁移、真实更新、卸载与维护切换）。
+- 证据：`.local/acceptance/01-core-lifecycle/2026-11-29T11-16-13-765Z/`（共享 Core 回归）与 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-06-22-002Z/`（旧包迁移、真实更新、卸载与维护切换）。
 - 本轮一次性调试脚本从 `.local/tmp/` 移除；`core:verify`、`migration:verify` 的隔离 Home、Profile、浏览器资料目录与测试数据目录由脚本收尾。
 - 临时 Profile 配置未改动，无需复原；如需回退，使用 `.local/pkgs` 中的 `0.9.0-core.8` 包并按[候选包回退](../../docs/testing-and-recovery.md#候选包回退与恢复验收)取匹配数据副本。
 

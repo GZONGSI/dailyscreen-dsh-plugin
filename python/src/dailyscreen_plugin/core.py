@@ -382,7 +382,7 @@ class Core:
         self.monitoring.pause_auto()
         self.market.pause_auto()
         try:
-            monitoring_stopped = self.monitoring.close()
+            monitoring_stopped = self.monitoring.close(preserve_queue=True)
         except Exception:
             monitoring_stopped = False
         try:

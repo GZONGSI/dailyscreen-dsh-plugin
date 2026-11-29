@@ -136,6 +136,7 @@ class MonitoringService:
         self._queue_lock = threading.Lock()
         self._queue: list[dict[str, Any]] = []
         self._pending: dict[str, dict[str, Any]] = {}
+        self._preserve_queue = False
         self._recovery_done = False
         if not defer_recovery:
             self.recover_startup()
@@ -174,22 +175,23 @@ class MonitoringService:
         """收尾前停止自动检查到期/待补周期；已受理的手工轮次仍按原路径结算。"""
         self._auto_check = False
 
-    def close(self) -> bool:
-        """停止后台线程：先结算未开始的受理，正在进行的一轮在规则/日期之间收尾。
+    def close(self, *, preserve_queue: bool = False) -> bool:
+        """停止后台线程：默认把未开始的受理结算为失败。
 
-        只把仍在队列里的受理按失败结算；已被后台线程取走的轮次继续走自己的
-        结算路径（可能写入已执行的部分），不会被这里误标为未执行。
-
-        返回 True 表示后台线程已不再存活（没启动过也算）；False 表示它在 join
-        期限内仍在写库，此时调用方必须保留 SQLite 数据目录锁。
+        `preserve_queue=True` 用于维护冻结：已受理但尚未开始的手工轮次留在队列里，
+        由 `resume()` 继续消费；真正关闭 Core 时才放弃它们。
         """
         self._stop.set()
         self._wake.set()
+        self._preserve_queue = preserve_queue
+        abandoned: list[str] = []
         with self._queue_lock:
-            abandoned = [job["run_id"] for job in self._queue]
-            self._queue.clear()
-            self._pending.clear()
-        self._abandon_queued(abandoned)
+            if not preserve_queue:
+                abandoned = [job["run_id"] for job in self._queue]
+                self._queue.clear()
+                self._pending.clear()
+        if not preserve_queue:
+            self._abandon_queued(abandoned)
         thread = self._thread
         if thread is not None and thread.is_alive():
             # 单条规则的计算不可中断；这里只等它在规则/日期之间看到停止标志后收尾。
@@ -208,6 +210,7 @@ class MonitoringService:
         thread = self._thread
         if thread is not None and thread.is_alive():
             return False
+        self._preserve_queue = False
         self._stop.clear()
         self._auto_check = self._auto_check_default
         self._thread = None
@@ -254,9 +257,10 @@ class MonitoringService:
                 self._wake.wait(self._check_interval)
                 self._wake.clear()
         finally:
-            with self._queue_lock:
-                self._queue.clear()
-                self._pending.clear()
+            if not self._preserve_queue:
+                with self._queue_lock:
+                    self._queue.clear()
+                    self._pending.clear()
             conn.close()
 
     def _drain_queue(self, conn: sqlite3.Connection) -> None:

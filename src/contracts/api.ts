@@ -138,14 +138,6 @@ export interface MaintenanceView {
   targetVersion?: string
   backupDir: string | null
   backupAvailable: boolean
-  /** 发起本次切换的宿主；另一端的 abort/交班会被拒绝。 */
-  owner?: {
-    label?: string
-    hostKey?: string
-    profileKey?: string
-    instanceId?: string
-  }
-  ownerOnline?: boolean
   resumeBoundary?: {
     at: string
     version: string

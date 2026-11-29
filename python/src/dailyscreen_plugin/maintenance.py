@@ -38,6 +38,8 @@ RESTORE_FIELD = "restore"
 #: 数据库文件旁的临时/旧文件后缀；恢复成功后清理，失败时用于回滚。
 RESTORE_STAGES = ("prepared", "renamed", "installed")
 
+MISSING_MANIFEST_MESSAGE = "备份目录缺少可读的备份记录"
+
 
 class MaintenanceError(RuntimeError):
     """维护动作失败；`code` 直接进入启动失败记录与面板。"""
@@ -85,8 +87,13 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _readonly_uri(db_path: Path) -> str:
+    """SQLite 只读 URI；用 as_uri 转义目录里的空格、`#`、`%` 等字符。"""
+    return f"{Path(db_path).expanduser().resolve().as_uri()}?mode=ro"
+
+
 def _receipts(db_path: Path) -> int:
-    connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    connection = sqlite3.connect(_readonly_uri(db_path), uri=True)
     try:
         row = connection.execute("SELECT COUNT(*) FROM receipts").fetchone()
     finally:
@@ -104,7 +111,7 @@ def receipt_count(db_path: Path) -> int:
 
 def schema_version(db_path: Path) -> int | None:
     try:
-        connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        connection = sqlite3.connect(_readonly_uri(db_path), uri=True)
         try:
             row = connection.execute("SELECT version FROM schema_meta").fetchone()
         finally:
@@ -153,7 +160,7 @@ def create_backup(data_dir: Path, db_path: Path, *, label: str = "switch") -> di
     backup_dir.mkdir(parents=True, exist_ok=False)
     copied_db = backup_dir / DB_FILENAME
     try:
-        source = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        source = sqlite3.connect(_readonly_uri(db_path), uri=True)
         try:
             destination = sqlite3.connect(str(copied_db))
             try:
@@ -209,7 +216,7 @@ def snapshot_digest(db_path: Path) -> str | None:
     handle, temporary = tempfile.mkstemp(prefix="dailyscreen-verify-", suffix=".sqlite3", dir=str(db_path.parent))
     os.close(handle)
     try:
-        source = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        source = sqlite3.connect(_readonly_uri(db_path), uri=True)
         try:
             destination = sqlite3.connect(temporary)
             try:
@@ -325,7 +332,7 @@ def _rollback_restore(db_path: Path, previous: dict[str, str], temp: Path) -> No
     except OSError:
         # 回滚本身失败时保留剩余文件与恢复标记，下一次启动继续处理。
         raise
-    if str(temp) not in ("", "."):
+    if temp != Path(""):
         temp.unlink(missing_ok=True)
 
 
@@ -354,13 +361,31 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
                         protocol.ERR_MAINTENANCE_FAILED,
                         f"备份记录不可读，且无法把当前数据库放回：{error}",
                     ) from error
-            raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少可读的备份记录")
-        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少可读的备份记录")
+            raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, MISSING_MANIFEST_MESSAGE)
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, MISSING_MANIFEST_MESSAGE)
     source_db = backup_dir / DB_FILENAME
     if not source_db.is_file():
+        if existing is not None and existing.get("stage") == "renamed":
+            try:
+                _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
+                _set_restore_state(data_dir, None)
+            except OSError as error:
+                raise MaintenanceError(
+                    protocol.ERR_MAINTENANCE_FAILED,
+                    f"备份数据库缺失，且无法把当前数据库放回：{error}",
+                ) from error
         raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少数据库副本")
     expected_digest = manifest.get("dbSha256")
     if not isinstance(expected_digest, str) or expected_digest != _sha256(source_db):
+        if existing is not None and existing.get("stage") == "renamed":
+            try:
+                _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
+                _set_restore_state(data_dir, None)
+            except OSError as error:
+                raise MaintenanceError(
+                    protocol.ERR_MAINTENANCE_FAILED,
+                    f"备份数据库摘要不一致，且无法把当前数据库放回：{error}",
+                ) from error
         raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份数据库的摘要与备份记录不一致")
 
     if existing is not None and existing.get("backupDir") not in (None, str(backup_dir)):
@@ -378,8 +403,12 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
     if stage == "installed":
         current = snapshot_digest(db_path)
         if current != expected_digest:
-            # 标记为已安装但数据库与备份不一致（被外部恢复/删除）：从同一份备份重做。
-            stage = None
+            # 已经替换过的数据库又被外部改动/删除：不能把它当成“复制未完成”再覆盖，
+            # 否则会把保留的原始库文件也冲掉。保留现场与恢复标记，让调用方报告。
+            raise MaintenanceError(
+                protocol.ERR_MAINTENANCE_FAILED,
+                "已恢复的数据库与备份摘要不一致；保留当前库与恢复现场，请人工确认后再处理",
+            )
 
     # 阶段一：准备一份经过摘要核对的本目录临时副本；复制失败不动当前库。
     if stage not in ("renamed", "installed"):
@@ -508,7 +537,7 @@ def self_check(data_dir: Path, version_dir: Path, *, expected_schema: int) -> di
     receipts = 0
     if db_path.is_file():
         try:
-            connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+            connection = sqlite3.connect(_readonly_uri(db_path), uri=True)
             try:
                 row = connection.execute("PRAGMA integrity_check").fetchone()
                 integrity = str(row[0]) if row is not None else "missing"

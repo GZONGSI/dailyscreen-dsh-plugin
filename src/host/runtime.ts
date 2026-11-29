@@ -110,21 +110,6 @@ function maintenanceViewOf(state: MaintenanceState | null): MaintenanceView | nu
   if (typeof state.reason === 'string') view.reason = state.reason
   if (typeof state.source?.version === 'string') view.sourceVersion = state.source.version
   if (typeof state.target?.version === 'string') view.targetVersion = state.target.version
-  const owner = (state as MaintenanceState & {
-    owner?: { label?: unknown; hostKey?: unknown; profileKey?: unknown; instanceId?: unknown }
-    ownerOnline?: unknown
-  }).owner
-  if (isRecord(owner)) {
-    const mapped: NonNullable<MaintenanceView['owner']> = {}
-    if (typeof owner.label === 'string') mapped.label = owner.label
-    if (typeof owner.hostKey === 'string') mapped.hostKey = owner.hostKey
-    if (typeof owner.profileKey === 'string') mapped.profileKey = owner.profileKey
-    if (typeof owner.instanceId === 'string') mapped.instanceId = owner.instanceId
-    view.owner = mapped
-  }
-  if (typeof (state as MaintenanceState & { ownerOnline?: unknown }).ownerOnline === 'boolean') {
-    view.ownerOnline = (state as MaintenanceState & { ownerOnline: boolean }).ownerOnline
-  }
   if (state.resumeBoundary !== undefined && state.resumeBoundary !== null) {
     view.resumeBoundary = {
       at: state.resumeBoundary.at,
@@ -560,6 +545,17 @@ export class PluginRuntime {
         `冻结请求未完成，已尝试取消本次切换：${messageOf(error)}`,
       )
     }
+    const owner = isRecord(frozen.owner) ? frozen.owner : null
+    if (
+      owner !== null &&
+      (owner.hostKey !== this.identity.hostKey || owner.profileKey !== this.identity.profileKey)
+    ) {
+      const label = typeof owner.label === 'string' && owner.label !== '' ? owner.label : '另一端'
+      throw new CoreClientError(
+        'maintenance-busy',
+        `维护冻结由 ${label} 发起；请由发起端继续，或等它断开后再试`,
+      )
+    }
     const writersStopped =
       frozen.monitoringStopped === true &&
       frozen.marketStopped === true &&
@@ -635,11 +631,23 @@ export class PluginRuntime {
     const pid = client.runtime.pid
     try {
       const result = await client.maintenance('abort')
-      if (result.restartRequired !== true) return
+      if (result.restartRequired !== true) {
+        // 冻结期间的握手没有登记 Profile 身份；Core 恢复后会关闭这条连接。
+        // 主动重连一次，让后续协作与业务继续使用带身份的连接。
+        await client.retry({ readyTimeoutMs: 120_000 }).catch((error: unknown) => {
+          this.#log(`取消维护后重连失败：${messageOf(error)}`)
+        })
+        return
+      }
       await client.stop().catch(() => undefined)
       if (typeof pid === 'number') await waitForPidGone(pid, 60_000)
       await client.retry({ readyTimeoutMs: 120_000 })
     } catch (error) {
+      if (errorCode(error) === 'maintenance-busy') {
+        // 另一个在线发起端仍在维护：不能为了“取消”而重启/打断它的冻结。
+        this.#log(`维护由另一端持有，未执行重启：${messageOf(error)}`)
+        return
+      }
       this.#log(`取消维护切换失败：${messageOf(error)}；尝试重启原版本`)
       await client.retry({ readyTimeoutMs: 120_000 }).catch((retryError: unknown) => {
         this.#log(`取消维护后重启原版本失败：${messageOf(retryError)}`)

@@ -205,6 +205,23 @@ class RestoreBackupAtomicityTest(unittest.TestCase):
         self.backup = maintenance.create_backup(self.data_dir, self.db, label="test")
         self.backup_dir = Path(self.backup["backupDir"])
 
+    def test_readonly_uri_escapes_special_directory_names(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ds # ") as tmp:
+            data_dir = Path(tmp) / "data #1"
+            data_dir.mkdir()
+            db = data_dir / DB_FILENAME
+            with closing(sqlite3.connect(str(db))) as connection:
+                connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+                connection.execute("INSERT INTO schema_meta (version) VALUES (?)", (SCHEMA_VERSION,))
+                connection.execute("CREATE TABLE receipts (request_id TEXT PRIMARY KEY)")
+                connection.execute("INSERT INTO receipts (request_id) VALUES ('special')")
+                connection.commit()
+            backup = maintenance.create_backup(data_dir, db, label="special")
+            ok, why = maintenance.verify_no_new_writes(backup, db)
+            self.assertTrue(ok, why)
+            self.assertEqual(maintenance.receipt_count(db), 1)
+            self.assertEqual(maintenance.schema_version(db), SCHEMA_VERSION)
+
     def test_verify_uses_database_snapshot_not_receipt_count(self) -> None:
         ok, _ = maintenance.verify_no_new_writes(self.backup, self.db)
         self.assertTrue(ok)
@@ -220,6 +237,69 @@ class RestoreBackupAtomicityTest(unittest.TestCase):
         ok, why = maintenance.verify_no_new_writes(self.backup, self.db)
         self.assertFalse(ok, why)
         self.assertIn("无法读取", why)
+
+    def test_installed_mismatch_preserves_current_and_previous_files(self) -> None:
+        token = "installed-mismatch"
+        previous = {
+            "db": str(self.db.with_name(f"{self.db.name}.pre-restore-{token}")),
+            "-wal": str(self.db.with_name(f"{self.db.name}-wal.pre-restore-{token}")),
+            "-shm": str(self.db.with_name(f"{self.db.name}-shm.pre-restore-{token}")),
+        }
+        maintenance.shutil.copy2(self.db, previous["db"])
+        with closing(sqlite3.connect(str(self.db))) as connection:
+            connection.execute("INSERT INTO receipts (request_id) VALUES ('external-write')")
+            connection.commit()
+        before = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        _write_maintenance(self.data_dir, {
+            "phase": "failed",
+            "reason": "switch",
+            "backupDir": str(self.backup_dir),
+            "backup": {key: self.backup[key] for key in ("at", "dbBytes", "dbSha256", "schemaVersion", "receipts", "originals")},
+            "restore": {
+                "backupDir": str(self.backup_dir),
+                "stage": "installed",
+                "token": token,
+                "temp": str(self.db.with_name(f"{self.db.name}.restore-{token}.tmp")),
+                "previous": previous,
+                "at": maintenance._utc_now(),
+            },
+        })
+        with self.assertRaises(maintenance.MaintenanceError) as caught:
+            maintenance.restore_backup(self.data_dir, self.backup_dir, self.db)
+        self.assertIn("已恢复的数据库", str(caught.exception))
+        self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
+        self.assertTrue(Path(previous["db"]).is_file(), "原始库保留文件不能被后续恢复覆盖")
+        self.assertIsNotNone(maintenance.restore_in_progress(self.data_dir))
+
+    def test_missing_backup_rolls_current_database_back(self) -> None:
+        token = "missing-backup"
+        previous = {
+            "db": str(self.db.with_name(f"{self.db.name}.pre-restore-{token}")),
+            "-wal": str(self.db.with_name(f"{self.db.name}-wal.pre-restore-{token}")),
+            "-shm": str(self.db.with_name(f"{self.db.name}-shm.pre-restore-{token}")),
+        }
+        original = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        os.replace(self.db, previous["db"])
+        (self.backup_dir / DB_FILENAME).unlink()
+        _write_maintenance(self.data_dir, {
+            "phase": "failed",
+            "reason": "switch",
+            "backupDir": str(self.backup_dir),
+            "backup": {key: self.backup[key] for key in ("at", "dbBytes", "dbSha256", "schemaVersion", "receipts", "originals")},
+            "restore": {
+                "backupDir": str(self.backup_dir),
+                "stage": "renamed",
+                "token": token,
+                "temp": str(self.db.with_name(f"{self.db.name}.restore-{token}.tmp")),
+                "previous": previous,
+                "at": maintenance._utc_now(),
+            },
+        })
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.restore_backup(self.data_dir, self.backup_dir, self.db)
+        self.assertTrue(self.db.is_file(), "备份缺失时必须把当前库放回")
+        self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), original)
+        self.assertIsNone(maintenance.restore_in_progress(self.data_dir))
 
     def test_failed_copy_keeps_current_database(self) -> None:
         before = hashlib.sha256(self.db.read_bytes()).hexdigest()
@@ -333,8 +413,8 @@ class MaintenanceOwnershipTest(unittest.TestCase):
             frame = json.loads(sock.makefile("rb").readline().decode("utf-8"))
         finally:
             sock.close()
-        self.assertEqual(frame["type"], protocol.STARTUP_ERROR_TYPE, frame)
-        self.assertEqual(frame["error"]["code"], protocol.ERR_MAINTENANCE_FROZEN)
+        self.assertEqual(frame["type"], protocol.READY_TYPE, frame)
+        self.assertNotIn("connectionId", frame)
         time.sleep(0.2)
         self.assertEqual(_count(db, "collab_connections"), before, "冻结期间握手不能写业务库")
         owner.close()
@@ -380,6 +460,21 @@ class MaintenanceOwnershipTest(unittest.TestCase):
         other.close()
         process.close()
 
+    def test_deferred_identity_can_abort_after_owner_disconnects(self) -> None:
+        process = self.start(DAILYSCREEN_CORE_OWNER_GRACE_SECONDS="10")
+        owner = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-owner"})
+        self.assertTrue(self.freeze(owner)["ok"])
+        owner.close()
+        # 冻结期间的新握手不登记身份，但可用于补发 abort；恢复后服务端关闭这条连接。
+        deferred = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-deferred"})
+        self.assertNotIn("connectionId", deferred.ready)
+        aborted = deferred.request({"id": "abort", "method": "maintenance", "action": "abort"})
+        self.assertTrue(aborted["ok"], aborted)
+        self.assertTrue(aborted["result"]["thawed"], aborted)
+        self.assertEqual(_record(self.data_dir)["maintenance"]["phase"], "rolled-back")
+        deferred.close()
+        process.close()
+
 
 class CoreThawResumesBackgroundTest(unittest.TestCase):
     def test_thaw_restarts_monitoring_consumer(self) -> None:
@@ -390,8 +485,16 @@ class CoreThawResumesBackgroundTest(unittest.TestCase):
             try:
                 core.begin_business()
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
+                # 维护冻结保留尚未开始的手工监控受理，abort/thaw 后继续消费。
+                with core.monitoring._queue_lock:
+                    core.monitoring._queue.append({"run_id": "queued-during-freeze", "request_id": "r", "actor_id": "a",
+                                                   "fingerprint": "f", "target_dates": [], "rule_keys": []})
                 core.freeze_for_maintenance()
                 self.assertFalse(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
+                self.assertEqual(len(core.monitoring._queue), 1, "冻结不能把已受理队列结算为失败")
+                with core.monitoring._queue_lock:
+                    core.monitoring._queue.clear()
+                    core.monitoring._pending.clear()
                 self.assertTrue(core.thaw())
                 self.assertFalse(core.frozen)
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())

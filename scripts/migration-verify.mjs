@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { request as httpRequest } from 'node:http'
+import { createConnection } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -171,6 +172,91 @@ function trackCore() {
   }
 }
 
+/**
+ * 用一条真实本机维护连接冻结/中止 Core。
+ *
+ * 不伪造 HTTP：复用 Core 的 JSONL 握手与独立维护帧，确认真实宿主中的 Core 在
+ * 冻结后能由发起端中止并恢复业务，而不是只能在单元测试里模拟。
+ */
+function maintenanceProbe(actions) {
+  const record = coreRecord()
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: record.host, port: record.port })
+    let buffer = ''
+    let index = 0
+    const timer = setTimeout(() => {
+      socket.destroy()
+      reject(new Error('维护探针超时'))
+    }, 30_000)
+    const finish = (error, value) => {
+      clearTimeout(timer)
+      socket.destroy()
+      if (error !== null) reject(error)
+      else resolve(value)
+    }
+    const send = (frame) => socket.write(`${JSON.stringify(frame)}\n`)
+    const nextAction = (ready) => {
+      if (index >= actions.length) {
+        finish(null, ready)
+        return
+      }
+      const action = actions[index]
+      index += 1
+      if (action.hello === true) {
+        send({
+          id: `hello-${index}`,
+          method: 'hello',
+          protocol: record.protocol,
+          token: record.token,
+          dataDir: record.dataDir,
+          instanceId: record.instanceId,
+          client: { kind: 'test', pid: process.pid, version: 'migration-probe' },
+        })
+        return
+      }
+      send({
+        id: `maintenance-${index}`,
+        method: 'maintenance',
+        action: action.action,
+        ...(action.input === undefined ? {} : { input: action.input }),
+      })
+    }
+    socket.setEncoding('utf8')
+    socket.on('error', (error) => finish(error))
+    socket.on('connect', () => nextAction(null))
+    socket.on('data', (chunk) => {
+      buffer += chunk
+      for (;;) {
+        const newline = buffer.indexOf('\n')
+        if (newline < 0) break
+        const line = buffer.slice(0, newline).trim()
+        buffer = buffer.slice(newline + 1)
+        if (line === '') continue
+        let frame
+        try {
+          frame = JSON.parse(line)
+        } catch (error) {
+          finish(new Error(`维护探针收到畸形帧：${line.slice(0, 200)}`))
+          return
+        }
+        if (frame.type === 'startup-error') {
+          finish(new Error(`维护探针握手失败：${frame.error?.code} ${frame.error?.message}`))
+          return
+        }
+        if (frame.type === 'ready') {
+          nextAction(frame)
+          continue
+        }
+        if (frame.ok !== true) {
+          finish(new Error(`维护动作失败：${frame.error?.code} ${frame.error?.message}`))
+          return
+        }
+        nextAction(frame.result)
+      }
+    })
+  })
+}
+
 function sqliteJson(script, args = []) {
   const result = spawnSync(python, ['-c', script, ...args], { encoding: 'utf8', timeout: 120_000 })
   if (result.status !== 0) throw new Error(`SQLite 辅助脚本失败：${result.stderr || result.stdout}`)
@@ -228,11 +314,7 @@ function copyLiveDatabase() {
   copyDatabase(source, target)
   const script = [
     'import json, sqlite3, sys',
-    'source, target = sys.argv[1], sys.argv[2]',
-    'src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)',
-    'dst = sqlite3.connect(target)',
-    'src.backup(dst)',
-    'dst.close(); src.close()',
+    'target = sys.argv[1]',
     'conn = sqlite3.connect(target)',
     'def count(table):',
     '    try: return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]',
@@ -249,7 +331,7 @@ function copyLiveDatabase() {
     '}))',
     'conn.close()',
   ].join('\n')
-  const result = spawnSync(python, ['-c', script, source, target], { encoding: 'utf8', timeout: 120_000 })
+  const result = spawnSync(python, ['-c', script, target], { encoding: 'utf8', timeout: 120_000 })
   if (result.status !== 0) throw new Error(`复制日用数据库失败：${result.stderr || result.stdout}`)
   const summary = JSON.parse((result.stdout ?? '').trim().split(/\r?\n/).at(-1))
   for (const name of ['imports', 'staging', 'market-cache']) {
@@ -559,6 +641,29 @@ async function verify() {
   )
   if (!refused) fail(`旧包没有安全拒绝当前 schema：${JSON.stringify(oldCheck)}`)
 
+  step('真实宿主 Core：冻结后由发起端中止并恢复业务')
+  const freezeStarted = Date.now()
+  const aborted = await maintenanceProbe([
+    { hello: true },
+    { action: 'freeze', input: { target: { version: record.current?.version ?? meta.version } } },
+    { action: 'abort' },
+  ])
+  evidence.timingMs.freezeAbort = Date.now() - freezeStarted
+  const afterAbort = await newA.api(executePath, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requestId: `after-freeze-abort-${runStamp}`,
+      command: { name: 'smoke.echo', input: { message: '冻结中止后恢复' } },
+    }),
+  })
+  recordScenario(
+    '真实宿主 Core 冻结后发起端中止，业务恢复',
+    aborted.thawed === true && aborted.phase === 'rolled-back' && afterAbort.status === 200 && afterAbort.body?.ok === true,
+    `abort ${evidence.timingMs.freezeAbort}ms / ${aborted.phase} / HTTP ${afterAbort.status}`,
+  )
+  if (aborted.thawed !== true || afterAbort.body?.ok !== true) fail(`冻结中止未恢复业务：${JSON.stringify(aborted)}`)
+
   if (live.sampleReceipt !== null) {
     const receipt = await newA.api(`${receiptPath}?requestId=${encodeURIComponent(live.sampleReceipt.requestId)}`)
     const readable = receipt.status === 200 && receipt.body?.ok === true &&
@@ -620,15 +725,27 @@ async function verify() {
   )
 
   const switchStart = Date.now()
-  const switched = await switchingHost.api('/dailyscreen/api/maintenance/switch', {
+  const switchCall = switchingHost.api('/dailyscreen/api/maintenance/switch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ targetVersion: nextVersion }),
   })
+  const selfChecking = await waitForValue(async () => {
+    try {
+      const value = runtimeRecord()
+      return value.maintenance?.phase === 'self-checking' ? value : null
+    } catch {
+      return null
+    }
+  }, 10_000, 20)
+  const switched = await switchCall
   if (switched.status !== 200 || switched.body?.ok === false) {
     fail(`维护切换失败（HTTP ${switched.status}）：${JSON.stringify(switched.body?.error ?? switched.body)}`)
   }
   evidence.timingMs.switch = Date.now() - switchStart
+  const originalsAfterSwitch = treeDigest(path.join(dataDir, 'imports'))
+  const cacheAfterSwitch = treeDigest(path.join(dataDir, 'market-cache'))
+  evidence.receipts.afterSwitch = { originals: originalsAfterSwitch, cache: cacheAfterSwitch, selfCheckingObserved: selfChecking !== null }
   evidence.receipts.switch = {
     currentVersion: switched.body.runtime?.currentVersion,
     phase: switched.body.runtime?.maintenance?.phase,
@@ -641,6 +758,12 @@ async function verify() {
       switched.body.runtime?.maintenance?.phase === 'resumed' &&
       switched.body.runtime?.maintenance?.backupAvailable === true,
     `${switched.body.runtime?.currentVersion} / ${switched.body.runtime?.maintenance?.phase} / ${evidence.timingMs.switch}ms`,
+  )
+  recordScenario(
+    '切换自检与切换期间不清理导入原件/行情缓存',
+    originalsAfterSwitch.sha256 === originalsNow.sha256 &&
+      cacheAfterSwitch.sha256 === cacheNow.sha256,
+    `原件 ${originalsAfterSwitch.files}/${originalsNow.files}，缓存 ${cacheAfterSwitch.files}/${cacheNow.files}，自检阶段${selfChecking === null ? '未捕获（耗时过短）' : '已捕获'}`,
   )
 
   const bReconnected = await waitForValue(async () => {

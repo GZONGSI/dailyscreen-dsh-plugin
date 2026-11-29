@@ -110,6 +110,8 @@ class _Connection:
         self.host_version: str | None = None
         #: 同一 Profile 的新连接接续了本连接的身份：本 socket 不再负责断开结算。
         self._superseded = False
+        #: 冻结期间握手没有登记协作身份；恢复后关闭这条连接，让宿主带身份重连。
+        self.deferred_identity = False
         self._read_thread = threading.Thread(target=self._read_loop, name="dailyscreen-core-conn", daemon=True)
 
     # --- 线程 ---
@@ -246,11 +248,13 @@ class _Connection:
             return None
         if getattr(self.server.core, "frozen", False):
             # 冻结后不能再写协作连接登记：快照摘要校验会因为这条写入拒绝恢复备份。
-            # 需要身份的业务连接明确拒绝；无 Profile 的维护探针仍可读取状态。
-            return (
-                protocol.ERR_MAINTENANCE_FROZEN,
-                "Core 正在维护切换，暂不能登记新的协作连接；请等切换完成或发起端中止后重连",
-            )
+            # 接受连接以便发起端能补发 abort/status，但不登记身份；恢复后服务端会
+            # 关闭这些连接，由宿主带身份重连。
+            self.connection_id = None
+            self.resumed = False
+            self.deferred_identity = True
+            self.server._log(f"连接 {self._peer()} 在维护冻结期间握手：不登记协作身份，不写业务库")
+            return None
         try:
             stale = self.server._bind_identity(self)
         except Exception as error:
@@ -779,15 +783,20 @@ class CoreServer:
 
     # --- 维护归属与失联看护 ------------------------------------------------
 
-    def _owner_of(self, connection: _Connection) -> dict[str, Any]:
-        """本次维护发起端的稳定身份；用于禁止另一端越权交班/中止。"""
+    def _owner_fields(self, connection: _Connection) -> dict[str, Any]:
         client = getattr(connection, "client", None)
         client = client if isinstance(client, dict) else {}
         return {
-            "instanceId": self.instance_id,
             "pid": client.get("pid") if isinstance(client.get("pid"), int) else os.getpid(),
             "hostKey": connection.host_key,
             "profileKey": connection.profile_key,
+        }
+
+    def _owner_of(self, connection: _Connection) -> dict[str, Any]:
+        """本次维护发起端的稳定身份；用于禁止另一端越权交班/中止。"""
+        return {
+            "instanceId": self.instance_id,
+            **self._owner_fields(connection),
             "label": connection.label,
             "at": endpoint.utc_stamp(),
         }
@@ -818,11 +827,7 @@ class CoreServer:
             for connection in self._connections.values():
                 if not connection._registered or connection._closed:
                     continue
-                if self._same_owner(owner, {
-                    "hostKey": connection.host_key,
-                    "profileKey": connection.profile_key,
-                    "pid": connection.client.get("pid") if isinstance(connection.client.get("pid"), int) else os.getpid(),
-                }):
+                if self._same_owner(owner, self._owner_fields(connection)):
                     return True
         return False
 
@@ -911,6 +916,7 @@ class CoreServer:
         self._maintenance_seen_at = None
         if thawed:
             self._flush_deferred_identity_closes()
+            self._close_deferred_connections()
         else:
             threading.Thread(
                 target=self._abort_restart, name="dailyscreen-core-abort-restart", daemon=True
@@ -927,6 +933,18 @@ class CoreServer:
                 self.core.close_host_connection(connection_id)
             except Exception as error:
                 self._log(f"补写冻结期间断线记录失败：{type(error).__name__}: {error}")
+
+    def _close_deferred_connections(self, *, delay: float = 0.0) -> None:
+        """恢复后关闭冻结期间无身份握手的连接，让宿主带 Profile 身份重连。"""
+        if delay > 0:
+            time.sleep(delay)
+        with self._lock:
+            deferred = [
+                connection for connection in self._connections.values()
+                if connection.deferred_identity and not connection._closed
+            ]
+        for connection in deferred:
+            connection.close()
 
     def _maintenance_status(self, connection: _Connection | None = None) -> dict[str, Any]:
         record = runtime_record.read_record(self.data_dir)
@@ -1010,6 +1028,7 @@ class CoreServer:
                 "settled": self.pending_total() == 0,
                 "pending": self.pending_total(),
                 "maintenance": current,
+                **getattr(self.core, "_freeze_stopped", {}),
             }
         target = payload.get("target")
         if not isinstance(target, dict) or not isinstance(target.get("version"), str):
@@ -1213,6 +1232,12 @@ class CoreServer:
         self._maintenance_seen_at = None
         if thawed:
             self._flush_deferred_identity_closes()
+            threading.Thread(
+                target=self._close_deferred_connections,
+                kwargs={"delay": 0.2},
+                name="dailyscreen-core-deferred-close",
+                daemon=True,
+            ).start()
             self._log("维护切换已中止：恢复业务写入与后台任务")
         else:
             self._log("维护切换已中止，但后台线程未全部停止：退出进程，由宿主重启 Core 恢复")

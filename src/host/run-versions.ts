@@ -192,7 +192,7 @@ export function normalizeRecord(raw: unknown, dataDir: string): RuntimeRecord {
  */
 const RUNTIME_LOCK_DIR = 'core-runtime.lock'
 const RUNTIME_LOCK_OWNER = 'owner.json'
-const RUNTIME_LOCK_TIMEOUT_MS = 5_000
+const RUNTIME_LOCK_TIMEOUT_MS = 1_000
 const RUNTIME_LOCK_STALE_MS = 60_000
 const RUNTIME_LOCK_UNOWNED_STALE_MS = 2_000
 
@@ -833,35 +833,22 @@ export function launchPlanFor(
   if (problem !== null && mode === 'target') {
     // 目标在启动前就不可用：改走原版本回退，并让调用方把真实原因登记为维护失败，
     // 否则每次重试都会在 Python 启动之前再次拒绝，原版本永远没有恢复机会。
-    const recoveryRef = record.maintenance?.source ?? record.current ?? null
-    const recoveryEntry = entryFor(record, recoveryRef, fallback)
+    const recoveryEntry = entryFor(record, record.maintenance?.source ?? record.current ?? null, fallback)
     const recoveryProblem = entryProblem(recoveryEntry)
-    if (recoveryProblem === null && recoveryRef !== null) {
-      ref = recoveryRef
-      mode = 'recovery'
-      recovery = {
-        stage: 'handover',
-        code: problem.code,
-        message: problem.message,
-        fromVersion: entry.version,
-      }
-      return finishLaunchPlan(record, recoveryEntry, fallback, mode, recovery)
+    if (recoveryProblem !== null) {
+      throw new RunVersionError(
+        problem.code,
+        `${problem.message}；原版本也无法启动：${recoveryProblem.message}`,
+      )
     }
-    if (recoveryProblem === null) {
-      ref = null
-      mode = 'recovery'
-      recovery = {
-        stage: 'handover',
-        code: problem.code,
-        message: problem.message,
-        fromVersion: entry.version,
-      }
-      return finishLaunchPlan(record, recoveryEntry, fallback, mode, recovery)
+    mode = 'recovery'
+    recovery = {
+      stage: 'handover',
+      code: problem.code,
+      message: problem.message,
+      fromVersion: entry.version,
     }
-    throw new RunVersionError(
-      problem.code,
-      `${problem.message}；原版本也无法启动：${recoveryProblem.message}`,
-    )
+    return finishLaunchPlan(record, recoveryEntry, fallback, mode, recovery)
   }
   if (problem !== null) throw new RunVersionError(problem.code, problem.message)
   return finishLaunchPlan(record, entry, fallback, mode, recovery)
