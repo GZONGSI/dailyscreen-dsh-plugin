@@ -2661,6 +2661,44 @@ test('会话目录映射宿主 summary，缺少服务时返回空列表与原因
   assert.match(empty.reason ?? '', /sessionController/)
 })
 
+test('旧库的 Core 关联不能代替当前宿主的原生目录证据', async () => {
+  let visible = false
+  let messageId = 'other-profile-message'
+  const legacy = { ...fakeSession(), ownerProfileKey: null, claimState: 'unclaimed' }
+  const core = makeCore({
+    read: async (kind) => kind === 'collaboration.session'
+      ? { session: legacy, claimMessageIds: ['legacy-message'] }
+      : { sessions: [legacy] },
+  })
+  const ctx = fakeContext({
+    sessionController: {
+      list: async () => ({ items: visible ? [{ sessionId: 'session-1' }] : [] }),
+      events: async () => ({
+        records: [{ type: 'event', event: { type: 'user/message', seq: 1, data: { id: messageId } } }],
+        cursor: 1,
+        hasMore: false,
+      }),
+    },
+  })
+  const adapter = new CollaborationAdapter({ core: core.core, pluginRoot: process.cwd() })
+  adapter.start(ctx as never)
+  try {
+    await adapter.overview()
+    await adapter.sessions()
+    assert.equal(core.calls.some((call) => call.command?.name === 'collaboration.session.claim'), false)
+    visible = true
+    await adapter.sessions()
+    messageId = 'legacy-message'
+    await adapter.sessions()
+    const claims = core.calls.filter((call) => call.command?.name === 'collaboration.session.claim')
+    assert.deepEqual(claims.map((call) => call.command?.input?.evidence), [
+      { nativeMessageId: null }, { nativeMessageId: 'legacy-message' },
+    ])
+  } finally {
+    adapter.dispose()
+  }
+})
+
 test('启动恢复：从 Core overview 读回关联与挂起，并给 live agent 上原生控制', async () => {
   const agent = fakeAgent('session-1', { status: 'running' })
   const overview = {
@@ -2782,7 +2820,7 @@ test('继续成功按 applied 回报，而不是把 held=false 当成挂起未�
   assert.equal(calls.some((call) => call.command?.name === 'collaboration.resume'), true)
 })
 
-test('领取前按 Core 的挂起状态拒绝，不依赖工作台先轮询', async () => {
+test('跨端挂起拦住这轮执行并把已领取的原消息放回原生队首', async () => {
   const { adapter, ctx, calls } = makeAdapter({
     read: async (kind) => {
       if (kind === 'collaboration.session') {
@@ -2791,8 +2829,20 @@ test('领取前按 Core 的挂起状态拒绝，不依赖工作台先轮询', as
       return {}
     },
   })
-  const agent = fakeAgent('session-1')
   const message = { id: 'message-plain', role: 'user', content: [{ type: 'text', text: '普通问题' }], source: 'user' }
+  const nextTurn: Record<string, unknown>[] = [{ id: 'later' }]
+  const agent = {
+    ...fakeAgent('session-1'),
+    inbox: {
+      nextTurn,
+      nextStep: [],
+      remove: () => false,
+      prepend(target: string, item: Record<string, unknown>) {
+        assert.equal(target, 'next-turn')
+        nextTurn.unshift(item)
+      },
+    },
+  }
   const result = await Promise.resolve(ctx.emit('agent/pre-step', {
     agent,
     messages: [message],
@@ -2801,6 +2851,7 @@ test('领取前按 Core 的挂起状态拒绝，不依赖工作台先轮询', as
     signal: new AbortController().signal,
   }, async () => ({ kind: 'enter', messages: [] })))
   assert.deepEqual(result, { kind: 'reject' })
+  assert.deepEqual(nextTurn, [message, { id: 'later' }])
   assert.equal(
     calls.some((call) => call.command?.name === 'collaboration.input.bind'),
     false,

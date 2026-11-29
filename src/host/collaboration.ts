@@ -173,7 +173,7 @@ const PAGE_REFERENCE_SOURCES: readonly PageReferenceConditions['source'][] = [
 /** 协作 Adapter 需要的 Core 面；由 `PluginRuntime` 的薄包装提供。 */
 export interface CollaborationCore {
   read(kind: string, input?: JsonObject): Promise<JsonObject>
-  execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult>
+  execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult & { pendingAck?: true }>
   receipt(requestId: string): Promise<{ receipt: Receipt; result: JsonObject }>
 }
 
@@ -236,6 +236,10 @@ interface ToolsService {
 /** 宿主 `sessionController` 的结构切片（summary 没有 title）。 */
 interface SessionControllerService {
   resolveAgent?: (sessionId: string) => Promise<{ agent?: CollaborationAgent }>
+  events?(
+    request: { address: { kind: 'session'; sessionId: string }; maxMessages: number; beforeSeq?: number; throughSeq?: number },
+    signal: AbortSignal,
+  ): Promise<{ records: readonly unknown[]; cursor: number; hasMore: boolean }>
   list(
     request: { cursor?: string },
     signal: AbortSignal,
@@ -537,14 +541,17 @@ function readDeliverRequest(body: unknown): { request: DeliveryRequest; requestI
 function readHoldRequest(body: unknown): HoldRequest {
   if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
   return {
-    sessionId: requireString(body.sessionId, 'sessionId'),
+    ...readSessionRequest(body),
     reason: requireString(body.reason, 'reason'),
   }
 }
 
-function readSessionRequest(body: unknown): { sessionId: string } {
+function readSessionRequest(body: unknown): { sessionId: string; sessionKey?: string } {
   if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
-  return { sessionId: requireString(body.sessionId, 'sessionId') }
+  return {
+    sessionId: requireString(body.sessionId, 'sessionId'),
+    ...(body.sessionKey === undefined ? {} : { sessionKey: requireString(body.sessionKey, 'sessionKey') }),
+  }
 }
 
 /**
@@ -638,6 +645,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
   #skillsSkipped = false
   #reconcileTimer: NodeJS.Timeout | null = null
   #reconciling = false
+  readonly #nativeIntents = new Map<string, { intentId: string; task: Promise<NativeHoldOutcome> }>()
+  readonly #queuedTargets = new Map<string, 'next-turn' | 'next-step'>()
+  readonly #claimingSessions = new Set<string>()
 
   constructor(options: CollaborationAdapterOptions) {
     this.#core = options.core
@@ -701,6 +711,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       const message = asRecord(payload.message)
       if (agent === null || message === null) return
       this.#rememberAgent(agent)
+      this.#rememberQueuedTarget(agent, message)
       this.#onInboxInserted(agent, message)
     })
     this.#listen('agent/inbox/discarded', (payload: unknown) => {
@@ -710,6 +721,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       if (agent === null || message === null) return
       const messageId = asString(message.id)
       if (messageId !== null) {
+        this.#queuedTargets.delete(`${agent.id}:${messageId}`)
         this.#bindings.delete(`${agent.id}:${messageId}`)
         this.#refBindings.delete(`${agent.id}:${messageId}`)
       }
@@ -736,6 +748,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       this.#reconcileTimer = null
     }
     this.#hold.dispose()
+    this.#queuedTargets.clear()
     for (const dispose of this.#tools.splice(0)) this.#disposeOne(dispose)
     for (const dispose of this.#listeners.splice(0)) this.#disposeOne(dispose)
     for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
@@ -782,6 +795,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async overview(): Promise<CollaborationOverview> {
     const raw = await this.#core.read('collaboration.overview')
     const overview: CollaborationOverview = {
+      profileKey: this.#identity.profileKey,
+      remoteSessions: asArray(raw.remoteSessions) as unknown as CollaborationOverview['sessions'],
       sessions: asArray(raw.sessions) as unknown as CollaborationOverview['sessions'],
       conflicts: asArray(raw.conflicts) as unknown as CollaborationOverview['conflicts'],
       writes: asArray(raw.writes) as unknown as CollaborationOverview['writes'],
@@ -853,6 +868,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
         if (timer !== undefined) clearTimeout(timer)
       }
     }
+    // 本机原生目录是认领证据，下面补充的 Core 关联只用于显示。
+    const native = new Set(seen)
     // 会话目录给不出 title（Host summary 没有），但已关联的会话必须出现在选择列表里。
     for (const sessionId of this.#links.keys()) {
       if (seen.has(sessionId)) continue
@@ -862,7 +879,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     // 旧包记录：只有本端确实能从原生会话目录看到它，才由本 Profile 认领。
     try {
       const raw = await this.#core.read('collaboration.overview')
-      const native = new Set(items.map((item) => item.sessionId))
       for (const entry of asArray(raw.sessions)) {
         const session = asRecord(entry)
         if (session === null) continue
@@ -900,7 +916,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const coreDraft = asString(delivery.draftText)
     const draftText = coreDraft
       ?? buildDeliveryDraft(request.label, request.scope, asString(delivery.token) ?? '')
-    return { delivery, session, draftText }
+    return { delivery, session, draftText, ...(result.pendingAck === true ? { pendingRequestId: result.requestId } : {}) }
   }
 
   // --- 原生页面对象引用（工单 01） --------------------------------------
@@ -980,11 +996,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     })
     const session = asRecord(result.result.session) as unknown as CollaborationSession | null
     if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的挂起结果缺少 session')
-    this.#links.set(request.sessionId, {
-      linkedAt: asString(session.linkedAt) ?? this.#now(),
-      parentSessionId: session.parentSessionId,
-      hold: 'held',
-    })
     if (!this.#owns(session)) {
       return {
         session,
@@ -994,23 +1005,26 @@ export class CollaborationAdapter implements CollaborationToolHost {
         },
       }
     }
-    this.#hold.markHeld(request.sessionId)
-    const native = await this.#applyNativeHold(request.sessionId)
+    this.#links.set(request.sessionId, {
+      linkedAt: asString(session.linkedAt) ?? this.#now(),
+      parentSessionId: session.parentSessionId,
+      hold: 'held',
+    })
+    const native = await this.#applyNativeIntent(session, 'hold')
     return { session, native }
   }
 
   /** `POST /collaboration/resume`：Core 解除持久挂起，Host 结算原生占位。 */
   async resume(body: unknown): Promise<ResumeResult> {
-    const { sessionId } = readSessionRequest(body)
+    const request = readSessionRequest(body)
+    const { sessionId } = request
     const result = await this.#core.execute({
       requestId: randomUUID(),
       actor: WEB_ACTOR,
-      command: { name: 'collaboration.resume', input: { sessionId } },
+      command: { name: 'collaboration.resume', input: request },
     })
     const session = asRecord(result.result.session) as unknown as CollaborationSession | null
     if (session === null) throw new HttpError(502, 'invalid-result', 'Core 的继续结果缺少 session')
-    const link = this.#links.get(sessionId)
-    if (link !== undefined) link.hold = 'released'
     if (!this.#owns(session)) {
       return {
         session,
@@ -1020,23 +1034,27 @@ export class CollaborationAdapter implements CollaborationToolHost {
         },
       }
     }
-    const native = await this.#applyNativeResume(sessionId)
+    const link = this.#links.get(sessionId)
+    if (link !== undefined) link.hold = 'released'
+    const native = await this.#applyNativeIntent(session, 'resume')
     return { session, native }
   }
 
-  /** 本端是否持有该会话的原生执行权（旧记录认领前按可执行处理）。 */
+  /** 无归属记录需要本机原生证据完成认领后，才能执行原生操作。 */
   #owns(session: CollaborationSession): boolean {
     const owner = session.ownerProfileKey
-    return owner === undefined || owner === null || owner === this.#identity.profileKey
+    return owner === undefined || owner === this.#identity.profileKey
   }
 
   /** 所属端执行原生挂起/继续后回报实际结果，避免另一端一直显示待执行。 */
-  async #settleNativeIntent(sessionId: string, applied: boolean, note?: string): Promise<void> {
+  async #settleNativeIntent(session: CollaborationSession, applied: boolean, note?: string): Promise<void> {
     if (!applied) {
       // 未落实时 Core 的 pending/release-pending 已经准确；重复回报只会产生
       // 无意义的新回执。原生状态机的重试仍由 HoldController 负责。
       return
     }
+    const { sessionId } = session
+    const intentId = session.nativeHold?.intentId
     try {
       await this.#core.execute({
         requestId: randomUUID(),
@@ -1046,6 +1064,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
           input: {
             sessionId,
             applied,
+            ...(intentId == null ? {} : { intentId }),
             ...(note === undefined ? {} : { note: note.slice(0, 200) }),
           },
         },
@@ -1122,8 +1141,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** 领取前按 Core 持久状态核对：另一端发起的挂起不能等下一次工作台轮询。 */
   async #heldInCore(sessionId: string): Promise<boolean> {
     try {
-      const raw = await this.#core.read('collaboration.session', { sessionId })
-      const session = asRecord(raw.session)
+      const { value } = await withTimeout(this.#core.read('collaboration.session', { sessionId }), 1_500)
+      const session = asRecord(value?.session)
+      if (session === null || !this.#owns(session as unknown as CollaborationSession)) return false
       const hold = session === null ? null : asRecord(session.hold)
       return hold?.state === 'held'
     } catch {
@@ -1932,7 +1952,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   async #onAgentCreated(agent: CollaborationAgent): Promise<void> {
     // agent/created 是宿主的串行初始化边界。先恢复持久意图，再让首条输入有机会领取。
-    if (!this.#links.has(agent.id)) await this.restore()
+    for (const message of agent.inbox?.nextStep ?? []) this.#rememberQueuedTarget(agent, message)
+    for (const message of agent.inbox?.nextTurn ?? []) this.#rememberQueuedTarget(agent, message)
+    if (!this.#links.has(agent.id)) {
+      await this.overview().catch((error: unknown) => this.#log(`恢复会话状态失败：${messageOf(error)}`))
+    }
     const link = this.#links.get(agent.id)
     if (link === undefined) return
     void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
@@ -1964,6 +1988,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
     for (const key of this.#refBindings.keys()) {
       if (key.startsWith(`${agent.id}:`)) this.#refBindings.delete(key)
     }
+    for (const key of this.#queuedTargets.keys()) {
+      if (key.startsWith(`${agent.id}:`)) this.#queuedTargets.delete(key)
+    }
+  }
+
+  #rememberQueuedTarget(agent: CollaborationAgent, message: unknown): void {
+    const id = asString(asRecord(message)?.id)
+    const inbox = agent.inbox
+    if (id === null || inbox === undefined || isResumeSignal(message)) return
+    const isMessage = (item: unknown): boolean => asRecord(item)?.id === id
+    if (inbox.nextTurn.some(isMessage)) this.#queuedTargets.set(`${agent.id}:${id}`, 'next-turn')
+    else if (inbox.nextStep.some(isMessage)) this.#queuedTargets.set(`${agent.id}:${id}`, 'next-step')
   }
 
   #onInboxInserted(agent: CollaborationAgent, message: Record<string, unknown>): void {
@@ -2087,11 +2123,28 @@ export class CollaborationAdapter implements CollaborationToolHost {
       void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
     }
     const messageIds = messages.map((message) => asString(message.id) ?? '').filter((id) => id !== '')
-    if (messages.length > 0 && await this.#heldInCore(agent.id)) {
-      // 挂起可能由另一端发起，工作台未打开时本地内存还没有这个意图。先记下并
-      // 拒绝这次领取；定时回读会把原生占位补上，业务写入在 Core 已被拦住。
+    const targets = messages.map((message) => {
+      const key = `${agent.id}:${String(message.id)}`
+      const target = this.#queuedTargets.get(key)
+      this.#queuedTargets.delete(key)
+      return target
+    })
+    const heldInCore = (messages.length > 0 || this.#links.has(agent.id)) && await this.#heldInCore(agent.id)
+    if (heldInCore || this.#hold.isHeld(agent.id)) {
       this.#hold.markHeld(agent.id)
-      this.#recordBlocked(agent.id, messageIds, '会话已在 Core 中挂起（可能由另一端发起）；执行前拒绝')
+      try {
+        if (messages.length > 0 && agent.inbox?.prepend === undefined) throw new Error('宿主没有提供队首恢复能力')
+        // DSH pre-step 已取走这批消息。按原身份和顺序放回队首，等显式继续再唤醒。
+        for (let index = messages.length - 1; index >= 0; index--) {
+          const message = messages[index]
+          if (message === undefined) continue
+          const target = targets[index] ?? (payload.step === 1 && index === messages.length - 1 ? 'next-turn' : 'next-step')
+          agent.inbox?.prepend?.(target, message)
+        }
+        void this.#attachNative(agent.id).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+      } catch (error) {
+        this.#recordBlocked(agent.id, messageIds, `会话已挂起，已领取输入无法自动放回：${messageOf(error)}`)
+      }
       return { kind: 'reject' }
     }
     try {
@@ -2114,12 +2167,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
           // 父会话此刻正在执行的输入；父仍在等委派（或本身没有）时就是 null。
           parentInputId: this.#activeInputOf(childLink.parentSessionId),
         }), 3_000)
-      }
-      // 安全网：正常情况下 persistence 的 maintenance 占位会挡住领取，走到这里说明
-      // 占位未能建立；按误领处理并留下可定位记录（reject 会结算这条已领取输入）。
-      if (this.#hold.isHeld(agent.id)) {
-        this.#recordBlocked(agent.id, messageIds, '会话处于手动挂起且原生占位未生效；执行前拒绝')
-        return { kind: 'reject' }
       }
       let stepInput: string | null = null
       /** 本步所有 claimed message 里已回读确认的只读引用；失败/超时只是不加入。 */
@@ -3051,9 +3098,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       .filter((row): row is CollaborationSession => row !== null && asString(row.sessionId) !== null)
     if (sessions.length === 0 && primary !== null) sessions.push(primary)
     const nativeHolds = await this.#applyConflictSessions(sessions)
-    const session = sessions.find((item) =>
-      item.sessionKey === conflict.agentSessionId || item.sessionId === conflict.agentSessionId,
-    ) ?? sessions[0] ?? null
+    const session = sessions.find((item) => (item.sessionKey ?? item.sessionId) === conflict.agentSessionId)
+      ?? sessions[0] ?? null
     const inflight = Array.isArray(raw.inflight)
       ? (raw.inflight as unknown as CollaborationWrite[])
       : undefined
@@ -3074,8 +3120,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async #applyConflictSessions(sessions: CollaborationSession[]): Promise<Record<string, NativeHoldOutcome>> {
     const outcomes: Record<string, NativeHoldOutcome> = {}
     await Promise.all(sessions.map(async (session) => {
+      const key = session.sessionKey ?? session.sessionId
       if (!this.#owns(session)) {
-        outcomes[session.sessionId] = {
+        outcomes[key] = {
           held: false,
           reason: `挂起意图已保存；原生占位由所属端 ${session.ownerLabel ?? '另一个 Profile'} 执行。`,
         }
@@ -3088,12 +3135,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
         hold: session.hold.state,
       })
       if (session.hold.state === 'held') {
-        this.#hold.markHeld(session.sessionId)
         try {
-          outcomes[session.sessionId] = await this.#attachNative(session.sessionId)
+          outcomes[key] = await this.#applyNativeIntent(session, 'hold')
         } catch (error) {
-          outcomes[session.sessionId] = { held: false, reason: messageOf(error) }
+          outcomes[key] = { held: false, reason: messageOf(error) }
         }
+      } else if (session.nativeHold?.state === 'release-pending') {
+        outcomes[key] = await this.#applyNativeIntent(session, 'resume')
       } else {
         this.#hold.release(session.sessionId)
       }
@@ -3195,18 +3243,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   #reconcile(overview: CollaborationOverview): void {
+    if (this.#disposed) return
+    const applying = new Set<string>()
     for (const session of overview.sessions) {
       if (typeof session.sessionId !== 'string') continue
+      if (session.ownerProfileKey === null && this.#agents.has(session.sessionId)) {
+        void this.#claimSession(session.sessionId).catch((error: unknown) =>
+          this.#log(`认领旧会话失败（session=${session.sessionId}）：${messageOf(error)}`),
+        )
+      }
       if (!this.#owns(session)) {
         // 另一端拥有的会话不进入本端原生关联；它仍会出现在 Core 的冲突里。
         this.#links.delete(session.sessionId)
         this.#hold.release(session.sessionId)
         continue
-      }
-      if (session.ownerProfileKey === null && this.#agents.has(session.sessionId)) {
-        void this.#claimSession(session.sessionId).catch((error: unknown) =>
-          this.#log(`认领旧会话失败（session=${session.sessionId}）：${messageOf(error)}`),
-        )
       }
       this.#links.set(session.sessionId, {
         linkedAt: session.linkedAt,
@@ -3220,23 +3270,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
         })
       }
       const nativeHold = session.nativeHold?.state
-      if (nativeHold === 'pending' && session.hold.state === 'held') {
-        // 没有 live agent 时原生占位无从执行；保留待执行状态，等 agent/created
-        // 或下一次工作台恢复后再落原生控制，避免定时器反复回报同一个 pending。
-        if (!this.#agents.has(session.sessionId)) continue
-        void this.#applyPendingNativeHold(session.sessionId).catch((error: unknown) =>
-          this.#log(`执行待处理原生挂起失败（session=${session.sessionId}）：${messageOf(error)}`),
-        )
-      } else if (nativeHold === 'release-pending' && session.hold.state !== 'held') {
-        void this.#applyPendingNativeRelease(session.sessionId).catch((error: unknown) =>
-          this.#log(`结束原生占位失败（session=${session.sessionId}）：${messageOf(error)}`),
-        )
-      }
+      const action = nativeHold === 'pending' && this.#agents.has(session.sessionId)
+        ? 'hold'
+        : nativeHold === 'release-pending' ? 'resume' : null
+      if (action === null) continue
+      applying.add(session.sessionId)
+      void this.#applyNativeIntent(session, action).catch((error: unknown) =>
+        this.#log(`执行待处理原生操作失败（session=${session.sessionId}）：${messageOf(error)}`),
+      )
     }
     for (const [sessionId, agent] of this.#agents) {
       const link = this.#links.get(sessionId)
       if (link === undefined) continue
       void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
+      if (applying.has(sessionId)) continue
       if (link.hold === 'held') {
         this.#hold.markHeld(sessionId)
         const held = this.#heldAgent(agent)
@@ -3248,44 +3295,88 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
   }
 
-  /** 旧包记录首次由能核验它的 Profile 认领；失败只影响归属，不拦业务。 */
+  /** 旧会话用原生历史中的消息认领；同名会话或空历史不构成归属证据。 */
   async #claimSession(sessionId: string): Promise<void> {
-    await this.#core.execute({
-      requestId: randomUUID(),
-      actor: WEB_ACTOR,
-      command: {
-        name: 'collaboration.session.claim',
-        input: { sessionId, evidence: { nativeVisible: true } },
-      },
+    if (this.#disposed || this.#claimingSessions.has(sessionId)) return
+    this.#claimingSessions.add(sessionId)
+    try {
+      const raw = await this.#core.read('collaboration.session', { sessionId })
+      const session = asRecord(raw.session)
+      if (session?.ownerProfileKey !== null) return
+      const candidates = new Set(asArray(raw.claimMessageIds).filter((value) => typeof value === 'string'))
+      const nativeMessageId = await this.#matchClaimMessage(sessionId, candidates)
+      if (this.#disposed || (nativeMessageId === null && session.claimState === 'ambiguous')) return
+      await this.#core.execute({
+        requestId: randomUUID(),
+        actor: WEB_ACTOR,
+        command: {
+          name: 'collaboration.session.claim',
+          input: { sessionId, evidence: { nativeMessageId } },
+        },
+      })
+    } finally {
+      this.#claimingSessions.delete(sessionId)
+    }
+  }
+
+  async #matchClaimMessage(sessionId: string, candidates: ReadonlySet<string>): Promise<string | null> {
+    const controller = this.#rootService<SessionControllerService>('sessionController')
+    if (controller?.events === undefined || candidates.size === 0) return null
+    const signal = AbortSignal.timeout(2_000)
+    let beforeSeq: number | undefined
+    let throughSeq: number | undefined
+    while (!signal.aborted) {
+      const page = await controller.events({
+        address: { kind: 'session', sessionId },
+        maxMessages: 50,
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
+        ...(throughSeq === undefined ? {} : { throughSeq }),
+      }, signal)
+      for (const record of page.records) {
+        const event = asRecord(asRecord(record)?.event)
+        const data = asRecord(event?.data)
+        const messages = event?.type === 'user/message' ? [data]
+          : event?.type === 'agent/inbox/spliced' ? asArray(data?.inserted) : []
+        for (const message of messages) {
+          const id = asString(asRecord(message)?.id)
+          if (id !== null && candidates.has(id)) return id
+        }
+      }
+      const firstSeq = asRecord(asRecord(page.records[0])?.event)?.seq
+      if (!page.hasMore || typeof firstSeq !== 'number' || firstSeq <= 0 || firstSeq === beforeSeq) break
+      beforeSeq = firstSeq
+      throughSeq = page.cursor
+    }
+    return null
+  }
+
+  /** 同一会话按顺序落实意图，先确认排队期间没有被更新的意图取代。 */
+  #applyNativeIntent(session: CollaborationSession, action: 'hold' | 'resume'): Promise<NativeHoldOutcome> {
+    const { sessionId } = session
+    const intentId = session.nativeHold?.intentId ?? action
+    const previous = this.#nativeIntents.get(sessionId)
+    if (previous?.intentId === intentId) return previous.task
+    const task = (async (): Promise<NativeHoldOutcome> => {
+      await previous?.task.catch(() => undefined)
+      if (this.#disposed) return { held: false, applied: false, reason: '插件已停用' }
+      if (session.nativeHold?.intentId != null) {
+        const raw = await this.#core.read('collaboration.session', { sessionId })
+        const current = asRecord(raw.session) as unknown as CollaborationSession | null
+        if (current === null || !this.#owns(current) || current.nativeHold?.intentId !== intentId ||
+          current.nativeHold.state !== (action === 'hold' ? 'pending' : 'release-pending')) {
+          return { held: this.#hold.isHeld(sessionId), applied: false, reason: '原生挂起意图已更新' }
+        }
+      }
+      if (action === 'hold') this.#hold.markHeld(sessionId)
+      const native = action === 'hold' ? await this.#attachNative(sessionId) : await this.#resumeNative(sessionId)
+      const applied = native.applied ?? (action === 'hold' ? native.held : !native.held && native.reason === undefined)
+      await this.#settleNativeIntent(session, applied, native.reason)
+      return native
+    })().finally(() => {
+      if (this.#nativeIntents.get(sessionId)?.task === task) this.#nativeIntents.delete(sessionId)
     })
-  }
-
-  async #applyPendingNativeHold(sessionId: string): Promise<void> {
-    await this.#applyNativeHold(sessionId)
-  }
-
-  async #applyPendingNativeRelease(sessionId: string): Promise<void> {
-    await this.#applyNativeResume(sessionId)
-  }
-
-  /**
-   * 记录/执行原生挂起并回报 Core。
-   *
-   * 挂起成功的标志是 `held === true`；继续成功的标志是 `held === false` 且没有
-   * 失败原因（`resume` 的失败也返回 `held:false`，不能只看这一位）。
-   */
-  async #applyNativeHold(sessionId: string): Promise<NativeHoldOutcome> {
-    this.#hold.markHeld(sessionId)
-    const native = await this.#attachNative(sessionId)
-    await this.#settleNativeIntent(sessionId, native.applied ?? native.held, native.reason)
-    return native
-  }
-
-  async #applyNativeResume(sessionId: string): Promise<NativeHoldOutcome> {
-    const native = await this.#resumeNative(sessionId)
-    const applied = native.applied ?? (!native.held && native.reason === undefined)
-    await this.#settleNativeIntent(sessionId, applied, native.reason)
-    return native
+    this.#nativeIntents.set(sessionId, { intentId, task })
+    return task
   }
 
   /** 同一宿主 Skills 服务的两处读取（属性可能抛错）；失败由调用方降级。 */

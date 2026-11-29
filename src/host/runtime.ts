@@ -90,6 +90,7 @@ export class PluginRuntime {
   #preparing: Promise<Preparation> | null = null
   #client: CoreClient | null = null
   #pending: PendingStore | null = null
+  readonly #sendingPending = new Set<string>()
   #disposed = false
   #disposing: Promise<void> | null = null
   readonly #checks = new Set<ReturnType<SubprocessService['spawn']>>()
@@ -169,15 +170,43 @@ export class PluginRuntime {
    */
   async execute(body: unknown, actor: Actor): Promise<ExecuteResponse> {
     const parsed = readExecute(body)
+    if (parsed.command.name === 'collaboration.session.claim' || parsed.command.name === 'collaboration.native-hold.settle') {
+      throw new CoreClientError('unknown-command', '此操作由协作宿主核验并回报')
+    }
     const client = await this.#readyClient()
-    const pending = isDurableCommand(parsed.command.name) ? await this.#pendingStore() : null
-    pending?.record(parsed.requestId, parsed.command)
+    const pending = await this.#pendingStore()
+    let record: ReturnType<PendingStore['record']>
+    try {
+      if (pending === null && isDurableCommand(parsed.command.name)) throw new Error('数据目录尚未就绪')
+      record = pending?.record(parsed.requestId, parsed.command) ?? 'untracked'
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new CoreClientError('write-failed', `保存待核对请求失败，本次请求尚未发出：${reason}`)
+    }
+    if (record === 'conflict') {
+      // 已受理导入以原件内容为身份。同内容重传会得到新暂存引用，由 Core 核对摘要。
+      const original = pending?.get(parsed.requestId)
+      const canCheckImport = parsed.command.name === 'import.submit' && original?.commandName === 'import.submit'
+      const accepted = canCheckImport && (await client.read('request.status', { requestId: parsed.requestId })).known === true
+      if (!accepted) {
+        throw new CoreClientError('request-conflict', '该 requestId 已用于另一条待核对操作，请沿用原载荷或新建请求')
+      }
+      record = 'existing'
+    }
+    const tracked = record !== 'untracked'
+    if (tracked) {
+      if (this.#sendingPending.has(parsed.requestId)) {
+        throw new CoreClientError('busy', '该请求仍在处理中，请稍后按原请求核对')
+      }
+      this.#sendingPending.add(parsed.requestId)
+    }
     try {
       const result = await client.execute({ requestId: parsed.requestId, actor, command: parsed.command })
       // 拿到结果也不在这里删记录：HTTP 应答可能还没到页面。浏览器确认已收到后
       // 调 `/pending/ack` 再清理；页面此刻断开时，重开后仍能按原 requestId 找回。
       return {
         ok: true,
+        ...(tracked ? { pendingAck: true as const } : {}),
         requestId: result.requestId,
         status: result.status,
         receipt: result.receipt,
@@ -188,27 +217,33 @@ export class PluginRuntime {
       }
     } catch (error) {
       // 服务端已经看过并明确拒绝：这次结果确定，不再留在待核对列表里。
-      if (error instanceof CoreClientError && definitiveWriteError(error.code)) {
+      if (record === 'created' && error instanceof CoreClientError && DEFINITIVE_WRITE_ERRORS.has(error.code)) {
         pending?.remove(parsed.requestId)
       }
       throw error
+    } finally {
+      if (tracked) this.#sendingPending.delete(parsed.requestId)
     }
   }
 
   /** 浏览器已收到本次应答：确认后清理本端的待核对记录。 */
   async ackPending(requestId: string): Promise<void> {
     const store = await this.#pendingStore()
-    store?.remove(requestId)
+    if (!this.#sendingPending.has(requestId)) store?.remove(requestId)
   }
 
   /** 当前宿主的待核对操作；逐条按回执/受理记录核对后再返回。 */
   async pendingOperations(): Promise<PendingOperationView[]> {
     const store = await this.#pendingStore()
     if (store === null) return []
+    const records = store.list()
+    if (records.length === 0) return []
+    const client = await this.#readyClient().catch(() => null)
     const items: PendingOperationView[] = []
-    for (const record of store.list()) {
-      const view = await this.#pendingView(record)
-      if (view !== null) items.push(view)
+    for (const record of records) {
+      items.push(client?.runtime.phase === 'ready'
+        ? await this.#pendingView(client, record)
+        : { ...record, status: 'unavailable', known: false })
     }
     return items
   }
@@ -245,29 +280,28 @@ export class PluginRuntime {
     return this.#pending
   }
 
-  async #pendingView(record: PendingRecord): Promise<PendingOperationView | null> {
+  async #pendingView(client: CoreClient, record: PendingRecord): Promise<PendingOperationView> {
     try {
-      const found = await this.receipt(record.requestId)
-      if (found.receipt !== null) {
-        // 回执已存在：保留入口并显示「已提交」。清理必须等页面确认收到应答
-        // （`/pending/ack`）或用户手动处理；否则页面在应答到达前断开就失去入口。
-        return { ...record, status: 'committed', known: true }
-      }
-    } catch (error) {
-      if (!(error instanceof CoreClientError) || error.code !== 'receipt-not-found') {
-        // Core 暂不可用：保留记录，让界面显示待核对而不是误报成功/失败。
-        return { ...record, status: 'unknown', known: false }
-      }
-    }
-    try {
-      const status = await this.read('request.status', { requestId: record.requestId })
+      const status = await client.read('request.status', { requestId: record.requestId })
       return {
         ...record,
         status: typeof status.state === 'string' ? status.state : 'unknown',
         known: status.known === true,
       }
-    } catch {
-      return { ...record, status: 'unknown', known: false }
+    } catch (error) {
+      if (!(error instanceof CoreClientError) || error.code !== 'unknown-read-kind') {
+        return { ...record, status: 'unavailable', known: false }
+      }
+    }
+    try {
+      await client.receipt(record.requestId)
+      return { ...record, status: 'committed', known: true }
+    } catch (error) {
+      return {
+        ...record,
+        status: error instanceof CoreClientError && error.code === 'receipt-not-found' ? 'unknown' : 'unavailable',
+        known: false,
+      }
     }
   }
 
@@ -275,7 +309,11 @@ export class PluginRuntime {
    * 协作 Adapter 的原样命令通道：错误码原样抛出，由 Adapter 映射成工具/路由结果。
    * 与 `execute` 的区别只是不解析 HTTP 请求体、不把结果包装成面板响应。
    */
-  async command(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult> {
+  async command(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult & { pendingAck?: true }> {
+    if (input.command.name === 'collaboration.deliver') {
+      const { requestId, status, receipt, result, pendingAck } = await this.execute(input, input.actor)
+      return { requestId, status, receipt, result, ...(pendingAck === true ? { pendingAck } : {}) }
+    }
     const client = await this.#readyClient()
     return client.execute(input)
   }
@@ -500,43 +538,30 @@ export class PluginRuntime {
 }
 
 /** 结果已确定、不需要继续保留待核对记录的失败码。 */
-const RETRYABLE_WRITE_ERRORS = new Set([
-  'request-timeout',
-  'connection-lost',
-  'connect-timeout',
-  'connect-failed',
-  'connection-refused',
-  'worker-exited',
-  'worker-failed',
-  'worker-still-running',
-  'not-ready',
-  'startup-budget',
-  'startup-timeout',
-  'core-starting-timeout',
-  'core-unresponsive',
-  'core-heartbeat-timeout',
+const DEFINITIVE_WRITE_ERRORS = new Set([
+  'invalid-input',
+  'invalid-request-id',
+  'invalid-command',
+  'unknown-command',
+  'request-conflict',
+  'state-conflict',
+  'not-found',
+  'staging-missing',
+  'session-held',
+  'session-not-linked',
+  'session-not-owned',
+  'session-ambiguous',
+  'out-of-scope',
   'core-closing',
   'core-draining',
   'busy',
-  'handshake-timeout',
-  'handshake-failed',
-  'protocol-mismatch',
-  'protocol-violation',
-  'storage-unavailable',
-  'write-failed',
-  'disposed',
-  'stopped',
 ])
-
-function definitiveWriteError(code: string): boolean {
-  return !RETRYABLE_WRITE_ERRORS.has(code)
-}
 
 /** 校验并收敛 `execute` 的业务入参；`requestId` 由调用方提供，缺了就拒绝。 */
 function readExecute(body: unknown): { requestId: string; command: { name: string; input?: JsonObject } } {
   if (!isRecord(body)) throw new CoreClientError('invalid-input', '请求体必须是 JSON 对象')
   const requestId = body.requestId
-  if (typeof requestId !== 'string' || requestId === '') {
+  if (typeof requestId !== 'string' || requestId.trim() === '') {
     throw new CoreClientError('invalid-request-id', 'requestId 必须是非空字符串（调用方提供，宿主不会代造）')
   }
   const command = body.command

@@ -18,9 +18,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Iterator
 
 from .. import protocol
@@ -147,6 +148,8 @@ class CollaborationService:
         # 收尾必须走同一命令实现；由 Core 传入在调用方事务里执行命令的函数。
         self._run_command = run_command
         self._grace_seconds = protocol.DEFAULT_CONNECTION_GRACE_SECONDS
+        self._monotonic = time.monotonic
+        self._disconnect_deadlines: dict[str, float] = {}
         # 连接登记/结算来自连接线程与维护线程，不能碰分发循环持有的主连接。
         self._aux_lock = threading.Lock()
         self._aux_connection: sqlite3.Connection | None = None
@@ -215,11 +218,12 @@ class CollaborationService:
                                 "resumed": True,
                                 "superseded": True,
                             }
-                        if _within_grace(row["disconnected_at"], now, self._grace_seconds):
+                        if self._within_grace(resume_id):
                             resumed = store.resume_connection(
                                 conn, resume_id, token, profile_key, stamp
                             )
                             if resumed is not None:
+                                self._disconnect_deadlines.pop(resume_id, None)
                                 return {
                                     "connectionId": resumed["connection_id"],
                                     "token": resumed["token"],
@@ -231,17 +235,13 @@ class CollaborationService:
                 else None
             )
             if existing is not None:
-                if existing["state"] == "active" or _within_grace(
-                    existing["disconnected_at"], now, self._grace_seconds
-                ):
+                if existing["state"] == "active" or self._within_grace(existing["connection_id"]):
                     raise DomainError(
                         protocol.ERR_CONNECTION_IN_USE,
                         "同一 Profile 已有一条协作连接，或旧连接仍在重连宽限期；"
                         "请稍后重试，或由原连接带着 resumeToken 接回",
                     )
                 # 宽限期已过：先按真实回执结算旧连接的在途写入，再发新身份。
-                self._settle_connection(conn, existing["connection_id"], now)
-                store.mark_connection_settled(conn, existing["connection_id"], stamp)
             self._settle_expired_connections(conn, now, profile_key)
             connection_id = f"conn-{new_token()[:16]}"
             token = new_token()
@@ -258,12 +258,8 @@ class CollaborationService:
     def close_connection(self, connection_id: str) -> None:
         """连接断开：只标记该身份；宽限到期后再结算它登记的在途写入。"""
         with self._aux_transaction() as conn:
-            store.disconnect_connection(conn, connection_id, utc_stamp(self._clock()))
-
-    def connection_token(self, connection_id: str) -> str | None:
-        with self._aux_transaction() as conn:
-            row = store.connection_row(conn, connection_id)
-        return None if row is None else str(row["token"])
+            if store.disconnect_connection(conn, connection_id, utc_stamp(self._clock())):
+                self._disconnect_deadlines[connection_id] = self._monotonic() + self._grace_seconds
 
     def reconcile_connections(self) -> None:
         """Core 启动核对：上个进程的活动连接已没有 socket，统一转入宽限结算。
@@ -273,14 +269,21 @@ class CollaborationService:
         """
         with self._aux_transaction() as conn:
             store.disconnect_active_connections(conn, utc_stamp(self._clock()))
+            deadline = self._monotonic() + self._grace_seconds
+            self._disconnect_deadlines = dict.fromkeys(store.disconnected_connection_ids(conn), deadline)
+
+    def _within_grace(self, connection_id: str) -> bool:
+        return self._monotonic() < self._disconnect_deadlines.get(connection_id, 0.0)
 
     def _settle_expired_connections(
         self, conn: sqlite3.Connection, now: datetime, profile_key: str | None
     ) -> None:
-        cutoff = utc_stamp(now - timedelta(seconds=self._grace_seconds))
-        for row in store.expired_connections(conn, before=cutoff, profile_key=profile_key):
-            self._settle_connection(conn, row["connection_id"], now)
-            store.mark_connection_settled(conn, row["connection_id"], utc_stamp(now))
+        for connection_id in store.disconnected_connection_ids(conn, profile_key=profile_key):
+            if self._within_grace(connection_id):
+                continue
+            self._settle_connection(conn, connection_id, now)
+            store.mark_connection_settled(conn, connection_id, utc_stamp(now))
+            self._disconnect_deadlines.pop(connection_id, None)
 
     def _settle_connection(
         self, conn: sqlite3.Connection, connection_id: str, now: datetime
@@ -317,20 +320,25 @@ class CollaborationService:
         """工作台协作面板：已关联会话、待裁决冲突、在途写入与事实版本。"""
         with self._storage.transaction(read_only=True) as conn:
             current = current_context().profile_key
-            sessions = [
+            projections = [
                 projection
                 for projection in (
                     store.session_projection_any(conn, row["session_id"])
                     for row in store.session_rows(conn)
                 )
                 if projection is not None
-                and (projection["ownerProfileKey"] in (None, current))
+            ]
+            sessions = [session for session in projections if session["ownerProfileKey"] in (None, current)]
+            remote_sessions = [
+                session for session in projections
+                if current is not None and session["ownerProfileKey"] not in (None, current)
             ]
             conflicts = [store.conflict_view(conflict) for conflict in store.active_conflicts(conn)]
             writes = [store.write_view(write) for write in store.inflight_writes(conn)]
             facts_revision = self._storage.receipt_revision()
         return {
             "sessions": sessions,
+            "remoteSessions": remote_sessions,
             "conflicts": conflicts,
             "writes": writes,
             "factsRevision": facts_revision,
@@ -355,6 +363,9 @@ class CollaborationService:
                 "session": session,
                 "deliveries": deliveries,
                 "inputs": inputs,
+                "claimMessageIds": (
+                    store.claim_message_ids(conn, session["sessionKey"]) if session["ownerProfileKey"] is None else []
+                ),
                 "writes": [
                     store.write_view(write) for write in writes
                 ],
@@ -531,6 +542,7 @@ class CollaborationService:
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_DELIVER, result, now)
                 return result
             session = store.session_row(conn, session_id)
+            _require_claimed(session)
             if session is not None:
                 self._check_child_scope(conn, session, scope)
             store.ensure_session(conn, session_id, linked_at=stamp, title=title)
@@ -573,6 +585,7 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
+            _require_claimed(session)
             delivery = store.delivery_by_token(conn, token)
             if delivery is None:
                 raise DomainError(
@@ -647,6 +660,7 @@ class CollaborationService:
         digest = reference_digest(page_object, conditions, label)
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
+            _require_claimed(store.session_row(conn, session_id))
             store.ensure_session(conn, session_id, linked_at=stamp)
             reference = store.reference_by_digest(conn, session_id, digest)
             if reference is None:
@@ -687,6 +701,7 @@ class CollaborationService:
         context_refs = normalize_context_refs(payload.get("contextRefs"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
+            _require_claimed(store.session_row(conn, session_id))
             session_key = store.resolve_session(conn, session_id, current_context().profile_key)
             for ref_id in context_refs:
                 reference = store.reference_row(conn, ref_id)
@@ -756,9 +771,11 @@ class CollaborationService:
                     f"父会话尚未关联 DailyScreen：{parent_session_id}",
                 )
             child = store.session_row(conn, child_session_id)
+            _require_claimed(parent)
+            _require_claimed(child)
             if child is not None and child["parent_session_id"] not in (
                 None,
-                parent_session_id,
+                parent["session_id"],
             ):
                 raise DomainError(
                     protocol.ERR_CONFLICT_STATE,
@@ -921,16 +938,7 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
-            if session["claim_state"] == "ambiguous":
-                raise DomainError(
-                    protocol.ERR_SESSION_AMBIGUOUS,
-                    "这条原生会话的归属仍有歧义；请先在协作面板确认所属 Profile",
-                )
-            if session["profile_key"] is None and current_context().profile_key is not None:
-                raise DomainError(
-                    protocol.ERR_SESSION_AMBIGUOUS,
-                    "这条旧会话还没有经过宿主核验的 Profile 认领；请先刷新协作状态完成认领",
-                )
+            _require_claimed(session)
             session_key = session["session_id"]
             existing = store.write_row(conn, domain_request_id)
             if existing is not None:
@@ -1081,6 +1089,18 @@ class CollaborationService:
 
     # --- 手动挂起 ---
 
+    def _hold_target(self, conn: sqlite3.Connection, session_id: str, payload: dict[str, Any]) -> sqlite3.Row:
+        key = normalize_optional_text(payload.get("sessionKey"), "sessionKey", MAX_ID_CHARS + 32)
+        if key is None:
+            session = store.session_row(conn, session_id) or store.foreign_session(
+                conn, session_id, current_context().profile_key
+            )
+        else:
+            session = store.session_row_raw(conn, key)
+        if session is None or (session["native_session_id"] or session["session_id"]) != session_id:
+            raise DomainError(protocol.ERR_SESSION_NOT_LINKED, f"未找到指定的协作会话：{session_id}")
+        return session
+
     def hold(
         self,
         request_id: str,
@@ -1093,15 +1113,7 @@ class CollaborationService:
         session_id = normalize_session_id(payload.get("sessionId"))
         reason = normalize_reason(payload.get("reason"))
         with self._storage.transaction() as conn:
-            session = store.session_row(conn, session_id)
-            if session is None:
-                session = store.foreign_session(
-                    conn, session_id, current_context().profile_key
-                )
-            if session is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-                )
+            session = self._hold_target(conn, session_id, payload)
             session_key = session["session_id"]
             stamp = utc_stamp(now)
             store.hold_session(conn, session_key, reason, stamp)
@@ -1111,6 +1123,7 @@ class CollaborationService:
                 session_key,
                 "pending",
                 at=stamp,
+                intent_id=new_token(),
                 note="Core 已挂起业务写入；等待会话所属端执行原生挂起。",
             )
             result = {"session": store.session_projection_any(conn, session_key)}
@@ -1128,15 +1141,7 @@ class CollaborationService:
         """显式继续：解除领域挂起，原生队列按宿主实际状态继续处理。"""
         session_id = normalize_session_id(payload.get("sessionId"))
         with self._storage.transaction() as conn:
-            session = store.session_row(conn, session_id)
-            if session is None:
-                session = store.foreign_session(
-                    conn, session_id, current_context().profile_key
-                )
-            if session is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-                )
+            session = self._hold_target(conn, session_id, payload)
             if session["hold_state"] != "held":
                 raise DomainError(
                     protocol.ERR_STATE_CONFLICT, "会话当前没有挂起，无需继续"
@@ -1148,6 +1153,7 @@ class CollaborationService:
                 key,
                 "release-pending",
                 at=utc_stamp(now),
+                intent_id=new_token(),
                 note="业务写入已恢复；等待会话所属端结束原生占位。",
             )
             result = {"session": store.session_projection_any(conn, key)}
@@ -1178,29 +1184,30 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
-            evidence = payload.get("evidence")
-            if not isinstance(evidence, dict) or evidence.get("nativeVisible") is not True:
-                store.mark_ambiguous(
-                    conn,
-                    existing["session_id"],
-                    "认领请求缺少宿主核验的原生会话存在证据；请刷新后重试",
-                    utc_stamp(now),
-                )
-                result = {
-                    "session": store.session_projection_any(conn, existing["session_id"]),
-                    "claimed": False,
-                    "reason": "缺少宿主核验的原生会话存在证据；保留历史并暂停原生写入。",
-                }
-                self._record(
-                    conn, request_id, actor_id, fingerprint, COMMAND_SESSION_CLAIM, result, now
-                )
-                return result
             owner = existing["profile_key"]
             if owner is not None and owner != profile_key:
                 raise DomainError(
                     protocol.ERR_CLAIM_CONFLICT,
                     "这条原生会话已由另一个 Profile 认领；本端按自己的会话身份独立继续。",
                 )
+            evidence = payload.get("evidence")
+            observed_message = evidence.get("nativeMessageId") if isinstance(evidence, dict) else None
+            if owner is None and observed_message not in store.claim_message_ids(conn, existing["session_id"]):
+                store.mark_ambiguous(
+                    conn,
+                    existing["session_id"],
+                    "未在当前宿主历史中核对到与旧库对应的原生消息",
+                    utc_stamp(now),
+                )
+                result = {
+                    "session": store.session_projection_any(conn, existing["session_id"]),
+                    "claimed": False,
+                    "reason": "缺少与旧库对应的原生消息证据；保留历史并暂停原生写入。",
+                }
+                self._record(
+                    conn, request_id, actor_id, fingerprint, COMMAND_SESSION_CLAIM, result, now
+                )
+                return result
             if not store.claim_session(
                 conn,
                 existing["session_id"],
@@ -1232,6 +1239,7 @@ class CollaborationService:
     ) -> dict[str, Any]:
         """所属端回报原生挂起/继续的实际结果；Core 据此更新意图状态。"""
         session_id = normalize_session_id(payload.get("sessionId"))
+        intent_id = normalize_id(payload.get("intentId"), "intentId")
         applied = payload.get("applied")
         if not isinstance(applied, bool):
             raise invalid("applied 必须是 true 或 false")
@@ -1244,26 +1252,22 @@ class CollaborationService:
                 )
             owner = session["profile_key"]
             profile_key = current_context().profile_key
-            if owner is not None and owner != profile_key:
+            if owner != profile_key or (owner is None and session["claim_state"] == "ambiguous"):
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_OWNED,
                     "只有会话所属 Profile 能回报原生挂起结果",
                 )
-            if session["hold_state"] == "held":
-                state = "applied" if applied else "pending"
-            else:
-                state = "none" if applied else "release-pending"
+            intent_state = session["native_hold_state"]
+            if intent_id != session["native_hold_intent_id"] or intent_state not in ("pending", "release-pending"):
+                return {"session": store.session_projection_any(conn, session["session_id"])}
+            state = intent_state if not applied else "applied" if intent_state == "pending" else "none"
             store.set_native_hold(
                 conn,
                 session["session_id"],
                 state,
                 at=utc_stamp(now),
-                note=note
-                or (
-                    "所属端已执行原生挂起。"
-                    if state == "applied"
-                    else "所属端尚未执行原生挂起。"
-                ),
+                intent_id=intent_id,
+                note=note if applied else note or session["native_hold_note"],
             )
             result = {"session": store.session_projection(conn, session["session_id"])}
             self._record(
@@ -1782,14 +1786,8 @@ class CollaborationService:
 
     @staticmethod
     def _conflict_session_ids(conflict: dict[str, Any]) -> list[str]:
-        return list(
-            dict.fromkeys(
-                # 新行保存 sessionKey；旧行只有 sessionId（当时就是内部键）。
-                write.get("sessionKey") or write["sessionId"]
-                for write in conflict["agentWrites"]
-                if write.get("sessionKey") or write.get("sessionId")
-            )
-        )
+        keys = map(store.conflict_write_key, conflict["agentWrites"])
+        return list(dict.fromkeys(key for key in keys if key))
 
     def _conflict_session_projections(
         self, conn: sqlite3.Connection, conflict: dict[str, Any]
@@ -1850,6 +1848,7 @@ class CollaborationService:
                     session_id,
                     "release-pending",
                     at=at,
+                    intent_id=new_token(),
                     note="冲突改判 Agent 优先，业务挂起已解除；等待会话所属端结束原生占位。",
                 )
 
@@ -1861,11 +1860,9 @@ class CollaborationService:
         reason: str,
         now: datetime,
     ) -> dict[str, Any] | None:
-        if store.session_row_raw(conn, session_id) is None:
-            if store.session_by_native(conn, session_id) is None:
-                return None
-        row = store.session_row_raw(conn, session_id) or store.session_by_native(conn, session_id)
-        assert row is not None
+        row = store.session_row_raw(conn, session_id)
+        if row is None:
+            return None
         key = row["session_id"]
         stamp = utc_stamp(now)
         store.hold_session(conn, key, reason, stamp)
@@ -1874,6 +1871,7 @@ class CollaborationService:
             key,
             "pending",
             at=stamp,
+            intent_id=new_token(),
             note="冲突裁决已挂起业务写入；等待会话所属端执行原生挂起。",
         )
         return store.session_projection_any(conn, key)
@@ -2101,13 +2099,11 @@ def _client_text(raw: object) -> str | None:
     return text[:200] if text else None
 
 
-def _within_grace(disconnected_at: object, now: datetime, grace_seconds: float) -> bool:
-    if not isinstance(disconnected_at, str) or disconnected_at == "":
-        return False
-    try:
-        moment = datetime.fromisoformat(disconnected_at.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if moment.tzinfo is None:
-        return False
-    return (now - moment).total_seconds() <= grace_seconds
+def _require_claimed(session: sqlite3.Row | None) -> None:
+    if session is not None and session["profile_key"] is None and (
+        session["claim_state"] == "ambiguous" or current_context().profile_key is not None
+    ):
+        raise DomainError(
+            protocol.ERR_SESSION_AMBIGUOUS,
+            "旧会话的归属待确认；请在能读到原会话历史的宿主打开协作面板后再试",
+        )

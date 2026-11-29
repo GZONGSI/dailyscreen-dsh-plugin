@@ -268,6 +268,28 @@ test('本端停用只关闭自己的连接，另一端接入同一实例并读�
   }
 })
 
+test('同一 Profile 接续后旧宿主只用原凭据，不会再替换新宿主', async () => {
+  const dataDir = newDataDir()
+  const original = newClient(dataDir, { reconnectGraceMs: 300, readyTimeoutMs: 4_000 })
+  let successor: CoreClient | undefined
+  try {
+    await original.start()
+    const connectionId = original.connectionId
+    assert.ok(connectionId)
+    successor = newClient(dataDir)
+    await successor.start()
+    assert.equal(successor.connectionId, connectionId)
+    assert.equal(await waitFor(() => original.runtime.phase === 'failed', 7_000), true)
+    assert.equal(successor.runtime.phase, 'ready')
+    assert.equal(successor.connectionId, connectionId)
+    assert.equal((await successor.read('system.status')).schemaVersion !== undefined, true)
+  } finally {
+    await original.stop()
+    await successor?.stop()
+    await waitIdle(dataDir)
+  }
+})
+
 test('两个宿主同时首启只打开一个 Core，连接与回执各自可用', async () => {
   const dataDir = newDataDir()
   const web = newClient(dataDir, {
@@ -590,12 +612,14 @@ test('维护入口在 Core 恢复响应或已不在监听时拒绝终止', async
 test('维护入口发现 Core 已恢复响应时接回实例且不终止进程', async () => {
   const dataDir = newDataDir()
   const holderPid = startHolderProcess()
+  const profileKeys: Array<string | undefined> = []
   const fake = await startFakeCoreServer({
     instanceId: 'core-revived',
     pid: holderPid,
     dataDir,
     mode: 'frozen',
     readyCount: 2,
+    onHello: (profileKey) => profileKeys.push(profileKey),
   })
   const record = writeEndpoint(dataDir, {
     pid: holderPid,
@@ -623,6 +647,7 @@ test('维护入口发现 Core 已恢复响应时接回实例且不终止进程',
     await client.recoverUnresponsive({ instanceId: record.instanceId, pid: holderPid })
     assert.equal(client.runtime.phase, 'ready', '恢复响应后应接回实例')
     assert.equal(client.runtime.instanceId, 'core-revived')
+    assert.deepEqual(profileKeys.slice(-2), [undefined, 'profile-web'], '探针只探活，业务需要重新以 Profile 握手')
     assert.equal(isAlive(holderPid), true, '已恢复的实例不得被终止')
   } finally {
     await client.stop()
@@ -706,6 +731,7 @@ async function startFakeCoreServer(input: {
   readyCount?: number
   /** 伪实例报告给宿主的运行版本；用于跨版本预算归属测试。 */
   runVersion?: string
+  onHello?: (profileKey: string | undefined) => void
 }): Promise<FakeCoreServer> {
   // hang 模式从不回应 hello；frozen 模式只回应前 N 条，之后停止回应所有连接。
   let responsive = input.mode !== 'hang'
@@ -741,13 +767,14 @@ async function startFakeCoreServer(input: {
         const line = buffer.slice(0, index).trim()
         buffer = buffer.slice(index + 1)
         if (line !== '') {
-          let frame: { method?: string } = {}
+          let frame: { method?: string; client?: { profileKey?: string } } = {}
           try {
-            frame = JSON.parse(line) as { method?: string }
+            frame = JSON.parse(line) as typeof frame
           } catch {
             frame = {}
           }
           if (frame.method === 'hello') {
+            input.onHello?.(frame.client?.profileKey)
             if (input.mode === 'mismatch') {
               socket.end(
                 `${JSON.stringify({

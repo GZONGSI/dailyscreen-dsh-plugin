@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 _SCHEMA_V1 = (
     """
@@ -1137,6 +1137,16 @@ def _migrate_v27(conn: sqlite3.Connection, fresh: bool) -> None:
     )
 
 
+def _migrate_v28(conn: sqlite3.Connection, fresh: bool) -> None:
+    if not _table_exists(conn, "collab_sessions"):
+        return
+    _ensure_column(conn, "collab_sessions", "native_hold_intent_id", "TEXT")
+    conn.execute(
+        "UPDATE collab_sessions SET native_hold_intent_id = lower(hex(randomblob(16)))"
+        " WHERE native_hold_state IN ('pending', 'release-pending') AND native_hold_intent_id IS NULL"
+    )
+
+
 def _ensure_column(
     conn: sqlite3.Connection, table: str, column: str, definition: str
 ) -> None:
@@ -1316,6 +1326,7 @@ _MIGRATIONS: dict[int, Migration] = {
     25: _migrate_v25,
     26: _SCHEMA_V26,
     27: _migrate_v27,
+    28: _migrate_v28,
 }
 
 

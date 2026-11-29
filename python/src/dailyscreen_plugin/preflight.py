@@ -30,9 +30,8 @@ def collect_environment(data_dir: Path) -> dict[str, Any]:
     writable = True
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
-        probe = data_dir / ".dailyscreen-write-probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(dir=data_dir, prefix=".dailyscreen-write-probe-") as probe:
+            probe.write(b"ok")
     except OSError as error:
         writable = False
         reasons.append(f"数据目录不可写：{error}")

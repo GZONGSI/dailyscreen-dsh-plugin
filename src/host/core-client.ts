@@ -183,6 +183,7 @@ export class CoreClient {
   #epoch = 0
   #stopping = false
   #disposed = false
+  #resume: { connectionId: string; token: string } | null | undefined
 
   constructor(options: CoreClientOptions) {
     this.#dataDir = path.resolve(options.dataDir)
@@ -374,8 +375,9 @@ export class CoreClient {
     const probe = await this.#probeEndpoint(record)
     assertCurrent(probe.kind === 'ready' ? probe.connection : undefined)
     if (probe.kind === 'ready') {
-      const recovered = probe.connection
-      this.#adopt(recovered)
+      const recovered = await this.#adoptAfterProbe(probe.connection, epoch)
+      assertCurrent()
+      if (recovered === null) return
       this.#detail =
         recovered.instanceId === input.instanceId
           ? 'Core 已恢复响应；未发送终止信号'
@@ -425,7 +427,8 @@ export class CoreClient {
         const reprobe = await this.#probeEndpoint(current)
         assertCurrent(reprobe.kind === 'ready' ? reprobe.connection : undefined)
         if (reprobe.kind === 'ready') {
-          this.#adopt(reprobe.connection)
+          await this.#adoptAfterProbe(reprobe.connection, epoch)
+          assertCurrent()
           this.#detail = 'Core 在收到终止信号后恢复响应；已接回，未发送强制终止信号'
           return
         }
@@ -940,16 +943,14 @@ export class CoreClient {
     return path.join(this.#dataDir, '.core-host', `${this.#options.identity.profileKey}.json`)
   }
 
-  #readResume(): { instanceId?: string; connectionId?: string; token?: string } | null {
+  #readResume(): { connectionId: string; token: string } | null {
     try {
       const raw: unknown = JSON.parse(readFileSync(this.#resumePath(), 'utf8'))
       if (!isRecord(raw)) return null
-      const resume: { instanceId?: string; connectionId?: string; token?: string } = {}
-      for (const key of ['instanceId', 'connectionId', 'token'] as const) {
-        const value = raw[key]
-        if (typeof value === 'string' && value !== '') resume[key] = value
-      }
-      return resume.connectionId === undefined || resume.token === undefined ? null : resume
+      const { connectionId, token } = raw
+      return typeof connectionId === 'string' && connectionId !== '' && typeof token === 'string' && token !== ''
+        ? { connectionId, token }
+        : null
     } catch {
       return null
     }
@@ -958,6 +959,8 @@ export class CoreClient {
   #saveResume(connection: CoreConnection): void {
     const ready = connection.ready
     if (ready.connectionId === undefined || ready.resumeToken === undefined) return
+    // 运行中的客户端只用自己握手取得的凭据，避免读到继任者换发的凭据并反复抢回连接。
+    this.#resume = { connectionId: ready.connectionId, token: ready.resumeToken }
     const directory = path.dirname(this.#resumePath())
     try {
       mkdirSync(directory, { recursive: true })
@@ -1052,8 +1055,8 @@ export class CoreClient {
             connection.close()
             throw this.#fail('core-heartbeat-timeout', 'Core 可以握手，但没有回应心跳；请重新准备并重试')
           }
-          this.#adopt(connection)
-          this.#confirmHeartbeat(connection)
+          const recovered = await this.#adoptAfterProbe(connection, epoch)
+          if (recovered !== null) this.#confirmHeartbeat(recovered)
           return
         }
       }
@@ -1110,7 +1113,7 @@ export class CoreClient {
             return
           }
           if (probe.kind === 'ready') {
-            this.#adopt(probe.connection)
+            await this.#adoptAfterProbe(probe.connection, epoch)
             return
           }
           if (probe.kind === 'hung' && this.#terminationTarget(record.instanceId, record.pid) !== null) {
@@ -1204,6 +1207,23 @@ export class CoreClient {
     return true
   }
 
+  /** 探针只证明 Core 仍可响应。业务调用必须另外用本端 Profile 握手。 */
+  async #adoptAfterProbe(probe: CoreConnection, epoch: number): Promise<CoreConnection | null> {
+    probe.close()
+    const outcome = await this.#attachExisting(2_500)
+    if (epoch !== this.#epoch || this.#disposed || this.#stopping) {
+      if (outcome.kind === 'attached') outcome.connection.close()
+      return null
+    }
+    if (outcome.kind === 'attached') {
+      this.#adopt(outcome.connection)
+      return outcome.connection
+    }
+    const detail = outcome.kind === 'none' ? '连接记录已变化' : 'detail' in outcome ? outcome.detail : outcome.message
+    const code = outcome.kind === 'incompatible' ? outcome.code : 'core-locked'
+    throw this.#fail(code, `Core 探针已收到回应，但本端 Profile 尚未接回：${detail}`)
+  }
+
   /**
    * 维护终止前的活体探针。
    *
@@ -1218,22 +1238,16 @@ export class CoreClient {
     | { kind: 'hung'; detail: string }
     | { kind: 'unavailable'; detail: string }
   > {
-    const epoch = this.#epoch
     try {
       const connection = await CoreConnection.open({
         endpoint: record,
         dataDir: this.#dataDir,
-        client: this.#identity(true),
+        client: this.#identity(),
         // 回环连接本身是瞬时的；2.5s 主要用于区分「端口在但不回应」。
         connectTimeoutMs: 2_500,
         requestTimeoutMs: this.#options.requestTimeoutMs,
         heartbeatIntervalMs: this.#options.heartbeatIntervalMs,
         heartbeatTimeoutMs: this.#options.heartbeatTimeoutMs,
-        onHeartbeat: (connection) => this.#confirmHeartbeat(connection),
-        onClosed: (reason) => {
-          if (epoch !== this.#epoch) return
-          this.#handleConnectionClosed(reason)
-        },
       })
       return { kind: 'ready', connection }
     } catch (error) {
@@ -1255,7 +1269,8 @@ export class CoreClient {
   }
 
   #identity(resume = false): CoreClientIdentity {
-    const stored = resume ? this.#readResume() : null
+    if (!resume) return { kind: this.#options.clientKind, pid: process.pid, version: this.#options.runVersion }
+    if (this.#resume === undefined) this.#resume = this.#readResume()
     return {
       kind: this.#options.clientKind,
       pid: process.pid,
@@ -1263,9 +1278,7 @@ export class CoreClient {
       hostKey: this.#options.identity.hostKey,
       profileKey: this.#options.identity.profileKey,
       label: this.#options.identity.label,
-      ...(stored === null
-        ? {}
-        : { resume: { connectionId: stored.connectionId, token: stored.token } }),
+      ...(this.#resume === null ? {} : { resume: this.#resume }),
     }
   }
 

@@ -55,9 +55,6 @@ class _BlockingCore:
             "resumed": False,
         }
 
-    def host_connection_token(self, connection_id: str) -> str:
-        return f"token-{connection_id.rsplit('-', 1)[-1]}"
-
     def close_host_connection(self, connection_id: str) -> None:
         self.closed_connections.append(connection_id)
 
@@ -469,6 +466,71 @@ class TcpCoreQueueLockTest(unittest.TestCase):
         with self.server._lock:
             self.server._connections[id(connection)] = connection
         return connection
+
+    def test_replacing_socket_does_not_hold_service_lock_or_accept_old_frames(self) -> None:
+        old = self._connection(1)
+        successor = self._connection(2)
+        healthy = self._connection(3)
+        self.core.open_host_connection = lambda client: {"connectionId": "same", "token": "latest", "resumed": True}
+        old.client = successor.client = {"profileKey": "same-profile"}
+        self.assertIsNone(old._bind_identity())
+
+        old._close_lock.acquire()
+        thread = threading.Thread(target=successor._bind_identity, daemon=True)
+        try:
+            thread.start()
+            deadline = time.monotonic() + 2
+            while not old._superseded and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(old._superseded)
+            self.assertTrue(thread.is_alive())
+            self.assertTrue(self.server._lock.acquire(timeout=1))
+            self.server._lock.release()
+            self.server.submit(old, {"id": "too-late", "method": "read"})
+            self.server.submit(healthy, {"id": "healthy", "method": "read"})
+            self.assertEqual(self.server.pending_total(), 1)
+            self.assertEqual(old.pending, 0)
+        finally:
+            old._close_lock.release()
+            thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.core.closed_connections, [])
+        successor.close()
+        self.assertEqual(self.core.closed_connections, ["same"])
+
+    def test_disconnect_is_saved_before_checking_resume(self) -> None:
+        old, successor = self._connection(1), self._connection(2)
+        closed = threading.Event()
+        allow_close = threading.Event()
+        events: list[str] = []
+
+        def open_identity(client: dict[str, Any]) -> dict[str, Any]:
+            events.append("open")
+            return {"connectionId": "same", "token": "latest", "resumed": len(events) > 1}
+
+        def close_identity(connection_id: str) -> None:
+            closed.set()
+            allow_close.wait(3)
+            events.append("close")
+
+        self.core.open_host_connection = open_identity
+        self.core.close_host_connection = close_identity
+        old.client = successor.client = {"profileKey": "same-profile"}
+        self.assertIsNone(old._bind_identity())
+        closing = threading.Thread(target=old.close, daemon=True)
+        opening = threading.Thread(target=successor._bind_identity, daemon=True)
+        closing.start()
+        try:
+            self.assertTrue(closed.wait(2))
+            opening.start()
+            opening.join(timeout=0.2)
+            self.assertEqual(events, ["open"])
+        finally:
+            allow_close.set()
+            closing.join(timeout=2)
+            if opening.ident is not None:
+                opening.join(timeout=2)
+        self.assertEqual(events, ["open", "close", "open"])
 
     def test_busy_close_does_not_block_other_connection_on_service_lock(self) -> None:
         first = self._connection(1)

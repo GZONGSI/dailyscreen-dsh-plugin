@@ -15,7 +15,7 @@ from ..domain import canonical_json
 
 _SESSION_COLUMNS = (
     "session_id, native_session_id, profile_key, host_label, claim_state,"
-    " native_hold_state, native_hold_at, native_hold_note, title, linked_at,"
+    " native_hold_state, native_hold_at, native_hold_note, native_hold_intent_id, title, linked_at,"
     " hold_state, hold_reason, held_at, released_at,"
     " parent_session_id, parent_input_id, run_id, provider, local"
 )
@@ -230,13 +230,23 @@ def mark_ambiguous(conn: sqlite3.Connection, session_id: str, note: str, at: str
     )
 
 
+def claim_message_ids(conn: sqlite3.Connection, session_key: str) -> list[str]:
+    return [row[0] for row in conn.execute(
+        "SELECT native_message_id FROM collab_inputs WHERE session_id = ?"
+        " UNION SELECT native_message_id FROM collab_reference_bindings WHERE session_id = ?",
+        (session_key, session_key),
+    ) if row[0]]
+
+
 def set_native_hold(
-    conn: sqlite3.Connection, session_id: str, state: str, *, at: str, note: str | None = None
+    conn: sqlite3.Connection, session_id: str, state: str, *, at: str, intent_id: str,
+    note: str | None = None,
 ) -> None:
     conn.execute(
-        "UPDATE collab_sessions SET native_hold_state = ?, native_hold_at = ?, native_hold_note = ?"
+        "UPDATE collab_sessions SET native_hold_state = ?, native_hold_at = ?, native_hold_note = ?,"
+        " native_hold_intent_id = ?"
         " WHERE session_id = ?",
-        (state, at, note, session_id),
+        (state, at, note, intent_id, session_id),
     )
 
 
@@ -365,6 +375,7 @@ def _session(row: sqlite3.Row, conn: sqlite3.Connection) -> dict[str, Any]:
         "claimState": row["claim_state"],
         "nativeHold": {
             "state": row["native_hold_state"],
+            "intentId": row["native_hold_intent_id"],
             "at": row["native_hold_at"],
             "note": row["native_hold_note"],
         },
@@ -829,7 +840,7 @@ def conflicts(
         rows = [
             conflict
             for conflict in rows
-            if any(_conflict_write_key(write) == key for write in conflict["agentWrites"])
+            if any(conflict_write_key(write) == key for write in conflict["agentWrites"])
         ]
     return rows[:limit]
 
@@ -881,7 +892,7 @@ def active_conflicts_for_session(
         conflict
         for conflict in conflicts(conn, limit=limit)
         if conflict["state"] in ("pending", "awaiting-agent")
-        and any(_conflict_write_key(write) == key for write in conflict["agentWrites"])
+        and any(conflict_write_key(write) == key for write in conflict["agentWrites"])
     ]
 
 
@@ -889,7 +900,7 @@ def pending_conflicts_for_session(conn: sqlite3.Connection, session_id: str) -> 
     return len(active_conflicts_for_session(conn, session_id))
 
 
-def _conflict_write_key(write: dict[str, Any]) -> str:
+def conflict_write_key(write: dict[str, Any]) -> str:
     """冲突里保存的会话内部键。
 
     schema 27 之前的旧行没有 `sessionKey`，其 `sessionId` 就是内部键；新行
@@ -1224,28 +1235,23 @@ def open_connection(
     return row
 
 
-def disconnect_connection(conn: sqlite3.Connection, connection_id: str, at: str) -> None:
-    conn.execute(
+def disconnect_connection(conn: sqlite3.Connection, connection_id: str, at: str) -> bool:
+    return conn.execute(
         "UPDATE collab_connections SET state = 'disconnected', disconnected_at = ?"
         " WHERE connection_id = ? AND state = 'active'",
         (at, connection_id),
-    )
+    ).rowcount != 0
 
 
-def expired_connections(
-    conn: sqlite3.Connection, *, before: str, profile_key: str | None = None
-) -> list[sqlite3.Row]:
-    """断线时间早于 `before` 且还没结算的连接；按 Profile 可选收窄。"""
-    query = (
-        "SELECT connection_id, profile_key, host_label, token, state, opened_at,"
-        " last_seen_at, disconnected_at, settled_at, resume_count"
-        " FROM collab_connections WHERE state = 'disconnected' AND disconnected_at <= ?"
-    )
-    params: tuple[object, ...] = (before,)
+def disconnected_connection_ids(
+    conn: sqlite3.Connection, *, profile_key: str | None = None
+) -> list[str]:
+    query = "SELECT connection_id FROM collab_connections WHERE state = 'disconnected'"
+    params: tuple[object, ...] = ()
     if profile_key is not None:
         query += " AND profile_key = ?"
         params += (profile_key,)
-    return conn.execute(query, params).fetchall()
+    return [row["connection_id"] for row in conn.execute(query, params)]
 
 
 def mark_connection_settled(conn: sqlite3.Connection, connection_id: str, at: str) -> None:

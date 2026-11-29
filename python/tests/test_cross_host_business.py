@@ -204,12 +204,21 @@ class ProfileSessionIsolationTest(_CrossHostBase):
             {"name": "collaboration.deliver", "input": self._delivery_payload("session-legacy")},
         )["result"]
         self.assertIsNone(legacy["session"]["ownerProfileKey"])
+        self.bind("session-legacy", legacy["delivery"]["token"], "legacy-original-message")
+        rejected = self.command_in(HOST_B, "collaboration.session.claim", {
+            "sessionId": "session-legacy", "evidence": {"nativeMessageId": "same-session-different-message"},
+        })
+        self.assertFalse(rejected["claimed"])
+        self.assertEqual(rejected["session"]["claimState"], "ambiguous")
+        with self.assertRaises(Exception) as unsafe:
+            self.command_in(HOST_B, "collaboration.deliver", self._delivery_payload("session-legacy"))
+        self.assertEqual(getattr(unsafe.exception, "code", ""), "session-ambiguous")
         claimed = self.core.execute(
             "claim-1",
             {"id": "web-panel", "kind": "human"},
             {
                 "name": "collaboration.session.claim",
-                "input": {"sessionId": "session-legacy", "evidence": {"nativeVisible": True}},
+                "input": {"sessionId": "session-legacy", "evidence": {"nativeMessageId": "legacy-original-message"}},
             },
             context=HOST_A,
         )["result"]
@@ -222,7 +231,7 @@ class ProfileSessionIsolationTest(_CrossHostBase):
                 {"id": "web-panel", "kind": "human"},
                 {
                     "name": "collaboration.session.claim",
-                    "input": {"sessionId": "session-legacy", "evidence": {"nativeVisible": True}},
+                    "input": {"sessionId": "session-legacy", "evidence": {"nativeMessageId": "legacy-original-message"}},
                 },
                 context=HOST_B,
             )
@@ -283,11 +292,33 @@ class ProfileSessionIsolationTest(_CrossHostBase):
             {"id": "web-panel", "kind": "human"},
             {
                 "name": "collaboration.native-hold.settle",
-                "input": {"sessionId": "session-owner", "applied": True},
+                "input": {
+                    "sessionId": "session-owner", "applied": True,
+                    "intentId": held["session"]["nativeHold"]["intentId"],
+                },
             },
             context=HOST_A,
         )["result"]
         self.assertEqual(settled["session"]["nativeHold"]["state"], "applied")
+
+    def test_stale_native_ack_does_not_settle_replacement_intent(self) -> None:
+        session = "same-native-hold"
+        first = self.command_in(HOST_A, "collaboration.deliver", self._delivery_payload(session))["session"]
+        second = self.command_in(HOST_B, "collaboration.deliver", self._delivery_payload(session))["session"]
+        target = {"sessionId": session, "sessionKey": first["sessionKey"]}
+        held = self.command_in(HOST_B, "collaboration.hold", {**target, "reason": "来自 B"})["session"]
+        released = self.command_in(HOST_B, "collaboration.resume", target)["session"]
+        held_again = self.command_in(HOST_B, "collaboration.hold", {**target, "reason": "重新挂起"})["session"]
+        self.assertEqual(len({row["nativeHold"]["intentId"] for row in (held, released, held_again)}), 3)
+        for old in (held, released):
+            result = self.command_in(HOST_A, "collaboration.native-hold.settle", {
+                "sessionId": session, "intentId": old["nativeHold"]["intentId"], "applied": True,
+            })["session"]
+            self.assertEqual(result["nativeHold"], held_again["nativeHold"])
+        overview = self.read_in(HOST_B, "collaboration.overview")
+        self.assertEqual(overview["sessions"][0]["sessionKey"], second["sessionKey"])
+        self.assertEqual(overview["sessions"][0]["hold"]["state"], "none")
+        self.assertEqual(overview["remoteSessions"][0]["sessionKey"], first["sessionKey"])
 
     def test_same_native_session_id_can_bind_input_and_write_in_each_profile(self) -> None:
         delivered_a = self.core.execute(
@@ -478,12 +509,18 @@ class ProfileSessionIsolationTest(_CrossHostBase):
 
 
 class ConnectionIdentityTest(_CrossHostBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.monotonic_seconds = 0.0
+        self.core.collaboration._monotonic = lambda: self.monotonic_seconds
+
     def test_resume_within_grace_and_settle_after_expiry(self) -> None:
         service = self.core.collaboration
         client = {"profileKey": "profile-a", "label": "Web A"}
         opened = service.open_connection(client)
         self.assertFalse(opened["resumed"])
         service.close_connection(opened["connectionId"])
+        self.clock.advance(seconds=3_600)
         resumed = service.open_connection(
             {**client, "resume": {"connectionId": opened["connectionId"], "token": opened["token"]}}
         )
@@ -491,7 +528,7 @@ class ConnectionIdentityTest(_CrossHostBase):
         self.assertEqual(resumed["connectionId"], opened["connectionId"])
 
         service.close_connection(opened["connectionId"])
-        self.clock.advance(seconds=30)
+        self.monotonic_seconds += 30
         fresh = service.open_connection(
             {**client, "resume": {"connectionId": opened["connectionId"], "token": opened["token"]}}
         )
@@ -523,7 +560,7 @@ class ConnectionIdentityTest(_CrossHostBase):
         self.assertEqual(getattr(grace.exception, "code", ""), "connection-in-use")
 
         # 宽限期结束：按真实回执结算旧连接后，新连接可以接续同一 Profile。
-        self.clock.advance(seconds=30)
+        self.monotonic_seconds += 30
         fresh = service.open_connection(client)
         self.assertFalse(fresh["resumed"])
         self.assertNotEqual(fresh["connectionId"], opened["connectionId"])
@@ -580,7 +617,7 @@ class ConnectionIdentityTest(_CrossHostBase):
         )
 
         service.close_connection(opened["connectionId"])
-        self.clock.advance(seconds=30)
+        self.monotonic_seconds += 30
         # 另一端在结算期间仍可完成业务写入。
         self.core.execute(
             "other-during-settle",

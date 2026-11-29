@@ -209,12 +209,12 @@ export async function execute(requestId: string, command: Command): Promise<Exec
     const message = `这次人工写入没有提交（${object}）：同对象仍有在途 Agent 写入，已在「协作」面板登记，等待你选择谁先做；本次请求不会自动重试。`
     noteWriteConflict({ message, conflict })
     // 冲突是明确结果（没有提交）；后续由协作面板按冲突身份继续，不再挂在待核对里。
-    acknowledgePending(requestId)
+    if (body.pendingAck === true) acknowledgePending(requestId)
     throw new ApiFailure(409, COLLABORATION_ERRORS.conflictPending, message, conflict ?? undefined)
   }
   // 应答已经到页面：确认后 Host 才清理待核对记录。页面在应答前断开时不会
   // 走到这里，重开后仍能按原 requestId 找回。
-  acknowledgePending(requestId)
+  if (body?.pendingAck === true) acknowledgePending(requestId)
   return body
 }
 
@@ -264,7 +264,7 @@ export async function fetchPendingOperations(): Promise<PendingOperationView[]> 
 
 /** 按原 requestId 重试一条待核对操作。 */
 export async function retryPendingOperation(requestId: string): Promise<ExecuteResponse> {
-  const body = await readJson<ExecuteResponse>(
+  return readJson<ExecuteResponse>(
     await request('/pending/retry', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -272,8 +272,6 @@ export async function retryPendingOperation(requestId: string): Promise<ExecuteR
     }),
     '/pending/retry',
   )
-  acknowledgePending(requestId)
-  return body
 }
 
 /** 用户确认不再需要后清理待核对记录；已提交的事实不受影响。 */
@@ -567,11 +565,12 @@ async function postMonitoringCommand<T>(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input === undefined ? { requestId } : { requestId, ...input }),
   })
-  const body = await readJson<{ result?: unknown }>(response, path)
+  const body = await readJson<ExecuteResponse>(response, path)
   const result = body?.result
   if (typeof result !== 'object' || result === null || Array.isArray(result)) {
     throw new ApiFailure(0, 'invalid-result', `${path} 没有返回业务结果；请按原 requestId 读回执核对`)
   }
+  if (body.pendingAck === true) acknowledgePending(requestId)
   return result as T
 }
 
@@ -896,24 +895,25 @@ export async function deliverToSession(
   ) {
     throw new ApiFailure(0, 'invalid-result', '交付结果的结构不完整；交付可能已登记，请在协作面板核对')
   }
+  if (typeof body.pendingRequestId === 'string') acknowledgePending(body.pendingRequestId)
   return { delivery: body.delivery, session: body.session, draftText }
 }
 
 /** 手动挂起：Core 保留 `held`，Host 再让原生队列停在这个会话。 */
-export async function holdCollaborationSession(sessionId: string, reason: string): Promise<CollaborationHoldResult> {
+export async function holdCollaborationSession(sessionId: string, reason: string, sessionKey?: string): Promise<CollaborationHoldResult> {
   return readHoldResult(await request('/collaboration/hold', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId, reason }),
+    body: JSON.stringify({ sessionId, sessionKey, reason }),
   }), '/collaboration/hold')
 }
 
 /** 显式继续：解除 `held`，原生队列按宿主实际状态处理。 */
-export async function resumeCollaborationSession(sessionId: string): Promise<CollaborationHoldResult> {
+export async function resumeCollaborationSession(sessionId: string, sessionKey?: string): Promise<CollaborationHoldResult> {
   return readHoldResult(await request('/collaboration/resume', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId }),
+    body: JSON.stringify({ sessionId, sessionKey }),
   }), '/collaboration/resume')
 }
 

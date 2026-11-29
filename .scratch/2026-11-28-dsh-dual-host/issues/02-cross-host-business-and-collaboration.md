@@ -4,9 +4,26 @@
 
 **Blocked by** [01 双端共用 Core 与进程生命周期](01-shared-core-lifecycle.md)。
 
-**Status:** ready-for-human（实现、复审修复与双 Web 宿主验证完成；官方 Electron 窗口的双端业务、真实人工/Agent 冲突和长操作/队列时延仍待人工补验）
+**Status:** ready-for-human（最终复审修复、双 Web 与官方 Electron 内置宿主验证已完成；正式 Electron 窗口内的双端业务和原生协作仍待验）
 
 [父规格 B、C 与验证决策](../spec.md)
+
+## 最终复审修订（2026-11-29）
+
+在 `899f525` 上重新检查连接、归属、原生操作和待核对。候选包更新为 `0.9.0-core.7`。锁定宿主仍为 DSH `0.2.2-rc.5`。
+
+- 接续和持久断线登记使用同一把身份锁。关闭旧 socket 在锁外执行，旧 socket 停止受理新帧，已受理帧排完后才开始单调时钟宽限。宿主重连使用本进程自己的凭据，维护探针确认响应后另以原 Profile 握手。
+- 旧会话认领先用 DSH 的历史读取接口核对旧库保存的原生消息。仅同名或没有匹配证据时保留历史并暂停原生写入。其他 Profile 的会话在工作台按内部键显示和操作，所属端才可以打开原生会话和回报执行。
+- schema v28 为原生挂起和继续保存意图 ID，旧版待执行记录在迁移时补齐。所属端按意图执行，Core 忽略已被替换意图的迟到回报。锁定版 DSH 的 `pre-step` 已经从原生队列取出消息，若在此时发现跨端挂起，Adapter 用原消息身份放回队首，显式继续时再唤醒。 [DSH 领取消费](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/agent.ts#L269-L295) · [队首插入](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/inbox.ts#L101-L122)
+- 待核对记录保留原命令和载荷，异载荷拒绝及不确定错误保留原入口。已提交结果可从工作台直接读原回执，正常页面收到应答后确认清理。已受理导入同内容重新上传时，仍由 Core 按来源摘要校验重放身份。并发启动自检各用独立探测文件。
+- `0.9.0-core.6` 只支持 schema v27。需要核对旧包时使用升级前独立副本，正式迁移和切换仍由工单 03 处理。
+
+候选包 `dailyscreen-plugin-0.9.0-core.7.tgz`，98 文件，SHA-256 `73217032365C6B3AB176BA353BA7C1C6B0D73A2A20EC1E0F2B32CBF124BBFE4C`。
+
+- 类型检查、构建和打包通过。Node 330 项、Python 532 项测试通过，Python 全量使用 CPython `3.15.2` 与 SQLite `3.53.4`。
+- 双 Web 隔离宿主 130 项断言通过，Core 崩溃后约 446 ms 接到同一继任实例并读回原回执。证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T06-33-11-429Z/`。
+- 官方 Electron 安装包内置宿主和隔离浏览器通过 637 项断言，包含导入同内容换暂存引用、归类游标回执核对、观察、草稿与监控。桌面回归脚本改为在卡片视图点击实际的回执核对按钮。证据在 `.local/acceptance/02-cross-host-business/desktop-core.7-20261129T070831.log`。两组真实宿主验证均使用现有隔离 venv 的 Python `3.14.6` 与 SQLite `3.50.4`。
+- 正式 Electron 窗口内 Web 与 Desktop 的实际原生协作、旧会话人工确认、跨端后台任务中断时延仍按下方验收项目补证据。
 
 ## 完成记录（2026-11-29，复审后修订）
 

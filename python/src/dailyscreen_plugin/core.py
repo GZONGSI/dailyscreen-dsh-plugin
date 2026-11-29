@@ -352,9 +352,6 @@ class Core:
     def close_host_connection(self, connection_id: str) -> None:
         self.collaboration.close_connection(connection_id)
 
-    def host_connection_token(self, connection_id: str) -> str | None:
-        return self.collaboration.connection_token(connection_id)
-
     # --- 读取 ---
 
     def read(
@@ -452,7 +449,6 @@ class Core:
         request_id = (payload or {}).get("requestId")
         if not isinstance(request_id, str) or request_id.strip() == "":
             raise CoreError(protocol.ERR_INVALID_REQUEST_ID, "requestId 必须是非空字符串")
-        request_id = request_id.strip()
         receipt = self.storage.get_receipt(request_id)
         if receipt is not None:
             return {

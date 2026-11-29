@@ -37,6 +37,7 @@ export interface NativeInbox {
   readonly nextTurn: readonly unknown[]
   readonly nextStep: readonly unknown[]
   remove(messageId: string): boolean
+  prepend?(target: 'next-turn' | 'next-step', message: Record<string, unknown>): void
 }
 
 /** 挂起只需要 agent 的这几个公开成员（不 import 宿主包）。 */

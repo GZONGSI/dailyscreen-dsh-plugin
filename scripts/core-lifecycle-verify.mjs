@@ -180,13 +180,14 @@ function spawnHost(node, options = {}) {
       const origin = await this.origin(timeoutMs)
       const { cookie } = await loginToHost(origin, this)
       const api = (route, init) => requestJson(origin, route, init, cookie)
+      let lastStatus = null
       const ready = await waitFor(async () => {
-        const probe = await api(STATUS).catch(() => null)
-        return probe !== null && probe.status === 200 && probe.body?.ready === true
+        lastStatus = await api(STATUS).catch(() => null)
+        return lastStatus !== null && lastStatus.status === 200 && lastStatus.body?.ready === true
       }, timeoutMs)
       if (!ready) {
         throw new Error(
-          `${node.label} 的插件路由没有在 ${timeoutMs}ms 内就绪\n${stderr.split(/\r?\n/).slice(-20).join('\n')}`,
+          `${node.label} 的插件路由没有在 ${timeoutMs}ms 内就绪（HTTP ${lastStatus?.status ?? '未知'}，准备检查 ${JSON.stringify(lastStatus?.body?.python?.checks ?? [])}）\n${stderr.split(/\r?\n/).slice(-20).join('\n')}`,
         )
       }
       this.originUrl = origin
@@ -459,6 +460,7 @@ async function main() {
     const lockRecordValue = lockRecord()
     assert(lockRecordValue !== null && lockRecordValue.pid === shared.pid, `锁记录属于同一 Core（${lockRecordValue?.pid}）`)
   })
+  if (shared === null) return
 
   await scenario('跨端业务：一端写入，另一端读回同一回执', async () => {
     const run = randomUUID().slice(0, 8)

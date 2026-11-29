@@ -8,7 +8,7 @@
 
 import * as React from 'react'
 
-import type { PendingOperationView } from '../contracts/api.ts'
+import type { PendingOperationView, ReceiptResponse } from '../contracts/api.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 
@@ -56,6 +56,7 @@ function statusText(record: PendingOperationView): string {
   if (record.status === 'committed') return '已提交，可读回执'
   if (record.status === 'accepted') return '已受理，等待业务结算'
   if (record.status === 'publishing') return '导入已受理，正在逐来源发布'
+  if (record.status === 'unavailable') return '待核对，暂时无法读取 Core 的结果'
   if (record.known === false) return '待核对：Core 没有这条请求的回执或受理记录'
   return '待核对：结果未知，可能尚未提交'
 }
@@ -107,6 +108,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
   const [busy, setBusy] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
+  const [receipt, setReceipt] = React.useState<ReceiptResponse | null>(null)
   const loading = React.useRef(false)
 
   const refresh = React.useCallback(async (): Promise<void> => {
@@ -135,17 +137,26 @@ export function PendingOperationsBanner(): React.ReactElement | null {
     }
   }, [refresh])
 
-  const retry = async (record: PendingOperationView): Promise<void> => {
+  const recover = async (record: PendingOperationView): Promise<void> => {
     setBusy(record.requestId)
     setError(null)
     setNotice(null)
+    setReceipt(null)
     try {
+      if (record.status === 'committed') {
+        const found = await api.fetchReceipt(record.requestId)
+        if (found === null) throw new Error('暂未读到原回执，请刷新后再核对')
+        setReceipt(found)
+        return
+      }
       const response = await api.retryPendingOperation(record.requestId)
-      setNotice(
-        response.status === 'accepted'
-          ? `「${labelOf(record)}」已受理，之后可按同一请求查回结果。`
-          : `「${labelOf(record)}」已按原请求提交并读到结果。`,
-      )
+      if (response.status === 'conflict') {
+        setNotice(`「${labelOf(record)}」仍有写入冲突，请在协作面板裁决。`)
+      } else if (response.receipt === null) {
+        setNotice(`「${labelOf(record)}」已受理，之后可按同一请求核对结果。`)
+      } else {
+        setReceipt({ ok: true, receipt: response.receipt, result: response.result })
+      }
       await refresh()
       setOpen(true)
     } catch (cause) {
@@ -159,6 +170,8 @@ export function PendingOperationsBanner(): React.ReactElement | null {
   const dismiss = async (record: PendingOperationView): Promise<void> => {
     setBusy(record.requestId)
     setError(null)
+    setReceipt(null)
+    setNotice(null)
     try {
       await api.dismissPendingOperation(record.requestId)
       await refresh()
@@ -192,7 +205,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
                 <div style={{ opacity: 0.65, fontSize: 12, wordBreak: 'break-all' }}>requestId {record.requestId}</div>
               </div>
               <button type="button" style={styles.button} disabled={busy !== null}
-                onClick={() => void retry(record)}>
+                onClick={() => void recover(record)}>
                 {record.status === 'committed' ? '读回结果' : '用原请求重试'}
               </button>
               <button type="button" style={styles.button} disabled={busy !== null}
@@ -201,6 +214,11 @@ export function PendingOperationsBanner(): React.ReactElement | null {
               </button>
             </div>
           ))}
+          {receipt === null ? null : (
+            <pre aria-label="原请求回执" style={{ maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+              {JSON.stringify({ receipt: receipt.receipt, result: receipt.result }, null, 2)}
+            </pre>
+          )}
         </section>
       ) : null}
     </div>

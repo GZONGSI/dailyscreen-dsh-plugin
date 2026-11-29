@@ -112,6 +112,7 @@ export interface StatusPayload {
  * `requestId` 读回执，或用 `runId` 查看运行进度。
  */
 export interface ExecuteResponse {
+  pendingAck?: true
   ok: true
   requestId: string
   status: 'committed' | 'replayed' | 'conflict' | 'accepted'

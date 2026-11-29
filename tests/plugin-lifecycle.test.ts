@@ -318,6 +318,14 @@ test('待核对操作保留已提交入口，直到页面确认收到应答', as
     const executedBody = await executed.json() as { status: string }
     assert.equal(executedBody.status, 'committed')
 
+    const changed = await fetch(`${origin}${API_PREFIX}/execute`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ requestId, command: { name: 'observation.update', input: { sort: 'name_asc' } } }),
+    })
+    assert.equal(changed.status, 409)
+    assert.equal((await changed.json() as { error: { code: string } }).error.code, 'request-conflict')
+
     const listed = await fetch(`${origin}${API_PREFIX}/pending`, {
       headers: { cookie: testCookie },
     })

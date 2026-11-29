@@ -377,7 +377,7 @@ function conflictHoldSummary(sessions: CollaborationSession[], outcomes: Collabo
   const held = sessions.filter((session) => session.hold.state === 'held')
   if (held.length > 0) {
     return held.map((session) => {
-      const outcome = outcomes?.[session.sessionId]
+      const outcome = outcomes?.[session.sessionKey ?? session.sessionId]
       const name = session.title ?? session.sessionId
       if (outcome?.held === true) return `${name} 已建立原生挂起`
       return `${name} 已保存挂起意图（${outcome?.reason ?? '原生挂起尚未确认'}）`
@@ -1175,30 +1175,19 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     })
   }, [])
 
-  const mergeSession = React.useCallback((session: CollaborationSession): void => {
-    setOverview((previous) => {
-      if (previous === null) return previous
-      const exists = previous.sessions.some((item) => item.sessionId === session.sessionId)
-      return {
-        ...previous,
-        sessions: exists
-          ? previous.sessions.map((item) => (item.sessionId === session.sessionId ? session : item))
-          : [...previous.sessions, session],
-      }
-    })
-  }, [])
-
   /** 多会话冲突：一次合并全部相关会话，不能只更新主会话。 */
   const mergeSessions = React.useCallback((list: CollaborationSession[]): void => {
     if (list.length === 0) return
     setOverview((previous) => {
       if (previous === null) return previous
-      const byId = new Map(previous.sessions.map((item) => [item.sessionId, item] as const))
+      const local = new Map(previous.sessions.map((item) => [item.sessionKey ?? item.sessionId, item] as const))
+      const remote = new Map((previous.remoteSessions ?? []).map((item) => [item.sessionKey ?? item.sessionId, item] as const))
       for (const session of list) {
         if (typeof session.sessionId !== 'string' || session.sessionId === '') continue
-        byId.set(session.sessionId, session)
+        const destination = session.ownerProfileKey != null && session.ownerProfileKey !== previous.profileKey ? remote : local
+        destination.set(session.sessionKey ?? session.sessionId, session)
       }
-      return { ...previous, sessions: [...byId.values()] }
+      return { ...previous, sessions: [...local.values()], remoteSessions: [...remote.values()] }
     })
   }, [])
 
@@ -1213,16 +1202,16 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
   }, [])
 
   const hold = async (session: CollaborationSession, action: 'hold' | 'resume'): Promise<void> => {
-    const key = `${action}:${session.sessionId}`
+    const key = `${action}:${session.sessionKey ?? session.sessionId}`
     if (busy !== null) return
     setBusy(key)
     setError(null)
     setNotice(null)
     try {
       const result = action === 'hold'
-        ? await api.holdCollaborationSession(session.sessionId, '工作台手动挂起')
-        : await api.resumeCollaborationSession(session.sessionId)
-      mergeSession(result.session)
+        ? await api.holdCollaborationSession(session.sessionId, '工作台手动挂起', session.sessionKey)
+        : await api.resumeCollaborationSession(session.sessionId, session.sessionKey)
+      mergeSessions([result.session])
       const title = result.session.title ?? result.session.sessionId
       const native = result.native
       if (action === 'hold' && native !== undefined && !native.held) {
@@ -1410,7 +1399,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
 
   const inflight = overview?.writes.filter((write) => write.state === 'inflight') ?? []
   const conflicts = overview?.conflicts ?? []
-  const sessions = overview?.sessions ?? []
+  const sessions = [...(overview?.sessions ?? []), ...(overview?.remoteSessions ?? [])]
   const openAvailable = canOpenSession()
 
   const conflictProgressView = (
@@ -1593,9 +1582,11 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
               ) : (
                 <ul style={list}>
                   {sessions.map((session) => {
-                    const holdBusy = busy === `hold:${session.sessionId}` || busy === `resume:${session.sessionId}`
+                    const key = session.sessionKey ?? session.sessionId
+                    const holdBusy = busy === `hold:${key}` || busy === `resume:${key}`
+                    const nativeAvailable = openAvailable && (session.ownerProfileKey === undefined || session.ownerProfileKey === overview.profileKey)
                     return (
-                      <li key={session.sessionKey ?? session.sessionId} className="ds-collab-session">
+                      <li key={key} className="ds-collab-session">
                         <div style={row}>
                           <strong className="ds-collab-name">{session.title ?? session.sessionId}</strong>
                           {session.claimState === 'ambiguous'
@@ -1618,7 +1609,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                           {session.inflightWrites > 0 ? <span style={badge('warn')}>在途写入 {session.inflightWrites}</span> : null}
                           {session.pendingConflicts > 0 ? <span style={badge('error')}>待裁决 {session.pendingConflicts}</span> : null}
                           <span style={{ flex: 1 }} />
-                          <button type="button" style={button(false)} disabled={!openAvailable}
+                          <button type="button" style={button(false)} disabled={!nativeAvailable}
                             onClick={() => {
                               if (!openNativeSession(session.sessionId, session.parentSessionId)) setError('打开会话失败：宿主会话导航不可用。')
                             }}>

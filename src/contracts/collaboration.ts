@@ -289,6 +289,7 @@ export type NativeHoldState = 'none' | 'pending' | 'applied' | 'release-pending'
 
 export interface CollaborationNativeHold {
   state: NativeHoldState
+  intentId?: string | null
   at: string | null
   note: string | null
 }
@@ -379,6 +380,8 @@ export interface CollaborationConflict {
 
 /** 工作台协作面板的一次读取。 */
 export interface CollaborationOverview {
+  profileKey?: string
+  remoteSessions?: CollaborationSession[]
   sessions: CollaborationSession[]
   conflicts: CollaborationConflict[]
   writes: CollaborationWrite[]
@@ -419,6 +422,7 @@ export interface CollaborationSessionsResult {
 
 /** `POST /collaboration/deliver`：交付登记 + 填草稿用的正文。 */
 export interface CollaborationDeliverResult {
+  pendingRequestId?: string
   delivery: CollaborationDelivery
   session: CollaborationSession
   draftText: string
@@ -496,6 +500,7 @@ export interface SettleWriteResult {
 }
 
 export interface HoldRequest {
+  sessionKey?: string
   sessionId: string
   reason: string
 }

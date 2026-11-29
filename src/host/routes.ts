@@ -280,7 +280,7 @@ async function dispatch(
     if (typeof requestId !== 'string' || requestId.trim() === '') {
       throw new HttpError(400, 'invalid-request-id', '缺少 requestId：请从待核对列表选择一条操作')
     }
-    writeJson(res, 200, await runtime.retryPending(requestId.trim(), WEB_ACTOR))
+    writeJson(res, 200, await runtime.retryPending(requestId, WEB_ACTOR))
     return
   }
 
@@ -292,9 +292,9 @@ async function dispatch(
     if (typeof requestId !== 'string' || requestId.trim() === '') {
       throw new HttpError(400, 'invalid-request-id', '缺少 requestId：请从待核对列表选择一条操作')
     }
-    if (path === PENDING_ACK_PATH) await runtime.ackPending(requestId.trim())
-    else await runtime.dismissPending(requestId.trim())
-    writeJson(res, 200, { ok: true, requestId: requestId.trim() })
+    if (path === PENDING_ACK_PATH) await runtime.ackPending(requestId)
+    else await runtime.dismissPending(requestId)
+    writeJson(res, 200, { ok: true, requestId })
     return
   }
 

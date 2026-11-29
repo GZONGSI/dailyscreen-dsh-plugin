@@ -95,6 +95,7 @@ class _Connection:
         self.pending = 0
         self.client: dict[str, Any] = {}
         self.connection_id: str | None = None
+        self.resume_token: str | None = None
         self.profile_key: str | None = None
         self.host_key: str | None = None
         self.label: str | None = None
@@ -204,38 +205,17 @@ class _Connection:
             self.resumed = False
             return None
         try:
-            # 身份登记与旧 socket 关闭必须原子看待：若允许旧连接在新 socket
-            # 登记前先触发断线结算，新连接会刚接回身份就被标记为断线。
-            with self.server._lock:
-                try:
-                    opened = self.server.core.open_host_connection(self.client)
-                except Exception as error:  # 连接身份是协作增强，多数失败仍要能继续业务
-                    code = getattr(error, "code", None)
-                    if code == protocol.ERR_CONNECTION_IN_USE:
-                        # 同一 Profile 已有活跃/宽限期内的连接：明确拒绝新身份，让宿主稍后重试。
-                        return (str(code), str(error))
-                    self.server._log(f"连接身份登记失败：{type(error).__name__}: {error}")
-                    opened = None
-                if isinstance(opened, dict):
-                    self.connection_id = opened.get("connectionId")
-                    self.resumed = bool(opened.get("resumed"))
-                    if self.connection_id is not None:
-                        # 先登记新 socket，再关闭旧 socket：旧连接的关闭路径必须能看到
-                        # 同一身份仍有活跃承载者，不能把新连接提前结算掉。
-                        self.server._register_identity(self)
-                        self.server._log(
-                            f"连接 {self._peer()} 协作身份 {self.connection_id}"
-                            f"（profile {self.profile_key or '无'}，resumed={self.resumed}）"
-                        )
-                        if opened.get("superseded") is True:
-                            self.server._supersede_identity(self.connection_id, self)
-                else:
-                    self.connection_id = None
-                    self.resumed = False
-        finally:
-            if self.connection_id is not None:
-                # 等待期间可能有旧连接关闭并推迟了结算；登记完成后重试一次。
-                self.server._maybe_close_identity(self.connection_id)
+            stale = self.server._bind_identity(self)
+        except Exception as error:
+            if getattr(error, "code", None) == protocol.ERR_CONNECTION_IN_USE:
+                return (protocol.ERR_CONNECTION_IN_USE, str(error))
+            self.server._log(f"连接身份登记失败：{type(error).__name__}: {error}")
+            return (protocol.ERR_INTERNAL, "Core 暂时无法登记 Profile 协作身份，请稍后重试")
+        for connection in stale:
+            self.server._log(f"连接 {connection._peer()} 由同一 Profile 的新连接接续")
+            connection.close()
+        if self.connection_id is not None:
+            self.server._maybe_close_identity(self.connection_id)
         return None
 
     def context(self) -> dict[str, Any] | None:
@@ -375,6 +355,7 @@ class CoreServer:
         self._connections: dict[int, _Connection] = {}
         #: 同一协作连接身份当前仍存在的 socket；全部关闭且队列清空后才通知 Core。
         self._identity_connections: dict[str, set[_Connection]] = {}
+        self._identity_lock = threading.Lock()
         self._lock = threading.RLock()
         self._settle = threading.Condition(self._lock)
         #: 从进入 DRAINING 起算的单一结算截止时刻；最终清理复用同一期限，
@@ -475,6 +456,8 @@ class CoreServer:
         """
         rejection: dict[str, str] | None = None
         with self._lock:
+            if connection._closed or connection._superseded:
+                return
             if self.state != RUNNING:
                 rejection = {
                     "code": protocol.ERR_CORE_DRAINING,
@@ -522,10 +505,11 @@ class CoreServer:
                     connection.pending -= 1
                     self._pending_total -= 1
                     self._settle_check()
+                    finished_identity = connection.connection_id if connection._closed and connection.pending == 0 else None
                 # 连接可能先于已受理队列关闭：等这条身份的全部 socket 关闭且
                 # 已入队帧执行完，才允许 Core 开始宽限结算。
-                if connection.connection_id is not None:
-                    self._maybe_close_identity(connection.connection_id)
+                if finished_identity is not None:
+                    self._maybe_close_identity(finished_identity)
 
     def _settle_check(self) -> None:
         """调用方已持有锁；队列清空时唤醒等待结算的收尾线程。"""
@@ -727,25 +711,22 @@ class CoreServer:
 
     # --- 协作连接身份 -----------------------------------------------------
 
-    def _register_identity(self, connection: _Connection) -> None:
-        assert connection.connection_id is not None
-        with self._lock:
-            self._identity_connections.setdefault(connection.connection_id, set()).add(connection)
-
-    def _supersede_identity(self, connection_id: str, keep: _Connection) -> None:
-        """同一 Profile 的新连接接续身份：关闭旧 socket，旧连接不再触发结算。"""
-        with self._lock:
-            stale = [
-                connection
-                for connection in self._identity_connections.get(connection_id, set())
-                if connection is not keep and not connection._superseded
-            ]
-            for connection in stale:
-                connection._superseded = True
-        for connection in stale:
-            self._log(f"连接 {connection._peer()} 由同一 Profile 的新连接接续")
-            connection.close()
-        self._maybe_close_identity(connection_id)
+    def _bind_identity(self, connection: _Connection) -> list[_Connection]:
+        # SQLite 登记/断开串行，业务队列和心跳不持有此锁。
+        with self._identity_lock:
+            opened = self.core.open_host_connection(connection.client)
+            connection_id = opened["connectionId"]
+            connection.connection_id = connection_id
+            connection.resume_token = opened["token"]
+            connection.resumed = bool(opened.get("resumed"))
+            connections = self._identity_connections.setdefault(connection_id, set())
+            with self._lock:
+                stale = [peer for peer in connections if not peer._superseded and not peer._closed]
+                for peer in stale:
+                    peer._superseded = True
+                connections.add(connection)
+            # close() 会回到身份结算路径，必须在锁外关闭旧 socket。
+            return stale
 
     def _maybe_close_identity(self, connection_id: str) -> None:
         """全部承载该身份的 socket 已关闭且已受理帧执行完，才通知 Core 进入宽限。
@@ -753,29 +734,22 @@ class CoreServer:
         断开时间必须晚于最后一条已受理帧的执行：否则结算可能在队列仍执行时把
         还没登记的在途写入当成失败。
         """
-        notify = False
-        with self._lock:
+        with self._identity_lock:
             connections = self._identity_connections.get(connection_id)
             if connections is None:
                 return
-            for connection in list(connections):
-                if connection._superseded and connection._closed and connection.pending == 0:
-                    connections.discard(connection)
-            if not connections:
-                self._identity_connections.pop(connection_id, None)
-                return
-            if any(not connection._closed for connection in connections):
-                return
-            if any(connection.pending > 0 for connection in connections):
+            with self._lock:
+                connections.difference_update([
+                    peer for peer in connections if peer._superseded and peer._closed and peer.pending == 0
+                ])
+                if any(not peer._closed or peer.pending > 0 for peer in connections):
+                    return
+            try:
+                self.core.close_host_connection(connection_id)
+            except Exception as error:
+                self._log(f"连接身份结算登记失败：{type(error).__name__}: {error}")
                 return
             self._identity_connections.pop(connection_id, None)
-            notify = True
-        if not notify:
-            return
-        try:
-            self.core.close_host_connection(connection_id)
-        except Exception as error:  # 结算失败由启动核对兜底
-            self._log(f"连接身份结算登记失败：{type(error).__name__}: {error}")
 
     def _ready_frame(self, connection: _Connection | None = None) -> dict[str, Any]:
         frame = {
@@ -795,7 +769,7 @@ class CoreServer:
         if connection is not None and connection.connection_id is not None:
             frame["connectionId"] = connection.connection_id
             frame["resumed"] = connection.resumed
-            token = self.core.host_connection_token(connection.connection_id)
+            token = connection.resume_token
             if token is not None:
                 frame["resumeToken"] = token
         return frame

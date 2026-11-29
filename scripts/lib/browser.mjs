@@ -1187,13 +1187,14 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         }),
       }, cookie)
       assert(externalView.body?.result?.current?.candidateId === fourth.securityId, `${label}：另一入口已改变当前证券`)
-      await selectRow(first.securityId)
+      // 首次选择已进入卡片视图，列表行此时没有挂载。从实际核对入口读回原回执。
+      assert((await clickExact('核对选股回执')) === 'clicked', `${label}：从卡片核对原选股回执`)
       assert((await poll(async () => {
         const status = await evaluate(`[...document.querySelectorAll('button')]
           .some((button) => button.innerText.trim() === '核对选股回执')`)
         return !status && (await currentCard())?.includes(fourth.code) && await currentActionReady('稍后处理')
       }, 30_000)) === true,
-        `${label}：再次点同一行按原身份核对`)
+        `${label}：按原身份核对后展示后来保存的位置`)
       const latestView = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
       assert(latestView.body?.current?.candidateId === fourth.securityId, `${label}：读回选股回执不覆盖后来建立的位置`)
       await clickExact('列表')
