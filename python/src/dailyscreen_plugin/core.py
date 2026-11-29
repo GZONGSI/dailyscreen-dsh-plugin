@@ -371,6 +371,10 @@ class Core:
         """维护冻结：业务写入被明确拒绝，读取与维护动作仍可用。"""
         return self._frozen
 
+    def freeze_status(self) -> dict[str, bool]:
+        """最近一次冻结的后台线程停止结果；重复冻结幂等回包使用。"""
+        return dict(self._freeze_stopped)
+
     def freeze_for_maintenance(self) -> dict[str, Any]:
         """冻结业务写入、定时任务与后台写入线程，供切换前取一致备份。
 

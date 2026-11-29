@@ -269,7 +269,8 @@ class RestoreBackupAtomicityTest(unittest.TestCase):
         self.assertIn("已恢复的数据库", str(caught.exception))
         self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
         self.assertTrue(Path(previous["db"]).is_file(), "原始库保留文件不能被后续恢复覆盖")
-        self.assertIsNotNone(maintenance.restore_in_progress(self.data_dir))
+        self.assertIsNone(maintenance.restore_in_progress(self.data_dir), "失败不能被每次启动重复重试")
+        self.assertIn(previous["db"], str(caught.exception))
 
     def test_missing_backup_rolls_current_database_back(self) -> None:
         token = "missing-backup"
@@ -472,6 +473,8 @@ class MaintenanceOwnershipTest(unittest.TestCase):
         self.assertTrue(aborted["ok"], aborted)
         self.assertTrue(aborted["result"]["thawed"], aborted)
         self.assertEqual(_record(self.data_dir)["maintenance"]["phase"], "rolled-back")
+        with self.assertRaises(EOFError):
+            deferred.next_frame(timeout=3)
         deferred.close()
         process.close()
 
@@ -486,16 +489,21 @@ class CoreThawResumesBackgroundTest(unittest.TestCase):
                 core.begin_business()
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
                 # 维护冻结保留尚未开始的手工监控受理，abort/thaw 后继续消费。
+                calls: list[str] = []
+                core.monitoring._run = lambda **kwargs: calls.append(str(kwargs.get("run_id")))
                 with core.monitoring._queue_lock:
                     core.monitoring._queue.append({"run_id": "queued-during-freeze", "request_id": "r", "actor_id": "a",
                                                    "fingerprint": "f", "target_dates": [], "rule_keys": []})
+                    core.monitoring._pending["r"] = {"fingerprint": "f", "result": {}}
                 core.freeze_for_maintenance()
                 self.assertFalse(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
                 self.assertEqual(len(core.monitoring._queue), 1, "冻结不能把已受理队列结算为失败")
-                with core.monitoring._queue_lock:
-                    core.monitoring._queue.clear()
-                    core.monitoring._pending.clear()
                 self.assertTrue(core.thaw())
+                core.monitoring._wake.set()
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline and core.monitoring._queue:
+                    time.sleep(0.02)
+                self.assertEqual(calls, ["queued-during-freeze"], "thaw 后应继续消费冻结保留的受理")
                 self.assertFalse(core.frozen)
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
                 self.assertFalse(core.monitoring._stop.is_set())

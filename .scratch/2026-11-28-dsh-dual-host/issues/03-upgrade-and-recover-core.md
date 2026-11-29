@@ -10,7 +10,7 @@
 
 ## 复审修订（2026-11-29，候选包 0.9.0-core.9）
 
-针对 `a984e7b..e92abc2` 复审的 7 项 Standards 与 7 项 Spec 缺陷逐项复现、修复并补回归。候选包 `dailyscreen-plugin-0.9.0-core.9.tgz`，100 文件，1,621,014 B，SHA-256 `460927C762FDDB33D7F537F3B7AEDAD709104D3A3A48BFB3972F79FFC0B8FD9E`；上一版 `0.9.0-core.8` 保留为回退包。
+针对 `a984e7b..e92abc2` 复审的 7 项 Standards 与 7 项 Spec 缺陷逐项复现、修复并补回归。候选包 `dailyscreen-plugin-0.9.0-core.9.tgz`，100 文件，1,621,561 B，SHA-256 `EDDB3BC8D97AD1448EA02E434A5FFF75C2E193B5C54E3ADD6AA61902BC125096`；上一版 `0.9.0-core.8` 保留为回退包。
 
 ### 修复
 
@@ -30,10 +30,10 @@
 | `pnpm run typecheck` / `build` / `pack:plugin` | 通过；候选包 100 文件，`0.9.0-core.9` |
 | Node 全量 | **351 项通过**（新增跨语言锁、并发同名候选、坏目标回退、旧来源回退等） |
 | Python 全量 | **565 项通过**（新增首次迁移续跑、恢复复制失败/阶段续跑、快照写入判据、冻结握手不写库、发起端归属/自动恢复、冻结快速回包、后台消费者恢复） |
-| `pnpm run core:verify` | **130 项断言通过**；证据 `.local/acceptance/01-core-lifecycle/2026-11-29T11-16-13-765Z/`；Core 崩溃恢复 **733 ms**，双端同实例 |
-| `pnpm run migration:verify` | **14 项场景全部通过**；迁移就绪 8,896 ms，维护切换 **960 ms**；证据 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-06-22-002Z/` |
+| `pnpm run core:verify` | **130 项断言通过**；证据 `.local/acceptance/01-core-lifecycle/2026-11-29T11-47-35-794Z/`；Core 崩溃恢复 **496 ms**，双端同实例 |
+| `pnpm run migration:verify` | **14 项场景全部通过**；迁移就绪 8,834 ms，维护切换 **968 ms**；证据 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-41-17-179Z/` |
 
-最终迁移证据要点：旧库 schema 25、720 条回执、7 个导入批次、121 次监控运行、18 个协作会话；迁移后 schema 28、回执 721（旧端新增 1 条 smoke.echo）、原件 7 个与行情缓存 2 个的摘要与迁移前一致；迁移前备份 schema 25；旧包以 `storage-unavailable` 明确拒绝 schema 28 且数据库摘要不变；真实宿主 Core 冻结后由发起端中止 **19 ms** 恢复业务；第二候选 `0.9.0-core.9-b` 由真实插件准备入口发布，摘要 `0eed2b0260f4…`；切换自检阶段已捕获，原件与缓存摘要未变；切换后另一兼容端重连并读回原 `requestId`；卸载首启动端插件包后另一端继续提交。
+最终迁移证据要点：旧库 schema 25、720 条回执、7 个导入批次、121 次监控运行、18 个协作会话；迁移后 schema 28、回执 721（旧端新增 1 条 smoke.echo）、原件 7 个与行情缓存 2 个的摘要与迁移前一致；迁移前备份 schema 25；旧包以 `storage-unavailable` 明确拒绝 schema 28 且数据库摘要不变；真实宿主 Core 冻结后由发起端中止 **24 ms** 恢复业务；第二候选 `0.9.0-core.9-b` 由真实插件准备入口发布，摘要 `0eed2b0260f4…`；切换自检阶段已捕获，原件与缓存摘要未变；切换后另一兼容端重连并读回原 `requestId`；卸载首启动端插件包后另一端继续提交。
 
 ### 仍未验证
 
@@ -62,7 +62,7 @@
   - 旧 worker 持有 OS 锁时，新端诊断状态 `runtime.legacyLock=true`；显式重试后报告可操作的 `core-locked`。
   - 两端停用旧插件后候选接入原目录：迁移前备份 schema 25、回执 720 条；迁移后 schema 28，回执 720、批次 7、监控运行 121、协作会话 17、导入原件 7 个均保留；按旧库原 `requestId`（monitoring.run）读回回执 HTTP 200。
   - 两个新端连到同一 Core 实例 `core-ba0d3eb19e4a9798`（runVersion `0.9.0-core.8`）。
-  - 真实宿主发起维护切换到第二候选版本 `0.9.0-core.8-b`：**819 ms** 完成，阶段 `resumed`、备份可用；另一端重连到目标版本并仍按原 `requestId` 读回回执。
+  - 真实宿主发起维护切换到第二候选版本 `0.9.0-core.8-b`：**824 ms** 完成，阶段 `resumed`、备份可用；另一端重连到目标版本并仍按原 `requestId` 读回回执。
   - 验收结束两端退出后 Core 按空闲规则收尾，记录与锁释放。
 - 进程级新增证据：
   - `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `test-run-a → test-run-b` 显式切换，切换后按原 `requestId` 读回切换前回执并提交新回执；删除首启动端插件包后杀掉 Core，仍从数据目录的版本目录重启并继续业务。候选未准备完整时拒绝切换；两端目录配置不一致时拒绝启动，确认采用值后启动。

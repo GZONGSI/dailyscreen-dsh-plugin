@@ -93,7 +93,7 @@ test('宿主与 Core 的读改写不会互相覆盖字段', async () => {
     '    state["phase"] = "handover"',
     '    record["maintenance"] = state',
     '    Path(sys.argv[2]).write_text("1")',
-    '    time.sleep(0.25)',
+    '    time.sleep(0.6)',
     'runtime_record.update_record(Path(sys.argv[1]), mutate)',
   ].join('\n')
   const child = spawn(workerPython(), ['-c', script, dataDir, marker], {
@@ -112,7 +112,7 @@ test('宿主与 Core 的读改写不会互相覆盖字段', async () => {
       record.shared.claims['host-a'] = { marketAuto: true, at: new Date().toISOString() }
     })
     const waited = Date.now() - started
-    assert.ok(waited >= 100, `宿主写入应先等 Python 释放锁（实际 ${waited}ms）`)
+    assert.ok(waited >= 350, `宿主写入应先等 Python 释放锁（实际 ${waited}ms）`)
     assert.equal(await exit, 0)
     const record = readRuntimeRecord(dataDir)
     assert.equal(record.maintenance?.phase, 'handover')

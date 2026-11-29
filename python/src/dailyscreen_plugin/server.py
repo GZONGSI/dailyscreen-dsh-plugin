@@ -35,6 +35,9 @@ from .transport import ProtocolError, decode_frame, encode_frame
 RUNNING = "running"
 DRAINING = "draining"
 
+#: abort 回包已入队后再关闭冻结期间的无身份连接，避免在响应发送前断开。
+DEFERRED_CLOSE_DELAY_SECONDS = 0.2
+
 
 def _now_monotonic() -> float:
     return time.monotonic()
@@ -988,8 +991,6 @@ class CoreServer:
             "capabilities": list(self.capabilities),
             "clients": clients,
             "pending": pending,
-            "owner": owner,
-            "ownerOnline": self._owner_online(owner),
             "current": record.get("current"),
             "versions": record.get("versions"),
             "maintenance": state,
@@ -1028,7 +1029,7 @@ class CoreServer:
                 "settled": self.pending_total() == 0,
                 "pending": self.pending_total(),
                 "maintenance": current,
-                **getattr(self.core, "_freeze_stopped", {}),
+                **self.core.freeze_status(),
             }
         target = payload.get("target")
         if not isinstance(target, dict) or not isinstance(target.get("version"), str):
@@ -1106,6 +1107,13 @@ class CoreServer:
                 "backup": current.get("backup"),
                 "already": True,
             }
+        # 冻结保留的手工监控队列必须在快照前落成失败事实；否则交班关闭进程时
+        # 才写库，会让备份与迁移后的数据库不一致。
+        abandon = getattr(self.core.monitoring, "abandon_queued", None)
+        if callable(abandon):
+            abandoned = int(abandon())
+            if abandoned > 0:
+                self._log(f"维护备份前把 {abandoned} 条未开始的手工监控受理标记为失败")
         try:
             backup = maintenance.create_backup(
                 self.data_dir,
@@ -1234,7 +1242,7 @@ class CoreServer:
             self._flush_deferred_identity_closes()
             threading.Thread(
                 target=self._close_deferred_connections,
-                kwargs={"delay": 0.2},
+                kwargs={"delay": DEFERRED_CLOSE_DELAY_SECONDS},
                 name="dailyscreen-core-deferred-close",
                 daemon=True,
             ).start()

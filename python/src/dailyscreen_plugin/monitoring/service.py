@@ -181,9 +181,9 @@ class MonitoringService:
         `preserve_queue=True` 用于维护冻结：已受理但尚未开始的手工轮次留在队列里，
         由 `resume()` 继续消费；真正关闭 Core 时才放弃它们。
         """
+        self._preserve_queue = preserve_queue
         self._stop.set()
         self._wake.set()
-        self._preserve_queue = preserve_queue
         abandoned: list[str] = []
         with self._queue_lock:
             if not preserve_queue:
@@ -216,6 +216,20 @@ class MonitoringService:
         self._thread = None
         self.start()
         return self._thread is not None and self._thread.is_alive()
+
+    def abandon_queued(self) -> int:
+        """把尚未开始的手工受理结算为失败；维护备份前调用，返回处理条数。
+
+        冻结为了支持 abort 会先保留队列；一旦决定取备份并交班，队列里的受理必须
+        先落成失败事实再进入快照，否则备份后关闭进程还会写库，导致备份与当前库
+        不一致。abort 分支不调用这里，队列会由 `resume()` 继续消费。
+        """
+        with self._queue_lock:
+            abandoned = [job["run_id"] for job in self._queue]
+            self._queue.clear()
+            self._pending.clear()
+        self._abandon_queued(abandoned)
+        return len(abandoned)
 
     def _abandon_queued(self, run_ids: list[str]) -> None:
         """把 worker 关闭时尚未开始的受理写成失败事实，保留可找回的 runId。"""

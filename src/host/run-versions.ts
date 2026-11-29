@@ -192,7 +192,9 @@ export function normalizeRecord(raw: unknown, dataDir: string): RuntimeRecord {
  */
 const RUNTIME_LOCK_DIR = 'core-runtime.lock'
 const RUNTIME_LOCK_OWNER = 'owner.json'
-const RUNTIME_LOCK_TIMEOUT_MS = 1_000
+//: 运行记录写入都是短临界区；超时只覆盖慢盘/杀毒软件的短暂占用，避免把长等待
+//: 带进宿主主线程。超时后返回可见的 `runtime-lock-busy`，由用户重试。
+const RUNTIME_LOCK_TIMEOUT_MS = 1_500
 const RUNTIME_LOCK_STALE_MS = 60_000
 const RUNTIME_LOCK_UNOWNED_STALE_MS = 2_000
 

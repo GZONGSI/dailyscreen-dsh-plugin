@@ -30,7 +30,7 @@ RECORD_SCHEMA = 1
 #: 跨进程锁目录名；与宿主 `src/host/run-versions.ts` 保持一致。
 LOCK_DIR = "core-runtime.lock"
 LOCK_OWNER = "owner.json"
-LOCK_TIMEOUT_SECONDS = 5.0
+LOCK_TIMEOUT_SECONDS = 1.5
 LOCK_STALE_SECONDS = 60.0
 LOCK_UNOWNED_STALE_SECONDS = 2.0
 

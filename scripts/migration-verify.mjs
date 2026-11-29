@@ -210,7 +210,7 @@ function maintenanceProbe(actions) {
           token: record.token,
           dataDir: record.dataDir,
           instanceId: record.instanceId,
-          client: { kind: 'test', pid: process.pid, version: 'migration-probe' },
+          client: { kind: 'test', pid: process.pid, version: 'migration-probe', profileKey: 'migration-probe' },
         })
         return
       }
@@ -663,6 +663,16 @@ async function verify() {
     `abort ${evidence.timingMs.freezeAbort}ms / ${aborted.phase} / HTTP ${afterAbort.status}`,
   )
   if (aborted.thawed !== true || afterAbort.body?.ok !== true) fail(`冻结中止未恢复业务：${JSON.stringify(aborted)}`)
+  const beforeSwitchDb = sqliteJson([
+    'import sqlite3, sys, json',
+    'conn = sqlite3.connect(sys.argv[1])',
+    'def count(table):',
+    '    try: return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]',
+    '    except sqlite3.Error: return None',
+    'print(json.dumps({"receipts": count("receipts"), "monitorRuns": count("monitor_runs")}))',
+    'conn.close()',
+  ].join('\n'), [path.join(dataDir, 'dailyscreen.sqlite3')])
+  evidence.receipts.beforeSwitch = beforeSwitchDb
 
   if (live.sampleReceipt !== null) {
     const receipt = await newA.api(`${receiptPath}?requestId=${encodeURIComponent(live.sampleReceipt.requestId)}`)
@@ -745,7 +755,21 @@ async function verify() {
   evidence.timingMs.switch = Date.now() - switchStart
   const originalsAfterSwitch = treeDigest(path.join(dataDir, 'imports'))
   const cacheAfterSwitch = treeDigest(path.join(dataDir, 'market-cache'))
-  evidence.receipts.afterSwitch = { originals: originalsAfterSwitch, cache: cacheAfterSwitch, selfCheckingObserved: selfChecking !== null }
+  const afterSwitchDb = sqliteJson([
+    'import sqlite3, sys, json',
+    'conn = sqlite3.connect(sys.argv[1])',
+    'def count(table):',
+    '    try: return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]',
+    '    except sqlite3.Error: return None',
+    'print(json.dumps({"receipts": count("receipts"), "monitorRuns": count("monitor_runs")}))',
+    'conn.close()',
+  ].join('\n'), [path.join(dataDir, 'dailyscreen.sqlite3')])
+  evidence.receipts.afterSwitch = {
+    originals: originalsAfterSwitch,
+    cache: cacheAfterSwitch,
+    db: afterSwitchDb,
+    selfCheckingObserved: selfChecking !== null,
+  }
   evidence.receipts.switch = {
     currentVersion: switched.body.runtime?.currentVersion,
     phase: switched.body.runtime?.maintenance?.phase,
@@ -760,10 +784,13 @@ async function verify() {
     `${switched.body.runtime?.currentVersion} / ${switched.body.runtime?.maintenance?.phase} / ${evidence.timingMs.switch}ms`,
   )
   recordScenario(
-    '切换自检与切换期间不清理导入原件/行情缓存',
+    '切换自检与切换期间不清理原件/缓存，也不产生新业务写入',
     originalsAfterSwitch.sha256 === originalsNow.sha256 &&
-      cacheAfterSwitch.sha256 === cacheNow.sha256,
-    `原件 ${originalsAfterSwitch.files}/${originalsNow.files}，缓存 ${cacheAfterSwitch.files}/${cacheNow.files}，自检阶段${selfChecking === null ? '未捕获（耗时过短）' : '已捕获'}`,
+      cacheAfterSwitch.sha256 === cacheNow.sha256 &&
+      selfChecking !== null &&
+      afterSwitchDb.receipts === beforeSwitchDb.receipts &&
+      afterSwitchDb.monitorRuns === beforeSwitchDb.monitorRuns,
+    `原件 ${originalsAfterSwitch.files}/${originalsNow.files}，缓存 ${cacheAfterSwitch.files}/${cacheNow.files}，自检阶段${selfChecking === null ? '未捕获' : '已捕获'}，回执/监控 ${afterSwitchDb.receipts}/${afterSwitchDb.monitorRuns}`,
   )
 
   const bReconnected = await waitForValue(async () => {

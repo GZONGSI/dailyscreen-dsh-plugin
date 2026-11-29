@@ -336,6 +336,27 @@ def _rollback_restore(db_path: Path, previous: dict[str, str], temp: Path) -> No
         temp.unlink(missing_ok=True)
 
 
+def _rollback_renamed_restore(
+    data_dir: Path,
+    db_path: Path,
+    existing: dict[str, Any] | None,
+    *,
+    reason: str,
+) -> bool:
+    """备份不可用时把 stage=renamed 的当前库放回；返回是否做过回滚。"""
+    if existing is None or existing.get("stage") != "renamed":
+        return False
+    try:
+        _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
+        _set_restore_state(data_dir, None)
+    except OSError as error:
+        raise MaintenanceError(
+            protocol.ERR_MAINTENANCE_FAILED,
+            f"{reason}，且无法把当前数据库放回：{error}",
+        ) from error
+    return True
+
+
 def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str, Any]:
     """把匹配备份恢复到数据目录；调用方必须已持有数据目录锁且没有活动 Core。
 
@@ -349,43 +370,21 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
     existing = _restore_state(data_dir)
     manifest = read_manifest(backup_dir)
     if manifest is None:
-        if existing is not None and existing.get("stage") in ("renamed", "installed"):
-            previous = dict(existing.get("previous") or {})
-            if existing.get("stage") == "renamed":
-                # 当前库还在保留名里：备份不可读时优先把它放回，避免恢复失败丢数据。
-                try:
-                    _rollback_restore(db_path, previous, Path(existing.get("temp", "")))
-                    _set_restore_state(data_dir, None)
-                except OSError as error:
-                    raise MaintenanceError(
-                        protocol.ERR_MAINTENANCE_FAILED,
-                        f"备份记录不可读，且无法把当前数据库放回：{error}",
-                    ) from error
-            raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, MISSING_MANIFEST_MESSAGE)
+        _rollback_renamed_restore(
+            data_dir, db_path, existing, reason="备份记录不可读"
+        )
         raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, MISSING_MANIFEST_MESSAGE)
     source_db = backup_dir / DB_FILENAME
     if not source_db.is_file():
-        if existing is not None and existing.get("stage") == "renamed":
-            try:
-                _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
-                _set_restore_state(data_dir, None)
-            except OSError as error:
-                raise MaintenanceError(
-                    protocol.ERR_MAINTENANCE_FAILED,
-                    f"备份数据库缺失，且无法把当前数据库放回：{error}",
-                ) from error
+        _rollback_renamed_restore(
+            data_dir, db_path, existing, reason="备份数据库缺失"
+        )
         raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少数据库副本")
     expected_digest = manifest.get("dbSha256")
     if not isinstance(expected_digest, str) or expected_digest != _sha256(source_db):
-        if existing is not None and existing.get("stage") == "renamed":
-            try:
-                _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
-                _set_restore_state(data_dir, None)
-            except OSError as error:
-                raise MaintenanceError(
-                    protocol.ERR_MAINTENANCE_FAILED,
-                    f"备份数据库摘要不一致，且无法把当前数据库放回：{error}",
-                ) from error
+        _rollback_renamed_restore(
+            data_dir, db_path, existing, reason="备份数据库摘要不一致"
+        )
         raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份数据库的摘要与备份记录不一致")
 
     if existing is not None and existing.get("backupDir") not in (None, str(backup_dir)):
@@ -404,10 +403,15 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
         current = snapshot_digest(db_path)
         if current != expected_digest:
             # 已经替换过的数据库又被外部改动/删除：不能把它当成“复制未完成”再覆盖，
-            # 否则会把保留的原始库文件也冲掉。保留现场与恢复标记，让调用方报告。
+            # 否则会把保留的原始库文件也冲掉。清掉恢复标记避免每次启动重复尝试；
+            # 保留当前库与 `.pre-restore-*` 文件，并给出人工处理的下一步。
+            previous_db = (existing or {}).get("previous", {}).get("db")
+            _set_restore_state(data_dir, None)
             raise MaintenanceError(
                 protocol.ERR_MAINTENANCE_FAILED,
-                "已恢复的数据库与备份摘要不一致；保留当前库与恢复现场，请人工确认后再处理",
+                "已恢复的数据库与备份摘要不一致；已保留当前库"
+                + (f"与原始副本 {previous_db}" if isinstance(previous_db, str) and previous_db else "")
+                + "，请人工确认采用哪一份后再启动",
             )
 
     # 阶段一：准备一份经过摘要核对的本目录临时副本；复制失败不动当前库。
