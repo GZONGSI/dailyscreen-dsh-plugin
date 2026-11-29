@@ -61,6 +61,7 @@
     "host:start": "node scripts/isolated-host.mjs start",
     "host:verify": "node scripts/isolated-host.mjs verify",
     "core:verify": "node scripts/core-lifecycle-verify.mjs verify",
+    "migration:verify": "node scripts/migration-verify.mjs verify",
     "wencai:verify": "node scripts/isolated-host.mjs wencai",
     "desktop:verify": "node scripts/isolated-desktop.mjs verify"
   },

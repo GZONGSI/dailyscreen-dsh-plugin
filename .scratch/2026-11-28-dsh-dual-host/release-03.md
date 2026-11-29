@@ -43,6 +43,18 @@
 - 删除首启动端插件包副本并强杀当前 Core 后，客户端按运行记录从 `versions/test-run-b` 重启并继续办理业务。
 - 整个用例（两次候选准备、启动、切换、回执读回、包移除后重启）约 **4.4 s**。
 
+### 旧包迁移与真实宿主维护切换（`pnpm run migration:verify`）
+
+用日用旧包 `0.8.0-native.28`（只读复制安装目录）和日用数据目录的一致 SQLite 副本（schema 25，719 条回执、7 个导入批次、121 次监控运行、17 个协作会话），在隔离 Home/Profile 的真实 Web 宿主中完成（**9 项场景全部通过**）：
+
+- 旧受管 worker 持锁：新端 `runtime.legacyLock=true`；显式重试后得到可操作的 `core-locked` 原因。停用旧端后旧 worker 退出，锁按规定释放。
+- 候选接入原目录：迁移前备份 `backups/legacy-2026…/` 为 schema 25、720 条回执（旧端在副本里新增 1 条 smoke.echo）；迁移后 schema 28，回执/批次/监控运行/协作会话与 7 个导入原件全部保留。按旧库原 `requestId` `18f03658…`（monitoring.run）读回回执 HTTP 200。
+- 两端连到同一 Core `core-ba0d3eb19e4a9798 / pid 26804`。
+- 真实宿主维护切换到第二候选版本 `0.9.0-core.8-b`：**819 ms** 完成，`maintenance.phase=resumed`、备份可用；另一兼容端重连到目标版本并仍按原 `requestId` 读回回执。
+- 迁移就绪（含候选启动与迁移）**7.78 s**；验收结束两端退出后 Core 按空闲规则收尾。
+
+证据：`.local/acceptance/03-upgrade-and-recover/2026-11-29T09-12-04-832Z/`（`evidence.json`、`summary.md`）。脚本只读日用旧包与 `~/.dsh/dailyscreen`，所有写入在 `.local/dev-migration-03/`。
+
 ### 中断与恢复（`python/tests/test_maintenance.py`）
 
 - 冻结后未交班就异常退出：原版本重启，阶段记为 `rolled-back`，当前版本不变，业务继续。
@@ -66,15 +78,14 @@
 ## 产物与清理
 
 - 候选包：`.local/pkgs/dailyscreen-plugin-0.9.0-core.8.tgz`（当前版本，按规则保留）。
-- 证据：`.local/acceptance/01-core-lifecycle/2026-11-29T08-35-08-335Z/`。
-- 本轮一次性调试脚本从 `.local/tmp/` 移除；`core:verify` 的隔离 Home、Profile、浏览器资料目录与临时数据目录由脚本收尾。
+- 证据：`.local/acceptance/01-core-lifecycle/2026-11-29T08-35-08-335Z/`（共享 Core 回归）与 `.local/acceptance/03-upgrade-and-recover/2026-11-29T09-12-04-832Z/`（旧包迁移与维护切换）。
+- 本轮一次性调试脚本从 `.local/tmp/` 移除；`core:verify`、`migration:verify` 的隔离 Home、Profile、浏览器资料目录与测试数据目录由脚本收尾。
 - 临时 Profile 配置未改动，无需复原；如需回退，使用 `.local/pkgs` 中的 `0.9.0-core.7` 包并按[候选包回退](../../docs/testing-and-recovery.md#候选包回退与恢复验收)取匹配数据副本。
 
 ## 仍缺的实测
 
-- 现行受管 stdio 包（`0.8.0-native.28`，协议 1）与旧库副本在真实 Web 和官方 Electron 各完成一次迁移：旧 worker 持锁停用提示、两端停用后接入原目录、数据库/原件/缓存/既有回执/监控/会话历史核对。
-- 真实窗口内的维护切换与兼容端重连（冻结提示、备份位置、自检期间无原件清理和行情/监控写入、阶段与失败原因可查）。
-- 首启动端真实宿主插件包更新/卸载后另一窗口继续业务。
+- **官方 Electron** 上的旧包迁移与窗口内维护切换（Web 真实宿主已由 `migration:verify` 覆盖）：旧 worker 持锁停用提示、两端停用后接入原目录、切换后另一窗口重连与回执读回。
+- 首启动端真实宿主插件包更新/卸载后另一窗口继续业务（进程级已用删除插件包副本验证，Web 真实宿主未单独做卸载现场核对）。
 - 真实旧软件打开当前库的 schema 兼容检查与固定时钟/行情样本只用于测试目录的现场核对。
 
 上述项在工单 03 记录为待人工补验；候选包变更影响既有结论时只补测受影响路径。

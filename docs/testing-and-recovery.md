@@ -180,4 +180,4 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 - `python/tests/test_maintenance.py`：冻结/备份/交班/恢复接单边界、冻结后未交班回原版本、候选自检失败恢复匹配备份、备份后出现新回执时拒绝自动恢复、自检不改数据库字节、维护模式不清理暂存。
 - `python/tests/test_negotiation.py`：线上握手帧的协议选择、`protocol-mismatch` / `capability-missing` 的 `details` 形状。
 
-按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。真实 Web 与 Electron 的旧受管包迁移、窗口内切换与旧软件 schema 兼容检查仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。
+按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。旧受管包的迁移与真实宿主维护切换单独运行 `pnpm run migration:verify`：它只读复制日用旧包安装目录与 `~/.dsh/dailyscreen` 的一致库副本，在 `.local/dev-migration-03/` 的隔离 Home/Profile 中核对停用提示、迁移前备份、schema/回执/原件/监控/会话保留、双端共用 Core 与切换后另一兼容端回执读回；官方 Electron 窗口内的迁移与切换仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。
