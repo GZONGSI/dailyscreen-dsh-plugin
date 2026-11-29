@@ -19,6 +19,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 
 import { PluginRuntime, type PluginConfig } from '../src/host/runtime.ts'
+import { readRuntimeRecord, updateRuntimeRecord } from '../src/host/run-versions.ts'
 import { createLocalSubprocess, isAlive, repoRoot, workerPython } from './harness.ts'
 
 const tempDirs: string[] = []
@@ -197,6 +198,55 @@ test('候选版本未准备完整时拒绝切换，给出明确原因', async ()
     assert.match((error as Error).message, /没有准备完整/)
     return true
   })
+})
+
+test('交班后目标目录缺失：宿主登记失败并回到原版本，不反复重试坏目标', async () => {
+  const dataDir = makeTempDir()
+  const packageA = makePackage()
+  const packageB = makePackage()
+  const a = runtimeFor({ dataDir, pluginRoot: packageA, version: 'test-run-a' })
+  await executeEcho(a, 'before-target-loss')
+  const b = runtimeFor({ dataDir, pluginRoot: packageB, version: 'test-run-b' })
+  await b.prepare()
+  const record = readRuntimeRecord(dataDir)
+  const target = record.versions['test-run-b']
+  assert.ok(target)
+  const pid = recordCore(dataDir)
+  assert.equal(typeof pid, 'number')
+  process.kill(pid as number, 'SIGKILL')
+  assert.equal(await waitForAsync(async () => !isAlive(pid as number)), true)
+
+  // 模拟交班后目标目录被删除/隔离：宿主在启动 Python 前就会发现，必须先把维护
+  // 阶段推进为 failed，再按原版本启动，而不是永远在同一坏目标上重试。
+  rmSync(target.dir, { recursive: true, force: true })
+  updateRuntimeRecord(dataDir, (value) => {
+    value.maintenance = {
+      phase: 'handover',
+      reason: 'user',
+      source: { version: 'test-run-a' },
+      target: { version: 'test-run-b', dir: target.dir, python: target.python },
+      backupDir: null,
+      backup: null,
+    }
+  })
+  const status = await a.status()
+  assert.equal(status.runtime.launch?.version, 'test-run-a')
+  assert.equal(status.runtime.launch?.mode, 'recovery')
+  const ready = await waitForAsync(async () => {
+    try {
+      const result = await a.read('system.status')
+      return result.ready === true
+    } catch {
+      return false
+    }
+  }, 60_000)
+  assert.equal(ready, true)
+  const after = readRuntimeRecord(dataDir)
+  assert.equal(after.current?.version, 'test-run-a')
+  assert.equal(after.maintenance?.phase, 'rolled-back')
+  assert.equal(after.maintenance?.failure?.stage, 'handover')
+  assert.match(after.maintenance?.failure?.message ?? '', /目录不完整|不存在/)
+  await executeEcho(a, 'after-target-loss')
 })
 
 test('两端目录配置主张不一致时拒绝启动，确认采用值后继续', async () => {

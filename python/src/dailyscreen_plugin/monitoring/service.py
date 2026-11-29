@@ -124,6 +124,7 @@ class MonitoringService:
         self._market = market
         self._clock = clock
         self._auto_check = auto_check
+        self._auto_check_default = auto_check
         self._check_interval = check_interval
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -197,6 +198,21 @@ class MonitoringService:
                 return False
         self._thread = None
         return True
+
+    def resume(self) -> bool:
+        """维护中止后恢复手工队列与自动检查。
+
+        `close()` 会永久置位停止标志；只有确认旧线程已经退出后才重建，避免在旧线程
+        仍写库时又启动第二个消费者。返回 False 表示需要重启 Core 才能安全恢复。
+        """
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            return False
+        self._stop.clear()
+        self._auto_check = self._auto_check_default
+        self._thread = None
+        self.start()
+        return self._thread is not None and self._thread.is_alive()
 
     def _abandon_queued(self, run_ids: list[str]) -> None:
         """把 worker 关闭时尚未开始的受理写成失败事实，保留可找回的 runId。"""

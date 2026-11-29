@@ -124,6 +124,8 @@ export interface RunVersionView {
   schemaVersion: number | null
   protocols: number[]
   capabilities: string[]
+  /** 版本目录内容摘要；候选发布与验收对照用。 */
+  digest?: string
   /** 数据目录当前采用这个版本。 */
   selected: boolean
 }
@@ -136,6 +138,14 @@ export interface MaintenanceView {
   targetVersion?: string
   backupDir: string | null
   backupAvailable: boolean
+  /** 发起本次切换的宿主；另一端的 abort/交班会被拒绝。 */
+  owner?: {
+    label?: string
+    hostKey?: string
+    profileKey?: string
+    instanceId?: string
+  }
+  ownerOnline?: boolean
   resumeBoundary?: {
     at: string
     version: string

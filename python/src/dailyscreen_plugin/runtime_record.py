@@ -14,14 +14,25 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import shutil
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import protocol
 
 #: 记录格式版本；字段只增不减，旧字段保留供回退读取。
 RECORD_SCHEMA = 1
+
+#: 跨进程锁目录名；与宿主 `src/host/run-versions.ts` 保持一致。
+LOCK_DIR = "core-runtime.lock"
+LOCK_OWNER = "owner.json"
+LOCK_TIMEOUT_SECONDS = 5.0
+LOCK_STALE_SECONDS = 60.0
+LOCK_UNOWNED_STALE_SECONDS = 2.0
 
 
 def utc_now() -> str:
@@ -107,28 +118,134 @@ def read_record(data_dir: Path | str) -> dict[str, Any]:
     return normalize(raw, data_dir)
 
 
-def write_record(data_dir: Path | str, record: dict[str, Any]) -> None:
-    """原子写回运行记录；目录不可写时抛 OSError，由调用方决定如何报告。"""
+def _owner_file(lock_dir: Path) -> Path:
+    return lock_dir / LOCK_OWNER
+
+
+def _read_owner(lock_dir: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(_owner_file(lock_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _process_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _lock_is_stale(lock_dir: Path, owner: dict[str, Any] | None) -> bool:
+    """崩溃进程留下的锁可以清理；活进程持锁则最多等超时后报错。"""
+    if owner is None:
+        try:
+            return time.time() - lock_dir.stat().st_mtime > LOCK_UNOWNED_STALE_SECONDS
+        except OSError:
+            return True
+    pid = owner.get("pid")
+    if pid == os.getpid():
+        return False
+    if not _process_alive(pid):
+        return True
+    at = owner.get("at")
+    if isinstance(at, str):
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(at)).total_seconds()
+        except ValueError:
+            age = 0.0
+        return age > LOCK_STALE_SECONDS
+    return False
+
+
+@contextmanager
+def runtime_lock(data_dir: Path | str) -> Iterator[None]:
+    """取得运行记录的跨进程锁；锁内读取最新记录再写回。
+
+    只做原子替换只能保证文件不撕裂，不能防止宿主与 Core 各拿旧快照互相覆盖。
+    锁目录由 `mkdir` 原子创建，拥有者令牌防止误删别人的锁；进程崩溃后按 PID
+    存活和年龄清理。等待超时抛 OSError，由启动/维护路径转成可见原因。
+    """
+    lock_dir = Path(data_dir) / LOCK_DIR
+    lock_dir.parent.mkdir(parents=True, exist_ok=True)
+    token = f"{os.getpid()}-{secrets.token_hex(8)}"
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            lock_dir.mkdir()
+            break
+        except FileExistsError:
+            if _lock_is_stale(lock_dir, _read_owner(lock_dir)):
+                stale = lock_dir.with_name(f"{lock_dir.name}.stale-{token}")
+                try:
+                    os.replace(lock_dir, stale)
+                    shutil.rmtree(stale, ignore_errors=True)
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise OSError(
+                    f"运行记录正被另一个进程修改（{lock_dir}），本次未写入；请稍后重试"
+                )
+            time.sleep(0.02)
+        except OSError:
+            raise
+    try:
+        _owner_file(lock_dir).write_text(
+            json.dumps({"pid": os.getpid(), "token": token, "at": utc_now()}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        shutil.rmtree(lock_dir, ignore_errors=True)
+        raise
+    try:
+        yield
+    finally:
+        owner = _read_owner(lock_dir)
+        if isinstance(owner, dict) and owner.get("token") == token:
+            shutil.rmtree(lock_dir, ignore_errors=True)
+
+
+def _write_record_unlocked(data_dir: Path | str, record: dict[str, Any]) -> None:
     record = dict(record)
     record["schema"] = RECORD_SCHEMA
     record["dataDir"] = str(Path(data_dir).expanduser().resolve())
     record["updatedAt"] = utc_now()
     target = runtime_path(data_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, target)
+
+
+def write_record(data_dir: Path | str, record: dict[str, Any]) -> None:
+    """原子写回整份记录；只用于初始化与测试。
+
+    正常修改请用 `update_record`，否则调用方用旧快照覆盖并发写入时，锁只能防止
+    文件撕裂，不能替它保留别人的字段。
+    """
+    with runtime_lock(data_dir):
+        _write_record_unlocked(data_dir, record)
 
 
 def update_record(
     data_dir: Path | str,
     mutate: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any]:
-    """读—改—原子写回；`mutate` 就地修改记录。"""
-    record = read_record(data_dir)
-    mutate(record)
-    write_record(data_dir, record)
-    return record
+    """读—改—原子写回；读取在锁内完成，不会覆盖并发写入。"""
+    with runtime_lock(data_dir):
+        record = read_record(data_dir)
+        mutate(record)
+        _write_record_unlocked(data_dir, record)
+        return record
 
 
 # --- 版本条目 ---------------------------------------------------------------

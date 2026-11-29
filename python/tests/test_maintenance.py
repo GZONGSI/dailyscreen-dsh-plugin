@@ -340,7 +340,7 @@ class MaintenanceSwitchTest(unittest.TestCase):
         failure = rollback.failure()
         assert failure is not None
         self.assertEqual(failure["code"], protocol.ERR_MAINTENANCE_FAILED)
-        self.assertIn("新回执", failure["message"])
+        self.assertIn("数据库内容已变化", failure["message"])
         self.assertIn(backup["result"]["backupDir"], failure["message"])
         self.assertEqual(maintenance.receipt_count(db_path), manifest["receipts"] + 1)
 

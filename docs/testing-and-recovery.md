@@ -175,9 +175,11 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 数据目录运行版本由 `core-runtime.json` 的 `current` 决定，插件包只把候选准备成 `<数据目录>/versions/<版本>/`。切换只能从工作台「运行与诊断」显式发起，或对已准备完整的候选调用 `POST /dailyscreen/api/maintenance/switch`；读取该接口或维护状态时不要手改记录文件。相关自动化：
 
 - `tests/run-versions.test.ts`：候选复制完整性、内容摘要、自检失败不留半成品、按维护阶段选择启动版本、缺失解释器拒绝、两端目录配置主张与确认。
+- `tests/runtime-record.test.ts`：宿主与真实 Python 进程并发读改写同一份 `core-runtime.json` 时字段不丢失；并发准备同名不同内容的候选只能发布一份；目标目录不可用时启动计划回退原版本；旧来源回退本端修复包。
 - `tests/core-capability.test.ts`：协议交集最高项、协议不相交带可用协议、缺必需能力列出缺口、只缺可选能力仍可连接与办理业务（用 `DAILYSCREEN_CORE_PROTOCOLS` / `DAILYSCREEN_CORE_CAPABILITIES` 收缩隔离 Core）。
-- `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `A → B` 切换、冻结期间写入被拒、备份目录保留、切换后读回切换前回执、删除首启动端插件包并杀掉 Core 后仍从版本目录重启；目录配置不一致时拒绝启动。
-- `python/tests/test_maintenance.py`：冻结/备份/交班/恢复接单边界、冻结后未交班回原版本、候选自检失败恢复匹配备份、备份后出现新回执时拒绝自动恢复、自检不改数据库字节、维护模式不清理暂存。
-- `python/tests/test_negotiation.py`：线上握手帧的协议选择、`protocol-mismatch` / `capability-missing` 的 `details` 形状。
+- `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `A → B` 切换、冻结期间写入被拒、备份目录保留、切换后读回切换前回执、删除首启动端插件包并杀掉 Core 后仍从版本目录重启；交班后目标目录缺失时登记失败并回到原版本；目录配置不一致时拒绝启动。
+- `python/tests/test_maintenance.py`：冻结/备份/交班/恢复接单边界、冻结后未交班回原版本、候选自检失败恢复匹配备份、备份后数据库内容变化时拒绝自动恢复、自检不改数据库字节、维护模式不清理暂存。
+- `python/tests/test_upgrade_recovery.py`：首次迁移在建库前后中断均可续跑；恢复复制失败保留当前库、阶段标记可续跑；数据库快照与备份摘要一致才允许覆盖、库读不到时拒绝；冻结期间新业务握手不写协作连接；维护发起端在线/断开时的中止归属与自动恢复；冻结快速回包；`thaw` 重建监控消费者。
+- `python/tests/test_negotiation.py`：线上握手帧的协议选择、维护状态返回宿主声明协议集合、`protocol-mismatch` / `capability-missing` 的 `details` 形状。
 
-按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。旧受管包的迁移与真实宿主维护切换单独运行 `pnpm run migration:verify`：它只读复制日用旧包安装目录与 `~/.dsh/dailyscreen` 的一致库副本，在 `.local/dev-migration-03/` 的隔离 Home/Profile 中核对停用提示、迁移前备份、schema/回执/原件/监控/会话保留、双端共用 Core 与切换后另一兼容端回执读回；官方 Electron 窗口内的迁移与切换仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。
+按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。旧受管包的迁移与真实宿主维护切换单独运行 `pnpm run migration:verify`：它只读复制日用旧包安装目录与 `~/.dsh/dailyscreen` 的一致库副本（含导入原件与 `market-cache/`），在 `.local/dev-migration-03/` 的隔离 Home/Profile 中核对停用提示、迁移前备份、schema/回执/全部原件/行情缓存/监控/会话保留、双端共用 Core、真实插件更新与候选准备、切换后另一兼容端回执读回、卸载首启动端包后另一端继续业务，以及旧包代码打开当前 schema 时明确拒绝且不改库；官方 Electron 窗口内的迁移与切换仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。

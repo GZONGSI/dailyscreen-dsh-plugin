@@ -11,7 +11,7 @@
  * @module host/run-versions
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   copyFileSync,
   existsSync,
@@ -179,6 +179,132 @@ export function normalizeRecord(raw: unknown, dataDir: string): RuntimeRecord {
   return record
 }
 
+// --- 跨进程互斥 -----------------------------------------------------------
+
+/**
+ * 运行记录锁目录。
+ *
+ * 宿主（准备候选、登记目录配置主张）与 Core（确认当前版本、维护阶段）都会
+ * 读—改—写整份记录。只做原子替换只能保证文件不撕裂，不能防止两边拿旧快照
+ * 互相覆盖，因此所有修改入口先取得跨进程锁：目录由 `mkdir` 原子创建，锁内
+ * 再读取最新记录，写回后释放。锁目录带拥有者令牌与时间；崩溃留下的锁按 PID
+ * 存活和年龄清理，不会永久占住数据目录。
+ */
+const RUNTIME_LOCK_DIR = 'core-runtime.lock'
+const RUNTIME_LOCK_OWNER = 'owner.json'
+const RUNTIME_LOCK_TIMEOUT_MS = 5_000
+const RUNTIME_LOCK_STALE_MS = 60_000
+const RUNTIME_LOCK_UNOWNED_STALE_MS = 2_000
+
+interface RuntimeLockOwner {
+  pid: number
+  token: string
+  at: string
+}
+
+/** 同一进程内已经持有的锁：同步读改写之间没有让出点，可安全重入。 */
+const heldRuntimeLocks = new Map<string, { depth: number; token: string }>()
+
+function lockDirFor(dataDir: string): string {
+  return path.join(path.resolve(dataDir), RUNTIME_LOCK_DIR)
+}
+
+function readLockOwner(lockDir: string): RuntimeLockOwner | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path.join(lockDir, RUNTIME_LOCK_OWNER), 'utf8'))
+    if (!isRecord(parsed) || typeof parsed.pid !== 'number' || typeof parsed.token !== 'string') return null
+    return {
+      pid: parsed.pid,
+      token: parsed.token,
+      at: typeof parsed.at === 'string' ? parsed.at : new Date(0).toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
+function lockIsStale(lockDir: string, owner: RuntimeLockOwner | null): boolean {
+  if (owner === null) {
+    try {
+      return Date.now() - statSync(lockDir).mtimeMs > RUNTIME_LOCK_UNOWNED_STALE_MS
+    } catch {
+      return true
+    }
+  }
+  if (owner.pid === process.pid) return false
+  if (!isProcessAlive(owner.pid)) return true
+  const since = Date.parse(owner.at)
+  return Number.isFinite(since) && Date.now() - since > RUNTIME_LOCK_STALE_MS
+}
+
+/** 同步等待一小段时间：运行记录写入都是同步 API，不能用异步 sleep。 */
+function sleepSync(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)
+}
+
+/** 取锁并执行；`action` 内不要再调用会取同一把锁的公开修改入口。 */
+export function withRuntimeLock<T>(dataDir: string, action: () => T): T {
+  const lockDir = lockDirFor(dataDir)
+  const held = heldRuntimeLocks.get(lockDir)
+  if (held !== undefined) {
+    held.depth += 1
+    try {
+      return action()
+    } finally {
+      held.depth -= 1
+    }
+  }
+  const token = `${process.pid}-${randomUUID()}`
+  mkdirSync(path.dirname(lockDir), { recursive: true })
+  const deadline = Date.now() + RUNTIME_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      mkdirSync(lockDir)
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if (lockIsStale(lockDir, readLockOwner(lockDir))) {
+        const stale = `${lockDir}.stale-${token}`
+        try {
+          renameSync(lockDir, stale)
+          rmSync(stale, { recursive: true, force: true })
+        } catch {
+          // 另一个进程已经清理或接管；下一轮重新读取拥有者。
+        }
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw new RunVersionError(
+          'runtime-lock-busy',
+          `运行记录正被另一个进程修改（${lockDir}），本次未写入；请稍后重试`,
+        )
+      }
+      sleepSync(20)
+    }
+  }
+  try {
+    writeFileSync(
+      path.join(lockDir, RUNTIME_LOCK_OWNER),
+      JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() }),
+      'utf8',
+    )
+  } catch (error) {
+    rmSync(lockDir, { recursive: true, force: true })
+    throw error
+  }
+  heldRuntimeLocks.set(lockDir, { depth: 1, token })
+  try {
+    return action()
+  } finally {
+    const current = heldRuntimeLocks.get(lockDir)
+    if (current !== undefined) heldRuntimeLocks.delete(lockDir)
+    // 只有仍持有自己的令牌时才删除；避免误删别的进程刚接管的锁。
+    if (readLockOwner(lockDir)?.token === token) {
+      rmSync(lockDir, { recursive: true, force: true })
+    }
+  }
+}
+
 /** 读取运行记录；缺失或损坏时返回空记录（不抛错）。 */
 export function readRuntimeRecord(dataDir: string): RuntimeRecord {
   try {
@@ -189,8 +315,7 @@ export function readRuntimeRecord(dataDir: string): RuntimeRecord {
   }
 }
 
-/** 原子写回运行记录。 */
-export function writeRuntimeRecord(dataDir: string, record: RuntimeRecord): void {
+function writeRuntimeRecordUnlocked(dataDir: string, record: RuntimeRecord): void {
   const target = runtimePath(dataDir)
   mkdirSync(path.dirname(target), { recursive: true })
   const payload = {
@@ -199,20 +324,32 @@ export function writeRuntimeRecord(dataDir: string, record: RuntimeRecord): void
     dataDir: path.resolve(dataDir),
     updatedAt: new Date().toISOString(),
   }
-  const temporary = `${target}.${process.pid}.tmp`
+  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(temporary, JSON.stringify(payload, null, 2), 'utf8')
   renameSync(temporary, target)
 }
 
-/** 读—改—原子写回；`mutate` 就地修改记录。 */
+/**
+ * 原子写回整份记录。
+ *
+ * 只用于初始化与测试；正常修改请用 `updateRuntimeRecord`，否则调用方用旧快照
+ * 覆盖并发写入时，锁只能防止文件撕裂，不能替它保留别人的字段。
+ */
+export function writeRuntimeRecord(dataDir: string, record: RuntimeRecord): void {
+  withRuntimeLock(dataDir, () => writeRuntimeRecordUnlocked(dataDir, record))
+}
+
+/** 读—改—原子写回；读取在锁内完成，不会覆盖并发写入。 */
 export function updateRuntimeRecord(
   dataDir: string,
   mutate: (record: RuntimeRecord) => void,
 ): RuntimeRecord {
-  const record = readRuntimeRecord(dataDir)
-  mutate(record)
-  writeRuntimeRecord(dataDir, record)
-  return record
+  return withRuntimeLock(dataDir, () => {
+    const record = readRuntimeRecord(dataDir)
+    mutate(record)
+    writeRuntimeRecordUnlocked(dataDir, record)
+    return record
+  })
 }
 
 // --- 目录级共享配置 -------------------------------------------------------
@@ -433,6 +570,8 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
   }
 
   // 同名版本目录不允许被悄悄替换：正在运行的 Core 可能还在加载其中的模块。
+  // 这里先快速失败给用户；最终判定与发布仍在运行记录锁内重新核对，避免两个候选
+  // 同时准备同名版本时后完成者删掉已经发布的目录。
   if (existsSync(finalDir)) {
     const manifest = readManifest(finalDir)
     const existingDigest = manifest !== null && typeof manifest.digest === 'string' ? manifest.digest : null
@@ -514,8 +653,6 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
       ready: true,
     }
     writeFileSync(path.join(staging, VERSION_MANIFEST), JSON.stringify(manifest, null, 2), 'utf8')
-    rmSync(finalDir, { recursive: true, force: true })
-    renameSync(staging, finalDir)
     const entry: RunVersionEntry = {
       version,
       dir: finalDir,
@@ -528,16 +665,68 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
       digest,
       fileCount: files.length,
     }
-    updateRuntimeRecord(dataDir, (record) => {
-      const previous = record.versions[version]
-      record.versions[version] = entry
-      // 当前版本换了目录（例如包内代码更新但版本号未变）时以新目录为准。
-      if (record.current !== null && record.current.version === version) {
-        record.current = { ...record.current, dir: entry.dir, digest, fileCount: files.length }
+    // 发布目录与登记记录必须作为一个整体判定：另一个候选可能在这段时间里已经
+    // 发布同名版本。锁内始终以磁盘上的完整目录为准，绝不再删除完整目录。
+    return withRuntimeLock(dataDir, () => {
+      const current = readRuntimeRecord(dataDir)
+      const recorded = current.versions[version]
+      if (
+        recorded !== undefined &&
+        recorded.ready &&
+        path.resolve(recorded.dir) === path.resolve(finalDir) &&
+        recorded.digest === digest &&
+        versionDirReady(finalDir)
+      ) {
+        rmSync(staging, { recursive: true, force: true })
+        return recorded
       }
+      if (existsSync(finalDir)) {
+        const existingManifest = readManifest(finalDir)
+        const existingDigest =
+          existingManifest !== null && typeof existingManifest.digest === 'string' ? existingManifest.digest : null
+        if (versionDirReady(finalDir)) {
+          if (existingDigest !== digest) {
+            throw new RunVersionError(
+              'run-version-unavailable',
+              `运行版本 ${version} 已有内容不同的完整目录；请提升插件包版本号后再准备候选，不能替换正在使用的运行文件`,
+            )
+          }
+          // 另一个准备进程刚发布了相同内容：复用其目录并把记录补登记完整。
+          const sharedEntry: RunVersionEntry = {
+            ...entry,
+            dir: finalDir,
+            preparedAt:
+              existingManifest !== null && typeof existingManifest.preparedAt === 'string'
+                ? existingManifest.preparedAt
+                : entry.preparedAt,
+          }
+          const previous = current.versions[version]
+          current.versions[version] = sharedEntry
+          writeRuntimeRecordUnlocked(dataDir, current)
+          rmSync(staging, { recursive: true, force: true })
+          if (previous === undefined) options.onLog?.(`已复用已发布的运行版本 ${version}：${finalDir}`)
+          return sharedEntry
+        }
+        const coreLock = readCoreLock(dataDir)
+        if (coreLock !== null && isProcessAlive(coreLock.pid)) {
+          throw new RunVersionError(
+            'run-version-unavailable',
+            `运行版本 ${version} 的目录不完整，且数据目录正由 Core（pid ${coreLock.pid}）使用；请先停用它再重新准备`,
+          )
+        }
+        rmSync(finalDir, { recursive: true, force: true })
+      }
+      renameSync(staging, finalDir)
+      const previous = current.versions[version]
+      current.versions[version] = entry
+      // 当前版本换了目录（例如包内代码更新但版本号未变）时以新目录为准。
+      if (current.current !== null && current.current.version === version) {
+        current.current = { ...current.current, dir: entry.dir, digest, fileCount: files.length }
+      }
+      writeRuntimeRecordUnlocked(dataDir, current)
       if (previous === undefined) options.onLog?.(`已准备运行版本 ${version}：${finalDir}`)
+      return entry
     })
-    return entry
   } catch (error) {
     rmSync(staging, { recursive: true, force: true })
     throw error
@@ -546,47 +735,80 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
 
 // --- 启动计划 -------------------------------------------------------------
 
-/** 版本目录里 Core 实际使用的解释器与目录；启动前再核对一次。 */
+/** 没有可回退版本号的来源：旧受管包、未知来源或直接运行。 */
+const LEGACY_SOURCE_VERSIONS = new Set([undefined, '', 'legacy', 'unknown'])
+
+/** 版本引用是否只表示「旧来源」，没有可启动的目录。 */
+function isLegacySource(ref: { version: string } | null | undefined): boolean {
+  return ref === null || ref === undefined || LEGACY_SOURCE_VERSIONS.has(ref.version)
+}
+
+/** 取本端刚准备好的候选；没有登记时用插件包目录构造一个待校验条目。 */
+function fallbackEntry(
+  record: RuntimeRecord,
+  fallback: { version: string; pluginRoot: string; python: string },
+): RunVersionEntry {
+  const recorded = record.versions[fallback.version]
+  if (recorded !== undefined) return recorded
+  return {
+    version: fallback.version,
+    dir: fallback.pluginRoot,
+    python: fallback.python,
+    protocols: [],
+    capabilities: [],
+    schemaVersion: null,
+    preparedAt: new Date(0).toISOString(),
+    ready: false,
+  }
+}
+
+/** 把维护记录里的版本引用解析成可检查的条目；旧来源回退到本端候选。 */
 function entryFor(
   record: RuntimeRecord,
   ref: { version: string; dir?: string; python?: string } | null,
   fallback: { version: string; pluginRoot: string; python: string },
 ): RunVersionEntry {
-  if (ref === null) {
+  if (ref === null) return fallbackEntry(record, fallback)
+  const recorded = record.versions[ref.version]
+  if (recorded !== undefined) return recorded
+  if (isLegacySource(ref)) return fallbackEntry(record, fallback)
+  return {
+    version: ref.version,
+    dir: ref.dir ?? versionDirFor(record.dataDir ?? '', ref.version),
+    python: ref.python ?? fallback.python,
+    protocols: [],
+    capabilities: [],
+    schemaVersion: null,
+    preparedAt: new Date(0).toISOString(),
+    ready: false,
+  }
+}
+
+/** 校验一个条目能直接启动；返回原因而不是抛错，供目标失败时改走回退。 */
+function entryProblem(entry: RunVersionEntry): { code: string; message: string } | null {
+  if (!versionDirReady(entry.dir)) {
     return {
-      version: fallback.version,
-      dir: fallback.pluginRoot,
-      python: fallback.python,
-      protocols: [],
-      capabilities: [],
-      schemaVersion: null,
-      preparedAt: new Date(0).toISOString(),
-      ready: existsSync(path.join(fallback.pluginRoot, ...(REQUIRED_FILES[0] ?? '').split('/'))),
+      code: 'run-version-unavailable',
+      message: `运行版本 ${entry.version} 的目录不完整或自检未通过：${entry.dir}；请重新准备候选版本`,
     }
   }
-  const recorded = record.versions[ref.version]
-  const entry: RunVersionEntry =
-    recorded ??
-    ({
-      version: ref.version,
-      dir: ref.dir ?? versionDirFor(record.dataDir ?? '', ref.version),
-      python: ref.python ?? fallback.python,
-      protocols: [],
-      capabilities: [],
-      schemaVersion: null,
-      preparedAt: new Date(0).toISOString(),
-      ready: false,
-    } satisfies RunVersionEntry)
-  return entry
+  const problem = interpreterProblem(entry.python)
+  if (problem !== null) {
+    return { code: 'interpreter-missing', message: `${problem}；请重新准备并确认解释器` }
+  }
+  return null
 }
 
 /**
  * 决定这次启动用哪个版本目录。
  *
  * - `handover`/`migrating`/`self-checking`：继续切换，启动目标版本；
- * - `failed`：回退原版本（由候选/原版本自行按备份恢复）；
- * - `frozen`/`backed-up`：冻结后没有交班，回原版本恢复接单；
+ * - `failed`/`frozen`/`backed-up`：回退原版本（优先 `source`，与 Core 的判定一致）；
  * - 其他：使用数据目录当前版本；还没有记录时用本端刚准备的候选（首次迁移）。
+ *
+ * 目标版本在启动 Python 之前就发现目录或解释器不可用时，不能一直重试同一个坏目标：
+ * 返回原版本的回退计划并带上 `recovery` 原因，由调用方先登记维护失败。旧来源
+ * （`legacy`/`unknown`）没有自己的版本目录，回退到本端刚准备的修复包。
  */
 export function launchPlanFor(
   record: RuntimeRecord,
@@ -600,28 +822,58 @@ export function launchPlanFor(
     ref = record.maintenance?.target ?? null
   } else if (phase === 'failed' || phase === 'frozen' || phase === 'backed-up') {
     mode = 'recovery'
-    ref = record.current ?? record.maintenance?.source ?? null
+    ref = record.maintenance?.source ?? record.current ?? null
   } else {
     // 还没有当前版本时，用本端刚准备的候选（首次迁移）；它必须已经登记为可选。
     ref = record.current ?? record.versions[fallback.version] ?? null
   }
   const entry = entryFor(record, ref, fallback)
-  if (ref === null) {
+  let recovery: LaunchPlan['recovery']
+  const problem = entryProblem(entry)
+  if (problem !== null && mode === 'target') {
+    // 目标在启动前就不可用：改走原版本回退，并让调用方把真实原因登记为维护失败，
+    // 否则每次重试都会在 Python 启动之前再次拒绝，原版本永远没有恢复机会。
+    const recoveryRef = record.maintenance?.source ?? record.current ?? null
+    const recoveryEntry = entryFor(record, recoveryRef, fallback)
+    const recoveryProblem = entryProblem(recoveryEntry)
+    if (recoveryProblem === null && recoveryRef !== null) {
+      ref = recoveryRef
+      mode = 'recovery'
+      recovery = {
+        stage: 'handover',
+        code: problem.code,
+        message: problem.message,
+        fromVersion: entry.version,
+      }
+      return finishLaunchPlan(record, recoveryEntry, fallback, mode, recovery)
+    }
+    if (recoveryProblem === null) {
+      ref = null
+      mode = 'recovery'
+      recovery = {
+        stage: 'handover',
+        code: problem.code,
+        message: problem.message,
+        fromVersion: entry.version,
+      }
+      return finishLaunchPlan(record, recoveryEntry, fallback, mode, recovery)
+    }
     throw new RunVersionError(
-      'run-version-unavailable',
-      `数据目录还没有可用的运行版本目录；请重新准备候选版本 ${fallback.version}`,
+      problem.code,
+      `${problem.message}；原版本也无法启动：${recoveryProblem.message}`,
     )
   }
-  if (!versionDirReady(entry.dir)) {
-    throw new RunVersionError(
-      'run-version-unavailable',
-      `运行版本 ${entry.version} 的目录不完整或自检未通过：${entry.dir}；请重新准备候选版本`,
-    )
-  }
-  const problem = interpreterProblem(entry.python)
-  if (problem !== null) {
-    throw new RunVersionError('interpreter-missing', `${problem}；请重新准备并确认解释器`)
-  }
+  if (problem !== null) throw new RunVersionError(problem.code, problem.message)
+  return finishLaunchPlan(record, entry, fallback, mode, recovery)
+}
+
+function finishLaunchPlan(
+  record: RuntimeRecord,
+  entry: RunVersionEntry,
+  fallback: { version: string; pluginRoot: string; python: string; marketAuto: boolean },
+  mode: LaunchPlan['mode'],
+  recovery: LaunchPlan['recovery'],
+): LaunchPlan {
   const shared = sharedConfigDecision(record)
   if (shared.decisionRequired) {
     const values = shared.values.map((value) => (value ? '开启' : '关闭')).join('、')
@@ -631,13 +883,15 @@ export function launchPlanFor(
     )
   }
   const marketAuto = shared.confirmed && shared.marketAuto !== null ? shared.marketAuto : fallback.marketAuto
-  return {
+  const plan: LaunchPlan = {
     version: entry.version,
     pluginRoot: entry.dir,
     python: entry.python,
     marketAuto,
     mode,
   }
+  if (recovery !== undefined) plan.recovery = recovery
+  return plan
 }
 
 /** 备份目录是否仍存在且带清单；面板据此给出真实位置。 */

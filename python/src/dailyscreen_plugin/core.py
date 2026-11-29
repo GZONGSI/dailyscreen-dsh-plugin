@@ -227,6 +227,7 @@ class Core:
         self._market_fetch_on_import = market_fetch_on_import
         self._defer_business_start = defer_business_start
         self._frozen = False
+        self._freeze_stopped: dict[str, bool] = {}
         self._business_started = False
         self.storage = Storage(data_dir / DB_FILENAME)
         self.schema_version = self.storage.migrate()
@@ -397,20 +398,53 @@ class Core:
             collab_stopped = not maintenance.is_alive()
         else:
             collab_stopped = True
-        return {
+        self._freeze_stopped = {
             "monitoringStopped": monitoring_stopped,
             "marketStopped": market_stopped,
             "collaborationStopped": collab_stopped,
+        }
+        return {
+            **self._freeze_stopped,
             "receipts": self.storage.count_receipts(),
         }
 
-    def thaw(self) -> None:
-        """中止维护切换时恢复接单。
+    def thaw(self) -> bool:
+        """中止维护切换时恢复接单与后台任务。
 
-        冻结已经停掉行情、监控与协作结算线程，无法在原地重新启动；这里只恢复业务
-        写入，定时任务由下一次 Core 启动重新启用。数据目录的维护记录同时改为已回退。
+        冻结停掉了行情、监控与协作结算线程。若它们都已在期限内退出，就在原地
+        重建消费者并恢复自动调度；返回 True 表示业务已完整恢复。任何后台线程
+        仍未退出时返回 False：此时不能假装恢复，宿主应重启 Core，由新进程重新
+        建立全套后台任务。
         """
+        if not self._frozen:
+            return True
+        stopped = getattr(self, "_freeze_stopped", None)
+        if not isinstance(stopped, dict) or not all(bool(value) for value in stopped.values()):
+            return False
         self._frozen = False
+        monitoring_resumed = self.monitoring.resume()
+        market_resumed = self.market.resume()
+        if not (monitoring_resumed and market_resumed):
+            # 没能重建全部消费者时回到冻结态并停掉已恢复的那一半，避免请求被
+            # 接受后无人执行，或旧线程与新线程同时消费。
+            try:
+                self.monitoring.close()
+            except Exception:
+                pass
+            try:
+                self.market.close()
+            except Exception:
+                pass
+            self._frozen = True
+            return False
+        self._collab_stop = threading.Event()
+        self._collab_maintenance = threading.Thread(
+            target=self._collab_maintenance_loop,
+            name="dailyscreen-core-collab-maintenance",
+            daemon=True,
+        )
+        self._collab_maintenance.start()
+        return True
 
     def _collab_maintenance_loop(self) -> None:
         """宽限期结束后结算断线连接登记的在途写入。"""

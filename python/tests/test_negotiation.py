@@ -88,6 +88,28 @@ class NegotiationTest(unittest.TestCase):
             self.assertEqual(reply["type"], protocol.READY_TYPE, reply)
             self.assertEqual(reply["protocol"], 2)
             self.assertEqual(reply["supportedProtocols"], list(protocol.SUPPORTED_PROTOCOLS))
+            # 维护兼容性核对要看宿主声明的完整集合，不能只看协商出的最高项：
+            # 宿主声明 [1, 2] 时，仅支持协议 1 的兼容候选仍可接替。
+            sock.sendall(
+                (json.dumps({
+                    "id": "status",
+                    "method": "maintenance",
+                    "action": "status",
+                }, ensure_ascii=False) + "\n").encode("utf-8")
+            )
+            buffer = b""
+            deadline = time.monotonic() + 10
+            while b"\n" not in buffer:
+                self.assertLess(time.monotonic(), deadline, "维护状态没有响应")
+                chunk = sock.recv(65536)
+                self.assertTrue(chunk, "维护状态连接被关闭")
+                buffer += chunk
+            status = json.loads(buffer.split(b"\n", 1)[0])
+            self.assertTrue(status["ok"], status)
+            clients = status["result"]["clients"]
+            self.assertEqual(len(clients), 1)
+            self.assertEqual(clients[0]["protocols"], [1, 2])
+            self.assertEqual(clients[0]["protocol"], 2)
 
     def test_disjoint_protocol_is_a_reported_startup_error(self) -> None:
         reply, sock = self.handshake(protocols=[1, 3])

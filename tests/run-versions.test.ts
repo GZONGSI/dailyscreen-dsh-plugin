@@ -86,9 +86,9 @@ function prepare(pluginRoot: string, dataDir: string, version: string, check: Ch
 test('准备候选会把完整代码与证券名单复制进版本目录，重复准备复用同一目录', async () => {
   const pluginRoot = makePackage()
   const dataDir = makeTempDir()
-  const entry = await prepare(pluginRoot, dataDir, '0.9.0-core.8')
+  const entry = await prepare(pluginRoot, dataDir, '0.9.0-core.9')
   assert.equal(entry.ready, true)
-  assert.equal(entry.dir, versionDirFor(dataDir, '0.9.0-core.8'))
+  assert.equal(entry.dir, versionDirFor(dataDir, '0.9.0-core.9'))
   assert.deepEqual(entry.protocols, [2])
   assert.ok(entry.capabilities.includes('version-switch'))
   assert.equal(versionDirReady(entry.dir), true)
@@ -97,7 +97,7 @@ test('准备候选会把完整代码与证券名单复制进版本目录，重�
   // 不把 __pycache__ 带进不可变版本目录。
   assert.equal(existsSync(path.join(entry.dir, 'python', 'src', 'dailyscreen_plugin', '__pycache__')), false)
 
-  const again = await prepare(pluginRoot, dataDir, '0.9.0-core.8')
+  const again = await prepare(pluginRoot, dataDir, '0.9.0-core.9')
   assert.equal(again.digest, entry.digest)
   assert.equal(again.dir, entry.dir)
 })
@@ -110,12 +110,12 @@ test('候选自检未通过时不登记可启动版本，也不留下半成品�
     stdout: `${JSON.stringify({ ok: false, reasons: ['证券名单快照不存在'] })}\n`,
     stderr: '',
   })
-  await assert.rejects(() => prepare(pluginRoot, dataDir, '0.9.0-core.8', failing), (error: unknown) => {
+  await assert.rejects(() => prepare(pluginRoot, dataDir, '0.9.0-core.9', failing), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'run-version-unavailable')
     assert.match((error as Error).message, /证券名单/)
     return true
   })
-  const entryDir = versionDirFor(dataDir, '0.9.0-core.8')
+  const entryDir = versionDirFor(dataDir, '0.9.0-core.9')
   assert.equal(existsSync(entryDir), false, '自检失败不留可被误用的版本目录')
   assert.deepEqual(readRuntimeRecord(dataDir).versions, {})
 })
@@ -123,7 +123,7 @@ test('候选自检未通过时不登记可启动版本，也不留下半成品�
 test('版本目录被改动后不再视为完整，必须重新准备', async () => {
   const pluginRoot = makePackage()
   const dataDir = makeTempDir()
-  const entry = await prepare(pluginRoot, dataDir, '0.9.0-core.8')
+  const entry = await prepare(pluginRoot, dataDir, '0.9.0-core.9')
   writeFileSync(path.join(entry.dir, 'python', 'src', 'dailyscreen_plugin', 'core.py'), '# tampered\n', 'utf8')
   assert.equal(versionDirReady(entry.dir), false)
 })
@@ -131,9 +131,9 @@ test('版本目录被改动后不再视为完整，必须重新准备', async ()
 test('同名版本已有不同完整内容时拒绝替换运行文件', async () => {
   const pluginRoot = makePackage()
   const dataDir = makeTempDir()
-  await prepare(pluginRoot, dataDir, '0.9.0-core.8')
+  await prepare(pluginRoot, dataDir, '0.9.0-core.9')
   writeFileSync(path.join(pluginRoot, 'python', 'src', 'dailyscreen_plugin', 'core.py'), '# changed\n', 'utf8')
-  await assert.rejects(() => prepare(pluginRoot, dataDir, '0.9.0-core.8'), (error: unknown) => {
+  await assert.rejects(() => prepare(pluginRoot, dataDir, '0.9.0-core.9'), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'run-version-unavailable')
     assert.match((error as Error).message, /提升插件包版本号/)
     return true

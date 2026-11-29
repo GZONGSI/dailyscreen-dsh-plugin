@@ -120,6 +120,7 @@ class MarketService:
         self.auto_enabled = auto_enabled
         self._auto_interval = auto_interval
         self._run_inline = run_inline
+        self._auto_enabled_default = auto_enabled
         self._start_lock = threading.RLock()
         self._threads_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
@@ -216,6 +217,23 @@ class MarketService:
                 thread.join(timeout=remaining)
         scheduler_alive = scheduler is not None and scheduler.is_alive()
         return not scheduler_alive and all(not thread.is_alive() for thread in threads)
+
+    def resume(self) -> bool:
+        """维护中止后恢复自动补取调度与排队轮次。
+
+        与 `MonitoringService.resume()` 相同，只在旧线程确实退出后清掉 shutdown
+        标志；返回 False 表示仍有后台写入线程，必须由宿主重启 Core 才能安全接单。
+        """
+        with self._threads_lock:
+            if any(thread.is_alive() for thread in self._threads):
+                return False
+            self._shutdown.clear()
+        self.auto_enabled = self._auto_enabled_default
+        if self.auto_enabled and self._scheduler is None:
+            self._scheduler = MarketScheduler(self, self._clock, interval=self._auto_interval)
+            self._scheduler.start()
+        self._start_queued_run()
+        return True
 
     # ------------------------------------------------------------------ 读取
 

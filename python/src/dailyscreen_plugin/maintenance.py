@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import secrets
 import shutil
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,12 @@ ORIGINAL_DIRS = ("imports", "staging")
 
 #: 备份完整性摘要在 manifest 里的字段名。
 MANIFEST_FILE = "backup.json"
+
+#: 恢复动作在维护记录里的字段名；中断后按阶段续跑，不重新删当前库。
+RESTORE_FIELD = "restore"
+
+#: 数据库文件旁的临时/旧文件后缀；恢复成功后清理，失败时用于回滚。
+RESTORE_STAGES = ("prepared", "renamed", "installed")
 
 
 class MaintenanceError(RuntimeError):
@@ -187,42 +196,105 @@ def read_manifest(backup_dir: Path | str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def verify_no_new_writes(backup: dict[str, Any], db_path: Path) -> tuple[bool, str]:
-    """备份之后是否出现新的业务写入。
+def snapshot_digest(db_path: Path) -> str | None:
+    """当前业务库的一致快照摘要；库不存在或读不到时返回 None。
 
-    回执是业务事实的持久身份：同一份备份之后回执数不变，说明没有新的成功写入；
-    数量增加说明冻结失效或另有写入者，此时不能自动恢复旧副本。
+    只看回执数会漏掉协作连接登记、后台投影等非回执写入，也会把「库已经读不到」
+    误当成零条回执。这里用 SQLite backup API 取一份只读快照并计算摘要：快照与
+    备份文件逐字节一致，才说明两次备份之间没有任何已提交变化。
     """
-    expected = backup.get("receipts")
-    if not isinstance(expected, int):
-        return False, "备份记录缺少回执数，无法证明冻结之后没有新增写入"
-    current = receipt_count(db_path)
-    if current != expected:
-        return False, f"备份后有 {current - expected} 条新回执，不能自动覆盖当前数据"
-    return True, "备份之后没有新的回执"
-
-
-def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str, Any]:
-    """把匹配备份恢复到数据目录；调用方必须已持有数据目录锁且没有活动 Core。
-
-    数据库按文件覆盖，原件按备份内容覆盖同名文件。恢复前核对摘要，避免恢复一份
-    写坏的备份；恢复动作幂等，重复执行得到同一份数据。
-    """
-    manifest = read_manifest(backup_dir)
-    if manifest is None:
-        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少可读的备份记录")
-    source_db = Path(backup_dir) / DB_FILENAME
-    if not source_db.is_file():
-        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少数据库副本")
-    expected_digest = manifest.get("dbSha256")
-    if isinstance(expected_digest, str) and expected_digest != _sha256(source_db):
-        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份数据库的摘要与备份记录不一致")
     db_path = Path(db_path)
-    for suffix in ("", "-wal", "-shm"):
-        candidate = Path(str(db_path) + suffix)
-        if candidate.exists():
-            candidate.unlink()
-    shutil.copy2(source_db, db_path)
+    if not db_path.is_file():
+        return None
+    handle, temporary = tempfile.mkstemp(prefix="dailyscreen-verify-", suffix=".sqlite3", dir=str(db_path.parent))
+    os.close(handle)
+    try:
+        source = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            destination = sqlite3.connect(temporary)
+            try:
+                source.backup(destination)
+            finally:
+                destination.close()
+        finally:
+            source.close()
+        return _sha256(Path(temporary))
+    except (OSError, sqlite3.Error):
+        return None
+    finally:
+        try:
+            Path(temporary).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def verify_no_new_writes(backup: dict[str, Any], db_path: Path) -> tuple[bool, str]:
+    """备份之后是否出现新的数据库写入。
+
+    以备份清单里的数据库摘要为准：重新取一份当前库快照，内容逐字节一致才允许
+    自动覆盖。回执数只用于补充说明，不能单独作为判据——协作连接登记、行情缓存
+    投影等写入不产生回执；当前库读不到时也必须拒绝，而不是当成零条回执放行。
+    """
+    expected = backup.get("dbSha256")
+    if not isinstance(expected, str) or expected == "":
+        return False, "备份记录缺少数据库摘要，无法证明冻结之后没有新增写入"
+    current = snapshot_digest(Path(db_path))
+    if current is None:
+        return False, "当前业务库无法读取或不存在，无法证明没有新增写入，不能自动覆盖"
+    if current != expected:
+        expected_receipts = backup.get("receipts")
+        current_receipts = receipt_count(Path(db_path))
+        detail = (
+            f"备份后回执 {expected_receipts!r} → {current_receipts} 条"
+            if isinstance(expected_receipts, int)
+            else "回执数不可读"
+        )
+        return False, f"备份之后数据库内容已变化（{detail}），不能自动覆盖当前数据"
+    return True, "备份之后数据库内容与备份一致"
+
+
+def _restore_state(data_dir: Path) -> dict[str, Any] | None:
+    record = runtime_record.read_record(Path(data_dir))
+    state = runtime_record.maintenance_of(record) or {}
+    restore = state.get(RESTORE_FIELD)
+    return restore if isinstance(restore, dict) else None
+
+
+def restore_in_progress(data_dir: Path) -> dict[str, Any] | None:
+    """读取未完成的恢复动作；启动恢复据此从同一份备份续跑。"""
+    return _restore_state(Path(data_dir))
+
+
+def _set_restore_state(data_dir: Path, restore: dict[str, Any] | None) -> None:
+    def mutate(record: dict[str, Any]) -> None:
+        state = dict(runtime_record.maintenance_of(record) or {})
+        if restore is None:
+            state.pop(RESTORE_FIELD, None)
+        else:
+            state[RESTORE_FIELD] = restore
+        state["updatedAt"] = _utc_now()
+        record["maintenance"] = state
+
+    runtime_record.update_record(Path(data_dir), mutate)
+
+
+def _restore_temp(db_path: Path, token: str) -> Path:
+    return db_path.with_name(f"{db_path.name}.restore-{token}.tmp")
+
+
+def _previous_paths(db_path: Path, token: str) -> dict[str, str]:
+    return {suffix or "db": str(db_path.with_name(f"{db_path.name}{suffix}.pre-restore-{token}")) for suffix in ("", "-wal", "-shm")}
+
+
+def _remove_files(paths: dict[str, str] | None) -> None:
+    for value in (paths or {}).values():
+        try:
+            Path(value).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _copy_originals(data_dir: Path, backup_dir: Path) -> None:
     for name in ORIGINAL_DIRS:
         source = Path(backup_dir) / name
         if not source.is_dir():
@@ -231,7 +303,191 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
         target.mkdir(parents=True, exist_ok=True)
         for entry in source.iterdir():
             if entry.is_file():
-                shutil.copy2(entry, target / entry.name)
+                temporary = target / f".{entry.name}.restore-{secrets.token_hex(4)}"
+                shutil.copy2(entry, temporary)
+                os.replace(temporary, target / entry.name)
+
+
+def _rollback_restore(db_path: Path, previous: dict[str, str], temp: Path) -> None:
+    """把已移走的当前库文件放回原位；恢复失败时优先保住现有数据。"""
+    installed = Path(previous.get("db", "")) if previous.get("db") else None
+    # 数据库可能已经被备份副本替换：先移除它，再把旧库文件放回。
+    try:
+        if installed is not None and installed.is_file():
+            if db_path.exists():
+                db_path.unlink()
+            os.replace(installed, db_path)
+        for suffix in ("-wal", "-shm"):
+            old = Path(previous.get(suffix, "")) if previous.get(suffix) else None
+            target = Path(str(db_path) + suffix)
+            if old is not None and old.is_file():
+                os.replace(old, target)
+    except OSError:
+        # 回滚本身失败时保留剩余文件与恢复标记，下一次启动继续处理。
+        raise
+    if str(temp) not in ("", "."):
+        temp.unlink(missing_ok=True)
+
+
+def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str, Any]:
+    """把匹配备份恢复到数据目录；调用方必须已持有数据目录锁且没有活动 Core。
+
+    恢复先写同目录临时副本并核对摘要，再原子替换当前库；复制失败不会先删当前库。
+    替换前把当前库、WAL 与 SHM 改名保留，替换失败可回滚。阶段写入维护记录，
+    恢复复制本身中断后下一次启动仍能从同一份完好备份续跑。
+    """
+    data_dir = Path(data_dir)
+    backup_dir = Path(backup_dir)
+    db_path = Path(db_path)
+    existing = _restore_state(data_dir)
+    manifest = read_manifest(backup_dir)
+    if manifest is None:
+        if existing is not None and existing.get("stage") in ("renamed", "installed"):
+            previous = dict(existing.get("previous") or {})
+            if existing.get("stage") == "renamed":
+                # 当前库还在保留名里：备份不可读时优先把它放回，避免恢复失败丢数据。
+                try:
+                    _rollback_restore(db_path, previous, Path(existing.get("temp", "")))
+                    _set_restore_state(data_dir, None)
+                except OSError as error:
+                    raise MaintenanceError(
+                        protocol.ERR_MAINTENANCE_FAILED,
+                        f"备份记录不可读，且无法把当前数据库放回：{error}",
+                    ) from error
+            raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少可读的备份记录")
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少可读的备份记录")
+    source_db = backup_dir / DB_FILENAME
+    if not source_db.is_file():
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份目录缺少数据库副本")
+    expected_digest = manifest.get("dbSha256")
+    if not isinstance(expected_digest, str) or expected_digest != _sha256(source_db):
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "备份数据库的摘要与备份记录不一致")
+
+    if existing is not None and existing.get("backupDir") not in (None, str(backup_dir)):
+        raise MaintenanceError(
+            protocol.ERR_MAINTENANCE_FAILED,
+            f"已有一份未完成的恢复指向 {existing.get('backupDir')!r}，不能改用另一份备份",
+        )
+    stage = existing.get("stage") if existing is not None else None
+    token = str(existing.get("token")) if existing is not None and existing.get("token") else secrets.token_hex(8)
+    temp = Path(existing.get("temp", "")) if existing is not None and existing.get("temp") else _restore_temp(db_path, token)
+    previous = dict(existing.get("previous") or {}) if existing is not None else {}
+    if not previous:
+        previous = _previous_paths(db_path, token)
+
+    if stage == "installed":
+        current = snapshot_digest(db_path)
+        if current != expected_digest:
+            # 标记为已安装但数据库与备份不一致（被外部恢复/删除）：从同一份备份重做。
+            stage = None
+
+    # 阶段一：准备一份经过摘要核对的本目录临时副本；复制失败不动当前库。
+    if stage not in ("renamed", "installed"):
+        if stage == "prepared" and temp.is_file() and _sha256(temp) == expected_digest:
+            pass
+        else:
+            try:
+                temp.unlink(missing_ok=True)
+                shutil.copy2(source_db, temp)
+                with temp.open("rb+") as stream:
+                    os.fsync(stream.fileno())
+            except OSError as error:
+                temp.unlink(missing_ok=True)
+                _set_restore_state(data_dir, None)
+                raise MaintenanceError(
+                    protocol.ERR_MAINTENANCE_FAILED,
+                    f"无法复制备份数据库到临时文件：{error}",
+                ) from error
+            if _sha256(temp) != expected_digest:
+                temp.unlink(missing_ok=True)
+                _set_restore_state(data_dir, None)
+                raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, "临时数据库摘要与备份记录不一致")
+            _set_restore_state(data_dir, {
+                "backupDir": str(backup_dir),
+                "stage": "prepared",
+                "token": token,
+                "temp": str(temp),
+                "previous": previous,
+                "at": _utc_now(),
+            })
+            stage = "prepared"
+
+    # 阶段二：把当前库、WAL、SHM 移到保留名；移动失败就回滚已移走的文件。
+    if stage == "prepared":
+        moved: dict[str, str] = {}
+        try:
+            for suffix in ("", "-wal", "-shm"):
+                key = suffix or "db"
+                candidate = Path(str(db_path) + suffix)
+                target = Path(previous[key])
+                if candidate.exists():
+                    target.unlink(missing_ok=True)
+                    os.replace(candidate, target)
+                    moved[key] = str(target)
+            _set_restore_state(data_dir, {
+                "backupDir": str(backup_dir),
+                "stage": "renamed",
+                "token": token,
+                "temp": str(temp),
+                "previous": previous,
+                "at": _utc_now(),
+            })
+            stage = "renamed"
+        except OSError as error:
+            _remove_files(moved)
+            _set_restore_state(data_dir, None)
+            raise MaintenanceError(
+                protocol.ERR_MAINTENANCE_FAILED,
+                f"无法移开当前数据库，恢复未执行：{error}",
+            ) from error
+
+    # 阶段三：安装备份副本；失败时把当前库文件放回原位。
+    if stage == "renamed":
+        try:
+            if not temp.is_file():
+                raise OSError("临时数据库副本已不存在")
+            if _sha256(temp) != expected_digest:
+                raise OSError("临时数据库副本摘要与备份记录不一致")
+            os.replace(temp, db_path)
+            _set_restore_state(data_dir, {
+                "backupDir": str(backup_dir),
+                "stage": "installed",
+                "token": token,
+                "temp": str(temp),
+                "previous": previous,
+                "at": _utc_now(),
+            })
+            stage = "installed"
+        except OSError as error:
+            try:
+                _rollback_restore(db_path, previous, temp)
+                _set_restore_state(data_dir, None)
+            except OSError:
+                # 回滚也失败：保留恢复标记与旧文件，下一次启动继续尝试。
+                pass
+            raise MaintenanceError(
+                protocol.ERR_MAINTENANCE_FAILED,
+                f"无法安装备份数据库，当前数据已保留：{error}",
+            ) from error
+
+    # 阶段四：复制原件并清理保留文件。原件复制失败时保留标记，下次续跑。
+    try:
+        _copy_originals(data_dir, backup_dir)
+    except OSError as error:
+        _set_restore_state(data_dir, {
+            "backupDir": str(backup_dir),
+            "stage": "installed",
+            "token": token,
+            "temp": str(temp),
+            "previous": previous,
+            "at": _utc_now(),
+        })
+        raise MaintenanceError(
+            protocol.ERR_MAINTENANCE_FAILED,
+            f"数据库已恢复，但导入原件复制未完成：{error}；请稍后重试恢复",
+        ) from error
+    _remove_files(previous)
+    _set_restore_state(data_dir, None)
     return manifest
 
 

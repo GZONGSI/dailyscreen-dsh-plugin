@@ -9,10 +9,10 @@
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.8`，100 文件，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 03 完成记录](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
-| 测试 | 345 项 Node、548 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换与中断恢复。 |
+| 插件包 | `0.9.0-core.9`，100 文件，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 03 完成记录](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md)。 |
+| 测试 | 351 项 Node、561 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）和 380px 容器；`desktop:verify` 通过（宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、guest 故障重开和真实会话右栏挂载；真实查询/登录仍待补 |
-| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.8`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T08-35-08-335Z/`。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 9 项场景（迁移前备份、回执/原件/监控/会话保留、双端共用与 819 ms 维护切换），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T09-12-04-832Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
+| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T10-27-17-713Z/`；Core 崩溃恢复 506 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 12 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、827 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T10-28-45-658Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
@@ -395,4 +395,3 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 - **问财数据结构。** 提取器依赖实际结果表和分页。结果数、去重代码或读取页数出现不一致时，以不完整结果反馈。 [问财交接契约](architecture.md#问财选股与股票代码交接)
 
 后续开发按功能工单核对各自变更，候选包验收复用这些证据并检查两端组合流程。 [后续开发 Spec](../.scratch/2026-11-25-monitoring-and-native-workbench/spec.md) · [后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)
-

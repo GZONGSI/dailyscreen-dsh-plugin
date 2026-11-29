@@ -261,3 +261,7 @@ DEFAULT_HANDSHAKE_SECONDS = 10.0
 DEFAULT_CONNECTION_IDLE_SECONDS = 45.0
 #: 连接断开后仍可用原连接身份接回的宽限；超期后只结算该连接已受理的写入。
 DEFAULT_CONNECTION_GRACE_SECONDS = 15.0
+#: 维护发起端失联后自动中止冻结的宽限；要大于一次正常重连的时间。
+DEFAULT_OWNER_GRACE_SECONDS = 5.0
+#: 维护发起端在线但长期不推进状态时，视为卡死并允许看护线程自动中止。
+DEFAULT_OWNER_LEASE_SECONDS = 120.0

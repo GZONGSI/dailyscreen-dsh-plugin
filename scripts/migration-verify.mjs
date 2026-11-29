@@ -178,12 +178,54 @@ function sqliteJson(script, args = []) {
   return JSON.parse(lines.at(-1))
 }
 
+/** 用 SQLite backup API 复制数据库；只读源库，不接触其 WAL 文件。 */
+function copyDatabase(source, target) {
+  mkdirSync(path.dirname(target), { recursive: true })
+  const script = [
+    'import sqlite3, sys',
+    'src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)',
+    'dst = sqlite3.connect(sys.argv[2])',
+    'src.backup(dst)',
+    'dst.close(); src.close()',
+  ].join('\n')
+  const result = spawnSync(python, ['-c', script, source, target], { encoding: 'utf8', timeout: 120_000 })
+  if (result.status !== 0) throw new Error(`复制数据库失败：${result.stderr || result.stdout}`)
+}
+
+function sha256File(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex')
+}
+
+/** 目录内所有文件按相对路径排序后的内容摘要；用于核对原件/缓存未被改动。 */
+function treeDigest(root) {
+  if (!existsSync(root)) return { files: 0, sha256: null }
+  const entries = []
+  const walk = (directory, relative = '') => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const next = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (entry.isDirectory()) walk(path.join(directory, entry.name), next)
+      else if (entry.isFile()) entries.push({ relative: next, file: path.join(directory, entry.name) })
+    }
+  }
+  walk(root)
+  entries.sort((left, right) => left.relative.localeCompare(right.relative))
+  const hash = createHash('sha256')
+  for (const entry of entries) {
+    hash.update(entry.relative)
+    hash.update('\0')
+    hash.update(readFileSync(entry.file))
+    hash.update('\n')
+  }
+  return { files: entries.length, sha256: entries.length === 0 ? null : hash.digest('hex') }
+}
+
 /** 用 SQLite backup API 复制日用库；只读源库，不接触其 WAL 文件。 */
 function copyLiveDatabase() {
   mkdirSync(dataDir, { recursive: true })
   const target = path.join(dataDir, 'dailyscreen.sqlite3')
   const source = path.join(liveDataDir, 'dailyscreen.sqlite3')
   require(existsSync(source), `日用数据库存在：${source}`)
+  copyDatabase(source, target)
   const script = [
     'import json, sqlite3, sys',
     'source, target = sys.argv[1], sys.argv[2]',
@@ -210,11 +252,13 @@ function copyLiveDatabase() {
   const result = spawnSync(python, ['-c', script, source, target], { encoding: 'utf8', timeout: 120_000 })
   if (result.status !== 0) throw new Error(`复制日用数据库失败：${result.stderr || result.stdout}`)
   const summary = JSON.parse((result.stdout ?? '').trim().split(/\r?\n/).at(-1))
-  for (const name of ['imports', 'staging']) {
+  for (const name of ['imports', 'staging', 'market-cache']) {
     const from = path.join(liveDataDir, name)
     if (!existsSync(from)) continue
     cpSync(from, path.join(dataDir, name), { recursive: true })
   }
+  summary.originals = treeDigest(path.join(dataDir, 'imports'))
+  summary.cache = treeDigest(path.join(dataDir, 'market-cache'))
   return summary
 }
 
@@ -234,6 +278,72 @@ function packOldPackage() {
   if (tarred.status !== 0) throw new Error(`打包旧插件失败：${tarred.stderr}`)
   evidence.oldPackage = { path: oldPackageDir, tarball, version: oldVersion }
   return { version: oldVersion, tarball }
+}
+
+/** 从候选包派生一个版本号不同的真实 tarball，用于走插件更新与候选准备入口。 */
+function makeVersionedTarball(version) {
+  const base = path.join(packagesDir, `${meta.name}-${meta.version}.tgz`)
+  require(existsSync(base), `候选包存在：${base}`)
+  const staging = path.join(devRoot, 'candidates', runStamp, version)
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(staging, { recursive: true })
+  const extracted = spawnSync('tar', ['-xzf', base, '-C', staging], { encoding: 'utf8', timeout: 120_000 })
+  if (extracted.status !== 0) throw new Error(`解包候选包失败：${extracted.stderr}`)
+  const manifestPath = path.join(staging, 'package', 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest.version = version
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+  const tarball = path.join(devRoot, 'candidates', `dailyscreen-plugin-${version}.tgz`)
+  const packed = spawnSync('tar', ['-czf', tarball, '-C', staging, 'package'], {
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+  if (packed.status !== 0) throw new Error(`打包第二候选失败：${packed.stderr}`)
+  return tarball
+}
+
+/**
+ * 用旧包自己的 Python 代码打开迁移后的库：旧 schema 只支持到 25，必须明确拒绝
+ * 写入当前 schema，而不是把新库当成旧库继续写。
+ */
+function oldPackageRejectsCurrentSchema() {
+  const oldPython = path.join(oldPackageDir, 'python', 'src')
+  require(existsSync(oldPython), `旧包 Python 代码存在：${oldPython}`)
+  const checkDir = path.join(devRoot, 'old-schema-check', runStamp)
+  rmSync(checkDir, { recursive: true, force: true })
+  mkdirSync(checkDir, { recursive: true })
+  const copiedDb = path.join(checkDir, 'dailyscreen.sqlite3')
+  copyDatabase(path.join(dataDir, 'dailyscreen.sqlite3'), copiedDb)
+  const before = sha256File(copiedDb)
+  const env = {
+    ...process.env,
+    PYTHONPATH: oldPython,
+    PYTHONIOENCODING: 'utf-8',
+    DAILYSCREEN_DATA_DIR: checkDir,
+    DAILYSCREEN_MARKET_AUTO: '0',
+    DAILYSCREEN_RUN_VERSION: evidence.oldPackage.version,
+  }
+  const result = spawnSync(python, ['-m', 'dailyscreen_plugin', '--data-dir', checkDir], {
+    cwd: oldPackageDir,
+    env,
+    input: '',
+    encoding: 'utf8',
+    timeout: 60_000,
+  })
+  const after = existsSync(copiedDb) ? sha256File(copiedDb) : null
+  let failure = null
+  try {
+    failure = JSON.parse(readFileSync(path.join(checkDir, 'core-startup.json'), 'utf8'))
+  } catch {
+    failure = null
+  }
+  return {
+    exitCode: result.status,
+    changed: before !== after,
+    failure,
+    stdoutTail: (result.stdout ?? '').trim().split(/\r?\n/).slice(-4),
+    stderrTail: (result.stderr ?? '').trim().split(/\r?\n/).slice(-4),
+  }
 }
 
 function fail(message) {
@@ -401,10 +511,16 @@ async function verify() {
   evidence.receipts.backup = backupManifest === null
     ? null
     : { schema: backupManifest.schemaVersion, receipts: backupManifest.receipts }
-  const originals = existsSync(path.join(dataDir, 'imports'))
-    ? readdirSync(path.join(dataDir, 'imports')).filter((name) => name.endsWith('.src'))
-    : []
-  // 旧端在副本里又提交了一次 smoke.echo：迁移前基线 = 旧库回执 + 这 1 条。
+  const originalsNow = treeDigest(path.join(dataDir, 'imports'))
+  const cacheNow = treeDigest(path.join(dataDir, 'market-cache'))
+  evidence.receipts.originals = { before: live.originals, after: originalsNow }
+  evidence.receipts.cache = { before: live.cache, after: cacheNow }
+  const originalsPreserved =
+    originalsNow.files === (live.originals?.files ?? 0) &&
+    originalsNow.sha256 === (live.originals?.sha256 ?? null)
+  const cachePreserved =
+    cacheNow.files === (live.cache?.files ?? 0) &&
+    cacheNow.sha256 === (live.cache?.sha256 ?? null)
   const expectedReceipts = (live.receipts ?? 0) + 1
   evidence.receipts.expectedBeforeMigration = expectedReceipts
   const preserved =
@@ -413,18 +529,35 @@ async function verify() {
     (dbNow.batches ?? 0) >= (live.batches ?? 0) &&
     (dbNow.monitorRuns ?? 0) >= (live.monitorRuns ?? 0) &&
     (dbNow.collabSessions ?? 0) >= (live.collabSessions ?? 0) &&
-    originals.length > 0 &&
+    originalsPreserved &&
+    cachePreserved &&
     backupManifest !== null &&
     backupManifest.schemaVersion === 25 &&
     backupManifest.receipts === expectedReceipts &&
     record.current?.version === meta.version &&
     record.maintenance?.phase === 'resumed'
   recordScenario(
-    '候选接入原目录：迁移前备份、schema 与业务事实保留',
+    '候选接入原目录：迁移前备份、schema、全部原件与行情缓存保留',
     preserved,
-    `schema ${dbNow.schema}，回执 ${dbNow.receipts}/${live.receipts}，原件 ${originals.length}，备份 schema ${backupManifest?.schemaVersion ?? '无'}`,
+    `schema ${dbNow.schema}，回执 ${dbNow.receipts}/${live.receipts}，原件 ${originalsNow.files}，缓存 ${cacheNow.files}，备份 schema ${backupManifest?.schemaVersion ?? '无'}`,
   )
-  if (!preserved) fail(`迁移后核对未通过：${JSON.stringify({ dbNow, backup: evidence.receipts.backup, current: record.current?.version })}`)
+  if (!preserved) fail(`迁移后核对未通过：${JSON.stringify({ dbNow, originals: evidence.receipts.originals, cache: evidence.receipts.cache, backup: evidence.receipts.backup, current: record.current?.version })}`)
+
+  step('旧包代码打开迁移后的当前 schema：必须明确拒绝而不是继续写')
+  const oldCheck = oldPackageRejectsCurrentSchema()
+  evidence.oldSchemaCheck = oldCheck
+  const combined = [...oldCheck.stdoutTail, ...oldCheck.stderrTail].join('\n')
+  const refused = oldCheck.exitCode !== 0 && oldCheck.changed === false &&
+    (oldCheck.failure?.code === 'storage-unavailable' ||
+      /storage-unavailable/.test(combined) ||
+      /schema 版本 28|schema.*28.*25/i.test(JSON.stringify(oldCheck.failure)) ||
+      /schema 版本 28|schema.*28.*25/i.test(combined))
+  recordScenario(
+    '旧包打开当前 schema 时明确拒绝且不改库',
+    refused,
+    `退出码 ${oldCheck.exitCode}，code ${oldCheck.failure?.code ?? (/storage-unavailable/.test(combined) ? 'storage-unavailable' : '未记录')}，库${oldCheck.changed ? '已改变' : '未改变'}`,
+  )
+  if (!refused) fail(`旧包没有安全拒绝当前 schema：${JSON.stringify(oldCheck)}`)
 
   if (live.sampleReceipt !== null) {
     const receipt = await newA.api(`${receiptPath}?requestId=${encodeURIComponent(live.sampleReceipt.requestId)}`)
@@ -454,24 +587,40 @@ async function verify() {
   }
   recordScenario('两端共用一个 Core 实例', true, `实例 ${shared.a.body.worker.instanceId}`)
 
-  step('真实宿主维护切换到第二候选版本，另一兼容端重连并读回原回执')
-  const currentDir = record.current.dir
+  step('真实插件更新到第二候选，并按候选准备入口完成滚动切换')
   const nextVersion = `${meta.version}-b`
-  const nextDir = path.join(path.dirname(currentDir), nextVersion)
-  cpSync(currentDir, nextDir, { recursive: true })
-  const manifestPath = path.join(nextDir, 'version.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  manifest.version = nextVersion
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
-  const entry = structuredClone(record.versions[meta.version])
-  entry.version = nextVersion
-  entry.dir = nextDir
-  record.versions[nextVersion] = entry
-  writeFileSync(path.join(dataDir, 'core-runtime.json'), JSON.stringify(record, null, 2))
-  ok(`已准备第二候选版本目录：${nextDir}`)
+  const candidateB = makeVersionedTarball(nextVersion)
+  await stopHost(newA)
+  newNodeA.cli.installTarball(candidateB, { verify: true })
+  ok(`新端 A 已通过官方插件管理器更新到 ${nextVersion}`)
+  const switchingHost = spawnHost(newNodeA)
+  await switchingHost.ready()
+  const prepared = await waitForValue(async () => {
+    const result = await switchingHost.api(statusPath).catch(() => null)
+    const versions = result?.body?.runtime?.versions ?? []
+    const found = versions.find((entry) => entry.version === nextVersion && entry.ready === true)
+    return found ?? null
+  }, 120_000)
+  if (prepared === null) fail(`更新后没有通过候选准备入口登记 ${nextVersion}`)
+  const candidateRecord = runtimeRecord()
+  const preparedDir = prepared.dir
+  const expectedDir = path.join(dataDir, 'versions', nextVersion)
+  require(path.resolve(preparedDir) === path.resolve(expectedDir), `候选目录由插件准备入口写入数据目录：${preparedDir}`)
+  require(existsSync(path.join(preparedDir, 'version.json')), '候选目录带版本清单')
+  evidence.candidate = {
+    version: nextVersion,
+    dir: preparedDir,
+    digest: prepared.digest,
+    manifest: JSON.parse(readFileSync(path.join(preparedDir, 'version.json'), 'utf8')),
+  }
+  recordScenario(
+    '第二候选由插件准备入口复制到数据目录',
+    candidateRecord.versions?.[nextVersion]?.ready === true,
+    `${nextVersion} / ${prepared.digest?.slice(0, 12) ?? '无摘要'}`,
+  )
 
   const switchStart = Date.now()
-  const switched = await newA.api('/dailyscreen/api/maintenance/switch', {
+  const switched = await switchingHost.api('/dailyscreen/api/maintenance/switch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ targetVersion: nextVersion }),
@@ -511,7 +660,32 @@ async function verify() {
     if (!readable) fail('切换后无法从另一端读回原回执')
   }
 
-  await stopHost(newA)
+  step('真实卸载首启动端插件包后，另一端仍从数据目录版本目录继续业务')
+  await stopHost(switchingHost)
+  newNodeA.cli.removePlugin()
+  require(newNodeA.cli.readProfile()?.dependencies?.[meta.name] === undefined, '首启动端 Profile 已不再登记插件包')
+  const stillServing = await waitForValue(async () => {
+    const result = await newB.api(statusPath).catch(() => null)
+    return result !== null && result.status === 200 && result.body?.worker?.phase === 'ready' &&
+      result.body?.worker?.runVersion === nextVersion
+      ? result.body
+      : null
+  }, 30_000)
+  if (stillServing === null) fail('卸载首启动端插件包后另一端失去 Core')
+  const afterRemoval = await newB.api(executePath, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requestId: `after-uninstall-${runStamp}`,
+      command: { name: 'smoke.echo', input: { message: '卸载后仍可用' } },
+    }),
+  })
+  recordScenario(
+    '卸载首启动端插件包后另一端继续业务',
+    afterRemoval.status === 200 && afterRemoval.body?.ok === true,
+    `Core ${stillServing.worker.instanceId} / HTTP ${afterRemoval.status}`,
+  )
+
   await stopHost(newB)
   const idleOk = await waitFor(() => !existsSync(path.join(dataDir, 'core-endpoint.json')) && !existsSync(path.join(dataDir, 'worker.lock')), 60_000)
   recordScenario('验收结束后 Core 按空闲规则收尾', idleOk, idleOk ? '记录与锁已释放' : '仍有残留')

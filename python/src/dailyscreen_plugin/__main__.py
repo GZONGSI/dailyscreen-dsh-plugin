@@ -68,6 +68,10 @@ ENV_CORE_PROTOCOLS = "DAILYSCREEN_CORE_PROTOCOLS"
 ENV_IDLE_SECONDS = "DAILYSCREEN_CORE_IDLE_SECONDS"
 ENV_SETTLE_SECONDS = "DAILYSCREEN_CORE_SETTLE_SECONDS"
 ENV_CONNECTION_IDLE_SECONDS = "DAILYSCREEN_CORE_CONNECTION_IDLE_SECONDS"
+#: 维护发起端失联后自动恢复的宽限（隔离测试可缩短）。
+ENV_OWNER_GRACE_SECONDS = "DAILYSCREEN_CORE_OWNER_GRACE_SECONDS"
+#: 发起端在线但长期不推进维护状态时的租期（隔离测试可缩短）。
+ENV_OWNER_LEASE_SECONDS = "DAILYSCREEN_CORE_OWNER_LEASE_SECONDS"
 
 
 def _env_flag(name: str, *, default: bool) -> bool:
@@ -294,10 +298,16 @@ def _resolve_startup(
                 f"维护切换目标是 {target_version!r}，本进程是 {run_version!r}；宿主应按运行记录启动目标版本",
             )
         backup_dir = (state or {}).get("backupDir")
-        if not isinstance(backup_dir, str) or not backup_dir:
+        reason = (state or {}).get("reason")
+        if isinstance(backup_dir, str) and backup_dir:
+            if maintenance.read_manifest(backup_dir) is None:
+                return fail(protocol.ERR_MAINTENANCE_FAILED, f"备份目录不可读：{backup_dir}", stage="migrate")
+        elif reason == "first-start":
+            # 首次迁移时还没有业务库，没有旧数据需要回退；中断发生在建库之前时
+            # 不能要求一份从未存在过的备份。继续迁移，建库后仍走自检与 resumed。
+            backup_dir = None
+        else:
             return fail(protocol.ERR_MAINTENANCE_FAILED, "切换记录缺少备份位置，不能继续迁移", stage="migrate")
-        if maintenance.read_manifest(backup_dir) is None:
-            return fail(protocol.ERR_MAINTENANCE_FAILED, f"备份目录不可读：{backup_dir}", stage="migrate")
         if phase != "migrating":
             def mark(record_value: dict) -> None:
                 value = dict(runtime_record.maintenance_of(record_value) or {})
@@ -324,10 +334,22 @@ def _resolve_startup(
         backup_dir = (state or {}).get("backupDir")
         backup = dict((state or {}).get("backup") or {})
         restored = False
+        # 恢复动作本身中断时，当前库可能已经被移开或替换；先按持久阶段续跑同一份
+        # 备份，不能再按「回执数」重新判断，否则会把未完成的恢复当成新写入拒绝。
+        restoring = maintenance.restore_in_progress(data_dir)
+        restore_dir = backup_dir
+        if not (isinstance(restore_dir, str) and restore_dir) and restoring is not None:
+            restore_dir = restoring.get("backupDir")
+        if restoring is not None and isinstance(restore_dir, str) and restore_dir:
+            try:
+                maintenance.restore_backup(data_dir, Path(restore_dir), db_path)
+                restored = True
+            except maintenance.MaintenanceError as error:
+                return fail(error.code, f"续跑未完成的恢复失败：{error}", stage="rollback")
         # 只有显式维护切换失败才自动恢复匹配备份；首次迁移失败保留现场，让用户
         # 修正数据后按原版本重试，不能用同一份坏数据覆盖用户已经做的修复。
         switch_failure = (state or {}).get("reason") in ("switch", "user")
-        if switch_failure and isinstance(backup_dir, str) and backup_dir and backup:
+        if not restored and switch_failure and isinstance(backup_dir, str) and backup_dir and backup:
             ok, why = maintenance.verify_no_new_writes(backup, db_path)
             if not ok:
                 return fail(
@@ -679,6 +701,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 settle_seconds=_env_float(ENV_SETTLE_SECONDS, protocol.DEFAULT_SETTLE_SECONDS),
                 connection_idle_seconds=_env_float(
                     ENV_CONNECTION_IDLE_SECONDS, protocol.DEFAULT_CONNECTION_IDLE_SECONDS
+                ),
+                owner_grace_seconds=_env_float(
+                    ENV_OWNER_GRACE_SECONDS, protocol.DEFAULT_OWNER_GRACE_SECONDS
+                ),
+                owner_lease_seconds=_env_float(
+                    ENV_OWNER_LEASE_SECONDS, protocol.DEFAULT_OWNER_LEASE_SECONDS
                 ),
                 supported_protocols=_env_int_list(ENV_CORE_PROTOCOLS),
                 capabilities=_env_text_list(ENV_CORE_CAPABILITIES),

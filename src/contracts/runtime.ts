@@ -92,6 +92,15 @@ export interface ResumeBoundary {
 /** 一次维护切换的持久阶段与证据。 */
 export interface MaintenanceState {
   phase: MaintenancePhase
+  /** 发起端身份；另一端的交班/中止会被拒绝，失联后由看护线程恢复。 */
+  owner?: {
+    instanceId?: string
+    pid?: number
+    hostKey?: string | null
+    profileKey?: string | null
+    label?: string | null
+    at?: string
+  }
   reason?: string
   source?: VersionRef
   target?: VersionRef
@@ -146,4 +155,11 @@ export interface LaunchPlan {
   marketAuto: boolean
   /** 依据：`current` 日常连接、`target` 继续切换、`recovery` 回退原版本。 */
   mode: 'current' | 'target' | 'recovery'
+  /** 目标版本启动前不可用而改走回退时的原因；调用方据此登记维护失败。 */
+  recovery?: {
+    stage: string
+    code: string
+    message: string
+    fromVersion: string
+  }
 }

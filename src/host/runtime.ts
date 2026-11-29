@@ -44,6 +44,7 @@ import {
   readRuntimeRecord,
   registerConfigClaim,
   sharedConfigDecision,
+  updateRuntimeRecord,
 } from './run-versions.ts'
 import type { SubprocessService } from './subprocess.ts'
 
@@ -109,6 +110,21 @@ function maintenanceViewOf(state: MaintenanceState | null): MaintenanceView | nu
   if (typeof state.reason === 'string') view.reason = state.reason
   if (typeof state.source?.version === 'string') view.sourceVersion = state.source.version
   if (typeof state.target?.version === 'string') view.targetVersion = state.target.version
+  const owner = (state as MaintenanceState & {
+    owner?: { label?: unknown; hostKey?: unknown; profileKey?: unknown; instanceId?: unknown }
+    ownerOnline?: unknown
+  }).owner
+  if (isRecord(owner)) {
+    const mapped: NonNullable<MaintenanceView['owner']> = {}
+    if (typeof owner.label === 'string') mapped.label = owner.label
+    if (typeof owner.hostKey === 'string') mapped.hostKey = owner.hostKey
+    if (typeof owner.profileKey === 'string') mapped.profileKey = owner.profileKey
+    if (typeof owner.instanceId === 'string') mapped.instanceId = owner.instanceId
+    view.owner = mapped
+  }
+  if (typeof (state as MaintenanceState & { ownerOnline?: unknown }).ownerOnline === 'boolean') {
+    view.ownerOnline = (state as MaintenanceState & { ownerOnline: boolean }).ownerOnline
+  }
   if (state.resumeBoundary !== undefined && state.resumeBoundary !== null) {
     view.resumeBoundary = {
       at: state.resumeBoundary.at,
@@ -532,29 +548,47 @@ export class PluginRuntime {
       python: target.python,
       schemaVersion: target.schemaVersion,
     }
-    const frozen = await client.maintenance('freeze', { target: targetRef, reason: 'user' })
+    let frozen: JsonObject
+    try {
+      frozen = await client.maintenance('freeze', { target: targetRef, reason: 'user' })
+    } catch (error) {
+      // 冻结帧超时或断线时不能让 Core 留在无人负责的冻结态：重连后补一次 abort，
+      // 必要时等旧进程退出并重启原版本。真实原因仍按冻结失败返回给用户。
+      await this.#cancelMaintenance(client)
+      throw new CoreClientError(
+        'maintenance-failed',
+        `冻结请求未完成，已尝试取消本次切换：${messageOf(error)}`,
+      )
+    }
     const writersStopped =
       frozen.monitoringStopped === true &&
       frozen.marketStopped === true &&
       frozen.collaborationStopped === true
-    if (frozen.settled !== true || !writersStopped) {
-      // 结算未完成或后台写入线程没停下：取消本次切换并恢复写入，别把健康 Core 冻住。
-      await client.maintenance('abort').catch(() => undefined)
+    if (!writersStopped) {
+      await this.#cancelMaintenance(client)
       throw new CoreClientError(
         'maintenance-failed',
-        frozen.settled !== true
-          ? '已受理工作未在期限内结算，本次切换已取消；业务写入恢复，自动行情与监控在 Core 重启后恢复。请稍后重试'
-          : '行情、监控或协作结算线程未在期限内停止，本次切换已取消；业务写入恢复，后台任务在 Core 重启后恢复。请查看诊断日志后重试',
+        '行情、监控或协作结算线程未在期限内停止，本次切换已取消；业务写入已恢复，后台任务在重启后恢复。请查看诊断日志后重试',
+      )
+    }
+    // 冻结帧只负责停止后台写入，不阻塞等待已受理请求结算；这里按 status.pending
+    // 轮询，避免冻结请求本身等到宿主请求超时，留下没有发起端的冻结。
+    const settled = await this.#waitMaintenanceSettled(client, frozen)
+    if (!settled) {
+      await this.#cancelMaintenance(client)
+      throw new CoreClientError(
+        'maintenance-failed',
+        '已受理工作未在期限内结算，本次切换已取消；业务写入已恢复。请稍后重试',
       )
     }
     try {
       await client.maintenance('backup')
     } catch (error) {
       // 备份失败：没有交班，中止并恢复写入；维护记录保留失败原因与备份位置。
-      await client.maintenance('abort').catch(() => undefined)
+      await this.#cancelMaintenance(client)
       throw new CoreClientError(
         'maintenance-failed',
-        `取得一致备份失败，本次切换已取消：${messageOf(error)}。业务写入恢复，自动行情与监控在 Core 重启后恢复`,
+        `取得一致备份失败，本次切换已取消：${messageOf(error)}。业务写入已恢复`,
       )
     }
     const handoverPid = client.runtime.pid
@@ -575,6 +609,42 @@ export class PluginRuntime {
       throw new CoreClientError('maintenance-failed', `切换未完成：${detail}。可用「重新准备并重试」回到原版本`)
     }
     return this.status()
+  }
+
+  /** 冻结后轮询已受理请求是否结算；不把 30s 结算期限压进一次冻结请求。 */
+  async #waitMaintenanceSettled(
+    client: CoreClient,
+    frozen: JsonObject,
+    timeoutMs = 30_000,
+  ): Promise<boolean> {
+    if (frozen.settled === true) return true
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const status = await client.maintenance('status').catch(() => null)
+      if (status !== null && status.pending === 0) return true
+    }
+    return false
+  }
+
+  /**
+   * 取消本次维护：先尝试原地中止；Core 报告后台线程停不下来时，等旧进程退出后
+   * 重启原版本。任何失败都只记日志，真正原因仍由调用方返回给用户。
+   */
+  async #cancelMaintenance(client: CoreClient): Promise<void> {
+    const pid = client.runtime.pid
+    try {
+      const result = await client.maintenance('abort')
+      if (result.restartRequired !== true) return
+      await client.stop().catch(() => undefined)
+      if (typeof pid === 'number') await waitForPidGone(pid, 60_000)
+      await client.retry({ readyTimeoutMs: 120_000 })
+    } catch (error) {
+      this.#log(`取消维护切换失败：${messageOf(error)}；尝试重启原版本`)
+      await client.retry({ readyTimeoutMs: 120_000 }).catch((retryError: unknown) => {
+        this.#log(`取消维护后重启原版本失败：${messageOf(retryError)}`)
+      })
+    }
   }
 
   /** 确认目录级行情自动补取采用值；之后两端启动与重连都用它。 */
@@ -736,8 +806,11 @@ export class PluginRuntime {
     }
     if (this.#preparation !== null && this.#preparation.python.executable !== null) {
       try {
-        const plan = this.#launchPlan(this.#preparation)
+        const plan = this.#launchPlan(this.#preparation, false)
         view.launch = { version: plan.version, dir: plan.pluginRoot, python: plan.python, mode: plan.mode }
+        if (plan.recovery !== undefined && view.problem === null) {
+          view.problem = { code: plan.recovery.code, message: plan.recovery.message }
+        }
       } catch (error) {
         if (view.problem === null) view.problem = { code: errorCode(error), message: messageOf(error) }
       }
@@ -751,6 +824,7 @@ export class PluginRuntime {
         schemaVersion: entry.schemaVersion,
         protocols: [...entry.protocols],
         capabilities: [...entry.capabilities],
+        ...(entry.digest === undefined ? {} : { digest: entry.digest }),
         selected: entry.version === view.currentVersion,
       }))
       .sort((left, right) => left.version.localeCompare(right.version))
@@ -781,7 +855,7 @@ export class PluginRuntime {
       pluginRoot: this.#options.pluginRoot,
       runVersion: this.#runVersion?.version ?? this.#options.version,
       clientVersion: this.#options.version,
-      resolveLaunch: () => this.#launchPlan(preparation),
+      resolveLaunch: () => this.#launchPlan(preparation, true),
       identity: this.identity,
       marketAuto: this.#marketAuto(),
       marketFixture: this.#marketFixture(),
@@ -795,19 +869,47 @@ export class PluginRuntime {
   }
 
   /** 每次启动都按数据目录的运行记录选择版本目录、解释器与目录级配置。 */
-  #launchPlan(preparation: Preparation): LaunchPlan {
+  #launchPlan(preparation: Preparation, recover: boolean): LaunchPlan {
     const dataDir = preparation.dataDir
     const python = preparation.python.executable
     if (dataDir === null || python === null) {
       throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
     }
     const record = readRuntimeRecord(dataDir)
-    return launchPlanFor(record, {
+    const plan = launchPlanFor(record, {
       version: this.#options.version,
       pluginRoot: this.#options.pluginRoot,
       python,
       marketAuto: this.#marketAuto(),
     })
+    if (recover && plan.recovery !== undefined) {
+      // 目标目录/解释器在启动 Python 前就不可用：先把维护阶段推进为失败，候选没有
+      // 机会自己登记 failed；随后按原版本启动，让 Core 走备份回退/恢复接单路径。
+      try {
+        updateRuntimeRecord(dataDir, (recordValue) => {
+          const state: MaintenanceState = { ...(recordValue.maintenance ?? { phase: 'failed' }) }
+          state.phase = 'failed'
+          state.failure = {
+            stage: plan.recovery?.stage ?? 'handover',
+            code: plan.recovery?.code ?? 'run-version-unavailable',
+            message: plan.recovery?.message ?? '目标运行版本在启动前不可用',
+            at: this.#now(),
+          }
+          state.updatedAt = this.#now()
+          recordValue.maintenance = state
+        })
+      } catch (error) {
+        throw new CoreClientError(
+          'maintenance-failed',
+          `目标版本 ${plan.recovery.fromVersion} 无法启动，且无法登记维护失败：${messageOf(error)}`,
+        )
+      }
+      this.#log(
+        `目标版本 ${plan.recovery.fromVersion} 启动前不可用（${plan.recovery.code}）：` +
+          `已登记维护失败，改按 ${plan.version} 回退`,
+      )
+    }
+    return plan
   }
 
   async #readyClient(): Promise<CoreClient> {

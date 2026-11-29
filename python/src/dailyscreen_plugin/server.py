@@ -102,6 +102,8 @@ class _Connection:
         self.resumed = False
         #: 本条连接协商出的协议版本；ready 帧与维护兼容性核对都按它。
         self.protocol_version = protocol.PROTOCOL_VERSION
+        #: 宿主声明支持的完整协议集合；协商只取交集，但维护兼容性要看全集。
+        self.declared_protocols: list[int] = [protocol.PROTOCOL_VERSION]
         #: 宿主在 hello 里声明的必需能力；缺一项就拒绝握手。
         self.required_capabilities: list[str] = []
         #: 本条连接所在宿主包版本；维护兼容性核对读它。
@@ -170,6 +172,7 @@ class _Connection:
             single = frame.get("protocol")
             if isinstance(single, int):
                 requested = [single]
+        self.declared_protocols = sorted(set(requested)) or [protocol.PROTOCOL_VERSION]
         common = sorted(set(self.server.supported_protocols) & set(requested))
         if not common:
             self._reject(
@@ -241,6 +244,13 @@ class _Connection:
             self.connection_id = None
             self.resumed = False
             return None
+        if getattr(self.server.core, "frozen", False):
+            # 冻结后不能再写协作连接登记：快照摘要校验会因为这条写入拒绝恢复备份。
+            # 需要身份的业务连接明确拒绝；无 Profile 的维护探针仍可读取状态。
+            return (
+                protocol.ERR_MAINTENANCE_FROZEN,
+                "Core 正在维护切换，暂不能登记新的协作连接；请等切换完成或发起端中止后重连",
+            )
         try:
             stale = self.server._bind_identity(self)
         except Exception as error:
@@ -392,6 +402,8 @@ class CoreServer:
         max_connections: int = protocol.DEFAULT_MAX_CONNECTIONS,
         supported_protocols: tuple[int, ...] | None = None,
         capabilities: tuple[str, ...] | None = None,
+        owner_grace_seconds: float = protocol.DEFAULT_OWNER_GRACE_SECONDS,
+        owner_lease_seconds: float = protocol.DEFAULT_OWNER_LEASE_SECONDS,
     ) -> None:
         self.core = core
         self.data_dir = Path(data_dir)
@@ -408,6 +420,8 @@ class CoreServer:
         self.connection_queue = connection_queue
         self.total_queue = total_queue
         self.max_connections = max_connections
+        self.owner_grace_seconds = max(0.0, owner_grace_seconds)
+        self.owner_lease_seconds = max(0.0, owner_lease_seconds)
         self.state = RUNNING
         self.port: int | None = None
 
@@ -418,6 +432,12 @@ class CoreServer:
         #: 同一协作连接身份当前仍存在的 socket；全部关闭且队列清空后才通知 Core。
         self._identity_connections: dict[str, set[_Connection]] = {}
         self._identity_lock = threading.Lock()
+        #: 冻结期间关闭的连接身份；中止并恢复写入后再补写断线记录。
+        self._deferred_identity_closes: set[str] = set()
+        #: 进行中的维护发起端；用于拒绝另一端越权交班，以及发起端失联后自动恢复。
+        self._maintenance_watch: dict[str, Any] | None = None
+        self._owner_absent_since: float | None = None
+        self._maintenance_seen_at: float | None = None
         self._lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
         self._settle = threading.Condition(self._lock)
@@ -584,6 +604,7 @@ class CoreServer:
 
     def _monitor_loop(self) -> None:
         while not self._stop.wait(0.2):
+            self._maintenance_tick()
             if self._maybe_idle_shutdown():
                 return
             with self._lock:
@@ -738,26 +759,186 @@ class CoreServer:
         """
         with self._maintenance_lock:
             if action == "status":
-                return self._maintenance_status()
+                return self._maintenance_status(connection)
             if self.state != RUNNING:
                 raise maintenance.MaintenanceError(
                     protocol.ERR_MAINTENANCE_BUSY, "Core 正在收尾，不能再执行维护动作"
                 )
             if action == "freeze":
-                return self._maintenance_freeze(payload)
+                return self._maintenance_freeze(payload, connection)
             if action == "backup":
-                return self._maintenance_backup()
+                return self._maintenance_backup(connection)
             if action == "handover":
-                return self._maintenance_handover(payload)
+                return self._maintenance_handover(payload, connection)
             if action == "abort":
-                return self._maintenance_abort()
+                return self._maintenance_abort(connection)
             raise maintenance.MaintenanceError(
                 protocol.ERR_INVALID_INPUT,
                 f"未知维护动作 {action!r}；支持 status/freeze/backup/handover/abort",
             )
 
-    def _maintenance_status(self) -> dict[str, Any]:
+    # --- 维护归属与失联看护 ------------------------------------------------
+
+    def _owner_of(self, connection: _Connection) -> dict[str, Any]:
+        """本次维护发起端的稳定身份；用于禁止另一端越权交班/中止。"""
+        client = getattr(connection, "client", None)
+        client = client if isinstance(client, dict) else {}
+        return {
+            "instanceId": self.instance_id,
+            "pid": client.get("pid") if isinstance(client.get("pid"), int) else os.getpid(),
+            "hostKey": connection.host_key,
+            "profileKey": connection.profile_key,
+            "label": connection.label,
+            "at": endpoint.utc_stamp(),
+        }
+
+    @staticmethod
+    def _same_owner(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        for key in ("hostKey", "profileKey"):
+            if left.get(key) != right.get(key):
+                return False
+        # 没有 Profile 身份的维护探针按实例与 PID 认领，避免同机两个旧端互相冒用。
+        if left.get("profileKey") is None and left.get("hostKey") is None:
+            return left.get("pid") == right.get("pid")
+        return True
+
+    @staticmethod
+    def _owner_label(owner: dict[str, Any]) -> str:
+        label = owner.get("label")
+        if isinstance(label, str) and label.strip() != "":
+            return label
+        profile = owner.get("profileKey")
+        return profile if isinstance(profile, str) and profile != "" else "未知宿主"
+
+    def _owner_online(self, owner: Any) -> bool:
+        """发起端是否仍有一条已登记连接；无 owner 的旧记录不算在线。"""
+        if not isinstance(owner, dict):
+            return False
+        with self._lock:
+            for connection in self._connections.values():
+                if not connection._registered or connection._closed:
+                    continue
+                if self._same_owner(owner, {
+                    "hostKey": connection.host_key,
+                    "profileKey": connection.profile_key,
+                    "pid": connection.client.get("pid") if isinstance(connection.client.get("pid"), int) else os.getpid(),
+                }):
+                    return True
+        return False
+
+    def _require_owner(
+        self, state: dict[str, Any] | None, connection: _Connection, *, action: str
+    ) -> None:
+        owner = (state or {}).get("owner")
+        if not isinstance(owner, dict):
+            return  # 旧记录没有归属：保留原有可操作性。
+        if self._same_owner(owner, self._owner_of(connection)):
+            return
+        raise maintenance.MaintenanceError(
+            protocol.ERR_MAINTENANCE_BUSY,
+            f"维护{action}由 {self._owner_label(owner)} 发起；请由发起端继续，或先中止这次切换",
+        )
+
+    def _maintenance_tick(self) -> None:
+        """发起端失联后自动解除冻结，避免另一端永久无法写入。
+
+        `freeze` 帧可能因宿主崩溃或连接断开永远等不到 `abort`。这里在后台看护：
+        只有在冻结/已备份阶段、发起端不再有登记连接、且过了宽限期时，才原地恢复
+        业务；若后台线程仍停不下来，则让旧进程退出，由宿主重连时启动新的 Core。
+        """
+        if not self._maintenance_lock.acquire(blocking=False):
+            return
+        try:
+            watch = self._maintenance_watch
+            if watch is None or not getattr(self.core, "frozen", False):
+                return
+            phase = watch.get("phase")
+            if phase not in ("frozen", "backed-up"):
+                return
+            owner = watch.get("owner")
+            now = _now_monotonic()
+            owner_online = self._owner_online(owner)
+            if owner_online:
+                self._owner_absent_since = None
+                if self._maintenance_seen_at is None:
+                    self._maintenance_seen_at = now
+                if now - self._maintenance_seen_at < self.owner_lease_seconds:
+                    return
+                reason = "维护发起端在线但长期未推进切换，自动恢复业务"
+            else:
+                if self._owner_absent_since is None:
+                    self._owner_absent_since = now
+                    return
+                if now - self._owner_absent_since < self.owner_grace_seconds:
+                    return
+                reason = "维护发起端已断开，自动恢复业务"
+            try:
+                result = self._maintenance_abort_owner_lost(reason)
+            except Exception as error:
+                self._log(f"维护发起端失联后的自动恢复失败：{type(error).__name__}: {error}")
+                return
+            self._log(
+                f"{reason}：{'已恢复业务' if result.get('thawed') else '需要重启 Core'}"
+            )
+        finally:
+            self._maintenance_lock.release()
+
+    def _maintenance_abort_owner_lost(self, reason: str) -> dict[str, Any]:
+        """看护线程专用：不要求调用者与 owner 相同，直接走中止流程。"""
         record = runtime_record.read_record(self.data_dir)
+        state = runtime_record.maintenance_of(record)
+        if state is None or state.get("phase") not in ("frozen", "backed-up"):
+            self._maintenance_watch = None
+            return {"thawed": True}
+        thaw = getattr(self.core, "thaw", None)
+        thawed = True if thaw is None else bool(thaw())
+        stamp = endpoint.utc_stamp()
+        updated = dict(state)
+        updated.update({
+            "phase": "rolled-back",
+            "updatedAt": stamp,
+            "rollback": {
+                "at": stamp,
+                "reason": reason,
+                "restoredBackup": False,
+            },
+        })
+        runtime_record.update_record(
+            self.data_dir, lambda record_value: record_value.__setitem__("maintenance", updated)
+        )
+        self._maintenance_watch = None
+        self._owner_absent_since = None
+        self._maintenance_seen_at = None
+        if thawed:
+            self._flush_deferred_identity_closes()
+        else:
+            threading.Thread(
+                target=self._abort_restart, name="dailyscreen-core-abort-restart", daemon=True
+            ).start()
+        return {"thawed": thawed}
+
+    def _flush_deferred_identity_closes(self) -> None:
+        """恢复写入后补写冻结期间断开的协作连接；失败只影响下一次启动核对。"""
+        with self._identity_lock:
+            deferred = list(self._deferred_identity_closes)
+            self._deferred_identity_closes.clear()
+        for connection_id in deferred:
+            try:
+                self.core.close_host_connection(connection_id)
+            except Exception as error:
+                self._log(f"补写冻结期间断线记录失败：{type(error).__name__}: {error}")
+
+    def _maintenance_status(self, connection: _Connection | None = None) -> dict[str, Any]:
+        record = runtime_record.read_record(self.data_dir)
+        state = record.get("maintenance")
+        owner = state.get("owner") if isinstance(state, dict) else None
+        # 发起端持续读取状态即视为仍在推进；看护线程据此区分“慢切换”和“宿主已经卡死”。
+        if (
+            connection is not None
+            and isinstance(owner, dict)
+            and self._same_owner(owner, self._owner_of(connection))
+        ):
+            self._maintenance_seen_at = _now_monotonic()
         with self._lock:
             clients = [
                 {
@@ -767,7 +948,7 @@ class CoreServer:
                     "hostKey": item.host_key,
                     "profileKey": item.profile_key,
                     "label": item.label,
-                    "protocols": list(item.client.get("protocols") or [item.protocol_version]),
+                    "protocols": list(item.declared_protocols),
                     "requiredCapabilities": list(item.required_capabilities),
                     "protocol": item.protocol_version,
                 }
@@ -775,6 +956,8 @@ class CoreServer:
                 if item._registered
             ]
             pending = self._pending_total
+        state = record.get("maintenance")
+        owner = state.get("owner") if isinstance(state, dict) else None
         return {
             "state": self.state,
             "frozen": getattr(self.core, "frozen", False),
@@ -787,13 +970,15 @@ class CoreServer:
             "capabilities": list(self.capabilities),
             "clients": clients,
             "pending": pending,
+            "owner": owner,
+            "ownerOnline": self._owner_online(owner),
             "current": record.get("current"),
             "versions": record.get("versions"),
-            "maintenance": record.get("maintenance"),
+            "maintenance": state,
             "shared": record.get("shared"),
         }
 
-    def _maintenance_freeze(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _maintenance_freeze(self, payload: dict[str, Any], connection: _Connection) -> dict[str, Any]:
         record = runtime_record.read_record(self.data_dir)
         current = runtime_record.maintenance_of(record)
         phase = current.get("phase") if current is not None else None
@@ -805,17 +990,24 @@ class CoreServer:
             raise maintenance.MaintenanceError(
                 protocol.ERR_MAINTENANCE_STATE, f"另一个维护切换仍在阶段 {phase}，不能重复冻结"
             )
-        freeze = getattr(self.core, "freeze_for_maintenance", None)
-        if freeze is None:
-            raise maintenance.MaintenanceError(
-                protocol.ERR_MAINTENANCE_STATE, "当前 Core 不支持维护冻结"
-            )
+        owner = self._owner_of(connection)
         if getattr(self.core, "frozen", False):
-            # 幂等：重复冻结只回报当前冻结状态，不重复停线程。
+            existing_owner = (current or {}).get("owner")
+            if (
+                isinstance(existing_owner, dict)
+                and not self._same_owner(existing_owner, owner)
+                and self._owner_online(existing_owner)
+            ):
+                raise maintenance.MaintenanceError(
+                    protocol.ERR_MAINTENANCE_BUSY,
+                    f"另一个在线宿主（{self._owner_label(existing_owner)}）发起的维护冻结仍在进行",
+                )
+            # 幂等：重复冻结只回报当前冻结状态，不重复停线程，也不阻塞等待结算。
             return {
                 "frozen": True,
                 "phase": phase,
-                "settled": self._wait_pending_settle(),
+                "owner": existing_owner,
+                "settled": self.pending_total() == 0,
                 "pending": self.pending_total(),
                 "maintenance": current,
             }
@@ -827,6 +1019,11 @@ class CoreServer:
         source = record.get("current")
         if not isinstance(source, dict):
             source = {"version": self.run_version, "schemaVersion": self.core.schema_version}
+        freeze = getattr(self.core, "freeze_for_maintenance", None)
+        if freeze is None:
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "当前 Core 不支持维护冻结"
+            )
         stopped = freeze()
         started_at = (
             current.get("startedAt") if current is not None and isinstance(current.get("startedAt"), str)
@@ -835,6 +1032,7 @@ class CoreServer:
         state = {
             "phase": "frozen",
             "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else "user",
+            "owner": owner,
             "source": source,
             "target": target,
             "startedAt": started_at,
@@ -849,18 +1047,27 @@ class CoreServer:
             record_value["maintenance"] = state
 
         runtime_record.update_record(self.data_dir, mutate)
-        settled = self._wait_pending_settle()
-        self._log(f"维护冻结：暂停调度与后台写入，已受理工作{'已结算' if settled else '未在期限内结算'}")
+        self._maintenance_watch = dict(state)
+        self._owner_absent_since = None
+        self._maintenance_seen_at = _now_monotonic()
+        pending = self.pending_total()
+        self._log(
+            f"维护冻结：暂停调度与后台写入；待结算 {pending} 个请求，后台线程"
+            f"{'已停止' if all(bool(value) for key, value in stopped.items() if key.endswith('Stopped')) else '未全部停止'}"
+        )
+        # 结算不再阻塞这条维护请求：宿主按 `status.pending` 轮询，避免冻结帧本身
+        # 等到请求超时，留下一个没有发起端的冻结。
         return {
             "frozen": True,
             "phase": "frozen",
-            "settled": settled,
-            "pending": self.pending_total(),
+            "owner": owner,
+            "settled": pending == 0,
+            "pending": pending,
             "maintenance": state,
             **stopped,
         }
 
-    def _maintenance_backup(self) -> dict[str, Any]:
+    def _maintenance_backup(self, connection: _Connection) -> dict[str, Any]:
         record = runtime_record.read_record(self.data_dir)
         current = runtime_record.maintenance_of(record)
         phase = current.get("phase") if current is not None else None
@@ -872,6 +1079,7 @@ class CoreServer:
             raise maintenance.MaintenanceError(
                 protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 不能备份"
             )
+        self._require_owner(current, connection, action="备份")
         if phase == "backed-up" and current is not None and isinstance(current.get("backupDir"), str):
             return {
                 "phase": "backed-up",
@@ -902,13 +1110,15 @@ class CoreServer:
         runtime_record.update_record(
             self.data_dir, lambda record_value: record_value.__setitem__("maintenance", state)
         )
+        self._maintenance_watch = dict(state)
+        self._maintenance_seen_at = _now_monotonic()
         self._log(
             f"维护备份完成：{backup['backupDir']}（{summary['dbBytes']} B，"
             f"{summary['receipts']} 条回执，schema {summary['schemaVersion']}）"
         )
         return {"phase": "backed-up", "backupDir": backup["backupDir"], "backup": summary}
 
-    def _maintenance_handover(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _maintenance_handover(self, payload: dict[str, Any], connection: _Connection) -> dict[str, Any]:
         record = runtime_record.read_record(self.data_dir)
         current = runtime_record.maintenance_of(record)
         phase = current.get("phase") if current is not None else None
@@ -916,6 +1126,7 @@ class CoreServer:
             raise maintenance.MaintenanceError(
                 protocol.ERR_MAINTENANCE_STATE, "没有进行中的维护切换"
             )
+        self._require_owner(current, connection, action="交班")
         if phase == "handover":
             return {
                 "phase": "handover",
@@ -937,6 +1148,9 @@ class CoreServer:
         runtime_record.update_record(
             self.data_dir, lambda record_value: record_value.__setitem__("maintenance", state)
         )
+        self._maintenance_watch = None
+        self._owner_absent_since = None
+        self._maintenance_seen_at = None
         self._log(
             f"维护交班：目标版本 {state.get('target', {}).get('version', '?')}；"
             f"备份 {state.get('backupDir')}；本实例退出后由候选取得同一把锁"
@@ -953,11 +1167,12 @@ class CoreServer:
             "runVersion": self.run_version,
         }
 
-    def _maintenance_abort(self) -> dict[str, Any]:
-        """中止尚未交班的维护切换：恢复业务写入并留下已回退阶段。
+    def _maintenance_abort(self, connection: _Connection) -> dict[str, Any]:
+        """中止尚未交班的维护切换：恢复业务写入、后台任务并留下已回退阶段。
 
-        冻结已经停止调度与后台写入线程，不能原地重启；这里只保证读取、写入和查回执
-        继续可用，自动行情与监控在下一次 Core 启动时恢复。
+        发起端在线时只有它能中止；发起端已失联（宿主崩溃或连接断开）时允许另
+        一端接管，避免冻结永久占住数据目录。后台线程未能全部停止时不能假装恢复，
+        返回 `restartRequired` 并由调用方让旧进程退出，由宿主重启 Core。
         """
         if not getattr(self.core, "frozen", False):
             raise maintenance.MaintenanceError(protocol.ERR_MAINTENANCE_STATE, "当前没有进行中的维护冻结")
@@ -968,25 +1183,54 @@ class CoreServer:
             raise maintenance.MaintenanceError(
                 protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 已进入交班/迁移，不能中止"
             )
+        owner = (state or {}).get("owner")
+        took_over = False
+        if isinstance(owner, dict) and not self._same_owner(owner, self._owner_of(connection)):
+            if self._owner_online(owner):
+                raise maintenance.MaintenanceError(
+                    protocol.ERR_MAINTENANCE_BUSY,
+                    f"维护由在线宿主（{self._owner_label(owner)}）发起；请由发起端中止，或等它断开后再接管",
+                )
+            took_over = True
         thaw = getattr(self.core, "thaw", None)
-        if thaw is not None:
-            thaw()
+        thawed = True if thaw is None else bool(thaw())
         stamp = endpoint.utc_stamp()
         updated = dict(state or {})
         updated.update({
             "phase": "rolled-back",
             "updatedAt": stamp,
-            "rollback": {"at": stamp, "reason": "维护动作中止", "restoredBackup": False},
+            "rollback": {
+                "at": stamp,
+                "reason": "发起端已断开，由另一端中止" if took_over else "维护动作中止",
+                "restoredBackup": False,
+            },
         })
         runtime_record.update_record(
             self.data_dir, lambda record_value: record_value.__setitem__("maintenance", updated)
         )
-        self._log("维护切换已中止：恢复业务写入；定时任务在 Core 重启后恢复")
+        self._maintenance_watch = None
+        self._owner_absent_since = None
+        self._maintenance_seen_at = None
+        if thawed:
+            self._flush_deferred_identity_closes()
+            self._log("维护切换已中止：恢复业务写入与后台任务")
+        else:
+            self._log("维护切换已中止，但后台线程未全部停止：退出进程，由宿主重启 Core 恢复")
+            threading.Thread(
+                target=self._abort_restart, name="dailyscreen-core-abort-restart", daemon=True
+            ).start()
         return {
-            "frozen": False,
+            "frozen": not thawed,
+            "thawed": thawed,
             "phase": "rolled-back",
-            "scheduling": "行情自动补取与监控在 Core 重启后恢复",
+            "tookOver": took_over,
+            "restartRequired": not thawed,
+            "scheduling": "已恢复行情自动补取与监控" if thawed else "需要重启 Core 后恢复",
         }
+
+    def _abort_restart(self) -> None:
+        time.sleep(0.2)
+        self.request_shutdown("维护中止需要重启 Core 恢复后台任务")
 
     def _handover_shutdown(self) -> None:
         time.sleep(0.2)
@@ -1085,6 +1329,12 @@ class CoreServer:
                 ])
                 if any(not peer._closed or peer.pending > 0 for peer in connections):
                     return
+            if getattr(self.core, "frozen", False):
+                # 冻结期间不写断线记录：这条写入不在备份里，会让摘要校验拒绝恢复。
+                # 维护中止时再补写；交班则由候选启动核对接管。
+                self._deferred_identity_closes.add(connection_id)
+                self._identity_connections.pop(connection_id, None)
+                return
             try:
                 self.core.close_host_connection(connection_id)
             except Exception as error:
