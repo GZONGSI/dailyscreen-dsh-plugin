@@ -4,13 +4,13 @@
 
 **Blocked by** 无，可直接开始。
 
-**Status:** ready-for-human（最终复审修复已打包并完成定向回归，官方 Electron 应用窗口内的双端首启、正常退出和托盘核对仍待验收）
+**Status:** 主要验收已通过，专项故障注入边界见[收工复验](#收工复验)。
 
 [父规格 A 与验证决策](../spec.md)
 
 ## 先验证生产启动路径
 
-- [ ] 在锁定版 Web 和官方 Electron 应用窗口用独立测试数据贯通最小连接。**已完成：** Web 两个独立 DSH Home/Profile 各做一次首启动端；进程结束（SIGTERM）、停用插件与强制终止宿主后，另一端继续使用相同 Core PID 与实例 ID，能写入、查回执。**待人工补验：** 官方 Electron 应用窗口内的双端首启、应用内正常退出与托盘核对（见完成记录「未覆盖」）。
+- [x] 在锁定版 Web 和官方 Electron 应用窗口用独立测试数据贯通最小连接。两端各做一次首启动端。Electron 从应用菜单退出后 Web 继续读写，关到托盘时 Web 继续服务。Web 的停用和强制进程结束由双 Web 脚本复验。 [收工复验](#收工复验)
 - [x] 记录实际启动方式与 Windows Job 归属：Core 由 `node:child_process` detached + 忽略 stdio 启动，不进入宿主 `ctx.subprocess` 的 kill-on-close Job；强杀宿主后 Core 存活并由另一端继续使用，见 `core:verify` 强制终止场景；证据每轮运行自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/<run>/`。
 
 ## 验收
@@ -65,6 +65,14 @@
   - **活体探针的身份边界。** 维护终止以「连接记录 + 锁记录 + 实例/PID + 端口能连上但不回应 hello」为身份证据；如果系统同时把 PID 和该回环端口复用给一个同样不回应 hello 的无关进程，理论上仍可能误判。没有引入进程创建时间或数字签名等更强的 OS 身份查询。
   - **连接凭据位置与目标架构的偏差。** 目标架构写的是「凭据保存在当前用户运行目录」；本轮把一次性凭据与实例信息一起放在数据目录的 `core-endpoint.json` 中原子发布，未另设运行目录。代价是本机同一用户可读，与 loopback 服务的权限模型一致；如需更严格隔离，留给后续维护阶段评估。
 - **清理边界：** 本轮复审修复只写 `.local/dev-rework` 与 `.local/dev-desktop-rework` 下的隔离 Home/Profile/数据目录；为排除上一轮残留候选状态，清理了 `.local/dev-rework/data` 后重跑；强杀只按 `core:verify` 记录的宿主 PID 执行，未操作日用 Web/Desktop 实例。验收结束后按用户要求把 `dailyscreen-plugin@0.9.0-core.3` 安装到日用 `desktop` profile（`C:\Users\user\.dsh\profiles\desktop`），并通过协议 `shutdown` 让旧 Core 正常收尾，继任 Core 已运行 0.9.0-core.3（pid 17256，`pythonw.exe`）；未强杀日用桌面端。另一个日用 `web` profile 仍是 `0.8.0-native.28`，本轮未动。
+
+## 收工复验
+
+2026-11-30 用官方 Electron 应用窗口和隔离 Web 验证两种首启顺序、窗口隐藏到托盘及重新打开、应用菜单退出和最后一个宿主离开后的收尾。日志中的 Web 连接与官方桌面 Profile 连接共享同一实例和 PID。正式窗口已补足历史记录中的窗口验收空缺。 [正式窗口证据](../../../.local/acceptance/dual-host-closeout/window-2026-11-30/summary.md)
+
+最终包 `core.14` 将握手凭据移到用户运行目录。支持分离凭据的 Adapter 可连旧端点。宿主启动次数达到上限时，在剩余重连宽限内仍尝试接入另一端发布的继任实例。移除可选心跳的 Core 保留空闲连接。Windows 上有进程短暂读取旧锁记录时，候选持有 guard 并重试发布。最终包的双 Web 实测通过 137 项断言。 [双 Web 证据](../../../.local/acceptance/01-core-lifecycle/2026-11-29T17-22-56-718Z/summary.md)
+
+真实 Python 挂起、极短的记录发布竞态和长时间慢速连接在现有协议/进程夹具覆盖范围内。官方窗口的 Web 进程停止走 Windows SIGTERM，实际应用正常退出的证据来自 Electron 菜单。
 
 ## 最终复审（2026-11-28）
 

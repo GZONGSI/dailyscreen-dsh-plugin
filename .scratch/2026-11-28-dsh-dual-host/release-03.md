@@ -1,4 +1,41 @@
-# 工单 03 发布记录（2026-11-29，复审修订）
+# 双端共享 Core 发布记录
+
+## 发布候选
+
+2026-11-30 更新。候选 `dailyscreen-plugin-0.9.0-core.14.tgz` 含 100 个文件，共 1,627,705 B。SHA-256 为 `20C7A02B9B3CD4969C986A20EF63F6931A91F322A3C5ADD350882F51A4843DD0`。宿主锁定 DSH `0.2.2-rc.5`。类型检查、构建和打包通过，Node 354 项和 Python 574 项全通过。 [候选包](../../.local/pkgs/dailyscreen-plugin-0.9.0-core.14.tgz)
+
+Python 全量使用 CPython 3.15.2 与 SQLite 3.53.4，真实宿主使用隔离的 CPython 3.14.6 与 SQLite 3.50.4。正式 Electron 窗口的两次首启、托盘、正常退出、跨端笔记和窗口内维护切换使用 `core.12`。之后补查无心跳仍保持连接、切换后再崩溃时双端接回、Windows 旧锁元数据被短暂读取等受影响路径。 [总规格](spec.md#收工记录) · [正式窗口证据](../../.local/acceptance/dual-host-closeout/window-2026-11-30/summary.md)
+
+| 验收 | 实测结果与证据 |
+| --- | --- |
+| `core.14` 双 Web 共享 Core | 137 项通过。崩溃后 734 ms 两端接到相同继任实例。三源导入 23 ms，另一个宿主查询和读回执各 3 ms。单连接出站队列满后仅该连接关闭，其他宿主读原回执 10 ms。 [证据](../../.local/acceptance/01-core-lifecycle/2026-11-29T17-22-56-718Z/summary.md) |
+| `core.14` 官方 Electron 内置宿主与 Web 迁移 | 16 个场景通过。切换 972 ms，接单后保存笔记并终止 Core，575 ms 两端接回同一继任实例，各自读回新版笔记和原回执，7 份导入原件保留。 [证据](../../.local/acceptance/03-upgrade-and-recover/2026-11-29T17-22-56-585Z/summary.md) |
+| `core.13` 双 Web 迁移 | 同一组 16 个场景通过。接单后中断到两端恢复用时 859 ms。最终 `core.14` 额外在 Windows 全量与双 Web 启动场景复验锁记录发布重试。 [证据](../../.local/acceptance/03-upgrade-and-recover/2026-11-29T17-13-58-280Z/summary.md) |
+| `core.12` 真实模型原生会话 | Web 重启与引用 117 项通过，官方 Electron 内置宿主成果验证通过。两轮均在收尾复原隔离 Profile 模型设置与凭据。 [Web 原生证据](../../.local/acceptance/01/native-restart-2026-11-29T16-54-29-668Z.json) · [桌面成果证据](../../.local/acceptance/02/outcome-桌面宿主成果-2026-11-29T16-54-29-755Z.json) |
+
+### 部署与恢复
+
+1. 记录两个日用 Profile 的插件版本、数据目录和解释器。用一致 SQLite 快照和对应的导入原件保存回退副本。确认取自同一个数据目录，并核对回执与原件摘要。
+2. 旧受管 stdio 版本先在两端停用，再等旧 worker 释放数据目录锁。已运行共享 TCP Core 时先给两端安装新版 Adapter，再用「运行与诊断」选择已准备的运行版本，确保两端都能读取用户运行凭据。自动行情配置有分歧时，先在工作台确认采用的目录值。
+3. 保留原数据目录，在其中一端启动候选，确认迁移 `resumed`、实际 schema、备份位置和已有回执。另一端接入后核对相同的 Core 实例和 PID，并读回相同业务事实。
+4. 恢复接单前，冻结状态和实际数据摘要能证明没有新写入时，才恢复匹配备份。恢复接单后保留新事实和回执，优先向前修复。旧包必须通过当前 schema 检查才可使用当前库。 [维护与回退说明](../../docs/testing-and-recovery.md#运行版本切换与旧包迁移工单-03)
+
+日用 Web/Desktop 本轮未装候选包或切换业务库。实际部署和仍待验收的跨端原生业务见[总规格](spec.md#收工记录)。
+
+## 2026-11-29 最终复审历史
+
+最终候选为 `dailyscreen-plugin-0.9.0-core.10.tgz`，100 个文件，1,624,559 B，SHA-256 为 `F7AED82F09BAFDA5FEE0846115EAB8BFCC5F281DC5600DC9F0B9A92949415634`。类型检查、构建和打包通过。锁定宿主为 DSH `0.2.2-rc.5`。Node 全量 353 项通过，Python 全量 569 项通过。Python 全量使用 CPython 3.15.2 和 SQLite 3.53.4，真实宿主演练使用隔离的 CPython 3.14.6 和 SQLite 3.50.4。 [最终复审修复](issues/03-upgrade-and-recover-core.md#最终复审)
+
+- 双 Web `core:verify` 通过 130 项断言，崩溃后 **499 ms** 接回同一继任 Core。证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T12-42-35-399Z/`。
+- Web `migration:verify` 通过 14 项场景。旧包为 `0.8.0-native.28`。迁移前后核对 schema 25 → 28、旧回执、7 个导入原件和 2 个行情缓存。迁移后旧版明确拒绝打开当前 schema，现库摘要保持一致。维护切换 **811 ms** 完成。另一端接到 Core `core-b8946a6c921a7f65 / pid 13736`，按原请求读取回执。首启动端卸载后另一端仍可写入。证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T12-42-35-413Z/`。
+- `node scripts/migration-verify.mjs verify-desktop` 在官方 Electron 内置宿主和 Web CLI 的组合下通过同组 14 项场景。旧 worker 与切换发起端都运行于官方 Electron 内置宿主。迁移就绪 **3542 ms**，冻结中止 **16 ms**，维护切换 **841 ms**。Web 端接入 `core-d32fc9e6291cf4b0 / pid 6012`，按原请求读回回执，并在桌面端真实卸载插件后继续写入。证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T12-48-15-934Z/`。
+- 官方 Electron 内置宿主加隔离浏览器 `desktop:verify` 通过 637 项断言。前两轮分别在等待观察详情和观察回执刷新时触发自动化断点。最终复跑使用工作台内的刷新按钮和明确的详情就绪条件，原请求回执、笔记及监控断言均通过。证据在 `.local/acceptance/03-upgrade-and-recover/desktop-core.10-20261129T124858Z.log`。
+
+官方 Electron 应用窗口的迁移、维护动作与托盘路径仍待现场验收。日用桌面实例未重启。各次故障注入和候选安装在隔离目录执行。
+
+下方保留 `core.9` 的历史复审证据。
+
+## 上一轮复审
 
 引用工单 01、02 的实测结果，并记录本轮候选包、锁定宿主、运行环境、测试目录、Core 实例以及请求/恢复耗时。本轮同时修复 `a984e7b..e92abc2` 复审提出的 7 项 Standards 与 7 项 Spec 缺陷；实现范围、逐项修复与未覆盖项见[完成记录](issues/03-upgrade-and-recover-core.md)。
 
