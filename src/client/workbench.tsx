@@ -1174,6 +1174,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         className="dailyscreen-workbench"
         data-dailyscreen-surface={surface}
         data-dailyscreen-compact={compact ? 'true' : 'false'}
+        // 热更新可能暂时保留上一版样式表（没有第三行）；固定三段网格，
+        // 避免待核对段或空占位吃掉 1fr，把当前页推到窗口底部。
+        style={{ gridTemplateRows: 'auto auto minmax(0, 1fr)' }}
         ref={workbench}
       >
         <header className="ds-topbar" onKeyDown={(event) => {
@@ -1214,9 +1217,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           {compact ? null : lookupPanel}
         </header>
 
-        <div className="ds-workbench-banner">
-          <PendingOperationsBanner />
-        </div>
+        <PendingOperationsBanner />
 
         <WorkspacePage name="import" active={tab === 'import'}>
           <ImportWorkspace

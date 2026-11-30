@@ -1205,7 +1205,7 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
     '顶栏保留品牌段',
   )
   const banner = elements.find((element) => element.props?.className === 'ds-workbench-banner')
-  assert.ok(banner !== undefined, '待核对提示单独占一段，不与当前页抢网格行高')
+  assert.equal(banner, undefined, '没有待核对记录时不渲染空占位段，避免占掉网格行高')
 
   const refresh = elements.filter((element) => (
     element.type === 'button' && elementText(element.children).includes('刷新')
