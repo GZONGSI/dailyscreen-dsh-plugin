@@ -94,9 +94,11 @@ class _Connection:
         self._writer = _ConnectionWriter(sock, max_frames=server.connection_queue + 8)
         self._closed = False
         self._close_lock = threading.Lock()
+        self._maintenance_request = threading.Lock()
         self._registered = False
         self.pending = 0
         self.client: dict[str, Any] = {}
+        self.adapter_capabilities: list[str] = []
         self.connection_id: str | None = None
         self.resume_token: str | None = None
         self.profile_key: str | None = None
@@ -131,7 +133,10 @@ class _Connection:
                 return
             if not self._handshake(hello):
                 return
-            self._socket.settimeout(self.server.connection_idle_seconds)
+            # An Adapter sends no pings when this Core doesn't advertise heartbeat.
+            self._socket.settimeout(
+                self.server.connection_idle_seconds if "heartbeat" in self.server.capabilities else None
+            )
             while not self._closed:
                 frame = self._read_frame()
                 if frame is None:
@@ -194,6 +199,9 @@ class _Connection:
         required_raw = frame.get("requiredCapabilities")
         required = [value for value in required_raw if isinstance(value, str)] if isinstance(required_raw, list) else []
         self.required_capabilities = required
+        features = frame.get("adapterCapabilities")
+        if isinstance(features, list):
+            self.adapter_capabilities = [name for name in features if isinstance(name, str)]
         missing = [name for name in required if name not in self.server.capabilities]
         if missing:
             self._reject(
@@ -249,15 +257,6 @@ class _Connection:
             self.connection_id = None
             self.resumed = False
             return None
-        if getattr(self.server.core, "frozen", False):
-            # 冻结后不能再写协作连接登记：快照摘要校验会因为这条写入拒绝恢复备份。
-            # 接受连接以便发起端能补发 abort/status，但不登记身份；恢复后服务端会
-            # 关闭这些连接，由宿主带身份重连。
-            self.connection_id = None
-            self.resumed = False
-            self.deferred_identity = True
-            self.server._log(f"连接 {self._peer()} 在维护冻结期间握手：不登记协作身份，不写业务库")
-            return None
         try:
             stale = self.server._bind_identity(self)
         except Exception as error:
@@ -310,7 +309,24 @@ class _Connection:
             self.server.request_shutdown("客户端请求关闭")
             return False
         if method == protocol.MAINTENANCE_METHOD:
-            self._handle_maintenance(frame, transport_id)
+            if frame.get("action") in ("native-begin", "native-end"):
+                try:
+                    result = self.server.native_operation(self, frame["action"], frame.get("input"))
+                    self._send({"id": transport_id, "ok": True, "result": result})
+                except maintenance.MaintenanceError as error:
+                    self._send(_error_frame(transport_id, error.code, str(error)))
+                return True
+            if not self._maintenance_request.acquire(blocking=False):
+                self._send(_error_frame(transport_id, protocol.ERR_MAINTENANCE_BUSY, "这条连接已有维护请求在执行"))
+                return True
+            if not self.server.begin_maintenance_request():
+                self._maintenance_request.release()
+                self._send(_error_frame(transport_id, protocol.ERR_MAINTENANCE_BUSY, "Core 正在收尾"))
+                return True
+            threading.Thread(
+                target=self._handle_maintenance, args=(frame, transport_id),
+                name="dailyscreen-core-maintenance", daemon=True,
+            ).start()
             return True
         self.server.submit(self, frame)
         return True
@@ -321,14 +337,16 @@ class _Connection:
         payload = frame.get("input") if isinstance(frame.get("input"), dict) else {}
         try:
             result = self.server.maintenance(self, action, payload)
+            reply = {"id": transport_id, "ok": True, "result": result}
         except maintenance.MaintenanceError as error:
-            self._send(_error_frame(transport_id, error.code, str(error)))
-            return
+            reply = _error_frame(transport_id, error.code, str(error))
         except Exception as error:  # 维护动作异常也必须给出可核对原因
             self.server._log(f"维护动作失败：{type(error).__name__}: {error}")
-            self._send(_error_frame(transport_id, protocol.ERR_MAINTENANCE_FAILED, f"{type(error).__name__}: {error}"))
-            return
-        self._send({"id": transport_id, "ok": True, "result": result})
+            reply = _error_frame(transport_id, protocol.ERR_MAINTENANCE_FAILED, f"{type(error).__name__}: {error}")
+        finally:
+            self._maintenance_request.release()
+            self.server.finish_maintenance_request()
+        self._send(reply)
 
     # --- 发送与收尾 ---
 
@@ -447,12 +465,18 @@ class CoreServer:
         self._maintenance_seen_at: float | None = None
         self._lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
+        self._maintenance_target: dict[str, Any] | None = None
+        self._next_shared_config_check = 0.0
         self._settle = threading.Condition(self._lock)
         #: 从进入 DRAINING 起算的单一结算截止时刻；最终清理复用同一期限，
         #: 不能在第一轮到期后又重新等一个完整期限（两轮会超过宿主的冷启动等待）。
         self._settle_deadline: float | None = None
         self._registered = 0
         self._pending_total = 0
+        self._maintenance_pending = 0
+        # An Adapter reserves Core's write boundary while it applies and confirms a DSH action.
+        self._native_operations: dict[_Connection, set[str]] = {}
+        self._native_disconnected: dict[_Connection, float] = {}
         self._queue: queue.Queue[tuple[_Connection, dict[str, Any]] | None] = queue.Queue()
         self._dispatch_thread = threading.Thread(target=self._dispatch_loop, name="dailyscreen-core-dispatch", daemon=True)
         self._monitor_thread = threading.Thread(target=self._monitor_loop, name="dailyscreen-core-lifecycle", daemon=True)
@@ -482,7 +506,6 @@ class CoreServer:
             "dataDir": endpoint.canonical_data_dir(self.data_dir),
             "host": "127.0.0.1",
             "port": self.port,
-            "token": self.token,
             "pid": os.getpid(),
             "startedAt": endpoint.utc_stamp(),
             "runVersion": self.run_version,
@@ -491,7 +514,7 @@ class CoreServer:
             "capabilities": list(self.capabilities),
             "supportedProtocols": list(self.supported_protocols),
         }
-        endpoint.publish_endpoint(self.data_dir, record)
+        endpoint.publish_endpoint(self.data_dir, record, self.token)
         self.state = RUNNING
         self._started = _now_monotonic()
         self._last_change = self._started
@@ -554,6 +577,11 @@ class CoreServer:
                     "code": protocol.ERR_CORE_DRAINING,
                     "message": "Core 正在结算最后一端离开后的已受理工作，暂不接受新业务；请稍后重试",
                 }
+            elif connection.deferred_identity and not getattr(self.core, "frozen", False):
+                rejection = {
+                    "code": protocol.ERR_CORE_CLOSING,
+                    "message": "维护已结束，请带 Profile 身份重新连接 Core",
+                }
             elif connection.pending >= self.connection_queue:
                 rejection = {
                     "code": protocol.ERR_BUSY,
@@ -612,6 +640,17 @@ class CoreServer:
     def _monitor_loop(self) -> None:
         while not self._stop.wait(0.2):
             self._maintenance_tick()
+            now = _now_monotonic()
+            if now >= self._next_shared_config_check:
+                self._next_shared_config_check = now + 1
+                if self._maintenance_lock.acquire(blocking=False):
+                    try:
+                        record = runtime_record.read_record(self.data_dir)
+                        with self._lock:
+                            if self.state == RUNNING:
+                                self._apply_shared_config(record)
+                    finally:
+                        self._maintenance_lock.release()
             if self._maybe_idle_shutdown():
                 return
             with self._lock:
@@ -630,10 +669,11 @@ class CoreServer:
         返回 True 表示本次调用把状态推进到了 DRAINING；不睡眠，便于测试直接调用。
         """
         with self._lock:
-            if self.state != RUNNING or self._registered > 0:
+            native_pending = self._native_operations_pending()
+            if self.state != RUNNING or self._registered > 0 or self._maintenance_lock.locked():
                 return False
             idle_for = _now_monotonic() - self._last_change
-            if idle_for < self.idle_seconds:
+            if idle_for < self.idle_seconds or native_pending:
                 return False
             self._log(f"最后一条连接离开已 {idle_for:.1f}s，进入空闲收尾")
             if not self._begin_drain_locked("最后一条连接离开后的空闲等待结束"):
@@ -687,11 +727,12 @@ class CoreServer:
             if self._settle_deadline is None:
                 self._settle_deadline = _now_monotonic() + self.settle_seconds
             deadline = self._settle_deadline
-            while self._pending_total > 0:
+            while self._pending_total or self._maintenance_pending:
                 remaining = deadline - _now_monotonic()
                 if remaining <= 0:
                     self._log(
-                        f"结算期限 {self.settle_seconds:.0f}s 内仍有 {self._pending_total} 个请求在途；"
+                        f"结算期限 {self.settle_seconds:.0f}s 内仍有 "
+                        f"{self._pending_total} 个业务和 {self._maintenance_pending} 个维护请求在途；"
                         "保留现场后退出，由业务记录按类型恢复"
                     )
                     return False
@@ -729,23 +770,30 @@ class CoreServer:
         drain = self._drain_thread
         if drain is not None and drain.is_alive():
             drain.join(timeout=1.0)
-        self._wait_settle()
+        settled = self._wait_settle()
+        if self._monitor_thread.is_alive():
+            remaining = max(0.0, (self._settle_deadline or _now_monotonic()) - _now_monotonic())
+            self._monitor_thread.join(timeout=remaining)
         with self._settle:
-            settled = self._pending_total == 0
+            maintenance_pending = self._maintenance_pending
             connections = list(self._connections.values())
-        for connection in connections:
-            connection.close()
-        self._queue.put(None)
-        if not settled and self._dispatch_thread.is_alive():
-            # 分发线程仍卡在一个 Core 调用里：直接结束进程，避免并发关闭 SQLite。
+        if (
+            self._monitor_thread.is_alive()
+            or maintenance_pending
+            or (not settled and self._dispatch_thread.is_alive())
+        ):
+            # 仍有写入线程：直接结束进程，避免关闭 SQLite 或提前释放数据目录锁。
             # 端点记录先清掉，OS 锁随进程退出释放；异常收尾用非零退出码。
             try:
                 endpoint.clear_endpoint(self.data_dir, self.instance_id)
-                self._log("分发线程未在期限内结束；退出进程由 OS 释放数据目录锁")
+                self._log("业务或维护线程未在期限内结束；退出进程由 OS 释放数据目录锁")
                 if sys.stderr is not None:
                     sys.stderr.flush()
             finally:
                 os._exit(1)
+        for connection in connections:
+            connection.close()
+        self._queue.put(None)
         if self._dispatch_thread.is_alive():
             self._dispatch_thread.join(timeout=2.0)
         endpoint.clear_endpoint(self.data_dir, self.instance_id)
@@ -755,6 +803,51 @@ class CoreServer:
         )
 
     # --- 维护切换 ---------------------------------------------------------
+
+    def native_operation(self, connection: _Connection, action: str, payload: Any) -> dict[str, Any]:
+        operation_id = payload.get("operationId") if isinstance(payload, dict) else None
+        if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 64:
+            raise maintenance.MaintenanceError(protocol.ERR_INVALID_INPUT, "缺少原生操作标识")
+        with self._settle:
+            if action == "native-end":
+                operations = self._native_operations.get(connection)
+                if operations is not None:
+                    operations.discard(operation_id)
+                    if not operations:
+                        self._native_operations.pop(connection, None)
+                        self._native_disconnected.pop(connection, None)
+                    self._settle.notify_all()
+                return {"released": True}
+            if self.state != RUNNING or connection._closed or getattr(self.core, "frozen", False):
+                raise maintenance.MaintenanceError(
+                    protocol.ERR_MAINTENANCE_BUSY, "Core 正在维护或收尾，原生操作仍待执行"
+                )
+            operations = self._native_operations.setdefault(connection, set())
+            if len(operations) >= self.connection_queue and operation_id not in operations:
+                raise maintenance.MaintenanceError(protocol.ERR_MAINTENANCE_BUSY, "原生操作繁忙，请稍后重试")
+            operations.add(operation_id)
+            return {"reserved": True}
+
+    def _native_operations_pending(self) -> bool:
+        """Called under _lock. Closed sockets retain the guard through an Agent idle wait."""
+        now = _now_monotonic()
+        for connection, deadline in tuple(self._native_disconnected.items()):
+            if now >= deadline:
+                del self._native_operations[connection]
+                del self._native_disconnected[connection]
+        return bool(self._native_operations)
+
+    def begin_maintenance_request(self) -> bool:
+        with self._settle:
+            if self.state != RUNNING:
+                return False
+            self._maintenance_pending += 1
+            return True
+
+    def finish_maintenance_request(self) -> None:
+        with self._settle:
+            self._maintenance_pending -= 1
+            self._settle.notify_all()
 
     def maintenance(
         self, connection: _Connection, action: Any, payload: dict[str, Any]
@@ -898,8 +991,6 @@ class CoreServer:
         if state is None or state.get("phase") not in ("frozen", "backed-up"):
             self._maintenance_watch = None
             return {"thawed": True}
-        thaw = getattr(self.core, "thaw", None)
-        thawed = True if thaw is None else bool(thaw())
         stamp = endpoint.utc_stamp()
         updated = dict(state)
         updated.update({
@@ -914,6 +1005,10 @@ class CoreServer:
         runtime_record.update_record(
             self.data_dir, lambda record_value: record_value.__setitem__("maintenance", updated)
         )
+        with self._lock:
+            self._maintenance_target = None
+        self._apply_shared_config(record)
+        thawed = self.core.thaw()
         self._maintenance_watch = None
         self._owner_absent_since = None
         self._maintenance_seen_at = None
@@ -931,11 +1026,23 @@ class CoreServer:
         with self._identity_lock:
             deferred = list(self._deferred_identity_closes)
             self._deferred_identity_closes.clear()
-        for connection_id in deferred:
-            try:
-                self.core.close_host_connection(connection_id)
-            except Exception as error:
-                self._log(f"补写冻结期间断线记录失败：{type(error).__name__}: {error}")
+            for connection_id in deferred:
+                if any(
+                    not peer._closed
+                    for peer in self._identity_connections.get(connection_id, ())
+                ):
+                    continue
+                try:
+                    self.core.close_host_connection(connection_id)
+                except Exception as error:
+                    self._log(f"补写冻结期间断线记录失败：{type(error).__name__}: {error}")
+
+    def _apply_shared_config(self, record: dict[str, Any]) -> None:
+        enabled = runtime_record.shared_market_auto(record)
+        if enabled is None and runtime_record.market_auto_conflict(record):
+            enabled = False
+        if enabled is not None:
+            self.core.configure_directory_market_auto(enabled)
 
     def _close_deferred_connections(self, *, delay: float = 0.0) -> None:
         """恢复后关闭冻结期间无身份握手的连接，让宿主带 Profile 身份重连。"""
@@ -971,6 +1078,7 @@ class CoreServer:
                     "label": item.label,
                     "protocols": list(item.declared_protocols),
                     "requiredCapabilities": list(item.required_capabilities),
+                    "adapterCapabilities": list(item.adapter_capabilities),
                     "protocol": item.protocol_version,
                 }
                 for item in self._connections.values()
@@ -1044,11 +1152,7 @@ class CoreServer:
             raise maintenance.MaintenanceError(
                 protocol.ERR_MAINTENANCE_STATE, "当前 Core 不支持维护冻结"
             )
-        stopped = freeze()
-        started_at = (
-            current.get("startedAt") if current is not None and isinstance(current.get("startedAt"), str)
-            else endpoint.utc_stamp()
-        )
+        started_at = endpoint.utc_stamp()
         state = {
             "phase": "frozen",
             "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else "user",
@@ -1066,10 +1170,31 @@ class CoreServer:
         def mutate(record_value: dict[str, Any]) -> None:
             record_value["maintenance"] = state
 
-        runtime_record.update_record(self.data_dir, mutate)
-        self._maintenance_watch = dict(state)
-        self._owner_absent_since = None
-        self._maintenance_seen_at = _now_monotonic()
+        versions = record.get("versions") or {}
+        candidate = versions.get(target["version"])
+        if versions and (not isinstance(candidate, dict) or candidate.get("ready") is not True):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_RUN_VERSION_UNAVAILABLE, f"目标版本尚未准备：{target['version']}"
+            )
+        # Hold the same locks as identity registration and transport admission while
+        # establishing the writer boundary and checking the actual connected clients.
+        with self._identity_lock, self._lock:
+            if self._native_operations_pending():
+                raise maintenance.MaintenanceError(
+                    protocol.ERR_MAINTENANCE_BUSY, "原生会话正在挂起或继续，请在操作结算后重试维护"
+                )
+            for peer in self._connections.values():
+                if peer._registered and not peer._closed:
+                    problem = self._compatibility_problem(peer, candidate)
+                    if problem is not None:
+                        raise maintenance.MaintenanceError(protocol.ERR_MAINTENANCE_INCOMPATIBLE, problem)
+            runtime_record.update_record(self.data_dir, mutate)
+            self._maintenance_target = candidate
+            self.core.begin_maintenance_freeze()
+            self._maintenance_watch = dict(state)
+            self._owner_absent_since = None
+            self._maintenance_seen_at = _now_monotonic()
+        stopped = freeze()
         pending = self.pending_total()
         self._log(
             f"维护冻结：暂停调度与后台写入；待结算 {pending} 个请求，后台线程"
@@ -1100,6 +1225,14 @@ class CoreServer:
                 protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 不能备份"
             )
         self._require_owner(current, connection, action="备份")
+        stopped = self.core.freeze_status()
+        if self.pending_total() or not all(
+            stopped.get(name) is True
+            for name in ("monitoringStopped", "marketStopped", "collaborationStopped")
+        ):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_BUSY, "已受理请求仍在结算或后台写入线程尚未停止"
+            )
         if phase == "backed-up" and current is not None and isinstance(current.get("backupDir"), str):
             return {
                 "phase": "backed-up",
@@ -1121,7 +1254,9 @@ class CoreServer:
                 label="switch",
             )
         except maintenance.MaintenanceError as error:
-            maintenance.record_failure(self.data_dir, "backup", error.code, str(error))
+            maintenance.record_failure(
+                self.data_dir, "backup", error.code, str(error), keep_phase=True
+            )
             raise
         summary = {
             key: backup[key]
@@ -1168,8 +1303,10 @@ class CoreServer:
                 protocol.ERR_MAINTENANCE_STATE, f"维护阶段 {phase!r} 不能交班；必须先完成一致备份"
             )
         target = payload.get("target")
-        if isinstance(target, dict) and isinstance(target.get("version"), str):
-            current["target"] = target
+        if target is not None and target != current.get("target"):
+            raise maintenance.MaintenanceError(
+                protocol.ERR_MAINTENANCE_STATE, "交班目标必须与冻结时核验的版本一致"
+            )
         state = dict(current)
         state.update({"phase": "handover", "updatedAt": endpoint.utc_stamp()})
         runtime_record.update_record(
@@ -1219,8 +1356,6 @@ class CoreServer:
                     f"维护由在线宿主（{self._owner_label(owner)}）发起；请由发起端中止，或等它断开后再接管",
                 )
             took_over = True
-        thaw = getattr(self.core, "thaw", None)
-        thawed = True if thaw is None else bool(thaw())
         stamp = endpoint.utc_stamp()
         updated = dict(state or {})
         updated.update({
@@ -1235,6 +1370,10 @@ class CoreServer:
         runtime_record.update_record(
             self.data_dir, lambda record_value: record_value.__setitem__("maintenance", updated)
         )
+        with self._lock:
+            self._maintenance_target = None
+        self._apply_shared_config(record)
+        thawed = self.core.thaw()
         self._maintenance_watch = None
         self._owner_absent_since = None
         self._maintenance_seen_at = None
@@ -1301,11 +1440,32 @@ class CoreServer:
             if self.state == DRAINING:
                 # 收尾期间的新连接由宿主等到旧实例释放锁后再启动继任实例。
                 return (protocol.ERR_CORE_CLOSING, "Core 正在收尾；请等旧实例释放数据目录后重连")
+            problem = self._compatibility_problem(connection, self._maintenance_target)
+            if problem is not None:
+                return (protocol.ERR_MAINTENANCE_INCOMPATIBLE, problem)
             if self._registered >= self.max_connections:
                 return (protocol.ERR_TOO_MANY_CONNECTIONS, f"Core 同时只接受 {self.max_connections} 条连接")
             self._registered += 1
             connection._registered = True
             self._last_change = _now_monotonic()
+        return None
+
+    @staticmethod
+    def _compatibility_problem(connection: _Connection, candidate: dict[str, Any] | None) -> str | None:
+        if candidate is None:
+            return None
+        protocols = candidate.get("protocols") or ()
+        capabilities = candidate.get("capabilities") or ()
+        required = connection.required_capabilities or protocol.REQUIRED_CAPABILITIES
+        if (
+            not set(connection.declared_protocols).intersection(protocols)
+            or any(capability not in capabilities for capability in required)
+        ):
+            label = connection.label or connection.client.get("label") or "未知宿主"
+            return f"{label} 的协议或必需能力与目标版本 {candidate.get('version')} 不兼容"
+        if "runtime-credential" in capabilities and "runtime-credential" not in connection.adapter_capabilities:
+            label = connection.label or connection.client.get("label") or "未知宿主"
+            return f"请先更新 {label} 的插件以读取新 Core 的用户运行凭据"
         return None
 
     def _drop(self, connection: _Connection) -> None:
@@ -1316,6 +1476,8 @@ class CoreServer:
         """
         with self._lock:
             self._connections.pop(id(connection), None)
+            if connection in self._native_operations:
+                self._native_disconnected[connection] = _now_monotonic() + 20
             registered = connection._registered
             if registered:
                 connection._registered = False
@@ -1332,6 +1494,9 @@ class CoreServer:
     def _bind_identity(self, connection: _Connection) -> list[_Connection]:
         # SQLite 登记/断开串行，业务队列和心跳不持有此锁。
         with self._identity_lock:
+            if getattr(self.core, "frozen", False):
+                connection.deferred_identity = True
+                return []
             opened = self.core.open_host_connection(connection.client)
             connection_id = opened["connectionId"]
             connection.connection_id = connection_id

@@ -205,6 +205,7 @@ export class CoreConnection {
             protocol: PROTOCOL_VERSION,
             protocols: [...SUPPORTED_PROTOCOLS],
             requiredCapabilities: [...REQUIRED_CAPABILITIES],
+            adapterCapabilities: [...OPTIONAL_CAPABILITIES],
             token: endpoint.token,
             dataDir,
             ...(options.expectedInstanceId === undefined ? {} : { instanceId: options.expectedInstanceId }),
@@ -291,7 +292,7 @@ export class CoreConnection {
       action,
     }
     if (input !== undefined) payload.input = input
-    return this.request(payload)
+    return this.request(payload, action === 'backup' ? Math.max(this.#requestTimeoutMs, 120_000) : this.#requestTimeoutMs)
   }
 
   /**

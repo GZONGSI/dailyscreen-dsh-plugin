@@ -9,7 +9,7 @@
  * 只读日用 `~/.dsh/dailyscreen` 与日用旧包目录；所有写入落在 `.local/dev-migration-03/`。
  * 只操作本脚本记录的宿主/Core PID，不强杀日用实例。
  *
- * 用法：node scripts/migration-verify.mjs verify
+ * 用法：node scripts/migration-verify.mjs {verify|verify-desktop}
  */
 
 import { createHash } from 'node:crypto'
@@ -26,6 +26,7 @@ import {
 } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createConnection } from 'node:net'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,26 +35,33 @@ import {
   createReporter,
   dshCliEntry,
   isAlive,
+  logRunArtifacts,
   loginToHost,
   redactTokens,
+  removeRunArtifacts,
   requestJson,
   startSession,
   waitFor,
 } from './lib/isolation.mjs'
-import { createDshCli } from './lib/dsh-cli.mjs'
+import { readAsarText } from './asar-index.mjs'
+import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import { venvPython } from './lib/venv.mjs'
+import { readCoreEndpoint } from '../src/host/core-files.ts'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-const devRoot = path.join(root, '.local', 'dev-migration-03')
+const command = process.argv[2]
+const useDesktop = command === 'verify-desktop'
+const hostLabel = useDesktop ? '官方 Electron 内置宿主 + Web CLI' : 'Web CLI'
+const devRoot = path.join(root, '.local', 'dev-migration-03', ...(useDesktop ? ['desktop'] : []))
 const packagesDir = path.join(root, '.local', 'pkgs')
 const evidenceRoot = path.join(root, '.local', 'acceptance', '03-upgrade-and-recover')
 const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
 const evidenceDir = path.join(evidenceRoot, runStamp)
 const dataDir = path.join(devRoot, `data-migration-${runStamp}`)
 const python = venvPython(path.join(root, '.local', 'dev-rework'))
-const liveHome = path.join(process.env.USERPROFILE ?? '', '.dsh')
+const liveHome = path.join(homedir(), '.dsh')
 const liveDataDir = path.join(liveHome, 'dailyscreen')
 const oldPackageDir = path.join(liveHome, 'profiles', 'web', 'node_modules', 'dailyscreen-plugin')
 
@@ -116,12 +124,30 @@ const receiptPath = '/dailyscreen/api/receipt'
 
 function spawnHost(node) {
   const env = hostEnv(node.home, node.profile)
-  const child = spawn(
-    process.execPath,
-    [dshCliEntry(), '--profile', node.profile, '--host', '127.0.0.1', '--no-open', '--port', '0'],
-    { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-  const session = startSession({ child, needles: [`--profile ${node.profile}`] })
+  let executable = process.execPath
+  let argv = [dshCliEntry(), '--profile', node.profile, '--host', '127.0.0.1', '--no-open', '--port', '0']
+  let needle = `--profile ${node.profile}`
+  if (node.desktop) {
+    const install = desktopInstallRoot()
+    const resources = path.join(install, 'resources')
+    const asar = path.join(resources, 'app.asar')
+    const bundled = JSON.parse(readAsarText(asar, 'dsh/package.json'))
+    require(bundled.version === lock.dsh, `官方 Electron 内置宿主版本为 ${lock.dsh}`)
+    const dsh = path.join(asar, 'dsh')
+    const runtime = path.join(resources, 'runtime', 'primary-runtime')
+    const runtimeBin = path.join(resources, 'runtime', 'bin')
+    executable = path.join(install, 'DeepSeek Harness.exe')
+    argv = [
+      '--expose-internals', path.join(dsh, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js'),
+      dsh, node.cli.profileDir, runtime, path.join(runtime, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs'), runtimeBin,
+    ]
+    needle = node.cli.profileDir
+    env.ELECTRON_RUN_AS_NODE = '1'
+    env.DSH_DESKTOP_NODE_EXECUTABLE = executable
+    env.PATH = `${runtimeBin}${path.delimiter}${env.PATH ?? ''}`
+  }
+  const child = spawn(executable, argv, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+  const session = startSession({ child, needles: [needle] })
   const host = { node, child, session, stdout: '', stderr: '', originUrl: null, cookie: null }
   child.stdout.setEncoding('utf8')
   child.stderr.setEncoding('utf8')
@@ -150,13 +176,15 @@ function spawnHost(node) {
 }
 
 async function stopHost(host) {
-  if (host === null || host.child.exitCode !== null) return
+  if (host === null || host.child.exitCode !== null || host.child.signalCode !== null) return
   host.child.kill('SIGTERM')
-  await waitFor(() => host.child.exitCode !== null, 30_000)
+  await waitFor(() => host.child.exitCode !== null || host.child.signalCode !== null, 30_000)
 }
 
 function coreRecord() {
-  return JSON.parse(readFileSync(path.join(dataDir, 'core-endpoint.json'), 'utf8'))
+  const record = readCoreEndpoint(dataDir)
+  if (record === null) throw new Error('未找到当前 Core 连接凭据')
+  return record
 }
 
 function runtimeRecord() {
@@ -207,6 +235,9 @@ function maintenanceProbe(actions) {
           id: `hello-${index}`,
           method: 'hello',
           protocol: record.protocol,
+          adapterCapabilities: ['runtime-credential', 'native-maintenance-guard'],
+          ...(action.protocols === undefined ? {} : { protocols: action.protocols }),
+          ...(action.requiredCapabilities === undefined ? {} : { requiredCapabilities: action.requiredCapabilities }),
           token: record.token,
           dataDir: record.dataDir,
           instanceId: record.instanceId,
@@ -240,6 +271,10 @@ function maintenanceProbe(actions) {
           return
         }
         if (frame.type === 'startup-error') {
+          if (actions[index - 1]?.expectedError === frame.error?.code) {
+            finish(null, frame.error)
+            return
+          }
           finish(new Error(`维护探针握手失败：${frame.error?.code} ${frame.error?.message}`))
           return
         }
@@ -269,7 +304,8 @@ function copyDatabase(source, target) {
   mkdirSync(path.dirname(target), { recursive: true })
   const script = [
     'import sqlite3, sys',
-    'src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)',
+    'from pathlib import Path',
+    'src = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)',
     'dst = sqlite3.connect(sys.argv[2])',
     'src.backup(dst)',
     'dst.close(); src.close()',
@@ -362,7 +398,7 @@ function packOldPackage() {
   return { version: oldVersion, tarball }
 }
 
-/** 从候选包派生一个版本号不同的真实 tarball，用于走插件更新与候选准备入口。 */
+/** 派生少一项可选能力的候选，验证真实插件更新、兼容握手和维护交班。 */
 function makeVersionedTarball(version) {
   const base = path.join(packagesDir, `${meta.name}-${meta.version}.tgz`)
   require(existsSync(base), `候选包存在：${base}`)
@@ -375,6 +411,11 @@ function makeVersionedTarball(version) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   manifest.version = version
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+  const protocolPath = path.join(staging, 'package', 'python', 'src', 'dailyscreen_plugin', 'protocol.py')
+  const wireContract = readFileSync(protocolPath, 'utf8')
+  const nextContract = wireContract.replace('OPTIONAL_CAPABILITIES = ("heartbeat", ', 'OPTIONAL_CAPABILITIES = (')
+  if (nextContract === wireContract) throw new Error('第二候选的握手能力夹具未生效')
+  writeFileSync(protocolPath, nextContract)
   const tarball = path.join(devRoot, 'candidates', `dailyscreen-plugin-${version}.tgz`)
   const packed = spawnSync('tar', ['-czf', tarball, '-C', staging, 'package'], {
     encoding: 'utf8',
@@ -462,12 +503,14 @@ async function verify() {
     home: path.join(devRoot, 'old', '.dsh'),
     profile: 'dailyscreen-migration-old',
     label: '旧端',
+    desktop: useDesktop,
     cli: dshCli(path.join(devRoot, 'old', '.dsh'), 'dailyscreen-migration-old', old.version),
   }
   const newNodeA = {
     home: path.join(devRoot, 'new-a', '.dsh'),
     profile: 'dailyscreen-migration-a',
     label: '新端 A',
+    desktop: useDesktop,
     cli: dshCli(path.join(devRoot, 'new-a', '.dsh'), 'dailyscreen-migration-a', meta.version),
   }
   const newNodeB = {
@@ -802,6 +845,20 @@ async function verify() {
   if (bReconnected === null) fail('兼容端没有按新记录重连到目标版本')
   recordScenario('另一兼容端重连到目标运行版本', true, `${nextVersion} / pid ${bReconnected.worker.pid}`)
 
+  const withoutHeartbeat = bReconnected.worker.disabledCapabilities?.includes('heartbeat') === true
+  const missingRequired = await maintenanceProbe([
+    { hello: true, requiredCapabilities: ['read', 'execute', 'receipt', 'heartbeat'], expectedError: 'capability-missing' },
+  ])
+  const incompatibleProtocol = await maintenanceProbe([
+    { hello: true, protocols: [coreRecord().protocol + 100], expectedError: 'protocol-mismatch' },
+  ])
+  const bStillOnline = await newB.api(statusPath)
+  const negotiationPassed = withoutHeartbeat && missingRequired.code === 'capability-missing' &&
+    incompatibleProtocol.code === 'protocol-mismatch' && bStillOnline.body?.worker?.instanceId === bReconnected.worker.instanceId
+  recordScenario('真实跨版本组合：缺可选能力仍接回；缺必需能力或协议不相交时兼容端仍服务',
+    negotiationPassed, `heartbeat ${withoutHeartbeat ? '已关闭' : '仍启用'} / ${missingRequired.code} / ${incompatibleProtocol.code}`)
+  if (!negotiationPassed) fail('跨版本真实契约核对失败')
+
   if (live.sampleReceipt !== null) {
     const receipt = await newB.api(`${receiptPath}?requestId=${encodeURIComponent(live.sampleReceipt.requestId)}`)
     const readable = receipt.status === 200 && receipt.body?.ok === true
@@ -809,6 +866,44 @@ async function verify() {
     recordScenario('切换后另一端仍按原 requestId 读回回执', readable, `HTTP ${receipt.status}`)
     if (!readable) fail('切换后无法从另一端读回原回执')
   }
+
+  step('恢复接单后提交笔记，再中断隔离 Core，核对双端、笔记回执和原件')
+  const requestId = `after-resume-note-${runStamp}`
+  const noteBody = `恢复接单后的验收笔记 ${runStamp}`
+  const note = await newB.api(executePath, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId, command: { name: 'note.create', input: { securityId: '000001.SZ', body: noteBody } } }),
+  })
+  require(note.status === 200 && note.body?.receipt?.status === 'committed', '新版已返回笔记成功及原请求回执')
+  const beforeCrash = coreRecord()
+  require(path.resolve(beforeCrash.dataDir) === dataDir && beforeCrash.runVersion === nextVersion &&
+    beforeCrash.instanceId === bReconnected.worker.instanceId && beforeCrash.pid === bReconnected.worker.pid &&
+    isAlive(beforeCrash.pid), '仅中断已核对身份及位置的本轮隔离 Core')
+  const crashStarted = Date.now()
+  process.kill(beforeCrash.pid, 'SIGKILL')
+  const recovered = await waitForValue(async () => {
+    const [a, b] = await Promise.all([switchingHost, newB].map(host => host.api(statusPath).catch(() => null)))
+    const worker = a?.body?.worker
+    if (worker?.phase !== 'ready' || b?.body?.worker?.phase !== 'ready' || worker.runVersion !== nextVersion ||
+        worker.instanceId === beforeCrash.instanceId || worker.instanceId !== b.body.worker.instanceId) return null
+    return worker
+  }, 30_000)
+  if (recovered === null) fail('接单后的 Core 中断后两端未自动接回同一继任实例')
+  trackCore()
+  evidence.timingMs.afterResumeCrash = Date.now() - crashStarted
+  const recoveredNotes = await Promise.all([switchingHost, newB].map(host =>
+    host.api(`${receiptPath}?requestId=${encodeURIComponent(requestId)}`)))
+  const notesPreserved = recoveredNotes.every(result => result.status === 200 &&
+    result.body?.receipt?.requestId === requestId && result.body?.receipt?.status === 'committed' &&
+    result.body?.result?.note?.noteId === note.body.result.note.noteId && result.body?.result?.note?.body === noteBody)
+  const originalsPreservedAfterCrash = treeDigest(path.join(dataDir, 'imports')).sha256 === originalsAfterSwitch.sha256
+  const acceptedState = runtimeRecord()
+  const resumed = acceptedState.maintenance?.phase === 'resumed' && acceptedState.maintenance?.resumeBoundary?.version === nextVersion
+  evidence.receipts.afterResumeCrash = { requestId, noteId: note.body.result.note.noteId, from: beforeCrash.instanceId,
+    to: recovered.instanceId, pid: recovered.pid, notesPreserved, originalsPreserved: originalsPreservedAfterCrash, resumed }
+  recordScenario('恢复接单后突然中断，两端自动接回且保留新版笔记、回执和原件',
+    notesPreserved && originalsPreservedAfterCrash && resumed, `${recovered.instanceId} / ${evidence.timingMs.afterResumeCrash}ms`)
 
   step('真实卸载首启动端插件包后，另一端仍从数据目录版本目录继续业务')
   await stopHost(switchingHost)
@@ -843,10 +938,7 @@ async function verify() {
 
 async function cleanup() {
   for (const host of hosts) {
-    if (host.child.exitCode === null) {
-      host.child.kill('SIGTERM')
-      await waitFor(() => host.child.exitCode !== null, 20_000)
-    }
+    await stopHost(host)
   }
   for (const pid of knownCorePids) {
     if (!isAlive(pid)) continue
@@ -856,6 +948,16 @@ async function cleanup() {
       // 已退出
     }
   }
+  // 本轮旧库副本（含日用行情缓存副本）与三类暂存目录都是本跑一次性的，收尾即删；
+  // 旧包/候选的 tarball 与 old、new-a、new-b 三套固定 Profile 跨轮复用，保留。
+  step('收尾：清理本轮数据目录与暂存目录')
+  evidence.runArtifacts = removeRunArtifacts(devRoot, [
+    dataDir,
+    path.join(devRoot, 'old-package', runStamp),
+    path.join(devRoot, 'candidates', runStamp),
+    path.join(devRoot, 'old-schema-check', runStamp),
+  ])
+  logRunArtifacts(evidence.runArtifacts)
 }
 
 function finalize() {
@@ -866,16 +968,17 @@ function finalize() {
     sha256: existsSync(tarball) ? createHash('sha256').update(readFileSync(tarball)).digest('hex').toUpperCase() : null,
   }
   evidence.counts = { passed: evidence.scenarios.length - failed.length, failed: failed.length }
+  evidence.hostMode = hostLabel
   evidence.finishedAt = new Date().toISOString()
   mkdirSync(evidenceDir, { recursive: true })
   writeFileSync(path.join(evidenceDir, 'evidence.json'), JSON.stringify(evidence, null, 2))
   const lines = [
-    '# 工单 03 旧包迁移与运行版本切换（真实隔离 Web 宿主）',
+    '# 工单 03 旧包迁移与运行版本切换',
     '',
     `- 运行：${runStamp}`,
     `- 候选包：${meta.name}@${meta.version}（${evidence.package.sha256 ?? '未找到 tarball'}）`,
     `- 旧包：${evidence.oldPackage.version}`,
-    `- 宿主：DSH ${lock.dsh}（Web CLI）`,
+    `- 宿主：DSH ${lock.dsh}（${hostLabel}）`,
     `- 旧库副本：schema ${evidence.receipts.live?.schema}，${evidence.receipts.live?.receipts} 条回执`,
     `- 数据目录：\`${dataDir}\``,
     `- 迁移前备份：\`${evidence.backupDir ?? '无'}\``,
@@ -895,9 +998,8 @@ function finalize() {
   console.log(`\n证据：${evidenceDir}`)
 }
 
-const command = process.argv[2]
-if (command !== 'verify') {
-  console.error('用法：node scripts/migration-verify.mjs verify')
+if (command !== 'verify' && !useDesktop) {
+  console.error('用法：node scripts/migration-verify.mjs {verify|verify-desktop}')
   process.exit(2)
 }
 try {

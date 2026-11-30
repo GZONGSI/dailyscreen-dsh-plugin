@@ -7,7 +7,9 @@
  * @module host/core-files
  */
 
+import { createHash } from 'node:crypto'
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import * as path from 'node:path'
 
 import { isRecord } from '../contracts/protocol.ts'
@@ -96,15 +98,28 @@ function trimTrailingSeparators(value: string): string {
   return value.slice(0, end)
 }
 
+function endpointToken(value: Record<string, unknown>): string | null {
+  if (value.runtimeCredential !== true) return isText(value.token) ? value.token : null
+  if (!isText(value.dataDir) || !isText(value.instanceId)) return null
+  const xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? ''
+  const base = process.platform === 'win32'
+    ? path.join(path.dirname(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local')), 'LocalLow', 'DailyScreen')
+    : path.join(path.isAbsolute(xdgRuntimeDir) ? xdgRuntimeDir : path.join(homedir(), '.local', 'state'), 'dailyscreen')
+  const filename = `${createHash('sha256').update(value.dataDir).digest('hex')}.json`
+  const credential = readJsonRecord(path.join(base, 'run', filename))
+  return credential?.instanceId === value.instanceId && isText(credential.token) ? credential.token : null
+}
+
 function toEndpoint(value: Record<string, unknown>): CoreEndpoint | null {
   const capabilities = value.capabilities
+  const token = endpointToken(value)
   if (
     !isPositiveInteger(value.protocol) ||
     !isText(value.instanceId) ||
     !isText(value.dataDir) ||
     !isText(value.host) ||
     !isPositiveInteger(value.port) ||
-    !isText(value.token) ||
+    token === null ||
     !isPositiveInteger(value.pid) ||
     !isText(value.startedAt) ||
     // 运行版本由宿主在启动候选时传入；直接运行的 Core 可能为空，仍应按有效记录读取。
@@ -122,7 +137,7 @@ function toEndpoint(value: Record<string, unknown>): CoreEndpoint | null {
     dataDir: value.dataDir,
     host: value.host,
     port: value.port,
-    token: value.token,
+    token,
     pid: value.pid,
     startedAt: value.startedAt,
     runVersion: value.runVersion,

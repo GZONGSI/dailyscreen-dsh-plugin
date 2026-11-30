@@ -6,6 +6,9 @@
  * 后者根本走不到同一个进程里的 disposer。
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { API_PREFIX } from '../src/contracts/api.ts'
@@ -51,11 +54,13 @@ function fakeContext() {
   return { ctx, routes, disposers, labels }
 }
 
-test('apply 只注册一条前缀路由，并交给 effect 托管', () => {
+test('apply 只注册一条前缀路由，并交给 effect 托管', (t) => {
   const { ctx, routes, disposers, labels } = fakeContext()
   assert.deepEqual([...inject].sort(), ['subprocess', 'webServer'])
 
-  apply(ctx as never)
+  const dataDir = mkdtempSync(join(tmpdir(), 'dailyscreen-apply-'))
+  t.after(() => rmSync(dataDir, { recursive: true }))
+  apply(ctx as never, { dataDir })
 
   assert.equal(routes.length, 1)
   assert.equal(routes[0]?.kind, 'prefix')
@@ -65,16 +70,18 @@ test('apply 只注册一条前缀路由，并交给 effect 托管', () => {
   assert.deepEqual(labels, ['dailyscreen:api'])
 })
 
-test('停用后路由被交还，重新启用不会重复注册', () => {
+test('停用后路由被交还，重新启用不会重复注册', (t) => {
   const { ctx, routes, disposers } = fakeContext()
 
-  apply(ctx as never)
+  const dataDir = mkdtempSync(join(tmpdir(), 'dailyscreen-apply-'))
+  t.after(() => rmSync(dataDir, { recursive: true }))
+  apply(ctx as never, { dataDir })
   assert.equal(routes.length, 1)
 
   for (const dispose of disposers.splice(0)) dispose()
   assert.equal(routes.length, 0, '停用后路由必须注销')
 
-  apply(ctx as never)
+  apply(ctx as never, { dataDir })
   assert.equal(routes.length, 1, '重新启用应重新注册且不叠加')
   assert.equal(routes[0]?.path, API_PREFIX)
 })

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin import maintenance, protocol  # noqa: E402
 from dailyscreen_plugin.storage import DB_FILENAME, SCHEMA_VERSION  # noqa: E402
-from support.tcp_client import CoreConnection, CoreProcess  # noqa: E402
+from support.tcp_client import CoreConnection, CoreProcess, read_endpoint  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_DIR = REPO_ROOT
@@ -226,7 +226,7 @@ class MaintenanceSwitchTest(unittest.TestCase):
         record = None
         while time.monotonic() < deadline:
             try:
-                record = json.loads(stale.read_text(encoding="utf-8"))
+                record = read_endpoint(self.data_dir)
             except (OSError, ValueError):
                 record = None
             if record is not None and int(record["pid"]) != previous_pid:

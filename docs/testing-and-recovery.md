@@ -33,7 +33,7 @@
 - Desktop 某些启动会注册系统 `dsh://` 默认处理程序，数据隔离无法隔离此关联。固定版在打包应用或 `DSH_DESKTOP_DEV_APP=1` 时调用系统注册；因此不能把直接运行官方开发启动器等同于完全不影响日用关联。会注册关联的桌面启动验收使用独立测试用户/环境，或先验证不改系统关联的启动方式；安装器和升级测试不得覆盖本机日用安装。[固定版注册条件](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/src/main.ts#L1488)。
 - 同机仍共享 CPU、内存、磁盘和网络；同一模型账号也可能共享额度及并发限制。开发配置默认关闭自动行情更新，按小样本显式验证真实网络功能，需要验证自动更新时再开启；重型构建/采集按实际资源安排。
 
-需要隔离核对时，`pnpm run host:verify` 使用独立 Web 宿主、临时端口和 headless Edge/Chrome，在本轮独立浏览器资料目录中打开工作台并核对实际调用。`pnpm run desktop:verify` 使用安装包内的桌面宿主入口，也用独立浏览器打开该宿主提供的页面，检查工作台和真实调用。两端都核对宿主会话对写入和回执读取的限制、登录后实际调用、进程归属与退出收尾，桌面另核对协议关联。`pnpm run core:verify` 另在双端真实隔离 Web 宿主上核对工单 01 的生命周期与工单 02 的跨批导入、两端独立筛选、提交后应答丢失的待核对恢复、同名会话输入绑定与冲突归属、跨端挂起意图和连接接回；候选包首次启动会从数据目录的版本目录运行，可在证据目录核对 `core-runtime.json`、`versions/` 与迁移前备份。官方 Electron 窗口内的跨端业务与原生协作仍需人工按[工单 02](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#完成记录)补验。Electron 窗口验收在当前实例进行。工单 01 的重启与队列补充核对单独运行 `node scripts/isolated-host.mjs verify:restart`：用真实模型长轮次验证排队消息编辑保留引用、删除后换引用重发，以及同端口宿主重启后的草稿引用与冷启动挂起/冲突恢复；它会临时复制当前桌面模型配置与凭据到隔离 profile 并在结束后恢复，不与 `host:verify` 并发。
+需要隔离核对时，`pnpm run host:verify` 和 `pnpm run desktop:verify` 分别使用 Web CLI 与安装包内的桌面宿主入口，经隔离浏览器验证真实调用。`pnpm run core:verify` 用两个真实 Web Profile 核对共享 Core 生命周期、跨批导入、应答丢失后的待核对、独立筛选和原生协作归属。涉及原生会话和重启的组合用 `node scripts/isolated-host.mjs verify:restart`，它会临时复制模型配置与凭据到隔离 Profile 并在结束后恢复，和 `host:verify` 串行运行。官方 Electron 窗口的双端笔记和生命周期已验收，证据及其余原生场景见[总规格收工记录](../.scratch/2026-11-28-dsh-dual-host/spec.md#收工记录)。
 
 首轮的隔离范围和窗口验证记录按对应工单查阅。工单 02 覆盖导入、归类、观察和返回位置，工单 04 记录当时版本的真实问财交接，工单 08 记录最终包的主流程、冷启动、恢复和仍待复核的桌面窗口子项。 [工单 02](../.scratch/2026-11-10-first-release/issues/02-import-classify-observe-notes.md) · [工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md) · [工单 08](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md)
 
@@ -174,12 +174,17 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 
 数据目录运行版本由 `core-runtime.json` 的 `current` 决定，插件包只把候选准备成 `<数据目录>/versions/<版本>/`。切换只能从工作台「运行与诊断」显式发起，或对已准备完整的候选调用 `POST /dailyscreen/api/maintenance/switch`；读取该接口或维护状态时不要手改记录文件。相关自动化：
 
+新版连接凭据在当前用户运行目录。滚动更新时先在两个 Profile 安装能读取用户运行凭据的新包，再由其中一端切换到已准备的 Core。迁移前的受管 stdio 包必须两端停用并等旧 worker 释放数据目录。上线顺序、恢复条件和实测结果见[发布候选](../.scratch/2026-11-28-dsh-dual-host/release-03.md#发布候选)。
+
+已用隔离目录预装过 `0.9.0-core.9` 时，先停用两端旧候选并等待旧 Core 退出。改用目标候选（当前 `0.9.0-core.14`）单端准备并完成维护切换，确认运行版本后再启用另一端——`core.9` 与 `core.10` 及之后的候选运行记录锁格式不同。日用旧受管 stdio 包仍按下方迁移验收路径切换。
+
 - `tests/run-versions.test.ts`：候选复制完整性、内容摘要、自检失败不留半成品、按维护阶段选择启动版本、缺失解释器拒绝、两端目录配置主张与确认。
-- `tests/runtime-record.test.ts`：宿主与真实 Python 进程并发读改写同一份 `core-runtime.json` 时字段不丢失；并发准备同名不同内容的候选只能发布一份；目标目录不可用时启动计划回退原版本；旧来源回退本端修复包。
+- `tests/runtime-record.test.ts` 核对宿主和 Python 从两个方向争用同一把运行记录锁时等待成功、两边正常退出且记录完整。覆盖并发准备同名候选、目标目录失效和首次迁移启动计划。
 - `tests/core-capability.test.ts`：协议交集最高项、协议不相交带可用协议、缺必需能力列出缺口、只缺可选能力仍可连接与办理业务（用 `DAILYSCREEN_CORE_PROTOCOLS` / `DAILYSCREEN_CORE_CAPABILITIES` 收缩隔离 Core）。
 - `tests/maintenance-switch.test.ts`：真实 Python Core 完成 `A → B` 切换、冻结期间写入被拒、备份目录保留、切换后读回切换前回执、删除首启动端插件包并杀掉 Core 后仍从版本目录重启；交班后目标目录缺失时登记失败并回到原版本；目录配置不一致时拒绝启动。
 - `python/tests/test_maintenance.py`：冻结/备份/交班/恢复接单边界、冻结后未交班回原版本、候选自检失败恢复匹配备份、备份后数据库内容变化时拒绝自动恢复、自检不改数据库字节、维护模式不清理暂存。
-- `python/tests/test_upgrade_recovery.py`：首次迁移在建库前后中断均可续跑；恢复复制失败保留当前库、阶段标记可续跑；数据库快照与备份摘要一致才允许覆盖、库读不到时拒绝；冻结期间新业务握手不写协作连接；维护发起端在线/断开时的中止归属与自动恢复；冻结快速回包；`thaw` 重建监控消费者。
+- `python/tests/test_upgrade_recovery.py` 覆盖首次迁移续跑、已提交 schema 迁移但摘要未落盘时重建检查点、自检失败后回退、WAL 改名失败时放回原库、晚到连接核验、冻结写入边界和中止后的后台消费者恢复。
 - `python/tests/test_negotiation.py`：线上握手帧的协议选择、维护状态返回宿主声明协议集合、`protocol-mismatch` / `capability-missing` 的 `details` 形状。
+- `node scripts/migration-verify.mjs verify-desktop` 用官方安装包内的 Electron 宿主作为旧端与维护发起端，另一端用 Web CLI。两端用同一份隔离旧库副本复用迁移断言。证据标明宿主组合，Electron 应用窗口的点击与托盘行为另行验收。
 
-按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json`，以及 `core.log` 中的「维护冻结 / 维护备份完成 / 维护交班」记录。旧受管包的迁移与真实宿主维护切换单独运行 `pnpm run migration:verify`：它只读复制日用旧包安装目录与 `~/.dsh/dailyscreen` 的一致库副本（含导入原件与 `market-cache/`），在 `.local/dev-migration-03/` 的隔离 Home/Profile 中核对停用提示、迁移前备份、schema/回执/全部原件/行情缓存/监控/会话保留、双端共用 Core、真实插件更新与候选准备、冻结后由发起端中止并恢复业务、切换自检期间原件/缓存与业务事实不变、切换后另一兼容端回执读回、卸载首启动端包后另一端继续业务，以及旧包代码打开当前 schema 时明确拒绝且不改库；官方 Electron 窗口内的迁移与切换仍需按[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)的待补验清单人工执行；故障注入只在隔离宿主或独立测试数据目录进行，不杀日用桌面实例。
+按 `core:verify` 或 `host:verify` 起真实宿主后，核对 `core-runtime.json` 的 `current` 与 `versions`、`backups/<switch-*>/backup.json` 和 `core.log` 的维护阶段。`pnpm run migration:verify` 仅从日用旧包和一致旧库副本取输入，在 `.local/dev-migration-03/` 的独立 Home/Profile 验证旧 worker 占用、原件和历史保留、候选准备、跨版本契约、切换自检、接单后故障恢复及首端卸载。`verify-desktop` 为同一组场景替换发起端宿主。官方应用窗口的迁移与维护入口已补验，见[工单 03 收工复验](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#收工复验)。故障注入限定在隔离宿主和数据目录。

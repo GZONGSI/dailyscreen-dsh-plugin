@@ -7,7 +7,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdirSync, renameSync, rmSync } from 'node:fs'
+import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 
@@ -35,7 +36,7 @@ import { isProcessAlive, readCoreEndpoint, readCoreLock } from './core-files.ts'
 import { resolveHostIdentity } from './identity.ts'
 import type { CoreProcessSpawner } from './launcher.ts'
 import { PendingStore, isDurableCommand, type PendingRecord } from './pending-store.ts'
-import { type CheckRunner, type Preparation, prepare } from './preparation.ts'
+import { type CheckRunner, type Preparation, prepare, resolveDataDir } from './preparation.ts'
 import {
   backupAvailable,
   adoptSharedConfig,
@@ -45,6 +46,7 @@ import {
   registerConfigClaim,
   sharedConfigDecision,
   updateRuntimeRecord,
+  withRuntimeLock,
 } from './run-versions.ts'
 import type { SubprocessService } from './subprocess.ts'
 
@@ -157,6 +159,7 @@ export class PluginRuntime {
   #runVersionProblem: { code: string; message: string } | null = null
   #client: CoreClient | null = null
   #pending: PendingStore | null = null
+  #switching = false
   readonly #sendingPending = new Set<string>()
   #disposed = false
   #disposing: Promise<void> | null = null
@@ -201,9 +204,13 @@ export class PluginRuntime {
    * 启动失败只记日志：状态页仍会给出具体原因与重试入口。
    */
   async startForAutoUpdate(): Promise<void> {
-    if (!this.#marketAuto()) return
+    const dataDir = resolveDataDir(this.#options.config?.dataDir, this.#options.env, this.#options.home)
+    if (dataDir === null) return
     try {
-      await this.#readyClient()
+      const { decision } = registerConfigClaim(dataDir, this.identity.hostKey, this.#marketAuto(), this.#options.now)
+      if (decision.marketAuto === true && !decision.decisionRequired) {
+        await this.#readyClient()
+      }
     } catch (error) {
       this.#log(`自动补取启动准备失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -412,11 +419,27 @@ export class PluginRuntime {
     if (!preparation.ready || preparation.dataDir === null) {
       throw new CoreClientError('not-ready', preparation.python.nextStep ?? '运行准备未通过：无法上传文件')
     }
-    const directory = join(preparation.dataDir, 'staging')
-    await mkdir(directory, { recursive: true })
-    await this.#pruneStaging(directory)
+    const dataDir = preparation.dataDir
+    const directory = join(dataDir, 'staging')
     const stagingId = randomUUID().replace(/-/g, '')
-    await writeFile(join(directory, stagingId), data)
+    const temporary = join(dataDir, `.upload-${stagingId}.tmp`)
+    const expired = await this.#expiredStaging(directory)
+    try {
+      await writeFile(temporary, data)
+      withRuntimeLock(dataDir, () => {
+        const phase = readRuntimeRecord(dataDir).maintenance?.phase
+        if (phase !== undefined && phase !== 'resumed' && phase !== 'rolled-back') {
+          throw new CoreClientError('maintenance-frozen', '数据目录正在维护，恢复接单后可重新上传')
+        }
+        mkdirSync(directory, { recursive: true })
+        renameSync(temporary, join(directory, stagingId))
+        for (const file of expired) {
+          try { rmSync(file, { force: true }) } catch { /* 暂存清理失败不影响上传 */ }
+        }
+      })
+    } finally {
+      await unlink(temporary).catch(() => undefined)
+    }
     return { ok: true, stagingId, name, kind, size: data.length }
   }
 
@@ -426,19 +449,26 @@ export class PluginRuntime {
     return client.read(kind, input)
   }
 
+  async withNativeEffect<T>(effect: () => Promise<T>): Promise<T> {
+    const client = await this.#readyClient()
+    return client.withNativeEffect(effect)
+  }
+
   /** 清掉超过 24 小时仍没人受理的上传暂存。 */
-  async #pruneStaging(directory: string): Promise<void> {
+  async #expiredStaging(directory: string): Promise<string[]> {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    const expired: string[] = []
     try {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (!entry.isFile()) continue
         const path = join(directory, entry.name)
         const info = await stat(path).catch(() => null)
-        if (info !== null && info.mtimeMs < cutoff) await unlink(path).catch(() => undefined)
+        if (info !== null && info.mtimeMs < cutoff) expired.push(path)
       }
     } catch {
       // 清理只是卫生工作，失败不影响这次上传。
     }
+    return expired
   }
 
   /** 用户显式重试：清除共享启动失败预算，重新准备运行版本并连接/启动 Core。 */
@@ -464,6 +494,16 @@ export class PluginRuntime {
    * 都由 Core 按持久维护阶段完成；这里只负责发起、等待重连并把阶段回读给面板。
    */
   async switchVersion(targetVersion: string): Promise<StatusPayload> {
+    if (this.#switching) throw new CoreClientError('maintenance-busy', '本端已有一个维护切换正在进行')
+    this.#switching = true
+    try {
+      return await this.#switchVersion(targetVersion)
+    } finally {
+      this.#switching = false
+    }
+  }
+
+  async #switchVersion(targetVersion: string): Promise<StatusPayload> {
     this.#assertActive()
     const preparation = await this.prepare()
     this.#assertActive()
@@ -505,6 +545,16 @@ export class PluginRuntime {
     const problems: string[] = []
     for (const entry of clients) {
       const label = typeof entry.label === 'string' && entry.label !== '' ? entry.label : '未知宿主'
+      if (target.capabilities.includes('runtime-credential')) {
+        const supportsRuntimeCredential = Array.isArray(entry.adapterCapabilities)
+          ? entry.adapterCapabilities.includes('runtime-credential')
+          // Pre-credential Core versions report the Adapter version but not its features.
+          : entry.version === this.#options.version
+        if (!supportsRuntimeCredential) {
+          problems.push(`${label} 需要更新插件才能读取目标 Core 的用户运行凭据`)
+          continue
+        }
+      }
       const protocols = Array.isArray(entry.protocols)
         ? entry.protocols.filter((item): item is number => typeof item === 'number')
         : []
@@ -537,6 +587,7 @@ export class PluginRuntime {
     try {
       frozen = await client.maintenance('freeze', { target: targetRef, reason: 'user' })
     } catch (error) {
+      if (['maintenance-busy', 'maintenance-incompatible', 'run-version-unavailable'].includes(errorCode(error))) throw error
       // 冻结帧超时或断线时不能让 Core 留在无人负责的冻结态：重连后补一次 abort，
       // 必要时等旧进程退出并重启原版本。真实原因仍按冻结失败返回给用户。
       await this.#cancelMaintenance(client)
@@ -588,7 +639,16 @@ export class PluginRuntime {
       )
     }
     const handoverPid = client.runtime.pid
-    await client.maintenance('handover')
+    try {
+      await client.maintenance('handover')
+    } catch (error) {
+      const state = readRuntimeRecord(dataDir).maintenance
+      if (state?.target?.version !== targetVersion ||
+          !['handover', 'migrating', 'self-checking', 'resumed'].includes(state.phase)) {
+        await this.#cancelMaintenance(client)
+        throw error
+      }
+    }
 
     // 交班后旧实例退出；候选取得同一把锁迁移、自检并写下恢复接单边界。
     // 先断开本端并等旧进程真正退出，避免重连窗口里又接回仍会收尾的旧实例。
@@ -883,24 +943,27 @@ export class PluginRuntime {
     if (dataDir === null || python === null) {
       throw new CoreClientError('not-ready', '缺少数据目录或可用的 Python 解释器')
     }
-    const record = readRuntimeRecord(dataDir)
-    const plan = launchPlanFor(record, {
+    const fallback = {
       version: this.#options.version,
       pluginRoot: this.#options.pluginRoot,
       python,
       marketAuto: this.#marketAuto(),
-    })
+    }
+    let plan = launchPlanFor(readRuntimeRecord(dataDir), fallback)
     if (recover && plan.recovery !== undefined) {
       // 目标目录/解释器在启动 Python 前就不可用：先把维护阶段推进为失败，候选没有
       // 机会自己登记 failed；随后按原版本启动，让 Core 走备份回退/恢复接单路径。
       try {
         updateRuntimeRecord(dataDir, (recordValue) => {
+          plan = launchPlanFor(recordValue, fallback)
+          const failure = plan.recovery
+          if (failure === undefined) return
           const state: MaintenanceState = { ...(recordValue.maintenance ?? { phase: 'failed' }) }
           state.phase = 'failed'
           state.failure = {
-            stage: plan.recovery?.stage ?? 'handover',
-            code: plan.recovery?.code ?? 'run-version-unavailable',
-            message: plan.recovery?.message ?? '目标运行版本在启动前不可用',
+            stage: failure.stage,
+            code: failure.code,
+            message: failure.message,
             at: this.#now(),
           }
           state.updatedAt = this.#now()
@@ -909,10 +972,10 @@ export class PluginRuntime {
       } catch (error) {
         throw new CoreClientError(
           'maintenance-failed',
-          `目标版本 ${plan.recovery.fromVersion} 无法启动，且无法登记维护失败：${messageOf(error)}`,
+          `无法登记运行版本维护失败：${messageOf(error)}`,
         )
       }
-      this.#log(
+      if (plan.recovery !== undefined) this.#log(
         `目标版本 ${plan.recovery.fromVersion} 启动前不可用（${plan.recovery.code}）：` +
           `已登记维护失败，改按 ${plan.version} 回退`,
       )

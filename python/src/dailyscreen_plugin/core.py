@@ -220,6 +220,7 @@ class Core:
         monitoring_auto: bool = True,
         start_background: bool = True,
         defer_business_start: bool = False,
+        on_migrated: Callable[[], None] | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -231,6 +232,8 @@ class Core:
         self._business_started = False
         self.storage = Storage(data_dir / DB_FILENAME)
         self.schema_version = self.storage.migrate()
+        if on_migrated is not None:
+            on_migrated()
         # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
         self.catalog = catalog if catalog is not None else SecurityCatalog.load()
         self.started_at = utc_stamp(self._clock())
@@ -375,6 +378,13 @@ class Core:
         """最近一次冻结的后台线程停止结果；重复冻结幂等回包使用。"""
         return dict(self._freeze_stopped)
 
+    def begin_maintenance_freeze(self) -> None:
+        self._frozen = True
+
+    def configure_directory_market_auto(self, enabled: bool) -> None:
+        self._market_fetch_on_import = enabled
+        self.market.configure_auto(enabled, frozen=self._frozen)
+
     def freeze_for_maintenance(self) -> dict[str, Any]:
         """冻结业务写入、定时任务与后台写入线程，供切换前取一致备份。
 
@@ -382,7 +392,7 @@ class Core:
         因此这里可以直接停掉行情、监控与协作结算线程并等它们退出；仍在队列里的
         已受理请求由服务层等待结算，不再产生新的后台写入。
         """
-        self._frozen = True
+        self.begin_maintenance_freeze()
         self.monitoring.pause_auto()
         self.market.pause_auto()
         try:
@@ -425,7 +435,6 @@ class Core:
         stopped = getattr(self, "_freeze_stopped", None)
         if not isinstance(stopped, dict) or not all(bool(value) for value in stopped.values()):
             return False
-        self._frozen = False
         monitoring_resumed = self.monitoring.resume()
         market_resumed = self.market.resume()
         if not (monitoring_resumed and market_resumed):
@@ -448,6 +457,7 @@ class Core:
             daemon=True,
         )
         self._collab_maintenance.start()
+        self._frozen = False
         return True
 
     def _collab_maintenance_loop(self) -> None:

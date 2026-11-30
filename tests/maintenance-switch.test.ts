@@ -267,11 +267,12 @@ test('两端目录配置主张不一致时拒绝启动，确认采用值后继�
     marketAuto: false,
     profileDir: '/profiles/desktop',
   })
-  await a.prepare()
-  await b.prepare()
+  await b.startForAutoUpdate()
+  await a.startForAutoUpdate()
   const status = await a.status()
   assert.equal(status.runtime.shared.decisionRequired, true)
   assert.deepEqual([...status.runtime.shared.values].sort(), [false, true])
+  assert.equal(recordCore(dataDir), null)
   await assert.rejects(() => a.read('system.status'), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'config-unconfirmed')
     return true
@@ -284,4 +285,26 @@ test('两端目录配置主张不一致时拒绝启动，确认采用值后继�
   const started = await a.read('system.status')
   assert.equal(started.ready, true)
   recordCore(dataDir)
+})
+
+test('在线 Core 暂停冲突日程，并应用目录明确采用值', async () => {
+  const dataDir = makeTempDir()
+  const a = runtimeFor({
+    dataDir, pluginRoot: makePackage(), version: 'online-config-a', marketAuto: true, profileDir: '/profiles/web',
+  })
+  const b = runtimeFor({
+    dataDir, pluginRoot: makePackage(), version: 'online-config-b', marketAuto: false, profileDir: '/profiles/desktop',
+  })
+  const enabled = async (): Promise<unknown> => {
+    const reply = await a.read('market.status')
+    return (reply.auto as { enabled?: boolean } | undefined)?.enabled
+  }
+  assert.equal(await enabled(), true)
+  const originalPid = recordCore(dataDir)
+  await b.startForAutoUpdate()
+  assert.equal((await b.status()).runtime.shared.decisionRequired, true)
+  assert.equal(await waitForAsync(async () => (await enabled()) === false, 5_000), true)
+  await b.adoptDirectoryConfig(true)
+  assert.equal(await waitForAsync(async () => (await enabled()) === true, 5_000), true)
+  assert.equal(recordCore(dataDir), originalPid)
 })

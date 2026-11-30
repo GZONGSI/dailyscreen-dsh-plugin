@@ -1653,13 +1653,15 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         assert((await waitForText('核对观察结果', 30_000)) === true, `${label}：工作台保留待核对动作`)
         const requestId = await evaluate('window.__dailyscreenDroppedRequestId')
         assert(typeof requestId === 'string' && requestId !== '', `${label}：记录首次提交的请求身份`)
-        const beforeRefresh = await evaluate(`(() => {
+        const refreshed = await poll(() => evaluate(`(() => {
           const card = document.querySelector('section[aria-label="当前候选"]')
-          if (card === null) return false
+          const button = document.querySelector('.dailyscreen-workbench button[aria-label="刷新工作台事实"]')
+          if (card === null || button === null || button.disabled || !button.offsetWidth) return false
           card.dataset.beforeObservationRefresh = 'true'
+          button.click()
           return true
-        })()`)
-        assert(beforeRefresh === true && (await clickExact('刷新')) === 'clicked' &&
+        })()`), 15_000)
+        assert(refreshed === true &&
           (await poll(() => evaluate(`(() => {
             const card = document.querySelector('section[aria-label="当前候选"]')
             return card !== null && !card.hasAttribute('data-before-observation-refresh')
@@ -1690,8 +1692,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           })()`)
           assert(clicked === true && (await waitForText(message, 30_000)) === true, `${label}：唯一核对入口显示原回执的完成提示`)
           assert((await poll(() => evaluate(`(() => {
-            const refresh = [...document.querySelectorAll('button')].find((button) => button.offsetWidth && button.textContent.trim() === '刷新')
-            return refresh !== undefined && !refresh.disabled && !document.body.innerText.includes('核对观察结果')
+            const refresh = document.querySelector('.dailyscreen-workbench button[aria-label="刷新工作台事实"]')
+            return refresh !== null && !!refresh.offsetWidth && !refresh.disabled && !document.body.innerText.includes('核对观察结果')
           })()`), 15_000)) === true, `${label}：一次核对完成后工作台解锁`)
           const trace = await evaluate('window.__dailyscreenObservationRecovery')
           assert(trace?.receipts?.length === 1 && trace.receipts[0] === requestId &&
@@ -1757,8 +1759,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             continue
           }
           if (state === 'no-preview') {
-            const shown = await poll(() => evaluate(`document.querySelector('section[aria-label="观察详情"]') !== null`), 3_000)
-            return shown === true ? 'clicked' : 'no-preview'
+            const shown = await poll(() => evaluate(`
+              document.querySelector('section[aria-label="观察详情"], section[aria-label="临时查看观察对象"]') !== null
+            `), 3_000)
+            if (shown === true) continue
+            if (attempt < 3 && await observationRow() === 'clicked') continue
+            return 'no-preview'
           }
           await new Promise((resolve) => setTimeout(resolve, 300))
         }
@@ -1989,6 +1995,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：临时查看没有改变 Core 保存的观察位置`)
       const located = await locateObservation()
       assert(located === 'clicked', `${label}：显式定位观察对象后显示观察详情（${located}）`)
+      if (located !== 'clicked') throw new Error('观察详情未就绪，后续笔记核对缺少入口')
       assert((await clickObs('新增笔记')) === 'clicked', `${label}：观察详情可以快捷新增笔记`)
       assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"新增笔记\\\"]') !== null"), 30_000)) === true,
         `${label}：新增笔记对话框打开`)

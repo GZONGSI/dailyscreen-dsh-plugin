@@ -175,6 +175,7 @@ export interface CollaborationCore {
   read(kind: string, input?: JsonObject): Promise<JsonObject>
   execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult & { pendingAck?: true }>
   receipt(requestId: string): Promise<{ receipt: Receipt; result: JsonObject }>
+  withNativeEffect?<T>(effect: () => Promise<T>): Promise<T>
 }
 
 /** 宿主 SessionHeader 的结构切片。 */
@@ -662,6 +663,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       log: (line) => this.#log(line),
       retryDelayMs: options.hold?.retryDelayMs,
       idleTimeoutMs: options.hold?.idleTimeoutMs,
+      guardStart: this.#core.withNativeEffect,
     })
     const skills = ['dailyscreen-collaboration', 'dailyscreen-method-range-review']
     for (const name of skills) {
@@ -1827,13 +1829,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const writer = this.#outcomeWriterOverride ?? createOutcomeFileWriter(this.#outcomeEnvironment())
     const session = exec.agent?.session
     const cwd = session?.header?.cwd
+    const write = () => writer({
+      ...request,
+      ...(session === undefined ? {} : { session }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+    })
     try {
-      return await writer({
-        ...request,
-        ...(session === undefined ? {} : { session }),
-        ...(cwd === undefined ? {} : { cwd }),
-        ...(exec.signal === undefined ? {} : { signal: exec.signal }),
-      })
+      return await (this.#core.withNativeEffect?.(write) ?? write())
     } catch (error) {
       if (error instanceof OutcomeFileFailure) {
         throw new CollaborationToolFailure(error.code, error.message, error.nextStep, undefined, error.retryable)
@@ -2141,7 +2144,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
           const target = targets[index] ?? (payload.step === 1 && index === messages.length - 1 ? 'next-turn' : 'next-step')
           agent.inbox?.prepend?.(target, message)
         }
-        void this.#attachNative(agent.id).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+        void this.#restoreNativeHold(agent.id).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
       } catch (error) {
         this.#recordBlocked(agent.id, messageIds, `会话已挂起，已领取输入无法自动放回：${messageOf(error)}`)
       }
@@ -2417,6 +2420,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
       }
     }
     return this.#hold.attach(held)
+  }
+
+  #restoreNativeHold(sessionId: string): Promise<NativeHoldOutcome> {
+    const attach = () => this.#attachNative(sessionId)
+    return this.#core.withNativeEffect?.(attach) ?? attach()
   }
 
   async #resumeNative(sessionId: string): Promise<NativeHoldOutcome> {
@@ -3288,7 +3296,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         this.#hold.markHeld(sessionId)
         const held = this.#heldAgent(agent)
         if (held?.status === 'idle') this.#hold.onStatus(held, 'idle')
-        else void this.#attachNative(sessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
+        else void this.#restoreNativeHold(sessionId).catch((error: unknown) => this.#log(`原生挂起异常：${messageOf(error)}`))
       } else {
         this.#hold.release(sessionId)
       }
@@ -3358,20 +3366,27 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (previous?.intentId === intentId) return previous.task
     const task = (async (): Promise<NativeHoldOutcome> => {
       await previous?.task.catch(() => undefined)
-      if (this.#disposed) return { held: false, applied: false, reason: '插件已停用' }
-      if (session.nativeHold?.intentId != null) {
-        const raw = await this.#core.read('collaboration.session', { sessionId })
-        const current = asRecord(raw.session) as unknown as CollaborationSession | null
-        if (current === null || !this.#owns(current) || current.nativeHold?.intentId !== intentId ||
-          current.nativeHold.state !== (action === 'hold' ? 'pending' : 'release-pending')) {
-          return { held: this.#hold.isHeld(sessionId), applied: false, reason: '原生挂起意图已更新' }
+      const apply = async (): Promise<NativeHoldOutcome> => {
+        if (this.#disposed) return { held: false, applied: false, reason: '插件已停用' }
+        if (session.nativeHold?.intentId != null) {
+          const raw = await this.#core.read('collaboration.session', { sessionId })
+          const current = asRecord(raw.session) as unknown as CollaborationSession | null
+          if (current === null || !this.#owns(current) || current.nativeHold?.intentId !== intentId ||
+            current.nativeHold.state !== (action === 'hold' ? 'pending' : 'release-pending')) {
+            return { held: this.#hold.isHeld(sessionId), applied: false, reason: '原生挂起意图已更新' }
+          }
         }
+        if (action === 'hold') this.#hold.markHeld(sessionId)
+        const native = action === 'hold' ? await this.#attachNative(sessionId) : await this.#resumeNative(sessionId)
+        const applied = native.applied ?? (action === 'hold' ? native.held : !native.held && native.reason === undefined)
+        await this.#settleNativeIntent(session, applied, native.reason)
+        return native
       }
-      if (action === 'hold') this.#hold.markHeld(sessionId)
-      const native = action === 'hold' ? await this.#attachNative(sessionId) : await this.#resumeNative(sessionId)
-      const applied = native.applied ?? (action === 'hold' ? native.held : !native.held && native.reason === undefined)
-      await this.#settleNativeIntent(session, applied, native.reason)
-      return native
+      try {
+        return await (this.#core.withNativeEffect?.(apply) ?? apply())
+      } catch (error) {
+        return { held: this.#hold.isHeld(sessionId), applied: false, reason: messageOf(error) }
+      }
     })().finally(() => {
       if (this.#nativeIntents.get(sessionId)?.task === task) this.#nativeIntents.delete(sessionId)
     })

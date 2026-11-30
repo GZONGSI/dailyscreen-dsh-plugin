@@ -19,7 +19,7 @@ import signal
 import sqlite3
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import endpoint, maintenance, protocol, runtime_record
@@ -279,6 +279,8 @@ def _resolve_startup(
     # 目录级配置只在“已确认”后强制：两端不一致时宿主会先要求用户确认采用值，
     # 这里兜底拒绝按本端配置绕过，保证不同启动顺序不会改变自动补取日程。
     adopted_market_auto = runtime_record.shared_market_auto(record)
+    if runtime_record.market_auto_conflict(record):
+        return fail(protocol.ERR_CONFIG_MISMATCH, "两端行情自动补取设置不一致，请先确认目录采用值")
     if adopted_market_auto is not None:
         requested_market_auto = _env_flag(ENV_MARKET_AUTO, default=False)
         if requested_market_auto != adopted_market_auto:
@@ -298,29 +300,57 @@ def _resolve_startup(
                 f"维护切换目标是 {target_version!r}，本进程是 {run_version!r}；宿主应按运行记录启动目标版本",
             )
         backup_dir = (state or {}).get("backupDir")
+        backup = (state or {}).get("backup")
         reason = (state or {}).get("reason")
+        verified = False
+        recovered_digest = None
         if isinstance(backup_dir, str) and backup_dir:
             if maintenance.read_manifest(backup_dir) is None:
                 return fail(protocol.ERR_MAINTENANCE_FAILED, f"备份目录不可读：{backup_dir}", stage="migrate")
+            if isinstance(backup, dict) and reason in ("switch", "user"):
+                post_migration = (state or {}).get("migratedDigest")
+                if not isinstance(post_migration, str):
+                    post_migration = None
+                verified, why = maintenance.verify_no_new_writes(
+                    backup, db_path, migrated_digest=post_migration
+                )
+                if (
+                    not verified and phase == "migrating" and post_migration is None
+                    and db_schema == SCHEMA_VERSION and db_schema != backup.get("schemaVersion")
+                    and isinstance(backup.get("dbSha256"), str)
+                ):
+                    recovered_digest = maintenance.verify_interrupted_migration(
+                        db_path, Path(backup_dir), backup["dbSha256"]
+                    )
+                    verified = recovered_digest is not None
+                if not verified:
+                    return fail(
+                        protocol.ERR_MAINTENANCE_FAILED,
+                        f"候选迁移前核对失败：{why}；备份在 {backup_dir}",
+                        stage="migrate",
+                    )
         elif reason == "first-start":
             # 首次迁移时还没有业务库，没有旧数据需要回退；中断发生在建库之前时
             # 不能要求一份从未存在过的备份。继续迁移，建库后仍走自检与 resumed。
             backup_dir = None
         else:
             return fail(protocol.ERR_MAINTENANCE_FAILED, "切换记录缺少备份位置，不能继续迁移", stage="migrate")
-        if phase != "migrating":
+        if phase != "migrating" or recovered_digest is not None:
             def mark(record_value: dict) -> None:
                 value = dict(runtime_record.maintenance_of(record_value) or {})
                 value.update({"phase": "migrating", "updatedAt": endpoint.utc_stamp()})
+                if recovered_digest is not None:
+                    value["migratedDigest"] = recovered_digest
                 record_value["maintenance"] = value
 
             runtime_record.update_record(data_dir, mark)
         return {
             "maintenance_mode": True,
-            "reason": "switch",
+            "reason": reason if reason in ("legacy", "first-start") else "switch",
             "versionDir": str(version_dir),
             "backupDir": backup_dir,
             "target": target,
+            "willMigrate": verified and db_schema != SCHEMA_VERSION,
         }
 
     if phase == "failed":
@@ -350,7 +380,10 @@ def _resolve_startup(
         # 修正数据后按原版本重试，不能用同一份坏数据覆盖用户已经做的修复。
         switch_failure = (state or {}).get("reason") in ("switch", "user")
         if not restored and switch_failure and isinstance(backup_dir, str) and backup_dir and backup:
-            ok, why = maintenance.verify_no_new_writes(backup, db_path)
+            migrated_digest = (state or {}).get("migratedDigest")
+            if not isinstance(migrated_digest, str) or (state or {}).get("resumeBoundary"):
+                migrated_digest = None
+            ok, why = maintenance.verify_no_new_writes(backup, db_path, migrated_digest=migrated_digest)
             if not ok:
                 return fail(
                     protocol.ERR_MAINTENANCE_FAILED,
@@ -362,15 +395,37 @@ def _resolve_startup(
                 restored = True
             except maintenance.MaintenanceError as error:
                 return fail(error.code, f"恢复切换备份失败：{error}", stage="rollback")
-        return {
-            "maintenance_mode": False,
-            "reason": "rollback",
-            "versionDir": str(version_dir),
-            "backupDir": backup_dir,
-            # 回退阶段要等原版本成功打开库之后才落盘，避免“没有真正恢复”被记成已回退。
-            "rollbackReason": "切换失败后按原版本恢复",
-            "restoredBackup": restored,
-        }
+        legacy_retry = source_version in LEGACY_SOURCE_VERSIONS and current_version is None
+        if legacy_retry and (backup_dir or (state or {}).get("reason") == "first-start"):
+            retry_reason = "legacy" if backup_dir else "first-start"
+
+            def resume_legacy(record_value: dict) -> None:
+                value = dict(runtime_record.maintenance_of(record_value) or {})
+                value.update({
+                    "phase": "migrating",
+                    "reason": retry_reason,
+                    "target": {"version": run_version, "dir": str(version_dir), "schemaVersion": SCHEMA_VERSION},
+                    "updatedAt": endpoint.utc_stamp(),
+                })
+                record_value["maintenance"] = value
+
+            runtime_record.update_record(data_dir, resume_legacy)
+            return {
+                "maintenance_mode": True,
+                "reason": retry_reason,
+                "versionDir": str(version_dir),
+                "backupDir": backup_dir,
+            }
+        if not legacy_retry:
+            return {
+                "maintenance_mode": False,
+                "reason": "rollback",
+                "versionDir": str(version_dir),
+                "backupDir": backup_dir,
+                # 回退阶段要等原版本成功打开库之后才落盘。
+                "rollbackReason": "切换失败后按原版本恢复",
+                "restoredBackup": restored,
+            }
 
     if phase in ("frozen", "backed-up"):
         source = dict((state or {}).get("source") or {})
@@ -428,9 +483,10 @@ def _resolve_startup(
             for key in ("at", "dbBytes", "dbSha256", "schemaVersion", "receipts", "originals")
         }
     stamp = endpoint.utc_stamp()
+    reason = "legacy" if db_exists else "first-start"
     state_value = {
         "phase": "migrating",
-        "reason": "legacy" if current_version is not None else "first-start",
+        "reason": reason,
         "source": {"version": current_version or "legacy", "schemaVersion": db_schema},
         "target": {
             "version": run_version,
@@ -451,7 +507,7 @@ def _resolve_startup(
     runtime_record.update_record(data_dir, start)
     return {
         "maintenance_mode": True,
-        "reason": "legacy" if current_version is not None else "first-start",
+        "reason": reason,
         "versionDir": str(version_dir),
         "backupDir": backup_dir,
         "target": state_value["target"],
@@ -613,12 +669,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     server: CoreServer | None = None
     core: Core | None = None
     try:
+        def checkpoint_migration() -> None:
+            digest = maintenance.snapshot_digest(data_dir / DB_FILENAME)
+            if digest is None:
+                raise OSError("已迁移的数据库无法生成一致快照")
+
+            def save(record: dict) -> None:
+                state = dict(runtime_record.maintenance_of(record) or {})
+                state["migratedDigest"] = digest
+                record["maintenance"] = state
+
+            runtime_record.update_record(data_dir, save)
+
         core = _build_core(
             data_dir,
             instance_id=instance_id,
             attempt=attempt,
             started=started,
-            maintenance_mode=maintenance_mode,
+            maintenance_mode=maintenance_mode or isinstance(rollback_reason, str),
+            on_migrated=checkpoint_migration if mode.get("willMigrate") else None,
             failure_stage=(
                 "migrate" if maintenance_mode
                 else ("rollback" if isinstance(rollback_reason, str) else None)
@@ -754,6 +823,7 @@ def _build_core(
     started: float,
     maintenance_mode: bool = False,
     failure_stage: str | None = None,
+    on_migrated: Callable[[], None] | None = None,
 ) -> Core | int:
     """打开业务库并做启动恢复；失败时写失败记录并返回退出码。
 
@@ -785,6 +855,7 @@ def _build_core(
             data_dir,
             start_background=False,
             defer_business_start=maintenance_mode,
+            on_migrated=on_migrated,
             **options,
         )
     except SnapshotError as error:

@@ -17,13 +17,15 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.server import DRAINING, RUNNING, CoreServer, _Connection  # noqa: E402
-from support.tcp_client import CoreConnection, CoreProcess  # noqa: E402
+from dailyscreen_plugin.worker_lock import WorkerLock  # noqa: E402
+from support.tcp_client import CoreConnection, CoreProcess, read_endpoint  # noqa: E402
 
 
 class _FakeStorage:
@@ -102,7 +104,7 @@ class _ServerHarness:
         defaults.update(options)
         self.server = CoreServer(self.core, data_dir, **defaults)
         self.server.prepare()
-        self.record = json.loads((data_dir / protocol.ENDPOINT_FILE).read_text(encoding="utf-8"))
+        self.record = read_endpoint(data_dir)
         self.thread = threading.Thread(target=self.server.serve, daemon=True)
         self.thread.start()
 
@@ -145,6 +147,9 @@ class TcpCoreRealProcessTest(unittest.TestCase):
         self.assertEqual(record["host"], "127.0.0.1")
         self.assertGreater(record["port"], 0)
         self.assertGreaterEqual(len(record["token"]), 32)
+        published = json.loads((self.data_dir / protocol.ENDPOINT_FILE).read_text(encoding="utf-8"))
+        self.assertNotIn("token", published)
+        self.assertIs(published["runtimeCredential"], True)
 
         with closing(process.connect()) as connection:
             ready = connection.ready
@@ -251,6 +256,37 @@ class TcpCoreRealProcessTest(unittest.TestCase):
             with self.assertRaises((EOFError, AssertionError, OSError)):
                 connection.next_frame(timeout=5)
         process.shutdown()
+
+    def test_connection_without_heartbeat_survives_the_heartbeat_idle_limit(self) -> None:
+        process = self.start(
+            DAILYSCREEN_CORE_CAPABILITIES="read,execute,receipt",
+            DAILYSCREEN_CORE_CONNECTION_IDLE_SECONDS="0.2",
+        )
+        with closing(process.connect()) as connection:
+            self.assertNotIn("heartbeat", connection.ready["capabilities"])
+            time.sleep(0.4)
+            self.assertTrue(connection.read("system.status")["ready"])
+        process.shutdown()
+
+    @unittest.skipUnless(os.name == "nt", "Windows 的文件共享语义")
+    def test_guard_owner_retries_publication_when_old_record_is_temporarily_in_use(self) -> None:
+        self.data_dir.mkdir(parents=True)
+        record = self.data_dir / protocol.WORKER_LOCK
+        record.write_text("{}", encoding="utf-8")
+        original_replace = Path.replace
+        attempts = 0
+
+        def busy_once(source, target):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("旧记录正在被读取")
+            return original_replace(source, target)
+
+        with mock.patch.object(Path, "replace", autospec=True, side_effect=busy_once):
+            with closing(WorkerLock(self.data_dir)):
+                self.assertEqual(attempts, 2)
+                self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["pid"], os.getpid())
 
     def test_second_process_reports_lock_loser_and_recovers_after_stale_exit(self) -> None:
         winner = self.start()

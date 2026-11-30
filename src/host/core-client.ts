@@ -348,6 +348,25 @@ export class CoreClient {
     return this.#map(() => connection.maintenance(action, input))
   }
 
+  async withNativeEffect<T>(effect: () => Promise<T>): Promise<T> {
+    const connection = await this.#ensureConnection()
+    if (!connection.supports('native-maintenance-guard')) {
+      if (connection.supports('version-switch')) {
+        const status = await this.#map(() => connection.maintenance('status'))
+        if (status.frozen === true) throw new CoreClientError(CORE_ERRORS.maintenanceBusy, 'Core 正在维护，原生操作仍待执行')
+      }
+      return effect()
+    }
+    const input = { operationId: randomUUID() }
+    try {
+      await this.#map(() => connection.maintenance('native-begin', input))
+      return await effect()
+    } finally {
+      // Release on the issuing socket. Its loss is handled by Core's disconnect grace.
+      await connection.maintenance('native-end', input).catch(() => undefined)
+    }
+  }
+
   /** 当前连接是否支持运行版本切换（缺 `version-switch` 时入口应关闭）。 */
   get versionSwitchSupported(): boolean {
     const connection = this.#connection
@@ -1045,6 +1064,9 @@ export class CoreClient {
     this.#instanceStartedAtMs = Number.isFinite(parsedStarted)
       ? Math.min(parsedStarted, Date.now())
       : Date.now()
+    if (this.#lastKnownRunVersion !== undefined && this.#lastKnownRunVersion !== connection.ready.runVersion) {
+      this.#restartCount = 0
+    }
     this.#lastKnownPid = connection.pid
     this.#lastKnownInstanceId = connection.instanceId
     this.#lastKnownRunVersion = connection.ready.runVersion
@@ -1222,8 +1244,8 @@ export class CoreClient {
         unresponsive = outcome
         break
       }
-      if (outcome.kind === 'none') {
-        // 数据目录已经没有活动锁：原实例确实退出，不必等满宽限期。
+      if (outcome.kind === 'none' && this.#restartCount < this.#options.maxManagedRestarts) {
+        // 可以启动时无需等满；达到上限时仍留出宽限给另一端发布继任实例。
         break
       }
       if (outcome.kind === 'closing') {

@@ -26,14 +26,18 @@ import {
   dshCliEntry,
   hasExited,
   isAlive,
+  logRunArtifacts,
   loginToHost,
   redactTokens,
+  removeRunArtifacts,
   requestJson,
   startSession,
   waitFor,
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { venvPython } from './lib/venv.mjs'
+import { CoreConnection } from '../src/host/core-connection.ts'
+import { readCoreEndpoint, readCoreLogTail } from '../src/host/core-files.ts'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
@@ -480,10 +484,18 @@ async function main() {
     const run = randomUUID().slice(0, 8)
     const sample = path.join(root, 'resources', 'samples', 'csv', 'watchlist-utf8.csv')
     const secondSample = path.join(root, 'resources', 'samples', 'csv', 'pool-gbk-semicolon.csv')
+    const liteSample = path.join(root, 'resources', 'samples', 'csv', 'wencai-api-20260910.csv')
     const staging = await stageFile(hostA, sample, `core02-watchlist-${run}.csv`)
     const stagingSecond = await stageFile(hostA, secondSample, `core02-pool-${run}.csv`)
+    const stagingLite = await stageFile(hostA, liteSample, `core02-wencai-${run}.csv`)
     const importRequest = `core02-import-${run}`
-    const submitted = await runCommand(
+    const existingReceipt = observations.requests[0]
+    require(existingReceipt !== undefined, '已保留上一场景的跨端写入回执')
+    const time = async (perform) => {
+      const start = performance.now()
+      return { value: await perform(), ms: Math.round(performance.now() - start) }
+    }
+    const importInFlight = time(() => runCommand(
       hostA,
       importRequest,
       'import.submit',
@@ -491,18 +503,51 @@ async function main() {
         sources: [
           { kind: 'csv', name: `core02-watchlist-${run}.csv`, stagingId: staging.stagingId },
           { kind: 'csv', name: `core02-pool-${run}.csv`, stagingId: stagingSecond.stagingId },
+          { kind: 'csv', name: `core02-wencai-${run}.csv`, stagingId: stagingLite.stagingId },
         ],
       },
       '跨端导入',
-    )
-    assert(submitted.status === 'committed', `跨批导入已提交（${submitted.status}）`)
+    ))
+    const [submitted, query, receipt] = await Promise.all([
+      importInFlight,
+      time(() => hostB.api('/dailyscreen/api/candidates?limit=10')),
+      time(() => readReceipt(hostB, existingReceipt.requestId, existingReceipt.echo, '导入期间查既有回执')),
+    ])
+    observations.concurrentImport = {
+      sample: path.basename(liteSample),
+      sha256: createHash('sha256').update(readFileSync(liteSample)).digest('hex'),
+      requestId: importRequest,
+      importMs: submitted.ms,
+      queryMs: query.ms,
+      receiptMs: receipt.ms,
+    }
+    assert(submitted.value.status === 'committed', `跨批导入已提交（${submitted.value.status}）`)
+    assert(query.value.status === 200 && query.ms < 30_000 && receipt.ms < 30_000,
+      `Lite 原件导入期间另一端能查事实和回执（查询 ${query.ms}ms / 回执 ${receipt.ms}ms / 导入 ${submitted.ms}ms）`)
+
+    const endpoint = readCoreEndpoint(baseDataDir)
+    require(endpoint !== null && endpoint.instanceId === shared.instanceId, '队列测试限定到本轮共享 Core')
+    const busyConnection = await CoreConnection.open({ endpoint, dataDir: baseDataDir,
+      expectedInstanceId: shared.instanceId, client: { kind: 'test', pid: process.pid, version: meta.version } })
+    try {
+      const burst = Promise.allSettled(Array.from({ length: 128 }, () => busyConnection.read('system.status')))
+      const available = await time(() => readReceipt(hostB, existingReceipt.requestId, existingReceipt.echo, '单连接饱和期间查回执'))
+      const results = await burst
+      const busy = results.filter(item => item.status === 'rejected' && item.reason?.code === 'busy').length
+      const writerClosed = busyConnection.closed && readCoreLogTail(baseDataDir).some(line => line.includes('出站队列已满'))
+      observations.connectionPressure = { sent: results.length, busy, writerClosed, otherHostReceiptMs: available.ms }
+      assert((busy > 0 || writerClosed) && available.ms < 30_000,
+        `单连接压力下${writerClosed ? '出站队列已满，故障连接关闭' : `明确返回 busy（${busy}/${results.length}）`}，另一端查回执 ${available.ms}ms`)
+    } finally {
+      busyConnection.close()
+    }
 
     // 另一端读到同一份跨批批次与候选事实。
     const batchesB = await hostB.api('/dailyscreen/api/import/batches?limit=5')
     const batchRows = Array.isArray(batchesB.body?.batches) ? batchesB.body.batches : []
     assert(
-      batchesB.status === 200 && batchRows.filter((row) => row?.requestId === importRequest).length === 2,
-      `B 端读到 A 端提交的两个导入批次（${batchRows.length} 条）`,
+      batchesB.status === 200 && batchRows.filter((row) => row?.requestId === importRequest).length === 3,
+      `B 端读到 A 端提交的三个导入批次（${batchRows.length} 条）`,
     )
     const candidatesB = await hostB.api('/dailyscreen/api/candidates?limit=50')
     assert(
@@ -954,6 +999,10 @@ async function cleanup() {
       }
     }
   }
+  // 两个数据目录是本轮按时间戳新建的，收尾即删；宿主 Home/Profile 与 venv 跨轮复用，保留。
+  step('收尾：清理本轮数据目录')
+  observations.cleanup = removeRunArtifacts(devRoot, [baseDataDir, otherDataDir])
+  logRunArtifacts(observations.cleanup)
 }
 
 const commands = {

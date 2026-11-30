@@ -80,6 +80,17 @@ export function resolveDshHome(env: NodeJS.ProcessEnv = process.env, home = home
   return path.join(home, '.dsh')
 }
 
+export function resolveDataDir(
+  configured: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): string | null {
+  const explicit = configured?.trim() || env.DAILYSCREEN_DATA_DIR?.trim()
+  if (explicit) return path.resolve(expandHome(explicit, home))
+  const dshHome = resolveDshHome(env, home)
+  return dshHome === null ? null : path.join(dshHome, 'dailyscreen')
+}
+
 /** 仓库内隔离开发 venv 的解释器路径（不存在时会被跳过）。 */
 export function isolatedVenvPython(pluginRoot: string): string {
   return process.platform === 'win32'
@@ -127,12 +138,7 @@ export async function prepare(options: PreparationOptions): Promise<Preparation>
   const cwd = options.cwd ?? options.pluginRoot
   const dshHome = resolveDshHome(env, home)
 
-  const configuredDir = options.dataDir?.trim() || env.DAILYSCREEN_DATA_DIR?.trim() || ''
-  const dataDir = configuredDir
-    ? path.resolve(expandHome(configuredDir, home))
-    : dshHome
-      ? path.join(dshHome, 'dailyscreen')
-      : null
+  const dataDir = resolveDataDir(options.dataDir, env, home)
 
   const moduleEntry = path.join(options.pluginRoot, 'python', 'src', 'dailyscreen_plugin', '__main__.py')
   const hasModule = existsSync(moduleEntry)

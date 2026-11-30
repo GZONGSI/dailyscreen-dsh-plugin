@@ -12,9 +12,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from dailyscreen_plugin import protocol
+from dailyscreen_plugin import endpoint, protocol
 
 PYTHON_SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+def read_endpoint(data_dir: Path) -> dict[str, Any]:
+    value = json.loads((data_dir / protocol.ENDPOINT_FILE).read_text(encoding="utf-8"))
+    if value.get("runtimeCredential") is True:
+        credential = json.loads(endpoint.credential_path(value["dataDir"]).read_text(encoding="utf-8"))
+        if credential.get("instanceId") != value.get("instanceId"):
+            raise ValueError("凭据与端点实例不一致")
+        value["token"] = credential["token"]
+    return value
 
 
 def core_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -54,13 +64,12 @@ class CoreProcess:
         self._stderr: list[str] = []
 
     def endpoint(self) -> dict[str, Any]:
-        path = self.data_dir / protocol.ENDPOINT_FILE
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise AssertionError(f"Core 提前退出（{self.process.returncode}）：{self.stderr()}")
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                return read_endpoint(self.data_dir)
             except (OSError, ValueError):
                 time.sleep(0.05)
         raise AssertionError(f"Core 没有在 {self.timeout}s 内发布连接记录：{self.stderr()}")
@@ -193,6 +202,7 @@ class CoreConnection:
                 "id": "hello",
                 "method": "hello",
                 "protocol": protocol.PROTOCOL_VERSION,
+                "adapterCapabilities": list(protocol.OPTIONAL_CAPABILITIES),
                 "token": record["token"],
                 "dataDir": record["dataDir"],
                 "instanceId": record["instanceId"],

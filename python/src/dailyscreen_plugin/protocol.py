@@ -20,7 +20,7 @@ STARTUP_ERROR_TYPE = "startup-error"
 #: 适配器必需能力：任缺一项，Core 以 `capability-missing` 拒绝握手并给出缺口。
 REQUIRED_CAPABILITIES = ("read", "execute", "receipt")
 #: 可选能力：缺一项只关闭对应入口，连接和其余业务照常。
-OPTIONAL_CAPABILITIES = ("heartbeat", "multi-connection", "version-switch")
+OPTIONAL_CAPABILITIES = ("heartbeat", "multi-connection", "version-switch", "native-maintenance-guard", "runtime-credential")
 CAPABILITIES = REQUIRED_CAPABILITIES + OPTIONAL_CAPABILITIES
 HELLO_METHOD = "hello"
 PING_METHOD = "ping"

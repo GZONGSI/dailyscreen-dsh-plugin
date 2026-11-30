@@ -89,6 +89,8 @@ export interface HoldControllerOptions {
   idleTimeoutMs?: number
   /** 传给 `agent.cancel` 的原因；默认 `{kind:'user'}`。 */
   cancelCause?: unknown
+  /** Delayed retries take their own Core reservation once ready to touch the Agent. */
+  guardStart?: (effect: () => Promise<void>) => Promise<void>
 }
 
 interface HoldState {
@@ -206,7 +208,7 @@ export class HoldController {
     state.agent = agent
     if (status !== 'idle' || state.active || state.starting) return
     this.#clearRetry(state)
-    this.#start(agent, state)
+    this.#restart(agent, state)
   }
 
   /** agent 离开：结算占位，但保留持久意图（重启后由 Core 状态重新恢复）。 */
@@ -340,11 +342,23 @@ export class HoldController {
         .catch(() => undefined)
         .then(() => {
           state.starting = false
-          this.#start(agent, state)
+          this.#restart(agent, state)
         })
     }, this.#options.retryDelayMs ?? 250)
     timer.unref?.()
     state.retryTimer = timer
+  }
+
+  #restart(agent: HeldAgent, state: HoldState): void {
+    const guard = this.#options.guardStart
+    if (guard === undefined) {
+      this.#start(agent, state)
+      return
+    }
+    state.starting = true
+    void guard(async () => { this.#start(agent, state) }).catch((error: unknown) => {
+      this.#log(`原生挂起待重新执行（session=${agent.id}）：${messageOf(error)}`)
+    }).finally(() => { state.starting = false })
   }
 
   #clearRetry(state: HoldState): void {

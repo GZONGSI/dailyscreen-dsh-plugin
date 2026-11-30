@@ -63,7 +63,7 @@ test('只缺可选能力时连接与业务照常，对应入口标记为关闭',
     assert.equal(runtime.phase, 'ready')
     assert.deepEqual(
       [...(runtime.disabledCapabilities ?? [])].sort(),
-      ['heartbeat', 'multi-connection', 'version-switch'],
+      ['heartbeat', 'multi-connection', 'native-maintenance-guard', 'runtime-credential', 'version-switch'],
     )
     assert.equal(client.versionSwitchSupported, false)
     const result = await client.execute({

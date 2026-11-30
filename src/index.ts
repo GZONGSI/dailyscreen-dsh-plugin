@@ -90,6 +90,7 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
       core: {
         read: (kind, input) => runtime.read(kind, input),
         execute: (input) => runtime.command(input),
+        withNativeEffect: (effect) => runtime.withNativeEffect(effect),
         receipt: async (requestId) => {
           const found = await runtime.receipt(requestId)
           return { receipt: found.receipt, result: found.result }

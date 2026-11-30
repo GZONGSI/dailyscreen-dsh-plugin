@@ -38,7 +38,7 @@ export const REQUIRED_CAPABILITIES = ['read', 'execute', 'receipt'] as const
  * - `multi-connection`：Core 同时服务多个宿主；缺失时只提示不能双端共用。
  * - `version-switch`：运行版本目录与维护切换；缺失时关闭切换入口。
  */
-export const OPTIONAL_CAPABILITIES = ['heartbeat', 'multi-connection', 'version-switch'] as const
+export const OPTIONAL_CAPABILITIES = ['heartbeat', 'multi-connection', 'version-switch', 'native-maintenance-guard', 'runtime-credential'] as const
 
 /** Core 可声明的全部能力（必需 + 可选）。 */
 export const CORE_CAPABILITIES = [...REQUIRED_CAPABILITIES, ...OPTIONAL_CAPABILITIES] as const
@@ -179,6 +179,7 @@ export interface HelloRequestFrame {
   protocols?: number[]
   /** 本端必需能力；Core 必须全部满足，否则回 `capability-missing`。 */
   requiredCapabilities?: string[]
+  adapterCapabilities?: string[]
   /** 数据目录连接记录里发布的凭据；只用于宿主与 Core 的本机通信。 */
   token: string
   /** 调用方认为的实际数据目录（规范路径）；Core 再核对一次。 */

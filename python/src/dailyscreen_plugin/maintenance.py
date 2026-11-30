@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import protocol, runtime_record
-from .storage import DB_FILENAME
+from .storage import DB_FILENAME, Storage
 
 #: 随业务库一起保留的原件目录（行情缓存是可重建的派生数据，不进备份）。
 ORIGINAL_DIRS = ("imports", "staging")
@@ -57,7 +57,9 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def record_failure(data_dir: Path, stage: str, code: str, message: str) -> None:
+def record_failure(
+    data_dir: Path, stage: str, code: str, message: str, *, keep_phase: bool = False
+) -> None:
     """把迁移、自检或回退失败写进维护记录；阶段、备份位置和原因留给面板。
 
     记录写不进去时只丢这条诊断：原始失败仍由 `core-startup.json` 与 stderr 报告。
@@ -67,10 +69,11 @@ def record_failure(data_dir: Path, stage: str, code: str, message: str) -> None:
     def mutate(record: dict[str, Any]) -> None:
         state = dict(runtime_record.maintenance_of(record) or {})
         state.update({
-            "phase": "failed",
             "updatedAt": stamp,
             "failure": {"stage": stage, "code": code, "message": message, "at": stamp},
         })
+        if not keep_phase:
+            state["phase"] = "failed"
         record["maintenance"] = state
 
     try:
@@ -126,9 +129,12 @@ def schema_version(db_path: Path) -> int | None:
         return None
 
 
-def copy_originals(data_dir: Path, backup_dir: Path) -> dict[str, Any]:
-    """把导入原件从数据目录复制到备份目录；返回逐目录的文件数与字节数。"""
+def copy_originals(
+    data_dir: Path, backup_dir: Path
+) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+    """复制原件和受理前暂存，记录文件数、字节数及已复制内容的摘要。"""
     report: dict[str, Any] = {}
+    digests: dict[str, dict[str, str]] = {}
     for name in ORIGINAL_DIRS:
         source = Path(data_dir) / name
         if not source.is_dir():
@@ -137,6 +143,7 @@ def copy_originals(data_dir: Path, backup_dir: Path) -> dict[str, Any]:
         target.mkdir(parents=True, exist_ok=True)
         files = 0
         total = 0
+        digests[name] = {}
         for entry in sorted(source.iterdir()):
             if not entry.is_file():
                 continue
@@ -144,8 +151,9 @@ def copy_originals(data_dir: Path, backup_dir: Path) -> dict[str, Any]:
             shutil.copy2(entry, destination)
             files += 1
             total += destination.stat().st_size
+            digests[name][entry.name] = _sha256(destination)
         report[name] = {"files": files, "bytes": total}
-    return report
+    return report, digests
 
 
 def create_backup(data_dir: Path, db_path: Path, *, label: str = "switch") -> dict[str, Any]:
@@ -175,7 +183,11 @@ def create_backup(data_dir: Path, db_path: Path, *, label: str = "switch") -> di
             f"无法复制数据库到备份目录：{error}",
         ) from error
 
-    originals = copy_originals(data_dir, backup_dir)
+    try:
+        originals, original_digests = copy_originals(data_dir, backup_dir)
+        _verify_import_archives(copied_db, original_digests.get("imports", {}))
+    except (OSError, sqlite3.Error) as error:
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, f"无法验证备份中的导入原件：{error}") from error
     manifest = {
         "at": _utc_now(),
         "label": label,
@@ -186,6 +198,7 @@ def create_backup(data_dir: Path, db_path: Path, *, label: str = "switch") -> di
         "schemaVersion": schema_version(copied_db),
         "receipts": receipt_count(copied_db),
         "originals": originals,
+        "originalDigests": original_digests,
     }
     (backup_dir / MANIFEST_FILE).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -235,7 +248,32 @@ def snapshot_digest(db_path: Path) -> str | None:
             pass
 
 
-def verify_no_new_writes(backup: dict[str, Any], db_path: Path) -> tuple[bool, str]:
+def verify_interrupted_migration(
+    db_path: Path, backup_dir: Path, backup_digest: str
+) -> str | None:
+    """Rebuild the expected frozen snapshot when migration committed before its checkpoint."""
+    source = backup_dir / DB_FILENAME
+    try:
+        if _sha256(source) != backup_digest:
+            return None
+        with tempfile.TemporaryDirectory(prefix="dailyscreen-migration-", dir=db_path.parent) as root:
+            replay = Path(root) / DB_FILENAME
+            shutil.copy2(source, replay)
+            storage = Storage(replay)
+            try:
+                storage.migrate()
+            finally:
+                storage.close()
+            expected = snapshot_digest(replay)
+            actual = snapshot_digest(db_path)
+            return actual if actual is not None and actual == expected else None
+    except (OSError, RuntimeError, sqlite3.Error):
+        return None
+
+
+def verify_no_new_writes(
+    backup: dict[str, Any], db_path: Path, *, migrated_digest: str | None = None
+) -> tuple[bool, str]:
     """备份之后是否出现新的数据库写入。
 
     以备份清单里的数据库摘要为准：重新取一份当前库快照，内容逐字节一致才允许
@@ -248,7 +286,7 @@ def verify_no_new_writes(backup: dict[str, Any], db_path: Path) -> tuple[bool, s
     current = snapshot_digest(Path(db_path))
     if current is None:
         return False, "当前业务库无法读取或不存在，无法证明没有新增写入，不能自动覆盖"
-    if current != expected:
+    if current != expected and current != migrated_digest:
         expected_receipts = backup.get("receipts")
         current_receipts = receipt_count(Path(db_path))
         detail = (
@@ -257,7 +295,7 @@ def verify_no_new_writes(backup: dict[str, Any], db_path: Path) -> tuple[bool, s
             else "回执数不可读"
         )
         return False, f"备份之后数据库内容已变化（{detail}），不能自动覆盖当前数据"
-    return True, "备份之后数据库内容与备份一致"
+    return True, "当前库与已确认的冻结快照一致"
 
 
 def _restore_state(data_dir: Path) -> dict[str, Any] | None:
@@ -278,6 +316,7 @@ def _set_restore_state(data_dir: Path, restore: dict[str, Any] | None) -> None:
         if restore is None:
             state.pop(RESTORE_FIELD, None)
         else:
+            state.setdefault("phase", "failed")
             state[RESTORE_FIELD] = restore
         state["updatedAt"] = _utc_now()
         record["maintenance"] = state
@@ -301,28 +340,68 @@ def _remove_files(paths: dict[str, str] | None) -> None:
             pass
 
 
-def _copy_originals(data_dir: Path, backup_dir: Path) -> None:
+def _verify_import_archives(db: Path, digests: dict[str, str]) -> None:
+    connection = sqlite3.connect(_readonly_uri(db), uri=True)
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(import_sources)")}
+        if {"archive_name", "content_digest"}.issubset(columns):
+            for name, expected in connection.execute("SELECT archive_name, content_digest FROM import_sources"):
+                if digests.get(name) != expected:
+                    raise OSError(f"数据库引用的原件 {name} 缺失或摘要不符")
+    finally:
+        connection.close()
+
+
+def _verified_originals(backup_dir: Path, manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    stats = manifest.get("originals")
+    if not isinstance(stats, dict):
+        raise OSError("备份缺少原件清单")
+    digests: dict[str, dict[str, str]] = {}
     for name in ORIGINAL_DIRS:
         source = Path(backup_dir) / name
-        if not source.is_dir():
+        if name not in stats:
+            if source.exists():
+                raise OSError(f"备份原件目录 {name} 未登记在清单中")
             continue
+        expected = stats[name]
+        entries = [entry for entry in source.iterdir() if entry.is_file()]
+        if not isinstance(expected, dict) or (
+            len(entries) != expected.get("files")
+            or sum(entry.stat().st_size for entry in entries) != expected.get("bytes")
+        ):
+            raise OSError(f"备份原件目录 {name} 的文件数或大小与清单不符")
+        digests[name] = {entry.name: _sha256(entry) for entry in entries}
+    # Older backups already carry totals. New backups also verify each file's content.
+    if "originalDigests" in manifest and manifest["originalDigests"] != digests:
+        raise OSError("备份原件的文件名或摘要与清单不符")
+    _verify_import_archives(backup_dir / DB_FILENAME, digests.get("imports", {}))
+    return digests
+
+
+def _copy_originals(
+    data_dir: Path, backup_dir: Path, digests: dict[str, dict[str, str]]
+) -> None:
+    for name, entries in digests.items():
+        source = backup_dir / name
         target = Path(data_dir) / name
         target.mkdir(parents=True, exist_ok=True)
-        for entry in source.iterdir():
-            if entry.is_file():
-                temporary = target / f".{entry.name}.restore-{secrets.token_hex(4)}"
-                shutil.copy2(entry, temporary)
-                os.replace(temporary, target / entry.name)
+        for filename, digest in entries.items():
+            temporary = target / f".{filename}.restore-{secrets.token_hex(4)}"
+            try:
+                shutil.copy2(source / filename, temporary)
+                if _sha256(temporary) != digest:
+                    raise OSError(f"复制期间备份原件 {name}/{filename} 已变化")
+                os.replace(temporary, target / filename)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 def _rollback_restore(db_path: Path, previous: dict[str, str], temp: Path) -> None:
     """把已移走的当前库文件放回原位；恢复失败时优先保住现有数据。"""
     installed = Path(previous.get("db", "")) if previous.get("db") else None
-    # 数据库可能已经被备份副本替换：先移除它，再把旧库文件放回。
+    # 数据库可能已经被备份副本替换，用保留文件原子覆盖。
     try:
         if installed is not None and installed.is_file():
-            if db_path.exists():
-                db_path.unlink()
             os.replace(installed, db_path)
         for suffix in ("-wal", "-shm"):
             old = Path(previous.get(suffix, "")) if previous.get(suffix) else None
@@ -344,17 +423,25 @@ def _rollback_renamed_restore(
     reason: str,
 ) -> bool:
     """备份不可用时把 stage=renamed 的当前库放回；返回是否做过回滚。"""
-    if existing is None or existing.get("stage") != "renamed":
+    if existing is None or existing.get("stage") not in ("prepared", "renamed"):
         return False
     try:
-        _rollback_restore(db_path, dict(existing.get("previous") or {}), Path(existing.get("temp", "")))
-        _set_restore_state(data_dir, None)
+        _restore_originals_after_failure(data_dir, db_path, existing)
     except OSError as error:
         raise MaintenanceError(
             protocol.ERR_MAINTENANCE_FAILED,
             f"{reason}，且无法把当前数据库放回：{error}",
         ) from error
     return True
+
+
+def _restore_originals_after_failure(
+    data_dir: Path, db_path: Path, restore: dict[str, Any],
+) -> None:
+    if restore.get("stage") != "rolling-back":
+        _set_restore_state(data_dir, {**restore, "stage": "rolling-back", "at": _utc_now()})
+    _rollback_restore(db_path, dict(restore["previous"]), Path(restore["temp"]))
+    _set_restore_state(data_dir, None)
 
 
 def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str, Any]:
@@ -368,6 +455,11 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
     backup_dir = Path(backup_dir)
     db_path = Path(db_path)
     existing = _restore_state(data_dir)
+    if existing is not None and existing.get("stage") == "rolling-back":
+        _restore_originals_after_failure(data_dir, db_path, existing)
+        raise MaintenanceError(
+            protocol.ERR_MAINTENANCE_FAILED, "已把原数据库放回，请重试核对当前库与备份"
+        )
     manifest = read_manifest(backup_dir)
     if manifest is None:
         _rollback_renamed_restore(
@@ -392,6 +484,11 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
             protocol.ERR_MAINTENANCE_FAILED,
             f"已有一份未完成的恢复指向 {existing.get('backupDir')!r}，不能改用另一份备份",
         )
+    try:
+        original_digests = _verified_originals(backup_dir, manifest)
+    except (OSError, sqlite3.Error) as error:
+        _rollback_renamed_restore(data_dir, db_path, existing, reason=str(error))
+        raise MaintenanceError(protocol.ERR_MAINTENANCE_FAILED, str(error)) from error
     stage = existing.get("stage") if existing is not None else None
     token = str(existing.get("token")) if existing is not None and existing.get("token") else secrets.token_hex(8)
     temp = Path(existing.get("temp", "")) if existing is not None and existing.get("temp") else _restore_temp(db_path, token)
@@ -447,16 +544,15 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
 
     # 阶段二：把当前库、WAL、SHM 移到保留名；移动失败就回滚已移走的文件。
     if stage == "prepared":
-        moved: dict[str, str] = {}
         try:
             for suffix in ("", "-wal", "-shm"):
                 key = suffix or "db"
                 candidate = Path(str(db_path) + suffix)
                 target = Path(previous[key])
                 if candidate.exists():
-                    target.unlink(missing_ok=True)
+                    if target.exists():
+                        raise OSError(f"当前文件与保留文件同时存在：{candidate}")
                     os.replace(candidate, target)
-                    moved[key] = str(target)
             _set_restore_state(data_dir, {
                 "backupDir": str(backup_dir),
                 "stage": "renamed",
@@ -467,8 +563,13 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
             })
             stage = "renamed"
         except OSError as error:
-            _remove_files(moved)
-            _set_restore_state(data_dir, None)
+            try:
+                restore = _restore_state(data_dir)
+                if restore is not None:
+                    _restore_originals_after_failure(data_dir, db_path, restore)
+            except OSError:
+                # Preserve the journal and any remaining original files for retry.
+                pass
             raise MaintenanceError(
                 protocol.ERR_MAINTENANCE_FAILED,
                 f"无法移开当前数据库，恢复未执行：{error}",
@@ -477,11 +578,12 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
     # 阶段三：安装备份副本；失败时把当前库文件放回原位。
     if stage == "renamed":
         try:
-            if not temp.is_file():
-                raise OSError("临时数据库副本已不存在")
-            if _sha256(temp) != expected_digest:
-                raise OSError("临时数据库副本摘要与备份记录不一致")
-            os.replace(temp, db_path)
+            if temp.is_file():
+                if _sha256(temp) != expected_digest:
+                    raise OSError("临时数据库副本摘要与备份记录不一致")
+                os.replace(temp, db_path)
+            elif not db_path.is_file() or _sha256(db_path) != expected_digest:
+                raise OSError("临时数据库副本已不存在，当前库也和备份不一致")
             _set_restore_state(data_dir, {
                 "backupDir": str(backup_dir),
                 "stage": "installed",
@@ -493,8 +595,9 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
             stage = "installed"
         except OSError as error:
             try:
-                _rollback_restore(db_path, previous, temp)
-                _set_restore_state(data_dir, None)
+                restore = _restore_state(data_dir)
+                if restore is not None:
+                    _restore_originals_after_failure(data_dir, db_path, restore)
             except OSError:
                 # 回滚也失败：保留恢复标记与旧文件，下一次启动继续尝试。
                 pass
@@ -505,7 +608,7 @@ def restore_backup(data_dir: Path, backup_dir: Path, db_path: Path) -> dict[str,
 
     # 阶段四：复制原件并清理保留文件。原件复制失败时保留标记，下次续跑。
     try:
-        _copy_originals(data_dir, backup_dir)
+        _copy_originals(data_dir, backup_dir, original_digests)
     except OSError as error:
         _set_restore_state(data_dir, {
             "backupDir": str(backup_dir),

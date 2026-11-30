@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -58,6 +59,42 @@ def _atomic_write(path: Path, payload: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def credential_path(canonical_dir: str) -> Path:
+    if os.name == "nt":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        base = local.parent / "LocalLow" / "DailyScreen"
+    else:
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        base = (runtime if runtime.is_absolute() else Path.home() / ".local" / "state") / "dailyscreen"
+    key = hashlib.sha256(canonical_dir.encode("utf-8")).hexdigest()
+    return base / "run" / f"{key}.json"
+
+
+def _publish_credential(record: dict[str, Any], token: str) -> None:
+    path = credential_path(record["dataDir"])
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"instanceId": record["instanceId"], "token": token}, stream)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _clear_credential(record: dict[str, Any]) -> None:
+    if record.get("runtimeCredential") is not True or not isinstance(record.get("dataDir"), str):
+        return
+    path = credential_path(record["dataDir"])
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(value, dict) and value.get("instanceId") == record.get("instanceId"):
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return
+
+
 def read_endpoint(data_dir: Path) -> dict[str, Any] | None:
     """读取当前连接记录；缺失或损坏一律按不存在处理（宿主重查会重新启动候选）。"""
     try:
@@ -68,9 +105,15 @@ def read_endpoint(data_dir: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def publish_endpoint(data_dir: Path, record: dict[str, Any]) -> None:
-    """原子发布连接记录：宿主不会读到只写了一半的地址或凭据。"""
-    _atomic_write(Path(data_dir) / protocol.ENDPOINT_FILE, record)
+def publish_endpoint(data_dir: Path, record: dict[str, Any], token: str) -> None:
+    """先写当前用户的凭据，再原子发布可供其他 Profile 发现的地址。"""
+    published = {**record, "runtimeCredential": True}
+    _publish_credential(published, token)
+    try:
+        _atomic_write(Path(data_dir) / protocol.ENDPOINT_FILE, published)
+    except OSError:
+        _clear_credential(published)
+        raise
 
 
 def clear_endpoint(data_dir: Path, instance_id: str) -> bool:
@@ -82,6 +125,7 @@ def clear_endpoint(data_dir: Path, instance_id: str) -> bool:
         (Path(data_dir) / protocol.ENDPOINT_FILE).unlink(missing_ok=True)
     except OSError:
         return False
+    _clear_credential(current)
     return True
 
 

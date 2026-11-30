@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,7 +41,15 @@ class WorkerLock:
                 "hostPid": int(os.environ.get("DAILYSCREEN_HOST_PID", os.getppid())),
                 "startedAt": datetime.now(timezone.utc).isoformat(),
             }), encoding="utf-8")
-            temporary.replace(self._record)
+            for attempt in range(6):
+                try:
+                    temporary.replace(self._record)
+                    break
+                except PermissionError:
+                    # 对端或 Windows 扫描器短暂读取旧记录时，保持 guard 并重试发布。
+                    if os.name != "nt" or attempt == 5:
+                        raise
+                    time.sleep(0.025)
         except BaseException:
             self._file.close()
             raise

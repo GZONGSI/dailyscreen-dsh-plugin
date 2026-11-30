@@ -12,10 +12,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
-import shutil
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -29,10 +29,8 @@ RECORD_SCHEMA = 1
 
 #: 跨进程锁目录名；与宿主 `src/host/run-versions.ts` 保持一致。
 LOCK_DIR = "core-runtime.lock"
-LOCK_OWNER = "owner.json"
+LOCK_OWNER = "owner-"
 LOCK_TIMEOUT_SECONDS = 1.5
-LOCK_STALE_SECONDS = 60.0
-LOCK_UNOWNED_STALE_SECONDS = 2.0
 
 
 def utc_now() -> str:
@@ -118,21 +116,21 @@ def read_record(data_dir: Path | str) -> dict[str, Any]:
     return normalize(raw, data_dir)
 
 
-def _owner_file(lock_dir: Path) -> Path:
-    return lock_dir / LOCK_OWNER
-
-
-def _read_owner(lock_dir: Path) -> dict[str, Any] | None:
-    try:
-        raw = json.loads(_owner_file(lock_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, dict) else None
-
-
 def _process_alive(pid: Any) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
+    if os.name == "nt":
+        # CPython implements positive-PID os.kill(pid, 0) with TerminateProcess on Windows.
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as error:
+            return error.winerror != 87  # ERROR_INVALID_PARAMETER: this PID does not exist
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -144,26 +142,25 @@ def _process_alive(pid: Any) -> bool:
     return True
 
 
-def _lock_is_stale(lock_dir: Path, owner: dict[str, Any] | None) -> bool:
-    """崩溃进程留下的锁可以清理；活进程持锁则最多等超时后报错。"""
-    if owner is None:
-        try:
-            return time.time() - lock_dir.stat().st_mtime > LOCK_UNOWNED_STALE_SECONDS
-        except OSError:
-            return True
-    pid = owner.get("pid")
-    if pid == os.getpid():
-        return False
-    if not _process_alive(pid):
-        return True
-    at = owner.get("at")
-    if isinstance(at, str):
-        try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(at)).total_seconds()
-        except ValueError:
-            age = 0.0
-        return age > LOCK_STALE_SECONDS
-    return False
+def _remove_empty_lock(lock_dir: Path) -> None:
+    try:
+        lock_dir.rmdir()
+    except OSError:
+        # A contender may already have published its non-empty directory.
+        pass
+
+
+def _reap_dead_owner(lock_dir: Path) -> None:
+    try:
+        owners = list(lock_dir.iterdir())
+        for owner in owners:
+            if owner.name.startswith(LOCK_OWNER):
+                pid = int(owner.name.removeprefix(LOCK_OWNER).split("-", 1)[0])
+                if not _process_alive(pid):
+                    owner.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return
+    _remove_empty_lock(lock_dir)
 
 
 @contextmanager
@@ -171,47 +168,39 @@ def runtime_lock(data_dir: Path | str) -> Iterator[None]:
     """取得运行记录的跨进程锁；锁内读取最新记录再写回。
 
     只做原子替换只能保证文件不撕裂，不能防止宿主与 Core 各拿旧快照互相覆盖。
-    锁目录由 `mkdir` 原子创建，拥有者令牌防止误删别人的锁；进程崩溃后按 PID
-    存活和年龄清理。等待超时抛 OSError，由启动/维护路径转成可见原因。
+    原子发布已含唯一拥有者文件的目录。只删除失效进程自己的文件，随后尝试删除
+    空目录，多个清理者不会误移走后来者的锁。
     """
     lock_dir = Path(data_dir) / LOCK_DIR
     lock_dir.parent.mkdir(parents=True, exist_ok=True)
     token = f"{os.getpid()}-{secrets.token_hex(8)}"
-    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
-    while True:
-        try:
-            lock_dir.mkdir()
-            break
-        except FileExistsError:
-            if _lock_is_stale(lock_dir, _read_owner(lock_dir)):
-                stale = lock_dir.with_name(f"{lock_dir.name}.stale-{token}")
-                try:
-                    os.replace(lock_dir, stale)
-                    shutil.rmtree(stale, ignore_errors=True)
-                except OSError:
-                    pass
-                continue
-            if time.monotonic() >= deadline:
-                raise OSError(
-                    f"运行记录正被另一个进程修改（{lock_dir}），本次未写入；请稍后重试"
-                )
-            time.sleep(0.02)
-        except OSError:
-            raise
+    owner_name = f"{LOCK_OWNER}{token}"
+    staged = lock_dir.with_name(f"{lock_dir.name}.pending-{token}")
+    staged.mkdir()
+    published = False
     try:
-        _owner_file(lock_dir).write_text(
-            json.dumps({"pid": os.getpid(), "token": token, "at": utc_now()}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-    except OSError:
-        shutil.rmtree(lock_dir, ignore_errors=True)
-        raise
-    try:
+        (staged / owner_name).touch()
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                staged.rename(lock_dir)
+                published = True
+                break
+            except OSError as error:
+                if not isinstance(error, FileExistsError) and not lock_dir.is_dir():
+                    if error.errno not in (errno.EACCES, errno.ENOTEMPTY, errno.EPERM):
+                        raise
+                _reap_dead_owner(lock_dir)
+                if time.monotonic() >= deadline:
+                    raise OSError(
+                        f"运行记录正被另一个进程修改（{lock_dir}），本次未写入；请稍后重试"
+                    ) from error
+                time.sleep(0.02)
         yield
     finally:
-        owner = _read_owner(lock_dir)
-        if isinstance(owner, dict) and owner.get("token") == token:
-            shutil.rmtree(lock_dir, ignore_errors=True)
+        owned = lock_dir if published else staged
+        (owned / owner_name).unlink(missing_ok=True)
+        _remove_empty_lock(owned)
 
 
 def _write_record_unlocked(data_dir: Path | str, record: dict[str, Any]) -> None:
@@ -277,3 +266,16 @@ def shared_market_auto(record: dict[str, Any]) -> bool | None:
         return None
     value = shared.get("marketAuto")
     return value if isinstance(value, bool) else None
+
+
+def market_auto_conflict(record: dict[str, Any]) -> bool:
+    shared = record.get("shared") or {}
+    if shared.get("confirmed") is True:
+        return False
+    claims = shared.get("claims") or {}
+    values = {
+        claim.get("marketAuto")
+        for claim in claims.values()
+        if isinstance(claim.get("marketAuto"), bool)
+    }
+    return len(values) > 1

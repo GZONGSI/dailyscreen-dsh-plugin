@@ -365,6 +365,34 @@ test('Core 崩溃后做一次有界重启，已提交事实保留；再次崩溃
   }
 })
 
+test('没有剩余重启预算的宿主仍在宽限内接回另一端启动的 Core', async () => {
+  const dataDir = newDataDir()
+  const peer = newClient(dataDir, { clientKind: 'desktop' })
+  const observer = newClient(dataDir, { maxManagedRestarts: 0, reconnectGraceMs: 5_000 })
+  try {
+    await peer.start()
+    await observer.start()
+    const original = observer.runtime.instanceId
+    await observer.execute({
+      requestId: 'resume-without-a-spawn',
+      actor: { id: 'test' },
+      command: { name: 'smoke.echo', input: { message: '原回执' } },
+    })
+    await peer.stop()
+    process.kill(pidOf(observer), 'SIGKILL')
+    await waitPhase(observer, 'reconnecting')
+    await peer.retry()
+    await waitReady(observer)
+    assert.notEqual(observer.runtime.instanceId, original)
+    assert.equal(observer.runtime.instanceId, peer.runtime.instanceId)
+    assert.equal(observer.runtime.restartCount, 0)
+    assert.equal((await observer.receipt('resume-without-a-spawn')).result.echo, '原回执')
+  } finally {
+    await observer.stop()
+    await peer.stop()
+  }
+})
+
 test('启动失败给出 Core 的真实原因，手动重试在修正数据后恢复', async () => {
   const dataDir = newDataDir()
   const prepareDatabase = [

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import Core  # noqa: E402
 from dailyscreen_plugin.server import RUNNING, CoreServer  # noqa: E402
+from support.tcp_client import read_endpoint  # noqa: E402
 
 
 class NegotiationTest(unittest.TestCase):
@@ -43,7 +44,7 @@ class NegotiationTest(unittest.TestCase):
             capabilities=("read", "execute", "receipt", "heartbeat", "multi-connection"),
         )
         self.server.prepare()
-        self.record = json.loads((self.data_dir / protocol.ENDPOINT_FILE).read_text(encoding="utf-8"))
+        self.record = read_endpoint(self.data_dir)
         self.thread = threading.Thread(target=self.server.serve, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)

@@ -19,8 +19,10 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import * as path from 'node:path'
@@ -191,52 +193,39 @@ export function normalizeRecord(raw: unknown, dataDir: string): RuntimeRecord {
  * 存活和年龄清理，不会永久占住数据目录。
  */
 const RUNTIME_LOCK_DIR = 'core-runtime.lock'
-const RUNTIME_LOCK_OWNER = 'owner.json'
+const RUNTIME_LOCK_OWNER = 'owner-'
 //: 运行记录写入都是短临界区；超时只覆盖慢盘/杀毒软件的短暂占用，避免把长等待
 //: 带进宿主主线程。超时后返回可见的 `runtime-lock-busy`，由用户重试。
 const RUNTIME_LOCK_TIMEOUT_MS = 1_500
-const RUNTIME_LOCK_STALE_MS = 60_000
-const RUNTIME_LOCK_UNOWNED_STALE_MS = 2_000
-
-interface RuntimeLockOwner {
-  pid: number
-  token: string
-  at: string
-}
 
 /** 同一进程内已经持有的锁：同步读改写之间没有让出点，可安全重入。 */
-const heldRuntimeLocks = new Map<string, { depth: number; token: string }>()
+const heldRuntimeLocks = new Set<string>()
 
 function lockDirFor(dataDir: string): string {
   return path.join(path.resolve(dataDir), RUNTIME_LOCK_DIR)
 }
 
-function readLockOwner(lockDir: string): RuntimeLockOwner | null {
+function removeEmptyLock(lockDir: string): void {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path.join(lockDir, RUNTIME_LOCK_OWNER), 'utf8'))
-    if (!isRecord(parsed) || typeof parsed.pid !== 'number' || typeof parsed.token !== 'string') return null
-    return {
-      pid: parsed.pid,
-      token: parsed.token,
-      at: typeof parsed.at === 'string' ? parsed.at : new Date(0).toISOString(),
-    }
+    rmdirSync(lockDir)
   } catch {
-    return null
+    // Another writer may already have published its non-empty directory.
   }
 }
 
-function lockIsStale(lockDir: string, owner: RuntimeLockOwner | null): boolean {
-  if (owner === null) {
-    try {
-      return Date.now() - statSync(lockDir).mtimeMs > RUNTIME_LOCK_UNOWNED_STALE_MS
-    } catch {
-      return true
+function reapDeadOwner(lockDir: string): void {
+  try {
+    for (const owner of readdirSync(lockDir)) {
+      if (!owner.startsWith(RUNTIME_LOCK_OWNER)) continue
+      const pid = Number(owner.slice(RUNTIME_LOCK_OWNER.length).split('-', 1)[0])
+      if (Number.isSafeInteger(pid) && pid > 0 && !isProcessAlive(pid)) {
+        rmSync(path.join(lockDir, owner), { force: true })
+      }
     }
+  } catch {
+    return
   }
-  if (owner.pid === process.pid) return false
-  if (!isProcessAlive(owner.pid)) return true
-  const since = Date.parse(owner.at)
-  return Number.isFinite(since) && Date.now() - since > RUNTIME_LOCK_STALE_MS
+  removeEmptyLock(lockDir)
 }
 
 /** 同步等待一小段时间：运行记录写入都是同步 API，不能用异步 sleep。 */
@@ -247,63 +236,47 @@ function sleepSync(milliseconds: number): void {
 /** 取锁并执行；`action` 内不要再调用会取同一把锁的公开修改入口。 */
 export function withRuntimeLock<T>(dataDir: string, action: () => T): T {
   const lockDir = lockDirFor(dataDir)
-  const held = heldRuntimeLocks.get(lockDir)
-  if (held !== undefined) {
-    held.depth += 1
-    try {
-      return action()
-    } finally {
-      held.depth -= 1
-    }
-  }
+  if (heldRuntimeLocks.has(lockDir)) return action()
   const token = `${process.pid}-${randomUUID()}`
+  const owner = `${RUNTIME_LOCK_OWNER}${token}`
+  const staged = `${lockDir}.pending-${token}`
   mkdirSync(path.dirname(lockDir), { recursive: true })
-  const deadline = Date.now() + RUNTIME_LOCK_TIMEOUT_MS
-  for (;;) {
-    try {
-      mkdirSync(lockDir)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (lockIsStale(lockDir, readLockOwner(lockDir))) {
-        const stale = `${lockDir}.stale-${token}`
-        try {
-          renameSync(lockDir, stale)
-          rmSync(stale, { recursive: true, force: true })
-        } catch {
-          // 另一个进程已经清理或接管；下一轮重新读取拥有者。
+  mkdirSync(staged)
+  let published = false
+  try {
+    writeFileSync(path.join(staged, owner), '')
+    const deadline = performance.now() + RUNTIME_LOCK_TIMEOUT_MS
+    for (;;) {
+      try {
+        renameSync(staged, lockDir)
+        published = true
+        break
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (!existsSync(lockDir) && !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(code ?? '')) {
+          throw error
         }
-        continue
+        reapDeadOwner(lockDir)
+        if (performance.now() >= deadline) {
+          throw new RunVersionError(
+            'runtime-lock-busy',
+            `运行记录正被另一个进程修改（${lockDir}），本次未写入；请稍后重试`,
+          )
+        }
+        sleepSync(20)
       }
-      if (Date.now() >= deadline) {
-        throw new RunVersionError(
-          'runtime-lock-busy',
-          `运行记录正被另一个进程修改（${lockDir}），本次未写入；请稍后重试`,
-        )
-      }
-      sleepSync(20)
     }
-  }
-  try {
-    writeFileSync(
-      path.join(lockDir, RUNTIME_LOCK_OWNER),
-      JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() }),
-      'utf8',
-    )
-  } catch (error) {
-    rmSync(lockDir, { recursive: true, force: true })
-    throw error
-  }
-  heldRuntimeLocks.set(lockDir, { depth: 1, token })
-  try {
+    heldRuntimeLocks.add(lockDir)
     return action()
   } finally {
-    const current = heldRuntimeLocks.get(lockDir)
-    if (current !== undefined) heldRuntimeLocks.delete(lockDir)
-    // 只有仍持有自己的令牌时才删除；避免误删别的进程刚接管的锁。
-    if (readLockOwner(lockDir)?.token === token) {
-      rmSync(lockDir, { recursive: true, force: true })
+    heldRuntimeLocks.delete(lockDir)
+    const owned = published ? lockDir : staged
+    try {
+      unlinkSync(path.join(owned, owner))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+    removeEmptyLock(owned)
   }
 }
 
@@ -577,14 +550,15 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
   if (existsSync(finalDir)) {
     const manifest = readManifest(finalDir)
     const existingDigest = manifest !== null && typeof manifest.digest === 'string' ? manifest.digest : null
-    if (versionDirReady(finalDir) && existingDigest !== digest) {
+    const complete = versionDirReady(finalDir)
+    if (complete && existingDigest !== digest) {
       throw new RunVersionError(
         'run-version-unavailable',
         `运行版本 ${version} 已有内容不同的完整目录；请提升插件包版本号后再准备候选，不能替换正在使用的运行文件`,
       )
     }
     const lock = readCoreLock(dataDir)
-    if (lock !== null && isProcessAlive(lock.pid)) {
+    if (!complete && lock !== null && isProcessAlive(lock.pid)) {
       throw new RunVersionError(
         'run-version-unavailable',
         `运行版本 ${version} 的目录不完整，且数据目录正由 Core（pid ${lock.pid}）使用；请先停用它再重新准备`,
@@ -593,14 +567,16 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
   }
 
   mkdirSync(path.dirname(finalDir), { recursive: true })
-  const staging = `${finalDir}.tmp-${process.pid}-${Date.now()}`
-  rmSync(staging, { recursive: true, force: true })
-  mkdirSync(staging, { recursive: true })
+  const staging = `${finalDir}.tmp-${process.pid}-${randomUUID()}`
+  mkdirSync(staging)
   try {
     for (const relative of files) {
       const destination = path.join(staging, relative)
       mkdirSync(path.dirname(destination), { recursive: true })
       copyFileSync(path.join(options.pluginRoot, relative), destination)
+    }
+    if (digestOf(staging, files) !== digest) {
+      throw new RunVersionError('run-version-unavailable', '复制候选时插件包文件已变化，请重新准备')
     }
     const modulePath = path.join(staging, 'python', 'src')
     const checkEnv: NodeJS.ProcessEnv = {
@@ -696,7 +672,9 @@ export async function prepareRunVersion(options: PrepareRunVersionOptions): Prom
           // 另一个准备进程刚发布了相同内容：复用其目录并把记录补登记完整。
           const sharedEntry: RunVersionEntry = {
             ...entry,
-            dir: finalDir,
+            python: typeof existingManifest?.python === 'string' ? existingManifest.python : entry.python,
+            protocols: toNumberArray(existingManifest?.protocols),
+            capabilities: toTextArray(existingManifest?.capabilities),
             preparedAt:
               existingManifest !== null && typeof existingManifest.preparedAt === 'string'
                 ? existingManifest.preparedAt

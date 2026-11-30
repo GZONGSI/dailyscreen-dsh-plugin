@@ -122,6 +122,47 @@ test('宿主与 Core 的读改写不会互相覆盖字段', async () => {
   }
 })
 
+test('Core 等待宿主持有的记录锁，继续写入且宿主正常退出', async () => {
+  const dataDir = makeTempDir()
+  const marker = path.join(dataDir, 'node-holds-lock')
+  const holder = spawn(process.execPath, [
+    '--input-type=module', '-e', [
+      "import { writeFileSync } from 'node:fs'",
+      "import { updateRuntimeRecord } from './src/host/run-versions.ts'",
+      'updateRuntimeRecord(process.argv[1], (record) => {',
+      "  record.maintenance = { phase: 'handover' }",
+      "  writeFileSync(process.argv[2], 'held')",
+      '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 750)',
+      '})',
+    ].join('\n'), dataDir, marker,
+  ], { cwd: repoRoot, stdio: 'ignore' })
+  const holderExit = new Promise((resolve) => holder.once('exit', (code, signal) => resolve({ code, signal })))
+  try {
+    const deadline = Date.now() + 10_000
+    while (!existsSync(marker) && Date.now() < deadline && holder.exitCode === null) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(existsSync(marker), true)
+    const child = spawn(workerPython(), ['-c', [
+      'import sys',
+      'from dailyscreen_plugin import runtime_record',
+      'def mutate(record):',
+      '    assert record["maintenance"]["phase"] == "handover"',
+      '    record["shared"]["confirmed"] = True',
+      'runtime_record.update_record(sys.argv[1], mutate)',
+    ].join('\n'), dataDir], {
+      env: { ...process.env, PYTHONPATH: path.join(repoRoot, 'python', 'src') },
+      stdio: 'inherit',
+    })
+    const coreExit = new Promise((resolve) => child.once('exit', (code) => resolve(code)))
+    assert.deepEqual(await holderExit, { code: 0, signal: null })
+    assert.equal(await coreExit, 0)
+    assert.equal(readRuntimeRecord(dataDir).shared.confirmed, true)
+  } finally {
+    if (holder.exitCode === null && holder.signalCode === null) holder.kill()
+  }
+})
+
 test('并发准备同名不同内容的候选：后完成者不能替换已发布目录', async () => {
   const pluginRoot = makePackage()
   const dataDir = makeTempDir()

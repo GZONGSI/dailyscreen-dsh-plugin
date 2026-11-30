@@ -235,6 +235,19 @@ class MarketService:
         self._start_queued_run()
         return True
 
+    def configure_auto(self, enabled: bool, *, frozen: bool = False) -> None:
+        """Apply the shared directory setting without interrupting an accepted round."""
+        self._auto_enabled_default = enabled
+        if frozen or self._shutdown.is_set():
+            return
+        self.auto_enabled = enabled
+        scheduler = self._scheduler
+        if not enabled and scheduler is not None:
+            scheduler.request_stop()
+        if enabled and (scheduler is None or not scheduler.is_alive()):
+            self._scheduler = MarketScheduler(self, self._clock, interval=self._auto_interval)
+            self._scheduler.start()
+
     # ------------------------------------------------------------------ 读取
 
     def read_status(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1631,7 +1644,7 @@ class MarketService:
 
     def auto_tick(self) -> dict[str, Any] | None:
         """调度线程调用：到时点且确有未完成内容时启动一轮，否则什么也不做。"""
-        if self._shutdown.is_set():
+        if self._shutdown.is_set() or not self.auto_enabled:
             return None
         now = self._clock()
         try:

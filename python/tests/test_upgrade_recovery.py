@@ -89,6 +89,54 @@ class FirstMigrationResumeTest(unittest.TestCase):
         self.processes.append(process)
         return process
 
+    def test_schema_change_before_failed_self_check_can_safely_roll_back(self) -> None:
+        self._assert_schema_change_can_roll_back(interrupted=False)
+
+    def test_interrupted_after_schema_commit_can_self_check_and_roll_back(self) -> None:
+        self._assert_schema_change_can_roll_back(interrupted=True)
+
+    def _assert_schema_change_can_roll_back(self, *, interrupted: bool) -> None:
+        from dailyscreen_plugin import storage
+        from dailyscreen_plugin.__main__ import _resolve_startup
+
+        db = self.data_dir / DB_FILENAME
+        with mock.patch.object(storage, "SCHEMA_VERSION", SCHEMA_VERSION - 1):
+            previous = storage.Storage(db)
+            try:
+                self.assertEqual(previous.migrate(), SCHEMA_VERSION - 1)
+            finally:
+                previous.close()
+        backup = maintenance.create_backup(self.data_dir, db)
+        _write_maintenance(self.data_dir, {
+            "phase": "migrating" if interrupted else "handover",
+            "reason": "user",
+            "source": {"version": "previous", "schemaVersion": SCHEMA_VERSION - 1},
+            "target": _target("candidate"),
+            "backupDir": backup["backupDir"],
+            "backup": backup,
+        })
+        if interrupted:
+            migrated = storage.Storage(db)
+            try:
+                self.assertEqual(migrated.migrate(), SCHEMA_VERSION)
+            finally:
+                migrated.close()
+        candidate = self._start("candidate", DAILYSCREEN_RUN_DIR=str(self.data_dir / "missing"))
+        self.assertEqual(candidate.wait(timeout=40), 1)
+        failed = _record(self.data_dir)["maintenance"]
+        self.assertEqual(failed["failure"]["stage"], "self-check")
+        self.assertEqual(maintenance.schema_version(db), SCHEMA_VERSION)
+        self.assertNotEqual(failed["migratedDigest"], backup["dbSha256"])
+        from dailyscreen_plugin.worker_lock import WorkerLock
+
+        with closing(WorkerLock(self.data_dir)):
+            plan = _resolve_startup(
+                self.data_dir, "previous", attempt="rollback", instance_id="rollback",
+                started=time.monotonic(),
+            )
+        self.assertTrue(plan["restoredBackup"], plan)
+        self.assertEqual(maintenance.schema_version(db), SCHEMA_VERSION - 1)
+
     def test_first_start_interrupted_before_database_continues_without_backup(self) -> None:
         _write_maintenance(self.data_dir, {
             "phase": "migrating",
@@ -238,6 +286,43 @@ class RestoreBackupAtomicityTest(unittest.TestCase):
         self.assertFalse(ok, why)
         self.assertIn("无法读取", why)
 
+    def test_backup_originals_are_verified_before_replacing_live_files(self) -> None:
+        original = self.data_dir / "imports" / "sample.txt"
+        original.parent.mkdir()
+        original.write_bytes(b"original")
+        backup = maintenance.create_backup(self.data_dir, self.db, label="originals")
+        backup_dir = Path(backup["backupDir"])
+        archived = backup_dir / "imports" / original.name
+        original.unlink()
+        database_before = self.db.read_bytes()
+        for contents in (None, b"modified"):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    archived.unlink()
+                else:
+                    archived.write_bytes(contents)
+                with self.assertRaises(maintenance.MaintenanceError) as caught:
+                    maintenance.restore_backup(self.data_dir, backup_dir, self.db)
+                self.assertIn("原件", str(caught.exception))
+                self.assertEqual(self.db.read_bytes(), database_before)
+                self.assertFalse(original.exists())
+                self.assertIsNone(maintenance.restore_in_progress(self.data_dir))
+        archived.write_bytes(b"original")
+        maintenance.restore_backup(self.data_dir, backup_dir, self.db)
+        self.assertEqual(original.read_bytes(), b"original")
+
+    def test_backup_rejects_missing_database_referenced_original(self) -> None:
+        with closing(sqlite3.connect(str(self.db))) as connection:
+            connection.execute("CREATE TABLE import_sources (archive_name TEXT, content_digest TEXT)")
+            connection.execute(
+                "INSERT INTO import_sources VALUES (?, ?)",
+                ("missing.src", hashlib.sha256(b"original").hexdigest()),
+            )
+            connection.commit()
+        with self.assertRaises(maintenance.MaintenanceError) as caught:
+            maintenance.create_backup(self.data_dir, self.db, label="missing-original")
+        self.assertIn("missing.src", str(caught.exception))
+
     def test_installed_mismatch_preserves_current_and_previous_files(self) -> None:
         token = "installed-mismatch"
         previous = {
@@ -309,6 +394,24 @@ class RestoreBackupAtomicityTest(unittest.TestCase):
                 maintenance.restore_backup(self.data_dir, self.backup_dir, self.db)
         self.assertTrue(self.db.is_file(), "复制失败不能删除当前数据库")
         self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
+        self.assertIsNone(maintenance.restore_in_progress(self.data_dir))
+
+    def test_wal_rename_failure_restores_the_already_moved_database(self) -> None:
+        wal = self.db.with_name(f"{self.db.name}-wal")
+        wal.write_bytes(b"retained wal fixture")
+        original = self.db.read_bytes()
+        replace = os.replace
+
+        def fail_wal(source, target):
+            if Path(source) == wal:
+                raise PermissionError("injected WAL rename failure")
+            return replace(source, target)
+
+        with mock.patch.object(maintenance.os, "replace", side_effect=fail_wal):
+            with self.assertRaises(maintenance.MaintenanceError):
+                maintenance.restore_backup(self.data_dir, self.backup_dir, self.db)
+        self.assertEqual(self.db.read_bytes(), original)
+        self.assertTrue(wal.is_file())
         self.assertIsNone(maintenance.restore_in_progress(self.data_dir))
 
     def test_interrupted_after_rename_resumes_from_same_backup(self) -> None:
@@ -393,6 +496,33 @@ class MaintenanceOwnershipTest(unittest.TestCase):
             "input": {"target": _target(version), "reason": "user"},
         })
 
+    def test_native_actions_and_freezing_exclude_each_other_across_adapters(self) -> None:
+        process = self.start()
+        owner = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-owner"})
+        peer = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-peer"})
+        self.addCleanup(owner.close)
+        self.addCleanup(peer.close)
+        before = runtime_record.maintenance_of(_record(self.data_dir))
+
+        def native(connection, action):
+            return connection.request({
+                "id": action,
+                "method": "maintenance",
+                "action": action,
+                "input": {"operationId": "outstanding-dsh-action"},
+            })
+
+        self.assertTrue(native(peer, "native-begin")["ok"])
+        self.assertTrue(native(owner, "native-end")["ok"])
+        self.assertEqual(self.freeze(owner)["error"]["code"], protocol.ERR_MAINTENANCE_BUSY)
+        self.assertEqual(runtime_record.maintenance_of(_record(self.data_dir)), before)
+        self.assertTrue(native(peer, "native-end")["ok"])
+        self.assertTrue(self.freeze(owner)["ok"])
+        self.assertEqual(native(peer, "native-begin")["error"]["code"], protocol.ERR_MAINTENANCE_BUSY)
+        self.assertTrue(owner.request({"id": "abort", "method": "maintenance", "action": "abort"})["ok"])
+        self.assertTrue(native(peer, "native-begin")["ok"])
+        self.assertTrue(native(peer, "native-end")["ok"])
+
     def test_frozen_handshake_does_not_write_collaboration_connection(self) -> None:
         process = self.start()
         owner = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-owner"})
@@ -421,6 +551,36 @@ class MaintenanceOwnershipTest(unittest.TestCase):
         owner.close()
         process.close()
 
+    def test_incompatible_late_handshake_does_not_join_a_pending_handover(self) -> None:
+        process = self.start()
+        with closing(process.connect()) as owner:
+            def register(record):
+                record["versions"]["owner-target"] = {
+                    "version": "owner-target",
+                    "ready": True,
+                    "protocols": [protocol.PROTOCOL_VERSION],
+                    "capabilities": list(protocol.REQUIRED_CAPABILITIES),
+                }
+
+            runtime_record.update_record(self.data_dir, register)
+            self.assertTrue(self.freeze(owner)["ok"])
+            record = process.endpoint()
+            with socket.create_connection(("127.0.0.1", int(record["port"])), timeout=10) as sock:
+                sock.sendall((json.dumps({
+                    "id": "late-hello",
+                    "method": "hello",
+                    "protocols": [protocol.PROTOCOL_VERSION],
+                    "requiredCapabilities": [*protocol.REQUIRED_CAPABILITIES, "heartbeat"],
+                    "token": record["token"],
+                    "dataDir": record["dataDir"],
+                    "instanceId": record["instanceId"],
+                    "client": {"kind": "test", "pid": os.getpid(), "label": "late desktop"},
+                }) + "\n").encode())
+                with sock.makefile("rb") as stream:
+                    reply = json.loads(stream.readline())
+            self.assertEqual(reply["error"]["code"], protocol.ERR_MAINTENANCE_INCOMPATIBLE)
+            self.assertIn("late desktop", reply["error"]["message"])
+
     def test_other_end_cannot_abort_while_owner_online_but_can_after_disconnect(self) -> None:
         process = self.start()
         owner = process.connect(client={"kind": "test", "pid": os.getpid(), "profileKey": "profile-owner"})
@@ -433,7 +593,8 @@ class MaintenanceOwnershipTest(unittest.TestCase):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             record = _record(self.data_dir)
-            if record["maintenance"]["phase"] == "rolled-back":
+            ping = other.request({"id": "ping", "method": "ping"})
+            if record["maintenance"]["phase"] == "rolled-back" and ping["result"]["frozen"] is False:
                 break
             time.sleep(0.05)
         # 自动看护可能先解除冻结；两种结果都必须恢复写入，且不能留下冻结。
@@ -452,7 +613,8 @@ class MaintenanceOwnershipTest(unittest.TestCase):
         owner.close()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if _record(self.data_dir)["maintenance"]["phase"] == "rolled-back":
+            status = other.request({"id": "status", "method": "maintenance", "action": "status"})["result"]
+            if status["maintenance"]["phase"] == "rolled-back" and status["frozen"] is False:
                 break
             time.sleep(0.05)
         self.assertEqual(_record(self.data_dir)["maintenance"]["phase"], "rolled-back")
@@ -534,6 +696,10 @@ class FreezeDoesNotBlockOnPendingTest(unittest.TestCase):
                 self.assertFalse(result["settled"])
                 self.assertEqual(result["pending"], 1)
                 self.assertEqual(result["phase"], "frozen")
+                with self.assertRaises(maintenance.MaintenanceError) as refused:
+                    server._maintenance_backup(SimpleNamespace(host_key="host", profile_key="profile", label="test"))
+                self.assertEqual(refused.exception.code, protocol.ERR_MAINTENANCE_BUSY)
+                self.assertFalse((data_dir / protocol.BACKUPS_DIR).exists())
             finally:
                 core.close()
 
