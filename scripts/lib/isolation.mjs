@@ -7,6 +7,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { existsSync, lstatSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
 /** 一次核对过程的报告器：同一个失败清单贯穿全部步骤，并保留断言计数供证据收口。 */
@@ -169,6 +170,57 @@ export function startSession({ child, needles }) {
       const needle = needles.find((candidate) => found.commandLine.includes(candidate))
       return needle === undefined ? null : needle
     },
+  }
+}
+
+/**
+ * 删除本轮验收自己创建的数据目录与暂存目录。
+ *
+ * 收尾必须自己回收本轮产物，否则每跑一轮就在隔离根里留一份（旧库副本含
+ * 行情缓存时可到几百 MB）。规则见 `docs/local-artifacts.md`。
+ *
+ * - 只接受 `allowedRoot` 内的路径，越界一律拒绝删除，否则日用数据可能被误删。
+ * - `DAILYSCREEN_KEEP_DATA=1` 时全部保留，用于排查失败。
+ * - 顶层是重解析点（联结）时只摘链接，不进入目标。
+ *
+ * 返回逐项结果，调用方写进证据，便于事后核对「确实收尾了」。
+ */
+export function removeRunArtifacts(allowedRoot, targets) {
+  const keep = process.env.DAILYSCREEN_KEEP_DATA === '1'
+  const results = []
+  for (const target of targets) {
+    if (typeof target !== 'string' || target === '') continue
+    const resolved = path.resolve(target)
+    try {
+      assertInsideDev(allowedRoot, resolved, '本轮产物')
+    } catch (error) {
+      results.push({ path: resolved, removed: false, reason: error.message })
+      continue
+    }
+    if (!existsSync(resolved)) {
+      results.push({ path: resolved, removed: false, reason: '本轮未创建' })
+      continue
+    }
+    if (keep) {
+      results.push({ path: resolved, removed: false, reason: 'DAILYSCREEN_KEEP_DATA=1，保留供排查' })
+      continue
+    }
+    try {
+      if (lstatSync(resolved).isSymbolicLink()) rmSync(resolved, { force: true })
+      else rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      results.push({ path: resolved, removed: true })
+    } catch (error) {
+      results.push({ path: resolved, removed: false, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return results
+}
+
+/** 打印收尾结果：删掉的逐条说清，保留的给出理由；没创建过的静默跳过。 */
+export function logRunArtifacts(results) {
+  for (const result of results) {
+    if (result.removed) console.log(`   已清理本轮产物：${result.path}`)
+    else if (result.reason !== '本轮未创建') console.log(`   保留本轮产物：${result.path}（${result.reason}）`)
   }
 }
 

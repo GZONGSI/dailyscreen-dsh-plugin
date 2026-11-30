@@ -19,8 +19,10 @@ import {
   createReporter,
   dshCliEntry,
   isAlive,
+  logRunArtifacts,
   loginToHost,
   redactTokens,
+  removeRunArtifacts,
   requestJson,
   startSession,
   stopSession,
@@ -59,6 +61,21 @@ const needles = [`${devRoot}${path.sep}`, `--profile ${profile}`]
 
 const reporter = createReporter('host')
 const { step, ok, bad, assert, require } = reporter
+
+/**
+ * 本轮新建、收尾要删的目录。只登记按时间戳新建的那些：固定的 `data`、
+ * 隔离 Home/Profile 与 venv 跨轮复用，登记进来就会被下一次收尾删掉。
+ */
+const runArtifacts = []
+
+/** 按时间戳新建本轮数据目录；显式指定 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 时由使用者负责。 */
+function ownRunDataDir(prefix, runStamp) {
+  const explicit = process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR
+  if (explicit !== undefined && explicit !== '') return path.resolve(devRoot, explicit)
+  const dir = path.resolve(devRoot, `${prefix}-${runStamp}`)
+  runArtifacts.push({ root: devRoot, path: dir })
+  return dir
+}
 
 /** 隔离实例的进程环境：Home/Profile/数据目录/解释器全部钉在隔离根内。 */
 function dshEnv() {
@@ -438,7 +455,9 @@ const commands = {
       step(`Web 端问财交接：用本地夹具核对连接、分页、草稿、TXT 与状态恢复（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
       const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
       // 例行回归写到 tmp；工单只把最终通过的一轮复制到 .local/acceptance。
-      const runDir = path.join(root, '.local', 'tmp', 'wencai-verify', runStamp)
+      const tmpRoot = path.join(root, '.local', 'tmp', 'wencai-verify')
+      const runDir = path.join(tmpRoot, runStamp)
+      runArtifacts.push({ root: tmpRoot, path: runDir })
       mkdirSync(runDir, { recursive: true })
       facts = await verifyWencaiWeb({
         origin,
@@ -468,7 +487,7 @@ const commands = {
   async 'verify:restart'() {
     // 专用数据目录：与 `verify`/`wencai` 的固定数据目录分开，避免共享 worker 锁。
     const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
-    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? `data-01-restart-${runStamp}`)
+    dataDir = ownRunDataDir('data-01-restart', runStamp)
     assertInsideDev(devRoot, dataDir, '数据目录')
     mkdirSync(dataDir, { recursive: true })
     checkTargets()
@@ -493,7 +512,7 @@ const commands = {
 
   async outcome() {
     const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
-    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR ?? `data-02-outcome-${runStamp}`)
+    dataDir = ownRunDataDir('data-02-outcome', runStamp)
     assertInsideDev(devRoot, dataDir, '数据目录')
     mkdirSync(dataDir, { recursive: true })
     checkTargets()
@@ -690,6 +709,11 @@ try {
 } catch (error) {
   console.error(`\n执行失败：${error instanceof Error ? error.message : String(error)}`)
   reporter.failures.push(error instanceof Error ? error.message : String(error))
+} finally {
+  // 本轮按时间戳新建的数据目录与暂存目录一律回收；排查失败时用 DAILYSCREEN_KEEP_DATA=1 保留。
+  for (const artifact of runArtifacts) {
+    logRunArtifacts(removeRunArtifacts(artifact.root, [artifact.path]))
+  }
 }
 
 process.exit(reporter.finish('全部核对通过。'))

@@ -6,6 +6,8 @@
 
 一次性脚本、探测、日志和中间截图统一放进 `.local/tmp/<日期>-<任务>/`。同一个任务复用该目录，最终证据集中放进 `.local/acceptance/<工单或验收轮次>/`。现有脚本使用的固定路径沿用[开发入口](development.md#目录与隔离边界)。
 
+验收脚本必须在收尾阶段删除本轮按时间戳新建的数据目录与暂存目录（例如 `data-migration-<stamp>`、`data-core-lifecycle-<stamp>`、`old-package/<stamp>`），失败时同样删除；排查需要现场时用 `DAILYSCREEN_KEEP_DATA=1` 保留一轮。固定的 `data`、隔离 DSH Home/Profile 与 `venv` 跨轮复用，不登记为本轮产物。脚本被强制终止时收尾不会执行，这类残留按下面第 2 节盘点处理。
+
 候选包两端验收使用本轮运行戳新建的数据目录（例如 `.local/dev-rework/data-05-upgrade-web-<stamp>/`），不自动清空固定目录。`scripts/lib/release-check.mjs` 在复制前核对目标尚不存在、位于隔离根内且沿途无重解析点，并在源目录仍有活动 worker 或进程引用时拒绝复制。旧 Research 导出先写同级临时目录，全部生成成功后才替换正式目录；输出目录与任何旧资料源重合时直接拒绝。清理旧验收目录仍按本文第 3 节逐项人工核对，不能把“脚本能删”当成“可以删”。
 
 | 产物 | 保留规则 |

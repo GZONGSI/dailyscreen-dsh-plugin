@@ -29,9 +29,11 @@ import {
   assertInsideDev,
   createReporter,
   isAlive,
+  logRunArtifacts,
   loginToHost,
   processExecutable,
   redactTokens,
+  removeRunArtifacts,
   requestJson,
   startSession,
   stopSession,
@@ -72,6 +74,18 @@ const RECEIPT = '/dailyscreen/api/receipt'
 
 const reporter = createReporter('desktop')
 const { step, ok, bad, assert, require } = reporter
+
+/** 本轮新建、收尾要删的目录。固定的 `data`、隔离 Home/Profile 与 venv 跨轮复用，不登记。 */
+const runArtifacts = []
+
+/** 按时间戳新建本轮数据目录；显式指定 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 时由使用者负责。 */
+function ownRunDataDir(prefix, runStamp) {
+  const explicit = process.env.DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR
+  if (explicit !== undefined && explicit !== '') return path.resolve(devRoot, explicit)
+  const dir = path.resolve(devRoot, `${prefix}-${runStamp}`)
+  runArtifacts.push({ root: devRoot, path: dir })
+  return dir
+}
 
 /** 桌面隔离实例的进程环境：Home、Profile、数据目录和解释器都在同一隔离根。 */
 function dshEnv() {
@@ -523,7 +537,7 @@ const commands = {
 
   async outcome() {
     const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
-    dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR ?? `data-02-outcome-${runStamp}`)
+    dataDir = ownRunDataDir('data-02-outcome', runStamp)
     assertInsideDev(devRoot, dataDir, '桌面数据目录')
     mkdirSync(dataDir, { recursive: true })
     checkInstallation()
@@ -557,6 +571,11 @@ try {
 } catch (error) {
   console.error(`\n执行失败：${error instanceof Error ? error.message : String(error)}`)
   reporter.failures.push(error instanceof Error ? error.message : String(error))
+} finally {
+  // 本轮按时间戳新建的数据目录一律回收；排查失败时用 DAILYSCREEN_KEEP_DATA=1 保留。
+  for (const artifact of runArtifacts) {
+    logRunArtifacts(removeRunArtifacts(artifact.root, [artifact.path]))
+  }
 }
 
 process.exit(reporter.finish('桌面端核对通过。'))

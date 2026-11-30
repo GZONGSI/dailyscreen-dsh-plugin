@@ -10,10 +10,44 @@
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 
 import { assertInsideDev, dshCliEntry } from './isolation.mjs'
 import { asarHas, readAsarText } from '../asar-index.mjs'
+
+/** 带摘要的包名：`<base>-<12 位十六进制>.tgz`。用于把「同版本的其他构建」和别的版本区分开。 */
+const stampedPattern = (base) => new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{12}\\.tgz$`)
+
+/**
+ * 仍被 Profile 指向的 tarball。
+ *
+ * `.local/pkgs` 是隔离实例和日用 Profile 共用的包目录：日用 Profile 的 `package.json`
+ * 里就是这些 `file:` 路径。清理同版本旧构建时不能把还在被引用的包删掉，
+ * 否则日用 Profile 下次重装会指向不存在的文件（tarball 摘要随打包时间变化，删了就复现不出来）。
+ */
+function referencedTarballs(packageName, ...homes) {
+  const referenced = new Set()
+  for (const home of homes) {
+    if (typeof home !== 'string' || home === '') continue
+    const profilesDir = path.join(home, 'profiles')
+    if (!existsSync(profilesDir)) continue
+    for (const entry of readdirSync(profilesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const manifest = path.join(profilesDir, entry.name, 'package.json')
+      if (!existsSync(manifest)) continue
+      try {
+        const specifier = JSON.parse(readFileSync(manifest, 'utf8'))?.dependencies?.[packageName]
+        if (typeof specifier === 'string' && specifier.startsWith('file:')) {
+          referenced.add(path.resolve(specifier.slice(5)))
+        }
+      } catch {
+        // 读不了或格式不对的 Profile 不参与判断，别让它挡住收尾。
+      }
+    }
+  }
+  return referenced
+}
 
 export function desktopInstallRoot() {
   return process.env.DAILYSCREEN_DESKTOP_ROOT ?? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'DeepSeek Harness')
@@ -127,11 +161,20 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     const base = path.basename(source, '.tgz')
     const stamped = path.join(packagesDir, `${base}-${digest}.tgz`)
     copyFileSync(source, stamped)
-    // 只清理同一来源版本的旧构建；基线包与候选包是不同的 base，不能互相删除。
+    // 只清理同一版本的其他构建：`<base>-<12 位摘要>.tgz`。
+    // 不能按前缀删——`…core.14` 的前缀也命中 `…core.14-b-<摘要>.tgz`，
+    // 那是另一个版本（派生候选）的包，可能是日用 Profile 正在用的。
+    // 仍被 Profile 指向的文件一律跳过，删了日用 Profile 就指向不存在的包。
+    const pattern = stampedPattern(base)
+    const referenced = referencedTarballs(packageName, path.join(homedir(), '.dsh'), home)
     for (const entry of readdirSync(packagesDir)) {
-      if (entry.startsWith(`${base}-`) && entry.endsWith('.tgz') && entry !== path.basename(stamped)) {
-        rmSync(path.join(packagesDir, entry), { force: true })
+      if (entry === path.basename(stamped) || !pattern.test(entry)) continue
+      const candidate = path.resolve(packagesDir, entry)
+      if (referenced.has(candidate)) {
+        console.log(`保留仍被 Profile 引用的包：${entry}`)
+        continue
       }
+      rmSync(candidate, { force: true })
     }
     return stamped
   }
