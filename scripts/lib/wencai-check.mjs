@@ -90,7 +90,8 @@ class Page {
         const target = ${JSON.stringify(text)};
         const button = [...document.querySelectorAll('button')].find((element) => {
           const label = (element.innerText ?? '').trim();
-          return ${exact ? 'label === target' : 'label.includes(target)'};
+          const accessible = (element.getAttribute('aria-label') ?? '').trim();
+          return ${exact ? 'label === target || accessible === target' : 'label.includes(target) || accessible.includes(target)'};
         });
         if (!button) return 'missing';
         if (button.disabled) return 'disabled';
@@ -835,6 +836,52 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(ready?.readDisabled === false, `${label}：结果页启用读取`)
     assert(ready?.buttons.includes('打开问财结果页'), `${label}：已连接时提供新问句入口`)
     facts.screenshots.ready = await workbench.screenshot(path.join(evidenceDir, 'wencai-ready.png'))
+
+    // 已连接时点顶栏「刷新」：只重跑一次现有页面探测，不新开/重导航问财页面。
+    const navigationsBeforeRefresh = launched.fixtureQueries.length
+    const targetsBeforeRefresh = await launched.cdp.send('Target.getTargets')
+    const wencaiInfo = targetsBeforeRefresh.result?.targetInfos?.find(
+      (info) => info.type === 'page' && info.url.startsWith(WENCAI_ORIGIN),
+    )
+    assert(wencaiInfo !== undefined, `${label}：刷新前找得到已打开的问财结果页`)
+    const attached = await launched.cdp.send('Target.attachToTarget', { targetId: wencaiInfo?.targetId, flatten: true })
+    const probeSession = attached.result?.sessionId
+    assert(typeof probeSession === 'string', `${label}：可读取问财结果页收到的探测消息`)
+    if (typeof probeSession === 'string') {
+      await launched.cdp.send('Runtime.enable', {}, probeSession)
+      await launched.cdp.send('Runtime.evaluate', {
+        expression: `(() => {
+          window.__wencaiPingCalls = 0;
+          window.addEventListener('message', (event) => {
+            const data = event.data;
+            if (data && data.kind === 'dailyscreen-wencai' && data.type === 'ping') window.__wencaiPingCalls += 1;
+          });
+          return true;
+        })()`,
+        returnByValue: true,
+      }, probeSession)
+    }
+    const probeCallsInPage = async () => {
+      const reply = await launched.cdp.send('Runtime.evaluate', {
+        expression: 'window.__wencaiPingCalls',
+        returnByValue: true,
+      }, probeSession)
+      return reply.result?.result?.value
+    }
+    assert(await workbench.clickButton('刷新'), `${label}：已连接时可点顶栏「刷新」`)
+    const probeOnce = await pollValue(async () => (await probeCallsInPage()) === 1 ? 1 : null, 10_000)
+    assert(probeOnce === 1, `${label}：顶栏刷新只发起一次页面探测`)
+    await wait(600)
+    const probeCalls = await probeCallsInPage()
+    assert(probeCalls === 1, `${label}：顶栏刷新不重复探测（${probeCalls} 次）`)
+    assert(launched.fixtureQueries.length === navigationsBeforeRefresh,
+      `${label}：顶栏刷新不重新导航问财页面（${navigationsBeforeRefresh} → ${launched.fixtureQueries.length}）`)
+    const afterRefresh = await assertCleanPanel(workbench, `${label}（刷新后）`, reporter)
+    assert(afterRefresh?.connection === ready?.connection, `${label}：刷新后保持原有连接状态`)
+    facts.refreshProbe = { calls: probeCalls, navigations: 0 }
+    if (typeof probeSession === 'string') {
+      await launched.cdp.send('Target.detachFromTarget', { sessionId: probeSession }).catch(() => undefined)
+    }
     await narrowWorkbench(workbench, reporter, `${label}（窄栏就绪）`)
     await assertNoHorizontalOverflow(workbench, `${label}（窄栏就绪）`, reporter)
     facts.narrow.ready = true

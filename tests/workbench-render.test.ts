@@ -1209,12 +1209,20 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
 
   const nav = elements.find((element) => element.props?.className === 'ds-nav')
   const navStyle = nav?.props?.style as { justifyContent?: string; gap?: number } | undefined
-  assert.equal(navStyle?.justifyContent, 'center', '页签带居中，不挤在左侧且不依赖可能滞后的样式表')
+  assert.equal(navStyle?.justifyContent, 'flex-start', '页签带用首尾自动外边距居中，溢出时仍可从左缘滚动')
   assert.equal(navStyle?.gap, 24, '宽屏页签间隔至少两个中文字宽')
   const firstTab = elements.find((element) => element.type === 'button' && elementText(element.children) === '问财选股')
-  const firstTabStyle = firstTab?.props?.style as { fontSize?: number; padding?: string } | undefined
+  const firstTabStyle = firstTab?.props?.style as {
+    fontSize?: number
+    padding?: string
+    marginInlineStart?: string
+  } | undefined
   assert.equal(firstTabStyle?.fontSize, 14, '宽屏页签字号内联')
   assert.equal(firstTabStyle?.padding, '5px 12px', '宽屏页签留白内联')
+  assert.equal(firstTabStyle?.marginInlineStart, 'auto', '首项自动外边距：装得下时居中，装不下时从 0 开始')
+  const tabs = elements.filter((element) => element.type === 'button' && element.props?.['aria-pressed'] !== undefined)
+  const lastTabStyle = tabs.at(-1)?.props?.style as { marginInlineEnd?: string } | undefined
+  assert.equal(lastTabStyle?.marginInlineEnd, 'auto', '末项自动外边距与首项共同居中')
 
   const refresh = elements.filter((element) => (
     element.type === 'button' && elementText(element.children).includes('刷新')
@@ -1310,6 +1318,99 @@ test('顶栏刷新：一次点击把同一刷新信号交给导入、数据中�
   ;(refresh.props?.onClick as () => void)()
   elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
   assert.deepEqual(tokens(elements), { import: 1, market: 1, wencai: 1 }, '三处共用同一次刷新信号')
+})
+
+test('顶栏刷新只推进当前页事实，隐藏页签不积累补读信号', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { surface: 'main', host: {}, turnSignal: 0 }
+  runtime.render(workspace.Workbench, props, { runEffects: false })
+  let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  const facts = (nodes: ElementLike[]): Record<string, unknown> => ({
+    candidate: nodes.find((element) => element.type === workspace.CandidateWorkspace)?.props?.factsToken,
+    observation: nodes.find((element) => element.type === workspace.ObservationWorkspace)?.props?.factsToken,
+    monitoring: nodes.find((element) => element.type === workspace.MonitoringWorkspace)?.props?.factsToken,
+  })
+  assert.deepEqual(facts(elements), { candidate: 0, observation: 0, monitoring: 0 })
+
+  const refresh = (): void => {
+    const button = elements.find((element) => (
+      element.type === 'button' && element.props?.['aria-label'] === '刷新（回读当前页事实）'
+    ))
+    ;(button?.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  }
+  refresh()
+  assert.deepEqual(facts(elements), { candidate: 0, observation: 0, monitoring: 0 }, '导入页刷新不推进候选/观察/监控信号')
+
+  const monitorTab = elements.find((element) => element.type === 'button' && elementText(element.children) === '统计监控')
+  ;(monitorTab?.props?.onClick as () => void)()
+  elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  refresh()
+  assert.deepEqual(facts(elements), { candidate: 0, observation: 0, monitoring: 1 }, '监控页刷新只推进监控信号')
+})
+
+test('诊断打开与手动重读并发时，较旧的状态响应不覆盖新结论', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const ready = {
+    ...FAILED_STATUS,
+    ready: true,
+    worker: { ...FAILED_STATUS.worker, phase: 'ready', detail: undefined, lastExit: undefined },
+    runtime: { ...FAILED_STATUS.runtime, problem: null },
+  }
+  let statusCalls = 0
+  const gates: Array<() => void> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/status')) {
+      statusCalls += 1
+      if (statusCalls === 1) return jsonResponse(ready)
+      const call = statusCalls
+      return await new Promise<Response>((resolve) => {
+        gates.push(() => resolve(jsonResponse(call === 2 ? ready : FAILED_STATUS)))
+      })
+    }
+    if (url.includes('/market/status')) return jsonResponse({ lastRun: null, pendingCount: 0 })
+    if (url.includes('/pending')) return jsonResponse({ items: [] })
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
+    ;(more?.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const item = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '运行与诊断'
+    ))
+    ;(item?.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const reread = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '重新读取状态'
+    ))
+    assert.ok(reread !== undefined, '在途时仍可主动重读状态')
+    ;(reread.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(gates.length, 2, '打开诊断与手动重读各发一次状态请求')
+
+    // 新请求先返回失败，旧请求后返回就绪；结论必须停在较新的失败上。
+    gates[1]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    gates[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
+    assert.match(elementText(conclusion), /运行准备未完成/, '旧的就绪响应不能覆盖新的失败结论')
+    assert.equal(elementText(conclusion).includes('Core 已连接，可以正常读取与写入业务事实。'), false)
+  } finally {
+    globalThis.fetch = original
+    restoreGlobals()
+  }
 })
 
 test('诊断对话框：结论 / 运行中的 Core 分组，技术详情默认折叠', async () => {
@@ -1665,6 +1766,104 @@ test('导入页「刷新」重读草稿，草稿未保存的编辑不被覆盖',
   }
 })
 
+test('导入草稿：连续刷新在途时合并为一次回读', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { ImportDraft } from './src/client/import-draft.tsx'",
+  ]) as unknown as { ImportDraft: (props: Record<string, unknown>) => unknown }
+  const draft = {
+    draft: { body: '000001', revision: 1, updatedAt: '2026-11-30T10:00:00.000Z', lineCount: 1 },
+    handoff: null,
+    nextStep: '',
+  }
+  let calls = 0
+  const gates: Array<() => void> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/import/draft')) {
+      calls += 1
+      if (calls === 2) {
+        return await new Promise<Response>((resolve) => {
+          gates.push(() => resolve(jsonResponse(draft)))
+        })
+      }
+      return jsonResponse(draft)
+    }
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const props = {
+      active: true,
+      refreshToken: 0,
+      submitBlocked: false,
+      onSubmitDraft: async () => true,
+      onPrefillBlocked: () => undefined,
+    }
+    runtime.render(module.ImportDraft, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(calls, 1, '首次进入读取一次草稿')
+
+    runtime.render(module.ImportDraft, { ...props, refreshToken: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    runtime.render(module.ImportDraft, { ...props, refreshToken: 2 }, { runEffects: false })
+    runtime.runPendingEffects()
+    assert.equal(calls, 2, '第二次刷新在途时合并，不重复请求草稿')
+    gates[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(calls, 2)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('导入页：连续刷新在批次读取在途时合并成一次', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  let batchCalls = 0
+  const gates: Array<() => void> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/import/batches')) {
+      batchCalls += 1
+      if (batchCalls === 1) {
+        return await new Promise<Response>((resolve) => {
+          gates.push(() => resolve(jsonResponse({ batches: [], total: 0, offset: 0, limit: 20 })))
+        })
+      }
+      return jsonResponse({ batches: [], total: 0, offset: 0, limit: 20 })
+    }
+    if (url.includes('/import/requests')) return jsonResponse({ requests: [] })
+    if (url.includes('/import/draft')) return jsonResponse({ draft: null, handoff: null, nextStep: '' })
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const props = {
+      status: { ready: true },
+      active: true,
+      refreshSignal: 0,
+      onReloadStatus: async () => undefined,
+      onStartClassification: () => undefined,
+      onPrefillBlocked: () => undefined,
+    }
+    runtime.render(workspace.ImportWorkspace, props)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(batchCalls, 1, '首次进入读取批次')
+
+    runtime.render(workspace.ImportWorkspace, { ...props, refreshSignal: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    runtime.render(workspace.ImportWorkspace, { ...props, refreshSignal: 2 }, { runEffects: false })
+    runtime.runPendingEffects()
+    assert.equal(batchCalls, 1, '首次读取在途时，连续刷新合并到同一次批次回读')
+    gates[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(batchCalls, 1, '合并不额外补发批次请求')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test('数据中心：手动刷新与轮询在途时合并成一次回读', async () => {
   const restoreGlobals = stubBrowserGlobals()
   const runtime = createHookRuntime()
@@ -1739,6 +1938,111 @@ test('数据中心：手动刷新与轮询在途时合并成一次回读', async
     gates[0]?.()
     await new Promise((resolve) => setTimeout(resolve, 30))
     assert.ok(statusCalls() >= 1)
+  } finally {
+    globalThis.fetch = original
+    restoreGlobals()
+  }
+})
+
+test('数据中心：提交后强制新读，不复用提交前的在途状态', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const base = {
+    targetTradeDate: '2026-11-27',
+    targetSource: 'tdx',
+    calendarAvailable: true,
+    adjust: 'qfq',
+    adjustLabel: '前复权',
+    scopeCount: 0,
+    scopeLabel: '全部证券',
+    stocks: [],
+    stockTotal: 0,
+    stockOffset: 0,
+    stockLimit: 200,
+    stocksHasMore: false,
+    pendingCount: 0,
+    items: [],
+    retryCount: 0,
+    retrySources: [],
+    lastRun: null,
+    history: [],
+    auto: {
+      enabled: false,
+      window: '16:30–22:30 每小时补取',
+      slot: null,
+      startupPending: false,
+      rounds: [],
+      completable: false,
+      reason: null,
+    },
+    turnover: {
+      windowDays: 0,
+      windowStart: null,
+      windowEnd: null,
+      pendingCount: 0,
+      pendingSecurityIds: [],
+      latestDate: null,
+      source: null,
+    },
+    sourceLabel: '通达信',
+    nextStep: '',
+  }
+  let statusCalls = 0
+  const gates: Array<() => void> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/market/status')) {
+      statusCalls += 1
+      if (statusCalls === 1) {
+        return await new Promise<Response>((resolve) => {
+          gates.push(() => resolve(jsonResponse(base)))
+        })
+      }
+      return jsonResponse({
+        ...base,
+        lastRun: {
+          runId: 'run-1',
+          status: 'running',
+          total: 10,
+          done: 2,
+          failed: 0,
+          skipped: 0,
+          startedAt: '2026-11-30T10:00:00.000Z',
+          phase: 'quotes',
+          currentSecurity: null,
+          cancelRequested: false,
+        },
+      })
+    }
+    if (url.includes('/market/update')) return jsonResponse({ run: null, items: [] })
+    if (url.includes('/execute')) {
+      return jsonResponse({ requestId: 'req-1', status: 'accepted', result: { nextStep: '已提交行情更新。' } })
+    }
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const props = { active: true, refreshSignal: 0 }
+    runtime.render(workspace.MarketWorkspace, props)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    let elements = collectElements(runtime.render(workspace.MarketWorkspace, props, { runEffects: false }))
+    assert.equal(statusCalls, 1, '进页时先有一次状态读取在途')
+
+    const update = elements.find((element) => element.type === 'button' && elementText(element.children).trim() === '更新数据')
+    assert.ok(update !== undefined)
+    ;(update.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(statusCalls, 2, '提交成功后必须发一次新的状态读取')
+
+    // 旧请求此时才返回「没有活动轮次」；它属于上一代，不能覆盖提交后的进度。
+    gates[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    elements = collectElements(runtime.render(workspace.MarketWorkspace, props, { runEffects: false }))
+    const text = elements.map((element) => elementText(element.children)).join('\n')
+    assert.match(text, /更新进行中|本轮更新/, '接单后应显示进度而不是停留在无轮次状态')
+    assert.match(text, /2 \/ 10 只/, '显示新读取的轮次进度')
+    assert.equal(statusCalls, 2, '迟到的旧响应不触发额外请求')
   } finally {
     globalThis.fetch = original
     restoreGlobals()

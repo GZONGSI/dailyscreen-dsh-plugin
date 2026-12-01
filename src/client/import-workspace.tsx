@@ -191,6 +191,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [dismissedSelection, setDismissedSelection] = React.useState<string | null>(null)
   const fileInput = React.useRef<HTMLInputElement | null>(null)
   const alive = React.useRef(true)
+  /** 批次/请求与明细各自的在途回读；同一参数重复触发时合并成一次请求。 */
+  const batchSeq = React.useRef(0)
+  const batchLoad = React.useRef<{ key: string; promise: Promise<void> } | null>(null)
+  const detailSeq = React.useRef(0)
+  const detailLoad = React.useRef<{ key: string; promise: Promise<void> } | null>(null)
+  /** 一次顶栏刷新周期；连续点击只保留第一次，草稿读取也随周期只触发一次。 */
+  const refreshCycle = React.useRef<Promise<void> | null>(null)
   // 结果未知时来源已锁定：编辑过的列表不能混进原来那个 requestId。
   const locked = retry !== null
 
@@ -202,49 +209,71 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }, [])
 
   // 读最近批次与未完成请求；已经选中批次时不抢用户的选择。
-  React.useEffect(() => {
-    if (!ready) return undefined
-    let active = true
-    void (async () => {
+  const loadBatches = React.useCallback(async (): Promise<void> => {
+    if (!ready) return
+    const key = String(batchOffset)
+    const running = batchLoad.current
+    if (running !== null && running.key === key) return running.promise
+    const id = ++batchSeq.current
+    const promise = (async () => {
       try {
         const [listed, requests] = await Promise.all([api.listBatches(BATCH_PAGE, batchOffset), api.listRequests()])
-        if (!active) return
+        if (!alive.current || id !== batchSeq.current) return
         setBatches(listed.batches)
         setBatchTotal(listed.total)
         setBatchesFrom(listed.offset)
         setUnfinished(requests.requests)
         setSelectedId((current) => current ?? listed.batches[0]?.batchId ?? null)
       } catch (cause) {
-        if (active) setError(messageOf(cause))
+        if (alive.current && id === batchSeq.current) setError(messageOf(cause))
       }
     })()
-    return () => {
-      active = false
+    const entry = { key, promise }
+    batchLoad.current = entry
+    try {
+      await promise
+    } finally {
+      if (batchLoad.current === entry) batchLoad.current = null
     }
-  }, [ready, reloadToken, batchOffset])
+  }, [ready, batchOffset])
 
-  // 选中批次 / 翻页 / 刷新后读取明细。
-  React.useEffect(() => {
+  // 选中批次 / 翻页后读取明细；刷新时同一批次、同一页在途则直接合并。
+  const loadDetail = React.useCallback(async (): Promise<void> => {
     if (selectedId === null) {
       setDetail(null)
-      return undefined
+      return
     }
-    let active = true
-    void (async () => {
+    const key = `${selectedId}|${detailOffset}`
+    const running = detailLoad.current
+    if (running !== null && running.key === key) return running.promise
+    const id = ++detailSeq.current
+    const promise = (async () => {
       try {
         const loaded = await api.fetchBatch(selectedId, STOCK_PAGE, detailOffset)
-        if (active) setDetail(loaded)
+        if (alive.current && id === detailSeq.current) setDetail(loaded)
       } catch (cause) {
-        if (active) {
+        if (alive.current && id === detailSeq.current) {
           setDetail(null)
           setError(messageOf(cause))
         }
       }
     })()
-    return () => {
-      active = false
+    const entry = { key, promise }
+    detailLoad.current = entry
+    try {
+      await promise
+    } finally {
+      if (detailLoad.current === entry) detailLoad.current = null
     }
-  }, [selectedId, detailOffset, reloadToken])
+  }, [selectedId, detailOffset])
+
+  React.useEffect(() => {
+    void loadBatches()
+  }, [loadBatches])
+
+  React.useEffect(() => {
+    void loadDetail()
+  }, [loadDetail])
 
   // 换到另一个批次时清掉上一个批次的补录文本、确认提示与"稍后处理"。
   React.useEffect(() => {
@@ -254,7 +283,16 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     setDismissedSelection(null)
   }, [selectedId])
 
-  const refresh = React.useCallback(() => setReloadToken((value) => value + 1), [])
+  const refresh = React.useCallback((): void => {
+    if (!ready || refreshCycle.current !== null) return
+    // 草稿与交接也只在一次刷新周期里重读一次；批次和明细则由各自的合并器去重。
+    setReloadToken((value) => value + 1)
+    const cycle = Promise.all([loadBatches(), loadDetail()]).then(() => undefined)
+    refreshCycle.current = cycle
+    void cycle.finally(() => {
+      if (refreshCycle.current === cycle) refreshCycle.current = null
+    })
+  }, [ready, loadBatches, loadDetail])
 
   // 顶栏「刷新」只回读当前页：保留已选批次、翻页位置、来源草稿与正在编辑的内容。
   useRefreshSignal(props.refreshSignal, props.active, refresh)

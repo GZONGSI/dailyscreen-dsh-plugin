@@ -655,7 +655,8 @@ async function verifyCombinedPath({
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         if (root === null) return 'missing'
         const button = [...root.querySelectorAll('.ds-nav button')]
-          .find((el) => el.getBoundingClientRect().width > 0 && (el.innerText ?? '').trim() === '统计监控')
+          .find((el) => el.getBoundingClientRect().width > 0
+            && ((el.getAttribute('aria-label') ?? el.innerText ?? '')).trim() === '统计监控')
         if (button === undefined) return 'missing'
         button.click()
         return 'clicked'

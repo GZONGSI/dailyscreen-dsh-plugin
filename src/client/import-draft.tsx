@@ -54,6 +54,8 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
   const alive = React.useRef(true)
   const writeInFlight = React.useRef(false)
   const loadId = React.useRef(0)
+  /** 在途草稿回读：连续刷新合并成一次请求，避免旧请求的失败盖住新结果。 */
+  const loadInFlight = React.useRef<Promise<void> | null>(null)
 
   React.useEffect(() => {
     alive.current = true
@@ -71,24 +73,39 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
     return () => onPrefillBlocked(false)
   }, [onPrefillBlocked, prefillBlocked])
 
-  const load = React.useCallback(async (discardEdits = false) => {
+  const load = React.useCallback(async (discardEdits = false, reportError = true): Promise<void> => {
     const id = ++loadId.current
-    const next = await api.fetchDraft()
-    if (!alive.current || id !== loadId.current) return
-    setEditor((current) => {
-      if (!discardEdits && current.body !== (current.base?.body ?? '')) {
-        return { ...current, view: next }
+    try {
+      const next = await api.fetchDraft()
+      if (!alive.current || id !== loadId.current) return
+      setEditor((current) => {
+        if (!discardEdits && current.body !== (current.base?.body ?? '')) {
+          return { ...current, view: next }
+        }
+        return { view: next, base: next.draft, body: next.draft?.body ?? '' }
+      })
+      setError(null)
+    } catch (cause) {
+      // 已被更新的回读取代时静默丢弃：旧请求失败不能出现在新请求成功之后。
+      if (!alive.current || id !== loadId.current) return
+      if (reportError) {
+        setError(messageOf(cause))
+        return
       }
-      return { view: next, base: next.draft, body: next.draft?.body ?? '' }
-    })
+      throw cause
+    }
   }, [])
 
-  const refresh = React.useCallback(async (discardEdits = false) => {
+  const refresh = React.useCallback(async (discardEdits = false): Promise<void> => {
     if (writeInFlight.current) return
+    const running = loadInFlight.current
+    if (running !== null) return running
+    const promise = load(discardEdits)
+    loadInFlight.current = promise
     try {
-      await load(discardEdits)
-    } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
+      await promise
+    } finally {
+      if (loadInFlight.current === promise) loadInFlight.current = null
     }
   }, [load])
 
@@ -113,7 +130,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       const receipt = recovering ? await api.fetchReceipt(operation.requestId) : null
       if (receipt === null) await api.execute(operation.requestId, operation.command)
       committed = true
-      await load(true)
+      await load(true, false)
       if (alive.current) {
         setUnconfirmed(null)
         setNotice(operation.message)

@@ -48,13 +48,14 @@ export class CdpConnection {
     this.pending = new Map()
     this.listeners = new Map()
     this.exceptions = []
+    this.closed = false
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined) {
         const settle = this.pending.get(message.id)
         if (settle !== undefined) {
           this.pending.delete(message.id)
-          settle(message)
+          settle.resolve(message)
         }
         return
       }
@@ -64,6 +65,16 @@ export class CdpConnection {
       }
       this.listeners.get(message.method)?.(message.params, message.sessionId)
     })
+    // CDP 断线后挂起的请求必须结束；否则收尾会一直等 `Browser.close`，
+    // 后续强退与临时目录清理都执行不到。
+    socket.addEventListener('close', () => this.failPending(new Error('CDP 连接已关闭')))
+    socket.addEventListener('error', () => this.failPending(new Error('CDP 连接失败')))
+  }
+
+  failPending(cause) {
+    this.closed = true
+    for (const settle of this.pending.values()) settle.reject(cause)
+    this.pending.clear()
   }
 
   on(method, listener) {
@@ -71,14 +82,16 @@ export class CdpConnection {
   }
 
   send(method, params = {}, sessionId) {
+    if (this.closed) return Promise.reject(new Error('CDP 连接已关闭'))
     const id = ++this.nextId
     const payload = { id, method, params }
     if (sessionId !== undefined) payload.sessionId = sessionId
     this.socket.send(JSON.stringify(payload))
-    return new Promise((resolve) => this.pending.set(id, resolve))
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
   }
 
   close() {
+    this.failPending(new Error('CDP 会话已关闭'))
     try {
       this.socket.close()
     } catch {
@@ -138,18 +151,44 @@ export function launchHeadlessBrowser({ port, profileDir, extraArgs = [] }) {
   )
 }
 
+/** 给可能永远不返回的 CDP 请求加一个可清理的超时，避免定时器吊住收尾进程。 */
+async function withTimeout(promise, ms) {
+  let timer = null
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  try {
+    await Promise.race([promise, timeout])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
 /** 关掉浏览器并删除本次临时资料目录；失败路径也走这里，不留进程和 Profile。 */
 export async function closeHeadlessBrowser({ browser, cdp, profileDir, rootDir }) {
-  await cdp?.send('Browser.close').catch(() => undefined)
+  // CDP 可能已经断线或对端不再回应；等待关闭请求不能无限挂住收尾。
+  const closeRequest = cdp === undefined
+    ? Promise.resolve()
+    : cdp.send('Browser.close').catch(() => undefined)
+  await withTimeout(closeRequest, 2_000)
   cdp?.close()
   const exited = () => browser.exitCode !== null || browser.signalCode !== null
   if (!(await waitFor(exited, 15_000))) {
     // 只强退本次验收启动的 headless 浏览器，不碰任何日常桌面实例。
-    spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' })
+    if (Number.isInteger(browser.pid) && browser.pid > 0) {
+      spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' })
+    }
+    if (!(await waitFor(exited, 15_000)) && Number.isInteger(browser.pid) && browser.pid > 0) {
+      spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' })
+      await waitFor(exited, 10_000)
+    }
   }
-  await waitFor(exited, 15_000)
-  if (rootDir !== undefined && path.dirname(realpathSync(profileDir)) !== realpathSync(rootDir)) {
-    throw new Error(`浏览器资料目录不在本次隔离根内：${profileDir}`)
+  if (rootDir !== undefined) {
+    const root = realpathSync(rootDir)
+    const profile = existsSync(profileDir) ? realpathSync(profileDir) : path.resolve(profileDir)
+    if (profile !== root && path.dirname(profile) !== root) {
+      throw new Error(`浏览器资料目录不在本次隔离根内：${profileDir}`)
+    }
   }
   // Windows 上浏览器退出后，文件句柄可能还需要一点时间释放。
   await rm(profileDir, { recursive: true, maxRetries: 8, retryDelay: 250 })

@@ -212,7 +212,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [statusError, setStatusError] = React.useState<string | null>(null)
   /** 运行状态回读在途：诊断「结论」先显示正在检查，不拿旧结论冒充当前状态。 */
   const [statusRefreshing, setStatusRefreshing] = React.useState(false)
-  const statusReads = React.useRef(0)
+  /** 只让最新一次状态回读落状态；打开诊断与「重新读取状态」并发时旧响应不能覆盖新结论。 */
+  const statusSeq = React.useRef(0)
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
@@ -647,8 +648,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (strip === null) return
     const active = strip.querySelector<HTMLButtonElement>('button[aria-current="page"]')
     if (active === null) return
-    const start = active.offsetLeft
-    const end = start + active.offsetWidth
+    // 用视口坐标而不是 `offsetLeft`：页签带不是定位祖先，offsetLeft 可能相对整个工作台。
+    const stripRect = strip.getBoundingClientRect()
+    const activeRect = active.getBoundingClientRect()
+    const start = activeRect.left - stripRect.left + strip.scrollLeft
+    const end = start + activeRect.width
     if (start < strip.scrollLeft) strip.scrollTo({ left: Math.max(0, start - 8) })
     else if (end > strip.scrollLeft + strip.clientWidth) {
       strip.scrollTo({ left: end - strip.clientWidth + 8 })
@@ -686,19 +690,19 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   const refreshStatus = React.useCallback(async () => {
-    statusReads.current += 1
+    const seq = ++statusSeq.current
     setStatusRefreshing(true)
     try {
       const next = await api.fetchStatus()
-      if (alive.current) {
+      if (alive.current && seq === statusSeq.current) {
         setStatus(next)
         setStatusError(null)
       }
     } catch (cause) {
-      if (alive.current) setStatusError(messageOf(cause))
+      if (alive.current && seq === statusSeq.current) setStatusError(messageOf(cause))
     } finally {
-      statusReads.current -= 1
-      if (alive.current && statusReads.current === 0) setStatusRefreshing(false)
+      // 较新的回读已经落地时，旧的迟到响应结束不得把「正在检查」重新点亮或熄灭。
+      if (alive.current && seq === statusSeq.current) setStatusRefreshing(false)
     }
   }, [])
 
@@ -712,9 +716,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 运行状态与协作诊断属于按需入口，不随这次页面回读自动请求。
    */
   const refreshFacts = (): void => {
-    bumpCandidateFacts()
-    bumpObservationFacts()
-    bumpMonitoringFacts()
+    // 只推进当前页自己的事实信号。隐藏页签在切换时按 `active` 自行回读；
+    // 这里若顺手推进它们，切过去会先补一次、入页再读一次，留下重复请求。
+    bumpFactsForTab(tab)
     setRefreshSignal((value) => value + 1)
   }
 
@@ -1101,16 +1105,23 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     </div>
   )
   // 热更新可能暂时保留旧样式表；页签间距和字号内联，避免升级后仍按旧值挤在一起。
+  // 首尾自动外边距在装得下时把整组居中；装不下时自动归零，首项从可视区左缘开始，
+  // 不会像 `justify-content: center` 那样把溢出的一半藏到不可滚动的负方向。
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
-      style={{ justifyContent: 'center', gap: tight ? 20 : 24 }}>
-      {TABS.map((view) => {
+      style={{ justifyContent: 'flex-start', gap: tight ? 20 : 24 }}>
+      {TABS.map((view, index) => {
         const label = labels[view]
         return (
           <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
             aria-label={tight ? label : undefined}
             title={tight ? label : undefined}
-            style={{ padding: compact ? '4px 10px' : '5px 12px', fontSize: compact ? 13 : 14 }}
+            style={{
+              padding: compact ? '4px 10px' : '5px 12px',
+              fontSize: compact ? 13 : 14,
+              marginInlineStart: index === 0 ? 'auto' : undefined,
+              marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
+            }}
             onClick={() => {
               setSearchPaneOpen(false)
               closeSearch()

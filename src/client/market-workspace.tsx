@@ -148,10 +148,12 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
     }
   }, [])
 
-  const refresh = React.useCallback((append = false): Promise<void> => {
+  const refresh = React.useCallback((append = false, force = false): Promise<void> => {
     if (!append) {
       const running = inFlight.current
-      if (running !== null) return running
+      // 普通刷新与轮询合并到在途回读；提交/取消后的回读必须重新读取，否则会复用
+      // 提交前发出、轮次尚未落盘的旧响应，界面就一直看不到新进度。
+      if (running !== null && !force) return running
       const gen = ++generation.current
       let promise: Promise<void>
       promise = load(false, gen).finally(() => {
@@ -216,8 +218,9 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
         if (!alive.current) return
         setPending(null)
         setNotice(typeof result.nextStep === 'string' ? result.nextStep : `${command.label}已提交。`)
-        // 回执和轮次同事务落盘，立即显示进度；终态由活动轮次的轮询读回。
-        void refresh()
+        // 回执和轮次同事务落盘，提交后强制新读一次；不能复用提交前已在途的旧状态，
+        // 否则旧响应没有活动轮次时，2 秒轮询不会启动，进度要等下次进页才出现。
+        void refresh(false, true)
       } catch (cause) {
         if (!alive.current) return
         if (rejected(cause) || (cause instanceof ApiFailure && cause.code === 'state-conflict')) {
@@ -265,7 +268,7 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
         false,
       )
       setNotice('已请求取消；已保存的结果保留，尚未开始的采集不再请求。')
-      await refresh()
+      await refresh(false, true)
     } catch (cause) {
       setError(messageOf(cause))
     } finally {
