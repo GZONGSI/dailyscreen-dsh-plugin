@@ -6,6 +6,7 @@
  * “组件函数能跑完 + 传给页面组件的 props 正确”，不替代浏览器里的真实点击验收。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
@@ -200,6 +201,35 @@ async function buildWorkbenchModule(
   const run = new Function('module', 'exports', 'require', `${output.text}\nreturn module.exports;`)
   return run(module, module.exports, requireStub) as BuiltModule
 }
+
+test('工作台重新挂载会更新页面残留的旧样式，主区和右栏共用同一份', async () => {
+  const workspace = await buildWorkbenchModule({
+    ...reactStub,
+    useLayoutEffect: (effect: () => void) => effect(),
+  }, ["export { Workbench } from './src/client/workbench.tsx'"])
+  const css = readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8')
+  const style = { textContent: '.ds-candidate-toolbar { display: block }' }
+  const head = [style]
+  const originalDocument = globalThis.document
+  const stub = {
+    querySelector: (selector: string) => selector === 'style[data-dailyscreen-workbench-style]' ? head[0] ?? null : null,
+    createElement: () => ({ textContent: '', setAttribute: () => undefined }),
+    head: { append: (element: typeof style) => head.push(element) },
+  }
+  globalThis.document = stub as unknown as Document
+  try {
+    workspace.Workbench({ surface: 'main', host: {}, turnSignal: 0 })
+    assert.equal(style.textContent === css, true, '主区挂载应把旧样式替换为当前包的样式')
+    workspace.Workbench({ surface: 'session', host: {}, turnSignal: 0 })
+    assert.deepEqual(head, [style], '右栏应复用已更新的同一份样式')
+    head.length = 0
+    workspace.Workbench({ surface: 'main', host: {}, turnSignal: 0 })
+    assert.equal(head[0]?.textContent === css, true, '页面没有样式时应重新注入')
+  } finally {
+    if (originalDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
+    else globalThis.document = originalDocument
+  }
+})
 
 /** 展开 createElement 树（只走数组与元素节点）。 */
 function collectElements(node: unknown, found: ElementLike[] = []): ElementLike[] {

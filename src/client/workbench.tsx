@@ -104,15 +104,17 @@ const COLLAB_FACTS_POLL_MS = 20_000
 /** 只有这些页签展示依赖协作事实（候选、观察、监控）；其它页签不轮询。 */
 const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
-/** 工作台样式只注入一次：主区与右栏可能同时挂载，重复的 `<style>` 没有必要。 */
+/** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-let styleInjected = false
 
 function ensureWorkbenchStyle(): void {
-  if (styleInjected || typeof document === 'undefined') return
-  styleInjected = true
+  if (typeof document === 'undefined') return
   try {
-    if (document.querySelector(`style[${STYLE_ATTRIBUTE}]`) !== null) return
+    const current = document.querySelector<HTMLStyleElement>(`style[${STYLE_ATTRIBUTE}]`)
+    if (current !== null) {
+      if (current.textContent !== css) current.textContent = css
+      return
+    }
     const element = document.createElement('style')
     element.setAttribute(STYLE_ATTRIBUTE, '')
     element.textContent = css
