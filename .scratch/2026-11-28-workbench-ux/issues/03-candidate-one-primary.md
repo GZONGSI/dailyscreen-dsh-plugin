@@ -1,7 +1,8 @@
 # 03 候选归类：一屏一主操作
 
-**Status:** needs-triage  
-**Blocked by:** 02（顶栏与刷新位置确定后收口）
+**Status:** needs-info（待修订，暂缓开发）
+
+**Blocked by:** 无（02 已完成；等待用户补充并确认目标）
 
 本工单是[工作台页面体验优化 Spec](../spec.md)的第 03 张工单。
 
@@ -67,3 +68,10 @@
 ### 2026-11-30 建单
 
 由 2026-11-30 隔离实例走查与 `candidate-workspace.tsx` 只读清点拆出。证据：`pages/1440x900-queue.png`、`rail/rail-sim-queue.png`、`pages/facts.json`。方向与顺序待用户确认后再改为 `ready-for-agent`。
+
+### 2026-12-01 待修订（暂缓开发）
+
+用户认为本工单的实现偏离了需求与目标。已按用户要求回退代码并删除提交 `15a90ec`（`main` 回到 `bad2370`）；日用 desktop Profile 已从 `0.9.0-core.21` 恢复到 `0.9.0-core.20`（`dist/client.js` SHA-256 `D87A3B11…`）。工单改为 `needs-info`，暂缓开发。
+
+- 撤回的实现证据仍保留在 `.local/acceptance/2026-11-28-workbench-ux/` 下的 `2026-12-01T05-59-12-747Z-candidate-03/` 与 `2026-12-01T06-00-18-788Z-candidate-03-actions/`，只作为修订参考，不再作为验收依据。
+- 待补充：用户对「一屏一主操作」的具体目标、与现有 `theme` / 共用详情组件的关系，以及 03–06 的先后顺序。确认后再改回 `ready-for-agent` 并重新开工。
