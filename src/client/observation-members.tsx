@@ -152,9 +152,15 @@ export function ObservationMembers(props: Props): React.ReactElement {
           <>
             <span style={note}>{basis.name} · {basis.code}</span>
             <dl>
-              <dt>首次入选日</dt><dd>{performance?.firstSelectedOn ?? '缺少入选记录'}</dd>
-              <dt>起算收盘价</dt><dd>{performance?.startDate ?? '交易日未确认'} · {performance?.startClose == null ? '缺少行情' : price(performance.startClose)}</dd>
-              <dt>最新收盘价</dt><dd>{performance?.endDate ?? '交易日未确认'} · {performance?.endClose == null ? '缺少行情' : price(performance.endClose)}</dd>
+              <dt>首次入选日</dt><dd><span className="ds-basis-date">{performance?.firstSelectedOn ?? '缺少入选记录'}</span></dd>
+              <dt>起算收盘价</dt><dd>
+                <span className="ds-basis-date">{performance?.startDate ?? '交易日未确认'}</span>
+                <span className="ds-basis-price">{performance?.startClose == null ? '缺少行情' : price(performance.startClose)}</span>
+              </dd>
+              <dt>最新收盘价</dt><dd>
+                <span className="ds-basis-date">{performance?.endDate ?? '交易日未确认'}</span>
+                <span className="ds-basis-price">{performance?.endClose == null ? '缺少行情' : price(performance.endClose)}</span>
+              </dd>
               <dt>累计涨跌幅</dt><dd data-tone={tone(performance?.changePct)}>{percent(performance?.changePct)}</dd>
             </dl>
             {performance?.startDate != null && performance.startDate !== performance.firstSelectedOn

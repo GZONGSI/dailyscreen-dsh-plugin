@@ -1149,6 +1149,19 @@
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-dialog dd { text-align: right; }
+/* 计算依据里的日期与价格分开：日期小一号、灰、等宽，价格保持正文字号，避免连成一段数字。 */
+.dailyscreen-workbench .ds-observation-dialog .ds-basis-date {
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Microsoft YaHei', monospace;
+  font-size: 11.5px;
+  color: var(--ds-muted);
+  letter-spacing: .01em;
+  font-variant-numeric: normal;
+}
+.dailyscreen-workbench .ds-observation-dialog .ds-basis-price {
+  margin-inline-start: 10px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
 .dailyscreen-workbench .ds-observation-detail-tabs {
   display: flex;
   flex-wrap: wrap;
