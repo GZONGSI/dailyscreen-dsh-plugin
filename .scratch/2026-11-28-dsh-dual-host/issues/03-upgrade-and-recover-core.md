@@ -146,3 +146,38 @@
 
 **仍缺的验证**：`migration:verify` 现在无法复跑——它要求日用库为 schema 25，而日用库已被日常安装迁移到 schema 28（`期望旧库 schema 25，实际 28`）。这条验收路径需要一份 schema 25 的旧库副本才能重跑；`scripts/migration-verify.mjs` 的收尾清理已在该轮实际执行（数据目录已删），但没有跑过完整场景。
 
+### 2026-12-03　日用实例的 Core 不跟随插件升级（窗口内更新现场）
+
+本轮一次真实的日用更新暴露了「窗口内的真实插件更新与卸载仍待补验」的具体形态：桌面端插件已更新到 `0.9.0-core.27`（`dist` 写于 14:32），运行中的 Core 仍是 12-02 17:39 启动的 `0.9.0-core.14-b`。新客户端渲染「收盘价 / 涨跌幅 / 入选至今表现」，旧 Core 不返回对应字段，三列静默显示「—」、三个表头被置灰（`quoteSortSupported=false`）；同一库直接跑 `add_quotes` 得到 `10.26 / 0.00% / -4.82%`，数据本身没有问题。
+
+**归因：设计行为，不是漏升级。**
+
+| 环节 | 实际行为 | 依据 |
+| --- | --- | --- |
+| 安装 | 只把新版本登记为候选目录，不切换运行版本 | `prepareRunVersion`（[runtime.ts](../../../src/host/runtime.ts)），14:32 只多出 `versions/0.9.0-core.27`，`current` 仍为 `0.9.0-core.14-b` |
+| 重载 | 只关闭一条连接；Core 空闲 60s 才收尾，2s 内重连不触发收尾 | `core.log`：06:32:20 断开 → 06:32:22 以 `0.9.0-core.27` 握手，进程未换 |
+| 重连 | 按协议与必需能力判定兼容，不比版本号 | `REQUIRED_CAPABILITIES = read/execute/receipt`；core.14-b 协议 2、能力齐全 → 直接接回（[core-client.ts](../../../src/host/core-client.ts)） |
+| 冷启动 | 仍按数据目录的 `current` 启动，不会升级 | `launchPlanFor` 取 `record.current`；Core 侧 `current_version != run_version` 直接拒绝启动（[__main__.py](../../../python/src/dailyscreen_plugin/__main__.py)） |
+| 升级 | 只有显式维护切换会改 `current`：冻结 → 一致备份 → 交班 → 目标迁移自检 | `POST /dailyscreen/api/runtime/switch`；日用切换日志 15:18:19 冻结、备份 `backups/switch-20261203T071819243108Z`（819 条回执、schema 28），15:18:20 新实例 `core-77380b69529ec3b8` 以 `0.9.0-core.27` 发布 |
+
+关键点：**版本偏差不会报错，只表现为数据缺失**。`performance` 字段加在已有的 `observation.view` 里，没有配套能力位，旧 Core 仍通过握手，字段直接缺省——「装完了」和「装对了」在这条路径上无法区分。验收用独立数据目录 + 新 Core，所以没暴露；只有日用在先启 Core、后更插件时才出现。
+
+**本轮改动**（入口不放在顶栏，收在「运行与诊断」）：
+
+- `RuntimeView.preparedVersion`：本端插件本次准备并登记到数据目录的运行版本。
+- 版本偏差时「⋯」入口和菜单里的「运行与诊断」都带红点角标（`.ds-more-badge`）：不打开菜单也能发现诊断页里有待处理状态；两者的可访问名都补一句「运行版本与本端准备的不同」，可见文案不变。
+- 诊断「结论」组用错误色说明两个版本，并写明插件更新只登记候选版本、重启不改变运行版本、新数据需要显式维护切换；「运行中的 Core」组补一行「本端准备版本」对照。
+- 覆盖：`tests/workbench-render.test.ts` 新增「两个版本不同 / 一致」两例，断言红字说明、两个角标、入口文案与「本端准备版本」行；`tests/{routes,collaboration-routes,client-recover-notice}` 的状态夹具补字段。
+
+**验证（2026-12-03，official Electron 内置宿主，日用实例）**
+
+- 候选包 `0.9.0-core.28`（[`package.json`](../../../package.json) 随本轮提升）。装进 `desktop` Profile 后，「⋯」入口与菜单项都显示红点；诊断页显示「版本偏差：运行中的 Core 是 0.9.0-core.14-b，本端插件准备的是 0.9.0-core.28…」的红字与两行版本对照。切到 `0.9.0-core.28` 后角标与红字同时消失，「运行版本 / 本端准备版本」均为 `.28`。证据 `.local/tmp/2026-12-03-core-gap/`（`entry-closed.png`、`entry-open.png`、`dialog.png`、`entry-cleared.png`、`dialog-aligned.png`）。
+- 演示中 Core 曾被切到 `0.9.0-core.14-b` 与 `0.9.0-core.22`（诊断页里一次点击就会冻结、备份并交班）。已切回 `.28`；备份 `backups/switch-20261203T081148374610Z`（819 条回执、schema 28），阶段 `resumed`。
+
+**这轮暴露的两条后续**
+
+1. **诊断页的切换按钮太危险（已收口，`0.9.0-core.29`）**：原来所有 `ready` 且非当前的版本各有一个「切换到运行版本 X」按钮（实测堆到 9 个），一次点击就冻结写入、备份、重启 Core，误点会把日用实例降级。现在结论组只给「本端刚准备的那个候选」一个入口，并附一句「切换会先冻结写入、取得一致备份，再交班到目标版本」；其余 ready 的历史版本移到技术详情「历史可切换版本」只读列出，不再提供一键切换。验证：装好 `0.9.0-core.29` 后诊断页只剩「切换到运行版本 0.9.0-core.29」一个按钮（`dialog-single-switch.png`），切过去后按钮、红字、角标一起消失（`dialog-final.png`、`entry-final.png`）。
+2. **装包不等于换代码**：`install_bundle` 报告 `applied` 后，运行中的插件 fiber 仍跑旧版本（握手仍是 `0.9.0-core.27`，`versions` 里没有 `.28`）；只有 remove+install 或 `set_plugin` 禁用再启用才会重新加载。安装后要核对 `core.log` 的握手版本，别只看管理器返回值。
+
+**仍未做**：字段级能力协商（按整类可见字段配一个可选能力位，旧 Core 缺能力时明确降级）；验收脚本断言 `worker.runVersion === 包版本`，避免「装完就通过」的假验收。
+

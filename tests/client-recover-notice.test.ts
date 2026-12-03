@@ -19,6 +19,7 @@ function status(worker: Partial<WorkerRuntime>): StatusPayload {
     protocol: 2,
     runtime: {
       hostVersion: '0.9.0-core.2',
+      preparedVersion: '0.9.0-core.2',
       currentVersion: null,
       launch: null,
       versions: [],

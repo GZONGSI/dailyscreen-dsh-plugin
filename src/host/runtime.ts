@@ -850,6 +850,8 @@ export class PluginRuntime {
     }
     const view: RuntimeView = {
       hostVersion: this.#options.version,
+      // 本端只准备候选版本；数据目录的 current 才决定实际运行版本。
+      preparedVersion: this.#runVersion?.version ?? null,
       currentVersion: null,
       launch: null,
       versions: [],

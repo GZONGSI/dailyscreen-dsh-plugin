@@ -226,7 +226,13 @@
 /* 「⋯」次级入口：运行与诊断、新建分析会话。 */
 .dailyscreen-workbench .ds-more { position: relative; }
 
-.dailyscreen-workbench .ds-tools .ds-more-trigger { font-size: 17px; line-height: 1; }
+.dailyscreen-workbench .ds-tools .ds-more-trigger { position: relative; font-size: 17px; line-height: 1; }
+
+/* 「⋯」入口本身也带角标：不必打开菜单就能发现诊断页里有待处理状态。 */
+.dailyscreen-workbench .ds-tools .ds-more-trigger .ds-more-badge {
+  inset-block-start: 3px;
+  inset-inline-end: 1px;
+}
 
 .dailyscreen-workbench .ds-more-menu {
   position: absolute;
@@ -244,11 +250,23 @@
 }
 
 .dailyscreen-workbench .ds-tools .ds-more-menu button {
+  position: relative;
   justify-content: flex-start;
   min-height: 32px;
   padding: 6px 10px;
   border-radius: 7px;
   text-align: left;
+}
+
+/* 版本偏差等需要进诊断页处理的状态：只在入口角上点一颗红点，不占文字。 */
+.dailyscreen-workbench .ds-more-badge {
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ds-error);
 }
 
 .dailyscreen-workbench .ds-tools .ds-more-menu button:disabled {

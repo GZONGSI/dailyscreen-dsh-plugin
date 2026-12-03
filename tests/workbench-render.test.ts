@@ -1525,6 +1525,7 @@ const FAILED_STATUS = {
   protocol: null,
   runtime: {
     hostVersion: '0.9.0-core.14',
+    preparedVersion: '0.9.0-core.14',
     currentVersion: '0.9.0-core.14',
     launch: null,
     versions: [],
@@ -2207,3 +2208,157 @@ test('批量结果关闭不把点击事件当回调参数', async () => {
   assert.deepEqual(calls, [[]], '关闭结果不把事件对象传给关闭回调')
 })
 
+
+/** 插件更新只登记候选版本，运行中的 Core 可能仍是旧版本。 */
+const SKEWED_STATUS = {
+  plugin: { name: 'dailyscreen-plugin', version: '0.9.0-core.27' },
+  ready: true,
+  now: '2026-12-03T07:40:00.000Z',
+  isolation: { hostPid: 4321, dshHome: 'C:/dsh', dataDir: 'C:/dsh/dailyscreen' },
+  python: { executable: 'C:/python.exe', source: 'path', checks: [] },
+  worker: { phase: 'ready', runVersion: '0.9.0-core.14-b', restartCount: 0, stderrTail: [] },
+  protocol: 2,
+  runtime: {
+    hostVersion: '0.9.0-core.27',
+    preparedVersion: '0.9.0-core.27',
+    currentVersion: '0.9.0-core.14-b',
+    launch: { version: '0.9.0-core.14-b', dir: 'C:/versions/0.9.0-core.14-b', python: 'C:/python.exe', mode: 'current' },
+    versions: [
+      {
+        version: '0.9.0-core.14-b', ready: true, dir: 'C:/versions/0.9.0-core.14-b', python: 'C:/python.exe',
+        schemaVersion: 28, protocols: [2], capabilities: ['read', 'execute', 'receipt', 'version-switch'], selected: true,
+      },
+      {
+        version: '0.9.0-core.26', ready: true, dir: 'C:/versions/0.9.0-core.26', python: 'C:/python.exe',
+        schemaVersion: 28, protocols: [2], capabilities: ['read', 'execute', 'receipt', 'version-switch'], selected: false,
+      },
+      {
+        version: '0.9.0-core.27', ready: true, dir: 'C:/versions/0.9.0-core.27', python: 'C:/python.exe',
+        schemaVersion: 28, protocols: [2], capabilities: ['read', 'execute', 'receipt', 'version-switch'], selected: false,
+      },
+    ],
+    maintenance: null,
+    shared: { marketAuto: true, confirmed: true, values: [true], decisionRequired: false, claims: [] },
+    legacyLock: false,
+    problem: null,
+  },
+}
+
+test('本端准备版本与运行中的 Core 不同：诊断页红字说明，入口带角标', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return SKEWED_STATUS
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  try {
+    const runtime = createHookRuntime()
+    const workspace = await buildWorkbenchModule(runtime.react)
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+
+    const gap = elements.find((element) => (
+      element.props?.role === 'status' && elementText(element.children).includes('版本偏差')
+    ))
+    assert.ok(gap !== undefined, '两个版本不同时结论组给出偏差说明')
+    const gapText = elementText(gap.children)
+    assert.match(gapText, /0\.9\.0-core\.14-b/, '说明里给出实际运行版本')
+    assert.match(gapText, /0\.9\.0-core\.27/, '说明里给出本端准备版本')
+    assert.match(gapText, /重启也不改变运行版本/, '说明重启不会升级运行时')
+    assert.equal((gap.props?.style as { color?: string }).color, 'var(--ds-error)', '偏差说明用错误色显示')
+
+    const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
+    assert.ok(core !== undefined)
+    assert.match(elementText(core), /本端准备版本/, '运行中的 Core 组补齐本端准备版本')
+    assert.match(elementText(core), /0\.9\.0-core\.27/)
+
+    // 结论组只给本端准备的那个候选一个入口；历史候选不能一键降级。
+    const switchButtons = elements.filter((element) => (
+      element.type === 'button' && elementText(element.children).includes('切换到运行版本')
+    ))
+    assert.deepEqual(
+      switchButtons.map((element) => elementText(element.children).trim()),
+      ['切换到运行版本 0.9.0-core.27'],
+      '结论组只保留本端准备版本的切换入口',
+    )
+    const detail = elements.find((element) => element.props?.className === 'ds-diagnostics-detail')
+    assert.ok(detail !== undefined)
+    assert.match(elementText(detail), /历史可切换版本/, '技术详情列出其余候选')
+    assert.match(elementText(detail), /0\.9\.0-core\.26/)
+
+    const more = elements.find((element) => element.props?.className === 'ds-more-trigger')
+    assert.ok(more !== undefined)
+    assert.equal(more.props?.['aria-label'], '更多入口（运行版本与本端准备的不同）', '「⋯」入口的可访问名给出原因')
+    assert.ok(
+      collectElements(more).some((element) => element.props?.className === 'ds-more-badge'),
+      '「⋯」入口本身带角标',
+    )
+    ;(more.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const item = elements.find((element) => element.props?.role === 'menuitem')
+    assert.ok(item !== undefined)
+    assert.equal(elementText(item.children).trim(), '运行与诊断', '角标不改变入口文案')
+    assert.equal(item.props?.['aria-label'], '运行与诊断（运行版本与本端准备的不同）')
+    assert.ok(
+      collectElements(item).some((element) => element.props?.className === 'ds-more-badge'),
+      '菜单项也带角标',
+    )
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('两个版本一致时既不提示偏差，也不给入口加角标', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const aligned = {
+    ...SKEWED_STATUS,
+    worker: { ...SKEWED_STATUS.worker, runVersion: '0.9.0-core.27' },
+    runtime: {
+      ...SKEWED_STATUS.runtime,
+      currentVersion: '0.9.0-core.27',
+      versions: SKEWED_STATUS.runtime.versions.map((entry) => ({
+        ...entry,
+        selected: entry.version === '0.9.0-core.27',
+      })),
+    },
+  }
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return aligned
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  try {
+    const runtime = createHookRuntime()
+    const workspace = await buildWorkbenchModule(runtime.react)
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    assert.equal(
+      elements.some((element) => element.props?.role === 'status' && elementText(element.children).includes('版本偏差')),
+      false,
+      '版本一致时不出现偏差说明',
+    )
+    assert.equal(
+      elements.some((element) => element.type === 'button' && elementText(element.children).includes('切换到运行版本')),
+      false,
+      '本端准备版本已在运行时，结论组不提供切换入口',
+    )
+    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
+    ;(more?.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    assert.equal(
+      elements.some((element) => element.props?.className === 'ds-more-badge'),
+      false,
+      '版本一致时入口没有角标',
+    )
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})

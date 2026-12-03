@@ -39,7 +39,7 @@ import {
   saveSurfacePreference,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
-import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
+import { badge, button, cardHeader, cardTitle, color, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
 import { beijingStamp } from './time.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
@@ -953,6 +953,24 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const maintenance = runtime?.maintenance ?? null
   const maintenanceCandidates = (runtime?.versions ?? []).filter((entry) => entry.ready && !entry.selected)
   const versionSwitchOff = (status?.worker.disabledCapabilities ?? []).includes('version-switch')
+  /**
+   * 版本偏差：本端插件只准备候选版本，正在运行的 Core 由数据目录的 `current` 决定。
+   * 两者不同时，新版本的数据不会出现，且重启不会改变运行版本——只在诊断页说明。
+   */
+  const preparedVersion = runtime?.preparedVersion ?? null
+  const activeVersion = status?.worker.runVersion ?? runtime?.currentVersion ?? null
+  const versionGap = preparedVersion !== null && activeVersion !== null && preparedVersion !== activeVersion
+    ? { prepared: preparedVersion, active: activeVersion }
+    : null
+  /**
+   * 结论组只给「本端刚准备的那个候选」一个切换入口。
+   * 每次切换都会冻结写入、取备份并重启 Core，把一排历史版本都做成按钮，
+   * 一次误点就会把日用实例降级；其余候选只在技术详情里只读列出。
+   */
+  const promotedCandidate = preparedVersion === null
+    ? null
+    : maintenanceCandidates.find((entry) => entry.version === preparedVersion) ?? null
+  const otherCandidates = maintenanceCandidates.filter((entry) => entry !== promotedCandidate)
   const sharedConfig = runtime?.shared ?? null
   const needsAttention = (status !== null && (!ready || status.worker.phase === 'failed'))
     || statusError !== null
@@ -1178,18 +1196,22 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       ) : null}
       <div className="ds-more" ref={moreMenu}>
         <button type="button" ref={moreTrigger} className="ds-more-trigger" aria-haspopup="menu"
-          aria-expanded={menuOpen} aria-label="更多入口"
+          aria-expanded={menuOpen}
+          aria-label={versionGap === null ? '更多入口' : '更多入口（运行版本与本端准备的不同）'}
           title={surface === 'main' && props.onStartAnalysis !== undefined
             ? '运行与诊断、新建分析会话'
             : '运行与诊断'}
           onClick={() => (menuOpen ? closeMoreMenu() : setMenuOpen(true))}>
           ⋯
+          {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
         </button>
         {menuOpen ? (
           <div className="ds-more-menu" role="menu" aria-label="更多入口">
             <button type="button" role="menuitem" ref={moreFirstItem}
+              aria-label={versionGap === null ? undefined : '运行与诊断（运行版本与本端准备的不同）'}
               onClick={() => openDiagnostics(false)}>
               运行与诊断
+              {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
             </button>
             {surface === 'main' && props.onStartAnalysis !== undefined ? (
               <button type="button" role="menuitem" disabled={analysisBusy}
@@ -1386,24 +1408,29 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                   </button>
                 </div>
               ) : null}
-              {maintenanceCandidates.length === 0 ? null : (
+              {versionGap === null ? null : (
+                <p style={{ ...note, color: color.error, margin: 0 }} role="status">
+                  <strong>版本偏差：</strong>运行中的 Core 是 {versionGap.active}，本端插件准备的是 {versionGap.prepared}。
+                  插件更新只登记候选版本，不会升级正在运行的 Core，重启也不改变运行版本；
+                  新版本的数据要显式维护切换后才会出现。
+                </p>
+              )}
+              {promotedCandidate === null ? null : (
                 <div style={row}>
-                  {maintenanceCandidates.map((entry) => (
-                    <button
-                      key={entry.version}
-                      type="button"
-                      style={button(false)}
-                      disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
-                      title={
-                        versionSwitchOff
-                          ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
-                          : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
-                      }
-                      onClick={() => void onSwitchVersion(entry.version)}
-                    >
-                      切换到运行版本 {entry.version}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    style={button(false)}
+                    disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
+                    title={
+                      versionSwitchOff
+                        ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
+                        : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
+                    }
+                    onClick={() => void onSwitchVersion(promotedCandidate.version)}
+                  >
+                    切换到运行版本 {promotedCandidate.version}
+                  </button>
+                  <span style={note}>切换会先冻结写入、取得一致备份，再交班到目标版本。</span>
                 </div>
               )}
               {versionSwitchOff ? (
@@ -1424,6 +1451,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     ? status?.worker.runVersion ?? '（数据目录尚未确认运行版本）'
                     : runtime.currentVersion,
                 )}
+                {diagnosticRow('本端准备版本', preparedVersion ?? '（未准备）')}
                 {status?.worker.startedAt === undefined
                   ? null
                   : diagnosticRow('最近一次成功连接', beijingStamp(status.worker.startedAt))}
@@ -1445,6 +1473,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     true,
                   )}
                   {pathRow('运行目录', runtime?.launch?.dir, '（无启动计划）')}
+                  {diagnosticRow('历史可切换版本', otherCandidates.length === 0
+                    ? '—'
+                    : `${otherCandidates.map((entry) => entry.version).join('、')}（结论组不提供一键切换，避免误降级）`)}
                   {diagnosticRow('启动计划', runtime?.launch === null || runtime?.launch === undefined
                     ? '（无）'
                     : `${runtime.launch.version}（${runtime.launch.mode}）· ${runtime.launch.python}`)}

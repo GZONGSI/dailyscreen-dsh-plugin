@@ -31,6 +31,7 @@ const statusPayload: StatusPayload = {
   protocol: 1,
   runtime: {
     hostVersion: '0.4.0',
+    preparedVersion: '0.4.0',
     currentVersion: null,
     launch: null,
     versions: [],
