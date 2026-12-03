@@ -5,7 +5,7 @@
 
 - ``pending`` 待归类；``later`` 稍后处理（仍在待归类池，但在队尾）；
 - ``dismissed`` 暂不关注；``cleared`` 主动清理出待归类池；
-- ``observed`` / ``skipped`` 由观察组动作（工单 02_4）写入，本票只读取与展示。
+- ``observed`` 表示完成归类并保留观察，``skipped`` 保留旧观察动作的记录。
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ UNPROCESSED_STATES = (PENDING_STATE, LATER_STATE)
 #: 已处理：离开待归类池；再次入选会重新进入待归类。
 PROCESSED_STATES = (DISMISSED_STATE, CLEARED_STATE, OBSERVED_STATE, SKIPPED_STATE)
 
-#: 本票实现的人工动作；加入观察/跳过等观察组动作由 02_4 接入。
-ACTIONS = ("later", "dismiss", "reclassify")
+#: dismiss 保留给已有调用方。工作台使用 skip，按当前观察关系完成归类。
+ACTIONS = ("later", "dismiss", "reclassify", "skip")
 
 #: 动作 → 写入后的状态；`reclassify` 复用待归类。
 TARGET_STATES = {
@@ -50,7 +50,8 @@ HISTORY_ACTIONS = {
     "reclassify": "reclassified",
 }
 
-SORT_COLUMNS = ("queue", "code", "name", "firstSeenAt", "lastSelectedOn", "sourceCount", "state")
+LIST_SORT_COLUMNS = ("close", "changePct", "observed")
+SORT_COLUMNS = ("queue", "code", "name", "firstSeenAt", "lastSelectedOn", "sourceCount", "state", *LIST_SORT_COLUMNS)
 SORT_DIRECTIONS = ("asc", "desc")
 SELECTION_KINDS = ("first", "repeat")
 SCOPES = ("unprocessed", "processed")
@@ -96,12 +97,18 @@ def normalize_filters(raw: object) -> dict[str, object]:
     if not isinstance(raw, dict):
         raise invalid("filters 必须是 JSON 对象")
     import_date = normalize_import_date(raw.get("importDate"))
+    end = normalize_import_date(raw.get("importDateEnd"))
+    if end is not None and (import_date is None or end < import_date):
+        raise invalid("导入日期区间必须有开始日期，结束日期不能早于开始日期")
     kinds = _choice_list(raw.get("selectionKinds"), SELECTION_KINDS, "selectionKinds")
     scopes = _choice_list(raw.get("scopes"), SCOPES, "scopes")
     observation = raw.get("observation", "all")
     if observation not in OBSERVATION_FILTERS:
         raise invalid("observation 必须是 all、member 或 nonmember")
-    return {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes, "observation": observation}
+    filters = {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes, "observation": observation}
+    if end is not None and end != import_date:
+        filters["importDateEnd"] = end
+    return filters
 
 
 def normalize_sort(raw: object) -> dict[str, str]:

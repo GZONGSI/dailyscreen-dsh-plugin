@@ -41,6 +41,7 @@ export function deliveryFilters(queue: CandidateQueueResponse): ScopeFilters {
   const scopes = queue.filters.scopes
   return {
     importDate: queue.filters.importDate,
+    ...(queue.filters.importDateEnd ? { importDateEnd: queue.filters.importDateEnd } : {}),
     selectionKinds: [...queue.filters.selectionKinds],
     scope: scopes.length === 1 ? scopes[0] ?? null : null,
     observation: queue.filters.observation,

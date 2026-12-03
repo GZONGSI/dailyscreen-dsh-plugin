@@ -14,12 +14,14 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
+from dailyscreen_plugin.market import store as market_store  # noqa: E402
+from dailyscreen_plugin.market.models import Bar, Factor  # noqa: E402
 from dailyscreen_plugin.securities import Security, SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.timekit import BEIJING  # noqa: E402
 
@@ -227,13 +229,88 @@ class FilterTest(ClassificationTestBase):
         self.assertEqual(page["limit"], 2)
         self.assertEqual(page["offset"], 1)
 
+    def test_import_date_range_uses_matching_selections_and_restores_after_restart(self) -> None:
+        self.import_codes("range-nov", ["000001", "600000"])
+        self.clock.advance(days=14)
+        self.import_codes("range-dec-first", ["000001", "600519"])
+        self.clock.advance(days=1)
+        self.import_codes("range-dec-last", ["000001", "600519"])
+
+        filters = {"importDate": "2026-11-30", "importDateEnd": "2026-12-01"}
+        first = self.command("candidate.filter", {"filters": {**filters, "selectionKinds": ["first"]}})
+        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in first["items"]], [
+            ("600519", "2026-11-30"),
+        ])
+        self.assertEqual(first["items"][0]["lastSelectedOn"], "2026-12-01")
+        repeat = self.command("candidate.filter", {"filters": {**filters, "selectionKinds": ["repeat"]}})
+        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in repeat["items"]], [
+            ("000001", "2026-12-01"), ("600519", "2026-12-01"),
+        ])
+        self.restart()
+        self.assertEqual(self.queue()["filters"]["importDateEnd"], "2026-12-01")
+        self.assertEqual(self.queue()["items"], repeat["items"])
+        self.assertEqual(self.detail("600519.SH")["lastSelectedOn"], "2026-12-01")
+
+        single = self.command("candidate.filter", {"filters": {"importDate": "2026-11-30"}})
+        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in single["items"]], [
+            ("000001", "2026-11-30"), ("600519", "2026-11-30"),
+        ])
+
     def test_invalid_filter_values_are_rejected(self) -> None:
         with self.assertRaises(CoreError) as caught:
             self.command("candidate.filter", {"filters": {"importDate": "2026/11/16"}})
         self.assertEqual(caught.exception.code, "invalid-input")
+
+        for dates in (
+            {"importDate": "2026-11-16", "importDateEnd": "2026-11-15"},
+            {"importDateEnd": "2026-11-16"},
+        ):
+            with self.assertRaises(CoreError) as caught:
+                self.command("candidate.filter", {"filters": dates})
+            self.assertEqual(caught.exception.code, "invalid-input")
         with self.assertRaises(CoreError) as caught:
-            self.command("candidate.filter", {"sort": {"column": "close", "direction": "asc"}})
+            self.command("candidate.filter", {"sort": {"column": "price", "direction": "asc"}})
         self.assertEqual(caught.exception.code, "invalid-input")
+
+    def test_filter_patches_preserve_the_other_applied_conditions(self) -> None:
+        self.import_codes("independent-filters", ["000001", "600000"])
+        self.command("candidate.filter", {"filterPatch": {"scopes": ["unprocessed"]}, "search": "000001"})
+        saved = self.command("candidate.filter", {
+            "filterPatch": {"importDate": "2026-11-16", "importDateEnd": "2026-11-17"},
+        })
+        self.assertEqual(saved["filters"]["scopes"], ["unprocessed"])
+        self.assertEqual(saved["search"], "000001")
+        reset = self.command("candidate.filter", {"filterPatch": {"scopes": ["unprocessed", "processed"]}})
+        self.assertEqual(reset["filters"]["importDateEnd"], "2026-11-17")
+        self.assertEqual(reset["search"], "000001")
+
+    def test_list_quotes_compare_adjusted_closes_and_sort_missing_values_last(self) -> None:
+        self.import_codes("quotes", ["600519", "000001", "600000"])
+        first, latest = date(2026, 11, 13), date(2026, 11, 16)
+        with self.core.storage.transaction() as conn:
+            market_store.publish(
+                conn, security_id="000001.SZ", target=latest, source="fixture", fetched_at=latest.isoformat(),
+                bars=[
+                    Bar("000001.SZ", first, 100, 100, 100, 100, 1),
+                    Bar("000001.SZ", latest, 55, 55, 55, 55, 1),
+                ],
+                factors=[Factor(first, 2), Factor(latest, 1)],
+            )
+            market_store.publish(
+                conn, security_id="600000.SH", target=latest, source="fixture", fetched_at=latest.isoformat(),
+                bars=[Bar("600000.SH", latest, 20, 20, 20, 20, 1)],
+                factors=[Factor(latest, 1)],
+            )
+        self.command("candidate.filter", {"sort": {"column": "close", "direction": "asc"}})
+        self.restart()
+        result = self.queue()
+        self.assertEqual(result["sort"], {"column": "close", "direction": "asc"})
+        self.assertEqual([(item["code"], item["close"], item["changePct"]) for item in result["items"]], [
+            ("600000", 20.0, None), ("000001", 55.0, 10.0), ("600519", None, None),
+        ])
+        self.assertEqual(result["items"][1]["quoteTradeDate"], "2026-11-16")
+        by_change = self.command("candidate.filter", {"sort": {"column": "changePct", "direction": "desc"}})
+        self.assertEqual(by_change["items"][0]["code"], "000001")
 
 
 class ActionTest(ClassificationTestBase):

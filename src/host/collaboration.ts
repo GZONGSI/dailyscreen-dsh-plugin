@@ -2864,6 +2864,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */
   async #runCleanup(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const view = await this.#loadScopeView(await this.#contextOf(exec))
+    if (view.scope.filters?.importDateEnd) {
+      throw new CollaborationToolFailure('out-of-scope', '多日区间无法清理待归类池', '请按单日重新交付，或逐只归类')
+    }
     const allowed = new Set(view.scope.securities.map((item) => item.securityId))
     // 池的对象选择规则只在 Core 一处（classification.cleanup_candidates）：按导入日取
     // pending/later 的同一批对象，Host 不再扫描全局队列，别的日期候选不会挡住按日清理。

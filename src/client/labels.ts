@@ -134,6 +134,8 @@ export function candidateStateTone(state: CandidateState | string): LabelTone {
 /** 处理动作 → 中文（动作按钮与历次处理记录共用）。 */
 export function candidateActionLabel(action: string): string {
   switch (action) {
+    case 'skip':
+      return '跳过'
     case 'later':
       return '稍后处理'
     case 'dismiss':
@@ -153,7 +155,7 @@ export function candidateActionLabel(action: string): string {
     case 'skipped':
       return '跳过（保持观察）'
     case 'left_groups':
-      return '移出观察组并暂不关注'
+      return '移出观察组'
     case 'selected':
       return '首次入选'
     default:

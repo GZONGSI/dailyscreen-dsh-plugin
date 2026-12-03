@@ -239,15 +239,31 @@ class ObservationStateTest(ObservationTestBase):
             self.save_membership("600000.SH", [a["groupId"]])
         self.assertEqual(pending_membership.exception.code, "invalid-input")
 
-        # 已清理/暂不关注的对象不能借「移出观察组」改写状态；关系仍可用整组替换单独调整。
+        # 暂不关注后仍可能另行调整观察关系。移出时保留已经保存的处理状态。
         third = self.create_group("C")
         self.save_membership("000001.SZ", [third["groupId"]])
         self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
-        with self.assertRaises(CoreError) as leave_gate:
-            self.leave("000001.SZ", [third["groupId"]], revision=8)
-        self.assertEqual(leave_gate.exception.code, "state-conflict")
-        self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
-        self.delete_group(third["groupId"], 1)
+        left = self.leave("000001.SZ", [third["groupId"]], revision=8)
+        self.assertEqual(left["state"], "dismissed")
+        self.assertEqual(left["groupIds"], [])
+
+    def test_candidate_skip_uses_live_membership_for_each_stock(self) -> None:
+        self.import_codes("skip-import", ["000001", "600000"])
+        group_ids = [self.create_group(name)["groupId"] for name in ["A", "B"]]
+        self.observe("000001.SZ", group_ids, revision=0)
+        self.act("reclassify", self.item("000001.SZ", 1))
+        groups_before = self.detail("000001.SZ")["groups"]
+        items = [self.item("000001.SZ", 2), self.item("600000.SH", 0)]
+
+        skipped = self.act("skip", *items, request_id="skip-both")
+        self.assertEqual(skipped["succeeded"], 2)
+        self.assertEqual([entry["state"] for entry in skipped["results"]], ["observed", "dismissed"])
+        self.assertEqual(self.detail("000001.SZ")["groups"], groups_before)
+        self.assertEqual(self.detail("000001.SZ")["history"][0]["action"], "observed")
+        self.assertEqual(self.detail("600000.SH")["history"][0]["action"], "dismissed")
+        self.assertEqual(self.act("skip", *items, request_id="skip-both"), skipped)
+        blocked = self.act("skip", self.item("000001.SZ", 3))
+        self.assertEqual(blocked["results"][0]["error"]["code"], "state-conflict")
 
     def test_reimport_reopens_candidate_but_keeps_groups(self) -> None:
         self.import_codes("imp-day-1", ["000001"])

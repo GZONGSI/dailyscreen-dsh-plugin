@@ -19,6 +19,7 @@ from typing import Any
 
 from .. import protocol
 from ..domain import DomainError, canonical_json, scoped_security_ids, sha256_text
+from ..market import store as market_store
 from ..notes import store as note_store
 from ..notes.models import NOTE_PAGE
 from ..observation import store as observation_store
@@ -30,9 +31,11 @@ from .models import (
     ACTIONS,
     DISMISSED_STATE,
     HISTORY_ACTIONS,
+    HISTORY_OBSERVED,
     MAX_CANDIDATE_ACTION_ITEMS,
     MAX_CLEANUP_POOL_ROWS,
     MAX_QUEUE_ROWS,
+    OBSERVED_STATE,
     PENDING_STATE,
     PROCESSED_STATES,
     SORT_COLUMNS,
@@ -129,9 +132,9 @@ class ClassificationService:
         state = {"filters": filters, "search": search, "result": None}
         rows = [
             row for row in self._rows(conn)
-            if row["securityId"] in allowed and self._matches(state, row)
-            and (not states or row["state"] in states)
+            if row["securityId"] in allowed and (not states or row["state"] in states)
         ]
+        rows = self._matching_rows(state, rows)
         page = self._ordered(rows, sort)[offset : offset + limit]
         return {
             "items": [self._row_view(row) for row in page],
@@ -213,6 +216,11 @@ class ClassificationService:
             before = (state["filters"], state["search"], state["result"])
             if "filters" in payload:
                 state["filters"] = normalize_filters(payload.get("filters"))
+            if "filterPatch" in payload:
+                patch = payload["filterPatch"]
+                if not isinstance(patch, dict) or "filters" in payload:
+                    raise invalid("filterPatch 必须是对象，且不能与 filters 同时提交")
+                state["filters"] = normalize_filters({**state["filters"], **patch})
             if "search" in payload:
                 state["search"] = normalize_search(payload.get("search"))
             if "result" in payload:
@@ -312,7 +320,7 @@ class ClassificationService:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             stamp = utc_stamp(now)
             results: list[dict[str, Any]] = []
-            observed = store.observed_ids(conn) if action == "dismiss" else set()
+            observed = store.observed_ids(conn) if action in ("dismiss", "skip") else set()
             later: list[str] = []
             reclassified: list[str] = []
             for item in items:
@@ -343,25 +351,30 @@ class ClassificationService:
                     )
                     continue
                 gate = _gate(action, candidate["state"])
-                if gate is None and candidate["securityId"] in observed:
+                is_observed = candidate["securityId"] in observed
+                if gate is None and action == "dismiss" and is_observed:
                     gate = (protocol.ERR_STATE_CONFLICT, "证券仍在观察组，请使用观察组的跳过操作")
                 if gate is not None:
                     results.append(
                         _result(candidate_id, code, name, candidate=candidate, error=gate)
                     )
                     continue
-                target = TARGET_STATES[action]
+                if action == "skip" and is_observed:
+                    target, history = OBSERVED_STATE, HISTORY_OBSERVED
+                else:
+                    effective_action = "dismiss" if action == "skip" else action
+                    target, history = TARGET_STATES[effective_action], HISTORY_ACTIONS[effective_action]
                 store.update_candidate(
                     conn,
                     candidate_id,
                     state=target,
                     last_action_at=stamp,
-                    last_action=HISTORY_ACTIONS[action],
+                    last_action=history,
                 )
                 store.record_history(
                     conn,
                     candidate_id,
-                    action=HISTORY_ACTIONS[action],
+                    action=history,
                     from_state=candidate["state"],
                     to_state=target,
                     acted_at=stamp,
@@ -527,7 +540,7 @@ class ClassificationService:
         state["path"] = ()
         state["cursor"] = -1
         rows = self._rows(conn)
-        candidates = [row for row in rows if self._matches(state, row)]
+        candidates = self._matching_rows(state, rows)
         ordered = self._ordered(candidates, state["sort"])
         if not ordered:
             return
@@ -602,7 +615,7 @@ class ClassificationService:
 
     def _next_unviewed(self, rows: list[dict[str, Any]], state: dict[str, Any]) -> str | None:
         seen = set(path.candidate_steps(state["path"]))
-        matching = [row for row in rows if self._matches(state, row)]
+        matching = self._matching_rows(state, rows)
         for row in self._ordered(matching, state["sort"]):
             if row["state"] in UNPROCESSED_STATES and row["candidateId"] not in seen:
                 return row["candidateId"]
@@ -622,40 +635,46 @@ class ClassificationService:
 
     # --- 筛选与排序 ---
 
-    def _matches(self, state: dict[str, Any], row: dict[str, Any], *, ignore_scope: bool = False) -> bool:
+    def _matching_rows(
+        self, state: dict[str, Any], rows: list[dict[str, Any]], *, ignore_scope: bool = False,
+    ) -> list[dict[str, Any]]:
+        return [
+            match for row in rows
+            if (match := self._matching_row(state, row, ignore_scope=ignore_scope)) is not None
+        ]
+
+    def _matching_row(
+        self, state: dict[str, Any], row: dict[str, Any], *, ignore_scope: bool,
+    ) -> dict[str, Any] | None:
+        filters = state["filters"]
         if not ignore_scope:
             scope = state_scope(row["state"])
-            if scope not in state["filters"]["scopes"]:
-                return False
+            if scope not in filters["scopes"]:
+                return None
             if state["result"] is not None and row["state"] != state["result"]:
-                return False
-        observation = state["filters"]["observation"]
+                return None
+        observation = filters["observation"]
         if observation != "all" and row["observed"] != (observation == "member"):
-            return False
-        import_date = state["filters"]["importDate"]
-        if import_date is not None and not any(
-            entry["importDate"] == import_date for entry in row["selections"]
-        ):
-            return False
-        kinds = state["filters"]["selectionKinds"]
-        if len(kinds) == 1:
-            kind = kinds[0]
-            if import_date is not None:
-                first_date = row["firstSelectedOn"]
-                if kind == "first" and first_date != import_date:
-                    return False
-                if kind == "repeat" and first_date == import_date:
-                    return False
-            elif kind == "first" and row["selectionCount"] != 1:
-                # 没有指定导入日时，「首次入选」按只有一次入选记录解释；
-                # 「再次入选」表示有多次记录（Lite 的日期语义在没有日期时退化为恒真）。
-                return False
-            elif kind == "repeat" and row["selectionCount"] < 2:
-                return False
+            return None
         search = state["search"].strip().casefold()
         if search and search not in row["code"].casefold() and search not in row["name"].casefold():
-            return False
-        return True
+            return None
+        start = filters["importDate"]
+        kinds = filters["selectionKinds"]
+        if start is None:
+            if len(kinds) == 1:
+                # 未指定日期时，沿用按累计入选次数筛选的口径。
+                kind = "repeat" if row["selectionCount"] > 1 else "first" if row["selectionCount"] == 1 else None
+                if kind not in kinds:
+                    return None
+            return row
+        end = filters.get("importDateEnd", start)
+        for entry in reversed(row["selections"]):
+            day = entry["importDate"]
+            kind = "first" if day == row["firstSelectedOn"] else "repeat"
+            if start <= day <= end and kind in kinds:
+                return {**row, "matchedSelectedOn": day}
+        return None
 
     def _ordered(self, rows: list[dict[str, Any]], sort: dict[str, str]) -> list[dict[str, Any]]:
         column = sort["column"]
@@ -668,6 +687,8 @@ class ClassificationService:
                 key=lambda row: (state_rank(row["state"], row["viewedAt"] is not None), row["queueOrder"]),
                 reverse=direction == "desc",
             )
+        if column == "lastSelectedOn":
+            column = "matchedSelectedOn" if rows and "matchedSelectedOn" in rows[0] else column
         present = [row for row in rows if row[column] is not None]
         missing = [row for row in rows if row[column] is None]
         present.sort(key=lambda row: row[column], reverse=direction == "desc")
@@ -682,19 +703,21 @@ class ClassificationService:
         source_map = store.sources(conn)
         observed = store.observed_ids(conn)
         names = self._catalog.names_for([candidate["securityId"] for candidate in candidates])
+        quotes = market_store.latest_closes(conn, [candidate["securityId"] for candidate in candidates])
         rows = []
         for candidate in candidates:
             candidate_id = candidate["candidateId"]
             picks = selections.get(candidate_id, [])
-            rows.append(
-                self._base_view(
+            rows.append({
+                **self._base_view(
                     candidate,
                     selections=picks,
                     source_count=len(source_map.get(candidate_id, [])),
                     name=names.get(candidate["securityId"], ""),
                     observed=candidate["securityId"] in observed,
-                )
-            )
+                ),
+                **quotes.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}),
+            })
         return rows
 
     @staticmethod
@@ -781,7 +804,7 @@ class ClassificationService:
         moved: bool | None = None,
     ) -> dict[str, Any]:
         rows = self._rows(conn)
-        matching = [row for row in rows if self._matches(state, row)]
+        matching = self._matching_rows(state, rows)
         ordered = self._ordered(matching, state["sort"])
         total = len(ordered)
         page = ordered[offset : offset + limit]
@@ -794,7 +817,7 @@ class ClassificationService:
             {entry["importDate"] for row in rows for entry in row["selections"]},
             reverse=True,
         )
-        baseline = [row for row in rows if self._matches(state, row, ignore_scope=True)]
+        baseline = self._matching_rows(state, rows, ignore_scope=True)
         counts = state_counts(row["state"] for row in baseline)
         current_id = self._current_id(state)
         current = self._detail(conn, current_id) if current_id else None
@@ -817,6 +840,7 @@ class ClassificationService:
             "pendingTotal": len(pending),
             "total": total,
             "selectionToken": sha256_text(canonical_json([(row["candidateId"], row["revision"]) for row in ordered])),
+            "skipActionSupported": True,
             "limit": limit,
             "offset": offset,
             "dates": dates,
@@ -841,7 +865,7 @@ class ClassificationService:
     @staticmethod
     def _row_view(row: dict[str, Any]) -> dict[str, Any]:
         """去掉只供筛选使用的内部字段，保持界面行形状稳定。"""
-        return {
+        payload = {
             key: row[key]
             for key in (
                 "candidateId",
@@ -861,8 +885,14 @@ class ClassificationService:
                 "lastSelectedOn",
                 "selectionCount",
                 "sourceCount",
+                "close",
+                "changePct",
+                "quoteTradeDate",
             )
         }
+        if "matchedSelectedOn" in row:
+            payload["matchedSelectedOn"] = row["matchedSelectedOn"]
+        return payload
 
     def _name(self, candidate_id: str) -> str:
         code, _ = _split_id(candidate_id)

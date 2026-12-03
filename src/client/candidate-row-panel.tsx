@@ -2,7 +2,7 @@ import * as React from 'react'
 
 import type { CandidateDetail, CandidateRow } from '../contracts/api.ts'
 import { fetchCandidate } from './api.ts'
-import type { CandidateRowPanelAction } from './candidate-actions.ts'
+import { candidateControlLabel, candidateControls, type CandidateRowPanelAction } from './candidate-actions.ts'
 import type { PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { NoteSection } from './notes.tsx'
@@ -13,12 +13,13 @@ interface CandidateRowPanelProps {
   candidate: CandidateRow
   action: CandidateRowPanelAction
   disabled: boolean
+  updatedCore: boolean
   onObservationSubmit: (command: PendingCommand) => Promise<boolean>
   onNotesChanged: () => Promise<void>
   onClose: (notice?: string) => void
 }
 
-/** 快捷入口用只读详情。选组确认时才由工作区更新归类位置。 */
+/** 只读加载选组资料和笔记。归类写入由工作区提交。 */
 export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactElement {
   const [detail, setDetail] = React.useState<CandidateDetail | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -41,12 +42,16 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
     return () => { ++readSequence.current }
   }, [readDetail])
 
-  if (detail === null) {
+  const action = props.action
+  const groupAction = action === 'observe' || action === 'leave'
+  const changed = detail !== null && groupAction && !candidateControls(detail, props.updatedCore).includes(action)
+  if (detail === null || changed) {
     return (
       <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
         <section role="dialog" aria-modal="true" aria-label="读取股票资料" style={{ ...card, width: 'min(420px, 100%)', color: color.text }}>
           <strong>{props.candidate.name} · {props.candidate.code}</strong>
-          {error === null ? <span style={note} role="status">正在读取股票资料…</span> : <p style={errorText} role="alert">{error}</p>}
+          {changed ? <p style={errorText} role="alert">候选状态已变化，请关闭后重试。</p>
+            : error === null ? <span style={note} role="status">正在读取股票资料…</span> : <p style={errorText} role="alert">{error}</p>}
           <div style={row}>
             <button type="button" style={button(false)} onClick={() => props.onClose()}>取消</button>
             {error === null ? null : <button type="button" style={button(false)} onClick={() => void readDetail()}>重试读取</button>}
@@ -56,8 +61,8 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
     )
   }
 
-  if (props.action === 'observe' || props.action === 'leave') {
-    return <GroupPickerDialog mode={props.action} candidate={detail} currentGroups={detail.groups ?? []}
+  if (groupAction) {
+    return <GroupPickerDialog mode={action} title={candidateControlLabel[action]} candidate={detail} currentGroups={detail.groups ?? []}
       disabled={props.disabled} onSubmit={props.onObservationSubmit} onClose={props.onClose} />
   }
 

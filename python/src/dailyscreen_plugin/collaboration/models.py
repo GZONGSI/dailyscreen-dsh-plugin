@@ -343,10 +343,11 @@ def normalize_filters(raw: object) -> dict[str, object] | None:
     if not isinstance(raw, dict):
         raise invalid("filters 必须是对象或 null")
     filters: dict[str, object] = {}
-    if raw.get("importDate") is not None:
-        if not isinstance(raw.get("importDate"), str):
-            raise invalid("filters.importDate 必须是字符串或 null")
-        filters["importDate"] = raw["importDate"]
+    for field in ("importDate", "importDateEnd"):
+        if raw.get(field) is not None:
+            if not isinstance(raw[field], str):
+                raise invalid(f"filters.{field} 必须是字符串或 null")
+            filters[field] = raw[field]
     if raw.get("states") is not None:
         states = raw["states"]
         if not isinstance(states, list) or any(not isinstance(item, str) for item in states):
@@ -537,7 +538,8 @@ def filters_text(filters: object) -> str | None:
     parts: list[str] = []
     import_date = filters.get("importDate")
     if import_date is not None and import_date != "":
-        parts.append(f"导入日 {import_date}")
+        end = filters.get("importDateEnd")
+        parts.append(f"导入日 {import_date} 至 {end}" if end else f"导入日 {import_date}")
     states = filters.get("states")
     if isinstance(states, list) and states:
         parts.append("状态 " + "/".join(str(item) for item in states))

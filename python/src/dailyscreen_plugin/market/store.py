@@ -84,6 +84,43 @@ def latest_date(conn: sqlite3.Connection, security_id: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def latest_closes(conn: sqlite3.Connection, security_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """最近已存交易日的收盘价，以及与前一实际交易日的前复权涨跌幅。"""
+    if not security_ids:
+        return {}
+    marks = ",".join("?" for _ in security_ids)
+    rows = conn.execute(
+        f"""
+        select series.security_id, latest.trade_date, latest.close, previous.close as previous_close,
+          (select factor from market_factors
+           where security_id = series.security_id and effective_date <= previous.trade_date
+           order by effective_date desc limit 1) as previous_factor,
+          series.anchor
+        from market_series series
+        join market_raw_bars latest on latest.security_id = series.security_id
+          and latest.trade_date = series.latest_date
+        left join market_raw_bars previous on previous.security_id = series.security_id
+          and previous.trade_date = (select trade_date from market_raw_bars
+            where security_id = series.security_id and trade_date < series.latest_date
+            order by trade_date desc limit 1)
+        where series.security_id in ({marks})
+        """,
+        security_ids,
+    )
+    quotes = {}
+    for row in rows:
+        previous = None
+        if row["previous_factor"] and row["previous_close"] is not None:
+            previous = round(row["previous_close"] * (row["anchor"] / row["previous_factor"]), 2)
+        close = row["close"]
+        quotes[row["security_id"]] = {
+            "close": close,
+            "changePct": (close - previous) / previous * 100 if previous else None,
+            "quoteTradeDate": row["trade_date"],
+        }
+    return quotes
+
+
 def series_head(conn: sqlite3.Connection, security_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         "select * from market_series where security_id=?", (security_id,)

@@ -63,7 +63,7 @@ test('只缺可选能力时连接与业务照常，对应入口标记为关闭',
     assert.equal(runtime.phase, 'ready')
     assert.deepEqual(
       [...(runtime.disabledCapabilities ?? [])].sort(),
-      ['heartbeat', 'multi-connection', 'native-maintenance-guard', 'runtime-credential', 'version-switch'],
+      ['candidate-date-range', 'heartbeat', 'multi-connection', 'native-maintenance-guard', 'runtime-credential', 'version-switch'],
     )
     assert.equal(client.versionSwitchSupported, false)
     const result = await client.execute({
@@ -73,6 +73,24 @@ test('只缺可选能力时连接与业务照常，对应入口标记为关闭',
     })
     assert.equal(result.status, 'committed')
     assert.equal((await client.receipt('cap-1')).receipt.requestId, 'cap-1')
+    assert.equal((await client.read('candidate.queue')).dateRangeSupported, false)
+    const actor = { id: 'test', kind: 'human' as const }
+    const single = await client.execute({
+      requestId: 'cap-single-date', actor,
+      command: { name: 'candidate.filter', input: { filters: { importDate: '2026-11-16' } } },
+    })
+    assert.equal(single.status, 'committed')
+    await assert.rejects(() => client.execute({
+      requestId: 'cap-range', actor,
+      command: {
+        name: 'candidate.filter',
+        input: { filterPatch: { importDate: '2026-11-30', importDateEnd: '2026-12-06' } },
+      },
+    }), { code: 'invalid-input' })
+    assert.deepEqual((await client.read('candidate.queue')).filters, {
+      importDate: '2026-11-16', selectionKinds: ['first', 'repeat'],
+      scopes: ['unprocessed', 'processed'], observation: 'all',
+    })
   } finally {
     await client.stop()
   }

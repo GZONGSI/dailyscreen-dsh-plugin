@@ -15,7 +15,9 @@ import { badge, button, color, note, row, table, td, th } from './theme.ts'
 export interface CandidateBatchBarProps {
   count: number
   busy: boolean
-  onOpen: (action: CandidateAction) => void
+  canClassify: boolean
+  skipSupported: boolean
+  onOpen: (action: 'later' | 'skip') => void
   onClear: () => void
   /** 「交给会话」入口：由工作区用当前选区与已应用条件构造，交付不改变归类状态。 */
   deliverSlot?: React.ReactNode
@@ -41,14 +43,13 @@ export function CandidateBatchBar(props: CandidateBatchBarProps): React.ReactEle
       <strong style={{ fontSize: 12 }}>已选 {props.count} 只</strong>
       <span style={note}>同一动作逐股执行；结果会留在列表里。</span>
       <span style={{ flex: 1 }} />
-      <button type="button" style={button(false)} disabled={props.busy} onClick={() => props.onOpen('later')}>
+      <button type="button" style={button(false)} disabled={props.busy || !props.canClassify} onClick={() => props.onOpen('later')}>
         批量稍后处理
       </button>
-      <button type="button" style={button(false, true)} disabled={props.busy} onClick={() => props.onOpen('dismiss')}>
-        批量暂不关注
-      </button>
-      <button type="button" style={button(false)} disabled={props.busy} onClick={() => props.onOpen('reclassify')}>
-        批量重新归类
+      <button type="button" style={button(false)} disabled={props.busy || !props.canClassify || !props.skipSupported}
+        title={props.skipSupported ? undefined : '切换到新版 Core 后可用'}
+        onClick={() => props.onOpen('skip')}>
+        批量跳过
       </button>
       {props.deliverSlot ?? null}
       <button type="button" style={button(false)} disabled={props.busy} onClick={props.onClear}>
@@ -174,7 +175,7 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
             {props.busy ? '正在重试…' : '重试失败项'}
           </button>
         )}
-        <button type="button" style={button(false)} onClick={props.onClose}>
+        <button type="button" style={button(false)} onClick={() => props.onClose()}>
           关闭结果
         </button>
       </div>

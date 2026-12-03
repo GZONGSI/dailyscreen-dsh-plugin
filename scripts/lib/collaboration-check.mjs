@@ -580,12 +580,13 @@ class NativeUi {
       return 'clicked'
     })()`)
     if (nav !== 'clicked') return { state: nav }
-    // 右栏可能沿用主区的卡片视图偏好：先切回列表，才能从列表点开临时详情。
+    // 右栏可以按自身宽度把列表／卡片切换收成单图标。
     await this.evaluate(`(() => {
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
       if (root === null) return 'missing'
-      const button = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '列表')
+      const button = [...root.querySelectorAll('.ds-candidate-tools button')].find((el) => visible(el)
+        && ((el.innerText ?? '').trim() === '列表' || el.getAttribute('aria-label')?.startsWith('切换到列表')))
       if (button === undefined) return 'no-toggle'
       if (button.getAttribute('aria-pressed') === 'true') return 'already-list'
       button.click()
@@ -595,26 +596,25 @@ class NativeUi {
       const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
       if (root === null) return null
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
-      const detail = [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
+      const rows = [...root.querySelectorAll('[data-candidate-list] [data-open-candidate]:enabled')].filter(visible)
+      const detail = [...root.querySelectorAll('[aria-label="${ATTACH_REFERENCE_ARIA}"]:enabled')].some(visible)
       return rows.length > 0 || detail ? 'ready' : null
     })()`), 30_000)
     if (ready === null) return { state: 'no-rows' }
     const opened = await this.evaluate(`(() => {
       const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-      const back = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
-      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
+      const detail = [...root.querySelectorAll('[aria-label="${ATTACH_REFERENCE_ARIA}"]:enabled')].find(visible)
+      const rows = [...root.querySelectorAll('[data-candidate-list] [data-open-candidate]:enabled')].filter(visible)
       if (rows.length === 0) {
         // 已经是详情（例如上次偏好停在卡片）：直接采用当前详情。
-        return back === undefined ? null : 'already-detail'
+        return detail === undefined ? null : 'already-detail'
       }
       const skip = ${JSON.stringify(skipCodes)}
-      const row = rows.find((el) => !skip.some((code) => (el.innerText ?? '').includes(code))) ?? rows[0]
-      if (row === undefined) return null
-      const trigger = row.querySelector('[data-open-candidate]') ?? row
+      const trigger = rows.find((el) => !skip.some((code) => (el.closest('tr')?.innerText ?? '').includes(code))) ?? rows[0]
+      const rowText = trigger.closest('tr')?.innerText.trim() ?? ''
       trigger.click()
-      return (row.innerText ?? '').trim()
+      return rowText
     })()`)
     if (opened === null) return { state: 'missing' }
     const detailShown = await poll(() => this.evaluate(`(() => {
@@ -1450,7 +1450,7 @@ export async function verifyCollaboration({
         if (inserted === undefined) return null
         const message = inserted.data.inserted.find((entry) => textOfMessage(entry).includes(plainC))
         const end = turnEnds(events).find((event) => event.seq > inserted.seq)
-        return { inserted, message, end }
+        return end === undefined ? null : { inserted, message, end }
       },
       25_000,
     )
@@ -1834,8 +1834,9 @@ export async function verifyNativeReference({
         const message = inserted.data.inserted.find((entry) => CONTEXT_TAG_PATTERN.test(textOfMessage(entry)))
         const user = userMessages(events).find((event) => event.data.id === message.id)
         if (user === undefined) return null
-        const starts = turnStarts(events).filter((event) => event.seq > inserted.seq)
-        return starts.length > 0 ? { inserted, message, user, start: starts[0] } : null
+        const start = turnStarts(events).find((event) => event.seq > inserted.seq)
+        const end = start === undefined ? undefined : turnEnds(events).find((event) => event.seq > start.seq)
+        return start && end ? { inserted, message, user, start, end } : null
       },
       25_000,
     )
@@ -1861,7 +1862,7 @@ export async function verifyNativeReference({
     }
     // 真实 turn 会走到模型请求并以预期方式失败：证明会话继续，没有被引用阻断。
     const failureA = journalA.hit === null ? null : modelFailureOf(journalA.events.filter((event) =>
-      event.seq >= journalA.hit.user.seq && event.seq <= (turnEnds(journalA.events).find((end) => end.seq > journalA.hit.user.seq)?.seq ?? Number.MAX_SAFE_INTEGER)))
+      event.seq >= journalA.hit.user.seq && event.seq <= journalA.hit.end.seq))
     check(typeof failureA === 'string' && /no API key|MISSING_CREDENTIAL/i.test(failureA), `${label}：引用没有阻断原生 turn（按预期到达模型请求：${String(failureA).slice(0, 80)}）`)
     evidence.journal.send = journalTrace(journalA.events)
 

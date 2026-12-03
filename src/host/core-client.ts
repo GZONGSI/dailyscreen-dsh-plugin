@@ -318,12 +318,20 @@ export class CoreClient {
   /** 只读查询。 */
   async read(kind: string, input?: JsonObject): Promise<JsonObject> {
     const connection = await this.#ensureConnection()
-    return this.#map(() => connection.read(kind, input))
+    const result = await this.#map(() => connection.read(kind, input))
+    return kind === 'candidate.queue'
+      ? { ...result, dateRangeSupported: connection.supports('candidate-date-range') }
+      : result
   }
 
   /** 执行一条命令并返回回执。 */
   async execute(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult> {
     const connection = await this.#ensureConnection()
+    const filters = input.command.input?.filters
+    if (input.command.name === 'candidate.filter' && !connection.supports('candidate-date-range')
+      && (input.command.input?.filterPatch != null || (isRecord(filters) && filters.importDateEnd != null))) {
+      throw new CoreClientError('invalid-input', '当前运行版本只支持单日。请在「运行与诊断」切换到新版后再应用区间。')
+    }
     const result = await this.#map(() => connection.execute(input))
     return CoreClient.toExecuteResult(result)
   }

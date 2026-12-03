@@ -8,12 +8,10 @@
 
 import * as React from 'react'
 
-import type { CandidateAction, CandidateDetail } from '../contracts/api.ts'
+import type { CandidateDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
-import { candidateControlLabel, candidateControls, skipObservation } from './candidate-actions.ts'
+import { candidateControlLabel, candidateControls, type CandidateRowAction } from './candidate-actions.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
-import type { PendingCommand } from './commands.ts'
-import { GroupPickerDialog } from './observation-actions.tsx'
 import { previewCopy } from './preview.ts'
 import { SecurityDetail } from './security-detail.tsx'
 import { badge, button, note } from './theme.ts'
@@ -28,20 +26,19 @@ export interface CandidateDetailCardProps {
   navigationBusy: boolean
   hasPrevious: boolean
   hasNext: boolean
-  onAction: (action: CandidateAction) => void
+  skipSupported: boolean
+  onAction: (action: CandidateRowAction) => void
   onPrevious: () => void
   onNext: () => void
   onBack: () => void
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
-  onObservationSubmit: (command: PendingCommand) => boolean
   /** 交付时固定的列表条件（当前候选队列已应用的筛选）。 */
   deliverFilters?: ScopeFilters | null
   /** 交付登记成功后回读当前事实；不移动浏览位置。 */
   onDelivered?: () => void | Promise<void>
   /**
-   * 临时查看：由列表只读加载，不在队列位置上。状态类动作与上一个/下一个隐藏，
-   * 只有显式「从这里继续归类」才保存业务游标。
+   * 临时查看由列表只读加载。处理当前显示股票时保留原队列位置。
    */
   preview?: boolean
   /** 临时查看时显式继续：由工作台提交 `candidate.view` 并收起临时详情。 */
@@ -60,7 +57,6 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
   const { candidate } = props
   const preview = props.preview === true
   const copy = previewCopy('candidate')
-  const [groupAction, setGroupAction] = React.useState<'observe' | 'leave' | null>(null)
   const disabled = props.busy || props.navigationBusy
   const continueDisabled = props.continueDisabled ?? disabled
   return (
@@ -79,36 +75,20 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         <span style={note}>{props.position === null ? '不在待归类池' : `待归类第 ${props.position} / ${props.queueSize} 只`}</span>
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
       </>}
-      actions={preview ? <>
-        <button type="button" style={button(true)} disabled={continueDisabled} onClick={props.onContinue}>
-          {copy.continueLabel}
-        </button>
-        <DeliverToSessionButton
-          source="security-detail"
-          scope={securityScope(
-            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
-            props.deliverFilters ?? null,
-          )}
-          disabled={disabled}
-          onDelivered={props.onDelivered}
-        />
-        <span style={{ flex: 1 }} />
-      </> : <>
-        {candidateControls(candidate).map(({ action, unavailable }) => (
-          <button key={action} type="button" style={button(action === 'observe', action === 'dismiss')}
-            title={unavailable} disabled={disabled || unavailable !== undefined}
-            onClick={() => {
-              if (action === 'observe' || action === 'leave') setGroupAction(action)
-              else if (action === 'skip') props.onObservationSubmit(skipObservation(candidate))
-              else props.onAction(action)
-            }}>
+      actions={<>
+        {preview ? (
+          <button type="button" style={button(true)} disabled={continueDisabled} onClick={props.onContinue}>
+            {copy.continueLabel}
+          </button>
+        ) : null}
+        {candidateControls(candidate, props.skipSupported).map((action) => (
+          <button key={action} type="button" style={button(action === 'observe')}
+            title={action === 'skip' && !props.skipSupported ? '切换到新版 Core 后可用' : undefined}
+            disabled={disabled || (action === 'skip' && !props.skipSupported)}
+            onClick={() => props.onAction(action)}>
             {candidateControlLabel[action]}
           </button>
         ))}
-        {groupAction === null ? null : (
-          <GroupPickerDialog mode={groupAction} candidate={candidate} currentGroups={candidate.groups ?? []}
-            disabled={disabled} onSubmit={props.onObservationSubmit} onClose={() => setGroupAction(null)} />
-        )}
         <DeliverToSessionButton
           source="security-detail"
           scope={securityScope(
@@ -118,23 +98,15 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
           disabled={disabled}
           onDelivered={props.onDelivered}
         />
-        <span style={{ flex: 1 }} />
-        <button
-          type="button"
-          style={button(false)}
-          disabled={!props.hasPrevious || props.navigationBusy}
-          onClick={props.onPrevious}
-        >
-          上一个
-        </button>
-        <button
-          type="button"
-          style={button(true)}
-          disabled={!props.hasNext || props.navigationBusy}
-          onClick={props.onNext}
-        >
-          下一个
-        </button>
+        {!preview ? <>
+          <span style={{ flex: 1 }} />
+          <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
+            上一个
+          </button>
+          <button type="button" style={button(true)} disabled={!props.hasNext || props.navigationBusy} onClick={props.onNext}>
+            下一个
+          </button>
+        </> : null}
       </>}
     />
   )

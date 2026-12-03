@@ -2136,3 +2136,74 @@ test('打开诊断先回读运行状态，结论里不再显示 Core PID', async
   }
 })
 
+test('加入观察对话框的「取消」不把点击事件当作提示文案', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { GroupPickerDialog } from './src/client/observation-actions.tsx'",
+  ]) as unknown as {
+    GroupPickerDialog: (props: Record<string, unknown>) => unknown
+  }
+  const calls: unknown[][] = []
+  const tree = runtime.render(module.GroupPickerDialog, {
+    mode: 'observe',
+    candidate: {
+      candidateId: '600000.SH',
+      securityId: '600000.SH',
+      code: '600000',
+      name: '浦发银行',
+      revision: 1,
+      state: 'pending',
+      viewedAt: null,
+    },
+    currentGroups: [],
+    onClose: (...args: unknown[]) => { calls.push(args) },
+  }, { runEffects: false })
+  const cancel = collectElements(tree).find((element) => (
+    element.type === 'button' && elementText(element.children).trim() === '取消'
+  ))
+  assert.ok(cancel !== undefined, '对话框有「取消」按钮')
+  const onClick = cancel.props?.onClick as ((event: unknown) => void) | undefined
+  assert.equal(typeof onClick, 'function')
+  onClick?.({ type: 'click', nativeEvent: {} })
+  assert.deepEqual(calls, [[]], '取消只关闭对话框，不把事件对象交给提示文案')
+})
+
+test('批量结果关闭不把点击事件当回调参数', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { CandidateBatchResults } from './src/client/candidate-batch.tsx'",
+  ]) as unknown as {
+    CandidateBatchResults: (props: Record<string, unknown>) => unknown
+  }
+  const calls: unknown[][] = []
+  const tree = runtime.render(module.CandidateBatchResults, {
+    outcome: {
+      requestId: 'req-1',
+      action: 'skip',
+      succeeded: 1,
+      failed: 0,
+      nextStep: '已处理 1 只。',
+      results: [{
+        candidateId: '600000.SH',
+        code: '600000',
+        name: '浦发银行',
+        success: true,
+        state: 'skipped',
+        revision: 2,
+        error: null,
+      }],
+    },
+    busy: false,
+    onRetry: () => undefined,
+    onClose: (...args: unknown[]) => { calls.push(args) },
+  }, { runEffects: false })
+  const close = collectElements(tree).find((element) => (
+    element.type === 'button' && elementText(element.children).trim() === '关闭结果'
+  ))
+  assert.ok(close !== undefined, '批量结果有「关闭结果」按钮')
+  const onClick = close.props?.onClick as ((event: unknown) => void) | undefined
+  assert.equal(typeof onClick, 'function')
+  onClick?.({ type: 'click', nativeEvent: {} })
+  assert.deepEqual(calls, [[]], '关闭结果不把事件对象传给关闭回调')
+})
+

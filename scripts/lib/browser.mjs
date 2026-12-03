@@ -5,7 +5,7 @@
  * 这一步独立于 HTTP 断言：面板没渲染、按钮没接线、注册 id 不一致，这里都会失败。
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
-import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -33,6 +33,21 @@ const PANEL_LABEL = 'DailyScreen'
 
 /** 面板上的调用按钮文案（与 src/client/index.tsx 一致）。 */
 const CALL_BUTTON = '执行一次测试调用'
+
+/** 独立浏览器初次进入宿主时，关闭可能挡住真实点击的引导弹窗。 */
+const dismissHostPrompt = (evaluate) => poll(() => evaluate(`(() => {
+  const heading = [...document.querySelectorAll('h1, h2, [role="heading"]')]
+    .find((element) => ['预览版说明', '开始使用'].includes(element.textContent.trim()))
+  if (!heading) return true
+  const container = heading.closest('[role="dialog"]') ?? heading.parentElement
+  const buttons = [...container.querySelectorAll('button')]
+  const close = buttons.find((button) => {
+    const label = button.getAttribute('aria-label') ?? button.textContent.trim()
+    return /关闭|知道|了解|明白|继续|确定|好的|同意|使用/.test(label)
+  }) ?? (heading.textContent.trim() === '预览版说明' && buttons.length === 1 ? buttons[0] : undefined)
+  if (close && !close.disabled) close.click()
+  return false
+})()`), 5_000)
 
 async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId }) {
   // 先用固定行情样本提交一轮行情；监控评估只读已提交行情，不能靠导入或页面状态代替。
@@ -152,20 +167,7 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   })()`), 30_000)
   assert(memberDetail === true, `${label}：期末人数按同一范围打开实际证券明细`)
   await clickButton('关闭明细')
-  // 新建的浏览器资料可能显示宿主预览或登录说明。真实鼠标点击前先关闭说明。
-  await poll(() => evaluate(`(() => {
-    const heading = [...document.querySelectorAll('h1, h2, [role="heading"]')]
-      .find((element) => ['预览版说明', '开始使用'].includes(element.textContent.trim()))
-    if (heading === undefined) return true
-    const container = heading.closest('[role="dialog"]') ?? heading.parentElement
-    const buttons = [...container.querySelectorAll('button')]
-    const close = buttons.find((button) => {
-      const label = button.getAttribute('aria-label') ?? button.textContent.trim()
-      return /关闭|知道|了解|明白|继续|确定|好的|同意|使用/.test(label)
-    }) ?? (heading.textContent.trim() === '预览版说明' && buttons.length === 1 ? buttons[0] : undefined)
-    if (close !== undefined && !close.disabled) close.click()
-    return false
-  })()`), 5_000)
+  await dismissHostPrompt(evaluate)
   const slicePoint = await evaluate(`(async () => {
     const chart = document.querySelector('[aria-label="业务统计"] [data-ds-stats-chart="pie"]')
     if (chart === null) return null
@@ -775,7 +777,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     })()`)
     assert(startClassification === 'clicked', `${label}：「开始归类」可点击（${startClassification}）`)
     const queueShown = await poll(
-      () => evaluate("document.querySelector('input[aria-label=\"按名称或代码查找\"]') !== null"),
+      () => evaluate("document.querySelector('[data-candidate-tool=search]:enabled') !== null"),
       30_000,
     )
     assert(queueShown === true, `${label}：点「开始归类」后打开候选归类工作台`)
@@ -793,15 +795,44 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const queueRow = await poll(() => evaluate(`document.querySelector('[aria-label="候选队列"] [data-candidate-id="000001.SZ"]') !== null`), 30_000)
       assert(queueRow === true, `${label}：候选队列里能看到本次导入的证券（000001）`)
       const [first, second, third, fourth, fifth] = picks
-      const setInputValue = (selector, value) =>
-        evaluate(`(() => {
-          const element = document.querySelector(${JSON.stringify(selector)})
+      const openCandidateTool = async (tool) => {
+        const selector = '[data-candidate-tool="' + tool + '"]'
+        const trigger = await poll(() => evaluate(`(() => {
+          const button = document.querySelector(${JSON.stringify(selector)})
+          if (!button || button.disabled || button.offsetParent === null) return false
+          if (button.getAttribute('aria-expanded') !== 'true') button.click()
+          return true
+        })()`), 15_000)
+        return trigger === true && await poll(() => evaluate(
+          `document.querySelector('.ds-candidate-popover[data-panel="${tool}"]') !== null`,
+        ), 5_000) === true
+      }
+      const reopenFromManage = async () => {
+        if (!await openCandidateTool('manage')) return false
+        return evaluate(`(() => {
+          const button = [...document.querySelectorAll('[data-panel=manage] button')].find((el) => el.textContent.trim() === '重新归类')
+          if (!button || button.disabled) return false
+          button.click()
+          return true
+        })()`)
+      }
+      const setCandidateSearch = async (value) => {
+        if (!await openCandidateTool('search')) return 'missing'
+        return evaluate(`(() => {
+          const element = document.querySelector('.ds-candidate-search input')
           if (element === null) return 'missing'
           const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set
           setter.call(element, ${JSON.stringify(value)})
           element.dispatchEvent(new Event('input', { bubbles: true }))
           return element.value
         })()`)
+      }
+      const submitCandidateSearch = () => evaluate(`(() => {
+        const button = document.querySelector('.ds-candidate-search button[type=submit]')
+        if (!button || button.disabled) return 'missing'
+        button.click()
+        return 'clicked'
+      })()`)
       const clickExact = (text) =>
         evaluate(`(() => {
           const target = ${JSON.stringify(text)}
@@ -811,15 +842,33 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           button.click()
           return 'clicked'
         })()`)
-      const clickContains = (text) =>
-        evaluate(`(() => {
-          const target = ${JSON.stringify(text)}
-          const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').includes(target))
-          if (button === undefined) return 'missing'
-          if (button.disabled) return 'disabled'
+      const clearCandidateSearch = async () => {
+        if (!await evaluate("Boolean(document.querySelector('[data-candidate-tool=search][data-active]'))")) return
+        if (await openCandidateTool('search')) await clickExact('清除查找')
+      }
+      const applyCandidateScope = async (scope) => {
+        if (!await openCandidateTool('filters')) return false
+        const changed = await evaluate(`(() => {
+          const panel = document.querySelector('.ds-candidate-popover')
+          const button = [...(panel?.querySelector('fieldset')?.querySelectorAll('button') ?? [])]
+            .find((choice) => choice.innerText.trim() === ${JSON.stringify(scope)})
+          if (!button) return false
           button.click()
-          return 'clicked'
+          return true
         })()`)
+        return changed && (await clickExact('应用')) === 'clicked'
+      }
+      const changeCandidateMode = (mode) => evaluate(`(() => {
+        const target = ${JSON.stringify(mode)}
+        const group = document.querySelector('.ds-candidate-tools')
+        const wide = [...(group?.querySelectorAll('.ds-candidate-view button') ?? [])]
+          .find((button) => button.innerText.trim() === target && button.offsetParent !== null)
+        const compact = group?.querySelector('.ds-candidate-view-compact')
+        const button = wide ?? compact
+        if (!button || button.offsetParent === null) return 'missing'
+        if (wide || button.getAttribute('aria-label').startsWith('切换到' + target)) button.click()
+        return 'clicked'
+      })()`)
       /** 当前可见的业务页所属工作台（主区或会话右栏）。 */
       const ACTIVE_WORKBENCH = `(() => {
         const page = [...document.querySelectorAll('.ds-page:not([hidden])')]
@@ -935,26 +984,24 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
        * 显式选择一只候选：点行后若进入「临时查看」，再点「从这里继续归类」保存业务游标。
        * 工单 01 起，点行只浏览详情，不再隐式写 `candidate.view`；回归流程需要选择时走这里。
        */
-      const selectRow = async (securityId, label = '从这里继续归类') => {
+      const selectRow = async (securityId) => {
         const clicked = await clickRow(securityId)
         if (clicked !== 'clicked') return clicked
         const code = String(securityId).split('.')[0] ?? ''
-        await poll(async () => {
-          const text = await shownCard()
-          return typeof text === 'string' && text.includes(code) ? text : null
-        }, 30_000)
-        const continued = await evaluate(`(() => {
-          const button = [...document.querySelectorAll('button')]
-            .find((element) => element.innerText.trim() === ${JSON.stringify(label)} && !element.disabled)
-          if (button === undefined) return 'missing'
+        const continued = await poll(() => evaluate(`(() => {
+          const code = ${JSON.stringify(code)}
+          const current = document.querySelector('section[aria-label="当前候选"]')
+          if (current?.offsetParent && current.innerText.includes(code)) return 'already-current'
+          const preview = document.querySelector('section[aria-label="临时查看候选"]')
+          if (!preview?.offsetParent || !preview.innerText.includes(code)) return null
+          const button = [...preview.querySelectorAll('button')]
+            .find((element) => element.innerText.trim() === '从这里继续归类' && !element.disabled && element.offsetParent)
+          if (button === undefined) return null
           button.click()
           return 'clicked'
-        })()`)
-        if (continued !== 'clicked') {
-          // 行本来就是队列当前位置：详情直接显示当前卡，没有「继续」按钮。
-          const current = await currentCard()
-          return typeof current === 'string' && current.includes(code) ? 'clicked' : continued
-        }
+        })()`), 30_000)
+        if (continued === 'already-current') return 'clicked'
+        if (continued !== 'clicked') return 'missing'
         await poll(async () => {
           const text = await currentCard()
           if (typeof text === 'string' && text.includes(code)) return text
@@ -984,13 +1031,14 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           return 'clicked'
         })()`)
       }
-      const clickRowAction = (candidateId, caption) => evaluate(`(async () => {
+      const clickRowAction = (candidateId, caption, context = false) => evaluate(`(async () => {
           const row = document.querySelector(${JSON.stringify(`[data-candidate-id="${candidateId}"]`)})
           const trigger = row?.querySelector('[data-candidate-actions]')
           if (!trigger || trigger.disabled) return false
-          trigger.click()
+          if (${context}) row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+          else trigger.click()
           await new Promise(requestAnimationFrame)
-          const menu = document.querySelector('[data-candidate-menu][open]')
+          const menu = document.querySelector('[data-candidate-menu]:popover-open')
           const action = [...(menu?.querySelectorAll('button') ?? [])].find((el) => el.innerText.trim() === ${JSON.stringify(caption)})
           if (!action || action.disabled) return false
           action.click()
@@ -1005,20 +1053,184 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           box.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shift ? 'true' : 'false'} }))
           return 'clicked'
         })()`)
-      /** 等「清除查找」按钮消失：说明清空搜索的响应已经应用，随后再输入新条件。 */
-      const waitSearchCleared = () =>
-        poll(
-          () =>
-            evaluate(`![...document.querySelectorAll('button')].some((el) => (el.innerText ?? '').trim() === '清除查找')`),
-          30_000,
-        )
-      /** 等「清除查找」按钮出现：说明新搜索条件已经生效。 */
-      const waitSearchApplied = () =>
-        poll(
-          () =>
-            evaluate(`[...document.querySelectorAll('button')].some((el) => (el.innerText ?? '').trim() === '清除查找')`),
-          30_000,
-        )
+      const waitSearchState = (active) => poll(() => evaluate(`(() => {
+        const search = document.querySelector('[data-candidate-tool=search]:enabled')
+        return search !== null && search.hasAttribute('data-active') === ${active}
+          && search.getAttribute('aria-expanded') === 'false'
+      })()`), 30_000)
+      const waitSearchCleared = () => waitSearchState(false)
+      const waitSearchApplied = () => waitSearchState(true)
+      const candidateToolbarFits = (compact) => evaluate(`(() => {
+        const toolbar = document.querySelector('.ds-candidate-tools')
+        const items = [...(toolbar?.children ?? [])].filter((element) => element.getClientRects().length)
+        const bounds = items.map((element) => element.getBoundingClientRect())
+        return items.length === 5 && bounds.every((box) => box.y < bounds[0].bottom && box.bottom > bounds[0].y)
+          && bounds.at(-1).right <= toolbar.getBoundingClientRect().right
+          && (${compact} ? items.every((element) => element.querySelector('svg') && !element.innerText.trim())
+            : Boolean(items[0].querySelector('.ds-filter-switch button') ?? items[0].querySelector('button')))
+      })()`)
+      const captureCandidate = async (name) => {
+        const directory = process.env.DAILYSCREEN_CANDIDATE_EVIDENCE_DIR
+        if (directory === undefined) return
+        const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+        writeFileSync(path.join(directory, label + '-' + name + '.png'), Buffer.from(screenshot.result.data, 'base64'))
+      }
+      assert(await candidateToolbarFits(false), `${label}：主区候选五个入口在一行且样式已生效`)
+      await captureCandidate('候选主区')
+      const queueLayout = () => evaluate(`(() => {
+        const toggle = document.querySelector('.ds-candidate-queue-toggle')
+        const body = toggle?.parentElement?.parentElement
+        const detail = body?.lastElementChild?.getBoundingClientRect()
+        if (!detail) return null
+        return { top: detail.top, left: toggle.getBoundingClientRect().left - body.getBoundingClientRect().left }
+      })()`)
+      const expandedQueue = await queueLayout()
+      await clickExact('收起队列')
+      const collapsedQueue = await queueLayout()
+      assert(expandedQueue?.left > 100 && collapsedQueue?.left < 10 && expandedQueue.top === collapsedQueue.top,
+        `${label}：队列收起后图标移到左侧，详情顶部不跳动`)
+      await clickExact('展开队列')
+      assert((await queueLayout())?.top === expandedQueue?.top, `${label}：队列重新展开后详情位置稳定`)
+      if (await evaluate("Array.from(document.querySelectorAll('.ds-candidate-queue button')).some((button) => button.innerText.trim() === '候选下一页' && !button.disabled)")) {
+        assert(await dismissHostPrompt(evaluate), `${label}：宿主引导已收起，表格可直接用鼠标操作`)
+        await changeCandidateMode('列表')
+        const listLayout = await poll(() => evaluate(`(() => {
+          const list = document.querySelector('[data-candidate-list]')
+          if (!list?.querySelector('tbody tr')) return null
+          const pane = list.closest('.ds-candidate-list-pane')
+          const page = list.closest('.ds-page')
+          const ordinary = list.querySelector('tbody tr:not([data-current]):not([data-batch-selected])')
+          const active = list.querySelector('tbody tr[data-current]')
+          const head = [...list.querySelectorAll('th[data-column]')]
+          const widths = head.slice(1, -1).map((cell) => cell.getBoundingClientRect().width)
+          const checkboxCentered = (cell) => {
+            const box = cell.querySelector('input').getBoundingClientRect()
+            const c = cell.getBoundingClientRect()
+            return Math.abs(c.left + c.width / 2 - box.left - box.width / 2) <= 1
+              && Math.abs(c.top + c.height / 2 - box.top - box.height / 2) <= 1
+          }
+          return {
+            columns: head.slice(1).map((th) => th.innerText.trim().replace(/ [↑↓]$/, '')),
+            centered: getComputedStyle(ordinary.cells[1]).verticalAlign === 'middle',
+            checkCentered: checkboxCentered(head[0]) && checkboxCentered(ordinary.cells[0]),
+            equalWidths: Math.max(...widths) - Math.min(...widths) < 1 && head.at(-1).offsetWidth >= 245,
+            centeredText: head.slice(1).every((cell) => getComputedStyle(cell).textAlign === 'center')
+              && [...ordinary.cells].slice(1).every((cell) => getComputedStyle(cell).textAlign === 'center'),
+            bold: Number(getComputedStyle(ordinary.querySelector('[data-open-candidate]')).fontWeight) >= 600,
+            white: getComputedStyle(ordinary).backgroundColor === 'rgb(255, 255, 255)',
+            highlight: active && getComputedStyle(active).backgroundColor !== getComputedStyle(ordinary).backgroundColor,
+            bottomGap: Math.round(page.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom),
+          }
+        })()`), 10_000)
+        assert(listLayout?.columns.join('/') === '股票/代码/最近入选日期/收盘价/涨跌幅/处理状态/已观察/导入次数/操作'
+          && listLayout.centered && listLayout.checkCentered && listLayout.equalWidths && listLayout.centeredText
+          && listLayout.bold && listLayout.white && listLayout.highlight
+          && listLayout.bottomGap >= 0 && listLayout.bottomGap <= 24,
+        `${label}：主区列表显示完整列、白底、整行高亮与填满布局（${JSON.stringify(listLayout)}）`)
+        await captureCandidate('候选主区列表')
+        const listTarget = await evaluate(`(() => {
+          const row = document.querySelector('[data-candidate-list] tbody tr:not([data-current]):has([data-row-action="observe"]:enabled)')
+          if (!row) return null
+          const cell = row.querySelector('[data-column=code]').getBoundingClientRect()
+          return {
+            id: row.dataset.candidateId, x: cell.left + cell.width / 2, y: cell.top + cell.height / 2,
+            actions: [...row.querySelectorAll('[data-row-action]')].map((button) => button.textContent.trim()),
+          }
+        })()`)
+        assert(listTarget?.actions.join('/') === '加入观察/跳过/新增笔记', `${label}：候选列表直接显示三项行内操作`)
+        if (listTarget) {
+          for (const selector of ['[data-open-candidate]', '[data-row-action="newNote"]']) {
+            const point = await evaluate(`(() => {
+              const button = document.querySelector('[data-candidate-id=${JSON.stringify(listTarget.id)}] ${selector}')
+              const r = button?.getBoundingClientRect()
+              return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null
+            })()`)
+            if (!point) throw new Error('列表按钮缺失')
+            await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point }, sessionId)
+            assert(await evaluate(`(() => {
+              const button = document.querySelector('[data-candidate-id=${JSON.stringify(listTarget.id)}] ${selector}')
+              return button.matches(':hover') && getComputedStyle(button).borderTopColor !== 'rgba(0, 0, 0, 0)'
+            })()`), `${label}：真实悬停时股票名称和行内按钮显示边框（${selector}）`)
+          }
+          for (const button of ['left', 'right']) {
+            for (const type of ['mousePressed', 'mouseReleased']) {
+              await session.send('Input.dispatchMouseEvent', { type, button, clickCount: 1, x: listTarget.x, y: listTarget.y }, sessionId)
+            }
+            if (button === 'left') {
+              assert(await poll(() => evaluate(`(() => {
+                const row = document.querySelector('[data-candidate-id=${JSON.stringify(listTarget.id)}][data-current]')
+                return row && getComputedStyle(row.cells[0]).boxShadow !== 'none' && !document.querySelector('.ds-security-detail')
+              })()`), 8_000), `${label}：点击数据单元格仅移动左侧当前证券标记`)
+            }
+          }
+          const rightClickActions = await poll(() => evaluate(`(() => {
+            const menu = document.querySelector('[data-candidate-menu]:popover-open')
+            return menu ? [...menu.querySelectorAll('[role=menuitem]')].map((item) => item.textContent.trim()) : null
+          })()`), 8_000)
+          assert(rightClickActions?.join('/') === '查看股票卡/加入观察/跳过/稍后处理/新增笔记/查看全部笔记/单股更新/复制代码/复制名称',
+            `${label}：真实右键打开该股票操作（${rightClickActions}）`)
+          await captureCandidate('候选主区右键')
+          assert(await evaluate(`(() => {
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+            return !document.querySelector('[data-candidate-menu]:popover-open')
+          })()`), `${label}：Escape 关闭右键菜单`)
+        }
+        await clickExact('候选下一页')
+        const originId = await poll(() => evaluate(`(() => {
+          const list = document.querySelector('[data-candidate-list]')
+          if (!list?.parentElement.innerText.includes('101–')) return null
+          return list.querySelector('[data-candidate-id]')?.dataset.candidateId ?? null
+        })()`), 10_000)
+        assert(originId && await clickRow(originId) === 'clicked', `${label}：从候选列表第二页进入详情`)
+        await poll(shownCard, 10_000)
+        await clickExact('候选上一页')
+        await poll(() => evaluate("document.querySelector('.ds-candidate-queue')?.innerText.includes('1–100')"), 10_000)
+        await clickExact('返回列表')
+        assert(await poll(() => evaluate(`document.activeElement?.closest('[data-candidate-id]')?.dataset.candidateId === ${JSON.stringify(originId)}`), 10_000),
+          `${label}：从卡片返回时恢复原列表页码和股票名称焦点`)
+        await clickExact('候选上一页')
+        await poll(() => evaluate("document.querySelector('[data-candidate-list]')?.parentElement.innerText.includes('1–100')"), 10_000)
+        await changeCandidateMode('卡片')
+      }
+      await setViewport(380, 900)
+      assert(await candidateToolbarFits(true), `${label}：380px 下五个单图标同行`)
+      await captureCandidate('候选380')
+      const weekDraft = await poll(async () => {
+        if (!await openCandidateTool('date') || (await clickExact('本周')) !== 'clicked') return false
+        return evaluate(`(() => {
+          const trigger = document.querySelector('[data-candidate-tool=date]')
+          const range = document.querySelector('[data-panel=date] [aria-label="日期选择方式"] button[aria-pressed=true]')
+          return Boolean(trigger && !trigger.hasAttribute('data-active') && range?.innerText.trim() === '区间')
+        })()`)
+      }, 15_000)
+      assert(weekDraft, `${label}：窄栏打开日期日历后，「本周」先改变日期草稿`)
+      await captureCandidate('候选380日期')
+      await clickExact('应用')
+      const weekApplied = await poll(async () => {
+        const page = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
+        return page?.filters?.importDateEnd ? page.filters : null
+      }, 15_000)
+      assert(weekApplied !== null, `${label}：本周应用后按多日区间读取候选`)
+      await openCandidateTool('manage')
+      assert(await evaluate("Array.from(document.querySelectorAll('.ds-candidate-manage button')).some((button) => button.innerText.trim() === '清理待归类池' && button.disabled)"),
+        `${label}：多日区间不能发起清理`)
+      await applyCandidateScope('待归类')
+      assert(await poll(() => evaluate("Boolean(document.querySelector('[data-candidate-tool=filters][data-active]'))"), 15_000),
+        `${label}：应用其他筛选后对应入口高亮`)
+      await openCandidateTool('date')
+      await clickExact('重置')
+      assert(await evaluate("Boolean(document.querySelector('[data-candidate-tool=date][data-active]'))"),
+        `${label}：日期重置应用前，已生效日期仍保留`)
+      await clickExact('应用')
+      assert(await poll(() => evaluate("Boolean(document.querySelector('[data-candidate-tool=filters][data-active]')) && !document.querySelector('[data-candidate-tool=date][data-active]')"), 15_000),
+        `${label}：应用日期重置保留其他筛选`)
+      await openCandidateTool('filters')
+      await captureCandidate('候选380筛选')
+      await clickExact('重置')
+      await clickExact('应用')
+      assert(await poll(() => evaluate("Boolean(document.querySelector('[data-candidate-tool=filters]:enabled:not([data-active])'))"), 15_000),
+        `${label}：其他筛选可恢复默认值`)
+      await setViewport(1600, 900)
       const httpCandidate = async (pick) =>
         (await requestJson(origin, `/dailyscreen/api/candidate?candidateId=${encodeURIComponent(pick.securityId)}`, undefined, cookie)).body
       const httpAct = async (action, pick, revision, suffix) =>
@@ -1037,10 +1249,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
       // 1) 按代码查找并打开候选；稍后处理后自动前进，再回看仍显示真实状态。
       assert(
-        (await setInputValue('input[aria-label="按名称或代码查找"]', first.code)) === first.code,
+        (await setCandidateSearch(first.code)) === first.code,
         `${label}：在查找框里输入 ${first.code}`,
       )
-      assert((await clickExact('查找')) === 'clicked', `${label}：点「查找」应用搜索`)
+      assert((await submitCandidateSearch()) === 'clicked', `${label}：点「查找」应用搜索`)
       const foundRow = await poll(
         () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null`),
         30_000,
@@ -1052,14 +1264,14 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return typeof text === 'string' && text.includes(first.code) ? text : null
       }, 30_000)
       assert(firstCard !== null, `${label}：详情显示当前候选 ${first.name}`)
-      assert((await clickExact('列表')) === 'clicked', `${label}：可以从详情切回列表`)
+      assert((await changeCandidateMode('列表')) === 'clicked', `${label}：可以从详情切回列表`)
       assert(
         (await poll(() => clickRowAction(first.securityId, '稍后处理'), 15_000)) === true,
         `${label}：候选行菜单可以稍后处理`,
       )
       const savedNotice = await waitForText('稍后处理已保存', 30_000)
       assert(savedNotice === true, `${label}：动作保存后显示真实回执文案`)
-      assert((await clickExact('卡片')) === 'clicked', `${label}：行菜单处理后可切回卡片核对浏览位置`)
+      assert((await changeCandidateMode('卡片')) === 'clicked', `${label}：行菜单处理后可切回卡片核对浏览位置`)
       const advanced = await poll(async () => {
         const text = await currentCard()
         if (typeof text === 'string' && !text.includes(first.code)) return text
@@ -1108,11 +1320,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(navRetried === true, `${label}：重试导航后前进或进入本轮结束，没有重复归类`)
 
       // 2) Shift 连选两只并批量稍后处理；确认框列出证券，结果留在列表。
-      assert((await clickExact('列表')) === 'clicked', `${label}：宽面板可切换全宽候选列表`)
-      await clickContains('清除查找')
+      assert((await changeCandidateMode('列表')) === 'clicked', `${label}：宽面板可切换全宽候选列表`)
+      await clearCandidateSearch()
       assert((await waitSearchCleared()) === true, `${label}：清空查找条件已生效`)
-      await setInputValue('input[aria-label="按名称或代码查找"]', classification.searchPrefix)
-      await clickExact('查找')
+      await setCandidateSearch(classification.searchPrefix)
+      await submitCandidateSearch()
       assert((await waitSearchApplied()) === true, `${label}：共同代码前缀搜索已生效`)
       const bothRows = await poll(
         () =>
@@ -1140,7 +1352,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       )
       assert(allSelected === true, `${label}：全选后批量操作条显示当前筛选的 ${rowCount} 只`)
       assert((await clickExact('清除选择')) === 'clicked', `${label}：清除全选`)
-      await clickExact('卡片')
+      await changeCandidateMode('卡片')
       // 把 A 的请求留在浏览器，等 B 写入后再送给 Core。
       await evaluate(`(() => {
         const original = window.fetch
@@ -1208,9 +1420,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：按原身份核对后展示后来保存的位置`)
       const latestView = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
       assert(latestView.body?.current?.candidateId === fourth.securityId, `${label}：读回选股回执不覆盖后来建立的位置`)
-      await clickExact('列表')
+      await changeCandidateMode('列表')
       // 重复运行也只用当前待归类的候选，避免批量状态门受此前记录影响。
-      await clickContains('待归类（')
+      await applyCandidateScope('待归类')
       const visibleIds = await poll(async () => {
         const page = await requestJson(origin, '/dailyscreen/api/candidates?limit=100', undefined, cookie)
         if (page.body?.filters?.scopes?.join() !== 'unprocessed') return null
@@ -1229,12 +1441,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await toggleRow(visibleIds[1], true)) === 'clicked', `${label}：按住 Shift 连选下一只`)
       const shiftRange = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
       assert(shiftRange === true, `${label}：Shift 连选一次选中范围内的两只`)
-      await clickExact('卡片')
-      await clickExact('列表')
+      await changeCandidateMode('卡片')
+      await changeCandidateMode('列表')
       const batchTargets = visibleIds.slice(0, 2).map((id) => id.split('.')[0])
       const batchBar = await poll(() => evaluate("document.body.innerText.includes('已选 2 只')"), 30_000)
       assert(batchBar === true, `${label}：Shift 连选后批量操作条显示已选 2 只`)
-      assert((await clickExact('批量稍后处理')) === 'clicked', `${label}：打开批量确认`)
+      assert(await clickRowAction(visibleIds[0], '批量稍后处理', true), `${label}：从已勾选行的右键菜单打开批量确认`)
       const dialogText = await poll(
         () =>
           evaluate(`(() => {
@@ -1324,10 +1536,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(actionIdle === true, `${label}：重试结果应用后工作台恢复可操作`)
 
       // 4) 过期动作：详情里的旧版本提交被 Core 拒绝，并提示刷新。
-      await clickContains('清除查找')
+      await clearCandidateSearch()
       assert((await waitSearchCleared()) === true, `${label}：清空查找条件已生效（过期动作前）`)
-      await setInputValue('input[aria-label="按名称或代码查找"]', first.code)
-      await clickExact('查找')
+      await setCandidateSearch(first.code)
+      await submitCandidateSearch()
       assert((await waitSearchApplied()) === true, `${label}：精确代码查找已生效`)
       await poll(
         () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + first.securityId + '"]')}) !== null`),
@@ -1354,10 +1566,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(refreshed !== null, `${label}：被拒绝后卡片刷新为真实状态`)
 
       // 5) 重开页面：筛选、当前候选与浏览路径由 Core 恢复。
-      await clickContains('清除查找')
+      await clearCandidateSearch()
       assert((await waitSearchCleared()) === true, `${label}：重开前清空查找条件已生效`)
-      await setInputValue('input[aria-label="按名称或代码查找"]', second.code)
-      await clickExact('查找')
+      await setCandidateSearch(second.code)
+      await submitCandidateSearch()
       assert((await waitSearchApplied()) === true, `${label}：重开前的精确代码查找已生效`)
       await poll(
         () => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + second.securityId + '"]')}) !== null`),
@@ -1368,7 +1580,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const text = await currentCard()
         return typeof text === 'string' && text.includes(second.code) ? text : null
       }, 30_000)
-      await clickExact('卡片')
+      await changeCandidateMode('卡片')
       await session.send('Page.reload', {}, sessionId)
       const reloaded = await poll(
         () => evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50"),
@@ -1389,6 +1601,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(() => evaluate(`document.querySelector('[aria-label="候选视图"] button[aria-pressed="true"]')?.innerText === '卡片' &&
         [...document.querySelectorAll('button[aria-pressed="true"]')].some((button) => button.innerText === '候选归类')`), 30_000)) === true,
         `${label}：重开直接恢复候选页签和已选择的卡片视图`)
+      await openCandidateTool('search')
       const restoredSearch = await poll(
         () =>
           evaluate(
@@ -1410,10 +1623,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(restoredCard !== null, `${label}：重开后恢复当前候选与浏览路径`)
 
       // 6) 窄面板：列表与详情往返后回到列表，并恢复原滚动位置。
-      await clickContains('清除查找')
+      await clearCandidateSearch()
       assert((await waitSearchCleared()) === true, `${label}：窄面板核对前清空查找条件`)
       await setViewport(620, 900)
-      await clickExact('列表')
+      await changeCandidateMode('列表')
       const narrowApplied = await poll(
         () => evaluate("document.querySelector('section[aria-label=\"当前候选\"]') === null"),
         15_000,
@@ -1504,7 +1717,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
       // 在隔离运行日期上原样导入 Lite 的留存 CSV，用真实选区提交归类。
       const evidenceStamp = Date.now()
-      await clickExact('全部')
+      await applyCandidateScope('全部')
       await poll(async () => {
         const page = await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)
         const ready = await evaluate(`[...document.querySelectorAll('button')]
@@ -1523,8 +1736,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }, cookie)
       const sampleBatch = realSubmit.body?.result?.sources?.[0]
       assert(sampleBatch?.counts?.recognized === 41, `${label}：Lite 留存 CSV 原样导入，识别 41 只`)
-      await setInputValue('input[aria-label="按名称或代码查找"]', '6001')
-      assert((await clickExact('查找')) === 'clicked', `${label}：查找留存 CSV 中的证券`)
+      await setCandidateSearch('6001')
+      assert((await submitCandidateSearch()) === 'clicked', `${label}：查找留存 CSV 中的证券`)
       const sampleTargets = ['600108.SH', '600121.SH', '600177.SH'].map((securityId) => ({ securityId }))
       const sampleRows = await poll(() => evaluate(`(() => {
         const ids = [...document.querySelectorAll('[data-candidate-id]')].map((row) => row.dataset.candidateId)
@@ -1587,16 +1800,15 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }
       const initialSample = await httpCandidate(sampleFirst)
       if (!['pending', 'later'].includes(initialSample.state)) {
-        await poll(() => currentActionReady('重新归类'), 30_000)
-        assert((await clickExact('重新归类')) === 'clicked', `${label}：将上次已处理的真实候选重新归类`)
+        assert(await poll(reopenFromManage, 30_000), `${label}：从管理将上次已处理的真实候选重新归类`)
         assert((await poll(async () => {
           const card = await currentCard()
-          return card?.includes('600108') && card.includes('暂不关注') && (await httpCandidate(sampleFirst)).state === 'pending'
+          return card?.includes('600108') && card.includes('跳过') && (await httpCandidate(sampleFirst)).state === 'pending'
         }, 30_000)) === true,
           `${label}：真实候选回到待归类`)
       }
-      await poll(() => currentActionReady('暂不关注'), 30_000)
-      assert((await clickExact('暂不关注')) === 'clicked', `${label}：逐股处理真实 CSV 候选`)
+      await poll(() => currentActionReady('跳过'), 30_000)
+      assert((await clickExact('跳过')) === 'clicked', `${label}：逐股跳过尚未观察的真实 CSV 候选`)
       assert((await poll(async () => {
         const card = await currentCard()
         const ended = await evaluate("document.querySelector('section[aria-label=\"本轮结束\"]') !== null")
@@ -1609,7 +1821,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(async () => (await currentCard())?.includes('600108') &&
         (await httpCandidate(sampleFirst)).state === 'dismissed', 30_000)) === true,
         `${label}：回看的候选在 SQLite 与详情里仍为暂不关注`)
-      await clickExact('列表')
+      await changeCandidateMode('列表')
       const orderedSample = await evaluate(`[...document.querySelectorAll('[data-candidate-id]')]
         .map((row) => row.dataset.candidateId)
         .filter((id) => ${JSON.stringify(sampleTargets.map(({ securityId }) => securityId))}.includes(id))`)
@@ -1621,7 +1833,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         .slice(${firstSampleIndex}, ${lastSampleIndex + 1}).map((row) => row.dataset.candidateId)`)
       assert((await toggleRow(allSample[0], false)) === 'clicked' && (await toggleRow(allSample.at(-1), true)) === 'clicked',
         `${label}：在真实候选间按 Shift 连选`)
-      assert((await clickExact('批量重新归类')) === 'clicked', `${label}：用 Shift 选区打开批量确认`)
+      assert(await reopenFromManage(), `${label}：由管理对 Shift 选区打开批量重新归类`)
       const sampleDialog = await evaluate("document.querySelector('[role=dialog]')?.innerText")
       assert(typeof sampleDialog === 'string' && sampleTargets.every(({ securityId }) => sampleDialog.includes(securityId.split('.')[0])),
         `${label}：确认显示三只真实导出候选`)
@@ -1642,7 +1854,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(restoredReal.body?.search === '6001' && restoredReal.body?.current?.candidateId === sampleFirst.securityId &&
         restoredReal.body?.items?.some((item) => item.candidateId === sampleFirst.securityId && item.state === 'pending'),
         `${label}：重开后恢复真实筛选、原列表与当前证券`)
-      await clickExact('卡片')
+      await changeCandidateMode('卡片')
       assert((await poll(async () => {
         const evidence = await currentEvidence()
         return evidence?.includes(realName) && evidence.includes('重新归类')
@@ -1673,8 +1885,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           return response
         }
       })()`)
-      const recoverObservation = async (message) => {
-        assert((await waitForText('核对观察结果', 30_000)) === true, `${label}：工作台保留待核对动作`)
+      const recoverObservation = async (message, retryLabel = '核对观察结果') => {
+        assert((await waitForText(retryLabel, 30_000)) === true, `${label}：工作台保留待核对动作`)
         const requestId = await evaluate('window.__dailyscreenDroppedRequestId')
         assert(typeof requestId === 'string' && requestId !== '', `${label}：记录首次提交的请求身份`)
         const refreshed = await poll(() => evaluate(`(() => {
@@ -1708,7 +1920,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         try {
           const clicked = await evaluate(`(() => {
             const retryButtons = [...document.querySelectorAll('button')].filter((button) =>
-              button.textContent.trim() === '核对观察结果' || button.textContent.trim() === '核对跳过结果')
+              button.textContent.trim() === ${JSON.stringify(retryLabel)})
             if (retryButtons.length !== 1 || retryButtons[0].disabled) return false
             retryButtons[0].click()
             retryButtons[0].click()
@@ -1840,7 +2052,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         })()`)
       const closeTopDialog = () =>
         evaluate(`(() => {
-          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入 / 保留观察', '移出观察组', '调整观察关系', '确认批量处理', '删除观察组']
+          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
           const dialog = [...document.querySelectorAll('[role=dialog]')].filter((el) => labels.includes(el.getAttribute('aria-label'))).at(-1)
           if (dialog === undefined) return 'missing'
           const button = [...dialog.querySelectorAll('button')].find((el) => (el.getAttribute('aria-label') ?? '') === '关闭笔记' || (el.innerText ?? '').trim() === '关闭')
@@ -1854,7 +2066,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const result = await closeTopDialog()
           if (result === 'clicked') {
             const gone = await poll(() => evaluate(`(() => {
-              const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入 / 保留观察', '移出观察组', '调整观察关系', '确认批量处理', '删除观察组']
+              const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
               return ![...document.querySelectorAll('[role=dialog]')].some((el) => labels.includes(el.getAttribute('aria-label')))
             })()`), 1_000)
             if (gone) return true
@@ -1865,7 +2077,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }
       const clickDialog = (text) =>
         evaluate(`(() => {
-          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入 / 保留观察', '移出观察组', '调整观察关系', '确认批量处理', '删除观察组']
+          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
           const dialog = [...document.querySelectorAll('[role=dialog]')].filter((el) => labels.includes(el.getAttribute('aria-label'))).at(-1)
           if (dialog === undefined) return 'missing-dialog'
           const button = [...dialog.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
@@ -1902,22 +2114,36 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：组列表读回新名称`)
 
       assert((await clickExact('候选归类')) === 'clicked', `${label}：从观察切回候选归类`)
-      await poll(() => evaluate(`document.querySelector('input[aria-label="按名称或代码查找"]') !== null`), 30_000)
-      await setInputValue('input[aria-label="按名称或代码查找"]', '6001')
-      assert((await clickExact('查找')) === 'clicked', `${label}：观察前按代码查找候选`)
+      await setCandidateSearch('6001')
+      assert((await submitCandidateSearch()) === 'clicked', `${label}：观察前按代码查找候选`)
       assert((await poll(() => evaluate(`document.querySelector(${JSON.stringify('[data-candidate-id="' + sampleFirst.securityId + '"]')}) !== null`), 30_000)) === true,
         `${label}：观察前候选 ${sampleFirstCode} 出现在列表（${String(await evaluate('document.body.innerText')).slice(0, 400)}）`)
       await selectRow(sampleFirst.securityId)
       assert((await poll(async () => (await currentCard())?.includes(sampleFirstCode) ?? false, 30_000)) === true,
         `${label}：观察前候选卡显示 ${sampleFirstCode}（${await currentCard()}）`)
-      assert((await poll(() => currentActionReady('加入 / 保留观察'), 30_000)) === true,
-        `${label}：未处理候选显示「加入 / 保留观察」（${await currentCard()}）`)
-      const addObservation = await clickExact('加入 / 保留观察')
-      assert(addObservation === 'clicked', `${label}：候选详情可以打开加入/保留观察（${addObservation}）`)
-      assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"加入 / 保留观察\\\"]') !== null"), 30_000)) === true,
+      assert((await poll(() => currentActionReady('加入观察'), 30_000)) === true,
+        `${label}：未处理候选显示「加入观察」（${await currentCard()}）`)
+      const addObservation = await clickExact('加入观察')
+      assert(addObservation === 'clicked', `${label}：候选详情可以打开加入观察（${addObservation}）`)
+      assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"加入观察\\\"]') !== null"), 30_000)) === true,
         `${label}：加入观察对话框打开`)
-      assert((await poll(() => evaluate(`document.querySelector('[role=dialog][aria-label="加入 / 保留观察"]')?.innerText.includes(${JSON.stringify(renamedGroup)}) ?? false`), 30_000)) === true,
+      assert((await poll(() => evaluate(`document.querySelector('[role=dialog][aria-label="加入观察"]')?.innerText.includes(${JSON.stringify(renamedGroup)}) ?? false`), 30_000)) === true,
         `${label}：加入观察对话框读到可用观察组`)
+      const cancelObservation = await evaluate(`(() => {
+        const dialog = document.querySelector('[role=dialog][aria-label="加入观察"]')
+        if (dialog === null) return 'missing'
+        const button = [...dialog.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '取消')
+        if (button === undefined) return 'no-cancel'
+        if (button.disabled) return 'disabled'
+        button.click()
+        return 'clicked'
+      })()`)
+      assert(cancelObservation === 'clicked', `${label}：加入观察对话框可取消（${cancelObservation}）`)
+      assert((await poll(() => evaluate("document.querySelector('.dailyscreen-workbench .ds-nav') !== null && document.body.innerText.includes('候选归类')"), 15_000)) === true,
+        `${label}：取消加入观察后工作台仍在`)
+      assert((await clickExact('加入观察')) === 'clicked', `${label}：取消后可再次打开加入观察`)
+      assert((await poll(() => evaluate(`document.querySelector('[role=dialog][aria-label="加入观察"]')?.innerText.includes(${JSON.stringify(renamedGroup)}) ?? false`), 30_000)) === true,
+        `${label}：再次打开后仍读到可用观察组`)
       assert((await setGroupInDialog('默认观察组', false)) === 'set', `${label}：不把候选加入默认组`)
       assert((await setGroupInDialog(renamedGroup, true)) === 'set', `${label}：勾选观察组 ${renamedGroup}`)
       const observationStart = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
@@ -1935,18 +2161,21 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await setObsInput('input[aria-label="查找已导入股票"]', sampleFirstCode)
       await evaluate("document.querySelector('button[aria-label=\"查找证券\"]')?.click()")
       assert((await poll(async () => (await clickExact('打开候选')) === 'clicked', 15_000)) === true &&
-        (await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
-      `${label}：已观察候选无需重新归类即可打开移出观察组`)
+        (await poll(() => currentActionReady('移出观察'), 15_000)) === true,
+      `${label}：已观察候选无需重新归类即可打开移出观察`)
 
       // 跳过已提交但响应丢失：刷新会按新修订重建详情，待核对的原请求必须留在工作台。
-      assert((await clickExact('重新归类')) === 'clicked', `${label}：跳过前先把已观察候选重新归类`)
+      assert(await reopenFromManage(), `${label}：跳过前从管理把已观察候选重新归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'pending', 30_000)) === true,
         `${label}：候选回到待归类且保留观察关系`)
       assert((await poll(() => currentActionReady('跳过'), 15_000)) === true, `${label}：待归类候选可跳过`)
-      await dropCommittedResponse('observation.skip', true)
+      const keptGroups = (await httpCandidate(sampleFirst)).groupIds
+      await dropCommittedResponse('candidate.act', true)
       assert((await clickExact('跳过')) === 'clicked', `${label}：提交跳过并丢弃已提交响应`)
-      assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'skipped', 30_000)) === true,
-        `${label}：正式详情读回跳过已落库`)
+      assert((await poll(async () => {
+        const detail = await httpCandidate(sampleFirst)
+        return detail.state === 'observed' && JSON.stringify(detail.groupIds) === JSON.stringify(keptGroups)
+      }, 30_000)) === true, `${label}：跳过已观察股票按保留观察完成归类`)
       try {
         assert((await poll(() => evaluate("typeof window.__releaseObservation === 'function'"), 15_000)) === true,
           `${label}：已提交的跳过响应仍在等待返回`)
@@ -1957,12 +2186,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       } finally {
         await evaluate('window.__releaseObservation()')
       }
-      await recoverObservation('已跳过本次归类')
+      await recoverObservation('跳过已保存', '用原 requestId 重试')
 
       await selectRow(sampleFirst.securityId)
-      assert((await poll(() => currentActionReady('移出观察组'), 15_000)) === true,
+      assert((await poll(() => currentActionReady('移出观察'), 15_000)) === true,
         `${label}：重新点选已跳过的观察候选`)
-      assert((await clickExact('移出观察组')) === 'clicked', `${label}：打开移出观察组确认`)
+      assert((await clickExact('移出观察')) === 'clicked', `${label}：打开移出观察确认`)
       await dropCommittedResponse('observation.leave')
       assert((await poll(async () => (await clickDialog('确认移出')) === 'clicked', 15_000)) === true &&
         (await poll(async () => (await httpCandidate(sampleFirst)).state === 'dismissed', 30_000)) === true,
@@ -2193,7 +2422,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         (await poll(() => evaluate("document.querySelector('section[aria-label=\"没有观察详情\"]') !== null"), 15_000)) === true,
       `${label}：核对前刷新到其他入口保存的空位置`)
       assert((await clickObsWorkspace('用原请求核对归类结果')) === 'clicked', `${label}：按原身份核对重新归类`)
-      assert((await poll(() => workspaceVisible('候选筛选'), 30_000)) === true,
+      assert((await poll(() => workspaceVisible('候选工具栏'), 30_000)) === true,
         `${label}：重新归类后切到候选工作区`)
       assert((await poll(async () => (await currentCard())?.includes(sampleFirstCode), 30_000)) === true,
         `${label}：原请求核对后打开原证券`)
@@ -2206,7 +2435,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]')?.innerText.includes('去归类') ?? false"), 30_000)) === true,
         `${label}：待归类证券的观察详情显示「去归类」`)
       assert((await clickObs('去归类')) === 'clicked', `${label}：从观察详情进入候选归类`)
-      assert((await poll(() => workspaceVisible('候选筛选'), 30_000)) === true,
+      assert((await poll(() => workspaceVisible('候选工具栏'), 30_000)) === true,
         `${label}：去归类显式定位目标证券`)
 
       // 删除一个组：其他组、笔记、来源与处理记录仍可读回。
@@ -2358,23 +2587,24 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await evaluate("document.getElementById('dailyscreen-test-observation-list')?.remove()")
       await setViewport(1440, 900)
       await clickExact('候选归类')
-      await clickExact('列表')
+      await changeCandidateMode('列表')
 
       // 7) 清理待归类池：确认后列表如实变空。
-      await clickContains('清除查找')
+      await clearCandidateSearch()
       assert((await waitSearchCleared()) === true, `${label}：清理前清空查找条件已生效`)
-      await clickContains('待归类')
+      await applyCandidateScope('待归类')
       const unprocessedScope = await poll(
         () =>
           evaluate(`(() => {
             const list = document.querySelector('[data-candidate-list]')
             if (list === null) return false
-            const text = list.innerText
-            return text.length > 0 && !text.includes('已清理') && !text.includes('暂不关注') && !text.includes('已观察')
+            const states = [...list.querySelectorAll('tbody [data-column=state]')].map((cell) => cell.innerText.trim())
+            return states.length > 0 && states.every((state) => ['未查看', '已查看', '稍后处理'].includes(state))
           })()`),
         30_000,
       )
       assert(unprocessedScope === true, `${label}：切到「待归类」后列表只含未处理候选`)
+      assert(await openCandidateTool('manage'), `${label}：打开候选管理`)
       assert((await clickExact('清理待归类池')) === 'clicked', `${label}：点「清理待归类池」`)
       await evaluate(`(() => {
         const original = window.fetch
@@ -2399,6 +2629,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('核对清理回执')) === 'clicked', `${label}：按原 requestId 核对清理回执`)
       assert((await waitForText(`回执 ${cleanupRequestId}`, 30_000)) === true, `${label}：界面读回原清理回执`)
       assert((await httpCandidate(sampleNext)).state === 'pending', `${label}：恢复回执保留后来进入池中的候选`)
+      await openCandidateTool('manage')
       assert((await clickExact('清理待归类池')) === 'clicked', `${label}：新一轮清理需要重新确认`)
       assert((await clickExact('确认清理')) === 'clicked', `${label}：清理剩余的一只候选`)
       const cleared = await poll(() => evaluate("document.body.innerText.includes('已清理')"), 30_000)
@@ -2714,6 +2945,128 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     )
 
     await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
+
+    if (classification !== null) {
+      await setViewport(1440, 900)
+      const started = await evaluate(`(() => {
+        const buttons = [...document.querySelectorAll('button[aria-label]')]
+        const next = buttons.find((button) => ['新建会话', '新会话'].includes(button.getAttribute('aria-label')) && button.offsetParent)
+        if (!next) return false
+        next.click()
+        return true
+      })()`)
+      assert(started && await poll(() => evaluate("Boolean(document.querySelector('[data-conversation-session]'))"), 15_000),
+        `${label}：可从宿主新建空会话以打开真实右栏`)
+      await evaluate(`(() => {
+        const expand = document.querySelector('button[aria-label="打开右侧边栏"]')
+        if (expand?.offsetParent) expand.click()
+      })()`)
+      const guide = '[data-sidebar-right-guide-entry="dailyscreen"]'
+      const sidebar = '.dailyscreen-workbench[data-dailyscreen-surface="session"]'
+      const rightGuide = await poll(() => evaluate(`Boolean(document.querySelector('${guide}')?.offsetParent)`), 15_000)
+      assert(rightGuide, `${label}：右栏「开始」可见 DailyScreen 入口`)
+      if (rightGuide) {
+        // 模拟旧客户端留下的同一个样式节点，右栏挂载时应就地替换。
+        await evaluate(`(() => {
+          const style = document.querySelector('style[data-dailyscreen-workbench-style]')
+          if (style) style.textContent += '\\n/* old-candidate-tool-layout */'
+          document.querySelector('${guide}').click()
+        })()`)
+        const rail = await poll(() => evaluate(`Boolean(document.querySelector('${sidebar}')?.offsetParent)`), 15_000)
+        assert(rail, `${label}：已挂载宿主真实会话右栏`)
+        assert(await evaluate("!document.querySelector('style[data-dailyscreen-workbench-style]')?.textContent.includes('old-candidate-tool-layout')"),
+          `${label}：新工作台挂载替换了页面残留的旧样式`)
+        // 锁定的宿主给默认右栏 45% 的视口宽度。改变外层窗口，量实际会话栏，不注入 CSS 改面板尺寸。
+        await setViewport(846, 900)
+        await evaluate(`[...document.querySelectorAll('${sidebar} .ds-nav button')].find((button) => button.getAttribute('aria-label') === '候选归类' || button.innerText === '候选归类')?.click()`)
+        const railFacts = await poll(() => evaluate(`(() => {
+          const workspace = document.querySelector('${sidebar}')
+          const toolbar = workspace?.querySelector('[aria-label="候选工具栏"]')
+          if (!toolbar?.offsetParent || !toolbar.querySelector('[data-candidate-tool=date]:enabled')) return null
+          const buttons = [...toolbar.querySelectorAll('button')].filter((button) => button.offsetParent)
+          const page = toolbar.closest('.ds-page')
+          const bounds = buttons.map((button) => button.getBoundingClientRect())
+          return {
+            width: Math.round(workspace.getBoundingClientRect().width),
+            oneRow: bounds.every((box) => box.top === bounds[0]?.top),
+            icons: buttons.length === 5 && buttons.every((button) => button.querySelector('svg') && !button.innerText.trim()),
+            overflow: page.scrollWidth - page.clientWidth,
+          }
+        })()`), 15_000)
+        assert(railFacts?.width >= 370 && railFacts.width <= 390 && railFacts.icons && railFacts.oneRow && railFacts.overflow <= 1,
+          `${label}：真实会话右栏候选工具栏为五个同行图标（${JSON.stringify(railFacts)}）`)
+        const directory = process.env.DAILYSCREEN_CANDIDATE_EVIDENCE_DIR
+        if (directory && railFacts) {
+          const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+          writeFileSync(path.join(directory, label + '-候选真实右栏.png'), Buffer.from(screenshot.result.data, 'base64'))
+        }
+        await evaluate(`document.querySelector('${sidebar} [data-candidate-tool=date]')?.click()`)
+        const dateInRail = await poll(() => evaluate(`(() => {
+          const workspace = document.querySelector('${sidebar}')?.getBoundingClientRect()
+          const calendar = document.querySelector('${sidebar} [data-panel=date]')?.getBoundingClientRect()
+          return Boolean(workspace && calendar && calendar.left >= workspace.left && calendar.right <= workspace.right)
+        })()`), 5_000)
+        assert(dateInRail, `${label}：真实右栏的日期弹层在工作台宽度内`)
+        if (directory && dateInRail) {
+          const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+          writeFileSync(path.join(directory, label + '-候选真实右栏日期.png'), Buffer.from(screenshot.result.data, 'base64'))
+        }
+        await evaluate(`(() => {
+          const root = document.querySelector('${sidebar}')
+          root?.querySelector('[data-candidate-tool=date][aria-expanded="true"]')?.click()
+          root?.querySelector('.ds-candidate-view-compact[aria-label^="切换到列表"]')?.click()
+        })()`)
+        const narrowList = await poll(() => evaluate(`(() => {
+          const list = document.querySelector('${sidebar} [data-candidate-list]')
+          const row = list?.querySelector('tbody tr')
+          if (!row) return false
+          const singleLine = (cell) => {
+            const range = document.createRange()
+            range.selectNodeContents(cell)
+            return range.getClientRects().length === 1
+          }
+          const page = list.closest('.ds-page')
+          if (page.scrollWidth > page.clientWidth + 1 || !singleLine(row.cells[2]) || !singleLine(row.cells[3])) return false
+          const name = row.cells[1].getBoundingClientRect()
+          list.scrollLeft = list.scrollWidth
+          const pinnedName = row.cells[1].getBoundingClientRect()
+          const imports = row.querySelector('[data-column=sourceCount]').getBoundingClientRect()
+          const actions = row.querySelector('[data-column=actions]').getBoundingClientRect()
+          const reachable = list.scrollLeft > 0 && imports.right <= actions.left + 1
+            && actions.right <= list.getBoundingClientRect().right + 1 && actions.left >= pinnedName.right - 1
+            && Math.abs(name.left - pinnedName.left) < 1
+          list.scrollLeft = 0
+          return reachable
+        })()`), 5_000)
+        assert(narrowList, `${label}：真实窄栏列表内横向滚动可看到所有行内操作，股票名称保持可见`)
+        if (directory && narrowList) {
+          const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+          writeFileSync(path.join(directory, label + '-候选真实右栏列表.png'), Buffer.from(screenshot.result.data, 'base64'))
+          await evaluate(`(() => {
+            const list = document.querySelector('${sidebar} [data-candidate-list]')
+            if (list) list.scrollLeft = list.scrollWidth
+          })()`)
+          const actions = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+          writeFileSync(path.join(directory, label + '-候选真实右栏操作.png'), Buffer.from(actions.result.data, 'base64'))
+          await evaluate(`(() => {
+            const list = document.querySelector('${sidebar} [data-candidate-list]')
+            if (list) list.scrollLeft = 0
+          })()`)
+        }
+        const candidateName = await evaluate(`(() => {
+          const button = document.querySelector('${sidebar} [data-open-candidate]:enabled')
+          if (!button) return null
+          const name = button.textContent.trim()
+          button.click()
+          return name
+        })()`)
+        assert(candidateName && await poll(() => evaluate(`(() => {
+          const detail = document.querySelector('${sidebar} .ds-security-detail')
+          return detail?.querySelector('h3')?.textContent.trim() === ${JSON.stringify(candidateName)}
+            && Boolean(detail.querySelector('[aria-label="附上引用"]:enabled'))
+        })()`), 15_000), `${label}：真实右栏从股票名称进入详情并保留原生引用入口`)
+      }
+    }
 
     assert(session.exceptions.length === 0, `${label}：页面没有未捕获异常（${session.exceptions.join(' | ') || '无'}）`)
   } finally {

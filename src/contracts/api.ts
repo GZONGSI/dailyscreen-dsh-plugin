@@ -430,8 +430,10 @@ export type CandidateSelectionKind = 'first' | 'repeat'
 
 /** 已应用的归类条件；与服务端持久化的条件同形。 */
 export interface CandidateFilters {
-  /** 只看在这一天入选过的候选；null 表示全部日期。 */
+  /** 单日或区间起始的导入日；null 表示全部日期。 */
   importDate: string | null
+  /** 区间结束日，含当天。缺省时使用单日。 */
+  importDateEnd?: string | null
   selectionKinds: CandidateSelectionKind[]
   scopes: CandidateScope[]
   observation: 'all' | 'member' | 'nonmember'
@@ -445,6 +447,9 @@ export type CandidateSortColumn =
   | 'lastSelectedOn'
   | 'sourceCount'
   | 'state'
+  | 'close'
+  | 'changePct'
+  | 'observed'
 
 export interface CandidateSort {
   column: CandidateSortColumn
@@ -469,8 +474,13 @@ export interface CandidateRow {
   revision: number
   firstSelectedOn: string | null
   lastSelectedOn: string | null
+  /** 应用日期后，列表匹配到的最近入选日。 */
+  matchedSelectedOn?: string
   selectionCount: number
   sourceCount: number
+  close?: number | null
+  changePct?: number | null
+  quoteTradeDate?: string | null
 }
 
 /** 一次每日入选（导入日 + 来源批次）。 */
@@ -720,6 +730,9 @@ export interface CandidateQueueResponse {
   offset: number
   /** 已有每日入选的导入日（降序），供筛选下拉。 */
   dates: string[]
+  /** 旧 Core 未声明时，只支持按单日筛选。 */
+  dateRangeSupported?: boolean
+  skipActionSupported?: boolean
   filters: CandidateFilters
   search: string
   result: CandidateState | null
@@ -741,7 +754,7 @@ export interface CandidateQueueResponse {
 }
 
 /** 单股/批量归类动作。 */
-export type CandidateAction = 'later' | 'dismiss' | 'reclassify'
+export type CandidateAction = 'later' | 'dismiss' | 'reclassify' | 'skip'
 
 export interface CandidateActionItem {
   candidateId: string

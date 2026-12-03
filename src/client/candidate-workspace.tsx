@@ -12,7 +12,6 @@ import * as React from 'react'
 
 import {
   MAX_CANDIDATE_ACTION_ITEMS,
-  MAX_CANDIDATE_SEARCH_CHARS,
   type CandidateAction,
   type CandidateActionItem,
   type CandidateActionOutcome,
@@ -20,8 +19,6 @@ import {
   type CandidateFilters,
   type CandidateQueueResponse,
   type CandidateRow,
-  type CandidateScope,
-  type CandidateSelectionKind,
   type CandidateSort,
   type CandidateSortColumn,
   type CandidateState,
@@ -29,30 +26,25 @@ import {
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
-import { skipObservation, type CandidateControl, type CandidateRowPanelAction } from './candidate-actions.ts'
+import { canClassify, type CandidateRowAction, type CandidateRowPanelAction } from './candidate-actions.ts'
 import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults } from './candidate-batch.tsx'
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
+import { CandidateToolbar, DEFAULT_CANDIDATE_FILTERS } from './candidate-toolbar.tsx'
 import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
-import { candidateActionLabel, candidateScopeLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
+import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
 import type { PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { openCandidateIntent, previewInQueue } from './preview.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
 
-const RESULT_OPTIONS: { value: CandidateState; label: string }[] = [
-  { value: 'dismissed', label: '暂不关注' },
-  { value: 'cleared', label: '已清理' },
-]
-
 const NARROW_WIDTH = 760
 const VIEW_MODES = ['card', 'list'] as const
 type ViewMode = typeof VIEW_MODES[number]
 const PAGE_SIZE = 100
-const DEFAULT_FILTERS: CandidateFilters = { importDate: null, selectionKinds: ['first', 'repeat'], scopes: ['unprocessed', 'processed'], observation: 'all' }
 
 export interface CandidateWorkspaceProps {
   active: boolean
@@ -100,12 +92,13 @@ interface PendingNavigation {
 }
 
 type QueuePosition = Pick<PendingNavigation, 'cursor' | 'revision'>
-type ActionTarget = { kind: 'single'; item: CandidateActionItem } | { kind: 'batch'; items: CandidateActionItem[] }
+type ActionTarget = { kind: 'single'; item: CandidateActionItem; navigation: QueuePosition | null }
+  | { kind: 'batch'; items: CandidateActionItem[] }
 
 interface PendingAction {
   action: CandidateAction
   requests: { requestId: string; items: CandidateActionItem[] }[]
-  scope: { kind: 'single'; navigation: QueuePosition } | { kind: 'batch' }
+  scope: { kind: 'single'; navigation: QueuePosition | null } | { kind: 'batch' }
   unresolvedId?: string
 }
 
@@ -114,7 +107,7 @@ interface PendingObservation {
   candidateId: string
   candidateName: string
   candidateCode: string
-  navigation: QueuePosition
+  navigation: QueuePosition | null
 }
 
 interface PendingCleanup {
@@ -132,15 +125,6 @@ type PendingSelection = {
   candidateId: string
   expectedRevision: number
   requestId: string
-}
-
-const inputStyle: React.CSSProperties = {
-  padding: '3px 6px',
-  borderRadius: 6,
-  border: `1px solid ${color.borderStrong}`,
-  background: 'transparent',
-  color: 'inherit',
-  fontSize: 12,
 }
 
 /** 候选归类工作区。 */
@@ -162,14 +146,14 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [selection, setSelection] = React.useState<ReadonlyMap<string, CandidateRow>>(() => new Map())
   const [selectionToken, setSelectionToken] = React.useState<string | null>(null)
   const [anchor, setAnchor] = React.useState<string | null>(null)
-  const [batchAction, setBatchAction] = React.useState<CandidateAction | null>(null)
+  const [batchDialog, setBatchDialog] = React.useState<{ action: CandidateAction; rows: CandidateRow[] } | null>(null)
   const [batchResult, setBatchResult] = React.useState<CandidateActionOutcome | null>(null)
-  const [cleanupConfirm, setCleanupConfirm] = React.useState(false)
-  const [search, setSearch] = React.useState('')
   const [narrow, setNarrow] = React.useState(false)
   const [queueCollapsed, setQueueCollapsed] = React.useState(false)
   const [mode, setMode] = React.useState(() => readSurfacePreference('candidate-view', VIEW_MODES, props.surface))
   const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction } | null>(null)
+  const [quoteBusy, setQuoteBusy] = React.useState(false)
+  const pendingQuotes = React.useRef(new Map<string, string>())
   /** 临时详情：从列表只读打开、尚未写入业务游标的候选。 */
   const [preview, setPreview] = React.useState<CandidateDetail | null>(null)
   const [previewLoading, setPreviewLoading] = React.useState(false)
@@ -184,6 +168,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const listScroll = React.useRef(0)
+  const listOffset = React.useRef(0)
+  const listEntry = React.useRef<string | null>(null)
+  const queueId = React.useId()
   const previewRef = React.useRef<CandidateDetail | null>(null)
   const previewSeq = React.useRef(0)
   /** 外部只读定位已应用过的 `nonce|securityId`；重复渲染不重复读取。 */
@@ -203,16 +190,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }, [applyPreview])
 
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
-    if (queueRef.current?.selectionToken !== next.selectionToken) {
-      const visible = new Set(next.items.map((item) => item.candidateId))
-      const previousOffset = queueRef.current?.offset
-      setSelection((previous) => previousOffset === next.offset && next.total <= PAGE_SIZE
-        ? new Map([...previous].filter(([id]) => visible.has(id)))
-        : previous)
-    }
+    const previous = queueRef.current
+    const prune = previous?.selectionToken !== next.selectionToken &&
+      previous?.offset === next.offset && next.total <= PAGE_SIZE
+    setSelection((checked) => {
+      if (checked.size === 0) return checked
+      const visible = new Map(next.items.map((item) => [item.candidateId, item]))
+      const updated = new Map<string, CandidateRow>()
+      for (const [id, item] of checked) {
+        const latest = visible.get(id)
+        if (latest || !prune) updated.set(id, latest ?? item)
+      }
+      return updated
+    })
     queueRef.current = next
     setQueue(next)
-    setSearch(next.search)
   }, [])
 
   const load = React.useCallback(
@@ -252,7 +244,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   )
 
   const revealDetail = React.useCallback(() => {
-    listScroll.current = listRef.current?.scrollTop ?? listScroll.current
+    if (listRef.current !== null) {
+      listScroll.current = listRef.current.scrollTop
+      listOffset.current = queueRef.current?.offset ?? 0
+    }
     setMode('card')
   }, [])
 
@@ -443,12 +438,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setError(null)
     setNotice(message)
     await load(false)
+    await refreshPreview()
     const current = queueRef.current
     if (navigation !== null && current?.current?.candidateId === candidateId &&
         current.cursor === navigation.cursor && current.navigationRevision === navigation.revision) {
       await navigateWith({ ...navigation, direction: 'next', requestId: crypto.randomUUID(), afterSave: true })
     }
-  }, [load, navigateWith])
+  }, [load, navigateWith, refreshPreview])
 
   const performObservation = React.useCallback(async (operation: PendingObservation, retry = false) => {
     if (writeRef.current || navBusy || selecting.current !== null) return
@@ -467,6 +463,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           setPendingObservation(null)
           setError(messageOf(cause))
           await load(false, true)
+          await refreshPreview()
         } else {
           setPendingObservation(operation)
         }
@@ -481,24 +478,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [finishSingleAction, load, navBusy])
-
-  const submitObservation = (command: PendingCommand): boolean => {
-    const queue = queueRef.current
-    const current = queue?.current
-    if (!queue || !current || current.candidateId !== command.input.candidateId ||
-        current.revision !== command.input.expectedRevision || writeRef.current ||
-        navBusy || selecting.current !== null || pendingObservation !== null ||
-        pendingAction !== null || pendingCleanup !== null) return false
-    void performObservation({
-      command,
-      candidateId: current.candidateId,
-      candidateName: current.name,
-      candidateCode: current.code,
-      navigation: { cursor: queue.cursor, revision: queue.navigationRevision },
-    })
-    return true
-  }
+  }, [finishSingleAction, load, navBusy, refreshPreview])
 
   const performAction = React.useCallback(
     async (operation: PendingAction, retry = false) => {
@@ -545,7 +525,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           const failed = new Set(
             result.results.filter((entry) => !entry.success).map((entry) => entry.candidateId),
           )
-          setSelection((previous) => new Map([...previous].filter(([id]) => failed.has(id))))
+          const attempted = new Set(requests.flatMap((request) => request.items.map((item) => item.candidateId)))
+          setSelection((previous) => new Map([...previous].filter(([id]) => !attempted.has(id) || failed.has(id))))
           setAnchor(null)
           return
         }
@@ -559,9 +540,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           setError(`${entry.name}：${entry.error?.message ?? '动作没有生效'}`)
           // 重新读取队列时保留刚才的业务原因：过期动作要提示刷新，而不是一闪而过。
           await load(false, true)
+          await refreshPreview()
           return
         }
-        await finishSingleAction(entry.candidateId, action === 'reclassify' ? null : scope.navigation,
+        await finishSingleAction(entry.candidateId, scope.navigation,
           `${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
       } catch (cause) {
         if (!rejected(cause)) {
@@ -577,17 +559,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         setBusy(false)
       }
     },
-    [finishSingleAction, load],
+    [finishSingleAction, load, refreshPreview],
   )
 
   const submitAction = React.useCallback((action: CandidateAction, target: ActionTarget) => {
     if (writeRef.current || selecting.current !== null || pendingAction !== null || pendingCleanup !== null || pendingObservation !== null || navBusy) return
-    const current = queueRef.current
-    let scope: PendingAction['scope'] = { kind: 'batch' }
-    if (target.kind === 'single') {
-      if (current === null || current.current?.candidateId !== target.item.candidateId) return
-      scope = { kind: 'single', navigation: { cursor: current.cursor, revision: current.navigationRevision } }
-    }
+    const scope = target.kind === 'single'
+      ? { kind: 'single' as const, navigation: target.navigation } : { kind: 'batch' as const }
     const items = target.kind === 'single' ? [target.item] : target.items
     const requests: PendingAction['requests'] = []
     for (let start = 0; start < items.length; start += MAX_CANDIDATE_ACTION_ITEMS) {
@@ -595,15 +573,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     }
     if (requests.length > 0) void performAction({ action, scope, requests })
   }, [navBusy, pendingAction, pendingCleanup, pendingObservation, performAction])
-
-  const runSingleAction = React.useCallback(
-    (action: CandidateAction) => {
-      const current = queueRef.current?.current
-      if (current === null || current === undefined || selecting.current !== null) return
-      submitAction(action, { kind: 'single', item: { candidateId: current.candidateId, expectedRevision: current.revision } })
-    },
-    [submitAction],
-  )
 
   const retryAction = React.useCallback(() => {
     if (pendingAction === null) return
@@ -629,6 +598,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           setSelection(new Map())
           setAnchor(null)
           setBatchResult(null)
+          listOffset.current = 0
+          listScroll.current = 0
+          listEntry.current = null
         }
         await load(false, false, 0, true)
       } catch (cause) {
@@ -642,22 +614,43 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     [clearPreview, load],
   )
 
-  const applyView = (input: { filters?: CandidateFilters; search?: string; result?: CandidateState | null; sort?: CandidateSort }): void => {
+  const applyView = (input: {
+    filters?: CandidateFilters
+    filterPatch?: Partial<CandidateFilters>
+    search?: string
+    result?: CandidateState | null
+    sort?: CandidateSort
+  }): void => {
     if (pendingView === null) void writeView({ name: 'candidate.filter', input, requestId: crypto.randomUUID() })
+  }
+
+  const applyFilters = (filterPatch: Partial<CandidateFilters>, result?: CandidateState | null): void => {
+    const latest = queueRef.current
+    if (latest === null) return
+    const changes = latest.dateRangeSupported
+      ? { filterPatch }
+      : { filters: { ...latest.filters, ...filterPatch } }
+    applyView({ ...changes, ...(result === undefined ? {} : { result }) })
   }
 
   const confirmCleanup = React.useCallback(async (retry = false) => {
     if (writeRef.current || (pendingCleanup !== null && !retry)) return
+    const range = Boolean(queueRef.current?.filters.importDateEnd)
+    if (range && !retry) return
     writeRef.current = true
     ++selectSeq.current
     const operation = pendingCleanup ?? {
       requestId: crypto.randomUUID(), importDate: queueRef.current?.filters.importDate ?? null,
     }
-    setCleanupConfirm(false)
     setBusy(true)
     setError(null)
     try {
-      const outcome = await recover('candidate.cleanup', { importDate: operation.importDate }, operation.requestId, retry)
+      const receipt = retry ? await api.fetchReceipt(operation.requestId) : null
+      if (range && receipt === null) {
+        setError('还没有清理回执。请切换到单日或全部日期再核对。')
+        return
+      }
+      const outcome = receipt?.result ?? await invoke('candidate.cleanup', { importDate: operation.importDate }, operation.requestId)
       const result = api.readCandidateCleanup(outcome)
       setPendingCleanup(null)
       setNotice(`${result.nextStep}（回执 ${result.requestId}）`)
@@ -746,14 +739,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }, [selection, selectionToken])
 
   const confirmBatch = React.useCallback(() => {
-    const current = queueRef.current
-    if (current === null || batchAction === null) return
-    const items = [...selection.values()]
+    if (batchDialog === null) return
+    const items = batchDialog.rows
       .map((row) => ({ candidateId: row.candidateId, expectedRevision: row.revision }))
-    if (items.length === 0) return
-    setBatchAction(null)
-    submitAction(batchAction, { kind: 'batch', items })
-  }, [batchAction, submitAction, selection])
+    setBatchDialog(null)
+    submitAction(batchDialog.action, { kind: 'batch', items })
+  }, [batchDialog, submitAction])
 
   const retryFailed = React.useCallback(async () => {
     if (batchResult === null) return
@@ -785,52 +776,17 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     submitAction(batchResult.action, { kind: 'batch', items })
   }, [batchResult, submitAction])
 
-  const scope: CandidateScope | 'all' = (() => {
-    const scopes = queue?.filters.scopes ?? ['unprocessed', 'processed']
-    if (scopes.length === 2) return 'all'
-    return scopes[0] ?? 'all'
-  })()
-
-  const changeScope = (next: CandidateScope | 'all'): void => {
-    if (queue === null) return
-    const scopes: CandidateScope[] = next === 'all' ? ['unprocessed', 'processed'] : [next]
-    void applyView({ filters: { ...queue.filters, scopes }, result: next === 'processed' ? queue.result : null })
-  }
-
-  const toggleKind = (kind: CandidateSelectionKind): void => {
-    if (queue === null) return
-    const kinds = queue.filters.selectionKinds
-    const next = kinds.includes(kind)
-      ? kinds.filter((value) => value !== kind)
-      : [...kinds, kind]
-    if (next.length === 0) return
-    void applyView({ filters: { ...queue.filters, selectionKinds: next } })
-  }
-
-  const changeDate = (value: string): void => {
-    if (queue === null) return
-    void applyView({ filters: { ...queue.filters, importDate: value === '' ? null : value } })
-  }
-
-  const changeResult = (value: string): void => {
-    if (queue === null) return
-    void applyView({ result: value === '' ? null : (value as CandidateState) })
-  }
-
   const changeSort = (column: CandidateSortColumn): void => {
     if (queue === null) return
     const direction = queue.sort.column === column && queue.sort.direction === 'asc' ? 'desc' : 'asc'
     void applyView({ sort: { column, direction } })
   }
 
-  const submitSearch = (event: React.FormEvent): void => {
-    event.preventDefault()
-    if (queue === null) return
-    void applyView({ search: search.slice(0, MAX_CANDIDATE_SEARCH_CHARS) })
-  }
-
   /** 返回列表：恢复滚动位置与行焦点，并收起临时详情。 */
-  const backToList = (focusRow = false, focusCandidateId?: string): void => {
+  const backToList = async (focusRow = false, focusCandidateId?: string): Promise<void> => {
+    const candidateId = listEntry.current ?? focusCandidateId ?? null
+    listEntry.current = null
+    if (listOffset.current !== queueRef.current?.offset) await load(false, false, listOffset.current)
     clearPreview()
     setMode('list')
     saveSurfacePreference('candidate-view', 'list', props.surface)
@@ -838,10 +794,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (listRef.current === null) return
       listRef.current.scrollTop = listScroll.current
       if (!focusRow) return
-      const selector = focusCandidateId === undefined
+      const selector = candidateId === null
         ? '[data-current] [data-open-candidate]'
-        : `[data-candidate-id="${CSS.escape(focusCandidateId)}"] [data-open-candidate]`
-      listRef.current.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
+        : `[data-candidate-id="${CSS.escape(candidateId)}"] [data-open-candidate]`
+      const target = listRef.current.querySelector<HTMLButtonElement>(selector) ?? listRef.current
+      target.focus({ preventScroll: true })
     })
   }
 
@@ -851,6 +808,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
    */
   const openDetail = (candidateId: string): void => {
     if (writeRef.current) return
+    if (listRef.current !== null) listEntry.current = candidateId
     revealDetail()
     const intent = openCandidateIntent(queueRef.current?.current?.candidateId ?? null, candidateId)
     if (intent === 'current') {
@@ -873,7 +831,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (token !== previewSeq.current) return
       applyPreview(null)
       setError(messageOf(cause))
-      backToList()
+      void backToList()
     } finally {
       if (token === previewSeq.current) setPreviewLoading(false)
     }
@@ -906,7 +864,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       saveSurfacePreference('candidate-view', 'card', props.surface)
       revealDetail()
     } else if (next !== mode) {
-      backToList()
+      void backToList(listEntry.current !== null)
     }
   }
 
@@ -918,47 +876,98 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     (queue.items.length === queue.total && queue.items.every((item) => selection.has(item.candidateId)))
   )
   const canPrevious = (queue?.cursor ?? -1) > 0
-  const filters = queue?.filters ?? DEFAULT_FILTERS
+  const filters = queue?.filters ?? DEFAULT_CANDIDATE_FILTERS
+  const queueToggleLabel = queueCollapsed ? '展开队列' : '收起队列'
   const actionBlocked = busy || pendingAction !== null || pendingCleanup !== null || pendingObservation !== null
   const rowActionBlocked = actionBlocked || navBusy || selectBusy || pendingNav !== null || pendingSelection !== null || pendingView !== null
+  const skipSupported = queue?.skipActionSupported === true
+  const reclassifyTarget = mode === 'card' && previewLoading ? null : preview ?? current
+  const reclassifyRows = mode === 'list' && selectedRows.length > 0
+    ? selectedRows : reclassifyTarget ? [reclassifyTarget] : []
+  const canReclassify = !rowActionBlocked && !loading && reclassifyRows.some((candidate) => !canClassify(candidate))
 
-  const prepareRowAction = async (candidateId: string): Promise<boolean> => {
-    if (rowActionBlocked || writeRef.current || selecting.current !== null) return false
-    if (queueRef.current?.current?.candidateId !== candidateId) await selectCandidate(candidateId)
-    return !writeRef.current && selecting.current === null && queueRef.current?.current?.candidateId === candidateId
+  const navigationFor = (candidateId: string): QueuePosition | null => {
+    const latest = queueRef.current
+    return previewRef.current === null && latest?.current?.candidateId === candidateId
+      ? { cursor: latest.cursor, revision: latest.navigationRevision } : null
   }
 
   const submitRowObservation = async (command: PendingCommand): Promise<boolean> => {
-    const { candidateId } = command.input
-    if (typeof candidateId !== 'string' || !(await prepareRowAction(candidateId))) return false
-    if (queueRef.current?.current?.revision !== command.input.expectedRevision) {
-      setError('候选状态已变化，请重新打开该行的快捷操作。')
-      return false
-    }
-    return submitObservation(command)
+    if (rowPanel === null || rowActionBlocked || writeRef.current || selecting.current !== null) return false
+    const { candidateId, name, code } = rowPanel.candidate
+    void performObservation({ command, candidateId, candidateName: name, candidateCode: code, navigation: navigationFor(candidateId) })
+    return true
   }
 
-  const runRowAction = async (candidate: CandidateRow, action: CandidateControl | CandidateRowPanelAction): Promise<void> => {
+  const runRowAction = (candidate: CandidateRow, action: CandidateRowAction): void => {
     if (rowActionBlocked || writeRef.current || selecting.current !== null) return
-    if (action === 'observe' || action === 'leave' || action === 'newNote' || action === 'allNotes') {
+    if (action === 'later' || action === 'skip') {
+      if (action === 'skip' && !skipSupported) return
+      submitAction(action, { kind: 'single', navigation: navigationFor(candidate.candidateId),
+        item: { candidateId: candidate.candidateId, expectedRevision: candidate.revision } })
+    } else {
       setRowPanel({ candidate, action })
-    } else if (action === 'skip') {
-      await submitRowObservation(skipObservation(candidate))
-    } else if (await prepareRowAction(candidate.candidateId)) {
-      submitAction(action, { kind: 'single', item: { candidateId: candidate.candidateId, expectedRevision: candidate.revision } })
+    }
+  }
+
+  const openBatch = (action: CandidateAction, rows = selectedRows.filter(canClassify)): void => {
+    if (rowActionBlocked || rows.length === 0 || (action === 'skip' && !skipSupported)) return
+    setBatchResult(null)
+    setBatchDialog({ action, rows })
+  }
+
+  const reclassify = (): void => {
+    if (!canReclassify) return
+    if (mode === 'list' && selectedRows.length > 0) openBatch('reclassify', reclassifyRows)
+    else {
+      const candidate = reclassifyRows[0]!
+      submitAction('reclassify', { kind: 'single', navigation: null,
+        item: { candidateId: candidate.candidateId, expectedRevision: candidate.revision } })
+    }
+  }
+
+  const clearSelection = (): void => {
+    setSelection(new Map())
+    setAnchor(null)
+  }
+
+  const refreshQuote = async (candidate: CandidateRow): Promise<void> => {
+    if (quoteBusy) return
+    const { securityId, name } = candidate
+    const pending = pendingQuotes.current.get(securityId)
+    const requestId = pending ?? crypto.randomUUID()
+    setQuoteBusy(true)
+    setError(null)
+    try {
+      const result = await recover('market.refresh', { mode: 'single', securityId }, requestId, pending !== undefined)
+      pendingQuotes.current.delete(securityId)
+      const message = typeof result.nextStep === 'string' ? result.nextStep : '已请求更新行情，可在数据中心查看进度。'
+      setNotice(`${name}：${message}`)
+    } catch (cause) {
+      if (rejected(cause)) {
+        pendingQuotes.current.delete(securityId)
+        setError(messageOf(cause))
+      } else {
+        pendingQuotes.current.set(securityId, requestId)
+        setError(`${name}：更新结果待核对，再点「单股更新」会按原请求重试。`)
+      }
+    } finally {
+      setQuoteBusy(false)
     }
   }
 
   const closeRowPanel = (message?: string): void => {
     const candidateId = rowPanel?.candidate.candidateId
     setRowPanel(null)
-    if (message !== undefined) setNotice(message)
+    // 只接受文案；关闭按钮即使把点击事件传进来，也不能把事件对象当提示渲染。
+    if (typeof message === 'string') setNotice(message)
     if (candidateId === undefined) return
     requestAnimationFrame(() => {
       const list = listRef.current
       const selector = `[data-candidate-id="${CSS.escape(candidateId)}"] [data-candidate-actions]:enabled`
       const target = list?.querySelector<HTMLElement>(selector) ?? list
-      target?.focus({ preventScroll: true })
+      if (target) target.focus({ preventScroll: true })
+      else rootRef.current?.querySelector<HTMLElement>('.ds-security-actions button:enabled')?.focus({ preventScroll: true })
     })
   }
   const pagination = queue !== null && queue.total > PAGE_SIZE ? (
@@ -972,114 +981,31 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   ) : null
 
   return (
-    <div ref={rootRef} className="ds-candidate-workspace" style={{ display: props.active ? 'block' : 'none' }}>
-      <div style={stack}>
-        <section className="ds-candidate-toolbar" aria-label="候选筛选">
-          <div className="ds-candidate-filters" style={row}>
-            <div role="group" aria-label="候选视图" className="ds-filter-switch">
-              <button type="button" aria-pressed={mode === 'list'} onClick={() => changeMode('list')}>列表</button>
-              <button type="button" aria-pressed={mode === 'card'} onClick={() => changeMode('card')}>卡片</button>
-            </div>
-            <label className="ds-filter-field">
-              日期
-              <select value={filters.importDate ?? ''} disabled={busy} onChange={(event) => changeDate(event.target.value)}>
-                <option value="">全部日期</option>
-                {(queue?.dates ?? []).map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="ds-filter-field" role="group" aria-label="入选情况">
-              <label><input type="checkbox" checked={filters.selectionKinds.includes('first')} disabled={busy}
-                onChange={() => toggleKind('first')} /> 首次入选</label>
-              <label><input type="checkbox" checked={filters.selectionKinds.includes('repeat')} disabled={busy}
-                onChange={() => toggleKind('repeat')} /> 再次入选</label>
-            </div>
-            <div className="ds-filter-switch" role="group" aria-label="处理范围">
-              <button type="button" aria-pressed={scope === 'unprocessed'} disabled={busy} onClick={() => changeScope('unprocessed')}>
-                {candidateScopeLabel('unprocessed')}（{queue?.counts.unprocessed ?? 0}）
-              </button>
-              <button type="button" aria-pressed={scope === 'processed'} disabled={busy} onClick={() => changeScope('processed')}>
-                {candidateScopeLabel('processed')}（{queue?.counts.processed ?? 0}）
-              </button>
-              <button type="button" aria-pressed={scope === 'all'} disabled={busy} onClick={() => changeScope('all')}>
-                {candidateScopeLabel('all')}
-              </button>
-            </div>
-            <label className="ds-filter-field">
-              观察关系
-              <select value={filters.observation} disabled={busy}
-                onChange={(event) => void applyView({ filters: { ...filters, observation: event.target.value as CandidateFilters['observation'] } })}>
-                <option value="all">全部</option>
-                <option value="member">在观察组</option>
-                <option value="nonmember">未在观察组</option>
-              </select>
-            </label>
-            {scope === 'processed' || scope === 'all' ? (
-              <label className="ds-filter-field">
-                上次决定
-                <select value={queue?.result ?? ''} disabled={busy} onChange={(event) => changeResult(event.target.value)}>
-                  <option value="">全部已处理</option>
-                  {RESULT_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            <button type="button" style={button(false)} disabled={busy || queue?.sort.column === 'queue'} onClick={() => void applyView({ sort: { column: 'queue', direction: 'asc' } })}>
-              按队列顺序
-            </button>
-            <form style={row} onSubmit={submitSearch}>
-              <input
-                type="search"
-                style={{ ...inputStyle, minWidth: 160 }}
-                placeholder="按名称或代码查找"
-                aria-label="按名称或代码查找"
-                value={search}
-                maxLength={MAX_CANDIDATE_SEARCH_CHARS}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              <button type="submit" style={button(false)} disabled={busy} aria-label="查找候选">
-                查找
-              </button>
-              {queue?.search ? (
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={busy}
-                  onClick={() => {
-                    setSearch('')
-                    void applyView({ search: '' })
-                  }}
-                >
-                  清除查找
-                </button>
-              ) : null}
-            </form>
-            <button type="button" style={button(false)} disabled={actionBlocked || loading} onClick={() => setCleanupConfirm(true)}>清理待归类池</button>
-          </div>
+    <div ref={rootRef} className="ds-candidate-workspace" data-view={mode} hidden={!props.active}>
+      <div className="ds-candidate-content" style={stack}>
+        <CandidateToolbar
+          active={props.active}
+          ready={queue !== null}
+          busy={busy || pendingView !== null}
+          mode={mode}
+          filters={filters}
+          latestDate={queue?.dates[0]}
+          rangeSupported={queue?.dateRangeSupported === true}
+          result={queue?.result ?? null}
+          search={queue?.search ?? ''}
+          canResetSort={queue !== null && queue.sort.column !== 'queue'}
+          canCleanup={queue !== null && !actionBlocked && !loading}
+          canReclassify={canReclassify}
+          onMode={changeMode}
+          onDate={(importDate, importDateEnd) => applyFilters({ importDate, importDateEnd })}
+          onFilters={applyFilters}
+          onSearch={(value) => applyView({ search: value })}
+          onResetSort={() => applyView({ sort: { column: 'queue', direction: 'asc' } })}
+          onCleanup={() => void confirmCleanup()}
+          onReclassify={reclassify}
+        />
 
-          {cleanupConfirm ? (
-            <div style={{ ...row, padding: '6px 8px', border: `1px solid ${color.warn}`, borderRadius: 8 }}>
-              <span style={note}>
-                {queue?.filters.importDate
-                  ? `将把导入日 ${queue.filters.importDate} 的待归类候选清理为「已清理」；`
-                  : '将把待归类池里的候选清理为「已清理」；'}
-                导入、来源与处理记录都会保留，提交后显示实际清理数量。
-              </span>
-              <button type="button" style={button(false, true)} disabled={busy} onClick={() => void confirmCleanup()}>
-                确认清理
-              </button>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => setCleanupConfirm(false)}>
-                取消
-              </button>
-            </div>
-          ) : null}
-
+        <section className="ds-candidate-feedback" aria-label="候选操作状态">
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
           {notice === null ? null : <span style={note} role="status">{notice}</span>}
           {pendingAction === null ? null : (
@@ -1134,15 +1060,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         {mode === 'list' && selection.size > 0 ? (
           <CandidateBatchBar
             count={selection.size}
-            busy={actionBlocked}
-            onOpen={(action) => {
-              setBatchResult(null)
-              setBatchAction(action)
-            }}
-            onClear={() => {
-              setSelection(new Map())
-              setAnchor(null)
-            }}
+            busy={rowActionBlocked}
+            canClassify={selectedRows.some(canClassify)}
+            skipSupported={skipSupported}
+            onOpen={openBatch}
+            onClear={clearSelection}
             deliverSlot={queue === null ? undefined : (
               <DeliverToSessionButton
                 source="candidate-list"
@@ -1168,22 +1090,19 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         )}
 
         <div
+          className="ds-candidate-results"
           style={{
             display: 'grid',
-            gridTemplateColumns: mode === 'card' && !narrow && !queueCollapsed ? 'minmax(190px, 240px) minmax(0, 1fr)' : 'minmax(0, 1fr)',
-            gap: 16,
-            alignItems: mode === 'card' && !narrow ? 'stretch' : 'start',
+            gridTemplateColumns: mode === 'card' && !narrow
+              ? queueCollapsed ? '28px minmax(0, 1fr)' : 'minmax(190px, 240px) minmax(0, 1fr)'
+              : 'minmax(0, 1fr)',
+            gap: queueCollapsed ? 0 : 16,
+            alignItems: mode === 'list' || !narrow ? 'stretch' : 'start',
           }}
         >
           {mode === 'list' ? (
-            <div style={stack}>
-              {current !== null || queue?.ended ? (
-                <div style={row}>
-                  <button type="button" style={button(false)} onClick={revealDetail}>
-                    {queue?.ended ? '回看本轮' : '打开当前证券'}
-                  </button>
-                </div>
-              ) : null}
+            <div className="ds-candidate-list-pane" style={stack}>
+              {queue === null ? null : <span style={note}>{queue.total} 只符合当前条件</span>}
               <CandidateList
                 rows={queue?.items ?? []}
                 currentId={currentId}
@@ -1192,31 +1111,40 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 sort={queue?.sort ?? { column: 'queue', direction: 'asc' }}
                 loading={loading || busy}
                 actionBlocked={rowActionBlocked}
+                skipSupported={skipSupported}
+                active={props.active}
                 scrollRef={listRef}
-                onSelect={(candidateId) => openDetail(candidateId)}
+                onSelect={(candidateId) => void selectCandidate(candidateId)}
                 onOpen={openDetail}
-                onAction={(candidate, action) => void runRowAction(candidate, action)}
+                onAction={runRowAction}
+                onBatch={openBatch}
+                onRefresh={(candidate) => void refreshQuote(candidate)}
+                refreshing={quoteBusy}
+                onClear={clearSelection}
+                onCopy={async (text) => {
+                  try {
+                    await navigator.clipboard.writeText(text)
+                    setError(null)
+                    setNotice('已复制到剪贴板。')
+                  } catch {
+                    setNotice(null)
+                    setError('剪贴板不可用，请重试。')
+                  }
+                }}
                 onToggle={toggleSelected}
                 onToggleAll={() => void toggleAll()}
                 onSort={changeSort}
               />
-              <span style={note}>
-                共 {queue?.total ?? 0} 只；勾选后可用同一动作批量处理，Shift 连选，表头可排序。
-              </span>
               {pagination}
             </div>
           ) : null}
 
-          {mode === 'card' && !narrow && queueCollapsed ? (
-            <button type="button" className="ds-candidate-show-queue" style={button(false)} onClick={() => setQueueCollapsed(false)}>展开队列</button>
-          ) : null}
-          {mode === 'card' && !narrow && !queueCollapsed ? (
-            <section className="ds-candidate-queue" style={card} aria-label="候选队列">
+          {mode === 'card' && !narrow ? (
+            <div className="ds-candidate-queue-shell" data-collapsed={queueCollapsed || undefined}>
+            <section id={queueId} className="ds-candidate-queue" style={queueCollapsed ? { ...card, display: 'none' } : card} aria-label="候选队列">
               <div style={{ ...cardHeader, alignItems: 'center' }}>
                 <span style={cardTitle}>候选队列</span>
                 <span style={note}>{queue?.total ?? 0} 只</span>
-                <button type="button" aria-label="收起队列" title="收起队列" className="ds-queue-collapse" style={button(false)}
-                  onClick={() => setQueueCollapsed(true)}>‹</button>
               </div>
               <ul style={{ ...list, overflow: 'auto', maxHeight: '62vh' }}>
                 {(queue?.items ?? []).map((candidate) => (
@@ -1238,6 +1166,15 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               <p style={{ ...note, margin: 0 }}>本轮浏览 {queue?.round.viewed ?? 0} 只 · 已处理 {queue?.round.processed ?? 0} 只</p>
               {pagination}
             </section>
+            <button type="button" aria-label={queueToggleLabel} title={queueToggleLabel}
+              aria-controls={queueId} aria-expanded={!queueCollapsed} className="ds-candidate-queue-toggle"
+              onClick={() => setQueueCollapsed((collapsed) => !collapsed)}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={queueCollapsed ? 'm9 6 6 6-6 6' : 'm15 6-6 6 6 6'} />
+              </svg>
+            </button>
+            </div>
           ) : null}
 
           {mode === 'card' ? (
@@ -1252,7 +1189,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 position={null}
                 queueSize={queue?.pendingTotal ?? 0}
                 inFilter={previewInQueue(queue?.items ?? [], preview.candidateId)}
-                busy={actionBlocked}
+                busy={rowActionBlocked}
                 navigationBusy={busy || navBusy || selectBusy}
                 // 另一次选股在途（selectBusy）时仍允许改选，最新一次由 Core 与 selectSeq 裁定；
                 // 正在导航或写入时继续按钮仍禁用。
@@ -1261,12 +1198,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 hasNext={false}
                 preview
                 onContinue={() => void selectCandidate(preview.candidateId)}
-                onAction={runSingleAction}
+                skipSupported={skipSupported}
+                onAction={(action) => runRowAction(preview, action)}
                 onPrevious={() => undefined}
                 onNext={() => undefined}
                 onBack={() => backToList(true, preview.candidateId)}
                 onReload={refreshPreview}
-                onObservationSubmit={submitObservation}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
@@ -1316,16 +1253,16 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 position={queue?.pendingPosition ?? null}
                 queueSize={queue?.pendingTotal ?? 0}
                 inFilter={queue?.inFilter ?? true}
-                busy={actionBlocked}
+                busy={rowActionBlocked}
                 navigationBusy={busy || navBusy || selectBusy}
                 hasPrevious={canPrevious}
                 hasNext={queue?.hasNext ?? false}
-                onAction={runSingleAction}
+                skipSupported={skipSupported}
+                onAction={(action) => runRowAction(current, action)}
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
                 onBack={() => backToList(true)}
                 onReload={() => load(false)}
-                onObservationSubmit={submitObservation}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
@@ -1337,17 +1274,17 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       </div>
 
       {rowPanel === null ? null : (
-        <CandidateRowPanel candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked}
+        <CandidateRowPanel candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked} updatedCore={skipSupported}
           onObservationSubmit={submitRowObservation} onNotesChanged={() => load(false)} onClose={closeRowPanel} />
       )}
 
-      {batchAction === null ? null : (
+      {batchDialog === null ? null : (
         <CandidateBatchDialog
-          action={batchAction}
-          rows={selectedRows}
+          action={batchDialog.action}
+          rows={batchDialog.rows}
           busy={busy}
           onConfirm={confirmBatch}
-          onCancel={() => setBatchAction(null)}
+          onCancel={() => setBatchDialog(null)}
         />
       )}
     </div>

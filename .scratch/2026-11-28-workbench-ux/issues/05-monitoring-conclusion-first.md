@@ -1,7 +1,7 @@
 # 05 监控：结论优先的提示与依据
 
 **Status:** needs-triage  
-**Blocked by:** 02、03（复用「附上引用」）
+**Blocked by:** 02
 
 本工单是[工作台页面体验优化 Spec](../spec.md)的第 05 张工单。
 
@@ -59,7 +59,7 @@
 - 日期格式化：`monitoring-workspace.tsx` 的 `formatStamp`（约 314 行，`toLocaleString('zh-CN', { hour12: false })`）与候选/观察页的原值/`formatDate`（`2026/11/27`）不一致；07 会统一到一个函数，本工单先保证本页一致。
 - 测量值与阈值的中文标签建议放在一个 `measure-LABELS` 映射里，键与 `python/src/dailyscreen_plugin/monitoring/rules.py` 输出的测量值键（`lowClose`、`priorHigh`、`windowDays`、`averageVolumeLots` 等，见该文件 300–560 行附近）一一对应；未知键在业务界面显示「未命名指标」，原始键可在「技术详情」查看。
 - 触发标签表（`auto`/`manual`/`worker` 等）需要中文映射。
-- 提示详情里的「附上引用」禁用块使用 03 抽出的共用组件（本工单只接入，不改样式与显隐规则）。
+- 提示详情沿用现有「附上引用」接线。
 
 ## Comments
 

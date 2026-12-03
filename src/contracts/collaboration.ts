@@ -197,6 +197,7 @@ export interface MonitoringReferenceFilter {
 /** 交付时已应用的列表条件（只在列表来源出现；不参与范围判定，只作依据）。 */
 export interface ScopeFilters {
   importDate?: string | null
+  importDateEnd?: string | null
   states?: string[]
   scope?: 'unprocessed' | 'processed' | null
   search?: string | null
@@ -845,7 +846,10 @@ function scopeKindText(scope: CollaborationScope): string {
 function filtersText(filters: ScopeFilters | null | undefined): string | null {
   if (filters === null || filters === undefined) return null
   const parts: string[] = []
-  if (filters.importDate != null && filters.importDate !== '') parts.push(`导入日 ${filters.importDate}`)
+  if (filters.importDate) {
+    const end = filters.importDateEnd ? ` 至 ${filters.importDateEnd}` : ''
+    parts.push(`导入日 ${filters.importDate}${end}`)
+  }
   if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
   if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
     parts.push(`入选 ${filters.selectionKinds.join('/')}`)

@@ -1551,7 +1551,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
           }}>
             {loading ? '正在读取…' : '重新读取协作状态'}
           </button>
-          <button type="button" style={button(false)} onClick={onClose}>关闭</button>
+          <button type="button" style={button(false)} onClick={() => onClose()}>关闭</button>
         </div>
 
         {error === null ? null : <p style={errorText} role="alert">{error}</p>}

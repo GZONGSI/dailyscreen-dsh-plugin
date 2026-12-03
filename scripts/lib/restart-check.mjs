@@ -356,7 +356,7 @@ export async function verifyRestart({
   }
 
   /** 可见右栏工作台根节点表达式（keepMounted 会留下同选择器的隐藏实例）。 */
-  const VISIBLE_RIGHT_ROOT = "[...document.querySelectorAll('[data-dailyscreen-surface=\"session\"].dailyscreen-workbench')].find((el) => el.getBoundingClientRect().width > 0) ?? null"
+  const VISIBLE_RIGHT_ROOT = "[...document.querySelectorAll('[data-dailyscreen-surface=\"session\"].dailyscreen-workbench')].find((el) => el.checkVisibility({ visibilityProperty: true }) && el.getBoundingClientRect().left < innerWidth) ?? null"
 
   /** 在可见右栏工作台里打开一只候选详情（跳过 skipCodes）。 */
   async function openRightCandidateScoped(skipCodes = []) {
@@ -377,14 +377,18 @@ export async function verifyRestart({
       if (root === null) return 'missing-root'
       const button = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '列表')
       if (button !== undefined && button.getAttribute('aria-pressed') !== 'true') button.click()
+      if (button === undefined) {
+        root.querySelector('.ds-candidate-view-compact[aria-label^="切换到列表"]')?.click()
+      }
       return 'ok'
     })()`)
     const ready = await poll(() => ui.evaluate(`(() => {
       const visible = (el) => el !== null && el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const root = ${root}
       if (root === null) return null
-      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
-      const detail = [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
+      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter((row) =>
+        visible(row) && !(row.querySelector('[data-open-candidate]') ?? row).disabled)
+      const detail = [...root.querySelectorAll('button')].some((el) => visible(el) && (el.getAttribute('aria-label') ?? '') === ${JSON.stringify(ATTACH_REFERENCE_ARIA)})
       return rows.length > 0 || detail ? 'ready' : null
     })()`), 20_000)
     if (ready !== 'ready') return 'no-rows'
@@ -393,7 +397,8 @@ export async function verifyRestart({
       const root = ${root}
       if (root === null) return null
       const back = [...root.querySelectorAll('button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '返回列表')
-      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter(visible)
+      const rows = [...root.querySelectorAll('[data-candidate-id]')].filter((row) =>
+        visible(row) && !(row.querySelector('[data-open-candidate]') ?? row).disabled)
       if (rows.length === 0) return back === undefined ? null : 'already-detail'
       const skip = ${JSON.stringify(skipCodes)}
       const row = rows.find((el) => !skip.some((code) => (el.innerText ?? '').includes(code))) ?? rows[0]

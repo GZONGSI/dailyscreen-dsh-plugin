@@ -566,8 +566,6 @@ class ObservationService:
                 if not current:
                     raise stale("只有已在观察组的股票可以跳过")
             else:
-                if candidate["state"] not in (*UNPROCESSED_STATES, OBSERVED_STATE, SKIPPED_STATE):
-                    raise stale("当前状态不允许移出观察组")
                 if not group_ids:
                     raise DomainError(protocol.ERR_INVALID_INPUT, "请至少选择一个要移出的观察组")
                 unknown = [group_id for group_id in group_ids if group_id not in current]
@@ -628,13 +626,18 @@ class ObservationService:
                     conn, candidate["securityId"], group_ids, stamp,
                     actor_id=actor_id, request_id=request_id,
                 )
-                target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else DISMISSED_STATE
-                action = HISTORY_SKIPPED if target == SKIPPED_STATE else HISTORY_LEFT_GROUPS
-                next_step = (
-                    "已移出所选观察组；仍在其他组的股票记为跳过。"
-                    if target == SKIPPED_STATE
-                    else "已移出全部观察组，并记为暂不关注。"
-                )
+                if candidate["state"] in (*UNPROCESSED_STATES, OBSERVED_STATE, SKIPPED_STATE):
+                    target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else DISMISSED_STATE
+                    action = HISTORY_SKIPPED if target == SKIPPED_STATE else HISTORY_LEFT_GROUPS
+                    next_step = (
+                        "已移出所选观察组；仍在其他组的股票记为跳过。"
+                        if target == SKIPPED_STATE
+                        else "已移出全部观察组，并记为暂不关注。"
+                    )
+                else:
+                    target = candidate["state"]
+                    action = HISTORY_LEFT_GROUPS
+                    next_step = "已移出所选观察组；原处理状态保留。"
 
             classification_store.update_candidate(
                 conn,

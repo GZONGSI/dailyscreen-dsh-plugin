@@ -28,6 +28,7 @@ interface PickerProps {
   disabled?: boolean
   /** observe 模式打开时默认勾选「加入时加星」（从「加入观察组并加星」进入）。 */
   initialStar?: boolean
+  title?: string
   onSubmit?: (command: PendingCommand) => boolean | Promise<boolean>
   onChanged?: () => void | Promise<void>
   onFeedback?: (message: string, error?: boolean) => void
@@ -218,11 +219,11 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={TITLES[props.mode]}
+        aria-label={props.title ?? TITLES[props.mode]}
         style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
       >
         <div style={row}>
-          <strong>{TITLES[props.mode]}</strong>
+          <strong>{props.title ?? TITLES[props.mode]}</strong>
           <span style={note}>{props.candidate.name} · {props.candidate.code}</span>
           <span style={{ flex: 1 }} />
           <span style={badge('idle')}>{candidateStateLabel(props.candidate.state, props.candidate.viewedAt)}</span>
@@ -326,7 +327,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           </button>
         )}
         <div style={{ ...row, justifyContent: 'flex-end' }}>
-          <button type="button" style={button(false)} disabled={locked} onClick={props.onClose}>
+          <button type="button" style={button(false)} disabled={locked} onClick={() => props.onClose()}>
             取消
           </button>
           <button

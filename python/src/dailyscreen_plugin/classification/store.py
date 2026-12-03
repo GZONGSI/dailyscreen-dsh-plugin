@@ -11,7 +11,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .models import UNPROCESSED_STATES
+from .models import LIST_SORT_COLUMNS, UNPROCESSED_STATES
 
 _CANDIDATE_COLUMNS = (
     "candidate_id, security_id, state, queue_order, first_seen_at,"
@@ -231,11 +231,14 @@ def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[
         ).fetchone()
     if row is None:
         return None
+    sort = json.loads(row["sort_json"])
+    if sort.get("listColumn") in LIST_SORT_COLUMNS:
+        sort = {"column": sort["listColumn"], "direction": sort["direction"]}
     return {
         "filters": json.loads(row["filters_json"]),
         "search": row["search"],
         "result": row["result"],
-        "sort": json.loads(row["sort_json"]),
+        "sort": sort,
         "path": tuple(json.loads(row["path_json"])),
         "cursor": int(row["cursor"]),
         "roundStartedAt": row["round_started_at"],
@@ -249,11 +252,15 @@ def save_view_state(
     updated_at: str,
     viewer_key: str | None = None,
 ) -> None:
+    sort = state["sort"]
+    if sort["column"] in LIST_SORT_COLUMNS:
+        # 回退旧 Core 时仍能打开候选页，并按队列顺序显示。
+        sort = {"column": "queue", "direction": sort["direction"], "listColumn": sort["column"]}
     values = (
         json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
         state["search"],
         state["result"],
-        json.dumps(state["sort"], ensure_ascii=False, sort_keys=True),
+        json.dumps(sort, ensure_ascii=False, sort_keys=True),
         json.dumps(list(state["path"]), ensure_ascii=False),
         state["cursor"],
         state["roundStartedAt"],

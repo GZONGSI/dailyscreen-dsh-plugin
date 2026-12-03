@@ -1,40 +1,30 @@
-import type { CandidateAction, CandidateRow } from '../contracts/api.ts'
-import type { PendingCommand } from './commands.ts'
+import type { CandidateRow } from '../contracts/api.ts'
 
-export type CandidateControl = CandidateAction | 'observe' | 'skip' | 'leave'
+export type CandidateControl = 'observe' | 'leave' | 'skip' | 'later'
 export type CandidateRowPanelAction = 'observe' | 'leave' | 'newNote' | 'allNotes'
+export type CandidateRowAction = CandidateControl | CandidateRowPanelAction
 
-export const candidateControlLabel: Record<CandidateControl, string> = {
-  observe: '加入 / 保留观察',
+export const candidateControlLabel: Record<CandidateRowAction, string> = {
+  observe: '加入观察',
+  leave: '移出观察',
   skip: '跳过',
-  leave: '移出观察组',
   later: '稍后处理',
-  dismiss: '暂不关注',
-  reclassify: '重新归类',
+  newNote: '新增笔记',
+  allNotes: '查看全部笔记',
 }
 
-export function candidateControls({ state, observed }: Pick<CandidateRow, 'state' | 'observed'>): {
-  action: CandidateControl
-  unavailable?: string
-}[] {
-  if (state === 'pending' || state === 'later') {
-    return [
-      { action: 'observe' },
-      { action: 'skip', unavailable: observed ? undefined : '只有已在观察组的股票可以跳过' },
-      { action: 'leave', unavailable: observed ? undefined : '该股票尚未加入观察组' },
-      { action: 'later' },
-      { action: 'dismiss', unavailable: observed ? '仍在观察组，请使用跳过或移出观察组' : undefined },
-    ]
-  }
-  return observed && (state === 'observed' || state === 'skipped')
-    ? [{ action: 'leave' }, { action: 'reclassify' }]
-    : [{ action: 'reclassify' }]
+export function canClassify({ state }: Pick<CandidateRow, 'state'>): boolean {
+  return state === 'pending' || state === 'later'
 }
 
-export function skipObservation(candidate: Pick<CandidateRow, 'candidateId' | 'revision'>): PendingCommand {
-  return {
-    name: 'observation.skip',
-    input: { candidateId: candidate.candidateId, expectedRevision: candidate.revision },
-    requestId: crypto.randomUUID(),
+export function observationControl(candidate: Pick<CandidateRow, 'observed'>): 'observe' | 'leave' {
+  return candidate.observed ? 'leave' : 'observe'
+}
+
+export function candidateControls(candidate: Pick<CandidateRow, 'state' | 'observed'>, updatedCore: boolean): CandidateControl[] {
+  if (!canClassify(candidate)) {
+    const canLeave = candidate.observed && (updatedCore || candidate.state === 'observed' || candidate.state === 'skipped')
+    return canLeave ? ['leave'] : []
   }
+  return [observationControl(candidate), 'skip', 'later']
 }

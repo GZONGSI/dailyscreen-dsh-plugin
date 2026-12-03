@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>候选归类 · 工单 03 设计原型</title>
+<style>
+:root{color-scheme:light;font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;color:#18263b;background:#edf1f6;font-size:14px;--surface:#fff;--line:#e0e7f0;--line-strong:#cbd6e4;--ink:#18263b;--muted:#52637a;--subtle:#64758a;--accent:#244faf;--selected:#edf3ff;--hover:#f5f8fc;--up:#b83a3e;--down:#10735d}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit;color:inherit}button,summary{cursor:pointer}button[disabled]{opacity:.48;cursor:default}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button{min-block-size:34px;padding:0 10px;background:#fff;border:1px solid var(--line-strong);border-radius:6px;white-space:nowrap}button:hover:not([disabled]),summary:hover{background:var(--hover)}button[aria-pressed="true"]{color:var(--accent);background:var(--selected);border-color:transparent;font-weight:650}.quiet{border-color:transparent;background:transparent}.primary{background:#254eac;color:#fff;border-color:#254eac;font-weight:650}.primary:hover:not([disabled]){background:#1d428f}.tiny{min-block-size:29px;font-size:12px;padding-inline:8px}input,select{min-width:0;border:1px solid var(--line-strong);border-radius:6px;background:#fff;padding:6px 9px}a{color:inherit}p{margin:0}.muted{color:var(--muted)}.number{font-variant-numeric:tabular-nums}.gain{color:var(--up)}.loss{color:var(--down)}[hidden]{display:none!important}
+.stage{min-height:100vh;padding:16px 16px 78px}.frame{max-width:1430px;margin:0 auto;background:#fff;border:1px solid #dbe3ee;border-radius:11px;box-shadow:0 12px 36px #2739530b;container-type:inline-size}
+.shell{min-height:57px;display:flex;align-items:center;gap:24px;padding:0 18px;border-bottom:1px solid var(--line);white-space:nowrap}
+.brand{font-size:15px;font-weight:700;letter-spacing:-.25px;color:#1a2e4e;flex:none}
+.shell nav{display:flex;align-items:center;gap:4px;min-width:0;overflow:auto;scrollbar-width:none}
+.shell nav span{padding:8px 9px;color:var(--muted);font-size:13px}
+.shell nav [aria-current]{border-radius:6px;color:var(--accent);background:var(--selected);font-weight:650}
+.shell-note{margin-inline-start:auto;color:var(--subtle);font-size:12px}
+.workspace{min-width:0}
+.toolbar-shell{position:relative;z-index:6;background:var(--surface);border-bottom:1px solid var(--line)}
+.tools{display:flex;flex-wrap:nowrap;gap:8px;align-items:center;min-height:55px;padding:8px 16px}
+.tool-slot{flex:none}.tool-icon{width:18px;height:18px;display:block;flex:none}
+.tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 9px;border-color:transparent}
+.tool[data-active="true"],.tool[aria-expanded="true"]{background:var(--selected);color:var(--accent)}
+.tool[aria-expanded="true"]{border-color:#d2dff4}
+.tool-value{color:var(--accent);font-size:12px;font-variant-numeric:tabular-nums}
+.compact-mode{display:none}
+.mode,.periods,.segments{display:inline-flex;align-items:center;gap:2px;flex:none}
+.mode,.segments{padding:2px;background:#f3f6fa;border-radius:7px}.mode button,.segments button{min-block-size:30px;padding-inline:9px}
+.mode button[aria-pressed="true"],.segments button[aria-pressed="true"]{background:#fff;box-shadow:0 1px 3px #0e2b5020}
+.tool-panel{position:absolute;z-index:7;top:calc(100% + 5px);left:8px;width:min(318px,calc(100% - 16px));max-height:min(530px,calc(100vh - 140px));overflow:auto;padding:13px;background:#fff;border:1px solid var(--line-strong);border-radius:8px;box-shadow:0 12px 32px #18263b26}
+.tool-panel[data-kind="date"]{width:min(340px,calc(100% - 16px))}
+.tool-panel[data-kind="search"]{width:min(350px,calc(100% - 16px))}
+.tool-panel[data-kind="manage"]{width:min(208px,calc(100% - 16px));padding:6px}
+.panel-title{margin:0 0 10px;font-size:14px;font-weight:650}
+.panel-section{padding:0;margin:0 0 11px;border:0;min-width:0}
+.panel-section legend{padding:0;margin-bottom:5px;color:var(--muted);font-size:12px}
+.panel-section select{width:100%;height:34px}
+.panel-footer{display:flex;align-items:center;justify-content:end;gap:7px;padding-top:9px;border-top:1px solid var(--line)}
+.panel-footer .preset{margin-inline-end:auto;display:flex;gap:4px}
+.panel-footer button{min-height:32px;padding:0 8px}
+.search-row{display:flex;align-items:center;gap:6px}.search-row input{flex:1 1 0;height:34px}
+input[type=search]::-webkit-search-cancel-button{display:none}
+.manage-menu{display:grid;gap:1px}.manage-menu button{text-align:start}.manage-note{padding:6px 9px;color:var(--muted);font-size:12px;line-height:1.4}
+.calendar-head{display:flex;align-items:center;gap:5px;margin:8px 0 5px}
+.calendar-head button{min-height:29px;padding:0 8px}
+.calendar-head input{margin-inline-start:auto;width:73px}
+.calendar-head select{margin-inline-end:auto}
+.calendar-head input,.calendar-head select{font-size:13px;height:29px;padding:3px 6px}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.calendar-grid .weekday{font-size:11px;color:var(--subtle);text-align:center;padding:4px 0}
+.calendar-grid button{padding:0;min-height:30px;font-size:13px;border-color:transparent;background:transparent;font-variant-numeric:tabular-nums}
+.calendar-grid button:hover{background:var(--hover)}
+.calendar-grid button.in-range{background:var(--selected);color:var(--accent)}
+.calendar-grid button.is-edge{background:#254eac;color:#fff;border-color:#254eac;font-weight:650}
+.calendar-grid button[aria-current="date"]:not(.is-edge){border-color:#b3c4e5}
+.calendar-summary{min-height:26px;padding:7px 0;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+
+.body{display:grid;grid-template-columns:minmax(208px,235px) minmax(0,1fr);min-height:690px;border-radius:0 0 10px 10px;overflow:clip}
+.body.queue-collapsed{grid-template-columns:28px minmax(0,1fr)}
+.queue-shell{position:relative;min-width:0;border-inline-end:1px solid var(--line);background:#fafbfd}
+.queue-collapsed .queue-shell{border:0;background:transparent}
+.queue-collapsed .queue{display:none}
+.queue-toggle{position:absolute;z-index:1;top:50%;right:0;transform:translate(50%,-50%);display:grid;place-items:center;width:24px;min-height:24px;padding:0;border-radius:50%;color:var(--muted);box-shadow:0 1px 4px #18263b14}
+.queue-toggle svg{display:block;transition:transform .15s}
+.queue-collapsed .queue-toggle{left:3px;right:auto;transform:translateY(-50%)}
+.queue-collapsed .queue-toggle svg{transform:rotate(180deg)}
+.queue-head{min-height:51px;display:flex;align-items:center;justify-content:space-between;gap:9px;padding:8px 14px;border-bottom:1px solid var(--line)}
+.queue-head strong{font-size:14px}.queue-head span{color:var(--subtle);font-size:12px}
+.entries{max-height:530px;overflow:auto;padding:3px 8px 10px}
+.entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;width:100%;min-height:51px;padding:7px 8px;text-align:left;background:transparent;border:0;border-bottom:1px solid #e8edf4;border-radius:0;align-items:center}
+.entry b{overflow:hidden;text-overflow:ellipsis}.entry small{color:var(--muted);font-weight:400}.entry[aria-current]{background:var(--selected);color:var(--ink);border-radius:5px;box-shadow:inset 2px 0 var(--accent)}.entry .move{font-variant-numeric:tabular-nums;font-size:12px;justify-self:end}.entry .viewed{font-size:11px;justify-self:end}
+.queue .empty{padding:16px;color:var(--muted)}.batch{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 16px;background:var(--selected)}
+.detail{display:flex;flex-direction:column;min-width:0;background:#fff}
+.detail-body{padding:18px 20px 12px;min-width:0;flex:1}
+.detail-head{display:flex;align-items:center;justify-content:space-between;gap:9px;color:var(--muted);font-size:13px;margin-bottom:11px}
+.identity{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.identity h1{font-size:24px;line-height:1.2;margin:0;font-weight:700;letter-spacing:-.5px}.identity .state{font-size:12px;color:var(--accent);background:var(--selected);padding:3px 7px;border-radius:4px}
+.quote{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:11px 0 15px}.quote strong{font-size:22px;line-height:1.1;font-variant-numeric:tabular-nums}.quote small{color:var(--muted)}
+.plot-tools{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap;margin-bottom:7px}.periods button{min-block-size:29px}
+.plot{display:block;width:100%;height:clamp(300px,36vh,380px);border:1px solid var(--line);border-radius:6px;background:#fff}
+.detail-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+.detail-links button{min-block-size:32px;color:var(--muted)}.extra{padding:10px 12px;margin-top:9px;background:#f7f9fc;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:13px}
+.actions{display:flex;align-items:center;gap:7px 8px;flex-wrap:wrap;padding:10px 20px;background:#fbfcfe;border-top:1px solid var(--line);min-width:0}
+.decisions,.paging{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.paging{margin-inline-start:auto;flex:none}
+.notice{background:#f1f7f4;color:#23654e;padding:8px 12px;margin-bottom:10px;border-radius:5px;font-size:13px}
+.state-end{display:grid;align-content:center;justify-items:start;gap:10px;padding:32px;min-height:325px}.state-end h2{margin:0}
+.table-box{overflow:auto;max-height:620px;border-radius:0 0 10px 10px}.table{width:100%;border-collapse:collapse;white-space:nowrap;background:#fff;font-variant-numeric:tabular-nums}
+.table th,.table td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line)}.table th{background:#f6f8fb;color:var(--muted);font-weight:550;position:sticky;top:0}.table tr[data-current]{background:var(--selected)}.table td button{background:transparent;font-weight:650;border:0;padding:0}.table .select{width:30px;padding-inline-end:0}.table .trend{text-align:right}.table th button{background:transparent;border:0;padding:0;min-block-size:24px;border-radius:4px}.table tbody tr:hover{background:var(--hover)}
+.list-head{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line)}
+.list-head span{font-size:13px;color:var(--muted)}
+.switcher{position:fixed;z-index:8;inset:auto 10px 12px;display:flex;align-items:center;gap:8px;width:max-content;max-width:calc(100% - 20px);margin:auto;background:#172940;color:#fff;border:1px solid #38506e;border-radius:10px;padding:6px 7px;box-shadow:0 6px 22px #0b172c44;font-size:12px}
+.switcher button{color:inherit;background:transparent;border-color:#46617e;min-block-size:29px;padding-inline:8px}
+.switcher button:hover{background:#324b68}.switcher button[aria-pressed="true"]{color:#172940;background:#eff5ff}
+.switcher .preview-modes{display:flex;gap:4px}
+.frame.is-rail{max-width:380px}.frame.is-rail .shell-note{display:none}
+dialog{max-width:min(430px,calc(100% - 22px));border:1px solid var(--line-strong);border-radius:9px;padding:18px 20px;color:var(--ink);box-shadow:0 16px 55px #15213c2b}
+dialog::backdrop{background:#26384e45}dialog h2{margin:0 0 10px;font-size:18px}dialog p{line-height:1.5;margin-bottom:13px}dialog label{display:flex;align-items:center;gap:8px;padding:6px 0}dialog footer{display:flex;justify-content:end;gap:7px;margin-top:12px}
+@container(max-width:640px){
+.shell{min-height:44px;padding:5px 10px;gap:8px}.brand{font-size:13px}.shell nav span{display:none}.shell nav [aria-current]{display:inline;font-size:12px;padding:5px 7px}.shell-note{display:none}
+.tools{min-height:47px;padding:5px 9px;gap:7px}
+.tools .mode,.tools .tool-label,.tools .tool-value{display:none}
+.tools .compact-mode{display:inline-flex}
+.tools .tool{height:40px;width:40px;padding:0}
+.body{display:block;min-height:0}.body>.queue-shell{display:none}
+.entries{max-height:410px}.queue-head{min-height:40px;padding:7px 12px}
+.detail-body{padding:12px 12px 10px}.detail-head{margin-bottom:9px}
+.identity h1{font-size:21px}.quote{margin:8px 0 10px}.quote strong{font-size:19px}.quote small{font-size:11px}
+.plot{height:204px}.plot-tools{margin-bottom:6px}.detail-links{gap:4px;margin-top:7px}.detail-links button{padding-inline:6px;font-size:12px}
+.actions{padding:8px 10px;gap:6px}.actions button{padding-inline:7px;min-block-size:32px;font-size:13px}
+.state-end{min-height:240px;padding:16px}
+.table-box{max-height:493px}.table th,.table td{padding:8px 5px;font-size:12px}.table .trend{display:none}.list-head{padding:8px 9px}
+}
+@media(max-width:525px){.stage{padding:0 4px 78px}.frame{border-radius:0}.switcher{gap:4px;padding:5px;font-size:11px}.switcher button{padding-inline:5px}}
+</style>
+</head>
+<body>
+<main class="stage">
+  <div class="frame" id="frame"></div>
+</main>
+<div class="switcher" aria-label="原型预览尺寸">
+  <span>03 原型</span>
+  <div class="preview-modes"><button data-width="wide">主区</button><button data-width="rail">380px 右栏</button></div>
+  <button type="button" data-reset>重置演示</button>
+</div>
+<dialog id="dialog"></dialog>
+<script>
+'use strict'
+/* 工单 03 设计原型。沿用 A，工具栏的日期、筛选和查找各自应用。 */
+const dateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+function beijingToday() {
+  const parts = Object.fromEntries(dateFormatter.formatToParts().map(({type,value})=>[type,value]))
+  return parts.year+'-'+parts.month+'-'+parts.day
+}
+const pad = n => String(n).padStart(2,'0')
+const parseDay = value => new Date(value+'T12:00:00Z')
+const isoDay = date => date.toISOString().slice(0,10)
+function addDays(value, offset) {
+  const date = parseDay(value)
+  date.setUTCDate(date.getUTCDate()+offset)
+  return isoDay(date)
+}
+function monthOf(day) {
+  return day.slice(0,7)+'-01'
+}
+const today = beijingToday()
+const original = [
+  ['000001','平安银行','12.36',-0.56,0,false],
+  ['000002','万科A','7.12',1.43,0,false],
+  ['300750','宁德时代','247.50',2.19,0,true],
+  ['601318','中国平安','55.42',0.84,-1,false],
+  ['688981','中芯国际','87.61',-1.09,-1,false],
+  ['000530','冰山冷热','6.83',1.64,-2,false],
+  ['000598','兴蓉环境','7.45',0.26,-2,false],
+  ['000651','格力电器','38.44',-0.41,-4,true],
+  ['000999','华润三九','45.37',0.62,-4,false],
+  ['001965','招商公路','11.23',-0.39,-4,false],
+  ['002014','永新股份','11.71',1.47,-8,false],
+  ['002032','苏泊尔','52.16',0.15,-8,true],
+].map(([code,name,price,change,offset,observed],i)=>{
+  const date=addDays(today,offset)
+  const selections=i%3===0
+    ? [{date:addDays(date,-7),kind:'first'},{date,kind:'repeat'}]
+    : [{date,kind:'first'}]
+  return {code,name,price,change,date,selections,observed,state:i===10?'暂不关注':i===11?'已观察':'待归类',viewed:i<2}
+})
+const p = new URLSearchParams(location.search)
+let width = p.get('width') === 'rail' ? 'rail' : 'wide'
+const frame = document.querySelector('#frame')
+const dialog = document.querySelector('#dialog')
+const defaultFilters = () => ({scope:'all',kind:'all',relation:'all',decision:'all'})
+const emptyDate = () => ({start:'',end:''})
+let s, openMenu = '', dateDraft, filterDraft
+function reset() {
+  s={rows:original.map(item=>({...item})),filters:defaultFilters(),date:emptyDate(),query:'',mode:'detail',current:'000002',section:'',period:'日线',notice:'',selected:new Set(),sort:false,ended:false,queueCollapsed:false}
+}
+reset()
+const escape = (x) => String(x).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
+const pending = (x) => ['待归类','稍后处理'].includes(x.state)
+const priceChange = (x) => '<span class="number '+(x.change<0?'loss':'gain')+'">'+(x.change>0?'+':'')+x.change.toFixed(2)+'%</span>'
+const current = () => s.rows.find(item=>item.code===s.current)
+const dataButton = (label,data,classes='',pressed=null) => '<button class="'+classes+'" '+data+(pressed===null?'':' aria-pressed="'+pressed+'"')+'>'+label+'</button>'
+const svgPaths = {
+  list:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="3"/>',
+  detail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m3-9h6m-6 4h5"/>',
+  date:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h2m4 0h2m-8 4h2"/>',
+  filter:'<path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/>',
+  search:'<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
+  manage:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+}
+const icon = key => '<svg class="tool-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+svgPaths[key]+'</svg>'
+const appliedDateLabel = date => !date.start?'全部日期':date.start===date.end?date.start:date.start+' 至 '+date.end
+function toolButton(key, label, active=false, value='', tip=label) {
+  return '<div class="tool-slot"><button type="button" class="tool" data-menu="'+key+'" data-active="'+active+'" aria-expanded="false" aria-controls="tool-panel" aria-label="'+escape(tip)+'" title="'+escape(tip)+'">'+
+    icon(key)+'<span class="tool-label">'+label+'</span>'+(value?'<span class="tool-value">'+escape(value)+'</span>':'')+'</button></div>'
+}
+function toolbar() {
+  const compactHint=s.mode==='list'?'切换到卡片，当前为列表':'切换到列表，当前为卡片'
+  const date=s.date
+  const dateValue=date.start?(date.start===date.end?date.start.slice(5):date.start.slice(5)+' 至 '+date.end.slice(5)):''
+  const activeCount=Object.values(s.filters).filter(value=>value!=='all').length
+  const mode='<div class="tool-slot"><div class="mode" role="group" aria-label="浏览方式">'+
+    dataButton('列表','type="button" data-mode="list"','quiet',s.mode==='list')+
+    dataButton('卡片','type="button" data-mode="detail"','quiet',s.mode==='detail')+
+    '</div><button type="button" class="tool compact-mode" data-toggle-mode title="'+compactHint+'" aria-label="'+compactHint+'">'+icon(s.mode)+'</button></div>'
+  return '<div class="toolbar-shell"><div class="tools" aria-label="候选工具栏">'+mode+
+    toolButton('date','日期',Boolean(date.start),dateValue,'日期，'+appliedDateLabel(date))+
+    toolButton('filter','筛选',activeCount>0,activeCount?String(activeCount):'',activeCount?'筛选，已有 '+activeCount+' 项生效':'筛选')+
+    toolButton('search','查找',Boolean(s.query),'',s.query?'查找，当前关键词 '+s.query:'查找')+
+    toolButton('manage','管理')+
+    '</div><div id="tool-panel" class="tool-panel" role="dialog" hidden></div></div>'
+}
+function newDateDraft() {
+  const first=s.date.start||original[0].date||today
+  return {...s.date,mode:s.date.start&&s.date.start!==s.date.end?'range':'single',month:monthOf(first),focus:first}
+}
+function calendarMarkup() {
+  const draft=dateDraft, month=draft.month
+  const year=month.slice(0,4), monthNumber=Number(month.slice(5,7))
+  const next=parseDay(month)
+  next.setUTCMonth(next.getUTCMonth()+1)
+  next.setUTCDate(0)
+  const length=next.getUTCDate()
+  const lead=(parseDay(month).getUTCDay()+6)%7
+  const weekdays=['一','二','三','四','五','六','日'].map(day=>'<span class="weekday">'+day+'</span>').join('')
+  const days=Array.from({length},(_,i)=>{
+    const day=month.slice(0,8)+pad(i+1)
+    const selected=Boolean(draft.start&&day>=draft.start&&day<=(draft.end||draft.start))
+    const edge=day===draft.start||day===draft.end
+    return '<button type="button" class="'+(edge?'is-edge':selected?'in-range':'')+'" data-day="'+day+'" aria-label="'+day+'" aria-pressed="'+selected+'"'+
+      (day===today?' aria-current="date"':'')+' tabindex="'+(day===draft.focus?'0':'-1')+'">'+(i+1)+'</button>'
+  }).join('')
+  const dates=Array.from({length:12},(_,i)=>'<option value="'+(i+1)+'"'+(i+1===monthNumber?' selected':'')+'>'+(i+1)+' 月</option>').join('')
+  const summary=draft.start&&!draft.end?draft.start+' · 选择结束日期':appliedDateLabel(draft)
+  return '<h2 class="panel-title">日期筛选</h2><div class="segments" role="group" aria-label="日期选择方式">'+
+    dataButton('单日','type="button" data-date-mode="single"','quiet',draft.mode==='single')+
+    dataButton('区间','type="button" data-date-mode="range"','quiet',draft.mode==='range')+
+    '</div><div class="calendar-head">'+dataButton('‹','type="button" data-month-step="-1" aria-label="上个月"','quiet')+
+    '<input type="number" aria-label="年份" data-calendar-year min="1" max="9999" value="'+Number(year)+'">'+
+    '<select aria-label="月份" data-calendar-month>'+dates+'</select>'+
+    dataButton('›','type="button" data-month-step="1" aria-label="下个月"','quiet')+
+    '</div><div class="calendar-grid" role="group" aria-label="选择日期">'+weekdays+
+    '<span></span>'.repeat(lead)+days+
+    '</div><p class="calendar-summary" aria-live="polite">'+summary+'</p>'+
+    '<div class="panel-footer"><div class="preset">'+
+    dataButton('本日','type="button" data-date-preset="today"','quiet')+
+    dataButton('本周','type="button" data-date-preset="week"','quiet')+
+    '</div>'+dataButton('重置','type="button" data-reset-date','quiet')+
+    dataButton('应用','type="button" data-apply-date'+(draft.mode==='range'&&!draft.end?' disabled':''),'primary')+'</div>'
+}
+function filtersMarkup() {
+  const field = (legend, key, options) => '<fieldset class="panel-section"><legend>'+legend+'</legend><div class="segments">'+
+    options.map(([value,label])=>dataButton(label,'type="button" data-filter-key="'+key+'" data-filter-value="'+value+'"','quiet',filterDraft[key]===value)).join('')+'</div></fieldset>'
+  const decisions = [['all','全部'],['暂不关注','暂不关注'],['已清理','已清理']]
+  return '<h2 class="panel-title">筛选</h2>'+
+    field('处理范围','scope',[['all','全部'],['pending','待归类'],['done','已处理']])+
+    field('入选情况','kind',[['all','全部'],['first','首次入选'],['repeat','再次入选']])+
+    field('观察关系','relation',[['all','全部'],['yes','在观察组'],['no','未在观察组']])+
+    (filterDraft.scope==='pending'?'':field('上次决定','decision',decisions))+
+    '<div class="panel-footer">'+dataButton('重置','type="button" data-reset-filters','quiet')+
+    dataButton('应用','type="button" data-apply-filters','primary')+'</div>'
+}
+function searchMarkup() {
+  return '<h2 class="panel-title">查找候选</h2><form class="search-row" role="search"><input type="search" name="query" value="'+escape(s.query)+'" placeholder="按名称或代码查找" aria-label="按名称或代码查找" maxlength="80">'+
+    (s.query?dataButton('清除','type="button" data-clear-search','quiet'):'')+
+    '<button class="primary" type="submit">查找</button></form>'
+}
+function managementMarkup() {
+  const range=s.date.start&&s.date.start!==s.date.end
+  return '<div class="manage-menu">'+dataButton('恢复队列顺序','type="button" data-sort="reset"'+(!s.sort?' disabled':''),'quiet')+
+    dataButton('清理待归类池','type="button" data-dialog="cleanup"'+(range?' disabled':''),'quiet')+
+    (range?'<p class="manage-note">区间清理的范围待确认。</p>':'')+'</div>'
+}
+function matchingSelections(row) {
+  return row.selections.filter(selection=>
+    (!s.date.start||(selection.date>=s.date.start&&selection.date<=s.date.end))&&
+    (s.filters.kind==='all'||s.filters.kind===selection.kind)
+  )
+}
+function rows() {
+  const f=s.filters
+  const query=s.query.toLocaleLowerCase()
+  const list=s.rows.filter(x=>(f.scope==='all'||(f.scope==='pending'?pending(x):!pending(x)))&&
+    (f.relation==='all'||x.observed===(f.relation==='yes'))&&
+    (f.decision==='all'||x.state===f.decision)&&
+    (!query||x.name.toLocaleLowerCase().includes(query)||x.code.includes(query))&&matchingSelections(x).length>0)
+  return s.sort?list.sort((a,b)=>a.code.localeCompare(b.code)):list
+}
+function lastMatchingDate(row) {
+  return matchingSelections(row).at(-1)?.date??row.date
+}
+function entry(x) {
+  return '<button class="entry" data-row="'+x.code+'"'+(x.code===s.current?' aria-current="true"':'')+'><b>'+x.name+'</b><span class="move">'+priceChange(x)+'</span><small class="number">'+x.code+'</small><small class="viewed">'+(x.viewed&&x.state==='待归类'?'已查看':x.state)+'</small></button>'
+}
+const queueToggleLabel = () => s.queueCollapsed?'展开队列':'收起队列'
+function queue() {
+  const list=rows(), label=queueToggleLabel()
+  return '<div class="queue-shell"><aside id="candidate-queue" class="queue" aria-label="候选队列"><div class="queue-head"><strong>候选队列</strong><span class="number">'+list.length+' 只</span></div>'+
+    '<div class="entries">'+(list.length?list.map(entry).join(''):'<div class="empty">当前条件没有匹配的候选。</div>')+'</div></aside>'+
+    '<button type="button" class="queue-toggle" data-toggle-queue aria-controls="candidate-queue" aria-expanded="'+!s.queueCollapsed+'" aria-label="'+label+'" title="'+label+'">'+
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button></div>'
+}
+function listing() {
+  const list=rows()
+  const batch=s.selected.size?'<div class="batch" role="status">已选 '+s.selected.size+' 只 '+dataButton('批量稍后处理','data-dialog="batch"')+dataButton('清除选择','data-uncheck','quiet')+'</div>':''
+  const table = '<div class="table-box"><table class="table"><thead><tr><th class="select"><input type="checkbox" aria-label="选中当前结果" data-select-all'+(list.length&&list.every(x=>s.selected.has(x.code))?' checked':'')+'></th><th>证券</th><th><button data-sort="code">代码'+(s.sort?' ↑':'')+'</button></th><th>最近入选</th><th class="trend">涨跌幅</th><th>归类状态</th></tr></thead><tbody>'+
+    list.map(x=>'<tr'+(x.code===s.current?' data-current':'')+'><td class="select"><input type="checkbox" aria-label="选择'+x.name+'" data-select="'+x.code+'"'+(s.selected.has(x.code)?' checked':'')+'></td><td><button data-row="'+x.code+'">'+x.name+'</button></td><td class="muted">'+x.code+'</td><td class="muted">'+lastMatchingDate(x)+'</td><td class="trend">'+priceChange(x)+'</td><td class="muted">'+x.state+'</td></tr>').join('')+'</tbody></table>'+
+    (list.length?'':'<div class="state-end"><strong>当前条件没有匹配的候选。</strong></div>')+'</div>'
+  return '<div class="list-head"><span>'+list.length+' 只符合当前条件</span></div>'+batch+table
+}
+function detail() {
+  const x=current(), list=rows(), index=list.findIndex(i=>i.code===s.current)
+  if(!x||s.ended) return '<section class="detail"><div class="state-end"><h2>'+(s.ended?'已到当前队列末尾':'选择一只证券')+'</h2>'+(s.notice?'<p class="notice" role="status">'+escape(s.notice)+'</p>':'')+'<p class="muted">可以返回候选列表或调整筛选。</p>'+dataButton('返回列表','data-mode="list"')+'</div></section>'
+  const possible = pending(x) ? dataButton(x.observed?'保留观察':'加入观察','data-dialog="observe"','primary')+
+    dataButton('稍后处理','data-action="later"')+
+    (x.observed?dataButton('跳过','data-action="skip"'):dataButton('暂不关注','data-action="dismiss"')) :
+    dataButton('重新归类','data-action="reclassify"','')
+  const labels={sources:'最近入选 '+lastMatchingDate(x)+'。本页使用演示样本，归类记录可从列表状态读回。',notes:'这里显示当前证券的个股笔记。',stats:'这里查看当前证券的区间走势、成交量和回撤。',reference:'此处会把当前证券附到会话输入。'}
+  const picker=(label,id)=>dataButton(label,'data-section="'+id+'"','quiet',s.section===id)
+  return '<section class="detail" aria-label="当前证券详情"><div class="detail-body">'+
+    '<div class="detail-head">'+dataButton('返回列表','data-mode="list"','quiet tiny')+
+      '<span class="number">'+(index>=0?(index+1)+' / '+list.length+' 只':'当前筛选外')+'</span></div>'+
+    (s.notice?'<div class="notice" role="status">'+escape(s.notice)+'</div>':'')+
+    '<div class="identity"><h1>'+x.name+'</h1><span class="muted number">'+x.code+'</span><span class="state">'+x.state+'</span></div>'+
+    '<div class="quote"><strong>'+x.price+'</strong>'+priceChange(x)+'<small>行情演示</small></div>'+
+    '<div class="plot-tools"><div class="periods">'+['日线','周线','月线'].map(v=>dataButton(v,'data-period="'+v+'"','quiet tiny',v===s.period)).join('')+'</div><span class="muted number">'+x.date+'</span></div>'+
+    '<canvas class="plot" aria-label="演示行情走势图"></canvas>'+
+    '<div class="detail-links">'+picker('来源与记录','sources')+picker('区间统计','stats')+picker('个股笔记','notes')+(width==='rail'?picker('附上引用','reference'):'')+'</div>'+
+    (s.section?'<div class="extra">'+labels[s.section]+'</div>':'')+
+    '</div><footer class="actions"><div class="decisions">'+possible+'</div><div class="paging">'+
+    dataButton('← 上一只','data-step="-1"'+(index<=0?' disabled':''),'quiet')+
+    dataButton('下一只 →','data-step="1"'+(index<0||index>=list.length-1?' disabled':''),'')+
+    '</div></footer></section>'
+}
+function drawChart() {
+  const canvas=frame.querySelector('canvas')
+  if(!canvas)return
+  const {width:w,height:h}=canvas.getBoundingClientRect()
+  if(w<1||h<1)return
+  const scale=Math.min(devicePixelRatio||1,2)
+  canvas.width=w*scale
+  canvas.height=h*scale
+  const ctx=canvas.getContext('2d')
+  ctx.scale(scale,scale)
+  const inset=13, right=w>450?50:39, end=w-right, top=13, bottom=h-25
+  const x=current()
+  const price=Number(x.price)
+  ctx.font='11px Segoe UI, sans-serif';ctx.fillStyle='#5d7087'
+  for(let i=0;i<=4;i++){
+    const y=top+(bottom-top)*i/4
+    ctx.beginPath();ctx.strokeStyle='#e9eef5';ctx.moveTo(0,y);ctx.lineTo(end,y);ctx.stroke()
+    ctx.fillText((price*(1.13-i*.063)).toFixed(2),end+4,y+4)
+  }
+  for(let i=0;i<4;i++){
+    const gx=i/3*(end-34)+16
+    ctx.fillText(['10 月','11 月','11 日','21 日'][i],gx,bottom+16)
+  }
+  const count=w>520?53:30, gap=(end-inset*2)/count
+  const phase=Number(x.code)%7+(s.period==='日线'?0:s.period==='周线'?1:2)
+  for(let i=0;i<count;i++){
+    const center=inset+i*gap+gap/2
+    const y0=bottom-20-(i/count)*(bottom-top)*.57+Math.sin(i*.29+phase)*17+Math.sin(i*.83)*8
+    const y1=y0+Math.sin(i*2.3+phase)*13-1
+    ctx.strokeStyle=ctx.fillStyle=y1<y0?'#c0454b':'#17826b'
+    ctx.beginPath();ctx.moveTo(center,Math.min(y0,y1)-5-Math.sin(i)*3);ctx.lineTo(center,Math.max(y0,y1)+7);ctx.stroke()
+    ctx.fillRect(center-Math.max(1,gap*.29),Math.min(y0,y1),Math.max(2,gap*.58),Math.max(2,Math.abs(y1-y0)))
+  }
+}
+function render() {
+  openMenu=''
+  frame.classList.toggle('is-rail',width==='rail')
+  const content=s.mode==='list'?listing():'<div class="body'+(s.queueCollapsed?' queue-collapsed':'')+'">'+queue()+detail()+'</div>'
+  frame.innerHTML='<header class="shell"><span class="brand">DailyScreen Lite</span><nav aria-label="工作台页签"><span>问财选股</span><span>导入股票</span><span aria-current="page">候选归类</span><span>自选观察</span><span>统计监控</span><span>数据后台</span></nav><span class="shell-note">界面原型 · 演示数据</span></header><div class="workspace">'+toolbar()+content+'</div>'
+  document.querySelectorAll('[data-width]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.width===width)))
+  requestAnimationFrame(drawChart)
+}
+function setURL() {
+  const url=new URL(location.href)
+  url.searchParams.delete('variant')
+  url.searchParams.set('width',width)
+  try {history.replaceState(null,'',url.href)} catch {}
+}
+const menuTrigger = key => frame.querySelector('[data-menu="'+key+'"]')
+const focusInFrame = selector => frame.querySelector(selector)?.focus({preventScroll:true})
+function placePanel() {
+  if(!openMenu)return
+  const panel=frame.querySelector('#tool-panel')
+  const shell=panel.parentElement.getBoundingClientRect()
+  const left=menuTrigger(openMenu).getBoundingClientRect().left-shell.left
+  panel.style.left=Math.max(8,Math.min(left,shell.width-panel.offsetWidth-8))+'px'
+}
+function renderPanel(focus) {
+  const panel=frame.querySelector('#tool-panel')
+  panel.hidden=!openMenu
+  frame.querySelectorAll('[data-menu]').forEach(button=>{
+    button.setAttribute('aria-expanded',String(button.dataset.menu===openMenu))
+  })
+  if(!openMenu)return
+  const pages={date:calendarMarkup,filter:filtersMarkup,search:searchMarkup,manage:managementMarkup}
+  panel.dataset.kind=openMenu
+  panel.setAttribute('aria-label',menuTrigger(openMenu).querySelector('.tool-label').textContent)
+  panel.innerHTML=pages[openMenu]()
+  placePanel()
+  if(focus)focusInFrame(focus)
+}
+function showMenu(key, restoreFocus=false) {
+  const previous=openMenu
+  openMenu=previous===key?'':key
+  if(openMenu==='date')dateDraft=newDateDraft()
+  if(openMenu==='filter')filterDraft={...s.filters}
+  const first={date:'.calendar-grid [tabindex="0"]',filter:'.panel-section button[aria-pressed="true"]',search:'.search-row input',manage:'.manage-menu button:not([disabled])'}
+  renderPanel(first[openMenu])
+  if(!openMenu&&restoreFocus&&previous)menuTrigger(previous).focus({preventScroll:true})
+}
+function resultChanged(key) {
+  s.selected.clear()
+  s.notice=''
+  s.section=''
+  s.ended=false
+  const list=rows()
+  if(!list.some(x=>x.code===s.current))s.current=list[0]?.code??null
+  render()
+  if(key)menuTrigger(key).focus({preventScroll:true})
+}
+function pickDate(day) {
+  if(dateDraft.mode==='single'){
+    dateDraft.start=day
+    dateDraft.end=day
+  } else if(dateDraft.start&&!dateDraft.end){
+    const [start,end]=[dateDraft.start,day].sort()
+    Object.assign(dateDraft,{start,end})
+  } else {
+    dateDraft.start=day
+    dateDraft.end=''
+  }
+  dateDraft.focus=day
+  renderPanel('[data-day="'+day+'"]')
+}
+function datePreset(preset) {
+  const now=beijingToday()
+  const week=preset==='week'
+  const start=week?addDays(now,-((parseDay(now).getUTCDay()+6)%7)):now
+  Object.assign(dateDraft,{start,end:week?addDays(start,6):start,mode:week?'range':'single',month:monthOf(now),focus:now})
+  renderPanel('[data-date-preset="'+preset+'"]')
+}
+function browseMonth(month, target, day=month) {
+  if(!/^\d{4}-\d{2}-01$/.test(month)||month.startsWith('0000'))return
+  Object.assign(dateDraft,{month,focus:day})
+  if(target){
+    renderPanel(target)
+    return
+  }
+  const preview=document.createElement('template')
+  preview.innerHTML=calendarMarkup()
+  frame.querySelector('.calendar-grid').replaceWith(preview.content.querySelector('.calendar-grid'))
+}
+function openRow(code) {
+  const x=s.rows.find(row=>row.code===code)
+  if(!x)return
+  s.current=code;x.viewed=true;s.mode='detail';s.section='';s.notice='';s.ended=false;render()
+  requestAnimationFrame(()=>frame.querySelector('.entry[aria-current="true"]')?.scrollIntoView({block:'nearest'}))
+}
+function move(direction) {
+  const list=rows(), i=list.findIndex(x=>x.code===s.current), next=list[i+direction]
+  if(next)openRow(next.code)
+}
+function apply(action) {
+  const x=current()
+  if(!x)return
+  const list=rows(), index=list.findIndex(i=>i.code===x.code)
+  const label={later:'已移到队尾，仍待归类',dismiss:'已标为暂不关注',skip:'已跳过，保留观察关系',observe:x.observed?'已保留观察':'已加入观察',reclassify:'已重新归类'}
+  x.state={later:'稍后处理',dismiss:'暂不关注',skip:'已跳过',observe:'已观察',reclassify:'待归类'}[action]
+  if(action==='observe')x.observed=true
+  if(action==='later')s.rows.push(s.rows.splice(s.rows.indexOf(x),1)[0])
+  const next=list[index+1]
+  s.notice=x.name+' · '+label[action]
+  s.section=''
+  if(action!=='reclassify'&&next&&next.code!==x.code){s.current=next.code;next.viewed=true}
+  else if(action!=='reclassify'&&index===list.length-1)s.ended=true
+  render()
+}
+function openDialog(kind) {
+  const x=current(), chosen=[...s.selected]
+  let title, body
+  if(kind==='observe'){title=x?.observed?'保留观察':'加入观察';body='<p class="muted">为 '+escape(x?.name??'')+' 选择观察组</p><label><input type="checkbox" checked> 日常观察</label><label><input type="checkbox"> 趋势跟踪</label>'}
+  if(kind==='cleanup'){
+    if(s.date.start&&s.date.start!==s.date.end)return
+    title='清理待归类池'
+    body='<p>将把'+(s.date.start?'入选日期为 '+s.date.start+' 的':'整个')+'待归类池中的候选标为已清理。</p>'
+  }
+  if(kind==='batch'){title='批量稍后处理';body='<p>选中的 '+chosen.length+' 只证券会移到待归类队尾。</p>'}
+  dialog.innerHTML='<form method="dialog"><h2>'+title+'</h2>'+body+'<footer><button value="cancel" autofocus>取消</button><button class="primary" value="'+kind+'">确认</button></footer></form>'
+  dialog.returnValue=''
+  dialog.showModal()
+}
+dialog.addEventListener('close',()=>{
+  if(dialog.returnValue==='observe')apply('observe')
+  if(dialog.returnValue==='cleanup'){
+    const day=s.date.start
+    for(const row of s.rows){
+      if(pending(row)&&(!day||row.selections.some(selection=>selection.date===day)))row.state='已清理'
+    }
+    s.mode='list'
+    resultChanged('manage')
+  }
+  if(dialog.returnValue==='batch'){for(const row of s.rows.filter(x=>s.selected.has(x.code)&&pending(x))){row.state='稍后处理';s.rows.push(s.rows.splice(s.rows.indexOf(row),1)[0])}s.selected.clear();render()}
+})
+document.addEventListener('click',event=>{
+  if(event.target.closest('dialog'))return
+  const button=event.target.closest('button')
+  if(openMenu&&!event.target.closest('#tool-panel,[data-menu]'))showMenu('')
+  if(!button||button.disabled)return
+  const d=button.dataset
+  if(d.width){width=d.width;setURL();render();return}
+  if('reset' in d){reset();render();return}
+  if(d.menu){showMenu(d.menu);return}
+  if(d.dateMode){
+    if(dateDraft.mode===d.dateMode)return
+    dateDraft.mode=d.dateMode
+    dateDraft.end=d.dateMode==='single'?dateDraft.start:''
+    renderPanel('[data-date-mode="'+d.dateMode+'"]')
+    return
+  }
+  if(d.day){pickDate(d.day);return}
+  if(d.datePreset){datePreset(d.datePreset);return}
+  if(d.monthStep){
+    const next=parseDay(dateDraft.month)
+    next.setUTCMonth(next.getUTCMonth()+Number(d.monthStep))
+    browseMonth(isoDay(next),'[data-month-step="'+d.monthStep+'"]')
+    return
+  }
+  if('resetDate' in d){
+    Object.assign(dateDraft,emptyDate(),{mode:'single'})
+    renderPanel('[data-reset-date]')
+    return
+  }
+  if('applyDate' in d){
+    s.date={start:dateDraft.start,end:dateDraft.end}
+    resultChanged('date')
+    return
+  }
+  if(d.filterKey){
+    filterDraft[d.filterKey]=d.filterValue
+    if(filterDraft.scope==='pending')filterDraft.decision='all'
+    renderPanel('[data-filter-key="'+d.filterKey+'"][data-filter-value="'+d.filterValue+'"]')
+    return
+  }
+  if('resetFilters' in d){filterDraft=defaultFilters();renderPanel('[data-reset-filters]');return}
+  if('applyFilters' in d){s.filters={...filterDraft};resultChanged('filter');return}
+  if('clearSearch' in d){s.query='';resultChanged('search');return}
+  if('toggleQueue' in d){
+    s.queueCollapsed=!s.queueCollapsed
+    button.closest('.body').classList.toggle('queue-collapsed',s.queueCollapsed)
+    const label=queueToggleLabel()
+    button.setAttribute('aria-expanded',String(!s.queueCollapsed))
+    button.setAttribute('aria-label',label)
+    button.title=label
+    drawChart()
+    return
+  }
+  if(d.mode||'toggleMode' in d){
+    s.mode=d.mode||(s.mode==='list'?'detail':'list')
+    s.section='';s.notice='';s.ended=false;render()
+    if('toggleMode' in d)focusInFrame('[data-toggle-mode]')
+    else if(button.closest('.mode'))focusInFrame('.mode [data-mode="'+s.mode+'"]')
+    else if(s.mode==='list'&&s.current)focusInFrame('[data-row="'+s.current+'"]')
+    return
+  }
+  if(d.row){openRow(d.row);return}
+  if(d.step){move(Number(d.step));return}
+  if(d.action){apply(d.action);return}
+  if(d.dialog){if(openMenu)showMenu('',true);openDialog(d.dialog);return}
+  if(d.period){s.period=d.period;render();return}
+  if(d.section){s.section=s.section===d.section?'':d.section;render();return}
+  if(d.sort){s.sort=d.sort==='code'?!s.sort:false;render();return}
+  if('uncheck' in d){s.selected.clear();render()}
+})
+frame.addEventListener('submit',event=>{
+  if(!event.target.matches('.search-row'))return
+  event.preventDefault()
+  s.query=String(new FormData(event.target).get('query')??'').trim()
+  resultChanged('search')
+})
+frame.addEventListener('change',event=>{
+  const el=event.target
+  if('calendarYear' in el.dataset||'calendarMonth' in el.dataset){
+    const input=frame.querySelector('[data-calendar-year]')
+    if(!input.value||!input.checkValidity())input.value=Number(dateDraft.month.slice(0,4))
+    const year=String(input.valueAsNumber).padStart(4,'0')
+    const month=pad(frame.querySelector('[data-calendar-month]').value)
+    browseMonth(year+'-'+month+'-01')
+    return
+  }
+  if(el.dataset.select){if(el.checked)s.selected.add(el.dataset.select);else s.selected.delete(el.dataset.select);render()}
+  if('selectAll' in el.dataset){for(const row of rows()){if(el.checked)s.selected.add(row.code);else s.selected.delete(row.code)}render()}
+})
+document.addEventListener('keydown',event=>{
+  if(dialog.open||!openMenu)return
+  if(event.key==='Escape'){
+    event.preventDefault()
+    showMenu('',true)
+    return
+  }
+  const day=event.target.dataset.day
+  const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[event.key]
+  if(day&&step){
+    event.preventDefault()
+    const next=addDays(day,step)
+    browseMonth(monthOf(next),'[data-day="'+next+'"]',next)
+  }
+})
+new ResizeObserver(()=>{drawChart();placePanel()}).observe(frame)
+render()
+</script>
+</body>
+</html>

@@ -1784,7 +1784,7 @@ test('cleanup 读 cleanup-pool（传 importDate）并让 begin objects 与池一
   assert.equal(cleanup?.command?.input?.importDate, '2026-11-19')
 })
 
-test('cleanup 遇到范围外对象、超过 500 只或截断时拒绝，且不执行命令', async () => {
+test('cleanup 遇到多日范围、范围外对象、超过 500 只或截断时拒绝，且不执行命令', async () => {
   const makeCleanupAdapter = (pool: Record<string, unknown>, input: CollaborationInput = fakeInput()) => makeAdapter({
     execute: async (commandInput) => {
       if (commandInput.command.name === 'collaboration.input.bind') {
@@ -1834,6 +1834,18 @@ test('cleanup 遇到范围外对象、超过 500 只或截断时拒绝，且不�
   const cut = await decide3.execute({ action: 'cleanup' }, { callId: 'c-cut', agent: agent3 }) as { error: { code: string } }
   assert.equal(cut.error.code, 'out-of-scope', '池被截断时不能证明全部在范围内')
   assert.equal(truncated.calls.some((call) => call.command?.name === 'candidate.cleanup'), false)
+
+  const range = makeCleanupAdapter({}, {
+    ...fakeInput(),
+    scope: { ...SCOPE, filters: { importDate: '2026-11-19', importDateEnd: '2026-11-22' } },
+  })
+  const agent4 = fakeAgent('session-1')
+  await enterWithDelegation(range.ctx, agent4, 'message-token')
+  const decide4 = range.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const limited = await decide4.execute({ action: 'cleanup' }, { callId: 'c-range', agent: agent4 }) as { error: { code: string; message: string } }
+  assert.equal(limited.error.code, 'out-of-scope')
+  assert.match(limited.error.message, /多日区间/)
+  assert.equal(range.calls.some((call) => call.kind === 'candidate.cleanup-pool' || call.command?.name === 'candidate.cleanup'), false)
 })
 
 test('hold/resume 响应带出原生控制结果与原因', async () => {

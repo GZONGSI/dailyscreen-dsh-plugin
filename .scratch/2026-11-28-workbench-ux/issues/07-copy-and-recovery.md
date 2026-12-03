@@ -52,7 +52,7 @@
 6. **禁用与危险**：
    - 本工单拥有这两条规则本身（`theme.ts` 的样式语义 + 文案约定）：禁用按钮降低对比度、`cursor: not-allowed`；能隐藏的（如临时详情翻页）就隐藏；
    - 危险动作（删除组、清理待归类池、移出观察组）用独立语义色，且都需要二次确认；不与日常动作同排同权重；
-   - 03 抽出的「附上引用」块、04 的组删除菜单都只调用这套约定，不再各写一份。
+   - 「附上引用」入口和 04 的组删除菜单调用这套约定。
 7. **术语对齐 [GLOSSARY.md](../../../GLOSSARY.md)**：GLOSSARY 用「证券」指对象（一只证券、证券身份）、用「股票代码」指交接里的代码串；界面里「股票」只允许出现在「股票代码」组合与导入说明里，其他位置说「证券」。注意问财页与架构文档里的「股票代码」是既有术语，不要为了统一把它改成「证券代码」。
 
 ## 实现预览
@@ -78,7 +78,7 @@
 - `src/client/time.ts`（现有 `beijingStamp` 等）、`src/client/labels.ts`（`candidateStateLabel` / `candidateStateTone` 与动作映射）、`src/client/theme.ts`（`button`、`badge`、`note`、表头样式）。
 - 各页调用的文案入口：`monitoring-workspace.tsx` 的 `formatStamp` 与规则说明；`market-workspace.tsx` 的 `ITEM_LABELS` 与状态句；`candidate-workspace.tsx` 的 requestId/回执句；`observation-workspace.tsx` 的 `formatDate` 与空态。
 - 优先沿用 `time.ts` 管日期、`labels.ts` 管状态。恢复模板有重复调用时再提取，折叠区沿用现有控件和统一标题。
-- **归属**：本工单拥有 `theme.ts` 的禁用/危险样式语义与「技术详情」折叠约定；03 抽出的「附上引用」块、04 的组删除菜单只调用，不另写样式。若 03/04 先落地，本工单收尾时统一替换。
+- **归属**：本工单定义 `theme.ts` 的禁用与危险样式，以及「技术详情」折叠约定。若逐页工单先落地，本工单收尾时接入这些约定。
 - 本工单不改变任何 Core 契约与命令语义；只改渲染层。
 
 ## Comments
