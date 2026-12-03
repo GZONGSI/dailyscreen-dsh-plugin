@@ -193,3 +193,12 @@
 - 备份 `C:\Users\user\.dsh\dailyscreen\backups\switch-20261203T151043449727Z`（831 条回执、schema 28），`maintenance.phase = resumed`，`resumeBoundary.version = 0.9.0-core.34`。切换后观察页 2 只股票、组关系、笔记与行情都按原样读回。
 - 这两版之间 Python 源码没有变化，运行版本目录的内容摘要与 `.33` 相同（`0cfea8be…`），因此切换只是一次冻结 + 一致备份 + 交班。
 
+### 2026-12-04 `.local/pkgs` 清理
+
+- 盘点：**42 个候选包，66.4 MB**。逐个核对桌面 / `web` / `dev-rework` / `dev-desktop-rework` / `candidate03-baseline` 各 Profile 的 `package.json`、`pnpm-lock.yaml` 与脚本引用后清理。
+- 保留 6 个（合计 9.4 MB）：`.36`（desktop 当前，也是当前发布）、`.35`（上一版，切换回退用）、`.15`（`web` Profile）、`.34-4d82efdb48e3`（`dev-rework` 隔离 Profile）、`.27-6cea4a8e06f0`（`dev-desktop-rework` 隔离 Profile，也是工单 04 记录的验收包）、`.20-424880b5dd62`（`candidate03-baseline` 隔离 Profile）。
+- 删除 36 个（**释放 57 MB**）：被替代的中间候选——`0.8.0-native.28` 两个、`core.8`、`core.13` / `core.14` / `core.14-b`、`core.16`–`core.19`、`core.22`–`core.34` 的各轮产物（同版本「带摘要 / 不带摘要」的重复项一并收掉）。
+- 删除前逐项核对解析后的绝对路径都在 `.local/pkgs` 内；删除后复核 desktop / web / dev-rework / dev-desktop-rework / candidate03-baseline 的 `file:` 依赖仍然可解析。
+- 遗留：`dev-desktop-rework` 的 `desktop-ticket03-final` 基线指向 `core.10-f7aed82f09ba.tgz`，该包在本轮之前就已不在 `pkgs/`（本轮未涉及，已安装目录仍在，只有重新安装会失败）。
+- `.local` 现占用 **1.04 GB**，超过治理规则 1 GiB 的盘点阈值：`dev-desktop-rework` 633 MB、`acceptance` 163 MB、`dev-rework` 124 MB、`tmp` 22 MB、`pkgs` 9.4 MB。这些属于数据目录与验收证据，要按数据目录逐项判定（复核日期见各工单），本轮只清 `pkgs/`。
+
