@@ -11,6 +11,7 @@ import {
   languageOf,
   pageTitle,
   tabLabel,
+  tabVisibleLabel,
   topbarLabels,
   topbarOrder,
 } from '../src/client/workbench-chrome.ts'
@@ -59,4 +60,14 @@ test('语言快照：识别中文、英文与回退', () => {
 test('顶栏 DOM 顺序：宽屏品牌→页签→工具，窄栏工具在页签之前', () => {
   assert.deepEqual(topbarOrder(false), ['brand', 'nav', 'tools'], '宽屏视觉与键盘顺序一致')
   assert.deepEqual(topbarOrder(true), ['brand', 'tools', 'nav'], '窄栏第一行是品牌与工具，第二行是页签')
+})
+
+test('极窄栏页签：只显示首字，完整名称保留给可访问名与提示', () => {
+  assert.deepEqual(
+    TABS.map((tab) => tabVisibleLabel(tab, 'zh', true)),
+    ['问', '导', '候', '自', '统', '数'],
+    '六个中文页签收成首字',
+  )
+  assert.equal(tabVisibleLabel('wencai', 'zh', false), '问财选股', '宽屏仍显示完整名称')
+  assert.equal(tabVisibleLabel('wencai', 'en', true), 'W', '英文取首字母，完整名称在 aria-label/title')
 })

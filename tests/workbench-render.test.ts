@@ -1207,6 +1207,15 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   const banner = elements.find((element) => element.props?.className === 'ds-workbench-banner')
   assert.equal(banner, undefined, '没有待核对记录时不渲染空占位段，避免占掉网格行高')
 
+  const nav = elements.find((element) => element.props?.className === 'ds-nav')
+  const navStyle = nav?.props?.style as { justifyContent?: string; gap?: number } | undefined
+  assert.equal(navStyle?.justifyContent, 'center', '页签带居中，不挤在左侧且不依赖可能滞后的样式表')
+  assert.equal(navStyle?.gap, 24, '宽屏页签间隔至少两个中文字宽')
+  const firstTab = elements.find((element) => element.type === 'button' && elementText(element.children) === '问财选股')
+  const firstTabStyle = firstTab?.props?.style as { fontSize?: number; padding?: string } | undefined
+  assert.equal(firstTabStyle?.fontSize, 14, '宽屏页签字号内联')
+  assert.equal(firstTabStyle?.padding, '5px 12px', '宽屏页签留白内联')
+
   const refresh = elements.filter((element) => (
     element.type === 'button' && elementText(element.children).includes('刷新')
   ))

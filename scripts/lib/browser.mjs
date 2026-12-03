@@ -805,7 +805,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const clickExact = (text) =>
         evaluate(`(() => {
           const target = ${JSON.stringify(text)}
-          const button = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === target)
+          const button = [...document.querySelectorAll('button')].find((el) => ((el.innerText ?? '').trim() === target || (el.getAttribute('aria-label') ?? '').trim() === target))
           if (button === undefined) return 'missing'
           if (button.disabled) return 'disabled'
           button.click()

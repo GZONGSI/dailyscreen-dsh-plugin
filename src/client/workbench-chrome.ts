@@ -59,6 +59,15 @@ export function tabLabel(tab: Tab, language: WorkbenchLanguage): string {
   return TOPBAR_LABELS[language][tab]
 }
 
+/**
+ * 极窄栏的页签只显示首字，完整名称保留给 `aria-label` / `title`。
+ * @param tight - 容器宽度是否低于单字断点。
+ */
+export function tabVisibleLabel(tab: Tab, language: WorkbenchLanguage, tight: boolean): string {
+  const label = TOPBAR_LABELS[language][tab]
+  return tight ? Array.from(label)[0] ?? label : label
+}
+
 /** 顶栏三段：身份、页签、工具。 */
 export type TopbarSegment = 'brand' | 'nav' | 'tools'
 

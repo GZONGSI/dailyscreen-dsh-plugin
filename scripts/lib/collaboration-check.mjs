@@ -458,7 +458,7 @@ class NativeUi {
   clickWorkbenchNav(label) {
     return this.evaluate(`(() => {
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-      const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === ${JSON.stringify(label)})
+      const button = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')].find((el) => visible(el) && (((el.getAttribute('aria-label') ?? el.innerText ?? '')).trim()) === ${JSON.stringify(label)})
       if (button === undefined) return 'missing'
       button.click()
       return 'clicked'
@@ -574,7 +574,7 @@ class NativeUi {
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
       if (root === null) return 'missing'
-      const button = [...root.querySelectorAll('.ds-nav button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '候选归类')
+      const button = [...root.querySelectorAll('.ds-nav button')].find((el) => visible(el) && (((el.getAttribute('aria-label') ?? el.innerText ?? '')).trim()) === '候选归类')
       if (button === undefined) return 'missing'
       button.click()
       return 'clicked'

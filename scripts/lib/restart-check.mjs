@@ -365,7 +365,7 @@ export async function verifyRestart({
       const visible = (el) => el !== null && el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const root = ${root}
       if (root === null) return 'missing-root'
-      const button = [...root.querySelectorAll('.ds-nav button')].find((el) => visible(el) && ((el.innerText ?? '').trim()) === '候选归类')
+      const button = [...root.querySelectorAll('.ds-nav button')].find((el) => visible(el) && (((el.getAttribute('aria-label') ?? el.innerText ?? '')).trim()) === '候选归类')
       if (button === undefined) return 'missing-nav'
       button.click()
       return 'clicked'

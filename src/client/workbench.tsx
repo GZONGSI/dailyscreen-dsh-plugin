@@ -47,6 +47,7 @@ import {
   pageTitle,
   topbarLabels,
   topbarOrder,
+  tabVisibleLabel,
   languageOf,
   type Tab,
   type WorkbenchLanguage,
@@ -88,6 +89,8 @@ export interface WorkbenchProps {
 
 /** 右栏紧凑布局的容器宽度断点：更窄的右栏用更紧的间距。 */
 const COMPACT_WIDTH = 720
+/** 页签带断点：可用宽度不足以为六个完整名称留出至少两个中文字的间隔时，收成首字。 */
+const TIGHT_NAV_WIDTH = 560
 
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
@@ -250,6 +253,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
   const [compact, setCompact] = React.useState(false)
+  const [tight, setTight] = React.useState(false)
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisNotice, setAnalysisNotice] = React.useState<StartAnalysisOutcome | null>(null)
   const [pendingOpen, setPendingOpen] = React.useState<{
@@ -617,6 +621,18 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (width > 0) setCompact(width < COMPACT_WIDTH)
     })
     observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  // 页签带可用宽度会被品牌、工具和状态条共同挤压；不足时收成首字并居中。
+  React.useEffect(() => {
+    const strip = nav.current
+    if (strip === null || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0
+      if (width > 0) setTight(width < TIGHT_NAV_WIDTH)
+    })
+    observer.observe(strip)
     return () => observer.disconnect()
   }, [])
 
@@ -1084,18 +1100,26 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       <span className="ds-brand-name">DailyScreen Lite</span>
     </div>
   )
+  // 热更新可能暂时保留旧样式表；页签间距和字号内联，避免升级后仍按旧值挤在一起。
   const navSegment = (
-    <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区">
-      {TABS.map((view) => (
-        <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
-          onClick={() => {
-            setSearchPaneOpen(false)
-            closeSearch()
-            setTab(view)
-          }}>
-          {labels[view]}
-        </button>
-      ))}
+    <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
+      style={{ justifyContent: 'center', gap: tight ? 20 : 24 }}>
+      {TABS.map((view) => {
+        const label = labels[view]
+        return (
+          <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
+            aria-label={tight ? label : undefined}
+            title={tight ? label : undefined}
+            style={{ padding: compact ? '4px 10px' : '5px 12px', fontSize: compact ? 13 : 14 }}
+            onClick={() => {
+              setSearchPaneOpen(false)
+              closeSearch()
+              setTab(view)
+            }}>
+            {tabVisibleLabel(view, language, tight)}
+          </button>
+        )
+      })}
     </nav>
   )
   const toolsSegment = (
@@ -1174,6 +1198,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         className="dailyscreen-workbench"
         data-dailyscreen-surface={surface}
         data-dailyscreen-compact={compact ? 'true' : 'false'}
+        data-dailyscreen-tight={tight ? 'true' : 'false'}
         // 热更新可能暂时保留上一版样式表（没有第三行）；固定三段网格，
         // 避免待核对段或空占位吃掉 1fr，把当前页推到窗口底部。
         style={{ gridTemplateRows: 'auto auto minmax(0, 1fr)' }}

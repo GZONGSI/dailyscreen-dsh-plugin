@@ -77,7 +77,8 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+  gap: 24px;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -143,10 +144,10 @@
   cursor: pointer;
 }
 
-/* 页签在窄栏可横向滚动；宽屏也要让六个中英文标签在同一行内可点。 */
+/* 页签在窄栏可横向滚动；宽屏给足左右留白，六个中英文标签仍在同一行内可点。 */
 .dailyscreen-workbench .ds-nav button {
-  padding: 4px 3px;
-  font-size: 13px;
+  padding: 5px 12px;
+  font-size: 14px;
 }
 
 /* 工具按钮收紧，把宽度让给页签；文字「刷新」仍完整可见。 */
@@ -301,6 +302,12 @@
   padding-block: 1px;
 }
 
+/* 页签带不足 520px 时只显示首字：居中成一排，不再从左侧挤出去。 */
+.dailyscreen-workbench[data-dailyscreen-tight='true'] .ds-nav {
+  justify-content: center;
+  gap: 20px;
+}
+
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools {
   justify-content: flex-start;
   gap: 4px;
@@ -308,7 +315,7 @@
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   font-size: 13px;
 }
 
