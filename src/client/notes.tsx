@@ -177,7 +177,6 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       setEditor(null)
       setDraft('')
       setConflict(false)
-      setNotice('笔记已保存；归类状态与观察关系保持不变。')
       await props.onChanged()
       if (surface === 'new') dismissSurface('笔记已保存。')
     } catch (cause) {
@@ -210,7 +209,6 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
       setOlder((values) => values.filter((item) => item.noteId !== deleting.noteId))
       setPending(null)
       setDeleting(null)
-      setNotice('笔记已删除；归类状态与观察关系保持不变。')
       await props.onChanged()
     } catch (cause) {
       setPending(rejected(cause) ? null : operation)

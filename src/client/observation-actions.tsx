@@ -187,11 +187,9 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
     setBusy(true)
     setError(null)
     try {
-      const result = await recoverCommand(command.name, command.input, command.requestId, retry)
-      const nextStep = typeof result.nextStep === 'string' ? result.nextStep : '观察关系已保存。'
+      await recoverCommand(command.name, command.input, command.requestId, retry)
       setPending(null)
       await props.onChanged?.()
-      props.onFeedback?.(nextStep)
       props.onClose()
     } catch (cause) {
       if (rejected(cause)) {
@@ -229,15 +227,15 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           <span style={badge('idle')}>{candidateStateLabel(props.candidate.state, props.candidate.viewedAt)}</span>
         </div>
         {props.mode === 'observe' ? (
-          <span style={note}>加入或保留所选观察组；原有关系保留，不改变已完成的其他组关系。</span>
+          <span style={note}>加入或保留所选观察组。</span>
         ) : null}
         {props.mode === 'leave' ? (
           <span style={note}>
-            移出所选观察组；若仍在其他组则记为跳过，全部移出则记为暂不关注。取消不会改变状态。
+            移出所选观察组；若仍在其他组则记为跳过，全部移出则记为暂不关注。
           </span>
         ) : null}
         {props.mode === 'membership' ? (
-          <span style={note}>勾选即属于该组；未勾选的组会移出。只改关系，不改变候选处理状态。</span>
+          <span style={note}>勾选即属于该组；未勾选的组会移出。</span>
         ) : null}
         {loading ? <span role="status" style={note}>正在读取观察组…</span> : null}
         {error === null ? null : <p style={errorText} role="alert">{error}</p>}

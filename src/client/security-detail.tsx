@@ -296,7 +296,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
   const [editing, setEditing] = React.useState<{ groupId: string; reason: string } | null>(null)
   const [pending, setPending] = React.useState<PendingStar | null>(null)
   const [busyGroup, setBusyGroup] = React.useState<string | null>(null)
-  const [notice, setNotice] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [target, setTarget] = React.useState<string | null>(null)
   const disabled = props.busy === true
@@ -320,9 +319,8 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
         }
     setBusyGroup(group.groupId)
     setError(null)
-    setNotice(null)
     try {
-      const result = await setObservationStar(operation.requestId, {
+      await setObservationStar(operation.requestId, {
         groupId: group.groupId,
         securityId: props.candidate.securityId,
         starred: operation.starred,
@@ -331,7 +329,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
       })
       setPending(null)
       setEditing(null)
-      setNotice(result.nextStep)
       await props.onChanged()
     } catch (cause) {
       if (rejected(cause)) {
@@ -354,7 +351,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
         <span style={cardTitle}>组内星标</span>
         {groups.length === 0
           ? <span style={badge('idle')}>未加入观察组</span>
-          : <span style={note}>星标按观察组分别生效；不影响候选处理状态。</span>}
+          : <span style={note}>星标按观察组分别生效。</span>}
         <span style={{ flex: 1 }} />
       </div>
       {groups.length === 0 ? (
@@ -378,7 +375,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
             onChange={(event) => {
               setTarget(event.currentTarget.value)
               setEditing(null)
-              setNotice(null)
             }}>
             <option value="" disabled>选择星标所属组</option>
             {groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
@@ -444,7 +440,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                     </button>
                     <button type="button" style={button(false)} disabled={locked} onClick={() => {
                       setEditing(null)
-                      setNotice('已取消编辑；没有保存新的星标理由。')
                     }}>
                       取消
                     </button>
@@ -462,7 +457,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
         </ul>
         </>
       )}
-      {notice === null ? null : <span role="status" style={note}>{notice}</span>}
       {error === null ? null : <p style={{ ...note, color: color.error, margin: 0 }} role="alert">{error}</p>}
       {pending === null ? null : (
         <button type="button" style={button(false)} disabled={disabled || busyGroup !== null}
@@ -488,10 +482,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
           onChanged={props.onChanged}
           onFeedback={(message, isError) => {
             if (isError === true) setError(message)
-            else {
-              setError(null)
-              setNotice(message)
-            }
+            else setError(null)
           }}
           onClose={() => setJoinOpen(false)}
         />

@@ -99,7 +99,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [detailLoading, setDetailLoading] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [notice, setNotice] = React.useState<string | null>(null)
   const [narrow, setNarrow] = React.useState(true)
   const [detailOpen, setDetailOpen] = React.useState(false)
   const [expanded, setExpanded] = React.useState(false)
@@ -390,9 +389,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     writeRef.current = true
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
-      const result = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       setPendingGroup(null)
       if (operation.name === 'observation.group.create') {
         setNewName('')
@@ -403,7 +401,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       await load(false)
       // 组关系变化后临时详情里的组标签也要刷新（只读，不写游标）。
       await reloadPreview()
-      if (typeof result.nextStep === 'string') setNotice(result.nextStep)
     } catch (cause) {
       if (rejected(cause)) {
         setPendingGroup(null)
@@ -529,7 +526,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           return
         }
         setPendingClassify(null)
-        setNotice('已重新归类，正在打开候选…')
       }
       await openCandidate({
         candidateId: target.candidateId,
@@ -790,7 +786,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         </section>
         <section className="ds-observation-toolbar" aria-label="观察筛选">
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-          {notice === null ? null : <span style={note} role="status">{notice}</span>}
           {pendingClassify === null ? null : (
             <button type="button" style={button(false)} disabled={busy} onClick={() => void classify(pendingClassify)}>
               用原请求核对归类结果
@@ -908,10 +903,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 }}
                 onFeedback={(message, isError) => {
                   if (isError === true) setError(message)
-                  else {
-                    setError(null)
-                    setNotice(message)
-                  }
+                  else setError(null)
                 }}
                 onClassify={() => void classify()}
                 onLocate={() => void locatePreview()}
@@ -947,10 +939,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 onReload={() => load(false)}
                 onFeedback={(message, isError) => {
                   if (isError === true) setError(message)
-                  else {
-                    setError(null)
-                    setNotice(message)
-                  }
+                  else setError(null)
                 }}
                 onClassify={() => void classify()}
                 deliverFilters={observationDeliveryFilters(
@@ -979,7 +968,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           <dialog ref={deleteDialog} className="ds-observation-dialog" role="dialog" aria-label="删除观察组"
             onCancel={(event) => { if (busy) event.preventDefault() }} onClose={() => setDeleting(null)}>
             <strong>删除观察组「{deleting.name}」？</strong>
-            <span style={note}>将移除此组的 {deleting.memberCount} 条成员关系。股票在其他组的归属、来源、处理记录与笔记都保留。</span>
+            <span style={note}>将移除此组的 {deleting.memberCount} 条成员关系。</span>
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               <button type="button" style={button(false)} disabled={busy} onClick={() => setDeleting(null)}>
                 取消
