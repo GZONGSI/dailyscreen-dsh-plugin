@@ -110,6 +110,11 @@ export class WebWencaiCarrier implements WencaiCarrier {
     return this.#target !== null && this.#target.closed !== true
   }
 
+  /** 最近一次打开/导航到的地址；窗口关闭后仍保留，用 `windowOpen` 判断是否还有效。 */
+  get currentUrl(): string | null {
+    return this.#lastUrl
+  }
+
   /**
    * 打开/复用问财结果页。已有窗口存活时：同一个地址只重新握手，
    * 换了问句则让同一个命名窗口导航到新结果页（不另开标签）。

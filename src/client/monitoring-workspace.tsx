@@ -45,7 +45,7 @@ import { MarketChart } from './market-chart.tsx'
 import { MarketStats } from './market-stats.tsx'
 import { AttachReferenceButton } from './reference.tsx'
 import { GroupStarSection } from './security-detail.tsx'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, mono, note, row, stack, table, td, th } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, mono, note, row, stack, table, td, textButton, th } from './theme.ts'
 
 /** 提示列表每页条数；与 Core 默认上限一致。 */
 const HIT_PAGE = 50
@@ -1328,7 +1328,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           setRunProgress(null)
           setRunError(
             `评估已受理（运行 ${result.runId}），但 ${Math.round(RUN_POLL_TIMEOUT_MS / 1000)} 秒内没有看到完成；`
-            + '可用原请求核对评估结果，或稍后刷新监控事实。',
+            + '可用原请求核对评估结果，或稍后点顶栏「刷新」回读监控事实。',
           )
           return
         }
@@ -1613,9 +1613,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               onClick={() => void runEvaluation(false, 'date')}>
               重评所选日期
             </button>
-            <button type="button" style={button(false)} disabled={statusLoading} onClick={() => { void loadStatus(); void loadHits(effectiveDate, offset) }}>
-              刷新监控事实
-            </button>
           </div>
           <div style={note}>
             {status === null
@@ -1643,7 +1640,15 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               {runResult.message === undefined || runResult.message === '' ? '' : `。${runResult.message}`}
             </div>
           )}
-          {statusError === null ? null : <p style={errorText} role="alert">{statusError}</p>}
+          {statusError === null ? null : (
+            <p style={errorText} role="alert">
+              {statusError}{' '}
+              <button type="button" style={textButton} disabled={statusLoading}
+                onClick={() => { void loadStatus(); void loadHits(effectiveDate, offset) }}>
+                重新读取
+              </button>
+            </p>
+          )}
           {runError === null ? null : <p style={errorText} role="alert">{runError}</p>}
           {runPending === null ? null : (
             <div style={row}>

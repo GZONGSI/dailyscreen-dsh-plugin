@@ -16,7 +16,8 @@
   --ds-inset: clamp(12px, 1.3%, 20px);
   position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  /* 顶栏、待核对提示（无提示时为 0 高）与当前页三段；页面始终占剩余高度。 */
+  grid-template-rows: auto auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -29,18 +30,23 @@
   line-height: 1.5;
 }
 
+.dailyscreen-workbench .ds-topbar { grid-row: 1; }
+.dailyscreen-workbench .ds-workbench-banner { grid-row: 2; min-width: 0; }
+
 .dailyscreen-workbench:fullscreen {
   width: 100%;
   height: 100%;
 }
 
+/* 顶栏：身份与页签 / 工具 / 次级入口三段。宽屏一行；窄栏两行（工具行 + 页签带）。 */
 .dailyscreen-workbench .ds-topbar {
   position: relative;
   z-index: 3;
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'brand nav tools';
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 20px;
+  gap: 8px 10px;
   padding: 8px var(--ds-inset);
   padding-inline-start: max(var(--ds-inset), var(--dsh-frame-leading-clearance, 0px));
   border-bottom: 1px solid var(--ds-border);
@@ -48,41 +54,58 @@
 }
 
 .dailyscreen-workbench .ds-brand {
+  grid-area: brand;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 17px;
+  gap: 8px;
+  min-width: 0;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: -.015em;
+  white-space: nowrap;
 }
+
+.dailyscreen-workbench .ds-brand-name { overflow: hidden; text-overflow: ellipsis; }
 
 .dailyscreen-workbench .ds-brand-icon {
   flex: none;
   border-radius: 8px;
 }
 
-.dailyscreen-workbench .ds-nav,
-.dailyscreen-workbench .ds-tools,
-.dailyscreen-workbench .ds-search {
+.dailyscreen-workbench .ds-nav {
+  grid-area: nav;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
+
+.dailyscreen-workbench .ds-nav::-webkit-scrollbar { display: none; }
 
 .dailyscreen-workbench .ds-tools {
-  flex: 1 1 250px;
+  grid-area: tools;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 4px;
+  min-width: 0;
 }
 
 .dailyscreen-workbench .ds-search {
-  flex: 0 1 250px;
+  display: flex;
+  flex: 0 1 200px;
   flex-direction: row-reverse;
   flex-wrap: nowrap;
-  min-width: 0;
-  padding: 0 8px 0 2px;
+  align-items: center;
+  min-width: 160px;
+  max-width: 200px;
+  padding: 0 4px 0 2px;
   border: 1px solid var(--ds-border);
   border-radius: 9px;
   background: var(--ds-surface);
@@ -120,6 +143,17 @@
   cursor: pointer;
 }
 
+/* 页签在窄栏可横向滚动；宽屏也要让六个中英文标签在同一行内可点。 */
+.dailyscreen-workbench .ds-nav button {
+  padding: 4px 3px;
+  font-size: 13px;
+}
+
+/* 工具按钮收紧，把宽度让给页签；文字「刷新」仍完整可见。 */
+.dailyscreen-workbench .ds-tools > button { padding-inline: 9px; }
+.dailyscreen-workbench .ds-tools .ds-fullscreen,
+.dailyscreen-workbench .ds-tools .ds-more-trigger { padding-inline: 4px; }
+
 .dailyscreen-workbench .ds-tools .ds-search button {
   min-height: 30px;
   padding-inline: 8px;
@@ -142,12 +176,83 @@
   color: var(--ds-on-accent);
 }
 
-.dailyscreen-workbench .ds-tools button.ds-status-issue {
+/* 运行未就绪/不可用时的状态条：只能是菜单之外的一个可点入口，不另占一行。 */
+.dailyscreen-workbench .ds-tools .ds-status-strip {
+  min-height: 30px;
+  padding: 2px 10px;
+  border: 1px solid var(--ds-warn);
+  border-radius: 999px;
   color: var(--ds-warn);
+  font-size: 13px;
+}
+
+.dailyscreen-workbench .ds-tools .ds-status-strip:hover {
+  background: color-mix(in srgb, var(--ds-warn) 12%, transparent);
+}
+
+/* 窄栏搜索：图标触发、浮层输入，不占常驻行。 */
+.dailyscreen-workbench .ds-search-trigger { display: grid; place-items: center; }
+
+.dailyscreen-workbench .ds-search-pane {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline: var(--ds-inset);
+  z-index: 6;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dailyscreen-workbench .ds-search-pane .ds-search {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: none;
+  background: var(--ds-surface);
+}
+
+.dailyscreen-workbench .ds-search-pane .ds-lookup {
+  position: static;
+  inset: auto;
+  width: 100%;
+  max-height: min(420px, 52vh);
+}
+
+/* 「⋯」次级入口：运行与诊断、新建分析会话。 */
+.dailyscreen-workbench .ds-more { position: relative; }
+
+.dailyscreen-workbench .ds-tools .ds-more-trigger { font-size: 17px; line-height: 1; }
+
+.dailyscreen-workbench .ds-more-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+  background: var(--ds-surface);
+  box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
+}
+
+.dailyscreen-workbench .ds-tools .ds-more-menu button {
+  justify-content: flex-start;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  text-align: left;
+}
+
+.dailyscreen-workbench .ds-tools .ds-more-menu button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 
 .dailyscreen-workbench .ds-fullscreen { display: grid; place-items: center; }
-.dailyscreen-workbench .ds-fullscreen-error { flex-basis: 100%; }
+.dailyscreen-workbench .ds-fullscreen-error { grid-column: 1 / -1; }
 
 .dailyscreen-workbench .ds-lookup {
   position: absolute;
@@ -164,7 +269,80 @@
   box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
 }
 
+/* 窄栏（主区与会话右栏同一断点）：品牌图标在工具行，六个页签独占一行可横向滚动。 */
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-topbar {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'brand tools' 'nav nav';
+  gap: 4px 8px;
+  padding-block: 5px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand {
+  gap: 0;
+  font-size: 14px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-nav {
+  width: 100%;
+  padding-block: 1px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools {
+  justify-content: flex-start;
+  gap: 4px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
+  min-height: 30px;
+  padding: 3px 9px;
+  font-size: 13px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools .ds-status-strip {
+  min-height: 28px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-fullscreen {
+  display: none;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-search-trigger {
+  min-width: 30px;
+  padding-inline: 7px;
+}
+
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-diag-list {
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+}
+
+/* 窄栏允许视觉上省略长路径；完整原值仍可复制（按钮用完整值）。 */
+.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-diag-path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+
 .dailyscreen-workbench .ds-page {
+  grid-row: 3;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -211,6 +389,62 @@
 .dailyscreen-workbench .ds-diagnostics h2 {
   margin: 0;
   font-size: 18px;
+}
+
+.dailyscreen-workbench .ds-diagnostics-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border);
+}
+
+.dailyscreen-workbench .ds-diagnostics-section:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.dailyscreen-workbench .ds-diag-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.dailyscreen-workbench .ds-diag-conclusion {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dailyscreen-workbench .ds-diag-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.dailyscreen-workbench .ds-diag-label { white-space: nowrap; }
+.dailyscreen-workbench .ds-diag-value { min-width: 0; overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-diag-copy { justify-self: start; }
+
+.dailyscreen-workbench .ds-diagnostics-detail {
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border);
+}
+
+.dailyscreen-workbench .ds-diagnostics-detail > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dailyscreen-workbench .ds-diagnostics-detail-body {
+  margin-top: 10px;
+  min-width: 0;
 }
 
 .dailyscreen-workbench .ds-import-columns {
@@ -356,6 +590,8 @@
 
 /* 问财工作区：单面板、状态行、结果与受管 guest。 */
 .dailyscreen-workbench .ds-wencai-panel { min-width: 0; }
+/* Web 没有嵌入页，面板不随工作台拉满；限宽后输入框与按钮保持合理比例。 */
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='web'] { max-width: 720px; }
 .dailyscreen-workbench .ds-wencai-intro {
   margin: 0;
   font-size: 13px;
@@ -714,7 +950,6 @@
   height: 24px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-tools {
-  flex-basis: 220px;
   gap: 6px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] :is(.ds-nav, .ds-tools) button {
@@ -723,7 +958,7 @@
   font-size: 13px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-search {
-  flex-basis: 180px;
+  flex-basis: 200px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-page-content {
   padding: 12px var(--ds-inset) 16px;
@@ -781,12 +1016,13 @@
 
 /* 主区页头的分析会话入口与结果说明。 */
 .dailyscreen-workbench .ds-analysis-notice {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   margin: 0;
   overflow-wrap: anywhere;
 }
 .dailyscreen-workbench .ds-analysis-notice.ds-analysis-failed { color: var(--ds-error); }
-.dailyscreen-workbench .ds-monitor-open-notice { flex-basis: 100%; }
+.dailyscreen-workbench .ds-monitor-open-notice { grid-column: 1 / -1; }
+.dailyscreen-workbench .ds-context-issue-notice { grid-column: 1 / -1; }
 
 /* --- 工单 03：监控、提示依据、组内星标与周期复盘 ---------------------------- */
 .dailyscreen-workbench .ds-monitoring-workspace { min-width: 0; }

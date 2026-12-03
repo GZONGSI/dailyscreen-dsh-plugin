@@ -381,6 +381,35 @@ class NativeUi {
     })()`)
   }
 
+  /**
+   * 打开顶栏「⋯」菜单并点其中一项（工单 02 把「新建分析会话」收进了菜单）。
+   * 主区与会话右栏可能各有一个工作台，依次展开所有可见菜单再找目标文案。
+   */
+  async clickTopbarMenuItem(text) {
+    const opened = await this.evaluate(`(() => {
+      const triggers = [...document.querySelectorAll('.dailyscreen-workbench .ds-more-trigger')]
+        .filter((el) => el.getBoundingClientRect().width > 0)
+      if (triggers.length === 0) return 'missing'
+      for (const trigger of triggers) {
+        if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click()
+      }
+      return 'opened'
+    })()`)
+    if (opened !== 'opened') return opened
+    const clicked = await poll(async () => {
+      const value = await this.evaluate(`(() => {
+        const item = [...document.querySelectorAll('.dailyscreen-workbench .ds-more-menu [role="menuitem"]')]
+          .find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
+        if (item === undefined) return 'missing'
+        if (item.disabled) return 'disabled'
+        item.click()
+        return 'clicked'
+      })()`)
+      return value === 'clicked' ? value : null
+    }, 5_000, 100)
+    return clicked ?? 'missing'
+  }
+
   async openWorkbench() {
     const mounted = await this.evaluate(`(() => {
       const panel = document.querySelector('.dailyscreen-workbench')
@@ -631,16 +660,11 @@ class NativeUi {
   }
 
   /**
-   * 协作总览已从页头移入「运行与诊断」（工单 01 第 8 条）：先打开诊断对话框，
-   * 再点「协作诊断」，最后等协作对话框渲染。
+   * 协作总览已从页头移入「运行与诊断」（工单 01 第 8 条）：先开顶栏「⋯」菜单，
+   * 再点「运行与诊断」，最后点「协作诊断」并等协作对话框渲染。
    */
   async openCollaborationPanel() {
-    const trigger = await this.evaluate(`(() => {
-      const button = document.querySelector('.dailyscreen-workbench .ds-diagnostics-trigger')
-      if (button === null) return 'missing'
-      button.click()
-      return 'clicked'
-    })()`)
+    const trigger = await this.clickTopbarMenuItem('运行与诊断')
     if (trigger !== 'clicked') return { state: trigger }
     const diagnostics = await poll(() => this.evaluate(`document.querySelector('.dailyscreen-workbench dialog[aria-label="运行与诊断"]')?.open === true`), 5_000)
     if (diagnostics !== true) return { state: 'no-diagnostics' }
@@ -1557,7 +1581,7 @@ export async function verifyCollaboration({
     check(batchButton === 'present', `${label}：候选批量条有「把选中的 1 只交给会话」交付按钮`)
 
     // 观察页头交付按钮
-    const observationNav = await ui.clickWorkbenchNav('观察组')
+    const observationNav = await ui.clickWorkbenchNav('自选观察')
     check(observationNav === 'clicked', `${label}：可以切到观察组（${observationNav}）`)
     await poll(() => ui.evaluate(`document.querySelector('.dailyscreen-workbench [data-observation-list]') !== null`), 30_000)
     const observationShown = await poll(() => ui.hasVisibleWorkbenchButton('把当前观察范围交给会话'), 15_000)
@@ -1710,7 +1734,7 @@ export async function verifyNativeReference({
     const mainOpened = await ui.openMainWorkbench()
     check(mainOpened === 'open', `${label}：侧栏 DailyScreen 条目可打开独立主区工作台（${mainOpened}）`)
     const bootSessionId = await ui.currentSessionId()
-    const started = await ui.clickByAria('新建分析会话')
+    const started = await ui.clickTopbarMenuItem('新建分析会话')
     check(started === 'clicked', `${label}：独立主区「新建分析会话」可点击（${started}）`)
     const sessionAId = await poll(async () => {
       const surface = await ui.evaluate(`(() => {

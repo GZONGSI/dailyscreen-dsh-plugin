@@ -44,6 +44,9 @@ interface BuiltModule {
   HitRow: (props: Record<string, unknown>) => unknown
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
+  ImportWorkspace: (props: Record<string, unknown>) => unknown
+  MarketWorkspace: (props: Record<string, unknown>) => unknown
+  WencaiWorkspace: (props: Record<string, unknown>) => unknown
 }
 
 /** 记录 effect 的假 React 扩展：让测试可以手动跑一次组件挂载后的 effect。 */
@@ -157,6 +160,9 @@ async function buildWorkbenchModule(
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
+    "export { ImportWorkspace } from './src/client/import-workspace.tsx'",
+    "export { MarketWorkspace } from './src/client/market-workspace.tsx'",
+    "export { WencaiWorkspace } from './src/client/wencai-workspace.tsx'",
   ],
 ): Promise<BuiltModule> {
   const result = await build({
@@ -230,11 +236,14 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   assert.ok(observation !== undefined, '工作台应挂载观察组页')
   assert.equal(typeof observation.props?.onOpenMonitoringReview, 'function', '观察组要能进入周期复盘')
 
-  const navTexts = elements
+  const nav = elements.find((element) => element.type === 'nav')
+  assert.ok(nav !== undefined, '工作台应有页签导航')
+  const navTexts = collectElements(nav)
     .filter((element) => element.type === 'button')
     .map((element) => elementText(element.children).trim())
-  assert.ok(navTexts.includes('监控'), '监控入口仍在')
-  assert.ok(!navTexts.includes('成果'), 'Research 退役后没有「成果」页签')
+  assert.deepEqual(navTexts, ['问财选股', '导入股票', '候选归类', '自选观察', '统计监控', '数据后台'],
+    '六个顶栏页签按约定顺序显示')
+  assert.ok(!elementText(nav).includes('成果'), 'Research 退役后没有「成果」页签')
 
   // 入口回调在未挂载浏览器服务时也只做状态切换，不应抛错。
   const openFromCandidate = candidate.props?.onOpenMonitoringReview as (input: { securityId: string }) => void
@@ -330,9 +339,37 @@ const EMPTY_QUEUE = {
   nextStep: '',
 }
 
+/**
+ * 最简浏览器全局：让工作台挂载 effect（窗口焦点、可见性、计时器）能在 Node 里跑完。
+ * 可见性固定为 hidden，轮询不会继续发起网络请求。
+ */
+function stubBrowserGlobals(): () => void {
+  const host = globalThis as { window?: unknown; document?: unknown }
+  host.window = {
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    setInterval: () => 0,
+    clearInterval: () => undefined,
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    setFocus: () => undefined,
+  }
+  host.document = {
+    visibilityState: 'hidden',
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    fullscreenEnabled: false,
+    fullscreenElement: null,
+    documentElement: { lang: 'zh-CN' },
+  }
+  return () => {
+    delete host.window
+    delete host.document
+  }
+}
+
 /** 记录一次 HTTP 调用；只实现 api.ts 需要的 `ok`/`json`。 */
-function stubFetch(
-  handler: (url: string, init?: RequestInit) => unknown,
+function stubFetch(handler: (url: string, init?: RequestInit) => unknown,
 ): { calls: Array<{ url: string; method: string; body: string | null }>; restore(): void } {
   const calls: Array<{ url: string; method: string; body: string | null }> = []
   const original = globalThis.fetch
@@ -1133,3 +1170,626 @@ test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async 
     delete host.window
   }
 })
+
+// --- 工单 02：顶栏骨架、唯一刷新与诊断入口 --------------------------------
+
+const ZH_TABS = ['问财选股', '导入股票', '候选归类', '自选观察', '统计监控', '数据后台']
+const EN_TABS = ['Wencai Screener', 'Stock Import', 'Candidate Review', 'Watchlist', 'Stats & Monitoring', 'Data Operations']
+
+/** 只取 `nav` 里的页签按钮文本，顺序即显示顺序。 */
+function navLabels(elements: ElementLike[]): string[] {
+  const nav = elements.find((element) => element.type === 'nav')
+  if (nav === undefined) return []
+  return collectElements(nav)
+    .filter((element) => element.type === 'button')
+    .map((element) => elementText(element.children).trim())
+}
+
+function buttonTexts(elements: ElementLike[], predicate: (text: string) => boolean): string[] {
+  return elements
+    .filter((element) => element.type === 'button')
+    .map((element) => elementText(element.children).trim())
+    .filter(predicate)
+}
+
+test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷新」，诊断收进「⋯」菜单', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { surface: 'main', host: {}, turnSignal: 0 }
+  runtime.render(workspace.Workbench, props, { runEffects: false })
+  let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+
+  assert.deepEqual(navLabels(elements), ZH_TABS, '六个中文页签按约定顺序显示')
+  assert.ok(
+    elements.some((element) => element.props?.className === 'ds-brand'),
+    '顶栏保留品牌段',
+  )
+  const banner = elements.find((element) => element.props?.className === 'ds-workbench-banner')
+  assert.ok(banner !== undefined, '待核对提示单独占一段，不与当前页抢网格行高')
+
+  const refresh = elements.filter((element) => (
+    element.type === 'button' && elementText(element.children).includes('刷新')
+  ))
+  assert.equal(refresh.length, 1, '常态下可见按钮里只有一个「刷新」')
+  assert.equal(refresh[0]?.props?.['aria-label'], '刷新（回读当前页事实）', '可访问名称包含可见文字「刷新」')
+
+  assert.equal(
+    elements.some((element) => element.type === 'button' && elementText(element.children).includes('运行与诊断')),
+    false,
+    '常态顶栏不出现「运行与诊断」按钮',
+  )
+  const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
+  assert.ok(more !== undefined, '次级入口在「⋯」菜单')
+  ;(more.props?.onClick as () => void)()
+  elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  const menuItems = elements.filter((element) => element.props?.role === 'menuitem')
+  assert.deepEqual(menuItems.map((element) => elementText(element.children).trim()), ['运行与诊断'])
+
+  // 主区有新建分析会话回调时，作为菜单第二项；窄栏仍保留可用入口。
+  runtime.reset()
+  const withAnalysis = { ...props, onStartAnalysis: () => ({ ok: true, message: '已新建分析会话。' }) }
+  runtime.render(workspace.Workbench, withAnalysis, { runEffects: false })
+  elements = collectElements(runtime.render(workspace.Workbench, withAnalysis, { runEffects: false }))
+  const trigger = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
+  ;(trigger?.props?.onClick as () => void)()
+  elements = collectElements(runtime.render(workspace.Workbench, withAnalysis, { runEffects: false }))
+  assert.deepEqual(
+    elements.filter((element) => element.props?.role === 'menuitem')
+      .map((element) => elementText(element.children).trim()),
+    ['运行与诊断', '新建分析会话'],
+  )
+})
+
+test('顶栏页签跟随宿主语言，切换语言时保持当前页签与导航目标', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return FAILED_STATUS
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  const listeners: Array<() => void> = []
+  let active = 'en'
+  const locale = {
+    getLocale: () => ({ active }),
+    subscribe: (listener: () => void) => {
+      listeners.push(listener)
+      return () => undefined
+    },
+  }
+  const host = { get: (name: string) => (name === 'locale' ? locale : undefined) }
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  try {
+    const props = { surface: 'main', host, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    assert.deepEqual(navLabels(elements), EN_TABS, '英文界面只显示英文页签')
+
+    active = 'zh'
+    for (const listener of listeners) listener()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    assert.deepEqual(navLabels(elements), ZH_TABS, '切回中文后同一组页签与顺序')
+    const current = elements.find((element) => (
+      element.type === 'button' && element.props?.['aria-current'] === 'page'
+    ))
+    assert.equal(elementText(current?.children).trim(), '导入股票', '切换语言不改变当前页签')
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('顶栏刷新：一次点击把同一刷新信号交给导入、数据中心与问财', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { surface: 'main', host: {}, turnSignal: 0 }
+  runtime.render(workspace.Workbench, props, { runEffects: false })
+  let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+
+  const tokens = (nodes: ElementLike[]): Record<string, unknown> => ({
+    import: nodes.find((element) => element.type === workspace.ImportWorkspace)?.props?.refreshSignal,
+    market: nodes.find((element) => element.type === workspace.MarketWorkspace)?.props?.refreshSignal,
+    wencai: nodes.find((element) => element.type === workspace.WencaiWorkspace)?.props?.refreshSignal,
+  })
+  assert.deepEqual(tokens(elements), { import: 0, market: 0, wencai: 0 })
+
+  const refresh = elements.find((element) => (
+    element.type === 'button' && element.props?.['aria-label'] === '刷新（回读当前页事实）'
+  ))
+  assert.ok(refresh !== undefined)
+  ;(refresh.props?.onClick as () => void)()
+  elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  assert.deepEqual(tokens(elements), { import: 1, market: 1, wencai: 1 }, '三处共用同一次刷新信号')
+})
+
+test('诊断对话框：结论 / 运行中的 Core 分组，技术详情默认折叠', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { surface: 'main', host: {}, turnSignal: 0 }
+  runtime.render(workspace.Workbench, props, { runEffects: false })
+  const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+
+  const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
+  assert.ok(conclusion !== undefined, '第一组是结论')
+  assert.match(elementText(conclusion), /正在检查|运行准备未完成|运行准备就绪/)
+  const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
+  assert.ok(core !== undefined, '第二组是运行中的 Core')
+  assert.match(elementText(core), /阶段/)
+  assert.match(elementText(core), /运行版本/)
+
+  const detail = elements.find((element) => element.type === 'details' && element.props?.className === 'ds-diagnostics-detail')
+  assert.ok(detail !== undefined, '第三组是技术详情')
+  assert.equal(detail.props?.open, undefined, '技术详情默认折叠')
+  const summary = collectElements(detail).find((element) => element.type === 'summary')
+  assert.equal(elementText(summary?.children).trim(), '技术详情')
+  const detailText = elementText(detail)
+  assert.match(detailText, /数据目录/)
+  assert.match(detailText, /API 前缀/)
+  assert.match(detailText, /自检/)
+  assert.equal(buttonTexts(elements, (text) => text.includes('刷新')).length, 1, '诊断不增加第二个「刷新」')
+})
+
+test('问财：顶栏刷新在未连接时只提示先连接，不发起探测或导航', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/wencai/assistant')) return { installed: false, version: null, downloadUrl: null }
+    return {}
+  })
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  try {
+    const props = {
+      active: true,
+      refreshSignal: 0,
+      onGoImport: () => undefined,
+      canPrefillDraft: () => true,
+      getFileActions: () => undefined,
+    }
+    runtime.render(workspace.WencaiWorkspace, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    runtime.render(workspace.WencaiWorkspace, { ...props, refreshSignal: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const elements = collectElements(runtime.render(
+      workspace.WencaiWorkspace,
+      { ...props, refreshSignal: 1 },
+      { runEffects: false },
+    ))
+    const text = elements.map((element) => elementText(element.children)).join('\n')
+    assert.match(text, /还没有连接问财页面：先点「连接」再回读当前页面/, '未连接时给出先连接的提示')
+    assert.equal(
+      fetchStub.calls.some((call) => call.url.includes('/wencai/probe') || call.url.includes('/wencai/read')),
+      false,
+      '未连接时不做页面探测，也不读取结果',
+    )
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+const FAILED_STATUS = {
+  plugin: { name: 'dailyscreen-plugin', version: '0.9.0-core.14' },
+  ready: false,
+  now: '2026-11-30T10:00:00.000Z',
+  isolation: { hostPid: 4321, dshHome: 'C:/dsh', dataDir: 'C:/dsh/dailyscreen' },
+  python: { executable: 'C:/python.exe', source: 'path', checks: [] },
+  worker: {
+    phase: 'failed',
+    restartCount: 0,
+    startedAt: '2026-11-30T09:59:00.000Z',
+    detail: 'Core 启动后立即退出',
+    lastExit: { code: 1, signal: null, at: '2026-11-30T09:59:30.000Z', unexpected: true, reason: '启动自检失败' },
+  },
+  protocol: null,
+  runtime: {
+    hostVersion: '0.9.0-core.14',
+    currentVersion: '0.9.0-core.14',
+    launch: null,
+    versions: [],
+    maintenance: null,
+    shared: { marketAuto: null, confirmed: false, values: [], decisionRequired: false },
+    legacyLock: false,
+    problem: null,
+  },
+}
+
+test('运行未就绪时顶栏出现状态条，点开停在诊断「结论」', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return FAILED_STATUS
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  try {
+    const runtime = createHookRuntime()
+    const workspace = await buildWorkbenchModule(runtime.react)
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+
+    const strip = elements.find((element) => element.props?.className === 'ds-status-strip')
+    assert.ok(strip !== undefined, '异常时出现可点状态条')
+    assert.equal(elementText(strip.children).trim(), '运行未就绪 · 查看')
+    assert.equal(typeof strip.props?.onClick, 'function')
+    assert.equal(
+      elements.some((element) => element.type === 'button' && elementText(element.children).includes('运行与诊断')),
+      false,
+      '状态条替换而不是叠加诊断按钮',
+    )
+    const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
+    assert.match(elementText(core), /不可用/, 'Core 阶段显示未就绪')
+    assert.match(elementText(core), /2026-11-30 17:59/, '最近一次成功连接按北京时间显示')
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('Python 预检通过但 Core 失败时，结论仍显示未完成并给出原因', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return { ...FAILED_STATUS, ready: true }
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  try {
+    const runtime = createHookRuntime()
+    const workspace = await buildWorkbenchModule(runtime.react)
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
+    assert.match(elementText(conclusion), /运行准备未完成/, 'Core 失败不能被 Python 预检结果盖住')
+    assert.match(elementText(conclusion), /启动自检失败|Core 启动后立即退出/, '结论里给出实际原因')
+    assert.ok(
+      elements.some((element) => element.props?.className === 'ds-status-strip'),
+      '仍显示可点的未就绪状态条',
+    )
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('导入页：顶栏刷新信号重读已加载批次，不重置页面草稿状态', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/import/batches')) return { batches: [], total: 0, offset: 0, limit: 20 }
+    if (url.includes('/import/requests')) return { requests: [] }
+    if (url.includes('/import/draft')) return { draft: null, handoff: null, nextStep: '' }
+    return {}
+  })
+  try {
+    const props = {
+      status: { ready: true },
+      active: true,
+      refreshSignal: 0,
+      onReloadStatus: async () => undefined,
+      onStartClassification: () => undefined,
+      onPrefillBlocked: () => undefined,
+    }
+    runtime.render(workspace.ImportWorkspace, props)
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const before = fetchStub.calls.filter((call) => call.url.includes('/import/batches')).length
+    assert.ok(before >= 1, '首次进入读取批次')
+
+    runtime.render(workspace.ImportWorkspace, { ...props, refreshSignal: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const after = fetchStub.calls.filter((call) => call.url.includes('/import/batches')).length
+    assert.ok(after > before, '刷新信号重读已加载批次')
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('数据中心：顶栏刷新信号重读行情覆盖与轮次', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const status = {
+    targetTradeDate: '2026-11-27',
+    targetSource: 'tdx',
+    calendarAvailable: true,
+    adjust: 'qfq',
+    adjustLabel: '前复权',
+    scopeCount: 0,
+    scopeLabel: '全部证券',
+    stocks: [],
+    stockTotal: 0,
+    stockOffset: 0,
+    stockLimit: 200,
+    stocksHasMore: false,
+    pendingCount: 0,
+    items: [],
+    retryCount: 0,
+    retrySources: [],
+    lastRun: null,
+    history: [],
+    auto: {
+      enabled: false,
+      window: '16:30–22:30 每小时补取',
+      slot: null,
+      startupPending: false,
+      rounds: [],
+      completable: false,
+      reason: null,
+    },
+    turnover: {
+      windowDays: 0,
+      windowStart: null,
+      windowEnd: null,
+      pendingCount: 0,
+      pendingSecurityIds: [],
+      latestDate: null,
+      source: null,
+    },
+    sourceLabel: '通达信',
+    nextStep: '',
+  }
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/market/status')) return status
+    return {}
+  })
+  try {
+    const props = { active: true, refreshSignal: 0 }
+    runtime.render(workspace.MarketWorkspace, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const before = fetchStub.calls.filter((call) => call.url.includes('/market/status')).length
+    assert.ok(before >= 1, '切到数据中心时读取状态')
+
+    runtime.render(workspace.MarketWorkspace, { ...props, refreshSignal: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const after = fetchStub.calls.filter((call) => call.url.includes('/market/status')).length
+    assert.ok(after > before, '刷新信号重读行情状态')
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('问财状态：有旧快照时仍显示当前页面的加载中与零结果', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { wencaiStatus } from './src/client/wencai-workspace.tsx'",
+  ]) as unknown as {
+    wencaiStatus: (input: Record<string, unknown>) => { text: string } | null
+  }
+  const probe = (state: string, declaredTotal: number | null) => ({
+    state,
+    href: 'https://www.iwencai.com/screener/result?w=x',
+    title: '问财',
+    query: '创新高',
+    declaredTotal,
+    message: null,
+  })
+  const base = {
+    desktop: false,
+    connection: 'connected',
+    connectionMessage: null,
+    guestPhase: 'ready',
+    confirmed: true,
+    reading: false,
+    progress: null,
+    hasResult: true,
+    hasError: false,
+  }
+  const loading = module.wencaiStatus({ ...base, probe: probe('loading', null) })
+  assert.match(loading?.text ?? '', /正在加载/, '有旧快照也要说明当前页面还在加载')
+  const zero = module.wencaiStatus({ ...base, probe: probe('results', 0) })
+  assert.match(zero?.text ?? '', /没有股票代码/, '零结果不能被旧快照盖住')
+  const ready = module.wencaiStatus({ ...base, probe: probe('results', 7) })
+  assert.equal(ready, null, '普通就绪态让位给结果摘要，不重复解释')
+})
+
+test('问财：只有真的发起新导航才丢弃上次快照', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { isNewWencaiNavigation } from './src/client/wencai-workspace.tsx'",
+  ]) as unknown as {
+    isNewWencaiNavigation: (page: { windowOpen: boolean; currentUrl: string | null }, url: string) => boolean
+  }
+  const url = 'https://www.iwencai.com/screener/result?querytype=stock&w=%E4%BB%8A%E6%97%A5%E6%B6%A8%E5%81%9C'
+  assert.equal(
+    module.isNewWencaiNavigation({ windowOpen: true, currentUrl: url }, url),
+    false,
+    '复用同一结果页只是重新握手，保留快照',
+  )
+  assert.equal(
+    module.isNewWencaiNavigation({ windowOpen: false, currentUrl: url }, url),
+    true,
+    '关闭标签页后同一句话重开会导航，必须丢弃旧快照',
+  )
+  assert.equal(
+    module.isNewWencaiNavigation({ windowOpen: true, currentUrl: url }, `${url}&page=2`),
+    true,
+    '换了地址就是新查询',
+  )
+})
+
+test('导入页「刷新」重读草稿，草稿未保存的编辑不被覆盖', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { ImportDraft } from './src/client/import-draft.tsx'",
+  ]) as unknown as { ImportDraft: (props: Record<string, unknown>) => unknown }
+  let revision = 1
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/import/draft')) {
+      return {
+        draft: { body: '000001', revision, updatedAt: '2026-11-30T10:00:00.000Z', lineCount: 1 },
+        handoff: null,
+        nextStep: '',
+      }
+    }
+    return {}
+  })
+  try {
+    const props = {
+      active: true,
+      refreshToken: 0,
+      submitBlocked: false,
+      onSubmitDraft: async () => true,
+      onPrefillBlocked: () => undefined,
+    }
+    runtime.render(module.ImportDraft, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const before = fetchStub.calls.filter((call) => call.url.includes('/import/draft')).length
+    assert.ok(before >= 1, '首次进入读取草稿')
+
+    revision = 2
+    runtime.render(module.ImportDraft, { ...props, refreshToken: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const after = fetchStub.calls.filter((call) => call.url.includes('/import/draft')).length
+    assert.ok(after > before, '刷新信号重读草稿与交接')
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('数据中心：手动刷新与轮询在途时合并成一次回读', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const status = {
+    targetTradeDate: '2026-11-27',
+    targetSource: 'tdx',
+    calendarAvailable: true,
+    adjust: 'qfq',
+    adjustLabel: '前复权',
+    scopeCount: 0,
+    scopeLabel: '全部证券',
+    stocks: [],
+    stockTotal: 0,
+    stockOffset: 0,
+    stockLimit: 200,
+    stocksHasMore: false,
+    pendingCount: 0,
+    items: [],
+    retryCount: 0,
+    retrySources: [],
+    lastRun: null,
+    history: [],
+    auto: {
+      enabled: false,
+      window: '16:30–22:30 每小时补取',
+      slot: null,
+      startupPending: false,
+      rounds: [],
+      completable: false,
+      reason: null,
+    },
+    turnover: {
+      windowDays: 0,
+      windowStart: null,
+      windowEnd: null,
+      pendingCount: 0,
+      pendingSecurityIds: [],
+      latestDate: null,
+      source: null,
+    },
+    sourceLabel: '通达信',
+    nextStep: '',
+  }
+  const original = globalThis.fetch
+  const calls: string[] = []
+  const gates: Array<() => void> = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    calls.push(url)
+    if (url.includes('/market/status')) {
+      if (gates.length === 0 && calls.filter((entry) => entry.includes('/market/status')).length === 1) {
+        return await new Promise<Response>((resolve) => {
+          gates.push(() => resolve(jsonResponse(status)))
+        })
+      }
+      return jsonResponse(status)
+    }
+    return jsonResponse({})
+  }) as typeof fetch
+  try {
+    const props = { active: true, refreshSignal: 0 }
+    runtime.render(workspace.MarketWorkspace, props)
+
+    // 第一次整页回读还没落地时，手动刷新与下一次轮询都到达。
+    runtime.render(workspace.MarketWorkspace, { ...props, refreshSignal: 1 }, { runEffects: false })
+    runtime.runPendingEffects()
+    runtime.render(workspace.MarketWorkspace, { ...props, refreshSignal: 2 }, { runEffects: false })
+    runtime.runPendingEffects()
+    const statusCalls = () => calls.filter((entry) => entry.includes('/market/status')).length
+    assert.equal(statusCalls(), 1, '在途的整页回读被合并，不重复请求')
+    gates[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.ok(statusCalls() >= 1)
+  } finally {
+    globalThis.fetch = original
+    restoreGlobals()
+  }
+})
+
+test('打开诊断先回读运行状态，结论里不再显示 Core PID', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const status = {
+    ...FAILED_STATUS,
+    worker: {
+      ...FAILED_STATUS.worker,
+      phase: 'stopped',
+      code: 'core-unresponsive',
+      instanceId: 'core-1',
+      pid: 9876,
+      detail: 'Core 连续没有响应',
+    },
+  }
+  const fetchStub = stubFetch((url) => {
+    if (url.includes('/status')) return status
+    if (url.includes('/market/status')) return { lastRun: null, pendingCount: 0 }
+    if (url.includes('/pending')) return { items: [] }
+    return {}
+  })
+  try {
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const before = fetchStub.calls.filter((call) => call.url.includes('/status')).length
+    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
+    assert.ok(more !== undefined)
+    ;(more.props?.onClick as () => void)()
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const item = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '运行与诊断'
+    ))
+    assert.ok(item !== undefined)
+    ;(item.props?.onClick as () => void)()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const after = fetchStub.calls.filter((call) => call.url.includes('/status')).length
+    assert.ok(after > before, '打开诊断会主动回读运行状态')
+
+    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
+    assert.ok(conclusion !== undefined)
+    const conclusionText = elementText(conclusion)
+    assert.equal(conclusionText.includes('pid 9876'), false, 'PID 不留在结论分组')
+    const stop = elements.find((element) => (
+      element.type === 'button' && elementText(element.children).trim() === '终止无响应的 Core'
+    ))
+    assert.ok(stop !== undefined, '结论里保留终止动作，不带 PID')
+    const detail = elements.find((element) => element.type === 'details' && element.props?.className === 'ds-diagnostics-detail')
+    assert.match(elementText(detail), /pid 9876/, 'PID 放进默认折叠的技术详情')
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+

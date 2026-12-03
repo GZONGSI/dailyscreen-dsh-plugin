@@ -729,11 +729,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       for (let offset = 0; offset < current.total; offset += PAGE_SIZE) {
         const page = await api.fetchQueue(PAGE_SIZE, offset)
         if (page.navigationRevision !== current.navigationRevision || page.selectionToken !== current.selectionToken) {
-          throw new Error('候选范围已变化，请刷新后重新全选。')
+          throw new Error('候选范围已变化，请重新读取后重新全选。')
         }
         for (const row of page.items) rows.set(row.candidateId, row)
       }
-      if (rows.size !== current.total) throw new Error('候选范围已变化，请刷新后重新全选。')
+      if (rows.size !== current.total) throw new Error('候选范围已变化，请重新读取后重新全选。')
       setSelection(rows)
       setSelectionToken(current.selectionToken)
       setAnchor(null)
@@ -1060,12 +1060,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 </button>
               ) : null}
             </form>
-            <button type="button" style={button(false)} disabled={loading || busy}
-              onClick={() => {
-                // 刷新队列事实；临时详情也按同一动作只读刷新，不移动游标。
-                void load()
-                void refreshPreview()
-              }}>刷新</button>
             <button type="button" style={button(false)} disabled={actionBlocked || loading} onClick={() => setCleanupConfirm(true)}>清理待归类池</button>
           </div>
 

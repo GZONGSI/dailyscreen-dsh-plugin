@@ -27,8 +27,9 @@ import {
   type WencaiReadResult,
 } from '../contracts/wencai.ts'
 import * as api from './api.ts'
-import { messageOf } from './error.ts'
 import { rejected } from './commands.ts'
+import { messageOf } from './error.ts'
+import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, color, errorText, mono, note, row } from './theme.ts'
 import { WebWencaiCarrier } from './wencai-assistant.ts'
 import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
@@ -43,6 +44,8 @@ import {
 export interface WencaiWorkspaceProps {
   /** 工作区是否可见；Web 切走时释放连接与监听，Desktop 默认保留 guest。 */
   active: boolean
+  /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重跑一次页面探测（不重新导航）。 */
+  refreshSignal?: number
   /** 宿主公开的文件保存服务读取器；点保存时再取，服务晚于插件装载也能用上。 */
   getFileActions?: () => FileActions | undefined
   /** 交接登记成功后切到导入页，让用户在草稿里选择追加/替换。 */
@@ -67,7 +70,7 @@ interface StatusLine {
 }
 
 /** 把状态、进度和结果收拢成面板上的一行提示；同一事件只解释一次。 */
-function wencaiStatus(input: {
+export function wencaiStatus(input: {
   desktop: boolean
   connection: WencaiConnectionState
   connectionMessage: string | null
@@ -119,10 +122,13 @@ function wencaiStatus(input: {
       tone: 'muted',
     }
   }
-  if (input.hasResult) return null
+  // 加载中与零结果属于当前页面的事实：即使还留着上次读取快照，也要照常说明，
+  // 否则用户会以为旧结果就是这次查询的结果。普通就绪态才让位给结果摘要。
   if (probe.declaredTotal === 0) {
     return { text: '页面没有股票代码，换一个问句再试。', tone: 'warn' }
   }
+  if (probe.state === 'loading') return { text: '问财页面正在加载…', tone: 'muted' }
+  if (input.hasResult) return null
   if (probe.state === 'results') {
     return {
       text: probe.declaredTotal === null
@@ -131,7 +137,6 @@ function wencaiStatus(input: {
       tone: 'muted',
     }
   }
-  if (probe.state === 'loading') return { text: '问财页面正在加载…', tone: 'muted' }
   return {
     text: input.desktop ? '请先在下方问财页面完成条件选股。' : '请先在问财页面完成条件选股。',
     tone: 'muted',
@@ -171,6 +176,21 @@ function isWencaiResultPath(parsed: URL): boolean {
   return parsed.pathname.includes('/screener/result')
 }
 
+/**
+ * 打开问财时是否真的发起了新导航：窗口已关闭或目标地址变了才算。
+ *
+ * 只是复用仍打开的同一结果页属于重新握手，不丢弃上次快照；关闭标签页后用
+ * 同一句话重开仍会导航到新页面，必须丢弃旧快照。
+ * @param page - 当前承载窗口是否存活、最近一次打开的地址。
+ * @param url - 这次要打开的结果页地址。
+ */
+export function isNewWencaiNavigation(
+  page: { windowOpen: boolean; currentUrl: string | null },
+  url: string,
+): boolean {
+  return !page.windowOpen || page.currentUrl !== url
+}
+
 /** 问财工作区。 */
 export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement {
   const desktop = React.useMemo(() => desktopBrowser(), [])
@@ -190,6 +210,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const [connection, setConnection] = React.useState<WencaiConnectionState>('idle')
   const connecting = connection === 'waiting' || connection === 'opening' || connection === 'approval'
   const [connectionMessage, setConnectionMessage] = React.useState<string | null>(null)
+  /** 顶栏回读但页面尚未连接时的一句提示；连接成功后自动不再显示。 */
+  const [refreshNotice, setRefreshNotice] = React.useState<string | null>(null)
   const [pageConfirmed, setPageConfirmed] = React.useState(false)
   const [probe, setProbe] = React.useState<WencaiPageProbe | null>(null)
   const [guestState, setGuestState] = React.useState<DesktopWencaiGuestState>({ phase: 'idle', message: null, url: null, title: null })
@@ -447,14 +469,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     setBusy(true)
     setError(null)
     probeAttempts.current = 0
-    const trimmed = queryRef.current.trim()
-    if (result !== null && (result.query === null || result.query !== (trimmed === '' ? null : trimmed))) {
-      clearResult()
-    }
     const url = buildWencaiReadUrl(queryRef.current)
+    // 明确发起新查询时旧快照不再代表新导航后的页面；按是否真的换了页面判断，
+    // 而不是只比较问句文字（关闭标签页后用同一句话重开也会发起新导航）。
+    const carrier = webRef.current
+    const navigating = carrier === null || isNewWencaiNavigation(carrier, url)
+    if (navigating && result !== null) clearResult()
     lastUrlRef.current = url
     try {
-      const carrier = webRef.current
       if (carrier === null) throw new Error('当前浏览器环境不支持打开问财窗口。')
       await carrier.open(queryRef.current)
     } catch (cause) {
@@ -656,6 +678,16 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   }
 
   const connected = connection === 'connected' || connection === 'done'
+
+  // 顶栏「刷新」：只重跑已有页面探测，不自动开标签页、不重建 guest、不读取结果。
+  useRefreshSignal(props.refreshSignal, props.active, () => {
+    if (!connected) {
+      setRefreshNotice('还没有连接问财页面：先点「连接」再回读当前页面。')
+      return
+    }
+    setRefreshNotice(null)
+    void recheck()
+  })
   const resultsReady = probe?.state === 'results'
   const zeroResults = probe?.declaredTotal === 0
   const confirmed = desktop === null || pageConfirmed
@@ -798,6 +830,10 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           {statusLine ?? <span style={{ flex: 1 }} />}
           <div className="ds-wencai-actions">{readControls}</div>
         </div>
+      )}
+
+      {refreshNotice === null || connected ? null : (
+        <p className="ds-wencai-status" data-tone="warn" role="status">{refreshNotice}</p>
       )}
 
       {result === null ? null : complete ? (

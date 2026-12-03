@@ -26,6 +26,7 @@ import * as api from './api.ts'
 import { messageOf } from './error.ts'
 import { ImportDraft } from './import-draft.tsx'
 import { effectLabel, kindLabel, outcomeLabel, statusStyle } from './labels.ts'
+import { useRefreshSignal } from './refresh-signal.ts'
 import {
   badge,
   button,
@@ -43,6 +44,7 @@ import {
   stack,
   table,
   td,
+  textButton,
   th,
 } from './theme.ts'
 
@@ -95,6 +97,8 @@ type SourceMode = 'file' | 'text' | 'link'
 export interface ImportWorkspaceProps {
   status: StatusPayload | null
   active: boolean
+  /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重读已加载的批次与明细。 */
+  refreshSignal?: number
   onReloadStatus: () => Promise<void>
   onStartClassification: () => void
   onPrefillBlocked: (blocked: boolean) => void
@@ -251,6 +255,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }, [selectedId])
 
   const refresh = React.useCallback(() => setReloadToken((value) => value + 1), [])
+
+  // 顶栏「刷新」只回读当前页：保留已选批次、翻页位置、来源草稿与正在编辑的内容。
+  useRefreshSignal(props.refreshSignal, props.active, refresh)
 
   const stageSource = React.useCallback(
     async (name: string, kind: SourceKind, body: Blob): Promise<string | null> => {
@@ -735,7 +742,15 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 重试会先查这份回执，查不到再按当时的来源续跑；要换来源，点「改用新来源重新提交」。
               </span>
             )}
-            {error === null ? null : <p style={errorText}>{error}</p>}
+            {error === null ? null : (
+              <p style={errorText}>
+                {error}{' '}
+                <button type="button" style={textButton} disabled={busy || !ready}
+                  onClick={() => { setError(null); refresh() }}>
+                  重新读取
+                </button>
+              </p>
+            )}
           </section>
 
           {unfinished.length === 0 ? null : (
@@ -841,6 +856,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           </section>
           <ImportDraft
             active={props.active}
+            refreshToken={reloadToken}
             submitBlocked={busy || locked || uploading !== null || !ready}
             onSubmitDraft={submitDraft}
               onPrefillBlocked={props.onPrefillBlocked}
@@ -917,9 +933,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 ))}
               </dl>
               <div style={row}>
-                <button type="button" style={button(false)} disabled={busy} onClick={refresh}>
-                  刷新结果
-                </button>
                 {selected.retryable ? (
                   <button
                     type="button"

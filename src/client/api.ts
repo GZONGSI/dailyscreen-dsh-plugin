@@ -190,7 +190,7 @@ export function recoverNotice(
     return `已按实例 ${before.instanceId} 终止 pid ${before.pid}；点「重新准备并重试」启动新实例。`
   }
   const code = worker.code === undefined ? '' : ` / ${worker.code}`
-  return `维护操作未终止进程（当前 ${worker.phase}${code}）；请刷新状态。`
+  return `维护操作未终止进程（当前 ${worker.phase}${code}）；请重新读取状态。`
 }
 
 /**
@@ -1071,7 +1071,7 @@ export async function chooseCollaborationConflict(
     '/collaboration/conflict',
   )
   if (typeof body?.conflict?.conflictId !== 'string' || typeof body?.conflict?.state !== 'string') {
-    throw new ApiFailure(0, 'invalid-result', '冲突裁决结果的结构不完整，请刷新协作状态核对')
+    throw new ApiFailure(0, 'invalid-result', '冲突裁决结果的结构不完整，请重新读取协作状态核对')
   }
   const receipt = readReceiptEnvelope(body.receipt)
   const sessions = readConflictSessions(body.sessions, body.session)
@@ -1137,7 +1137,7 @@ export async function commitCollaborationConflict(conflictId: string): Promise<C
   const sessions = readConflictSessions(body.sessions, body.session)
   const session = readConflictSession(body.session) ?? sessions[0] ?? null
   if (typeof body?.conflict?.conflictId !== 'string' || session === null) {
-    throw new ApiFailure(0, 'invalid-result', '人工提交结果的结构不完整，请刷新协作状态核对')
+    throw new ApiFailure(0, 'invalid-result', '人工提交结果的结构不完整，请重新读取协作状态核对')
   }
   const receipt = readReceiptEnvelope(body.receipt)
   return {

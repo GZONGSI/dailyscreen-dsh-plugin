@@ -290,7 +290,7 @@ export async function verifyOutcome(options) {
     await ui.screenshot('00-outcome-boot')
     const mainOpened = await ui.openMainWorkbench()
     check(mainOpened === 'open', `${label}：独立主区工作台可打开（${mainOpened}）`)
-    const started = await ui.clickByAria('新建分析会话')
+    const started = await ui.clickTopbarMenuItem('新建分析会话')
     check(started === 'clicked', `${label}：「新建分析会话」可点击（${started}）`)
     const sessionId = await poll(async () => {
       const surface = await ui.evaluate(`(() => {

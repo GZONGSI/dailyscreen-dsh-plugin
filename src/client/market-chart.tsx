@@ -369,7 +369,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
               ? '更新失败；已保留最后可用行情，可在数据中心查看失败原因并重试。'
               : status === 'cancelled'
                 ? '更新已取消；已保存的行情保留。'
-                : '更新仍在后台进行；可稍后刷新或在数据中心查看进度。',
+                : '更新仍在后台进行；可稍后点顶栏「刷新」回读，或在数据中心查看进度。',
       )
     } catch (cause) {
       if (rejected(cause)) {

@@ -894,7 +894,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               </button>
             )}
             <button type="button" style={button(false)} disabled={loading} onClick={() => void load()}>
-              {loading ? '正在读取…' : '刷新统计'}
+              {loading ? '正在读取…' : '重新读取统计'}
             </button>
           </div>
           <div style={{ ...row, alignItems: 'flex-end' }}>

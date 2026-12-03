@@ -126,6 +126,20 @@ test('Web 承载：打开问财窗口并接受页面助手报到', async () => {
   assert.equal(browser.targets[0]!.closed, false, '释放连接不关闭用户正在看的问财标签页')
 })
 
+test('Web 承载：记录最近导航地址，关闭窗口后不再视为打开', async () => {
+  const browser = new FakeBrowser()
+  const { carrier } = carrierFor(browser)
+  const url = 'https://www.iwencai.com/screener/result?querytype=stock&w=%E4%BB%8A%E6%97%A5%E6%B6%A8%E5%81%9C'
+  await carrier.open('今日涨停')
+  assert.equal(carrier.currentUrl, url)
+  await carrier.open('今日涨停')
+  assert.equal(browser.targets.length, 1, '同一地址只复用已打开的窗口')
+  assert.equal(carrier.currentUrl, url)
+  browser.targets[0]!.closed = true
+  assert.equal(carrier.windowOpen, false)
+  assert.equal(carrier.currentUrl, url, '窗口关闭后地址仍保留，供重新打开时比较是否发生了新导航')
+})
+
 test('Web 承载：读取进度与结果按 requestId 关联', async () => {
   const browser = new FakeBrowser()
   const { carrier } = carrierFor(browser)

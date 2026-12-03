@@ -145,7 +145,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
     try {
       if (record.status === 'committed') {
         const found = await api.fetchReceipt(record.requestId)
-        if (found === null) throw new Error('暂未读到原回执，请刷新后再核对')
+        if (found === null) throw new Error('暂未读到原回执，请重新读取后再核对')
         setReceipt(found)
         return
       }
@@ -190,7 +190,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
         <button type="button" style={styles.button} onClick={() => setOpen((value) => !value)}>
           {open ? '收起' : '查看与核对'}
         </button>
-        <button type="button" style={styles.button} onClick={() => void refresh()}>刷新</button>
+        <button type="button" style={styles.button} onClick={() => void refresh()}>重新读取</button>
       </div>
       {open ? (
         <section style={styles.panel} aria-label="待核对操作">

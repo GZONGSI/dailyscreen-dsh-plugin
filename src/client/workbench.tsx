@@ -38,9 +38,19 @@ import {
   saveSurfacePreference,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
-import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack } from './theme.ts'
+import { badge, button, cardHeader, cardTitle, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
+import { beijingStamp } from './time.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
+import {
+  TABS,
+  pageTitle,
+  topbarLabels,
+  topbarOrder,
+  languageOf,
+  type Tab,
+  type WorkbenchLanguage,
+} from './workbench-chrome.ts'
 import css from './workbench.css'
 import liteLogo from './lite-logo.svg'
 
@@ -74,17 +84,6 @@ export interface WorkbenchProps {
   turnSignal?: number
   /** 主区可用的宿主文件保存服务（问财 TXT 输出）。 */
   getFileActions?: () => FileActions | undefined
-}
-
-const TABS = ['wencai', 'import', 'queue', 'observation', 'monitoring', 'data'] as const
-type Tab = typeof TABS[number]
-const tabLabels: Record<Tab, string> = {
-  wencai: '问财',
-  import: '导入',
-  queue: '候选归类',
-  observation: '观察组',
-  monitoring: '监控',
-  data: '数据中心',
 }
 
 /** 右栏紧凑布局的容器宽度断点：更窄的右栏用更紧的间距。 */
@@ -153,12 +152,52 @@ function disabledCapabilityLabel(name: string): string {
   return DISABLED_CAPABILITY_LABELS[name] ?? name
 }
 
+/** 宿主 `locale` 服务里工作台用到的只读切片。 */
+interface LocaleServiceLike {
+  getLocale?(): unknown
+  subscribe?(listener: () => void): () => void
+}
+
+function readLocaleService(host: WorkbenchHostContext): LocaleServiceLike | null {
+  try {
+    const service = host.get?.('locale')
+    if (typeof service !== 'object' || service === null) return null
+    return service as LocaleServiceLike
+  } catch {
+    // 服务尚未装载时按缺失处理：沿用现有中文界面。
+    return null
+  }
+}
+
+/**
+ * 读取宿主当前界面语言并跟随切换。
+ *
+ * 只读公开的 `locale` 服务，不注册插件词典；页签文案由 workbench-chrome 提供。
+ * 宿主没有该服务时保持中文，不阻断工作台。
+ * @param host - 宿主 client 服务查找面。
+ * @returns 顶栏文案语言。
+ */
+function useWorkbenchLanguage(host: WorkbenchHostContext): WorkbenchLanguage {
+  const current = (): WorkbenchLanguage => languageOf(readLocaleService(host)?.getLocale?.())
+  const [language, setLanguage] = React.useState<WorkbenchLanguage>(current)
+  React.useEffect(() => {
+    const service = readLocaleService(host)
+    setLanguage(languageOf(service?.getLocale?.()))
+    if (service?.subscribe === undefined) return undefined
+    return service.subscribe(() => setLanguage(languageOf(service.getLocale?.())))
+  }, [host])
+  return language
+}
+
+
 /**
  * 共用工作台壳。
  * @param props - 挂载面、会话身份、输入动作、宿主服务与刷新信号。
  */
 export function Workbench(props: WorkbenchProps): React.ReactElement {
   const { surface, host } = props
+  const language = useWorkbenchLanguage(host)
+  const labels = topbarLabels(language)
   // 页签与页面内视图偏好都按挂载面显式读写；不再依赖焦点或渲染先后推断。
   const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined
   const inputActions = surface === 'session' ? props.inputActions ?? null : null
@@ -168,7 +207,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }, [])
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
+  /** 运行状态回读在途：诊断「结论」先显示正在检查，不拿旧结论冒充当前状态。 */
+  const [statusRefreshing, setStatusRefreshing] = React.useState(false)
+  const statusReads = React.useRef(0)
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
+  /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
+  const [refreshSignal, setRefreshSignal] = React.useState(0)
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
@@ -192,8 +236,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [recoverNotice, setRecoverNotice] = React.useState<string | null>(null)
   /** 版本切换或目录配置确认的最近一句话结果。 */
   const [maintenanceNotice, setMaintenanceNotice] = React.useState<string | null>(null)
+  /** 技术详情里最近一次复制的字段；用于就地反馈，不影响业务状态。 */
+  const [copiedField, setCopiedField] = React.useState<string | null>(null)
+  const [copyError, setCopyError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
+  /** 窄栏搜索浮层：宽屏没有浮层，输入框常驻工具行。 */
+  const [searchPaneOpen, setSearchPaneOpen] = React.useState(false)
+  /** 顶栏「⋯」次级入口菜单（运行与诊断、宿主可用时的新建分析会话）。 */
+  const [menuOpen, setMenuOpen] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
@@ -228,7 +279,18 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
+  const diagnosticsConclusion = React.useRef<HTMLElement>(null)
+  const nav = React.useRef<HTMLElement>(null)
   const searchInput = React.useRef<HTMLInputElement>(null)
+  const searchTrigger = React.useRef<HTMLButtonElement>(null)
+  const moreMenu = React.useRef<HTMLDivElement>(null)
+  const moreTrigger = React.useRef<HTMLButtonElement>(null)
+  const moreFirstItem = React.useRef<HTMLButtonElement>(null)
+  const statusStrip = React.useRef<HTMLButtonElement>(null)
+  /** 诊断关闭后要交还焦点的触发控件（异常状态条或「⋯」）。 */
+  const diagnosticsReturnFocus = React.useRef<HTMLElement | null>(null)
+  /** 从诊断转到协作面板时，不把焦点抢回旧触发按钮。 */
+  const suppressDiagnosticsFocus = React.useRef(false)
   const turnSeen = React.useRef(props.turnSignal ?? 0)
 
   /**
@@ -280,11 +342,57 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     else if (current === 'observation') bumpObservationFacts()
   }
 
-  const closeSearch = (restoreFocus = false): void => {
-    if (pendingOpen !== null || searching) return
+  const closeSearch = (restoreFocus = false): boolean => {
+    if (pendingOpen !== null || searching) return false
     setSearch(null)
     setSearchError(null)
     if (restoreFocus) searchInput.current?.focus()
+    return true
+  }
+
+  /** 关闭窄栏搜索浮层；结果与请求仍在途时保持打开，避免把可见结果藏起来。 */
+  const closeSearchPane = (restoreFocus = false): void => {
+    if (!closeSearch(false)) return
+    setSearchPaneOpen(false)
+    if (restoreFocus) searchTrigger.current?.focus()
+  }
+
+  const openSearchPane = (): void => {
+    setMenuOpen(false)
+    setSearchPaneOpen(true)
+  }
+
+  /** 菜单收起后把焦点交还触发按钮（键盘打开、Esc 关闭的可预期落点）。 */
+  const closeMoreMenu = (restoreFocus = false): void => {
+    setMenuOpen(false)
+    if (restoreFocus) moreTrigger.current?.focus()
+  }
+
+  /** 打开诊断对话框；先回读一次运行状态，从异常状态条进入时直接定位到「结论」。 */
+  const openDiagnostics = (focusConclusion = false, from: 'menu' | 'status' = 'menu'): void => {
+    diagnosticsReturnFocus.current = from === 'status' ? statusStrip.current : moreTrigger.current
+    closeMoreMenu()
+    // 工作台打开后 Core 仍可能再失败：诊断不能只展示进入工作台时的旧结论。
+    void refreshStatus()
+    const dialog = diagnostics.current
+    if (dialog === null) return
+    if (!dialog.open) dialog.showModal()
+    if (focusConclusion) {
+      const conclusion = diagnosticsConclusion.current
+      conclusion?.scrollIntoView?.({ block: 'start' })
+      conclusion?.focus?.({ preventScroll: true })
+    }
+  }
+
+  /** 对话框关闭（含 `Esc`）后把焦点交还打开它的控件；协作面板接管时不抢焦点。 */
+  const onDiagnosticsClose = (): void => {
+    if (suppressDiagnosticsFocus.current) {
+      suppressDiagnosticsFocus.current = false
+      return
+    }
+    const target = diagnosticsReturnFocus.current ?? moreTrigger.current
+    diagnosticsReturnFocus.current = null
+    target?.focus?.()
   }
 
   React.useEffect(() => {
@@ -512,6 +620,37 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     return () => observer.disconnect()
   }, [])
 
+  // 窄栏搜索浮层展开后自动聚焦；`Esc` 关闭并交还触发按钮焦点。
+  React.useEffect(() => {
+    if (searchPaneOpen) searchInput.current?.focus()
+  }, [searchPaneOpen])
+
+  // 页签切换后把当前页签滚入可视区：窄栏页签带可独立横向滚动。
+  React.useEffect(() => {
+    const strip = nav.current
+    if (strip === null) return
+    const active = strip.querySelector<HTMLButtonElement>('button[aria-current="page"]')
+    if (active === null) return
+    const start = active.offsetLeft
+    const end = start + active.offsetWidth
+    if (start < strip.scrollLeft) strip.scrollTo({ left: Math.max(0, start - 8) })
+    else if (end > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollTo({ left: end - strip.clientWidth + 8 })
+    }
+  }, [tab, language])
+
+  // 菜单展开时聚焦第一项；点击菜单外收起。关闭后的焦点落点由调用方决定。
+  React.useEffect(() => {
+    if (!menuOpen) return undefined
+    moreFirstItem.current?.focus()
+    const onPointerDown = (event: PointerEvent): void => {
+      const root = moreMenu.current
+      if (root !== null && event.target instanceof Node && !root.contains(event.target)) setMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [menuOpen])
+
   React.useEffect(() => {
     const syncFullscreen = (): void => {
       setFullscreen(workbench.current !== null && document.fullscreenElement === workbench.current)
@@ -531,6 +670,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   const refreshStatus = React.useCallback(async () => {
+    statusReads.current += 1
+    setStatusRefreshing(true)
     try {
       const next = await api.fetchStatus()
       if (alive.current) {
@@ -539,6 +680,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       }
     } catch (cause) {
       if (alive.current) setStatusError(messageOf(cause))
+    } finally {
+      statusReads.current -= 1
+      if (alive.current && statusReads.current === 0) setStatusRefreshing(false)
     }
   }, [])
 
@@ -546,11 +690,16 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     void refreshStatus()
   }, [refreshStatus])
 
-  /** 显式「刷新工作台事实」：用户主动要求，全部区域各回读一次。 */
+  /**
+   * 显式「回读当前页事实」：候选、观察、监控沿用原事实信号；导入、数据中心与问财
+   * 按 `refreshSignal` 重读各自已加载的事实。所有区域只在可见时读，不移动浏览位置。
+   * 运行状态与协作诊断属于按需入口，不随这次页面回读自动请求。
+   */
   const refreshFacts = (): void => {
     bumpCandidateFacts()
     bumpObservationFacts()
     bumpMonitoringFacts()
+    setRefreshSignal((value) => value + 1)
   }
 
   const onStartAnalysis = async (): Promise<void> => {
@@ -625,7 +774,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       setMaintenanceNotice(
         maintenance?.phase === 'resumed'
           ? `已切换到运行版本 ${next.runtime.currentVersion ?? targetVersion}；原回执与既有业务事实保留。`
-          : `切换已完成，但维护阶段是 ${maintenance?.phase ?? '未知'}；请刷新状态核对。`,
+          : `切换已完成，但维护阶段是 ${maintenance?.phase ?? '未知'}；请重新读取状态核对。`,
       )
     } catch (cause) {
       if (alive.current) setMaintenanceNotice(`切换未完成：${messageOf(cause)}`)
@@ -782,16 +931,242 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const maintenanceCandidates = (runtime?.versions ?? []).filter((entry) => entry.ready && !entry.selected)
   const versionSwitchOff = (status?.worker.disabledCapabilities ?? []).includes('version-switch')
   const sharedConfig = runtime?.shared ?? null
-  const needsAttention = (status !== null && !ready) || statusError !== null || startupError !== undefined || runtime?.problem != null
+  const needsAttention = (status !== null && (!ready || status.worker.phase === 'failed'))
+    || statusError !== null
+    || startupError !== undefined
+    || runtime?.problem != null
   const contextIssueCount = surface === 'session' && sessionId !== undefined
     ? contextIssues.filter((issue) => issue.sessionId === sessionId).length
     : 0
   const showFullscreen = surface === 'main' && typeof document !== 'undefined' && document.fullscreenEnabled
+  /** 当前运行版本对应的 schema；维护记录里也有，但这里按实际采用的版本显示。 */
+  const currentSchema = runtime === null || runtime.currentVersion === null
+    ? null
+    : runtime.versions.find((entry) => entry.version === runtime.currentVersion)?.schemaVersion ?? null
+  /** 结论组里优先展示的失败原因：读取失败、启动失败、版本问题或 Core 退出原因。 */
+  const attentionReason = statusError
+    ?? startupError
+    ?? runtime?.problem?.message
+    ?? (status?.worker.phase === 'failed' ? status.worker.detail ?? status.worker.lastExit?.reason : undefined)
+  const attentionStep = nextStep
+    ?? runtime?.maintenance?.failure?.message
+    ?? (status?.worker.code === 'core-unresponsive' ? 'Core 连续无响应：可终止无响应实例后重新准备。' : undefined)
+  /** 结论组不能只看 Python 预检：Core 阶段失败、状态读取失败或运行版本问题时同样未完成。 */
+  const corePhase = status?.worker.phase
+  const operational = status !== null
+    && ready
+    && corePhase !== 'failed'
+    && statusError === null
+    && runtime?.problem == null
+  const conclusionBadge = statusRefreshing || (status === null && statusError === null)
+    ? '正在检查'
+    : operational
+      ? corePhase === 'ready' ? '运行准备就绪' : `Core ${workerPhaseLabel(corePhase ?? 'stopped')}`
+      : '运行准备未完成'
+  const conclusionText = statusRefreshing
+    ? '正在重新读取运行状态…'
+    : status === null && statusError === null
+      ? '正在检查运行准备…'
+      : operational
+        ? corePhase === 'ready'
+          ? 'Core 已连接，可以正常读取与写入业务事实。'
+          : corePhase === 'stopped'
+            ? '运行准备就绪；首次使用业务时会启动 Core。'
+            : '正在连接 Core；期间读写的实际结果以下方阶段与业务页面为准。'
+        : attentionReason ?? '运行还没有就绪；可先重试准备，细节在「技术详情」里。'
   const attachment = {
     sessionId: surface === 'session' ? sessionId ?? null : null,
     inputActions: surface === 'session' ? inputActions : null,
     host,
   }
+
+  /**
+   * 复制技术详情里的完整原值：窄栏界面可能省略路径显示，但复制拿到的是全量。
+   * @param field - 字段名，用于就地反馈。
+   * @param value - 完整原值。
+   */
+  const copyDiagnostic = async (field: string, value: string): Promise<void> => {
+    setCopyError(null)
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedField(field)
+      window.setTimeout(() => setCopiedField((current) => (current === field ? null : current)), 1500)
+    } catch {
+      setCopiedField(null)
+      setCopyError(`复制「${field}」失败：请手动选择原值复制。`)
+    }
+  }
+
+  /**
+   * 技术详情的一行：标签、等宽原值、需要时给复制按钮。原值始终完整渲染，
+   * 窄栏只省略视觉显示（见 CSS），复制和读屏拿到的是同一份全部内容。
+   */
+  const diagnosticRow = (label: string, value: React.ReactNode, copy?: string, path = false) => (
+    <React.Fragment key={label}>
+      <span className="ds-diag-label" style={note}>{label}</span>
+      <span className={path ? 'ds-diag-value ds-diag-path' : 'ds-diag-value'} style={mono}>{value}</span>
+      {copy === undefined || copy === '' ? <span /> : (
+        <button type="button" className="ds-diag-copy" style={textButton}
+          aria-label={`复制${label}`} title={`复制${label}的完整原值`}
+          onClick={() => void copyDiagnostic(label, copy)}>
+          {copiedField === label ? '已复制' : '复制'}
+        </button>
+      )}
+    </React.Fragment>
+  )
+
+  /** 只有真实值存在时才提供复制；缺值仍显示占位，不把占位复制出去。 */
+  const pathRow = (label: string, value: string | null | undefined, fallback = '（待解析）') => (
+    diagnosticRow(label, value ?? fallback, value ?? undefined, true)
+  )
+
+  const searchForm = (
+    <form className="ds-search" onSubmit={(event) => void runSearch(event)}>
+      <input
+        ref={searchInput}
+        type="search"
+        aria-label="查找已导入股票"
+        placeholder="搜索已导入股票"
+        value={query}
+        maxLength={MAX_SEARCH_CHARS}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <button type="submit" disabled={searching} aria-label="查找证券" title="查找证券">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
+        </svg>
+      </button>
+    </form>
+  )
+
+  // 查找结果：宽屏悬在顶栏下方，窄栏放进搜索浮层，宽度都不超过工作台。
+  const lookupPanel = search === null && searchError === null && pendingOpen === null ? null : (
+    <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
+      <div style={cardHeader}>
+        <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
+        {search === null ? null : <span style={note}>{search.total} 只</span>}
+        <span style={{ flex: 1 }} />
+        <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
+          onClick={() => closeSearch(true)}>关闭查找</button>
+      </div>
+      {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
+      {pendingOpen === null ? null : (
+        <button type="button" style={button(false)} disabled={searching}
+          onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
+          用原请求重试打开
+        </button>
+      )}
+      {search === null ? null : search.items.length === 0 ? (
+        <span style={note}>没有找到已导入的证券，换一个名称或代码再试。</span>
+      ) : (
+        <ul style={list}>
+          {search.items.map((item) => (
+            <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 6 }}>
+              <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
+              <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
+              <span style={{ flex: 1 }} />
+              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
+                onClick={() => void openSearchResult(item, 'queue')}>打开候选</button>
+              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
+                onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+
+  // 窄栏视觉顺序是「品牌 + 工具」在上、「页签」在下；DOM 顺序跟随可见顺序，
+  // 键盘 Tab 才不会先走第二行页签、再跳回第一行工具。
+  const brandSegment = (
+    <div className="ds-brand">
+      <img className="ds-brand-icon" src={liteLogo} width={32} height={32} alt="" />
+      <span className="ds-brand-name">DailyScreen Lite</span>
+    </div>
+  )
+  const navSegment = (
+    <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区">
+      {TABS.map((view) => (
+        <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
+          onClick={() => {
+            setSearchPaneOpen(false)
+            closeSearch()
+            setTab(view)
+          }}>
+          {labels[view]}
+        </button>
+      ))}
+    </nav>
+  )
+  const toolsSegment = (
+    <div className="ds-tools">
+      {needsAttention ? (
+        <button type="button" ref={statusStrip} className="ds-status-strip"
+          onClick={() => openDiagnostics(true, 'status')}
+          title={statusError ?? startupError ?? runtime?.problem?.message ?? '运行与诊断'}>
+          运行未就绪 · 查看
+        </button>
+      ) : null}
+      {compact ? (
+        <>
+          <button type="button" ref={searchTrigger} className="ds-search-trigger"
+            aria-label="查找已导入股票" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
+            title="查找已导入股票"
+            onClick={() => (searchPaneOpen ? closeSearchPane(true) : openSearchPane())}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
+            </svg>
+          </button>
+          {searchPaneOpen ? (
+            <div className="ds-search-pane" role="dialog" aria-label="查找已导入股票">
+              {searchForm}
+              {lookupPanel}
+            </div>
+          ) : null}
+        </>
+      ) : searchForm}
+      <button type="button" className="ds-refresh" aria-label="刷新（回读当前页事实）"
+        title="重新读取当前页事实（不改变浏览位置、筛选与正在编辑的内容）"
+        onClick={refreshFacts}>
+        刷新
+      </button>
+      {showFullscreen ? (
+        <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
+          title={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <path d={fullscreen ? 'M4 13h7v7m0-7-7 7m16-9h-7V4m0 7 7-7' : 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7'} />
+          </svg>
+        </button>
+      ) : null}
+      <div className="ds-more" ref={moreMenu}>
+        <button type="button" ref={moreTrigger} className="ds-more-trigger" aria-haspopup="menu"
+          aria-expanded={menuOpen} aria-label="更多入口"
+          title={surface === 'main' && props.onStartAnalysis !== undefined
+            ? '运行与诊断、新建分析会话'
+            : '运行与诊断'}
+          onClick={() => (menuOpen ? closeMoreMenu() : setMenuOpen(true))}>
+          ⋯
+        </button>
+        {menuOpen ? (
+          <div className="ds-more-menu" role="menu" aria-label="更多入口">
+            <button type="button" role="menuitem" ref={moreFirstItem}
+              onClick={() => openDiagnostics(false)}>
+              运行与诊断
+            </button>
+            {surface === 'main' && props.onStartAnalysis !== undefined ? (
+              <button type="button" role="menuitem" disabled={analysisBusy}
+                onClick={() => {
+                  closeMoreMenu()
+                  void onStartAnalysis()
+                }}>
+                {analysisBusy ? '正在新建…' : '新建分析会话'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
 
   return (
     <ReferenceProvider value={attachment}>
@@ -802,60 +1177,22 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         ref={workbench}
       >
         <header className="ds-topbar" onKeyDown={(event) => {
-          if (event.key === 'Escape' && (search !== null || searchError !== null)) closeSearch(true)
+          if (event.key !== 'Escape') return
+          if (searchPaneOpen) {
+            closeSearchPane(true)
+            return
+          }
+          if (menuOpen) {
+            closeMoreMenu(true)
+            return
+          }
+          if (search !== null || searchError !== null || pendingOpen !== null) closeSearch(true)
         }}>
-          <div className="ds-brand">
-            <img className="ds-brand-icon" src={liteLogo} width={32} height={32} alt="" />
-            DailyScreen Lite
-          </div>
-          <nav className="ds-nav" aria-label="DailyScreen 工作区">
-            {TABS.map((view) => (
-              <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
-                onClick={() => { closeSearch(); setTab(view) }}>
-                {tabLabels[view]}
-              </button>
-            ))}
-          </nav>
-          <div className="ds-tools">
-            <form className="ds-search" onSubmit={(event) => void runSearch(event)}>
-              <input
-                ref={searchInput}
-                type="search"
-                aria-label="查找已导入股票"
-                placeholder="搜索已导入股票"
-                value={query}
-                maxLength={MAX_SEARCH_CHARS}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              <button type="submit" disabled={searching} aria-label="查找证券" title="查找证券">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                  <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
-                </svg>
-              </button>
-            </form>
-            <button type="button" aria-label="刷新工作台事实" title="重新读取候选、观察、监控与协作事实（不改变浏览位置）"
-              onClick={refreshFacts}>
-              刷新
-            </button>
-            {showFullscreen ? (
-              <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
-                title={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                  <path d={fullscreen ? 'M4 13h7v7m0-7-7 7m16-9h-7V4m0 7 7-7' : 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7'} />
-                </svg>
-              </button>
-            ) : null}
-            {surface === 'main' && props.onStartAnalysis !== undefined ? (
-              <button type="button" className="ds-analysis-trigger" aria-label="新建分析会话" title="新建 DSH 分析会话并在右栏打开 DailyScreen 工作台"
-                disabled={analysisBusy} onClick={() => void onStartAnalysis()}>
-                {analysisBusy ? '正在新建…' : '新建分析会话'}
-              </button>
-            ) : null}
-            <button type="button" aria-haspopup="dialog" className={needsAttention ? 'ds-diagnostics-trigger ds-status-issue' : 'ds-diagnostics-trigger'}
-              onClick={() => diagnostics.current?.showModal()}>
-              {needsAttention ? '查看运行状态' : '运行与诊断'}
-            </button>
-          </div>
+          {topbarOrder(compact).map((segment) => (
+            <React.Fragment key={segment}>
+              {segment === 'brand' ? brandSegment : segment === 'nav' ? navSegment : toolsSegment}
+            </React.Fragment>
+          ))}
           {fullscreenError === null ? null : <p className="ds-fullscreen-error" style={errorText} role="alert">{fullscreenError}</p>}
           {analysisNotice === null ? null : (
             <p className={analysisNotice.ok ? 'ds-analysis-notice' : 'ds-analysis-notice ds-analysis-failed'}
@@ -874,49 +1211,18 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               </button>
             </div>
           )}
-          {search === null && searchError === null && pendingOpen === null ? null : (
-            <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
-              <div style={cardHeader}>
-                <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
-                {search === null ? null : <span style={note}>{search.total} 只</span>}
-                <span style={{ flex: 1 }} />
-                <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                  onClick={() => closeSearch(true)}>关闭查找</button>
-              </div>
-              {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
-              {pendingOpen === null ? null : (
-                <button type="button" style={button(false)} disabled={searching}
-                  onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
-                  用原请求重试打开
-                </button>
-              )}
-              {search === null ? null : search.items.length === 0 ? (
-                <span style={note}>没有找到已导入的证券，换一个名称或代码再试。</span>
-              ) : (
-                <ul style={list}>
-                  {search.items.map((item) => (
-                    <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 6 }}>
-                      <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
-                      <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
-                      <span style={{ flex: 1 }} />
-                      <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                        onClick={() => void openSearchResult(item, 'queue')}>打开候选</button>
-                      <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
-                        onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
+          {compact ? null : lookupPanel}
         </header>
 
-        <PendingOperationsBanner />
+        <div className="ds-workbench-banner">
+          <PendingOperationsBanner />
+        </div>
 
         <WorkspacePage name="import" active={tab === 'import'}>
           <ImportWorkspace
             status={status}
             active={tab === 'import'}
+            refreshSignal={refreshSignal}
             onReloadStatus={refreshStatus}
             onStartClassification={() => setTab('queue')}
             onPrefillBlocked={onPrefillBlocked}
@@ -925,6 +1231,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <WorkspacePage name="wencai" active={tab === 'wencai'}>
           <WencaiWorkspace
             active={tab === 'wencai'}
+            refreshSignal={refreshSignal}
             getFileActions={props.getFileActions}
             canPrefillDraft={() => !prefillBlocked.current}
             onGoImport={() => setTab('import')}
@@ -965,21 +1272,20 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
-          <MarketWorkspace active={tab === 'data'} />
+          <MarketWorkspace active={tab === 'data'} refreshSignal={refreshSignal} />
         </WorkspacePage>
 
-        <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断">
+        <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断"
+          onClose={onDiagnosticsClose}>
           <div style={stack}>
             <div style={cardHeader}>
               <h2>运行与诊断</h2>
-              <span style={badge(ready ? 'ok' : 'warn')}>
-                {ready ? '运行准备就绪' : status === null && statusError === null ? '正在检查' : '运行准备未完成'}
-              </span>
               {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
               <span style={{ flex: 1 }} />
               <button type="button" style={button(false)} aria-haspopup="dialog"
                 title="查看已关联会话、在途写入与待裁决冲突（打开时才读取）"
                 onClick={() => {
+                  suppressDiagnosticsFocus.current = true
                   diagnostics.current?.close()
                   setCollabOpen(true)
                 }}>
@@ -987,224 +1293,191 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               </button>
               <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
             </div>
-            {statusError === null ? null : <p style={errorText} role="alert">{statusError}</p>}
-            {statusError === null && startupError !== undefined ? <p style={errorText} role="alert">{startupError}</p> : null}
-            {nextStep === undefined ? null : <span style={note}>下一步：{nextStep}</span>}
-            <div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: '10px', rowGap: '2px', fontSize: '12px' }}>
-              <span style={note}>数据目录</span>
-              <span style={mono}>{status?.isolation.dataDir ?? '（待解析）'}</span>
-              <span style={note}>DSH Home</span>
-              <span style={mono}>{status?.isolation.dshHome ?? '（待解析）'}</span>
-              <span style={note}>Python</span>
-              <span style={mono}>
-                {status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`}
-              </span>
-              <span style={note}>Core</span>
-              <span style={mono}>
-                {status === null
-                  ? '（未连接）'
-                  : `${workerPhaseLabel(status.worker.phase)}${status.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`} · 自动重启 ${status.worker.restartCount} 次`}
-              </span>
-              <span style={note}>Core 实例</span>
-              <span style={mono}>
-                {status?.worker.instanceId ?? '—'}
-                {status?.worker.port === undefined ? '' : ` · 127.0.0.1:${status.worker.port}`}
-                {status?.worker.runVersion === undefined ? '' : ` · 版本 ${status.worker.runVersion}`}
-              </span>
-              <span style={note}>运行版本</span>
-              <span style={mono}>
-                {runtime === null || runtime.currentVersion === null
-                  ? '（数据目录尚未确认运行版本）'
-                  : `${runtime.currentVersion}${runtime.launch === null ? '' : ` · 启动计划 ${runtime.launch.version}（${runtime.launch.mode}）`}`}
-                {runtime?.launch === undefined || runtime?.launch === null ? '' : ` · ${runtime.launch.python}`}
-              </span>
-              {runtime?.launch === null || runtime?.launch === undefined ? null : (
-                <>
-                  <span style={note}>运行目录</span>
-                  <span style={mono}>{runtime.launch.dir}</span>
-                </>
-              )}
-              {sharedConfig === null ? null : (
-                <>
-                  <span style={note}>目录配置</span>
-                  <span style={mono}>
-                    自动补取
-                    {sharedConfig.confirmed
-                      ? sharedConfig.marketAuto === true ? '开启（已确认）' : '关闭（已确认）'
-                      : `待确认：${sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ') || '尚未登记'}`}
-                  </span>
-                </>
-              )}
-              {maintenance === null ? null : (
-                <>
-                  <span style={note}>维护阶段</span>
-                  <span style={mono}>
-                    {maintenance.phase}
-                    {maintenance.sourceVersion === undefined ? '' : ` · 原版本 ${maintenance.sourceVersion}`}
-                    {maintenance.targetVersion === undefined ? '' : ` · 目标 ${maintenance.targetVersion}`}
-                  </span>
-                  {maintenance.backupDir === null ? null : (
-                    <>
-                      <span style={note}>切换备份</span>
-                      <span style={mono}>
-                        {maintenance.backupDir}
-                        {maintenance.backupAvailable ? '' : '（清单不可读）'}
-                      </span>
-                    </>
-                  )}
-                  {maintenance.resumeBoundary === undefined ? null : (
-                    <>
-                      <span style={note}>恢复接单</span>
-                      <span style={mono}>
-                        {maintenance.resumeBoundary.at} · {maintenance.resumeBoundary.receipts} 条回执 · schema {maintenance.resumeBoundary.schemaVersion}
-                      </span>
-                    </>
-                  )}
-                  {maintenance.failure === undefined ? null : (
-                    <>
-                      <span style={note}>维护失败</span>
-                      <span style={mono}>
-                        {maintenance.failure.stage} / {maintenance.failure.code}：{maintenance.failure.message}
-                      </span>
-                    </>
-                  )}
-                </>
-              )}
-              {status?.worker.disabledCapabilities === undefined || status.worker.disabledCapabilities.length === 0 ? null : (
-                <>
-                  <span style={note}>关闭的入口</span>
-                  <span style={mono}>
-                    {status.worker.disabledCapabilities.map(disabledCapabilityLabel).join('；')}
-                  </span>
-                </>
-              )}
-              {status?.worker.supportedProtocols === undefined ? null : (
-                <>
-                  <span style={note}>可用协议</span>
-                  <span style={mono}>{status.worker.supportedProtocols.join('、')}</span>
-                </>
-              )}
-              {status?.worker.missingCapabilities === undefined ? null : (
-                <>
-                  <span style={note}>能力缺口</span>
-                  <span style={mono}>
-                    缺少 {status.worker.missingCapabilities.join('、')}；该 Core 可用
-                    {` ${(status.worker.availableCapabilities ?? []).join('、') || '未知'}`}
-                  </span>
-                </>
-              )}
-              {status?.worker.detail === undefined ? null : (
-                <>
-                  <span style={note}>连接状态</span>
-                  <span style={mono}>{status.worker.detail}</span>
-                </>
-              )}
-              {status?.worker.code === undefined ? null : (
-                <>
-                  <span style={note}>原因码</span>
-                  <span style={mono}>
-                    {status.worker.code}
-                    {status.worker.retryAfter === undefined ? '' : ` · ${status.worker.retryAfter} 后可自动重试`}
-                  </span>
-                </>
-              )}
-              <span style={note}>宿主进程</span>
-              <span style={mono}>pid {status?.isolation.hostPid ?? '—'}</span>
-              <span style={note}>API 前缀</span>
-              <span style={mono}>{API_PREFIX}</span>
-            </div>
-            {runtime?.legacyLock === true ? (
-              <p style={note} role="status">
-                旧版受管 worker 仍占用数据目录：请先在 Web 与桌面端停用旧插件，等它退出后点「重新准备并重试」，
-                新版会沿用原数据库、原件与缓存。
-              </p>
-            ) : null}
-            {runtime?.problem === null || runtime?.problem === undefined ? null : (
-              <p style={errorText} role="alert">
-                运行版本：{runtime.problem.message}（{runtime.problem.code}）
-              </p>
-            )}
-            {sharedConfig?.decisionRequired === true ? (
-              <div style={row}>
-                <span style={note}>
-                  两端登记的自动补取配置不一致（{sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ')}）：
-                  确认目录采用值后，两端启动与重连都按它执行。
-                </span>
-                <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(true)}>
-                  采用「自动补取开启」
-                </button>
-                <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(false)}>
-                  采用「自动补取关闭」
-                </button>
+
+            {/* 第一组：用户先要知道「能不能用、为什么、下一步」。 */}
+            <section className="ds-diagnostics-section" aria-label="结论" ref={diagnosticsConclusion} tabIndex={-1}>
+              <div style={cardHeader}>
+                <h3 className="ds-diag-heading">结论</h3>
+                <span style={badge(operational ? 'ok' : 'warn')}>{conclusionBadge}</span>
               </div>
-            ) : null}
-            {maintenanceCandidates.length === 0 ? null : (
+              <p className="ds-diag-conclusion" role="status">{conclusionText}</p>
+              {attentionStep === undefined ? null : <span style={note}>下一步：{attentionStep}</span>}
               <div style={row}>
-                {maintenanceCandidates.map((entry) => (
+                <button type="button" style={button(!operational)} disabled={busy} onClick={() => void onRetryPreparation()}>
+                  重新准备并重试
+                </button>
+                <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
+                  重新读取状态
+                </button>
+                {status?.worker.code !== 'core-unresponsive' ||
+                status.worker.instanceId === undefined ||
+                status.worker.pid === undefined ? null : (
                   <button
-                    key={entry.version}
                     type="button"
                     style={button(false)}
-                    disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
-                    title={
-                      versionSwitchOff
-                        ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
-                        : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
-                    }
-                    onClick={() => void onSwitchVersion(entry.version)}
+                    disabled={busy}
+                    title="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
+                    onClick={() => void onRecoverCore()}
                   >
-                    切换到运行版本 {entry.version}
+                    终止无响应的 Core
                   </button>
-                ))}
+                )}
               </div>
-            )}
-            {versionSwitchOff ? (
-              <span style={note}>
-                当前 Core 缺少 version-switch 能力：维护切换入口已关闭。先停用两端旧版插件，等旧 Core 释放数据目录后再启动新版。
-              </span>
-            ) : null}
-            {maintenanceNotice === null ? null : <span style={note}>{maintenanceNotice}</span>}
-            <ul style={list}>
-              {(status?.python.checks ?? []).map((check) => (
-                <li key={check.name} style={note}>
-                  {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
-                </li>
-              ))}
-            </ul>
-            <div style={row}>
-              <button type="button" style={button(true)} disabled={busy} onClick={() => void onDiagnosticCall()}>
-                {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
-              </button>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
-                刷新状态
-              </button>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => void onRetryPreparation()}>
-                重新准备并重试
-              </button>
-              {status?.worker.code !== 'core-unresponsive' ||
-              status.worker.instanceId === undefined ||
-              status.worker.pid === undefined ? null : (
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={busy}
-                  title="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
-                  onClick={() => void onRecoverCore()}
-                >
-                  终止无响应的 Core（pid {status.worker.pid}）
-                </button>
+              {recoverNotice === null ? null : <span style={note}>{recoverNotice}</span>}
+              {maintenanceNotice === null ? null : <span style={note}>{maintenanceNotice}</span>}
+              {runtime?.legacyLock === true ? (
+                <p style={note} role="status">
+                  旧版受管 worker 仍占用数据目录：请先在 Web 与桌面端停用旧插件，等它退出后点「重新准备并重试」，
+                  新版会沿用原数据库、原件与缓存。
+                </p>
+              ) : null}
+              {sharedConfig?.decisionRequired === true ? (
+                <div style={row}>
+                  <span style={note}>
+                    两端登记的自动补取配置不一致（{sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ')}）：
+                    确认目录采用值后，两端启动与重连都按它执行。
+                  </span>
+                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(true)}>
+                    采用「自动补取开启」
+                  </button>
+                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(false)}>
+                    采用「自动补取关闭」
+                  </button>
+                </div>
+              ) : null}
+              {maintenanceCandidates.length === 0 ? null : (
+                <div style={row}>
+                  {maintenanceCandidates.map((entry) => (
+                    <button
+                      key={entry.version}
+                      type="button"
+                      style={button(false)}
+                      disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
+                      title={
+                        versionSwitchOff
+                          ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
+                          : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
+                      }
+                      onClick={() => void onSwitchVersion(entry.version)}
+                    >
+                      切换到运行版本 {entry.version}
+                    </button>
+                  ))}
+                </div>
               )}
-            </div>
-            {recoverNotice === null ? null : <span style={note}>{recoverNotice}</span>}
-            {pendingRequestId === null ? null : (
-              <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
-            )}
-            {lastCall === null ? null : (
-              <div style={note}>
-                上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
-                {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+              {versionSwitchOff ? (
+                <span style={note}>
+                  当前 Core 缺少 version-switch 能力：维护切换入口已关闭。先停用两端旧版插件，等旧 Core 释放数据目录后再启动新版。
+                </span>
+              ) : null}
+            </section>
+
+            {/* 第二组：正在运行的 Core 的阶段、版本与最近连接时间。 */}
+            <section className="ds-diagnostics-section" aria-label="运行中的 Core">
+              <h3 className="ds-diag-heading">运行中的 Core</h3>
+              <div className="ds-diag-list">
+                {diagnosticRow('阶段', status === null ? '（未连接）' : workerPhaseLabel(status.worker.phase))}
+                {diagnosticRow(
+                  '运行版本',
+                  runtime === null || runtime.currentVersion === null
+                    ? status?.worker.runVersion ?? '（数据目录尚未确认运行版本）'
+                    : runtime.currentVersion,
+                )}
+                {status?.worker.startedAt === undefined
+                  ? null
+                  : diagnosticRow('最近一次成功连接', beijingStamp(status.worker.startedAt))}
               </div>
-            )}
+              {status?.worker.startedAt === undefined ? null : <span style={note}>时间按北京时间显示。</span>}
+            </section>
+
+            {/* 第三组：默认折叠的技术详情；路径、ID、PID 与原始时间留在这里。 */}
+            <details className="ds-diagnostics-detail">
+              <summary>技术详情</summary>
+              <div className="ds-diagnostics-detail-body" style={stack}>
+                <div className="ds-diag-list">
+                  {pathRow('数据目录', status?.isolation.dataDir)}
+                  {pathRow('DSH Home', status?.isolation.dshHome)}
+                  {diagnosticRow(
+                    'Python',
+                    status === null ? '（待检测）' : `${status.python.executable ?? '未找到'}（${status.python.source}）`,
+                    status?.python.executable ?? undefined,
+                    true,
+                  )}
+                  {pathRow('运行目录', runtime?.launch?.dir, '（无启动计划）')}
+                  {diagnosticRow('启动计划', runtime?.launch === null || runtime?.launch === undefined
+                    ? '（无）'
+                    : `${runtime.launch.version}（${runtime.launch.mode}）· ${runtime.launch.python}`)}
+                  {diagnosticRow('Core 实例', [
+                    status?.worker.instanceId ?? '—',
+                    status?.worker.port === undefined ? '' : ` · 127.0.0.1:${status.worker.port}`,
+                    status?.worker.runVersion === undefined ? '' : ` · 版本 ${status.worker.runVersion}`,
+                    status?.worker.pid === undefined ? '' : ` · pid ${status.worker.pid}`,
+                  ].join(''), status?.worker.instanceId)}
+                  {diagnosticRow('宿主进程', `pid ${status?.isolation.hostPid ?? '—'}`)}
+                  {diagnosticRow('自动重启', `${status?.worker.restartCount ?? 0} 次`)}
+                  {diagnosticRow('维护阶段', maintenance === null
+                    ? '—'
+                    : `${maintenance.phase}${maintenance.sourceVersion === undefined ? '' : ` · 原版本 ${maintenance.sourceVersion}`}${maintenance.targetVersion === undefined ? '' : ` · 目标 ${maintenance.targetVersion}`}`)}
+                  {diagnosticRow('切换备份', maintenance === null || maintenance.backupDir === null
+                    ? '—'
+                    : `${maintenance.backupDir}${maintenance.backupAvailable ? '' : '（清单不可读）'}`,
+                  maintenance?.backupDir ?? undefined, true)}
+                  {diagnosticRow('恢复接单', maintenance?.resumeBoundary === undefined
+                    ? '—'
+                    : `${maintenance.resumeBoundary.at} · ${maintenance.resumeBoundary.receipts} 条回执 · schema ${maintenance.resumeBoundary.schemaVersion}`)}
+                  {diagnosticRow('维护失败', maintenance?.failure === undefined
+                    ? '—'
+                    : `${maintenance.failure.stage} / ${maintenance.failure.code}：${maintenance.failure.message}`)}
+                  {diagnosticRow('目录配置', sharedConfig === null
+                    ? '—'
+                    : `自动补取${sharedConfig.confirmed
+                      ? sharedConfig.marketAuto === true ? '开启（已确认）' : '关闭（已确认）'
+                      : `待确认：${sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ') || '尚未登记'}`}`)}
+                  {diagnosticRow('schema', currentSchema === null ? '—' : String(currentSchema))}
+                  {diagnosticRow('协议', status?.protocol === null || status?.protocol === undefined ? '—' : String(status.protocol))}
+                  {diagnosticRow('API 前缀', API_PREFIX)}
+                  {diagnosticRow('关闭的入口', status?.worker.disabledCapabilities === undefined
+                    || status.worker.disabledCapabilities.length === 0
+                    ? '—'
+                    : status.worker.disabledCapabilities.map(disabledCapabilityLabel).join('；'))}
+                  {diagnosticRow('可用协议', status?.worker.supportedProtocols === undefined
+                    ? '—'
+                    : status.worker.supportedProtocols.join('、'))}
+                  {diagnosticRow('能力缺口', status?.worker.missingCapabilities === undefined
+                    ? '—'
+                    : `缺少 ${status.worker.missingCapabilities.join('、')}；该 Core 可用 ${(status.worker.availableCapabilities ?? []).join('、') || '未知'}`)}
+                  {diagnosticRow('连接状态', status?.worker.detail ?? '—')}
+                  {diagnosticRow('原因码', status?.worker.code === undefined
+                    ? '—'
+                    : `${status.worker.code}${status.worker.retryAfter === undefined ? '' : ` · ${status.worker.retryAfter} 后可自动重试`}`)}
+                </div>
+                <div>
+                  <span style={note}>自检</span>
+                  <ul style={list}>
+                    {(status?.python.checks ?? []).map((check) => (
+                      <li key={check.name} style={note}>
+                        {check.ok ? '✓' : '✗'} {check.name}：{check.detail}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div style={row}>
+                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onDiagnosticCall()}>
+                    {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
+                  </button>
+                </div>
+                {copyError === null ? null : <p style={errorText} role="alert">{copyError}</p>}
+                {pendingRequestId === null ? null : (
+                  <span style={note}>上一次调用没有拿到确定结果，重试会沿用 requestId {pendingRequestId}</span>
+                )}
+                {lastCall === null ? null : (
+                  <div style={note}>
+                    上次调用 {lastCall.at} · requestId {lastCall.requestId} · 回执 {lastCall.status}
+                    {lastCall.echo === '' ? '' : ` · 回显「${lastCall.echo}」`}
+                  </div>
+                )}
+              </div>
+            </details>
           </div>
         </dialog>
 
@@ -1232,7 +1505,7 @@ function WorkspacePage({ name, active, children }: { name: Tab; active: boolean;
   return (
     <section className="ds-page" data-ds-page={name} hidden={!active} aria-labelledby={heading}>
       <div className="ds-page-content">
-        <h1 id={heading} className="ds-page-title">{tabLabels[name]}</h1>
+        <h1 id={heading} className="ds-page-title">{pageTitle(name)}</h1>
         {children}
       </div>
     </section>

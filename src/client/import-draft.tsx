@@ -13,11 +13,13 @@ import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode }
 import type { Command } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack, textButton } from './theme.ts'
 
 export interface ImportDraftProps {
   /** 工作区是否可见：切回来时重新读一次草稿与交接。 */
   active: boolean
+  /** 顶栏「刷新」的一次性回读信号：变化时重读草稿与交接，保留未保存的编辑。 */
+  refreshToken?: number
   /** 有提交在途或结果未知时，草稿不能再提交（避免混用身份）。 */
   submitBlocked: boolean
   /** 用户明确提交草稿：把它作为文本来源走正常导入。 */
@@ -92,7 +94,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
 
   React.useEffect(() => {
     if (props.active) void refresh()
-  }, [props.active, refresh])
+  }, [props.active, props.refreshToken, refresh])
 
   const onEdit = (value: string): void => {
     setEditor((current) => ({ ...current, body: value }))
@@ -283,12 +285,6 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         >
           放弃修改
         </button>
-        <button type="button" style={button(false)} disabled={busy} onClick={() => {
-          setError(null)
-          void refresh()
-        }}>
-          刷新草稿
-        </button>
         {unconfirmed === null ? null : (
           <button type="button" style={button(true)} disabled={working} onClick={() => void write(unconfirmed, true)}>
             核对回执并重试
@@ -302,7 +298,15 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       {dirty ? <span style={note}>有未保存的修改：保存后才能提交，或点「放弃修改」恢复已保存的内容。</span> : null}
       {view === null ? null : <span style={note}>{view.nextStep}</span>}
       {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
-      {error === null ? null : <p style={errorText}>{error}</p>}
+      {error === null ? null : (
+        <p style={errorText}>
+          {error}{' '}
+          <button type="button" style={textButton} disabled={working || unconfirmed !== null}
+            onClick={() => { setError(null); void refresh() }}>
+            重新读取
+          </button>
+        </p>
+      )}
     </section>
   )
 }

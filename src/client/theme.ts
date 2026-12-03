@@ -69,6 +69,22 @@ export const button = (primary = false, danger = false): React.CSSProperties => 
   lineHeight: '1.4',
 })
 
+/**
+ * 区块内读取失败时的低权重「重新读取」文本按钮。
+ *
+ * 与顶栏唯一的「刷新」区分：只在读取失败时出现，不带边框，不与主操作争焦点。
+ */
+export const textButton: React.CSSProperties = {
+  padding: 0,
+  border: 0,
+  background: 'transparent',
+  color: color.accent,
+  font: 'inherit',
+  fontSize: '12px',
+  textDecoration: 'underline',
+  cursor: 'pointer',
+}
+
 /** 状态徽标：颜色跟状态走，文字由 labels 提供。 */
 export const badge = (tone: 'ok' | 'warn' | 'error' | 'idle' = 'idle'): React.CSSProperties => ({
   padding: '1px 8px',

@@ -1218,7 +1218,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         // 领域挂起已登记，但原生占位没有建立；不能说成「已挂起」，也不能假装输入已经停住。
         setNotice(null)
         setError(`领域侧已登记挂起，但原生会话没有真正停下：${native.reason ?? '原因未返回'}。`
-          + '后续输入可能仍被领取；可以稍后重试「挂起」，或点「刷新协作状态」核对实际结果。')
+          + '后续输入可能仍被领取；可以稍后重试「挂起」，或点「重新读取协作状态」核对实际结果。')
       } else if (action === 'resume' && native?.held === true) {
         setNotice(null)
         setError(`领域侧已解除挂起，但原生占位没有释放：${native.reason ?? '原因未返回'}。`
@@ -1549,7 +1549,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
             void load()
             void loadBlocked()
           }}>
-            {loading ? '正在刷新…' : '刷新协作状态'}
+            {loading ? '正在读取…' : '重新读取协作状态'}
           </button>
           <button type="button" style={button(false)} onClick={onClose}>关闭</button>
         </div>
@@ -1561,8 +1561,8 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
           <div style={stack}>
             <span style={note}>
               {error === null
-                ? '还没有读到协作状态；点「刷新协作状态」重试。'
-                : '没有读到协作状态；确认插件 Host 路由可用后点「刷新协作状态」。'}
+                ? '还没有读到协作状态；点「重新读取协作状态」重试。'
+                : '没有读到协作状态；确认插件 Host 路由可用后点「重新读取协作状态」。'}
             </span>
           </div>
         ) : null}

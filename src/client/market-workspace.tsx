@@ -18,6 +18,7 @@ import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { MarketStats } from './market-stats.tsx'
+import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 import { beijingStamp } from './time.ts'
 
@@ -85,7 +86,14 @@ interface PendingCommand {
   label: string
 }
 
-export function MarketWorkspace({ active }: { active: boolean }): React.ReactElement {
+export interface MarketWorkspaceProps {
+  /** 工作区是否可见；隐藏时不发读取请求。 */
+  active: boolean
+  /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重读行情覆盖与轮次。 */
+  refreshSignal?: number
+}
+
+export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspaceProps): React.ReactElement {
   const [status, setStatus] = React.useState<MarketStatusView | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
@@ -99,6 +107,11 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
   const [runItemError, setRunItemError] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   const statusRef = React.useRef<MarketStatusView | null>(null)
+  /** 每次整页回读递增；只在最新一代响应上落状态，较晚返回的旧响应直接丢弃。 */
+  const generation = React.useRef(0)
+  /** 在途的整页回读；手动刷新与轮询同时到达时合并成同一次请求。 */
+  const inFlight = React.useRef<Promise<void> | null>(null)
+  const appending = React.useRef(false)
 
   React.useEffect(() => {
     alive.current = true
@@ -107,15 +120,15 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
     }
   }, [])
 
-  const refresh = React.useCallback(async (append = false) => {
+  const load = React.useCallback(async (append: boolean, gen: number) => {
+    const current = statusRef.current
+    const offset = append ? current?.stocks.length ?? 0 : 0
     try {
-      const current = statusRef.current
-      const offset = append ? current?.stocks.length ?? 0 : 0
       const next = await api.fetchMarketStatus(
         append ? 200 : Math.min(1000, Math.max(200, current?.stocks.length ?? 0)),
         offset,
       )
-      if (!alive.current) return
+      if (!alive.current || gen !== generation.current) return
       setStatus((previous) => {
         const merged = append && previous !== null
           ? { ...next, stocks: [...previous.stocks, ...next.stocks] }
@@ -131,14 +144,42 @@ export function MarketWorkspace({ active }: { active: boolean }): React.ReactEle
           ?? ''
       })
     } catch (cause) {
-      if (alive.current) setError(messageOf(cause))
+      if (alive.current && gen === generation.current) setError(messageOf(cause))
     }
   }, [])
+
+  const refresh = React.useCallback((append = false): Promise<void> => {
+    if (!append) {
+      const running = inFlight.current
+      if (running !== null) return running
+      const gen = ++generation.current
+      let promise: Promise<void>
+      promise = load(false, gen).finally(() => {
+        if (inFlight.current === promise) inFlight.current = null
+      })
+      inFlight.current = promise
+      return promise
+    }
+    if (appending.current) return Promise.resolve()
+    appending.current = true
+    const appendPage = async (): Promise<void> => {
+      // 整页回读在途时先等它落地，再按最新已载入数量取下一页，避免两页重叠。
+      const running = inFlight.current
+      if (running !== null) await running
+      await load(true, generation.current)
+    }
+    return appendPage().finally(() => {
+      appending.current = false
+    })
+  }, [load])
 
   // 数据中心一直挂载着；切到本页签时必须重新核对，不能沿用进入前的旧状态。
   React.useEffect(() => {
     if (active) void refresh()
   }, [active, refresh])
+
+  // 顶栏「刷新」只回读当前页：保留展开状态、选中证券与正在进行的更新轮次。
+  useRefreshSignal(refreshSignal, active, () => { void refresh() })
 
   const run = status?.lastRun ?? null
   const runId = run?.runId

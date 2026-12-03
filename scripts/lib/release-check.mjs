@@ -628,7 +628,7 @@ async function verifyCombinedPath({
       await ui.start()
       const mainOpened = await ui.openMainWorkbench()
       assert(mainOpened === 'open', `${label}：独立主区工作台可打开（${mainOpened}）`)
-      const created = await ui.clickByAria('新建分析会话')
+      const created = await ui.clickTopbarMenuItem('新建分析会话')
       assert(created === 'clicked', `${label}：从主区新建分析会话（${created}）`)
       uiSession = await poll(async () => {
         const surface = await ui.evaluate(`(() => {
@@ -655,7 +655,7 @@ async function verifyCombinedPath({
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         if (root === null) return 'missing'
         const button = [...root.querySelectorAll('.ds-nav button')]
-          .find((el) => el.getBoundingClientRect().width > 0 && (el.innerText ?? '').trim() === '监控')
+          .find((el) => el.getBoundingClientRect().width > 0 && (el.innerText ?? '').trim() === '统计监控')
         if (button === undefined) return 'missing'
         button.click()
         return 'clicked'
@@ -1257,7 +1257,7 @@ async function refreshStatsUi(ui) {
     const panel = document.querySelector('[aria-label="业务统计"]')
     if (panel === null) return null
     const button = [...panel.querySelectorAll('button')]
-      .find((el) => ['刷新统计', '正在读取…'].includes((el.innerText ?? '').trim()) && el.getBoundingClientRect().width > 0)
+      .find((el) => ['重新读取统计', '正在读取…'].includes((el.innerText ?? '').trim()) && el.getBoundingClientRect().width > 0)
     if (button === undefined) return null
     if ((button.innerText ?? '').trim() === '正在读取…') return true
     button.click()

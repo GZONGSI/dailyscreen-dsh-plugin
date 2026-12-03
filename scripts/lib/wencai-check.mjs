@@ -1,20 +1,19 @@
 /**
  * 工单 04 的离线 Web 回归。隔离宿主与浏览器运行实际助手包，问财请求由本地夹具应答。
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 
+import {
+  closeHeadlessBrowser,
+  connectBrowser,
+  freePort,
+  launchHeadlessBrowser,
+  pollValue,
+} from './headless-browser.mjs'
 import { requestJson, wait, waitFor } from './isolation.mjs'
-
-const BROWSER_CANDIDATES = [
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-]
 
 export const SINGLE_QUERY = '单页夹具'
 export const MULTI_QUERY = '多页夹具'
@@ -51,94 +50,6 @@ function fixtureOptions(query) {
   return { total: 7 }
 }
 
-
-function findBrowser() {
-  const found = BROWSER_CANDIDATES.find((candidate) => existsSync(candidate))
-  if (found === undefined) throw new Error('找不到 Edge/Chrome，无法做问财页面核对')
-  return found
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      server.close(() => (port > 0 ? resolve(port) : reject(new Error('没有拿到空闲端口'))))
-    })
-  })
-}
-
-class Cdp {
-  constructor(socket) {
-    this.socket = socket
-    this.nextId = 0
-    this.pending = new Map()
-    this.listeners = new Map()
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data)
-      if (message.id !== undefined) {
-        const settle = this.pending.get(message.id)
-        if (settle !== undefined) {
-          this.pending.delete(message.id)
-          settle(message)
-        }
-      } else {
-        this.listeners.get(message.method)?.(message.params, message.sessionId)
-      }
-    })
-  }
-
-  on(method, listener) {
-    this.listeners.set(method, listener)
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = ++this.nextId
-    const payload = { id, method, params }
-    if (sessionId !== undefined) payload.sessionId = sessionId
-    this.socket.send(JSON.stringify(payload))
-    return new Promise((resolve) => this.pending.set(id, resolve))
-  }
-
-  close() {
-    try {
-      this.socket.close()
-    } catch {
-      // 已关闭。
-    }
-  }
-}
-
-async function connectBrowser(port) {
-  const version = await pollValue(async () => {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/version`)
-      return response.ok ? await response.json() : null
-    } catch {
-      return null
-    }
-  }, 30_000)
-  if (version === null) throw new Error('浏览器调试端口没有就绪')
-  const socket = new WebSocket(version.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true })
-  })
-  return new Cdp(socket)
-}
-
-/** 轮询到 predicate 返回真值；超时返回 null。 */
-async function pollValue(predicate, timeoutMs, intervalMs = 250) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const value = await predicate()
-    if (value !== null && value !== undefined && value !== false && value !== '') return value
-    await wait(intervalMs)
-  }
-  return null
-}
 
 /** 浏览器里的一页：附加、求值、按文字点击与等待。 */
 class Page {
@@ -354,7 +265,7 @@ async function openWorkbench(page, reporter, label) {
   })()`)
   assert(entry === 'clicked', `${label}：侧栏出现 DailyScreen 条目并可点击（${entry}）`)
   assert(await page.waitExpression("document.querySelector('.dailyscreen-workbench') !== null", 30_000), `${label}：DailyScreen 工作台已打开`)
-  assert(await page.clickButton('问财'), `${label}：工作台可以切到「问财」页签`)
+  assert(await page.clickButton('问财选股'), `${label}：工作台可以切到「问财」页签`)
   assert(await page.waitExpression("document.querySelector('#root [data-wencai-workspace]') !== null", 20_000),
     `${label}：问财工作区已打开`)
   assert(await page.waitText('读出问财结果中的股票代码，传入导入草稿或下载 TXT。', 20_000),
@@ -375,40 +286,36 @@ async function dismissWelcome(page) {
 async function launchBrowser({ devRoot, extensionDir, label, reporter }) {
   const profileDir = mkdtempSync(path.join(devRoot, extensionDir === null ? 'wencai-browser-noext-' : 'wencai-browser-'))
   const port = await freePort()
-  const args = [
-    '--headless=new',
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profileDir}`,
+  const extraArgs = [
     // 问财结果页会自己在后台翻页；关掉后台节流，避免 20s 单页超时被误判成结构变化。
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
     '--disable-popup-blocking',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
     // 即使夹具安装失败，测试浏览器也无法访问实际的问财域名。
     '--no-proxy-server',
     '--host-resolver-rules=MAP *.iwencai.com ~NOTFOUND, MAP iwencai.com ~NOTFOUND',
     '--lang=zh-CN',
-    'about:blank',
   ]
   if (extensionDir !== null) {
-    args.splice(4, 0, `--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`)
+    extraArgs.push(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`)
   }
-  const browser = spawn(findBrowser(), args, { stdio: 'ignore', windowsHide: true })
-  const cdp = await connectBrowser(port)
-  const fixtureQueries = await installFixture(cdp)
-  reporter.ok(`${label}：独立 headless 浏览器已启动（profile ${path.basename(profileDir)}，${extensionDir === null ? '未加载页面助手' : '已加载页面助手'}）`)
-  return { browser, cdp, profileDir, fixtureQueries }
+  const browser = launchHeadlessBrowser({ port, profileDir, extraArgs })
+  let cdp = null
+  try {
+    cdp = await connectBrowser(port)
+    const fixtureQueries = await installFixture(cdp)
+    reporter.ok(`${label}：独立 headless 浏览器已启动（profile ${path.basename(profileDir)}，${extensionDir === null ? '未加载页面助手' : '已加载页面助手'}）`)
+    return { browser, cdp, profileDir, fixtureQueries, devRoot }
+  } catch (cause) {
+    // 连接或夹具安装失败时还没有调用方拿得到句柄；在这里关浏览器、删 Profile。
+    await closeHeadlessBrowser({ browser, cdp, profileDir, rootDir: devRoot }).catch(() => undefined)
+    throw cause
+  }
 }
 
-async function stopBrowser({ browser, cdp, profileDir }) {
-  await cdp.send('Browser.close').catch(() => undefined)
-  cdp.close()
-  await waitFor(() => browser.exitCode !== null, 15_000)
-  spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' })
-  rmSync(profileDir, { recursive: true, force: true })
+async function stopBrowser({ browser, cdp, profileDir, devRoot }) {
+  await closeHeadlessBrowser({ browser, cdp, profileDir, rootDir: devRoot })
 }
 
 /** 在独立浏览器的各个页面请求发出前装好问财夹具。 */
@@ -485,7 +392,7 @@ async function approveWorkbench(cdp, extensionDir, origin, reporter, label) {
 async function ensureWencaiPage(page, reporter, label) {
   const active = await page.evaluate("document.querySelector('#root [data-ds-page=\"wencai\"]:not([hidden])') !== null")
   if (active) return
-  reporter.require(await page.clickButton('问财'), `${label}：切到问财页签`)
+  reporter.require(await page.clickButton('问财选股'), `${label}：切到问财页签`)
   reporter.require(await page.waitExpression("document.querySelector('#root [data-ds-page=\"wencai\"]:not([hidden])') !== null", 10_000),
     `${label}：问财页签已显示`)
 }
@@ -1028,7 +935,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(afterDraftCandidates === candidatesBefore, `${label}：保存草稿仍不发布候选（${candidatesBefore} → ${afterDraftCandidates}）`)
 
     // TXT：使用宿主公共文件保存能力（Web 走浏览器下载），内容和这次读取是同一集合。
-    assert(await workbench.clickButton('问财'), `${label}：切回问财工作区`)
+    assert(await workbench.clickButton('问财选股'), `${label}：切回问财工作区`)
     assert(await waitFor(async () => (await workbench.panel())?.resultState === 'complete', 20_000),
       `${label}：切回后仍显示上一次读取结果`)
     const backToWencai = await assertCleanPanel(workbench, `${label}（切回问财）`, reporter)
@@ -1052,7 +959,34 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     // 同一连接导航到多页夹具，用 Enter 提交新问句并核对完整性。
     require(await workbench.clickButton('连接'), `${label}：切回后只需点「连接」`)
     await waitResults(workbench, SINGLE_QUERY, reporter, label)
+    assert((await workbench.panel())?.resultState === 'complete', `${label}：复用同一结果页时不丢弃上次快照`)
     assert(launched.fixtureQueries.length === 1, `${label}：复用已确认连接且无需重新打开结果页`)
+
+    // 关闭外部问财标签后用同一句话重开：会真的发起新导航，上一轮快照必须消失，
+    // 不能因为问句文字相同就继续提供「传入导入页」。
+    const targets = await launched.cdp.send('Target.getTargets')
+    const wencaiTarget = targets.result?.targetInfos?.find((info) => info.type === 'page' && info.url.startsWith(WENCAI_ORIGIN))
+    assert(wencaiTarget !== undefined, `${label}：找到当前打开的问财标签页`)
+    if (wencaiTarget !== undefined) {
+      await launched.cdp.send('Target.closeTarget', { targetId: wencaiTarget.targetId })
+    }
+    const idleAfterClose = await pollValue(async () => {
+      const current = await workbench.panel()
+      return current?.connection === 'idle' ? current : null
+    }, 10_000)
+    assert(idleAfterClose !== null, `${label}：关闭问财标签后连接回到未连接`)
+    assert(idleAfterClose?.resultState === 'complete', `${label}：连接断开后仍保留上次读取快照`)
+    require(await workbench.setInput('问财问句', SINGLE_QUERY), `${label}：重开前问句仍是同一句话`)
+    assert(await workbench.clickButton('连接'), `${label}：用同一句话重新打开问财结果页`)
+    const clearedOnReopen = await pollValue(async () => {
+      const current = await workbench.panel()
+      return current !== null && current.resultCount === 0 ? current : null
+    }, 10_000)
+    assert(clearedOnReopen !== null, `${label}：关闭标签后用同一句话重开会丢弃上一轮快照`)
+    await waitResults(workbench, SINGLE_QUERY, reporter, label)
+    const freshAfterReopen = await workbench.panel()
+    assert(freshAfterReopen?.resultState === null, `${label}：新打开的页面还没有新的读取结果`)
+
     const multiDeclared = await openResults(workbench, MULTI_QUERY, reporter, label)
     const multiRead = await readComplete(workbench, reporter, label)
     if (multiRead !== null) {
@@ -1224,7 +1158,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
 
     facts.fixtureNavigations = launched.fixtureQueries
     assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([
-      SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY, SINGLE_QUERY,
+      SINGLE_QUERY, SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY, SINGLE_QUERY,
     ]), `${label}：仅回放已知的本地夹具查询`)
   } finally {
     if (workbench !== null) await workbench.close().catch(() => undefined)

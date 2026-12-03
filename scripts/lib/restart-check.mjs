@@ -680,7 +680,7 @@ export async function verifyRestart({
     reporter.step(`${label}：会话 A（新建分析会话 + 右栏工作台）`)
     const mainOpened = await ui.openMainWorkbench()
     check(mainOpened === 'open', `${label}：侧栏 DailyScreen 条目可打开独立主区工作台（${mainOpened}）`)
-    const startedA = await ui.clickByAria('新建分析会话')
+    const startedA = await ui.clickTopbarMenuItem('新建分析会话')
     check(startedA === 'clicked', `${label}：独立主区「新建分析会话」可点击（${startedA}）`)
     const sessionAId = await poll(async () => {
       const surface = await ui.evaluate(`(() => {

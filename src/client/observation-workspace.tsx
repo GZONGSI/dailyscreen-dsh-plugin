@@ -541,7 +541,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       for (;;) {
         const page = offset === 0 ? current : await api.fetchObservationView(offset)
         if (page.state.groupId !== current.state.groupId) {
-          setError('观察视图的当前分组已经变化，请刷新后重新发起交付。')
+          setError('观察视图的当前分组已经变化，请重新读取后重新发起交付。')
           return
         }
         total = page.filteredTotal
@@ -607,14 +607,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 </button>
               </>
             ) : null}
-            <button type="button" style={button(false)} disabled={loading || busy}
-              onClick={() => {
-                // 刷新观察事实；临时详情也按同一动作只读刷新，不移动游标。
-                void load()
-                void reloadPreview()
-              }}>
-              刷新
-            </button>
           </div>
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
           {notice === null ? null : <span style={note} role="status">{notice}</span>}
