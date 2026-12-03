@@ -121,10 +121,13 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         </div>
       </header>
       {preview || !props.inFilter ? <div style={row}>
-        {preview ? <>
-          <span style={note}>{copy.note}</span>
-          <button type="button" style={button(false)} disabled={props.busy} onClick={props.onLocate}>{copy.continueLabel}</button>
-        </> : null}
+        {/* 临时查看说明只在悬停详情或键盘聚焦到它时出现：默认不占视线，但位置与可点性不变。 */}
+        {preview ? (
+          <div className="ds-preview-hint" style={row}>
+            <span style={note}>{copy.note}</span>
+            <button type="button" style={button(false)} disabled={props.busy} onClick={props.onLocate}>{copy.continueLabel}</button>
+          </div>
+        ) : null}
         {props.inFilter ? null : <span style={badge('idle')}>不在当前观察组</span>}
       </div> : null}
       <div ref={tabs} className="ds-observation-detail-tabs" role="tablist" aria-label="个股详情"

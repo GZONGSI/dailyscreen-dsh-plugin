@@ -890,6 +890,17 @@
 .dailyscreen-workbench .ds-security-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 8px 16px; }
 .dailyscreen-workbench .ds-security-heading h3 { margin: 0 0 5px; font-size: 22px; font-weight: 750; }
 .dailyscreen-workbench .ds-security-heading-tools { display: flex; flex-direction: column; align-items: end; gap: 4px; }
+/* 临时查看提示：默认透明（仍占位，卡片高度不跳），悬停详情或键盘聚焦时出现。 */
+.dailyscreen-workbench .ds-preview-hint {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+}
+.dailyscreen-workbench .ds-security-detail:hover .ds-preview-hint,
+.dailyscreen-workbench .ds-preview-hint:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
 .dailyscreen-workbench .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); }
 
 .dailyscreen-workbench .ds-observation-toolbar { display: flex; flex-direction: column; gap: 6px; }
