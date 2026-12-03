@@ -28,6 +28,7 @@ import { CollaborationConflictToast, CollaborationPanel, subscribeCollaborationP
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
+import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { MarketAveragesProvider } from './market-chart.tsx'
 import { MarketWorkspace } from './market-workspace.tsx'
@@ -250,7 +251,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [searching, setSearching] = React.useState(false)
   /** 窄栏搜索浮层：宽屏没有浮层，输入框常驻工具行。 */
   const [searchPaneOpen, setSearchPaneOpen] = React.useState(false)
-  /** 顶栏「⋯」次级入口菜单（运行与诊断、宿主可用时的新建分析会话）。 */
+  /** 顶栏「⚙」次级入口菜单（运行与诊断、宿主可用时的新建分析会话）。 */
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
@@ -295,7 +296,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const moreTrigger = React.useRef<HTMLButtonElement>(null)
   const moreFirstItem = React.useRef<HTMLButtonElement>(null)
   const statusStrip = React.useRef<HTMLButtonElement>(null)
-  /** 诊断关闭后要交还焦点的触发控件（异常状态条或「⋯」）。 */
+  /** 诊断关闭后要交还焦点的触发控件（异常状态条或「⚙」）。 */
   const diagnosticsReturnFocus = React.useRef<HTMLElement | null>(null)
   /** 从诊断转到协作面板时，不把焦点抢回旧触发按钮。 */
   const suppressDiagnosticsFocus = React.useRef(false)
@@ -1202,7 +1203,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             ? '运行与诊断、新建分析会话'
             : '运行与诊断'}
           onClick={() => (menuOpen ? closeMoreMenu() : setMenuOpen(true))}>
-          ⋯
+          <GearIcon size={18} />
           {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
         </button>
         {menuOpen ? (

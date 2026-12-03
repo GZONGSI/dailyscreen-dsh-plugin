@@ -28,6 +28,7 @@ import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
+import { GearIcon } from './icons.tsx'
 import { ObservationDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
 import { observationPreviewInFilter, selectObservationIntent } from './preview.ts'
@@ -699,7 +700,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                         setGroupActionsId(actionsOpen ? null : group.groupId)
                         setEditing(null)
                       }}>
-                      ⋯
+                      <GearIcon size={14} />
                     </button>
                   </li>
                 )

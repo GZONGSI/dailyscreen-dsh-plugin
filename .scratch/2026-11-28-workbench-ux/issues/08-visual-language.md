@@ -168,3 +168,10 @@
 - **遗留问题**：重启后首屏行情图把整段区间压到右半边，时间轴只剩「5月 / 2026年 / 9月」，左侧大片空白；点一次「周线 → 日线」后恢复成最近 120 根（7月…12月）。见 [首屏截图](../../../.local/tmp/2026-12-03-ui-fix/live-032-workbench.png) 与 [2 倍放大](../../../.local/tmp/2026-12-03-ui-fix/live-032-chart-2x.png)。怀疑首屏 `applyRange` 的默认区间被图表库的自动适配覆盖，尚未定位；本轮没有在未重载验证的情况下改代码。
 - 版本状态：插件 `0.9.0-core.32`，运行中的 Core 仍是 `0.9.0-core.29`，尚未做维护切换；「运行与诊断」会显示偏差红字与角标，切换一次即可对齐。
 - 验证边界：复核时应用窗口被其它窗口遮挡，画面来自 `PrintWindow`，不能完全替代用户可见窗口；首屏图表问题需在桌面端前台再确认一次。
+
+### 2026-12-03「⋯」统一为齿轮，详情菜单点外部关闭
+
+- **一个画法**：新增 [`src/client/icons.tsx`](../../../src/client/icons.tsx) 的 `GearIcon`（Lucide settings 轮廓，`stroke-width 1.6`，1.7px 视觉线宽），替换全站四处「⋯」/「···」：顶栏次级入口（18px）、观察组胶囊里的组菜单（14px）、观察详情表头（17px）、候选行「更多操作」（14px）。候选工具栏的「管理」原来也是三点图标，一并改成同一齿轮（`ToolIcon` 从此不再特判粗线）。
+- **详情菜单点外部关闭**：`<details>` 本身不响应外部点击，之前只能在按 Esc 或再点一次齿轮时关闭。`observation-detail.tsx` 在捕获阶段监听 `document` 的 `pointerdown`，落在菜单外就把 `open` 设为 false；不 `stopPropagation`，所以点列表另一行、点图表或切页签既关闭菜单又照常生效。
+- 验证（真实窗口，插件 `0.9.0-core.34`）：候选页「管理」与行尾是齿轮、观察组胶囊和详情表头是齿轮、顶栏齿轮带版本偏差红点时角标位置正常（[诊断前](../../../.local/tmp/2026-12-03-columns/live-034-observation.png)、[诊断后](../../../.local/tmp/2026-12-03-columns/live-034-final.png)、[候选列表](../../../.local/tmp/2026-12-03-columns/live-034-candidates.png)、[重装同版本后复验](../../../.local/tmp/2026-12-03-columns/live-034-reinstalled-observation.png)）。详情菜单[打开后点图表空白处关闭](../../../.local/tmp/2026-12-03-columns/menu-open-vs-outside-closed.png)；打开后点另一行股票，菜单关闭且详情切到该股（[截图](../../../.local/tmp/2026-12-03-columns/live-034-outside-click-action.png)）。组胶囊浮层仍是原生 popover light-dismiss（[打开](../../../.local/tmp/2026-12-03-columns/crop-group-menu.png) / [外部点击后](../../../.local/tmp/2026-12-03-columns/crop-group-menu-closed.png)）。
+- 未做：顶栏齿轮菜单项里的红点仍靠右端单独浮着（`.ds-more-badge` 绝对定位），与文字距离偏大；这属于本工单 E 段控件语法，等整单收口时一并处理。

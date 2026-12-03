@@ -1,0 +1,32 @@
+/**
+ * 工作台共用的小图标：齿轮（次级入口/分组操作）与细排序箭头。
+ *
+ * 原来的「⋯」「···」换成齿轮后，同一含义在全站只有一种画法；排序箭头统一为细线
+ * 双 chevron，灰度高、不抢列名，当前方向只把另一侧压淡，不改变列宽。
+ * @module client/icons
+ */
+
+import * as React from 'react'
+
+const GEAR_PATH = 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'
+
+/** 齿轮：替代原来的「⋯」/「···」次级入口，尺寸随按钮字号走。 */
+export function GearIcon({ size = 16 }: { size?: number }): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={GEAR_PATH} /><circle cx="12" cy="12" r="3" />
+    </svg>
+  )
+}
+
+/** 排序箭头：两侧 chevron 常驻，当前方向实、另一侧淡，未排序时两侧都淡。 */
+export function SortArrow({ order }: { order: 'ascending' | 'descending' | undefined }): React.ReactElement {
+  return (
+    <svg className="ds-sort-arrow" width="8" height="12" viewBox="0 0 8 12" fill="none" stroke="currentColor"
+      strokeWidth={1.1} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1.4 4.1 4 1.5l2.6 2.6" opacity={order === 'descending' ? 0.28 : 1} />
+      <path d="M1.4 7.9 4 10.5l2.6-2.6" opacity={order === 'ascending' ? 0.28 : 1} />
+    </svg>
+  )
+}

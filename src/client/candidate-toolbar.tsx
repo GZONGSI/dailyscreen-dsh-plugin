@@ -4,6 +4,7 @@ import {
   MAX_CANDIDATE_SEARCH_CHARS, type CandidateFilters, type CandidateScope, type CandidateSelectionKind, type CandidateState,
 } from '../contracts/api.ts'
 import { CandidateCalendar } from './candidate-calendar.tsx'
+import { GearIcon } from './icons.tsx'
 import { candidateScopeLabel } from './labels.ts'
 
 export const DEFAULT_CANDIDATE_FILTERS: CandidateFilters = {
@@ -30,12 +31,13 @@ const icons = {
   date: 'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18m-13 4h2m4 0h2m-8 4h2',
   filters: 'M3 5h18l-7 8v5l-4 2v-7L3 5z',
   search: 'M16 10.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Zm-1 4.5 4 4',
-  manage: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
 }
 
+/** 「管理」和全局次级入口同用一个齿轮，不再用三点。 */
 function ToolIcon({ name }: { name: Panel | Mode }): React.ReactElement {
+  if (name === 'manage') return <GearIcon size={18} />
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth={name === 'manage' ? 2.6 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={icons[name]} />
   </svg>
 }

@@ -12,6 +12,7 @@ import * as React from 'react'
 import type { CandidateDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
+import { GearIcon } from './icons.tsx'
 import { MarketChart } from './market-chart.tsx'
 import { MarketStats } from './market-stats.tsx'
 import { NoteSection } from './notes.tsx'
@@ -64,6 +65,20 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
   const groups = normalizeGroupStars(candidate.groups ?? [])
   const group = groups.find((item) => item.groupId === props.groupId)
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
+  // <details> 本身不响应外部点击：在捕获阶段监听，点列表、图表或页签都顺手收起，
+  // 不拦截那次点击本身的动作（选中另一只证券、切页签仍照常生效）。
+  React.useEffect(() => {
+    const element = menu.current
+    if (element === null) return undefined
+    const close = (event: PointerEvent): void => {
+      if (!element.open) return
+      const target = event.target
+      if (target instanceof Node && element.contains(target)) return
+      element.open = false
+    }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [])
   return (
     <section className="ds-security-detail ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
       {props.onBack === undefined ? null : (
@@ -89,7 +104,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
               menu.current.querySelector('summary')?.focus()
             }
           }}>
-            <summary aria-label="股票操作">⋯</summary>
+            <summary aria-label="股票操作" title="股票操作"><GearIcon size={17} /></summary>
             <div>
               <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
                 source="observation-list" filters={props.deliverFilters ?? null} hideUnavailable />

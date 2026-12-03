@@ -223,12 +223,17 @@
   max-height: min(420px, 52vh);
 }
 
-/* 「⋯」次级入口：运行与诊断、新建分析会话。 */
+/* 「⚙」次级入口：运行与诊断、新建分析会话（原「⋯」）。 */
 .dailyscreen-workbench .ds-more { position: relative; }
 
-.dailyscreen-workbench .ds-tools .ds-more-trigger { position: relative; font-size: 17px; line-height: 1; }
+.dailyscreen-workbench .ds-tools .ds-more-trigger {
+  position: relative;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
 
-/* 「⋯」入口本身也带角标：不必打开菜单就能发现诊断页里有待处理状态。 */
+/* 「⚙」入口本身也带角标：不必打开菜单就能发现诊断页里有待处理状态。 */
 .dailyscreen-workbench .ds-tools .ds-more-trigger .ds-more-badge {
   inset-block-start: 3px;
   inset-inline-end: 1px;
@@ -794,8 +799,7 @@
   padding: 4px 6px;
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-candidate-sort { padding-inline: 0; }
-.dailyscreen-workbench .ds-candidate-sort span { color: var(--ds-accent); }
+.dailyscreen-workbench .ds-candidate-sort { display: inline-flex; align-items: center; gap: 3px; padding-inline: 0; }
 .dailyscreen-workbench :is(.ds-candidate-sort, .ds-candidate-row-button):not(:disabled):hover {
   background: var(--ds-hover);
   border-color: var(--ds-control-border);
@@ -816,6 +820,11 @@
   gap: 3px;
   justify-content: center;
   align-items: center;
+}
+.dailyscreen-workbench .ds-candidate-row-actions button[data-candidate-actions] {
+  display: grid;
+  place-items: center;
+  padding-inline: 0;
 }
 .dailyscreen-workbench [data-candidate-menu] {
   position: fixed;
@@ -1029,26 +1038,27 @@
   z-index: 2;
   background: var(--ds-hover);
   font-weight: 600;
-  text-align: left;
+  text-align: center;
 }
-.dailyscreen-workbench .ds-observation-members :is(th, td) { box-sizing: border-box; padding: 6px; vertical-align: middle; }
+.dailyscreen-workbench .ds-observation-members :is(th, td) {
+  box-sizing: border-box;
+  padding: 7px 8px;
+  text-align: center;
+  vertical-align: middle;
+}
 .dailyscreen-workbench .ds-observation-members td { border-bottom: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-observation-members tbody tr { cursor: pointer; }
 .dailyscreen-workbench .ds-observation-members tbody tr:hover { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-observation-members tr[data-selected] { background: var(--ds-selected); }
 .dailyscreen-workbench .ds-observation-members tr[data-selected] td:first-child { box-shadow: inset 3px 0 var(--ds-accent); }
-.dailyscreen-workbench .ds-member-identity { width: 108px; }
-.dailyscreen-workbench .ds-observation-members th.ds-member-price { width: 53px; }
-.dailyscreen-workbench .ds-member-change { width: 56px; }
-.dailyscreen-workbench .ds-observation-members th.ds-member-date { width: 70px; }
-.dailyscreen-workbench .ds-member-return { width: 104px; }
+/* 名称与所属组吃掉剩余宽度：名称封顶，组标签拿到其余空间；四个定宽列只放数字和日期。 */
+.dailyscreen-workbench .ds-observation-members th.ds-member-identity { width: min(26%, 190px); }
+.dailyscreen-workbench .ds-observation-members th.ds-member-price { width: 66px; }
+.dailyscreen-workbench .ds-observation-members th.ds-member-change { width: 62px; }
+.dailyscreen-workbench .ds-observation-members th.ds-member-date { width: 84px; }
+.dailyscreen-workbench .ds-observation-members th.ds-member-return { width: 100px; }
 .dailyscreen-workbench .ds-observation-members th.ds-member-wide { white-space: nowrap; }
-.dailyscreen-workbench .ds-member-identity > div { display: flex; justify-content: space-between; gap: 4px; }
-.dailyscreen-workbench .ds-observation-members :is(th, td):first-child { padding-right: 3px; }
-.dailyscreen-workbench .ds-observation-members :is(th, td):nth-child(2) { padding-left: 4px; }
-.dailyscreen-workbench .ds-observation-members .ds-member-number { text-align: right; white-space: nowrap; }
 .dailyscreen-workbench .ds-member-price { white-space: nowrap; }
-.dailyscreen-workbench .ds-member-price > span { display: inline-block; min-width: 5ch; text-align: right; }
 .dailyscreen-workbench .ds-member-date { color: var(--ds-muted); white-space: nowrap; }
 .dailyscreen-workbench :is(.ds-observation-sort-column, .ds-observation-stock, .ds-member-performance) {
   min-height: 26px;
@@ -1060,19 +1070,26 @@
   font: inherit;
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-observation-sort-column { white-space: nowrap; }
+.dailyscreen-workbench .ds-observation-sort-column {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+/* 排序箭头：细线双 chevron，灰到不抢列名；当前方向只把另一侧压淡。 */
+.dailyscreen-workbench .ds-sort-arrow { flex: none; color: var(--ds-muted); }
+.dailyscreen-workbench .ds-observation-sort-column[data-active] .ds-sort-arrow { color: currentColor; }
 .dailyscreen-workbench :is(.ds-observation-sort-column[data-active], .ds-member-performance:hover, .ds-observation-stock:hover) { color: var(--ds-accent); }
 .dailyscreen-workbench .ds-observation-stock {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 4px;
+  justify-items: center;
   width: 100%;
-  text-align: left;
+  line-height: 1.35;
+  text-align: center;
 }
-.dailyscreen-workbench .ds-observation-stock strong { overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-observation-stock strong { max-width: 100%; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-observation-stock > span { font-size: 12px; color: var(--ds-muted); white-space: nowrap; }
-.dailyscreen-workbench .ds-observation-tags { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.dailyscreen-workbench .ds-observation-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; min-width: 0; }
 .dailyscreen-workbench .ds-observation-tags button {
   max-width: 100%;
   padding: 2px 5px;
@@ -1092,12 +1109,12 @@
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog) [data-tone='rise'] { color: light-dark(#b82c38, #ff8891); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog) [data-tone='fall'] { color: light-dark(#03795d, #6ee7b7); }
 .dailyscreen-workbench .ds-member-compact { display: none; }
-@container observation-members (max-width: 660px) {
+@container observation-members (max-width: 560px) {
   .dailyscreen-workbench .ds-observation-members .ds-member-wide { display: none; }
-  .dailyscreen-workbench .ds-member-identity { width: auto; }
   .dailyscreen-workbench .ds-member-context {
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
     align-items: baseline;
     gap: 3px 8px;
     color: var(--ds-muted);
@@ -1106,11 +1123,11 @@
   .dailyscreen-workbench .ds-member-context .ds-observation-tags { min-width: 0; max-width: 100%; position: relative; }
   .dailyscreen-workbench .ds-observation-sort-column .ds-member-compact { display: inline; }
 }
-@container observation-members (max-width: 405px) {
+@container observation-members (max-width: 420px) {
   .dailyscreen-workbench .ds-observation-members :is(th, td) { padding-inline: 4px; }
-  .dailyscreen-workbench .ds-observation-members th.ds-member-price { width: 47px; }
-  .dailyscreen-workbench .ds-member-change { width: 54px; }
-  .dailyscreen-workbench .ds-member-return { width: 66px; }
+  .dailyscreen-workbench .ds-observation-members th.ds-member-price { width: 52px; }
+  .dailyscreen-workbench .ds-observation-members th.ds-member-change { width: 56px; }
+  .dailyscreen-workbench .ds-observation-members th.ds-member-return { width: 72px; }
 }
 .dailyscreen-workbench .ds-observation-dialog {
   box-sizing: border-box;

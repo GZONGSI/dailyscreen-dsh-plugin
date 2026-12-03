@@ -1,14 +1,15 @@
 import * as React from 'react'
 
 import type { ObservationGroup, ObservationSort, ObservationStock } from '../contracts/api.ts'
+import { SortArrow } from './icons.tsx'
 import { beijingStamp } from './time.ts'
 import { button, note, row } from './theme.ts'
 
-type SortColumn = 'name' | 'code' | 'close' | 'changePct' | 'joined' | 'performance'
+/** 代码不再单独占一列（跟在名称下方），按代码排序仍在下拉里保留。 */
+type SortColumn = 'name' | 'close' | 'changePct' | 'joined' | 'performance'
 
 const SORTS: Record<SortColumn, readonly [ObservationSort, ObservationSort]> = {
   name: ['name', 'name_desc'],
-  code: ['code', 'code_desc'],
   close: ['close', 'close_desc'],
   changePct: ['changePct', 'changePct_desc'],
   joined: ['joined_asc', 'joined'],
@@ -60,7 +61,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
     return <button type="button" className="ds-observation-sort-column" data-active={order === undefined ? undefined : ''}
       disabled={props.disabled || (!props.quoteSortSupported && ['close', 'changePct', 'performance'].includes(column))}
       onClick={() => props.onSort(SORTS[column][order === 'ascending' ? 1 : 0])}>
-      {label}<span aria-hidden="true">{order === 'ascending' ? ' ↑' : order === 'descending' ? ' ↓' : ' ↕'}</span>
+      {label}<SortArrow order={order} />
     </button>
   }
 
@@ -91,14 +92,14 @@ export function ObservationMembers(props: Props): React.ReactElement {
       <table className="ds-observation-members" aria-label="观察股票列表">
         <thead>
           <tr>
-            <th scope="col" className="ds-member-identity" aria-sort={direction('name') ?? direction('code')}>
-              <div>{heading('name', '名称')}{heading('code', '代码')}</div>
+            <th scope="col" className="ds-member-identity" aria-sort={direction('name')}>
+              {heading('name', '名称')}
             </th>
             <th scope="col" className="ds-member-price" aria-sort={direction('close')}>{heading('close', '收盘价')}</th>
-            <th scope="col" className="ds-member-number ds-member-change" aria-sort={direction('changePct')}>{heading('changePct', '涨跌幅')}</th>
+            <th scope="col" className="ds-member-change" aria-sort={direction('changePct')}>{heading('changePct', '涨跌幅')}</th>
             <th scope="col" className="ds-member-wide">所属组</th>
             <th scope="col" className="ds-member-wide ds-member-date" aria-sort={direction('joined')}>{heading('joined', '加入日期')}</th>
-            <th scope="col" className="ds-member-number ds-member-return" aria-sort={direction('performance')}>
+            <th scope="col" className="ds-member-return" aria-sort={direction('performance')}>
               {heading('performance', <>
                 <span className="ds-member-wide">入选至今表现</span><span className="ds-member-compact">入选至今</span>
               </>)}
@@ -119,17 +120,18 @@ export function ObservationMembers(props: Props): React.ReactElement {
                       event.stopPropagation()
                       props.onStock(stock.securityId)
                     }}>
-                    <strong>{stock.name || stock.code}</strong><span>{stock.code}</span>
+                    <strong>{stock.name || stock.code}</strong>
+                    {stock.name ? <span>{stock.code}</span> : null}
                   </button>
                   <div className="ds-member-compact ds-member-context">
                     {groupTags(stock)}<span>加入 {joined}</span>
                   </div>
                 </td>
                 <td className="ds-member-price" title={stock.quoteTradeDate ?? undefined}><span>{price(stock.close)}</span></td>
-                <td className="ds-member-number" data-tone={tone(stock.changePct)}>{percent(stock.changePct)}</td>
+                <td className="ds-member-change" data-tone={tone(stock.changePct)}>{percent(stock.changePct)}</td>
                 <td className="ds-member-wide">{groupTags(stock)}</td>
                 <td className="ds-member-wide ds-member-date">{joined}</td>
-                <td className="ds-member-number">
+                <td>
                   <button type="button" className="ds-member-performance" data-tone={tone(stock.performance?.changePct)}
                     aria-label={`${stock.name || stock.code}入选至今表现 ${percent(stock.performance?.changePct)}，查看依据`}
                     onClick={(event) => {

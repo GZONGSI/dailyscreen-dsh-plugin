@@ -2,6 +2,7 @@ import * as React from 'react'
 
 import type { CandidateRow, CandidateSort, CandidateSortColumn } from '../contracts/api.ts'
 import { canClassify, candidateControlLabel, candidateControls, observationControl, type CandidateRowAction } from './candidate-actions.ts'
+import { GearIcon, SortArrow } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { badge, mono, note, table, td, th } from './theme.ts'
 
@@ -146,7 +147,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 aria-sort={direction ? direction === 'asc' ? 'ascending' : 'descending' : undefined}>
                 {!supportsNewSorts && ['close', 'changePct', 'observed'].includes(key) ? label :
                   <button type="button" className="ds-candidate-sort" aria-label={`按${label}排序`} onClick={() => props.onSort(key)}>
-                    {label}{direction ? <span aria-hidden="true">{direction === 'asc' ? ' ↑' : ' ↓'}</span> : null}
+                    {label}{direction ? <SortArrow order={direction === 'asc' ? 'ascending' : 'descending'} /> : null}
                   </button>}
               </th>
             })}
@@ -233,7 +234,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                         const rect = event.currentTarget.getBoundingClientRect()
                         setTarget({ candidateId: row.candidateId, trigger: event.currentTarget, x: rect.right - 172, y: rect.bottom + 4, context: false })
                       }}>
-                      <span aria-hidden="true">···</span>
+                      <GearIcon size={14} />
                     </button>
                   </div>
                 </td>
