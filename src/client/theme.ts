@@ -124,6 +124,9 @@ export const mono: React.CSSProperties = {
   wordBreak: 'break-all',
 }
 
+/** 数字读数：沿用界面字体，只固定数字宽度，避免等宽字体把中文标签拉开。 */
+export const numeric: React.CSSProperties = { fontVariantNumeric: 'tabular-nums' }
+
 export const table: React.CSSProperties = {
   width: '100%',
   borderCollapse: 'collapse',

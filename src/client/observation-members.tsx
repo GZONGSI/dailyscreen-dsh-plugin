@@ -65,7 +65,8 @@ export function ObservationMembers(props: Props): React.ReactElement {
   }
 
   const groupTags = (stock: ObservationStock): React.ReactElement => (
-    <span className="ds-observation-tags">
+    <span className="ds-observation-tags"
+      title={stock.groupIds.map((id) => groups.get(id)?.name ?? '未知组').join('、')}>
       {stock.groupIds.map((id) => {
         const group = groups.get(id)
         const star = stock.groupStars?.find((entry) => entry.groupId === id && entry.starred)

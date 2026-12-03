@@ -582,10 +582,10 @@ function HitDetailCard(props: {
 
       {detail.securityId === null ? null : (
         <>
-          <div style={note}>
+          <div style={note}
+            title={detail.market.seriesVersion === null ? undefined : `序列 v${detail.market.seriesVersion}`}>
             行情 {detail.market.adjustLabel}
-            {detail.market.firstDate === null ? '' : ` · 已存 ${detail.market.firstDate} — ${detail.market.latestDate ?? '—'}`}
-            {detail.market.seriesVersion === null ? '' : ` · 序列 v${detail.market.seriesVersion}`}
+            {detail.market.firstDate === null ? '' : ` · 已保存 ${detail.market.firstDate} 起`}
           </div>
           <MarketChart key={detail.securityId} securityId={detail.securityId} name={detail.name} code={detail.code ?? ''} />
           <MarketStats securityId={detail.securityId} />

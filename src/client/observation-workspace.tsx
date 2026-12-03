@@ -31,7 +31,7 @@ import { messageOf } from './error.ts'
 import { ObservationDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
 import { observationPreviewInFilter, selectObservationIntent } from './preview.ts'
-import { button, card, cardHeader, cardTitle, errorText, listItem, note, row, stack } from './theme.ts'
+import { button, card, cardHeader, cardTitle, errorText, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const SORT_LABELS: Record<ObservationSort, string> = {
@@ -671,12 +671,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         <section className="ds-observation-groups" style={card} aria-label="观察组列表">
           <div className="ds-observation-group-bar">
             <ul className="ds-observation-group-options" aria-label="观察组筛选">
-              <li>
-                <button type="button" aria-current={view?.state.groupId === null}
-                  style={{ ...listItem(view?.state.groupId === null), width: 'auto' }}
+              <li className="ds-observation-group-option" data-selected={view?.state.groupId === null ? '' : undefined}>
+                <button type="button" className="ds-observation-group-select"
+                  aria-current={view?.state.groupId === null}
                   disabled={view === null || viewBusy}
                   onClick={() => selectGroup(null)}>
-                  <span>全部观察股票</span>
+                  <span className="ds-observation-group-name">全部观察股票</span>
                   <span className="ds-observation-count">{view?.total ?? 0}</span>
                 </button>
               </li>
@@ -684,13 +684,15 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 const selected = view?.state.groupId === group.groupId
                 const actionsOpen = groupActionsId === group.groupId
                 return (
-                  <li key={group.groupId} className="ds-observation-group-option">
-                    <button type="button" style={{ ...listItem(selected), width: 'auto' }} aria-current={selected}
-                      disabled={viewBusy} onClick={() => selectGroup(group)}>
-                      <span>{group.name}</span>
+                  <li key={group.groupId} className="ds-observation-group-option"
+                    data-selected={selected ? '' : undefined}>
+                    <button type="button" className="ds-observation-group-select" aria-current={selected}
+                      disabled={viewBusy} title={group.name} onClick={() => selectGroup(group)}>
+                      <span className="ds-observation-group-name">{group.name}</span>
                       <span className="ds-observation-count">{group.memberCount}</span>
                     </button>
-                    <button type="button" style={button(false)} aria-label={`观察组操作 ${group.name}`}
+                    <button type="button" className="ds-observation-group-menu"
+                      aria-label={`观察组操作 ${group.name}`}
                       {...{ popovertarget: groupActionsPanelId }}
                       aria-expanded={actionsOpen} aria-controls={actionsOpen ? groupActionsPanelId : undefined}
                       disabled={groupBusy}

@@ -18,8 +18,9 @@ import type { MarketBar, MarketPeriod, MarketSeriesView } from '../contracts/api
 import * as api from './api.ts'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
+import { sourceLabel } from './market-labels.ts'
 import { movingAverage } from './moving-average.ts'
-import { badge, button, color, mono, note, row, stack } from './theme.ts'
+import { badge, button, color, note, row, stack } from './theme.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
@@ -29,6 +30,21 @@ type AveragePeriod = (typeof MA_PERIODS)[number]
 const MA_COLORS: Record<AveragePeriod, string> = { 10: '#d97706', 20: '#8b5cf6', 60: '#0891b2' }
 type AverageState = [AveragePeriod[], React.Dispatch<React.SetStateAction<AveragePeriod[]>>]
 const AverageContext = React.createContext<AverageState | null>(null)
+
+/** 时间轴刻度：年、月、日按刻度类型分别格式化，日刻度带月份，避免只出现「13日」。 */
+function tickMark(time: Time, type: number): string {
+  const parts = typeof time === 'string'
+    ? { year: Number(time.slice(0, 4)), month: Number(time.slice(5, 7)), day: Number(time.slice(8, 10)) }
+    : typeof time === 'number'
+      ? (() => {
+          const date = new Date(time * 1000)
+          return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() }
+        })()
+      : { year: time.year, month: time.month, day: time.day }
+  if (type === 0) return `${parts.year}年` // TickMarkType.Year
+  if (type === 1) return `${parts.month}月` // TickMarkType.Month
+  return `${parts.month}月${parts.day}日`
+}
 
 export function MarketAveragesProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const preferences = React.useState<AveragePeriod[]>([])
@@ -126,7 +142,8 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       return
     }
     const from = Math.max(0, items.length - 120)
-    chart.timeScale().setVisibleLogicalRange({ from, to: items.length - 1 })
+    // 右侧留 8 根空位：最后一个月刻度不贴在画布边缘，标签不会被裁掉。
+    chart.timeScale().setVisibleLogicalRange({ from, to: items.length - 1 + 8 })
   }, [])
 
   const paint = React.useCallback((items: MarketBar[]) => {
@@ -146,7 +163,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       items.map((bar) => ({
         time: bar.date as Time,
         value: bar.volumeLots,
-        color: bar.close >= bar.open ? '#ef444488' : '#10b98188',
+        color: bar.close >= bar.open ? '#dc262655' : '#05966955',
       })),
     )
     for (const [period, line] of averageLines.current) {
@@ -186,7 +203,13 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
           horzLines: { color: palette.grid },
         },
         rightPriceScale: { borderColor: palette.border, minimumWidth: 65 },
-        timeScale: { borderColor: palette.border, timeVisible: false, rightOffset: 4, barSpacing: 6 },
+        timeScale: {
+          borderColor: palette.border,
+          timeVisible: false,
+          rightOffset: 8,
+          barSpacing: 6,
+          tickMarkFormatter: tickMark,
+        },
         crosshair: { mode: 0 },
         handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
         handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
@@ -200,11 +223,15 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         borderDownColor: '#059669',
         wickUpColor: '#dc2626',
         wickDownColor: '#059669',
+        // 最后价由下方读数行承担；不画轴标签，避免压住价格刻度和成交量标签。
+        lastValueVisible: false,
       })
       const volume = chart.addSeries(lib.HistogramSeries, {
         priceFormat: { type: 'volume' as const },
         priceScaleId: '',
         color: '#94a3b8',
+        priceLineVisible: false,
+        lastValueVisible: false,
       })
       chart.priceScale('').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
       chartRef.current = chart
@@ -431,38 +458,38 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
 
   return (
     <section style={{ ...stack, gap: 8 }} aria-label={`${name ?? code ?? securityId} 行情图`}>
-      <div style={row}>
-        {PERIODS.map((item) => (
-          <button
-            key={item}
-            type="button"
-            style={button(false)}
-            aria-pressed={period === item}
-            onClick={() => void changePeriod(item)}
-          >
-            {PERIOD_LABELS[item]}
+      <div className="ds-market-toolbar">
+        <div className="ds-market-period" role="group" aria-label="行情周期">
+          {PERIODS.map((item) => (
+            <button key={item} type="button" aria-pressed={period === item} onClick={() => void changePeriod(item)}>
+              {PERIOD_LABELS[item]}
+            </button>
+          ))}
+        </div>
+        <div className="ds-market-zoom" role="group" aria-label="图表缩放">
+          <button type="button" aria-label="放大图表" title="放大" onClick={() => zoom(0.8)}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14" /></svg>
           </button>
-        ))}
-        <button type="button" style={button(false)} aria-label="放大图表" onClick={() => zoom(0.8)}>＋</button>
-        <button type="button" style={button(false)} aria-label="缩小图表" onClick={() => zoom(1.25)}>－</button>
-        {MA_PERIODS.map((window) => (
-          <button key={window} type="button" style={button(false)}
-            aria-pressed={averages.includes(window)} disabled={!available}
-            className="ds-market-average"
-            onClick={() => setAverages((current) => current.includes(window)
-              ? current.filter((item) => item !== window) : [...current, window])}>
-            <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
-            MA{window}
+          <button type="button" aria-label="缩小图表" title="缩小" onClick={() => zoom(1.25)}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
           </button>
-        ))}
-        <span style={{ flex: 1 }} />
-        {series === null ? null : (
-          <span style={note}>
-            {series.adjustLabel} · 来源 {source ?? '未知'} · 目标 {series.targetTradeDate}
-            {series.upToDate === false ? ' · 尚未补齐' : ''}
-          </span>
-        )}
-        <button type="button" style={button(false)} disabled={updating} onClick={() => void updateCurrent()}>
+        </div>
+        <div className="ds-market-averages" role="group" aria-label="均线">
+          {MA_PERIODS.map((window) => (
+            <button key={window} type="button" className="ds-market-average"
+              aria-pressed={averages.includes(window)} disabled={!available}
+              onClick={() => setAverages((current) => current.includes(window)
+                ? current.filter((item) => item !== window) : [...current, window])}>
+              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
+              MA{window}
+            </button>
+          ))}
+        </div>
+        <span className="ds-market-spacer" />
+        <button type="button" className="ds-market-update" style={button(false)} disabled={updating}
+          onClick={() => void updateCurrent()}>
           {updating ? '正在更新…' : '更新当前证券'}
         </button>
       </div>
@@ -480,17 +507,17 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         </div>
       )}
       {available && readout !== null ? (
-        <div aria-label="行情读数" style={{ ...row, ...mono, fontSize: 12 }}>
+        <div className="ds-market-readout" aria-label="行情读数" style={row}>
           <span>{readout.date}</span>
           <span>开 {readout.open.toFixed(2)}</span>
           <span>高 {readout.high.toFixed(2)}</span>
           <span>低 {readout.low.toFixed(2)}</span>
           <span>收 {readout.close.toFixed(2)}</span>
-          <span>量 {readout.volumeLots.toFixed(0)} 手</span>
-          {readout.turnoverPct === null ? null : <span>换手 {readout.turnoverPct.toFixed(2)}%</span>}
+          <span>成交量 {readout.volumeLots.toFixed(0)} 手</span>
+          {readout.turnoverPct === null ? null : <span>换手率 {readout.turnoverPct.toFixed(2)}%</span>}
           {MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
             const value = averagePoints.current.get(window)?.find((point) => point.time === readout.date)?.value
-            return <span key={window} className="ds-market-average">
+            return <span key={window} className="ds-market-average-value">
               <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
               MA{window} {value?.toFixed(2) ?? '—'}
             </span>
@@ -498,21 +525,27 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         </div>
       ) : null}
       {available ? (
-        <div style={row}>
-          <span style={note}>
-            已存 {series?.firstDate ?? '—'} — {series?.latestDate ?? '—'}
-            {lastVisible === null ? '' : ` · 可见 ${lastVisible}`}
-          </span>
-          <span style={{ flex: 1 }} />
-          <button
-            type="button"
-            style={button(false)}
-            disabled={loadingEarlier || series?.earlierAvailable !== true}
-            onClick={() => void loadEarlier()}
-          >
-            {loadingEarlier ? '正在加载更早行情…' : '看更早'}
-          </button>
-        </div>
+        <>
+          <div className="ds-market-caption">
+            <span title={source === null ? undefined : `来源标识 ${source} · 序列 v${series?.seriesVersion ?? '—'}`}>
+              {series?.adjustLabel} · 数据截至 {series?.targetTradeDate}
+              {series?.upToDate === false ? ' · 尚未补齐' : ''} · 来源：{sourceLabel(source)}
+            </span>
+          </div>
+          <div className="ds-market-caption">
+            <span>
+              {series?.firstDate === null || series?.firstDate === undefined
+                ? '已保存历史起点未知'
+                : `已保存 ${series.firstDate} 起`}
+              {lastVisible === null ? '' : ` · 当前显示 ${lastVisible}`}
+            </span>
+            <span className="ds-market-spacer" />
+            <button type="button" style={button(false)} disabled={loadingEarlier || series?.earlierAvailable !== true}
+              onClick={() => void loadEarlier()}>
+              {loadingEarlier ? '正在加载更早行情…' : '看更早'}
+            </button>
+          </div>
+        </>
       ) : null}
       {error === null ? null : <span role="alert" style={{ ...note, color: color.error }}>{error}</span>}
       {notice === null ? null : <span style={note} role="status">{notice}</span>}
