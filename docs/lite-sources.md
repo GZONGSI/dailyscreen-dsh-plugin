@@ -2,6 +2,17 @@
 
 本文记录首轮实现实际参考过的 Lite 文件及内容摘要。后续复用范围和 Research 退役条件见[后续开发架构](architecture.md#8-源码复用与实施顺序)。
 
+## 个股均线（工作台体验工单 04）
+
+复用 Lite 的完整窗口滚动均值，在插件的 `src/client/moving-average.ts` 和共用图表中按已加载周期 K 线计算。按钮沿用独立开关，开关状态保存在本次工作台会话。样本复核见 `tests/moving-average.test.ts`。
+
+| Lite 文件（相对 `dailyscreenlite-main/`） | SHA-256 |
+| --- | --- |
+| `frontend/src/features/quotes/series.ts` | `a33e965bbf88eca641bdac95870120fc81fa9849620aeabede0d18be634c1628` |
+| `frontend/src/features/quotes/CandleChart.tsx` | `f61ea8ac58486f73e321585f6b372c8e1f1e8f3a1685d88e70260c83328f313a` |
+| `frontend/src/features/quotes/ChartSession.tsx` | `a53e7cd87d06793386d8b4adc3fd345e56221d5a3f07a3d6ecb1cbdaf1b1403a` |
+| `frontend/tests/e2e/moving-average.spec.ts` | `ad27871f9b689eca0eee13cf977e2cea54330c92a0c47f153e0ec19f8cbe36cc` |
+
 ## 行情、数据页与区间统计（工单 03）
 
 Market、个股图表和数据中心参考了工单 03 实施时的 Lite 生产链。当时 Lite 的 `HEAD` 为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树另有 40 项未提交修改。下表用各文件的 SHA-256 标识实际参考内容。插件在独立运行环境中实现这些业务语义。

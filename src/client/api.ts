@@ -412,8 +412,13 @@ async function fetchObservationGroupPage(offset: number): Promise<ObservationGro
 }
 
 /** 观察工作表：组、按证券去重的列表与已保存的浏览位置。 */
-export async function fetchObservationView(offset = 0): Promise<ObservationView> {
-  const body = await readJson<ObservationView>(await request(`/observation?offset=${offset}`), '/observation')
+export async function fetchObservationView(
+  offset = 0, options?: { around?: string; stableOrder?: boolean },
+): Promise<ObservationView> {
+  const query = new URLSearchParams({ offset: String(offset) })
+  if (options?.around !== undefined) query.set('around', options.around)
+  if (options?.stableOrder === true) query.set('order', 'stable')
+  const body = await readJson<ObservationView>(await request(`/observation?${query}`), '/observation')
   const view = readObservationView(body)
   if (view.groupTotal > view.groups.length) {
     return { ...view, groups: (await fetchObservationGroups()).groups }

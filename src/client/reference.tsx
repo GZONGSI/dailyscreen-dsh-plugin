@@ -272,6 +272,7 @@ export function AttachReferenceButton(props: {
   source: PageReferenceSource
   filters?: ScopeFilters | null
   groupId?: string | null
+  hideUnavailable?: boolean
   /** 监控提示的评估条件；透传到引用条件。 */
   monitoring?: MonitoringReferenceFilter | null
 }): React.ReactElement | null {
@@ -288,6 +289,7 @@ export function AttachReferenceButton(props: {
   }, [])
   if (attachment === null) return null
   const available = attachment.sessionId !== null && attachment.inputActions !== null
+  if (!available && props.hideUnavailable === true) return null
   const onAttach = async (): Promise<void> => {
     if (busy || !available) return
     setBusy(true)

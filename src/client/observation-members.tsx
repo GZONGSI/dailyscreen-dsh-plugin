@@ -1,0 +1,165 @@
+import * as React from 'react'
+
+import type { ObservationGroup, ObservationSort, ObservationStock } from '../contracts/api.ts'
+import { beijingStamp } from './time.ts'
+import { button, note, row } from './theme.ts'
+
+type SortColumn = 'name' | 'code' | 'close' | 'changePct' | 'joined' | 'performance'
+
+const SORTS: Record<SortColumn, readonly [ObservationSort, ObservationSort]> = {
+  name: ['name', 'name_desc'],
+  code: ['code', 'code_desc'],
+  close: ['close', 'close_desc'],
+  changePct: ['changePct', 'changePct_desc'],
+  joined: ['joined_asc', 'joined'],
+  performance: ['performance', 'performance_desc'],
+}
+
+interface Props {
+  stocks: readonly ObservationStock[]
+  groups: readonly ObservationGroup[]
+  selectedId: string | null
+  sort: ObservationSort
+  quoteSortSupported: boolean
+  disabled: boolean
+  onSort: (sort: ObservationSort) => void
+  onStock: (securityId: string) => void
+  onGroup: (group: ObservationGroup, securityId: string) => void
+}
+
+function percent(value: number | null | undefined): string {
+  if (value == null) return '—'
+  return `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
+}
+
+function tone(value: number | null | undefined): 'rise' | 'fall' | undefined {
+  return value == null || value === 0 ? undefined : value > 0 ? 'rise' : 'fall'
+}
+
+function price(value: number | null | undefined): string {
+  return value == null ? '—' : value.toFixed(2)
+}
+
+export function ObservationMembers(props: Props): React.ReactElement {
+  const [basis, setBasis] = React.useState<ObservationStock | null>(null)
+  const dialog = React.useRef<HTMLDialogElement>(null)
+  const title = React.useId()
+  const groups = new Map(props.groups.map((group) => [group.groupId, group]))
+
+  React.useEffect(() => {
+    if (basis !== null && dialog.current?.open === false) dialog.current.showModal()
+  }, [basis])
+
+  const direction = (column: SortColumn): 'ascending' | 'descending' | undefined => {
+    if (props.sort === SORTS[column][0]) return 'ascending'
+    return props.sort === SORTS[column][1] ? 'descending' : undefined
+  }
+
+  const heading = (column: SortColumn, label: React.ReactNode): React.ReactElement => {
+    const order = direction(column)
+    return <button type="button" className="ds-observation-sort-column" data-active={order === undefined ? undefined : ''}
+      disabled={props.disabled || (!props.quoteSortSupported && ['close', 'changePct', 'performance'].includes(column))}
+      onClick={() => props.onSort(SORTS[column][order === 'ascending' ? 1 : 0])}>
+      {label}<span aria-hidden="true">{order === 'ascending' ? ' ↑' : order === 'descending' ? ' ↓' : ' ↕'}</span>
+    </button>
+  }
+
+  const groupTags = (stock: ObservationStock): React.ReactElement => (
+    <span className="ds-observation-tags">
+      {stock.groupIds.map((id) => {
+        const group = groups.get(id)
+        const star = stock.groupStars?.find((entry) => entry.groupId === id && entry.starred)
+        return group === undefined
+          ? <span key={id}>未知组</span>
+          : <button key={id} type="button" data-starred={star === undefined ? undefined : ''}
+            title={star?.reason ? `${group.name}：${star.reason}` : group.name}
+            aria-label={`转到观察组 ${group.name}${star ? '（已加星）' : ''}`}
+            disabled={props.disabled} onClick={(event) => {
+              event.stopPropagation()
+              props.onGroup(group, stock.securityId)
+            }}>
+            {star === undefined ? '' : '★ '}{group.name}
+          </button>
+      })}
+    </span>
+  )
+
+  const performance = basis?.performance
+  return (
+    <>
+      <table className="ds-observation-members" aria-label="观察股票列表">
+        <thead>
+          <tr>
+            <th scope="col" className="ds-member-identity" aria-sort={direction('name') ?? direction('code')}>
+              <div>{heading('name', '名称')}{heading('code', '代码')}</div>
+            </th>
+            <th scope="col" className="ds-member-price" aria-sort={direction('close')}>{heading('close', '收盘价')}</th>
+            <th scope="col" className="ds-member-number ds-member-change" aria-sort={direction('changePct')}>{heading('changePct', '涨跌幅')}</th>
+            <th scope="col" className="ds-member-wide">所属组</th>
+            <th scope="col" className="ds-member-wide ds-member-date" aria-sort={direction('joined')}>{heading('joined', '加入日期')}</th>
+            <th scope="col" className="ds-member-number ds-member-return" aria-sort={direction('performance')}>
+              {heading('performance', <>
+                <span className="ds-member-wide">入选至今表现</span><span className="ds-member-compact">入选至今</span>
+              </>)}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {props.stocks.map((stock) => {
+            const selected = stock.securityId === props.selectedId
+            const joined = stock.joinedAt ? beijingStamp(stock.joinedAt).slice(0, 10) : '—'
+            return (
+              <tr key={stock.securityId} data-selected={selected ? '' : undefined}
+                onClick={() => { if (!props.disabled) props.onStock(stock.securityId) }}>
+                <td>
+                  <button type="button" className="ds-observation-stock" aria-current={selected}
+                    data-security-id={stock.securityId} disabled={props.disabled}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onStock(stock.securityId)
+                    }}>
+                    <strong>{stock.name || stock.code}</strong><span>{stock.code}</span>
+                  </button>
+                  <div className="ds-member-compact ds-member-context">
+                    {groupTags(stock)}<span>加入 {joined}</span>
+                  </div>
+                </td>
+                <td className="ds-member-price" title={stock.quoteTradeDate ?? undefined}><span>{price(stock.close)}</span></td>
+                <td className="ds-member-number" data-tone={tone(stock.changePct)}>{percent(stock.changePct)}</td>
+                <td className="ds-member-wide">{groupTags(stock)}</td>
+                <td className="ds-member-wide ds-member-date">{joined}</td>
+                <td className="ds-member-number">
+                  <button type="button" className="ds-member-performance" data-tone={tone(stock.performance?.changePct)}
+                    aria-label={`${stock.name || stock.code}入选至今表现 ${percent(stock.performance?.changePct)}，查看依据`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setBasis(stock)
+                    }}>
+                    {percent(stock.performance?.changePct)}
+                  </button>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <dialog ref={dialog} className="ds-observation-dialog" aria-labelledby={title} onClose={() => setBasis(null)}>
+        <h3 id={title}>入选至今表现</h3>
+        {basis === null ? null : (
+          <>
+            <span style={note}>{basis.name} · {basis.code}</span>
+            <dl>
+              <dt>首次入选日</dt><dd>{performance?.firstSelectedOn ?? '缺少入选记录'}</dd>
+              <dt>起算收盘价</dt><dd>{performance?.startDate ?? '交易日未确认'} · {performance?.startClose == null ? '缺少行情' : price(performance.startClose)}</dd>
+              <dt>最新收盘价</dt><dd>{performance?.endDate ?? '交易日未确认'} · {performance?.endClose == null ? '缺少行情' : price(performance.endClose)}</dd>
+              <dt>累计涨跌幅</dt><dd data-tone={tone(performance?.changePct)}>{percent(performance?.changePct)}</dd>
+            </dl>
+            {performance?.startDate != null && performance.startDate !== performance.firstSelectedOn
+              ? <p style={note}>首次入选日为非交易日，按上一交易日收盘价起算。</p> : null}
+          </>
+        )}
+        <form method="dialog" style={row}><button type="submit" style={button(false)}>关闭</button></form>
+      </dialog>
+    </>
+  )
+}

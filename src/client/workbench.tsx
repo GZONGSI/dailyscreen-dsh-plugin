@@ -29,6 +29,7 @@ import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { MarketAveragesProvider } from './market-chart.tsx'
 import { MarketWorkspace } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
@@ -1207,6 +1208,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
   return (
     <ReferenceProvider value={attachment}>
+      <MarketAveragesProvider>
       <div
         className="dailyscreen-workbench"
         data-dailyscreen-surface={surface}
@@ -1535,6 +1537,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           }}
         />
       </div>
+      </MarketAveragesProvider>
     </ReferenceProvider>
   )
 }

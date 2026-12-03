@@ -101,6 +101,19 @@ def selections(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
+def first_selection_dates(conn: sqlite3.Connection, security_ids: list[str]) -> dict[str, str]:
+    dates = {}
+    for offset in range(0, len(security_ids), 800):
+        batch = security_ids[offset : offset + 800]
+        marks = ",".join("?" for _ in batch)
+        rows = conn.execute(
+            f"select security_id, min(import_date) from daily_selections where security_id in ({marks}) group by security_id",
+            batch,
+        )
+        dates.update(rows)
+    return dates
+
+
 def sources(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     """每个候选的来源证据（按追加时间升序）。"""
     rows = conn.execute(

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -20,6 +21,8 @@ from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.securities import SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.protocol import MAX_FRAME_BYTES  # noqa: E402
 from dailyscreen_plugin.transport import encode_frame  # noqa: E402
+from dailyscreen_plugin.market import store as market_store  # noqa: E402
+from dailyscreen_plugin.market.models import Bar, Factor  # noqa: E402
 from test_classification_service import (  # noqa: E402
     CATALOG,
     ClassificationTestBase,
@@ -338,6 +341,62 @@ class ObservationStateTest(ObservationTestBase):
         self.assertEqual(after["sourceCount"], before["sourceCount"])
         self.assertEqual(after["history"], before["history"])
         self.assertEqual(after["notes"][0]["body"], "长期跟踪")
+
+
+class ObservationPerformanceTest(ObservationTestBase):
+    clock_start = "2026-11-15T09:00:00+08:00"
+
+    def test_performance_uses_calendar_and_sorts_entire_group_before_paging(self) -> None:
+        friday, monday, tuesday = (date(2026, 11, day) for day in (13, 16, 17))
+        self.import_codes("sunday-picks", ["600000", "000001", "600519"])
+        self.clock.advance(days=1)
+        self.import_codes("monday-picks", ["300750"])
+        self.clock.advance(days=1, hours=9)
+        group = self.create_group("表现排序")
+        series = {
+            "600000.SH": [(friday, 1.56), (monday, 1.67), (tuesday, 3.48)],
+            "000001.SZ": [(friday, 10.0), (monday, 9.20), (tuesday, 9.0)],
+            "300750.SZ": [(friday, 20.0), (tuesday, 21.0)],
+            "600519.SH": [(friday, 30.0), (monday, 31.0)],
+        }
+        for security in series:
+            self.observe(security, [group["groupId"]], revision=0)
+        with self.core.storage.transaction() as conn:
+            market_store.replace_calendar_month(conn, "2026-11", (friday, monday, tuesday),
+                                                source="fixture", updated_at="2026-11-17")
+            for security, points in series.items():
+                market_store.publish(
+                    conn, security_id=security, source="fixture", fetched_at="2026-11-17", target=tuesday,
+                    bars=[Bar(security, day, close, close, close, close, 1.0, None)
+                          for day, close in points],
+                    factors=[Factor(friday, 1.0), Factor(tuesday, 2.0)]
+                    if security == "600000.SH" else [Factor(friday, 1.0)],
+                )
+        self.update_view({"groupId": group["groupId"], "sort": "performance_desc"})
+        first = self.core.read("observation.view", {"limit": 1})["stocks"][0]
+        self.assertEqual(first["securityId"], "600000.SH")
+        self.assertEqual(first["close"], 3.48)
+        self.assertEqual(first["performance"]["firstSelectedOn"], "2026-11-15")
+        self.assertEqual(first["performance"]["startDate"], "2026-11-13")
+        self.assertEqual(first["performance"]["startClose"], 3.12)
+        self.assertAlmostEqual(first["performance"]["changePct"], 11.5384615)
+        anchored = self.core.read("observation.view", {"limit": 1, "around": "000001.SZ"})
+        self.assertEqual(anchored["offset"], 1)
+        self.assertEqual(anchored["stocks"][0]["securityId"], "000001.SZ")
+        self.assertIsNone(anchored["state"]["currentSecurityId"])
+
+        self.update_view({"sort": "performance"})
+        self.assertEqual([row["securityId"] for row in self.observation_view()["stocks"]],
+                         ["000001.SZ", "600000.SH", "300750.SZ", "600519.SH"])
+        missing = self.core.read("observation.view", {"limit": 1, "offset": 2})["stocks"][0]
+        self.assertEqual(missing["performance"]["startDate"], "2026-11-16")
+        self.assertIsNone(missing["performance"]["startClose"])
+        self.assertIsNone(missing["performance"]["changePct"])
+        self.assertIsNone(missing["changePct"])
+        stale = self.core.read("observation.view", {"limit": 1, "offset": 3})["stocks"][0]
+        self.assertEqual(stale["close"], 31.0)
+        self.assertEqual(stale["performance"]["endDate"], "2026-11-17")
+        self.assertIsNone(stale["performance"]["endClose"])
 
 
 class ObservationViewTest(ObservationTestBase):

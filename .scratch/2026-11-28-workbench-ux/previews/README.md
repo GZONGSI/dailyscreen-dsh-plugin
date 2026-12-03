@@ -1,6 +1,6 @@
 # 工作台实现预览
 
-静态 PNG 使用内置 ImageGen 生成，用于核对布局、信息层级和操作位置。候选归类用可交互的 HTML 原型。行情、代码、日期和计数为示例。控件尺寸、交互规则和完整状态以 Spec 与各工单为准。
+静态 PNG 使用内置 ImageGen 生成，用于核对布局、信息层级和操作位置。候选归类和自选观察用可交互的 HTML 原型。行情、代码、日期和计数为示例。控件尺寸、交互规则和完整状态以 Spec 与各工单为准。
 
 | 文档 | 预览 | 对照重点 |
 | --- | --- | --- |
@@ -8,7 +8,7 @@
 | [01 问财](../issues/01-wencai-clean-ui.md) | [查看](01-wencai.png) | Desktop 完整读取后的交接与 Web 未连接 |
 | [02 共用骨架](../issues/02-workbench-skeleton.md) | [查看](02-workbench-skeleton.png) | 宽屏一行顶栏、窄栏两行顶栏、运行异常诊断 |
 | [03 候选归类](../issues/03-candidate-one-primary.md) | [查看 HTML](03-candidate-prototype.html) | 主区与 380px 右栏、同行工具栏、日期和筛选、列表与队列操作 |
-| [04 观察组](../issues/04-observation-layout.md) | [查看](04-observation.png) | 行菜单、两栏成员与星标、窄栏两行成员 |
+| [04 自选观察](../issues/04-observation-layout.md) | [查看 HTML](04-stock-detail-prototype.html) | 顶部观察组浮层、4:6 成员表与详情、入选至今表现 |
 | [05 监控](../issues/05-monitoring-conclusion-first.md) | [查看](05-monitoring.png) | 评估结论、逐条规则筛选、提示详情和准备复盘 |
 | [06 导入与数据中心](../issues/06-import-and-data.md) | [查看](06-import-and-data.png) | 导入待提交与结果、行情汇总与待补齐证券 |
 | [07 文案与恢复](../issues/07-copy-and-recovery.md) | [查看](07-copy-and-recovery.png) | 结果待确认、未知状态与删除确认 |
@@ -61,7 +61,7 @@ Three distinct framed page content views only, beginning below navigation. No br
 </details>
 
 <details>
-<summary>04 观察组</summary>
+<summary>04 自选观察旧版静态图</summary>
 
 ```text
 Use case: ui-mockup. Make a clear target-state Chinese UI implementation reference for the user's own DailyScreen Lite plugin, flat restrained cool-white and gray surfaces, slim dividers, 8 px controls, tidy Chinese sans-serif, one blue primary button, no device frames. Two independent content-only panels, absolutely no application navigation or page topbar. Left wide panel: small group sidebar with rows “默认观察组” and “重点观察”, clicked ellipsis shows “重命名”, “周期复盘”, “删除”. Right of this sidebar, member heading “默认观察组 · 2 只证券”; two member rows “平安银行 000001” and “万科A 000002”, with “已观察” and dates “2026-11-18”, “2026-11-17”. Under first member inline show ONLY ONE “组内星标” block: two quiet chips “默认观察组 · 未加星” and “重点观察 · 已加星”; a label “目标组：默认观察组” directly adjacent to exactly ONE blue “加星” button. Do not duplicate the star button anywhere in this wide panel; no buttons or group selectors above member rows except group menu. Right narrow 380px panel: a compact group picker “默认观察组” and the same two members in two-line layout with row 1 name and six-digit code, row 2 group and joining date. No detail or star editor open in this narrow view. No duplicate controls, no fake legends or additional actions.

@@ -121,6 +121,36 @@ def latest_closes(conn: sqlite3.Connection, security_ids: list[str]) -> dict[str
     return quotes
 
 
+def adjusted_closes_on(
+    conn: sqlite3.Connection, points: set[tuple[str, date]],
+) -> dict[tuple[str, date], float]:
+    """读取指定交易日的收盘价，运用与图表相同的序列前复权锚点。"""
+    requested = sorted(points)
+    prices = {}
+    for offset in range(0, len(requested), 400):
+        batch = requested[offset : offset + 400]
+        tuples = ",".join("(?,?)" for _ in batch)
+        params = [part for security_id, day in batch for part in (security_id, day.isoformat())]
+        rows = conn.execute(
+            f"""
+            with requested(security_id, trade_date) as (values {tuples})
+            select bars.security_id, bars.trade_date, bars.close, series.anchor,
+              (select factor from market_factors where security_id = bars.security_id
+               and effective_date <= bars.trade_date order by effective_date desc limit 1) as factor
+            from requested
+            join market_raw_bars bars using(security_id, trade_date)
+            join market_series series on series.security_id = bars.security_id
+            """,
+            params,
+        )
+        for row in rows:
+            if row["factor"]:
+                prices[(row["security_id"], date.fromisoformat(row["trade_date"]))] = round(
+                    row["close"] * (row["anchor"] / row["factor"]), 2,
+                )
+    return prices
+
+
 def series_head(conn: sqlite3.Connection, security_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         "select * from market_series where security_id=?", (security_id,)

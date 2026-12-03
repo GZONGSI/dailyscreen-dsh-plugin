@@ -433,6 +433,8 @@ async function dispatch(
     const input = {
       offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
       limit: queryInteger(url, 'limit', OBSERVATION_STOCK_PAGE, 1, OBSERVATION_STOCK_PAGE),
+      ...(url.searchParams.has('around') ? { around: url.searchParams.get('around')! } : {}),
+      ...(url.searchParams.get('order') === 'stable' ? { stableOrder: true } : {}),
     }
     writeJson(res, 200, await runtime.read('observation.view', input))
     return

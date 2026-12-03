@@ -18,11 +18,22 @@ import type { MarketBar, MarketPeriod, MarketSeriesView } from '../contracts/api
 import * as api from './api.ts'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
+import { movingAverage } from './moving-average.ts'
 import { badge, button, color, mono, note, row, stack } from './theme.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
 const PAGE = 400
+const MA_PERIODS = [10, 20, 60] as const
+type AveragePeriod = (typeof MA_PERIODS)[number]
+const MA_COLORS: Record<AveragePeriod, string> = { 10: '#d97706', 20: '#8b5cf6', 60: '#0891b2' }
+type AverageState = [AveragePeriod[], React.Dispatch<React.SetStateAction<AveragePeriod[]>>]
+const AverageContext = React.createContext<AverageState | null>(null)
+
+export function MarketAveragesProvider({ children }: { children: React.ReactNode }): React.ReactElement {
+  const preferences = React.useState<AveragePeriod[]>([])
+  return <AverageContext.Provider value={preferences}>{children}</AverageContext.Provider>
+}
 
 interface ViewState {
   period: MarketPeriod
@@ -37,6 +48,7 @@ interface MarketChartProps {
   securityId: string
   name?: string
   code?: string
+  onUpdated?: () => void | Promise<void>
 }
 
 function chartColors(): { background: string; text: string; grid: string; border: string } {
@@ -69,11 +81,18 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
   return 'running'
 }
 
-export function MarketChart({ securityId, name, code }: MarketChartProps): React.ReactElement {
+export function MarketChart({ securityId, name, code, onUpdated }: MarketChartProps): React.ReactElement {
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeRef = React.useRef<ISeriesApi<'Histogram'> | null>(null)
+  const averageLines = React.useRef(new Map<AveragePeriod, ISeriesApi<'Line'>>())
+  const averagePoints = React.useRef(new Map<AveragePeriod, ReturnType<typeof movingAverage>>())
+  const preferences = React.useContext(AverageContext)
+  const localPreferences = React.useState<AveragePeriod[]>([])
+  const [averages, setAverages] = preferences ?? localPreferences
+  const averagesRef = React.useRef(averages)
+  averagesRef.current = averages
   const saved = VIEWS.get(securityId)
   const [period, setPeriod] = React.useState<MarketPeriod>(saved?.period ?? 'day')
   const [series, setSeries] = React.useState<MarketSeriesView | null>(null)
@@ -130,7 +149,16 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
         color: bar.close >= bar.open ? '#ef444488' : '#10b98188',
       })),
     )
+    for (const [period, line] of averageLines.current) {
+      const points = movingAverage(items, period)
+      line.setData(points)
+      averagePoints.current.set(period, points)
+    }
   }, [])
+
+  React.useEffect(() => {
+    for (const [period, line] of averageLines.current) line.applyOptions({ visible: averages.includes(period) })
+  }, [averages])
 
   // 图表库按页面懒加载：未打开个股详情时不初始化整套图表，导入页不背这份开销。
   React.useEffect(() => {
@@ -146,7 +174,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
       if (disposed) return
       const palette = chartColors()
       chart = lib.createChart(element, {
-        width: element.clientWidth,
+        width: Math.max(1, element.clientWidth),
         height: 360,
         layout: {
           background: { type: lib.ColorType.Solid, color: palette.background },
@@ -182,6 +210,16 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
       chartRef.current = chart
       candleRef.current = candle
       volumeRef.current = volume
+      for (const window of MA_PERIODS) {
+        averageLines.current.set(window, chart.addSeries(lib.LineSeries, {
+          color: MA_COLORS[window],
+          lineWidth: 1,
+          visible: averagesRef.current.includes(window),
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        }))
+      }
 
       onMove = (param: MouseEventParams<Time>): void => {
         if (!param.point || param.time === undefined) {
@@ -230,6 +268,8 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
       chartRef.current = null
       candleRef.current = null
       volumeRef.current = null
+      averageLines.current.clear()
+      averagePoints.current.clear()
     }
     // 主题跟随宿主；只在证券切换或首次挂载时重建，避免每次渲染丢视口。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,6 +411,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
                 ? '更新已取消；已保存的行情保留。'
                 : '更新仍在后台进行；可稍后点顶栏「刷新」回读，或在数据中心查看进度。',
       )
+      if (readBack) void onUpdated?.()
     } catch (cause) {
       if (rejected(cause)) {
         setPendingRequest(null)
@@ -384,7 +425,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
     }
   }
 
-  const readout = hover ?? bars[bars.length - 1] ?? null
+  const readout = (hover === null ? null : bars.find((bar) => bar.date === hover.date)) ?? bars.at(-1) ?? null
   const available = series?.available === true && bars.length > 0
   const source = series?.source ?? null
 
@@ -404,6 +445,16 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
         ))}
         <button type="button" style={button(false)} aria-label="放大图表" onClick={() => zoom(0.8)}>＋</button>
         <button type="button" style={button(false)} aria-label="缩小图表" onClick={() => zoom(1.25)}>－</button>
+        {MA_PERIODS.map((window) => (
+          <button key={window} type="button" style={button(false)}
+            aria-pressed={averages.includes(window)} disabled={!available}
+            className="ds-market-average"
+            onClick={() => setAverages((current) => current.includes(window)
+              ? current.filter((item) => item !== window) : [...current, window])}>
+            <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
+            MA{window}
+          </button>
+        ))}
         <span style={{ flex: 1 }} />
         {series === null ? null : (
           <span style={note}>
@@ -418,6 +469,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
       <div
         ref={container}
         data-ds-market-chart={securityId}
+        hidden={!available}
         style={{ width: '100%', height: 360, border: `1px solid ${color.border}`, borderRadius: 10, overflow: 'hidden' }}
       />
       {available ? null : (
@@ -428,7 +480,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
         </div>
       )}
       {available && readout !== null ? (
-        <div style={{ ...row, ...mono, fontSize: 12 }}>
+        <div aria-label="行情读数" style={{ ...row, ...mono, fontSize: 12 }}>
           <span>{readout.date}</span>
           <span>开 {readout.open.toFixed(2)}</span>
           <span>高 {readout.high.toFixed(2)}</span>
@@ -436,6 +488,13 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
           <span>收 {readout.close.toFixed(2)}</span>
           <span>量 {readout.volumeLots.toFixed(0)} 手</span>
           {readout.turnoverPct === null ? null : <span>换手 {readout.turnoverPct.toFixed(2)}%</span>}
+          {MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
+            const value = averagePoints.current.get(window)?.find((point) => point.time === readout.date)?.value
+            return <span key={window} className="ds-market-average">
+              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
+              MA{window} {value?.toFixed(2) ?? '—'}
+            </span>
+          })}
         </div>
       ) : null}
       {available ? (
@@ -462,7 +521,7 @@ export function MarketChart({ securityId, name, code }: MarketChartProps): React
           用原请求重试更新
         </button>
       )}
-      {series === null || series.earlierAvailable !== false ? null : (
+      {!available || series.earlierAvailable !== false ? null : (
         <span style={badge('idle')}>已到已保存历史起点</span>
       )}
     </section>

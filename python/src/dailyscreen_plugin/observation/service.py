@@ -34,6 +34,7 @@ from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
+from .performance import add_quotes
 from .models import (
     GROUP_PAGE,
     MAX_SEARCH_ROWS,
@@ -115,7 +116,12 @@ class ObservationService:
                 }
                 return self._view(conn, state, offset, limit, allowed=allowed)
             state = self._view_state(conn, viewer)
-            return self._view(conn, state, offset, limit)
+            around = (payload or {}).get("around")
+            return self._view(
+                conn, state, offset, limit,
+                around=normalize_id(around, "around") if around is not None else None,
+                stable_order=(payload or {}).get("stableOrder") is True,
+            )
 
     def _view_state(
         self, conn, viewer: str | None, *, persist: bool = False, stamp: str = ""
@@ -701,7 +707,7 @@ class ObservationService:
 
     def _view(
         self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int,
-        *, allowed: set[str] | None = None,
+        *, allowed: set[str] | None = None, around: str | None = None, stable_order: bool = False,
     ) -> dict[str, Any]:
         if state["groupId"] is not None and store.group(conn, state["groupId"]) is None:
             if allowed is not None:
@@ -716,7 +722,13 @@ class ObservationService:
             row["code"] = code
             row["exchange"] = exchange
             row["name"] = names.get(row["securityId"], "")
-        page = _sorted(stocks, state["sort"])[offset : offset + limit]
+        add_quotes(conn, stocks, self._clock())
+        ordered = _sorted(stocks, "code" if stable_order else state["sort"])
+        if around is not None:
+            index = next((index for index, row in enumerate(ordered) if row["securityId"] == around), None)
+            if index is not None:
+                offset = index // limit * limit
+        page = ordered[offset : offset + limit]
         for row in page:
             row.pop("joinOrder", None)
         groups = store.groups(conn)
@@ -815,6 +827,12 @@ def _split_id(security_id: str) -> tuple[str, str]:
 
 
 def _sorted(stocks: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
+    column = sort.removesuffix("_desc")
+    if column in ("close", "changePct", "performance"):
+        def order(row):
+            value = row["performance"]["changePct"] if column == "performance" else row[column]
+            return (value is None, (value or 0) * (-1 if sort.endswith("_desc") else 1), row["securityId"])
+        return sorted(stocks, key=order)
     if sort in ("joined", "joined_asc"):
         return sorted(
             stocks,

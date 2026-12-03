@@ -556,6 +556,12 @@ export type ObservationSort =
   | 'name_desc'
   | 'code'
   | 'code_desc'
+  | 'close'
+  | 'close_desc'
+  | 'changePct'
+  | 'changePct_desc'
+  | 'performance'
+  | 'performance_desc'
 
 /** 观察工作区自己的浏览位置；与候选归类分别保存。 */
 export interface ObservationViewState {
@@ -572,6 +578,10 @@ export interface ObservationStock {
   name: string
   groupIds: string[]
   joinedAt: string
+  close?: number | null
+  changePct?: number | null
+  quoteTradeDate?: string | null
+  performance?: ObservationPerformance
   state: CandidateState
   revision: number
   viewedAt: string | null
@@ -581,6 +591,15 @@ export interface ObservationStock {
    * 与 `groupIds` 一一对应；旧库或旧读取没有该字段时按未加星处理。
    */
   groupStars?: Array<{ groupId: string; starred: boolean; reason: string | null }>
+}
+
+export interface ObservationPerformance {
+  firstSelectedOn: string | null
+  startDate: string | null
+  startClose: number | null
+  endDate: string | null
+  endClose: number | null
+  changePct: number | null
 }
 
 /** `GET /dailyscreen/api/observation` 的当前列表页。 */

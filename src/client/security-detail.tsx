@@ -137,7 +137,7 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
   )
 }
 
-function SecurityEvidence({ candidate }: { candidate: CandidateDetail }): React.ReactElement {
+export function SecurityEvidence({ candidate }: { candidate: CandidateDetail }): React.ReactElement {
   const [evidence, setEvidence] = React.useState<CandidateDetail | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -278,6 +278,8 @@ export interface GroupStarSectionProps {
   busy?: boolean
   /** 未入组时是否给出「加入观察组并加星」入口；监控临时详情里只读，不开新关系。 */
   allowJoin?: boolean
+  /** 观察详情使用单一目标组；null 表示由用户选择。 */
+  focusGroupId?: string | null
   /** 星标成功后的业务事实回读；由调用方重新读取候选/详情。 */
   onChanged: () => void | Promise<void>
 }
@@ -296,7 +298,15 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
   const [busyGroup, setBusyGroup] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [target, setTarget] = React.useState<string | null>(null)
   const disabled = props.busy === true
+  const focused = props.focusGroupId !== undefined
+  const currentGroup = groups.find((group) => group.groupId === (target ?? props.focusGroupId))
+
+  React.useEffect(() => {
+    setTarget(null)
+    setEditing(null)
+  }, [props.focusGroupId])
 
   const submit = async (group: GroupStarState, starred: boolean, reason: string | null, retry = false): Promise<void> => {
     if (busyGroup !== null || disabled || (pending !== null && !retry)) return
@@ -361,8 +371,21 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
           </div>
         </>
       ) : (
+        <>
+        {focused ? (
+          <select aria-label="星标所属观察组" value={currentGroup?.groupId ?? ''}
+            disabled={disabled || busyGroup !== null || pending !== null}
+            onChange={(event) => {
+              setTarget(event.currentTarget.value)
+              setEditing(null)
+              setNotice(null)
+            }}>
+            <option value="" disabled>选择星标所属组</option>
+            {groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
+          </select>
+        ) : null}
         <ul style={list}>
-          {groups.map((group) => {
+          {(focused ? groups.filter((group) => group.groupId === currentGroup?.groupId) : groups).map((group) => {
             const rowBusy = busyGroup === group.groupId
             const isEditing = editing?.groupId === group.groupId
             const locked = disabled || busyGroup !== null || pending !== null
@@ -380,21 +403,24 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                         onClick={() => void submit(group, false, null)}>
                         取消星标
                       </button>
-                      <button type="button" style={button(false)} disabled={locked}
+                      <button type="button" style={button(focused)} disabled={locked}
                         onClick={() => setEditing({ groupId: group.groupId, reason: group.reason ?? '' })}>
-                        编辑理由
+                        {focused ? '改理由' : '编辑理由'}
                       </button>
                     </>
                   ) : (
                     <>
                       <button type="button" style={button(true)} disabled={locked}
-                        onClick={() => void submit(group, true, null)}>
+                        onClick={() => {
+                          if (focused) setEditing({ groupId: group.groupId, reason: '' })
+                          else void submit(group, true, null)
+                        }}>
                         加星
                       </button>
-                      <button type="button" style={button(false)} disabled={locked}
+                      {focused ? null : <button type="button" style={button(false)} disabled={locked}
                         onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
                         加星并写理由
-                      </button>
+                      </button>}
                     </>
                   )}
                 </div>
@@ -434,6 +460,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
             )
           })}
         </ul>
+        </>
       )}
       {notice === null ? null : <span role="status" style={note}>{notice}</span>}
       {error === null ? null : <p style={{ ...note, color: color.error, margin: 0 }} role="alert">{error}</p>}

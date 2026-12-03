@@ -12,18 +12,24 @@ import * as React from 'react'
 import type { CandidateDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
+import { MarketChart } from './market-chart.tsx'
+import { MarketStats } from './market-stats.tsx'
+import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { previewCopy } from './preview.ts'
-import { SecurityDetail } from './security-detail.tsx'
-import { badge, button, note } from './theme.ts'
+import { AttachReferenceButton } from './reference.tsx'
+import { GroupStarSection, normalizeGroupStars, SecurityEvidence } from './security-detail.tsx'
+import { badge, button, card, mono, note, row, stack } from './theme.ts'
 
 export interface ObservationDetailCardProps {
   candidate: CandidateDetail
   busy: boolean
   classifyBlocked: boolean
   inFilter: boolean
+  groupId: string | null
   onBack?: () => void
   onExpand?: () => void
+  onCollapse?: () => void
   onReload: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void
   /** 去归类/重新归类并切到候选工作区；由工作区完成命令与跳转。 */
@@ -34,7 +40,7 @@ export interface ObservationDetailCardProps {
   onDelivered?: () => void | Promise<void>
   /**
    * 临时查看：由观察列表只读加载，尚未写入观察游标。显式「定位观察对象」
-   * 由工作台提交 `observation.update`；临时态不显示「展开详情」。
+   * 由工作台提交 `observation.update`。
    */
   preview?: boolean
   /** 临时查看时显式定位：由工作台提交 `observation.update` 并收起临时详情。 */
@@ -43,54 +49,110 @@ export interface ObservationDetailCardProps {
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
+const PAGES = ['行情', '观察与笔记', '来源与记录'] as const
+
 /** 观察工作区的当前个股详情。 */
 export function ObservationDetailCard(props: ObservationDetailCardProps): React.ReactElement {
   const { candidate } = props
+  const [page, setPage] = React.useState(0)
+  const tabs = React.useRef<HTMLDivElement>(null)
+  const menu = React.useRef<HTMLDetailsElement>(null)
+  const id = React.useId()
   const preview = props.preview === true
   const copy = previewCopy('observation')
   const pending = candidate.state === 'pending' || candidate.state === 'later'
+  const groups = normalizeGroupStars(candidate.groups ?? [])
+  const group = groups.find((item) => item.groupId === props.groupId)
+  const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
   return (
-    <SecurityDetail
-      label={preview ? '临时查看观察对象' : '观察详情'}
-      candidate={candidate}
-      busy={props.busy}
-      back={props.onBack === undefined ? undefined : { label: copy.backLabel, onClick: props.onBack }}
-      onExpand={preview ? undefined : props.onExpand}
-      context={preview ? <>
-        <span style={note}>{copy.note}</span>
+    <section className="ds-security-detail ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
+      {props.onBack === undefined ? null : (
+        <div><button type="button" style={button(false)} onClick={props.onBack}>{copy.backLabel}</button></div>
+      )}
+      <header className="ds-security-heading">
+        <div>
+          <h3>{candidate.name}</h3>
+          <div style={row}>
+            <span style={mono}>{candidate.code}</span>
+            <span style={badge('idle')}>{market}</span>
+            <span style={{ ...badge(group?.starred ? 'ok' : 'idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              {group === undefined ? (groups.length ? '已观察' : '未加入观察组') : `${group.name} · ${group.starred ? '已加星' : '已观察'}`}
+            </span>
+          </div>
+        </div>
+        <div style={row}>
+          {props.onExpand === undefined ? null : <button data-expand-observation type="button" style={button(false)} onClick={props.onExpand}>展开详情</button>}
+          {props.onCollapse === undefined ? null : <button type="button" style={button(false)} onClick={props.onCollapse}>恢复双栏</button>}
+          <details ref={menu} className="ds-observation-detail-menu" onKeyDown={(event) => {
+            if (event.key === 'Escape' && menu.current?.open) {
+              menu.current.open = false
+              menu.current.querySelector('summary')?.focus()
+            }
+          }}>
+            <summary aria-label="股票操作">⋯</summary>
+            <div>
+              <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
+                source="observation-list" filters={props.deliverFilters ?? null} hideUnavailable />
+              <DeliverToSessionButton source="security-detail"
+                scope={securityScope(candidate, props.deliverFilters ?? null)}
+                disabled={props.busy} onDelivered={props.onDelivered} />
+              <button type="button" style={button(false)} disabled={props.busy || props.classifyBlocked}
+                onClick={() => {
+                  if (menu.current !== null) menu.current.open = false
+                  props.onClassify()
+                }}>{pending ? '去归类' : '重新归类'}</button>
+            </div>
+          </details>
+        </div>
+      </header>
+      {preview || !props.inFilter ? <div style={row}>
+        {preview ? <>
+          <span style={note}>{copy.note}</span>
+          <button type="button" style={button(false)} disabled={props.busy} onClick={props.onLocate}>{copy.continueLabel}</button>
+        </> : null}
         {props.inFilter ? null : <span style={badge('idle')}>不在当前观察组</span>}
-      </> : (props.inFilter ? null : <span style={badge('idle')}>不在当前观察组</span>)}
-      onReload={props.onReload}
-      reference={{ source: 'observation-list', filters: props.deliverFilters ?? null }}
-      onOpenMonitoringReview={props.onOpenMonitoringReview}
-      actions={<>
-        {preview ? (
-          <button type="button" style={button(true)} disabled={props.busy} onClick={props.onLocate}>
-            {copy.continueLabel}
-          </button>
-        ) : null}
-        <ObservationGroupEditor
-          candidate={candidate}
-          disabled={props.busy}
-          onChanged={props.onReload}
-          onFeedback={props.onFeedback}
-        />
-        <DeliverToSessionButton
-          source="security-detail"
-          scope={securityScope(
-            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
-            props.deliverFilters ?? null,
-          )}
-          disabled={props.busy}
-          onDelivered={props.onDelivered}
-        />
-        <button type="button" style={button(false)} disabled={props.busy || props.classifyBlocked}
-          title={preview ? '按这只证券打开候选队列继续归类；观察列表的当前位置不变' : undefined}
-          onClick={props.onClassify}>
-          {pending ? '去归类' : '重新归类'}
-        </button>
-        {preview ? <span style={note}>去归类只打开候选队列，不改变观察列表位置。</span> : null}
-      </>}
-    />
+      </div> : null}
+      <div ref={tabs} className="ds-observation-detail-tabs" role="tablist" aria-label="个股详情"
+        onKeyDown={(event) => {
+          const next = event.key === 'ArrowRight' ? (page + 1) % PAGES.length
+            : event.key === 'ArrowLeft' ? (page + PAGES.length - 1) % PAGES.length
+            : event.key === 'Home' ? 0 : event.key === 'End' ? PAGES.length - 1 : null
+          if (next === null) return
+          event.preventDefault()
+          setPage(next)
+          tabs.current?.querySelectorAll('button')[next]?.focus()
+        }}>
+        {PAGES.map((name, index) => <button type="button" role="tab" key={name}
+          id={`${id}-tab-${index}`} aria-controls={`${id}-panel-${index}`}
+          aria-selected={page === index} tabIndex={page === index ? 0 : -1}
+          onClick={() => setPage(index)}>{name}</button>)}
+      </div>
+      <section id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={page !== 0}>
+        <div style={stack}>
+          <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+            onUpdated={props.onReload} />
+          <MarketStats securityId={candidate.securityId} />
+        </div>
+      </section>
+      <section id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={page !== 1}>
+        <div style={stack}>
+          <GroupStarSection candidate={candidate} busy={props.busy} focusGroupId={props.groupId} onChanged={props.onReload} />
+          <div style={row}>
+            <ObservationGroupEditor candidate={candidate} disabled={props.busy}
+              onChanged={props.onReload} onFeedback={props.onFeedback} />
+            {props.onOpenMonitoringReview === undefined ? null : (
+              <button type="button" style={button(false)} disabled={props.busy}
+                onClick={() => props.onOpenMonitoringReview?.({ securityId: candidate.securityId })}>周期复盘</button>
+            )}
+          </div>
+          <NoteSection securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+            notes={candidate.notes ?? []} noteTotal={candidate.noteTotal ?? candidate.notes?.length ?? 0}
+            notesLimit={candidate.notesLimit ?? 20} disabled={props.busy} onChanged={props.onReload} />
+        </div>
+      </section>
+      <section id={`${id}-panel-2`} role="tabpanel" aria-labelledby={`${id}-tab-2`} hidden={page !== 2}>
+        <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} candidate={candidate} />
+      </section>
+    </section>
   )
 }

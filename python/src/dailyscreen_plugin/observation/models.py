@@ -23,7 +23,10 @@ DEFAULT_SORT = "joined"
 #: 组内关注理由上限；与 TS 侧星标界面一致。空串与 null 都表示没有理由。
 MAX_STAR_REASON = 200
 
-OBSERVATION_SORTS = ("joined", "joined_asc", "name", "name_desc", "code", "code_desc")
+OBSERVATION_SORTS = (
+    "joined", "joined_asc", "name", "name_desc", "code", "code_desc",
+    "close", "close_desc", "changePct", "changePct_desc", "performance", "performance_desc",
+)
 
 #: 工作台一次证券查找最多返回的行数；只查已导入证券，不引入全市场搜索。
 MAX_SEARCH_ROWS = 20
