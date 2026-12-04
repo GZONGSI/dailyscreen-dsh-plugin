@@ -17,7 +17,6 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
-import { MarketStats } from './market-stats.tsx'
 import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, cardHeader, cardTitle, color, mono, note, row, stack, table, td, th } from './theme.ts'
 import { beijingStamp } from './time.ts'
@@ -101,7 +100,6 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
   const [notice, setNotice] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [showAll, setShowAll] = React.useState(false)
-  const [selected, setSelected] = React.useState<string>('')
   const [runItems, setRunItems] = React.useState<MarketUpdateView | null>(null)
   const [runItemOffset, setRunItemOffset] = React.useState(0)
   const [runItemError, setRunItemError] = React.useState<string | null>(null)
@@ -137,12 +135,6 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
         return merged
       })
       setError(null)
-      setSelected((value) => {
-        if (value !== '') return value
-        return next.stocks.find((stock) => stock.state !== 'updated')?.securityId
-          ?? next.stocks[0]?.securityId
-          ?? ''
-      })
     } catch (cause) {
       if (alive.current && gen === generation.current) setError(messageOf(cause))
     }
@@ -502,20 +494,6 @@ export function MarketWorkspace({ active, refreshSignal = 0 }: MarketWorkspacePr
                 ))}
               </ul>
             )}
-          </section>
-
-          <section style={card} aria-label="区间统计入口">
-            <div style={cardHeader}>
-              <span style={cardTitle}>业务统计</span>
-              <select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="选择统计证券">
-                {stocks.map((stock) => (
-                  <option key={stock.securityId} value={stock.securityId}>
-                    {stock.name || stock.code} {stock.securityId}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {selected === '' ? <span style={note}>更新范围内暂无证券。</span> : <MarketStats securityId={selected} compact />}
           </section>
         </>
       )}

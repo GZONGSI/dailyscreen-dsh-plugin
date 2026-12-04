@@ -15,7 +15,6 @@ import { rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateName, candidateStateTone, kindLabel, statusStyle } from './labels.ts'
 import { MarketChart } from './market-chart.tsx'
-import { MarketStats } from './market-stats.tsx'
 import { NoteSection } from './notes.tsx'
 import { GroupPickerDialog, MAX_STAR_REASON } from './observation-actions.tsx'
 import { AttachReferenceButton } from './reference.tsx'
@@ -109,7 +108,6 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
         </div>
       )}
       <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
-      <MarketStats securityId={candidate.securityId} />
       <NoteSection
         securityId={candidate.securityId}
         name={candidate.name}

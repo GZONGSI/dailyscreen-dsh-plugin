@@ -106,6 +106,13 @@
 - 版本：`0.9.0-core.36`，切换备份 `backups/switch-20261203T174400420310Z`（836 条回执、schema 28），运行版本 = 本端准备版本。
 - 未做：候选页的同类提示（`candidate-workspace`）尚未改成悬停出现，行为与文案保持原样。
 
+### 2026-12-04 区间统计下线（按用户要求移除）
+
+- 决定：区间统计的设计有问题，先整体下线，设计完善后再加回来。**界面与 HTTP 入口全部移除**，Core 的只读数据能力保留。
+- 删除：`src/client/market-stats.tsx`（卡片、`DateField`、覆盖与缺失展示）、四处挂载（观察详情「行情」页签、候选个股证据、监控提示详情、数据中心「业务统计」入口连同证券选择与 `selected` 状态）、`api.fetchMarketStatistics`、契约 `MarketStatisticsView` / `MarketCoverage` / `MarketMetrics`、宿主路由 `GET /market/statistics` 与 `routes.test.ts` 的对应断言、`.ds-market-stats*` / `.ds-date-*` 样式。
+- 保留：Core 只读 `market.statistics` 与 `market.analysis` 里的 `statistics` 字段（Python 侧与测试不动），Agent 的 `kind="market"` 读取仍返回区间统计；等重新设计后再接回界面。`docs/development.md` 的接口清单已同步（去掉 `/market/statistics` 并注明原因）。
+- 验证：`pnpm typecheck`、`pnpm test`（389）通过；真实窗口核对——观察页「行情」页签图表下方不再有统计卡、数据中心底部不再有「业务统计」入口、候选卡片详情只剩图表与笔记（[观察页](../../../.local/tmp/2026-12-04-drop-market-stats/screen.png)、[数据中心底部](../../../.local/tmp/2026-12-04-drop-market-stats/data-center-bottom.png)、[候选详情](../../../.local/tmp/2026-12-04-drop-market-stats/cand-detail.png)）。安装包与本地构建 `dist/client.js` 摘要一致，运行时仍是 `0.9.0-core.36`（客户端改动，无需切换版本）。
+
 ### 2026-12-04 「入选至今表现」卡片里日期与价格分开
 
 - 问题：卡片里「起算收盘价 / 最新收盘价」原来是 `2026-11-16 · 10.78` 一整段同字号数字，扫读时容易把日期当成价格的一部分。

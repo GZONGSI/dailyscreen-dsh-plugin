@@ -14,7 +14,6 @@ import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { GearIcon } from './icons.tsx'
 import { MarketChart } from './market-chart.tsx'
-import { MarketStats } from './market-stats.tsx'
 import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { previewCopy } from './preview.ts'
@@ -149,7 +148,6 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         <div style={stack}>
           <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code}
             onUpdated={props.onReload} />
-          <MarketStats securityId={candidate.securityId} />
         </div>
       </section>
       <section id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={page !== 1}>

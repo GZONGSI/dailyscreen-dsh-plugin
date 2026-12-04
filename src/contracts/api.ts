@@ -1042,55 +1042,6 @@ export interface MarketSeriesView {
   nextStep?: string
 }
 
-export interface MarketCoverage {
-  expectedDays: number
-  coveredDays: number
-  missingDays: number
-  missingDates: string[]
-  missingTruncated: boolean
-  turnoverCoveredDays: number
-  turnoverExpectedDays: number
-  calendarCovered?: boolean
-  calendarFrom?: string | null
-  calendarTo?: string | null
-}
-
-export interface MarketMetrics {
-  startClose: number
-  endClose: number
-  returnPct: number | null
-  high: number
-  highDate: string
-  low: number
-  lowDate: string
-  avgVolumeLots: number | null
-  avgAmountYuan: number | null
-  avgTurnoverPct: number | null
-  barCount: number
-}
-
-/** `GET /dailyscreen/api/market/statistics` 的响应。 */
-export interface MarketStatisticsView {
-  securityId: string
-  code: string
-  exchange: string
-  name: string
-  adjust: string
-  adjustLabel: string
-  source: string | null
-  seriesVersion: number | null
-  targetTradeDate: string
-  upToDate: boolean
-  requestedStart: string | null
-  requestedEnd: string | null
-  actualStart: string | null
-  actualEnd: string | null
-  coverage: MarketCoverage
-  metrics: MarketMetrics | null
-  reason: string | null
-  nextStep: string
-}
-
 /** `GET /dailyscreen/api/market/update` 的响应。 */
 export interface MarketUpdateView {
   run: MarketRun | null

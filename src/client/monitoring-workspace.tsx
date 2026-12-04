@@ -42,7 +42,6 @@ import { rejected } from './commands.ts'
 import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { MarketChart } from './market-chart.tsx'
-import { MarketStats } from './market-stats.tsx'
 import { AttachReferenceButton } from './reference.tsx'
 import { GroupStarSection } from './security-detail.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, mono, note, row, stack, table, td, textButton, th } from './theme.ts'
@@ -588,7 +587,6 @@ function HitDetailCard(props: {
             {detail.market.firstDate === null ? '' : ` · 已保存 ${detail.market.firstDate} 起`}
           </div>
           <MarketChart key={detail.securityId} securityId={detail.securityId} name={detail.name} code={detail.code ?? ''} />
-          <MarketStats securityId={detail.securityId} />
         </>
       )}
       <span style={note}>

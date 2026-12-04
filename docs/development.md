@@ -228,7 +228,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **共用详情**：候选、观察、搜索打开的证券共用同一份个股详情；详情内渲染日/周/月行情图与业务统计。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，加载失败保留最后可用序列并说明原因。
 - **单股更新**：详情里的「更新当前证券」走 `market.refresh`（`mode=single`），带原 `requestId` 可在响应丢失后核对回执；更新成功后重读图表并保留当前可见区间，失败保留旧图并给出数据中心入口。
 - **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。轮次时间按北京时间显示，落库与协议仍用 UTC。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
-- **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/statistics`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回，统计日期范围由用户显式提交，失败与缺数据都保留原结果。
+- **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回。区间统计界面已下线（设计有问题，2026-12-04 去掉卡片与 `/market/statistics` 路由）；Core 的只读 `market.statistics` 与 `market.analysis` 里的 `statistics` 字段保留，等重新设计后再接回界面。
 - **边界**：自动补取未按真实墙钟跨 16:30–22:30 观察；完整宿主重启后的读回已由 08 用独立宿主进程冷启动补验（见本文件 08 节）。候选/观察列表不新增行情列，避免把行情混进筛选、排序和业务状态。
 
 ## Agent 协作、手动挂起与冲突裁决（工单 05）

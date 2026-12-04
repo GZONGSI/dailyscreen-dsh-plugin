@@ -53,7 +53,6 @@ const SEARCH_PATH = `${API_PREFIX}/search`
 const NOTES_PATH = `${API_PREFIX}/notes`
 const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
-const MARKET_STATISTICS_PATH = `${API_PREFIX}/market/statistics`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
 const MONITORING_STATUS_PATH = `${API_PREFIX}/monitoring/status`
 const MONITORING_SIGNAL_PATH = `${API_PREFIX}/monitoring/signal`
@@ -488,17 +487,6 @@ async function dispatch(
     const start = queryDate(url, 'start')
     if (start !== undefined) input.start = start
     writeJson(res, 200, await runtime.read('market.series', input))
-    return
-  }
-
-  if (path === MARKET_STATISTICS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const input: Record<string, string> = { securityId: requiredSecurityId(url) }
-    const start = queryDate(url, 'start')
-    if (start !== undefined) input.start = start
-    const end = queryDate(url, 'end')
-    if (end !== undefined) input.end = end
-    writeJson(res, 200, await runtime.read('market.statistics', input))
     return
   }
 

@@ -22,7 +22,6 @@ import {
   type ImportResult,
   type MarketPeriod,
   type MarketSeriesView,
-  type MarketStatisticsView,
   type MarketStatusView,
   type MarketUpdateView,
   type NoteListResponse,
@@ -461,21 +460,6 @@ export async function fetchMarketSeries(
   })
   if (before !== undefined) query.set('before', before)
   return readJson<MarketSeriesView>(await request(`/market/series?${query.toString()}`), '/market/series')
-}
-
-/** 区间业务统计：只读已保存数据，不触发更新。 */
-export async function fetchMarketStatistics(
-  securityId: string,
-  start?: string,
-  end?: string,
-): Promise<MarketStatisticsView> {
-  const query = new URLSearchParams({ securityId })
-  if (start !== undefined) query.set('start', start)
-  if (end !== undefined) query.set('end', end)
-  return readJson<MarketStatisticsView>(
-    await request(`/market/statistics?${query.toString()}`),
-    '/market/statistics',
-  )
 }
 
 /** 指定轮次或最近一轮的进度与逐股结果；逐股结果分页。 */

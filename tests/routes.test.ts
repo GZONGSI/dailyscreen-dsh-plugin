@@ -413,13 +413,6 @@ test('行情读取路由校验证券、周期与日期，并把查询交给 Core
   assert.equal((await fetch(url('/market/series?securityId=600000.SH&period=day&limit=1001'))).status, 400)
   assert.equal((await fetch(url('/market/series?securityId=600000.SH&period=day&before=2026-13-01'))).status, 200)
 
-  const stats = await fetch(url('/market/statistics?securityId=000001.SZ&start=2026-10-01&end=2026-11-13'))
-  assert.equal(stats.status, 200)
-  assert.deepEqual(reads.at(-1), {
-    kind: 'market.statistics',
-    input: { securityId: '000001.SZ', start: '2026-10-01', end: '2026-11-13' },
-  })
-  assert.equal((await fetch(url('/market/statistics?securityId=000001.SZ&start=2026/10/01'))).status, 400)
 
   const update = await fetch(url('/market/update?runId=run-1&itemLimit=7&itemOffset=2'))
   assert.equal(update.status, 200)
