@@ -82,7 +82,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
           </button>
         ) : null}
         {candidateControls(candidate, props.skipSupported).map((action) => (
-          <button key={action} type="button" style={button(action === 'observe')}
+          <button key={action} type="button" style={button(action === 'observe' && !preview)}
             title={action === 'skip' && !props.skipSupported ? '切换到新版 Core 后可用' : undefined}
             disabled={disabled || (action === 'skip' && !props.skipSupported)}
             onClick={() => props.onAction(action)}>
@@ -103,7 +103,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
           <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
             上一个
           </button>
-          <button type="button" style={button(true)} disabled={!props.hasNext || props.navigationBusy} onClick={props.onNext}>
+          <button type="button" style={button(false)} disabled={!props.hasNext || props.navigationBusy} onClick={props.onNext}>
             下一个
           </button>
         </> : null}

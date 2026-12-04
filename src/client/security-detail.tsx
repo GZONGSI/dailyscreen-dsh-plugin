@@ -65,19 +65,24 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
 
   return (
     <section className="ds-security-detail" style={card} aria-label={label}>
-      {back === undefined ? null : (
-        <div><button type="button" style={button(false)} onClick={back.onClick}>{back.label}</button></div>
-      )}
       <header className="ds-security-heading">
-        <div>
-          <h3>{candidate.name}</h3>
-          <div style={row}>
-            <span style={mono}>{candidate.code}</span>
-            <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
-            {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
-          </div>
+        <div className="ds-security-crumbs">
+          {back === undefined ? null : (
+            <button type="button" className="ds-detail-link ds-security-back" onClick={back.onClick}>
+              <span aria-hidden="true">‹</span> {back.label}
+            </button>
+          )}
+          <span className="ds-security-context">{context}</span>
+          <span style={{ flex: 1 }} />
+          <span style={badge(candidateStateTone(candidate.state))}>{candidateStateLabel(candidate.state, candidate.viewedAt)}</span>
         </div>
-        <div className="ds-security-heading-tools">
+        <div className="ds-security-identity">
+          <h3>{candidate.name}</h3>
+          <span style={mono}>{candidate.code}</span>
+          <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
+          {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+        </div>
+        <div className="ds-security-links">
           <AttachReferenceButton
             securityId={candidate.securityId}
             code={candidate.code}
@@ -85,39 +90,35 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
             source={reference?.source ?? 'security-detail'}
             filters={reference?.filters ?? null}
             groupId={reference?.groupId ?? null}
+            hideUnavailable
           />
-          {onExpand === undefined ? null : <button type="button" style={button(false)} onClick={onExpand}>展开详情</button>}
-          <button type="button" style={button(false)} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
-            来源与处理记录（{candidate.sourceCount}）
+          {onExpand === undefined ? null : <button type="button" className="ds-detail-link" onClick={onExpand}>展开详情</button>}
+          <button type="button" className="ds-detail-link" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+            来源与记录（{candidate.sourceCount}）
           </button>
-          <div style={{ ...cardHeader, justifyContent: 'flex-end' }}>
-            {context}
-            <span style={badge(candidateStateTone(candidate.state))}>{candidateStateLabel(candidate.state, candidate.viewedAt)}</span>
-          </div>
+          {onOpenMonitoringReview === undefined ? null : (
+            <button type="button" className="ds-detail-link" disabled={busy}
+              title="按这只证券进入周期复盘：预填证券筛选并切到监控页的复盘子页"
+              onClick={() => onOpenMonitoringReview({ securityId: candidate.securityId })}>
+              周期复盘
+            </button>
+          )}
         </div>
       </header>
-      <GroupStarSection candidate={candidate} busy={busy} onChanged={onReload} />
-      {onOpenMonitoringReview === undefined ? null : (
-        <div style={row}>
-          <button type="button" style={button(false)} disabled={busy}
-            title="按这只证券进入周期复盘：预填证券筛选并切到监控页的复盘子页"
-            onClick={() => onOpenMonitoringReview({ securityId: candidate.securityId })}>
-            周期复盘
-          </button>
-          <span style={note}>按这只证券查看已评估的监控命中；留存复盘时固定当时采用的结果。</span>
-        </div>
-      )}
-      <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
-      <NoteSection
-        securityId={candidate.securityId}
-        name={candidate.name}
-        code={candidate.code}
-        notes={notes}
-        noteTotal={candidate.noteTotal ?? notes.length}
-        notesLimit={candidate.notesLimit ?? 20}
-        disabled={busy}
-        onChanged={onReload}
-      />
+      <div className="ds-security-main">
+        {groups.length === 0 ? null : <GroupStarSection candidate={candidate} busy={busy} flat onChanged={onReload} />}
+        <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
+        <NoteSection
+          securityId={candidate.securityId}
+          name={candidate.name}
+          code={candidate.code}
+          notes={notes}
+          noteTotal={candidate.noteTotal ?? notes.length}
+          notesLimit={candidate.notesLimit ?? 20}
+          disabled={busy}
+          onChanged={onReload}
+        />
+      </div>
       <footer className="ds-security-actions" style={{ ...row, background: color.surface }}>
         {actions}
       </footer>
@@ -278,6 +279,8 @@ export interface GroupStarSectionProps {
   allowJoin?: boolean
   /** 观察详情使用单一目标组；null 表示由用户选择。 */
   focusGroupId?: string | null
+  /** 嵌在个股详情卡里时用分隔线代替第二层卡片，避免卡中卡。 */
+  flat?: boolean
   /** 星标成功后的业务事实回读；由调用方重新读取候选/详情。 */
   onChanged: () => void | Promise<void>
 }
@@ -344,12 +347,16 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
   }
 
   return (
-    <section className="ds-star-section" style={{ ...card, gap: 8 }} aria-label="组内星标">
+    <section className="ds-star-section" data-flat={props.flat === true ? '' : undefined}
+      style={props.flat === true
+        ? { ...card, border: 0, borderTop: `1px solid ${color.border}`, borderRadius: 0, padding: '10px 0 0', gap: 6, background: 'transparent' }
+        : { ...card, gap: 8 }}
+      aria-label="组内星标">
       <div style={cardHeader}>
-        <span style={cardTitle}>组内星标</span>
+        <span style={props.flat === true ? { ...cardTitle, fontSize: 13, fontWeight: 650, color: color.muted } : cardTitle}>组内星标</span>
         {groups.length === 0
           ? <span style={badge('idle')}>未加入观察组</span>
-          : <span style={note}>星标按观察组分别生效。</span>}
+          : props.flat === true ? null : <span style={note}>星标按观察组分别生效。</span>}
         <span style={{ flex: 1 }} />
       </div>
       {groups.length === 0 ? (
@@ -404,17 +411,24 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                     </>
                   ) : (
                     <>
-                      <button type="button" style={button(true)} disabled={locked}
+                      <button type="button" style={button(props.flat === true ? false : true)} disabled={locked}
                         onClick={() => {
                           if (focused) setEditing({ groupId: group.groupId, reason: '' })
                           else void submit(group, true, null)
                         }}>
                         加星
                       </button>
-                      {focused ? null : <button type="button" style={button(false)} disabled={locked}
-                        onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
-                        加星并写理由
-                      </button>}
+                      {focused ? null : props.flat === true ? (
+                        <button type="button" className="ds-detail-link" disabled={locked}
+                          onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
+                          加星并写理由
+                        </button>
+                      ) : (
+                        <button type="button" style={button(false)} disabled={locked}
+                          onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
+                          加星并写理由
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -442,6 +456,10 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                       取消
                     </button>
                   </form>
+                ) : props.flat === true ? (
+                  group.starred && group.reason !== null
+                    ? <span style={{ ...note, overflowWrap: 'anywhere' }}>理由：{group.reason}</span>
+                    : null
                 ) : (
                   <span style={note}>
                     {group.starred

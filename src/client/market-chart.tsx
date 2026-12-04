@@ -18,7 +18,6 @@ import type { MarketBar, MarketPeriod, MarketSeriesView } from '../contracts/api
 import * as api from './api.ts'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
-import { sourceLabel } from './market-labels.ts'
 import { movingAverage } from './moving-average.ts'
 import { badge, button, color, note, row, stack } from './theme.ts'
 
@@ -192,7 +191,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       const palette = chartColors()
       chart = lib.createChart(element, {
         width: Math.max(1, element.clientWidth),
-        height: 360,
+        height: Math.max(120, Math.round(element.clientHeight)),
         layout: {
           background: { type: lib.ColorType.Solid, color: palette.background },
           textColor: palette.text,
@@ -270,8 +269,12 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
 
       observer = new ResizeObserver(() => {
         if (element.clientWidth === 0 || chart === null) return
+        const box = element.clientWidth
+        // 容器高度由页面决定（候选卡占满剩余高度时由弹性布局撑开）；
+        // 图表库按像素高度绘制，宽度和高度都要跟着容器走。
+        const height = Math.max(120, Math.round(element.clientHeight))
+        chart.applyOptions({ width: box, height })
         const cached = VIEWS.get(securityId)
-        chart.applyOptions({ width: element.clientWidth })
         if (cached?.period === stateRef.current.period && stateRef.current.bars.length > 0) {
           applyRange(cached.range, stateRef.current.bars)
         }
@@ -457,7 +460,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
   const source = series?.source ?? null
 
   return (
-    <section style={{ ...stack, gap: 8 }} aria-label={`${name ?? code ?? securityId} 行情图`}>
+    <section className="ds-market-chart" style={{ ...stack, gap: 8 }} aria-label={`${name ?? code ?? securityId} 行情图`}>
       <div className="ds-market-toolbar">
         <div className="ds-market-period" role="group" aria-label="行情周期">
           {PERIODS.map((item) => (
@@ -497,7 +500,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         ref={container}
         data-ds-market-chart={securityId}
         hidden={!available}
-        style={{ width: '100%', height: 360, border: `1px solid ${color.border}`, borderRadius: 10, overflow: 'hidden' }}
+        style={{ width: '100%', border: `1px solid ${color.border}`, borderRadius: 10, overflow: 'hidden' }}
       />
       {available ? null : (
         <div style={{ padding: 18, textAlign: 'center', border: `1px dashed ${color.borderStrong}`, borderRadius: 10 }}>
@@ -525,27 +528,19 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         </div>
       ) : null}
       {available ? (
-        <>
-          <div className="ds-market-caption">
-            <span title={source === null ? undefined : `来源标识 ${source} · 序列 v${series?.seriesVersion ?? '—'}`}>
-              {series?.adjustLabel} · 数据截至 {series?.targetTradeDate}
-              {series?.upToDate === false ? ' · 尚未补齐' : ''} · 来源：{sourceLabel(source)}
-            </span>
-          </div>
-          <div className="ds-market-caption">
-            <span>
-              {series?.firstDate === null || series?.firstDate === undefined
-                ? '已保存历史起点未知'
-                : `已保存 ${series.firstDate} 起`}
-              {lastVisible === null ? '' : ` · 当前显示 ${lastVisible}`}
-            </span>
-            <span className="ds-market-spacer" />
-            <button type="button" style={button(false)} disabled={loadingEarlier || series?.earlierAvailable !== true}
-              onClick={() => void loadEarlier()}>
-              {loadingEarlier ? '正在加载更早行情…' : '看更早'}
-            </button>
-          </div>
-        </>
+        <div className="ds-market-caption">
+          <span title={source === null ? undefined : `来源标识 ${source} · 序列 v${series?.seriesVersion ?? '—'}`}>
+            {series?.adjustLabel} · 数据截至 {series?.targetTradeDate}
+            {series?.upToDate === false ? ' · 尚未补齐' : ''}
+            {series?.firstDate === null || series?.firstDate === undefined ? '' : ` · 已保存 ${series.firstDate} 起`}
+          </span>
+          <span className="ds-market-spacer" />
+          {lastVisible === null ? null : <span className="ds-market-visible">当前显示 {lastVisible}</span>}
+          <button type="button" className="ds-detail-link" disabled={loadingEarlier || series?.earlierAvailable !== true}
+            onClick={() => void loadEarlier()}>
+            {loadingEarlier ? '正在加载更早行情…' : '看更早'}
+          </button>
+        </div>
       ) : null}
       {error === null ? null : <span role="alert" style={{ ...note, color: color.error }}>{error}</span>}
       {notice === null ? null : <span style={note} role="status">{notice}</span>}

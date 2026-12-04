@@ -15,7 +15,7 @@ import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { formatTime } from './security-detail.tsx'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
+import { badge, button, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
 
 const MAX_BODY = MAX_NOTE_CHARS
 
@@ -347,20 +347,20 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
   return (
     <>
-      {props.entry === undefined ? <section aria-label="个股笔记" style={card}>
-        <div style={cardHeader}>
-          <span style={cardTitle}>个股笔记</span>
+      {props.entry === undefined ? <section aria-label="个股笔记" className="ds-note-section">
+        <div className="ds-note-head">
+          <span className="ds-note-title">个股笔记</span>
           <span style={badge('idle')}>{props.noteTotal} 条</span>
           {latest === undefined ? null : <span style={note}>最近保存 {formatTime(latest.updatedAt)}</span>}
           <span style={{ flex: 1 }} />
-          <button type="button" style={button(false)} disabled={props.disabled || busy}
+          <button type="button" className="ds-detail-link" disabled={props.disabled || busy}
             onClick={() => {
               setSurface('new')
               start(null)
             }}>
             新增笔记
           </button>
-          <button type="button" style={button(false)} disabled={props.disabled || busy}
+          <button type="button" className="ds-detail-link" disabled={props.disabled || busy}
             onClick={() => {
               setSurface('all')
               setEditor(null)
@@ -372,9 +372,10 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           </button>
         </div>
         {latest === undefined ? (
-          <span style={note}>暂无笔记；新增一条记录你对 {props.name}（{props.code}）的跟踪想法。</span>
+          <span style={note}>暂无笔记；新增一条记录跟踪想法。</span>
         ) : (
-          <button type="button" style={{ ...button(false), textAlign: 'left' }} disabled={props.disabled || busy}
+          <button type="button" className="ds-note-latest" disabled={props.disabled || busy}
+            title={latest.body}
             onClick={() => {
               setSurface('all')
               setEditor(null)

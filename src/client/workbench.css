@@ -699,6 +699,11 @@
 .dailyscreen-workbench .ds-candidate-queue-shell { position: relative; min-width: 0; }
 .dailyscreen-workbench .ds-candidate-queue { min-height: min(56vh, 560px); }
 .dailyscreen-workbench .ds-candidate-queue ul button[aria-current='true'] { box-shadow: inset 2px 0 var(--ds-accent); }
+/* 临时查看不动业务游标：队列里用描边标出正在看的那只，和当前游标行区分。 */
+.dailyscreen-workbench .ds-candidate-queue ul button[data-preview='true'] { box-shadow: inset 0 0 0 1px var(--ds-accent); }
+.dailyscreen-workbench .ds-candidate-queue ul button[data-current='true'][data-preview='true'] {
+  box-shadow: inset 2px 0 var(--ds-accent), inset 0 0 0 1px var(--ds-accent);
+}
 .dailyscreen-workbench .ds-candidate-queue-toggle {
   position: absolute;
   z-index: 1;
@@ -886,10 +891,34 @@
   .dailyscreen-workbench .ds-candidate-row-button { padding-inline: 4px; }
 }
 
+/* 个股详情卡：页头只占三行（位置/状态、身份、次要入口），内容区独立滚动。
+   卡片本身不套卡片：星标与笔记用分隔线，不再是第二层白卡。 */
 .dailyscreen-workbench .ds-security-detail { min-height: min(47vh, 530px); }
-.dailyscreen-workbench .ds-security-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 8px 16px; }
-.dailyscreen-workbench .ds-security-heading h3 { margin: 0 0 5px; font-size: 22px; font-weight: 750; }
-.dailyscreen-workbench .ds-security-heading-tools { display: flex; flex-direction: column; align-items: end; gap: 4px; }
+.dailyscreen-workbench .ds-security-heading { display: grid; gap: 6px; min-width: 0; }
+.dailyscreen-workbench .ds-security-crumbs { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench .ds-security-context { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.dailyscreen-workbench .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.25; }
+.dailyscreen-workbench .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
+.dailyscreen-workbench .ds-security-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+.dailyscreen-workbench .ds-detail-link {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-detail-link:hover:not(:disabled) {
+  color: var(--ds-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.dailyscreen-workbench .ds-detail-link:disabled { opacity: .55; cursor: default; }
+.dailyscreen-workbench .ds-security-back { margin-inline-start: -2px; }
 /* 临时查看提示：默认透明（仍占位，卡片高度不跳），悬停详情或键盘聚焦时出现。 */
 .dailyscreen-workbench .ds-preview-hint {
   opacity: 0;
@@ -901,7 +930,105 @@
   opacity: 1;
   pointer-events: auto;
 }
-.dailyscreen-workbench .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); }
+.dailyscreen-workbench .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); background: var(--ds-surface); }
+
+/* 候选卡片页：队列与详情各自填满可用高度，队列底部不再留空白。 */
+.dailyscreen-workbench .ds-page[data-ds-page='queue']:has(.ds-candidate-workspace[data-fill='detail']) > .ds-page-content {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dailyscreen-workbench .ds-page[data-ds-page='queue'] .ds-candidate-workspace[data-fill='detail'] {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'][hidden] { display: none; }
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] > .ds-candidate-content { flex: 1 1 auto; min-height: 0; }
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-queue-shell { height: 100%; min-height: 0; }
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-queue {
+  box-sizing: border-box;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-queue-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  max-height: none;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-queue-foot {
+  flex: none;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-candidate-queue-list { flex: 1 1 auto; min-height: 0; overflow: auto; max-height: 62vh; }
+.dailyscreen-workbench .ds-candidate-queue-toggle { top: 50%; }
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-security-detail {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-market-chart {
+  flex: 1 1 auto;
+  min-height: 260px;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] [data-ds-market-chart] {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 220px;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-security-actions {
+  position: static;
+}
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-security-main {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 2px;
+}
+
+/* 笔记：与星标一样用分隔线，不再嵌一层卡片。 */
+.dailyscreen-workbench .ds-note-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-note-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench .ds-note-title { font-size: 13px; font-weight: 650; color: var(--ds-muted); }
+.dailyscreen-workbench .ds-note-latest {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-note-latest:hover:not(:disabled) { color: var(--ds-ink); }
+.dailyscreen-workbench .ds-note-latest:disabled { opacity: .55; cursor: default; }
 
 .dailyscreen-workbench .ds-observation-toolbar { display: flex; flex-direction: column; gap: 6px; }
 .dailyscreen-workbench .ds-observation-toolbar:empty { display: none; }
@@ -1312,7 +1439,7 @@
   font: inherit;
 }
 .dailyscreen-workbench input[type='date'] { font-size: 12px; }
-.dailyscreen-workbench [data-ds-market-chart] { background: var(--ds-surface); }
+.dailyscreen-workbench [data-ds-market-chart] { height: 360px; background: var(--ds-surface); }
 @media (max-width: 767px) {
   .dailyscreen-workbench [data-ds-market-chart] { height: 280px !important; }
 }

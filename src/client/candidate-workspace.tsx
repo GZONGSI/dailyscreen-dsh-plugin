@@ -981,7 +981,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   ) : null
 
   return (
-    <div ref={rootRef} className="ds-candidate-workspace" data-view={mode} hidden={!props.active}>
+    <div ref={rootRef} className="ds-candidate-workspace" data-view={mode}
+      data-fill={mode === 'card' && !narrow ? 'detail' : undefined} hidden={!props.active}>
       <div className="ds-candidate-content" style={stack}>
         <CandidateToolbar
           active={props.active}
@@ -1142,15 +1143,16 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           {mode === 'card' && !narrow ? (
             <div className="ds-candidate-queue-shell" data-collapsed={queueCollapsed || undefined}>
             <section id={queueId} className="ds-candidate-queue" style={queueCollapsed ? { ...card, display: 'none' } : card} aria-label="候选队列">
-              <div style={{ ...cardHeader, alignItems: 'center' }}>
+              <div className="ds-candidate-queue-head" style={{ ...cardHeader, alignItems: 'center' }}>
                 <span style={cardTitle}>候选队列</span>
                 <span style={note}>{queue?.total ?? 0} 只</span>
               </div>
-              <ul style={{ ...list, overflow: 'auto', maxHeight: '62vh' }}>
+              <ul className="ds-candidate-queue-list" style={list}>
                 {(queue?.items ?? []).map((candidate) => (
                   <li key={candidate.candidateId}>
                     <button type="button" data-candidate-id={candidate.candidateId}
                       data-current={candidate.candidateId === currentId ? 'true' : undefined}
+                      data-preview={preview !== null && preview.candidateId === candidate.candidateId ? 'true' : undefined}
                       aria-current={candidate.candidateId === currentId}
                       style={{ ...listItem(candidate.candidateId === currentId), flexWrap: 'wrap', gap: '4px 8px' }}
                       disabled={loading || busy || navBusy} onClick={() => openDetail(candidate.candidateId)}>
@@ -1163,7 +1165,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                   </li>
                 ))}
               </ul>
-              <p style={{ ...note, margin: 0 }}>本轮浏览 {queue?.round.viewed ?? 0} 只 · 已处理 {queue?.round.processed ?? 0} 只</p>
+              <p className="ds-candidate-queue-foot" style={{ ...note, margin: 0 }}>本轮浏览 {queue?.round.viewed ?? 0} 只 · 已处理 {queue?.round.processed ?? 0} 只</p>
               {pagination}
             </section>
             <button type="button" aria-label={queueToggleLabel} title={queueToggleLabel}
