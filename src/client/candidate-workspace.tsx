@@ -39,6 +39,7 @@ import { candidateActionLabel, candidateStateLabel, candidateStateTone } from '.
 import type { PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { openCandidateIntent, previewInQueue } from './preview.ts'
+import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
@@ -1158,8 +1159,18 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                       disabled={loading || busy || navBusy} onClick={() => openDetail(candidate.candidateId)}>
                       <strong style={{ flex: 1 }}>{candidate.name}</strong>
                       <span style={note}>{candidate.code}</span>
-                      <span style={{ ...note, width: '100%', color: badge(candidateStateTone(candidate.state)).color }}>
-                        {candidateStateLabel(candidate.state, candidate.viewedAt)}
+                      <span className="ds-candidate-queue-meta" style={{ color: badge(candidateStateTone(candidate.state)).color }}>
+                        <span>{candidateStateLabel(candidate.state, candidate.viewedAt)}</span>
+                        <span className="ds-candidate-queue-quote" title={quoteTitle(candidate.quoteTradeDate)}>
+                          {candidate.close === null || candidate.close === undefined ? (
+                            <span>—</span>
+                          ) : (
+                            <>
+                              <span>{quotePrice(candidate.close)}</span>
+                              <span data-tone={quoteTone(candidate.changePct) ?? undefined}>{quoteChange(candidate.changePct)}</span>
+                            </>
+                          )}
+                        </span>
                       </span>
                     </button>
                   </li>
@@ -1188,6 +1199,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               <CandidateDetailCard
                 key={`preview:${preview.candidateId}:${preview.revision}:${preview.sourceCount}`}
                 candidate={preview}
+                quote={queue?.items.find((row) => row.candidateId === preview.candidateId) ?? null}
                 position={null}
                 queueSize={queue?.pendingTotal ?? 0}
                 inFilter={previewInQueue(queue?.items ?? [], preview.candidateId)}
@@ -1252,6 +1264,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
               <CandidateDetailCard
                 key={`${current.candidateId}:${current.revision}:${current.sourceCount}`}
                 candidate={current}
+                quote={queue?.items.find((row) => row.candidateId === current.candidateId) ?? null}
                 position={queue?.pendingPosition ?? null}
                 queueSize={queue?.pendingTotal ?? 0}
                 inFilter={queue?.inFilter ?? true}

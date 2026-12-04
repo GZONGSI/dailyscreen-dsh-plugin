@@ -18,6 +18,7 @@ import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { GroupPickerDialog, MAX_STAR_REASON } from './observation-actions.tsx'
 import { AttachReferenceButton } from './reference.tsx'
+import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { badge, button, card, cardHeader, cardTitle, color, list, mono, note, row, stack, table, td, th } from './theme.ts'
 
 export function formatTime(value: string): string {
@@ -42,6 +43,8 @@ interface SecurityDetailProps {
   label: string
   candidate: CandidateDetail
   busy: boolean
+  /** 队列行已有的最新收盘价；共享 Core 尚未升级到返回详情行情时作为回退。 */
+  quote?: Pick<CandidateDetail, 'close' | 'changePct' | 'quoteTradeDate'> | null
   back?: { label: string; onClick: () => void }
   onExpand?: () => void
   context?: React.ReactNode
@@ -57,11 +60,15 @@ interface SecurityDetailProps {
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-export function SecurityDetail({ label, candidate, busy, back, onExpand, context, actions, onReload, reference, onOpenMonitoringReview }: SecurityDetailProps): React.ReactElement {
+export function SecurityDetail({ label, candidate, busy, quote: quoteFallback, back, onExpand, context, actions, onReload, reference, onOpenMonitoringReview }: SecurityDetailProps): React.ReactElement {
   const dialog = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
   const notes = candidate.notes ?? []
   const groups = candidate.groups ?? []
+  // 详情自己带行情时优先用它；旧 Core 的详情还不返回行情时用队列行的事实补上。
+  const quote = candidate.close === null || candidate.close === undefined
+    ? quoteFallback ?? null
+    : { close: candidate.close, changePct: candidate.changePct, quoteTradeDate: candidate.quoteTradeDate }
 
   return (
     <section className="ds-security-detail" style={card} aria-label={label}>
@@ -81,6 +88,19 @@ export function SecurityDetail({ label, candidate, busy, back, onExpand, context
           <span style={mono}>{candidate.code}</span>
           <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
           {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+          <span className="ds-security-quote" title={quoteTitle(quote?.quoteTradeDate)}>
+            {quote === null || quote.close === null || quote.close === undefined ? (
+              <span className="ds-security-no-quote">行情未取得</span>
+            ) : (
+              <>
+                <strong>{quotePrice(quote.close)}</strong>
+                <span className="ds-security-change" data-tone={quoteTone(quote.changePct) ?? undefined}>
+                  {quoteChange(quote.changePct)}
+                </span>
+                <small>截至 {quote.quoteTradeDate ?? '日期未知'}</small>
+              </>
+            )}
+          </span>
         </div>
         <div className="ds-security-links">
           <AttachReferenceButton

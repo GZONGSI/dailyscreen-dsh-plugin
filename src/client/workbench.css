@@ -899,6 +899,41 @@
 .dailyscreen-workbench .ds-security-context { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .dailyscreen-workbench .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .dailyscreen-workbench .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.25; }
+/* 最新收盘价与涨跌幅：候选卡最需要一眼看到的事实，固定在身份行右侧。 */
+.dailyscreen-workbench .ds-security-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dailyscreen-workbench .ds-security-quote strong { font-size: 20px; font-weight: 750; line-height: 1.2; }
+.dailyscreen-workbench .ds-security-change { font-size: 14px; font-weight: 650; }
+.dailyscreen-workbench .ds-security-quote small { font-size: 12px; color: var(--ds-muted); }
+.dailyscreen-workbench .ds-security-no-quote { font-size: 12px; color: var(--ds-muted); }
+.dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='rise'] {
+  color: light-dark(#b82c38, #ff8891);
+}
+.dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='fall'] {
+  color: var(--ds-success);
+}
+.dailyscreen-workbench .ds-candidate-queue-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.dailyscreen-workbench .ds-candidate-queue-quote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--ds-muted);
+  white-space: nowrap;
+}
 .dailyscreen-workbench .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
 .dailyscreen-workbench .ds-security-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .dailyscreen-workbench .ds-detail-link {

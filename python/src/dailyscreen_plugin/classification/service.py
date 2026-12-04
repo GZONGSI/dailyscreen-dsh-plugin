@@ -753,6 +753,7 @@ class ClassificationService:
         batches = store.batches(conn)
         history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
+        quotes = market_store.latest_closes(conn, [candidate["securityId"]])
         groups = observation_store.groups_for_security(conn, candidate["securityId"])
         notes_total = note_store.count_for_security(conn, candidate["securityId"])
         notes = note_store.read_page(conn, candidate["securityId"], NOTE_PAGE)
@@ -779,6 +780,7 @@ class ClassificationService:
             )
         return {
             **base,
+            **quotes.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}),
             "groupIds": [group["groupId"] for group in groups],
             "groups": groups,
             "notes": notes,

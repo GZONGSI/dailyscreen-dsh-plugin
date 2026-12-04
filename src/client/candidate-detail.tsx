@@ -18,6 +18,8 @@ import { badge, button, note } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
+  /** 队列行已有的最新收盘价；旧 Core 的详情不返回行情时作为回退。 */
+  quote?: Pick<CandidateDetail, 'close' | 'changePct' | 'quoteTradeDate'> | null
   /** 待归类队列里的位置（从 1 开始）；不在待归类池时为 null。 */
   position: number | null
   queueSize: number
@@ -63,6 +65,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
     <SecurityDetail
       label={preview ? '临时查看候选' : '当前候选'}
       candidate={candidate}
+      quote={props.quote ?? null}
       busy={disabled}
       back={{ label: copy.backLabel, onClick: props.onBack }}
       onReload={props.onReload}
