@@ -2,15 +2,15 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-12-01）
+## 当前基线（2026-12-07）
 
 | 项 | 当前 |
 | --- | --- |
 | DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.20`（源码与日用 desktop Profile 一致），100 文件，SHA-256 `424880B5…`，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 03 完成记录](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md)。 |
-| 测试 | 382 项 Node、565 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
+| 插件包 | `0.9.0-core.40`（源码与日用 desktop Profile 一致），101 文件，SHA-256 `EDE5B8D4…`，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 09 实施与验收](../.scratch/2026-11-28-workbench-ux/issues/09-stock-detail-boundaries.md#2026-12-07-实施与验收)。 |
+| 测试 | 391 项 Node、579 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、关闭外部标签后用同一问句重开并清除旧快照、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）、380px 容器，以及**已连接时点顶栏刷新只发一次页面探测、不重新导航**；2026-12-01 在 `.20` 构建上重跑通过（0 次真实选股额度）。`desktop:verify` 在 `.20` 上通过（632 项断言，宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、真实会话右栏挂载，以及右栏缩到约 373 CSS 后的无横向滚动；guest 故障重开沿用 `.30` 同源实现的证据；提交一条真实问句后页面要求登录，登录入口可见，登录后的结果读取仍待补。`.20` 已装入日用 desktop Profile；热更新可能暂时保留上一版样式表，工作台用内联三段网格与内联页签间距兜底。官方窗口已目视 `.19` 的六个页签居中与约 48px 文字间隔；`.20` 只修复英文页签溢出可达性与刷新/诊断竞态，真实 380 右栏与暗色窗口的 `.20` 目视仍未补。 |
 | 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T11-50-45-289Z/`；Core 崩溃恢复 517 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 14 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、971 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-52-24-849Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
 
@@ -219,13 +219,13 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **个股笔记**：笔记以证券归属，跨导入日期和入口共用。个股详情首屏最多 20 条，更早记录用 `note.list` 读取，每页最多 50 条。笔记按编码后的字节数限制页大小，下一页的 `offset` 按实际返回条数推进。`note.create`／`note.update`／`note.delete` 核对读取时的 `revision`，过期返回 409。保存或删除不改变候选状态，也不移动观察位置。
 - **证券查找**：`GET /search?q=&limit=`（最多 20 行）只查已导入证券，按代码/名称返回状态、观察关系与组。工作台级查找只读，不改变候选筛选、观察组、排序或当前证券。
 - **跨工作区**：查找结果打开候选用 `candidate.view`，打开观察用 `observation.focus`；观察详情的「去归类」先定位候选，已处理证券的「重新归类」先执行 `candidate.act reclassify` 再定位。跳转保留候选筛选/排序与观察排序；目标不在当前观察组时观察组回到汇总视图。
-- **读取与路由**：`GET /observation/groups`、`GET /observation`、`GET /search`、`GET /notes`；共用详情继续用 `GET /candidate`，所以候选卡与观察详情不会各拼一套来源、处理记录和笔记。
-- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧共用详情。候选详情增加「加入 / 保留观察」「跳过」「移出观察组」与笔记；观察详情增加「调整观察关系」「去归类/重新归类」与同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
-- **有意差异**：列表不显示行情列；行情图与业务统计在共用个股详情（见下节）。笔记只保留当前正文，不做修订历史；组没有归档、拖动排序或批量加入观察；批量观察留给 05 的 Agent 协作按需接入。
+- **读取与路由**：`GET /observation/groups`、`GET /observation`、`GET /search`、`GET /notes`；观察详情按证券读取 `GET /observation/security`（首屏与来源分页共用同一次读取），监控星标用 `GET /observation/memberships`（只读当前观察关系）。候选卡仍用 `GET /candidate`；三个入口共用来源与记录、星标、笔记等业务区块，但各自取数。
+- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧观察详情。观察详情按证券读取；候选详情增加「加入 / 保留观察」「跳过」「移出观察组」与笔记，观察详情增加「调整观察关系」「去归类/重新归类」与同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
+- **有意差异**：列表不显示行情列；行情图在候选、观察与监控详情共用同一个 `MarketChart`（区间统计界面已下线，见下节）。笔记只保留当前正文，不做修订历史；组没有归档、拖动排序或批量加入观察；批量观察留给 05 的 Agent 协作按需接入。
 
 ## 行情、图表与业务统计（工单 03）
 
-- **共用详情**：候选、观察、搜索打开的证券共用同一份个股详情；详情内渲染日/周/月行情图与业务统计。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，加载失败保留最后可用序列并说明原因。
+- **共用行情图与详情边界**：候选、观察、监控各自管理详情布局与导航，共用 `MarketChart`、笔记、组内星标与来源记录区块。观察详情用 `GET /observation/security` 读取首屏与来源分页，监控星标用 `GET /observation/memberships`；候选详情仍用 `GET /candidate`。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，加载失败保留最后可用序列并说明原因。旧 Core 兼容见[工单 09](../.scratch/2026-11-28-workbench-ux/issues/09-stock-detail-boundaries.md)。
 - **单股更新**：详情里的「更新当前证券」走 `market.refresh`（`mode=single`），带原 `requestId` 可在响应丢失后核对回执；更新成功后重读图表并保留当前可见区间，失败保留旧图并给出数据中心入口。
 - **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。轮次时间按北京时间显示，落库与协议仍用 UTC。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
 - **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回。区间统计界面已下线（设计有问题，2026-12-04 去掉卡片与 `/market/statistics` 路由）；Core 的只读 `market.statistics` 与 `market.analysis` 里的 `statistics` 字段保留，等重新设计后再接回界面。
@@ -260,7 +260,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」卡片（页签类型自带的 `guide` 条目，排在浏览器之后），不放进「更多工具」子菜单；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
-- **临时详情与业务游标**：候选/观察列表点开详情走只读 `GET /candidate`，不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
+- **临时详情与业务游标**：候选列表点开详情走只读 `GET /candidate`，观察列表点开详情走只读 `GET /observation/security`，都不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
 - **页面对象引用**：个股详情「附上引用」→ `POST /collaboration/reference` 在 Core 固定对象与插入时条件（`refId` 为 `dsref_` + 12 位十六进制；同一会话同一对象同一条件复用同一条引用）。浏览器通过宿主作用域事件 `slash/input-insert-reference` 把引用 chip 插入当前会话输入，chip 可见、可删除，用户自行输入和发送。
 - **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
 - **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。不提供按请求体消息身份写入的 HTTP 绑定入口，消息身份只来自宿主真实的原生入队事件。
@@ -295,7 +295,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **评估身份与发布**：身份为 `sha256(规则版本 + 目标评估日 + 对象范围摘要 + 实际使用数据摘要 + 评估区间交易日摘要 + R6 窗口起点)`。同一身份重跑读回已有结果；若该结果此前已被同日新结果标为 `superseded`，复用会恢复它发布并把当前 `published` 行降级（更正后回退不再展示过期结果）。行情补数/更正或规则新版本产生新结果并归入原评估交易日，同一 `(ruleKey, targetDate)` 只保留一条 `published`，旧行标 `superseded` 但保留给已留存复盘。R6 首次评估固定组内成员范围（`monitor_group_scopes`），补数重评沿用，不因后续成员变化重算；R6 用市场交易日历对齐同一评估日的窗口起止日，成员须在两个边界日都有日线，边界缺失计入数据不足。对象范围为空的规则也发布空评估（`subjects:0`、`insufficient`）；结果分开记录组内总数、可评估、命中与数据不足。每条规则区分 `evaluated`（可评估）、`insufficient`（数据不足/窗口不够）与 `unknown`（R1 缺少评估时归类证据），空列表据此区分无命中与覆盖不足。R2/R3/R5/R9 按实际窗口的每个交易日检查日线，缺日不用更早 bar 凑根数；覆盖按规则实际窗口的月份核对，窗口外月份未缓存不会把已知的窗口内缺日藏掉；窗口自身月份未缓存时用已提交日线并集，coverage 标 `tradeDateSource`。
 - **运行时机**：worker 启动后（首次延迟约 2 秒）及每次 Market 轮次结束（含失败/取消）由监听器唤醒检查；检查最近 5 个交易日的缺失评估、最新交易日的数据签名变化（补数/更正）与规则版本变化；签名变化时也重评最近 `pending_days` 内已发布但可评估为 0/数据不足/未知的日期。是否已处理按每条评估最近一次核对时保存的行情签名（`monitor_evaluations.checked_signature`，schema v20）判断：无关日期的普通轮次或失败轮次不会把仍待补的日期标成已处理；同一依据被重跑读回时也更新这个签名，避免每轮重复补评。`monitoring.run` 先落 `queued` 运行记录再入队，返回 `{status:"accepted", runId, targetDates}`，由监控后台线程用独立 SQLite 连接执行，worker 请求循环不被长评估占用；无到期日/无行情仍直接返回 `up-to-date`/`no-data`。Market 不受监控结果影响。
 - **读取与命令**：读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`；命令 `monitoring.run`、`monitoring.rule.update`、`monitoring.review.save`、`monitoring.hit.view`（只记已浏览时间与回执，不改变列表位置与顺序；列表按证券身份稳定排序）。HTTP 路由 `GET /dailyscreen/api/monitoring/status|hits|hit|rules|reviews|review|signal|dates` 与 `POST …/run|rule/update|review/save|hit/view`。`hits` 默认最近已评估交易日，同股同日多条规则合并为一行并展开各条依据；支持 `securityIds/groupIds/evaluationIds` 在合并与分页前过滤（Agent 的固定范围不会因先分页而漏报），传 `evaluationIds` 时从固定评估读回旧结果；`viewedAt`/`isNew` 区分未读与浏览后证据变化，`newRuleKeys` 给出新增原因/方向；新增判定比较前一次同规则结果（含未命中，所以「命中、未命中、再次同向命中」的第三次算新命中），`includeViewed=false` 也保留已浏览但证据已变化的新依据。`hit` 返回逐规则测量值、阈值、覆盖、原因、前次结果与行情截至日。`status` 带 `running/queued`；`signal` 给工作台按监控发布状态回读（含规则版本）。`dates` 按日期范围返回已评估日（最多 400 天）。
-- **组内星标**：星标与可选理由保存在实际观察关系 `(groupId, securityId)`（schema v18 新增 `starred`/`star_reason` 与 `observation_star_events`）。`observation.star.set` 核对观察关系与读到的组版本，在同一事务保存、推进组版本并写含前后值的回执；同一 `requestId` 重放读回原回执。未入组时走 `observation.observe` 的 `starGroupIds`/`starReason` 在加入时加星；移出再重新加入是新关系、默认普通观察。`candidate.detail.groups` 与观察列表带出星标。
+- **组内星标**：星标与可选理由保存在实际观察关系 `(groupId, securityId)`（schema v18 新增 `starred`/`star_reason` 与 `observation_star_events`）。`observation.star.set` 核对观察关系与读到的组版本，在同一事务保存、推进组版本并写含前后值的回执；同一 `requestId` 重放读回原回执。未入组时走 `observation.observe` 的 `starGroupIds`/`starReason` 在加入时加星；移出再重新加入是新关系、默认普通观察。`candidate.detail.groups` 与观察列表带出星标；监控详情的星标区改读 `observation.memberships`，不再组装来源、归类记录、笔记和行情。
 - **周期复盘**：工作台把当前浏览到的命中结果 ID 随 `monitoring.review.save` 提交（`resultIds`），复盘按显式结果 ID 固定；未带 ID 时才回退到按日期范围与规则/组/证券筛选。`monitoring.review` 按固定 ID 逐日读回（同一天多规则仍合并、跨日不合并），补数、新版本或重新打开不改变原版；没有可固定的命中时工作台阻止留存并说明原因。复盘结果行标为已固定（`isNew:false`），保留实际浏览记录。
 - **Agent 与引用**：`dailyscreen_decide` 新增 `action:"star"`（目标组、证券、星标、理由、组版本）；星标在 `group_id` 存在时必须等于本次委派的组，证券与目标组都要在范围内，未提供组委派不再放行。`dailyscreen_monitor` 支持 status/hits/hit/rules/run/rule.update：status/rules 为全局只读，不要求委派；仅带监控页面引用时 hit/hits 按引用固定的 `evaluationIds`/评估日读回当时依据（补数后仍读旧结果，`fixed:true`），多引用用 `contextRef` 选择；有委派时提示读取按输入固定的证券/观察组在 Core 分页前过滤（无证券的 `monitoring` 委派只给规则与状态）。`rule.update` 先 `collaboration.write.begin`、本次输入需固定 `monitoring`（规则管理）范围，可带 `scope` 调整 R6 的观察组范围。`ScopeKind` 增加 `monitoring`；规则页新增「交给会话调整规则」入口（来源 `monitoring-rules`）；页面引用来源增加 `monitoring-hits`，`conditions.filters.monitoring = {targetDate, ruleKeys, evaluationIds}` 由 Core 校验并进入原生引用序列化。工作台监控页按 `monitoring.signal` 发布签名回读；运行按钮提交后轮询回执/`status.running` 再读结果。
 - **验证入口**：`python/tests/test_monitoring_service.py`（异步运行/信号/过滤分页/固定评估/历史日期、R1 发布/范围/未知证据/重跑、六规则边界样本、同日合并、跨日复盘读回、R6 单日对齐与固定成员、星标回执/过期版本/移出再加入、Agent 组与证券范围）、`python/tests/test_monitoring_evaluation.py`（补数重评、按日期覆盖、R6 日历身份、新增判定与证据摘要）、`tests/monitoring-routes.test.ts`（路由、`signal/dates`、`resultIds`/`scope`）、`tests/workbench-render.test.ts`（监控页挂载、复盘预填、只读打开候选与新增徽标）、`tests/collaboration-adapter.test.ts`（工具可见性、引用固定读取、监控读取/委派范围）；`pnpm test` 271 项、Python `unittest` 479 项。真实批次回放见 `scripts/calibrate-monitoring.py`。
@@ -343,7 +343,7 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 - `node scripts/isolated-host.mjs release` / `node scripts/isolated-desktop.mjs release`：工单 05 的候选包两端组合验收。每端先从首轮基线包独立数据升级，再导入真实样本、R1 提示与依据、原生引用与真实模型成果、星标、留存复盘、同期统计、另一会话文件引用，最后冷启动读回并核对停用/启用与 worker 收尾。使用隔离 Profile 与独立数据，临时启用当前模型配置并在结束后恢复；证据写入 `.local/acceptance/05/{web,desktop}/`。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
-`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的共用详情。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
+`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的详情模块（候选、观察、监控各自取数，共用行情图与业务区块）。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
 
 回归脚本中依赖空库的断言使用干净测试目录。Web 和桌面可分别用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 与 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 选择。脚本安装 `pack:plugin` 的 tarball。失败时从日志里的第一处断言、当前包和实际数据目录着手。
 

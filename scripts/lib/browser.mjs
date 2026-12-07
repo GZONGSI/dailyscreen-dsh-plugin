@@ -94,6 +94,33 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
       `${label}：监控状态读回新结算的手工轮次（${run?.runId ?? '未找到'} / ${run?.status ?? '—'}）`)
   }
 
+  // 工单 09：监控提示的星标区只读当前观察关系（observation.memberships），不组装候选详情。
+  await evaluate(`(() => {
+    performance.setResourceTimingBufferSize(10000)
+    performance.clearResourceTimings()
+    return true
+  })()`)
+  const securityHit = await poll(() => evaluate(`(() => {
+    const row = [...document.querySelectorAll('[aria-label="监控提示"] .ds-monitoring-hit')]
+      .find((item) => [...item.querySelectorAll('span')].some((span) => /^\\d{6}$/.test(span.textContent.trim())))
+    if (row === undefined) return null
+    row.click()
+    return 'clicked'
+  })()`), 30_000)
+  assert(securityHit === 'clicked', `${label}：提示列表有可打开的证券命中`)
+  const starRead = await poll(() => evaluate(`(() => {
+    const detail = document.querySelector('[aria-label="监控提示详情"]')
+    if (detail === null) return null
+    const paths = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)
+    return {
+      memberships: paths.some((path) => path.endsWith('/observation/memberships')),
+      candidate: paths.some((path) => path.endsWith('/candidate')),
+    }
+  })()`), 30_000)
+  assert(starRead?.memberships === true && starRead?.candidate === false,
+    `${label}：监控星标只读观察关系，不组装候选详情（${JSON.stringify(starRead)}）`)
+  assert(await clickButton('返回提示列表') === 'clicked', `${label}：监控提示详情可返回列表`)
+
   // 工单 04：业务统计在真实页面读取、切换日周月、点数字打开明细，并确认三类图表真的画出来。
   const statsOpened = await clickButton('业务统计')
   assert(statsOpened === 'clicked', `${label}：监控页「业务统计」页签可点击`)
@@ -287,9 +314,98 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     })
   }
   await execute('observation.update', { groupId: null, currentSecurityId: securityId })
-  assert(await clickButton('自选观察') === 'clicked', `${label}：打开有行情的观察证券`)
+  // 主区和会话右栏可能各挂一份工作台：导航、详情与刷新都限定在当前可见的那一份。
+  const activeWorkbench = `(() => {
+    const page = [...document.querySelectorAll('.ds-page:not([hidden])')].find((el) => el.offsetParent !== null)
+    return page?.closest('.dailyscreen-workbench') ?? null
+  })()`
+  const clickVisibleNav = (text) => evaluate(`(() => {
+    const workbench = ${activeWorkbench}
+    const button = [...(workbench?.querySelectorAll('.ds-nav button') ?? [])]
+      .find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
+    if (button === undefined) return 'missing'
+    if (button.disabled) return 'disabled'
+    button.click()
+    return 'clicked'
+  })()`)
+  assert(await clickVisibleNav('自选观察') === 'clicked', `${label}：打开有行情的观察证券`)
+  // 工单 09：观察详情按证券读取（`security.detail`），候选详情契约只服务候选与 Agent。
+  const readObservationDetail = () => poll(() => evaluate(`(() => {
+    const workbench = ${activeWorkbench}
+    const detail = workbench?.querySelector('.ds-observation-security')
+    if (detail === null || detail === undefined) return null
+    const paths = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)
+    return {
+      security: paths.some((path) => path.endsWith('/observation/security')),
+      candidate: paths.some((path) => path.endsWith('/candidate')),
+    }
+  })()`), 20_000)
+  let observationRead = await readObservationDetail()
+  let refresh = 'not-needed'
+  if (observationRead?.security !== true) {
+    // 详情可能已在更早的步骤中加载。点当前证券所在行会重新读取该证券的观察详情，
+    // 比依赖「刷新/切页」更确定；清空计时后再点，只保留这次读取。
+    refresh = await evaluate(`(() => {
+      const workbench = ${activeWorkbench}
+      const button = workbench?.querySelector('.ds-observation-members [data-security-id="${securityId}"]')
+      if (button === null || button === undefined) return 'missing-row'
+      performance.setResourceTimingBufferSize(10000)
+      performance.clearResourceTimings()
+      button.click()
+      return 'clicked-row'
+    })()`)
+    observationRead = await readObservationDetail()
+  }
+  if (observationRead?.security !== true) {
+    // 兜底：点同一份工作台的顶栏「刷新」。
+    refresh = await evaluate(`(() => {
+      const workbench = ${activeWorkbench}
+      const button = workbench?.querySelector('.ds-refresh')
+      if (button === null || button === undefined) return 'missing'
+      if (button.disabled) return 'disabled'
+      performance.setResourceTimingBufferSize(10000)
+      performance.clearResourceTimings()
+      button.click()
+      return 'clicked'
+    })()`)
+    observationRead = await readObservationDetail()
+  }
+  if (observationRead?.security !== true) {
+    // 仍无请求时，切走再切回强制观察页重新装配；等候选页稳定后清空计时再切回，
+    // 避免候选页自己的请求混进「观察不复用候选详情」的断言。
+    const away = await clickVisibleNav('候选归类')
+    if (away === 'clicked') {
+      await poll(() => evaluate(`(() => {
+        const workbench = ${activeWorkbench}
+        return Boolean(workbench?.querySelector('[data-candidate-list], section[aria-label="当前候选"]'))
+      })()`), 15_000)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      const back = await evaluate(`(() => {
+        const workbench = ${activeWorkbench}
+        const button = [...(workbench?.querySelectorAll('.ds-nav button') ?? [])]
+          .find((el) => (el.innerText ?? '').trim() === '自选观察')
+        if (button === undefined) return 'missing'
+        performance.setResourceTimingBufferSize(10000)
+        performance.clearResourceTimings()
+        button.click()
+        return 'clicked'
+      })()`)
+      observationRead = await readObservationDetail()
+      refresh = `switch:${away}/${back}`
+    }
+  }
+  const observationOk = observationRead?.security === true && observationRead?.candidate === false
+  const observationDebug = observationOk ? '' : `，${JSON.stringify(await evaluate(`(() => {
+    const workbenches = [...document.querySelectorAll('.dailyscreen-workbench')]
+    const visible = workbenches.filter((el) => el.offsetParent !== null)
+    const workbench = visible[0] ?? null
+    const nav = [...(workbench?.querySelectorAll('.ds-nav button') ?? [])].map((el) => (el.getAttribute('aria-current') ? '[' + el.innerText.trim() + ']' : el.innerText.trim()))
+    const paths = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname).filter((path) => path.includes('/observation') || path.endsWith('/candidate'))
+    return { workbenches: workbenches.length, visible: visible.length, nav, paths }
+  })()`))}`
+  assert(observationOk, `${label}：观察详情按证券读取，不复用候选详情（${JSON.stringify(observationRead)}，refresh=${refresh}${observationDebug}）`)
   const clickChart = (text) => evaluate(`(() => {
-    const chart = document.querySelector('.ds-page:not([hidden]) .ds-observation-security section[aria-label$="行情图"]')
+    const chart = ${activeWorkbench}?.querySelector('.ds-observation-security section[aria-label$="行情图"]')
     const button = [...(chart?.querySelectorAll('button') ?? [])].find((item) => item.textContent.trim() === ${JSON.stringify(text)})
     if (!button || button.disabled || !button.offsetWidth) return false
     button.click()
@@ -297,27 +413,29 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
   })()`)
   const moveAway = () => session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }, sessionId)
   assert(await poll(() => evaluate(`(() => {
-    const chart = document.querySelector('.ds-page:not([hidden]) [data-ds-market-chart="${securityId}"]')
+    const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
     const toggles = [...(chart?.parentElement.querySelectorAll('button[aria-pressed=false]') ?? [])]
     return chart?.offsetHeight > 0 && ['MA10','MA20','MA60'].every((text) =>
       toggles.some((item) => item.textContent.trim() === text && !item.disabled))
   })()`), 20_000), `${label}：有行情时三条均线默认关闭`)
   const visibleRange = () => evaluate(`(() => {
-    const chart = document.querySelector('.ds-page:not([hidden]) [data-ds-market-chart="${securityId}"]')
-    return chart?.parentElement.innerText.match(/可见 [0-9-]+ — [0-9-]+/)?.[0] ?? null
+    const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
+    return chart?.parentElement.innerText.match(/当前显示 [0-9-]+ — [0-9-]+/)?.[0] ?? null
   })()`)
   const beforeToggle = await poll(visibleRange, 5_000)
   for (const window of [10, 20, 60]) {
     assert(await poll(() => clickChart('MA' + window), 5_000), `${label}：可以独立开启 MA${window}`)
   }
-  assert(beforeToggle !== null && await visibleRange() === beforeToggle, `${label}：开启均线保持原可见范围`)
+  const afterToggle = await visibleRange()
+  assert(beforeToggle !== null && afterToggle === beforeToggle,
+    `${label}：开启均线保持原可见范围（${beforeToggle} → ${afterToggle}）`)
   const expectedAt = (bars, index) => [10, 20, 60].map((window) => {
     const value = index + 1 < window ? '—'
       : (bars.slice(index + 1 - window, index + 1).reduce((sum, bar) => sum + bar.close, 0) / window).toFixed(2)
     return `MA${window} ${value}`
   })
   const readoutText = () => evaluate(`(() => {
-    const readout = document.querySelector('.ds-page:not([hidden]) .ds-observation-security [aria-label="行情读数"]')
+    const readout = ${activeWorkbench}?.querySelector('.ds-observation-security [aria-label="行情读数"]')
     return readout?.offsetWidth ? readout.innerText : ''
   })()`)
   const matchesAverages = (text, expected) => expected.every((value) => {
@@ -343,7 +461,7 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     }, 10_000), `${label}：${caption}均线与当前周期收盘价吻合（${expected.join(' / ')}）`)
     if (period !== 'day') continue
     const pointers = await evaluate(`(() => {
-      const chart = document.querySelector('.ds-page:not([hidden]) [data-ds-market-chart="${securityId}"]')
+      const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
       if (!chart) return []
       chart.scrollIntoView({ block: 'center' })
       const box = chart.getBoundingClientRect()
@@ -365,16 +483,16 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     }
     assert(hovered, `${label}：十字光标显示对应历史日期的三条均线数值（${hoveredText.replace(/\s+/g, ' ')}）`)
   }
-  const pickTab = (name) => evaluate(`[...document.querySelectorAll('.ds-page:not([hidden]) .ds-observation-security [role=tab]')]
+  const pickTab = (name) => evaluate(`[...(${activeWorkbench}?.querySelectorAll('.ds-observation-security [role=tab]') ?? [])]
     .find((tab) => tab.textContent === ${JSON.stringify(name)})?.click()`)
   await pickTab('观察与笔记')
-  assert(await poll(() => evaluate(`document.querySelector('.ds-page:not([hidden]) .ds-observation-security [role=tab][aria-selected=true]')
+  assert(await poll(() => evaluate(`${activeWorkbench}?.querySelector('.ds-observation-security [role=tab][aria-selected=true]')
     ?.textContent === '观察与笔记'`), 5_000), `${label}：可切到观察与笔记`)
   await pickTab('来源与记录')
-  assert(await poll(() => evaluate(`document.querySelector('.ds-page:not([hidden]) .ds-observation-security [role=tab][aria-selected=true]')
+  assert(await poll(() => evaluate(`${activeWorkbench}?.querySelector('.ds-observation-security [role=tab][aria-selected=true]')
     ?.textContent === '来源与记录'`), 5_000), `${label}：可切到来源与记录`)
   await pickTab('行情')
-  assert(await evaluate(`[...document.querySelectorAll('.ds-page:not([hidden]) .ds-observation-security button[aria-pressed=true]')]
+  assert(await evaluate(`[...(${activeWorkbench}?.querySelectorAll('.ds-observation-security button[aria-pressed=true]') ?? [])]
     .filter((item) => item.offsetWidth > 0 && /^MA/.test(item.textContent.trim())).length === 3`), `${label}：详情页签往返保留均线开关`)
   await clickChart('日线')
   await moveAway()
@@ -1766,19 +1884,35 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         15_000,
       )
       assert(narrowApplied === true, `${label}：窄面板先显示列表（当前候选卡收起）`)
-      // 面板内缩短列表视口，保证少量候选时也能验证非零滚动位置。
-      const scrolledTo = await evaluate(`(() => {
-        const list = document.querySelector('[data-candidate-list]')
-        if (list === null) return null
-        const style = document.createElement('style')
-        style.id = 'dailyscreen-test-list-viewport'
-        style.textContent = '[data-candidate-list] { max-height: 80px !important; }'
-        document.head.append(style)
-        list.scrollTop = 40
-        return list.scrollTop
-      })()`)
+      // 桌面内置宿主在视口切换后可能短暂重挂工作台：列表出现、滚动与行定位都按同一列表重试，
+      // 避免把一次重挂记成「列表消失」的回归。
+      const scrollNarrowList = async () => {
+        await changeCandidateMode('列表')
+        return evaluate(`(() => {
+          const workspace = ${ACTIVE_WORKBENCH}
+          const list = workspace?.querySelector('[data-candidate-list]')
+          if (list === null) return null
+          let style = document.getElementById('dailyscreen-test-list-viewport')
+          if (style === null) {
+            style = document.createElement('style')
+            style.id = 'dailyscreen-test-list-viewport'
+            style.textContent = '[data-candidate-list] { max-height: 80px !important; }'
+            document.head.append(style)
+          }
+          list.scrollTop = 40
+          return list.scrollTop
+        })()`)
+      }
+      const scrolledTo = await poll(scrollNarrowList, 20_000)
       assert(scrolledTo === 40, `${label}：窄面板列表滚动到 40 像素（${scrolledTo}）`)
-      const narrowRowId = await evaluate("document.querySelector('[data-candidate-id]')?.dataset.candidateId")
+      const narrowRowId = await poll(
+        () => evaluate(`(() => {
+          const workspace = ${ACTIVE_WORKBENCH}
+          return workspace?.querySelector('[data-candidate-id]')?.dataset.candidateId ?? null
+        })()`),
+        20_000,
+      )
+      assert(narrowRowId !== null, `${label}：窄面板列表有可点击的候选行`)
       const narrowRowClicked = await clickRow(narrowRowId)
       assert(narrowRowClicked === 'clicked', `${label}：窄面板里点股票名称打开详情`)
       const backVisible = await poll(() => evaluate("document.body.innerText.includes('返回列表')"), 30_000)

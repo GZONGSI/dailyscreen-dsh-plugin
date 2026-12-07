@@ -79,6 +79,7 @@
 - 各页调用的文案入口：`monitoring-workspace.tsx` 的 `formatStamp` 与规则说明；`market-workspace.tsx` 的 `ITEM_LABELS` 与状态句；`candidate-workspace.tsx` 的 requestId/回执句；`observation-workspace.tsx` 的 `formatDate` 与空态。
 - 优先沿用 `time.ts` 管日期、`labels.ts` 管状态。恢复模板有重复调用时再提取，折叠区沿用现有控件和统一标题。
 - **归属**：本工单定义 `theme.ts` 的禁用与危险样式，以及「技术详情」折叠约定。若逐页工单先落地，本工单收尾时接入这些约定。
+- **与 [09](09-stock-detail-boundaries.md) 的分工**：07 定义日期、时间、状态词与恢复文案的显示规则。09 将笔记和来源记录对时间显示的依赖归到公共时间模块，保留合入时的显示规则和恢复流程。后合入的工单复核笔记、来源记录和星标反馈。
 - 本工单不改变任何 Core 契约与命令语义；只改渲染层。
 
 ## Comments

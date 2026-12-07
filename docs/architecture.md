@@ -155,7 +155,7 @@ SQLite 嵌入 Core worker。每个插件数据目录有一个独立数据库，�
 | 工作台 | 复用业务页面，管理当前页面、临时详情和返回位置。按各业务 Module 的变化依据回读。 |
 | Import | 提交与确认来源、读取批次和业务操作回执。统一处理 CSV、XLSX 和文本解析、证券识别、逐来源恢复、同日去重。 |
 | Classification | 候选列表与详情、版本化归类与显式导航。管理每日入选、状态转换、处理记录及持久候选位置。 |
-| Observation 与 Notes | 读取观察组、持久观察位置和笔记，保存观察关系与组内星标。各组内的星标与关注理由按实际关系保存。 |
+| Observation 与 Notes | 读取观察组、持久观察位置和笔记，按证券读取观察详情与当前关系（只读），保存观察关系与组内星标。各组内的星标与关注理由按实际关系保存。 |
 | Market | 采集并发布规范行情，提供范围读取、区间统计、交易日历、停复牌、覆盖与轮次状态。内部来源 Adapter 统一供应商口径。 |
 | `monitoring` | 评估确定性规则，管理规则版本、触发依据、结果留存、发布与按周期复盘。按需从业务查询取得对象范围，从 Market 取得已提交的数据。 |
 | `statistics` | 只读业务统计：共用日期范围和日/周/月分桶，按已保存导入日、归类动作日与观察关系事件回放汇总与期末状态；提供汇总、明细和历史覆盖说明，不写业务库。观察组期末回放依赖 Observation 在关系写入时追加的加入/移出事件。 |
@@ -167,13 +167,15 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 
 | 用途 | Interface |
 | --- | --- |
-| 临时打开证券 | 现有 `candidate.detail(candidateId)` 查询。工作台保存返回点。 |
+| 临时打开证券 | 候选与 Agent 继续用 `candidate.detail(candidateId)`；观察详情用只读 `security.detail(securityId)`（同一读取服务首屏与来源分页）；监控星标用 `observation.memberships(securityId)`（只返回身份、状态、版本与组内星标）。工作台保存返回点。 |
 | 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后先写 `queued` 运行记录再交后台线程执行，返回 `status="accepted"`（不是已提交回执），worker 请求循环不被长评估占用；补评按每条评估最近一次核对的行情签名判断，无关或失败轮次不参与；行情覆盖按规则实际窗口的月份核对，窗口外月份未缓存不影响窗口内已知交易日。读取 `monitoring.status/hits/hit/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
 | 业务统计 | 已落地只读 `stats.business` 与三类明细 `stats.import.items/classification.items/observation.items`：三类共用日期范围，按北京时间自然日、周一至周日和自然月分桶（部分周/月标注实际起止日）；导入按已保存的导入日区分发布批次、去重证券、按日入选、首次/跨日再次入选、区间内多次入选、来源与批次内重复行；归类按动作发生日统计成功动作与涉及证券（含周末），并按周期实际截止日回放待归类/稍后处理/暂不关注/观察等期末状态；观察组按关系加入/移出事件（schema v22）回放各期成员、净变化与期末数量，全体观察组按证券去重并区分跨组移动。只读结果附历史覆盖起点；早于覆盖起点的期末状态返回 `null`。HTTP 路由 `GET /dailyscreen/api/stats/business|import/items|classification/items|observation/items`；工作台从监控页「业务统计」或周期复盘「查看同期业务统计」进入，点数字或图表项按同一条件打开批次、证券与动作明细。 |
 | 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
+
+详情读取按可选能力 `stock-detail-reads` 握手：新 Core 直接提供 `security.detail` / `observation.memberships`；旧 Core 缺该能力时，Host 在同一个详情入口内把 `candidate.detail` 投影成新形状，候选旧契约、Agent 候选读取与旧插件包继续可用。新查询只读，沿用现有数据库与写命令，不需要迁移或复制业务记录。
 
 ### 所有调用者共用的规则
 
