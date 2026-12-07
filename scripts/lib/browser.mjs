@@ -418,6 +418,17 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     return chart?.offsetHeight > 0 && ['MA10','MA20','MA60'].every((text) =>
       toggles.some((item) => item.textContent.trim() === text && !item.disabled))
   })()`), 20_000), `${label}：有行情时三条均线默认关闭`)
+  assert(await poll(() => evaluate(`(() => {
+    const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
+    if (!chart?.clientWidth) return false
+    const plots = [...chart.querySelectorAll('tr')].flatMap((row) => {
+      const plot = [...row.querySelectorAll('canvas')].find((canvas) =>
+        canvas.clientWidth > chart.clientWidth / 2 && canvas.clientHeight > 30)
+      return plot ? [plot.getBoundingClientRect()] : []
+    })
+    return plots.length === 2 && plots[0].bottom <= plots[1].top &&
+      plots[0].left === plots[1].left && plots[0].width === plots[1].width
+  })()`), 5_000), `${label}：K 线和成交量绘图区分开并共用时间轴`)
   const visibleRange = () => evaluate(`(() => {
     const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
     return chart?.parentElement.innerText.match(/当前显示 [0-9-]+ — [0-9-]+/)?.[0] ?? null

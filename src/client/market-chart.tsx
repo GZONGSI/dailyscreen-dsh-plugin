@@ -196,6 +196,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
           background: { type: lib.ColorType.Solid, color: palette.background },
           textColor: palette.text,
           fontSize: 12,
+          panes: { separatorColor: palette.border, separatorHoverColor: palette.grid },
         },
         grid: {
           vertLines: { color: palette.grid },
@@ -222,17 +223,18 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         borderDownColor: '#059669',
         wickUpColor: '#dc2626',
         wickDownColor: '#059669',
-        // 最后价由下方读数行承担；不画轴标签，避免压住价格刻度和成交量标签。
+        // 最后价由下方读数行承担，避免额外标签盖住价格刻度。
         lastValueVisible: false,
       })
       const volume = chart.addSeries(lib.HistogramSeries, {
         priceFormat: { type: 'volume' as const },
-        priceScaleId: '',
         color: '#94a3b8',
         priceLineVisible: false,
         lastValueVisible: false,
-      })
-      chart.priceScale('').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
+      }, 1)
+      // 成交量与价格共用时间轴，分别在自己的绘图区内缩放。
+      volume.getPane().setStretchFactor(candle.getPane().getStretchFactor() / 4)
+      volume.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0 } })
       chartRef.current = chart
       candleRef.current = candle
       volumeRef.current = volume

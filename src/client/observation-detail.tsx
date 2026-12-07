@@ -68,8 +68,8 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
   const groups = normalizeGroupStars(candidate.groups ?? [])
   const group = groups.find((item) => item.groupId === props.groupId)
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
-  const membership = group === undefined ? (groups.length ? '已观察' : '未加入观察组')
-    : `${group.name} · ${group.starred ? '已加星' : '已观察'}`
+  const membership = group === undefined ? (groups.length === 0 ? '未加入观察组' : null)
+    : group.starred ? `${group.name} · 已加星` : group.name
   // <details> 本身不响应外部点击：在捕获阶段监听，点列表、图表或页签都顺手收起，
   // 不拦截那次点击本身的动作（选中另一只证券、切页签仍照常生效）。
   React.useEffect(() => {
@@ -91,7 +91,9 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
           <h3>{candidate.name || candidate.code}</h3>
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
-            <span className="ds-observation-membership" style={badge(group?.starred ? 'ok' : 'idle')} title={membership}>{membership}</span>
+            {membership === null ? null : (
+              <span className="ds-observation-membership" style={badge(group?.starred ? 'ok' : 'idle')} title={membership}>{membership}</span>
+            )}
           </div>
         </div>
         <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
