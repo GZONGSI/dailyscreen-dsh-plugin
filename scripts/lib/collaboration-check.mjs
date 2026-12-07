@@ -970,7 +970,7 @@ export async function verifyCollaboration({
       workbenchNav: '.dailyscreen-workbench .ds-nav button',
       collabPanelButton: '页头文本为「协作」的按钮',
       collabDialog: COLLAB_DIALOG_SELECTOR,
-      deliverButtons: ['个股详情「交给会话」', '候选批量条「把选中的 N 只交给会话」', '观察页头「把当前观察范围交给会话」'],
+      deliverButtons: ['个股详情「交给会话」', '候选批量条「把选中的 N 只交给会话」', '观察列表「范围交给会话」'],
     },
     sessions: {},
     deliveries: {},
@@ -1584,9 +1584,9 @@ export async function verifyCollaboration({
     const observationNav = await ui.clickWorkbenchNav('自选观察')
     check(observationNav === 'clicked', `${label}：可以切到观察组（${observationNav}）`)
     await poll(() => ui.evaluate(`document.querySelector('.dailyscreen-workbench [data-observation-list]') !== null`), 30_000)
-    const observationShown = await poll(() => ui.hasVisibleWorkbenchButton('把当前观察范围交给会话'), 15_000)
+    const observationShown = await poll(() => ui.hasVisibleWorkbenchButton('范围交给会话'), 15_000)
     const observationButton = observationShown === true ? 'present' : 'missing'
-    check(observationButton === 'present', `${label}：观察页头有「把当前观察范围交给会话」交付按钮`)
+    check(observationButton === 'present', `${label}：观察列表有「范围交给会话」交付按钮`)
     evidence.deliverButtons = { detail: detailButton, batch: batchButton, observation: observationButton }
     evidence.screenshots.deliverButtons = await ui.screenshot('06-observation-deliver-button')
 

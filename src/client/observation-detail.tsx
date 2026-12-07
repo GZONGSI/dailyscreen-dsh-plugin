@@ -9,22 +9,24 @@
 
 import * as React from 'react'
 
-import type { ObservationSecurityDetail } from '../contracts/api.ts'
+import type { ObservationClosingQuote, ObservationSecurityDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { GearIcon } from './icons.tsx'
 import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
+import { ObservationClosingSummary } from './observation-quote.tsx'
 import { previewCopy } from './preview.ts'
 import { AttachReferenceButton } from './reference.tsx'
 import { GroupStarSection, normalizeGroupStars } from './observation-stars.tsx'
 import { SecurityEvidence } from './security-evidence.tsx'
 import { fetchObservationSecurity } from './api.ts'
-import { badge, button, card, mono, note, row, stack } from './theme.ts'
+import { badge, button, card, note, row, stack } from './theme.ts'
 
 export interface ObservationDetailCardProps {
   candidate: ObservationSecurityDetail
+  listedQuote?: Partial<ObservationClosingQuote>
   busy: boolean
   classifyBlocked: boolean
   inFilter: boolean
@@ -66,6 +68,8 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
   const groups = normalizeGroupStars(candidate.groups ?? [])
   const group = groups.find((item) => item.groupId === props.groupId)
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
+  const membership = group === undefined ? (groups.length ? '已观察' : '未加入观察组')
+    : `${group.name} · ${group.starred ? '已加星' : '已观察'}`
   // <details> 本身不响应外部点击：在捕获阶段监听，点列表、图表或页签都顺手收起，
   // 不拦截那次点击本身的动作（选中另一只证券、切页签仍照常生效）。
   React.useEffect(() => {
@@ -82,30 +86,26 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
   }, [])
   return (
     <section className="ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
-      {props.onBack === undefined ? null : (
-        <div><button type="button" style={button(false)} onClick={props.onBack}>{copy.backLabel}</button></div>
-      )}
       <header className="ds-observation-security-heading">
-        <div>
-          <h3>{candidate.name}</h3>
-          <div style={row}>
-            <span style={mono}>{candidate.code}</span>
-            <span style={badge('idle')}>{market}</span>
-            <span style={{ ...badge(group?.starred ? 'ok' : 'idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-              {group === undefined ? (groups.length ? '已观察' : '未加入观察组') : `${group.name} · ${group.starred ? '已加星' : '已观察'}`}
-            </span>
+        <div className="ds-observation-identity">
+          <h3>{candidate.name || candidate.code}</h3>
+          <div className="ds-observation-identity-meta">
+            <span>{candidate.code} · {market}</span>
+            <span className="ds-observation-membership" style={badge(group?.starred ? 'ok' : 'idle')} title={membership}>{membership}</span>
           </div>
         </div>
-        <div style={row}>
-          {props.onExpand === undefined ? null : <button data-expand-observation type="button" style={button(false)} onClick={props.onExpand}>展开详情</button>}
-          {props.onCollapse === undefined ? null : <button type="button" style={button(false)} onClick={props.onCollapse}>恢复双栏</button>}
+        <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
+        <div className="ds-observation-heading-actions">
+          {props.onBack === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onBack}>{copy.backLabel}</button>}
+          {props.onExpand === undefined ? null : <button className="ds-observation-header-control" data-expand-observation type="button" onClick={props.onExpand}>展开详情</button>}
+          {props.onCollapse === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onCollapse}>恢复双栏</button>}
           <details ref={menu} className="ds-observation-detail-menu" onKeyDown={(event) => {
             if (event.key === 'Escape' && menu.current?.open) {
               menu.current.open = false
               menu.current.querySelector('summary')?.focus()
             }
           }}>
-            <summary aria-label="股票操作" title="股票操作"><GearIcon size={17} /></summary>
+            <summary className="ds-observation-header-control" aria-label="股票操作" title="股票操作"><GearIcon size={17} /></summary>
             <div>
               <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
                 source="observation-list" filters={props.deliverFilters ?? null} hideUnavailable />

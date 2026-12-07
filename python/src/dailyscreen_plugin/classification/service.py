@@ -23,6 +23,7 @@ from ..market import store as market_store
 from ..notes import store as note_store
 from ..notes.models import NOTE_PAGE
 from ..observation import store as observation_store
+from ..observation.performance import latest_observation_quotes
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
@@ -160,13 +161,19 @@ class ClassificationService:
             if candidate is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
             detail = self._detail_view(conn, candidate, offset=offset, include_quote=False)
+            quote = latest_observation_quotes(
+                conn, [security_id], market_store.trade_dates(conn), market_store.calendar_months(conn),
+            ).get(security_id) if offset == 0 else None
         fields = (
             "securityId", "candidateId", "name", "code", "state", "viewedAt", "revision", "groups",
             "exchange", "groupIds", "notes", "noteTotal", "notesLimit",
             "firstSelectedOn", "lastSelectedOn", "sourceCount", "selections", "sources", "history",
             "evidenceOffset", "evidenceLimit", "moreEvidence",
         )
-        return {field: detail[field] for field in fields}
+        result = {field: detail[field] for field in fields}
+        if offset == 0:
+            result["closingQuote"] = quote
+        return result
 
     def read_cleanup_pool(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """只读地预览「清理待归类池」会选中哪些候选（与清理命令同一规则）。"""

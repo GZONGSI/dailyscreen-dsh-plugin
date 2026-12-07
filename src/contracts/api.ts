@@ -535,7 +535,16 @@ export type ObservationSecurity = Pick<CandidateRow, 'securityId' | 'candidateId
 }
 
 export type ObservationSecurityDetail = ObservationSecurity & SecurityEvidencePage &
-  Pick<CandidateDetail, 'exchange' | 'groupIds' | 'notes' | 'noteTotal' | 'notesLimit'>
+  Pick<CandidateDetail, 'exchange' | 'groupIds' | 'notes' | 'noteTotal' | 'notesLimit'> & {
+    /** 详情首屏的最近已保存收盘行情。旧 Core 或证据分页可能省略。 */
+    closingQuote?: ObservationClosingQuote | null
+  }
+
+export interface ObservationClosingQuote {
+  close: number | null
+  changePct: number | null
+  quoteTradeDate: string | null
+}
 
 export interface CandidateDetail extends CandidateRow {
   selections: CandidateSelection[]
@@ -597,16 +606,13 @@ export interface ObservationViewState {
 }
 
 /** 观察列表的一行：按证券去重，带全部现存组与候选状态。 */
-export interface ObservationStock {
+export interface ObservationStock extends Partial<ObservationClosingQuote> {
   securityId: string
   code: string
   exchange: string
   name: string
   groupIds: string[]
   joinedAt: string
-  close?: number | null
-  changePct?: number | null
-  quoteTradeDate?: string | null
   performance?: ObservationPerformance
   state: CandidateState
   revision: number

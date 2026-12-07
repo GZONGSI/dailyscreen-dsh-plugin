@@ -380,6 +380,10 @@ class ObservationPerformanceTest(ObservationTestBase):
         self.assertEqual(first["performance"]["startDate"], "2026-11-13")
         self.assertEqual(first["performance"]["startClose"], 3.12)
         self.assertAlmostEqual(first["performance"]["changePct"], 11.5384615)
+        quote_keys = ("close", "changePct", "quoteTradeDate")
+        detail = self.core.read("security.detail", {"securityId": "600000.SH"})
+        self.assertEqual(detail["closingQuote"], {key: first[key] for key in quote_keys})
+        self.assertAlmostEqual(detail["closingQuote"]["changePct"], (3.48 / 3.34 - 1) * 100)
         anchored = self.core.read("observation.view", {"limit": 1, "around": "000001.SZ"})
         self.assertEqual(anchored["offset"], 1)
         self.assertEqual(anchored["stocks"][0]["securityId"], "000001.SZ")
@@ -393,6 +397,8 @@ class ObservationPerformanceTest(ObservationTestBase):
         self.assertIsNone(missing["performance"]["startClose"])
         self.assertIsNone(missing["performance"]["changePct"])
         self.assertIsNone(missing["changePct"])
+        other = self.core.read("security.detail", {"securityId": "300750.SZ"})
+        self.assertEqual(other["closingQuote"], {key: missing[key] for key in quote_keys})
         stale = self.core.read("observation.view", {"limit": 1, "offset": 3})["stocks"][0]
         self.assertEqual(stale["close"], 31.0)
         self.assertEqual(stale["performance"]["endDate"], "2026-11-17")
@@ -684,6 +690,7 @@ class RealSampleObservationTest(unittest.TestCase):
         view = self.core.read("observation.view")
         self.assertEqual([row["securityId"] for row in view["stocks"]], ["000001.SZ"])
         self.assertEqual(view["stocks"][0]["name"], "平安银行")
+        self.assertIsNone(self.core.read("security.detail", {"securityId": "000001.SZ"})["closingQuote"])
 
         self.core.close()
         self.core = Core(self.core.data_dir, catalog=SecurityCatalog.load())

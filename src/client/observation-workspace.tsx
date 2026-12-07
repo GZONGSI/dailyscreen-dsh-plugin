@@ -32,22 +32,22 @@ import { GearIcon } from './icons.tsx'
 import { ObservationDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
 import { observationPreviewInFilter, selectObservationIntent } from './preview.ts'
-import { button, card, cardHeader, cardTitle, errorText, note, row, stack } from './theme.ts'
+import { button, card, errorText, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const SORT_LABELS: Record<ObservationSort, string> = {
-  joined: '加入日期：最新优先',
-  joined_asc: '加入日期：最早优先',
-  name: '名称：升序',
-  name_desc: '名称：降序',
-  code: '代码：升序',
-  code_desc: '代码：降序',
-  close: '收盘价：升序',
-  close_desc: '收盘价：降序',
-  changePct: '涨跌幅：升序',
-  changePct_desc: '涨跌幅：降序',
-  performance: '入选至今表现：升序',
-  performance_desc: '入选至今表现：降序',
+  joined: '加入日期 · 最新',
+  joined_asc: '加入日期 · 最早',
+  name: '名称 · 升序',
+  name_desc: '名称 · 降序',
+  code: '代码 · 升序',
+  code_desc: '代码 · 降序',
+  close: '收盘价 · 升序',
+  close_desc: '收盘价 · 降序',
+  changePct: '涨跌幅 · 升序',
+  changePct_desc: '涨跌幅 · 降序',
+  performance: '入选至今 · 升序',
+  performance_desc: '入选至今 · 降序',
 }
 
 export interface ObservationWorkspaceProps {
@@ -815,36 +815,40 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
           {showList ? (
               <section className="ds-observation-stock-card" style={{ ...card, padding: '14px 10px' }} aria-label="观察股票">
-                <div className="ds-observation-stock-tools" style={cardHeader}>
-                  <span style={cardTitle}>{selectedGroup === null ? '全部观察股票' : selectedGroup.name}</span>
-                  <span className="ds-observation-count">{view?.filteredTotal ?? 0} 只</span>
-                </div>
-                <div style={row}>
-                  <select className="ds-observation-sort" aria-label="观察股票排序"
-                    value={view?.state.sort ?? 'joined'} disabled={view === null || viewBusy}
-                    onChange={(event) => void writeView({ sort: event.currentTarget.value })}>
-                    {Object.entries(SORT_LABELS).map(([value, label]) => <option key={value} value={value}
-                      disabled={!quoteSortSupported && /^(close|changePct|performance)/.test(value)}>{label}</option>)}
-                  </select>
+                <header className="ds-observation-stock-tools">
+                  <div className="ds-observation-stock-title">
+                    <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察股票'}</h3>
+                    <span className="ds-observation-count">{view?.filteredTotal ?? 0} 只</span>
+                  </div>
+                  <div className="ds-observation-sort">
+                    <select className="ds-observation-header-control" aria-label="观察股票排序"
+                      value={view?.state.sort ?? 'joined'} disabled={view === null || viewBusy}
+                      onChange={(event) => void writeView({ sort: event.currentTarget.value })}>
+                      {Object.entries(SORT_LABELS).map(([value, label]) => <option key={value} value={value}
+                        disabled={!quoteSortSupported && /^(close|changePct|performance)/.test(value)}>{label}</option>)}
+                    </select>
+                  </div>
                   {narrow && currentId !== null ? (
-                    <button type="button" style={button(false)} disabled={busy}
+                    <button className="ds-observation-header-control" type="button" disabled={busy}
+                      aria-label="打开当前观察证券" title="打开当前观察证券"
                       onClick={() => {
                         // 显式打开当前对象：收起临时详情，展示 Core 保存的当前位置。
                         clearPreview()
                         revealDetail()
                       }}>
-                      打开当前观察证券
+                      当前证券
                     </button>
                   ) : null}
-                  <button type="button" style={button(false)}
+                  <button className="ds-observation-header-control" type="button"
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
+                    aria-label={collecting ? '正在整理观察范围' : '把当前观察范围交给会话'}
                     title={selectedGroup === null
                       ? '把当前观察列表的全部股票固定为交付范围'
                       : `把观察组「${selectedGroup.name}」的成员固定为交付范围`}
                     onClick={() => void collectGroupScope()}>
-                    {collecting ? '正在整理观察范围…' : '把当前观察范围交给会话'}
+                    {collecting ? '正在整理…' : '范围交给会话'}
                   </button>
-                </div>
+                </header>
                 {view !== null && view.filteredTotal > view.limit ? (
                   <div style={row}>
                     <button type="button" style={button(false)} disabled={loading || busy || view.offset === 0}
@@ -890,6 +894,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <ObservationDetailCard
                 key={`preview:${preview.securityId}`}
                 candidate={preview}
+                listedQuote={stocks.find((stock) => stock.securityId === preview.securityId)}
                 groupId={view?.state.groupId ?? null}
                 busy={busy || pendingView !== null}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
@@ -932,6 +937,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <ObservationDetailCard
                 key={detail.securityId}
                 candidate={detail}
+                listedQuote={stocks.find((stock) => stock.securityId === detail.securityId)}
                 groupId={view?.state.groupId ?? null}
                 busy={busy}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}

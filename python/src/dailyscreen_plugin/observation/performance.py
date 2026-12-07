@@ -30,26 +30,18 @@ def add_quotes(conn: Connection, stocks: list[dict[str, Any]], now: datetime) ->
     if not stocks:
         return
     ids = [row["securityId"] for row in stocks]
-    quotes = market_store.latest_closes(conn, ids)
     trade_days = market_store.trade_dates(conn)
     months = market_store.calendar_months(conn)
+    quotes = latest_observation_quotes(conn, ids, trade_days, months)
     target, _, trusted = resolve_target(now.astimezone(BEIJING), trade_days, months)
     end = target if trusted else None
     first_selections = {sid: date.fromisoformat(day) for sid, day in first_selection_dates(conn, ids).items()}
     starts = {sid: _start_day(first_selections.get(sid), trade_days, months) for sid in ids}
-    known_days = set(trade_days)
-    previous = {}
-    for sid, quote in quotes.items():
-        day = date.fromisoformat(quote["quoteTradeDate"])
-        if day in known_days and day.strftime("%Y-%m") in months:
-            previous[sid] = _start_day(day - timedelta(days=1), trade_days, months)
-    points = {(sid, day) for sid in ids for day in (starts[sid], previous.get(sid), end) if day is not None}
+    points = {(sid, day) for sid in ids for day in (starts[sid], end) if day is not None}
     closes = market_store.adjusted_closes_on(conn, points)
     for row in stocks:
         sid = row["securityId"]
         row.update(quotes.get(sid, {"close": None, "changePct": None, "quoteTradeDate": None}))
-        previous_close = closes.get((sid, previous.get(sid)))
-        row["changePct"] = (row["close"] / previous_close - 1) * 100 if previous_close else None
         first, start = first_selections.get(sid), starts[sid]
         start_close, end_close = closes.get((sid, start)), closes.get((sid, end))
         row["performance"] = {
@@ -60,3 +52,21 @@ def add_quotes(conn: Connection, stocks: list[dict[str, Any]], now: datetime) ->
             "endClose": end_close,
             "changePct": (end_close / start_close - 1) * 100 if start_close and end_close is not None else None,
         }
+
+
+def latest_observation_quotes(
+    conn: Connection, ids: list[str], trade_days: list[date], months: set[str],
+) -> dict[str, dict[str, Any]]:
+    """观察列表和详情都用上一交易日行情计算涨跌；缺这一天时保留空值。"""
+    quotes = market_store.latest_closes(conn, ids)
+    known_days = set(trade_days)
+    previous = {}
+    for sid, quote in quotes.items():
+        day = date.fromisoformat(quote["quoteTradeDate"])
+        if day in known_days and day.strftime("%Y-%m") in months:
+            previous[sid] = _start_day(day - timedelta(days=1), trade_days, months)
+    closes = market_store.adjusted_closes_on(conn, {(sid, day) for sid, day in previous.items() if day is not None})
+    for sid, quote in quotes.items():
+        previous_close = closes.get((sid, previous.get(sid)))
+        quote["changePct"] = (quote["close"] / previous_close - 1) * 100 if previous_close else None
+    return quotes

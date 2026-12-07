@@ -2,6 +2,7 @@ import * as React from 'react'
 
 import type { ObservationGroup, ObservationSort, ObservationStock } from '../contracts/api.ts'
 import { SortArrow } from './icons.tsx'
+import { percent, price, tone } from './observation-quote.tsx'
 import { beijingStamp } from './time.ts'
 import { button, note, row } from './theme.ts'
 
@@ -26,19 +27,6 @@ interface Props {
   onSort: (sort: ObservationSort) => void
   onStock: (securityId: string) => void
   onGroup: (group: ObservationGroup, securityId: string) => void
-}
-
-function percent(value: number | null | undefined): string {
-  if (value == null) return '—'
-  return `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
-}
-
-function tone(value: number | null | undefined): 'rise' | 'fall' | undefined {
-  return value == null || value === 0 ? undefined : value > 0 ? 'rise' : 'fall'
-}
-
-function price(value: number | null | undefined): string {
-  return value == null ? '—' : value.toFixed(2)
 }
 
 export function ObservationMembers(props: Props): React.ReactElement {
