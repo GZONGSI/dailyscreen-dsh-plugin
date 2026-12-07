@@ -318,6 +318,20 @@ export class CoreClient {
   /** 只读查询。 */
   async read(kind: string, input?: JsonObject): Promise<JsonObject> {
     const connection = await this.#ensureConnection()
+    if (kind === 'security.detail' || kind === 'observation.memberships') {
+      if (connection.supports('stock-detail-reads')) return this.#map(() => connection.read(kind, input))
+      const result = await this.#map(() => connection.read('candidate.detail', {
+        candidateId: input?.securityId ?? '',
+        offset: kind === 'security.detail' ? input?.offset ?? 0 : 0,
+      }))
+      const fields = ['securityId', 'candidateId', 'name', 'code', 'state', 'viewedAt', 'revision', 'groups']
+      if (kind === 'security.detail') {
+        fields.push('exchange', 'groupIds', 'notes', 'noteTotal', 'notesLimit',
+          'firstSelectedOn', 'lastSelectedOn', 'sourceCount', 'selections', 'sources', 'history',
+          'evidenceOffset', 'evidenceLimit', 'moreEvidence')
+      }
+      return Object.fromEntries(Object.entries(result).filter(([key]) => fields.includes(key)))
+    }
     const result = await this.#map(() => connection.read(kind, input))
     return kind === 'candidate.queue'
       ? { ...result, dateRangeSupported: connection.supports('candidate-date-range') }

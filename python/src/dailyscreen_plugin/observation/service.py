@@ -102,6 +102,25 @@ class ObservationService:
             "nextStep": "新建一个观察组，或在候选归类里把股票加入观察。" if not groups else "选择一个观察组查看成员。",
         }
 
+    def read_memberships(self, payload: dict[str, Any]) -> dict[str, Any]:
+        security_id = normalize_id(payload.get("securityId"), "securityId")
+        with self._storage.transaction(read_only=True) as conn:
+            candidate = classification_store.candidate_by_security(conn, security_id)
+            if candidate is None:
+                raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
+            groups = store.groups_for_security(conn, security_id)
+        code = security_id.partition(".")[0]
+        return {
+            "securityId": security_id,
+            "code": code,
+            "name": self._catalog.names_for([security_id]).get(security_id, ""),
+            "candidateId": candidate["candidateId"],
+            "state": candidate["state"],
+            "viewedAt": candidate["viewedAt"],
+            "revision": candidate["revision"],
+            "groups": groups,
+        }
+
     def read_view(
         self, payload: dict[str, Any] | None = None, *, viewer: str | None = None
     ) -> dict[str, Any]:

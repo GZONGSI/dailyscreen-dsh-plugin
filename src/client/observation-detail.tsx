@@ -9,7 +9,7 @@
 
 import * as React from 'react'
 
-import type { CandidateDetail } from '../contracts/api.ts'
+import type { ObservationSecurityDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { GearIcon } from './icons.tsx'
@@ -18,11 +18,13 @@ import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { previewCopy } from './preview.ts'
 import { AttachReferenceButton } from './reference.tsx'
-import { GroupStarSection, normalizeGroupStars, SecurityEvidence } from './security-detail.tsx'
+import { GroupStarSection, normalizeGroupStars } from './observation-stars.tsx'
+import { SecurityEvidence } from './security-evidence.tsx'
+import { fetchObservationSecurity } from './api.ts'
 import { badge, button, card, mono, note, row, stack } from './theme.ts'
 
 export interface ObservationDetailCardProps {
-  candidate: CandidateDetail
+  candidate: ObservationSecurityDetail
   busy: boolean
   classifyBlocked: boolean
   inFilter: boolean
@@ -79,11 +81,11 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
     return () => document.removeEventListener('pointerdown', close, true)
   }, [])
   return (
-    <section className="ds-security-detail ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
+    <section className="ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
       {props.onBack === undefined ? null : (
         <div><button type="button" style={button(false)} onClick={props.onBack}>{copy.backLabel}</button></div>
       )}
-      <header className="ds-security-heading">
+      <header className="ds-observation-security-heading">
         <div>
           <h3>{candidate.name}</h3>
           <div style={row}>
@@ -152,7 +154,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
       </section>
       <section id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={page !== 1}>
         <div style={stack}>
-          <GroupStarSection candidate={candidate} busy={props.busy} focusGroupId={props.groupId} onChanged={props.onReload} />
+          <GroupStarSection key={candidate.securityId} security={candidate} busy={props.busy} focusGroupId={props.groupId} onChanged={props.onReload} />
           <div style={row}>
             <ObservationGroupEditor candidate={candidate} disabled={props.busy}
               onChanged={props.onReload} onFeedback={props.onFeedback} />
@@ -167,7 +169,8 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         </div>
       </section>
       <section id={`${id}-panel-2`} role="tabpanel" aria-labelledby={`${id}-tab-2`} hidden={page !== 2}>
-        <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} candidate={candidate} />
+        <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} initial={candidate}
+          readPage={(offset) => fetchObservationSecurity(candidate.securityId, offset)} />
       </section>
     </section>
   )

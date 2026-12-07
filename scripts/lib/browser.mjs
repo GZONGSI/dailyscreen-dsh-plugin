@@ -993,7 +993,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }
       const changeCandidateMode = (mode) => evaluate(`(() => {
         const target = ${JSON.stringify(mode)}
-        const group = document.querySelector('.ds-candidate-tools')
+        const group = [...document.querySelectorAll('.ds-candidate-tools')]
+          .find((tools) => tools.getClientRects().length > 0)
         const wide = [...(group?.querySelectorAll('.ds-candidate-view button') ?? [])]
           .find((button) => button.innerText.trim() === target && button.offsetParent !== null)
         const compact = group?.querySelector('.ds-candidate-view-compact')
@@ -1757,7 +1758,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await setViewport(620, 900)
       await changeCandidateMode('列表')
       const narrowApplied = await poll(
-        () => evaluate("document.querySelector('section[aria-label=\"当前候选\"]') === null"),
+        () => evaluate(`(() => {
+          const workspace = ${ACTIVE_WORKBENCH}
+          const list = workspace?.querySelector('[data-candidate-list]')
+          return Boolean(list?.getClientRects().length && !workspace.querySelector('section[aria-label="当前候选"]'))
+        })()`),
         15_000,
       )
       assert(narrowApplied === true, `${label}：窄面板先显示列表（当前候选卡收起）`)
@@ -2675,11 +2680,14 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const top = groups.getBoundingClientRect()
         return top.bottom <= stocks.top && top.bottom <= detail.top && top.right >= detail.right - 1
           && stocks.top === detail.top && stocks.right <= detail.left
-          && Math.abs(stocks.width / (stocks.width + detail.width) - .4) < .015
+          && Math.abs(stocks.width / (stocks.width + detail.width) - .5) < .015
           && list.scrollWidth <= list.clientWidth + 1
       })()`)
       await setViewport(1440, 900)
       assert((await poll(observationSplit, 15_000)) === true, `${label}：宽屏顶部观察组横栏，下方股票与详情并排`)
+      await captureObservation('观察双栏-1440')
+      // 1:1 双栏还需给成员栏留出宽表所需的容器宽度，宿主侧栏也占一部分视口。
+      await setViewport(1920, 900)
       assert((await poll(() => evaluate(`(() => {
         const table = document.querySelector('.ds-observation-members')
         const headers = [...(table?.querySelectorAll('th') ?? [])].filter((th) => th.offsetWidth > 0)
@@ -2688,7 +2696,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           detail.querySelectorAll('[role=tab]').length === 3 &&
           detail.querySelector('[role=tab][aria-selected=true]')?.textContent === '行情'
       })()`), 15_000)) === true, `${label}：宽屏显示六列成员表和默认行情页签`)
-      await captureObservation('观察双栏-1440')
+      await captureObservation('观察宽表-1920')
       await setViewport(1000, 900)
       assert((await poll(observationSplit, 15_000)) === true, `${label}：中宽工作台保留顶部横栏和双栏，股票列表无横向滚动`)
       await setViewport(1600, 900)

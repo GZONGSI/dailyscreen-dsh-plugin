@@ -384,6 +384,19 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
   assert.equal(((await noCandidate.json()) as { error: { code: string } }).error.code, 'invalid-input')
 })
 
+test('观察详情按证券分页，监控星标只读观察关系', async () => {
+  const detail = await fetch(url('/observation/security?securityId=000001.SZ&offset=20'))
+  assert.equal(detail.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'security.detail', input: { securityId: '000001.SZ', offset: 20 } })
+  const memberships = await fetch(url('/observation/memberships?securityId=000001.SZ'))
+  assert.equal(memberships.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'observation.memberships', input: { securityId: '000001.SZ' } })
+  const before = reads.length
+  assert.equal((await fetch(url('/observation/security?securityId=000001.SZ&offset=-1'))).status, 400)
+  assert.equal((await fetch(url('/observation/memberships?securityId=unknown'))).status, 400)
+  assert.equal(reads.length, before)
+})
+
 test('行情读取路由校验证券、周期与日期，并把查询交给 Core', async () => {
   reads.length = 0
   const status = await fetch(url('/market/status'))

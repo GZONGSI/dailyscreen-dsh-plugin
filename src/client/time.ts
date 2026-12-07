@@ -28,3 +28,10 @@ export function beijingStamp(value: string): string {
 export function beijingDate(now: Date = new Date()): string {
   return beijingStamp(now.toISOString()).slice(0, 10)
 }
+
+/** 现有笔记与记录的时间显示。 */
+export function formatTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('zh-CN', { hour12: false })
+}

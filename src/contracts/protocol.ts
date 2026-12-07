@@ -38,7 +38,7 @@ export const REQUIRED_CAPABILITIES = ['read', 'execute', 'receipt'] as const
  * - `multi-connection`：Core 同时服务多个宿主；缺失时只提示不能双端共用。
  * - `version-switch`：运行版本目录与维护切换；缺失时关闭切换入口。
  */
-export const OPTIONAL_CAPABILITIES = ['heartbeat', 'multi-connection', 'version-switch', 'native-maintenance-guard', 'runtime-credential', 'candidate-date-range'] as const
+export const OPTIONAL_CAPABILITIES = ['heartbeat', 'multi-connection', 'version-switch', 'native-maintenance-guard', 'runtime-credential', 'candidate-date-range', 'stock-detail-reads'] as const
 
 /** Core 可声明的全部能力（必需 + 可选）。 */
 export const CORE_CAPABILITIES = [...REQUIRED_CAPABILITIES, ...OPTIONAL_CAPABILITIES] as const

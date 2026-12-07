@@ -506,6 +506,10 @@ class Core:
             return self.classification.read_cleanup_pool(payload)
         if kind == "candidate.detail":
             return self.classification.read_detail(payload)
+        if kind == "security.detail":
+            return self.classification.read_security_detail(payload)
+        if kind == "observation.memberships":
+            return self.observation.read_memberships(payload)
         if kind == "observation.groups":
             return self.observation.read_groups(payload)
         if kind == "observation.view":

@@ -9,7 +9,7 @@
 import * as React from 'react'
 
 import type {
-  CandidateDetail,
+  ObservationSecurity,
   ObservationGroup,
 } from '../contracts/api.ts'
 import { MAX_GROUP_NAME } from '../contracts/api.ts'
@@ -23,7 +23,7 @@ import { badge, button, color, errorText, note, row, stack } from './theme.ts'
 
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
-  candidate: CandidateDetail
+  candidate: ObservationSecurity
   currentGroups: ObservationGroup[]
   disabled?: boolean
   /** observe 模式打开时默认勾选「加入时加星」（从「加入观察组并加星」进入）。 */
@@ -343,7 +343,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
 }
 
 export interface ObservationGroupEditorProps {
-  candidate: CandidateDetail
+  candidate: ObservationSecurity
   disabled?: boolean
   onChanged: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void

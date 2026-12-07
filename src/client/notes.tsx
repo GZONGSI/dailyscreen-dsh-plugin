@@ -14,7 +14,7 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
-import { formatTime } from './security-detail.tsx'
+import { formatTime } from './time.ts'
 import { badge, button, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
 
 const MAX_BODY = MAX_NOTE_CHARS

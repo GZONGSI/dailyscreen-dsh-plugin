@@ -440,7 +440,7 @@ class NativeUi {
     return this.evaluate(`(() => {
       const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
       const buttons = [...document.querySelectorAll('.dailyscreen-workbench button')]
-      const button = buttons.find((el) => visible(el) && ((el.innerText ?? '').trim()) === ${JSON.stringify(text)})
+      const button = buttons.find((el) => visible(el) && ((el.getAttribute('aria-label') ?? el.innerText ?? '').trim()) === ${JSON.stringify(text)})
       if (button === undefined) return 'missing'
       button.click()
       return 'clicked'

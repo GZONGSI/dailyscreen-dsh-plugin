@@ -14,6 +14,8 @@ import {
   type CandidateCleanupResult,
   type CandidateQueueResponse,
   type CandidateDetail,
+  type ObservationSecurity,
+  type ObservationSecurityDetail,
   type CoreRecoverRequest,
   type DraftResponse,
   type ExecuteResponse,
@@ -391,6 +393,18 @@ export async function fetchCandidate(candidateId: string, offset = 0): Promise<C
 }
 
 /** 观察组列表（含成员数量与组版本）。 */
+export async function fetchObservationSecurity(securityId: string, offset = 0): Promise<ObservationSecurityDetail> {
+  const query = new URLSearchParams({ securityId, offset: String(offset) })
+  const path = '/observation/security'
+  return readJson<ObservationSecurityDetail>(await request(`${path}?${query}`), path)
+}
+
+export async function fetchObservationMemberships(securityId: string): Promise<ObservationSecurity> {
+  const query = new URLSearchParams({ securityId })
+  const path = '/observation/memberships'
+  return readJson<ObservationSecurity>(await request(`${path}?${query}`), path)
+}
+
 export async function fetchObservationGroups(): Promise<ObservationGroupsResponse> {
   const first = await fetchObservationGroupPage(0)
   const groups = [...first.groups]

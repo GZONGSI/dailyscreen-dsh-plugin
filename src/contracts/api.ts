@@ -518,6 +518,25 @@ export interface CandidateHistoryEntry {
 }
 
 /** 当前候选的详细资料：来源、每日入选、处理记录、观察组与笔记。 */
+export interface SecurityEvidencePage {
+  firstSelectedOn: string | null
+  lastSelectedOn: string | null
+  sourceCount: number
+  selections: CandidateSelection[]
+  sources: CandidateSource[]
+  history: CandidateHistoryEntry[]
+  evidenceLimit: number
+  evidenceOffset: number
+  moreEvidence: boolean
+}
+
+export type ObservationSecurity = Pick<CandidateRow, 'securityId' | 'candidateId' | 'code' | 'name' | 'state' | 'viewedAt' | 'revision'> & {
+  groups: ObservationGroup[]
+}
+
+export type ObservationSecurityDetail = ObservationSecurity & SecurityEvidencePage &
+  Pick<CandidateDetail, 'exchange' | 'groupIds' | 'notes' | 'noteTotal' | 'notesLimit'>
+
 export interface CandidateDetail extends CandidateRow {
   selections: CandidateSelection[]
   sources: CandidateSource[]

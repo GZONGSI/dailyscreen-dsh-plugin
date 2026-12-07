@@ -10,7 +10,7 @@
 import * as React from 'react'
 
 import type {
-  CandidateDetail,
+  ObservationSecurity,
   ObservationGroup,
   SecuritySearchItem,
 } from '../contracts/api.ts'
@@ -43,7 +43,7 @@ import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { MarketChart } from './market-chart.tsx'
 import { AttachReferenceButton } from './reference.tsx'
-import { GroupStarSection } from './security-detail.tsx'
+import { GroupStarSection } from './observation-stars.tsx'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, mono, note, row, stack, table, td, textButton, th } from './theme.ts'
 
 /** 提示列表每页条数；与 Core 默认上限一致。 */
@@ -403,10 +403,10 @@ export function HitRow(props: {
   )
 }
 
-/** 单条提示的完整依据（只读）；星标区由调用方提供候选详情后复用公共组件。 */
+/** 单条提示的完整依据（只读）；星标区使用当前观察关系，命中依据继续使用已发布的结果。 */
 function HitDetailCard(props: {
   detail: MonitorHitDetail
-  starCandidate: CandidateDetail | null
+  starSecurity: ObservationSecurity | null
   starLoading: boolean
   starError: string | null
   viewNotice: string | null
@@ -563,9 +563,9 @@ function HitDetailCard(props: {
 
       {detail.securityId === null ? (
         <span style={note}>观察组提示不直接加星；可在个股详情对该组成员分别设置组内星标。</span>
-      ) : props.starLoading && props.starCandidate === null ? (
+      ) : props.starLoading && props.starSecurity === null ? (
         <section style={card} aria-label="所在观察组星标"><span style={note}>正在读取所在观察组…</span></section>
-      ) : props.starCandidate === null ? (
+      ) : props.starSecurity === null ? (
         <section style={card} aria-label="所在观察组星标">
           <span style={{ ...note, color: props.starError === null ? color.muted : color.error }}>
             {props.starError === null ? '所在观察组读取失败；可用「打开候选（只读）」在个股详情设置星标。' : props.starError}
@@ -573,7 +573,8 @@ function HitDetailCard(props: {
         </section>
       ) : (
         <GroupStarSection
-          candidate={props.starCandidate}
+          key={props.starSecurity.securityId}
+          security={props.starSecurity}
           allowJoin
           onChanged={props.onStarsChanged}
         />
@@ -885,7 +886,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [viewNotice, setViewNotice] = React.useState<string | null>(null)
   const [viewError, setViewError] = React.useState<string | null>(null)
   const [viewRetryable, setViewRetryable] = React.useState(false)
-  const [starCandidate, setStarCandidate] = React.useState<CandidateDetail | null>(null)
+  const [starSecurity, setStarSecurity] = React.useState<ObservationSecurity | null>(null)
   const [starLoading, setStarLoading] = React.useState(false)
   const [starError, setStarError] = React.useState<string | null>(null)
 
@@ -1004,12 +1005,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setStarLoading(true)
     setStarError(null)
     try {
-      const candidate = await api.fetchCandidate(securityId)
+      const security = await api.fetchObservationMemberships(securityId)
       if (token !== starSeq.current) return
-      setStarCandidate(candidate)
+      setStarSecurity(security)
     } catch (cause) {
       if (token === starSeq.current) {
-        setStarCandidate(null)
+        setStarSecurity(null)
         setStarError(messageOf(cause))
       }
     } finally {
@@ -1192,6 +1193,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const openHit = async (hit: MonitorHit): Promise<void> => {
     const key = hitKey(hit)
     const token = ++detailSeq.current
+    ++starSeq.current
     detailKeyRef.current = key
     viewAttempt.current = { key, requestId: crypto.randomUUID(), done: false }
     setOpenKey(key)
@@ -1201,8 +1203,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
-    setStarCandidate(null)
+    setStarSecurity(null)
     setStarError(null)
+    setStarLoading(false)
     try {
       const next = await api.fetchMonitoringHit(hit.targetDate, hit.subjectKind, hit.subjectId)
       if (token !== detailSeq.current) return
@@ -1220,12 +1223,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const closeHit = (): void => {
     ++detailSeq.current
+    ++starSeq.current
     detailKeyRef.current = null
     viewAttempt.current = null
     setOpenKey(null)
     setDetail(null)
     setDetailError(null)
-    setStarCandidate(null)
+    setStarSecurity(null)
+    setStarLoading(false)
     setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
@@ -1739,7 +1744,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               ) : detail === null ? null : (
                 <HitDetailCard
                   detail={detail}
-                  starCandidate={starCandidate}
+                  starSecurity={starSecurity?.securityId === detail.securityId ? starSecurity : null}
                   starLoading={starLoading}
                   starError={starError}
                   viewNotice={viewNotice}
@@ -1753,7 +1758,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     : () => props.onOpenCandidate?.(detail.securityId!)}
                   onReview={() => prepareReviewFromHit(detail)}
                   onStarsChanged={async () => {
-                    if (detail.securityId !== null) await loadStars(detail.securityId)
+                    if (detail.securityId !== null && detailKeyRef.current === hitKey(detail)) {
+                      await loadStars(detail.securityId)
+                    }
                   }}
                 />
               )

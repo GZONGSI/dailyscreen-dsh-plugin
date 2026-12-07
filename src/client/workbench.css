@@ -893,14 +893,14 @@
 
 /* 个股详情卡：页头只占三行（位置/状态、身份、次要入口），内容区独立滚动。
    卡片本身不套卡片：星标与笔记用分隔线，不再是第二层白卡。 */
-.dailyscreen-workbench .ds-security-detail { min-height: min(47vh, 530px); }
-.dailyscreen-workbench .ds-security-heading { display: grid; gap: 6px; min-width: 0; }
-.dailyscreen-workbench .ds-security-crumbs { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; }
-.dailyscreen-workbench .ds-security-context { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.dailyscreen-workbench .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.dailyscreen-workbench .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.25; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-detail { min-height: min(47vh, 530px); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-heading { display: grid; gap: 6px; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-crumbs { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-context { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.25; }
 /* 最新收盘价与涨跌幅：候选卡最需要一眼看到的事实，固定在身份行右侧。 */
-.dailyscreen-workbench .ds-security-quote {
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote {
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
@@ -908,10 +908,10 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.dailyscreen-workbench .ds-security-quote strong { font-size: 20px; font-weight: 750; line-height: 1.2; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote strong { font-size: 20px; font-weight: 750; line-height: 1.2; }
 .dailyscreen-workbench .ds-security-change { font-size: 14px; font-weight: 650; }
-.dailyscreen-workbench .ds-security-quote small { font-size: 12px; color: var(--ds-muted); }
-.dailyscreen-workbench .ds-security-no-quote { font-size: 12px; color: var(--ds-muted); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote small { font-size: 12px; color: var(--ds-muted); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-no-quote { font-size: 12px; color: var(--ds-muted); }
 .dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='rise'] {
   color: light-dark(#b82c38, #ff8891);
 }
@@ -934,8 +934,8 @@
   color: var(--ds-muted);
   white-space: nowrap;
 }
-.dailyscreen-workbench .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
-.dailyscreen-workbench .ds-security-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .dailyscreen-workbench .ds-detail-link {
   padding: 2px 0;
   border: 0;
@@ -953,19 +953,19 @@
   text-underline-offset: 3px;
 }
 .dailyscreen-workbench .ds-detail-link:disabled { opacity: .55; cursor: default; }
-.dailyscreen-workbench .ds-security-back { margin-inline-start: -2px; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-back { margin-inline-start: -2px; }
 /* 临时查看提示：默认透明（仍占位，卡片高度不跳），悬停详情或键盘聚焦时出现。 */
 .dailyscreen-workbench .ds-preview-hint {
   opacity: 0;
   pointer-events: none;
   transition: opacity .12s ease;
 }
-.dailyscreen-workbench .ds-security-detail:hover .ds-preview-hint,
+.dailyscreen-workbench .ds-observation-security:hover .ds-preview-hint,
 .dailyscreen-workbench .ds-preview-hint:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
-.dailyscreen-workbench .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); background: var(--ds-surface); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); background: var(--ds-surface); }
 
 /* 候选卡片页：队列与详情各自填满可用高度，队列底部不再留空白。 */
 .dailyscreen-workbench .ds-page[data-ds-page='queue']:has(.ds-candidate-workspace[data-fill='detail']) > .ds-page-content {
@@ -1334,6 +1334,14 @@
   margin-inline-start: 10px;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+.dailyscreen-workbench .ds-observation-security { min-height: min(47vh, 530px); }
+.dailyscreen-workbench .ds-observation-security-heading { display: grid; gap: 6px; min-width: 0; }
+.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-observation-security {
+  min-height: min(38vh, 420px);
+}
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-observation-security-heading h3 {
+  font-size: 18px;
 }
 .dailyscreen-workbench .ds-observation-detail-tabs {
   display: flex;
@@ -1861,7 +1869,7 @@
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-candidate-queue {
   min-height: min(42vh, 420px);
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-security-detail {
+.dailyscreen-workbench[data-dailyscreen-surface='session'] :where(.ds-candidate-workspace) .ds-security-detail {
   min-height: min(38vh, 420px);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-import-columns {
@@ -1896,7 +1904,7 @@
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-page-content {
   padding: 10px var(--ds-inset) 14px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-security-heading h3 {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :where(.ds-candidate-workspace) .ds-security-heading h3 {
   font-size: 18px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-collab-toast {

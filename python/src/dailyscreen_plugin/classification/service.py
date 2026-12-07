@@ -152,6 +152,22 @@ class ClassificationService:
             raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
         return detail
 
+    def read_security_detail(self, payload: dict[str, Any]) -> dict[str, Any]:
+        security_id = _candidate_id(payload.get("securityId"), field="securityId")
+        offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
+        with self._storage.transaction(read_only=True) as conn:
+            candidate = store.candidate_by_security(conn, security_id)
+            if candidate is None:
+                raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
+            detail = self._detail_view(conn, candidate, offset=offset, include_quote=False)
+        fields = (
+            "securityId", "candidateId", "name", "code", "state", "viewedAt", "revision", "groups",
+            "exchange", "groupIds", "notes", "noteTotal", "notesLimit",
+            "firstSelectedOn", "lastSelectedOn", "sourceCount", "selections", "sources", "history",
+            "evidenceOffset", "evidenceLimit", "moreEvidence",
+        )
+        return {field: detail[field] for field in fields}
+
     def read_cleanup_pool(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """只读地预览「清理待归类池」会选中哪些候选（与清理命令同一规则）。"""
         payload = payload or {}
@@ -748,12 +764,17 @@ class ClassificationService:
         candidate = store.candidate(conn, candidate_id)
         if candidate is None:
             return None
+        return self._detail_view(conn, candidate, offset=offset)
+
+    def _detail_view(
+        self, conn: sqlite3.Connection, candidate: dict[str, Any], *, offset: int, include_quote: bool = True
+    ) -> dict[str, Any]:
+        candidate_id = candidate["candidateId"]
         selections = store.selections(conn).get(candidate_id, [])
         source_map = store.sources(conn).get(candidate_id, [])
         batches = store.batches(conn)
         history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
-        quotes = market_store.latest_closes(conn, [candidate["securityId"]])
         groups = observation_store.groups_for_security(conn, candidate["securityId"])
         notes_total = note_store.count_for_security(conn, candidate["securityId"])
         notes = note_store.read_page(conn, candidate["securityId"], NOTE_PAGE)
@@ -778,9 +799,11 @@ class ClassificationService:
                     "createdAt": entry["createdAt"],
                 }
             )
+        if include_quote:
+            quotes = market_store.latest_closes(conn, [candidate["securityId"]])
+            base.update(quotes.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}))
         return {
             **base,
-            **quotes.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}),
             "groupIds": [group["groupId"] for group in groups],
             "groups": groups,
             "notes": notes,
@@ -922,9 +945,9 @@ def _action_items(raw: object) -> list[dict[str, Any]]:
     return items
 
 
-def _candidate_id(raw: object) -> str:
+def _candidate_id(raw: object, *, field: str = "candidateId") -> str:
     if not isinstance(raw, str) or not raw.strip() or len(raw) > 64:
-        raise invalid("candidateId 必须是非空字符串（最多 64 字符）")
+        raise invalid(f"{field} 必须是非空字符串（最多 64 字符）")
     return raw.strip()
 
 

@@ -10,7 +10,7 @@
 import * as React from 'react'
 
 import type {
-  CandidateDetail,
+  ObservationSecurityDetail,
   ObservationGroup,
   ObservationSort,
   ObservationView,
@@ -92,9 +92,9 @@ interface PendingOpen {
 /** 观察工作区。 */
 export function ObservationWorkspace(props: ObservationWorkspaceProps): React.ReactElement {
   const [view, setView] = React.useState<ObservationView | null>(null)
-  const [detail, setDetail] = React.useState<CandidateDetail | null>(null)
+  const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
   /** 临时详情：从观察列表只读打开、尚未写入观察游标的证券。 */
-  const [preview, setPreview] = React.useState<CandidateDetail | null>(null)
+  const [preview, setPreview] = React.useState<ObservationSecurityDetail | null>(null)
   const [previewLoading, setPreviewLoading] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [detailLoading, setDetailLoading] = React.useState(false)
@@ -131,7 +131,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const pendingGroupStock = React.useRef<string>()
   const collectingRef = React.useRef(false)
   const opened = React.useRef(0)
-  const previewRef = React.useRef<CandidateDetail | null>(null)
+  const previewRef = React.useRef<ObservationSecurityDetail | null>(null)
   const previewSeq = React.useRef(0)
 
   const applyView = React.useCallback((next: ObservationView) => {
@@ -139,7 +139,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setView(next)
   }, [])
 
-  const applyPreview = React.useCallback((next: CandidateDetail | null) => {
+  const applyPreview = React.useCallback((next: ObservationSecurityDetail | null) => {
     previewRef.current = next
     setPreview(next)
     if (next === null) setPreviewLoading(false)
@@ -163,7 +163,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setDetail((current) => (current?.securityId === securityId ? current : null))
     setDetailLoading(true)
     try {
-      const next = await api.fetchCandidate(securityId)
+      const next = await api.fetchObservationSecurity(securityId)
       if (token === detailSeq.current) setDetail(next)
     } catch (cause) {
       if (token === detailSeq.current) {
@@ -211,7 +211,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (shown === null) return
     const token = ++previewSeq.current
     try {
-      const next = await api.fetchCandidate(shown.securityId)
+      const next = await api.fetchObservationSecurity(shown.securityId)
       if (token === previewSeq.current && previewRef.current?.securityId === shown.securityId) applyPreview(next)
     } catch (cause) {
       if (token === previewSeq.current) setError(messageOf(cause))
@@ -279,7 +279,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setPreviewLoading(true)
     setError(null)
     try {
-      const next = await api.fetchCandidate(securityId)
+      const next = await api.fetchObservationSecurity(securityId)
       if (token === previewSeq.current) applyPreview(next)
     } catch (cause) {
       if (token !== previewSeq.current) return

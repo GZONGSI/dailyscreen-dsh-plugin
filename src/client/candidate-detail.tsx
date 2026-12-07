@@ -9,12 +9,19 @@
 import * as React from 'react'
 
 import type { CandidateDetail } from '../contracts/api.ts'
-import type { ScopeFilters } from '../contracts/collaboration.ts'
+import type { PageReferenceSource, ScopeFilters } from '../contracts/collaboration.ts'
 import { candidateControlLabel, candidateControls, type CandidateRowAction } from './candidate-actions.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { previewCopy } from './preview.ts'
-import { SecurityDetail } from './security-detail.tsx'
-import { badge, button, note } from './theme.ts'
+import { fetchCandidate } from './api.ts'
+import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { MarketChart } from './market-chart.tsx'
+import { NoteSection } from './notes.tsx'
+import { GroupStarSection } from './observation-stars.tsx'
+import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
+import { AttachReferenceButton } from './reference.tsx'
+import { SecurityEvidence } from './security-evidence.tsx'
+import { badge, button, card, color, mono, note, row, stack } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
@@ -62,7 +69,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
   const disabled = props.busy || props.navigationBusy
   const continueDisabled = props.continueDisabled ?? disabled
   return (
-    <SecurityDetail
+    <CandidateDetailLayout
       label={preview ? '临时查看候选' : '当前候选'}
       candidate={candidate}
       quote={props.quote ?? null}
@@ -112,5 +119,121 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         </> : null}
       </>}
     />
+  )
+}
+
+interface CandidateDetailLayoutProps {
+  label: string
+  candidate: CandidateDetail
+  busy: boolean
+  /** 队列行已有的最新收盘价；共享 Core 尚未升级到返回详情行情时作为回退。 */
+  quote?: Pick<CandidateDetail, 'close' | 'changePct' | 'quoteTradeDate'> | null
+  back?: { label: string; onClick: () => void }
+  context?: React.ReactNode
+  actions: React.ReactNode
+  onReload: () => void | Promise<void>
+  /** 附上原生引用的来源页面与已应用条件；缺省按个股详情处理。 */
+  reference?: {
+    source: PageReferenceSource
+    filters?: ScopeFilters | null
+    groupId?: string | null
+  }
+  /** 从这只证券进入周期复盘（预填证券筛选并切到监控页）；缺省时不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
+}
+
+function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, back, context, actions, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
+  const dialog = React.useRef<HTMLDialogElement>(null)
+  const titleId = React.useId()
+  const notes = candidate.notes ?? []
+  const groups = candidate.groups ?? []
+  // 详情自己带行情时优先用它；旧 Core 的详情还不返回行情时用队列行的事实补上。
+  const quote = candidate.close === null || candidate.close === undefined
+    ? quoteFallback ?? null
+    : { close: candidate.close, changePct: candidate.changePct, quoteTradeDate: candidate.quoteTradeDate }
+
+  return (
+    <section className="ds-security-detail" style={card} aria-label={label}>
+      <header className="ds-security-heading">
+        <div className="ds-security-crumbs">
+          {back === undefined ? null : (
+            <button type="button" className="ds-detail-link ds-security-back" aria-label={back.label} onClick={back.onClick}>
+              <span aria-hidden="true">‹</span> {back.label}
+            </button>
+          )}
+          <span className="ds-security-context">{context}</span>
+          <span style={{ flex: 1 }} />
+          <span style={badge(candidateStateTone(candidate.state))}>{candidateStateLabel(candidate.state, candidate.viewedAt)}</span>
+        </div>
+        <div className="ds-security-identity">
+          <h3>{candidate.name}</h3>
+          <span style={mono}>{candidate.code}</span>
+          <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
+          {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+          <span className="ds-security-quote" title={quoteTitle(quote?.quoteTradeDate)}>
+            {quote === null || quote.close === null || quote.close === undefined ? (
+              <span className="ds-security-no-quote">行情未取得</span>
+            ) : (
+              <>
+                <strong>{quotePrice(quote.close)}</strong>
+                <span className="ds-security-change" data-tone={quoteTone(quote.changePct) ?? undefined}>
+                  {quoteChange(quote.changePct)}
+                </span>
+                <small>截至 {quote.quoteTradeDate ?? '日期未知'}</small>
+              </>
+            )}
+          </span>
+        </div>
+        <div className="ds-security-links">
+          <AttachReferenceButton
+            securityId={candidate.securityId}
+            code={candidate.code}
+            name={candidate.name}
+            source={reference?.source ?? 'security-detail'}
+            filters={reference?.filters ?? null}
+            groupId={reference?.groupId ?? null}
+            hideUnavailable
+          />
+          <button type="button" className="ds-detail-link" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+            来源与记录（{candidate.sourceCount}）
+          </button>
+          {onOpenMonitoringReview === undefined ? null : (
+            <button type="button" className="ds-detail-link" disabled={busy}
+              title="按这只证券进入周期复盘：预填证券筛选并切到监控页的复盘子页"
+              onClick={() => onOpenMonitoringReview({ securityId: candidate.securityId })}>
+              周期复盘
+            </button>
+          )}
+        </div>
+      </header>
+      <div className="ds-security-main">
+        {groups.length === 0 ? null : <GroupStarSection key={candidate.securityId} security={candidate} busy={busy} flat onChanged={onReload} />}
+        <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
+        <NoteSection
+          securityId={candidate.securityId}
+          name={candidate.name}
+          code={candidate.code}
+          notes={notes}
+          noteTotal={candidate.noteTotal ?? notes.length}
+          notesLimit={candidate.notesLimit ?? 20}
+          disabled={busy}
+          onChanged={onReload}
+        />
+      </div>
+      <footer className="ds-security-actions" style={{ ...row, background: color.surface }}>
+        {actions}
+      </footer>
+      <dialog ref={dialog} aria-labelledby={titleId}
+        style={{ width: 'min(620px, calc(100% - 32px))', boxSizing: 'border-box', maxHeight: '80vh', overflow: 'auto', border: `1px solid ${color.borderStrong}`, borderRadius: 10, color: color.text, background: color.surface }}>
+        <div style={stack}>
+          <div style={{ ...row, justifyContent: 'space-between' }}>
+            <h3 id={titleId} style={{ margin: 0 }}>来源与处理记录</h3>
+            <button type="button" style={button(false)} onClick={() => dialog.current?.close()}>关闭记录</button>
+          </div>
+          <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} initial={candidate}
+            readPage={(offset) => fetchCandidate(candidate.candidateId, offset)} />
+        </div>
+      </dialog>
+    </section>
   )
 }

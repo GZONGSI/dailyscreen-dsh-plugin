@@ -6,7 +6,6 @@
  * @module contracts/monitoring
  */
 
-import type { ObservationGroup } from './api.ts'
 
 /** 六条已选规则的身份；顺序即界面默认顺序。 */
 export const MONITOR_RULE_KEYS = ['R1', 'R2', 'R3', 'R5', 'R6', 'R9'] as const
@@ -407,7 +406,3 @@ export const MONITOR_RULE_FIELDS: Record<MonitorRuleKey, MonitorRuleField[]> = {
 }
 
 /** 观察组在个股详情里的星标信息（组与关系合并展示）。 */
-export interface GroupStarState extends ObservationGroup {
-  starred: boolean
-  reason: string | null
-}

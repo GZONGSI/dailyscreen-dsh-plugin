@@ -47,6 +47,8 @@ const REQUESTS_PATH = `${API_PREFIX}/import/requests`
 const DRAFT_PATH = `${API_PREFIX}/import/draft`
 const CANDIDATES_PATH = `${API_PREFIX}/candidates`
 const CANDIDATE_PATH = `${API_PREFIX}/candidate`
+const OBSERVATION_SECURITY_PATH = `${API_PREFIX}/observation/security`
+const OBSERVATION_MEMBERSHIPS_PATH = `${API_PREFIX}/observation/memberships`
 const OBSERVATION_VIEW_PATH = `${API_PREFIX}/observation`
 const OBSERVATION_GROUPS_PATH = `${API_PREFIX}/observation/groups`
 const SEARCH_PATH = `${API_PREFIX}/search`
@@ -414,6 +416,17 @@ async function dispatch(
     if (candidateId === '') throw new HttpError(400, 'invalid-input', '缺少 candidateId 查询参数')
     const offset = queryInteger(url, 'offset', 0, 0, 1_000_000)
     writeJson(res, 200, await runtime.read('candidate.detail', { candidateId, offset }))
+    return
+  }
+
+  if (path === OBSERVATION_SECURITY_PATH || path === OBSERVATION_MEMBERSHIPS_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const securityId = requiredSecurityId(url)
+    const detail = path === OBSERVATION_SECURITY_PATH
+    const input: JsonObject = detail
+      ? { securityId, offset: queryInteger(url, 'offset', 0, 0, 1_000_000) }
+      : { securityId }
+    writeJson(res, 200, await runtime.read(detail ? 'security.detail' : 'observation.memberships', input))
     return
   }
 
