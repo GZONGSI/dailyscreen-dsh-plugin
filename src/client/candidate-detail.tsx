@@ -10,7 +10,8 @@ import * as React from 'react'
 
 import type { CandidateDetail } from '../contracts/api.ts'
 import type { PageReferenceSource, ScopeFilters } from '../contracts/collaboration.ts'
-import { candidateControlLabel, candidateControls, type CandidateRowAction } from './candidate-actions.ts'
+import { canClassify, candidateControlLabel, candidateControls, type CandidateRowAction } from './candidate-actions.ts'
+import { StockDetailMenu } from './chart-settings.tsx'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { previewCopy } from './preview.ts'
 import { fetchCandidate } from './api.ts'
@@ -37,6 +38,7 @@ export interface CandidateDetailCardProps {
   hasNext: boolean
   skipSupported: boolean
   onAction: (action: CandidateRowAction) => void
+  onReclassify: () => void
   onPrevious: () => void
   onNext: () => void
   onBack: () => void
@@ -78,6 +80,12 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
       onReload={props.onReload}
       reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
       onOpenMonitoringReview={props.onOpenMonitoringReview}
+      menu={<>
+        <DeliverToSessionButton source="security-detail" scope={securityScope(candidate, props.deliverFilters ?? null)}
+          disabled={disabled} onDelivered={props.onDelivered} />
+        {canClassify(candidate) ? null : <button type="button" data-close-stock-menu style={button(false)}
+          disabled={disabled} onClick={props.onReclassify}>重新归类</button>}
+      </>}
       context={preview ? <>
         <span style={note}>{copy.note}</span>
         {props.inFilter ? null : <span style={badge('idle')}>不在当前筛选内</span>}
@@ -99,15 +107,6 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             {candidateControlLabel[action]}
           </button>
         ))}
-        <DeliverToSessionButton
-          source="security-detail"
-          scope={securityScope(
-            { securityId: candidate.securityId, code: candidate.code, name: candidate.name },
-            props.deliverFilters ?? null,
-          )}
-          disabled={disabled}
-          onDelivered={props.onDelivered}
-        />
         {!preview ? <>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
@@ -131,6 +130,7 @@ interface CandidateDetailLayoutProps {
   back?: { label: string; onClick: () => void }
   context?: React.ReactNode
   actions: React.ReactNode
+  menu?: React.ReactNode
   onReload: () => void | Promise<void>
   /** 附上原生引用的来源页面与已应用条件；缺省按个股详情处理。 */
   reference?: {
@@ -142,7 +142,7 @@ interface CandidateDetailLayoutProps {
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, back, context, actions, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
+function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
   const dialog = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
   const notes = candidate.notes ?? []
@@ -204,11 +204,13 @@ function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, b
               周期复盘
             </button>
           )}
+          {menu === undefined ? null : <StockDetailMenu>{menu}</StockDetailMenu>}
         </div>
       </header>
       <div className="ds-security-main">
         {groups.length === 0 ? null : <GroupStarSection key={candidate.securityId} security={candidate} busy={busy} flat onChanged={onReload} />}
-        <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code} />
+        <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+          configurable={menu !== undefined} observationGroups={groups} />
         <NoteSection
           securityId={candidate.securityId}
           name={candidate.name}

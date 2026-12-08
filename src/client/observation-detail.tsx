@@ -1,9 +1,9 @@
 /**
- * 观察详情：共用个股证据、笔记与观察关系编辑；入口决定「去归类」或「重新归类」。
+ * 观察详情：共用个股证据、笔记和观察关系编辑，并提供「重新归类」。
  *
  * 详情以证券为身份，与候选卡共用来源、处理记录和笔记；观察关系编辑不改变处理状态。
  * 临时查看（从观察列表打开、尚未写入观察游标）只读加载详情，显式「定位观察对象」
- * 才由工作台保存观察位置；「去归类」仍按这只证券打开候选队列，不改变观察位置。
+ * 才由工作台保存观察位置。打开候选详情沿用原观察位置。
  * @module client/observation-detail
  */
 
@@ -12,7 +12,7 @@ import * as React from 'react'
 import type { ObservationClosingQuote, ObservationSecurityDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
-import { GearIcon } from './icons.tsx'
+import { StockDetailMenu } from './chart-settings.tsx'
 import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
@@ -36,7 +36,7 @@ export interface ObservationDetailCardProps {
   onCollapse?: () => void
   onReload: () => void | Promise<void>
   onFeedback: (message: string, error?: boolean) => void
-  /** 去归类/重新归类并切到候选工作区；由工作区完成命令与跳转。 */
+  /** 由工作台按当前归类状态执行动作并打开候选详情。 */
   onClassify: () => void
   /** 交付时固定的观察条件（当前组与排序）。 */
   deliverFilters?: ScopeFilters | null
@@ -60,30 +60,14 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
   const { candidate } = props
   const [page, setPage] = React.useState(0)
   const tabs = React.useRef<HTMLDivElement>(null)
-  const menu = React.useRef<HTMLDetailsElement>(null)
   const id = React.useId()
   const preview = props.preview === true
   const copy = previewCopy('observation')
-  const pending = candidate.state === 'pending' || candidate.state === 'later'
   const groups = normalizeGroupStars(candidate.groups ?? [])
   const group = groups.find((item) => item.groupId === props.groupId)
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
   const membership = group === undefined ? (groups.length === 0 ? '未加入观察组' : null)
     : group.starred ? `${group.name} · 已加星` : group.name
-  // <details> 本身不响应外部点击：在捕获阶段监听，点列表、图表或页签都顺手收起，
-  // 不拦截那次点击本身的动作（选中另一只证券、切页签仍照常生效）。
-  React.useEffect(() => {
-    const element = menu.current
-    if (element === null) return undefined
-    const close = (event: PointerEvent): void => {
-      if (!element.open) return
-      const target = event.target
-      if (target instanceof Node && element.contains(target)) return
-      element.open = false
-    }
-    document.addEventListener('pointerdown', close, true)
-    return () => document.removeEventListener('pointerdown', close, true)
-  }, [])
   return (
     <section className="ds-observation-security" style={card} aria-label={preview ? '临时查看观察对象' : '观察详情'}>
       <header className="ds-observation-security-heading">
@@ -101,26 +85,15 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
           {props.onBack === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onBack}>{copy.backLabel}</button>}
           {props.onExpand === undefined ? null : <button className="ds-observation-header-control" data-expand-observation type="button" onClick={props.onExpand}>展开详情</button>}
           {props.onCollapse === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onCollapse}>恢复双栏</button>}
-          <details ref={menu} className="ds-observation-detail-menu" onKeyDown={(event) => {
-            if (event.key === 'Escape' && menu.current?.open) {
-              menu.current.open = false
-              menu.current.querySelector('summary')?.focus()
-            }
-          }}>
-            <summary className="ds-observation-header-control" aria-label="股票操作" title="股票操作"><GearIcon size={17} /></summary>
-            <div>
+          <StockDetailMenu>
               <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
                 source="observation-list" filters={props.deliverFilters ?? null} hideUnavailable />
               <DeliverToSessionButton source="security-detail"
                 scope={securityScope(candidate, props.deliverFilters ?? null)}
                 disabled={props.busy} onDelivered={props.onDelivered} />
-              <button type="button" style={button(false)} disabled={props.busy || props.classifyBlocked}
-                onClick={() => {
-                  if (menu.current !== null) menu.current.open = false
-                  props.onClassify()
-                }}>{pending ? '去归类' : '重新归类'}</button>
-            </div>
-          </details>
+              <button type="button" data-close-stock-menu style={button(false)} disabled={props.busy || props.classifyBlocked}
+                onClick={props.onClassify}>重新归类</button>
+          </StockDetailMenu>
         </div>
       </header>
       {preview || !props.inFilter ? <div style={row}>
@@ -151,6 +124,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
       <section id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={page !== 0}>
         <div style={stack}>
           <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+            configurable observationGroups={props.groupId === null ? groups : groups.filter(group => group.groupId === props.groupId)}
             onUpdated={props.onReload} />
         </div>
       </section>

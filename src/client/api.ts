@@ -466,6 +466,7 @@ export async function fetchMarketSeries(
   period: MarketPeriod,
   limit: number,
   before?: string,
+  adjust?: import('../contracts/api.ts').ChartAdjustment,
 ): Promise<MarketSeriesView> {
   const query = new URLSearchParams({
     securityId,
@@ -473,6 +474,7 @@ export async function fetchMarketSeries(
     limit: String(limit),
   })
   if (before !== undefined) query.set('before', before)
+  if (adjust !== undefined) query.set('adjust', adjust)
   return readJson<MarketSeriesView>(await request(`/market/series?${query.toString()}`), '/market/series')
 }
 

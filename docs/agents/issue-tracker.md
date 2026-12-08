@@ -4,7 +4,8 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 
 ## Conventions
 
-- One feature per directory: `.scratch/<feature-slug>/`
+- Name each new feature directory `.scratch/YYYY-MM-DD-<topic>/`. Use the Beijing date when the feature was first created and a lowercase English topic with hyphens that describes its scope. Keep the original date for follow-up work on that feature.
+- Use the full directory name, including the date, wherever `<feature-slug>` appears below.
 - The spec is `.scratch/<feature-slug>/spec.md`
 - Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
 - When splitting an existing issue, use the parent ID plus a numbered suffix for each child, such as `02_1-<slug>.md`, and link back to the parent

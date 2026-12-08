@@ -455,6 +455,10 @@ class MarketService:
 
     def read_series(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
+        adjust = data.get("adjust", models.ADJUST_QFQ)
+        if adjust not in (models.ADJUST_QFQ, "raw"):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "adjust 必须是 qfq 或 raw")
+        adjust_label = "不复权" if adjust == "raw" else models.ADJUST_LABEL
         security_id = self._require_security_id(data.get("securityId"))
         period = data.get("period") or "day"
         if period not in models.PERIODS:
@@ -480,8 +484,8 @@ class MarketService:
                 "securityId": security_id,
                 "available": False,
                 "reason": "行情暂未取得；导入、候选归类与笔记不受影响。",
-                "adjust": models.ADJUST_QFQ,
-                "adjustLabel": models.ADJUST_LABEL,
+                "adjust": adjust,
+                "adjustLabel": adjust_label,
                 "period": period,
                 "bars": [],
                 "earlierAvailable": False,
@@ -490,7 +494,7 @@ class MarketService:
                 "calendarAvailable": calendar_available,
             }
         try:
-            adjusted = build_qfq(
+            adjusted = loaded["raw"] if adjust == "raw" else build_qfq(
                 loaded["raw"],
                 loaded["factors"],
                 anchor_date=date.fromisoformat(head["latestDate"]),
@@ -519,8 +523,8 @@ class MarketService:
             "securityId": security_id,
             "available": bool(shown),
             "reason": None if shown else "所选范围内没有已保存的行情。",
-            "adjust": models.ADJUST_QFQ,
-            "adjustLabel": models.ADJUST_LABEL,
+            "adjust": adjust,
+            "adjustLabel": adjust_label,
             "period": period,
             "source": head["source"],
             "turnoverSource": _sources_text(loaded["turnover_sources"]),
@@ -542,6 +546,7 @@ class MarketService:
             ],
             "total": len(merged),
             "earlierAvailable": earlier,
+            "previousBarDate": merged[-limit - 1].trade_date.isoformat() if earlier else None,
             "nextBefore": next_before,
             "nextStep": (
                 "单股更新可补齐最新交易日；失败时保留已保存的行情。"

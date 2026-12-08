@@ -36,7 +36,7 @@ import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
-import type { PendingCommand } from './commands.ts'
+import { recoverCommand, type PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { openCandidateIntent, previewInQueue } from './preview.ts'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
@@ -76,8 +76,7 @@ async function invoke(name: string, input: Record<string, unknown>, requestId: s
 }
 
 async function recover(name: string, input: Record<string, unknown>, requestId: string, retry: boolean): Promise<JsonObject> {
-  const receipt = retry ? await api.fetchReceipt(requestId) : null
-  return receipt === null ? invoke(name, input, requestId) : receipt.result
+  return recoverCommand(name, input as JsonObject, requestId, retry)
 }
 
 function rejected(cause: unknown): boolean {
@@ -917,14 +916,16 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setBatchDialog({ action, rows })
   }
 
+  const reclassifyOne = (candidate: CandidateRow): void => {
+    if (!canClassify(candidate) && !rowActionBlocked && !loading) submitAction('reclassify', {
+      kind: 'single', navigation: null, item: { candidateId: candidate.candidateId, expectedRevision: candidate.revision },
+    })
+  }
+
   const reclassify = (): void => {
     if (!canReclassify) return
     if (mode === 'list' && selectedRows.length > 0) openBatch('reclassify', reclassifyRows)
-    else {
-      const candidate = reclassifyRows[0]!
-      submitAction('reclassify', { kind: 'single', navigation: null,
-        item: { candidateId: candidate.candidateId, expectedRevision: candidate.revision } })
-    }
+    else reclassifyOne(reclassifyRows[0]!)
   }
 
   const clearSelection = (): void => {
@@ -1214,6 +1215,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onContinue={() => void selectCandidate(preview.candidateId)}
                 skipSupported={skipSupported}
                 onAction={(action) => runRowAction(preview, action)}
+                onReclassify={() => reclassifyOne(preview)}
                 onPrevious={() => undefined}
                 onNext={() => undefined}
                 onBack={() => backToList(true, preview.candidateId)}
@@ -1274,6 +1276,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 hasNext={queue?.hasNext ?? false}
                 skipSupported={skipSupported}
                 onAction={(action) => runRowAction(current, action)}
+                onReclassify={() => reclassifyOne(current)}
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
                 onBack={() => backToList(true)}

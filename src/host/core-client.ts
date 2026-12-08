@@ -318,6 +318,12 @@ export class CoreClient {
   /** 只读查询。 */
   async read(kind: string, input?: JsonObject): Promise<JsonObject> {
     const connection = await this.#ensureConnection()
+    if (kind === 'market.series') {
+      const chartSettingsSupported = connection.supports('chart-settings')
+      const request = input?.adjust === 'raw' && !chartSettingsSupported ? { ...input, adjust: 'qfq' } : input
+      const result = await this.#map(() => connection.read(kind, request))
+      return { ...result, chartSettingsSupported }
+    }
     if (kind === 'security.detail' || kind === 'observation.memberships') {
       if (connection.supports('stock-detail-reads')) return this.#map(() => connection.read(kind, input))
       const result = await this.#map(() => connection.read('candidate.detail', {

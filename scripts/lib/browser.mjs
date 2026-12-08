@@ -413,6 +413,29 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
   })()`)
   const moveAway = () => session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }, sessionId)
   assert(await poll(() => evaluate(`(() => {
+    const detail = ${activeWorkbench}?.querySelector('.ds-observation-security')
+    const menu = detail?.querySelector('.ds-stock-detail-menu')
+    if (!menu) return false
+    if (!menu.open) menu.querySelector('summary').click()
+    const button = [...menu.querySelectorAll('button')].find(item => item.textContent.trim() === 'K 线设置')
+    if (!button) return false
+    button.click()
+    return Boolean(detail.querySelector('.ds-chart-settings[open]'))
+  })()`), 10_000), `${label}：股票操作菜单打开 K 线设置`)
+  assert(await evaluate(`(() => {
+    const dialog = ${activeWorkbench}?.querySelector('.ds-chart-settings[open]')
+    const ma = [...(dialog?.querySelectorAll('select') ?? [])].find(select => select.querySelector('option[value=ma]'))
+    if (!ma) return false
+    ma.value = 'ma'
+    ma.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), `${label}：可选择 MA 主图指标`)
+  assert(await evaluate(`(() => {
+    const apply = ${activeWorkbench}?.querySelector('.ds-chart-settings[open] button[type=submit]')
+    apply?.click()
+    return Boolean(apply)
+  })()`), `${label}：应用主图设置`)
+  assert(await poll(() => evaluate(`(() => {
     const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
     const toggles = [...(chart?.parentElement.querySelectorAll('button[aria-pressed=false]') ?? [])]
     return chart?.offsetHeight > 0 && ['MA10','MA20','MA60'].every((text) =>
@@ -2236,8 +2259,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           if (['新增笔记', '查看全部笔记', '调整观察关系'].includes(action)) {
             [...section.querySelectorAll('[role=tab]')].find((el) => el.textContent === '观察与笔记')?.click()
           }
-          if (['去归类', '重新归类'].includes(action)) {
-            const menu = section.querySelector('.ds-observation-detail-menu')
+          if (action === '重新归类') {
+            const menu = section.querySelector('.ds-stock-detail-menu')
             if (menu && !menu.open) menu.querySelector('summary')?.click()
           }
           const button = [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
@@ -2743,7 +2766,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       })()`), 5_000), `${label}：显示首次入选日与两端收盘价依据`)
       assert((await clickExact('关闭')) === 'clicked', `${label}：可关闭计算依据`)
 
-      // 观察详情「重新归类」→ 候选工作区；再次打开观察显示「去归类」。
+      // 同名入口对已处理股票提交重新归类，对待归类股票直接定位。
       await dropCommittedResponse('candidate.act')
       assert((await clickObs('重新归类')) === 'clicked', `${label}：观察详情可以重新归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'pending', 30_000)) === true,
@@ -2770,11 +2793,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await openObservationRow()) === 'clicked', `${label}：重新选中观察股票`)
       const locatedAgain = await locateObservation()
       assert(locatedAgain === 'clicked', `${label}：显式定位后观察详情显示在观察页（${locatedAgain}）`)
-      assert((await poll(() => evaluate("Array.from(document.querySelectorAll('section[aria-label=\\\"观察详情\\\"] button')).some((button) => button.textContent.trim() === '去归类')"), 30_000)) === true,
-        `${label}：待归类证券的观察详情显示「去归类」`)
-      assert((await clickObs('去归类')) === 'clicked', `${label}：从观察详情进入候选归类`)
+      assert((await clickObs('重新归类')) === 'clicked', `${label}：从待归类股票的观察详情直接进入候选归类`)
       assert((await poll(() => workspaceVisible('候选工具栏'), 30_000)) === true,
-        `${label}：去归类显式定位目标证券`)
+        `${label}：重新归类入口显式定位待归类证券`)
 
       // 删除一个组：其他组、笔记、来源与处理记录仍可读回。
       assert((await clickExact('自选观察')) === 'clicked', `${label}：删除组前回到观察工作区`)

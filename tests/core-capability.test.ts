@@ -64,7 +64,7 @@ test('只缺可选能力时连接与业务照常，对应入口标记为关闭',
     assert.equal(runtime.phase, 'ready')
     assert.deepEqual(
       [...(runtime.disabledCapabilities ?? [])].sort(),
-      ['candidate-date-range', 'heartbeat', 'multi-connection', 'native-maintenance-guard', 'runtime-credential', 'stock-detail-reads', 'version-switch'],
+      ['candidate-date-range', 'chart-settings', 'heartbeat', 'multi-connection', 'native-maintenance-guard', 'runtime-credential', 'stock-detail-reads', 'version-switch'],
     )
     assert.equal(client.versionSwitchSupported, false)
     const result = await client.execute({
@@ -151,6 +151,10 @@ test('有无详情读取能力时，观察详情及关系结果一致，候选�
       assert.equal('notes' in memberships, false)
       const detail = await client.read('security.detail', { securityId })
       const next = await client.read('security.detail', { securityId, offset: 1 })
+      const chart = await client.read('market.series', { securityId, adjust: 'raw' })
+      const modern = env.DAILYSCREEN_CORE_CAPABILITIES === undefined
+      assert.equal(chart.chartSettingsSupported, modern)
+      assert.equal(chart.adjust, modern ? 'raw' : 'qfq')
       assert.deepEqual(detail.sources, pre.sources)
       assert.equal(Array.isArray(detail.notes) ? detail.notes.length : null, 1)
       assert.deepEqual(next.sources, (pre.sources as JsonValue[]).slice(1))

@@ -24,6 +24,7 @@ import {
 } from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
+import { canClassify } from './candidate-actions.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
@@ -56,8 +57,8 @@ export interface ObservationWorkspaceProps {
   refreshToken?: number
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
-  /** 详情里的「去归类/重新归类」已完成定位，切到候选工作区。 */
-  onOpenCandidate: (securityId: string) => void
+  /** 切到候选工作区，已在待归类池时只读打开目标。 */
+  onOpenCandidate: (securityId: string, readOnly?: boolean) => void
   /**
    * 进入周期复盘：观察组行带 `groupId`，个股详情带 `securityId`；
    * 由工作台切到监控页并预填对象。缺省时不显示入口。
@@ -486,7 +487,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     const current = previewRef.current ?? detail
     const target = original ?? current
     if (target === null || busy || pendingOpen !== null || (original === null && pendingClassify !== null)) return
-    const operation = original ?? (current !== null && current.state !== 'pending' && current.state !== 'later'
+    const operation = original ?? (current !== null && !canClassify(current)
       ? {
           candidateId: current.candidateId,
           securityId: current.securityId,
@@ -496,37 +497,34 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setBusy(true)
     setError(null)
     try {
-      if (operation !== null) {
-        let result: JsonObject
-        try {
-          result = await recoverCommand(
-            'candidate.act',
-            {
-              action: 'reclassify',
-              items: [{ candidateId: operation.candidateId, expectedRevision: operation.expectedRevision }],
-            },
-            operation.requestId,
-            original !== null,
-          )
-        } catch (cause) {
-          if (rejected(cause)) {
-            setPendingClassify(null)
-            setError(messageOf(cause))
-            await load(false, true)
-          } else {
-            setPendingClassify(operation)
-            setError('归类结果未知；可用原请求核对，不会重复提交。')
-          }
-          return
-        }
-        const results = result.results as { success?: boolean; error?: { message?: string } }[] | undefined
-        if (results?.[0]?.success !== true) {
+      if (operation === null) {
+        clearPreview()
+        props.onOpenCandidate(target.securityId, true)
+        return
+      }
+      let result: ReturnType<typeof api.readCandidateAction>
+      try {
+        result = api.readCandidateAction(await recoverCommand('candidate.act', {
+          action: 'reclassify',
+          items: [{ candidateId: operation.candidateId, expectedRevision: operation.expectedRevision }],
+        }, operation.requestId, original !== null))
+      } catch (cause) {
+        if (rejected(cause)) {
           setPendingClassify(null)
-          setError(results?.[0]?.error?.message ?? '重新归类没有生效')
+          setError(messageOf(cause))
           await load(false, true)
-          return
+        } else {
+          setPendingClassify(operation)
+          setError('归类结果未知；可用原请求核对，不会重复提交。')
         }
-        setPendingClassify(null)
+        return
+      }
+      setPendingClassify(null)
+      const [entry] = result.results
+      if (entry?.success !== true) {
+        setError(entry?.error?.message ?? '重新归类没有生效')
+        await load(false, true)
+        return
       }
       await openCandidate({
         candidateId: target.candidateId,

@@ -571,6 +571,8 @@ export interface ObservationGroup {
   isDefault: boolean
   revision: number
   createdAt: string
+  /** 仅证券关系投影提供，空值表示加入时间未知。 */
+  joinedAt?: string | null
   memberCount: number
   /**
    * 目标证券在该组是否已加星（工单 03）。
@@ -1045,6 +1047,8 @@ export interface MarketBar {
 }
 
 /** `GET /dailyscreen/api/market/series` 的响应；没有行情时 `available=false`。 */
+export type ChartAdjustment = 'qfq' | 'raw'
+
 export interface MarketSeriesView {
   securityId: string
   available: boolean
@@ -1064,6 +1068,8 @@ export interface MarketSeriesView {
   total?: number
   earlierAvailable: boolean
   nextBefore: string | null
+  previousBarDate?: string | null
+  chartSettingsSupported?: boolean
   nextStep?: string
 }
 

@@ -30,7 +30,7 @@ import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
-import { MarketAveragesProvider } from './market-chart.tsx'
+import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
@@ -929,7 +929,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 只有用户在临时详情里点「从这里继续归类」才保存位置。读取失败时再次点击本按钮
    * 即用新 nonce 重试，不会替用户移动队列。
    */
-  const openCandidateFromMonitoring = (securityId: string): void => {
+  const openCandidateReadOnly = (securityId: string): void => {
     setCandidateOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
     setTab('queue')
   }
@@ -1231,7 +1231,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
   return (
     <ReferenceProvider value={attachment}>
-      <MarketAveragesProvider>
+      <ChartSettingsProvider surface={surface}>
       <div
         className="dailyscreen-workbench"
         data-dailyscreen-surface={surface}
@@ -1319,7 +1319,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             refreshToken={observationEpoch}
             factsToken={observationFacts}
             onOpenMonitoringReview={(input) => openMonitoringReview(input)}
-            onOpenCandidate={() => {
+            onOpenCandidate={(securityId, readOnly) => {
+              if (readOnly) {
+                openCandidateReadOnly(securityId)
+                return
+              }
               setTab('queue')
               setCandidateEpoch((value) => value + 1)
             }}
@@ -1332,7 +1336,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             initialSecurityId={monitoringPrefill?.securityId}
             initialGroupId={monitoringPrefill?.groupId}
             initialNonce={monitoringPrefill?.nonce}
-            onOpenCandidate={(securityId) => void openCandidateFromMonitoring(securityId)}
+            onOpenCandidate={openCandidateReadOnly}
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
@@ -1569,7 +1573,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           }}
         />
       </div>
-      </MarketAveragesProvider>
+      </ChartSettingsProvider>
     </ReferenceProvider>
   )
 }

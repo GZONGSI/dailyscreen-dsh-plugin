@@ -50,7 +50,7 @@ def groups_for_security(conn: sqlite3.Connection, security_id: str) -> list[dict
     """该证券当前所属的现存组，带组版本与组内星标；详情与关系编辑共用。"""
     rows = conn.execute(
         f"""
-        SELECT {_GROUP_COLUMNS}, m.starred, m.star_reason
+        SELECT {_GROUP_COLUMNS}, m.starred, m.star_reason, m.created_at AS joined_at
         FROM observation_groups g
         JOIN observation_memberships m ON m.group_id = g.group_id
         WHERE m.security_id = ?
@@ -59,7 +59,7 @@ def groups_for_security(conn: sqlite3.Connection, security_id: str) -> list[dict
         (security_id,),
     ).fetchall()
     return [
-        {**_group(row), "starred": bool(row["starred"]), "reason": row["star_reason"]}
+        {**_group(row), "starred": bool(row["starred"]), "reason": row["star_reason"], "joinedAt": row["joined_at"] or None}
         for row in rows
     ]
 

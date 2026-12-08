@@ -14,8 +14,12 @@ import type {
   Time,
 } from 'lightweight-charts'
 
-import type { MarketBar, MarketPeriod, MarketSeriesView } from '../contracts/api.ts'
+import type { MarketBar, MarketPeriod, MarketSeriesView, ObservationGroup } from '../contracts/api.ts'
 import * as api from './api.ts'
+import { bollinger, macd } from './chart-indicators.ts'
+import { chartJoins } from './chart-joins.ts'
+import { ChartJoinLane } from './chart-join-lane.tsx'
+import { MA_PERIODS, useChartSettings, type AveragePeriod } from './chart-settings.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { movingAverage } from './moving-average.ts'
@@ -24,11 +28,8 @@ import { badge, button, color, note, row, stack } from './theme.ts'
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
 const PAGE = 400
-const MA_PERIODS = [10, 20, 60] as const
-type AveragePeriod = (typeof MA_PERIODS)[number]
 const MA_COLORS: Record<AveragePeriod, string> = { 10: '#d97706', 20: '#8b5cf6', 60: '#0891b2' }
-type AverageState = [AveragePeriod[], React.Dispatch<React.SetStateAction<AveragePeriod[]>>]
-const AverageContext = React.createContext<AverageState | null>(null)
+const NO_GROUPS: readonly ObservationGroup[] = []
 
 /** 时间轴刻度：年、月、日按刻度类型分别格式化，日刻度带月份，避免只出现「13日」。 */
 function tickMark(time: Time, type: number): string {
@@ -45,11 +46,6 @@ function tickMark(time: Time, type: number): string {
   return `${parts.month}月${parts.day}日`
 }
 
-export function MarketAveragesProvider({ children }: { children: React.ReactNode }): React.ReactElement {
-  const preferences = React.useState<AveragePeriod[]>([])
-  return <AverageContext.Provider value={preferences}>{children}</AverageContext.Provider>
-}
-
 interface ViewState {
   period: MarketPeriod
   range: { from: string; to: string }
@@ -64,19 +60,17 @@ interface MarketChartProps {
   name?: string
   code?: string
   onUpdated?: () => void | Promise<void>
+  configurable?: boolean
+  observationGroups?: readonly ObservationGroup[]
 }
 
-function chartColors(): { background: string; text: string; grid: string; border: string } {
-  if (typeof window === 'undefined') {
-    return { background: '#ffffff', text: '#1f2937', grid: '#eef2f7', border: '#d7dee8' }
-  }
-  const style = getComputedStyle(document.documentElement)
-  const read = (name: string, fallback: string): string => style.getPropertyValue(name).trim() || fallback
+function chartColors(element: HTMLElement): { background: string; text: string; grid: string; border: string } {
+  const style = getComputedStyle(element.parentElement ?? element)
   return {
-    background: read('--ds-surface', '#ffffff'),
-    text: read('--ds-ink', '#1f2937'),
-    grid: read('--ds-border', '#eef2f7'),
-    border: read('--ds-border-strong', '#d7dee8'),
+    background: style.backgroundColor,
+    text: style.color,
+    grid: style.borderTopColor,
+    border: style.borderTopColor,
   }
 }
 
@@ -96,22 +90,37 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
   return 'running'
 }
 
-export function MarketChart({ securityId, name, code, onUpdated }: MarketChartProps): React.ReactElement {
+export function MarketChart({ securityId, name, code, onUpdated, configurable = false,
+  observationGroups = NO_GROUPS }: MarketChartProps): React.ReactElement {
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeRef = React.useRef<ISeriesApi<'Histogram'> | null>(null)
+  const lowerLines = React.useRef<ISeriesApi<'Line'>[]>([])
+  const lowerMode = React.useRef<string | null>(null)
+  const bollLines = React.useRef<ISeriesApi<'Line'>[]>([])
+  const library = React.useRef<typeof import('lightweight-charts') | null>(null)
+  const [chartForJoins, setChartForJoins] = React.useState<IChartApi | null>(null)
   const averageLines = React.useRef(new Map<AveragePeriod, ISeriesApi<'Line'>>())
   const averagePoints = React.useRef(new Map<AveragePeriod, ReturnType<typeof movingAverage>>())
-  const preferences = React.useContext(AverageContext)
-  const localPreferences = React.useState<AveragePeriod[]>([])
-  const [averages, setAverages] = preferences ?? localPreferences
-  const averagesRef = React.useRef(averages)
-  averagesRef.current = averages
-  const saved = VIEWS.get(securityId)
+  const { settings, save, surface, coreSupportsChartSettings, setCoreSupportsChartSettings } = useChartSettings()
+  const [localAverages, setLocalAverages] = React.useState<AveragePeriod[]>([])
+  const averages = configurable ? settings.averages : localAverages
+  const main = configurable ? settings.main : 'ma'
+  const lower = configurable ? settings.lower : 'volume'
+  const hollow = configurable && settings.hollow
+  const adjustment = configurable && coreSupportsChartSettings ? settings.adjustment : 'qfq'
+  const viewKey = `${surface}:${configurable ? 'detail' : 'monitoring'}:${securityId}`
+  const display = React.useRef({ averages, main, lower, hollow, adjustment })
+  display.current = { averages, main, lower, hollow, adjustment }
+  const saved = VIEWS.get(viewKey)
+  const shownSecurity = React.useRef<string | null>(null)
   const [period, setPeriod] = React.useState<MarketPeriod>(saved?.period ?? 'day')
   const [series, setSeries] = React.useState<MarketSeriesView | null>(null)
   const [bars, setBars] = React.useState<MarketBar[]>([])
+  const joins = React.useMemo(() => configurable && settings.showJoins && coreSupportsChartSettings
+    ? chartJoins(observationGroups, bars, series) : new Map(),
+  [configurable, settings.showJoins, coreSupportsChartSettings, observationGroups, bars, series])
   const [loading, setLoading] = React.useState(false)
   const [loadingEarlier, setLoadingEarlier] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -147,8 +156,33 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
 
   const paint = React.useCallback((items: MarketBar[]) => {
     const candle = candleRef.current
-    const volume = volumeRef.current
-    if (candle === null || volume === null) return
+    const chart = chartRef.current
+    const lib = library.current
+    if (candle === null || chart === null || lib === null) return
+    const options = display.current
+    if (lowerMode.current !== options.lower) {
+      for (const line of lowerLines.current) chart.removeSeries(line)
+      lowerLines.current = []
+      if (volumeRef.current !== null) chart.removeSeries(volumeRef.current)
+      volumeRef.current = null
+      lowerMode.current = options.lower
+      if (options.lower !== 'none') {
+        const histogram = chart.addSeries(lib.HistogramSeries, {
+          priceFormat: options.lower === 'volume' ? { type: 'volume' } : { type: 'price', precision: 3, minMove: .001 },
+          priceLineVisible: false, lastValueVisible: false,
+        }, 1)
+        volumeRef.current = histogram
+        histogram.getPane().setStretchFactor(candle.getPane().getStretchFactor() / 4)
+        histogram.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.07 } })
+        if (options.lower === 'macd') {
+          lowerLines.current = ['#2962ff', '#ff6d00'].map(color => chart.addSeries(lib.LineSeries, {
+            color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false,
+            priceFormat: { type: 'price', precision: 3, minMove: .001 },
+          }, 1))
+        }
+      }
+    }
+    candle.applyOptions({ upColor: options.hollow ? 'transparent' : '#dc2626' })
     candle.setData(
       items.map((bar) => ({
         time: bar.date as Time,
@@ -158,7 +192,12 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         close: bar.close,
       })),
     )
-    volume.setData(
+    if (options.lower === 'macd') {
+      const values = macd(items)
+      volumeRef.current?.setData(values.histogram.map(point => ({ ...point, color: point.value >= 0 ? '#dc262688' : '#05966988' })))
+      lowerLines.current[0]?.setData(values.dif)
+      lowerLines.current[1]?.setData(values.dea)
+    } else volumeRef.current?.setData(
       items.map((bar) => ({
         time: bar.date as Time,
         value: bar.volumeLots,
@@ -166,15 +205,26 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       })),
     )
     for (const [period, line] of averageLines.current) {
-      const points = movingAverage(items, period)
+      const visible = options.main === 'ma' && options.averages.includes(period)
+      line.applyOptions({ visible })
+      const points = visible ? movingAverage(items, period) : []
       line.setData(points)
       averagePoints.current.set(period, points)
     }
+    const bands = options.main === 'boll' ? bollinger(items) : null
+    const levels = bands === null ? [] : [bands.upper, bands.middle, bands.lower]
+    bollLines.current.forEach((line, index) => {
+      line.applyOptions({ visible: bands !== null })
+      line.setData(levels[index] ?? [])
+    })
   }, [])
 
   React.useEffect(() => {
-    for (const [period, line] of averageLines.current) line.applyOptions({ visible: averages.includes(period) })
-  }, [averages])
+    const chart = chartRef.current
+    const range = chart?.timeScale().getVisibleLogicalRange()
+    paint(stateRef.current.bars)
+    if (range) chart?.timeScale().setVisibleLogicalRange(range)
+  }, [averages, main, lower, hollow, paint])
 
   // 图表库按页面懒加载：未打开个股详情时不初始化整套图表，导入页不背这份开销。
   React.useEffect(() => {
@@ -188,7 +238,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
     const setup = async (): Promise<void> => {
       const lib = await import('lightweight-charts')
       if (disposed) return
-      const palette = chartColors()
+      const palette = chartColors(element)
       chart = lib.createChart(element, {
         width: Math.max(1, element.clientWidth),
         height: Math.max(120, Math.round(element.clientHeight)),
@@ -226,23 +276,17 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         // 最后价由下方读数行承担，避免额外标签盖住价格刻度。
         lastValueVisible: false,
       })
-      const volume = chart.addSeries(lib.HistogramSeries, {
-        priceFormat: { type: 'volume' as const },
-        color: '#94a3b8',
-        priceLineVisible: false,
-        lastValueVisible: false,
-      }, 1)
-      // 成交量与价格共用时间轴，分别在自己的绘图区内缩放。
-      volume.getPane().setStretchFactor(candle.getPane().getStretchFactor() / 4)
-      volume.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0 } })
+      library.current = lib
       chartRef.current = chart
       candleRef.current = candle
-      volumeRef.current = volume
+      bollLines.current = ['#2962ff', '#ff6d00', '#2962ff'].map(color => chart!.addSeries(lib.LineSeries, {
+        color, lineWidth: 1, visible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+      }))
       for (const window of MA_PERIODS) {
         averageLines.current.set(window, chart.addSeries(lib.LineSeries, {
           color: MA_COLORS[window],
           lineWidth: 1,
-          visible: averagesRef.current.includes(window),
+          visible: false,
           priceLineVisible: false,
           lastValueVisible: false,
           crosshairMarkerVisible: false,
@@ -264,7 +308,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         const firstLoaded = stateRef.current.bars[0]?.date
         if (visible !== null && visible !== undefined && firstLoaded !== undefined && element.clientWidth > 0) {
           const range = { from: String(visible.from), to: String(visible.to) }
-          VIEWS.set(securityId, { period: stateRef.current.period, range, firstLoaded })
+          VIEWS.set(viewKey, { period: stateRef.current.period, range, firstLoaded })
           setLastVisible(`${range.from} — ${range.to}`)
         }
       })
@@ -276,15 +320,16 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         // 图表库按像素高度绘制，宽度和高度都要跟着容器走。
         const height = Math.max(120, Math.round(element.clientHeight))
         chart.applyOptions({ width: box, height })
-        const cached = VIEWS.get(securityId)
+        const cached = VIEWS.get(viewKey)
         if (cached?.period === stateRef.current.period && stateRef.current.bars.length > 0) {
           applyRange(cached.range, stateRef.current.bars)
         }
       })
       observer.observe(element)
-      const cached = VIEWS.get(securityId)
+      const cached = VIEWS.get(viewKey)
       paint(stateRef.current.bars)
       applyRange(cached?.period === stateRef.current.period ? cached.range : null, stateRef.current.bars)
+      setChartForJoins(chart)
     }
 
     void setup().catch((cause) => {
@@ -300,36 +345,45 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       chartRef.current = null
       candleRef.current = null
       volumeRef.current = null
+      lowerMode.current = null
+      lowerLines.current = []
+      bollLines.current = []
+      library.current = null
       averageLines.current.clear()
       averagePoints.current.clear()
     }
     // 主题跟随宿主；只在证券切换或首次挂载时重建，避免每次渲染丢视口。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [securityId, applyRange, paint])
+  }, [viewKey, applyRange, paint])
 
   const load = React.useCallback(
     async (nextPeriod: MarketPeriod) => {
+      const requested = display.current.adjustment
       const epoch = ++loadEpoch.current
       setLoading(true)
       setLoadingEarlier(false)
       setError(null)
-      const cached = VIEWS.get(securityId)
+      const cached = VIEWS.get(viewKey)
       const savedView = cached?.period === nextPeriod ? cached : null
       try {
-        const latest = await api.fetchMarketSeries(securityId, nextPeriod, PAGE)
+        const latest = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, undefined, requested)
+        if (!alive.current || epoch !== loadEpoch.current) return false
+        if (configurable) setCoreSupportsChartSettings(latest.chartSettingsSupported !== false)
+        const effective = latest.chartSettingsSupported === false ? 'qfq' : requested
+        if (latest.adjust !== effective) throw new Error('读回的复权方式与所选方式不一致。')
         let view = latest
         let items = latest.bars
-        while (alive.current && epoch === loadEpoch.current && savedView !== null &&
+        while (alive.current && epoch === loadEpoch.current && savedView !== null && items.length > 0 &&
                view.earlierAvailable && view.nextBefore && items[0]!.date > savedView.firstLoaded) {
-          const older = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, view.nextBefore)
-          if (older.seriesVersion !== latest.seriesVersion) throw new Error('行情刚有更新，请重新读取图表。')
+          const older = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, view.nextBefore, effective)
+          if (older.adjust !== effective || older.seriesVersion !== latest.seriesVersion) throw new Error('行情刚有更新，请重新读取图表。')
           if (older.bars.length === 0) break
           items = [...older.bars, ...items]
           view = older
         }
-        if (!alive.current || epoch !== loadEpoch.current) return false
+        if (!alive.current || epoch !== loadEpoch.current || requested !== display.current.adjustment) return false
         stateRef.current = { period: nextPeriod, bars: items }
-        setSeries({ ...latest, bars: items, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable })
+        setSeries({ ...latest, bars: items, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable, previousBarDate: view.previousBarDate })
         setBars(items)
         paint(items)
         applyRange(savedView?.range ?? null, items)
@@ -341,20 +395,23 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
         if (alive.current && epoch === loadEpoch.current) setLoading(false)
       }
     },
-    [applyRange, paint, securityId],
+    [applyRange, paint, securityId, viewKey, configurable, setCoreSupportsChartSettings],
   )
 
   React.useEffect(() => {
-    // 切换证券时恢复该证券自己的周期；没有缓存则回到日线。
-    const cached = VIEWS.get(securityId)
-    const next = cached?.period ?? 'day'
-    setPeriod(next)
-    setBars([])
-    setSeries(null)
+    let next = stateRef.current.period
+    if (shownSecurity.current !== viewKey) {
+      // 证券切换要清掉旧图，复权切换则保留最后可读的行情。
+      shownSecurity.current = viewKey
+      next = VIEWS.get(viewKey)?.period ?? 'day'
+      setPeriod(next)
+      setBars([])
+      setSeries(null)
+    }
     setHover(null)
     void load(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [securityId])
+  }, [viewKey, adjustment])
 
   const changePeriod = async (next: MarketPeriod): Promise<void> => {
     if (next === period) return
@@ -364,16 +421,17 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
   }
 
   const loadEarlier = async (): Promise<void> => {
-    if (loading || loadingEarlier || series === null || bars.length === 0) return
+    if (loading || loadingEarlier || series?.adjust !== adjustment || bars.length === 0) return
     const epoch = ++loadEpoch.current
     setLoadingEarlier(true)
     setError(null)
-    const range = VIEWS.get(securityId)?.range ?? null
+    const range = VIEWS.get(viewKey)?.range ?? null
     try {
       const before = series?.nextBefore ?? bars[0]?.date
       if (before === undefined) return
-      const view = await api.fetchMarketSeries(securityId, period, PAGE, before)
-      if (!alive.current || epoch !== loadEpoch.current) return
+      const view = await api.fetchMarketSeries(securityId, period, PAGE, before, adjustment)
+      if (!alive.current || epoch !== loadEpoch.current || adjustment !== display.current.adjustment) return
+      if (view.adjust !== adjustment) throw new Error('当前 Core 尚不支持所选复权方式。')
       if (view.bars.length === 0) {
         setSeries({ ...series, earlierAvailable: false })
         return
@@ -385,7 +443,7 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
       const merged = [...view.bars, ...bars]
       stateRef.current = { period, bars: merged }
       setBars(merged)
-      setSeries({ ...series, bars: merged, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable })
+      setSeries({ ...series, bars: merged, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable, previousBarDate: view.previousBarDate })
       paint(merged)
       applyRange(range, merged)
     } catch (cause) {
@@ -460,6 +518,11 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
   const readout = (hover === null ? null : bars.find((bar) => bar.date === hover.date)) ?? bars.at(-1) ?? null
   const available = series?.available === true && bars.length > 0
   const source = series?.source ?? null
+  const toggleAverage = (window: AveragePeriod): void => {
+    const next = averages.includes(window) ? averages.filter(item => item !== window) : [...averages, window]
+    if (configurable) save({ ...settings, averages: next })
+    else setLocalAverages(next)
+  }
 
   return (
     <section className="ds-market-chart" style={{ ...stack, gap: 8 }} aria-label={`${name ?? code ?? securityId} 行情图`}>
@@ -481,29 +544,27 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
               strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
           </button>
         </div>
-        <div className="ds-market-averages" role="group" aria-label="均线">
+        {main === 'ma' ? <div className="ds-market-averages" role="group" aria-label="均线">
           {MA_PERIODS.map((window) => (
             <button key={window} type="button" className="ds-market-average"
               aria-pressed={averages.includes(window)} disabled={!available}
-              onClick={() => setAverages((current) => current.includes(window)
-                ? current.filter((item) => item !== window) : [...current, window])}>
+              onClick={() => toggleAverage(window)}>
               <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
               MA{window}
             </button>
           ))}
-        </div>
+        </div> : main === 'boll' ? <span style={note}>BOLL（20，2）</span> : null}
+        {lower === 'macd' ? <span style={note}>MACD（12，26，9）</span> : null}
         <span className="ds-market-spacer" />
         <button type="button" className="ds-market-update" style={button(false)} disabled={updating}
           onClick={() => void updateCurrent()}>
           {updating ? '正在更新…' : '更新当前证券'}
         </button>
       </div>
-      <div
-        ref={container}
-        data-ds-market-chart={securityId}
-        hidden={!available}
-        style={{ width: '100%', border: `1px solid ${color.border}`, borderRadius: 10, overflow: 'hidden' }}
-      />
+      <div data-ds-market-chart={securityId} hidden={!available}>
+        <div ref={container} className="ds-market-chart-canvas" />
+        {available && joins.size > 0 && chartForJoins !== null ? <ChartJoinLane chart={chartForJoins} joins={joins} /> : null}
+      </div>
       {available ? null : (
         <div style={{ padding: 18, textAlign: 'center', border: `1px dashed ${color.borderStrong}`, borderRadius: 10 }}>
           <div style={{ color: color.muted, fontSize: 13 }}>
@@ -520,13 +581,13 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
           <span>收 {readout.close.toFixed(2)}</span>
           <span>成交量 {readout.volumeLots.toFixed(0)} 手</span>
           {readout.turnoverPct === null ? null : <span>换手率 {readout.turnoverPct.toFixed(2)}%</span>}
-          {MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
+          {main === 'ma' ? MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
             const value = averagePoints.current.get(window)?.find((point) => point.time === readout.date)?.value
             return <span key={window} className="ds-market-average-value">
               <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
               MA{window} {value?.toFixed(2) ?? '—'}
             </span>
-          })}
+          }) : null}
         </div>
       ) : null}
       {available ? (
@@ -538,13 +599,16 @@ export function MarketChart({ securityId, name, code, onUpdated }: MarketChartPr
           </span>
           <span className="ds-market-spacer" />
           {lastVisible === null ? null : <span className="ds-market-visible">当前显示 {lastVisible}</span>}
-          <button type="button" className="ds-detail-link" disabled={loadingEarlier || series?.earlierAvailable !== true}
+          <button type="button" className="ds-detail-link" disabled={loading || loadingEarlier || series?.adjust !== adjustment || series?.earlierAvailable !== true}
             onClick={() => void loadEarlier()}>
             {loadingEarlier ? '正在加载更早行情…' : '看更早'}
           </button>
         </div>
       ) : null}
-      {error === null ? null : <span role="alert" style={{ ...note, color: color.error }}>{error}</span>}
+      {error === null ? null : <div style={row}>
+        <span role="alert" style={{ ...note, color: color.error }}>{error}</span>
+        {series?.adjust === adjustment ? null : <button type="button" className="ds-detail-link" onClick={() => void load(period)}>重新读取</button>}
+      </div>}
       {notice === null ? null : <span style={note} role="status">{notice}</span>}
       {pendingRequest === null ? null : (
         <button type="button" style={button(false)} disabled={updating} onClick={() => void updateCurrent(true)}>

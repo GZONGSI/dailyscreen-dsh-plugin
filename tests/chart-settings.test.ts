@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { bollinger, macd } from '../src/client/chart-indicators.ts'
+import { chartJoins } from '../src/client/chart-joins.ts'
+
+test('BOLL 只显示完整的 20 周期窗口，并按两倍标准差展开', () => {
+  const bars = Array.from({ length: 20 }, (_, index) => ({ date: String(index + 1), close: index % 2 ? 12 : 8 }))
+  assert.deepEqual(bollinger(bars), {
+    middle: [{ time: '20', value: 10 }], upper: [{ time: '20', value: 14 }], lower: [{ time: '20', value: 6 }],
+  })
+})
+
+test('MACD 在恒定价格下归零，并显示价格抬升后的 DIF、DEA 和柱高', () => {
+  const bars = [{ date: '1', close: 20 }, { date: '2', close: 20 }, { date: '3', close: 40 }]
+  const { dif, dea, histogram } = macd(bars)
+  assert.equal(histogram[1]?.value, 0)
+  assert.equal(dif[2]?.value.toFixed(6), '1.595442')
+  assert.equal(dea[2]?.value.toFixed(6), '0.319088')
+  assert.equal(histogram[2]?.value.toFixed(6), '1.276353')
+})
+
+test('观察组加入日按北京时间保留真实日期，并在同根 K 线上合并', () => {
+  const groups = [
+    { name: 'A', joinedAt: '2026-12-04T17:00:00Z' },
+    { name: 'B', joinedAt: '2026-12-07T09:00:00Z' },
+    { name: 'C', joinedAt: '2026-12-07T11:00:00Z' },
+    { name: '旧组', joinedAt: '2026-12-04T09:00:00Z' },
+    { name: '未知', joinedAt: null },
+    { name: '尚无行情', joinedAt: '2026-12-12T09:00:00Z' },
+  ]
+  const boundary = { firstDate: '2026-12-01', previousBarDate: '2026-12-04', earlierAvailable: true }
+  const daily = chartJoins(groups, [{ date: '2026-12-07' }, { date: '2026-12-11' }], boundary)
+  const entries = [{ group: 'A', date: '2026-12-05' }, { group: 'B', date: '2026-12-07' }, { group: 'C', date: '2026-12-07' }]
+  assert.deepEqual([...daily], [['2026-12-07', entries]])
+  assert.deepEqual([...chartJoins(groups, [{ date: '2026-12-11' }], boundary)], [['2026-12-11', entries]])
+})

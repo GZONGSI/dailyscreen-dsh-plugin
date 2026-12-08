@@ -298,6 +298,12 @@ class MarketStatusAndUpdateTest(MarketTestBase):
         )
         self.assertEqual(first["bars"][0]["close"], 20.0)
         self.assertEqual(first["bars"][0]["date"], "2026-01-05")
+        raw_week = self.core.read("market.series", {
+            "securityId": "000001.SZ", "period": "week", "adjust": "raw", "limit": 1,
+            "before": "2026-01-12",
+        })
+        self.assertEqual((raw_week["adjust"], raw_week["adjustLabel"]), ("raw", "不复权"))
+        self.assertEqual(raw_week["bars"][0]["close"], 10.04)
 
         weekly = self.core.read(
             "market.series", {"securityId": "000001.SZ", "period": "week", "limit": 10}

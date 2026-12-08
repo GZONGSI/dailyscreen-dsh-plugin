@@ -1533,9 +1533,17 @@ export async function verifyCollaboration({
       30_000,
     )
     check(queueView !== null, `${label}：候选页加载出列表或详情（${queueView}）`)
+    const detailDeliverVisible = async () => {
+      await ui.evaluate(`(() => {
+        const menu = [...document.querySelectorAll('.ds-security-detail .ds-stock-detail-menu')]
+          .find(el => el.getClientRects().length > 0)
+        if (menu && !menu.open) menu.querySelector('summary')?.click()
+      })()`)
+      return ui.hasVisibleWorkbenchButton('交给会话')
+    }
     let detailButton = 'not-checked'
     if (queueView === 'detail') {
-      const detailShown = await poll(() => ui.hasVisibleWorkbenchButton('交给会话'), 15_000)
+      const detailShown = await poll(detailDeliverVisible, 15_000)
       detailButton = detailShown === true ? 'present' : 'missing'
       check(detailButton === 'present', `${label}：个股详情有「交给会话」交付按钮`)
       const back = await ui.clickWorkbenchButton('返回列表')
@@ -1550,7 +1558,7 @@ export async function verifyCollaboration({
         return 'clicked'
       })()`)
       check(opened === 'clicked', `${label}：可以打开某只候选详情（${opened}）`)
-      const detailShown = await poll(() => ui.hasVisibleWorkbenchButton('交给会话'), 15_000)
+      const detailShown = await poll(detailDeliverVisible, 15_000)
       detailButton = detailShown === true ? 'present' : 'missing'
       check(detailButton === 'present', `${label}：个股详情有「交给会话」交付按钮`)
       const back = await ui.clickWorkbenchButton('返回列表')

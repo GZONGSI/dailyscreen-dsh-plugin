@@ -499,6 +499,11 @@ async function dispatch(
     if (before !== undefined) input.before = before
     const start = queryDate(url, 'start')
     if (start !== undefined) input.start = start
+    const adjust = url.searchParams.get('adjust')
+    if (adjust !== null) {
+      if (adjust !== 'qfq' && adjust !== 'raw') throw new HttpError(400, 'invalid-input', 'adjust 必须是 qfq 或 raw')
+      input.adjust = adjust
+    }
     writeJson(res, 200, await runtime.read('market.series', input))
     return
   }
