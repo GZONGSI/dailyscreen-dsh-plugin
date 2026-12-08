@@ -395,6 +395,21 @@ def normalize_filters(raw: object) -> dict[str, object] | None:
         filters["result"] = result
     if raw.get("monitoring") is not None:
         filters["monitoring"] = _normalize_monitoring_filter(raw.get("monitoring"))
+    if raw.get("statistics") is not None:
+        statistics = raw["statistics"]
+        if not isinstance(statistics, dict):
+            raise invalid("filters.statistics 必须是对象或 null")
+        dates = {}
+        for field in ("start", "end", "stateAt"):
+            value = statistics.get(field)
+            if field == "stateAt" and value is None:
+                continue
+            if not isinstance(value, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+                raise invalid(f"filters.statistics.{field} 必须是 YYYY-MM-DD")
+            dates[field] = value
+        if dates["start"] > dates["end"]:
+            raise invalid("filters.statistics.start 不能晚于 end")
+        filters["statistics"] = dates
     return filters or None
 
 
@@ -561,6 +576,11 @@ def filters_text(filters: object) -> str | None:
             f"监控 {monitoring['targetDate']}"
             + (f" · {rule_text}" if rule_text else "")
         )
+    statistics = filters.get("statistics")
+    if isinstance(statistics, dict) and "start" in statistics and "end" in statistics:
+        parts.append(f"业务统计 {statistics['start']} 至 {statistics['end']}")
+        if statistics.get("stateAt"):
+            parts.append(f"期末时点 {statistics['stateAt']}")
     scope = filters.get("scope")
     if scope == "unprocessed":
         parts.append("未处理")

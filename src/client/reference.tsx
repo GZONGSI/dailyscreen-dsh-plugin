@@ -265,9 +265,7 @@ export function securityReferenceTarget(input: {
  * 个股详情里的「附上引用」按钮。只在会话右栏里可用；独立主区说明如何进入会话。
  * @param props - 要固定的证券，以及来源页面的已应用条件。
  */
-export function AttachReferenceButton(props: {
-  securityId: string
-  code: string
+export function AttachReferenceButton(props: ({ securityId: string; code: string } | { observationGroupId: string }) & {
   name: string
   source: PageReferenceSource
   filters?: ScopeFilters | null
@@ -295,7 +293,16 @@ export function AttachReferenceButton(props: {
     setBusy(true)
     setError(null)
     setInserted(null)
-    const outcome = await attachReference(attachment, securityReferenceTarget(props))
+    const target: ReferenceTarget = 'observationGroupId' in props ? {
+      object: { kind: 'observation-group', id: props.observationGroupId, code: null, name: props.name },
+      conditions: {
+        source: props.source,
+        groupId: props.observationGroupId,
+        filters: props.monitoring == null ? props.filters ?? null : { ...props.filters, monitoring: props.monitoring },
+      },
+      label: props.name,
+    } : securityReferenceTarget(props)
+    const outcome = await attachReference(attachment, target)
     if (!alive.current) return
     setBusy(false)
     if (outcome.kind === 'inserted') setInserted(outcome.reference.label)
@@ -308,7 +315,7 @@ export function AttachReferenceButton(props: {
         aria-label="附上引用"
         style={button(false)}
         disabled={busy || !available}
-        title={available ? '把这只证券作为原生引用附到当前会话输入' : '在会话右栏打开工作台后可附引用'}
+        title={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
         onClick={() => { void onAttach() }}
       >
         {busy ? '正在附上引用…' : '附上引用'}

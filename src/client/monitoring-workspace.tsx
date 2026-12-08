@@ -44,6 +44,7 @@ import { messageOf } from './error.ts'
 import { MarketChart } from './market-chart.tsx'
 import { AttachReferenceButton } from './reference.tsx'
 import { GroupStarSection } from './observation-stars.tsx'
+import { beijingStamp } from './time.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, mono, note, row, stack, table, td, textButton, th } from './theme.ts'
 
 /** 提示列表每页条数；与 Core 默认上限一致。 */
@@ -57,7 +58,7 @@ const RUN_POLL_INTERVAL_MS = 1_000
 /** 受理运行后等待完成的上限；超过后提示可重试而不是无限轮询。 */
 const RUN_POLL_TIMEOUT_MS = 60_000
 
-type Section = 'hits' | 'rules' | 'review' | 'stats'
+type Section = 'hits' | 'rules' | 'settings' | 'review' | 'stats'
 
 type RuleWithVersions = MonitorRule & { versions: MonitorRuleVersion[] }
 
@@ -166,10 +167,18 @@ const MEASUREMENT_LABELS: Record<string, string> = {
   windowStart: '窗口起点',
   windowEnd: '窗口终点',
   targetDate: '评估日',
+  lowClose: '阶段最低收盘',
+  priorHigh: '前高',
+  priorLow: '前低',
+  lookbackDays: '回看交易日',
+  averageVolumeLots: '平均成交量(手)',
+  lower: '区间下沿',
+  upper: '区间上沿',
+  windowDays: '观察交易日',
 }
 
 function labelForKey(key: string): string {
-  return MEASUREMENT_LABELS[key] ?? key
+  return MEASUREMENT_LABELS[key] ?? '未命名指标'
 }
 
 function formatValue(value: unknown): string {
@@ -180,14 +189,7 @@ function formatValue(value: unknown): string {
   }
   if (typeof value === 'boolean') return value ? '是' : '否'
   if (Array.isArray(value)) return value.length === 0 ? '—' : value.map((item) => formatValue(item)).join('、')
-  if (typeof value === 'object') {
-    try {
-      const text = JSON.stringify(value)
-      return text.length > 120 ? `${text.slice(0, 117)}…` : text
-    } catch {
-      return '—'
-    }
-  }
+  if (typeof value === 'object') return '见技术详情'
   return String(value)
 }
 
@@ -232,7 +234,7 @@ const RUN_TRIGGER_LABELS: Record<string, string> = {
   startup: '启动补更',
   market: '行情发布后',
   retry: '重试',
-  worker: 'worker',
+  worker: '后台服务',
 }
 
 const RUN_OUTCOME_LABELS: Record<MonitorRunResult['status'], string> = {
@@ -261,17 +263,90 @@ function lastRunTone(status: MonitorStatusView | null): 'ok' | 'warn' | 'error' 
 function lastRunLabel(status: MonitorStatusView | null): string {
   if (status === null) return '正在读取'
   if (status.lastRun === null) return '还没有评估记录'
-  return `${RUN_STATUS_LABELS[status.lastRun.status]?.label ?? status.lastRun.status} · ${RUN_TRIGGER_LABELS[status.lastRun.trigger] ?? status.lastRun.trigger}`
+  return `${RUN_STATUS_LABELS[status.lastRun.status]?.label ?? '状态待确认'} · ${RUN_TRIGGER_LABELS[status.lastRun.trigger] ?? '触发来源待确认'}`
 }
 
 function directionView(direction: MonitorHit['direction']): { label: string; tone: 'ok' | 'warn' | 'idle' } {
   if (direction === 'up') return { label: '走强', tone: 'ok' }
   if (direction === 'down') return { label: '转弱', tone: 'warn' }
-  return { label: '方向并存', tone: 'idle' }
+  return { label: direction === 'mixed' ? '方向并存' : '状态待确认', tone: 'idle' }
 }
 
 function hitKey(hit: Pick<MonitorHit, 'targetDate' | 'subjectKind' | 'subjectId'>): string {
   return `${hit.targetDate}|${hit.subjectKind}|${hit.subjectId}`
+}
+
+function groupReviewHits(hits: readonly MonitorHit[]): Map<string, MonitorHit[]> {
+  const subjects = new Map<string, MonitorHit[]>()
+  for (const hit of hits) {
+    const key = `${hit.subjectKind}|${hit.subjectId}`
+    const group = subjects.get(key) ?? []
+    group.push(hit)
+    subjects.set(key, group)
+  }
+  return subjects
+}
+
+function matchCount(hits: readonly MonitorHit[]): number {
+  return hits.reduce((count, hit) => count + hit.evidence.length, 0)
+}
+
+function HitReference({ hit, hideUnavailable = true }: { hit: MonitorHit; hideUnavailable?: boolean }): React.ReactElement | null {
+  const monitoring = { targetDate: hit.targetDate, ruleKeys: hit.ruleKeys, evaluationIds: hit.evidence.map((entry) => entry.evaluationId) }
+  if (hit.securityId !== null) return <AttachReferenceButton securityId={hit.securityId} code={hit.code ?? ''} name={hit.name}
+    source="monitoring-hits" groupId={hit.groupId} hideUnavailable={hideUnavailable} monitoring={monitoring} />
+  if (hit.subjectKind !== 'group') return null
+  return <AttachReferenceButton observationGroupId={hit.subjectId} name={hit.name}
+    source="monitoring-hits" hideUnavailable={hideUnavailable} monitoring={monitoring} />
+}
+
+function HistoricalHit({ hit }: { hit: MonitorHit }): React.ReactElement {
+  const [previous, setPrevious] = React.useState<MonitorHitDetail['previous'] | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const readPrevious = async (): Promise<void> => {
+    setLoading(true)
+    setError(null)
+    try {
+      const detail = await api.fetchMonitoringHit(hit.targetDate, hit.subjectKind, hit.subjectId,
+        [...new Set(hit.evidence.map((entry) => entry.evaluationId))])
+      setPrevious(detail.previous)
+    } catch (cause) {
+      setError(messageOf(cause))
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <section style={card}>
+    <strong>{hit.targetDate} · {directionView(hit.direction).label}</strong>
+    <HitReference hit={hit} />
+    {hit.evidence.map((evidence) => <div key={evidence.evaluationId} style={stack}>
+      <span>{ruleLabel(evidence.ruleKey)} · v{evidence.ruleVersion}</span>
+      <span>测量值 {pairsText(evidence.measurements, 8) || '—'}</span>
+      <span>阈值 {pairsText(evidence.thresholds, 8) || '—'}</span>
+      <details><summary>技术详情</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(evidence, null, 2)}</pre></details>
+    </div>)}
+    {previous === null ? <button type="button" style={button(false)} disabled={loading} onClick={() => void readPrevious()}>
+      {loading ? '正在读取…' : '查看前次同规则结果（当前发布记录）'}
+    </button> : previous.length === 0 ? <span style={note}>暂无前次同规则记录。</span> : (
+      <ul style={list}>{previous.map((entry) => <li key={`${entry.ruleKey}:${entry.targetDate}`}>
+        {entry.targetDate} · {ruleLabel(entry.ruleKey)} · {entry.matched ? '命中' : '未命中'} · {pairsText(entry.measurements)}
+      </li>)}</ul>
+    )}
+    {error === null ? null : <p role="alert" style={errorText}>{error}</p>}
+  </section>
+}
+
+function ReviewHits(props: { hits: readonly MonitorHit[] }): React.ReactElement {
+  return <ul style={list}>{[...groupReviewHits(props.hits)].sort(([, a], [, b]) => matchCount(b) - matchCount(a)).map(([key, hits]) => {
+    const subject = hits[0]!
+    return <li key={key}>
+      <details>
+        <summary>{subject.name} {subject.code ?? ''} · {matchCount(hits)} 次命中</summary>
+        {hits.map((hit) => <HistoricalHit key={`${hitKey(hit)}:${hit.evidence.map((entry) => entry.evaluationId).join(',')}`} hit={hit} />)}
+      </details>
+    </li>
+  })}</ul>
 }
 
 /**
@@ -308,28 +383,114 @@ function shiftDate(value: string, days: number): string {
 
 function formatStamp(value: string | null): string {
   if (value === null || value === '') return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return beijingStamp(value).slice(0, 16)
+}
+
+function RuleAnalysis({ day, ruleKey, rules, status, groupOptions, factsToken, onOpenDay }: {
+  day: string | null
+  ruleKey: '' | MonitorRuleKey
+  rules: RuleWithVersions[]
+  status: MonitorStatusView | null
+  groupOptions: ObservationGroup[]
+  factsToken: number
+  onOpenDay: (date: string) => void
+}): React.ReactElement {
+  const [from, setFrom] = React.useState('')
+  const [to, setTo] = React.useState('')
+  const [result, setResult] = React.useState<MonitorHitsView[]>([])
+  const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [applied, setApplied] = React.useState<{ from: string; to: string } | null>(null)
+  const range = applied ?? (day === null ? null : { from: day, to: day })
+  const runningDates = status?.running?.targetDates ?? []
+  const unfinished = sortedDates([...new Set([...(status?.pendingDates ?? []), ...runningDates])])
+    .filter((date) => range !== null && date >= range.from && date <= range.to)
+  React.useEffect(() => {
+    if (day === null) return
+    let active = true
+    setLoading(true)
+    setResult([])
+    setError(null)
+    const read = async (): Promise<MonitorHitsView[]> => {
+      const range = applied ?? { from: day, to: day }
+      const dates = await api.fetchMonitoringDates(range.from, range.to)
+      if (dates.truncated) throw new Error('评估日期较多，请缩小区间后重试。')
+      const results: MonitorHitsView[] = []
+      for (const date of sortedDates(dates.dates)) {
+        if (!active) break
+        results.push(await api.fetchMonitoringHits({ date, ...(ruleKey === '' ? {} : { ruleKey }), limit: 1 }))
+      }
+      return results
+    }
+    void read().then((rows) => { if (active) setResult(rows) })
+      .catch((cause) => { if (active) setError(messageOf(cause)) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [day, ruleKey, applied, factsToken])
+
+  return <section style={card} aria-label="规则分析">
+    <strong style={cardTitle}>覆盖与诊断</strong>
+    <form style={row} onSubmit={(event) => {
+      event.preventDefault()
+      if (day !== null) setApplied({ from: from || day, to: to || day })
+    }}>
+      <label>起始日 <input type="date" value={from || day || ''} max={to || undefined} onChange={(event) => setFrom(event.target.value)} /></label>
+      <label>结束日 <input type="date" value={to || day || ''} min={from || undefined} onChange={(event) => setTo(event.target.value)} /></label>
+      <button type="submit" style={button(true)} disabled={day === null || loading}>查看评估记录</button>
+    </form>
+    {unfinished.length === 0 ? null : <ul style={list}>{unfinished.map((date) => <li key={date}>
+      {date} · {runningDates.includes(date) ? '正在评估' : '待评估'}
+      <button type="button" style={button(false)} onClick={() => onOpenDay(date)}>查看当天榜单</button>
+    </li>)}</ul>}
+    {loading ? <p role="status">正在读取评估记录…</p> : error !== null ? <p role="alert" style={errorText}>{error}</p>
+      : result.length === 0 ? <p style={note}>当前范围暂无已发布评估。</p> : <ul style={list}>{result.map((entry) => (
+        <li key={entry.date}><details>
+          <summary>{entry.date} · {entry.emptyReason === 'insufficient-coverage' ? '数据不足' : entry.emptyReason === 'no-evaluation' ? '该规则暂无评估结果' : `已评估 · ${entry.total} 条提示`}</summary>
+          {entry.date === null ? null : <button type="button" style={button(false)} onClick={() => onOpenDay(entry.date!)}>查看当天榜单</button>}
+          {entry.totals.rules.map((total) => {
+            const history = rules.find((rule) => rule.ruleKey === total.ruleKey)?.versions ?? []
+            const version = history.find((item) => item.version === total.ruleVersion)
+            const earlier = history.filter((item) => item.version < total.ruleVersion).sort((a, b) => b.version - a.version)[0]
+            const changed = version && earlier ? [...new Set([...Object.keys(earlier.params), ...Object.keys(version.params)])]
+              .filter((key) => JSON.stringify(version.params[key]) !== JSON.stringify(earlier.params[key])) : []
+            const groupScope = (scope: Record<string, unknown>): string => scopeGroupIdsOf(scope)
+              .map((id) => groupOptions.find((group) => group.groupId === id)?.name ?? '历史观察组').join('、') || '默认观察范围'
+            return <section key={`${total.ruleKey}:${total.ruleVersion}`} style={card}>
+              <strong>{ruleLabel(total.ruleKey)} · v{total.ruleVersion}</strong>
+              <span style={note}>可评估 {total.evaluated} · 命中 {total.matched} · 数据不足 {total.insufficient} · 未知 {total.unknown}</span>
+              <p>{version ? pairsText(version.params, Object.keys(version.params).length) : '暂无该版本的配置记录'}</p>
+              {version && earlier ? <div style={stack}><span style={note}>与 v{earlier.version} 对照</span>
+                {changed.length === 0 ? <span style={note}>参数相同</span> : changed.map((key) => <span key={key} style={note}>
+                  {pairsText({ [key]: earlier.params[key] ?? '—' })} → {pairsText({ [key]: version.params[key] ?? '—' })}
+                </span>)}
+                {version.enabled !== earlier.enabled ? <span style={note}>{earlier.enabled ? '启用' : '停用'} → {version.enabled ? '启用' : '停用'}</span> : null}
+                {JSON.stringify(version.scope) !== JSON.stringify(earlier.scope) ? <><span style={note}>{groupScope(earlier.scope)} → {groupScope(version.scope)}</span>
+                  <details><summary>技术详情</summary><pre>{JSON.stringify([earlier.scope, version.scope], null, 2)}</pre></details></> : null}
+              </div> : null}
+            </section>
+          })}
+        </details></li>
+      ))}</ul>}
+  </section>
 }
 
 function reviewSignatureOf(filters: ReviewFilterSnapshot): string {
   return [filters.startDate, filters.endDate, filters.ruleKey, filters.groupId, filters.securityId].join('|')
 }
 
-function emptyHitsText(view: MonitorHitsView, status: MonitorStatusView | null, ruleFilter: string): string {
+function emptyHitsText(view: MonitorHitsView, status: MonitorStatusView | null, ruleFilter: string, onlyNew: boolean): string {
   const date = view.date === null ? '所选评估日' : view.date
   switch (view.emptyReason) {
     case 'no-evaluation':
       if (ruleFilter !== '') {
-        return `${date} 没有规则 ${ruleFilter} 的评估结果（可能该规则尚未启用或当天没有评估）；可切到「规则与版本」核对启停，或点「立即评估」。`
+        return `${date} 没有「${ruleLabel(ruleFilter)}」的评估结果。可在「榜单设置」核对启停。`
       }
       return `${date} 还没有评估记录${status?.latestEvaluatedDate == null ? '' : `；最近已评估交易日是 ${status.latestEvaluatedDate}`}。`
         + '可点上方「立即评估」，或先在数据中心确认行情已覆盖。'
     case 'insufficient-coverage':
-      return `${date} 的行情覆盖不足，暂时没有可确认的命中。请查看下方逐规则覆盖，补充行情后重新评估。`
+      return `${date} 的行情覆盖不足。可在「规则分析」查看各规则覆盖，补充行情后重新评估。`
     case 'no-hits':
-      return `${date} 已完成评估，没有新增命中。`
+      return `${date} 已完成评估，${onlyNew ? '暂无待看的命中。' : '没有命中。'}`
     default:
       return `${date} 没有可显示的提示（评估结果为空或当前筛选没有匹配）。`
   }
@@ -413,6 +574,8 @@ function HitDetailCard(props: {
   viewError: string | null
   viewRetryable: boolean
   busy: boolean
+  marksViewed: boolean
+  backRef: React.Ref<HTMLButtonElement>
   onBack: () => void
   onRetryView: () => void
   onOpenCandidate?: () => void
@@ -421,15 +584,10 @@ function HitDetailCard(props: {
 }): React.ReactElement {
   const { detail } = props
   const direction = directionView(detail.direction)
-  const monitoring = {
-    targetDate: detail.targetDate,
-    ruleKeys: [...new Set(detail.evidence.map((evidence) => evidence.ruleKey))],
-    evaluationIds: [...new Set(detail.evidence.map((evidence) => evidence.evaluationId))],
-  }
   return (
     <section className="ds-monitoring-detail" style={card} aria-label="监控提示详情">
       <div style={cardHeader}>
-        <button type="button" style={button(false)} onClick={props.onBack}>返回提示列表</button>
+        <button type="button" ref={props.backRef} style={button(false)} onClick={props.onBack}>返回提示列表</button>
         <strong>{detail.name}</strong>
         {detail.subjectKind === 'group'
           ? <span style={badge('idle')}>观察组</span>
@@ -447,19 +605,7 @@ function HitDetailCard(props: {
         )}
         <span style={{ flex: 1 }} />
         <span style={note}>评估日 {detail.targetDate}</span>
-        {detail.securityId === null ? null : (
-          <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}>
-            <span style={note}>和 AI 讨论</span>
-            <AttachReferenceButton
-              securityId={detail.securityId}
-              code={detail.code ?? ''}
-              name={detail.name}
-              source="monitoring-hits"
-              monitoring={monitoring}
-              groupId={detail.groupId}
-            />
-          </span>
-        )}
+        <HitReference hit={detail} hideUnavailable={false} />
         {props.onOpenCandidate === undefined || detail.securityId === null ? null : (
           <button type="button" style={button(false)} disabled={props.busy} onClick={props.onOpenCandidate}
             title="只读定位到候选详情，不改变候选队列位置；在候选页点「从这里继续归类」才保存位置">
@@ -467,10 +613,10 @@ function HitDetailCard(props: {
           </button>
         )}
         <button type="button" style={button(false)} disabled={props.busy} onClick={props.onReview}>
-          留存本次复盘
+          准备复盘
         </button>
       </div>
-      {detail.viewedAt === null ? (
+      {!props.marksViewed ? <span style={note}>浏览单条规则时保留该主体的待看状态。</span> : detail.viewedAt === null ? (
         <span style={note}>打开详情会记为已浏览，不改变提示列表位置。</span>
       ) : (
         <span style={note}>已浏览于 {formatStamp(detail.viewedAt)}；只读依据不会随时间变化。</span>
@@ -500,10 +646,10 @@ function HitDetailCard(props: {
                 <div style={row}>
                   <strong>{evidence.ruleKey} · {ruleLabel(evidence.ruleKey)}</strong>
                   <span style={badge('idle')}>v{evidence.ruleVersion}</span>
-                  <span style={badge(status.tone)}>{status.label}</span>
+                  <span style={badge(status?.tone ?? 'idle')}>{status?.label ?? '状态待确认'}</span>
                   {evidenceDirection === null ? null : <span style={badge(evidenceDirection.tone)}>{evidenceDirection.label}</span>}
                   <span style={{ flex: 1 }} />
-                  <span style={note}>评估 {evidence.evaluationId}</span>
+
                 </div>
                 <table style={{ ...table, fontSize: 13 }}>
                   <tbody>
@@ -525,6 +671,7 @@ function HitDetailCard(props: {
                     </tr>
                   </tbody>
                 </table>
+                <details><summary>技术详情</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(evidence, null, 2)}</pre></details>
               </li>
             )
           })}
@@ -625,22 +772,26 @@ function RuleCard(props: {
   const { rule } = props
   const fields = MONITOR_RULE_FIELDS[rule.ruleKey]
   const [enabled, setEnabled] = React.useState(rule.enabled)
-  const [drafts, setDrafts] = React.useState<Record<string, string>>(() => {
+  const readDrafts = (params: Record<string, unknown>): Record<string, string> => {
     const initial: Record<string, string> = {}
     for (const field of fields) {
-      const value = rule.params[field.key]
+      const value = params[field.key]
       if (value === undefined || value === null) initial[field.key] = ''
       else if (Array.isArray(value)) initial[field.key] = value.map((item) => String(item)).join('、')
       else initial[field.key] = String(value)
     }
     return initial
-  })
+  }
+  const [drafts, setDrafts] = React.useState(() => readDrafts(rule.params))
   const [scopeGroupIds, setScopeGroupIds] = React.useState<string[]>(() => scopeGroupIdsOf(rule.scope))
+  const baseline = React.useRef({ drafts, enabled, scopeGroupIds })
   const [pending, setPending] = React.useState<PendingCommand<RuleUpdateDraft> | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [showVersions, setShowVersions] = React.useState(false)
+  const [draftVersion, setDraftVersion] = React.useState(rule.version)
+  const [versionConflict, setVersionConflict] = React.useState(false)
   const locked = props.disabled || busy
 
   const buildParams = (): Record<string, unknown> => {
@@ -686,7 +837,7 @@ function RuleCard(props: {
             enabled,
             params: buildParams(),
             scope: buildScope(),
-            expectedVersion: rule.version,
+            expectedVersion: draftVersion,
           },
         }
     setBusy(true)
@@ -701,13 +852,22 @@ function RuleCard(props: {
         expectedVersion: operation.input.expectedVersion,
       })
       setPending(null)
+      const committed = { drafts: readDrafts(result.rule.params), enabled: result.rule.enabled,
+        scopeGroupIds: scopeGroupIdsOf(result.rule.scope) }
+      baseline.current = committed
+      setDrafts(committed.drafts)
+      setEnabled(committed.enabled)
+      setScopeGroupIds(committed.scopeGroupIds)
+      setDraftVersion(result.rule.version)
+      setVersionConflict(false)
       setNotice(result.nextStep)
       await props.onChanged(result)
     } catch (cause) {
       if (rejected(cause)) {
         setPending(null)
         if (cause instanceof ApiFailure && cause.code === 'state-conflict') {
-          const message = `规则「${rule.ruleKey}」已有新版本（${messageOf(cause)}）；已重新读取，请核对后按最新版本重新提交。`
+          const message = '规则已有新版本。请核对当前配置后，继续提交保留的输入。'
+          setVersionConflict(true)
           setError(message)
           props.onNotice?.(message)
           await props.onReload()
@@ -792,12 +952,30 @@ function RuleCard(props: {
           </span>
         </section>
       ) : (
-        <span style={note}>范围（Core 校验）：{JSON.stringify(rule.scope)}</span>
+        <details><summary>技术详情</summary><pre>{JSON.stringify(rule.scope, null, 2)}</pre></details>
       )}
       {notice === null ? null : <span role="status" style={note}>{notice}</span>}
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+      {versionConflict ? <div style={stack}>
+        <span style={note}>当前 v{rule.version} · {pairsText(rule.params, Object.keys(rule.params).length)}</span>
+        <button type="button" style={button(false)} disabled={locked || rule.version === draftVersion} onClick={() => {
+          const latest = { drafts: readDrafts(rule.params), enabled: rule.enabled, scopeGroupIds: scopeGroupIdsOf(rule.scope) }
+          const original = baseline.current
+          setDrafts(Object.fromEntries(fields.map(({ key }) => [key,
+            drafts[key] === original.drafts[key] ? latest.drafts[key]! : drafts[key]!,
+          ])))
+          if (enabled === original.enabled) setEnabled(latest.enabled)
+          const added = scopeGroupIds.filter((id) => !original.scopeGroupIds.includes(id))
+          const removed = original.scopeGroupIds.filter((id) => !scopeGroupIds.includes(id))
+          setScopeGroupIds([...new Set([...latest.scopeGroupIds.filter((id) => !removed.includes(id)), ...added])])
+          baseline.current = latest
+          setDraftVersion(rule.version)
+          setVersionConflict(false)
+          setError(null)
+        }}>采用当前版本继续编辑</button>
+      </div> : null}
       <div style={row}>
-        <button type="button" style={button(true)} disabled={locked || pending !== null} onClick={() => void submit()}>
+        <button type="button" style={button(true)} disabled={locked || pending !== null || versionConflict} onClick={() => void submit()}>
           {busy ? '正在提交…' : '提交规则修改'}
         </button>
         {pending === null ? null : (
@@ -823,7 +1001,7 @@ function RuleCard(props: {
                 <tr key={version.version}>
                   <td style={td}>v{version.version}</td>
                   <td style={td}>{version.enabled ? '启用' : '停用'}</td>
-                  <td style={{ ...td, maxWidth: 420 }}>{formatValue(version.params)}</td>
+                  <td style={{ ...td, maxWidth: 420 }}>{pairsText(version.params, Object.keys(version.params).length)}</td>
                   <td style={td}>{formatStamp(version.createdAt)}</td>
                   <td style={td}>{version.actorId}</td>
                 </tr>
@@ -864,7 +1042,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [date, setDate] = React.useState('')
   const [ruleFilter, setRuleFilter] = React.useState<'' | MonitorRuleKey>('')
   const [onlyNew, setOnlyNew] = React.useState(false)
-  const [hits, setHits] = React.useState<MonitorHitsView | null>(null)
+  const [hitResult, setHitResult] = React.useState<{ rule: string; onlyNew: boolean; view: MonitorHitsView } | null>(null)
+  const [pendingHitCount, setPendingHitCount] = React.useState<number | null>(null)
   const [hitsLoading, setHitsLoading] = React.useState(false)
   const [hitsError, setHitsError] = React.useState<string | null>(null)
   const [offset, setOffset] = React.useState(0)
@@ -892,6 +1071,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const [startDate, setStartDate] = React.useState('')
   const [endDate, setEndDate] = React.useState('')
+  const [rangeMode, setRangeMode] = React.useState<'周' | '月' | '自定义'>('自定义')
   /** 从复盘带入业务统计的日期范围；nonce 变化才覆盖用户当前输入。 */
   const [statsPrefill, setStatsPrefill] = React.useState<{
     startDate: string
@@ -932,8 +1112,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const detailSeq = React.useRef(0)
   const starSeq = React.useRef(0)
   const reviewReadSeq = React.useRef(0)
+  const reviewBrowseSeq = React.useRef(0)
   const detailKeyRef = React.useRef<string | null>(null)
   const detailRef = React.useRef<MonitorHitDetail | null>(null)
+  const lastHitButton = React.useRef<HTMLElement | null>(null)
+  const dateSelect = React.useRef<HTMLSelectElement>(null)
+  const focusDetailBack = React.useCallback((element: HTMLButtonElement | null) => { element?.focus() }, [])
   const viewAttempt = React.useRef<{ key: string; requestId: string; done: boolean } | null>(null)
   const offsetRef = React.useRef(0)
   const effectiveDateRef = React.useRef<string | null>(null)
@@ -1021,19 +1205,30 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const loadHits = React.useCallback(async (targetDate: string | null, targetOffset: number): Promise<void> => {
     const token = ++hitsSeq.current
     setHitsLoading(true)
+    setHitsError(null)
+    setPendingHitCount(null)
+    const filters = {
+      ...(targetDate === null ? {} : { date: targetDate }),
+      ...(ruleFilter === '' ? {} : { ruleKey: ruleFilter }),
+    }
     try {
       const next = await api.fetchMonitoringHits({
-        ...(targetDate === null ? {} : { date: targetDate }),
-        ...(ruleFilter === '' ? {} : { ruleKey: ruleFilter }),
+        ...filters,
         includeViewed: !onlyNew,
         offset: targetOffset,
         limit: HIT_PAGE,
       })
       if (token !== hitsSeq.current) return
       // Core 已按同股同日先合并再分页，每页返回的就是最终展示行，不再二次合并。
-      setHits(next)
+      setHitResult({ rule: ruleFilter, onlyNew, view: next })
       setHitsError(null)
       setOffset(next.offset)
+      if (onlyNew) setPendingHitCount(next.total)
+      else void api.fetchMonitoringHits({
+        ...filters, ...(next.date === null ? {} : { date: next.date }), includeViewed: false, limit: 1,
+      }).then((pending) => {
+        if (token === hitsSeq.current) setPendingHitCount(pending.total)
+      }).catch(() => { /* 已读取的完整命中数仍可使用。 */ })
     } catch (cause) {
       if (token === hitsSeq.current) setHitsError(messageOf(cause))
     } finally {
@@ -1042,7 +1237,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }, [ruleFilter, onlyNew])
 
   const dates = sortedDates(status?.evaluatedDates ?? [])
+  const selectableDates = sortedDates([...new Set([...dates, ...(status?.pendingDates ?? []), ...(status?.latestTargetDate ? [status.latestTargetDate] : [])])])
   const effectiveDate = date !== '' ? date : status?.latestEvaluatedDate ?? dates[0] ?? null
+  const hits = hitResult?.rule === ruleFilter && hitResult.onlyNew === onlyNew && hitResult.view.date === effectiveDate
+    ? hitResult.view : null
   offsetRef.current = offset
   effectiveDateRef.current = effectiveDate
   sectionRef.current = section
@@ -1069,7 +1267,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     const shown = detailRef.current
     if (shown !== null) {
       const token = ++detailSeq.current
-      void api.fetchMonitoringHit(shown.targetDate, shown.subjectKind, shown.subjectId).then((next) => {
+      void api.fetchMonitoringHit(shown.targetDate, shown.subjectKind, shown.subjectId,
+        shown.evidence.map((entry) => entry.evaluationId)).then((next) => {
         if (token !== detailSeq.current) return
         setDetail(next)
         if (next.securityId !== null) void loadStars(next.securityId)
@@ -1094,7 +1293,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     const shown = detailRef.current
     if (shown === null) return
     const token = ++detailSeq.current
-    void api.fetchMonitoringHit(shown.targetDate, shown.subjectKind, shown.subjectId).then((next) => {
+    void api.fetchMonitoringHit(shown.targetDate, shown.subjectKind, shown.subjectId,
+      shown.evidence.map((entry) => entry.evaluationId)).then((next) => {
       if (token !== detailSeq.current) return
       setDetail(next)
       if (next.securityId !== null) void loadStars(next.securityId)
@@ -1112,7 +1312,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   // 进入复盘页或规则页时读取组选项；规则页的 R6 需要它来编辑作用观察组。
   React.useEffect(() => {
     if (!props.active) return
-    if (section !== 'review' && section !== 'rules') return
+    if (section !== 'review' && section !== 'settings' && section !== 'rules') return
     void loadGroupOptions()
     if (section === 'review') void loadReviews()
   }, [props.active, section, loadGroupOptions, loadReviews])
@@ -1137,7 +1337,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     if (securityId === '' && groupId === '') return
     // 从新入口进入时只预填该对象：清掉上一次的证券/组筛选，避免两个入口叠加。
     setReviewSecurityId(securityId)
+    setRangeMode('自定义')
     setReviewGroupId(groupId)
+    setReviewRuleKey('')
+    setSecurityQuery('')
+    setSecurityResults(null)
     setReviewRows(null)
     setReviewSignature(null)
     setReviewDateCount(null)
@@ -1170,15 +1374,24 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       })
       attempt.done = true
       if (detailKeyRef.current === key) setViewNotice('已记为已浏览（不改变提示列表位置）。')
-      setHits((current) => current === null ? current : {
-        ...current,
-        hits: current.hits.map((entry) => hitKey(entry) === key
+      setHitResult((current) => current === null ? current : { ...current, view: {
+        ...current.view,
+        hits: current.view.hits.map((entry) => hitKey(entry) === key
           ? { ...entry, viewedAt: result.viewedAt, isNew: false, newRuleKeys: [] }
           : entry),
-      })
+      } })
       setDetail((current) => current !== null && hitKey(current) === key
         ? { ...current, viewedAt: result.viewedAt, isNew: false, newRuleKeys: [] }
         : current)
+      if (!onlyNew && hit.targetDate === effectiveDateRef.current) {
+        const token = hitsSeq.current
+        void api.fetchMonitoringHits({ date: hit.targetDate, ...(ruleFilter === '' ? {} : { ruleKey: ruleFilter }),
+          includeViewed: false, limit: 1 }).then((pending) => {
+          if (token === hitsSeq.current) setPendingHitCount(pending.total)
+        }).catch(() => { /* 完整榜单仍可使用。 */ })
+      } else if (onlyNew && detailKeyRef.current === null && hit.targetDate === effectiveDateRef.current) {
+        void loadHits(hit.targetDate, offsetRef.current)
+      }
     } catch (cause) {
       if (rejected(cause)) {
         attempt.done = true
@@ -1192,6 +1405,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const openHit = async (hit: MonitorHit): Promise<void> => {
     const key = hitKey(hit)
+    lastHitButton.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const token = ++detailSeq.current
     ++starSeq.current
     detailKeyRef.current = key
@@ -1207,13 +1421,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setStarError(null)
     setStarLoading(false)
     try {
-      const next = await api.fetchMonitoringHit(hit.targetDate, hit.subjectKind, hit.subjectId)
+      const next = await api.fetchMonitoringHit(hit.targetDate, hit.subjectKind, hit.subjectId,
+        ruleFilter === '' ? undefined : hit.evidence.map((entry) => entry.evaluationId))
       if (token !== detailSeq.current) return
       setDetail(next)
       if (next.securityId !== null) void loadStars(next.securityId)
       // 已浏览后同日补数可能产生新依据：此时 viewedAt 已有值但 isNew 为真，
       // 打开详情时更新浏览摘要，让本次读过的依据从筛选结果中移除。
-      if (next.viewedAt === null || next.isNew) void markViewed(next)
+      if (ruleFilter === '' && (next.viewedAt === null || next.isNew)) void markViewed(next)
     } catch (cause) {
       if (token === detailSeq.current) setDetailError(messageOf(cause))
     } finally {
@@ -1236,6 +1451,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setViewRetryable(false)
     // 隐藏已浏览时按原页偏移回读，移除本次读过的提示。
     if (onlyNew) void loadHits(effectiveDateRef.current, offsetRef.current)
+    const previous = lastHitButton.current
+    lastHitButton.current = null
+    if (previous || dateSelect.current) requestAnimationFrame(() => {
+      if (previous?.isConnected && !onlyNew) previous.focus()
+      else dateSelect.current?.focus()
+    })
   }
 
   /**
@@ -1330,7 +1551,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           setRunPending(operation)
           setRunProgress(null)
           setRunError(
-            `评估已受理（运行 ${result.runId}），但 ${Math.round(RUN_POLL_TIMEOUT_MS / 1000)} 秒内没有看到完成；`
+            `评估已受理，但 ${Math.round(RUN_POLL_TIMEOUT_MS / 1000)} 秒内没有看到完成；`
             + '可用原请求核对评估结果，或稍后点顶栏「刷新」回读监控事实。',
           )
           return
@@ -1381,7 +1602,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     securityId: reviewSecurityId,
   })
 
-  const browseReview = async (): Promise<void> => {
+  const filterSignature = reviewSignatureOf(currentFilters())
+  React.useEffect(() => {
+    ++reviewBrowseSeq.current
+    setReviewLoading(false)
+    setReviewProgress(null)
+    setReviewRows(null)
+    setReviewSignature(null)
+    setReviewDateCount(null)
+  }, [filterSignature])
+
+  const browseReview = async (refresh = false): Promise<void> => {
     if (startDate === '' || endDate === '') {
       setReviewError('请先选择起止评估日期。')
       return
@@ -1390,10 +1621,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setReviewError('起始日期不能晚于结束日期。')
       return
     }
+    const token = ++reviewBrowseSeq.current
+    const current = (): boolean => token === reviewBrowseSeq.current
     setReviewLoading(true)
     setReviewError(null)
     setReviewNotice(null)
-    setReviewRows(null)
+    if (!refresh) setReviewRows(null)
     setReviewSignature(null)
     setReviewDateCount(null)
     const collected: ReviewRow[] = []
@@ -1402,10 +1635,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       // 复盘按实际评估日范围读取，不再用最近 60 天的 evaluatedDates 近似过滤。
       setReviewProgress('正在读取范围内已评估交易日…')
       const range = await api.fetchMonitoringDates(startDate, endDate)
+      if (!current()) return
       const targetDates = sortedDates(range.dates).reverse()
       setReviewDateCount(targetDates.length)
       if (targetDates.length === 0) {
-        setReviewError(`${startDate} 至 ${endDate} 之间还没有已评估交易日。可在「提示」页先立即评估，或调整日期范围。`)
+        setReviewRows(null)
+        setReviewError(`${startDate} 至 ${endDate} 之间还没有已评估交易日。可在规则榜单先立即评估，或调整日期范围。`)
         return
       }
       if (range.truncated || targetDates.length > REVIEW_DATE_LIMIT) {
@@ -1420,6 +1655,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         setReviewProgress(`正在读取 ${index + 1} / ${targetDates.length}：${day}`)
         try {
           let pageOffset = 0
+          let expectedTotal: number | null = null
           for (;;) {
             const page = await api.fetchMonitoringHits({
               date: day,
@@ -1430,12 +1666,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               offset: pageOffset,
               limit: REVIEW_PAGE_LIMIT,
             })
+            if (!current()) return
+            expectedTotal ??= page.total
+            if (page.offset !== pageOffset || page.total !== expectedTotal) throw new Error('分页期间结果发生变化，请重新读取。')
             // Core 已按同股同日合并后再分页，这里逐页直接收下展示行。
             for (const hit of page.hits) collected.push({ hit, readDate: page.date ?? day })
             pageOffset += page.hits.length
-            if (page.hits.length === 0 || pageOffset >= page.total || pageOffset > 5000) break
+            if (pageOffset >= page.total) break
+            if (page.hits.length === 0) throw new Error('提示分页提前结束，请重新读取。')
           }
         } catch (cause) {
+          if (!current()) return
           failures.push(`${day}：${messageOf(cause)}`)
         }
       }
@@ -1444,19 +1685,30 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         return left.hit.name.localeCompare(right.hit.name, 'zh-CN')
       })
       setReviewRows(collected)
-      setReviewSignature(reviewSignatureOf(currentFilters()))
+      setReviewSignature(failures.length === 0 ? filterSignature : null)
       if (failures.length > 0) {
         setReviewError(`有 ${failures.length} 个评估日读取失败，当前结果不完整：${failures.slice(0, 3).join('；')}${failures.length > 3 ? ' 等' : ''}。`)
       } else if (collected.length === 0) {
         setReviewNotice('这些评估日没有匹配的提示；没有可留存的结果，请调整日期范围或筛选后重新浏览。')
       }
     } catch (cause) {
-      setReviewError(`读取范围内评估日失败：${messageOf(cause)}`)
+      if (current()) setReviewError(`读取范围内评估日失败：${messageOf(cause)}`)
     } finally {
-      setReviewLoading(false)
-      setReviewProgress(null)
+      if (current()) {
+        setReviewLoading(false)
+        setReviewProgress(null)
+      }
     }
   }
+
+  const reviewFactsSeen = React.useRef(props.factsToken ?? 0)
+  React.useEffect(() => {
+    if (!props.active || section !== 'review') return
+    const token = props.factsToken ?? 0
+    if (token === reviewFactsSeen.current) return
+    reviewFactsSeen.current = token
+    if (reviewRows !== null && !reviewLoading) void browseReview(true)
+  })
 
   const saveReview = async (retry = false): Promise<void> => {
     if (reviewSaving || (reviewSavePending !== null && !retry)) return
@@ -1532,7 +1784,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const prepareReviewFromHit = (hit: MonitorHit): void => {
     setStartDate(hit.targetDate)
     setEndDate(hit.targetDate)
-    setReviewRuleKey(hit.ruleKeys[0] ?? '')
+    setRangeMode('自定义')
+    setReviewRuleKey(ruleFilter)
     setReviewGroupId(hit.groupId ?? '')
     setReviewSecurityId(hit.securityId ?? '')
     setReviewLabel(`${hit.name} ${hit.targetDate} 复盘`)
@@ -1562,7 +1815,43 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setSection('stats')
   }
 
+  const selectedRule = rules.find((rule) => rule.ruleKey === (section === 'review' ? reviewRuleKey : ruleFilter))
   const totalHits = hits?.total ?? 0
+  const runningDates = status?.running?.targetDates ?? []
+  const conclusion = effectiveDate === null
+    ? (statusLoading ? '正在读取评估状态…' : '暂无已评估交易日')
+    : runningDates.includes(effectiveDate) ? `正在评估 ${effectiveDate}`
+    : hitsError !== null ? `${effectiveDate} · 命中读取失败`
+    : hits === null ? `${effectiveDate} · 正在读取命中`
+    : hits.emptyReason === 'insufficient-coverage' ? `${effectiveDate} · 数据不足`
+    : hits.emptyReason === 'no-evaluation' ? `${effectiveDate} · ${ruleFilter === '' || status?.pendingDates.includes(effectiveDate) ? '待评估' : '该规则暂无评估结果'}`
+    : totalHits === 0 && !onlyNew ? `${effectiveDate} · 已评估无命中`
+    : `${effectiveDate} · ${totalHits} 条${onlyNew ? '待看' : '命中提示'}${!onlyNew && pendingHitCount !== null ? `，${pendingHitCount} 条待看` : ''}`
+  const choosePeriod = (period: '日' | '周' | '月' | '自定义'): void => {
+    if (period === '日') {
+      if (section === 'review') setRuleFilter(reviewRuleKey)
+      setSection('hits')
+      return
+    }
+    if (section !== 'review') setReviewRuleKey(ruleFilter)
+    setRangeMode(period)
+    if (effectiveDate !== null && period !== '自定义') {
+      const anchor = new Date(`${effectiveDate}T00:00:00Z`)
+      if (period === '周') {
+        const monday = shiftDate(effectiveDate, -((anchor.getUTCDay() + 6) % 7))
+        setStartDate(monday)
+        setEndDate(shiftDate(monday, 6))
+      } else {
+        setStartDate(`${effectiveDate.slice(0, 7)}-01`)
+        anchor.setUTCMonth(anchor.getUTCMonth() + 1, 0)
+        setEndDate(anchor.toISOString().slice(0, 10))
+      }
+    }
+    setReviewRows(null)
+    setReviewSignature(null)
+    setReviewDateCount(null)
+    setSection('review')
+  }
   const showDetail = openKey !== null
   // 留存结果按固定结果 ID 读回；Core 已按同日合并，这里直接展示返回行。
   const savedReviewRows = readReview === null ? [] : readReview.results
@@ -1570,8 +1859,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const sectionButton = (value: Section, label: string): React.ReactElement => (
     <button
       type="button"
-      aria-pressed={section === value}
-      style={section === value ? { ...button(true), borderColor: color.accent } : button(false)}
+      aria-pressed={value === 'hits' ? ['hits', 'review', 'settings'].includes(section) : section === value}
+      style={section === value || (value === 'hits' && ['review', 'settings'].includes(section))
+        ? { ...button(false), borderColor: color.accent, color: color.accent }
+        : button(false)}
       onClick={() => {
         setSection(value)
         if (value === 'review' && groupOptions.length === 0) void loadGroupOptions()
@@ -1587,62 +1878,29 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       <div style={stack}>
         <section className="ds-monitoring-status" style={card} aria-label="监控状态">
           <div style={cardHeader}>
-            <span style={cardTitle}>监控</span>
-            <span style={badge(lastRunTone(status))}>{lastRunLabel(status)}</span>
-            {status?.running == null ? null : (
-              <span style={badge('warn')} title="评估在后台运行；完成后这里会自动回读">
-                正在评估
-                {Array.isArray(status.running.targetDates) && status.running.targetDates.length > 0
-                  ? ` ${status.running.targetDates.join('、')}`
-                  : ''}
-              </span>
-            )}
-            {typeof status?.queued !== 'number' || status.queued <= 0 ? null : (
-              <span style={note}>排队 {status.queued} 轮</span>
-            )}
-            <span style={note}>最近已评估交易日 {status?.latestEvaluatedDate ?? (statusLoading ? '读取中…' : '—')}</span>
-            {status?.latestTargetDate === null || status?.latestTargetDate === undefined ? null : (
-              <span style={note}>最近目标交易日 {status.latestTargetDate}</span>
-            )}
-            {status === null || status.pendingDates.length === 0 ? null : (
-              <span style={note}>待补评估 {status.pendingDates.length} 日</span>
-            )}
+            <strong style={{ fontSize: 17 }}>{section === 'hits' ? conclusion : section === 'review' ? '日 K 命中区间回看' : section === 'stats' ? '业务统计' : section === 'rules' ? '规则分析' : '榜单设置'}</strong>
+            {status?.latestTargetDate && status.latestTargetDate !== status.latestEvaluatedDate &&
+              !dates.includes(status.latestTargetDate) ? <span style={note}>目标交易日 {status.latestTargetDate} {runningDates.includes(status.latestTargetDate) ? '正在评估' : '待评估'}</span> : null}
             <span style={{ flex: 1 }} />
-            <button type="button" style={button(true)} disabled={running || statusLoading} onClick={() => void runEvaluation(false, 'pending')}>
+            {section !== 'hits' ? null : <button type="button" style={button(true)} disabled={running || statusLoading} onClick={() => void runEvaluation(false, 'pending')}>
               {running ? '正在评估…' : '立即评估'}
-            </button>
-            <button type="button" style={button(false)} disabled={running || statusLoading || effectiveDate === null}
+            </button>}
+            {section !== 'hits' ? null : <button type="button" style={button(false)} disabled={running || statusLoading || effectiveDate === null}
               title="只重评当前查看的已评估交易日；用于补数或调整规则后核对这一天"
               onClick={() => void runEvaluation(false, 'date')}>
               重评所选日期
-            </button>
+            </button>}
           </div>
-          <div style={note}>
-            {status === null
-              ? '正在读取评估状态…'
-              : status.lastRun === null
-                ? `还没有评估运行；评估按已生效规则与已保存行情进行。${status.nextStep}`
-                : `最近一次评估 ${formatStamp(status.lastRun.finishedAt ?? status.lastRun.startedAt)}`
-                  + `，覆盖 ${status.lastRun.targetDates.length === 0 ? '—' : status.lastRun.targetDates.join('、')}`
-                  + `${status.lastRun.message === null ? '' : `；${status.lastRun.message}`}。`}
-          </div>
-          {status === null || status.pendingDates.length === 0 ? null : (
-            <div style={note}>待补日期：{status.pendingDates.join('、')}</div>
-          )}
           {runProgress === null ? null : <div role="status" style={note}>{runProgress}</div>}
           {runNotice === null ? null : <div role="status" style={note}>{runNotice}</div>}
-          {runResult === null ? null : (
-            <div role="status" style={note}>
-              本次评估：{RUN_OUTCOME_LABELS[runResult.status] ?? runResult.status}
-              {runResult.runId === undefined ? '' : ` · 运行 ${runResult.runId}`}
-              {runResult.targetDates.length === 0 ? '' : ` · ${runResult.targetDates.join('、')}`}
-              {(runResult.runs?.reduce((sum, run) => sum + run.evaluations.length, 0) ?? 0) === 0
-                ? ''
-                : ` · ${runResult.runs?.reduce((sum, run) => sum + run.evaluations.length, 0)} 条规则结果`}
-              {runResult.nextStep === undefined || runResult.nextStep === '' ? '' : `。${runResult.nextStep}`}
-              {runResult.message === undefined || runResult.message === '' ? '' : `。${runResult.message}`}
-            </div>
-          )}
+          {status !== null || runResult !== null ? <details>
+            <summary>本次评估详情</summary>
+            <p style={note}>{lastRunLabel(status)} · 排队 {status?.queued ?? 0} 轮</p>
+            {status?.lastRun ? <p style={note}>{formatStamp(status.lastRun.finishedAt ?? status.lastRun.startedAt)} · 覆盖 {status.lastRun.targetDates.join('、')}</p> : null}
+            {status?.lastRun?.message ? <p style={note}>{status.lastRun.message}</p> : null}
+            {runResult ? <p style={note}>{RUN_OUTCOME_LABELS[runResult.status] ?? '状态待确认'} · {runResult.targetDates.join('、')}</p> : null}
+            <details><summary>技术详情</summary><p style={note}>{runResult?.runId ?? status?.lastRun?.runId}</p></details>
+          </details> : null}
           {statusError === null ? null : (
             <p style={errorText} role="alert">
               {statusError}{' '}
@@ -1664,11 +1922,48 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         </section>
 
         <nav className="ds-monitoring-nav" style={row} aria-label="监控视图切换">
-          {sectionButton('hits', `提示${totalHits === 0 ? '' : `（${totalHits}）`}`)}
-          {sectionButton('rules', `规则与版本${rules.length === 0 ? '' : `（${rules.length}）`}`)}
-          {sectionButton('review', '周期复盘')}
+          {sectionButton('hits', '规则榜单')}
           {sectionButton('stats', '业务统计')}
+          {sectionButton('rules', '规则分析')}
         </nav>
+        {section === 'stats' ? null : (
+          <div role="group" aria-label="规则榜单页签" style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: 4 }}>
+            {(['', ...MONITOR_RULE_KEYS] as const).map((key) => (
+              <button key={key} type="button" aria-pressed={key === (section === 'review' ? reviewRuleKey : ruleFilter)}
+                disabled={section === 'review' && reviewLoading}
+                style={{ ...button(false), flex: '0 0 auto', ...(key === (section === 'review' ? reviewRuleKey : ruleFilter)
+                  ? { borderColor: color.accent, color: color.accent } : {}) }} onKeyDown={(event) => {
+                  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+                  const choices = [...(event.currentTarget.parentElement?.querySelectorAll('button:not(:disabled)') ?? [])]
+                  const index = choices.indexOf(event.currentTarget)
+                  event.preventDefault()
+                  const target = choices[(index + (event.key === 'ArrowRight' ? 1 : choices.length - 1)) % choices.length]
+                  if (target instanceof HTMLButtonElement) { target.focus(); target.click() }
+                }} onClick={() => {
+                  if (section === 'review') {
+                    setReviewRuleKey(key)
+                    setReviewRows(null)
+                    setReviewSignature(null)
+                  } else {
+                    closeHit()
+                    setRuleFilter(key)
+                    if (section === 'settings' && key === '') setSection('hits')
+                  }
+                }}>{key === '' ? '全部规则' : ruleLabel(key)}</button>
+            ))}
+          </div>
+        )}
+        {section === 'hits' || section === 'review' ? <div style={row} aria-label="汇总区间">
+          {(['日', '周', '月', '自定义'] as const).map((period) => (
+            <button key={period} type="button" style={button(false)} disabled={reviewLoading}
+              aria-pressed={period === (section === 'hits' ? '日' : rangeMode)} onClick={() => choosePeriod(period)}>{period}</button>
+          ))}
+          {section === 'hits' ? <button type="button" style={button(false)} onClick={() => choosePeriod('自定义')}>周期复盘</button> : null}
+          {selectedRule ? <button type="button" style={button(false)} onClick={() => {
+            setRuleFilter(selectedRule.ruleKey)
+            setSection('settings')
+          }}>榜单设置</button> : null}
+        </div> : null}
 
         {section === 'hits' ? (
           <section className="ds-monitoring-hits" style={stack} aria-label="监控提示">
@@ -1677,21 +1972,13 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 <span style={cardTitle}>提示</span>
                 <label style={{ ...row, fontSize: 13 }}>
                   <span style={note}>评估日</span>
-                  <select aria-label="选择已评估交易日" value={effectiveDate ?? ''} disabled={hitsLoading}
+                  <select ref={dateSelect} aria-label="选择已评估交易日" value={effectiveDate ?? ''}
                     onChange={(event) => setDate(event.target.value)}>
                     {dates.length === 0 ? <option value="">还没有已评估日期</option> : null}
-                    {dates.map((day) => <option key={day} value={day}>{day}</option>)}
-                    {effectiveDate !== null && !dates.includes(effectiveDate)
+                    {selectableDates.map((day) => <option key={day} value={day}>{day}</option>)}
+                    {effectiveDate !== null && !selectableDates.includes(effectiveDate)
                       ? <option value={effectiveDate}>{effectiveDate}（不在最近列表）</option>
                       : null}
-                  </select>
-                </label>
-                <label style={{ ...row, fontSize: 13 }}>
-                  <span style={note}>规则</span>
-                  <select aria-label="按规则筛选提示" value={ruleFilter}
-                    onChange={(event) => setRuleFilter(isRuleKey(event.target.value) ? event.target.value : '')}>
-                    <option value="">全部规则</option>
-                    {MONITOR_RULE_KEYS.map((key) => <option key={key} value={key}>{key} · {ruleLabel(key)}</option>)}
                   </select>
                 </label>
                 <label style={{ ...row, fontSize: 13 }}>
@@ -1709,11 +1996,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     {hits.emptyReason === null ? '' : ` · ${hits.emptyReason === 'no-hits' ? '没有新增命中' : hits.emptyReason === 'insufficient-coverage' ? '覆盖不足' : '还没有评估'}`}
                   </span>
                   <span style={{ flex: 1 }} />
-                  {hits.totals.rules.length === 0 ? null : (
-                    <span style={note}>
-                      {hits.totals.rules.map((rule) => `${rule.ruleKey} v${rule.ruleVersion}：可评估 ${rule.evaluated} · 命中 ${rule.matched} · 数据不足 ${rule.insufficient}`).join('；')}
-                    </span>
-                  )}
                 </div>
               )}
               {hitsError === null ? null : <p style={errorText} role="alert">{hitsError}</p>}
@@ -1739,10 +2021,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               ) : detailError !== null ? (
                 <section style={{ ...card, borderStyle: 'dashed' }} aria-label="提示详情读取失败">
                   <p style={errorText} role="alert">{detailError}</p>
-                  <button type="button" style={button(false)} onClick={closeHit}>返回提示列表</button>
+                  <button type="button" ref={focusDetailBack} style={button(false)} onClick={closeHit}>返回提示列表</button>
                 </section>
               ) : detail === null ? null : (
                 <HitDetailCard
+                  backRef={focusDetailBack}
+                  marksViewed={ruleFilter === ''}
                   detail={detail}
                   starSecurity={starSecurity?.securityId === detail.securityId ? starSecurity : null}
                   starLoading={starLoading}
@@ -1769,8 +2053,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             <section style={showDetail ? { ...card, display: 'none' } : card} aria-label="提示列表">
                 {hits !== null && hits.hits.length === 0 ? (
                   <div style={{ ...stack, gap: 6 }}>
-                    <span style={note} role="status">{emptyHitsText(hits, status, ruleFilter)}</span>
-                    {hits.emptyReason === 'no-hits' ? (
+                    <span style={note} role="status">{emptyHitsText(hits, status, ruleFilter, onlyNew)}</span>
+                    {hits.emptyReason === 'no-hits' && onlyNew ? (
                       <span style={note}>评估日 {hits.date ?? effectiveDate ?? '—'} 没有可显示的命中。取消隐藏可查看已浏览的提示。</span>
                     ) : null}
                     {status?.evaluatedDates.length === 0 ? (
@@ -1784,6 +2068,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     {hits.hits.map((hit) => (
                       <li key={hitKey(hit)}>
                         <HitRow hit={hit} active={openKey === hitKey(hit)} onOpen={() => void openHit(hit)} />
+                        <HitReference hit={hit} />
                       </li>
                     ))}
                   </ul>
@@ -1795,11 +2080,16 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           </section>
         ) : null}
 
-        {section === 'rules' ? (
+        {section === 'rules' && props.active ? (
+          <RuleAnalysis day={effectiveDate} ruleKey={ruleFilter} rules={rules} status={status} groupOptions={groupOptions}
+            factsToken={props.factsToken ?? 0} onOpenDay={(day) => { setDate(day); setSection('hits') }} />
+        ) : null}
+
+        {section === 'settings' ? (
           <section className="ds-monitoring-rules" style={stack} aria-label="监控规则">
             <section style={card}>
               <div style={cardHeader}>
-                <span style={cardTitle}>六条规则</span>
+                <span style={cardTitle}>榜单设置</span>
                 <span style={{ flex: 1 }} />
                 <button type="button" style={button(false)} disabled={rulesLoading}
                   title="把监控规则调整交给会话：委派范围只含规则管理授权，可核对修改后的版本"
@@ -1811,8 +2101,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 </button>
               </div>
               <span style={note}>
-                版本化配置：提交后生成新版本，后续运行使用新版本。启停、参数与 R6 作用观察组与人工/Agent 共用同一命令；
-                版本过期会提示重新读取。范围外的请求会被 Core 拒绝。
+                保存后从下一次评估开始采用新设置。
               </span>
               {rulesError === null ? null : <p style={errorText} role="alert">{rulesError}</p>}
               {rulesNotice === null ? null : <span role="status" style={note}>{rulesNotice}</span>}
@@ -1834,9 +2123,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 <span style={note}>还没有读到规则；先确认 worker 已就绪，再重新读取。</span>
               </section>
             ) : (
-              rules.map((rule) => (
+              rules.filter((rule) => rule.ruleKey === ruleFilter).map((rule) => (
                 <RuleCard
-                  key={`${rule.ruleKey}:${rule.version}`}
+                  key={rule.ruleKey}
                   rule={rule}
                   disabled={rulesLoading}
                   groups={groupOptions}
@@ -1862,18 +2151,18 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             <section style={card}>
               <div style={cardHeader}>
                 <span style={cardTitle}>周期复盘</span>
-                <span style={note}>按已评估交易日逐日读取并合并；留存时固定当次采用的结果 ID。</span>
+                <span style={note}>按日 K 已发布命中汇总。留存后可按当时结果回看。</span>
               </div>
               <div style={{ ...row, alignItems: 'flex-end' }}>
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>起始评估日</span>
                   <input type="date" value={startDate} max={endDate === '' ? undefined : endDate} disabled={reviewLoading}
-                    onChange={(event) => { setStartDate(event.target.value); setReviewRows(null); setReviewSignature(null); setReviewDateCount(null) }} />
+                    onChange={(event) => { setStartDate(event.target.value); setRangeMode('自定义') }} />
                 </label>
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>结束评估日</span>
                   <input type="date" value={endDate} min={startDate === '' ? undefined : startDate} disabled={reviewLoading}
-                    onChange={(event) => { setEndDate(event.target.value); setReviewRows(null); setReviewSignature(null); setReviewDateCount(null) }} />
+                    onChange={(event) => { setEndDate(event.target.value); setRangeMode('自定义') }} />
                 </label>
                 <label style={{ ...stack, gap: 2, fontSize: 12 }}>
                   <span style={note}>规则</span>
@@ -1916,7 +2205,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   onClick={() => openStatsForRange(startDate, endDate)}>
                   查看同期业务统计
                 </button>
-                <button type="button" style={button(true)} disabled={reviewLoading} onClick={() => void browseReview()}>
+                <button type="button" style={button(reviewSignature !== reviewSignatureOf(currentFilters()) || !reviewRows?.length)} disabled={reviewLoading} onClick={() => void browseReview()}>
                   {reviewLoading ? '正在读取…' : '浏览匹配结果'}
                 </button>
               </div>
@@ -1955,7 +2244,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 <div style={{ ...stack, gap: 6 }}>
                   <div style={row}>
                     <span style={cardTitle}>匹配结果</span>
-                    <span style={badge('idle')}>{reviewRows.length} 条</span>
+                    <span style={badge('idle')}>{matchCount(reviewRows.map((entry) => entry.hit))} 次命中 · {groupReviewHits(reviewRows.map((entry) => entry.hit)).size} 个去重主体</span>
                     <span style={{ flex: 1 }} />
                     <label style={{ ...row, fontSize: 12 }}>
                       <span style={note}>留存标签</span>
@@ -1964,8 +2253,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                         onChange={(event) => setReviewLabel(event.target.value)} />
                     </label>
                     <button type="button" style={button(true)}
-                      disabled={reviewSaving || reviewLoading || reviewRows.length === 0}
-                      title={reviewRows.length === 0 ? '范围内没有命中结果，无法留存' : '按当前浏览到的结果 ID 固定这次复盘'}
+                      disabled={reviewSaving || reviewLoading || reviewRows.length === 0 || reviewSignature !== reviewSignatureOf(currentFilters())}
+                      title={reviewRows.length === 0 ? '范围内没有命中结果，无法留存' : '按当时采用的结果留存'}
                       onClick={() => void saveReview(reviewSavePending !== null)}>
                       {reviewSaving ? '正在留存…' : reviewSavePending === null ? '留存本次复盘' : '用原请求重试留存'}
                     </button>
@@ -1978,13 +2267,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   {reviewRows.length === 0 ? (
                     <span style={note}>范围内没有命中结果，无法留存；请调整日期范围或筛选后重新浏览。</span>
                   ) : (
-                    <ul style={list}>
-                      {reviewRows.map((entry) => (
-                        <li key={`${entry.readDate}:${hitKey(entry.hit)}`}>
-                          <HitRow hit={entry.hit} showStatus={false} />
-                        </li>
-                      ))}
-                    </ul>
+                    <ReviewHits hits={reviewRows.map((entry) => entry.hit)} />
                   )}
                 </div>
               )}
@@ -2053,13 +2336,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   {savedReviewRows.length === 0 ? (
                     <span style={note}>这次复盘留存时没有匹配的提示。</span>
                   ) : (
-                    <ul style={list}>
-                      {savedReviewRows.map((hit, index) => (
-                        <li key={`${index}:${hitKey(hit)}`}>
-                          <HitRow hit={hit} showStatus={false} />
-                        </li>
-                      ))}
-                    </ul>
+                    <ReviewHits hits={savedReviewRows} />
                   )}
                 </section>
               )}

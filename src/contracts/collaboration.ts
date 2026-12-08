@@ -217,6 +217,8 @@ export interface ScopeFilters {
    * evaluationIds ≤ 20）与格式校验由 Core 负责，TS 只描述形状。
    */
   monitoring?: MonitoringReferenceFilter
+  /** 统计下钻对应的日期范围和可选的期末成员时点。 */
+  statistics?: { start: string; end: string; stateAt?: string }
 }
 
 /** 交付/输入采用的固定范围。`securities` 是判定依据，其他字段只解释来源。 */
@@ -858,6 +860,11 @@ function filtersText(filters: ScopeFilters | null | undefined): string | null {
   if (filters.result != null && filters.result !== '') {
     const label = filters.result === 'dismissed' ? '暂不关注' : filters.result === 'cleared' ? '已清理' : filters.result
     parts.push(`结果 ${label}`)
+  }
+  if (filters.statistics !== undefined) {
+    const { start, end, stateAt } = filters.statistics
+    parts.push(`业务统计 ${start} 至 ${end}`)
+    if (stateAt !== undefined) parts.push(`期末时点 ${stateAt}`)
   }
   if (filters.scope === 'unprocessed') parts.push('未处理')
   if (filters.scope === 'processed') parts.push('已处理')

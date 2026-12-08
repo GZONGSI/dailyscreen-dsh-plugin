@@ -552,8 +552,10 @@ export async function fetchMonitoringHit(
   date: string,
   subjectKind: 'security' | 'group',
   subjectId: string,
+  evaluationIds: readonly string[] = [],
 ): Promise<MonitorHitDetail> {
   const query = new URLSearchParams({ date, subjectKind, subjectId })
+  for (const id of evaluationIds) query.append('evaluationId', id)
   return readJson<MonitorHitDetail>(
     await request(`/monitoring/hit?${query.toString()}`),
     '/monitoring/hit',

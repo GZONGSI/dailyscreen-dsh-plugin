@@ -842,7 +842,7 @@ async function verifyCombinedPath({
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         const section = root?.querySelector('[aria-label="监控提示详情"]')
         if (section === null || section === undefined) return false
-        const button = [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '留存本次复盘')
+        const button = [...section.querySelectorAll('button')].find((el) => ['准备复盘', '留存本次复盘'].includes((el.innerText ?? '').trim()))
         if (button === undefined) return false
         button.click()
         return true
@@ -896,7 +896,7 @@ async function verifyCombinedPath({
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         const section = root?.querySelector('[aria-label="周期复盘"]')
         return section !== null && section !== undefined
-          && section.innerText.includes('匹配结果') && /\\d+ 条/.test(section.innerText)
+          && section.innerText.includes('匹配结果') && /\\d+ (条|次命中)/.test(section.innerText)
           && !section.innerText.includes('正在读取') ? true : false
       })()`), 60_000)
       assert(reviewReady === true, `${label}：复盘匹配结果已读回`)

@@ -32,6 +32,8 @@ import {
 } from '../contracts/statistics.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
+import { ObservationMarketOverview } from './observation-market-overview.tsx'
+import { AttachReferenceButton } from './reference.tsx'
 import { BarChart, LineChart, PieChart } from './stats-charts.tsx'
 import { resolveStatsPalette } from './stats-options.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack, table, td, th } from './theme.ts'
@@ -219,6 +221,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const [endDate, setEndDate] = React.useState(() => beijingToday())
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
   const [domain, setDomain] = React.useState<Domain>('import')
+  const [observationView, setObservationView] = React.useState<'operations' | 'market'>('operations')
   const [groupId, setGroupId] = React.useState('')
   const [summary, setSummary] = React.useState<{ key: string; view: BusinessStatsView } | null>(null)
   const summaryKey = JSON.stringify([startDate, endDate, granularity, groupId])
@@ -227,10 +230,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const [error, setError] = React.useState<string | null>(null)
   const [statePeriodKey, setStatePeriodKey] = React.useState('')
   const [detail, setDetail] = React.useState<DetailState | null>(null)
+  const detailFilters = detail === null ? null : { statistics: {
+    ...detail.range,
+    ...('stateAt' in detail.request && detail.request.stateAt !== undefined ? { stateAt: detail.request.stateAt } : {}),
+  } }
   const [notice, setNotice] = React.useState<string | null>(null)
   const seq = React.useRef(0)
   const detailSeq = React.useRef(0)
   const factsSeen = React.useRef(props.factsToken ?? 0)
+  const detailFactsSeen = React.useRef(props.factsToken ?? 0)
   const prefillSeen = React.useRef<number | null>(null)
 
   // 关闭明细同时作废在途请求：迟到响应不能把用户已关闭的列表重新打开。
@@ -364,6 +372,14 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       setDetail({ title, request, range, view: null, offset, loading: false, error: messageOf(cause) })
     }
   }, [startDate, endDate, groupId])
+
+  React.useEffect(() => {
+    if (!props.active) return
+    const token = props.factsToken ?? 0
+    if (token === detailFactsSeen.current) return
+    detailFactsSeen.current = token
+    if (detail !== null) void loadDetail(detail.request, detail.title, detail.offset)
+  }, [props.active, props.factsToken, detail, loadDetail])
 
   const openImport = (metric: StatsImportMetric, period?: StatsPeriod): void => {
     const range = period === undefined ? undefined : { start: period.start, end: period.end }
@@ -606,7 +622,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item, index) => item.kind === 'source' ? (
                 <tr key={`${item.securityId}:${item.batchId}:${index}`}>
                   <td style={td}>{item.importDate}</td>
-                  <td style={td}>{item.code}</td>
+                  <td style={td}>{item.code}
+                    <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
+                  </td>
                   <td style={td}>{item.name || '—'}</td>
                   <td style={td}>{item.sourceName || '—'}</td>
                   <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{item.batchId}</td>
@@ -653,6 +671,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         {item.code}
                       </button>
                     )}
+                    <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
                   </td>
                   <td style={td}>{item.name || '—'}</td>
                   <td style={td}>{item.firstSelectedOn ?? '—'}</td>
@@ -749,6 +768,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             {item.code}
           </button>
         )}
+        <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
       </td>
     )
     if (item.kind === 'action') {
@@ -821,6 +841,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   }
 
   const renderObservationRow = (item: StatsObservationItem): React.ReactElement => {
+    const reference = <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name}
+      source="observation-list" groupId={item.kind === 'event' ? item.groupId : groupId || null} filters={detailFilters} hideUnavailable />
     if (item.kind === 'member') {
       return (
         <tr key={`${item.securityId}:${item.joinedAt ?? ''}`}>
@@ -830,6 +852,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 {item.code}
               </button>
             )}
+            {reference}
           </td>
           <td style={td}>{item.name || '—'}</td>
           <td style={td}>
@@ -848,6 +871,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 {item.code}
               </button>
             )}
+            {reference}
           </td>
           <td style={td}>{item.name || '—'}</td>
           <td style={td}>{item.fromGroups.map((group) => group.name).join('、')}</td>
@@ -869,6 +893,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {item.code}
             </button>
           )}
+          {reference}
         </td>
         <td style={td}>{item.name || '—'}</td>
         <td style={td}>{item.event === 'join' ? '加入' : '移出'} · {MEMBERSHIP_REASON_LABELS[item.reason] ?? item.reason}</td>
@@ -911,7 +936,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             <div style={{ ...row, gap: 4 }} role="group" aria-label="统计粒度">
               {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
                 <button key={value} type="button"
-                  style={granularity === value ? { ...button(true), borderColor: color.accent } : button(false)}
+                  style={granularity === value ? { ...button(false), borderColor: color.accent, color: color.accent } : button(false)}
                   aria-pressed={granularity === value}
                   onClick={() => { setGranularity(value); closeDetail() }}>
                   {GRANULARITY_LABELS[value]}
@@ -962,7 +987,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             ['observation', '观察组'],
           ] as Array<[Domain, string]>).map(([value, label]) => (
             <button key={value} type="button"
-              style={domain === value ? { ...button(true), borderColor: color.accent } : button(false)}
+              style={domain === value ? { ...button(false), borderColor: color.accent, color: color.accent } : button(false)}
               aria-pressed={domain === value}
               onClick={() => { setDomain(value); setNotice(null) }}>
               {label}
@@ -1168,7 +1193,23 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               </section>
             ) : null}
 
-            {domain === 'observation' ? (
+            {domain === 'observation' ? <div style={row} aria-label="观察组统计视图">
+              <button type="button" aria-pressed={observationView === 'operations'} style={button(false)}
+                onClick={() => { setObservationView('operations'); closeDetail() }}>操作概览</button>
+              <button type="button" aria-pressed={observationView === 'market'} style={button(false)}
+                onClick={() => { setObservationView('market'); closeDetail() }}>行情概览</button>
+            </div> : null}
+            {domain === 'observation' && observationView === 'market' && props.active ? (
+              <>
+                <label style={row}>观察范围 <select value={groupId} onChange={(event) => setGroupId(event.target.value)}>
+                  <option value="">全部观察组</option>
+                  {groupRows.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
+                </select></label>
+                <ObservationMarketOverview key={`${activePeriod?.end ?? endDate}|${groupId}`}
+                  at={activePeriod?.end ?? endDate} groupId={groupId} factsToken={props.factsToken ?? 0} />
+              </>
+            ) : null}
+            {domain === 'observation' && observationView === 'operations' ? (
               <section style={stack} aria-label="观察组统计">
                 <section style={card}>
                   <div style={cardHeader}>

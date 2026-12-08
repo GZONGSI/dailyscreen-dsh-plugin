@@ -192,6 +192,14 @@ test('GET /monitoring/hit 要求 YYYY-MM-DD 日期与 security/group 主体', as
     input: { date: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH' },
   })
 
+  const fixed = await fetch(url(
+    '/monitoring/hit?date=2026-09-30&subjectKind=security&subjectId=600000.SH&evaluationId=published-original',
+  ))
+  assert.equal(fixed.status, 200)
+  assert.deepEqual(reads.at(-1)?.input, {
+    date: '2026-09-30', subjectKind: 'security', subjectId: '600000.SH', evaluationIds: ['published-original'],
+  })
+
   const group = await fetch(url(
     '/monitoring/hit?date=2026-09-30&subjectKind=group&subjectId=group-x',
   ))

@@ -68,8 +68,14 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
 
   const before = await requestJson(origin, '/dailyscreen/api/monitoring/status', undefined, cookie)
   const known = new Set((before.body?.recentRuns ?? []).map((run) => run.runId))
-  const opened = await clickButton('监控')
-  assert(opened === 'clicked', `${label}：监控页签可点击`)
+  const opened = await evaluate(`(() => {
+    const tab = [...document.querySelectorAll('.ds-nav button')].find((button) =>
+      /统计监控|监控统计|^监控$|Stats & Monitoring/.test(button.getAttribute('aria-label') ?? button.innerText.trim()))
+    if (!tab) return false
+    tab.click()
+    return true
+  })()`)
+  assert(opened === true, `${label}：监控页签可点击`)
   const started = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="监控状态"]')
     const buttons = [...(panel?.querySelectorAll('button') ?? [])]
@@ -84,8 +90,7 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   if (started === true) {
     const settled = await poll(() => evaluate(`(() => {
       const text = document.querySelector('[aria-label="监控状态"]')?.innerText ?? ''
-      return text.includes('评估已完成') && /本次评估：(已评估|已是最新)/.test(text)
-        && !text.includes('本次评估：已受理')
+      return text.includes('评估已完成') && !text.includes('正在等待完成')
     })()`), 65_000)
     assert(settled === true, `${label}：监控页轮询后显示评估完成和结果`)
     const after = await requestJson(origin, '/dailyscreen/api/monitoring/status', undefined, cookie)
@@ -100,6 +105,16 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     performance.clearResourceTimings()
     return true
   })()`)
+  const hitDate = await requestJson(origin, '/dailyscreen/api/monitoring/hits?date=2026-09-24&limit=100', undefined, cookie)
+  if (hitDate.body?.hits?.some((hit) => hit.securityId)) {
+    await evaluate(`(() => {
+      const select = document.querySelector('[aria-label="选择已评估交易日"]')
+      if (![...select.options].some((option) => option.value === '2026-09-24')) return false
+      select.value = '2026-09-24'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()`)
+  }
   const securityHit = await poll(() => evaluate(`(() => {
     const row = [...document.querySelectorAll('[aria-label="监控提示"] .ds-monitoring-hit')]
       .find((item) => [...item.querySelectorAll('span')].some((span) => /^\\d{6}$/.test(span.textContent.trim())))
@@ -112,6 +127,7 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     const detail = document.querySelector('[aria-label="监控提示详情"]')
     if (detail === null) return null
     const paths = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)
+    if (!paths.some((path) => path.endsWith('/observation/memberships'))) return null
     return {
       memberships: paths.some((path) => path.endsWith('/observation/memberships')),
       candidate: paths.some((path) => path.endsWith('/candidate')),
@@ -122,7 +138,13 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   assert(await clickButton('返回提示列表') === 'clicked', `${label}：监控提示详情可返回列表`)
 
   // 工单 04：业务统计在真实页面读取、切换日周月、点数字打开明细，并确认三类图表真的画出来。
-  const statsOpened = await clickButton('业务统计')
+  const statsOpened = await evaluate(`(() => {
+    const tab = [...document.querySelectorAll('[aria-label="监控工作区"] nav button')]
+      .find((button) => button.innerText.trim() === '业务统计')
+    if (!tab) return 'missing'
+    tab.click()
+    return 'clicked'
+  })()`)
   assert(statsOpened === 'clicked', `${label}：监控页「业务统计」页签可点击`)
   const statsReady = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
@@ -228,11 +250,31 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
       && [...panel.querySelectorAll('tbody tr')].length > 0
   })()`), 30_000)
   assert(sliceDetail === true, `${label}：真实浏览器点观察饼图扇区可读回该组期末证券`)
+  await clickButton('关闭明细')
+  if (await clickButton('行情概览') === 'clicked') {
+    const market = await poll(() => evaluate(`(() => {
+      const panel = document.querySelector('[aria-label="组内行情概览"]')
+      if (!panel?.offsetParent) return null
+      const detail = panel.querySelector('details')
+      detail.open = true
+      return /可比较 [0-9]+ \\/ [0-9]+ 只/.test(panel.innerText) && panel.innerText.includes('成员时点')
+        && panel.innerText.includes('组内最近行情') && detail.querySelectorAll('li').length > 0
+    })()`), 15_000)
+    assert(market === true, `${label}：组内行情覆盖可下钻到实际成员与所存行情`)
+  } else {
+    assert(false, `${label}：可打开观察组行情概览`)
+  }
 
   // 周期复盘 → 同期业务统计：把复盘日期范围带进统计页。
   const reviewOpened = await evaluate(`(() => {
     const panel = document.querySelector('[aria-label="监控工作区"]')
-    const button = [...(panel?.querySelectorAll('nav button') ?? [])]
+    const board = [...(panel?.querySelectorAll('nav button') ?? [])]
+      .find((el) => el.innerText.trim() === '规则榜单')
+    board?.click()
+    return board !== undefined
+  })()`) && await evaluate(`(() => {
+    const panel = document.querySelector('[aria-label="监控工作区"]')
+    const button = [...(panel?.querySelectorAll('button') ?? [])]
       .find((el) => (el.innerText ?? '').trim() === '周期复盘')
     if (button === undefined) return 'missing'
     button.click()
@@ -246,9 +288,33 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return { start: inputs[0].value, end: inputs[1].value }
   })()`), 30_000)
   assert(originalReviewRange !== null, `${label}：周期复盘有可带入的日期范围`)
+  if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' && originalReviewRange !== null) {
+    await clickButton('浏览匹配结果')
+    const saveReady = await poll(() => evaluate(`Boolean([...document.querySelectorAll('[aria-label="周期复盘"] button')]
+      .find((button) => button.textContent.trim() === '留存本次复盘' && !button.disabled))`), 15_000)
+    assert(saveReady === true, `${label}：区间榜实际命中可留存`)
+    if (saveReady) {
+      await clickButton('留存本次复盘')
+      const openedSaved = await poll(() => evaluate(`(() => {
+        const button = [...document.querySelectorAll('[aria-label="已留存的周期复盘"] button')]
+          .find((item) => item.textContent.trim() === '读回留存结果' && !item.disabled)
+        button?.click()
+        return Boolean(button)
+      })()`), 10_000)
+      const saved = openedSaved && await poll(() => evaluate(`(() => {
+        const section = document.querySelector('[aria-label="已留存的周期复盘"]')
+        const hit = section?.querySelector('details summary')
+        if (!hit || !hit.textContent.includes('次命中')) return false
+        hit.parentElement.open = true
+        return section.innerText.includes('测量值') && section.innerText.includes('阈值')
+      })()`), 10_000)
+      assert(saved === true, `${label}：重新打开已留存复盘可读回当时的测量值和阈值`)
+    }
+  }
   const reviewRange = await evaluate(`(() => {
     performance.setResourceTimingBufferSize(10000)
     const inputs = [...document.querySelectorAll('[aria-label="周期复盘"] input[type="date"]')]
+    if (inputs.length < 2) return null
     let start = new Date(inputs[1].valueAsNumber - 9 * 86400000).toISOString().slice(0, 10)
     if (start === inputs[0].value) start = new Date(inputs[1].valueAsNumber - 8 * 86400000).toISOString().slice(0, 10)
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
@@ -266,7 +332,7 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return 'clicked'
   })()`)
   assert(prefilled === 'clicked', `${label}：复盘页可查看同期业务统计`)
-  const statsRange = await poll(() => evaluate(`(() => {
+  const statsRange = reviewRange === null ? null : await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
     const inputs = [...(panel?.querySelectorAll('input[type="date"]') ?? [])]
     if (inputs.length < 2 || inputs[0].value === '' || inputs[1].value === '') return null
@@ -285,6 +351,72 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
       && statsRange.start === reviewRange.start && statsRange.end === reviewRange.end,
     `${label}：业务统计带入复盘同一日期范围（${JSON.stringify(reviewRange)} → ${JSON.stringify(statsRange)}）`,
   )
+}
+
+async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, session, sessionId }) {
+  const openBoard = (surface) => evaluate(`(() => {
+    const workbench = document.querySelector('.dailyscreen-workbench[data-dailyscreen-surface="${surface}"]')
+    const tab = [...(workbench?.querySelectorAll('.ds-nav button') ?? [])]
+      .find((button) => /统计监控|Stats & Monitoring/.test(button.getAttribute('aria-label') ?? button.innerText))
+    tab?.click()
+    const board = workbench?.querySelector('[aria-label="监控视图切换"] button')
+    if (board?.offsetParent) board.click()
+    return Boolean(tab)
+  })()`)
+  const capture = async (surface) => {
+    const directory = process.env.DAILYSCREEN_MONITORING_EVIDENCE_DIR
+    if (!directory) return
+    const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+    writeFileSync(path.join(directory, `${label}-监控-${surface}.png`), Buffer.from(screenshot.result.data, 'base64'))
+    const colorScheme = await evaluate(`(() => {
+      const root = document.documentElement
+      const previous = root.style.colorScheme
+      root.style.colorScheme = 'dark'
+      return previous
+    })()`)
+    try {
+      const dark = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+      writeFileSync(path.join(directory, `${label}-监控-${surface}-暗色.png`), Buffer.from(dark.result.data, 'base64'))
+    } finally {
+      await evaluate(`document.documentElement.style.colorScheme = ${JSON.stringify(colorScheme)}`)
+    }
+  }
+  const measure = (surface) => evaluate(`(() => {
+    const workspace = document.querySelector('.dailyscreen-workbench[data-dailyscreen-surface="${surface}"]')
+    const board = workspace?.querySelector('[aria-label="提示列表"]')
+    const page = board?.closest('.ds-page')
+    if (!page?.offsetParent || !board.offsetParent) return null
+    const topbar = workspace.querySelector('.ds-topbar').getBoundingClientRect()
+    const status = workspace.querySelector('[aria-label="监控状态"]')
+    const accent = getComputedStyle(status.querySelector('button')).backgroundColor
+    const primary = [...status.querySelectorAll('button:enabled')].filter((button) => button.offsetParent
+      && getComputedStyle(button).backgroundColor === accent).length
+    return { width: Math.round(workspace.getBoundingClientRect().width), overflow: page.scrollWidth - page.clientWidth,
+      topbar: Math.round(topbar.height), firstContent: Math.round(status.getBoundingClientRect().top - topbar.top), primary }
+  })()`)
+  await setViewport(1440, 900)
+  await openBoard('main')
+  const main = await poll(() => measure('main'), 8_000)
+  assert(main !== null && main.overflow <= 1 && main.primary === 1, `${label}：主区监控榜单宽度量测（${JSON.stringify(main)}）`)
+  if (main) await capture('主区')
+  const newConversation = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('button[aria-label]')]
+      .find((item) => ['新建会话', '新会话'].includes(item.getAttribute('aria-label')) && item.offsetParent)
+    button?.click()
+    return Boolean(button)
+  })()`)
+  if (newConversation && await poll(() => evaluate("Boolean(document.querySelector('[data-conversation-session]'))"), 10_000)) {
+    await evaluate(`document.querySelector('button[aria-label="打开右侧边栏"]')?.click()`)
+    const guide = '[data-sidebar-right-guide-entry="dailyscreen"]'
+    const shown = await poll(() => evaluate(`Boolean(document.querySelector('${guide}')?.offsetParent)`), 8_000)
+    if (shown) await evaluate(`document.querySelector('${guide}').click()`)
+  }
+  await setViewport(846, 900)
+  await openBoard('session')
+  const rail = await poll(() => measure('session'), 8_000)
+  assert(rail?.width >= 370 && rail.width <= 390 && rail.overflow <= 1 && rail.primary === 1,
+    `${label}：真实会话右栏监控榜单宽度量测（${JSON.stringify(rail)}）`)
+  if (rail) await capture('真实右栏')
 }
 
 async function verifyObservationAverages({ origin, cookie, assert, evaluate, clickButton, label, session, sessionId }) {
@@ -714,7 +846,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const candidateId = observation?.pick?.securityId
       if (candidateId === undefined) throw new Error('缺少统计验收所需的观察候选')
       await prepareStatsObservation(origin, cookie, candidateId)
+      await setViewport(1440, 900)
       await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
+      await verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, session, sessionId })
       assert(session.exceptions.length === 0, `${label}：统计页没有未捕获异常`)
       return
     }

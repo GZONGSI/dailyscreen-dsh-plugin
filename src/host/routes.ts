@@ -576,6 +576,7 @@ async function dispatch(
       date,
       subjectKind,
       subjectId: requiredQuery(url, 'subjectId'),
+      ...(url.searchParams.has('evaluationId') ? { evaluationIds: url.searchParams.getAll('evaluationId') } : {}),
     }))
     return
   }

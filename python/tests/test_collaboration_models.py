@@ -140,6 +140,13 @@ class ScopeTest(unittest.TestCase):
         with self.assertRaises(models.DomainError):
             models.normalize_reference(mismatched, scope)
 
+    def test_statistics_reference_keeps_range_and_member_date(self) -> None:
+        filters = {"statistics": {"start": "2026-12-01", "end": "2026-12-08", "stateAt": "2026-12-07"}}
+        self.assertEqual(models.normalize_filters(filters), filters)
+        self.assertEqual(models.filters_text(filters), "业务统计 2026-12-01 至 2026-12-08；期末时点 2026-12-07")
+        with self.assertRaises(models.DomainError):
+            models.normalize_filters({"statistics": {"start": "2026-12-08", "end": "2026-12-01"}})
+
     def test_delivery_label_and_scope_kind_are_bounded(self) -> None:
         with self.assertRaises(models.DomainError):
             models.normalize_delivery_label("x" * (models.MAX_DELIVERY_LABEL + 1))
