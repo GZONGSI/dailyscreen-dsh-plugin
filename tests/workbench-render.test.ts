@@ -42,7 +42,8 @@ interface BuiltModule {
   Workbench: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
-  HitRow: (props: Record<string, unknown>) => unknown
+  BriefView: (props: Record<string, unknown>) => unknown
+  viewedLabel: (hit: { isNew: boolean; viewedAt: string | null }) => string | null
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
   ImportWorkspace: (props: Record<string, unknown>) => unknown
@@ -157,7 +158,8 @@ async function buildWorkbenchModule(
   react: unknown = reactStub,
   entries: string[] = [
     "export { Workbench } from './src/client/workbench.tsx'",
-    "export { MonitoringWorkspace, HitRow } from './src/client/monitoring-workspace.tsx'",
+    "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
+    "export { BriefView } from './src/client/monitoring-views.tsx'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
@@ -207,7 +209,8 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     ...reactStub,
     useLayoutEffect: (effect: () => void) => effect(),
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
-  const css = readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8')
+  const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
   const head = [style]
   const originalDocument = globalThis.document
@@ -284,7 +287,7 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   })
 })
 
-test('监控页本身能渲染：有预填身份时仍返回复盘区域元素', async () => {
+test('监控页本身能渲染：有预填身份时仍返回榜单与四视图入口', async () => {
   const workspace = await buildWorkbenchModule()
   const tree = workspace.MonitoringWorkspace({
     active: true,
@@ -296,14 +299,23 @@ test('监控页本身能渲染：有预填身份时仍返回复盘区域元素',
   })
   const elements = collectElements(tree)
   assert.ok(elements.length > 0, '监控页应返回元素树')
-  assert.ok(elements.some((element) => element.type === 'button' && element.children.includes('规则榜单')))
+  assert.ok(elements.some((element) => element.type === 'button' && element.children.includes('规则榜单')),
+    '一级导航有规则榜单')
   assert.ok(
     elements.some((element) => element.props?.['aria-label'] === '监控工作区'),
     '监控页应包含工作区根节点',
   )
+  const viewLabels = collectElements(tree)
+    .filter((element) => element.type === 'button')
+    .map((element) => elementText(element.children).trim())
+  for (const label of ['榜单', '矩阵', '简报', '统计']) {
+    assert.ok(viewLabels.includes(label), `规则榜单有四种子视图：${label}`)
+  }
   assert.ok(
-    elements.some((element) => element.type === 'button' && element.children.includes('周期复盘')),
-    '监控页应包含周期复盘入口',
+    elements.some((element) => element.type === 'button'
+      && elementText(element.children).trim() === '自定义'
+      && element.props?.title === '自定义日期范围'),
+    '监控页应包含自定义日期入口',
   )
 })
 
@@ -547,47 +559,15 @@ test('监控页显示排队轮次（status.queued 为数字）', async () => {
   }
 })
 
-test('提示行：isNew 为未读，newRuleKeys 为新增原因/方向（复盘读回不显示未读）', async () => {
+test('提示状态：isNew 是未读或浏览后新增，已浏览不重复提示', async () => {
   const workspace = await buildWorkbenchModule()
-  const hit = {
-    targetDate: '2026-09-30',
-    subjectKind: 'security',
-    subjectId: '600000.SH',
-    securityId: '600000.SH',
-    groupId: null,
-    code: '600000',
-    exchange: 'SH',
-    name: '贵州茅台',
-    direction: 'up',
-    ruleKeys: ['R1'],
-    newRuleKeys: ['R1'],
-    viewedAt: null,
-    isNew: true,
-    evidence: [{
-      resultId: 'monresult-1',
-      ruleKey: 'R1',
-      ruleVersion: 1,
-      evaluationId: 'moneval-1',
-      direction: 'up',
-      measurements: {},
-      thresholds: {},
-      coverage: {},
-      reasons: ['放量上涨'],
-      dataStatus: 'evaluated',
-    }],
-  }
 
-  const tree = workspace.HitRow({ hit, showStatus: true })
-  const text = elementText(tree)
-  assert.match(text, /未读/, 'isNew 的徽标含义仍是未读')
-  assert.match(text, /新增原因\/方向/, 'newRuleKeys 非空时显示新增原因/方向')
-  assert.match(text, /R1 · 入选后走得稳/, '规则标签照常显示')
-
-  // 留存的复盘结果用 showStatus=false：不把历史结果读成今天的未读。
-  const reviewTree = workspace.HitRow({ hit, showStatus: false })
-  const reviewText = elementText(reviewTree)
-  assert.equal(reviewText.includes('未读'), false)
-  assert.match(reviewText, /新增原因\/方向/, '复盘读回仍保留当时的新增原因标记')
+  assert.equal(workspace.viewedLabel({ isNew: true, viewedAt: null }), '未读', '从未浏览的命中显示未读')
+  assert.equal(workspace.viewedLabel({ isNew: true, viewedAt: '2026-09-30T10:00:00.000Z' }), '新增',
+    '浏览后依据变化的命中显示新增')
+  assert.equal(workspace.viewedLabel({ isNew: false, viewedAt: '2026-09-30T10:00:00.000Z' }), null,
+    '已浏览且依据未变化时不再标未读')
+  assert.equal(workspace.viewedLabel({ isNew: false, viewedAt: null }), null, '没有新命中时也不伪造未读')
 })
 
 /** 业务统计的固定响应：两条自然日分桶，三类数字与期末状态都可核对。 */
@@ -1139,7 +1119,7 @@ test('业务统计：未知的期末成员与缺口事件不打开看似完整�
   }
 })
 
-test('监控页把业务统计与周期复盘接在同一页，统计可返回复盘', async () => {
+test('监控页把业务统计接在同一页，统计可返回简报', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
@@ -1149,17 +1129,19 @@ test('监控页把业务统计与周期复盘接在同一页，统计可返回�
     const elements = collectElements(tree)
     const stats = elements.find((element) => element.type === workspace.BusinessStats)
     assert.ok(stats !== undefined, '监控页挂载业务统计组件')
-    assert.equal(stats.props?.active, false, '默认在提示页签时不读取统计')
-    assert.equal(typeof stats.props?.onBackToReview, 'function', '业务统计可以返回周期复盘')
-    assert.ok(
-      elements.some((element) => element.type === 'button'
-        && elementText(element.children).trim() === '业务统计'),
-      '监控页有业务统计页签',
-    )
-    ;(stats.props?.onBackToReview as () => void)()
-    const next = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
-    const text = collectElements(next).map((element) => elementText(element.children)).join('\n')
-    assert.match(text, /周期复盘/, '返回后停在周期复盘区域')
+    assert.equal(stats.props?.active, false, '默认在规则榜单时不读取统计')
+    assert.equal(typeof stats.props?.onBackToReview, 'function', '业务统计可以返回简报')
+    const businessTab = elements.find((element) => element.type === 'button'
+      && elementText(element.children).trim() === '业务统计')
+    assert.ok(businessTab !== undefined, '监控页有业务统计页签')
+    ;(businessTab.props?.onClick as () => void)()
+    const active = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
+    const activeStats = collectElements(active).find((element) => element.type === workspace.BusinessStats)
+    assert.equal(activeStats?.props?.active, true, '切到业务统计页后才读取统计')
+    ;(activeStats?.props?.onBackToReview as () => void)()
+    const text = collectElements(runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false }))
+      .map((element) => elementText(element.children)).join('\n')
+    assert.match(text, /简报/, '返回后停在简报视图')
   } finally {
     fetchStub.restore()
   }
@@ -1172,9 +1154,11 @@ test('周榜按规则读取完整分页，分开计命中次数与去重主体',
   const queried: Array<{ date: string; offset: number }> = []
   const fetchStub = stubFetch((rawUrl) => {
     const url = new URL(rawUrl, 'http://localhost')
-    if (url.pathname.endsWith('/monitoring/status')) return {
-      latestEvaluatedDate: dates[2], latestTargetDate: dates[2], evaluatedDates: dates,
-      pendingDates: [], rules: [], lastRun: null,
+    if (url.pathname.endsWith('/monitoring/status')) {
+      return {
+        latestEvaluatedDate: dates[2]!, latestTargetDate: dates[2]!, evaluatedDates: dates,
+        pendingDates: [], rules: [], lastRun: null, running: null, queued: 0,
+      }
     }
     if (url.pathname.endsWith('/monitoring/rules')) return { rules: [] }
     if (url.pathname.endsWith('/monitoring/dates')) {
@@ -1189,34 +1173,46 @@ test('周榜按规则读取完整分页，分开计命中次数与去重主体',
       const hit = (subjectKind: string) => ({
         targetDate: date, subjectKind, subjectId: 'shared-id', direction: 'up',
         name: subjectKind === 'group' ? '观察组' : '测试证券', ruleKeys: ['R2'], newRuleKeys: [],
-        evidence: [{ resultId: `${date}-${subjectKind}`, evaluationId: date, ruleKey: 'R2', ruleVersion: 1,
-          direction: 'up', measurements: {}, thresholds: {}, reasons: [], dataStatus: 'evaluated' }],
+        viewedAt: null, isNew: false,
+        evidence: [{
+          resultId: `${date}-${subjectKind}`, evaluationId: date, ruleKey: 'R2', ruleVersion: 1,
+          direction: 'up', measurements: { close: 12.5 }, thresholds: { window: 20 }, reasons: [], dataStatus: 'evaluated',
+        }],
       })
       if (limit === 100) {
         assert.equal(url.searchParams.get('ruleKey'), 'R2')
         queried.push({ date, offset })
       }
-      return { date, hits: [hit(offset === 0 ? 'security' : 'group')], total: 2, offset, limit,
-        emptyReason: null, totals: { subjects: 2, rules: [] } }
+      return {
+        date, hits: [hit(offset === 0 ? 'security' : 'group')], total: 2, offset, limit,
+        emptyReason: null, totals: { subjects: 2, rules: [] },
+      }
     }
     return { groups: [], items: [], total: 0 }
   })
   try {
     const props = { active: true, factsToken: 0 }
     const render = () => runtime.render(workspace.MonitoringWorkspace, props)
-    const click = (tree: unknown, label: string) => {
-      const element = collectElements(tree).find((entry) => entry.type === 'button' && elementText(entry.children).trim() === label)
-      assert.ok(element, label)
+    const click = (tree: unknown, label: string): void => {
+      const element = collectElements(tree).find((entry) => entry.type === 'button'
+        && elementText(entry.children).includes(label))
+      assert.ok(element !== undefined, label)
       ;(element.props?.onClick as () => void)()
     }
     render()
     await new Promise((resolve) => setImmediate(resolve))
-    click(render(), '创近期新高或新低')
+    click(render(), '近期新高低')
     click(render(), '周')
-    click(render(), '浏览匹配结果')
-    await new Promise((resolve) => setTimeout(resolve, 25))
-    assert.deepEqual(queried, dates.flatMap((date) => [{ date, offset: 0 }, { date, offset: 1 }]))
-    assert.match(elementText(render()), /6 次命中 · 2 个去重主体/)
+    render()
+    runtime.runPendingEffects()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(queried, [...dates].reverse().flatMap((date) => [{ date, offset: 0 }, { date, offset: 1 }]))
+    click(render(), '简报')
+    const brief = collectElements(render()).find((entry) => entry.type === workspace.BriefView)
+    assert.ok(brief !== undefined, '简报视图应挂载')
+    const text = elementText(workspace.BriefView(brief.props ?? {}))
+    assert.match(text, /6 次规则命中/, '区间简报按完整范围计规则命中次数')
+    assert.match(text, /涉及 2 个主体/, '同一身份字符串的证券与观察组分别计主体')
   } finally {
     fetchStub.restore()
   }

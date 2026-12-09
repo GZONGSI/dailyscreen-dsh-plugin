@@ -61,6 +61,7 @@ const MONITORING_SIGNAL_PATH = `${API_PREFIX}/monitoring/signal`
 const MONITORING_DATES_PATH = `${API_PREFIX}/monitoring/dates`
 const MONITORING_HITS_PATH = `${API_PREFIX}/monitoring/hits`
 const MONITORING_HIT_PATH = `${API_PREFIX}/monitoring/hit`
+const MONITORING_GRID_PATH = `${API_PREFIX}/monitoring/grid`
 const MONITORING_RULES_PATH = `${API_PREFIX}/monitoring/rules`
 const MONITORING_REVIEWS_PATH = `${API_PREFIX}/monitoring/reviews`
 const MONITORING_REVIEW_PATH = `${API_PREFIX}/monitoring/review`
@@ -578,6 +579,17 @@ async function dispatch(
       subjectId: requiredQuery(url, 'subjectId'),
       ...(url.searchParams.has('evaluationId') ? { evaluationIds: url.searchParams.getAll('evaluationId') } : {}),
     }))
+    return
+  }
+
+  if (path === MONITORING_GRID_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const input: Record<string, string> = {}
+    const date = queryDate(url, 'date')
+    if (date !== undefined) input.date = date
+    const ruleKey = optionalQuery(url, 'ruleKey')
+    if (ruleKey !== undefined) input.ruleKey = ruleKey
+    writeJson(res, 200, await runtime.read('monitoring.grid', input))
     return
   }
 

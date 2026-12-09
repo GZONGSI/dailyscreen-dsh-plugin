@@ -68,6 +68,7 @@ import {
   type MonitorDatesView,
   type MonitorHitDetail,
   type MonitorHitsView,
+  type MonitorGridView,
   type MonitorHitViewResult,
   type MonitorReviewSaveInput,
   type MonitorReviewSaveResult,
@@ -544,6 +545,21 @@ export async function fetchMonitoringHits(
   return readJson<MonitorHitsView>(
     await request(`/monitoring/hits${suffix}`),
     '/monitoring/hits',
+  )
+}
+
+/** 某评估日的逐主体逐规则评估事实；矩阵与逐项核对使用。 */
+export async function fetchMonitoringGrid(input: {
+  date?: string
+  ruleKey?: string
+} = {}): Promise<MonitorGridView> {
+  const query = new URLSearchParams()
+  if (input.date !== undefined) query.set('date', input.date)
+  if (input.ruleKey !== undefined) query.set('ruleKey', input.ruleKey)
+  const suffix = query.toString() === '' ? '' : `?${query.toString()}`
+  return readJson<MonitorGridView>(
+    await request(`/monitoring/grid${suffix}`),
+    '/monitoring/grid',
   )
 }
 

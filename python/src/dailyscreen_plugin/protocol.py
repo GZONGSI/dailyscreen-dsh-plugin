@@ -79,6 +79,7 @@ READ_KINDS = (
     "monitoring.status",
     "monitoring.hits",
     "monitoring.hit",
+    "monitoring.grid",
     "monitoring.rules",
     "monitoring.reviews",
     "monitoring.review",

@@ -172,7 +172,6 @@ function MetricCard(props: {
   value: number | null
   hint?: string
   onClick?: () => void
-  active?: boolean
 }): React.ReactElement {
   const content = (
     <>
@@ -185,23 +184,9 @@ function MetricCard(props: {
       )}
     </>
   )
-  const style: React.CSSProperties = {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 2,
-    minWidth: 132,
-    padding: '8px 10px',
-    borderRadius: 10,
-    border: `1px solid ${props.active === true ? color.accent : color.border}`,
-    background: props.onClick === undefined ? 'transparent' : color.surface,
-    color: 'inherit',
-    textAlign: 'left',
-    cursor: props.onClick === undefined ? 'default' : 'pointer',
-    font: 'inherit',
-  }
-  if (props.onClick === undefined) return <div style={style}>{content}</div>
+  if (props.onClick === undefined) return <div>{content}</div>
   return (
-    <button type="button" style={style} onClick={props.onClick} title="点开构成明细">
+    <button type="button" onClick={props.onClick} title="点开构成明细">
       {content}
     </button>
   )
@@ -230,6 +215,10 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const [error, setError] = React.useState<string | null>(null)
   const [statePeriodKey, setStatePeriodKey] = React.useState('')
   const [detail, setDetail] = React.useState<DetailState | null>(null)
+  const detailOrigin = React.useRef<HTMLElement | null>(null)
+  const focusDetail = React.useCallback((element: HTMLButtonElement | null) => {
+    element?.focus()
+  }, [])
   const detailFilters = detail === null ? null : { statistics: {
     ...detail.range,
     ...('stateAt' in detail.request && detail.request.stateAt !== undefined ? { stateAt: detail.request.stateAt } : {}),
@@ -323,6 +312,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     if (startDate === '' || endDate === '') return
     const range = request.range ?? { start: startDate, end: endDate }
     const token = ++detailSeq.current
+    if (offset === 0 && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      && document.activeElement.closest('.ds-stats-summary') !== null) detailOrigin.current = document.activeElement
     setDetail((current) => ({
       title,
       request,
@@ -907,13 +898,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
   return (
     <div className="ds-business-stats" role="region" aria-label="业务统计" style={{ display: props.active ? 'block' : 'none' }}>
-      <div style={stack}>
-        <section style={card} aria-label="统计范围">
-          <div style={cardHeader}>
-            <span style={cardTitle}>业务统计</span>
-            <span style={note}>导入按已保存的导入日；归类与观察组按操作发生日（含周末）。</span>
-            <span style={{ flex: 1 }} />
-            {props.onBackToReview === undefined ? null : (
+      <div className="ds-monitor-flow">
+        <section className="ds-monitoring-status" aria-label="统计范围">
+          <div className="ds-monitor-summary">
+            <h2>业务统计</h2>
+            <div className="ds-monitor-toolbar">
+            {props.onBackToReview === undefined || !props.prefill ? null : (
               <button type="button" style={button(false)} onClick={props.onBackToReview}>
                 返回周期复盘
               </button>
@@ -921,29 +911,32 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             <button type="button" style={button(false)} disabled={loading} onClick={() => void load()}>
               {loading ? '正在读取…' : '重新读取统计'}
             </button>
+            </div>
           </div>
-          <div style={{ ...row, alignItems: 'flex-end' }}>
-            <label style={{ ...stack, gap: 2, fontSize: 12 }}>
-              <span style={note}>起始日</span>
+          <div className="ds-monitor-toolbar">
+            <div className="ds-review-dates">
+            <label className="ds-monitor-field">
+              <span>起始日</span>
               <input type="date" value={startDate} max={endDate === '' ? undefined : endDate}
                 onChange={(event) => { setStartDate(event.target.value); closeDetail() }} />
             </label>
-            <label style={{ ...stack, gap: 2, fontSize: 12 }}>
-              <span style={note}>结束日</span>
+            <label className="ds-monitor-field">
+              <span>结束日</span>
               <input type="date" value={endDate} min={startDate === '' ? undefined : startDate}
                 onChange={(event) => { setEndDate(event.target.value); closeDetail() }} />
             </label>
-            <div style={{ ...row, gap: 4 }} role="group" aria-label="统计粒度">
+            </div>
+            <div className="ds-monitor-periods" role="group" aria-label="统计粒度">
               {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
                 <button key={value} type="button"
-                  style={granularity === value ? { ...button(false), borderColor: color.accent, color: color.accent } : button(false)}
+                  className="ds-monitor-tab"
                   aria-pressed={granularity === value}
                   onClick={() => { setGranularity(value); closeDetail() }}>
                   {GRANULARITY_LABELS[value]}
                 </button>
               ))}
             </div>
-            <label style={{ ...stack, gap: 2, fontSize: 12 }}>
+            {domain === 'observation' ? <label className="ds-monitor-field">
               <span style={note}>观察组</span>
               <select value={groupId} onChange={(event) => { setGroupId(event.target.value); closeDetail() }}>
                 <option value="">全部观察组（按证券去重）</option>
@@ -953,14 +946,13 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   </option>
                 ))}
               </select>
-            </label>
-            <span style={{ flex: 1 }} />
-            <span style={note}>
-              {startDate === '' || endDate === '' ? '选择范围后读取' : `${startDate} 至 ${endDate}`}
-            </span>
+            </label> : null}
           </div>
           {view === null ? null : (
-            <div style={{ ...stack, gap: 2 }}>
+            <details className="ds-monitor-disclosure">
+              <summary>统计口径与覆盖{!view[domain].coverage.complete ? ' · 当前分类历史有缺口' : ''}{partialPeriods.length > 0 ? ` · ${partialPeriods.length} 个部分周期` : ''}</summary>
+              <div style={{ ...stack, gap: 3 }}>
+              <span style={note}>导入按导入日，归类与观察组按操作日（含周末）。</span>
               <span style={note}>
                 分桶：{view.periods.length} 个；周/月被范围截断时显示实际起止日。
                 {partialPeriods.length === 0
@@ -974,27 +966,28 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {coverageLine('归类', view.classification.coverage)}
               {coverageLine('观察组', view.observation.coverage)}
               {view.observation.groupsTruncated ? <span style={{ ...note, color: color.warn }}>观察组较多，只列出前若干组。</span> : null}
-            </div>
+              </div>
+            </details>
           )}
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
           {notice === null ? null : <span role="status" style={note}>{notice}</span>}
         </section>
 
-        <nav style={row} aria-label="业务统计分类切换">
+        <nav className="ds-monitor-toolbar" aria-label="业务统计分类切换">
           {([
             ['import', '导入'],
             ['classification', '归类'],
             ['observation', '观察组'],
           ] as Array<[Domain, string]>).map(([value, label]) => (
             <button key={value} type="button"
-              style={domain === value ? { ...button(false), borderColor: color.accent, color: color.accent } : button(false)}
+              className="ds-monitor-tab"
               aria-pressed={domain === value}
-              onClick={() => { setDomain(value); setNotice(null) }}>
+              onClick={() => { setDomain(value); setNotice(null); closeDetail() }}>
               {label}
             </button>
           ))}
           {view === null || domain === 'import' ? null : (
-            <label style={{ ...row, fontSize: 12 }}>
+            <label className="ds-monitor-field">
               <span style={note}>期末时点</span>
               <select value={statePeriodKey} onChange={(event) => setStatePeriodKey(event.target.value)}>
                 {periods.map((period) => (
@@ -1011,30 +1004,32 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           </section>
         ) : (
           <>
+            <div className="ds-monitor-flow ds-stats-summary" hidden={showDetail}>
             {domain === 'import' ? (
               <section style={stack} aria-label="导入统计">
                 <section style={card}>
-                  <div style={cardHeader}>
-                    <span style={cardTitle}>导入</span>
-                    <span style={note}>点数字查看构成明细；同一证券同日多个来源、批次内重复行都可对回记录。</span>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <div className="ds-monitor-kpis">
                     <MetricCard label="发布批次" value={importTotals?.batches ?? null} onClick={() => openImport('batches')} />
                     <MetricCard label="去重证券" value={importTotals?.securities ?? null} onClick={() => openImport('securities')} hint="区间内按证券身份去重" />
                     <MetricCard label="按日入选" value={importTotals?.selections ?? null} onClick={() => openImport('selections')} />
+                  </div>
+                  <details className="ds-monitor-disclosure">
+                    <summary>入选构成与来源</summary>
+                    <div className="ds-monitor-kpis">
                     <MetricCard label="首次入选" value={importTotals?.firstSelections ?? null} onClick={() => openImport('first-selections')} />
                     <MetricCard label="跨日再次入选" value={importTotals?.repeatSelections ?? null} onClick={() => openImport('repeat-selections')} />
                     <MetricCard label="区间内多次入选" value={importTotals?.multiSelections ?? null} onClick={() => openImport('multi-selections')} />
                     <MetricCard label="来源行" value={importTotals?.sources ?? null} onClick={() => openImport('sources')} />
                     <MetricCard label="批次内重复行" value={importTotals?.duplicateRows ?? null} onClick={() => openImport('duplicates')} />
                     <MetricCard label="同日多来源证券" value={importTotals?.sameDayMultiSource ?? null} onClick={() => openImport('multi-source')} hint="同一证券同日来自多个批次" />
-                  </div>
+                    </div>
+                  </details>
                 </section>
                 <div className="ds-stats-charts">
                   <section style={card}>
                     <div style={cardHeader}>
                       <span style={cardTitle}>每期去重证券</span>
-                      <span style={note}>折线：各期按证券身份去重后的入选数</span>
+                      <span style={note}>点数据看当期证券</span>
                     </div>
                     <LineChart points={importLine} ariaLabel="导入各期去重证券折线图" formatValue={(value) => `${value} 只`} palette={palette}
                       onSelectIndex={(index) => {
@@ -1043,11 +1038,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openImport('securities', period)
                       }} />
                   </section>
-                  <section style={card}>
-                    <div style={cardHeader}>
-                      <span style={cardTitle}>各期活动量</span>
-                      <span style={note}>柱状：批次、按日入选与首次/跨日再次入选；点柱子看对应指标与周期</span>
-                    </div>
+                  <details className="ds-hit-table ds-monitor-disclosure">
+                    <summary>各期活动量</summary>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
                       series={importBarSeries}
@@ -1061,7 +1053,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openImport(metric, period)
                       }}
                     />
-                  </section>
+                  </details>
                 </div>
               </section>
             ) : null}
@@ -1069,21 +1061,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             {domain === 'classification' ? (
               <section style={stack} aria-label="归类统计">
                 <section style={card}>
-                  <div style={cardHeader}>
-                    <span style={cardTitle}>归类</span>
-                    <span style={note}>期间成功动作与期末状态分开统计；期末状态按该桶实际截止日回放。</span>
-                    <span style={{ flex: 1 }} />
-                    <button type="button" style={button(false)} onClick={() => openActions()}>
-                      查看期间动作
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <div className="ds-monitor-kpis">
                     <MetricCard label="成功动作" value={view.classification.totals.actions} onClick={() => openActions()} />
                     <MetricCard label="涉及证券" value={view.classification.totals.securities} onClick={() => openClassificationList('securities')} />
                     <MetricCard label="首次入队" value={view.classification.totals.enqueued} onClick={() => openClassificationList('enqueued')} hint="候选第一次进入待归类" />
                     <MetricCard label="重新入队" value={view.classification.totals.byAction.reopened} onClick={() => openActions('reopened')} />
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <details className="ds-monitor-disclosure">
+                    <summary>按归类动作查看</summary>
+                    <div className="ds-monitor-toolbar">
                     {STATS_CLASSIFICATION_ACTION_KEYS.filter((key) => key !== 'reopened').map((key) => (
                       <button key={key} type="button" style={button(false)} onClick={() => openActions(key)}>
                         {STATS_ACTION_LABELS[key]}（{key === 'other'
@@ -1091,7 +1077,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                           : view.classification.totals.byAction[key]}）
                       </button>
                     ))}
-                  </div>
+                    </div>
+                  </details>
                 </section>
                 <section style={card}>
                   <div style={cardHeader}>
@@ -1106,7 +1093,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       })()}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <div className="ds-monitor-kpis">
                     {STATS_STATE_KEYS.map((key) => {
                       const entry = view.classification.series.find((item) => item.periodKey === statePeriodKey)
                       const value = entry?.states?.[key] ?? null
@@ -1153,11 +1140,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openBacklog(period)
                       }} />
                   </section>
-                  <section style={card}>
-                    <div style={cardHeader}>
-                      <span style={cardTitle}>各期动作量</span>
-                      <span style={note}>柱状：按发生日统计的成功动作；点柱子看对应动作与周期</span>
-                    </div>
+                  <details className="ds-hit-table ds-monitor-disclosure">
+                    <summary>各期动作量</summary>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
                       series={classificationBarSeries}
@@ -1171,12 +1155,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openActions(CLASSIFICATION_BAR_ACTIONS[seriesIndex ?? 0], period)
                       }}
                     />
-                  </section>
-                  <section style={card}>
-                    <div style={cardHeader}>
-                      <span style={cardTitle}>状态占比</span>
-                      <span style={note}>{activePeriod === null ? '选择时点' : periodRange(activePeriod)}</span>
-                    </div>
+                  </details>
+                  <details className="ds-hit-table ds-monitor-disclosure">
+                    <summary>期末状态占比</summary>
                     <PieChart
                       slices={classificationPieSlices}
                       ariaLabel="归类期末状态占比饼图"
@@ -1188,64 +1169,45 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         }
                       }}
                     />
-                  </section>
+                  </details>
                 </div>
               </section>
             ) : null}
 
-            {domain === 'observation' ? <div style={row} aria-label="观察组统计视图">
-              <button type="button" aria-pressed={observationView === 'operations'} style={button(false)}
+            {domain === 'observation' ? <div className="ds-monitor-periods" role="group" aria-label="观察组统计视图">
+              <button type="button" aria-pressed={observationView === 'operations'} className="ds-monitor-tab"
                 onClick={() => { setObservationView('operations'); closeDetail() }}>操作概览</button>
-              <button type="button" aria-pressed={observationView === 'market'} style={button(false)}
+              <button type="button" aria-pressed={observationView === 'market'} className="ds-monitor-tab"
                 onClick={() => { setObservationView('market'); closeDetail() }}>行情概览</button>
             </div> : null}
             {domain === 'observation' && observationView === 'market' && props.active ? (
-              <>
-                <label style={row}>观察范围 <select value={groupId} onChange={(event) => setGroupId(event.target.value)}>
-                  <option value="">全部观察组</option>
-                  {groupRows.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
-                </select></label>
                 <ObservationMarketOverview key={`${activePeriod?.end ?? endDate}|${groupId}`}
                   at={activePeriod?.end ?? endDate} groupId={groupId} factsToken={props.factsToken ?? 0} />
-              </>
             ) : null}
             {domain === 'observation' && observationView === 'operations' ? (
               <section style={stack} aria-label="观察组统计">
                 <section style={card}>
-                  <div style={cardHeader}>
-                    <span style={cardTitle}>观察组</span>
-                    <span style={note}>
-                      {groupId === ''
-                        ? '全部观察组按证券去重；单组期末数量按关系回放。'
-                        : '当前只看一个观察组；期末数量为该组内的证券数。'}
-                    </span>
-                    <span style={{ flex: 1 }} />
-                    <button type="button" style={button(false)}
-                      disabled={view.observation.totals.movedSecurities === null}
-                      onClick={() => openObservation('moved')}>
-                      跨组移动（{view.observation.totals.movedSecurities ?? '未知'}）
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <div className="ds-monitor-kpis">
+                    <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities}
+                      onClick={view.observation.totals.endSecurities === null ? undefined : () => openObservationMembers()} />
                     <MetricCard label="加入" value={view.observation.totals.joins}
                       onClick={view.observation.totals.joins === null ? undefined : () => openObservation('joins')} />
                     <MetricCard label="移出" value={view.observation.totals.leaves}
                       onClick={view.observation.totals.leaves === null ? undefined : () => openObservation('leaves')} />
-                    <MetricCard label="净变化" value={view.observation.totals.net} />
-                    <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities}
-                      onClick={view.observation.totals.endSecurities === null ? undefined : () => openObservationMembers()}
-                      hint={groupId === '' ? '全体观察组按证券身份去重；点开可追溯到证券' : '当前观察组按证券身份去重；点开可追溯到证券'} />
+                  </div>
+                  <details className="ds-monitor-disclosure">
+                    <summary>净变化与跨组移动</summary>
+                    <div className="ds-monitor-kpis">
+                    <MetricCard label="关系净变化" value={view.observation.totals.net} />
                     <MetricCard label="观察范围净变化" value={view.observation.totals.netSecurities} hint="期末去重数减范围开始前" />
                     <MetricCard label="跨组移动" value={view.observation.totals.movedSecurities}
                       onClick={view.observation.totals.movedSecurities === null ? undefined : () => openObservation('moved')}
                       hint="期末仍在观察范围但所在组集合变化" />
-                  </div>
+                    </div>
+                  </details>
                 </section>
-                <section style={card}>
-                  <div style={cardHeader}>
-                    <span style={cardTitle}>各组期末与动作</span>
-                    <span style={note}>点组名只看该组；点期末成员可追溯该组证券；删除的组保留当时组名与移出记录</span>
-                  </div>
+                <details className="ds-hit-table ds-monitor-disclosure">
+                  <summary>各组期末与动作</summary>
                   {view.observation.totals.groups.length === 0 ? (
                     <span style={note}>还没有观察组关系记录。</span>
                   ) : (
@@ -1258,7 +1220,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                           {view.observation.totals.groups.map((group) => (
                             <tr key={group.groupId}>
                               <td style={td}>
-                                <button type="button" style={button(groupId === group.groupId)}
+                                <button type="button" style={button(false)} aria-pressed={groupId === group.groupId}
                                   onClick={() => { setGroupId(group.groupId === groupId ? '' : group.groupId); closeDetail() }}>
                                   {group.name}
                                 </button>
@@ -1281,7 +1243,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       </table>
                     </div>
                   )}
-                </section>
+                </details>
                 <div className="ds-stats-charts">
                   <section style={card}>
                     <div style={cardHeader}>
@@ -1299,11 +1261,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openObservationMembers(period)
                       }} />
                   </section>
-                  <section style={card}>
-                    <div style={cardHeader}>
-                      <span style={cardTitle}>各期加入与移出</span>
-                      <span style={note}>柱状：关系事件按发生日；点柱子看对应事件与周期</span>
-                    </div>
+                  <details className="ds-hit-table ds-monitor-disclosure">
+                    <summary>各期加入与移出</summary>
                     <BarChart
                       groups={periods.map((period) => ({ key: period.key, label: period.label }))}
                       series={observationBarSeries}
@@ -1321,12 +1280,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         openObservation(seriesIndex === 1 ? 'leaves' : 'joins', period)
                       }}
                     />
-                  </section>
-                  <section style={card}>
-                    <div style={cardHeader}>
-                      <span style={cardTitle}>各组期末占比</span>
-                      <span style={note}>{activePeriod === null ? '选择时点' : periodRange(activePeriod)}</span>
-                    </div>
+                  </details>
+                  <details className="ds-hit-table ds-monitor-disclosure">
+                    <summary>各组期末占比</summary>
                     {pieQueryKey !== null && pieState === null ? <span style={note}>正在读取期末成员…</span>
                       : pieState?.error !== undefined ? <span style={errorText} role="alert">{pieState.error}</span> : <PieChart
                       slices={periodEndGroups}
@@ -1337,11 +1293,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                         if (activePeriod !== null) openObservationMembers(activePeriod, key)
                       }}
                     />}
-                  </section>
+                  </details>
                 </div>
               </section>
             ) : null}
 
+            </div>
             {showDetail ? (
               <section style={card} aria-label="统计明细">
                 <div style={cardHeader}>
@@ -1363,7 +1320,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       </button>
                     </>
                   )}
-                  <button type="button" style={button(false)} onClick={() => { closeDetail(); setNotice(null) }}>
+                  <button type="button" ref={focusDetail} style={button(false)} onClick={() => {
+                    closeDetail()
+                    setNotice(null)
+                    if (detailOrigin.current !== null) requestAnimationFrame(() => detailOrigin.current?.focus())
+                  }}>
                     关闭明细
                   </button>
                 </div>

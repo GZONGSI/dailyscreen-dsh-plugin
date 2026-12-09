@@ -1015,6 +1015,35 @@ class SameDayMergeTest(MonitoringTestBase):
             hits["totals"]["rules"][0]["ruleKey"], "R2"
         )
 
+    def test_grid_keeps_evaluated_misses_and_filters_rule(self) -> None:
+        """hits 只合并命中行；矩阵要能读到同一批评估里的「已评估未命中」。"""
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.refresh_market()
+        self.run_monitor(["R2", "R3"])
+        grid = self.core.read("monitoring.grid", {"date": TARGET})
+        self.assertEqual(grid["date"], TARGET)
+        self.assertEqual([rule["ruleKey"] for rule in grid["rules"]], ["R2", "R3"])
+        cells = {(cell["subjectId"], cell["ruleKey"]): cell for cell in grid["cells"]}
+        self.assertTrue(cells[("600519.SH", "R2")]["matched"])
+        # 002594 当日 R2 未命中（收盘 95 低于窗口内前高 100），hits 里没有它，grid 必须能读到。
+        self.assertIn(("002594.SZ", "R2"), cells)
+        self.assertFalse(cells[("002594.SZ", "R2")]["matched"])
+        self.assertEqual(cells[("002594.SZ", "R2")]["dataStatus"], "evaluated")
+        names = {subject["subjectId"]: subject["name"] for subject in grid["subjects"]}
+        self.assertEqual(names["600519.SH"], "贵州茅台")
+
+        only_r3 = self.core.read("monitoring.grid", {"date": TARGET, "ruleKey": "R3"})
+        self.assertEqual([rule["ruleKey"] for rule in only_r3["rules"]], ["R3"])
+        self.assertEqual({cell["ruleKey"] for cell in only_r3["cells"]}, {"R3"})
+
+    def test_grid_without_publication_is_empty(self) -> None:
+        grid = self.core.read("monitoring.grid", {})
+        self.assertIsNone(grid["date"])
+        self.assertEqual(grid["cells"], [])
+        self.assertEqual(grid["subjects"], [])
+        with self.assertRaises(CoreError):
+            self.core.read("monitoring.grid", {"date": TARGET, "ruleKey": "R4"})
+
     def test_viewed_hit_keeps_its_list_position(self) -> None:
         self.import_codes(["000001", "600000", "600519", "300750", "002594"])
         self.refresh_market()
@@ -1096,6 +1125,28 @@ class GroupRuleTest(MonitoringTestBase):
         hit = self.hits(ruleKey="R6")["hits"][0]
         # 范围仍取首次评估的两名成员，不因后来加入的 002594 重算。
         self.assertEqual(hit["evidence"][0]["measurements"]["groupTotal"], 2)
+
+    def test_grid_reports_group_cells_without_member_details(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750", "002594"])
+        self.dismiss("000001.SZ")
+        self.observe("600519.SH")
+        group = self.default_group()
+        self.add_membership("000001.SZ", group["groupId"])
+        self.refresh_market()
+        self.command(
+            "monitoring.rule.update",
+            {"ruleKey": "R6", "expectedVersion": 1, "params": {"minCoverage": 2}},
+        )
+        self.run_monitor(["R6"])
+        grid = self.core.read("monitoring.grid", {"date": TARGET})
+        self.assertEqual(len(grid["cells"]), 1)
+        cell = grid["cells"][0]
+        self.assertEqual(cell["subjectKind"], "group")
+        self.assertEqual(cell["subjectId"], group["groupId"])
+        # 组内成员清单会把矩阵响应放大；矩阵只保留计数与读数列。
+        self.assertNotIn("members", cell["measurements"])
+        self.assertIn("breadthUpPct", cell["measurements"])
+        self.assertEqual(grid["subjects"][0]["name"], group["name"])
 
     def test_r6_aligns_members_to_same_trading_window(self) -> None:
         """停牌/缺目标日或缺窗口起点的成员计入缺失，而不是按各自最后一根 bar 凑窗口。"""

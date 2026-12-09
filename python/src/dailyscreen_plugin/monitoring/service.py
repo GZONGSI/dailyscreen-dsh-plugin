@@ -75,6 +75,7 @@ COMMAND_HIT_VIEW = "monitoring.hit.view"
 READ_STATUS = "monitoring.status"
 READ_HITS = "monitoring.hits"
 READ_HIT = "monitoring.hit"
+READ_GRID = "monitoring.grid"
 READ_RULES = "monitoring.rules"
 READ_REVIEWS = "monitoring.reviews"
 READ_REVIEW = "monitoring.review"
@@ -569,6 +570,87 @@ class MonitoringService:
             "totals": {"subjects": len(hits), "rules": totals},
             "emptyReason": empty_reason,
             "nextStep": _hits_next_step(target_date, len(hits), empty_reason),
+        }
+
+    def read_grid(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """某个评估日的逐主体逐规则评估事实（矩阵与逐项核对用）。
+
+        `hits` 只合并命中行，答不了「这一格是不是已评估未命中」。这里按已发布评估
+        读出每条规则对每个主体的实际结果；R6 的组内成员清单会整段放大响应，只保留
+        计数与方向广度等读数列。单元格没有结果时由界面按主体类型与规则范围区分
+        「未评估」和「不适用」，Core 不替它猜。
+        """
+        data = payload or {}
+        requested_date = normalize_optional_date(data.get("date"), "date")
+        rule_key = (
+            None
+            if data.get("ruleKey") in (None, "")
+            else normalize_rule_key(data.get("ruleKey"))
+        )
+        with self._storage.transaction(read_only=True) as conn:
+            dates = store.published_dates(conn)
+            target_date = requested_date or (dates[0] if dates else None)
+            if target_date is None:
+                return _empty_grid(None)
+            evaluations = store.published_for_date(conn, target_date)
+            if rule_key is not None:
+                evaluations = [row for row in evaluations if row["ruleKey"] == rule_key]
+            if not evaluations:
+                return _empty_grid(target_date)
+            names = self._security_names(conn)
+            groups = _group_names(conn)
+            subjects: dict[tuple[str, str], dict[str, Any]] = {}
+            cells: list[dict[str, Any]] = []
+            rules: list[dict[str, Any]] = []
+            for evaluation in evaluations:
+                counts = {"evaluated": 0, "matched": 0, "insufficient": 0, "unknown": 0}
+                for result in store.results_for_evaluation(conn, evaluation["evaluationId"]):
+                    if result["dataStatus"] == DATA_EVALUATED:
+                        counts["evaluated"] += 1
+                    elif result["dataStatus"] == DATA_UNKNOWN:
+                        counts["unknown"] += 1
+                    else:
+                        counts["insufficient"] += 1
+                    if result["matched"]:
+                        counts["matched"] += 1
+                    subject_kind = result["subjectKind"]
+                    subject_id = result["subjectId"]
+                    key = (subject_kind, subject_id)
+                    if key not in subjects:
+                        subjects[key] = _grid_subject(
+                            subject_kind, subject_id, names, groups
+                        )
+                    cells.append(
+                        {
+                            "subjectKind": subject_kind,
+                            "subjectId": subject_id,
+                            "ruleKey": evaluation["ruleKey"],
+                            "ruleVersion": evaluation["ruleVersion"],
+                            "matched": result["matched"],
+                            "direction": result["direction"],
+                            "dataStatus": result["dataStatus"],
+                            "measurements": _grid_measurements(result["measurements"]),
+                            "thresholds": result["thresholds"],
+                            "coverage": result["coverage"],
+                            "reasons": result["reasons"],
+                        }
+                    )
+                rules.append(
+                    {
+                        "ruleKey": evaluation["ruleKey"],
+                        "ruleVersion": evaluation["ruleVersion"],
+                        **counts,
+                    }
+                )
+        ordered = sorted(subjects.values(), key=lambda row: (row["subjectKind"], row["subjectId"]))
+        return {
+            "date": target_date,
+            "rules": rules,
+            "subjects": ordered,
+            "cells": cells,
+            "nextStep": (
+                "矩阵只展示已发布的逐项评估；空格表示该主体不在这一规则的评估范围。"
+            ),
         }
 
     def read_hit(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2318,6 +2400,53 @@ def _empty_hits(
         "totals": {"subjects": 0, "rules": []},
         "emptyReason": reason,
         "nextStep": "还没有任何已发布的监控结果；先确认行情已提交，再立即评估。",
+    }
+
+
+def _empty_grid(target_date: str | None) -> dict[str, Any]:
+    return {
+        "date": target_date,
+        "rules": [],
+        "subjects": [],
+        "cells": [],
+        "nextStep": "所选评估日还没有已发布的评估结果；先确认行情已提交，再立即评估。",
+    }
+
+
+def _grid_subject(
+    subject_kind: str,
+    subject_id: str,
+    names: dict[str, str],
+    groups: dict[str, str],
+) -> dict[str, Any]:
+    if subject_kind == SUBJECT_SECURITY:
+        code, _, exchange = subject_id.partition(".")
+        return {
+            "subjectKind": subject_kind,
+            "subjectId": subject_id,
+            "securityId": subject_id,
+            "groupId": None,
+            "code": code,
+            "exchange": exchange,
+            "name": names.get(subject_id, ""),
+        }
+    return {
+        "subjectKind": subject_kind,
+        "subjectId": subject_id,
+        "securityId": None,
+        "groupId": subject_id,
+        "code": None,
+        "exchange": None,
+        "name": groups.get(subject_id, subject_id),
+    }
+
+
+def _grid_measurements(measurements: dict[str, Any]) -> dict[str, Any]:
+    """矩阵读数列：去掉 R6 的成员明细，避免一屏矩阵带上整组清单。"""
+    return {
+        key: value
+        for key, value in measurements.items()
+        if key != "members"
     }
 
 

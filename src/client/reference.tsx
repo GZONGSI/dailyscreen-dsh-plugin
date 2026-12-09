@@ -273,6 +273,8 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
   hideUnavailable?: boolean
   /** 监控提示的评估条件；透传到引用条件。 */
   monitoring?: MonitoringReferenceFilter | null
+  /** 榜单行已显示评估上下文，附引用时仍携带完整条件。 */
+  compact?: boolean
 }): React.ReactElement | null {
   const attachment = useReferenceAttachment()
   const [busy, setBusy] = React.useState(false)
@@ -313,7 +315,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
       <button
         type="button"
         aria-label="附上引用"
-        style={button(false)}
+          style={props.compact ? { ...button(false), padding: '4px 6px', fontSize: 12 } : button(false)}
         disabled={busy || !available}
         title={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
         onClick={() => { void onAttach() }}
@@ -321,7 +323,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
         {busy ? '正在附上引用…' : '附上引用'}
       </button>
       {inserted === null ? null : <span style={note}>已插入引用「{inserted}」，可在输入框删除。</span>}
-      {props.monitoring == null ? null : (
+      {props.monitoring == null || props.compact ? null : (
         <span style={note}>
           引用固定 {props.monitoring.targetDate} 的监控依据（规则 {props.monitoring.ruleKeys.join('、') || '—'}，结果 {props.monitoring.evaluationIds.length} 条）。
         </span>

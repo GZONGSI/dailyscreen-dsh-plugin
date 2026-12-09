@@ -55,6 +55,7 @@ import {
   type WorkbenchLanguage,
 } from './workbench-chrome.ts'
 import css from './workbench.css'
+import monitoringCss from './monitoring.css'
 import liteLogo from './lite-logo.svg'
 
 /** 宿主 client 上下文里工作台需要的结构化切片（不 import 宿主包）。 */
@@ -108,18 +109,19 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
+const stylesheet = `${css}\n${monitoringCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
   try {
     const current = document.querySelector<HTMLStyleElement>(`style[${STYLE_ATTRIBUTE}]`)
     if (current !== null) {
-      if (current.textContent !== css) current.textContent = css
+      if (current.textContent !== stylesheet) current.textContent = stylesheet
       return
     }
     const element = document.createElement('style')
     element.setAttribute(STYLE_ATTRIBUTE, '')
-    element.textContent = css
+    element.textContent = stylesheet
     document.head.append(element)
   } catch {
     // 没有可写 head 的环境（例如受限的嵌入页）继续用宿主样式，不阻断工作台。

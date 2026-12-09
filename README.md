@@ -1,5 +1,7 @@
 # DailyScreen DSH 插件
 
+**DailyScreen 是面向个人的 A 股选股研究工作台。** 从用户筛选和挑选形成的小范围候选池出发，结合 DSH Agent、Skills 与量化研究方法，持续改进标的选择和研究顺序。 [项目定位](docs/adr/0007-screen-and-pick-positioning.md)
+
 DailyScreen Lite 的个人轻量插件化改造：在 DeepSeek Harness Web 与官方 Electron Desktop 中提供选股结果交接、导入、候选归类、观察笔记、真实行情与监控工作台；同一工作台可在独立主区或原生会话右栏使用。个股详情可把页面对象作为原生引用附进当前会话输入，由 Host 按真实消息绑定只读依据；也支持把业务对象交给指定原生会话、在固定范围内由 Agent 读写，以及手动挂起与人机写入冲突裁决。通用会话、模型和执行继续交给宿主。旧 Research 运行时已退役，资料导出与方法迁移见 [`docs/research-retirement/`](docs/research-retirement/README.md)。
 
 > **非官方项目。** 本项目与同花顺/问财（Hithink/Wencai）及其权利人没有关联，也未获得其授权、认可或支持。

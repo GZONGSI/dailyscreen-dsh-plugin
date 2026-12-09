@@ -1,20 +1,21 @@
 # 工作台实现预览
 
-静态 PNG 使用内置 ImageGen 生成，用于核对布局、信息层级和操作位置。候选归类和自选观察用可交互的 HTML 原型。行情、代码、日期和计数为示例。控件尺寸、交互规则和完整状态以 Spec 与各工单为准。
+静态 PNG 使用内置 ImageGen 生成，用于核对布局、信息层级和操作位置。候选归类、自选观察和监控统计用可交互的 HTML 原型。行情、代码、日期和计数为示例。控件尺寸、交互规则和正式宿主验收以 Spec 与各工单为准。
 
 | 文档 | 预览 | 对照重点 |
 | --- | --- | --- |
-| [总览](../spec.md) | [查看](spec-overview.png) | 同一监控页在宽屏与窄栏里的结论、主操作和规则列表 |
+| [总览](../spec.md) | [早期 PNG](spec-overview.png) | 用旧监控布局说明共用宽窄栏、结论和主操作 |
 | [01 问财](../issues/01-wencai-clean-ui.md) | [查看](01-wencai.png) | Desktop 完整读取后的交接与 Web 未连接 |
 | [02 共用骨架](../issues/02-workbench-skeleton.md) | [查看](02-workbench-skeleton.png) | 宽屏一行顶栏、窄栏两行顶栏、运行异常诊断 |
 | [03 候选归类](../issues/03-candidate-one-primary.md) | [查看 HTML](03-candidate-prototype.html) | 主区与 380px 右栏、同行工具栏、日期和筛选、列表与队列操作 |
 | [04 自选观察](../issues/04-observation-layout.md) | [查看 HTML](04-stock-detail-prototype.html) | 顶部观察组浮层、4:6 成员表与详情、入选至今表现 |
-| [05 监控](../issues/05-monitoring-conclusion-first.md) | [查看](05-monitoring.png) | 评估结论、逐条规则筛选、提示详情和准备复盘 |
+| [05 监控统计](../issues/05-monitoring-conclusion-first.md) | [查看 HTML](05-monitoring-prototype.html) · [早期 PNG](05-monitoring.png) | 规则榜单、区间复盘、同期统计及规则分析。任意条件组合、信号后验和参数试算为探索示意 |
 | [06 导入与数据中心](../issues/06-import-and-data.md) | [查看](06-import-and-data.png) | 导入待提交与结果、行情汇总与待补齐证券 |
 | [07 文案与恢复](../issues/07-copy-and-recovery.md) | [查看](07-copy-and-recovery.png) | 结果待确认、未知状态与删除确认 |
 | [08 视觉语言](../issues/08-visual-language.md) | [查看](08-visual-language.png) | 同一图表的亮暗主题、文字层级和图注 |
+| [10 AI 研究取数、成果与续谈](../issues/10-ai-research-and-outcomes.md) | [查看 HTML 中的研究成果](05-monitoring-prototype.html) | 文件和 Skill 的查找与编辑、操作回执与续谈入口 |
 
-02 图中的标记代指现有 logo。窄栏常态的问财内容只用于标示业务区，首条内容的实际位置按工单的 ≤200px 验收。01 图中的灰条代指问财嵌入页，05 的两个面板是独立状态。
+02 图中的标记代指现有 logo。窄栏常态的问财内容只用于标示业务区，首条内容的实际位置按工单的 ≤200px 验收。01 图中的灰条代指问财嵌入页，早期 05 PNG 的两个面板是独立状态。
 
 带顶栏的预览图及下方原始提示词保留生成时的标签。实现采用 [Spec 的中英文页签显示名](../spec.md#顶栏页签显示名)。
 

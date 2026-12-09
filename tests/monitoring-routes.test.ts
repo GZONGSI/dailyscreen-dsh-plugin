@@ -180,6 +180,33 @@ test('GET /monitoring/hits 校验分页与布尔参数，并按查询透传筛�
   }
 })
 
+test('GET /monitoring/grid 透传评估日与规则筛选', async () => {
+  reads.length = 0
+
+  const all = await fetch(url('/monitoring/grid?date=2026-09-30'))
+  assert.equal(all.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'monitoring.grid', input: { date: '2026-09-30' } })
+
+  const filtered = await fetch(url('/monitoring/grid?date=2026-09-30&ruleKey=R2'))
+  assert.equal(filtered.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'monitoring.grid',
+    input: { date: '2026-09-30', ruleKey: 'R2' },
+  })
+
+  // 缺省日期由 Core 取最近已评估交易日。
+  const fallback = await fetch(url('/monitoring/grid'))
+  assert.equal(fallback.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'monitoring.grid', input: {} })
+
+  const badDate = await fetch(url('/monitoring/grid?date=2026/09/30'))
+  assert.equal(badDate.status, 400)
+  assert.equal(await errorCode(badDate), 'invalid-input')
+
+  const wrongMethod = await post('/monitoring/grid', { date: '2026-09-30' })
+  assert.equal(wrongMethod.status, 405)
+})
+
 test('GET /monitoring/hit 要求 YYYY-MM-DD 日期与 security/group 主体', async () => {
   reads.length = 0
 

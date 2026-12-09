@@ -796,6 +796,10 @@ async function verifyCombinedPath({
       // 加星：目标组已在 API 里加入，这里点击详情里的「加星」。
       const starred = await poll(() => ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
+        const stars = [...(root?.querySelectorAll('[aria-label="监控提示详情"] summary') ?? [])]
+          .find((element) => element.innerText.trim() === '观察组与组内星标')
+        if (!stars?.offsetParent) return false
+        stars.parentElement.open = true
         const button = [...(root?.querySelectorAll('button') ?? [])].find((el) => {
           const visible = el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
           return visible && !el.disabled && (el.innerText ?? '').trim() === '加星'
@@ -960,7 +964,10 @@ async function verifyCombinedPath({
       const statsReady = await poll(() => ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         const panel = root?.querySelector('[aria-label="业务统计"]')
-        return panel !== null && panel !== undefined && panel.innerText.includes('发布批次') && panel.querySelectorAll('canvas').length >= 2
+        const volume = [...(panel?.querySelectorAll('summary') ?? [])].find((item) => item.innerText.trim() === '各期活动量')
+        if (!volume?.offsetParent) return false
+        volume.parentElement.open = true
+        return panel.innerText.includes('发布批次') && [...panel.querySelectorAll('canvas')].filter((canvas) => canvas.offsetWidth > 0).length >= 2
           ? true : false
       })()`), 30_000)
       assert(statsReady === true, `${label}：业务统计读取汇总并渲染图表`)
@@ -1199,6 +1206,14 @@ function assertCards(cards, expected, scope, label, assert) {
 
 /** 三个分类的界面数字都要对回同一份统计接口，不只是日期框与图表出现。 */
 async function assertStatsUi(ui, statsView, facts, label, assert) {
+  const breakdown = await ui.evaluate(`(() => {
+    const panel = document.querySelector('[aria-label="业务统计"]')
+    const section = [...(panel?.querySelectorAll('summary') ?? [])].find((item) => item.innerText.trim() === '入选构成与来源')
+    if (!section?.offsetParent) return false
+    section.parentElement.open = true
+    return true
+  })()`)
+  assert(breakdown === true, `${label}：导入可展开入选构成与来源`)
   const importCards = await readStatsCards(ui)
   const importTotals = statsView.import?.totals ?? {}
   assertCards(importCards, {

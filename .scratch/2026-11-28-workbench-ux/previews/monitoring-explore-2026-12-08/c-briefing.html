@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方向 C · 每日监控简报 — 统计监控 / 规则榜单</title>
+<style>
+  :root{
+    --paper:#fbfaf6;
+    --paper-2:#f4f1e8;
+    --panel:#ffffff;
+    --line:#e5dfd1;
+    --line-2:#d3cbb9;
+    --ink:#1a1c20;
+    --muted:#4f4b44;
+    --subtle:#6d675e;
+    --accent:#1f5c4a;
+    --accent-2:#17493a;
+    --accent-wash:#e9efea;
+    --up:#a83a2c;
+    --down:#17694f;
+    --warn:#8a5a12;
+    --warn-wash:#f7efdd;
+    --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,"Times New Roman",serif;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font:400 13.5px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;overflow:hidden;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+  .app{height:100%;display:flex;flex-direction:column;overflow:hidden}
+
+  /* 顶栏 */
+  .bar{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:18px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--paper)}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:14px;letter-spacing:.01em}
+  .brand .logo{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#1f5c4a,#7a8f5e)}
+  .tabs{display:flex;align-items:center;gap:2px}
+  .tab{padding:6px 11px;border-radius:6px;color:var(--subtle);font-size:13px}
+  .tab:hover{background:var(--paper-2);color:var(--ink)}
+  .tab.on{background:var(--accent-wash);color:var(--accent-2);font-weight:600}
+  .bar-r{margin-left:auto;display:flex;align-items:center;gap:10px}
+  .sync{color:var(--subtle);font-size:12px}
+  .ghost{padding:5px 10px;border:1px solid var(--line-2);border-radius:6px;color:var(--muted);font-size:12.5px;background:var(--panel)}
+  .ghost:hover{border-color:var(--subtle);color:var(--ink)}
+  .primary{padding:6px 14px;border-radius:6px;background:var(--accent);color:#fff;font-size:13px;font-weight:600}
+  .primary:hover{background:var(--accent-2)}
+
+  /* 报头 */
+  .masthead{flex:0 0 auto;padding:14px 28px 10px;border-bottom:1px solid var(--line);display:flex;align-items:flex-end;gap:16px}
+  .masthead .kicker{font-size:11.5px;letter-spacing:.14em;color:var(--subtle);text-transform:uppercase}
+  .masthead h1{margin:3px 0 0;font-family:var(--serif);font-size:24px;font-weight:600;letter-spacing:.02em;line-height:1.2}
+  .masthead .meta{margin-left:auto;text-align:right;color:var(--subtle);font-size:11.5px;line-height:1.7}
+  .masthead .meta b{color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+  .datebar{display:flex;align-items:center;gap:5px;margin-left:18px}
+  .datebar button{padding:3px 8px;border-radius:5px;font-size:12px;color:var(--subtle);font-variant-numeric:tabular-nums}
+  .datebar button:hover{background:var(--paper-2);color:var(--ink)}
+  .datebar button.on{background:var(--accent);color:#fff;font-weight:600}
+
+  /* 主体 */
+  .body{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 372px;overflow:hidden}
+  .col-main{overflow:auto;padding:16px 28px 28px}
+  .col-side{overflow:auto;border-left:1px solid var(--line);padding:16px 22px 28px;background:linear-gradient(180deg,#faf8f2,#f7f4ec)}
+
+  /* 结论 */
+  .lede{display:flex;align-items:flex-start;gap:22px;padding-bottom:14px}
+  .lede .figure{display:flex;align-items:baseline;gap:8px}
+  .lede .figure b{font-family:var(--serif);font-size:52px;line-height:1;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .lede .figure span{font-size:13px;color:var(--subtle);padding-bottom:4px}
+  .lede .t{flex:1;min-width:0}
+  .lede .t p{margin:0;font-size:15.5px;line-height:1.65}
+  .lede .t p b{font-weight:600;color:var(--accent-2);font-variant-numeric:tabular-nums}
+  .lede .t .sub{margin-top:5px;font-size:13px;color:var(--muted);line-height:1.6}
+  .lede .t .sub b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .lede .acts{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:132px}
+  .lede .acts button{height:30px;border-radius:6px;font-size:12.5px}
+  .lede .acts .secondary{border:1px solid var(--line-2);color:var(--muted);background:var(--panel)}
+  .lede .acts .secondary:hover{border-color:var(--subtle);color:var(--ink)}
+
+  .kpirow{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:6px}
+  .kpi{padding:9px 0 9px 14px;border-left:1px solid var(--line)}
+  .kpi:first-child{border-left:0;padding-left:0}
+  .kpi .k{font-size:11.5px;color:var(--subtle)}
+  .kpi .v{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .kpi .v small{font-size:11.5px;font-weight:500;color:var(--subtle);margin-left:3px;letter-spacing:0}
+  .kpi .s{font-size:11.5px;color:var(--subtle)}
+
+  /* 规则分组 */
+  .group{margin-top:18px}
+  .group-h{display:flex;align-items:baseline;gap:9px;padding-bottom:7px;border-bottom:1px solid var(--line-2)}
+  .group-h h2{margin:0;font-family:var(--serif);font-size:16px;font-weight:600}
+  .group-h .rk{font-size:11px;font-weight:700;color:var(--subtle);letter-spacing:.04em}
+  .group-h .cnt{font-size:12px;color:var(--subtle);font-variant-numeric:tabular-nums}
+  .group-h .note{margin-left:auto;font-size:11.5px;color:var(--subtle)}
+  .group-h .note b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+
+  .hit{display:grid;grid-template-columns:172px minmax(0,1fr) 214px;gap:14px;padding:9px 0 10px;border-bottom:1px solid var(--line);cursor:pointer}
+  .hit:hover{background:#fdfcf8}
+  .hit.on{background:#faf9f3;box-shadow:inset 3px 0 0 var(--accent)}
+  .hit .who{padding-left:2px}
+  .hit.on .who{padding-left:11px}
+  .hit .who .nm{font-size:14.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+  .hit .who .cd{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11px;color:var(--subtle)}
+  .hit .who .tags{display:flex;gap:5px;margin-top:4px;flex-wrap:wrap}
+  .tag{font-size:11px;padding:0 6px;border-radius:999px;border:1px solid var(--line-2);color:var(--subtle);line-height:18px}
+  .tag.up{color:var(--up);border-color:#e3c3bd;background:#fbf1ef}
+  .tag.down{color:var(--down);border-color:#bcd8cc;background:#eff6f2}
+  .tag.new{color:var(--warn);border-color:#e4d2ab;background:var(--warn-wash)}
+  .hit .say{min-width:0}
+  .hit .say p{margin:0;font-size:13.5px;line-height:1.6;color:var(--ink)}
+  .hit .say .tiny{margin-top:5px;font-size:11.5px;color:var(--subtle);display:flex;gap:12px;flex-wrap:wrap}
+  .hit .say .tiny b{color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+  .hit .fig{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .readrow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .read{display:inline-flex;align-items:baseline;gap:4px}
+  .read .k{font-size:11px;color:var(--subtle)}
+  .read .v{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+  .read .v.up{color:var(--up)}
+  .read .v.down{color:var(--down)}
+  .bar-th{position:relative;height:14px;margin-top:2px}
+  .bar-th .track{position:absolute;left:0;right:0;top:6px;height:2px;background:var(--line-2);border-radius:1px}
+  .bar-th .fill{position:absolute;left:0;top:5px;height:4px;background:var(--accent-wash);border-radius:2px}
+  .bar-th .th{position:absolute;top:2px;width:2px;height:10px;background:var(--ink);border-radius:1px}
+  .bar-th .dot{position:absolute;top:2px;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--paper);transform:translateX(-5px)}
+  .bar-th .lb{position:absolute;top:-3px;font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums;transform:translateX(-50%);background:var(--paper);padding:0 3px}
+  .mini{display:block;width:100%;height:26px}
+
+  /* 展开的技术依据 */
+  .detail{margin:0;padding:10px 12px 12px 174px;border-bottom:1px solid var(--line);background:#faf9f3;font-size:12px;color:var(--muted);line-height:1.65}
+  .detail dl{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 12px;margin:0 0 8px}
+  .detail dt{color:var(--subtle);white-space:nowrap}
+  .detail dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
+  .detail .prev{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line-2)}
+  .detail .prev span{font-variant-numeric:tabular-nums}
+  .detail .prev b{font-weight:600;color:var(--ink)}
+  .detail .acts2{display:flex;gap:8px;margin-top:9px}
+  .detail .acts2 button{height:26px;padding:0 10px;border:1px solid var(--line-2);border-radius:5px;font-size:12px;color:var(--muted);background:var(--panel)}
+  .detail .acts2 button:hover{border-color:var(--subtle);color:var(--ink)}
+
+  /* 侧栏 */
+  .side-sec{margin-bottom:18px}
+  .side-h{display:flex;align-items:baseline;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--line-2);margin-bottom:9px}
+  .side-h h2{margin:0;font-family:var(--serif);font-size:14px;font-weight:600}
+  .side-h .r{margin-left:auto;font-size:11.5px;color:var(--subtle)}
+  .side-h .r b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .stat{display:flex;align-items:baseline;gap:8px;padding:4px 0}
+  .stat .k{font-size:12.5px;color:var(--muted);flex:1}
+  .stat .v{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+  .stat .u{font-size:11px;color:var(--subtle)}
+  .stat .delta{font-size:11.5px;font-variant-numeric:tabular-nums}
+  .stat .delta.up{color:var(--up)}
+  .stat .delta.down{color:var(--down)}
+  .stack{display:flex;height:6px;border-radius:3px;overflow:hidden;margin:8px 0 4px;background:var(--line)}
+  .stack i{display:block;height:100%}
+  .stack .a{background:var(--accent)}
+  .stack .b{background:#9fb3a8}
+  .stack .c{background:#d8cba8}
+  .legendline{display:flex;gap:12px;font-size:11px;color:var(--subtle);flex-wrap:wrap}
+  .legendline span{display:inline-flex;align-items:center;gap:4px}
+  .legendline i{width:8px;height:8px;border-radius:2px;display:inline-block}
+  .rl{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .rl:last-child{border-bottom:0}
+  .rl .k{width:22px;font-size:11px;font-weight:700;color:var(--subtle)}
+  .rl .n{flex:1;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rl .bar{width:56px;height:4px;border-radius:2px;background:var(--line);overflow:hidden;display:flex}
+  .rl .bar i{display:block;height:100%;background:var(--accent)}
+  .rl .v{width:34px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;font-weight:600}
+  .rl .v.zero{color:var(--subtle);font-weight:400}
+  .review{padding:7px 0;border-bottom:1px dashed var(--line)}
+  .review:last-child{border-bottom:0}
+  .review .t{display:flex;align-items:baseline;gap:8px}
+  .review .t .d{font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .review .t .n{margin-left:auto;font-size:11.5px;color:var(--subtle);font-variant-numeric:tabular-nums}
+  .review .s{font-size:11.5px;color:var(--subtle);margin-top:2px;font-variant-numeric:tabular-nums}
+  .nextstep{border:1px solid var(--line-2);background:var(--panel);border-radius:7px;padding:9px 11px}
+  .nextstep .t{font-size:11.5px;color:var(--subtle);margin-bottom:4px}
+  .nextstep .b{font-size:12.5px;line-height:1.6;color:var(--ink)}
+  .nextstep .b b{color:var(--accent-2);font-weight:600}
+
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-thumb{background:#ded6c6;border-radius:5px}
+  ::-webkit-scrollbar-track{background:transparent}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <div class="brand"><span class="logo"></span>DailyScreen Lite</div>
+    <nav class="tabs">
+      <button class="tab">问财选股</button>
+      <button class="tab">导入股票</button>
+      <button class="tab">候选归类</button>
+      <button class="tab">自选观察</button>
+      <button class="tab on">统计监控</button>
+      <button class="tab">数据后台</button>
+    </nav>
+    <div class="bar-r">
+      <span class="sync">已同步 2026-11-27 17:53</span>
+      <button class="ghost">刷新</button>
+    </div>
+  </header>
+
+  <div class="masthead">
+    <div>
+      <div class="kicker">统计监控 · 每日简报</div>
+      <h1 id="mastTitle">2026-11-27 命中 11 条，5 条待看</h1>
+    </div>
+    <div class="datebar" id="datebar"></div>
+    <div class="meta">
+      目标交易日 <b>2026-12-01</b> · 已评估 <b>9</b> 个交易日<br>
+      评估完成于 <b>2026-11-27 17:53</b> · 覆盖 <b>44</b> 只证券与 <b>2</b> 个观察组
+    </div>
+  </div>
+
+  <div class="body">
+    <main class="col-main" id="main"></main>
+    <aside class="col-side" id="side"></aside>
+  </div>
+</div>
+
+<script>
+/* ── 示例数据 ─────────────────────────────────────────── */
+const RULES = [
+  {k:'R1', n:'入选后走得稳', v:1, evaluated:12, matched:0, insufficient:1},
+  {k:'R2', n:'创近期新高或新低', v:1, evaluated:44, matched:4, insufficient:0},
+  {k:'R3', n:'放量上涨或下跌', v:1, evaluated:44, matched:2, insufficient:2},
+  {k:'R5', n:'回撤后修复', v:2, evaluated:44, matched:2, insufficient:1},
+  {k:'R6', n:'观察组普遍走强或转弱', v:1, evaluated:2, matched:1, insufficient:1},
+  {k:'R9', n:'波动收窄后突破', v:3, evaluated:44, matched:2, insufficient:0}
+];
+const RULE_BY_KEY = Object.fromEntries(RULES.map(r=>[r.k,r]));
+
+const HITS = [
+  {id:'h1', name:'平安银行', code:'000001', rule:'R2', dir:'up', close:12.02, chg:1.86, priorHigh:12.01, priorLow:11.82, window:20, new:true,
+    say:'收盘 12.02 高于此前 20 日高点 12.01，首次站上该区间。',
+    prev:[{d:'2026-11-20',ok:false,v:'收盘 11.85 / 前高 11.92'},{d:'2026-11-13',ok:true,v:'收盘 11.90 / 前高 11.88'}],
+    series:[11.42,11.5,11.47,11.53,11.49,11.58,11.62,11.55,11.6,11.67,11.72,11.66,11.71,11.75,11.7,11.74,11.8,11.76,11.83,11.79,11.85,11.88,11.84,11.9,11.95,11.92,11.97,11.94,12.0,12.02]},
+  {id:'h2', name:'浦发银行', code:'600000', rule:'R2', dir:'up', close:13.02, chg:0.92, priorHigh:13.01, priorLow:12.66, window:20, new:false,
+    say:'收盘 13.02 高于此前 20 日高点 13.01，与前一日高点相差不足 1 分。',
+    prev:[{d:'2026-11-20',ok:false,v:'收盘 12.90 / 前高 13.01'}],
+    series:[12.6,12.65,12.72,12.68,12.74,12.8,12.77,12.83,12.9,12.86,12.92,12.88,12.95,12.91,12.97,12.93,12.99,12.95,13.0,12.96,13.01,12.98,13.02]},
+  {id:'h3', name:'招商银行', code:'600036', rule:'R2', dir:'up', close:38.62, chg:0.71, priorHigh:38.51, priorLow:37.2, window:20, new:false,
+    say:'收盘 38.62 高于此前 20 日高点 38.51，连续第二日创区间新高。',
+    prev:[{d:'2026-11-20',ok:false,v:'收盘 38.10 / 前高 38.51'}],
+    series:[37.4,37.55,37.6,37.48,37.7,37.82,37.75,37.9,38.02,37.95,38.1,38.2,38.12,38.28,38.35,38.22,38.4,38.33,38.45,38.38,38.51,38.48,38.62]},
+  {id:'h4', name:'立讯精密', code:'002475', rule:'R2', dir:'down', close:31.20, chg:-2.44, priorHigh:33.4, priorLow:31.45, window:20, new:true,
+    say:'收盘 31.20 低于此前 20 日低点 31.45，向下突破，当日下跌 2.44%。',
+    prev:[{d:'2026-11-20',ok:false,v:'收盘 32.05 / 前低 31.45'}],
+    series:[33.6,33.4,33.2,33.35,33.1,32.9,33.0,32.8,32.95,32.7,32.85,32.6,32.7,32.5,32.62,32.4,32.3,32.42,32.2,32.1,32.3,32.05,31.8,31.62,31.5,31.45,31.4,31.6,31.4,31.2]},
+  {id:'h5', name:'冰山冷热', code:'000530', rule:'R3', dir:'up', close:2.84, chg:6.77, volRatio:2.31, avgVolume:135135, volume:312000, window:20, new:true,
+    say:'成交量放大到 20 日均量的 2.31 倍，同时收盘上涨 6.77%，形成同向放量。',
+    prev:[{d:'2026-11-20',ok:false,v:'量比 1.12 · 涨跌 +0.38%'}],
+    series:[2.62,2.58,2.66,2.63,2.6,2.64,2.61,2.67,2.65,2.7,2.68,2.72,2.69,2.66,2.7,2.74,2.71,2.68,2.66,2.7,2.73,2.69,2.66,2.68,2.71,2.66,2.7,2.72,2.66,2.84]},
+  {id:'h6', name:'紫金矿业', code:'601899', rule:'R3', dir:'up', close:18.44, chg:4.18, volRatio:2.02, avgVolume:1024000, volume:2068000, window:20, new:false,
+    say:'成交量放大到 20 日均量的 2.02 倍，收盘上涨 4.18%，与 11-13 的放量形态相同。',
+    prev:[{d:'2026-11-13',ok:true,v:'量比 1.84 · 涨跌 +3.02%'}],
+    series:[17.1,17.3,17.22,17.45,17.38,17.5,17.42,17.6,17.55,17.68,17.6,17.72,17.65,17.58,17.7,17.62,17.55,17.68,17.6,17.5,17.62,17.7,17.65,17.58,17.72,17.8,17.76,17.9,18.1,18.44]},
+  {id:'h7', name:'万科A', code:'000002', rule:'R5', dir:'up', close:7.31, chg:1.11, drawdown:18.02, repair:4.03, window:60, new:false,
+    say:'60 日阶段回撤 18.02% 后，低点已修复 4.03%，越过 4% 修复下限。',
+    prev:[{d:'2026-11-20',ok:false,v:'修复 3.12% / 回撤 18.9%'}],
+    series:[8.9,8.75,8.6,8.5,8.62,8.48,8.35,8.42,8.3,8.18,8.25,8.12,8.05,8.16,8.08,8.0,7.92,7.98,7.9,7.82,7.86,7.78,7.7,7.74,7.68,7.6,7.52,7.46,7.4,7.38,7.44,7.5,7.31]},
+  {id:'h8', name:'京东方A', code:'000725', rule:'R5', dir:'up', close:4.02, chg:0.75, drawdown:12.4, repair:3.1, window:60, new:false,
+    say:'60 日阶段回撤 12.40%，低点后修复 3.10%，仍未回到 4% 修复线，按已发布结果保留。',
+    prev:[{d:'2026-11-18',ok:false,v:'修复 2.40% / 回撤 12.8%'}],
+    series:[4.42,4.38,4.35,4.3,4.26,4.3,4.24,4.2,4.16,4.2,4.14,4.1,4.06,4.1,4.04,4.0,3.96,3.92,3.96,3.9,3.86,3.9,3.88,3.92,3.9,3.94,3.92,3.96,3.94,3.98,4.0,4.02]},
+  {id:'h9', name:'银行-低估值', code:'观察组 · 7 只', rule:'R6', dir:'up', breadth:71, median:1.2, coverage:'7/7', window:20, new:true,
+    say:'组内 7 只成员有 5 只走强（广度 71%），涨跌幅中位数 +1.20%，覆盖 7/7。',
+    prev:[{d:'2026-11-25',ok:false,v:'广度 43% / 中位数 +0.12%'}],
+    members:[['平安银行','000001',1.86],['浦发银行','600000',0.92],['招商银行','600036',0.71],['兴业银行','601166',0.34],['中信银行','601998',-0.12],['民生银行','600016',0.55],['光大银行','601818',0.18]]},
+  {id:'h10', name:'宁德时代', code:'300750', rule:'R9', dir:'down', close:176.2, chg:-3.12, bandwidth:2.9, bandThreshold:3.5, lower:178.4, window:20, lookback:120, new:false,
+    say:'布林带宽收窄至 2.90%（低于 3.50%），收盘 176.20 跌破下轨 178.40。',
+    prev:[{d:'2026-11-19',ok:false,v:'带宽 3.62% / 收盘 181.4'}],
+    series:[196,193,190,188,191,187,184,186,182,185,183,180,182,184,181,179,181,183,180,182,184,181,179,181,183,180,178,180,182,176.2]},
+  {id:'h11', name:'贵州茅台', code:'600519', rule:'R9', dir:'up', close:1692.5, chg:1.42, bandwidth:2.4, bandThreshold:3.5, upper:1688.0, window:20, lookback:120, new:true,
+    say:'布林带宽收窄至 2.40%（低于 3.50%），收盘 1692.50 突破上轨 1688.00。',
+    prev:[{d:'2026-11-21',ok:false,v:'带宽 2.61% / 收盘 1668.0'}],
+    series:[1642,1648,1644,1650,1646,1652,1658,1654,1660,1656,1662,1668,1664,1670,1666,1672,1668,1674,1670,1676,1672,1678,1674,1680,1676,1682,1678,1684,1680,1692.5]}
+];
+
+const DATES = [
+  {d:'2026-11-27', ids:['h1','h2','h3','h4','h5','h6','h7','h8','h9','h10','h11']},
+  {d:'2026-11-26', ids:['h2','h4','h6','h7','h9','h10']},
+  {d:'2026-11-25', ids:['h1','h3','h5','h7','h10']},
+  {d:'2026-11-24', ids:['h3','h6','h8']},
+  {d:'2026-11-23', ids:['h2','h4','h5','h8','h11']},
+  {d:'2026-11-20', ids:['h2','h6','h7','h10']},
+  {d:'2026-11-19', ids:['h1','h3','h8']},
+  {d:'2026-11-18', ids:['h4','h6','h7']},
+  {d:'2026-11-17', ids:['h1','h5','h9']}
+];
+
+const state = { date:'2026-11-27', open:null };
+
+const fmt = (n,d=2)=> n==null?'—':Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
+const pct = (n,d=2)=> (n>0?'+':'')+Number(n).toFixed(d)+'%';
+const hitsOf = d => DATES.find(x=>x.d===d).ids.map(id=>HITS.find(h=>h.id===id));
+const hitsToday = () => hitsOf(state.date);
+
+/* 依据条：阈值与实测 */
+function scale(h){
+  if(h.rule==='R2'){
+    const ref = h.dir==='up'?h.priorHigh:h.priorLow;
+    return {lo:ref*0.985, hi:ref*1.015, value:h.close, ref, refLb:(h.dir==='up'?'前高 ':'前低 ')+fmt(ref), delta:(h.close-ref)/ref*100, tone:h.dir==='up'?'up':'down'};
+  }
+  if(h.rule==='R3') return {lo:1, hi:2.6, value:h.volRatio, ref:1.8, refLb:'阈值 1.80', delta:h.volRatio-1.8, tone:'up'};
+  if(h.rule==='R5') return {lo:0, hi:6, value:h.repair, ref:4, refLb:'下限 4.00%', delta:h.repair-4, tone:h.repair>=4?'up':'down'};
+  if(h.rule==='R6') return {lo:0, hi:100, value:h.breadth, ref:70, refLb:'下限 70%', delta:h.breadth-70, tone:'up'};
+  if(h.rule==='R9') return {lo:1.8, hi:4.2, value:h.bandwidth, ref:h.bandThreshold, refLb:'阈值 '+fmt(h.bandThreshold)+'%', delta:h.bandwidth-h.bandThreshold, tone:'up'};
+  return null;
+}
+
+function readingsOf(h){
+  const out = [];
+  if(h.close!=null) out.push(['收盘', fmt(h.close)]);
+  if(h.chg!=null) out.push(['涨跌幅', pct(h.chg)]);
+  if(h.priorHigh!=null) out.push([h.dir==='up'?'前高':'前高', fmt(h.priorHigh)]);
+  if(h.priorLow!=null) out.push(['前低', fmt(h.priorLow)]);
+  if(h.volRatio!=null) out.push(['量比', fmt(h.volRatio)+' 倍']);
+  if(h.volume!=null) out.push(['成交量', fmt(h.volume,0)+' 手']);
+  if(h.avgVolume!=null) out.push(['20 日均量', fmt(h.avgVolume,0)+' 手']);
+  if(h.drawdown!=null) out.push(['阶段回撤', fmt(h.drawdown)+'%']);
+  if(h.repair!=null) out.push(['低点后修复', fmt(h.repair)+'%']);
+  if(h.breadth!=null) out.push(['走强广度', h.breadth+'%']);
+  if(h.median!=null) out.push(['涨跌中位数', pct(h.median)]);
+  if(h.bandwidth!=null) out.push(['布林带宽', fmt(h.bandwidth)+'%']);
+  if(h.window!=null) out.push(['窗口', h.window+' 交易日']);
+  if(h.lookback!=null) out.push(['带宽回看', h.lookback+' 交易日']);
+  return out;
+}
+
+function spark(series, dir){
+  if(!series || !series.length) return '';
+  const w=186,h=26,p=1.5;
+  const min=Math.min(...series), max=Math.max(...series), span=(max-min)||1;
+  const x=i=>p+(w-p*2)*i/(series.length-1);
+  const y=v=>p+(h-p*2)*(1-(v-min)/span);
+  const d=series.map((v,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const color = dir==='down'?'var(--down)':'var(--up)';
+  return `<svg class="mini" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="1.3" stroke-linejoin="round" opacity=".85"></path>
+    <circle cx="${x(series.length-1).toFixed(1)}" cy="${y(series[series.length-1]).toFixed(1)}" r="2" fill="${color}"></circle>
+  </svg>`;
+}
+
+/* ── 主体 ─────────────────────────────────────────────── */
+function renderMain(){
+  const hs = hitsToday();
+  const pending = hs.filter(h=>h.new).length;
+  const byRule = RULES.map(r=>({r, items:hs.filter(h=>h.rule===r.k)})).filter(g=>g.items.length);
+  const top = byRule.slice().sort((a,b)=>b.items.length-a.items.length)[0];
+
+  document.getElementById('mastTitle').textContent = `${state.date} 命中 ${hs.length} 条，${pending} 条待看`;
+
+  const lede = `
+    <div class="lede">
+      <div class="figure"><b class="num">${hs.length}</b><span>条命中<br>${pending} 条待看</span></div>
+      <div class="t">
+        <p>${top?`<b>${top.r.k} ${top.r.n}</b>在 ${top.items.length} 个主体上命中，其中 ${top.items.map(x=>x.name).join('、')}；`:'没有规则命中；'}${
+          hs.filter(h=>h.dir==='down').length ? `另有 <b>${hs.filter(h=>h.dir==='down').map(x=>x.name).join('、')}</b> 出现转弱。` : '全部为走强方向。'}</p>
+        <p class="sub">覆盖 <b>44</b> 只证券与 <b>2</b> 个观察组，<b>244</b> 项可评估，<b>5</b> 项数据不足；<b>R1</b> 当日零命中，可查该规则榜单确认已评估。</p>
+      </div>
+      <div class="acts">
+        <button class="primary">立即评估</button>
+        <button class="secondary">本次评估详情</button>
+        <button class="secondary">留存本次复盘</button>
+      </div>
+    </div>
+    <div class="kpirow">
+      <div class="kpi"><div class="k">去重主体</div><div class="v num">${hs.length}</div><div class="s">证券 ${hs.filter(h=>h.rule!=='R6').length} · 观察组 ${hs.filter(h=>h.rule==='R6').length}</div></div>
+      <div class="kpi"><div class="k">命中规则</div><div class="v num">${byRule.length}<small>/ 6</small></div><div class="s">零命中 R1 · 数据不足 5 项</div></div>
+      <div class="kpi"><div class="k">本周命中</div><div class="v num">41</div><div class="s">去重主体 19 · 重复命中 6</div></div>
+      <div class="kpi"><div class="k">评估耗时</div><div class="v num">4.2<small>秒</small></div><div class="s">30 项评估 · 复用 24 项</div></div>
+    </div>`;
+
+  const groups = byRule.map(g=>{
+    const items = g.items.map(h=>{
+      const s = scale(h);
+      const pos = s ? Math.min(100,Math.max(0,(s.value-s.lo)/(s.hi-s.lo)*100)) : 0;
+      const refPos = s ? Math.min(100,Math.max(0,(s.ref-s.lo)/(s.hi-s.lo)*100)) : 0;
+      const isOpen = state.open===h.id;
+      const row = `
+      <div class="hit ${isOpen?'on':''}" data-hit="${h.id}">
+        <div class="who">
+          <div class="nm">${h.name}</div>
+          <div class="cd">${h.rule==='R6'?'观察组 · 7 只':h.code}</div>
+          <div class="tags">
+            <span class="tag ${h.dir}">${h.dir==='up'?'走强':'转弱'}</span>
+            ${h.new?'<span class="tag new">待看</span>':'<span class="tag">已浏览</span>'}
+          </div>
+        </div>
+        <div class="say">
+          <p>${h.say}</p>
+          <div class="tiny">
+            <span>前次 ${(h.prev&&h.prev[0]?h.prev[0].d+' '+(h.prev[0].ok?'命中':'未命中')+'（'+h.prev[0].v+'）':'无同规则结果')}</span>
+            <span>${h.rule} v${RULE_BY_KEY[h.rule].v} · 窗口 ${h.window} 交易日</span>
+            ${h.lookback?`<span>带宽回看 ${h.lookback} 日</span>`:''}
+          </div>
+        </div>
+        <div class="fig">
+          <div class="readrow">
+            <span class="read"><span class="k">实测</span><span class="v ${h.dir}">${s?fmt(s.value, h.rule==='R3'?2:2):'—'}</span></span>
+            <span class="read"><span class="k">${s?s.refLb.split(' ')[0]:''}</span><span class="v">${s?fmt(s.ref):'—'}</span></span>
+            <span class="read"><span class="k">${s&&s.delta>=0?'高出':'低于'}</span><span class="v ${s?(s.delta>=0?'up':'down'):''}">${!s?'—':(h.rule==='R2'?fmt(Math.abs(s.delta))+'%':(h.rule==='R3'?fmt(Math.abs(s.delta)):' '+fmt(Math.abs(s.delta))+' pt'))}</span></span>
+          </div>
+          ${s?`<div class="bar-th" title="${s.refLb}">
+            <div class="track"></div><div class="fill" style="width:${refPos}%"></div>
+            <div class="th" style="left:${refPos}%"></div>
+            <div class="dot" style="left:${pos}%"></div>
+          </div>`:''}
+          ${spark(h.series,h.dir)}
+        </div>
+      </div>`;
+
+      const detail = isOpen ? `
+      <div class="detail">
+        <dl>
+          ${readingsOf(h).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}
+          <dt>规则版本</dt><dd>${h.rule} v${RULE_BY_KEY[h.rule].v}</dd>
+          <dt>评估日</dt><dd>${state.date} · 已发布</dd>
+          <dt>覆盖</dt><dd>${RULE_BY_KEY[h.rule].evaluated} 项可评估 · ${RULE_BY_KEY[h.rule].insufficient} 项数据不足</dd>
+          <dt>结果身份</dt><dd>monev-${h.id}0a7c · 固定读回后不变</dd>
+        </dl>
+        <div class="prev">
+          ${(h.prev||[]).map(p=>`<span>${p.d} <b>${p.ok?'命中':'未命中'}</b> · ${p.v}</span>`).join('')}
+        </div>
+        ${h.members?`<div class="prev" style="border-top-style:solid">
+          ${h.members.map(m=>`<span>${m[0]} <b style="color:${m[2]>=0?'var(--up)':'var(--down)'}">${pct(m[2])}</b></span>`).join('')}
+        </div>`:''}
+        <div class="acts2">
+          <button>附上引用</button><button>打开候选（只读）</button><button>准备复盘</button>
+        </div>
+      </div>` : '';
+
+      return row + detail;
+    }).join('');
+
+    return `<section class="group">
+      <div class="group-h">
+        <span class="rk">${g.r.k}</span>
+        <h2>${g.r.n}</h2>
+        <span class="cnt">${g.items.length} 条 · v${g.r.v}</span>
+        <span class="note">可评估 <b>${g.r.evaluated}</b> · 数据不足 <b>${g.r.insufficient}</b></span>
+      </div>
+      ${items}
+    </section>`;
+  }).join('');
+
+  const zero = RULES.filter(r=>!byRule.some(g=>g.r.k===r.k));
+  const zeroNote = zero.length ? `<section class="group">
+      <div class="group-h"><span class="rk">${zero.map(r=>r.k).join(' · ')}</span><h2>${zero.map(r=>r.n).join('、')}</h2>
+        <span class="cnt">0 条</span><span class="note">已评估，无命中</span></div>
+      <div class="hit" style="grid-template-columns:1fr;cursor:default">
+        <div class="say"><p style="color:var(--muted)">${zero[0].k} 当日可评估 ${zero[0].evaluated} 项、数据不足 ${zero[0].insufficient} 项，没有主体满足条件。零命中不等于未评估，可点开规则榜单核对逐项读数。</p></div>
+      </div>
+    </section>` : '';
+
+  document.getElementById('main').innerHTML = lede + groups + zeroNote;
+}
+
+/* ── 侧栏 ─────────────────────────────────────────────── */
+function renderSide(){
+  const hs = hitsToday();
+  document.getElementById('side').innerHTML = `
+    <section class="side-sec">
+      <div class="side-h"><h2>同期业务</h2><span class="r">2026-11-21 至 <b>2026-11-27</b></span></div>
+      <div class="stat"><span class="k">导入批次</span><span class="v num">3</span><span class="u">批</span><span class="delta down">−1</span></div>
+      <div class="stat"><span class="k">去重证券</span><span class="v num">44</span><span class="u">只</span><span class="delta up">+2</span></div>
+      <div class="stat"><span class="k">按日入选</span><span class="v num">96</span><span class="u">次</span><span class="delta up">+11</span></div>
+      <div class="stat"><span class="k">观察组 / 成员</span><span class="v num">2</span><span class="u">组 · 11 只</span></div>
+      <div class="stack"><i class="a" style="width:72%"></i><i class="b" style="width:20%"></i><i class="c" style="width:8%"></i></div>
+      <div class="legendline"><span><i style="background:var(--accent)"></i>入选 31</span><span><i style="background:#9fb3a8"></i>观察 9</span><span><i style="background:#d8cba8"></i>搁置 4</span></div>
+    </section>
+
+    <section class="side-sec">
+      <div class="side-h"><h2>规则覆盖</h2><span class="r">${state.date} · 命中 <b>${hs.length}</b></span></div>
+      ${RULES.map(r=>{
+        const tot = Math.max(r.evaluated,1);
+        return `<div class="rl">
+          <span class="k">${r.k}</span>
+          <span class="n" title="${r.n}">${r.n}</span>
+          <span class="bar"><i style="width:${Math.round(r.matched/tot*100)}%"></i></span>
+          <span class="v ${r.matched?'':'zero'}">${r.matched}</span>
+        </div>`;
+      }).join('')}
+    </section>
+
+    <section class="side-sec">
+      <div class="side-h"><h2>已留存复盘</h2><span class="r">共 <b>2</b> 次</span></div>
+      <div class="review">
+        <div class="t"><span class="d">11-21 — 11-27</span><span class="n">命中 41 · 主体 19</span></div>
+        <div class="s">留存于 2026-11-27 17:56 · 全规则 · 全部观察组</div>
+      </div>
+      <div class="review">
+        <div class="t"><span class="d">11-14 — 11-20</span><span class="n">命中 28 · 主体 16</span></div>
+        <div class="s">留存于 2026-11-20 18:02 · 全规则 · 全部观察组</div>
+      </div>
+    </section>
+
+    <section class="side-sec">
+      <div class="nextstep">
+        <div class="t">下一步</div>
+        <div class="b">先看 <b>${hs.filter(h=>h.new).length} 条待看</b>，再决定是否留存本次复盘；同一主体近 5 日重复命中 <b>6</b> 个，可在区间回看里逐日核对。</div>
+      </div>
+    </section>`;
+}
+
+/* ── 顶栏日期条 ───────────────────────────────────────── */
+function renderDatebar(){
+  const asc = DATES.slice().reverse();
+  document.getElementById('datebar').innerHTML = asc.map(d=>
+    `<button class="${d.d===state.date?'on':''}" data-date="${d.d}">${d.d.slice(5)}</button>`).join('');
+}
+
+/* ── 交互 ─────────────────────────────────────────────── */
+document.addEventListener('click', (e)=>{
+  const d = e.target.closest('[data-date]');
+  if(d){ state.date = d.dataset.date; state.open = null; renderAll(); return; }
+  const hit = e.target.closest('[data-hit]');
+  if(hit){
+    const id = hit.dataset.hit;
+    state.open = state.open===id ? null : id;
+    renderMain();
+    return;
+  }
+});
+document.addEventListener('keydown', (e)=>{
+  if(e.key==='Escape' && state.open){ state.open=null; renderMain(); }
+});
+
+function renderAll(){ renderDatebar(); renderMain(); renderSide(); }
+renderAll();
+</script>
+</body>
+</html>

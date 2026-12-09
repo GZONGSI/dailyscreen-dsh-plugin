@@ -3,7 +3,7 @@ import type { StatsObservationMemberItem } from '../contracts/statistics.ts'
 import { fetchMarketSeries, fetchStatsObservationItems } from './api.ts'
 import { messageOf } from './error.ts'
 import { AttachReferenceButton } from './reference.tsx'
-import { button, card, cardTitle, errorText, list, note, row } from './theme.ts'
+import { button, card, errorText, note } from './theme.ts'
 
 interface MemberQuote {
   member: StatsObservationMemberItem
@@ -67,15 +67,14 @@ export function ObservationMarketOverview({ at, groupId, factsToken }: { at: str
   const onLatest = (entry: MemberQuote): number | null => entry.date === latest && entry.previousDate === previous ? entry.change : null
   const values = result.rows.map(onLatest).filter((value): value is number => value !== null)
   return <section style={card} aria-label="组内行情概览">
-    <strong style={cardTitle}>组内行情概览</strong>
-    <p style={note}>成员时点 {at} · 组内最近行情 {latest ?? '未知'} · 比较日 {previous ?? '未知'} · 可比较 {values.length} / {result.rows.length} 只</p>
-    <div style={row}>
-      <span>上涨 {values.filter((value) => value > 0).length}</span>
-      <span>下跌 {values.filter((value) => value < 0).length}</span>
-      <span>持平 {values.filter((value) => value === 0).length}</span>
-      <span>缺少同日可比行情 {result.rows.length - values.length}</span>
+    <div className="ds-monitor-kpis">
+      <div><span>上涨</span><strong>{values.filter((value) => value > 0).length}</strong></div>
+      <div><span>下跌</span><strong>{values.filter((value) => value < 0).length}</strong></div>
+      <div><span>持平</span><strong>{values.filter((value) => value === 0).length}</strong></div>
+      <div><span>缺少可比行情</span><strong>{result.rows.length - values.length}</strong></div>
     </div>
-    <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}><summary>查看成员及行情明细</summary><ul style={list}>
+    <div style={note}>成员时点 {at} · 组内最近行情 {latest ?? '未知'} · 比较日 {previous ?? '未知'} · 可比较 {values.length} / {result.rows.length} 只</div>
+    <details className="ds-monitor-disclosure" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}><summary>成员及行情明细</summary><ul className="ds-monitor-list">
       {result.rows.map((entry) => <li key={entry.member.securityId}>
         {entry.member.name} {entry.member.code} · {entry.date ?? '暂无行情'} · {onLatest(entry)?.toFixed(2) ?? '—'}{onLatest(entry) === null ? '' : '%'}
         <AttachReferenceButton securityId={entry.member.securityId} code={entry.member.code} name={entry.member.name}

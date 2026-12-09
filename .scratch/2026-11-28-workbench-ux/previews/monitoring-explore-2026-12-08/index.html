@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统计监控 · 三个方向 — 工单 05 前端探索</title>
+<style>
+  :root{
+    --paper:#f5f4ef;
+    --panel:#ffffff;
+    --line:#e2ded2;
+    --line-2:#cfc9b9;
+    --ink:#191b1f;
+    --muted:#4e4a43;
+    --subtle:#6d675d;
+    --accent:#1f5c4a;
+    --accent-2:#17493a;
+    --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);font:400 14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 28px 64px}
+  .kicker{font-size:12px;letter-spacing:.16em;color:var(--subtle);text-transform:uppercase}
+  h1{font-family:var(--serif);font-size:34px;line-height:1.25;margin:8px 0 10px;font-weight:600;letter-spacing:.01em}
+  .lede{font-size:15px;color:var(--muted);max-width:74ch;margin:0}
+  .meta{margin-top:14px;display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px;color:var(--subtle);border-top:1px solid var(--line);padding-top:12px}
+  .meta b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  h2{font-family:var(--serif);font-size:20px;margin:38px 0 12px;font-weight:600}
+  h2 .num{font-family:inherit;color:var(--accent);margin-right:8px;font-variant-numeric:tabular-nums}
+  p{margin:0 0 12px}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:16px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+  .card .shot{display:block;background:#0b0f14;border-bottom:1px solid var(--line)}
+  .card .shot img{display:block;width:100%;height:auto}
+  .card .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px;flex:1}
+  .card .tag{font-size:11px;letter-spacing:.06em;color:var(--subtle)}
+  .card h3{font-family:var(--serif);font-size:18px;margin:0;font-weight:600}
+  .card .north{font-size:13px;color:var(--accent-2);line-height:1.6}
+  .card dl{margin:2px 0 0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12.5px}
+  .card dt{color:var(--subtle);white-space:nowrap}
+  .card dd{margin:0;color:var(--muted)}
+  .card .links{display:flex;gap:10px;margin-top:auto;padding-top:12px;font-size:13px}
+  .card .links a{color:var(--accent);text-decoration:none;font-weight:600}
+  .card .links a:hover{text-decoration:underline}
+  .card .links a.sub{color:var(--subtle);font-weight:400}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#faf9f4;color:var(--subtle);font-weight:600;font-size:12px}
+  tr:last-child td{border-bottom:0}
+  td b{font-weight:600}
+  .refs{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:12px}
+  .ref{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+  .ref h4{margin:0 0 6px;font-size:13px}
+  .ref p{font-size:12.5px;color:var(--muted);margin:0}
+  .ref a{color:var(--accent)}
+  .note{font-size:12.5px;color:var(--subtle);margin-top:8px}
+  ul{margin:8px 0 0;padding-left:20px;color:var(--muted);font-size:13.5px}
+  li{margin-bottom:5px}
+  code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12.5px;background:#efece3;padding:1px 5px;border-radius:4px}
+  @media (max-width:1080px){.grid{grid-template-columns:1fr}.refs{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kicker">DailyScreen Lite · 工单 05 · 统计监控</div>
+  <h1>把「规则榜单」做成垂类金融工作台：三个方向</h1>
+  <p class="lede">现在的监控页是一条结论行加一张两列命中的表，下面大片空白；规则、依据、历史、统计彼此断开，扫不动也钻不下去。这三个方向共用同一份产品事实与示例数据，只在首屏骨架、主视觉和字体色彩上拉开差别，分别回答「怎么扫」「怎么摸清全盘」「怎么读一页结论」。</p>
+  <div class="meta">
+    <span>主视口 <b>1440×900</b></span>
+    <span>落位 <b>规则榜单</b></span>
+    <span>示例日 <b>2026-11-27</b></span>
+    <span>命中 <b>11</b> 条 · 待看 <b>5</b> 条 · 规则 <b>6</b> 条</span>
+    <span>数据为示例，字段沿用 <code>contracts/monitoring.ts</code></span>
+  </div>
+
+  <h2><span class="num">01</span>三个方向</h2>
+  <div class="grid">
+    <article class="card">
+      <a class="shot" href="a-terminal.html"><img src="shots/a-terminal.png" alt="方向 A：终端三栏首屏"></a>
+      <div class="body">
+        <span class="tag">方向 A · 浅底 · 冷灰蓝</span>
+        <h3>终端三栏</h3>
+        <p class="north">一眼扫完整张榜单，一列就是一次判断。</p>
+        <dl>
+          <dt>骨架</dt><dd>日期／规则轨道 + 榜单 + 常驻依据栏</dd>
+          <dt>列</dt><dd>选哪条规则，就换成那条规则的专属列</dd>
+          <dt>记忆点</dt><dd>「依据尺」：阈值刻度 + 实测点 + 前次空心圆</dd>
+          <dt>代价</dt><dd>右栏要能压到 380px 以内</dd>
+        </dl>
+        <div class="links"><a href="a-terminal.html">打开原型</a><a class="sub" href="shots/a-rule-r2.png">看选规则后</a></div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="b-matrix.html"><img src="shots/b-matrix.png" alt="方向 B：命中矩阵盘面首屏"></a>
+      <div class="body">
+        <span class="tag">方向 B · 深色 · 琥珀</span>
+        <h3>命中矩阵盘面</h3>
+        <p class="north">今天哪些规则在哪些主体上同时响，一眼看全盘。</p>
+        <dl>
+          <dt>骨架</dt><dd>KPI 条 + 规则覆盖 + 规则×主体矩阵 + 日期分布</dd>
+          <dt>视角</dt><dd>按规则／按主体可转置，格块颜色是方向</dd>
+          <dt>记忆点</dt><dd>点格子从右侧滑出依据抽屉，矩阵不动</dd>
+          <dt>代价</dt><dd>需要一套深色主题；命中最少时靠覆盖点阵撑住</dd>
+        </dl>
+        <div class="links"><a href="b-matrix.html">打开原型</a><a class="sub" href="shots/b-drawer.png">看抽屉</a></div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="c-briefing.html"><img src="shots/c-briefing.png" alt="方向 C：每日监控简报首屏"></a>
+      <div class="body">
+        <span class="tag">方向 C · 纸白 · 墨绿</span>
+        <h3>每日监控简报</h3>
+        <p class="north">每天先读一页结论，再决定往哪查。</p>
+        <dl>
+          <dt>骨架</dt><dd>报头结论 + 按规则分组的命中条目 + 右侧业务栏</dd>
+          <dt>字体</dt><dd>衬线标题 + 无衬线正文 + 等宽数字</dd>
+          <dt>记忆点</dt><dd>条目内联展开当日全部依据，不跳页</dd>
+          <dt>代价</dt><dd>命中多时是一页长文，要有目录或折叠</dd>
+        </dl>
+        <div class="links"><a href="c-briefing.html">打开原型</a><a class="sub" href="shots/c-expanded.png">看展开依据</a></div>
+      </div>
+    </article>
+  </div>
+
+  <h2><span class="num">02</span>共同保留的基线</h2>
+  <table>
+    <tr><th style="width:150px">项</th><th>三个方向怎么处理</th></tr>
+    <tr><td>页面任务</td><td>打开最近已评估交易日，先看命中，再看依据，最后决定是否留存或转统计。</td></tr>
+    <tr><td>规则维度</td><td>六条规则始终可见，零命中（R1）与数据不足（5 项）都有明确去处，不藏进说明里。</td></tr>
+    <tr><td>日期</td><td>最近 9 个评估日可横向或纵向切换；评估日与目标交易日分开写。</td></tr>
+    <tr><td>涨跌语义</td><td>沿用行情惯例：红涨绿跌；颜色只出现在会变的值上，不做装饰。</td></tr>
+    <tr><td>主操作</td><td>每屏一个实心主操作：A/B 为「立即评估」，C 为「立即评估」，留存是次级。</td></tr>
+    <tr><td>数据真实感</td><td>名称、代码、读数、前次结果、覆盖与不足项一一对应；不伪造成交量与评级。</td></tr>
+  </table>
+  <p class="note">三个方向都不换业务契约、不新增后端字段；示例数据只用于对齐界面，正式实现仍走 <code>monitoring.status / hits / hit / dates / reviews</code> 现有接口。</p>
+
+  <h2><span class="num">03</span>标杆拆解：看到的是关系，不是皮肤</h2>
+  <div class="refs">
+    <div class="ref">
+      <h4>集思录 · 可转债实时数据</h4>
+      <p>表格即产品：25 列以上、行高 30px 上下、数字列右对齐并带涨跌色；表格上方压一条等权指数与中位数汇总，作为「今天什么水平」的上下文。→ 抄它「汇总条 + 密集列」的关系，不抄它的深蓝表头。</p>
+    </div>
+    <div class="ref">
+      <h4>东方财富 · 行情中心</h4>
+      <p>左侧分类树 + 右侧全宽榜单 + 顶部多入口；信息有层级但页面很挤。→ 取它的「分类常驻、榜单占满」，去掉它把首页做成导航墙的做法。</p>
+    </div>
+    <div class="ref">
+      <h4>DATAROMA</h4>
+      <p>用一张张小面板拼出仪表盘：更新列表、Top10 持仓、Big bets，每块信息密度都不高但块之间可比。→ 取「多面板并列」的组织方式，用在本页就是右侧依据栏与业务栏。</p>
+    </div>
+    <div class="ref">
+      <h4>Banbot Workstation 设计系统（公开仓库）</h4>
+      <p>明确写着：图表与表格占满屏幕，外框是细线；深度靠 1px 描边与三层底色而不是阴影；数字全部等宽右对齐；一个蓝只做动作与选中，涨跌色只出现在会动的值上。→ 这是三个方向共同的手艺底线。</p>
+    </div>
+    <div class="ref">
+      <h4>Koyfin 与 eToro 布局</h4>
+      <p>Koyfin 用深色细框面板拼工作区；eToro 的布局预设把热力图、筛选器、事件和图表按「同一件事」组合联动。→ B 的矩阵与联动抽屉从这里来。</p>
+    </div>
+    <div class="ref">
+      <h4>Bloomberg 终端的可视化研究</h4>
+      <p>研究论文把终端的信息处理拆成「稳定空间位置 + 颜色表方向 + 大小表重要性」，让用户用直觉而不是数字比对得出结论。→ B 用格子颜色与格块面积承载方向与强度。</p>
+    </div>
+  </div>
+  <p class="note">真实画面取证见 <code>../../../../.local/acceptance/2026-12-08-monitoring-explore/refs/</code>（集思录、东方财富、DATAROMA、Koyfin）。Finviz、TradingView、Yahoo 在本机网络下返回 403 或超时，未取得画面，按未验证处理。</p>
+
+  <h2><span class="num">04</span>为什么这样改能解决「差很远」</h2>
+  <ul>
+    <li><b>把「一条名单」换成「能扫的表 / 能摸的地图 / 能读的简报」。</b>现在一屏只有两行命中，其余是空白；密度不是塞更多卡片，而是给出可比较的列、可切换的口径和可下钻的层级。</li>
+    <li><b>让列反映当前问题。</b>A 选 R2 时列变成收盘／前高／前低／突破幅度／窗口；选 R3 时变成量比／成交量／均量。专业感来自「口径跟着问题走」，不是来自更多颜色。</li>
+    <li><b>把「为什么命中」画成量。</b>阈值刻度尺（A/C）与矩阵色块（B）都能在 1 秒内说明「刚过头」还是「深度突破」，比「收盘 12.02 · 前高 12.01」这句话更快。</li>
+    <li><b>让历史与统计同屏可及。</b>近 5 日命中轨迹、重复命中主体、前次同规则结果、同期业务与留存复盘，原来分散在四个页面，现在都在主屏边上。</li>
+    <li><b>零命中也是信息。</b>R1 零命中在 A 的轨道里有覆盖条、在 B 的矩阵里整行可见、在 C 里有一段说明——不再是一句「暂无数据」。</li>
+  </ul>
+
+  <h2><span class="num">05</span>怎么选</h2>
+  <p>要改造成本最低、和现有浅色插件最连续，选 <b>A</b>：只动一页，组件仍是表格与侧栏。要让人第一次打开就「哇」一下并且愿意反复探索，选 <b>B</b>：但需要补一套深色 token，且要在窄栏 380px 下重排成单列矩阵。要突出「每天读结论」的使用节奏，选 <b>C</b>：适合命中稳定在 10 条上下的日子，命中变多时要加目录。</p>
+  <p>也可以拼：A 的列与依据尺 + B 的矩阵作为「区间回看」视图 + C 的侧栏业务统计。拼合前先确认主视口只保留一个主角。</p>
+
+  <p class="note">原型为纯 HTML/CSS/JS，无外部依赖，直接双击打开；1440×900 下无横向溢出、无控制台报错，文字与对比度检查已清零。窄栏 380px、暗色主题下的 A/C、以及真实数据接入均未实现，见交付说明。</p>
+</div>
+</body>
+</html>

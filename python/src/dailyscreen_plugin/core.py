@@ -90,6 +90,7 @@ from .monitoring.service import (
     COMMAND_RULE_UPDATE as MONITOR_RULE_UPDATE,
     COMMAND_RUN as MONITOR_RUN,
     READ_DATES as MONITOR_DATES,
+    READ_GRID as MONITOR_GRID,
     READ_HIT as MONITOR_HIT,
     READ_HITS as MONITOR_HITS,
     READ_REVIEW as MONITOR_REVIEW,
@@ -544,6 +545,8 @@ class Core:
             return self.monitoring.read_hits(payload)
         if kind == MONITOR_HIT:
             return self.monitoring.read_hit(payload)
+        if kind == MONITOR_GRID:
+            return self.monitoring.read_grid(payload)
         if kind == MONITOR_RULES:
             return self.monitoring.read_rules(payload)
         if kind == MONITOR_REVIEWS:

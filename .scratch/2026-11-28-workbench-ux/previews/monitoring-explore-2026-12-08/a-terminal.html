@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方向 A · 终端三栏 — 统计监控 / 规则榜单</title>
+<style>
+  :root{
+    --ground:#f1f3f8;
+    --panel:#ffffff;
+    --sunken:#f7f9fc;
+    --line:#e2e6ef;
+    --line-strong:#ccd4e2;
+    --ink:#0f1724;
+    --muted:#4c5870;
+    --subtle:#5c6779;
+    --accent:#2f5cf6;
+    --accent-ink:#2247d6;
+    --accent-wash:#eef2ff;
+    --up:#c0303a;
+    --up-wash:#fdeef0;
+    --down:#0a7a5c;
+    --down-wash:#e9f6f1;
+    --warn:#8f5a00;
+    --warn-wash:#fff5e6;
+    --sel:#e8eefc;
+    --row-h:35px;
+    --radius:8px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    background:var(--ground);
+    color:var(--ink);
+    font:400 13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  .app{height:100%;display:flex;flex-direction:column;overflow:hidden}
+
+  /* ── 顶栏 ───────────────────────────────────────────── */
+  .bar{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:18px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:14px;letter-spacing:.01em}
+  .brand .logo{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#2f5cf6,#7a4cf6)}
+  .tabs{display:flex;align-items:center;gap:2px}
+  .tab{padding:6px 11px;border-radius:6px;color:var(--muted);font-size:13px}
+  .tab:hover{background:var(--sunken);color:var(--ink)}
+  .tab.on{background:var(--accent-wash);color:var(--accent-ink);font-weight:600}
+  .bar-r{margin-left:auto;display:flex;align-items:center;gap:10px}
+  .sync{color:var(--subtle);font-size:12px}
+  .ghost{padding:5px 10px;border:1px solid var(--line);border-radius:6px;color:var(--muted);background:var(--panel);font-size:12.5px}
+  .ghost:hover{border-color:var(--line-strong);color:var(--ink)}
+  .primary{padding:6px 14px;border-radius:6px;background:var(--accent);color:#fff;font-size:13px;font-weight:600}
+  .primary:hover{background:var(--accent-ink)}
+
+  /* ── 上下文条 ────────────────────────────────────────── */
+  .band{flex:0 0 auto;display:flex;align-items:center;gap:16px;padding:9px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .band-date{display:flex;align-items:center;gap:8px}
+  .lbl{color:var(--subtle);font-size:12px}
+  .datepick{display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;font-size:13px;font-weight:600;background:var(--panel)}
+  .datepick .num{letter-spacing:.01em}
+  .hint{color:var(--subtle);font-size:11.5px}
+  .axis{display:flex;align-items:flex-end;gap:3px;height:26px;padding:0 2px}
+  .axis b{display:block;width:14px;background:var(--line-strong);border-radius:2px 2px 0 0;position:relative}
+  .axis b.on{background:var(--accent)}
+  .axis b:hover{background:var(--accent-ink)}
+  .metrics{display:flex;align-items:center;gap:18px;margin-left:6px;padding-left:18px;border-left:1px solid var(--line)}
+  .metric{display:flex;align-items:baseline;gap:6px}
+  .metric .v{font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+  .metric .k{color:var(--subtle);font-size:11.5px}
+  .metric .v.pending{color:var(--warn)}
+  .band-act{margin-left:auto;display:flex;align-items:center;gap:8px}
+
+  /* ── 三栏 ───────────────────────────────────────────── */
+  .cols{flex:1 1 auto;display:grid;grid-template-columns:196px minmax(0,1fr) 348px;min-height:0;background:var(--panel)}
+  .rail{border-right:1px solid var(--line);overflow:auto;background:var(--ground);padding:10px 0 16px}
+  .rail-h{display:flex;align-items:center;justify-content:space-between;padding:6px 12px 6px 14px;color:var(--subtle);font-size:11.5px;font-weight:600;letter-spacing:.02em}
+  .rail-h .more{font-weight:400;color:var(--accent-ink);font-size:11.5px}
+  .dlist{display:flex;flex-direction:column;gap:1px;padding:0 8px}
+  .ditem{display:flex;align-items:center;gap:8px;height:28px;padding:0 6px;border-radius:6px;color:var(--muted);font-size:12px}
+  .ditem .d{font-variant-numeric:tabular-nums;width:64px}
+  .ditem .c{font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--subtle)}
+  .ditem .bar{flex:1;height:4px;border-radius:2px;background:var(--line);overflow:hidden;display:flex}
+  .ditem .bar i{display:block;height:100%;background:var(--line-strong)}
+  .ditem:hover{background:var(--panel)}
+  .ditem.on{background:var(--sel);color:var(--ink);font-weight:600}
+  .ditem.on .bar i{background:var(--accent)}
+  .rlist{display:flex;flex-direction:column;gap:1px;padding:2px 8px}
+  .ritem{display:flex;flex-direction:column;gap:5px;padding:7px 6px 8px;border-radius:6px;color:var(--muted);text-align:left}
+  .ritem:hover{background:var(--panel)}
+  .ritem.on{background:var(--sel)}
+  .ritem .top{display:flex;align-items:center;gap:6px;font-size:12.5px}
+  .ritem .rk{font-size:11px;font-weight:700;color:var(--subtle);width:18px}
+  .ritem.on .top{color:var(--ink);font-weight:600}
+  .ritem .n{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ritem .h{font-variant-numeric:tabular-nums;font-size:12px;color:var(--ink)}
+  .ritem .h.zero{color:var(--subtle)}
+  .cov{display:flex;height:4px;border-radius:2px;overflow:hidden;background:#e6eaf2;margin-top:1px}
+  .cov i{display:block;height:100%}
+  .cov .m{background:var(--accent)}
+  .cov .e{background:#c6cfdf}
+  .cov .s{background:#e4c98a}
+  .ritem .meta{display:flex;gap:8px;font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums}
+  .rail-sep{height:1px;background:var(--line);margin:10px 12px}
+  .rail-note{padding:2px 14px 0;color:var(--subtle);font-size:11px;line-height:1.55}
+
+  /* ── 中间榜单 ────────────────────────────────────────── */
+  .board{min-width:0;display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line)}
+  .board-h{flex:0 0 auto;padding:10px 14px 0}
+  .board-t{display:flex;align-items:baseline;gap:10px}
+  .board-t h1{margin:0;font-size:17px;font-weight:650;letter-spacing:.01em}
+  .board-t .ver{font-size:11px;font-weight:600;color:var(--accent-ink);background:var(--accent-wash);padding:1px 6px;border-radius:999px;font-variant-numeric:tabular-nums}
+  .board-t .desc{color:var(--subtle);font-size:12px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .board-tools{display:flex;align-items:center;gap:8px;padding:9px 0 9px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:var(--panel)}
+  .seg button{padding:4px 11px;font-size:12.5px;color:var(--muted);border-right:1px solid var(--line)}
+  .seg button:last-child{border-right:0}
+  .seg button.on{background:var(--accent-wash);color:var(--accent-ink);font-weight:600}
+  .chk{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;padding:4px 8px;border-radius:6px}
+  .chk:hover{background:var(--sunken)}
+  .chk .box{width:13px;height:13px;border:1px solid var(--line-strong);border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:9px;color:transparent}
+  .chk.on .box{background:var(--accent);border-color:var(--accent);color:#fff}
+  .tools-r{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--subtle);font-size:11.5px}
+
+  .tablewrap{flex:1 1 auto;min-height:0;overflow:auto;border-top:1px solid var(--line)}
+  table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
+  thead th{position:sticky;top:0;z-index:2;background:var(--sunken);border-bottom:1px solid var(--line);color:var(--subtle);font-size:11.5px;font-weight:600;text-align:left;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  thead th.num{text-align:right}
+  tbody td{border-bottom:1px solid #eef1f7;padding:0 10px;height:var(--row-h);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;color:var(--ink);vertical-align:middle}
+  tbody td.num{text-align:right;font-variant-numeric:tabular-nums}
+  tbody tr{cursor:pointer}
+  tbody tr:hover td{background:var(--sunken)}
+  tbody tr.on td{background:var(--sel)}
+  tbody tr.on td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+  .nm{font-weight:600}
+  .cd{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11.5px;color:var(--subtle)}
+  .tagrule{display:inline-block;font-size:11px;font-weight:700;color:var(--muted);background:var(--sunken);border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-right:4px;font-variant-numeric:tabular-nums}
+  .dir{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600}
+  .dir.up{color:var(--up)}
+  .dir.down{color:var(--down)}
+  .dir .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .chg.up{color:var(--up)}
+  .chg.down{color:var(--down)}
+  .why{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .why b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .hist{display:inline-flex;align-items:center;gap:3px;height:14px}
+  .hist i{display:block;width:8px;height:8px;background:#e5e9f1;border-radius:2px}
+  .hist i.hit{background:var(--accent)}
+  .hist i.turn{background:var(--warn)}
+  .state{display:inline-flex;align-items:center;gap:5px;font-size:11.5px}
+  .state.new{color:var(--warn);font-weight:600}
+  .state.seen{color:var(--subtle)}
+  .tdot{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .board-f{flex:0 0 auto;display:flex;align-items:center;gap:14px;padding:7px 14px;border-top:1px solid var(--line);color:var(--subtle);font-size:11.5px;background:var(--panel)}
+  .board-f b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .board-f .r{margin-left:auto}
+  .repstrip{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--line);background:var(--sunken)}
+  .rep-t{font-size:11.5px;color:var(--subtle);white-space:nowrap}
+  .rep-chips{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;overflow:hidden}
+  .rep-chip{display:inline-flex;align-items:baseline;gap:5px;padding:2px 8px;border:1px solid var(--line-strong);border-radius:999px;background:var(--panel);font-size:11.5px;color:var(--ink);white-space:nowrap}
+  .rep-chip:hover{border-color:var(--accent);color:var(--accent-ink)}
+  .rep-chip s{text-decoration:none;color:var(--subtle);font-variant-numeric:tabular-nums}
+  .rep-chip em{font-style:normal;font-weight:600;font-variant-numeric:tabular-nums;color:var(--accent-ink)}
+  .rep-r{margin-left:auto;font-size:11.5px;color:var(--subtle);white-space:nowrap}
+  .rep-r b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+
+  /* ── 右侧依据 ────────────────────────────────────────── */
+  .detail{min-width:0;overflow:auto;background:var(--panel);padding:12px 14px 18px}
+  .d-head{display:flex;align-items:center;gap:8px}
+  .d-head h2{margin:0;font-size:17px;font-weight:650}
+  .d-head .code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11.5px;color:var(--subtle)}
+  .d-badges{margin-left:auto;display:flex;gap:5px}
+  .badge{font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .badge.up{color:var(--up);border-color:#f0c6c9;background:var(--up-wash)}
+  .badge.down{color:var(--down);border-color:#bfe3d6;background:var(--down-wash)}
+  .badge.new{color:var(--warn);border-color:#edd6ab;background:var(--warn-wash)}
+  .d-claim{margin:8px 0 0;font-size:13.5px;line-height:1.55;color:var(--ink)}
+  .d-claim b{font-variant-numeric:tabular-nums}
+
+  .sec{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+  .sec-h{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .sec-h h3{margin:0;font-size:12px;font-weight:600;color:var(--subtle);letter-spacing:.02em}
+  .sec-h .r{margin-left:auto;font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums}
+
+  .gauge{padding:2px 0 0}
+  .gauge-legend{display:flex;align-items:baseline;gap:12px;font-size:11.5px;color:var(--subtle);margin-bottom:9px}
+  .gauge-legend b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .gauge-legend .d{margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums}
+  .gauge-track{position:relative;height:14px}
+  .gauge-ln{position:absolute;left:0;right:0;top:6px;height:2px;background:var(--line);border-radius:1px}
+  .gauge-fill{position:absolute;left:0;top:5px;height:4px;border-radius:2px;background:#c9d6fd}
+  .gauge-th{position:absolute;top:1px;width:2px;height:12px;background:var(--ink);border-radius:1px;transform:translateX(-1px)}
+  .gauge-dot{position:absolute;top:2px;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--panel),0 0 0 3px var(--accent);transform:translateX(-5px)}
+  .gauge-ghost{position:absolute;top:3px;width:8px;height:8px;border-radius:50%;border:2px solid var(--subtle);background:var(--panel);transform:translateX(-4px)}
+  .gauge-bot{display:flex;justify-content:space-between;margin-top:7px;font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums}
+
+  .readings{display:grid;grid-template-columns:1fr 1fr;column-gap:20px;row-gap:6px}
+  .rd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:12.5px;min-width:0}
+  .rd span{color:var(--subtle);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rd b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .rd b .u{color:var(--subtle);font-size:11px;font-weight:400;margin-left:2px}
+
+  .prev{display:flex;flex-direction:column;gap:6px}
+  .prow{display:grid;grid-template-columns:74px 1fr auto;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+  .prow .d{font-variant-numeric:tabular-nums;color:var(--subtle)}
+  .prow .v{font-variant-numeric:tabular-nums;color:var(--ink)}
+  .prow.miss .v{color:var(--subtle)}
+
+  .spark{display:block;width:100%;height:56px}
+  .spark-lb{display:flex;justify-content:space-between;font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums;margin-top:2px}
+  .mlist,.others{display:flex;flex-direction:column}
+  .mrow,.orow{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;height:27px;font-size:12px;border-top:1px solid #eef1f7;text-align:left;color:var(--ink)}
+  .mrow:first-child,.orow:first-child{border-top:0}
+  .orow:hover{background:var(--sunken)}
+  .mn{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mc{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11px;color:var(--subtle)}
+  .mv{font-variant-numeric:tabular-nums;font-weight:600;min-width:56px;text-align:right}
+  .mv.up{color:var(--up)}
+  .mv.down{color:var(--down)}
+
+  .acts{position:sticky;bottom:-18px;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px -14px -18px;padding:10px 14px 14px;background:var(--panel);border-top:1px solid var(--line)}
+  .acts .btn{display:flex;align-items:center;justify-content:center;gap:6px;height:32px;border:1px solid var(--line-strong);border-radius:6px;font-size:12.5px;color:var(--ink);background:var(--panel);font-weight:500}
+  .acts .btn:hover{background:var(--sunken)}
+  .acts .btn.primary{grid-column:1/-1;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .acts .btn.primary:hover{background:var(--accent-ink)}
+
+  details.tech{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+  details.tech summary{cursor:pointer;font-size:11.5px;color:var(--subtle);list-style:none}
+  details.tech summary::-webkit-details-marker{display:none}
+  details.tech summary::before{content:"▸ ";}
+  details.tech[open] summary::before{content:"▾ ";}
+  details.tech pre{margin:6px 0 0;font:400 11px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--muted);background:var(--sunken);border:1px solid var(--line);border-radius:6px;padding:8px;white-space:pre-wrap;word-break:break-all}
+
+  .empty{padding:26px 14px;color:var(--subtle);font-size:12.5px;line-height:1.6}
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-thumb{background:#d3d9e4;border-radius:5px}
+  ::-webkit-scrollbar-track{background:transparent}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <div class="brand"><span class="logo"></span>DailyScreen Lite</div>
+    <nav class="tabs">
+      <button class="tab">问财选股</button>
+      <button class="tab">导入股票</button>
+      <button class="tab">候选归类</button>
+      <button class="tab">自选观察</button>
+      <button class="tab on">统计监控</button>
+      <button class="tab">数据后台</button>
+    </nav>
+    <div class="bar-r">
+      <span class="sync">已同步 2026-11-27 17:53</span>
+      <button class="ghost">刷新</button>
+    </div>
+  </header>
+
+  <section class="band">
+    <div class="band-date">
+      <span class="lbl">评估日</span>
+      <button class="datepick num" id="datePick">2026-11-27 <span style="color:var(--subtle)">▾</span></button>
+      <span class="hint">最近目标交易日 2026-12-01 · 9 个已评估日</span>
+    </div>
+    <div class="metrics" id="metrics"></div>
+    <div class="band-act">
+      <button class="ghost">本次评估详情</button>
+      <button class="primary">立即评估</button>
+    </div>
+  </section>
+
+  <div class="cols">
+    <aside class="rail">
+      <div class="rail-h"><span>评估日</span><button class="more">全部区间</button></div>
+      <div class="dlist" id="dateList"></div>
+      <div class="rail-sep"></div>
+      <div class="rail-h"><span>规则</span><span style="font-weight:400;color:var(--subtle)">6 条 · 1 条零命中</span></div>
+      <div class="rlist" id="ruleList"></div>
+      <div class="rail-note">覆盖条：实心为命中，灰为可评估未命中，米色为数据不足。</div>
+    </aside>
+
+    <main class="board">
+      <div class="board-h">
+        <div class="board-t">
+          <h1 id="boardTitle">全部规则 · 日 K</h1>
+          <span class="ver" id="boardVer">v1</span>
+          <span class="desc" id="boardDesc">2026-11-27 命中 11 条，覆盖 44 只证券与 2 个观察组</span>
+        </div>
+        <div class="board-tools">
+          <div class="seg" id="rangeSeg">
+            <button class="on">日</button><button>周</button><button>月</button><button>区间</button>
+          </div>
+          <button class="chk" id="pendingOnly"><span class="box">✓</span>只看待看 5</button>
+          <div class="tools-r"><span id="colHint">列随规则切换</span></div>
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr id="theadRow"></tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+      <div class="repstrip">
+        <span class="rep-t">近 5 个交易日重复命中</span>
+        <div class="rep-chips" id="repChips"></div>
+        <span class="rep-r">区间 2026-11-23 至 2026-11-27 · 命中 <b>41</b> 次 · 去重主体 <b>19</b> 个</span>
+      </div>
+      <div class="board-f">
+        <span>显示 <b id="rowCount">0</b> 条 · 去重主体 <b id="subjCount">0</b> 个</span>
+        <span>待看 <b id="pendingCount">0</b></span>
+        <span class="r">↑↓ 切换主体 · 回车打开详情 · 数字列可点排序（原型未接）</span>
+      </div>
+    </main>
+
+    <aside class="detail" id="detail"></aside>
+  </div>
+</div>
+
+<script>
+/* ── 示例数据（与工单 05 的字段同源，数值为示例） ───────────────── */
+const RULES = [
+  {k:'R1', n:'入选后走得稳', v:1, evaluated:12, matched:0, insufficient:1, desc:'曾搁置或暂不关注的入选股票，累计涨幅与期间回撤同时满足条件。'},
+  {k:'R2', n:'创近期新高或新低', v:1, evaluated:44, matched:4, insufficient:0, desc:'日收盘价突破此前区间的高点或低点。'},
+  {k:'R3', n:'放量上涨或下跌', v:1, evaluated:44, matched:2, insufficient:2, desc:'当日成交量相对前期均量放大，并达到同方向涨跌条件。'},
+  {k:'R5', n:'回撤后修复', v:2, evaluated:44, matched:2, insufficient:1, desc:'阶段回撤后出现明确修复。'},
+  {k:'R6', n:'观察组普遍走强或转弱', v:1, evaluated:2, matched:1, insufficient:1, desc:'按同一窗口统计组内方向、涨跌幅中位数与覆盖。'},
+  {k:'R9', n:'波动收窄后突破', v:3, evaluated:44, matched:2, insufficient:0, desc:'布林带宽处于低位后突破上轨或下轨。'}
+];
+
+const HITS = [
+  {id:'h1', name:'平安银行', code:'000001', kind:'security', rules:['R2'], dir:'up', close:12.02, chg:+1.86, priorHigh:12.01, priorLow:11.82, window:20, chgDay:'+1.86%', volRatio:1.42, ghostClose:11.85, new:true,
+    claim:'收盘 12.02 高于此前 20 日高点 12.01，突破 0.08%；当日上涨 1.86%。',
+    prev:[{d:'2026-11-20',ok:false,v:'11.85 / 前高 11.92'},{d:'2026-11-13',ok:true,v:'11.90 / 前高 11.88'}],
+    series:[11.42,11.5,11.47,11.53,11.49,11.58,11.62,11.55,11.6,11.67,11.72,11.66,11.71,11.75,11.7,11.74,11.8,11.76,11.83,11.79,11.85,11.88,11.84,11.9,11.95,11.92,11.97,11.94,12.0,12.02]},
+  {id:'h2', name:'浦发银行', code:'600000', kind:'security', rules:['R2'], dir:'up', close:13.02, chg:+0.92, priorHigh:13.01, priorLow:12.66, window:20, chgDay:'+0.92%', volRatio:1.08, ghostClose:12.90, new:false,
+    claim:'收盘 13.02 高于此前 20 日高点 13.01，突破 0.08%。',
+    prev:[{d:'2026-11-20',ok:false,v:'12.90 / 前高 13.01'}],
+    series:[12.6,12.65,12.72,12.68,12.74,12.8,12.77,12.83,12.9,12.86,12.92,12.88,12.95,12.91,12.97,12.93,12.99,12.95,13.0,12.96,13.01,12.98,13.02]},
+  {id:'h3', name:'招商银行', code:'600036', kind:'security', rules:['R2'], dir:'up', close:38.62, chg:+0.71, priorHigh:38.51, priorLow:37.2, window:20, chgDay:'+0.71%', volRatio:0.96, ghostClose:38.10, new:false,
+    claim:'收盘 38.62 高于此前 20 日高点 38.51，突破 0.29%。',
+    prev:[{d:'2026-11-20',ok:false,v:'38.10 / 前高 38.51'}],
+    series:[37.4,37.55,37.6,37.48,37.7,37.82,37.75,37.9,38.02,37.95,38.1,38.2,38.12,38.28,38.35,38.22,38.4,38.33,38.45,38.38,38.51,38.48,38.62]},
+  {id:'h4', name:'立讯精密', code:'002475', kind:'security', rules:['R2'], dir:'down', close:31.20, chg:-2.44, priorHigh:33.4, priorLow:31.45, window:20, chgDay:'-2.44%', volRatio:1.36, ghostClose:32.05, new:true,
+    claim:'收盘 31.20 低于此前 20 日低点 31.45，向下突破 0.79%；当日下跌 2.44%。',
+    prev:[{d:'2026-11-20',ok:false,v:'32.05 / 前低 31.45'}],
+    series:[33.6,33.4,33.2,33.35,33.1,32.9,33.0,32.8,32.95,32.7,32.85,32.6,32.7,32.5,32.62,32.4,32.3,32.42,32.2,32.1,32.3,32.05,31.8,31.62,31.5,31.45,31.4,31.6,31.4,31.2]},
+  {id:'h5', name:'冰山冷热', code:'000530', kind:'security', rules:['R3'], dir:'up', close:2.84, chg:+6.77, volRatio:2.31, avgVolume:135135, volume:312000, window:20, chgDay:'+6.77%', new:true,
+    claim:'当日成交量 312,000 手，为 20 日均量 135,135 手的 2.31 倍；收盘上涨 6.77%，同向放量。',
+    prev:[{d:'2026-11-20',ok:false,v:'量比 1.12 · +0.38%'}],
+    series:[2.62,2.58,2.66,2.63,2.6,2.64,2.61,2.67,2.65,2.7,2.68,2.72,2.69,2.66,2.7,2.74,2.71,2.68,2.66,2.7,2.73,2.69,2.66,2.68,2.71,2.66,2.7,2.72,2.66,2.84]},
+  {id:'h6', name:'紫金矿业', code:'601899', kind:'security', rules:['R3'], dir:'up', close:18.44, chg:+4.18, volRatio:2.02, avgVolume:1024000, volume:2068000, window:20, chgDay:'+4.18%', new:false,
+    claim:'当日成交量 2,068,000 手，为 20 日均量 1,024,000 手的 2.02 倍；收盘上涨 4.18%。',
+    prev:[{d:'2026-11-13',ok:true,v:'量比 1.84 · +3.02%'}],
+    series:[17.1,17.3,17.22,17.45,17.38,17.5,17.42,17.6,17.55,17.68,17.6,17.72,17.65,17.58,17.7,17.62,17.55,17.68,17.6,17.5,17.62,17.7,17.65,17.58,17.72,17.8,17.76,17.9,18.1,18.44]},
+  {id:'h7', name:'万科A', code:'000002', kind:'security', rules:['R5'], dir:'up', close:7.31, chg:+1.11, drawdown:18.02, repair:4.03, window:60, chgDay:'+1.11%', new:false,
+    claim:'60 日阶段回撤 18.02%，低点后修复 4.03%，越过 4% 修复下限。',
+    prev:[{d:'2026-11-20',ok:false,v:'修复 3.12% / 回撤 18.9%'}],
+    series:[8.9,8.75,8.6,8.5,8.62,8.48,8.35,8.42,8.3,8.18,8.25,8.12,8.05,8.16,8.08,8.0,7.92,7.98,7.9,7.82,7.86,7.78,7.7,7.74,7.68,7.6,7.52,7.46,7.4,7.38,7.44,7.5,7.31]},
+  {id:'h8', name:'京东方A', code:'000725', kind:'security', rules:['R5'], dir:'up', close:4.02, chg:+0.75, drawdown:12.4, repair:3.1, window:60, chgDay:'+0.75%', new:false,
+    claim:'60 日阶段回撤 12.40%，低点后修复 3.10%。',
+    prev:[{d:'2026-11-18',ok:false,v:'修复 2.40% / 回撤 12.8%'}],
+    series:[4.42,4.38,4.35,4.3,4.26,4.3,4.24,4.2,4.16,4.2,4.14,4.1,4.06,4.1,4.04,4.0,3.96,3.92,3.96,3.9,3.86,3.9,3.88,3.92,3.9,3.94,3.92,3.96,3.94,3.98,4.0,4.02]},
+  {id:'h9', name:'银行-低估值', code:'观察组 · 7 只', kind:'group', rules:['R6'], dir:'up', breadth:71, median:1.2, coverage:'7/7', window:20, chgDay:'+1.20%', new:true,
+    claim:'组内 7 只成员中 5 只走强（广度 71%），涨跌幅中位数 +1.20%，覆盖 7/7。',
+    prev:[{d:'2026-11-25',ok:false,v:'广度 43% · 中位数 +0.12%'}],
+    members:[['平安银行','000001',1.86],['浦发银行','600000',0.92],['招商银行','600036',0.71],['兴业银行','601166',0.34],['中信银行','601998',-0.12],['民生银行','600016',0.55],['光大银行','601818',0.18]], series:[]},
+  {id:'h10', name:'宁德时代', code:'300750', kind:'security', rules:['R9'], dir:'down', close:176.2, chg:-3.12, bandwidth:2.9, bandThreshold:3.5, lower:178.4, window:20, lookback:120, chgDay:'-3.12%', new:false,
+    claim:'布林带宽 2.90% 低于 3.50% 低位阈值，收盘 176.20 跌破下轨 178.40。',
+    prev:[{d:'2026-11-19',ok:false,v:'带宽 3.62% · 收盘 181.4'}],
+    series:[196,193,190,188,191,187,184,186,182,185,183,180,182,184,181,179,181,183,180,182,184,181,179,181,183,180,178,180,182,176.2]},
+  {id:'h11', name:'贵州茅台', code:'600519', kind:'security', rules:['R9'], dir:'up', close:1692.5, chg:+1.42, bandwidth:2.4, bandThreshold:3.5, upper:1688.0, window:20, lookback:120, chgDay:'+1.42%', new:true,
+    claim:'布林带宽 2.40% 低于 3.50% 低位阈值，收盘 1692.50 突破上轨 1688.00。',
+    prev:[{d:'2026-11-21',ok:false,v:'带宽 2.61% · 收盘 1668.0'}],
+    series:[1642,1648,1644,1650,1646,1652,1658,1654,1660,1656,1662,1668,1664,1670,1666,1672,1668,1674,1670,1676,1672,1678,1674,1680,1676,1682,1678,1684,1680,1692.5]}
+];
+
+const DATES = [
+  {d:'2026-11-27', ids:['h1','h2','h3','h4','h5','h6','h7','h8','h9','h10','h11']},
+  {d:'2026-11-26', ids:['h2','h4','h6','h7','h9','h10']},
+  {d:'2026-11-25', ids:['h1','h3','h5','h7','h10']},
+  {d:'2026-11-24', ids:['h3','h6','h8']},
+  {d:'2026-11-23', ids:['h2','h4','h5','h8','h11']},
+  {d:'2026-11-20', ids:['h2','h6','h7','h10']},
+  {d:'2026-11-19', ids:['h1','h3','h8']},
+  {d:'2026-11-18', ids:['h4','h6','h7']},
+  {d:'2026-11-17', ids:['h1','h5','h9']}
+];
+
+/* ── 状态 ─────────────────────────────────────────────── */
+const state = { date:'2026-11-27', rule:'all', range:'日', pending:false, selected:'h1' };
+
+const RULE_BY_KEY = Object.fromEntries(RULES.map(r=>[r.k,r]));
+
+/* ── 表格列（随规则切换） ─────────────────────────────── */
+const COLUMNS = {
+  all:[
+    {k:'name',l:'主体',w:'134px'},
+    {k:'code',l:'代码',w:'78px'},
+    {k:'rule',l:'规则',w:'104px'},
+    {k:'dir',l:'方向',w:'58px'},
+    {k:'close',l:'收盘',w:'78px',num:true},
+    {k:'chg',l:'涨跌幅',w:'76px',num:true},
+    {k:'hist',l:'近 5 日',w:'66px'},
+    {k:'why',l:'主要依据',w:'auto'},
+    {k:'state',l:'状态',w:'62px'}
+  ],
+  R1:[
+    {k:'name',l:'主体',w:'150px'},{k:'code',l:'代码',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'close',l:'收盘',w:'84px',num:true},{k:'chg',l:'累计涨幅',w:'88px',num:true},
+    {k:'drawdown',l:'期间回撤',w:'88px',num:true},{k:'why',l:'主要依据',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ],
+  R2:[
+    {k:'name',l:'主体',w:'150px'},{k:'code',l:'代码',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'close',l:'收盘',w:'84px',num:true},{k:'priorHigh',l:'前高',w:'84px',num:true},
+    {k:'priorLow',l:'前低',w:'84px',num:true},{k:'breakPct',l:'突破幅度',w:'88px',num:true},
+    {k:'window',l:'窗口',w:'62px',num:true},{k:'prev',l:'前次同规则',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ],
+  R3:[
+    {k:'name',l:'主体',w:'150px'},{k:'code',l:'代码',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'close',l:'收盘',w:'84px',num:true},{k:'chg',l:'涨跌幅',w:'84px',num:true},
+    {k:'volRatio',l:'量比',w:'68px',num:true},{k:'volume',l:'成交量(手)',w:'106px',num:true},
+    {k:'avgVolume',l:'20 日均量',w:'106px',num:true},{k:'prev',l:'前次同规则',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ],
+  R5:[
+    {k:'name',l:'主体',w:'150px'},{k:'code',l:'代码',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'close',l:'收盘',w:'84px',num:true},{k:'drawdown',l:'阶段回撤',w:'92px',num:true},
+    {k:'repair',l:'低点后修复',w:'104px',num:true},{k:'window',l:'窗口',w:'62px',num:true},
+    {k:'prev',l:'前次同规则',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ],
+  R6:[
+    {k:'name',l:'观察组',w:'180px'},{k:'code',l:'覆盖',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'breadth',l:'走强广度',w:'92px',num:true},{k:'median',l:'中位数',w:'84px',num:true},
+    {k:'window',l:'窗口',w:'62px',num:true},{k:'prev',l:'前次同规则',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ],
+  R9:[
+    {k:'name',l:'主体',w:'150px'},{k:'code',l:'代码',w:'92px'},{k:'dir',l:'方向',w:'64px'},
+    {k:'close',l:'收盘',w:'92px',num:true},{k:'bandwidth',l:'带宽',w:'76px',num:true},
+    {k:'bandThreshold',l:'低位阈值',w:'92px',num:true},{k:'upper',l:'上轨 / 下轨',w:'126px',num:true},
+    {k:'prev',l:'前次同规则',w:'auto'},{k:'state',l:'状态',w:'70px'}
+  ]
+};
+
+/* ── 工具 ─────────────────────────────────────────────── */
+const fmt = (n, d=2) => n==null ? '—' : Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d, maximumFractionDigits:d});
+const pct = (n, d=2) => (n>0?'+':'') + Number(n).toFixed(d) + '%';
+const arrow = dir => dir==='up'?'↑':dir==='down'?'↓':'·';
+const hitIdsFor = d => (DATES.find(x=>x.d===d)||{ids:[]}).ids;
+const hitsFor = () => hitIdsFor(state.date).map(id=>HITS.find(h=>h.id===id)).filter(Boolean);
+const ruleMatched = (h, rk) => h.rules.includes(rk);
+const visible = () => {
+  let list = hitsFor();
+  if (state.rule!=='all') list = list.filter(h=>ruleMatched(h,state.rule));
+  if (state.pending) list = list.filter(h=>h.new);
+  return list;
+};
+const selectedHit = () => visible().find(h=>h.id===state.selected) || visible()[0] || null;
+
+/* 近 5 日命中轨迹 */
+const recentDates = (date) => {
+  const i = DATES.findIndex(d=>d.d===date);
+  return DATES.slice(i, i+5);
+};
+
+/* ── 渲染：上下文条 ───────────────────────────────────── */
+function renderBand(){
+  const list = hitsFor();
+  const pending = list.filter(h=>h.new).length;
+  const subjects = new Set(list.map(h=>h.name)).size;
+  document.getElementById('metrics').innerHTML = [
+    ['命中', list.length, ''],
+    ['待看', pending, 'pending'],
+    ['去重主体', subjects, ''],
+    ['可评估', 44, '']
+  ].map(([k,v,cls])=>`<div class="metric"><span class="v ${cls}">${v}</span><span class="k">${k}</span></div>`).join('');
+  document.getElementById('datePick').innerHTML = `${state.date} <span style="color:var(--subtle)">▾</span>`;
+}
+
+/* ── 渲染：左轨 ───────────────────────────────────────── */
+function renderRail(){
+  const max = 11;
+  document.getElementById('dateList').innerHTML = DATES.map(d=>{
+    const n = d.ids.length;
+    return `<button class="ditem ${d.d===state.date?'on':''}" data-date="${d.d}">
+      <span class="d">${d.d.slice(5)}</span>
+      <span class="c">${n}</span>
+      <span class="bar"><i style="width:${Math.round(n/max*100)}%"></i></span>
+    </button>`;
+  }).join('');
+  document.getElementById('ruleList').innerHTML = RULES.map(r=>{
+    const tot = Math.max(r.evaluated,1);
+    const m = Math.round(r.matched/tot*100), s = Math.round(r.insufficient/tot*100);
+    const e = Math.max(0,100-m-s);
+    return `<button class="ritem ${state.rule===r.k?'on':''}" data-rule="${r.k}">
+      <span class="top"><span class="rk">${r.k}</span><span class="n">${r.n}</span><span class="h ${r.matched?'':'zero'}">${r.matched}</span></span>
+      <span class="cov"><i class="m" style="width:${m}%"></i><i class="e" style="width:${e}%"></i><i class="s" style="width:${s}%"></i></span>
+      <span class="meta"><span>v${r.v}</span><span>可评估 ${r.evaluated}</span><span>不足 ${r.insufficient}</span></span>
+    </button>`;
+  }).join('') + `<button class="ritem ${state.rule==='all'?'on':''}" data-rule="all" style="margin-top:4px">
+      <span class="top"><span class="rk">∑</span><span class="n">全部规则</span><span class="h">${hitsFor().length}</span></span>
+      <span class="meta"><span>合计命中</span><span>去重主体 ${new Set(hitsFor().map(h=>h.name)).size}</span></span>
+    </button>`;
+}
+
+/* ── 渲染：榜单 ───────────────────────────────────────── */
+function cellHtml(h, col){
+  switch(col.k){
+    case 'name': return `<span class="nm">${h.name}</span>`;
+    case 'code': return h.kind==='group' ? `<span class="cd" style="font-family:inherit">${h.code}</span>` : `<span class="cd">${h.code}</span>`;
+    case 'rule': return h.rules.map(r=>`<span class="tagrule">${r}</span>`).join('');
+    case 'dir': return `<span class="dir ${h.dir}"><span class="dot"></span>${h.dir==='up'?'走强':'转弱'}</span>`;
+    case 'close': return h.close==null?'—':fmt(h.close);
+    case 'chg': return h.chg==null ? (h.median!=null?`<span class="chg up">${pct(h.median)}</span>`:'—') : `<span class="chg ${h.chg>=0?'up':'down'}">${pct(h.chg)}</span>`;
+    case 'chgDay': return fmt(h.close);
+    case 'priorHigh': return h.priorHigh==null?'—':fmt(h.priorHigh);
+    case 'priorLow': return h.priorLow==null?'—':fmt(h.priorLow);
+    case 'breakPct': {
+      if (h.kind==='group') return '—';
+      const base = h.dir==='up' ? h.priorHigh : h.priorLow;
+      const v = (h.close-base)/base*100;
+      return `<span class="chg ${v>=0?'up':'down'}">${pct(v)}</span>`;
+    }
+    case 'window': return h.window ?? '—';
+    case 'volume': return fmt(h.volume,0);
+    case 'avgVolume': return fmt(h.avgVolume,0);
+    case 'volRatio': return fmt(h.volRatio);
+    case 'drawdown': return h.drawdown==null?'—':`<span class="chg down">${fmt(h.drawdown)}%</span>`;
+    case 'repair': return h.repair==null?'—':`<span class="chg up">${fmt(h.repair)}%</span>`;
+    case 'breadth': return `${h.breadth}%`;
+    case 'median': return `<span class="chg up">${pct(h.median)}</span>`;
+    case 'bandwidth': return `${fmt(h.bandwidth)}%`;
+    case 'bandThreshold': return `${fmt(h.bandThreshold)}%`;
+    case 'upper': return h.dir==='up' ? fmt(h.upper) : fmt(h.lower);
+    case 'why': return `<div class="why" title="${h.claim}">${h.claim.split('，')[0]}</div>`;
+    case 'prev': {
+      const p = h.prev && h.prev[0];
+      if(!p) return '<span style="color:var(--subtle)">无前次</span>';
+      return `<span style="color:var(--subtle)">${p.d.slice(5)} ${p.ok?'命中':'未命中'} · ${p.v}</span>`;
+    }
+    case 'hist': {
+      const rd = recentDates(state.date);
+      return `<span class="hist">${rd.slice().reverse().map(d=>{
+        const ids = hitIdsFor(d.d);
+        const hit = ids.includes(h.id);
+        return `<i class="${hit?'hit':''}" title="${d.d} ${hit?'命中':'未命中'}"></i>`;
+      }).join('')}</span>`;
+    }
+    case 'state': return h.new ? `<span class="state new"><span class="tdot"></span>待看</span>` : `<span class="state seen"><span class="tdot"></span>已浏览</span>`;
+    default: return '—';
+  }
+}
+
+function renderBoard(){
+  const rule = state.rule==='all' ? null : RULE_BY_KEY[state.rule];
+  document.getElementById('boardTitle').textContent = rule ? `${rule.k} · ${rule.n} · ${state.range} K` : `全部规则 · ${state.range} K`;
+  document.getElementById('boardVer').textContent = rule ? `v${rule.v}` : '6 条';
+  const list = hitsFor();
+  document.getElementById('boardDesc').textContent = rule
+    ? `${state.date} 该规则命中 ${list.filter(h=>ruleMatched(h,rule.k)).length} 条，可评估 ${rule.evaluated} 项，数据不足 ${rule.insufficient} 项`
+    : `${state.date} 命中 ${list.length} 条，覆盖 44 只证券与 2 个观察组`;
+
+  const cols = COLUMNS[state.rule] || COLUMNS.all;
+  document.getElementById('theadRow').innerHTML = cols.map(c=>
+    `<th class="${c.num?'num':''}" style="${c.w!=='auto'?`width:${c.w}`:''}">${c.l}</th>`).join('');
+
+  const rows = visible();
+  document.getElementById('tbody').innerHTML = rows.length ? rows.map(h=>`
+    <tr data-id="${h.id}" class="${h.id===(selectedHit()||{}).id?'on':''}">
+      ${cols.map(c=>`<td class="${c.num?'num':''}">${cellHtml(h,c)}</td>`).join('')}
+    </tr>`).join('') : `<tr><td colspan="${cols.length}"><div class="empty">该规则在此日期没有命中。零命中不等于未评估：可评估 ${rule?rule.evaluated:44} 项、数据不足 ${rule?rule.insufficient:0} 项，可在「本次评估详情」查看逐项读数。</div></td></tr>`;
+
+  document.getElementById('rowCount').textContent = rows.length;
+  document.getElementById('subjCount').textContent = new Set(rows.map(r=>r.name)).size;
+  document.getElementById('pendingCount').textContent = rows.filter(r=>r.new).length;
+  document.getElementById('colHint').textContent = state.rule==='all' ? '选一条规则看该规则专属列' : '列已按该规则口径展开';
+  renderRepeats();
+}
+
+/* 近 5 个交易日的重复命中：同一主体在多个评估日出现 */
+function renderRepeats(){
+  const rd = recentDates(state.date);
+  const counts = new Map();
+  rd.forEach(d=>hitIdsFor(d.d).forEach(id=>counts.set(id,(counts.get(id)||0)+1)));
+  const list = [...counts.entries()].filter(([,n])=>n>1)
+    .sort((a,b)=>b[1]-a[1])
+    .slice(0,6)
+    .map(([id,n])=>{
+      const h = HITS.find(x=>x.id===id);
+      return `<button class="rep-chip" data-rep="${id}">${h.name}<s>${h.kind==='group'?'观察组':h.code}</s><em>${n} 次</em></button>`;
+    });
+  document.getElementById('repChips').innerHTML = list.join('') || '<span style="color:var(--subtle);font-size:11.5px">近 5 个交易日没有重复命中的主体</span>';
+}
+
+/* ── 渲染：右侧依据 ───────────────────────────────────── */
+function gaugeFor(h){
+  if(h.rules.includes('R2')) {
+    const base = h.dir==='up' ? h.priorHigh : h.priorLow;
+    const delta = (h.close-base)/base*100;
+    return {lo:base*0.975, hi:base*1.025, value:h.close, ref:base,
+      valLb:fmt(h.close)+' 元', refLb:(h.dir==='up'?'前高 ':'前低 ')+fmt(base)+' 元', unit:'元',
+      delta:(h.dir==='up'?'突破 ':'跌破 ')+pct(delta), tone:delta>=0?'up':'down', ghost:h.ghostClose ?? null};
+  }
+  if(h.rules.includes('R3')) return {lo:1, hi:2.6, value:h.volRatio, ref:1.8, valLb:'量比 '+fmt(h.volRatio)+' 倍',
+    refLb:'阈值 1.80 倍', unit:'倍', delta:'高于阈值 '+Math.round((h.volRatio/1.8-1)*100)+'%', tone:'up', ghost:null};
+  if(h.rules.includes('R5')) return {lo:0, hi:6, value:h.repair, ref:4, valLb:'修复 '+fmt(h.repair)+'%',
+    refLb:'修复下限 4.00%', unit:'%', delta:(h.repair-4>=0?'+':'')+fmt(h.repair-4)+' 个百分点', tone:h.repair>=4?'up':'down', ghost:null};
+  if(h.rules.includes('R6')) return {lo:0, hi:100, value:h.breadth, ref:70, valLb:'广度 '+h.breadth+'%',
+    refLb:'广度下限 70%', unit:'%', delta:'+'+(h.breadth-70)+' 个百分点', tone:'up', ghost:null};
+  if(h.rules.includes('R9')) return {lo:1.8, hi:4.2, value:h.bandwidth, ref:h.bandThreshold, valLb:'带宽 '+fmt(h.bandwidth)+'%',
+    refLb:'低位阈值 '+fmt(h.bandThreshold)+'%', unit:'%', delta:fmt(h.bandwidth-h.bandThreshold)+' 个百分点', tone:'up', ghost:null};
+  return null;
+}
+
+function sparkSvg(series, dir){
+  if(!series || series.every(v=>v===0)) return '';
+  const w=318, h=56, pad=2;
+  const min=Math.min(...series), max=Math.max(...series);
+  const span=(max-min)||1;
+  const x=i=>pad+(w-pad*2)*i/(series.length-1);
+  const y=v=>pad+(h-pad*2)*(1-(v-min)/span);
+  const d=series.map((v,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const area=`${d} L${x(series.length-1).toFixed(1)},${h-pad} L${x(0).toFixed(1)},${h-pad} Z`;
+  const color = dir==='down' ? 'var(--down)' : 'var(--up)';
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <path d="${area}" fill="${color}" opacity="0.08"></path>
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round"></path>
+    <circle cx="${x(series.length-1).toFixed(1)}" cy="${y(series[series.length-1]).toFixed(1)}" r="2.5" fill="${color}"></circle>
+  </svg>`;
+}
+
+function renderDetail(){
+  const h = selectedHit();
+  const el = document.getElementById('detail');
+  if(!h){ el.innerHTML = '<div class="empty">当前筛选没有命中，右侧依据留空。</div>'; return; }
+  const g = gaugeFor(h);
+  const pos = g ? Math.min(100, Math.max(0, (g.value-g.lo)/(g.hi-g.lo)*100)) : 0;
+  const refPos = g ? Math.min(100, Math.max(0, (g.ref-g.lo)/(g.hi-g.lo)*100)) : 0;
+  const ghostPos = g && g.ghost ? Math.min(100, Math.max(0, (g.ghost-g.lo)/(g.hi-g.lo)*100)) : null;
+  const prev = h.prev || [];
+  const readings = [];
+  if(h.close!=null) readings.push(['收盘', fmt(h.close), '元']);
+  if(h.chg!=null) readings.push(['涨跌幅', pct(h.chg), '']);
+  if(h.priorHigh!=null) readings.push([h.dir==='up'?'前高':'前高', fmt(h.priorHigh), '元']);
+  if(h.priorLow!=null) readings.push(['前低', fmt(h.priorLow), '元']);
+  if(h.volRatio!=null) readings.push(['量比', fmt(h.volRatio), '倍']);
+  if(h.volume!=null) readings.push(['成交量', fmt(h.volume,0), '手']);
+  if(h.avgVolume!=null) readings.push(['20 日均量', fmt(h.avgVolume,0), '手']);
+  if(h.drawdown!=null) readings.push(['阶段回撤', fmt(h.drawdown)+'%', '']);
+  if(h.repair!=null) readings.push(['低点后修复', fmt(h.repair)+'%', '']);
+  if(h.breadth!=null) readings.push(['走强广度', h.breadth+'%', '']);
+  if(h.median!=null) readings.push(['中位数', pct(h.median), '']);
+  if(h.bandwidth!=null) readings.push(['布林带宽', fmt(h.bandwidth)+'%', '']);
+  if(h.bandThreshold!=null) readings.push(['低位阈值', fmt(h.bandThreshold)+'%', '']);
+  if(h.window!=null) readings.push(['窗口', h.window, '交易日']);
+  if(h.lookback!=null) readings.push(['带宽回看', h.lookback, '交易日']);
+  if(h.coverage) readings.push(['覆盖', h.coverage, '成员']);
+
+  el.innerHTML = `
+    <div class="d-head">
+      <h2>${h.name}</h2>
+      <span class="code">${h.kind==='group'?'观察组':h.code}</span>
+      <span class="d-badges">
+        <span class="badge ${h.dir}">${h.dir==='up'?'走强':'转弱'}</span>
+        ${h.new?'<span class="badge new">待看</span>':'<span class="badge">已浏览</span>'}
+      </span>
+    </div>
+    <p class="d-claim">${h.claim.replace(/([\d.]+)/g,'<b>$1</b>')}</p>
+
+    ${g?`<div class="sec">
+      <div class="sec-h"><h3>依据尺 · 实测与阈值</h3><span class="r">${h.rules[0]} v${RULE_BY_KEY[h.rules[0]].v}</span></div>
+      <div class="gauge">
+        <div class="gauge-legend">
+          <span>阈值 <b>${g.refLb}</b></span>
+          <span>实测 <b>${g.valLb}</b></span>
+          <span class="d" style="color:${g.tone==='down'?'var(--down)':'var(--up)'}">${g.delta}</span>
+        </div>
+        <div class="gauge-track">
+          <div class="gauge-ln"></div>
+          <div class="gauge-fill" style="width:${refPos}%"></div>
+          <div class="gauge-th" style="left:${refPos}%"></div>
+          ${ghostPos!=null?`<div class="gauge-ghost" style="left:${ghostPos}%" title="前次同规则 ${fmt(g.ghost)}"></div>`:''}
+          <div class="gauge-dot" style="left:${pos}%"></div>
+        </div>
+        <div class="gauge-bot"><span>${fmt(g.lo,g.unit==='%'?1:2)}${g.unit}</span><span>${ghostPos!=null?'空心圆＝前次同规则结果':''}</span><span>${fmt(g.hi,g.unit==='%'?1:2)}${g.unit}</span></div>
+      </div>
+    </div>`:''}
+
+    <div class="sec">
+      <div class="sec-h"><h3>读数</h3><span class="r">${h.rules.join(' · ')}</span></div>
+      <div class="readings">
+        ${readings.map(([k,v,u])=>`<div class="rd"><span>${k}</span><b>${v}${u?`<span class="u">${u}</span>`:''}</b></div>`).join('')}
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-h"><h3>前次同规则结果</h3><span class="r">${prev.length} 次</span></div>
+      <div class="prev">
+        ${prev.map(p=>`<div class="prow ${p.ok?'':'miss'}">
+          <span class="d">${p.d}</span>
+          <span class="v">${p.v}</span>
+          <span style="color:${p.ok?'var(--up)':'var(--subtle)'}">${p.ok?'命中':'未命中'}</span>
+        </div>`).join('')}
+      </div>
+    </div>
+
+    ${h.kind==='security'?`<div class="sec">
+      <div class="sec-h"><h3>价格走势</h3><span class="r">前复权 · 截至 ${state.date}</span></div>
+      ${sparkSvg(h.series,h.dir)}
+      <div class="spark-lb"><span>${fmt(Math.min(...h.series))}</span><span>${fmt(Math.max(...h.series))}</span></div>
+    </div>`:''}
+
+    ${h.members?`<div class="sec">
+      <div class="sec-h"><h3>组内成员</h3><span class="r">${h.members.filter(m=>m[2]>0).length}/${h.members.length} 走强 · 中位数 ${pct(h.median)}</span></div>
+      <div class="mlist">
+        ${h.members.map(([n,c,v])=>`<div class="mrow">
+          <span class="mn">${n}</span><span class="mc">${c}</span>
+          <span class="mv ${v>=0?'up':'down'}">${pct(v)}</span>
+        </div>`).join('')}
+      </div>
+    </div>`:''}
+
+    ${(()=>{
+      const others = hitsFor().filter(x=>x.id!==h.id && x.rules.some(r=>h.rules.includes(r)));
+      if(!others.length) return '';
+      return `<div class="sec">
+        <div class="sec-h"><h3>同日同规则其他命中</h3><span class="r">${others.length} 条</span></div>
+        <div class="others">
+          ${others.map(x=>`<button class="orow" data-pick="${x.id}">
+            <span class="mn">${x.name}</span><span class="mc">${x.kind==='group'?'观察组':x.code}</span>
+            <span class="mv ${x.dir==='up'?'up':'down'}">${x.dir==='up'?'走强':'转弱'}</span>
+          </button>`).join('')}
+        </div>
+      </div>`;
+    })()}
+
+    <div class="acts">
+      <button class="btn">附上引用</button>
+      <button class="btn">打开候选</button>
+      <button class="btn primary">准备复盘 · 预览 11 条</button>
+    </div>
+
+    <details class="tech"><summary>技术详情</summary>
+<pre>ruleKey: ${h.rules.join(',')}
+ruleVersion: ${h.rules.map(k=>RULE_BY_KEY[k].v).join(',')}
+resultId: monev-${(h.id+'0000').slice(0,8)}
+evaluationId: eval-${state.date.replace(/-/g,'')}-${h.code}
+coverage: {evaluated: ${h.rules.map(k=>RULE_BY_KEY[k].evaluated).join(',')}}
+measurements: ${JSON.stringify(readings.slice(0,4).reduce((a,[k,v])=>(a[k]=v,a),{}))}</pre>
+    </details>
+  `;
+}
+
+/* ── 渲染总控 ─────────────────────────────────────────── */
+function renderAll(){
+  renderBand(); renderRail(); renderBoard(); renderDetail();
+}
+
+/* ── 交互 ─────────────────────────────────────────────── */
+document.addEventListener('click', (e)=>{
+  const pick = e.target.closest('[data-pick]');
+  if(pick){ state.selected = pick.dataset.pick; renderBoard(); renderDetail(); return; }
+  const rep = e.target.closest('[data-rep]');
+  if(rep){
+    const id = rep.dataset.rep;
+    const target = DATES.find(d=>d.ids.includes(id));
+    if(target){ state.date = target.d; state.rule='all'; state.selected = id; renderAll(); }
+    return;
+  }
+  const d = e.target.closest('[data-date]');
+  if(d){ state.date = d.dataset.date; state.selected = cuFirst(); renderAll(); return; }
+  const r = e.target.closest('[data-rule]');
+  if(r){ state.rule = r.dataset.rule; state.selected = cuFirst(); renderAll(); return; }
+  const row = e.target.closest('tr[data-id]');
+  if(row){ state.selected = row.dataset.id; renderBoard(); renderDetail(); return; }
+  const seg = e.target.closest('#rangeSeg button');
+  if(seg){ [...seg.parentElement.children].forEach(b=>b.classList.remove('on')); seg.classList.add('on'); state.range = seg.textContent.trim(); renderBoard(); return; }
+  const pend = e.target.closest('#pendingOnly');
+  if(pend){ state.pending = !state.pending; pend.classList.toggle('on', state.pending); state.selected = cuFirst(); renderBoard(); renderDetail(); return; }
+});
+
+function cuFirst(){
+  const list = visible();
+  return list.length ? list[0].id : null;
+}
+
+document.addEventListener('keydown', (e)=>{
+  if(e.key!=='ArrowDown' && e.key!=='ArrowUp') return;
+  const list = visible();
+  if(!list.length) return;
+  e.preventDefault();
+  const i = list.findIndex(h=>h.id===state.selected);
+  const next = e.key==='ArrowDown' ? Math.min(list.length-1, (i<0?-1:i)+1) : Math.max(0, (i<0?0:i)-1);
+  state.selected = list[next].id;
+  renderBoard(); renderDetail();
+  const tr = document.querySelector(`tr[data-id="${state.selected}"]`);
+  if(tr) tr.scrollIntoView({block:'nearest'});
+});
+
+renderAll();
+</script>
+</body>
+</html>

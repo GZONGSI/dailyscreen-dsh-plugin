@@ -113,6 +113,57 @@ export interface MonitorHitsView {
   nextStep: string
 }
 
+/** 矩阵里的一个主体身份（证券或观察组）。 */
+export interface MonitorGridSubject {
+  subjectKind: 'security' | 'group'
+  subjectId: string
+  securityId: string | null
+  groupId: string | null
+  code: string | null
+  exchange: string | null
+  /** Core 已知的证券名或组名；读不到时为空串，界面回退到代码。 */
+  name: string
+}
+
+/** 某条规则在评估日的逐项计数；不存在的规则表示当天没有发布。 */
+export interface MonitorGridRuleTotals {
+  ruleKey: MonitorRuleKey
+  ruleVersion: number
+  evaluated: number
+  matched: number
+  insufficient: number
+  unknown: number
+}
+
+/**
+ * 一个主体 × 一条规则的实际评估结果。
+ *
+ * 与提示行的 `evidence` 不同，这里包含未命中的已评估项、数据不足项与未知项，
+ * 供矩阵区分「已评估未命中」和「没有这项评估」。R6 的成员明细分不随矩阵返回。
+ */
+export interface MonitorGridCell {
+  subjectKind: 'security' | 'group'
+  subjectId: string
+  ruleKey: MonitorRuleKey
+  ruleVersion: number
+  matched: boolean
+  direction: 'up' | 'down' | null
+  dataStatus: MonitorEvidence['dataStatus']
+  measurements: Record<string, unknown>
+  thresholds: Record<string, unknown>
+  coverage: Record<string, unknown>
+  reasons: string[]
+}
+
+/** `GET /monitoring/grid`：按评估日读取逐主体逐规则的评估事实。 */
+export interface MonitorGridView {
+  date: string | null
+  rules: MonitorGridRuleTotals[]
+  subjects: MonitorGridSubject[]
+  cells: MonitorGridCell[]
+  nextStep: string
+}
+
 /** 个股/组在当日之外的最近一次同规则结果，用于说明方向变化。 */
 export interface MonitorPreviousResult {
   ruleKey: MonitorRuleKey
