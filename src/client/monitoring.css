@@ -15,34 +15,20 @@
   display: grid;
   gap: 8px;
   min-width: 0;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--ds-border);
 }
 
-.dailyscreen-workbench .ds-monitor-mast {
+.dailyscreen-workbench .ds-monitor-topbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
   min-width: 0;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--ds-border);
 }
 
-.dailyscreen-workbench .ds-monitor-heading { min-width: 0; }
-.dailyscreen-workbench .ds-monitor-heading h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -.02em;
-  line-height: 1.2;
-}
-.dailyscreen-workbench .ds-monitor-heading p {
-  margin: 2px 0 0;
-  color: var(--ds-muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.dailyscreen-workbench .ds-monitor-heading b { color: var(--ds-ink); font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-topbar > .ds-monitor-primary { flex: 0 1 auto; border-bottom: 0; }
 
 .dailyscreen-workbench .ds-monitor-range {
   display: flex;
@@ -123,7 +109,6 @@
   gap: 4px;
   min-width: 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--ds-border);
   scrollbar-width: none;
 }
 .dailyscreen-workbench .ds-monitor-primary::-webkit-scrollbar { display: none; }
@@ -962,7 +947,6 @@
 }
 
 @container (max-width: 720px) {
-  .dailyscreen-workbench .ds-monitor-heading h1 { font-size: 19px; }
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 3px 6px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-hide-narrow { display: none; }
@@ -985,8 +969,6 @@
 
 @container (max-width: 460px) {
   .dailyscreen-workbench .ds-monitor-page { gap: 8px; }
-  .dailyscreen-workbench .ds-monitor-mast { align-items: flex-start; }
-  .dailyscreen-workbench .ds-monitor-heading h1 { font-size: 17px; }
   .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 3px 10px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-range { gap: 6px; }
   .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 7px; font-size: 12px; }

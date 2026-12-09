@@ -1105,21 +1105,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const rules = rulesView?.rules ?? []
   const inlineKey = narrow ? selectedKey : null
   const showRail = !narrow && railOpen && selectedKey !== null
-  const pendingCount = React.useMemo(() => new Set(dayHits.filter((hit) => hit.isNew)
-    .map((hit) => `${hit.subjectKind}|${hit.subjectId}`)).size, [dayHits])
-  const evaluatedToday = dayView?.totals.rules.reduce((sum, total) => sum + total.evaluated, 0) ?? 0
-  const hitsToday = dayHits.length
-  const headline = view === 'stats' && !interval
-    ? `最近 10 个评估日 · ${eventsInView.length} 次规则命中`
-    : interval
-      ? `${rangeDays.length} 个已评估交易日 · ${eventsInView.length} 次规则命中`
-      : status?.running?.targetDates.includes(range.end) === true ? '正在评估'
-        : status?.pendingDates.includes(range.end) === true ? '目标交易日待评估'
-          : dataError !== null ? '读取失败'
-            : dataLoading ? '正在读取…'
-              : dayView?.emptyReason === 'insufficient-coverage' ? '当天行情覆盖不足'
-                : evaluatedToday === 0 ? '当天没有评估结果'
-                  : `${hitsToday} 个命中主体 · ${pendingCount} 条待看`
 
   const detailNode = (
     <DetailPanel
@@ -1161,20 +1146,22 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         closeRail()
       }}>
       <header className="ds-monitor-head">
-        <div className="ds-monitor-mast">
-          <div className="ds-monitor-heading">
-            <h1>监控统计</h1>
-            <p>
-              {page === 'business' ? '业务日期' : interval ? '区间回看' : '评估日'}
-              <b>{page === 'business' ? ' 按业务页日期范围' : ` ${rangeLabel(range.start, range.end) || '—'}`}</b>
-              {page === 'board' ? <span> · {headline}</span> : null}
-            </p>
-          </div>
+        <div className="ds-monitor-topbar">
+          <nav className="ds-monitor-primary" aria-label="监控统计页面">
+            {([
+              ['board', '规则榜单'],
+              ['business', '业务统计'],
+              ['rules', '规则分析'],
+            ] as Array<[PageId, string]>).map(([id, label]) => (
+              <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
+                onClick={() => setPage(id)}>{label}</button>
+            ))}
+          </nav>
           <div className="ds-monitor-range">
             {page === 'business' ? null : (
               <label className="ds-monitor-date">
                 <span>定位日期</span>
-                <select aria-label="选择评估日" value={effectiveAnchor} onChange={(event) => {
+                <select aria-label="选择已评估交易日" value={effectiveAnchor} onChange={(event) => {
                   setAnchor(event.target.value)
                   setMode((current) => current === 'custom' ? 'day' : current)
                   resetPage()
@@ -1230,16 +1217,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               onChange={(event) => { setCustomEnd(event.target.value); resetPage() }} /></label>
           </div>
         ) : null}
-        <nav className="ds-monitor-primary" aria-label="监控统计页面">
-          {([
-            ['board', '规则榜单'],
-            ['business', '业务统计'],
-            ['rules', '规则分析'],
-          ] as Array<[PageId, string]>).map(([id, label]) => (
-            <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
-              onClick={() => setPage(id)}>{label}</button>
-          ))}
-        </nav>
         {page === 'business' ? null : (
           <nav className="ds-monitor-rulebar" aria-label="规则范围">
             {(['', ...MONITOR_RULE_KEYS] as Array<'' | MonitorRuleKey>).map((key) => {
@@ -1261,6 +1238,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             })}
           </nav>
         )}
+        <h1 className="ds-monitor-sr-only">监控统计</h1>
       </header>
 
       {statusError === null ? null : (
