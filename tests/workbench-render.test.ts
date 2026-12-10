@@ -44,6 +44,8 @@ interface BuiltModule {
   BusinessStats: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
   StatsView: (props: Record<string, unknown>) => unknown
+  sortBoardRows: (rows: readonly unknown[], sort: string, ascending: boolean) => Array<Record<string, unknown>>
+  summarize: (events: readonly unknown[]) => Array<Record<string, unknown>>
   viewedLabel: (hit: { isNew: boolean; viewedAt: string | null }) => string | null
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
@@ -160,7 +162,8 @@ async function buildWorkbenchModule(
   entries: string[] = [
     "export { Workbench } from './src/client/workbench.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
-    "export { BriefView, StatsView } from './src/client/monitoring-views.tsx'",
+    "export { BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
+    "export { summarize } from './src/client/monitoring-model.ts'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
@@ -1135,6 +1138,101 @@ test('监控一级页签依次是规则榜单、规则分析、业务统计', as
   } finally {
     fetchStub.restore()
   }
+})
+
+test('同一主体一天两条规则、另一天再命中其中一条，汇总为 1 / 3 / 2 / 1', async () => {
+  const workspace = await buildWorkbenchModule()
+  const evidence = (ruleKey: string, date: string) => ({
+    resultId: `${ruleKey}-${date}`,
+    ruleKey,
+    ruleVersion: 1,
+    evaluationId: `eval-${ruleKey}-${date}`,
+    direction: 'up',
+    measurements: {},
+    thresholds: {},
+    coverage: {},
+    reasons: [],
+    dataStatus: 'evaluated',
+  })
+  const event = (date: string, ruleKey: string) => ({
+    date,
+    subjectKind: 'security',
+    subjectId: '600000.SH',
+    securityId: '600000.SH',
+    groupId: null,
+    code: '600000',
+    name: '浦发银行',
+    direction: 'up',
+    ruleKey,
+    evidence: evidence(ruleKey, date),
+    isNew: false,
+    viewedAt: null,
+  })
+  const rows = workspace.summarize([
+    event('2026-11-13', 'R2'),
+    event('2026-11-13', 'R5'),
+    event('2026-11-12', 'R2'),
+  ])
+  assert.equal(rows.length, 1, '同主体合并成一行')
+  const row = rows[0]!
+  assert.equal(row.hits, 3, '3 次规则命中')
+  assert.deepEqual(row.days, ['2026-11-12', '2026-11-13'], '2 个命中日')
+  assert.equal(row.jointDays, 1, '1 个同日多规则命中日')
+  assert.deepEqual(row.ruleKeys, ['R2', 'R5'], '两条规则按 R 序展示')
+})
+
+test('同日两只 R2 命中按突破幅度排序', async () => {
+  const workspace = await buildWorkbenchModule()
+  const summary = (subjectId: string, close: number) => {
+    const lead = {
+      date: '2026-11-09',
+      subjectKind: 'security',
+      subjectId,
+      securityId: subjectId,
+      groupId: null,
+      code: subjectId.slice(0, 6),
+      name: subjectId,
+      direction: 'up',
+      ruleKey: 'R2',
+      evidence: {
+        resultId: `r-${subjectId}`,
+        ruleKey: 'R2',
+        ruleVersion: 1,
+        evaluationId: `e-${subjectId}`,
+        direction: 'up',
+        measurements: { close, priorHigh: 12.1 },
+        thresholds: {},
+        coverage: {},
+        reasons: [],
+        dataStatus: 'evaluated',
+      },
+      isNew: false,
+      viewedAt: null,
+    }
+    return {
+      subjectKind: 'security',
+      subjectId,
+      securityId: subjectId,
+      groupId: null,
+      code: subjectId.slice(0, 6),
+      name: subjectId,
+      events: [lead],
+      days: ['2026-11-09'],
+      hits: 1,
+      ruleKeys: ['R2'],
+      jointDays: 0,
+      latest: '2026-11-09',
+      lead,
+      direction: 'up',
+      pending: false,
+    }
+  }
+  const ordered = workspace.sortBoardRows(
+    [summary('600000.SH', 12.2), summary('000001.SZ', 13.0)],
+    'margin',
+    false,
+  )
+  assert.deepEqual(ordered.map((row) => row.subjectId), ['000001.SZ', '600000.SH'])
 })
 
 test('监控页把业务统计接在同一页，统计可返回简报', async () => {

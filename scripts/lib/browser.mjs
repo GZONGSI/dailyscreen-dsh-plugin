@@ -490,11 +490,17 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     })()`), 10_000)
     assert(changed === true, `${label}：区间矩阵可从同一主体规则的格子切换回查多个命中日`)
     if (changed) await capture('区间矩阵依据')
-    await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="监控统计页面"] button:nth-child(3)')?.click()`)
+    const clickPage = (pageLabel) => evaluate(`(() => {
+      const button = [...document.querySelectorAll('[data-dailyscreen-surface="main"] [aria-label="监控统计页面"] button')]
+        .find((el) => el.textContent.trim() === ${JSON.stringify(pageLabel)})
+      button?.click()
+      return Boolean(button)
+    })()`)
+    assert(await clickPage('规则分析'), `${label}：从规则榜单可切到规则分析`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-analysis-callout')?.offsetParent)`), 8_000)) {
       await capture('规则分析')
     }
-    await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="监控统计页面"] button:nth-child(2)')?.click()`)
+    assert(await clickPage('业务统计'), `${label}：从规则分析可切到业务统计`)
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button:first-child')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
