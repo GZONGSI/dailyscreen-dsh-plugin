@@ -128,7 +128,14 @@ async function verifyImportActions({ origin, cookie, label, assert, evaluate, ev
     }
     assert(await clickButton('工作表「候选」') === 'clicked' && await wait('代码列「股票代码」'),
       label + '：在原历史批次选择工作表')
-    assert(await clickButton('代码列「股票代码」') === 'clicked' && await wait('已导入'),
+    // 结果卡的状态徽标是这次确认是否发布的界面事实；不再依赖卡片里的某句计数文案。
+    const resultPublished = () => poll(() => evaluate(`(() => {
+      const card = document.querySelector('.ds-import-result')
+      if (card === null) return null
+      const badge = [...card.querySelectorAll('span')].find((span) => span.textContent.trim() === '已发布')
+      return badge !== undefined && badge.offsetParent !== null ? true : null
+    })()`), 7000, 100)
+    assert(await clickButton('代码列「股票代码」') === 'clicked' && await resultPublished(),
       label + '：继续确认代码列并发布')
     const batchRead = await requestJson(origin, '/dailyscreen/api/import/batch?batchId=' + encodeURIComponent(workbook.batchId), undefined, cookie)
     assert(batchRead.body?.batchId === workbook.batchId && batchRead.body?.importDate === workbook.importDate && batchRead.body?.status === 'published',

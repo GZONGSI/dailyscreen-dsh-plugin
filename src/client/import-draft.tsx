@@ -13,7 +13,8 @@ import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode }
 import type { Command } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack, textButton } from './theme.ts'
+import { badge, button, card, cardHeader, color, errorText, mono, note, row, stack, textButton } from './theme.ts'
+import { beijingStamp } from './time.ts'
 
 export interface ImportDraftProps {
   /** 工作区是否可见：切回来时重新读一次草稿与交接。 */
@@ -22,14 +23,12 @@ export interface ImportDraftProps {
   refreshToken?: number
   /** 有提交在途或结果未知时，草稿不能再提交（避免混用身份）。 */
   submitBlocked: boolean
-  /** 用户明确提交草稿：把它作为文本来源走正常导入。 */
   onSubmitDraft: (body: string) => Promise<boolean>
   onPrefillBlocked: (blocked: boolean) => void
 }
 
 function formatStamp(value: string): string {
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString()
+  return beijingStamp(value)
 }
 
 interface DraftEditor {
@@ -44,7 +43,6 @@ interface DraftWrite {
   message: string
 }
 
-/** 草稿卡：编辑、保存、处理交接、明确提交。 */
 export function ImportDraft(props: ImportDraftProps): React.ReactElement {
   const [{ view, base, body }, setEditor] = React.useState<DraftEditor>({ view: null, base: null, body: '' })
   const [working, setWorking] = React.useState(false)
@@ -199,7 +197,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
   return (
     <section style={card}>
       <div style={cardHeader}>
-        <span style={cardTitle}>代码草稿</span>
+        <span className="ds-import-heading">代码草稿</span>
         {base === null ? (
           <span style={badge('idle')}>还没有草稿</span>
         ) : (
@@ -254,7 +252,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         readOnly={working || unconfirmed !== null}
         onChange={(event) => onEdit(event.target.value)}
         spellCheck={false}
-        rows={8}
+        rows={6}
         aria-label="代码草稿正文"
         placeholder={'000001\n600519\n…'}
         style={{
@@ -274,7 +272,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       <div style={row}>
         <button
           type="button"
-          style={button(true)}
+          style={button(dirty)}
           disabled={busy || tooLong || (!dirty && base !== null)}
           onClick={() => void save(body, '草稿已保存。')}
         >
@@ -288,21 +286,22 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         >
           提交草稿
         </button>
-        <button type="button" style={button(false)} disabled={busy} onClick={() => void save('', '已清空草稿。')}>
-          清空
-        </button>
-        <button
-          type="button"
-          style={button(false)}
-          disabled={busy || !dirty}
-          onClick={() => {
-            setError(null)
-            void refresh(true)
-            setNotice(null)
-          }}
-        >
-          放弃修改
-        </button>
+        <span className="ds-draft-quiet" style={row}>
+          <button type="button" className="ds-quiet" data-danger="" disabled={busy || body === ''}
+            onClick={() => void save('', '已清空草稿。')}>清空</button>
+          <button
+            type="button"
+            className="ds-quiet"
+            disabled={busy || !dirty}
+            onClick={() => {
+              setError(null)
+              void refresh(true)
+              setNotice(null)
+            }}
+          >
+            放弃修改
+          </button>
+        </span>
         {unconfirmed === null ? null : (
           <button type="button" style={button(true)} disabled={working} onClick={() => void write(unconfirmed, true)}>
             核对回执并重试
@@ -314,8 +313,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         <p style={errorText}>一次最多提交 {MAX_CODE_LINES} 行代码，请拆分后再保存。</p>
       ) : null}
       {dirty ? <span style={note}>有未保存的修改：保存后才能提交，或点「放弃修改」恢复已保存的内容。</span> : null}
-      {view === null ? null : <span style={note}>{view.nextStep}</span>}
-      {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
+      {notice === null ? null : <span style={note}>{notice}</span>}
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
       {readError === null ? null : (
         <p style={errorText} role="alert">
