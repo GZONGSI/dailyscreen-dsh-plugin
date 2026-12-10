@@ -50,6 +50,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
   const [working, setWorking] = React.useState(false)
   const [unconfirmed, setUnconfirmed] = React.useState<DraftWrite | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [readError, setReadError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const alive = React.useRef(true)
   const writeInFlight = React.useRef(false)
@@ -84,12 +85,12 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         }
         return { view: next, base: next.draft, body: next.draft?.body ?? '' }
       })
-      setError(null)
+      setReadError(null)
     } catch (cause) {
       // 已被更新的回读取代时静默丢弃：旧请求失败不能出现在新请求成功之后。
       if (!alive.current || id !== loadId.current) return
       if (reportError) {
-        setError(messageOf(cause))
+        setReadError(messageOf(cause))
         return
       }
       throw cause
@@ -315,11 +316,12 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       {dirty ? <span style={note}>有未保存的修改：保存后才能提交，或点「放弃修改」恢复已保存的内容。</span> : null}
       {view === null ? null : <span style={note}>{view.nextStep}</span>}
       {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
-      {error === null ? null : (
-        <p style={errorText}>
-          {error}{' '}
+      {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+      {readError === null ? null : (
+        <p style={errorText} role="alert">
+          {readError}{' '}
           <button type="button" style={textButton} disabled={working || unconfirmed !== null}
-            onClick={() => { setError(null); void refresh() }}>
+            onClick={() => void refresh()}>
             重新读取
           </button>
         </p>

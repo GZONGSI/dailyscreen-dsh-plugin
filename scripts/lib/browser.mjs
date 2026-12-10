@@ -5,7 +5,7 @@
  * 这一步独立于 HTTP 断言：面板没渲染、按钮没接线、注册 id 不一致，这里都会失败。
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -33,6 +33,205 @@ const PANEL_LABEL = 'DailyScreen'
 
 /** 面板上的调用按钮文案（与 src/client/index.tsx 一致）。 */
 const CALL_BUTTON = '执行一次测试调用'
+
+async function verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, session, sessionId }) {
+  const output = process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE
+  const capture = async (name) => {
+    if (!output) return
+    mkdirSync(output, { recursive: true })
+    const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+    if (screenshot.result?.data) writeFileSync(path.join(output, name + '.png'), Buffer.from(screenshot.result.data, 'base64'))
+  }
+  const wait = (text) => poll(() => evaluate('document.body.innerText.includes(' + JSON.stringify(text) + ')'), 7000, 100)
+  const pending = (count) => wait('提交导入（' + count + ' 个来源）')
+  const setInput = (value) => evaluate(
+    '(() => { const input = document.querySelector(".ds-import-source-box textarea");' +
+    'Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ' + JSON.stringify(value) +
+    '); input.dispatchEvent(new Event("input", {bubbles: true})); })()',
+  )
+  const getInput = () => evaluate('document.querySelector(".ds-import-source-box textarea").value')
+  assert(await wait('还没有导入记录。') && await wait('先选择来源'), label + '：空记录与空来源各有提示')
+  await dismissHostPrompt(evaluate)
+  await capture('import-empty')
+
+  const unadded = '000001\n600519\n' + SAMPLE_LINK
+  await setInput(unadded)
+  await session.send('DOM.enable', {}, sessionId)
+  const objectId = await evaluateHandle('document.querySelector(".ds-import-source-box input[type=file]")')
+  const selection = await session.send('DOM.setFileInputFiles', { files: [SAMPLE_WATCHLIST, SAMPLE_XLSX_SHEETS], objectId }, sessionId)
+  assert(selection.error === undefined && await pending(2), label + '：文件选择器多选导入两份真实原件')
+  assert(await getInput() === unadded, label + '：文件选择保留未加入的输入')
+
+  await evaluate('(() => {' +
+    'const transfer = new DataTransfer(); transfer.items.add(new File(["600000"], "drop-06.txt"));' +
+    'const target = document.querySelector(".ds-import-source-box textarea");' +
+    'target.dispatchEvent(new DragEvent("drop", {dataTransfer: transfer, bubbles: true, cancelable: true}));' +
+    '})()')
+  assert(await pending(3), label + '：文件拖到统一输入区后进入同一列表')
+  assert(await clickButton('加入待提交') === 'clicked' && await pending(5),
+    label + '：连续代码成一块，独占一行的问财链接单独登记')
+  assert(await clickButton('移除') === 'clicked' && await pending(4), label + '：待提交来源可逐项移除')
+
+  await evaluate('(() => {' +
+    'const fetchOriginal = window.fetch;' +
+    'window.fetch = async (...args) => {' +
+    'if (String(args[0]) === "/dailyscreen/api/execute" && JSON.parse(args[1].body).command.name === "import.submit") {' +
+    'window.fetch = fetchOriginal; return Response.json({error:{code:"invalid-input",message:"验收夹具明确拒绝"}}, {status:400}); }' +
+    'return fetchOriginal(...args); }; })()')
+  assert(await clickButton('提交导入（4 个来源）') === 'clicked' && await wait('本次提交未受理'),
+    label + '：明确拒绝时给出原因')
+  assert(await evaluate('!document.querySelector(".ds-import-source-box textarea").disabled') && await pending(4),
+    label + '：明确拒绝后来源仍可编辑')
+  await capture('import-rejected')
+
+  await evaluate('(() => { const original = window.fetch; let release;' +
+    'const gate = new Promise((resolve) => { release = resolve }); window.__releaseImport = release;' +
+    'window.fetch = async (...args) => {' +
+    'if (String(args[0]) !== "/dailyscreen/api/execute" || JSON.parse(args[1].body).command.name !== "import.submit") return original(...args);' +
+    'await gate; const response = await original(...args); window.fetch = original;' +
+    'window.__committedImport = await response.clone().json(); throw new TypeError("验收夹具丢弃应答"); }; })()')
+  try {
+    assert(await clickButton('提交导入（4 个来源）') === 'clicked' && await wait('正在提交导入'),
+      label + '：提交在途时显示真实操作状态')
+    assert(await evaluate('document.querySelector(".ds-import-source-box textarea").disabled'), label + '：提交中锁定输入')
+    await capture('import-submitting')
+  } finally {
+    await evaluate('window.__releaseImport?.()')
+  }
+  assert(await wait('核对本次提交') && await evaluate('document.querySelector(".ds-import-source-box textarea").disabled'),
+    label + '：已提交而应答丢失时锁定原来源')
+  await capture('import-unknown')
+  assert(await clickButton('核对本次提交') === 'clicked' && await wait('本次提交结果'),
+    label + '：按原请求找回回执')
+  const committed = await evaluate('window.__committedImport')
+  const receipt = await requestJson(origin, '/dailyscreen/api/receipt?requestId=' + encodeURIComponent(committed?.requestId), undefined, cookie)
+  const batches = receipt.body?.result?.sources ?? []
+  assert(batches.map((batch) => batch.kind).join(',') === 'xlsx,text,text,link', label + '：回执保留来源类型和顺序')
+  assert(await wait('已发布'), label + '：按批次显示真实发布状态')
+  await capture('import-published')
+
+  const history = (id) => evaluate('document.querySelector(\'[aria-label="导入历史"] [data-batch-id="' +
+    id + '"]\')?.click()')
+  const priorResult = await evaluate('document.querySelector("[data-import-batch-name]")?.textContent')
+  await setInput('000001')
+  assert(await clickButton('加入待提交') === 'clicked' && await pending(1), label + '：新来源可等待下一次提交')
+  await setInput(unadded)
+  const workbook = batches.find((row) => row.status === 'awaiting_selection')
+  const published = batches.find((row) => row.status === 'published')
+  if (published && workbook) {
+    for (const batch of [published, workbook]) {
+      await history(batch.batchId)
+      const title = await poll(() => evaluate('document.querySelector("[data-import-batch-name]")?.textContent === ' +
+        JSON.stringify(batch.name)), 7000, 100)
+      assert(title && await wait('历史批次') && await pending(1) && await getInput() === unadded,
+        label + '：历史批次独立查看并保留来源与输入')
+    }
+    assert(await clickButton('工作表「候选」') === 'clicked' && await wait('代码列「股票代码」'),
+      label + '：在原历史批次选择工作表')
+    assert(await clickButton('代码列「股票代码」') === 'clicked' && await wait('已导入'),
+      label + '：继续确认代码列并发布')
+    const batchRead = await requestJson(origin, '/dailyscreen/api/import/batch?batchId=' + encodeURIComponent(workbook.batchId), undefined, cookie)
+    assert(batchRead.body?.batchId === workbook.batchId && batchRead.body?.importDate === workbook.importDate && batchRead.body?.status === 'published',
+      label + '：历史确认维持原批次和导入日')
+    assert(await clickButton('返回本次结果') === 'clicked' && await pending(1) && await getInput() === unadded &&
+      await poll(() => evaluate('document.querySelector("[data-import-batch-name]")?.textContent === ' + JSON.stringify(priorResult)), 7000, 100),
+    label + '：返回本次结果保持原选中批次和待提交内容')
+  }
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.__importRecovery = [];
+    window.fetch = async (...args) => {
+      const url = String(args[0]);
+      if (url.includes('/api/receipt?requestId=')) {
+        const response = await original(...args);
+        window.__importRecovery.push(['receipt', response.status]);
+        return response;
+      }
+      if (url === '/dailyscreen/api/execute' && JSON.parse(args[1].body).command.name === 'import.submit') {
+        const id = JSON.parse(args[1].body).requestId;
+        window.__importRecovery.push(['submit', id]);
+        if (window.__importRecovery.length === 1) throw new TypeError('验收夹具丢弃首次请求');
+        window.fetch = original;
+      }
+      return original(...args);
+    };
+  })()`)
+  assert(await clickButton('提交导入（1 个来源）') === 'clicked' && await wait('核对本次提交'),
+    label + '：首次请求未送达同样保留原身份')
+  assert(await clickButton('核对本次提交') === 'clicked' && await wait('先选择来源'),
+    label + '：查不到回执后续跑成功')
+  const recovery = await evaluate('window.__importRecovery')
+  assert(recovery?.length === 3 && recovery[1][0] === 'receipt' && recovery[1][1] === 404 &&
+    recovery[0][1] === recovery[2][1], label + '：先查回执再用同一请求身份续跑')
+}
+
+async function verifyImportAndDataLayout({ origin, cookie, label, assert, evaluate, clickButton, setViewport, session, sessionId }) {
+  const output = process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE
+  const facts = []
+  const market = await requestJson(origin, '/dailyscreen/api/market/status', undefined, cookie)
+  assert(market.status === 200 && market.body?.coverageCounts !== undefined, `${label}：真实市场接口提供全范围覆盖计数`)
+  for (const width of [1440, 380]) {
+    await setViewport(width, 900)
+    for (const [tab, page, main] of [
+      ['导入股票', 'import', '.ds-submit-row'],
+      ['数据后台', 'data', '.ds-market-actions'],
+    ]) {
+      await evaluate(`(() => {
+        const buttons = [...document.querySelectorAll('.ds-nav button')]
+        buttons.find((button) => (button.getAttribute('aria-label') ?? button.textContent.trim()) === ${JSON.stringify(tab)})?.click()
+      })()`)
+      await dismissHostPrompt(evaluate)
+      const key = `[data-ds-page="${page}"]:not([hidden])`
+      const ready = await poll(() => evaluate(`(() => {
+        const page = document.querySelector(${JSON.stringify(key)})
+        return page?.querySelector(${JSON.stringify(main + ' button')})?.offsetParent ? true : null
+      })()`), 15_000)
+      assert(ready === true, `${label}：${page} 的主操作出现在 ${width} 像素工作台`)
+      const measured = await evaluate(`(() => {
+        const page = document.querySelector(${JSON.stringify(key)})
+        if (page === null) return null
+        const visibleButtons = [...page.querySelectorAll(${JSON.stringify(main + ' button')})].filter((button) => button.offsetParent)
+        return { width: page.clientWidth, overflow: page.scrollWidth - page.clientWidth,
+          actionRows: new Set(visibleButtons.map((button) => Math.round(button.getBoundingClientRect().y))).size }
+      })()`)
+      assert(measured !== null && measured.overflow === 0 && measured.actionRows <= 2,
+        `${label}：${page} 在 ${width} 像素无横向溢出，主操作最多两行（${JSON.stringify(measured)}）`)
+      facts.push({ width, page, ...measured })
+      if (page === 'data') {
+        const collapsed = await evaluate(`(() => {
+          const market = document.querySelector('.ds-market-workspace')
+          const details = [...market.querySelectorAll('details')].find((item) => item.querySelector('summary').textContent.includes('逐股结果'))
+          return details && !details.open && !/tdx\\.raw|sina\\.qfq-factor|tencent\\.turnover|szse\\.monthList|eastmoney\\.stock_tfp|项来源/.test(market.innerText)
+        })()`)
+        assert(collapsed === true, `${label}：逐股结果默认折叠，技术来源不占数据中心首屏`)
+      } else {
+        const single = await evaluate(`(() => {
+          const app = document.querySelector('.dailyscreen-workbench')
+          return [...app.querySelectorAll('button')].filter((button) => button.offsetParent &&
+            button.textContent.trim().includes('刷新')).length === 1 &&
+            app.querySelectorAll('.ds-import-source-box textarea').length === 1
+        })()`)
+        assert(single === true, `${label}：导入使用一个共用输入框和一个刷新按钮`)
+      }
+      if (output) {
+        mkdirSync(output, { recursive: true })
+        const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+        if (screenshot.result?.data) writeFileSync(path.join(output, `${page}-${width}.png`), Buffer.from(screenshot.result.data, 'base64'))
+      }
+      if (page === 'data') {
+        const selector = '.ds-market-workspace > details'
+        await evaluate(`document.querySelector('${selector} summary')?.click()`)
+        assert(await evaluate(`document.querySelector('${selector}')?.open === true`), label + '：可展开逐股结果')
+        assert(await clickButton('刷新') === 'clicked', label + '：可从顶栏回读数据中心')
+        assert(await evaluate(`document.querySelector('${selector}')?.open === true`), label + '：回读保留逐股展开状态')
+        await evaluate(`document.querySelector('${selector} summary')?.click()`)
+      }
+    }
+  }
+  if (output) writeFileSync(path.join(output, 'layout.json'), JSON.stringify(facts, null, 2) + '\n')
+  await setViewport(1440, 900)
+  await clickButton('导入股票')
+}
 
 /** 独立浏览器初次进入宿主时，关闭可能挡住真实点击的引导弹窗。 */
 const dismissHostPrompt = (evaluate) => poll(() => evaluate(`(() => {
@@ -966,6 +1165,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     })()`)
     assert(shell === true, `${label}：导入是独立滚动的业务页，诊断信息默认不占用页面`)
 
+    if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
+      await verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, session, sessionId })
+      await verifyImportAndDataLayout({ origin, cookie, label, assert, evaluate, clickButton, setViewport, session, sessionId })
+      assert(session.exceptions.length === 0, label + '：导入和数据中心没有未捕获异常')
+      return
+    }
+
     if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') {
       const candidateId = observation?.pick?.securityId
       if (candidateId === undefined) throw new Error('缺少统计验收所需的观察候选')
@@ -1080,7 +1286,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       poll(() => evaluate(`document.body.innerText.includes(${JSON.stringify(needle)})`), timeoutMs)
     // 待提交数量只出现在「提交导入（N 个来源）」上：用它判断选择/移除真的生效，
     // 不受历史批次列表里同名文件的影响。
-    const waitForPendingCount = (count) => waitForText(`提交导入（${count} 个来源）`, 30_000)
+    const waitForPendingCount = (count) => waitForText(count === 0 ? '先选择来源' : `提交导入（${count} 个来源）`, 30_000)
 
     const pickFile = async (...files) => {
       const objectId = await evaluateHandle(`document.querySelector('input[type=file]')`)
@@ -1115,7 +1321,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(await waitForText('正在上传 1/1'), `${label}：第二份文件还在上传`)
       const actionsLocked = await evaluate(`(() => {
         const buttons = [...document.querySelectorAll('button')]
-        return buttons.find((el) => el.innerText.trim() === '选择文件')?.disabled === true &&
+        return buttons.find((el) => el.innerText.trim() === '添加文件')?.disabled === true &&
           buttons.find((el) => el.innerText.trim().startsWith('提交导入'))?.disabled === true
       })()`)
       assert(actionsLocked === true, `${label}：上传结束前选择和提交均不可用`)
@@ -1164,6 +1370,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       autoTitle === firstSourceName,
       `${label}：提交后自动选中本次提交的第一个来源（期望 ${firstSourceName}，实际 ${seenTitle ?? '没有找到明细卡片'}）`,
     )
+    const expandImportDetails = () => evaluate("document.querySelectorAll('.ds-import-result details').forEach((section) => { section.open = true })")
+    await expandImportDetails()
     const rows = await waitForText('平安银行', 30_000)
     assert(rows === true, `${label}：逐股明细显示权威证券名称（平安银行）`)
     const importDateShown = await evaluate(`[...document.querySelectorAll('.ds-import-metrics dt')].some((label) =>
@@ -1187,6 +1395,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       switched === historyName,
       `${label}：选中批次切到了历史批次（期望 ${historyName}，实际 ${switchedTo ?? '没有找到明细卡片'}）`,
     )
+    await expandImportDetails()
     const historyRows = await waitForText('贵州茅台', 30_000)
     assert(historyRows === true, `${label}：历史批次的逐股明细显示它自己的证券（贵州茅台）`)
     const historyDate = await evaluate(`[...document.querySelectorAll('.ds-import-metrics dt')].some((label) =>
@@ -3321,11 +3530,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return element === null ? null : element.value
       })()`)
 
-    const detailText = () =>
-      evaluate(`(() => {
+    const detailText = async () => {
+      await expandImportDetails()
+      return evaluate(`(() => {
         const cards = [...document.querySelectorAll('section')].filter((el) => el.innerText.includes('读取方式'))
         return cards.length === 0 ? null : cards[cards.length - 1].innerText
       })()`)
+    }
     const dropCommittedResponse = (commandName) =>
       evaluate(`(() => {
         const fetchOriginal = window.fetch
@@ -3345,61 +3556,28 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         }
       })()`)
 
-    // 三个来源方式各自的输入：粘贴文本与链接都能加入待提交，再逐项移除。
-    const textTab = await clickButton('粘贴文本')
-    assert(textTab === 'clicked', `${label}：可以切到「粘贴文本」方式（${textTab}）`)
-    const pasted = await setTextArea('textarea[aria-label="粘贴文本"]', '000001\n600519')
-    assert(pasted === '000001\n600519', `${label}：粘贴文本的编辑区可输入（${pasted}）`)
-    const addedText = await clickButton('加入待提交')
-    assert(addedText === 'clicked', `${label}：粘贴文本可以加入待提交（${addedText}）`)
-    const textPending = await poll(
-      () => evaluate(`document.body.innerText.includes('提交导入（1 个来源）')`),
-      30_000,
-    )
-    assert(textPending === true, `${label}：粘贴文本作为文本来源进入待提交列表`)
-    const removedText = await clickButton('移除')
-    assert(removedText === 'clicked', `${label}：可以移除刚加入的文本来源（${removedText}）`)
-    const textCleared = await poll(
-      () => evaluate(`document.body.innerText.includes('提交导入（0 个来源）')`),
-      30_000,
-    )
-    assert(textCleared === true, `${label}：移除后待提交列表为空`)
-    await setTextArea('textarea[aria-label="粘贴文本"]', '000001\n600519')
-    const readdedText = await clickButton('加入待提交')
-    assert(readdedText === 'clicked' && (await waitForPendingCount(1)), `${label}：重新把粘贴代码留在待提交列表`)
-
-    const linkTab = await clickButton('链接')
-    assert(linkTab === 'clicked', `${label}：可以切到「链接」方式（${linkTab}）`)
-    const linkTyped = await evaluate(`(() => {
-      const input = document.querySelector('input[aria-label="链接地址"]')
-      if (input === null) return 'missing'
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
-      setter.call(input, ${JSON.stringify(SAMPLE_LINK)})
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      return input.value
-    })()`)
-    assert(linkTyped === SAMPLE_LINK, `${label}：链接方式的地址框可输入（${String(linkTyped).slice(0, 48)}…）`)
-    const addedLink = await clickButton('加入待提交')
-    assert(addedLink === 'clicked', `${label}：链接可以加入待提交（${addedLink}）`)
-    const linkPending = await poll(
-      () => evaluate(`document.body.innerText.includes('问财链接') && document.body.innerText.includes('提交导入（2 个来源）')`),
-      30_000,
-    )
-    assert(linkPending === true, `${label}：链接作为链接来源进入待提交列表`)
-    const fileTab = await clickButton('文件')
-    assert(fileTab === 'clicked', `${label}：可以切回「文件」方式（${fileTab}）`)
+    const sourceBox = ".ds-import-source-box textarea"
+    const pasted = await setTextArea(sourceBox, "000001\n600519\n" + SAMPLE_LINK)
+    assert(pasted.endsWith(SAMPLE_LINK), label + "：统一来源框可以一次粘贴代码和链接")
+    assert(await clickButton("加入待提交") === "clicked" && await waitForPendingCount(2),
+      label + "：一份名单保持一个文本块，链接独立登记")
+    assert(await evaluate(`document.querySelector('.ds-import-pending')?.textContent.includes(${JSON.stringify(SAMPLE_LINK)})`),
+      label + '：待提交列表显示实际链接')
+    const draftInput = "600000\nhttps://example.test/retained"
+    await setTextArea(sourceBox, draftInput)
 
     // 真实选择 XLSX 文件，与已经加入的文本和链接一起通过面板提交。
     const chainName = path.basename(SAMPLE_XLSX_SHEETS)
     const formulaName = path.basename(SAMPLE_XLSX_FORMULA)
     const selectedWorkbooks = await pickFile(SAMPLE_XLSX_REAL, SAMPLE_XLSX_SHEETS, SAMPLE_XLSX_FORMULA)
     assert(selectedWorkbooks && (await waitForPendingCount(5)), `${label}：从面板选择三份 XLSX 后共有五个待提交来源`)
+    assert(await textAreaValue(sourceBox) === draftInput, label + '：选择文件保留未加入的输入')
     await dropCommittedResponse('import.submit')
     const confirmSubmit = await clickButton('提交导入（5 个来源）')
     assert(confirmSubmit === 'clicked', `${label}：通过面板一次提交文本、链接和三份 XLSX`)
-    const unknown = await waitForText('用原 requestId 重试（5 个来源）')
+    const unknown = await waitForText('核对本次提交')
     assert(unknown === true, `${label}：服务已提交但响应丢失时显示原请求重试`)
-    const retriedImport = await clickButton('用原 requestId 重试（5 个来源）')
+    const retriedImport = await clickButton('核对本次提交')
     assert(retriedImport === 'clicked' && (await waitForPendingCount(0)), `${label}：原回执核对成功后清空这次提交并解锁`)
     const captured = await evaluate('window.__dailyscreenDroppedResponse')
     const recovered = await requestJson(origin, `/dailyscreen/api/receipt?requestId=${captured?.requestId}`, undefined, cookie)
@@ -3445,6 +3623,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
     // 多工作表：先看到选项与最小预览；「稍后处理」不改批次状态，回来还能继续。
     await openBatchById(chainBatch.batchId, chainName)
+    assert(await textAreaValue(sourceBox) === draftInput, label + '：打开历史工作表保留本次未加入输入')
     const sheetOffered = await poll(() => evaluate(`document.body.innerText.includes('工作表「候选」')`), 30_000)
     assert(sheetOffered === true, `${label}：待选择批次里列出了工作表选项（工作簿有多个非空工作表）`)
     const previewShown = await poll(
@@ -3483,7 +3662,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       typeof chainText === 'string' && chainText.includes('工作表「候选」') && chainText.includes('代码列「股票代码」'),
       `${label}：结果页写明这次实际选的工作表与代码列`,
     )
-    const chainDate = await evaluate(`/导入日 \\d{4}-\\d{2}-\\d{2}/.test(document.body.innerText)`)
+    const chainDate = await evaluate("Array.from(document.querySelectorAll('.ds-import-result dt')).some((label) => label.textContent === '导入日' && label.nextElementSibling?.textContent.length === 10)")
     assert(chainDate === true, `${label}：确认沿用原导入日`)
 
     // 链接来源：在原批次里补录代码后才发布。
@@ -3524,7 +3703,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const draftTyped = await setTextArea('textarea[aria-label="代码草稿正文"]', '000001\n600519')
     assert(draftTyped === '000001\n600519', `${label}：可以在草稿里编辑代码（${draftTyped}）`)
     const leftDraft = await clickButton('候选归类')
-    const returnedToDraft = await clickButton('导入')
+    const returnedToDraft = await clickButton('导入股票')
     assert(leftDraft === 'clicked' && returnedToDraft === 'clicked', `${label}：切到候选再返回草稿`)
     const refreshedDraft = await clickButton('刷新')
     assert(refreshedDraft === 'clicked', `${label}：编辑时可以刷新草稿与交接`)
@@ -3571,16 +3750,15 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     assert(draftMerged !== null, `${label}：追加后草稿包含交接的代码且没有重复行（${JSON.stringify(draftAfter)}）`)
     const queueBeforeDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
     const pinganBefore = (queueBeforeDraft.body?.items ?? []).find((item) => item.code === '000001')
-    await clickButton('粘贴文本')
-    await setTextArea('textarea[aria-label="粘贴文本"]', '600000')
+    await setTextArea(sourceBox, '600000')
     const addedUnrelated = await clickButton('加入待提交')
     assert(addedUnrelated === 'clicked' && (await waitForPendingCount(1)), `${label}：先留一份独立来源待提交`)
     await dropCommittedResponse('import.submit')
     const draftSubmitted = await clickButton('提交草稿')
     assert(draftSubmitted === 'clicked', `${label}：可以明确提交草稿（${draftSubmitted}）`)
-    const draftImportUnknown = await waitForText('用原 requestId 重试（1 个来源）')
+    const draftImportUnknown = await waitForText('核对本次提交')
     assert(draftImportUnknown === true, `${label}：草稿提交丢失响应后锁定原请求`)
-    const draftRetry = await clickButton('用原 requestId 重试（1 个来源）')
+    const draftRetry = await clickButton('核对本次提交')
     assert(draftRetry === 'clicked' && (await waitForPendingCount(1)), `${label}：找回草稿回执并保留独立待提交来源`)
     const queueAfterDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
     const pinganAfter = (queueAfterDraft.body?.items ?? []).find((item) => item.code === '000001')

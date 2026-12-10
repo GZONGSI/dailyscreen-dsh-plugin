@@ -22,3 +22,9 @@ export function sourceLabel(source: string | null | undefined): string {
     .map((part) => part.split('|').map((item) => SOURCE_NAMES[item.trim()] ?? item.trim()).join(' / '))
     .join(' + ')
 }
+
+/** 保留业务原因，替换其中已知的供应商标识。 */
+export function marketSourceMessage(message: string): string {
+  for (const [source, label] of Object.entries(SOURCE_NAMES)) message = message.replaceAll(source, label)
+  return message
+}

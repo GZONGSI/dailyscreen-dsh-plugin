@@ -2236,14 +2236,15 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     calendarAvailable: true,
     adjust: 'qfq',
     adjustLabel: '前复权',
-    scopeCount: 0,
+    scopeCount: 10,
     scopeLabel: '全部证券',
     stocks: [],
-    stockTotal: 0,
+    stockTotal: 10,
     stockOffset: 0,
     stockLimit: 200,
     stocksHasMore: false,
     pendingCount: 0,
+    coverageCounts: { covered: 10, pending: 0, unconfirmed: 0 },
     items: [],
     retryCount: 0,
     retrySources: [],
@@ -2277,7 +2278,8 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     if (url.includes('/market/status')) {
       statusCalls += 1
-      if (statusCalls === 1) {
+      if (statusCalls === 1) return jsonResponse(base)
+      if (statusCalls === 2) {
         return await new Promise<Response>((resolve) => {
           gates.push(() => resolve(jsonResponse(base)))
         })
@@ -2305,17 +2307,20 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     return jsonResponse({})
   }) as typeof fetch
   try {
-    const props = { active: true, refreshSignal: 0 }
+    const props = { active: true, refreshSignal: 1 }
+    runtime.render(workspace.MarketWorkspace, { ...props, refreshSignal: 0 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
     runtime.render(workspace.MarketWorkspace, props)
+    runtime.runPendingEffects()
     await new Promise((resolve) => setTimeout(resolve, 0))
     let elements = collectElements(runtime.render(workspace.MarketWorkspace, props, { runEffects: false }))
-    assert.equal(statusCalls, 1, '进页时先有一次状态读取在途')
+    assert.equal(statusCalls, 2, '加载已有证券后，在途刷新与更新命令并发')
 
     const update = elements.find((element) => element.type === 'button' && elementText(element.children).trim() === '更新数据')
     assert.ok(update !== undefined)
     ;(update.props?.onClick as () => void)()
     await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.equal(statusCalls, 2, '提交成功后必须发一次新的状态读取')
+    assert.equal(statusCalls, 3, '提交成功后必须发一次新的状态读取')
 
     // 旧请求此时才返回「没有活动轮次」；它属于上一代，不能覆盖提交后的进度。
     gates[0]?.()
@@ -2324,7 +2329,7 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     const text = elements.map((element) => elementText(element.children)).join('\n')
     assert.match(text, /更新进行中|本轮更新/, '接单后应显示进度而不是停留在无轮次状态')
     assert.match(text, /2 \/ 10 只/, '显示新读取的轮次进度')
-    assert.equal(statusCalls, 2, '迟到的旧响应不触发额外请求')
+    assert.equal(statusCalls, 3, '迟到的旧响应不触发额外请求')
   } finally {
     globalThis.fetch = original
     restoreGlobals()

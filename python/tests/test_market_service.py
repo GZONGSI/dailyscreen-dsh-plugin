@@ -545,6 +545,51 @@ class MarketImportBackfillTest(MarketTestBase):
 
 
 class MarketReviewRegressionTest(MarketTestBase):
+    def test_retry_keeps_a_stock_without_confirmed_market_status_out_of_the_plan(self):
+        data = json.loads(self.fixture.read_text(encoding="utf-8"))
+        source = data["series"]["000001.SZ"]
+        data["coveredMarkets"] = ["SZ"]
+        data["uncoveredMarkets"] = ["SH"]
+        data["series"]["300750.SZ"] = {**source, "bars": source["bars"][:-1]}
+        data["series"]["600000.SH"]["turnover"] = data["series"]["600000.SH"]["turnover"][:-1]
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        self.import_codes(["000001", "300750", "600000", "600519"])
+        self.refresh("new", securityIds=["000001.SZ", "300750.SZ", "600000.SH"])
+
+        status = self.core.read("market.status", {"stockLimit": 1})
+        self.assertEqual(status["coverageCounts"], {"covered": 1, "pending": 2, "unconfirmed": 1})
+        self.assertEqual(status["retryCount"], 2)
+        self.assertEqual(
+            [row["securityId"] for row in status["exceptions"]["unconfirmed"]],
+            ["600519.SH"],
+        )
+        self.assertFalse(status["exceptions"]["unconfirmed"][0]["needsRetry"])
+        self.assertEqual(status["stocks"][0]["coverageGroup"], "pending")
+
+        data["series"]["300750.SZ"] = source
+        data["series"]["600000.SH"]["turnover"] = source["turnover"]
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        retry = self.refresh("retry")
+        update = self.core.read("market.update", {"runId": retry["runId"]})
+        self.assertEqual({row["securityId"] for row in update["items"]}, {"300750.SZ", "600000.SH"})
+        self.assertEqual(self.status()["coverageCounts"], {"covered": 3, "pending": 0, "unconfirmed": 1})
+        self.assertEqual(self.status()["retryCount"], 0)
+
+    def test_confirmed_full_day_suspension_counts_as_covered(self):
+        build_fixture(self.fixture, omit={"000001.SZ": {date(2026, 11, 13)}})
+        data = json.loads(self.fixture.read_text(encoding="utf-8"))
+        data["suspensions"] = [{
+            "securityId": "000001.SZ", "kind": "continuous",
+            "start": "2026-11-13", "end": "2026-11-13", "reason": "固定样本停牌",
+        }]
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        self.import_codes(["000001"])
+        self.refresh()
+        status = self.status()
+        self.assertEqual(status["stocks"][0]["state"], "suspended")
+        self.assertEqual(status["coverageCounts"], {"covered": 1, "pending": 0, "unconfirmed": 0})
+        self.assertEqual(status["retryCount"], 0)
+
     def test_second_update_advances_saved_series(self):
         build_fixture(self.fixture, through=date(2026, 11, 12))
         self.import_codes(["000001", "600000"])
@@ -912,6 +957,9 @@ class MarketReviewRegressionTest(MarketTestBase):
         self.assertEqual(status["pendingCount"], 0)
         self.assertEqual(status["retryCount"], 1)
         self.assertTrue(status["stocks"][0]["needsRetry"])
+        page = self.core.read("market.status", {"stockLimit": 1})
+        self.assertEqual(page["coverageCounts"], {"covered": 1, "pending": 1, "unconfirmed": 0})
+        self.assertEqual([item["securityId"] for item in page["stocks"]], ["600000.SH"])
         build_fixture(self.fixture)
         retry = self.refresh("retry")
         updated = self.core.read("market.update", {"runId": retry["runId"]})
@@ -934,6 +982,7 @@ class MarketReviewRegressionTest(MarketTestBase):
                 status = self.status()
                 self.assertEqual(status["retryCount"], 0)
                 self.assertIn(source, status["retrySources"])
+                self.assertEqual(status["coverageCounts"], {"covered": 1, "pending": 0, "unconfirmed": 0})
 
                 self.fixture.write_text(json.dumps(fixture), encoding="utf-8")
                 with mock.patch.object(self.core.market.sources.daily, "fetch") as daily:

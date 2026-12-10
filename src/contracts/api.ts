@@ -940,6 +940,7 @@ export interface MarketStockStatus {
   exchange: string
   name: string
   state: MarketStockState
+  coverageGroup?: 'covered' | 'pending' | 'unconfirmed'
   latestDate: string | null
   reason: string | null
   source: string | null
@@ -961,6 +962,7 @@ export interface MarketRun {
   failed: number
   skipped: number
   currentSecurity: string | null
+  currentSecurityName?: string | null
   message: string | null
   cancelRequested: boolean
   startedAt: string
@@ -971,6 +973,7 @@ export interface MarketRun {
 /** 逐股更新结果；失败项保留最后可用数据。 */
 export interface MarketRunItem {
   securityId: string
+  name?: string | null
   status: 'ok' | 'failed' | 'no_data'
   message: string | null
   source: string | null
@@ -1024,6 +1027,9 @@ export interface MarketStatusView {
   stocksHasMore: boolean
   pendingCount: number
   items: MarketStatusItem[]
+  /** 整个更新范围的覆盖结论，不受逐股分页影响。 */
+  coverageCounts?: { covered: number; pending: number; unconfirmed: number }
+  exceptions?: { pending: MarketStockStatus[]; unconfirmed: MarketStockStatus[] }
   retryCount: number
   retrySources: Array<'calendar' | 'marketStatus'>
   lastRun: MarketRun | null

@@ -262,7 +262,6 @@ class MarketService:
         now = self._clock()
         with self._read() as conn:
             scope = store.scope_ids(conn)
-            latest = store.latest_dates(conn, scope)
             heads = {row["securityId"]: row for row in store.series_rows(conn)}
             months = store.calendar_months(conn)
             calendar_rows = store.calendar_month_rows(conn)
@@ -278,40 +277,31 @@ class MarketService:
             target, target_source, calendar_available = resolve_target(
                 now, trade_days, months
             )
-            recent = self._recent_trade_days(trade_days, target)
-            bar_days = (
-                store.bar_dates_between(conn, recent[0], target) if recent else {}
+            judged = self._stored_judgments(
+                conn, scope, target, trade_days, heads, snapshot_ok, calendar_available, suspension_history
             )
             turnover_window = self._turnover_window(trade_days, target)
             turnover_pending = self._turnover_pending(
                 scope, heads, turnover_window, snapshot_ok, suspension_history, conn=conn
             )
+            retry_ids = set(self._retry_stock_ids(judged, heads, turnover_pending, failure_map))
         trusted = (
             calendar_available
             and snapshot_ok is not None
             and snapshot_ok["targetTradeDate"] == target.isoformat()
         )
         names = self._catalog.names_for(scope)
-        judged = self._judge(
-            scope,
-            target=target,
-            trusted=trusted,
-            snapshot=snapshot_ok,
-            latest=latest,
-            trade_days=trade_days,
-            first_dates={
-                security_id: head["firstDate"]
-                for security_id, head in heads.items()
-            },
-            bar_days=bar_days,
-            history=suspension_history,
-        )
         turnover_missing = set(turnover_pending)
         stocks = []
         for security_id in scope:
             code, exchange = _sid_parts(security_id)
             state, reason = judged[security_id]
             head = heads.get(security_id)
+            needs_retry = security_id in retry_ids
+            if state not in (STATUS_PENDING, STATUS_UPDATED, STATUS_SUSPENDED):
+                coverage_group = "unconfirmed"
+            else:
+                coverage_group = "pending" if needs_retry or state == STATUS_PENDING else "covered"
             stocks.append(
                 {
                     "securityId": security_id,
@@ -319,23 +309,27 @@ class MarketService:
                     "exchange": exchange,
                     "name": names.get(security_id, ""),
                     "state": state,
-                    "latestDate": latest.get(security_id),
+                    "coverageGroup": coverage_group,
+                    "latestDate": None if head is None else head["latestDate"],
                     "reason": reason,
                     "source": None if head is None else head["source"],
                     "lastError": failure_map.get(security_id),
-                    "needsRetry": (
-                        state in (STATUS_PENDING, STATUS_UNCONFIRMED)
-                        or security_id in failure_map or security_id in turnover_missing
-                    ),
+                    "needsRetry": needs_retry,
                     "turnoverPending": security_id in turnover_missing,
                 }
             )
         pending = [stock for stock in stocks if stock["state"] in (STATUS_PENDING, STATUS_UNCONFIRMED)]
-        # 待补齐优先，分页后的首屏就能看到需要处理的证券。
-        rank = {STATUS_PENDING: 0, STATUS_UNCONFIRMED: 1, STATUS_UPDATED: 2, STATUS_SUSPENDED: 3}
-        stocks.sort(key=lambda stock: (
-            not stock["needsRetry"], rank.get(stock["state"], 9), stock["securityId"]
-        ))
+        rank = {"pending": 0, "unconfirmed": 1, "covered": 2}
+        stocks.sort(key=lambda stock: (rank[stock["coverageGroup"]], not stock["needsRetry"], stock["securityId"]))
+        coverage_counts = dict.fromkeys(rank, 0)
+        exceptions: dict[str, list[dict[str, Any]]] = {"pending": [], "unconfirmed": []}
+        for stock in stocks:
+            group = stock["coverageGroup"]
+            coverage_counts[group] += 1
+            if group in exceptions and len(exceptions[group]) < 6:
+                exceptions[group].append(stock)
+        if last_run is not None and last_run["currentSecurity"] is not None:
+            last_run["currentSecurityName"] = names.get(last_run["currentSecurity"])
         page = stocks[offset : offset + limit]
         items = self._status_items(
             scope=scope,
@@ -369,7 +363,9 @@ class MarketService:
             "stockLimit": limit,
             "stocksHasMore": offset + len(page) < len(stocks),
             "pendingCount": len(pending),
-            "retryCount": sum(stock["needsRetry"] for stock in stocks),
+            "coverageCounts": coverage_counts,
+            "exceptions": exceptions,
+            "retryCount": len(retry_ids),
             "retrySources": retry_sources,
             "items": items,
             "lastRun": last_run,
@@ -1279,6 +1275,9 @@ class MarketService:
                 else []
             )
             history = store.recent_runs(conn, 10)
+        names = self._catalog.names_for([item["securityId"] for item in items])
+        for item in items:
+            item["name"] = names.get(item["securityId"])
         return {
             "run": run,
             "items": items,
@@ -2343,28 +2342,47 @@ class MarketService:
             scope = store.scope_ids(conn)
             trade_days = self._trade_days(conn)
             months = store.calendar_months(conn)
-            target, _, _ = resolve_target(now, trade_days, months)
-            ids = self._needs_update(conn, scope, target)
+            target, _, calendar_available = resolve_target(now, trade_days, months)
             heads = {row["securityId"]: row for row in store.series_rows(conn)}
             window_days = self._turnover_window(trade_days, target)
             snapshot = self._snapshot(conn)
+            snapshot_ok = self._snapshot(conn, only_ok=True)
             retry_sources = self._unfinished_shared_sources(now, target, months, snapshot) if scope else []
             history = tuple(store.suspension_history(conn))
+            judged = self._stored_judgments(
+                conn, scope, target, trade_days, heads, snapshot_ok, calendar_available, history
+            )
             turnover_ids = self._turnover_pending(
-                scope, heads, window_days, snapshot, history, conn=conn
+                scope, heads, window_days, snapshot_ok, history, conn=conn
             )
             failed = store.unresolved_failures(conn)
-        scope_set = set(scope)
-        targets = list(
-            dict.fromkeys(
-                [
-                    *ids,
-                    *turnover_ids,
-                    *(security_id for security_id in failed if security_id in scope_set),
-                ]
-            )
+        return self._retry_stock_ids(judged, heads, turnover_ids, failed), retry_sources
+
+    def _stored_judgments(self, conn, scope, target, trade_days, heads, snapshot, calendar_available, history):
+        recent = self._recent_trade_days(trade_days, target)
+        return self._judge(
+            scope,
+            target=target,
+            trusted=calendar_available and snapshot is not None and snapshot["targetTradeDate"] == target.isoformat(),
+            snapshot=snapshot,
+            latest={key: head["latestDate"] for key, head in heads.items()},
+            trade_days=trade_days,
+            first_dates={key: head["firstDate"] for key, head in heads.items()},
+            bar_days=store.bar_dates_between(conn, recent[0], target) if recent else {},
+            history=history,
         )
-        return targets, retry_sources
+
+    @staticmethod
+    def _retry_stock_ids(
+        judged: dict[str, tuple[str, str | None]], heads: dict[str, dict[str, Any]],
+        turnover: list[str], failed: dict[str, str],
+    ) -> list[str]:
+        # 停牌前覆盖完整可视为完成。未知停复牌本身只触发共享数据检查。
+        quotes = (key for key, (state, _) in judged.items() if state == STATUS_PENDING)
+        turnover_targets = (key for key in turnover if key in heads or judged[key][0] != STATUS_UNCONFIRMED)
+        return list(dict.fromkeys([
+            *quotes, *turnover_targets, *(key for key in failed if key in judged),
+        ]))
 
     @staticmethod
     def _unfinished_shared_sources(

@@ -262,6 +262,11 @@ async function exercise(label) {
       }
     }
 
+    if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
+      return facts
+    }
+
     const page = await authenticatedGet(origin, cookie, '/')
     assert(page.status === 200, `${label}：带 cookie 的页面可访问（HTTP ${page.status}）`)
     const comboPath = comboResourcePath(page.body, packageName)
@@ -545,6 +550,9 @@ const commands = {
   },
 
   async verify() {
+    if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
+      dataDir = ownRunDataDir('data-06-import-data', new Date().toISOString().replace(/[:.]/g, '-'))
+    }
     checkTargets()
     await ensureProfile()
     installPlugin()
@@ -553,7 +561,7 @@ const commands = {
     process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = marketFixture
     ok(`行情固定样本：${marketFixture}`)
     const enabledFacts = await exercise('启用态')
-    if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') return enabledFacts
+    if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') return enabledFacts
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')

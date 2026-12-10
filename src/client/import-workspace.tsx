@@ -1,11 +1,11 @@
 /**
- * 导入工作区：左边提交来源与最近批次，右边展示选中批次的结果。
+ * 导入工作区：统一录入来源，查看本次提交或历史批次。
  *
  * 来源有三种入口：文件（CSV/文本/XLSX）、粘贴文本、保留的链接。它们进入同一个待提交
  * 列表，可以混合提交、逐批查看结果。批次停在待选择/待确认时，在**原批次内**选工作表、
  * 选代码列或补录链接代码，沿用原来源与导入日。提交后停在结果页（不强制跳走），
  * 由用户点「开始归类」进入候选队列；传输失败时保留这次提交的 requestId 与来源，
- * 按钮变成「用原 requestId 重试」。
+ * 提供「核对本次提交」。
  * @module client/import-workspace
  */
 
@@ -23,6 +23,7 @@ import {
   type StatusPayload,
 } from '../contracts/api.ts'
 import * as api from './api.ts'
+import { recoverCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportDraft } from './import-draft.tsx'
 import { effectLabel, kindLabel, outcomeLabel, statusStyle } from './labels.ts'
@@ -34,7 +35,6 @@ import {
   cardHeader,
   cardTitle,
   color,
-  dropZone,
   errorText,
   list,
   listItem,
@@ -68,6 +68,7 @@ interface PendingSource {
   kind: SourceKind
   stagingId: string
   size: number
+  displayName?: string
 }
 
 /** 已经发出去的一次提交（结果未知时锁住，重试只按这份快照续跑）。 */
@@ -92,7 +93,11 @@ interface PendingAction {
   choice: ResolveChoice
 }
 
-type SourceMode = 'file' | 'text' | 'link'
+interface BatchActionFeedback {
+  notice?: string
+  error?: string
+  pending?: PendingAction
+}
 
 export interface ImportWorkspaceProps {
   status: StatusPayload | null
@@ -150,9 +155,27 @@ function kindOfFile(name: string): SourceKind | null {
   return null
 }
 
+/** 每行独立链接各成一份来源；保留其余文本块的列与原始内容。 */
+function splitSourceInput(input: string): Array<{ kind: 'text' | 'link'; body: string }> {
+  const sources: Array<{ kind: 'text' | 'link'; body: string }> = []
+  let start = 0
+  for (const line of input.matchAll(/^[^\r\n]+/gm)) {
+    const body = line[0].trim()
+    if (!/^https?:\/\/\S+$/i.test(body)) continue
+    const before = input.slice(start, line.index)
+    if (before.trim() !== '') sources.push({ kind: 'text', body: before })
+    sources.push({ kind: 'link', body })
+    start = line.index + line[0].length
+  }
+  const remaining = input.slice(start)
+  if (remaining.trim() !== '') sources.push({ kind: 'text', body: remaining })
+  return sources
+}
+
 /** 导入工作区。 */
 export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement {
   const ready = props.status?.ready === true
+  const sourceInputId = React.useId()
   const [pending, setPendingState] = React.useState<PendingSource[]>([])
   // 已选来源的当前值：分两次选文件时要按它算剩余名额，不能按首次渲染时的空列表算。
   const pendingRef = React.useRef<PendingSource[]>([])
@@ -162,13 +185,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     pendingRef.current = next
     setPendingState(next)
   }, [])
-  const [mode, setMode] = React.useState<SourceMode>('file')
-  const [textInput, setTextInput] = React.useState('')
-  const [linkInput, setLinkInput] = React.useState('')
+  const [sourceInput, setSourceInput] = React.useState('')
   const [uploading, setUploading] = React.useState<{ done: number; total: number } | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [retry, setRetry] = React.useState<RetryState | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [submitRejected, setSubmitRejected] = React.useState(false)
+  const [batchError, setBatchError] = React.useState<string | null>(null)
+  const [detailError, setDetailError] = React.useState<string | null>(null)
   const [result, setResult] = React.useState<ImportResult | null>(null)
   const [batches, setBatches] = React.useState<ImportBatchSummary[]>([])
   const [batchTotal, setBatchTotal] = React.useState(0)
@@ -177,19 +201,23 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   // 不能按新的 offset 算（否则会出现「第 21–40 个 / 共 27 个」这种不存在的范围）。
   const [batchesFrom, setBatchesFrom] = React.useState(0)
   const [unfinished, setUnfinished] = React.useState<ImportRequest[]>([])
-  const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [currentBatch, setCurrentBatch] = React.useState<{ id: string; offset: number } | null>(null)
+  const [historyBatch, setHistoryBatch] = React.useState<{ id: string; offset: number } | null>(null)
+  const selectedId = (historyBatch ?? currentBatch)?.id ?? null
+  const detailOffset = (historyBatch ?? currentBatch)?.offset ?? 0
   const [detail, setDetail] = React.useState<ImportBatchDetail | null>(null)
-  const [detailOffset, setDetailOffset] = React.useState(0)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [dragging, setDragging] = React.useState(false)
   const [resolveBusy, setResolveBusy] = React.useState(false)
-  const [resolveError, setResolveError] = React.useState<string | null>(null)
-  const [actionNotice, setActionNotice] = React.useState<string | null>(null)
-  const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
+  const [batchFeedback, setBatchFeedback] = React.useState<Record<string, BatchActionFeedback>>({})
+  const feedback = selectedId === null ? undefined : batchFeedback[selectedId]
+  const pendingAction = feedback?.pending
   const [supplement, setSupplement] = React.useState('')
   // "稍后处理"：当前视图收起选项（不改业务事实，批次仍待确认）；切换批次后重新显示。
   const [dismissedSelection, setDismissedSelection] = React.useState<string | null>(null)
   const fileInput = React.useRef<HTMLInputElement | null>(null)
+  const resultTitle = React.useRef<HTMLHeadingElement | null>(null)
+  const historyTrigger = React.useRef<HTMLButtonElement | null>(null)
   const alive = React.useRef(true)
   /** 批次/请求与明细各自的在途回读；同一参数重复触发时合并成一次请求。 */
   const batchSeq = React.useRef(0)
@@ -209,11 +237,11 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }, [])
 
   // 读最近批次与未完成请求；已经选中批次时不抢用户的选择。
-  const loadBatches = React.useCallback(async (): Promise<void> => {
+  const loadBatches = React.useCallback(async (force = false): Promise<void> => {
     if (!ready) return
     const key = String(batchOffset)
     const running = batchLoad.current
-    if (running !== null && running.key === key) return running.promise
+    if (!force && running !== null && running.key === key) return running.promise
     const id = ++batchSeq.current
     const promise = (async () => {
       try {
@@ -223,9 +251,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         setBatchTotal(listed.total)
         setBatchesFrom(listed.offset)
         setUnfinished(requests.requests)
-        setSelectedId((current) => current ?? listed.batches[0]?.batchId ?? null)
+        setBatchError(null)
       } catch (cause) {
-        if (alive.current && id === batchSeq.current) setError(messageOf(cause))
+        if (alive.current && id === batchSeq.current) setBatchError(messageOf(cause))
       }
     })()
     const entry = { key, promise }
@@ -236,25 +264,31 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       if (batchLoad.current === entry) batchLoad.current = null
     }
   }, [ready, batchOffset])
+  const activeBatches = React.useRef(loadBatches)
+  activeBatches.current = loadBatches
 
   // 选中批次 / 翻页后读取明细；刷新时同一批次、同一页在途则直接合并。
-  const loadDetail = React.useCallback(async (): Promise<void> => {
+  const loadDetail = React.useCallback(async (force = false): Promise<void> => {
     if (selectedId === null) {
+      detailSeq.current += 1
       setDetail(null)
+      setDetailError(null)
       return
     }
     const key = `${selectedId}|${detailOffset}`
     const running = detailLoad.current
-    if (running !== null && running.key === key) return running.promise
+    if (!force && running !== null && running.key === key) return running.promise
     const id = ++detailSeq.current
     const promise = (async () => {
       try {
         const loaded = await api.fetchBatch(selectedId, STOCK_PAGE, detailOffset)
-        if (alive.current && id === detailSeq.current) setDetail(loaded)
+        if (alive.current && id === detailSeq.current) {
+          setDetail(loaded)
+          setDetailError(null)
+        }
       } catch (cause) {
         if (alive.current && id === detailSeq.current) {
-          setDetail(null)
-          setError(messageOf(cause))
+          setDetailError(messageOf(cause))
         }
       }
     })()
@@ -266,6 +300,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       if (detailLoad.current === entry) detailLoad.current = null
     }
   }, [selectedId, detailOffset])
+  const activeDetail = React.useRef(loadDetail)
+  activeDetail.current = loadDetail
 
   React.useEffect(() => {
     void loadBatches()
@@ -275,11 +311,16 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     void loadDetail()
   }, [loadDetail])
 
+  React.useEffect(() => {
+    if (!props.active || !busy || !ready) return
+    const timer = window.setInterval(() => void loadBatches(), 1500)
+    return () => window.clearInterval(timer)
+  }, [props.active, busy, ready, loadBatches])
+
   // 换到另一个批次时清掉上一个批次的补录文本、确认提示与"稍后处理"。
   React.useEffect(() => {
     setSupplement('')
-    setResolveError(null)
-    setActionNotice(null)
+    setDetailError(null)
     setDismissedSelection(null)
   }, [selectedId])
 
@@ -298,13 +339,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   useRefreshSignal(props.refreshSignal, props.active, refresh)
 
   const stageSource = React.useCallback(
-    async (name: string, kind: SourceKind, body: Blob): Promise<string | null> => {
+    async (name: string, kind: SourceKind, body: Blob, displayName?: string): Promise<string | null> => {
       try {
         const staged = await api.stageFile(name, kind, body)
         if (!alive.current) return null
         setPending([
           ...pendingRef.current,
-          { id: staged.stagingId, name: staged.name, kind: staged.kind, stagingId: staged.stagingId, size: staged.size },
+          { id: staged.stagingId, name: staged.name, kind: staged.kind, stagingId: staged.stagingId, size: staged.size, displayName },
         ])
         return staged.stagingId
       } catch (cause) {
@@ -350,44 +391,26 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     [stageSource],
   )
 
-  const addTextSource = async (): Promise<void> => {
-    const body = textInput
-    if (body.trim() === '' || uploadActive.current || uploadRefDisabled()) return
-    const room = MAX_SOURCES - pendingRef.current.length
-    if (room <= 0) {
-      setError(`一次最多 ${MAX_SOURCES} 个来源`)
-      return
-    }
-    uploadActive.current = true
-    setUploading({ done: 0, total: 1 })
-    setError(null)
-    try {
-      const staged = await stageSource(TEXT_SOURCE_NAME, 'text', new Blob([body], { type: 'text/plain' }))
-      if (staged !== null && alive.current) setTextInput('')
-    } finally {
-      uploadActive.current = false
-      if (alive.current) setUploading(null)
-    }
-  }
-
-  const addLinkSource = async (): Promise<void> => {
-    const url = linkInput.trim()
+  const addInput = async (): Promise<void> => {
     if (uploadActive.current || uploadRefDisabled()) return
-    if (!/^https?:\/\/\S+$/i.test(url)) {
-      setError('链接来源需要一行完整的 http(s) 地址，例如问财结果页的地址。')
-      return
-    }
-    const room = MAX_SOURCES - pendingRef.current.length
-    if (room <= 0) {
+    const sources = splitSourceInput(sourceInput)
+    if (sources.length === 0) return
+    if (sources.length + pendingRef.current.length > MAX_SOURCES) {
       setError(`一次最多 ${MAX_SOURCES} 个来源`)
       return
     }
     uploadActive.current = true
-    setUploading({ done: 0, total: 1 })
     setError(null)
     try {
-      const staged = await stageSource(LINK_SOURCE_NAME, 'link', new Blob([url], { type: 'text/plain' }))
-      if (staged !== null && alive.current) setLinkInput('')
+      for (const [index, { body, kind }] of sources.entries()) {
+        setUploading({ done: index, total: sources.length })
+        const staged = await stageSource(
+          kind === 'link' ? LINK_SOURCE_NAME : TEXT_SOURCE_NAME, kind, new Blob([body], { type: 'text/plain' }),
+          kind === 'link' ? body : undefined,
+        )
+        if (staged === null) break
+        setSourceInput(sources.slice(index + 1).map((entry) => entry.body).join('\n'))
+      }
     } finally {
       uploadActive.current = false
       if (alive.current) setUploading(null)
@@ -403,14 +426,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
     // 在途上传交给 uploadFiles 给出"请等当前文件上传完成"的说明，这里只挡未就绪与已锁定。
-    if (files.length > 0 && ready && !locked) void uploadFiles(files)
+    if (files.length > 0 && ready && !busy && !locked) void uploadFiles(files)
   }
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setDragging(false)
     const files = Array.from(event.dataTransfer?.files ?? [])
-    if (files.length > 0 && ready && !locked) void uploadFiles(files)
+    if (files.length > 0 && !uploadRefDisabled()) void uploadFiles(files)
   }
 
   const removeSource = (id: string): void => {
@@ -423,10 +446,12 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     if (clearPending) setPending([])
     setRetry((current) => (current?.requestId === requestId ? null : current))
     setError(null)
-    setSelectedId(payload.sources[0]?.batchId ?? null)
-    setDetailOffset(0)
+    const first = payload.sources[0]
+    setCurrentBatch(first === undefined ? null : { id: first.batchId, offset: 0 })
+    setHistoryBatch(null)
     setBatchOffset(0)
-    refresh()
+    if (batchOffset === 0) void loadBatches(true)
+    if (first?.batchId === selectedId && detailOffset === 0) void loadDetail(true)
   }
 
   const submittedSources = (): RetryState['sources'] =>
@@ -441,24 +466,18 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     if (busy || uploadActive.current) return false
     setBusy(true)
     setError(null)
+    setSubmitRejected(false)
     try {
-      if (retry !== null && retry.requestId === requestId) {
-        // 第一次可能已经提交：先按原身份查回执，查到就直接读回，不再发一次。
-        const receipt = await api.fetchReceipt(requestId).catch(() => null)
-        if (receipt !== null) {
-          if (alive.current) applySuccess(api.readImportResult(receipt.result), requestId, clearPending)
-          return true
-        }
-      }
-      const response = await api.execute(requestId, { name: 'import.submit', input: { sources } })
+      const response = await recoverCommand('import.submit', { sources }, requestId, retry?.requestId === requestId)
       if (!alive.current) return true
-      applySuccess(api.readImportResult(response.result), requestId, clearPending)
+      applySuccess(api.readImportResult(response), requestId, clearPending)
       return true
     } catch (cause) {
       if (!alive.current) return false
       if (cause instanceof api.ApiFailure && cause.rejected) {
         setRetry(null)
-        setError(`${cause.message}（${cause.code}）`)
+        setSubmitRejected(true)
+        setError(`本次提交未受理。 ${cause.message} 可以修改来源后再提交。`)
         refresh()
       } else {
         const reason =
@@ -468,7 +487,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         setRetry({ requestId, sources, clearPending })
         setError(
           `${reason}这次提交的 ${sources.length} 个来源已锁定；` +
-            '点「用原 requestId 重试」会先查回执，查不到再按当时的来源续跑。',
+            '点「核对本次提交」先查回执，查不到再按原请求续跑。',
         )
       }
       return false
@@ -534,38 +553,41 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     choice: ResolveChoice,
     requestId: string = crypto.randomUUID(),
   ): Promise<void> => {
-    if (resolveBusy) return
+    const retained = batchFeedback[batchId]?.pending
+    if (resolveBusy || (retained !== undefined && retained.requestId !== requestId)) return
+    const showFeedback = (next: BatchActionFeedback): void =>
+      setBatchFeedback((current) => ({ ...current, [batchId]: next }))
     setResolveBusy(true)
-    setResolveError(null)
-    setActionNotice(null)
+    showFeedback({ pending: retained })
     try {
       const command =
         action === 'retry'
           ? { name: 'import.retry', input: { batchId } }
           : { name: 'import.resolve', input: { batchId, ...choice } }
-      const response = await api.execute(requestId, command)
-      const outcome = api.readActionOutcome(response.result)
+      const response = await recoverCommand(command.name, command.input, requestId, retained !== undefined)
+      const outcome = api.readActionOutcome(response)
       if (!alive.current) return
-      setPendingAction(null)
-      setSelectedId(batchId)
-      setDetailOffset(0)
-      setActionNotice(
-        outcome.outcome === 'awaiting'
+      showFeedback({
+        notice: outcome.outcome === 'awaiting'
           ? `还在等你的选择：${outcome.nextStep}`
           : `${statusStyle(outcome.batch.status).label}：${outcome.nextStep}`,
-      )
-      refresh()
+      })
+      setResult((current) => current === null ? null : {
+        ...current,
+        sources: current.sources.map((source) => source.batchId === batchId ? outcome.batch : source),
+      })
+      void activeBatches.current(true)
+      void activeDetail.current(true)
     } catch (cause) {
       if (!alive.current) return
       if (cause instanceof api.ApiFailure && cause.rejected) {
-        setPendingAction(null)
-        setResolveError(`${cause.message}（${cause.code}）`)
-        refresh()
+        showFeedback({ error: cause.message })
+        void activeDetail.current(true)
       } else {
-        setPendingAction({ requestId, batchId, mode: action, choice })
-        setResolveError(
-          `结果未知：${messageOf(cause)}。可以按原 requestId 重试这次确认，不会重复发布。`,
-        )
+        showFeedback({
+          pending: { requestId, batchId, mode: action, choice },
+          error: `结果未知：${messageOf(cause)}。请核对这次确认。`,
+        })
       }
     } finally {
       if (alive.current) setResolveBusy(false)
@@ -583,12 +605,22 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     }
   }
 
-  const openBatch = (batchId: string): void => {
-    setSelectedId(batchId)
-    setDetailOffset(0)
+  const setDetailOffset = (change: (offset: number) => number): void => {
+    const setBatch = historyBatch === null ? setCurrentBatch : setHistoryBatch
+    setBatch((view) => view === null ? null : { ...view, offset: change(view.offset) })
   }
 
-  const selected = detail
+  const selected = detail?.batchId === selectedId ? detail : null
+  const resultLabel = historyBatch === null ? '本次结果' : '历史批次'
+  const returnToCurrent = historyBatch === null ? null : (
+    <button type="button" style={textButton} onClick={() => {
+      setHistoryBatch(null)
+      window.requestAnimationFrame(() => historyTrigger.current?.focus())
+    }}>返回本次结果</button>
+  )
+  const publishedBatches = result?.sources.filter((source) => source.status === 'published') ?? []
+  const waiting = result?.sources.filter((source) =>
+    source.status === 'awaiting_confirmation' || source.status === 'awaiting_selection').length ?? 0
   const recognizedInSelection = selected !== null && selected.counts.recognized > 0
   const stockRange = selected === null ? '' : `${selected.offset + 1}–${selected.offset + selected.stocks.length} 行 / 共 ${selected.stockTotal} 行`
   const selection = selected?.selection ?? null
@@ -619,129 +651,67 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         </div>
       )}
 
-      <div className="ds-import-columns">
+      <div className="ds-import-layout">
         <div style={stack}>
-          <section className="ds-import-entry" style={card}>
-            <div style={cardHeader}>
-              <h2>选择导入方式</h2>
-            </div>
-            <div className="ds-import-modes" role="group" aria-label="导入方式">
-              <button type="button" aria-pressed={mode === 'link'} onClick={() => setMode('link')}>
-                链接
-              </button>
-              <button type="button" aria-pressed={mode === 'file'} onClick={() => setMode('file')}>
-                文件
-              </button>
-              <button type="button" aria-pressed={mode === 'text'} onClick={() => setMode('text')}>
-                粘贴文本
-              </button>
-            </div>
-
-            {mode === 'file' ? (
-              <>
-                <div
-                  className="ds-import-drop" style={dropZone(dragging)}
-                  onDragOver={(event) => {
-                    event.preventDefault()
-                    setDragging(true)
-                  }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={onDrop}
-                >
-                  把 CSV / 文本 / XLSX 文件拖到这里，或点下面的按钮选择
-                </div>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  accept=".csv,.tsv,.txt,.xlsx,.xlsm,text/csv,text/plain,text/tab-separated-values"
-                  multiple
-                  style={{ display: 'none' }}
-                  onChange={onFilesPicked}
-                />
-                <div style={row}>
-                  <button
-                    type="button"
-                    style={button(false)}
-                    disabled={uploadRefDisabled()}
-                    onClick={() => fileInput.current?.click()}
-                  >
-                    选择文件
-                  </button>
-                  <span style={note}>
-                    {uploading !== null
-                      ? `正在上传 ${uploading.done + 1}/${uploading.total}…`
-                      : locked
-                        ? '上一次提交的来源已锁定：重试会按当时那份来源续跑'
-                        : '支持 CSV/TSV、UTF-8 与 GBK 文本、XLSX（多工作表或多代码列时在批次内选择）'}
+          <h2 className="ds-work-area-title">
+            {busy ? (locked ? '正在核对本次提交…' : '正在提交导入…')
+              : locked ? '上一次提交没有拿到确定结果'
+              : submitRejected && error !== null ? '本次提交未受理'
+              : pending.length > 0 ? `${pending.length} 个来源待提交`
+              : result === null ? '粘贴内容或添加文件，开始一次导入'
+              : waiting > 0 ? `${waiting} 个批次需要确认`
+              : !result.complete ? '本次提交已受理，还有来源等待处理'
+              : publishedBatches.length === 1 && result.sources.length === 1
+                ? `已导入 ${publishedBatches[0]!.counts.recognized} 只，跳过 ${publishedBatches[0]!.counts.skipped} 只`
+                : publishedBatches.length > 0 ? `${publishedBatches.length} 个批次已发布` : '本次处理完成，请查看批次结果'}
+          </h2>
+          <section className="ds-import-entry" style={{ ...card, display: 'grid' }}>
+            <div>
+              <label className="ds-import-heading" htmlFor={sourceInputId}>股票代码、表格文本或链接</label>
+              <div className="ds-import-source-box" data-dragging={dragging || undefined}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes("Files")) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = uploadRefDisabled() ? "none" : "copy"
+                  setDragging(!uploadRefDisabled())
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false)
+                }} onDrop={onDrop}>
+                <textarea id={sourceInputId} value={sourceInput} onChange={(event) => setSourceInput(event.target.value)}
+                  disabled={uploadRefDisabled()} rows={3} spellCheck={false} aria-describedby={sourceInputId + "-help"}
+                  placeholder="每行一个代码或一个链接，也可以粘贴表格" style={{ ...textareaStyle, borderColor: 'transparent' }} />
+                <input ref={fileInput} type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm" multiple hidden
+                  disabled={uploadRefDisabled()} onChange={onFilesPicked} />
+                <div className="ds-import-source-toolbar" style={row}>
+                  <span style={note} id={sourceInputId + "-help"} role="status">
+                    {uploading === null ? "可拖入 CSV、TSV、TXT、XLSX 或 XLSM 文件"
+                      : "正在上传 " + (uploading.done + 1) + "/" + uploading.total + "…"}
+                  </span>
+                  <span className="ds-import-source-actions" style={row}>
+                    <button type="button" style={button(false)} disabled={uploadRefDisabled()}
+                      onClick={() => fileInput.current?.click()}>添加文件</button>
+                    <button type="button" style={button(false)} disabled={uploadRefDisabled() || sourceInput.trim() === ""}
+                      onClick={() => void addInput()}>加入待提交</button>
                   </span>
                 </div>
-              </>
-            ) : null}
-
-            {mode === 'text' ? (
-              <>
-                <textarea
-                  value={textInput}
-                  onChange={(event) => setTextInput(event.target.value)}
-                  spellCheck={false}
-                  rows={6}
-                  aria-label="粘贴文本"
-                  placeholder={'每行一个代码，或粘贴整张表格：\n000001\n600519'}
-                  style={textareaStyle}
-                />
-                <div style={row}>
-                  <button
-                    type="button"
-                    style={button(false)}
-                    disabled={uploadRefDisabled() || textInput.trim() === ''}
-                    onClick={() => void addTextSource()}
-                  >
-                    加入待提交
-                  </button>
-                  <span style={note}>纯代码文本不会在正文里猜代码；粘贴表格会按列识别。</span>
-                </div>
-              </>
-            ) : null}
-
-            {mode === 'link' ? (
-              <>
-                <input
-                  type="text"
-                  value={linkInput}
-                  onChange={(event) => setLinkInput(event.target.value)}
-                  aria-label="链接地址"
-                  placeholder="https://www.iwencai.com/screener/result?w=…"
-                  style={inputStyle}
-                />
-                <div style={row}>
-                  <button
-                    type="button"
-                    style={button(false)}
-                    disabled={uploadRefDisabled() || linkInput.trim() === ''}
-                    onClick={() => void addLinkSource()}
-                  >
-                    加入待提交
-                  </button>
-                  <span style={note}>
-                    链接会按原样保留；问财结果的完整读取与一键交接在「问财」页签。提交后仍可在批次里补录这次结果里的代码。
-                  </span>
-                </div>
-              </>
-            ) : null}
-
+              </div>
+            </div>
+            <div className="ds-import-pending">
+              <h2 className="ds-import-heading">待提交</h2>
             {pending.length === 0 ? (
-              <span style={note}>还没有待提交的来源。选择文件、粘贴文本或加入链接后会列在这里，可以逐项移除。</span>
+              <span style={note}>还没有待提交的来源。</span>
             ) : (
               <ul style={list}>
                 {pending.map((source) => (
                   <li key={source.id} style={{ ...row, justifyContent: 'space-between' }}>
-                    <span style={row}>
+                    <span style={{ ...row, minWidth: 0, overflowWrap: 'anywhere' }}>
                       <span style={badge('idle')}>{kindLabel(source.kind)}</span>
-                      <span style={{ ...mono, fontSize: '12px' }}>{source.name}</span>
+                      <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
                     </span>
                     <span style={row}>
                       <span style={note}>{formatSize(source.size)}</span>
-                      <button type="button" style={button(false, true)} disabled={locked} onClick={() => removeSource(source.id)}>
+                      <button type="button" style={button(false, true)} disabled={uploadRefDisabled()} onClick={() => removeSource(source.id)}>
                         移除
                       </button>
                     </span>
@@ -750,54 +720,38 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               </ul>
             )}
 
+            </div>
             <div className="ds-submit-row" style={row}>
-              <button
-                type="button"
-                style={button(false)}
-                disabled={busy || uploading !== null || (retry === null && pending.length === 0)}
-                onClick={() => {
-                  if (retry?.clearPending ?? true) setPending([])
-                  setRetry(null)
-                  setError(null)
-                }}
-              >
-                {retry === null ? '清空待提交' : '改用新来源重新提交'}
-              </button>
-              <button
-                type="button"
-                style={button(true)}
+              {retry !== null || pending.length > 0 ? (
+                <button type="button" style={button(false)} disabled={busy || uploading !== null}
+                  onClick={() => {
+                    if (retry?.clearPending ?? true) setPending([])
+                    setRetry(null)
+                    setError(null)
+                  }}>
+                  {retry === null ? "清空" : "改用新来源重新提交"}
+                </button>
+              ) : null}
+              <button type="button" style={button(retry !== null || pending.length > 0)}
                 disabled={!ready || busy || uploading !== null || (retry === null && pending.length === 0)}
-                onClick={() => void submit()}
-              >
-                {retry === null
-                  ? `提交导入（${pending.length} 个来源）`
-                  : `用原 requestId 重试（${retry.sources.length} 个来源）`}
+                onClick={() => void submit()}>
+                {busy ? "正在提交…" : retry !== null ? "核对本次提交"
+                  : pending.length === 0 ? "先选择来源" : "提交导入（" + pending.length + " 个来源）"}
               </button>
             </div>
-            {retry === null ? null : (
-              <span style={note}>
-                上一次提交没有拿到确定结果：requestId {retry.requestId}，共 {retry.sources.length} 个来源。
-                重试会先查这份回执，查不到再按当时的来源续跑；要换来源，点「改用新来源重新提交」。
-              </span>
-            )}
-            {error === null ? null : (
-              <p style={errorText}>
-                {error}{' '}
-                <button type="button" style={textButton} disabled={busy || !ready}
-                  onClick={() => { setError(null); refresh() }}>
-                  重新读取
-                </button>
-              </p>
-            )}
+            {retry === null ? null : <span className="ds-import-feedback" style={note}>
+              结果待确认 · 已保留原来的 {retry.sources.length} 个来源。
+            </span>}
+            {error === null ? null : <p className="ds-import-feedback" style={errorText} role="alert">{error}</p>}
           </section>
 
           {unfinished.length === 0 ? null : (
             <section style={card}>
               <div style={cardHeader}>
-                <span style={cardTitle}>未完成的提交</span>
+                <span style={cardTitle}>已受理的提交</span>
                 <span style={badge('warn')}>{unfinished.length} 个</span>
               </div>
-              <span style={note}>这些请求已经受理，但还有来源没有结束；继续会沿用原 requestId 和导入日。</span>
+              <span style={note}>还有来源在等待处理，继续时沿用原请求和导入日。</span>
               <ul style={list}>
                 {unfinished.map((entry) => {
                   const left = entry.sources.filter((source) => source.batchId === null).length
@@ -805,7 +759,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                     <li key={entry.requestId} style={{ ...listItem(false), flexWrap: 'wrap', alignItems: 'flex-start' }}>
                       <div style={{ ...stack, gap: '4px', flex: 1, minWidth: 0 }}>
                         <div style={row}>
-                          <span style={{ ...mono, fontSize: '11px' }}>{entry.requestId}</span>
                           <span style={note}>导入日 {entry.importDate}</span>
                           <span style={note}>{left} 个来源未结束</span>
                         </div>
@@ -828,7 +781,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         </ul>
                         <span style={note}>{entry.nextStep}</span>
                       </div>
-                      <button type="button" style={button(false)} disabled={busy || uploading !== null} onClick={() => void resume(entry)}>
+                      <button type="button" style={button(false)} disabled={busy || locked || uploading !== null} onClick={() => void resume(entry)}>
                         继续
                       </button>
                     </li>
@@ -838,78 +791,19 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             </section>
           )}
 
-          <section aria-label="导入历史" style={card}>
-            <div style={cardHeader}>
-              <h2 className="ds-import-heading">最近导入记录</h2>
-              {batchTotal === 0 ? null : <span style={note}>共 {batchTotal} 个</span>}
-            </div>
-            {batches.length === 0 ? (
-              <span style={note}>还没有导入记录。提交一个来源后，这里会列出每个来源的批次结果。</span>
-            ) : (
-              <ul style={list}>
-                {batches.map((batch) => {
-                  const tone = statusStyle(batch.status)
-                  return (
-                    <li key={batch.batchId}>
-                      <button
-                        type="button"
-                        data-batch-id={batch.batchId}
-                        style={listItem(batch.batchId === selectedId)}
-                        onClick={() => openBatch(batch.batchId)}
-                      >
-                        <span style={badge(tone.tone)}>{tone.label}</span>
-                        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {batch.name}
-                        </span>
-                        <span style={note}>{batch.importDate}</span>
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-            {batchTotal > 0 ? (
-              <div style={row}>
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={batchOffset === 0}
-                  onClick={() => setBatchOffset((value) => Math.max(0, value - BATCH_PAGE))}
-                >
-                  上一页
-                </button>
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={batchOffset + batches.length >= batchTotal}
-                  onClick={() => setBatchOffset((value) => value + BATCH_PAGE)}
-                >
-                  下一页
-                </button>
-                <span style={note}>
-                  第 {batchesFrom + 1}–{batchesFrom + batches.length} 个 / 共 {batchTotal} 个
-                </span>
-              </div>
-            ) : null}
-          </section>
-          <ImportDraft
-            active={props.active}
-            refreshToken={reloadToken}
-            submitBlocked={busy || locked || uploading !== null || !ready}
-            onSubmitDraft={submitDraft}
-              onPrefillBlocked={props.onPrefillBlocked}
-          />
-        </div>
-
-        <div style={stack}>
-          {result === null ? null : (
+          <div className="ds-import-activity">
+            <div style={stack}>
+          {detailError === null ? null : <p style={errorText} role="alert">
+            结果读取失败。{detailError}{' '}
+            <button type="button" style={textButton} onClick={() => void loadDetail()}>重新读取</button>
+          </p>}
+          {result === null || historyBatch !== null ? null : (
             <details className="ds-import-receipt" style={card} key={result.requestId} open={result.sources.length > 1}>
               <summary>
                 <span style={cardTitle}>本次提交结果</span>
-                <span style={badge('ok')}>回执 {result.complete ? '已提交' : '部分完成'}</span>
+                <span style={badge(result.complete ? 'ok' : 'warn')}>{result.complete ? '处理完成' : '已受理'}</span>
                 <span style={note}>导入日 {result.importDate}</span>
               </summary>
-              <span style={note}>requestId {result.requestId}</span>
               <span style={note}>{result.nextStep}</span>
               <ul style={list}>
                 {result.sources.map((source) => {
@@ -920,7 +814,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         type="button"
                         data-batch-id={source.batchId}
                         style={listItem(source.batchId === selectedId)}
-                        onClick={() => openBatch(source.batchId)}
+                        onClick={() => setCurrentBatch({ id: source.batchId, offset: 0 })}
                       >
                         <span style={note}>{source.position + 1}.</span>
                         <span style={badge(tone.tone)}>{tone.label}</span>
@@ -936,16 +830,21 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
           {selected === null ? (
             <section style={card}>
-              <h2 className="ds-import-heading">本次导入结果</h2>
-              <span style={note}>选中一个批次后，这里会显示导入日、新增/合并/重新归类/跳过数量与逐股明细。</span>
+              <div style={cardHeader}>
+                <h2 className="ds-import-heading" ref={resultTitle} tabIndex={-1}>{resultLabel}</h2>
+                {returnToCurrent}
+              </div>
+              <span style={note}>{selectedId === null ? '提交后在这里查看结果。'
+                : detailError === null ? '正在读取批次…' : '暂时无法查看批次。'}</span>
             </section>
           ) : (
             <section className="ds-import-result" style={card} aria-label="批次导入结果">
               <div className="ds-import-result-header" style={cardHeader}>
-                <h2 className="ds-import-heading">本次导入结果</h2>
+                <h2 className="ds-import-heading" ref={resultTitle} tabIndex={-1}>{resultLabel}</h2>
                 <span style={badge(statusStyle(selected.status).tone)}>{statusStyle(selected.status).label}</span>
+                {returnToCurrent}
                 <span className="ds-import-result-source" data-import-batch-name style={note}>{selected.name}</span>
-                <button type="button" style={button(true)} disabled={!recognizedInSelection} onClick={props.onStartClassification}>
+                <button type="button" style={button(false)} disabled={!recognizedInSelection} onClick={props.onStartClassification}>
                   开始归类
                 </button>
               </div>
@@ -958,7 +857,11 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   {selected.error.code}：{selected.error.message}
                 </p>
               )}
-              <span style={note}>{countsLine(selected.counts)}</span>
+              {selected.status === 'published' ? <span style={note}>
+                新增 {selected.counts.new} · 合并 {selected.counts.merged} · 重新归类 {selected.counts.reopened}
+              </span> : null}
+              <details className="ds-work-area-details">
+                <summary>批次详情</summary>
               <dl className="ds-import-metrics">
                 {([
                   ['来源总数', selected.counts.declared ?? '—'], ['解析条数', selected.counts.parsed],
@@ -970,28 +873,27 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
                 ))}
               </dl>
+              <span style={note}>
+                {kindLabel(selected.kind)} · 受理于 {formatStamp(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
+              </span>
+              {selected.sourceRef === '' ? null : <p style={note}>
+                {selected.error !== null && ARCHIVE_PROBLEMS.has(selected.error.code)
+                  ? '原件不可用，见上方原因'
+                  : `原件已保存（${selected.sourceRef}）`}
+              </p>}
+              </details>
+              {selected.retryable ? (
               <div style={row}>
-                {selected.retryable ? (
                   <button
                     type="button"
                     style={button(false)}
-                    disabled={resolveBusy}
+                    disabled={resolveBusy || pendingAction !== undefined}
                     onClick={() => void runAction('retry', selected.batchId, {})}
                   >
                     从原件重试
                   </button>
-                ) : null}
-                {selected.sourceRef === '' ? null : (
-                  <span style={note}>
-                    {selected.error !== null && ARCHIVE_PROBLEMS.has(selected.error.code)
-                      ? `原件不可用（${selected.error.code}）：见上方原因与下一步`
-                      : `原件已保存（${selected.sourceRef}）`}
-                  </span>
-                )}
               </div>
-              <span style={note}>
-                {kindLabel(selected.kind)} · 受理于 {formatStamp(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
-              </span>
+              ) : null}
 
               {selection === null ? null : (
                 <div style={{ ...stack, gap: '6px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
@@ -1056,7 +958,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                               key={`${selection.kind}-${option.value}`}
                               type="button"
                               style={button(false)}
-                              disabled={resolveBusy}
+                              disabled={resolveBusy || pendingAction !== undefined}
                               title={option.detail}
                               onClick={() =>
                                 void runAction(
@@ -1089,7 +991,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                             <button
                               type="button"
                               style={button(true)}
-                              disabled={resolveBusy || supplement.trim() === ''}
+                              disabled={resolveBusy || pendingAction !== undefined || supplement.trim() === ''}
                               onClick={() => void runAction('resolve', selected.batchId, { codes: supplement })}
                             >
                               补录并发布（{supplementLines} 行）
@@ -1116,9 +1018,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 </div>
               )}
 
-              {actionNotice === null ? null : <span style={note}>{actionNotice}</span>}
-              {resolveError === null ? null : <p style={errorText}>{resolveError}</p>}
-              {pendingAction === null ? null : (
+              {feedback?.notice === undefined ? null : <span style={note}>{feedback.notice}</span>}
+              {feedback?.error === undefined ? null : <p style={errorText} role="alert">{feedback.error}</p>}
+              {pendingAction === undefined ? null : (
                 <div style={row}>
                   <button
                     type="button"
@@ -1128,14 +1030,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                       void runAction(pendingAction.mode, pendingAction.batchId, pendingAction.choice, pendingAction.requestId)
                     }
                   >
-                    用原 requestId 重试这次确认
+                    核对这次确认
                   </button>
-                  <span style={note}>requestId {pendingAction.requestId}</span>
                 </div>
               )}
 
               {selected.detailAvailable ? (
-                <>
+                <details className="ds-work-area-details" key={selected.batchId}>
+                  <summary>逐行明细（{selected.stockTotal} 行）</summary>
                   <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
                     <thead>
                       <tr>
@@ -1181,7 +1083,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                     </button>
                     <span style={note}>{stockRange}</span>
                   </div>
-                </>
+                </details>
               ) : (
                 <span style={note}>
                   {selected.counts.parsed === 0
@@ -1193,6 +1095,79 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               )}
             </section>
           )}
+            </div>
+          <section aria-label="导入历史" style={card}>
+            <div style={cardHeader}>
+              <h2 className="ds-import-heading">最近导入记录</h2>
+              {batchTotal === 0 ? null : <span style={note}>共 {batchTotal} 个</span>}
+            </div>
+            {batchError === null ? null : <p style={errorText} role="alert">
+              最近记录读取失败。{batchError}{' '}
+              <button type="button" style={textButton} onClick={() => void loadBatches()}>重新读取</button>
+            </p>}
+            {batches.length === 0 ? (
+              batchError === null ? <span style={note}>还没有导入记录。</span> : null
+            ) : (
+              <ul style={list}>
+                {batches.map((batch) => {
+                  const tone = statusStyle(batch.status)
+                  return (
+                    <li key={batch.batchId}>
+                      <button
+                        type="button"
+                        data-batch-id={batch.batchId}
+                        style={listItem(batch.batchId === historyBatch?.id)}
+                        aria-current={batch.batchId === historyBatch?.id || undefined}
+                        onClick={(event) => {
+                          historyTrigger.current = event.currentTarget
+                          setHistoryBatch({ id: batch.batchId, offset: 0 })
+                          window.requestAnimationFrame(() => resultTitle.current?.focus())
+                        }}
+                      >
+                        <span style={badge(tone.tone)}>{tone.label}</span>
+                        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {batch.name}
+                        </span>
+                        <span style={note}>{batch.counts.recognized} 只</span>
+                        <span style={note}>{batch.importDate}</span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {batchTotal > 0 ? (
+              <div style={row}>
+                <button
+                  type="button"
+                  style={button(false)}
+                  disabled={batchOffset === 0}
+                  onClick={() => setBatchOffset((value) => Math.max(0, value - BATCH_PAGE))}
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  style={button(false)}
+                  disabled={batchOffset + batches.length >= batchTotal}
+                  onClick={() => setBatchOffset((value) => value + BATCH_PAGE)}
+                >
+                  下一页
+                </button>
+                <span style={note}>
+                  第 {batchesFrom + 1}–{batchesFrom + batches.length} 个 / 共 {batchTotal} 个
+                </span>
+              </div>
+            ) : null}
+          </section>
+          </div>
+          <ImportDraft
+            active={props.active}
+            refreshToken={reloadToken}
+            submitBlocked={busy || locked || uploading !== null || !ready}
+            onSubmitDraft={submitDraft}
+              onPrefillBlocked={props.onPrefillBlocked}
+          />
         </div>
       </div>
     </div>
@@ -1211,15 +1186,4 @@ const textareaStyle: React.CSSProperties = {
   background: 'transparent',
   color: 'inherit',
   resize: 'vertical',
-}
-
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  boxSizing: 'border-box',
-  fontSize: '12px',
-  padding: '6px 8px',
-  borderRadius: '8px',
-  border: `1px solid ${color.border}`,
-  background: 'transparent',
-  color: 'inherit',
 }

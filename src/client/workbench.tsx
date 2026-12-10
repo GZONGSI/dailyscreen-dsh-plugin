@@ -1348,7 +1348,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
-          <MarketWorkspace active={tab === 'data'} refreshSignal={refreshSignal} />
+          <MarketWorkspace active={tab === 'data'} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
         </WorkspacePage>
 
         <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断"

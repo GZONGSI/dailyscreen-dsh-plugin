@@ -320,6 +320,10 @@ async function exercise(label) {
     facts.workerPid = after.body?.worker?.pid ?? null
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
+    if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
+      return
+    }
     if (process.platform === 'win32') {
       // 官方桌面宿主是没有控制台的 GUI 子系统进程：控制台子进程会新建可见窗口。
       // 这里直接核对真实进程映像，确保启动器用的是 pythonw.exe 而不是 python.exe。
@@ -403,6 +407,9 @@ const commands = {
   },
 
   async verify() {
+    if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
+      dataDir = ownRunDataDir('data-06-import-data', new Date().toISOString().replace(/[:.]/g, '-'))
+    }
     checkInstallation()
     ensureProfile()
     installPlugin()
