@@ -488,6 +488,10 @@ class Core:
 
     def _read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """处理只读查询；返回与 `protocol.READ_KINDS` 对应的业务投影。"""
+        if kind == "import.research-batch":
+            return self.imports.research_batch(payload or {})
+        if kind == "research.receipts":
+            return self.storage.research_receipts(payload or {})
         ctx = current_context()
         if kind == "system.status":
             return self._status()

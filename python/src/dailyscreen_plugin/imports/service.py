@@ -18,7 +18,7 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -26,7 +26,7 @@ from .. import protocol
 from ..domain import DomainError, canonical_json, sha256_bytes, sha256_text
 from ..securities import Security, SecurityCatalog
 from ..storage import Storage
-from ..timekit import beijing_day, utc_stamp
+from ..timekit import BEIJING, beijing_day, utc_stamp
 from . import store
 from .csv_parser import parse_csv
 from .decoding import decode_bytes
@@ -911,6 +911,50 @@ class ImportService:
         detail["selection"] = batch["selection"] or None
         detail["resolved"] = batch["resolved"] or {}
         return detail
+
+    def research_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        batch_id = _read_batch_id(payload)
+        as_of = payload.get("asOf")
+        try:
+            day = datetime.strptime(as_of, "%Y-%m-%d")
+            if day.date().isoformat() != as_of:
+                raise ValueError()
+            cutoff = utc_stamp(day.replace(tzinfo=BEIJING) + timedelta(days=1))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "asOf 必须是 YYYY-MM-DD") from exc
+        ids = payload.get("securityIds")
+        if not isinstance(ids, list) or not ids or any(not isinstance(item, str) for item in ids):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "需要已授权的证券范围")
+        offset = _require_int(payload.get("offset"), name="offset", low=0, high=1_000_000, default=0)
+        limit = _require_int(payload.get("limit"), name="limit", low=1, high=100, default=20)
+        conn = self._storage.connection
+        batch = store.get_batch(conn, batch_id)
+        rows, total = store.research_members(conn, batch_id, ids, cutoff, limit, offset)
+        if batch is None or total == 0:
+            raise DomainError(protocol.ERR_NOT_FOUND, "该批次在请求时点没有已授权的入选证券")
+        names = self._catalog.names_for([row["security_id"] for row in rows])
+        return {
+            "batchId": batch_id, "name": batch["name"], "importDate": batch["importDate"],
+            "receivedAt": batch["receivedAt"], "sourceDigest": batch["sourceDigest"],
+            "asOf": as_of, "timeZone": "Asia/Shanghai",
+            "total": total, "offset": offset, "limit": limit,
+            "nextOffset": offset + len(rows) if offset + len(rows) < total else None,
+            "items": [
+                {
+                    "securityId": row["security_id"], "name": names.get(row["security_id"], ""),
+                    "selectedAt": row["created_at"], "classification": (
+                        {"state": row["to_state"], "before": row["from_state"], "action": row["action"],
+                         "actedAt": row["acted_at"], "requestId": row["request_id"]}
+                        if row["acted_at"] else None
+                    ),
+                    "pendingSince": row["created_at"] if not row["acted_at"]
+                    and row["first_seen_at"] == row["created_at"] else None,
+                    "historyGap": "no-recorded-classification-by-as-of" if not row["acted_at"]
+                    and row["first_seen_at"] != row["created_at"] else None,
+                }
+                for row in rows
+            ],
+        }
 
     def list_requests(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = payload or {}

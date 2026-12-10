@@ -21,6 +21,7 @@ import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { verifyOutcome } from './lib/outcome-check.mjs'
+import { verifyResearch } from './lib/research-check.mjs'
 import { mergeReporterFailures, verifyDisableEnable } from './lib/release-flow.mjs'
 import { copyBaselineData, prepareRestoreData, verifyCombinedPath, verifyRestore, verifyUpgrade } from './lib/release-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
@@ -533,6 +534,15 @@ const commands = {
       ok(`证据：${file}`)
       if (evidence.failures.length > 0) console.log(`   本轮失败 ${evidence.failures.length} 项，证据已保留`)
     }
+  },
+
+  async research() {
+    dataDir = ownRunDataDir('data-10-research', Date.now())
+    checkInstallation()
+    ensureProfile()
+    installPlugin()
+    return verifyResearch({ root, devRoot, home, profileDir, dataDir, launchHost: launchDesktopHost,
+      label: 'desktop', hostVersion: lock.dsh, pluginVersion: meta.version })
   },
 
   async outcome() {

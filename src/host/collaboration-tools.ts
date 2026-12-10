@@ -194,6 +194,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       '要分析引用范围内的行情时用 kind="market" + securityId：返回同一份已提交行情的日线、换手率、',
       '区间统计与覆盖；start/end 限定窗口与统计，before+limit 向前翻页，缺失与口径如实保留；',
       'turnoverSource 给出换手率实际采用的来源。',
+      'kind="batch" 读取指定原始导入批次在当前只读范围内的证券及研究日末归类证据，需要 batchId 与 asOf。',
       '写入前必须读取对象当前版本；范围外的对象会被拒绝。',
     ].join(''),
     {
@@ -202,13 +203,15 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         kind: {
           type: 'string',
-          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt', 'context', 'market'],
+          enum: ['scope', 'candidate', 'queue', 'observation', 'notes', 'search', 'receipt', 'context', 'market', 'batch'],
           description: '要读取的事实种类；context 读取本条输入采用的页面对象引用，market 读取引用范围内的行情',
         },
         candidateId: { type: 'string', description: '候选 id（与 securityId 同形，如 000001.SZ）' },
         securityId: { type: 'string', description: '证券身份，如 600000.SH（kind=market 必填）' },
         query: { type: 'string', description: '查找词（kind=search）' },
         requestId: { type: 'string', description: '要读回执的领域 requestId（kind=receipt）' },
+        batchId: { type: 'string', description: 'kind=batch：导入批次 ID，可从候选的 sources 核对' },
+        asOf: { type: 'string', description: 'kind=batch：研究日，北京时间日末，YYYY-MM-DD' },
         contextRef: {
           type: 'string',
           description: '页面对象引用 id：kind=context 选择要读的引用；kind=market 用它只取其中一条引用作为范围',

@@ -1524,6 +1524,43 @@ class Storage:
         row = self._connection.execute("SELECT COUNT(*) AS total FROM receipts").fetchone()
         return int(row["total"])
 
+    def research_receipts(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """查阅实际提交的规则、组内星标和候选归类回执。"""
+        before = payload.get("before")
+        before = before if type(before) is int and 0 < before < 2**63 else None
+        query = str(payload.get("query", "")).strip()[:120]
+        rows = self._connection.execute(
+            """
+            SELECT rowid, request_id, command_name, actor_id, status, created_at, result_json
+            FROM receipts
+            WHERE command_name IN ('monitoring.rule.update', 'candidate.act', 'observation.star.set',
+                                   'observation.observe', 'observation.skip', 'observation.leave',
+                                   'observation.membership.save')
+              AND status = 'committed' AND (? IS NULL OR rowid < ?)
+              AND (? = '' OR instr(lower(result_json), lower(?)) > 0
+                   OR instr(lower(actor_id), lower(?)) > 0)
+            ORDER BY rowid DESC LIMIT 21
+            """,
+            (before, before, query, query, query),
+        ).fetchall()
+        items = []
+        for row in rows[:20]:
+            changes = self._connection.execute(
+                """SELECT candidate_id, from_state, to_state FROM candidate_history
+                WHERE request_id = ? ORDER BY id""",
+                (row["request_id"],),
+            ).fetchall()
+            items.append({
+                "requestId": row["request_id"], "commandName": row["command_name"],
+                "actorId": row["actor_id"], "status": row["status"], "createdAt": row["created_at"],
+                "result": json.loads(row["result_json"]),
+                "candidateChanges": [
+                    {"candidateId": change["candidate_id"], "before": change["from_state"], "after": change["to_state"]}
+                    for change in changes
+                ],
+            })
+        return {"items": items, "nextBefore": rows[19]["rowid"] if len(rows) > 20 else None}
+
     def receipt_revision(self) -> str:
         """事实版本：`<回执数>:<最大 rowid>`。
 

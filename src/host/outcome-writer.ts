@@ -40,7 +40,7 @@ export interface FileSystemLike {
     expected?: unknown,
     signal?: AbortSignal,
     sandboxPolicy?: unknown,
-  ): Promise<{ operation: 'create' | 'update' }>
+  ): Promise<{ operation: 'create' | 'update'; version?: string }>
   readBytes(target: FsTargetLike, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array>
 }
 
@@ -115,6 +115,8 @@ export interface OutcomeWriteRequest {
   format: OutcomeFormat
   text: string | null
   bytes: Uint8Array | null
+  /** 宿主文本写入的版本条件。 */
+  intent?: { kind: 'createIfAbsent' } | { kind: 'replaceIfVersion'; version: string }
   signal?: AbortSignal
 }
 
@@ -123,6 +125,7 @@ export interface OutcomeWriteResult {
   absolutePath: string
   operation: 'create' | 'update'
   bytes: number
+  version?: string
 }
 
 export interface OutcomeReadRequest {
@@ -421,10 +424,12 @@ export function createOutcomeFileWriter(
       throw new OutcomeFileFailure('file-write-failed', `${target.displayPath} 是目录，不能写成成果文件`, '换一个文件路径后重试', target.displayPath)
     }
     const displayPath = target.displayPath
+    let version: string | undefined
     if (request.text !== null) {
-      await ensureParentDirectory(env, fs, request, policy)
+      if (request.intent?.kind !== 'replaceIfVersion') await ensureParentDirectory(env, fs, request, policy)
       try {
-        await fs.writeText(target, request.text, undefined, request.signal, policy)
+        const written = await fs.writeText(target, request.text, request.intent, request.signal, policy)
+        version = written.version
       } catch (error) {
         throw new OutcomeFileFailure(
           'file-write-failed',
@@ -453,6 +458,7 @@ export function createOutcomeFileWriter(
       absolutePath: fs.processPath(target),
       operation: before === undefined ? 'create' : 'update',
       bytes: after.size ?? size,
+      ...(version === undefined ? {} : { version }),
     }
   }
 }

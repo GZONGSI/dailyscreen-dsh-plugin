@@ -47,6 +47,7 @@ import {
   type SubjectSummary,
 } from './monitoring-model.ts'
 import { RuleAnalysis, RuleCard } from './monitoring-rules.tsx'
+import { ResearchWorkspace } from './research-workspace.tsx'
 import {
   BoardView,
   BriefView,
@@ -98,7 +99,7 @@ const SPAN_PAGE_LIMIT = 100
 /** 窄栏阈值：低于它时依据就地展开，右栏折叠到内容下方。 */
 const NARROW_WIDTH = 880
 
-type PageId = 'board' | 'business' | 'rules'
+type PageId = 'board' | 'business' | 'rules' | 'research'
 type ViewId = 'board' | 'matrix' | 'brief' | 'stats'
 type RangeMode = 'day' | 'week' | 'month' | 'custom'
 
@@ -126,6 +127,7 @@ export interface MonitoringWorkspaceProps {
   factsToken?: number
   /** 详情里打开候选队列；参数是证券身份。 */
   onOpenCandidate?: (securityId: string) => void
+  onOpenObservation?: (securityId: string) => void
   /** 从个股进入区间回看时预填证券筛选。 */
   initialSecurityId?: string
   /** 从观察组进入区间回看时预填组筛选。 */
@@ -1142,13 +1144,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               ['board', '规则榜单'],
               ['rules', '规则分析'],
               ['business', '业务统计'],
+              ['research', '研究成果'],
             ] as Array<[PageId, string]>).map(([id, label]) => (
               <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
                 onClick={() => setPage(id)}>{label}</button>
             ))}
           </nav>
           <div className="ds-monitor-range">
-            {page === 'business' ? null : (
+            {page === 'business' || page === 'research' ? null : (
               <label className="ds-monitor-date">
                 <span>定位日期</span>
                 <select aria-label="选择已评估交易日" value={effectiveAnchor} onChange={(event) => {
@@ -1163,7 +1166,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 </select>
               </label>
             )}
-            {page === 'business' ? null : (
+            {page === 'business' || page === 'research' ? null : (
               <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
                 {(['day', 'week', 'month', 'custom'] as RangeMode[]).map((value) => (
                   <button key={value} type="button" aria-pressed={mode === value} onClick={() => chooseMode(value)}
@@ -1173,7 +1176,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 ))}
               </div>
             )}
-            {page === 'business' ? null : (
+            {page === 'business' || page === 'research' ? null : (
               <>
                 <details className="ds-monitor-run">
                   <summary>评估详情</summary>
@@ -1218,7 +1221,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             <span>最多 {SPAN_DAY_LIMIT} 个已评估交易日</span>
           </div>
         ) : null}
-        {page === 'business' ? null : (
+        {page === 'business' || page === 'research' ? null : (
           <nav className="ds-monitor-rulebar" aria-label="规则范围">
             {(['', ...MONITOR_RULE_KEYS] as Array<'' | MonitorRuleKey>).map((key) => {
               const label = key === '' ? '全部规则' : shortRule(key)
@@ -1472,6 +1475,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           onOpenDay={(day) => openDay(day)}
           onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board') }} />
       ) : null}
+      <div hidden={page !== 'research'}>
+        <ResearchWorkspace active={props.active && page === 'research'} factsToken={props.factsToken ?? 0}
+          {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })}
+          {...(props.onOpenObservation === undefined ? {} : { onOpenObservation: props.onOpenObservation })}
+          onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board'); setSettingsOpen(true) }} />
+      </div>
     </div>
   )
 }

@@ -278,7 +278,7 @@ export function parseOutcomeMarker(text: string): OutcomeStamp | null {
   const match = new RegExp(`${OUTCOME_MARKER_PREFIX} v(\\d+)\\s+([A-Za-z0-9+/=]+)`).exec(text)
   if (match === null || Number(match[1]) !== OUTCOME_MARKER_VERSION) return null
   try {
-    const decoded = Buffer.from(match[2] ?? '', 'base64').toString('utf8')
+    const decoded = new TextDecoder().decode(Uint8Array.from(atob(match[2] ?? ''), (byte) => byte.charCodeAt(0)))
     const parsed: unknown = JSON.parse(decoded)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
     const stamp = parsed as OutcomeStamp

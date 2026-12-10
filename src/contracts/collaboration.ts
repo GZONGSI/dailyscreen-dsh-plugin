@@ -641,7 +641,9 @@ export type MarketPeriod = 'day' | 'week' | 'month'
  * `start`/`end` 同时限定分页窗口与统计区间；`before` 是「更早一页」的排他游标。
  */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch'
+  batchId?: string
+  asOf?: string
   candidateId?: string
   securityId?: string
   query?: string

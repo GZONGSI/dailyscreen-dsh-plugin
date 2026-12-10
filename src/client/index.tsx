@@ -136,7 +136,7 @@ export const WORKBENCH_TITLE = 'DailyScreen 工作台'
 export const GUIDE_ENTRY_ID = 'workbench'
 
 /** 依赖的宿主 client 服务。右栏页签在 `ctx.inject` 里按可用性注册。 */
-export const inject = ['slots']
+export const inject = ['slots', 'remote', 'remote.workspaceFiles', 'remote.skills']
 
 /**
  * 草稿预填的纯客户端入口。导出它是为了让 `client-bundle.test.ts` 在假宿主里

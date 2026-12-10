@@ -57,6 +57,7 @@ export interface ObservationWorkspaceProps {
   refreshToken?: number
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
+  openSecurity?: { securityId: string; nonce: number } | null
   /** 切到候选工作区，已在待归类池时只读打开目标。 */
   onOpenCandidate: (securityId: string, readOnly?: boolean) => void
   /**
@@ -365,6 +366,15 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (view === null || view.state.groupId === (group?.groupId ?? null)) return
     void writeView({ groupId: group?.groupId ?? null })
   }
+
+  const openedSecurity = React.useRef<number | null>(null)
+  const targetSecurity = props.openSecurity
+  React.useEffect(() => {
+    if (!props.active || targetSecurity == null || openedSecurity.current === targetSecurity.nonce) return
+    openedSecurity.current = targetSecurity.nonce
+    revealDetail()
+    void openPreview(targetSecurity.securityId)
+  }, [props.active, targetSecurity, revealDetail, openPreview])
 
   /**
    * 观察列表行点击：默认只读打开临时详情，不发 `observation.update`。

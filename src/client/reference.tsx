@@ -184,6 +184,18 @@ function sessionScope(host: ReferenceHostContext | null, sessionId: string | nul
   return typeof scope === 'object' && scope !== null ? scope as ScopedBailLike : null
 }
 
+/** 交给宿主草稿的版本校验和引用序列化。 */
+export function insertNativeReference(attachment: ReferenceAttachment, reference: ReferenceInsertLike): boolean {
+  const scope = sessionScope(attachment.host, attachment.sessionId)
+  if (scope === null || typeof scope.bail !== 'function' || attachment.inputActions === null) return false
+  try {
+    const span = attachment.inputActions.captureInsertion()
+    return scope.bail(scope, 'slash/input-insert-reference', { reference, span }) === true
+  } catch {
+    return false
+  }
+}
+
 /**
  * 把一条已固定引用插入当前会话草稿。宿主 span CAS 失败（草稿刚被改动、正在发送）
  * 时不重试、不写正文，交给用户再点一次。
@@ -213,18 +225,7 @@ export async function attachReference(
     // 不指定领域图标：宿主用 `@` 标记渲染，明确这是“本条输入采用的引用”。
     clipboardText: `@${fixed.reference.label}`,
   }
-  const scope = sessionScope(attachment.host, attachment.sessionId)
-  if (scope === null || typeof scope.bail !== 'function') {
-    return { kind: 'unavailable', message: '宿主的会话输入服务不可用，无法插入原生引用。' }
-  }
-  let applied = false
-  try {
-    const span = attachment.inputActions.captureInsertion()
-    applied = scope.bail(scope, 'slash/input-insert-reference', { reference, span }) === true
-  } catch {
-    applied = false
-  }
-  if (!applied) {
+  if (!insertNativeReference(attachment, reference)) {
     return { kind: 'unavailable', message: '这次没有插入：输入框正在发送或草稿刚被修改，请再点一次。' }
   }
   return { kind: 'inserted', reference: { refId: fixed.reference.refId, label: fixed.reference.label } }

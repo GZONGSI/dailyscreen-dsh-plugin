@@ -19,6 +19,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { accessResearchFile, describeResearchFile } from './research-files.ts'
 
 import type {
   BlockedExecutionsResult,
@@ -923,6 +924,35 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   // --- 原生页面对象引用（工单 01） --------------------------------------
 
+  async researchFile(body: unknown) {
+    const request = asRecord(body)
+    const sessionId = asString(request?.sessionId)
+    if (request === null || sessionId === null) throw new HttpError(400, 'invalid-input', '需要当前会话')
+    const controller = this.#rootService<SessionControllerService>('sessionController')
+    const agent = this.#agents.get(sessionId) ?? (await controller?.resolveAgent?.(sessionId))?.agent
+    const session = agent?.session
+    const cwd = session?.header?.cwd
+    if (agent?.id !== sessionId || typeof cwd !== 'string' || cwd === '') {
+      throw new HttpError(404, 'session-not-found', '请在有工作区的原生会话中打开文件')
+    }
+    try {
+      const environment = this.#outcomeEnvironment()
+      if (request.action === 'describe') return await describeResearchFile(environment, cwd, request.path)
+      const selectingMethod = request.action === 'read-method' || request.action === 'save-method'
+      const catalog = this.#rootService<{
+        list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: Array<{ name: string; path?: string }> }>
+      }>('sessionSkillCatalog')
+      const available = selectingMethod ? await catalog?.list({ sessionId }, new AbortController().signal) : undefined
+      const methodPath = available?.skills.find((skill) => skill.name === request.name)?.path
+      return await accessResearchFile(environment, cwd, session, request, methodPath)
+    } catch (error) {
+      if (error instanceof OutcomeFileFailure) {
+        throw new HttpError(409, error.code, error.message)
+      }
+      throw error
+    }
+  }
+
   /**
    * `POST /collaboration/reference`：插入时固定页面对象与条件。
    *
@@ -1201,6 +1231,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     // 行情读取按页面对象引用（没有引用时按交付范围）界定；不要求输入已建立写入门控。
     if (kind === 'market') return this.#marketRead(args, exec)
+    if (kind === 'batch') {
+      const batchId = requireToolString(args.batchId, 'batchId', 'kind=batch 需要 batchId')
+      const asOf = optionalToolDate(args.asOf, 'asOf')
+      if (asOf === null) throw new CollaborationToolFailure('invalid-input', 'kind=batch 需要研究日 asOf')
+      const scope = await this.#authorizedScope(args.contextRef === undefined ? undefined : [args.contextRef], exec)
+      return this.#core.read('import.research-batch', {
+        batchId, asOf, securityIds: scope.securities.map((security) => security.securityId),
+        offset: clampInteger(args.offset, 0, 0, 1_000_000),
+        limit: clampInteger(args.limit, 20, 1, 100),
+      })
+    }
     const context = await this.#contextOf(exec)
     const view = await this.#loadScopeView(context)
     if (kind === 'scope') return view as unknown as Record<string, unknown>

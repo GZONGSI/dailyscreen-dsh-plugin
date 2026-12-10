@@ -935,6 +935,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     setCandidateOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
     setTab('queue')
   }
+  const [observationOpen, setObservationOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
 
   /**
    * 从个股详情/观察组进入周期复盘：记录预填身份并切到监控页签。
@@ -1320,6 +1321,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             active={tab === 'observation'}
             refreshToken={observationEpoch}
             factsToken={observationFacts}
+            openSecurity={observationOpen}
             onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             onOpenCandidate={(securityId, readOnly) => {
               if (readOnly) {
@@ -1339,6 +1341,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             initialGroupId={monitoringPrefill?.groupId}
             initialNonce={monitoringPrefill?.nonce}
             onOpenCandidate={openCandidateReadOnly}
+            onOpenObservation={(securityId) => {
+              setObservationOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
+              setTab('observation')
+            }}
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>

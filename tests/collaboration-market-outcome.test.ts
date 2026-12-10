@@ -539,6 +539,19 @@ test('kind=market 用本步两条引用的并集读行情，并携带请求区�
   assert.equal(wrongRef.error.code, 'out-of-scope')
 })
 
+test('kind=batch 按当前引用和研究日读取同批事实，忽略调用者提供的额外证券', async () => {
+  const { ctx, calls } = makeAdapter()
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A), pageReference(REF_B, SECURITY_B)])
+  await tool(ctx, 'dailyscreen_read').execute({
+    kind: 'batch', batchId: 'original-batch', asOf: '2026-09-10', contextRef: REF_A,
+    securityIds: [SECURITY_B.securityId], offset: 1, limit: 2,
+  }, { callId: 'batch-read', agent })
+  assert.deepEqual(calls.find((call) => call.kind === 'import.research-batch')?.input, {
+    batchId: 'original-batch', asOf: '2026-09-10', securityIds: [SECURITY_A.securityId], offset: 1, limit: 2,
+  })
+})
+
 test('kind=market 拒绝引用范围外的证券，且不再向 Core 读行情', async () => {
   const { ctx, calls } = makeAdapter()
   const agent = fakeAgent()

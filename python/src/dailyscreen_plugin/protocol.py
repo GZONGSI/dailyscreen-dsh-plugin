@@ -51,6 +51,8 @@ MAINTENANCE_PHASES = (
 )
 
 READ_KINDS = (
+    "import.research-batch",
+    "research.receipts",
     "system.status",
     "request.status",
     "import.batches",

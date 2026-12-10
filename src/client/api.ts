@@ -8,6 +8,9 @@
  */
 
 import {
+  type ResearchFileDescription, type ResearchFileRequest, type ResearchReceipts, type ResearchTextFile,
+} from '../contracts/research.ts'
+import {
   API_PREFIX,
   type BatchesResponse,
   type CandidateActionOutcome,
@@ -285,6 +288,25 @@ export async function fetchReceipt(requestId: string): Promise<ReceiptResponse |
   const response = await request(`/receipt?requestId=${encodeURIComponent(requestId)}`)
   if (response.status === 404) return null
   return readJson<ReceiptResponse>(response, '/receipt')
+}
+
+export async function fetchResearchReceipts(query: string, before: number | null, signal: AbortSignal): Promise<ResearchReceipts> {
+  const params = new URLSearchParams({ query })
+  if (before !== null) params.set('before', String(before))
+  return readJson<ResearchReceipts>(await request(`/research-receipts?${params}`, { signal }), '/research-receipts')
+}
+
+export async function accessResearchFile(body: ResearchFileRequest): Promise<ResearchTextFile> {
+  return readJson<ResearchTextFile>(await request('/research-file', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), '/research-file')
+}
+
+export async function describeResearchFile(sessionId: string, path: string, signal: AbortSignal): Promise<ResearchFileDescription> {
+  return readJson<ResearchFileDescription>(await request('/research-file', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ action: 'describe', sessionId, path }),
+  }), '/research-file')
 }
 
 /** 本端待核对操作：重开页面或宿主后按原 requestId 找回。 */

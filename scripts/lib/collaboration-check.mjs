@@ -2039,6 +2039,7 @@ function contextRefIdsOf(text) {
 
 // 工单01 的 `verify:restart` 复用同一套原生 UI 与只读事实读取（见 `lib/restart-check.mjs`）。
 export {
+  CdpSession,
   NativeUi,
   COLLAB_DIALOG_SELECTOR,
   COMPOSER_SELECTOR,

@@ -419,6 +419,29 @@ def batch_stocks(
     return stocks, int(total)
 
 
+def research_members(
+    conn: sqlite3.Connection, batch_id: str, ids: list[str], cutoff: str, limit: int, offset: int,
+) -> tuple[list[sqlite3.Row], int]:
+    where = (
+        "s.batch_id = ? AND s.created_at < ?"
+        " AND s.security_id IN (SELECT value FROM json_each(?))"
+    )
+    params = (batch_id, cutoff, json.dumps(ids))
+    total = conn.execute(f"SELECT COUNT(*) FROM selection_sources s WHERE {where}", params).fetchone()[0]
+    rows = conn.execute(
+        f"""SELECT s.security_id, s.created_at, c.first_seen_at, h.action, h.from_state, h.to_state, h.acted_at, h.request_id
+        FROM selection_sources s LEFT JOIN candidates c ON c.candidate_id = s.security_id
+        LEFT JOIN candidate_history h ON h.id = (
+            SELECT h2.id FROM candidate_history h2
+            WHERE h2.candidate_id = s.security_id AND h2.acted_at < ?
+            ORDER BY h2.acted_at DESC, h2.id DESC LIMIT 1
+        )
+        WHERE {where} ORDER BY s.security_id LIMIT ? OFFSET ?""",
+        (cutoff, *params, limit, offset),
+    ).fetchall()
+    return rows, total
+
+
 def incomplete_requests(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
     """已受理但还没有回执（即还有来源没结束）的请求。"""
     rows = conn.execute(

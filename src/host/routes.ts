@@ -6,6 +6,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { RESEARCH_TEXT_LIMIT } from './research-files.ts'
 
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type CoreRecoverRequest, type SourceKind } from '../contracts/api.ts'
 import { isRecord, type Actor, type Command, type JsonObject, type JsonValue } from '../contracts/protocol.ts'
@@ -278,6 +279,24 @@ async function dispatch(
       throw new HttpError(400, 'invalid-request-id', '缺少 requestId 查询参数')
     }
     writeJson(res, 200, await runtime.receipt(requestId))
+    return
+  }
+
+  if (path === `${API_PREFIX}/research-receipts`) {
+    if (!requireMethod(req, 'GET', res)) return
+    const before = Number(url.searchParams.get('before'))
+    writeJson(res, 200, await runtime.read('research.receipts', {
+      query: (url.searchParams.get('query') ?? '').slice(0, 120),
+      ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}),
+    }))
+    return
+  }
+
+  if (path === `${API_PREFIX}/research-file`) {
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    if (collaboration === undefined) throw new HttpError(503, 'collaboration-unavailable', '会话接入尚未就绪')
+    writeJson(res, 200, await collaboration.researchFile(await readJsonBody(req, RESEARCH_TEXT_LIMIT * 6 + 4096)))
     return
   }
 

@@ -36,6 +36,7 @@ import { verifyRestart } from './lib/restart-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { verifyOutcome } from './lib/outcome-check.mjs'
+import { verifyResearch } from './lib/research-check.mjs'
 import { mergeReporterFailures, verifyDisableEnable } from './lib/release-flow.mjs'
 import { copyBaselineData, prepareRestoreData, verifyCombinedPath, verifyRestore, verifyUpgrade } from './lib/release-check.mjs'
 import { MULTI_QUERY, SINGLE_QUERY, verifyWencaiWeb } from './lib/wencai-check.mjs'
@@ -508,6 +509,15 @@ const commands = {
       reporter: { assert, ok, bad, step },
     })
     return facts
+  },
+
+  async research() {
+    dataDir = ownRunDataDir('data-10-research', Date.now())
+    checkTargets()
+    await ensureProfile()
+    installPlugin()
+    return verifyResearch({ root, devRoot, home, profileDir, dataDir, launchHost,
+      label: 'web', hostVersion: lock.dsh, pluginVersion: meta.version })
   },
 
   async outcome() {
