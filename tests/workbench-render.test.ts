@@ -43,6 +43,7 @@ interface BuiltModule {
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
+  StatsView: (props: Record<string, unknown>) => unknown
   viewedLabel: (hit: { isNew: boolean; viewedAt: string | null }) => string | null
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
@@ -159,7 +160,7 @@ async function buildWorkbenchModule(
   entries: string[] = [
     "export { Workbench } from './src/client/workbench.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
-    "export { BriefView } from './src/client/monitoring-views.tsx'",
+    "export { BriefView, StatsView } from './src/client/monitoring-views.tsx'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
@@ -1119,6 +1120,23 @@ test('业务统计：未知的期末成员与缺口事件不打开看似完整�
   }
 })
 
+test('监控一级页签依次是规则榜单、规则分析、业务统计', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const fetchStub = stubFetch(() => ({}))
+  try {
+    const tree = runtime.render(workspace.MonitoringWorkspace, { active: true, factsToken: 0, onOpenCandidate: () => undefined })
+    const nav = collectElements(tree).find((element) => element.props?.['aria-label'] === '监控统计页面')
+    assert.ok(nav !== undefined, '监控页有主导航')
+    const labels = collectElements(nav.children)
+      .filter((element) => element.type === 'button')
+      .map((element) => elementText(element.children).trim())
+    assert.deepEqual(labels, ['规则榜单', '规则分析', '业务统计'])
+  } finally {
+    fetchStub.restore()
+  }
+})
+
 test('监控页把业务统计接在同一页，统计可返回简报', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -1142,6 +1160,87 @@ test('监控页把业务统计接在同一页，统计可返回简报', async ()
     const text = collectElements(runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false }))
       .map((element) => elementText(element.children)).join('\n')
     assert.match(text, /简报/, '返回后停在简报视图')
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('单日统计只汇总所选日，趋势仍显示此前的命中', async () => {
+  const workspace = await buildWorkbenchModule()
+  const dates = ['2026-11-26', '2026-11-27']
+  const days = dates.map((date) => ({
+    date,
+    totals: [{ ruleKey: 'R2', matched: 1, evaluated: 2, insufficient: 0, unknown: 0 }],
+  }))
+  const events = dates.map((date, index) => ({ date, subjectKind: 'security', subjectId: `security-${index}`, isNew: true }))
+  const render = (interval: boolean) => workspace.StatsView({ rule: 'R2', interval, anchor: dates[1], rangeLabel: dates[1], days, events })
+  const findKpi = (tree: unknown, label: string): string => {
+    const card = collectElements(tree).find((entry) => entry.props?.className === 'ds-monitor-kpi'
+      && elementText(entry.children[0]) === label)
+    assert.ok(card)
+    return elementText(card.children[1])
+  }
+  const day = render(false)
+  assert.equal(findKpi(day, '规则命中'), '1')
+  assert.equal(findKpi(day, '命中主体'), '1')
+  assert.equal(findKpi(day, '待看提示'), '1')
+  assert.equal(findKpi(day, '已评估项'), '2')
+  const bars = collectElements(day).find((entry) => entry.props?.className === 'ds-monitor-bars')
+  assert.ok(bars)
+  const labels = collectElements(bars.children).map((entry) => entry.props?.['aria-label']).filter(Boolean)
+  assert.deepEqual(labels, dates.map((date) => `${date}，1 个命中主体`))
+  assert.ok(collectElements(day).some((entry) => entry.props?.className === 'ds-monitor-trend'), '统计左栏有柱与折线的组合趋势图')
+  const dots = collectElements(day).find((entry) => entry.props?.className === 'ds-monitor-trend-dots')
+  assert.equal(collectElements(dots?.children).length, dates.length, '折线按评估日画出数据点')
+  const range = render(true)
+  assert.equal(findKpi(range, '规则命中'), '2')
+  assert.equal(findKpi(range, '已评估项'), '4')
+})
+
+test('监控区间读取 62 个评估日，63 个评估日提前提示缩短范围', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const anchor = '2026-11-27'
+  const dates = Array.from({ length: 63 }, (_, index) => new Date(Date.parse(anchor) - index * 86_400_000).toISOString().slice(0, 10))
+  const requested: string[] = []
+  const fetchStub = stubFetch((rawUrl) => {
+    const url = new URL(rawUrl, 'http://localhost')
+    if (url.pathname.endsWith('/monitoring/status')) {
+      return { latestEvaluatedDate: anchor, latestTargetDate: anchor, evaluatedDates: [anchor], pendingDates: [], rules: [], lastRun: null }
+    }
+    if (url.pathname.endsWith('/monitoring/dates')) {
+      return { dates: dates.filter((date) => date >= (url.searchParams.get('start') ?? '')) }
+    }
+    if (url.pathname.endsWith('/monitoring/hits')) {
+      const date = url.searchParams.get('date') ?? anchor
+      if (url.searchParams.get('limit') === '100') requested.push(date)
+      return { date, hits: [], total: 0, emptyReason: null, totals: { subjects: 0, rules: [] } }
+    }
+    return { groups: [], items: [], rules: [], total: 0 }
+  })
+  try {
+    const render = () => runtime.render(workspace.MonitoringWorkspace, { active: true })
+    const changeStart = async (start: string): Promise<void> => {
+      const input = collectElements(render()).find((entry) => entry.type === 'input' && entry.props?.type === 'date' && entry.props.max === anchor)
+      assert.ok(input)
+      ;(input.props?.onChange as (event: { target: { value: string } }) => void)({ target: { value: start } })
+      render()
+      runtime.runPendingEffects()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    render()
+    await new Promise((resolve) => setImmediate(resolve))
+    const custom = collectElements(render()).find((entry) => entry.type === 'button' && elementText(entry.children) === '自定义')
+    assert.ok(custom)
+    ;(custom.props?.onClick as () => void)()
+    requested.length = 0
+    await changeStart(dates[61]!)
+    assert.deepEqual(requested, dates.slice(0, 62))
+    requested.length = 0
+    await changeStart(dates[62]!)
+    assert.deepEqual(requested, [])
+    assert.ok(collectElements(render()).some((entry) => typeof entry.props?.error === 'string'
+      && entry.props.error.includes('所选范围超过 62 个已评估交易日')))
   } finally {
     fetchStub.restore()
   }

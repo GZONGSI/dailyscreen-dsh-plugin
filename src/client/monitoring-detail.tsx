@@ -25,6 +25,7 @@ import {
   formatValue,
   labelOf,
   readoutOf,
+  type HitEvent,
 } from './monitoring-model.ts'
 
 /** 后台读取前次结果的状态；打开详情时一并读取。 */
@@ -68,8 +69,38 @@ function Gauge({ evidence }: { evidence: MonitorEvidence }): React.ReactElement 
       <div className="ds-monitor-gauge-line" aria-hidden="true">
         <i style={{ left: `${position}%` }} />
       </div>
-      <small>左端为条件；越靠右表示超出越多。</small>
+      <small>中线为触发条件</small>
     </div>
+  )
+}
+
+/** 只预览榜单已返回的依据，打开详情时才记录浏览。 */
+export function EvidencePreview({ event, onOpen }: { event: HitEvent; onOpen: () => void }): React.ReactElement {
+  const { evidence } = event
+  const readout = readoutOf(event.ruleKey, evidence.measurements, evidence.thresholds, evidence.direction)
+  const direction = directionView(event.direction)
+  return (
+    <section className="ds-monitor-detail ds-monitor-evidence-preview" aria-label="榜首依据预览">
+      <header className="ds-monitor-detail-head">
+        <div>
+          <span className="ds-monitor-preview-label">榜首依据</span>
+          <h2>{event.name} {event.code === null ? null : <small>{event.code}</small>}</h2>
+          <p>{event.date} · {event.ruleKey} · v{evidence.ruleVersion}</p>
+        </div>
+        <span className={`ds-monitor-dir is-${direction.tone}`}>{direction.label}</span>
+      </header>
+      <div className="ds-monitor-detail-claim">
+        <p>{claimOf(evidence)}</p>
+        <Gauge evidence={evidence} />
+        <dl className="ds-monitor-preview-readings">
+          <div><dt>{readout.metricLabel}</dt><dd>{readout.metric}</dd></div>
+          <div><dt>{readout.contextLabel}</dt><dd>{readout.context}</dd></div>
+        </dl>
+      </div>
+      <div className="ds-monitor-detail-actions">
+        <button type="button" className="ds-monitor-quiet" onClick={onOpen}>查看完整依据</button>
+      </div>
+    </section>
   )
 }
 
@@ -80,6 +111,8 @@ export interface DetailPanelProps {
   /** 详情里当前展示的规则；同日多规则可切换。 */
   ruleKey: MonitorRuleKey | null
   onChooseRule: (ruleKey: MonitorRuleKey) => void
+  dates: readonly string[]
+  onChooseDate: (date: string) => void
   previous: PreviousState
   viewNotice: string | null
   viewError: string | null
@@ -142,6 +175,14 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
           {detail.targetDate} · {evidence.ruleKey} {readout.metricLabel} · v{evidence.ruleVersion}
           {detail.subjectKind === 'group' ? ' · 观察组' : ''}
         </p>
+        {props.dates.length < 2 ? null : (
+          <label className="ds-monitor-detail-date">
+            <span>命中日</span>
+            <select value={detail.targetDate} onChange={(event) => props.onChooseDate(event.target.value)}>
+              {props.dates.map((date) => <option key={date} value={date}>{date}</option>)}
+            </select>
+          </label>
+        )}
         {detail.evidence.length <= 1 ? null : (
           <div className="ds-monitor-detail-rules" role="group" aria-label="同日命中规则">
             {detail.evidence.map((item) => (
@@ -287,10 +328,18 @@ export function SavedReviewPanel(props: {
         <ul className="ds-monitor-readback-list">
           {results.map((hit) => (
             <li key={`${hit.targetDate}|${hit.subjectKind}|${hit.subjectId}`}>
-              <strong>{hit.name}</strong>
-              <span>{hit.targetDate}</span>
-              <span>{hit.evidence.map((item) => `${item.ruleKey} ${readoutFor(item.ruleKey, item.measurements)}`).join('、')}</span>
-              <small>{directionView(hit.direction).label}</small>
+              <details>
+                <summary>
+                  <strong>{hit.name}</strong>
+                  <span>{hit.targetDate}</span>
+                  <span>{hit.evidence.map((item) => `${item.ruleKey} ${readoutFor(item.ruleKey, item.measurements)}`).join('、')}</span>
+                  <small>{directionView(hit.direction).label}</small>
+                </summary>
+                {hit.evidence.map((item) => {
+                  const facts = readoutOf(item.ruleKey, item.measurements, item.thresholds, item.direction)
+                  return <p key={item.evaluationId}>{item.ruleKey} · v{item.ruleVersion} · 实测 {facts.metricLabel} {facts.metric} · 条件 {facts.conditionLabel} {facts.condition}</p>
+                })}
+              </details>
             </li>
           ))}
         </ul>

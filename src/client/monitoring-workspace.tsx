@@ -1,5 +1,5 @@
 /**
- * 监控统计工作台：规则榜单（榜单/矩阵/简报/统计）、业务统计与规则分析。
+ * 监控统计工作台：规则榜单（榜单/矩阵/简报/统计）、规则分析与业务统计。
  *
  * 日期、规则与主体是三个页签共用的浏览条件；切换视图不重新解释这些条件。
  * 榜单与矩阵只读 Core 已发布的事实，写操作仍走原命令并保留 requestId：立即评估、
@@ -34,9 +34,12 @@ import { rejected } from './commands.ts'
 import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { beijingStamp } from './time.ts'
-import { DetailPanel, SavedReviewPanel, type PreviousState } from './monitoring-detail.tsx'
+import { DetailPanel, EvidencePreview, SavedReviewPanel, type PreviousState } from './monitoring-detail.tsx'
 import {
+  CELL_LABELS,
+  cellOf,
   hitEvents,
+  readoutOf,
   summarize,
   coOccurrences,
   viewedLabel,
@@ -55,6 +58,7 @@ import {
   boardSortOf,
   ruleName,
   shortRule,
+  sortBoardRows,
   subjectKeyOf,
 } from './monitoring-views.tsx'
 
@@ -246,6 +250,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     totals: Map<string, MonitorRuleTotals[]>
   } | null>(null)
   const [grid, setGrid] = React.useState<MonitorGridView | null>(null)
+  const [matrixSubject, setMatrixSubject] = React.useState<Pick<MonitorGridSubject, 'subjectKind' | 'subjectId' | 'name'> | null>(null)
   const [gridLoading, setGridLoading] = React.useState(false)
   const [dayLoading, setDayLoading] = React.useState(false)
   const [spanLoading, setSpanLoading] = React.useState(false)
@@ -476,12 +481,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         setProgress('正在读取范围内已评估交易日…')
         const found = await api.fetchMonitoringDates(range.start, range.end)
         if (cancelled) return
+        if (found.truncated || found.dates.length > SPAN_DAY_LIMIT) {
+          throw new Error(`所选范围超过 ${SPAN_DAY_LIMIT} 个已评估交易日。请缩短起止日期后重试。`)
+        }
         dates = sortedDates(found.dates.filter((date) => date >= range.start && date <= range.end))
       } else {
         dates = evaluatedDates.filter((date) => effectiveAnchor === '' || date <= effectiveAnchor).slice(0, 10)
-      }
-      if (dates.length > SPAN_DAY_LIMIT) {
-        throw new Error(`范围内有 ${dates.length} 个已评估交易日，超过一次读取上限 ${SPAN_DAY_LIMIT} 个；请缩小日期范围。`)
       }
       const collected: MonitorHit[] = []
       const totals = new Map<string, MonitorRuleTotals[]>()
@@ -608,8 +613,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const pairs = React.useMemo(() => coOccurrences(visibleEvents), [visibleEvents])
 
   const sortKey = sort ?? boardSortOf(ruleKey, interval)
-  const boardRows = filteredSummaries
+  const boardRows = React.useMemo(
+    () => sortBoardRows(filteredSummaries, sortKey, ascending),
+    [filteredSummaries, sortKey, ascending],
+  )
   const pagedRows = boardRows.slice(offset, offset + HIT_PAGE)
+  const previewRow = view === 'board' && !narrow ? pagedRows[0] : undefined
   const eventsInView = filteredSummaries.flatMap((row) => row.events)
   const dataLoading = interval ? spanLoading : dayLoading
 
@@ -621,6 +630,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     date,
     totals: (span?.totals.get(date) ?? []).filter((total) => ruleKey === '' || total.ruleKey === ruleKey),
   }))
+  const statsEvents = spanEvents.filter((event) => ruleKey === '' || event.ruleKey === ruleKey)
+  const evaluations = runResult?.runs?.flatMap((run) => run.evaluations) ?? []
 
   const hasDates = interval ? span !== null && span.dates.length > 0 : dayView !== null
   const noEvaluation = !interval && dayView !== null
@@ -649,6 +660,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     })
 
   const gridSubjects: MonitorGridSubject[] = (grid?.subjects ?? []).filter((subject) => {
+    if (scopeSecurityId !== '' && (subject.subjectKind !== 'security' || subject.subjectId !== scopeSecurityId)) return false
     if (scopeGroupId !== '' && subject.subjectId !== scopeGroupId) return false
     const term = query.trim().toLowerCase()
     if (term !== '' && !`${subject.name} ${subject.code ?? ''}`.toLowerCase().includes(term)) return false
@@ -702,9 +714,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }
 
   const openHit = async (hit: MonitorHit, rule?: MonitorRuleKey): Promise<void> => {
+    setMatrixSubject(null)
     const key = `${hit.subjectKind}|${hit.subjectId}`
-    const same = selectedKey === key && detailRule === (rule ?? detailRule)
-    lastTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const same = selectedKey === key && detail?.targetDate === hit.targetDate && detailRule === (rule ?? detailRule)
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && focused.closest('.ds-monitor-detail') === null) lastTrigger.current = focused
     setSelectedKey(key)
     setDetailRule(rule ?? hit.evidence[0]?.ruleKey ?? null)
     if (same) {
@@ -743,8 +757,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }
 
   const closeRail = (): void => {
+    ++detailSeq.current
     setRailOpen(false)
     setSelectedKey(null)
+    setMatrixSubject(null)
     setDetail(null)
     setDetailError(null)
     setViewNotice(null)
@@ -755,11 +771,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     if (previous !== null && previous.isConnected) requestAnimationFrame(() => previous.focus())
   }
 
-  const openSummary = (row: SubjectSummary, rule?: MonitorRuleKey): void => {
-    const hit = rule === undefined
-      ? [...row.events].sort((left, right) => right.date.localeCompare(left.date)
+  const openSummary = (row: SubjectSummary, rule?: MonitorRuleKey, date?: string): void => {
+    const hit = row.events.filter((event) => (rule === undefined || event.ruleKey === rule) && (date === undefined || event.date === date))
+      .sort((left, right) => right.date.localeCompare(left.date)
         || Number(right.ruleKey === row.lead.ruleKey) - Number(left.ruleKey === row.lead.ruleKey))[0]
-      : [...row.events].filter((event) => event.ruleKey === rule).sort((left, right) => right.date.localeCompare(left.date))[0]
     if (hit === undefined) return
     const source = (span?.hits ?? dayHits).find((item) => item.subjectKind === hit.subjectKind
       && item.subjectId === hit.subjectId && item.targetDate === hit.date) ?? {
@@ -781,74 +796,20 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }
 
   const openMatrixCell = (subject: { subjectKind: 'security' | 'group'; subjectId: string; name: string }, rule: MonitorRuleKey, date?: string): void => {
-    const summary = filteredSummaries.find((row) => row.subjectKind === subject.subjectKind && row.subjectId === subject.subjectId)
-    if (summary !== undefined) {
-      openSummary(summary, rule)
+    const summary = summaries.find((row) => row.subjectKind === subject.subjectKind && row.subjectId === subject.subjectId)
+    if (summary?.events.some((event) => event.ruleKey === rule && (date === undefined || event.date === date))) {
+      openSummary(summary, rule, date)
       return
     }
-    const cell = grid?.cells.find((item) => item.subjectKind === subject.subjectKind
-      && item.subjectId === subject.subjectId && item.ruleKey === rule)
-    const source: MonitorHit = {
-      targetDate: range.end,
-      subjectKind: subject.subjectKind,
-      subjectId: subject.subjectId,
-      securityId: subject.subjectKind === 'security' ? subject.subjectId : null,
-      groupId: subject.subjectKind === 'group' ? subject.subjectId : null,
-      code: subject.subjectKind === 'security' ? subject.subjectId.split('.')[0] ?? null : null,
-      exchange: subject.subjectKind === 'security' ? subject.subjectId.split('.')[1] ?? null : null,
-      name: subject.name,
-      direction: 'up',
-      ruleKeys: [rule],
-      viewedAt: null,
-      isNew: false,
-      evidence: cell === undefined ? [] : [{
-        resultId: '',
-        ruleKey: rule,
-        ruleVersion: cell.ruleVersion,
-        evaluationId: '',
-        direction: cell.direction,
-        measurements: cell.measurements,
-        thresholds: cell.thresholds,
-        coverage: cell.coverage,
-        reasons: cell.reasons,
-        dataStatus: cell.dataStatus,
-      }],
-    }
+    if (interval) return
+    if (document.activeElement instanceof HTMLElement) lastTrigger.current = document.activeElement
+    setMatrixSubject(subject)
     setSelectedKey(subjectKeyOf(subject.subjectKind, subject.subjectId))
     setDetailRule(rule)
     setRailOpen(true)
     ++detailSeq.current
     setDetail(null)
-    setDetailError(null)
-    setDetailLoading(true)
-    setViewNotice(null)
-    setViewError(null)
-    setViewRetryable(false)
-    setStarSecurity(null)
-    setStarError(null)
-    const token = detailSeq.current
-    void api.fetchMonitoringHit(date ?? range.end, subject.subjectKind, subject.subjectId, []).then((next) => {
-      if (token !== detailSeq.current) return
-      setDetail(next)
-      if (next.securityId !== null) void loadStars(next.securityId)
-    }).catch((cause) => {
-      if (token === detailSeq.current) {
-        setDetailError(messageOf(cause))
-        // 没有命中依据时仍保留矩阵读数，避免点了格子什么都没有。
-        if (source.evidence.length > 0) {
-          setDetail({
-            ...source,
-            market: { firstDate: null, latestDate: null, seriesVersion: null, adjust: '', adjustLabel: '' },
-            previous: [],
-            reviewedBy: [],
-            nextStep: '',
-          })
-          setDetailError(null)
-        }
-      }
-    }).finally(() => {
-      if (token === detailSeq.current) setDetailLoading(false)
-    })
+    setDetailLoading(false)
   }
 
   // --- 写操作 -------------------------------------------------------------
@@ -1042,12 +1003,23 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   // --- 交互 ---------------------------------------------------------------
 
+  const closeReadback = (): void => {
+    ++reviewReadSeq.current
+    setReadback(null)
+    setReadbackLoading(false)
+    setReadbackError(null)
+  }
+
   const resetPage = (): void => {
+    ++detailSeq.current
     setOffset(0)
     setSelectedKey(null)
+    setMatrixSubject(null)
     setRailOpen(false)
     setDetail(null)
     setPair('')
+    setSaveNotice(null)
+    closeReadback()
   }
 
   const chooseMode = (next: RangeMode): void => {
@@ -1071,12 +1043,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setView(next)
     setOffset(0)
     if (next === 'matrix' && !interval) setTranspose(false)
-    if (next === 'stats') {
-      // 统计按完整日期与规则范围计算；不带入只作用于榜单的搜索与筛选。
-      setQuery('')
-      setOnlyPending(false)
-      setPair('')
-    }
+    if (next !== 'brief') closeReadback()
   }
 
   const openDay = (date: string): void => {
@@ -1105,14 +1072,37 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const rules = rulesView?.rules ?? []
   const inlineKey = narrow ? selectedKey : null
   const showRail = !narrow && railOpen && selectedKey !== null
+  const detailSummary = interval ? summaries.find((row) => subjectKeyOf(row.subjectKind, row.subjectId) === selectedKey) : undefined
+  const detailDates = detailSummary === undefined
+    ? []
+    : sortedDates([...new Set(detailSummary.events.filter((event) => detailRule === null || event.ruleKey === detailRule).map((event) => event.date))])
+  const fact = matrixSubject !== null && detailRule !== null ? cellOf(grid, matrixSubject.subjectKind, matrixSubject.subjectId, detailRule) : null
+  const readout = fact?.cell == null ? null : readoutOf(fact.cell.ruleKey, fact.cell.measurements, fact.cell.thresholds, fact.cell.direction)
 
-  const detailNode = (
+  const detailNode = matrixSubject !== null && fact !== null ? (
+    <section className="ds-monitor-detail" aria-label="逐项评估依据">
+      <header className="ds-monitor-detail-head">
+        <div className="ds-monitor-detail-title"><h2>{matrixSubject.name}</h2><span>{CELL_LABELS[fact.status]}</span></div>
+        <p className="ds-monitor-detail-meta">{range.end} · {detailRule}{fact.cell === null ? '' : ` · v${fact.cell.ruleVersion}`}</p>
+      </header>
+      {readout === null ? null : <dl className="ds-monitor-readings">
+        <div><dt>{readout.metricLabel}</dt><dd>{readout.metric}</dd></div>
+        <div><dt>{readout.conditionLabel}</dt><dd>{readout.condition}</dd></div>
+      </dl>}
+      {fact.cell?.reasons[0] === undefined ? null : <p className="ds-monitor-feedback">{fact.cell.reasons[0]}</p>}
+      {narrow ? <div className="ds-monitor-detail-actions"><button type="button" className="ds-monitor-quiet" onClick={closeRail}>收起依据</button></div> : null}
+    </section>
+  ) : (
     <DetailPanel
       detail={detail}
       loading={detailLoading}
       error={detailError}
       ruleKey={detailRule}
       onChooseRule={(next) => setDetailRule(next)}
+      dates={detailDates}
+      onChooseDate={(date) => {
+        if (detailSummary !== undefined) openSummary(detailSummary, detailRule ?? undefined, date)
+      }}
       previous={{ loading: false, error: null } as PreviousState}
       viewNotice={viewNotice}
       viewError={viewError}
@@ -1139,7 +1129,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   return (
     <div className="ds-monitor-page" ref={rootRef} role="region" aria-label="监控工作区"
-      style={{ display: props.active ? 'block' : 'none' }}
+      hidden={!props.active}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !railOpen) return
         event.stopPropagation()
@@ -1150,8 +1140,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           <nav className="ds-monitor-primary" aria-label="监控统计页面">
             {([
               ['board', '规则榜单'],
-              ['business', '业务统计'],
               ['rules', '规则分析'],
+              ['business', '业务统计'],
             ] as Array<[PageId, string]>).map(([id, label]) => (
               <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
                 onClick={() => setPage(id)}>{label}</button>
@@ -1192,6 +1182,16 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     <span>排队 {status?.queued ?? 0} 轮{status?.running === null || status?.running === undefined ? '' : ` · 正在评估 ${status.running.targetDates.join('、')}`}</span>
                     {status?.lastRun?.finishedAt === null || status?.lastRun?.finishedAt === undefined ? null : <span>完成于 {stampText(status.lastRun.finishedAt)}</span>}
                     {runResult === null ? null : <span>{RUN_OUTCOME_LABELS[runResult.status] ?? '状态待确认'} · {runResult.targetDates.join('、')}</span>}
+                    {evaluations.length === 0 ? null : (
+                      <dl className="ds-monitor-run-counts" aria-label="本次评估回执">
+                        <div><dt>覆盖交易日</dt><dd>{new Set(evaluations.map((item) => item.targetDate)).size}</dd></div>
+                        <div><dt>已评估项</dt><dd>{evaluations.reduce((sum, item) => sum + item.evaluable, 0)}</dd></div>
+                        <div><dt>新发布</dt><dd>{evaluations.filter((item) => item.status === 'published').length}</dd></div>
+                        <div><dt>读回已有</dt><dd>{evaluations.filter((item) => item.status === 'reused').length}</dd></div>
+                        <div><dt>规则命中</dt><dd>{evaluations.reduce((sum, item) => sum + item.matched, 0)}</dd></div>
+                        <div><dt>数据不足</dt><dd>{evaluations.reduce((sum, item) => sum + item.insufficient, 0)}</dd></div>
+                      </dl>
+                    )}
                     {runProgress === null ? null : <span role="status">{runProgress}</span>}
                     <button type="button" className="ds-monitor-quiet" disabled={running || effectiveAnchor === ''}
                       title="重评当前选择的已评估交易日" onClick={() => void runEvaluation(false, 'date')}>重评所选日期</button>
@@ -1215,6 +1215,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               onChange={(event) => { setCustomStart(event.target.value); resetPage() }} /></label>
             <label>结束日 <input type="date" value={customEnd} min={customStart || undefined}
               onChange={(event) => { setCustomEnd(event.target.value); resetPage() }} /></label>
+            <span>最多 {SPAN_DAY_LIMIT} 个已评估交易日</span>
           </div>
         ) : null}
         {page === 'business' ? null : (
@@ -1248,9 +1249,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         </p>
       )}
 
-      {page === 'board' && (running || runProgress !== null || runNotice !== null || runError !== null) ? (
+      {page === 'board' && (running || runError !== null) ? (
         <p className={`ds-monitor-feedback${runError === null ? '' : ' is-error'}`} role={runError === null ? 'status' : 'alert'}>
-          {running ? '正在评估…' : runProgress ?? runNotice ?? runError}
+          {running ? runProgress ?? '正在评估…' : runError}
         </p>
       ) : null}
 
@@ -1319,11 +1320,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             </div>
           ) : null}
           {saveNotice === null ? null : <p className="ds-monitor-caption" role="status">{saveNotice}</p>}
-          {progress === null ? null : <p className="ds-monitor-caption" role="status">{progress}</p>}
+          {!spanLoading || !interval || progress === null ? null : <p className="ds-monitor-caption" role="status">{progress}</p>}
 
           {readback !== null || readbackLoading || readbackError !== null ? (
             <SavedReviewPanel review={readback} loading={readbackLoading} error={readbackError}
-              onClose={() => { setReadback(null); setReadbackError(null) }} />
+              onClose={closeReadback} />
           ) : null}
 
           {settingsOpen && ruleKey !== '' ? (
@@ -1354,15 +1355,13 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           ) : null}
 
           {view === 'stats' ? (
-            (scopeSecurityId !== '' || scopeGroupId !== '')
-              ? <p className="ds-monitor-feedback">统计按完整的日期与规则范围计算；查看统计前请先清除证券或观察组筛选。</p>
-              : <StatsView
+              <StatsView
                 rule={ruleKey}
                 interval={spanVariant === 'range'}
                 anchor={effectiveAnchor}
-                rangeLabel={spanVariant === 'recent' ? '最近 10 个评估日' : rangeLabel(range.start, range.end)}
+                rangeLabel={rangeLabel(range.start, range.end)}
                 days={statsDays}
-                events={eventsInView}
+                events={statsEvents}
                 onOpenDay={openDay}
                 loading={spanLoading}
                 error={dataError}
@@ -1376,10 +1375,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     interval={interval}
                     rows={pagedRows}
                     dates={rangeDays}
+                    rangeLabel={rangeLabel(range.start, range.end)}
                     selected={selectedKey}
                     sort={sortKey}
                     ascending={ascending}
                     onSort={(key) => {
+                      setOffset(0)
                       if (key === sortKey) setAscending((current) => !current)
                       else { setSort(key); setAscending(false) }
                     }}
@@ -1408,6 +1409,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     transpose={transpose}
                     onTranspose={() => setTranspose((current) => !current)}
                     selected={selectedKey}
+                    selectedRule={detailRule}
                     onCell={openMatrixCell}
                     inlineDetail={detailNode}
                     inlineKey={inlineKey}
@@ -1435,12 +1437,16 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 ) : null}
               </div>
               <aside className="ds-monitor-rail" aria-label="所选主体依据与同期业务">
-                {showRail ? detailNode : (
+                {showRail ? detailNode : previewRow !== undefined ? (
+                  <EvidencePreview event={previewRow.lead} onOpen={() => openSummary(previewRow)} />
+                ) : !narrow && view !== 'board' ? (
                   <section className="ds-monitor-detail is-bare" aria-label="命中依据">
-                    <p className="ds-monitor-feedback">选择榜单行、矩阵格子或简报条目，查看该次评估的读数与前次结果。</p>
+                    <p className="ds-monitor-feedback">{view === 'matrix' ? '选择矩阵格子查看依据。' : '展开简报条目查看依据。'}</p>
                   </section>
-                )}
-                <CoOccurrencePanel pairs={pairs} active={pair} onToggle={(key) => setPair(pair === key ? '' : key)} />
+                ) : null}
+                {ruleKey === '' && (interval || view !== 'board') ? (
+                  <CoOccurrencePanel pairs={pairs} active={pair} onToggle={(key) => setPair(pair === key ? '' : key)} />
+                ) : null}
                 <BusinessSummaryCard summary={businessSummary} rangeLabel={rangeLabel(range.start, range.end)}
                   error={businessError} onOpen={() => openBusinessStats(range.start, range.end)} />
                 <SavedReviewsCard reviews={reviews?.items ?? []} loading={reviews === null && reviewsError === null}

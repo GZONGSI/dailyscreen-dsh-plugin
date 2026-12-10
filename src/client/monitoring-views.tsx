@@ -84,6 +84,7 @@ export interface BoardViewProps {
   rows: readonly SubjectSummary[]
   /** 所选范围内的实际评估日，用于区间轨迹。 */
   dates: readonly string[]
+  rangeLabel: string
   selected: string | null
   sort: string
   ascending: boolean
@@ -145,20 +146,21 @@ function boardCells(row: SubjectSummary, rule: MonitorRuleKey | '', interval: bo
 }
 
 function sortValue(row: SubjectSummary, key: string): number | string {
-  const lead = row.lead
-  const readout = readoutOf(lead.ruleKey, lead.evidence.measurements, lead.evidence.thresholds, lead.evidence.direction)
   switch (key) {
     case 'days': return row.days.length
     case 'hits': return row.hits
     case 'joint': return row.jointDays
     case 'keys': return row.ruleKeys.length
     case 'recent': return row.latest
-    case 'margin': return readout.margin ?? Number.NEGATIVE_INFINITY
+    case 'margin': {
+      const { ruleKey, evidence } = row.lead
+      return readoutOf(ruleKey, evidence.measurements, evidence.thresholds, evidence.direction).margin ?? Number.NEGATIVE_INFINITY
+    }
     default: return row.name
   }
 }
 
-function sortRows(
+export function sortBoardRows(
   rows: readonly SubjectSummary[],
   sort: string,
   ascending: boolean,
@@ -170,7 +172,7 @@ function sortRows(
     const compared = typeof leftValue === 'string' && typeof rightValue === 'string'
       ? leftValue.localeCompare(rightValue, 'zh-CN')
       : Number(leftValue) - Number(rightValue)
-    if (compared !== 0) return compared * direction
+    if (compared !== 0 && !Number.isNaN(compared)) return compared * direction
     return right.days.length - left.days.length
       || left.subjectId.localeCompare(right.subjectId)
   })
@@ -194,7 +196,7 @@ function Track({ dates, events }: { dates: readonly string[]; events: readonly H
       {dates.map((date) => {
         const hits = counts.get(date) ?? 0
         const tone = hits > 1 ? 'multi' : hits === 1 ? 'hit' : 'none'
-        return <i key={date} className={`is-${tone}`} title={`${date} · ${hits === 0 ? '未命中' : `${hits} 次命中`}`} />
+        return <i key={date} className={`is-${tone}`} title={`${date} · ${hits === 0 ? '无命中记录' : `${hits} 次命中`}`} />
       })}
     </span>
   )
@@ -222,7 +224,11 @@ function SortHeader({ label, field, sort, ascending, onSort, numeric }: {
 /** 榜单主表；单规则换成可比较的实测、条件与超出量，区间按主体汇总。 */
 export function BoardView(props: BoardViewProps): React.ReactElement {
   const { rule, interval } = props
-  const rows = sortRows(props.rows, props.sort, props.ascending)
+  const rows = props.rows
+  const firstEvidence = rows[0]?.lead.evidence
+  const metricLabel = rule === '' || firstEvidence === undefined
+    ? '实测'
+    : readoutOf(rule, firstEvidence.measurements, firstEvidence.thresholds, firstEvidence.direction).metricLabel
   const columns = interval && rule !== ''
     ? ['主体', '命中日 / 次数', '最近命中', '最后实测', '最后超出', '状态']
     : interval
@@ -236,16 +242,17 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
     <section className="ds-monitor-board" aria-label={interval ? '区间榜单' : '当日榜单'}>
       <div className="ds-monitor-board-head">
         <div>
-          <h2>{interval ? '区间榜单' : '当日榜单'}{rule === '' ? '' : ` · ${shortRule(rule)}`}</h2>
-          <p>{rule === '' ? '同主体合并展示，同日多规则与跨日复现分别计数。' : '比较同一规则的实测值、条件与超出量；选中一行查看依据。'}</p>
+          <h2>{interval ? '区间榜单' : '当日榜单'}</h2>
+          <span className="ds-monitor-board-context">{rule === '' ? '全部规则' : ruleName(rule)}</span>
         </div>
+        <span className="ds-monitor-board-date">{props.rangeLabel}</span>
       </div>
       {props.error !== null ? <p className="ds-monitor-feedback is-error" role="alert">{props.error}</p> : null}
       {props.loading && rows.length === 0 ? <p className="ds-monitor-feedback" role="status">正在读取评估结果…</p> : null}
       {!props.loading && props.error === null && rows.length === 0 ? <p className="ds-monitor-feedback">{props.emptyCopy}</p> : null}
       {rows.length === 0 ? null : (
         <div className="ds-monitor-table-wrap">
-          <table className="ds-monitor-table">
+          <table className="ds-monitor-table ds-monitor-ranked" data-period={interval ? 'range' : 'day'} data-rules={rule === '' ? 'all' : 'single'}>
             <thead>
               <tr>
                 <SortHeader label="主体" field="name" sort={props.sort} ascending={props.ascending} onSort={props.onSort} />
@@ -254,14 +261,15 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
                     '命中日 / 次数': 'days',
                     '命中日': 'days',
                     '最近命中': 'recent',
+                    '超出': 'margin',
                     '最后超出': 'margin',
                     '规则命中': 'hits',
                     '同日多规则': 'joint',
                     '命中规则': 'keys',
                   }[label]
                   return field === undefined
-                    ? <th key={label} scope="col" className={['实测', '条件', '超出', '回看口径', '最后实测'].includes(label) ? 'ds-monitor-num' : undefined}>{label}</th>
-                    : <SortHeader key={label} label={label} field={field} sort={props.sort} ascending={props.ascending} onSort={props.onSort} numeric />
+                    ? <th key={label} scope="col" className={['实测', '条件', '回看口径', '最后实测'].includes(label) ? 'ds-monitor-num' : undefined}>{label === '实测' ? metricLabel : label}</th>
+                    : <SortHeader key={label} label={label} field={field} sort={props.sort} ascending={props.ascending} onSort={props.onSort} numeric={label !== '命中规则'} />
                 })}
                 {interval ? <th scope="col" className="ds-monitor-track-head">区间轨迹</th> : null}
               </tr>
@@ -278,7 +286,7 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
                         props.onSelect(row)
                       }}>
                       <th scope="row">
-                        <button type="button" className="ds-monitor-subject" onClick={() => props.onSelect(row)}>
+                        <button type="button" className="ds-monitor-subject" aria-expanded={selected && props.inlineKey === key} onClick={() => props.onSelect(row)}>
                           <span>{subjectTitle(row)}</span>
                           <small>{codeOf(row)}</small>
                         </button>
@@ -296,7 +304,7 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
           </table>
         </div>
       )}
-      {rows.length === 0 ? null : (
+      {props.total <= props.limit ? null : (
         <div className="ds-monitor-board-foot">
           <span>{props.total > rows.length ? `${first}–${last} / ${props.total}` : `${rows.length} 个主体`}</span>
           {props.total > props.limit ? (
@@ -326,6 +334,7 @@ export interface MatrixViewProps {
   transpose: boolean
   onTranspose: () => void
   selected: string | null
+  selectedRule: MonitorRuleKey | null
   onCell: (subject: { subjectKind: 'security' | 'group'; subjectId: string; name: string }, ruleKey: MonitorRuleKey, date?: string) => void
   /** 窄栏时矩阵下方就地展开的依据。 */
   inlineDetail: React.ReactNode
@@ -368,7 +377,7 @@ function MatrixCell({ subject, ruleKey, props }: {
   props: MatrixViewProps
 }): React.ReactElement {
   const key = subjectKeyOf(subject.subjectKind, subject.subjectId)
-  const selected = props.selected === key
+  const selected = props.selected === key && props.selectedRule === ruleKey
   if (props.interval || props.grid === null) {
     const events = subject.summary?.events.filter((event) => event.ruleKey === ruleKey) ?? []
     const days = [...new Set(events.map((event) => event.date))]
@@ -377,6 +386,7 @@ function MatrixCell({ subject, ruleKey, props }: {
       <td>
         <button type="button"
           className={`ds-monitor-cell ${hit ? 'is-hit' : 'is-none'}`}
+          disabled={!hit}
           aria-current={selected ? 'true' : undefined}
           aria-label={`${subject.name} ${ruleKey} ${hit ? `${days.length} 日命中` : '区间内无命中'}`}
           onClick={() => props.onCell(subject, ruleKey, days[days.length - 1])}>
@@ -398,7 +408,7 @@ function MatrixCell({ subject, ruleKey, props }: {
         title={cell === null ? CELL_LABELS[status] : (cell.reasons[0] ?? CELL_LABELS[status])}
         onClick={() => props.onCell(subject, ruleKey)}>
         <b>{CELL_LABELS[status]}</b>
-        {cell === null || status !== 'hit' ? null : <span>{readout!.metric}</span>}
+        {cell === null || status !== 'hit' ? null : <span>{directionView(cell.direction).label} · {readout!.metric}</span>}
         {status === 'miss' && readout !== null ? <span>{readout.metric}</span> : null}
       </button>
     </td>
@@ -468,6 +478,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
           </table>
         </div>
       )}
+      {props.transpose && props.inlineKey !== null && props.inlineDetail !== null ? props.inlineDetail : null}
       <div className="ds-monitor-board-foot">
         <span className="ds-monitor-legend">
           {(['hit', 'miss', 'insufficient', 'unrun', 'na', 'unknown'] as CellStatus[]).map((status) => (
@@ -620,28 +631,38 @@ function factsOf(totals: readonly MonitorRuleTotals[]): DayFacts {
 export function StatsView(props: StatsViewProps): React.ReactElement {
   const ordered = [...props.days].sort((left, right) => left.date.localeCompare(right.date))
   const facts = new Map(ordered.map((day) => [day.date, factsOf(day.totals)]))
-  const total = [...facts.values()].reduce((sum, value) => ({
-    hits: sum.hits + value.hits,
-    evaluated: sum.evaluated + value.evaluated,
-    insufficient: sum.insufficient + value.insufficient,
-    unknown: sum.unknown + value.unknown,
-  }), { hits: 0, evaluated: 0, insufficient: 0, unknown: 0 })
-  const actors = new Set(props.events.map((event) => subjectKeyOf(event.subjectKind, event.subjectId)))
-  const pending = new Set(props.events.filter((event) => event.isNew)
+  const selectedDays = ordered.filter((day) => props.interval || day.date === props.anchor)
+  const selectedEvents = props.events.filter((event) => props.interval || event.date === props.anchor)
+  const total = factsOf(selectedDays.flatMap((day) => day.totals))
+  const actors = new Set(selectedEvents.map((event) => subjectKeyOf(event.subjectKind, event.subjectId)))
+  const pending = new Set(selectedEvents.filter((event) => event.isNew)
     .map((event) => `${subjectKeyOf(event.subjectKind, event.subjectId)}|${event.date}`))
-  const bars = ordered.map((day) => ({
-    date: day.date,
-    subjects: new Set(props.events.filter((event) => event.date === day.date)
-      .map((event) => subjectKeyOf(event.subjectKind, event.subjectId))).size,
-    pending: facts.get(day.date)?.evaluated === 0,
+  const bars = ordered.map((day) => {
+    const subjects = new Set<string>()
+    for (const event of props.events) {
+      if (event.date === day.date) subjects.add(subjectKeyOf(event.subjectKind, event.subjectId))
+    }
+    const value = facts.get(day.date)
+    return {
+      date: day.date,
+      subjects: subjects.size,
+      hits: value?.hits ?? 0,
+      pending: value?.evaluated === 0,
+    }
+  })
+  const peak = Math.max(1, ...bars.map((bar) => Math.max(bar.subjects, bar.hits)))
+  const points = bars.map((bar, index) => ({
+    x: (100 * (index + 0.5)) / bars.length,
+    y: 100 - (100 * bar.hits) / peak,
   }))
-  const maxSubjects = Math.max(1, ...bars.map((bar) => bar.subjects))
+  const linePath = points.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')
+  const dateStep = Math.max(1, Math.ceil(bars.length / 10))
   const distribution = ordered.map((day) => ({ date: day.date, facts: facts.get(day.date)! }))
   const maxFacts = Math.max(1, ...distribution.map((entry) => entry.facts.evaluated + entry.facts.insufficient + entry.facts.unknown))
   const ruleRows: Array<{ ruleKey: MonitorRuleKey; facts: DayFacts }> = props.rule === ''
     ? MONITOR_RULE_KEYS.map((ruleKey) => ({
       ruleKey,
-      facts: ordered.reduce<DayFacts>((sum, day) => {
+      facts: selectedDays.reduce<DayFacts>((sum, day) => {
         const found = day.totals.find((value) => value.ruleKey === ruleKey)
         return found === undefined ? sum : {
           hits: sum.hits + found.matched,
@@ -651,14 +672,9 @@ export function StatsView(props: StatsViewProps): React.ReactElement {
         }
       }, { hits: 0, evaluated: 0, insufficient: 0, unknown: 0 }),
     }))
-    : ordered.length === 0 ? [] : [{
+    : selectedDays.length === 0 ? [] : [{
       ruleKey: props.rule,
-      facts: [...facts.values()].reduce((sum, value) => ({
-        hits: sum.hits + value.hits,
-        evaluated: sum.evaluated + value.evaluated,
-        insufficient: sum.insufficient + value.insufficient,
-        unknown: sum.unknown + value.unknown,
-      }), { hits: 0, evaluated: 0, insufficient: 0, unknown: 0 }),
+      facts: total,
     }]
   const kpi = (label: string, value: React.ReactNode, note: string, tone?: string): React.ReactElement => (
     <div className="ds-monitor-kpi">
@@ -669,6 +685,10 @@ export function StatsView(props: StatsViewProps): React.ReactElement {
   )
   return (
     <section className="ds-monitor-board ds-monitor-stats" aria-label="监控统计">
+      <div className="ds-monitor-board-head">
+        <div><h2>命中统计</h2><span className="ds-monitor-board-context">{props.rule === '' ? '全部规则' : ruleName(props.rule)}</span></div>
+        <span className="ds-monitor-board-date">{props.rangeLabel}</span>
+      </div>
       {props.error !== null ? <p className="ds-monitor-feedback is-error" role="alert">{props.error}</p> : null}
       {props.loading && ordered.length === 0 ? <p className="ds-monitor-feedback" role="status">正在读取评估结果…</p> : null}
       {!props.loading && ordered.length === 0 ? <p className="ds-monitor-feedback">所选范围还没有可用于统计的评估日。</p> : null}
@@ -676,30 +696,68 @@ export function StatsView(props: StatsViewProps): React.ReactElement {
         <>
           <div className="ds-monitor-kpi-strip">
             {kpi('命中主体', total.evaluated === 0 && actors.size === 0 ? '—' : actors.size, '证券与观察组去重')}
-            {kpi('规则命中', total.evaluated === 0 && props.events.length === 0 ? '—' : props.events.length, '按主体 × 规则 × 日')}
-            {kpi('待看提示', total.evaluated === 0 && props.events.length === 0 ? '—' : pending.size, '同主体同日合并', 'is-warn')}
+            {kpi('规则命中', total.evaluated === 0 && selectedEvents.length === 0 ? '—' : selectedEvents.length, '按主体 × 规则 × 日')}
+            {kpi('待看提示', total.evaluated === 0 && selectedEvents.length === 0 ? '—' : pending.size, '同主体同日合并', 'is-warn')}
             {kpi('已评估项', total.evaluated, `${total.insufficient} 不足${total.unknown === 0 ? '' : ` · ${total.unknown} 状态待确认`}`)}
           </div>
           <div className="ds-monitor-stats-grid">
-            <section className="ds-monitor-stats-block" aria-label="逐日命中主体">
+            <section className="ds-monitor-stats-block is-trend" aria-label="逐日命中主体">
               <div className="ds-monitor-block-head">
                 <h3>{props.interval ? '区间逐日命中主体' : '近期命中主体'}</h3>
-                <span>点柱切换日榜</span>
+                <span>{props.interval ? '所选区间' : '截至所选日 · 最多 10 个评估日'}</span>
               </div>
-              <div className="ds-monitor-bars" style={{ ['--ds-monitor-count' as string]: bars.length }}>
-                {bars.map((bar) => (
-                  <button key={bar.date} type="button"
-                    className={bar.date === props.anchor ? 'is-current' : undefined}
-                    aria-current={bar.date === props.anchor ? 'date' : undefined}
-                    aria-label={`${bar.date}，${bar.pending ? '未评估' : `${bar.subjects} 个命中主体`}`}
-                    title={`${bar.date} · ${bar.pending ? '未评估' : `${bar.subjects} 个命中主体`}`}
-                    onClick={() => props.onOpenDay(bar.date)}>
-                    <span>{bar.pending ? '—' : bar.subjects}</span>
-                    <i style={{ height: `${6 + Math.round((bar.subjects / maxSubjects) * 30)}px` }} />
-                    <span className="ds-monitor-bar-date">{shortDate(bar.date)}</span>
-                  </button>
-                ))}
+              <div className="ds-monitor-legend is-trend">
+                <span><i className="is-bar" />命中主体</span>
+                <span><i className="is-line" />规则命中次数</span>
+                <b>峰值 {peak}</b>
               </div>
+              <div className="ds-monitor-trend">
+                <div className="ds-monitor-trend-body">
+                  <div className="ds-monitor-trend-axis" aria-hidden="true"><span>{peak}</span><span>0</span></div>
+                  <div className="ds-monitor-trend-plot">
+                    <div className="ds-monitor-trend-grid" aria-hidden="true"><i /><i /><i /></div>
+                    <div className="ds-monitor-bars"
+                      data-dense={bars.length > 12 ? 'true' : undefined}
+                      style={{ ['--ds-monitor-count' as string]: bars.length }}>
+                      {bars.map((bar) => (
+                        <button key={bar.date} type="button"
+                          className={bar.date === props.anchor ? 'is-current' : undefined}
+                          aria-current={bar.date === props.anchor ? 'date' : undefined}
+                          aria-label={`${bar.date}，${bar.pending ? '未评估' : `${bar.subjects} 个命中主体`}`}
+                          title={`${bar.date} · ${bar.pending ? '未评估' : `${bar.subjects} 个命中主体 · ${bar.hits} 次规则命中`}`}
+                          style={{ ['--ds-monitor-bar' as string]: `${(100 * bar.subjects) / peak}%` }}
+                          onClick={() => props.onOpenDay(bar.date)}>
+                          {bar.date === props.anchor || bar.subjects === peak
+                            ? <span className="ds-monitor-bar-count">{bar.pending ? '—' : bar.subjects}</span>
+                            : null}
+                          <i />
+                        </button>
+                      ))}
+                    </div>
+                    <svg className="ds-monitor-trend-line" viewBox="0 0 100 100" preserveAspectRatio="none"
+                      aria-hidden="true" focusable="false">
+                      <path d={linePath} vectorEffect="non-scaling-stroke" />
+                    </svg>
+                    <div className="ds-monitor-trend-dots" aria-hidden="true">
+                      {bars.map((bar, index) => (
+                        <i key={bar.date}
+                          className={bar.date === props.anchor ? 'is-current' : undefined}
+                          title={`${bar.date} · ${bar.hits} 次规则命中`}
+                          style={{ left: `${points[index]!.x}%`, top: `${points[index]!.y}%` }} />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="ds-monitor-trend-dates" aria-hidden="true"
+                  style={{ ['--ds-monitor-count' as string]: bars.length }}>
+                  {bars.map((bar, index) => (
+                    index % dateStep === 0 || bar.date === props.anchor
+                      ? <span key={bar.date} className={bar.date === props.anchor ? 'is-current' : undefined}>{shortDate(bar.date)}</span>
+                      : <span key={bar.date} />
+                  ))}
+                </div>
+              </div>
+              <p className="ds-monitor-caption">柱为当日命中主体数，折线为同一日的规则命中次数；点某日回到该日榜单。</p>
             </section>
             <section className="ds-monitor-stats-block" aria-label="逐日评估分布">
               <div className="ds-monitor-block-head">

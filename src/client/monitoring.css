@@ -3,13 +3,16 @@
 .dailyscreen-workbench .ds-monitor-page {
   container-type: inline-size;
   display: grid;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
   font-size: 14px;
   /* 行情惯例：红涨绿跌；数据不足/待补齐用琥珀。 */
   --ds-up: var(--ds-error);
   --ds-down: var(--ds-success);
+  --ds-monitor-rule-surface: color-mix(in srgb, var(--ds-surface) 76%, var(--ds-hover));
+  --ds-monitor-table-line: color-mix(in srgb, var(--ds-border) 70%, var(--ds-surface));
 }
+.dailyscreen-workbench .ds-monitor-page[hidden] { display: none; }
 
 .dailyscreen-workbench .ds-monitor-head {
   display: grid;
@@ -134,21 +137,21 @@
 .dailyscreen-workbench .ds-monitor-rulebar {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
 }
 .dailyscreen-workbench .ds-monitor-rulebar button {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 0 5px;
   min-width: 0;
-  min-height: 38px;
-  padding: 5px 8px;
+  min-height: 36px;
+  padding: 5px 10px;
   border: 1px solid var(--ds-border);
-  border-top: 2px solid transparent;
-  border-radius: 8px;
-  background: var(--ds-surface);
+  border-top: 2px solid var(--ds-border);
+  border-radius: 5px;
+  background: var(--ds-monitor-rule-surface);
   color: var(--ds-ink);
   font: inherit;
   font-size: 13px;
@@ -157,13 +160,13 @@
 }
 .dailyscreen-workbench .ds-monitor-rulebar button:hover { border-color: var(--ds-control-border); }
 .dailyscreen-workbench .ds-monitor-rulebar button[aria-pressed='true'] {
-  border-color: var(--ds-accent);
+  border-color: color-mix(in srgb, var(--ds-accent) 32%, var(--ds-border));
   border-top-color: var(--ds-accent);
   background: var(--ds-selected);
-  color: var(--ds-accent);
+  color: var(--ds-ink);
   font-weight: 650;
 }
-.dailyscreen-workbench .ds-monitor-rulebar b { color: var(--ds-muted); font-size: 12px; font-weight: 700; }
+.dailyscreen-workbench .ds-monitor-rulebar b { color: var(--ds-muted); font: 600 12px ui-monospace, 'Cascadia Mono', Consolas, monospace; }
 .dailyscreen-workbench .ds-monitor-rulebar small {
   color: var(--ds-muted);
   font-size: 12px;
@@ -212,6 +215,18 @@
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-monitor-run-body .is-error { color: var(--ds-error); }
+.dailyscreen-workbench .ds-monitor-run-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  gap: 6px;
+  padding: 8px;
+  margin: 0;
+  border-radius: 5px;
+  background: var(--ds-hover);
+}
+.dailyscreen-workbench .ds-monitor-run-counts dt { color: var(--ds-muted); }
+.dailyscreen-workbench .ds-monitor-run-counts dd { margin: 0; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
 
 .dailyscreen-workbench .ds-monitor-viewbar {
   display: flex;
@@ -220,6 +235,10 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-monitor-tools,
 .dailyscreen-workbench .ds-monitor-viewactions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -227,6 +246,11 @@
   width: 150px;
   min-height: 30px;
   padding: 3px 8px;
+  border: 1px solid var(--ds-control-border);
+  border-radius: 5px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  font: inherit;
   font-size: 13px;
 }
 .dailyscreen-workbench .ds-monitor-check {
@@ -269,7 +293,7 @@
 
 .dailyscreen-workbench .ds-monitor-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(292px, 27%);
+  grid-template-columns: minmax(0, 1fr) minmax(286px, 26%);
   align-items: start;
   gap: 12px;
   min-width: 0;
@@ -286,7 +310,7 @@
 .dailyscreen-workbench .ds-monitor-board {
   min-width: 0;
   border: 1px solid var(--ds-border);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--ds-surface);
   overflow: hidden;
 }
@@ -301,6 +325,9 @@
 }
 .dailyscreen-workbench .ds-monitor-board-head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
 .dailyscreen-workbench .ds-monitor-board-head p { margin: 2px 0 0; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-board-head > div:has(.ds-monitor-board-context) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.dailyscreen-workbench .ds-monitor-board-context,
+.dailyscreen-workbench .ds-monitor-board-date { align-self: center; color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .dailyscreen-workbench .ds-monitor-table {
   width: 100%;
@@ -330,6 +357,14 @@
 .dailyscreen-workbench .ds-monitor-table .ds-monitor-num,
 .dailyscreen-workbench .ds-monitor-num { text-align: end; }
 .dailyscreen-workbench .ds-monitor-table td.ds-monitor-read { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.dailyscreen-workbench .ds-monitor-ranked th,
+.dailyscreen-workbench .ds-monitor-ranked td { border-bottom-color: var(--ds-monitor-table-line); }
+.dailyscreen-workbench .ds-monitor-ranked tbody tr:nth-child(even of :not(.ds-monitor-inline)):not([data-current]):not(:hover) {
+  background: color-mix(in srgb, var(--ds-surface) 70%, var(--ds-hover));
+}
+.dailyscreen-workbench .ds-monitor-ranked th[aria-sort] { color: var(--ds-accent); }
+.dailyscreen-workbench .ds-monitor-ranked th:first-child { width: 23%; }
+.dailyscreen-workbench .ds-monitor-ranked .ds-monitor-subject { min-height: 22px; }
 
 .dailyscreen-workbench .ds-monitor-sort {
   padding: 0;
@@ -440,8 +475,15 @@
   white-space: nowrap;
 }
 
-.dailyscreen-workbench .ds-monitor-track { display: inline-flex; align-items: center; gap: 2px; }
-.dailyscreen-workbench .ds-monitor-track i { width: 6px; height: 10px; border-radius: 1px; background: var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-track {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(1px, 1fr);
+  align-items: center;
+  gap: 1px;
+  width: 92px;
+}
+.dailyscreen-workbench .ds-monitor-track i { height: 10px; border-radius: 1px; background: var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-track i.is-hit { background: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-surface)); }
 .dailyscreen-workbench .ds-monitor-track i.is-multi { height: 14px; background: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-track-cell { padding-block: 4px; }
@@ -466,9 +508,22 @@
 .dailyscreen-workbench .ds-monitor-detail-head {
   display: grid;
   gap: 4px;
-  padding: 10px 12px;
+  padding: 11px 12px;
   border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-monitor-rule-surface);
 }
+.dailyscreen-workbench .ds-monitor-evidence-preview .ds-monitor-detail-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.dailyscreen-workbench .ds-monitor-evidence-preview h2 { margin: 2px 0 0; font-size: 17px; overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-monitor-evidence-preview h2 small,
+.dailyscreen-workbench .ds-monitor-evidence-preview header p,
+.dailyscreen-workbench .ds-monitor-preview-label { margin: 0; color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-evidence-preview .ds-monitor-dir { margin-top: 2px; }
+.dailyscreen-workbench .ds-monitor-preview-readings { display: grid; grid-template-columns: 1fr 1fr; margin: 8px 0 0; gap: 8px; }
+.dailyscreen-workbench .ds-monitor-preview-readings dt { color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-preview-readings dd { margin: 1px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .dailyscreen-workbench .ds-monitor-detail-title h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-detail-title small {
@@ -482,6 +537,8 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.dailyscreen-workbench .ds-monitor-detail-date { display: flex; gap: 8px; align-items: center; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-detail-date select { min-height: 28px; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-detail-rules { display: flex; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-detail-rules button {
   min-height: 26px;
@@ -647,7 +704,7 @@
 .dailyscreen-workbench .ds-monitor-readback-head h3 { margin: 0; font-size: 15px; }
 .dailyscreen-workbench .ds-monitor-readback-head span { color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-readback-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.dailyscreen-workbench .ds-monitor-readback-list li {
+.dailyscreen-workbench .ds-monitor-readback-list summary {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 10px;
@@ -655,6 +712,8 @@
   border-top: 1px solid var(--ds-border);
   font-size: 12px;
 }
+.dailyscreen-workbench .ds-monitor-readback-list summary { cursor: pointer; }
+.dailyscreen-workbench .ds-monitor-readback-list p { margin: 0; padding: 4px 10px; color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-readback-list li small { color: var(--ds-muted); }
 
 /* 矩阵 */
@@ -706,6 +765,7 @@
 .dailyscreen-workbench .ds-monitor-cell b { font-size: 12px; font-weight: 600; }
 .dailyscreen-workbench .ds-monitor-cell span { color: var(--ds-muted); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-cell:hover { border-color: var(--ds-accent); }
+.dailyscreen-workbench .ds-monitor-cell:disabled { cursor: default; border-color: transparent; }
 .dailyscreen-workbench .ds-monitor-cell[aria-current='true'] { border-color: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-cell.is-hit { background: var(--ds-selected); color: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-cell.is-hit span { color: var(--ds-accent); }
@@ -809,34 +869,134 @@
 .dailyscreen-workbench .ds-monitor-block-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-block-head span { color: var(--ds-muted); font-size: 12px; }
 
+/* 统计左栏：柱（命中主体）与折线（规则命中次数）共用一条刻度，图随可用高度伸展。 */
+.dailyscreen-workbench .ds-monitor-stats-block.is-trend { display: flex; flex-direction: column; }
+.dailyscreen-workbench .ds-monitor-legend.is-trend {
+  margin-bottom: 2px;
+  color: var(--ds-muted);
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-monitor-legend.is-trend b { margin-inline-start: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-bar { background: color-mix(in srgb, var(--ds-accent) 38%, var(--ds-surface)); }
+.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-line { width: 14px; height: 2px; border-radius: 1px; background: var(--ds-accent); opacity: .78; }
+.dailyscreen-workbench .ds-monitor-trend { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 170px; }
+.dailyscreen-workbench .ds-monitor-trend-body { display: flex; flex: 1 1 auto; gap: 6px; min-height: 0; padding-top: 16px; }
+.dailyscreen-workbench .ds-monitor-trend-axis {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 24px;
+  color: var(--ds-muted);
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.dailyscreen-workbench .ds-monitor-trend-plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-monitor-trend-grid { position: absolute; inset: 0; pointer-events: none; }
+.dailyscreen-workbench .ds-monitor-trend-grid i {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--ds-border) 82%, transparent);
+}
+.dailyscreen-workbench .ds-monitor-trend-grid i:nth-child(1) { top: 0; }
+.dailyscreen-workbench .ds-monitor-trend-grid i:nth-child(2) { top: 50%; }
+.dailyscreen-workbench .ds-monitor-trend-grid i:nth-child(3) { top: 100%; border-top-style: solid; }
+.dailyscreen-workbench .ds-monitor-trend-line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.dailyscreen-workbench .ds-monitor-trend-line path {
+  fill: none;
+  stroke: var(--ds-accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: .78;
+}
+.dailyscreen-workbench .ds-monitor-trend-dots { position: absolute; inset: 0; pointer-events: none; }
+.dailyscreen-workbench .ds-monitor-trend-dots i {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ds-surface);
+  box-shadow: inset 0 0 0 1.5px var(--ds-accent);
+  transform: translate(-50%, -50%);
+}
+.dailyscreen-workbench .ds-monitor-trend-dots i.is-current { width: 7px; height: 7px; background: var(--ds-accent); box-shadow: 0 0 0 2px var(--ds-surface); }
 .dailyscreen-workbench .ds-monitor-bars {
+  position: absolute;
+  inset: 0;
   display: grid;
   grid-template-columns: repeat(var(--ds-monitor-count, 10), minmax(0, 1fr));
   gap: 2px;
-  align-items: end;
 }
 .dailyscreen-workbench .ds-monitor-bars button {
-  display: grid;
-  align-content: end;
-  justify-items: center;
-  gap: 1px;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   min-width: 0;
-  min-height: 58px;
-  padding: 1px 1px 0;
-  border: 1px solid transparent;
-  border-radius: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
-  font-size: 10px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-monitor-bars button:hover { background: var(--ds-hover); }
-.dailyscreen-workbench .ds-monitor-bars button.is-current { border-color: var(--ds-accent); color: var(--ds-accent); }
-.dailyscreen-workbench .ds-monitor-bars i { width: min(70%, 18px); border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--ds-accent) 45%, var(--ds-surface)); }
+.dailyscreen-workbench .ds-monitor-bars button::before {
+  content: '';
+  position: absolute;
+  inset: 0 -1px;
+  border-radius: 3px;
+}
+.dailyscreen-workbench .ds-monitor-bars button:hover::before { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-monitor-bars button:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: -1px; }
+.dailyscreen-workbench .ds-monitor-bars i {
+  width: min(72%, 26px);
+  height: var(--ds-monitor-bar, 0%);
+  border-radius: 2px 2px 0 0;
+  background: color-mix(in srgb, var(--ds-accent) 38%, var(--ds-surface));
+}
 .dailyscreen-workbench .ds-monitor-bars button.is-current i { background: var(--ds-accent); }
-.dailyscreen-workbench .ds-monitor-bar-date { white-space: nowrap; }
+.dailyscreen-workbench .ds-monitor-bar-count {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(var(--ds-monitor-bar, 0%) + 3px);
+  font-size: 10px;
+  line-height: 1;
+  text-align: center;
+}
+.dailyscreen-workbench .ds-monitor-bars button.is-current .ds-monitor-bar-count { color: var(--ds-accent); font-weight: 650; }
+.dailyscreen-workbench .ds-monitor-bars[data-dense] .ds-monitor-bar-count { display: none; }
+.dailyscreen-workbench .ds-monitor-trend-dates {
+  display: grid;
+  grid-template-columns: repeat(var(--ds-monitor-count, 10), minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 4px;
+  padding-inline-start: 30px;
+  color: var(--ds-muted);
+  font-size: 10px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.dailyscreen-workbench .ds-monitor-trend-dates span { overflow: hidden; white-space: nowrap; }
+.dailyscreen-workbench .ds-monitor-trend-dates span.is-current { color: var(--ds-accent); font-weight: 650; }
+.dailyscreen-workbench .ds-monitor-stats-block.is-trend > .ds-monitor-caption { margin-top: 6px; }
 
 .dailyscreen-workbench .ds-monitor-legend.is-block { margin-bottom: 8px; }
 .dailyscreen-workbench .ds-monitor-dist { display: grid; gap: 2px; }
@@ -934,6 +1094,33 @@
 
 /* 业务统计页签贴在监控页内：与工作台其它页一致地占满内容区宽度。 */
 .dailyscreen-workbench .ds-monitor-page > .ds-business-stats { min-width: 0; }
+.dailyscreen-workbench .ds-business-stats .ds-business-range {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 16px;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.dailyscreen-workbench .ds-business-range-title { display: contents; }
+.dailyscreen-workbench .ds-business-range-title h2 { grid-column: 1; margin: 0; font-size: 14px; }
+.dailyscreen-workbench .ds-business-range-title .ds-monitor-toolbar { justify-self: end; grid-column: 2; grid-row: 1; }
+.dailyscreen-workbench .ds-business-range > .ds-monitor-toolbar,
+.dailyscreen-workbench .ds-business-range > .ds-monitor-disclosure,
+.dailyscreen-workbench .ds-business-range > [role] { grid-column: 1 / -1; }
+.dailyscreen-workbench .ds-business-stats nav[aria-label='业务统计分类切换'] {
+  padding: 4px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
+}
+.dailyscreen-workbench .ds-business-stats .ds-monitor-kpis button { border-radius: 4px; }
+.dailyscreen-workbench .ds-monitor-page :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+.dailyscreen-workbench .ds-monitor-page .ds-monitor-rulebar button:focus-visible,
+.dailyscreen-workbench .ds-monitor-page .ds-monitor-table button:focus-visible { outline-offset: -2px; }
 
 /* 容器宽度断点：主区（~1160）保持榜单 + 依据两栏，会话右栏（~389）折成单栏。 */
 @container (max-width: 900px) {
@@ -949,7 +1136,9 @@
 @container (max-width: 720px) {
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 3px 6px; font-size: 12px; }
-  .dailyscreen-workbench .ds-monitor-hide-narrow { display: none; }
+  .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='single'] :is(th,td):nth-child(6),
+  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-head,
+  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-cell { display: none; }
   .dailyscreen-workbench .ds-monitor-brief-item { grid-template-columns: minmax(0, 1fr) auto; }
   .dailyscreen-workbench .ds-monitor-brief-read { grid-row: 2; grid-column: 1 / -1; }
   .dailyscreen-workbench .ds-monitor-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -968,20 +1157,54 @@
 }
 
 @container (max-width: 460px) {
-  .dailyscreen-workbench .ds-monitor-page { gap: 8px; }
+  .dailyscreen-workbench .ds-monitor-page { gap: 6px; }
   .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 3px 10px; font-size: 12px; }
-  .dailyscreen-workbench .ds-monitor-range { gap: 6px; }
+  .dailyscreen-workbench .ds-monitor-range { gap: 4px; }
+  .dailyscreen-workbench .ds-monitor-date { position: relative; }
+  .dailyscreen-workbench .ds-monitor-date > span { display: none; }
+  .dailyscreen-workbench .ds-monitor-date::after {
+    content: '';
+    position: absolute;
+    inset-inline-end: 8px;
+    inset-block-start: 50%;
+    width: 5px;
+    height: 5px;
+    border: solid var(--ds-muted);
+    border-width: 0 1px 1px 0;
+    transform: translateY(-75%) rotate(45deg);
+    pointer-events: none;
+  }
+  .dailyscreen-workbench .ds-monitor-date select {
+    appearance: none;
+    width: 100px;
+    max-width: 100%;
+    padding-inline: 6px 16px;
+  }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button { padding-inline: 5px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 6px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 7px; }
   .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 7px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-primary button { flex: 1 1 0; padding-inline: 6px; font-size: 13px; }
-  .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dailyscreen-workbench .ds-monitor-rulebar button { gap: 0 3px; line-height: 1.15; align-content: center; }
+  .dailyscreen-workbench .ds-monitor-rulebar button b { font-size: 10px; }
   .dailyscreen-workbench .ds-monitor-rulebar small { display: none; }
-  .dailyscreen-workbench .ds-monitor-viewbar { align-items: stretch; }
-  .dailyscreen-workbench .ds-monitor-tools { flex: 1 1 100%; }
-  .dailyscreen-workbench .ds-monitor-tools input[type='search'] { flex: 1 1 auto; width: auto; }
+  .dailyscreen-workbench .ds-monitor-viewbar { align-items: center; gap: 4px 8px; }
+  .dailyscreen-workbench .ds-monitor-tools { flex: 1 1 146px; gap: 4px; }
+  .dailyscreen-workbench .ds-monitor-tools input[type='search'] { flex: 1 1 82px; width: 82px; min-width: 0; }
+  .dailyscreen-workbench .ds-monitor-tools .ds-monitor-check { flex: none; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-subject { display: grid; gap: 1px; min-height: 29px; }
+  .dailyscreen-workbench .ds-monitor-ranked td.ds-monitor-read,
+  .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='all'] thead th:nth-child(4),
+  .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='single'] :is(th,td):is(:nth-child(2), :nth-child(4)),
+  .dailyscreen-workbench .ds-monitor-ranked[data-period='range'][data-rules='single'] :is(th,td):nth-child(4),
+  .dailyscreen-workbench .ds-monitor-ranked[data-period='range'][data-rules='all'] :is(th,td):nth-child(5) { display: none; }
+  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-chips { display: flex; flex-wrap: wrap; max-width: 80px; }
   .dailyscreen-workbench .ds-monitor-board-head h2 { font-size: 15px; }
   .dailyscreen-workbench .ds-monitor-board-head p { display: none; }
-  .dailyscreen-workbench .ds-monitor-bars button { min-height: 48px; font-size: 9px; }
-  .dailyscreen-workbench .ds-monitor-bar-date { font-size: 9px; }
+  .dailyscreen-workbench .ds-monitor-trend { min-height: 190px; }
+  .dailyscreen-workbench .ds-monitor-trend-dates { font-size: 9px; }
+  .dailyscreen-workbench .ds-monitor-legend.is-trend { font-size: 11px; }
   .dailyscreen-workbench .ds-monitor-stats-block { padding: 8px 10px; }
   .dailyscreen-workbench .ds-monitor-legend { gap: 2px 8px; }
   .dailyscreen-workbench .ds-monitor-readback-head h3 { font-size: 14px; }

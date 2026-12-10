@@ -899,8 +899,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   return (
     <div className="ds-business-stats" role="region" aria-label="业务统计" style={{ display: props.active ? 'block' : 'none' }}>
       <div className="ds-monitor-flow">
-        <section className="ds-monitoring-status" aria-label="统计范围">
-          <div className="ds-monitor-summary">
+        <section className="ds-monitoring-status ds-business-range" aria-label="统计范围">
+          <div className="ds-monitor-summary ds-business-range-title">
             <h2>业务统计</h2>
             <div className="ds-monitor-toolbar">
             {props.onBackToReview === undefined || !props.prefill ? null : (
@@ -1031,7 +1031,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       <span style={cardTitle}>每期去重证券</span>
                       <span style={note}>点数据看当期证券</span>
                     </div>
-                    <LineChart points={importLine} ariaLabel="导入各期去重证券折线图" formatValue={(value) => `${value} 只`} palette={palette}
+                    <LineChart points={importLine} ariaLabel="导入各期去重证券折线图" formatValue={(value) => `${value} 只`} palette={palette} height={190}
                       onSelectIndex={(index) => {
                         const period = periods[index]
                         if (period === undefined) return

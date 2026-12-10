@@ -75,13 +75,13 @@ const styles = {
     flexWrap: 'wrap' as const,
     padding: '6px 12px',
     borderBottom: '1px solid var(--ds-border, #d8d8d8)',
-    background: 'color-mix(in srgb, var(--ds-warning, #d18b00) 12%, transparent)',
+    background: 'color-mix(in srgb, var(--ds-warn, #d18b00) 12%, transparent)',
     fontSize: 13,
   },
   panel: {
     padding: '8px 12px 12px',
     borderBottom: '1px solid var(--ds-border, #d8d8d8)',
-    background: 'var(--ds-panel, #fff)',
+    background: 'var(--ds-surface, #fff)',
   },
   item: {
     display: 'flex',
@@ -96,7 +96,8 @@ const styles = {
     padding: '2px 8px',
     borderRadius: 4,
     border: '1px solid var(--ds-border, #c8c8c8)',
-    background: 'var(--ds-panel, #fff)',
+    background: 'var(--ds-surface, #fff)',
+    color: 'var(--ds-ink, #172b4d)',
     cursor: 'pointer',
   },
 } as const
