@@ -193,6 +193,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
         <button type="button" style={styles.button} onClick={() => setOpen((value) => !value)}>
           {open ? '收起' : '查看与核对'}
         </button>
+        <button type="button" style={styles.button} onClick={() => void refresh()}>重新读取</button>
       </div>
       {open ? (
         <section style={styles.panel} aria-label="待核对操作">

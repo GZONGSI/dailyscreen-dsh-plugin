@@ -13,8 +13,7 @@ import { MAX_CODE_LINES, MAX_DRAFT_CHARS, type DraftResponse, type HandoffMode }
 import type { Command } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { messageOf } from './error.ts'
-import { badge, button, card, cardHeader, color, errorText, mono, note, row, stack, textButton } from './theme.ts'
-import { beijingStamp } from './time.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, mono, note, row, stack, textButton } from './theme.ts'
 
 export interface ImportDraftProps {
   /** 工作区是否可见：切回来时重新读一次草稿与交接。 */
@@ -28,7 +27,8 @@ export interface ImportDraftProps {
 }
 
 function formatStamp(value: string): string {
-  return beijingStamp(value)
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString()
 }
 
 interface DraftEditor {
@@ -197,7 +197,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
   return (
     <section style={card}>
       <div style={cardHeader}>
-        <span className="ds-import-heading">代码草稿</span>
+        <span style={cardTitle}>代码草稿</span>
         {base === null ? (
           <span style={badge('idle')}>还没有草稿</span>
         ) : (
@@ -252,7 +252,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         readOnly={working || unconfirmed !== null}
         onChange={(event) => onEdit(event.target.value)}
         spellCheck={false}
-        rows={6}
+        rows={8}
         aria-label="代码草稿正文"
         placeholder={'000001\n600519\n…'}
         style={{
@@ -272,7 +272,7 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
       <div style={row}>
         <button
           type="button"
-          style={button(dirty)}
+          style={button(true)}
           disabled={busy || tooLong || (!dirty && base !== null)}
           onClick={() => void save(body, '草稿已保存。')}
         >
@@ -286,22 +286,21 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         >
           提交草稿
         </button>
-        <span className="ds-draft-quiet" style={row}>
-          <button type="button" className="ds-quiet" data-danger="" disabled={busy || body === ''}
-            onClick={() => void save('', '已清空草稿。')}>清空</button>
-          <button
-            type="button"
-            className="ds-quiet"
-            disabled={busy || !dirty}
-            onClick={() => {
-              setError(null)
-              void refresh(true)
-              setNotice(null)
-            }}
-          >
-            放弃修改
-          </button>
-        </span>
+        <button type="button" style={button(false)} disabled={busy} onClick={() => void save('', '已清空草稿。')}>
+          清空
+        </button>
+        <button
+          type="button"
+          style={button(false)}
+          disabled={busy || !dirty}
+          onClick={() => {
+            setError(null)
+            void refresh(true)
+            setNotice(null)
+          }}
+        >
+          放弃修改
+        </button>
         {unconfirmed === null ? null : (
           <button type="button" style={button(true)} disabled={working} onClick={() => void write(unconfirmed, true)}>
             核对回执并重试
@@ -313,7 +312,8 @@ export function ImportDraft(props: ImportDraftProps): React.ReactElement {
         <p style={errorText}>一次最多提交 {MAX_CODE_LINES} 行代码，请拆分后再保存。</p>
       ) : null}
       {dirty ? <span style={note}>有未保存的修改：保存后才能提交，或点「放弃修改」恢复已保存的内容。</span> : null}
-      {notice === null ? null : <span style={note}>{notice}</span>}
+      {view === null ? null : <span style={note}>{view.nextStep}</span>}
+      {notice === null ? null : <span style={{ ...note, ...mono }}>{notice}</span>}
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
       {readError === null ? null : (
         <p style={errorText} role="alert">

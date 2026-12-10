@@ -486,13 +486,6 @@
   min-width: 0;
 }
 
-.dailyscreen-workbench .ds-work-area-header {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 2px;
-}
-
 .dailyscreen-workbench .ds-work-area-title {
   margin: 0;
   color: var(--ds-ink);
@@ -510,10 +503,7 @@
   gap: 14px;
 }
 
-.dailyscreen-workbench .ds-import-entry[data-empty] { grid-template-columns: minmax(0, 1fr); }
-.dailyscreen-workbench .ds-import-entry[data-empty] .ds-import-pending { display: none; }
 .dailyscreen-workbench .ds-import-activity { display: grid; }
-.dailyscreen-workbench .ds-import-activity[data-view='history'] { grid-template-columns: minmax(0, 1fr); }
 .dailyscreen-workbench .ds-import-heading { margin: 0; font-size: 14px; font-weight: 700; }
 .dailyscreen-workbench label.ds-import-heading { display: block; margin-bottom: 8px; }
 .dailyscreen-workbench .ds-import-source-box {
@@ -532,134 +522,20 @@
   border-inline-start: 1px solid var(--ds-border);
   padding-inline-start: 14px;
 }
-.dailyscreen-workbench .ds-import-pending-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  padding-block: 6px;
-  border-bottom: 1px solid var(--ds-border);
-}
-.dailyscreen-workbench .ds-import-pending-row:last-child { border-bottom: 0; }
-.dailyscreen-workbench .ds-import-pending-row > :nth-child(2) { font-size: 12px; }
 .dailyscreen-workbench .ds-import-entry :is(.ds-submit-row, .ds-import-feedback) { grid-column: 1 / -1; }
 .dailyscreen-workbench .ds-submit-row {
-  justify-content: flex-start;
-  gap: 12px;
+  justify-content: flex-end;
   padding-top: 10px;
   border-top: 1px solid var(--ds-border);
 }
-.dailyscreen-workbench .ds-submit-actions { gap: 8px; margin-inline-start: auto; }
-.dailyscreen-workbench .ds-import-result-header { align-items: baseline; }
+.dailyscreen-workbench .ds-import-result-header { align-items: center; }
 .dailyscreen-workbench .ds-import-result-source { overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-import-result-actions { margin-inline-start: auto; }
 .dailyscreen-workbench .ds-import-receipt { order: 1; }
 .dailyscreen-workbench .ds-import-receipt summary { cursor: pointer; }
 .dailyscreen-workbench .ds-import-receipt summary span { margin-inline: 6px; }
-.dailyscreen-workbench .ds-import-receipt-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  text-align: start;
-  cursor: pointer;
-}
-.dailyscreen-workbench .ds-import-receipt-row:hover { background: var(--ds-hover); }
-.dailyscreen-workbench .ds-import-receipt-row[aria-current] { background: var(--ds-selected); }
-
-/* 记录与明细的列表：靠分隔线分组，不再一条一个描边框。 */
-.dailyscreen-workbench .ds-record-list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.dailyscreen-workbench .ds-record-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 52px 84px;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 6px;
-  border: 0;
-  border-bottom: 1px solid var(--ds-border);
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  text-align: start;
-  cursor: pointer;
-}
-.dailyscreen-workbench .ds-record-list > li:last-child .ds-record-row { border-bottom: 0; }
-.dailyscreen-workbench .ds-record-row:hover { background: var(--ds-hover); }
-.dailyscreen-workbench .ds-record-row[aria-current] {
-  background: var(--ds-selected);
-  box-shadow: inset 2px 0 0 var(--ds-accent);
-}
-.dailyscreen-workbench .ds-record-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dailyscreen-workbench .ds-record-count,
-.dailyscreen-workbench .ds-record-date {
-  color: var(--ds-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: end;
-  white-space: nowrap;
-}
-.dailyscreen-workbench .ds-pager {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 8px;
-}
-.dailyscreen-workbench .ds-pager button {
-  padding: 2px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ds-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.dailyscreen-workbench .ds-pager button:hover:not(:disabled) { background: var(--ds-hover); color: var(--ds-ink); }
-.dailyscreen-workbench .ds-pager button:disabled { opacity: .45; cursor: not-allowed; }
-.dailyscreen-workbench .ds-pager span { margin-inline-start: 2px; font-variant-numeric: tabular-nums; }
-.dailyscreen-workbench .ds-draft-quiet { margin-inline-start: auto; gap: 12px; }
-.dailyscreen-workbench .ds-quiet {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ds-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.dailyscreen-workbench .ds-quiet:hover:not(:disabled) { color: var(--ds-ink); }
-.dailyscreen-workbench .ds-quiet[data-danger]:hover:not(:disabled) { color: var(--ds-error); }
-.dailyscreen-workbench .ds-quiet:disabled { opacity: .5; cursor: not-allowed; }
-.dailyscreen-workbench .ds-quiet:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 2px; border-radius: 4px; }
 
 .dailyscreen-workbench .ds-work-area-details { overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-work-area-details summary { cursor: pointer; font-weight: 600; }
-.dailyscreen-workbench .ds-work-area-details summary:hover { color: var(--ds-accent); }
-.dailyscreen-workbench .ds-work-area-details p { margin: 0 0 6px; }
-.dailyscreen-workbench .ds-work-area-details p:last-child { margin-bottom: 0; }
-.dailyscreen-workbench .ds-disclosure { padding: 10px 16px; border-radius: 14px; }
 .dailyscreen-workbench .ds-market-header {
   display: flex;
   flex-wrap: wrap;
@@ -668,64 +544,33 @@
   gap: 12px;
 }
 .dailyscreen-workbench .ds-market-header h2 span { white-space: nowrap; }
-.dailyscreen-workbench .ds-market-meta { gap: 6px; }
-.dailyscreen-workbench .ds-market-meta > span + span::before {
-  margin-inline-end: 6px;
-  color: inherit;
-  content: '·';
-}
 .dailyscreen-workbench .ds-market-meter {
   display: flex;
   gap: 2px;
   width: min(100%, 36rem);
-  height: 6px;
-  border-radius: 999px;
-  background: var(--ds-hover);
-  overflow: hidden;
+  height: 7px;
 }
-.dailyscreen-workbench .ds-market-meter span { background: var(--ds-control-border); }
+.dailyscreen-workbench .ds-market-meter span { border-radius: 3px; background: var(--ds-control-border); }
 .dailyscreen-workbench .ds-market-meter [data-coverage='covered'] { background: var(--ds-success); }
 .dailyscreen-workbench .ds-market-meter [data-coverage='pending'] { background: var(--ds-warn); }
 .dailyscreen-workbench .ds-market-overview h3,
 .dailyscreen-workbench .ds-market-workspace h3 { margin: 0; }
 .dailyscreen-workbench .ds-market-overview section + section { padding-inline-start: 14px; border-inline-start: 1px solid var(--ds-border); }
-.dailyscreen-workbench .ds-market-overview h3 { font-size: 14px; }
-.dailyscreen-workbench .ds-market-note {
-  grid-column: 1 / -1;
-  padding-top: 10px;
-  border-top: 1px solid var(--ds-border);
-}
-.dailyscreen-workbench .ds-market-tech {
-  margin-inline-start: 12px;
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid var(--ds-border);
-}
-.dailyscreen-workbench .ds-market-tech summary { font-size: 12px; font-weight: 600; }
-.dailyscreen-workbench .ds-market-block {
-  padding: 12px;
-  border-radius: 12px;
+.dailyscreen-workbench .ds-market-exception {
+  padding: 10px;
+  border-radius: 10px;
   background: var(--ds-hover);
   overflow-wrap: anywhere;
 }
-.dailyscreen-workbench .ds-market-block[data-coverage='pending'] {
-  background: color-mix(in srgb, var(--ds-warn) 9%, var(--ds-surface));
+.dailyscreen-workbench .ds-market-exception[data-coverage='pending'] {
+  background: color-mix(in srgb, var(--ds-warn) 10%, var(--ds-surface));
 }
-.dailyscreen-workbench .ds-market-block-head {
+.dailyscreen-workbench .ds-market-exception-stock {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.dailyscreen-workbench .ds-market-block-head button { flex: 0 0 auto; }
-.dailyscreen-workbench .ds-market-block-stock {
-  display: grid;
-  grid-template-columns: minmax(0, 148px) minmax(0, 1fr);
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px 12px;
+  gap: 4px 12px;
 }
-.dailyscreen-workbench .ds-market-block-stock > strong { overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-market-block-stock > span { grid-column: 2; }
 .dailyscreen-workbench .ds-market-coverage { width: 100%; border-collapse: collapse; }
 .dailyscreen-workbench .ds-market-coverage :is(th, td) {
   padding-block: 8px;
@@ -734,9 +579,7 @@
   vertical-align: baseline;
   overflow-wrap: anywhere;
 }
-.dailyscreen-workbench .ds-market-coverage tr:last-child :is(th, td) { border-bottom: 0; }
-.dailyscreen-workbench .ds-market-coverage th { width: 104px; font-weight: 600; text-align: start; white-space: nowrap; }
-.dailyscreen-workbench .ds-market-coverage td:nth-child(2) { width: 96px; white-space: nowrap; }
+.dailyscreen-workbench .ds-market-coverage th { font-weight: 600; text-align: start; white-space: nowrap; }
 .dailyscreen-workbench .ds-market-detail-body { margin-top: 12px; }
 .dailyscreen-workbench .ds-market-stock-detail {
   display: flex;
@@ -759,16 +602,6 @@
   .dailyscreen-workbench .ds-work-area-title { font-size: 17px; }
   .dailyscreen-workbench .ds-market-actions { width: 100%; }
   .dailyscreen-workbench .ds-market-actions button { flex: 1 1 auto; }
-  .dailyscreen-workbench .ds-record-row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 8px;
-    font-size: 13px;
-  }
-  .dailyscreen-workbench .ds-record-count { display: none; }
-  .dailyscreen-workbench .ds-record-name { white-space: normal; overflow: visible; text-overflow: clip; }
-  .dailyscreen-workbench .ds-market-block-head { flex-wrap: wrap; }
-  .dailyscreen-workbench .ds-market-block-stock { grid-template-columns: minmax(0, 1fr); }
-  .dailyscreen-workbench .ds-market-block-stock > span { grid-column: 1; }
   .dailyscreen-workbench .ds-market-coverage tr {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

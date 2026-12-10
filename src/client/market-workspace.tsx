@@ -29,9 +29,6 @@ const STATUS = {
   unconfirmed: { label: '状态待确认', tone: 'idle' },
 } as const
 
-/** 覆盖条固定按这个顺序拼接，避免跟着后端字段顺序变化。 */
-const METER_ORDER = ['covered', 'pending', 'unconfirmed'] as const
-
 const SHARED_LABELS = { calendar: '交易日历', marketStatus: '股票状态' }
 const STOCK_PAGE = 20
 const EXCEPTION_LIMIT = 6
@@ -283,7 +280,7 @@ const stocks = status?.stocks ?? []
                 </>}
           </h2>
           {status === null || stockTotal === 0 ? null : (
-            <div className="ds-market-meta" style={{ ...row, ...note }}>
+            <div style={{ ...row, ...note }}>
               <span>更新范围 {stockTotal} 只</span>
               {run?.finishedAt ? <span>最近更新 {beijingStamp(run.finishedAt)}</span> : null}
               {running && run?.currentSecurity ? <span>正在处理 {displaySecurity(run.currentSecurity, run.currentSecurityName)}</span> : null}
@@ -292,7 +289,7 @@ const stocks = status?.stocks ?? []
           )}
           {!running && counts !== undefined && stockTotal > 0 ? (
             <div className="ds-market-meter" aria-hidden="true">
-              {METER_ORDER.map((group) =>
+              {(Object.keys(counts) as Array<keyof typeof STATUS>).map((group) =>
                 counts[group] === 0 ? null : <span key={group} data-coverage={group} style={{ flexGrow: counts[group] }} />,
               )}
             </div>
@@ -335,51 +332,38 @@ const stocks = status?.stocks ?? []
               {stockTotal === 0 ? <span style={note}>导入股票后，在这里查看行情覆盖。</span>
                 : counts !== undefined && counts.pending + counts.unconfirmed === 0 && shared.length === 0
                   ? <span style={note}>没有待补齐的证券。</span> : null}
-              {retryCount === 0 && shared.length > 0 ? (
-                <div className="ds-market-block" data-coverage="pending" style={stack}>
-                  <div className="ds-market-block-head">
-                    <strong>{shared.join('、')}待补齐</strong>
+              {retryCount > 0 || shared.length > 0 ? (
+                <div className="ds-market-exception" data-coverage="pending" style={stack}>
+                  <div style={{ ...row, justifyContent: 'space-between' }}>
+                    <strong>{retryCount > 0 ? '可重试 ' + retryCount + ' 只' : shared.join('、') + '待补齐'}</strong>
                     <button type="button" style={button(false)} disabled={updateBlocked} onClick={() => startUpdate('retry', retryLabel)}>
                       {retryLabel}
                     </button>
                   </div>
+                  {retryCount > 0 && shared.length > 0 ? <span style={note}>同时补齐{shared.join('、')}。</span> : null}
                 </div>
               ) : null}
               {(['pending', 'unconfirmed'] as const).map((group) => {
                 const preview = status.exceptions?.[group] ?? stocks.filter((stock) => coverageOf(stock) === group)
                 const total = counts?.[group]
                 if ((total ?? preview.length) === 0) return null
-                const shown = preview.slice(0, EXCEPTION_LIMIT)
-                const reasons = shown.map((stock) => stockReason(stock) || STATUS[group].label)
-                // 同一组里原因通常一致：只写一遍，逐股只列名称，省掉整列重复文字。
-                const sharedReason = reasons.every((reason) => reason === reasons[0]) ? reasons[0] : null
                 return (
-                  <div className="ds-market-block" data-coverage={group} key={group} style={stack}>
-                    <div className="ds-market-block-head">
-                      <strong>{STATUS[group].label}{total === undefined ? '' : ` ${total} 只`}</strong>
-                      {group === 'pending' && (retryCount > 0 || shared.length > 0) ? (
-                        <button type="button" style={button(false)} disabled={updateBlocked} onClick={() => startUpdate('retry', retryLabel)}>
-                          {retryLabel}
-                        </button>
-                      ) : null}
-                    </div>
-                    {sharedReason === null ? null : <span style={note}>{sharedReason}</span>}
-                    {group === 'pending' && retryCount > 0 && shared.length > 0
-                      ? <span style={note}>同时补齐{shared.join('、')}。</span> : null}
-                    <ul style={list}>
-                      {shown.map((stock) => (
-                        <li key={stock.securityId} className="ds-market-block-stock">
-                          <strong>{stockName(stock)}</strong>
-                          {sharedReason === null ? <span style={note}>{stockReason(stock) || STATUS[group].label}</span> : null}
-                          {group === 'unconfirmed' && stock.needsRetry
-                            ? <span style={note}>本轮可重试该证券的行情缺项。</span> : null}
-                        </li>
-                      ))}
-                    </ul>
-                    {(total ?? preview.length) > EXCEPTION_LIMIT ? (
-                      <button type="button" style={{ ...textButton, alignSelf: 'flex-start' }} onClick={expandStocks}>查看逐股结果</button>
-                    ) : null}
-                  </div>
+                <div className="ds-market-exception" data-coverage={group} key={group} style={stack}>
+                  <strong>{STATUS[group].label}{total === undefined ? '' : ` ${total} 只`}</strong>
+                  <ul style={list}>
+                    {preview.slice(0, EXCEPTION_LIMIT).map((stock) => (
+                      <li key={stock.securityId} className="ds-market-exception-stock">
+                        <strong>{stockName(stock)}</strong>
+                        <span style={note}>{stockReason(stock) || STATUS[group].label}
+                          {group === 'unconfirmed' && stock.needsRetry ? '。本轮可重试该证券的行情缺项。' : null}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {(total ?? preview.length) > EXCEPTION_LIMIT ? (
+                    <button type="button" style={{ ...textButton, alignSelf: 'flex-start' }} onClick={expandStocks}>查看逐股结果</button>
+                  ) : null}
+                </div>
                 )
               })}
             </section>
@@ -402,38 +386,39 @@ const stocks = status?.stocks ?? []
                   })}
                 </tbody>
               </table>
-            </section>
-            <details className="ds-work-area-details ds-market-note">
-              <summary>说明</summary>
-              <p style={note}>{status.scopeLabel}。目标交易日按{status.targetSource === 'calendar' ? '交易日历' : '工作日回落'}计算。
-                已覆盖包含确认全天停牌的证券。</p>
-              <p style={note}>{status.auto.window}。今日已执行 {status.auto.rounds.length} 轮自动补取。
-                {marketSourceMessage(status.auto.reason ?? '')}</p>
-              {status.turnover.windowDays > 0 ? (
-                <p style={note}>换手率窗口 {status.turnover.windowStart} 至 {status.turnover.windowEnd}。
-                  {status.turnover.latestDate ? '最新 ' + status.turnover.latestDate : '尚未取得'}。</p>
-              ) : null}
-              <details className="ds-work-area-details ds-market-tech">
-                <summary>技术详情</summary>
-                <p style={note}>数据来源：{status.sourceLabel}</p>
-                {status.turnover.source ? <p style={note}>换手率来源：{status.turnover.source}</p> : null}
+              <details className="ds-work-area-details">
+                <summary>说明</summary>
+                <p style={note}>{status.scopeLabel}。目标交易日按{status.targetSource === 'calendar' ? '交易日历' : '工作日回落'}计算。
+                  已覆盖包含确认全天停牌的证券。</p>
+                {status.items.filter((item) => item.key === 'calendar' || item.key === 'turnover').map((item) => (
+                  <p key={item.key} style={note}>{marketSourceMessage(item.message)}</p>
+                ))}
+                <p style={note}>{status.auto.window}。今日已执行 {status.auto.rounds.length} 轮自动补取。
+                  {marketSourceMessage(status.auto.reason ?? '')}</p>
+                {status.turnover.windowDays > 0 ? (
+                  <p style={note}>换手率窗口 {status.turnover.windowStart} 至 {status.turnover.windowEnd}。
+                    {status.turnover.latestDate ? '最新 ' + status.turnover.latestDate : '尚未取得'}。</p>
+                ) : null}
+                <details className="ds-work-area-details">
+                  <summary>技术详情</summary>
+                  <p style={note}>数据来源：{status.sourceLabel}</p>
+                  {status.turnover.source ? <p style={note}>换手率来源：{status.turnover.source}</p> : null}
+                </details>
               </details>
-            </details>
+            </section>
           </section>
 
           {stockTotal > 0 ? (
-            <details ref={stockDetails} style={card} className="ds-work-area-details ds-disclosure">
+            <details ref={stockDetails} style={card} className="ds-work-area-details">
               <summary>逐股结果 · {stockTotal} 只</summary>
               <div style={stack} className="ds-market-detail-body">
-                {stockTotal > STOCK_PAGE ? (
-                  <div className="ds-pager">
-                    <button type="button" disabled={start === 0}
-                      onClick={() => void refresh(false, Math.max(0, start - STOCK_PAGE))}>上一页</button>
-                    <button type="button" disabled={!status.stocksHasMore}
-                      onClick={() => void refresh(false, start + STOCK_PAGE)}>下一页</button>
-                    <span style={note}>第 {start + 1}–{Math.min(start + STOCK_PAGE, stockTotal)} 只，异常优先</span>
-                  </div>
-                ) : <span style={note}>第 1–{stockTotal} 只，异常优先</span>}
+                <div style={row}>
+                  <button type="button" style={button(false)} disabled={start === 0}
+                    onClick={() => void refresh(false, Math.max(0, start - STOCK_PAGE))}>上一页</button>
+                  <button type="button" style={button(false)} disabled={!status.stocksHasMore}
+                    onClick={() => void refresh(false, start + STOCK_PAGE)}>下一页</button>
+                  <span style={note}>第 {start + 1}–{Math.min(start + STOCK_PAGE, stockTotal)} 只，异常优先</span>
+                </div>
                 <ul style={list}>
                   {stocks.map((stock) => (
                     <li key={stock.securityId} className="ds-market-stock-detail">
@@ -442,7 +427,7 @@ const stocks = status?.stocks ?? []
                       <span style={note}>{stock.latestDate ?? '暂无行情日期'}</span>
                       <span style={note}>{stockReason(stock)}</span>
                       {stock.needsRetry ? <span style={note}>可重试</span> : null}
-                      <button type="button" className="ds-quiet" disabled={updateBlocked}
+                      <button type="button" style={button(false)} disabled={updateBlocked}
                         aria-label={'更新' + stockName(stock)}
                         onClick={() => startUpdate('manual', '更新' + stockName(stock), stock.securityId)}>更新</button>
                     </li>
@@ -452,7 +437,7 @@ const stocks = status?.stocks ?? []
             </details>
           ) : null}
 
-          <details style={card} className="ds-work-area-details ds-disclosure" onToggle={(event) => setRunOpen(event.currentTarget.open)}>
+          <details style={card} className="ds-work-area-details" onToggle={(event) => setRunOpen(event.currentTarget.open)}>
             <summary>更新记录</summary>
             <div style={stack} className="ds-market-detail-body" data-market-run={runId}>
               <h3 style={cardTitle}>本轮更新</h3>
