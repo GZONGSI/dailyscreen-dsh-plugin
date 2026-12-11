@@ -1020,6 +1020,45 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
   const afterToggle = await visibleRange()
   assert(beforeToggle !== null && afterToggle === beforeToggle,
     `${label}：开启均线保持原可见范围（${beforeToggle} → ${afterToggle}）`)
+  // 回归：详情卡首次排版前容器宽度是 0，图表按 1px 创建，默认窗口会被库吞掉，
+  // 首屏退回「适配全部行情」（0.9.0-core.75 之前：时间轴从最早一根开始）。
+  // 重新加载后直接进观察页，首帧必须只显示最后一页窗口（约 120 根），且右端贴着最新一根。
+  const daySeries = (await api(`market/series?securityId=${securityId}&period=day&limit=400`)).body
+  const dayBars = daySeries?.bars ?? []
+  if (dayBars.length > 130) {
+    await session.send('Page.reload', {}, sessionId)
+    const reloaded = await poll(
+      () => evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50"),
+      60_000,
+    )
+    assert(reloaded === true, `${label}：回归核对前页面重新加载`)
+    await dismissHostPrompt(evaluate)
+    await evaluate(`(() => {
+      const button = [...document.querySelectorAll('*')]
+        .find((el) => (el.getAttribute('aria-label') ?? '') === 'DailyScreen' || (el.getAttribute('title') ?? '') === 'DailyScreen')
+      if (button !== undefined) button.click()
+      return button !== undefined
+    })()`)
+    await poll(() => evaluate(`Boolean(${activeWorkbench})`), 30_000)
+    assert(await clickVisibleNav('自选观察') === 'clicked', `${label}：重开后切到自选观察`)
+    await poll(() => evaluate(`(() => {
+      const row = ${activeWorkbench}?.querySelector('.ds-observation-members [data-security-id="${securityId}"]')
+      if (row === null || row === undefined) return false
+      row.click()
+      return true
+    })()`), 20_000)
+    const window = await poll(async () => {
+      const text = await visibleRange()
+      const match = text === null ? null : text.match(/当前显示 ([0-9-]+) — ([0-9-]+)/)
+      if (match === null) return null
+      const fromIndex = dayBars.findIndex((bar) => bar.date >= match[1])
+      const toIndex = dayBars.findLastIndex((bar) => bar.date <= match[2])
+      if (fromIndex < 0 || toIndex < 0) return null
+      return { text, fromIndex, toIndex, span: toIndex - fromIndex + 1 }
+    }, 20_000)
+    assert(window !== null && window.fromIndex >= dayBars.length - 130 && window.toIndex >= dayBars.length - 3,
+      `${label}：首屏行情图只显示最后一页窗口并贴住最新一根（共 ${dayBars.length} 根；实际「${window?.text ?? '未读到'}」起始第 ${window?.fromIndex ?? '?'} 根、共 ${window?.span ?? '?'} 根）`)
+  }
   const expectedAt = (bars, index) => [10, 20, 60].map((window) => {
     const value = index + 1 < window ? '—'
       : (bars.slice(index + 1 - window, index + 1).reduce((sum, bar) => sum + bar.close, 0) / window).toFixed(2)
