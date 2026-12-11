@@ -35,6 +35,8 @@ export interface ObservationDetailCardProps {
   onExpand?: () => void
   onCollapse?: () => void
   onReload: () => void | Promise<void>
+  /** 行情事实的回读信号：变了才去核对是否有新的一根，避免每次轮询都重绘。 */
+  refreshToken?: number
   onFeedback: (message: string, error?: boolean) => void
   /** 由工作台按当前归类状态执行动作并打开候选详情。 */
   onClassify: () => void
@@ -125,6 +127,7 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
         <div style={stack}>
           <MarketChart key={candidate.securityId} securityId={candidate.securityId} name={candidate.name} code={candidate.code}
             configurable observationGroups={props.groupId === null ? groups : groups.filter(group => group.groupId === props.groupId)}
+            refreshToken={props.refreshToken}
             onUpdated={props.onReload} />
         </div>
       </section>
@@ -151,3 +154,4 @@ export function ObservationDetailCard(props: ObservationDetailCardProps): React.
     </section>
   )
 }
+

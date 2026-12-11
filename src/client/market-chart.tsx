@@ -66,6 +66,8 @@ interface MarketChartProps {
   onUpdated?: () => void | Promise<void>
   configurable?: boolean
   observationGroups?: readonly ObservationGroup[]
+  /** 行情事实的回读信号：变了先核对是否有新的一根，确实更新才整段重读。 */
+  refreshToken?: number
 }
 
 interface ChartPalette {
@@ -126,7 +128,7 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
 }
 
 export function MarketChart({ securityId, name, code, onUpdated, configurable = false,
-  observationGroups = NO_GROUPS }: MarketChartProps): React.ReactElement {
+  observationGroups = NO_GROUPS, refreshToken = 0 }: MarketChartProps): React.ReactElement {
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -514,6 +516,30 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewKey, adjustment])
 
+  // 行情事实变了（Core 补齐了新的交易日、或别的会话更新过）：先只读最新一根，
+  // 确实比手里这根新才整段重读——否则最新几根要等用户手动切周期才会出现。
+  const marketSeen = React.useRef(refreshToken)
+  React.useEffect(() => {
+    if (refreshToken === marketSeen.current) return
+    marketSeen.current = refreshToken
+    const chart = chartRef.current
+    if (chart === null) return
+    void (async () => {
+      try {
+        const latest = await api.fetchMarketSeries(
+          securityId, stateRef.current.period, 1, undefined, display.current.adjustment,
+        )
+        const next = latest.bars.at(-1)?.date
+        const last = stateRef.current.bars.at(-1)?.date
+        if (!alive.current || next === undefined || last === undefined || next <= last) return
+        await load(stateRef.current.period)
+      } catch {
+        // 可选增强：读失败就等下一次事实信号，不打扰用户。
+      }
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshToken, securityId])
+
   const changePeriod = async (next: MarketPeriod): Promise<void> => {
     if (next === period) return
     setPeriod(next)
@@ -722,6 +748,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     </section>
   )
 }
+
 
 
 

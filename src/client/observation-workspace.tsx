@@ -921,6 +921,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
                 inFilter={observationPreviewInFilter(view?.state.groupId ?? null, preview.groupIds)}
                 preview
+                refreshToken={props.factsToken}
                 onExpand={expandDetail}
                 onCollapse={collapseDetail}
                 // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」，
@@ -963,6 +964,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 busy={busy}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
                 inFilter={view?.inFilter ?? true}
+                refreshToken={props.factsToken}
                 onBack={narrow ? () => backToList(detail.securityId) : undefined}
                 onExpand={expandDetail}
                 onCollapse={collapseDetail}
@@ -1012,4 +1014,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     </div>
   )
 }
+
+
 
