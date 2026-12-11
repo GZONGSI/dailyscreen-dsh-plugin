@@ -22,6 +22,7 @@ import { ChartJoinLane } from './chart-join-lane.tsx'
 import { MA_PERIODS, useChartSettings, type AveragePeriod } from './chart-settings.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
+import { resolveWindow } from './market-window.ts'
 import { movingAverage } from './moving-average.ts'
 import { badge, button, color, fontFamily, note, resolveThemeColor, row, stack } from './theme.ts'
 import { watchTheme } from './theme-watch.ts'
@@ -51,6 +52,8 @@ interface ViewState {
   period: MarketPeriod
   range: { from: string; to: string }
   firstLoaded: string
+  /** 保存时窗口右端是否就是当时最后一根：是的话数据变长后要跟到最新一根。 */
+  anchoredEnd: boolean
 }
 
 /** 同一证券的图表视口缓存：组件卸载后仍能回到原来的周期与区间。 */
@@ -179,7 +182,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     }
   }, [])
 
-  const applyRange = React.useCallback((range: ViewState['range'] | null, items: MarketBar[]) => {
+  const applyRange = React.useCallback((saved: ViewState | null, items: MarketBar[]) => {
     const chart = chartRef.current
     if (chart === null || items.length === 0) return
     // 详情卡首次排版前容器宽度是 0：图表已按 1px 创建，这时设区间会被库吞掉
@@ -189,8 +192,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       rangePending.current = true
       return
     }
-    if (range !== null && items[0]!.date <= range.from && range.to <= items[items.length - 1]!.date) {
-      chart.timeScale().setVisibleRange(range)
+    // 记下来的窗口可能比这批数据旧：贴着末端的那种要跟到最新一根，
+    // 否则最新几根落在窗口右边、看起来像「少了几根」。
+    const window = resolveWindow(saved === null ? null : { from: saved.range.from, to: saved.range.to, anchoredEnd: saved.anchoredEnd }, items)
+    if (window !== null) {
+      chart.timeScale().setVisibleRange(window)
       rangePending.current = false
       return
     }
@@ -370,9 +376,17 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
         const visible = chart?.timeScale().getVisibleRange()
         const firstLoaded = stateRef.current.bars[0]?.date
-        if (visible !== null && visible !== undefined && firstLoaded !== undefined && element.clientWidth > 0) {
+        const lastLoaded = stateRef.current.bars.at(-1)?.date
+        if (visible !== null && visible !== undefined && firstLoaded !== undefined && lastLoaded !== undefined &&
+            element.clientWidth > 0) {
           const range = { from: String(visible.from), to: String(visible.to) }
-          VIEWS.set(viewKey, { period: stateRef.current.period, range, firstLoaded })
+          VIEWS.set(viewKey, {
+            period: stateRef.current.period,
+            range,
+            firstLoaded,
+            // 窗口右端贴着当时最后一根：数据以后变长时要跟过去，否则最新几根看不见。
+            anchoredEnd: range.to >= lastLoaded,
+          })
           setLastVisible(`${range.from} — ${range.to}`)
         }
       })
@@ -386,7 +400,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         chart.applyOptions({ width: box, height })
         const cached = VIEWS.get(viewKey)
         if (cached?.period === stateRef.current.period && stateRef.current.bars.length > 0) {
-          applyRange(cached.range, stateRef.current.bars)
+          applyRange(cached, stateRef.current.bars)
         } else if (rangePending.current && stateRef.current.bars.length > 0) {
           // 创建时宽 0 吞掉的默认窗口：等这一帧的排版尘埃落定（详情卡可能从整宽
           // 收到 1:1 双栏）再按当时宽度设，首屏才是「最近 120 根」而不是更多根。
@@ -399,7 +413,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       observer.observe(element)
       const cached = VIEWS.get(viewKey)
       paint(stateRef.current.bars)
-      applyRange(cached?.period === stateRef.current.period ? cached.range : null, stateRef.current.bars)
+      applyRange(cached?.period === stateRef.current.period ? cached : null, stateRef.current.bars)
       setChartForJoins(chart)
 
       // 主题切换只重设颜色并重绘，不重建图表：周期、可见区间与缩放都保留。
@@ -473,7 +487,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         setSeries({ ...latest, bars: items, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable, previousBarDate: view.previousBarDate })
         setBars(items)
         paint(items)
-        applyRange(savedView?.range ?? null, items)
+        applyRange(savedView, items)
         return true
       } catch (cause) {
         if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
@@ -512,7 +526,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     const epoch = ++loadEpoch.current
     setLoadingEarlier(true)
     setError(null)
-    const range = VIEWS.get(viewKey)?.range ?? null
+    const savedView = VIEWS.get(viewKey) ?? null
     try {
       const before = series?.nextBefore ?? bars[0]?.date
       if (before === undefined) return
@@ -532,7 +546,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       setBars(merged)
       setSeries({ ...series, bars: merged, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable, previousBarDate: view.previousBarDate })
       paint(merged)
-      applyRange(range, merged)
+      applyRange(savedView, merged)
     } catch (cause) {
       if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
     } finally {
@@ -708,3 +722,6 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     </section>
   )
 }
+
+
+
