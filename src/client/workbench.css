@@ -405,9 +405,6 @@
 .dailyscreen-workbench .ds-page-content {
   box-sizing: border-box;
   width: 100%;
-  /* 超宽屏下正文不再无限拉长；左对齐保持候选页 sticky 工具条的负外边距贴边。
-     1280 而不是更窄：1920 全宽下观察页 1:1 双栏要容得下六列成员表（≥1272）。 */
-  max-width: 1280px;
   min-height: 100%;
   padding: 16px var(--ds-inset) 16px;
 }

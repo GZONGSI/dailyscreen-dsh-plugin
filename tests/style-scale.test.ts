@@ -170,18 +170,15 @@ test('间距只出现 2/4/8/12/16/24px', () => {
   assert.deepEqual(violations, [], '间距必须收成五档（发丝间距用 2px）')
 })
 
-test('工作台根字号是 14px，页面内容有最大宽度', () => {
+test('工作台根字号是 14px，页面内容不设宽度上限', () => {
   const css = read('workbench.css')
   const root = /\.dailyscreen-workbench\s*\{[^}]*?\bfont-size:\s*([\d.]+)px/.exec(css)
   assert.equal(root?.[1], '14', '根字号应为 14px，正文与控件统一')
 
   const content = /\.ds-page-content\s*\{([^}]*)\}/.exec(css)
   assert.ok(content !== null, '应当有 .ds-page-content 规则')
-  assert.match(
-    content[1] ?? '',
-    /max-width:\s*1280px/,
-    '页面内容要限宽，避免超宽屏行长失控；上限按观察页六列成员表定',
-  )
+  // 2026-12-11 实测：限宽会在真实窗口右侧留一条空带，用户要求页面占满。
+  assert.doesNotMatch(content[1] ?? '', /max-width/, '页面内容不再限宽，超宽屏也不留空带')
 })
 
 test('涨跌色只由 --ds-rise / --ds-fall 定义', () => {
