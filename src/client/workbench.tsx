@@ -48,10 +48,13 @@ import {
   TABS,
   pageTitle,
   topbarLabels,
+  topbarLayout,
   topbarOrder,
+  navIsTight,
   tabVisibleLabel,
   languageOf,
   type Tab,
+  type TopbarLayout,
   type WorkbenchLanguage,
 } from './workbench-chrome.ts'
 import css from './workbench.css'
@@ -89,11 +92,6 @@ export interface WorkbenchProps {
   /** 主区可用的宿主文件保存服务（问财 TXT 输出）。 */
   getFileActions?: () => FileActions | undefined
 }
-
-/** 右栏紧凑布局的容器宽度断点：更窄的右栏用更紧的间距。 */
-const COMPACT_WIDTH = 720
-/** 页签带断点：可用宽度不足以为六个完整名称留出至少两个中文字的间隔时，收成首字。 */
-const TIGHT_NAV_WIDTH = 560
 
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
@@ -247,7 +245,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [copyError, setCopyError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
-  /** 窄栏搜索浮层：宽屏没有浮层，输入框常驻工具行。 */
+  /** 窄栏搜索浮层：一行模式没有浮层，输入框常驻工具行。 */
   const [searchPaneOpen, setSearchPaneOpen] = React.useState(false)
   /** 顶栏「⚙」次级入口菜单（运行与诊断、宿主可用时的新建分析会话）。 */
   const [menuOpen, setMenuOpen] = React.useState(false)
@@ -255,7 +253,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
-  const [compact, setCompact] = React.useState(false)
   const [tight, setTight] = React.useState(false)
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisNotice, setAnalysisNotice] = React.useState<StartAnalysisOutcome | null>(null)
@@ -283,6 +280,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     groupId?: string
     nonce: number
   } | null>(null)
+  /** 顶栏形态：只在跨断点时换值，拖动宽度时不会逐像素重渲染整棵工作台。 */
+  const [topbar, setTopbar] = React.useState<TopbarLayout>(() => topbarLayout(0))
+  const compact = topbar.compact
+  const searchAsIcon = !topbar.inlineSearch
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
@@ -615,14 +616,21 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     void refreshContextIssues()
   }, [props.turnSignal, tab, refreshContextIssues])
 
-  // 右栏宽度由宿主决定：用容器宽度而不是视口宽度收紧间距。
-  React.useEffect(() => {
+  // 右栏宽度由宿主决定：用容器宽度而不是视口宽度决定顶栏形态。
+  // 只在跨断点时更新 state；首帧在 layout effect 里先量一次，窄栏不会先画一帧一行顶栏。
+  React.useLayoutEffect(() => {
     const element = workbench.current
-    if (element === null || typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0
-      if (width > 0) setCompact(width < COMPACT_WIDTH)
-    })
+    if (element === null) return undefined
+    const measure = (width: number): void => {
+      if (!(width > 0)) return
+      const next = topbarLayout(width)
+      setTopbar((current) => (current.compact === next.compact && current.inlineSearch === next.inlineSearch
+        ? current
+        : next))
+    }
+    measure(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver((entries) => measure(entries[0]?.contentRect.width ?? 0))
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
@@ -633,11 +641,23 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (strip === null || typeof ResizeObserver === 'undefined') return undefined
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0
-      if (width > 0) setTight(width < TIGHT_NAV_WIDTH)
+      if (width > 0) setTight(navIsTight(width))
     })
     observer.observe(strip)
     return () => observer.disconnect()
   }, [])
+
+  // 跨「内联输入框 / 图标浮层」两条分支时表单会被重建：变宽把焦点交回内联输入框，
+  // 变窄且已有查询或结果时直接展开浮层，避免输入与结果看起来消失了。
+  React.useEffect(() => {
+    if (searchAsIcon) {
+      if (query !== '' || search !== null) setSearchPaneOpen(true)
+      return
+    }
+    if (!searchPaneOpen) return
+    setSearchPaneOpen(false)
+    searchInput.current?.focus()
+  }, [searchAsIcon])
 
   // 窄栏搜索浮层展开后自动聚焦；`Esc` 关闭并交还触发按钮焦点。
   React.useEffect(() => {
@@ -1080,7 +1100,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     </form>
   )
 
-  // 查找结果：宽屏悬在顶栏下方，窄栏放进搜索浮层，宽度都不超过工作台。
+  // 查找结果：一行模式悬在顶栏下方，收成图标时放进搜索浮层卡片。
   const lookupPanel = search === null && searchError === null && pendingOpen === null ? null : (
     <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
       <div style={cardHeader}>
@@ -1130,7 +1150,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 不会像 `justify-content: center` 那样把溢出的一半藏到不可滚动的负方向。
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
-      style={{ justifyContent: 'flex-start', gap: tight ? 20 : 24 }}>
+      style={{ justifyContent: 'flex-start', gap: compact ? 12 : 24 }}>
       {TABS.map((view, index) => {
         const label = labels[view]
         return (
@@ -1138,7 +1158,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             aria-label={tight ? label : undefined}
             title={tight ? label : undefined}
             style={{
-              padding: compact ? '4px 10px' : '5px 12px',
+              padding: compact ? '4px 8px' : '5px 12px',
               fontSize: compact ? 13 : 14,
               marginInlineStart: index === 0 ? 'auto' : undefined,
               marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
@@ -1163,7 +1183,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           运行未就绪 · 查看
         </button>
       ) : null}
-      {compact ? (
+      {searchAsIcon ? (
         <>
           <button type="button" ref={searchTrigger} className="ds-search-trigger"
             aria-label="查找已导入股票" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
@@ -1276,7 +1296,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               </button>
             </div>
           )}
-          {compact ? null : lookupPanel}
+          {searchAsIcon ? null : lookupPanel}
         </header>
 
         <PendingOperationsBanner />

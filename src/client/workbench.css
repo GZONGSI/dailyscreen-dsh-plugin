@@ -209,32 +209,57 @@
   background: color-mix(in srgb, var(--ds-warn) 12%, transparent);
 }
 
-/* 窄栏搜索：图标触发、浮层输入，不占常驻行。 */
+/* 窄栏搜索：图标触发，浮层是贴住工具行的紧凑卡片，不是整行的大输入框。 */
 .dailyscreen-workbench .ds-search-trigger { display: grid; place-items: center; }
 
 .dailyscreen-workbench .ds-search-pane {
   position: absolute;
   inset-block-start: calc(100% + 6px);
-  inset-inline: var(--ds-inset);
+  inset-inline-end: var(--ds-inset);
+  inset-inline-start: auto;
   z-index: 6;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  width: min(420px, calc(100% - 2 * var(--ds-inset)));
+  padding: 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  background: var(--ds-surface);
+  box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
 }
 
+.dailyscreen-workbench .ds-search-pane:focus-within {
+  border-color: var(--ds-accent);
+}
+
+/* 卡片本身已经是输入框的边界，里面的表单不再画第二层框。 */
 .dailyscreen-workbench .ds-search-pane .ds-search {
+  box-sizing: border-box;
   flex: 0 0 auto;
+  width: 100%;
   min-width: 0;
   max-width: none;
-  background: var(--ds-surface);
+  padding-inline: 2px;
+  border: 0;
+  background: transparent;
+}
+
+.dailyscreen-workbench .ds-search-pane .ds-search input {
+  min-height: 28px;
 }
 
 .dailyscreen-workbench .ds-search-pane .ds-lookup {
   position: static;
   inset: auto;
+  box-sizing: border-box;
   width: 100%;
-  max-height: min(420px, 52vh);
+  max-height: min(320px, 44vh);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* 「⚙」次级入口：运行与诊断、新建分析会话（原「⋯」）。 */
@@ -343,11 +368,7 @@
   padding-block: 2px;
 }
 
-/* 页签带不足 560px 时只显示首字：居中成一排，不再从左侧挤出去。 */
-.dailyscreen-workbench[data-dailyscreen-tight='true'] .ds-nav {
-  justify-content: flex-start;
-  gap: 16px;
-}
+/* 页签带的间距与字号由 JSX 内联（旧样式表兜底），断点见 TOPBAR_BREAKPOINTS。 */
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools {
   justify-content: flex-start;
