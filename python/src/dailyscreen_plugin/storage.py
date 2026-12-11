@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 30
 
 _SCHEMA_V1 = (
     """
@@ -1163,6 +1163,26 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
+def _migrate_v29(conn: sqlite3.Connection, _fresh: bool) -> None:
+    """清理旧草稿数据并建立待提交的问财来源表。"""
+    conn.execute("DROP TABLE IF EXISTS import_drafts")
+    conn.execute("DROP TABLE IF EXISTS import_handoffs")
+    if _table_exists(conn, "receipts"):
+        conn.execute(
+            "DELETE FROM receipts WHERE command_name IN "
+            "('import.draft.write', 'import.draft.handoff', 'import.draft.apply')"
+        )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS import_pending_handoffs (
+          staging_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          body TEXT NOT NULL,
+          code_count INTEGER NOT NULL,
+          received_at TEXT NOT NULL
+        )"""
+    )
+
+
 #: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
 #:
 #: `observation_memberships` 只保留当前关系，移出即删除；业务统计要按周期回放
@@ -1327,6 +1347,18 @@ _MIGRATIONS: dict[int, Migration] = {
     26: _SCHEMA_V26,
     27: _migrate_v27,
     28: _migrate_v28,
+    29: _migrate_v29,
+    30: (
+        """CREATE TABLE IF NOT EXISTS security_lists (
+          exchange    TEXT PRIMARY KEY,
+          securities  TEXT NOT NULL DEFAULT '[]',
+          checked_for TEXT,
+          loaded_at   TEXT,
+          attempted_at TEXT NOT NULL,
+          source      TEXT NOT NULL,
+          error       TEXT
+        )""",
+    ),
 }
 
 

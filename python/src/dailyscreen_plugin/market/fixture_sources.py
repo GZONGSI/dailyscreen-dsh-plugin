@@ -26,7 +26,11 @@
                    "start": "2026-11-16", "end": "2026-11-20", "reason": "重大事项"}],
   "statusError": "状态失败原因",
   "turnoverError": "换手率来源失败",
-  "packageError": "日包准备失败"
+  "packageError": "日包准备失败",
+  "securityLists": {
+    "SZ": [{"code": "000001", "name": "平安银行", "board": "main"}],
+    "BJ": "北交所名单获取失败"
+  }
 }
 ```
 """
@@ -34,9 +38,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
+from ..securities import Security
 from .models import (
     Bar,
     CalendarMonth,
@@ -55,9 +61,10 @@ def _date(text: object) -> date:
 
 
 class FixtureSources:
-    """一份夹具同时提供四类来源；哪项缺失就按「来源不支持」失败。"""
+    """一份夹具可提供行情及证券名单来源。"""
 
     source_id = "fixture.market"
+    source_ids = {"SH": "fixture.SH", "SZ": "fixture.SZ", "BJ": "fixture.BJ"}
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -69,6 +76,22 @@ class FixtureSources:
             raise MarketSourceError(f"行情夹具不存在：{self.path}") from exc
         except ValueError as exc:
             raise MarketSourceError(f"行情夹具无法解析：{exc}") from exc
+
+    def has_security_lists(self) -> bool:
+        try:
+            return "securityLists" in self._data()
+        except MarketSourceError:
+            return False
+
+    def security_list(self, exchange: str, *, check_cancelled: Callable[[], None]) -> list[Security]:
+        check_cancelled()
+        rows = self._data().get("securityLists", {}).get(exchange)
+        if not isinstance(rows, list):
+            raise MarketSourceError(str(rows or "夹具未提供该市场名单"))
+        return [
+            Security(f"{row['code']}.{exchange}", row["code"], exchange, row["board"], row["name"])
+            for row in rows
+        ]
 
     # --- 日线 ---
 

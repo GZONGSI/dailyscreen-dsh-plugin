@@ -115,7 +115,6 @@ class ProtocolParityTest(unittest.TestCase):
         source = read(API_TS)
         self.assertEqual(ts_number_const(source, "MAX_SOURCE_BYTES"), import_models.MAX_SOURCE_BYTES)
         self.assertEqual(ts_number_const(source, "MAX_SOURCES"), import_models.MAX_SOURCES)
-        self.assertEqual(ts_number_const(source, "MAX_DRAFT_CHARS"), import_models.MAX_DRAFT_CHARS)
         self.assertEqual(ts_number_const(source, "MAX_CODE_LINES"), import_models.MAX_CODE_LINES)
 
     def test_source_kinds_match_between_host_and_core(self) -> None:

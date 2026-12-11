@@ -210,10 +210,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 页签与页面内视图偏好都按挂载面显式读写；不再依赖焦点或渲染先后推断。
   const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined
   const inputActions = surface === 'session' ? props.inputActions ?? null : null
-  const prefillBlocked = React.useRef(false)
-  const onPrefillBlocked = React.useCallback((blocked: boolean) => {
-    prefillBlocked.current = blocked
-  }, [])
   const [status, setStatus] = React.useState<StatusPayload | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   /** 运行状态回读在途：诊断「结论」先显示正在检查，不拿旧结论冒充当前状态。 */
@@ -1292,7 +1288,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             refreshSignal={refreshSignal}
             onReloadStatus={refreshStatus}
             onStartClassification={() => setTab('queue')}
-            onPrefillBlocked={onPrefillBlocked}
           />
         </WorkspacePage>
         <WorkspacePage name="wencai" active={tab === 'wencai'}>
@@ -1300,7 +1295,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             active={tab === 'wencai'}
             refreshSignal={refreshSignal}
             getFileActions={props.getFileActions}
-            canPrefillDraft={() => !prefillBlocked.current}
             onGoImport={() => setTab('import')}
           />
         </WorkspacePage>

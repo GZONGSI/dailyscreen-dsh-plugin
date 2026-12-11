@@ -1,8 +1,5 @@
 /**
- * 问财交接的两个去向：登记到导入草稿（沿用 02_2 的交接命令），或保存为 TXT。
- *
- * 这里不重新实现识别/去重/发布：草稿只接收代码，只有用户明确提交草稿时才走导入；
- * TXT 只输出同一份代码集合，使用宿主公开的文件保存能力（Web 下载 / Desktop 保存对话框）。
+ * 将问财代码加入导入页的待提交列表，或通过宿主保存同一份代码为 TXT。
  * @module client/wencai-transfer
  */
 
@@ -16,15 +13,14 @@ export interface HandoffOperation {
   requestId: string
   codes: string[]
   source: string
-  prefillIfEmpty: boolean
 }
 
-/** 草稿交接命令的回执；结构不完整时明确报错，不把半份数据当成功。 */
+/** 问财交接命令的回执；结构不完整时明确报错，不把半份数据当成功。 */
 export function readHandoffResult(result: Awaited<ReturnType<typeof api.execute>>['result']): HandoffResult {
   const candidate = result as unknown as HandoffResult
   if (
     typeof candidate?.requestId !== 'string' ||
-    typeof candidate?.handoff?.handoffId !== 'string' ||
+    typeof candidate?.handoff?.stagingId !== 'string' ||
     typeof candidate?.handoff?.codeCount !== 'number'
   ) {
     throw new api.ApiFailure(0, 'invalid-result', '交接回执的结构不完整，请用原 requestId 重试核对')
@@ -38,8 +34,8 @@ export async function registerHandoff(
   retry: boolean,
 ): Promise<HandoffResult> {
   const result = await recoverCommand(
-    'import.draft.handoff',
-    { codes: operation.codes, source: operation.source, prefillIfEmpty: operation.prefillIfEmpty },
+    'import.handoff.receive',
+    { codes: operation.codes, source: operation.source },
     operation.requestId,
     retry,
   )

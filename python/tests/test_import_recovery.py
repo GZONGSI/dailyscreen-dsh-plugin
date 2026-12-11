@@ -626,60 +626,35 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.read(worker, "import.batches")["total"], 2)
         self.assertEqual(self.read(worker, "candidate.queue")["total"], 2)
 
-    def test_draft_and_handoff_survive_a_restart_and_only_submit_publishes(self) -> None:
+    def test_accepted_handoff_survives_worker_exit_without_returning_to_pending(self) -> None:
         worker = self.worker()
-        written = worker.request(
-            command_frame(
-                "rec-draft-1",
-                "import.draft.write",
-                {"body": "000001\n600000", "expectedRevision": 0},
-            )
-        )
-        self.assertTrue(written["ok"], written)
-        handed = worker.request(
-            command_frame(
-                "rec-handoff-1",
-                "import.draft.handoff",
-                {"codes": ["600519", "000001"], "source": "问财结果"},
-            )
-        )
+        handed = worker.request(command_frame(
+            "rec-handoff", "import.handoff.receive",
+            {"codes": ["600519", "000001"], "source": "问财结果"},
+        ))
         self.assertTrue(handed["ok"], handed)
+        handoff = handed["result"]["result"]["handoff"]
+        self.assertEqual(handoff["codeCount"], 2)
+        self.assertEqual(self.read(worker, "candidate.queue")["total"], 0)
         worker.close()
 
+        sources = [
+            {"kind": "text", "name": handoff["name"], "stagingId": handoff["stagingId"]},
+            {"kind": "text", "name": "粘贴文本", "stagingId": self.stage("600000")},
+        ]
+        self.crash("before-first-batch", "rec-handoff-submit", sources)
         reopened = self.worker(now="2026-11-17T09:00:00+08:00")
-        view = self.read(reopened, "import.draft")
-        self.assertEqual(view["draft"]["body"], "000001\n600000")
-        self.assertEqual(view["draft"]["revision"], 1)
-        self.assertEqual(view["handoff"]["source"], "问财结果")
-        self.assertEqual(view["handoff"]["codeCount"], 2)
-        self.assertEqual(view["handoff"]["codePreview"], ["600519", "000001"])
+        self.assertEqual(self.read(reopened, "import.handoffs")["sources"], [])
+        self.assertEqual(self.read(reopened, "import.requests")["total"], 1)
         self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
 
-        applied = reopened.request(
-            command_frame(
-                "rec-handoff-apply",
-                "import.draft.apply",
-                {"handoffId": view["handoff"]["handoffId"], "mode": "append", "expectedRevision": 1},
-            )
-        )
-        self.assertTrue(applied["ok"], applied)
-        self.assertEqual(applied["result"]["result"]["draft"]["revision"], 2)
-        body = self.read(reopened, "import.draft")["draft"]["body"]
-        self.assertEqual(body, "000001\n600000\n600519")
-        self.assertEqual(self.read(reopened, "candidate.queue")["total"], 0)
-
-        submitted = reopened.request(
-            execute_frame("rec-draft-submit", [{"kind": "text", "name": "粘贴文本", "stagingId": self.stage(body)}])
-        )
+        submitted = reopened.request(execute_frame("rec-handoff-submit", sources))
         self.assertTrue(submitted["ok"], submitted)
-        source = submitted["result"]["result"]["sources"][0]
-        self.assertEqual(source["status"], "published")
-        self.assertEqual(source["counts"]["recognized"], 3)
-        self.assertEqual(sorted(item["code"] for item in self.read(reopened, "candidate.queue")["items"]), [
-            "000001",
-            "600000",
-            "600519",
-        ])
+        result = submitted["result"]["result"]
+        self.assertEqual(result["importDate"], DAY_ONE)
+        self.assertEqual([row["counts"]["recognized"] for row in result["sources"]], [2, 1])
+        self.assertEqual(self.read(reopened, "import.handoffs")["sources"], [])
+        self.assertEqual(self.read(reopened, "candidate.queue")["total"], 3)
 
 
 if __name__ == "__main__":

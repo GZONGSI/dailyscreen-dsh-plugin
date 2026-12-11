@@ -245,8 +245,6 @@ export const MAX_SOURCES = 30
 export const SOURCE_KINDS = ['csv', 'text', 'xlsx', 'link'] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
 
-/** 草稿正文字符上限；与 Python 侧 `imports.models.MAX_DRAFT_CHARS` 一致。 */
-export const MAX_DRAFT_CHARS = 50_000
 
 /** 一次交接/补录的代码行数上限；与 Python 侧 `imports.models.MAX_CODE_LINES` 一致。 */
 export const MAX_CODE_LINES = 5_000
@@ -850,64 +848,19 @@ export const MAX_CANDIDATE_ACTION_ITEMS = 500
 /** 搜索词上限；与 Python 侧 `MAX_CANDIDATE_SEARCH_CHARS` 一致。 */
 export const MAX_CANDIDATE_SEARCH_CHARS = 100
 
-/** 导入草稿（用户正在编辑的代码清单）。 */
-export interface DraftView {
-  body: string
-  revision: number
-  updatedAt: string
-  lineCount: number
-}
-
-/** 一次选股结果交接；`appliedAt` 为空表示还没处理。 */
-export interface HandoffView {
-  handoffId: string
-  source: string
+/** 一条待提交的问财结果，正文在正式提交时由 Core 读取。 */
+export interface PendingHandoff {
+  stagingId: string
+  name: string
   codeCount: number
-  /** 前几个代码，供草稿卡显示“预填了什么”，不是完整正文。 */
-  codePreview: string[]
-  createdAt: string
-  appliedAt: string | null
-  appliedMode: string | null
+  receivedAt: string
 }
 
-/** `GET /dailyscreen/api/import/draft` 响应。 */
-export interface DraftResponse {
-  draft: DraftView | null
-  handoff: HandoffView | null
-  nextStep: string
-}
-
-/** 草稿写入的回执摘要（正文按修订从 `import/draft` 读）。 */
-export interface DraftSummary {
-  revision: number
-  updatedAt: string
-  lineCount: number
-}
-
-/** `import.draft.write` 的回执结果。 */
-export interface DraftWriteResult {
-  requestId: string
-  draft: DraftSummary
-  nextStep: string
-}
-
-/** `import.draft.handoff` 的回执结果。 */
 export interface HandoffResult {
   requestId: string
-  handoff: HandoffView
+  handoff: PendingHandoff
   nextStep: string
 }
-
-/** `import.draft.apply` 的回执结果；`appliedMode` 是用户实际选的处理方式。 */
-export interface DraftApplyResult {
-  requestId: string
-  handoff: HandoffView
-  draft: DraftSummary
-  nextStep: string
-}
-
-/** 用户对一次交接的处理方式：替换草稿、追加到草稿、保留当前编辑。 */
-export type HandoffMode = 'replace' | 'append' | 'keep'
 
 /** 行情周期；与 Python 侧 `market.models.PERIODS` 一致。 */
 export const MARKET_PERIODS = ['day', 'week', 'month'] as const
@@ -1011,6 +964,8 @@ export interface MarketTurnoverCoverage {
   source: string | null
 }
 
+export type MarketExceptionGroup = 'pending' | 'unconfirmed'
+
 /** `GET /dailyscreen/api/market/status` 的响应。 */
 export interface MarketStatusView {
   targetTradeDate: string
@@ -1024,14 +979,16 @@ export interface MarketStatusView {
   stockTotal: number
   stockOffset: number
   stockLimit: number
+  /** 有值时只在该异常组内分页，覆盖汇总仍基于全部证券。 */
+  stockGroup?: MarketExceptionGroup
   stocksHasMore: boolean
   pendingCount: number
   items: MarketStatusItem[]
   /** 整个更新范围的覆盖结论，不受逐股分页影响。 */
   coverageCounts?: { covered: number; pending: number; unconfirmed: number }
-  exceptions?: { pending: MarketStockStatus[]; unconfirmed: MarketStockStatus[] }
+  exceptions?: Record<MarketExceptionGroup, MarketStockStatus[]>
   retryCount: number
-  retrySources: Array<'calendar' | 'marketStatus'>
+  retrySources: Array<'calendar' | 'marketStatus' | 'securities'>
   lastRun: MarketRun | null
   history: MarketRun[]
   auto: MarketAutoInfo

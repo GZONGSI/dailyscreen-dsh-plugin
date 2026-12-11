@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url'
 
 import { asarHas, readAsarText } from './asar-index.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
+import { verifyWencaiWeb } from './lib/wencai-check.mjs'
+import { verifyImportFlow, verifyFormatsAndHandoffs, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { verifyOutcome } from './lib/outcome-check.mjs'
 import { verifyResearch } from './lib/research-check.mjs'
@@ -322,6 +323,11 @@ async function exercise(label) {
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
     if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
       await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
+      await verifyWencaiWeb({
+        origin, token, cookie, devRoot, reporter, handoffOnly: true,
+        label: `${label}问财夹具`,
+        evidenceDir: path.join(process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE || dataDir, 'wencai'),
+      })
       return
     }
     if (process.platform === 'win32') {
@@ -339,7 +345,7 @@ async function exercise(label) {
     await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
 
     step(`${label}：在桌面宿主里核对文本、XLSX、链接来源与批次内确认`)
-    await verifyFormatsAndDrafts({ origin, cookie, label, reporter: { assert } })
+    await verifyFormatsAndHandoffs({ origin, cookie, label, reporter: { assert } })
     const afterImport = await requestJson(origin, STATUS, undefined, cookie)
     facts.workerPid = afterImport.body?.worker?.pid ?? facts.workerPid
 

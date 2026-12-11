@@ -50,15 +50,15 @@ pnpm run pack:plugin         # build + 核对包内容 + npm pack 到 .local/pkg
 pnpm run host:profile        # 在 .local/dev-rework/.dsh 建隔离 Profile（web 模板）
 pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
-pnpm run host:verify         # 隔离 Web 宿主：工作台、导入/确认/草稿、归类、观察与生命周期
+pnpm run host:verify         # 隔离 Web 宿主：工作台、导入/确认/交接、归类、观察与生命周期
 pnpm run core:verify         # 两个隔离 Web 宿主共用同一数据目录：唯一 Core、跨端写入、退出/强杀/重启/崩溃恢复与空闲收尾
-pnpm run wencai:verify       # 本地夹具，验证助手连接、分页、草稿与 TXT
+pnpm run wencai:verify       # 本地夹具，验证助手连接、分页、交接与 TXT
 pnpm run desktop:verify      # 官方桌面宿主与页面：加载 → 浏览器点击 → 调用与收尾
 ```
 
-- `host:verify` 默认使用 `.local/dev-rework/data`。需要干净数据时设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>`（相对 `dev-rework`），避免上轮留下的候选、处理记录和草稿干扰断言。
-- `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、草稿和 TXT。常规回归消耗 0 次选股额度。
-- 问财免费选股每日 50 次，以页面显示为准。确需核对真实页面变化时，每轮只发起一个代表性问句，把分页、草稿和 TXT 核对串在同一结果上。遇到额度提示后停止本轮真实查询。
+- `host:verify` 默认使用 `.local/dev-rework/data`。需要干净数据时设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>`（相对 `dev-rework`），避免上轮留下的候选、处理记录和待提交来源干扰断言。
+- `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、交接和 TXT。常规回归消耗 0 次选股额度。
+- 问财免费选股每日 50 次，以页面显示为准。确需核对真实页面变化时，每轮只发起一个代表性问句，把分页、交接和 TXT 核对串在同一结果上。遇到额度提示后停止本轮真实查询。
 - `desktop:verify` 默认用 `.local/dev-desktop-rework/data`；需要干净数据时设置 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR=<子目录>`（相对 `dev-desktop-rework`）。Profile 名可用 `DAILYSCREEN_DESKTOP_PROFILE` 覆盖。
 - 工单 02 的普通成果核对用 `node scripts/isolated-host.mjs outcome`（Web CLI）与 `node scripts/isolated-desktop.mjs outcome`（官方 Electron 内置宿主）。两条命令都会临时复制当前桌面模型配置与凭据，并用真实模型按两个页面对象引用读取固定行情、保存四种格式、打开文件并跨会话续谈；收尾恢复模型配置、删除本轮写出的成果文件（只删实际返回的路径，目录仅在为空时移除）。
 
@@ -86,6 +86,14 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 核对脚本只装 `pnpm run pack:plugin` 产出的 tarball，缺包直接失败，核对的是真正会被装进用户 Profile 的产物。
 - 装包细节：先把 tarball 复制为带内容摘要的文件名，再通过官方 CLI 安装。脚本优先使用匹配锁定版本的 Desktop 随附插件管理器和 pnpm。安装后核对 Profile 的依赖登记及候选包的逐文件内容。Windows 上的安装失败见[已记录的 pnpm 问题](testing-and-recovery.md#windows-下-pnpm-1234-安装崩溃2026-11-17)。
 - 客户端半体只依赖宿主模块表里的 `react`：`scripts/build.mjs` 用 `createElement` 且以空 `tsconfigRaw` 压住 tsconfig 的 `react-jsx`，产物不得出现 `react/jsx-runtime`（`tests/client-bundle.test.ts` 会盯着这条）。
+
+## 发布打包
+
+在仓库根目录运行 `pnpm run pack:plugin`。脚本构建 Host 和 Client，核对包内容，再按 `package.json` 中的版本生成 `.local/pkgs/dailyscreen-plugin-<版本>.tgz`。
+
+安装包按 [package.json 的 `files` 清单](../package.json) 收录运行所需的代码和资源，包括 Python Core、证券名单、问财页面助手和随插件注册的 Skills。打包脚本检查运行文件是否齐全，并在发现 `resources/samples/` 下的文件时终止打包。
+
+导入验收样本保存在仓库的 `resources/samples/`。验收脚本从仓库读取样本，再通过安装好的插件提交导入。 [样本与预期结果](../resources/samples/README.md)
 
 ## 插件装载与更新
 
@@ -164,7 +172,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **输出上限**：一帧 ≤1 MiB。批次明细的来源文本按 40 字符回显，错误文本按 200 字符回显。歧义提示最多列举 5 列并给出总列数。读历史批次、查旧回执和重放也应用这些显示上限。worker 写帧前再核一次大小，超限时回 `response-too-large` 错误帧并继续服务。
 - **读取**：`GET /import/batches`、`GET /import/batch`、`GET /import/requests`、`GET /candidates`。分页参数只收十进制整数；逐股明细默认 100 行、上限 500，结果摘要不带逐股明细。明细里来自来源的文本超过 40 字符会截断并加 `…`；逐股身份仍按全文判定，完整内容以 `<数据目录>/imports/` 里的原件为准。批次摘要带原件内容摘要（sha256）与实际读法。
 - **固定时钟**：设置带时区的 `DAILYSCREEN_NOW`（例如 `2026-11-16T23:50:00+08:00`）让 worker 用固定时钟，跨日导入日与恢复用例因此可复现；生产不设这个变量。导入日只在首次受理时取一次北京时间日期。
-- **证券名单与样本**：`resources/securities.json` 由 Lite `data/securities/initial_snapshot.json` 抽取（有效交易日 2026-08-28、5551 条），`--check` 会核对它可读；两份固定 CSV 样本在 `resources/samples/csv/`。
+- **证券名单**来自随包快照和插件数据目录里的最近一次有效同步。随包文件 `resources/securities.json` 由 Lite 的 `data/securities/initial_snapshot.json` 抽取，作为首次启动的基线。运行中点「更新数据」、重试共享数据或自动补取时，Core 按目标交易日分别检查沪、深、北三市名单。成功结果写入 `security_lists`，随即用于导入和名称查询。单个市场失败时沿用该市场已有名单。缺少退市证据的历史代码继续保留。两份固定 CSV 样本在 `resources/samples/csv/`。
 
 ## 文本、XLSX、链接与批次内确认（工单 02_2）
 
@@ -175,12 +183,12 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **链接**：只保留链接本身（原件就是那一行 URL）。整页读取走「问财」页签（工单 04）；链接批次本身仍停在待确认，下一步是把这次查询结果里的代码补录进来。
 - **批次内确认** `import.resolve` `{batchId, sheet?, columnIndex?, codes?}`：确认沿用原批次身份、原来源与**原导入日**，把这次真的读出来的结果写回同一个批次；已确认的选项累积在 `resolved.options`，每次动作记在 `resolved.steps`（只保留最近 5 次）。仍然歧义时批次继续停在待选择；不属于待选择/待确认的批次返回 409 `state-conflict`。补录代码只用于链接来源，表格来源给 `codes` 会被拒绝。「稍后处理」只收起界面上的选项，不改业务事实。
 - **从原件重试** `import.retry` `{batchId}`：只有被拒绝的批次可以重试。确认和重试都先核对原归档的摘要，原件丢失或被改写时提示用新请求重新提交。界面只在原件暂时读不出来时显示重试入口。链接原件恢复可读后，原批次回到待补录，导入日保持首次受理日期。
-- **选股结果交接与代码草稿**：数据目录里一份草稿（`import_drafts`）与待处理的交接（`import_handoffs`）。`GET /import/draft` 读草稿与最近一次待处理交接；`import.draft.write` 保存（带 `expectedRevision`，别处改过返回 409 `state-conflict`）；`import.draft.handoff` `{codes, source}` 只登记交接（去空白、按首次出现去重），**不改草稿、不发布候选**，新的交接会把还没处理的那次记为 `superseded`；`import.draft.apply` `{handoffId, mode, expectedRevision}` 由用户选择 `replace`/`append`/`keep`，追加只补草稿里还没有的代码。只有把草稿作为文本来源明确提交（`import.submit`）才会识别并发布候选。
-- **上限**：选中的 XLSX 工作表超过 20 000 行时拒绝该来源并提示拆分。待选择选项最多 20 个，预览最多 5 行 12 列，每格 40 字符。草稿正文最多 50 000 字符，一次交接或补录最多 5 000 行。草稿回执保留修订号、行数与时间，正文由 `GET /import/draft` 读取。
+- **选股结果交接**通过 `import.handoff.receive` 登记 `{codes, source}`，同一请求只生成一条待提交记录。`GET /import/handoffs` 读取名称、代码数和接收时间。`import.handoff.remove` 传入 `{stagingIds}` 批量移除。正式提交时将选中的交接声明为文本来源，受理归档后在同一事务内移出它们。Schema 29 删除旧草稿、旧交接和相关回执，宿主清理相关待核对文件。
+- **上限**：选中的 XLSX 工作表超过 20 000 行时拒绝该来源并提示拆分。待选择选项最多 20 个，预览最多 5 行 12 列，每格 40 字符。一次交接或补录最多 5 000 行，补录最多 50 000 字符，单次提交最多 30 个来源。
 - **样本**：`resources/samples/text/`（纯代码、粘贴表格）、`resources/samples/xlsx/`（真实问财工作簿 100 行、多工作表、多代码列与前导零、公式无缓存）。真实工作簿是 Lite 留存原件的原字节副本；边界样本由 `scripts/samples/make-xlsx-samples.py` 生成。预期结果见 `resources/samples/README.md`。
 - **与 Lite 的有意差异**：XLSX 读取只用标准库；粘贴文本先删「数据来源：…」尾行再判断模式；链接批次本身只补录，整页读取走问财页签；不保存来源附带的额外列。
 
-切回导入或刷新草稿时，保留未保存的正文和编辑所基于的修订号；放弃修改才用服务端正文替换本地编辑。保存或处理交接的响应丢失时，可用「核对回执并重试」按原身份恢复。
+切到导入页或刷新会回读待提交的问财结果，同时保留本地已添加的来源和输入框内容。交接响应丢失时，可按原请求身份核对回执。
 
 ## 问财代码交接（工单 04 / 工作台体验工单 01）
 
@@ -189,7 +197,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - **Web（问财原网页 + 页面助手）**：安装通用 ZIP 一次，回工作台点「连接」。首次连接或地址变化时，在打开的问财标签页从浏览器扩展菜单确认工作台来源。扩展在当前浏览器配置中记住确认结果。双方校验窗口和来源，切走时取消本次读取，保留问财标签页。问句输入支持 Enter 提交；首次成功连接后收起安装入口，检测到助手缺失时重新显示并展开。
 - **Desktop（自有租约 guest）**：嵌入页直接用于查询和登录，面板不重复问句输入；只保留读取和必要时的重新检查/重开。`acquire('dailyscreen-wencai')` → `name=lease`、`partition=partition`、`src=about:blank#lease` → `dom-ready` 后导航；通过 `webview.executeJavaScript` 注入同一份提取器并轮询读取 job。首次打开后 guest 默认在本次工作台存活期间保留，切走页签不释放、不重载；关闭插件或应用时释放租约、webview、轮询和消息监听。故障重开时按最后一个有效问财地址恢复，旧 guest 的迟到回调被忽略；切回页签后重新确认当前页面可读，未确认前不启用「读取结果」。创建次数只作为 `data-wencai-guest-generation` 验收属性，不再显示在界面。分区登录态在应用进程存活期间复用，宿主重启后丢失，需要重新登录。
 - **读取完整性**：读取从第 1 页开始翻完当前结果的所有分页，结果必须满足「页面声明总数 == 去重代码数 == 实际读取页数覆盖」。不完整（总数缺失、页数不够、重复页、空页、跳登录、超时）时结果区只说明一次原因和重读下一步，隐藏交接、下载和代码预览；不把当前可见行或重新查询冒充完整结果。页面已显示零条时提示换问句并禁用读取；总数未知时仍尝试现有读取流程。
-- **两个去向**：`传入导入页` 调用 `import.draft.handoff`。空草稿在交接事务内直接预填，已有内容或本地编辑时由用户选择追加、替换或保留。只有明确提交草稿才发布候选。`下载 TXT` 使用公共 `fileActions.save` 输出同一集合，保留前导零。Web 发起浏览器下载，Desktop 使用原生保存对话框并显示实际路径或取消结果。交接结果未知时保留原 `requestId` 和代码集合；后续查询或切换页签不影响待核对请求。
+- **两个去向**：`传入导入页` 调用 `import.handoff.receive`。每次结果各占待提交列表一行，和其他来源一起提交后进入正式导入。`下载 TXT` 使用公共 `fileActions.save` 输出同一集合，保留前导零。Web 发起浏览器下载，Desktop 使用原生保存对话框并显示实际路径或取消结果。交接结果未知时保留原 `requestId` 和代码集合；后续查询或切换页签不影响待核对请求。
 - **快照有效期**：切换页签后仍可使用上次读取结果；明确发起新查询、外部问句经重新检查确认变化、或 Desktop 嵌入页导航到另一个结果页时清除旧快照，避免把旧结果当成新查询的结果。连接等待、登录和失败提示不受旧快照影响。
 - **Desktop 紧凑全高面板**：连接成功后收起首屏用途说明，把状态和读取/重新检查收进同一行工具栏；状态/按钮字号 14px、结果摘要 15px，面板内边距 8/10px、间距 6px，状态行固定带「50次免费选股」提示。结果仍按工单留在 guest 上方，代码预览默认折叠。问财页容器改为占满页面剩余高度，`webview` 不再固定 620px，全屏或高窗口时嵌入页填到底部；Web 面板保留原有问句、安装说明和分行状态。
 - **Desktop 页签保活（默认）**：首次打开问财页后，guest 在本次工作台存活期间默认保留；切到导入/其他页签再回来不释放、不重新加载，也不增加固定按钮。切回后先按旧页面状态禁用读取，重新探测当前页通过后才重新启用；关闭插件或应用时仍释放，符合租约随组件卸载的边界。
@@ -336,14 +344,14 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 - `pnpm run core:verify`：两个隔离 Web 宿主（不同 DSH Home/Profile）指向同一数据目录，80 项断言通过。核对并发首启唯一 Core、跨端写入与回执、首端正常退出/强杀/重启与停用插件后接回原实例、陈旧连接记录替换、Core 崩溃后的双端有界恢复（约 0.5s）、独立数据目录隔离，以及最后一端离开后的空闲收尾（连接记录、锁与进程都释放）。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/<run-stamp>/`。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
 - `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
-- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/草稿、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。干净数据目录本轮 1544 项通过；共享 Core 下 `/retry` 对健康实例保持原 PID/实例。
+- `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/交接、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。干净数据目录本轮 1544 项通过；共享 Core 下 `/retry` 对健康实例保持原 PID/实例。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾（干净数据目录本轮 636 项通过），并核对 Core 进程映像是 `pythonw.exe`；复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
 - **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-range-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
 - `node scripts/isolated-host.mjs release` / `node scripts/isolated-desktop.mjs release`：工单 05 的候选包两端组合验收。每端先从首轮基线包独立数据升级，再导入真实样本、R1 提示与依据、原生引用与真实模型成果、星标、留存复盘、同期统计、另一会话文件引用，最后冷启动读回并核对停用/启用与 worker 收尾。使用隔离 Profile 与独立数据，临时启用当前模型配置并在结束后恢复；证据写入 `.local/acceptance/05/{web,desktop}/`。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
-`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/草稿、归类、观察和空行情占位的详情模块（候选、观察、监控各自取数，共用行情图与业务区块）。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
+`host:verify` 与 `desktop:verify` 覆盖工作台、导入/确认/交接、归类、观察和空行情占位的详情模块（候选、观察、监控各自取数，共用行情图与业务区块）。行情更新与统计的证据见工单 03，真实问财读取的验收记录见工单 04，协作接线的证据与未覆盖项见工单 05；Research 退役与候选包两端验收见工单 05（后续）。
 
 回归脚本中依赖空库的断言使用干净测试目录。Web 和桌面可分别用 `DAILYSCREEN_WEB_VERIFY_DATA_DIR` 与 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR` 选择。脚本安装 `pack:plugin` 的 tarball。失败时从日志里的第一处断言、当前包和实际数据目录着手。
 

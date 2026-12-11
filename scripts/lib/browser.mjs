@@ -34,7 +34,7 @@ const PANEL_LABEL = 'DailyScreen'
 /** 面板上的调用按钮文案（与 src/client/index.tsx 一致）。 */
 const CALL_BUTTON = '执行一次测试调用'
 
-async function verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, session, sessionId }) {
+async function verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, setViewport, session, sessionId }) {
   const output = process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE
   const capture = async (name) => {
     if (!output) return
@@ -50,9 +50,23 @@ async function verifyImportActions({ origin, cookie, label, assert, evaluate, ev
     '); input.dispatchEvent(new Event("input", {bubbles: true})); })()',
   )
   const getInput = () => evaluate('document.querySelector(".ds-import-source-box textarea").value')
-  assert(await wait('还没有导入记录。') && await wait('先选择来源'), label + '：空记录与空来源各有提示')
-  await dismissHostPrompt(evaluate)
-  await capture('import-empty')
+  for (const width of [1440, 380]) {
+    await setViewport(width, 900)
+    assert(await wait('还没有导入记录。') && await wait('先选择来源'), label + '：空记录与空来源各有提示')
+    const appearance = await evaluate(`(() => {
+      const entry = document.querySelector('.ds-import-entry')
+      const box = entry?.querySelector('.ds-import-source-box')
+      const result = document.querySelector('.ds-import-result-empty')
+      const metrics = [...(result?.querySelectorAll('dd') ?? [])]
+      return Boolean(box) && getComputedStyle(box).backgroundColor === getComputedStyle(entry).backgroundColor &&
+        getComputedStyle(box).userSelect === 'none' && document.querySelector('.ds-import-layout .ds-work-area-title') === null &&
+        metrics.length === 9 && metrics.every((item) => item.textContent === '—')
+    })()`)
+    assert(appearance === true, label + '：' + width + ' 像素空态保留九项结果占位，输入框与卡片同底色')
+    await dismissHostPrompt(evaluate)
+    await capture('import-empty-' + width)
+  }
+  await setViewport(1440, 900)
 
   const unadded = '000001\n600519\n' + SAMPLE_LINK
   await setInput(unadded)
@@ -165,9 +179,80 @@ async function verifyImportActions({ origin, cookie, label, assert, evaluate, ev
     recovery[0][1] === recovery[2][1], label + '：先查回执再用同一请求身份续跑')
 }
 
+async function verifyPendingHandoffs({ origin, cookie, label, assert, evaluate, clickButton }) {
+  const api = (route, init) => requestJson(origin, '/dailyscreen/api/' + route, init, cookie)
+  const candidates = async () => (await api('candidates?limit=1')).body?.total
+  const batchTotal = async () => (await api('import/batches?limit=1')).body?.total
+  const pending = (count) => poll(() => evaluate(
+    `document.querySelectorAll('.ds-import-pending li').length === ${count}`,
+  ), 10_000, 100)
+  const stamp = Date.now()
+  const receive = async (suffix, code) => {
+    const response = await api('execute', { method: 'POST', body: JSON.stringify({
+      requestId: `browser-handoff-${stamp}-${suffix}`,
+      command: { name: 'import.handoff.receive', input: { codes: [code], source: `问财结果 ${suffix}` } },
+    }) })
+    assert(response.body?.status === 'committed', `${label}：问财结果 ${suffix} 已登记`)
+  }
+  const setInput = (value) => evaluate(`(() => {
+    const input = document.querySelector('.ds-import-source-box textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  const before = await candidates()
+  const beforeBatches = await batchTotal()
+  await setInput('600000\n' + SAMPLE_LINK)
+  assert(await clickButton('加入待提交') === 'clicked' && await pending(2), `${label}：先留下链接和文本来源`)
+  await evaluate(`(() => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['600000'], 'handoff-sample.txt'))
+    document.querySelector('.ds-import-source-box textarea').dispatchEvent(
+      new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }),
+    )
+  })()`)
+  assert(await pending(3), `${label}：文件也加入待提交`)
+  await setInput('000001')
+  await clickButton('问财选股')
+  await receive('A', '000001')
+  await receive('B', '600519')
+  assert(await clickButton('导入股票') === 'clicked' && await pending(5), `${label}：两份问财结果与文件、链接、文本并列`)
+  assert(await evaluate(`document.querySelector('.ds-import-source-box textarea').value === '000001' &&
+    !document.querySelector('[aria-label="代码草稿正文"]')`), `${label}：保留未加入的输入，页面已移除草稿编辑`)
+  assert(await candidates() === before && await batchTotal() === beforeBatches, `${label}：登记期间候选与导入批次不变`)
+  await clickButton('刷新')
+  assert(await pending(5), `${label}：刷新保留两份问财结果和本地来源`)
+  await evaluate(`[...document.querySelectorAll('.ds-import-pending li')].find((row) =>
+    row.textContent.includes('问财结果 B'))?.querySelector('button').click()`)
+  assert(await pending(4), `${label}：可以单独移除一份问财结果`)
+  assert(await clickButton('提交导入（4 个来源）') === 'clicked' && await pending(0) &&
+    await poll(async () => await batchTotal() === beforeBatches + 4, 10_000, 150),
+    `${label}：统一提交问财、文件、链接和文本，各生成一个正式批次`)
+  await receive('C', '000001')
+  await receive('D', '600519')
+  await clickButton('刷新')
+  assert(await pending(2) && await clickButton('清空') === 'clicked' && await pending(0),
+    `${label}：可以一次清空已登记的问财结果`)
+  await clickButton('刷新')
+  const remaining = await api('import/handoffs')
+  assert(remaining.status === 200 && remaining.body?.sources?.length === 0 && await pending(0),
+    `${label}：移除、清空和已提交条目都不会重新排队`)
+}
+
 async function verifyImportAndDataLayout({ origin, cookie, label, assert, evaluate, clickButton, setViewport, session, sessionId }) {
   const output = process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE
   const facts = []
+  const sampleName = '异常分页样本.txt'
+  const staged = await requestBytes(origin,
+    `/dailyscreen/api/staging?kind=text&name=${encodeURIComponent(sampleName)}`,
+    Buffer.from('000063\n000858\n000333\n002415\n002594\n601318\n600036\n600030'), cookie)
+  const imported = await requestJson(origin, '/dailyscreen/api/execute', {
+    method: 'POST',
+    body: JSON.stringify({ requestId: `data-exceptions-${Date.now()}`, command: {
+      name: 'import.submit',
+      input: { sources: [{ kind: 'text', name: sampleName, stagingId: staged.body?.stagingId }] },
+    } }),
+  }, cookie)
+  assert(imported.body?.status === 'committed', `${label}：用独立样本准备超过一页的异常`)
   const market = await requestJson(origin, '/dailyscreen/api/market/status', undefined, cookie)
   assert(market.status === 200 && market.body?.coverageCounts !== undefined, `${label}：真实市场接口提供全范围覆盖计数`)
   for (const width of [1440, 380]) {
@@ -198,12 +283,19 @@ async function verifyImportAndDataLayout({ origin, cookie, label, assert, evalua
         `${label}：${page} 在 ${width} 像素无横向溢出，主操作最多两行（${JSON.stringify(measured)}）`)
       facts.push({ width, page, ...measured })
       if (page === 'data') {
-        const collapsed = await evaluate(`(() => {
+        const overview = await evaluate(`(() => {
           const market = document.querySelector('.ds-market-workspace')
-          const details = [...market.querySelectorAll('details')].find((item) => item.querySelector('summary').textContent.includes('逐股结果'))
-          return details && !details.open && !/tdx\\.raw|sina\\.qfq-factor|tencent\\.turnover|szse\\.monthList|eastmoney\\.stock_tfp|项来源/.test(market.innerText)
+          const text = market.innerText
+          const header = market.querySelector('header')
+          const footer = market.querySelector('footer')
+          return market.querySelector('[aria-label="分项覆盖与时效"]') !== null &&
+            market.querySelector('.ds-market-exception-stock') !== null &&
+            !header.innerText.split('\\n').some((line) => line.trim() === '数据中心') &&
+            !header.querySelector('[aria-label="自动补取"], .ds-market-run-summary') &&
+            footer.innerText.includes('自动补取已关闭') && footer.innerText.includes('北京时间') && text.includes('暂无行情') &&
+            !/逐股结果|更新记录|tdx\\.raw|sina\\.qfq-factor|tencent\\.turnover|szse\\.monthList|eastmoney\\.stock_tfp|项来源/.test(text)
         })()`)
-        assert(collapsed === true, `${label}：逐股结果默认折叠，技术来源不占数据中心首屏`)
+        assert(overview === true, `${label}：保留异常与分项覆盖，移除页首小标题，自动补取安排放在页脚`)
       } else {
         const single = await evaluate(`(() => {
           const app = document.querySelector('.dailyscreen-workbench')
@@ -218,13 +310,23 @@ async function verifyImportAndDataLayout({ origin, cookie, label, assert, evalua
         const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
         if (screenshot.result?.data) writeFileSync(path.join(output, `${page}-${width}.png`), Buffer.from(screenshot.result.data, 'base64'))
       }
-      if (page === 'data') {
-        const selector = '.ds-market-workspace > details'
-        await evaluate(`document.querySelector('${selector} summary')?.click()`)
-        assert(await evaluate(`document.querySelector('${selector}')?.open === true`), label + '：可展开逐股结果')
-        assert(await clickButton('刷新') === 'clicked', label + '：可从顶栏回读数据中心')
-        assert(await evaluate(`document.querySelector('${selector}')?.open === true`), label + '：回读保留逐股展开状态')
-        await evaluate(`document.querySelector('${selector} summary')?.click()`)
+      if (page === 'data' && width === 1440) {
+        const group = await evaluate(`(() => {
+          const button = document.querySelector('.ds-market-exception button[aria-label^="下一页"]')
+          const group = button?.closest('[data-coverage]')?.dataset.coverage
+          button?.click()
+          return group ?? null
+        })()`)
+        const activePage = group === null ? null : `.ds-market-exception[data-coverage="${group}"] [aria-label^="上一页"]`
+        assert(activePage !== null && await poll(() => evaluate(`!!document.querySelector(${JSON.stringify(activePage)})`), 8000),
+          label + '：在当前异常组翻到下一页')
+        assert(await clickButton('刷新') === 'clicked' && await evaluate(`!!document.querySelector(${JSON.stringify(activePage)})`),
+          label + '：顶栏刷新保留异常组和页码')
+        await evaluate(`document.querySelector(${JSON.stringify(activePage)})?.click()`)
+        assert(await clickButton('更新数据') === 'clicked', label + '：可发起更新')
+        const finished = await poll(() => evaluate(`/本轮(更新完成|更新失败|更新结束|已处理)/.test(
+          document.querySelector('footer .ds-market-run-summary')?.textContent ?? '')`), 35_000)
+        assert(finished === true, label + '：结算后页脚显示本轮实际结果')
       }
     }
   }
@@ -1166,7 +1268,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     assert(shell === true, `${label}：导入是独立滚动的业务页，诊断信息默认不占用页面`)
 
     if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
-      await verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, session, sessionId })
+      await verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, setViewport, session, sessionId })
+      await verifyPendingHandoffs({ origin, cookie, label, assert, evaluate, clickButton })
       await verifyImportAndDataLayout({ origin, cookie, label, assert, evaluate, clickButton, setViewport, session, sessionId })
       assert(session.exceptions.length === 0, label + '：导入和数据中心没有未捕获异常')
       return
@@ -3506,7 +3609,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await resetClassificationFilters({ origin, cookie })
     }
 
-    // —— 批次内确认与代码草稿（真实点击） ——
+    // —— 批次内确认与问财交接（真实点击） ——
     const backToImport = await evaluate(`(() => {
       const tab = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '导入股票')
       if (tab === undefined) return 'missing'
@@ -3699,73 +3802,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       `${label}：确定性的解析失败说明原因与下一步，而且不提供"从原件重试"（重试只会得到同一结论）`,
     )
 
-    // 代码草稿：保存、接收交接（由用户决定）、明确提交后才发布。
-    const draftTyped = await setTextArea('textarea[aria-label="代码草稿正文"]', '000001\n600519')
-    assert(draftTyped === '000001\n600519', `${label}：可以在草稿里编辑代码（${draftTyped}）`)
-    const leftDraft = await clickButton('候选归类')
-    const returnedToDraft = await clickButton('导入股票')
-    assert(leftDraft === 'clicked' && returnedToDraft === 'clicked', `${label}：切到候选再返回草稿`)
-    const refreshedDraft = await clickButton('刷新')
-    assert(refreshedDraft === 'clicked', `${label}：编辑时可以刷新草稿与交接`)
-    await dropCommittedResponse('import.draft.write')
-    const draftSaved = await clickButton('保存草稿')
-    assert(draftSaved === 'clicked', `${label}：草稿可以保存（${draftSaved}）`)
-    const draftWriteUnknown = await waitForText('写入结果未知')
-    assert(draftWriteUnknown === true, `${label}：保存后的响应丢失时保留草稿写入身份`)
-    const preservedDraft = await textAreaValue('textarea[aria-label="代码草稿正文"]')
-    assert(preservedDraft === draftTyped, `${label}：切回及刷新均保留未保存的编辑`)
-    const draftRecovered = await clickButton('核对回执并重试')
-    assert(draftRecovered === 'clicked', `${label}：可以按原身份核对保存回执`)
-    const savedShown = await poll(() => evaluate(`document.body.innerText.includes('草稿已保存')`), 30_000)
-    assert(savedShown === true, `${label}：保存后显示草稿修订号与保存结果`)
-    const revisionShown = await evaluate(`/修订 \\d+/.test(document.body.innerText)`)
-    assert(revisionShown === true, `${label}：草稿卡片显示当前修订号`)
-
-    const handoff = await requestJson(
-      origin,
-      '/dailyscreen/api/execute',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          requestId: `browser-handoff-${Date.now()}`,
-          command: { name: 'import.draft.handoff', input: { codes: ['600000', '688981'], source: '问财结果' } },
-        }),
-      },
-      cookie,
-    )
-    assert(handoff.body?.status === 'committed', `${label}：交接已经登记（${handoff.body?.error?.code ?? handoff.body?.status}）`)
-    const draftRefreshed = await clickButton('刷新')
-    assert(draftRefreshed === 'clicked', `${label}：可以刷新草稿与交接（${draftRefreshed}）`)
-    const handoffShown = await poll(() => evaluate(`document.body.innerText.includes('新交接')`), 30_000)
-    assert(handoffShown === true, `${label}：新交接到达后由用户决定怎么处理`)
-    const appended = await clickButton('追加到草稿')
-    assert(appended === 'clicked', `${label}：可以选「追加到草稿」（${appended}）`)
-    let draftAfter = null
-    const draftMerged = await poll(async () => {
-      draftAfter = await textAreaValue('textarea[aria-label="代码草稿正文"]')
-      return typeof draftAfter === 'string' && draftAfter.includes('688981') && draftAfter.split('\n').filter((line) => line.trim() === '000001').length === 1
-        ? draftAfter
-        : null
-    }, 30_000)
-    assert(draftMerged !== null, `${label}：追加后草稿包含交接的代码且没有重复行（${JSON.stringify(draftAfter)}）`)
-    const queueBeforeDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
-    const pinganBefore = (queueBeforeDraft.body?.items ?? []).find((item) => item.code === '000001')
-    await setTextArea(sourceBox, '600000')
-    const addedUnrelated = await clickButton('加入待提交')
-    assert(addedUnrelated === 'clicked' && (await waitForPendingCount(1)), `${label}：先留一份独立来源待提交`)
-    await dropCommittedResponse('import.submit')
-    const draftSubmitted = await clickButton('提交草稿')
-    assert(draftSubmitted === 'clicked', `${label}：可以明确提交草稿（${draftSubmitted}）`)
-    const draftImportUnknown = await waitForText('核对本次提交')
-    assert(draftImportUnknown === true, `${label}：草稿提交丢失响应后锁定原请求`)
-    const draftRetry = await clickButton('核对本次提交')
-    assert(draftRetry === 'clicked' && (await waitForPendingCount(1)), `${label}：找回草稿回执并保留独立待提交来源`)
-    const queueAfterDraft = await requestJson(origin, '/dailyscreen/api/candidates?limit=200', undefined, cookie)
-    const pinganAfter = (queueAfterDraft.body?.items ?? []).find((item) => item.code === '000001')
-    assert(
-      (pinganAfter?.sourceCount ?? 0) > (pinganBefore?.sourceCount ?? 0),
-      `${label}：只有明确提交草稿才给 000001 追加来源证据（${pinganBefore?.sourceCount} → ${pinganAfter?.sourceCount}）`,
-    )
+    await verifyPendingHandoffs({ origin, cookie, label, assert, evaluate, clickButton })
 
     await verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })
     await verifyObservationAverages({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId })

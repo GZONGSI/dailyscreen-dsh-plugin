@@ -544,6 +544,72 @@ class MarketImportBackfillTest(MarketTestBase):
         self.assertEqual([stock["state"] for stock in status["stocks"]], ["updated", "updated"])
 
 
+class MarketCatalogUpdateTest(MarketTestBase):
+    clock_start = "2026-11-16T17:00:00+08:00"
+
+    def test_update_publishes_new_codes_and_failed_market_keeps_previous_list(self):
+        from test_classification_service import stage
+
+        def import_new_code():
+            return self.command("import.submit", {
+                "sources": [{
+                    "kind": "csv", "name": "new.csv", "stagingId": stage(self.core, "代码\n000010\n"),
+                }],
+            })["sources"][0]
+
+        data = json.loads(self.fixture.read_text(encoding="utf-8"))
+        data["securityLists"] = {
+            "SZ": [{"code": "000010", "name": "新增测试证券", "board": "main"}],
+            "SH": [{"code": "600000", "name": "浦发银行", "board": "main"}],
+            "BJ": "北交所暂时不可用",
+        }
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        self.restart()
+        self.assertEqual(import_new_code()["counts"]["recognized"], 0)
+        self.assertEqual(self.refresh("auto")["status"], "started")
+        self.assertEqual(import_new_code()["counts"]["recognized"], 1)
+        state = self.status()
+        self.assertIn("securities", state["retrySources"])
+        self.assertIn("北交所沿用", next(row["message"] for row in state["items"] if row["key"] == "securities"))
+
+        self.restart()
+        self.assertEqual(import_new_code()["counts"]["recognized"], 1)
+        self.assertEqual(self.core.catalog.lookup("000001").name, "平安银行")
+        data["securityLists"] = {
+            "SZ": "同一交易日已成功，不再读取",
+            "SH": "同一交易日已成功，不再读取",
+            "BJ": [{"code": "920999", "name": "北交所测试证券", "board": "beijing"}],
+        }
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        self.refresh("retry")
+        self.assertIsNotNone(self.core.catalog.lookup("920999"))
+        self.assertNotIn("securities", self.status()["retrySources"])
+        self.clock.advance(days=1)
+        data["securityLists"]["SH"] = [{"code": "600000", "name": "浦发银行", "board": "main"}]
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
+        self.refresh()
+        self.assertIn("深市沿用2026-11-16名单", next(row["message"] for row in self.status()["items"] if row["key"] == "securities"))
+        self.restart()
+        self.assertEqual(import_new_code()["counts"]["recognized"], 1)
+
+
+class ListedSecuritiesSourceTest(unittest.TestCase):
+    def test_beijing_reads_only_beijing_a_shares_from_the_disclosure_index(self):
+        from dailyscreen_plugin.market.security_sources import ListedSecuritiesSource
+
+        stock_list = [
+            {"code": "920025", "category": "A股", "zwjc": "凯达重工"},
+            {"code": "001246", "category": "A股", "zwjc": "力勤资源"},
+            {"code": "200002", "category": "B股", "zwjc": "万科B"},
+            {"code": "920000", "category": "指数", "zwjc": "指数示例"},
+        ]
+        response = json.dumps({"stockList": stock_list}).encode()
+        rows = ListedSecuritiesSource(get=lambda url, timeout: response).security_list(
+            "BJ", check_cancelled=lambda: None,
+        )
+        self.assertEqual([(row.security_id, row.name) for row in rows], [("920025.BJ", "凯达重工")])
+
+
 class MarketReviewRegressionTest(MarketTestBase):
     def test_retry_keeps_a_stock_without_confirmed_market_status_out_of_the_plan(self):
         data = json.loads(self.fixture.read_text(encoding="utf-8"))
@@ -565,6 +631,18 @@ class MarketReviewRegressionTest(MarketTestBase):
         )
         self.assertFalse(status["exceptions"]["unconfirmed"][0]["needsRetry"])
         self.assertEqual(status["stocks"][0]["coverageGroup"], "pending")
+        second_pending = self.core.read(
+            "market.status", {"stockLimit": 1, "stockOffset": 1, "stockGroup": "pending"}
+        )
+        self.assertEqual(second_pending["stocks"], status["exceptions"]["pending"][1:2])
+        self.assertFalse(second_pending["stocksHasMore"])
+        unconfirmed = self.core.read(
+            "market.status", {"stockLimit": 1, "stockOffset": 6, "stockGroup": "unconfirmed"}
+        )
+        self.assertEqual(unconfirmed["stockGroup"], "unconfirmed")
+        self.assertEqual(unconfirmed["stockOffset"], 0)
+        self.assertEqual(unconfirmed["stocks"], status["exceptions"]["unconfirmed"])
+        self.assertEqual(unconfirmed["coverageCounts"], status["coverageCounts"])
 
         data["series"]["300750.SZ"] = source
         data["series"]["600000.SH"]["turnover"] = source["turnover"]

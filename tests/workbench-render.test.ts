@@ -1430,7 +1430,6 @@ test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async 
     const tree = workspace.WencaiWorkspace({
       active: true,
       onGoImport: () => undefined,
-      canPrefillDraft: () => false,
     })
     const elements = collectElements(tree)
     const root = elements.find((element) => element.props !== null && 'data-wencai-workspace' in element.props)
@@ -1734,7 +1733,6 @@ test('问财：顶栏刷新在未连接时只提示先连接，不发起探测�
       active: true,
       refreshSignal: 0,
       onGoImport: () => undefined,
-      canPrefillDraft: () => true,
       getFileActions: () => undefined,
     }
     runtime.render(workspace.WencaiWorkspace, props)
@@ -1855,7 +1853,7 @@ test('导入页：顶栏刷新信号重读已加载批次，不重置页面草�
   const fetchStub = stubFetch((url) => {
     if (url.includes('/import/batches')) return { batches: [], total: 0, offset: 0, limit: 20 }
     if (url.includes('/import/requests')) return { requests: [] }
-    if (url.includes('/import/draft')) return { draft: null, handoff: null, nextStep: '' }
+    if (url.includes('/import/handoffs')) return { sources: [] }
     return {}
   })
   try {
@@ -1865,7 +1863,6 @@ test('导入页：顶栏刷新信号重读已加载批次，不重置页面草�
       refreshSignal: 0,
       onReloadStatus: async () => undefined,
       onStartClassification: () => undefined,
-      onPrefillBlocked: () => undefined,
     }
     runtime.render(workspace.ImportWorkspace, props)
     runtime.runPendingEffects()
@@ -2008,97 +2005,6 @@ test('问财：只有真的发起新导航才丢弃上次快照', async () => {
   )
 })
 
-test('导入页「刷新」重读草稿，草稿未保存的编辑不被覆盖', async () => {
-  const runtime = createHookRuntime()
-  const module = await buildWorkbenchModule(runtime.react, [
-    "export { ImportDraft } from './src/client/import-draft.tsx'",
-  ]) as unknown as { ImportDraft: (props: Record<string, unknown>) => unknown }
-  let revision = 1
-  const fetchStub = stubFetch((url) => {
-    if (url.includes('/import/draft')) {
-      return {
-        draft: { body: '000001', revision, updatedAt: '2026-11-30T10:00:00.000Z', lineCount: 1 },
-        handoff: null,
-        nextStep: '',
-      }
-    }
-    return {}
-  })
-  try {
-    const props = {
-      active: true,
-      refreshToken: 0,
-      submitBlocked: false,
-      onSubmitDraft: async () => true,
-      onPrefillBlocked: () => undefined,
-    }
-    runtime.render(module.ImportDraft, props)
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    const before = fetchStub.calls.filter((call) => call.url.includes('/import/draft')).length
-    assert.ok(before >= 1, '首次进入读取草稿')
-
-    revision = 2
-    runtime.render(module.ImportDraft, { ...props, refreshToken: 1 }, { runEffects: false })
-    runtime.runPendingEffects()
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    const after = fetchStub.calls.filter((call) => call.url.includes('/import/draft')).length
-    assert.ok(after > before, '刷新信号重读草稿与交接')
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('导入草稿：连续刷新在途时合并为一次回读', async () => {
-  const runtime = createHookRuntime()
-  const module = await buildWorkbenchModule(runtime.react, [
-    "export { ImportDraft } from './src/client/import-draft.tsx'",
-  ]) as unknown as { ImportDraft: (props: Record<string, unknown>) => unknown }
-  const draft = {
-    draft: { body: '000001', revision: 1, updatedAt: '2026-11-30T10:00:00.000Z', lineCount: 1 },
-    handoff: null,
-    nextStep: '',
-  }
-  let calls = 0
-  const gates: Array<() => void> = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    if (url.includes('/import/draft')) {
-      calls += 1
-      if (calls === 2) {
-        return await new Promise<Response>((resolve) => {
-          gates.push(() => resolve(jsonResponse(draft)))
-        })
-      }
-      return jsonResponse(draft)
-    }
-    return jsonResponse({})
-  }) as typeof fetch
-  try {
-    const props = {
-      active: true,
-      refreshToken: 0,
-      submitBlocked: false,
-      onSubmitDraft: async () => true,
-      onPrefillBlocked: () => undefined,
-    }
-    runtime.render(module.ImportDraft, props)
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.equal(calls, 1, '首次进入读取一次草稿')
-
-    runtime.render(module.ImportDraft, { ...props, refreshToken: 1 }, { runEffects: false })
-    runtime.runPendingEffects()
-    runtime.render(module.ImportDraft, { ...props, refreshToken: 2 }, { runEffects: false })
-    runtime.runPendingEffects()
-    assert.equal(calls, 2, '第二次刷新在途时合并，不重复请求草稿')
-    gates[0]?.()
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.equal(calls, 2)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
 test('导入页：连续刷新在批次读取在途时合并成一次', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -2117,7 +2023,7 @@ test('导入页：连续刷新在批次读取在途时合并成一次', async ()
       return jsonResponse({ batches: [], total: 0, offset: 0, limit: 20 })
     }
     if (url.includes('/import/requests')) return jsonResponse({ requests: [] })
-    if (url.includes('/import/draft')) return jsonResponse({ draft: null, handoff: null, nextStep: '' })
+    if (url.includes('/import/handoffs')) return jsonResponse({ sources: [] })
     return jsonResponse({})
   }) as typeof fetch
   try {
@@ -2127,7 +2033,6 @@ test('导入页：连续刷新在批次读取在途时合并成一次', async ()
       refreshSignal: 0,
       onReloadStatus: async () => undefined,
       onStartClassification: () => undefined,
-      onPrefillBlocked: () => undefined,
     }
     runtime.render(workspace.ImportWorkspace, props)
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -2251,11 +2156,11 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     lastRun: null,
     history: [],
     auto: {
-      enabled: false,
+      enabled: true,
       window: '16:30–22:30 每小时补取',
       slot: null,
       startupPending: false,
-      rounds: [],
+      rounds: [{ runDate: '2026-11-27', slot: 1, runId: 'auto-1', startedAt: '2026-11-27T08:30:00Z' }],
       completable: false,
       reason: null,
     },
@@ -2272,6 +2177,10 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     nextStep: '',
   }
   let statusCalls = 0
+  let run = {
+    runId: 'run-1', status: 'running', total: 10, done: 2, failed: 0, skipped: 0,
+    startedAt: '2026-11-30T10:00:00.000Z', phase: 'quotes', currentSecurity: null, cancelRequested: false,
+  }
   const gates: Array<() => void> = []
   const original = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -2286,18 +2195,7 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
       }
       return jsonResponse({
         ...base,
-        lastRun: {
-          runId: 'run-1',
-          status: 'running',
-          total: 10,
-          done: 2,
-          failed: 0,
-          skipped: 0,
-          startedAt: '2026-11-30T10:00:00.000Z',
-          phase: 'quotes',
-          currentSecurity: null,
-          cancelRequested: false,
-        },
+        lastRun: run,
       })
     }
     if (url.includes('/market/update')) return jsonResponse({ run: null, items: [] })
@@ -2315,6 +2213,8 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     await new Promise((resolve) => setTimeout(resolve, 0))
     let elements = collectElements(runtime.render(workspace.MarketWorkspace, props, { runEffects: false }))
     assert.equal(statusCalls, 2, '加载已有证券后，在途刷新与更新命令并发')
+    const schedule = elements.find((element) => element.props?.['aria-label'] === '自动补取')
+    assert.match(elementText(schedule?.children), /16:30–22:30.*今日 1 轮/)
 
     const update = elements.find((element) => element.type === 'button' && elementText(element.children).trim() === '更新数据')
     assert.ok(update !== undefined)
@@ -2327,9 +2227,26 @@ test('数据中心：提交后强制新读，不复用提交前的在途状态',
     await new Promise((resolve) => setTimeout(resolve, 30))
     elements = collectElements(runtime.render(workspace.MarketWorkspace, props, { runEffects: false }))
     const text = elements.map((element) => elementText(element.children)).join('\n')
-    assert.match(text, /更新进行中|本轮更新/, '接单后应显示进度而不是停留在无轮次状态')
+    assert.match(text, /正在更新日线/, '接单后应显示进度而不是停留在无轮次状态')
     assert.match(text, /2 \/ 10 只/, '显示新读取的轮次进度')
     assert.equal(statusCalls, 3, '迟到的旧响应不触发额外请求')
+
+    const outcomes = [
+      { status: 'success', done: 2, failed: 0, label: '本轮更新完成，已处理 2 只。' },
+      { status: 'success', done: 0, failed: 0, label: '本轮更新完成，无需逐股补取。' },
+      { status: 'failed', done: 2, failed: 2, label: '本轮更新失败，已保留可用数据。' },
+      { status: 'cancelled', done: 0, failed: 0, label: '更新已取消，已保存的数据保留。' },
+    ]
+    for (const [index, { label, ...result }] of outcomes.entries()) {
+      run = { ...run, ...result }
+      const next = { ...props, refreshSignal: index + 2 }
+      runtime.render(workspace.MarketWorkspace, next, { runEffects: false })
+      runtime.runPendingEffects()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const after = collectElements(runtime.render(workspace.MarketWorkspace, next, { runEffects: false }))
+      assert.equal(elementText(after.find((element) => element.props?.role === 'status')?.children), label)
+      assert.equal(after.some((element) => element.type === 'progress'), false)
+    }
   } finally {
     globalThis.fetch = original
     restoreGlobals()

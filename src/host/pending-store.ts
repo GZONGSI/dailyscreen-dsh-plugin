@@ -22,9 +22,8 @@ const DURABLE_COMMANDS = new Set([
   'import.submit',
   'import.resolve',
   'import.retry',
-  'import.draft.write',
-  'import.draft.handoff',
-  'import.draft.apply',
+  'import.handoff.receive',
+  'import.handoff.remove',
   'candidate.act',
   'candidate.cleanup',
   'candidate.restart',
@@ -54,6 +53,8 @@ const DURABLE_COMMANDS = new Set([
   'collaboration.conflict.commit',
 ])
 
+const RETIRED_COMMANDS = new Set(['import.draft.write', 'import.draft.handoff', 'import.draft.apply'])
+
 export function isDurableCommand(name: string): boolean {
   return DURABLE_COMMANDS.has(name)
 }
@@ -81,10 +82,28 @@ export class PendingStore {
   readonly #now: () => string
 
   constructor(options: { dataDir: string; hostKey: string; label: string; now?: () => string }) {
-    this.#directory = join(options.dataDir, 'pending', options.hostKey)
+    const root = join(options.dataDir, 'pending')
+    this.#directory = join(root, options.hostKey)
     this.#hostKey = options.hostKey
     this.#label = options.label
     this.#now = options.now ?? (() => new Date().toISOString())
+    this.#pruneRetiredRecords(root)
+  }
+
+  #pruneRetiredRecords(root: string): void {
+    try {
+      for (const profile of readdirSync(root, { withFileTypes: true })) {
+        if (!profile.isDirectory()) continue
+        const directory = join(root, profile.name)
+        for (const file of readdirSync(directory, { withFileTypes: true })) {
+          if (file.isFile() && /^[a-f0-9]{32}\.json(?:\.\d+\.tmp)?$/.test(file.name)) {
+            this.#read(join(directory, file.name))
+          }
+        }
+      }
+    } catch {
+      // 存储目录可能尚未建立。
+    }
   }
 
   /** 发送前记录；同 requestId 只保留一份，已记录的载荷不被后来的同 ID 请求覆盖。 */
@@ -165,6 +184,10 @@ export class PendingStore {
         typeof row.createdAt !== 'string' ||
         typeof row.updatedAt !== 'string'
       ) {
+        return null
+      }
+      if (RETIRED_COMMANDS.has(row.commandName)) {
+        unlinkSync(path)
         return null
       }
       return {

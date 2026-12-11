@@ -20,7 +20,7 @@ import {
   type ObservationSecurity,
   type ObservationSecurityDetail,
   type CoreRecoverRequest,
-  type DraftResponse,
+  type PendingHandoff,
   type ExecuteResponse,
   type ImportActionOutcome,
   type ImportBatchDetail,
@@ -369,9 +369,12 @@ export async function listRequests(limit = 10): Promise<RequestsResponse> {
   return readJson<RequestsResponse>(await request(`/import/requests?limit=${limit}`), '/import/requests')
 }
 
-/** 代码草稿与最近一次待处理的选股结果交接。 */
-export async function fetchDraft(): Promise<DraftResponse> {
-  return readJson<DraftResponse>(await request('/import/draft'), '/import/draft')
+/** 按登记顺序读取待提交的问财结果。 */
+export async function listImportHandoffs(): Promise<PendingHandoff[]> {
+  const { sources } = await readJson<{ sources: PendingHandoff[] }>(
+    await request('/import/handoffs'), '/import/handoffs',
+  )
+  return sources
 }
 
 /** 问财页面助手包的描述（版本、文件与下载入口）。 */
@@ -475,8 +478,11 @@ export async function fetchNotes(securityId: string, offset: number, limit = 20)
 }
 
 /** 行情覆盖与数据中心投影；逐股状态分页，更新进行中时界面按它显示进度。 */
-export async function fetchMarketStatus(limit = 200, offset = 0): Promise<MarketStatusView> {
+export async function fetchMarketStatus(
+  limit = 200, offset = 0, group?: import('../contracts/api.ts').MarketExceptionGroup,
+): Promise<MarketStatusView> {
   const query = new URLSearchParams({ stockLimit: String(limit), stockOffset: String(offset) })
+  if (group !== undefined) query.set('stockGroup', group)
   return readJson<MarketStatusView>(
     await request(`/market/status?${query.toString()}`),
     '/market/status',

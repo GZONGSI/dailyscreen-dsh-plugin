@@ -263,13 +263,13 @@ export async function verifyImportFlow({ origin, cookie, label, reporter }) {
 }
 
 /**
- * 文本、XLSX 与链接来源、批次内确认和代码草稿：全部经插件同源 HTTP 入口。
+ * 文本、XLSX 与链接来源、批次内确认和问财交接：全部经插件同源 HTTP 入口。
  *
  * 一次提交里同时包含已发布、待选择、待确认与被拒绝的来源；随后在原批次里选工作表、
  * 选代码列、补录链接代码并从原件重试。断言只看这次提交自己的批次，所以同一个数据
  * 目录里重复跑也成立。
  */
-export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }) {
+export async function verifyFormatsAndHandoffs({ origin, cookie, label, reporter }) {
   const { assert } = reporter
   const api = (route, init) => requestJson(origin, route, init, cookie)
   // 后面的队列读取只按默认条件核对来源证据，不受候选工作台上一轮的条件影响。
@@ -510,75 +510,48 @@ export async function verifyFormatsAndDrafts({ origin, cookie, label, reporter }
   const unfinished = await api('/dailyscreen/api/import/requests')
   assert(unfinished.body?.total === 0, `${label}：混合来源全部结束后没有未完成请求（${unfinished.body?.total}）`)
 
-  // 代码草稿与交接：保存、接收交接、由用户决定再提交；草稿本身不发布候选。
-  const draftView = await api('/dailyscreen/api/import/draft')
-  assert(draftView.status === 200, `${label}：草稿可按正式入口读取（HTTP ${draftView.status}）`)
-  const revision = draftView.body?.draft?.revision ?? 0
-  const saved = await execute(`verify-draft-save-${stamp}`, {
-    name: 'import.draft.write',
-    input: { body: '000001\n600519', expectedRevision: revision },
-  })
-  assert(
-    saved.status === 200 && saved.body?.result?.draft?.revision === revision + 1,
-    `${label}：草稿保存后修订号加一（${saved.body?.result?.draft?.revision ?? saved.body?.error?.code}）`,
-  )
-  const stale = await execute(`verify-draft-stale-${stamp}`, {
-    name: 'import.draft.write',
-    input: { body: '000001', expectedRevision: revision },
-  })
-  assert(
-    stale.status === 409 && stale.body?.error?.code === 'state-conflict',
-    `${label}：用旧修订保存草稿被明确拒绝（HTTP ${stale.status} / ${stale.body?.error?.code}）`,
-  )
-  const handed = await execute(`verify-handoff-${stamp}`, {
-    name: 'import.draft.handoff',
-    input: { codes: ['600000', '000001', '688981'], source: '问财结果' },
-  })
-  assert(
-    handed.status === 200 && handed.body?.result?.handoff?.codeCount === 3,
-    `${label}：交接收下 3 个代码并等用户决定（${handed.body?.result?.handoff?.codeCount ?? handed.body?.error?.code}）`,
-  )
-  const handoffId = handed.body?.result?.handoff?.handoffId
   const queueBefore = await api('/dailyscreen/api/candidates?limit=1')
-  const applied = await execute(`verify-draft-apply-${stamp}`, {
-    name: 'import.draft.apply',
-    input: { handoffId, mode: 'append', expectedRevision: revision + 1 },
-  })
-  assert(
-    applied.status === 200 && applied.body?.result?.draft?.revision === revision + 2,
-    `${label}：用户选择追加后草稿修订号加一（${applied.body?.result?.draft?.revision ?? applied.body?.error?.code}）`,
-  )
-  const queueAfterApply = await api('/dailyscreen/api/candidates?limit=1')
-  assert(
-    (queueAfterApply.body?.total ?? 0) === (queueBefore.body?.total ?? 0),
-    `${label}：保存草稿与处理交接都不会发布候选（${queueBefore.body?.total} → ${queueAfterApply.body?.total}）`,
-  )
-  const draftAfter = await api('/dailyscreen/api/import/draft')
-  const body = draftAfter.body?.draft?.body ?? ''
-  assert(
-    body === '000001\n600519\n600000\n688981' && draftAfter.body?.handoff === null,
-    `${label}：追加后草稿里没有重复代码，交接已处理（${JSON.stringify(body)}）`,
-  )
   const beforeSubmit = await api('/dailyscreen/api/candidate?candidateId=000001.SZ')
-  const sourceCountBefore = beforeSubmit.body?.sourceCount ?? 0
-  const draftSubmit = await execute(`verify-draft-submit-${stamp}`, {
-    name: 'import.submit',
-    input: { sources: [{ kind: 'text', name: '粘贴文本', stagingId: (await stage('粘贴文本', 'text', Buffer.from(body, 'utf8'))).body?.stagingId }] },
+  const handoffCommand = {
+    name: 'import.handoff.receive',
+    input: { codes: ['600000', '000001', '688981', '000001'], source: '问财结果' },
+  }
+  const handoffRequest = `verify-handoff-${stamp}`
+  const handed = await execute(handoffRequest, handoffCommand)
+  const handoff = handed.body?.result?.handoff
+  const handoffReplay = await execute(handoffRequest, handoffCommand)
+  assert(handed.status === 200 && handoff?.codeCount === 3 &&
+    handoffReplay.body?.result?.handoff?.stagingId === handoff?.stagingId,
+    `${label}：问财代码去重，按原请求核对保留同一交接`)
+  const other = await execute(`verify-other-handoff-${stamp}`, {
+    name: 'import.handoff.receive',
+    input: { codes: ['600519'], source: '另一次问财结果' },
   })
-  assert(
-    draftSubmit.status === 200 && draftSubmit.body?.result?.sources?.[0]?.status === 'published',
-    `${label}：明确提交草稿后才发布候选（${draftSubmit.body?.result?.sources?.[0]?.status ?? draftSubmit.body?.error?.code}）`,
-  )
+  const otherId = other.body?.result?.handoff?.stagingId
+  const listed = await api('/dailyscreen/api/import/handoffs')
+  assert(listed.body?.sources?.some((source) => source.stagingId === otherId) &&
+    listed.body.sources.filter((source) => source.stagingId === handoff?.stagingId).length === 1,
+    `${label}：两次交接并存且重放未产生第二份`)
+  const queueAfterReceive = await api('/dailyscreen/api/candidates?limit=1')
+  assert(queueAfterReceive.body?.total === queueBefore.body?.total,
+    `${label}：接收问财来源期间候选队列不变`)
+  const removed = await execute(`verify-remove-handoff-${stamp}`, {
+    name: 'import.handoff.remove',
+    input: { stagingIds: [otherId] },
+  })
+  assert(removed.body?.result?.removed === 1, `${label}：可单独移除另一份结果`)
+  const handoffSubmit = await execute(`verify-handoff-submit-${stamp}`, {
+    name: 'import.submit',
+    input: { sources: [{ kind: 'text', name: handoff?.name, stagingId: handoff?.stagingId }] },
+  })
+  const remaining = await api('/dailyscreen/api/import/handoffs')
+  assert(handoffSubmit.status === 200 && handoffSubmit.body?.result?.sources?.[0]?.status === 'published' &&
+    !remaining.body?.sources?.some((source) => [handoff?.stagingId, otherId].includes(source.stagingId)),
+    `${label}：显式提交发布候选，已提交和已移除来源均退出待提交`)
   const afterSubmit = await api('/dailyscreen/api/candidate?candidateId=000001.SZ')
-  const pingan = afterSubmit.body
-  assert(
-    (pingan?.sourceCount ?? 0) > sourceCountBefore,
-    `${label}：提交草稿给 000001 追加了来源证据（${sourceCountBefore} → ${pingan?.sourceCount}）`,
-  )
-  assert(
-    pingan?.lastSelectedOn === today && pingan.sourceCount >= 3,
-    `${label}：000001 今天有多条来源证据、仍只有一条每日入选（${pingan?.sourceCount}）`,
-  )
+  assert(afterSubmit.body?.sourceCount > beforeSubmit.body?.sourceCount &&
+    afterSubmit.body?.lastSelectedOn === today && afterSubmit.body?.sourceCount >= 3,
+    `${label}：交接提交后给 000001 追加来源证据，仍只有一条每日入选`)
   return { requestId, chainBatchId: chain.batchId, linkBatchId: link.batchId, formulaBatchId: formula.batchId }
 }
 

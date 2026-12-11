@@ -41,6 +41,8 @@ def _headers(url: str) -> dict[str, str]:
     # 只给确有防盗链要求的主机带 Referer；通达信日包带外部 Referer 会被拒绝。
     if host.endswith("szse.cn"):
         headers["Referer"] = "https://www.szse.cn/"
+    elif host == "query.sse.com.cn":
+        headers["Referer"] = "https://www.sse.com.cn/assortment/stock/list/share/"
     elif host.endswith("sina.com.cn"):
         headers["Referer"] = "https://finance.sina.com.cn/"
     return headers

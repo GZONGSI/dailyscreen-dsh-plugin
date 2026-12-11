@@ -1,8 +1,8 @@
 /**
  * 导入工作区：统一录入来源，查看本次提交或历史批次。
  *
- * 来源有三种入口：文件（CSV/文本/XLSX）、粘贴文本、保留的链接。它们进入同一个待提交
- * 列表，可以混合提交、逐批查看结果。批次停在待选择/待确认时，在**原批次内**选工作表、
+ * 文件、粘贴文本、链接和问财交接进入同一个待提交列表，可以混合提交、逐批查看结果。
+ * 批次停在待选择/待确认时，在**原批次内**选工作表、
  * 选代码列或补录链接代码，沿用原来源与导入日。提交后停在结果页（不强制跳走），
  * 由用户点「开始归类」进入候选队列；传输失败时保留这次提交的 requestId 与来源，
  * 提供「核对本次提交」。
@@ -19,13 +19,13 @@ import {
   type ImportRequest,
   type ImportResult,
   type ImportStockRow,
+  type PendingHandoff,
   type SourceKind,
   type StatusPayload,
 } from '../contracts/api.ts'
 import * as api from './api.ts'
 import { recoverCommand } from './commands.ts'
 import { messageOf } from './error.ts'
-import { ImportDraft } from './import-draft.tsx'
 import { effectLabel, kindLabel, outcomeLabel, statusStyle } from './labels.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
 import {
@@ -65,7 +65,9 @@ interface PendingSource {
   name: string
   kind: SourceKind
   stagingId: string
-  size: number
+  size?: number
+  codeCount?: number
+  receivedAt?: string
   displayName?: string
 }
 
@@ -73,7 +75,6 @@ interface PendingSource {
 interface RetryState {
   requestId: string
   sources: { kind: SourceKind; name: string; stagingId: string }[]
-  clearPending: boolean
 }
 
 interface ResolveChoice {
@@ -103,7 +104,6 @@ export interface ImportWorkspaceProps {
   refreshSignal?: number
   onReloadStatus: () => Promise<void>
   onStartClassification: () => void
-  onPrefillBlocked: (blocked: boolean) => void
 }
 
 function formatStamp(value: string | null): string {
@@ -175,6 +175,15 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [pending, setPendingState] = React.useState<PendingSource[]>([])
   // 已选来源的当前值：分两次选文件时要按它算剩余名额，不能按首次渲染时的空列表算。
   const pendingRef = React.useRef<PendingSource[]>([])
+  const [handoffs, setHandoffs] = React.useState<PendingHandoff[]>([])
+  const [handoffError, setHandoffError] = React.useState<string | null>(null)
+  const [removing, setRemoving] = React.useState(false)
+  const removeActive = React.useRef(false)
+  const handoffLoad = React.useRef<Promise<void> | null>(null)
+  const visibleSources: PendingSource[] = [
+    ...pending,
+    ...handoffs.map((source) => ({ ...source, id: source.stagingId, kind: 'text' as const })),
+  ]
   // 在 React 更新按钮状态前也要挡住新的上传、拖放和提交。
   const uploadActive = React.useRef(false)
   const setPending = React.useCallback((next: PendingSource[]): void => {
@@ -202,7 +211,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const selectedId = (historyBatch ?? currentBatch)?.id ?? null
   const detailOffset = (historyBatch ?? currentBatch)?.offset ?? 0
   const [detail, setDetail] = React.useState<ImportBatchDetail | null>(null)
-  const [reloadToken, setReloadToken] = React.useState(0)
   const [dragging, setDragging] = React.useState(false)
   const [resolveBusy, setResolveBusy] = React.useState(false)
   const [batchFeedback, setBatchFeedback] = React.useState<Record<string, BatchActionFeedback>>({})
@@ -220,7 +228,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const batchLoad = React.useRef<{ key: string; promise: Promise<void> } | null>(null)
   const detailSeq = React.useRef(0)
   const detailLoad = React.useRef<{ key: string; promise: Promise<void> } | null>(null)
-  /** 一次顶栏刷新周期；连续点击只保留第一次，草稿读取也随周期只触发一次。 */
+  /** 连续点击顶栏刷新时合并回读。 */
   const refreshCycle = React.useRef<Promise<void> | null>(null)
   // 结果未知时来源已锁定：编辑过的列表不能混进原来那个 requestId。
   const locked = retry !== null
@@ -231,6 +239,27 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       alive.current = false
     }
   }, [])
+
+  const loadHandoffs = React.useCallback((force = false): Promise<void> => {
+    if (!ready) return Promise.resolve()
+    if (!force && handoffLoad.current !== null) return handoffLoad.current
+    const request = api.listImportHandoffs().then((sources) => {
+      if (alive.current && handoffLoad.current === request) {
+        setHandoffs(sources)
+        setHandoffError(null)
+      }
+    }).catch((cause: unknown) => {
+      if (alive.current && handoffLoad.current === request) setHandoffError(messageOf(cause))
+    }).finally(() => {
+      if (handoffLoad.current === request) handoffLoad.current = null
+    })
+    handoffLoad.current = request
+    return request
+  }, [ready])
+
+  React.useEffect(() => {
+    if (props.active) void loadHandoffs(true)
+  }, [props.active, loadHandoffs])
 
   // 读最近批次与未完成请求；已经选中批次时不抢用户的选择。
   const loadBatches = React.useCallback(async (force = false): Promise<void> => {
@@ -322,16 +351,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
   const refresh = React.useCallback((): void => {
     if (!ready || refreshCycle.current !== null) return
-    // 草稿与交接也只在一次刷新周期里重读一次；批次和明细则由各自的合并器去重。
-    setReloadToken((value) => value + 1)
-    const cycle = Promise.all([loadBatches(), loadDetail()]).then(() => undefined)
+    const cycle = Promise.all([loadBatches(), loadDetail(), loadHandoffs()]).then(() => undefined)
     refreshCycle.current = cycle
     void cycle.finally(() => {
       if (refreshCycle.current === cycle) refreshCycle.current = null
     })
-  }, [ready, loadBatches, loadDetail])
+  }, [ready, loadBatches, loadDetail, loadHandoffs])
 
-  // 顶栏「刷新」只回读当前页：保留已选批次、翻页位置、来源草稿与正在编辑的内容。
+  // 顶栏刷新保留已选批次、翻页位置、已添加的来源和正在编辑的内容。
   useRefreshSignal(props.refreshSignal, props.active, refresh)
 
   const stageSource = React.useCallback(
@@ -354,6 +381,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
   const uploadFiles = React.useCallback(
     async (files: File[]) => {
+      if (removeActive.current) return
       if (uploadActive.current) {
         setError('请等当前文件上传完成，再添加其他来源。')
         return
@@ -362,7 +390,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         .map((file) => ({ file, kind: kindOfFile(file.name) }))
         .filter((entry): entry is { file: File; kind: SourceKind } => entry.kind !== null)
       const rejected = files.length - typed.length
-      const room = Math.max(0, MAX_SOURCES - pendingRef.current.length)
+      const room = Math.max(0, MAX_SOURCES - pendingRef.current.length - handoffs.length)
       const accepted = typed.slice(0, room)
       const overflow = typed.length - accepted.length
       const skipped: string[] = []
@@ -384,14 +412,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         if (alive.current) setUploading(null)
       }
     },
-    [stageSource],
+    [stageSource, handoffs.length],
   )
 
   const addInput = async (): Promise<void> => {
     if (uploadActive.current || uploadRefDisabled()) return
     const sources = splitSourceInput(sourceInput)
     if (sources.length === 0) return
-    if (sources.length + pendingRef.current.length > MAX_SOURCES) {
+    if (sources.length + pendingRef.current.length + handoffs.length > MAX_SOURCES) {
       setError(`一次最多 ${MAX_SOURCES} 个来源`)
       return
     }
@@ -415,7 +443,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
   /** 上传在途、结果未知或环境未就绪时不再接受新来源。 */
   function uploadRefDisabled(): boolean {
-    return busy || locked || uploading !== null || !ready
+    return busy || locked || removing || removeActive.current || uploading !== null || !ready
   }
 
   const onFilesPicked = (event: React.ChangeEvent<HTMLInputElement>): void => {
@@ -432,14 +460,39 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     if (files.length > 0 && !uploadRefDisabled()) void uploadFiles(files)
   }
 
-  const removeSource = (id: string): void => {
-    setPending(pendingRef.current.filter((source) => source.id !== id))
+  const removeSources = async (sources: PendingSource[]): Promise<void> => {
+    if (uploadRefDisabled() || uploadActive.current) return
+    const stagingIds = sources.filter((source) => source.codeCount !== undefined).map((source) => source.stagingId)
+    const selected = new Set(sources.map((source) => source.stagingId))
     setError(null)
+    if (stagingIds.length === 0) {
+      setPending(pendingRef.current.filter((source) => !selected.has(source.stagingId)))
+      return
+    }
+    removeActive.current = true
+    setRemoving(true)
+    try {
+      await recoverCommand('import.handoff.remove', { stagingIds }, crypto.randomUUID(), false)
+      if (!alive.current) return
+      setHandoffs((current) => current.filter((source) => !selected.has(source.stagingId)))
+      setPending(pendingRef.current.filter((source) => !selected.has(source.stagingId)))
+    } catch (cause) {
+      if (alive.current) setError(`移除来源时未收到成功确认：${messageOf(cause)}`)
+    } finally {
+      removeActive.current = false
+      if (alive.current) {
+        setRemoving(false)
+        void loadHandoffs(true)
+      }
+    }
   }
 
-  const applySuccess = (payload: ImportResult, requestId: string, clearPending: boolean): void => {
+  const applySuccess = (payload: ImportResult, requestId: string, sources: RetryState['sources']): void => {
     setResult(payload)
-    if (clearPending) setPending([])
+    const accepted = new Set(sources.map((source) => source.stagingId))
+    setPending(pendingRef.current.filter((source) => !accepted.has(source.stagingId)))
+    setHandoffs((current) => current.filter((source) => !accepted.has(source.stagingId)))
+    void loadHandoffs(true)
     setRetry((current) => (current?.requestId === requestId ? null : current))
     setError(null)
     const first = payload.sources[0]
@@ -451,42 +504,43 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }
 
   const submittedSources = (): RetryState['sources'] =>
-    pendingRef.current.map((source) => ({ kind: source.kind, name: source.name, stagingId: source.stagingId }))
+    [
+      ...pendingRef.current.map(({ kind, name, stagingId }) => ({ kind, name, stagingId })),
+      ...handoffs.map(({ name, stagingId }) => ({ kind: 'text' as const, name, stagingId })),
+    ]
 
-  /** 发出一次提交；返回是否拿到了确定结果（结果未知时由界面给出重试入口）。 */
+  /** 发出一次提交；结果未知时保留原来源和请求身份。 */
   const send = async (
     requestId: string,
     sources: RetryState['sources'],
-    clearPending: boolean,
-  ): Promise<boolean> => {
-    if (busy || uploadActive.current) return false
+  ): Promise<void> => {
+    if (busy || uploadActive.current || removeActive.current) return
     setBusy(true)
     setError(null)
     setSubmitRejected(false)
     try {
       const response = await recoverCommand('import.submit', { sources }, requestId, retry?.requestId === requestId)
-      if (!alive.current) return true
-      applySuccess(api.readImportResult(response), requestId, clearPending)
-      return true
+      if (!alive.current) return
+      applySuccess(api.readImportResult(response), requestId, sources)
     } catch (cause) {
-      if (!alive.current) return false
+      if (!alive.current) return
       if (cause instanceof api.ApiFailure && cause.rejected) {
         setRetry(null)
         setSubmitRejected(true)
         setError(`本次提交未受理。 ${cause.message} 可以修改来源后再提交。`)
+        void loadHandoffs(true)
         refresh()
       } else {
         const reason =
           cause instanceof api.ApiFailure && (cause.status === 401 || cause.status === 403)
             ? '宿主拒绝了这次请求（可能需要重新登录），目前不确定它是否已经提交。'
             : `结果未知：${messageOf(cause)}。`
-        setRetry({ requestId, sources, clearPending })
+        setRetry({ requestId, sources })
         setError(
           `${reason}这次提交的 ${sources.length} 个来源已锁定；` +
             '点「核对本次提交」先查回执，查不到再按原请求续跑。',
         )
       }
-      return false
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -496,43 +550,23 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     // 结果未知时只按首次提交的快照重试：来源此时已锁定，编辑过的列表不会混进原 requestId。
     const sources = retry?.sources ?? submittedSources()
     if (sources.length === 0) return
-    await send(retry?.requestId ?? crypto.randomUUID(), sources, retry?.clearPending ?? true)
-  }
-
-  /** 明确提交草稿：把它作为文本来源走同一条导入链，只有这次提交会发布候选。 */
-  const submitDraft = async (body: string): Promise<boolean> => {
-    if (busy || uploadActive.current || locked) {
-      throw new Error('先把上一个提交的结果处理完（重试或改用新来源），再提交草稿。')
+    if (sources.length > MAX_SOURCES) {
+      setError(`一次最多 ${MAX_SOURCES} 个来源，请先移除多余来源。`)
+      return
     }
-    uploadActive.current = true
-    setUploading({ done: 0, total: 1 })
-    const staged = await api.stageFile(TEXT_SOURCE_NAME, 'text', new Blob([body], { type: 'text/plain' })).finally(() => {
-      uploadActive.current = false
-      if (alive.current) setUploading(null)
-    })
-    if (!alive.current) return false
-    return send(crypto.randomUUID(), [{ kind: 'text', name: TEXT_SOURCE_NAME, stagingId: staged.stagingId }], false)
+    await send(retry?.requestId ?? crypto.randomUUID(), sources)
   }
 
   const resume = async (request: ImportRequest): Promise<void> => {
-    if (busy || uploadActive.current) return
+    if (busy || uploadActive.current || removeActive.current) return
     setBusy(true)
     setError(null)
     try {
-      const response = await api.execute(request.requestId, {
-        name: 'import.submit',
-        input: {
-          sources: request.sources.map((source) => ({
-            kind: source.kind as SourceKind,
-            name: source.name,
-            stagingId: source.stagingId,
-          })),
-        },
-      })
-      if (alive.current) {
-        const clearPending = retry?.requestId === request.requestId && retry.clearPending
-        applySuccess(api.readImportResult(response.result), request.requestId, clearPending)
-      }
+      const sources = request.sources.map(({ kind, name, stagingId }) => ({
+        kind: kind as SourceKind, name, stagingId,
+      }))
+      const response = await api.execute(request.requestId, { name: 'import.submit', input: { sources } })
+      if (alive.current) applySuccess(api.readImportResult(response.result), request.requestId, sources)
     } catch (cause) {
       if (alive.current) {
         setError(`继续 ${request.requestId} 失败：${messageOf(cause)}`)
@@ -617,6 +651,16 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const publishedBatches = result?.sources.filter((source) => source.status === 'published') ?? []
   const waiting = result?.sources.filter((source) =>
     source.status === 'awaiting_confirmation' || source.status === 'awaiting_selection').length ?? 0
+  const conclusion = busy ? (locked ? '正在核对本次提交…' : '正在提交导入…')
+    : locked ? '上一次提交没有拿到确定结果'
+    : submitRejected && error !== null ? '本次提交未受理'
+    : visibleSources.length > 0 ? `${visibleSources.length} 个来源待提交`
+    : result === null ? null
+    : waiting > 0 ? `${waiting} 个批次需要确认`
+    : !result.complete ? '本次提交已受理，还有来源等待处理'
+    : publishedBatches.length === 1 && result.sources.length === 1
+      ? `已导入 ${publishedBatches[0]!.counts.recognized} 只，跳过 ${publishedBatches[0]!.counts.skipped} 只`
+      : publishedBatches.length > 0 ? `${publishedBatches.length} 个批次已发布` : '本次处理完成，请查看批次结果'
   const recognizedInSelection = selected !== null && selected.counts.recognized > 0
   const stockRange = selected === null ? '' : `${selected.offset + 1}–${selected.offset + selected.stocks.length} 行 / 共 ${selected.stockTotal} 行`
   const selection = selected?.selection ?? null
@@ -649,18 +693,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
       <div className="ds-import-layout">
         <div style={stack}>
-          <h2 className="ds-work-area-title">
-            {busy ? (locked ? '正在核对本次提交…' : '正在提交导入…')
-              : locked ? '上一次提交没有拿到确定结果'
-              : submitRejected && error !== null ? '本次提交未受理'
-              : pending.length > 0 ? `${pending.length} 个来源待提交`
-              : result === null ? '粘贴内容或添加文件，开始一次导入'
-              : waiting > 0 ? `${waiting} 个批次需要确认`
-              : !result.complete ? '本次提交已受理，还有来源等待处理'
-              : publishedBatches.length === 1 && result.sources.length === 1
-                ? `已导入 ${publishedBatches[0]!.counts.recognized} 只，跳过 ${publishedBatches[0]!.counts.skipped} 只`
-                : publishedBatches.length > 0 ? `${publishedBatches.length} 个批次已发布` : '本次处理完成，请查看批次结果'}
-          </h2>
+          {conclusion === null ? null : <h2 className="ds-work-area-title">{conclusion}</h2>}
           <section className="ds-import-entry" style={{ ...card, display: 'grid' }}>
             <div>
               <label className="ds-import-heading" htmlFor={sourceInputId}>股票代码、表格文本或链接</label>
@@ -695,44 +728,60 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             </div>
             <div className="ds-import-pending">
               <h2 className="ds-import-heading">待提交</h2>
-            {pending.length === 0 ? (
-              <span style={note}>还没有待提交的来源。</span>
-            ) : (
-              <ul style={list}>
-                {pending.map((source) => (
-                  <li key={source.id} style={{ ...row, justifyContent: 'space-between' }}>
-                    <span style={{ ...row, minWidth: 0, overflowWrap: 'anywhere' }}>
-                      <span style={badge('idle')}>{kindLabel(source.kind)}</span>
-                      <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
-                    </span>
-                    <span style={row}>
-                      <span style={note}>{formatSize(source.size)}</span>
-                      <button type="button" style={button(false, true)} disabled={uploadRefDisabled()} onClick={() => removeSource(source.id)}>
-                        移除
-                      </button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
+              {handoffError === null ? null : (
+                <p style={errorText} role="alert">
+                  读取待提交问财结果失败：{handoffError}{' '}
+                  <button type="button" style={textButton} onClick={() => void loadHandoffs()}>重新读取</button>
+                </p>
+              )}
+              {visibleSources.length === 0 ? (
+                <span style={note}>还没有待提交的来源。</span>
+              ) : (
+                <ul style={list}>
+                  {visibleSources.map((source) => (
+                    <li key={source.id} style={{ ...row, justifyContent: 'space-between' }}>
+                      <span style={{ ...row, minWidth: 0, overflowWrap: 'anywhere' }}>
+                        <span style={badge('idle')}>{source.codeCount === undefined ? kindLabel(source.kind) : '问财'}</span>
+                        <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
+                        {source.receivedAt === undefined ? null : (
+                          <time style={note} dateTime={source.receivedAt}>{formatStamp(source.receivedAt)}</time>
+                        )}
+                      </span>
+                      <span style={row}>
+                        <span style={note}>
+                          {source.codeCount === undefined ? formatSize(source.size ?? 0) : `${source.codeCount} 个代码`}
+                        </span>
+                        <button type="button" style={button(false, true)} disabled={uploadRefDisabled()}
+                          onClick={() => void removeSources([source])}>
+                          移除
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <div className="ds-submit-row" style={row}>
-              {retry !== null || pending.length > 0 ? (
-                <button type="button" style={button(false)} disabled={busy || uploading !== null}
+              {retry !== null || visibleSources.length > 0 ? (
+                <button type="button" style={button(false)} disabled={!ready || busy || removing || uploading !== null}
                   onClick={() => {
-                    if (retry?.clearPending ?? true) setPending([])
+                    if (retry === null) {
+                      void removeSources(visibleSources)
+                      return
+                    }
+                    setPending([])
                     setRetry(null)
                     setError(null)
+                    void loadHandoffs(true)
                   }}>
                   {retry === null ? "清空" : "改用新来源重新提交"}
                 </button>
               ) : null}
-              <button type="button" style={button(retry !== null || pending.length > 0)}
-                disabled={!ready || busy || uploading !== null || (retry === null && pending.length === 0)}
+              <button type="button" style={button(retry !== null || visibleSources.length > 0)}
+                disabled={!ready || busy || removing || uploading !== null || (retry === null && visibleSources.length === 0)}
                 onClick={() => void submit()}>
                 {busy ? "正在提交…" : retry !== null ? "核对本次提交"
-                  : pending.length === 0 ? "先选择来源" : "提交导入（" + pending.length + " 个来源）"}
+                  : visibleSources.length === 0 ? "先选择来源" : "提交导入（" + visibleSources.length + " 个来源）"}
               </button>
             </div>
             {retry === null ? null : <span className="ds-import-feedback" style={note}>
@@ -788,7 +837,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           )}
 
           <div className="ds-import-activity">
-            <div style={stack}>
+            <div className="ds-import-result-column" style={stack}>
           {detailError === null ? null : <p style={errorText} role="alert">
             结果读取失败。{detailError}{' '}
             <button type="button" style={textButton} onClick={() => void loadDetail()}>重新读取</button>
@@ -825,13 +874,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           )}
 
           {selected === null ? (
-            <section style={card}>
+            <section className={selectedId === null ? 'ds-import-result-empty' : undefined} style={card}>
               <div style={cardHeader}>
                 <h2 className="ds-import-heading" ref={resultTitle} tabIndex={-1}>{resultLabel}</h2>
                 {returnToCurrent}
               </div>
-              <span style={note}>{selectedId === null ? '提交后在这里查看结果。'
-                : detailError === null ? '正在读取批次…' : '暂时无法查看批次。'}</span>
+              {selectedId === null ? <ImportMetrics batch={null} /> : (
+                <span style={note}>{detailError === null ? '正在读取批次…' : '暂时无法查看批次。'}</span>
+              )}
             </section>
           ) : (
             <section className="ds-import-result" style={card} aria-label="批次导入结果">
@@ -858,17 +908,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               </span> : null}
               <details className="ds-work-area-details">
                 <summary>批次详情</summary>
-              <dl className="ds-import-metrics">
-                {([
-                  ['来源总数', selected.counts.declared ?? '—'], ['解析条数', selected.counts.parsed],
-                  ['去重股票', selected.counts.unique], ['识别股票', selected.counts.recognized],
-                  ['跳过', selected.counts.skipped], ['新增候选项', selected.counts.new],
-                  ['合并候选项', selected.counts.merged], ['重新归类', selected.counts.reopened],
-                  ['导入日', selected.importDate],
-                ] as const).map(([label, value]) => (
-                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
-                ))}
-              </dl>
+              <ImportMetrics batch={selected} />
               <span style={note}>
                 {kindLabel(selected.kind)} · 受理于 {formatStamp(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
               </span>
@@ -1157,16 +1197,26 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
             ) : null}
           </section>
           </div>
-          <ImportDraft
-            active={props.active}
-            refreshToken={reloadToken}
-            submitBlocked={busy || locked || uploading !== null || !ready}
-            onSubmitDraft={submitDraft}
-              onPrefillBlocked={props.onPrefillBlocked}
-          />
         </div>
       </div>
     </div>
+  )
+}
+
+function ImportMetrics({ batch }: { batch: ImportBatchSummary | null }): React.ReactElement {
+  const counts = batch?.counts
+  return (
+    <dl className="ds-import-metrics">
+      {([
+        ['来源总数', counts?.declared], ['解析条数', counts?.parsed],
+        ['去重股票', counts?.unique], ['识别股票', counts?.recognized],
+        ['跳过', counts?.skipped], ['新增候选项', counts?.new],
+        ['合并候选项', counts?.merged], ['重新归类', counts?.reopened],
+        ['导入日', batch?.importDate],
+      ] as const).map(([label, value]) => (
+        <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>
+      ))}
+    </dl>
   )
 }
 

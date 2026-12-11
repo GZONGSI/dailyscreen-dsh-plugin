@@ -20,7 +20,6 @@ from .models import (
 )
 
 #: 每个数据目录只有一份导入草稿：它是"选股结果交接"的落点，也是用户正在编辑的那份。
-DRAFT_ID = "default"
 
 
 def _batch_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -166,87 +165,37 @@ def get_source(conn: sqlite3.Connection, request_id: str, position: int) -> dict
 # --- 草稿与交接 ---
 
 
-def get_draft(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT body, revision, updated_at FROM import_drafts WHERE draft_id = ?", (DRAFT_ID,)
-    ).fetchone()
-    if row is None:
-        return None
-    return {"body": row["body"], "revision": int(row["revision"]), "updatedAt": row["updated_at"]}
-
-
-def put_draft(conn: sqlite3.Connection, *, body: str, revision: int, updated_at: str) -> None:
-    conn.execute(
-        "INSERT INTO import_drafts (draft_id, body, revision, updated_at) VALUES (?, ?, ?, ?)"
-        " ON CONFLICT(draft_id) DO UPDATE SET body = excluded.body,"
-        " revision = excluded.revision, updated_at = excluded.updated_at",
-        (DRAFT_ID, body, revision, updated_at),
-    )
-
-
-def insert_handoff(
-    conn: sqlite3.Connection, *, handoff_id: str, source: str, codes: list[str], created_at: str
+def insert_pending_handoff(
+    conn: sqlite3.Connection, *, staging_id: str, name: str, body: str,
+    code_count: int, received_at: str,
 ) -> None:
     conn.execute(
-        "INSERT INTO import_handoffs (handoff_id, source, codes, created_at) VALUES (?, ?, ?, ?)",
-        (handoff_id, source, json.dumps(codes, ensure_ascii=False), created_at),
+        "INSERT INTO import_pending_handoffs VALUES (?, ?, ?, ?, ?)",
+        (staging_id, name, body, code_count, received_at),
     )
 
 
-def _handoff_row(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "handoffId": row["handoff_id"],
-        "source": row["source"],
-        "codes": json.loads(row["codes"]),
-        "createdAt": row["created_at"],
-        "appliedAt": row["applied_at"],
-        "appliedMode": row["applied_mode"],
-        "appliedRevision": row["applied_revision"],
-    }
+def pending_handoffs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [
+        {"stagingId": row["staging_id"], "name": row["name"],
+         "codeCount": row["code_count"], "receivedAt": row["received_at"]}
+        for row in conn.execute(
+            "SELECT staging_id, name, code_count, received_at FROM import_pending_handoffs ORDER BY rowid"
+        )
+    ]
 
 
-def get_handoff(conn: sqlite3.Connection, handoff_id: str) -> dict[str, Any] | None:
+def get_pending_handoff(conn: sqlite3.Connection, staging_id: str) -> tuple[str, str] | None:
     row = conn.execute(
-        "SELECT * FROM import_handoffs WHERE handoff_id = ?", (handoff_id,)
+        "SELECT name, body FROM import_pending_handoffs WHERE staging_id = ?", (staging_id,)
     ).fetchone()
-    return None if row is None else _handoff_row(row)
+    return None if row is None else (row["name"], row["body"])
 
 
-def pending_handoff(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    """最近一次还没处理的交接；有它就说明用户需要决定怎么处理新交接。"""
-    row = conn.execute(
-        "SELECT * FROM import_handoffs WHERE applied_at IS NULL"
-        " ORDER BY created_at DESC, rowid DESC LIMIT 1"
-    ).fetchone()
-    return None if row is None else _handoff_row(row)
-
-
-def supersede_pending_handoffs(conn: sqlite3.Connection, *, applied_at: str, revision: int) -> int:
-    """新的交接到达时，把还没处理的那次记为 superseded；返回被取代的条数。
-
-    只保留一次待处理交接，就不存在"旧的那次永远处理不了"的情况；被取代的事实照样留在库里。
-    """
-    cursor = conn.execute(
-        "UPDATE import_handoffs SET applied_at = ?, applied_mode = 'superseded', applied_revision = ?"
-        " WHERE applied_at IS NULL",
-        (applied_at, revision),
-    )
-    return int(cursor.rowcount)
-
-
-def mark_handoff_applied(
-    conn: sqlite3.Connection,
-    handoff_id: str,
-    *,
-    mode: str,
-    revision: int,
-    applied_at: str,
-) -> None:
-    conn.execute(
-        "UPDATE import_handoffs SET applied_at = ?, applied_mode = ?, applied_revision = ?"
-        " WHERE handoff_id = ? AND applied_at IS NULL",
-        (applied_at, mode, revision, handoff_id),
-    )
+def delete_pending_handoff(conn: sqlite3.Connection, staging_id: str) -> bool:
+    return conn.execute(
+        "DELETE FROM import_pending_handoffs WHERE staging_id = ?", (staging_id,)
+    ).rowcount == 1
 
 
 def verified_uploads(conn: sqlite3.Connection, request_id: str) -> set[tuple[int, str]]:

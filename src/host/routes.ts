@@ -45,7 +45,7 @@ const STAGING_PATH = `${API_PREFIX}/staging`
 const BATCHES_PATH = `${API_PREFIX}/import/batches`
 const BATCH_PATH = `${API_PREFIX}/import/batch`
 const REQUESTS_PATH = `${API_PREFIX}/import/requests`
-const DRAFT_PATH = `${API_PREFIX}/import/draft`
+const HANDOFFS_PATH = `${API_PREFIX}/import/handoffs`
 const CANDIDATES_PATH = `${API_PREFIX}/candidates`
 const CANDIDATE_PATH = `${API_PREFIX}/candidate`
 const OBSERVATION_SECURITY_PATH = `${API_PREFIX}/observation/security`
@@ -414,9 +414,9 @@ async function dispatch(
     return
   }
 
-  if (path === DRAFT_PATH) {
+  if (path === HANDOFFS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('import.draft'))
+    writeJson(res, 200, await runtime.read('import.handoffs'))
     return
   }
 
@@ -496,9 +496,14 @@ async function dispatch(
 
   if (path === MARKET_STATUS_PATH) {
     if (!requireMethod(req, 'GET', res)) return
+    const stockGroup = url.searchParams.get('stockGroup')
+    if (stockGroup !== null && stockGroup !== 'pending' && stockGroup !== 'unconfirmed') {
+      throw new HttpError(400, 'invalid-input', 'stockGroup 必须是 pending 或 unconfirmed')
+    }
     writeJson(res, 200, await runtime.read('market.status', {
       stockLimit: queryInteger(url, 'stockLimit', MARKET_STATUS_STOCK_PAGE, 1, MARKET_STATUS_STOCK_MAX),
       stockOffset: queryInteger(url, 'stockOffset', 0, 0, 1_000_000),
+      ...(stockGroup === null ? {} : { stockGroup }),
     }))
     return
   }

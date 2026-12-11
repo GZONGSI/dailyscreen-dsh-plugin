@@ -53,16 +53,12 @@ from .collaboration.service import (
 )
 from .domain import DomainError, request_fingerprint
 from .request_context import RequestContext, current_context, use_context
-from .imports.drafts import (
-    COMMAND_APPLY as DRAFT_APPLY,
-    COMMAND_HANDOFF as DRAFT_HANDOFF,
-    COMMAND_WRITE as DRAFT_WRITE,
-    DraftService,
-)
 from .imports.service import (
     COMMAND_NAME as IMPORT_SUBMIT,
     RESOLVE_COMMAND as IMPORT_RESOLVE,
     RETRY_COMMAND as IMPORT_RETRY,
+    RECEIVE_HANDOFF,
+    REMOVE_HANDOFF,
     ImportService,
     public_import_result,
 )
@@ -235,13 +231,11 @@ class Core:
         self.schema_version = self.storage.migrate()
         if on_migrated is not None:
             on_migrated()
-        # 证券名单是随包分发的只读参考数据；缺失时由准备状态给出原因，不静默降级。
-        self.catalog = catalog if catalog is not None else SecurityCatalog.load()
+        self.catalog = catalog.copy() if catalog is not None else SecurityCatalog.load()
         self.started_at = utc_stamp(self._clock())
         self.imports = ImportService(self.storage, self.catalog, data_dir)
         if not defer_business_start:
             self.imports.prune()
-        self.drafts = DraftService(self.storage)
         self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
         self.notes = NoteService(self.storage, clock=self._clock)
         self.observation = ObservationService(
@@ -285,9 +279,8 @@ class Core:
             ),
             IMPORT_RESOLVE: CommandSpec(handler=self._command_import_resolve),
             IMPORT_RETRY: CommandSpec(handler=self._command_import_retry),
-            DRAFT_WRITE: CommandSpec(handler=self._command_draft_write),
-            DRAFT_HANDOFF: CommandSpec(handler=self._command_draft_handoff),
-            DRAFT_APPLY: CommandSpec(handler=self._command_draft_apply),
+            RECEIVE_HANDOFF: CommandSpec(handler=self._command_receive_handoff),
+            REMOVE_HANDOFF: CommandSpec(handler=self._command_remove_handoffs),
             CANDIDATE_ACT: CommandSpec(handler=self._command_candidate_act),
             CANDIDATE_NAVIGATE: CommandSpec(handler=self._command_candidate_navigate),
             CANDIDATE_VIEW: CommandSpec(handler=self._command_candidate_view),
@@ -503,8 +496,8 @@ class Core:
             return self.imports.batch_detail(payload)
         if kind == "import.requests":
             return self.imports.list_requests(payload)
-        if kind == "import.draft":
-            return self.drafts.read()
+        if kind == "import.handoffs":
+            return self.imports.list_handoffs()
         if kind == "candidate.queue":
             return self.classification.read_queue(payload, viewer=ctx.viewer)
         if kind == CANDIDATE_CLEANUP_POOL:
@@ -1013,11 +1006,10 @@ class Core:
                 flush=True,
             )
 
-    def _command_draft_write(
+    def _command_receive_handoff(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """保存代码草稿（带修订号，别处改过就冲突）。"""
-        return self.drafts.write(
+        return self.imports.receive_handoff(
             request_id=request.request_id,
             actor_id=request.actor_id,
             fingerprint=request.fingerprint,
@@ -1025,23 +1017,10 @@ class Core:
             now=request.now,
         )
 
-    def _command_draft_handoff(
+    def _command_remove_handoffs(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """登记选股结果，可预填空草稿；不发布候选。"""
-        return self.drafts.handoff(
-            request_id=request.request_id,
-            actor_id=request.actor_id,
-            fingerprint=request.fingerprint,
-            payload=payload,
-            now=request.now,
-        )
-
-    def _command_draft_apply(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """用户决定怎么处理这次交接：替换、追加或保留当前编辑。"""
-        return self.drafts.apply(
+        return self.imports.remove_handoffs(
             request_id=request.request_id,
             actor_id=request.actor_id,
             fingerprint=request.fingerprint,

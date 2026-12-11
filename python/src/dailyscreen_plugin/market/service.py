@@ -27,7 +27,7 @@ from ..domain import DomainError
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import BEIJING, utc_stamp
-from . import models, store
+from . import models, security_lists, store
 from .adjust import build_qfq
 from .calendar import (
     TARGET_CALENDAR,
@@ -113,6 +113,7 @@ class MarketService:
     ) -> None:
         self._storage = storage
         self._catalog = catalog
+        security_lists.restore(storage.connection, catalog)
         self._clock = clock
         self.data_dir = data_dir
         self.sources = sources
@@ -252,6 +253,9 @@ class MarketService:
 
     def read_status(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
+        stock_group = data.get("stockGroup")
+        if stock_group is not None and stock_group not in ("pending", "unconfirmed"):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "stockGroup 必须是 pending 或 unconfirmed")
         offset = self._integer(data.get("stockOffset"), 0, 0, 1_000_000)
         limit = self._integer(
             data.get("stockLimit"),
@@ -270,6 +274,7 @@ class MarketService:
             snapshot_ok = store.latest_snapshot(conn, only_ok=True)
             history = store.recent_runs(conn, 10)
             rounds = store.auto_rounds(conn, now.astimezone(BEIJING).date().isoformat())
+            catalog_states = security_lists.read_states(conn)
             last_run = store.active_run(conn) or store.queued_run(conn) or store.latest_finished_run(conn)
             failure_map = store.unresolved_failures(conn)
             turnover_latest = store.turnover_latest(conn, scope)
@@ -330,11 +335,17 @@ class MarketService:
                 exceptions[group].append(stock)
         if last_run is not None and last_run["currentSecurity"] is not None:
             last_run["currentSecurityName"] = names.get(last_run["currentSecurity"])
-        page = stocks[offset : offset + limit]
+        matching_stocks = (
+            stocks if stock_group is None else [stock for stock in stocks if stock["coverageGroup"] == stock_group]
+        )
+        if stock_group is not None and offset >= len(matching_stocks):
+            offset = max(0, (len(matching_stocks) - 1) // limit * limit)
+        page = matching_stocks[offset : offset + limit]
         items = self._status_items(
             scope=scope,
-            catalog_count=len(self._catalog),
-            catalog_source=self._catalog.source,
+            catalog_item=security_lists.status_item(
+                self._catalog, catalog_states, target, enabled=self.sources.securities is not None,
+            ),
             calendar_available=calendar_available,
             calendar_rows=calendar_rows,
             target=target,
@@ -348,6 +359,9 @@ class MarketService:
             last_run=last_run,
         )
         retry_sources = self._unfinished_shared_sources(now, target, months, snapshot) if scope else []
+        catalog_due = self.sources.securities is not None and bool(security_lists.due_markets(catalog_states, target))
+        if catalog_due:
+            retry_sources.append("securities")
         slot = automatic_slot(now, startup=not self._startup_done)
         return {
             "targetTradeDate": target.isoformat(),
@@ -361,7 +375,8 @@ class MarketService:
             "stockTotal": len(stocks),
             "stockOffset": offset,
             "stockLimit": limit,
-            "stocksHasMore": offset + len(page) < len(stocks),
+            "stocksHasMore": offset + len(page) < len(matching_stocks),
+            **({"stockGroup": stock_group} if stock_group is not None else {}),
             "pendingCount": len(pending),
             "coverageCounts": coverage_counts,
             "exceptions": exceptions,
@@ -376,7 +391,7 @@ class MarketService:
                 "slot": slot,
                 "startupPending": not self._startup_done,
                 "rounds": rounds,
-                "completable": bool(scope),
+                "completable": bool(scope) or catalog_due,
                 "reason": self._auto_reason(slot, len(pending), len(turnover_pending), retry_sources),
             },
             "turnover": {
@@ -1401,7 +1416,8 @@ class MarketService:
                         }
                         self._record_receipt(conn, now=now, receipt=receipt, result=result)
                         return result
-                    if not security_ids:
+                    catalog_due = bool(self._catalog_due(conn, estimated_target))
+                    if not security_ids and not catalog_due:
                         result = {
                             "status": "up-to-date",
                             "reason": "还没有已导入或观察中的证券，无需自动补取。",
@@ -1413,7 +1429,7 @@ class MarketService:
                     pending_ids = self._pending_ids(
                         security_ids, estimated_target, conn=conn
                     )
-                    if not pending_ids and not self._unfinished_shared_sources(
+                    if not catalog_due and not pending_ids and not self._unfinished_shared_sources(
                         now, estimated_target, store.calendar_months(conn), self._snapshot(conn)
                     ):
                         heads = {
@@ -1442,6 +1458,14 @@ class MarketService:
                                 conn, now=now, receipt=receipt, result=result
                             )
                             return result
+                catalog_only = self.sources.securities is not None and not security_ids and not store.scope_ids(conn)
+                if catalog_only and not self._catalog_due(conn, estimated_target):
+                    result = {
+                        "status": "up-to-date", "run": None,
+                        "nextStep": "证券名单已是本交易日最新，无需补取。",
+                    }
+                    self._record_receipt(conn, now=now, receipt=receipt, result=result)
+                    return result
                 run_id = f"market-{uuid.uuid4().hex[:12]}"
                 started_at = utc_stamp(now)
                 if mode == "auto" and (
@@ -1467,13 +1491,13 @@ class MarketService:
                     {
                         "runId": run_id,
                         "trigger": mode,
-                        "scope": mode,
+                        "scope": "securities" if catalog_only else mode,
                         "status": RUN_RUNNING,
                         "phase": "prepare",
                         "targetDate": estimated_target.isoformat(),
                         "total": 0,
                         "startedAt": started_at,
-                        "message": "已登记更新；正在读取交易日历与状态。",
+                        "message": "已登记更新；正在准备数据。",
                     },
                 )
                 store.insert_run_targets(conn, run_id, security_ids)
@@ -1486,7 +1510,7 @@ class MarketService:
                     "nextStep": (
                         "已开始更新；界面、取消和普通会话仍可响应，完成后按实际覆盖读取结果。"
                         if not self._run_inline
-                        else "更新已结束；请读取数据中心结果与逐股明细。"
+                        else "更新已结束，可在数据中心查看结果。"
                     ),
                 }
                 # 登记与回执同事务：回执写失败时这一轮也回滚，原请求重放只会登记一次。
@@ -1660,6 +1684,43 @@ class MarketService:
 
     # ------------------------------------------------------------------ 更新执行
 
+    def _catalog_due(self, conn: sqlite3.Connection, target: date) -> list[str]:
+        if self.sources.securities is None:
+            return []
+        return security_lists.due_markets(security_lists.read_states(conn), target)
+
+    def _update_security_lists(
+        self, conn: sqlite3.Connection, run_id: str, target: date, event: threading.Event,
+    ) -> bool:
+        source = self.sources.securities
+        if source is None:
+            return True
+        markets = self._catalog_due(conn, target)
+        if not markets:
+            return True
+        self._update_run(conn, run_id, target_date=target.isoformat(), phase="securities")
+        complete = True
+        for market in markets:
+            self._check_cancelled(event)
+            try:
+                fetched = source.security_list(market, check_cancelled=lambda: self._check_cancelled(event))
+                rows = security_lists.checked_market(self._catalog, market, fetched)
+            except Exception as exc:  # 单个市场的数据源故障不会中断其他市场。
+                self._check_cancelled(event)
+                with self._transaction(conn):
+                    security_lists.record_failure(
+                        conn, market, utc_stamp(self._clock()), source.source_ids[market], str(exc)[:240],
+                    )
+                complete = False
+                continue
+            self._check_cancelled(event)
+            with self._transaction(conn):
+                security_lists.record_success(
+                    conn, market, rows, target, utc_stamp(self._clock()), source.source_ids[market],
+                )
+            self._catalog.publish(rows)
+        return complete
+
     def _execute(
         self,
         *,
@@ -1674,6 +1735,7 @@ class MarketService:
         conn = self._connect()
         calendar_ok = True
         status_ok = True
+        catalog_ok = True
         turnover_failed = 0
         try:
             self._check_cancelled(event)
@@ -1682,12 +1744,23 @@ class MarketService:
             failed = sum(item["status"] == ITEM_FAILED for item in previous_items)
             no_data = sum(item["status"] == ITEM_NO_DATA for item in previous_items)
             next_position = max((item["position"] for item in previous_items), default=-1) + 1
+            update_catalog = mode in ("manual", "retry", "auto") and self.sources.securities is not None
+            run = store.run_row(conn, run_id)
+            if update_catalog and run is not None and run["scope"] == "securities":
+                target, _, _ = resolve_target(now, store.trade_dates(conn), store.calendar_months(conn))
+                catalog_ok = self._update_security_lists(conn, run_id, target, event)
+                self._finish_run(
+                    conn, run_id, status=RUN_SUCCESS if catalog_ok else RUN_PARTIAL,
+                    message="证券名单已更新。" if catalog_ok else "部分市场名单未更新，继续使用已有名单。",
+                    elapsed_ms=round((time.perf_counter() - started_perf) * 1000),
+                )
+                return
             target, _target_source, calendar_ok = self._ensure_calendar(conn, now, event)
-            if previous_items:
-                run = store.run_row(conn, run_id)
-                if run is not None and run["targetDate"] is not None:
-                    target = date.fromisoformat(run["targetDate"])
+            if previous_items and run is not None and run["targetDate"] is not None:
+                target = date.fromisoformat(run["targetDate"])
             self._check_cancelled(event)
+            if update_catalog:
+                catalog_ok = self._update_security_lists(conn, run_id, target, event)
             self._update_run(conn, run_id, target_date=target.isoformat(), phase="status")
             status_ok = self._ensure_status(conn, target, now)
             # 登记时已经固定本轮覆盖范围；执行期间新发布的证券走待补队列。
@@ -1830,10 +1903,10 @@ class MarketService:
             if event.is_set() or self._shutdown.is_set():
                 status = RUN_CANCELLED
             elif not processed:
-                status = RUN_SUCCESS if (calendar_ok and status_ok) else RUN_PARTIAL
+                status = RUN_SUCCESS if calendar_ok and status_ok and catalog_ok else RUN_PARTIAL
             elif failed + no_data == len(processed):
                 status = RUN_FAILED
-            elif failed or pending or not calendar_ok or not status_ok or turnover_pending or turnover_failed:
+            elif failed or pending or not calendar_ok or not status_ok or not catalog_ok or turnover_pending or turnover_failed:
                 status = RUN_PARTIAL
             else:
                 status = RUN_SUCCESS
@@ -1844,6 +1917,8 @@ class MarketService:
             )
             if not processed:
                 message = "本轮未发起逐股更新。" + ("交易日历或状态快照未更新完整。" if not (calendar_ok and status_ok) else "")
+            if not catalog_ok:
+                message += " 部分市场名单未更新，继续使用已有名单。"
             if status == RUN_CANCELLED:
                 message += " 已按取消请求停止，尚未开始的采集没有发出。"
             self._finish_run(
@@ -2348,6 +2423,8 @@ class MarketService:
             snapshot = self._snapshot(conn)
             snapshot_ok = self._snapshot(conn, only_ok=True)
             retry_sources = self._unfinished_shared_sources(now, target, months, snapshot) if scope else []
+            if self._catalog_due(conn, target):
+                retry_sources.append("securities")
             history = tuple(store.suspension_history(conn))
             judged = self._stored_judgments(
                 conn, scope, target, trade_days, heads, snapshot_ok, calendar_available, history
@@ -2586,8 +2663,7 @@ class MarketService:
         self,
         *,
         scope: list[str],
-        catalog_count: int,
-        catalog_source: dict[str, str],
+        catalog_item: dict[str, Any],
         calendar_available: bool,
         calendar_rows: list[dict[str, Any]],
         target: date,
@@ -2600,15 +2676,7 @@ class MarketService:
         turnover_pending: list[str],
         last_run: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
-        effective = catalog_source.get("effective_trade_date") or "未知"
-        items: list[dict[str, Any]] = [
-            {
-                "key": "securities",
-                "label": "证券库",
-                "state": "ok" if catalog_count else "unknown",
-                "message": f"随包证券名单 {catalog_count} 只（生效 {effective}）",
-            }
-        ]
+        items = [catalog_item]
         months = [row["month"] for row in calendar_rows if row["status"] == "ok"]
         if calendar_available:
             calendar_state = "ok"
@@ -2690,7 +2758,7 @@ class MarketService:
         if pending:
             return "在数据中心发起更新，或在个股详情更新当前证券；失败项可单独重试。"
         if retry_sources:
-            return "可在数据中心重试未完成的交易日历或股票状态来源。"
+            return "可在数据中心补齐缺失的共享数据。"
         if turnover_pending:
             return "日线已覆盖；可在数据中心重试未完成的真实换手率。"
         return "行情已覆盖最近已收盘交易日；可查看个股图表或区间统计。"
@@ -2757,7 +2825,7 @@ class MarketService:
             run = store.run_row(conn, run_id)
             if run is not None and run["cancelRequested"] and status != RUN_CANCELLED:
                 status = RUN_CANCELLED
-                message = "已取消。已保存的数据保留，可查看逐股结果。"
+                message = "已取消，已保存的数据保留。"
             store.update_run(
                 conn, run_id, status=status, phase="finish", message=message,
                 finished_at=utc_stamp(self._clock()), elapsed_ms=elapsed_ms, current_security=None,

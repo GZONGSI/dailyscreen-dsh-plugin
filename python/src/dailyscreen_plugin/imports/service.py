@@ -35,11 +35,11 @@ from .models import (
     AWAITING_STATUSES,
     DEFAULT_STOCK_PAGE,
     MAX_CODE_LINES,
-    MAX_DRAFT_CHARS,
     MAX_MESSAGE_CHARS,
     MAX_RECENT_BATCHES,
     MAX_RESOLVE_STEPS,
     MAX_SOURCE_BYTES,
+    MAX_SUPPLEMENT_CHARS,
     MAX_SOURCES,
     MAX_STOCK_PAGE,
     MAX_TOTAL_BYTES,
@@ -69,9 +69,12 @@ from .xlsx import parse_xlsx
 COMMAND_NAME = "import.submit"
 RESOLVE_COMMAND = "import.resolve"
 RETRY_COMMAND = "import.retry"
+RECEIVE_HANDOFF = "import.handoff.receive"
+REMOVE_HANDOFF = "import.handoff.remove"
 
 #: 上传暂存 id 与原件文件名的形状：都是数据目录里的普通文件名，不接受路径。
 STAGING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+HANDOFF_ID_RE = re.compile(r"handoff-[0-9a-f]{56}")
 ARCHIVE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.src$")
 KIND_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 
@@ -128,6 +131,31 @@ def _require_int(value: Any, *, name: str, low: int, high: int, default: int) ->
     if value < low or value > high:
         raise DomainError(protocol.ERR_INVALID_INPUT, f"{name} 必须在 {low}..{high} 之间")
     return value
+
+
+def _read_handoff_codes(value: Any) -> list[str]:
+    """交接只收股票代码：去空白、去空行、按首次出现去重，保留前导零。"""
+    if not isinstance(value, list) or not value:
+        raise DomainError(protocol.ERR_INVALID_INPUT, "codes 必须是至少包含 1 个代码的数组")
+    if len(value) > MAX_CODE_LINES:
+        raise DomainError(protocol.ERR_INVALID_INPUT, f"一次交接最多 {MAX_CODE_LINES} 个代码")
+    codes: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "codes 的每一项都必须是字符串")
+        code = raw.strip()
+        if not code:
+            continue
+        if len(code) > 32:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "每个代码必须是 1..32 个字符的字符串")
+        if code in seen:
+            continue
+        seen.add(code)
+        codes.append(code)
+    if not codes:
+        raise DomainError(protocol.ERR_INVALID_INPUT, "codes 里没有有效的代码")
+    return codes
 
 
 def _request_conflict(request_id: str, detail: str) -> DomainError:
@@ -221,6 +249,51 @@ class ImportService:
         return {"archives": removed_archives, "staging": removed_staging}
 
     # --- 受理与执行 ---
+
+    def list_handoffs(self) -> dict[str, Any]:
+        return {"sources": store.pending_handoffs(self._storage.connection)}
+
+    def receive_handoff(
+        self, *, request_id: str, actor_id: str, fingerprint: str, payload: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        codes = _read_handoff_codes(payload.get("codes"))
+        name = payload.get("source")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
+            raise DomainError(protocol.ERR_INVALID_INPUT, "交接来源须为 1 至 40 字的说明")
+        staging_id = f"handoff-{sha256_text(request_id)[:56]}"
+        received_at = utc_stamp(now)
+        handoff = {"stagingId": staging_id, "name": name.strip(), "codeCount": len(codes), "receivedAt": received_at}
+        result = {"requestId": request_id, "handoff": handoff, "nextStep": f"已加入待提交，共 {len(codes)} 个代码。"}
+        with self._storage.transaction() as conn:
+            if len(store.pending_handoffs(conn)) >= MAX_SOURCES:
+                raise DomainError(protocol.ERR_STATE_CONFLICT, "待提交的问财结果已满，请先处理已有来源")
+            store.insert_pending_handoff(
+                conn, staging_id=staging_id, name=handoff["name"], body="\n".join(codes),
+                code_count=len(codes), received_at=received_at,
+            )
+            Storage.record_receipt_in(
+                conn, request_id=request_id, command_name=RECEIVE_HANDOFF, actor_id=actor_id,
+                status="committed", created_at=received_at, fingerprint=fingerprint, result=result,
+            )
+        return result
+
+    def remove_handoffs(
+        self, *, request_id: str, actor_id: str, fingerprint: str, payload: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        staging_ids = payload.get("stagingIds")
+        if (
+            not isinstance(staging_ids, list) or not 1 <= len(staging_ids) <= MAX_SOURCES
+            or any(not isinstance(key, str) or HANDOFF_ID_RE.fullmatch(key) is None for key in staging_ids)
+        ):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "请选择要移除的问财交接")
+        with self._storage.transaction() as conn:
+            removed = sum(store.delete_pending_handoff(conn, key) for key in dict.fromkeys(staging_ids))
+            result = {"requestId": request_id, "removed": removed, "nextStep": "待提交列表已更新。"}
+            Storage.record_receipt_in(
+                conn, request_id=request_id, command_name=REMOVE_HANDOFF, actor_id=actor_id,
+                status="committed", created_at=utc_stamp(now), fingerprint=fingerprint, result=result,
+            )
+        return result
 
     def command_owner(self, request_id: str) -> str | None:
         return store.command_owner(self._storage.connection, request_id)
@@ -318,15 +391,27 @@ class ImportService:
     ) -> tuple[list[AcceptedSource], str, str]:
         """受理：先把原件读到内存（缺一不可），再原子写副本并在同一事务登记。"""
         contents: list[bytes] = []
+        handoff_ids: list[str] = []
         total_bytes = 0
         for declaration in declarations:
-            staging = self._staging_path(declaration.staging_id)
-            if not staging.is_file():
-                raise DomainError(
-                    protocol.ERR_STAGING_MISSING,
-                    f"来源 {declaration.name} 的上传原件已不在（可能已清理）；请重新选择文件后再提交",
-                )
-            data = staging.read_bytes()
+            key = declaration.staging_id
+            if HANDOFF_ID_RE.fullmatch(key):
+                handoff = store.get_pending_handoff(self._storage.connection, key)
+                if handoff is None:
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "该问财交接已移除或受理，请重新读取待提交来源")
+                name, body = handoff
+                if declaration.kind != "text" or declaration.name != name:
+                    raise DomainError(protocol.ERR_INVALID_INPUT, "问财交接的来源类型或名称与登记信息不一致")
+                data = body.encode("utf-8")
+                handoff_ids.append(key)
+            else:
+                staging = self._staging_path(key)
+                if not staging.is_file():
+                    raise DomainError(
+                        protocol.ERR_STAGING_MISSING,
+                        f"来源 {declaration.name} 的上传原件已不在（可能已清理）；请重新选择文件后再提交",
+                    )
+                data = staging.read_bytes()
             if len(data) > MAX_SOURCE_BYTES:
                 raise DomainError(
                     protocol.ERR_INVALID_INPUT,
@@ -358,6 +443,9 @@ class ImportService:
         created_at = utc_stamp(now)
         fingerprint = self._acceptance_fingerprint(actor_id, accepted)
         with self._storage.transaction() as conn:
+            for handoff_id in handoff_ids:
+                if not store.delete_pending_handoff(conn, handoff_id):
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "该问财交接已移除或受理，请重新读取待提交来源")
             store.insert_request(
                 conn,
                 request_id=request_id,
@@ -390,6 +478,11 @@ class ImportService:
             recorded = record["declaration"]
             if (declaration.kind, declaration.name) != (recorded.kind, recorded.name):
                 raise _request_conflict(request_id, "来源类型或名称与首次受理不一致")
+            if HANDOFF_ID_RE.fullmatch(recorded.staging_id) or HANDOFF_ID_RE.fullmatch(declaration.staging_id):
+                if declaration.staging_id != recorded.staging_id:
+                    raise _request_conflict(request_id, "问财交接与首次受理不一致")
+                sources.append(RecordedSource(record=record, declaration=declaration, staged=None))
+                continue
             ref = (record["position"], declaration.staging_id)
             known = declaration.staging_id == recorded.staging_id or ref in verified
             staged = self._staged_bytes(declaration.staging_id)
@@ -677,8 +770,9 @@ class ImportService:
         stocks: list[BatchStock] = []
         recognized: list[Security] = []
         seen: set[str] = set()
+        catalog = self._catalog.copy()
         for index, candidate in enumerate(candidates):
-            security = self._catalog.lookup(candidate.normalized_code, candidate.market)
+            security = catalog.lookup(candidate.normalized_code, candidate.market)
             identity = security.security_id if security is not None else f"unknown:{candidate.normalized_code}"
             # 回显截断只影响展示：身份仍按全文判定，完整内容以保存的原件为准。
             common = {
@@ -1091,6 +1185,8 @@ class ImportService:
 
     def _delete_staging(self, sources: list[AcceptedSource]) -> None:
         for source in sources:
+            if HANDOFF_ID_RE.fullmatch(source.declaration.staging_id):
+                continue
             try:
                 (self._staging_dir / source.declaration.staging_id).unlink(missing_ok=True)
             except OSError:
@@ -1186,8 +1282,8 @@ def _read_resolve_input(payload: dict[str, Any]) -> tuple[str, str | None, int |
     if codes is not None:
         if not isinstance(codes, str) or not codes.strip():
             raise DomainError(protocol.ERR_INVALID_INPUT, "codes 必须是非空字符串")
-        if len(codes) > MAX_DRAFT_CHARS:
-            raise DomainError(protocol.ERR_INVALID_INPUT, f"补录代码最多 {MAX_DRAFT_CHARS} 个字符")
+        if len(codes) > MAX_SUPPLEMENT_CHARS:
+            raise DomainError(protocol.ERR_INVALID_INPUT, f"补录代码最多 {MAX_SUPPLEMENT_CHARS} 个字符")
         if len(_code_lines(codes)) > MAX_CODE_LINES:
             raise DomainError(protocol.ERR_INVALID_INPUT, f"补录代码最多 {MAX_CODE_LINES} 行")
     return batch_id, (sheet.strip() if isinstance(sheet, str) else None), column_index, codes

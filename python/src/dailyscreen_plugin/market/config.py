@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ..securities import Security
 from .fixture_sources import FixtureSources
 from .models import CalendarMonth, DailyCapture, MarketSourceError, StatusSnapshot, Turnover
+from .security_sources import ListedSecuritiesSource
 from .sources import (
     EastmoneyStatusSource,
     EastmoneyTurnoverSource,
@@ -48,6 +51,12 @@ class StatusSource(Protocol):
     def snapshot(self, *, for_date) -> StatusSnapshot: ...
 
 
+class SecuritiesSource(Protocol):
+    source_ids: dict[str, str]
+
+    def security_list(self, exchange: str, *, check_cancelled: Callable[[], None]) -> list[Security]: ...
+
+
 @dataclass(frozen=True)
 class MarketSources:
     daily: DailySource
@@ -55,6 +64,7 @@ class MarketSources:
     calendar: CalendarSource
     status: StatusSource
     label: str
+    securities: SecuritiesSource | None = None
 
 
 class CompositeTurnoverSource:
@@ -91,6 +101,7 @@ def build_sources(data_dir: Path, *, fixture: Path | None = None) -> MarketSourc
             calendar=sources,
             status=sources,
             label=str(fixture),
+            securities=sources if sources.has_security_lists() else None,
         )
     return MarketSources(
         daily=TdxDailySource(data_dir / "market-cache"),
@@ -98,4 +109,5 @@ def build_sources(data_dir: Path, *, fixture: Path | None = None) -> MarketSourc
         calendar=SzseCalendarSource(),
         status=EastmoneyStatusSource(),
         label="tdx.raw+sina.qfq-factor / tencent.turnover / szse.monthList / eastmoney.stock_tfp",
+        securities=ListedSecuritiesSource(),
     )

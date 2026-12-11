@@ -1,8 +1,8 @@
-"""批次内确认、重试与导入草稿：真实 Core 入口上的行为测试。
+"""批次内确认、重试与问财待提交：真实 Core 入口上的行为测试。
 
 覆盖：文本/XLSX/链接来源发布、混合提交的逐来源状态、待选择选项与最小预览、
-选工作表再选代码列、补录链接代码沿用原导入日、从保留原件重试、草稿的修订冲突与
-交接处理（替换/追加/保留），以及"只有明确提交才发布候选"。
+选工作表再选代码列、补录链接代码沿用原导入日、从保留原件重试，
+以及问财待提交来源的登记、移除和显式提交。
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -349,178 +350,90 @@ class RetryTest(ImportTestBase):
         self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
 
 
-class DraftTest(ImportTestBase):
-    def draft(self) -> dict:
-        return self.core.read("import.draft", {})
+class DraftRemovalMigrationTest(ImportTestBase):
+    def setUp(self) -> None:
+        # v28 的 Core 尚未从数据库加载证券名单。
+        with (
+            patch("dailyscreen_plugin.storage.SCHEMA_VERSION", 28),
+            patch("dailyscreen_plugin.market.security_lists.restore"),
+        ):
+            super().setUp()
 
-    def write(self, request_id: str, body: str, expected_revision: int) -> dict:
-        return self.core.execute(
-            request_id,
-            "web-panel",
-            {"name": "import.draft.write", "input": {"body": body, "expectedRevision": expected_revision}},
+    def test_upgrade_removes_drafts_and_preserves_published_imports(self) -> None:
+        submitted = submit(
+            self.core, "formal-import", [declaration("sample.txt", stage(self.core, "000001"), "text")],
         )
+        batch_id = submitted["result"]["sources"][0]["batchId"]
+        batch = self.batch_detail(batch_id)
+        queue = self.core.read("candidate.queue", {})["items"]
+        storage = self.core.storage
+        stamp = "2026-11-16T01:00:00Z"
+        with storage.transaction() as conn:
+            conn.execute("INSERT INTO import_drafts VALUES (?, ?, 1, ?)", ("codes", "600519", stamp))
+            conn.execute(
+                "INSERT INTO import_handoffs (handoff_id, source, codes, created_at) VALUES (?, ?, ?, ?)",
+                ("old-handoff", "问财结果", '["600519"]', stamp),
+            )
+        old_commands = ("import.draft.write", "import.draft.handoff", "import.draft.apply")
+        for command in old_commands:
+            storage.record_receipt(
+                request_id=command, command_name=command, actor_id="web-panel",
+                status="committed", created_at=stamp, fingerprint=command, result={"removedOnUpgrade": True},
+            )
+        receipt = storage.get_receipt("formal-import")
 
-    def handoff(self, request_id: str, codes: list[str], source: str = "问财结果", **input_fields) -> dict:
-        return self.core.execute(
-            request_id,
-            "web-panel",
-            {"name": "import.draft.handoff", "input": {"codes": codes, "source": source, **input_fields}},
-        )
-
-    def apply(self, request_id: str, handoff_id: str, mode: str, expected_revision: int) -> dict:
-        return self.core.execute(
-            request_id,
-            "web-panel",
-            {
-                "name": "import.draft.apply",
-                "input": {"handoffId": handoff_id, "mode": mode, "expectedRevision": expected_revision},
-            },
-        )
-
-    def test_draft_starts_empty_and_says_what_to_do(self) -> None:
-        view = self.draft()
-        self.assertIsNone(view["draft"])
-        self.assertIsNone(view["handoff"])
-        self.assertIn("还没有代码草稿", view["nextStep"])
-
-    def test_saved_draft_survives_a_restart_and_keeps_editing_possible(self) -> None:
-        written = self.write("d-1", "000001\n600519", 0)
-        self.assertEqual(written["status"], "committed")
-        self.assertEqual(written["result"]["draft"]["revision"], 1)
-        self.assertEqual(written["result"]["draft"]["lineCount"], 2)
         self.restart()
-        view = self.draft()
-        self.assertEqual(view["draft"]["body"], "000001\n600519")
-        self.assertEqual(view["draft"]["revision"], 1)
-        edited = self.write("d-2", "000001\n600519\n300750", 1)
-        self.assertEqual(edited["result"]["draft"]["revision"], 2)
-        # 别处改过之后用旧修订保存：明确冲突，不覆盖正在编辑的内容。
-        error = conflict(self, lambda: self.write("d-3", "600000", 1))
-        self.assertIn("当前修订 2", error.message)
-        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519\n300750")
 
-    def test_saving_the_same_request_twice_does_not_bump_the_revision(self) -> None:
-        self.write("d-4", "000001", 0)
-        replay = self.write("d-4", "000001", 0)
-        self.assertEqual(replay["status"], "replayed")
-        self.assertEqual(replay["result"]["draft"]["revision"], 1)
+        storage = self.core.storage
+        self.assertGreater(storage.schema_version, 28)
+        self.assertEqual(storage.connection.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('import_drafts', 'import_handoffs')"
+        ).fetchall(), [])
+        self.assertEqual(self.core.read("import.handoffs", {})["sources"], [])
+        for command in old_commands:
+            self.assertIsNone(storage.get_receipt(command))
+        self.assertEqual(storage.get_receipt("formal-import"), receipt)
+        self.assertEqual(self.batch_detail(batch_id), batch)
+        self.assertEqual(self.core.read("candidate.queue", {})["items"], queue)
 
-    def test_handoff_waits_for_a_user_decision_and_does_not_touch_the_draft(self) -> None:
-        self.write("d-5", "000001", 0)
-        received = self.handoff("h-1", ["600519", "688981", "600519", " "])
-        self.assertEqual(received["status"], "committed")
-        self.assertEqual(received["result"]["handoff"]["codeCount"], 2)
-        # 草稿卡显示“预填了什么”：只带几个代码，完整正文仍由用户决定后才写入。
-        self.assertEqual(received["result"]["handoff"]["codePreview"], ["600519", "688981"])
-        view = self.draft()
-        self.assertEqual(view["draft"]["body"], "000001")
-        self.assertEqual(view["handoff"]["source"], "问财结果")
-        self.assertEqual(view["handoff"]["codePreview"], ["600519", "688981"])
-        self.assertIn("有新的选股结果交接", view["nextStep"])
-        self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
 
-    def test_handoff_preview_is_capped_but_all_codes_reach_the_draft(self) -> None:
-        codes = [f"{index:06d}" for index in range(1, 11)]
-        received = self.handoff("h-preview", codes)
-        preview = received["result"]["handoff"]["codePreview"]
-        self.assertEqual(len(preview), 8)
-        self.assertEqual(preview, codes[:8])
-        self.assertEqual(received["result"]["handoff"]["codeCount"], 10)
-        applied = self.apply(
-            "h-preview-apply",
-            received["result"]["handoff"]["handoffId"],
-            "replace",
-            0,
-        )
-        self.assertEqual(applied["status"], "committed")
-        self.assertEqual(self.draft()["draft"]["body"], "\n".join(codes))
+class PendingHandoffTest(ImportTestBase):
+    def handoff(self, request_id, codes):
+        return self.core.execute(request_id, "web-panel", {
+            "name": "import.handoff.receive", "input": {"codes": codes, "source": "问财结果"},
+        })
 
-    def test_requested_prefill_is_atomic_and_preserves_a_nonempty_draft(self) -> None:
-        codes = ["000001", "600519"]
-        received = self.handoff("h-prefill", codes, prefillIfEmpty=True)
-        self.assertEqual(received["result"]["handoff"]["appliedMode"], "replace")
-        self.assertEqual(self.handoff("h-prefill", codes, prefillIfEmpty=True)["status"], "replayed")
+    def test_handoffs_survive_restart_and_only_the_submitted_sources_are_consumed(self):
+        first = self.handoff("handoff-a", ["000001", "000001", "600519"])["result"]["handoff"]
+        second = self.handoff("handoff-b", ["600000"])["result"]["handoff"]
+        self.assertEqual(first["codeCount"], 2)
+        self.assertEqual(self.handoff("handoff-a", ["000001", "000001", "600519"])["status"], "replayed")
         self.restart()
-        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519")
-        self.assertEqual(self.draft()["draft"]["revision"], 1)
-        self.assertIsNone(self.draft()["handoff"])
-        waiting = self.handoff("h-preserve", ["000002"], prefillIfEmpty=True)
-        self.assertIsNone(waiting["result"]["handoff"]["appliedAt"])
-        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519")
-        self.assertEqual(self.draft()["handoff"]["codePreview"], ["000002"])
-        self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
+        self.assertEqual(self.core.read("import.handoffs")["sources"], [first, second])
+        self.assertEqual(self.core.read("candidate.queue")["total"], 0)
+        declarations = [declaration(first["name"], first["stagingId"], kind="text"),
+                        declaration("本地文本", stage(self.core, b"600000"), kind="text")]
+        result = submit(self.core, "handoff-mixed", declarations)["result"]
+        self.assertEqual([row["name"] for row in result["sources"]], ["问财结果", "本地文本"])
+        self.assertEqual(result["sources"][0]["counts"]["recognized"], 2)
+        self.assertEqual(self.core.read("import.handoffs")["sources"], [second])
+        self.assertEqual(submit(self.core, "handoff-mixed", declarations)["status"], "replayed")
 
-    def test_a_new_handoff_supersedes_the_pending_one(self) -> None:
-        first = self.handoff("h-s1", ["600519"], source="问财结果 A")
-        first_id = first["result"]["handoff"]["handoffId"]
-        second = self.handoff("h-s2", ["600000"], source="问财结果 B")
-        second_id = second["result"]["handoff"]["handoffId"]
-        self.assertIn("取代", second["result"]["nextStep"])
-        self.assertEqual(self.draft()["handoff"]["handoffId"], second_id)
-        # 只保留一次待处理交接：被取代的那次已经结束，不能再应用。
-        conflict(self, lambda: self.apply("a-s1", first_id, "append", 0))
-        applied = self.apply("a-s2", second_id, "append", 0)
-        self.assertEqual(applied["status"], "committed")
-        self.assertEqual(self.draft()["draft"]["body"], "600000")
+    def test_removed_handoff_cannot_be_submitted_and_rejection_keeps_other_sources(self):
+        first = self.handoff("handoff-remove", ["000001"])["result"]["handoff"]
+        keep = self.handoff("handoff-keep", ["600519"])["result"]["handoff"]
+        self.core.execute("remove", "web-panel", {
+            "name": "import.handoff.remove", "input": {"stagingIds": [first["stagingId"]]},
+        })
+        self.restart()
+        selected = [declaration(row["name"], row["stagingId"], kind="text") for row in (keep, first)]
+        conflict(self, lambda: submit(self.core, "removed", selected), protocol.ERR_STATE_CONFLICT)
+        self.assertEqual(self.core.read("import.handoffs")["sources"], [keep])
+        self.assertEqual(self.core.read("candidate.queue")["total"], 0)
 
-    def test_replace_append_and_keep_are_the_user_choices(self) -> None:
-        self.write("d-6", "000001", 0)
-        first = self.handoff("h-2", ["600519", "688981"])
-        handoff_id = first["result"]["handoff"]["handoffId"]
-
-        applied = self.apply("a-1", handoff_id, "append", 1)
-        self.assertEqual(applied["result"]["draft"]["revision"], 2)
-        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519\n688981")
-        self.assertIsNone(self.draft()["handoff"])
-        # 同一次交接处理完就不能再用新的请求重复应用。
-        error = conflict(self, lambda: self.apply("a-2", handoff_id, "replace", 2))
-        self.assertIn("已经处理过", error.message)
-
-        second = self.handoff("h-3", ["000001"])
-        replaced = self.apply("a-3", second["result"]["handoff"]["handoffId"], "replace", 2)
-        self.assertEqual(replaced["result"]["draft"]["revision"], 3)
-        self.assertEqual(self.draft()["draft"]["body"], "000001")
-
-        third = self.handoff("h-4", ["600000"])
-        kept = self.apply("a-4", third["result"]["handoff"]["handoffId"], "keep", 3)
-        self.assertEqual(kept["result"]["draft"]["revision"], 3)
-        self.assertEqual(kept["result"]["handoff"]["appliedMode"], "keep")
-        self.assertIn("保留当前编辑", kept["result"]["nextStep"])
-        self.assertEqual(self.draft()["draft"]["body"], "000001")
-        self.assertIsNone(self.draft()["handoff"])
-
-    def test_handoff_validation(self) -> None:
-        for codes in ([], ["  "], [123]):
-            with self.subTest(codes=codes):
-                conflict(
-                    self,
-                    lambda codes=codes: self.handoff("h-bad", codes),
-                    protocol.ERR_INVALID_INPUT,
-                )
-        conflict(self, lambda: self.handoff("h-bad-2", ["000001"], source=""), protocol.ERR_INVALID_INPUT)
-
-    def test_only_an_explicit_submit_publishes_candidates(self) -> None:
-        self.write("d-7", "000001\n600519", 0)
-        exchange = self.handoff("h-5", ["600000"])
-        self.apply("a-5", exchange["result"]["handoff"]["handoffId"], "append", 1)
-        self.assertEqual(self.draft()["draft"]["body"], "000001\n600519\n600000")
-        self.assertEqual(self.core.read("candidate.queue", {})["total"], 0)
-
-        body = self.draft()["draft"]["body"]
-        result = submit(self.core, "submit-draft-1", [declaration("粘贴文本", stage(self.core, body), kind="text")])
-        source = result["result"]["sources"][0]
-        self.assertEqual(source["status"], "published")
-        self.assertEqual(source["counts"]["recognized"], 3)
-        self.assertEqual(self.core.read("candidate.queue", {})["total"], 3)
-
-
-    def test_handoff_request_ids_with_a_shared_prefix_are_distinct(self) -> None:
-        prefix = "query-session-" * 5
-        first = self.handoff(f"{prefix}-first", ["000001"])["result"]["handoff"]
-        second = self.handoff(f"{prefix}-second", ["600519"])["result"]["handoff"]
-        self.assertNotEqual(first["handoffId"], second["handoffId"])
-        self.assertEqual(self.draft()["handoff"]["handoffId"], second["handoffId"])
-
+    def test_rejects_empty_or_non_string_codes(self):
+        for index, codes in enumerate(([], [" "], [123])):
+            conflict(self, lambda: self.handoff(f"bad-{index}", codes), protocol.ERR_INVALID_INPUT)
 
 if __name__ == "__main__":
     unittest.main()

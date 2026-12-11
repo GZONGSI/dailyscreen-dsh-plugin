@@ -367,9 +367,9 @@ test('导入与候选读取路由只接受合法分页参数', async () => {
   assert.equal(requests.status, 200)
   assert.deepEqual(reads.at(-1), { kind: 'import.requests', input: { limit: 10 } })
 
-  const draft = await fetch(url('/import/draft'))
-  assert.equal(draft.status, 200)
-  assert.deepEqual(reads.at(-1), { kind: 'import.draft', input: undefined })
+  const handoffs = await fetch(url('/import/handoffs'))
+  assert.equal(handoffs.status, 200)
+  assert.deepEqual(reads.at(-1), { kind: 'import.handoffs', input: undefined })
 
   const candidates = await fetch(url('/candidates?limit=2&offset=4'))
   assert.equal(candidates.status, 200)
@@ -413,6 +413,13 @@ test('行情读取路由校验证券、周期与日期，并把查询交给 Core
     input: { stockLimit: 5, stockOffset: 10 },
   })
   assert.equal((await fetch(url('/market/status?stockLimit=1001'))).status, 400)
+  const exceptions = await fetch(url('/market/status?stockGroup=unconfirmed&stockLimit=6&stockOffset=6'))
+  assert.equal(exceptions.status, 200)
+  assert.deepEqual(reads.at(-1), {
+    kind: 'market.status',
+    input: { stockGroup: 'unconfirmed', stockLimit: 6, stockOffset: 6 },
+  })
+  assert.equal((await fetch(url('/market/status?stockGroup=covered'))).status, 400)
 
   const series = await fetch(url('/market/series?securityId=600000.SH&period=week&limit=120&before=2026-11-10'))
   assert.equal(series.status, 200)

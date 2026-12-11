@@ -21,9 +21,7 @@ export const INCOMPLETE_QUERY = '不完整夹具'
 export const EMPTY_QUERY = '空结果夹具'
 export const LOGIN_QUERY = '登录夹具'
 
-const INTRO_TEXT = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
-/** 交接回执里的代码预览上限；与 Python `HANDOFF_PREVIEW_LIMIT` 一致。 */
-const HANDOFF_PREVIEW_CODES = 8
+const INTRO_TEXT = '读出问财结果中的股票代码，加入导入页的待提交列表或下载 TXT。'
 /** 主区 380px 窄布局可能把侧栏改成覆盖层；截图前把工作台移出这个宽度。 */
 const NARROW_SIDEBAR_PX = 285
 const MAIN_WORKBENCH = '.dailyscreen-workbench[data-dailyscreen-surface="main"]'
@@ -269,7 +267,7 @@ async function openWorkbench(page, reporter, label) {
   assert(await page.clickButton('问财选股'), `${label}：工作台可以切到「问财」页签`)
   assert(await page.waitExpression("document.querySelector('#root [data-wencai-workspace]') !== null", 20_000),
     `${label}：问财工作区已打开`)
-  assert(await page.waitText('读出问财结果中的股票代码，传入导入草稿或下载 TXT。', 20_000),
+  assert(await page.waitText('读出问财结果中的股票代码，加入导入页的待提交列表或下载 TXT。', 20_000),
     `${label}：问财面板用一句话说明用途`)
 }
 
@@ -509,7 +507,7 @@ async function assertNoHorizontalOverflow(page, label, reporter) {
 
 /** 保持宿主窗口不变，把工作台限制为会话右栏的 380px 宽；截图裁到工作台本身。 */
 async function narrowWorkbench(page, reporter, label) {
-  reporter.require(await page.evaluate(`(() => {
+  reporter.require(await waitFor(() => page.evaluate(`(() => {
     const workbench = document.querySelector(${JSON.stringify(MAIN_WORKBENCH)})
       ?? document.querySelector('.dailyscreen-workbench');
     if (!workbench) return false;
@@ -525,7 +523,7 @@ async function narrowWorkbench(page, reporter, label) {
       workbench.style.marginInlineStart = '${NARROW_SIDEBAR_PX}px'
     }
     return true;
-  })()`), `${label}：可切换到 380px 工作台`)
+  })()`), 5_000), `${label}：可切换到 380px 工作台`)
   reporter.require(await waitFor(async () => {
     const width = await page.evaluate("document.querySelector('[data-wencai-narrow=\"true\"]')?.getBoundingClientRect().width ?? 0")
     return width >= 370 && width <= 390
@@ -645,9 +643,17 @@ async function candidateTotal(origin, cookie) {
   return response.body?.total ?? null
 }
 
-async function draftState(origin, cookie) {
-  const response = await requestJson(origin, '/dailyscreen/api/import/draft', undefined, cookie)
-  return response.body ?? null
+async function pendingHandoffs(origin, cookie) {
+  const response = await requestJson(origin, '/dailyscreen/api/import/handoffs', undefined, cookie)
+  return response.body?.sources ?? []
+}
+
+async function waitForNewHandoff(origin, cookie, previous, codeCount) {
+  const ids = new Set(previous.map((source) => source.stagingId))
+  return await pollValue(async () => {
+    const sources = (await pendingHandoffs(origin, cookie)).filter((source) => !ids.has(source.stagingId))
+    return sources.length === 1 && sources[0].codeCount === codeCount ? sources[0] : null
+  }, 20_000)
 }
 
 /** 读取结果卡预览里的完整代码集合（单页夹具的预览即完整集合）。 */
@@ -674,7 +680,7 @@ async function patchHandoffFetch(page) {
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       const body = typeof init?.body === 'string' ? init.body : '';
-      if (url.includes('/dailyscreen/api/execute') && body.includes('import.draft.handoff')) {
+      if (url.includes('/dailyscreen/api/execute') && body.includes('import.handoff.receive')) {
         let request = null;
         try { request = JSON.parse(body); } catch (error) {}
         window.__wencaiHandoffLog.push({
@@ -770,7 +776,7 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label,
  * 主核对。
  * @returns 实际观察到的结果，供工单证据记录。
  */
-export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot, evidenceDir }) {
+export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, devRoot, evidenceDir, handoffOnly = false }) {
   const { assert, require } = reporter
   const facts = {
     fixture: 'wencai-result-fixture.html',
@@ -826,7 +832,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     const candidatesBefore = await candidateTotal(origin, cookie)
     assert(typeof candidatesBefore === 'number', `${label}：读取前可访问候选队列（total ${candidatesBefore}）`)
 
-    // 单页：连接、确认、就绪、读取、交接、草稿、TXT。
+    // 单页：连接、确认、就绪、读取、待提交、TXT。
     const singleDeclared = await openResults(workbench, SINGLE_QUERY, reporter, label,
       () => approveWorkbench(cdp, extensionDir, origin, reporter, label))
     const ready = await assertCleanPanel(workbench, `${label}（就绪）`, reporter)
@@ -936,50 +942,16 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     const afterReadCandidates = await candidateTotal(origin, cookie)
     assert(afterReadCandidates === candidatesBefore, `${label}：仅读取不发布候选（${candidatesBefore} → ${afterReadCandidates}）`)
 
-    // 草稿是用户正在编辑的对象，测试库里可能已有内容：追加只补草稿里还没有的代码。
-    const draftBefore = await draftState(origin, cookie)
-    const existingLines = (draftBefore?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
+    const beforeSingle = await pendingHandoffs(origin, cookie)
     assert(await workbench.clickButton('传入导入页'), `${label}：点「传入导入页」`)
     assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
       `${label}：交接后切到导入工作区`)
-    const prefills = existingLines.length === 0
-    if (!prefills) {
-      assert(await workbench.waitText('新交接', 20_000), `${label}：已有草稿时，草稿卡显示一次新交接`)
-      const handoff = (await draftState(origin, cookie))?.handoff
-      assert(handoff?.codeCount === singleRead.declared, `${label}：待处理交接包含 ${singleRead.declared} 个代码`)
-      assert(await workbench.waitText('预填：', 20_000), `${label}：草稿卡显示待处理代码预览`)
-    }
-    const afterHandoffCandidates = await candidateTotal(origin, cookie)
-    assert(afterHandoffCandidates === candidatesBefore, `${label}：登记交接不发布候选（${candidatesBefore} → ${afterHandoffCandidates}）`)
-
-    if (!prefills) assert(await workbench.clickButton('追加到草稿'), `${label}：用户选择「追加到草稿」`)
-    const expectedDraft = [...existingLines]
-    for (const code of previewCodes) if (!expectedDraft.includes(code)) expectedDraft.push(code)
-    const revisionBefore = draftBefore?.draft?.revision ?? 0
-    const draft = await pollValue(async () => {
-      const state = await draftState(origin, cookie)
-      const lines = (state?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
-      if ((state?.draft?.revision ?? 0) <= revisionBefore || state?.handoff !== null) return null
-      if (previewCodes.length === singleRead.declared) {
-        return JSON.stringify(lines) === JSON.stringify(expectedDraft) ? state : null
-      }
-      return existingLines.every((line) => lines.includes(line)) ? state : null
-    }, 30_000)
-    assert(draft !== null, `${label}：${prefills ? '空草稿一键预填' : '追加后草稿保存完整'}（修订 ${revisionBefore} → ${draft?.draft?.revision ?? '未变'}）`)
-    const draftCodes = (draft?.draft?.body ?? '').split('\n').filter((line) => line.trim() !== '')
-    assert(existingLines.every((line) => draftCodes.includes(line)), `${label}：追加保留草稿里已有的 ${existingLines.length} 个代码`)
-    if (previewCodes.length === singleRead.declared) {
-      assert(JSON.stringify(draftCodes) === JSON.stringify(expectedDraft), `${label}：追加后草稿 = 原有内容 + 新交接代码（${draftCodes.length} 行）`)
-    }
-    assert(draftCodes.every((code) => /^\d{6}$/.test(code)), `${label}：草稿保留 6 位代码（含前导零）`)
-    facts.handoff = {
-      count: singleRead.declared,
-      existingDraftLines: existingLines.length,
-      draftLinesAfter: draftCodes.length,
-      firstCodes: draftCodes.slice(0, 5),
-    }
-    const afterDraftCandidates = await candidateTotal(origin, cookie)
-    assert(afterDraftCandidates === candidatesBefore, `${label}：保存草稿仍不发布候选（${candidatesBefore} → ${afterDraftCandidates}）`)
+    const singleHandoff = await waitForNewHandoff(origin, cookie, beforeSingle, singleRead.declared)
+    assert(singleHandoff !== null &&
+      await workbench.waitExpression("Boolean(document.querySelector('.ds-import-pending li'))", 20_000),
+      `${label}：待提交列表显示问财结果，含 ${singleRead.declared} 个代码`)
+    assert(await candidateTotal(origin, cookie) === candidatesBefore, `${label}：登记交接时候选数量不变`)
+    facts.handoff = { count: singleHandoff?.codeCount ?? null, stagingId: singleHandoff?.stagingId ?? null }
 
     // TXT：使用宿主公共文件保存能力（Web 走浏览器下载），内容和这次读取是同一集合。
     assert(await workbench.clickButton('问财选股'), `${label}：切回问财工作区`)
@@ -1001,6 +973,17 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       }
       facts.txt = { file: downloaded.name, lines: txtCodes.length, bytes: downloaded.body.length }
       assert(await workbench.waitText('已交给浏览器下载', 10_000), `${label}：宿主公共文件服务已接收 TXT 下载`)
+    }
+
+    if (handoffOnly) {
+      const beforeSecond = await pendingHandoffs(origin, cookie)
+      require(await workbench.clickButton('传入导入页'), `${label}：第二次通过问财工作台交接`)
+      const second = await waitForNewHandoff(origin, cookie, beforeSecond, singleRead.declared)
+      const listed = await pendingHandoffs(origin, cookie)
+      assert(second !== null && listed.some((source) => source.stagingId === singleHandoff?.stagingId),
+        `${label}：两次明确交接各自入队`)
+      assert(await candidateTotal(origin, cookie) === candidatesBefore, `${label}：第二次登记仍未发布候选`)
+      return facts
     }
 
     // 同一连接导航到多页夹具，用 Enter 提交新问句并核对完整性。
@@ -1044,17 +1027,12 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
           assert(multiRead.pagesRead === multiRead.totalPages, `${label}：结果区页数与进度总页数一致（${multiRead.pagesRead}/${multiRead.totalPages}）`)
         }
       }
-      assert(await workbench.clickButton('传入导入页'), `${label}：多页结果交接到已有草稿`)
-      assert(await workbench.waitText('新交接', 20_000), `${label}：已有草稿时等待用户选择`)
-      const pending = await draftState(origin, cookie)
-      assert(pending?.handoff?.codeCount === multiRead.codes && pending?.draft?.body === draft?.draft?.body,
-        `${label}：交接保留原草稿及全部待处理代码`)
-      assert(await workbench.clickButton('保留当前编辑'), `${label}：可保留现有草稿`)
-      const kept = await pollValue(async () => {
-        const state = await draftState(origin, cookie)
-        return state?.handoff === null ? state : null
-      }, 20_000)
-      assert(kept?.draft?.body === draft?.draft?.body, `${label}：保留当前编辑后正文不变`)
+      const beforeMulti = await pendingHandoffs(origin, cookie)
+      assert(await workbench.clickButton('传入导入页'), `${label}：多页结果也能加入待提交`)
+      const multiHandoff = await waitForNewHandoff(origin, cookie, beforeMulti, multiRead.codes)
+      const listed = await pendingHandoffs(origin, cookie)
+      assert(multiHandoff !== null && listed.some((source) => source.stagingId === singleHandoff?.stagingId),
+        `${label}：单页和多页的完整结果各自保留`)
     }
 
     // 不完整结果：只有原因和重读，不开放交接、下载或代码预览。
@@ -1091,6 +1069,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(pendingCodes.length === (pendingRead?.codes ?? -1),
       `${label}：待核对读取的代码预览与读取数量一致（${pendingCodes.length}/${pendingRead?.codes ?? '无'}）`)
     const pendingCandidates = await candidateTotal(origin, cookie)
+    const beforeFailedRequest = await pendingHandoffs(origin, cookie)
     await setHandoffFailure(workbench, 'before-commit')
     assert(await workbench.clickButton('传入导入页'), `${label}：模拟一次交接请求未送达`)
     const pending = await pollValue(async () => {
@@ -1100,13 +1079,13 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(pending !== null, `${label}：交接结果未知时显示待核对入口`)
     assert(pending?.text.includes('核对回执并重试交接'), `${label}：待核对入口使用原请求重试`)
     assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：未知交接不发布候选`)
-    const beforeCommitState = await draftState(origin, cookie)
-    assert(beforeCommitState?.handoff === null, `${label}：请求未送达时服务端没有交接记录`)
+    const beforeCommitState = await pendingHandoffs(origin, cookie)
+    assert(beforeCommitState.length === beforeFailedRequest.length, `${label}：请求未送达时没有新增交接记录`)
     const firstLog = await handoffLog(workbench)
     const firstExecutions = firstLog.filter((entry) => entry.kind === 'execute')
     assert(firstExecutions.length === 1, `${label}：未送达的交接只发出一次请求（${firstExecutions.length}）`)
     const originalRequest = firstExecutions[0]
-    assert(originalRequest?.name === 'import.draft.handoff', `${label}：记录到交接命令名`)
+    assert(originalRequest?.name === 'import.handoff.receive', `${label}：记录到交接命令名`)
     assert(typeof originalRequest?.requestId === 'string' && originalRequest.requestId !== '',
       `${label}：原交接带 requestId`)
     assert(JSON.stringify(originalRequest?.codes) === JSON.stringify(pendingCodes),
@@ -1122,12 +1101,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(await workbench.clickButton('核对回执并重试交接'), `${label}：按原请求重试交接`)
     assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
       `${label}：重试交接成功后切到导入工作区`)
-    const retried = await pollValue(async () => {
-      const state = await draftState(origin, cookie)
-      if (state?.handoff?.codeCount !== pendingCodes.length) return null
-      if (JSON.stringify(state.handoff.codePreview) !== JSON.stringify(pendingCodes.slice(0, HANDOFF_PREVIEW_CODES))) return null
-      return state
-    }, 20_000)
+    const retried = await waitForNewHandoff(origin, cookie, beforeCommitState, pendingCodes.length)
     assert(retried !== null, `${label}：重试沿用原代码完成交接`)
     assert(await candidateTotal(origin, cookie) === pendingCandidates, `${label}：重试交接仍不发布候选`)
     const retryLog = await handoffLog(workbench)
@@ -1144,7 +1118,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       codes: pendingRead?.codes ?? null,
       candidateTotal: pendingCandidates,
       requestId: originalRequest?.requestId ?? null,
-      retried: retried?.handoff?.codeCount ?? null,
+      retried: retried?.codeCount ?? null,
     }
 
     // 已提交但响应丢失：重试先读回执，不能重复登记，也不能换一组代码。
@@ -1156,6 +1130,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(committedCodes.length === (committedRead?.codes ?? -1),
       `${label}：已提交断链读取的代码预览与读取数量一致（${committedCodes.length}/${committedRead?.codes ?? '无'}）`)
     const committedCandidates = await candidateTotal(origin, cookie)
+    const beforeCommittedRequest = await pendingHandoffs(origin, cookie)
     await setHandoffFailure(workbench, 'after-commit')
     assert(await workbench.clickButton('传入导入页'), `${label}：模拟服务端已提交但响应丢失`)
     const committedPending = await pollValue(async () => {
@@ -1163,15 +1138,9 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       return current?.pending ? current : null
     }, 20_000)
     assert(committedPending !== null, `${label}：响应丢失后仍显示待核对入口`)
-    const committedState = await pollValue(async () => {
-      const state = await draftState(origin, cookie)
-      return state?.handoff?.codeCount === committedCodes.length ? state : null
-    }, 20_000)
-    assert(committedState !== null, `${label}：服务端已保存完整交接（${committedCodes.length} 个）`)
-    assert(JSON.stringify(committedState?.handoff?.codePreview)
-      === JSON.stringify(committedCodes.slice(0, HANDOFF_PREVIEW_CODES)),
-    `${label}：服务端交接保留同一组代码`)
-    const committedHandoffId = committedState?.handoff?.handoffId ?? null
+    const committedHandoff = await waitForNewHandoff(origin, cookie, beforeCommittedRequest, committedCodes.length)
+    assert(committedHandoff !== null, `${label}：响应丢失前服务端已保存完整交接（${committedCodes.length} 个）`)
+    const committedHandoffId = committedHandoff?.stagingId ?? null
     const committedRequest = (await handoffLog(workbench))
       .filter((entry) => entry.kind === 'execute').at(-1)
     assert(committedRequest?.requestId !== originalRequest?.requestId, `${label}：已提交交接使用新的 requestId`)
@@ -1181,13 +1150,8 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(await workbench.clickButton('核对回执并重试交接'), `${label}：按原请求核对已提交交接`)
     assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
       `${label}：核对已提交交接后切到导入工作区`)
-    const recovered = await pollValue(async () => {
-      const state = await draftState(origin, cookie)
-      if (state?.handoff?.handoffId !== committedHandoffId) return null
-      if (state.handoff.codeCount !== committedCodes.length) return null
-      return state
-    }, 20_000)
-    assert(recovered !== null, `${label}：读回执后保留同一次交接`)
+    const recovered = await waitForNewHandoff(origin, cookie, beforeCommittedRequest, committedCodes.length)
+    assert(recovered !== null && recovered.stagingId === committedHandoffId, `${label}：核对后仍只登记同一份交接`)
     const finalLog = await handoffLog(workbench)
     assert(finalLog.filter((entry) => entry.kind === 'execute' && entry.requestId === committedRequest?.requestId).length === 1,
       `${label}：已提交的交接重试不重复发送请求`)
@@ -1200,7 +1164,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
       candidateTotal: committedCandidates,
       requestId: committedRequest?.requestId ?? null,
       handoffId: committedHandoffId,
-      recovered: recovered?.handoff?.codeCount ?? null,
+      recovered: recovered?.codeCount ?? null,
     }
 
     facts.fixtureNavigations = launched.fixtureQueries

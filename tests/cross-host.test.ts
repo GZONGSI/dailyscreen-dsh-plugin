@@ -2,9 +2,10 @@
  * 工单 02：宿主身份、待核对操作与恢复入口。
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
@@ -20,6 +21,36 @@ function tempDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'dailyscreen-cross-host-'))
   return dir
 }
+
+test('升级清理共享目录下各 Profile 的旧草稿记录，保留正式导入待核对记录', () => {
+  const dir = tempDir()
+  try {
+    const profile = path.join(dir, 'pending', 'host-old')
+    mkdirSync(profile, { recursive: true })
+    const seed = (requestId: string, commandName: string, suffix = ''): string => {
+      const key = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
+      const file = path.join(profile, key + '.json' + suffix)
+      writeFileSync(file, JSON.stringify({
+        requestId, commandName, input: { body: '000001' }, hostKey: 'host-old',
+        label: '旧宿主', createdAt: '2026-12-10', updatedAt: '2026-12-10',
+      }))
+      return file
+    }
+    const draft = seed('old-draft', 'import.draft.write')
+    const handoff = seed('old-handoff', 'import.draft.handoff')
+    const apply = seed('old-apply', 'import.draft.apply', '.123.tmp')
+    const formal = seed('formal-import', 'import.submit')
+
+    new PendingStore({ dataDir: dir, hostKey: 'host-current', label: '当前宿主' })
+
+    assert.equal(existsSync(draft), false)
+    assert.equal(existsSync(handoff), false)
+    assert.equal(existsSync(apply), false)
+    assert.equal(existsSync(formal), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('同一 Profile 目录得到稳定身份，不同 Home/Profile 各自独立', () => {
   const web = resolveHostIdentity({

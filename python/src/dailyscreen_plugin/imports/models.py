@@ -48,7 +48,7 @@ MAX_PREVIEW_COLUMNS = 12
 
 #: 一次补录/草稿的代码行数与正文字符上限：够用又不会把一帧撑爆。
 MAX_CODE_LINES = 5_000
-MAX_DRAFT_CHARS = 50_000
+MAX_SUPPLEMENT_CHARS = 50_000
 
 #: 一个批次的解析选项累积条目上限（先选工作表、再选代码列）。
 MAX_RESOLVE_STEPS = 5

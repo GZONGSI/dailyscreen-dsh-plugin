@@ -214,7 +214,7 @@ a { color: inherit; }
 .compose-main { padding-right: 24px; min-width: 0; }
 .compose-side { min-width: 0; border-left: 1px solid var(--line); padding-left: 24px; }
 .source-label { display: block; margin-bottom: 8px; }
-.source-box { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); }
+.source-box { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); user-select: none; }
 .source-box.is-dragging { border-color: var(--accent); background: var(--accent-soft); }
 .textarea {
   width: 100%; border: 1px solid var(--line-strong); border-radius: 8px;
@@ -251,6 +251,13 @@ a { color: inherit; }
 .activity { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); }
 .activity-pane { padding: 18px 24px 20px; min-width: 0; }
 .activity-pane + .activity-pane { border-left: 1px solid var(--line); }
+.result-empty { display: flex; flex-direction: column; }
+.result-placeholders {
+  flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: space-between; gap: 14px 8px; margin: 8px 0 0; color: var(--muted);
+}
+.result-placeholders dt { font-size: 12px; }
+.result-placeholders dd { margin: 2px 0 0; font-size: 18px; font-weight: 650; }
 .result-sub { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .steps + .progress { margin-top: 14px; }
 .progress + .result-sub { margin-top: 12px; }
@@ -299,10 +306,6 @@ a { color: inherit; }
 .record-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .record-count { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .record-chevron { display: grid; place-items: center; color: var(--faint); }
-.draft-section { padding: 0 2px; }
-.draft-fold { margin: 0; border-top: 0; padding-top: 0; }
-.draft-fold summary { padding: 6px 0; }
-.draft-fold .hint { margin-left: auto; }
 
 /* ---------- 折叠 ---------- */
 .fold { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
@@ -455,7 +458,6 @@ details[open] .fold-close-label { display: inline; }
   .stock-date { grid-column: 1; grid-row: 2; }
   .stock-reason { grid-column: 1 / -1; grid-row: 3; }
   .quiet-panel { padding: 16px; }
-  .draft-fold .hint { display: none; }
 }
 @container frame (max-width: 520px) {
   .section-title { font-size: 13px; }
@@ -570,6 +572,7 @@ details[open] .fold-close-label { display: inline; }
   const SCENES = [
     ['import-empty', '导入 · 空（无来源、无记录）'],
     ['import-pending', '导入 · 待提交（2 个来源）'],
+    ['import-handoff', '导入 · 问财待提交'],
     ['import-submitting', '导入 · 提交中'],
     ['import-accepted', '导入 · 已受理'],
     ['import-published', '导入 · 已发布'],
@@ -608,6 +611,9 @@ details[open] .fold-close-label { display: inline; }
   const xlsxSource = (name = '样例.xlsx', rows = 44) => ({
     id: `x${++sourceSeq}`, kind: 'file', name, meta: 'XLSX · 3 个工作表', rows,
   });
+  const wencaiSource = (rows, time) => ({
+    id: `w${++sourceSeq}`, kind: 'wencai', name: '问财结果', meta: `问财 · ${rows} 个代码 · ${time}`, rows,
+  });
   const defaultSources = () => [fileSource(), textSource()];
 
   function makePublished(sources, at = DEMO_TIME, batchName = null) {
@@ -636,7 +642,6 @@ details[open] .fold-close-label { display: inline; }
     result: { kind: 'empty' },
     recent: [],
     resultError: false,
-    draftError: false,
     readError: false,
     sheetChoice: '',
     historyView: null,
@@ -644,8 +649,6 @@ details[open] .fold-close-label { display: inline; }
     stockOpen: false,
     noteOpen: false,
     techOpen: false,
-    draftOpen: false,
-    draftText: '000001\n600519\n600036',
     narrow: false,
     run: null,
     last: { import: 'import-pending', data: 'data-anomaly' },
@@ -692,9 +695,7 @@ details[open] .fold-close-label { display: inline; }
     state.stockOpen = false;
     state.noteOpen = false;
     state.techOpen = false;
-    state.draftOpen = false;
     state.resultError = false;
-    state.draftError = false;
     state.readError = false;
     state.run = null;
     state.sources = [];
@@ -708,6 +709,15 @@ details[open] .fold-close-label { display: inline; }
         break;
       case 'import-pending':
         state.sources = defaultSources();
+        break;
+      case 'import-handoff':
+        state.input = '000001';
+        state.sources = [
+          ...defaultSources(),
+          { id: 'link-example', kind: 'link', name: '问财链接', meta: '链接 · 可补录代码' },
+          wencaiSource(7, '09:23:16'),
+          wencaiSource(42, '09:26:35'),
+        ];
         break;
       case 'import-submitting':
         state.sources = defaultSources();
@@ -739,7 +749,6 @@ details[open] .fold-close-label { display: inline; }
         state.result = makePublished(defaultSources(), DEMO_TIME, '2 个来源');
         state.recent = publishedRecent();
         state.resultError = true;
-        state.draftError = true;
         break;
       case 'data-running':
         state.run = { total: 44, done: 18, kind: 'full', previousScene: 'data-anomaly' };
@@ -833,7 +842,7 @@ details[open] .fold-close-label { display: inline; }
     } else if (count > 0) {
       title = `<span class="nowrap"><strong>${count}</strong> 个来源待提交，</span>提交后分别生成批次。`;
     } else {
-      title = '粘贴内容或添加文件，开始一次导入。';
+      return '';
     }
     if (state.resultError) meta = `刷新失败，待提交来源保持不变。${meta ? ` ${meta}` : ''}`;
     return `<header class="data-head">
@@ -858,10 +867,9 @@ details[open] .fold-close-label { display: inline; }
         ${renderSubmitBar(locked)}
       </section>
       <section class="card activity" aria-label="结果与记录">
-        <div class="activity-pane" id="result-pane" aria-labelledby="result-title">${renderResult()}</div>
+        <div class="activity-pane${state.result.kind === 'empty' && state.historyView === null ? ' result-empty' : ''}" id="result-pane" aria-labelledby="result-title">${renderResult()}</div>
         <div class="activity-pane" aria-label="最近导入记录">${renderHistory()}</div>
-      </section>
-      ${renderDraft()}`;
+      </section>`;
   }
 
   function renderSourceBox(locked) {
@@ -889,7 +897,7 @@ details[open] .fold-close-label { display: inline; }
     return `<ul class="pending-list">
       ${state.sources.map((source) => `
         <li class="pending-row">
-          <span class="source-glyph">${ico(source.kind === 'link' ? 'link' : source.kind === 'text' ? 'text' : 'file')}</span>
+          <span class="source-glyph">${ico(source.kind === 'link' ? 'link' : source.kind === 'text' || source.kind === 'wencai' ? 'text' : 'file')}</span>
           <span class="source-main">
             <span class="source-name" title="${esc(source.name)}">${esc(source.name)}</span>
             <span class="source-meta">${source.invalid ? '文件已失效，请移除后重新选择' : esc(source.meta)}</span>
@@ -958,7 +966,11 @@ details[open] .fold-close-label { display: inline; }
 
     if (result.kind === 'empty') {
       return `${alert}${resultHead()}
-        <div class="empty"><span class="empty-icon">${ico('inbox')}</span><span>提交后在这里查看结果。</span></div>`;
+        <div class="empty-line">提交后在这里查看结果。</div>
+        <dl class="result-placeholders">
+          ${['来源总数', '解析条数', '去重股票', '识别股票', '跳过', '新增候选项',
+            '合并候选项', '重新归类', '重复来源'].map((label) => `<div><dt>${label}</dt><dd>—</dd></div>`).join('')}
+        </dl>`;
     }
 
     if (result.kind === 'submitting') {
@@ -1047,34 +1059,6 @@ details[open] .fold-close-label { display: inline; }
         <span class="record-chevron">${ico('chevron')}</span>
       </button>`).join('')}
     </div>` : `<div class="empty"><span class="empty-icon">${ico('inbox')}</span><span>还没有导入记录。</span></div>`}`;
-  }
-
-  function renderDraft() {
-    const lines = state.draftText.split('\n').filter((line) => line.trim() !== '').length;
-    const alert = state.draftError ? `<div class="inline-alert" style="margin-bottom:8px">
-      ${ico('alert')}<span>读取代码草稿失败。</span>
-      <button type="button" class="text-btn" data-action="retry-draft">重新读取</button>
-    </div>` : '';
-    return `<section class="draft-section" aria-label="代码草稿">
-      ${alert}
-      <details class="fold draft-fold" data-key="draftOpen">
-        <summary>
-          <span class="section-title">代码草稿</span>
-          <span class="section-meta">${lines} 行 · 保存于 2026-11-26 16:40</span>
-          <span class="grow"></span>
-          <span class="hint">从问财交接或手动粘贴</span>
-        </summary>
-        <div class="fold-body">
-          <label class="field-label" for="draft-text">草稿内容</label>
-          <textarea class="textarea" id="draft-text" rows="5" spellcheck="false">${esc(state.draftText)}</textarea>
-          <div class="field-actions">
-            <button type="button" class="btn small" data-action="draft-save">保存草稿</button>
-            <button type="button" class="btn small" data-action="draft-submit">提交草稿</button>
-            <span class="hint">只有提交草稿才会识别并发布候选。</span>
-          </div>
-        </div>
-      </details>
-    </section>`;
   }
 
   /* ------------------------------------------------------------------ 数据中心 */
@@ -1515,10 +1499,9 @@ details[open] .fold-close-label { display: inline; }
   function handleRefresh() {
     if (state.scene === 'import-readfail') {
       state.resultError = false;
-      state.draftError = false;
       state.scene = 'import-published';
       render();
-      showToast('已重新读取：结果与草稿已更新（原型）。');
+      showToast('已重新读取：结果与待提交来源已更新（原型）。');
       return;
     }
     if (state.scene === 'data-readfail') {
@@ -1594,20 +1577,8 @@ details[open] .fold-close-label { display: inline; }
         render();
         showToast('已重新读取本次结果（原型）。');
         break;
-      case 'retry-draft':
-        state.draftError = false;
-        state.draftOpen = true;
-        render();
-        showToast('已重新读取代码草稿（原型）。');
-        break;
       case 'go-candidates':
         showToast('原型中不连接候选归类页。');
-        break;
-      case 'draft-save':
-        showToast('草稿已保存（原型）。');
-        break;
-      case 'draft-submit':
-        showToast('已提交草稿（原型）。');
         break;
       case 'update':
         startRun('full');
@@ -1666,8 +1637,6 @@ details[open] .fold-close-label { display: inline; }
     if (target.id === 'source-input') {
       state.input = target.value;
       $('[data-action="add-input"]').disabled = isLocked() || state.input.trim() === '';
-    } else if (target.id === 'draft-text') {
-      state.draftText = target.value;
     }
   });
 

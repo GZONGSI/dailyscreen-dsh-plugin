@@ -19,7 +19,7 @@ export const WENCAI_ORIGIN = 'https://www.iwencai.com'
 /** 结果页地址前缀；`w` 是用户当前查询的问句。 */
 export const WENCAI_RESULT_PREFIX = `${WENCAI_ORIGIN}/screener/result?querytype=stock&w=`
 
-/** 交接数据的来源标签（写入 `import.draft.handoff` 的 `source`）。 */
+/** 交接数据的来源标签（写入 `import.handoff.receive` 的 `source`）。 */
 export const WENCAI_SOURCE_LABEL = '问财结果'
 
 /** 页面助手包在插件 API 下的路径（相对 `API_PREFIX`）。 */

@@ -1,4 +1,4 @@
-"""权威证券库：随包分发的只读快照，按代码与显式市场识别证券。
+"""权威证券库：由随包快照初始化，按代码与显式市场识别证券。
 
 快照是随包资源，不属于用户数据：缺失或损坏时 worker 以 `securities-missing`
 拒绝启动，`--check` 也会把它列为准备未完成，避免"能导入但全都不认识"的静默降级。
@@ -36,10 +36,24 @@ class SecurityCatalog:
     def __init__(self, securities: list[Security], *, source: dict[str, str] | None = None) -> None:
         self._by_code = {security.code: security for security in securities}
         self.source = dict(source or {})
-        self.record_count = len(securities)
 
     def __len__(self) -> int:
-        return self.record_count
+        return len(self._by_code)
+
+    def copy(self) -> "SecurityCatalog":
+        snapshot = SecurityCatalog([], source=self.source)
+        snapshot._by_code = self._by_code
+        return snapshot
+
+    def merged_market(self, exchange: str, securities: list[Security]) -> list[Security]:
+        """保留已知身份，来源遗漏不能作为退市依据。"""
+        known = {code: row for code, row in self._by_code.items() if row.exchange == exchange}
+        known.update((row.code, row) for row in securities)
+        return list(known.values())
+
+    def publish(self, securities: list[Security]) -> None:
+        """替换整个索引引用，读线程继续持有完整的索引。"""
+        self._by_code = {**self._by_code, **{row.code: row for row in securities}}
 
     def lookup(self, code: str, market: str | None = None) -> Security | None:
         """按代码与可选显式市场识别证券；显式市场不符时返回 None，不做猜测。"""

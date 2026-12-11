@@ -30,7 +30,7 @@ import {
 } from './lib/isolation.mjs'
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
-import { verifyImportFlow, verifyFormatsAndDrafts, verifyClassification, verifyObservation } from './lib/import-check.mjs'
+import { verifyImportFlow, verifyFormatsAndHandoffs, verifyClassification, verifyObservation } from './lib/import-check.mjs'
 import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-check.mjs'
 import { verifyRestart } from './lib/restart-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
@@ -281,7 +281,7 @@ async function exercise(label) {
     await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
 
     step(`${label}：通过插件入口核对文本、XLSX、链接来源与批次内确认`)
-    await verifyFormatsAndDrafts({ origin, cookie, label, reporter: { assert } })
+    await verifyFormatsAndHandoffs({ origin, cookie, label, reporter: { assert } })
     const afterImport = await requestJson(origin, STATUS, undefined, cookie)
     facts.workerPid = afterImport.body?.worker?.pid ?? facts.workerPid
 
@@ -443,6 +443,8 @@ const commands = {
   },
 
   async wencai() {
+    const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+    dataDir = ownRunDataDir('data-wencai', runStamp)
     checkTargets()
     await ensureProfile()
     installPlugin()
@@ -458,8 +460,7 @@ const commands = {
       require(ready, '插件路由在 120s 内就绪')
       const status = await requestJson(origin, STATUS, undefined, cookie)
       require(path.resolve(status.body?.isolation?.dataDir ?? '') === dataDir, '实际插件数据目录与本轮测试目录一致')
-      step(`Web 端问财交接：用本地夹具核对连接、分页、草稿、TXT 与状态恢复（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
-      const runStamp = new Date().toISOString().replace(/[:.]/g, '-')
+      step(`Web 端问财交接：用本地夹具核对连接、分页、待提交、TXT 与状态恢复（${SINGLE_QUERY} / ${MULTI_QUERY}）`)
       // 例行回归写到 tmp；工单只把最终通过的一轮复制到 .local/acceptance。
       const tmpRoot = path.join(root, '.local', 'tmp', 'wencai-verify')
       const runDir = path.join(tmpRoot, runStamp)

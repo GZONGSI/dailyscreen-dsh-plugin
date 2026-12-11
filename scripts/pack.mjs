@@ -55,7 +55,6 @@ const required = [
   'python/src/dailyscreen_plugin/transport.py',
   'python/src/dailyscreen_plugin/imports/service.py',
   'python/src/dailyscreen_plugin/imports/publishing.py',
-  'python/src/dailyscreen_plugin/imports/drafts.py',
   'python/src/dailyscreen_plugin/imports/text_parser.py',
   'python/src/dailyscreen_plugin/imports/xlsx.py',
   'python/src/dailyscreen_plugin/classification/__init__.py',
@@ -79,6 +78,8 @@ const required = [
   'python/src/dailyscreen_plugin/market/statistics.py',
   'python/src/dailyscreen_plugin/market/calendar.py',
   'python/src/dailyscreen_plugin/market/sources.py',
+  'python/src/dailyscreen_plugin/market/security_sources.py',
+  'python/src/dailyscreen_plugin/market/security_lists.py',
   'python/src/dailyscreen_plugin/market/fixture_sources.py',
   'python/src/dailyscreen_plugin/market/config.py',
   'python/src/dailyscreen_plugin/market/store.py',
@@ -89,17 +90,6 @@ const required = [
   'python/src/dailyscreen_plugin/monitoring/store.py',
   'python/src/dailyscreen_plugin/monitoring/service.py',
   'resources/securities.json',
-  'resources/samples/csv/watchlist-utf8.csv',
-  'resources/samples/csv/wencai-api-20260910.csv',
-  'resources/samples/csv/pool-gbk-semicolon.csv',
-  'resources/samples/text/pure-codes.txt',
-  'resources/samples/xlsx/wencai-new-high-120d.xlsx',
-  'resources/samples/xlsx/wencai-new-high-20261118.xlsx',
-  'resources/samples/xlsx/szse-a-share-list-20261118.xlsx',
-  'resources/samples/xlsx/two-code-columns.xlsx',
-  'resources/samples/xlsx/two-sheets.xlsx',
-  'resources/samples/xlsx/two-sheets-two-code-columns.xlsx',
-  'resources/samples/xlsx/formula-no-cache.xlsx',
   'resources/page-assistant/manifest.json',
   'resources/page-assistant/extract.js',
   'resources/page-assistant/content.js',
@@ -112,6 +102,11 @@ const required = [
 const missing = required.filter((file) => !entries.includes(file))
 if (missing.length > 0) {
   console.error(`包内容缺失：${missing.join('、')}`)
+  process.exit(1)
+}
+const samples = entries.filter((file) => file.startsWith('resources/samples/'))
+if (samples.length > 0) {
+  console.error(`安装包含验收样本：${samples.join('、')}`)
   process.exit(1)
 }
 const retired = entries.filter((file) => file.includes('dailyscreen-research/') || file.includes('dailyscreen-knowledge/'))

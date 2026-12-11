@@ -1,5 +1,5 @@
 /**
- * 问财工作区：把当前条件选股结果里的完整股票代码交给导入草稿，或下载同一集合的 TXT。
+ * 问财工作区：把当前条件选股结果里的完整股票代码加入导入页的待提交列表，或下载同一集合的 TXT。
  *
  * 两种页面承载在这里汇合，界面只认同一份“当前可读的页面状态”和“上一次读取结果”：
  * - Web：在新窗口打开问财结果页，靠用户安装的页面助手接收代码（跨域页面父窗口读不到 DOM）；
@@ -9,8 +9,7 @@
  * 面板只保留用户任务：打开/连接、读取、结果与两个去向。平台、地址、guest 次数和
  * 完整性明细不再显示在界面上，验收需要的状态通过 `data-wencai-*` 暴露。
  *
- * 这里不发布候选：代码只登记为一次待处理交接，草稿里的「追加 / 替换 / 保留当前编辑」
- * 仍由用户决定，只有明确提交草稿才走既有导入流程。
+ * 用户在导入页提交已登记的来源后，才进入正式导入流程。
  * @module client/wencai-workspace
  */
 
@@ -48,16 +47,15 @@ export interface WencaiWorkspaceProps {
   refreshSignal?: number
   /** 宿主公开的文件保存服务读取器；点保存时再取，服务晚于插件装载也能用上。 */
   getFileActions?: () => FileActions | undefined
-  /** 交接登记成功后切到导入页，让用户在草稿里选择追加/替换。 */
+  /** 交接登记成功后切到导入页查看待提交来源。 */
   onGoImport: () => void
-  canPrefillDraft: () => boolean
 }
 
 /** 读取结果预览的代码数。 */
 const PREVIEW_CODES = 24
 
 /** 首屏唯一一句用途说明。 */
-const INTRO = '读出问财结果中的股票代码，传入导入草稿或下载 TXT。'
+const INTRO = '读出问财结果中的股票代码，加入导入页的待提交列表或下载 TXT。'
 
 /** 状态行末尾的免费选股提示；由用户确认的固定文案。 */
 const FREE_PICKS = '50次免费选股'
@@ -606,7 +604,6 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       requestId: crypto.randomUUID(),
       codes: [...result.codes],
       source: HANDOFF_SOURCE,
-      prefillIfEmpty: props.canPrefillDraft(),
     }
     void register(operation, false)
   }

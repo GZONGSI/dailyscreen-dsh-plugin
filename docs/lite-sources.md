@@ -15,6 +15,8 @@
 
 ## 行情、数据页与区间统计（工单 03）
 
+2026-12-11 的证券名单更新参考 Lite 的 `backend/src/dailyscreen_lite/quotes/update.py` 分市场校验、发布和保留上一份有效名单的做法。插件沿用标准库 HTTP 和已有 XLSX 读取器。沪市与深市读取交易所名单，北交所从巨潮资讯网公告查询索引中读取 920 号段的 A 股。三市实际来源随同步结果保存。旧代码继续参与原有身份查询。 [沪市股票列表](https://www.sse.com.cn/assortment/stock/list/share/) · [深市股票列表](https://www.szse.cn/market/product/stock/list/index.html) · [巨潮证券索引](https://www.cninfo.com.cn/new/data/szse_stock.json) · [北交所代码切换通知](https://www.bse.cn/important_news/200026735.html)
+
 Market、个股图表和数据中心参考了工单 03 实施时的 Lite 生产链。当时 Lite 的 `HEAD` 为 `0251153802023fa067bf01bc3c151af2f7185571`，工作树另有 40 项未提交修改。下表用各文件的 SHA-256 标识实际参考内容。插件在独立运行环境中实现这些业务语义。
 
 提取位置：`python/src/dailyscreen_plugin/market/`、`src/client/market-chart.tsx`、
