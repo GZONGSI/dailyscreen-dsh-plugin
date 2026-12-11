@@ -72,40 +72,43 @@ export function tabVisibleLabel(tab: Tab, language: WorkbenchLanguage, tight: bo
 
 /**
  * 顶栏断点（工作台自身宽度，不是视口宽度）。取值按一行装得下多少东西量出来：
- * 六个完整页签约 600、品牌约 180、工具约 120、内联查找框 196，加间距 ≈ 1140；
- * 查找收成图标后一行约需 980。因此 1140 以上才把查找框放进行里，980 以上才让
- * 品牌、页签、工具挤在同一行——更窄就排两行，把整整一行让给完整页签。
+ * 六个完整页签 600（14px）／468（13px）；窄栏还要算品牌图标 24、图标查找 + 刷新 + 齿轮
+ * 约 120、内联查找框 196，以及外边距。
+ *
+ * - ≥ 1140：一行，查找框内联，页签 14px。
+ * - 700–1140：一行但收成窄栏形态——页签 13px、品牌只留图标、查找收成图标 + 浮层。
+ * - < 700：排两行，整整一行让给六个完整页签；页签带仍不足 475 才收成首字。
  */
 export const TOPBAR_BREAKPOINTS = {
   /** 低于此宽度顶栏排成两行：品牌与工具一行，六个页签独占一行。 */
-  compact: 980,
-  /** 低于此宽度查找收成图标 + 浮层，把宽度让给完整页签。 */
+  stacked: 700,
+  /** 低于此宽度顶部收成窄栏形态：页签 13px、品牌只留图标、查找收成图标 + 浮层。 */
   inlineSearch: 1140,
   /** 页签带低于此宽度才收成首字（更窄的右栏，完整名称确实放不下）。 */
   tightNav: 475,
 } as const
 
-/** 顶栏形态：是否两行、查找框是否留在顶栏里。 */
+/** 顶栏形态：是否窄栏形态、是否两行、查找框是否留在顶栏里。 */
 export interface TopbarLayout {
-  /** 两行布局：工具行在上，页签行在下。 */
-  compact: boolean
-  /** 查找框内联在工具行；为 false 时收成图标 + 浮层。 */
-  inlineSearch: boolean
+  /** 窄栏形态：页签 13px、品牌只留图标、查找收成图标。 */
+  narrow: boolean
+  /** 两行布局：品牌与工具一行在上，页签独占一行在下；为 false 时三段排一行。 */
+  stacked: boolean
 }
 
 /**
  * 按容器宽度决定顶栏形态。
  *
- * 优先保住六个完整页签：宽度不够时先收查找框，再不够才排成两行；
- * 页签收成首字是最后手段，和这两个断点分开判断（见 `tightNav`）。
+ * 优先保住六个完整页签：宽度不够时先收紧字号与查找框，再不够才排成两行；
+ * 页签收成首字是最后手段，和这些断点分开判断（见 `tightNav`）。
  * 宽度未知（首帧尚未量到）时按宽屏渲染，量到后再收紧。
  * @param width - 工作台内容宽度。
  */
 export function topbarLayout(width: number): TopbarLayout {
-  if (!Number.isFinite(width) || width <= 0) return { compact: false, inlineSearch: true }
+  if (!Number.isFinite(width) || width <= 0) return { narrow: false, stacked: false }
   return {
-    compact: width < TOPBAR_BREAKPOINTS.compact,
-    inlineSearch: width >= TOPBAR_BREAKPOINTS.inlineSearch,
+    narrow: width < TOPBAR_BREAKPOINTS.inlineSearch,
+    stacked: width < TOPBAR_BREAKPOINTS.stacked,
   }
 }
 

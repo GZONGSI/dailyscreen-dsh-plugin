@@ -75,25 +75,25 @@ test('极窄栏页签：只显示首字，完整名称保留给可访问名与�
   assert.equal(tabVisibleLabel('wencai', 'en', true), 'W', '英文取首字母，完整名称在 aria-label/title')
 })
 
-test('顶栏形态：装得下才把查找框留在行里，否则收成图标把宽度让给完整页签', () => {
-  assert.deepEqual(topbarLayout(1160), { compact: false, inlineSearch: true }, '主区宽屏：一行、查找内联')
-  assert.deepEqual(topbarLayout(1100), { compact: false, inlineSearch: false }, '查找先收成图标，页签仍在一行')
-  assert.deepEqual(topbarLayout(863), { compact: true, inlineSearch: false }, '会话右栏：两行 + 图标查找')
-  assert.deepEqual(topbarLayout(612), { compact: true, inlineSearch: false }, '更窄的右栏仍是两行')
-  assert.deepEqual(topbarLayout(0), { compact: false, inlineSearch: true }, '首帧没量到宽度时按宽屏渲染')
+test('顶栏形态：先收紧字号与查找框，再不够才排两行', () => {
+  assert.deepEqual(topbarLayout(1160), { narrow: false, stacked: false }, '主区宽屏：一行、查找内联、页签 14px')
+  assert.deepEqual(topbarLayout(1100), { narrow: true, stacked: false }, '查找收成图标，页签仍是一行')
+  assert.deepEqual(topbarLayout(800), { narrow: true, stacked: false }, '会话右栏 800px：一行，不再排两行')
+  assert.deepEqual(topbarLayout(612), { narrow: true, stacked: true }, '更窄的右栏才排两行')
+  assert.deepEqual(topbarLayout(0), { narrow: false, stacked: false }, '首帧没量到宽度时按宽屏渲染')
 })
 
-test('顶栏断点：一行放不下时先收查找框，再不够才排两行', () => {
-  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.inlineSearch).inlineSearch, true, '刚好到达内联断点时保留查找框')
-  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.inlineSearch - 1).inlineSearch, false, '差 1 像素就收成图标')
-  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.compact).compact, false, '正好达到紧凑断点时仍排一行')
-  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.compact - 1).compact, true, '再窄就排两行')
-  assert.ok(TOPBAR_BREAKPOINTS.compact < TOPBAR_BREAKPOINTS.inlineSearch, '先收查找框、再排两行')
-  assert.ok(TOPBAR_BREAKPOINTS.tightNav < TOPBAR_BREAKPOINTS.compact, '收首字必须比排两行更晚出现')
-  // 两行布局一定是图标查找：否则内联查找框会在页签已独占一行时又把它们挤窄。
+test('顶栏断点：一行先收紧，只有确实放不下才排两行', () => {
+  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.inlineSearch).narrow, false, '刚好到达内联断点时是宽栏形态')
+  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.inlineSearch - 1).narrow, true, '差 1 像素就收成窄栏形态')
+  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.stacked).stacked, false, '正好达到两行断点时仍排一行')
+  assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.stacked - 1).stacked, true, '再窄就排两行')
+  assert.ok(TOPBAR_BREAKPOINTS.stacked < TOPBAR_BREAKPOINTS.inlineSearch, '先收紧窄栏形态、再排两行')
+  assert.ok(TOPBAR_BREAKPOINTS.tightNav < TOPBAR_BREAKPOINTS.stacked, '收首字必须比排两行更晚出现')
+  // 两行布局一定同时是窄栏形态：否则 14px 页签 + 内联查找框会重新挤压页签。
   for (let width = 1; width <= 2400; width += 7) {
     const layout = topbarLayout(width)
-    assert.equal(layout.compact && layout.inlineSearch, false, `${width} 像素时两行布局不应带内联查找框`)
+    assert.equal(layout.stacked && !layout.narrow, false, `${width} 像素时两行布局必须同时是窄栏形态`)
   }
 })
 

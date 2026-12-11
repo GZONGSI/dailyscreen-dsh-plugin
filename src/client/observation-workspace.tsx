@@ -124,6 +124,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const detailRef = React.useRef<HTMLDivElement | null>(null)
   const groupActionsRef = React.useRef<HTMLDivElement | null>(null)
+  const groupStrip = React.useRef<HTMLUListElement | null>(null)
   const groupActionsTrigger = React.useRef<HTMLButtonElement | null>(null)
   const deleteDialog = React.useRef<HTMLDialogElement | null>(null)
   const listScroll = React.useRef(0)
@@ -670,12 +671,24 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (deleting !== null && deleteDialog.current?.open === false) deleteDialog.current.showModal()
   }, [deleting])
 
+  // 组筛选条是单行横向滚动的：切组或组数变化后把当前组滚入视野，
+  // 否则打开时当前组可能停在可视区外，看起来像「没有选中任何组」。
+  React.useEffect(() => {
+    const strip = groupStrip.current
+    const active = strip?.querySelector<HTMLElement>('.ds-observation-group-option[data-selected]')
+    if (strip === null || strip === undefined || active === null || active === undefined) return
+    const box = strip.getBoundingClientRect()
+    const chip = active.getBoundingClientRect()
+    if (chip.left < box.left) strip.scrollTo({ left: strip.scrollLeft + chip.left - box.left - 8 })
+    else if (chip.right > box.right) strip.scrollTo({ left: strip.scrollLeft + chip.right - box.right + 8 })
+  }, [view?.state.groupId, groups.length])
+
   return (
     <div ref={rootRef} className="ds-observation-workspace" role="region" aria-label="观察工作区" style={{ display: props.active ? 'block' : 'none' }}>
       <div style={stack}>
         <section className="ds-observation-groups" style={card} aria-label="观察组列表">
           <div className="ds-observation-group-bar">
-            <ul className="ds-observation-group-options" aria-label="观察组筛选">
+            <ul className="ds-observation-group-options" aria-label="观察组筛选" ref={groupStrip}>
               <li className="ds-observation-group-option" data-selected={view?.state.groupId === null ? '' : undefined}>
                 <button type="button" className="ds-observation-group-select"
                   aria-current={view?.state.groupId === null}

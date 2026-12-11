@@ -111,9 +111,6 @@ export function ObservationMembers(props: Props): React.ReactElement {
                     <strong>{stock.name || stock.code}</strong>
                     {stock.name ? <span>{stock.code}</span> : null}
                   </button>
-                  <div className="ds-member-compact ds-member-context">
-                    {groupTags(stock)}<span>加入 {joined}</span>
-                  </div>
                 </td>
                 <td className="ds-member-price" title={stock.quoteTradeDate ?? undefined}><span>{price(stock.close)}</span></td>
                 <td className="ds-member-change" data-tone={tone(stock.changePct)}>{percent(stock.changePct)}</td>

@@ -282,8 +282,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   } | null>(null)
   /** 顶栏形态：只在跨断点时换值，拖动宽度时不会逐像素重渲染整棵工作台。 */
   const [topbar, setTopbar] = React.useState<TopbarLayout>(() => topbarLayout(0))
-  const compact = topbar.compact
-  const searchAsIcon = !topbar.inlineSearch
+  const stacked = topbar.stacked
+  const narrow = topbar.narrow
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
@@ -624,7 +624,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     const measure = (width: number): void => {
       if (!(width > 0)) return
       const next = topbarLayout(width)
-      setTopbar((current) => (current.compact === next.compact && current.inlineSearch === next.inlineSearch
+      setTopbar((current) => (current.narrow === next.narrow && current.stacked === next.stacked
         ? current
         : next))
     }
@@ -650,14 +650,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 跨「内联输入框 / 图标浮层」两条分支时表单会被重建：变宽把焦点交回内联输入框，
   // 变窄且已有查询或结果时直接展开浮层，避免输入与结果看起来消失了。
   React.useEffect(() => {
-    if (searchAsIcon) {
+    if (narrow) {
       if (query !== '' || search !== null) setSearchPaneOpen(true)
       return
     }
     if (!searchPaneOpen) return
     setSearchPaneOpen(false)
     searchInput.current?.focus()
-  }, [searchAsIcon])
+  }, [narrow])
 
   // 窄栏搜索浮层展开后自动聚焦；`Esc` 关闭并交还触发按钮焦点。
   React.useEffect(() => {
@@ -1150,7 +1150,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 不会像 `justify-content: center` 那样把溢出的一半藏到不可滚动的负方向。
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
-      style={{ justifyContent: 'flex-start', gap: compact ? 12 : 24 }}>
+      style={{ justifyContent: 'flex-start', gap: stacked ? 16 : narrow ? 12 : 24 }}>
       {TABS.map((view, index) => {
         const label = labels[view]
         return (
@@ -1158,8 +1158,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             aria-label={tight ? label : undefined}
             title={tight ? label : undefined}
             style={{
-              padding: compact ? '4px 8px' : '5px 12px',
-              fontSize: compact ? 13 : 14,
+              padding: narrow ? '4px 8px' : '5px 12px',
+              fontSize: narrow ? 13 : 14,
               marginInlineStart: index === 0 ? 'auto' : undefined,
               marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
             }}
@@ -1183,7 +1183,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           运行未就绪 · 查看
         </button>
       ) : null}
-      {searchAsIcon ? (
+      {narrow ? (
         <>
           <button type="button" ref={searchTrigger} className="ds-search-trigger"
             aria-label="查找已导入股票" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
@@ -1254,7 +1254,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       <div
         className="dailyscreen-workbench"
         data-dailyscreen-surface={surface}
-        data-dailyscreen-compact={compact ? 'true' : 'false'}
+        data-dailyscreen-narrow={narrow ? 'true' : 'false'}
+        data-dailyscreen-stacked={stacked ? 'true' : 'false'}
         data-dailyscreen-tight={tight ? 'true' : 'false'}
         // 热更新可能暂时保留上一版样式表（没有第三行）；固定三段网格，
         // 避免待核对段或空占位吃掉 1fr，把当前页推到窗口底部。
@@ -1273,7 +1274,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           }
           if (search !== null || searchError !== null || pendingOpen !== null) closeSearch(true)
         }}>
-          {topbarOrder(compact).map((segment) => (
+          {topbarOrder(stacked).map((segment) => (
             <React.Fragment key={segment}>
               {segment === 'brand' ? brandSegment : segment === 'nav' ? navSegment : toolsSegment}
             </React.Fragment>
@@ -1296,7 +1297,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               </button>
             </div>
           )}
-          {searchAsIcon ? null : lookupPanel}
+          {narrow ? null : lookupPanel}
         </header>
 
         <PendingOperationsBanner />
@@ -1611,3 +1612,5 @@ function WorkspacePage({ name, active, children }: { name: Tab; active: boolean;
     </section>
   )
 }
+
+

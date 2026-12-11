@@ -234,8 +234,9 @@
   border-color: var(--ds-accent);
 }
 
-/* 卡片本身已经是输入框的边界，里面的表单不再画第二层框。 */
-.dailyscreen-workbench .ds-search-pane .ds-search {
+/* 卡片本身已经是输入框的边界，里面的表单不再画第二层框。
+   用 `form.ds-search` 提高优先级：会话右栏的面级规则与它同级，靠书写顺序定胜负太脆。 */
+.dailyscreen-workbench .ds-search-pane form.ds-search {
   box-sizing: border-box;
   flex: 0 0 auto;
   width: 100%;
@@ -246,7 +247,7 @@
   background: transparent;
 }
 
-.dailyscreen-workbench .ds-search-pane .ds-search input {
+.dailyscreen-workbench .ds-search-pane form.ds-search input {
   min-height: 28px;
 }
 
@@ -336,20 +337,21 @@
   box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
 }
 
-/* 窄栏（主区与会话右栏同一断点）：品牌图标在工具行，六个页签独占一行可横向滚动。 */
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-topbar {
+/* 很窄（< 700px）：品牌与工具一行在上，六个页签独占一行在下，可横向滚动。 */
+.dailyscreen-workbench[data-dailyscreen-stacked='true'] .ds-topbar {
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas: 'brand tools' 'nav nav';
   gap: 4px 8px;
   padding-block: 4px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand {
+/* 窄栏形态（< 1140px）：一行，但页签 13px、品牌只留图标，把宽度留给完整页签。 */
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-brand {
   gap: 0;
   font-size: 14px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand-name {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-brand-name {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -358,50 +360,50 @@
   white-space: nowrap;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand-icon {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-brand-icon {
   width: 28px;
   height: 28px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-nav {
+.dailyscreen-workbench[data-dailyscreen-stacked='true'] .ds-nav {
   width: 100%;
   padding-block: 2px;
 }
 
-/* 页签带的间距与字号由 JSX 内联（旧样式表兜底），断点见 TOPBAR_BREAKPOINTS。 */
-
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools {
+.dailyscreen-workbench[data-dailyscreen-stacked='true'] .ds-tools {
   justify-content: flex-start;
   gap: 4px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
+/* 页签带的间距与字号由 JSX 内联（旧样式表兜底），断点见 TOPBAR_BREAKPOINTS。 */
+
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
   padding: 4px 8px;
   font-size: 13px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools .ds-status-strip {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-tools .ds-status-strip {
   min-height: 28px;
   padding: 2px 8px;
   font-size: 12px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-fullscreen {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-fullscreen {
   display: none;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-search-trigger {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-search-trigger {
   min-width: 30px;
   padding-inline: 8px;
 }
 
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-diag-list {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-diag-list {
   grid-template-columns: max-content minmax(0, 1fr) auto;
 }
 
 /* 窄栏允许视觉上省略长路径；完整原值仍可复制（按钮用完整值）。 */
-.dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-diag-path {
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-diag-path {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1202,16 +1204,23 @@
 
 .dailyscreen-workbench .ds-observation-group-options {
   flex: 1 1 240px;
+  /* 组多的时候横向滚动，不折成几行把首屏挤满；页签式的单行筛选条。 */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+.dailyscreen-workbench .ds-observation-group-options::-webkit-scrollbar { display: none; }
 @container observation-groups (max-width: 560px) {
   .dailyscreen-workbench .ds-observation-group-options { flex-basis: 100%; }
   .dailyscreen-workbench .ds-observation-group-bar > button { margin-inline-start: auto; }
 }
 
-.dailyscreen-workbench .ds-observation-group-options li { min-width: 0; max-width: 100%; }
+.dailyscreen-workbench .ds-observation-group-options li { flex: 0 0 auto; min-width: 0; max-width: 100%; }
 .dailyscreen-workbench .ds-observation-group-option {
   display: inline-flex;
   align-items: stretch;
@@ -1464,18 +1473,13 @@
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='rise'] { color: var(--ds-rise); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='fall'] { color: var(--ds-fall); }
 .dailyscreen-workbench .ds-member-compact { display: none; }
+/* 成员表窄于 560px（例如会话右栏里的双栏）时收起行情两列：收盘价与涨跌幅在右侧详情里
+   是同一条结论，留着两列会把「所属组 / 加入日期」挤到名称下方变成第三行。 */
 @container observation-members (max-width: 560px) {
-  .dailyscreen-workbench .ds-observation-members .ds-member-wide { display: none; }
-  .dailyscreen-workbench .ds-member-context {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    align-items: baseline;
-    gap: 2px 8px;
-    color: var(--ds-muted);
-    font-size: 12px;
-  }
-  .dailyscreen-workbench .ds-member-context .ds-observation-tags { min-width: 0; max-width: 100%; position: relative; }
+  .dailyscreen-workbench .ds-observation-members :is(.ds-member-price, .ds-member-change) { display: none; }
+  .dailyscreen-workbench .ds-observation-members th.ds-member-identity { width: min(26%, 150px); }
+  /* 列名用短写「入选至今」：长写会顶着列宽被裁掉一截。 */
+  .dailyscreen-workbench .ds-observation-sort-column .ds-member-wide { display: none; }
   .dailyscreen-workbench .ds-observation-sort-column .ds-member-compact { display: inline; }
 }
 @container observation-members (max-width: 420px) {
@@ -1788,7 +1792,7 @@
   pointer-events: none;
   transform: translateX(-50%);
 }
-.dailyscreen-workbench[data-dailyscreen-compact='true'] [data-ds-market-chart] { height: 350px; }
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] [data-ds-market-chart] { height: 350px; }
 @media (max-width: 767px) {
   .dailyscreen-workbench [data-ds-market-chart] { height: 350px !important; }
 }
@@ -2162,9 +2166,6 @@
   padding: 2px 8px;
   font-size: 13px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-search {
-  flex-basis: 200px;
-}
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-page-content {
   padding: 12px var(--ds-inset) 16px;
 }
@@ -2189,27 +2190,27 @@
 }
 
 /* 容器宽度断点：更窄的右栏（例如被拖动缩小）进一步收紧间距与按钮。 */
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] {
   --ds-inset: 8px;
   font-size: 13px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-topbar {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-topbar {
   padding-block: 4px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-brand {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-brand {
   font-size: 14px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 28px;
   padding: 2px 8px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-page-content {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-page-content {
   padding: 8px var(--ds-inset) 12px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :where(.ds-candidate-workspace) .ds-security-heading h3 {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] :where(.ds-candidate-workspace) .ds-security-heading h3 {
   font-size: 17px;
 }
-.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-collab-toast {
+.dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-collab-toast {
   inset-inline: 8px;
   inset-block-end: 8px;
   width: auto;
@@ -2542,3 +2543,4 @@
   .dailyscreen-workbench .ds-review-dates .ds-monitor-field { display: grid; flex: 1 1 125px; }
   .dailyscreen-workbench .ds-monitoring-detail .ds-security-actions { position: static; }
 }
+
