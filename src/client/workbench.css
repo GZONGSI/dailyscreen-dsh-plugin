@@ -13,6 +13,9 @@
   --ds-success: light-dark(#047857, #6ee7b7);
   --ds-warn: light-dark(#9a460c, #fcd34d);
   --ds-error: light-dark(#bf2020, #fca5a5);
+  /* 涨跌：沿用行情红涨绿跌。列表、监控与行情图只从这里取色，图表在运行时解析成具体颜色。 */
+  --ds-rise: light-dark(#b82c38, #ff8891);
+  --ds-fall: var(--ds-success);
   --ds-inset: clamp(12px, 1.3%, 20px);
   position: relative;
   display: grid;
@@ -26,7 +29,7 @@
   background: var(--ds-base);
   color: var(--ds-ink);
   font-family: system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -46,7 +49,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: 'brand nav tools';
   align-items: center;
-  gap: 8px 10px;
+  gap: 8px 8px;
   padding: 8px var(--ds-inset);
   padding-inline-start: max(var(--ds-inset), var(--dsh-frame-leading-clearance, 0px));
   border-bottom: 1px solid var(--ds-border);
@@ -59,7 +62,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   letter-spacing: -.015em;
   white-space: nowrap;
@@ -112,7 +115,7 @@
   max-width: 200px;
   padding: 0 4px 0 2px;
   border: 1px solid var(--ds-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--ds-surface);
 }
 
@@ -138,7 +141,7 @@
 
 .dailyscreen-workbench :is(.ds-nav, .ds-tools) button {
   min-height: 36px;
-  padding: 5px 12px;
+  padding: 4px 12px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -150,12 +153,12 @@
 
 /* 页签在窄栏可横向滚动；宽屏给足左右留白，六个中英文标签仍在同一行内可点。 */
 .dailyscreen-workbench .ds-nav button {
-  padding: 5px 12px;
+  padding: 4px 12px;
   font-size: 14px;
 }
 
 /* 工具按钮收紧，把宽度让给页签；文字「刷新」仍完整可见。 */
-.dailyscreen-workbench .ds-tools > button { padding-inline: 9px; }
+.dailyscreen-workbench .ds-tools > button { padding-inline: 8px; }
 .dailyscreen-workbench .ds-tools .ds-fullscreen,
 .dailyscreen-workbench .ds-tools .ds-more-trigger { padding-inline: 4px; }
 
@@ -176,6 +179,17 @@
   outline-offset: 2px;
 }
 
+/* 工具按钮静止态：幽灵按钮，和页签、输入框同一套控件语法；不再与页签文字同灰度。 */
+.dailyscreen-workbench .ds-tools > button {
+  box-sizing: border-box;
+  border: 1px solid var(--ds-border);
+  background: transparent;
+}
+
+.dailyscreen-workbench .ds-tools > button:hover {
+  border-color: var(--ds-control-border);
+}
+
 .dailyscreen-workbench .ds-nav button[aria-current='page'] {
   background: var(--ds-accent);
   color: var(--ds-on-accent);
@@ -184,7 +198,7 @@
 /* 运行未就绪/不可用时的状态条：只能是菜单之外的一个可点入口，不另占一行。 */
 .dailyscreen-workbench .ds-tools .ds-status-strip {
   min-height: 30px;
-  padding: 2px 10px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-warn);
   border-radius: 999px;
   color: var(--ds-warn);
@@ -206,7 +220,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .dailyscreen-workbench .ds-search-pane .ds-search {
@@ -249,7 +263,7 @@
   min-width: 168px;
   padding: 4px;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
   box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
 }
@@ -258,8 +272,8 @@
   position: relative;
   justify-content: flex-start;
   min-height: 32px;
-  padding: 6px 10px;
-  border-radius: 7px;
+  padding: 4px 8px;
+  border-radius: 8px;
   text-align: left;
 }
 
@@ -270,7 +284,7 @@
   inset-inline-end: 6px;
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ds-error);
 }
 
@@ -302,7 +316,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas: 'brand tools' 'nav nav';
   gap: 4px 8px;
-  padding-block: 5px;
+  padding-block: 4px;
 }
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-brand {
@@ -326,13 +340,13 @@
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-nav {
   width: 100%;
-  padding-block: 1px;
+  padding-block: 2px;
 }
 
 /* 页签带不足 560px 时只显示首字：居中成一排，不再从左侧挤出去。 */
 .dailyscreen-workbench[data-dailyscreen-tight='true'] .ds-nav {
   justify-content: flex-start;
-  gap: 20px;
+  gap: 16px;
 }
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools {
@@ -342,13 +356,13 @@
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   font-size: 13px;
 }
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-tools .ds-status-strip {
   min-height: 28px;
-  padding: 1px 8px;
+  padding: 2px 8px;
   font-size: 12px;
 }
 
@@ -358,7 +372,7 @@
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-search-trigger {
   min-width: 30px;
-  padding-inline: 7px;
+  padding-inline: 8px;
 }
 
 .dailyscreen-workbench[data-dailyscreen-compact='true'] .ds-diag-list {
@@ -391,8 +405,11 @@
 .dailyscreen-workbench .ds-page-content {
   box-sizing: border-box;
   width: 100%;
+  /* 超宽屏下正文不再无限拉长；左对齐保持候选页 sticky 工具条的负外边距贴边。
+     1280 而不是更窄：1920 全宽下观察页 1:1 双栏要容得下六列成员表（≥1272）。 */
+  max-width: 1280px;
   min-height: 100%;
-  padding: 16px var(--ds-inset) 20px;
+  padding: 16px var(--ds-inset) 16px;
 }
 
 .dailyscreen-workbench .ds-page-title {
@@ -409,9 +426,9 @@
   width: min(610px, calc(100% - 32px));
   max-height: 80vh;
   overflow: auto;
-  padding: 18px;
+  padding: 16px;
   border: 1px solid var(--ds-border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--ds-surface);
   color: inherit;
 }
@@ -422,7 +439,7 @@
 
 .dailyscreen-workbench .ds-diagnostics h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 17px;
 }
 
 .dailyscreen-workbench .ds-diagnostics-section {
@@ -430,7 +447,7 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--ds-border);
 }
 
@@ -447,7 +464,7 @@
 
 .dailyscreen-workbench .ds-diag-conclusion {
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -456,7 +473,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: 3px 10px;
+  gap: 2px 8px;
   min-width: 0;
   font-size: 12px;
 }
@@ -466,7 +483,7 @@
 .dailyscreen-workbench .ds-diag-copy { justify-self: start; }
 
 .dailyscreen-workbench .ds-diagnostics-detail {
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--ds-border);
 }
 
@@ -489,7 +506,7 @@
 .dailyscreen-workbench .ds-work-area-title {
   margin: 0;
   color: var(--ds-ink);
-  font-size: 20px;
+  font-size: 22px;
   line-height: 1.35;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -500,7 +517,7 @@
 .dailyscreen-workbench .ds-market-overview {
   grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
   align-items: start;
-  gap: 14px;
+  gap: 12px;
 }
 
 .dailyscreen-workbench .ds-import-activity { display: grid; }
@@ -510,7 +527,7 @@
 .dailyscreen-workbench label.ds-import-heading { display: block; margin-bottom: 8px; }
 .dailyscreen-workbench .ds-import-source-box {
   border: 1px solid var(--ds-control-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
   user-select: none;
 }
@@ -524,12 +541,12 @@
   gap: 8px;
   min-width: 0;
   border-inline-start: 1px solid var(--ds-border);
-  padding-inline-start: 14px;
+  padding-inline-start: 12px;
 }
 .dailyscreen-workbench .ds-import-entry :is(.ds-submit-row, .ds-import-feedback) { grid-column: 1 / -1; }
 .dailyscreen-workbench .ds-submit-row {
   justify-content: flex-end;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-import-result-header { align-items: center; }
@@ -554,7 +571,7 @@
   width: min(100%, 36rem);
   height: 7px;
 }
-.dailyscreen-workbench .ds-market-meter span { border-radius: 3px; background: var(--ds-control-border); }
+.dailyscreen-workbench .ds-market-meter span { border-radius: 2px; background: var(--ds-control-border); }
 .dailyscreen-workbench .ds-market-meter [data-coverage='covered'] { background: var(--ds-success); }
 .dailyscreen-workbench .ds-market-meter [data-coverage='pending'] { background: var(--ds-warn); }
 .dailyscreen-workbench .ds-market-update-summary {
@@ -571,10 +588,10 @@
 }
 .dailyscreen-workbench .ds-market-overview h3,
 .dailyscreen-workbench .ds-market-workspace h3 { margin: 0; }
-.dailyscreen-workbench .ds-market-overview section + section { padding-inline-start: 14px; border-inline-start: 1px solid var(--ds-border); }
+.dailyscreen-workbench .ds-market-overview section + section { padding-inline-start: 12px; border-inline-start: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-market-exception {
-  padding: 10px;
-  border-radius: 10px;
+  padding: 8px;
+  border-radius: 8px;
   background: var(--ds-hover);
   overflow-wrap: anywhere;
 }
@@ -624,16 +641,16 @@
 .dailyscreen-workbench .ds-import-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 122px), calc((100% - 30px) / 4)), 1fr));
-  gap: 14px 10px;
+  gap: 12px 8px;
   margin: 5px 0;
   font-variant-numeric: tabular-nums;
 }
 
 .dailyscreen-workbench .ds-import-metrics dt { font-size: 12px; color: var(--ds-muted); }
-.dailyscreen-workbench .ds-import-metrics dd { margin: 1px 0 0; font-size: 18px; font-weight: 650; }
+.dailyscreen-workbench .ds-import-metrics dd { margin: 1px 0 0; font-size: 22px; font-weight: 650; }
 .dailyscreen-workbench .ds-import-result-empty .ds-import-metrics { flex: 1; align-content: space-between; }
 .dailyscreen-workbench .ds-import-result-empty .ds-import-metrics dd { color: var(--ds-muted); }
-.dailyscreen-workbench .ds-import-stock-table { overflow: auto; border: 1px solid var(--ds-border); border-radius: 9px; }
+.dailyscreen-workbench .ds-import-stock-table { overflow: auto; border: 1px solid var(--ds-border); border-radius: 8px; }
 .dailyscreen-workbench .ds-import-stock-table th { min-width: 65px; }
 .dailyscreen-workbench button:disabled { opacity: .55; cursor: not-allowed; }
 .dailyscreen-workbench :is(button, select, input, textarea, summary):focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 2px; }
@@ -660,9 +677,9 @@
 
 .dailyscreen-workbench :is(.ds-candidate-tool, .ds-filter-switch button, .ds-candidate-popover button) {
   min-height: 34px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -673,7 +690,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
 }
 .dailyscreen-workbench .ds-candidate-tool svg { display: block; flex: none; }
 .dailyscreen-workbench .ds-candidate-tool small { color: var(--ds-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -691,7 +708,7 @@
   gap: 2px;
   padding: 2px;
   background: var(--ds-hover);
-  border-radius: 7px;
+  border-radius: 8px;
 }
 .dailyscreen-workbench .ds-filter-switch button { min-height: 30px; }
 .dailyscreen-workbench .ds-filter-switch button[aria-pressed='true'] {
@@ -718,7 +735,7 @@
 }
 .dailyscreen-workbench .ds-candidate-popover[data-panel='date'] { width: min(340px, calc(100% - 2 * var(--ds-inset))); }
 .dailyscreen-workbench .ds-candidate-popover[data-panel='search'] { width: min(350px, calc(100% - 2 * var(--ds-inset))); }
-.dailyscreen-workbench .ds-candidate-popover[data-panel='manage']:has(.ds-candidate-manage) { width: min(208px, calc(100% - 2 * var(--ds-inset))); padding: 6px; }
+.dailyscreen-workbench .ds-candidate-popover[data-panel='manage']:has(.ds-candidate-manage) { width: min(208px, calc(100% - 2 * var(--ds-inset))); padding: 4px; }
 .dailyscreen-workbench .ds-candidate-popover h3 { margin: 0 0 10px; font-size: 14px; font-weight: 650; }
 .dailyscreen-workbench .ds-candidate-popover p { margin: 0; color: var(--ds-muted); }
 .dailyscreen-workbench .ds-candidate-filter-group { min-width: 0; margin: 0 0 11px; padding: 0; border: 0; }
@@ -727,7 +744,7 @@
   display: flex;
   justify-content: end;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin-top: 5px;
   padding-top: 8px;
   border-top: 1px solid var(--ds-border);
@@ -739,24 +756,24 @@
 }
 .dailyscreen-workbench .ds-candidate-popover .ds-candidate-apply:hover:not(:disabled) { filter: brightness(.92); }
 .dailyscreen-workbench .ds-candidate-popover .ds-candidate-confirm { color: var(--ds-error); border-color: var(--ds-error); }
-.dailyscreen-workbench .ds-candidate-search { display: flex; align-items: center; gap: 5px; }
+.dailyscreen-workbench .ds-candidate-search { display: flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-candidate-search input {
   flex: 1 1 0;
   min-width: 0;
   min-height: 34px;
   padding: 4px 8px;
   border: 1px solid var(--ds-control-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: inherit;
   font: inherit;
 }
 .dailyscreen-workbench .ds-candidate-search input::-webkit-search-cancel-button { display: none; }
-.dailyscreen-workbench .ds-candidate-manage { display: grid; gap: 1px; }
+.dailyscreen-workbench .ds-candidate-manage { display: grid; gap: 2px; }
 .dailyscreen-workbench .ds-candidate-manage button { text-align: start; }
-.dailyscreen-workbench .ds-candidate-manage p { padding: 5px 9px; font-size: 12px; }
+.dailyscreen-workbench .ds-candidate-manage p { padding: 4px 8px; font-size: 12px; }
 
-.dailyscreen-workbench .ds-candidate-calendar-nav { display: flex; align-items: center; gap: 5px; margin: 8px 0 5px; }
+.dailyscreen-workbench .ds-candidate-calendar-nav { display: flex; align-items: center; gap: 4px; margin: 8px 0 5px; }
 .dailyscreen-workbench .ds-candidate-calendar-nav button { min-height: 30px; }
 .dailyscreen-workbench .ds-candidate-calendar-nav input {
   width: 72px;
@@ -764,9 +781,9 @@
   min-height: 30px;
   box-sizing: border-box;
   margin-inline-start: auto;
-  padding: 3px 6px;
+  padding: 2px 4px;
   border: 1px solid var(--ds-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: inherit;
   font: inherit;
@@ -778,10 +795,10 @@
 .dailyscreen-workbench .ds-candidate-calendar-grid button[aria-current='date'] { border-color: var(--ds-control-border); }
 .dailyscreen-workbench .ds-candidate-calendar-grid button[aria-pressed='true'] { background: var(--ds-selected); color: var(--ds-accent); }
 .dailyscreen-workbench .ds-candidate-calendar-grid button[data-date-edge] { background: var(--ds-accent); color: var(--ds-on-accent); }
-.dailyscreen-workbench .ds-candidate-calendar-summary { min-height: 26px; padding-top: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.dailyscreen-workbench .ds-candidate-date-presets { display: flex; gap: 3px; margin-inline-end: auto; }
+.dailyscreen-workbench .ds-candidate-calendar-summary { min-height: 26px; padding-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-date-presets { display: flex; gap: 2px; margin-inline-end: auto; }
 
-.dailyscreen-workbench .ds-candidate-feedback { display: grid; gap: 6px; }
+.dailyscreen-workbench .ds-candidate-feedback { display: grid; gap: 4px; }
 .dailyscreen-workbench .ds-candidate-feedback:empty { display: none; }
 .dailyscreen-workbench .ds-candidate-queue-shell { position: relative; min-width: 0; }
 .dailyscreen-workbench .ds-candidate-queue { min-height: min(56vh, 560px); }
@@ -803,7 +820,7 @@
   height: 24px;
   padding: 0;
   border: 1px solid var(--ds-border);
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ds-surface);
   color: var(--ds-muted);
   cursor: pointer;
@@ -816,7 +833,7 @@
 }
 
 @container (max-width: 640px) {
-  .dailyscreen-workbench .ds-candidate-tools { gap: 7px; }
+  .dailyscreen-workbench .ds-candidate-tools { gap: 8px; }
   .dailyscreen-workbench .ds-candidate-view,
   .dailyscreen-workbench .ds-candidate-tool :is(span, small) { display: none; }
   .dailyscreen-workbench .ds-candidate-view-compact { display: inline-flex; }
@@ -845,7 +862,7 @@
 .dailyscreen-workbench .ds-candidate-workspace[data-view='list'] .ds-candidate-results { grid-template-rows: minmax(0, 1fr); }
 .dailyscreen-workbench .ds-candidate-list-pane > :not([data-candidate-list]) { flex: none; }
 .dailyscreen-workbench [data-candidate-list] {
-  --ds-candidate-cell-padding: 7px 5px;
+  --ds-candidate-cell-padding: 8px 4px;
   flex: 1 1 auto;
   min-height: 90px;
   overflow: auto;
@@ -879,19 +896,19 @@
   cursor: pointer;
   accent-color: var(--ds-accent);
 }
-.dailyscreen-workbench [data-candidate-list] [data-tone='rise'] { color: light-dark(#b82c38, #ff8891); }
-.dailyscreen-workbench [data-candidate-list] [data-tone='fall'] { color: var(--ds-success); }
+.dailyscreen-workbench [data-candidate-list] [data-tone='rise'] { color: var(--ds-rise); }
+.dailyscreen-workbench [data-candidate-list] [data-tone='fall'] { color: var(--ds-fall); }
 .dailyscreen-workbench .ds-candidate-sort,
 .dailyscreen-workbench .ds-candidate-row-button {
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   color: inherit;
   background: transparent;
   font: inherit;
-  padding: 4px 6px;
+  padding: 4px;
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-candidate-sort { display: inline-flex; align-items: center; gap: 3px; padding-inline: 0; }
+.dailyscreen-workbench .ds-candidate-sort { display: inline-flex; align-items: center; gap: 2px; padding-inline: 0; }
 .dailyscreen-workbench :is(.ds-candidate-sort, .ds-candidate-row-button):not(:disabled):hover {
   background: var(--ds-hover);
   border-color: var(--ds-control-border);
@@ -909,7 +926,7 @@
 .dailyscreen-workbench .ds-candidate-row-actions {
   display: grid;
   grid-template-columns: 76px 46px 76px 30px;
-  gap: 3px;
+  gap: 2px;
   justify-content: center;
   align-items: center;
 }
@@ -935,7 +952,7 @@
 }
 .dailyscreen-workbench [data-candidate-menu] strong {
   display: block;
-  padding: 6px 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--ds-border);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -943,12 +960,12 @@
 .dailyscreen-workbench [data-candidate-menu] button {
   width: 100%;
   display: block;
-  padding: 6px 8px;
+  padding: 4px 8px;
   text-align: start;
   background: transparent;
   color: inherit;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 8px;
   font: inherit;
 }
 .dailyscreen-workbench [data-candidate-menu] button:not(:disabled):is(:hover, :focus-visible) {
@@ -960,7 +977,7 @@
 
 @container (max-width: 440px) {
   .dailyscreen-workbench [data-candidate-list] {
-    --ds-candidate-cell-padding: 6px 4px;
+    --ds-candidate-cell-padding: 4px;
   }
   .dailyscreen-workbench [data-candidate-list] table { min-width: 1000px; }
   .dailyscreen-workbench [data-candidate-list] :is(th, td) { font-size: 12px; }
@@ -981,9 +998,9 @@
 /* 个股详情卡：页头只占三行（位置/状态、身份、次要入口），内容区独立滚动。
    卡片本身不套卡片：星标与笔记用分隔线，不再是第二层白卡。 */
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-detail { min-height: min(47vh, 530px); }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-heading { display: grid; gap: 6px; min-width: 0; }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-crumbs { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; min-width: 0; }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-context { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-heading { display: grid; gap: 4px; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-crumbs { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-context { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 750; line-height: 1.25; }
 /* 最新收盘价与涨跌幅：候选卡最需要一眼看到的事实，固定在身份行右侧。 */
@@ -995,21 +1012,21 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote strong { font-size: 20px; font-weight: 750; line-height: 1.2; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote strong { font-size: 22px; font-weight: 750; line-height: 1.2; }
 .dailyscreen-workbench .ds-security-change { font-size: 14px; font-weight: 650; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote small { font-size: 12px; color: var(--ds-muted); }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-no-quote { font-size: 12px; color: var(--ds-muted); }
 .dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='rise'] {
-  color: light-dark(#b82c38, #ff8891);
+  color: var(--ds-rise);
 }
 .dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='fall'] {
-  color: var(--ds-success);
+  color: var(--ds-fall);
 }
 .dailyscreen-workbench .ds-candidate-queue-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   width: 100%;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1017,11 +1034,11 @@
 .dailyscreen-workbench .ds-candidate-queue-quote {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px;
   color: var(--ds-muted);
   white-space: nowrap;
 }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-links { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-links > .ds-stock-detail-menu { margin-inline-start: auto; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
 .dailyscreen-workbench .ds-detail-link {
@@ -1053,7 +1070,7 @@
   opacity: 1;
   pointer-events: auto;
 }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 9px; border-top: 1px solid var(--ds-border); background: var(--ds-surface); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-actions { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding-block: 8px; border-top: 1px solid var(--ds-border); background: var(--ds-surface); }
 
 /* 候选卡片页：队列与详情各自填满可用高度，队列底部不再留空白。 */
 .dailyscreen-workbench .ds-page[data-ds-page='queue']:has(.ds-candidate-workspace[data-fill='detail']) > .ds-page-content {
@@ -1127,9 +1144,9 @@
 .dailyscreen-workbench .ds-note-section {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-note-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -1153,7 +1170,7 @@
 .dailyscreen-workbench .ds-note-latest:hover:not(:disabled) { color: var(--ds-ink); }
 .dailyscreen-workbench .ds-note-latest:disabled { opacity: .55; cursor: default; }
 
-.dailyscreen-workbench .ds-observation-toolbar { display: flex; flex-direction: column; gap: 6px; }
+.dailyscreen-workbench .ds-observation-toolbar { display: flex; flex-direction: column; gap: 4px; }
 .dailyscreen-workbench .ds-observation-toolbar:empty { display: none; }
 
 .dailyscreen-workbench :is(.ds-observation-group-bar, .ds-observation-group-options) {
@@ -1182,7 +1199,7 @@
   align-items: stretch;
   min-width: 0;
   border: 1px solid var(--ds-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--ds-surface);
   overflow: hidden;
 }
@@ -1193,10 +1210,10 @@
 .dailyscreen-workbench .ds-observation-group-select {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   max-width: 260px;
-  padding: 7px 10px;
+  padding: 8px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1255,7 +1272,7 @@
   background: var(--ds-surface);
   color: var(--ds-ink);
   border: 1px solid var(--ds-control-border);
-  border-radius: 10px;
+  border-radius: 8px;
   box-shadow: 0 8px 26px rgb(18 38 68 / .15);
   overflow-wrap: anywhere;
 }
@@ -1284,20 +1301,20 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 .dailyscreen-workbench .ds-observation-detail { min-width: 0; overflow-wrap: anywhere; }
-.dailyscreen-workbench [data-observation-list] { overflow: auto; max-height: 52vh; padding: 3px; }
+.dailyscreen-workbench [data-observation-list] { overflow: auto; max-height: 52vh; padding: 2px; }
 .dailyscreen-workbench .ds-observation-stock-card { container: observation-members / inline-size; }
 .dailyscreen-workbench .ds-observation-stock-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding-inline: 3px;
+  gap: 4px;
+  padding-inline: 2px;
 }
 .dailyscreen-workbench .ds-observation-stock-title {
   display: flex;
   flex: 1 1 115px;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 .dailyscreen-workbench .ds-observation-stock-title h3 {
@@ -1306,13 +1323,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
 }
 .dailyscreen-workbench :is(.ds-observation-header-control, .ds-stock-menu-trigger) {
   box-sizing: border-box;
   min-height: 34px;
-  padding: 4px 9px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -1362,7 +1379,7 @@
 }
 .dailyscreen-workbench .ds-observation-members :is(th, td) {
   box-sizing: border-box;
-  padding: 7px 8px;
+  padding: 8px;
   text-align: center;
   vertical-align: middle;
 }
@@ -1384,7 +1401,7 @@
   min-height: 26px;
   padding: 2px 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -1393,7 +1410,7 @@
 .dailyscreen-workbench .ds-observation-sort-column {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   white-space: nowrap;
 }
 /* 排序箭头：细线双 chevron，灰到不抢列名；当前方向只把另一侧压淡。 */
@@ -1409,12 +1426,12 @@
 }
 .dailyscreen-workbench .ds-observation-stock strong { max-width: 100%; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-observation-stock > span { font-size: 12px; color: var(--ds-muted); white-space: nowrap; }
-.dailyscreen-workbench .ds-observation-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; min-width: 0; }
+.dailyscreen-workbench .ds-observation-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; min-width: 0; }
 .dailyscreen-workbench .ds-observation-tags button {
   max-width: 100%;
-  padding: 2px 5px;
+  padding: 2px 4px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-ink);
   font: inherit;
@@ -1426,8 +1443,8 @@
 }
 .dailyscreen-workbench .ds-observation-tags button[data-starred] { color: var(--ds-warn); }
 .dailyscreen-workbench .ds-observation-tags button:hover { border-color: var(--ds-accent); }
-.dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='rise'] { color: light-dark(#b82c38, #ff8891); }
-.dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='fall'] { color: light-dark(#03795d, #6ee7b7); }
+.dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='rise'] { color: var(--ds-rise); }
+.dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='fall'] { color: var(--ds-fall); }
 .dailyscreen-workbench .ds-member-compact { display: none; }
 @container observation-members (max-width: 560px) {
   .dailyscreen-workbench .ds-observation-members .ds-member-wide { display: none; }
@@ -1436,7 +1453,7 @@
     flex-wrap: wrap;
     justify-content: center;
     align-items: baseline;
-    gap: 3px 8px;
+    gap: 2px 8px;
     color: var(--ds-muted);
     font-size: 12px;
   }
@@ -1472,7 +1489,7 @@
 /* 计算依据里的日期与价格分开：日期小一号、灰、等宽，价格保持正文字号，避免连成一段数字。 */
 .dailyscreen-workbench .ds-observation-dialog .ds-basis-date {
   font-family: ui-monospace, SFMono-Regular, Consolas, 'Microsoft YaHei', monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ds-muted);
   letter-spacing: .01em;
   font-variant-numeric: normal;
@@ -1496,28 +1513,28 @@
 .dailyscreen-workbench .ds-observation-identity { grid-area: identity; min-width: 0; }
 .dailyscreen-workbench .ds-observation-identity h3 {
   margin: 0 0 3px;
-  font-size: 19px;
+  font-size: 22px;
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
 .dailyscreen-workbench .ds-observation-identity-meta {
   display: flex;
   align-items: center;
-  gap: 4px 7px;
+  gap: 4px 8px;
   color: var(--ds-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-identity-meta > span:first-child { flex: none; white-space: nowrap; }
 .dailyscreen-workbench .ds-observation-membership { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.dailyscreen-workbench .ds-observation-heading-actions { grid-area: actions; display: flex; align-items: center; gap: 6px; }
+.dailyscreen-workbench .ds-observation-heading-actions { grid-area: actions; display: flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-observation-closing {
   grid-area: closing;
   display: grid;
   grid-template-columns: repeat(3, minmax(max-content, 1fr));
-  column-gap: 10px;
+  column-gap: 8px;
   margin: 0;
-  padding: 5px 10px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-hover);
@@ -1532,7 +1549,7 @@
 .dailyscreen-workbench .ds-observation-closing dt { color: var(--ds-muted); font-size: 12px; line-height: 1.35; }
 .dailyscreen-workbench .ds-observation-closing dd { margin: 0; font-size: 13px; line-height: 1.25; white-space: nowrap; }
 .dailyscreen-workbench .ds-observation-closing .ds-observation-closing-price { font-size: 22px; font-weight: 750; }
-.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: 16px; font-weight: 650; }
+.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: 17px; font-weight: 650; }
 @container observation-security (max-width: 500px) {
   .dailyscreen-workbench .ds-observation-security-heading {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1577,9 +1594,9 @@
   inset: calc(100% + 5px) 0 auto auto;
   z-index: 5;
   display: grid;
-  gap: 5px;
+  gap: 4px;
   min-width: 120px;
-  padding: 6px;
+  padding: 4px;
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -1595,7 +1612,7 @@
   overflow: hidden;
 }
 .dailyscreen-workbench .ds-market-period button {
-  padding: 5px 11px;
+  padding: 4px 12px;
   border: 0;
   background: transparent;
   color: var(--ds-ink);
@@ -1629,8 +1646,8 @@
 .dailyscreen-workbench .ds-market-average {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
+  gap: 4px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 999px;
   background: transparent;
@@ -1648,7 +1665,7 @@
   font-weight: 600;
 }
 .dailyscreen-workbench .ds-market-average:disabled { opacity: .5; cursor: not-allowed; }
-.dailyscreen-workbench .ds-market-average-value { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dailyscreen-workbench .ds-market-average-value { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .dailyscreen-workbench .ds-market-period button:focus-visible,
 .dailyscreen-workbench .ds-market-zoom button:focus-visible,
 .dailyscreen-workbench .ds-market-average:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 1px; }
@@ -1674,7 +1691,7 @@
   border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-ink);
-  padding: 4px 6px;
+  padding: 4px;
   font: inherit;
 }
 .dailyscreen-workbench input[type='date'] { font-size: 12px; }
@@ -1685,7 +1702,7 @@
   height: 430px;
   overflow: hidden;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-market-chart-canvas { position: absolute; inset: 0; }
@@ -1715,7 +1732,7 @@
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 999px;
   background: transparent;
   transform: translateX(-50%);
   cursor: pointer;
@@ -1725,7 +1742,7 @@
   content: '';
   width: min(7px, 100%);
   height: 7px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ds-error);
 }
 .dailyscreen-workbench .ds-chart-event-access:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: -2px; }
@@ -1747,7 +1764,7 @@
   border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-ink);
-  padding: 6px 10px;
+  padding: 4px 8px;
   font-size: 12px;
   overflow-wrap: anywhere;
   pointer-events: none;
@@ -1804,35 +1821,35 @@
   line-height: 1.4;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-toolbar,
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-actions { gap: 6px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-actions { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-result {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result {
-  padding-top: 6px;
-  gap: 6px;
+  padding-top: 4px;
+  gap: 4px;
 }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 6px; }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 6px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 4px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary strong,
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 15px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 17px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes {
-  padding: 5px 8px;
+  padding: 4px 8px;
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-code-list {
   gap: 4px 8px;
-  padding-top: 6px;
+  padding-top: 4px;
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending {
-  padding: 6px 8px;
-  gap: 6px;
+  padding: 4px 8px;
+  gap: 4px;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: 12px; }
 /* Desktop：嵌入页占满面板剩余高度，避免全屏时在固定 620px 之后留下大块空白。 */
@@ -1870,12 +1887,12 @@
   gap: 8px;
   min-width: 0;
 }
-.dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 16px; font-weight: 700; }
+.dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 17px; font-weight: 700; }
 .dailyscreen-workbench .ds-wencai-codes {
   min-width: 0;
-  padding: 7px 9px;
+  padding: 8px;
   border: 1px solid var(--ds-border);
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-wencai-codes summary {
@@ -1885,10 +1902,10 @@
 .dailyscreen-workbench .ds-wencai-code-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 4px 8px;
   max-height: 120px;
   overflow: auto;
-  padding-top: 6px;
+  padding-top: 4px;
 }
 .dailyscreen-workbench .ds-wencai-code-list span { white-space: nowrap; }
 .dailyscreen-workbench .ds-wencai-install {
@@ -1903,7 +1920,7 @@
 .dailyscreen-workbench .ds-wencai-install-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   margin-top: 8px;
 }
@@ -1913,9 +1930,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 8px;
   border: 1px solid var(--ds-warn);
-  border-radius: 9px;
+  border-radius: 8px;
 }
 .dailyscreen-workbench .ds-wencai-pending > span {
   flex: 1 1 200px;
@@ -1933,7 +1950,7 @@
   min-height: min(58vh, 620px);
   overflow: hidden;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-wencai-carrier webview {
@@ -1947,7 +1964,7 @@
   .dailyscreen-workbench .ds-wencai-carrier webview { min-height: 380px; height: 380px; }
 }
 @media (max-width: 480px) {
-  .dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 15px; }
+  .dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 17px; }
 }
 
 /* 协作（工单 05）：交给会话对话框、协作面板、会话与控制行、冲突卡。
@@ -1960,13 +1977,13 @@
   overflow: auto;
   padding: 16px;
   border: 1px solid var(--ds-border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--ds-surface);
   color: var(--ds-ink);
 }
 .dailyscreen-workbench .ds-collab-dialog::backdrop,
 .dailyscreen-workbench .ds-collab-panel::backdrop { background: rgba(0, 0, 0, .32); }
-.dailyscreen-workbench .ds-collab-title { margin: 0; font-size: 18px; }
+.dailyscreen-workbench .ds-collab-title { margin: 0; font-size: 17px; }
 .dailyscreen-workbench .ds-collab-field {
   display: flex;
   flex-direction: column;
@@ -1978,7 +1995,7 @@
 .dailyscreen-workbench .ds-collab-field select {
   box-sizing: border-box;
   max-width: 100%;
-  padding: 5px 7px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -2008,11 +2025,11 @@
 .dailyscreen-workbench .ds-collab-securities { overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-collab-draft {
   margin: 0;
-  padding: 10px;
+  padding: 8px;
   max-height: 200px;
   overflow: auto;
   border: 1px solid var(--ds-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -2028,11 +2045,11 @@
 .dailyscreen-workbench .ds-collab-conflict {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding: 9px;
+  padding: 8px;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 .dailyscreen-workbench .ds-collab-conflict { border-color: var(--ds-warn); }
 /* 从写入冲突提示打开面板时定位到的那一行。 */
@@ -2048,7 +2065,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px 10px;
+  gap: 2px 8px;
   min-width: 0;
   font-size: 12px;
   color: var(--ds-muted);
@@ -2063,7 +2080,7 @@
   font-size: 13px;
 }
 .dailyscreen-workbench .ds-collab-write > span { overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-collab-choices { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.dailyscreen-workbench .ds-collab-choices { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .dailyscreen-workbench .ds-collab-choices button { max-width: 100%; white-space: normal; }
 /* 人工写入撞上在途 Agent 写入：固定在视口右下，不挡住工作台主操作区。 */
 .dailyscreen-workbench .ds-collab-toast {
@@ -2074,7 +2091,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   width: min(440px, calc(100% - 24px));
   padding: 12px;
   border: 1px solid var(--ds-error);
@@ -2087,7 +2104,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: 4px 8px;
   min-width: 0;
   font-size: 13px;
 }
@@ -2108,23 +2125,23 @@
   font-size: 14px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-topbar {
-  gap: 4px 10px;
-  padding-block: 6px;
+  gap: 4px 8px;
+  padding-block: 4px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand {
-  gap: 6px;
-  font-size: 15px;
+  gap: 4px;
+  font-size: 14px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand-icon {
   width: 24px;
   height: 24px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-tools {
-  gap: 6px;
+  gap: 4px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   font-size: 13px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-search {
@@ -2135,7 +2152,7 @@
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-candidate-toolbar {
   margin-top: -12px;
-  padding-block: 6px;
+  padding-block: 4px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-candidate-queue {
   min-height: min(42vh, 420px);
@@ -2145,7 +2162,7 @@
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-import-metrics {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
-  gap: 10px 8px;
+  gap: 8px 8px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-lookup {
   inset-inline: var(--ds-inset);
@@ -2159,20 +2176,20 @@
   font-size: 13px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-topbar {
-  padding-block: 5px;
+  padding-block: 4px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-brand {
   font-size: 14px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 28px;
-  padding: 2px 7px;
+  padding: 2px 8px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-page-content {
-  padding: 10px var(--ds-inset) 14px;
+  padding: 8px var(--ds-inset) 12px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] :where(.ds-candidate-workspace) .ds-security-heading h3 {
-  font-size: 18px;
+  font-size: 17px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-compact='true'] .ds-collab-toast {
   inset-inline: 8px;
@@ -2197,15 +2214,15 @@
 .dailyscreen-workbench .ds-hit-table[hidden] { display: none; }
 .dailyscreen-workbench .ds-monitoring-nav {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   border-bottom: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-monitor-tab {
   min-width: 0;
   min-height: 36px;
-  padding: 5px 10px;
+  padding: 4px 8px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   font: inherit;
   font-size: 13px;
   line-height: 1.25;
@@ -2244,7 +2261,7 @@
 .dailyscreen-workbench .ds-monitoring-status h2,
 .dailyscreen-workbench .ds-monitor-detail-title h2 {
   margin: 0;
-  font-size: clamp(20px, 3.2cqw, 27px);
+  font-size: clamp(17px, 2.4cqw, 22px);
   font-weight: 720;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
@@ -2255,7 +2272,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
+  gap: 4px 12px;
   flex-wrap: wrap;
 }
 .dailyscreen-workbench .ds-monitor-summary > button { flex: none; }
@@ -2267,7 +2284,7 @@
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
-  gap: 6px 10px;
+  gap: 4px 8px;
 }
 .dailyscreen-workbench .ds-monitor-context,
 .dailyscreen-workbench .ds-monitor-field { color: var(--ds-muted); font-size: 12px; }
@@ -2277,7 +2294,7 @@
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
-  gap: 4px 6px;
+  gap: 4px 4px;
 }
 .dailyscreen-workbench .ds-monitor-field select,
 .dailyscreen-workbench .ds-monitor-field input,
@@ -2287,9 +2304,9 @@
   max-width: 100%;
   box-sizing: border-box;
   min-height: 32px;
-  padding: 4px 6px;
+  padding: 4px;
   border: 1px solid var(--ds-control-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-ink);
   font: inherit;
@@ -2303,14 +2320,14 @@
 .dailyscreen-workbench .ds-monitor-run-details[open] { flex: 1 1 100%; }
 .dailyscreen-workbench .ds-monitor-run-details summary,
 .dailyscreen-workbench .ds-monitor-disclosure summary { cursor: pointer; }
-.dailyscreen-workbench .ds-monitor-run-body { display: grid; justify-items: start; gap: 6px; padding-block: 8px; }
+.dailyscreen-workbench .ds-monitor-run-body { display: grid; justify-items: start; gap: 4px; padding-block: 8px; }
 .dailyscreen-workbench .ds-monitor-boards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-monitor-periods {
@@ -2328,12 +2345,12 @@
 .dailyscreen-workbench .ds-hit-table {
   min-width: 0;
   border: 1px solid var(--ds-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-monitor-list { margin: 0; padding: 0; list-style: none; }
 .dailyscreen-workbench .ds-monitor-list > li + li { border-top: 1px solid var(--ds-border); }
-.dailyscreen-workbench .ds-hit-entry { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dailyscreen-workbench .ds-hit-entry { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .dailyscreen-workbench .ds-hit-entry > span { max-width: 34%; margin-inline-end: 8px; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-monitoring-hit,
 .dailyscreen-workbench .ds-hit-columns {
@@ -2350,7 +2367,7 @@
   font-size: 12px;
   background: var(--ds-hover);
   border-bottom: 1px solid var(--ds-border);
-  border-radius: 10px 10px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 .dailyscreen-workbench .ds-monitoring-hit {
   min-width: 0;
@@ -2364,11 +2381,11 @@
   color: inherit;
 }
 .dailyscreen-workbench button.ds-monitoring-hit { cursor: pointer; }
-.dailyscreen-workbench .ds-hit-identity { grid-area: identity; display: flex; flex-wrap: wrap; gap: 1px 8px; align-items: baseline; }
+.dailyscreen-workbench .ds-hit-identity { grid-area: identity; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .dailyscreen-workbench .ds-hit-identity strong { overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-hit-identity span { color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-hit-state { grid-area: state; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.dailyscreen-workbench .ds-hit-evidence { grid-area: evidence; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; font-size: 12px; }
+.dailyscreen-workbench .ds-hit-evidence { grid-area: evidence; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12px; }
 .dailyscreen-workbench .ds-hit-rule { font-weight: 650; }
 .dailyscreen-workbench .ds-hit-reason {
   color: var(--ds-muted);
@@ -2378,25 +2395,25 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.dailyscreen-workbench .ds-hit-arrow { grid-area: arrow; color: var(--ds-muted); font-size: 20px; }
+.dailyscreen-workbench .ds-hit-arrow { grid-area: arrow; color: var(--ds-muted); font-size: 17px; }
 .dailyscreen-workbench .ds-hit-feedback { padding: 12px; margin: 0; font-size: 13px; }
 .dailyscreen-workbench .ds-hit-pager,
 .dailyscreen-workbench .ds-monitor-save,
 .dailyscreen-workbench .ds-monitor-result-head,
-.dailyscreen-workbench .ds-monitor-analysis-pending { padding: 10px 12px; }
+.dailyscreen-workbench .ds-monitor-analysis-pending { padding: 8px 12px; }
 .dailyscreen-workbench .ds-hit-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-save { border-top: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-result-head { border-bottom: 1px solid var(--ds-border); }
-.dailyscreen-workbench .ds-monitor-result-head h3 { margin: 0; font-size: 16px; }
+.dailyscreen-workbench .ds-monitor-result-head h3 { margin: 0; font-size: 17px; }
 .dailyscreen-workbench .ds-monitor-disclosure {
   border-top: 1px solid var(--ds-border);
-  padding: 0 10px;
+  padding: 0 8px;
   min-width: 0;
 }
 .dailyscreen-workbench .ds-monitor-list .ds-monitor-disclosure { border: 0; }
 .dailyscreen-workbench .ds-monitor-disclosure > summary { padding: 8px 0; font-size: 13px; font-weight: 600; }
 .dailyscreen-workbench .ds-monitor-disclosure[open] { padding-bottom: 8px; }
-.dailyscreen-workbench .ds-review-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dailyscreen-workbench .ds-review-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .dailyscreen-workbench .ds-review-count { padding-inline-start: 8px; color: var(--ds-muted); font-weight: 400; }
 .dailyscreen-workbench .ds-monitor-kpis {
   display: grid;
@@ -2413,11 +2430,11 @@
   flex-direction: column;
   gap: 2px;
   background: var(--ds-surface);
-  border-radius: 5px;
+  border-radius: 8px;
   min-width: 0;
   min-height: 50px;
   overflow-wrap: anywhere;
-  padding: 7px 10px;
+  padding: 8px;
 }
 .dailyscreen-workbench .ds-monitor-kpis > button {
   border: 0;
@@ -2492,14 +2509,14 @@
 
 @container (max-width: 620px) {
   .dailyscreen-workbench .ds-monitoring-nav button { flex: 1 1 0; }
-  .dailyscreen-workbench .ds-monitoring-status { padding: 10px 12px; }
+  .dailyscreen-workbench .ds-monitoring-status { padding: 8px 12px; }
   .dailyscreen-workbench .ds-hit-columns { display: none; }
   .dailyscreen-workbench .ds-hit-entry { gap: 2px; }
   .dailyscreen-workbench .ds-hit-entry > span { flex-shrink: 0; margin-inline-end: 6px; }
   .dailyscreen-workbench .ds-monitoring-hit {
     grid-template-areas: 'identity state arrow' 'evidence evidence arrow';
     grid-template-columns: minmax(0, 1fr) auto 10px;
-    padding: 7px 8px;
+    padding: 8px;
   }
   .dailyscreen-workbench .ds-monitor-boards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dailyscreen-workbench .ds-monitor-boards .ds-monitor-tab { padding-inline: 2px; }

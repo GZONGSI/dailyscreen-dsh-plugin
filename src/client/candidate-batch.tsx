@@ -32,7 +32,7 @@ export function CandidateBatchBar(props: CandidateBatchBarProps): React.ReactEle
         alignItems: 'center',
         gap: 8,
         flexWrap: 'wrap',
-        padding: '6px 10px',
+        padding: '4px 8px',
         borderRadius: 8,
         border: `1px solid ${color.borderStrong}`,
         background: color.surface2,
@@ -93,8 +93,8 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
           background: color.surface,
           color: color.text,
           border: `1px solid ${color.borderStrong}`,
-          borderRadius: 10,
-          padding: 14,
+          borderRadius: 12,
+          padding: 12,
           display: 'flex',
           flexDirection: 'column',
           gap: 8,
@@ -154,10 +154,10 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
       style={{
         border: `1px solid ${failed.length === 0 ? color.border : color.warn}`,
         borderRadius: 8,
-        padding: '8px 10px',
+        padding: '8px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 6,
+        gap: 4,
       }}
     >
       <div style={row}>

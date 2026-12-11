@@ -102,14 +102,14 @@ CSS 里 203 处 `font-size`：12px **97 处（48%）**、13px 40、14px 20、15p
 - **列表不再逐行画卡片**：已完成，验收时只核对不回退（容器 1px + 行分隔线，行内无边框）。
 - **卡片内不嵌卡片**：子区块用「小标题 + 间距」或 `--ds-hover` 浅底分层，最多一层。现有 `.ds-monitor-detail`、`.ds-monitor-side-card`、`.ds-monitor-readback` 的 1px 边框块按此复核。
 - **顶栏工具按钮给静止态**：8px 圆角的幽灵按钮（透明底 + 1px `--ds-border` 描边），hover 用 `--ds-hover` 底，focus 沿用现有 2px 焦点环。静止态必须能和页签文字区分开。
-- **`.ds-page-content` 加最大宽度 1200px 并左对齐**（只加 `max-width`，不加居中——候选页 sticky 工具条用负外边距贴边，居中会错位）。1440 以下无影响。
+- **`.ds-page-content` 加最大宽度 1280px 并左对齐**（只加 `max-width`，不加居中——候选页 sticky 工具条用负外边距贴边，居中会错位）。上限取 1280 而不是更窄：1920 全宽下观察页 1:1 双栏要容得下六列成员表，1200 会把 `observation-members` 容器压到 560px 以下、退成五列（04 的验收项）。1440 以下无影响。
 
 ### F. 图表融入主题
 
 - **主题变化重设颜色，不重建图表**：在 `chartColors()` 之外加一个主题监听（`matchMedia('(prefers-color-scheme: dark)')` 的 change，或宿主主题属性／类名变化的 `MutationObserver`，择一或都接），变化时对现有图表调用 `applyOptions` 重设 `layout.background/textColor`、`grid.vertLines/horzLines`、`rightPriceScale.borderColor`、`timeScale.borderColor`，并对 K 线、成交量、MA、BOLL 调 `applyOptions({ color })`。**不调用 `createChart`**，周期、可见区间与缩放因此全部保留。
 - **涨跌色只留一组**：在 `.dailyscreen-workbench` 上定义 `--ds-rise: light-dark(#b82c38, #ff8891)` 与 `--ds-fall: var(--ds-success)`，`monitoring.css` 的 `--ds-up/--ds-down` 改为引用它们，候选／观察／监控表与图表一律从这两个 token 取色。删除 `#dc2626`、`#059669` 与各处重复的 `light-dark(#b82c38, #ff8891)`。
-- **ECharts 统计图同样跟随**：`resolveStatsPalette()` 在主题变化后重新取值并 `setOption`（或重新 init），`series` 色板从 `--ds-accent`／`--ds-success`／`--ds-warn`／`--ds-error` 派生，不再用固定六色。
-- **图表文字用界面字体 + `tabular-nums`**：lightweight-charts 的 `layout.fontFamily` 设为与工作台一致的系统字体栈，轴字号 12px；ECharts 的 `axisLabel.fontFamily/fontSize` 同步。
+- **ECharts 统计图同样跟随**：`resolveStatsPalette()` 在主题变化后重新取值并 `setOption`（或重新 init），`series` 色板前四位从 `--ds-accent`／`--ds-success`／`--ds-warn`／`--ds-rise` 派生，后两位保持固定色以便相邻系列可区分（语义 token 只有四个，凑不出六种可辨颜色）。
+- **图表文字用界面字体**：lightweight-charts 的 `layout.fontFamily` 与 ECharts 的 `textStyle`／`axisLabel.fontFamily` 都设为工作台同一套系统字体栈，字号 12px。`font-variant-numeric` 是 CSS 属性，canvas 内的刻度拿不到，数字等宽只覆盖 DOM 读数行（候选、观察、监控表与读数已覆盖）。
 - **工具栏**：已完成（分段控件 + SVG 缩放 + 12px 图注 + `更新当前证券` 为次要按钮），验收时只核对不回退。
 
 ### 不做与移交
@@ -136,7 +136,7 @@ CSS 里 203 处 `font-size`：12px **97 处（48%）**、13px 40、14px 20、15p
 
 - [ ] `border-radius` 只出现 `2px`、`8px`、`12px`、`999px`（CSS 与内联样式一起查；`2px` 只允许落在宽高 ≤12px 的装饰元素上）。
 - [ ] `gap` 与 `padding` 只出现 `2px`、`4px`、`8px`、`12px`、`16px`、`24px`；百分比与 `clamp()` 不计。
-- [ ] `.ds-page-content` 在 1920 视口下计算宽度 ≤1200px，1440 下不变；候选页 sticky 工具条仍贴齐内容左缘。
+- [ ] `.ds-page-content` 在 1920 视口下计算宽度 ≤1280px，1440 下不变；候选页 sticky 工具条仍贴齐内容左缘。
 - [ ] 顶栏「刷新」「全屏」「⚙」静止态截图 1 张，与 hover、禁用态并列，能看出是按钮。
 - [ ] 候选列表、监控表、观察成员表仍是「一个容器 + 行分隔线」，行内无独立边框；详情内无嵌套边框卡片。
 
@@ -256,3 +256,15 @@ node .local/tmp/2026-12-03-narrow-expand/loop.mjs --reuse-data
   1. `spec.md` 的 08 汇总行去掉已完成项（数字等宽、列表不逐行描边），完成条件改为字号 5 级、圆角 3 档、间距 5 档、顶栏按钮静止态、内容最大宽度、图表实时随主题与涨跌色同源，状态改为 `ready-for-agent`。
   2. 本工单取消对 `../previews/08-visual-language.png` 的引用——那张图是 2026-12-03 版本，早于 05/06 改版，继续挂在工单里会被当成现行目标。图片文件与 `previews/README.md` 的清单条目保留，未删除。
 - 未验证项不变：运行时 12px 占比、真实宿主主题切换、候选与观察页的当轮截图，写进验收由实现轮补。
+
+### 2026-12-11 实现（B 字号 / E 圆角与间距 / F 图表主题）
+
+**包** `0.9.0-core.66`（`.local/pkgs/dailyscreen-plugin-0.9.0-core.66.tgz`，90 文件；隔离宿主安装的是带摘要的同一候选包）。
+
+- **B 字号**：根字号 15→14px；`workbench.css` 与 `monitoring.css` 的 203 处 `font-size`、13 处内联字号逐条落到 12/13/14/17/22（9/10/11/11.5→12；15→14 或 17；16/18→17；19/20/24→22；结论标题的 `clamp` 从 20–27 收到 17–22）；`theme.ts` 的 `cardTitle` 16→17。
+- **E 圆角与间距**：改前 96 处圆角收成 2/8/12/999（2px 只给宽高 ≤12px 的装饰片，对话框统一 12px，圆形一律 999px）；`gap` 与 `padding` 198 处收成 2/4/8/12/16/24。顶栏「刷新／全屏／⚙」改幽灵按钮（1px 描边 + hover 浅底，`box-sizing: border-box` 保持顶栏高度不变）。`.ds-page-content` 加 `max-width: 1280px`。
+- **F 图表主题**：新增 `src/client/theme-watch.ts`——`matchMedia` 与文档根节点属性两条来源，多个图表共用一份订阅；`MarketChart` 在主题变化时用 `applyOptions` 重设背景／文字／网格／边框与 K 线四色并重绘成交量与 MACD，**不重建图表**，切换后回设可见区间；`--ds-rise`／`--ds-fall` 成为唯一红绿来源（候选、观察、监控表与图表统一，监控的 `--ds-up/--ds-down` 改为引用）；ECharts 色板前四位取主题 token 并随主题重建选项；两个图表库都改用界面字体栈。
+- **连带修复**：`MarketChart` 的读数行读的是 `averagePoints`（ref），而绘制发生在 effect 里，所以刚开启的那条均线在读数里会一直是「—」——布局改动把这条既有缺陷暴露成 04 均线验收的失败，`paint()` 末尾补一次渲染后恢复。
+- **验收**：新增 `tests/style-scale.test.ts`（字号／圆角／间距／空值／clamp／根字号／限宽／红绿单一来源）与 `tests/theme-watch.test.ts`（两条来源与取消订阅）；`pnpm run typecheck`、`pnpm test`（410 项）、`pnpm run pack:plugin` 通过；`pnpm run host:verify` **1656 项全部通过**（[日志](../../../.local/acceptance/08-visual-2026-12-11-host-verify-4.log)），含 1920 六列成员表、日线均线读数、380 窄栏与真实会话右栏。
+- **本版改掉的三条既有规则**（与上一版工单的差异）：上限取 1280px 而不是 1200（1920 下 1200 会把观察成员表压成五列）；ECharts 色板只前四位取 token（语义 token 只有四个，凑不出六种可辨颜色）；canvas 内的刻度拿不到 `font-variant-numeric`，数字等宽只覆盖 DOM 读数行——这三点已写进「要调整成什么」。
+- **仍未验证**：24 张六页 × 两宽 × 两主题截图；真实宿主亮暗切换后的颜色与周期／区间／缩放读回；监控页 12px 文本节点占比（需运行时普查——声明层面 12px 从 57 涨到 70，因为 9/10/11/11.5 都并入了 12）。

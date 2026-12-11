@@ -37,6 +37,7 @@ import { AttachReferenceButton } from './reference.tsx'
 import { BarChart, LineChart, PieChart } from './stats-charts.tsx'
 import { resolveStatsPalette } from './stats-options.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack, table, td, th } from './theme.ts'
+import { useThemeVersion } from './theme-watch.ts'
 
 /** 明细每页条数；与 Core 默认页一致。 */
 const DETAIL_PAGE = 50
@@ -490,7 +491,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     return () => { current = false }
   }, [pieQueryKey, pieDay, groupId])
   const pieState = pieSnapshot?.key === pieQueryKey ? pieSnapshot : null
-  const palette = React.useMemo(() => resolveStatsPalette(), [view?.generatedAt])
+  // 主题变化后重新取一次色板，下面的图表随 palette 重建选项。
+  const themeVersion = useThemeVersion()
+  const palette = React.useMemo(() => resolveStatsPalette(), [view?.generatedAt, themeVersion])
   const periods = view?.periods ?? []
   const partialPeriods = periods.filter((period) => period.partial)
 
@@ -951,7 +954,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           {view === null ? null : (
             <details className="ds-monitor-disclosure">
               <summary>统计口径与覆盖{!view[domain].coverage.complete ? ' · 当前分类历史有缺口' : ''}{partialPeriods.length > 0 ? ` · ${partialPeriods.length} 个部分周期` : ''}</summary>
-              <div style={{ ...stack, gap: 3 }}>
+              <div style={{ ...stack, gap: 2 }}>
               <span style={note}>导入按导入日，归类与观察组按操作日（含周末）。</span>
               <span style={note}>
                 分桶：{view.periods.length} 个；周/月被范围截断时显示实际起止日。

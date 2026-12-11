@@ -218,7 +218,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
         role="dialog"
         aria-modal="true"
         aria-label={props.title ?? TITLES[props.mode]}
-        style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+        style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}
       >
         <div style={row}>
           <strong>{props.title ?? TITLES[props.mode]}</strong>
@@ -252,7 +252,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
               maxLength={MAX_GROUP_NAME}
               disabled={locked || loading}
               onChange={(event) => setNewName(event.target.value)}
-              style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+              style={{ flex: 1, minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
             />
             <button type="submit" style={button(false)} disabled={locked || loading || !newName.trim()}>
               {creating ? '正在新建…' : '新建观察组'}
@@ -262,7 +262,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
         <fieldset disabled={locked || loading} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
           <legend style={note}>观察组</legend>
           {groups.map((group) => (
-            <label key={group.groupId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <label key={group.groupId} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <input
                 type="checkbox"
                 checked={selected.includes(group.groupId)}
@@ -279,8 +279,8 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           {!loading && groups.length === 0 ? <span style={note}>还没有观察组，先新建一个。</span> : null}
         </fieldset>
         {props.mode === 'observe' ? (
-          <div style={{ ...stack, gap: 4, border: `1px solid ${color.border}`, borderRadius: 8, padding: '8px 10px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ ...stack, gap: 4, border: `1px solid ${color.border}`, borderRadius: 8, padding: '8px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <input
                 type="checkbox"
                 checked={star}
@@ -298,7 +298,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
               maxLength={MAX_STAR_REASON}
               disabled={locked || loading || !star}
               onChange={(event) => setStarReason(event.target.value)}
-              style={{ padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+              style={{ padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
             />
             {star && selected.length > 0 ? (
               <span style={note} role="status">

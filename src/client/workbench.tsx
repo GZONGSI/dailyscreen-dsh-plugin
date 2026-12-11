@@ -1102,7 +1102,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       ) : (
         <ul style={list}>
           {search.items.map((item) => (
-            <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 6 }}>
+            <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 4 }}>
               <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
               <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
               <span style={{ flex: 1 }} />

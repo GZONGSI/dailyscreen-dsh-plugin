@@ -23,7 +23,8 @@ import { MA_PERIODS, useChartSettings, type AveragePeriod } from './chart-settin
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { movingAverage } from './moving-average.ts'
-import { badge, button, color, note, row, stack } from './theme.ts'
+import { badge, button, color, fontFamily, note, resolveThemeColor, row, stack } from './theme.ts'
+import { watchTheme } from './theme-watch.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
@@ -64,14 +65,45 @@ interface MarketChartProps {
   observationGroups?: readonly ObservationGroup[]
 }
 
-function chartColors(element: HTMLElement): { background: string; text: string; grid: string; border: string } {
+interface ChartPalette {
+  background: string
+  text: string
+  grid: string
+  border: string
+  rise: string
+  fall: string
+}
+
+/**
+ * 图表配色取自工作台当前主题：容器背景、文字、网格走父元素的计算样式，
+ * 涨跌色走 `--ds-rise` / `--ds-fall`（自定义属性是声明值，要先解析成具体颜色）。
+ */
+function chartColors(element: HTMLElement): ChartPalette {
   const style = getComputedStyle(element.parentElement ?? element)
   return {
     background: style.backgroundColor,
     text: style.color,
     grid: style.borderTopColor,
     border: style.borderTopColor,
+    // 兜底色取亮色 token 的值；只有拿不到 DOM 时才会用到。
+    rise: resolveThemeColor('--ds-rise', '#bf2020', element),
+    fall: resolveThemeColor('--ds-fall', '#047857', element),
   }
+}
+
+/** 成交量与 MACD 用同一组涨跌色，靠透明度压到背景里。 */
+function withAlpha(color: string, alpha: number): string {
+  const text = color.trim()
+  const hex = /^#([0-9a-f]{6})$/i.exec(text)
+  if (hex !== null) {
+    const value = Number.parseInt(hex[1] ?? '', 16)
+    return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`
+  }
+  const match = /^rgba?\(([^)]+)\)$/.exec(text)
+  if (match === null) return text
+  const [red, green, blue] = (match[1] ?? '').split(/[,\s/]+/).filter(Boolean).map(Number)
+  if (red === undefined || green === undefined || blue === undefined) return text
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`
 }
 
 /** 等待一轮后台更新结束后再读取序列；返回实际终态。 */
@@ -129,6 +161,9 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const [updating, setUpdating] = React.useState(false)
   const [pendingRequest, setPendingRequest] = React.useState<string | null>(null)
   const [lastVisible, setLastVisible] = React.useState<string | null>(null)
+  // 绘制后让读数行重新取一次均线/指标值；计数本身不参与渲染。
+  const [, setReadoutTick] = React.useState(0)
+  const refreshReadout = React.useCallback(() => setReadoutTick((count) => count + 1), [])
   const alive = React.useRef(true)
   const stateRef = React.useRef({ period, bars })
   const loadEpoch = React.useRef(0)
@@ -158,7 +193,10 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     const candle = candleRef.current
     const chart = chartRef.current
     const lib = library.current
-    if (candle === null || chart === null || lib === null) return
+    const element = container.current
+    if (candle === null || chart === null || lib === null || element === null) return
+    // 每次重绘都从当前主题取色：主题切换后由 retheme 触发同一个函数。
+    const palette = chartColors(element)
     const options = display.current
     if (lowerMode.current !== options.lower) {
       for (const line of lowerLines.current) chart.removeSeries(line)
@@ -182,7 +220,14 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         }
       }
     }
-    candle.applyOptions({ upColor: options.hollow ? 'transparent' : '#dc2626' })
+    candle.applyOptions({
+      upColor: options.hollow ? 'transparent' : palette.rise,
+      downColor: palette.fall,
+      borderUpColor: palette.rise,
+      borderDownColor: palette.fall,
+      wickUpColor: palette.rise,
+      wickDownColor: palette.fall,
+    })
     candle.setData(
       items.map((bar) => ({
         time: bar.date as Time,
@@ -194,14 +239,17 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     )
     if (options.lower === 'macd') {
       const values = macd(items)
-      volumeRef.current?.setData(values.histogram.map(point => ({ ...point, color: point.value >= 0 ? '#dc262688' : '#05966988' })))
+      volumeRef.current?.setData(values.histogram.map(point => ({
+        ...point,
+        color: point.value >= 0 ? withAlpha(palette.rise, .53) : withAlpha(palette.fall, .53),
+      })))
       lowerLines.current[0]?.setData(values.dif)
       lowerLines.current[1]?.setData(values.dea)
     } else volumeRef.current?.setData(
       items.map((bar) => ({
         time: bar.date as Time,
         value: bar.volumeLots,
-        color: bar.close >= bar.open ? '#dc262655' : '#05966955',
+        color: bar.close >= bar.open ? withAlpha(palette.rise, .33) : withAlpha(palette.fall, .33),
       })),
     )
     for (const [period, line] of averageLines.current) {
@@ -217,6 +265,9 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       line.applyOptions({ visible: bands !== null })
       line.setData(levels[index] ?? [])
     })
+    // 读数行从 averagePoints（ref）取值，绘制发生在 effect 里；
+    // 不在这里补一次渲，刚开启的那条均线在读数里会一直是「—」。
+    refreshReadout()
   }, [])
 
   React.useEffect(() => {
@@ -234,6 +285,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     let chart: IChartApi | null = null
     let observer: ResizeObserver | null = null
     let onMove: ((param: MouseEventParams<Time>) => void) | null = null
+    let stopTheme: (() => void) | null = null
 
     const setup = async (): Promise<void> => {
       const lib = await import('lightweight-charts')
@@ -246,6 +298,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           background: { type: lib.ColorType.Solid, color: palette.background },
           textColor: palette.text,
           fontSize: 12,
+          fontFamily,
           panes: { separatorColor: palette.border, separatorHoverColor: palette.grid },
         },
         grid: {
@@ -267,12 +320,12 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         autoSize: false,
       })
       const candle = chart.addSeries(lib.CandlestickSeries, {
-        upColor: '#dc2626',
-        downColor: '#059669',
-        borderUpColor: '#dc2626',
-        borderDownColor: '#059669',
-        wickUpColor: '#dc2626',
-        wickDownColor: '#059669',
+        upColor: palette.rise,
+        downColor: palette.fall,
+        borderUpColor: palette.rise,
+        borderDownColor: palette.fall,
+        wickUpColor: palette.rise,
+        wickDownColor: palette.fall,
         // 最后价由下方读数行承担，避免额外标签盖住价格刻度。
         lastValueVisible: false,
       })
@@ -330,6 +383,21 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       paint(stateRef.current.bars)
       applyRange(cached?.period === stateRef.current.period ? cached.range : null, stateRef.current.bars)
       setChartForJoins(chart)
+
+      // 主题切换只重设颜色并重绘，不重建图表：周期、可见区间与缩放都保留。
+      stopTheme = watchTheme(() => {
+        if (disposed || chart === null || candle === null) return
+        const range = chart.timeScale().getVisibleLogicalRange()
+        const next = chartColors(element)
+        chart.applyOptions({
+          layout: { background: { type: lib.ColorType.Solid, color: next.background }, textColor: next.text },
+          grid: { vertLines: { color: next.grid }, horzLines: { color: next.grid } },
+          rightPriceScale: { borderColor: next.border },
+          timeScale: { borderColor: next.border },
+        })
+        paint(stateRef.current.bars)
+        if (range !== null && range !== undefined) chart.timeScale().setVisibleLogicalRange(range)
+      })
     }
 
     void setup().catch((cause) => {
@@ -337,6 +405,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     })
     return () => {
       disposed = true
+      stopTheme?.()
       observer?.disconnect()
       if (chart !== null) {
         if (onMove !== null) chart.unsubscribeCrosshairMove(onMove)
@@ -352,7 +421,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       averageLines.current.clear()
       averagePoints.current.clear()
     }
-    // 主题跟随宿主；只在证券切换或首次挂载时重建，避免每次渲染丢视口。
+    // 主题跟随宿主：颜色在挂载时读一次，之后由 watchTheme 重设，不重建图表以免丢视口。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewKey, applyRange, paint])
 
@@ -566,7 +635,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         {available && joins.size > 0 && chartForJoins !== null ? <ChartJoinLane chart={chartForJoins} joins={joins} /> : null}
       </div>
       {available ? null : (
-        <div style={{ padding: 18, textAlign: 'center', border: `1px dashed ${color.borderStrong}`, borderRadius: 10 }}>
+        <div style={{ padding: 16, textAlign: 'center', border: `1px dashed ${color.borderStrong}`, borderRadius: 8 }}>
           <div style={{ color: color.muted, fontSize: 13 }}>
             {loading ? '正在读取行情…' : (series?.reason ?? error ?? '行情暂未取得；导入、候选归类与笔记不受影响。')}
           </div>

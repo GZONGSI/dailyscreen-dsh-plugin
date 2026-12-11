@@ -846,7 +846,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
           </button>
         </div>
 
-        <section style={{ ...card, gap: 6 }}>
+        <section style={{ ...card, gap: 4 }}>
           <div style={cardHeader}>
             <span style={cardTitle}>{scope.label}</span>
             <span style={badge('idle')}>{count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>

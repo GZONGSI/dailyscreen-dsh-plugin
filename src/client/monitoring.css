@@ -6,9 +6,9 @@
   gap: 8px;
   min-width: 0;
   font-size: 14px;
-  /* 行情惯例：红涨绿跌；数据不足/待补齐用琥珀。 */
-  --ds-up: var(--ds-error);
-  --ds-down: var(--ds-success);
+  /* 行情惯例：红涨绿跌；与列表、行情图共用同一组 token。 */
+  --ds-up: var(--ds-rise);
+  --ds-down: var(--ds-fall);
   --ds-monitor-rule-surface: color-mix(in srgb, var(--ds-surface) 76%, var(--ds-hover));
   --ds-monitor-table-line: color-mix(in srgb, var(--ds-border) 70%, var(--ds-surface));
 }
@@ -25,12 +25,12 @@
 .dailyscreen-workbench .ds-research-row {
   display: grid;
   min-width: 0;
-  gap: 6px;
+  gap: 4px;
   overflow-wrap: anywhere;
   justify-items: start;
 }
 
-.dailyscreen-workbench .ds-research { gap: 10px; }
+.dailyscreen-workbench .ds-research { gap: 8px; }
 .dailyscreen-workbench .ds-research p { margin: 0; }
 .dailyscreen-workbench .ds-research small { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-research-list {
@@ -40,10 +40,10 @@
   width: 100%;
 }
 .dailyscreen-workbench .ds-research-row {
-  padding: 10px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--ds-border);
 }
-.dailyscreen-workbench .ds-research-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dailyscreen-workbench .ds-research-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .dailyscreen-workbench .ds-research-search,
 .dailyscreen-workbench .ds-research-editor,
 .dailyscreen-workbench .ds-research-editor textarea {
@@ -59,7 +59,7 @@
   background: var(--ds-surface);
   color: var(--ds-ink);
   border: 1px solid var(--ds-border);
-  border-radius: 6px;
+  border-radius: 8px;
   font: inherit;
   line-height: 1.5;
 }
@@ -87,7 +87,7 @@
   min-width: 0;
 }
 
-.dailyscreen-workbench .ds-monitor-date { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-date { display: inline-flex; align-items: center; gap: 4px; color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-date select { min-height: 32px; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .dailyscreen-workbench .ds-monitor-seg {
@@ -101,9 +101,9 @@
 }
 .dailyscreen-workbench .ds-monitor-seg button {
   min-height: 28px;
-  padding: 2px 10px;
+  padding: 2px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
@@ -120,7 +120,7 @@
 
 .dailyscreen-workbench .ds-monitor-primary-action {
   min-height: 34px;
-  padding: 5px 14px;
+  padding: 4px 12px;
   border: 1px solid var(--ds-accent);
   border-radius: 8px;
   background: var(--ds-accent);
@@ -135,7 +135,7 @@
 
 .dailyscreen-workbench .ds-monitor-quiet {
   min-height: 30px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -151,7 +151,7 @@
   color: var(--ds-accent);
   background: var(--ds-selected);
 }
-.dailyscreen-workbench .ds-monitor-quiet.is-inline { min-height: 24px; margin-inline-start: 6px; padding: 1px 8px; font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-quiet.is-inline { min-height: 24px; margin-inline-start: 6px; padding: 2px 8px; font-size: 12px; }
 
 .dailyscreen-workbench .ds-monitor-primary {
   display: flex;
@@ -164,7 +164,7 @@
 .dailyscreen-workbench .ds-monitor-primary button {
   flex: none;
   min-height: 36px;
-  padding: 4px 14px;
+  padding: 4px 12px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -183,20 +183,20 @@
 .dailyscreen-workbench .ds-monitor-rulebar {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 .dailyscreen-workbench .ds-monitor-rulebar button {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 5px;
+  gap: 0 4px;
   min-width: 0;
   min-height: 36px;
-  padding: 5px 10px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-top: 2px solid var(--ds-border);
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--ds-monitor-rule-surface);
   color: var(--ds-ink);
   font: inherit;
@@ -234,7 +234,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 30px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -250,9 +250,9 @@
   z-index: 5;
   display: grid;
   justify-items: start;
-  gap: 6px;
+  gap: 4px;
   width: min(360px, 80vw);
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -265,10 +265,10 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
-  gap: 6px;
+  gap: 4px;
   padding: 8px;
   margin: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--ds-hover);
 }
 .dailyscreen-workbench .ds-monitor-run-counts dt { color: var(--ds-muted); }
@@ -281,7 +281,7 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-surface);
@@ -291,9 +291,9 @@
 .dailyscreen-workbench .ds-monitor-tools input[type='search'] {
   width: 150px;
   min-height: 30px;
-  padding: 3px 8px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-control-border);
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-ink);
   font: inherit;
@@ -313,7 +313,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 28px;
-  padding: 2px 9px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-accent);
   border-radius: 999px;
   background: var(--ds-selected);
@@ -366,7 +366,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-monitor-board-head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
@@ -384,7 +384,7 @@
 }
 .dailyscreen-workbench .ds-monitor-table th,
 .dailyscreen-workbench .ds-monitor-table td {
-  padding: 6px 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--ds-border);
   text-align: start;
   white-space: nowrap;
@@ -427,7 +427,7 @@
   display: inline-flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 6px;
+  gap: 0 4px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -449,13 +449,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-top: 1px solid var(--ds-border);
   color: var(--ds-muted);
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-monitor-pager { display: inline-flex; gap: 8px; }
-.dailyscreen-workbench .ds-monitor-pager button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-pager button { min-height: 26px; padding: 2px 8px; font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .dailyscreen-workbench .ds-monitor-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-legend i { width: 10px; height: 8px; border-radius: 2px; }
@@ -463,7 +463,7 @@
 .dailyscreen-workbench .ds-monitor-dir {
   display: inline-flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
@@ -477,7 +477,7 @@
 .dailyscreen-workbench .ds-monitor-badge {
   display: inline-flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--ds-hover);
   color: var(--ds-muted);
@@ -491,14 +491,14 @@
 .dailyscreen-workbench .ds-monitor-key {
   display: inline-flex;
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--ds-hover);
   color: var(--ds-muted);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
-.dailyscreen-workbench .ds-monitor-chips { display: inline-flex; gap: 3px; }
+.dailyscreen-workbench .ds-monitor-chips { display: inline-flex; gap: 2px; }
 .dailyscreen-workbench .ds-monitor-accent { color: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-muted { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-monitor-caption { margin: 0; color: var(--ds-muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -507,7 +507,7 @@
 
 .dailyscreen-workbench .ds-monitor-feedback {
   margin: 0;
-  padding: 14px 12px;
+  padding: 12px;
   color: var(--ds-muted);
   font-size: 13px;
 }
@@ -526,10 +526,10 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(1px, 1fr);
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   width: 92px;
 }
-.dailyscreen-workbench .ds-monitor-track i { height: 10px; border-radius: 1px; background: var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-track i { height: 10px; border-radius: 2px; background: var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-track i.is-hit { background: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-surface)); }
 .dailyscreen-workbench .ds-monitor-track i.is-multi { height: 14px; background: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-track-cell { padding-block: 4px; }
@@ -554,7 +554,7 @@
 .dailyscreen-workbench .ds-monitor-detail-head {
   display: grid;
   gap: 4px;
-  padding: 11px 12px;
+  padding: 12px;
   border-bottom: 1px solid var(--ds-border);
   background: var(--ds-monitor-rule-surface);
 }
@@ -570,7 +570,7 @@
 .dailyscreen-workbench .ds-monitor-preview-readings { display: grid; grid-template-columns: 1fr 1fr; margin: 8px 0 0; gap: 8px; }
 .dailyscreen-workbench .ds-monitor-preview-readings dt { color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-preview-readings dd { margin: 1px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
-.dailyscreen-workbench .ds-monitor-detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.dailyscreen-workbench .ds-monitor-detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-detail-title h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-detail-title small {
   color: var(--ds-muted);
@@ -588,9 +588,9 @@
 .dailyscreen-workbench .ds-monitor-detail-rules { display: flex; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-detail-rules button {
   min-height: 26px;
-  padding: 1px 9px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-muted);
   font: inherit;
@@ -603,7 +603,7 @@
   background: var(--ds-selected);
   font-weight: 650;
 }
-.dailyscreen-workbench .ds-monitor-detail-claim { padding: 10px 12px; border-bottom: 1px solid var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-detail-claim { padding: 8px 12px; border-bottom: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-detail-claim p { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-monitor-gauge { margin-top: 8px; }
 .dailyscreen-workbench .ds-monitor-gauge-head { display: flex; justify-content: space-between; gap: 8px; color: var(--ds-muted); font-size: 12px; }
@@ -628,32 +628,32 @@
   width: 10px;
   height: 10px;
   border: 2px solid var(--ds-surface);
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ds-accent);
   transform: translate(-50%, -50%);
 }
-.dailyscreen-workbench .ds-monitor-gauge small { color: var(--ds-muted); font-size: 11px; }
+.dailyscreen-workbench .ds-monitor-gauge small { color: var(--ds-muted); font-size: 12px; }
 
 .dailyscreen-workbench .ds-monitor-readings {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 12px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--ds-border);
 }
-.dailyscreen-workbench .ds-monitor-readings div { display: flex; justify-content: space-between; gap: 6px; min-width: 0; }
+.dailyscreen-workbench .ds-monitor-readings div { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
 .dailyscreen-workbench .ds-monitor-readings dt { color: var(--ds-muted); font-size: 12px; white-space: nowrap; }
 .dailyscreen-workbench .ds-monitor-readings dd { margin: 0; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.dailyscreen-workbench .ds-monitor-detail-block { padding: 10px 12px; border-bottom: 1px solid var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-detail-block { padding: 8px 12px; border-bottom: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-detail-block h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--ds-muted); }
 .dailyscreen-workbench .ds-monitor-previous {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 8px;
-  padding: 3px 0;
+  padding: 2px 0;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -670,26 +670,26 @@
 .dailyscreen-workbench .ds-monitor-tech-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px 12px;
+  gap: 2px 12px;
   margin: 6px 0;
 }
-.dailyscreen-workbench .ds-monitor-tech-grid div { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-tech-grid div { display: flex; justify-content: space-between; gap: 4px; font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-tech-grid dt { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-monitor-tech-grid dd { margin: 0; font-variant-numeric: tabular-nums; text-align: end; }
-.dailyscreen-workbench .ds-monitor-tech pre { max-width: 100%; overflow: auto; font-size: 11px; }
+.dailyscreen-workbench .ds-monitor-tech pre { max-width: 100%; overflow: auto; font-size: 12px; }
 
 .dailyscreen-workbench .ds-monitor-detail-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 4px;
+  padding: 8px 12px;
 }
 .dailyscreen-workbench .ds-monitor-detail-actions > * { min-width: 0; }
 
 .dailyscreen-workbench .ds-monitor-side-card {
   display: grid;
-  gap: 6px;
-  padding: 9px 12px;
+  gap: 4px;
+  padding: 8px 12px;
   border: 1px solid var(--ds-border);
   border-radius: 12px;
   background: var(--ds-surface);
@@ -698,7 +698,7 @@
 .dailyscreen-workbench .ds-monitor-side-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; }
 .dailyscreen-workbench .ds-monitor-side-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-side-head span { color: var(--ds-muted); font-size: 12px; }
-.dailyscreen-workbench .ds-monitor-side-facts { display: grid; gap: 3px; margin: 0; }
+.dailyscreen-workbench .ds-monitor-side-facts { display: grid; gap: 2px; margin: 0; }
 .dailyscreen-workbench .ds-monitor-side-facts div { display: flex; justify-content: space-between; gap: 8px; }
 .dailyscreen-workbench .ds-monitor-side-facts dt { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-monitor-side-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -706,15 +706,15 @@
 .dailyscreen-workbench .ds-monitor-pairs button { font-size: 12px; min-height: 27px; }
 .dailyscreen-workbench .ds-monitor-pairs b { color: var(--ds-accent); margin-inline-start: 2px; }
 .dailyscreen-workbench .ds-monitor-saved { display: grid; gap: 4px; }
-.dailyscreen-workbench .ds-monitor-saved-row { display: flex; align-items: center; gap: 6px; }
+.dailyscreen-workbench .ds-monitor-saved-row { display: flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-saved-open {
   display: grid;
   flex: 1;
   gap: 0;
   min-width: 0;
-  padding: 4px 6px;
+  padding: 4px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -727,39 +727,39 @@
 .dailyscreen-workbench .ds-monitor-saved-stats {
   flex: none;
   min-height: 26px;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--ds-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-surface);
   color: var(--ds-muted);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .dailyscreen-workbench .ds-monitor-readback {
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--ds-accent);
   border-radius: 12px;
   background: var(--ds-surface);
   font-size: 13px;
 }
-.dailyscreen-workbench .ds-monitor-readback-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.dailyscreen-workbench .ds-monitor-readback-head h3 { margin: 0; font-size: 15px; }
+.dailyscreen-workbench .ds-monitor-readback-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.dailyscreen-workbench .ds-monitor-readback-head h3 { margin: 0; font-size: 17px; }
 .dailyscreen-workbench .ds-monitor-readback-head span { color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-readback-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .dailyscreen-workbench .ds-monitor-readback-list summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 10px;
+  gap: 2px 8px;
   padding: 4px 0;
   border-top: 1px solid var(--ds-border);
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-monitor-readback-list summary { cursor: pointer; }
-.dailyscreen-workbench .ds-monitor-readback-list p { margin: 0; padding: 4px 10px; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-readback-list p { margin: 0; padding: 4px 8px; color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-readback-list li small { color: var(--ds-muted); }
 
 /* 矩阵 */
@@ -770,7 +770,7 @@
   font-size: 12px;
 }
 .dailyscreen-workbench .ds-monitor-matrix th,
-.dailyscreen-workbench .ds-monitor-matrix td { padding: 3px 4px; border-bottom: 1px solid var(--ds-border); text-align: start; vertical-align: top; }
+.dailyscreen-workbench .ds-monitor-matrix td { padding: 2px 4px; border-bottom: 1px solid var(--ds-border); text-align: start; vertical-align: top; }
 .dailyscreen-workbench .ds-monitor-matrix thead th:not(:first-child),
 .dailyscreen-workbench .ds-monitor-matrix tbody td { min-width: 104px; }
 .dailyscreen-workbench .ds-monitor-matrix thead th {
@@ -794,16 +794,16 @@
 }
 .dailyscreen-workbench .ds-monitor-cell {
   display: grid;
-  gap: 1px;
+  gap: 2px;
   width: 100%;
   min-height: 36px;
-  padding: 3px 5px;
+  padding: 2px 4px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-ink);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.3;
   text-align: start;
   cursor: pointer;
@@ -845,24 +845,24 @@
 .dailyscreen-workbench .ds-monitor-rule-chip {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px;
   font-size: 13px;
   font-weight: 650;
 }
 .dailyscreen-workbench .ds-monitor-rule-chip b {
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--ds-hover);
   color: var(--ds-muted);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 .dailyscreen-workbench .ds-monitor-brief-item {
   display: grid;
   grid-template-columns: minmax(112px, .8fr) minmax(0, 2fr) auto;
   align-items: baseline;
   gap: 4px 8px;
-  padding: 6px 2px;
+  padding: 4px 2px;
   border-bottom: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-monitor-brief-item[data-current='true'] { background: var(--ds-selected); }
@@ -883,12 +883,12 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border-bottom: 1px solid var(--ds-border);
 }
-.dailyscreen-workbench .ds-monitor-kpi { min-width: 0; padding: 10px 12px; border-inline-end: 1px solid var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-kpi { min-width: 0; padding: 8px 12px; border-inline-end: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-kpi:last-child { border-inline-end: 0; }
 .dailyscreen-workbench .ds-monitor-kpi > span { color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-kpi strong {
   display: block;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -924,17 +924,17 @@
 }
 .dailyscreen-workbench .ds-monitor-legend.is-trend b { margin-inline-start: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-legend.is-trend i.is-bar { background: color-mix(in srgb, var(--ds-accent) 38%, var(--ds-surface)); }
-.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-line { width: 14px; height: 2px; border-radius: 1px; background: var(--ds-accent); opacity: .78; }
+.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-line { width: 14px; height: 2px; border-radius: 2px; background: var(--ds-accent); opacity: .78; }
 .dailyscreen-workbench .ds-monitor-trend { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 170px; }
-.dailyscreen-workbench .ds-monitor-trend-body { display: flex; flex: 1 1 auto; gap: 6px; min-height: 0; padding-top: 16px; }
+.dailyscreen-workbench .ds-monitor-trend-body { display: flex; flex: 1 1 auto; gap: 4px; min-height: 0; padding-top: 16px; }
 .dailyscreen-workbench .ds-monitor-trend-axis {
   display: flex;
   flex: none;
   flex-direction: column;
   justify-content: space-between;
-  width: 24px;
+  width: 20px;
   color: var(--ds-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   text-align: end;
@@ -975,7 +975,7 @@
   position: absolute;
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ds-surface);
   box-shadow: inset 0 0 0 1.5px var(--ds-accent);
   transform: translate(-50%, -50%);
@@ -996,7 +996,7 @@
   min-width: 0;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: 2px;
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
@@ -1007,7 +1007,7 @@
   content: '';
   position: absolute;
   inset: 0 -1px;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 .dailyscreen-workbench .ds-monitor-bars button:hover::before { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-monitor-bars button:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: -1px; }
@@ -1022,7 +1022,7 @@
   position: absolute;
   inset-inline: 0;
   bottom: calc(var(--ds-monitor-bar, 0%) + 3px);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
   text-align: center;
 }
@@ -1033,9 +1033,9 @@
   grid-template-columns: repeat(var(--ds-monitor-count, 10), minmax(0, 1fr));
   gap: 2px;
   margin-top: 4px;
-  padding-inline-start: 30px;
+  padding-inline-start: 24px;
   color: var(--ds-muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -1054,11 +1054,11 @@
   min-height: 26px;
   padding: 2px 4px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: start;
   cursor: pointer;
@@ -1074,7 +1074,7 @@
 .dailyscreen-workbench .ds-monitor-meter i.is-unrun { background: var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-table.is-compact { font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-table.is-compact th,
-.dailyscreen-workbench .ds-monitor-table.is-compact td { padding: 4px 6px; }
+.dailyscreen-workbench .ds-monitor-table.is-compact td { padding: 4px; }
 
 /* 榜单设置 */
 .dailyscreen-workbench .ds-monitor-settings {
@@ -1092,7 +1092,7 @@
 .dailyscreen-workbench .ds-monitor-rule-card {
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
 }
@@ -1101,9 +1101,9 @@
 .dailyscreen-workbench .ds-monitor-rule-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 6px 12px;
+  gap: 4px 12px;
 }
-.dailyscreen-workbench .ds-monitor-rule-scope { display: grid; gap: 6px; }
+.dailyscreen-workbench .ds-monitor-rule-scope { display: grid; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-scope-groups { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 
 /* 规则分析 */
@@ -1122,7 +1122,7 @@
 .dailyscreen-workbench .ds-monitor-analysis-status b { color: var(--ds-ink); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-analysis-status .is-warn { color: var(--ds-warn); }
 .dailyscreen-workbench .ds-monitor-analysis-callout {
-  padding: 8px 10px;
+  padding: 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
   background: var(--ds-hover);
@@ -1144,7 +1144,7 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 6px 16px;
+  gap: 4px 16px;
   border-radius: 8px;
   padding: 8px 12px;
 }
@@ -1160,7 +1160,7 @@
   border-radius: 8px;
   background: var(--ds-surface);
 }
-.dailyscreen-workbench .ds-business-stats .ds-monitor-kpis button { border-radius: 4px; }
+.dailyscreen-workbench .ds-business-stats .ds-monitor-kpis button { border-radius: 8px; }
 .dailyscreen-workbench .ds-monitor-page :is(button, input, select, summary):focus-visible {
   outline: 2px solid var(--ds-accent);
   outline-offset: 2px;
@@ -1181,30 +1181,30 @@
 
 @container (max-width: 720px) {
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 3px 6px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 2px 4px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='single'] :is(th,td):nth-child(6),
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-head,
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-cell { display: none; }
   .dailyscreen-workbench .ds-monitor-brief-item { grid-template-columns: minmax(0, 1fr) auto; }
   .dailyscreen-workbench .ds-monitor-brief-read { grid-row: 2; grid-column: 1 / -1; }
   .dailyscreen-workbench .ds-monitor-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dailyscreen-workbench .ds-monitor-kpi { padding: 8px 10px; border-bottom: 1px solid var(--ds-border); }
+  .dailyscreen-workbench .ds-monitor-kpi { padding: 8px; border-bottom: 1px solid var(--ds-border); }
   .dailyscreen-workbench .ds-monitor-kpi:nth-child(2n) { border-inline-end: 0; }
   .dailyscreen-workbench .ds-monitor-kpi:nth-child(n + 3) { border-bottom: 0; }
-  .dailyscreen-workbench .ds-monitor-kpi strong { font-size: 20px; }
+  .dailyscreen-workbench .ds-monitor-kpi strong { font-size: 22px; }
   .dailyscreen-workbench .ds-monitor-kpi small { white-space: normal; }
   .dailyscreen-workbench .ds-monitor-tools input[type='search'] { width: 120px; }
   .dailyscreen-workbench .ds-monitor-table { font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-table th,
-  .dailyscreen-workbench .ds-monitor-table td { padding: 5px 6px; }
-  .dailyscreen-workbench .ds-monitor-board-head { padding: 8px 10px; }
+  .dailyscreen-workbench .ds-monitor-table td { padding: 4px; }
+  .dailyscreen-workbench .ds-monitor-board-head { padding: 8px; }
   .dailyscreen-workbench .ds-monitor-readings { grid-template-columns: minmax(0, 1fr); }
   .dailyscreen-workbench .ds-monitor-run-body { position: static; width: auto; margin-top: 4px; box-shadow: none; }
 }
 
 @container (max-width: 460px) {
-  .dailyscreen-workbench .ds-monitor-page { gap: 6px; }
-  .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 3px 10px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-page { gap: 4px; }
+  .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 2px 8px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-range { gap: 4px; }
   .dailyscreen-workbench .ds-monitor-date { position: relative; }
   .dailyscreen-workbench .ds-monitor-date > span { display: none; }
@@ -1224,34 +1224,34 @@
     appearance: none;
     width: 100px;
     max-width: 100%;
-    padding-inline: 6px 16px;
+    padding-inline: 4px 16px;
   }
-  .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button { padding-inline: 5px; }
-  .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 6px; font-size: 12px; }
-  .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 7px; }
-  .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 7px; font-size: 12px; }
-  .dailyscreen-workbench .ds-monitor-primary button { flex: 1 1 0; padding-inline: 6px; font-size: 13px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button { padding-inline: 4px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 4px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 8px; }
+  .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 8px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-primary button { flex: 1 1 0; padding-inline: 4px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .dailyscreen-workbench .ds-monitor-rulebar button { gap: 0 3px; line-height: 1.15; align-content: center; }
-  .dailyscreen-workbench .ds-monitor-rulebar button b { font-size: 10px; }
+  .dailyscreen-workbench .ds-monitor-rulebar button { gap: 0 2px; line-height: 1.15; align-content: center; }
+  .dailyscreen-workbench .ds-monitor-rulebar button b { font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-rulebar small { display: none; }
   .dailyscreen-workbench .ds-monitor-viewbar { align-items: center; gap: 4px 8px; }
   .dailyscreen-workbench .ds-monitor-tools { flex: 1 1 146px; gap: 4px; }
   .dailyscreen-workbench .ds-monitor-tools input[type='search'] { flex: 1 1 82px; width: 82px; min-width: 0; }
   .dailyscreen-workbench .ds-monitor-tools .ds-monitor-check { flex: none; font-size: 12px; }
-  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-subject { display: grid; gap: 1px; min-height: 29px; }
+  .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-subject { display: grid; gap: 2px; min-height: 29px; }
   .dailyscreen-workbench .ds-monitor-ranked td.ds-monitor-read,
   .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='all'] thead th:nth-child(4),
   .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='single'] :is(th,td):is(:nth-child(2), :nth-child(4)),
   .dailyscreen-workbench .ds-monitor-ranked[data-period='range'][data-rules='single'] :is(th,td):nth-child(4),
   .dailyscreen-workbench .ds-monitor-ranked[data-period='range'][data-rules='all'] :is(th,td):nth-child(5) { display: none; }
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-chips { display: flex; flex-wrap: wrap; max-width: 80px; }
-  .dailyscreen-workbench .ds-monitor-board-head h2 { font-size: 15px; }
+  .dailyscreen-workbench .ds-monitor-board-head h2 { font-size: 17px; }
   .dailyscreen-workbench .ds-monitor-board-head p { display: none; }
   .dailyscreen-workbench .ds-monitor-trend { min-height: 190px; }
-  .dailyscreen-workbench .ds-monitor-trend-dates { font-size: 9px; }
-  .dailyscreen-workbench .ds-monitor-legend.is-trend { font-size: 11px; }
-  .dailyscreen-workbench .ds-monitor-stats-block { padding: 8px 10px; }
+  .dailyscreen-workbench .ds-monitor-trend-dates { font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-legend.is-trend { font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-stats-block { padding: 8px; }
   .dailyscreen-workbench .ds-monitor-legend { gap: 2px 8px; }
   .dailyscreen-workbench .ds-monitor-readback-head h3 { font-size: 14px; }
 }

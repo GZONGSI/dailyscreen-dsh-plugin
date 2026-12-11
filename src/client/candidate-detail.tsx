@@ -226,7 +226,7 @@ function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, b
         {actions}
       </footer>
       <dialog ref={dialog} aria-labelledby={titleId}
-        style={{ width: 'min(620px, calc(100% - 32px))', boxSizing: 'border-box', maxHeight: '80vh', overflow: 'auto', border: `1px solid ${color.borderStrong}`, borderRadius: 10, color: color.text, background: color.surface }}>
+        style={{ width: 'min(620px, calc(100% - 32px))', boxSizing: 'border-box', maxHeight: '80vh', overflow: 'auto', border: `1px solid ${color.borderStrong}`, borderRadius: 12, color: color.text, background: color.surface }}>
         <div style={stack}>
           <div style={{ ...row, justifyContent: 'space-between' }}>
             <h3 id={titleId} style={{ margin: 0 }}>来源与处理记录</h3>

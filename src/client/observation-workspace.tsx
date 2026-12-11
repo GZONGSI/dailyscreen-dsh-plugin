@@ -822,7 +822,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         <div className="ds-observation-grid" data-observation-layout={narrow || expanded ? 'single' : 'split'}>
 
           {showList ? (
-              <section className="ds-observation-stock-card" style={{ ...card, padding: '14px 10px' }} aria-label="观察股票">
+              <section className="ds-observation-stock-card" style={{ ...card, padding: '12px 8px' }} aria-label="观察股票">
                 <header className="ds-observation-stock-tools">
                   <div className="ds-observation-stock-title">
                     <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察股票'}</h3>

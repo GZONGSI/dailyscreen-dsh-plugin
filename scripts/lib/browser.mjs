@@ -1046,10 +1046,12 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     await clickChart(caption)
     await moveAway()
     const expected = expectedAt(bars, bars.length - 1)
-    assert(await poll(async () => {
-      const text = await readoutText()
-      return text.includes(bars.at(-1).date) && matchesAverages(text, expected)
-    }, 10_000), `${label}：${caption}均线与当前周期收盘价吻合（${expected.join(' / ')}）`)
+    let lastReadout = ''
+    const aligned = await poll(async () => {
+      lastReadout = await readoutText()
+      return lastReadout.includes(bars.at(-1).date) && matchesAverages(lastReadout, expected)
+    }, 10_000)
+    assert(aligned, `${label}：${caption}均线与当前周期收盘价吻合（期望 ${expected.join(' / ')}；末根 ${bars.at(-1).date}；实际「${lastReadout.replace(/\s+/g, ' ').slice(0, 200)}」）`)
     if (period !== 'day') continue
     const pointers = await evaluate(`(() => {
       const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')

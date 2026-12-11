@@ -109,7 +109,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
   return (
     <section className="ds-star-section" data-flat={props.flat === true ? '' : undefined}
       style={props.flat === true
-        ? { ...card, border: 0, borderTop: `1px solid ${color.border}`, borderRadius: 0, padding: '10px 0 0', gap: 6, background: 'transparent' }
+        ? { ...card, border: 0, borderTop: `1px solid ${color.border}`, borderRadius: 0, padding: '8px 0 0', gap: 4, background: 'transparent' }
         : { ...card, gap: 8 }}
       aria-label="组内星标">
       <div style={cardHeader}>
@@ -151,7 +151,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
             const isEditing = editing?.groupId === group.groupId
             const locked = disabled || busyGroup !== null || pending !== null
             return (
-              <li key={group.groupId} style={{ ...stack, gap: 4, paddingBlock: 6, borderTop: `1px solid ${color.border}` }}>
+              <li key={group.groupId} style={{ ...stack, gap: 4, paddingBlock: 4, borderTop: `1px solid ${color.border}` }}>
                 <div style={row}>
                   <strong>{group.name}</strong>
                   {group.isDefault ? <span style={note}>默认组</span> : null}
@@ -205,7 +205,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                       maxLength={MAX_STAR_REASON}
                       disabled={locked}
                       onChange={(event) => setEditing({ groupId: group.groupId, reason: event.target.value })}
-                      style={{ flex: 1, minWidth: 0, padding: '4px 6px', borderRadius: 6, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+                      style={{ flex: 1, minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
                     />
                     <button type="submit" style={button(true)} disabled={locked}>
                       {group.starred ? '保存理由' : '加星并保存理由'}

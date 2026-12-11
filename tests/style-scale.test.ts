@@ -1,0 +1,208 @@
+/**
+ * 视觉契约（工单 08）：字号、圆角、间距只允许既定档位，正文有最大宽度，
+ * 涨跌色只来自主题 token。
+ *
+ * 这些规则原来只写在工单里，靠验收时重新 grep；把断言放在测试里，
+ * 「只出现 N 档」就从一次性的核对变成每次 `pnpm test` 都跑的约束。
+ */
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { test } from 'node:test'
+
+import { repoRoot } from './harness.ts'
+
+const CLIENT = path.join(repoRoot, 'src', 'client')
+const CSS_FILES = readdirSync(CLIENT).filter((name) => name.endsWith('.css')).sort()
+const SOURCE_FILES = readdirSync(CLIENT)
+  .filter((name) => name.endsWith('.ts') || name.endsWith('.tsx'))
+  .sort()
+
+/** 五级字号：页面结论与主对象 / 区块标题 / 正文与控件 / 辅助信息 / 标签与图注。 */
+const FONT_SIZES = new Set([12, 13, 14, 17, 22])
+/** 三档圆角 + 装饰片例外。 */
+const RADII = new Set([2, 8, 12, 999])
+/** 五档间距 + 发丝间距例外。 */
+const SPACES = new Set([2, 4, 8, 12, 16, 24])
+
+interface Declaration {
+  file: string
+  line: number
+  property: string
+  value: string
+  /** 原样值：空的 clamp()/calc() 剥掉后可能变空，判空要看原值。 */
+  raw: string
+}
+
+function read(file: string): string {
+  return readFileSync(path.join(CLIENT, file), 'utf8')
+}
+
+function lineAt(text: string, index: number): number {
+  let line = 1
+  for (let cursor = 0; cursor < index; cursor += 1) if (text.charCodeAt(cursor) === 10) line += 1
+  return line
+}
+
+/** `--ds-*` 自定义属性：内联的间距常量（如候选表单元格内边距）也要一起检查。 */
+function customProperties(css: string): Map<string, string> {
+  const values = new Map<string, string>()
+  for (const match of css.matchAll(/(--[\w-]+)\s*:\s*([^;{}]+)/g)) {
+    const name = match[1]
+    const value = match[2]
+    if (name !== undefined && value !== undefined) values.set(name, value.trim())
+  }
+  return values
+}
+
+/** 变量替换后去掉 clamp/calc/min/max 片段——工单明确允许这几类动态值。 */
+function plainValue(value: string, variables: Map<string, string>): string {
+  let text = value
+  for (let round = 0; round < 4; round += 1) {
+    const next = text.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*[^()]*)?\)/g, (whole, name: string) => {
+      const resolved = variables.get(name)
+      if (resolved !== undefined) return resolved
+      return whole
+    })
+    if (next === text) break
+    text = next
+  }
+  return text.replace(/\b(?:clamp|calc|min|max)\([^()]*\)/g, ' ')
+}
+
+function pxNumbers(value: string): number[] {
+  const numbers: number[] = []
+  for (const match of value.matchAll(/(-?\d+(?:\.\d+)?)px/g)) {
+    const parsed = Number(match[1])
+    if (Number.isFinite(parsed)) numbers.push(Math.abs(parsed))
+  }
+  return numbers
+}
+
+/** CSS 里与视觉档位相关的声明，变量已就地展开。 */
+function cssDeclarations(file: string, css: string): Declaration[] {
+  const variables = customProperties(css)
+  const declarations: Declaration[] = []
+  const pattern = /(font-size|border-radius|border-(?:top|bottom|left|right)(?:-(?:left|right))?-radius|gap|row-gap|column-gap|padding(?:-(?:block|inline)(?:-(?:start|end))?|-(?:top|bottom|left|right))?)\s*:\s*([^;{}]+)/g
+  for (const match of css.matchAll(pattern)) {
+    const property = match[1]
+    const value = match[2]
+    const index = match.index ?? 0
+    if (property === undefined || value === undefined) continue
+    declarations.push({ file, line: lineAt(css, index), property, value: plainValue(value, variables), raw: value.trim() })
+  }
+  return declarations
+}
+
+/** 组件内联样式里的同类声明（字符串或数字像素）。 */
+function inlineDeclarations(file: string, source: string): Declaration[] {
+  const declarations: Declaration[] = []
+  const pattern = /(fontSize|borderRadius|gap|rowGap|columnGap|padding(?:Inline|Block|Top|Bottom|Left|Right|InlineStart|InlineEnd|BlockStart|BlockEnd)?)\s*:\s*(?:'([^']*)'|"([^"]*)"|(-?\d+(?:\.\d+)?))/g
+  for (const match of source.matchAll(pattern)) {
+    const property = match[1]
+    const raw = match[2] ?? match[3] ?? match[4]
+    if (property === undefined || raw === undefined) continue
+    const value = /^-?\d+(?:\.\d+)?$/.test(raw) ? `${raw}px` : raw
+    if (/\b(?:var|clamp|calc|min|max)\(/.test(value)) continue
+    declarations.push({ file, line: lineAt(source, match.index ?? 0), property, value, raw: value })
+  }
+  return declarations
+}
+
+function describe(entry: Declaration): string {
+  return `${entry.file}:${entry.line} ${entry.property}: ${entry.value}`
+}
+
+function offScale(declarations: Declaration[], allowed: Set<number>, filter: (entry: Declaration) => boolean): string[] {
+  return declarations
+    .filter(filter)
+    .flatMap((entry) => pxNumbers(entry.value)
+      .filter((value) => value !== 0 && !allowed.has(value))
+      .map((value) => `${describe(entry)}（${value}px 不在 ${[...allowed].join('/')} 之内）`))
+}
+
+function cssEntries(): Declaration[] {
+  return CSS_FILES.flatMap((file) => cssDeclarations(file, read(file)))
+}
+
+function inlineEntries(): Declaration[] {
+  return SOURCE_FILES.flatMap((file) => inlineDeclarations(file, read(file)))
+}
+
+test('clamp() 只用于结论标题，且上下界在 17–22px 之间', () => {
+  const offenders: string[] = []
+  for (const file of CSS_FILES) {
+    const css = read(file)
+    for (const match of css.matchAll(/font-size:\s*clamp\(([^)]*)\)/g)) {
+      const bounds = (match[1] ?? '').match(/(\d+(?:\.\d+)?)px/g)?.map((value) => Number.parseFloat(value)) ?? []
+      const line = lineAt(css, match.index ?? 0)
+      if (bounds.length !== 2 || bounds[0] !== 17 || bounds[1] !== 22) {
+        offenders.push(`${file}:${line} ${match[0]}`)
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], '结论标题的 clamp 只允许 17–22px')
+})
+
+/** 空值不报错但会悄悄去掉内边距——一次性替换脚本踩过这个坑，留一条断言盯着。 */
+test('字号、圆角、间距都不允许空值', () => {
+  const empty = [...cssEntries(), ...inlineEntries()]
+    .filter((entry) => entry.raw.trim() === '')
+    .map(describe)
+  assert.deepEqual(empty, [], '内联样式或 CSS 声明不该出现空值')
+})
+
+test('字号只落在 12/13/14/17/22 五档', () => {
+  const violations = offScale([...cssEntries(), ...inlineEntries()],
+    FONT_SIZES, (entry) => entry.property === 'font-size' || entry.property === 'fontSize')
+  assert.deepEqual(violations, [], '字号必须收成五级')
+})
+
+test('圆角只出现 2/8/12/999px', () => {
+  const violations = offScale([...cssEntries(), ...inlineEntries()],
+    RADII, (entry) => entry.property.includes('radius') || entry.property === 'borderRadius')
+  assert.deepEqual(violations, [], '圆角必须是控件 8、卡片 12、药丸 999，装饰片才用 2')
+})
+
+test('间距只出现 2/4/8/12/16/24px', () => {
+  const violations = offScale([...cssEntries(), ...inlineEntries()],
+    SPACES, (entry) => entry.property.startsWith('padding') || entry.property.endsWith('ap') || entry.property === 'gap')
+  assert.deepEqual(violations, [], '间距必须收成五档（发丝间距用 2px）')
+})
+
+test('工作台根字号是 14px，页面内容有最大宽度', () => {
+  const css = read('workbench.css')
+  const root = /\.dailyscreen-workbench\s*\{[^}]*?\bfont-size:\s*([\d.]+)px/.exec(css)
+  assert.equal(root?.[1], '14', '根字号应为 14px，正文与控件统一')
+
+  const content = /\.ds-page-content\s*\{([^}]*)\}/.exec(css)
+  assert.ok(content !== null, '应当有 .ds-page-content 规则')
+  assert.match(
+    content[1] ?? '',
+    /max-width:\s*1280px/,
+    '页面内容要限宽，避免超宽屏行长失控；上限按观察页六列成员表定',
+  )
+})
+
+test('涨跌色只由 --ds-rise / --ds-fall 定义', () => {
+  const offenders: string[] = []
+  for (const file of [...CSS_FILES, ...SOURCE_FILES]) {
+    const text = read(file)
+    const pattern = /#(?:dc2626|059669|b82c38)/gi
+    for (const match of text.matchAll(pattern)) {
+      const line = lineAt(text, match.index ?? 0)
+      const content = text.split('\n')[line - 1] ?? ''
+      const isToken = file === 'workbench.css' && /--ds-(?:rise|fall)\s*:/.test(content)
+      if (!isToken) offenders.push(`${file}:${line} ${match[0]}`)
+    }
+  }
+  assert.deepEqual(offenders, [], '红绿只能来自 workbench.css 的 --ds-rise / --ds-fall')
+
+  const css = read('workbench.css')
+  assert.match(css, /--ds-rise:\s*light-dark\(#b82c38,\s*#ff8891\)/, '--ds-rise 应声明涨色')
+  assert.match(css, /--ds-fall:\s*var\(--ds-success\)/, '--ds-fall 应复用成功色')
+
+  const monitoring = read('monitoring.css')
+  assert.match(monitoring, /--ds-up:\s*var\(--ds-rise\)/, '监控页涨色应引用同一 token')
+  assert.match(monitoring, /--ds-down:\s*var\(--ds-fall\)/, '监控页跌色应引用同一 token')
+})

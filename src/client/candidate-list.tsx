@@ -206,7 +206,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                   {row.changePct == null ? '—' : (row.changePct > 0 ? '+' : '') + row.changePct.toFixed(2) + '%'}
                 </td>
                 <td style={bodyCell} data-column="state">
-                  <span style={{ ...badge(candidateStateTone(row.state)), padding: '1px 6px' }}>
+                  <span style={{ ...badge(candidateStateTone(row.state)), padding: '2px 4px' }}>
                     {candidateStateLabel(row.state, row.viewedAt)}
                   </span>
                 </td>
@@ -243,7 +243,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
           })}
         </tbody>
       </table>
-      {props.rows.length === 0 ? <p style={{ ...note, padding: '10px 12px' }}>没有符合筛选条件的股票。</p> : null}
+      {props.rows.length === 0 ? <p style={{ ...note, padding: '8px 12px' }}>没有符合筛选条件的股票。</p> : null}
     </div>
     <div ref={menu} id={menuId} {...{ popover: 'auto' }} data-candidate-menu="" tabIndex={-1} role="menu"
       aria-label={checked.length > 0 ? '批量操作' : menuRow ? `${menuRow.name}的股票操作` : '股票操作'}

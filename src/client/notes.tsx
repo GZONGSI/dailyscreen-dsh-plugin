@@ -257,8 +257,8 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
             width: '100%',
             boxSizing: 'border-box',
             resize: 'vertical',
-            padding: 6,
-            borderRadius: 6,
+            padding: 4,
+            borderRadius: 8,
             border: `1px solid ${color.borderStrong}`,
             background: 'transparent',
             color: 'inherit',
@@ -394,7 +394,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
             role="dialog"
             aria-modal="true"
             aria-label={surface === 'new' ? '新增笔记' : '全部笔记'}
-            style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+            style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}
           >
             <div style={cardHeader}>
               <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
@@ -421,7 +421,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
       {closing === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
-          <section role="dialog" aria-modal="true" aria-label="放弃未保存的修改" style={{ width: 'min(380px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section role="dialog" aria-modal="true" aria-label="放弃未保存的修改" style={{ width: 'min(380px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <strong>放弃未保存的修改？</strong>
             <span style={note}>已保存的笔记会保留，本次未保存的内容将丢弃。</span>
             <div style={{ ...row, justifyContent: 'flex-end' }}>
@@ -438,7 +438,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
 
       {deleting === null ? null : (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}>
-          <section role="dialog" aria-modal="true" aria-label="删除笔记" style={{ width: 'min(420px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 10, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section role="dialog" aria-modal="true" aria-label="删除笔记" style={{ width: 'min(420px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <strong>删除这条笔记？</strong>
             <span style={note}>删除后无法恢复；归类状态与观察关系不受影响。</span>
             {error === null ? null : <p style={errorText} role="alert">{error}</p>}

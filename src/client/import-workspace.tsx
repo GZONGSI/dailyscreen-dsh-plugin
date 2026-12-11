@@ -813,7 +813,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                             return (
                               <li
                                 key={source.position}
-                                style={{ ...row, justifyContent: 'space-between', gap: '6px' }}
+                                style={{ ...row, justifyContent: 'space-between', gap: '4px' }}
                                 title={`原件摘要 ${source.contentDigest.slice(0, 12)}…`}
                               >
                                 <span style={{ ...mono, fontSize: '12px', flex: 1, minWidth: 0 }}>
@@ -932,7 +932,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               ) : null}
 
               {selection === null ? null : (
-                <div style={{ ...stack, gap: '6px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
+                <div style={{ ...stack, gap: '4px', borderTop: `1px solid ${color.border}`, paddingTop: '8px' }}>
                   <div style={row}>
                     <span style={badge('warn')}>
                       {selection.kind === 'link' ? '待补录' : selection.kind === 'sheet' ? '选工作表' : '选代码列'}

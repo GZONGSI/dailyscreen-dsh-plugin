@@ -9,6 +9,8 @@
 
 import type { EChartsCoreOption } from 'echarts/core'
 
+import { fontFamily, resolveThemeColor } from './theme.ts'
+
 /** 图表使用的已解析颜色；由 `resolveStatsPalette` 从宿主主题读出或回退。 */
 export interface StatsPalette {
   text: string
@@ -76,19 +78,34 @@ export interface StatsPieInput {
 }
 
 /** 暗色/亮色都还能读的回退色；仅在没有 DOM 或探针失败时使用。 */
+const SERIES_FALLBACK = ['#2563eb', '#047857', '#9a460c', '#b91c1c', '#7c3aed', '#0891b2'] as const
+
 const FALLBACK_PALETTE: StatsPalette = {
   text: '#64748b',
   muted: '#64748b',
   border: '#cbd5e1',
   accent: '#2563eb',
   surface: '#ffffff',
-  series: ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2'],
+  series: [...SERIES_FALLBACK],
 }
 
 /**
+ * 色板每一位的来源：能取 token 的取 token（主色、成功、警示），其余保持固定色，
+ * 让相邻系列仍能区分。涨跌色不给统计系列用——那是行情语义。
+ */
+const SERIES_SLOTS: readonly { token: string | null; fallback: string }[] = [
+  { token: '--ds-accent', fallback: SERIES_FALLBACK[0] },
+  { token: '--ds-success', fallback: SERIES_FALLBACK[1] },
+  { token: '--ds-warn', fallback: SERIES_FALLBACK[2] },
+  { token: null, fallback: SERIES_FALLBACK[3] },
+  { token: null, fallback: SERIES_FALLBACK[4] },
+  { token: null, fallback: SERIES_FALLBACK[5] },
+]
+
+/**
  * 读取宿主主题色。`--ds-*` 定义在 `.dailyscreen-workbench` 上且可能是 `light-dark()`，
- * 所以把临时探针挂进工作台根节点，再用 `getComputedStyle(probe).color` 拿到已解析的 rgb；
- * 无 document、找不到工作台根节点或探针失败时退回固定明暗两用色。
+ * 由 `resolveThemeColor` 挂探针算成具体颜色；无 document、找不到工作台根节点或读不到
+ * 变量时退回固定的明暗两用色。
  *
  * 禁止在模块顶层调用：只有组件真正要画图时才读主题。
  */
@@ -97,36 +114,17 @@ export function resolveStatsPalette(): StatsPalette {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback()
   const root = document.querySelector<HTMLElement>('.dailyscreen-workbench')
   if (root === null) return fallback()
-  let probe: HTMLElement | null = null
-  try {
-    const element = document.createElement('span')
-    element.setAttribute('aria-hidden', 'true')
-    element.style.position = 'absolute'
-    element.style.width = '0'
-    element.style.height = '0'
-    element.style.visibility = 'hidden'
-    element.style.pointerEvents = 'none'
-    probe = element
-    root.appendChild(element)
-    const rootStyle = getComputedStyle(root)
-    const read = (name: string, fallbackColor: string): string => {
-      if (rootStyle.getPropertyValue(name).trim() === '') return fallbackColor
-      element.style.color = `var(${name})`
-      const resolved = getComputedStyle(element).color.trim()
-      return resolved === '' ? fallbackColor : resolved
-    }
-    return {
-      text: read('--ds-ink', FALLBACK_PALETTE.text),
-      muted: read('--ds-muted', FALLBACK_PALETTE.muted),
-      border: read('--ds-border', FALLBACK_PALETTE.border),
-      accent: read('--ds-accent', FALLBACK_PALETTE.accent),
-      surface: read('--ds-surface', FALLBACK_PALETTE.surface),
-      series: [...FALLBACK_PALETTE.series],
-    }
-  } catch {
-    return fallback()
-  } finally {
-    probe?.remove()
+  const read = (name: string, fallbackColor: string): string => resolveThemeColor(name, fallbackColor, root)
+  return {
+    text: read('--ds-ink', FALLBACK_PALETTE.text),
+    muted: read('--ds-muted', FALLBACK_PALETTE.muted),
+    border: read('--ds-border', FALLBACK_PALETTE.border),
+    accent: read('--ds-accent', FALLBACK_PALETTE.accent),
+    surface: read('--ds-surface', FALLBACK_PALETTE.surface),
+    // 色板前四位取自主题 token，其余几条只做区分；主题切换后由组件重建选项。
+    series: SERIES_SLOTS.map((slot) => (slot.token === null
+      ? slot.fallback
+      : read(slot.token, slot.fallback))),
   }
 }
 
@@ -199,7 +197,7 @@ function axisMinimum(values: readonly (number | null)[]): number {
 }
 
 function baseText(palette: StatsPalette): Record<string, unknown> {
-  return { color: palette.text, fontSize: 12 }
+  return { color: palette.text, fontSize: 12, fontFamily }
 }
 
 function tooltipBox(palette: StatsPalette): Record<string, unknown> {
@@ -219,7 +217,7 @@ function valueAxis(palette: StatsPalette, minimum: number): Record<string, unkno
     axisLine: { show: false },
     axisTick: { show: false },
     splitLine: { lineStyle: { color: palette.border } },
-    axisLabel: { color: palette.muted, fontSize: 12 },
+    axisLabel: { color: palette.muted, fontSize: 12, fontFamily },
   }
 }
 
@@ -230,7 +228,7 @@ function categoryAxis(palette: StatsPalette, labels: readonly string[]): Record<
     axisLine: { lineStyle: { color: palette.border } },
     axisTick: { show: false },
     // 标签过密时由 ECharts 自动抽稀，避免周/月切换后文字重叠。
-    axisLabel: { color: palette.muted, fontSize: 12, interval: 'auto', hideOverlap: true },
+    axisLabel: { color: palette.muted, fontSize: 12, fontFamily, interval: 'auto', hideOverlap: true },
   }
 }
 

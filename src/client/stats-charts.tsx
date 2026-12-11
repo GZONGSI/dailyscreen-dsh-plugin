@@ -32,6 +32,7 @@ import {
   type StatsPieSlice,
 } from './stats-options.ts'
 import { color } from './theme.ts'
+import { useThemeVersion } from './theme-watch.ts'
 
 // 只注册用到的图表/组件，避免把整个 ECharts 打进客户端包。
 echarts.use([
@@ -228,6 +229,8 @@ export function LineChart(props: LineChartProps): React.ReactElement {
   const { points, height, color: lineColor, ariaLabel = '业务统计折线图', formatValue, onSelectIndex, palette } = props
   const chartSize = chartHeight(height)
   const ready = hasLineData(points)
+  // 主题变了要重建选项，ECharts 才会用新的颜色重画。
+  const themeVersion = useThemeVersion()
   const option = React.useMemo(
     () => (ready
       ? buildLineOption({
@@ -237,7 +240,7 @@ export function LineChart(props: LineChartProps): React.ReactElement {
         ...(lineColor === undefined ? {} : { color: lineColor }),
       })
       : null),
-    [ready, points, palette, formatValue, lineColor],
+    [ready, points, palette, formatValue, lineColor, themeVersion],
   )
   const container = useChart(option, chartSize, ready, undefined, onSelectIndex)
   if (!ready) return <Placeholder height={chartSize} ariaLabel={ariaLabel} />
@@ -249,6 +252,7 @@ export function BarChart(props: BarChartProps): React.ReactElement {
   const { groups, series, height, ariaLabel = '业务统计分组柱状图', formatValue, onSelectIndex, palette } = props
   const chartSize = chartHeight(height)
   const ready = hasBarData(groups, series)
+  const themeVersion = useThemeVersion()
   const option = React.useMemo(
     () => (ready
       ? buildBarOption({
@@ -258,7 +262,7 @@ export function BarChart(props: BarChartProps): React.ReactElement {
         ...(formatValue === undefined ? {} : { formatValue }),
       })
       : null),
-    [ready, groups, series, palette, formatValue],
+    [ready, groups, series, palette, formatValue, themeVersion],
   )
   const container = useChart(option, chartSize, ready, undefined, onSelectIndex)
   if (!ready) return <Placeholder height={chartSize} ariaLabel={ariaLabel} />
@@ -278,6 +282,7 @@ export function PieChart(props: PieChartProps): React.ReactElement {
   } = props
   const chartSize = chartHeight(height)
   const ready = hasPieData(slices)
+  const themeVersion = useThemeVersion()
   const option = React.useMemo(
     () => (ready
       ? buildPieOption({
@@ -287,7 +292,7 @@ export function PieChart(props: PieChartProps): React.ReactElement {
         ...(selectedKey === undefined ? {} : { selectedKey }),
       })
       : null),
-    [ready, slices, palette, formatValue, selectedKey],
+    [ready, slices, palette, formatValue, selectedKey, themeVersion],
   )
   const container = useChart(option, chartSize, ready, onSelect)
   if (!ready) return <Placeholder height={chartSize} ariaLabel={ariaLabel} />

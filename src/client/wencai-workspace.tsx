@@ -706,11 +706,11 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   })
   const showWeb = desktop === null
   const showIntro = result === null && !reading && (showWeb || !connected)
-  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '8px 10px', gap: 6, borderRadius: 12 }
+  const panelStyle: React.CSSProperties = showWeb ? card : { ...card, padding: '8px', gap: 4, borderRadius: 12 }
   const actionButton = (primary: boolean): React.CSSProperties => (
     showWeb
       ? button(primary)
-      : { ...button(primary), fontSize: 14, padding: '4px 10px', minHeight: 30, borderRadius: 8 }
+      : { ...button(primary), fontSize: 14, padding: '4px 8px', minHeight: 30, borderRadius: 8 }
   )
   const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: 12 }
   const showInstall = showWeb && (
@@ -929,7 +929,7 @@ const inputStyle: React.CSSProperties = {
   minWidth: 0,
   boxSizing: 'border-box',
   fontSize: '13px',
-  padding: '7px 9px',
+  padding: '8px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: 'transparent',
