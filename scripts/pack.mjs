@@ -15,12 +15,12 @@ const shell = process.platform === 'win32'
 // npm pack 在打包前调用 prepare，和 Git 安装使用同一构建入口。
 mkdirSync(destination, { recursive: true })
 
-const dryRun = spawnSync(`${npm} pack --dry-run --json`, { cwd: root, encoding: 'utf8', shell })
+const dryRun = spawnSync(npm, ['pack', '--dry-run', '--json'], { cwd: root, encoding: 'utf8', shell })
 if (dryRun.status !== 0) {
-  console.error(`npm pack --dry-run 失败：${(dryRun.stderr ?? '').trim()}`)
+  console.error(`npm pack --dry-run 失败：${dryRun.error?.message ?? dryRun.stderr.trim()}`)
   process.exit(1)
 }
-const started = dryRun.stdout.indexOf('{')
+const started = dryRun.stdout.search(/^[ \t]*[\[{]/m)
 if (started < 0) {
   console.error(`npm pack --dry-run --json 没有输出 JSON：${dryRun.stdout.slice(0, 400)}`)
   process.exit(1)
@@ -117,7 +117,7 @@ console.log(`包内容核对通过（${entries.length} 个文件）`)
 
 // 用 `--flag=value` 且给相对路径：仓库路径带空格，走 shell 时会被拆开。
 const relativeDestination = path.relative(root, destination).split(path.sep).join('/')
-const packed = spawnSync(`${npm} pack --pack-destination=${relativeDestination} --silent`, {
+const packed = spawnSync(npm, ['pack', `--pack-destination=${relativeDestination}`, '--silent'], {
   cwd: root,
   encoding: 'utf8',
   shell,
