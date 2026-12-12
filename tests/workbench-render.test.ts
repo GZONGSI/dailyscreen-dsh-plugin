@@ -2440,7 +2440,7 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     const gapText = elementText(gap.children)
     assert.match(gapText, /0\.9\.0-core\.14-b/, '说明里给出实际运行版本')
     assert.match(gapText, /0\.9\.0-core\.27/, '说明里给出本端准备版本')
-    assert.match(gapText, /重启也不改变运行版本/, '说明重启不会升级运行时')
+    assert.match(gapText, /请核对运行版本后手动切换/, '无法比较的版本保留手动操作')
     assert.equal((gap.props?.style as { color?: string }).color, 'var(--ds-error)', '偏差说明用错误色显示')
 
     const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
@@ -2485,17 +2485,19 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
   }
 })
 
-test('两个版本一致时既不提示偏差，也不给入口加角标', async () => {
+for (const active of ['0.9.0-core.27', '0.9.0-core.26', '0.9.0-core.28']) {
+test(`运行版本 ${active} 与本端 .27 一致、内容相同或更新时不提示切换`, async () => {
   const restoreGlobals = stubBrowserGlobals()
   const aligned = {
     ...SKEWED_STATUS,
-    worker: { ...SKEWED_STATUS.worker, runVersion: '0.9.0-core.27' },
+    worker: { ...SKEWED_STATUS.worker, runVersion: active },
     runtime: {
       ...SKEWED_STATUS.runtime,
-      currentVersion: '0.9.0-core.27',
+      currentVersion: active,
       versions: SKEWED_STATUS.runtime.versions.map((entry) => ({
         ...entry,
-        selected: entry.version === '0.9.0-core.27',
+        digest: active === '0.9.0-core.26' ? 'same' : entry.version,
+        selected: entry.version === active,
       })),
     },
   }
@@ -2535,3 +2537,4 @@ test('两个版本一致时既不提示偏差，也不给入口加角标', async
     restoreGlobals()
   }
 })
+}

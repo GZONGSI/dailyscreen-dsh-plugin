@@ -12,9 +12,7 @@ const destination = path.join(root, '.local', 'pkgs')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const shell = process.platform === 'win32'
 
-const build = spawnSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { stdio: 'inherit' })
-if (build.status !== 0) process.exit(build.status ?? 1)
-
+// npm pack 在打包前调用 prepare，和 Git 安装使用同一构建入口。
 mkdirSync(destination, { recursive: true })
 
 const dryRun = spawnSync(`${npm} pack --dry-run --json`, { cwd: root, encoding: 'utf8', shell })
@@ -40,6 +38,7 @@ if (entries.length === 0) {
   process.exit(1)
 }
 const required = [
+  'LICENSE',
   'package.json',
   'cordis.patch.yml',
   'icon.svg',

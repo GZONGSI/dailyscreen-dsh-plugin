@@ -13,12 +13,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 
 import { PluginRuntime, type PluginConfig } from '../src/host/runtime.ts'
+import { newerCore } from '../src/contracts/runtime.ts'
 import { readRuntimeRecord, updateRuntimeRecord } from '../src/host/run-versions.ts'
 import { createLocalSubprocess, isAlive, repoRoot, workerPython } from './harness.ts'
 
@@ -96,6 +98,75 @@ async function waitForAsync(predicate: () => Promise<boolean>, timeoutMs = 40_00
   }
   return false
 }
+
+test('自动升级按数字比较 Core 版本，其他版本留给人工确认', () => {
+  assert.ok(newerCore('0.9.0-core.100', '0.9.0-core.99'))
+  assert.ok(!newerCore('0.9.0-core.9', '0.9.0-core.85'))
+  assert.ok(!newerCore('0.9.0-core.85', '0.9.0-core.85'))
+  assert.ok(!newerCore('0.9.0-core.85', '0.9.0-core.14-b'))
+})
+
+test('加载新版插件时相同内容复用实例，内容更新自动交班，旧端不降级', async () => {
+  const dataDir = makeTempDir()
+  const pluginRoot = makePackage()
+  const web = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.83', profileDir: '/profiles/web' })
+  await executeEcho(web, 'before-auto')
+  const pid = recordCore(dataDir)
+  assert.ok(pid)
+  const same = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.84' })
+  await same.startForAutoUpdate()
+  assert.equal(recordCore(dataDir), pid)
+  assert.equal((await same.status()).runtime.currentVersion, '0.9.0-core.83')
+  await same.dispose()
+
+  const changed = makePackage()
+  writeFileSync(path.join(changed, 'python/src/release.py'), '# updated core')
+  const desktop = runtimeFor({ dataDir, pluginRoot: changed, version: '0.9.0-core.85', profileDir: '/profiles/desktop' })
+  await Promise.all([desktop.startForAutoUpdate(), executeEcho(desktop, 'during-auto')])
+  const view = (await desktop.status()).runtime
+  assert.equal(view.currentVersion, '0.9.0-core.85', view.upgradeNotice)
+  assert.equal(view.maintenance?.reason, 'auto')
+  assert.equal(view.maintenance?.phase, 'resumed')
+  assert.ok(view.maintenance?.backupAvailable)
+  assert.equal((await desktop.receipt('during-auto')).receipt.requestId, 'during-auto')
+  const next = recordCore(dataDir)
+  assert.ok(next && next !== pid)
+  await web.startForAutoUpdate()
+  assert.equal((await web.receipt('before-auto')).receipt.requestId, 'before-auto')
+  assert.equal(recordCore(dataDir), next)
+  await desktop.switchVersion('0.9.0-core.83')
+  await desktop.startForAutoUpdate()
+  const reverted = (await desktop.status()).runtime
+  assert.equal(reverted.currentVersion, '0.9.0-core.83')
+  assert.match(reverted.upgradeNotice ?? '', /手动回退/)
+  assert.equal(reverted.upgradePending, false)
+  recordCore(dataDir)
+  await desktop.dispose()
+  await web.dispose()
+})
+
+test('原生操作在途时不交班，结算后无需再次打开诊断即可自动升级', async () => {
+  const dataDir = makeTempDir()
+  const web = runtimeFor({ dataDir, pluginRoot: makePackage(), version: '0.9.0-core.84', profileDir: '/profiles/web' })
+  const pluginRoot = makePackage()
+  writeFileSync(path.join(pluginRoot, 'python/src/release.py'), '# changed')
+  const desktop = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.85', profileDir: '/profiles/desktop' })
+  await web.withNativeEffect(async () => {
+    const pid = recordCore(dataDir)
+    await desktop.startForAutoUpdate()
+    const view = (await desktop.status()).runtime
+    assert.equal(view.currentVersion, '0.9.0-core.84')
+    assert.match(view.upgradeNotice ?? '', /自动重试/)
+    assert.equal(recordCore(dataDir), pid)
+  })
+  assert.ok(await waitForAsync(async () => {
+    const view = (await desktop.status()).runtime
+    return view.currentVersion === '0.9.0-core.85' && !view.upgradePending
+  }))
+  recordCore(dataDir)
+  await desktop.dispose()
+  await web.dispose()
+})
 
 async function shutdownRuntime(runtime: PluginRuntime): Promise<void> {
   await runtime.dispose().catch(() => undefined)

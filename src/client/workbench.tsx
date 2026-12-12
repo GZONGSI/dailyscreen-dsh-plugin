@@ -21,6 +21,7 @@ import {
   type StatusPayload,
 } from '../contracts/api.ts'
 import type { ContextIssue } from '../contracts/collaboration.ts'
+import { newerCore } from '../contracts/runtime.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
 import * as api from './api.ts'
 import { marketFactsSignature, collaborationFactsSignature } from './collaboration-facts.ts'
@@ -240,6 +241,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [recoverNotice, setRecoverNotice] = React.useState<string | null>(null)
   /** 版本切换或目录配置确认的最近一句话结果。 */
   const [maintenanceNotice, setMaintenanceNotice] = React.useState<string | null>(null)
+  const [rollbackTarget, setRollbackTarget] = React.useState<string | null>(null)
   /** 技术详情里最近一次复制的字段；用于就地反馈，不影响业务状态。 */
   const [copiedField, setCopiedField] = React.useState<string | null>(null)
   const [copyError, setCopyError] = React.useState<string | null>(null)
@@ -732,6 +734,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     void refreshStatus()
   }, [refreshStatus])
 
+  React.useEffect(() => {
+    if (!status?.runtime?.upgradePending || busy) return
+    const timer = setInterval(() => void refreshStatus(), 5000)
+    return () => clearInterval(timer)
+  }, [status?.runtime?.upgradePending, busy, refreshStatus])
+
   /**
    * 显式「回读当前页事实」：候选、观察、监控沿用原事实信号；导入、数据中心与问财
    * 按 `refreshSignal` 重读各自已加载的事实。所有区域只在可见时读，不移动浏览位置。
@@ -973,13 +981,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const maintenance = runtime?.maintenance ?? null
   const maintenanceCandidates = (runtime?.versions ?? []).filter((entry) => entry.ready && !entry.selected)
   const versionSwitchOff = (status?.worker.disabledCapabilities ?? []).includes('version-switch')
-  /**
-   * 版本偏差：本端插件只准备候选版本，正在运行的 Core 由数据目录的 `current` 决定。
-   * 两者不同时，新版本的数据不会出现，且重启不会改变运行版本——只在诊断页说明。
-   */
   const preparedVersion = runtime?.preparedVersion ?? null
   const activeVersion = status?.worker.runVersion ?? runtime?.currentVersion ?? null
-  const versionGap = preparedVersion !== null && activeVersion !== null && preparedVersion !== activeVersion
+  const activeDigest = runtime?.versions.find((entry) => entry.version === activeVersion)?.digest
+  const reused = activeDigest && preparedVersion !== activeVersion &&
+    runtime?.versions.find((entry) => entry.version === preparedVersion)?.digest === activeDigest
+  const versionGap = preparedVersion !== null && activeVersion !== null && preparedVersion !== activeVersion &&
+    !reused && !newerCore(activeVersion, preparedVersion)
     ? { prepared: preparedVersion, active: activeVersion }
     : null
   /**
@@ -987,7 +995,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 每次切换都会冻结写入、取备份并重启 Core，把一排历史版本都做成按钮，
    * 一次误点就会把日用实例降级；其余候选只在技术详情里只读列出。
    */
-  const promotedCandidate = preparedVersion === null
+  const rollback = maintenance?.reason === 'auto' && maintenance.phase === 'resumed' &&
+    maintenance.targetVersion === activeVersion
+    ? maintenanceCandidates.find((entry) => entry.version === maintenance.sourceVersion)
+    : undefined
+  const promotedCandidate = versionGap === null
     ? null
     : maintenanceCandidates.find((entry) => entry.version === preparedVersion) ?? null
   const otherCandidates = maintenanceCandidates.filter((entry) => entry !== promotedCandidate)
@@ -1439,10 +1451,23 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               {versionGap === null ? null : (
                 <p style={{ ...note, color: color.error, margin: 0 }} role="status">
                   <strong>版本偏差：</strong>运行中的 Core 是 {versionGap.active}，本端插件准备的是 {versionGap.prepared}。
-                  插件更新只登记候选版本，不会升级正在运行的 Core，重启也不改变运行版本；
-                  新版本的数据要显式维护切换后才会出现。
+                  {runtime?.upgradeNotice ?? '无法确认自动升级条件，请核对运行版本后手动切换。'}
                 </p>
               )}
+              {reused ? <span style={note}>Core 文件相同，已复用当前运行版本，无需切换。</span> : null}
+              {rollback && !versionGap ? (
+                <div style={row}>
+                  {rollbackTarget === rollback.version ? <>
+                    <span style={note}>仅回退程序，保留当前数据。两端会短暂暂停写入。</span>
+                    <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
+                      onClick={() => { setRollbackTarget(null); void onSwitchVersion(rollback.version) }}>
+                      确认回退到 {rollback.version}
+                    </button>
+                    <button type="button" style={button(false)} onClick={() => setRollbackTarget(null)}>取消</button>
+                  </> : <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
+                    onClick={() => setRollbackTarget(rollback.version)}>回退上次自动升级</button>}
+                </div>
+              ) : null}
               {promotedCandidate === null ? null : (
                 <div style={row}>
                   <button

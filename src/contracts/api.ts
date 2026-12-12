@@ -167,10 +167,11 @@ export interface RuntimeView {
   /**
    * 本端插件包本次准备并登记到数据目录的运行版本；准备失败时为 null。
    *
-   * 插件更新只登记候选版本，不切换正在运行的 Core。与 `worker.runVersion`
-   * 不同即表示运行时仍是旧版本，诊断页据此提示版本偏差。
+   * 文件摘要相同时沿用原实例，版本号可以不同。
    */
   preparedVersion: string | null
+  upgradeNotice?: string
+  upgradePending?: boolean
   currentVersion: string | null
   /** 这次启动会用的版本目录；解析失败时为 null。 */
   launch: { version: string; dir: string; python: string; mode: string } | null

@@ -30,7 +30,7 @@ import {
 } from '../contracts/api.ts'
 import type { CollaborationConflict } from '../contracts/collaboration.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type JsonObject } from '../contracts/protocol.ts'
-import type { LaunchPlan, MaintenanceState, RunVersionEntry } from '../contracts/runtime.ts'
+import { newerCore, type LaunchPlan, type MaintenanceState, type RunVersionEntry } from '../contracts/runtime.ts'
 import { CoreClient, CoreClientError } from './core-client.ts'
 import { isProcessAlive, readCoreEndpoint, readCoreLock } from './core-files.ts'
 import { resolveHostIdentity } from './identity.ts'
@@ -160,6 +160,9 @@ export class PluginRuntime {
   #client: CoreClient | null = null
   #pending: PendingStore | null = null
   #switching = false
+  #upgradeTimer?: ReturnType<typeof setTimeout>
+  #upgradeTask: Promise<void> | null = null
+  #upgradeNotice?: string
   readonly #sendingPending = new Set<string>()
   #disposed = false
   #disposing: Promise<void> | null = null
@@ -208,11 +211,63 @@ export class PluginRuntime {
     if (dataDir === null) return
     try {
       const { decision } = registerConfigClaim(dataDir, this.identity.hostKey, this.#marketAuto(), this.#options.now)
+      await this.#autoUpgrade(dataDir)
       if (decision.marketAuto === true && !decision.decisionRequired) {
         await this.#readyClient()
       }
     } catch (error) {
       this.#log(`自动补取启动准备失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** 只在加载和延后重试时检查。普通读写与重连不会反复发起维护。 */
+  #autoUpgrade(dataDir: string): Promise<void> {
+    this.#upgradeTask ??= this.#attemptUpgrade(dataDir).finally(() => { this.#upgradeTask = null })
+    return this.#upgradeTask
+  }
+
+  async #attemptUpgrade(dataDir: string): Promise<void> {
+    if (this.#disposed || this.#switching) return
+    clearTimeout(this.#upgradeTimer)
+    this.#upgradeTimer = undefined
+    this.#upgradeNotice = undefined
+    try {
+      const { current } = readRuntimeRecord(dataDir)
+      if (!current || !newerCore(this.#options.version, current.version)) return
+      await this.prepare()
+      const candidate = this.#runVersion
+      if (!candidate || this.#disposed) return
+      const record = readRuntimeRecord(dataDir)
+      const active = record.current
+      if (!active || !newerCore(candidate.version, active.version)) return
+      if (candidate.digest && candidate.digest === record.versions[active.version]?.digest) return
+      const state = record.maintenance
+      if (state && state.phase !== 'resumed' && state.target?.version === candidate.version &&
+          (state.phase === 'failed' || state.phase === 'rolled-back')) {
+        this.#upgradeNotice = '上次维护未完成或已回退，请核对维护记录后手动切换。'
+        return
+      }
+      if (state && !['resumed', 'failed', 'rolled-back'].includes(state.phase)) {
+        throw new CoreClientError('maintenance-busy', '另一端正在维护')
+      }
+      if (state?.reason === 'user' && state.source && newerCore(state.source.version, active.version)
+          && !newerCore(candidate.version, state.source.version)) {
+        this.#upgradeNotice = '已保留手动回退的运行版本。'
+        return
+      }
+      if (this.#switching) return
+      this.#upgradeNotice = '正在检查在线宿主并自动升级 Core。'
+      await this.#runSwitch(candidate.version, true)
+      this.#upgradeNotice = undefined
+    } catch (error) {
+      if (this.#disposed) return
+      const retry = ['maintenance-busy', 'maintenance-incompatible'].includes(errorCode(error))
+      this.#upgradeNotice = messageOf(error) + (retry ? '。稍后自动重试。' : '。请核对后手动重试。')
+      this.#log(this.#upgradeNotice)
+      if (retry) {
+        this.#upgradeTimer = setTimeout(() => void this.#autoUpgrade(dataDir), 15_000)
+        this.#upgradeTimer.unref()
+      }
     }
   }
 
@@ -408,6 +463,7 @@ export class PluginRuntime {
    * `kind` 是面板声明的来源类型（CSV/文本/XLSX/链接），随引用一起交回，提交时原样声明。
    */
   async stage(name: string, kind: SourceKind, data: Buffer): Promise<StagingResponse> {
+    await this.#upgradeTask
     if (data.length > MAX_SOURCE_BYTES) {
       throw new CoreClientError(
         'invalid-input',
@@ -473,6 +529,7 @@ export class PluginRuntime {
 
   /** 用户显式重试：清除共享启动失败预算，重新准备运行版本并连接/启动 Core。 */
   async retry(): Promise<StatusPayload> {
+    await this.#upgradeTask
     this.#assertActive()
     this.#preparation = null
     this.#preparing = null
@@ -494,16 +551,23 @@ export class PluginRuntime {
    * 都由 Core 按持久维护阶段完成；这里只负责发起、等待重连并把阶段回读给面板。
    */
   async switchVersion(targetVersion: string): Promise<StatusPayload> {
+    return this.#runSwitch(targetVersion, false)
+  }
+
+  async #runSwitch(targetVersion: string, automatic: boolean): Promise<StatusPayload> {
     if (this.#switching) throw new CoreClientError('maintenance-busy', '本端已有一个维护切换正在进行')
+    clearTimeout(this.#upgradeTimer)
+    this.#upgradeTimer = undefined
+    if (!automatic) this.#upgradeNotice = undefined
     this.#switching = true
     try {
-      return await this.#switchVersion(targetVersion)
+      return await this.#switchVersion(targetVersion, automatic)
     } finally {
       this.#switching = false
     }
   }
 
-  async #switchVersion(targetVersion: string): Promise<StatusPayload> {
+  async #switchVersion(targetVersion: string, automatic: boolean): Promise<StatusPayload> {
     this.#assertActive()
     const preparation = await this.prepare()
     this.#assertActive()
@@ -525,7 +589,7 @@ export class PluginRuntime {
     if (record.current !== null && record.current.version === targetVersion) {
       throw new CoreClientError('state-conflict', `数据目录已经在运行版本 ${targetVersion}`)
     }
-    const client = await this.#readyClient()
+    const client = await this.#connectClient()
     const capabilities = client.capabilities
     if (capabilities.disabled.includes('version-switch')) {
       const available = capabilities.available.length > 0 ? capabilities.available.join('、') : '未知'
@@ -538,6 +602,21 @@ export class PluginRuntime {
 
     // 先核对在线宿主与目标版本的协议/必需能力，避免冻结后才发现切换不可用。
     const status = await client.maintenance('status')
+    if (automatic) {
+      if (status.runVersion !== record.current?.version || typeof status.instanceId !== 'string' ||
+          typeof status.runVersion !== 'string' || !newerCore(targetVersion, status.runVersion) ||
+          status.frozen || status.pending !== 0) {
+        throw new CoreClientError('maintenance-busy', 'Core 正在处理请求或切换实例')
+      }
+      const market = await client.read('market.status', { stockLimit: 1 })
+      const monitoring = await client.read('monitoring.status')
+      const last = market.lastRun
+      if ((isRecord(last) && (last.status === 'running' || last.status === 'queued')) ||
+          monitoring.running || Number(monitoring.queued) > 0) {
+        throw new CoreClientError('maintenance-busy', '等待行情或监控任务完成')
+      }
+      this.#assertActive()
+    }
     const rawClients: unknown = status.clients
     const clients = (Array.isArray(rawClients) ? rawClients : [])
       .map((item) => (isRecord(item) ? item : null))
@@ -585,7 +664,8 @@ export class PluginRuntime {
     }
     let frozen: JsonObject
     try {
-      frozen = await client.maintenance('freeze', { target: targetRef, reason: 'user' })
+      frozen = await client.maintenance('freeze', { target: targetRef, reason: automatic ? 'auto' : 'user' },
+        automatic ? status.instanceId as string : undefined)
     } catch (error) {
       if (['maintenance-busy', 'maintenance-incompatible', 'run-version-unavailable'].includes(errorCode(error))) throw error
       // 冻结帧超时或断线时不能让 Core 留在无人负责的冻结态：重连后补一次 abort，
@@ -654,6 +734,7 @@ export class PluginRuntime {
     // 先断开本端并等旧进程真正退出，避免重连窗口里又接回仍会收尾的旧实例。
     await client.stop()
     if (typeof handoverPid === 'number') await waitForPidGone(handoverPid, 120_000)
+    this.#assertActive()
     await client.retry({ readyTimeoutMs: 120_000 })
     const after = readRuntimeRecord(dataDir)
     if (after.current === null || after.current.version !== targetVersion) {
@@ -762,16 +843,19 @@ export class PluginRuntime {
       ...(this.#options.env === undefined ? {} : { env: this.#options.env }),
       ...(this.#options.home === undefined ? {} : { home: this.#options.home }),
     })
-    this.#preparing = task
-    try {
-      const preparation = await task
+    const prepared = task.then(async (preparation) => {
       if (preparation.ready && preparation.dataDir !== null && preparation.python.executable !== null) {
         await this.#prepareRuntime(preparation)
       }
-      if (this.#preparing === task) this.#preparation = preparation
+      return preparation
+    })
+    this.#preparing = prepared
+    try {
+      const preparation = await prepared
+      if (this.#preparing === prepared) this.#preparation = preparation
       return preparation
     } finally {
-      if (this.#preparing === task) this.#preparing = null
+      if (this.#preparing === prepared) this.#preparing = null
     }
   }
 
@@ -820,6 +904,7 @@ export class PluginRuntime {
   async dispose(): Promise<void> {
     if (this.#disposing !== null) return this.#disposing
     this.#disposed = true
+    clearTimeout(this.#upgradeTimer)
     const client = this.#client
     this.#client = null
     this.#disposing = (async () => {
@@ -852,6 +937,8 @@ export class PluginRuntime {
       hostVersion: this.#options.version,
       // 本端只准备候选版本；数据目录的 current 才决定实际运行版本。
       preparedVersion: this.#runVersion?.version ?? null,
+      ...(this.#upgradeNotice ? { upgradeNotice: this.#upgradeNotice } : {}),
+      upgradePending: this.#switching || this.#upgradeTimer !== undefined,
       currentVersion: null,
       launch: null,
       versions: [],
@@ -986,6 +1073,12 @@ export class PluginRuntime {
   }
 
   async #readyClient(): Promise<CoreClient> {
+    // 插件加载与首个业务请求可能同时到达。等本端交班结束再把请求交给新实例。
+    await this.#upgradeTask
+    return this.#connectClient()
+  }
+
+  async #connectClient(): Promise<CoreClient> {
     const preparation = await this.prepare()
     // 准备是异步的：这期间插件可能已经被停用，此时不能再造 worker。
     if (this.#disposed) throw new CoreClientError('disposed', '插件已停用：运行准备期间被取消')

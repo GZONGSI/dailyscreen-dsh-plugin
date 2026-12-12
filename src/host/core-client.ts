@@ -371,8 +371,11 @@ export class CoreClient {
    * 走独立维护帧而不是业务命令：冻结会明确拒绝业务写入，但维护仍要能继续。
    * 调用方负责按阶段顺序执行并处理失败；这里只把错误原样映射成 CoreClientError。
    */
-  async maintenance(action: string, input?: JsonObject): Promise<JsonObject> {
+  async maintenance(action: string, input?: JsonObject, expectedInstance?: string): Promise<JsonObject> {
     const connection = await this.#ensureConnection()
+    if (expectedInstance !== undefined && connection.instanceId !== expectedInstance) {
+      throw new CoreClientError('maintenance-busy', 'Core 实例已变化，稍后重新核对版本')
+    }
     return this.#map(() => connection.maintenance(action, input))
   }
 
