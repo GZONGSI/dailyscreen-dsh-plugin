@@ -10,7 +10,7 @@ import {
   isBuiltinMethod, listResearchFiles, listResearchMethods, openResearchFile,
   type ResearchFile, type ResearchMethod,
 } from './research-host.ts'
-import { beijingStamp } from './time.ts'
+import { formatTime, readFailure } from './time.ts'
 
 const SECTIONS = { files: '成果文件', methods: '研究方法', receipts: '业务操作' } as const
 type Section = keyof typeof SECTIONS
@@ -81,8 +81,8 @@ function ReceiptRow({ item, props }: { item: ResearchReceipt; props: Props }) {
           </p>
         })}
       </>}
-    <small>{beijingStamp(item.createdAt).slice(0, 16)} · 已提交</small>
-    <details><summary>回执详情</summary>
+    <small>{formatTime(item.createdAt)} · 已提交</small>
+    <details><summary>技术详情</summary>
       <p>回执 {item.requestId}</p>
       <p>{item.actorId === 'web-panel' ? '工作台' : `操作者 ${item.actorId}`}</p>
       <pre>{JSON.stringify(result, null, 2)}</pre>
@@ -218,7 +218,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
       </div>
     </div> : <>
       {loading ? <p role="status">正在回读{SECTIONS[section]}…</p> : loadError ? <p role="status">
-        {loadError}{lastVisibleRead === null ? '' : `。保留 ${beijingStamp(lastVisibleRead.at).slice(0, 16)} 的结果。`}
+        {readFailure(loadError, lastVisibleRead?.at ?? null)}
       </p> : null}
       {showResults && section === 'files' ? <>
         {visibleFiles.length === 0 ? <p>{query ? '没有符合条件的成果。' : `还没有成果文件。可请 Agent 将研究保存到工作区的 ${RESEARCH_DIRECTORY}/。`}</p> : null}
@@ -226,11 +226,11 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
         <ul className="ds-research-list">{visibleFiles.map((file) => <li key={file.path} className="ds-research-row">
           <strong>{file.title}</strong>
           <small>{file.path}</small>
-          {file.modifiedAt === null ? null : <small>更新于 {beijingStamp(file.modifiedAt).slice(0, 16)}</small>}
+          {file.modifiedAt === null ? null : <small>更新于 {formatTime(file.modifiedAt)}</small>}
           {file.stamp === null ? null : <>
             <p>{file.stamp.objects.filter((item) => item && typeof item.securityId === 'string')
               .map((item) => `${item.name} ${item.securityId}`).join('、')}</p>
-            <small>生成于 {string(file.stamp.generatedAtBeijing).slice(0, 16)} · 行情截至 {string(file.stamp.marketDataAsOf) || '待确认'}</small>
+            <small>生成于 {formatTime(string(file.stamp.generatedAtBeijing))} · 行情截至 {string(file.stamp.marketDataAsOf) || '待确认'}</small>
           </>}
           <div className="ds-research-actions">
             <button type="button" className="ds-monitor-quiet" onClick={() => open(file.path)}>打开文件</button>

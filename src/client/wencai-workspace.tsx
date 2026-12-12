@@ -763,7 +763,10 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       data-wencai-declared-total={probe?.declaredTotal === null || probe?.declaredTotal === undefined ? '' : String(probe.declaredTotal)}
       data-wencai-query={probe?.query ?? ''}
     >
-      {showIntro ? <p className="ds-wencai-intro">{INTRO}</p> : null}
+      {showIntro ? <>
+        {showWeb ? <h2 className="ds-work-area-title">{canRead ? '可以读取问财结果' : connected ? '已连接问财' : '等待连接问财'}</h2> : null}
+        <p className="ds-wencai-intro">{INTRO}</p>
+      </> : null}
 
       {showWeb ? (
         <form

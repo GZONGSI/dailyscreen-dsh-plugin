@@ -8,6 +8,8 @@
  */
 
 import * as React from 'react'
+import { candidateStateName } from './labels.ts'
+import { formatTime } from './time.ts'
 
 import type { ObservationGroup } from '../contracts/api.ts'
 import {
@@ -148,19 +150,6 @@ function shiftDate(value: string, days: number): string {
   const date = new Date(`${value}T00:00:00Z`)
   date.setUTCDate(date.getUTCDate() + days)
   return date.toISOString().slice(0, 10)
-}
-
-function formatStamp(value: string | null): string {
-  if (value === null || value === '') return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
 }
 
 function periodRange(period: StatsPeriod): string {
@@ -385,7 +374,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const openActions = (action?: string, period?: StatsPeriod): void => {
     const label = action === undefined
       ? '归类动作'
-      : `归类动作 · ${STATS_ACTION_LABELS[action as keyof typeof STATS_ACTION_LABELS] ?? action}`
+      : `归类动作 · ${STATS_ACTION_LABELS[action as keyof typeof STATS_ACTION_LABELS] ?? '状态待确认'}`
     const range = period === undefined ? undefined : { start: period.start, end: period.end }
     void loadDetail(
       {
@@ -768,11 +757,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     if (item.kind === 'action') {
       return (
         <tr key={`${item.candidateId}:${item.actedAt}:${item.action}`}>
-          <td style={td}>{formatStamp(item.actedAt)}</td>
+          <td style={td}>{formatTime(item.actedAt)}</td>
           {security}
           <td style={td}>{item.name || '—'}</td>
-          <td style={td}>{STATS_ACTION_LABELS[item.action] ?? item.action}</td>
-          <td style={td}>{item.fromState ?? '—'} → {item.toState}</td>
+          <td style={td}>{STATS_ACTION_LABELS[item.action] ?? '状态待确认'}</td>
+          <td style={td}>{candidateStateName(item.fromState)} → {candidateStateName(item.toState)}</td>
           <td style={td}>{item.actorId || '—'}</td>
         </tr>
       )
@@ -783,9 +772,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           {security}
           <td style={td}>{item.name || '—'}</td>
           <td style={td}>{item.actions}</td>
-          <td style={td}>{STATS_ACTION_LABELS[item.lastAction] ?? item.lastAction}</td>
-          <td style={td}>{formatStamp(item.lastActedAt)}</td>
-          <td style={td}>{STATS_STATE_LABELS[item.state as StatsStateKey] ?? item.state}</td>
+          <td style={td}>{STATS_ACTION_LABELS[item.lastAction] ?? '状态待确认'}</td>
+          <td style={td}>{formatTime(item.lastActedAt)}</td>
+          <td style={td}>{STATS_STATE_LABELS[item.state as StatsStateKey] ?? '状态待确认'}</td>
         </tr>
       )
     }
@@ -804,7 +793,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       <tr key={`${item.candidateId}:${item.since}`}>
         {security}
         <td style={td}>{item.name || '—'}</td>
-        <td style={td}>{STATS_STATE_LABELS[item.state] ?? item.state}</td>
+        <td style={td}>{STATS_STATE_LABELS[item.state] ?? '状态待确认'}</td>
         <td style={td}>{item.since}</td>
         <td style={td}>{item.queueOrder}</td>
       </tr>
@@ -852,7 +841,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           <td style={td}>
             {item.groups.map((group) => group.deleted ? `${group.name}（已删除）` : group.name).join('、') || '—'}
           </td>
-          <td style={td}>{formatStamp(item.joinedAt)}</td>
+          <td style={td}>{formatTime(item.joinedAt)}</td>
         </tr>
       )
     }
@@ -876,7 +865,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     }
     return (
       <tr key={`${item.groupId}:${item.securityId}:${item.actedAt}:${item.event}`}>
-        <td style={td}>{formatStamp(item.actedAt)}</td>
+        <td style={td}>{formatTime(item.actedAt)}</td>
         <td style={td}>
           {item.groupName}
           {item.groupDeleted ? <span style={{ ...badge('idle'), marginLeft: 6 }}>已删除</span> : null}
@@ -890,7 +879,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           {reference}
         </td>
         <td style={td}>{item.name || '—'}</td>
-        <td style={td}>{item.event === 'join' ? '加入' : '移出'} · {MEMBERSHIP_REASON_LABELS[item.reason] ?? item.reason}</td>
+        <td style={td}>{item.event === 'join' ? '加入' : '移出'} · {MEMBERSHIP_REASON_LABELS[item.reason] ?? '状态待确认'}</td>
       </tr>
     )
   }

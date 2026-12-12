@@ -21,7 +21,7 @@ import { messageOf } from './error.ts'
 import { marketSourceMessage } from './market-labels.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, cardTitle, errorText, list, note, row, stack, textButton } from './theme.ts'
-import { beijingStamp } from './time.ts'
+import { formatTime, readFailure } from './time.ts'
 
 const STATUS = {
   covered: { label: '成功', tone: 'ok' },
@@ -29,12 +29,14 @@ const STATUS = {
   unconfirmed: { label: '状态待确认', tone: 'idle' },
 } as const
 
-const SHARED_LABELS = { calendar: '交易日历', marketStatus: '股票状态', securities: '证券名单' }
+const SHARED_LABELS = { calendar: '交易日历', marketStatus: '证券状态', securities: '证券名单' }
 const EXCEPTION_LIMIT = 6
 const GENERIC_REASONS = new Set(['暂无行情', '未补齐，状态待确认', '缺行情且状态无法确认（未补齐，状态待确认）'])
 
 function coverageOf(stock: MarketStockStatus): keyof typeof STATUS {
-  if (stock.coverageGroup !== undefined) return stock.coverageGroup
+  if (stock.coverageGroup !== undefined) {
+    return Object.hasOwn(STATUS, stock.coverageGroup) ? stock.coverageGroup : 'unconfirmed'
+  }
   // 旧 Core 的分组依据限于本页已读到的字段。
   if (stock.state !== 'pending' && stock.state !== 'updated' && stock.state !== 'suspended') return 'unconfirmed'
   return stock.needsRetry || stock.state === 'pending' ? 'pending' : 'covered'
@@ -63,7 +65,7 @@ function exceptionReason(stock: MarketStockStatus, group: MarketExceptionGroup):
 function phaseLabel(phase: string): string {
   if (phase === 'securities') return '正在更新证券名单'
   if (phase === 'calendar') return '正在读取交易日历'
-  if (phase === 'status') return '正在读取股票状态'
+  if (phase === 'status') return '正在读取证券状态'
   if (phase === 'quotes') return '正在更新日线'
   if (phase === 'turnover') return '正在补取日换手率'
   if (phase === 'finish') return '正在按实际覆盖收尾'
@@ -113,6 +115,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
   const [noWorkSince, setNoWorkSince] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const alive = React.useRef(true)
+  const lastRead = React.useRef<string | null>(null)
   const statusRef = React.useRef<MarketStatusView | null>(null)
   /** 每次整页回读递增；只在最新一代响应上落状态，较晚返回的旧响应直接丢弃。 */
   const generation = React.useRef(0)
@@ -130,6 +133,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
     try {
       const next = await api.fetchMarketStatus(page === null ? 1 : EXCEPTION_LIMIT, page?.offset, page?.group)
       if (!alive.current || gen !== generation.current) return
+      lastRead.current = new Date().toISOString()
       statusRef.current = next
       setStatus(next)
       setReadError(null)
@@ -192,7 +196,6 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
           setError(messageOf(cause))
         } else {
           setPending(command)
-          setError('没有拿到更新的确定结果；可用原请求核对，不会重复启动相同采集。')
         }
       } finally {
         if (alive.current) setBusy(false)
@@ -268,7 +271,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
             </button>
           )}
           {status !== null && stockTotal === 0 ? (
-            <button type="button" style={button(false)} onClick={onGoImport}>去导入股票</button>
+            <button type="button" style={button(false)} onClick={onGoImport}>去导入证券</button>
           ) : null}
           {running ? (
             <button type="button" style={button(false)} disabled={cancelling || run?.cancelRequested} onClick={() => void cancel()}>
@@ -279,13 +282,13 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
       </header>
 
       {readError === null ? null : <p role="alert" style={errorText}>
-        {status === null ? '读取失败。' : '读取失败，显示上次结果。'}{marketSourceMessage(readError)}{' '}
+        读取失败。{readFailure(marketSourceMessage(readError), lastRead.current)}{' '}
         <button type="button" style={textButton} onClick={() => void refresh()}>重新读取</button>
       </p>}
       {error === null ? null : <p role="alert" style={errorText}>{marketSourceMessage(error)}</p>}
       {pending === null ? null : (
         <div style={row}>
-          <span style={note}>上一次{pending.label}时没有拿到确定结果。</span>
+          <span style={note} role="alert">上一次{pending.label}的结果待确认。</span>
           <button type="button" style={button(false)} disabled={busy} onClick={() => void send(pending, true)}>用原请求核对</button>
         </div>
       )}
@@ -295,7 +298,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
           <section style={{ ...card, display: 'grid' }} className="ds-market-overview" aria-label="数据状态">
             <section aria-label="异常" style={stack}>
               <h3 style={cardTitle}>异常</h3>
-              {stockTotal === 0 ? <span style={note}>导入股票后，在这里查看行情覆盖。</span>
+              {stockTotal === 0 ? <span style={note}>导入证券后，在这里查看行情覆盖。</span>
                 : counts !== undefined && counts.pending + counts.unconfirmed === 0 && shared.length === 0
                   ? <span style={note}>没有待补齐的证券。</span> : null}
               {retryCount > 0 || shared.length > 0 ? (
@@ -374,7 +377,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
                       ? blocked ? '部分月份的交易日历待补齐' : '目标交易日 ' + status.targetTradeDate
                       : item.key === 'turnover' && group === 'covered' ? '换手率窗口已覆盖' : item.message
                     return <tr key={item.key}>
-                      <th scope="row">{item.label}</th>
+                      <th scope="row">{marketSourceMessage(item.label)}</th>
                       <td>{coverageBadge(group)}</td>
                       <td style={note}>{marketSourceMessage(message)}</td>
                     </tr>
@@ -383,7 +386,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
               </table>
               <details className="ds-work-area-details">
                 <summary>说明</summary>
-                <p style={note}>{status.scopeLabel}。目标交易日按{status.targetSource === 'calendar' ? '交易日历' : '工作日回落'}计算。
+                <p style={note}>{marketSourceMessage(status.scopeLabel)}。目标交易日按{status.targetSource === 'calendar' ? '交易日历' : '工作日回落'}计算。
                   已覆盖包含确认全天停牌的证券。</p>
                 {status.items.filter((item) => item.key === 'calendar' || item.key === 'turnover').map((item) => (
                   <p key={item.key} style={note}>{marketSourceMessage(item.message)}</p>
@@ -415,7 +418,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
                   })}</> : null}
                 </>
               ) : noWorkSince === (run?.runId ?? '') ? '本轮无需补取。' : run === null ? null : (
-                <>{run.finishedAt ? <time dateTime={run.finishedAt}>{beijingStamp(run.finishedAt)} · </time> : null}
+                <>{run.finishedAt ? <time dateTime={run.finishedAt}>{formatTime(run.finishedAt)} · </time> : null}
                   {settledRunLabel(run)}</>
               )}
             </div>

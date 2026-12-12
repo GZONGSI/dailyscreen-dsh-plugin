@@ -7,6 +7,7 @@
  */
 
 import * as React from 'react'
+import { formatTime } from './time.ts'
 
 import type { PendingOperationView, ReceiptResponse } from '../contracts/api.ts'
 import * as api from './api.ts'
@@ -48,22 +49,16 @@ const LABELS: Record<string, string> = {
 }
 
 function labelOf(record: PendingOperationView): string {
-  return LABELS[record.commandName] ?? record.commandName
+  return LABELS[record.commandName] ?? '待核对操作'
 }
 
 function statusText(record: PendingOperationView): string {
   if (record.status === 'committed') return '已提交，可读回执'
   if (record.status === 'accepted') return '已受理，等待业务结算'
   if (record.status === 'publishing') return '导入已受理，正在逐来源发布'
-  if (record.status === 'unavailable') return '待核对，暂时无法读取 Core 的结果'
-  if (record.known === false) return '待核对：Core 没有这条请求的回执或受理记录'
+  if (record.status === 'unavailable') return '暂时无法读取操作结果'
+  if (record.known === false) return '暂未查到回执或受理记录'
   return '待核对：结果未知，可能尚未提交'
-}
-
-function timeText(value: string): string {
-  const moment = new Date(value)
-  if (Number.isNaN(moment.getTime())) return value
-  return moment.toLocaleString('zh-CN', { hour12: false })
 }
 
 const styles = {
@@ -188,7 +183,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
   return (
     <div className="ds-workbench-banner">
       <div style={styles.banner} role="status">
-        <span>有 {items.length} 个操作需要核对：已提交而应答丢失时，可按原请求找回。</span>
+        <span>有 {items.length} 个操作待核对</span>
         <button type="button" style={styles.button} onClick={() => setOpen((value) => !value)}>
           {open ? '收起' : '查看与核对'}
         </button>
@@ -202,9 +197,8 @@ export function PendingOperationsBanner(): React.ReactElement | null {
             <div key={record.requestId} style={styles.item}>
               <div style={{ minWidth: 220, flex: '1 1 320px' }}>
                 <strong>{labelOf(record)}</strong>
-                <span style={{ opacity: 0.75 }}> · {timeText(record.createdAt)}</span>
+                <span style={{ opacity: 0.75 }}> · {formatTime(record.createdAt)}</span>
                 <div>{statusText(record)}</div>
-                <div style={{ opacity: 0.65, fontSize: 12, wordBreak: 'break-all' }}>requestId {record.requestId}</div>
               </div>
               <button type="button" style={styles.button} disabled={busy !== null}
                 onClick={() => void recover(record)}>

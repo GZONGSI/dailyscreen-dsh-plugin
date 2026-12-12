@@ -694,7 +694,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   aria-current={view?.state.groupId === null}
                   disabled={view === null || viewBusy}
                   onClick={() => selectGroup(null)}>
-                  <span className="ds-observation-group-name">全部观察股票</span>
+                  <span className="ds-observation-group-name">全部观察证券</span>
                   <span className="ds-observation-count">{view?.total ?? 0}</span>
                 </button>
               </li>
@@ -835,14 +835,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         <div className="ds-observation-grid" data-observation-layout={narrow || expanded ? 'single' : 'split'}>
 
           {showList ? (
-              <section className="ds-observation-stock-card" style={{ ...card, padding: '12px 8px' }} aria-label="观察股票">
+              <section className="ds-observation-stock-card" style={{ ...card, padding: '12px 8px' }} aria-label="观察证券">
                 <header className="ds-observation-stock-tools">
                   <div className="ds-observation-stock-title">
-                    <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察股票'}</h3>
+                    <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察证券'}</h3>
                     <span className="ds-observation-count">{view?.filteredTotal ?? 0} 只</span>
                   </div>
                   <div className="ds-observation-sort">
-                    <select className="ds-observation-header-control" aria-label="观察股票排序"
+                    <select className="ds-observation-header-control" aria-label="观察证券排序"
                       value={view?.state.sort ?? 'joined'} disabled={view === null || viewBusy}
                       onChange={(event) => void writeView({ sort: event.currentTarget.value })}>
                       {Object.entries(SORT_LABELS).map(([value, label]) => <option key={value} value={value}
@@ -864,7 +864,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
                     aria-label={collecting ? '正在整理观察范围' : '把当前观察范围交给会话'}
                     title={selectedGroup === null
-                      ? '把当前观察列表的全部股票固定为交付范围'
+                      ? '把当前观察列表的全部证券固定为交付范围'
                       : `把观察组「${selectedGroup.name}」的成员固定为交付范围`}
                     onClick={() => void collectGroupScope()}>
                     {collecting ? '正在整理…' : '范围交给会话'}
@@ -899,8 +899,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   {view !== null && !loading && stocks.length === 0 ? (
                     <p style={{ ...note, padding: 12, margin: 0, textAlign: 'center' }}>
                       {selectedGroup === null
-                        ? '还没有观察股票；在候选归类里加入观察后就会出现在这里。'
-                        : '这个组还没有股票；切到「全部观察股票」或在候选归类里加入本组。'}
+                        ? '还没有观察证券；在候选归类里加入观察后就会出现在这里。'
+                        : '这个组还没有证券；切到「全部观察证券」或在候选归类里加入本组。'}
                     </p>
                   ) : null}
                 </div>
@@ -908,7 +908,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           ) : null}
 
           {showDetail ? (
-            <div ref={detailRef} tabIndex={-1} role="region" aria-label="股票详情栏" className="ds-observation-detail">
+            <div ref={detailRef} tabIndex={-1} role="region" aria-label="证券详情栏" className="ds-observation-detail">
             {previewLoading && preview === null ? (
               <section style={card} aria-label="正在读取临时详情"><span style={note}>正在读取个股详情…</span></section>
             ) : preview !== null ? (
@@ -949,7 +949,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
             ) : detail === null ? (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有观察详情">
                 <span style={note}>
-                  {narrow || expanded ? '没有可显示的股票详情。' : '从左侧列表选择股票。'}
+                  {narrow || expanded ? '没有可显示的证券详情。' : '从左侧列表选择证券。'}
                 </span>
                 {narrow || expanded ? (
                   <button type="button" style={button(false)} onClick={() => backToList()}>返回观察列表</button>

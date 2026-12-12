@@ -21,8 +21,9 @@ export function statusStyle(status: ImportStatus): { label: string; tone: LabelT
     case 'awaiting_confirmation':
       return { label: '待确认', tone: 'warn' }
     case 'rejected':
-    default:
       return { label: '已被拒绝', tone: 'error' }
+    default:
+      return { label: '状态待确认', tone: 'idle' }
   }
 }
 
@@ -36,8 +37,9 @@ export function kindLabel(kind: string): string {
     case 'link':
       return '链接'
     case 'csv':
-    default:
       return 'CSV'
+    default:
+      return '未知来源'
   }
 }
 
@@ -67,7 +69,7 @@ export function outcomeLabel(outcome: string): string {
     case 'skipped':
       return '跳过'
     default:
-      return outcome
+      return '状态待确认'
   }
 }
 
@@ -90,42 +92,23 @@ export function candidateStateName(state: string | null): string {
     case undefined:
       return '—'
     default:
-      return state
+      return '状态待确认'
   }
 }
 
 /** 候选状态 → 中文；待归类项按是否打开过区分「未查看 / 已查看」。 */
 export function candidateStateLabel(state: CandidateState | string, viewedAt: string | null): string {
-  switch (state) {
-    case 'pending':
-      return viewedAt ? '已查看' : '未查看'
-    case 'later':
-      return '稍后处理'
-    case 'dismissed':
-      return '暂不关注'
-    case 'cleared':
-      return '已清理'
-    case 'observed':
-      return '已观察'
-    case 'skipped':
-      return '已跳过'
-    default:
-      return state
-  }
+  if (state === 'pending') return viewedAt ? '已查看' : '未查看'
+  return candidateStateName(state)
 }
 
-/** 候选状态 → 徽标色调；待归类（含稍后处理）仍是待办。 */
+/** 浏览标记使用中性色，稍后处理保留待办色。 */
 export function candidateStateTone(state: CandidateState | string): LabelTone {
   switch (state) {
-    case 'pending':
     case 'later':
       return 'warn'
     case 'observed':
       return 'ok'
-    case 'dismissed':
-    case 'skipped':
-    case 'cleared':
-      return 'idle'
     default:
       return 'idle'
   }
@@ -159,7 +142,7 @@ export function candidateActionLabel(action: string): string {
     case 'selected':
       return '首次入选'
     default:
-      return action
+      return '状态待确认'
   }
 }
 

@@ -242,7 +242,7 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
     <section className="ds-monitor-board" aria-label={interval ? '区间榜单' : '当日榜单'}>
       <div className="ds-monitor-board-head">
         <div>
-          <h2>{interval ? '区间榜单' : '当日榜单'}</h2>
+          <h2 className="ds-work-area-title">{interval ? '区间榜单' : '当日榜单'}</h2>
           <span className="ds-monitor-board-context">{rule === '' ? '全部规则' : ruleName(rule)}</span>
         </div>
         <span className="ds-monitor-board-date">{props.rangeLabel}</span>

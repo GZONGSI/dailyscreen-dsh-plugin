@@ -604,7 +604,30 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     assert(saveReady === true, `${label}：区间榜实际命中可留存`)
     if (saveReady) {
       await clickButton('留存区间复盘')
-      await clickButton('确认留存')
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.__reviewRequests = []
+        window.fetch = async (...args) => {
+          const response = await original.apply(window, args)
+          if (String(args[0]).endsWith('/monitoring/review/save') && response.ok) {
+            window.__reviewRequests.push(args[1].body)
+            if (window.__reviewRequests.length === 1) throw new Error('复盘已留存，响应丢失')
+            window.fetch = original
+          }
+          return response
+        }
+      })()`)
+      await clickButton('留存本次复盘')
+      const retry = await poll(() => evaluate(`(() => {
+        const buttons = [...document.querySelectorAll('.ds-monitor-savebar button')]
+          .filter((button) => button.innerText.includes('原请求'))
+        if (buttons.length !== 1 || buttons[0].disabled) return false
+        buttons[0].click()
+        return true
+      })()`), 10_000)
+      assert(retry && await poll(() => evaluate(`window.__reviewRequests.length === 2 &&
+        window.__reviewRequests[0] === window.__reviewRequests[1]`), 10_000),
+      `${label}：复盘响应丢失只有一个核对入口，沿用原请求与留存范围`)
       const openedSaved = await poll(() => evaluate(`(() => {
         const button = document.querySelector('[aria-label="已留存复盘"] .ds-monitor-saved-open')
         button?.click()
@@ -806,6 +829,17 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
     }
+    assert(await clickPage('研究成果'), `${label}：从业务统计可打开研究成果`)
+    await evaluate(`document.querySelector('.ds-research [aria-label="成果来源"] button:last-child')?.click()`)
+    const receipt = await poll(() => evaluate(`(() => {
+      const row = document.querySelector('.ds-research-row:has(details)')
+      if (!row) return false
+      const details = row.querySelector('details')
+      return !details.open && details.querySelector('summary').innerText === '技术详情' &&
+        /\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} · 已提交/.test(row.innerText) && !row.innerText.includes('回执 ')
+    })()`), 8_000)
+    assert(receipt, `${label}：业务操作显示北京时间到分钟，原始回执默认折叠`)
+    if (receipt) await capture('业务回执')
   }
   const newConversation = await evaluate(`(() => {
     const button = [...document.querySelectorAll('button[aria-label]')]
@@ -846,6 +880,7 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
 
 async function verifyObservationAverages({ origin, cookie, assert, evaluate, clickButton, label, session, sessionId }) {
   const securityId = '000001.SZ'
+  const otherSecurityId = '600000.SH'
   const api = (route, init) => requestJson(origin, '/dailyscreen/api/' + route, init, cookie)
   const execute = async (name, input) => {
     const response = await api('execute', {
@@ -855,18 +890,18 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     if (response.status !== 200 || !response.body?.ok) throw new Error(`均线样本 ${name} 失败（HTTP ${response.status}）`)
     return response.body.result
   }
-  const detail = (await api(`candidate?candidateId=${securityId}`)).body
-  if (!detail?.candidateId) {
-    assert(false, `${label}：有可复用的 000001 真实证券和固定行情样本`)
+  const details = await Promise.all([securityId, otherSecurityId].map(async id => (await api(`candidate?candidateId=${id}`)).body))
+  if (details.some(detail => !detail?.candidateId)) {
+    assert(false, `${label}：有可复用的 000001、600000 真实证券和固定行情样本`)
     return
   }
   const initial = (await api('observation')).body?.state
-  let sampleGroupId = null
-  if (detail.groupIds.length === 0) {
-    const { group } = await execute('observation.group.create', { name: `均线验收组-${Date.now()}` })
-    sampleGroupId = group.groupId
+  const sampleGroupIds = []
+  for (const detail of details.filter(item => item.groupIds.length === 0)) {
+    const { group } = await execute('observation.group.create', { name: `行情图验收-${detail.candidateId}-${Date.now()}` })
+    sampleGroupIds.push(group.groupId)
     await execute('observation.membership.save', {
-      securityId, groupIds: [group.groupId],
+      securityId: detail.candidateId, groupIds: [group.groupId],
       expectedGroups: [{ groupId: group.groupId, revision: group.revision }],
     })
   }
@@ -1056,7 +1091,7 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
       if (fromIndex < 0 || toIndex < 0) return null
       return { text, fromIndex, toIndex, span: toIndex - fromIndex + 1 }
     }, 20_000)
-    assert(window !== null && window.fromIndex >= dayBars.length - 130 && window.toIndex >= dayBars.length - 3,
+    assert(window !== null && window.fromIndex >= dayBars.length - 130 && window.toIndex === dayBars.length - 1,
       `${label}：首屏行情图只显示最后一页窗口并贴住最新一根（共 ${dayBars.length} 根；实际「${window?.text ?? '未读到'}」起始第 ${window?.fromIndex ?? '?'} 根、共 ${window?.span ?? '?'} 根）`)
   }
   const expectedAt = (bars, index) => [10, 20, 60].map((window) => {
@@ -1091,16 +1126,20 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
       return lastReadout.includes(bars.at(-1).date) && matchesAverages(lastReadout, expected)
     }, 10_000)
     assert(aligned, `${label}：${caption}均线与当前周期收盘价吻合（期望 ${expected.join(' / ')}；末根 ${bars.at(-1).date}；实际「${lastReadout.replace(/\s+/g, ' ').slice(0, 200)}」）`)
+    assert(await poll(async () => (await visibleRange())?.endsWith(` — ${bars.at(-1).date}`), 5_000),
+      `${label}：切到${caption}后最新 K 线实际可见（${await visibleRange()}）`)
     if (period !== 'day') continue
-    const pointers = await evaluate(`(() => {
+    await dismissHostPrompt(evaluate)
+    const pointers = await poll(() => evaluate(`(() => {
       const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
-      if (!chart) return []
+      if (!chart) return null
       chart.scrollIntoView({ block: 'center' })
       const box = chart.getBoundingClientRect()
       const y = Math.round(box.top + box.height * 0.45)
-      return [0.73, 0.58, 0.83].map((fraction) => ({ x: Math.round(box.left + box.width * fraction), y }))
+      const points = [0.73, 0.58, 0.83].map((fraction) => ({ x: Math.round(box.left + box.width * fraction), y }))
         .filter(({ x }) => chart.contains(document.elementFromPoint(x, y)))
-    })()`)
+      return points.length ? points : null
+    })()`), 5_000) ?? []
     let hovered = false
     let hoveredText = ''
     for (const pointer of pointers) {
@@ -1128,6 +1167,65 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     .filter((item) => item.offsetWidth > 0 && /^MA/.test(item.textContent.trim())).length === 3`), `${label}：详情页签往返保留均线开关`)
   await clickChart('日线')
   await moveAway()
+  const latestDay = dayBars.at(-1)?.date
+  const latestVisible = async () => Boolean(latestDay && (await visibleRange())?.endsWith(` — ${latestDay}`))
+  const pickSecurity = (id) => evaluate(`(() => {
+    const row = ${activeWorkbench}?.querySelector('.ds-observation-members [data-security-id="${id}"]')
+    if (!row?.offsetWidth) return false
+    row.click()
+    return true
+  })()`)
+  const dayAverages = expectedAt(dayBars, dayBars.length - 1)
+  assert(await poll(async () => await latestVisible() && matchesAverages(await readoutText(), dayAverages), 5_000),
+    `${label}：切回日线后末根可见（${await visibleRange()}）`)
+  const openedOther = await pickSecurity(otherSecurityId) && await poll(() => evaluate(`
+    Boolean(${activeWorkbench}?.querySelector('[data-ds-market-chart="${otherSecurityId}"]'))
+  `), 10_000)
+  assert(openedOther, `${label}：选择另一只证券并卸载原行情图`)
+  // 按帧采样实际画出的价格主图。首帧范围还没恢复时，图注可能尚未更新。
+  const candleFrames = openedOther ? await evaluate(`new Promise(resolve => {
+    const workbench = ${activeWorkbench}
+    const row = workbench?.querySelector('.ds-observation-members [data-security-id="${securityId}"]')
+    if (!row?.offsetWidth) return resolve([])
+    const probe = document.createElement('span')
+    workbench.append(probe)
+    const [[r, g, b], [fallR, fallG, fallB]] = ['--ds-rise', '--ds-fall'].map(token => {
+      probe.style.color = 'var(' + token + ')'
+      return getComputedStyle(probe).color.match(/\\d+/g).map(Number)
+    })
+    probe.remove()
+    const frames = []
+    const deadline = performance.now() + 5_000
+    let settledFrames = 0
+    function sample() {
+      const chart = workbench.querySelector('[data-ds-market-chart="${securityId}"]')
+      const canvas = chart?.querySelector('tr td:nth-child(2) canvas')
+      if (canvas?.width > 1 && canvas.height > 1 && canvas.clientWidth > 1 &&
+          getComputedStyle(canvas).visibility === 'visible') {
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+        const occupied = new Uint8Array(canvas.width)
+        for (let i = 0; i < pixels.length; i += 4) {
+          if ((pixels[i] === r && pixels[i + 1] === g && pixels[i + 2] === b) ||
+              (pixels[i] === fallR && pixels[i + 1] === fallG && pixels[i + 2] === fallB)) {
+            occupied[(i / 4) % canvas.width] = 1
+          }
+        }
+        const columns = occupied.reduce((sum, value) => sum + value, 0)
+        if (columns > 0) frames.push({ columns, occupied: occupied.join('') })
+        if (columns > 0 && chart.parentElement.querySelector('.ds-market-visible')?.textContent.endsWith(${JSON.stringify(` — ${latestDay}`)})) {
+          settledFrames++
+        }
+      }
+      if (settledFrames >= 3 || performance.now() >= deadline) return resolve(frames)
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+    row.click()
+  })`) : []
+  assert(openedOther && await poll(latestVisible, 5_000),
+    `${label}：切回原证券后，恢复的可见范围包含最新 K 线（期望 ${latestDay}，实际 ${await visibleRange()}）`)
+  assert(candleFrames.length >= 3 && candleFrames.every(frame => frame.occupied === candleFrames.at(-1).occupied),
+    `${label}：切回原证券后，首帧 K 线与稳定后覆盖同一时间范围（各帧着色列数 ${candleFrames.map(frame => frame.columns).join(' → ')}）`)
   const directory = process.env.DAILYSCREEN_OBSERVATION_EVIDENCE_DIR
   if (directory) {
     await dismissHostPrompt(evaluate)
@@ -1135,7 +1233,7 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     writeFileSync(path.join(directory, label + '-观察均线.png'), Buffer.from(screenshot.result.data, 'base64'))
   }
   await clickButton('监控')
-  if (sampleGroupId !== null) {
+  for (const sampleGroupId of sampleGroupIds) {
     const result = await api('observation/groups')
     const group = result.body?.groups?.find((item) => item.groupId === sampleGroupId)
     await execute('observation.group.delete', { groupId: sampleGroupId, expectedRevision: group.revision })
@@ -1307,6 +1405,40 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         !document.body.innerText.includes(${JSON.stringify(CALL_BUTTON)})
     })()`)
     assert(shell === true, `${label}：导入是独立滚动的业务页，诊断信息默认不占用页面`)
+
+    const copyEvidence = process.env.DAILYSCREEN_COPY_EVIDENCE
+    if (copyEvidence && label !== '重新启用') {
+      mkdirSync(copyEvidence, { recursive: true })
+      for (const width of [1440, 380]) {
+        await setViewport(width, 900)
+        await dismissHostPrompt(evaluate)
+        for (const page of ['wencai', 'queue', 'observation', 'monitoring', 'data', 'import']) {
+          const index = ['wencai', 'import', 'queue', 'observation', 'monitoring', 'data'].indexOf(page)
+          const active = await poll(() => evaluate(`(() => {
+            const tab = document.querySelectorAll('.dailyscreen-workbench .ds-nav button')[${index}]
+            if (!tab) return false
+            if (tab.getAttribute('aria-current') !== 'page') tab.click()
+            return Boolean(document.querySelector('[data-ds-page="${page}"]:not([hidden])'))
+          })()`), 10_000)
+          assert(active, `${label}：${width} ${page} 页签已打开`)
+          if (!active) continue
+          await new Promise((resolve) => setTimeout(resolve, 500))
+          await dismissHostPrompt(evaluate)
+          const visible = await evaluate(`(() => {
+            const page = document.querySelector('.ds-page:not([hidden])')
+            return { page: page.dataset.dsPage, text: page.innerText, overflow: page.scrollWidth - page.clientWidth }
+          })()`)
+          assert(visible.overflow <= 1, `${label}：${width} ${visible.page} 页面无横向溢出`)
+          const file = path.join(copyEvidence, `${label}-${width}-${visible.page}`)
+          const shot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+          writeFileSync(file + '.png', Buffer.from(shot.result.data, 'base64'))
+          writeFileSync(file + '.txt', visible.text)
+          assert(!/requestId|monev-|runId|lowClose|。。|\d{4}\/\d{1,2}\/|\d{2}T\d{2}:\d{2}/.test(visible.text),
+            `${label}：${width} ${visible.page} 默认文本没有内部键、重复句号或原始时间戳`)
+        }
+      }
+      await setViewport(1440, 900)
+    }
 
     if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
       await verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, setViewport, session, sessionId })
@@ -1778,7 +1910,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const state = await evaluate(`(() => {
             const wb = ${ACTIVE_WORKBENCH}
             if (wb === null) return 'no-workbench'
-            const input = [...wb.querySelectorAll('input[aria-label="查找已导入股票"]')]
+            const input = [...wb.querySelectorAll('input[aria-label="查找已导入证券"]')]
               .find((el) => el.offsetParent !== null)
             if (input !== undefined) return 'ready'
             const trigger = wb.querySelector('.ds-search-trigger')
@@ -1791,7 +1923,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const ready = await poll(() => evaluate(`(() => {
             const wb = ${ACTIVE_WORKBENCH}
             if (wb === null) return false
-            return [...wb.querySelectorAll('input[aria-label="查找已导入股票"]')]
+            return [...wb.querySelectorAll('input[aria-label="查找已导入证券"]')]
               .some((el) => el.offsetParent !== null)
           })()`), 6_000)
           if (ready === true) return true
@@ -1805,7 +1937,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const focused = await evaluate(`(() => {
             const wb = ${ACTIVE_WORKBENCH}
             if (wb === null) return false
-            const input = [...wb.querySelectorAll('input[aria-label="查找已导入股票"]')]
+            const input = [...wb.querySelectorAll('input[aria-label="查找已导入证券"]')]
               .find((el) => el.offsetParent !== null)
             if (input === undefined) return false
             input.focus()
@@ -1817,7 +1949,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const typed = await evaluate(`(() => {
             const wb = ${ACTIVE_WORKBENCH}
             if (wb === null) return null
-            const input = [...wb.querySelectorAll('input[aria-label="查找已导入股票"]')]
+            const input = [...wb.querySelectorAll('input[aria-label="查找已导入证券"]')]
               .find((el) => el.offsetParent !== null)
             return input?.value ?? null
           })()`)
@@ -1832,7 +1964,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const focused = await evaluate(`(() => {
             const wb = ${ACTIVE_WORKBENCH}
             if (wb === null) return false
-            const input = [...wb.querySelectorAll('input[aria-label="查找已导入股票"]')]
+            const input = [...wb.querySelectorAll('input[aria-label="查找已导入证券"]')]
               .find((el) => el.offsetParent !== null)
             if (input === undefined) return false
             input.focus()
@@ -2019,7 +2151,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             bottomGap: Math.round(page.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom),
           }
         })()`), 10_000)
-        assert(listLayout?.columns.join('/') === '股票/代码/最近入选日期/收盘价/涨跌幅/处理状态/已观察/导入次数/操作'
+        assert(listLayout?.columns.join('/') === '证券/代码/最近入选日期/收盘价/涨跌幅/处理状态/已观察/导入次数/操作'
           && listLayout.centered && listLayout.checkCentered && listLayout.equalWidths && listLayout.centeredText
           && listLayout.bold && listLayout.white && listLayout.highlight
           && listLayout.bottomGap >= 0 && listLayout.bottomGap <= 24,
@@ -2064,7 +2196,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             const menu = document.querySelector('[data-candidate-menu]:popover-open')
             return menu ? [...menu.querySelectorAll('[role=menuitem]')].map((item) => item.textContent.trim()) : null
           })()`), 8_000)
-          assert(rightClickActions?.join('/') === '查看股票卡/加入观察/跳过/稍后处理/新增笔记/查看全部笔记/单股更新/复制代码/复制名称',
+          assert(rightClickActions?.join('/') === '查看证券卡/加入观察/跳过/稍后处理/新增笔记/查看全部笔记/单股更新/复制代码/复制名称',
             `${label}：真实右键打开该股票操作（${rightClickActions}）`)
           await captureCandidate('候选主区右键')
           assert(await evaluate(`(() => {
@@ -2395,7 +2527,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         typeof partial === 'string' && partial.includes('成功 1') && partial.includes('失败 1'),
         `${label}：批量里一只成功、一只按过期版本拒绝（${partial?.slice(0, 80) ?? '未出现'}）`,
       )
-      const partialReceipt = /回执 ([0-9a-f-]{8,})/.exec(partial ?? '')?.[1] ?? null
+      const partialReceipt = await evaluate(`document.querySelector('section[aria-label="批量处理结果"] details')?.textContent`)
+      assert(partialReceipt?.includes('回执 ') && !partial.includes('回执 '), `${label}：批量回执仅在技术详情内显示`)
       // 批量结果先于队列刷新渲染，按钮在刷新结束前是禁用的；等它真正可点再重试。
       const retryReady = await poll(
         () =>
@@ -2413,7 +2546,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             const panel = document.querySelector('section[aria-label="批量处理结果"]')
             if (panel === null) return null
             const text = panel.innerText
-            const isNew = ${partialReceipt === null ? 'true' : `!text.includes(${JSON.stringify(partialReceipt)})`}
+            const isNew = panel.querySelector('details')?.textContent !== ${JSON.stringify(partialReceipt)}
             return text.includes('成功 1') && !text.includes('失败') && isNew ? text : null
           })()`),
         30_000,
@@ -2614,7 +2747,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return true
       })()`)
       assert((await poll(() => evaluate(`(() => {
-        const input = [...document.querySelectorAll('input[aria-label="查找已导入股票"]')]
+        const input = [...document.querySelectorAll('input[aria-label="查找已导入证券"]')]
           .find((el) => el.offsetParent !== null)
         return input === undefined
       })()`), 5_000)) === true, `${label}：关闭窄面板查找浮层`)
@@ -3111,7 +3244,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           (current.ended || current.current?.candidateId !== sampleFirst.securityId)
       }, 30_000)) === true, `${label}：按原回执完成观察归类后只前进一步`)
 
-      await setObsInput('input[aria-label="查找已导入股票"]', sampleFirstCode)
+      await setObsInput('input[aria-label="查找已导入证券"]', sampleFirstCode)
       await evaluate("document.querySelector('button[aria-label=\"查找证券\"]')?.click()")
       assert((await poll(async () => (await clickExact('打开候选')) === 'clicked', 15_000)) === true &&
         (await poll(() => currentActionReady('移出观察'), 15_000)) === true,
@@ -3139,12 +3272,18 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       } finally {
         await evaluate('window.__releaseObservation()')
       }
-      await recoverObservation('跳过已保存', '用原 requestId 重试')
+      await recoverObservation('跳过已保存', '用原请求重试')
 
       await selectRow(sampleFirst.securityId)
       assert((await poll(() => currentActionReady('移出观察'), 15_000)) === true,
         `${label}：重新点选已跳过的观察候选`)
       assert((await clickExact('移出观察')) === 'clicked', `${label}：打开移出观察确认`)
+      const cancelledLeave = await poll(async () => (await clickDialog('取消')) === 'clicked', 5_000)
+      const afterCancel = await httpCandidate(sampleFirst)
+      assert(cancelledLeave && afterCancel.state === 'observed' && keptGroups.length > 0 &&
+        JSON.stringify(afterCancel.groupIds) === JSON.stringify(keptGroups),
+        `${label}：取消移出后仍在原观察组（${cancelledLeave}，${afterCancel.state}）`)
+      assert((await clickExact('移出观察')) === 'clicked', `${label}：取消后可再次移出观察`)
       await dropCommittedResponse('observation.leave')
       assert((await poll(async () => (await clickDialog('确认移出')) === 'clicked', 15_000)) === true &&
         (await poll(async () => (await httpCandidate(sampleFirst)).state === 'dismissed', 30_000)) === true,
@@ -3305,7 +3444,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return view?.state?.groupId === emptyGroupId && view.state.currentSecurityId === null && view.filteredTotal === 0 ? view : null
       }, 15_000)
       assert(crossGroupView !== null, `${label}：工作区已保存空组筛选`)
-      assert((await poll(() => evaluate(`document.querySelector('[data-observation-list]')?.innerText.includes('这个组还没有股票')`), 15_000)) === true,
+      assert((await poll(() => evaluate(`document.querySelector('[data-observation-list]')?.innerText.includes('这个组还没有证券')`), 15_000)) === true,
         `${label}：展开时切到空组后自动回到股票表`)
       // 跨组查找：先等窄面板重排稳定，再在浮层里查找并打开。
       await setViewport(620, 900)
@@ -3327,7 +3466,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await setViewport(1600, 900)
       assert((await poll(() => evaluate("document.querySelector('[data-observation-list]') !== null"), 15_000)) === true,
         `${label}：恢复宽面板列表`)
-      assert((await clickObsWorkspace('全部观察股票', true)) === 'clicked', `${label}：恢复汇总视图`)
+      assert((await clickObsWorkspace('全部观察证券', true)) === 'clicked', `${label}：恢复汇总视图`)
 
       const editGroups = await clickObsRetry('调整观察关系')
       assert(editGroups === 'clicked', `${label}：观察详情可以调整多组归属（${editGroups}）`)
@@ -3468,7 +3607,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await poll(() => evaluate(`(() => {
         const table = document.querySelector('.ds-observation-members')
         const headers = [...(table?.querySelectorAll('th') ?? [])].filter((th) => th.offsetWidth > 0)
-        const detail = document.querySelector('[aria-label="股票详情栏"]')
+        const detail = document.querySelector('[aria-label="证券详情栏"]')
         return headers.length === 6 && !table.innerText.includes('行情日') &&
           detail.querySelectorAll('[role=tab]').length === 3 &&
           detail.querySelector('[role=tab][aria-selected=true]')?.textContent === '行情'
@@ -3479,7 +3618,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await setViewport(1600, 900)
       assert((await poll(async () => (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.state?.groupId !== null, 30_000)) === true,
         `${label}：单组视图已保存`)
-      assert((await poll(() => evaluate('document.querySelector(\'select[aria-label="观察股票排序"]:enabled\') !== null'), 15_000)) === true,
+      assert((await poll(() => evaluate('document.querySelector(\'select[aria-label="观察证券排序"]:enabled\') !== null'), 15_000)) === true,
         `${label}：观察排序入口恢复可点`)
       await dropCommittedResponse('observation.update')
       assert((await clickObsWorkspace('名称', true)) === 'clicked', `${label}：按名称排序`)
@@ -3491,7 +3630,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       if (sortedView === null) throw new Error(`${label}：观察排序没有保存，无法继续核对恢复`)
       assert((await waitForText('核对观察位置回执', 30_000)) === true &&
         (await clickWorkbenchRefresh()) === 'clicked' &&
-        (await poll(() => evaluate(`document.querySelector('select[aria-label="观察股票排序"]')?.value === ${JSON.stringify(sortedView.state.sort)}`), 15_000)) === true,
+        (await poll(() => evaluate(`document.querySelector('select[aria-label="观察证券排序"]')?.value === ${JSON.stringify(sortedView.state.sort)}`), 15_000)) === true,
       `${label}：断链后刷新读回已提交的观察修订`)
       assert((await clickObsWorkspace('核对观察位置回执')) === 'clicked' &&
         (await poll(() => evaluate(`(() => {
@@ -3545,6 +3684,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
 
       // 窄面板：列表与详情往返并恢复列表滚动位置。
       await setViewport(380, 900)
+      await dismissHostPrompt(evaluate)
+      const mounted = await poll(() => evaluate("Boolean(document.querySelector('.dailyscreen-workbench .ds-nav'))"), 4_000)
+      if (!mounted) {
+        await evaluate(`document.querySelector('[aria-label="DailyScreen"],[title="DailyScreen"]')?.click()`)
+        await poll(() => evaluate("Boolean(document.querySelector('.dailyscreen-workbench .ds-nav'))"), 5_000)
+      }
+      await evaluate(`document.querySelector('.ds-nav button[aria-label="自选观察"]:not([aria-current])')?.click()`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]') === null"), 15_000)) === true,
         `${label}：窄面板先显示观察列表`)
       assert((await poll(() => evaluate(`(() => {
@@ -3604,6 +3750,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(unprocessedScope === true, `${label}：切到「待归类」后列表只含未处理候选`)
       assert(await openCandidateTool('manage'), `${label}：打开候选管理`)
       assert((await clickExact('清理待归类池')) === 'clicked', `${label}：点「清理待归类池」`)
+      const pendingCount = async () => (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body.counts.unprocessed
+      const beforeCleanup = await pendingCount()
+      assert((await clickExact('取消')) === 'clicked' && beforeCleanup > 0 && await pendingCount() === beforeCleanup,
+        `${label}：取消清理后待归类数量未变化`)
+      assert(await openCandidateTool('manage') && (await clickExact('清理待归类池')) === 'clicked',
+        `${label}：取消后可再次打开清理确认`)
       await evaluate(`(() => {
         const original = window.fetch
         window.__cleanupRequest = null
@@ -3623,9 +3775,20 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const lateCandidate = await httpCandidate(sampleNext)
       const reclassified = await httpAct('reclassify', sampleNext, lateCandidate.revision, 'cleanup-after')
       assert(reclassified.body?.result?.succeeded === 1, `${label}：响应丢失后另一次操作产生新的待归类项`)
-      const cleanupRequestId = await evaluate('window.__cleanupRequest')
+      await evaluate(`(() => {
+        const original = window.fetch
+        window.fetch = async (...args) => {
+          const response = await original.apply(window, args)
+          if (String(args[0]).includes('/api/receipt?requestId=' + window.__cleanupRequest) && response.ok) {
+            window.fetch = original
+            window.__cleanupRead = true
+          }
+          return response
+        }
+      })()`)
       assert((await clickExact('核对清理回执')) === 'clicked', `${label}：按原 requestId 核对清理回执`)
-      assert((await waitForText(`回执 ${cleanupRequestId}`, 30_000)) === true, `${label}：界面读回原清理回执`)
+      assert(await poll(() => evaluate(`window.__cleanupRead === true && !document.body.innerText.includes('核对清理回执')
+        && !document.body.innerText.includes(window.__cleanupRequest)`), 30_000), `${label}：界面读回原清理回执`)
       assert((await httpCandidate(sampleNext)).state === 'pending', `${label}：恢复回执保留后来进入池中的候选`)
       await openCandidateTool('manage')
       assert((await clickExact('清理待归类池')) === 'clicked', `${label}：新一轮清理需要重新确认`)
@@ -3636,7 +3799,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         () =>
           evaluate(`(() => {
             const list = document.querySelector('[data-candidate-list]')
-            return list === null ? null : list.innerText.includes('没有符合筛选条件的股票。')
+            return list === null ? null : list.innerText.includes('没有符合筛选条件的证券。')
           })()`),
         30_000,
       )

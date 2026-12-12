@@ -381,7 +381,7 @@ export function buildPieOption(input: StatsPieInput): EChartsCoreOption {
         radius: ['42%', '70%'],
         avoidLabelOverlap: true,
         selectedMode: 'single',
-        itemStyle: { borderColor: palette.surface, borderWidth: 2, borderRadius: 2 },
+        itemStyle: { borderColor: palette.surface, borderWidth: 2 },
         label: { show: false },
         labelLine: { show: false },
         emphasis: { scale: true, scaleSize: 4 },

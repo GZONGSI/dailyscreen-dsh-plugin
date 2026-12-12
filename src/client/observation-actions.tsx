@@ -330,7 +330,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           </button>
           <button
             type="button"
-            style={button(true)}
+            style={props.mode === 'leave' ? button(false, true) : button(true)}
             disabled={locked || loading || (props.mode !== 'membership' && selected.length === 0)}
             onClick={() => void submit()}
           >

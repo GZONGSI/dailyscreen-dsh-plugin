@@ -10,6 +10,7 @@
  */
 
 import * as React from 'react'
+import { formatTime, readFailure } from './time.ts'
 
 import {
   MAX_CODE_LINES,
@@ -106,12 +107,6 @@ export interface ImportWorkspaceProps {
   onStartClassification: () => void
 }
 
-function formatStamp(value: string | null): string {
-  if (value === null || value === '') return '—'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString()
-}
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
@@ -196,6 +191,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [retry, setRetry] = React.useState<RetryState | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [submitRejected, setSubmitRejected] = React.useState(false)
+  const batchReadAt = React.useRef<string | null>(null)
+  const detailReadAt = React.useRef<string | null>(null)
   const [batchError, setBatchError] = React.useState<string | null>(null)
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const [result, setResult] = React.useState<ImportResult | null>(null)
@@ -272,6 +269,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       try {
         const [listed, requests] = await Promise.all([api.listBatches(BATCH_PAGE, batchOffset), api.listRequests()])
         if (!alive.current || id !== batchSeq.current) return
+        batchReadAt.current = new Date().toISOString()
         setBatches(listed.batches)
         setBatchTotal(listed.total)
         setBatchesFrom(listed.offset)
@@ -308,6 +306,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       try {
         const loaded = await api.fetchBatch(selectedId, STOCK_PAGE, detailOffset)
         if (alive.current && id === detailSeq.current) {
+          detailReadAt.current = new Date().toISOString()
           setDetail(loaded)
           setDetailError(null)
         }
@@ -569,7 +568,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       if (alive.current) applySuccess(api.readImportResult(response.result), request.requestId, sources)
     } catch (cause) {
       if (alive.current) {
-        setError(`继续 ${request.requestId} 失败：${messageOf(cause)}`)
+        setError(`继续导入失败：${messageOf(cause)}`)
       }
     } finally {
       if (alive.current) setBusy(false)
@@ -696,7 +695,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           {conclusion === null ? null : <h2 className="ds-work-area-title">{conclusion}</h2>}
           <section className="ds-import-entry" style={{ ...card, display: 'grid' }}>
             <div>
-              <label className="ds-import-heading" htmlFor={sourceInputId}>股票代码、表格文本或链接</label>
+              <label className="ds-import-heading" data-import-entry-title={conclusion === null || undefined} htmlFor={sourceInputId}>股票代码、表格文本或链接</label>
               <div className="ds-import-source-box" data-dragging={dragging || undefined}
                 onDragOver={(event) => {
                   if (!event.dataTransfer.types.includes("Files")) return
@@ -744,7 +743,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         <span style={badge('idle')}>{source.codeCount === undefined ? kindLabel(source.kind) : '问财'}</span>
                         <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
                         {source.receivedAt === undefined ? null : (
-                          <time style={note} dateTime={source.receivedAt}>{formatStamp(source.receivedAt)}</time>
+                          <time style={note} dateTime={source.receivedAt}>{formatTime(source.receivedAt)}</time>
                         )}
                       </span>
                       <span style={row}>
@@ -839,7 +838,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           <div className="ds-import-activity">
             <div className="ds-import-result-column" style={stack}>
           {detailError === null ? null : <p style={errorText} role="alert">
-            结果读取失败。{detailError}{' '}
+            结果读取失败。{readFailure(detailError, selected ? detailReadAt.current : null)}{' '}
             <button type="button" style={textButton} onClick={() => void loadDetail()}>重新读取</button>
           </p>}
           {result === null || historyBatch !== null ? null : (
@@ -910,7 +909,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 <summary>批次详情</summary>
               <ImportMetrics batch={selected} />
               <span style={note}>
-                {kindLabel(selected.kind)} · 受理于 {formatStamp(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
+                {kindLabel(selected.kind)} · 受理于 {formatTime(selected.receivedAt)} · 读取方式：{readAsLine(selected.readAs)} · 原件摘要 {selected.sourceDigest.slice(0, 12)}…
               </span>
               {selected.sourceRef === '' ? null : <p style={note}>
                 {selected.error !== null && ARCHIVE_PROBLEMS.has(selected.error.code)
@@ -1078,7 +1077,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                     <thead>
                       <tr>
                         <th style={th}>位置</th>
-                        <th style={th}>股票名称</th>
+                        <th style={th}>证券名称</th>
                         <th style={th}>股票代码</th>
                         <th style={th}>导入结果</th>
                         <th style={th}>备注</th>
@@ -1138,7 +1137,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               {batchTotal === 0 ? null : <span style={note}>共 {batchTotal} 个</span>}
             </div>
             {batchError === null ? null : <p style={errorText} role="alert">
-              最近记录读取失败。{batchError}{' '}
+              最近记录读取失败。{readFailure(batchError, batches.length ? batchReadAt.current : null)}{' '}
               <button type="button" style={textButton} onClick={() => void loadBatches()}>重新读取</button>
             </p>}
             {batches.length === 0 ? (
@@ -1209,7 +1208,7 @@ function ImportMetrics({ batch }: { batch: ImportBatchSummary | null }): React.R
     <dl className="ds-import-metrics">
       {([
         ['来源总数', counts?.declared], ['解析条数', counts?.parsed],
-        ['去重股票', counts?.unique], ['识别股票', counts?.recognized],
+        ['去重证券', counts?.unique], ['识别证券', counts?.recognized],
         ['跳过', counts?.skipped], ['新增候选项', counts?.new],
         ['合并候选项', counts?.merged], ['重新归类', counts?.reopened],
         ['导入日', batch?.importDate],

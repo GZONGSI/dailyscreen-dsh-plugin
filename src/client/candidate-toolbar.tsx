@@ -231,7 +231,7 @@ export function CandidateToolbar(props: CandidateToolbarProps): React.ReactEleme
           onClick={() => { close(true); props.onResetSort() }}>恢复队列顺序</button>
         <button type="button" data-initial-focus disabled={!props.canReclassify}
           onClick={() => { close(true); props.onReclassify() }}>重新归类</button>
-        <button type="button" data-initial-focus disabled={!props.canCleanup || range}
+        <button type="button" className="ds-candidate-confirm" data-initial-focus disabled={!props.canCleanup || range}
           onClick={() => setConfirmCleanup(true)}>清理待归类池</button>
         {range ? <p>当前筛选为多日区间，请切换到单日或全部日期后清理。</p> : null}
       </div> : null}

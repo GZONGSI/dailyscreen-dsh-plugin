@@ -41,7 +41,7 @@ import {
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
 import { badge, button, cardHeader, cardTitle, color, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
-import { beijingStamp } from './time.ts'
+import { formatTime } from './time.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
 import {
@@ -855,7 +855,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       const echo = typeof response.result.echo === 'string' ? response.result.echo : ''
       if (alive.current) {
         setLastCall({
-          at: new Date().toLocaleTimeString(),
+          at: formatTime(new Date().toISOString()),
           requestId: response.requestId,
           status: receipt === null ? `${response.status}（回执读取失败）` : `${receipt.receipt.status}`,
           echo,
@@ -1086,8 +1086,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       <input
         ref={searchInput}
         type="search"
-        aria-label="查找已导入股票"
-        placeholder="搜索已导入股票"
+        aria-label="查找已导入证券"
+        placeholder="搜索已导入证券"
         value={query}
         maxLength={MAX_SEARCH_CHARS}
         onChange={(event) => setQuery(event.target.value)}
@@ -1186,15 +1186,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       {narrow ? (
         <>
           <button type="button" ref={searchTrigger} className="ds-search-trigger"
-            aria-label="查找已导入股票" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
-            title="查找已导入股票"
+            aria-label="查找已导入证券" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
+            title="查找已导入证券"
             onClick={() => (searchPaneOpen ? closeSearchPane(true) : openSearchPane())}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
             </svg>
           </button>
           {searchPaneOpen ? (
-            <div className="ds-search-pane" role="dialog" aria-label="查找已导入股票">
+            <div className="ds-search-pane" role="dialog" aria-label="查找已导入证券">
               {searchForm}
               {lookupPanel}
             </div>
@@ -1482,7 +1482,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 {diagnosticRow('本端准备版本', preparedVersion ?? '（未准备）')}
                 {status?.worker.startedAt === undefined
                   ? null
-                  : diagnosticRow('最近一次成功连接', beijingStamp(status.worker.startedAt))}
+                  : diagnosticRow('最近一次成功连接', formatTime(status.worker.startedAt))}
               </div>
               {status?.worker.startedAt === undefined ? null : <span style={note}>时间按北京时间显示。</span>}
             </section>

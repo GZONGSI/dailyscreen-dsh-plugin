@@ -166,8 +166,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const [updating, setUpdating] = React.useState(false)
   const [pendingRequest, setPendingRequest] = React.useState<string | null>(null)
   const [lastVisible, setLastVisible] = React.useState<string | null>(null)
-  /** 图表创建时容器还没宽度，默认窗口没设成；等第一次有宽度的 resize 补设。 */
-  const rangePending = React.useRef(false)
+  /** 图表还没排版时，保留原本要恢复的窗口。 */
+  const pendingRange = React.useRef<{ saved: ViewState | null } | null>(null)
   // 绘制后让读数行重新取一次均线/指标值；计数本身不参与渲染。
   const [, setReadoutTick] = React.useState(0)
   const refreshReadout = React.useCallback(() => setReadoutTick((count) => count + 1), [])
@@ -187,25 +187,21 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const applyRange = React.useCallback((saved: ViewState | null, items: MarketBar[]) => {
     const chart = chartRef.current
     if (chart === null || items.length === 0) return
-    // 详情卡首次排版前容器宽度是 0：图表已按 1px 创建，这时设区间会被库吞掉
-    // （`getVisibleLogicalRange` 返回 null），图表随后退回「适配全部行情」。
-    // 记下这次没设成，等第一次拿到真实宽度的 resize 补设。
-    if (chart.timeScale().width() <= 0) {
-      rangePending.current = true
+    if (!container.current?.clientWidth) {
+      pendingRange.current = { saved }
       return
     }
+    pendingRange.current = null
     // 记下来的窗口可能比这批数据旧：贴着末端的那种要跟到最新一根，
     // 否则最新几根落在窗口右边、看起来像「少了几根」。
     const window = resolveWindow(saved === null ? null : { from: saved.range.from, to: saved.range.to, anchoredEnd: saved.anchoredEnd }, items)
     if (window !== null) {
       chart.timeScale().setVisibleRange(window)
-      rangePending.current = false
       return
     }
     const from = Math.max(0, items.length - 120)
     // 右侧留 8 根空位：最后一个月刻度不贴在画布边缘，标签不会被裁掉。
     chart.timeScale().setVisibleLogicalRange({ from, to: items.length - 1 + 8 })
-    rangePending.current = false
   }, [])
 
   const paint = React.useCallback((items: MarketBar[]) => {
@@ -376,6 +372,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       chart.subscribeCrosshairMove(onMove)
 
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+        // 首次排版可能先报出一个临时范围，等恢复后再写入缓存。
+        if (pendingRange.current !== null) return
         const visible = chart?.timeScale().getVisibleRange()
         const firstLoaded = stateRef.current.bars[0]?.date
         const lastLoaded = stateRef.current.bars.at(-1)?.date
@@ -399,18 +397,15 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         // 容器高度由页面决定（候选卡占满剩余高度时由弹性布局撑开）；
         // 图表库按像素高度绘制，宽度和高度都要跟着容器走。
         const height = Math.max(120, Math.round(element.clientHeight))
-        chart.applyOptions({ width: box, height })
+        const pending = pendingRange.current
         const cached = VIEWS.get(viewKey)
-        if (cached?.period === stateRef.current.period && stateRef.current.bars.length > 0) {
+        // 图表会在同一次绘制中先调整尺寸，再应用已经排队的范围。
+        if (pending !== null) {
+          applyRange(pending.saved, stateRef.current.bars)
+        } else if (cached?.period === stateRef.current.period) {
           applyRange(cached, stateRef.current.bars)
-        } else if (rangePending.current && stateRef.current.bars.length > 0) {
-          // 创建时宽 0 吞掉的默认窗口：等这一帧的排版尘埃落定（详情卡可能从整宽
-          // 收到 1:1 双栏）再按当时宽度设，首屏才是「最近 120 根」而不是更多根。
-          requestAnimationFrame(() => {
-            if (disposed || chart === null) return
-            applyRange(null, stateRef.current.bars)
-          })
         }
+        chart.resize(box, height, true)
       })
       observer.observe(element)
       const cached = VIEWS.get(viewKey)
@@ -446,6 +441,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         chart.remove()
       }
       chartRef.current = null
+      pendingRange.current = null
       candleRef.current = null
       volumeRef.current = null
       lowerMode.current = null

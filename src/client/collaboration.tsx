@@ -12,6 +12,7 @@
  */
 
 import * as React from 'react'
+import { formatTime } from './time.ts'
 
 import {
   describeScope,
@@ -344,13 +345,6 @@ function filtersSummary(filters: ScopeFilters | null | undefined): string | null
   return parts.length === 0 ? null : parts.join('；')
 }
 
-function formatWhen(value: string | null): string {
-  if (value === null || value === '') return '时间未知'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
-}
-
 /** 诊断列表里只显示会话的短 id，完整 id 留给宿主日志定位。 */
 function shortSessionId(value: string): string {
   return value.length <= 12 ? value : `${value.slice(0, 12)}…`
@@ -359,10 +353,10 @@ function shortSessionId(value: string): string {
 function holdText(hold: SessionHold): string {
   if (hold.state === 'held') {
     const reason = hold.reason === null || hold.reason === '' ? '' : `：${hold.reason}`
-    return `已挂起${reason}${hold.heldAt === null ? '' : `（${formatWhen(hold.heldAt)}）`}`
+    return `已挂起${reason}${hold.heldAt === null ? '' : `（${formatTime(hold.heldAt)}）`}`
   }
   if (hold.state === 'released') {
-    return `已显式继续${hold.releasedAt === null ? '' : `（${formatWhen(hold.releasedAt)}）`}`
+    return `已显式继续${hold.releasedAt === null ? '' : `（${formatTime(hold.releasedAt)}）`}`
   }
   return '未挂起'
 }
@@ -739,7 +733,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
       result = await api.deliverToSession(request, requestId)
     } catch (cause) {
       if (!alive.current) return
-      setError(`${messageOf(cause)}（本次 requestId 为 ${requestId}；重试会沿用原 requestId，不会换身份重复登记）`)
+      setError(messageOf(cause))
       setDelivering(false)
       return
     }
@@ -918,7 +912,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
                         {item.live ? <span style={badge('ok')}>运行中</span> : null}
                         {item.linked ? <span style={badge('idle')}>已关联</span> : null}
                         {item.held ? <span style={badge('warn')}>已挂起</span> : null}
-                        {item.updatedAt === null ? null : <span style={note}>{formatWhen(item.updatedAt)}</span>}
+                        {item.updatedAt === null ? null : <span style={note}>{formatTime(item.updatedAt)}</span>}
                       </span>
                     </button>
                   </li>
@@ -954,7 +948,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               <button type="button" style={button(false)} disabled={delivering} onClick={close}>取消</button>
               <button type="button" style={button(true)} disabled={!canConfirm} onClick={() => void submit()}>
-                {delivering ? '正在登记交付…' : (retryingDelivery ? '用原 requestId 重试' : '登记交付并填入草稿')}
+                {delivering ? '正在登记交付…' : (retryingDelivery ? '用原请求重试' : '登记交付并填入草稿')}
               </button>
             </div>
           </section>
@@ -969,7 +963,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
               {targetTitle === null ? '' : `（${chosenSessionId}）`}
             </span>
             <span style={note}>
-              交付 {delivery.delivery.deliveryId} · 依据 {delivery.delivery.token} · {formatWhen(delivery.delivery.createdAt)}
+              交付 {delivery.delivery.deliveryId} · 依据 {delivery.delivery.token} · {formatTime(delivery.delivery.createdAt)}
             </span>
             {prefillView()}
             {error === null ? null : <p style={errorText} role="alert">{error}</p>}
@@ -1275,7 +1269,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       message: undefined,
     }))
     setError(null)
-    setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
+    setNotice(`人工动作已按最新事实提交；`
       + `${conflictHoldSummary(related, result.nativeHolds)}。`)
     notifyChanged()
     void load(false)
@@ -1360,7 +1354,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         message: undefined,
       }))
       setError(null)
-      setNotice(`人工动作已按最新事实提交${result.receipt === undefined ? '' : `（回执 ${result.receipt.requestId} · ${result.receipt.status}）`}；`
+      setNotice(`人工动作已按最新事实提交；`
         + `${conflictHoldSummary(related, result.nativeHolds)}。`)
       notifyChanged()
       void load(false)
@@ -1659,7 +1653,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                       <span style={badge('warn')}>在途</span>
                       <span><strong>{write.objectKind}</strong> <span style={mono}>{write.objectId}</span></span>
                       <span style={note}>会话 {write.sessionId}</span>
-                      <span style={note}>开始 {formatWhen(write.startedAt)}</span>
+                      <span style={note}>开始 {formatTime(write.startedAt)}</span>
                     </li>
                   ))}
                 </ul>
@@ -1692,7 +1686,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                           <span style={mono}>{conflict.objectId}</span>
                           <span style={badge(stateLabel.tone)}>{stateLabel.label}</span>
                           <span style={{ flex: 1 }} />
-                          <span style={note}>{formatWhen(conflict.createdAt)}</span>
+                          <span style={note}>{formatTime(conflict.createdAt)}</span>
                         </div>
                         <span style={note}>
                           Agent 会话 {conflict.agentSessionId}
@@ -1731,7 +1725,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                   {blocked.slice(0, 8).map((item, index) => (
                     <li key={`${item.sessionId}:${item.at}:${index}`} className="ds-collab-blocked">
                       <span style={badge('warn')}>已拦下</span>
-                      <span style={note}>{formatWhen(item.at)}</span>
+                      <span style={note}>{formatTime(item.at)}</span>
                       <span style={mono}>{item.sessionId}</span>
                       <span className="ds-collab-blocked-reason">{item.reason}</span>
                       {item.messageIds.length === 0 ? null : (
@@ -1766,7 +1760,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                       <span style={badge('warn')}>未绑定</span>
                       <span style={mono}>{item.contextRef}</span>
                       <span style={note}>会话 {shortSessionId(item.sessionId)}</span>
-                      <span style={note}>{formatWhen(item.at)}</span>
+                      <span style={note}>{formatTime(item.at)}</span>
                       <span className="ds-collab-blocked-reason">{item.reason}</span>
                     </li>
                   ))}

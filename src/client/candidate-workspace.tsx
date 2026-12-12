@@ -99,7 +99,6 @@ interface PendingAction {
   action: CandidateAction
   requests: { requestId: string; items: CandidateActionItem[] }[]
   scope: { kind: 'single'; navigation: QueuePosition | null } | { kind: 'batch' }
-  unresolvedId?: string
 }
 
 interface PendingObservation {
@@ -486,14 +485,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = true
       ++selectSeq.current
       const { action, scope, requests } = operation
-      let unresolvedId = requests[0]!.requestId
       setBusy(true)
       setError(null)
       setNotice(null)
       try {
         const outcomes: CandidateActionOutcome[] = []
         for (const request of requests) {
-          unresolvedId = request.requestId
           try {
             const outcome = await recover('candidate.act', { action, items: request.items }, request.requestId, retry)
             outcomes.push(api.readCandidateAction(outcome))
@@ -544,11 +541,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           return
         }
         await finishSingleAction(entry.candidateId, scope.navigation,
-          `${entry.name}：${candidateActionLabel(action)}已保存（回执 ${result.requestId}）`)
+          `${entry.name}：${candidateActionLabel(action)}已保存`)
       } catch (cause) {
         if (!rejected(cause)) {
-          setPendingAction({ ...operation, unresolvedId })
-          setError('没有拿到确定结果；可用原 requestId 重试，不会重复写入。')
+          setPendingAction(operation)
         } else {
           setPendingAction(null)
           setError(messageOf(cause))
@@ -653,7 +649,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       const outcome = receipt?.result ?? await invoke('candidate.cleanup', { importDate: operation.importDate }, operation.requestId)
       const result = api.readCandidateCleanup(outcome)
       setPendingCleanup(null)
-      setNotice(`${result.nextStep}（回执 ${result.requestId}）`)
+      setNotice(result.nextStep)
       // 清理会改变候选状态：临时详情可能已过期，收起后按新队列展示。
       clearPreview()
       await load(false)
@@ -1013,9 +1009,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           {notice === null ? null : <span style={note} role="status">{notice}</span>}
           {pendingAction === null ? null : (
             <div style={row}>
-              <span style={note}>动作结果未知（requestId {pendingAction.unresolvedId}）。</span>
+              <span role="alert" style={note}>归类结果待确认。</span>
               <button type="button" style={button(false)} disabled={busy} onClick={retryAction}>
-                用原 requestId 重试
+                用原请求重试
               </button>
             </div>
           )}
@@ -1032,7 +1028,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           )}
           {pendingCleanup === null ? null : (
             <div style={row}>
-              <span style={note}>清理结果未知（requestId {pendingCleanup.requestId}）。</span>
+              <span style={note}>清理结果未知。</span>
               <button type="button" style={button(false)} disabled={busy} onClick={() => void confirmCleanup(true)}>
                 核对清理回执
               </button>
@@ -1234,7 +1230,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                   本轮浏览 {queue.round.viewed} 只 · 已处理 {queue.round.processed} 只 · 池内还剩 {queue.round.remaining} 只。
                 </p>
                 <span style={note}>
-                  当前筛选范围里已经没有尚未查看的待归类候选。可以回看前面的股票、调整筛选，或开始新一轮。
+                  当前筛选范围里已经没有尚未查看的待归类候选。可以回看前面的证券、调整筛选，或开始新一轮。
                 </span>
                 <div style={row}>
                   <button type="button" style={button(false)} onClick={() => backToList(true)}>返回列表</button>
@@ -1258,7 +1254,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <span style={note}>
                   {(queue?.items.length ?? 0) === 0
                     ? '当前筛选没有匹配的候选；可以调整筛选或清除条件。'
-                    : '选择一只股票开始归类。'}
+                    : '选择一只证券开始归类。'}
                 </span>
                 <button type="button" style={button(false)} onClick={() => backToList(true)}>返回列表</button>
               </section>

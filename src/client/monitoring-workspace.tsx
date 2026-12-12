@@ -33,7 +33,7 @@ import { BusinessStats } from './business-stats.tsx'
 import { rejected } from './commands.ts'
 import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
-import { beijingStamp } from './time.ts'
+import { formatTime, readFailure } from './time.ts'
 import { DetailPanel, EvidencePreview, SavedReviewPanel, type PreviousState } from './monitoring-detail.tsx'
 import {
   CELL_LABELS,
@@ -88,9 +88,6 @@ function lastRunLabel(status: MonitorStatusView | null): string {
   return `${RUN_STATUS_LABELS[status.lastRun.status] ?? '状态待确认'} · ${status.lastRun.targetDates.join('、')}`
 }
 
-function stampText(value: string | null): string {
-  return value === null || value === '' ? '—' : beijingStamp(value).slice(0, 16)
-}
 const HIT_PAGE = 50
 /** 一次逐日读取最多覆盖的评估日；超出时要求缩小范围而不是静默截断。 */
 const SPAN_DAY_LIMIT = 62
@@ -238,6 +235,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [saveLabel, setSaveLabel] = React.useState('')
 
   const [status, setStatus] = React.useState<MonitorStatusView | null>(null)
+  const statusReadAt = React.useRef<string | null>(null)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const [rulesView, setRulesView] = React.useState<MonitorRulesView | null>(null)
   const [rulesError, setRulesError] = React.useState<string | null>(null)
@@ -318,6 +316,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     try {
       const next = await api.fetchMonitoringStatus()
       if (token !== statusSeq.current) return null
+      statusReadAt.current = new Date().toISOString()
       setStatus(next)
       setStatusError(null)
       return next
@@ -890,6 +889,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       try {
         const next = await api.fetchMonitoringStatus()
         if (!activeRef.current) return 'left'
+        statusReadAt.current = new Date().toISOString()
         setStatus(next)
         setStatusError(null)
         const finished = next.recentRuns?.find((run) => run.runId === runId && run.finishedAt !== null)
@@ -925,6 +925,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }, [eventsInView])
 
   const openSave = (): void => {
+    if (savePending !== null) {
+      setSaveLabel(savePending.input.label)
+      setSaveError('复盘留存结果待确认。')
+      setSaveOpen(true)
+      return
+    }
     if (spanVariant !== 'range' || span === null || span.hits.length === 0) {
       setSaveError('当前区间没有可留存的命中；请调整日期或规则范围。')
       return
@@ -935,17 +941,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setSaveOpen(true)
   }
 
-  const saveReview = async (retry = false): Promise<void> => {
-    if (saving || (savePending !== null && !retry)) return
-    if (span === null || span.hits.length === 0) {
+  const saveReview = async (): Promise<void> => {
+    if (saving) return
+    if (savePending === null && (span === null || span.hits.length === 0)) {
       setSaveError('当前区间没有可留存的命中。')
       return
     }
-    if (saveIds.length === 0) {
-      setSaveError('这次浏览没有读到可固定的结果 ID，无法留存；请重新浏览后再试。')
+    if (savePending === null && saveIds.length === 0) {
+      setSaveError('当前复盘依据不完整，无法留存。')
       return
     }
-    const operation: SavePending = retry && savePending !== null ? savePending : {
+    const operation: SavePending = savePending ?? {
       requestId: crypto.randomUUID(),
       input: {
         startDate: range.start,
@@ -971,7 +977,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         setSaveError(messageOf(cause))
       } else {
         setSavePending(operation)
-        setSaveError('没有拿到复盘的确定结果；可用原请求核对，不会重复留存。')
+        setSaveError('复盘留存结果待确认。')
       }
     } finally {
       setSaving(false)
@@ -1066,7 +1072,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setScopeGroupId(detail.groupId ?? '')
     setView('brief')
     setPage('board')
-    setSaveNotice('已按这条提示预填区间回看；点「留存区间复盘」固定当前结果。')
+    setSaveNotice('已带入复盘条件。')
   }
 
   // --- 渲染 ---------------------------------------------------------------
@@ -1183,7 +1189,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   <div className="ds-monitor-run-body">
                     <span>{lastRunLabel(status)}</span>
                     <span>排队 {status?.queued ?? 0} 轮{status?.running === null || status?.running === undefined ? '' : ` · 正在评估 ${status.running.targetDates.join('、')}`}</span>
-                    {status?.lastRun?.finishedAt === null || status?.lastRun?.finishedAt === undefined ? null : <span>完成于 {stampText(status.lastRun.finishedAt)}</span>}
+                    {status?.lastRun?.finishedAt === null || status?.lastRun?.finishedAt === undefined ? null : <span>完成于 {formatTime(status.lastRun.finishedAt)}</span>}
                     {runResult === null ? null : <span>{RUN_OUTCOME_LABELS[runResult.status] ?? '状态待确认'} · {runResult.targetDates.join('、')}</span>}
                     {evaluations.length === 0 ? null : (
                       <dl className="ds-monitor-run-counts" aria-label="本次评估回执">
@@ -1247,7 +1253,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
       {statusError === null ? null : (
         <p className="ds-monitor-feedback is-error" role="alert">
-          评估状态读取失败：{statusError}
+          评估状态读取失败：{readFailure(statusError, statusReadAt.current)}
           <button type="button" className="ds-monitor-quiet is-inline" onClick={() => void loadStatus()}>重新读取</button>
         </p>
       )}
@@ -1287,7 +1293,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 )}
                 {scopeGroupId === '' ? null : (
                   <button type="button" className="ds-monitor-chip" onClick={() => { setScopeGroupId(''); setOffset(0) }}>
-                    观察组 {groupOptions.find((group) => group.groupId === scopeGroupId)?.name ?? scopeGroupId} ×
+                    观察组 {groupOptions.find((group) => group.groupId === scopeGroupId)?.name ?? '名称待确认'} ×
                   </button>
                 )}
                 {pair === '' ? null : <button type="button" className="ds-monitor-chip" onClick={() => setPair('')}>{pair.replace('+', ' × ')} ×</button>}
@@ -1312,16 +1318,15 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
           {saveOpen ? (
             <div className="ds-monitor-savebar">
-              <label>复盘名称 <input type="text" maxLength={60} value={saveLabel}
+              <label>复盘名称 <input type="text" maxLength={60} value={saveLabel} disabled={saving || savePending !== null}
                 onChange={(event) => setSaveLabel(event.target.value)} /></label>
-              <button type="button" className="ds-monitor-primary-action" disabled={saving} onClick={() => void saveReview(savePending !== null)}>
-                {saving ? '正在留存…' : savePending === null ? '确认留存' : '用原请求重试'}
+              <button type="button" className="ds-monitor-primary-action" disabled={saving} onClick={() => void saveReview()}>
+                {saving ? '正在留存…' : savePending === null ? '留存本次复盘' : '用原请求核对复盘留存'}
               </button>
-              <button type="button" className="ds-monitor-quiet" disabled={saving} onClick={() => setSaveOpen(false)}>取消</button>
-              {saveError === null ? null : <span className="is-error" role="alert">{saveError}</span>}
-              {savePending === null ? null : <button type="button" className="ds-monitor-quiet" disabled={saving} onClick={() => void saveReview(true)}>用原请求核对复盘留存</button>}
+              <button type="button" className="ds-monitor-quiet" disabled={saving} onClick={() => { setSaveOpen(false); setSaveError(null) }}>取消</button>
             </div>
           ) : null}
+          {saveError === null ? null : <p className="ds-monitor-feedback is-error" role="alert">{saveError}</p>}
           {saveNotice === null ? null : <p className="ds-monitor-caption" role="status">{saveNotice}</p>}
           {!spanLoading || !interval || progress === null ? null : <p className="ds-monitor-caption" role="status">{progress}</p>}
 

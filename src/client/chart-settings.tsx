@@ -83,7 +83,7 @@ export function StockDetailMenu({ children }: { children: React.ReactNode }) {
         trigger.current?.focus()
       }
     }}>
-      <summary ref={trigger} className="ds-stock-menu-trigger" aria-label="股票操作" title="股票操作"><GearIcon size={17} /></summary>
+      <summary ref={trigger} className="ds-stock-menu-trigger" aria-label="证券操作" title="证券操作"><GearIcon size={17} /></summary>
       <div onClick={event => {
         const target = event.target
         if (target instanceof Element && target.closest('[data-close-stock-menu]') && menu.current?.contains(target)) menu.current.open = false

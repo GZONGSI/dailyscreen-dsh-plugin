@@ -3,7 +3,7 @@ import * as React from 'react'
 import type { ObservationGroup, ObservationSort, ObservationStock } from '../contracts/api.ts'
 import { SortArrow } from './icons.tsx'
 import { percent, price, tone } from './observation-quote.tsx'
-import { beijingStamp } from './time.ts'
+import { formatTime } from './time.ts'
 import { button, note, row } from './theme.ts'
 
 /** 代码不再单独占一列（跟在名称下方），按代码排序仍在下拉里保留。 */
@@ -77,7 +77,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
   const performance = basis?.performance
   return (
     <>
-      <table className="ds-observation-members" aria-label="观察股票列表">
+      <table className="ds-observation-members" aria-label="观察证券列表">
         <thead>
           <tr>
             <th scope="col" className="ds-member-identity" aria-sort={direction('name')}>
@@ -97,7 +97,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
         <tbody>
           {props.stocks.map((stock) => {
             const selected = stock.securityId === props.selectedId
-            const joined = stock.joinedAt ? beijingStamp(stock.joinedAt).slice(0, 10) : '—'
+            const joined = stock.joinedAt ? formatTime(stock.joinedAt).slice(0, 10) : '—'
             return (
               <tr key={stock.securityId} data-selected={selected ? '' : undefined}
                 onClick={() => { if (!props.disabled) props.onStock(stock.securityId) }}>

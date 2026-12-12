@@ -7,6 +7,7 @@
  */
 
 import * as React from 'react'
+import { formatTime } from './time.ts'
 
 import type { ObservationGroup } from '../contracts/api.ts'
 import {
@@ -46,17 +47,6 @@ function scopeGroupIdsOf(scope: Record<string, unknown>): string[] {
     : []
 }
 
-function formatStamp(value: string | null): string {
-  if (value === null || value === '') return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(date).replace(/\//g, '-')
-}
-
 function pairsText(record: Record<string, unknown>, max = 4): string {
   const parts: string[] = []
   for (const [key, value] of Object.entries(record)) {
@@ -68,7 +58,7 @@ function pairsText(record: Record<string, unknown>, max = 4): string {
 }
 
 function groupName(groupId: string, groups: readonly ObservationGroup[]): string {
-  return groups.find((group) => group.groupId === groupId)?.name ?? groupId
+  return groups.find((group) => group.groupId === groupId)?.name ?? '观察组名称待确认'
 }
 
 /** 当前榜单的规则设置：启停、已知参数、作用范围与版本历史。 */
@@ -203,7 +193,7 @@ export function RuleCard(props: {
       <div className="ds-monitor-rule-head">
         <RuleChip ruleKey={rule.ruleKey} />
         <span className={`ds-monitor-badge ${enabled ? 'is-ok' : 'is-idle'}`}>{enabled ? '已启用' : '已停用'}</span>
-        <small>当前 v{rule.version} · 更新于 {formatStamp(rule.updatedAt)}</small>
+        <small>当前 v{rule.version} · 更新于 {formatTime(rule.updatedAt)}</small>
         <span style={{ flex: 1 }} />
         <button type="button" style={button(false)} onClick={() => setShowVersions((value) => !value)}>
           {showVersions ? '收起版本历史' : `版本历史（${rule.versions.length}）`}
@@ -295,7 +285,7 @@ export function RuleCard(props: {
                   <td style={td}>v{version.version}</td>
                   <td style={td}>{version.enabled ? '启用' : '停用'}</td>
                   <td style={{ ...td, maxWidth: 420 }}>{pairsText(version.params, Object.keys(version.params).length)}</td>
-                  <td style={td}>{formatStamp(version.createdAt)}</td>
+                  <td style={td}>{formatTime(version.createdAt)}</td>
                   <td style={td}>{version.actorId}</td>
                 </tr>
               ))}
@@ -310,7 +300,7 @@ export function RuleCard(props: {
 
 function ruleDetailText(ruleKey: MonitorRuleKey): string {
   return {
-    R1: '曾搁置或暂不关注的入选股票，累计涨幅与期间回撤同时满足条件。',
+    R1: '曾搁置或暂不关注的入选证券，累计涨幅与期间回撤同时满足条件。',
     R2: '日收盘价突破此前区间的高点或低点。',
     R3: '当日成交量相对前期均量放大，并达到同方向涨跌条件。',
     R5: '阶段回撤后出现明确修复。',
@@ -445,7 +435,7 @@ export function RuleAnalysis(props: RuleAnalysisProps): React.ReactElement {
                     <div><dt>作用范围</dt><dd>{active.ruleKey === 'R6'
                       ? scopeGroupIdsOf(active.scope).map((id) => groupName(id, props.groupOptions)).join('、') || '全部观察组'
                       : '评估范围内的证券'}</dd></div>
-                    <div><dt>更新时间</dt><dd>{formatStamp(active.updatedAt)}</dd></div>
+                    <div><dt>更新时间</dt><dd>{formatTime(active.updatedAt)}</dd></div>
                   </dl>
                   {earlier === null ? <p className="ds-monitor-caption">还没有更早的版本可对照。</p> : (
                     <div className="ds-monitor-analysis-diff">

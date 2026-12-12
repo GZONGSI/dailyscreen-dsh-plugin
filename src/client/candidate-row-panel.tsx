@@ -48,10 +48,10 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
   if (detail === null || changed) {
     return (
       <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
-        <section role="dialog" aria-modal="true" aria-label="读取股票资料" style={{ ...card, width: 'min(420px, 100%)', color: color.text }}>
+        <section role="dialog" aria-modal="true" aria-label="读取证券资料" style={{ ...card, width: 'min(420px, 100%)', color: color.text }}>
           <strong>{props.candidate.name} · {props.candidate.code}</strong>
           {changed ? <p style={errorText} role="alert">候选状态已变化，请关闭后重试。</p>
-            : error === null ? <span style={note} role="status">正在读取股票资料…</span> : <p style={errorText} role="alert">{error}</p>}
+            : error === null ? <span style={note} role="status">正在读取证券资料…</span> : <p style={errorText} role="alert">{error}</p>}
           <div style={row}>
             <button type="button" style={button(false)} onClick={() => props.onClose()}>取消</button>
             {error === null ? null : <button type="button" style={button(false)} onClick={() => void readDetail()}>重试读取</button>}

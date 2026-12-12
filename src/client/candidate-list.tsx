@@ -31,7 +31,7 @@ export interface CandidateListProps {
 }
 
 const SORTABLE: { key: CandidateSortColumn; label: string }[] = [
-  { key: 'name', label: '股票' },
+  { key: 'name', label: '证券' },
   { key: 'code', label: '代码' },
   { key: 'lastSelectedOn', label: '最近入选日期' },
   { key: 'close', label: '收盘价' },
@@ -121,7 +121,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
     { label: '复制所选代码', run: () => props.onCopy(checked.map((row) => row.code).join('\n')) },
     { label: '取消选择', disabled: blocked, run: props.onClear },
   ] : menuRow ? [
-    { label: '查看股票卡', disabled: props.loading, run: () => props.onOpen(menuRow.candidateId) },
+    { label: '查看证券卡', disabled: props.loading, run: () => props.onOpen(menuRow.candidateId) },
     ...candidateControls(menuRow, props.skipSupported)
       .filter((action) => target?.context || action === 'later').map((action) => actionItem(menuRow, action)),
     ...(target?.context ? [actionItem(menuRow, 'newNote')] : []),
@@ -243,10 +243,10 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
           })}
         </tbody>
       </table>
-      {props.rows.length === 0 ? <p style={{ ...note, padding: '8px 12px' }}>没有符合筛选条件的股票。</p> : null}
+      {props.rows.length === 0 ? <p style={{ ...note, padding: '8px 12px' }}>没有符合筛选条件的证券。</p> : null}
     </div>
     <div ref={menu} id={menuId} {...{ popover: 'auto' }} data-candidate-menu="" tabIndex={-1} role="menu"
-      aria-label={checked.length > 0 ? '批量操作' : menuRow ? `${menuRow.name}的股票操作` : '股票操作'}
+      aria-label={checked.length > 0 ? '批量操作' : menuRow ? `${menuRow.name}的证券操作` : '证券操作'}
       onKeyDown={(event) => {
         if (event.key === 'Escape' || event.key === 'Tab') {
           if (event.key === 'Escape') event.preventDefault()

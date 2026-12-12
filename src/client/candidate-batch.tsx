@@ -102,7 +102,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
       >
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
           <strong>{candidateActionLabel(props.action)}</strong>
-          <span style={note}>将处理 {props.rows.length} 只股票</span>
+          <span style={note}>将处理 {props.rows.length} 只证券</span>
         </div>
         <table style={table}>
           <thead>
@@ -123,7 +123,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
           </tbody>
         </table>
         <span style={note}>
-          状态已变化的股票会逐项返回原因，不会静默覆盖；其余项照常提交。
+          状态已变化的证券会逐项返回原因，不会静默覆盖；其余项照常提交。
         </span>
         <div style={{ ...row, justifyContent: 'flex-end' }}>
           <button type="button" style={button(false)} disabled={props.busy} onClick={props.onCancel}>
@@ -167,7 +167,10 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
         <span style={badge('ok')}>成功 {props.outcome.succeeded}</span>
         {failed.length === 0 ? null : <span style={badge('error')}>失败 {failed.length}</span>}
         {props.outcome.requestIds?.length === 0 ? null : (
-          <span style={note}>回执 {(props.outcome.requestIds ?? [props.outcome.requestId]).join('、')}</span>
+          <details style={note}>
+            <summary>技术详情</summary>
+            回执 {(props.outcome.requestIds ?? [props.outcome.requestId]).join('、')}
+          </details>
         )}
         <span style={{ flex: 1 }} />
         {failed.length === 0 ? null : (

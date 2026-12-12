@@ -369,11 +369,12 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--ds-border);
 }
-.dailyscreen-workbench .ds-monitor-board-head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+.dailyscreen-workbench .ds-monitor-board-head h2 { margin: 0; letter-spacing: -.01em; }
+.dailyscreen-workbench .ds-monitor-board-head h2:not(.ds-work-area-title) { font-size: 17px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-board-head p { margin: 2px 0 0; color: var(--ds-muted); font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-board-head > div:has(.ds-monitor-board-context) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .dailyscreen-workbench .ds-monitor-board-context,
-.dailyscreen-workbench .ds-monitor-board-date { align-self: center; color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-board-date { align-self: center; color: var(--ds-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .dailyscreen-workbench .ds-monitor-table {
   width: 100%;
@@ -392,7 +393,7 @@
 .dailyscreen-workbench .ds-monitor-table thead th {
   background: var(--ds-hover);
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .dailyscreen-workbench .ds-monitor-table tbody th { font-weight: 600; }
@@ -491,7 +492,7 @@
 .dailyscreen-workbench .ds-monitor-key {
   display: inline-flex;
   padding: 0 4px;
-  border-radius: 2px;
+  border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-muted);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -529,7 +530,7 @@
   gap: 2px;
   width: 92px;
 }
-.dailyscreen-workbench .ds-monitor-track i { height: 10px; border-radius: 2px; background: var(--ds-border); }
+.dailyscreen-workbench .ds-monitor-track i { height: 10px; border-radius: 999px; background: var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-track i.is-hit { background: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-surface)); }
 .dailyscreen-workbench .ds-monitor-track i.is-multi { height: 14px; background: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-track-cell { padding-block: 4px; }
@@ -564,12 +565,12 @@
 }
 .dailyscreen-workbench .ds-monitor-evidence-preview h2 { margin: 2px 0 0; font-size: 17px; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-monitor-evidence-preview h2 small,
-.dailyscreen-workbench .ds-monitor-evidence-preview header p,
 .dailyscreen-workbench .ds-monitor-preview-label { margin: 0; color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-evidence-preview header p { margin: 0; color: var(--ds-muted); font-size: 13px; }
 .dailyscreen-workbench .ds-monitor-evidence-preview .ds-monitor-dir { margin-top: 2px; }
 .dailyscreen-workbench .ds-monitor-preview-readings { display: grid; grid-template-columns: 1fr 1fr; margin: 8px 0 0; gap: 8px; }
 .dailyscreen-workbench .ds-monitor-preview-readings dt { color: var(--ds-muted); font-size: 12px; }
-.dailyscreen-workbench .ds-monitor-preview-readings dd { margin: 1px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-preview-readings dd { margin: 1px 0 0; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-detail-title h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .dailyscreen-workbench .ds-monitor-detail-title small {
@@ -693,7 +694,7 @@
   border: 1px solid var(--ds-border);
   border-radius: 12px;
   background: var(--ds-surface);
-  font-size: 12px;
+  font-size: 13px;
 }
 .dailyscreen-workbench .ds-monitor-side-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; }
 .dailyscreen-workbench .ds-monitor-side-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
@@ -851,7 +852,7 @@
 }
 .dailyscreen-workbench .ds-monitor-rule-chip b {
   padding: 0 4px;
-  border-radius: 2px;
+  border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-muted);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -924,7 +925,7 @@
 }
 .dailyscreen-workbench .ds-monitor-legend.is-trend b { margin-inline-start: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-legend.is-trend i.is-bar { background: color-mix(in srgb, var(--ds-accent) 38%, var(--ds-surface)); }
-.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-line { width: 14px; height: 2px; border-radius: 2px; background: var(--ds-accent); opacity: .78; }
+.dailyscreen-workbench .ds-monitor-legend.is-trend i.is-line { width: 12px; height: 2px; border-radius: 2px; background: var(--ds-accent); opacity: .78; }
 .dailyscreen-workbench .ds-monitor-trend { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 170px; }
 .dailyscreen-workbench .ds-monitor-trend-body { display: flex; flex: 1 1 auto; gap: 4px; min-height: 0; padding-top: 16px; }
 .dailyscreen-workbench .ds-monitor-trend-axis {
@@ -996,7 +997,7 @@
   min-width: 0;
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
@@ -1007,14 +1008,14 @@
   content: '';
   position: absolute;
   inset: 0 -1px;
-  border-radius: 2px;
+  border-radius: 8px;
 }
 .dailyscreen-workbench .ds-monitor-bars button:hover::before { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-monitor-bars button:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: -1px; }
 .dailyscreen-workbench .ds-monitor-bars i {
   width: min(72%, 26px);
   height: var(--ds-monitor-bar, 0%);
-  border-radius: 2px 2px 0 0;
+  border-radius: 8px 8px 0 0;
   background: color-mix(in srgb, var(--ds-accent) 38%, var(--ds-surface));
 }
 .dailyscreen-workbench .ds-monitor-bars button.is-current i { background: var(--ds-accent); }
@@ -1066,7 +1067,7 @@
 .dailyscreen-workbench .ds-monitor-dist-row:hover { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-monitor-dist-row[aria-current='date'] { border-color: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-dist-row b { color: var(--ds-muted); text-align: end; font-weight: 600; }
-.dailyscreen-workbench .ds-monitor-meter { display: flex; min-width: 0; height: 8px; border-radius: 2px; background: var(--ds-hover); overflow: hidden; }
+.dailyscreen-workbench .ds-monitor-meter { display: flex; min-width: 0; height: 8px; border-radius: 999px; background: var(--ds-hover); overflow: hidden; }
 .dailyscreen-workbench .ds-monitor-meter i { height: 100%; }
 .dailyscreen-workbench .ds-monitor-meter i.is-hit { background: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-meter i.is-miss { background: color-mix(in srgb, var(--ds-accent) 24%, var(--ds-surface)); }
@@ -1181,7 +1182,7 @@
 
 @container (max-width: 720px) {
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 2px 4px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-rulebar button { min-height: 34px; padding: 2px 4px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='single'] :is(th,td):nth-child(6),
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-head,
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-track-cell { display: none; }
@@ -1194,7 +1195,6 @@
   .dailyscreen-workbench .ds-monitor-kpi strong { font-size: 22px; }
   .dailyscreen-workbench .ds-monitor-kpi small { white-space: normal; }
   .dailyscreen-workbench .ds-monitor-tools input[type='search'] { width: 120px; }
-  .dailyscreen-workbench .ds-monitor-table { font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-table th,
   .dailyscreen-workbench .ds-monitor-table td { padding: 4px; }
   .dailyscreen-workbench .ds-monitor-board-head { padding: 8px; }
@@ -1204,7 +1204,7 @@
 
 @container (max-width: 460px) {
   .dailyscreen-workbench .ds-monitor-page { gap: 4px; }
-  .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 2px 8px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 2px 8px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-range { gap: 4px; }
   .dailyscreen-workbench .ds-monitor-date { position: relative; }
   .dailyscreen-workbench .ds-monitor-date > span { display: none; }
@@ -1227,9 +1227,9 @@
     padding-inline: 4px 16px;
   }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button { padding-inline: 4px; }
-  .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 4px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 4px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 8px; }
-  .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 8px; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 8px; }
   .dailyscreen-workbench .ds-monitor-primary button { flex: 1 1 0; padding-inline: 4px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-rulebar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dailyscreen-workbench .ds-monitor-rulebar button { gap: 0 2px; line-height: 1.15; align-content: center; }
@@ -1238,7 +1238,7 @@
   .dailyscreen-workbench .ds-monitor-viewbar { align-items: center; gap: 4px 8px; }
   .dailyscreen-workbench .ds-monitor-tools { flex: 1 1 146px; gap: 4px; }
   .dailyscreen-workbench .ds-monitor-tools input[type='search'] { flex: 1 1 82px; width: 82px; min-width: 0; }
-  .dailyscreen-workbench .ds-monitor-tools .ds-monitor-check { flex: none; font-size: 12px; }
+  .dailyscreen-workbench .ds-monitor-tools .ds-monitor-check { flex: none; }
   .dailyscreen-workbench .ds-monitor-ranked .ds-monitor-subject { display: grid; gap: 2px; min-height: 29px; }
   .dailyscreen-workbench .ds-monitor-ranked td.ds-monitor-read,
   .dailyscreen-workbench .ds-monitor-ranked[data-period='day'][data-rules='all'] thead th:nth-child(4),
