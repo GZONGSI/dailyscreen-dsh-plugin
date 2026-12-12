@@ -1,0 +1,48 @@
+name: 发布 DailyScreen 插件
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch: # 手动运行只验证构建
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 核对标签和插件版本
+        run: |
+          version=$(node -p "require('./package.json').version")
+          expected="v${version/.0-core./.}"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$expected" ]]; then
+            echo "::error::插件版本 $version 对应标签 $expected，收到 $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "PACKAGE=dailyscreen-plugin-$version.tgz" >> "$GITHUB_ENV"
+      - name: 安装依赖并检查类型
+        run: |
+          npm install --global pnpm@12.3.4
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+      - name: 打包并校验
+        run: |
+          pnpm run pack:plugin
+          cd .local/pkgs
+          sha256sum "$PACKAGE" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: 发布插件包和校验文件
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "DailyScreen $GITHUB_REF_NAME" --generate-notes \
+            ".local/pkgs/$PACKAGE" .local/pkgs/SHA256SUMS.txt
