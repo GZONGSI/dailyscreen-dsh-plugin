@@ -8,7 +8,19 @@ import { saveCodesTxt, type FileActions } from '../src/client/wencai-transfer.ts
 
 const source = readFileSync(new URL('../resources/page-assistant/extract.js', import.meta.url), 'utf8')
 
-function resultPage(pages: string[], { fixed = false, switchQuery = false } = {}) {
+function resultPage(pages: string[], {
+  fixed = false,
+  switchQuery = false,
+  declared,
+  chip,
+  legacy = false,
+}: {
+  fixed?: boolean
+  switchQuery?: boolean
+  declared?: number
+  chip?: number
+  legacy?: boolean
+} = {}) {
   let page = 1
   const location = { href: 'https://www.iwencai.com/screener/result?w=first' }
   const cell = (innerText: string) => ({ innerText })
@@ -22,12 +34,16 @@ function resultPage(pages: string[], { fixed = false, switchQuery = false } = {}
   function link(disabled: boolean, click: () => void) {
     return { className: disabled ? 'disabled' : '', getAttribute: () => null, querySelector: () => null, click }
   }
+  const total = declared ?? pages.length
   const document = {
     title: '问财 fixture',
     querySelectorAll: (selector: string) => selector.endsWith('tbody tr') ? [row()] : [table],
     querySelector(selector: string) {
       if (selector.endsWith('tbody tr')) return row()
-      if (selector === '.list-item-num') return cell(`${pages.length} 个`)
+      if (selector === '.list-item-num') return cell(`(${chip ?? total}个)`)
+      // 新版结果页：总数在结果标题上（.table-count > .total-count），另有「已选条件」列表。
+      if (selector === '.table-count .total-count') return legacy ? null : cell(String(total))
+      if (selector === '.condition-list') return legacy ? null : { className: 'condition-list' }
       if (selector === 'li.page-item.active') return cell(String(page))
       if (selector === '.next-link') return link(page === pages.length, () => {
         page += 1
@@ -50,6 +66,20 @@ test('按固定列表头读取实际代码，保留前导零并翻完整分页',
   assert.deepEqual(Array.from(result.codes), ['000001', '000002'])
   assert.equal(result.pagesRead, 2)
   assert.equal(result.restoredPage, 1)
+})
+
+test('结果总数取结果标题，不把已选条件里单个条件的命中数当总数', async () => {
+  // 真实页面：条件标签写「最高价创近120天新高 (104个)」，结果标题是「选出A股 103」。
+  const result = await resultPage(['000001', '000002', '000003'], { chip: 4 }).startRead()
+  assert.equal(result.declaredTotal, 3)
+  assert.equal(result.complete, true)
+  assert.deepEqual(Array.from(result.codes), ['000001', '000002', '000003'])
+})
+
+test('旧版结果页没有条件列表时，仍从 .list-item-num 读总数', async () => {
+  const result = await resultPage(['000001', '000002'], { legacy: true }).startRead()
+  assert.equal(result.declaredTotal, 2)
+  assert.equal(result.complete, true)
 })
 
 test('代码列缺值时，不采用同一行的六位成交量', async () => {

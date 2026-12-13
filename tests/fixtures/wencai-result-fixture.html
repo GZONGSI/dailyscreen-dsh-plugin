@@ -8,7 +8,9 @@
     DailyScreen 问财页面助手合成夹具。
 
     规则来源：真实问财结果页探测结论——
-    - 结果总数在 .list-item-num（如“(4010个)”）；
+    - 结果总数在结果标题「选出A股 103」上，即 .table-count > .total-count；
+      「已选条件」里 .list-item-num 的“(104个)”只是单个条件的命中数（多条件时 104 ≠ 结果 103），
+      旧版结果页没有条件列表时它才是整个问句的命中数；
     - 结果表在 .result-page-wrapper，股票代码位于每行第 3 个 td，普通文本并保留前导零；
     - 分页容器 .pcwencai-pagination-wrap .pcwencai-pagination，当前页 li.page-item.active，
       下一页 .next-link（最后一页 disabled），上一页 .prev-link；
@@ -21,7 +23,11 @@
     body { margin: 0; padding: 20px; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; color: #222; background: #f6f7f9; }
     .fixture-header { margin-bottom: 12px; }
     .fixture-query { color: #555; }
+    .condition-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+    .condition-list .list-item { padding: 2px 8px; border: 1px dashed #d9dde3; border-radius: 4px; color: #555; }
     .list-item-num { margin-left: 6px; font-weight: 600; color: #c0392b; }
+    .table-count { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 8px; }
+    .table-count .total-count { font-size: 22px; font-weight: 600; color: #c0392b; }
     .result-page-wrapper { overflow-x: auto; background: #fff; border: 1px solid #e3e6ea; border-radius: 6px; }
     table { width: 100%; border-collapse: collapse; }
     th, td { padding: 8px 12px; border-bottom: 1px solid #eef0f3; text-align: left; }
@@ -48,7 +54,8 @@
       const defaults = {
         total: 23,          // 实际结果行数
         pageSize: 10,       // 每页条数（真实问财每页 50）
-        declared: null,     // 页面显示的总数；null 表示等于 total
+        declared: null,     // 「选出A股」上显示的结果总数；null 表示等于 total
+        chip: null,         // 「已选条件」里单个条件的命中数；null 表示等于显示总数
         emptyPage: null,    // 让第 N 页没有结果行
         login: false,       // true 时渲染登录页
         delayMs: 400,       // 翻页后延迟更新，贴近真实问财的 0.4-0.5 秒
@@ -58,7 +65,7 @@
       const fixture = Object.assign({}, defaults, window.__fixture || {})
       fixture.query = params.get('w') || fixture.query
 
-      for (const key of ['total', 'pageSize', 'declared', 'emptyPage', 'delayMs']) {
+      for (const key of ['total', 'pageSize', 'declared', 'chip', 'emptyPage', 'delayMs']) {
         if (!params.has(key)) continue
         const raw = params.get(key)
         fixture[key] = raw === 'null' || raw === '' ? null : Number(raw)
@@ -66,6 +73,7 @@
       if (params.get('login') === '1') fixture.login = true
       if (!Number.isInteger(fixture.total) || fixture.total < 0) fixture.total = defaults.total
       if (!Number.isInteger(fixture.pageSize) || fixture.pageSize < 1) fixture.pageSize = defaults.pageSize
+      if (!Number.isInteger(fixture.chip) || fixture.chip < 0) fixture.chip = null
       if (!Number.isInteger(fixture.emptyPage) || fixture.emptyPage < 1) fixture.emptyPage = null
       if (!Number.isInteger(fixture.delayMs) || fixture.delayMs < 0) fixture.delayMs = defaults.delayMs
 
@@ -88,7 +96,13 @@
       document.body.innerHTML = `
         <div class="fixture-header">
           <span class="fixture-query">查询：${escapeHtml(fixture.query)}</span>
-          <span class="list-item-num"></span>
+        </div>
+        <div class="condition-list">
+          <div class="list-item">最高价创近120天新高<span class="list-item-num"></span></div>
+        </div>
+        <div class="table-count">
+          <span class="count-title">选出A股</span>
+          <span class="total-count"></span>
         </div>
         <div class="result-page-wrapper">
           <table>
@@ -109,11 +123,14 @@
       const body = document.querySelector('.result-page-wrapper tbody')
       const emptyState = document.querySelector('.empty-state')
       const listItemNum = document.querySelector('.list-item-num')
+      const totalCount = document.querySelector('.total-count')
       const pagination = document.querySelector('.pcwencai-pagination')
       const prevItem = pagination.querySelector('.prev-link')
       const nextItem = pagination.querySelector('.next-link')
 
-      listItemNum.textContent = `(${fixture.declared === null ? fixture.total : fixture.declared}个)`
+      const declaredTotal = fixture.declared === null ? fixture.total : fixture.declared
+      totalCount.textContent = String(declaredTotal)
+      listItemNum.textContent = `(${fixture.chip === null ? declaredTotal : fixture.chip}个)`
 
       function escapeHtml(value) {
         return String(value)

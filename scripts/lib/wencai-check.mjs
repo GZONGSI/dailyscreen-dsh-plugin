@@ -18,6 +18,7 @@ import { requestJson, wait, waitFor } from './isolation.mjs'
 export const SINGLE_QUERY = '单页夹具'
 export const MULTI_QUERY = '多页夹具'
 export const INCOMPLETE_QUERY = '不完整夹具'
+export const CHIP_QUERY = '多条件夹具'
 export const EMPTY_QUERY = '空结果夹具'
 export const LOGIN_QUERY = '登录夹具'
 
@@ -43,6 +44,8 @@ const fixtureHtml = readFileSync(new URL('../../tests/fixtures/wencai-result-fix
 function fixtureOptions(query) {
   if (query === MULTI_QUERY) return { total: 123, pageSize: 50 }
   if (query === INCOMPLETE_QUERY) return { total: 7, declared: 9 }
+  // 真实页面「120日新高，非北交所，非新股」：条件标签 104 个，结果标题 103 个。
+  if (query === CHIP_QUERY) return { total: 103, pageSize: 50, chip: 104 }
   if (query === EMPTY_QUERY) return { total: 0 }
   if (query === LOGIN_QUERY) return { login: true }
   return { total: 7 }
@@ -1046,6 +1049,16 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     }
     await assertCleanPanel(workbench, `${label}（不完整）`, reporter)
 
+    // 已选条件的命中数大于结果数：「选出A股」上的 103 才是结果总数，条件标签的 104 不是。
+    await submitQuery(workbench, CHIP_QUERY, reporter, label)
+    const chipDeclared = await waitResults(workbench, CHIP_QUERY, reporter, label)
+    const chipRead = await readComplete(workbench, reporter, `${label}（多条件）`)
+    assert(chipDeclared === 103, `${label}：多条件页按结果标题读到总数 103（${chipDeclared}）`)
+    assert(chipRead !== null && chipRead.codes === 103 && chipRead.pagesRead === 3,
+      `${label}：多条件页读全 3 页 103 个代码（${chipRead?.codes ?? '无'}/${chipRead?.pagesRead ?? '无'}）`)
+    facts.chip = chipRead === null ? null : { declared: chipDeclared, ...chipRead }
+    await assertCleanPanel(workbench, `${label}（多条件）`, reporter)
+
     // 零结果：探测仍可能报加载中，但页面已显示零条时禁用读取并提示换问句。
     await submitQuery(workbench, EMPTY_QUERY, reporter, label)
     await waitZeroResults(workbench, EMPTY_QUERY, reporter, label)
@@ -1169,7 +1182,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
 
     facts.fixtureNavigations = launched.fixtureQueries
     assert(JSON.stringify(launched.fixtureQueries) === JSON.stringify([
-      SINGLE_QUERY, SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY, SINGLE_QUERY,
+      SINGLE_QUERY, SINGLE_QUERY, MULTI_QUERY, INCOMPLETE_QUERY, CHIP_QUERY, EMPTY_QUERY, LOGIN_QUERY, SINGLE_QUERY, MULTI_QUERY, SINGLE_QUERY,
     ]), `${label}：仅回放已知的本地夹具查询`)
   } finally {
     if (workbench !== null) await workbench.close().catch(() => undefined)

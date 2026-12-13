@@ -343,7 +343,7 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 - `pnpm run typecheck`、`pnpm test`（当前 318 项）、`python -m unittest discover -s python/tests`（当前 510 项）通过。
 - `pnpm run core:verify`：两个隔离 Web 宿主（不同 DSH Home/Profile）指向同一数据目录，80 项断言通过。核对并发首启唯一 Core、跨端写入与回执、首端正常退出/强杀/重启与停用插件后接回原实例、陈旧连接记录替换、Core 崩溃后的双端有界恢复（约 0.5s）、独立数据目录隔离，以及最后一端离开后的空闲收尾（连接记录、锁与进程都释放）。证据在每轮自己的时间戳子目录，例如 `.local/acceptance/01-core-lifecycle/<run-stamp>/`。
 - `node scripts/isolated-host.mjs outcome` / `node scripts/isolated-desktop.mjs outcome`：工单 02 的真实模型 + 真实文件核对（两条引用读取、范围拒绝、四格式保存与写后校验、浏览器打开 Markdown/HTML/PDF、写入目录失败、原生 `@` 补全插入文件引用并跨会话续谈）；结束后恢复模型配置与隔离工作区，并只按预先构造的四个路径清理成果。
-- `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。
+- `pnpm run wencai:verify`：使用本地合成结果页核对首次确认、复用连接、完整分页、空草稿预填、已有草稿保留、TXT 下载以及未安装助手状态。2026-12-13 增加「多条件」场景（已选条件标签 104、结果标题 103），锁定结果总数只认结果标题 `.table-count > .total-count`；同轮修前复现了“声明 104、实读 103”，修后 3 页 103 个代码判为完整，日用 desktop Profile 的真实结果页也读到 103 个代码并判为完整。诊断与证据见[工单](../.scratch/2026-12-13-wencai-result-count/spec.md)。
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/交接、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。干净数据目录本轮 1544 项通过；共享 Core 下 `/retry` 对健康实例保持原 PID/实例。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾（干净数据目录本轮 636 项通过），并核对 Core 进程映像是 `pythonw.exe`；复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。

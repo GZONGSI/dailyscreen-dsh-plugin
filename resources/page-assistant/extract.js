@@ -5,7 +5,8 @@
  * - src/contracts/wencai.ts 是唯一契约：进度形状、结果形状、5000 条代码上限、
  *   200 页上限、单页 20 秒等待、整次 6 分钟上限与“总数 == 去重代码数”的完整性规则都来自这里。
  * - 结果表在 .result-page-wrapper；按表头定位股票代码列，保留前导零。
- *   结果总数在 .list-item-num（如“(4010个)”）；分页容器是
+ *   结果总数在结果标题「选出A股 103」上（.table-count > .total-count）；「已选条件」里
+ *   .list-item-num 的“(104个)”是单个条件的命中数，条件多时大于结果数，不能当总数用。分页容器是
  *   .pcwencai-pagination-wrap .pcwencai-pagination，当前页 li.page-item.active，
  *   下一页 .next-link（最后一页 disabled），上一页 .prev-link；每页 50 条，
  *   点下一页后约 0.4-0.5 秒更新；查询问句在 URL 的 w 参数。
@@ -87,10 +88,21 @@
   }
 
   /**
-   * 读结果总数。真实页面显示形如“(4010个)”或“共 4010 只”；
-   * 带千分位时去掉逗号，多个数字时取带“个/只/条”的结果总数。读不到返回 null（不等于零结果）。
+   * 读结果总数。真实页面在结果标题上显示形如「选出A股 103」的总数，
+   * 即 .table-count 里的 .total-count；带千分位时去掉逗号。
+   *
+   * 「已选条件」里的 .list-item-num（如最高价创近120天新高“(104个)”）是**单个条件**的
+   * 命中数，多条件时它不等于结果数（104 对 103），当总数用会误报读取不完整。
+   * 只有旧版结果页没有条件列表（.condition-list）时，.list-item-num 才是整个问句的命中数。
+   * 读不到返回 null（不等于零结果）。
    */
   function parseDeclaredTotal() {
+    const totalText = elementText(document.querySelector('.table-count .total-count')).replace(/,/g, '')
+    if (/^\d+$/.test(totalText)) {
+      const value = Number(totalText)
+      if (Number.isInteger(value) && value >= 0) return value
+    }
+    if (document.querySelector('.condition-list')) return null
     const text = elementText(document.querySelector('.list-item-num'))
     if (text === '') return null
     const match = text.match(/(\d[\d,]*)\s*(?:个|只|条)/)
