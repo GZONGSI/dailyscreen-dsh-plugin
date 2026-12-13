@@ -6,9 +6,18 @@
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
-[安装](#安装) · [第一次使用](#第一次使用) · [更新与回退](#更新与回退) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
+[安装](#安装) · [第一次使用](#第一次使用) · [研究成果与方法](#查阅研究成果) · [更新与回退](#更新与回退) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
 > DailyScreen 是 DailyScreen Lite 的个人轻量插件版，供本机研究使用。本项目与同花顺、问财无隶属关系，未获其官方授权。详见[使用说明与许可](#使用说明与许可)。
+
+## v0.9.93 更新
+
+- 适配 DSH Web 和 Desktop 0.3.0-rc.1，修复问财多条件查询的结果总数误读。
+- 导入页默认显示最新批次，顶栏显示行情更新进度，窄栏仅保留细进度线。
+- 优化观察组切换和排序，统一统计监控日期选择，修复页签切换时的位置跳动。
+- 研究成果和方法支持本地保存、检索与下载。研究方法可通过 DSH 打开所在目录，项目列表排除全局 Skills。
+
+[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.93) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
 
 ## 可以用它做什么
 
@@ -26,7 +35,7 @@
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装支持 DSH 0.3 的版本（插件包 0.9.0-core.86 或更新）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装 v0.9.93（插件包 0.9.0-core.93）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
 ### 使用 DSH CLI
 
@@ -42,7 +51,12 @@ dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
 dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
 ```
 
-以上命令适用于 `v0.9.93` 标签发布后。DSH `0.3.0-rc.1` 需要包含本次适配的版本（`0.9.0-core.86` 或更新）。若标签尚未发布，请在本地源码目录运行 `npm run pack:plugin`，将命令中的 Git 地址替换为生成的 .tgz 文件绝对路径。
+也可以从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.93) 下载 `dailyscreen-plugin-0.9.0-core.93.tgz` 和 `SHA256SUMS.txt`。在下载目录运行以下命令，确认两者的哈希值一致后，将上方安装命令中的 Git 地址替换为插件包的绝对路径。
+
+```powershell
+Get-FileHash .\dailyscreen-plugin-0.9.0-core.93.tgz -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
 
 **首次安装遇到 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 怎么办？** 插件需要运行 `prepare` 来构建工作台和宿主入口。核对[构建脚本](scripts/build.mjs)和来源后，在报错指定的 Profile 的 `pnpm-workspace.yaml` 中，将 pnpm 提示的完整包键加入 `allowBuilds`，值设为 `true`，然后重试。可在仓库名后加 `#提交哈希` 固定版本。详见 [DSH 官方 GitHub 安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。
 

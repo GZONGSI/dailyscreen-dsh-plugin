@@ -44,5 +44,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "DailyScreen $GITHUB_REF_NAME" --generate-notes \
+            --title "DailyScreen $GITHUB_REF_NAME" --notes-from-tag \
             ".local/pkgs/$PACKAGE" .local/pkgs/SHA256SUMS.txt
