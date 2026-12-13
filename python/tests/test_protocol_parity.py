@@ -141,9 +141,13 @@ class ProtocolParityTest(unittest.TestCase):
     def test_candidate_reads_and_commands_are_registered(self) -> None:
         self.assertIn("candidate.queue", protocol.READ_KINDS)
         self.assertIn("candidate.detail", protocol.READ_KINDS)
-        for command in ("candidate.act", "candidate.navigate", "candidate.view", "candidate.filter", "candidate.cleanup", "candidate.restart"):
+        self.assertNotIn("candidate.cleanup-pool", protocol.READ_KINDS)
+        for command in ("candidate.act", "candidate.navigate", "candidate.view", "candidate.filter", "candidate.start", "candidate.round"):
             with self.subTest(command=command):
                 self.assertIn(command, protocol.COMMANDS)
+        for removed in ("candidate.cleanup", "candidate.restart"):
+            with self.subTest(command=removed):
+                self.assertNotIn(removed, protocol.COMMANDS)
 
     def test_observation_and_note_reads_and_commands_are_registered(self) -> None:
         for kind in ("observation.groups", "observation.view", "security.search", "note.list"):
@@ -155,7 +159,6 @@ class ProtocolParityTest(unittest.TestCase):
             "observation.group.delete",
             "observation.membership.save",
             "observation.observe",
-            "observation.skip",
             "observation.leave",
             "observation.update",
             "observation.focus",
@@ -165,6 +168,8 @@ class ProtocolParityTest(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIn(command, protocol.COMMANDS)
+        # Q14：跳过不再作为独立归类结果。
+        self.assertNotIn("observation.skip", protocol.COMMANDS)
 
     def test_observation_and_note_limits_match_between_host_and_core(self) -> None:
         from dailyscreen_plugin.notes import models as note_models

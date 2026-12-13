@@ -267,21 +267,23 @@ class SubmitTest(ImportTestBase):
         self.assertEqual(queue["items"][0]["lastSelectedOn"], "2026-11-17")
         self.assertEqual(queue["items"][0]["sourceCount"], 2)
 
-    def test_processed_candidate_returns_to_the_queue_tail(self) -> None:
+    def test_reopened_candidate_returns_to_pending(self) -> None:
         submit(self.core, "imp-p1", [declaration("a.csv", stage(self.core, "代码\n000001\n"))])
         submit(self.core, "imp-p2", [declaration("b.csv", stage(self.core, "代码\n600000\n"))])
-        # 模拟后续工单的人工处理：状态改成 processed（02_3 的真实动作会写这一列）
+        # 模拟后续工单的人工处理：状态改成已归类（归类入口会写这一列）
         with self.core.storage.transaction() as conn:
-            conn.execute("UPDATE candidates SET state = 'processed' WHERE security_id = '000001.SZ'")
+            conn.execute("UPDATE candidates SET state = 'dismissed' WHERE security_id = '000001.SZ'")
         self.clock.advance(days=1)
         third = submit(self.core, "imp-p3", [declaration("c.csv", stage(self.core, "代码\n000001\n"))])
         source = third["result"]["sources"][0]
         self.assertEqual((source["counts"]["new"], source["counts"]["merged"], source["counts"]["reopened"]), (0, 0, 1))
         detail = self.batch_detail(source["batchId"])
         self.assertEqual(detail["stocks"][0]["effect"], "reopened")
+        self.core.execute("start", "web-panel", {"name": "candidate.start", "input": {}})
         queue = self.core.read("candidate.queue", {})
-        self.assertEqual([item["code"] for item in queue["items"]], ["600000", "000001"])
-        self.assertEqual(queue["items"][-1]["state"], "pending")
+        # Q20：导入本身不替换已有队列；开始最新归类后默认队列取最近一个导入日。
+        self.assertEqual([item["code"] for item in queue["items"]], ["000001"])
+        self.assertEqual(queue["items"][0]["state"], "pending")
 
     def test_mixed_sources_report_their_real_status(self) -> None:
         sources = [
@@ -697,6 +699,7 @@ class DetailAndQueueTest(ImportTestBase):
         # 真正的下一步：按新的请求重新导入这一份
         again = submit(self.core, "imp-reopen-2", [declaration("a.csv", stage(self.core, content))])
         self.assertEqual(again["result"]["sources"][0]["status"], "published")
+        self.core.execute("reopen-start", "web-panel", {"name": "candidate.start", "input": {}})
         self.assertEqual(
             sorted(item["code"] for item in self.core.read("candidate.queue", {})["items"]),
             ["000001", "600000"],

@@ -21,12 +21,11 @@ from . import protocol
 from .classification.service import (
     public_browse_result,
     COMMAND_ACT as CANDIDATE_ACT,
-    COMMAND_CLEANUP as CANDIDATE_CLEANUP,
     COMMAND_FILTER as CANDIDATE_FILTER,
     COMMAND_NAVIGATE as CANDIDATE_NAVIGATE,
-    COMMAND_RESTART as CANDIDATE_RESTART,
+    COMMAND_ROUND as CANDIDATE_ROUND,
+    COMMAND_START as CANDIDATE_START,
     COMMAND_VIEW as CANDIDATE_VIEW,
-    READ_CLEANUP_POOL as CANDIDATE_CLEANUP_POOL,
     ClassificationService,
 )
 from .collaboration.service import (
@@ -105,7 +104,6 @@ from .observation.service import (
     COMMAND_LEAVE as OBSERVATION_LEAVE,
     COMMAND_MEMBERSHIP_SAVE as OBSERVATION_MEMBERSHIP_SAVE,
     COMMAND_OBSERVE as OBSERVATION_OBSERVE,
-    COMMAND_SKIP as OBSERVATION_SKIP,
     COMMAND_STAR_SET as OBSERVATION_STAR_SET,
     COMMAND_UPDATE as OBSERVATION_UPDATE,
     ObservationService,
@@ -239,7 +237,9 @@ class Core:
         self.classification = ClassificationService(self.storage, self.catalog, clock=self._clock)
         self.notes = NoteService(self.storage, clock=self._clock)
         self.observation = ObservationService(
-            self.storage, self.catalog, clock=self._clock
+            self.storage, self.catalog, clock=self._clock,
+            # 当前股票的单股归类决定成功后，在同一事务内推进工作队列（Q4/Q35）。
+            on_decision=self.classification.after_decision,
         )
         self.market = MarketService(
             self.storage,
@@ -285,14 +285,13 @@ class Core:
             CANDIDATE_NAVIGATE: CommandSpec(handler=self._command_candidate_navigate),
             CANDIDATE_VIEW: CommandSpec(handler=self._command_candidate_view),
             CANDIDATE_FILTER: CommandSpec(handler=self._command_candidate_filter),
-            CANDIDATE_CLEANUP: CommandSpec(handler=self._command_candidate_cleanup),
-            CANDIDATE_RESTART: CommandSpec(handler=self._command_candidate_restart),
+            CANDIDATE_START: CommandSpec(handler=self._command_candidate_start),
+            CANDIDATE_ROUND: CommandSpec(handler=self._command_candidate_round),
             OBSERVATION_GROUP_CREATE: CommandSpec(handler=self._command_observation_group_create),
             OBSERVATION_GROUP_RENAME: CommandSpec(handler=self._command_observation_group_rename),
             OBSERVATION_GROUP_DELETE: CommandSpec(handler=self._command_observation_group_delete),
             OBSERVATION_MEMBERSHIP_SAVE: CommandSpec(handler=self._command_observation_membership_save),
             OBSERVATION_OBSERVE: CommandSpec(handler=self._command_observation_observe),
-            OBSERVATION_SKIP: CommandSpec(handler=self._command_observation_skip),
             OBSERVATION_LEAVE: CommandSpec(handler=self._command_observation_leave),
             OBSERVATION_UPDATE: CommandSpec(handler=self._command_observation_update),
             OBSERVATION_FOCUS: CommandSpec(handler=self._command_observation_focus),
@@ -500,10 +499,8 @@ class Core:
             return self.imports.list_handoffs()
         if kind == "candidate.queue":
             return self.classification.read_queue(payload, viewer=ctx.viewer)
-        if kind == CANDIDATE_CLEANUP_POOL:
-            return self.classification.read_cleanup_pool(payload)
         if kind == "candidate.detail":
-            return self.classification.read_detail(payload)
+            return self.classification.read_detail(payload, viewer=ctx.viewer)
         if kind == "security.detail":
             return self.classification.read_security_detail(payload)
         if kind == "observation.memberships":
@@ -845,7 +842,9 @@ class Core:
         result = row["result"]
         if row["commandName"] == IMPORT_SUBMIT:
             return public_import_result(result)
-        if row["commandName"] in (CANDIDATE_VIEW, CANDIDATE_FILTER, CANDIDATE_NAVIGATE, CANDIDATE_RESTART):
+        if row["commandName"] in (
+            CANDIDATE_VIEW, CANDIDATE_FILTER, CANDIDATE_NAVIGATE, CANDIDATE_START, CANDIDATE_ROUND,
+        ):
             return public_browse_result(result)
         if row["commandName"] in (OBSERVATION_UPDATE, OBSERVATION_FOCUS):
             return public_view_position(result)
@@ -1080,11 +1079,11 @@ class Core:
             viewer=request.context.viewer,
         )
 
-    def _command_candidate_cleanup(
+    def _command_candidate_start(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """把待归类池清出为已清理，保留导入与处理事实。"""
-        return self.classification.cleanup(
+        """开始最新归类：清除条件并生成最近有效导入日的默认队列。"""
+        return self.classification.start(
             request.request_id,
             request.actor_id,
             request.fingerprint,
@@ -1093,11 +1092,11 @@ class Core:
             viewer=request.context.viewer,
         )
 
-    def _command_candidate_restart(
+    def _command_candidate_round(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """结束本轮并重新从当前筛选落位。"""
-        return self.classification.restart(
+        """轮次切换：下一轮、继续处理、回看上一轮与返回当前轮。"""
+        return self.classification.round(
             request.request_id,
             request.actor_id,
             request.fingerprint,
@@ -1155,21 +1154,19 @@ class Core:
                             group_id=group_id.strip(),
                         )
         return self.observation.observe(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_observation_skip(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        return self.observation.skip(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now,
+            viewer=request.context.viewer,
+            # 人工入口的决定才推进工作队列；Agent 写入不改人工位置。
+            advance=request.actor.kind != "agent",
         )
 
     def _command_observation_leave(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         return self.observation.leave(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now,
+            viewer=request.context.viewer,
+            advance=request.actor.kind != "agent",
         )
 
     def _command_observation_update(

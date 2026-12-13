@@ -243,9 +243,10 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
   const decide = toolDefinition(
     'dailyscreen_decide',
     [
-      '写入选股结果：归类（later/dismiss/reclassify/cleanup）、观察（observe/skip/leave）',
+      '写入选股结果：归类（later/dismiss/reclassify/clear）、观察（observe/leave）',
       '与组内星标（star）。必须带读到的最新版本；每次调用返回真实回执，',
       '同一个 requestId 只产生一次效果。观察类动作一次只处理一只证券；',
+      'clear 只清理 items 里显式列出的已勾选证券，不接受整库或按日范围；',
       'star 需要已存在该观察关系，并带目标组、证券、目标星标、可选理由与读到的组版本。',
     ].join(''),
     {
@@ -254,13 +255,13 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         action: {
           type: 'string',
-          enum: ['later', 'dismiss', 'reclassify', 'cleanup', 'observe', 'skip', 'leave', 'star'],
+          enum: ['later', 'dismiss', 'reclassify', 'clear', 'observe', 'leave', 'star'],
           description: '业务动作',
         },
         items: {
           type: 'array',
           maxItems: 500,
-          description: '逐股动作（归类必填；观察类动作只接受 1 项）',
+          description: '逐股动作（归类与 clear 必填；观察类动作只接受 1 项）',
           items: {
             type: 'object',
             additionalProperties: false,

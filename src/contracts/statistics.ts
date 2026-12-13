@@ -64,14 +64,14 @@ export const STATS_STATE_KEYS = [
 ] as const
 export type StatsStateKey = (typeof STATS_STATE_KEYS)[number]
 
-/** 状态中文名：汇总、饼图与明细共用。 */
+/** 状态中文名：汇总、饼图与明细共用；与 Spec Q13 的候选状态文案一致。 */
 export const STATS_STATE_LABELS: Record<StatsStateKey, string> = {
-  pending: '待归类',
+  pending: '待决定',
   later: '稍后处理',
   dismissed: '暂不关注',
   cleared: '已清理',
-  observed: '观察',
-  skipped: '跳过',
+  observed: '已观察',
+  skipped: '跳过（旧）',
   other: '其他',
 }
 

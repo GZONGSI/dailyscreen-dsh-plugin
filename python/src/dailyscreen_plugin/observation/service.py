@@ -1,11 +1,12 @@
 """观察组与成员关系服务：组管理、观察工作表、证券查找与归类联动动作。
 
-关键规则：
+关键规则（Spec Q14、Q17、Q36）：
 
-- 观察关系以证券为身份，与候选处理状态分开保存；组关系变化不改变处理状态；
+- 观察关系以证券为身份，与候选处理状态分开保存；
 - 「加入 / 保留观察」只增加关系并在同一事务完成本次归类（写入 ``observed``）；
-- 「跳过」只适用于仍在观察组的未处理候选；「移出观察组」按剩余关系落为
-  ``skipped`` 或 ``dismissed``；「暂不关注」在仍属于观察组时被 Core 拒绝；
+- 「移出观察」在最终仍属于其他组时结果为 ``observed``，移出全部组则为 ``dismissed``；
+  已处理的其他状态（暂不关注/已清理）保留原状态；
+- 「暂不关注」在仍属于观察组时被 Core 拒绝，引导使用「移出观察」；
 - 组与关系的写入核对候选版本和所有受影响组的版本；过期操作用 ``state-conflict``
   提示重新读取，不盲写；
 - 观察工作表只由显式命令更新；普通读取保持已保存的组、排序与当前证券。
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -24,9 +26,7 @@ from ..classification.models import (
     DISMISSED_STATE,
     HISTORY_LEFT_GROUPS,
     HISTORY_OBSERVED,
-    HISTORY_SKIPPED,
     OBSERVED_STATE,
-    SKIPPED_STATE,
     UNPROCESSED_STATES,
 )
 from ..domain import DomainError, scoped_security_ids
@@ -58,13 +58,15 @@ COMMAND_GROUP_RENAME = "observation.group.rename"
 COMMAND_GROUP_DELETE = "observation.group.delete"
 COMMAND_MEMBERSHIP_SAVE = "observation.membership.save"
 COMMAND_OBSERVE = "observation.observe"
-COMMAND_SKIP = "observation.skip"
 COMMAND_LEAVE = "observation.leave"
 COMMAND_UPDATE = "observation.update"
 COMMAND_FOCUS = "observation.focus"
 COMMAND_STAR_SET = "observation.star.set"
 
 ALL_GROUPS = "all"
+
+#: 单股决定成功后推进候选工作队列；由 Core 注入，读取路径不会调用。
+DecisionAdvancer = Callable[..., dict[str, Any] | None]
 
 
 def public_view_position(result: dict[str, Any]) -> dict[str, Any]:
@@ -85,10 +87,12 @@ class ObservationService:
         catalog: SecurityCatalog,
         *,
         clock,
+        on_decision: DecisionAdvancer | None = None,
     ) -> None:
         self._storage = storage
         self._catalog = catalog
         self._clock = clock
+        self._on_decision = on_decision
 
     # --- 读取 ---
 
@@ -422,17 +426,35 @@ class ObservationService:
                 actor_id=actor_id, request_id=request_id,
             )
             kept = store.memberships(conn, security_id)
+            # Q17：观察页调整归属不完成待归类任务；只有「已观察」移出最后一个组时
+            # 才改为暂不关注，其他状态保留。
+            state = candidate["state"]
+            if state == OBSERVED_STATE and not kept:
+                classification_store.update_candidate(
+                    conn, candidate["candidateId"], state=DISMISSED_STATE,
+                    last_action_at=utc_stamp(now), last_action=HISTORY_LEFT_GROUPS,
+                )
+                classification_store.record_history(
+                    conn, candidate["candidateId"], action=HISTORY_LEFT_GROUPS,
+                    from_state=state, to_state=DISMISSED_STATE, acted_at=utc_stamp(now),
+                    actor_id=actor_id, request_id=request_id,
+                )
+                state = DISMISSED_STATE
+            updated = classification_store.candidate(conn, candidate["candidateId"])
             result = {
                 "requestId": request_id,
                 "securityId": security_id,
+                "candidateId": candidate["candidateId"],
+                "state": state,
+                "revision": None if updated is None else updated["revision"],
                 "groupIds": [entry["groupId"] for entry in kept],
                 "groups": store.groups_for_security(conn, security_id),
                 "addedGroupIds": added,
                 "removedGroupIds": removed,
                 "nextStep": (
-                    "观察关系已保存；候选处理状态保持不变。"
-                    if added or removed
-                    else "观察关系没有变化。"
+                    "观察关系已保存；候选归类状态保持不变。"
+                    if state == candidate["state"]
+                    else "观察关系已保存；已观察的证券离开全部观察组，归类状态改为暂不关注。"
                 ),
             }
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_MEMBERSHIP_SAVE, result, now)
@@ -445,23 +467,13 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
+        advance: bool = True,
     ) -> dict[str, Any]:
         return self._complete_candidate(
             request_id, actor_id, fingerprint, payload, now,
-            command=COMMAND_OBSERVE, mode="observe",
-        )
-
-    def skip(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        return self._complete_candidate(
-            request_id, actor_id, fingerprint, payload, now,
-            command=COMMAND_SKIP, mode="skip",
+            command=COMMAND_OBSERVE, mode="observe", viewer=viewer, advance=advance,
         )
 
     def leave(
@@ -471,10 +483,13 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
+        advance: bool = True,
     ) -> dict[str, Any]:
         return self._complete_candidate(
             request_id, actor_id, fingerprint, payload, now,
-            command=COMMAND_LEAVE, mode="leave",
+            command=COMMAND_LEAVE, mode="leave", viewer=viewer, advance=advance,
         )
 
     # --- 组内星标 ---
@@ -551,6 +566,8 @@ class ObservationService:
         *,
         command: str,
         mode: str,
+        viewer: str | None = None,
+        advance: bool = True,
     ) -> dict[str, Any]:
         candidate_id = normalize_id(payload.get("candidateId"), "candidateId")
         expected = normalize_revision(payload.get("expectedRevision"))
@@ -582,14 +599,9 @@ class ObservationService:
             current = store.membership_ids(conn, candidate["securityId"])
             if mode == "observe":
                 if candidate["state"] not in UNPROCESSED_STATES:
-                    raise stale("当前状态不允许加入观察；已处理项请先主动重新归类")
+                    raise stale("当前状态不允许加入观察；已归类项请先重新归类")
                 if not group_ids:
                     raise DomainError(protocol.ERR_INVALID_INPUT, "请至少选择一个观察组")
-            elif mode == "skip":
-                if candidate["state"] not in UNPROCESSED_STATES:
-                    raise stale("已处理的候选项不能跳过")
-                if not current:
-                    raise stale("只有已在观察组的股票可以跳过")
             else:
                 if not group_ids:
                     raise DomainError(protocol.ERR_INVALID_INPUT, "请至少选择一个要移出的观察组")
@@ -598,12 +610,9 @@ class ObservationService:
                     raise DomainError(protocol.ERR_INVALID_INPUT, f"股票不属于观察组：{unknown[0]}")
 
             revisions = normalize_group_revisions(
-                payload.get("expectedGroups"),
-                [] if mode == "skip" else [*current, *group_ids],
+                payload.get("expectedGroups"), [*current, *group_ids]
             )
-            self._check_groups(
-                conn, [] if mode == "skip" else [*current, *group_ids], revisions
-            )
+            self._check_groups(conn, [*current, *group_ids], revisions)
 
             star_changes: list[dict[str, Any]] = []
             if mode == "observe":
@@ -642,27 +651,26 @@ class ObservationService:
                     if star_changes
                     else "已加入或保留观察，并完成本次归类。"
                 )
-            elif mode == "skip":
-                target = SKIPPED_STATE
-                action = HISTORY_SKIPPED
-                next_step = "已跳过本次归类，观察关系保持不变。"
             else:
                 store.remove_memberships(
                     conn, candidate["securityId"], group_ids, stamp,
                     actor_id=actor_id, request_id=request_id,
                 )
-                if candidate["state"] in (*UNPROCESSED_STATES, OBSERVED_STATE, SKIPPED_STATE):
-                    target = SKIPPED_STATE if store.membership_ids(conn, candidate["securityId"]) else DISMISSED_STATE
-                    action = HISTORY_SKIPPED if target == SKIPPED_STATE else HISTORY_LEFT_GROUPS
+                if candidate["state"] in (*UNPROCESSED_STATES, OBSERVED_STATE):
+                    # Q14/Q17：以保存后的最终归属判断；仍有其他组 → 已观察，
+                    # 移出最后一个组 → 暂不关注。
+                    remaining = store.membership_ids(conn, candidate["securityId"])
+                    target = OBSERVED_STATE if remaining else DISMISSED_STATE
+                    action = HISTORY_OBSERVED if remaining else HISTORY_LEFT_GROUPS
                     next_step = (
-                        "已移出所选观察组；仍在其他组的股票记为跳过。"
-                        if target == SKIPPED_STATE
-                        else "已移出全部观察组，并记为暂不关注。"
+                        "已移出所选观察组；仍属于其他组，本次归类为已观察。"
+                        if remaining
+                        else "已移出全部观察组，本次归类为暂不关注。"
                     )
                 else:
                     target = candidate["state"]
                     action = HISTORY_LEFT_GROUPS
-                    next_step = "已移出所选观察组；原处理状态保留。"
+                    next_step = "已移出所选观察组；原归类状态保留。"
 
             classification_store.update_candidate(
                 conn,
@@ -694,6 +702,13 @@ class ObservationService:
                 "stars": star_changes,
                 "nextStep": next_step,
             }
+            # 当前股票的单股归类决定成功后自动前进（Q4/Q35）；同一事务提交。
+            decision = None
+            if self._on_decision is not None and advance and target != candidate["state"]:
+                decision = self._on_decision(conn, candidate_id, now=now, viewer=viewer)
+            if decision is not None:
+                result["advance"] = decision.get("advance")
+                result["queue"] = decision.get("queue")
             self._record(conn, request_id, actor_id, fingerprint, command, result, now)
             return result
 

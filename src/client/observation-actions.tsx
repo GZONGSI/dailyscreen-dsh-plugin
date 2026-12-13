@@ -224,14 +224,14 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           <strong>{props.title ?? TITLES[props.mode]}</strong>
           <span style={note}>{props.candidate.name} · {props.candidate.code}</span>
           <span style={{ flex: 1 }} />
-          <span style={badge('idle')}>{candidateStateLabel(props.candidate.state, props.candidate.viewedAt)}</span>
+          <span style={badge('idle')}>{candidateStateLabel(props.candidate.state)}</span>
         </div>
         {props.mode === 'observe' ? (
           <span style={note}>加入或保留所选观察组。</span>
         ) : null}
         {props.mode === 'leave' ? (
           <span style={note}>
-            移出所选观察组；若仍在其他组则记为跳过，全部移出则记为暂不关注。
+            移出所选观察组；仍在其他组时本次归类为已观察，全部移出则为暂不关注。
           </span>
         ) : null}
         {props.mode === 'membership' ? (
@@ -310,7 +310,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
         {props.mode === 'leave' && selected.length > 0 ? (
           <span style={note} role="status">
             {currentIds.some((id) => !selected.includes(id))
-              ? '移出后仍在其他观察组，将以跳过完成本次归类。'
+              ? '移出后仍属于其他观察组，本次归类为已观察。'
               : '移出后将完全离开观察组，并记为暂不关注。'}
           </span>
         ) : null}

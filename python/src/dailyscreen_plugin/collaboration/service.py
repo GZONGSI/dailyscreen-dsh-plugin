@@ -93,9 +93,7 @@ READ_CONFLICTS = "collaboration.conflicts"
 HUMAN_WRITE_COMMANDS = frozenset(
     (
         "candidate.act",
-        "candidate.cleanup",
         "observation.observe",
-        "observation.skip",
         "observation.leave",
         "observation.membership.save",
         "observation.star.set",
@@ -120,9 +118,7 @@ def _ordered_bindings(
 #: 人工命令的中文摘要，只用于工作台/工具展示。
 _HUMAN_ACTIONS = {
     "candidate.act": "人工归类",
-    "candidate.cleanup": "人工清理待归类池",
     "observation.observe": "人工加入观察",
-    "observation.skip": "人工跳过候选",
     "observation.leave": "人工移出观察组",
     "observation.membership.save": "人工保存观察关系",
     "observation.star.set": "人工设置组内星标",
@@ -1989,13 +1985,10 @@ class CollaborationService:
     ) -> tuple[list[dict[str, str]], bool]:
         """人工命令影响的业务对象：冲突只对同 (kind, id) 的在途写入成立。
 
-        第二个返回值表示批量对象被截断（目前只有 ``candidate.cleanup``：待归类池
-        可能超过一次写入上限），用于在冲突摘要里说明只检查了前 N 个。
+        第二个返回值固定为 False：清理已改为按勾选对象提交，不再有池展开截断。
         """
         if not isinstance(payload, dict):
             return [], False
-        if command == "candidate.cleanup":
-            return CollaborationService._cleanup_objects(conn, payload)
         if command == "candidate.act":
             items = payload.get("items")
             if not isinstance(items, list):
@@ -2008,7 +2001,7 @@ class CollaborationService:
                 if isinstance(candidate_id, str) and candidate_id.strip():
                     objects.append({"kind": "candidate", "id": candidate_id.strip()})
             return objects, False
-        if command in ("observation.observe", "observation.skip", "observation.leave"):
+        if command in ("observation.observe", "observation.leave"):
             candidate_id = payload.get("candidateId")
             if isinstance(candidate_id, str) and candidate_id.strip():
                 return [{"kind": "candidate", "id": candidate_id.strip()}], False
@@ -2034,27 +2027,6 @@ class CollaborationService:
                 return [{"kind": "note", "id": note_id.strip()}], False
             return [], False
         return [], False
-
-    @staticmethod
-    def _cleanup_objects(
-        conn: sqlite3.Connection, payload: dict[str, Any]
-    ) -> tuple[list[dict[str, str]], bool]:
-        """清理池展开：与清理命令、`candidate.cleanup-pool` 共用同一选择规则。"""
-        raw_date = payload.get("importDate")
-        if raw_date is not None:
-            if not isinstance(raw_date, str) or not raw_date.strip():
-                # 日期非法时不猜范围：让清理命令自己给出 invalid-input。
-                return [], False
-            import_date: str | None = raw_date.strip()
-        else:
-            import_date = None
-        pool = classification_store.cleanup_candidates(conn, import_date)
-        truncated = len(pool) > MAX_WRITE_OBJECTS
-        objects = [
-            {"kind": "candidate", "id": candidate["candidateId"]}
-            for candidate in pool[:MAX_WRITE_OBJECTS]
-        ]
-        return objects, truncated
 
     @staticmethod
     def _human_summary(

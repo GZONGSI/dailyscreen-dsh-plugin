@@ -89,8 +89,11 @@ test('只缺可选能力时连接与业务照常，对应入口标记为关闭',
       },
     }), { code: 'invalid-input' })
     assert.deepEqual((await client.read('candidate.queue')).filters, {
-      importDate: '2026-11-16', selectionKinds: ['first', 'repeat'],
-      scopes: ['unprocessed', 'processed'], observation: 'all',
+      importDate: '2026-11-16',
+      states: ['pending', 'later', 'observed', 'dismissed', 'cleared'],
+      observation: 'all',
+      library: false,
+      backlog: false,
     })
   } finally {
     await client.stop()

@@ -678,9 +678,9 @@ export interface DailyscreenDecideArgs {
     | 'later'
     | 'dismiss'
     | 'reclassify'
-    | 'cleanup'
+    /** Q31：清理只作用于显式列出的已勾选证券，不再按导入日整池清理。 */
+    | 'clear'
     | 'observe'
-    | 'skip'
     | 'leave'
     | 'star'
   items?: Array<{ candidateId: string; expectedRevision: number | string }>

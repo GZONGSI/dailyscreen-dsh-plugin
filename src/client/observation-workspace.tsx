@@ -31,6 +31,7 @@ import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from '
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { GearIcon } from './icons.tsx'
+import { useChartPreview, useNearbyCharts } from './market-chart.tsx'
 import { ObservationDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
 import { observationPreviewInFilter, selectObservationIntent } from './preview.ts'
@@ -59,7 +60,7 @@ export interface ObservationWorkspaceProps {
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
   openSecurity?: { securityId: string; nonce: number } | null
-  /** 切到候选工作区，已在待归类池时只读打开目标。 */
+  /** 切到候选工作区，待归类股票只读打开目标。 */
   onOpenCandidate: (securityId: string, readOnly?: boolean) => void
   /**
    * 进入周期复盘：观察组行带 `groupId`，个股详情带 `securityId`；
@@ -294,13 +295,15 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   }, [clearPreview])
 
   /** 只读读取一只证券作为临时详情；失败时提示原因并回到列表。 */
+  const { start, warm } = useChartPreview()
   const openPreview = React.useCallback(async (securityId: string): Promise<void> => {
     const token = ++previewSeq.current
-    applyPreview(null)
     setPreviewLoading(true)
     setError(null)
     try {
-      const next = await api.fetchObservationSecurity(securityId)
+      const reading = api.fetchObservationSecurity(securityId)
+      start(securityId)
+      const next = await reading
       if (token === previewSeq.current) applyPreview(next)
     } catch (cause) {
       if (token !== previewSeq.current) return
@@ -310,7 +313,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     } finally {
       if (token === previewSeq.current) setPreviewLoading(false)
     }
-  }, [applyPreview, backToList])
+  }, [applyPreview, backToList, start])
 
   const writeView = React.useCallback(async (
     input: JsonObject,
@@ -497,30 +500,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     })
   }
 
+  /**
+   * 外部入口打开候选详情（Q34）：只读切换到候选页的证券详情，不写队列位置或查看标记。
+   */
   const openCandidate = async (operation: PendingOpen, retry: boolean): Promise<boolean> => {
-    try {
-      await recoverCommand(
-        'candidate.view',
-        { candidateId: operation.candidateId },
-        operation.requestId,
-        retry,
-      )
-      setPendingOpen(null)
-      // 显式去归类会切到候选工作区；离开前收起临时详情，回来按 Core 游标展示。
-      clearPreview()
-      props.onOpenCandidate(operation.securityId)
-      return true
-    } catch (cause) {
-      if (rejected(cause)) {
-        setPendingOpen(null)
-        setError(messageOf(cause))
-        await load(false, true)
-      } else {
-        setPendingOpen(operation)
-        setError('候选位置结果未知，可用原请求核对并打开候选。')
-      }
-      return false
-    }
+    setPendingOpen(null)
+    clearPreview()
+    props.onOpenCandidate(operation.securityId, true)
+    return true
   }
 
   const retryOpen = async (): Promise<void> => {
@@ -578,11 +565,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         await load(false, true)
         return
       }
-      await openCandidate({
-        candidateId: target.candidateId,
-        securityId: target.securityId,
-        requestId: crypto.randomUUID(),
-      }, false)
+      // 重新归类不推进候选位置（Q35）：留在观察页并回读最新事实。
+      await load(false)
     } finally {
       setBusy(false)
     }
@@ -678,6 +662,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const quoteSortSupported = stocks.some((stock) => stock.performance !== undefined)
   const groupActions = groups.find((group) => group.groupId === groupActionsId)
   const shownSecurityId = previewLoading ? null : preview?.securityId ?? currentId
+  const position = stocks.findIndex(stock => stock.securityId === shownSecurityId)
+  useNearbyCharts(props.active && showDetail && !switching && !viewBusy && !previewLoading && position >= 0
+    ? stocks.slice(position + 1, position + 3).map(stock => stock.securityId) : undefined)
   const expandDetail = !narrow && !expanded ? () => {
     listScroll.current = listRef.current?.scrollTop ?? 0
     setExpanded(true)
@@ -955,6 +942,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       disabled={viewBusy}
                       onSort={selectSort}
                       onStock={selectStock}
+                      onHover={warm}
                       onGroup={(group, securityId) => {
                         if (view?.state.groupId === group.groupId) selectStock(securityId)
                         else void writeView({ groupId: group.groupId }, false, securityId)
@@ -979,15 +967,13 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <section style={card} aria-label="正在读取临时详情"><span style={note}>正在读取个股详情…</span></section>
             ) : preview !== null ? (
               <ObservationDetailCard
-                key={`preview:${preview.securityId}`}
                 candidate={preview}
                 listedQuote={stocks.find((stock) => stock.securityId === preview.securityId)}
                 groupId={view?.state.groupId ?? null}
-                busy={busy || pendingView !== null}
+                busy={busy || previewLoading || pendingView !== null}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
                 inFilter={observationPreviewInFilter(view?.state.groupId ?? null, preview.groupIds)}
                 preview
-                refreshToken={props.factsToken}
                 onExpand={expandDetail}
                 onCollapse={collapseDetail}
                 // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」，
@@ -1023,14 +1009,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               </section>
             ) : (
               <ObservationDetailCard
-                key={detail.securityId}
                 candidate={detail}
                 listedQuote={stocks.find((stock) => stock.securityId === detail.securityId)}
                 groupId={view?.state.groupId ?? null}
                 busy={busy}
                 classifyBlocked={pendingClassify !== null || pendingOpen !== null}
                 inFilter={view?.inFilter ?? true}
-                refreshToken={props.factsToken}
                 onBack={narrow ? () => backToList(detail.securityId) : undefined}
                 onExpand={expandDetail}
                 onCollapse={collapseDetail}

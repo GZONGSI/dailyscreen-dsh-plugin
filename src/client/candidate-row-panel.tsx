@@ -13,7 +13,6 @@ interface CandidateRowPanelProps {
   candidate: CandidateRow
   action: CandidateRowPanelAction
   disabled: boolean
-  updatedCore: boolean
   onObservationSubmit: (command: PendingCommand) => Promise<boolean>
   onNotesChanged: () => Promise<void>
   onClose: (notice?: string) => void
@@ -44,7 +43,7 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
 
   const action = props.action
   const groupAction = action === 'observe' || action === 'leave'
-  const changed = detail !== null && groupAction && !candidateControls(detail, props.updatedCore).includes(action)
+  const changed = detail !== null && groupAction && !candidateControls(detail).includes(action)
   if (detail === null || changed) {
     return (
       <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>

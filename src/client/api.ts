@@ -14,7 +14,6 @@ import {
   API_PREFIX,
   type BatchesResponse,
   type CandidateActionOutcome,
-  type CandidateCleanupResult,
   type CandidateQueueResponse,
   type CandidateDetail,
   type ObservationSecurity,
@@ -898,9 +897,11 @@ export function readCandidateQueue(result: JsonObject): CandidateQueueResponse {
   const candidate = result as unknown as CandidateQueueResponse
   if (
     !Array.isArray(candidate?.items) ||
-    typeof candidate?.cursor !== 'number' ||
+    !(typeof candidate?.position === 'number' || candidate?.position === null) ||
     typeof candidate?.navigationRevision !== 'number' ||
-    typeof candidate?.ended !== 'boolean'
+    typeof candidate?.queueTotal !== 'number' ||
+    typeof candidate?.counts !== 'object' ||
+    typeof candidate?.summary !== 'object'
   ) {
     throw new ApiFailure(0, 'invalid-result', '归类结果的结构不完整，请重新读取候选队列')
   }
@@ -918,15 +919,6 @@ export function readCandidateAction(result: JsonObject): CandidateActionOutcome 
     typeof candidate?.failed !== 'number'
   ) {
     throw new ApiFailure(0, 'invalid-result', '归类动作的结果结构不完整，请刷新后用原 requestId 读回')
-  }
-  return candidate
-}
-
-/** 清理待归类池的回执结果。 */
-export function readCandidateCleanup(result: JsonObject): CandidateCleanupResult {
-  const candidate = result as unknown as CandidateCleanupResult
-  if (typeof candidate?.requestId !== 'string' || typeof candidate?.cleared !== 'number') {
-    throw new ApiFailure(0, 'invalid-result', '清理结果的结构不完整，请刷新后用原 requestId 读回')
   }
   return candidate
 }

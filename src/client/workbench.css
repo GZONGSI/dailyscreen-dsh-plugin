@@ -834,6 +834,74 @@
 .dailyscreen-workbench .ds-candidate-manage button { text-align: start; }
 .dailyscreen-workbench .ds-candidate-manage p { padding: 4px 8px; font-size: 12px; }
 
+/* 摘要：工具栏上或「管理」旁的必看数字，超过 100 只时用红色警示底色（Q10）。 */
+.dailyscreen-workbench .ds-candidate-summary-tool { position: relative; display: inline-flex; }
+.dailyscreen-workbench .ds-candidate-summary-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ds-muted-bg, var(--ds-hover));
+  color: var(--ds-ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.dailyscreen-workbench .ds-candidate-summary-badge[data-warn] {
+  background: var(--ds-error);
+  color: var(--ds-on-accent);
+}
+.dailyscreen-workbench .ds-candidate-popover[data-panel='summary'] { width: min(340px, calc(100% - 2 * var(--ds-inset))); }
+.dailyscreen-workbench .ds-candidate-summary { display: grid; gap: 4px; margin-bottom: 12px; }
+.dailyscreen-workbench .ds-candidate-summary h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.dailyscreen-workbench .ds-candidate-summary-count {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--ds-hover);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.dailyscreen-workbench .ds-candidate-summary-count[data-warn] { background: var(--ds-error); color: var(--ds-on-accent); }
+.dailyscreen-workbench .ds-candidate-summary-progress { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-summary dl { display: grid; gap: 2px; margin: 0; }
+.dailyscreen-workbench .ds-candidate-summary dl div { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+.dailyscreen-workbench .ds-candidate-summary dt { color: var(--ds-muted); }
+.dailyscreen-workbench .ds-candidate-summary dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-summary-list { display: grid; gap: 2px; }
+.dailyscreen-workbench .ds-candidate-summary-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-candidate-summary-entry:hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-candidate-summary-entry strong { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-viewed {
+  margin-inline-start: 6px;
+  color: var(--ds-muted);
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-candidate-viewed[data-viewed='true'] { color: var(--ds-accent); }
+
 .dailyscreen-workbench .ds-candidate-calendar-nav { display: flex; align-items: center; gap: 4px; margin: 8px 0 5px; }
 .dailyscreen-workbench .ds-candidate-calendar-nav button { min-height: 30px; }
 .dailyscreen-workbench .ds-candidate-calendar-nav input {
@@ -1175,6 +1243,10 @@
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-candidate-queue-list { flex: 1 1 auto; min-height: 0; overflow: auto; max-height: 62vh; }
+.dailyscreen-workbench .ds-candidate-queue-list > li {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 64px;
+}
 .dailyscreen-workbench .ds-candidate-queue-toggle { top: 50%; }
 .dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-security-detail {
   box-sizing: border-box;

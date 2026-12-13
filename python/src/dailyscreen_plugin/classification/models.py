@@ -1,17 +1,18 @@
 """候选归类的领域常量与输入校验。
 
-候选项状态、处理动作、筛选与排序的取值集中在这里：Core 写入、HTTP 路由和界面
-都用同一套名字，避免三处各写一份字符串。状态含义沿用 Lite：
+候选状态、处理动作、筛选与排序的取值集中在这里：Core 写入、HTTP 路由和界面
+都用同一套名字，避免三处各写一份字符串。状态按 [Spec Q13/Q14] 只保留五项：
 
-- ``pending`` 待归类；``later`` 稍后处理（仍在待归类池，但在队尾）；
-- ``dismissed`` 暂不关注；``cleared`` 主动清理出待归类池；
-- ``observed`` 表示完成归类并保留观察，``skipped`` 保留旧观察动作的记录。
+- ``pending`` 待决定；``later`` 稍后处理。两类合称**待归类**。
+- ``observed`` 已观察；``dismissed`` 暂不关注；``cleared`` 已清理。三类合称**已归类**。
+
+旧版「已跳过」不再是独立结果：升级时按是否仍有观察关系转换为「已观察」或
+「暂不关注」，既往处理记录保留原文（见 schema v31 迁移）。
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from datetime import date
 
 from ..domain import DomainError
@@ -22,57 +23,66 @@ LATER_STATE = "later"
 DISMISSED_STATE = "dismissed"
 CLEARED_STATE = "cleared"
 OBSERVED_STATE = "observed"
-SKIPPED_STATE = "skipped"
+#: 旧版状态，只用于升级迁移与历史回放；新写入不会再产生。
+LEGACY_SKIPPED_STATE = "skipped"
+#: 兼容统计/历史回放读取的名字；语义等同 `LEGACY_SKIPPED_STATE`。
+SKIPPED_STATE = LEGACY_SKIPPED_STATE
 
-#: 待归类池：还没有完成本次归类。稍后处理仍属于未处理，只是排在队尾。
+#: 待归类：还没有完成本次归类；稍后处理仍属于待归类。
 UNPROCESSED_STATES = (PENDING_STATE, LATER_STATE)
-#: 已处理：离开待归类池；再次入选会重新进入待归类。
-PROCESSED_STATES = (DISMISSED_STATE, CLEARED_STATE, OBSERVED_STATE, SKIPPED_STATE)
+#: 已归类：本次归类已经结束。
+PROCESSED_STATES = (OBSERVED_STATE, DISMISSED_STATE, CLEARED_STATE)
+#: 界面可筛、摘要可统计的全部状态（Q24 / Q13）。
+CANDIDATE_STATES = (PENDING_STATE, LATER_STATE, OBSERVED_STATE, DISMISSED_STATE, CLEARED_STATE)
 
-#: dismiss 保留给已有调用方。工作台使用 skip，按当前观察关系完成归类。
-ACTIONS = ("later", "dismiss", "reclassify", "skip")
+#: 单股与批量共用的状态写入动作；观察关系动作在 Observation 模块。
+ACTIONS = ("later", "dismiss", "reclassify", "clear")
 
-#: 动作 → 写入后的状态；`reclassify` 复用待归类。
+#: 动作 → 写入后的状态。
 TARGET_STATES = {
     "later": LATER_STATE,
     "dismiss": DISMISSED_STATE,
     "reclassify": PENDING_STATE,
+    "clear": CLEARED_STATE,
 }
 
 #: 动作在 `candidate_history.action` 里的名字。
-HISTORY_DISMISSED = "dismissed"
-HISTORY_OBSERVED = "observed"
-HISTORY_SKIPPED = "skipped"
-HISTORY_LEFT_GROUPS = "left_groups"
 HISTORY_ACTIONS = {
     "later": "later",
-    "dismiss": HISTORY_DISMISSED,
+    "dismiss": "dismissed",
     "reclassify": "reclassified",
+    "clear": "cleared",
 }
+#: 观察关系动作写入的处理记录名（由 Observation 模块使用）。
+HISTORY_OBSERVED = "observed"
+HISTORY_LEFT_GROUPS = "left_groups"
+HISTORY_REOPENED = "reopened"
 
 LIST_SORT_COLUMNS = ("close", "changePct", "observed")
 SORT_COLUMNS = ("queue", "code", "name", "firstSeenAt", "lastSelectedOn", "sourceCount", "state", *LIST_SORT_COLUMNS)
 SORT_DIRECTIONS = ("asc", "desc")
-SELECTION_KINDS = ("first", "repeat")
-SCOPES = ("unprocessed", "processed")
 OBSERVATION_FILTERS = ("all", "member", "nonmember")
 
+#: 默认条件 = 最近一个有效导入日的全部候选、五种状态、默认队列顺序（Q19/Q43）。
 DEFAULT_FILTERS = {
-    "importDate": None,
-    "selectionKinds": ["first", "repeat"],
-    "scopes": ["unprocessed", "processed"],
+    "states": list(CANDIDATE_STATES),
     "observation": "all",
+    "importDate": None,
+    "library": False,
+    "backlog": False,
 }
 DEFAULT_SORT = {"column": "queue", "direction": "asc"}
 
 #: 一次批量动作最多涉及的候选数；与 TS 侧 `MAX_CANDIDATE_ACTION_ITEMS` 一致。
 MAX_CANDIDATE_ACTION_ITEMS = 500
-#: `candidate.cleanup-pool` 一次最多返回的候选数；与写入对象上限（500）一致。
-MAX_CLEANUP_POOL_ROWS = 500
 #: 搜索词上限；与 TS 侧 `MAX_CANDIDATE_SEARCH_CHARS` 一致。
 MAX_CANDIDATE_SEARCH_CHARS = 100
 #: 一次队列读取最多装配的行数（个人数据规模下的明确上限）。
 MAX_QUEUE_ROWS = 1000
+#: 历史积压超过该数量时摘要按钮使用红色警示底色（Q10）。
+BACKLOG_WARNING_THRESHOLD = 100
+
+
 def invalid(message: str) -> DomainError:
     return DomainError(ERR_INVALID_INPUT, message)
 
@@ -100,12 +110,23 @@ def normalize_filters(raw: object) -> dict[str, object]:
     end = normalize_import_date(raw.get("importDateEnd"))
     if end is not None and (import_date is None or end < import_date):
         raise invalid("导入日期区间必须有开始日期，结束日期不能早于开始日期")
-    kinds = _choice_list(raw.get("selectionKinds"), SELECTION_KINDS, "selectionKinds")
-    scopes = _choice_list(raw.get("scopes"), SCOPES, "scopes")
+    states = _choice_list(raw.get("states"), CANDIDATE_STATES, "states")
     observation = raw.get("observation", "all")
     if observation not in OBSERVATION_FILTERS:
         raise invalid("observation 必须是 all、member 或 nonmember")
-    filters = {"importDate": import_date, "selectionKinds": kinds, "scopes": scopes, "observation": observation}
+    library = raw.get("library", False)
+    if not isinstance(library, bool):
+        raise invalid("library 必须是布尔值")
+    backlog = raw.get("backlog", False)
+    if not isinstance(backlog, bool):
+        raise invalid("backlog 必须是布尔值")
+    filters = {
+        "states": states,
+        "observation": observation,
+        "importDate": import_date,
+        "library": library,
+        "backlog": backlog,
+    }
     if end is not None and end != import_date:
         filters["importDateEnd"] = end
     return filters
@@ -123,14 +144,6 @@ def normalize_sort(raw: object) -> dict[str, str]:
     if direction not in SORT_DIRECTIONS:
         raise invalid("sort.direction 必须是 asc 或 desc")
     return {"column": column, "direction": direction}
-
-
-def normalize_result(raw: object) -> str | None:
-    if raw is None:
-        return None
-    if raw not in PROCESSED_STATES:
-        raise invalid(f"result 必须是 {', '.join(PROCESSED_STATES)} 之一或 null")
-    return str(raw)
 
 
 def normalize_search(raw: object) -> str:
@@ -154,21 +167,12 @@ def _choice_list(raw: object, allowed: tuple[str, ...], name: str) -> list[str]:
     return [value for value in allowed if value in raw]
 
 
-def state_scope(state: str) -> str:
-    """候选当前状态属于哪个页签；未知状态按已处理展示。"""
-    return "unprocessed" if state in UNPROCESSED_STATES else "processed"
-
-
-def state_rank(state: str, viewed: bool) -> int:
-    """状态排序用的稳定等级：未查看的待归类最前，已清理最后。"""
-    if state == PENDING_STATE:
-        return 1 if viewed else 0
-    order = {LATER_STATE: 2, DISMISSED_STATE: 3, OBSERVED_STATE: 4, SKIPPED_STATE: 5, CLEARED_STATE: 6}
-    return order.get(state, 7)
-
-
-def state_counts(states: Iterable[str]) -> dict[str, int]:
-    counts = {"unprocessed": 0, "processed": 0}
-    for state in states:
-        counts[state_scope(state)] += 1
-    return counts
+def state_rank(state: str) -> int:
+    """状态排序用的稳定等级：待决定、稍后处理、已观察、暂不关注、已清理。"""
+    return {
+        PENDING_STATE: 0,
+        LATER_STATE: 1,
+        OBSERVED_STATE: 2,
+        DISMISSED_STATE: 3,
+        CLEARED_STATE: 4,
+    }.get(state, 5)

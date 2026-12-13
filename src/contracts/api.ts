@@ -425,24 +425,34 @@ export interface RequestsResponse {
   total: number
 }
 
-/** 候选项状态；`observed`/`skipped` 由观察组动作（02_4）写入。 */
-export type CandidateState = 'pending' | 'later' | 'dismissed' | 'cleared' | 'observed' | 'skipped'
+/** 候选状态；按 Spec Q13/Q14 只保留五项（旧「已跳过」在升级时转换）。 */
+export type CandidateState = 'pending' | 'later' | 'observed' | 'dismissed' | 'cleared'
 
-/** 处理范围页签：未处理（待归类池）与已处理。 */
-export type CandidateScope = 'unprocessed' | 'processed'
+/** 全部候选状态，顺序即界面与摘要的固定顺序。 */
+export const CANDIDATE_STATES: readonly CandidateState[] = ['pending', 'later', 'observed', 'dismissed', 'cleared']
 
 /** 一次每日入选是首次还是再次；按导入日筛选时看那一天的选择。 */
 export type CandidateSelectionKind = 'first' | 'repeat'
 
-/** 已应用的归类条件；与服务端持久化的条件同形。 */
+/**
+ * 已应用的归类条件；与服务端持久化的条件同形。
+ *
+ * `states` 多选取并集，再与导入日期、观察关系取交集（Q24）。`library` 为真表示
+ * 摘要的历史积压入口生成的整库范围；`backlog` 进一步限定「最近一次有效入选日
+ * 早于今天且仍待归类」，与摘要计数使用同一条规则（Q10）。默认（无日期、非整库）
+ * 只取最近一个有效导入日的全部候选（Q19）。
+ */
 export interface CandidateFilters {
-  /** 单日或区间起始的导入日；null 表示全部日期。 */
+  states: CandidateState[]
+  observation: 'all' | 'member' | 'nonmember'
+  /** 单日或区间起始的导入日；null 表示默认范围（最近有效导入日）。 */
   importDate: string | null
   /** 区间结束日，含当天。缺省时使用单日。 */
   importDateEnd?: string | null
-  selectionKinds: CandidateSelectionKind[]
-  scopes: CandidateScope[]
-  observation: 'all' | 'member' | 'nonmember'
+  /** 摘要入口生成的整库范围；不提供整库浏览入口，只由摘要显式设置。 */
+  library: boolean
+  /** 只看历史积压（最近一次有效入选早于今天且仍待归类）。 */
+  backlog: boolean
 }
 
 export type CandidateSortColumn =
@@ -471,11 +481,13 @@ export interface CandidateRow {
   name: string
   observed?: boolean
   state: CandidateState
-  queueOrder: number
   firstSeenAt: string
   lastActionAt: string | null
   lastAction: string | null
-  viewedAt: string | null
+  /** 旧版全局查看时间；候选队列改用按队列的 `viewed`（Q11/Q12）。 */
+  viewedAt?: string | null
+  /** 该证券在当前工作队列里是否已查看；与其他队列、观察入口无关。 */
+  viewed?: boolean
   /** 状态写入版本；提交动作时原样带回，过期动作由 Core 识别。 */
   revision: number
   firstSelectedOn: string | null
@@ -758,55 +770,105 @@ export const MAX_SEARCH_ROWS = 20
 /** 查找词上限；与 Python 侧 `MAX_SEARCH_CHARS` 一致。 */
 export const MAX_SEARCH_CHARS = 100
 
-/** 本轮浏览统计：看过的候选数、其中已处理数与池内剩余数。 */
-export interface CandidateRound {
-  viewed: number
+/** 一轮工作队列的计数；五项状态、待归类/已归类、查看拆分与完成进度（Q10/Q13）。 */
+export interface CandidateRoundCounts {
+  total: number
+  pending: number
+  later: number
+  observed: number
+  dismissed: number
+  cleared: number
+  /** 待归类 = 待决定 + 稍后处理。 */
+  unprocessed: number
+  /** 已归类 = 已观察 + 暂不关注 + 已清理。 */
   processed: number
-  remaining: number
+  viewed: number
+  pendingUnviewed: number
+  pendingViewed: number
+  progress: number
+  phase: 'current' | 'previous'
 }
 
-/** 页签数量：按日期、入选类型与搜索计算，不受当前页签影响。 */
-export interface CandidateCounts {
-  unprocessed: number
-  processed: number
+/** 历史积压：全库最近一次有效入选日早于今天且仍待归类的证券（按证券去重）。 */
+export interface CandidateBacklog {
+  total: number
+  pending: number
+  later: number
+  /** 超过阈值时摘要按钮使用红色警示底色。 */
+  warn: boolean
+  threshold: number
+  today: string
+}
+
+/** 一轮队列的只读摘要（回看上一轮时当前轮也保留）。 */
+export interface CandidateRoundBrief {
+  total: number
+  remaining: number
+  position: number | null
+}
+
+/** 队尾提示：完成、进入下一轮或继续处理（Q25/Q26）。 */
+export interface CandidateTail {
+  kind: 'done' | 'next-round' | 'continue'
+  remaining: number
 }
 
 /** `GET /dailyscreen/api/candidates` 与 `candidate.*` 命令的公共浏览结果。 */
 export interface CandidateQueueResponse {
+  /** 只读预取提示；不代表导航结果。 */
+  nextSecurityIds?: string[]
+  /** 当前页（在队列内查找过滤之后的名单）。 */
   items: CandidateRow[]
-  pendingPosition: number | null
-  pendingTotal: number
+  /** 查找过滤后的总数。 */
   total: number
-  selectionToken: string
-  limit: number
+  /** 本工作队列的固定成员数。 */
+  queueTotal: number
   offset: number
-  /** 已有每日入选的导入日（降序），供筛选下拉。 */
-  dates: string[]
-  /** 旧 Core 未声明时，只支持按单日筛选。 */
-  dateRangeSupported?: boolean
-  skipActionSupported?: boolean
+  limit: number
+  /** 这次读取是否使用了一个已存在的工作队列；false 表示本次刚生成默认队列（Q21）。 */
+  initialized: boolean
   filters: CandidateFilters
   search: string
-  result: CandidateState | null
   sort: CandidateSort
-  /** 当前候选（可能是已处理的、或不在当前筛选范围内的）；结束卡时为 null。 */
+  /** 当前候选；空队列、空筛选或空查找时仍保留业务位置对应的候选。 */
   current: CandidateDetail | null
-  cursor: number
-  navigationRevision: number
-  /** 当前停在结束卡上。 */
-  ended: boolean
-  /** 当前候选是否属于左侧列表的筛选结果。 */
-  inFilter: boolean
+  /** 当前候选在所属轮次中的位置（从 1 开始）。 */
+  position: number | null
+  /** 正在看当前轮还是上一轮。 */
+  view: 'current' | 'previous'
+  counts: CandidateRoundCounts
+  summary: { queue: CandidateRoundCounts; backlog: CandidateBacklog }
+  previousRound: CandidateRoundBrief | null
+  /** 回看上一轮时，当前轮的摘要。 */
+  currentRound: CandidateRoundBrief | null
+  tail: CandidateTail | null
+  nextRound: { remaining: number } | null
+  /** 所属轮次里没有待归类证券。 */
+  finished: boolean
+  hasPrevious: boolean
   hasNext: boolean
-  counts: CandidateCounts
-  round: CandidateRound
+  /** 当前候选是否在查找结果中。 */
+  inFilter: boolean
+  /** 最近一个有有效入选记录的导入日与当日去重数量（Q21）。 */
+  latestImportDate: string | null
+  latestImportTotal: number
+  /** 已有每日入选的导入日（降序），供筛选下拉。 */
+  dates: string[]
+  navigationRevision: number
+  selectionToken: string
   nextStep: string
   /** 导航命令：false 表示位置已变化，服务端只回报真实位置。 */
   moved?: boolean
 }
 
-/** 单股/批量归类动作。 */
-export type CandidateAction = 'later' | 'dismiss' | 'reclassify' | 'skip'
+/** 单股/批量归类动作：稍后处理、暂不关注、重新归类、清理（Q4/Q5/Q31）。 */
+export type CandidateAction = 'later' | 'dismiss' | 'reclassify' | 'clear'
+
+/** 单股决定成功后的位置结果（Q25/Q35）。 */
+export interface CandidateAdvance {
+  kind: 'next' | 'round' | 'done' | 'continue' | 'previous'
+  remaining?: number
+}
 
 export interface CandidateActionItem {
   candidateId: string
@@ -824,7 +886,7 @@ export interface CandidateActionResultEntry {
   error: { code: string; message: string } | null
 }
 
-/** `candidate.act` 的回执结果：逐股结果与成功/失败数。 */
+/** `candidate.act` 的回执结果：逐股结果、前进结果与之后的工作队列。 */
 export interface CandidateActionOutcome {
   requestId: string
   requestIds?: string[]
@@ -833,15 +895,12 @@ export interface CandidateActionOutcome {
   succeeded: number
   failed: number
   nextStep: string
+  advance?: CandidateAdvance | null
+  queue?: CandidateQueueResponse
 }
 
-/** `candidate.cleanup` 的回执结果。 */
-export interface CandidateCleanupResult {
-  requestId: string
-  cleared: number
-  importDate: string | null
-  nextStep: string
-}
+/** 轮次动作：下一轮、继续处理、回看上一轮、返回当前轮（Q25–Q29）。 */
+export type CandidateRoundAction = 'next' | 'continue' | 'previous' | 'return'
 
 /** 一次批量动作最多涉及的候选数；与 Python 侧 `MAX_CANDIDATE_ACTION_ITEMS` 一致。 */
 export const MAX_CANDIDATE_ACTION_ITEMS = 500

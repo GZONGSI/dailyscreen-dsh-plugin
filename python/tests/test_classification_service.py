@@ -1,11 +1,12 @@
-"""候选归类的行为测试：真实 CSV 导入 + 真实 Core 入口 + 临时 SQLite。
+"""候选工作队列的行为测试：真实 CSV 导入 + 真实 Core 入口 + 临时 SQLite。
 
-规则来源是 Lite `classification/service.py` 与 `classification/path.py`（提取记录见
-工单 02_3）。这里只经生产入口生成状态：先用真实 ``import.submit`` 发布候选，再用
+规则来源是 [Spec Q1–Q14、Q19–Q46](../../.scratch/2026-12-13-stock-chart-navigation/spec.md)
+与工单 01。这里只经生产入口生成状态：先用真实 ``import.submit`` 发布候选，再用
 ``candidate.*`` 命令与读取核对；期望值是手写的字面量。
 
-多数用例用 4 只证券的固定名单精确构造边界；`RealSampleQueueTest` 另用随包完整证券库
-与 Lite 留存 `watchlist-utf8.csv` 走一遍真实数据。
+覆盖：默认队列与排序、所见即所走、单股决定后的自动前进、五项状态筛选、队列内查找、
+摘要与历史积压、队尾与两轮、批量动作与回执。`RealSampleQueueTest` 另用随包完整
+证券库与 Lite 留存 `watchlist-utf8.csv` 走一遍真实数据。
 """
 
 from __future__ import annotations
@@ -27,9 +28,13 @@ from dailyscreen_plugin.timekit import BEIJING  # noqa: E402
 
 SECURITIES = [
     Security("000001.SZ", "000001", "SZ", "main", "平安银行"),
+    Security("000002.SZ", "000002", "SZ", "main", "万科A"),
+    Security("000004.SZ", "000004", "SZ", "main", "国华网安"),
+    Security("000006.SZ", "000006", "SZ", "main", "深振业A"),
+    Security("000008.SZ", "000008", "SZ", "main", "神州高铁"),
+    Security("300750.SZ", "300750", "SZ", "chinext", "宁德时代"),
     Security("600000.SH", "600000", "SH", "main", "浦发银行"),
     Security("600519.SH", "600519", "SH", "main", "贵州茅台"),
-    Security("300750.SZ", "300750", "SZ", "chinext", "宁德时代"),
 ]
 CATALOG = SecurityCatalog(SECURITIES)
 
@@ -67,6 +72,7 @@ class ClassificationTestBase(unittest.TestCase):
         self.clock = StepClock(beijing(self.clock_start))
         self.core = self._open()
         self.addCleanup(self._close)
+        self._request = 0
 
     def _open(self) -> Core:
         return Core(self.data_dir, clock=self.clock, catalog=CATALOG)
@@ -78,16 +84,22 @@ class ClassificationTestBase(unittest.TestCase):
         self.core.close()
         self.core = self._open()
 
-    def import_codes(self, request_id: str, codes: list[str]) -> dict:
-        """经正式导入入口发布一份 CSV；返回 import.submit 的结果。"""
+    def import_codes(
+        self, request_id: str | list[str], codes: list[str] | None = None
+    ) -> dict:
+        """经正式导入入口发布一份 CSV；兼容 ``(请求名, 代码)`` 与 ``(代码)`` 两种写法。"""
+        if codes is None:
+            codes = request_id if isinstance(request_id, list) else []
+            request_id = f"import-{self._request}"
+        self._request += 1
         content = "代码\n" + "".join(f"{code}\n" for code in codes)
         staging_id = stage(self.core, content)
         return self.core.execute(
-            request_id,
+            str(request_id),
             "web-panel",
             {
                 "name": "import.submit",
-                "input": {"sources": [{"kind": "csv", "name": f"{request_id}.csv", "stagingId": staging_id}]},
+                "input": {"sources": [{"kind": "csv", "name": f"imp-{self._request}.csv", "stagingId": staging_id}]},
             },
         )
 
@@ -97,199 +109,843 @@ class ClassificationTestBase(unittest.TestCase):
     def detail(self, candidate_id: str) -> dict:
         return self.core.read("candidate.detail", {"candidateId": candidate_id})
 
-    def execute(self, name: str, input: dict, request_id: str | None = None) -> dict:
+    def execute(
+        self, name: str, input: dict, request_id: str | None = None, *, context: dict | None = None
+    ) -> dict:
         return self.core.execute(
             request_id or f"{name}-{uuid.uuid4().hex[:8]}",
             "web-panel",
             {"name": name, "input": input},
+            context,
         )
 
-    def command(self, name: str, input: dict, request_id: str | None = None) -> dict:
-        return self.execute(name, input, request_id)["result"]
+    def command(
+        self, name: str, input: dict, request_id: str | None = None, *, context: dict | None = None
+    ) -> dict:
+        return self.execute(name, input, request_id, context=context)["result"]
 
-    def act(self, action: str, *items: dict, request_id: str | None = None) -> dict:
-        return self.command("candidate.act", {"action": action, "items": list(items)}, request_id)
+    def act(self, action: str, *items: dict, request_id: str | None = None, mode: str | None = None) -> dict:
+        """单股与批量动作；默认按条目数推断入口（单股决定才自动前进，Q35）。"""
+        return self.command(
+            "candidate.act",
+            {"action": action, "mode": mode or ("single" if len(items) == 1 else "batch"), "items": list(items)},
+            request_id,
+        )
 
-    def view(self, candidate_id: str) -> dict:
-        return self.command("candidate.view", {"candidateId": candidate_id})
+    def item(self, candidate_id: str, expected_revision: int | None = None) -> dict:
+        return {
+            "candidateId": candidate_id,
+            "expectedRevision": self.detail(candidate_id)["revision"] if expected_revision is None else expected_revision,
+        }
 
-    def navigate(self, direction: str, *, cursor: int, revision: int) -> dict:
+    def view(self, candidate_id: str, queue: dict | None = None) -> dict:
+        latest = queue or self.queue()
+        return self.command(
+            "candidate.view",
+            {"candidateId": candidate_id, "expectedRevision": latest["navigationRevision"]},
+        )
+
+    def navigate(self, direction: str, queue: dict | None = None, *, mark_viewed: bool = True) -> dict:
+        """模拟界面导航：测试默认按卡片视图（打开详情）标记已查看。"""
+        latest = queue or self.queue()
         return self.command(
             "candidate.navigate",
-            {"direction": direction, "expectedCursor": cursor, "expectedRevision": revision},
+            {
+                "direction": direction,
+                "expectedCursor": latest["position"] - 1 if latest["position"] else -1,
+                "expectedRevision": latest["navigationRevision"],
+                "markViewed": mark_viewed,
+            },
         )
 
-    def item(self, candidate_id: str, expected_revision: int) -> dict:
-        return {"candidateId": candidate_id, "expectedRevision": expected_revision}
+    def filter(self, **payload) -> dict:
+        return self.command("candidate.filter", payload)
+
+    def start(self) -> dict:
+        return self.command("candidate.start", {})
+
+    def round_(self, action: str) -> dict:
+        return self.command("candidate.round", {"action": action})
+
+    def create_group(self, name: str = "组一") -> dict:
+        return self.command("observation.group.create", {"name": name})["group"]
+
+    def group_revisions(self, *group_ids: str) -> list[dict]:
+        wanted = set(group_ids)
+        return [
+            {"groupId": row["groupId"], "revision": row["revision"]}
+            for row in self.core.read("observation.groups")["groups"]
+            if row["groupId"] in wanted
+        ]
+
+    def observe(self, candidate_id: str, group_ids: list[str], *, revision: int | None = None) -> dict:
+        return self.command(
+            "observation.observe",
+            {
+                "candidateId": candidate_id,
+                "groupIds": group_ids,
+                "expectedRevision": self.detail(candidate_id)["revision"] if revision is None else revision,
+                "expectedGroups": self.group_revisions(*group_ids),
+            },
+        )
+
+    def leave(self, candidate_id: str, group_ids: list[str], *, revision: int | None = None) -> dict:
+        detail = self.detail(candidate_id)
+        union = set(group_ids) | set(detail["groupIds"])
+        return self.command(
+            "observation.leave",
+            {
+                "candidateId": candidate_id,
+                "groupIds": group_ids,
+                "expectedRevision": detail["revision"] if revision is None else revision,
+                "expectedGroups": self.group_revisions(*union),
+            },
+        )
+
+    def codes(self, payload: dict) -> list[str]:
+        return [row["code"] for row in payload["items"]]
+
+
+class DefaultQueueTest(ClassificationTestBase):
+    def test_default_queue_uses_only_the_latest_import_day(self) -> None:
+        self.import_codes(["000001", "600000"])
+        self.clock.advance(days=1)
+        self.import_codes(["600519", "300750"])
+        queue = self.queue()
+        # 同批按股票代码升序（字符串比较，创业板代码在前）。
+        self.assertEqual(self.codes(queue), ["300750", "600519"])
+        self.assertEqual(queue["latestImportDate"], "2026-11-17")
+        self.assertEqual(queue["latestImportTotal"], 2)
+        self.assertEqual(queue["position"], 1)
+        # Q12：新建队列所有成员均为未查看，打开详情才标记。
+        self.assertFalse(queue["items"][0]["viewed"])
+        self.assertFalse(queue["items"][1]["viewed"])
+        self.assertEqual(queue["counts"]["viewed"], 0)
+
+    def test_default_queue_orders_by_first_selection_batch_desc_then_code(self) -> None:
+        # Q43：上午 A、B、C；下午 C、D、E；晚上 F、G。
+        self.import_codes(["000002", "000004", "000006"])
+        self.clock.advance(minutes=5)
+        self.import_codes(["000006", "000008", "000001"])
+        self.clock.advance(minutes=5)
+        self.import_codes(["600000", "600519"])
+        queue = self.queue()
+        self.assertEqual(
+            self.codes(queue),
+            ["600000", "600519", "000001", "000008", "000002", "000004", "000006"],
+        )
+        self.assertEqual(queue["position"], 1)
+        # 同日重复入选的 000006 仍按上午批次排序。
+        self.assertEqual(queue["items"][-1]["code"], "000006")
+
+    def test_import_does_not_replace_or_extend_the_current_queue(self) -> None:
+        self.import_codes(["000001", "600000"])
+        first = self.queue()
+        self.view("600000.SH", first)
+        self.clock.advance(days=1)
+        self.import_codes(["600519", "300750"])
+        queue = self.queue()
+        self.assertEqual(self.codes(queue), ["000001", "600000"])
+        self.assertEqual(queue["position"], 2)
+        self.assertEqual(queue["latestImportDate"], "2026-11-17")
+        self.assertEqual(queue["latestImportTotal"], 2)
+
+    def test_first_read_reports_uninitialized_queue_and_start_keeps_it(self) -> None:
+        # Q21：没有已建立的工作队列时，导入页据 initialized=false 直接生成最新队列。
+        self.import_codes(["000001", "600000"])
+        first = self.queue()
+        self.assertFalse(first["initialized"])
+        self.assertEqual(first["queueTotal"], 2)
+        self.assertTrue(self.queue()["initialized"])
+        started = self.start()
+        self.assertTrue(started["initialized"])
+        self.assertEqual(self.codes(started), ["000001", "600000"])
+
+    def test_start_latest_clears_conditions_and_positions_first(self) -> None:
+        self.import_codes(["000001", "600000"])
+        self.clock.advance(days=1)
+        self.import_codes(["600519", "300750"])
+        # 先落入一个非默认条件（只看观察组，结果为空）。
+        self.filter(filters={"observation": "member"})
+        self.assertIsNone(self.queue()["position"])
+        started = self.start()
+        self.assertEqual(started["filters"]["states"], ["pending", "later", "observed", "dismissed", "cleared"])
+        self.assertEqual(started["filters"]["observation"], "all")
+        self.assertEqual(started["position"], 1)
+        self.assertEqual(self.codes(started), ["300750", "600519"])
+        self.assertIsNone(started["previousRound"])
+
+    def test_first_upgrade_converts_skipped_once_and_drops_the_old_browse_state(self) -> None:
+        # E1 / Q14 / Q45：旧「已跳过」按观察关系转换一次，旧浏览状态不带入新队列。
+        self.import_codes(["000001", "600000"])
+        group = self.create_group()
+        self.observe("000001.SZ", [group["groupId"]])
+        with self.core.storage.transaction() as conn:
+            conn.execute("UPDATE candidates SET state = 'skipped' WHERE candidate_id = '000001.SZ'")
+            conn.execute("UPDATE candidates SET state = 'skipped' WHERE candidate_id = '600000.SH'")
+            conn.execute("UPDATE schema_meta SET version = 30")
+        self.restart()
+        queue = self.queue()
+        states = {row["candidateId"]: row["state"] for row in queue["items"]}
+        self.assertEqual(states, {"000001.SZ": "observed", "600000.SH": "dismissed"})
+        self.assertEqual(self.detail("000001.SZ")["groups"][0]["groupId"], group["groupId"])
+        # 再次启动不会重复迁移，也不会把处理记录改写成新状态。
+        self.restart()
+        again = {row["candidateId"]: row["state"] for row in self.queue()["items"]}
+        self.assertEqual(again, states)
+
+
+class ViewAndNavigateTest(ClassificationTestBase):
+    def test_view_positions_and_marks_viewed(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750"])
+        queue = self.queue()
+        self.assertEqual(self.codes(queue), ["000001", "300750", "600000", "600519"])
+        self.assertEqual(queue["position"], 1)
+        viewed = self.view("600519.SH", queue)
+        self.assertEqual(viewed["position"], 4)
+        self.assertEqual(viewed["current"]["candidateId"], "600519.SH")
+        self.assertEqual(
+            {row["candidateId"]: row["viewed"] for row in viewed["items"]},
+            {"000001.SZ": False, "300750.SZ": False, "600000.SH": False, "600519.SH": True},
+        )
+        back = self.navigate("previous", viewed)
+        self.assertEqual(back["position"], 3)
+        self.assertEqual(back["current"]["candidateId"], "600000.SH")
+        self.assertTrue(back["items"][2]["viewed"])
+        forward = self.navigate("next", back)
+        self.assertEqual(forward["position"], 4)
+        # 列表视图只换位置、不打开详情：标记不变（Q12）。
+        unmarked = self.navigate("previous", forward, mark_viewed=False)
+        self.assertEqual(unmarked["position"], 3)
+        self.assertEqual(unmarked["counts"]["viewed"], 2)
+
+    def test_navigation_moves_one_row_and_does_not_skip_viewed(self) -> None:
+        # Q1：先看 A，正式定位 D，从 D 回退到 C，再前进到 E，即使 C/E 已浏览过。
+        self.import_codes(["000001", "000002", "000004", "000006", "000008"])
+        queue = self.view("000001.SZ")
+        queue = self.view("000006.SZ", queue)
+        self.assertEqual(queue["position"], 4)
+        back = self.navigate("previous", queue)
+        self.assertEqual(back["current"]["candidateId"], "000004.SZ")
+        forward = self.navigate("next", back)
+        self.assertEqual(forward["current"]["candidateId"], "000006.SZ")
+        end = self.navigate("next", forward)
+        self.assertEqual(end["current"]["candidateId"], "000008.SZ")
+
+    def test_navigation_stops_at_both_ends_without_wrapping(self) -> None:
+        self.import_codes(["000001", "600000"])
+        queue = self.queue()
+        first = self.navigate("previous", queue)
+        self.assertFalse(first["moved"])
+        self.assertEqual(first["position"], 1)
+        last = self.view("600000.SH", first)
+        beyond = self.navigate("next", last)
+        self.assertFalse(beyond["moved"])
+        self.assertEqual(beyond["position"], 2)
+
+    def test_a_late_navigation_does_not_advance_twice(self) -> None:
+        self.import_codes(["000001", "600000", "600519"])
+        queue = self.queue()
+        forward = self.navigate("next", queue)
+        self.assertEqual(forward["position"], 2)
+        stale = self.navigate("next", queue)
+        self.assertFalse(stale["moved"])
+        self.assertEqual(stale["position"], 2)
+
+    def test_view_outside_the_queue_is_rejected(self) -> None:
+        # Q46：队列外证券不能假装在队列里定位。
+        self.import_codes(["300750"])
+        self.clock.advance(days=1)
+        self.import_codes(["000001"])
+        with self.assertRaises(CoreError) as caught:
+            self.view("300750.SZ")
+        self.assertEqual(caught.exception.code, "not-found")
+
+    def test_restart_restores_position_and_viewed_marks(self) -> None:
+        self.import_codes(["000001", "600000", "600519", "300750"])
+        queue = self.view("600519.SH")
+        self.restart()
+        restored = self.queue()
+        self.assertEqual(restored["position"], 4)
+        self.assertEqual(restored["current"]["candidateId"], "600519.SH")
+        self.assertEqual(restored["counts"]["viewed"], 1)
+
+    def test_each_host_profile_keeps_its_own_queue(self) -> None:
+        self.import_codes(["000001", "600000", "600519"])
+        web = {"hostKey": "web"}
+        window = {"hostKey": "desktop"}
+        self.assertEqual(self.core.read("candidate.queue", {}, web)["position"], 1)
+        other = self.core.execute(
+            "navigate-desktop",
+            "web-panel",
+            {
+                "name": "candidate.navigate",
+                "input": {"direction": "next", "expectedCursor": 0, "expectedRevision": 0},
+            },
+            window,
+        )["result"]
+        self.assertEqual(other["position"], 2)
+        self.assertEqual(self.core.read("candidate.queue", {}, web)["position"], 1)
+
+
+class DecisionsTest(ClassificationTestBase):
+    def test_current_decision_advances_one_even_if_neighbour_is_classified(self) -> None:
+        self.import_codes(["000001", "000002", "000004", "000006"])
+        # C（000004）先被归类；当前股 B 决定后仍只前进一位到 C。
+        self.act("dismiss", self.item("000004.SZ"))
+        queue = self.view("000002.SZ")
+        decided = self.act("later", self.item("000002.SZ"))
+        self.assertEqual(decided["advance"], {"kind": "next"})
+        self.assertEqual(decided["queue"]["current"]["candidateId"], "000004.SZ")
+        self.assertEqual(decided["queue"]["position"], 3)
+        self.assertEqual(decided["results"][0]["state"], "later")
+        self.assertEqual(self.detail("000004.SZ")["state"], "dismissed")
+
+    def test_non_current_action_does_not_move_or_mark_viewed(self) -> None:
+        self.import_codes(["000001", "000002", "000004", "000006"])
+        queue = self.view("000004.SZ")
+        acted = self.act("later", self.item("000006.SZ"))
+        self.assertIsNone(acted["advance"])
+        self.assertEqual(acted["queue"]["position"], 3)
+        self.assertEqual(acted["queue"]["current"]["candidateId"], "000004.SZ")
+        row = next(row for row in acted["queue"]["items"] if row["candidateId"] == "000006.SZ")
+        self.assertFalse(row["viewed"])
+
+    def test_reclassify_restores_pending_without_advancing(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        self.act("dismiss", self.item("000002.SZ"))
+        queue = self.view("000002.SZ")
+        self.assertEqual(queue["current"]["state"], "dismissed")
+        restored = self.act("reclassify", self.item("000002.SZ"))
+        self.assertIsNone(restored["advance"])
+        self.assertEqual(restored["queue"]["position"], 2)
+        self.assertEqual(restored["results"][0]["state"], "pending")
+
+    def test_skip_is_no_longer_an_action(self) -> None:
+        self.import_codes(["000001"])
+        with self.assertRaises(CoreError) as caught:
+            self.act("skip", self.item("000001.SZ"))
+        self.assertEqual(caught.exception.code, "invalid-input")
+
+    def test_dismiss_requires_leaving_the_observation_group(self) -> None:
+        self.import_codes(["000001", "000002"])
+        group = self.create_group()
+        self.observe("000001.SZ", [group["groupId"]])
+        blocked = self.act("dismiss", self.item("000001.SZ"))
+        self.assertEqual(blocked["results"][0]["error"]["code"], "state-conflict")
+        self.assertEqual(self.detail("000001.SZ")["state"], "observed")
+
+    def test_observation_decision_completes_and_advances_the_current_stock(self) -> None:
+        # Q4：同一只已在观察组的待归类股票，点「保留观察」完成本次归类并前进。
+        self.import_codes(["000001", "000002", "000004"])
+        group = self.create_group()
+        self.act("later", self.item("000001.SZ"))
+        queue = self.queue()
+        self.assertEqual(queue["current"]["candidateId"], "000002.SZ")
+        kept = self.observe("000002.SZ", [group["groupId"]])
+        self.assertEqual(kept["state"], "observed")
+        self.assertEqual(kept["queue"]["position"], 3)
+        self.assertEqual(kept["queue"]["current"]["candidateId"], "000004.SZ")
+        self.assertEqual(kept["groups"][0]["groupId"], group["groupId"])
+
+    def test_leave_keeps_observation_while_groups_remain_and_dismisses_on_last(self) -> None:
+        # Q14/Q17：移出后仍属于其他组 → 已观察；移出全部组 → 暂不关注。
+        self.import_codes(["000001", "000002"])
+        first = self.create_group("甲组")
+        second = self.create_group("乙组")
+        self.observe("000001.SZ", [first["groupId"], second["groupId"]])
+        kept = self.leave("000001.SZ", [first["groupId"]])
+        self.assertEqual(kept["state"], "observed")
+        self.assertEqual(kept["groupIds"], [second["groupId"]])
+        left = self.leave("000001.SZ", [second["groupId"]])
+        self.assertEqual(left["state"], "dismissed")
+        self.assertEqual(left["groupIds"], [])
+
+    def test_later_keeps_the_queue_position_and_is_filterable(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        queue = self.queue()
+        self.assertEqual(queue["position"], 1)
+        acted = self.act("later", self.item("000001.SZ"))
+        self.assertEqual(acted["queue"]["current"]["candidateId"], "000002.SZ")
+        self.assertEqual(acted["queue"]["position"], 2)
+        kept = self.view("000001.SZ", acted["queue"])
+        self.assertEqual(kept["position"], 1)
+        filtered = self.filter(filters={"states": ["later"]})
+        self.assertEqual(self.codes(filtered), ["000001"])
+        self.assertEqual(filtered["position"], 1)
+
+    def test_batch_actions_do_not_advance_and_report_each_stock(self) -> None:
+        self.import_codes(["000001", "000002", "000004", "000006"])
+        queue = self.view("000002.SZ")
+        later = self.act("later", self.item("000001.SZ"), self.item("000002.SZ"), self.item("000004.SZ"))
+        self.assertEqual((later["succeeded"], later["failed"]), (3, 0))
+        self.assertIsNone(later["advance"])
+        self.assertEqual(later["queue"]["position"], 2)
+        self.assertEqual(later["queue"]["current"]["candidateId"], "000002.SZ")
+        cleared = self.act("clear", self.item("000004.SZ"), self.item("000006.SZ"))
+        self.assertEqual(cleared["succeeded"], 2)
+        blocked = self.act("clear", self.item("000004.SZ"))
+        self.assertEqual(blocked["results"][0]["error"]["code"], "state-conflict")
+        restored = self.act("reclassify", self.item("000004.SZ"))
+        self.assertEqual(restored["results"][0]["state"], "pending")
+        self.assertIsNone(restored["advance"])
+
+    def test_batch_of_one_does_not_advance(self) -> None:
+        # Q31/Q35：是否自动前进由入口决定；批量里只有一只也不改位置。
+        self.import_codes(["000001", "000002", "000004"])
+        queue = self.view("000002.SZ")
+        acted = self.act("later", self.item("000002.SZ"), mode="batch")
+        self.assertIsNone(acted["advance"])
+        self.assertEqual(acted["queue"]["position"], 2)
+        self.assertEqual(acted["queue"]["current"]["candidateId"], "000002.SZ")
+        self.assertEqual(acted["results"][0]["state"], "later")
+        # 同一只通过单股入口提交时才前进。
+        single = self.act("later", self.item("000002.SZ"), mode="single")
+        self.assertEqual(single["advance"], {"kind": "next"})
+        self.assertEqual(single["queue"]["position"], 3)
+
+    def test_act_replay_returns_the_saved_receipt(self) -> None:
+        self.import_codes(["000001", "600000"])
+        items = [{"candidateId": "000001.SZ", "expectedRevision": 0}]
+        first = self.act("later", *items, request_id="act-replay")
+        replay = self.act("later", *items, request_id="act-replay")
+        self.assertEqual(first, replay)
+        with self.assertRaises(CoreError) as caught:
+            self.act("dismiss", *items, request_id="act-replay")
+        self.assertEqual(caught.exception.code, "request-conflict")
+
+    def test_partial_failure_keeps_successes_and_retry_only_retries_failures(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        self.act("later", self.item("000002.SZ"))
+        outcome = self.act(
+            "later",
+            self.item("000001.SZ"),
+            {"candidateId": "000002.SZ", "expectedRevision": 0},
+        )
+        self.assertEqual((outcome["succeeded"], outcome["failed"]), (1, 1))
+        self.assertEqual(outcome["results"][1]["error"]["code"], "state-conflict")
+        self.assertEqual(self.detail("000001.SZ")["state"], "later")
+        self.assertEqual(self.detail("000002.SZ")["state"], "later")
+        retry = self.act("later", self.item("000002.SZ"))
+        self.assertEqual(retry["succeeded"], 1)
 
 
 class FilterTest(ClassificationTestBase):
-    def test_observation_scope_uses_membership_instead_of_candidate_state(self) -> None:
-        self.import_codes("observation-filter", ["000001", "600000"])
-        self.act("later", self.item("000001.SZ", 0))
+    def prepare(self) -> None:
+        """day1：000001 待决定、000002 已观察、000004 稍后处理；day2：000006 已清理。"""
+        self.import_codes(["000001", "000002", "000004"])
+        group = self.create_group()
+        self.observe("000002.SZ", [group["groupId"]])
+        self.act("later", self.item("000004.SZ"))
+        self.clock.advance(days=1)
+        self.import_codes(["000006"])
+        self.act("clear", self.item("000006.SZ"))
+        self.start()
+        self.clock.advance(days=1)
+
+    def test_states_union_and_observation_intersection(self) -> None:
+        self.prepare()
+        # 默认日只有 day2 的 000006，已清理 → 待归类筛选为空。
+        empty = self.filter(filters={"states": ["pending", "later"]})
+        self.assertEqual(empty["total"], 0)
+        self.assertIsNone(empty["current"])
+        whole = self.filter(filters={"library": True, "states": ["pending", "later"]})
+        self.assertEqual(self.codes(whole), ["000001", "000004"])
+        observed = self.filter(filters={"library": True, "states": ["observed"]})
+        self.assertEqual(self.codes(observed), ["000002"])
+        later_or_pending = self.filter(filters={"library": True, "states": ["later"]})
+        self.assertEqual(self.codes(later_or_pending), ["000004"])
+
+    def test_import_date_range_and_observation_filters_intersect_states(self) -> None:
+        self.prepare()
+        day_one = self.filter(filters={"importDate": "2026-11-16", "states": ["pending", "later"]})
+        self.assertEqual(self.codes(day_one), ["000001", "000004"])
+        day_two = self.filter(filters={"importDate": "2026-11-17", "states": ["cleared"]})
+        self.assertEqual(self.codes(day_two), ["000006"])
+        member = self.filter(filters={"library": True, "observation": "member"})
+        self.assertEqual(self.codes(member), ["000002"])
+        nonmember = self.filter(filters={"library": True, "observation": "nonmember", "states": ["pending", "later"]})
+        self.assertEqual(self.codes(nonmember), ["000001", "000004"])
+
+    def test_filter_regenerates_from_first_and_resets_viewed_marks(self) -> None:
+        self.prepare()
+        whole = self.filter(filters={"library": True})
+        self.assertEqual(self.codes(whole), ["000006", "000001", "000002", "000004"])
+        viewed = self.view("000004.SZ", whole)
+        self.assertEqual(viewed["position"], 4)
+        regenerated = self.filter(filters={"library": True, "states": ["pending", "later"]})
+        self.assertEqual(regenerated["position"], 1)
+        self.assertEqual(regenerated["current"]["candidateId"], "000001.SZ")
+        # 新队列清空上一队列的查看标记（Q11/Q12）。
+        self.assertEqual(regenerated["counts"]["viewed"], 0)
+
+    def test_empty_filter_result_clears_the_current_stock(self) -> None:
+        self.prepare()
+        empty = self.filter(filters={"states": ["observed"], "importDate": "2026-11-17"})
+        self.assertIsNone(empty["current"])
+        self.assertIsNone(empty["position"])
+        self.assertEqual(empty["total"], 0)
+
+    def test_search_stays_inside_the_queue_and_keeps_the_position(self) -> None:
+        self.prepare()
+        queue = self.filter(filters={"library": True})
+        queue = self.view("000004.SZ", queue)
+        hit = self.filter(search="000001")
+        self.assertEqual(self.codes(hit), ["000001"])
+        self.assertEqual(hit["total"], 1)
+        self.assertEqual(hit["position"], queue["position"])
+        self.assertEqual(hit["current"]["candidateId"], "000004.SZ")
+        self.assertFalse(hit["inFilter"])
+        miss = self.filter(search="300750")
+        self.assertEqual(miss["total"], 0)
+        self.assertEqual(miss["position"], queue["position"])
+        cleared = self.filter(search="")
+        self.assertEqual(cleared["position"], queue["position"])
+        self.assertEqual(len(cleared["items"]), 4)
+
+    def test_search_does_not_replace_the_previous_round(self) -> None:
+        self.prepare()
+        queue = self.filter(filters={"library": True, "states": ["pending", "later"]})
+        self.view("000001.SZ", queue)
+        self.act("later", self.item("000001.SZ"))
+        self.assertEqual(self.queue()["position"], 2)
+        self.act("dismiss", self.item("000004.SZ"))
+        previous = self.queue()["previousRound"]
+        self.assertEqual(previous["total"], 2)
+        searched = self.filter(search="000002")
+        self.assertEqual(searched["total"], 0)
+        self.assertEqual(searched["previousRound"], previous)
+        self.assertEqual(searched["view"], "current")
+
+    def test_sort_change_regenerates_and_clears_the_previous_round(self) -> None:
+        self.prepare()
+        queue = self.filter(filters={"library": True, "states": ["pending", "later"]})
+        self.view("000001.SZ", queue)
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000004.SZ"))
+        self.assertEqual(self.queue()["previousRound"]["total"], 2)
+        sorted_ = self.filter(sort={"column": "code", "direction": "desc"})
+        self.assertIsNone(sorted_["previousRound"])
+        # 000004 已在第一轮完成归类，新的整库待归类队列只剩 000001。
+        self.assertEqual(self.codes(sorted_), ["000001"])
+        self.assertEqual(sorted_["position"], 1)
+
+    def test_filter_patch_preserves_other_conditions(self) -> None:
+        self.prepare()
+        first = self.filter(filters={"library": True, "states": ["pending", "later"]})
+        self.assertEqual(self.codes(first), ["000001", "000004"])
+        patched = self.filter(filterPatch={"states": ["later"]})
+        self.assertEqual(self.codes(patched), ["000004"])
+        self.assertTrue(patched["filters"]["library"])
+
+
+class SummaryTest(ClassificationTestBase):
+    def test_queue_counts_split_pending_by_viewed_and_backlog_uses_yesterday(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        group = self.create_group()
+        self.observe("000002.SZ", [group["groupId"]])
+        self.act("later", self.item("000004.SZ"))
+        queue = self.view("000004.SZ")
+        summary = self.queue()["summary"]
+        self.assertEqual(summary["queue"]["total"], 3)
+        self.assertEqual(summary["queue"]["pending"], 1)
+        self.assertEqual(summary["queue"]["later"], 1)
+        self.assertEqual(summary["queue"]["observed"], 1)
+        self.assertEqual(summary["queue"]["viewed"], 1)
+        self.assertEqual(summary["queue"]["pendingViewed"], 0)
+        self.assertEqual(summary["queue"]["pendingUnviewed"], 1)
+        self.assertEqual(summary["queue"]["progress"], round(1 / 3, 4))
+        # 今天（导入同一天）还不算历史积压。
+        self.assertEqual(summary["backlog"]["total"], 0)
+        self.clock.advance(days=1)
+        backlog = self.queue()["summary"]["backlog"]
+        self.assertEqual((backlog["total"], backlog["pending"], backlog["later"]), (2, 1, 1))
+        self.assertFalse(backlog["warn"])
+
+    def test_backlog_warning_clears_after_one_decision(self) -> None:
+        # Q10：全库历史积压 101 只时红底，完成 1 只后降为 100 并解除警示。
+        yesterday = "2026-11-15"
         with self.core.storage.transaction() as conn:
-            conn.executemany(
-                "INSERT INTO observation_groups (group_id, name) VALUES (?, ?)",
-                [("group-1", "组一"), ("group-2", "组二")],
-            )
-            conn.executemany(
-                "INSERT INTO observation_memberships (security_id, group_id, created_at) VALUES (?, ?, ?)",
-                [("000001.SZ", "group-1", "2026-11-16T01:00:00.000Z"),
-                 ("000001.SZ", "group-2", "2026-11-16T01:00:00.000Z")],
-            )
-        self.command("candidate.filter", {"filters": {"observation": "member"}})
-        self.assertEqual([row["code"] for row in self.queue()["items"]], ["000001"])
-        self.assertEqual(self.detail("000001.SZ")["state"], "later")
-        dismissed = self.act("dismiss", self.item("000001.SZ", 1))
-        self.assertEqual(dismissed["results"][0]["error"]["code"], "state-conflict")
-        self.assertEqual(self.detail("000001.SZ")["state"], "later")
-        self.command("candidate.filter", {"filters": {"observation": "nonmember"}})
-        self.assertEqual([row["code"] for row in self.queue()["items"]], ["600000"])
+            for index in range(101):
+                security_id = f"9{index:05d}.SZ"
+                conn.execute(
+                    "INSERT INTO candidates (candidate_id, security_id, state, queue_order, first_seen_at)"
+                    " VALUES (?, ?, 'pending', ?, ?)",
+                    (security_id, security_id, index + 1, "2026-11-15T01:00:00.000Z"),
+                )
+                conn.execute(
+                    "INSERT INTO daily_selections (security_id, import_date, batch_id, created_at)"
+                    " VALUES (?, ?, 'synthetic', ?)",
+                    (security_id, yesterday, "2026-11-15T01:00:00.000Z"),
+                )
+        backlog = self.queue()["summary"]["backlog"]
+        self.assertEqual(backlog["total"], 101)
+        self.assertTrue(backlog["warn"])
+        self.act("dismiss", {"candidateId": "900000.SZ", "expectedRevision": 0})
+        shrunk = self.queue()["summary"]["backlog"]
+        self.assertEqual(shrunk["total"], 100)
+        self.assertFalse(shrunk["warn"])
 
-    def test_scope_result_and_import_date_filters(self) -> None:
-        self.import_codes("imp-d1", ["000001", "600000"])
+    def test_a_stock_reselected_today_is_not_historical_backlog(self) -> None:
+        self.import_codes(["000001", "000002"])
         self.clock.advance(days=1)
-        self.import_codes("imp-d2", ["600519"])
-        self.act("dismiss", self.item("000001.SZ", 0))
+        self.import_codes(["000001"])
+        backlog = self.queue()["summary"]["backlog"]
+        self.assertEqual(backlog["total"], 1)
+        self.assertEqual(backlog["pending"], 1)
+        self.assertEqual(self.codes(self.queue()), ["000001"])
 
-        unprocessed = self.command("candidate.filter", {"filters": {"scopes": ["unprocessed"]}})
-        self.assertEqual([row["code"] for row in unprocessed["items"]], ["600000", "600519"])
-        self.assertEqual(unprocessed["counts"], {"unprocessed": 2, "processed": 1})
-
-        processed = self.command(
-            "candidate.filter",
-            {"filters": {"scopes": ["processed"], "selectionKinds": ["first", "repeat"]}, "result": "dismissed"},
-        )
-        self.assertEqual([row["code"] for row in processed["items"]], ["000001"])
-
-        day_two = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": "2026-11-17", "scopes": ["unprocessed", "processed"]}, "result": None},
-        )
-        self.assertEqual([row["code"] for row in day_two["items"]], ["600519"])
-
-    def test_first_and_repeat_selection_kinds_use_the_filtered_import_date(self) -> None:
-        self.import_codes("imp-k1", ["000001", "600000"])
-        self.act("dismiss", self.item("000001.SZ", 0))
+    def test_backlog_entry_replaces_the_queue_with_earliest_first(self) -> None:
+        self.import_codes(["000002"])
         self.clock.advance(days=1)
-        self.import_codes("imp-k2", ["000001", "600519"])
-
-        first = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": "2026-11-17", "selectionKinds": ["first"]}},
-        )
-        self.assertEqual([row["code"] for row in first["items"]], ["600519"])
-
-        repeat = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": "2026-11-17", "selectionKinds": ["repeat"]}},
-        )
-        self.assertEqual([row["code"] for row in repeat["items"]], ["000001"])
-        reopened = repeat["items"][0]
-        self.assertEqual(reopened["state"], "pending")
-        self.assertEqual(reopened["selectionCount"], 2)
-        self.assertEqual(reopened["firstSelectedOn"], "2026-11-16")
-        self.assertEqual(reopened["lastSelectedOn"], "2026-11-17")
-
-    def test_first_and_repeat_without_a_date_mean_single_and_multiple_selections(self) -> None:
-        self.import_codes("imp-k1", ["000001", "600000"])
-        self.act("dismiss", self.item("000001.SZ", 0))
+        self.import_codes(["000001"])
         self.clock.advance(days=1)
-        self.import_codes("imp-k2", ["000001"])
-
-        first = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": None, "selectionKinds": ["first"], "scopes": ["unprocessed", "processed"]}},
+        entry = self.filter(
+            filters={"states": ["pending", "later"], "library": True, "backlog": True},
+            sort={"column": "lastSelectedOn", "direction": "asc"},
+            search="",
         )
-        self.assertEqual([row["code"] for row in first["items"]], ["600000"])
+        self.assertEqual(self.codes(entry), ["000002", "000001"])
+        self.assertEqual(entry["position"], 1)
+        self.assertTrue(entry["filters"]["library"])
+        self.assertTrue(entry["filters"]["backlog"])
 
-        repeat = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": None, "selectionKinds": ["repeat"], "scopes": ["unprocessed", "processed"]}},
-        )
-        self.assertEqual([row["code"] for row in repeat["items"]], ["000001"])
-
-    def test_search_matches_name_or_code_and_sorting_is_server_side(self) -> None:
-        self.import_codes("imp-s1", ["300750", "000001", "600000"])
-
-        by_name = self.command("candidate.filter", {"search": "平安"})
-        self.assertEqual([row["code"] for row in by_name["items"]], ["000001"])
-
-        by_code = self.command("candidate.filter", {"search": "6000"})
-        self.assertEqual([row["code"] for row in by_code["items"]], ["600000"])
-
-        descended = self.command("candidate.filter", {"search": "", "sort": {"column": "code", "direction": "desc"}})
-        self.assertEqual([row["code"] for row in descended["items"]], ["600000", "300750", "000001"])
-
-    def test_queue_returns_one_page_with_the_matching_total(self) -> None:
-        self.import_codes("imp-p", ["300750", "000001", "600000"])
-        page = self.queue(limit=2, offset=1)
-        self.assertEqual(page["total"], 3)
-        self.assertEqual([row["code"] for row in page["items"]], ["300750", "600000"])
-        self.assertEqual(page["limit"], 2)
-        self.assertEqual(page["offset"], 1)
-
-    def test_import_date_range_uses_matching_selections_and_restores_after_restart(self) -> None:
-        self.import_codes("range-nov", ["000001", "600000"])
-        self.clock.advance(days=14)
-        self.import_codes("range-dec-first", ["000001", "600519"])
+    def test_backlog_scope_excludes_today_and_matches_the_summary(self) -> None:
+        # Q10：历史积压只含最近一次有效入选早于今天的待归类证券。
+        self.import_codes(["000001", "000002"])
         self.clock.advance(days=1)
-        self.import_codes("range-dec-last", ["000001", "600519"])
+        self.import_codes(["000001"])
+        backlog = self.queue()["summary"]["backlog"]
+        self.assertEqual((backlog["total"], backlog["pending"]), (1, 1))
+        entry = self.filter(
+            filters={"states": ["pending", "later"], "library": True, "backlog": True},
+            sort={"column": "lastSelectedOn", "direction": "asc"},
+            search="",
+        )
+        self.assertEqual(self.codes(entry), ["000002"], "今日再次入选的 000001 不计入积压")
+        self.assertEqual(entry["counts"]["total"], backlog["total"])
+        self.assertEqual(entry["summary"]["backlog"]["total"], 1)
 
-        filters = {"importDate": "2026-11-30", "importDateEnd": "2026-12-01"}
-        first = self.command("candidate.filter", {"filters": {**filters, "selectionKinds": ["first"]}})
-        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in first["items"]], [
-            ("600519", "2026-11-30"),
-        ])
-        self.assertEqual(first["items"][0]["lastSelectedOn"], "2026-12-01")
-        repeat = self.command("candidate.filter", {"filters": {**filters, "selectionKinds": ["repeat"]}})
-        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in repeat["items"]], [
-            ("000001", "2026-12-01"), ("600519", "2026-12-01"),
-        ])
+    def test_repeating_the_backlog_entry_regenerates_members(self) -> None:
+        # Q10：再次点击入口按最新状态重新生成队列。
+        self.import_codes(["000001", "000002"])
+        self.clock.advance(days=1)
+        self.clock.advance(days=1)
+        filters = {"states": ["pending", "later"], "library": True, "backlog": True}
+        entry = self.filter(filters=filters, sort={"column": "lastSelectedOn", "direction": "asc"}, search="")
+        self.assertEqual(self.codes(entry), ["000001", "000002"])
+        current = entry["current"]["candidateId"]
+        self.act("dismiss", self.item(current))
+        kept = self.filter(filters=filters, sort={"column": "lastSelectedOn", "direction": "asc"}, search="")
+        self.assertEqual(self.codes(kept), ["000001", "000002"], "条件未变时保留原固定成员（Q7）")
+        refreshed = self.filter(
+            filters=filters, sort={"column": "lastSelectedOn", "direction": "asc"}, search="", refresh=True,
+        )
+        self.assertEqual(len(refreshed["items"]), 1, "再次点击入口按最新状态重新生成")
+
+
+class RoundTest(ClassificationTestBase):
+    def test_tail_auto_next_round_when_remaining_decreases(self) -> None:
+        # Q8/Q25：A 稍后、B 仅浏览、C 和 D 完成 → 自动进入 [A, B] 并定位 A。
+        self.import_codes(["000001", "000002", "000004", "000006"])
+        first = self.act("later", self.item("000001.SZ"))
+        self.assertEqual(first["queue"]["position"], 2)
+        viewed = self.navigate("next", first["queue"])
+        self.assertEqual(viewed["current"]["candidateId"], "000004.SZ")
+        self.act("dismiss", self.item("000004.SZ"))
+        tail = self.act("dismiss", self.item("000006.SZ"))
+        self.assertEqual(tail["advance"], {"kind": "round", "remaining": 2})
+        queue = tail["queue"]
+        self.assertEqual(self.codes(queue), ["000001", "000002"])
+        self.assertEqual(queue["position"], 1)
+        self.assertEqual(queue["current"]["candidateId"], "000001.SZ")
+        self.assertEqual(queue["previousRound"]["total"], 4)
+        self.assertEqual(queue["previousRound"]["remaining"], 2)
+        self.assertEqual(queue["counts"]["unprocessed"], 2)
+
+    def test_tail_without_decrease_offers_continue(self) -> None:
+        # Q25：本轮 2 只都标稍后，数量未减少，停在末只并提供「继续处理」。
+        self.import_codes(["000001", "000002"])
+        self.act("later", self.item("000001.SZ"))
+        tail = self.act("later", self.item("000002.SZ"))
+        self.assertEqual(tail["advance"], {"kind": "continue", "remaining": 2})
+        queue = tail["queue"]
+        self.assertEqual(queue["position"], 2)
+        self.assertEqual(queue["tail"], {"kind": "continue", "remaining": 2})
+        self.assertFalse(queue["finished"])
+        continued = self.round_("continue")
+        self.assertEqual(self.codes(continued), ["000001", "000002"])
+        self.assertEqual(continued["position"], 1)
+        self.assertIsNotNone(continued["previousRound"])
+
+    def test_tail_done_when_the_last_stock_is_classified(self) -> None:
+        self.import_codes(["000001"])
+        tail = self.act("dismiss", self.item("000001.SZ"))
+        self.assertEqual(tail["advance"], {"kind": "done", "remaining": 0})
+        self.assertEqual(tail["queue"]["tail"], {"kind": "done", "remaining": 0})
+        self.assertTrue(tail["queue"]["finished"])
+
+    def test_processed_tail_shows_next_round(self) -> None:
+        # Q26：末只已归类、队列仍有待归类 → 「下一轮（N）」。
+        self.import_codes(["000001", "000002"])
+        self.act("dismiss", self.item("000002.SZ"))
+        queue = self.view("000002.SZ")
+        self.assertEqual(queue["tail"], {"kind": "next-round", "remaining": 1})
+        next_round = self.round_("next")
+        self.assertEqual(self.codes(next_round), ["000001"])
+        self.assertEqual(next_round["position"], 1)
+
+    def test_previous_round_switch_restores_members_position_and_marks(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        self.view("000001.SZ")
+        self.navigate("next")
+        self.navigate("previous")
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        observed = self.act("dismiss", self.item("000004.SZ"))
+        queue = observed["queue"]
+        self.assertEqual(self.codes(queue), ["000001"])
+        previous = self.round_("previous")
+        self.assertEqual(previous["view"], "previous")
+        self.assertEqual(self.codes(previous), ["000001", "000002", "000004"])
+        self.assertEqual(previous["position"], 3)
+        self.assertEqual(previous["counts"]["viewed"], 2)
+        self.assertEqual(previous["currentRound"]["total"], 1)
+        returned = self.round_("return")
+        self.assertEqual(returned["view"], "current")
+        self.assertEqual(returned["position"], 1)
+        again = self.round_("previous")
+        self.assertEqual(again["position"], 3)
+
+    def test_return_appends_stocks_reclassified_during_review_once(self) -> None:
+        # Q29/Q30：回看第一轮把 C 重新归类，返回当前轮时只追加一次。
+        self.import_codes(["000001", "000002", "000004"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        tail = self.act("dismiss", self.item("000004.SZ"))
+        self.assertEqual(self.codes(tail["queue"]), ["000001"])
+        previous = self.round_("previous")
+        self.assertEqual(previous["current"]["candidateId"], "000004.SZ")
+        self.act("reclassify", self.item("000004.SZ"))
+        returned = self.round_("return")
+        self.assertEqual(self.codes(returned), ["000001", "000004"])
+        self.assertEqual(returned["position"], 1)
+        self.assertEqual(returned["current"]["candidateId"], "000001.SZ")
+        # 再次往返不重复追加。
+        self.round_("previous")
+        second = self.round_("return")
+        self.assertEqual(self.codes(second), ["000001", "000004"])
+
+    def test_reviewing_the_previous_round_never_starts_a_new_round(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        previous = self.round_("previous")
+        self.assertEqual(previous["current"]["candidateId"], "000002.SZ")
+        # 回看期间重新归类并再次决定当前股：仍留在上一轮，不生成新的轮次。
+        self.act("reclassify", self.item("000002.SZ"))
+        decided = self.act("dismiss", self.item("000002.SZ"))
+        self.assertEqual(decided["advance"], {"kind": "previous"})
+        self.assertEqual(decided["queue"]["view"], "previous")
+        self.assertEqual(self.codes(decided["queue"]), ["000001", "000002"])
+        with self.assertRaises(CoreError) as caught:
+            self.round_("next")
+        self.assertEqual(caught.exception.code, "state-conflict")
+
+    def test_third_round_keeps_only_the_second_round_as_previous(self) -> None:
+        self.import_codes(["000001", "000002", "000004", "000006"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("later", self.item("000002.SZ"))
+        self.act("later", self.item("000004.SZ"))
+        second = self.act("dismiss", self.item("000006.SZ"))["queue"]
+        self.assertEqual(self.codes(second), ["000001", "000002", "000004"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("later", self.item("000002.SZ"))
+        third = self.act("dismiss", self.item("000004.SZ"))["queue"]
+        self.assertEqual(self.codes(third), ["000001", "000002"])
+        self.assertEqual(third["previousRound"]["total"], 3)
+        back = self.round_("previous")
+        self.assertEqual(self.codes(back), ["000001", "000002", "000004"])
+        with self.assertRaises(CoreError):
+            self.round_("previous")
+
+    def test_state_restores_the_round_being_reviewed_after_restart(self) -> None:
+        # Q30：退出时正在回看上一轮，重开仍在上一轮原位置。
+        self.import_codes(["000001", "000002"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        previous = self.round_("previous")
         self.restart()
-        self.assertEqual(self.queue()["filters"]["importDateEnd"], "2026-12-01")
-        self.assertEqual(self.queue()["items"], repeat["items"])
-        self.assertEqual(self.detail("600519.SH")["lastSelectedOn"], "2026-12-01")
+        restored = self.queue()
+        self.assertEqual(restored["view"], "previous")
+        self.assertEqual(restored["position"], previous["position"])
+        self.assertEqual(self.codes(restored), ["000001", "000002"])
+        returned = self.round_("return")
+        self.assertEqual(self.codes(returned), ["000001"])
 
-        single = self.command("candidate.filter", {"filters": {"importDate": "2026-11-30"}})
-        self.assertEqual([(row["code"], row["matchedSelectedOn"]) for row in single["items"]], [
-            ("000001", "2026-11-30"), ("600519", "2026-11-30"),
-        ])
 
-    def test_invalid_filter_values_are_rejected(self) -> None:
+class QueueReadTest(ClassificationTestBase):
+    def test_queue_pages_within_the_fixed_members(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        first = self.queue(limit=2)
+        self.assertEqual((first["total"], first["queueTotal"], len(first["items"])), (3, 3, 2))
+        second = self.queue(limit=2, offset=2)
+        self.assertEqual([row["code"] for row in second["items"]], ["000004"])
+        self.assertEqual(second["position"], 1)
+
+    def test_scoped_read_filters_by_security_without_touching_the_human_queue(self) -> None:
+        # Agent 工具按固定交付范围读取：只返回范围内证券，不读写工作队列位置。
+        self.import_codes(["000001", "000002", "000004"])
+        scoped = self.core.read(
+            "candidate.queue",
+            {
+                "securityIds": ["000001.SZ", "000004.SZ"],
+                "states": ["pending"],
+                "filters": {"states": ["pending"]},
+                "sort": {"column": "code", "direction": "asc"},
+                "limit": 10,
+                "offset": 0,
+            },
+        )
+        self.assertEqual([row["code"] for row in scoped["items"]], ["000001", "000004"])
+        self.assertEqual(scoped["total"], 2)
+        self.assertEqual(self.queue(limit=10)["position"], 1)
+
+    def test_detail_exposes_sources_and_selection_dates(self) -> None:
+        self.import_codes(["000001", "600000"])
+        self.queue(limit=10)
+        detail = self.detail("000001.SZ")
+        self.assertEqual(detail["firstSelectedOn"], "2026-11-16")
+        self.assertEqual(detail["selections"][0]["importDate"], "2026-11-16")
+        self.assertEqual(detail["sources"][0]["name"], "imp-1.csv")
+        self.assertFalse(detail["viewed"])
+        opened = self.view("000001.SZ")
+        self.assertTrue(opened["current"]["viewed"])
+        self.assertTrue(self.detail("000001.SZ")["viewed"])
+
+    def test_unknown_candidate_is_reported_as_a_business_error(self) -> None:
         with self.assertRaises(CoreError) as caught:
-            self.command("candidate.filter", {"filters": {"importDate": "2026/11/16"}})
-        self.assertEqual(caught.exception.code, "invalid-input")
+            self.detail("999999.SZ")
+        self.assertEqual(caught.exception.code, "not-found")
 
-        for dates in (
-            {"importDate": "2026-11-16", "importDateEnd": "2026-11-15"},
-            {"importDateEnd": "2026-11-16"},
-        ):
-            with self.assertRaises(CoreError) as caught:
-                self.command("candidate.filter", {"filters": dates})
-            self.assertEqual(caught.exception.code, "invalid-input")
-        with self.assertRaises(CoreError) as caught:
-            self.command("candidate.filter", {"sort": {"column": "price", "direction": "asc"}})
-        self.assertEqual(caught.exception.code, "invalid-input")
+    def test_selection_token_changes_only_with_business_revisions(self) -> None:
+        self.import_codes(["000001", "000002"])
+        token = self.queue()["selectionToken"]
+        self.assertEqual(self.queue()["selectionToken"], token)
+        self.view("000002.SZ")
+        self.assertEqual(self.queue()["selectionToken"], token)
+        self.act("later", self.item("000002.SZ"))
+        self.assertNotEqual(self.queue()["selectionToken"], token)
 
-    def test_filter_patches_preserve_the_other_applied_conditions(self) -> None:
-        self.import_codes("independent-filters", ["000001", "600000"])
-        self.command("candidate.filter", {"filterPatch": {"scopes": ["unprocessed"]}, "search": "000001"})
-        saved = self.command("candidate.filter", {
-            "filterPatch": {"importDate": "2026-11-16", "importDateEnd": "2026-11-17"},
-        })
-        self.assertEqual(saved["filters"]["scopes"], ["unprocessed"])
-        self.assertEqual(saved["search"], "000001")
-        reset = self.command("candidate.filter", {"filterPatch": {"scopes": ["unprocessed", "processed"]}})
-        self.assertEqual(reset["filters"]["importDateEnd"], "2026-11-17")
-        self.assertEqual(reset["search"], "000001")
 
-    def test_list_quotes_compare_adjusted_closes_and_sort_missing_values_last(self) -> None:
-        self.import_codes("quotes", ["600519", "000001", "600000"])
+class ListQuotesTest(ClassificationTestBase):
+    def test_list_quotes_sort_missing_values_last(self) -> None:
+        self.import_codes(["000001", "600000", "600519"])
         first, latest = date(2026, 11, 13), date(2026, 11, 16)
         with self.core.storage.transaction() as conn:
             market_store.publish(
-                conn, security_id="000001.SZ", target=latest, source="fixture", fetched_at=latest.isoformat(),
+                conn, security_id="000001.SZ", target=latest, source="fixture",
+                fetched_at=latest.isoformat(),
                 bars=[
                     Bar("000001.SZ", first, 100, 100, 100, 100, 1),
                     Bar("000001.SZ", latest, 55, 55, 55, 55, 1),
@@ -297,499 +953,35 @@ class FilterTest(ClassificationTestBase):
                 factors=[Factor(first, 2), Factor(latest, 1)],
             )
             market_store.publish(
-                conn, security_id="600000.SH", target=latest, source="fixture", fetched_at=latest.isoformat(),
+                conn, security_id="600000.SH", target=latest, source="fixture",
+                fetched_at=latest.isoformat(),
                 bars=[Bar("600000.SH", latest, 20, 20, 20, 20, 1)],
                 factors=[Factor(latest, 1)],
             )
-        self.command("candidate.filter", {"sort": {"column": "close", "direction": "asc"}})
-        self.restart()
-        result = self.queue()
-        self.assertEqual(result["sort"], {"column": "close", "direction": "asc"})
-        self.assertEqual([(item["code"], item["close"], item["changePct"]) for item in result["items"]], [
-            ("600000", 20.0, None), ("000001", 55.0, 10.0), ("600519", None, None),
-        ])
-        self.assertEqual(result["items"][1]["quoteTradeDate"], "2026-11-16")
-        by_change = self.command("candidate.filter", {"sort": {"column": "changePct", "direction": "desc"}})
+        descending = self.filter(sort={"column": "close", "direction": "desc"})
+        self.assertEqual(
+            [(row["code"], row["close"]) for row in descending["items"]],
+            [("000001", 55.0), ("600000", 20.0), ("600519", None)],
+        )
+        self.assertEqual(descending["items"][0]["changePct"], 10.0)
+        self.assertEqual(descending["items"][0]["quoteTradeDate"], "2026-11-16")
+        by_change = self.filter(sort={"column": "changePct", "direction": "desc"})
         self.assertEqual(by_change["items"][0]["code"], "000001")
 
 
-class ActionTest(ClassificationTestBase):
-    def test_later_keeps_the_candidate_unprocessed_and_moves_it_to_the_tail(self) -> None:
-        self.import_codes("imp-l", ["000001", "600000", "600519"])
-        self.assertEqual([row["code"] for row in self.queue()["items"]], ["000001", "600000", "600519"])
-
-        result = self.act("later", self.item("000001.SZ", 0))
-        self.assertEqual((result["succeeded"], result["failed"]), (1, 0))
-        self.assertTrue(result["results"][0]["success"])
-
-        queue = self.queue()
-        self.assertEqual([row["code"] for row in queue["items"]], ["600000", "600519", "000001"])
-        moved = queue["items"][-1]
-        self.assertEqual(moved["state"], "later")
-        self.assertEqual(moved["revision"], 1)
-        self.assertEqual(moved["lastAction"], "later")
-
-        history = self.detail("000001.SZ")["history"]
-        self.assertEqual(len(history), 1)
-        self.assertEqual(
-            (history[0]["action"], history[0]["fromState"], history[0]["toState"], history[0]["actorId"]),
-            ("later", "pending", "later", "web-panel"),
-        )
-
-    def test_dismiss_leaves_the_pool_and_reclassify_reuses_the_same_candidate(self) -> None:
-        self.import_codes("imp-r", ["000001", "600000"])
-        self.act("dismiss", self.item("000001.SZ", 0))
-
-        processed = self.command("candidate.filter", {"filters": {"scopes": ["processed"]}, "result": "dismissed"})
-        self.assertEqual([row["code"] for row in processed["items"]], ["000001"])
-        self.assertEqual(processed["items"][0]["revision"], 1)
-
-        reopened = self.act("reclassify", self.item("000001.SZ", 1))
-        self.assertTrue(reopened["results"][0]["success"])
-        queue = self.command(
-            "candidate.filter",
-            {"filters": {"scopes": ["unprocessed", "processed"]}, "result": None},
-        )
-        self.assertEqual([row["code"] for row in queue["items"]], ["000001", "600000"])
-        self.assertEqual([row["queueOrder"] for row in queue["items"]], [1, 2])
-        self.assertEqual(queue["items"][0]["state"], "pending")
-        self.assertEqual(queue["items"][0]["revision"], 2)
-
-        history = self.detail("000001.SZ")["history"]
-        self.assertEqual([entry["action"] for entry in history], ["reclassified", "dismissed"])
-        self.assertEqual((history[1]["fromState"], history[1]["toState"]), ("pending", "dismissed"))
-
-    def test_status_gates_reject_actions_that_do_not_apply(self) -> None:
-        self.import_codes("imp-g", ["000001"])
-        dismissed = self.act("dismiss", self.item("000001.SZ", 0))
-        self.assertTrue(dismissed["results"][0]["success"])
-
-        reject_later = self.act("later", self.item("000001.SZ", 1))
-        self.assertFalse(reject_later["results"][0]["success"])
-        self.assertEqual(reject_later["results"][0]["error"]["code"], "state-conflict")
-        self.assertIn("稍后处理", reject_later["results"][0]["error"]["message"])
-
-        reopened = self.act("reclassify", self.item("000001.SZ", 1))
-        self.assertTrue(reopened["results"][0]["success"])
-        # 「稍后处理」仍在待归类池：主动重新归类没有意义，给出明确说明。
-        reject_reclassify = self.act("reclassify", self.item("000001.SZ", 2))
-        self.assertFalse(reject_reclassify["results"][0]["success"])
-        self.assertIn("无需重新归类", reject_reclassify["results"][0]["error"]["message"])
-
-    def test_cleanup_clears_the_pool_but_keeps_import_and_history(self) -> None:
-        self.import_codes("imp-c", ["000001", "600000", "600519"])
-        self.command("candidate.filter", {"filters": {"importDate": "2026-11-16"}})
-
-        cleared = self.command("candidate.cleanup", {"importDate": "2026-11-16"})
-        self.assertEqual(cleared["cleared"], 3)
-        self.assertIn("已清理 3 只", cleared["nextStep"])
-
-        unprocessed = self.command(
-            "candidate.filter",
-            {"filters": {"importDate": None, "scopes": ["unprocessed"]}},
-        )
-        self.assertEqual(unprocessed["items"], [])
-        detail = self.detail("000001.SZ")
-        self.assertEqual(detail["state"], "cleared")
-        self.assertEqual([entry["importDate"] for entry in detail["selections"]], ["2026-11-16"])
-        self.assertEqual([source["name"] for source in detail["sources"]], ["imp-c.csv"])
-        self.assertEqual(detail["history"][0]["action"], "cleared")
-
-        again = self.command("candidate.cleanup", {})
-        self.assertEqual(again["cleared"], 0)
-
-    def test_act_replay_returns_the_saved_receipt_and_conflicts_on_new_items(self) -> None:
-        self.import_codes("imp-replay", ["000001"])
-        first = self.execute("candidate.act", {"action": "later", "items": [self.item("000001.SZ", 0)]}, "act-1")
-        self.assertEqual(first["status"], "committed")
-
-        replay = self.execute("candidate.act", {"action": "later", "items": [self.item("000001.SZ", 0)]}, "act-1")
-        self.assertEqual(replay["status"], "replayed")
-        self.assertEqual(replay["result"], first["result"])
-        self.assertEqual(self.detail("000001.SZ")["revision"], 1)
-
-        with self.assertRaises(CoreError) as caught:
-            self.execute("candidate.act", {"action": "dismiss", "items": [self.item("000001.SZ", 1)]}, "act-1")
-        self.assertEqual(caught.exception.code, "request-conflict")
-
-    def test_batch_action_reports_each_stock_and_keeps_successes(self) -> None:
-        self.import_codes("imp-b", ["000001", "600000", "600519"])
-        self.act("dismiss", self.item("600000.SH", 0))
-        self.act("reclassify", self.item("600000.SH", 1))
-        self.act("dismiss", self.item("600000.SH", 2))
-
-        result = self.act(
-            "later",
-            self.item("000001.SZ", 0),
-            self.item("600000.SH", 2),
-            self.item("600519.SH", 0),
-        )
-        by_code = {row["code"]: row for row in result["results"]}
-        self.assertTrue(by_code["000001"]["success"])
-        self.assertTrue(by_code["600519"]["success"])
-        self.assertFalse(by_code["600000"]["success"])
-        self.assertEqual(by_code["600000"]["error"]["code"], "state-conflict")
-        self.assertEqual((result["succeeded"], result["failed"]), (2, 1))
-        self.assertIn("刷新", result["nextStep"])
-
-        queue = self.queue()
-        self.assertEqual([row["code"] for row in queue["items"]], ["600000", "000001", "600519"])
-        self.assertEqual(queue["items"][0]["state"], "dismissed")
-        self.assertEqual(queue["items"][1]["state"], "later")
-        self.assertEqual(queue["items"][2]["state"], "later")
-
-        missing = self.act("later", self.item("999999.SZ", 0))
-        self.assertEqual(missing["results"][0]["error"]["code"], "not-found")
-
-
-class CleanupPoolTest(ClassificationTestBase):
-    def pool(self, **payload) -> dict:
-        return self.core.read("candidate.cleanup-pool", payload)
-
-    def test_cleanup_refuses_pool_changed_after_agent_checks_scope(self) -> None:
-        self.import_codes("scope-before", ["000001"])
-        approved = [row["candidateId"] for row in self.pool()["items"]]
-        self.import_codes("new-candidate", ["600000"])
-        with self.assertRaises(CoreError) as caught:
-            self.command("candidate.cleanup", {"expectedCandidateIds": approved})
-        self.assertEqual(caught.exception.code, "state-conflict")
-        self.assertEqual(self.detail("000001.SZ")["state"], "pending")
-        self.assertEqual(self.detail("600000.SH")["state"], "pending")
-
-    def test_cleanup_pool_read_matches_cleanup_selection_per_import_date(self) -> None:
-        self.import_codes("pool-16", ["000001", "600000", "600519"])
-        first = self.pool(importDate="2026-11-16")
-        self.assertEqual(
-            [item["candidateId"] for item in first["items"]],
-            ["000001.SZ", "600000.SH", "600519.SH"],
-        )
-        self.assertEqual(first["total"], 3)
-        self.assertFalse(first["truncated"])
-        self.assertEqual(first["importDate"], "2026-11-16")
-
-        self.clock.advance(days=1)
-        self.import_codes("pool-17", ["000001", "300750"])
-        second = self.pool(importDate="2026-11-17")
-        self.assertEqual(
-            [item["candidateId"] for item in second["items"]],
-            ["000001.SZ", "300750.SZ"],
-        )
-        self.assertEqual(second["total"], 2)
-
-        # 按导入日清理只覆盖该日进入过入选的候选。
-        selected = [item["candidateId"] for item in self.pool(importDate="2026-11-16")["items"]]
-        cleared = self.command("candidate.cleanup", {"importDate": "2026-11-16"})
-        self.assertEqual(cleared["cleared"], len(selected))
-        for candidate_id in selected:
-            self.assertEqual(self.detail(candidate_id)["state"], "cleared")
-        self.assertEqual(self.detail("300750.SZ")["state"], "pending")
-        self.assertEqual(self.pool(importDate="2026-11-16")["total"], 0)
-        self.assertEqual(
-            [item["candidateId"] for item in self.pool(importDate="2026-11-17")["items"]],
-            ["300750.SZ"],
-        )
-        self.assertEqual(self.pool()["total"], 1)
-
-    def test_cleanup_pool_is_capped_and_reports_truncation(self) -> None:
-        self.import_codes("pool-cap", ["000001"])
-        with self.core.storage.transaction() as conn:
-            for index in range(504):
-                security_id = f"7{index:04d}.SZ"
-                conn.execute(
-                    "INSERT INTO candidates (candidate_id, security_id, state, queue_order,"
-                    " first_seen_at) VALUES (?, ?, 'pending', ?, ?)",
-                    (security_id, security_id, 10 + index, "2026-11-16T01:00:00.000Z"),
-                )
-        pool = self.pool()
-        self.assertEqual(pool["total"], 505)
-        self.assertTrue(pool["truncated"])
-        self.assertEqual(len(pool["items"]), 500)
-        self.assertEqual(pool["items"][0]["candidateId"], "000001.SZ")
-        self.assertIsNone(pool["importDate"])
-
-
-class NavigationTest(ClassificationTestBase):
-    def test_an_out_of_order_view_cannot_overwrite_the_newer_position(self) -> None:
-        self.import_codes("reordered-view", ["000001", "600000"])
-        revision = self.queue()["navigationRevision"]
-        newer = self.command("candidate.view", {"candidateId": "600000.SH", "expectedRevision": revision})
-        self.assertEqual(newer["current"]["candidateId"], "600000.SH")
-        with self.assertRaises(CoreError) as caught:
-            self.execute("candidate.view", {"candidateId": "000001.SZ", "expectedRevision": revision})
-        self.assertEqual(caught.exception.code, "state-conflict")
-        self.restart()
-        self.assertEqual(self.queue()["current"]["candidateId"], "600000.SH")
-
-    def test_view_and_next_walk_the_path_and_previous_retraces_it(self) -> None:
-        self.import_codes("imp-n", ["000001", "600000", "600519"])
-        first = self.view("000001.SZ")
-        self.assertEqual(first["current"]["candidateId"], "000001.SZ")
-        self.assertEqual((first["cursor"], first["navigationRevision"], first["ended"]), (0, 1, False))
-        self.assertIsNotNone(first["current"]["viewedAt"])
-        self.assertEqual([row["viewedAt"] is not None for row in first["items"]], [True, False, False])
-
-        second = self.navigate("next", cursor=0, revision=1)
-        self.assertEqual(second["current"]["candidateId"], "600000.SH")
-        self.assertEqual((second["cursor"], second["navigationRevision"], second["moved"]), (1, 2, True))
-
-        back = self.navigate("previous", cursor=second["cursor"], revision=second["navigationRevision"])
-        self.assertEqual(back["current"]["candidateId"], "000001.SZ")
-        self.assertEqual(back["cursor"], 0)
-
-        forward_again = self.navigate("next", cursor=back["cursor"], revision=back["navigationRevision"])
-        self.assertEqual(forward_again["current"]["candidateId"], "600000.SH")
-        self.assertEqual(forward_again["cursor"], 1)
-
-    def test_manual_jump_truncates_the_forward_branch_and_end_card_stops_navigation(self) -> None:
-        self.import_codes("imp-e", ["000001", "600000", "600519"])
-        first = self.view("000001.SZ")
-        second = self.navigate("next", cursor=first["cursor"], revision=first["navigationRevision"])
-        self.act("dismiss", self.item("600000.SH", 0))
-        third = self.navigate("next", cursor=second["cursor"], revision=second["navigationRevision"])
-        self.assertEqual(third["current"]["candidateId"], "600519.SH")
-
-        back_1 = self.navigate("previous", cursor=third["cursor"], revision=third["navigationRevision"])
-        back_2 = self.navigate("previous", cursor=back_1["cursor"], revision=back_1["navigationRevision"])
-        self.assertEqual(back_2["current"]["candidateId"], "000001.SZ")
-
-        # 从第一只重新跳到第三只：原来的前进分支（第二只）被截断。
-        jumped = self.view("600519.SH")
-        self.assertEqual((jumped["cursor"], jumped["navigationRevision"]), (1, 6))
-
-        ended = self.navigate("next", cursor=jumped["cursor"], revision=jumped["navigationRevision"])
-        self.assertTrue(ended["ended"])
-        self.assertIsNone(ended["current"])
-        self.assertEqual(ended["cursor"], 2)
-        self.assertEqual(ended["round"], {"viewed": 2, "processed": 0, "remaining": 2})
-
-        again = self.navigate("next", cursor=ended["cursor"], revision=ended["navigationRevision"])
-        self.assertTrue(again["ended"])
-        self.assertEqual(again["cursor"], ended["cursor"])
-
-        back = self.navigate("previous", cursor=again["cursor"], revision=again["navigationRevision"])
-        self.assertEqual(back["current"]["candidateId"], "600519.SH")
-
-    def test_classification_then_next_advances_until_the_round_ends(self) -> None:
-        self.import_codes("imp-a", ["000001", "600000", "600519"])
-        self.view("000001.SZ")
-
-        first = self.act("dismiss", self.item("000001.SZ", 0))
-        self.assertTrue(first["results"][0]["success"])
-        second = self.navigate("next", cursor=0, revision=1)
-        self.assertEqual(second["current"]["candidateId"], "600000.SH")
-
-        self.act("later", self.item("600000.SH", 0))
-        third = self.navigate("next", cursor=second["cursor"], revision=second["navigationRevision"])
-        self.assertEqual(third["current"]["candidateId"], "600519.SH")
-
-        self.act("dismiss", self.item("600519.SH", 0))
-        ended = self.navigate("next", cursor=third["cursor"], revision=third["navigationRevision"])
-        self.assertTrue(ended["ended"])
-        self.assertFalse(ended["hasNext"])
-        self.assertEqual(ended["round"], {"viewed": 3, "processed": 2, "remaining": 1})
-        self.assertIn("结束", ended["nextStep"] + "结束")
-
-    def test_filter_change_restarts_the_round_from_the_first_matching_row(self) -> None:
-        self.import_codes("imp-f", ["000001", "600000", "600519"])
-        self.view("600000.SH")
-
-        processed = self.command(
-            "candidate.filter", {"filters": {"scopes": ["processed"]}, "result": "dismissed"}
-        )
-        self.assertIsNone(processed["current"])
-        self.assertEqual((processed["cursor"], processed["ended"]), (-1, False))
-        self.assertEqual(processed["items"], [])
-
-        all_rows = self.command(
-            "candidate.filter",
-            {"filters": {"scopes": ["unprocessed", "processed"]}, "result": None},
-        )
-        self.assertEqual(all_rows["current"]["candidateId"], "000001.SZ")
-        self.assertEqual(all_rows["cursor"], 0)
-        self.assertEqual(all_rows["round"]["viewed"], 1)
-
-    def test_reopen_restores_the_filter_current_item_and_path(self) -> None:
-        self.import_codes("imp-restore", ["000001", "600000", "600519"])
-        self.command("candidate.filter", {"search": "0", "sort": {"column": "code", "direction": "asc"}})
-        self.view("000001.SZ")
-        second = self.navigate("next", cursor=0, revision=2)
-        self.assertEqual(second["current"]["candidateId"], "600000.SH")
-
-        self.restart()
-        restored = self.queue()
-        self.assertEqual(restored["current"]["candidateId"], "600000.SH")
-        self.assertEqual((restored["cursor"], restored["navigationRevision"]), (1, 3))
-        self.assertEqual(restored["search"], "0")
-        self.assertEqual(restored["sort"], {"column": "code", "direction": "asc"})
-
-        third = self.navigate("next", cursor=1, revision=3)
-        self.assertEqual(third["current"]["candidateId"], "600519.SH")
-
-    def test_a_late_navigation_does_not_advance_twice(self) -> None:
-        self.import_codes("imp-late", ["000001", "600000", "600519"])
-        self.view("000001.SZ")
-
-        first = self.navigate("next", cursor=0, revision=1)
-        self.assertEqual(first["current"]["candidateId"], "600000.SH")
-
-        # 响应丢失后用同一个游标和修订号重试：原请求已经提交，不能再跨过一只。
-        retried = self.navigate("next", cursor=0, revision=1)
-        self.assertFalse(retried["moved"])
-        self.assertEqual(retried["current"]["candidateId"], "600000.SH")
-        self.assertEqual(retried["cursor"], 1)
-
-        onward = self.navigate("next", cursor=1, revision=2)
-        self.assertEqual(onward["current"]["candidateId"], "600519.SH")
-
-    def test_browse_commands_record_receipts_and_replay_without_moving_twice(self) -> None:
-        self.import_codes("imp-receipt", ["000001", "600000", "600519"])
-        first = self.execute("candidate.view", {"candidateId": "000001.SZ"}, "view-1")
-        self.assertEqual(first["status"], "committed")
-        self.assertEqual(first["result"]["navigationRevision"], 1)
-        replayed = self.execute("candidate.view", {"candidateId": "000001.SZ"}, "view-1")
-        self.assertEqual(replayed["status"], "replayed")
-        self.assertEqual(replayed["result"]["navigationRevision"], 1)
-        self.assertEqual(self.queue()["navigationRevision"], 1)
-
-        move = self.execute(
-            "candidate.navigate",
-            {"direction": "next", "expectedCursor": 0, "expectedRevision": 1},
-            "nav-1",
-        )
-        self.assertEqual(move["result"]["cursor"], 1)
-        replayed_move = self.execute(
-            "candidate.navigate",
-            {"direction": "next", "expectedCursor": 0, "expectedRevision": 1},
-            "nav-1",
-        )
-        self.assertEqual(replayed_move["status"], "replayed")
-        self.assertEqual(replayed_move["result"]["cursor"], 1)
-        self.assertEqual(self.queue()["cursor"], 1)
-
-    def test_current_candidate_can_be_outside_the_applied_filter(self) -> None:
-        self.import_codes("imp-o", ["000001", "600000"])
-        self.command("candidate.filter", {"filters": {"scopes": ["unprocessed"]}})
-        self.view("000001.SZ")
-        self.act("dismiss", self.item("000001.SZ", 0))
-
-        queue = self.queue()
-        self.assertEqual(queue["current"]["candidateId"], "000001.SZ")
-        self.assertFalse(queue["inFilter"])
-        self.assertEqual([row["code"] for row in queue["items"]], ["600000"])
-
-    def test_restart_begins_a_new_round_from_the_current_filter(self) -> None:
-        self.import_codes("imp-again", ["000001", "600000"])
-        self.view("000001.SZ")
-        self.view("600000.SH")
-        restarted = self.command("candidate.restart", {})
-        self.assertEqual(restarted["current"]["candidateId"], "000001.SZ")
-        self.assertEqual(restarted["cursor"], 0)
-        self.assertEqual(restarted["round"]["viewed"], 1)
-
-
-class SelectionLifecycleTest(ClassificationTestBase):
-    def test_cross_day_selection_merges_a_later_item_and_keeps_its_queue_position(self) -> None:
-        self.import_codes("imp-m1", ["000001", "600000"])
-        self.act("later", self.item("000001.SZ", 0))
-        before = self.queue()
-        order_before = {row["code"]: row["queueOrder"] for row in before["items"]}
-        self.assertEqual([row["code"] for row in before["items"]], ["600000", "000001"])
-
-        self.clock.advance(days=1)
-        second = self.import_codes("imp-m2", ["000001", "600000"])
-        counts = {
-            "new": sum(source["counts"]["new"] for source in second["result"]["sources"]),
-            "merged": sum(source["counts"]["merged"] for source in second["result"]["sources"]),
-        }
-        self.assertEqual(counts, {"new": 0, "merged": 2})
-
-        queue = self.queue()
-        self.assertEqual([row["code"] for row in queue["items"]], ["600000", "000001"])
-        later = queue["items"][1]
-        self.assertEqual(later["state"], "later")
-        self.assertEqual(later["queueOrder"], order_before["000001"])
-        self.assertEqual(later["selectionCount"], 2)
-        self.assertEqual(later["lastSelectedOn"], "2026-11-17")
-        self.assertEqual([entry["action"] for entry in self.detail("000001.SZ")["history"]], ["later"])
-
-    def test_processed_candidate_selected_again_returns_to_the_queue_tail(self) -> None:
-        self.import_codes("imp-t1", ["000001", "600000"])
-        self.act("dismiss", self.item("000001.SZ", 0))
-        self.clock.advance(days=1)
-        self.import_codes("imp-t2", ["000001"])
-
-        queue = self.queue()
-        self.assertEqual([row["code"] for row in queue["items"]], ["600000", "000001"])
-        reopened = queue["items"][1]
-        self.assertEqual(reopened["state"], "pending")
-        self.assertEqual(reopened["selectionCount"], 2)
-        self.assertEqual(reopened["sourceCount"], 2)
-        self.assertEqual(reopened["revision"], 2)
-
-        history = self.detail("000001.SZ")["history"]
-        self.assertEqual([entry["action"] for entry in history], ["reopened", "dismissed"])
-        self.assertEqual(
-            (history[0]["fromState"], history[0]["toState"], history[0]["actorId"]),
-            ("dismissed", "pending", "import"),
-        )
-
-
-class QueueReadTest(ClassificationTestBase):
-    def test_scoped_queue_ignores_human_focus_and_filters_before_paging(self) -> None:
-        self.import_codes("scoped-queue", ["000001", "600000", "600519"])
-        self.view("000001.SZ")
-        self.command("candidate.filter", {"search": "000001"})
-        query = {"securityIds": ["600000.SH", "600519.SH"], "limit": 1}
-        first = self.queue(**query)
-        second = self.queue(**query, offset=1)
-        self.assertEqual([row["securityId"] for row in first["items"]], ["600000.SH"])
-        self.assertEqual([row["securityId"] for row in second["items"]], ["600519.SH"])
-        self.assertEqual(first["total"], 2)
-        self.assertIsNone(first["resultFilter"])
-        self.assertNotIn("result", first)
-        self.assertNotIn("current", first)
-        self.assertEqual(self.queue()["current"]["securityId"], "000001.SZ")
-
-    def test_queue_and_detail_expose_sources_and_selection_dates(self) -> None:
-        self.import_codes("imp-a", ["300750", "000001"])
-        self.import_codes("imp-b", ["000001"])
-
-        queue = self.queue()
-        self.assertEqual([row["code"] for row in queue["items"]], ["000001", "300750"])
-        self.assertEqual(queue["total"], 2)
-        first = queue["items"][0]
-        self.assertEqual(first["name"], "平安银行")
-        self.assertEqual(first["exchange"], "SZ")
-        self.assertEqual(first["state"], "pending")
-        self.assertEqual(first["sourceCount"], 2)
-        self.assertEqual(first["selectionCount"], 1)
-        self.assertEqual(first["lastSelectedOn"], "2026-11-16")
-        self.assertEqual(first["revision"], 0)
-        self.assertIsNone(first["viewedAt"])
-
-        detail = self.detail("000001.SZ")
-        self.assertEqual(detail["code"], "000001")
-        self.assertEqual(detail["selectionCount"], 1)
-        self.assertEqual(detail["firstSelectedOn"], "2026-11-16")
-        self.assertEqual(detail["lastSelectedOn"], "2026-11-16")
-        self.assertEqual(detail["sourceCount"], 2)
-        self.assertEqual([selection["importDate"] for selection in detail["selections"]], ["2026-11-16"])
-        self.assertEqual([source["name"] for source in detail["sources"]], ["imp-a.csv", "imp-b.csv"])
-        self.assertEqual([source["kind"] for source in detail["sources"]], ["csv", "csv"])
-        self.assertEqual({source["status"] for source in detail["sources"]}, {"published"})
-        self.assertEqual(detail["history"], [])
-
-    def test_unknown_candidate_is_reported_as_a_business_error(self) -> None:
-        with self.assertRaises(CoreError) as caught:
-            self.detail("999999.SZ")
-        self.assertEqual(caught.exception.code, "not-found")
+class InteropTest(ClassificationTestBase):
+    def test_removed_commands_are_unknown(self) -> None:
+        for name in ("candidate.cleanup", "candidate.restart", "observation.skip"):
+            with self.assertRaises(CoreError) as caught:
+                self.execute(name, {}, f"removed-{name}")
+            self.assertEqual(caught.exception.code, "unknown-command")
 
 
 class RealSampleQueueTest(unittest.TestCase):
     """用随包的真实证券名单与 Lite 留存 CSV 核对候选读取。
 
-    上面的服务用例用 4 只证券的固定名单精确构造边界；这里补一条真实数据的纵向
-    样本：完整证券库、真实 CSV 字节、正式导入入口，再按候选队列读取。
+    上面的服务用例用 8 只证券的固定名单精确构造边界；这里补一条真实数据的纵向
+    样本：完整证券库、真实 CSV 字节、正式导入入口，再按候选工作队列读取。
     """
 
     def test_watchlist_sample_publishes_candidates_with_authoritative_names(self) -> None:

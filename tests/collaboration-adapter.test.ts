@@ -1716,7 +1716,7 @@ test('普通消息不继承上一轮委派的授权；工具循环的空 message
   assert.equal(writeDenied.error.code, 'input-missing')
 })
 
-test('cleanup 读 cleanup-pool（传 importDate）并让 begin objects 与池一致', async () => {
+test('clear 用显式勾选对象提交，begin objects 与提交名单一致', async () => {
   const filteredInput: CollaborationInput = {
     ...fakeInput(),
     scope: {
@@ -1736,24 +1736,13 @@ test('cleanup 读 cleanup-pool（传 importDate）并让 begin objects 与池一
       if (input.command.name === 'collaboration.write.begin') {
         return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { write: {} } }
       }
-      if (input.command.name === 'candidate.cleanup') {
-        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { cleared: 2 } }
+      if (input.command.name === 'candidate.act') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { succeeded: 2 } }
       }
       return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
     },
     read: async (kind) => {
       if (kind === 'collaboration.input') return { input: filteredInput }
-      if (kind === 'candidate.cleanup-pool') {
-        return {
-          items: [
-            { candidateId: '600000.SH', securityId: '600000.SH' },
-            { candidateId: '600001.SH', securityId: '600001.SH' },
-          ],
-          total: 2,
-          truncated: false,
-          importDate: '2026-11-19',
-        }
-      }
       return {}
     },
   })
@@ -1761,91 +1750,53 @@ test('cleanup 读 cleanup-pool（传 importDate）并让 begin objects 与池一
   await enterWithDelegation(ctx, agent, 'message-token')
 
   const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
+  const items = [
+    { candidateId: '600000.SH', expectedRevision: 1 },
+    { candidateId: '600001.SH', expectedRevision: 2 },
+  ]
   const result = await decide.execute(
-    { action: 'cleanup', requestId: 'cleanup-1' },
-    { callId: 'call-cleanup', agent },
+    { action: 'clear', items, requestId: 'clear-1' },
+    { callId: 'call-clear', agent },
   ) as Record<string, unknown>
   assert.equal(result.status, 'committed')
-  const poolRead = calls.find((call) => call.kind === 'candidate.cleanup-pool')
-  assert.ok(poolRead !== undefined, '必须读 Core 的清理池而不是全局队列')
-  assert.deepEqual(poolRead.input, { importDate: '2026-11-19' }, '按交付范围固定的导入日取池')
-  assert.equal(calls.some((call) => call.kind === 'candidate.queue'), false)
   const sequence = calls
     .filter((call) => call.method === 'execute')
     .map((call) => call.command?.name)
     .filter((name) => name !== 'collaboration.input.bind')
-  assert.deepEqual(sequence, ['collaboration.write.begin', 'candidate.cleanup', 'collaboration.write.settle'])
+  assert.deepEqual(sequence, ['collaboration.write.begin', 'candidate.act', 'collaboration.write.settle'])
   const begin = calls.find((call) => call.command?.name === 'collaboration.write.begin')
   assert.deepEqual(begin?.command?.input?.objects, [
     { kind: 'candidate', id: '600000.SH' },
     { kind: 'candidate', id: '600001.SH' },
-  ], 'begin 的对象与池完全一致')
-  const cleanup = calls.find((call) => call.command?.name === 'candidate.cleanup')
-  assert.equal(cleanup?.command?.input?.importDate, '2026-11-19')
+  ], 'begin 的对象与显式提交名单完全一致')
+  const clear = calls.find((call) => call.command?.name === 'candidate.act')
+  assert.equal(clear?.command?.input?.action, 'clear')
+  assert.deepEqual(clear?.command?.input?.items, items)
+  assert.equal(calls.some((call) => call.kind === 'candidate.cleanup-pool'), false, '不再有按日清理池')
 })
 
-test('cleanup 遇到多日范围、范围外对象、超过 500 只或截断时拒绝，且不执行命令', async () => {
-  const makeCleanupAdapter = (pool: Record<string, unknown>, input: CollaborationInput = fakeInput()) => makeAdapter({
-    execute: async (commandInput) => {
-      if (commandInput.command.name === 'collaboration.input.bind') {
-        return { requestId: commandInput.requestId, status: 'committed', receipt: fakeReceipt(commandInput.requestId), result: { input } }
+test('clear 缺少勾选对象或旧动作已退役时拒绝，且不执行命令', async () => {
+  const { ctx, calls } = makeAdapter({
+    execute: async (input) => {
+      if (input.command.name === 'collaboration.input.bind') {
+        return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: { input: fakeInput() } }
       }
-      return { requestId: commandInput.requestId, status: 'committed', receipt: fakeReceipt(commandInput.requestId), result: {} }
+      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {} }
     },
-    read: async (kind) => {
-      if (kind === 'collaboration.input') return { input }
-      if (kind === 'candidate.cleanup-pool') return pool
-      return {}
-    },
-  })
-
-  const outside = makeCleanupAdapter({
-    items: [{ candidateId: '000001.SZ', securityId: '000001.SZ' }],
-    total: 1,
-    truncated: false,
+    read: async (kind) => kind === 'collaboration.input' ? { input: fakeInput() } : {},
   })
   const agent = fakeAgent('session-1')
-  await enterWithDelegation(outside.ctx, agent, 'message-token')
-  const decide = outside.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
-  const denied = await decide.execute({ action: 'cleanup' }, { callId: 'c-out', agent }) as { error: { code: string } }
-  assert.equal(denied.error.code, 'out-of-scope')
-  assert.equal(outside.calls.some((call) => call.command?.name === 'candidate.cleanup'), false)
+  await enterWithDelegation(ctx, agent, 'message-token')
+  const decide = ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
 
-  const tooMany = makeCleanupAdapter({
-    items: [{ candidateId: '600000.SH', securityId: '600000.SH' }],
-    total: 501,
-    truncated: false,
-  })
-  const agent2 = fakeAgent('session-1')
-  await enterWithDelegation(tooMany.ctx, agent2, 'message-token')
-  const decide2 = tooMany.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
-  const bulk = await decide2.execute({ action: 'cleanup' }, { callId: 'c-many', agent: agent2 }) as { error: { code: string; message: string } }
-  assert.equal(bulk.error.code, 'out-of-scope')
-  assert.match(bulk.error.message, /500/)
-
-  const truncated = makeCleanupAdapter({
-    items: [{ candidateId: '600000.SH', securityId: '600000.SH' }],
-    total: 1,
-    truncated: true,
-  })
-  const agent3 = fakeAgent('session-1')
-  await enterWithDelegation(truncated.ctx, agent3, 'message-token')
-  const decide3 = truncated.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
-  const cut = await decide3.execute({ action: 'cleanup' }, { callId: 'c-cut', agent: agent3 }) as { error: { code: string } }
-  assert.equal(cut.error.code, 'out-of-scope', '池被截断时不能证明全部在范围内')
-  assert.equal(truncated.calls.some((call) => call.command?.name === 'candidate.cleanup'), false)
-
-  const range = makeCleanupAdapter({}, {
-    ...fakeInput(),
-    scope: { ...SCOPE, filters: { importDate: '2026-11-19', importDateEnd: '2026-11-22' } },
-  })
-  const agent4 = fakeAgent('session-1')
-  await enterWithDelegation(range.ctx, agent4, 'message-token')
-  const decide4 = range.ctx.tools.find((tool) => tool.name === 'dailyscreen_decide')!
-  const limited = await decide4.execute({ action: 'cleanup' }, { callId: 'c-range', agent: agent4 }) as { error: { code: string; message: string } }
-  assert.equal(limited.error.code, 'out-of-scope')
-  assert.match(limited.error.message, /多日区间/)
-  assert.equal(range.calls.some((call) => call.kind === 'candidate.cleanup-pool' || call.command?.name === 'candidate.cleanup'), false)
+  const missing = await decide.execute({ action: 'clear' }, { callId: 'c-empty', agent }) as { error: { code: string } }
+  assert.equal(missing.error.code, 'invalid-input')
+  for (const retired of ['cleanup', 'skip']) {
+    const denied = await decide.execute({ action: retired, items: [{ candidateId: '600000.SH', expectedRevision: 1 }] }, { callId: `c-${retired}`, agent }) as { error: { code: string } }
+    assert.equal(denied.error.code, 'invalid-input', `${retired} 已退役`)
+  }
+  assert.equal(calls.some((call) => call.command?.name === 'candidate.act' || call.command?.name === 'candidate.cleanup'), false)
+  assert.equal(calls.some((call) => call.kind === 'candidate.cleanup-pool'), false)
 })
 
 test('hold/resume 响应带出原生控制结果与原因', async () => {

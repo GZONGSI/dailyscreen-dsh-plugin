@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 _SCHEMA_V1 = (
     """
@@ -1183,6 +1183,35 @@ def _migrate_v29(conn: sqlite3.Connection, _fresh: bool) -> None:
     )
 
 
+def _migrate_v31(conn: sqlite3.Connection, fresh: bool) -> None:
+    """候选工作队列（固定名单）与「已跳过」状态退役（Spec Q14、Q45）。
+
+    浏览状态改为按 Profile 保存的固定名单：当前轮与上一轮快照、位置、查看标记一起
+    存在 ``queue_json``。升级时**不带入**旧浏览路径、旧筛选和全局查看标记：首次进入
+    按默认条件生成最新工作队列。旧「已跳过」按是否仍有观察关系一次性转换为
+    「已观察」或「暂不关注」；既往处理记录保留原文，所以这里不改 candidate_history。
+    """
+    for table in ("classification_view", "classification_views"):
+        if _table_exists(conn, table):
+            _ensure_column(conn, table, "queue_json", "TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                f"UPDATE {table} SET filters_json = '{{}}', search = '', result = NULL,"
+                " sort_json = '{}', path_json = '[]', cursor = -1, round_started_at = NULL,"
+                " queue_json = ''"
+            )
+    if _table_exists(conn, "candidates"):
+        conn.execute(
+            """
+            UPDATE candidates SET state = CASE
+              WHEN EXISTS (
+                SELECT 1 FROM observation_memberships m WHERE m.security_id = candidates.security_id
+              ) THEN 'observed' ELSE 'dismissed' END
+            WHERE state = 'skipped'
+            """
+        )
+        conn.execute("UPDATE candidates SET viewed_at = NULL")
+
+
 #: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
 #:
 #: `observation_memberships` 只保留当前关系，移出即删除；业务统计要按周期回放
@@ -1359,6 +1388,7 @@ _MIGRATIONS: dict[int, Migration] = {
           error       TEXT
         )""",
     ),
+    31: _migrate_v31,
 }
 
 

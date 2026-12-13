@@ -1294,11 +1294,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (kind === 'queue') {
       const filter = args.filter
       const [column, direction] = (filter?.sort ?? 'queue:asc').split(':')
+      // 旧的 scope 取值映射到五项状态；未指定时取全部状态（Q24）。
+      const states = filter?.states?.length
+        ? filter.states
+        : filter?.scope === 'unprocessed' ? ['pending', 'later']
+          : filter?.scope === 'processed' ? ['observed', 'dismissed', 'cleared']
+            : ['pending', 'later', 'observed', 'dismissed', 'cleared']
       return this.#core.read('candidate.queue', {
-        securityIds, limit, offset, search: filter?.search ?? null, states: filter?.states ?? [],
+        securityIds, limit, offset, search: filter?.search ?? null,
+        states,
         filters: {
           importDate: filter?.importDate ?? null,
-          scopes: filter?.scope ? [filter.scope] : ['unprocessed', 'processed'],
+          states,
         },
         sort: { column: column ?? 'queue', direction: direction ?? 'asc' },
       })
@@ -1315,8 +1322,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async runDecide(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
     if (
-      action !== 'later' && action !== 'dismiss' && action !== 'reclassify' && action !== 'cleanup'
-      && action !== 'observe' && action !== 'skip' && action !== 'leave' && action !== 'star'
+      action !== 'later' && action !== 'dismiss' && action !== 'reclassify' && action !== 'clear'
+      && action !== 'observe' && action !== 'leave' && action !== 'star'
     ) {
       throw new CollaborationToolFailure('invalid-input', `不支持的动作：${String(action)}`)
     }
@@ -1351,13 +1358,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
       )
     }
     const items = Array.isArray(args.items) ? args.items : []
-    if (action === 'cleanup') {
-      return this.#runCleanup(args, exec)
-    }
     if (items.length === 0) {
       throw new CollaborationToolFailure('invalid-input', 'items 至少要包含一只证券；先读取事实再提交')
     }
-    if (action === 'later' || action === 'dismiss' || action === 'reclassify') {
+    if (action === 'later' || action === 'dismiss' || action === 'reclassify' || action === 'clear') {
       const commandItems = items.map((item) => ({
         candidateId: requireToolString(item.candidateId, 'candidateId', 'items[].candidateId 不能为空'),
         expectedRevision: item.expectedRevision,
@@ -2936,57 +2940,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
       // Core 的业务说明在前，Host 只补“这是固定范围/引用”的读法，不覆盖 Core 的原因。
       nextStep: coreNextStep === '' ? fallbackNextStep : `${coreNextStep} ${fallbackNextStep}`,
     }
-  }
-
-  /** 清理待归类池：先读 Core 的只读清理池并核对范围，再走与普通写入相同的 begin/settle。 */
-  async #runCleanup(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
-    const view = await this.#loadScopeView(await this.#contextOf(exec))
-    if (view.scope.filters?.importDateEnd) {
-      throw new CollaborationToolFailure('out-of-scope', '多日区间无法清理待归类池', '请按单日重新交付，或逐只归类')
-    }
-    const allowed = new Set(view.scope.securities.map((item) => item.securityId))
-    // 池的对象选择规则只在 Core 一处（classification.cleanup_candidates）：按导入日取
-    // pending/later 的同一批对象，Host 不再扫描全局队列，别的日期候选不会挡住按日清理。
-    const importDate = view.scope.filters?.importDate ?? null
-    const raw = await this.#core.read('candidate.cleanup-pool', { importDate })
-    const rows = asArray(raw.items)
-    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : rows.length
-    if (raw.truncated === true || total > 500 || rows.length > 500) {
-      throw new CollaborationToolFailure(
-        'out-of-scope',
-        `待归类池共 ${Math.max(total, rows.length)} 只，超过一次写入可登记的对象上限 500`,
-        '请用户缩小交付范围或按导入日分批，或逐只归类',
-      )
-    }
-    const pool: Array<{ candidateId: string; securityId: string }> = []
-    const outside: string[] = []
-    for (const row of rows) {
-      const entry = asRecord(row)
-      if (entry === null) continue
-      const securityId = asString(entry.securityId) ?? asString(entry.candidateId)
-      const candidateId = asString(entry.candidateId) ?? securityId
-      if (securityId === null || candidateId === null) continue
-      if (!allowed.has(securityId)) {
-        outside.push(securityId)
-        continue
-      }
-      pool.push({ candidateId, securityId })
-    }
-    if (outside.length > 0) {
-      throw new CollaborationToolFailure(
-        'out-of-scope',
-        `待归类池里有 ${outside.length} 只不在本次范围内（如 ${outside[0]}）；清理会影响范围外对象`,
-        '请分别对每个范围交付后再清理，或逐只归类',
-      )
-    }
-    const input: JsonObject = { expectedCandidateIds: pool.map((item) => item.candidateId) }
-    if (importDate !== null) input.importDate = importDate
-    const objects: WriteObjectRef[] = pool.map((item) => ({ kind: 'candidate', id: item.candidateId }))
-    if (objects.length === 0) {
-      // 池已空：没有对象可登记，也没有范围/挂起之外的风险；仍走同一命令与回执规则。
-      return this.#executeDomain(exec, 'candidate.cleanup', input, args.requestId)
-    }
-    return this.#write(exec, 'candidate.cleanup', input, objects, args.requestId)
   }
 
   /** 一次写工具：begin → 领域命令 → settle；任何失败都先 settle(failed) 再返回结构化结果。 */

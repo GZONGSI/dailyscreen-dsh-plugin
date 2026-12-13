@@ -207,28 +207,29 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 
 **当前边界（2026-12-01）**：官方 Electron 窗口在 `0.9.0-core.14-b` 下已确认 14px 紧凑工具栏、状态行「50次免费选股」、guest 全高布局、切页默认保活与切回重新确认，以及真实会话右栏缩到约 373 CSS（559 物理像素 / 150% 缩放，DPI 144）后无横向滚动；约 373 CSS 下问句输入、登录入口和按钮仍可用。提交一条真实问句「今日涨停」后页面转到登录页，面板给出登录提示；没有可用账号，登录后的完整结果读取仍待补。guest 故障重开沿用 `.30` 的面板级官方窗口证据（窗口外层顶栏已变化）；完整关闭应用再打开后的页签/guest 恢复未验证（关闭应用按设计释放 guest 与登录态）。`0.9.0-core.20` 已装入日用 `desktop` Profile；官方窗口已目视 `.19` 的六个页签居中与约 48px 文字间隔，`.20` 的英文页签可从溢出态滚回左缘、刷新与诊断并发不覆盖新结论均由隔离 Web 与组件测试核对，真实 380 右栏与暗色窗口的 `.20` 目视仍未补，380 首字折叠已在隔离 Web 核对。升级后若只热更新了客户端 JS，旧样式表可能暂时保留，按 F5 重新加载；工作台已用内联三段网格、内联页签外边距和「无待核对项不渲染占位段」兜底。
 
-## 候选归类、逐股处理与连续导航（工单 02_3）
+## 候选工作队列、逐股处理与两轮切换（工单 01）
 
-- **候选与每日入选**：一只股票一个候选项（身份即证券身份）；`daily_selections` 记录每个导入日，`selection_sources` 记录来源批次证据。同一天再次遇到只追加来源；未处理（`pending`/`later`）跨日合并保留队位与状态；已处理项跨日再次入选回到待归类并移到队尾，处理记录里留下 `reopened`。
-- **状态与动作**：`pending` 待归类、`later` 稍后处理、`dismissed` 暂不关注、`cleared` 主动清理；`observed`/`skipped` 由观察动作写入。`candidate.act` `{action, items:[{candidateId, expectedRevision}]}` 单股与批量共用：逐项核对状态门与版本，可预期失败逐项返回（`state-conflict`/`not-found`），其余异常回滚整批；状态、处理记录（`candidate_history`）与回执同一事务。`candidate.cleanup` 把当前待归类池清为 `cleared`。
-- **队列顺序**：`queue_order` 决定先后；同批新建共用序号并按证券身份稳定排序；稍后处理移尾、主动重新归类移首，其余动作不排队；动作成功后把队位归一为 1..N。点选、搜索与排序都不改队列。
-- **筛选与排序**：已应用条件持久化在 `classification_view`（导入日、首次/再次入选、处理范围、观察关系、结果、搜索、排序）。没有指定导入日时，「首次」表示只有一次入选记录，「再次」表示多次入选。列表每页 100 行，服务端排序后再分页。
-- **浏览路径**：`candidate.view` 从当前游标截断前进分支并追加一步；`candidate.navigate` 优先沿历史前后移动，到路径末端才在当前筛选里找尚未查看的待归类项。`expectedCursor`/`expectedRevision` 不匹配时只回报真实位置，迟到的导航不会跨过第二只。浏览命令的浏览位置与回执在同一事务提交，重放不会重复推进。筛选/搜索变化开启新一轮并落到范围首项；主动重新归类不移动浏览位置。
-- **读取与恢复**：`GET /candidates` 返回候选分页、待归类总数和当前队位；`GET /candidate` 分页返回每日入选、来源和处理记录。一次读取在同一 SQLite 快照中完成。快速选股用浏览修订号拒绝迟到的旧请求。写入结果未知时保留原请求身份供核对；动作已保存而切换失败时，先显示已提交状态，再单独重试导航。
-- **界面**：筛选条、可勾选列表、当前候选卡、本轮结束卡与批量结果面板；窄面板在列表与详情间往返并恢复列表滚动位置。动作保存后自动前进；导航失败只重试导航。批量确认框列出证券，处理后留在列表，逐股结果可只重试失败项。过期动作由 Core 拒绝并提示刷新。
-- **批量**：全选读取当前筛选的各页，并核对候选身份和动作版本组成的摘要。超过 500 只时，界面按确认快照分次提交，每次有独立回执，逐股显示结果。
+- **候选与每日入选**：一只股票一个候选项（身份即证券身份）；`daily_selections` 记录每个导入日（同日只记首次入选批次），`selection_sources` 记录来源批次证据。同一天再次遇到只追加来源；未处理（`pending`/`later`）跨日合并保留状态；已处理项跨日再次入选回到待决定。旧「已跳过」在 schema v31 一次性按是否仍有观察关系转换为 `observed` 或 `dismissed`，既往处理记录保留原文。
+- **状态**：只有五项——`pending` 待决定、`later` 稍后处理（两类合称**待归类**）、`observed` 已观察、`dismissed` 暂不关注、`cleared` 已清理（三类合称**已归类**）。`candidate.act` `{action: later|dismiss|reclassify|clear, mode: single|batch, items:[{candidateId, expectedRevision}]}` 单股与批量共用：逐项核对状态门与版本，可预期失败逐项返回（`state-conflict`/`not-found`），其余异常回滚整批；状态、处理记录（`candidate_history`）与回执同一事务。批量重新归类只处理已归类、批量稍后处理只处理待决定、批量清理只处理待归类；没有按导入日的整池清理。`mode=single` 且目标是当前股票、动作成功时自动前进；批量（即使只有一只）与 Agent 写入不改位置。
+- **工作队列**：`classification_views.queue_json` 按宿主 Profile 保存当前轮的固定名单、位置、已查看集合、开局剩余数与上一轮快照。应用筛选或排序、开始最新归类（`candidate.start`）、进入下一轮时重新生成；归类期间成员与顺序稳定。默认队列取最近一个有效导入日的全部候选，按当日首次有效入选批次倒序、同批按代码升序（`queue_order` 只作内部插入序号）。读取返回 `initialized`：false 表示本次读取才建立工作队列，导入页据此跳过选择框直接开始最新归类。
+- **定位与导航**：`candidate.view` 在当前队列内定位并标记已查看，队列外证券返回 `not-found`；`candidate.navigate` 只前后移动一位，到边界停住，不跳过已查看项、不自动换轮；`markViewed` 由界面按是否真的打开详情传入（卡片视图传 true，列表视图只换位置）。新队列成员一律从未查看开始。只有当前股票的单股决定成功后才自动前进（`advance` 字段说明 `next`/`round`/`done`/`continue`/`previous`）；批量、非当前股与重新归类都不改位置。迟到的导航按 `expectedCursor`/`expectedRevision` 只回报真实位置。
+- **筛选、查找与摘要**：`candidate.filter` 的 `filters` 为五项状态多选（并集）与日期、观察关系交集，`library` 标记摘要入口生成的整库范围，`backlog` 再限定「最近一次有效入选早于今天且仍待归类」；再次点击同一入口时带 `refresh=true`，按最新状态重新生成成员。只改 `search` 时只过滤当前队列，不生成新队列、不替换上一轮。队列读取同时返回 `counts`（含待决定未查看/已查看拆分与完成进度）与 `summary.backlog`（与 `backlog` 筛选同一条规则，超过 100 只 `warn=true`）。摘要总计与两个分类入口按对应全库范围替换当前队列，并按最近有效入选日从早到晚排列。
+- **队尾与两轮**：`candidate.round` 支持 `next`（下一轮）、`continue`（继续处理）、`previous`（回看上一轮）与 `return`（返回当前轮）。末只决定成功后若剩余为零则提示完成；剩余比本轮开始时减少则自动进入由剩余两类按原顺序组成的新队列；未减少则停在末只并提供「继续处理」。回看期间不触发自动换轮；返回当前轮时把期间重新归类、仍待归类的证券追加到末尾（按证券去重、只追加一次）。最多保留一份上一轮快照，筛选/排序或开始最新归类会清除；退出时正在回看的轮次、两轮各自的位置与查看标记随重启恢复。
+- **读取与恢复**：`GET /candidates` 返回当前页、固定成员数、当前候选位置、两轮摘要与筛选条件；`GET /candidate` 分页返回每日入选、来源和处理记录。一次读取在同一 SQLite 快照内完成。写入结果未知时保留原请求身份供核对；动作已保存而回读失败时显示已提交状态并单独重试。
+- **界面**：工具栏六项（列表/卡片、日期、筛选、查找、管理、摘要）。列表内点击名称或行正文均定位并打开详情；勾选框、行内按钮与齿轮不定位。单股决定按 Q4 显示「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」，已归类显示「重新归类」。批量操作条与右键菜单显示勾选里各动作的可处理数量，确认框列出实际处理名单与被排除数量；全部成功后清空勾选，部分失败只保留失败项。外部入口打开详情为只读，不写队列位置或查看标记。
+
 
 ## 观察组、个股笔记与浏览恢复（工单 02_4）
 
 - **组与关系**：`observation_groups` 只有创建、改名与删除；一只股票可属于多个组。schema 9 首次迁移种下「默认观察组」，删除后重启不再重建。组版本 `revision` 在改名和成员实际增删时推进；删除组只删该组关系，其他组、候选处理状态、来源、处理记录与笔记都保留。
-- **状态门**：`observation.observe` 增加所选组并把未处理候选记为 `observed`；已处理项需先主动重新归类。`observation.skip` 只适用于仍在观察组的未处理候选，保留关系记为 `skipped`；`observation.leave` 移出所选组，仍有其他组记 `skipped`，全部移出记 `dismissed`。`candidate.act` 的 `dismiss` 在仍有观察关系时明确拒绝。`observation.membership.save` 整组替换关系，只改关系、不推进候选版本。
+- **状态门**：`observation.observe` 增加所选组并把未处理候选记为 `observed`；已归类项需先重新归类。`observation.leave` 移出所选组：仍属于其他组记 `observed`，全部移出记 `dismissed`；已处理的其他状态保留。`candidate.act` 的 `dismiss` 在仍有观察关系时明确拒绝。旧「跳过」动作与状态已退役（Spec Q14）。`observation.membership.save` 整组替换关系，只改关系、不推进候选版本；已观察的证券移出最后一个组时按 Q17 改为暂不关注，其他状态保留。
 - **版本与冲突**：关系写入核对候选 `expectedRevision` 与受影响组的 `expectedGroups[{groupId,revision}]`；改名/删除组核对组版本。过期操作返回 409 `state-conflict` 并提示重新读取，不盲写；组操作、关系动作与笔记的回执都与业务事实同事务提交。
 - **观察工作表**：`observation.view` 按当前组和排序分页返回去重成员，每页最多 100 只；观察组每页最多 200 个。视图带 `state {groupId, sort, currentSecurityId}`。`observation.update`／`observation.focus` 推进 `navigationRevision`，回执只带已保存的位置。跨组查找保留当前组和排序，直接打开目标详情并标明目标不在当前组。排序取值是 `joined`／`joined_asc`／`name`／`name_desc`／`code`／`code_desc`。
 - **个股笔记**：笔记以证券归属，跨导入日期和入口共用。个股详情首屏最多 20 条，更早记录用 `note.list` 读取，每页最多 50 条。笔记按编码后的字节数限制页大小，下一页的 `offset` 按实际返回条数推进。`note.create`／`note.update`／`note.delete` 核对读取时的 `revision`，过期返回 409。保存或删除不改变候选状态，也不移动观察位置。
 - **证券查找**：`GET /search?q=&limit=`（最多 20 行）只查已导入证券，按代码/名称返回状态、观察关系与组。工作台级查找只读，不改变候选筛选、观察组、排序或当前证券。
-- **跨工作区**：查找结果打开候选用 `candidate.view`，打开观察用 `observation.focus`；观察详情的「去归类」先定位候选，已处理证券的「重新归类」先执行 `candidate.act reclassify` 再定位。跳转保留候选筛选/排序与观察排序；目标不在当前观察组时观察组回到汇总视图。
+- **跨工作区**：全局查找与监控提示等外部入口打开证券详情（只读），不写候选队列位置或查看标记；候选列表内点击名称/行正文才由 `candidate.view` 定位。观察详情的「去归类」改由独立证券详情承担（Spec Q47，工单 02）。
 - **读取与路由**：`GET /observation/groups`、`GET /observation`、`GET /search`、`GET /notes`；观察详情按证券读取 `GET /observation/security`（首屏与来源分页共用同一次读取），监控星标用 `GET /observation/memberships`（只读当前观察关系）。候选卡仍用 `GET /candidate`；三个入口共用来源与记录、星标、笔记等业务区块，但各自取数。
-- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧观察详情。观察详情按证券读取；候选详情增加「加入 / 保留观察」「跳过」「移出观察组」与笔记，观察详情增加「调整观察关系」「去归类/重新归类」与同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
+- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧观察详情。观察详情按证券读取；候选详情提供「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」与笔记，观察详情提供「调整观察关系」「查看证券详情」与同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
 - **有意差异**：列表不显示行情列；行情图在候选、观察与监控详情共用同一个 `MarketChart`（区间统计界面已下线，见下节）。笔记只保留当前正文，不做修订历史；组没有归档、拖动排序或批量加入观察；批量观察留给 05 的 Agent 协作按需接入。
 
 ## 行情、图表与业务统计（工单 03）
@@ -251,7 +252,7 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 - **手动挂起与显式继续**：Core 先持久 `held`，Host 再上原生控制——`agent.cancel({kind:'user'}, {keepInbox:true})` → `await agent.whenIdle()` → `agent.runMaintenance(signal => 占位 Promise)`，后续输入留在原生 inbox；`maintenance` 期间公共 `status` 仍是 `idle`，只用 Adapter 自己的标记判断。继续时 Core `collaboration.resume` 再 resolve 占位，队列按宿主实际状态继续。等待 idle 期间用户已点继续时，旧挂起流程用 state 身份校验后直接放弃，不会迟到地再建立 maintenance。重启/重载后从 Core 回填关联与挂起（`restore()` 在 worker 就绪、`agent/created`、协作面板读取时触发）。
 - **冲突裁决**：人工 `/execute` 撞上同对象在途 Agent 写入时，Core 登记 pending 冲突并返回 `status:'conflict'`（**没有回执、没有提交**）；浏览器把它显示为一条「没有提交、已在协作面板登记」的提示并提供打开面板，不会自动重试。一次人工请求命中多个对象时只登记一条冲突，保存全部对象与全部在途 Agent 写入；`choose/commit` 返回 `sessions`，人工优先挂起全部相关会话，`commit` 等全部对象都没有在途写入才提交，Agent 优先只释放本冲突建立的占位。工作台「协作」面板给两个选择：`Agent 优先，继续任务` 撤销这次待提交人工请求；`人工优先，暂停任务` 先把冲突置 `awaiting-agent` 并挂起相关会话，等写入结算后由浏览器轮询 `POST /collaboration/conflict {action:'commit'}`，Core 重新读取最新事实、刷新过期 `expectedRevision`/`expectedGroups`，**经同一命令实现**提交人工动作，并仍按**原载荷指纹**保留真实回执。原 `requestId` 是重试身份：待裁决时换内容返回 `request-conflict`，`agent-wins` 后再用同一 requestId 重试会被拒绝，不能借重试提交已撤销的动作。未结算返回 409 `agent-still-writing`；已提交事实不回滚。Core schema 13 为冲突补 `human_fingerprint`/`objects_json`/`agent_writes_json`；v12 库首次启动自动加列，旧行按主对象/主写入回退。
 - **子代理**：`subagent/start` 登记父子（`runId/provider/parentSessionId/child/id/local/parentInputId`），子会话范围取父输入的子集，回执保留实际执行者；未登记的会话即使继承历史也没有范围。Host 从父会话当前活动输入取 `parentInputId`，父执行 A 时已入队的 B 不会被误当成父范围。外部 ACP/SDK provider 只登记关系，不宣称已支持领域工具。
-- **读取入口**：`GET /collaboration/overview`、`/collaboration/session?sessionId=`、`/collaboration/sessions`、`/collaboration/blocked`（最近被 `pre-step` 拦下的执行及原因，内存诊断，重启清空）；`collaboration.overview/session/input/conflicts` 四个 Core 读取，另有 `candidate.cleanup-pool` 只读（与清理命令、冲突展开共用同一对象选择规则，可选 `importDate`，一次最多返回 500 条）。`overview` 带 `factsRevision`（回执数 + 最新回执行），工作台 20s 轮询据此发现两次轮询之间已提交的写入。错误码映射：`out-of-scope/input-missing/input-not-ready/token-mismatch`→400，`session-held/write-conflict-pending/conflict-state/agent-still-writing`→409，`session-not-linked/delivery-not-found/conflict-not-found`→404。
+- **读取入口**：`GET /collaboration/overview`、`/collaboration/session?sessionId=`、`/collaboration/sessions`、`/collaboration/blocked`（最近被 `pre-step` 拦下的执行及原因，内存诊断，重启清空）；`collaboration.overview/session/input/conflicts` 四个 Core 读取。`overview` 带 `factsRevision`（回执数 + 最新回执行），工作台 20s 轮询据此发现两次轮询之间已提交的写入。错误码映射：`out-of-scope/input-missing/input-not-ready/token-mismatch`→400，`session-held/write-conflict-pending/conflict-state/agent-still-writing`→409，`session-not-linked/delivery-not-found/conflict-not-found`→404。
 
 验证入口：`pnpm run pack:plugin` 后用 `node scripts/isolated-host.mjs verify` 跑隔离 Web 宿主（协作断言在 `scripts/lib/collaboration-check.mjs`）。Core 规则用 `python -m unittest discover -s python/tests`（含 `test_collaboration_*`），Host/Client 用 `pnpm test` 与 `pnpm run typecheck`。
 

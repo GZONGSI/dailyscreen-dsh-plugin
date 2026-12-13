@@ -54,40 +54,49 @@ class _CrossHostBase(CollaborationTestBase):
 
 
 class PerHostViewTest(_CrossHostBase):
-    def test_legacy_view_is_initial_position_for_both_hosts(self) -> None:
+    def test_legacy_view_is_not_carried_into_new_queues(self) -> None:
+        # Q45：旧单行浏览状态不成为新工作队列的初始位置；各 Profile 首次进入
+        # 都按默认条件生成自己的队列。
         legacy = self.command_in(
             None,
             "candidate.filter",
-            {"filters": {"scopes": ["unprocessed"]}, "sort": {"column": "name", "direction": "desc"}},
+            {"sort": {"column": "name", "direction": "desc"}},
         )
         self.assertEqual(legacy["sort"]["column"], "name")
 
         first_a = self.read_in(HOST_A, "candidate.queue", {})
         first_b = self.read_in(HOST_B, "candidate.queue", {})
-        self.assertEqual(first_a["sort"]["column"], "name")
-        self.assertEqual(first_b["sort"]["column"], "name")
+        self.assertEqual(first_a["sort"]["column"], "queue")
+        self.assertEqual(first_b["sort"]["column"], "queue")
+        self.assertEqual(first_a["position"], 1)
+        self.assertEqual(first_b["position"], 1)
 
     def test_filters_and_positions_are_independent(self) -> None:
         view_a = self.command_in(
             HOST_A,
             "candidate.filter",
-            {"filters": {"scopes": ["unprocessed"]}, "sort": {"column": "code", "direction": "desc"}},
+            {"sort": {"column": "code", "direction": "desc"}},
         )
         view_b = self.command_in(
             HOST_B,
             "candidate.filter",
-            {"filters": {"scopes": ["unprocessed"]}, "sort": {"column": "name", "direction": "asc"}},
+            {"sort": {"column": "code", "direction": "asc"}},
         )
-        first_id = view_a["current"]["candidateId"]
-        self.command_in(HOST_A, "candidate.view", {"candidateId": first_id})
+        first_a = view_a["current"]["candidateId"]
+        first_b = view_b["current"]["candidateId"]
+        self.assertNotEqual(first_a, first_b)
 
         read_a = self.read_in(HOST_A, "candidate.queue", {})
         read_b = self.read_in(HOST_B, "candidate.queue", {})
         self.assertEqual(read_a["sort"]["column"], "code")
-        self.assertEqual(read_b["sort"]["column"], "name")
-        self.assertEqual(read_a["cursor"], 0)
-        self.assertEqual(read_b["cursor"], 0)
+        self.assertEqual(read_b["sort"]["column"], "code")
+        self.assertEqual(read_a["position"], 1)
+        self.assertEqual(read_b["position"], 1)
         self.assertNotEqual(read_a["current"]["candidateId"], read_b["current"]["candidateId"])
+
+        moved = self.command_in(HOST_A, "candidate.view", {"candidateId": first_a})
+        self.assertEqual(moved["sort"]["direction"], "desc")
+        self.assertEqual(self.read_in(HOST_B, "candidate.queue", {})["position"], 1)
 
     def test_business_facts_are_shared_and_stale_action_conflicts(self) -> None:
         queue = self.read_in(HOST_A, "candidate.queue", {"limit": 1})
@@ -109,11 +118,9 @@ class PerHostViewTest(_CrossHostBase):
 
     def test_view_survives_core_restart(self) -> None:
         self.command_in(HOST_A, "candidate.filter", {
-            "filters": {"scopes": ["unprocessed"]},
             "sort": {"column": "name", "direction": "desc"},
         })
         self.command_in(HOST_B, "candidate.filter", {
-            "filters": {"scopes": ["unprocessed"]},
             "sort": {"column": "code", "direction": "asc"},
         })
         self.restart()

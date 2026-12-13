@@ -72,12 +72,6 @@ class ObservationTestBase(ClassificationTestBase):
             },
         )
 
-    def skip(self, candidate_id: str, revision: int) -> dict:
-        return self.command(
-            "observation.skip",
-            {"candidateId": candidate_id, "expectedRevision": revision},
-        )
-
     def leave(self, candidate_id: str, group_ids: list[str], *, revision: int, groups: list[dict] | None = None) -> dict:
         detail = self.detail(candidate_id)
         union = set(group_ids) | set(detail["groupIds"])
@@ -172,7 +166,7 @@ class GroupManagementTest(ObservationTestBase):
 
 
 class ObservationStateTest(ObservationTestBase):
-    def test_observe_keep_skip_leave_and_state_gates(self) -> None:
+    def test_observe_keep_leave_and_state_gates(self) -> None:
         self.import_codes("imp-1", ["000001", "600000"])
         a = self.create_group("A")
         b = self.create_group("B")
@@ -190,83 +184,66 @@ class ObservationStateTest(ObservationTestBase):
         self.assertEqual(blocked["results"][0]["error"]["code"], "state-conflict")
         self.assertEqual(self.detail("000001.SZ")["state"], "observed")
 
-        # 跳过只适用于「再次进入待归类、但仍在观察组」的候选；已观察的已处理项要先重新归类。
-        with self.assertRaises(CoreError) as processed_skip:
-            self.skip("000001.SZ", 1)
-        self.assertEqual(processed_skip.exception.code, "state-conflict")
+        # 已归类的候选要先重新归类，再加入 / 保留观察（Q4）。
+        with self.assertRaises(CoreError) as processed:
+            self.observe("000001.SZ", [a["groupId"]], revision=1)
+        self.assertEqual(processed.exception.code, "state-conflict")
 
         reclassified = self.command(
             "candidate.act",
             {"action": "reclassify", "items": [{"candidateId": "000001.SZ", "expectedRevision": 1}]},
         )
         self.assertEqual(reclassified["results"][0]["state"], "pending")
-        skipped = self.skip("000001.SZ", 2)
-        self.assertEqual(skipped["state"], "skipped")
-        self.assertEqual(skipped["revision"], 3)
-        self.assertEqual(skipped["groupIds"], [a["groupId"]])
-
-        with self.assertRaises(CoreError) as again:
-            self.observe("000001.SZ", [a["groupId"]], revision=3)
-        self.assertEqual(again.exception.code, "state-conflict")
-
-        reclassified = self.command(
-            "candidate.act",
-            {"action": "reclassify", "items": [{"candidateId": "000001.SZ", "expectedRevision": 3}]},
-        )
-        self.assertEqual(reclassified["results"][0]["state"], "pending")
-        observed = self.observe("000001.SZ", [a["groupId"], b["groupId"]], revision=4)
-        self.assertEqual(observed["state"], "observed")
-        self.assertEqual(set(observed["groupIds"]), {a["groupId"], b["groupId"]})
+        kept = self.observe("000001.SZ", [a["groupId"], b["groupId"]], revision=2)
+        self.assertEqual(kept["state"], "observed")
+        self.assertEqual(set(kept["groupIds"]), {a["groupId"], b["groupId"]})
         self.assertEqual(self.detail("000001.SZ")["groups"][0]["revision"], 1)  # A 未新增关系
 
-        left = self.leave("000001.SZ", [a["groupId"]], revision=5)
-        self.assertEqual(left["state"], "skipped")
+        # Q14/Q17：移出后仍属于其他组 → 已观察；移出全部组 → 暂不关注。
+        left = self.leave("000001.SZ", [a["groupId"]], revision=3)
+        self.assertEqual(left["state"], "observed")
         self.assertEqual(left["groupIds"], [b["groupId"]])
-        self.assertEqual(left["revision"], 6)
+        self.assertEqual(left["revision"], 4)
 
-        reclassified = self.command(
-            "candidate.act",
-            {"action": "reclassify", "items": [{"candidateId": "000001.SZ", "expectedRevision": 6}]},
-        )
-        self.assertEqual(reclassified["results"][0]["state"], "pending")
-        left = self.leave("000001.SZ", [b["groupId"]], revision=7)
+        left = self.leave("000001.SZ", [b["groupId"]], revision=4)
         self.assertEqual(left["state"], "dismissed")
         self.assertEqual(left["groupIds"], [])
-        self.assertEqual(left["revision"], 8)
-
-        with self.assertRaises(CoreError) as not_observed:
-            self.skip("600000.SH", 0)
-        self.assertEqual(not_observed.exception.code, "state-conflict")
+        self.assertEqual(left["revision"], 5)
 
         with self.assertRaises(CoreError) as pending_membership:
             self.save_membership("600000.SH", [a["groupId"]])
         self.assertEqual(pending_membership.exception.code, "invalid-input")
 
-        # 暂不关注后仍可能另行调整观察关系。移出时保留已经保存的处理状态。
+        # 暂不关注后仍可能另行调整观察关系；调整不改变已处理的归类状态。
         third = self.create_group("C")
-        self.save_membership("000001.SZ", [third["groupId"]])
+        saved = self.save_membership("000001.SZ", [third["groupId"]])
+        self.assertEqual(saved["state"], "dismissed")
         self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
-        left = self.leave("000001.SZ", [third["groupId"]], revision=8)
+        left = self.leave("000001.SZ", [third["groupId"]], revision=5)
         self.assertEqual(left["state"], "dismissed")
         self.assertEqual(left["groupIds"], [])
 
-    def test_candidate_skip_uses_live_membership_for_each_stock(self) -> None:
-        self.import_codes("skip-import", ["000001", "600000"])
-        group_ids = [self.create_group(name)["groupId"] for name in ["A", "B"]]
-        self.observe("000001.SZ", group_ids, revision=0)
-        self.act("reclassify", self.item("000001.SZ", 1))
+    def test_leave_uses_live_membership_for_each_stock(self) -> None:
+        self.import_codes("leave-import", ["000001", "600000"])
+        a = self.create_group("A")
+        b = self.create_group("B")
+        self.observe("000001.SZ", [a["groupId"], b["groupId"]], revision=0)
+        self.command(
+            "candidate.act",
+            {"action": "reclassify", "items": [{"candidateId": "000001.SZ", "expectedRevision": 1}]},
+        )
         groups_before = self.detail("000001.SZ")["groups"]
-        items = [self.item("000001.SZ", 2), self.item("600000.SH", 0)]
 
-        skipped = self.act("skip", *items, request_id="skip-both")
-        self.assertEqual(skipped["succeeded"], 2)
-        self.assertEqual([entry["state"] for entry in skipped["results"]], ["observed", "dismissed"])
-        self.assertEqual(self.detail("000001.SZ")["groups"], groups_before)
+        one = self.leave("000001.SZ", [a["groupId"]], revision=2)
+        self.assertEqual(one["state"], "observed")
+        self.assertEqual(one["groupIds"], [b["groupId"]])
+        self.assertEqual([group["groupId"] for group in groups_before], [a["groupId"], b["groupId"]])
         self.assertEqual(self.detail("000001.SZ")["history"][0]["action"], "observed")
-        self.assertEqual(self.detail("600000.SH")["history"][0]["action"], "dismissed")
-        self.assertEqual(self.act("skip", *items, request_id="skip-both"), skipped)
-        blocked = self.act("skip", self.item("000001.SZ", 3))
-        self.assertEqual(blocked["results"][0]["error"]["code"], "state-conflict")
+
+        all_gone = self.leave("000001.SZ", [b["groupId"]], revision=3)
+        self.assertEqual(all_gone["state"], "dismissed")
+        self.assertEqual(all_gone["groupIds"], [])
+        self.assertEqual(self.detail("000001.SZ")["history"][0]["action"], "left_groups")
 
     def test_reimport_reopens_candidate_but_keeps_groups(self) -> None:
         self.import_codes("imp-day-1", ["000001"])
@@ -290,7 +267,7 @@ class ObservationStateTest(ObservationTestBase):
             1,
         )
 
-    def test_membership_save_preserves_state_and_checks_group_versions(self) -> None:
+    def test_membership_save_follows_q17_and_checks_group_versions(self) -> None:
         self.import_codes("imp-m", ["000001"])
         a = self.create_group("A")
         b = self.create_group("B")
@@ -311,9 +288,12 @@ class ObservationStateTest(ObservationTestBase):
         self.assertIn("观察组", str(conflict.exception))
         self.assertEqual(set(self.detail("000001.SZ")["groupIds"]), {a["groupId"], b["groupId"]})
 
+        # Q17：已观察的证券移出最后一个组后改为暂不关注。
         empty = self.save_membership("000001.SZ", [])
         self.assertEqual(empty["groupIds"], [])
-        self.assertEqual(self.detail("000001.SZ")["state"], "observed")
+        self.assertEqual(empty["state"], "dismissed")
+        self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
+        self.assertEqual(self.detail("000001.SZ")["revision"], 2)
 
         cleaned = self.command("candidate.filter", {"filters": {"observation": "member"}})
         self.assertEqual([row["code"] for row in cleaned["items"]], [])
@@ -330,13 +310,13 @@ class ObservationStateTest(ObservationTestBase):
             "candidate.act",
             {"action": "reclassify", "items": [{"candidateId": "000001.SZ", "expectedRevision": 1}]},
         )
-        self.skip("000001.SZ", 2)
         before = self.detail("000001.SZ")
+        self.assertEqual(before["state"], "pending")
 
         self.delete_group(a["groupId"], 1)
         after = self.detail("000001.SZ")
         self.assertEqual(after["groupIds"], [b["groupId"]])
-        self.assertEqual(after["state"], "skipped")
+        self.assertEqual(after["state"], "pending")
         self.assertEqual(after["revision"], before["revision"])
         self.assertEqual(after["sourceCount"], before["sourceCount"])
         self.assertEqual(after["history"], before["history"])

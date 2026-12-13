@@ -121,7 +121,7 @@ class RecoveryTest(unittest.TestCase):
         submitted = worker.request(execute_frame("large-queue", [source]))
         self.assertEqual(submitted["result"]["result"]["sources"][0]["counts"]["recognized"], 4000)
         first = self.read(worker, "candidate.queue", {"limit": 1})
-        self.assertEqual((first["total"], first["pendingTotal"], len(first["items"])), (4000, 4000, 1))
+        self.assertEqual((first["total"], first["queueTotal"], len(first["items"])), (4000, 4000, 1))
         second = self.read(worker, "candidate.queue", {"limit": 1, "offset": 1000})
         self.assertEqual(second["selectionToken"], first["selectionToken"])
         self.assertNotEqual(second["items"], first["items"])
@@ -129,7 +129,7 @@ class RecoveryTest(unittest.TestCase):
         opened = worker.request(command_frame("large-open", "candidate.view", {"candidateId": item["candidateId"]}))
         self.assertTrue(opened["ok"], opened)
         result = opened["result"]["result"]
-        self.assertEqual(result["pendingPosition"], 1001)
+        self.assertEqual(result["position"], 1001)
         self.assertEqual(worker.request(receipt_frame("large-open"))["result"]["result"], result)
         worker.close()
 
@@ -139,8 +139,7 @@ class RecoveryTest(unittest.TestCase):
             saved["pending"] = [
                 {**item, "candidateId": code} for code in codes
             ]
-            saved.pop("pendingPosition")
-            saved.pop("pendingTotal")
+            saved.pop("position")
             conn.execute("UPDATE receipts SET result_json = ? WHERE request_id = ?", (json.dumps(saved), "large-open"))
             conn.execute(
                 "INSERT INTO observation_memberships (security_id, group_id)"
@@ -506,6 +505,8 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(published["importDate"], DAY_ONE)
         self.assertEqual(published["batchId"], batch["batchId"])
         self.assertEqual(self.read(reopened, "import.batches")["total"], 1)
+        worker_start = reopened.request(command_frame("rec-select-start", "candidate.start", {}))
+        self.assertTrue(worker_start["ok"], worker_start)
         queue = self.read(reopened, "candidate.queue")["items"]
         self.assertEqual(sorted(item["code"] for item in queue), ["000001", "600519"])
         self.assertEqual([item["lastSelectedOn"] for item in queue], [DAY_ONE, DAY_ONE])
@@ -624,6 +625,8 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(confirmed["ok"], confirmed)
         self.assertEqual(confirmed["result"]["result"]["importDate"], DAY_ONE)
         self.assertEqual(self.read(worker, "import.batches")["total"], 2)
+        started = worker.request(command_frame("link-start", "candidate.start", {}))
+        self.assertTrue(started["ok"], started)
         self.assertEqual(self.read(worker, "candidate.queue")["total"], 2)
 
     def test_accepted_handoff_survives_worker_exit_without_returning_to_pending(self) -> None:
@@ -654,6 +657,8 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(result["importDate"], DAY_ONE)
         self.assertEqual([row["counts"]["recognized"] for row in result["sources"]], [2, 1])
         self.assertEqual(self.read(reopened, "import.handoffs")["sources"], [])
+        started = reopened.request(command_frame("rec-handoff-start", "candidate.start", {}))
+        self.assertTrue(started["ok"], started)
         self.assertEqual(self.read(reopened, "candidate.queue")["total"], 3)
 
 

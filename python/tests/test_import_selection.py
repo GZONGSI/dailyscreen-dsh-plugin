@@ -365,7 +365,6 @@ class DraftRemovalMigrationTest(ImportTestBase):
         )
         batch_id = submitted["result"]["sources"][0]["batchId"]
         batch = self.batch_detail(batch_id)
-        queue = self.core.read("candidate.queue", {})["items"]
         storage = self.core.storage
         stamp = "2026-11-16T01:00:00Z"
         with storage.transaction() as conn:
@@ -394,7 +393,8 @@ class DraftRemovalMigrationTest(ImportTestBase):
             self.assertIsNone(storage.get_receipt(command))
         self.assertEqual(storage.get_receipt("formal-import"), receipt)
         self.assertEqual(self.batch_detail(batch_id), batch)
-        self.assertEqual(self.core.read("candidate.queue", {})["items"], queue)
+        # 升级后第一次读取生成默认工作队列：已发布导入的候选仍在。
+        self.assertEqual(self.core.read("candidate.queue", {})["total"], 1)
 
 
 class PendingHandoffTest(ImportTestBase):

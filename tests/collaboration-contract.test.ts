@@ -199,44 +199,42 @@ function fakeQueue(overrides: Partial<CandidateQueueResponse> = {}): CandidateQu
   return {
     filters: {
       importDate: null,
-      selectionKinds: ['first', 'repeat'],
-      scopes: ['unprocessed', 'processed'],
+      states: ['pending', 'later', 'observed', 'dismissed', 'cleared'],
       observation: 'all',
+      library: false,
+      backlog: false,
     },
     search: '',
-    result: null,
     sort: { column: 'queue', direction: 'asc' },
     ...overrides,
   } as unknown as CandidateQueueResponse
 }
 
-test('候选队列已应用条件映射成交付依据，并带上结果筛选', () => {
-  assert.deepEqual(deliveryFilters(fakeQueue({ result: 'dismissed' })), {
+test('候选队列已应用条件映射成交付依据，并带上五项状态', () => {
+  assert.deepEqual(deliveryFilters(fakeQueue({ filters: {
+    importDate: null, states: ['pending', 'later'], observation: 'all', library: false, backlog: false,
+  } })), {
     importDate: null,
-    selectionKinds: ['first', 'repeat'],
-    scope: null,
+    states: ['pending', 'later'],
     observation: 'all',
-    result: 'dismissed',
     search: null,
     sort: 'queue:asc',
     groupId: null,
   })
-  assert.equal(deliveryFilters(fakeQueue({ result: 'cleared' })).result, 'cleared')
-  assert.equal(deliveryFilters(fakeQueue()).result, null, '工作台没有应用结果筛选时应固定为 null')
+  assert.equal(deliveryFilters(fakeQueue()).states?.length, 5)
   const processed = deliveryFilters(fakeQueue({
     filters: {
       importDate: '2026-11-20',
-      selectionKinds: ['first'],
-      scopes: ['processed'],
+      states: ['observed'],
       observation: 'member',
+      library: true,
+      backlog: false,
     },
     search: '银行',
-    result: 'cleared',
     sort: { column: 'code', direction: 'desc' },
   }))
-  assert.equal(processed.scope, 'processed')
+  assert.deepEqual(processed.states, ['observed'])
   assert.equal(processed.importDate, '2026-11-20')
-  assert.deepEqual(processed.selectionKinds, ['first'])
   assert.equal(processed.observation, 'member')
   assert.equal(processed.search, '银行')
   assert.equal(processed.sort, 'code:desc')

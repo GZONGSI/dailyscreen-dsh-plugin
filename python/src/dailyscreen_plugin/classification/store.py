@@ -1,8 +1,9 @@
-"""候选归类与浏览位置的持久化读写（短事务由调用方持有）。
+"""候选归类与工作队列的持久化读写（短事务由调用方持有）。
 
-候选项身份即证券身份：一只股票最多一个候选项。队列顺序由 ``queue_order`` 决定；
-``revision`` 每次人工动作加一，用于识别过期动作。处理记录与浏览状态各一张表：
-前者是业务事实，后者是人工浏览位置，不与业务判断混在一起。
+候选项身份即证券身份：一只股票最多一个候选项。候选状态与处理记录是业务事实；
+工作队列（固定名单、当前位置、查看标记、上一轮快照）是按宿主 Profile 保存的浏览
+状态，不参与业务判断。``queue_order`` 只用于新候选项的稳定插入序号，导航顺序由
+工作队列自己保存。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .models import LIST_SORT_COLUMNS, UNPROCESSED_STATES
+from .models import LIST_SORT_COLUMNS
 
 _CANDIDATE_COLUMNS = (
     "candidate_id, security_id, state, queue_order, first_seen_at,"
@@ -41,30 +42,6 @@ def candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [_to_candidate(row) for row in rows]
 
 
-def cleanup_candidates(
-    conn: sqlite3.Connection, import_date: str | None = None
-) -> list[dict[str, Any]]:
-    """清理池对象的唯一选择规则：待归类（pending/later），按 securityId 排序。
-
-    指定导入日时只保留当天进入过每日入选的候选（`daily_selections`）；清理命令、
-    `candidate.cleanup-pool` 只读与协作冲突展开都调用这一处，避免三处各写一套
-    排序/过滤而在「读到的池」与「实际清掉的池」之间漂移。
-    """
-    pool = [candidate for candidate in candidates(conn) if candidate["state"] in UNPROCESSED_STATES]
-    if import_date is not None:
-        selection_map = selections(conn)
-        pool = [
-            candidate
-            for candidate in pool
-            if any(
-                entry["importDate"] == import_date
-                for entry in selection_map.get(candidate["candidateId"], [])
-            )
-        ]
-    pool.sort(key=lambda candidate: candidate["securityId"])
-    return pool
-
-
 def observed_ids(conn: sqlite3.Connection) -> set[str]:
     return {row["security_id"] for row in conn.execute("SELECT DISTINCT security_id FROM observation_memberships")}
 
@@ -83,11 +60,21 @@ def _to_candidate(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def selections(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
-    """每个候选的每日入选（按日期升序）；供队列「首次/再次入选」与详情使用。"""
+def candidate_ids(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT candidate_id FROM candidates")}
+
+
+def source_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return dict(conn.execute("SELECT security_id, count(*) FROM selection_sources GROUP BY security_id"))
+
+
+def selections(conn: sqlite3.Connection, security_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """每个候选的每日入选（按日期升序）；供队列排序、摘要与详情使用。"""
     rows = conn.execute(
         "SELECT security_id, import_date, batch_id, created_at FROM daily_selections"
-        " ORDER BY security_id ASC, import_date ASC"
+        + (" WHERE security_id = ?" if security_id is not None else "")
+        + " ORDER BY security_id ASC, import_date ASC",
+        (security_id,) if security_id is not None else (),
     ).fetchall()
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -114,11 +101,13 @@ def first_selection_dates(conn: sqlite3.Connection, security_ids: list[str]) -> 
     return dates
 
 
-def sources(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+def sources(conn: sqlite3.Connection, security_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """每个候选的来源证据（按追加时间升序）。"""
     rows = conn.execute(
         "SELECT security_id, batch_id, import_date, created_at FROM selection_sources"
-        " ORDER BY security_id ASC, created_at ASC, batch_id ASC"
+        + (" WHERE security_id = ?" if security_id is not None else "")
+        + " ORDER BY security_id ASC, created_at ASC, batch_id ASC",
+        (security_id,) if security_id is not None else (),
     ).fetchall()
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -132,10 +121,13 @@ def sources(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
-def batches(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+def batches(conn: sqlite3.Connection, security_id: str | None = None) -> dict[str, dict[str, Any]]:
     """来源批次的可读摘要，按批次身份索引。"""
     rows = conn.execute(
         "SELECT batch_id, source_kind, source_name, status, received_at FROM import_batches"
+        + (" WHERE batch_id IN (SELECT batch_id FROM selection_sources WHERE security_id = ?)"
+           if security_id is not None else ""),
+        (security_id,) if security_id is not None else (),
     ).fetchall()
     return {
         row["batch_id"]: {
@@ -184,6 +176,7 @@ def update_candidate(
 
 
 def mark_viewed(conn: sqlite3.Connection, candidate_id: str, viewed_at: str) -> None:
+    """旧版全局查看时间：只为观察等其他入口保留，候选队列不再据此判断已查看。"""
     conn.execute("UPDATE candidates SET viewed_at = ? WHERE candidate_id = ?", (viewed_at, candidate_id))
 
 
@@ -216,11 +209,7 @@ def set_queue_orders(conn: sqlite3.Connection, orders: list[tuple[int, str]]) ->
 
 
 def renumber_queue(conn: sqlite3.Connection) -> None:
-    """把队位归一为 1..N，保持现有相对顺序。
-
-    主动重新归类会用 ``min - 1`` 把目标调到队首，长期使用会出现 0 或负数；队位是
-    内部排序依据，归一后既保持顺序，也让读取投影与诊断保持可读的连续序号。
-    """
+    """把队列插入序号归一为 1..N，保持现有相对顺序。"""
     rows = conn.execute(
         "SELECT candidate_id FROM candidates ORDER BY queue_order ASC, security_id ASC"
     ).fetchall()
@@ -231,30 +220,29 @@ def renumber_queue(conn: sqlite3.Connection) -> None:
 
 
 def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[str, Any] | None:
-    """读取一个宿主的浏览位置；没有宿主键时沿用旧单行。
+    """读取一个宿主 Profile 的工作队列；没有该行时返回 None。
 
-    `viewer_key` 行不存在返回 None，由 service 决定是否用旧单行初始化；
-    这样旧库的浏览状态可以成为两端首次打开的初始位置。
+    旧单行 `classification_view` 只服务没有宿主身份的入口（stdio / 旧客户端）。
+    ``queue`` 为 None 表示这个 Profile 还没有建立过工作队列：由 service 生成默认队列。
     """
+    columns = "filters_json, search, sort_json, queue_json, navigation_revision"
     if viewer_key is None:
-        row = conn.execute("SELECT * FROM classification_view WHERE id = 1").fetchone()
+        row = conn.execute(f"SELECT {columns} FROM classification_view WHERE id = 1").fetchone()
     else:
         row = conn.execute(
-            "SELECT * FROM classification_views WHERE viewer_key = ?", (viewer_key,)
+            f"SELECT {columns} FROM classification_views WHERE viewer_key = ?", (viewer_key,)
         ).fetchone()
     if row is None:
         return None
     sort = json.loads(row["sort_json"])
     if sort.get("listColumn") in LIST_SORT_COLUMNS:
         sort = {"column": sort["listColumn"], "direction": sort["direction"]}
+    queue = json.loads(row["queue_json"]) if row["queue_json"] else None
     return {
         "filters": json.loads(row["filters_json"]),
         "search": row["search"],
-        "result": row["result"],
         "sort": sort,
-        "path": tuple(json.loads(row["path_json"])),
-        "cursor": int(row["cursor"]),
-        "roundStartedAt": row["round_started_at"],
+        "queue": queue,
         "navigationRevision": int(row["navigation_revision"]),
     }
 
@@ -265,37 +253,27 @@ def save_view_state(
     updated_at: str,
     viewer_key: str | None = None,
 ) -> None:
-    sort = state["sort"]
-    if sort["column"] in LIST_SORT_COLUMNS:
-        # 回退旧 Core 时仍能打开候选页，并按队列顺序显示。
-        sort = {"column": "queue", "direction": sort["direction"], "listColumn": sort["column"]}
     values = (
         json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
         state["search"],
-        state["result"],
-        json.dumps(sort, ensure_ascii=False, sort_keys=True),
-        json.dumps(list(state["path"]), ensure_ascii=False),
-        state["cursor"],
-        state["roundStartedAt"],
+        json.dumps(state["sort"], ensure_ascii=False, sort_keys=True),
+        json.dumps(state["queue"], ensure_ascii=False, sort_keys=True),
         state["navigationRevision"],
         updated_at,
     )
     if viewer_key is None:
         conn.execute(
-            "UPDATE classification_view SET filters_json = ?, search = ?, result = ?, sort_json = ?,"
-            " path_json = ?, cursor = ?, round_started_at = ?, navigation_revision = ?, updated_at = ?"
-            " WHERE id = 1",
+            "UPDATE classification_view SET filters_json = ?, search = ?, sort_json = ?,"
+            " queue_json = ?, navigation_revision = ?, updated_at = ? WHERE id = 1",
             values,
         )
         return
     conn.execute(
-        "INSERT INTO classification_views (viewer_key, filters_json, search, result, sort_json,"
-        " path_json, cursor, round_started_at, navigation_revision, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO classification_views (viewer_key, filters_json, search, sort_json,"
+        " queue_json, navigation_revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(viewer_key) DO UPDATE SET filters_json = excluded.filters_json,"
-        " search = excluded.search, result = excluded.result, sort_json = excluded.sort_json,"
-        " path_json = excluded.path_json, cursor = excluded.cursor,"
-        " round_started_at = excluded.round_started_at,"
+        " search = excluded.search, sort_json = excluded.sort_json,"
+        " queue_json = excluded.queue_json,"
         " navigation_revision = excluded.navigation_revision, updated_at = excluded.updated_at",
         (viewer_key, *values),
     )

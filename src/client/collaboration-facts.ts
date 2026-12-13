@@ -38,14 +38,11 @@ export function collaborationFactsSignature(overview: CollaborationOverview): st
 
 /** 把候选队列已应用的条件映射成交付依据；契约没有的字段不臆造。 */
 export function deliveryFilters(queue: CandidateQueueResponse): ScopeFilters {
-  const scopes = queue.filters.scopes
   return {
     importDate: queue.filters.importDate,
     ...(queue.filters.importDateEnd ? { importDateEnd: queue.filters.importDateEnd } : {}),
-    selectionKinds: [...queue.filters.selectionKinds],
-    scope: scopes.length === 1 ? scopes[0] ?? null : null,
+    states: [...queue.filters.states],
     observation: queue.filters.observation,
-    result: queue.result ?? null,
     search: queue.search === '' ? null : queue.search,
     sort: `${queue.sort.column}:${queue.sort.direction}`,
     groupId: null,

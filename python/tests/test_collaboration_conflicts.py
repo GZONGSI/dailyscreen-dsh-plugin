@@ -230,49 +230,30 @@ class ConflictRegistrationTest(ConflictTestBase):
         self.assertEqual(self.conflicts_read(), [response["conflict"]])
 
 
-class CleanupConflictTest(ConflictTestBase):
-    def test_human_cleanup_conflicts_with_inflight_agent_write_on_pool_object(self) -> None:
-        # 只让 600000 在途；池按 securityId 排序后，冲突应落在它而不是队首的 000001。
+class BatchClearConflictTest(ConflictTestBase):
+    def test_human_batch_clear_conflicts_with_inflight_agent_write(self) -> None:
+        # Q31：批量清理按勾选对象提交；在途写入只拦住同对象，不扩大范围。
         self.agent_begin(objects=[{"kind": "candidate", "id": "600000.SH"}])
-        pool = self.core.read("candidate.cleanup-pool", {"importDate": "2026-11-16"})
-        self.assertEqual(
-            [item["securityId"] for item in pool["items"]],
-            ["000001.SZ", "600000.SH", "600519.SH"],
-        )
-        self.assertEqual(pool["total"], 3)
-        response = self.human_execute(
-            "candidate.cleanup", {"importDate": "2026-11-16"}, "human-cleanup"
-        )
+        items = [
+            self.item("000001.SZ", self.candidate("000001.SZ")["revision"]),
+            self.item("600000.SH", self.candidate("600000.SH")["revision"]),
+        ]
+        response = self.human_act("clear", items, "human-clear")
         self.assertEqual(response["status"], "conflict")
         conflict = response["conflict"]
-        self.assertEqual(conflict["humanCommand"], "candidate.cleanup")
+        self.assertEqual(conflict["humanCommand"], "candidate.act")
         self.assertEqual(conflict["objectKind"], "candidate")
         self.assertEqual(conflict["objectId"], "600000.SH")
-        self.assertIn("人工清理待归类池", conflict["humanSummary"])
-        self.assertNotIn("前 500 个对象", conflict["humanSummary"])
+        self.assertIn("人工归类", conflict["humanSummary"])
 
-        # 导入日不匹配时清理池为空，不被这条在途写入拦住，正常提交。
-        other = self.human_execute(
-            "candidate.cleanup", {"importDate": "2026-11-17"}, "human-cleanup-other"
+    def test_clear_on_an_unrelated_stock_commits(self) -> None:
+        self.agent_begin(objects=[{"kind": "candidate", "id": "600000.SH"}])
+        response = self.human_act(
+            "clear", [self.item("000001.SZ", self.candidate("000001.SZ")["revision"])], "human-clear-other"
         )
-        self.assertEqual(other["status"], "committed")
-        self.assertEqual(other["result"]["cleared"], 0)
-
-    def test_human_cleanup_truncates_conflict_scan_to_first_500_objects(self) -> None:
-        with self.core.storage.transaction() as conn:
-            for index in range(504):
-                security_id = f"7{index:04d}.SZ"
-                conn.execute(
-                    "INSERT INTO candidates (candidate_id, security_id, state, queue_order,"
-                    " first_seen_at) VALUES (?, ?, 'pending', ?, ?)",
-                    (security_id, security_id, 10 + index, "2026-11-16T01:00:00.000Z"),
-                )
-        self.agent_begin()
-        response = self.human_execute("candidate.cleanup", {}, "human-cleanup-truncated")
-        self.assertEqual(response["status"], "conflict")
-        conflict = response["conflict"]
-        self.assertEqual(conflict["objectId"], "000001.SZ")
-        self.assertIn("前 500 个对象", conflict["humanSummary"])
+        self.assertEqual(response["status"], "committed")
+        self.assertEqual(response["result"]["succeeded"], 1)
+        self.assertEqual(self.candidate("000001.SZ")["state"], "cleared")
 
 
 class AgentWinsTest(ConflictTestBase):

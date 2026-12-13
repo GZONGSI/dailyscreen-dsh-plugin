@@ -16,6 +16,8 @@ import {
   API_PREFIX,
   MAX_SEARCH_CHARS,
   MAX_SEARCH_ROWS,
+  type CandidateFilters,
+  type CandidateQueueResponse,
   type SecuritySearchItem,
   type SecuritySearchResponse,
   type MarketRun,
@@ -32,6 +34,8 @@ import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { ChartScope } from './market-chart.tsx'
+import { ChartPages } from './chart-pages.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
@@ -231,6 +235,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
+  const [publication, setPublication] = React.useState(0)
+  const chartPages = React.useMemo(() => new ChartPages(api.fetchMarketSeries),
+    [tab, publication, refreshSignal, status?.isolation.dataDir, status?.worker.instanceId])
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   const [observationEpoch, setObservationEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
@@ -284,6 +291,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 读取失败时再点一次「打开候选（只读）」即用新 nonce 重试。
    */
   const [candidateOpen, setCandidateOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
+  /** Q21：导入页「开始归类」的当前队列摘要；有剩余任务时先让用户选择。 */
+  const [startDialog, setStartDialog] = React.useState<{
+    queue: CandidateQueueResponse | null
+    requestId: string
+    error: string | null
+    busy: boolean
+  } | null>(null)
   /**
    * 从个股详情/观察组进入周期复盘的预填。
    *
@@ -361,6 +375,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 不再靠行情轮次推断监控是否发布了新结果。
    */
   const bumpMarketFactsForTab = (current: Tab): void => {
+    setPublication(value => value + 1)
     if (current === 'queue') bumpCandidateFacts()
     else if (current === 'observation') bumpObservationFacts()
   }
@@ -921,31 +936,27 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     retry = false,
   ): Promise<void> => {
     if (searching || (pendingOpen !== null && !retry)) return
+    if (target === 'queue') {
+      // 全局搜索是外部引用：打开只读证券详情，不写候选队列位置（Q34/Q47）。
+      openCandidateReadOnly(item.securityId)
+      setSearch(null)
+      return
+    }
     const operation = retry && pendingOpen !== null
       ? pendingOpen
       : { item, target, requestId: crypto.randomUUID() }
     setSearching(true)
     setSearchError(null)
     try {
-      if (operation.target === 'queue') {
-        await recoverCommand(
-          'candidate.view',
-          { candidateId: operation.item.candidateId },
-          operation.requestId,
-          retry,
-        )
-      } else {
-        await recoverCommand(
-          'observation.focus',
-          { securityId: operation.item.securityId },
-          operation.requestId,
-          retry,
-        )
-      }
+      await recoverCommand(
+        'observation.focus',
+        { securityId: operation.item.securityId },
+        operation.requestId,
+        retry,
+      )
       setPendingOpen(null)
       setTab(operation.target)
-      if (operation.target === 'queue') setCandidateEpoch((value) => value + 1)
-      else setObservationEpoch((value) => value + 1)
+      setObservationEpoch((value) => value + 1)
       setSearch(null)
     } catch (cause) {
       if (rejected(cause)) {
@@ -970,6 +981,80 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const openCandidateReadOnly = (securityId: string): void => {
     setCandidateOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
     setTab('queue')
+  }
+
+  /**
+   * 导入页「开始归类」（Q21/Q23）。
+   *
+   * 没有当前工作队列或队列已全部归类时直接生成最新默认队列并跳转；仍有待决定或
+   * 稍后处理的证券时先读取当前范围与最新有效导入日，让用户选择继续或开始最新。
+   */
+  const startClassification = async (): Promise<void> => {
+    try {
+      const queue = await api.fetchQueue(1, 0)
+      const current = queue.summary.queue
+      if (queue.initialized === false || current.total === 0 || current.unprocessed === 0) {
+        await recoverCommand('candidate.start', {}, crypto.randomUUID(), false)
+        setCandidateEpoch((value) => value + 1)
+        setTab('queue')
+        return
+      }
+      setStartDialog({ queue, requestId: crypto.randomUUID(), error: null, busy: false })
+    } catch (cause) {
+      setStartDialog({ queue: null, requestId: crypto.randomUUID(), error: messageOf(cause), busy: false })
+    }
+  }
+
+  const startLatestClassification = async (retry = false): Promise<void> => {
+    if (startDialog === null || startDialog.busy) return
+    setStartDialog({ ...startDialog, busy: true, error: null })
+    try {
+      await recoverCommand('candidate.start', {}, startDialog.requestId, retry)
+      setStartDialog(null)
+      setCandidateEpoch((value) => value + 1)
+      setTab('queue')
+    } catch (cause) {
+      if (rejected(cause)) {
+        setStartDialog({ ...startDialog, busy: false, error: messageOf(cause) })
+      } else {
+        setStartDialog({ ...startDialog, busy: false, error: '没有拿到确定结果；可用原请求核对，不会重复生成队列。' })
+      }
+    }
+  }
+
+  const continueCurrentClassification = async (): Promise<void> => {
+    if (startDialog === null) return
+    // 正在回看上一轮时先返回当前轮，再切到候选页（Q21/Q28）。
+    if (startDialog.queue?.view === 'previous') {
+      setStartDialog({ ...startDialog, busy: true, error: null })
+      try {
+        await recoverCommand('candidate.round', { action: 'return' }, crypto.randomUUID(), false)
+      } catch (cause) {
+        setStartDialog({ ...startDialog, busy: false, error: messageOf(cause) })
+        return
+      }
+    }
+    setStartDialog(null)
+    setCandidateEpoch((value) => value + 1)
+    setTab('queue')
+  }
+
+  const describeFilters = (filters: CandidateFilters, search: string): string => {
+    const parts: string[] = []
+    parts.push(filters.states.length === 5 ? '全部状态' : filters.states.map((state) => candidateStateLabel(state)).join('、'))
+    if (filters.observation !== 'all') parts.push(filters.observation === 'member' ? '在观察组' : '未在观察组')
+    if (filters.importDate !== null) {
+      parts.push(filters.importDateEnd === undefined || filters.importDateEnd === null || filters.importDateEnd === filters.importDate
+        ? `导入日 ${filters.importDate}` : `导入日 ${filters.importDate} 至 ${filters.importDateEnd}`)
+    } else if (filters.backlog) {
+      parts.push('历史积压（最近一次入选早于今天）')
+    } else if (filters.library) {
+      parts.push('全库范围')
+    } else {
+      parts.push('最近有效导入日')
+    }
+    if (search !== '') parts.push(`查找「${search}」`)
+    return parts.join(' · ')
   }
   const [observationOpen, setObservationOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
 
@@ -1148,10 +1233,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           {search.items.map((item) => (
             <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 4 }}>
               <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
-              <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state, item.viewedAt)}</span>
+              <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state)}</span>
               <span style={{ flex: 1 }} />
               <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                onClick={() => void openSearchResult(item, 'queue')}>打开候选</button>
+                onClick={() => void openSearchResult(item, 'queue')}>打开详情</button>
               <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
                 onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
             </li>
@@ -1344,7 +1429,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             active={tab === 'import'}
             refreshSignal={refreshSignal}
             onReloadStatus={refreshStatus}
-            onStartClassification={() => setTab('queue')}
+            onStartClassification={() => void startClassification()}
           />
         </WorkspacePage>
         <WorkspacePage name="wencai" active={tab === 'wencai'}>
@@ -1356,33 +1441,37 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           />
         </WorkspacePage>
         <WorkspacePage name="queue" active={tab === 'queue'}>
-          <CandidateWorkspace
-            active={tab === 'queue'}
-            surface={surface}
-            refreshToken={candidateEpoch}
-            factsToken={candidateFacts}
-            openSecurityId={candidateOpen?.securityId}
-            openNonce={candidateOpen?.nonce}
-            onGoImport={() => setTab('import')}
-            onOpenMonitoringReview={(input) => openMonitoringReview(input)}
-          />
+          <ChartScope.Provider value={tab === 'queue' ? chartPages : null}>
+            <CandidateWorkspace
+              active={tab === 'queue'}
+              surface={surface}
+              refreshToken={candidateEpoch}
+              factsToken={candidateFacts}
+              openSecurityId={candidateOpen?.securityId}
+              openNonce={candidateOpen?.nonce}
+              onGoImport={() => setTab('import')}
+              onOpenMonitoringReview={(input) => openMonitoringReview(input)}
+            />
+          </ChartScope.Provider>
         </WorkspacePage>
         <WorkspacePage name="observation" active={tab === 'observation'}>
-          <ObservationWorkspace
-            active={tab === 'observation'}
-            refreshToken={observationEpoch}
-            factsToken={observationFacts}
-            openSecurity={observationOpen}
-            onOpenMonitoringReview={(input) => openMonitoringReview(input)}
-            onOpenCandidate={(securityId, readOnly) => {
-              if (readOnly) {
-                openCandidateReadOnly(securityId)
-                return
-              }
-              setTab('queue')
-              setCandidateEpoch((value) => value + 1)
-            }}
-          />
+          <ChartScope.Provider value={tab === 'observation' ? chartPages : null}>
+            <ObservationWorkspace
+              active={tab === 'observation'}
+              refreshToken={observationEpoch}
+              factsToken={observationFacts}
+              openSecurity={observationOpen}
+              onOpenMonitoringReview={(input) => openMonitoringReview(input)}
+              onOpenCandidate={(securityId, readOnly) => {
+                if (readOnly) {
+                  openCandidateReadOnly(securityId)
+                  return
+                }
+                setTab('queue')
+                setCandidateEpoch((value) => value + 1)
+              }}
+            />
+          </ChartScope.Provider>
         </WorkspacePage>
         <WorkspacePage name="monitoring" active={tab === 'monitoring'}>
           <MonitoringWorkspace
@@ -1631,6 +1720,46 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         </dialog>
 
         <CollaborationConflictToast />
+
+        {startDialog === null ? null : (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
+            <section role="dialog" aria-modal="true" aria-label="开始归类"
+              style={{ width: 'min(560px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <strong>开始归类</strong>
+              {startDialog.queue === null ? null : (
+                <>
+                  <span style={cardTitle}>当前工作队列</span>
+                  <p style={{ margin: 0, ...note }}>
+                    {describeFilters(startDialog.queue.filters, startDialog.queue.search)}
+                  </p>
+                  <p style={{ margin: 0 }}>
+                    共 {startDialog.queue.summary.queue.total} 只 · 待归类 {startDialog.queue.summary.queue.unprocessed} 只
+                    （待决定 {startDialog.queue.summary.queue.pending}、稍后处理 {startDialog.queue.summary.queue.later}）
+                    · 已归类 {startDialog.queue.summary.queue.processed} 只
+                  </p>
+                  <span style={note}>
+                    最新有效导入日 {startDialog.queue.latestImportDate ?? '—'}，当日去重 {startDialog.queue.latestImportTotal} 只。
+                  </span>
+                </>
+              )}
+              {startDialog.error === null ? null : <p style={errorText} role="alert">{startDialog.error}</p>}
+              <div style={{ ...row, justifyContent: 'flex-end' }}>
+                <button type="button" style={button(false)} disabled={startDialog.busy}
+                  onClick={() => setStartDialog(null)}>取消</button>
+                {startDialog.queue === null ? null : (
+                  <>
+                    <button type="button" style={button(false)} disabled={startDialog.busy}
+                      onClick={() => void continueCurrentClassification()}>继续当前归类</button>
+                    <button type="button" style={button(true)} disabled={startDialog.busy}
+                      onClick={() => void startLatestClassification()}>
+                      {startDialog.busy ? '正在生成…' : '开始最新归类'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
 
         <CollaborationPanel
           open={collabOpen}

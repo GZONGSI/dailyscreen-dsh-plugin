@@ -73,21 +73,22 @@ export function outcomeLabel(outcome: string): string {
   }
 }
 
-/** 处理记录里的状态名：不带「未查看/已查看」的浏览区分。 */
+/** 归类状态 → 中文；五项状态与 Spec Q13 一致。 */
 export function candidateStateName(state: string | null): string {
   switch (state) {
     case 'pending':
-      return '待归类'
+      return '待决定'
     case 'later':
       return '稍后处理'
+    case 'observed':
+      return '已观察'
     case 'dismissed':
       return '暂不关注'
     case 'cleared':
       return '已清理'
-    case 'observed':
-      return '已观察'
     case 'skipped':
-      return '已跳过'
+      // 升级前的历史记录；新状态不会再产生。
+      return '已跳过（旧）'
     case null:
     case undefined:
       return '—'
@@ -96,10 +97,19 @@ export function candidateStateName(state: string | null): string {
   }
 }
 
-/** 候选状态 → 中文；待归类项按是否打开过区分「未查看 / 已查看」。 */
-export function candidateStateLabel(state: CandidateState | string, viewedAt: string | null): string {
-  if (state === 'pending') return viewedAt ? '已查看' : '未查看'
+/**
+ * 归类状态标签。
+ *
+ * 查看标记只属于所属工作队列（Q11/Q12），因此不再用它替换状态文字；需要显示
+ * 查看情况时用 `candidateViewedLabel` 单独呈现。
+ */
+export function candidateStateLabel(state: CandidateState | string): string {
   return candidateStateName(state)
+}
+
+/** 队列查看标记（Q11）；与其他业务入口无关。 */
+export function candidateViewedLabel(viewed: boolean | undefined): string {
+  return viewed === true ? '已查看' : '未查看'
 }
 
 /** 浏览标记使用中性色，稍后处理保留待办色。 */
@@ -117,8 +127,6 @@ export function candidateStateTone(state: CandidateState | string): LabelTone {
 /** 处理动作 → 中文（动作按钮与历次处理记录共用）。 */
 export function candidateActionLabel(action: string): string {
   switch (action) {
-    case 'skip':
-      return '跳过'
     case 'later':
       return '稍后处理'
     case 'dismiss':
@@ -129,31 +137,22 @@ export function candidateActionLabel(action: string): string {
       return '重新归类'
     case 'reclassified':
       return '主动重新归类'
+    case 'clear':
+      return '清理'
     case 'cleared':
-      return '清理出待归类池'
+      return '清理出待归类'
     case 'reopened':
       return '新日期入选，重新待归类'
     case 'observed':
       return '加入或保留观察'
     case 'skipped':
-      return '跳过（保持观察）'
+      // 升级前的历史记录；新状态不会再产生。
+      return '跳过（旧版）'
     case 'left_groups':
       return '移出观察组'
     case 'selected':
       return '首次入选'
     default:
       return '状态待确认'
-  }
-}
-
-/** 处理范围页签 → 中文。 */
-export function candidateScopeLabel(scope: 'unprocessed' | 'processed' | 'all'): string {
-  switch (scope) {
-    case 'unprocessed':
-      return '待归类'
-    case 'processed':
-      return '已处理'
-    default:
-      return '全部'
   }
 }

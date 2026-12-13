@@ -1,9 +1,20 @@
+/**
+ * 候选列表：固定名单的一页、勾选、排序与行内/右键操作。
+ *
+ * 列表内点击股票名称或行正文都直接定位并打开详情（Q34）；勾选框、行内按钮和齿轮
+ * 不触发定位。行内与右键动作按当前状态给出（Q4/Q32），批量动作只统计勾选里符合
+ * 条件的股票（Q31）。同名按钮与 Core 的状态门共用同一份规则投影。
+ * @module client/candidate-list
+ */
+
 import * as React from 'react'
 
-import type { CandidateRow, CandidateSort, CandidateSortColumn } from '../contracts/api.ts'
-import { canClassify, candidateControlLabel, candidateControls, observationControl, type CandidateRowAction } from './candidate-actions.ts'
+import type { CandidateAction, CandidateRow, CandidateSort, CandidateSortColumn } from '../contracts/api.ts'
+import {
+  batchEligible, candidateControlText, candidateControls, type BatchCandidateAction, type CandidateRowAction,
+} from './candidate-actions.ts'
 import { GearIcon, SortArrow } from './icons.tsx'
-import { candidateStateLabel, candidateStateTone } from './labels.ts'
+import { candidateStateLabel, candidateStateTone, candidateViewedLabel } from './labels.ts'
 import { badge, mono, note, table, td, th } from './theme.ts'
 
 export interface CandidateListProps {
@@ -15,12 +26,11 @@ export interface CandidateListProps {
   active: boolean
   loading: boolean
   actionBlocked: boolean
-  skipSupported: boolean
   scrollRef: React.MutableRefObject<HTMLDivElement | null>
-  onSelect: (candidateId: string) => void
+  /** 点击名称或行正文：定位并打开详情。 */
   onOpen: (candidateId: string) => void
   onAction: (candidate: CandidateRow, action: CandidateRowAction) => void
-  onBatch: (action: 'later' | 'skip', rows: CandidateRow[]) => void
+  onBatch: (action: BatchCandidateAction, rows: CandidateRow[]) => void
   onRefresh: (row: CandidateRow) => void
   refreshing: boolean
   onCopy: (text: string) => void
@@ -105,25 +115,33 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
   const openContext = (row: CandidateRow, trigger: HTMLElement, x: number, y: number) =>
     setTarget({ candidateId: row.candidateId, trigger, x, y, context: true })
 
-  const actionDisabled = (action: CandidateRowAction) => blocked || (action === 'skip' && !props.skipSupported)
   const actionItem = (row: CandidateRow, action: CandidateRowAction): MenuItem => ({
-    label: candidateControlLabel[action],
-    disabled: actionDisabled(action),
+    label: candidateControlText(row, action),
+    disabled: blocked,
     run: () => props.onAction(row, action),
   })
 
   const checked = target?.context && menuRow && props.selection.has(menuRow.candidateId) && props.selection.size > 1
     ? [...props.selection.values()] : []
-  const eligible = checked.filter(canClassify)
+  const batch = (action: BatchCandidateAction): MenuItem => {
+    const rows = batchEligible(action, checked)
+    const label = action === 'reclassify' ? '批量重新归类' : action === 'later' ? '批量稍后处理' : '批量清理'
+    return {
+      label: `${label}（${rows.length}）`,
+      disabled: blocked || rows.length === 0,
+      run: () => props.onBatch(action, rows),
+    }
+  }
   const menuItems: MenuItem[] = checked.length > 0 ? [
-    { label: '批量跳过', disabled: blocked || eligible.length === 0 || !props.skipSupported, run: () => props.onBatch('skip', eligible) },
-    { label: '批量稍后处理', disabled: blocked || eligible.length === 0, run: () => props.onBatch('later', eligible) },
+    batch('reclassify'),
+    batch('later'),
+    batch('clear'),
     { label: '复制所选代码', run: () => props.onCopy(checked.map((row) => row.code).join('\n')) },
     { label: '取消选择', disabled: blocked, run: props.onClear },
   ] : menuRow ? [
     { label: '查看证券卡', disabled: props.loading, run: () => props.onOpen(menuRow.candidateId) },
-    ...candidateControls(menuRow, props.skipSupported)
-      .filter((action) => target?.context || action === 'later').map((action) => actionItem(menuRow, action)),
+    ...candidateControls(menuRow).filter((action) => action !== 'newNote' && action !== 'allNotes')
+      .map((action) => actionItem(menuRow, action)),
     ...(target?.context ? [actionItem(menuRow, 'newNote')] : []),
     actionItem(menuRow, 'allNotes'),
     { label: '单股更新', disabled: blocked || props.refreshing, run: () => props.onRefresh(menuRow) },
@@ -158,13 +176,12 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
           {props.rows.map((row) => {
             const selected = props.selection.has(row.candidateId)
             const current = row.candidateId === props.currentId
-            const controls = candidateControls(row, props.skipSupported)
-            const inline = [observationControl(row), 'skip', 'newNote'] as const
+            const controls = candidateControls(row)
             return (
               <tr key={row.candidateId} data-candidate-id={row.candidateId}
                 data-current={current || undefined} data-batch-selected={selected || undefined}
                 aria-current={current || undefined} aria-selected={selected} tabIndex={0}
-                onClick={() => { if (!blocked) props.onSelect(row.candidateId) }}
+                onClick={() => { if (!blocked) props.onOpen(row.candidateId) }}
                 onContextMenu={(event) => {
                   event.preventDefault()
                   const trigger = event.currentTarget.querySelector<HTMLElement>('[data-candidate-actions]:enabled') ?? event.currentTarget
@@ -174,7 +191,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 onKeyDown={(event) => {
                   if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault()
-                    if (!blocked) props.onSelect(row.candidateId)
+                    if (!blocked) props.onOpen(row.candidateId)
                     return
                   }
                   if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
@@ -207,23 +224,23 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 </td>
                 <td style={bodyCell} data-column="state">
                   <span style={{ ...badge(candidateStateTone(row.state)), padding: '2px 4px' }}>
-                    {candidateStateLabel(row.state, row.viewedAt)}
+                    {candidateStateLabel(row.state)}
+                  </span>
+                  <span className="ds-candidate-viewed" data-viewed={row.viewed === true}>
+                    {candidateViewedLabel(row.viewed)}
                   </span>
                 </td>
                 <td style={bodyCell} data-column="observed">{row.observed ? '已观察' : '—'}</td>
                 <td style={bodyCell} data-column="sourceCount">{row.sourceCount}</td>
                 <td style={bodyCell} data-column="actions">
                   <div className="ds-candidate-row-actions">
-                    {inline.map((action) => {
-                      const unavailable = action !== 'newNote' && !controls.includes(action)
-                      const title = unavailable ? '已处理，可在「管理」中重新归类'
-                        : action === 'skip' && !props.skipSupported ? '切换到新版 Core 后可用' : undefined
-                      return <button key={action} type="button" className="ds-candidate-row-button" data-row-action={action}
-                        disabled={unavailable || actionDisabled(action)} title={title}
+                    {controls.map((action) => (
+                      <button key={action} type="button" className="ds-candidate-row-button" data-row-action={action}
+                        disabled={blocked}
                         onClick={(event) => { event.stopPropagation(); props.onAction(row, action) }}>
-                        {candidateControlLabel[action]}
+                        {candidateControlText(row, action)}
                       </button>
-                    })}
+                    ))}
                     <button type="button" className="ds-candidate-row-button" data-candidate-actions=""
                       aria-haspopup="menu" aria-label={`${row.name}（${row.code}）更多操作`}
                       aria-expanded={target?.candidateId === row.candidateId && !target.context}

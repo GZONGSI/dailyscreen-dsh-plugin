@@ -158,7 +158,7 @@ SQLite 嵌入 Core worker。每个插件数据目录有一个独立数据库，�
 | DSH | Session、会话历史、模型、输入队列、审批、子代理、Jobs、工作区文件和 Skills。拥有右栏布局及原生输入组件。 |
 | 工作台 | 复用业务页面，管理当前页面、临时详情和返回位置。按各业务 Module 的变化依据回读。 |
 | Import | 提交与确认来源、读取批次和业务操作回执。统一处理 CSV、XLSX 和文本解析、证券识别、逐来源恢复、同日去重。 |
-| Classification | 候选列表与详情、版本化归类与显式导航。管理每日入选、状态转换、处理记录及持久候选位置。 |
+| Classification | 候选工作队列与详情、版本化归类与显式导航。管理每日入选、状态转换（待决定/稍后处理/已观察/暂不关注/已清理）、处理记录、按宿主 Profile 保存的固定队列与上一轮快照；历史积压按全库只读统计。 |
 | Observation 与 Notes | 读取观察组、持久观察位置和笔记，按证券读取观察详情与当前关系（只读），保存观察关系与组内星标。各组内的星标与关注理由按实际关系保存。 |
 | Market | 采集并发布规范行情，提供范围读取、区间统计、交易日历、停复牌、覆盖与轮次状态。内部来源 Adapter 统一供应商口径。 |
 | `monitoring` | 评估确定性规则，管理规则版本、触发依据、结果留存、发布与按周期复盘。按需从业务查询取得对象范围，从 Market 取得已提交的数据。 |
@@ -172,7 +172,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 用途 | Interface |
 | --- | --- |
 | 临时打开证券 | 候选与 Agent 继续用 `candidate.detail(candidateId)`；观察详情用只读 `security.detail(securityId)`（同一读取服务首屏与来源分页）；监控星标用 `observation.memberships(securityId)`（只返回身份、状态、版本与组内星标）。工作台保存返回点。 |
-| 持久人工定位 | 现有 `candidate.view`、`observation.focus` 等显式导航命令。 |
+| 持久人工定位 | 候选在固定工作队列内用 `candidate.view`（定位）、`candidate.navigate`（前后一位）、`candidate.round`（下一轮/回看/返回）与 `candidate.start`（开始最新归类）；观察用 `observation.focus`。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后先写 `queued` 运行记录再交后台线程执行，返回 `status="accepted"`（不是已提交回执），worker 请求循环不被长评估占用；补评按每条评估最近一次核对的行情签名判断，无关或失败轮次不参与；行情覆盖按规则实际窗口的月份核对，窗口外月份未缓存不影响窗口内已知交易日。读取 `monitoring.status/hits/hit/grid/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。`grid` 按评估日返回逐主体逐规则的实际结果（含已评估未命中、数据不足与未知项，R6 只保留计数与读数），供矩阵与逐项核对区分「没有命中」和「没有这项评估」。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |

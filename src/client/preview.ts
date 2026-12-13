@@ -1,13 +1,13 @@
 /**
  * 临时查看（临时详情）与显式业务游标的界面规则。
  *
- * 列表里打开详情只读取对象本身，不推进 Core 保存的浏览游标；只有明确点击
- * 「从这里继续归类」/「定位观察对象」才提交显式导航命令。集中放可纯函数化的
- * 文案与判定，组件只负责发请求和渲染，避免两处工作台各写一套规则。
+ * 观察列表里打开详情只读取对象本身，不推进 Core 保存的观察位置；只有明确点击
+ * 「定位观察对象」才提交显式导航命令（候选队列的临时查看与「从这里继续归类」
+ * 已按 Spec Q34 取消）。集中放可纯函数化的文案与判定，组件只负责发请求和渲染。
  * @module client/preview
  */
 
-export type PreviewKind = 'candidate' | 'observation'
+export type PreviewKind = 'observation'
 
 export interface PreviewCopy {
   /** 详情卡上的说明：这次查看没有改变持久位置。 */
@@ -19,11 +19,6 @@ export interface PreviewCopy {
 }
 
 const COPY: Record<PreviewKind, PreviewCopy> = {
-  candidate: {
-    note: '临时查看 · 未改变队列位置',
-    continueLabel: '从这里继续归类',
-    backLabel: '返回列表',
-  },
   observation: {
     note: '临时查看 · 未改变观察位置',
     continueLabel: '定位观察对象',
@@ -33,17 +28,6 @@ const COPY: Record<PreviewKind, PreviewCopy> = {
 
 export function previewCopy(kind: PreviewKind): PreviewCopy {
   return COPY[kind]
-}
-
-/**
- * 候选列表里打开一只候选时的意图：目标就是队列当前位置时直接展示当前卡，
- * 其他候选只读加载为临时详情（不发 `candidate.view`）。
- */
-export function openCandidateIntent(
-  currentCandidateId: string | null,
-  targetCandidateId: string,
-): 'current' | 'preview' {
-  return currentCandidateId !== null && currentCandidateId === targetCandidateId ? 'current' : 'preview'
 }
 
 /**
@@ -71,8 +55,8 @@ export function observationPreviewInFilter(
   return groupId === null || groupIds.includes(groupId)
 }
 
-/** 临时候选是否仍在当前页的筛选结果里，只用于「不在当前筛选内」提示。 */
-export function previewInQueue(
+/** 只读详情是否出现在当前列表结果里，只用于「不在当前查找结果中」提示。 */
+export function previewInList(
   rows: readonly { candidateId: string }[],
   candidateId: string,
 ): boolean {

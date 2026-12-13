@@ -57,7 +57,7 @@ const required = [
   'python/src/dailyscreen_plugin/imports/text_parser.py',
   'python/src/dailyscreen_plugin/imports/xlsx.py',
   'python/src/dailyscreen_plugin/classification/__init__.py',
-  'python/src/dailyscreen_plugin/classification/path.py',
+  'python/src/dailyscreen_plugin/classification/queue.py',
   'python/src/dailyscreen_plugin/classification/models.py',
   'python/src/dailyscreen_plugin/classification/store.py',
   'python/src/dailyscreen_plugin/classification/service.py',

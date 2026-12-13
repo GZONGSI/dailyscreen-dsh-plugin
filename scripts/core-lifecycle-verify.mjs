@@ -557,11 +557,11 @@ async function main() {
 
     // 两端分别筛选：条件与当前位置互不覆盖。
     await runCommand(hostA, `core02-filter-a-${run}`, 'candidate.filter', {
-      filters: { scopes: ['unprocessed'] },
+      filters: { states: ['pending', 'later'] },
       sort: { column: 'name', direction: 'desc' },
     }, 'A 端筛选')
     await runCommand(hostB, `core02-filter-b-${run}`, 'candidate.filter', {
-      filters: { scopes: ['unprocessed'] },
+      filters: { states: ['pending', 'later'] },
       sort: { column: 'code', direction: 'asc' },
     }, 'B 端筛选')
     const viewA = await hostA.api('/dailyscreen/api/candidates?limit=1')

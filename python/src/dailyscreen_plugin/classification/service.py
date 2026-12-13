@@ -1,14 +1,19 @@
-"""候选归类服务：队列、筛选、状态门、处理记录与人工浏览路径。
+"""候选归类服务：工作队列、筛选、状态门、处理记录与两轮恢复。
 
-规则提取自 Lite ``classification/service.py`` 与 ``classification/path.py``：
+规则来自 [Spec Q1–Q14、Q19–Q46](../../.scratch/2026-12-13-stock-chart-navigation/spec.md)：
 
-- 一只股票最多一个候选项；按证券身份与北京时间导入日记录每日入选；
-- 未处理的候选跨日再次入选时合并且保留原队位与状态；已处理项再次入选回到队尾；
-- 人工动作与浏览是两步：动作只报事实并落回执，导航另发命令沿持久化路径前进；
-- 未处理池的顺序只由「稍后处理」「主动重新归类」「再次入选」改变；点选和搜索不排队；
-- 浏览路径记录本轮实际访问步骤，结束卡（``END_STEP``）也是可回看、可恢复的一步。
+- 工作队列是**固定名单**：应用筛选或排序、开始最新归类、进入下一轮时重新生成；
+  归类期间成员和顺序不变，状态、观察关系、行情和查看标记照常更新（Q7）；
+- 默认工作队列取最近一个有效导入日的全部候选，按当日首次有效入选批次倒序、
+  同批按代码升序（Q19/Q43）；界面不提供整库浏览入口（摘要的历史积压入口除外）；
+- 每轮只有一个当前位置，前进、回退按相邻位置移动，不跳过已查看项（Q1/Q3）；
+- 只有当前股票的单股归类决定成功后才自动前进；队尾按 Q25/Q26 决定自动进入
+  下一轮、提示「继续处理」或提示完成；
+- 每个宿主 Profile 保存当前轮和至多一份上一轮快照，支持双向切换（Q9/Q27/Q28/Q30）；
+- 查看标记只属于所属工作队列，打开详情才标记（Q11/Q12）。
 
-读取不改变浏览位置；需要修补失效步骤时由命令负责落库。动作与回执同一事务提交。
+读取不改变位置；需要建立队列时由读取命令补一次生成。动作、队列位置与回执在
+同一事务提交。
 """
 
 from __future__ import annotations
@@ -26,74 +31,45 @@ from ..observation import store as observation_store
 from ..observation.performance import latest_observation_quotes
 from ..securities import SecurityCatalog
 from ..storage import Storage
-from ..timekit import utc_stamp
-from . import path, store
+from ..timekit import beijing_day, utc_stamp
+from . import queue, store
 from .models import (
     ACTIONS,
-    DISMISSED_STATE,
+    BACKLOG_WARNING_THRESHOLD,
+    DEFAULT_FILTERS,
+    DEFAULT_SORT,
     HISTORY_ACTIONS,
-    HISTORY_OBSERVED,
     MAX_CANDIDATE_ACTION_ITEMS,
-    MAX_CLEANUP_POOL_ROWS,
     MAX_QUEUE_ROWS,
     OBSERVED_STATE,
     PENDING_STATE,
-    PROCESSED_STATES,
     SORT_COLUMNS,
     TARGET_STATES,
     UNPROCESSED_STATES,
     invalid,
     normalize_filters,
-    normalize_import_date,
-    normalize_result,
     normalize_search,
     normalize_sort,
-    state_counts,
     state_rank,
-    state_scope,
 )
 
 COMMAND_ACT = "candidate.act"
 COMMAND_NAVIGATE = "candidate.navigate"
 COMMAND_VIEW = "candidate.view"
 COMMAND_FILTER = "candidate.filter"
-COMMAND_CLEANUP = "candidate.cleanup"
-COMMAND_RESTART = "candidate.restart"
-READ_CLEANUP_POOL = "candidate.cleanup-pool"
+COMMAND_START = "candidate.start"
+COMMAND_ROUND = "candidate.round"
 DETAIL_PAGE = 100
+DEFAULT_PAGE = 100
+SCROLL_HINT = 2
 
 
 def public_browse_result(result: dict[str, Any]) -> dict[str, Any]:
-    """读回升级前的浏览回执，仍沿用当时的列表与位置。"""
+    """读回浏览回执：旧版把整份待归类池放进 ``pending``，重放时只投影当前事实。"""
     if "pending" not in result:
         return result
     projected = dict(result)
-    pending = projected.pop("pending")
-    current = projected["current"]
-    projected["pendingTotal"] = len(pending)
-    projected["pendingPosition"] = next(
-        (index for index, item in enumerate(pending, 1) if current and item["candidateId"] == current["candidateId"]),
-        None,
-    )
-    if current:
-        projected["current"] = {
-            **current,
-            **{key: current[key][:DETAIL_PAGE] for key in ("selections", "sources", "history")},
-            "groupIds": current.get("groupIds", []),
-            "groups": current.get("groups", []),
-            "notes": current.get("notes", []),
-            "noteTotal": current.get("noteTotal", len(current.get("notes", []))),
-            "notesOffset": current.get("notesOffset", 0),
-            "notesLimit": current.get("notesLimit", NOTE_PAGE),
-            "moreNotes": current.get("moreNotes", False),
-            "evidenceLimit": DETAIL_PAGE,
-            "evidenceOffset": 0,
-            "moreEvidence": any(len(current[key]) > DETAIL_PAGE for key in ("selections", "sources", "history")),
-        }
-    projected["filters"] = normalize_filters(projected["filters"])
-    projected["selectionToken"] = sha256_text(canonical_json(
-        [(item["candidateId"], item["revision"]) for item in projected["items"]]
-    ))
+    projected.pop("pending", None)
     return projected
 
 
@@ -114,43 +90,65 @@ class ClassificationService:
         limit = _int(payload.get("limit"), "limit", 1, MAX_QUEUE_ROWS, MAX_QUEUE_ROWS)
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
         allowed = scoped_security_ids(payload)
-        with self._storage.transaction(read_only=True) as conn:
-            if allowed is not None:
+        now = self._clock()
+        if allowed is not None:
+            with self._storage.transaction(read_only=True) as conn:
                 return self._scoped_queue(conn, allowed, payload, limit=limit, offset=offset)
-            state = self._load_state(conn, persist=False, viewer=viewer)
-            return self._workspace(conn, state, limit=limit, offset=offset)
+        with self._storage.transaction(read_only=True) as conn:
+            raw = store.view_state(conn, viewer)
+            if raw is not None and raw["queue"] is not None:
+                state = self._state_from_raw(conn, raw)
+                result = self._workspace(conn, state, limit=limit, offset=offset, now=now)
+                result["initialized"] = True
+                return result
+        with self._storage.transaction() as conn:
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
+            result = self._workspace(conn, state, limit=limit, offset=offset, now=now)
+            # 这次读取才建立工作队列：导入页的「开始归类」据此直接生成最新队列（Q21）。
+            result["initialized"] = False
+            return result
 
     def _scoped_queue(
         self, conn: sqlite3.Connection, allowed: set[str], payload: dict[str, Any],
         *, limit: int, offset: int,
     ) -> dict[str, Any]:
+        """按固定交付范围读取（Agent 工具）：不读写工作队列位置。"""
         filters = normalize_filters(payload.get("filters"))
         sort = normalize_sort(payload.get("sort"))
         search = normalize_search(payload.get("search"))
         states = payload.get("states", [])
         if not isinstance(states, list) or any(not isinstance(state, str) for state in states):
             raise invalid("states 必须是候选状态数组")
-        state = {"filters": filters, "search": search, "result": None}
         rows = [
             row for row in self._rows(conn)
             if row["securityId"] in allowed and (not states or row["state"] in states)
         ]
-        rows = self._matching_rows(state, rows)
-        page = self._ordered(rows, sort)[offset : offset + limit]
+        matching = self._matching(rows, filters, search=search, today=beijing_day(self._clock()))
+        ordered = self._ordered(matching, sort)
+        page = ordered[offset : offset + limit]
         return {
             "items": [self._row_view(row) for row in page],
-            "total": len(rows), "offset": offset, "limit": limit,
-            "filters": filters, "search": search, "sort": sort, "resultFilter": None,
+            "total": len(ordered), "offset": offset, "limit": limit,
+            "filters": filters, "search": search, "sort": sort,
         }
 
-    def read_detail(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def read_detail(
+        self, payload: dict[str, Any] | None = None, *, viewer: str | None = None
+    ) -> dict[str, Any]:
         payload = payload or {}
         candidate_id = _candidate_id(payload.get("candidateId"))
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
         with self._storage.transaction(read_only=True) as conn:
             detail = self._detail(conn, candidate_id, offset=offset)
-        if detail is None:
-            raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
+            if detail is None:
+                raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
+            raw = store.view_state(conn, viewer)
+            state = self._state_from_raw(conn, raw) if raw is not None and raw["queue"] is not None else None
+            if state is not None:
+                active = state["queue"][state["queue"]["phase"]]
+                detail["viewed"] = candidate_id in queue.viewed_set(active)
+            else:
+                detail["viewed"] = False
         return detail
 
     def read_security_detail(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -175,23 +173,6 @@ class ClassificationService:
             result["closingQuote"] = quote
         return result
 
-    def read_cleanup_pool(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """只读地预览「清理待归类池」会选中哪些候选（与清理命令同一规则）。"""
-        payload = payload or {}
-        import_date = normalize_import_date(payload.get("importDate"))
-        with self._storage.transaction(read_only=True) as conn:
-            pool = store.cleanup_candidates(conn, import_date)
-        items = [
-            {"candidateId": candidate["candidateId"], "securityId": candidate["securityId"]}
-            for candidate in pool[:MAX_CLEANUP_POOL_ROWS]
-        ]
-        return {
-            "items": items,
-            "total": len(pool),
-            "truncated": len(pool) > MAX_CLEANUP_POOL_ROWS,
-            "importDate": import_date,
-        }
-
     # --- 命令 ---
 
     def view(
@@ -204,22 +185,26 @@ class ClassificationService:
         *,
         viewer: str | None = None,
     ) -> dict[str, Any]:
-        """手动打开候选卡：截断前进分支后把目标作为新的一步追加，并标记已查看。"""
+        """在当前工作队列内定位一只股票（列表点选、前进/回退之外的显式定位）。"""
         candidate_id = _candidate_id(payload.get("candidateId"))
-        expected_revision = payload.get("expectedRevision")
-        if expected_revision is not None:
-            expected_revision = _int(expected_revision, "expectedRevision", 0, 1_000_000_000, None)
+        expected_revision = _optional_int(payload.get("expectedRevision"), "expectedRevision")
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             if expected_revision is not None and expected_revision != state["navigationRevision"]:
-                raise DomainError(protocol.ERR_STATE_CONFLICT, "浏览位置已变化，请刷新后打开候选")
-            candidate = store.candidate(conn, candidate_id)
-            if candidate is None:
-                raise DomainError(protocol.ERR_NOT_FOUND, f"候选项不存在：{candidate_id}")
-            self._jump(conn, state, candidate_id, now)
+                raise DomainError(protocol.ERR_STATE_CONFLICT, "工作队列位置已变化，请刷新后定位")
+            active = self._active(state)
+            members = active["members"]
+            if candidate_id not in members:
+                raise DomainError(
+                    protocol.ERR_NOT_FOUND,
+                    f"{candidate_id} 不在当前工作队列；查找仅限当前队列，整库请用工作台全局搜索",
+                )
+            queue.open_at(active, members.index(candidate_id))
+            queue.mark_viewed(active, candidate_id)
+            store.mark_viewed(conn, candidate_id, utc_stamp(now))
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, moved=True)
+            result = self._workspace(conn, state, now=now)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_VIEW, result, now)
             return result
 
@@ -233,10 +218,11 @@ class ClassificationService:
         *,
         viewer: str | None = None,
     ) -> dict[str, Any]:
-        """改筛选、搜索、结果范围或排序：条件变化开启新一轮并落到范围首项。"""
+        """应用筛选/排序（重新生成工作队列）或只改队列内查找（不生成新队列）。"""
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
-            before = (state["filters"], state["search"], state["result"])
+            before_filters = dict(state["filters"])
+            before_sort = dict(state["sort"])
             if "filters" in payload:
                 state["filters"] = normalize_filters(payload.get("filters"))
             if "filterPatch" in payload:
@@ -244,25 +230,28 @@ class ClassificationService:
                 if not isinstance(patch, dict) or "filters" in payload:
                     raise invalid("filterPatch 必须是对象，且不能与 filters 同时提交")
                 state["filters"] = normalize_filters({**state["filters"], **patch})
-            if "search" in payload:
-                state["search"] = normalize_search(payload.get("search"))
-            if "result" in payload:
-                state["result"] = normalize_result(payload.get("result"))
             if "sort" in payload:
                 state["sort"] = normalize_sort(payload.get("sort"))
-            scopes = state["filters"]["scopes"]
-            if state["result"] is not None and "processed" not in scopes:
-                if "result" in payload:
-                    raise invalid("result 只在已处理范围内可用")
-                # 切到待归类时清掉结果条件，避免串范围。
-                state["result"] = None
-            if before != (state["filters"], state["search"], state["result"]):
-                self._reset_position(state)
-                state["roundStartedAt"] = utc_stamp(now)
-                self._settle(conn, state, now)
+            refresh = payload.get("refresh", False)
+            if not isinstance(refresh, bool):
+                raise invalid("refresh 必须是布尔值")
+            regenerated = (
+                state["filters"] != before_filters
+                or state["sort"] != before_sort
+                or state["queue"] is None
+                # 摘要入口再次点击时按最新状态重新生成成员（Q10）。
+                or refresh
+            )
+            if "search" in payload:
+                state["search"] = normalize_search(payload.get("search"))
+            elif regenerated:
+                # 筛选或排序确定新的工作队列时，队列内查找从空开始（Q10/Q46）。
+                state["search"] = ""
+            if regenerated:
+                self._generate(conn, state, now=now)
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, moved=True)
+            result = self._workspace(conn, state, now=now, offset=0 if regenerated else None)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_FILTER, result, now)
             return result
 
@@ -276,49 +265,35 @@ class ClassificationService:
         *,
         viewer: str | None = None,
     ) -> dict[str, Any]:
-        """沿持久化路径前后移动；到路径末端才寻找尚未查看的待归类候选。"""
+        """沿固定名单前后移动一位；到边界停住，不跳过、不换轮。"""
         direction = payload.get("direction")
         if direction not in ("previous", "next"):
             raise invalid("direction 必须是 previous 或 next")
-        expected_cursor = _int(payload.get("expectedCursor"), "expectedCursor", -1, 1_000_000, None)
-        expected_revision = _int(
-            payload.get("expectedRevision"), "expectedRevision", 0, 1_000_000_000, None
-        )
+        mark_viewed = payload.get("markViewed", False)
+        if not isinstance(mark_viewed, bool):
+            raise invalid("markViewed 必须是布尔值")
+        expected_cursor = _optional_int(payload.get("expectedCursor"), "expectedCursor")
+        expected_revision = _optional_int(payload.get("expectedRevision"), "expectedRevision")
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
-            if state["cursor"] != expected_cursor or state["navigationRevision"] != expected_revision:
+            active = self._active(state)
+            if (
+                expected_revision is not None and expected_revision != state["navigationRevision"]
+            ) or (expected_cursor is not None and expected_cursor != active["cursor"]):
                 # 迟到或重复的导航：不改动位置，只回报当前真实位置。
-                result = self._workspace(conn, state, moved=False)
+                result = self._workspace(conn, state, now=now, moved=False)
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
                 return result
-            moved = self._step_in(conn, state, direction, now)
+            moved = queue.move(active, direction)
             if moved:
+                # 只有界面确实打开了详情（card 模式）时才标记已查看（Q12）。
+                if mark_viewed and (current := queue.current_id(active)) is not None:
+                    queue.mark_viewed(active, current)
+                    store.mark_viewed(conn, current, utc_stamp(now))
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, moved=moved)
+            result = self._workspace(conn, state, now=now, moved=moved)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
-            return result
-
-    def restart(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-        *,
-        viewer: str | None = None,
-    ) -> dict[str, Any]:
-        """结束本轮并从当前筛选重新落位（结束卡上的「开始新一轮」）。"""
-        with self._storage.transaction() as conn:
-            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
-            self._reset_position(state)
-            state["roundStartedAt"] = utc_stamp(now)
-            self._settle(conn, state, now)
-            state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, moved=True)
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_RESTART, result, now)
             return result
 
     def act(
@@ -333,22 +308,25 @@ class ClassificationService:
     ) -> dict[str, Any]:
         """逐项执行归类动作：可预期的业务失败逐项返回，其余异常回滚整批。
 
-        单股与批量共用同一入口：状态门、版本核对、处理记录与队列位置只有一份实现。
+        单股与批量共用同一入口：状态门、版本核对、处理记录只有一份实现。
+        只有**当前股票**的单股动作成功后才按 Q35 自动前进。
         """
         action = payload.get("action")
         if action not in ACTIONS:
             raise invalid(f"action 必须是 {', '.join(ACTIONS)} 之一")
+        mode = payload.get("mode", "batch")
+        if mode not in ("single", "batch"):
+            raise invalid("mode 必须是 single 或 batch")
         items = _action_items(payload.get("items"))
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
+            active = self._active(state)
             stamp = utc_stamp(now)
             results: list[dict[str, Any]] = []
-            observed = store.observed_ids(conn) if action in ("dismiss", "skip") else set()
-            later: list[str] = []
-            reclassified: list[str] = []
+            observed = store.observed_ids(conn) if action == "dismiss" else set()
             for item in items:
                 candidate_id = item["candidateId"]
-                code, exchange = _split_id(candidate_id)
+                code, _ = _split_id(candidate_id)
                 name = self._name(candidate_id)
                 candidate = store.candidate(conn, candidate_id)
                 if candidate is None:
@@ -374,25 +352,15 @@ class ClassificationService:
                     )
                     continue
                 gate = _gate(action, candidate["state"])
-                is_observed = candidate["securityId"] in observed
-                if gate is None and action == "dismiss" and is_observed:
-                    gate = (protocol.ERR_STATE_CONFLICT, "证券仍在观察组，请使用观察组的跳过操作")
+                if gate is None and action == "dismiss" and candidate["securityId"] in observed:
+                    gate = (protocol.ERR_STATE_CONFLICT, "证券仍在观察组，请使用「移出观察」完成归类")
                 if gate is not None:
-                    results.append(
-                        _result(candidate_id, code, name, candidate=candidate, error=gate)
-                    )
+                    results.append(_result(candidate_id, code, name, candidate=candidate, error=gate))
                     continue
-                if action == "skip" and is_observed:
-                    target, history = OBSERVED_STATE, HISTORY_OBSERVED
-                else:
-                    effective_action = "dismiss" if action == "skip" else action
-                    target, history = TARGET_STATES[effective_action], HISTORY_ACTIONS[effective_action]
+                target = TARGET_STATES[action]
+                history = HISTORY_ACTIONS[action]
                 store.update_candidate(
-                    conn,
-                    candidate_id,
-                    state=target,
-                    last_action_at=stamp,
-                    last_action=history,
+                    conn, candidate_id, state=target, last_action_at=stamp, last_action=history
                 )
                 store.record_history(
                     conn,
@@ -406,34 +374,26 @@ class ClassificationService:
                 )
                 updated = store.candidate(conn, candidate_id)
                 results.append(_result(candidate_id, code, name, candidate=updated))
-                if action == "later":
-                    later.append(candidate_id)
-                elif action == "reclassify":
-                    reclassified.append(candidate_id)
-            if later:
-                start = store.next_queue_order(conn)
-                store.set_queue_orders(conn, [(start + index, cid) for index, cid in enumerate(later)])
-            if reclassified:
-                edge = conn.execute("SELECT COALESCE(MIN(queue_order), 0) AS edge FROM candidates").fetchone()
-                start = int(edge["edge"]) - len(reclassified)
-                store.set_queue_orders(
-                    conn, [(start + index, cid) for index, cid in enumerate(reclassified)]
-                )
-            if later or reclassified:
-                store.renumber_queue(conn)
-            succeeded = sum(1 for row in results if row["success"])
+            advance = self._after_actions(
+                conn, state, action, results, now=now, single=mode == "single"
+            )
+            if advance is not None and advance.get("kind") in ("next", "round"):
+                state["navigationRevision"] += 1
+            store.save_view_state(conn, state, stamp, viewer)
             result = {
                 "requestId": request_id,
                 "action": action,
                 "results": results,
-                "succeeded": succeeded,
-                "failed": len(results) - succeeded,
-                "nextStep": _act_next_step(action, succeeded, len(results) - succeeded),
+                "succeeded": sum(1 for row in results if row["success"]),
+                "failed": sum(1 for row in results if not row["success"]),
+                "nextStep": _act_next_step(action, results),
+                "advance": advance,
             }
+            result["queue"] = self._workspace(conn, state, now=now)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_ACT, result, now)
             return result
 
-    def cleanup(
+    def start(
         self,
         request_id: str,
         actor_id: str,
@@ -443,49 +403,196 @@ class ClassificationService:
         *,
         viewer: str | None = None,
     ) -> dict[str, Any]:
-        """把待归类池清出为「已清理」；保留导入、来源与处理记录。"""
-        import_date = normalize_import_date(payload.get("importDate"))
+        """开始最新归类：清除条件、恢复默认排序并生成最近有效导入日的队列（Q21/Q23）。"""
         with self._storage.transaction() as conn:
-            pool = store.cleanup_candidates(conn, import_date)
-            if "expectedCandidateIds" in payload:
-                expected = scoped_security_ids({"securityIds": payload["expectedCandidateIds"]}) or set()
-                if expected != {candidate["candidateId"] for candidate in pool}:
-                    raise DomainError(protocol.ERR_STATE_CONFLICT, "待归类池已变化，请重新读取后再清理")
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
-            stamp = utc_stamp(now)
-            cleared = 0
-            for candidate in pool:
-                store.update_candidate(
-                    conn,
-                    candidate["candidateId"],
-                    state="cleared",
-                    last_action_at=stamp,
-                    last_action="cleared",
-                )
-                store.record_history(
-                    conn,
-                    candidate["candidateId"],
-                    action="cleared",
-                    from_state=candidate["state"],
-                    to_state="cleared",
-                    acted_at=stamp,
-                    actor_id=actor_id,
-                    request_id=request_id,
-                )
-                cleared += 1
-            result = {
-                "requestId": request_id,
-                "cleared": cleared,
-                "importDate": import_date,
-                "nextStep": (
-                    f"已清理 {cleared} 只待归类候选；导入、来源与处理记录仍然保留。"
-                    if cleared
-                    else "待归类池里没有可清理的候选。"
-                ),
-            }
-            store.save_view_state(conn, state, stamp, viewer)
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_CLEANUP, result, now)
+            state["filters"] = _default_filters()
+            state["sort"] = dict(DEFAULT_SORT)
+            state["search"] = ""
+            self._generate(conn, state, now=now)
+            state["navigationRevision"] += 1
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
+            result = self._workspace(conn, state, now=now, offset=0)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_START, result, now)
             return result
+
+    def round(
+        self,
+        request_id: str,
+        actor_id: str,
+        fingerprint: str,
+        payload: dict[str, Any],
+        now: datetime,
+        *,
+        viewer: str | None = None,
+    ) -> dict[str, Any]:
+        """轮次切换：生成下一轮、回看上一轮、返回当前轮（Q25–Q29）。"""
+        action = payload.get("action")
+        if action not in ("next", "continue", "previous", "return"):
+            raise invalid("action 必须是 next、continue、previous 或 return")
+        with self._storage.transaction() as conn:
+            state = self._load_state(conn, persist=True, now=now, viewer=viewer)
+            data = state["queue"]
+            active = self._active(state)
+            if action in ("next", "continue"):
+                if data["phase"] != "current":
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "回看上一轮期间不能生成下一轮")
+                if active["members"] and active["cursor"] != len(active["members"]) - 1:
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "只有队尾才能进入下一轮")
+                self._next_round(conn, state)
+            elif action == "previous":
+                if data["previous"] is None:
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "没有可回看的上一轮")
+                if data["phase"] == "previous":
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "已经在回看上一轮；可以返回当前轮")
+                data["phase"] = "previous"
+                data["append"] = []
+            else:
+                if data["phase"] != "previous":
+                    raise DomainError(protocol.ERR_STATE_CONFLICT, "当前已经在当前轮")
+                self._return_to_current(conn, state)
+            state["navigationRevision"] += 1
+            store.save_view_state(conn, state, utc_stamp(now), viewer)
+            result = self._workspace(conn, state, now=now, offset=None)
+            self._record(conn, request_id, actor_id, fingerprint, COMMAND_ROUND, result, now)
+            return result
+
+    # --- 决策后的前进（单股动作与观察动作共用） ---
+
+    def after_decision(
+        self,
+        conn: sqlite3.Connection,
+        candidate_id: str,
+        *,
+        now: datetime,
+        viewer: str | None = None,
+        advance: bool = True,
+    ) -> dict[str, Any] | None:
+        """一只股票成功完成归类后的位置处理，供 Observation 在同一事务里调用。
+
+        只有目标就是当前股票的单股决定才前进；批量与非当前股不改位置（Q35）。
+        回看上一轮期间只在本轮名单内前进，不触发下一轮（Q28）。Agent 写入不改人工
+        队列位置，由调用方传 `advance=False`。
+        """
+        if not advance:
+            return None
+        raw = store.view_state(conn, viewer)
+        if raw is None or raw["queue"] is None:
+            return None
+        state = self._state_from_raw(conn, raw)
+        data = state["queue"]
+        active = self._active(state)
+        if queue.current_id(active) != candidate_id:
+            if data["phase"] == "previous":
+                self._remember_append(data, candidate_id)
+                store.save_view_state(conn, state, utc_stamp(now), viewer)
+            return None
+        advance = self._advance_after_decision(conn, state, candidate_id)
+        if data["phase"] == "previous":
+            self._remember_append(data, candidate_id)
+        if advance is not None and advance.get("kind") in ("next", "round"):
+            state["navigationRevision"] += 1
+        store.save_view_state(conn, state, utc_stamp(now), viewer)
+        return {"advance": advance, "queue": self._workspace(conn, state, now=now)}
+
+    def _advance_after_decision(
+        self, conn: sqlite3.Connection, state: dict[str, Any], candidate_id: str
+    ) -> dict[str, Any] | None:
+        data = state["queue"]
+        active = self._active(state)
+        if queue.current_id(active) != candidate_id:
+            # 非当前股票：只更新业务状态，不改变位置与查看标记（Q35）。
+            return None
+        if data["phase"] == "previous":
+            # 回看期间只沿原名单前进，停在末只也不换轮。
+            queue.move(active, "next")
+            return {"kind": "previous"}
+        left = queue.remaining(active, self._state_of(conn))
+        started = active.get("startedRemaining")
+        started = left if not isinstance(started, int) else started
+        if queue.move(active, "next"):
+            return {"kind": "next"}
+        # 队尾：按 Q25 决定停留、自动换轮或提示继续处理。
+        if left == 0:
+            active["continue"] = False
+            return {"kind": "done", "remaining": 0}
+        if left < started:
+            self._next_round(conn, state)
+            return {"kind": "round", "remaining": left}
+        active["continue"] = True
+        return {"kind": "continue", "remaining": left}
+
+    def _after_actions(
+        self,
+        conn: sqlite3.Connection,
+        state: dict[str, Any],
+        action: str,
+        results: list[dict[str, Any]],
+        *,
+        now: datetime,
+        single: bool = False,
+    ) -> dict[str, Any] | None:
+        """批量/单股动作结束后的位置：只处理成功的项。
+
+        `single` 由界面显式声明；批量里只有一只（或 Agent 写入）不自动前进（Q5/Q35）。
+        """
+        data = state["queue"]
+        succeeded = [row["candidateId"] for row in results if row["success"]]
+        if data["phase"] == "previous":
+            for candidate_id in succeeded:
+                self._remember_append(data, candidate_id)
+        if action == "reclassify" or not single:
+            return None
+        if len(results) == 1 and succeeded:
+            return self._advance_after_decision(conn, state, succeeded[0])
+        return None
+
+    @staticmethod
+    def _remember_append(data: dict[str, Any], candidate_id: str) -> None:
+        appended = data.setdefault("append", [])
+        if candidate_id not in appended:
+            appended.append(candidate_id)
+
+    # --- 队列生成与轮次 ---
+
+    def _generate(
+        self, conn: sqlite3.Connection, state: dict[str, Any], *, now: datetime
+    ) -> None:
+        rows = self._rows(conn, quotes=self._quote_sort(state["sort"]))
+        scoped = self._scope(rows, state["filters"])
+        matching = self._matching(scoped, state["filters"], search="", today=beijing_day(now))
+        ordered = self._ordered(matching, state["sort"])
+        members = [row["candidateId"] for row in ordered]
+        remaining = sum(1 for row in ordered if row["state"] in UNPROCESSED_STATES)
+        current = queue.new_round(members, started_remaining=remaining)
+        if members:
+            queue.open_at(current, 0)
+        state["queue"] = {"current": current, "previous": None, "phase": "current", "append": []}
+
+    def _next_round(self, conn: sqlite3.Connection, state: dict[str, Any]) -> None:
+        """把当前轮里仍待归类的证券按原顺序收成下一轮，旧轮保存为上一轮快照（Q8/Q27）。"""
+        data = state["queue"]
+        current = data["current"]
+        state_of = self._state_of(conn)
+        members = queue.remaining_members(current, state_of)
+        new_round = queue.new_round(members, started_remaining=len(members))
+        if members:
+            queue.open_at(new_round, 0)
+        data["previous"] = current
+        data["current"] = new_round
+        data["phase"] = "current"
+        data["append"] = []
+
+    def _return_to_current(self, conn: sqlite3.Connection, state: dict[str, Any]) -> None:
+        """返回当前轮：把本次回看期间重新归类、仍待归类且不在当前轮的证券追加到末尾（Q29）。"""
+        data = state["queue"]
+        current = data["current"]
+        state_of = self._state_of(conn)
+        current["members"] = queue.append_candidates(
+            current["members"], data.get("append", []), state_of
+        )
+        data["phase"] = "current"
+        data["append"] = []
 
     # --- 浏览状态 ---
 
@@ -520,213 +627,159 @@ class ClassificationService:
         viewer: str | None = None,
     ) -> dict[str, Any]:
         raw = store.view_state(conn, viewer)
-        seeded = False
-        if raw is None and viewer is not None:
-            # 旧库的单行浏览状态是各端第一次打开时的初始位置；之后各自保存。
-            raw = store.view_state(conn)
-            seeded = True
-        filters = normalize_filters(None if raw is None else raw["filters"])
-        sort = normalize_sort(None if raw is None else raw["sort"])
-        steps = () if raw is None else tuple(raw["path"])
-        cursor = -1 if raw is None else int(raw["cursor"])
-        revision = 0 if raw is None else int(raw["navigationRevision"])
-        existing = {candidate["candidateId"] for candidate in store.candidates(conn)}
-        repaired_steps, repaired_cursor, changed = path.normalize(
-            steps, cursor, exists=lambda cid: cid in existing
-        )
-        state = {
-            "filters": filters,
-            "search": "" if raw is None else str(raw["search"]),
-            "result": None if raw is None else raw["result"],
-            "sort": sort,
-            "path": repaired_steps,
-            "cursor": repaired_cursor,
-            "roundStartedAt": None if raw is None else raw["roundStartedAt"],
-            "navigationRevision": revision,
-        }
-        if persist:
-            if changed or raw is None or seeded:
+        if raw is None or raw["queue"] is None:
+            # 首次升级或首次打开：不带入旧浏览路径和全局查看标记，生成最新默认工作队列（Q45）。
+            state = self._initial_state()
+            self._generate(conn, state, now=now or self._clock())
+            if persist:
                 store.save_view_state(conn, state, utc_stamp(now or self._clock()), viewer)
-        return state
+            return state
+        return self._state_from_raw(conn, raw)
+
+    def _state_from_raw(self, conn: sqlite3.Connection, raw: dict[str, Any]) -> dict[str, Any]:
+        exists = store.candidate_ids(conn)
+        data = raw["queue"] if isinstance(raw["queue"], dict) else {}
+        current = queue.normalize_round(data.get("current"), exists=lambda cid: cid in exists)
+        previous = queue.normalize_round(data.get("previous"), exists=lambda cid: cid in exists)
+        phase = "previous" if data.get("phase") == "previous" and previous is not None else "current"
+        append = data.get("append")
+        appended = [item for item in append if isinstance(item, str)] if isinstance(append, list) else []
+        return {
+            "filters": normalize_filters(raw["filters"]),
+            "search": str(raw["search"] or ""),
+            "sort": normalize_sort(raw["sort"]),
+            "queue": {
+                "current": current or queue.new_round([]),
+                "previous": previous,
+                "phase": phase,
+                "append": appended,
+            },
+            "navigationRevision": int(raw["navigationRevision"]),
+        }
 
     @staticmethod
-    def _reset_position(state: dict[str, Any]) -> None:
-        state["path"] = ()
-        state["cursor"] = -1
-
-    def _settle(self, conn: sqlite3.Connection, state: dict[str, Any], now: datetime) -> None:
-        """落到当前筛选范围的首项；没有匹配项就是空状态。
-
-        落位等同打开首项，因此和手动打开一样标记已查看（Lite 的落位规则）；
-        切页签不会留下一个从未展示过却算「已查看」的候选。
-        """
-        state["path"] = ()
-        state["cursor"] = -1
-        rows = self._rows(conn)
-        candidates = self._matching_rows(state, rows)
-        ordered = self._ordered(candidates, state["sort"])
-        if not ordered:
-            return
-        self._jump(conn, state, ordered[0]["candidateId"], now)
-
-    def _jump(
-        self, conn: sqlite3.Connection, state: dict[str, Any], candidate_id: str, now: datetime
-    ) -> None:
-        steps, cursor = path.jump_to(state["path"], state["cursor"], candidate_id)
-        state["path"] = steps
-        state["cursor"] = cursor
-        if state["roundStartedAt"] is None:
-            state["roundStartedAt"] = utc_stamp(now)
-        store.mark_viewed(conn, candidate_id, utc_stamp(now))
-
-    def _step_in(
-        self, conn: sqlite3.Connection, state: dict[str, Any], direction: str, now: datetime
-    ) -> bool:
-        existing = {candidate["candidateId"] for candidate in store.candidates(conn)}
-        current = self._current_id(state)
-        if direction == "previous":
-            index = path.previous_position(
-                state["path"],
-                state["cursor"],
-                exists=lambda cid: cid in existing,
-                current_candidate_id=current,
-            )
-            if index is None:
-                return False
-            self._open_step(conn, state, index, now)
-            return True
-        index = path.next_position(
-            state["path"],
-            state["cursor"],
-            exists=lambda cid: cid in existing,
-            current_candidate_id=current,
-        )
-        if index is not None:
-            self._open_step(conn, state, index, now)
-            return True
-        rows = self._rows(conn)
-        candidate_id = self._next_unviewed(rows, state)
-        if candidate_id is None:
-            state["path"], state["cursor"] = path.append_end(state["path"], state["cursor"])
-            return True
-        self._jump(conn, state, candidate_id, now)
-        return True
-
-    def _open_step(
-        self, conn: sqlite3.Connection, state: dict[str, Any], index: int, now: datetime
-    ) -> None:
-        state["cursor"] = index
-        step = state["path"][index]
-        if step == path.END_STEP:
-            return
-        if state["roundStartedAt"] is None:
-            state["roundStartedAt"] = utc_stamp(now)
-        store.mark_viewed(conn, step, utc_stamp(now))
+    def _initial_state() -> dict[str, Any]:
+        return {
+            "filters": _default_filters(),
+            "search": "",
+            "sort": dict(DEFAULT_SORT),
+            "queue": {
+                "current": queue.new_round([]),
+                "previous": None,
+                "phase": "current",
+                "append": [],
+            },
+            "navigationRevision": 0,
+        }
 
     @staticmethod
-    def _current_id(state: dict[str, Any]) -> str | None:
-        cursor = state["cursor"]
-        if cursor < 0 or cursor >= len(state["path"]):
-            return None
-        step = state["path"][cursor]
-        return None if step == path.END_STEP else step
+    def _active(state: dict[str, Any]) -> dict[str, Any]:
+        return state["queue"][state["queue"]["phase"]]
 
-    @staticmethod
-    def _at_end(state: dict[str, Any]) -> bool:
-        cursor = state["cursor"]
-        return 0 <= cursor < len(state["path"]) and state["path"][cursor] == path.END_STEP
-
-    def _next_unviewed(self, rows: list[dict[str, Any]], state: dict[str, Any]) -> str | None:
-        seen = set(path.candidate_steps(state["path"]))
-        matching = self._matching_rows(state, rows)
-        for row in self._ordered(matching, state["sort"]):
-            if row["state"] in UNPROCESSED_STATES and row["candidateId"] not in seen:
-                return row["candidateId"]
-        return None
-
-    def _has_next(self, rows: list[dict[str, Any]], state: dict[str, Any]) -> bool:
-        if not self._at_end(state):
-            return True
-        existing = {row["candidateId"] for row in rows}
-        forward = path.next_position(
-            state["path"],
-            state["cursor"],
-            exists=lambda cid: cid in existing,
-            current_candidate_id=self._current_id(state),
-        )
-        return forward is not None or self._next_unviewed(rows, state) is not None
+    def _state_of(self, conn: sqlite3.Connection) -> queue.StateOf:
+        """成员当前状态；不在候选表里的成员按已不存在处理。"""
+        states = {row["candidateId"]: row["state"] for row in store.candidates(conn)}
+        return lambda candidate_id: states.get(candidate_id)
 
     # --- 筛选与排序 ---
 
-    def _matching_rows(
-        self, state: dict[str, Any], rows: list[dict[str, Any]], *, ignore_scope: bool = False,
-    ) -> list[dict[str, Any]]:
-        return [
-            match for row in rows
-            if (match := self._matching_row(state, row, ignore_scope=ignore_scope)) is not None
-        ]
+    def _scope(self, rows: list[dict[str, Any]], filters: dict[str, object]) -> list[dict[str, Any]]:
+        """无日期且非整库入口时，工作队列只取最近一个有效导入日的候选（Q19）。"""
+        if filters["importDate"] is not None or filters["library"]:
+            return rows
+        latest = max(
+            (entry["importDate"] for row in rows for entry in row["selections"]), default=None
+        )
+        if latest is None:
+            return []
+        return [row for row in rows if row["lastSelectedOn"] == latest]
 
-    def _matching_row(
-        self, state: dict[str, Any], row: dict[str, Any], *, ignore_scope: bool,
-    ) -> dict[str, Any] | None:
-        filters = state["filters"]
-        if not ignore_scope:
-            scope = state_scope(row["state"])
-            if scope not in filters["scopes"]:
-                return None
-            if state["result"] is not None and row["state"] != state["result"]:
-                return None
+    def _matching(
+        self, rows: list[dict[str, Any]], filters: dict[str, object], *, search: str, today: str
+    ) -> list[dict[str, Any]]:
+        states = filters["states"]
         observation = filters["observation"]
-        if observation != "all" and row["observed"] != (observation == "member"):
-            return None
-        search = state["search"].strip().casefold()
-        if search and search not in row["code"].casefold() and search not in row["name"].casefold():
-            return None
         start = filters["importDate"]
-        kinds = filters["selectionKinds"]
-        if start is None:
-            if len(kinds) == 1:
-                # 未指定日期时，沿用按累计入选次数筛选的口径。
-                kind = "repeat" if row["selectionCount"] > 1 else "first" if row["selectionCount"] == 1 else None
-                if kind not in kinds:
-                    return None
-            return row
         end = filters.get("importDateEnd", start)
-        for entry in reversed(row["selections"]):
-            day = entry["importDate"]
-            kind = "first" if day == row["firstSelectedOn"] else "repeat"
-            if start <= day <= end and kind in kinds:
-                return {**row, "matchedSelectedOn": day}
-        return None
+        backlog = filters["backlog"]
+        needle = search.strip().casefold()
+        matched: list[dict[str, Any]] = []
+        for row in rows:
+            if row["state"] not in states:
+                continue
+            if backlog and not _is_backlog(row, today):
+                continue
+            if observation != "all" and row["observed"] != (observation == "member"):
+                continue
+            if needle and needle not in row["code"].casefold() and needle not in row["name"].casefold():
+                continue
+            if start is not None:
+                days = [entry["importDate"] for entry in row["selections"] if start <= entry["importDate"] <= end]
+                if not days:
+                    continue
+                row = {**row, "matchedSelectedOn": days[-1]}
+            matched.append(row)
+        return matched
 
     def _ordered(self, rows: list[dict[str, Any]], sort: dict[str, str]) -> list[dict[str, Any]]:
         column = sort["column"]
         direction = sort["direction"]
         if column not in SORT_COLUMNS or column == "queue":
-            return sorted(rows, key=lambda row: (row["queueOrder"], row["securityId"]))
+            return self._base_order(rows)
         if column == "state":
-            return sorted(
-                rows,
-                key=lambda row: (state_rank(row["state"], row["viewedAt"] is not None), row["queueOrder"]),
-                reverse=direction == "desc",
+            ordered = sorted(
+                rows, key=lambda row: (state_rank(row["state"]), row["code"], row["securityId"])
             )
-        if column == "lastSelectedOn":
-            column = "matchedSelectedOn" if rows and "matchedSelectedOn" in rows[0] else column
-        present = [row for row in rows if row[column] is not None]
-        missing = [row for row in rows if row[column] is None]
-        present.sort(key=lambda row: row[column], reverse=direction == "desc")
+            return list(reversed(ordered)) if direction == "desc" else ordered
+        if column == "lastSelectedOn" and rows and "matchedSelectedOn" in rows[0]:
+            column = "matchedSelectedOn"
+        if column == "name":
+            present = [row for row in rows if row["name"]]
+            missing = [row for row in rows if not row["name"]]
+            present.sort(key=lambda row: (row["name"], row["code"]), reverse=direction == "desc")
+            return present + missing
+        if column == "code":
+            return sorted(rows, key=lambda row: (row["code"], row["exchange"]), reverse=direction == "desc")
+        if column == "observed":
+            ordered = sorted(rows, key=lambda row: (bool(row["observed"]), row["code"]))
+            return list(reversed(ordered)) if direction == "desc" else ordered
+        present = [row for row in rows if row.get(column) is not None]
+        missing = [row for row in rows if row.get(column) is None]
+        present.sort(key=lambda row: (row[column], row["code"]), reverse=direction == "desc")
         return present + missing
+
+    @staticmethod
+    def _base_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """默认顺序：最近入选日的新批次在前，同批按代码升序（Q43）。
+
+        每个候选取它最近一次有效入选的批次（`daily_selections` 同日只记首次入选），
+        因此同日重复入选不会改变它的位置；归类状态与查看标记不参与。
+        """
+        by_code = sorted(rows, key=lambda row: (row["code"], row["exchange"]))
+        return sorted(
+            by_code,
+            key=lambda row: (
+                row["lastSelectedOn"] or "",
+                row["lastSelectedAt"] or "",
+                row["lastBatchId"] or "",
+            ),
+            reverse=True,
+        )
 
     # --- 装配 ---
 
-    def _rows(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    @staticmethod
+    def _quote_sort(sort: dict[str, str]) -> bool:
+        return sort["column"] in ("close", "changePct")
+
+    def _rows(self, conn: sqlite3.Connection, *, quotes: bool = True) -> list[dict[str, Any]]:
         """轻量行：渲染列表与筛选所需字段；来源明细与处理记录只进详情。"""
         candidates = store.candidates(conn)
         selections = store.selections(conn)
-        source_map = store.sources(conn)
+        source_counts = store.source_counts(conn)
         observed = store.observed_ids(conn)
         names = self._catalog.names_for([candidate["securityId"] for candidate in candidates])
-        quotes = market_store.latest_closes(conn, [candidate["securityId"] for candidate in candidates])
+        prices = market_store.latest_closes(conn, [candidate["securityId"] for candidate in candidates]) if quotes else {}
         rows = []
         for candidate in candidates:
             candidate_id = candidate["candidateId"]
@@ -735,11 +788,11 @@ class ClassificationService:
                 **self._base_view(
                     candidate,
                     selections=picks,
-                    source_count=len(source_map.get(candidate_id, [])),
+                    source_count=source_counts.get(candidate["securityId"], 0),
                     name=names.get(candidate["securityId"], ""),
                     observed=candidate["securityId"] in observed,
                 ),
-                **quotes.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}),
+                **prices.get(candidate["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None}),
             })
         return rows
 
@@ -754,6 +807,7 @@ class ClassificationService:
     ) -> dict[str, Any]:
         """列表行与详情共用的字段：身份、名称、入选日期与来源数只有这一份算法。"""
         code, exchange = _split_id(candidate["securityId"])
+        latest = selections[-1] if selections else None
         return {
             **candidate,
             "code": code,
@@ -763,7 +817,9 @@ class ClassificationService:
             "selections": selections,
             "selectionCount": len(selections),
             "firstSelectedOn": selections[0]["importDate"] if selections else None,
-            "lastSelectedOn": selections[-1]["importDate"] if selections else None,
+            "lastSelectedOn": latest["importDate"] if latest else None,
+            "lastSelectedAt": latest["selectedAt"] if latest else None,
+            "lastBatchId": latest["batchId"] if latest else None,
             "sourceCount": source_count,
         }
 
@@ -777,9 +833,10 @@ class ClassificationService:
         self, conn: sqlite3.Connection, candidate: dict[str, Any], *, offset: int, include_quote: bool = True
     ) -> dict[str, Any]:
         candidate_id = candidate["candidateId"]
-        selections = store.selections(conn).get(candidate_id, [])
-        source_map = store.sources(conn).get(candidate_id, [])
-        batches = store.batches(conn)
+        security_id = candidate["securityId"]
+        selections = store.selections(conn, security_id).get(security_id, [])
+        source_map = store.sources(conn, security_id).get(security_id, [])
+        batches = store.batches(conn, security_id)
         history = store.history(conn, candidate_id, DETAIL_PAGE + 1, offset)
         names = self._catalog.names_for([candidate["securityId"]])
         groups = observation_store.groups_for_security(conn, candidate["securityId"])
@@ -831,68 +888,137 @@ class ClassificationService:
         conn: sqlite3.Connection,
         state: dict[str, Any],
         *,
-        limit: int = 100,
-        offset: int = 0,
+        limit: int = DEFAULT_PAGE,
+        offset: int | None = 0,
+        now: datetime | None = None,
         moved: bool | None = None,
     ) -> dict[str, Any]:
-        rows = self._rows(conn)
-        matching = self._matching_rows(state, rows)
-        ordered = self._ordered(matching, state["sort"])
-        total = len(ordered)
-        page = ordered[offset : offset + limit]
-        pending = [
-            row["candidateId"]
-            for row in self._ordered(rows, state["sort"])
-            if row["state"] in UNPROCESSED_STATES
+        now = now or self._clock()
+        rows = self._rows(conn, quotes=self._quote_sort(state["sort"]))
+        by_id = {row["candidateId"]: row for row in rows}
+        data = state["queue"]
+        phase = data["phase"]
+        active = data[phase]
+        members = [member for member in active["members"] if member in by_id]
+        viewed = queue.viewed_set(active)
+        needle = state["search"].strip().casefold()
+        filtered = [
+            by_id[member]
+            for member in members
+            if not needle
+            or needle in by_id[member]["code"].casefold()
+            or needle in by_id[member]["name"].casefold()
         ]
-        dates = sorted(
-            {entry["importDate"] for row in rows for entry in row["selections"]},
-            reverse=True,
-        )
-        baseline = self._matching_rows(state, rows, ignore_scope=True)
-        counts = state_counts(row["state"] for row in baseline)
-        current_id = self._current_id(state)
+        total = len(filtered)
+        if offset is None:
+            offset = self._page_of(filtered, queue.current_id(active), limit)
+        page = filtered[offset : offset + limit]
+        if not self._quote_sort(state["sort"]):
+            prices = market_store.latest_closes(conn, [row["securityId"] for row in page])
+            page = [
+                {**row, **prices.get(row["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None})}
+                for row in page
+            ]
+        items = [{**self._row_view(row), "viewed": row["candidateId"] in viewed} for row in page]
+        current_id = queue.current_id(active)
         current = self._detail(conn, current_id) if current_id else None
-        in_filter = current is not None and any(
-            row["candidateId"] == current["candidateId"] for row in ordered
+        if current is not None:
+            current["viewed"] = current_id in viewed
+        stats = {member: by_id[member] for member in members}
+        state_of = lambda candidate_id: (  # noqa: E731 - 成员状态只有这一处投影
+            by_id[candidate_id]["state"] if candidate_id in by_id else None
         )
-        round_stats = {
-            "viewed": len(path.candidate_steps(state["path"])),
-            "processed": sum(
-                1
-                for cid in path.candidate_steps(state["path"])
-                if (found := next((row for row in rows if row["candidateId"] == cid), None)) is not None
-                and found["state"] not in UNPROCESSED_STATES
-            ),
-            "remaining": sum(1 for row in rows if row["state"] in UNPROCESSED_STATES),
-        }
+        counts = queue.counts(active, stats, phase=phase)
+        current_round = queue.counts(data["current"], {
+            member: by_id[member] for member in data["current"]["members"] if member in by_id
+        }, phase="current")
+        previous = data["previous"]
+        backlog = self._backlog(by_id.values(), now)
+        tail = queue.tail(active, state_of, phase=phase)
+        remaining = counts["unprocessed"]
+        if phase == "current":
+            next_round = {"remaining": remaining} if tail and tail["kind"] == "next-round" else None
+        else:
+            next_round = None
+        hints = [
+            by_id[member]["securityId"]
+            for member in members[active["cursor"] + 1 : active["cursor"] + 1 + SCROLL_HINT]
+            if member in by_id
+        ]
         payload: dict[str, Any] = {
-            "items": [self._row_view(row) for row in page],
-            "pendingPosition": pending.index(current_id) + 1 if current_id in pending else None,
-            "pendingTotal": len(pending),
+            "items": items,
             "total": total,
-            "selectionToken": sha256_text(canonical_json([(row["candidateId"], row["revision"]) for row in ordered])),
-            "skipActionSupported": True,
-            "limit": limit,
+            "queueTotal": len(members),
             "offset": offset,
-            "dates": dates,
+            "limit": limit,
+            "initialized": True,
             "filters": state["filters"],
             "search": state["search"],
-            "result": state["result"],
             "sort": state["sort"],
             "current": current,
-            "cursor": state["cursor"],
-            "navigationRevision": state["navigationRevision"],
-            "ended": self._at_end(state),
-            "inFilter": in_filter,
-            "hasNext": self._has_next(rows, state),
+            "position": queue.position(active),
+            "view": phase,
             "counts": counts,
-            "round": round_stats,
-            "nextStep": _queue_next_step(current, ordered, state, counts),
+            "summary": {"queue": current_round, "backlog": backlog},
+            "previousRound": _round_brief(previous, state_of),
+            "currentRound": _round_brief(data["current"], state_of) if phase == "previous" else None,
+            "tail": tail,
+            "nextRound": next_round,
+            "finished": remaining == 0,
+            "hasPrevious": isinstance(active["cursor"], int) and active["cursor"] > 0,
+            "hasNext": isinstance(active["cursor"], int) and 0 <= active["cursor"] < len(members) - 1,
+            "inFilter": current_id is not None and any(row["candidateId"] == current_id for row in filtered),
+            "latestImportDate": None,
+            "latestImportTotal": 0,
+            "dates": sorted({entry["importDate"] for row in rows for entry in row["selections"]}, reverse=True),
+            "navigationRevision": state["navigationRevision"],
+            "selectionToken": sha256_text(canonical_json(
+                [(member, by_id[member]["revision"]) for member in members]
+            )),
+            "nextSecurityIds": hints,
+            "nextStep": _next_step(
+                phase, current, total, counts, tail, state["filters"]
+            ),
         }
+        latest = payload["dates"][0] if payload["dates"] else None
+        payload["latestImportDate"] = latest
+        if latest is not None:
+            payload["latestImportTotal"] = sum(
+                1 for row in rows if row["lastSelectedOn"] == latest
+            )
         if moved is not None:
             payload["moved"] = moved
         return payload
+
+    @staticmethod
+    def _page_of(rows: list[dict[str, Any]], current_id: str | None, limit: int) -> int:
+        if current_id is None:
+            return 0
+        for index, row in enumerate(rows):
+            if row["candidateId"] == current_id:
+                return (index // limit) * limit
+        return 0
+
+    def _backlog(self, rows: Any, now: datetime) -> dict[str, Any]:
+        """历史积压：全库最近一次有效入选日早于今天且仍待归类的证券（Q10/Q22）。"""
+        today = beijing_day(now)
+        pending = later = 0
+        for row in rows:
+            if not _is_backlog(row, today):
+                continue
+            if row["state"] == PENDING_STATE:
+                pending += 1
+            else:
+                later += 1
+        total = pending + later
+        return {
+            "total": total,
+            "pending": pending,
+            "later": later,
+            "warn": total > BACKLOG_WARNING_THRESHOLD,
+            "threshold": BACKLOG_WARNING_THRESHOLD,
+            "today": today,
+        }
 
     @staticmethod
     def _row_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -907,11 +1033,9 @@ class ClassificationService:
                 "name",
                 "observed",
                 "state",
-                "queueOrder",
                 "firstSeenAt",
                 "lastActionAt",
                 "lastAction",
-                "viewedAt",
                 "revision",
                 "firstSelectedOn",
                 "lastSelectedOn",
@@ -929,6 +1053,61 @@ class ClassificationService:
     def _name(self, candidate_id: str) -> str:
         code, _ = _split_id(candidate_id)
         return self._catalog.names_for([candidate_id]).get(candidate_id, code)
+
+
+def _default_filters() -> dict[str, Any]:
+    return {
+        "states": list(DEFAULT_FILTERS["states"]),
+        "observation": DEFAULT_FILTERS["observation"],
+        "importDate": None,
+        "library": False,
+        "backlog": False,
+    }
+
+
+def _is_backlog(row: dict[str, Any], today: str) -> bool:
+    """历史积压的唯一判定：仍待归类，且最近一次有效入选日早于今天（Q10）。"""
+    if row["state"] not in UNPROCESSED_STATES:
+        return False
+    latest = row["lastSelectedOn"]
+    return latest is not None and latest < today
+
+
+def _round_brief(round_: queue.Round | None, state_of: queue.StateOf) -> dict[str, Any] | None:
+    if round_ is None:
+        return None
+    return {
+        "total": len(round_.get("members", [])),
+        "remaining": queue.remaining(round_, state_of),
+        "position": queue.position(round_),
+    }
+
+
+def _next_step(
+    phase: str,
+    current: dict[str, Any] | None,
+    total: int,
+    counts: dict[str, Any],
+    tail: dict[str, Any] | None,
+    filters: dict[str, object],
+) -> str:
+    if phase == "previous":
+        return "正在回看上一轮；这里的改动会保留，点「返回当前轮」继续处理当前任务。"
+    if total == 0:
+        if counts["total"] > 0:
+            return "当前查找没有匹配的证券；清除查找可恢复完整的队列名单和位置。"
+        if filters.get("library"):
+            return "整库范围没有匹配的证券；可以调整筛选或恢复默认队列。"
+        return "当前条件下没有候选；导入并发布选股结果后会生成新的默认工作队列。"
+    if tail is not None and tail["kind"] == "done":
+        return "当前工作队列已完成：本轮所有成员都已归类。"
+    if tail is not None and tail["kind"] == "next-round":
+        return f"末只已归类，队列里仍有 {tail['remaining']} 只待归类；可以进入下一轮。"
+    if tail is not None and tail["kind"] == "continue":
+        return f"末只已标记，队列里仍有 {tail['remaining']} 只待归类；点「继续处理」集中处理它们。"
+    if current is None:
+        return "从左侧队列选择一只股票开始归类。"
+    return "完成当前股票的单股归类决定后会自动前进；「上一个」「下一个」只改变位置。"
 
 
 def _action_items(raw: object) -> list[dict[str, Any]]:
@@ -970,6 +1149,14 @@ def _int(raw: object, name: str, low: int, high: int, default: int | None) -> in
     return raw
 
 
+def _optional_int(raw: object, name: str) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0 or raw > 1_000_000_000:
+        raise invalid(f"{name} 必须是非负整数")
+    return raw
+
+
 def _split_id(security_id: str) -> tuple[str, str]:
     code, _, exchange = security_id.partition(".")
     return code, exchange
@@ -979,12 +1166,10 @@ def _gate(action: str, state: str) -> tuple[str, str] | None:
     """状态门：返回 (错误码, 说明) 或 None。"""
     if action == "reclassify":
         if state in UNPROCESSED_STATES:
-            return (protocol.ERR_STATE_CONFLICT, "已在待归类池，无需重新归类")
+            return (protocol.ERR_STATE_CONFLICT, "已在待归类，无需重新归类")
         return None
     if state not in UNPROCESSED_STATES:
-        if action == "later":
-            return (protocol.ERR_STATE_CONFLICT, "已处理的候选项不能稍后处理")
-        return (protocol.ERR_STATE_CONFLICT, "已处理的候选项需要先主动重新归类，才能再次归类")
+        return (protocol.ERR_STATE_CONFLICT, "已归类的候选项需要先重新归类，才能再次处理")
     return None
 
 
@@ -1009,36 +1194,26 @@ def _result(
 
 def _state_label(state: str) -> str:
     return {
-        PENDING_STATE: "待归类",
+        PENDING_STATE: "待决定",
         "later": "稍后处理",
-        DISMISSED_STATE: "暂不关注",
+        "dismissed": "暂不关注",
         "cleared": "已清理",
-        "observed": "已观察",
-        "skipped": "已跳过",
+        OBSERVED_STATE: "已观察",
     }.get(state, state)
 
 
-def _act_next_step(action: str, succeeded: int, failed: int) -> str:
+def _act_next_step(action: str, results: list[dict[str, Any]]) -> str:
+    succeeded = sum(1 for row in results if row["success"])
+    failed = len(results) - succeeded
     if failed:
         return (
             f"{failed} 只没有处理：状态已变化或当前状态不允许该动作。"
             "请刷新队列后重试失败的项。"
         )
-    if action == "reclassify":
-        return f"已重新归类 {succeeded} 只，队列位置调到队首，历次处理记录保留。"
-    return f"已处理 {succeeded} 只。"
-
-
-def _queue_next_step(
-    current: dict[str, Any] | None,
-    ordered: list[dict[str, Any]],
-    state: dict[str, Any],
-    counts: dict[str, int],
-) -> str:
-    if not ordered and not current:
-        if counts["unprocessed"] == 0 and counts["processed"] == 0:
-            return "还没有候选：先在「导入」里提交一个来源，发布成功后这里会出现待归类候选。"
-        return "当前筛选没有匹配的候选；可以调整筛选或清除条件。"
-    if current is None and ordered:
-        return "从左侧选择一只股票开始归类。"
-    return "完成本次归类或稍后处理后会沿本轮路径前进；到路径末端显示本轮结束。"
+    labels = {
+        "later": "稍后处理",
+        "dismiss": "暂不关注",
+        "reclassify": "重新归类",
+        "clear": "清理",
+    }
+    return f"已{labels.get(action, action)} {succeeded} 只；队列顺序与当前位置保持原样。"
