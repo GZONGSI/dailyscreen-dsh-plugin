@@ -2,14 +2,14 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-12-07）
+## 当前基线（2026-12-12）
 
 | 项 | 当前 |
 | --- | --- |
-| DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.2.2-rc.5`（[`host-lock.json`](../host-lock.json)） |
+| DSH | 官方 Web CLI 与 Electron 内置宿主均为 `0.3.0-rc.1`（[`host-lock.json`](../host-lock.json)） |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.40`（源码与日用 desktop Profile 一致），101 文件，SHA-256 `EDE5B8D4…`，SQLite schema v28。旧包核验使用升级前数据副本。详见[工单 09 实施与验收](../.scratch/2026-11-28-workbench-ux/issues/09-stock-detail-boundaries.md#2026-12-07-实施与验收)。 |
+| 插件包 | `0.9.0-core.93`，91 文件，SHA-256 `C5518294FB6CB3386BE9D6530E75978970116FCE6CFF8573E5F6A0A5D929980C`，SQLite schema v30。Web CLI 和官方 Electron 内置宿主分别通过隔离验收，包含主区和会话右栏。 |
 | 测试 | 391 项 Node、579 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、关闭外部标签后用同一问句重开并清除旧快照、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）、380px 容器，以及**已连接时点顶栏刷新只发一次页面探测、不重新导航**；2026-12-01 在 `.20` 构建上重跑通过（0 次真实选股额度）。`desktop:verify` 在 `.20` 上通过（632 项断言，宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、真实会话右栏挂载，以及右栏缩到约 373 CSS 后的无横向滚动；guest 故障重开沿用 `.30` 同源实现的证据；提交一条真实问句后页面要求登录，登录入口可见，登录后的结果读取仍待补。`.20` 已装入日用 desktop Profile；热更新可能暂时保留上一版样式表，工作台用内联三段网格与内联页签间距兜底。官方窗口已目视 `.19` 的六个页签居中与约 48px 文字间隔；`.20` 只修复英文页签溢出可达性与刷新/诊断竞态，真实 380 右栏与暗色窗口的 `.20` 目视仍未补。 |
 | 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T11-50-45-289Z/`；Core 崩溃恢复 517 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 14 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、971 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-52-24-849Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
@@ -158,7 +158,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 导入例外：`import.submit` 的回执指纹就是受理身份（操作者 + 命令 + 每个来源的类型/名称/内容摘要），不含上传暂存引用。详见下节。
 - 旧库（schema v1，无指纹列）在启动时迁移到当前版本，既有回执视为「指纹未知」，重放照常放行。
 
-所有插件 HTTP 入口先调用宿主的 `connection.requestRejection` 判定会话。未登录时返回 401，宿主拒绝来源时返回 403，认证服务尚未就绪时返回 503。`/execute`、`/retry` 与 `/staging` 还校验浏览器来源头。两端验证脚本使用宿主启动链接取得会话 cookie，并分别确认无会话写入和回执读取被拒绝。
+DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给路由。未传入 Peer 时兼容 0.2 的 `connection.requestRejection`，两者都不可用时返回 503。`/execute`、`/retry` 与 `/staging` 还校验浏览器来源头。Web 验收用启动链接换取会话。桌面验收通过 IPC 发送本轮独立的 `desktop-auth`，从 `ready` 读取地址，隔离浏览器使用该会话的 Cookie。两端都验证未登录写入和读取回执返回 401。
 
 ## 导入、受理身份与恢复（工单 02_1）
 

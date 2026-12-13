@@ -8,6 +8,7 @@
  */
 
 import * as React from 'react'
+import { ToolbarPopup } from './toolbar-popup.tsx'
 
 import type {
   ObservationSecurityDetail,
@@ -94,12 +95,15 @@ interface PendingOpen {
 /** 观察工作区。 */
 export function ObservationWorkspace(props: ObservationWorkspaceProps): React.ReactElement {
   const [view, setView] = React.useState<ObservationView | null>(null)
+  const [allStocks, setAllStocks] = React.useState<ObservationView['stocks'] | null>(null)
   const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
   /** 临时详情：从观察列表只读打开、尚未写入观察游标的证券。 */
   const [preview, setPreview] = React.useState<ObservationSecurityDetail | null>(null)
   const [previewLoading, setPreviewLoading] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [detailLoading, setDetailLoading] = React.useState(false)
+  const [sortOpen, setSortOpen] = React.useState(false)
+  const [savingSort, setSavingSort] = React.useState<ObservationSort | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [narrow, setNarrow] = React.useState(true)
@@ -184,8 +188,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
   const load = React.useCallback(async (
     showSpinner = true, keepError = false, offset = viewRef.current?.offset ?? 0, around?: string,
+    backgroundDetail = false,
   ): Promise<void> => {
     const token = ++readSeq.current
+    if (!backgroundDetail) setAllStocks(null)
     if (showSpinner) setLoading(true)
     try {
       let next = await api.fetchObservationView(offset, around === undefined ? undefined : { around })
@@ -193,9 +199,20 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         next = await api.fetchObservationView(Math.max(0, Math.ceil(next.filteredTotal / next.limit) - 1) * next.limit)
       }
       if (token !== readSeq.current) return
+      const previous = viewRef.current
+      if (next.offset === 0 && next.stocks.length === next.total && next.stocks.every(stock => stock.groupIds.length === 1)) {
+        // 单一归属时，组内加入时间和汇总加入时间相同，可沿用当前排序。仅在连续切组时复用。
+        setAllStocks(next.stocks)
+      } else if (previous?.total !== next.total || previous.state.sort !== next.state.sort ||
+        previous.groups.length !== next.groups.length || next.groups.some((group, i) =>
+          group.groupId !== previous.groups[i]?.groupId || group.revision !== previous.groups[i]?.revision)) {
+        setAllStocks(null)
+      }
       applyView(next)
       if (!keepError) setError(null)
-      await loadDetail(next.state.currentSecurityId)
+      // 详情有独立的请求序号，不应阻塞切组或排序。
+      const readingDetail = loadDetail(next.state.currentSecurityId)
+      if (!backgroundDetail) await readingDetail
     } catch (cause) {
       if (token === readSeq.current) setError(messageOf(cause))
     } finally {
@@ -228,6 +245,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       // 离开页签后不保留临时详情；隐藏期间的事实信号不记为已读，切回时随下面的
       // load() 补一次回读。
       clearPreview()
+      setSortOpen(false)
       setGroupActionsId(null)
       setEditing(null)
       return
@@ -328,7 +346,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         listScroll.current = 0
         if (listRef.current !== null) listRef.current.scrollTop = 0
       }
-      await load(false, false, 'currentSecurityId' in operation.input ? current.offset : 0, preferredStock)
+      await load(false, false, 'currentSecurityId' in operation.input ? current.offset : 0, preferredStock,
+        ('groupId' in operation.input || 'sort' in operation.input) && preferredStock === undefined)
       if (preferredStock !== undefined && viewRef.current?.stocks.some((stock) => stock.securityId === preferredStock)) {
         if (viewRef.current.state.currentSecurityId !== preferredStock) await openPreview(preferredStock)
         requestAnimationFrame(() => {
@@ -363,9 +382,31 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (await writeView({ currentSecurityId: shown.securityId })) clearPreview()
   }
 
-  const selectGroup = (group: ObservationGroup | null): void => {
-    if (view === null || view.state.groupId === (group?.groupId ?? null)) return
-    void writeView({ groupId: group?.groupId ?? null })
+  // null 指全部，undefined 指没有待保存的选择。业务操作仍以回读确认的 view 为准。
+  const [selection, setSelection] = React.useState<string | null | undefined>(undefined)
+  const latestSelection = React.useRef<string | null | undefined>(undefined)
+  const shownGroupId = selection === undefined ? view?.state.groupId : selection
+  const switching = shownGroupId !== view?.state.groupId
+  const selectGroup = async (group: ObservationGroup | null): Promise<void> => {
+    const groupId = group?.groupId ?? null
+    if (view === null || shownGroupId === groupId) return
+    setSelection(groupId)
+    setDetailOpen(false)
+    setExpanded(false)
+    const saving = latestSelection.current !== undefined
+    latestSelection.current = groupId
+    if (saving) return
+    try {
+      // 连点只追写最后一次选择，必须等前一次回读确认后再使用新的 navigationRevision。
+      let target = groupId
+      while (await writeView({ groupId: target })) {
+        if (viewRef.current?.state.groupId !== target || latestSelection.current === target) break
+        target = latestSelection.current
+      }
+    } finally {
+      latestSelection.current = undefined
+      setSelection(undefined)
+    }
   }
 
   const openedSecurity = React.useRef<number | null>(null)
@@ -610,14 +651,30 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }
 
-  const currentId = view?.state.currentSecurityId ?? null
+  const sortValue = savingSort ?? view?.state.sort ?? 'joined'
+  const selectSort = async (sort: ObservationSort) => {
+    setSortOpen(false)
+    if (sort === sortValue || writeRef.current) return
+    setSavingSort(sort)
+    try {
+      await writeView({ sort })
+    } finally {
+      setSavingSort(null)
+    }
+  }
+  const currentId = switching ? null : view?.state.currentSecurityId ?? null
   const viewBusy = busy || pendingView !== null
+  const selectionBusy = pendingView !== null || (busy && selection === undefined)
   const groupBusy = busy || pendingGroup !== null
   const showList = !expanded && (!narrow || !detailOpen)
   const showDetail = expanded || !narrow || detailOpen
   const groups = view?.groups ?? []
-  const selectedGroup = groups.find((group) => group.groupId === view?.state.groupId) ?? null
-  const stocks = view?.stocks ?? []
+  const selectedGroup = groups.find((group) => group.groupId === shownGroupId) ?? null
+  const count = switching ? selectedGroup?.memberCount ?? view?.total ?? 0 : view?.filteredTotal ?? 0
+  const projected = switching && allStocks !== null
+    ? allStocks.filter(stock => shownGroupId == null || stock.groupIds.includes(shownGroupId))
+    : []
+  const stocks = switching ? (projected.length === count ? projected : []) : view?.stocks ?? []
   const quoteSortSupported = stocks.some((stock) => stock.performance !== undefined)
   const groupActions = groups.find((group) => group.groupId === groupActionsId)
   const shownSecurityId = previewLoading ? null : preview?.securityId ?? currentId
@@ -681,7 +738,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     const chip = active.getBoundingClientRect()
     if (chip.left < box.left) strip.scrollTo({ left: strip.scrollLeft + chip.left - box.left - 8 })
     else if (chip.right > box.right) strip.scrollTo({ left: strip.scrollLeft + chip.right - box.right + 8 })
-  }, [view?.state.groupId, groups.length])
+  }, [shownGroupId, groups.length])
 
   return (
     <div ref={rootRef} className="ds-observation-workspace" role="region" aria-label="观察工作区" style={{ display: props.active ? 'block' : 'none' }}>
@@ -689,23 +746,23 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         <section className="ds-observation-groups" style={card} aria-label="观察组列表">
           <div className="ds-observation-group-bar">
             <ul className="ds-observation-group-options" aria-label="观察组筛选" ref={groupStrip}>
-              <li className="ds-observation-group-option" data-selected={view?.state.groupId === null ? '' : undefined}>
+              <li className="ds-observation-group-option" data-selected={shownGroupId === null ? '' : undefined}>
                 <button type="button" className="ds-observation-group-select"
-                  aria-current={view?.state.groupId === null}
-                  disabled={view === null || viewBusy}
+                  aria-current={shownGroupId === null}
+                  disabled={view === null || selectionBusy}
                   onClick={() => selectGroup(null)}>
                   <span className="ds-observation-group-name">全部观察证券</span>
                   <span className="ds-observation-count">{view?.total ?? 0}</span>
                 </button>
               </li>
               {groups.map((group) => {
-                const selected = view?.state.groupId === group.groupId
+                const selected = shownGroupId === group.groupId
                 const actionsOpen = groupActionsId === group.groupId
                 return (
                   <li key={group.groupId} className="ds-observation-group-option"
                     data-selected={selected ? '' : undefined}>
                     <button type="button" className="ds-observation-group-select" aria-current={selected}
-                      disabled={viewBusy} title={group.name} onClick={() => selectGroup(group)}>
+                      disabled={selectionBusy} title={group.name} onClick={() => selectGroup(group)}>
                       <span className="ds-observation-group-name">{group.name}</span>
                       <span className="ds-observation-count">{group.memberCount}</span>
                     </button>
@@ -839,15 +896,23 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 <header className="ds-observation-stock-tools">
                   <div className="ds-observation-stock-title">
                     <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察证券'}</h3>
-                    <span className="ds-observation-count">{view?.filteredTotal ?? 0} 只</span>
+                    <span className="ds-observation-count">{count} 只</span>
                   </div>
                   <div className="ds-observation-sort">
-                    <select className="ds-observation-header-control" aria-label="观察证券排序"
-                      value={view?.state.sort ?? 'joined'} disabled={view === null || viewBusy}
-                      onChange={(event) => void writeView({ sort: event.currentTarget.value })}>
-                      {Object.entries(SORT_LABELS).map(([value, label]) => <option key={value} value={value}
-                        disabled={!quoteSortSupported && /^(close|changePct|performance)/.test(value)}>{label}</option>)}
-                    </select>
+                    <button type="button" className="ds-observation-header-control" aria-label="观察证券排序"
+                      aria-haspopup="dialog" aria-expanded={sortOpen} value={sortValue}
+                      disabled={view === null || viewBusy} onClick={() => setSortOpen(!sortOpen)}>
+                      {SORT_LABELS[sortValue]}
+                    </button>
+                    {sortOpen && props.active && !viewBusy ? (
+                      <ToolbarPopup label="排序方式" onClose={() => setSortOpen(false)}>
+                        {Object.entries(SORT_LABELS).map(([value, label]) => (
+                          <button key={value} type="button" aria-pressed={value === sortValue}
+                            disabled={!quoteSortSupported && /^(close|changePct|performance)/.test(value)}
+                            onClick={() => void selectSort(value as ObservationSort)}>{label}</button>
+                        ))}
+                      </ToolbarPopup>
+                    ) : null}
                   </div>
                   {narrow && currentId !== null ? (
                     <button className="ds-observation-header-control" type="button" disabled={busy}
@@ -870,7 +935,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     {collecting ? '正在整理…' : '范围交给会话'}
                   </button>
                 </header>
-                {view !== null && view.filteredTotal > view.limit ? (
+                {!switching && view !== null && view.filteredTotal > view.limit ? (
                   <div style={row}>
                     <button type="button" style={button(false)} disabled={loading || busy || view.offset === 0}
                       onClick={() => void load(true, false, Math.max(0, view.offset - view.limit))}>观察上一页</button>
@@ -888,7 +953,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       sort={view?.state.sort ?? 'joined'}
                       quoteSortSupported={quoteSortSupported}
                       disabled={viewBusy}
-                      onSort={(sort) => void writeView({ sort })}
+                      onSort={selectSort}
                       onStock={selectStock}
                       onGroup={(group, securityId) => {
                         if (view?.state.groupId === group.groupId) selectStock(securityId)
@@ -896,7 +961,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       }}
                     />
                   ) : null}
-                  {view !== null && !loading && stocks.length === 0 ? (
+                  {switching && count > 0 && stocks.length === 0 ? <span style={note}>正在读取观察列表…</span> : null}
+                  {view !== null && !loading && stocks.length === 0 && (!switching || count === 0) ? (
                     <p style={{ ...note, padding: 12, margin: 0, textAlign: 'center' }}>
                       {selectedGroup === null
                         ? '还没有观察证券；在候选归类里加入观察后就会出现在这里。'
@@ -909,7 +975,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
           {showDetail ? (
             <div ref={detailRef} tabIndex={-1} role="region" aria-label="证券详情栏" className="ds-observation-detail">
-            {previewLoading && preview === null ? (
+            {switching ? null : previewLoading && preview === null ? (
               <section style={card} aria-label="正在读取临时详情"><span style={note}>正在读取个股详情…</span></section>
             ) : preview !== null ? (
               <ObservationDetailCard

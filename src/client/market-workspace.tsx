@@ -62,7 +62,7 @@ function exceptionReason(stock: MarketStockStatus, group: MarketExceptionGroup):
   return stock.turnoverPending ? '日换手率待补齐' : '上次更新失败'
 }
 
-function phaseLabel(phase: string): string {
+export function phaseLabel(phase: string): string {
   if (phase === 'securities') return '正在更新证券名单'
   if (phase === 'calendar') return '正在读取交易日历'
   if (phase === 'status') return '正在读取证券状态'
@@ -72,7 +72,7 @@ function phaseLabel(phase: string): string {
   return '正在准备更新'
 }
 
-function settledRunLabel(run: MarketRun): string {
+export function settledRunLabel(run: MarketRun): string {
   if (run.status === 'cancelled') return '更新已取消，已保存的数据保留。'
   if (run.scope === 'securities' && run.status === 'success') return '证券名单已更新。'
   if (run.scope === 'securities' && run.status === 'partial') return '部分市场更新失败，继续使用上一份有效名单。'
@@ -104,9 +104,10 @@ export interface MarketWorkspaceProps {
   /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重读行情覆盖与轮次。 */
   refreshSignal?: number
   onGoImport: () => void
+  onRun?: (run: MarketRun | null) => void
 }
 
-export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: MarketWorkspaceProps): React.ReactElement {
+export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }: MarketWorkspaceProps): React.ReactElement {
   const [status, setStatus] = React.useState<MarketStatusView | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [readError, setReadError] = React.useState<string | null>(null)
@@ -136,11 +137,12 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
       lastRead.current = new Date().toISOString()
       statusRef.current = next
       setStatus(next)
+      onRun?.(next.lastRun)
       setReadError(null)
     } catch (cause) {
       if (alive.current && gen === generation.current) setReadError(messageOf(cause))
     }
-  }, [])
+  }, [onRun])
 
   const refresh = React.useCallback((force = false, page?: ExceptionPage): Promise<void> => {
     const current = inFlight.current
@@ -171,8 +173,10 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport }: Marke
   const run = status?.lastRun ?? null
   const running = run?.status === 'running' || run?.status === 'queued'
   React.useEffect(() => {
-    if (!active || !running) return
-    const timer = window.setInterval(() => void refresh(), 2000)
+    if (!active) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, running ? 2000 : 15_000)
     return () => window.clearInterval(timer)
   }, [active, running, refresh])
 

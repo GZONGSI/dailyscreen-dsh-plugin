@@ -19,7 +19,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { accessResearchFile, describeResearchFile } from './research-files.ts'
+import { accessResearchFile, describeResearchFile, projectMethods, readWorkspaceOutcome } from './research-files.ts'
 
 import type {
   BlockedExecutionsResult,
@@ -96,6 +96,7 @@ import {
 } from '../contracts/outcome.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type HostIdentity, type JsonObject, type Receipt } from '../contracts/protocol.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
+import { BUILTIN_RESEARCH_METHODS, LOCAL_RESEARCH_LIMIT, type ResearchMethod } from '../contracts/research.ts'
 import { extractOutcomeText, renderOutcomeFile } from './outcome-files.ts'
 import {
   createOutcomeFileWriter,
@@ -375,6 +376,7 @@ function marketReadKey(
 export interface CollaborationAdapterOptions {
   core: CollaborationCore
   /** 本端 Profile 身份；决定会话归属、旧会话认领与原生挂起由谁执行。 */
+  archiveResearch?: (name: string, bytes: Uint8Array, kind?: 'methods') => Promise<unknown>
   identity?: HostIdentity
   /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
   pluginRoot: string
@@ -937,14 +939,40 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     try {
       const environment = this.#outcomeEnvironment()
+      if (request.action === 'archive' && this.#options.archiveResearch) {
+        const { name, bytes } = await readWorkspaceOutcome(environment, cwd, request.path, LOCAL_RESEARCH_LIMIT)
+        return this.#options.archiveResearch(name, bytes)
+      }
       if (request.action === 'describe') return await describeResearchFile(environment, cwd, request.path)
-      const selectingMethod = request.action === 'read-method' || request.action === 'save-method'
+      const archiving = request.action === 'archive-method'
+      const selectingMethod = request.action === 'list-methods' || archiving || request.action === 'read-method' || request.action === 'save-method'
       const catalog = this.#rootService<{
-        list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: Array<{ name: string; path?: string }> }>
+        list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: ResearchMethod[] }>
       }>('sessionSkillCatalog')
       const available = selectingMethod ? await catalog?.list({ sessionId }, new AbortController().signal) : undefined
-      const methodPath = available?.skills.find((skill) => skill.name === request.name)?.path
-      return await accessResearchFile(environment, cwd, session, request, methodPath)
+      const methods = available ? await projectMethods(cwd, available.skills) : []
+      if (request.action === 'list-methods') {
+        const builtin = BUILTIN_RESEARCH_METHODS.map(name => {
+          const skill = readSkillMarkdown(join(this.#options.pluginRoot, 'skills', name, 'SKILL.md'))
+          return { name, description: skill?.description ?? '' }
+        })
+        return [...builtin, ...methods]
+      }
+      const methodPath = methods.find(skill => skill.name === request.name)?.path
+      const file = await accessResearchFile(environment, cwd, session,
+        archiving ? { action: 'read-method', name: request.name } : request, methodPath)
+      if (file.methodName && (archiving || request.action === 'save-method' || request.action === 'copy-method')) {
+        const archive = this.#options.archiveResearch
+        if (!archive) throw new HttpError(503, 'storage-unavailable', '本地方法目录尚未就绪')
+        try {
+          const saved = await archive(file.methodName + '.md', Buffer.from(file.text), 'methods')
+          if (archiving) return saved
+        } catch (error) {
+          if (archiving) throw error
+          file.archiveWarning = '工作区已保存，本地收录失败，请稍后重新收录。'
+        }
+      }
+      return file
     } catch (error) {
       if (error instanceof OutcomeFileFailure) {
         throw new HttpError(409, error.code, error.message)
@@ -1623,6 +1651,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
       bytes: write.bytes,
       operation: write.operation,
       validation,
+    }
+    if (this.#options.archiveResearch) {
+      try {
+        await this.#options.archiveResearch(view.fileName, rendered.bytes)
+      } catch (error) {
+        this.#log(`成果已写入工作区，本地收录失败：${messageOf(error)}`)
+        return { ...saved, archiveWarning: '本地收录失败，请从研究成果页导入工作区文件。' }
+      }
     }
     return saved as unknown as Record<string, unknown>
   }

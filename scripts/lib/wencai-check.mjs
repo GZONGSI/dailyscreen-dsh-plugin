@@ -13,7 +13,7 @@ import {
   launchHeadlessBrowser,
   pollValue,
 } from './headless-browser.mjs'
-import { requestJson, wait, waitFor } from './isolation.mjs'
+import { requestJson, wait, waitFor, hostPageUrl } from './isolation.mjs'
 
 export const SINGLE_QUERY = '单页夹具'
 export const MULTI_QUERY = '多页夹具'
@@ -751,7 +751,7 @@ async function verifyMissingAssistant({ origin, token, devRoot, reporter, label,
   const launched = await launchBrowser({ devRoot, extensionDir: null, label: `${label}（未安装助手）`, reporter })
   let page = null
   try {
-    page = await openTarget(launched.cdp, `${origin}/?token=${encodeURIComponent(token)}`)
+    page = await openTarget(launched.cdp, await hostPageUrl(launched.cdp, origin, token))
     await openWorkbench(page, reporter, `${label}（未安装助手）`)
     await page.setViewport(1400, 900)
     await narrowWorkbench(page, reporter, `${label}（未安装助手）`)
@@ -814,7 +814,7 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     const { cdp } = launched
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir, eventsEnabled: true })
 
-    workbench = await openTarget(cdp, `${origin}/?token=${encodeURIComponent(token)}`)
+    workbench = await openTarget(cdp, await hostPageUrl(cdp, origin, token))
     await openWorkbench(workbench, reporter, label)
     await workbench.setViewport(1400, 900)
 

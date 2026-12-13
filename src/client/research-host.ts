@@ -9,22 +9,13 @@ export interface ResearchFile extends Omit<ResearchFileDescription, 'modifiedAt'
   modifiedAt: string | null
 }
 
-export interface ResearchMethod {
-  name: string
-  description: string
-  whenToUse?: string
-  path?: string
-}
-
 interface ResearchHost {
   workspaceFiles?: {
     list(sessionId: string, path: string, signal: AbortSignal): Promise<Result<{
       entries: Array<{ name: string; type: string }>; truncated: boolean
     }>>
   }
-  skills?: {
-    list(request: { sessionId: string }, signal: AbortSignal): Promise<Result<{ skills: ResearchMethod[] }>>
-  }
+
 }
 
 export async function listResearchFiles(attachment: ReferenceAttachment | null, signal: AbortSignal) {
@@ -50,15 +41,6 @@ export async function listResearchFiles(attachment: ReferenceAttachment | null, 
     })))
   }
   return { items: items.sort((a, b) => (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? '')), truncated: listing.value.truncated }
-}
-
-export async function listResearchMethods(attachment: ReferenceAttachment | null, signal: AbortSignal) {
-  const sessionId = attachment?.sessionId
-  const remote = attachment?.host?.get?.('remote') as ResearchHost | undefined
-  if (sessionId == null || remote?.skills === undefined) throw new Error('请在 DSH 会话右栏查看可用的研究方法。')
-  const result = await remote.skills.list({ sessionId }, signal)
-  if (!result.ok) throw new Error(result.error.message)
-  return result.value.skills.filter((skill) => isBuiltinMethod(skill.name) || skill.path !== undefined)
 }
 
 export function isBuiltinMethod(name: string): boolean {

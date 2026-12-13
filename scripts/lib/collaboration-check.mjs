@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 
-import { requestJson, waitFor } from './isolation.mjs'
+import { requestJson, waitFor, hostPageUrl } from './isolation.mjs'
 import { resetClassificationFilters } from './import-check.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
@@ -190,7 +190,7 @@ class NativeUi {
       socket.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true })
     })
     this.cdp = new CdpSession(socket)
-    const created = await this.cdp.send('Target.createTarget', { url: `${this.origin}/?token=${this.token}` })
+    const created = await this.cdp.send('Target.createTarget', { url: await hostPageUrl(this.cdp, this.origin, this.token) })
     const targetId = created.result?.targetId
     if (typeof targetId !== 'string') throw new Error('浏览器没有打开隔离宿主页面')
     const attached = await this.cdp.send('Target.attachToTarget', { targetId, flatten: true })

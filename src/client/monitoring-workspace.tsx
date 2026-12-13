@@ -1,7 +1,7 @@
 /**
  * 监控统计工作台：规则榜单（榜单/矩阵/简报/统计）、规则分析与业务统计。
  *
- * 日期、规则与主体是三个页签共用的浏览条件；切换视图不重新解释这些条件。
+ * 四个页签共用日期范围，统计粒度独立于日期筛选。
  * 榜单与矩阵只读 Core 已发布的事实，写操作仍走原命令并保留 requestId：立即评估、
  * 留存区间复盘与规则设置分别回读自己的结果。
  * @module client/monitoring-workspace
@@ -33,7 +33,9 @@ import { BusinessStats } from './business-stats.tsx'
 import { rejected } from './commands.ts'
 import { DeliverToSessionDialog } from './collaboration.tsx'
 import { messageOf } from './error.ts'
-import { formatTime, readFailure } from './time.ts'
+import { ToolbarPopup } from './toolbar-popup.tsx'
+import { CandidateCalendar } from './candidate-calendar.tsx'
+import { beijingDate, formatTime, readFailure } from './time.ts'
 import { DetailPanel, EvidencePreview, SavedReviewPanel, type PreviousState } from './monitoring-detail.tsx'
 import {
   CELL_LABELS,
@@ -212,6 +214,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [page, setPage] = React.useState<PageId>('board')
   const [view, setView] = React.useState<ViewId>('board')
   const [mode, setMode] = React.useState<RangeMode>('day')
+  const [calendarOpen, setCalendarOpen] = React.useState(false)
   const [anchor, setAnchor] = React.useState('')
   const [customStart, setCustomStart] = React.useState('')
   const [customEnd, setCustomEnd] = React.useState('')
@@ -377,7 +380,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }, [])
 
   React.useEffect(() => {
-    if (!props.active) return
+    if (!props.active) {
+      setCalendarOpen(false)
+      return
+    }
     void loadStatus()
     void loadRules()
     void loadReviews()
@@ -411,12 +417,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }, [narrow])
 
   const evaluatedDates = sortedDates(status?.evaluatedDates ?? [])
-  const selectableDates = sortedDates([...new Set([
-    ...evaluatedDates,
-    ...(status?.pendingDates ?? []),
-    ...(status?.latestTargetDate === null || status?.latestTargetDate === undefined ? [] : [status.latestTargetDate]),
-  ])])
-  const effectiveAnchor = anchor !== '' ? anchor : status?.latestEvaluatedDate ?? evaluatedDates[0] ?? ''
+  const evaluationDate = anchor || status?.latestEvaluatedDate || evaluatedDates[0] || ''
+  const effectiveAnchor = evaluationDate || status?.latestTargetDate || beijingDate()
   const range = mode === 'day'
     ? { start: effectiveAnchor, end: effectiveAnchor }
     : mode === 'week'
@@ -564,6 +566,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setPage('board')
     setView('brief')
     setMode('custom')
+    setAnchor(latest)
     setCustomEnd(latest)
     setCustomStart(latest === '' ? '' : shiftDate(latest, -30))
     setScopeSecurityId(securityId)
@@ -1005,6 +1008,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   }
 
   const openBusinessStats = (start: string, end: string): void => {
+    if (start !== range.start || end !== range.end) {
+      setCustomStart(start)
+      setCustomEnd(end)
+      setAnchor(end)
+      setMode('custom')
+    }
     setStatsPrefill({ startDate: start, endDate: end, nonce: Date.now() })
     setPage('business')
   }
@@ -1036,6 +1045,17 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setCustomStart(effectiveAnchor === '' ? '' : shiftDate(effectiveAnchor, -30))
     }
     setMode(next)
+    setAnchor(next === 'custom' && customEnd ? customEnd : effectiveAnchor)
+    resetPage()
+  }
+
+  const researchAll = page === 'research' && !anchor && mode === 'day'
+  const applyDates = (start: string | null, end: string | null) => {
+    setCalendarOpen(false)
+    setAnchor(end ?? start ?? '')
+    setMode(end ? 'custom' : 'day')
+    setCustomStart(end ? start ?? '' : '')
+    setCustomEnd(end ?? '')
     resetPage()
   }
 
@@ -1065,6 +1085,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const prepareReview = (): void => {
     if (detail === null) return
     setMode('custom')
+    setAnchor(detail.targetDate)
     setCustomStart(detail.targetDate)
     setCustomEnd(detail.targetDate)
     setRuleKey(detail.evidence[0]?.ruleKey ?? '')
@@ -1153,35 +1174,34 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               ['research', '研究成果'],
             ] as Array<[PageId, string]>).map(([id, label]) => (
               <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
-                onClick={() => setPage(id)}>{label}</button>
+                onClick={() => { setCalendarOpen(false); setPage(id) }}>{label}</button>
             ))}
           </nav>
           <div className="ds-monitor-range">
-            {page === 'business' || page === 'research' ? null : (
-              <label className="ds-monitor-date">
-                <span>定位日期</span>
-                <select aria-label="选择已评估交易日" value={effectiveAnchor} onChange={(event) => {
-                  setAnchor(event.target.value)
-                  setMode((current) => current === 'custom' ? 'day' : current)
-                  resetPage()
-                }}>
-                  {selectableDates.length === 0 ? <option value="">暂无日期</option> : null}
-                  {selectableDates.map((date) => (
-                    <option key={date} value={date}>{date}{status?.pendingDates.includes(date) ? ' · 待评估' : ''}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {page === 'business' || page === 'research' ? null : (
-              <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
-                {(['day', 'week', 'month', 'custom'] as RangeMode[]).map((value) => (
-                  <button key={value} type="button" aria-pressed={mode === value} onClick={() => chooseMode(value)}
-                    title={value === 'custom' ? '自定义日期范围' : undefined}>
-                    {{ day: '日', week: '周', month: '月', custom: '自定义' }[value]}
-                  </button>
-                ))}
-              </div>
-            )}
+            <button type="button" className="ds-monitor-date" aria-label="选择统计日期"
+              data-start={range.start} data-end={range.end} aria-expanded={calendarOpen} aria-haspopup="dialog"
+              title={researchAll ? '全部日期' : rangeLabel(range.start, range.end)}
+              onClick={() => setCalendarOpen(!calendarOpen)}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v5m10-5v5M3 11h18" />
+              </svg>
+              {researchAll ? '全部日期' : rangeLabel(range.start, range.end)}
+            </button>
+            {calendarOpen && props.active ? (
+              <ToolbarPopup label="统计日期" calendar onClose={() => setCalendarOpen(false)}>
+                <CandidateCalendar start={researchAll ? null : range.start} end={researchAll ? null : range.end}
+                  latest={effectiveAnchor} rangeSupported evaluated={evaluatedDates} pending={status?.pendingDates}
+                  onApply={applyDates} />
+              </ToolbarPopup>
+            ) : null}
+            <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
+              {(['day', 'week', 'month', 'custom'] as RangeMode[]).map((value) => (
+                <button key={value} type="button" aria-pressed={mode === value} onClick={() => chooseMode(value)}
+                  title={value === 'custom' ? '自定义日期范围' : undefined}>
+                  {{ day: '日', week: '周', month: '月', custom: '自定义' }[value]}
+                </button>
+              ))}
+            </div>
             {page === 'business' || page === 'research' ? null : (
               <>
                 <details className="ds-monitor-run">
@@ -1202,7 +1222,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                       </dl>
                     )}
                     {runProgress === null ? null : <span role="status">{runProgress}</span>}
-                    <button type="button" className="ds-monitor-quiet" disabled={running || effectiveAnchor === ''}
+                    <button type="button" className="ds-monitor-quiet" disabled={running || !evaluatedDates.includes(effectiveAnchor)}
                       title="重评当前选择的已评估交易日" onClick={() => void runEvaluation(false, 'date')}>重评所选日期</button>
                     {runNotice === null ? null : <span role="status">{runNotice}</span>}
                     {runError === null ? null : <span role="alert" className="is-error">{runError}</span>}
@@ -1218,15 +1238,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             )}
           </div>
         </div>
-        {mode === 'custom' && page === 'board' ? (
-          <div className="ds-monitor-custom">
-            <label>起始日 <input type="date" value={customStart} max={customEnd || undefined}
-              onChange={(event) => { setCustomStart(event.target.value); resetPage() }} /></label>
-            <label>结束日 <input type="date" value={customEnd} min={customStart || undefined}
-              onChange={(event) => { setCustomEnd(event.target.value); resetPage() }} /></label>
-            <span>最多 {SPAN_DAY_LIMIT} 个已评估交易日</span>
-          </div>
-        ) : null}
+        {mode === 'custom' && page === 'board' ? <small>最多 {SPAN_DAY_LIMIT} 个已评估交易日</small> : null}
+        {page === 'rules' && interval ? <small>规则分析按 {range.end} 查看单日结果。</small> : null}
         {page === 'business' || page === 'research' ? null : (
           <nav className="ds-monitor-rulebar" aria-label="规则范围">
             {(['', ...MONITOR_RULE_KEYS] as Array<'' | MonitorRuleKey>).map((key) => {
@@ -1470,18 +1483,18 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       {/* 业务统计常驻，保留用户选择的粒度与明细；离开页签只隐藏。 */}
       <div hidden={page !== 'business'}>
         <BusinessStats active={props.active && page === 'business'} {...(props.factsToken === undefined ? {} : { factsToken: props.factsToken })}
-          prefill={statsPrefill} onBackToReview={() => { setPage('board'); setView('brief') }}
+          range={range} prefill={statsPrefill} onBackToReview={() => { setPage('board'); setView('brief') }}
           {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })} />
       </div>
 
       {page === 'rules' ? (
-        <RuleAnalysis day={effectiveAnchor} ruleKey={ruleKey} rules={rules} status={status}
+        <RuleAnalysis day={range.end} ruleKey={ruleKey} rules={rules} status={status}
           groupOptions={groupOptions} factsToken={props.factsToken ?? 0}
           onOpenDay={(day) => openDay(day)}
           onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board') }} />
       ) : null}
       <div hidden={page !== 'research'}>
-        <ResearchWorkspace active={props.active && page === 'research'} factsToken={props.factsToken ?? 0}
+        <ResearchWorkspace range={researchAll ? null : range} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0}
           {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })}
           {...(props.onOpenObservation === undefined ? {} : { onOpenObservation: props.onOpenObservation })}
           onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board'); setSettingsOpen(true) }} />

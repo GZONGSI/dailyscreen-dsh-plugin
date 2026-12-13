@@ -10,7 +10,7 @@
  * 用法：node scripts/isolated-desktop.mjs {profile|install|verify|release|outcome}
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { copyFileSync } from 'node:fs'
 import path from 'node:path'
@@ -127,20 +127,6 @@ const dsh = createDshCli({
 })
 const { hostVersion, readProfile, ensureProfile, installPlugin, installTarball, removePlugin } = dsh
 
-/** 该 pid 正在监听的 TCP 端口（用 netstat 解析，避免依赖管理员权限的 Get-NetTCPConnection）。 */
-function listeningPorts(pid) {
-  const result = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' })
-  const ports = []
-  for (const line of (result.stdout ?? '').split(/\r?\n/)) {
-    const fields = line.trim().split(/\s+/)
-    if (fields.length < 5 || fields[3] !== 'LISTENING') continue
-    if (Number(fields[4]) !== pid) continue
-    const port = Number(fields[1].split(':').pop())
-    if (Number.isInteger(port) && port > 0) ports.push(port)
-  }
-  return ports
-}
-
 /**
  * 系统 `dsh://` 协议关联的当前目标。
  *
@@ -216,7 +202,7 @@ function launchDesktopHost() {
   const child = spawn(exePath, ['--expose-internals', hostEntry, dshDir, profileDir, primaryRuntime, pnpmCli, runtimeBin], {
     cwd: root,
     env,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
   const session = startSession({ child, needles })
   let stdout = ''
@@ -234,30 +220,20 @@ function launchDesktopHost() {
   Object.defineProperties(session, {
     stdout: { get: () => stdout },
     stderr: { get: () => stderr },
-    /** 桌面宿主不一定打印地址：直接看它监听的端口。 */
-    origin: {
-      value: async (timeoutMs = 120_000) => {
-        let origin = null
-        await waitFor(
-          () => {
-            const pid = child.pid
-            if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return false
-            for (const port of listeningPorts(pid)) {
-              origin = `http://127.0.0.1:${port}`
-              return true
-            }
-            return false
-          },
-          timeoutMs,
-          500,
-        )
-        if (origin === null) {
-          throw new Error(`桌面宿主没有在 ${timeoutMs}ms 内监听端口\nstdout:\n${stdout}\nstderr:\n${stderr}`)
-        }
-        return origin
-      },
-    },
   })
+  // 0.3 桌面宿主由父进程通过 IPC 建立本次会话，ready 消息给出实际监听地址。
+  const secret = randomBytes(32).toString('base64url')
+  session.desktopSecret = secret
+  let origin
+  child.on('message', message => {
+    if (message?.type === 'ready') origin = new URL(message.url).origin
+  })
+  child.send({ type: 'desktop-auth', secret })
+  session.origin = async () => {
+    await waitFor(() => origin !== undefined || child.exitCode !== null || child.signalCode !== null, 120_000)
+    if (!origin) throw new Error(`桌面宿主未就绪（退出码 ${child.exitCode}）\n${stderr}`)
+    return origin
+  }
   return session
 }
 

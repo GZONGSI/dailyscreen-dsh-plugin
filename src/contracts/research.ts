@@ -27,10 +27,27 @@ export interface ResearchTextFile {
   version: string
   text: string
   methodName?: string
+  archiveWarning?: string
 }
 
 export interface ResearchFileDescription {
   title: string
   stamp: OutcomeStamp | null
   modifiedAt: string
+}
+
+export const LOCAL_RESEARCH_LIMIT = 8 * 1024 * 1024
+export type ResearchKind = 'files' | 'methods'
+export interface LocalResearchFile extends ResearchFileDescription {
+  directory?: string
+  description?: string
+  id: string
+  path: string
+}
+
+export interface ResearchMethod {
+  name: string
+  description: string
+  whenToUse?: string
+  path?: string
 }

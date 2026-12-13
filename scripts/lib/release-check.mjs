@@ -12,6 +12,7 @@
  *
  * @module lib/release-check
  */
+import { pickMonitoringDates } from './monitoring-calendar.mjs'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
@@ -860,28 +861,13 @@ async function verifyCombinedPath({
       assert(reviewSection === true, `${label}：周期复盘页可见`)
       const reviewRange = await ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
-        const section = root?.querySelector('[aria-label="周期复盘"]')
-        const inputs = [...(section?.querySelectorAll('input[type="date"]') ?? [])]
-        return inputs.map((el) => el.value)
+        const range = root?.querySelector('.ds-monitor-date')?.dataset
+        return range && [range.start, range.end]
       })()`)
       assert(Array.isArray(reviewRange) && reviewRange.length >= 2 && reviewRange[0] !== '' && reviewRange[1] !== '',
         `${label}：复盘预填日期范围（${JSON.stringify(reviewRange)}）`)
       // 把复盘范围扩到本轮导入所在的 9 月，让「同期业务统计」不是只看一个没有业务记录的评估日。
-      const widened = await ui.evaluate(`(() => {
-        const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
-        const section = root?.querySelector('[aria-label="周期复盘"]')
-        const inputs = [...(section?.querySelectorAll('input[type="date"]') ?? [])]
-        if (inputs.length < 2) return null
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-        const setValue = (el, value) => {
-          setter.call(el, value)
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-          el.dispatchEvent(new Event('change', { bubbles: true }))
-        }
-        setValue(inputs[0], ${JSON.stringify(REVIEW_RANGE.start)})
-        setValue(inputs[1], ${JSON.stringify(REVIEW_RANGE.end)})
-        return [inputs[0].value, inputs[1].value]
-      })()`)
+      const widened = await pickMonitoringDates(ui.evaluate.bind(ui), REVIEW_RANGE.start, REVIEW_RANGE.end, 'session')
       assert(
         Array.isArray(widened) && widened[0] === REVIEW_RANGE.start && widened[1] === REVIEW_RANGE.end,
         `${label}：复盘范围覆盖校准样本的原始入选日（${JSON.stringify(widened)}）`,
@@ -952,8 +938,8 @@ async function verifyCombinedPath({
       const statsRange = await poll(() => ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         const panel = root?.querySelector('[aria-label="业务统计"]')
-        const inputs = [...(panel?.querySelectorAll('input[type="date"]') ?? [])]
-        return panel !== null && panel !== undefined && inputs.length >= 2 ? inputs.map((el) => el.value) : null
+        const range = root?.querySelector('.ds-monitor-date')?.dataset
+        return panel?.getClientRects().length && range ? [range.start, range.end] : null
       })()`), 20_000)
       assert(statsRange !== null, `${label}：业务统计显示日期范围`)
       facts.statsRange = { start: statsRange[0], end: statsRange[1] }
@@ -1103,15 +1089,8 @@ async function verifyCombinedPath({
 
 /** 复盘详情的固定结果行签名；只读身份与依据，不依赖列表顺序。 */
 async function openR1Hit(ui, code) {
-  const selectedDate = await poll(() => ui.evaluate(`(() => {
-    const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
-    const select = root?.querySelector('[aria-label="选择已评估交易日"]')
-    if (select === null || select === undefined || select.disabled) return null
-    if (![...select.options].some((option) => option.value === ${JSON.stringify(R1_DATE)})) return null
-    select.value = ${JSON.stringify(R1_DATE)}
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    return select.value
-  })()`), 30_000)
+  const selectedDate = await poll(async () =>
+    (await pickMonitoringDates(ui.evaluate.bind(ui), R1_DATE, R1_DATE, 'session'))?.[0], 30_000)
   if (selectedDate !== R1_DATE) return false
   await sleep(800)
   return poll(() => ui.evaluate(`(() => {

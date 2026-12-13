@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { API_PREFIX, PLUGIN_ID } from './contracts/api.ts'
 import { createAssistantPackage } from './host/assistant-package.ts'
 import { CollaborationAdapter } from './host/collaboration.ts'
+import { storeLocalResearch } from './host/local-research.ts'
 import { createApiHandler } from './host/routes.ts'
 import { PluginRuntime, type PluginConfig } from './host/runtime.ts'
 import type { SubprocessService } from './host/subprocess.ts'
@@ -23,7 +24,7 @@ interface WebServerService {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
-    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+    handler: (req: IncomingMessage, res: ServerResponse, peer?: object) => void | Promise<void>
   }): (() => void) | { dispose(): void } | void
 }
 
@@ -87,6 +88,7 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
     const collaboration = new CollaborationAdapter({
       pluginRoot,
       identity: runtime.identity,
+      archiveResearch: async (name, bytes, kind) => storeLocalResearch((await runtime.prepare()).dataDir, name, bytes, kind),
       core: {
         read: (kind, input) => runtime.read(kind, input),
         execute: (input) => runtime.command(input),
@@ -113,12 +115,13 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
       },
     })
     collaboration.start(ctx)
-    const handler = createApiHandler(runtime, (req) => {
-      // connection 可以晚于插件装载，按请求读取服务，未就绪时拒绝调用。
+    const handler = createApiHandler(runtime, (req, peer) => {
+      // 0.3 默认由 webServer 先认证并传入 Peer；0.2 仍须逐次核对 connection。
+      if (peer != null) return undefined
       const connection = typeof ctx.get === 'function'
         ? ctx.get('connection') as ConnectionService | undefined
         : undefined
-      return connection == null ? 503 : connection.requestRejection(req)
+      return typeof connection?.requestRejection === 'function' ? connection.requestRejection(req) : 503
     }, assistant, collaboration)
     const registration = ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, handler })
     // 自动补取启用时，插件加载即准备并启动 worker；关闭时不占用进程。

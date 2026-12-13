@@ -57,7 +57,7 @@ after(async () => {
 interface Route {
   kind: string
   path: string
-  handler: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void
+  handler: (req: IncomingMessage, res: import('node:http').ServerResponse, peer?: object) => void
 }
 
 /** 最小 HostContext：webServer 记路由，subprocess 用本地实现，effect 记 disposer。 */
@@ -91,14 +91,14 @@ function hostContext() {
   return { ctx, routes, disposers, setConnectionReady: (ready: boolean) => { connectionReady = ready } }
 }
 
-async function listen(routes: Route[]): Promise<{ server: Server; origin: string }> {
+async function listen(routes: Route[], peer?: object): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
     const route = routes.find((candidate) => (req.url ?? '').startsWith(candidate.path))
     if (route === undefined) {
       res.writeHead(404).end('{}')
       return
     }
-    void route.handler(req, res)
+    void route.handler(req, res, peer)
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -122,6 +122,26 @@ function readEndpoint(dataDir: string): Record<string, unknown> | null {
     return null
   }
 }
+
+test('DSH 0.3 由 webServer 传入已认证 Peer，缺少 Peer 和旧接口时拒绝请求', async () => {
+  const dataDir = makeTempDir()
+  tempDirs.push(dataDir)
+  const { ctx, routes, disposers } = hostContext()
+  const admitted = await listen(routes, {})
+  const missing = await listen(routes)
+  try {
+    apply({ ...ctx, get: () => ({ authentication: {} }) }, { dataDir, python: workerPython() })
+    for (const [host, status] of [[admitted, 200], [missing, 503]] as const) {
+      const response = await fetch(host.origin + API_PREFIX + '/status')
+      assert.equal(response.status, status)
+      await response.json()
+    }
+  } finally {
+    for (const dispose of disposers) dispose()
+    admitted.server.close()
+    missing.server.close()
+  }
+})
 
 test('停用只关闭本端连接，再启用接回同一个 Core，最后一端离开后按空闲收尾', async () => {
   process.env.DAILYSCREEN_CORE_IDLE_SECONDS = '0.6'

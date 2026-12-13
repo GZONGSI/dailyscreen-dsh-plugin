@@ -157,6 +157,45 @@
   font-size: 14px;
 }
 
+.dailyscreen-workbench .ds-nav .ds-data-tab { position: relative; }
+.dailyscreen-workbench .ds-run-percent {
+  display: inline-block;
+  width: 36px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-accent);
+}
+.dailyscreen-workbench .ds-run-percent::after { content: attr(data-value); }
+.dailyscreen-workbench .ds-run-line {
+  position: absolute;
+  inset: auto 4px 2px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: var(--ds-accent);
+}
+.dailyscreen-workbench .ds-run-line > span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  background: currentColor;
+  transition: width 180ms ease-out;
+}
+.dailyscreen-workbench .ds-run-line[data-state=success],
+.dailyscreen-workbench .ds-run-percent:has(+ [data-state=success]) { color: var(--ds-success); }
+.dailyscreen-workbench .ds-run-line[data-state=warning],
+.dailyscreen-workbench .ds-run-percent:has(+ [data-state=warning]) { color: var(--ds-warn); }
+.dailyscreen-workbench .ds-data-tab[aria-current] :is(.ds-run-line, .ds-run-percent) { color: inherit; }
+.dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line[data-state=success] { color: #86efac; }
+@media (prefers-reduced-motion: no-preference) {
+  .dailyscreen-workbench .ds-run-line[data-state=preparing] > span {
+    animation: ds-market-prepare 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes ds-market-prepare { to { transform: translateX(185%); } }
+
 /* 工具按钮收紧，把宽度让给页签；文字「刷新」仍完整可见。 */
 .dailyscreen-workbench .ds-tools > button { padding-inline: 8px; }
 .dailyscreen-workbench .ds-tools .ds-fullscreen,
@@ -1376,7 +1415,7 @@
 .dailyscreen-workbench .ds-observation-header-control:disabled { opacity: .55; cursor: not-allowed; }
 .dailyscreen-workbench :is(.ds-observation-header-control, .ds-stock-menu-trigger):focus-visible { outline: 2px solid var(--ds-accent); outline-offset: 2px; }
 .dailyscreen-workbench .ds-observation-sort { position: relative; max-width: 100%; }
-.dailyscreen-workbench .ds-observation-sort select { appearance: none; padding-inline-end: 24px; max-width: 100%; }
+.dailyscreen-workbench .ds-observation-sort > button { padding-inline-end: 24px; max-width: 100%; }
 .dailyscreen-workbench .ds-observation-sort::after {
   content: '';
   position: absolute;
@@ -2433,7 +2472,6 @@
 .dailyscreen-workbench .ds-monitor-list .ds-monitor-disclosure { border: 0; }
 .dailyscreen-workbench .ds-monitor-disclosure > summary { padding: 8px 0; font-size: 13px; font-weight: 600; }
 .dailyscreen-workbench .ds-monitor-disclosure[open] { padding-bottom: 8px; }
-.dailyscreen-workbench .ds-review-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .dailyscreen-workbench .ds-review-count { padding-inline-start: 8px; color: var(--ds-muted); font-weight: 400; }
 .dailyscreen-workbench .ds-monitor-kpis {
   display: grid;
@@ -2541,7 +2579,45 @@
   .dailyscreen-workbench .ds-monitor-boards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dailyscreen-workbench .ds-monitor-boards .ds-monitor-tab { padding-inline: 2px; }
   .dailyscreen-workbench .ds-monitor-boards .ds-monitor-tab { min-height: 32px; }
-  .dailyscreen-workbench .ds-review-dates .ds-monitor-field { display: grid; flex: 1 1 125px; }
   .dailyscreen-workbench .ds-monitoring-detail .ds-security-actions { position: static; }
 }
 
+
+.dailyscreen-workbench .ds-toolbar-popup {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: 340px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  color: var(--ds-ink);
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-control-border);
+  border-radius: 8px;
+  box-shadow: 0 9px 26px #18263b33;
+}
+.dailyscreen-workbench .ds-sort-options:popover-open {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 284px;
+  padding: 4px;
+  gap: 4px;
+}
+.dailyscreen-workbench .ds-sort-options button {
+  min-height: 32px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-sort-options button:disabled { opacity: .45; cursor: not-allowed; }
+.dailyscreen-workbench .ds-sort-options button:hover:enabled { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-sort-options button[aria-pressed=true] {
+  background: var(--ds-selected);
+  color: var(--ds-accent);
+  font-weight: 600;
+}

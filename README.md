@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[v0.9.85](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/v0.9.85) · [插件版本 `0.9.0-core.85`](package.json) · [双端验收版本 DSH `0.2.2-rc.5`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[插件版本 `0.9.0-core.93`](package.json) · [双端验收版本 DSH `0.3.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -26,23 +26,23 @@
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装 v0.9.85 到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装支持 DSH 0.3 的版本（插件包 0.9.0-core.86 或更新）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
 ### 使用 DSH CLI
 
 **DSH Desktop（推荐）**　先启动一次桌面端并正常退出，再在已安装 `dsh` 命令的终端运行以下命令。
 
 ```powershell
-dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.85"
+dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
 ```
 
 **DSH Web**　下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
 
 ```powershell
-dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.85"
+dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
 ```
 
-以上命令固定安装 `v0.9.85`。如需跟随主分支安装最新提交，去掉 `#v0.9.85` 即可。
+以上命令适用于 `v0.9.93` 标签发布后。DSH `0.3.0-rc.1` 需要包含本次适配的版本（`0.9.0-core.86` 或更新）。若标签尚未发布，请在本地源码目录运行 `npm run pack:plugin`，将命令中的 Git 地址替换为生成的 .tgz 文件绝对路径。
 
 **首次安装遇到 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 怎么办？** 插件需要运行 `prepare` 来构建工作台和宿主入口。核对[构建脚本](scripts/build.mjs)和来源后，在报错指定的 Profile 的 `pnpm-workspace.yaml` 中，将 pnpm 提示的完整包键加入 `allowBuilds`，值设为 `true`，然后重试。可在仓库名后加 `#提交哈希` 固定版本。详见 [DSH 官方 GitHub 安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。
 
@@ -56,6 +56,22 @@ dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.85"
 4. **带着问题开始会话。** 在会话右栏引用个股详情，例如问 Agent「根据这份行情，哪些数据支持我的关注理由？还有哪些信息需要补充？」
 
 已有自选股文件？直接从导入页开始即可，无需登录问财或安装页面助手。
+
+行情更新时，「数据后台」页签底部显示进度线，宽屏还显示百分比。悬停可查看本轮处理数量、当前证券和异常数量。这里显示的是全局行情更新进度，可能包含其他导入或手动更新的证券。橙色表示有异常，可点击「数据后台」核对。
+
+## 查阅研究成果
+
+在「统计监控 → 研究成果 → 成果文件」查看本地副本。通过 DailyScreen 成果工具保存时，插件同时收录一份快照。已有文件可从本机导入，或在会话右栏点击「收录到本地」。工作区后续修改需重新收录。相同格式和内容只保留一份，同名新版本单独保存。
+
+支持 MD、HTML、DOCX、PDF，每份最多 8 MB。页面提供纯文本预览，排版和无法提取正文的文件请下载原件查看。日期按收录时间筛选，查找历史文件可在日历中清空日期。
+
+本地副本默认位于 `~/.dsh/dailyscreen/research-files/`。使用同一插件数据目录的 Web 和 Desktop 共用这些成果。迁移或备份时请一并复制该目录。
+
+### 研究方法
+
+在「研究方法」中导入 UTF-8 编码的 Markdown 或 `SKILL.md`。选择「查看正文」可在页内阅读。选择「在应用中打开」，可用 DSH 检测到的文件资源管理器、VS Code 或 Git Bash 等打开该方法的本地目录。正文文件为 `original.md`，`info.json` 是插件索引。需要修改时建议下载原件，修改后重新导入，保留原有快照。下载的原件保留方法声明和正文。
+
+方法副本单独保存在插件数据目录 `research-methods/`，备份时请一并复制。内置研究方法和通过插件复制、保存的项目方法自动收录。已有项目方法可从会话右栏选择「收录到本地」。仅保存 Markdown 文件，不复制配套脚本，不自动安装 Skill。全局 Skills 不参与项目方法展示或自动收录。
 
 ## 更新与回退
 

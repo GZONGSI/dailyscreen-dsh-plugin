@@ -5,6 +5,10 @@
  * docx 走 ZIP 中央目录解析出 `word/document.xml`，pdf 校验 xref 偏移、`/Length`
  * 与 `startxref` 指向，再从内容流里提取文本；同样输入必须得到同样的字节。
  */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { listLocalResearch, readLocalResearch, storeLocalResearch } from '../src/host/local-research.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -311,4 +315,25 @@ test('损坏或不受支持的内容返回 null', () => {
   assert.equal(extractOutcomeText('pdf', Buffer.from('%PDF-1.4 broken')), null)
   assert.equal(extractOutcomeText('pdf', Buffer.from([0x25, 0x50, 0x44, 0x46])), null)
   assert.equal(extractOutcomeText('html', Buffer.from('plain text')), null)
+})
+
+test('本地成果支持四种格式、并发去重和同名不同版本', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ds-archive-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  assert.deepEqual(await listLocalResearch(dir), [])
+  for (const format of ['markdown', 'html', 'docx', 'pdf'] as const) {
+    const { bytes, extension } = renderOutcomeFile(documentFor(format))
+    const save = () => storeLocalResearch(dir, 'report.' + extension, bytes)
+    const [first, second] = await Promise.all([save(), save()])
+    assert.equal(first.id, second.id)
+    const { info, text, bytes: raw } = await readLocalResearch(dir, first.id)
+    assert.equal(info.title, TITLE)
+    assert.match(text, /资金流向/)
+    assert.doesNotMatch(text, /DailyScreen-Outcome v1/)
+    assert.deepEqual(raw, Buffer.from(bytes))
+  }
+  await storeLocalResearch(dir, 'report.md', Buffer.from('# 修订版'))
+  assert.equal((await listLocalResearch(dir)).length, 5)
+  await assert.rejects(readLocalResearch(dir, '../report.md'))
+  await assert.rejects(storeLocalResearch(dir, 'bad.exe', Buffer.from('bad')))
 })

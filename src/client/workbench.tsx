@@ -18,6 +18,7 @@ import {
   MAX_SEARCH_ROWS,
   type SecuritySearchItem,
   type SecuritySearchResponse,
+  type MarketRun,
   type StatusPayload,
 } from '../contracts/api.ts'
 import type { ContextIssue } from '../contracts/collaboration.ts'
@@ -32,7 +33,7 @@ import { ImportWorkspace } from './import-workspace.tsx'
 import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
-import { MarketWorkspace } from './market-workspace.tsx'
+import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { PendingOperationsBanner } from './pending-operations.tsx'
@@ -96,6 +97,18 @@ export interface WorkbenchProps {
 
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
+
+function marketRunning(run: MarketRun | null | undefined): boolean {
+  return run?.status === 'running' || run?.status === 'queued'
+}
+
+function progressTitle(run: MarketRun): string {
+  if (!marketRunning(run)) return settledRunLabel(run)
+  const phase = run.cancelRequested ? '正在取消更新' : run.status === 'queued' ? '更新已排队' : phaseLabel(run.phase)
+  return [phase, run.total > 0 && `已处理 ${run.done} / ${run.total} 只`,
+    [run.currentSecurityName, run.currentSecurity].filter(Boolean).join(' '),
+    run.failed > 0 && `${run.failed} 只异常`].filter(Boolean).join(' · ')
+}
 
 /** 监控发布回读的轮询间隔：只比较监控自身的发布签名，变化才回读。 */
 const MONITORING_FACTS_POLL_MS = 15_000
@@ -435,63 +448,62 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }, [tab, refreshContextIssues])
 
-  // 行情更新由数据中心自己轮询；工作台可见时每 15s 只看签名，变化才回读当前区域。
-  // 行情只影响候选/观察/监控；监控发布由下面的 monitoring.signal 轮询。
+  // 仅跟踪本次打开工作台后观察到的轮次，首次读取的历史结果不弹提示。
+  const [progress, setProgress] = React.useState<MarketRun | null>(null)
+  const lastRun = React.useRef<MarketRun | null | undefined>(undefined)
+  const receiveRun = React.useCallback((run: MarketRun | null) => {
+    const previous = lastRun.current
+    lastRun.current = run
+    if (!run || run.status === 'cancelled') { setProgress(null); return }
+    if (marketRunning(run) || (previous !== undefined &&
+        (previous?.runId !== run.runId || marketRunning(previous)))) setProgress(run)
+  }, [])
+  const complete = progress?.status === 'success'
+  const warning = progress?.status === 'failed' || progress?.status === 'partial'
   React.useEffect(() => {
+    if (warning && tab === 'data') setProgress(null)
+  }, [warning, tab])
+  React.useEffect(() => {
+    if (!complete) return
+    const timer = setTimeout(() => setProgress(null), 3000)
+    return () => clearTimeout(timer)
+  }, [complete, progress])
+
+  // 数据后台已在读取同一份进度。其他页空闲时沿用签名轮询，提交后立即核对。
+  React.useEffect(() => {
+    if (tab === 'data') return
     let baseline: string | null = null
-    let timer: ReturnType<typeof setInterval> | null = null
-    let stopped = false
-
+    let timer: ReturnType<typeof setTimeout>
+    let sequence = 0
     const pollMarket = async (): Promise<void> => {
-      if (stopped || document.visibilityState !== 'visible') return
-      if (workbench.current === null || workbench.current.offsetParent === null) return
+      clearTimeout(timer)
+      const current = ++sequence
       try {
+        if (document.visibilityState !== 'visible' || !workbench.current?.offsetParent) return
         const status = await api.fetchMarketStatus(1, 0)
-        if (stopped) return
+        if (current !== sequence) return
+        receiveRun(status.lastRun)
         const signature = marketFactsSignature(status)
-        // 第一次只记基线：启动时已有的历史轮次不触发一次无谓回读。
-        if (baseline === null) {
-          baseline = signature
-          return
-        }
-        if (signature === baseline) return
+        if (baseline !== null && baseline !== signature) bumpMarketFactsForTab(tab)
         baseline = signature
-        bumpMarketFactsForTab(tab)
       } catch {
-        // 行情回读是可选增强：失败静默，等下一轮或下次可见时再试。
+        // 短暂断连时保留上次进度。
+      } finally {
+        if (current === sequence && document.visibilityState === 'visible') {
+          timer = setTimeout(pollMarket, marketRunning(lastRun.current) ? 2000 : MARKET_FACTS_POLL_MS)
+        }
       }
     }
-
-    const stopTimer = (): void => {
-      if (timer !== null) {
-        clearInterval(timer)
-        timer = null
-      }
-    }
-    const startTimer = (): void => {
-      stopTimer()
-      timer = setInterval(() => void pollMarket(), MARKET_FACTS_POLL_MS)
-    }
-    const onVisibility = (): void => {
-      if (document.visibilityState !== 'visible') {
-        stopTimer()
-        return
-      }
-      startTimer()
-      void pollMarket()
-    }
-
-    document.addEventListener('visibilitychange', onVisibility)
-    if (document.visibilityState === 'visible') {
-      startTimer()
-      void pollMarket()
-    }
+    document.addEventListener('visibilitychange', pollMarket)
+    window.addEventListener(api.MARKET_REQUESTED, pollMarket)
+    void pollMarket()
     return () => {
-      stopped = true
-      stopTimer()
-      document.removeEventListener('visibilitychange', onVisibility)
+      sequence++
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', pollMarket)
+      window.removeEventListener(api.MARKET_REQUESTED, pollMarket)
     }
-  }, [tab])
+  }, [tab, receiveRun, refreshSignal])
 
   // 监控页签可见时每 15s 只比较监控自身的发布签名（publishedSignature）：
   // 签名变化说明有新的发布结果，才回读监控事实。工作台隐藏时跳过，不打扰 Host。
@@ -1160,6 +1172,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 热更新可能暂时保留旧样式表；页签间距和字号内联，避免升级后仍按旧值挤在一起。
   // 首尾自动外边距在装得下时把整组居中；装不下时自动归零，首项从可视区左缘开始，
   // 不会像 `justify-content: center` 那样把溢出的一半藏到不可滚动的负方向。
+  const percent = complete ? 100 : progress && progress.total > 0
+    ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : null
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
       style={{ justifyContent: 'flex-start', gap: stacked ? 16 : narrow ? 12 : 24 }}>
@@ -1167,8 +1181,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         const label = labels[view]
         return (
           <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
-            aria-label={tight ? label : undefined}
-            title={tight ? label : undefined}
+            className={view === 'data' ? 'ds-data-tab' : undefined}
+            aria-label={tight || view === 'data' ? label : undefined}
+            aria-description={view === 'data' && progress ? progressTitle(progress) : undefined}
+            title={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
             style={{
               padding: narrow ? '4px 8px' : '5px 12px',
               fontSize: narrow ? 13 : 14,
@@ -1181,6 +1197,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               setTab(view)
             }}>
             {tabVisibleLabel(view, language, tight)}
+            {view === 'data' && <>
+              {!narrow && !tight && <span aria-hidden="true" className="ds-run-percent"
+                data-value={warning ? '异常' : percent === null ? '' : `${percent}%`} />}
+              {progress && <span aria-hidden="true" className="ds-run-line"
+                data-state={warning ? 'warning' : complete ? 'success' : percent === null ? 'preparing' : 'running'}>
+                <span style={{ width: warning ? '100%' : percent === null ? '35%' : `${percent}%` }} />
+              </span>}
+            </>}
           </button>
         )
       })}
@@ -1375,7 +1399,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
-          <MarketWorkspace active={tab === 'data'} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
+          <MarketWorkspace active={tab === 'data'} onRun={receiveRun} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
         </WorkspacePage>
 
         <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断"

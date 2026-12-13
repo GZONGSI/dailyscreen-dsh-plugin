@@ -232,6 +232,10 @@ export function hasExited(child) {
 /** 先礼后兵地停掉本次启动的进程树，只动命令行可归属的进程。 */
 export async function stopSession(session) {
   const { child } = session
+  if (session.desktopSecret && child.connected) {
+    child.send({ type: 'shutdown' })
+    await waitFor(() => hasExited(child), 15_000)
+  }
   if (!hasExited(child)) {
     child.kill('SIGTERM')
     await waitFor(() => hasExited(child), 15_000)
@@ -274,6 +278,9 @@ export function accessToken(stdout) {
 
 /** 通过宿主启动链接换取会话 cookie，供同一轮 HTTP 核对复用。 */
 export async function loginToHost(origin, session) {
+  if (session.desktopSecret) {
+    return { token: { desktopSecret: session.desktopSecret }, cookie: `dsh-desktop-session=${session.desktopSecret}` }
+  }
   await waitFor(() => accessToken(session.stdout) !== null || hasExited(session.child), 20_000)
   const token = accessToken(session.stdout)
   if (token === null) throw new Error('宿主未提供访问 token，无法核对已登录的插件入口')
@@ -283,6 +290,16 @@ export async function loginToHost(origin, session) {
   const cookies = (handshake.headers.getSetCookie?.() ?? []).map((value) => value.split(';')[0])
   if (cookies.length === 0) throw new Error(`宿主登录未返回会话 cookie（HTTP ${handshake.status}）`)
   return { token, cookie: cookies.join('; ') }
+}
+
+/** 隔离浏览器复用本轮桌面会话，桌面凭据不进入 URL。 */
+export async function hostPageUrl(cdp, origin, token) {
+  if (typeof token === 'string') return `${origin}/?token=${encodeURIComponent(token)}`
+  const result = await cdp.send('Storage.setCookies', { cookies: [
+    { name: 'dsh-desktop-session', value: token.desktopSecret, url: origin, httpOnly: true },
+  ] })
+  if (result.error) throw new Error('无法为隔离桌面宿主设置会话')
+  return origin + '/'
 }
 
 /** 用已取得的宿主会话读取页面与客户端资源。 */

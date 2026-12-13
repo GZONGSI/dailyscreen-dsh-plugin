@@ -8,7 +8,7 @@
  */
 
 import {
-  type ResearchFileDescription, type ResearchFileRequest, type ResearchReceipts, type ResearchTextFile,
+  type ResearchMethod, type ResearchKind, type LocalResearchFile, type ResearchFileDescription, type ResearchFileRequest, type ResearchReceipts, type ResearchTextFile,
 } from '../contracts/research.ts'
 import {
   API_PREFIX,
@@ -228,6 +228,8 @@ export async function adoptDirectoryConfig(marketAuto: boolean): Promise<StatusP
 }
 
 /** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */
+export const MARKET_REQUESTED = 'dailyscreen:market-requested'
+
 export async function execute(requestId: string, command: Command): Promise<ExecuteResponse> {
   const response = await request('/execute', {
     method: 'POST',
@@ -249,6 +251,9 @@ export async function execute(requestId: string, command: Command): Promise<Exec
   // 应答已经到页面：确认后 Host 才清理待核对记录。页面在应答前断开时不会
   // 走到这里，重开后仍能按原 requestId 找回。
   if (body?.pendingAck === true) acknowledgePending(requestId)
+  if (['import.submit', 'import.retry', 'import.resolve', 'market.refresh'].includes(command.name)) {
+    if (typeof window !== 'undefined') window.dispatchEvent?.(new Event(MARKET_REQUESTED))
+  }
   return body
 }
 
@@ -294,6 +299,37 @@ export async function fetchResearchReceipts(query: string, before: number | null
   const params = new URLSearchParams({ query })
   if (before !== null) params.set('before', String(before))
   return readJson<ResearchReceipts>(await request(`/research-receipts?${params}`, { signal }), '/research-receipts')
+}
+
+export async function listResearchMethods(sessionId: string, signal: AbortSignal) {
+  return readJson<ResearchMethod[]>(await request('/research-file', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ action: 'list-methods', sessionId }),
+  }), '/research-file')
+}
+
+export async function listLocalResearch(signal: AbortSignal, kind: ResearchKind = 'files') {
+  return readJson<LocalResearchFile[]>(await request('/research-local?kind=' + kind, { signal }), '/research-local')
+}
+
+export async function importLocalResearch(source: File | { sessionId: string; path: string } | { sessionId: string; name: string }, kind: ResearchKind = 'files') {
+  if (source instanceof File) {
+    return readJson<LocalResearchFile>(await request('/research-local?kind=' + kind + '&name=' + encodeURIComponent(source.name), {
+      method: 'POST', body: source,
+    }), '/research-local')
+  }
+  return readJson<LocalResearchFile>(await request('/research-file', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'name' in source ? 'archive-method' : 'archive', ...source }),
+  }), '/research-file')
+}
+
+export async function previewLocalResearch(id: string, kind: ResearchKind = 'files') {
+  return readJson<{ text: string }>(await request('/research-local?kind=' + kind + '&id=' + encodeURIComponent(id)), '/research-local')
+}
+
+export function localResearchDownload(id: string, kind: ResearchKind = 'files') {
+  return `${API_PREFIX}/research-local?kind=${kind}&id=${encodeURIComponent(id)}&download=1`
 }
 
 export async function accessResearchFile(body: ResearchFileRequest): Promise<ResearchTextFile> {

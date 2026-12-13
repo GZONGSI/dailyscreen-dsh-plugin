@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { hasExited, isAlive, loginToHost, requestBytes, requestJson, stopSession, waitFor } from './isolation.mjs'
+import { hasExited, isAlive, loginToHost, requestBytes, requestJson, stopSession, waitFor, hostPageUrl } from './isolation.mjs'
 import {
   COLLAB_DIALOG_SELECTOR,
   COMPOSER_SELECTOR,
@@ -342,7 +342,7 @@ export async function verifyRestart({
 
   /** 重启页面后等宿主客户端真正可用（导航会换掉执行上下文，轮询里吞掉瞬时错误）。 */
   async function navigateAfterRestart(nextOrigin, nextToken) {
-    await ui.cdp.send('Page.navigate', { url: `${nextOrigin}/?token=${nextToken}` }, ui.sessionId)
+    await ui.cdp.send('Page.navigate', { url: await hostPageUrl(ui.cdp, nextOrigin, nextToken) }, ui.sessionId)
     const ready = await poll(async () => {
       try {
         const state = await ui.evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50")

@@ -5,6 +5,7 @@
  * 这一步独立于 HTTP 断言：面板没渲染、按钮没接线、注册 id 不一致，这里都会失败。
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
+import { pickMonitoringDates } from './monitoring-calendar.mjs'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -16,7 +17,7 @@ import {
   launchHeadlessBrowser,
   pollValue as poll,
 } from './headless-browser.mjs'
-import { requestBytes, requestJson } from './isolation.mjs'
+import { requestBytes, requestJson, hostPageUrl } from './isolation.mjs'
 import {
   SAMPLE_LINK,
   SAMPLE_POOL,
@@ -33,6 +34,50 @@ const PANEL_LABEL = 'DailyScreen'
 
 /** 面板上的调用按钮文案（与 src/client/index.tsx 一致）。 */
 const CALL_BUTTON = '执行一次测试调用'
+
+async function verifyGlobalProgress({ evaluate, setViewport, assert, label }) {
+  // 固定轮次状态，覆盖快任务与异常，避免在验收时触发真实行情采集。
+  await setViewport(1440, 900)
+  const positions = () => evaluate(`[...document.querySelectorAll('.ds-nav button')].map(b => b.getBoundingClientRect().x).join(',')`)
+  await poll(() => evaluate(`!!document.querySelector('.ds-run-percent')`), 3000)
+  const start = await positions()
+  await evaluate(`(() => {
+    const original = window.fetch
+    window.__progressFetch = original
+    window.fetch = async (url, options) => {
+      const response = await original(url, options)
+      if (!String(url).includes('/market/status') || !window.__progressRun) return response
+      return Response.json({ ...await response.json(), lastRun: window.__progressRun })
+    }
+  })()`)
+  const show = async (status, total, state) => {
+    await evaluate(`(() => {
+      window.__progressRun = {runId: 'progress-' + ${total}, status: '${status}', total: ${total},
+        phase: 'quotes', done: ${status === 'success' ? total : 67}, failed: ${status === 'partial' ? 2 : 0},
+        currentSecurityName: '测试证券', currentSecurity: '000001.SZ'}
+      window.dispatchEvent(new Event('dailyscreen:market-requested'))
+    })()`)
+    return poll(() => evaluate(`document.querySelector('.ds-run-line')?.dataset.state === '${state}'`), 3500)
+  }
+  try {
+    assert(await show('queued', 0, 'preparing'), label + '：未知总数显示准备线')
+    assert(await show('running', 100, 'running') && await evaluate(`document.querySelector('.ds-run-percent').dataset.value === '67%' &&
+      document.querySelector('.ds-data-tab').title.includes('测试证券')`), label + '：宽屏显示进度和当前证券')
+    assert(start === await positions(), label + '：进度出现不改变页签位置')
+    await setViewport(380, 900)
+    assert(await poll(() => evaluate(`!!document.querySelector('.ds-run-line') && !document.querySelector('.ds-run-percent')`), 3000),
+      label + '：窄栏只显示细线')
+    await setViewport(1440, 900)
+    assert(await poll(() => evaluate(`!!document.querySelector('.ds-run-percent')`), 3000), label + '：恢复宽屏后页签仍可见')
+    assert(await show('success', 100, 'success') && await poll(() => evaluate(`!document.querySelector('.ds-run-line')`), 5000),
+      label + '：完成后自动收起')
+    assert(await show('partial', 101, 'warning'), label + '：部分失败保留提示')
+  } finally {
+    await evaluate(`window.fetch = window.__progressFetch; delete window.__progressFetch; delete window.__progressRun`)
+  }
+  await evaluate(`document.querySelector('.ds-data-tab').click()`)
+  assert(await poll(() => evaluate(`!document.querySelector('.ds-run-line')`), 3000), label + '：进入数据后台清除异常提示')
+}
 
 async function verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, setViewport, session, sessionId }) {
   const output = process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_EVIDENCE
@@ -410,13 +455,7 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   })()`)
   const hitDate = await requestJson(origin, '/dailyscreen/api/monitoring/hits?date=2026-09-24&limit=100', undefined, cookie)
   if (hitDate.body?.hits?.some((hit) => hit.securityId)) {
-    await evaluate(`(() => {
-      const select = document.querySelector('[aria-label="选择已评估交易日"]')
-      if (![...select.options].some((option) => option.value === '2026-09-24')) return false
-      select.value = '2026-09-24'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
-    })()`)
+    await pickMonitoringDates(evaluate, '2026-09-24')
   }
   const securityHit = await poll(() => evaluate(`(() => {
     const row = [...document.querySelectorAll('[aria-label="当日榜单"] .ds-monitor-subject')]
@@ -448,6 +487,12 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return 'clicked'
   })()`)
   assert(statsOpened === 'clicked', `${label}：监控页「业务统计」页签可点击`)
+  // 监控样本是历史行情，导入与观察动作则在本轮发生；明确选中本轮的业务日期。
+  const reviewAnchor = await evaluate(`document.querySelector('.ds-monitor-date').dataset.end`)
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+  const startDay = new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10)
+  const applied = await pickMonitoringDates(evaluate, startDay, today)
+  assert(applied?.[0] === startDay && applied[1] === today, `${label}：业务统计通过共享日历选择最近 30 天`)
   const statsReady = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
     if (panel === null) return false
@@ -576,7 +621,8 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     assert(false, `${label}：可打开观察组行情概览`)
   }
 
-  // 周期复盘 → 同期业务统计：把复盘日期范围带进统计页。
+  // 切回历史评估样本，再从复盘打开同期业务。
+  await pickMonitoringDates(evaluate, reviewAnchor)
   const reviewOpened = await evaluate(`(() => {
     const panel = document.querySelector('[aria-label="监控工作区"]')
     const board = [...(panel?.querySelectorAll('nav button') ?? [])]
@@ -593,10 +639,8 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   })()`)
   assert(reviewOpened === 'clicked', `${label}：可以切到自定义区间榜单`)
   const originalReviewRange = await poll(() => evaluate(`(() => {
-    const section = document.querySelector('.ds-monitor-custom')
-    const inputs = [...(section?.querySelectorAll('input[type="date"]') ?? [])]
-    if (inputs.length < 2 || inputs[0].value === '' || inputs[1].value === '') return null
-    return { start: inputs[0].value, end: inputs[1].value }
+    const button = document.querySelector('.ds-monitor-date')
+    return button?.dataset.start ? { start: button.dataset.start, end: button.dataset.end } : null
   })()`), 30_000)
   assert(originalReviewRange !== null, `${label}：周期复盘有可带入的日期范围`)
   if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' && originalReviewRange !== null) {
@@ -644,18 +688,11 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
       if (saved) await clickButton('关闭读回')
     }
   }
-  const reviewRange = await evaluate(`(() => {
-    performance.setResourceTimingBufferSize(10000)
-    const inputs = [...document.querySelectorAll('.ds-monitor-custom input[type="date"]')]
-    if (inputs.length < 2) return null
-    let start = new Date(inputs[1].valueAsNumber - 9 * 86400000).toISOString().slice(0, 10)
-    if (start === inputs[0].value) start = new Date(inputs[1].valueAsNumber - 8 * 86400000).toISOString().slice(0, 10)
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-    set.call(inputs[0], start)
-    inputs[0].dispatchEvent(new Event('input', { bubbles: true }))
-    inputs[0].dispatchEvent(new Event('change', { bubbles: true }))
-    return { start, end: inputs[1].value }
-  })()`)
+  const reviewRange = originalReviewRange && {
+    start: new Date(Date.parse(originalReviewRange.end) - 9 * 86400000).toISOString().slice(0, 10),
+    end: originalReviewRange.end,
+  }
+  if (reviewRange) await pickMonitoringDates(evaluate, reviewRange.start, reviewRange.end)
   const prefilled = await evaluate(`(() => {
     const panel = document.querySelector('[aria-label="监控工作区"]')
     const button = [...(panel?.querySelectorAll('button') ?? [])]
@@ -667,17 +704,16 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
   assert(prefilled === 'clicked', `${label}：复盘页可查看同期业务统计`)
   const statsRange = reviewRange === null ? null : await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
-    const inputs = [...(panel?.querySelectorAll('input[type="date"]') ?? [])]
-    if (inputs.length < 2 || inputs[0].value === '' || inputs[1].value === '') return null
-    if (inputs[0].value !== ${JSON.stringify(reviewRange.start)} || inputs[1].value !== ${JSON.stringify(reviewRange.end)}) return null
+    const { start, end } = document.querySelector('.ds-monitor-date').dataset
+    if (start !== ${JSON.stringify(reviewRange.start)} || end !== ${JSON.stringify(reviewRange.end)}) return null
     const loaded = performance.getEntriesByType('resource').some(({ name }) => {
       const url = new URL(name)
       return url.pathname.endsWith('/stats/business')
-        && url.searchParams.get('start') === inputs[0].value
-        && url.searchParams.get('end') === inputs[1].value
+        && url.searchParams.get('start') === start
+        && url.searchParams.get('end') === end
     })
     if (!loaded || !panel.innerText.includes('统计口径与覆盖')) return null
-    return { start: inputs[0].value, end: inputs[1].value }
+    return { start: start, end: end }
   })()`), 30_000)
   assert(
     statsRange !== null && reviewRange !== null
@@ -716,6 +752,24 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
       return true
     })()`), 8_000)
   }
+  const checkTabPositions = async (surface) => {
+    const positions = await evaluate(`(async () => {
+      const root = document.querySelector('[data-dailyscreen-surface="${surface}"] .ds-monitor-topbar')
+      const tabs = [...root.querySelectorAll('.ds-monitor-primary button')]
+      const results = []
+      for (const tab of [...tabs, tabs[0]]) {
+        tab.click()
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        results.push([...tabs, root.querySelector('.ds-monitor-date')].flatMap(el => {
+          const { x, y } = el.getBoundingClientRect()
+          return [x, y]
+        }))
+      }
+      return results
+    })()`)
+    assert(positions.length === 5 && positions.every(row => row.every((v, i) => Math.abs(v - positions[0][i]) < 0.5)),
+      `${label}：${surface} 切换四个页签时页签与日期位置固定（${JSON.stringify(positions)}）`)
+  }
   const capture = async (surface) => {
     const directory = process.env.DAILYSCREEN_MONITORING_EVIDENCE_DIR
     if (!directory) return
@@ -734,16 +788,8 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
       await evaluate(`document.documentElement.style.colorScheme = ${JSON.stringify(colorScheme)}`)
     }
   }
-  const openSample = (surface, date = sample.date) => poll(() => evaluate(`(() => {
-    const select = document.querySelector('[data-dailyscreen-surface="${surface}"] [aria-label="选择已评估交易日"]')
-    const selected = ${JSON.stringify(date)}
-    if (select?.offsetParent == null || ![...select.options].some((option) => option.value === selected)) return false
-    if (select.value !== selected) {
-      select.value = selected
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-    return true
-  })()`), 8_000)
+  const openSample = (surface, date = sample.date) => poll(async () =>
+    (await pickMonitoringDates(evaluate, date, date, surface))?.[0] === date, 8_000)
   const measure = (surface) => evaluate(`(() => {
     const workspace = document.querySelector('.dailyscreen-workbench[data-dailyscreen-surface="${surface}"]')
     const board = workspace?.querySelector('[aria-label="当日榜单"]')
@@ -751,7 +797,7 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     if (!page?.offsetParent || !board.offsetParent) return null
     const topbar = workspace.querySelector('.ds-topbar').getBoundingClientRect()
     const hits = [...board.querySelectorAll('.ds-monitor-ranked tbody tr:not(.ds-monitor-inline)')]
-    const date = workspace.querySelector('[aria-label="选择已评估交易日"]')?.value
+    const date = workspace.querySelector('.ds-monitor-date')?.dataset.start
     if (date !== ${JSON.stringify(sample.date)} || hits.length === 0) return null
     const boardTabs = workspace.querySelector('[aria-label="规则范围"]')
     const pageRect = page.getBoundingClientRect()
@@ -769,6 +815,10 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
   assert(main !== null && main.overflow <= 1 && main.ruleTabsOverflow <= 1 && main.primary === 1
     && main.firstHit < 300 && main.visibleHits >= 2, `${label}：主区监控首屏密度（${JSON.stringify(main)}）`)
   if (main) {
+    await checkTabPositions('main')
+    await setViewport(1000, 900)
+    await checkTabPositions('main')
+    await setViewport(1440, 900)
     await capture('主区')
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-subject')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="前次同规则"]')?.offsetParent)`), 8_000)) {
@@ -829,7 +879,79 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
     }
+    const rangeKey = () => evaluate(`document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-date').textContent`)
+    const statsDates = await rangeKey()
     assert(await clickPage('研究成果'), `${label}：从业务统计可打开研究成果`)
+    assert(await rangeKey() === statsDates, `${label}：研究成果沿用业务统计的日期选择`)
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    await pickMonitoringDates(evaluate, today)
+    const researchReady = await poll(() => evaluate(`!!document.querySelector('.ds-research-meta')`), 5000)
+    assert(researchReady, `${label}：无会话时显示本地成果目录`)
+    if (researchReady) {
+      if (process.env.DAILYSCREEN_VERIFY_RESEARCH_REOPEN === '1') {
+        assert(await evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('候选走势复核')`),
+          `${label}：重新启动后可读回上轮本地成果`)
+      }
+      await evaluate(`(() => {
+        const input = document.querySelector('.ds-research input[type=file]')
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['# 候选走势复核 · 隔离样本\\n\\n样本仅用于核对本地归档与正文预览。'], 'review.md'))
+        input.files = transfer.files
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      })()`)
+      const uploaded = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('候选走势复核')`), 5000)
+      assert(uploaded, `${label}：导入文件后主区显示本地成果`)
+      if (uploaded) {
+        await poll(() => evaluate(`document.querySelector('.ds-research [role=status]')?.innerText.includes('已收录')`), 5000)
+        await evaluate(`document.querySelector('.ds-research-actions button').click()`)
+        const preview = await poll(() => evaluate(`document.querySelector('.ds-research-preview')?.innerText.includes('正文预览')`), 5000)
+        assert(preview, `${label}：本地正文无需原会话即可阅读`)
+        assert(await evaluate(`fetch(document.querySelector('.ds-research-actions a').href).then(r => r.text()).then(text => text.startsWith('# 候选走势复核'))`), `${label}：下载原件成功`)
+        await capture('研究成果')
+      }
+    }
+    await evaluate(`document.querySelectorAll('.ds-research-toolbar button')[1].click()`)
+    const methodReady = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('dailyscreen-method-range-review')`), 5000)
+    assert(methodReady, `${label}：主区可直接访问内置研究方法`)
+    if (methodReady) {
+      await evaluate(`(() => {
+        const input = document.querySelector('.ds-research input[type=file]')
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['---\\nname: daily-review-sample\\ndescription: 复盘方法隔离样本\\n---\\n# 样本步骤\\n先核对日期。'], 'SKILL.md'))
+        input.files = transfer.files
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      })()`)
+      const imported = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('复盘方法隔离样本')`), 5000)
+      assert(imported, `${label}：导入本地方法后解析名称和说明`)
+      if (imported) {
+        await evaluate(`document.querySelector('.ds-research-row .ds-research-actions button').click()`)
+        assert(await poll(() => evaluate(`document.querySelector('.ds-research-preview')?.innerText.includes('先核对日期')`), 3000),
+          `${label}：本地方法支持页内阅读`)
+        await evaluate(`document.querySelector('.ds-research-row .ds-research-actions button:nth-child(2)').click()`)
+        const menu = '[aria-label="在应用中打开"]:popover-open'
+        const opened = await poll(() => evaluate(`!!document.querySelector('${menu}')`), 8000)
+        const apps = await evaluate(`document.querySelector('${menu}')?.innerText ?? document.querySelector('.ds-research-row [role=alert]')?.innerText`)
+        assert(opened, `${label}：在应用中打开显示宿主应用 ${JSON.stringify(apps)}`)
+        if (opened) {
+          await capture('本地研究方法')
+          // 只拦截启动动作，避免在验收机打开编辑器或终端。
+          const result = await evaluate(`(async () => {
+            const original = window.fetch
+            let payload
+            window.fetch = (url, options) => {
+              if (url !== 'open-in-app/open') return original(url, options)
+              payload = JSON.parse(options.body)
+              return Promise.resolve(Response.json({ok: true}))
+            }
+            try { document.querySelector('${menu} button').click() }
+            finally { window.fetch = original }
+            return payload
+          })()`)
+          assert(result?.app && result.path.includes('research-methods') && result.path.endsWith('.md'),
+            `${label}：应用启动请求指向选中方法的本地目录`)
+        }
+      }
+    }
     await evaluate(`document.querySelector('.ds-research [aria-label="成果来源"] button:last-child')?.click()`)
     const receipt = await poll(() => evaluate(`(() => {
       const row = document.querySelector('.ds-research-row:has(details)')
@@ -861,7 +983,38 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     && rail.primary === 1 && rail.firstHit < 340 && rail.visibleHits >= 2,
     `${label}：真实会话右栏监控首屏密度（${JSON.stringify(rail)}）`)
   if (rail) {
+    await checkTabPositions('session')
+    const railRoot = '[data-dailyscreen-surface="session"]'
+    await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button:last-child').click()`)
+    for (const [index, title] of ['成果文件', '研究方法', '业务操作'].entries()) {
+      await evaluate(`document.querySelectorAll('${railRoot} .ds-research-toolbar button')[${index}].click()`)
+      const ready = await poll(() => evaluate(`(() => {
+        const panel = document.querySelector('${railRoot} .ds-research')
+        return !!panel?.querySelector('.ds-research-meta') && !!panel.querySelector('input[type=search]') &&
+          panel.scrollWidth <= panel.clientWidth + 1 && !panel.querySelector('[role=status]')
+      })()`), 5000)
+      assert(ready, `${label}：右栏${title}显示搜索与数量，无横向溢出`)
+      if (ready) await capture('右栏' + title)
+      if (ready && index === 0) {
+        await evaluate(`document.querySelector('${railRoot} .ds-research-toolbar > button').click()`)
+        assert(await poll(() => evaluate(`document.querySelector('${railRoot} .ds-research-meta')?.innerText.includes('本地')`), 5000),
+          `${label}：会话右栏可以切到本地成果`)
+        await evaluate(`document.querySelector('${railRoot} .ds-research-toolbar > button').click()`)
+      }
+    }
+    await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button').click()`)
     await capture('真实右栏')
+    const dateTrigger = '[data-dailyscreen-surface="session"] .ds-monitor-date'
+    await evaluate(`document.querySelector('${dateTrigger}').click()`)
+    const fits = await evaluate(`(() => {
+      const root = document.querySelector('${dateTrigger}').closest('.dailyscreen-workbench')
+      const box = root.getBoundingClientRect()
+      const panel = root.querySelector('[aria-label="统计日期"]')?.getBoundingClientRect()
+      return panel && panel.left >= box.left && panel.right <= box.right && panel.bottom <= innerHeight
+    })()`)
+    assert(fits, `${label}：统计日历完整显示在真实右栏内`)
+    await capture('右栏日历')
+    await evaluate(`document.querySelector('${dateTrigger}').click()`)
     const subject = '[data-dailyscreen-surface="session"] .ds-monitor-ranked .ds-monitor-subject'
     await evaluate(`document.querySelector('${subject}')?.focus()`)
     await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }, sessionId)
@@ -1303,7 +1456,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     }
     assert(true, `${label}：浏览器调试端口就绪（${path.basename(browserPath)}，端口 ${port}）`)
 
-    const target = await session.send('Target.createTarget', { url: `${origin}/?token=${token}` })
+    const target = await session.send('Target.createTarget', { url: await hostPageUrl(session, origin, token) })
     const targetId = target.result?.targetId
     assert(typeof targetId === 'string', `${label}：浏览器打开了隔离宿主的页面`)
     if (typeof targetId !== 'string') return
@@ -1354,7 +1507,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       () => evaluate("document.readyState === 'complete' && document.body !== null && document.body.innerText.length > 50"),
       60_000,
     )
-    assert(ready === true, `${label}：页面加载完成（带一次性 token 换的 cookie）`)
+    assert(ready === true, `${label}：页面加载完成（使用本轮宿主会话）`)
     if (ready !== true) return
 
     assert(await dismissHostPrompt(evaluate), `${label}：宿主入场说明已收起`)
@@ -1444,6 +1597,29 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await verifyImportActions({ origin, cookie, label, assert, evaluate, evaluateHandle, clickButton, setViewport, session, sessionId })
       await verifyPendingHandoffs({ origin, cookie, label, assert, evaluate, clickButton })
       await verifyImportAndDataLayout({ origin, cookie, label, assert, evaluate, clickButton, setViewport, session, sessionId })
+      const latest = (await requestJson(origin, '/dailyscreen/api/import/batches?limit=1', undefined, cookie)).body.batches[0]
+      await session.send('Page.reload', {}, sessionId)
+      await poll(() => evaluate("document.readyState === 'complete' && document.body?.innerText.length > 50"), 30_000)
+      await dismissHostPrompt(evaluate)
+      await poll(() => evaluate(`(() => {
+        if (document.querySelector('.dailyscreen-workbench')) return true
+        document.querySelector('[aria-label="DailyScreen"],[title="DailyScreen"]')?.click()
+        return false
+      })()`), 15_000)
+      await clickButton('导入股票')
+      const latestVisible = () => evaluate(`(() => {
+        const card = document.querySelector('[data-ds-page="import"]:not([hidden]) .ds-import-result')
+        return card?.dataset.resultId === ${JSON.stringify(latest.batchId)} &&
+          card.querySelector('.ds-import-heading').innerText === '最新批次' &&
+          card.querySelector('[data-import-batch-name]').textContent === ${JSON.stringify(latest.name)}
+      })()`)
+      assert(await poll(latestVisible, 8000), label + '：重开导入页自动显示最新批次和对应明细')
+      await evaluate(`document.querySelectorAll('[aria-label="导入历史"] [data-batch-id]')[1]?.click()`)
+      assert(await poll(() => evaluate(`document.querySelector('.ds-import-result .ds-import-heading')?.innerText === '历史批次'`), 5000),
+        label + '：可独立切换历史批次')
+      await clickButton('返回最新批次')
+      assert(await poll(latestVisible, 5000), label + '：从历史返回最新批次')
+      await verifyGlobalProgress({ evaluate, setViewport, assert, label })
       assert(session.exceptions.length === 0, label + '：导入和数据中心没有未捕获异常')
       return
     }
@@ -3618,19 +3794,26 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await setViewport(1600, 900)
       assert((await poll(async () => (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body?.state?.groupId !== null, 30_000)) === true,
         `${label}：单组视图已保存`)
-      assert((await poll(() => evaluate('document.querySelector(\'select[aria-label="观察证券排序"]:enabled\') !== null'), 15_000)) === true,
+      assert((await poll(() => evaluate('document.querySelector(\'button[aria-label="观察证券排序"]:enabled\') !== null'), 15_000)) === true,
         `${label}：观察排序入口恢复可点`)
+      const previousSort = await evaluate(`document.querySelector('button[aria-label="观察证券排序"]').value`)
+      const nextSort = previousSort === 'name' ? 'name_desc' : 'name'
       await dropCommittedResponse('observation.update')
-      assert((await clickObsWorkspace('名称', true)) === 'clicked', `${label}：按名称排序`)
+      await evaluate(`document.querySelector('button[aria-label="观察证券排序"]').click()`)
+      if (process.env.DAILYSCREEN_MONITORING_EVIDENCE_DIR) {
+        const shot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+        writeFileSync(path.join(process.env.DAILYSCREEN_MONITORING_EVIDENCE_DIR, `${label}-观察排序.png`), Buffer.from(shot.result.data, 'base64'))
+      }
+      assert((await clickObsWorkspace(nextSort === 'name' ? '名称 · 升序' : '名称 · 降序')) === 'clicked', `${label}：通过排序菜单按名称排序`)
       const sortedView = await poll(async () => {
         const body = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
-        return typeof body?.state?.sort === 'string' && body.state.sort.startsWith('name') ? body : null
+        return body?.state?.sort === nextSort ? body : null
       }, 30_000)
       assert(sortedView !== null, `${label}：排序由服务端保存`)
       if (sortedView === null) throw new Error(`${label}：观察排序没有保存，无法继续核对恢复`)
       assert((await waitForText('核对观察位置回执', 30_000)) === true &&
         (await clickWorkbenchRefresh()) === 'clicked' &&
-        (await poll(() => evaluate(`document.querySelector('select[aria-label="观察证券排序"]')?.value === ${JSON.stringify(sortedView.state.sort)}`), 15_000)) === true,
+        (await poll(() => evaluate(`document.querySelector('button[aria-label="观察证券排序"]')?.value === ${JSON.stringify(sortedView.state.sort)}`), 15_000)) === true,
       `${label}：断链后刷新读回已提交的观察修订`)
       assert((await clickObsWorkspace('核对观察位置回执')) === 'clicked' &&
         (await poll(() => evaluate(`(() => {

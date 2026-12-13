@@ -437,6 +437,148 @@ function stubFetch(handler: (url: string, init?: RequestInit) => unknown,
   }
 }
 
+test('空观察列表立即切换分组，快速切回时按新版本保存最后选择', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  let release!: () => void
+  const first = new Promise<void>(resolve => { release = resolve })
+  const writes: unknown[] = []
+  let groupId: string | null = null
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { input } = JSON.parse(String(init?.body)).command
+      writes.push(input)
+      await first
+      groupId = input.groupId
+      return { result: {} }
+    }
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 0 }],
+      stocks: [], total: 0, filteredTotal: 0, offset: 0, limit: 50,
+      state: { groupId, sort: 'joined', currentSecurityId: null }, navigationRevision: writes.length,
+    }
+  })
+  const render = () => collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
+    .filter(node => node.props?.className === 'ds-observation-group-select')
+  try {
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const click = (index: number) => {
+      const button = render()[index]!
+      assert.equal(button.props?.disabled, false)
+      ;(button.props?.onClick as () => void)()
+      assert.equal(render()[index]?.props?.['aria-current'], true)
+    }
+    click(1)
+    click(0)
+    release()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes, [{ groupId: 'default', expectedRevision: 0 }, { groupId: null, expectedRevision: 1 }])
+    assert.equal(render()[0]?.props?.['aria-current'], true)
+  } finally {
+    release()
+    stub.restore()
+  }
+})
+
+test('有证券时立即切组，不串用旧列表或详情，详情未返回也能切回', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let releaseWrite!: () => void
+  let releaseDetail!: () => void
+  const write = new Promise<void>(resolve => { releaseWrite = resolve })
+  const detail = new Promise<void>(resolve => { releaseDetail = resolve })
+  let revision = 0
+  const a = { securityId: '000001.SZ', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', groupIds: ['other'] }
+  const stub = stubFetch(async url => {
+    if (url.endsWith('/execute')) {
+      await write
+      revision++
+      return { result: {} }
+    }
+    if (url.includes('/observation/security?')) {
+      if (revision === 1) await detail
+      return { ...a, name: '平安银行' }
+    }
+    const stocks = revision === 1 ? [a] : [a, b]
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 1 }],
+      total: 2, filteredTotal: stocks.length, stocks, offset: 0, limit: 50,
+      state: { groupId: revision === 1 ? 'default' : null, sort: 'joined', currentSecurityId: a.securityId },
+      navigationRevision: revision,
+    }
+  })
+  const render = () => {
+    const nodes = collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
+    return {
+      buttons: nodes.filter(node => node.props?.className === 'ds-observation-group-select'),
+      stocks: nodes.find(node => node.props?.stocks)?.props?.stocks,
+      candidate: nodes.find(node => node.props?.candidate)?.props?.candidate,
+      open: nodes.find(node => node.props?.['aria-label'] === '打开当前观察证券')?.props?.onClick as () => void,
+    }
+  }
+  try {
+    render()
+    await tick()
+    const initial = render()
+    assert.deepEqual(initial.stocks, [a, b])
+    initial.open()
+    assert.ok(render().candidate)
+    ;(initial.buttons[1]!.props?.onClick as () => void)()
+    const switching = render()
+    assert.equal(switching.buttons[1]?.props?.['aria-current'], true)
+    assert.deepEqual(switching.stocks, [a])
+    assert.equal(switching.candidate, undefined)
+    releaseWrite()
+    await tick()
+    const loaded = render()
+    assert.deepEqual(loaded.stocks, [a])
+    assert.equal(loaded.buttons[0]?.props?.disabled, false)
+    ;(loaded.buttons[0]!.props?.onClick as () => void)()
+    assert.equal(render().buttons[0]?.props?.['aria-current'], true)
+    assert.deepEqual(render().stocks, [a, b])
+    await tick()
+    assert.deepEqual(render().stocks, [a, b])
+  } finally {
+    releaseWrite()
+    releaseDetail()
+    await tick()
+    stub.restore()
+  }
+})
+
+test('多组证券切组时不沿用汇总加入时间，写入结果未知时恢复已确认列表', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const stocks = [{ securityId: '000001.SZ', groupIds: ['default', 'other'] }]
+  const stub = stubFetch(async url => {
+    if (url.endsWith('/execute')) throw new Error('offline')
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 1 }],
+      stocks, total: 1, filteredTotal: 1, offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: null }, navigationRevision: 0,
+    }
+  })
+  const render = () => collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
+  try {
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const group = render().find(node => node.props?.title === '默认观察组')
+    ;(group?.props?.onClick as () => void)()
+    assert.equal(render().some(node => node.props?.stocks), false)
+    await new Promise(resolve => setImmediate(resolve))
+    const restored = render()
+    assert.deepEqual(restored.find(node => node.props?.stocks)?.props?.stocks, stocks)
+    const all = restored.find(node => node.props?.className === 'ds-observation-group-select')
+    assert.equal(all?.props?.['aria-current'], true)
+    assert.equal(all?.props?.disabled, true)
+  } finally {
+    stub.restore()
+  }
+})
+
 test('监控只读打开候选：按 candidate.detail 加载临时详情，不发 candidate.view', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -1028,26 +1170,22 @@ test('业务统计：关闭明细或切换日期后，迟到响应不会把列�
       { active: true, factsToken: 0, prefill: prefilled },
       { runEffects: false },
     )
-    const dateInput = collectElements(tree).find((element) => (
-      element.type === 'input' && element.props?.type === 'date'
-    ))
-    assert.ok(dateInput !== undefined, '统计范围有日期输入')
-    ;(dateInput?.props?.onChange as (event: { target: { value: string } }) => void)({
-      target: { value: '2026-11-15' },
-    })
+    assert.ok(!collectElements(tree).some(element => element.props?.type === 'date'))
+    const range = { start: '2026-11-15', end: '2026-11-17' }
     const duringChange = collectElements(runtime.render(
       workspace.BusinessStats,
-      { active: true, factsToken: 0, prefill: prefilled },
+      { active: true, factsToken: 0, range },
       { runEffects: false },
     ))
     assert.ok(!duringChange.some((element) => element.props?.label === '发布批次'),
       '新日期未加载时旧汇总已不可点击')
+    runtime.runPendingEffects()
     staleResolve()
     await new Promise((resolve) => setTimeout(resolve, 30))
     assert.equal(
       collectElements(runtime.render(
         workspace.BusinessStats,
-        { active: true, factsToken: 0, prefill: prefilled },
+        { active: true, factsToken: 0, range },
         { runEffects: false },
       )).some((element) => element.props?.['aria-label'] === '统计明细'),
       false,
@@ -1319,9 +1457,12 @@ test('监控区间读取 62 个评估日，63 个评估日提前提示缩短范�
   try {
     const render = () => runtime.render(workspace.MonitoringWorkspace, { active: true })
     const changeStart = async (start: string): Promise<void> => {
-      const input = collectElements(render()).find((entry) => entry.type === 'input' && entry.props?.type === 'date' && entry.props.max === anchor)
-      assert.ok(input)
-      ;(input.props?.onChange as (event: { target: { value: string } }) => void)({ target: { value: start } })
+      const trigger = collectElements(render()).find(entry => entry.props?.['aria-label'] === '选择统计日期')
+      assert.ok(trigger)
+      ;(trigger.props?.onClick as () => void)()
+      const calendar = collectElements(render()).find(entry => entry.props?.rangeSupported === true)
+      assert.ok(calendar)
+      ;(calendar.props?.onApply as (start: string, end: string) => void)(start, anchor)
       render()
       runtime.runPendingEffects()
       await new Promise((resolve) => setImmediate(resolve))
@@ -1341,6 +1482,30 @@ test('监控区间读取 62 个评估日，63 个评估日提前提示缩短范�
       && entry.props.error.includes('所选范围超过 62 个已评估交易日')))
   } finally {
     fetchStub.restore()
+  }
+})
+
+test('统计监控的四个页签共享同一日期区间，业务统计不另设日期框', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const render = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { active: true }, { runEffects: false }))
+  const trigger = render().find(node => node.props?.['aria-label'] === '选择统计日期')
+  assert.ok(trigger)
+  ;(trigger.props?.onClick as () => void)()
+  const calendar = render().find(node => node.props?.rangeSupported === true)
+  assert.ok(calendar)
+  const range = { start: '2026-11-27', end: '2026-12-02' }
+  ;(calendar.props?.onApply as (start: string, end: string) => void)(range.start, range.end)
+  for (const label of ['业务统计', '研究成果', '规则分析', '规则榜单']) {
+    const tab = render().find(node => node.type === 'button' && elementText(node.children) === label)
+    assert.ok(tab)
+    ;(tab.props?.onClick as () => void)()
+    const nodes = render()
+    const buttons = nodes.filter(node => node.props?.['aria-label'] === '选择统计日期')
+    assert.equal(buttons.length, 1)
+    assert.equal(buttons[0]?.props?.['data-start'], range.start)
+    assert.equal(buttons[0]?.props?.['data-end'], range.end)
+    assert.deepEqual(nodes.find(node => node.type === workspace.BusinessStats)?.props?.range, range)
   }
 })
 

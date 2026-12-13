@@ -177,6 +177,8 @@ export class PluginRuntime {
     })
   }
 
+  get pluginRoot(): string { return this.#options.pluginRoot }
+
   /** 当前数据目录（准备后可知）。 */
   get dataDir(): string | null {
     return this.#preparation?.dataDir ?? null

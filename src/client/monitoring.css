@@ -25,33 +25,134 @@
 .dailyscreen-workbench .ds-research-row {
   display: grid;
   min-width: 0;
-  gap: 4px;
+  gap: 8px;
   overflow-wrap: anywhere;
-  justify-items: start;
 }
-
-.dailyscreen-workbench .ds-research { gap: 8px; }
-.dailyscreen-workbench .ds-research p { margin: 0; }
-.dailyscreen-workbench .ds-research small { color: var(--ds-muted); }
-.dailyscreen-workbench .ds-research-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  width: 100%;
+.dailyscreen-workbench .ds-research {
+  padding: 16px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  background: var(--ds-surface);
 }
-.dailyscreen-workbench .ds-research-row {
-  padding: 8px 0;
-  border-top: 1px solid var(--ds-border);
+.dailyscreen-workbench .ds-research-toolbar,
+.dailyscreen-workbench .ds-research-meta,
+.dailyscreen-workbench .ds-research-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
 }
-.dailyscreen-workbench .ds-research-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.dailyscreen-workbench .ds-research-search,
-.dailyscreen-workbench .ds-research-editor,
-.dailyscreen-workbench .ds-research-editor textarea {
+.dailyscreen-workbench .ds-research-toolbar { justify-content: flex-start; }
+.dailyscreen-workbench .ds-research-actions a {
   box-sizing: border-box;
-  min-width: 0;
-  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
-.dailyscreen-workbench .ds-research-search { max-width: 360px; min-height: 32px; }
+.dailyscreen-workbench .ds-research-actions a:hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-research .ds-research-preview {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  padding: 16px;
+  font: inherit;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  background: var(--ds-monitor-rule-surface);
+  border-radius: 8px;
+  max-height: 55vh;
+  overflow: auto;
+}
+.dailyscreen-workbench .ds-research-actions { justify-content: flex-start; gap: 8px; }
+.dailyscreen-workbench .ds-research-actions:empty,
+.dailyscreen-workbench .ds-research-list:empty { display: none; }
+.dailyscreen-workbench .ds-research-search {
+  display: flex;
+  align-items: center;
+  flex: 0 1 280px;
+  margin-inline-start: auto;
+  gap: 8px;
+  padding-inline: 8px;
+  color: var(--ds-muted);
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+}
+.dailyscreen-workbench .ds-research-search:focus-within { border-color: var(--ds-accent); }
+.dailyscreen-workbench .ds-research-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ds-ink);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.dailyscreen-workbench .ds-research-meta,
+.dailyscreen-workbench .ds-research small,
+.dailyscreen-workbench .ds-research details {
+  color: var(--ds-muted);
+  font-size: 12px;
+}
+.dailyscreen-workbench .ds-research p { margin: 0; font-size: 13px; line-height: 1.6; }
+.dailyscreen-workbench .ds-research [role=alert] { color: var(--ds-error); }
+.dailyscreen-workbench .ds-research-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  padding: 24px 12px;
+  background: var(--ds-monitor-rule-surface);
+  border-radius: 8px;
+  color: var(--ds-muted);
+}
+.dailyscreen-workbench .ds-research-empty strong { color: var(--ds-ink); }
+.dailyscreen-workbench .ds-research-empty svg { color: var(--ds-accent); margin-bottom: 4px; }
+.dailyscreen-workbench .ds-research-empty button { margin-top: 8px; }
+.dailyscreen-workbench .ds-research-list { list-style: none; margin: 0; padding: 0; }
+.dailyscreen-workbench .ds-research-row {
+  justify-items: start;
+  padding: 12px 0;
+  gap: 8px;
+  border-top: 1px solid var(--ds-monitor-table-line);
+}
+.dailyscreen-workbench .ds-research-row:last-child { padding-bottom: 0; }
+.dailyscreen-workbench .ds-research-row .ds-research-actions { margin-top: 4px; }
+.dailyscreen-workbench .ds-research-kind {
+  display: inline-block;
+  padding: 2px 8px;
+  margin-inline-end: 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--ds-accent);
+  background: color-mix(in srgb, var(--ds-accent) 9%, var(--ds-surface));
+}
+.dailyscreen-workbench .ds-research summary { cursor: pointer; }
+.dailyscreen-workbench .ds-research summary:hover { color: var(--ds-accent); }
+.dailyscreen-workbench .ds-research pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: var(--ds-monitor-rule-surface);
+  border-radius: 8px;
+}
+@container (min-width: 720px) {
+  .dailyscreen-workbench .ds-research-row { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+  .dailyscreen-workbench .ds-research-row > * { grid-column: 1; }
+  .dailyscreen-workbench .ds-research-row > details { grid-column: 1 / -1; }
+  .dailyscreen-workbench .ds-research-row > :is(.ds-research-actions, .ds-research-time) {
+    grid-area: 1 / 2;
+    margin: 0;
+    align-self: center;
+  }
+}
+@container (max-width: 640px) {
+  .dailyscreen-workbench .ds-research { padding: 8px; }
+  .dailyscreen-workbench .ds-research-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .dailyscreen-workbench .ds-research-search { margin-inline-start: 0; }
+  .dailyscreen-workbench .ds-research-toolbar button { flex: 1; padding-inline: 2px; }
+}
 .dailyscreen-workbench .ds-research-editor textarea {
   min-height: 270px;
   resize: vertical;
@@ -69,8 +170,7 @@
 .dailyscreen-workbench .ds-monitor-topbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 8px 16px;
   min-width: 0;
   padding-bottom: 2px;
@@ -80,6 +180,8 @@
 .dailyscreen-workbench .ds-monitor-topbar > .ds-monitor-primary { flex: 0 1 auto; border-bottom: 0; }
 
 .dailyscreen-workbench .ds-monitor-range {
+  /* 换行只取决于可用宽度，不随评估操作的显隐改变。 */
+  flex: 1 1 448px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -87,8 +189,39 @@
   min-width: 0;
 }
 
-.dailyscreen-workbench .ds-monitor-date { display: inline-flex; align-items: center; gap: 4px; color: var(--ds-muted); font-size: 12px; }
-.dailyscreen-workbench .ds-monitor-date select { min-height: 32px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  min-height: 32px;
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-ink);
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-monitor-date svg { color: var(--ds-muted); }
+.dailyscreen-workbench .ds-monitor-date:hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-monitor-date[aria-expanded=true] { border-color: var(--ds-accent); }
+.dailyscreen-workbench .ds-date-legend { display: flex; gap: 12px; font-size: 12px; }
+.dailyscreen-workbench [data-evaluation] { --mark: var(--ds-accent); }
+.dailyscreen-workbench [data-evaluation="待评估"] { --mark: var(--ds-muted); }
+.dailyscreen-workbench .ds-date-legend span::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 4px 2px 0;
+  border-radius: 50%;
+  background: var(--mark);
+}
+.dailyscreen-workbench .ds-candidate-calendar-grid button[data-evaluation]:not([data-date-edge]) {
+  background-image: radial-gradient(circle at 50% 90%, var(--mark) 1.5px, transparent 2px);
+}
 
 .dailyscreen-workbench .ds-monitor-seg {
   display: inline-flex;
@@ -219,21 +352,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dailyscreen-workbench .ds-monitor-custom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  font-size: 12px;
-  color: var(--ds-muted);
-}
-.dailyscreen-workbench .ds-monitor-custom input { margin-inline-start: 4px; min-height: 30px; font-size: 13px; font-variant-numeric: tabular-nums; }
-
-.dailyscreen-workbench .ds-monitor-run { position: relative; font-size: 13px; }
+.dailyscreen-workbench .ds-monitor-run { position: relative; margin-inline-start: auto; font-size: 13px; }
 .dailyscreen-workbench .ds-monitor-run > summary {
-  display: inline-flex;
+  box-sizing: border-box;
+  display: flex;
   align-items: center;
-  min-height: 30px;
+  min-height: 34px;
   padding: 4px 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
@@ -1206,26 +1330,7 @@
   .dailyscreen-workbench .ds-monitor-page { gap: 4px; }
   .dailyscreen-workbench .ds-monitor-primary-action { min-height: 30px; padding: 2px 8px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-range { gap: 4px; }
-  .dailyscreen-workbench .ds-monitor-date { position: relative; }
-  .dailyscreen-workbench .ds-monitor-date > span { display: none; }
-  .dailyscreen-workbench .ds-monitor-date::after {
-    content: '';
-    position: absolute;
-    inset-inline-end: 8px;
-    inset-block-start: 50%;
-    width: 5px;
-    height: 5px;
-    border: solid var(--ds-muted);
-    border-width: 0 1px 1px 0;
-    transform: translateY(-75%) rotate(45deg);
-    pointer-events: none;
-  }
-  .dailyscreen-workbench .ds-monitor-date select {
-    appearance: none;
-    width: 100px;
-    max-width: 100%;
-    padding-inline: 4px 16px;
-  }
+  .dailyscreen-workbench .ds-monitor-date { min-height: 30px; padding-inline: 4px; gap: 4px; font-size: 12px; }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button { padding-inline: 4px; }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 4px; font-size: 13px; }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 8px; }
@@ -1254,4 +1359,17 @@
   .dailyscreen-workbench .ds-monitor-stats-block { padding: 8px; }
   .dailyscreen-workbench .ds-monitor-legend { gap: 2px 8px; }
   .dailyscreen-workbench .ds-monitor-readback-head h3 { font-size: 14px; }
+}
+
+.dailyscreen-workbench .ds-sort-options[aria-label="在应用中打开"]:popover-open {
+  width: 192px;
+  max-height: 50vh;
+  overflow: auto;
+  grid-template-columns: 1fr;
+}
+.dailyscreen-workbench .ds-sort-options[aria-label="在应用中打开"] button {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  gap: 8px;
 }

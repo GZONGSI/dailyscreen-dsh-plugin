@@ -126,8 +126,9 @@ export interface BusinessStatsProps {
   active: boolean
   /** 工作台业务事实版本；变化时回读统计。 */
   factsToken?: number
+  range?: { start: string; end: string }
   /**
-   * 从周期复盘带入的日期范围。`nonce` 变化才覆盖输入，避免普通重渲染冲掉用户选择。
+   * 从周期复盘带入的日期范围。`nonce` 变化时提示来源，顶部的共享范围优先。
    */
   prefill?: { startDate: string; endDate: string; nonce: number } | null
   /** 打开证券详情（只读定位）；未提供时不显示证券按钮。 */
@@ -191,9 +192,8 @@ function coverageLine(label: string, coverage: { complete: boolean; note: string
 }
 
 export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
-  // 默认范围：最近 30 天（含今天），与周期复盘默认范围一致；首帧就有可查询范围。
-  const [startDate, setStartDate] = React.useState(() => shiftDate(beijingToday(), -(DEFAULT_DAYS - 1)))
-  const [endDate, setEndDate] = React.useState(() => beijingToday())
+  const startDate = props.range?.start ?? props.prefill?.startDate ?? shiftDate(beijingToday(), -(DEFAULT_DAYS - 1))
+  const endDate = props.range?.end ?? props.prefill?.endDate ?? beijingToday()
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
   const [domain, setDomain] = React.useState<Domain>('import')
   const [observationView, setObservationView] = React.useState<'operations' | 'market'>('operations')
@@ -226,13 +226,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     setDetail(null)
   }, [])
 
-  // 从周期复盘带入日期范围；相同 nonce 不重复覆盖用户当前输入。
+  React.useEffect(() => {
+    closeDetail()
+    setNotice(null)
+  }, [startDate, endDate, closeDetail])
+
   React.useEffect(() => {
     if (!props.active || props.prefill == null) return
     if (prefillSeen.current === props.prefill.nonce) return
     prefillSeen.current = props.prefill.nonce
-    setStartDate(props.prefill.startDate)
-    setEndDate(props.prefill.endDate)
     closeDetail()
     setNotice('已按周期复盘的日期范围打开业务统计。')
   }, [props.active, props.prefill, closeDetail])
@@ -906,18 +908,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             </div>
           </div>
           <div className="ds-monitor-toolbar">
-            <div className="ds-review-dates">
-            <label className="ds-monitor-field">
-              <span>起始日</span>
-              <input type="date" value={startDate} max={endDate === '' ? undefined : endDate}
-                onChange={(event) => { setStartDate(event.target.value); closeDetail() }} />
-            </label>
-            <label className="ds-monitor-field">
-              <span>结束日</span>
-              <input type="date" value={endDate} min={startDate === '' ? undefined : startDate}
-                onChange={(event) => { setEndDate(event.target.value); closeDetail() }} />
-            </label>
-            </div>
             <div className="ds-monitor-periods" role="group" aria-label="统计粒度">
               {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
                 <button key={value} type="button"

@@ -424,6 +424,7 @@ function makeInjectedWriter(fs: FakeFs, failure?: OutcomeFileFailure) {
 // --- Adapter 装配 -------------------------------------------------------
 
 function makeAdapter(options: {
+  archiveResearch?: (name: string, bytes: Uint8Array) => Promise<unknown>
   analysis?: AnalysisHandler
   withInput?: boolean
   scope?: CollaborationScope
@@ -444,6 +445,7 @@ function makeAdapter(options: {
     hold: { retryDelayMs: 5, idleTimeoutMs: 50 },
     preStepTimeoutMs: 50,
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.archiveResearch && { archiveResearch: options.archiveResearch }),
     outcome: { writer: options.writer ?? makeInjectedWriter(fs) },
   })
   adapter.start(ctx as never)
@@ -818,6 +820,27 @@ test('成果保存复用读取时的行情截至日，后续补齐不改变旧�
   assert.equal(stamp.marketDataAsOf, '2026-11-25')
   assert.equal((stamp.objects as Array<Record<string, unknown>>)[0]?.marketDataAsOf, '2026-11-25')
   assert.equal(calls.filter((call) => call.kind === 'market.analysis').length, readsBefore, 'prepare 不重新读取行情')
+})
+
+test('正式保存自动收录成果，收录失败时仍返回已保存的工作区路径', async () => {
+  const files: string[] = []
+  const { ctx } = makeAdapter({ archiveResearch: async (name, bytes) => {
+    if (files.length) throw new Error('disk full')
+    files.push(name, Buffer.from(bytes).toString())
+  } })
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
+  const save = (title: string) => tool(ctx, 'dailyscreen_outcome').execute({
+    action: 'save', format: 'markdown', title, purpose: '测试归档', body: '复核结论',
+    start: '2026-09-01', end: '2026-11-25',
+  }, { callId: title, agent }) as Promise<Record<string, unknown>>
+  const first = await save('首次保存')
+  assert.equal(files[0], first.fileName)
+  assert.match(files[1]!, /复核结论/)
+  const second = await save('再次保存')
+  assert.ok(second.path)
+  assert.ok(second.archiveWarning)
 })
 
 test('validate 发现文件里的可见对象/区间/截至日与机器戳不一致', async () => {

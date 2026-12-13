@@ -23,6 +23,8 @@ export function CandidateCalendar(props: {
   end: string | null
   latest: string | undefined
   rangeSupported: boolean
+  evaluated?: readonly string[]
+  pending?: readonly string[]
   onApply: (start: string | null, end: string | null) => void
 }): React.ReactElement {
   const today = beijingDate.format(new Date())
@@ -93,7 +95,7 @@ export function CandidateCalendar(props: {
     )?.focus({ preventScroll: true }))
   }
 
-  const summary = !draft.start ? '全部日期'
+  const summary = !draft.start ? (props.evaluated ? '默认日期' : '全部日期')
     : inProgress ? draft.start + ' · 选择结束日期'
     : draft.start === draft.end ? draft.start : draft.start + ' 至 ' + draft.end
 
@@ -127,13 +129,15 @@ export function CandidateCalendar(props: {
         const day = month + '-' + pad(index + 1)
         const selected = Boolean(draft.start && day >= draft.start && day <= (draft.end || draft.start))
         const edge = selected && (day === draft.start || day === draft.end)
-        return <button key={day} type="button" data-candidate-day={day} data-date-edge={edge || undefined}
+        const status = props.pending?.includes(day) ? '待评估' : props.evaluated?.includes(day) ? '已评估' : undefined
+        return <button key={day} data-evaluation={status} title={status} type="button" data-candidate-day={day} data-date-edge={edge || undefined}
           aria-label={day} aria-pressed={selected} aria-current={day === today ? 'date' : undefined}
           tabIndex={day === focusedDay ? 0 : -1} data-initial-focus={day === focusedDay || undefined}
           onClick={() => pick(day)} onKeyDown={(event) => moveFocus(event, day)}
         >{index + 1}</button>
       })}
     </div>
+    {props.evaluated && <p className="ds-date-legend"><span data-evaluation="已评估">已评估</span><span data-evaluation="待评估">待评估</span></p>}
     <p className="ds-candidate-calendar-summary" aria-live="polite">{summary}</p>
     {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「运行与诊断」。</p>}
     <div className="ds-candidate-tool-footer">

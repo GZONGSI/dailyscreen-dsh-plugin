@@ -6,6 +6,10 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { listLocalResearch, readLocalResearch, storeLocalResearch } from './local-research.ts'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { BUILTIN_RESEARCH_METHODS, LOCAL_RESEARCH_LIMIT } from '../contracts/research.ts'
 import { RESEARCH_TEXT_LIMIT } from './research-files.ts'
 
 import { API_PREFIX, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type CoreRecoverRequest, type SourceKind } from '../contracts/api.ts'
@@ -101,7 +105,7 @@ const MONITORING_HIT_PAGE_MAX = 200
 const MONITORING_REVIEW_PAGE = 20
 const MONITORING_REVIEW_PAGE_MAX = 100
 
-type ConnectionGuard = (req: IncomingMessage) => 401 | 403 | 503 | undefined
+type ConnectionGuard = (req: IncomingMessage, peer?: object) => 401 | 403 | 503 | undefined
 
 /** 内部错误码 → HTTP 状态。`invalid-*` 与 `*-not-found` 由通配规则兜住。 */
 const STATUS_BY_CODE: Record<string, number> = {
@@ -225,10 +229,10 @@ export function createApiHandler(
   authenticate: ConnectionGuard,
   assistant?: AssistantPackage,
   collaboration?: CollaborationAdapter,
-): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  return async (req, res) => {
+): (req: IncomingMessage, res: ServerResponse, peer?: object) => Promise<void> {
+  return async (req, res, peer) => {
     try {
-      const rejection = authenticate(req)
+      const rejection = authenticate(req, peer)
       if (rejection === 503) throw new HttpError(503, 'connection-unavailable', '宿主认证尚未就绪，请稍后重试')
       if (rejection === 401) throw new HttpError(401, 'unauthenticated', '请通过宿主登录后重试')
       if (rejection === 403) throw new HttpError(403, 'forbidden', '宿主拒绝了该来源的请求')
@@ -289,6 +293,37 @@ async function dispatch(
       query: (url.searchParams.get('query') ?? '').slice(0, 120),
       ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}),
     }))
+    return
+  }
+
+  if (path === `${API_PREFIX}/research-local`) {
+    requireSameOrigin(req)
+    const { dataDir } = await runtime.prepare()
+    const kind = url.searchParams.get('kind') === 'methods' ? 'methods' : 'files'
+    if (req.method === 'POST') {
+      const bytes = await readRawBody(req, LOCAL_RESEARCH_LIMIT)
+      writeJson(res, 200, await storeLocalResearch(dataDir, url.searchParams.get('name') ?? '', bytes, kind))
+      return
+    }
+    if (!requireMethod(req, 'GET', res)) return
+    const id = url.searchParams.get('id')
+    if (!id) {
+      if (kind === 'methods') {
+        for (const name of BUILTIN_RESEARCH_METHODS) {
+          const bytes = await readFile(join(runtime.pluginRoot, 'skills', name, 'SKILL.md'))
+          await storeLocalResearch(dataDir, name + '.md', bytes, kind)
+        }
+      }
+      writeJson(res, 200, await listLocalResearch(dataDir, kind))
+    } else {
+      const { info, bytes, text } = await readLocalResearch(dataDir, id, kind)
+      if (url.searchParams.has('download')) writeBinary(res, 200, bytes, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(info.path).replaceAll("'", '%27'),
+        'x-content-type-options': 'nosniff',
+      })
+      else writeJson(res, 200, { text })
+    }
     return
   }
 

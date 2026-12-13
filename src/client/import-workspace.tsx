@@ -205,8 +205,11 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [unfinished, setUnfinished] = React.useState<ImportRequest[]>([])
   const [currentBatch, setCurrentBatch] = React.useState<{ id: string; offset: number } | null>(null)
   const [historyBatch, setHistoryBatch] = React.useState<{ id: string; offset: number } | null>(null)
-  const selectedId = (historyBatch ?? currentBatch)?.id ?? null
-  const detailOffset = (historyBatch ?? currentBatch)?.offset ?? 0
+  // 最新批次只跟随首页，翻阅历史列表不改变默认结果。
+  const [latestBatch, setLatestBatch] = React.useState<{ id: string; offset: number } | null>(null)
+  const activeBatch = historyBatch ?? currentBatch ?? latestBatch
+  const selectedId = activeBatch?.id ?? null
+  const detailOffset = activeBatch?.offset ?? 0
   const [detail, setDetail] = React.useState<ImportBatchDetail | null>(null)
   const [dragging, setDragging] = React.useState(false)
   const [resolveBusy, setResolveBusy] = React.useState(false)
@@ -270,6 +273,10 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         const [listed, requests] = await Promise.all([api.listBatches(BATCH_PAGE, batchOffset), api.listRequests()])
         if (!alive.current || id !== batchSeq.current) return
         batchReadAt.current = new Date().toISOString()
+        if (listed.offset === 0) {
+          const latest = listed.batches[0]?.batchId
+          setLatestBatch(previous => !latest ? null : previous?.id === latest ? previous : { id: latest, offset: 0 })
+        }
         setBatches(listed.batches)
         setBatchTotal(listed.total)
         setBatchesFrom(listed.offset)
@@ -328,8 +335,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   activeDetail.current = loadDetail
 
   React.useEffect(() => {
-    void loadBatches()
-  }, [loadBatches])
+    if (props.active) void loadBatches()
+  }, [props.active, loadBatches])
 
   React.useEffect(() => {
     void loadDetail()
@@ -635,17 +642,18 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   }
 
   const setDetailOffset = (change: (offset: number) => number): void => {
-    const setBatch = historyBatch === null ? setCurrentBatch : setHistoryBatch
+    const setBatch = historyBatch ? setHistoryBatch : currentBatch ? setCurrentBatch : setLatestBatch
     setBatch((view) => view === null ? null : { ...view, offset: change(view.offset) })
   }
 
   const selected = detail?.batchId === selectedId ? detail : null
-  const resultLabel = historyBatch === null ? '本次结果' : '历史批次'
+  const defaultLabel = currentBatch ? '本次结果' : latestBatch ? '最新批次' : '批次结果'
+  const resultLabel = historyBatch ? '历史批次' : defaultLabel
   const returnToCurrent = historyBatch === null ? null : (
     <button type="button" style={textButton} onClick={() => {
       setHistoryBatch(null)
       window.requestAnimationFrame(() => historyTrigger.current?.focus())
-    }}>返回本次结果</button>
+    }}>返回{defaultLabel}</button>
   )
   const publishedBatches = result?.sources.filter((source) => source.status === 'published') ?? []
   const waiting = result?.sources.filter((source) =>
@@ -883,7 +891,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               )}
             </section>
           ) : (
-            <section className="ds-import-result" style={card} aria-label="批次导入结果">
+            <section className="ds-import-result" data-result-id={selected.batchId} style={card} aria-label="批次导入结果">
               <div className="ds-import-result-header" style={cardHeader}>
                 <h2 className="ds-import-heading" ref={resultTitle} tabIndex={-1}>{resultLabel}</h2>
                 <span style={badge(statusStyle(selected.status).tone)}>{statusStyle(selected.status).label}</span>
@@ -1151,8 +1159,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                       <button
                         type="button"
                         data-batch-id={batch.batchId}
-                        style={listItem(batch.batchId === historyBatch?.id)}
-                        aria-current={batch.batchId === historyBatch?.id || undefined}
+                        style={listItem(batch.batchId === selectedId)}
+                        aria-current={batch.batchId === selectedId || undefined}
                         onClick={(event) => {
                           historyTrigger.current = event.currentTarget
                           setHistoryBatch({ id: batch.batchId, offset: 0 })
