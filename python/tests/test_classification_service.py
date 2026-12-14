@@ -603,6 +603,22 @@ class FilterTest(ClassificationTestBase):
         self.assertEqual(cleared["position"], queue["position"])
         self.assertEqual(len(cleared["items"]), 4)
 
+    def test_clear_search_restores_origin_after_opening_results_and_restart(self) -> None:
+        self.prepare()
+        self.filter(filters={"library": True})
+        origin = self.view("000004.SZ")
+        hit = self.filter(search="000001")
+        self.assertNotEqual(hit["selectionRevision"], origin["selectionRevision"])
+        opened = self.view("000001.SZ")
+        self.assertEqual(opened["selectionRevision"], hit["selectionRevision"])
+        self.filter(search="000002")
+        self.restart()
+        restored = self.filter(search="")
+        self.assertEqual(restored["current"]["candidateId"], "000004.SZ")
+        self.assertEqual(restored["position"], origin["position"])
+        self.assertEqual(self.codes(restored), self.codes(origin))
+        self.assertNotEqual(restored["selectionRevision"], hit["selectionRevision"])
+
     def test_search_does_not_replace_the_previous_round(self) -> None:
         self.prepare()
         queue = self.filter(filters={"library": True, "states": ["pending", "later"]})
@@ -835,6 +851,36 @@ class RoundTest(ClassificationTestBase):
         self.round_("previous")
         second = self.round_("return")
         self.assertEqual(self.codes(second), ["000001", "000004"])
+
+    def test_review_advance_rejects_late_view_and_preserves_selection_within_round(self) -> None:
+        self.import_codes(["000001", "000002"])
+        first = self.view("000001.SZ")
+        moved = self.act("later", self.item("000001.SZ"))["queue"]
+        self.assertEqual(moved["selectionRevision"], first["selectionRevision"])
+        second = self.act("dismiss", self.item("000002.SZ"))["queue"]
+        self.assertNotEqual(second["selectionRevision"], first["selectionRevision"])
+        self.restart()
+        self.assertEqual(self.queue()["selectionRevision"], second["selectionRevision"])
+        previous = self.round_("previous")
+        self.assertNotEqual(previous["selectionRevision"], second["selectionRevision"])
+        old = self.view("000001.SZ")
+        advanced = self.act("dismiss", self.item("000001.SZ"))["queue"]
+        self.assertEqual(advanced["position"], 2)
+        self.assertGreater(advanced["navigationRevision"], old["navigationRevision"])
+        with self.assertRaises(CoreError) as caught:
+            self.view("000001.SZ", old)
+        self.assertEqual(caught.exception.code, "state-conflict")
+        self.assertEqual(self.queue()["position"], 2)
+
+    def test_reimport_and_later_during_review_do_not_append(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        self.round_("previous")
+        self.clock.advance(days=1)
+        self.import_codes(["000002"])
+        self.assertEqual(self.act("later", self.item("000002.SZ"))["succeeded"], 1)
+        self.assertEqual(self.codes(self.round_("return")), ["000001"])
 
     def test_reviewing_the_previous_round_never_starts_a_new_round(self) -> None:
         self.import_codes(["000001", "000002"])

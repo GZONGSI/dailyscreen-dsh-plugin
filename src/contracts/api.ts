@@ -886,6 +886,8 @@ export interface CandidateQueueResponse {
   /** 已有每日入选的导入日（降序），供筛选下拉。 */
   dates: string[]
   navigationRevision: number
+  /** 更换名单、轮次或查找条件时变化，普通导航和业务更新保留。 */
+  selectionRevision: number
   selectionToken: string
   nextStep: string
   /** 导航命令：false 表示位置已变化，服务端只回报真实位置。 */

@@ -8,7 +8,16 @@
  * @module client/candidate-actions
  */
 
-import type { CandidateAction, CandidateRow } from '../contracts/api.ts'
+import { MAX_CANDIDATE_ACTION_ITEMS, type CandidateAction, type CandidateActionItem, type CandidateRow } from '../contracts/api.ts'
+
+/** 初次确认与失败重试遵守同一请求上限，每包独立核对回执。 */
+export function batchRequests(items: CandidateActionItem[]): { requestId: string; items: CandidateActionItem[] }[] {
+  const requests = []
+  for (let start = 0; start < items.length; start += MAX_CANDIDATE_ACTION_ITEMS) {
+    requests.push({ requestId: crypto.randomUUID(), items: items.slice(start, start + MAX_CANDIDATE_ACTION_ITEMS) })
+  }
+  return requests
+}
 
 /** 批量动作只有三项：重新归类、稍后处理与清理（Q31）。 */
 export type BatchCandidateAction = 'reclassify' | 'later' | 'clear'

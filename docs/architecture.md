@@ -5,7 +5,7 @@
 | 后续决定 | ADR |
 | --- | --- |
 | 显式原生引用绑定单条消息，读取范围与写入授权分别核验 | [ADR 0002](adr/0002-native-page-object-reference.md) |
-| 主区与会话右栏共用工作台，外部证券详情只读且不写业务位置，列表内点击才推进各自位置 | [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) |
+| 主区与会话右栏共用工作台，打开与关闭外部证券详情不写业务位置，列表内点击才推进各自位置 | [ADR 0003](adr/0003-workbench-navigation-and-refresh.md) |
 | Core 运行可调整的确定性监控规则，留存和发布结果，支持周期复盘 | [ADR 0004](adr/0004-monitoring-rules-and-publication.md) |
 | 观察关系拥有组内星标和关注理由 | [ADR 0005](adr/0005-observation-group-stars.md) |
 | 分析成果保存为普通工作区文件，Research 退出运行时 | [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md) |

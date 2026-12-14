@@ -12,7 +12,6 @@
 import * as React from 'react'
 
 import {
-  MAX_CANDIDATE_ACTION_ITEMS,
   type CandidateAction,
   type CandidateActionItem,
   type CandidateActionOutcome,
@@ -26,7 +25,7 @@ import {
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
-import { batchEligible, type BatchCandidateAction, type CandidateRowAction, type CandidateRowPanelAction } from './candidate-actions.ts'
+import { batchEligible, batchRequests, type BatchCandidateAction, type CandidateRowAction, type CandidateRowPanelAction } from './candidate-actions.ts'
 import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults, batchCounts } from './candidate-batch.tsx'
 import { useNearbyCharts } from './market-chart.tsx'
 import { CandidateDetailCard } from './candidate-detail.tsx'
@@ -134,6 +133,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
     const current = queueRef.current
     if (current !== null && next.navigationRevision < current.navigationRevision) return false
+    if (current !== null && next.selectionRevision !== current.selectionRevision) {
+      setSelection(new Map())
+      setSelectionToken(null)
+      setAnchor(null)
+      setBatchDialog(null)
+      setBatchResult(null)
+    }
     queueRef.current = next
     setQueue(next)
     if (listOffset.current === next.offset) listScroll.current = listRef.current?.scrollTop ?? listScroll.current
@@ -283,13 +289,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       // 回执重放只证明命令已提交；其中的位置快照可能已被另一入口推进，
       // 按最新事实回读，不凭旧行号继续导航（Q48）。
       if (!outcome.replayed && applyCommandResult(outcome.result)) {
-        // Q33：更换筛选/排序、切换轮次或开始最新归类时清空勾选；翻页与导航保留。
-        if (operation.name !== 'candidate.navigate' && operation.name !== 'candidate.view') {
-          setSelection(new Map())
-          setSelectionToken(null)
-          setAnchor(null)
-          setBatchResult(null)
-        }
         return true
       }
       // 回执重放或回执里的队列不可用时，按最新事实读当前证券所在页；
@@ -596,10 +595,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (batchDialog === null) return
     const items = batchDialog.rows.map((row) => ({ candidateId: row.candidateId, expectedRevision: row.revision }))
     setBatchDialog(null)
-    const requests: PendingAction['requests'] = []
-    for (let start = 0; start < items.length; start += MAX_CANDIDATE_ACTION_ITEMS) {
-      requests.push({ requestId: crypto.randomUUID(), items: items.slice(start, start + MAX_CANDIDATE_ACTION_ITEMS) })
-    }
+    const requests = batchRequests(items)
     void submitAction({ action: batchDialog.action, scope: { kind: 'batch' }, requests })
   }, [batchDialog, submitAction])
 
@@ -630,7 +626,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       setError('这些候选已不存在，无法重试。')
       return
     }
-    const requests: PendingAction['requests'] = [{ requestId: crypto.randomUUID(), items }]
+    const requests = batchRequests(items)
     void submitAction({ action: batchResult.action, scope: { kind: 'batch' }, requests })
   }, [batchResult, submitAction])
 
@@ -684,7 +680,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       const rows = new Map<string, CandidateRow>()
       for (let offset = 0; offset < current.total; offset += PAGE_SIZE) {
         const page = await api.fetchQueue(PAGE_SIZE, offset)
-        if (page.selectionToken !== current.selectionToken) {
+        if (page.selectionRevision !== current.selectionRevision || page.selectionToken !== current.selectionToken) {
           throw new Error('候选范围已变化，请重新读取后重新全选。')
         }
         for (const item of page.items) rows.set(item.candidateId, item)

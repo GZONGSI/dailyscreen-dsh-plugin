@@ -2966,6 +2966,7 @@ function candidateQueue(
     latestImportTotal: rows.length,
     dates: ['2026-12-13'],
     navigationRevision: options.revision,
+    selectionRevision: 0,
     selectionToken: `token-${options.revision}`,
     nextSecurityIds: [],
     nextStep: '',
@@ -3013,6 +3014,98 @@ function clickButton(elements: readonly ElementLike[], text: string): boolean {
   ;(button?.props?.onClick as (() => void) | undefined)?.()
   return button !== undefined
 }
+
+test('候选批量重试：跨页全选 502 只，501 项冲突只重试失败项并重新分包', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = Array.from({ length: 502 }, (_, i) => candidateRow(String(i), String(i).padStart(6, '0')))
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  type Item = { candidateId: string; expectedRevision: number }
+  const batches: Item[][] = []
+  const ids = new Set<string>()
+  const stub = stubFetch(async (url, init) => {
+    const query = new URL(url, 'http://test').searchParams
+    if (url.includes('/candidates?')) {
+      const offset = Number(query.get('offset'))
+      const queue = candidateQueue(rows, { position: 1, revision: 1, viewedIds: ['0'], offset })
+      return { ...queue, items: rows.slice(offset, offset + 100) }
+    }
+    if (url.includes('/candidate?')) return { ...rows[Number(query.get('candidateId'))], revision: 2 }
+    if (!url.endsWith('/execute')) throw new Error(url)
+    const { requestId, command } = JSON.parse(String(init?.body))
+    ids.add(requestId)
+    const items: Item[] = command.input.items
+    batches.push(items)
+    const results = items.map(({ candidateId, expectedRevision }) => ({
+      candidateId, success: candidateId === '0' || expectedRevision === 2,
+    }))
+    const succeeded = results.filter((entry) => entry.success).length
+    return { result: { requestId, action: 'clear', results, succeeded, failed: items.length - succeeded } }
+  })
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, { active: true, surface: 'main' }))
+  const toolbar = () => render().find((node) => node.props?.onMode)?.props
+  try {
+    render()
+    await tick()
+    ;(toolbar()?.onMode as (mode: string) => void)('list')
+    const list = render().find((node) => node.props?.onToggleAll)?.props
+    ;(list?.onToggleAll as () => void)()
+    await tick()
+    assert.equal(toolbar()?.selectionCount, 502)
+    ;(toolbar()?.onBatch as (action: string) => void)('clear')
+    const dialog = render().find((node) => node.props?.onConfirm && node.props?.action === 'clear')
+    ;(dialog?.props?.onConfirm as () => void)()
+    await tick()
+    assert.equal(toolbar()?.selectionCount, 501)
+    const result = render().find((node) => node.props?.outcome && node.props?.onRetry)
+    ;(result?.props?.onRetry as () => void)()
+    await tick()
+    assert.deepEqual(batches.map((batch) => batch.length), [500, 2, 500, 1])
+    assert.deepEqual(batches.slice(2).flat(), rows.slice(1).map(({ candidateId }) => ({ candidateId, expectedRevision: 2 })))
+    assert.equal(ids.size, 4)
+    assert.equal(toolbar()?.selectionCount, 0)
+  } finally {
+    stub.restore()
+    globalThis.requestAnimationFrame = frame
+  }
+})
+
+test('候选：队尾单股决定自动换轮后清空旧勾选', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002')]
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  const stub = stubFetch(async (url) => {
+    if (url.includes('/candidates')) return candidateQueue(rows, { position: 2, revision: 1, viewedIds: ['B'] })
+    if (url.endsWith('/execute')) {
+      const queue = candidateQueue(rows.slice(0, 1), { position: 1, revision: 2 })
+      return { result: { ...candidateActionOutcome(rows[1]!, { ...queue, selectionRevision: 2 }),
+        action: 'dismiss', advance: { kind: 'round' } } }
+    }
+    throw new Error(url)
+  })
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, { active: true, surface: 'main' }))
+  const toolbar = () => render().find((node) => node.props?.onMode)?.props
+  try {
+    render()
+    await tick()
+    ;(toolbar()?.onMode as (mode: string) => void)('list')
+    const list = render().find((node) => node.props?.onToggleAll)?.props
+    ;(list?.onToggle as (id: string, shift: boolean) => void)('A', false)
+    assert.equal(toolbar()?.selectionCount, 1)
+    ;(list?.onAction as (row: unknown, action: string) => void)(rows[1], 'dismiss')
+    await tick()
+    await tick()
+    assert.equal(toolbar()?.selectionCount, 0)
+  } finally {
+    stub.restore()
+    globalThis.requestAnimationFrame = frame
+  }
+})
 
 test('候选单股决定：回执带匹配队列，正常保存不再重复读取同一页', async () => {
   const runtime = createHookRuntime()
@@ -3396,17 +3489,23 @@ test('观察：另一入口切换范围后，焦点回执触发整体回读而�
   const tick = () => new Promise((resolve) => setImmediate(resolve))
   const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default', 'other'] }
   const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default', 'other'] }
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  let release!: () => void
+  const delayed = new Promise<void>((resolve) => { release = resolve })
+  const clicks: string[] = []
   let revision = 0
   let scope: string | null = null
   let viewReads = 0
   const stub = stubFetch(async (url, init) => {
     if (url.endsWith('/execute')) {
       // 另一入口已经切到「其他组」；本入口点选时的回执带回该范围与位置。
+      clicks.push(JSON.parse(String(init?.body)).command.input.securityId)
       revision += 1
       scope = 'other'
       return {
         result: {
-          state: { groupId: 'other', sort: 'joined', currentSecurityId: b.securityId },
+          state: { groupId: 'other', sort: 'joined', currentSecurityId: clicks.at(-1) },
           navigationRevision: revision,
         },
       }
@@ -3417,18 +3516,20 @@ test('观察：另一入口切换范围后，焦点回执触发整体回读而�
       return { ...stock, exchange: 'SZ', notes: [] }
     }
     viewReads += 1
-    const scoped = scope === 'other'
+    const snapshot = clicks.at(-1) ?? a.securityId
+    const version = revision
+    if (viewReads === 2) await delayed
     return {
       groups: [
         { groupId: 'default', name: '默认观察组', memberCount: 2 },
         { groupId: 'other', name: '其他组', memberCount: 2 },
       ],
-      total: 2, filteredTotal: scoped ? 1 : 2, stocks: scoped ? [b] : [a, b], offset: 0, limit: 50,
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
       state: {
         groupId: scope, sort: 'joined',
-        currentSecurityId: scoped ? b.securityId : a.securityId,
+        currentSecurityId: snapshot,
       },
-      navigationRevision: revision,
+      navigationRevision: version,
       groupTotal: 2,
     }
   })
@@ -3448,14 +3549,24 @@ test('观察：另一入口切换范围后，焦点回执触发整体回读而�
     await tick()
     await tick()
     assert.equal(viewReads, 2, '范围不一致时整体回读一次，而不是把新 state 合进旧列表')
+    const card = render().find((node) => node.props?.candidate)?.props as ObservationDetailProps
+    card.onBack!()
+    ;(members()?.onStock as (securityId: string) => void)(a.securityId)
+    await tick()
+    release()
+    await tick()
+    await tick()
+    assert.deepEqual(clicks, [b.securityId, a.securityId], '跨组回读期间再次点选也要保存')
     const elements = render()
     const chips = elements.filter((element) => element.props?.className === 'ds-observation-group-select')
     const other = chips.find((chip) => elementText(chip.children).includes('其他组'))
     assert.equal(other?.props?.['aria-current'], true, '回读后选中服务端的当前范围')
     const detail = elements.find((element) => element.props?.candidate)?.props?.candidate as
       { securityId?: string } | undefined
-    assert.equal(detail?.securityId, b.securityId, '详情与最终选择一致')
+    assert.equal(detail?.securityId, a.securityId, '详情与最终选择一致')
   } finally {
+    release()
+    globalThis.requestAnimationFrame = frame
     stub.restore()
   }
 })

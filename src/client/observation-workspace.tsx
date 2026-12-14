@@ -236,7 +236,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       void loadDetail(next.state.currentSecurityId)
       return true
     } catch (cause) {
-      if (token === readSeq.current) setError(messageOf(cause))
+      if (token !== readSeq.current) return true
+      setError(messageOf(cause))
       return false
     } finally {
       if (token === readSeq.current) setLoading(false)
@@ -346,12 +347,13 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         }
         target = focusQueued.current
       }
-      if (reconcile && !await load({ spinner: false, keepError: true })) {
-        setError('观察位置已保存；读取最新观察列表失败，请稍后重新读取。')
-      }
     } finally {
       focusFlight.current = false
       focusQueued.current = null
+    }
+    // 串行的是写入。回读期间的新点选立即发出，并通过 readSeq 作废这次回读。
+    if (reconcile && !await load({ spinner: false, keepError: true })) {
+      setError('观察位置已保存；读取最新观察列表失败，请稍后重新读取。')
     }
   }, [applyPosition, applySelection, load])
 

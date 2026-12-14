@@ -175,6 +175,12 @@ class ClassificationService:
 
     # --- 命令 ---
 
+    @staticmethod
+    def _mark_viewed(conn: sqlite3.Connection, active: queue.Round, candidate_id: str, now: datetime) -> None:
+        """同步记录本轮已查看标记和证券的最近查看时间。"""
+        queue.mark_viewed(active, candidate_id)
+        store.mark_viewed(conn, candidate_id, utc_stamp(now))
+
     def view(
         self,
         request_id: str,
@@ -200,8 +206,7 @@ class ClassificationService:
                     f"{candidate_id} 不在当前工作队列；查找仅限当前队列，整库请用工作台全局搜索",
                 )
             queue.open_at(active, members.index(candidate_id))
-            queue.mark_viewed(active, candidate_id)
-            store.mark_viewed(conn, candidate_id, utc_stamp(now))
+            self._mark_viewed(conn, active, candidate_id, now)
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             # 回执就是界面要采用的下一页：定位可能跨页，按新位置所在页返回，
@@ -244,14 +249,23 @@ class ClassificationService:
                 # 摘要入口再次点击时按最新状态重新生成成员（Q10）。
                 or refresh
             )
-            if "search" in payload:
-                state["search"] = normalize_search(payload.get("search"))
-            elif regenerated:
-                # 筛选或排序确定新的工作队列时，队列内查找从空开始（Q10/Q46）。
-                state["search"] = ""
-            if regenerated:
-                self._generate(conn, state, now=now)
             state["navigationRevision"] += 1
+            if regenerated:
+                state["search"] = ""
+                self._generate(conn, state, now=now)
+            if "search" in payload:
+                search = normalize_search(payload.get("search"))
+                active = self._active(state)
+                data = state["queue"]
+                if search and not state["search"]:
+                    data["searchOrigin"] = queue.current_id(active)
+                elif not search and state["search"]:
+                    origin = data.pop("searchOrigin", None)
+                    if origin in active["members"]:
+                        queue.open_at(active, active["members"].index(origin))
+                if search != state["search"]:
+                    data["selectionRevision"] = state["navigationRevision"]
+                state["search"] = search
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, now=now, offset=0 if regenerated else None)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_FILTER, result, now)
@@ -290,8 +304,7 @@ class ClassificationService:
             if moved:
                 # 只有界面确实打开了详情（card 模式）时才标记已查看（Q12）。
                 if mark_viewed and (current := queue.current_id(active)) is not None:
-                    queue.mark_viewed(active, current)
-                    store.mark_viewed(conn, current, utc_stamp(now))
+                    self._mark_viewed(conn, active, current, now)
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, now=now, offset=None, moved=moved)
@@ -379,8 +392,6 @@ class ClassificationService:
             advance = self._after_actions(
                 conn, state, action, results, now=now, single=mode == "single"
             )
-            if advance is not None and advance.get("kind") in ("next", "round"):
-                state["navigationRevision"] += 1
             store.save_view_state(conn, state, stamp, viewer)
             result = {
                 "requestId": request_id,
@@ -413,8 +424,8 @@ class ClassificationService:
             state["filters"] = _default_filters()
             state["sort"] = dict(DEFAULT_SORT)
             state["search"] = ""
-            self._generate(conn, state, now=now)
             state["navigationRevision"] += 1
+            self._generate(conn, state, now=now)
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, now=now, offset=0)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_START, result, now)
@@ -455,7 +466,7 @@ class ClassificationService:
                 if data["phase"] != "previous":
                     raise DomainError(protocol.ERR_STATE_CONFLICT, "当前已经在当前轮")
                 self._return_to_current(conn, state)
-            state["navigationRevision"] += 1
+            self._round_changed(state)
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             result = self._workspace(conn, state, now=now, offset=None)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_ROUND, result, now)
@@ -484,18 +495,9 @@ class ClassificationService:
         if raw is None or raw["queue"] is None:
             return None
         state = self._state_from_raw(conn, raw)
-        data = state["queue"]
-        active = self._active(state)
-        if queue.current_id(active) != candidate_id:
-            if data["phase"] == "previous":
-                self._remember_append(data, candidate_id)
-                store.save_view_state(conn, state, utc_stamp(now), viewer)
+        if queue.current_id(self._active(state)) != candidate_id:
             return None
         advance = self._advance_after_decision(conn, state, candidate_id)
-        if data["phase"] == "previous":
-            self._remember_append(data, candidate_id)
-        if advance is not None and advance.get("kind") in ("next", "round"):
-            state["navigationRevision"] += 1
         store.save_view_state(conn, state, utc_stamp(now), viewer)
         return {
             "advance": advance,
@@ -512,12 +514,14 @@ class ClassificationService:
             return None
         if data["phase"] == "previous":
             # 回看期间只沿原名单前进，停在末只也不换轮。
-            queue.move(active, "next")
+            if queue.move(active, "next"):
+                state["navigationRevision"] += 1
             return {"kind": "previous"}
         left = queue.remaining(active, self._state_of(conn))
         started = active.get("startedRemaining")
         started = left if not isinstance(started, int) else started
         if queue.move(active, "next"):
+            state["navigationRevision"] += 1
             return {"kind": "next"}
         # 队尾：按 Q25 决定停留、自动换轮或提示继续处理。
         if left == 0:
@@ -525,6 +529,7 @@ class ClassificationService:
             return {"kind": "done", "remaining": 0}
         if left < started:
             self._next_round(conn, state)
+            self._round_changed(state)
             return {"kind": "round", "remaining": left}
         active["continue"] = True
         return {"kind": "continue", "remaining": left}
@@ -545,20 +550,15 @@ class ClassificationService:
         """
         data = state["queue"]
         succeeded = [row["candidateId"] for row in results if row["success"]]
-        if data["phase"] == "previous":
+        if data["phase"] == "previous" and action == "reclassify":
             for candidate_id in succeeded:
-                self._remember_append(data, candidate_id)
+                if candidate_id in data["previous"]["members"] and candidate_id not in data["append"]:
+                    data["append"].append(candidate_id)
         if action == "reclassify" or not single:
             return None
         if len(results) == 1 and succeeded:
             return self._advance_after_decision(conn, state, succeeded[0])
         return None
-
-    @staticmethod
-    def _remember_append(data: dict[str, Any], candidate_id: str) -> None:
-        appended = data.setdefault("append", [])
-        if candidate_id not in appended:
-            appended.append(candidate_id)
 
     # --- 队列生成与轮次 ---
 
@@ -574,7 +574,18 @@ class ClassificationService:
         current = queue.new_round(members, started_remaining=remaining)
         if members:
             queue.open_at(current, 0)
-        state["queue"] = {"current": current, "previous": None, "phase": "current", "append": []}
+        state["queue"] = {
+            "current": current, "previous": None, "phase": "current", "append": [],
+            "selectionRevision": state["navigationRevision"],
+        }
+
+    @staticmethod
+    def _round_changed(state: dict[str, Any]) -> None:
+        # 查找起点和勾选只属于切换前的名单。
+        state["search"] = ""
+        state["queue"].pop("searchOrigin", None)
+        state["navigationRevision"] += 1
+        state["queue"]["selectionRevision"] = state["navigationRevision"]
 
     def _next_round(self, conn: sqlite3.Connection, state: dict[str, Any]) -> None:
         """把当前轮里仍待归类的证券按原顺序收成下一轮，旧轮保存为上一轮快照（Q8/Q27）。"""
@@ -660,6 +671,8 @@ class ClassificationService:
                 "previous": previous,
                 "phase": phase,
                 "append": appended,
+                "searchOrigin": data.get("searchOrigin"),
+                "selectionRevision": data.get("selectionRevision", 0),
             },
             "navigationRevision": int(raw["navigationRevision"]),
         }
@@ -979,6 +992,7 @@ class ClassificationService:
             "latestImportTotal": 0,
             "dates": sorted({entry["importDate"] for row in rows for entry in row["selections"]}, reverse=True),
             "navigationRevision": state["navigationRevision"],
+            "selectionRevision": data["selectionRevision"],
             "selectionToken": sha256_text(canonical_json(
                 [(member, by_id[member]["revision"]) for member in members]
             )),
