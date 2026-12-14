@@ -46,6 +46,7 @@ import {
   saveSurfacePreference,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
+import { SecurityDetailOverlay } from './security-detail.tsx'
 import { badge, button, cardHeader, cardTitle, color, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
 import { formatTime } from './time.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
@@ -239,7 +240,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const chartPages = React.useMemo(() => new ChartPages(api.fetchMarketSeries),
     [tab, publication, refreshSignal, status?.isolation.dataDir, status?.worker.instanceId])
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
-  const [observationEpoch, setObservationEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
   // 信号：触发点只推进与本次变化相关的区域，不再无差别三连推（见下方 bumpFactsForTab）。
   const [candidateFacts, setCandidateFacts] = React.useState(0)
@@ -278,19 +278,17 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [tight, setTight] = React.useState(false)
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisNotice, setAnalysisNotice] = React.useState<StartAnalysisOutcome | null>(null)
-  const [pendingOpen, setPendingOpen] = React.useState<{
-    item: SecuritySearchItem
-    target: 'queue' | 'observation'
-    requestId: string
-  } | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
   const [pendingRequestId, setPendingRequestId] = React.useState<string | null>(null)
   /**
-   * 从监控提示只读定位候选：只带证券身份和递增 nonce 切到候选页，
-   * 由候选页按 `candidate.detail` 打开临时详情；不写 `candidate.view` 游标。
-   * 读取失败时再点一次「打开候选（只读）」即用新 nonce 重试。
+   * 独立「证券详情」浮层（Spec Q47）：全局搜索、监控提醒、统计与研究成果引用的同一
+   * 入口。只读打开证券详情，不切页签、不写候选队列位置、观察位置或查看标记。
    */
-  const [candidateOpen, setCandidateOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
+  const [securityDetail, setSecurityDetail] = React.useState<{ securityId: string; nonce: number } | null>(null)
+  const openSecurityDetail = (securityId: string): void => {
+    if (securityId.trim() === '') return
+    setSecurityDetail((current) => ({ securityId: securityId.trim(), nonce: (current?.nonce ?? 0) + 1 }))
+  }
   /** Q21：导入页「开始归类」的当前队列摘要；有剩余任务时先让用户选择。 */
   const [startDialog, setStartDialog] = React.useState<{
     queue: CandidateQueueResponse | null
@@ -381,7 +379,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   const closeSearch = (restoreFocus = false): boolean => {
-    if (pendingOpen !== null || searching) return false
+    if (searching) return false
     setSearch(null)
     setSearchError(null)
     if (restoreFocus) searchInput.current?.focus()
@@ -919,7 +917,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
     setSearching(true)
     setSearchError(null)
-    setPendingOpen(null)
     try {
       setSearch(await api.searchSecurities(term, MAX_SEARCH_ROWS))
     } catch (cause) {
@@ -930,57 +927,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }
 
-  const openSearchResult = async (
-    item: SecuritySearchItem,
-    target: 'queue' | 'observation',
-    retry = false,
-  ): Promise<void> => {
-    if (searching || (pendingOpen !== null && !retry)) return
-    if (target === 'queue') {
-      // 全局搜索是外部引用：打开只读证券详情，不写候选队列位置（Q34/Q47）。
-      openCandidateReadOnly(item.securityId)
-      setSearch(null)
-      return
-    }
-    const operation = retry && pendingOpen !== null
-      ? pendingOpen
-      : { item, target, requestId: crypto.randomUUID() }
-    setSearching(true)
-    setSearchError(null)
-    try {
-      await recoverCommand(
-        'observation.focus',
-        { securityId: operation.item.securityId },
-        operation.requestId,
-        retry,
-      )
-      setPendingOpen(null)
-      setTab(operation.target)
-      setObservationEpoch((value) => value + 1)
-      setSearch(null)
-    } catch (cause) {
-      if (rejected(cause)) {
-        setPendingOpen(null)
-        setSearchError(messageOf(cause))
-      } else {
-        setPendingOpen(operation)
-        setSearchError('没有拿到打开结果的确定结果；可用原请求核对，不会重复移动。')
-      }
-    } finally {
-      setSearching(false)
-    }
-  }
-
   /**
-   * 从监控提示只读定位候选：切到候选页并给出证券身份 + nonce。
-   *
-   * 候选页按递增的 nonce 只读加载 `candidate.detail`，不写 `candidate.view` 游标；
-   * 只有用户在临时详情里点「从这里继续归类」才保存位置。读取失败时再次点击本按钮
-   * 即用新 nonce 重试，不会替用户移动队列。
+   * 全局搜索是外部引用：统一打开独立「证券详情」（Q47），不切页签，也不写候选队列
+   * 位置、观察位置或查看标记。打开浮层本身不产生任何业务写入。
    */
-  const openCandidateReadOnly = (securityId: string): void => {
-    setCandidateOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
-    setTab('queue')
+  const openSearchResult = (item: SecuritySearchItem): void => {
+    if (searching) return
+    openSecurityDetail(item.securityId)
   }
 
   /**
@@ -1056,7 +1009,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (search !== '') parts.push(`查找「${search}」`)
     return parts.join(' · ')
   }
-  const [observationOpen, setObservationOpen] = React.useState<{ securityId: string; nonce: number } | null>(null)
 
   /**
    * 从个股详情/观察组进入周期复盘：记录预填身份并切到监控页签。
@@ -1210,35 +1162,28 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   )
 
   // 查找结果：一行模式悬在顶栏下方，收成图标时放进搜索浮层卡片。
-  const lookupPanel = search === null && searchError === null && pendingOpen === null ? null : (
+  const lookupPanel = search === null && searchError === null ? null : (
     <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
       <div style={cardHeader}>
         <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
         {search === null ? null : <span style={note}>{search.total} 只</span>}
         <span style={{ flex: 1 }} />
-        <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
+        <button type="button" style={button(false)} disabled={searching}
           onClick={() => closeSearch(true)}>关闭查找</button>
       </div>
       {searchError === null ? null : <p style={errorText} role="alert">{searchError}</p>}
-      {pendingOpen === null ? null : (
-        <button type="button" style={button(false)} disabled={searching}
-          onClick={() => void openSearchResult(pendingOpen.item, pendingOpen.target, true)}>
-          用原请求重试打开
-        </button>
-      )}
       {search === null ? null : search.items.length === 0 ? (
         <span style={note}>没有找到已导入的证券，换一个名称或代码再试。</span>
       ) : (
         <ul style={list}>
           {search.items.map((item) => (
             <li key={item.securityId} style={{ ...row, borderTop: '1px solid var(--ds-border)', paddingBlock: 4 }}>
-              <span><strong>{item.name}</strong> <span style={mono}>{item.code}</span></span>
+              <button type="button" style={{ ...button(false), flex: 1, justifyContent: 'flex-start', gap: 8 }}
+                aria-label={`打开证券详情 ${item.name} ${item.code}`}
+                disabled={searching} onClick={() => openSearchResult(item)}>
+                <strong>{item.name}</strong> <span style={mono}>{item.code}</span>
+              </button>
               <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state)}</span>
-              <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null}
-                onClick={() => void openSearchResult(item, 'queue')}>打开详情</button>
-              <button type="button" style={button(false)} disabled={searching || pendingOpen !== null || !item.observed}
-                onClick={() => void openSearchResult(item, 'observation')}>打开观察</button>
             </li>
           ))}
         </ul>
@@ -1393,7 +1338,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             closeMoreMenu(true)
             return
           }
-          if (search !== null || searchError !== null || pendingOpen !== null) closeSearch(true)
+          if (search !== null || searchError !== null) closeSearch(true)
         }}>
           {topbarOrder(stacked).map((segment) => (
             <React.Fragment key={segment}>
@@ -1447,8 +1392,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               surface={surface}
               refreshToken={candidateEpoch}
               factsToken={candidateFacts}
-              openSecurityId={candidateOpen?.securityId}
-              openNonce={candidateOpen?.nonce}
               onGoImport={() => setTab('import')}
               onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             />
@@ -1458,18 +1401,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <ChartScope.Provider value={tab === 'observation' ? chartPages : null}>
             <ObservationWorkspace
               active={tab === 'observation'}
-              refreshToken={observationEpoch}
               factsToken={observationFacts}
-              openSecurity={observationOpen}
               onOpenMonitoringReview={(input) => openMonitoringReview(input)}
-              onOpenCandidate={(securityId, readOnly) => {
-                if (readOnly) {
-                  openCandidateReadOnly(securityId)
-                  return
-                }
-                setTab('queue')
-                setCandidateEpoch((value) => value + 1)
-              }}
             />
           </ChartScope.Provider>
         </WorkspacePage>
@@ -1480,11 +1413,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             initialSecurityId={monitoringPrefill?.securityId}
             initialGroupId={monitoringPrefill?.groupId}
             initialNonce={monitoringPrefill?.nonce}
-            onOpenCandidate={openCandidateReadOnly}
-            onOpenObservation={(securityId) => {
-              setObservationOpen((current) => ({ securityId, nonce: (current?.nonce ?? 0) + 1 }))
-              setTab('observation')
-            }}
+            onOpenSecurityDetail={openSecurityDetail}
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
@@ -1720,6 +1649,24 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         </dialog>
 
         <CollaborationConflictToast />
+
+        {securityDetail === null ? null : (
+          <SecurityDetailOverlay
+            key={`${securityDetail.securityId}:${securityDetail.nonce}`}
+            securityId={securityDetail.securityId}
+            narrow={narrow}
+            onClose={() => setSecurityDetail(null)}
+            onChanged={() => {
+              // Q36：笔记/观察关系变化只同步业务事实，不切页签、不动浏览位置。
+              bumpCandidateFacts()
+              bumpObservationFacts()
+            }}
+            onOpenMonitoringReview={(input) => {
+              setSecurityDetail(null)
+              openMonitoringReview(input)
+            }}
+          />
+        )}
 
         {startDialog === null ? null : (
           <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>

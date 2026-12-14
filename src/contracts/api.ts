@@ -657,7 +657,6 @@ export interface ObservationView {
   filteredTotal: number
   offset: number
   limit: number
-  inFilter: boolean
   state: ObservationViewState
   navigationRevision: number
   nextStep: string
@@ -713,6 +712,38 @@ export interface ObservationMembershipResult {
   groups: ObservationGroup[]
   addedGroupIds: string[]
   removedGroupIds: string[]
+  /** 保存后的当前观察证券（Q37：离开范围时就近定位，范围已空为 null）。 */
+  currentSecurityId?: string | null
+  nextStep: string
+}
+
+/** 删除观察组前的影响面预览（Q18）。 */
+export interface ObservationGroupDeletePreview {
+  groupId: string
+  name: string
+  revision: number
+  /** 组内成员总数。 */
+  memberCount: number
+  /** 仍有其他观察组归属的数量；删除后保持原归类状态。 */
+  otherGroupCount: number
+  /** 仅属于本组、将退出全部观察组的数量。 */
+  exitAllCount: number
+  /** 将退出全部观察组的成员中，由「已观察」改为「暂不关注」的数量。 */
+  observedToDismissed: number
+}
+
+/** `observation.group.delete` 的回执结果。 */
+export interface ObservationGroupDeleteResult {
+  requestId: string
+  deleted: string
+  affectedSecurityIds: string[]
+  dismissedSecurityIds: string[]
+  memberCount: number
+  otherGroupCount: number
+  exitAllCount: number
+  observedToDismissed: number
+  /** 删除当前组后回到的观察范围（Q39：按「全部观察证券」自己的记录恢复）。 */
+  state: ObservationViewState
   nextStep: string
 }
 

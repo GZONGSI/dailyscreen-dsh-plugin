@@ -1,12 +1,16 @@
 """观察组与成员关系服务：组管理、观察工作表、证券查找与归类联动动作。
 
-关键规则（Spec Q14、Q17、Q36）：
+关键规则（Spec Q14、Q17、Q18、Q36–Q40）：
 
 - 观察关系以证券为身份，与候选处理状态分开保存；
 - 「加入 / 保留观察」只增加关系并在同一事务完成本次归类（写入 ``observed``）；
 - 「移出观察」在最终仍属于其他组时结果为 ``observed``，移出全部组则为 ``dismissed``；
-  已处理的其他状态（暂不关注/已清理）保留原状态；
-- 「暂不关注」在仍属于观察组时被 Core 拒绝，引导使用「移出观察」；
+  已处理的其他状态（暂不关注/已清理/稍后处理）保留原状态；
+- 删除整个观察组对组内每只证券按 Q17 判断：仍属于其他组保持不变，最后一只则把
+  「已观察」改为「暂不关注」，其他状态、证券、笔记和历史记录都保留；
+- 观察位置按宿主 Profile 和范围分别保存：每个观察组与「全部观察证券」记住自己的
+  排序与最后查看的证券，切换范围、改排序和重启都各自恢复（Q38–Q40）；
+- 当前证券离开当前范围后按调整前的列表顺序优先定位下一只、否则上一只（Q37）；
 - 组与关系的写入核对候选版本和所有受影响组的版本；过期操作用 ``state-conflict``
   提示重新读取，不盲写；
 - 观察工作表只由显式命令更新；普通读取保持已保存的组、排序与当前证券。
@@ -36,6 +40,7 @@ from ..timekit import utc_stamp
 from . import store
 from .performance import add_quotes
 from .models import (
+    DEFAULT_SORT,
     GROUP_PAGE,
     MAX_SEARCH_ROWS,
     STOCK_PAGE,
@@ -129,42 +134,99 @@ class ObservationService:
         self, payload: dict[str, Any] | None = None, *, viewer: str | None = None
     ) -> dict[str, Any]:
         offset, limit = page_bounds(payload, STOCK_PAGE)
-        allowed = scoped_security_ids(payload or {})
+        payload = payload or {}
+        allowed = scoped_security_ids(payload)
         with self._storage.transaction(read_only=True) as conn:
             if allowed is not None:
-                group = (payload or {}).get("groupId")
+                group = payload.get("groupId")
                 state = {
+                    "viewerKey": "",
                     "groupId": None if group is None else normalize_id(group, "groupId"),
-                    "sort": "joined", "currentSecurityId": None,
+                    "sort": DEFAULT_SORT,
+                    "currentSecurityId": None,
+                    "navigationRevision": 0,
                 }
                 return self._view(conn, state, offset, limit, allowed=allowed)
-            state = self._view_state(conn, viewer)
-            around = (payload or {}).get("around")
+            state = self._load_state(conn, viewer)
+            around = payload.get("around")
             return self._view(
                 conn, state, offset, limit,
                 around=normalize_id(around, "around") if around is not None else None,
-                stable_order=(payload or {}).get("stableOrder") is True,
+                stable_order=payload.get("stableOrder") is True,
+                offset_given="offset" in payload,
             )
 
-    def _view_state(
+    def read_group_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """删除观察组前的只读预览（Q18）。
+
+        只做数量统计，不写业务库：成员总数、仍有其他归属的数量、将退出全部观察组的
+        数量，以及其中由「已观察」变为「暂不关注」的数量。确认文案由界面按这些数字
+        组织；这里不额外生成一份说明。
+        """
+        group_id = normalize_id(payload.get("groupId"), "groupId")
+        with self._storage.transaction(read_only=True) as conn:
+            group = store.group(conn, group_id)
+            if group is None:
+                raise DomainError(protocol.ERR_NOT_FOUND, f"观察组不存在：{group_id}")
+            counts, _ = store.delete_plan(conn, group_id)
+        return {
+            "groupId": group_id,
+            "name": group["name"],
+            "revision": group["revision"],
+            **counts,
+        }
+
+    def _load_state(
         self, conn, viewer: str | None, *, persist: bool = False, stamp: str = ""
     ) -> dict[str, Any]:
-        """读取宿主自己的观察位置；首次使用从旧库单行复制一份。
+        """宿主当前的观察范围与该范围自己的排序和当前位置（Q38–Q40）。
 
-        旧单行没有宿主键，作为各端第一次打开的初始位置；之后各端只写自己的
-        行，另一端改筛选/定位不会覆盖这里。
+        位置按 `(Profile, 范围)` 保存；组被删除后范围回到「全部观察证券」，并恢复那
+        一条自己的记录（Q39）。旧库首次使用时由 schema 32 迁移复制原单行。
         """
-        state = store.view_state(conn, viewer)
-        if state is None and viewer is not None:
-            state = store.view_state(conn) or {
-                "groupId": None,
-                "sort": "joined",
-                "currentSecurityId": None,
-                "navigationRevision": 0,
-            }
+        key = viewer or ""
+        viewer_state = store.viewer_state(conn, key)
+        if viewer_state is None:
+            viewer_state = {"groupId": None, "navigationRevision": 0}
             if persist:
-                store.save_view_state(conn, state, stamp, viewer)
-        return state
+                store.save_viewer_state(conn, key, viewer_state, stamp)
+        group_id = viewer_state["groupId"]
+        if group_id is not None and store.group(conn, group_id) is None:
+            group_id = None
+            viewer_state["groupId"] = None
+            if persist:
+                store.save_viewer_state(conn, key, viewer_state, stamp)
+        scope = self._scope_or_default(conn, key, group_id)
+        return {
+            "viewerKey": key,
+            "groupId": group_id,
+            "sort": scope["sort"],
+            "currentSecurityId": scope["currentSecurityId"],
+            "navigationRevision": viewer_state["navigationRevision"],
+        }
+
+    @staticmethod
+    def _scope_or_default(
+        conn: sqlite3.Connection, viewer_key: str, group_id: str | None
+    ) -> dict[str, Any]:
+        """范围自己的排序与当前证券；从未访问过的范围用默认排序、没有当前证券。"""
+        return store.scope_state(conn, viewer_key, group_id or "") or {
+            "sort": DEFAULT_SORT,
+            "currentSecurityId": None,
+        }
+
+    @staticmethod
+    def _save_state(conn, state: dict[str, Any], stamp: str) -> None:
+        state["navigationRevision"] += 1
+        store.save_viewer_state(conn, state["viewerKey"], state, stamp)
+        store.save_scope_state(
+            conn,
+            state["viewerKey"],
+            state["groupId"] or "",
+            sort=state["sort"],
+            current_security_id=state["currentSecurityId"],
+            updated_at=stamp,
+        )
 
     def search(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         query = normalize_query((payload or {}).get("query"))
@@ -228,15 +290,22 @@ class ObservationService:
         viewer: str | None = None,
     ) -> dict[str, Any]:
         expected = normalize_optional_revision(payload.get("expectedRevision"))
+        stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
-            state = self._view_state(conn, viewer, persist=True, stamp=utc_stamp(now))
+            state = self._load_state(conn, viewer, persist=True, stamp=stamp)
             if expected is not None and expected != state["navigationRevision"]:
                 raise stale("观察浏览位置已变化，请重新读取后再操作")
             if "groupId" in payload:
                 group_id = _group_filter(payload.get("groupId"))
                 if group_id is not None and store.group(conn, group_id) is None:
                     raise DomainError(protocol.ERR_NOT_FOUND, f"观察组不存在：{group_id}")
-                state["groupId"] = group_id
+                if group_id != state["groupId"]:
+                    # 切范围时恢复目标范围自己的排序与当前证券（Q38–Q40）；从未访问过的
+                    # 新组使用默认排序，不继承当前组的排序。
+                    state["groupId"] = group_id
+                    scope = self._scope_or_default(conn, state["viewerKey"], group_id)
+                    state["sort"] = scope["sort"]
+                    state["currentSecurityId"] = scope["currentSecurityId"]
             if "sort" in payload:
                 state["sort"] = normalize_sort(payload.get("sort"))
             if "currentSecurityId" in payload:
@@ -245,19 +314,12 @@ class ObservationService:
                     state["currentSecurityId"] = None
                 else:
                     security_id = normalize_id(raw, "currentSecurityId")
-                    if not self._visible(conn, state, security_id):
-                        state["currentSecurityId"] = None
-                    else:
-                        state["currentSecurityId"] = security_id
-            current = state["currentSecurityId"]
-            if current is not None:
-                memberships = store.membership_ids(conn, current)
-                if not memberships or (
-                    "groupId" in payload and state["groupId"] is not None and state["groupId"] not in memberships
-                ):
-                    state["currentSecurityId"] = None
-            state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now), viewer)
+                    state["currentSecurityId"] = (
+                        security_id if self._visible(conn, state, security_id) else None
+                    )
+            # Q39：记住的证券仍可见就继续显示；否则按当前排序定位第一只。
+            state["currentSecurityId"] = self._effective(conn, state)
+            self._save_state(conn, state, stamp)
             result = self._position(state)
             result["nextStep"] = "已保存观察位置。"
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_UPDATE, result, now)
@@ -274,13 +336,15 @@ class ObservationService:
         viewer: str | None = None,
     ) -> dict[str, Any]:
         security_id = normalize_id(payload.get("securityId"), "securityId")
+        stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             if not store.membership_ids(conn, security_id):
                 raise DomainError(protocol.ERR_NOT_FOUND, f"股票不在观察组中：{security_id}")
-            state = self._view_state(conn, viewer, persist=True, stamp=utc_stamp(now))
+            state = self._load_state(conn, viewer, persist=True, stamp=stamp)
+            if not self._visible(conn, state, security_id):
+                raise DomainError(protocol.ERR_NOT_FOUND, f"股票不在当前观察范围：{security_id}")
             state["currentSecurityId"] = security_id
-            state["navigationRevision"] += 1
-            store.save_view_state(conn, state, utc_stamp(now), viewer)
+            self._save_state(conn, state, stamp)
             result = self._position(state)
             result["focusedSecurityId"] = security_id
             result["nextStep"] = "已定位观察证券。"
@@ -360,6 +424,7 @@ class ObservationService:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"观察组不存在：{group_id}")
             if group["revision"] != expected:
                 raise stale("观察组已变化，请重新读取后再删除")
+            counts, dismissed = store.delete_plan(conn, group_id)
             affected = store.delete_group(
                 conn,
                 group_id,
@@ -367,26 +432,44 @@ class ObservationService:
                 actor_id=actor_id,
                 request_id=request_id,
             )
-            # 当前组被删时回到汇总视图；当前股票若已不在任何组，详情自然为空。
-            state = self._view_state(conn, viewer, persist=True, stamp=stamp)
-            changed = False
-            if state["groupId"] == group_id:
-                state["groupId"] = None
-                changed = True
-            if state["currentSecurityId"] is not None and not store.membership_ids(
-                conn, state["currentSecurityId"]
-            ):
-                state["currentSecurityId"] = None
-                changed = True
-            if changed:
-                state["navigationRevision"] += 1
-                store.save_view_state(conn, state, stamp, viewer)
+            # Q18/Q17：仅「已观察」且离开全部观察组的证券改为暂不关注；其他状态、
+            # 证券、笔记和处理历史都保留。
+            for security_id in dismissed:
+                candidate = classification_store.candidate_by_security(conn, security_id)
+                if candidate is None or candidate["state"] != OBSERVED_STATE:
+                    continue
+                classification_store.update_candidate(
+                    conn, candidate["candidateId"], state=DISMISSED_STATE,
+                    last_action_at=stamp, last_action=HISTORY_LEFT_GROUPS,
+                )
+                classification_store.record_history(
+                    conn, candidate["candidateId"], action=HISTORY_LEFT_GROUPS,
+                    from_state=OBSERVED_STATE, to_state=DISMISSED_STATE, acted_at=stamp,
+                    actor_id=actor_id, request_id=request_id,
+                )
+            # Q38：删除组时清掉该组在所有 Profile 的位置记录。
+            store.delete_scope_state(conn, group_id)
+            # Q39：删除当前组后回到「全部观察证券」，按该范围自己的记录恢复位置。
+            state = self._load_state(conn, viewer, persist=True, stamp=stamp)
+            state["currentSecurityId"] = self._effective(conn, state)
+            self._save_state(conn, state, stamp)
             result = {
                 "requestId": request_id,
                 "deleted": group_id,
                 "affectedSecurityIds": affected,
+                "dismissedSecurityIds": dismissed,
+                "memberCount": counts["memberCount"],
+                "otherGroupCount": counts["otherGroupCount"],
+                "exitAllCount": counts["exitAllCount"],
+                "observedToDismissed": counts["observedToDismissed"],
+                "state": {
+                    "groupId": state["groupId"],
+                    "sort": state["sort"],
+                    "currentSecurityId": state["currentSecurityId"],
+                },
                 "nextStep": (
                     "已删除观察组；股票在其他组的归属、来源、处理记录与笔记都保留。"
+                    + (f" {len(dismissed)} 只已观察证券改为暂不关注。" if dismissed else "")
                 ),
             }
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_GROUP_DELETE, result, now)
@@ -401,9 +484,12 @@ class ObservationService:
         fingerprint: str,
         payload: dict[str, Any],
         now: datetime,
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         security_id = normalize_id(payload.get("securityId"), "securityId")
         group_ids = normalize_group_ids(payload.get("groupIds"))
+        stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             candidate = classification_store.candidate_by_security(conn, security_id)
             if candidate is None:
@@ -421,39 +507,55 @@ class ObservationService:
                 payload.get("expectedGroups"), [*current, *group_ids]
             )
             self._check_groups(conn, [*current, *group_ids], revisions)
+            # Q37：先记住调整前的列表顺序；当前证券离开范围后按它就近定位。
+            state = self._load_state(conn, viewer, persist=True, stamp=stamp)
+            before = self._stocks(conn, state["groupId"], state["sort"])
+            old_current = state["currentSecurityId"]
+            index = next(
+                (position for position, row in enumerate(before) if row["securityId"] == old_current),
+                None,
+            )
             added, removed = store.set_memberships(
-                conn, security_id, group_ids, utc_stamp(now),
+                conn, security_id, group_ids, stamp,
                 actor_id=actor_id, request_id=request_id,
             )
             kept = store.memberships(conn, security_id)
             # Q17：观察页调整归属不完成待归类任务；只有「已观察」移出最后一个组时
             # 才改为暂不关注，其他状态保留。
-            state = candidate["state"]
-            if state == OBSERVED_STATE and not kept:
+            state_before = candidate["state"]
+            state_after = state_before
+            if state_before == OBSERVED_STATE and not kept:
                 classification_store.update_candidate(
                     conn, candidate["candidateId"], state=DISMISSED_STATE,
-                    last_action_at=utc_stamp(now), last_action=HISTORY_LEFT_GROUPS,
+                    last_action_at=stamp, last_action=HISTORY_LEFT_GROUPS,
                 )
                 classification_store.record_history(
                     conn, candidate["candidateId"], action=HISTORY_LEFT_GROUPS,
-                    from_state=state, to_state=DISMISSED_STATE, acted_at=utc_stamp(now),
+                    from_state=state_before, to_state=DISMISSED_STATE, acted_at=stamp,
                     actor_id=actor_id, request_id=request_id,
                 )
-                state = DISMISSED_STATE
+                state_after = DISMISSED_STATE
+            settled = self._settle_current(conn, state, before, index, old_current)
+            if settled != old_current:
+                state["currentSecurityId"] = settled
+                self._save_state(conn, state, stamp)
+            else:
+                state["currentSecurityId"] = settled
             updated = classification_store.candidate(conn, candidate["candidateId"])
             result = {
                 "requestId": request_id,
                 "securityId": security_id,
                 "candidateId": candidate["candidateId"],
-                "state": state,
+                "state": state_after,
                 "revision": None if updated is None else updated["revision"],
                 "groupIds": [entry["groupId"] for entry in kept],
                 "groups": store.groups_for_security(conn, security_id),
                 "addedGroupIds": added,
                 "removedGroupIds": removed,
+                "currentSecurityId": state["currentSecurityId"],
                 "nextStep": (
                     "观察关系已保存；候选归类状态保持不变。"
-                    if state == candidate["state"]
+                    if state_after == state_before
                     else "观察关系已保存；已观察的证券离开全部观察组，归类状态改为暂不关注。"
                 ),
             }
@@ -732,6 +834,56 @@ class ObservationService:
             return False
         return state["groupId"] is None or state["groupId"] in memberships
 
+    def _stocks(
+        self, conn: sqlite3.Connection, group_id: str | None, sort: str
+    ) -> list[dict[str, Any]]:
+        """某个观察范围的完整排序结果；读取与就近定位共用同一份顺序。"""
+        stocks = store.observed_stocks(conn, group_id)
+        names = self._catalog.names_for([row["securityId"] for row in stocks])
+        for row in stocks:
+            code, exchange = _split_id(row["securityId"])
+            row["code"] = code
+            row["exchange"] = exchange
+            row["name"] = names.get(row["securityId"], "")
+        add_quotes(conn, stocks, self._clock())
+        ordered = _sorted(stocks, sort)
+        for row in ordered:
+            row.pop("joinOrder", None)
+        return ordered
+
+    def _effective(self, conn: sqlite3.Connection, state: dict[str, Any]) -> str | None:
+        """Q39：记住的证券仍可见就保留，否则按当前排序定位第一只。"""
+        current = state["currentSecurityId"]
+        if current is not None and self._visible(conn, state, current):
+            return current
+        ordered = self._stocks(conn, state["groupId"], state["sort"])
+        return ordered[0]["securityId"] if ordered else None
+
+    def _settle_current(
+        self,
+        conn: sqlite3.Connection,
+        state: dict[str, Any],
+        before: list[dict[str, Any]],
+        index: int | None,
+        old_current: str | None,
+    ) -> str | None:
+        """Q37：调整归属后为当前证券重新定位。
+
+        当前证券仍在范围内就不动；已经离开时按调整前的列表顺序优先下一只，没有
+        下一只则上一只；范围已空则清空详情。
+        """
+        if old_current is not None and self._visible(conn, state, old_current):
+            return old_current
+        if old_current is not None and index is not None:
+            ordered = [row["securityId"] for row in before]
+            for security_id in ordered[index + 1:]:
+                if self._visible(conn, state, security_id):
+                    return security_id
+            for security_id in reversed(ordered[:index]):
+                if self._visible(conn, state, security_id):
+                    return security_id
+        return self._effective(conn, state)
+
     @staticmethod
     def _position(state: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -742,50 +894,49 @@ class ObservationService:
     def _view(
         self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int,
         *, allowed: set[str] | None = None, around: str | None = None, stable_order: bool = False,
+        offset_given: bool = False,
     ) -> dict[str, Any]:
         if state["groupId"] is not None and store.group(conn, state["groupId"]) is None:
             if allowed is not None:
                 raise DomainError(protocol.ERR_NOT_FOUND, "观察组不存在")
             state["groupId"] = None
-        stocks = store.observed_stocks(conn, state["groupId"])
+        ordered = self._stocks(conn, state["groupId"], "code" if stable_order else state["sort"])
         if allowed is not None:
-            stocks = [row for row in stocks if row["securityId"] in allowed]
-        names = self._catalog.names_for([row["securityId"] for row in stocks])
-        for row in stocks:
-            code, exchange = _split_id(row["securityId"])
-            row["code"] = code
-            row["exchange"] = exchange
-            row["name"] = names.get(row["securityId"], "")
-        add_quotes(conn, stocks, self._clock())
-        ordered = _sorted(stocks, "code" if stable_order else state["sort"])
+            ordered = [row for row in ordered if row["securityId"] in allowed]
+            page = ordered[offset : offset + limit]
+            groups = store.groups(conn)
+            return {
+                "groups": groups[:GROUP_PAGE], "groupTotal": len(groups),
+                "stocks": page, "total": len(ordered), "filteredTotal": len(ordered),
+                "offset": offset, "limit": limit, "groupId": state["groupId"],
+            }
+        # Q39：记住的证券不在范围内时按当前排序定位第一只；读取不写回业务位置。
+        current = state["currentSecurityId"]
+        if current is not None and not any(row["securityId"] == current for row in ordered):
+            current = None
+        if current is None and ordered and not stable_order:
+            current = ordered[0]["securityId"]
+        state["currentSecurityId"] = current
         if around is not None:
             index = next((index for index, row in enumerate(ordered) if row["securityId"] == around), None)
             if index is not None:
                 offset = index // limit * limit
+        elif not offset_given and not stable_order and current is not None:
+            # 重启或改排序后直接读回当前证券所在的页（Q38/Q40），不要求界面自己猜页码。
+            index = next(index for index, row in enumerate(ordered) if row["securityId"] == current)
+            offset = index // limit * limit
         page = ordered[offset : offset + limit]
-        for row in page:
-            row.pop("joinOrder", None)
         groups = store.groups(conn)
-        if allowed is not None:
-            return {
-                "groups": groups[:GROUP_PAGE], "groupTotal": len(groups),
-                "stocks": page, "total": len(stocks), "filteredTotal": len(stocks),
-                "offset": offset, "limit": limit, "groupId": state["groupId"],
-            }
-        current = state["currentSecurityId"]
-        if current is not None and not store.membership_ids(conn, current):
-            state["currentSecurityId"] = None
         return {
             **self._position(state),
             "groups": groups[:GROUP_PAGE],
             "groupTotal": len(groups),
             "stocks": page,
             "total": len(store.observed_ids(conn)),
-            "filteredTotal": len(stocks),
+            "filteredTotal": len(ordered),
             "offset": offset,
             "limit": limit,
-            "inFilter": current is not None and self._visible(conn, state, current),
-            "nextStep": _next_step(groups, stocks),
+            "nextStep": _next_step(groups, ordered),
         }
 
     def _record(

@@ -56,6 +56,7 @@ const OBSERVATION_SECURITY_PATH = `${API_PREFIX}/observation/security`
 const OBSERVATION_MEMBERSHIPS_PATH = `${API_PREFIX}/observation/memberships`
 const OBSERVATION_VIEW_PATH = `${API_PREFIX}/observation`
 const OBSERVATION_GROUPS_PATH = `${API_PREFIX}/observation/groups`
+const OBSERVATION_GROUP_PREVIEW_PATH = `${API_PREFIX}/observation/group/preview`
 const SEARCH_PATH = `${API_PREFIX}/search`
 const NOTES_PATH = `${API_PREFIX}/notes`
 const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
@@ -495,11 +496,22 @@ async function dispatch(
     return
   }
 
+  if (path === OBSERVATION_GROUP_PREVIEW_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const groupId = (url.searchParams.get('groupId') ?? '').trim()
+    if (groupId === '') throw new HttpError(400, 'invalid-input', '缺少 groupId 查询参数')
+    writeJson(res, 200, await runtime.read('observation.group.preview', { groupId }))
+    return
+  }
+
   if (path === OBSERVATION_VIEW_PATH) {
     if (!requireMethod(req, 'GET', res)) return
+    // 不传 offset 时由 Core 定位到当前证券所在的页；显式翻页才带上页码。
     const input = {
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
       limit: queryInteger(url, 'limit', OBSERVATION_STOCK_PAGE, 1, OBSERVATION_STOCK_PAGE),
+      ...(url.searchParams.has('offset')
+        ? { offset: queryInteger(url, 'offset', 0, 0, 1_000_000) }
+        : {}),
       ...(url.searchParams.has('around') ? { around: url.searchParams.get('around')! } : {}),
       ...(url.searchParams.get('order') === 'stable' ? { stableOrder: true } : {}),
     }

@@ -1,0 +1,118 @@
+/**
+ * 独立「证券详情」浮层（Spec Q47）：全局搜索、监控提醒、统计与研究成果引用的同一入口。
+ *
+ * 复用个股详情与 K 线；主区是大尺寸浮层，窄栏覆盖当前工作区。只读加载证券详情
+ * （`security.detail`），不写候选队列位置、观察位置或查看标记；打开与关闭不切换
+ * 业务页签，关闭后回到原页面和滚动位置。允许编辑笔记和调整观察关系，后者按 Q17、
+ * Q36 同步业务状态。没有归类、上一只、下一只或继续定位操作。
+ * @module client/security-detail
+ */
+
+import * as React from 'react'
+
+import type { ObservationSecurityDetail } from '../contracts/api.ts'
+import { fetchObservationSecurity } from './api.ts'
+import { messageOf } from './error.ts'
+import { SecurityDetailCard } from './observation-detail.tsx'
+import { button, card, note } from './theme.ts'
+
+export interface SecurityDetailOverlayProps {
+  securityId: string
+  /** 窄栏（会话右栏或窄主区）：浮层覆盖整个工作区。 */
+  narrow: boolean
+  onClose: () => void
+  /** 笔记或观察关系变化后回读业务事实；不切换页签、不改浏览位置。 */
+  onChanged?: () => void | Promise<void>
+  /** 进入周期复盘；缺省不显示入口。 */
+  onOpenMonitoringReview?: (input: { securityId: string }) => void
+}
+
+/** 从外部入口打开的独立证券详情；生命周期与页签无关。 */
+export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.ReactElement {
+  const dialog = React.useRef<HTMLDialogElement | null>(null)
+  const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
+  const [loading, setLoading] = React.useState(true)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const seq = React.useRef(0)
+  const { securityId, onChanged } = props
+
+  const load = React.useCallback(async (spinner = true): Promise<void> => {
+    const token = ++seq.current
+    if (spinner) setLoading(true)
+    try {
+      const next = await fetchObservationSecurity(securityId)
+      if (token !== seq.current) return
+      setDetail(next)
+      setError(null)
+    } catch (cause) {
+      if (token === seq.current) setError(messageOf(cause))
+    } finally {
+      if (token === seq.current) setLoading(false)
+    }
+  }, [securityId])
+
+  React.useEffect(() => { void load() }, [load])
+
+  // 打开前记下触发入口，关闭后把焦点还回去；页面本身没有被卸载，滚动位置保持原样。
+  React.useEffect(() => {
+    const previous = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement : null
+    const element = dialog.current
+    if (element !== null && !element.open) element.showModal()
+    return () => previous?.focus({ preventScroll: true })
+  }, [])
+
+  /** 原生关闭（Esc 或 close()）只触发一次 onClose；没有 DOM 时直接通知外层。 */
+  const close = (): void => {
+    const element = dialog.current
+    if (element !== null && element.open) {
+      element.close()
+      return
+    }
+    props.onClose()
+  }
+
+  const reload = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await load(false)
+      await onChanged?.()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="ds-security-detail" data-narrow={props.narrow ? '' : undefined}
+      aria-label="证券详情" onClose={() => props.onClose()}>
+      <header className="ds-security-detail-header">
+        <strong>证券详情</strong>
+        <span style={note}>外部引用 · 不改变候选或观察位置</span>
+        <span style={{ flex: 1 }} />
+        <button type="button" style={button(false)} aria-label="关闭证券详情" onClick={close}>关闭证券详情</button>
+      </header>
+      {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
+      {loading && detail === null ? (
+        <section style={card} aria-label="正在读取证券详情"><span style={note}>正在读取证券详情…</span></section>
+      ) : detail === null ? (
+        <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有证券详情">
+          <span style={note}>没有读到这只证券的详情；可关闭后重试。</span>
+          <button type="button" style={button(false)} disabled={busy} onClick={() => void load()}>重新读取</button>
+        </section>
+      ) : (
+        <SecurityDetailCard
+          candidate={detail}
+          busy={busy}
+          groupId={null}
+          onReload={reload}
+          onFeedback={(message, isError) => {
+            if (isError === true) setError(message)
+            else setError(null)
+          }}
+          {...(props.onOpenMonitoringReview === undefined ? {} : { onOpenMonitoringReview: props.onOpenMonitoringReview })}
+        />
+      )}
+    </dialog>
+  )
+}

@@ -216,7 +216,16 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 - **筛选、查找与摘要**：`candidate.filter` 的 `filters` 为五项状态多选（并集）与日期、观察关系交集，`library` 标记摘要入口生成的整库范围，`backlog` 再限定「最近一次有效入选早于今天且仍待归类」；再次点击同一入口时带 `refresh=true`，按最新状态重新生成成员。只改 `search` 时只过滤当前队列，不生成新队列、不替换上一轮。队列读取同时返回 `counts`（含待决定未查看/已查看拆分与完成进度）与 `summary.backlog`（与 `backlog` 筛选同一条规则，超过 100 只 `warn=true`）。摘要总计与两个分类入口按对应全库范围替换当前队列，并按最近有效入选日从早到晚排列。
 - **队尾与两轮**：`candidate.round` 支持 `next`（下一轮）、`continue`（继续处理）、`previous`（回看上一轮）与 `return`（返回当前轮）。末只决定成功后若剩余为零则提示完成；剩余比本轮开始时减少则自动进入由剩余两类按原顺序组成的新队列；未减少则停在末只并提供「继续处理」。回看期间不触发自动换轮；返回当前轮时把期间重新归类、仍待归类的证券追加到末尾（按证券去重、只追加一次）。最多保留一份上一轮快照，筛选/排序或开始最新归类会清除；退出时正在回看的轮次、两轮各自的位置与查看标记随重启恢复。
 - **读取与恢复**：`GET /candidates` 返回当前页、固定成员数、当前候选位置、两轮摘要与筛选条件；`GET /candidate` 分页返回每日入选、来源和处理记录。一次读取在同一 SQLite 快照内完成。写入结果未知时保留原请求身份供核对；动作已保存而回读失败时显示已提交状态并单独重试。
-- **界面**：工具栏六项（列表/卡片、日期、筛选、查找、管理、摘要）。列表内点击名称或行正文均定位并打开详情；勾选框、行内按钮与齿轮不定位。单股决定按 Q4 显示「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」，已归类显示「重新归类」。批量操作条与右键菜单显示勾选里各动作的可处理数量，确认框列出实际处理名单与被排除数量；全部成功后清空勾选，部分失败只保留失败项。外部入口打开详情为只读，不写队列位置或查看标记。
+- **界面**：工具栏六项（列表/卡片、日期、筛选、查找、管理、摘要）。列表内点击名称或行正文均定位并打开详情；勾选框、行内按钮与齿轮不定位。单股决定按 Q4 显示「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」，已归类显示「重新归类」。批量操作条与右键菜单显示勾选里各动作的可处理数量，确认框列出实际处理名单与被排除数量；全部成功后清空勾选，部分失败只保留失败项。外部入口（全局搜索、监控提醒、统计与研究）统一打开独立「证券详情」，不写队列位置或查看标记（见下节工单 02）。
+
+## 自选观察与公共证券详情（工单 02，2026-12-14）
+
+- **范围位置**：schema v32 新增 `observation_scope_views(viewer_key, scope_key, sort, current_security_id)`，`scope_key` 为空串表示「全部观察证券」。`observation_views` 只保留当前范围与 `navigation_revision`。切换范围时恢复目标范围自己的排序与证券；新组用默认 `joined`；读取不带 `offset` 时由 Core 定位到当前证券所在的页（重启与改排序直接恢复，Q38–Q40）。删除组时清除该组在所有 Profile 的记录。
+- **删除影响面**：只读 `GET /observation/group/preview?groupId=`（Core 读取 `observation.group.preview`）返回 `memberCount`/`otherGroupCount`/`exitAllCount`/`observedToDismissed`，与删除命令共用同一份判定。`observation.group.delete` 按 Q17/Q18 只把「已观察且离开全部组」的成员改为暂不关注，其他状态、笔记与处理记录保留；回执带 `dismissedSecurityIds` 与删除后的范围位置。删除当前组后回到「全部观察证券」并按它的记录恢复（Q39）。
+- **就近定位**：`observation.membership.save` 在保存后按调整前的列表顺序为当前证券重新定位：仍可见保留；离开范围优先下一只、否则上一只；范围已空返回 `null`（Q37）。回执新增 `currentSecurityId`，位置变化才推进 `navigationRevision`。
+- **点选即选中**：观察列表点击立即读取详情并展示，后台串行合并保存最后一次 `observation.focus`；迟到响应按请求序号丢弃。取消「临时查看 · 未改变观察位置」「定位观察对象」和列表内只读详情。观察详情标题栏直接提供「调整观察关系」，没有「重新归类」或上一只/下一只入口（Q15、Q16）。
+- **独立证券详情（Q47）**：`src/client/security-detail.tsx` 的 `SecurityDetailOverlay` 只读 `GET /observation/security`，主区为大尺寸浮层、窄栏覆盖工作区；全局搜索、监控提醒、统计明细与研究成果的证券入口改为打开同一浮层，不再切页签或写任何业务位置。浮层复用 `SecurityDetailCard`（行情、观察与笔记、来源与记录），可编辑笔记、调整观察关系，变化只推进候选/观察事实回读；关闭后恢复原页面、滚动位置与焦点。
+- **测试**：`python/tests/test_observation_navigation.py` 覆盖各范围排序/位置与重启、改排序跨页、新组默认排序、Q37 就近定位与删除预览/Q17 转换；`tests/workbench-render.test.ts` 覆盖点击即选中与最后选择合并、切组不沿用旧列表、删除确认数量与单次提交、标题栏调整关系与取消重新归类、独立浮层只读打开。真实宿主定向核对见工单评论。
 
 
 ## 观察组、个股笔记与浏览恢复（工单 02_4）
@@ -224,12 +233,12 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 - **组与关系**：`observation_groups` 只有创建、改名与删除；一只股票可属于多个组。schema 9 首次迁移种下「默认观察组」，删除后重启不再重建。组版本 `revision` 在改名和成员实际增删时推进；删除组只删该组关系，其他组、候选处理状态、来源、处理记录与笔记都保留。
 - **状态门**：`observation.observe` 增加所选组并把未处理候选记为 `observed`；已归类项需先重新归类。`observation.leave` 移出所选组：仍属于其他组记 `observed`，全部移出记 `dismissed`；已处理的其他状态保留。`candidate.act` 的 `dismiss` 在仍有观察关系时明确拒绝。旧「跳过」动作与状态已退役（Spec Q14）。`observation.membership.save` 整组替换关系，只改关系、不推进候选版本；已观察的证券移出最后一个组时按 Q17 改为暂不关注，其他状态保留。
 - **版本与冲突**：关系写入核对候选 `expectedRevision` 与受影响组的 `expectedGroups[{groupId,revision}]`；改名/删除组核对组版本。过期操作返回 409 `state-conflict` 并提示重新读取，不盲写；组操作、关系动作与笔记的回执都与业务事实同事务提交。
-- **观察工作表**：`observation.view` 按当前组和排序分页返回去重成员，每页最多 100 只；观察组每页最多 200 个。视图带 `state {groupId, sort, currentSecurityId}`。`observation.update`／`observation.focus` 推进 `navigationRevision`，回执只带已保存的位置。跨组查找保留当前组和排序，直接打开目标详情并标明目标不在当前组。排序取值是 `joined`／`joined_asc`／`name`／`name_desc`／`code`／`code_desc`。
+- **观察工作表**：`observation.view` 按当前组和排序分页返回去重成员，每页最多 100 只；观察组每页最多 200 个。视图带当前范围自己的 `state {groupId, sort, currentSecurityId}`（schema v32 起每个范围独立保存，见工单 02 一节）。`observation.update`／`observation.focus` 推进 `navigationRevision`，回执只带已保存的位置。跨组查找保留当前组和排序，直接打开目标详情并标明目标不在当前组。排序取值是 `joined`／`joined_asc`／`name`／`name_desc`／`code`／`code_desc`（列表还支持收盘价、涨跌幅与入选至今表现）。
 - **个股笔记**：笔记以证券归属，跨导入日期和入口共用。个股详情首屏最多 20 条，更早记录用 `note.list` 读取，每页最多 50 条。笔记按编码后的字节数限制页大小，下一页的 `offset` 按实际返回条数推进。`note.create`／`note.update`／`note.delete` 核对读取时的 `revision`，过期返回 409。保存或删除不改变候选状态，也不移动观察位置。
 - **证券查找**：`GET /search?q=&limit=`（最多 20 行）只查已导入证券，按代码/名称返回状态、观察关系与组。工作台级查找只读，不改变候选筛选、观察组、排序或当前证券。
-- **跨工作区**：全局查找与监控提示等外部入口打开证券详情（只读），不写候选队列位置或查看标记；候选列表内点击名称/行正文才由 `candidate.view` 定位。观察详情的「去归类」改由独立证券详情承担（Spec Q47，工单 02）。
-- **读取与路由**：`GET /observation/groups`、`GET /observation`、`GET /search`、`GET /notes`；观察详情按证券读取 `GET /observation/security`（首屏与来源分页共用同一次读取），监控星标用 `GET /observation/memberships`（只读当前观察关系）。候选卡仍用 `GET /candidate`；三个入口共用来源与记录、星标、笔记等业务区块，但各自取数。
-- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧观察详情。观察详情按证券读取；候选详情提供「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」与笔记，观察详情提供「调整观察关系」「查看证券详情」与同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
+- **跨工作区**：全局查找、监控提示、统计与研究成果等外部入口统一打开独立「证券详情」浮层（只读 `security.detail`），不写候选队列位置、观察位置或查看标记（Spec Q47，工单 02）；候选列表内点击名称/行正文才由 `candidate.view` 定位，观察列表点击即选中并由 `observation.focus` 保存。
+- **读取与路由**：`GET /observation/groups`、`GET /observation`、`GET /observation/group/preview`（删除影响面）、`GET /search`、`GET /notes`；观察详情按证券读取 `GET /observation/security`（首屏与来源分页共用同一次读取），监控星标用 `GET /observation/memberships`（只读当前观察关系）。候选卡仍用 `GET /candidate`；三个入口共用来源与记录、星标、笔记等业务区块，但各自取数。
+- **界面**：第四个「观察组」页签；左侧组列表（全部/单组、新建/改名/删除）、成员表（名称/代码、状态、所属组、加入日期、排序）、右侧观察详情。观察详情按证券读取；候选详情提供「加入观察 / 暂不关注 / 稍后处理」或「保留观察 / 移出观察 / 稍后处理」与笔记，观察详情在标题栏提供「调整观察关系」并复用同一笔记组件。窄面板在列表与详情间往返并恢复列表滚动。笔记支持快捷新增、全部笔记、编辑、删除、Enter 换行、Ctrl/Cmd+Enter 保存、关闭未保存时继续/放弃，以及冲突时保留输入。
 - **有意差异**：列表不显示行情列；行情图在候选、观察与监控详情共用同一个 `MarketChart`（区间统计界面已下线，见下节）。笔记只保留当前正文，不做修订历史；组没有归档、拖动排序或批量加入观察；批量观察留给 05 的 Agent 协作按需接入。
 
 ## 行情、图表与业务统计（工单 03）
@@ -269,7 +278,7 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」卡片（页签类型自带的 `guide` 条目，排在浏览器之后），不放进「更多工具」子菜单；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
-- **临时详情与业务游标**：候选列表点开详情走只读 `GET /candidate`，观察列表点开详情走只读 `GET /observation/security`，都不发 `candidate.view` / `observation.update`；只有「从这里继续归类」（`candidate.view`）或「定位观察对象」（`observation.update`）保存业务游标。返回列表恢复滚动位置与行焦点。
+- **列表内点选与外部详情**：候选列表点开详情由 `candidate.view` 定位并标记已查看；观察列表点击即选中，由 `observation.focus` 保存该范围的位置（按宿主 Profile 与观察范围各存一份）。全局搜索、监控提醒、统计与研究成果等外部证券引用统一打开独立「证券详情」浮层（只读 `security.detail`），不切换业务页签、不写候选队列位置、观察位置或查看标记，关闭后恢复原页面与滚动位置（Spec Q47，工单 02）。返回列表恢复滚动位置与行焦点。
 - **页面对象引用**：个股详情「附上引用」→ `POST /collaboration/reference` 在 Core 固定对象与插入时条件（`refId` 为 `dsref_` + 12 位十六进制；同一会话同一对象同一条件复用同一条引用）。浏览器通过宿主作用域事件 `slash/input-insert-reference` 把引用 chip 插入当前会话输入，chip 可见、可删除，用户自行输入和发送。
 - **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
 - **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。不提供按请求体消息身份写入的 HTTP 绑定入口，消息身份只来自宿主真实的原生入队事件。

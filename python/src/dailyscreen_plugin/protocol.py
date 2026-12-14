@@ -64,6 +64,7 @@ READ_KINDS = (
     "security.detail",
     "observation.memberships",
     "observation.groups",
+    "observation.group.preview",
     "observation.view",
     "security.search",
     "note.list",

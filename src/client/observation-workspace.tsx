@@ -1,9 +1,11 @@
 /**
  * 观察工作区：顶部切换组，下方并排显示观察股票与共用个股详情。
  *
- * 组、排序与当前证券保存在 Core；读取不改变位置，只有显式选择、排序、切组或跨工作区
- * 打开才写入。窄面板在列表与详情间往返并恢复列表滚动位置。组关系编辑与候选归类
- * 状态分开：这里只改观察关系，不替用户完成本次归类。
+ * 组、每个范围的排序与当前证券保存在 Core（Spec Q38–Q40）：切换范围、改排序和重启
+ * 都按范围自己的记录恢复，新组使用默认排序。列表内点击即选中并立即展示详情，后台
+ * 只合并保存最后一次选择（Q16）；不再有「临时查看」说明和「定位观察对象」入口。
+ * 标题栏直接提供「调整观察关系」（Q15），这里不提供重新归类入口。归属调整按 Q17 与
+ * Q37 更新状态和就近定位。窄面板在列表与详情间往返并恢复列表滚动位置。
  * @module client/observation-workspace
  */
 
@@ -11,10 +13,12 @@ import * as React from 'react'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 
 import type {
+  ObservationGroupDeletePreview,
   ObservationSecurityDetail,
   ObservationGroup,
   ObservationSort,
   ObservationView,
+  ObservationViewState,
 } from '../contracts/api.ts'
 import { MAX_GROUP_NAME } from '../contracts/api.ts'
 import {
@@ -25,16 +29,14 @@ import {
 } from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
-import { canClassify } from './candidate-actions.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { GearIcon } from './icons.tsx'
 import { useChartPreview, useNearbyCharts } from './market-chart.tsx'
-import { ObservationDetailCard } from './observation-detail.tsx'
+import { SecurityDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
-import { observationPreviewInFilter, selectObservationIntent } from './preview.ts'
 import { button, card, errorText, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
@@ -55,13 +57,8 @@ const SORT_LABELS: Record<ObservationSort, string> = {
 
 export interface ObservationWorkspaceProps {
   active: boolean
-  /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
-  refreshToken?: number
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
-  openSecurity?: { securityId: string; nonce: number } | null
-  /** 切到候选工作区，待归类股票只读打开目标。 */
-  onOpenCandidate: (securityId: string, readOnly?: boolean) => void
   /**
    * 进入周期复盘：观察组行带 `groupId`，个股详情带 `securityId`；
    * 由工作台切到监控页并预填对象。缺省时不显示入口。
@@ -80,15 +77,7 @@ function observationDeliveryFilters(
   }
 }
 
-interface PendingClassify {
-  candidateId: string
-  securityId: string
-  expectedRevision: number
-  requestId: string
-}
-
-interface PendingOpen {
-  candidateId: string
+interface PendingFocus {
   securityId: string
   requestId: string
 }
@@ -96,11 +85,9 @@ interface PendingOpen {
 /** 观察工作区。 */
 export function ObservationWorkspace(props: ObservationWorkspaceProps): React.ReactElement {
   const [view, setView] = React.useState<ObservationView | null>(null)
-  const [allStocks, setAllStocks] = React.useState<ObservationView['stocks'] | null>(null)
   const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
-  /** 临时详情：从观察列表只读打开、尚未写入观察游标的证券。 */
-  const [preview, setPreview] = React.useState<ObservationSecurityDetail | null>(null)
-  const [previewLoading, setPreviewLoading] = React.useState(false)
+  /** 点选后尚未被 Core 确认的证券：先展示详情，后台合并保存最后一次选择（Q16）。 */
+  const [selected, setSelected] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [detailLoading, setDetailLoading] = React.useState(false)
   const [sortOpen, setSortOpen] = React.useState(false)
@@ -115,16 +102,20 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [newName, setNewName] = React.useState('')
   const [editing, setEditing] = React.useState<ObservationGroup | null>(null)
   const [editName, setEditName] = React.useState('')
-  const [deleting, setDeleting] = React.useState<ObservationGroup | null>(null)
+  const [deleting, setDeleting] = React.useState<{
+    group: ObservationGroup
+    preview: ObservationGroupDeletePreview | null
+    error: string | null
+  } | null>(null)
   const [pendingView, setPendingView] = React.useState<PendingCommand | null>(null)
   const [pendingGroup, setPendingGroup] = React.useState<PendingCommand | null>(null)
-  const [pendingClassify, setPendingClassify] = React.useState<PendingClassify | null>(null)
-  const [pendingOpen, setPendingOpen] = React.useState<PendingOpen | null>(null)
+  const [pendingFocus, setPendingFocus] = React.useState<PendingFocus | null>(null)
   const [groupScope, setGroupScope] = React.useState<CollaborationScope | null>(null)
   const [collecting, setCollecting] = React.useState(false)
   const groupActionsPanelId = React.useId()
 
   const viewRef = React.useRef<ObservationView | null>(null)
+  const selectedRef = React.useRef<string | null>(null)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const detailRef = React.useRef<HTMLDivElement | null>(null)
@@ -136,29 +127,31 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const readSeq = React.useRef(0)
   const detailSeq = React.useRef(0)
   const writeRef = React.useRef(false)
-  const pendingGroupStock = React.useRef<string>()
+  const focusFlight = React.useRef(false)
+  const focusQueued = React.useRef<string | null>(null)
+  const focusPending = React.useRef<PendingFocus | null>(null)
+  const latestSelection = React.useRef<string | null | undefined>(undefined)
   const collectingRef = React.useRef(false)
-  const opened = React.useRef(0)
-  const previewRef = React.useRef<ObservationSecurityDetail | null>(null)
-  const previewSeq = React.useRef(0)
 
   const applyView = React.useCallback((next: ObservationView) => {
     viewRef.current = next
     setView(next)
   }, [])
 
-  const applyPreview = React.useCallback((next: ObservationSecurityDetail | null) => {
-    previewRef.current = next
-    setPreview(next)
-    if (next === null) setPreviewLoading(false)
+  const applySelection = React.useCallback((next: string | null) => {
+    selectedRef.current = next
+    setSelected(next)
   }, [])
 
-  /** 收起临时详情，并作废仍在路上的只读读取（不发任何业务命令）。 */
-  const clearPreview = React.useCallback(() => {
-    ++previewSeq.current
-    applyPreview(null)
-    setPreviewLoading(false)
-  }, [applyPreview])
+  /** 把命令回执里已经确认的观察位置写回界面；随后读回整页。 */
+  const applyPosition = React.useCallback((result: JsonObject) => {
+    const current = viewRef.current
+    if (current === null) return
+    const state = result.state as ObservationViewState | undefined
+    const revision = typeof result.navigationRevision === 'number' ? result.navigationRevision : current.navigationRevision
+    if (state === undefined) return
+    applyView({ ...current, state, navigationRevision: revision })
+  }, [applyView])
 
   const loadDetail = React.useCallback(async (securityId: string | null): Promise<void> => {
     const token = ++detailSeq.current
@@ -187,83 +180,50 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }, [])
 
-  const load = React.useCallback(async (
-    showSpinner = true, keepError = false, offset = viewRef.current?.offset ?? 0, around?: string,
-    backgroundDetail = false,
-  ): Promise<void> => {
+  /**
+   * 读取观察工作区。不传 `offset` 时由 Core 定位到当前范围记住的证券所在的页，
+   * 切换范围、改排序和重启都直接恢复（Q38–Q40）。
+   */
+  const load = React.useCallback(async (options?: {
+    spinner?: boolean
+    offset?: number
+    keepError?: boolean
+  }): Promise<void> => {
     const token = ++readSeq.current
-    if (!backgroundDetail) setAllStocks(null)
-    if (showSpinner) setLoading(true)
+    if (options?.spinner !== false) setLoading(true)
     try {
-      let next = await api.fetchObservationView(offset, around === undefined ? undefined : { around })
-      if (next.stocks.length === 0 && offset > 0) {
-        next = await api.fetchObservationView(Math.max(0, Math.ceil(next.filteredTotal / next.limit) - 1) * next.limit)
-      }
+      const next = await api.fetchObservationView(options?.offset)
       if (token !== readSeq.current) return
-      const previous = viewRef.current
-      if (next.offset === 0 && next.stocks.length === next.total && next.stocks.every(stock => stock.groupIds.length === 1)) {
-        // 单一归属时，组内加入时间和汇总加入时间相同，可沿用当前排序。仅在连续切组时复用。
-        setAllStocks(next.stocks)
-      } else if (previous?.total !== next.total || previous.state.sort !== next.state.sort ||
-        previous.groups.length !== next.groups.length || next.groups.some((group, i) =>
-          group.groupId !== previous.groups[i]?.groupId || group.revision !== previous.groups[i]?.revision)) {
-        setAllStocks(null)
-      }
       applyView(next)
-      if (!keepError) setError(null)
+      applySelection(null)
+      if (options?.keepError !== true) setError(null)
       // 详情有独立的请求序号，不应阻塞切组或排序。
-      const readingDetail = loadDetail(next.state.currentSecurityId)
-      if (!backgroundDetail) await readingDetail
+      void loadDetail(next.state.currentSecurityId)
     } catch (cause) {
       if (token === readSeq.current) setError(messageOf(cause))
     } finally {
       if (token === readSeq.current) setLoading(false)
     }
-  }, [applyView, loadDetail])
+  }, [applySelection, applyView, loadDetail])
 
   const revealDetail = React.useCallback(() => {
     listScroll.current = listRef.current?.scrollTop ?? listScroll.current
     setDetailOpen(true)
   }, [])
 
-  /** 只读刷新临时详情（笔记、观察关系或其他会话写入后）；不碰观察游标。 */
-  const reloadPreview = React.useCallback(async (): Promise<void> => {
-    const shown = previewRef.current
-    if (shown === null) return
-    const token = ++previewSeq.current
-    try {
-      const next = await api.fetchObservationSecurity(shown.securityId)
-      if (token === previewSeq.current && previewRef.current?.securityId === shown.securityId) applyPreview(next)
-    } catch (cause) {
-      if (token === previewSeq.current) setError(messageOf(cause))
-    }
-  }, [applyPreview])
-
   const factsSeen = React.useRef(props.factsToken ?? 0)
 
   React.useEffect(() => {
     if (!props.active) {
-      // 离开页签后不保留临时详情；隐藏期间的事实信号不记为已读，切回时随下面的
-      // load() 补一次回读。
-      clearPreview()
+      // 离开页签后收起浮层与组菜单；隐藏期间的事实信号不记为已读，切回时补一次回读。
       setSortOpen(false)
       setGroupActionsId(null)
       setEditing(null)
       return
     }
-    const factsChanged = (props.factsToken ?? 0) !== factsSeen.current
     factsSeen.current = props.factsToken ?? 0
-    if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
-      opened.current = props.refreshToken
-      // 跨入口显式打开已经写了观察位置：收起临时详情看当前对象。
-      clearPreview()
-      revealDetail()
-    }
-    void load().then(() => {
-      // facts 信号可能来自其他会话：队列与当前详情读回后，已打开的临时详情再只读刷新一次。
-      if (factsChanged) void reloadPreview()
-    })
-  }, [props.active, props.refreshToken, props.factsToken, load, revealDetail, clearPreview, reloadPreview])
+    void load()
+  }, [props.active, props.factsToken, load])
 
   React.useEffect(() => {
     const element = rootRef.current
@@ -280,9 +240,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     if (!narrow) setDetailOpen(false)
   }, [narrow])
 
-  /** 返回观察列表：恢复布局、滚动位置与行焦点，并收起临时详情。 */
+  /** 返回观察列表：恢复布局、滚动位置与行焦点。 */
   const backToList = React.useCallback((focusSecurityId?: string): void => {
-    clearPreview()
     setDetailOpen(false)
     setExpanded(false)
     requestAnimationFrame(() => {
@@ -292,43 +251,98 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       const selector = `button[data-security-id="${CSS.escape(focusSecurityId)}"]`
       listRef.current.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
     })
-  }, [clearPreview])
+  }, [])
 
-  /** 只读读取一只证券作为临时详情；失败时提示原因并回到列表。 */
   const { start, warm } = useChartPreview()
-  const openPreview = React.useCallback(async (securityId: string): Promise<void> => {
-    const token = ++previewSeq.current
-    setPreviewLoading(true)
+
+  /**
+   * 保存观察位置（Q16）：点选后立即展示详情，保存放到后台串行执行；连点时只追写
+   * 最后一次，先前请求的迟到响应不能覆盖新选择。结果未知时保留原请求身份供核对。
+   */
+  const saveFocus = React.useCallback(async (securityId: string, retry = false): Promise<void> => {
+    if (focusFlight.current) {
+      focusQueued.current = securityId
+      return
+    }
+    focusFlight.current = true
+    const pending = retry ? focusPending.current : null
+    let retrying = pending !== null
+    let target: string | null = pending?.securityId ?? securityId
+    try {
+      while (target !== null) {
+        focusQueued.current = null
+        ++readSeq.current
+        const operation: PendingFocus = retrying && focusPending.current !== null
+          ? focusPending.current
+          : { securityId: target, requestId: crypto.randomUUID() }
+        const usingRetry = retrying
+        retrying = false
+        focusPending.current = operation
+        try {
+          const raw = await recoverCommand(
+            'observation.focus',
+            { securityId: operation.securityId },
+            operation.requestId,
+            usingRetry,
+          )
+          focusPending.current = null
+          setPendingFocus(null)
+          applyPosition(raw)
+          if (selectedRef.current === operation.securityId) applySelection(null)
+        } catch (cause) {
+          if (rejected(cause)) {
+            focusPending.current = null
+            setPendingFocus(null)
+            setError(messageOf(cause))
+          } else {
+            setPendingFocus(focusPending.current)
+            setError('观察位置结果未知；可用原请求核对，不会重复移动。')
+            break
+          }
+        }
+        target = focusQueued.current
+      }
+    } finally {
+      focusFlight.current = false
+      focusQueued.current = null
+    }
+  }, [applyPosition, applySelection])
+
+  /** 点选即选中（Q16）：立即展示详情，后台合并保存最后一次选择。 */
+  const selectStock = React.useCallback((securityId: string): void => {
+    if (viewRef.current === null) return
+    if (narrow) revealDetail()
+    applySelection(securityId)
+    start(securityId)
+    void loadDetail(securityId)
+    void saveFocus(securityId)
+  }, [applySelection, loadDetail, narrow, revealDetail, saveFocus, start])
+
+  /** 结果未知时用原 requestId 核对观察位置。 */
+  const retryFocus = async (): Promise<void> => {
+    const operation = pendingFocus
+    if (operation === null || focusFlight.current) return
+    setBusy(true)
     setError(null)
     try {
-      const reading = api.fetchObservationSecurity(securityId)
-      start(securityId)
-      const next = await reading
-      if (token === previewSeq.current) applyPreview(next)
-    } catch (cause) {
-      if (token !== previewSeq.current) return
-      applyPreview(null)
-      setError(messageOf(cause))
-      backToList()
+      await saveFocus(operation.securityId, true)
     } finally {
-      if (token === previewSeq.current) setPreviewLoading(false)
+      setBusy(false)
     }
-  }, [applyPreview, backToList, start])
+  }
 
+  /** 切组或改排序：保存后由 Core 恢复目标范围自己的位置与顺序。 */
   const writeView = React.useCallback(async (
     input: JsonObject,
     retry = false,
-    groupStock?: string,
   ): Promise<boolean> => {
     const current = viewRef.current
     if (current === null || writeRef.current || (pendingView !== null && !retry)) return false
     writeRef.current = true
     ++readSeq.current
-    ++detailSeq.current
     setLoading(false)
     setBusy(true)
     setError(null)
-    const preferredStock = retry ? pendingGroupStock.current : groupStock
     const operation = retry && pendingView !== null
       ? pendingView
       : {
@@ -337,11 +351,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           requestId: crypto.randomUUID(),
         }
     try {
-      await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      const raw = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       setPendingView(null)
-      pendingGroupStock.current = undefined
+      applyPosition(raw)
       if ('groupId' in operation.input) {
-        clearPreview()
         setDetailOpen(false)
         setExpanded(false)
         setGroupActionsId(null)
@@ -349,26 +362,15 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         listScroll.current = 0
         if (listRef.current !== null) listRef.current.scrollTop = 0
       }
-      await load(false, false, 'currentSecurityId' in operation.input ? current.offset : 0, preferredStock,
-        ('groupId' in operation.input || 'sort' in operation.input) && preferredStock === undefined)
-      if (preferredStock !== undefined && viewRef.current?.stocks.some((stock) => stock.securityId === preferredStock)) {
-        if (viewRef.current.state.currentSecurityId !== preferredStock) await openPreview(preferredStock)
-        requestAnimationFrame(() => {
-          listRef.current?.querySelector<HTMLButtonElement>(
-            `button[data-security-id="${CSS.escape(preferredStock)}"]`,
-          )?.focus()
-        })
-      }
+      await load({ spinner: false })
       return true
     } catch (cause) {
       if (rejected(cause)) {
         setPendingView(null)
-        pendingGroupStock.current = undefined
         setError(messageOf(cause))
-        await load(false, true)
+        await load({ spinner: false, keepError: true })
       } else {
         setPendingView(operation)
-        pendingGroupStock.current = preferredStock
         setError('没有拿到观察位置的确定结果；可用原请求核对，不会重复移动。')
       }
       return false
@@ -376,18 +378,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       writeRef.current = false
       setBusy(false)
     }
-  }, [clearPreview, load, openPreview, pendingView])
-
-  /** 显式「定位观察对象」：保存观察游标成功后才收起临时详情。 */
-  const locatePreview = async (): Promise<void> => {
-    const shown = previewRef.current
-    if (shown === null || writeRef.current || pendingView !== null) return
-    if (await writeView({ currentSecurityId: shown.securityId })) clearPreview()
-  }
+  }, [applyPosition, load, pendingView])
 
   // null 指全部，undefined 指没有待保存的选择。业务操作仍以回读确认的 view 为准。
   const [selection, setSelection] = React.useState<string | null | undefined>(undefined)
-  const latestSelection = React.useRef<string | null | undefined>(undefined)
   const shownGroupId = selection === undefined ? view?.state.groupId : selection
   const switching = shownGroupId !== view?.state.groupId
   const selectGroup = async (group: ObservationGroup | null): Promise<void> => {
@@ -412,57 +406,29 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }
 
-  const openedSecurity = React.useRef<number | null>(null)
-  const targetSecurity = props.openSecurity
-  React.useEffect(() => {
-    if (!props.active || targetSecurity == null || openedSecurity.current === targetSecurity.nonce) return
-    openedSecurity.current = targetSecurity.nonce
-    revealDetail()
-    void openPreview(targetSecurity.securityId)
-  }, [props.active, targetSecurity, revealDetail, openPreview])
-
-  /**
-   * 观察列表行点击：默认只读打开临时详情，不发 `observation.update`。
-   * 点击已定位的证券回到当前详情；点击正在临时的证券不重复加载。
-   */
-  const selectStock = (securityId: string): void => {
-    if (view === null || busy || pendingView !== null) return
-    if (narrow) revealDetail()
-    const intent = selectObservationIntent(
-      view.state.currentSecurityId,
-      previewRef.current?.securityId ?? null,
-      securityId,
-    )
-    if (intent === 'current') {
-      clearPreview()
-      return
-    }
-    if (intent === 'none') return
-    void openPreview(securityId)
-  }
-
   const saveGroup = async (operation: PendingCommand, retry = false): Promise<void> => {
     if (writeRef.current || (pendingGroup !== null && !retry)) return
     writeRef.current = true
     setBusy(true)
     setError(null)
     try {
-      await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      const raw = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
       setPendingGroup(null)
       if (operation.name === 'observation.group.create') {
         setNewName('')
         setCreatingGroup(false)
       }
       if (operation.name === 'observation.group.rename') setEditing(null)
-      if (operation.name === 'observation.group.delete') setDeleting(null)
-      await load(false)
-      // 组关系变化后临时详情里的组标签也要刷新（只读，不写游标）。
-      await reloadPreview()
+      if (operation.name === 'observation.group.delete') {
+        applyPosition(raw)
+        setDeleting(null)
+      }
+      await load({ spinner: false })
     } catch (cause) {
       if (rejected(cause)) {
         setPendingGroup(null)
         setError(messageOf(cause))
-        await load(false, true)
+        await load({ spinner: false, keepError: true })
       } else {
         setPendingGroup(operation)
         setDeleting(null)
@@ -491,85 +457,26 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     })
   }
 
+  /** 打开删除确认：先只读读取影响面数量（Q18），取消不写任何东西。 */
+  const openDelete = async (group: ObservationGroup): Promise<void> => {
+    setDeleting({ group, preview: null, error: null })
+    try {
+      const preview = await api.fetchObservationGroupPreview(group.groupId)
+      setDeleting((current) => current !== null && current.group.groupId === group.groupId
+        ? { ...current, preview } : current)
+    } catch (cause) {
+      setDeleting((current) => current !== null && current.group.groupId === group.groupId
+        ? { ...current, error: messageOf(cause) } : current)
+    }
+  }
+
   const removeGroup = (): void => {
-    if (deleting === null || busy) return
+    if (deleting === null || deleting.preview === null || busy) return
     void saveGroup({
       name: 'observation.group.delete',
-      input: { groupId: deleting.groupId, expectedRevision: deleting.revision },
+      input: { groupId: deleting.group.groupId, expectedRevision: deleting.preview.revision },
       requestId: crypto.randomUUID(),
     })
-  }
-
-  /**
-   * 外部入口打开候选详情（Q34）：只读切换到候选页的证券详情，不写队列位置或查看标记。
-   */
-  const openCandidate = async (operation: PendingOpen, retry: boolean): Promise<boolean> => {
-    setPendingOpen(null)
-    clearPreview()
-    props.onOpenCandidate(operation.securityId, true)
-    return true
-  }
-
-  const retryOpen = async (): Promise<void> => {
-    if (pendingOpen === null || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      await openCandidate(pendingOpen, true)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const classify = async (original: PendingClassify | null = null): Promise<void> => {
-    // 临时查看时按正在看的证券去归类；不先把观察游标偷偷定位到它。
-    const current = previewRef.current ?? detail
-    const target = original ?? current
-    if (target === null || busy || pendingOpen !== null || (original === null && pendingClassify !== null)) return
-    const operation = original ?? (current !== null && !canClassify(current)
-      ? {
-          candidateId: current.candidateId,
-          securityId: current.securityId,
-          expectedRevision: current.revision,
-          requestId: crypto.randomUUID(),
-        } : null)
-    setBusy(true)
-    setError(null)
-    try {
-      if (operation === null) {
-        clearPreview()
-        props.onOpenCandidate(target.securityId, true)
-        return
-      }
-      let result: ReturnType<typeof api.readCandidateAction>
-      try {
-        result = api.readCandidateAction(await recoverCommand('candidate.act', {
-          action: 'reclassify',
-          items: [{ candidateId: operation.candidateId, expectedRevision: operation.expectedRevision }],
-        }, operation.requestId, original !== null))
-      } catch (cause) {
-        if (rejected(cause)) {
-          setPendingClassify(null)
-          setError(messageOf(cause))
-          await load(false, true)
-        } else {
-          setPendingClassify(operation)
-          setError('归类结果未知；可用原请求核对，不会重复提交。')
-        }
-        return
-      }
-      setPendingClassify(null)
-      const [entry] = result.results
-      if (entry?.success !== true) {
-        setError(entry?.error?.message ?? '重新归类没有生效')
-        await load(false, true)
-        return
-      }
-      // 重新归类不推进候选位置（Q35）：留在观察页并回读最新事实。
-      await load(false)
-    } finally {
-      setBusy(false)
-    }
   }
 
   /**
@@ -646,8 +553,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       setSavingSort(null)
     }
   }
-  const currentId = switching ? null : view?.state.currentSecurityId ?? null
-  const viewBusy = busy || pendingView !== null
+  const shownSecurityId = selected ?? (switching ? null : view?.state.currentSecurityId ?? null)
+  const viewBusy = busy || pendingView !== null || pendingFocus !== null
   const selectionBusy = pendingView !== null || (busy && selection === undefined)
   const groupBusy = busy || pendingGroup !== null
   const showList = !expanded && (!narrow || !detailOpen)
@@ -655,16 +562,16 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const groups = view?.groups ?? []
   const selectedGroup = groups.find((group) => group.groupId === shownGroupId) ?? null
   const count = switching ? selectedGroup?.memberCount ?? view?.total ?? 0 : view?.filteredTotal ?? 0
-  const projected = switching && allStocks !== null
-    ? allStocks.filter(stock => shownGroupId == null || stock.groupIds.includes(shownGroupId))
-    : []
-  const stocks = switching ? (projected.length === count ? projected : []) : view?.stocks ?? []
+  const stocks = switching ? [] : view?.stocks ?? []
   const quoteSortSupported = stocks.some((stock) => stock.performance !== undefined)
   const groupActions = groups.find((group) => group.groupId === groupActionsId)
-  const shownSecurityId = previewLoading ? null : preview?.securityId ?? currentId
   const position = stocks.findIndex(stock => stock.securityId === shownSecurityId)
-  useNearbyCharts(props.active && showDetail && !switching && !viewBusy && !previewLoading && position >= 0
+  useNearbyCharts(props.active && showDetail && !switching && !viewBusy && !detailLoading && position >= 0
     ? stocks.slice(position + 1, position + 3).map(stock => stock.securityId) : undefined)
+  const shownDetail = selected === null
+    ? (detail !== null && detail.securityId === view?.state.currentSecurityId ? detail : null)
+    : (detail !== null && detail.securityId === selected ? detail : null)
+  const detailBusy = busy || detailLoading || pendingView !== null || pendingFocus !== null
   const expandDetail = !narrow && !expanded ? () => {
     listScroll.current = listRef.current?.scrollTop ?? 0
     setExpanded(true)
@@ -737,7 +644,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 <button type="button" className="ds-observation-group-select"
                   aria-current={shownGroupId === null}
                   disabled={view === null || selectionBusy}
-                  onClick={() => selectGroup(null)}>
+                  onClick={() => void selectGroup(null)}>
                   <span className="ds-observation-group-name">全部观察证券</span>
                   <span className="ds-observation-count">{view?.total ?? 0}</span>
                 </button>
@@ -749,7 +656,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   <li key={group.groupId} className="ds-observation-group-option"
                     data-selected={selected ? '' : undefined}>
                     <button type="button" className="ds-observation-group-select" aria-current={selected}
-                      disabled={selectionBusy} title={group.name} onClick={() => selectGroup(group)}>
+                      disabled={selectionBusy} title={group.name} onClick={() => void selectGroup(group)}>
                       <span className="ds-observation-group-name">{group.name}</span>
                       <span className="ds-observation-count">{group.memberCount}</span>
                     </button>
@@ -829,10 +736,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   {props.onOpenMonitoringReview === undefined ? null : (
                     <button type="button" style={button(false)} disabled={groupBusy}
                       aria-label={`按观察组 ${groupActions.name} 进入周期复盘`}
-                              onClick={() => {
-                                setGroupActionsId(null)
-                                props.onOpenMonitoringReview?.({ groupId: groupActions.groupId })
-                              }}>
+                      onClick={() => {
+                        setGroupActionsId(null)
+                        props.onOpenMonitoringReview?.({ groupId: groupActions.groupId })
+                      }}>
                       周期复盘
                     </button>
                   )}
@@ -841,7 +748,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     onClick={() => {
                       setGroupActionsId(null)
                       groupActionsTrigger.current?.focus({ preventScroll: true })
-                      setDeleting(groupActions)
+                      void openDelete(groupActions)
                     }}>
                     删除
                   </button>
@@ -852,14 +759,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         </section>
         <section className="ds-observation-toolbar" aria-label="观察筛选">
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-          {pendingClassify === null ? null : (
-            <button type="button" style={button(false)} disabled={busy} onClick={() => void classify(pendingClassify)}>
-              用原请求核对归类结果
-            </button>
-          )}
-          {pendingOpen === null ? null : (
-            <button type="button" style={button(false)} disabled={busy} onClick={() => void retryOpen()}>
-              重试打开候选
+          {pendingFocus === null ? null : (
+            <button type="button" style={button(false)} disabled={busy} onClick={() => void retryFocus()}>
+              用原请求核对观察位置
             </button>
           )}
           {pendingView === null ? null : (
@@ -901,17 +803,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       </ToolbarPopup>
                     ) : null}
                   </div>
-                  {narrow && currentId !== null ? (
-                    <button className="ds-observation-header-control" type="button" disabled={busy}
-                      aria-label="打开当前观察证券" title="打开当前观察证券"
-                      onClick={() => {
-                        // 显式打开当前对象：收起临时详情，展示 Core 保存的当前位置。
-                        clearPreview()
-                        revealDetail()
-                      }}>
-                      当前证券
-                    </button>
-                  ) : null}
                   <button className="ds-observation-header-control" type="button"
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
                     aria-label={collecting ? '正在整理观察范围' : '把当前观察范围交给会话'}
@@ -925,10 +816,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 {!switching && view !== null && view.filteredTotal > view.limit ? (
                   <div style={row}>
                     <button type="button" style={button(false)} disabled={loading || busy || view.offset === 0}
-                      onClick={() => void load(true, false, Math.max(0, view.offset - view.limit))}>观察上一页</button>
+                      onClick={() => void load({ offset: Math.max(0, view.offset - view.limit) })}>观察上一页</button>
                     <span style={note}>{view.offset + 1}–{view.offset + stocks.length} / {view.filteredTotal}</span>
                     <button type="button" style={button(false)} disabled={loading || busy || view.offset + stocks.length >= view.filteredTotal}
-                      onClick={() => void load(true, false, view.offset + view.limit)}>观察下一页</button>
+                      onClick={() => void load({ offset: view.offset + view.limit })}>观察下一页</button>
                   </div>
                 ) : null}
                 <div ref={listRef} data-observation-list>
@@ -945,7 +836,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       onHover={warm}
                       onGroup={(group, securityId) => {
                         if (view?.state.groupId === group.groupId) selectStock(securityId)
-                        else void writeView({ groupId: group.groupId }, false, securityId)
+                        else void selectGroup(group).then(() => selectStock(securityId))
                       }}
                     />
                   ) : null}
@@ -963,42 +854,31 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
 
           {showDetail ? (
             <div ref={detailRef} tabIndex={-1} role="region" aria-label="证券详情栏" className="ds-observation-detail">
-            {switching ? null : previewLoading && preview === null ? (
-              <section style={card} aria-label="正在读取临时详情"><span style={note}>正在读取个股详情…</span></section>
-            ) : preview !== null ? (
-              <ObservationDetailCard
-                candidate={preview}
-                listedQuote={stocks.find((stock) => stock.securityId === preview.securityId)}
+            {switching ? null : shownDetail !== null ? (
+              <SecurityDetailCard
+                candidate={shownDetail}
+                listedQuote={stocks.find((stock) => stock.securityId === shownDetail.securityId)}
                 groupId={view?.state.groupId ?? null}
-                busy={busy || previewLoading || pendingView !== null}
-                classifyBlocked={pendingClassify !== null || pendingOpen !== null}
-                inFilter={observationPreviewInFilter(view?.state.groupId ?? null, preview.groupIds)}
-                preview
+                busy={detailBusy}
                 onExpand={expandDetail}
                 onCollapse={collapseDetail}
-                // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」，
-                // 这时再给返回按钮是多余的——每只股票的详情本来就是独立打开的。
-                onBack={narrow ? () => backToList(preview.securityId) : undefined}
-                onReload={async () => {
-                  await load(false)
-                  await reloadPreview()
-                }}
+                // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」。
+                onBack={narrow ? () => backToList(shownDetail.securityId) : undefined}
+                onReload={() => load({ spinner: false })}
                 onFeedback={(message, isError) => {
                   if (isError === true) setError(message)
                   else setError(null)
                 }}
-                onClassify={() => void classify()}
-                onLocate={() => void locatePreview()}
                 deliverFilters={observationDeliveryFilters(
                   view?.state.groupId ?? null,
                   view?.state.sort ?? null,
                 )}
-                onDelivered={() => load(false)}
+                onDelivered={() => load({ spinner: false })}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             ) : detailLoading && detail === null ? (
-              <section style={card} aria-label="观察详情"><span style={note}>正在读取个股详情…</span></section>
-            ) : detail === null ? (
+              <section style={card} aria-label="证券详情"><span style={note}>正在读取证券详情…</span></section>
+            ) : (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有观察详情">
                 <span style={note}>
                   {narrow || expanded ? '没有可显示的证券详情。' : '从左侧列表选择证券。'}
@@ -1007,30 +887,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   <button type="button" style={button(false)} onClick={() => backToList()}>返回观察列表</button>
                 ) : null}
               </section>
-            ) : (
-              <ObservationDetailCard
-                candidate={detail}
-                listedQuote={stocks.find((stock) => stock.securityId === detail.securityId)}
-                groupId={view?.state.groupId ?? null}
-                busy={busy}
-                classifyBlocked={pendingClassify !== null || pendingOpen !== null}
-                inFilter={view?.inFilter ?? true}
-                onBack={narrow ? () => backToList(detail.securityId) : undefined}
-                onExpand={expandDetail}
-                onCollapse={collapseDetail}
-                onReload={() => load(false)}
-                onFeedback={(message, isError) => {
-                  if (isError === true) setError(message)
-                  else setError(null)
-                }}
-                onClassify={() => void classify()}
-                deliverFilters={observationDeliveryFilters(
-                  view?.state.groupId ?? null,
-                  view?.state.sort ?? null,
-                )}
-                onDelivered={() => load(false)}
-                onOpenMonitoringReview={props.onOpenMonitoringReview}
-              />
             )}
             </div>
           ) : null}
@@ -1042,21 +898,36 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           scope={groupScope}
           source="observation-list"
           onClose={() => setGroupScope(null)}
-          onDelivered={() => load(false)}
+          onDelivered={() => load({ spinner: false })}
         />
       )}
 
       {deleting === null ? null : (
           <dialog ref={deleteDialog} className="ds-observation-dialog" role="dialog" aria-label="删除观察组"
             onCancel={(event) => { if (busy) event.preventDefault() }} onClose={() => setDeleting(null)}>
-            <strong>删除观察组「{deleting.name}」？</strong>
-            <span style={note}>将移除此组的 {deleting.memberCount} 条成员关系。</span>
+            <strong>删除观察组「{deleting.group.name}」？</strong>
+            {deleting.preview === null ? (
+              deleting.error === null
+                ? <span style={note}>正在读取组内成员…</span>
+                : <p style={errorText} role="alert">{deleting.error}</p>
+            ) : (
+              <>
+                <span style={note}>
+                  组内共 {deleting.preview.memberCount} 只，其中 {deleting.preview.otherGroupCount} 只还属于其他观察组，
+                  {deleting.preview.exitAllCount} 只将退出全部观察组；
+                  其中 {deleting.preview.observedToDismissed} 只已观察证券会改为暂不关注。
+                </span>
+                <span style={note}>证券数据、笔记和处理历史都会保留。</span>
+              </>
+            )}
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               <button type="button" style={button(false)} disabled={busy} onClick={() => setDeleting(null)}>
                 取消
               </button>
-              <button type="button" style={button(false, true)} disabled={busy} onClick={() => void removeGroup()}>
-                删除这个组
+              <button type="button" style={button(false, true)}
+                disabled={busy || deleting.preview === null || deleting.error !== null}
+                onClick={() => void removeGroup()}>
+                {busy ? '正在删除…' : '删除这个组'}
               </button>
             </div>
           </dialog>
@@ -1064,6 +935,3 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     </div>
   )
 }
-
-
-

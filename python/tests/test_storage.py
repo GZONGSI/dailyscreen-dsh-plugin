@@ -272,6 +272,49 @@ class StorageTest(unittest.TestCase):
             storage.connection.execute("SELECT COUNT(*) FROM observation_view").fetchone()[0], 1
         )
 
+    def test_v31_database_copies_existing_positions_into_scope_rows(self) -> None:
+        """schema 32：旧单行与按 Profile 的观察位置各复制成一条范围记录。"""
+        connection = sqlite3.connect(self.db_path)
+        connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta (version) VALUES (31)")
+        connection.execute(
+            "CREATE TABLE observation_view ("
+            " id INTEGER PRIMARY KEY, group_id TEXT, sort TEXT NOT NULL DEFAULT 'joined',"
+            " current_security_id TEXT, navigation_revision INTEGER NOT NULL DEFAULT 0,"
+            " updated_at TEXT NOT NULL DEFAULT '')"
+        )
+        connection.execute(
+            "INSERT INTO observation_view VALUES (1, 'group-legacy', 'name', '000001.SZ', 4, '2026-12-01')"
+        )
+        connection.execute(
+            "CREATE TABLE observation_views ("
+            " viewer_key TEXT PRIMARY KEY, group_id TEXT, sort TEXT NOT NULL DEFAULT 'joined',"
+            " current_security_id TEXT, navigation_revision INTEGER NOT NULL DEFAULT 0,"
+            " updated_at TEXT NOT NULL DEFAULT '')"
+        )
+        connection.execute(
+            "INSERT INTO observation_views VALUES"
+            " ('host-a', 'group-a', 'code_desc', '600000.SH', 7, '2026-12-02')"
+        )
+        connection.commit()
+        connection.close()
+
+        storage = Storage(self.db_path)
+        self.addCleanup(storage.close)
+        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+        scopes = {
+            (row["viewer_key"], row["scope_key"]): (row["sort"], row["current_security_id"])
+            for row in storage.connection.execute(
+                "SELECT viewer_key, scope_key, sort, current_security_id FROM observation_scope_views"
+            )
+        }
+        self.assertEqual(scopes[("", "group-legacy")], ("name", "000001.SZ"))
+        self.assertEqual(scopes[("host-a", "group-a")], ("code_desc", "600000.SH"))
+        viewer = storage.connection.execute(
+            "SELECT group_id, navigation_revision FROM observation_views WHERE viewer_key = ''"
+        ).fetchone()
+        self.assertEqual((viewer["group_id"], viewer["navigation_revision"]), ("group-legacy", 4))
+
     def test_v8_database_upgrades_observation_memberships_and_keeps_legacy_groups(self) -> None:
         connection = sqlite3.connect(self.db_path)
         connection.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")

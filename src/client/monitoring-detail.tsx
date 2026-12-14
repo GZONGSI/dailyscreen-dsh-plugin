@@ -122,7 +122,7 @@ export interface DetailPanelProps {
   starSecurity: ObservationSecurity | null
   starLoading: boolean
   starError: string | null
-  onOpenCandidate?: () => void
+  onOpenSecurityDetail?: () => void
   onPrepareReview: () => void
   onStarsChanged: () => void | Promise<void>
   /** 窄栏就地展开时的「收起依据」。 */
@@ -253,7 +253,7 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
           <summary>所在观察组与星标</summary>
           {props.starLoading && props.starSecurity === null ? <p className="ds-monitor-caption">正在读取所在观察组…</p>
             : props.starSecurity === null
-              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败；可用「打开候选（只读）」在个股详情设置星标。'}</p>
+              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败；可用「打开证券详情」设置星标。'}</p>
               : <GroupStarSection key={props.starSecurity.securityId} security={props.starSecurity} allowJoin onChanged={props.onStarsChanged} />}
         </details>
       )}
@@ -270,9 +270,9 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
 
       <footer className="ds-monitor-detail-actions">
         <HitReference detail={detail} />
-        {props.onOpenCandidate === undefined ? null : (
-          <button type="button" className="ds-monitor-quiet" disabled={props.busy} onClick={props.onOpenCandidate}
-            title="只读定位到候选详情，不改变候选队列位置">打开候选（只读）</button>
+        {props.onOpenSecurityDetail === undefined ? null : (
+          <button type="button" className="ds-monitor-quiet" disabled={props.busy} onClick={props.onOpenSecurityDetail}
+            title="打开独立证券详情；不改变候选队列、观察位置或查看标记">打开证券详情</button>
         )}
         <button type="button" className="ds-monitor-quiet" disabled={props.busy} onClick={props.onPrepareReview}>准备复盘</button>
         {props.onClose === undefined ? null : <button type="button" className="ds-monitor-quiet" onClick={props.onClose}>收起依据</button>}

@@ -16,6 +16,7 @@ import type {
 
 import type { MarketBar, MarketPeriod, MarketSeriesView, ObservationGroup } from '../contracts/api.ts'
 import * as api from './api.ts'
+import { ChartPages, PAGE } from './chart-pages.ts'
 import { bollinger, macd } from './chart-indicators.ts'
 import { chartJoins } from './chart-joins.ts'
 import { ChartJoinLane } from './chart-join-lane.tsx'
@@ -29,7 +30,8 @@ import { watchTheme } from './theme-watch.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
-const PAGE = 400
+// undefined 用于不参与预取的独立图表，null 表示宿主页签已隐藏。
+export const ChartScope = React.createContext<ChartPages | null | undefined>(undefined)
 const MA_COLORS: Record<AveragePeriod, string> = { 10: '#d97706', 20: '#8b5cf6', 60: '#0891b2' }
 const NO_GROUPS: readonly ObservationGroup[] = []
 
@@ -59,6 +61,35 @@ interface ViewState {
 /** 同一证券的图表视口缓存：组件卸载后仍能回到原来的周期与区间。 */
 const VIEWS = new Map<string, ViewState>()
 
+/** 点选时抢先读首屏；相邻预读只在前台操作结束后启动。 */
+export function useChartPreview() {
+  const pages = React.useContext(ChartScope)
+  const { settings, surface, coreSupportsChartSettings } = useChartSettings()
+  const adjust = coreSupportsChartSettings ? settings.adjustment : 'qfq'
+  const read = React.useCallback((id: string) =>
+    pages!.get(id, VIEWS.get(`${surface}:detail:${id}`)?.period ?? 'day', adjust), [pages, surface, adjust])
+  const start = React.useCallback((id: string) => {
+    if (!pages) return
+    pages.cancel()
+    void read(id).catch(() => undefined)
+  }, [pages, read])
+  const warm = React.useCallback((ids: readonly string[]) => {
+    if (pages && document.visibilityState === 'visible') void pages.warm(ids, read)
+  }, [pages, read])
+  return { start, warm, pages }
+}
+
+export function useNearbyCharts(ids: readonly string[] | undefined) {
+  const { warm, pages } = useChartPreview()
+  const first = ids?.[0]
+  const second = ids?.[1]
+  React.useEffect(() => {
+    if (!pages || !first) return
+    const timer = setTimeout(() => warm(second ? [first, second] : [first]), 120)
+    return () => { clearTimeout(timer); pages.cancel() }
+  }, [pages, first, second, warm])
+}
+
 interface MarketChartProps {
   securityId: string
   name?: string
@@ -66,8 +97,6 @@ interface MarketChartProps {
   onUpdated?: () => void | Promise<void>
   configurable?: boolean
   observationGroups?: readonly ObservationGroup[]
-  /** 行情事实的回读信号：变了先核对是否有新的一根，确实更新才整段重读。 */
-  refreshToken?: number
 }
 
 interface ChartPalette {
@@ -128,7 +157,8 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
 }
 
 export function MarketChart({ securityId, name, code, onUpdated, configurable = false,
-  observationGroups = NO_GROUPS, refreshToken = 0 }: MarketChartProps): React.ReactElement {
+  observationGroups = NO_GROUPS }: MarketChartProps): React.ReactElement {
+  const pages = React.useContext(ChartScope)
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -150,8 +180,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const viewKey = `${surface}:${configurable ? 'detail' : 'monitoring'}:${securityId}`
   const display = React.useRef({ averages, main, lower, hollow, adjustment })
   display.current = { averages, main, lower, hollow, adjustment }
+  const viewRef = React.useRef(viewKey)
   const saved = VIEWS.get(viewKey)
-  const shownSecurity = React.useRef<string | null>(null)
   const [period, setPeriod] = React.useState<MarketPeriod>(saved?.period ?? 'day')
   const [series, setSeries] = React.useState<MarketSeriesView | null>(null)
   const [bars, setBars] = React.useState<MarketBar[]>([])
@@ -174,6 +204,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const alive = React.useRef(true)
   const stateRef = React.useRef({ period, bars })
   const loadEpoch = React.useRef(0)
+  const updateEpoch = React.useRef(0)
 
   stateRef.current = { period, bars }
 
@@ -380,7 +411,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         if (visible !== null && visible !== undefined && firstLoaded !== undefined && lastLoaded !== undefined &&
             element.clientWidth > 0) {
           const range = { from: String(visible.from), to: String(visible.to) }
-          VIEWS.set(viewKey, {
+          VIEWS.set(viewRef.current, {
             period: stateRef.current.period,
             range,
             firstLoaded,
@@ -398,7 +429,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         // 图表库按像素高度绘制，宽度和高度都要跟着容器走。
         const height = Math.max(120, Math.round(element.clientHeight))
         const pending = pendingRange.current
-        const cached = VIEWS.get(viewKey)
+        const cached = VIEWS.get(viewRef.current)
         // 图表会在同一次绘制中先调整尺寸，再应用已经排队的范围。
         if (pending !== null) {
           applyRange(pending.saved, stateRef.current.bars)
@@ -408,7 +439,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         chart.resize(box, height, true)
       })
       observer.observe(element)
-      const cached = VIEWS.get(viewKey)
+      const cached = VIEWS.get(viewRef.current)
       paint(stateRef.current.bars)
       applyRange(cached?.period === stateRef.current.period ? cached : null, stateRef.current.bars)
       setChartForJoins(chart)
@@ -453,7 +484,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     }
     // 主题跟随宿主：颜色在挂载时读一次，之后由 watchTheme 重设，不重建图表以免丢视口。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewKey, applyRange, paint])
+  }, [applyRange, paint])
 
   const load = React.useCallback(
     async (nextPeriod: MarketPeriod) => {
@@ -465,7 +496,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       const cached = VIEWS.get(viewKey)
       const savedView = cached?.period === nextPeriod ? cached : null
       try {
-        const latest = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, undefined, requested)
+        const latest = pages?.take(securityId, nextPeriod, requested) ?? await (pages?.get(securityId, nextPeriod, requested) ??
+          api.fetchMarketSeries(securityId, nextPeriod, PAGE, undefined, requested))
         if (!alive.current || epoch !== loadEpoch.current) return false
         if (configurable) setCoreSupportsChartSettings(latest.chartSettingsSupported !== false)
         const effective = latest.chartSettingsSupported === false ? 'qfq' : requested
@@ -473,7 +505,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         let view = latest
         let items = latest.bars
         while (alive.current && epoch === loadEpoch.current && savedView !== null && items.length > 0 &&
-               view.earlierAvailable && view.nextBefore && items[0]!.date > savedView.firstLoaded) {
+               view.earlierAvailable && view.nextBefore && items[0]!.date > savedView.range.from) {
           const older = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, view.nextBefore, effective)
           if (older.adjust !== effective || older.seriesVersion !== latest.seriesVersion) throw new Error('行情刚有更新，请重新读取图表。')
           if (older.bars.length === 0) break
@@ -486,6 +518,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         setBars(items)
         paint(items)
         applyRange(savedView, items)
+        // 缓存命中时容器可能一直可见，在提交新标题的同一帧绘制新数据。
+        const element = container.current
+        if (element?.clientWidth && element.clientHeight) {
+          chartRef.current?.resize(element.clientWidth, Math.max(120, element.clientHeight), true)
+        }
         return true
       } catch (cause) {
         if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
@@ -494,47 +531,32 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         if (alive.current && epoch === loadEpoch.current) setLoading(false)
       }
     },
-    [applyRange, paint, securityId, viewKey, configurable, setCoreSupportsChartSettings],
+    [pages, applyRange, paint, securityId, viewKey, configurable, setCoreSupportsChartSettings],
   )
 
-  React.useEffect(() => {
-    let next = stateRef.current.period
-    if (shownSecurity.current !== viewKey) {
-      // 证券切换要清掉旧图，复权切换则保留最后可读的行情。
-      shownSecurity.current = viewKey
-      next = VIEWS.get(viewKey)?.period ?? 'day'
+  // 复用画布，但在浏览器呈现新标题前同步移除旧股读数和图形。
+  React.useLayoutEffect(() => {
+    const changed = viewRef.current !== viewKey
+    ++updateEpoch.current
+    setUpdating(false)
+    viewRef.current = viewKey
+    if (changed) {
+      const next = VIEWS.get(viewKey)?.period ?? 'day'
+      stateRef.current = { period: next, bars: [] }
+      pendingRange.current = null
+      chartRef.current?.clearCrosshairPosition()
       setPeriod(next)
       setBars([])
       setSeries(null)
+      setLastVisible(null)
+      setPendingRequest(null)
+      setNotice(null)
+      setError(null)
     }
     setHover(null)
-    void load(next)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewKey, adjustment])
-
-  // 行情事实变了（Core 补齐了新的交易日、或别的会话更新过）：先只读最新一根，
-  // 确实比手里这根新才整段重读——否则最新几根要等用户手动切周期才会出现。
-  const marketSeen = React.useRef(refreshToken)
-  React.useEffect(() => {
-    if (refreshToken === marketSeen.current) return
-    marketSeen.current = refreshToken
-    const chart = chartRef.current
-    if (chart === null) return
-    void (async () => {
-      try {
-        const latest = await api.fetchMarketSeries(
-          securityId, stateRef.current.period, 1, undefined, display.current.adjustment,
-        )
-        const next = latest.bars.at(-1)?.date
-        const last = stateRef.current.bars.at(-1)?.date
-        if (!alive.current || next === undefined || last === undefined || next <= last) return
-        await load(stateRef.current.period)
-      } catch {
-        // 可选增强：读失败就等下一次事实信号，不打扰用户。
-      }
-    })()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshToken, securityId])
+    if (pages !== null) void load(stateRef.current.period)
+    return () => { ++loadEpoch.current }
+  }, [viewKey, adjustment, pages, load])
 
   const changePeriod = async (next: MarketPeriod): Promise<void> => {
     if (next === period) return
@@ -594,12 +616,15 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   }
 
   const updateCurrent = async (retry = false): Promise<void> => {
+    const token = ++updateEpoch.current
+    const current = () => alive.current && token === updateEpoch.current
     setUpdating(true)
     setNotice(null)
     setError(null)
     const requestId = retry && pendingRequest !== null ? pendingRequest : crypto.randomUUID()
     try {
       const result = await recoverCommand('market.refresh', { mode: 'single', securityId }, requestId, retry)
+      if (!current()) return
       setPendingRequest(null)
       if (result.status === 'queued') {
         setNotice(
@@ -610,9 +635,10 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       }
       const runId = typeof result.runId === 'string' ? result.runId : null
       const status = runId === null ? 'unknown' : await waitForRun(runId, alive)
-      if (!alive.current) return
+      pages?.invalidate(securityId)
+      if (!current()) return
       const readBack = status === 'running' ? false : await load(stateRef.current.period)
-      if (!alive.current) return
+      if (!current()) return
       setNotice(
         status === 'success'
           ? readBack ? '单股更新完成，已读回最新行情。' : '单股更新完成，图表读回失败，可重新打开详情。'
@@ -626,6 +652,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       )
       if (readBack) void onUpdated?.()
     } catch (cause) {
+      if (!current()) return
       if (rejected(cause)) {
         setPendingRequest(null)
         setError(messageOf(cause))
@@ -634,7 +661,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         setError('没有拿到更新的确定结果；可用原请求重试，不会重复启动采集。')
       }
     } finally {
-      if (alive.current) setUpdating(false)
+      if (current()) setUpdating(false)
     }
   }
 
@@ -686,7 +713,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       </div>
       <div data-ds-market-chart={securityId} hidden={!available}>
         <div ref={container} className="ds-market-chart-canvas" />
-        {available && joins.size > 0 && chartForJoins !== null ? <ChartJoinLane chart={chartForJoins} joins={joins} /> : null}
+        {available && joins.size > 0 && chartForJoins !== null ? <ChartJoinLane key={viewKey} chart={chartForJoins} joins={joins} /> : null}
       </div>
       {available ? null : (
         <div style={{ padding: 16, textAlign: 'center', border: `1px dashed ${color.borderStrong}`, borderRadius: 8 }}>

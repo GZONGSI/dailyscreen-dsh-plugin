@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 _SCHEMA_V1 = (
     """
@@ -1212,6 +1212,69 @@ def _migrate_v31(conn: sqlite3.Connection, fresh: bool) -> None:
         conn.execute("UPDATE candidates SET viewed_at = NULL")
 
 
+#: schema 32：观察位置按范围（各组与「全部观察证券」）分别保存（工单 02：Q38–Q40）。
+#:
+#: schema 26 起观察浏览位置按宿主 Profile 各存一行，但排序和当前证券在 Profile 内是
+#: 共享的：切组后新组沿用上一组的排序和证券，无法满足「每个范围各自记住排序与最后
+#: 查看的证券」。新表按 `(viewer_key, scope_key)` 保存，`scope_key` 是组标识、空串
+#: 表示全部观察证券；删除组时同时删掉该范围的行。迁移把旧行的当前组复制成一条范围
+#: 记录，`observation_views` 只保留当前组与导航版本，两端各自的位置仍互不覆盖。
+def _copy_scope_view(
+    conn: sqlite3.Connection,
+    viewer_key: str,
+    group_id: str | None,
+    sort: str,
+    current_security_id: str | None,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO observation_scope_views"
+        " (viewer_key, scope_key, sort, current_security_id, updated_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (viewer_key, group_id or "", sort, current_security_id, updated_at),
+    )
+
+
+def _migrate_v32(conn: sqlite3.Connection, _fresh: bool) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS observation_scope_views (
+          viewer_key          TEXT NOT NULL,
+          scope_key           TEXT NOT NULL,
+          sort                TEXT NOT NULL DEFAULT 'joined',
+          current_security_id TEXT,
+          updated_at          TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (viewer_key, scope_key)
+        )
+        """
+    )
+    has_viewers = _table_exists(conn, "observation_views")
+    if _table_exists(conn, "observation_view"):
+        legacy = conn.execute(
+            "SELECT group_id, sort, current_security_id, navigation_revision, updated_at"
+            " FROM observation_view WHERE id = 1"
+        ).fetchone()
+        if legacy is not None:
+            if has_viewers:
+                # 旧单行作为没有宿主 Profile 时的初始位置；范围行由下面的统一复制补齐。
+                conn.execute(
+                    "INSERT OR IGNORE INTO observation_views"
+                    " (viewer_key, group_id, sort, current_security_id, navigation_revision, updated_at)"
+                    " VALUES ('', ?, ?, ?, ?, ?)",
+                    tuple(legacy),
+                )
+            else:
+                _copy_scope_view(conn, "", legacy["group_id"], legacy["sort"],
+                                 legacy["current_security_id"], legacy["updated_at"])
+    if not has_viewers:
+        return
+    for row in conn.execute(
+        "SELECT viewer_key, group_id, sort, current_security_id, updated_at FROM observation_views"
+    ).fetchall():
+        _copy_scope_view(conn, row["viewer_key"], row["group_id"], row["sort"],
+                         row["current_security_id"], row["updated_at"])
+
+
 #: schema 22：观察关系加入/移出事件（业务统计的期末回放依据，工单 04）。
 #:
 #: `observation_memberships` 只保留当前关系，移出即删除；业务统计要按周期回放
@@ -1389,6 +1452,7 @@ _MIGRATIONS: dict[int, Migration] = {
         )""",
     ),
     31: _migrate_v31,
+    32: _migrate_v32,
 }
 
 

@@ -29,7 +29,7 @@ const LABELS: Record<string, string> = {
   'observation.observe': '加入观察',
   'observation.leave': '移出观察组',
   'observation.update': '保存观察位置',
-  'observation.focus': '定位观察对象',
+  'observation.focus': '保存观察位置',
   'observation.star.set': '设置组内星标',
   'note.create': '新建笔记',
   'note.update': '修改笔记',

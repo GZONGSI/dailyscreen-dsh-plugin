@@ -60,8 +60,6 @@ export interface CandidateDetailCardProps {
   deliverFilters?: ScopeFilters | null
   /** 交付登记成功后回读当前事实；不移动浏览位置。 */
   onDelivered?: () => void | Promise<void>
-  /** 外部证券引用打开的只读详情：没有决定、导航或队列定位。 */
-  preview?: boolean
   /** 从这只证券进入周期复盘；缺省不显示入口。 */
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
@@ -69,7 +67,6 @@ export interface CandidateDetailCardProps {
 /** 当前候选卡。 */
 export function CandidateDetailCard(props: CandidateDetailCardProps): React.ReactElement {
   const { candidate } = props
-  const preview = props.preview === true
   const previous = props.view === 'previous'
   const disabled = props.busy || props.navigationBusy
   const tail = previous ? null : props.tail ?? null
@@ -83,11 +80,11 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         : props.onNext
   return (
     <CandidateDetailLayout
-      label={preview ? '证券详情（只读）' : previous ? '上一轮候选' : '当前候选'}
+      label={previous ? '上一轮候选' : '当前候选'}
       candidate={candidate}
       quote={props.quote ?? null}
       busy={disabled}
-      back={{ label: preview ? '关闭并返回' : '返回列表', onClick: props.onBack }}
+      back={{ label: '返回列表', onClick: props.onBack }}
       onReload={props.onReload}
       reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
       onOpenMonitoringReview={props.onOpenMonitoringReview}
@@ -97,10 +94,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         {canClassify(candidate) ? null : <button type="button" data-close-stock-menu style={button(false)}
           disabled={disabled} onClick={props.onReclassify}>重新归类</button>}
       </>}
-      context={preview ? <>
-        <span style={note}>外部引用只读打开；不改变队列位置、查看标记或归类进度。</span>
-        {props.inFilter ? null : <span style={badge('idle')}>不在当前查找结果中</span>}
-      </> : <>
+      context={<>
         <span style={note}>
           {props.position === null
             ? previous ? '上一轮已无当前位置' : '当前队列没有定位'
@@ -110,33 +104,31 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
         {props.inFilter ? null : <span style={badge('idle')}>不在当前查找结果中</span>}
       </>}
       actions={<>
-        {preview ? null : candidateControls(candidate).map((action) => (
+        {candidateControls(candidate).map((action) => (
           <button key={action} type="button" style={button(action === 'observe' && candidate.observed !== true)}
             disabled={disabled} onClick={() => props.onAction(action)}>
             {candidateControlText(candidate, action)}
           </button>
         ))}
-        {preview ? null : <>
-          <span style={{ flex: 1 }} />
-          {previous ? (
-            <button type="button" style={button(true)} disabled={disabled} onClick={props.onReturnCurrent}>
-              返回当前轮{props.currentRound === null || props.currentRound === undefined
-                ? '' : `（还剩 ${props.currentRound.remaining}）`}
-            </button>
-          ) : null}
-          {!previous && props.previousRound !== null && props.previousRound !== undefined ? (
-            <button type="button" style={button(false)} disabled={disabled} onClick={props.onPreviousRound}>
-              上一轮（{props.previousRound.total} 只）
-            </button>
-          ) : null}
-          <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
-            上一个
+        <span style={{ flex: 1 }} />
+        {previous ? (
+          <button type="button" style={button(true)} disabled={disabled} onClick={props.onReturnCurrent}>
+            返回当前轮{props.currentRound === null || props.currentRound === undefined
+              ? '' : `（还剩 ${props.currentRound.remaining}）`}
           </button>
-          <button type="button" style={button(tail?.kind !== 'done' && tail !== null)} disabled={nextAction === undefined || disabled}
-            onClick={nextAction}>
-            {nextLabel}
+        ) : null}
+        {!previous && props.previousRound !== null && props.previousRound !== undefined ? (
+          <button type="button" style={button(false)} disabled={disabled} onClick={props.onPreviousRound}>
+            上一轮（{props.previousRound.total} 只）
           </button>
-        </>}
+        ) : null}
+        <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
+          上一个
+        </button>
+        <button type="button" style={button(tail?.kind !== 'done' && tail !== null)} disabled={nextAction === undefined || disabled}
+          onClick={nextAction}>
+          {nextLabel}
+        </button>
       </>}
     />
   )

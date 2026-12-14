@@ -29,6 +29,7 @@ import {
   type MarketStatusView,
   type MarketUpdateView,
   type NoteListResponse,
+  type ObservationGroupDeletePreview,
   type ObservationGroupsResponse,
   type ObservationStarResult,
   type ObservationView,
@@ -487,17 +488,26 @@ async function fetchObservationGroupPage(offset: number): Promise<ObservationGro
 
 /** 观察工作表：组、按证券去重的列表与已保存的浏览位置。 */
 export async function fetchObservationView(
-  offset = 0, options?: { around?: string; stableOrder?: boolean },
+  offset?: number, options?: { around?: string; stableOrder?: boolean },
 ): Promise<ObservationView> {
-  const query = new URLSearchParams({ offset: String(offset) })
+  const query = new URLSearchParams()
+  if (offset !== undefined) query.set('offset', String(offset))
   if (options?.around !== undefined) query.set('around', options.around)
   if (options?.stableOrder === true) query.set('order', 'stable')
-  const body = await readJson<ObservationView>(await request(`/observation?${query}`), '/observation')
+  const suffix = query.toString()
+  const body = await readJson<ObservationView>(await request(`/observation${suffix === '' ? '' : `?${suffix}`}`), '/observation')
   const view = readObservationView(body)
   if (view.groupTotal > view.groups.length) {
     return { ...view, groups: (await fetchObservationGroups()).groups }
   }
   return view
+}
+
+/** 删除观察组前的只读预览（Q18）：成员、仍有归属、退出全部与状态转换数量。 */
+export async function fetchObservationGroupPreview(groupId: string): Promise<ObservationGroupDeletePreview> {
+  const query = new URLSearchParams({ groupId })
+  const path = '/observation/group/preview'
+  return readJson<ObservationGroupDeletePreview>(await request(`${path}?${query}`), path)
 }
 
 /** 按名称或代码查找已导入证券；只读，不改变任何工作区的位置。 */

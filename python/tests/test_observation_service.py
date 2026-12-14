@@ -367,7 +367,8 @@ class ObservationPerformanceTest(ObservationTestBase):
         anchored = self.core.read("observation.view", {"limit": 1, "around": "000001.SZ"})
         self.assertEqual(anchored["offset"], 1)
         self.assertEqual(anchored["stocks"][0]["securityId"], "000001.SZ")
-        self.assertIsNone(anchored["state"]["currentSecurityId"])
+        # 显式翻页只改变读到的页；范围里还没有记录时按当前排序定位第一只（Q39）。
+        self.assertEqual(anchored["state"]["currentSecurityId"], "600000.SH")
 
         self.update_view({"sort": "performance"})
         self.assertEqual([row["securityId"] for row in self.observation_view()["stocks"]],
@@ -441,27 +442,28 @@ class ObservationViewTest(ObservationTestBase):
             self.update_view({"sort": "code"}, revision - 1)
         self.assertEqual(stale.exception.code, "state-conflict")
 
-        focused = self.focus("300750.SZ")
-        self.assertEqual(focused["state"]["currentSecurityId"], "300750.SZ")
+        focused = self.focus("000001.SZ")
+        self.assertEqual(focused["state"]["currentSecurityId"], "000001.SZ")
         self.assertEqual(focused["state"]["groupId"], a["groupId"])
         self.assertEqual(focused["state"]["sort"], "name")
         self.restart()
         view = self.observation_view()
         self.assertEqual(view["state"], focused["state"])
-        self.assertFalse(view["inFilter"])
         self.assertEqual([row["securityId"] for row in view["stocks"]], ["000001.SZ", "600000.SH"])
-        focused = self.focus("000001.SZ")
-        self.assertEqual(focused["state"]["groupId"], a["groupId"])
-
-        self.update_view({"groupId": a["groupId"]})
-        self.focus("000001.SZ")
-        self.assertEqual(self.observation_view()["state"]["groupId"], a["groupId"])
+        # Q39：当前证券必须在当前范围里；不在本组的证券不能成为本组位置。
+        with self.assertRaises(CoreError) as outside:
+            self.focus("300750.SZ")
+        self.assertEqual(outside.exception.code, "not-found")
 
         self.delete_group(a["groupId"], 2)
         view = self.observation_view()
         self.assertIsNone(view["state"]["groupId"])
         self.assertEqual([row["securityId"] for row in view["stocks"]], ["300750.SZ"])
-        self.assertIsNone(view["state"]["currentSecurityId"])
+        # Q18：组内仅属于本组的「已观察」证券改为「暂不关注」，离开观察范围。
+        self.assertEqual(self.detail("000001.SZ")["state"], "dismissed")
+        self.assertEqual(self.detail("600000.SH")["state"], "dismissed")
+        # 全部观察证券仍按自己的记录定位第一只（Q39）。
+        self.assertEqual(view["state"]["currentSecurityId"], "300750.SZ")
 
         self.update_view({"sort": "code"})
         self.restart()

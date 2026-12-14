@@ -124,9 +124,8 @@ export interface MonitoringWorkspaceProps {
   active: boolean
   /** Agent 写入、行情发布或协作回执后递增；只回读业务事实，不推进浏览位置。 */
   factsToken?: number
-  /** 详情里打开候选队列；参数是证券身份。 */
-  onOpenCandidate?: (securityId: string) => void
-  onOpenObservation?: (securityId: string) => void
+  /** 打开独立「证券详情」（Q47）：参数是证券身份，不切换页签或业务位置。 */
+  onOpenSecurityDetail?: (securityId: string) => void
   /** 从个股进入区间回看时预填证券筛选。 */
   initialSecurityId?: string
   /** 从观察组进入区间回看时预填组筛选。 */
@@ -1145,9 +1144,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       starSecurity={detail !== null && starSecurity?.securityId === detail.securityId ? starSecurity : null}
       starLoading={starLoading}
       starError={starError}
-      onOpenCandidate={props.onOpenCandidate === undefined || detail?.securityId === null || detail === null
+      onOpenSecurityDetail={props.onOpenSecurityDetail === undefined || detail?.securityId === null || detail === null
         ? undefined
-        : () => props.onOpenCandidate?.(detail.securityId!)}
+        : () => props.onOpenSecurityDetail?.(detail.securityId!)}
       onPrepareReview={prepareReview}
       onStarsChanged={async () => {
         if (detail?.securityId != null) await loadStars(detail.securityId)
@@ -1484,7 +1483,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       <div hidden={page !== 'business'}>
         <BusinessStats active={props.active && page === 'business'} {...(props.factsToken === undefined ? {} : { factsToken: props.factsToken })}
           range={range} prefill={statsPrefill} onBackToReview={() => { setPage('board'); setView('brief') }}
-          {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })} />
+          {...(props.onOpenSecurityDetail === undefined ? {} : { onOpenSecurityDetail: props.onOpenSecurityDetail })} />
       </div>
 
       {page === 'rules' ? (
@@ -1495,8 +1494,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       ) : null}
       <div hidden={page !== 'research'}>
         <ResearchWorkspace range={researchAll ? null : range} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0}
-          {...(props.onOpenCandidate === undefined ? {} : { onOpenCandidate: props.onOpenCandidate })}
-          {...(props.onOpenObservation === undefined ? {} : { onOpenObservation: props.onOpenObservation })}
+          {...(props.onOpenSecurityDetail === undefined ? {} : { onOpenSecurityDetail: props.onOpenSecurityDetail })}
           onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board'); setSettingsOpen(true) }} />
       </div>
     </div>

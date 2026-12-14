@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from ..classification.models import OBSERVED_STATE
+
 _GROUP_COLUMNS = """
     g.group_id, g.name, g.is_default, g.revision, g.created_at,
     (SELECT COUNT(*) FROM observation_memberships m WHERE m.group_id = g.group_id) AS member_count
@@ -472,60 +474,100 @@ def observed_stocks(
     return stocks
 
 
-def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[str, Any] | None:
-    if viewer_key is None:
-        row = conn.execute(
-            "SELECT group_id, sort, current_security_id, navigation_revision"
-            " FROM observation_view WHERE id = 1"
-        ).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT group_id, sort, current_security_id, navigation_revision"
-            " FROM observation_views WHERE viewer_key = ?",
-            (viewer_key,),
-        ).fetchone()
+def viewer_state(conn: sqlite3.Connection, viewer_key: str) -> dict[str, Any] | None:
+    """当前观察范围与导航版本；各范围的排序与位置另存 ``observation_scope_views``。
+
+    `viewer_key` 是空串时对应当前没有宿主 Profile 的调用（stdio、测试与离线核对），
+    迁移会把旧单行 `observation_view` 复制到这一行。
+    """
+    row = conn.execute(
+        "SELECT group_id, navigation_revision FROM observation_views WHERE viewer_key = ?",
+        (viewer_key,),
+    ).fetchone()
     if row is None:
-        if viewer_key is not None:
-            return None
-        return {
-            "groupId": None,
-            "sort": "joined",
-            "currentSecurityId": None,
-            "navigationRevision": 0,
-        }
-    return {
-        "groupId": row["group_id"],
-        "sort": row["sort"] or "joined",
-        "currentSecurityId": row["current_security_id"],
-        "navigationRevision": int(row["navigation_revision"]),
-    }
+        return None
+    return {"groupId": row["group_id"], "navigationRevision": int(row["navigation_revision"])}
 
 
-def save_view_state(
-    conn: sqlite3.Connection,
-    state: dict[str, Any],
-    updated_at: str,
-    viewer_key: str | None = None,
+def save_viewer_state(
+    conn: sqlite3.Connection, viewer_key: str, state: dict[str, Any], updated_at: str
 ) -> None:
-    values = (
-        state["groupId"],
-        state["sort"],
-        state["currentSecurityId"],
-        state["navigationRevision"],
-        updated_at,
-    )
-    if viewer_key is None:
-        conn.execute(
-            "UPDATE observation_view SET group_id = ?, sort = ?, current_security_id = ?,"
-            " navigation_revision = ?, updated_at = ? WHERE id = 1",
-            values,
-        )
-        return
     conn.execute(
         "INSERT INTO observation_views (viewer_key, group_id, sort, current_security_id,"
-        " navigation_revision, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(viewer_key) DO UPDATE SET group_id = excluded.group_id, sort = excluded.sort,"
-        " current_security_id = excluded.current_security_id,"
+        " navigation_revision, updated_at) VALUES (?, ?, 'joined', NULL, ?, ?)"
+        " ON CONFLICT(viewer_key) DO UPDATE SET group_id = excluded.group_id,"
         " navigation_revision = excluded.navigation_revision, updated_at = excluded.updated_at",
-        (viewer_key, *values),
+        (viewer_key, state["groupId"], state["navigationRevision"], updated_at),
+    )
+
+
+def scope_state(
+    conn: sqlite3.Connection, viewer_key: str, scope_key: str
+) -> dict[str, Any] | None:
+    """某个观察范围（组标识，空串为全部观察证券）自己的排序与当前证券。"""
+    row = conn.execute(
+        "SELECT sort, current_security_id FROM observation_scope_views"
+        " WHERE viewer_key = ? AND scope_key = ?",
+        (viewer_key, scope_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"sort": row["sort"] or "joined", "currentSecurityId": row["current_security_id"]}
+
+
+def save_scope_state(
+    conn: sqlite3.Connection,
+    viewer_key: str,
+    scope_key: str,
+    *,
+    sort: str,
+    current_security_id: str | None,
+    updated_at: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO observation_scope_views"
+        " (viewer_key, scope_key, sort, current_security_id, updated_at)"
+        " VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(viewer_key, scope_key) DO UPDATE SET sort = excluded.sort,"
+        " current_security_id = excluded.current_security_id, updated_at = excluded.updated_at",
+        (viewer_key, scope_key, sort, current_security_id, updated_at),
+    )
+
+
+def delete_scope_state(conn: sqlite3.Connection, scope_key: str) -> None:
+    """删除观察组时清掉所有 Profile 中该范围的位置记录（Q38）。"""
+    conn.execute("DELETE FROM observation_scope_views WHERE scope_key = ?", (scope_key,))
+
+
+def delete_plan(
+    conn: sqlite3.Connection, group_id: str
+) -> tuple[dict[str, int], list[str]]:
+    """删除组的影响面（Q18）：数量摘要与将「已观察」改为「暂不关注」的证券。
+
+    只读同一事务内的当前关系与候选状态；预览与删除命令共用这份结果，不各算一套。
+    """
+    rows = conn.execute(
+        """
+        SELECT m.security_id, c.state,
+               (SELECT COUNT(*) FROM observation_memberships o
+                 WHERE o.security_id = m.security_id) AS total
+        FROM observation_memberships m
+        LEFT JOIN candidates c ON c.security_id = m.security_id
+        WHERE m.group_id = ?
+        ORDER BY m.rowid ASC
+        """,
+        (group_id,),
+    ).fetchall()
+    exit_all = [row for row in rows if row["total"] == 1]
+    dismissed = [
+        row["security_id"] for row in exit_all if row["state"] == OBSERVED_STATE
+    ]
+    return (
+        {
+            "memberCount": len(rows),
+            "otherGroupCount": len(rows) - len(exit_all),
+            "exitAllCount": len(exit_all),
+            "observedToDismissed": len(dismissed),
+        },
+        dismissed,
     )

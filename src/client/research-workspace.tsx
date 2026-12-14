@@ -24,8 +24,8 @@ interface Props {
   range?: { start: string; end: string } | null
   factsToken: number
   onOpenRule(ruleKey: MonitorRuleKey): void
-  onOpenCandidate?: (id: string) => void
-  onOpenObservation?: (securityId: string) => void
+  /** 打开独立「证券详情」（Q47）：不切换页签，也不写任何浏览位置。 */
+  onOpenSecurityDetail?: (securityId: string) => void
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -151,21 +151,21 @@ function ReceiptRow({ item, props }: { item: ResearchReceipt; props: Props }) {
         <strong>{string(record(result.group).name)} · {string(result.securityId)}</strong>
         <p>组内星标 · {before.starred ? '已加星' : '未加星'} → {result.starred ? '已加星' : '未加星'}</p>
         {before.reason !== result.reason ? <p>关注理由 · {string(before.reason) || '无'} → {string(result.reason) || '无'}</p> : null}
-        {groupId && securityId && props.onOpenObservation ? <button type="button" className="ds-monitor-quiet"
-          onClick={() => props.onOpenObservation?.(securityId)}>打开观察对象</button> : null}
+        {groupId && securityId && props.onOpenSecurityDetail ? <button type="button" className="ds-monitor-quiet"
+          onClick={() => props.onOpenSecurityDetail?.(securityId)}>打开证券详情</button> : null}
       </> : item.commandName === 'observation.membership.save' ? <>
         <strong>观察关系 · {securityId}</strong>
         <p>加入 {Array.isArray(result.addedGroupIds) ? result.addedGroupIds.length : 0} 组 · 移出 {Array.isArray(result.removedGroupIds) ? result.removedGroupIds.length : 0} 组</p>
-        {securityId && props.onOpenObservation ? <button type="button" className="ds-monitor-quiet"
-          onClick={() => props.onOpenObservation?.(securityId)}>打开观察对象</button> : null}
+        {securityId && props.onOpenSecurityDetail ? <button type="button" className="ds-monitor-quiet"
+          onClick={() => props.onOpenSecurityDetail?.(securityId)}>打开证券详情</button> : null}
       </> : <>
         <strong>{item.commandName === 'candidate.act' ? '候选归类' : '观察归类'} · 已处理 {String(result.succeeded ?? item.candidateChanges.length)} 只</strong>
         {item.candidateChanges.map((change) => {
           const security = results.find((row) => row.candidateId === change.candidateId)
           return <p key={change.candidateId}>{string(security?.name)} {change.candidateId}
             {' · '}{candidateStateName(change.before)} → {candidateStateName(change.after)}
-            {props.onOpenCandidate === undefined ? null : <button type="button" className="ds-monitor-quiet"
-              onClick={() => props.onOpenCandidate?.(change.candidateId)}>打开候选</button>}
+            {props.onOpenSecurityDetail === undefined ? null : <button type="button" className="ds-monitor-quiet"
+              onClick={() => props.onOpenSecurityDetail?.(change.candidateId)}>打开证券详情</button>}
           </p>
         })}
       </>}

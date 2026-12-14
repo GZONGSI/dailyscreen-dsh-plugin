@@ -507,6 +507,8 @@ class Core:
             return self.observation.read_memberships(payload)
         if kind == "observation.groups":
             return self.observation.read_groups(payload)
+        if kind == "observation.group.preview":
+            return self.observation.read_group_preview(payload or {})
         if kind == "observation.view":
             return self.observation.read_view(payload, viewer=ctx.viewer)
         if kind == "security.search":
@@ -1135,7 +1137,8 @@ class Core:
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
         return self.observation.save_membership(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
+            request.request_id, request.actor_id, request.fingerprint, payload, request.now,
+            viewer=request.context.viewer,
         )
 
     def _command_observation_observe(

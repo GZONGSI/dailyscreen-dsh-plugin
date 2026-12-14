@@ -40,6 +40,9 @@ interface ElementLike {
 
 interface BuiltModule {
   Workbench: (props: Record<string, unknown>) => unknown
+  SecurityDetailOverlay: (props: Record<string, unknown>) => unknown
+  SecurityDetailCard: (props: Record<string, unknown>) => unknown
+  ObservationGroupEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
@@ -161,6 +164,9 @@ async function buildWorkbenchModule(
   react: unknown = reactStub,
   entries: string[] = [
     "export { Workbench } from './src/client/workbench.tsx'",
+    "export { SecurityDetailOverlay } from './src/client/security-detail.tsx'",
+    "export { SecurityDetailCard } from './src/client/observation-detail.tsx'",
+    "export { ObservationGroupEditor } from './src/client/observation-actions.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
     "export { BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
     "export { summarize } from './src/client/monitoring-model.ts'",
@@ -263,7 +269,7 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   assert.equal(monitoring.props?.initialSecurityId, undefined, '未进入复盘时没有预填证券')
   assert.equal(monitoring.props?.initialGroupId, undefined)
   assert.equal(monitoring.props?.initialNonce, undefined)
-  assert.equal(typeof monitoring.props?.onOpenCandidate, 'function')
+  assert.equal(typeof monitoring.props?.onOpenSecurityDetail, 'function')
 
   const candidate = elements.find((element) => element.type === workspace.CandidateWorkspace)
   assert.ok(candidate !== undefined, '工作台应挂载候选归类页')
@@ -299,7 +305,7 @@ test('监控页本身能渲染：有预填身份时仍返回榜单与四视图�
     initialSecurityId: '600000.SH',
     initialGroupId: '',
     initialNonce: 1,
-    onOpenCandidate: () => undefined,
+    onOpenSecurityDetail: () => undefined,
   })
   const elements = collectElements(tree)
   assert.ok(elements.length > 0, '监控页应返回元素树')
@@ -481,69 +487,130 @@ test('空观察列表立即切换分组，快速切回时按新版本保存最�
   }
 })
 
-test('有证券时立即切组，不串用旧列表或详情，详情未返回也能切回', async () => {
+test('观察列表点击即定位：立即展示详情，后台只保存最后一次选择', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const tick = () => new Promise(resolve => setImmediate(resolve))
-  let releaseWrite!: () => void
-  let releaseDetail!: () => void
-  const write = new Promise<void>(resolve => { releaseWrite = resolve })
-  const detail = new Promise<void>(resolve => { releaseDetail = resolve })
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let current = a.securityId
   let revision = 0
-  const a = { securityId: '000001.SZ', groupIds: ['default'] }
-  const b = { securityId: '600000.SH', groupIds: ['other'] }
-  const stub = stubFetch(async url => {
+  const writes: Array<{ name: string; input: Record<string, string> }> = []
+  const stub = stubFetch(async (url, init) => {
     if (url.endsWith('/execute')) {
-      await write
-      revision++
-      return { result: {} }
+      const { command } = JSON.parse(String(init?.body)) as { command: { name: string; input: Record<string, string> } }
+      writes.push(command)
+      current = command.input.securityId!
+      revision += 1
+      return {
+        result: {
+          state: { groupId: null, sort: 'joined', currentSecurityId: current },
+          navigationRevision: revision,
+          focusedSecurityId: current,
+        },
+      }
     }
     if (url.includes('/observation/security?')) {
-      if (revision === 1) await detail
-      return { ...a, name: '平安银行' }
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')
+      const stock = [a, b].find(entry => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', groupIds: stock.groupIds, notes: [] }
     }
-    const stocks = revision === 1 ? [a] : [a, b]
     return {
-      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 1 }],
-      total: 2, filteredTotal: stocks.length, stocks, offset: 0, limit: 50,
-      state: { groupId: revision === 1 ? 'default' : null, sort: 'joined', currentSecurityId: a.securityId },
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 2 }],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: current },
       navigationRevision: revision,
     }
   })
   const render = () => {
     const nodes = collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
     return {
-      buttons: nodes.filter(node => node.props?.className === 'ds-observation-group-select'),
-      stocks: nodes.find(node => node.props?.stocks)?.props?.stocks,
-      candidate: nodes.find(node => node.props?.candidate)?.props?.candidate,
-      open: nodes.find(node => node.props?.['aria-label'] === '打开当前观察证券')?.props?.onClick as () => void,
+      members: nodes.find(node => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function')?.props,
+      candidate: nodes.find(node => node.props?.candidate)?.props?.candidate as { securityId?: string } | undefined,
     }
   }
   try {
     render()
     await tick()
-    const initial = render()
-    assert.deepEqual(initial.stocks, [a, b])
-    initial.open()
-    assert.ok(render().candidate)
-    ;(initial.buttons[1]!.props?.onClick as () => void)()
+    await tick()
+    await tick()
+    assert.equal(render().members?.selectedId, a.securityId, '首次进入以范围记住的证券为当前位置')
+    const members = render().members
+    ;(members?.onStock as (securityId: string) => void)(b.securityId)
+    ;(members?.onStock as (securityId: string) => void)(a.securityId)
+    render()
+    await tick()
+    await tick()
+    assert.equal(render().candidate?.securityId, a.securityId, '最终展示最后一次选择')
+    assert.deepEqual(writes.map(entry => entry.name), ['observation.focus', 'observation.focus'])
+    assert.deepEqual(writes.map(entry => entry.input.securityId), [b.securityId, a.securityId],
+      '后台按顺序合并保存最后一次选择')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察页切组：确认前不显示旧列表，确认后按目标范围自己的排序与位置恢复', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let releaseWrite!: () => void
+  const gate = new Promise<void>(resolve => { releaseWrite = resolve })
+  let groupId: string | null = null
+  let revision = 0
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      await gate
+      const { command } = JSON.parse(String(init?.body)) as { command: { input: { groupId?: string | null } } }
+      groupId = command.input.groupId ?? null
+      revision += 1
+      return {
+        result: {
+          state: { groupId, sort: 'code_desc', currentSecurityId: b.securityId },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')
+      const stock = [a, b].find(entry => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    const scoped = groupId !== null
+    const stocks = scoped ? [b] : [a, b]
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: scoped ? 1 : 2 }],
+      total: 2, filteredTotal: stocks.length, stocks, offset: 0, limit: 50,
+      state: { groupId, sort: scoped ? 'code_desc' : 'joined', currentSecurityId: scoped ? b.securityId : a.securityId },
+      navigationRevision: revision,
+    }
+  })
+  const render = () => {
+    const nodes = collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
+    return {
+      chips: nodes.filter(node => node.props?.className === 'ds-observation-group-select'),
+      stocks: nodes.find(node => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function')?.props?.stocks as unknown[] | undefined,
+      sortLabel: nodes.find(node => node.props?.['aria-label'] === '观察证券排序')?.children,
+    }
+  }
+  try {
+    render()
+    await tick()
+    assert.equal(render().stocks?.length, 2)
+    ;(render().chips[1]!.props?.onClick as () => void)()
     const switching = render()
-    assert.equal(switching.buttons[1]?.props?.['aria-current'], true)
-    assert.deepEqual(switching.stocks, [a])
-    assert.equal(switching.candidate, undefined)
+    assert.equal(switching.chips[1]?.props?.['aria-current'], true, '立即高亮目标组')
+    assert.equal(switching.stocks, undefined, '确认前不沿用旧列表')
     releaseWrite()
+    await tick()
     await tick()
     const loaded = render()
-    assert.deepEqual(loaded.stocks, [a])
-    assert.equal(loaded.buttons[0]?.props?.disabled, false)
-    ;(loaded.buttons[0]!.props?.onClick as () => void)()
-    assert.equal(render().buttons[0]?.props?.['aria-current'], true)
-    assert.deepEqual(render().stocks, [a, b])
-    await tick()
-    assert.deepEqual(render().stocks, [a, b])
+    assert.deepEqual(loaded.stocks, [b], '确认后读取目标范围成员')
+    assert.equal(elementText(loaded.sortLabel).trim(), '代码 · 降序', '目标范围恢复自己的排序')
   } finally {
     releaseWrite()
-    releaseDetail()
     await tick()
     stub.restore()
   }
@@ -579,62 +646,74 @@ test('多组证券切组时不沿用汇总加入时间，写入结果未知时�
   }
 })
 
-test('监控只读打开候选：按 candidate.detail 加载临时详情，不发 candidate.view', async () => {
+test('独立证券详情：只读读取 security.detail，不写队列位置或查看标记', async () => {
   const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
+  const workspace = await buildWorkbenchModule(runtime.react, [
+    "export { SecurityDetailOverlay } from './src/client/security-detail.tsx'",
+  ])
   const fetchStub = stubFetch((url) => {
-    if (url.includes('/candidate?')) return CANDIDATE_DETAIL
-    if (url.includes('/candidates?')) return EMPTY_QUEUE
+    if (url.includes('/observation/security?')) {
+      return {
+        securityId: '600000.SH', candidateId: '600000.SH', code: '600000', name: '浦发银行',
+        exchange: 'SH', state: 'observed', revision: 3, viewedAt: null, groups: [], groupIds: [],
+        notes: [], noteTotal: 0, notesOffset: 0, notesLimit: 20, moreNotes: false,
+        selections: [], sources: [], history: [], firstSelectedOn: null, lastSelectedOn: null,
+        sourceCount: 1, evidenceLimit: 20, evidenceOffset: 0, moreEvidence: false, closingQuote: null,
+      }
+    }
     return {}
   })
+  const tick = () => new Promise(resolve => setImmediate(resolve))
   try {
-    runtime.render(workspace.CandidateWorkspace, {
-      active: true,
-      surface: 'main',
-      openSecurityId: '600000.SH',
-      openNonce: 1,
-      onGoImport: () => undefined,
-    })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-
+    let closed = false
+    const props = { securityId: '600000.SH', narrow: false, onClose: () => { closed = true } }
+    runtime.render(workspace.SecurityDetailOverlay, props)
+    await tick()
+    const nodes = collectElements(runtime.render(workspace.SecurityDetailOverlay, props))
+    const card = nodes.find(node => node.props?.candidate)?.props?.candidate as { securityId?: string } | undefined
+    assert.equal(card?.securityId, '600000.SH', '浮层展示目标证券详情')
+    const closeButton = nodes.find(node => node.props?.['aria-label'] === '关闭证券详情')
+    assert.ok(closeButton !== undefined, '浮层标题栏提供关闭入口')
+    ;(closeButton.props?.onClick as () => void)()
+    assert.equal(closed, true, '关闭入口只通知外层收起浮层')
     assert.ok(
-      fetchStub.calls.some((call) => call.url.includes('/candidate?') && call.url.includes('candidateId=600000.SH')),
-      '外部只读定位应读取 candidate.detail',
+      fetchStub.calls.some(call => call.url.includes('/observation/security') && call.url.includes('securityId=600000.SH')),
+      '外部详情应读取 security.detail',
     )
     assert.equal(
-      fetchStub.calls.filter((call) => call.url.endsWith('/execute')).length,
+      fetchStub.calls.filter(call => call.url.endsWith('/execute')).length,
       0,
-      '只读定位不应发任何命令（包括 candidate.view）',
+      '外部详情不写任何命令（含候选位置、查看标记与观察位置）',
     )
-    assert.equal(
-      fetchStub.calls.some((call) => call.body?.includes('candidate.view')),
-      false,
-      '只读定位的请求体不应出现 candidate.view',
-    )
+    assert.equal(fetchStub.calls.some(call => call.body?.includes('candidate.view')), false)
   } finally {
     fetchStub.restore()
   }
 })
 
-test('工作台把监控「打开候选」接成只读定位：只切页并传定位身份，不发写命令', async () => {
+test('工作台把外部证券引用接成独立证券详情：不切页签，也不发写命令', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
   try {
     const props = { surface: 'main', host: {}, turnSignal: 0 }
     let tree = runtime.render(workspace.Workbench, props, { runEffects: false })
-    const monitoring = collectElements(tree).find((element) => element.type === workspace.MonitoringWorkspace)
+    const monitoring = collectElements(tree).find(element => element.type === workspace.MonitoringWorkspace)
     assert.ok(monitoring !== undefined, '工作台应挂载监控页')
-    const open = monitoring.props?.onOpenCandidate as ((securityId: string) => void) | undefined
+    const open = monitoring.props?.onOpenSecurityDetail as ((securityId: string) => void) | undefined
     assert.equal(typeof open, 'function')
 
     open?.('600000.SH')
     tree = runtime.render(workspace.Workbench, props, { runEffects: false })
-    const candidate = collectElements(tree).find((element) => element.type === workspace.CandidateWorkspace)
-    assert.ok(candidate !== undefined, '工作台应挂载候选页')
-    assert.equal(candidate.props?.openSecurityId, '600000.SH', '打开候选只给出只读定位身份')
-    assert.equal(candidate.props?.openNonce, 1, '每次打开递增 nonce，便于失败重试')
-    assert.equal(fetchStub.calls.length, 0, '只读定位本身不调用任何接口，更不会写 candidate.view')
+    const elements = collectElements(tree)
+    const overlay = elements.find(element => element.type === workspace.SecurityDetailOverlay)
+    assert.ok(overlay !== undefined, '应挂载独立证券详情浮层')
+    assert.equal(overlay?.props?.securityId, '600000.SH', '浮层显示被引用的证券')
+    const active = (type: unknown): unknown => elements.find(element => element.type === type)?.props?.active
+    assert.equal(active(workspace.CandidateWorkspace), false, '打开浮层不切到候选页')
+    assert.equal(active(workspace.ObservationWorkspace), false, '打开浮层不切到观察页')
+    assert.equal(active(workspace.MonitoringWorkspace), false, '打开浮层不切到监控页')
+    assert.equal(fetchStub.calls.length, 0, '打开浮层本身不调用接口，更不会写业务位置')
   } finally {
     fetchStub.restore()
   }
@@ -649,6 +728,115 @@ function elementText(node: unknown): string {
   }
   return ''
 }
+
+test('证券详情标题栏直接提供调整观察关系，不再有重新归类与临时定位入口', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const candidate = {
+    securityId: '000001.SZ', candidateId: '000001.SZ', code: '000001', name: '平安银行', exchange: 'SZ',
+    state: 'observed', revision: 2, viewedAt: null, groupIds: ['default'],
+    groups: [{
+      groupId: 'default', name: '默认观察组', isDefault: true, revision: 1, createdAt: '',
+      memberCount: 2, starred: false, reason: null,
+    }],
+    notes: [], noteTotal: 0, notesOffset: 0, notesLimit: 20, moreNotes: false,
+    selections: [], sources: [], history: [], firstSelectedOn: null, lastSelectedOn: null, sourceCount: 0,
+    evidenceLimit: 20, evidenceOffset: 0, moreEvidence: false, closingQuote: null,
+  }
+  const tree = workspace.SecurityDetailCard({
+    candidate, busy: false, groupId: 'default',
+    onReload: () => undefined, onFeedback: () => undefined, onClose: () => undefined,
+  })
+  const elements = collectElements(tree)
+  const heading = elements.find(element => element.props?.className === 'ds-observation-security-heading')
+  assert.ok(heading !== undefined, '详情要有标题栏')
+  assert.ok(
+    collectElements(heading).some(element => element.type === workspace.ObservationGroupEditor),
+    '标题栏直接提供调整观察关系',
+  )
+  const labels = elements.filter(element => element.type === 'button').map(element => elementText(element.children).trim())
+  assert.equal(labels.includes('重新归类'), false, '观察页不再提供重新归类入口')
+  assert.equal(elementText(tree).includes('临时查看'), false, '临时查看说明已取消')
+  assert.equal(elementText(tree).includes('定位观察对象'), false, '定位观察对象入口已取消')
+
+  const editor = workspace.ObservationGroupEditor({
+    candidate, onChanged: () => undefined, onFeedback: () => undefined,
+  })
+  assert.ok(
+    collectElements(editor).some(element => element.type === 'button' && elementText(element.children).trim() === '调整观察关系'),
+    '调整观察关系按钮文案不变',
+  )
+})
+
+test('删除观察组前读取影响面数量，确认后按预览版本提交一次', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const group = { groupId: 'default', name: '默认观察组', isDefault: true, revision: 3, createdAt: '', memberCount: 6 }
+  const writes: Array<{ name: string; input: Record<string, unknown> }> = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/observation/group/preview?')) {
+      return {
+        groupId: 'default', name: '默认观察组', revision: 3, memberCount: 6,
+        otherGroupCount: 2, exitAllCount: 4, observedToDismissed: 2, nextStep: '',
+      }
+    }
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { name: string; input: Record<string, unknown> } }
+      writes.push(command)
+      return {
+        result: {
+          deleted: 'default', affectedSecurityIds: [], dismissedSecurityIds: ['000004.SZ', '000006.SZ'],
+          state: { groupId: null, sort: 'joined', currentSecurityId: null },
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      return { securityId: '000001.SZ', name: '平安银行', groups: [], notes: [] }
+    }
+    return {
+      groups: [group], stocks: [], total: 0, filteredTotal: 0, offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: null }, navigationRevision: 0,
+    }
+  })
+  const render = () => collectElements(runtime.render(workspace.ObservationWorkspace, { active: true }))
+  try {
+    render()
+    await tick()
+    const menu = render().find(element => element.props?.['aria-label'] === '观察组操作 默认观察组')
+    assert.ok(menu !== undefined, '组上提供管理入口')
+    ;(menu.props?.onClick as (event: unknown) => void)({ preventDefault: () => undefined, currentTarget: { focus: () => undefined } })
+    const remove = render().find(element => element.props?.['aria-label'] === '删除 默认观察组')
+    assert.ok(remove !== undefined, '组管理里有删除入口')
+    ;(remove.props?.onClick as () => void)()
+    await tick()
+    await tick()
+    const dialog = render().find(element => element.props?.['aria-label'] === '删除观察组')
+    assert.ok(dialog !== undefined, '确认框已打开')
+    const text = elementText(dialog)
+    assert.ok(text.includes('6 只'), '显示组内成员总数')
+    assert.ok(text.includes('2 只还属于其他观察组'), '显示仍有其他归属的数量')
+    assert.ok(text.includes('4 只将退出全部观察组'), '显示将退出全部观察组的数量')
+    assert.ok(text.includes('2 只已观察证券会改为暂不关注'), '显示状态转换数量')
+    assert.ok(
+      stub.calls.some(call => call.url.includes('/observation/group/preview') && call.url.includes('groupId=default')),
+      '确认前只读读取影响面',
+    )
+    assert.equal(writes.length, 0, '打开确认框不写业务')
+
+    const confirm = collectElements(dialog)
+      .find(element => element.type === 'button' && elementText(element.children).includes('删除这个组'))
+    assert.ok(confirm !== undefined, '确认按钮可用')
+    ;(confirm.props?.onClick as () => void)()
+    await tick()
+    await tick()
+    assert.equal(writes.length, 1, '确认只提交一次删除')
+    assert.equal(writes[0]?.name, 'observation.group.delete')
+    assert.deepEqual(writes[0]?.input, { groupId: 'default', expectedRevision: 3 })
+  } finally {
+    stub.restore()
+  }
+})
 
 test('监控页显示排队轮次（status.queued 为数字）', async () => {
   const runtime = createHookRuntime()

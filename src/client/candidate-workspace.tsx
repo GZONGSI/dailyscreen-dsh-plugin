@@ -16,7 +16,6 @@ import {
   type CandidateAction,
   type CandidateActionItem,
   type CandidateActionOutcome,
-  type CandidateDetail,
   type CandidateFilters,
   type CandidateQueueResponse,
   type CandidateRoundAction,
@@ -29,7 +28,7 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { batchEligible, type BatchCandidateAction, type CandidateRowAction, type CandidateRowPanelAction } from './candidate-actions.ts'
 import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults, batchCounts } from './candidate-batch.tsx'
-import { useChartPreview, useNearbyCharts } from './market-chart.tsx'
+import { useNearbyCharts } from './market-chart.tsx'
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
@@ -40,7 +39,6 @@ import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
 import { recoverCommand, type PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
-import { previewInList } from './preview.ts'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
 
@@ -57,9 +55,6 @@ export interface CandidateWorkspaceProps {
   refreshToken?: number
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
-  /** 外部入口（监控提示等）的只读证券详情；不写队列位置或查看标记。 */
-  openSecurityId?: string
-  openNonce?: number
   onGoImport: () => void
   /** 从当前候选的个股详情进入周期复盘；缺省不显示入口。 */
   onOpenMonitoringReview?: (input: { securityId: string }) => void
@@ -119,9 +114,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction } | null>(null)
   const [quoteBusy, setQuoteBusy] = React.useState(false)
   const pendingQuotes = React.useRef(new Map<string, string>())
-  /** 外部只读详情：只读加载，不推进队列位置。 */
-  const [preview, setPreview] = React.useState<CandidateDetail | null>(null)
-  const [previewLoading, setPreviewLoading] = React.useState(false)
 
   const queueRef = React.useRef<CandidateQueueResponse | null>(null)
   const writeRef = React.useRef(false)
@@ -134,21 +126,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const listOffset = React.useRef(0)
   const listEntry = React.useRef<string | null>(null)
   const queueId = React.useId()
-  const previewRef = React.useRef<CandidateDetail | null>(null)
-  const previewSeq = React.useRef(0)
-  const openSeen = React.useRef<string | null>(null)
-
-  const applyPreview = React.useCallback((next: CandidateDetail | null) => {
-    previewRef.current = next
-    setPreview(next)
-    if (next === null) setPreviewLoading(false)
-  }, [])
-
-  const clearPreview = React.useCallback(() => {
-    ++previewSeq.current
-    applyPreview(null)
-    setPreviewLoading(false)
-  }, [applyPreview])
 
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
     queueRef.current = next
@@ -188,19 +165,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setMode('card')
   }, [])
 
-  /** 只读刷新外部详情（笔记、观察关系或其他会话写入后）；不碰业务位置。 */
-  const refreshPreview = React.useCallback(async (): Promise<void> => {
-    const shown = previewRef.current
-    if (shown === null) return
-    const token = ++previewSeq.current
-    try {
-      const next = await api.fetchCandidate(shown.candidateId)
-      if (token === previewSeq.current && previewRef.current?.candidateId === shown.candidateId) applyPreview(next)
-    } catch (cause) {
-      if (token === previewSeq.current) setError(messageOf(cause))
-    }
-  }, [applyPreview])
-
   /** 只回读业务事实：Agent 写入或协作操作后刷新，不推进队列位置。 */
   const reloadFacts = React.useCallback(async () => {
     const read = ++readSeq.current
@@ -208,27 +172,22 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0)
       if (read !== readSeq.current) return
       applyQueue(next)
-      await refreshPreview()
     } catch (cause) {
       if (read === readSeq.current) setError(messageOf(cause))
     }
-  }, [applyQueue, refreshPreview])
+  }, [applyQueue])
 
   const factsSeen = React.useRef(props.factsToken ?? 0)
 
   React.useEffect(() => {
-    if (!props.active) {
-      clearPreview()
-      return
-    }
+    if (!props.active) return
     factsSeen.current = props.factsToken ?? 0
     if (props.refreshToken !== undefined && props.refreshToken !== opened.current) {
       opened.current = props.refreshToken
-      clearPreview()
       revealDetail()
     }
     void load()
-  }, [props.active, props.refreshToken, load, revealDetail, clearPreview])
+  }, [props.active, props.refreshToken, load, revealDetail])
 
   React.useEffect(() => {
     const token = props.factsToken ?? 0
@@ -318,7 +277,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
    */
   const marking = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!props.active || mode !== 'card' || preview !== null || previewLoading) return
+    if (!props.active || mode !== 'card') return
     const current = queue?.current
     if (current === null || current === undefined || current.viewed !== false) return
     if (busy || navBusy || writeRef.current || pendingCommand !== null) return
@@ -331,7 +290,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       input: { candidateId: current.candidateId, expectedRevision: revision },
       requestId: crypto.randomUUID(),
     })
-  }, [props.active, mode, preview, previewLoading, queue, busy, navBusy, pendingCommand, runCommand])
+  }, [props.active, mode, queue, busy, navBusy, pendingCommand, runCommand])
 
   const submitObservation = React.useCallback(async (operation: PendingObservation, retry = false): Promise<boolean> => {
     if (writeRef.current) return false
@@ -353,7 +312,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         setPendingObservation(null)
         setError(messageOf(cause))
         await load(false, true)
-        await refreshPreview()
       } else {
         setPendingObservation(operation)
         setError('观察动作结果未知；可用原请求核对，不会重复写入。')
@@ -363,7 +321,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyCommandResult, load, refreshPreview])
+  }, [applyCommandResult, load])
 
   const submitAction = React.useCallback(async (operation: PendingAction, retry = false) => {
     if (writeRef.current) return
@@ -432,7 +390,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       }
       setNotice(`${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存`)
       if (result.queue === undefined || result.queue === null) await load(false)
-      await refreshPreview()
     } catch (cause) {
       if (!rejected(cause)) {
         setPendingAction(operation)
@@ -445,7 +402,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (generation === commandSeq.current) setBusy(false)
       writeRef.current = false
     }
-  }, [applyCommandResult, load, refreshPreview])
+  }, [applyCommandResult, load])
 
   const submitSingleAction = React.useCallback((action: CandidateAction, item: CandidateActionItem) => {
     const requests: PendingAction['requests'] = [{ requestId: crypto.randomUUID(), items: [item] }]
@@ -457,17 +414,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (current === null || writeRef.current || busy) return
     if (listRef.current !== null) listEntry.current = candidateId
     revealDetail()
-    if (current.current?.candidateId === candidateId) {
-      clearPreview()
-      return
-    }
-    clearPreview()
+    if (current.current?.candidateId === candidateId) return
     void runCommand({
       name: 'candidate.view',
       input: { candidateId, expectedRevision: current.navigationRevision },
       requestId: crypto.randomUUID(),
     })
-  }, [busy, clearPreview, revealDetail, runCommand])
+  }, [busy, revealDetail, runCommand])
 
   const navigate = React.useCallback((direction: 'previous' | 'next') => {
     const current = queueRef.current
@@ -661,7 +614,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     const candidateId = listEntry.current ?? focusCandidateId ?? null
     listEntry.current = null
     if (listOffset.current !== queueRef.current?.offset) await load(false, false, listOffset.current)
-    clearPreview()
     setMode('list')
     saveSurfacePreference('candidate-view', 'list', props.surface)
     requestAnimationFrame(() => {
@@ -675,44 +627,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       target.focus({ preventScroll: true })
     })
   }
-
-  /** 只读打开外部证券引用：按 candidate.detail 读取，不写队列位置与查看标记。 */
-  const chartPreview = useChartPreview()
-  const openPreview = async (candidateId: string): Promise<void> => {
-    const token = ++previewSeq.current
-    applyPreview(null)
-    setPreviewLoading(true)
-    setError(null)
-    try {
-      const reading = api.fetchCandidate(candidateId)
-      const row = queueRef.current?.items.find(item => item.candidateId === candidateId)
-      if (row) chartPreview.start(row.securityId)
-      const next = await reading
-      if (token === previewSeq.current) applyPreview(next)
-    } catch (cause) {
-      if (token !== previewSeq.current) return
-      applyPreview(null)
-      setError(messageOf(cause))
-      void backToList()
-    } finally {
-      if (token === previewSeq.current) setPreviewLoading(false)
-    }
-  }
-
-  React.useEffect(() => {
-    if (!props.active) return
-    const securityId = props.openSecurityId?.trim() ?? ''
-    if (securityId === '') return
-    const identity = `${props.openNonce ?? 0}|${securityId}`
-    if (openSeen.current === identity) return
-    openSeen.current = identity
-    revealDetail()
-    if (queueRef.current?.current?.candidateId === securityId) {
-      clearPreview()
-      return
-    }
-    void openPreview(securityId)
-  }, [props.active, props.openSecurityId, props.openNonce, revealDetail, clearPreview])
 
   const changeMode = (next: ViewMode): void => {
     if (next === 'card') {
@@ -735,7 +649,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const queueToggleLabel = queueCollapsed ? '展开队列' : '收起队列'
   const actionBlocked = busy || pendingAction !== null || pendingObservation !== null
   const rowActionBlocked = actionBlocked || navBusy || pendingCommand !== null
-  useNearbyCharts(props.active && mode === 'card' && current && preview === null && !previewLoading &&
+  useNearbyCharts(props.active && mode === 'card' && current !== null &&
     !rowActionBlocked && !loading ? queue?.nextSecurityIds : undefined)
   const summary: CandidateSummary | null = queue?.summary ?? null
   const emptySearch = queue !== null && queue.search !== '' && queue.total === 0
@@ -966,7 +880,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                   <li key={candidate.candidateId}>
                     <button type="button" data-candidate-id={candidate.candidateId}
                       data-current={candidate.candidateId === currentId ? 'true' : undefined}
-                      data-preview={preview !== null && preview.candidateId === candidate.candidateId ? 'true' : undefined}
                       aria-current={candidate.candidateId === currentId}
                       style={{ ...listItem(candidate.candidateId === currentId), flexWrap: 'wrap', gap: '4px 8px' }}
                       disabled={loading || busy || navBusy} onClick={() => openCandidate(candidate.candidateId)}>
@@ -1010,34 +923,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           ) : null}
 
           {mode === 'card' ? (
-            previewLoading && preview === null ? (
-              <section style={card} aria-label="正在读取证券详情">
-                <span style={note}>正在读取证券详情…</span>
-              </section>
-            ) : preview !== null ? (
-              <CandidateDetailCard
-                key={`preview:${preview.candidateId}:${preview.revision}:${preview.sourceCount}`}
-                candidate={preview}
-                quote={queue?.items.find((item) => item.candidateId === preview.candidateId) ?? null}
-                position={null}
-                queueSize={queue?.queueTotal ?? 0}
-                inFilter={previewInList(queue?.items ?? [], preview.candidateId)}
-                busy={rowActionBlocked}
-                navigationBusy={busy || navBusy}
-                hasPrevious={false}
-                hasNext={false}
-                preview
-                onAction={(action) => runRowAction(preview, action)}
-                onReclassify={() => undefined}
-                onPrevious={() => undefined}
-                onNext={() => undefined}
-                onBack={() => backToList(true, preview.candidateId)}
-                onReload={refreshPreview}
-                deliverFilters={queue === null ? null : deliveryFilters(queue)}
-                onDelivered={() => reloadFacts()}
-                onOpenMonitoringReview={props.onOpenMonitoringReview}
-              />
-            ) : emptyQueue ? (
+            emptyQueue ? (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="还没有候选">
                 <div style={cardHeader}>
                   <span style={cardTitle}>还没有候选</span>

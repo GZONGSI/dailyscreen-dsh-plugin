@@ -131,8 +131,8 @@ export interface BusinessStatsProps {
    * 从周期复盘带入的日期范围。`nonce` 变化时提示来源，顶部的共享范围优先。
    */
   prefill?: { startDate: string; endDate: string; nonce: number } | null
-  /** 打开证券详情（只读定位）；未提供时不显示证券按钮。 */
-  onOpenCandidate?: (securityId: string) => void
+  /** 打开独立「证券详情」（Q47）：不切换页签，也不写浏览位置；未提供时不显示证券按钮。 */
+  onOpenSecurityDetail?: (securityId: string) => void
   /** 从复盘进入时返回复盘页。 */
   onBackToReview?: () => void
 }
@@ -651,8 +651,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item) => item.kind === 'security' ? (
                 <tr key={item.securityId}>
                   <td style={td}>
-                    {props.onOpenCandidate === undefined ? item.code : (
-                      <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+                    {props.onOpenSecurityDetail === undefined ? item.code : (
+                      <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
                         {item.code}
                       </button>
                     )}
@@ -678,8 +678,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item) => item.kind === 'security' ? (
                 <tr key={item.securityId}>
                   <td style={td}>
-                    {props.onOpenCandidate === undefined ? item.code : (
-                      <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+                    {props.onOpenSecurityDetail === undefined ? item.code : (
+                      <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
                         {item.code}
                       </button>
                     )}
@@ -703,8 +703,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               <tr key={`${item.securityId}:${item.importDate}:${index}`}>
                 <td style={td}>{item.importDate}</td>
                 <td style={td}>
-                  {props.onOpenCandidate === undefined ? item.code : (
-                    <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+                  {props.onOpenSecurityDetail === undefined ? item.code : (
+                    <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
                       {item.code}
                     </button>
                   )}
@@ -748,8 +748,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const renderClassificationRow = (item: StatsClassificationItem): React.ReactElement => {
     const security = (
       <td style={td}>
-        {props.onOpenCandidate === undefined ? item.code : (
-          <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+        {props.onOpenSecurityDetail === undefined ? item.code : (
+          <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
             {item.code}
           </button>
         )}
@@ -832,8 +832,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <tr key={`${item.securityId}:${item.joinedAt ?? ''}`}>
           <td style={td}>
-            {props.onOpenCandidate === undefined ? item.code : (
-              <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+            {props.onOpenSecurityDetail === undefined ? item.code : (
+              <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
                 {item.code}
               </button>
             )}
@@ -851,8 +851,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <tr key={`${item.securityId}:${item.changedAt}`}>
           <td style={td}>
-            {props.onOpenCandidate === undefined ? item.code : (
-              <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+            {props.onOpenSecurityDetail === undefined ? item.code : (
+              <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
                 {item.code}
               </button>
             )}
@@ -873,8 +873,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           {item.groupDeleted ? <span style={{ ...badge('idle'), marginLeft: 6 }}>已删除</span> : null}
         </td>
         <td style={td}>
-          {props.onOpenCandidate === undefined ? item.code : (
-            <button type="button" style={button(false)} onClick={() => props.onOpenCandidate?.(item.securityId)}>
+          {props.onOpenSecurityDetail === undefined ? item.code : (
+            <button type="button" style={button(false)} onClick={() => props.onOpenSecurityDetail?.(item.securityId)}>
               {item.code}
             </button>
           )}
