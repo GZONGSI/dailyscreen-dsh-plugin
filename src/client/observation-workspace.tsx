@@ -34,7 +34,7 @@ import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from '
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { GearIcon } from './icons.tsx'
-import { useChartPreview, useNearbyCharts } from './market-chart.tsx'
+import { useChartPreview } from './market-chart.tsx'
 import { SecurityDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
 import { button, card, errorText, note, row, stack } from './theme.ts'
@@ -181,7 +181,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       setExpanded(false)
       return
     }
-    setDetail((current) => (current?.securityId === securityId ? current : null))
+    // 等待期间隐藏整张旧卡，保留画布实例。只有目标详情到达后才允许交互。
     setDetailLoading(true)
     try {
       // 同一证券的在途详情读取合并：连点或列表与详情同时触发时只发一次 GET，
@@ -197,11 +197,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         started.then(clear, clear)
       }
       const next = await reading
+      if (next.securityId !== securityId) throw new Error('证券详情与所选证券不一致，请重新读取。')
       if (token === detailSeq.current) setDetail(next)
     } catch (cause) {
       if (token === detailSeq.current) {
+        setDetail(null)
         if (cause instanceof ApiFailure && cause.code === 'not-found') {
-          setDetail(null)
           setError('当前证券已不在候选或观察范围，请重新选择。')
         } else {
           setError(messageOf(cause))
@@ -622,11 +623,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const quoteSortSupported = stocks.some((stock) => stock.performance !== undefined)
   const groupActions = groups.find((group) => group.groupId === groupActionsId)
   const position = stocks.findIndex(stock => stock.securityId === shownSecurityId)
-  useNearbyCharts(props.active && showDetail && !switching && !viewBusy && !detailLoading && position >= 0
-    ? stocks.slice(position + 1, position + 3).map(stock => stock.securityId) : undefined)
-  const shownDetail = selected === null
-    ? (detail !== null && detail.securityId === view?.state.currentSecurityId ? detail : null)
-    : (detail !== null && detail.securityId === selected ? detail : null)
+  const nearby = props.active && showDetail && !switching && !viewBusy && !loading && !detailLoading && position >= 0
+    ? stocks.slice(position + 1, position + 3).map(stock => stock.securityId) : undefined
+  const shownDetail = !switching && detail?.securityId === shownSecurityId ? detail : null
   const detailBusy = busy || detailLoading || pendingView !== null || pendingFocus !== null
   const expandDetail = !narrow && !expanded ? () => {
     listScroll.current = listRef.current?.scrollTop ?? 0
@@ -889,7 +888,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       disabled={viewBusy}
                       onSort={selectSort}
                       onStock={selectStock}
-                      onHover={warm}
+                      onHover={props.active && !viewBusy && !loading && !detailLoading ? warm : undefined}
                       onGroup={(group, securityId) => {
                         if (view?.state.groupId === group.groupId) selectStock(securityId)
                         else void selectGroup(group).then(() => selectStock(securityId))
@@ -908,31 +907,34 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               </section>
           ) : null}
 
-          {showDetail ? (
-            <div ref={detailRef} tabIndex={-1} role="region" aria-label="证券详情栏" className="ds-observation-detail">
-            {switching ? null : shownDetail !== null ? (
-              <SecurityDetailCard
-                candidate={shownDetail}
-                listedQuote={stocks.find((stock) => stock.securityId === shownDetail.securityId)}
-                groupId={view?.state.groupId ?? null}
-                busy={detailBusy}
-                onExpand={expandDetail}
-                onCollapse={collapseDetail}
-                // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」。
-                onBack={narrow ? () => backToList(shownDetail.securityId) : undefined}
-                onReload={() => void load({ spinner: false })}
-                onFeedback={(message, isError) => {
-                  if (isError === true) setError(message)
-                  else setError(null)
-                }}
-                deliverFilters={observationDeliveryFilters(
-                  view?.state.groupId ?? null,
-                  view?.state.sort ?? null,
-                )}
-                onDelivered={() => void load({ spinner: false })}
-                onOpenMonitoringReview={props.onOpenMonitoringReview}
-              />
-            ) : detailLoading && detail === null ? (
+          <div hidden={!showDetail} ref={detailRef} tabIndex={-1} role="region" aria-label="证券详情栏" className="ds-observation-detail">
+            <div hidden={!shownDetail}>
+              {detail === null ? null : (
+                <SecurityDetailCard
+                  candidate={detail}
+                  nearby={nearby}
+                  listedQuote={stocks.find((stock) => stock.securityId === detail.securityId)}
+                  groupId={view?.state.groupId ?? null}
+                  busy={detailBusy}
+                  onExpand={expandDetail}
+                  onCollapse={collapseDetail}
+                  // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」。
+                  onBack={narrow ? () => backToList(detail.securityId) : undefined}
+                  onReload={() => void load({ spinner: false })}
+                  onFeedback={(message, isError) => {
+                    if (isError === true) setError(message)
+                    else setError(null)
+                  }}
+                  deliverFilters={observationDeliveryFilters(
+                    view?.state.groupId ?? null,
+                    view?.state.sort ?? null,
+                  )}
+                  onDelivered={() => void load({ spinner: false })}
+                  onOpenMonitoringReview={props.onOpenMonitoringReview}
+                />
+              )}
+            </div>
+            {switching || shownDetail !== null ? null : detailLoading ? (
               <section style={card} aria-label="证券详情"><span style={note}>正在读取证券详情…</span></section>
             ) : (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="没有观察详情">
@@ -944,8 +946,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 ) : null}
               </section>
             )}
-            </div>
-          ) : null}
+          </div>
         </div>
       </div>
 

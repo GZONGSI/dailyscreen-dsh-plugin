@@ -1244,7 +1244,7 @@
   flex: 1 1 auto;
   min-height: 340px;
 }
-.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] [data-ds-market-chart] {
+.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-market-frame {
   flex: 1 1 auto;
   height: auto;
   min-height: 300px;
@@ -1671,7 +1671,7 @@
 .dailyscreen-workbench .ds-observation-closing dd { margin: 0; font-size: 13px; line-height: 1.25; white-space: nowrap; }
 .dailyscreen-workbench .ds-observation-closing .ds-observation-closing-price { font-size: 22px; font-weight: 750; }
 .dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: 17px; font-weight: 650; }
-@container observation-security (max-width: 500px) {
+@container observation-security (max-width: 630px) {
   .dailyscreen-workbench .ds-observation-security-heading {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'identity actions' 'closing closing';
@@ -1816,7 +1816,7 @@
   font: inherit;
 }
 .dailyscreen-workbench input[type='date'] { font-size: 12px; }
-.dailyscreen-workbench [data-ds-market-chart] {
+.dailyscreen-workbench .ds-market-frame {
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -1891,9 +1891,9 @@
   pointer-events: none;
   transform: translateX(-50%);
 }
-.dailyscreen-workbench[data-dailyscreen-narrow='true'] [data-ds-market-chart] { height: 350px; }
+.dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-market-frame { height: 350px; }
 @media (max-width: 767px) {
-  .dailyscreen-workbench [data-ds-market-chart] { height: 350px !important; }
+  .dailyscreen-workbench .ds-market-frame { height: 350px !important; }
 }
 
 /* 问财工作区：单面板、状态行、结果与受管 guest。 */
@@ -2579,7 +2579,7 @@
 
 .dailyscreen-workbench .ds-monitoring-detail { min-width: 0; }
 .dailyscreen-workbench .ds-monitoring-detail table th { white-space: normal; }
-.dailyscreen-workbench .ds-monitoring-detail [data-ds-market-chart] { max-width: 100%; }
+.dailyscreen-workbench .ds-monitoring-detail .ds-market-frame { max-width: 100%; }
 
 .dailyscreen-workbench .ds-monitoring-rule input[type='text'],
 .dailyscreen-workbench .ds-monitoring-review input,

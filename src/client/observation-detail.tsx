@@ -26,6 +26,7 @@ import { badge, button, card, note, row, stack } from './theme.ts'
 
 export interface SecurityDetailCardProps {
   candidate: ObservationSecurityDetail
+  nearby?: readonly string[]
   listedQuote?: Partial<ObservationClosingQuote>
   busy: boolean
   groupId: string | null
@@ -58,7 +59,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
     : group.starred ? `${group.name} · 已加星` : group.name
   return (
     <section className="ds-observation-security" style={card} aria-label="证券详情">
-      <header key={candidate.securityId} className="ds-observation-security-heading">
+      <header key={`heading:${candidate.securityId}`} className="ds-observation-security-heading">
         <div className="ds-observation-identity">
           <h3>{candidate.name || candidate.code}</h3>
           <div className="ds-observation-identity-meta">
@@ -102,7 +103,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
       <section id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={page !== 0}>
         <div style={stack}>
           <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code}
-            configurable observationGroups={props.groupId === null ? groups : groups.filter(group => group.groupId === props.groupId)}
+            nearby={page === 0 ? props.nearby : undefined} configurable observationGroups={props.groupId === null ? groups : groups.filter(group => group.groupId === props.groupId)}
             onUpdated={props.onReload} />
         </div>
       </section>

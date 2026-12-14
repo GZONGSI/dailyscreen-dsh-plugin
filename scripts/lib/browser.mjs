@@ -1528,6 +1528,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     const panel = await poll(() => evaluate(`document.querySelector('.dailyscreen-workbench .ds-nav [aria-current="page"]') !== null`), 30_000)
     assert(panel === true, `${label}：点开侧栏条目后主区域出现 DailyScreen 面板`)
     if (panel !== true) return
+    if (process.env.DAILYSCREEN_VERIFY_CHART) {
+      const { checkCharts } = await import('./chart-check.mjs')
+      return await checkCharts({ evaluate, setViewport, label, assert, session, sessionId })
+    }
     const retiredTab = await evaluate(`(() => {
       const labels = [...document.querySelectorAll('.dailyscreen-workbench .ds-nav button')]
         .map((el) => (el.innerText ?? '').trim())

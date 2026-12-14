@@ -50,3 +50,63 @@ test('换组时只保留最新计划，后台最多一个请求', async () => {
   await Promise.all([pages.warm(['A','B'],read), pages.warm(['C'],read), pages.warm(['D','E','F'],read)])
   assert.deepEqual(calls,['A','D','E'])
 })
+
+test('按发布范围淘汰同日修订，旧请求不会回填，释放订阅后停止通知', async () => {
+  let version = 1
+  const calls: string[] = []
+  const pages = new ChartPages(async (id, period, limit, before, adjust) => {
+    assert.equal(limit, 400)
+    assert.equal(before, undefined)
+    calls.push(id)
+    return { ...sample(id, version), period, adjust, latestDate: '2026-12-11' }
+  })
+  const notices: string[] = []
+  const unsubscribe = pages.onPublish(ids => notices.push(ids ? [...ids].join() : '*'))
+  const read = (id: string) => pages.get(id, 'day', 'qfq')
+  await read('D')
+  await read('B')
+  await pages.warm(['F', 'A'], read)
+  await read('D')
+  assert.deepEqual(calls, ['D', 'B', 'F', 'A'])
+  version++
+  pages.publish(new Set(['B', 'F']))
+  assert.equal((await read('D')).seriesVersion, 1)
+  assert.equal((await read('B')).seriesVersion, 2)
+  assert.equal((await read('F')).seriesVersion, 2)
+  pages.publish()
+  assert.equal((await read('D')).seriesVersion, 2)
+  unsubscribe()
+  pages.publish()
+  assert.deepEqual(notices, ['B,F', '*'])
+})
+
+test('旧代次未完成时新代次预读等待，关闭预读仍可前台读取', async () => {
+  const slot = {}
+  const calls: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const old = new ChartPages(async id => { calls.push(id); await gate; return sample(id) }, slot)
+  const next = new ChartPages(async id => { calls.push(id); return sample(id, 2) }, slot)
+  const previous = old.warm(['F', 'A'], id => old.get(id, 'day', 'qfq'))
+  old.clear()
+  const current = next.warm(['F'], id => next.get(id, 'day', 'qfq'))
+  await Promise.resolve()
+  assert.deepEqual(calls, ['F'])
+  release()
+  await Promise.all([previous, current])
+  assert.deepEqual(calls, ['F', 'F'])
+  assert.equal(old.take('F', 'day', 'qfq'), undefined)
+  assert.equal(next.take('F', 'day', 'qfq')?.seriesVersion, 2)
+  const off = new ChartPages(async id => { calls.push(id); return sample(id) }, slot, false)
+  await off.warm(['X'], id => off.get(id, 'day', 'qfq'))
+  await off.get('Y', 'day', 'qfq')
+  assert.deepEqual(calls, ['F', 'F', 'Y'])
+})
+
+test('空首屏、超出窗口和错误证券不缓存', async () => {
+  for (const view of [{ ...sample('A'), bars: [] }, { ...sample('A'), bars: Array(401).fill({}) }, sample('B')]) {
+    const pages = new ChartPages(async () => view)
+    await pages.get('A', 'day', 'qfq')
+    assert.equal(pages.take('A', 'day', 'qfq'), undefined)
+  }
+})

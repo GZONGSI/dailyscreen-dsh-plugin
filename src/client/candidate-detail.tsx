@@ -30,6 +30,7 @@ import { badge, button, card, color, mono, note, row, stack } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
+  nearby?: readonly string[]
   /** 队列行已有的最新收盘价；旧 Core 的详情不返回行情时作为回退。 */
   quote?: Pick<CandidateDetail, 'close' | 'changePct' | 'quoteTradeDate'> | null
   /** 所属轮次里的位置（从 1 开始）；外部只读查看或空队列为 null。 */
@@ -82,6 +83,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
     <CandidateDetailLayout
       label={previous ? '上一轮候选' : '当前候选'}
       candidate={candidate}
+      nearby={props.nearby}
       quote={props.quote ?? null}
       busy={disabled}
       back={{ label: '返回列表', onClick: props.onBack }}
@@ -135,6 +137,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
 }
 
 interface CandidateDetailLayoutProps {
+  nearby?: readonly string[]
   label: string
   candidate: CandidateDetail
   busy: boolean
@@ -155,7 +158,7 @@ interface CandidateDetailLayoutProps {
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
+function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
   const dialog = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
   const notes = candidate.notes ?? []
@@ -221,9 +224,9 @@ function CandidateDetailLayout({ label, candidate, busy, quote: quoteFallback, b
         </div>
       </header>
       <div className="ds-security-main">
-        {groups.length === 0 ? null : <GroupStarSection key={candidate.securityId} security={candidate} busy={busy} flat onChanged={onReload} />}
+        {groups.length === 0 ? null : <GroupStarSection key={`stars:${candidate.securityId}`} security={candidate} busy={busy} flat onChanged={onReload} />}
         <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code}
-          configurable={menu !== undefined} observationGroups={groups} />
+          nearby={nearby} configurable={menu !== undefined} observationGroups={groups} />
         <NoteSection key={candidate.securityId}
           securityId={candidate.securityId}
           name={candidate.name}

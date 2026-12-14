@@ -9,9 +9,33 @@ export class ChartPages {
   private readonly recent = new Map<string, MarketSeriesView>()
   private readonly pending = new Map<string, Promise<MarketSeriesView>>()
   private plan = 0
-  private background: Promise<unknown> | undefined
+  private readonly listeners = new Set<(ids?: ReadonlySet<string>) => void>()
+  private readonly slot: { background?: Promise<unknown> }
+  readonly prefetch: boolean
 
-  constructor(read: Read) { this.read = read }
+  constructor(read: Read, slot: { background?: Promise<unknown> } = {}, prefetch = true) {
+    this.read = read
+    this.slot = slot
+    this.prefetch = prefetch
+  }
+
+  clear(): void {
+    this.cancel()
+    this.pending.clear()
+    this.recent.clear()
+  }
+
+  onPublish(listener: (ids?: ReadonlySet<string>) => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  publish(ids?: ReadonlySet<string>): void {
+    if (ids) {
+      for (const id of ids) this.invalidate(id)
+    } else this.clear()
+    for (const listener of this.listeners) listener(ids)
+  }
 
   invalidate(id: string): void {
     this.cancel()
@@ -37,7 +61,7 @@ export class ChartPages {
     const reading = this.pending.get(key)
     if (reading) return reading
     const task = this.read(id, period, PAGE, undefined, adjust).then(view => {
-      if (this.pending.get(key) === task && view.available && view.bars.length &&
+      if (this.pending.get(key) === task && view.available && view.bars.length > 0 && view.bars.length <= PAGE &&
           view.securityId === id && view.period === period && view.adjust === adjust) {
         this.recent.set(key, view)
         if (this.recent.size > 8) this.recent.delete(this.recent.keys().next().value!)
@@ -53,13 +77,15 @@ export class ChartPages {
   cancel(): void { this.plan++ }
 
   async warm(ids: readonly string[], load: (id: string) => Promise<MarketSeriesView>): Promise<void> {
+    if (!this.prefetch) return
     const plan = ++this.plan
-    if (this.background) await this.background
+    if (this.slot.background) await this.slot.background
     for (const id of ids.slice(0, 2)) {
       if (plan !== this.plan || this.pending.size) return
-      this.background = load(id).catch(() => undefined)
-      await this.background
-      this.background = undefined
+      const task = load(id).catch(() => undefined)
+      this.slot.background = task
+      await task
+      if (this.slot.background === task) delete this.slot.background
     }
   }
 }

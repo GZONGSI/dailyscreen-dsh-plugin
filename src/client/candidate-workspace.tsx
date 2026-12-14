@@ -27,7 +27,7 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { batchEligible, batchRequests, type BatchCandidateAction, type CandidateRowAction, type CandidateRowPanelAction } from './candidate-actions.ts'
 import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults, batchCounts } from './candidate-batch.tsx'
-import { useNearbyCharts } from './market-chart.tsx'
+import { ChartScope } from './market-chart.tsx'
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
@@ -736,8 +736,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const queueToggleLabel = queueCollapsed ? '展开队列' : '收起队列'
   const actionBlocked = busy || pendingAction !== null || pendingObservation !== null
   const rowActionBlocked = actionBlocked || navBusy || pendingCommand !== null
-  useNearbyCharts(props.active && mode === 'card' && current !== null &&
-    !rowActionBlocked && !loading ? queue?.nextSecurityIds : undefined)
+  const chartPages = React.useContext(ChartScope)
   const summary: CandidateSummary | null = queue?.summary ?? null
   const emptySearch = queue !== null && queue.search !== '' && queue.total === 0
   const emptyQueue = queue !== null && queue.queueTotal === 0
@@ -779,6 +778,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setError(null)
     try {
       const result = await recover('market.refresh', { mode: 'single', securityId }, requestId, pending !== undefined)
+      chartPages?.invalidate(securityId)
       pendingQuotes.current.delete(securityId)
       const message = typeof result.nextStep === 'string' ? result.nextStep : '已请求更新行情，可在数据中心查看进度。'
       setNotice(`${name}：${message}`)
@@ -1058,6 +1058,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             ) : (
               <CandidateDetailCard
                 candidate={current}
+                nearby={props.active && !rowActionBlocked && !loading ? queue?.nextSecurityIds : undefined}
                 quote={queue?.items.find((item) => item.candidateId === current.candidateId) ?? null}
                 position={queue?.position ?? null}
                 queueSize={queue?.queueTotal ?? 0}

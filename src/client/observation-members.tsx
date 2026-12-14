@@ -32,7 +32,19 @@ interface Props {
 
 export function ObservationMembers(props: Props): React.ReactElement {
   const hover = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  React.useEffect(() => () => clearTimeout(hover.current), [props.stocks, props.disabled, props.onHover])
+  const cancelHover = React.useCallback(() => {
+    if (hover.current === undefined) return
+    clearTimeout(hover.current)
+    hover.current = undefined
+    props.onHover?.([])
+  }, [props.onHover])
+  React.useEffect(() => {
+    document.addEventListener('visibilitychange', cancelHover)
+    return () => {
+      document.removeEventListener('visibilitychange', cancelHover)
+      cancelHover()
+    }
+  }, [props.stocks, props.disabled, cancelHover])
   const [basis, setBasis] = React.useState<ObservationStock | null>(null)
   const dialog = React.useRef<HTMLDialogElement>(null)
   const title = React.useId()
@@ -104,9 +116,9 @@ export function ObservationMembers(props: Props): React.ReactElement {
             return (
               <tr key={stock.securityId} data-selected={selected ? '' : undefined}
                 onMouseEnter={() => {
-                  if (!props.disabled) hover.current = setTimeout(() => props.onHover?.([stock.securityId]), 150)
+                  if (!props.disabled && props.onHover) hover.current = setTimeout(() => props.onHover?.([stock.securityId]), 150)
                 }}
-                onMouseLeave={() => clearTimeout(hover.current)}
+                onMouseLeave={cancelHover}
                 onClick={() => { if (!props.disabled) props.onStock(stock.securityId) }}>
                 <td>
                   <button type="button" className="ds-observation-stock" aria-current={selected}

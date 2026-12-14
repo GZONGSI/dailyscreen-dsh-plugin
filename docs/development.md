@@ -250,9 +250,30 @@ DSH 0.3 的 webServer 默认先认证，再把 Peer 作为第三个参数交给�
 - **行情窗口读取**：日线先由 `store.daily_window` 定位首屏之前的一根，只读 `limit+1` 根原始日线；原始范围总数、最早日与换手率窗口随之收窄。复权仍使用完整因子与最新锚点，周/月线继续按完整日线聚合后再分页。`total`、`previousBarDate`、`nextBefore`、版本与逐根字段和整段读取一致；400 与 401 根样本分别返回最新 400 根、以及确实还能再取 1 根。
 - **测试**：`python/tests/test_classification_service.py` 的 `TwoEntryReceiptTest`（跨页回执、并发/迟到导航、重放快照与单条历史）；`tests/workbench-render.test.ts` 的工单 03 用例（单股决定不重读队列、迟到读取、回执重放恢复、观察最后选择、点选立即取详情/行情、详情失败不渲染）；`tests/chart-joins.test.ts`（入组日映射）；`python/tests/test_market_service.py` 的 `SeriesWindowEquivalenceTest`／`ExactRootWindowTest`（日周月、两种复权、分页链、停牌/除权/空换手率、400/401 边界）。真实宿主定向核对见工单评论。
 
+## 相邻行情与图表切换（图表导航工单 04，2026-12-14）
+
+候选卡按当前轮的 `nextSecurityIds` 取后两只，观察卡按当前页的可见顺序取后两只。图表可见且空闲 120 ms 后开始串行预读，观察行悬停 150 ms 可优先预读。后台只调用行情首屏查询，不执行导航、补数或业务写入。切组、排序、翻页、切换轮次和隐藏页面会取消未启动的计划。正式点选可以复用在途读取。
+
+每个工作台最多保留 8 份首屏，每份不超过 400 根，按证券、周期、复权区分。历史页只进入当前图表，补页时核对身份和行情版本。发布明细完整且不超过 100 只时按证券失效，其他发布整批失效。手动刷新、切页签、切换数据目录或 Core 实例均更换首屏缓存。视口按工作台、证券和用途保存在内存中，切换数据目录或 Core 实例时清空。隔离浏览器中将 `localStorage['dailyscreen.chart.prefetch']` 设为 `off` 并刷新页面可关闭后台预读，删除该项后刷新恢复。点选后立即发起的前台请求仍然保留。
+
+用以下 PowerShell 命令复跑定向检查。两端顺序执行，使用独立的临时数据目录，避免安装器同时复制同一个包。脚本会安装到隔离 Profile，桌面侧使用官方内置宿主与独立浏览器。测试使用随包名单和交替涨跌的合成行情，包含人为延迟和同日修订响应。像素检查和截图会影响时延，正式计时见工单 05。
+
+```powershell
+npm run build
+npm run pack:plugin
+$env:DAILYSCREEN_VERIFY_CHART = '.local/acceptance/04-chart/frames'
+$env:DAILYSCREEN_CHART_SIZE = '30'
+$env:DAILYSCREEN_CHART_DAYS = '1000'
+$env:DAILYSCREEN_CHART_COUNT = '2'
+$env:DAILYSCREEN_CHART_WAIT = '450'
+node scripts/isolated-host.mjs verify
+node scripts/isolated-desktop.mjs verify
+Remove-Item Env:DAILYSCREEN_VERIFY_CHART, Env:DAILYSCREEN_CHART_SIZE, Env:DAILYSCREEN_CHART_DAYS, Env:DAILYSCREEN_CHART_COUNT, Env:DAILYSCREEN_CHART_WAIT
+```
+
 ## 行情、图表与业务统计（工单 03）
 
-- **共用行情图与详情边界**：候选、观察、监控各自管理详情布局与导航，共用 `MarketChart`、笔记、组内星标与来源记录区块。观察详情用 `GET /observation/security` 读取首屏与来源分页，监控星标用 `GET /observation/memberships`；候选详情仍用 `GET /candidate`。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，加载失败保留最后可用序列并说明原因。旧 Core 兼容见[工单 09](../.scratch/2026-11-28-workbench-ux/issues/09-stock-detail-boundaries.md)。
+- **共用行情图与详情边界**：候选、观察、监控各自管理详情布局与导航，共用 `MarketChart`、笔记、组内星标与来源记录区块。观察详情用 `GET /observation/security` 读取首屏与来源分页，监控星标用 `GET /observation/memberships`；候选详情仍用 `GET /candidate`。图表支持缩放、拖动、「看更早」和视口恢复；缺失值不补零，首屏加载失败时显示原因及重试入口，历史补页失败保留已显示的同版本数据。旧 Core 兼容见[工单 09](../.scratch/2026-11-28-workbench-ux/issues/09-stock-detail-boundaries.md)。
 - **单股更新**：详情里的「更新当前证券」走 `market.refresh`（`mode=single`），带原 `requestId` 可在响应丢失后核对回执；更新成功后重读图表并保留当前可见区间，失败保留旧图并给出数据中心入口。
 - **数据中心**：展示自动/手动轮次、进度、逐股结果、失败原因与重试入口；可取消在途更新，失败项按同一轮次重试。轮次时间按北京时间显示，落库与协议仍用 UTC。自动补取由 `marketAuto` 控制，生产北京时间 16:30–22:30 每小时补取（22:30 最后一轮）并在白天启动时补更；隔离验收用 `DAILYSCREEN_MARKET_AUTO=0` 关闭。
 - **接口**：`GET /dailyscreen/api/market/status`、`/market/series`、`/market/update`；命令 `market.refresh`、`market.cancel`。序列按前复权返回。区间统计界面已下线（设计有问题，2026-12-04 去掉卡片与 `/market/statistics` 路由）；Core 的只读 `market.statistics` 与 `market.analysis` 里的 `statistics` 字段保留，等重新设计后再接回界面。

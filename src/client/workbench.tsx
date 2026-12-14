@@ -34,7 +34,7 @@ import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
 import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
-import { ChartScope } from './market-chart.tsx'
+import { ChartScope, ChartViews } from './market-chart.tsx'
 import { ChartPages } from './chart-pages.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
@@ -236,9 +236,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
-  const [publication, setPublication] = React.useState(0)
-  const chartPages = React.useMemo(() => new ChartPages(api.fetchMarketSeries),
-    [tab, publication, refreshSignal, status?.isolation.dataDir, status?.worker.instanceId])
+  const chartSlot = React.useRef<{ background?: Promise<unknown> }>({}).current
+  const chartViews = React.useMemo(() => new Map(), [status?.isolation.dataDir, status?.worker.instanceId])
+  const chartPages = React.useMemo(() => {
+    let prefetch = true
+    try { prefetch = localStorage.getItem('dailyscreen.chart.prefetch') !== 'off' } catch { /* 无本地存储时用默认值 */ }
+    return new ChartPages(api.fetchMarketSeries, chartSlot, prefetch)
+  }, [chartSlot, chartViews, tab, refreshSignal])
+  React.useLayoutEffect(() => () => chartPages.clear(), [chartPages])
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
   // 信号：触发点只推进与本次变化相关的区域，不再无差别三连推（见下方 bumpFactsForTab）。
@@ -373,7 +378,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 不再靠行情轮次推断监控是否发布了新结果。
    */
   const bumpMarketFactsForTab = (current: Tab): void => {
-    setPublication(value => value + 1)
     if (current === 'queue') bumpCandidateFacts()
     else if (current === 'observation') bumpObservationFacts()
   }
@@ -497,7 +501,19 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         if (current !== sequence) return
         receiveRun(status.lastRun)
         const signature = marketFactsSignature(status)
-        if (baseline !== null && baseline !== signature) bumpMarketFactsForTab(tab)
+        if (baseline !== null && baseline !== signature) {
+          const run = status.lastRun
+          if (!marketRunning(run)) {
+            // 完整的小批次按实际发布名单失效。大轮次或缺少明细时整代清空。
+            const update = run && run.total > 0 && run.total <= 100
+              ? await api.fetchMarketUpdate(run.runId, 100).catch(() => null) : null
+            if (current !== sequence) return
+            const complete = run && update?.run?.runId === run.runId && !update.itemsHasMore &&
+              update.items.length === run.total
+            chartPages.publish(complete ? new Set(update.items.map(item => item.securityId)) : undefined)
+          }
+          bumpMarketFactsForTab(tab)
+        }
         baseline = signature
       } catch {
         // 短暂断连时保留上次进度。
@@ -516,7 +532,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       document.removeEventListener('visibilitychange', pollMarket)
       window.removeEventListener(api.MARKET_REQUESTED, pollMarket)
     }
-  }, [tab, receiveRun, refreshSignal])
+  }, [tab, receiveRun, chartPages])
 
   // 监控页签可见时每 15s 只比较监控自身的发布签名（publishedSignature）：
   // 签名变化说明有新的发布结果，才回读监控事实。工作台隐藏时跳过，不打扰 Host。
@@ -1316,6 +1332,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
   return (
     <ReferenceProvider value={attachment}>
+      <ChartViews.Provider value={chartViews}>
       <ChartSettingsProvider surface={surface}>
       <div
         className="dailyscreen-workbench"
@@ -1651,6 +1668,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <CollaborationConflictToast />
 
         {securityDetail === null ? null : (
+          <ChartScope.Provider value={chartPages}>
           <SecurityDetailOverlay
             key={`${securityDetail.securityId}:${securityDetail.nonce}`}
             securityId={securityDetail.securityId}
@@ -1666,6 +1684,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               openMonitoringReview(input)
             }}
           />
+          </ChartScope.Provider>
         )}
 
         {startDialog === null ? null : (
@@ -1722,6 +1741,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         />
       </div>
       </ChartSettingsProvider>
+      </ChartViews.Provider>
     </ReferenceProvider>
   )
 }
