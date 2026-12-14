@@ -801,6 +801,36 @@
 .dailyscreen-workbench .ds-candidate-popover p { margin: 0; color: var(--ds-muted); }
 .dailyscreen-workbench .ds-candidate-filter-group { min-width: 0; margin: 0 0 11px; padding: 0; border: 0; }
 .dailyscreen-workbench .ds-candidate-filter-group legend { margin-bottom: 5px; padding: 0; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-candidate-popover:is([data-panel='filters'], [data-panel='summary']) {
+  width: min(348px, calc(100% - 2 * var(--ds-inset)));
+  padding: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.dailyscreen-workbench .ds-candidate-states {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+.dailyscreen-workbench .ds-candidate-states label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-candidate-states label:hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-candidate-states input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ds-accent);
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-candidate-filter-group .ds-filter-switch { display: flex; flex-wrap: wrap; }
+.dailyscreen-workbench .ds-candidate-filter-group .ds-filter-switch button { flex: 1 0 auto; }
+.dailyscreen-workbench .ds-candidate-tool-footer button { padding-inline: 16px; }
 .dailyscreen-workbench .ds-candidate-tool-footer {
   display: flex;
   justify-content: end;
@@ -835,11 +865,7 @@
 .dailyscreen-workbench .ds-candidate-manage p { padding: 4px 8px; font-size: 12px; }
 
 /* 摘要：工具栏上或「管理」旁的必看数字，超过 100 只时用红色警示底色（Q10）。 */
-.dailyscreen-workbench .ds-candidate-summary-tool { position: relative; display: inline-flex; }
 .dailyscreen-workbench .ds-candidate-summary-badge {
-  position: absolute;
-  top: -5px;
-  right: -5px;
   min-width: 18px;
   padding: 0 4px;
   border-radius: 999px;
@@ -855,46 +881,50 @@
   background: var(--ds-error);
   color: var(--ds-on-accent);
 }
-.dailyscreen-workbench .ds-candidate-popover[data-panel='summary'] { width: min(340px, calc(100% - 2 * var(--ds-inset))); }
-.dailyscreen-workbench .ds-candidate-summary { display: grid; gap: 4px; margin-bottom: 12px; }
-.dailyscreen-workbench .ds-candidate-summary h3 {
-  display: flex;
-  align-items: center;
+.dailyscreen-workbench .ds-candidate-summary {
+  display: grid;
   gap: 8px;
-  margin: 0;
-  font-size: 13px;
-  font-weight: 650;
-}
-.dailyscreen-workbench .ds-candidate-summary-count {
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--ds-hover);
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.dailyscreen-workbench .ds-candidate-summary-count[data-warn] { background: var(--ds-error); color: var(--ds-on-accent); }
-.dailyscreen-workbench .ds-candidate-summary-progress { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.dailyscreen-workbench .ds-candidate-summary dl { display: grid; gap: 2px; margin: 0; }
-.dailyscreen-workbench .ds-candidate-summary dl div { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
-.dailyscreen-workbench .ds-candidate-summary dt { color: var(--ds-muted); }
-.dailyscreen-workbench .ds-candidate-summary dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
-.dailyscreen-workbench .ds-candidate-summary-list { display: grid; gap: 2px; }
-.dailyscreen-workbench .ds-candidate-summary-entry {
+.dailyscreen-workbench .ds-candidate-summary + .ds-candidate-summary {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border);
+}
+.dailyscreen-workbench .ds-candidate-summary h3 {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 0;
+}
+.dailyscreen-workbench .ds-candidate-summary :is(h3 span, p) {
+  color: var(--ds-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.dailyscreen-workbench .ds-candidate-summary-progress {
+  background: var(--ds-hover);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.dailyscreen-workbench .ds-candidate-summary-progress div { height: 4px; background: var(--ds-accent); }
+.dailyscreen-workbench .ds-candidate-summary dl { margin: 0; }
+.dailyscreen-workbench .ds-candidate-summary :is(dl div, button.ds-candidate-summary-entry) {
+  display: grid;
+  grid-template-columns: 1fr auto 10px;
+  align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--ds-border);
-  border-radius: 8px;
-  background: var(--ds-surface);
-  color: inherit;
-  font: inherit;
+  min-height: 32px;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0 4px;
   text-align: start;
-  cursor: pointer;
 }
-.dailyscreen-workbench .ds-candidate-summary-entry:hover { background: var(--ds-hover); }
-.dailyscreen-workbench .ds-candidate-summary-entry strong { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-summary :is(dd, strong) { margin: 0; font-weight: 600; }
+.dailyscreen-workbench .ds-candidate-summary-entry [aria-hidden] { color: var(--ds-accent); }
 .dailyscreen-workbench .ds-candidate-viewed {
   margin-inline-start: 6px;
   color: var(--ds-muted);
@@ -960,8 +990,10 @@
 @container (max-width: 640px) {
   .dailyscreen-workbench .ds-candidate-tools { gap: 8px; }
   .dailyscreen-workbench .ds-candidate-view,
-  .dailyscreen-workbench .ds-candidate-tool :is(span, small) { display: none; }
+  .dailyscreen-workbench .ds-candidate-tool :is(span:not(.ds-candidate-summary-badge), small) { display: none; }
   .dailyscreen-workbench .ds-candidate-view-compact { display: inline-flex; }
+  .dailyscreen-workbench .ds-candidate-tool[data-candidate-tool='summary'] { position: relative; }
+  .dailyscreen-workbench .ds-candidate-summary-badge { position: absolute; top: -3px; right: -4px; }
   .dailyscreen-workbench .ds-candidate-tool { width: 40px; height: 40px; padding: 0; }
 }
 
@@ -1241,8 +1273,7 @@
   overflow: hidden;
 }
 .dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-market-chart {
-  flex: 1 1 auto;
-  min-height: 340px;
+  flex: 1 0 auto;
 }
 .dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-market-frame {
   flex: 1 1 auto;
@@ -1817,6 +1848,8 @@
 }
 .dailyscreen-workbench input[type='date'] { font-size: 12px; }
 .dailyscreen-workbench .ds-market-frame {
+  /* 图表库的透明交互画布不能越过工具栏弹层和底部操作栏。 */
+  isolation: isolate;
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -2682,7 +2715,7 @@
 
 /* 独立「证券详情」浮层（Spec Q47）：主区为大尺寸浮层，窄栏覆盖当前工作区。
    dialog 用固定视口定位，内容自己滚动；页面本身没有被卸载，关闭后滚动位置保持。 */
-.dailyscreen-workbench .ds-security-detail {
+.dailyscreen-workbench dialog.ds-security-detail {
   position: fixed;
   inset: auto;
   width: min(1080px, calc(100vw - 48px));
@@ -2698,7 +2731,7 @@
   color: var(--ds-ink);
   box-shadow: 0 24px 64px #0f1b2d55;
 }
-.dailyscreen-workbench .ds-security-detail[data-narrow] {
+.dailyscreen-workbench dialog.ds-security-detail[data-narrow] {
   width: 100vw;
   height: 100vh;
   border-radius: 0;
@@ -2715,7 +2748,7 @@
   border-bottom: 1px solid var(--ds-border);
   background: var(--ds-surface);
 }
-.dailyscreen-workbench .ds-security-detail .ds-observation-security {
+.dailyscreen-workbench dialog.ds-security-detail .ds-observation-security {
   border: 0;
   border-radius: 0;
   box-shadow: none;

@@ -863,11 +863,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     })
   }
 
+  const showSideQueue = mode === 'card' && !narrow
   const pagination = queue !== null && queue.total > PAGE_SIZE ? (
-    <div style={row}>
+    <div style={showSideQueue ? { ...row, justifyContent: 'space-between' } : row}>
       <button type="button" style={button(false)} disabled={loading || busy || queue.offset === 0}
         onClick={() => void load(true, false, Math.max(0, queue.offset - PAGE_SIZE))}>候选上一页</button>
-      <span style={note}>{queue.offset + 1}–{queue.offset + queue.items.length} / {queue.total}</span>
+      <span style={showSideQueue ? { ...note, order: -1, width: '100%', textAlign: 'center' } : note}>{queue.offset + 1}–{queue.offset + queue.items.length} / {queue.total}</span>
       <button type="button" style={button(false)} disabled={loading || busy || queue.offset + queue.items.length >= queue.total}
         onClick={() => void load(true, false, queue.offset + PAGE_SIZE)}>候选下一页</button>
     </div>
@@ -877,7 +878,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   return (
     <div ref={rootRef} className="ds-candidate-workspace" data-view={mode}
-      data-fill={mode === 'card' && !narrow ? 'detail' : undefined} hidden={!props.active}>
+      data-fill={showSideQueue ? 'detail' : undefined} hidden={!props.active}>
       <div className="ds-candidate-content" style={stack}>
         <CandidateToolbar
           active={props.active}
@@ -974,7 +975,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           className="ds-candidate-results"
           style={{
             display: 'grid',
-            gridTemplateColumns: mode === 'card' && !narrow
+            gridTemplateColumns: showSideQueue
               ? queueCollapsed ? '28px minmax(0, 1fr)' : 'minmax(190px, 240px) minmax(0, 1fr)'
               : 'minmax(0, 1fr)',
             gap: queueCollapsed ? 0 : 16,
@@ -1009,7 +1010,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             </div>
           ) : null}
 
-          {mode === 'card' && !narrow ? (
+          {showSideQueue ? (
             <div className="ds-candidate-queue-shell" data-collapsed={queueCollapsed || undefined}>
             <section id={queueId} className="ds-candidate-queue" style={queueCollapsed ? { ...card, display: 'none' } : card} aria-label="候选队列">
               <div className="ds-candidate-queue-head" style={{ ...cardHeader, alignItems: 'center' }}>

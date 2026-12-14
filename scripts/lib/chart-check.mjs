@@ -276,6 +276,48 @@ async function exerciseChart() {
   }
 }
 
+async function checkCandidateLayout(surface, panel) {
+  const root = document.querySelector('[data-dailyscreen-surface="' + surface + '"] .ds-candidate-workspace')
+  const find = selector => root.querySelector(selector)
+  const frame = () => new Promise(requestAnimationFrame)
+  const visible = element => {
+    const r = element.getBoundingClientRect()
+    return element.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+  }
+  const errors = []
+  const detail = find('.ds-security-detail')
+  const queue = find('.ds-candidate-queue')
+  if (surface === 'main' && panel === 'filters') {
+    const toggle = find('.ds-candidate-queue-toggle')
+    if (!queue || !toggle || !visible(toggle) || !visible(queue) ||
+        queue.getBoundingClientRect().right > detail.getBoundingClientRect().left) errors.push('队列被遮挡')
+    const actions = find('.ds-security-actions').querySelectorAll('button')
+    if (!actions.length || ![...actions].every(visible)) errors.push('操作按钮不可见')
+    const chart = find('.ds-market-chart')
+    if (chart.scrollHeight > chart.clientHeight + 1) errors.push('行情内容溢出到笔记区')
+    if (toggle) {
+      toggle.click()
+      await frame()
+      if (queue.offsetWidth || !visible(toggle)) errors.push('无法收起队列')
+      toggle.click()
+      await frame()
+      if (!visible(queue)) errors.push('无法展开队列')
+    }
+  }
+  const trigger = find('[data-candidate-tool="' + panel + '"]')
+  trigger.click()
+  await frame()
+  await frame()
+  const popup = find('.ds-candidate-popover')
+  if (popup.scrollWidth > popup.clientWidth) errors.push('横向溢出 ' + (popup.scrollWidth - popup.clientWidth) + 'px')
+  for (const control of popup.querySelectorAll('button, input')) {
+    if (!visible(control)) errors.push((control.textContent || control.parentElement.textContent) + ' 被遮挡')
+  }
+  if (panel === 'filters' && popup.querySelectorAll('input[type=checkbox]').length !== 5) errors.push('归类状态缺失')
+  if (panel === 'summary' && popup.querySelectorAll('.ds-candidate-summary-entry').length !== 3) errors.push('积压入口缺失')
+  return {errors, width: popup.clientWidth, position: getComputedStyle(detail).position}
+}
+
 export async function checkCharts({evaluate,setViewport,label,assert,session,sessionId}) {
   const status = await evaluate("fetch('/dailyscreen/api/status').then(r=>r.json()).then(s=>({plugin:s.plugin.version,core:s.worker.runVersion,instance:s.worker.instanceId,dataDir:s.isolation.dataDir}))")
   const tarball = path.resolve('.local/pkgs/dailyscreen-plugin-' + status.plugin + '.tgz')
@@ -286,7 +328,7 @@ export async function checkCharts({evaluate,setViewport,label,assert,session,ses
   const dir = path.resolve(process.env.DAILYSCREEN_VERIFY_CHART)
   mkdirSync(dir,{recursive:true})
   for (const surface of ['main','session']) {
-    await setViewport(1440,900)
+    await setViewport(1536,872)
     if (surface === 'session') {
       await evaluate(`(async () => {
         const click = async selector => {
@@ -312,6 +354,15 @@ export async function checkCharts({evaluate,setViewport,label,assert,session,ses
       const shot = await session.send('Page.captureScreenshot', {format:'png'}, sessionId)
       writeFileSync(prefix+'.png',Buffer.from(shot.result.data,'base64'))
       assert(result.canvases===1, label+' '+surface+' '+mode+' 复用同一画布')
+      if (mode === '候选归类') {
+        for (const panel of ['filters', 'summary']) {
+          const layout = await evaluate('(' + checkCandidateLayout.toString() + ')(' + JSON.stringify(surface) + ',' + JSON.stringify(panel) + ')')
+          assert(!layout.errors.length, label+' '+surface+' '+panel+' '+JSON.stringify(layout))
+          const screenshot = await session.send('Page.captureScreenshot', {format:'png'}, sessionId)
+          writeFileSync(prefix+'-'+panel+'.png',Buffer.from(screenshot.result.data,'base64'))
+        }
+        await evaluate(`document.querySelector('[data-dailyscreen-surface="${surface}"] [data-candidate-tool="summary"]').click()`)
+      }
       const times = result.output.filter(s=>s.mode===mode && s.i>=0).map(s=>s.ms).sort((a,b)=>a-b)
       assert(times.length===count, label+' '+surface+' '+mode+' P50/P95/max ms '+[.5,.95,1].map(p=>times[Math.ceil(p*count)-1]))
     }

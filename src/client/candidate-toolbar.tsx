@@ -76,15 +76,16 @@ function Choices<T extends string>(props: {
 function States(props: { value: CandidateState[]; onChange: (value: CandidateState[]) => void }): React.ReactElement {
   return <fieldset className="ds-candidate-filter-group">
     <legend>归类状态（可多选）</legend>
-    <div className="ds-filter-switch">
-      {CANDIDATE_STATES.map((state) => {
-        const selected = props.value.includes(state)
-        return <button key={state} type="button" aria-pressed={selected}
-          onClick={() => props.onChange(selected
-            ? props.value.filter((item) => item !== state)
-            : CANDIDATE_STATES.filter((item) => item === state || props.value.includes(item)))}
-        >{candidateStateName(state)}</button>
-      })}
+    <div className="ds-candidate-states">
+      {CANDIDATE_STATES.map((state) => (
+        <label key={state}>
+          <input type="checkbox" checked={props.value.includes(state)}
+            onChange={(event) => props.onChange(event.target.checked
+              ? CANDIDATE_STATES.filter((item) => item === state || props.value.includes(item))
+              : props.value.filter((item) => item !== state))} />
+          {candidateStateName(state)}
+        </label>
+      ))}
     </div>
     {props.value.length === 0 ? <p>至少保留一项归类状态。</p> : null}
   </fieldset>
@@ -124,10 +125,10 @@ function SummaryPanel(props: {
     </button>
   return <>
     <section className="ds-candidate-summary" aria-label="当前工作队列统计">
-      <h3>当前工作队列</h3>
-      <p className="ds-candidate-summary-progress">
-        已归类 {queue.processed} / 共 {queue.total} 只 · 完成进度 {progress}%
-      </p>
+      <h3>当前工作队列<span>已归类 {queue.processed} / {queue.total} · {progress}%</span></h3>
+      <div className="ds-candidate-summary-progress" aria-hidden="true">
+        <div style={{ width: progress + '%' }} />
+      </div>
       <dl>
         <div><dt>待决定（未查看）</dt><dd>{queue.pendingUnviewed}</dd></div>
         <div><dt>待决定（已查看）</dt><dd>{queue.pendingViewed}</dd></div>
@@ -136,20 +137,14 @@ function SummaryPanel(props: {
       </dl>
     </section>
     <section className="ds-candidate-summary" aria-label="历史积压">
-      <h3>
-        历史积压
-        <span className="ds-candidate-summary-count" data-warn={backlog.warn || undefined}
-          title={backlog.warn ? `超过 ${backlog.threshold} 只` : undefined}>{backlog.total}</span>
-      </h3>
-      <p className="ds-observation-note">
-        最近一次有效入选早于今天（{backlog.today}）且仍待归类的全库证券；今日再次入选的不计入。
-      </p>
+      <h3>历史积压<span>全库 · {backlog.today}</span></h3>
+      <p>最近一次入选早于今天，且仍待归类的证券。</p>
       <div className="ds-candidate-summary-list">
         {entry('历史积压总计', backlog.total, 'all')}
         {entry('待决定', backlog.pending, 'pending')}
         {entry('稍后处理', backlog.later, 'later')}
       </div>
-      <p className="ds-observation-note">点击入口按对应全库范围替换当前工作队列。</p>
+      <p>选择上方范围将替换当前工作队列。</p>
     </section>
   </>
 }
@@ -258,6 +253,10 @@ export function CandidateToolbar(props: CandidateToolbarProps): React.ReactEleme
       disabled={!props.ready || props.busy} onClick={() => switchPanel(name)}>
       <ToolIcon name={name} /><span>{panels[name]}</span>
       {value ? <small>{value}</small> : null}
+      {name === 'summary' && backlog ? (
+        <span className="ds-candidate-summary-badge" data-warn={backlog.warn || undefined}
+          aria-hidden="true">{backlog.total}</span>
+      ) : null}
     </button>
 
   return <div className="ds-candidate-toolbar" ref={root}
@@ -275,13 +274,7 @@ export function CandidateToolbar(props: CandidateToolbarProps): React.ReactEleme
       {trigger('filters', filterCount > 0, filterCount ? String(filterCount) : '', filterCount ? '筛选，已有 ' + filterCount + ' 项生效' : '筛选')}
       {trigger('search', Boolean(props.search), '', props.search ? '查找，当前关键词 ' + props.search : '查找')}
       {trigger('manage')}
-      <span className="ds-candidate-summary-tool">
-        {trigger('summary', backlog?.warn === true, '', backlog === null ? '摘要' : '摘要，全库历史积压 ' + backlog.total + ' 只')}
-        {backlog === null ? null : (
-          <span className="ds-candidate-summary-badge" data-warn={backlog.warn || undefined}
-            aria-hidden="true">{backlog.total}</span>
-        )}
-      </span>
+      {trigger('summary', backlog?.warn === true, '', backlog === null ? '摘要' : '摘要，全库历史积压 ' + backlog.total + ' 只')}
     </div>
     {!open ? null : <div id={panelId} ref={panel} className="ds-candidate-popover" data-panel={open}
       role="dialog" aria-label={panels[open]}>

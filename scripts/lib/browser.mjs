@@ -2058,10 +2058,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         if (!await openCandidateTool('filters')) return false
         const changed = await evaluate(`(() => {
           const panel = document.querySelector('.ds-candidate-popover')
-          const button = [...(panel?.querySelector('fieldset')?.querySelectorAll('button') ?? [])]
-            .find((choice) => choice.innerText.trim() === ${JSON.stringify(scope)})
-          if (!button) return false
-          button.click()
+          const options = [...(panel?.querySelectorAll('.ds-candidate-states input') ?? [])]
+          if (options.length !== 5) return false
+          for (const option of options) {
+            const selected = ${JSON.stringify(scope)} === '全部' || ['待决定', '稍后处理'].includes(option.parentElement.innerText.trim())
+            if (option.checked !== selected) option.click()
+          }
           return true
         })()`)
         return changed && (await clickExact('应用')) === 'clicked'
