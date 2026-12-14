@@ -242,7 +242,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     let prefetch = true
     try { prefetch = localStorage.getItem('dailyscreen.chart.prefetch') !== 'off' } catch { /* 无本地存储时用默认值 */ }
     return new ChartPages(api.fetchMarketSeries, chartSlot, prefetch)
-  }, [chartSlot, chartViews, tab, refreshSignal])
+  }, [chartSlot, chartViews, refreshSignal])
   React.useLayoutEffect(() => () => chartPages.clear(), [chartPages])
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个

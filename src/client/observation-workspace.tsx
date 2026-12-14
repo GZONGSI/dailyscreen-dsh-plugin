@@ -438,15 +438,20 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [selection, setSelection] = React.useState<string | null | undefined>(undefined)
   const shownGroupId = selection === undefined ? view?.state.groupId : selection
   const switching = shownGroupId !== view?.state.groupId
-  const selectGroup = async (group: ObservationGroup | null): Promise<void> => {
+  /**
+   * 切换观察范围。返回本次调用是否真的把范围切到了目标组：已经有切换在途时
+   * 只追写最后一次选择并返回 false，调用方不能在这个位置保存证券焦点
+   * （服务端范围还不是目标组，`observation.focus` 会因目标不在范围内被拒）。
+   */
+  const selectGroup = async (group: ObservationGroup | null): Promise<boolean> => {
     const groupId = group?.groupId ?? null
-    if (view === null || shownGroupId === groupId) return
+    if (view === null || shownGroupId === groupId) return view?.state.groupId === groupId
     setSelection(groupId)
     setDetailOpen(false)
     setExpanded(false)
     const saving = latestSelection.current !== undefined
     latestSelection.current = groupId
-    if (saving) return
+    if (saving) return false
     try {
       // 连点只追写最后一次选择，必须等前一次回读确认后再使用新的 navigationRevision。
       let target = groupId
@@ -458,6 +463,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       latestSelection.current = undefined
       setSelection(undefined)
     }
+    return viewRef.current?.state.groupId === groupId
   }
 
   const saveGroup = async (operation: PendingCommand, retry = false): Promise<void> => {
@@ -891,7 +897,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                       onHover={props.active && !viewBusy && !loading && !detailLoading ? warm : undefined}
                       onGroup={(group, securityId) => {
                         if (view?.state.groupId === group.groupId) selectStock(securityId)
-                        else void selectGroup(group).then(() => selectStock(securityId))
+                        else void selectGroup(group).then((switched) => {
+                          // 范围没落到目标组（已有切换在途或最终切到别的组）就不写焦点，
+                          // 避免把不在当前范围的证券当成已选中。
+                          if (switched) selectStock(securityId)
+                        })
                       }}
                     />
                   ) : null}

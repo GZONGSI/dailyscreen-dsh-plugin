@@ -59,6 +59,8 @@ COMMAND_VIEW = "candidate.view"
 COMMAND_FILTER = "candidate.filter"
 COMMAND_START = "candidate.start"
 COMMAND_ROUND = "candidate.round"
+# 工作台（人工）actor；Agent 写入用会话身份，不能凭它触发 Q29 追加。
+WEB_ACTOR = "web-panel"
 DETAIL_PAGE = 100
 DEFAULT_PAGE = 100
 SCROLL_HINT = 2
@@ -390,7 +392,8 @@ class ClassificationService:
                 updated = store.candidate(conn, candidate_id)
                 results.append(_result(candidate_id, code, name, candidate=updated))
             advance = self._after_actions(
-                conn, state, action, results, now=now, single=mode == "single"
+                conn, state, action, results, now=now, single=mode == "single",
+                user_initiated=actor_id == WEB_ACTOR,
             )
             store.save_view_state(conn, state, stamp, viewer)
             result = {
@@ -543,6 +546,7 @@ class ClassificationService:
         *,
         now: datetime,
         single: bool = False,
+        user_initiated: bool = True,
     ) -> dict[str, Any] | None:
         """批量/单股动作结束后的位置：只处理成功的项。
 
@@ -550,7 +554,7 @@ class ClassificationService:
         """
         data = state["queue"]
         succeeded = [row["candidateId"] for row in results if row["success"]]
-        if data["phase"] == "previous" and action == "reclassify":
+        if data["phase"] == "previous" and action == "reclassify" and user_initiated:
             for candidate_id in succeeded:
                 if candidate_id in data["previous"]["members"] and candidate_id not in data["append"]:
                     data["append"].append(candidate_id)

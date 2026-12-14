@@ -32,19 +32,23 @@ interface Props {
 
 export function ObservationMembers(props: Props): React.ReactElement {
   const hover = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // 预读回调随每次渲染变化身份；用 ref 取值，避免清理函数在每次重渲染时
+  // 把仍有效的相邻预读计划清掉（只有隐藏页面或卸载时才该撤销）。
+  const hoverCallback = React.useRef(props.onHover)
+  hoverCallback.current = props.onHover
   const cancelHover = React.useCallback(() => {
     if (hover.current === undefined) return
     clearTimeout(hover.current)
     hover.current = undefined
-    props.onHover?.([])
-  }, [props.onHover])
+    hoverCallback.current?.([])
+  }, [])
   React.useEffect(() => {
     document.addEventListener('visibilitychange', cancelHover)
     return () => {
       document.removeEventListener('visibilitychange', cancelHover)
       cancelHover()
     }
-  }, [props.stocks, props.disabled, cancelHover])
+  }, [cancelHover])
   const [basis, setBasis] = React.useState<ObservationStock | null>(null)
   const dialog = React.useRef<HTMLDialogElement>(null)
   const title = React.useId()

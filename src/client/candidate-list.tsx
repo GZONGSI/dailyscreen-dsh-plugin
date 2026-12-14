@@ -30,7 +30,7 @@ export interface CandidateListProps {
   /** 点击名称或行正文：定位并打开详情。 */
   onOpen: (candidateId: string) => void
   onAction: (candidate: CandidateRow, action: CandidateRowAction) => void
-  onBatch: (action: BatchCandidateAction, rows: CandidateRow[]) => void
+  onBatch: (action: BatchCandidateAction, rows: CandidateRow[], selectedCount: number) => void
   onRefresh: (row: CandidateRow) => void
   refreshing: boolean
   onCopy: (text: string) => void
@@ -129,7 +129,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
     return {
       label: `${label}（${rows.length}）`,
       disabled: blocked || rows.length === 0,
-      run: () => props.onBatch(action, rows),
+      run: () => props.onBatch(action, rows, checked.length),
     }
   }
   const menuItems: MenuItem[] = checked.length > 0 ? [

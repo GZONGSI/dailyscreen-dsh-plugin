@@ -12,6 +12,7 @@
 import * as React from 'react'
 
 import {
+  CANDIDATE_STATES,
   type CandidateAction,
   type CandidateActionItem,
   type CandidateActionOutcome,
@@ -232,8 +233,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       opened.current = props.refreshToken
       revealDetail()
     }
-    void load()
-  }, [props.active, props.refreshToken, load, revealDetail])
+    // 恢复已有队列或刚生成新队列时，服务端的当前位置才是准的：先读第一页拿到
+    // 真实位置再取所在页，避免重开后列表停在第 1 页而详情在别处（Q9/Q23/Q42）。
+    void loadCurrentPage()
+  }, [props.active, props.refreshToken, loadCurrentPage, revealDetail])
 
   React.useEffect(() => {
     const token = props.factsToken ?? 0
@@ -579,7 +582,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     void runCommand({ name: 'candidate.start', input: {}, requestId: crypto.randomUUID() })
   }, [runCommand])
 
-  const openBatch = React.useCallback((action: BatchCandidateAction, rows?: CandidateRow[]) => {
+  const openBatch = React.useCallback((action: BatchCandidateAction, rows?: CandidateRow[], selectedCount?: number) => {
     if (busy || writeRef.current) return
     const selectedRows = rows ?? [...selection.values()]
     const eligible = batchEligible(action, selectedRows)
@@ -588,7 +591,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       return
     }
     setBatchResult(null)
-    setBatchDialog({ action, rows: eligible, selected: selectedRows.length })
+    setBatchDialog({ action, rows: eligible, selected: selectedCount ?? selectedRows.length })
   }, [busy, selection])
 
   const confirmBatch = React.useCallback(() => {
@@ -739,8 +742,13 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const chartPages = React.useContext(ChartScope)
   const summary: CandidateSummary | null = queue?.summary ?? null
   const emptySearch = queue !== null && queue.search !== '' && queue.total === 0
-  const emptyQueue = queue !== null && queue.queueTotal === 0
-  const emptyFilter = queue !== null && queue.queueTotal > 0 && queue.total === 0 && !emptySearch
+  /** 有筛选条件（或来自摘要的整库/积压范围）但结果为空，与「还没有任何入选」不是一回事。 */
+  const filteredEmpty = queue !== null && queue.total === 0 && queue.search === '' &&
+    (queue.filters.library || queue.filters.backlog || queue.filters.importDate !== null ||
+      (queue.filters.importDateEnd ?? null) !== null ||
+      queue.filters.observation !== 'all' || queue.filters.states.length !== CANDIDATE_STATES.length)
+  const emptyQueue = queue !== null && queue.queueTotal === 0 && !filteredEmpty
+  const emptyFilter = filteredEmpty && !emptySearch
 
   const runRowAction = (candidate: CandidateRow, action: CandidateRowAction): void => {
     if (rowActionBlocked || writeRef.current) return
@@ -942,7 +950,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 scrollRef={listRef}
                 onOpen={openCandidate}
                 onAction={runRowAction}
-                onBatch={(action, rows) => openBatch(action, rows)}
+                onBatch={(action, rows, selectedCount) => openBatch(action, rows, selectedCount)}
                 onRefresh={(candidate) => void refreshQuote(candidate)}
                 refreshing={quoteBusy}
                 onClear={() => { setSelection(new Map()); setAnchor(null) }}

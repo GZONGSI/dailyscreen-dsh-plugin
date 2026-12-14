@@ -431,9 +431,6 @@ export type CandidateState = 'pending' | 'later' | 'observed' | 'dismissed' | 'c
 /** 全部候选状态，顺序即界面与摘要的固定顺序。 */
 export const CANDIDATE_STATES: readonly CandidateState[] = ['pending', 'later', 'observed', 'dismissed', 'cleared']
 
-/** 一次每日入选是首次还是再次；按导入日筛选时看那一天的选择。 */
-export type CandidateSelectionKind = 'first' | 'repeat'
-
 /**
  * 已应用的归类条件；与服务端持久化的条件同形。
  *

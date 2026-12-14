@@ -852,6 +852,29 @@ class RoundTest(ClassificationTestBase):
         second = self.round_("return")
         self.assertEqual(self.codes(second), ["000001", "000004"])
 
+    def test_agent_reclassify_during_review_is_not_appended(self) -> None:
+        # Q29 只追加「用户主动重新归类」；Agent 写入（非 web-panel actor）不追加。
+        self.import_codes(["000001", "000002", "000004"])
+        self.act("later", self.item("000001.SZ"))
+        self.act("dismiss", self.item("000002.SZ"))
+        self.act("dismiss", self.item("000004.SZ"))
+        self.round_("previous")
+        self.core.execute(
+            "agent-reclassify-during-review",
+            "session-agent-1",
+            {
+                "name": "candidate.act",
+                "input": {
+                    "action": "reclassify",
+                    "mode": "batch",
+                    "items": [self.item("000004.SZ")],
+                },
+            },
+        )
+        self.assertEqual(self.detail("000004.SZ")["state"], "pending")
+        returned = self.round_("return")
+        self.assertEqual(self.codes(returned), ["000001"])
+
     def test_review_advance_rejects_late_view_and_preserves_selection_within_round(self) -> None:
         self.import_codes(["000001", "000002"])
         first = self.view("000001.SZ")
