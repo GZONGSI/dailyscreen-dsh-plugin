@@ -266,6 +266,47 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }, [applyQueue])
 
   /**
+   * 采用导航/查看命令的紧凑回执（`compact`）：服务端只回报位置、当前证券、查看标记
+   * 与计数，`items` 为空、本页行不变。页偏移或轮次变了就返回 false，由调用方按最新
+   * 事实回读那一页——跨页导航仍只有一次必要读取。
+   */
+  const applyNavigationPatch = React.useCallback((result: JsonObject): boolean => {
+    const current = queueRef.current
+    const patch = result as unknown as Partial<CandidateQueueResponse> & { compact?: boolean }
+    if (current === null || patch.compact !== true) return false
+    if (typeof patch.navigationRevision !== 'number' || patch.navigationRevision < current.navigationRevision) return false
+    if (patch.offset !== current.offset || patch.view !== current.view) return false
+    if (patch.position === undefined || patch.counts === undefined || patch.summary === undefined) return false
+    const currentId = patch.current?.candidateId ?? null
+    const items = patch.current?.viewed === true
+      ? current.items.map((row) => (
+        row.candidateId === currentId && row.viewed !== true ? { ...row, viewed: true } : row))
+      : current.items
+    const next: CandidateQueueResponse = {
+      ...current,
+      items,
+      current: patch.current ?? null,
+      position: patch.position ?? null,
+      counts: patch.counts,
+      summary: patch.summary,
+      tail: patch.tail ?? null,
+      nextRound: patch.nextRound ?? null,
+      finished: patch.finished ?? current.finished,
+      hasPrevious: patch.hasPrevious ?? current.hasPrevious,
+      hasNext: patch.hasNext ?? current.hasNext,
+      inFilter: patch.inFilter ?? current.inFilter,
+      nextSecurityIds: patch.nextSecurityIds ?? current.nextSecurityIds,
+      navigationRevision: patch.navigationRevision,
+      nextStep: patch.nextStep ?? current.nextStep,
+      ...(patch.total !== undefined ? { total: patch.total } : {}),
+      ...(patch.queueTotal !== undefined ? { queueTotal: patch.queueTotal } : {}),
+    }
+    queueRef.current = next
+    setQueue(next)
+    return true
+  }, [])
+
+  /**
    * 执行一条会改变工作队列位置的命令；成功时直接应用返回的队列快照。
    * 没有确定结果时保留原 requestId 供用户核对；明确的业务拒绝则回读真实状态。
    */
@@ -291,7 +332,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       setPendingCommand(null)
       // 回执重放只证明命令已提交；其中的位置快照可能已被另一入口推进，
       // 按最新事实回读，不凭旧行号继续导航（Q48）。
-      if (!outcome.replayed && applyCommandResult(outcome.result)) {
+      // 导航/查看的紧凑回执只合并位置与当前证券；跨页或换轮时返回 false 走完整回读。
+      const applied = outcome.result?.['compact'] === true
+        ? applyNavigationPatch(outcome.result)
+        : applyCommandResult(outcome.result)
+      if (!outcome.replayed && applied) {
         return true
       }
       // 回执重放或回执里的队列不可用时，按最新事实读当前证券所在页；
@@ -314,7 +359,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       setBusy(false)
       setNavBusy(false)
     }
-  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
+  }, [applyCommandResult, applyNavigationPatch, currentCandidateId, load, loadCurrentPage])
 
   const runRound = React.useCallback((action: CandidateRoundAction) => {
     void runCommand({ name: 'candidate.round', input: { action }, requestId: crypto.randomUUID() })
@@ -336,7 +381,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     marking.current = key
     void runCommand({
       name: 'candidate.view',
-      input: { candidateId: current.candidateId, expectedRevision: revision },
+      input: { candidateId: current.candidateId, expectedRevision: revision, compact: true },
       requestId: crypto.randomUUID(),
     })
   }, [props.active, mode, queue, busy, navBusy, pendingCommand, runCommand])
@@ -510,7 +555,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (current.current?.candidateId === candidateId) return
     void runCommand({
       name: 'candidate.view',
-      input: { candidateId, expectedRevision: current.navigationRevision },
+      input: { candidateId, expectedRevision: current.navigationRevision, compact: true },
       requestId: crypto.randomUUID(),
     })
   }, [busy, revealDetail, runCommand])
@@ -526,6 +571,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         expectedRevision: current.navigationRevision,
         // 卡片视图会立即打开详情；列表视图只换当前位置，不标已查看（Q12）。
         markViewed: mode === 'card',
+        compact: true,
       },
       requestId: crypto.randomUUID(),
     })

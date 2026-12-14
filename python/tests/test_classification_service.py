@@ -319,6 +319,36 @@ class ViewAndNavigateTest(ClassificationTestBase):
         self.assertEqual(unmarked["position"], 3)
         self.assertEqual(unmarked["counts"]["viewed"], 2)
 
+    def test_navigate_and_view_compact_receipt_matches_full_read(self) -> None:
+        # 05c 性能回执：compact 只省掉 items，其余位置/计数/摘要必须与完整读取一致。
+        self.import_codes(["000001", "600000", "600519", "300750"])
+        queue = self.queue()
+        advanced = self.command("candidate.navigate", {
+            "direction": "next", "expectedCursor": queue["position"] - 1,
+            "expectedRevision": queue["navigationRevision"], "markViewed": True, "compact": True,
+        })
+        self.assertTrue(advanced["compact"])
+        self.assertEqual(advanced["items"], [])
+        full = self.queue()
+        for key in full.keys() - {"items", "limit"}:
+            self.assertEqual(advanced.get(key), full.get(key), key)
+        located = self.command("candidate.view", {
+            "candidateId": "600519.SH", "expectedRevision": full["navigationRevision"], "compact": True,
+        })
+        self.assertTrue(located["compact"])
+        self.assertEqual(located["items"], [])
+        full = self.queue()
+        for key in full.keys() - {"items", "limit"}:
+            self.assertEqual(located.get(key), full.get(key), key)
+        # 迟到导航（compact）只回报真实位置，不前进。
+        stale = self.command("candidate.navigate", {
+            "direction": "next", "expectedCursor": full["position"] - 2,
+            "expectedRevision": full["navigationRevision"] - 1, "compact": True,
+        })
+        self.assertTrue(stale["compact"])
+        self.assertFalse(stale["moved"])
+        self.assertEqual(stale["position"], full["position"])
+
     def test_navigation_moves_one_row_and_does_not_skip_viewed(self) -> None:
         # Q1：先看 A，正式定位 D，从 D 回退到 C，再前进到 E，即使 C/E 已浏览过。
         self.import_codes(["000001", "000002", "000004", "000006", "000008"])

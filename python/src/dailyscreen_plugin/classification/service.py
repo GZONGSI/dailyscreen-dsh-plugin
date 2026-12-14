@@ -196,6 +196,7 @@ class ClassificationService:
         """在当前工作队列内定位一只股票（列表点选、前进/回退之外的显式定位）。"""
         candidate_id = _candidate_id(payload.get("candidateId"))
         expected_revision = _optional_int(payload.get("expectedRevision"), "expectedRevision")
+        compact = payload.get("compact") is True
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             if expected_revision is not None and expected_revision != state["navigationRevision"]:
@@ -213,7 +214,9 @@ class ClassificationService:
             store.save_view_state(conn, state, utc_stamp(now), viewer)
             # 回执就是界面要采用的下一页：定位可能跨页，按新位置所在页返回，
             # 避免前端再读一次同一页或在跨页时先跳回第一页。
-            result = self._workspace(conn, state, now=now, offset=None)
+            result = self._workspace(conn, state, now=now, offset=None, light=compact)
+            if compact:
+                result["compact"] = True
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_VIEW, result, now)
             return result
 
@@ -292,6 +295,7 @@ class ClassificationService:
             raise invalid("markViewed 必须是布尔值")
         expected_cursor = _optional_int(payload.get("expectedCursor"), "expectedCursor")
         expected_revision = _optional_int(payload.get("expectedRevision"), "expectedRevision")
+        compact = payload.get("compact") is True
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
             active = self._active(state)
@@ -299,7 +303,9 @@ class ClassificationService:
                 expected_revision is not None and expected_revision != state["navigationRevision"]
             ) or (expected_cursor is not None and expected_cursor != active["cursor"]):
                 # 迟到或重复的导航：不改动位置，只回报当前真实位置与所在页。
-                result = self._workspace(conn, state, now=now, offset=None, moved=False)
+                result = self._workspace(conn, state, now=now, offset=None, moved=False, light=compact)
+                if compact:
+                    result["compact"] = True
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
                 return result
             moved = queue.move(active, direction)
@@ -309,7 +315,9 @@ class ClassificationService:
                     self._mark_viewed(conn, active, current, now)
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, now=now, offset=None, moved=moved)
+            result = self._workspace(conn, state, now=now, offset=None, moved=moved, light=compact)
+            if compact:
+                result["compact"] = True
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
             return result
 
@@ -907,6 +915,28 @@ class ClassificationService:
             "moreEvidence": max(len(selections), len(source_map)) > offset + DETAIL_PAGE or len(history) > DETAIL_PAGE,
         }
 
+    def _light_rows(self, conn: sqlite3.Connection, *, needle: str) -> list[dict[str, Any]]:
+        """导航/查看回执用的轻量行：只要计数、查找与摘要用到的列，不取行情与名字投影。
+
+        `_rows` 的最大开销是给全库取最新收盘（2,000 只约 30 ms）；导航不改变任何
+        列表行，回执只回报位置与当前证券，所以这里不去碰它（Q10 的摘要计数仍算全）。
+        """
+        candidates = store.candidates(conn)
+        selections = store.selections(conn)
+        names = self._catalog.names_for([row["securityId"] for row in candidates]) if needle else {}
+        rows: list[dict[str, Any]] = []
+        for candidate in candidates:
+            picks = selections.get(candidate["candidateId"], [])
+            code, _ = _split_id(candidate["securityId"])
+            rows.append({
+                **candidate,
+                "code": code,
+                "name": names.get(candidate["securityId"], ""),
+                "selections": picks,
+                "lastSelectedOn": picks[-1]["importDate"] if picks else None,
+            })
+        return rows
+
     def _workspace(
         self,
         conn: sqlite3.Connection,
@@ -916,16 +946,25 @@ class ClassificationService:
         offset: int | None = 0,
         now: datetime | None = None,
         moved: bool | None = None,
+        light: bool = False,
     ) -> dict[str, Any]:
+        """工作队列快照。`light` 不构建本页行（items 为空），其余字段与完整读取一致。
+
+        只给导航/查看这类不改成员、不改状态的回执用；客户端按 `compact` 合并位置。
+        """
         now = now or self._clock()
-        rows = self._rows(conn, quotes=self._quote_sort(state["sort"]))
+        needle = state["search"].strip().casefold()
+        rows = (
+            self._light_rows(conn, needle=needle)
+            if light
+            else self._rows(conn, quotes=self._quote_sort(state["sort"]))
+        )
         by_id = {row["candidateId"]: row for row in rows}
         data = state["queue"]
         phase = data["phase"]
         active = data[phase]
         members = [member for member in active["members"] if member in by_id]
         viewed = queue.viewed_set(active)
-        needle = state["search"].strip().casefold()
         filtered = [
             by_id[member]
             for member in members
@@ -937,13 +976,16 @@ class ClassificationService:
         if offset is None:
             offset = self._page_of(filtered, queue.current_id(active), limit)
         page = filtered[offset : offset + limit]
-        if not self._quote_sort(state["sort"]):
-            prices = market_store.latest_closes(conn, [row["securityId"] for row in page])
-            page = [
-                {**row, **prices.get(row["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None})}
-                for row in page
-            ]
-        items = [{**self._row_view(row), "viewed": row["candidateId"] in viewed} for row in page]
+        if light:
+            items = []
+        else:
+            if not self._quote_sort(state["sort"]):
+                prices = market_store.latest_closes(conn, [row["securityId"] for row in page])
+                page = [
+                    {**row, **prices.get(row["securityId"], {"close": None, "changePct": None, "quoteTradeDate": None})}
+                    for row in page
+                ]
+            items = [{**self._row_view(row), "viewed": row["candidateId"] in viewed} for row in page]
         current_id = queue.current_id(active)
         current = self._detail(conn, current_id) if current_id else None
         if current is not None:
