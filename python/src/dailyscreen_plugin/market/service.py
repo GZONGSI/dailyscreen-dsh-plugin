@@ -28,7 +28,7 @@ from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import BEIJING, utc_stamp
 from . import models, security_lists, store
-from .adjust import build_qfq
+from .adjust import build_qfq, ensure_covered
 from .calendar import (
     TARGET_CALENDAR,
     automatic_slot,
@@ -419,6 +419,7 @@ class MarketService:
         *,
         start: date | None,
         end: date | None,
+        daily_limit: int | None = None,
     ) -> dict[str, Any]:
         """装载一次只读行情：日线、因子、换手率、目标日与时效判定。
 
@@ -431,6 +432,10 @@ class MarketService:
         target, target_source, calendar_available = resolve_target(
             self._clock(), trade_days, months
         )
+        daily_total = original_first = None
+        if daily_limit is not None and head is not None:
+            page = store.daily_page(conn, security_id, start, end, daily_limit)
+            daily_total, original_first, start = page.total, page.first, page.load_from
         if head is None:
             raw: list[Bar] = []
             factors: list[models.Factor] = []
@@ -459,7 +464,13 @@ class MarketService:
             "calendar_available": calendar_available,
             "raw": raw,
             "factors": factors,
-            "turnover": store.turnover(conn, security_id),
+            "daily_total": daily_total,
+            "original_first": original_first,
+            "turnover": store.turnover(
+                conn, security_id,
+                start=start.isoformat() if daily_limit and start else None,
+                end=end.isoformat() if daily_limit and end else None,
+            ),
             "turnover_sources": store.turnover_sources(conn, security_id),
             "up_to_date": up_to_date,
         }
@@ -483,7 +494,7 @@ class MarketService:
         end = before - timedelta(days=1) if before is not None else None
         with self._read() as conn:
             loaded = self._load_market_series(
-                conn, security_id, start=start, end=end
+                conn, security_id, start=start, end=end, daily_limit=limit if period == "day" else None
             )
         head = loaded["head"]
         target = loaded["target"]
@@ -505,6 +516,10 @@ class MarketService:
                 "calendarAvailable": calendar_available,
             }
         try:
+            # 分页不能掩盖请求范围起点缺少复权因子的问题：窗口读只看到首屏部分，
+            # 仍按原始范围的第一根核对覆盖（整段读取时 build_qfq 自己也会核对）。
+            if adjust != "raw" and loaded["original_first"]:
+                ensure_covered(loaded["factors"], loaded["original_first"])
             adjusted = loaded["raw"] if adjust == "raw" else build_qfq(
                 loaded["raw"],
                 loaded["factors"],
@@ -555,7 +570,7 @@ class MarketService:
                 }
                 for item in shown
             ],
-            "total": len(merged),
+            "total": loaded["daily_total"] if period == "day" else len(merged),
             "earlierAvailable": earlier,
             "previousBarDate": merged[-limit - 1].trade_date.isoformat() if earlier else None,
             "nextBefore": next_before,

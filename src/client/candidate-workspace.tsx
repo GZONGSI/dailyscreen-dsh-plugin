@@ -37,7 +37,7 @@ import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
-import { recoverCommand, type PendingCommand } from './commands.ts'
+import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
@@ -127,12 +127,25 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const listEntry = React.useRef<string | null>(null)
   const queueId = React.useId()
 
+  /**
+   * 采用一份队列快照。`navigationRevision` 只增不减：迟到或回执重放的旧快照
+   * （版本更小）不能覆盖另一入口已经推进的位置与工作队列。
+   */
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
+    const current = queueRef.current
+    if (current !== null && next.navigationRevision < current.navigationRevision) return false
     queueRef.current = next
     setQueue(next)
     if (listOffset.current === next.offset) listScroll.current = listRef.current?.scrollTop ?? listScroll.current
+    return true
   }, [])
 
+  /** 当前候选身份；只有它的单股决定才自动前进、才直接采用回执里的新页。 */
+  const currentCandidateId = React.useCallback(
+    () => queueRef.current?.current?.candidateId ?? null, [],
+  )
+
+  /** 重读一页队列；返回是否拿到了可用事实（被作废的旧读取不算失败）。 */
   const load = React.useCallback(
     async (showSpinner = true, keepError = false, offset = queueRef.current?.offset ?? 0, propagate = false) => {
       const generation = commandSeq.current
@@ -144,18 +157,43 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           const lastOffset = Math.max(0, Math.ceil(next.total / PAGE_SIZE) - 1) * PAGE_SIZE
           next = await api.fetchQueue(PAGE_SIZE, lastOffset)
         }
-        if (generation !== commandSeq.current || read !== readSeq.current) return
+        if (generation !== commandSeq.current || read !== readSeq.current) return true
         applyQueue(next)
         if (!keepError) setError(null)
+        return true
       } catch (cause) {
         if (propagate) throw cause
         if (read === readSeq.current && generation === commandSeq.current) setError(messageOf(cause))
+        return false
       } finally {
         if (read === readSeq.current) setLoading(false)
       }
     },
     [applyQueue],
   )
+
+  /**
+   * 回执重放后按最新事实读取当前证券所在页。读取接口按显式页偏移分页，
+   * 所以先读第一页拿到真实位置，再按位置换算页偏移；不沿用旧回执里的页号。
+   */
+  const loadCurrentPage = React.useCallback(async (): Promise<boolean> => {
+    const read = ++readSeq.current
+    try {
+      let next = await api.fetchQueue(PAGE_SIZE, 0)
+      if (read !== readSeq.current) return true
+      const page = next.position === null
+        ? 0
+        : Math.floor((next.position - 1) / PAGE_SIZE) * PAGE_SIZE
+      if (page !== 0) {
+        next = await api.fetchQueue(PAGE_SIZE, page)
+        if (read !== readSeq.current) return true
+      }
+      return applyQueue(next)
+    } catch (cause) {
+      if (read === readSeq.current) setError(messageOf(cause))
+      return false
+    }
+  }, [applyQueue])
 
   const revealDetail = React.useCallback(() => {
     if (listRef.current !== null) {
@@ -167,13 +205,15 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   /** 只回读业务事实：Agent 写入或协作操作后刷新，不推进队列位置。 */
   const reloadFacts = React.useCallback(async () => {
+    const generation = commandSeq.current
     const read = ++readSeq.current
     try {
       const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0)
-      if (read !== readSeq.current) return
+      // 与 `load` 一致：命令提交或更新的读取开始后，旧响应不再落状态。
+      if (generation !== commandSeq.current || read !== readSeq.current) return
       applyQueue(next)
     } catch (cause) {
-      if (read === readSeq.current) setError(messageOf(cause))
+      if (generation === commandSeq.current && read === readSeq.current) setError(messageOf(cause))
     }
   }, [applyQueue])
 
@@ -210,8 +250,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const applyCommandResult = React.useCallback((result: JsonObject | unknown): boolean => {
     try {
-      applyQueue(api.readCandidateQueue(result as JsonObject))
-      return true
+      return applyQueue(api.readCandidateQueue(result as JsonObject))
     } catch {
       return false
     }
@@ -227,17 +266,23 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (writeRef.current) return false
     writeRef.current = true
     const generation = ++commandSeq.current
+    // 命令开始前发出的读取，快照可能早于这次导航；返回时必须作废。
+    ++readSeq.current
     setBusy(true)
     setNavBusy(operation.name === 'candidate.navigate')
     setError(null)
     setNavError(null)
     try {
-      const result = retry
-        ? await recover(operation.name, operation.input, operation.requestId, true)
-        : await recover(operation.name, operation.input, operation.requestId, false)
+      const outcome = await recoverCommandOutcome(
+        operation.name, operation.input as JsonObject, operation.requestId, retry,
+      )
       if (generation !== commandSeq.current) return false
+      // 命令在途期间开始的读取也可能读到提交前的快照；统一在采用结果前作废。
+      ++readSeq.current
       setPendingCommand(null)
-      if (applyCommandResult(result)) {
+      // 回执重放只证明命令已提交；其中的位置快照可能已被另一入口推进，
+      // 按最新事实回读，不凭旧行号继续导航（Q48）。
+      if (!outcome.replayed && applyCommandResult(outcome.result)) {
         // Q33：更换筛选/排序、切换轮次或开始最新归类时清空勾选；翻页与导航保留。
         if (operation.name !== 'candidate.navigate' && operation.name !== 'candidate.view') {
           setSelection(new Map())
@@ -247,7 +292,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         }
         return true
       }
-      await load(false)
+      // 回执重放或回执里的队列不可用时，按最新事实读当前证券所在页；
+      // 不沿用旧回执或旧列表的页偏移（03b/03c）。
+      await loadCurrentPage()
       return true
     } catch (cause) {
       if (generation !== commandSeq.current) return false
@@ -265,7 +312,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       setBusy(false)
       setNavBusy(false)
     }
-  }, [applyCommandResult, load])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
 
   const runRound = React.useCallback((action: CandidateRoundAction) => {
     void runCommand({ name: 'candidate.round', input: { action }, requestId: crypto.randomUUID() })
@@ -296,15 +343,32 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (writeRef.current) return false
     writeRef.current = true
     const generation = ++commandSeq.current
+    ++readSeq.current
     setBusy(true)
     setError(null)
     try {
-      const result = await recover(operation.command.name, operation.command.input, operation.command.requestId, retry)
+      const outcome = await recoverCommandOutcome(
+        operation.command.name, operation.command.input as JsonObject, operation.command.requestId, retry,
+      )
       if (generation !== commandSeq.current) return false
+      ++readSeq.current
       setPendingObservation(null)
+      const result = outcome.result
       setNotice(typeof result.nextStep === 'string' ? result.nextStep : '观察动作已完成。')
-      if (result.queue !== undefined && result.queue !== null) applyCommandResult(result.queue)
-      else await load(false)
+      // 回执重放的位置快照按最新事实核对；只有刚提交、目标仍是当前候选且版本不旧时
+      // 才直接采用。对非当前股票的动作按当前页回读，避免跨页时跳到别的位置。
+      const targetsCurrent = operation.candidateId === currentCandidateId()
+      if (!outcome.replayed && targetsCurrent && result.queue !== undefined && result.queue !== null &&
+          applyCommandResult(result.queue)) {
+        return true
+      }
+      // 重放或当前股票的动作按最新位置读当前页；非当前股票的行内动作保持当前页。
+      const refreshed = outcome.replayed || targetsCurrent
+        ? await loadCurrentPage()
+        : await load(false)
+      if (!refreshed) {
+        setError(`${operation.candidateName}：观察动作已保存；读取最新候选队列失败，请稍后重新读取。`)
+      }
       return true
     } catch (cause) {
       if (generation !== commandSeq.current) return false
@@ -321,26 +385,42 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyCommandResult, load])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
 
   const submitAction = React.useCallback(async (operation: PendingAction, retry = false) => {
     if (writeRef.current) return
     writeRef.current = true
     const generation = ++commandSeq.current
+    ++readSeq.current
     setBusy(true)
     setError(null)
     setNotice(null)
+    let appliedQueue = false
+    let replayed = false
+    // 只有目标是动作前的当前候选时，回执页才是界面应采用的下一页；对非当前股票的
+    // 动作保持当前页并按最新事实回读（跨页允许必要回读，Q35/03c）。
+    const currentBefore = currentCandidateId()
+    const targetIsCurrent = (request: PendingAction['requests'][number]): boolean =>
+      currentBefore !== null && request.items.length === 1 &&
+      request.items[0]?.candidateId === currentBefore
     try {
       const outcomes: CandidateActionOutcome[] = []
       for (const request of operation.requests) {
         try {
-          const result = await recover('candidate.act', {
+          const outcome = await recoverCommandOutcome('candidate.act', {
             action: operation.action,
             mode: operation.scope.kind,
             items: request.items,
-          }, request.requestId, retry)
-          outcomes.push(api.readCandidateAction(result))
-          if (result.queue !== undefined && result.queue !== null) applyCommandResult(result.queue)
+          } as unknown as JsonObject, request.requestId, retry)
+          ++readSeq.current
+          outcomes.push(api.readCandidateAction(outcome.result))
+          if (outcome.replayed) {
+            // 重放只证明决定已保存；位置快照可能已被另一入口推进。
+            replayed = true
+          } else if (operation.scope.kind === 'single' && targetIsCurrent(request) &&
+              outcome.result.queue !== undefined && outcome.result.queue !== null) {
+            appliedQueue = applyCommandResult(outcome.result.queue) || appliedQueue
+          }
         } catch (cause) {
           if (!rejected(cause) || operation.scope.kind !== 'batch') throw cause
           outcomes.push({
@@ -389,7 +469,18 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         return
       }
       setNotice(`${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存`)
-      if (result.queue === undefined || result.queue === null) await load(false)
+      // 单股决定正常带着匹配当前页的队列回执，不再重复读同一页（03c）；
+      // 回执重放、当前股票跨页但队列不可用时按最新位置读当前页；非当前股票的动作
+      // 保持当前页回读。回读失败也保留“已保存”，另说跳转未确认。
+      const singleCurrent = operation.scope.kind === 'single' && currentBefore !== null &&
+        operation.requests.every((request) => targetIsCurrent(request))
+      if (replayed || !appliedQueue) {
+        const refreshed = replayed || singleCurrent ? await loadCurrentPage() : await load(false)
+        if (!refreshed) {
+          setError(`${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存；`
+            + '读取最新候选队列失败，请稍后重新读取。')
+        }
+      }
     } catch (cause) {
       if (!rejected(cause)) {
         setPendingAction(operation)
@@ -402,7 +493,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (generation === commandSeq.current) setBusy(false)
       writeRef.current = false
     }
-  }, [applyCommandResult, load])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
 
   const submitSingleAction = React.useCallback((action: CandidateAction, item: CandidateActionItem) => {
     const requests: PendingAction['requests'] = [{ requestId: crypto.randomUUID(), items: [item] }]
@@ -992,7 +1083,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
                 onBack={() => backToList(true)}
-                onReload={() => load(false)}
+                onReload={() => void load(false)}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
@@ -1032,7 +1123,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
       {rowPanel === null ? null : (
         <CandidateRowPanel candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked}
-          onObservationSubmit={submitRowObservation} onNotesChanged={() => load(false)} onClose={closeRowPanel} />
+          onObservationSubmit={submitRowObservation} onNotesChanged={async () => { await load(false) }} onClose={closeRowPanel} />
       )}
 
       {batchDialog === null ? null : (

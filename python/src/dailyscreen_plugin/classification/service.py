@@ -204,7 +204,9 @@ class ClassificationService:
             store.mark_viewed(conn, candidate_id, utc_stamp(now))
             state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, now=now)
+            # 回执就是界面要采用的下一页：定位可能跨页，按新位置所在页返回，
+            # 避免前端再读一次同一页或在跨页时先跳回第一页。
+            result = self._workspace(conn, state, now=now, offset=None)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_VIEW, result, now)
             return result
 
@@ -280,8 +282,8 @@ class ClassificationService:
             if (
                 expected_revision is not None and expected_revision != state["navigationRevision"]
             ) or (expected_cursor is not None and expected_cursor != active["cursor"]):
-                # 迟到或重复的导航：不改动位置，只回报当前真实位置。
-                result = self._workspace(conn, state, now=now, moved=False)
+                # 迟到或重复的导航：不改动位置，只回报当前真实位置与所在页。
+                result = self._workspace(conn, state, now=now, offset=None, moved=False)
                 self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
                 return result
             moved = queue.move(active, direction)
@@ -292,7 +294,7 @@ class ClassificationService:
                     store.mark_viewed(conn, current, utc_stamp(now))
                 state["navigationRevision"] += 1
             store.save_view_state(conn, state, utc_stamp(now), viewer)
-            result = self._workspace(conn, state, now=now, moved=moved)
+            result = self._workspace(conn, state, now=now, offset=None, moved=moved)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_NAVIGATE, result, now)
             return result
 
@@ -389,7 +391,9 @@ class ClassificationService:
                 "nextStep": _act_next_step(action, results),
                 "advance": advance,
             }
-            result["queue"] = self._workspace(conn, state, now=now)
+            # 自动前进后的当前页：跨页时直接给出新页，同页时与当前页一致，
+            # 正常单股决定不需要再读一次队列（03c）。
+            result["queue"] = self._workspace(conn, state, now=now, offset=None)
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_ACT, result, now)
             return result
 
@@ -493,7 +497,10 @@ class ClassificationService:
         if advance is not None and advance.get("kind") in ("next", "round"):
             state["navigationRevision"] += 1
         store.save_view_state(conn, state, utc_stamp(now), viewer)
-        return {"advance": advance, "queue": self._workspace(conn, state, now=now)}
+        return {
+            "advance": advance,
+            "queue": self._workspace(conn, state, now=now, offset=None),
+        }
 
     def _advance_after_decision(
         self, conn: sqlite3.Connection, state: dict[str, Any], candidate_id: str

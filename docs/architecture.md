@@ -172,7 +172,8 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 用途 | Interface |
 | --- | --- |
 | 临时打开证券 | 候选与 Agent 继续用 `candidate.detail(candidateId)`；观察详情用只读 `security.detail(securityId)`（同一读取服务首屏与来源分页）；监控星标用 `observation.memberships(securityId)`（只返回身份、状态、版本与组内星标）。工作台保存返回点。 |
-| 持久人工定位 | 候选在固定工作队列内用 `candidate.view`（定位）、`candidate.navigate`（前后一位）、`candidate.round`（下一轮/回看/返回）与 `candidate.start`（开始最新归类）；观察用 `observation.focus`（按 Profile 与当前观察范围保存）。 |
+| 持久人工定位 | 候选在固定工作队列内用 `candidate.view`（定位）、`candidate.navigate`（前后一位）、`candidate.round`（下一轮/回看/返回）与 `candidate.start`（开始最新归类）；观察用 `observation.focus`（按 Profile 与当前观察范围保存）。定位、导航与单股决定的回执按新位置所在页返回，正常决定不再补读队列；回执重放只读回提交当时的快照，最新位置以重新读取为准。 |
+| 行情读取 | `market.series` 按日/周/月返回前复权或不复权序列；日线只装载首屏 `limit+1` 根并给出完整范围的总数、最早一根与下一页游标，周/月线按完整日线聚合后再窗口化。读取不改写缓存或业务状态。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 监控与复盘 | 已落地 Core `monitoring`：六条规则、版本化配置、评估身份与发布（含评估区间交易日摘要、R6 窗口起点；同一身份复用会恢复发布、同日旧发布标 `superseded`）、提示查询（范围在分页前过滤、可按固定评估 ID 读回）、按日期范围查评估日、`signal` 发布签名、已浏览证据摘要与周期复盘留存（按显式结果 ID 固定）；`monitoring.run` 受理后先写 `queued` 运行记录再交后台线程执行，返回 `status="accepted"`（不是已提交回执），worker 请求循环不被长评估占用；补评按每条评估最近一次核对的行情签名判断，无关或失败轮次不参与；行情覆盖按规则实际窗口的月份核对，窗口外月份未缓存不影响窗口内已知交易日。读取 `monitoring.status/hits/hit/grid/rules/reviews/review/signal/dates`，命令 `monitoring.run/rule.update/review.save/hit.view`。`grid` 按评估日返回逐主体逐规则的实际结果（含已评估未命中、数据不足与未知项，R6 只保留计数与读数），供矩阵与逐项核对区分「没有命中」和「没有这项评估」。规则调整对 Agent 单独核验 `monitoring` 范围；工作台与 `dailyscreen_monitor` 使用同一命令。 |
@@ -230,7 +231,7 @@ Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai'
 
 工作台复用问财、导入、候选归类、观察组、个股详情和数据中心。监控结果及周期复盘可以和候选待办同屏显示，两者各自通过所属 Module 查询。全局搜索、监控提醒、统计与研究成果等外部证券引用统一打开独立「证券详情」浮层：只读 `security.detail`，不切换业务页签、不写候选队列位置、观察位置或查看标记。候选与观察列表内点击才推进各自位置：候选列表点击名称或行正文由 `candidate.view` 定位；观察列表点击即选中并由 `observation.focus` 保存（按宿主 Profile 与当前观察范围各存一份）。打开浮层和列表内点选都允许编辑笔记、调整观察关系，观察页不提供「重新归类」。见 [ADR 0003](adr/0003-workbench-navigation-and-refresh.md)。
 
-候选与观察根据业务操作回执版本回读。行情根据 Market 的更新状态轮询；工作台把行情轮次签名的变化并入候选/观察的 facts token，行情更新完成后共用视图按同一信号回读。监控和周期复盘根据 `monitoring` 的发布状态回读；发布签名包含规则版本，规则页打开时也必须随之重读，不能用缓存的旧版本提交。自动行情可以在无新业务操作回执时发布。各视图读回当前事实和覆盖，挂起恢复由 Host 生命周期触发。
+候选与观察根据业务操作回执版本回读。回执是提交当时的快照：正常单股决定直接采用其中的匹配页，回执重放与非当前股动作按最新事实回读；旧读取和迟到响应按 `navigationRevision` 与读取序号作废，不覆盖另一入口已经推进的位置。行情根据 Market 的更新状态轮询；工作台把行情轮次签名的变化并入候选/观察的 facts token，行情更新完成后共用视图按同一信号回读。监控和周期复盘根据 `monitoring` 的发布状态回读；发布签名包含规则版本，规则页打开时也必须随之重读，不能用缓存的旧版本提交。自动行情可以在无新业务操作回执时发布。各视图读回当前事实和覆盖，挂起恢复由 Host 生命周期触发。
 
 浏览器通过插件同源入口调用 Core，上传转换为插件管理的来源引用。Host 使用宿主认可的相对入口，并按宿主认证规则处理请求。Agent 工具按业务意图暴露少量查询和命令，通过已关联会话的作用域或公开条件注册。计划把日线、换手率、覆盖和统计接到 Market 的只读入口，监控查询与规则调整经 `monitoring`。通用文件、外部资料查询、开放式计算和 Skills 走 DSH 现有能力。
 

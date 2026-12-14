@@ -977,6 +977,128 @@ class InteropTest(ClassificationTestBase):
             self.assertEqual(caught.exception.code, "unknown-command")
 
 
+class TwoEntryReceiptTest(ClassificationTestBase):
+    """工单 03：两入口共享同一 Profile，回执按位置所在页返回，重放不覆盖最新位置。
+
+    用 150 只合成证券构造跨页队列（每页 100）：定位或自动前进跨页时，回执必须直接
+    给出新页，前端无需再读一次；回执重放只是提交当时的快照，最新位置以重新读取为准。
+    """
+
+    def _open(self) -> Core:
+        securities = [
+            Security(f"{index:06d}.SZ", f"{index:06d}", "SZ", "main", f"样本{index}")
+            for index in range(1, 151)
+        ]
+        return Core(self.data_dir, clock=self.clock, catalog=SecurityCatalog(securities))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.import_codes([f"{index:06d}" for index in range(1, 151)])
+        queue = self.queue(limit=150)
+        self.assertEqual(queue["total"], 150)
+        self.assertEqual(queue["position"], 1)
+        self.ids = [row["candidateId"] for row in queue["items"]]
+        self.assertEqual(self.ids[0], "000001.SZ")
+        self.assertEqual(self.ids[-1], "000150.SZ")
+
+    def test_view_and_act_receipts_carry_the_page_of_the_new_position(self):
+        # 定位到第 121 只（第二页）：回执直接是第二页，不再让前端读第一页。
+        viewed = self.view(self.ids[120])
+        self.assertEqual(viewed["position"], 121)
+        self.assertEqual(viewed["offset"], 100)
+        self.assertEqual(viewed["items"][0]["candidateId"], self.ids[100])
+
+        # 第二页内自动前进不跨页。
+        acted = self.act("later", self.item(self.ids[120]))
+        self.assertEqual(acted["advance"], {"kind": "next"})
+        self.assertEqual(acted["queue"]["position"], 122)
+        self.assertEqual(acted["queue"]["offset"], 100)
+        self.assertEqual(acted["queue"]["items"][0]["candidateId"], self.ids[100])
+
+        # 从第一页末只前进一只会跨页：回执给出第二页。
+        self.view(self.ids[99])
+        crossed = self.navigate("next")
+        self.assertTrue(crossed["moved"])
+        self.assertEqual(crossed["position"], 101)
+        self.assertEqual(crossed["offset"], 100)
+        self.assertEqual(crossed["items"][0]["candidateId"], self.ids[100])
+
+        # 迟到的导航不改位置，但回执仍给出当前真实位置所在页。
+        stale = self.command("candidate.navigate", {
+            "direction": "next",
+            "expectedCursor": 0,
+            "expectedRevision": self.queue()["navigationRevision"] - 1,
+            "markViewed": True,
+        })
+        self.assertFalse(stale["moved"])
+        self.assertEqual(stale["position"], 101)
+        self.assertEqual(stale["offset"], 100)
+
+        # 第一页内定位仍停在第一页。
+        stayed = self.view(self.ids[5])
+        self.assertEqual(stayed["position"], 6)
+        self.assertEqual(stayed["offset"], 0)
+
+    def test_another_entry_move_blocks_stale_advance_and_replay_keeps_history_once(self):
+        # 入口二先记下 B 的位置与回执身份，入口一随后把位置推进到 D。
+        b = self.ids[1]
+        act_input = {
+            "action": "later",
+            "mode": "single",
+            "items": [{"candidateId": b, "expectedRevision": self.detail(b)["revision"]}],
+        }
+        self.view(self.ids[3])
+        moved = self.queue(limit=150)
+        self.assertEqual(moved["position"], 4)
+
+        # 用旧位置的决定仍然保存，但不会按旧行号再次前进；回执回报真实位置。
+        saved = self.execute("candidate.act", act_input, "act-b-once")
+        self.assertEqual(saved["status"], "committed")
+        self.assertIsNone(saved["result"]["advance"])
+        self.assertEqual(saved["result"]["queue"]["position"], 4)
+        self.assertEqual(saved["result"]["queue"]["offset"], 0)
+        self.assertEqual(saved["result"]["queue"]["current"]["candidateId"], self.ids[3])
+
+        # 另一入口继续推进后，用同一身份重放只读回提交当时的快照（位置 4），
+        # 最新位置必须重新读取（位置 5）。
+        self.view(self.ids[4])
+        replay = self.execute("candidate.act", act_input, "act-b-once")
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"]["queue"]["position"], 4)
+        self.assertEqual(self.queue(limit=150)["position"], 5)
+        self.assertEqual(self.queue(limit=150)["current"]["candidateId"], self.ids[4])
+
+        # 重放没有第二条处理记录。
+        history = [row for row in self.detail(b)["history"] if row["action"] == "later"]
+        self.assertEqual(len(history), 1)
+
+    def test_replayed_receipt_after_round_change_does_not_replay_the_old_round(self):
+        # 队尾决定成功后自动进入下一轮：回执属于新轮第 1 只。
+        last = self.ids[-1]
+        self.view(last)
+        # 「稍后处理」仍算待归类、不会减少剩余数；用「暂不关注」完成归类才会换轮。
+        act_input = {
+            "action": "dismiss",
+            "mode": "single",
+            "items": [{"candidateId": last, "expectedRevision": self.detail(last)["revision"]}],
+        }
+        saved = self.execute("candidate.act", act_input, "act-last-round")
+        self.assertEqual(saved["status"], "committed")
+        self.assertEqual(saved["result"]["advance"]["kind"], "round")
+        receipt = saved["result"]["queue"]
+        self.assertEqual(receipt["position"], 1)
+        self.assertEqual(receipt["queueTotal"], 149, "下一轮只含剩余待归类证券")
+        self.assertEqual(receipt["offset"], 0)
+
+        # 另一入口在新一轮里继续定位到第 4 只；重放旧回执仍读回新轮第 1 只，
+        # 但最新位置以重新读取为准，不按旧回执跳回队首。
+        self.view(self.queue()["items"][3]["candidateId"])
+        replay = self.execute("candidate.act", act_input, "act-last-round")
+        self.assertEqual(replay["status"], "replayed")
+        self.assertEqual(replay["result"]["queue"]["position"], 1)
+        self.assertEqual(self.queue()["position"], 4)
+
+
 class RealSampleQueueTest(unittest.TestCase):
     """用随包的真实证券名单与 Lite 留存 CSV 核对候选读取。
 

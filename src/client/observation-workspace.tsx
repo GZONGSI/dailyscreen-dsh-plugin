@@ -29,7 +29,7 @@ import {
 } from '../contracts/collaboration.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
-import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
+import { recoverCommand, recoverCommandOutcome, rejected, type PendingCommand } from './commands.ts'
 import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
@@ -126,6 +126,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const listScroll = React.useRef(0)
   const readSeq = React.useRef(0)
   const detailSeq = React.useRef(0)
+  /** 按证券合并在途详情读取；只影响请求次数，不缓存业务事实。 */
+  const detailPending = React.useRef(new Map<string, Promise<ObservationSecurityDetail>>())
   const writeRef = React.useRef(false)
   const focusFlight = React.useRef(false)
   const focusQueued = React.useRef<string | null>(null)
@@ -133,9 +135,16 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const latestSelection = React.useRef<string | null | undefined>(undefined)
   const collectingRef = React.useRef(false)
 
+  /**
+   * 采用一次观察列表读取。版本只增不减：另一入口已经推进位置后，迟到的旧读取
+   * 不能把它拉回去（Q48）；同版本的业务事实照常刷新。
+   */
   const applyView = React.useCallback((next: ObservationView) => {
+    const current = viewRef.current
+    if (current !== null && next.navigationRevision < current.navigationRevision) return false
     viewRef.current = next
     setView(next)
+    return true
   }, [])
 
   const applySelection = React.useCallback((next: string | null) => {
@@ -144,13 +153,24 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   }, [])
 
   /** 把命令回执里已经确认的观察位置写回界面；随后读回整页。 */
-  const applyPosition = React.useCallback((result: JsonObject) => {
+  /**
+   * 把回执里已确认的位置合进当前视图；返回是否可安全合并。
+   *
+   * 只合并同一范围（组与排序）的位置。另一个入口切换了范围时，服务端当前的
+   * `state` 与本入口仍在显示的列表不是同一份事实，必须整体回读而不能只换 state
+   * （否则会出现「列表是旧组、当前位置是新组」的错位，Q48/E7）。
+   */
+  const applyPosition = React.useCallback((result: JsonObject): boolean => {
     const current = viewRef.current
-    if (current === null) return
+    if (current === null) return false
     const state = result.state as ObservationViewState | undefined
     const revision = typeof result.navigationRevision === 'number' ? result.navigationRevision : current.navigationRevision
-    if (state === undefined) return
+    if (state === undefined) return false
+    if (state.groupId !== current.state.groupId || state.sort !== current.state.sort) return false
+    // 回执重放或迟到响应带着更旧的版本时，不把位置拉回去。
+    if (revision < current.navigationRevision) return false
     applyView({ ...current, state, navigationRevision: revision })
+    return true
   }, [applyView])
 
   const loadDetail = React.useCallback(async (securityId: string | null): Promise<void> => {
@@ -164,7 +184,19 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setDetail((current) => (current?.securityId === securityId ? current : null))
     setDetailLoading(true)
     try {
-      const next = await api.fetchObservationSecurity(securityId)
+      // 同一证券的在途详情读取合并：连点或列表与详情同时触发时只发一次 GET，
+      // 两个调用方各自按请求序号决定是否采用同一份结果。
+      let reading = detailPending.current.get(securityId)
+      if (reading === undefined) {
+        const started = api.fetchObservationSecurity(securityId)
+        reading = started
+        detailPending.current.set(securityId, started)
+        const clear = (): void => {
+          if (detailPending.current.get(securityId) === started) detailPending.current.delete(securityId)
+        }
+        started.then(clear, clear)
+      }
+      const next = await reading
       if (token === detailSeq.current) setDetail(next)
     } catch (cause) {
       if (token === detailSeq.current) {
@@ -183,24 +215,29 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   /**
    * 读取观察工作区。不传 `offset` 时由 Core 定位到当前范围记住的证券所在的页，
    * 切换范围、改排序和重启都直接恢复（Q38–Q40）。
+   *
+   * 返回是否拿到了可用事实：被更晚请求作废的旧读取不算失败。
    */
   const load = React.useCallback(async (options?: {
     spinner?: boolean
     offset?: number
     keepError?: boolean
-  }): Promise<void> => {
+  }): Promise<boolean> => {
     const token = ++readSeq.current
     if (options?.spinner !== false) setLoading(true)
     try {
       const next = await api.fetchObservationView(options?.offset)
-      if (token !== readSeq.current) return
-      applyView(next)
+      if (token !== readSeq.current) return true
+      // 旧读取（版本落后）连详情也不跟随，避免迟到响应把当前证券换回旧目标。
+      if (!applyView(next)) return true
       applySelection(null)
       if (options?.keepError !== true) setError(null)
       // 详情有独立的请求序号，不应阻塞切组或排序。
       void loadDetail(next.state.currentSecurityId)
+      return true
     } catch (cause) {
       if (token === readSeq.current) setError(messageOf(cause))
+      return false
     } finally {
       if (token === readSeq.current) setLoading(false)
     }
@@ -268,6 +305,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     const pending = retry ? focusPending.current : null
     let retrying = pending !== null
     let target: string | null = pending?.securityId ?? securityId
+    let reconcile = false
     try {
       while (target !== null) {
         focusQueued.current = null
@@ -279,16 +317,22 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         retrying = false
         focusPending.current = operation
         try {
-          const raw = await recoverCommand(
+          const outcome = await recoverCommandOutcome(
             'observation.focus',
             { securityId: operation.securityId },
             operation.requestId,
             usingRetry,
           )
+          ++readSeq.current
           focusPending.current = null
           setPendingFocus(null)
-          applyPosition(raw)
-          if (selectedRef.current === operation.securityId) applySelection(null)
+          if (outcome.replayed || !applyPosition(outcome.result)) {
+            // 回执重放只证明位置已保存；另一入口可能已经再次移动或切换了范围，
+            // 按最新事实整体回读。
+            reconcile = true
+          } else if (selectedRef.current === operation.securityId) {
+            applySelection(null)
+          }
         } catch (cause) {
           if (rejected(cause)) {
             focusPending.current = null
@@ -302,11 +346,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         }
         target = focusQueued.current
       }
+      if (reconcile && !await load({ spinner: false, keepError: true })) {
+        setError('观察位置已保存；读取最新观察列表失败，请稍后重新读取。')
+      }
     } finally {
       focusFlight.current = false
       focusQueued.current = null
     }
-  }, [applyPosition, applySelection])
+  }, [applyPosition, applySelection, load])
 
   /** 点选即选中（Q16）：立即展示详情，后台合并保存最后一次选择。 */
   const selectStock = React.useCallback((securityId: string): void => {
@@ -351,9 +398,13 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           requestId: crypto.randomUUID(),
         }
     try {
-      const raw = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      const outcome = await recoverCommandOutcome(
+        operation.name, operation.input, operation.requestId, retry,
+      )
+      ++readSeq.current
       setPendingView(null)
-      applyPosition(raw)
+      // 重放的旧位置不直接采用；下面的回读会给出最新位置。
+      if (!outcome.replayed) applyPosition(outcome.result)
       if ('groupId' in operation.input) {
         setDetailOpen(false)
         setExpanded(false)
@@ -412,7 +463,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setBusy(true)
     setError(null)
     try {
-      const raw = await recoverCommand(operation.name, operation.input, operation.requestId, retry)
+      const outcome = await recoverCommandOutcome(
+        operation.name, operation.input, operation.requestId, retry,
+      )
+      ++readSeq.current
       setPendingGroup(null)
       if (operation.name === 'observation.group.create') {
         setNewName('')
@@ -420,7 +474,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       }
       if (operation.name === 'observation.group.rename') setEditing(null)
       if (operation.name === 'observation.group.delete') {
-        applyPosition(raw)
+        if (!outcome.replayed) applyPosition(outcome.result)
         setDeleting(null)
       }
       await load({ spinner: false })
@@ -864,7 +918,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 onCollapse={collapseDetail}
                 // 只有窄栏把列表换成详情时才需要「返回观察列表」：宽栏两栏并存、展开态有「恢复双栏」。
                 onBack={narrow ? () => backToList(shownDetail.securityId) : undefined}
-                onReload={() => load({ spinner: false })}
+                onReload={() => void load({ spinner: false })}
                 onFeedback={(message, isError) => {
                   if (isError === true) setError(message)
                   else setError(null)
@@ -873,7 +927,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   view?.state.groupId ?? null,
                   view?.state.sort ?? null,
                 )}
-                onDelivered={() => load({ spinner: false })}
+                onDelivered={() => void load({ spinner: false })}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             ) : detailLoading && detail === null ? (
@@ -898,7 +952,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           scope={groupScope}
           source="observation-list"
           onClose={() => setGroupScope(null)}
-          onDelivered={() => load({ spinner: false })}
+          onDelivered={() => void load({ spinner: false })}
         />
       )}
 

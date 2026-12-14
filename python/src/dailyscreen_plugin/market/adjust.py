@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_right
+from datetime import date
 
 from .models import Bar, Factor, MarketDataError
 
@@ -34,6 +35,14 @@ def _factor_on(factors: list[Factor], days: list, day) -> float:
     return factors[index].factor
 
 
+def ensure_covered(factors: list[Factor], first_bar: date) -> None:
+    """复权因子必须覆盖第一根原始日线；缺失覆盖是口径错误，不能静默降级。"""
+    if not factors:
+        raise MarketDataError("已存行情缺少复权因子")
+    if factors[0].trade_date > first_bar:
+        raise MarketDataError("复权因子没有覆盖已存原始历史")
+
+
 def build_qfq(
     bars: list[Bar], factors: list[Factor], *, anchor_date=None
 ) -> list[Bar]:
@@ -45,9 +54,8 @@ def build_qfq(
     if not bars:
         return []
     _validate_factors(factors)
+    ensure_covered(factors, bars[0].trade_date)
     days = [item.trade_date for item in factors]
-    if days[0] > bars[0].trade_date:
-        raise MarketDataError("复权因子没有覆盖已存原始历史")
     anchor = _factor_on(factors, days, anchor_date or bars[-1].trade_date)
     adjusted: list[Bar] = []
     for bar in bars:

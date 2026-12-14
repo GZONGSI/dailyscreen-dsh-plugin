@@ -12,7 +12,7 @@ import json
 import sqlite3
 from bisect import bisect_right
 from datetime import date
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import models
 
@@ -171,6 +171,32 @@ def series_head(conn: sqlite3.Connection, security_id: str) -> dict[str, Any] | 
         "checkedThrough": row["checked_through"],
         "artifacts": json.loads(row["artifacts_json"] or "{}"),
     }
+
+
+class DailyPage(NamedTuple):
+    """日线首屏定位：请求范围内的总数、最早一根与本次需要装载的起点。"""
+
+    total: int
+    first: date | None
+    load_from: date | None
+
+
+def daily_page(
+    conn: sqlite3.Connection, security_id: str, start: date | None, end: date | None, limit: int
+) -> DailyPage:
+    """同一快照中定位日线首屏：完整总数、最早日与首屏之前的一根。"""
+    bounds = (security_id, (start or date.min).isoformat(), (end or date.max).isoformat())
+    where = " from market_raw_bars where security_id=? and trade_date between ? and ?"
+    total, first = conn.execute("select count(*), min(trade_date)" + where, bounds).fetchone()
+    if not total:
+        return DailyPage(0, None, start)
+    first = date.fromisoformat(first)
+    if total <= limit + 1:
+        return DailyPage(total, first, first)
+    boundary = conn.execute(
+        "select trade_date" + where + " order by trade_date desc limit 1 offset ?", (*bounds, limit)
+    ).fetchone()
+    return DailyPage(total, first, date.fromisoformat(boundary[0]))
 
 
 def raw_bars(

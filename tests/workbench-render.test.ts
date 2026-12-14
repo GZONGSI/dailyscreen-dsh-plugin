@@ -51,7 +51,13 @@ interface BuiltModule {
   summarize: (events: readonly unknown[]) => Array<Record<string, unknown>>
   viewedLabel: (hit: { isNew: boolean; viewedAt: string | null }) => string | null
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
+  CandidateDetailCard: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
+  ChartScope: { _current?: unknown }
+  ChartPages: new (read: (id: string, period: string, limit: number, before: undefined, adjust: string) => Promise<unknown>) => {
+    get(id: string, period: string, adjust: string): Promise<unknown>
+    cancel(): void
+  }
   ImportWorkspace: (props: Record<string, unknown>) => unknown
   MarketWorkspace: (props: Record<string, unknown>) => unknown
   WencaiWorkspace: (props: Record<string, unknown>) => unknown
@@ -172,6 +178,9 @@ async function buildWorkbenchModule(
     "export { summarize } from './src/client/monitoring-model.ts'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
+    "export { CandidateDetailCard } from './src/client/candidate-detail.tsx'",
+    "export { ChartScope } from './src/client/market-chart.tsx'",
+    "export { ChartPages } from './src/client/chart-pages.ts'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
     "export { ImportWorkspace } from './src/client/import-workspace.tsx'",
     "export { MarketWorkspace } from './src/client/market-workspace.tsx'",
@@ -433,7 +442,8 @@ function stubFetch(handler: (url: string, init?: RequestInit) => unknown,
       method: init?.method ?? 'GET',
       body: typeof init?.body === 'string' ? init.body : null,
     })
-    return jsonResponse(handler(url, init))
+    // 先 await：handler 抛错时让 fetch 真正拒绝，测试才能覆盖断链分支。
+    return jsonResponse(await handler(url, init))
   }) as typeof fetch
   return {
     calls,
@@ -2891,3 +2901,747 @@ test(`运行版本 ${active} 与本端 .27 一致、内容相同或更新时不�
   }
 })
 }
+
+// --- 工单 03：两入口同步与读取链 ---
+
+/** 候选行样本：A/B/C 代码升序，默认待决定、未查看。 */
+function candidateRow(id: string, code: string): Record<string, unknown> {
+  return {
+    candidateId: id, securityId: id, code, exchange: 'SZ', name: `样本${id}`,
+    observed: false, state: 'pending', firstSeenAt: '2026-12-13T01:00:00.000Z',
+    lastActionAt: null, lastAction: null, viewedAt: null, viewed: false, revision: 1,
+    firstSelectedOn: '2026-12-13', lastSelectedOn: '2026-12-13', selectionCount: 1, sourceCount: 1,
+    close: 10, changePct: 1, quoteTradeDate: '2026-12-12',
+  }
+}
+
+function candidateCounts(total: number, processed = 0): Record<string, unknown> {
+  return {
+    total, pending: total - processed, later: 0, observed: 0, dismissed: 0, cleared: 0,
+    unprocessed: total - processed, processed, viewed: 0, pendingUnviewed: total - processed,
+    pendingViewed: 0, progress: total === 0 ? 0 : processed / total, phase: 'current',
+  }
+}
+
+/** 候选队列样本：`viewedIds` 按当前队列的查看标记，`current` 取第 `position` 只。 */
+function candidateQueue(
+  rows: readonly Record<string, unknown>[],
+  options: { position: number; revision: number; viewedIds?: readonly string[]; offset?: number },
+): Record<string, unknown> {
+  const viewed = new Set(options.viewedIds ?? [])
+  const items = rows.map((row) => ({ ...row, viewed: viewed.has(String(row.candidateId)) }))
+  const current = items[options.position - 1] ?? null
+  const counts = candidateCounts(rows.length)
+  return {
+    items,
+    total: rows.length,
+    queueTotal: rows.length,
+    offset: options.offset ?? 0,
+    limit: 100,
+    initialized: true,
+    filters: { states: [], observation: 'all', importDate: null, library: false, backlog: false },
+    search: '',
+    sort: { column: 'queue', direction: 'asc' },
+    current: current === null ? null : {
+      ...current, selections: [], sources: [], history: [], groupIds: [], groups: [],
+      notes: [], noteTotal: 0, notesOffset: 0, notesLimit: 20, moreNotes: false,
+      evidenceLimit: 20, evidenceOffset: 0, moreEvidence: false,
+    },
+    position: options.position,
+    view: 'current',
+    counts,
+    summary: {
+      queue: counts,
+      backlog: { total: 0, pending: 0, later: 0, warn: false, threshold: 100, today: '2026-12-13' },
+    },
+    previousRound: null,
+    currentRound: null,
+    tail: null,
+    nextRound: null,
+    finished: false,
+    hasPrevious: options.position > 1,
+    hasNext: options.position < rows.length,
+    inFilter: true,
+    latestImportDate: '2026-12-13',
+    latestImportTotal: rows.length,
+    dates: ['2026-12-13'],
+    navigationRevision: options.revision,
+    selectionToken: `token-${options.revision}`,
+    nextSecurityIds: [],
+    nextStep: '',
+  }
+}
+
+function candidateActionOutcome(
+  row: Record<string, unknown>,
+  queue: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    requestId: 'act-1',
+    action: 'later',
+    results: [{
+      candidateId: row.candidateId, code: row.code, name: row.name, success: true,
+      state: 'later', revision: 2, error: null,
+    }],
+    succeeded: 1,
+    failed: 0,
+    nextStep: '已记录。',
+    advance: { kind: 'next' },
+    queue,
+  }
+}
+
+interface CandidateCardProps {
+  candidate?: { candidateId?: string; viewed?: boolean }
+  position?: number | null
+  onAction?: (action: string) => void
+  onNext?: () => void
+  onReload?: () => void | Promise<void>
+}
+
+interface ObservationDetailProps {
+  candidate?: { securityId?: string }
+  onReload?: () => void | Promise<void>
+  onBack?: () => void
+}
+
+/** 找到按钮并点击；用于反馈区的「用原请求重试」。 */
+function clickButton(elements: readonly ElementLike[], text: string): boolean {
+  const button = elements.find((element) => (
+    element.type === 'button' && elementText(element.children).includes(text)
+  ))
+  ;(button?.props?.onClick as (() => void) | undefined)?.()
+  return button !== undefined
+}
+
+test('候选单股决定：回执带匹配队列，正常保存不再重复读取同一页', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002'), candidateRow('C', '000006')]
+  let revision = 0
+  let position = 1
+  const viewed = new Set<string>(['A'])
+  const calls: string[] = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      calls.push('queue')
+      return candidateQueue(rows, { position, revision, viewedIds: [...viewed] })
+    }
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { name: string } }
+      calls.push(command.name)
+      if (command.name === 'candidate.act') {
+        revision += 1
+        position += 1
+        return {
+          status: 'committed',
+          result: candidateActionOutcome(
+            rows[0]!, candidateQueue(rows, { position, revision, viewedIds: [...viewed] }),
+          ),
+        }
+      }
+      if (command.name === 'candidate.view') {
+        revision += 1
+        viewed.add(String(rows[position - 1]!.candidateId))
+        return {
+          status: 'committed',
+          result: candidateQueue(rows, { position, revision, viewedIds: [...viewed] }),
+        }
+      }
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => {
+    const nodes = collectElements(runtime.render(
+      workspace.CandidateWorkspace,
+      { active: true, surface: 'main', onGoImport: () => undefined },
+    ))
+    return {
+      nodes,
+      card: nodes.find((element) => element.type === workspace.CandidateDetailCard)?.props as
+        CandidateCardProps | undefined,
+    }
+  }
+  try {
+    render()
+    await tick()
+    await tick()
+    assert.equal(render().card?.candidate?.candidateId, 'A', '首次读取定位当前候选')
+
+    // 当前股票单股决定：Core 回执已含自动前进后的队列，界面直接采用。
+    ;(render().card?.onAction as (action: string) => void)('later')
+    await tick()
+    await tick()
+    const acted = render()
+    assert.equal(acted.card?.candidate?.candidateId, 'B', '决定成功后进入下一只')
+    assert.deepEqual(calls, ['queue', 'candidate.act'], '保存后不再重复读取候选队列')
+
+    // 卡片展示详情按 Q12 补记已查看；这一步是导航写入，不是队列重读。
+    runtime.runPendingEffects()
+    await tick()
+    await tick()
+    const marked = render()
+    assert.ok(calls.includes('candidate.view'), '卡片展示后补记已查看')
+    assert.equal(marked.card?.candidate?.viewed, true, '新当前候选标记已查看')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('候选：迟到的队列读取不覆盖另一入口已经推进的位置', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002'), candidateRow('C', '000006')]
+  let revision = 0
+  let position = 1
+  let releaseStale!: () => void
+  const stale = new Promise<void>((resolve) => { releaseStale = resolve })
+  let queueReads = 0
+  const calls: string[] = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      queueReads += 1
+      calls.push(`queue:${queueReads}`)
+      if (queueReads > 1) {
+        // 另一入口已推进位置后才返回的旧读取：版本 0、位置 1。
+        await stale
+        return candidateQueue(rows, { position: 1, revision: 0, viewedIds: ['A'] })
+      }
+      return candidateQueue(rows, { position, revision, viewedIds: ['A'] })
+    }
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { name: string } }
+      calls.push(command.name)
+      assert.equal(command.name, 'candidate.navigate')
+      revision = 1
+      position = 2
+      return {
+        status: 'committed',
+        result: candidateQueue(rows, { position, revision, viewedIds: ['A', 'B'] }),
+      }
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.CandidateWorkspace,
+    { active: true, surface: 'main', onGoImport: () => undefined },
+  ))
+  const card = (nodes: readonly ElementLike[]): CandidateCardProps | undefined => nodes.find(
+    (element) => element.type === workspace.CandidateDetailCard,
+  )?.props as CandidateCardProps | undefined
+  try {
+    render()
+    await tick()
+    await tick()
+    assert.equal(card(render())?.candidate?.candidateId, 'A')
+
+    // 一次界面回读在途（例如刷新后的事实读取），同时本入口前进一位。
+    void (card(render())?.onReload as () => Promise<void>)()
+    await tick()
+    ;(card(render())?.onNext as () => void)()
+    await tick()
+    await tick()
+    assert.equal(card(render())?.candidate?.candidateId, 'B', '本入口前进到 B')
+
+    // 旧读取最后返回：不能把位置和当前候选拉回 A。
+    releaseStale()
+    await tick()
+    await tick()
+    const final = render()
+    assert.equal(card(final)?.candidate?.candidateId, 'B', '迟到的旧读取不覆盖新位置')
+    assert.equal(card(final)?.position, 2, '位置保持最新')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('候选：保存成功而回执未知时，重试读旧快照并按最新事实回位', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002'), candidateRow('C', '000006')]
+  let actRequestId = ''
+  let failAct = true
+  let queueReads = 0
+  const calls: string[] = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      queueReads += 1
+      calls.push(`queue:${queueReads}`)
+      // 首次读取位置 1；重试核对后的最新事实已被另一入口推进到位置 3。
+      return queueReads === 1
+        ? candidateQueue(rows, { position: 1, revision: 0, viewedIds: ['A'] })
+        : candidateQueue(rows, { position: 3, revision: 2, viewedIds: ['A', 'B'] })
+    }
+    if (url.includes('/receipt')) {
+      calls.push('receipt')
+      return {
+        receipt: { requestId: actRequestId },
+        // 提交当时的快照：位置 2、版本 1。
+        result: candidateActionOutcome(
+          rows[0]!, candidateQueue(rows, { position: 2, revision: 1, viewedIds: ['A', 'B'] }),
+        ),
+      }
+    }
+    if (url.endsWith('/execute')) {
+      const body = JSON.parse(String(init?.body)) as { requestId: string; command: { name: string } }
+      calls.push(body.command.name)
+      actRequestId = body.requestId
+      if (failAct) {
+        failAct = false
+        throw new Error('连接在应答前断开')
+      }
+      throw new Error('保存结果未知时不得换身份重发')
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.CandidateWorkspace,
+    { active: true, surface: 'main', onGoImport: () => undefined },
+  ))
+  const card = (nodes: readonly ElementLike[]): CandidateCardProps | undefined => nodes.find(
+    (element) => element.type === workspace.CandidateDetailCard,
+  )?.props as CandidateCardProps | undefined
+  try {
+    render()
+    await tick()
+    await tick()
+    ;(card(render())?.onAction as (action: string) => void)('later')
+    await tick()
+    await tick()
+    // 结果未知：保留原请求身份，界面不谎称已经保存。
+    const pending = render()
+    assert.ok(pending.some((element) => (
+      element.props?.role === 'alert' && elementText(element.children).includes('归类结果待确认')
+    )), '断链后提示结果待确认')
+    assert.equal(clickButton(pending, '用原请求重试'), true, '提供按原请求核对入口')
+
+    await tick()
+    await tick()
+    await tick()
+    const reconciled = render()
+    assert.equal(calls.filter((call) => call === 'candidate.act').length, 1, '重试不换身份重发写入')
+    assert.equal(queueReads, 2, '回执重放后按最新事实读一次队列')
+    assert.equal(card(reconciled)?.candidate?.candidateId, 'C', '显示最新位置，而不是回执里的旧快照')
+    assert.equal(card(reconciled)?.position, 3)
+    assert.ok(reconciled.some((element) => (
+      element.props?.role === 'status' && elementText(element.children).includes('已保存')
+    )), '界面仍明确说明决定已保存')
+    assert.equal(reconciled.some((element) => (
+      element.type === 'button' && elementText(element.children).includes('用原请求重试')
+    )), false, '核对完成后不再保留待确认入口')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('候选：决定已保存但队列读取失败时，分别说明已保存与跳转未确认', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002'), candidateRow('C', '000006')]
+  let queueReads = 0
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      queueReads += 1
+      if (queueReads > 1) throw new Error('队列读取失败（注入）')
+      return candidateQueue(rows, { position: 1, revision: 0, viewedIds: ['A'] })
+    }
+    if (url.includes('/receipt')) {
+      return {
+        receipt: { requestId: 'saved' },
+        result: candidateActionOutcome(
+          rows[0]!, candidateQueue(rows, { position: 2, revision: 1, viewedIds: ['A', 'B'] }),
+        ),
+      }
+    }
+    if (url.endsWith('/execute')) {
+      throw new Error('连接在应答前断开')
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.CandidateWorkspace,
+    { active: true, surface: 'main', onGoImport: () => undefined },
+  ))
+  try {
+    render()
+    await tick()
+    await tick()
+    const card = render().find((element) => element.type === workspace.CandidateDetailCard)?.props as
+      CandidateCardProps | undefined
+    ;(card?.onAction as (action: string) => void)('later')
+    await tick()
+    await tick()
+    clickButton(render(), '用原请求重试')
+    await tick()
+    await tick()
+    await tick()
+    const elements = render()
+    assert.ok(elements.some((element) => (
+      element.props?.role === 'status' && elementText(element.children).includes('已保存')
+    )), '业务结果明确为已保存')
+    assert.ok(elements.some((element) => (
+      element.props?.role === 'alert' && elementText(element.children).includes('读取最新候选队列失败')
+    )), '跳转回读失败单独说明，不把已保存说成失败')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察：迟到的列表读取不把当前证券换回旧目标', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let revision = 0
+  let current = a.securityId
+  let releaseStale!: () => void
+  const stale = new Promise<void>((resolve) => { releaseStale = resolve })
+  let viewReads = 0
+  // 返回列表会安排一次滚动恢复；Node 里没有 requestAnimationFrame，直接执行回调。
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    callback(0)
+    return 0
+  }) as typeof requestAnimationFrame
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as {
+        command: { name: string; input: { securityId?: string; groupId?: string | null } }
+      }
+      if (command.name === 'observation.focus') {
+        current = command.input.securityId!
+        revision += 1
+        return {
+          result: {
+            state: { groupId: null, sort: 'joined', currentSecurityId: current },
+            navigationRevision: revision,
+            focusedSecurityId: current,
+          },
+        }
+      }
+      revision += 1
+      return {
+        result: {
+          state: { groupId: command.input.groupId ?? null, sort: 'joined', currentSecurityId: current },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')
+      const stock = [a, b].find((entry) => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    viewReads += 1
+    // 第二读取是迟到的旧视图：点选 B 期间返回，证券与版本都停留在 A。
+    if (viewReads > 1) await stale
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 2 }],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: {
+        groupId: null, sort: 'joined',
+        currentSecurityId: viewReads > 1 ? a.securityId : current,
+      },
+      navigationRevision: viewReads > 1 ? 1 : revision,
+      groupTotal: 1,
+    }
+  })
+  const render = () => {
+    const nodes = collectElements(runtime.render(
+      workspace.ObservationWorkspace,
+      { active: true, onOpenMonitoringReview: () => undefined },
+    ))
+    return {
+      members: nodes.find((node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function')?.props,
+      detail: nodes.find((node) => node.props?.candidate)?.props as ObservationDetailProps | undefined,
+      candidate: (nodes.find((node) => node.props?.candidate)?.props as ObservationDetailProps | undefined)?.candidate,
+    }
+  }
+  try {
+    render()
+    await tick()
+    await tick()
+    assert.equal(render().members?.selectedId, a.securityId, '首次进入定位记住的证券')
+    // 窄栏先点开 A 的详情，再发起一次回读并让它停在响应前。
+    ;(render().members?.onStock as (securityId: string) => void)(a.securityId)
+    await tick()
+    await tick()
+    assert.equal(render().candidate?.securityId, a.securityId, '详情先展示 A')
+    void (render().detail?.onReload as () => void)()
+    await tick()
+    // 返回列表（窄栏列表与详情互斥）再点选 B；旧读取仍在途。
+    ;(render().detail?.onBack as () => void)()
+    ;(render().members?.onStock as (securityId: string) => void)(b.securityId)
+    await tick()
+    await tick()
+    releaseStale()
+    await tick()
+    await tick()
+    const final = render()
+    assert.equal(final.candidate?.securityId, b.securityId, '迟到响应不把当前证券换回 A')
+  } finally {
+    stub.restore()
+    globalThis.requestAnimationFrame = frame
+  }
+})
+
+test('观察：另一入口切换范围后，焦点回执触发整体回读而不是旧列表配新范围', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default', 'other'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default', 'other'] }
+  let revision = 0
+  let scope: string | null = null
+  let viewReads = 0
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      // 另一入口已经切到「其他组」；本入口点选时的回执带回该范围与位置。
+      revision += 1
+      scope = 'other'
+      return {
+        result: {
+          state: { groupId: 'other', sort: 'joined', currentSecurityId: b.securityId },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')!
+      const stock = [a, b].find((entry) => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    viewReads += 1
+    const scoped = scope === 'other'
+    return {
+      groups: [
+        { groupId: 'default', name: '默认观察组', memberCount: 2 },
+        { groupId: 'other', name: '其他组', memberCount: 2 },
+      ],
+      total: 2, filteredTotal: scoped ? 1 : 2, stocks: scoped ? [b] : [a, b], offset: 0, limit: 50,
+      state: {
+        groupId: scope, sort: 'joined',
+        currentSecurityId: scoped ? b.securityId : a.securityId,
+      },
+      navigationRevision: revision,
+      groupTotal: 2,
+    }
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.ObservationWorkspace,
+    { active: true, onOpenMonitoringReview: () => undefined },
+  ))
+  const members = () => render().find(
+    (node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function',
+  )?.props
+  try {
+    render()
+    await tick()
+    await tick()
+    ;(members()?.onStock as (securityId: string) => void)(b.securityId)
+    await tick()
+    await tick()
+    await tick()
+    assert.equal(viewReads, 2, '范围不一致时整体回读一次，而不是把新 state 合进旧列表')
+    const elements = render()
+    const chips = elements.filter((element) => element.props?.className === 'ds-observation-group-select')
+    const other = chips.find((chip) => elementText(chip.children).includes('其他组'))
+    assert.equal(other?.props?.['aria-current'], true, '回读后选中服务端的当前范围')
+    const detail = elements.find((element) => element.props?.candidate)?.props?.candidate as
+      { securityId?: string } | undefined
+    assert.equal(detail?.securityId, b.securityId, '详情与最终选择一致')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察：点选立即发起详情读取，不等待详情组件挂载', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let revision = 0
+  const detailReads: string[] = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { input: { securityId?: string } } }
+      revision += 1
+      return {
+        result: {
+          state: { groupId: null, sort: 'joined', currentSecurityId: command.input.securityId },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')!
+      detailReads.push(securityId)
+      const stock = [a, b].find((entry) => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 2 }],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: a.securityId },
+      navigationRevision: revision,
+      groupTotal: 1,
+    }
+  })
+  const render = () => {
+    const nodes = collectElements(runtime.render(
+      workspace.ObservationWorkspace,
+      { active: true, onOpenMonitoringReview: () => undefined },
+    ))
+    return nodes.find((node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function')?.props
+  }
+  try {
+    render()
+    await tick()
+    await tick()
+    detailReads.length = 0
+    const click = render()?.onStock as (securityId: string) => void
+    click(b.securityId)
+    // 不等待任何帧：点选同步发起详情读取与位置保存。
+    assert.deepEqual(detailReads, [b.securityId], '点选后立即读取详情，不依赖组件挂载')
+    // 同一只证券在途时再点一次：合并到同一次详情读取。
+    click(b.securityId)
+    assert.deepEqual(detailReads, [b.securityId], '同一证券的在途详情读取被合并')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察：点选同步发起行情首屏读取，同一请求在途时合并', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let revision = 0
+  const seriesReads: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const pages = new workspace.ChartPages(async (id: string) => {
+    seriesReads.push(id)
+    await gate
+    return {
+      securityId: id, period: 'day', adjust: 'qfq', available: true, bars: [{ date: '2026-11-12' }],
+      seriesVersion: 1, firstDate: '2026-11-10', latestDate: '2026-11-13',
+    }
+  })
+  workspace.ChartScope._current = pages
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { input: { securityId?: string } } }
+      revision += 1
+      return {
+        result: {
+          state: { groupId: null, sort: 'joined', currentSecurityId: command.input.securityId },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')!
+      const stock = [a, b].find((entry) => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 2 }],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: a.securityId },
+      navigationRevision: revision,
+      groupTotal: 1,
+    }
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.ObservationWorkspace,
+    { active: true, onOpenMonitoringReview: () => undefined },
+  ))
+  const members = () => render().find(
+    (node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function',
+  )?.props
+  try {
+    render()
+    await tick()
+    await tick()
+    seriesReads.length = 0
+    const click = members()?.onStock as (securityId: string) => void
+    click(b.securityId)
+    assert.deepEqual(seriesReads, [b.securityId], '点选同步读取行情首屏，不等待详情组件挂载')
+    // 首屏仍在途时再点同一只：复用同一在途请求，不重复读取。
+    click(b.securityId)
+    assert.deepEqual(seriesReads, [b.securityId], '同一证券的在途首屏读取被合并')
+    release()
+    await tick()
+    await tick()
+  } finally {
+    stub.restore()
+    workspace.ChartScope._current = undefined
+  }
+})
+
+test('观察：详情读取失败时不展示详情卡，不留下孤立行情', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default'] }
+  let revision = 0
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { input: { securityId?: string } } }
+      revision += 1
+      return {
+        result: {
+          state: { groupId: null, sort: 'joined', currentSecurityId: command.input.securityId },
+          navigationRevision: revision,
+        },
+      }
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')!
+      if (securityId === b.securityId) throw new Error('详情读取失败（注入）')
+      return { ...a, exchange: 'SZ', notes: [] }
+    }
+    return {
+      groups: [{ groupId: 'default', name: '默认观察组', memberCount: 2 }],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: a.securityId },
+      navigationRevision: revision,
+      groupTotal: 1,
+    }
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.ObservationWorkspace,
+    { active: true, onOpenMonitoringReview: () => undefined },
+  ))
+  const members = () => render().find(
+    (node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function',
+  )?.props
+  try {
+    render()
+    await tick()
+    await tick()
+    ;(members()?.onStock as (securityId: string) => void)(b.securityId)
+    await tick()
+    await tick()
+    const elements = render()
+    assert.equal(
+      elements.some((element) => element.type === workspace.SecurityDetailCard),
+      false,
+      '详情失败时不渲染详情卡（行情图只随详情卡出现）',
+    )
+    assert.ok(elements.some((element) => (
+      element.props?.role === 'alert' && elementText(element.children).includes('详情读取失败')
+    )), '明确说明详情读取失败')
+  } finally {
+    stub.restore()
+  }
+})

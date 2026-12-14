@@ -65,19 +65,26 @@ def month_payload(year: int, month: int) -> dict:
 def build_fixture(
     path: Path,
     *,
+    start: date = date(2026, 1, 5),
     through: date = date(2026, 11, 13),
     fail: set[str] | None = None,
     omit: dict[str, set[date]] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> None:
-    """生成与生产响应同形的固定样本：日线、因子、换手率、日历与停复牌。"""
+    """生成与生产响应同形的固定样本：日线、因子、换手率、日历与停复牌。
+
+    `counts` 只保留每只证券最近的若干交易日，用来精确构造 400/401 根边界样本。
+    """
     fail = fail or set()
     omit = omit or {}
-    bars_days = trade_days(date(2026, 1, 5), through)
+    bars_days = trade_days(start, through)
     series = {}
     for position, security_id in enumerate(("000001.SZ", "600000.SH")):
         skipped = omit.get(security_id, set())
+        wanted = counts.get(security_id) if counts is not None else None
+        selected = bars_days[-wanted:] if wanted is not None else bars_days
         rows = []
-        for index, day in enumerate(bars_days):
+        for index, day in enumerate(selected):
             if day in skipped:
                 continue
             close = round(10.0 + position + index * 0.01, 2)
@@ -97,7 +104,7 @@ def build_fixture(
                 "date": day.isoformat(),
                 "pct": round(1.0 + (index % 10) * 0.1, 2),
             }
-            for index, day in enumerate(bars_days)
+            for index, day in enumerate(selected)
             if day >= date(2026, 9, 1)
         ]
         series[security_id] = {
@@ -263,6 +270,25 @@ class MarketStatusAndUpdateTest(MarketTestBase):
         self.assertEqual(status["scopeCount"], 2)
         self.assertEqual([stock["state"] for stock in status["stocks"]], ["unconfirmed", "unconfirmed"])
         self.assertEqual(status["items"][1]["key"], "calendar")
+
+    def test_day_paging_matches_full_history_with_anchor_and_turnover(self):
+        from dailyscreen_plugin.market import store
+        self.import_codes(["000001"])
+        self.refresh()
+        for adjust in ("qfq", "raw"):
+            for bounds in ({}, {"before": "2026-10-09"}, {"start": "2026-02-02", "before": "2026-05-08"}):
+                query = dict(securityId="000001.SZ", period="day", adjust=adjust, **bounds)
+                full = self.core.read("market.series", dict(query, limit=1000))
+                for limit in (1, 5, full["total"] - 1, full["total"]):
+                    with mock.patch.object(store, "raw_bars", wraps=store.raw_bars) as read:
+                        page = self.core.read("market.series", dict(query, limit=limit))
+                    self.assertEqual(page["total"], full["total"])
+                    self.assertEqual(page["bars"], full["bars"][-limit:])
+                    earlier = limit < full["total"]
+                    self.assertEqual(page["earlierAvailable"], earlier)
+                    previous = full["bars"][-limit - 1]["date"] if earlier else None
+                    self.assertEqual(page["previousBarDate"], previous)
+                    self.assertIn(previous or page["bars"][0]["date"], [call.kwargs["start"].isoformat() for call in read.call_args_list if call.kwargs.get("start")])
 
     def test_manual_update_publishes_qfq_series_and_metadata(self):
         self.import_codes(["000001", "600000"])
@@ -1094,6 +1120,247 @@ class MarketValidationTest(MarketTestBase):
         self.import_codes(["000001"])
         with self.assertRaises(CoreError):
             self.refresh("single", securityId="600519.SH")
+
+
+def legacy_daily_page(conn, security_id, start, end, limit):
+    """旧版整段读取：把窗口定位退回「从请求起点读全量」，作为等价基线。
+
+    工单 03d 要求同一快照下对照旧版与新版。这里不改产品代码的分支，只在测试里
+    让装载读完整区间，后续复权、聚合、窗口与换手率映射仍走同一实现。
+    """
+    from dailyscreen_plugin.market import store
+
+    rows = store.raw_bars(conn, security_id, start=start, end=end)
+    first = rows[0].trade_date if rows else None
+    return store.DailyPage(len(rows), first, first if first is not None else start)
+
+
+class SeriesWindowEquivalenceTest(MarketTestBase):
+    """工单 03d：按窗口读取与旧版整段读取逐字段等价（同一快照、同一入口）。"""
+
+    fixture_kwargs = {
+        "start": date(2024, 1, 2),
+        # 停牌窗口：日历仍有交易日，但该股没有日线，聚合与「前一根」都不能补。
+        "omit": {"000001.SZ": {date(2025, 6, 2), date(2025, 6, 3), date(2025, 6, 4)}},
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+
+    def legacy(self, query: dict) -> dict:
+        from dailyscreen_plugin.market import store
+
+        with mock.patch.object(store, "daily_page", legacy_daily_page):
+            return self.core.read("market.series", dict(query))
+
+    def assert_equivalent(self, query: dict) -> dict:
+        page = self.core.read("market.series", dict(query))
+        reference = self.legacy(query)
+        # 逐字段比较整份响应：交易日、开高低收、量额、换手率、空值、前一根、
+        # 总量、版本、时效与下一页游标都必须在同一快照上一致。
+        self.assertEqual(page, reference)
+        return page
+
+    def test_day_windows_match_legacy_for_adjustments_and_ranges(self):
+        for adjust in ("qfq", "raw"):
+            for bounds in (
+                {},
+                {"before": "2026-09-01"},
+                {"start": "2025-01-02", "before": "2026-03-02"},
+            ):
+                for limit in (1, 5, 250, 400, 401, 600):
+                    query = {
+                        "securityId": "000001.SZ",
+                        "period": "day",
+                        "adjust": adjust,
+                        "limit": limit,
+                        **bounds,
+                    }
+                    with self.subTest(adjust=adjust, bounds=bounds, limit=limit):
+                        self.assert_equivalent(query)
+
+    def test_day_window_boundary_matches_full_history(self):
+        full = self.core.read(
+            "market.series",
+            {"securityId": "000001.SZ", "period": "day", "adjust": "qfq", "limit": 1000},
+        )
+        self.assertGreater(full["total"], 600)
+        page = self.core.read(
+            "market.series",
+            {"securityId": "000001.SZ", "period": "day", "adjust": "qfq", "limit": 400},
+        )
+        self.assertEqual(page["total"], full["total"])
+        self.assertEqual(page["bars"], full["bars"][-400:])
+        self.assertTrue(page["earlierAvailable"])
+        self.assertEqual(page["previousBarDate"], full["bars"][-401]["date"])
+        self.assertEqual(page["nextBefore"], page["bars"][0]["date"])
+
+        everything = self.core.read(
+            "market.series",
+            {"securityId": "000001.SZ", "period": "day", "adjust": "qfq", "limit": 1000},
+        )
+        self.assertEqual(everything["bars"], full["bars"])
+        self.assertFalse(everything["earlierAvailable"])
+        self.assertIsNone(everything["previousBarDate"])
+
+    def test_week_and_month_windows_keep_full_period_aggregation(self):
+        for period in ("week", "month"):
+            for adjust in ("qfq", "raw"):
+                for bounds in ({}, {"before": "2026-08-01"}, {"start": "2024-06-03", "before": "2026-02-02"}):
+                    full = self.core.read("market.series", {
+                        "securityId": "000001.SZ", "period": period, "adjust": adjust,
+                        "limit": 1000, **bounds,
+                    })
+                    for limit in (1, 3, 10, 50):
+                        query = {
+                            "securityId": "000001.SZ", "period": period, "adjust": adjust,
+                            "limit": limit, **bounds,
+                        }
+                        with self.subTest(period=period, adjust=adjust, bounds=bounds, limit=limit):
+                            page = self.assert_equivalent(query)
+                            self.assertEqual(page["bars"], full["bars"][-limit:])
+                            self.assertEqual(page["total"], full["total"])
+                            self.assertEqual(
+                                page["earlierAvailable"], full["total"] > limit,
+                                "周/月线按完整周期聚合后判断是否还有更早周期",
+                            )
+                            if page["earlierAvailable"]:
+                                self.assertEqual(page["previousBarDate"], full["bars"][-limit - 1]["date"])
+
+    def test_history_paging_chain_reconstructs_the_same_bars_once(self):
+        full = self.core.read(
+            "market.series",
+            {"securityId": "000001.SZ", "period": "day", "adjust": "qfq", "limit": 1000},
+        )
+        self.assertGreater(full["total"], 600)
+        collected: list[dict] = []
+        before: str | None = None
+        pages = 0
+        while True:
+            query = {
+                "securityId": "000001.SZ", "period": "day", "adjust": "qfq",
+                "limit": 100, **({"before": before} if before is not None else {}),
+            }
+            page = self.assert_equivalent(query)
+            pages += 1
+            collected = page["bars"] + collected
+            if not page["earlierAvailable"]:
+                break
+            before = page["nextBefore"]
+            self.assertIsNotNone(before)
+            self.assertLess(pages, 20, "分页链应当终止")
+        self.assertEqual(pages, 8)
+        self.assertEqual(collected, full["bars"])
+        dates = [bar["date"] for bar in collected]
+        self.assertEqual(dates, sorted(set(dates)), "跨页拼接不重复、不遗漏、按日期升序")
+
+    def test_suspension_factor_and_missing_turnover_are_preserved(self):
+        query = {
+            "securityId": "000001.SZ", "period": "day", "adjust": "qfq",
+            "start": "2025-01-02", "limit": 400,
+        }
+        page = self.assert_equivalent(query)
+        dates = [bar["date"] for bar in page["bars"]]
+        self.assertNotIn("2025-06-02", dates, "停牌日没有补出日线")
+        self.assertNotIn("2025-06-03", dates)
+        self.assertNotIn("2025-06-04", dates)
+        self.assertEqual(len(dates), len(set(dates)))
+
+        raw = self.core.read("market.series", {**query, "adjust": "raw"})
+        qfq_by_date = {bar["date"]: bar for bar in page["bars"]}
+        raw_by_date = {bar["date"]: bar for bar in raw["bars"]}
+        before_factor = [day for day in dates if day < "2026-06-01"][-1]
+        after_factor = [day for day in dates if day >= "2026-06-01"][0]
+        # 锚点取最新一根的因子 2.0：更早的 1.0 区间按 anchor/factor 放大两倍。
+        self.assertAlmostEqual(
+            qfq_by_date[before_factor]["close"], raw_by_date[before_factor]["close"] * 2.0, places=2,
+        )
+        self.assertAlmostEqual(
+            qfq_by_date[after_factor]["close"], raw_by_date[after_factor]["close"], places=2,
+        )
+        # 换手率只保存最近 20 个交易日；其余 K 线保留空值，不用 0 补。
+        self.assertIsNone(qfq_by_date[before_factor]["turnoverPct"])
+        self.assertIsNotNone(qfq_by_date[dates[-1]]["turnoverPct"])
+
+    def test_short_ranges_keep_actual_length(self):
+        short = self.assert_equivalent({
+            "securityId": "000001.SZ", "period": "day", "adjust": "qfq",
+            "start": "2026-11-02", "limit": 400,
+        })
+        self.assertLess(len(short["bars"]), 400)
+        self.assertGreater(len(short["bars"]), 0)
+        self.assertEqual(short["total"], len(short["bars"]))
+        self.assertFalse(short["earlierAvailable"])
+
+        empty = self.assert_equivalent({
+            "securityId": "000001.SZ", "period": "day", "adjust": "qfq",
+            "start": "2023-01-02", "before": "2023-02-01", "limit": 400,
+        })
+        self.assertFalse(empty["available"])
+        self.assertEqual(empty["bars"], [])
+        self.assertEqual(empty["total"], 0)
+        self.assertFalse(empty["earlierAvailable"])
+        self.assertIsNone(empty["previousBarDate"])
+
+
+class ExactRootWindowTest(MarketTestBase):
+    """400 根与 401 根样本：前者没有更早数据，后者刚好还能再取 1 根。"""
+
+    fixture_kwargs = {
+        "start": date(2024, 1, 2),
+        "counts": {"000001.SZ": 400, "600000.SH": 401},
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.import_codes(["000001", "600000"])
+        self.refresh()
+
+    def read(self, security_id: str, limit: int) -> dict:
+        return self.core.read(
+            "market.series",
+            {"securityId": security_id, "period": "day", "adjust": "qfq", "limit": limit},
+        )
+
+    def test_400_roots_reads_exactly_400_without_earlier(self):
+        page = self.read("000001.SZ", 400)
+        self.assertEqual(page["total"], 400)
+        self.assertEqual(len(page["bars"]), 400)
+        self.assertFalse(page["earlierAvailable"])
+        self.assertIsNone(page["previousBarDate"])
+        self.assertEqual(page["nextBefore"], page["bars"][0]["date"])
+
+    def test_401_roots_reads_latest_400_and_exactly_one_earlier(self):
+        full = self.read("600000.SH", 1000)
+        self.assertEqual(full["total"], 401)
+        page = self.read("600000.SH", 400)
+        self.assertEqual(page["total"], 401)
+        self.assertEqual(len(page["bars"]), 400)
+        self.assertTrue(page["earlierAvailable"])
+        self.assertEqual(page["bars"], full["bars"][-400:])
+        self.assertEqual(page["previousBarDate"], full["bars"][0]["date"])
+        self.assertEqual(page["nextBefore"], page["bars"][0]["date"])
+
+        # 再读更早一页只补 1 根，不重复也不遗漏。
+        earlier = self.core.read("market.series", {
+            "securityId": "600000.SH", "period": "day", "adjust": "qfq",
+            "limit": 400, "before": page["nextBefore"],
+        })
+        self.assertEqual(earlier["bars"], full["bars"][:1])
+        self.assertFalse(earlier["earlierAvailable"])
+
+    def test_exact_root_windows_match_legacy(self):
+        from dailyscreen_plugin.market import store
+
+        for security_id in ("000001.SZ", "600000.SH"):
+            for limit in (1, 399, 400, 401):
+                query = {"securityId": security_id, "period": "day", "adjust": "qfq", "limit": limit}
+                page = self.core.read("market.series", dict(query))
+                with mock.patch.object(store, "daily_page", legacy_daily_page):
+                    reference = self.core.read("market.series", dict(query))
+                self.assertEqual(page, reference)
 
 
 if __name__ == "__main__":
