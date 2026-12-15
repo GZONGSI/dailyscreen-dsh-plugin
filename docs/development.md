@@ -2,11 +2,11 @@
 
 日常开发和验收复用现有 DSH Web 与官方 Electron 实例。先按改动运行相关的构建与测试，涉及宿主接入时再在两端核对受影响的流程。验收写入使用独立的插件 `dataDir`，临时切换后恢复原配置。只有必须验证的场景在现有环境中影响难以控制或判断时，才使用隔离宿主。环境选择见[测试与恢复](testing-and-recovery.md#环境选择)，本地产物的保留与清理见 [`.local` 治理规则](local-artifacts.md)。
 
-## 当前基线（2026-12-14）
+## 当前基线（2026-12-15）
 
 | 项 | 当前 |
 | --- | --- |
-| DSH | [host-lock.json](../host-lock.json) 锁定官方 Web CLI 与 Electron 内置宿主为 `0.3.0-rc.1`；2026-12-14 日用 Electron 应用自动更新，桌面内置宿主实际为 `0.3.0-rc.2`（Web CLI 仍为 rc.1）。两端版本暂时不一致，升级验收另立工单。 |
+| DSH | [host-lock.json](../host-lock.json) 锁定官方 Web CLI 与 Electron 内置宿主为 `0.3.0-rc.2`；2026-12-15 用同一 `.96` 包在隔离 Web 与桌面内置宿主核对当前界面业务链，证据在 `.local/acceptance/2026-12-15-rc2-adapt/report.md`。旧 `host:verify`/`desktop:verify` 界面断言仍未适配 v0.9.96，见下。 |
 | Node / pnpm | 24.19.0 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`） |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
 | 插件包 | `0.9.0-core.96`，91 文件，SHA-256 `4C5664CBB8FACFC8C90DBB9732A226A37CBA71CC5ADDF8CF3309D94B33367848`，SQLite schema v32。`.95` 引入紧凑导航回执，`.96` 修复候选卡片遮挡队列和操作栏、筛选溢出及摘要布局。 |
@@ -19,6 +19,8 @@
 首轮包的共享知识/结构化成果说明已随 Research 退役；现行交付草稿与页面对象引用见工单 01/02。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、组内星标与周期复盘见[后续工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md)，导入、归类与观察组的日周月业务统计见[后续工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md)；Research 运行时已由[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)退役，资料导出见 [`docs/research-retirement/`](research-retirement/README.md)。
 
 插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
+
+2026-12-15 的 `0.3.0-rc.2` 适配未改运行时代码：升级指南只涉及自动电脑操作内置化与源码树清理，不在插件使用面；插件仍被现行宿主接受，未用版本豁免。当前界面的业务链在隔离 Web 与桌面内置宿主各 24/24 通过，运行中日用桌面端的领域工具读取与未认证路由 401 正常；旧 `host:verify` 失败在 v0.9.93 的「开始归类」旧断言（当前界面先弹出继续/最新归类确认框），不是 rc.2 新回归，旧 `desktop:verify` 共用该断言，因此本轮没有把它们当作通过证据。完整记录与未覆盖窗口验收见[rc.2 适配报告](../.local/acceptance/2026-12-15-rc2-adapt/report.md)。
 
 ## 前置条件
 
