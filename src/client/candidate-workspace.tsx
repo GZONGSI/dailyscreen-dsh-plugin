@@ -98,7 +98,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
-  const [navBusy, setNavBusy] = React.useState(false)
   const [navError, setNavError] = React.useState<string | null>(null)
   const [pendingCommand, setPendingCommand] = React.useState<PendingCommandView | null>(null)
   const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
@@ -318,8 +317,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     const generation = ++commandSeq.current
     // 命令开始前发出的读取，快照可能早于这次导航；返回时必须作废。
     ++readSeq.current
-    setBusy(true)
-    setNavBusy(operation.name === 'candidate.navigate')
+    // 导航的写锁在本次调用内同步生效，足够拦住连点；先不为约 30 ms 内就会结束的
+    // 快速切换提交一轮禁用态，等回执/失败结果真正需要界面反馈时再提交状态。
+    if (operation.name !== 'candidate.navigate') setBusy(true)
     setError(null)
     setNavError(null)
     try {
@@ -357,7 +357,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     } finally {
       writeRef.current = false
       setBusy(false)
-      setNavBusy(false)
     }
   }, [applyCommandResult, applyNavigationPatch, currentCandidateId, load, loadCurrentPage])
 
@@ -374,7 +373,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (!props.active || mode !== 'card') return
     const current = queue?.current
     if (current === null || current === undefined || current.viewed !== false) return
-    if (busy || navBusy || writeRef.current || pendingCommand !== null) return
+    if (busy || writeRef.current || pendingCommand !== null) return
     const revision = queue?.navigationRevision ?? 0
     const key = `${current.candidateId}:${revision}`
     if (marking.current === key) return
@@ -384,7 +383,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       input: { candidateId: current.candidateId, expectedRevision: revision, compact: true },
       requestId: crypto.randomUUID(),
     })
-  }, [props.active, mode, queue, busy, navBusy, pendingCommand, runCommand])
+  }, [props.active, mode, queue, busy, pendingCommand, runCommand])
 
   const submitObservation = React.useCallback(async (operation: PendingObservation, retry = false): Promise<boolean> => {
     if (writeRef.current) return false
@@ -784,7 +783,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const filters = queue?.filters ?? DEFAULT_CANDIDATE_FILTERS
   const queueToggleLabel = queueCollapsed ? '展开队列' : '收起队列'
   const actionBlocked = busy || pendingAction !== null || pendingObservation !== null
-  const rowActionBlocked = actionBlocked || navBusy || pendingCommand !== null
+  const rowActionBlocked = actionBlocked || pendingCommand !== null
   const chartPages = React.useContext(ChartScope)
   const summary: CandidateSummary | null = queue?.summary ?? null
   const emptySearch = queue !== null && queue.search !== '' && queue.total === 0
@@ -1018,7 +1017,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <span style={note}>{queue?.queueTotal ?? 0} 只</span>
               </div>
               <CandidateQueueList items={queue?.items ?? []} currentId={currentId}
-                disabled={loading || busy || navBusy} onOpen={openCandidate} />
+                disabled={loading || busy} onOpen={openCandidate} />
               <p className="ds-candidate-queue-foot" style={{ ...note, margin: 0 }}>
                 {queue?.view === 'previous' ? '正在回看上一轮' : '本轮'}：已归类 {queue?.counts.processed ?? 0} / {queue?.counts.total ?? 0} 只
                 · 已查看 {queue?.counts.viewed ?? 0} 只 · 待归类 {queue?.counts.unprocessed ?? 0} 只
@@ -1092,7 +1091,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 queueSize={queue?.queueTotal ?? 0}
                 inFilter={queue?.inFilter ?? true}
                 busy={rowActionBlocked}
-                navigationBusy={busy || navBusy}
+                navigationBusy={busy}
                 hasPrevious={queue?.hasPrevious ?? false}
                 hasNext={queue?.hasNext ?? false}
                 tail={queue?.tail ?? null}
