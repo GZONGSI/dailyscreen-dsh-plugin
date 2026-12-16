@@ -12,6 +12,8 @@ export interface QueueWindowLayout {
   last: number
   top: number
   bottom: number
+  /** 滚出可视区的键盘焦点行；作为独立一行保留，不能把中间整段一起拉进窗口。 */
+  pinned: number | null
 }
 
 export function queueWindowLayout(
@@ -22,7 +24,7 @@ export function queueWindowLayout(
   pinnedId: string | null = null,
 ): QueueWindowLayout {
   const n = ids.length
-  if (n === 0) return { heights: [], starts: [], total: 0, first: 0, last: -1, top: 0, bottom: 0 }
+  if (n === 0) return { heights: [], starts: [], total: 0, first: 0, last: -1, top: 0, bottom: 0, pinned: null }
   const heights = ids.map((id) => Math.max(1, measured.get(id) ?? QUEUE_ROW_ESTIMATE))
   const starts: number[] = []
   let acc = 0
@@ -40,16 +42,11 @@ export function queueWindowLayout(
     if (starts[i]! > bottomEdge) break
     lastVisible = i
   }
-  let first = Math.max(0, firstVisible - QUEUE_OVERSCAN)
-  let last = Math.min(n - 1, lastVisible + QUEUE_OVERSCAN)
-  if (pinnedId !== null) {
-    const pinned = ids.indexOf(pinnedId)
-    if (pinned >= 0) {
-      first = Math.min(first, pinned)
-      last = Math.max(last, pinned)
-    }
-  }
+  const first = Math.max(0, firstVisible - QUEUE_OVERSCAN)
+  const last = Math.min(n - 1, lastVisible + QUEUE_OVERSCAN)
+  const focused = pinnedId === null ? -1 : ids.indexOf(pinnedId)
+  const pinned = focused >= 0 && (focused < first || focused > last) ? focused : null
   const top = first === 0 ? 0 : starts[first]! - QUEUE_ROW_GAP
   const bottom = last >= n - 1 ? 0 : total - (starts[last]! + heights[last]!) - QUEUE_ROW_GAP
-  return { heights, starts, total, first, last, top, bottom }
+  return { heights, starts, total, first, last, top, bottom, pinned }
 }

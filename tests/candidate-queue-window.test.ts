@@ -8,7 +8,7 @@ const ids = (count: number): string[] => Array.from({ length: count }, (_, index
 const stride = (height = QUEUE_ROW_ESTIMATE): number => height + 4
 
 test('空队列不挂载行、不产生负占位', () => {
-  assert.deepEqual(queueWindowLayout([], new Map(), 0, 576), { heights: [], starts: [], total: 0, first: 0, last: -1, top: 0, bottom: 0 })
+  assert.deepEqual(queueWindowLayout([], new Map(), 0, 576), { heights: [], starts: [], total: 0, first: 0, last: -1, top: 0, bottom: 0, pinned: null })
 })
 
 test('完整队列的总高度等于所有估算行高加间隔', () => {
@@ -66,13 +66,30 @@ test('已测量的长行按实际高度排列，后续行和总高度同步移�
   assert.equal(aroundLong.starts[3], 3 * stride())
 })
 
-test('焦点行在窗口外时仍被钉住，失焦后回到可视区窗口', () => {
+test('远端焦点行单独保留，不把中间整段拉进窗口，失焦后只留可视区窗口', () => {
   const pinned = queueWindowLayout(ids(100), new Map(), 4520, 576, '000002.SZ')
-  assert.equal(pinned.first, 2)
+  assert.equal(pinned.first, 84)
   assert.equal(pinned.last, 99)
+  assert.equal(pinned.pinned, 2)
+  // 可视区+缓冲的连续窗口仍是 84..99；额外只多出焦点行 2，不是 2..99 的 98 行。
+  assert.equal(pinned.last - pinned.first + 1 + (pinned.pinned === null ? 0 : 1), 17)
   const released = queueWindowLayout(ids(100), new Map(), 4520, 576, null)
   assert.equal(released.first, 84)
   assert.equal(released.last, 99)
+  assert.equal(released.pinned, null)
+})
+
+test('焦点行滚到当前窗口另一侧时也只额外保留一行，并沿用完整行高', () => {
+  const measured = new Map([['000099.SZ', 73]])
+  const pinned = queueWindowLayout(ids(100), measured, 0, 576, '000099.SZ')
+  assert.equal(pinned.first, 0)
+  assert.equal(pinned.last, 15)
+  assert.equal(pinned.pinned, 99)
+  assert.equal(pinned.starts[99], 99 * stride())
+  assert.equal(pinned.total, 100 * stride() - 4 + 26)
+  // 焦点行进入可视区及其缓冲后不再重复保留。
+  const within = queueWindowLayout(ids(100), measured, 0, 576, '000010.SZ')
+  assert.equal(within.pinned, null)
 })
 
 test('滚动在首行或末行附近不会产生负索引', () => {

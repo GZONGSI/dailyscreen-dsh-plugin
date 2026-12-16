@@ -36,6 +36,7 @@ import { GearIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { ChartScope, ChartViews } from './market-chart.tsx'
 import { ChartPages } from './chart-pages.ts'
+import { MarketWatch } from './market-watch.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
@@ -468,6 +469,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 仅跟踪本次打开工作台后观察到的轮次，首次读取的历史结果不弹提示。
   const [progress, setProgress] = React.useState<MarketRun | null>(null)
   const lastRun = React.useRef<MarketRun | null | undefined>(undefined)
+  /**
+   * 上次已核对的行情事实签名。必须放在工作台组件上而不是轮询 effect 内：
+   * 切页签会重建 effect，但缓存仍在；丢失基线会把离页期间的发布误当作首份读数，漏掉失效。
+   * MarketWatch 按 ChartPages 实例归属，手动刷新或 Core 变化换代时自动重新取基线。
+   */
+  const marketWatch = React.useRef<MarketWatch | null>(null)
+  const watchMarket = marketWatch.current ?? (marketWatch.current = new MarketWatch())
   const receiveRun = React.useCallback((run: MarketRun | null) => {
     const previous = lastRun.current
     lastRun.current = run
@@ -489,7 +497,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 数据后台已在读取同一份进度。其他页空闲时沿用签名轮询，提交后立即核对。
   React.useEffect(() => {
     if (tab === 'data') return
-    let baseline: string | null = null
     let timer: ReturnType<typeof setTimeout>
     let sequence = 0
     const pollMarket = async (): Promise<void> => {
@@ -501,7 +508,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         if (current !== sequence) return
         receiveRun(status.lastRun)
         const signature = marketFactsSignature(status)
-        if (baseline !== null && baseline !== signature) {
+        if (watchMarket.observe(chartPages, signature) === 'changed') {
           const run = status.lastRun
           if (!marketRunning(run)) {
             // 完整的小批次按实际发布名单失效。大轮次或缺少明细时整代清空。
@@ -514,7 +521,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           }
           bumpMarketFactsForTab(tab)
         }
-        baseline = signature
       } catch {
         // 短暂断连时保留上次进度。
       } finally {

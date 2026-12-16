@@ -149,14 +149,19 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
     else if (event.key === 'ArrowUp') next = Math.max(0, currentIndex - 1)
     else if (event.key === 'Home') next = 0
     else if (event.key === 'End') next = items.length - 1
-    else if (event.key === 'Tab' && event.shiftKey && currentIndex === layout.first && currentIndex > 0) next = currentIndex - 1
-    else if (event.key === 'Tab' && !event.shiftKey && currentIndex === layout.last && currentIndex < items.length - 1) next = currentIndex + 1
-    else return
+    else if (event.key === 'Tab') {
+      next = currentIndex + (event.shiftKey ? -1 : 1)
+      // 列表首尾由浏览器把焦点交还给前后控件；行间（含独立保留的远端焦点行）按完整队列逐行移动。
+      if (next < 0 || next >= items.length) return
+    } else return
     event.preventDefault()
     focusIndex(next)
   }
 
-  const rows = items.slice(layout.first, layout.last + 1)
+  const indices: number[] = []
+  if (layout.pinned !== null && layout.pinned < layout.first) indices.push(layout.pinned)
+  for (let index = layout.first; index <= layout.last; index += 1) indices.push(index)
+  if (layout.pinned !== null && layout.pinned > layout.last) indices.push(layout.pinned)
   return (
     <ul ref={listRef} className="ds-candidate-queue-list" style={{ ...list, display: 'block', position: 'relative', overflowAnchor: 'none' }} onScroll={onScroll} onKeyDown={onKeyDown}
       onFocus={(event) => {
@@ -167,10 +172,12 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusedId(null)
       }}>
       <li aria-hidden="true" data-queue-sizer="" style={{ position: 'absolute', top: 0, left: 0, width: 1, height: layout.total, margin: 0, padding: 0, visibility: 'hidden', pointerEvents: 'none', contentVisibility: 'visible' }} />
-      {rows.map((candidate, offset) => (
-        <CandidateQueueRow key={candidate.candidateId} candidate={candidate} top={layout.starts[layout.first + offset] ?? 0} current={candidate.candidateId === currentId}
+      {indices.map((index) => {
+        const candidate = items[index]
+        if (candidate === undefined) return null
+        return <CandidateQueueRow key={candidate.candidateId} candidate={candidate} top={layout.starts[index] ?? 0} current={candidate.candidateId === currentId}
           disabled={disabled} onOpen={onOpen} onMeasure={onMeasure} />
-      ))}
+      })}
     </ul>
   )
 }
