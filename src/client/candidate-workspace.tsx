@@ -31,16 +31,16 @@ import { CandidateBatchBar, CandidateBatchDialog, CandidateBatchResults, batchCo
 import { ChartScope } from './market-chart.tsx'
 import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
+import { CandidateQueueList } from './candidate-queue-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
 import { CandidateToolbar, DEFAULT_CANDIDATE_FILTERS, type BacklogEntry, type CandidateSummary } from './candidate-toolbar.tsx'
 import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
-import { candidateActionLabel, candidateStateLabel, candidateStateTone } from './labels.ts'
+import { candidateActionLabel } from './labels.ts'
 import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
-import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, list, listItem, note, row, stack } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const VIEW_MODES = ['card', 'list'] as const
@@ -1017,36 +1017,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <span style={cardTitle}>{queue?.view === 'previous' ? '上一轮队列' : '候选队列'}</span>
                 <span style={note}>{queue?.queueTotal ?? 0} 只</span>
               </div>
-              <ul className="ds-candidate-queue-list" style={list}>
-                {(queue?.items ?? []).map((candidate) => (
-                  <li key={candidate.candidateId}>
-                    <button type="button" data-candidate-id={candidate.candidateId}
-                      data-current={candidate.candidateId === currentId ? 'true' : undefined}
-                      aria-current={candidate.candidateId === currentId}
-                      style={{ ...listItem(candidate.candidateId === currentId), flexWrap: 'wrap', gap: '4px 8px' }}
-                      disabled={loading || busy || navBusy} onClick={() => openCandidate(candidate.candidateId)}>
-                      <strong style={{ flex: 1 }}>{candidate.name}</strong>
-                      <span style={note}>{candidate.code}</span>
-                      <span className="ds-candidate-queue-meta" style={{ color: badge(candidateStateTone(candidate.state)).color }}>
-                        <span>{candidateStateLabel(candidate.state)}</span>
-                        <span className="ds-candidate-viewed" data-viewed={candidate.viewed === true}>
-                          {candidate.viewed === true ? '已查看' : '未查看'}
-                        </span>
-                        <span className="ds-candidate-queue-quote" title={quoteTitle(candidate.quoteTradeDate)}>
-                          {candidate.close === null || candidate.close === undefined ? (
-                            <span>—</span>
-                          ) : (
-                            <>
-                              <span>{quotePrice(candidate.close)}</span>
-                              <span data-tone={quoteTone(candidate.changePct) ?? undefined}>{quoteChange(candidate.changePct)}</span>
-                            </>
-                          )}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <CandidateQueueList items={queue?.items ?? []} currentId={currentId}
+                disabled={loading || busy || navBusy} onOpen={openCandidate} />
               <p className="ds-candidate-queue-foot" style={{ ...note, margin: 0 }}>
                 {queue?.view === 'previous' ? '正在回看上一轮' : '本轮'}：已归类 {queue?.counts.processed ?? 0} / {queue?.counts.total ?? 0} 只
                 · 已查看 {queue?.counts.viewed ?? 0} 只 · 待归类 {queue?.counts.unprocessed ?? 0} 只
