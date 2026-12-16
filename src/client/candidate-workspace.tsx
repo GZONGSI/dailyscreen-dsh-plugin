@@ -1064,8 +1064,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             </div>
           ) : null}
 
-          {mode === 'card' ? (
-            emptyQueue ? (
+          {mode === 'card' || (mode === 'list' && current !== null && !emptyQueue && !emptySearch && !emptyFilter) ? (
+            <div data-detail-kept="true" style={{ display: mode === 'card' ? 'contents' : 'none' }}>
+            {emptyQueue ? (
               <section style={{ ...card, borderStyle: 'dashed' }} aria-label="还没有候选">
                 <div style={cardHeader}>
                   <span style={cardTitle}>还没有候选</span>
@@ -1140,7 +1141,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onDelivered={() => reloadFacts()}
                 onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
-            )
+            )}
+            </div>
           ) : null}
         </div>
 

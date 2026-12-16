@@ -16,6 +16,7 @@ import type {
 
 import type { MarketBar, MarketPeriod, MarketSeriesView, ObservationGroup } from '../contracts/api.ts'
 import * as api from './api.ts'
+import { createChartPaletteCache, type ChartPaletteCache } from './chart-palette.ts'
 import { ChartPages, PAGE } from './chart-pages.ts'
 import { bollinger, macd } from './chart-indicators.ts'
 import { chartJoins } from './chart-joins.ts'
@@ -25,7 +26,7 @@ import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { resolveWindow } from './market-window.ts'
 import { movingAverage } from './moving-average.ts'
-import { badge, button, color, fontFamily, note, resolveThemeColor, row, stack } from './theme.ts'
+import { badge, button, color, fontFamily, note, row, stack } from './theme.ts'
 import { watchTheme } from './theme-watch.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
@@ -122,32 +123,6 @@ interface MarketChartProps {
   observationGroups?: readonly ObservationGroup[]
 }
 
-interface ChartPalette {
-  background: string
-  text: string
-  grid: string
-  border: string
-  rise: string
-  fall: string
-}
-
-/**
- * 图表配色取自工作台当前主题：容器背景、文字、网格走父元素的计算样式，
- * 涨跌色走 `--ds-rise` / `--ds-fall`（自定义属性是声明值，要先解析成具体颜色）。
- */
-function chartColors(element: HTMLElement): ChartPalette {
-  const style = getComputedStyle(element.parentElement ?? element)
-  return {
-    background: style.backgroundColor,
-    text: style.color,
-    grid: style.borderTopColor,
-    border: style.borderTopColor,
-    // 兜底色取亮色 token 的值；只有拿不到 DOM 时才会用到。
-    rise: resolveThemeColor('--ds-rise', '#bf2020', element),
-    fall: resolveThemeColor('--ds-fall', '#047857', element),
-  }
-}
-
 /** 成交量与 MACD 用同一组涨跌色，靠透明度压到背景里。 */
 function withAlpha(color: string, alpha: number): string {
   const text = color.trim()
@@ -185,6 +160,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const views = React.useContext(ChartViews)
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
+  // 配色按图表实例缓存：初始化和主题变化时解析，普通切股重绘复用。
+  const paletteRef = React.useRef<ChartPaletteCache | null>(null)
+  // 列表/隐藏页中保留实例时，主题变化只记标记，等容器恢复可见时一次性同步。
+  const pendingTheme = React.useRef(false)
+  const paletteCache = paletteRef.current ?? (paletteRef.current = createChartPaletteCache())
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeRef = React.useRef<ISeriesApi<'Histogram'> | null>(null)
   const lowerLines = React.useRef<ISeriesApi<'Line'>[]>([])
@@ -265,8 +245,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     const lib = library.current
     const element = container.current
     if (candle === null || chart === null || lib === null || element === null) return
-    // 每次重绘都从当前主题取色：主题切换后由 retheme 触发同一个函数。
-    const palette = chartColors(element)
+    // 普通重绘复用实例缓存；主题变化由 retheme 先刷新缓存。
+    const palette = paletteCache.get(element)
     const options = display.current
     if (lowerMode.current !== options.lower) {
       for (const line of lowerLines.current) chart.removeSeries(line)
@@ -380,7 +360,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     const setup = async (): Promise<void> => {
       const lib = await import('lightweight-charts')
       if (disposed) return
-      const palette = chartColors(element)
+      const palette = paletteCache.get(element)
       chart = lib.createChart(element, {
         width: Math.max(1, element.clientWidth),
         height: Math.max(120, Math.round(element.clientHeight)),
@@ -448,8 +428,25 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
 
       chart.timeScale().subscribeVisibleLogicalRangeChange(rememberRange)
 
+      const repaintTheme = (): void => {
+        if (chart === null) return
+        const next = paletteCache.refresh(element)
+        chart.applyOptions({
+          layout: { background: { type: lib.ColorType.Solid, color: next.background }, textColor: next.text },
+          grid: { vertLines: { color: next.grid }, horzLines: { color: next.grid } },
+          rightPriceScale: { borderColor: next.border },
+          timeScale: { borderColor: next.border },
+        })
+        paint(stateRef.current.bars)
+      }
+      const isShown = (): boolean => element.clientWidth > 0 && element.clientHeight > 0
       observer = new ResizeObserver(() => {
         if (element.clientWidth === 0 || chart === null) return
+        // 隐藏期间主题变化不解析/不绘制，恢复可见时再刷新一次并补回视口说明。
+        if (pendingTheme.current) {
+          pendingTheme.current = false
+          repaintTheme()
+        }
         const box = element.clientWidth
         // 容器高度由页面决定（候选卡占满剩余高度时由弹性布局撑开）；
         // 图表库按像素高度绘制，宽度和高度都要跟着容器走。
@@ -463,6 +460,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           applyRange(cached, stateRef.current.bars)
         }
         chart.resize(box, height, true)
+        rememberRange()
       })
       observer.observe(element)
       const cached = views.get(viewRef.current)
@@ -473,15 +471,13 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       // 主题切换只重设颜色并重绘，不重建图表：周期、可见区间与缩放都保留。
       stopTheme = watchTheme(() => {
         if (disposed || chart === null || candle === null) return
+        // 列表/隐藏页中不解析颜色也不重绘，等恢复可见由 ResizeObserver 同步。
+        if (!isShown()) {
+          pendingTheme.current = true
+          return
+        }
         const range = chart.timeScale().getVisibleLogicalRange()
-        const next = chartColors(element)
-        chart.applyOptions({
-          layout: { background: { type: lib.ColorType.Solid, color: next.background }, textColor: next.text },
-          grid: { vertLines: { color: next.grid }, horzLines: { color: next.grid } },
-          rightPriceScale: { borderColor: next.border },
-          timeScale: { borderColor: next.border },
-        })
-        paint(stateRef.current.bars)
+        repaintTheme()
         if (range !== null && range !== undefined) chart.timeScale().setVisibleLogicalRange(range)
       })
     }
@@ -498,6 +494,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         chart.remove()
       }
       chartRef.current = null
+      paletteCache.clear()
+      pendingTheme.current = false
       pendingRange.current = null
       candleRef.current = null
       volumeRef.current = null
