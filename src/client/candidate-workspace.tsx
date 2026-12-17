@@ -22,6 +22,7 @@ import {
   type CandidateRow,
   type CandidateSortColumn,
   type CandidateState,
+  type ObservationGroup,
 } from '../contracts/api.ts'
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
@@ -33,6 +34,7 @@ import { CandidateDetailCard } from './candidate-detail.tsx'
 import { CandidateList } from './candidate-list.tsx'
 import { CandidateQueueList } from './candidate-queue-list.tsx'
 import { CandidateRowPanel } from './candidate-row-panel.tsx'
+import type { ObservationGroupCache } from './observation-group-cache.ts'
 import { CandidateToolbar, DEFAULT_CANDIDATE_FILTERS, type BacklogEntry, type CandidateSummary } from './candidate-toolbar.tsx'
 import { deliveryFilters } from './collaboration-facts.ts'
 import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
@@ -40,7 +42,7 @@ import { messageOf } from './error.ts'
 import { candidateActionLabel } from './labels.ts'
 import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
 import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const VIEW_MODES = ['card', 'list'] as const
@@ -49,6 +51,7 @@ const PAGE_SIZE = 100
 
 export interface CandidateWorkspaceProps {
   active: boolean
+  groupCache?: ObservationGroupCache
   /** 挂载面：视图偏好按面分别保存，主区与会话右栏不会互相覆盖。 */
   surface: PreferenceSurface
   /** 工作台内跨入口打开目标证券时递增，用于同一页签内重新定位。 */
@@ -95,13 +98,14 @@ interface PendingObservation {
 export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactElement {
   const [queue, setQueue] = React.useState<CandidateQueueResponse | null>(null)
   const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<string | { saved: string; message: string } | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [navError, setNavError] = React.useState<string | null>(null)
   const [pendingCommand, setPendingCommand] = React.useState<PendingCommandView | null>(null)
   const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
   const [pendingObservation, setPendingObservation] = React.useState<PendingObservation | null>(null)
+  const [collapsedPending, setCollapsedPending] = React.useState<PendingAction | PendingObservation | PendingCommandView | null>(null)
   const [selection, setSelection] = React.useState<ReadonlyMap<string, CandidateRow>>(() => new Map())
   const [selectionToken, setSelectionToken] = React.useState<string | null>(null)
   const [anchor, setAnchor] = React.useState<string | null>(null)
@@ -116,8 +120,17 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const queueRef = React.useRef<CandidateQueueResponse | null>(null)
   const writeRef = React.useRef(false)
+  // 仅导航期间允许继续点队列。用最新版本串行提交最后一次点选。
+  const switching = React.useRef(false)
+  const queuedPick = React.useRef<string | null>(null)
+  const [pickTarget, setPickTarget] = React.useState<string | null>(null)
   const commandSeq = React.useRef(0)
   const readSeq = React.useRef(0)
+  // 翻页被另一条读取或命令取代时，旧请求的 finally 不再负责清除加载态。
+  const nextRead = React.useCallback((spinner = false) => {
+    setLoading(spinner)
+    return ++readSeq.current
+  }, [])
   const opened = React.useRef(0)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
@@ -155,8 +168,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const load = React.useCallback(
     async (showSpinner = true, keepError = false, offset = queueRef.current?.offset ?? 0, propagate = false) => {
       const generation = commandSeq.current
-      const read = ++readSeq.current
-      if (showSpinner) setLoading(true)
+      const read = nextRead(showSpinner)
       try {
         let next = await api.fetchQueue(PAGE_SIZE, offset)
         if (offset > 0 && next.items.length === 0) {
@@ -175,7 +187,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         if (read === readSeq.current) setLoading(false)
       }
     },
-    [applyQueue],
+    [applyQueue, nextRead],
   )
 
   /**
@@ -183,7 +195,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
    * 所以先读第一页拿到真实位置，再按位置换算页偏移；不沿用旧回执里的页号。
    */
   const loadCurrentPage = React.useCallback(async (): Promise<boolean> => {
-    const read = ++readSeq.current
+    const read = nextRead()
     try {
       let next = await api.fetchQueue(PAGE_SIZE, 0)
       if (read !== readSeq.current) return true
@@ -199,7 +211,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (read === readSeq.current) setError(messageOf(cause))
       return false
     }
-  }, [applyQueue])
+  }, [applyQueue, nextRead])
 
   const revealDetail = React.useCallback(() => {
     if (listRef.current !== null) {
@@ -212,7 +224,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   /** 只回读业务事实：Agent 写入或协作操作后刷新，不推进队列位置。 */
   const reloadFacts = React.useCallback(async () => {
     const generation = commandSeq.current
-    const read = ++readSeq.current
+    const read = nextRead()
     try {
       const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0)
       // 与 `load` 一致：命令提交或更新的读取开始后，旧响应不再落状态。
@@ -221,9 +233,30 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     } catch (cause) {
       if (generation === commandSeq.current && read === readSeq.current) setError(messageOf(cause))
     }
-  }, [applyQueue])
+  }, [applyQueue, nextRead])
 
   const factsSeen = React.useRef(props.factsToken ?? 0)
+
+  React.useEffect(() => {
+    const cache = props.groupCache
+    if (!cache) return
+    const refresh = () => {
+      if (props.active && document.visibilityState === 'visible') cache.warm()
+    }
+    const changed = () => {
+      cache.invalidate()
+      refresh()
+    }
+    window.addEventListener(api.OBSERVATION_GROUPS_CHANGED, changed)
+    document.addEventListener('visibilitychange', refresh)
+    refresh()
+    const timer = props.active ? window.setInterval(refresh, 30_000) : undefined
+    return () => {
+      window.removeEventListener(api.OBSERVATION_GROUPS_CHANGED, changed)
+      document.removeEventListener('visibilitychange', refresh)
+      window.clearInterval(timer)
+    }
+  }, [props.active, props.groupCache, props.factsToken, props.refreshToken])
 
   React.useEffect(() => {
     if (!props.active) return
@@ -309,14 +342,19 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
    * 执行一条会改变工作队列位置的命令；成功时直接应用返回的队列快照。
    * 没有确定结果时保留原 requestId 供用户核对；明确的业务拒绝则回读真实状态。
    */
-  const runCommand = React.useCallback(async (
+  const runCommand = React.useCallback(async function run(
     operation: PendingCommandView, retry = false,
-  ): Promise<boolean> => {
+  ): Promise<boolean> {
     if (writeRef.current || (pendingCommand !== null && !retry)) return false
     writeRef.current = true
     const generation = ++commandSeq.current
     // 命令开始前发出的读取，快照可能早于这次导航；返回时必须作废。
-    ++readSeq.current
+    nextRead()
+    switching.current = !retry && (operation.name === 'candidate.navigate' || operation.name === 'candidate.view')
+    if (operation.name === 'candidate.view' && typeof operation.input.candidateId === 'string') {
+      setPickTarget(operation.input.candidateId)
+    }
+    let succeeded = false
     // 导航的写锁在本次调用内同步生效，足够拦住连点；先不为约 30 ms 内就会结束的
     // 快速切换提交一轮禁用态，等回执/失败结果真正需要界面反馈时再提交状态。
     if (operation.name !== 'candidate.navigate') setBusy(true)
@@ -328,21 +366,18 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       )
       if (generation !== commandSeq.current) return false
       // 命令在途期间开始的读取也可能读到提交前的快照；统一在采用结果前作废。
-      ++readSeq.current
+      nextRead()
       setPendingCommand(null)
       // 回执重放只证明命令已提交；其中的位置快照可能已被另一入口推进，
       // 按最新事实回读，不凭旧行号继续导航（Q48）。
       // 导航/查看的紧凑回执只合并位置与当前证券；跨页或换轮时返回 false 走完整回读。
-      const applied = outcome.result?.['compact'] === true
+      const applied = !outcome.replayed && (outcome.result?.['compact'] === true
         ? applyNavigationPatch(outcome.result)
-        : applyCommandResult(outcome.result)
-      if (!outcome.replayed && applied) {
-        return true
-      }
+        : applyCommandResult(outcome.result))
       // 回执重放或回执里的队列不可用时，按最新事实读当前证券所在页；
       // 不沿用旧回执或旧列表的页偏移（03b/03c）。
-      await loadCurrentPage()
-      return true
+      succeeded = applied || await loadCurrentPage()
+      return succeeded
     } catch (cause) {
       if (generation !== commandSeq.current) return false
       if (rejected(cause)) {
@@ -356,9 +391,21 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       return false
     } finally {
       writeRef.current = false
+      switching.current = false
       setBusy(false)
+      const target = queuedPick.current
+      queuedPick.current = null
+      setPickTarget(null)
+      const current = queueRef.current
+      if (succeeded && target && current && target !== current.current?.candidateId) {
+        void run({
+          name: 'candidate.view',
+          input: { candidateId: target, expectedRevision: current.navigationRevision, compact: true },
+          requestId: crypto.randomUUID(),
+        })
+      }
     }
-  }, [applyCommandResult, applyNavigationPatch, currentCandidateId, load, loadCurrentPage, pendingCommand])
+  }, [applyCommandResult, applyNavigationPatch, load, loadCurrentPage, nextRead, pendingCommand])
 
   const runRound = React.useCallback((action: CandidateRoundAction) => {
     void runCommand({ name: 'candidate.round', input: { action }, requestId: crypto.randomUUID() })
@@ -389,7 +436,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (writeRef.current || pendingCommand !== null) return false
     writeRef.current = true
     const generation = ++commandSeq.current
-    ++readSeq.current
+    nextRead()
     setBusy(true)
     setError(null)
     try {
@@ -397,10 +444,17 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         operation.command.name, operation.command.input as JsonObject, operation.command.requestId, retry,
       )
       if (generation !== commandSeq.current) return false
-      ++readSeq.current
+      nextRead()
       setPendingObservation(null)
       const result = outcome.result
-      setNotice(typeof result.nextStep === 'string' ? result.nextStep : '观察动作已完成。')
+      if (!outcome.replayed && operation.command.name === 'observation.observe' && Array.isArray(result.groups)) {
+        props.groupCache?.observe(result.groups as unknown as ObservationGroup[])
+      } else if (outcome.replayed) {
+        props.groupCache?.invalidate()
+        props.groupCache?.warm()
+      }
+      setNotice(operation.command.name === 'observation.observe' ? null
+        : typeof result.nextStep === 'string' ? result.nextStep : '观察动作已完成。')
       // 回执重放的位置快照按最新事实核对；只有刚提交、目标仍是当前候选且版本不旧时
       // 才直接采用。对非当前股票的动作按当前页回读，避免跨页时跳到别的位置。
       const targetsCurrent = operation.candidateId === currentCandidateId()
@@ -420,24 +474,25 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (generation !== commandSeq.current) return false
       if (rejected(cause)) {
         setPendingObservation(null)
+        props.groupCache?.invalidate()
+        props.groupCache?.warm()
         setError(messageOf(cause))
         await load(false, true)
       } else {
         setPendingObservation(operation)
-        setError('观察动作结果未知；可用原请求核对，不会重复写入。')
       }
       return false
     } finally {
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, pendingCommand])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, nextRead, pendingCommand, props.groupCache])
 
   const submitAction = React.useCallback(async (operation: PendingAction, retry = false) => {
     if (writeRef.current || pendingCommand !== null) return
     writeRef.current = true
     const generation = ++commandSeq.current
-    ++readSeq.current
+    nextRead()
     setBusy(true)
     setError(null)
     setNotice(null)
@@ -458,7 +513,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             mode: operation.scope.kind,
             items: request.items,
           } as unknown as JsonObject, request.requestId, retry)
-          ++readSeq.current
+          nextRead()
           outcomes.push(api.readCandidateAction(outcome.result))
           if (outcome.replayed) {
             // 重放只证明决定已保存；位置快照可能已被另一入口推进。
@@ -514,7 +569,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         await load(false, true)
         return
       }
-      setNotice(`${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存`)
+      const saved = `${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存`
+      setNotice(saved)
       // 单股决定正常带着匹配当前页的队列回执，不再重复读同一页（03c）；
       // 回执重放、当前股票跨页但队列不可用时按最新位置读当前页；非当前股票的动作
       // 保持当前页回读。回读失败也保留“已保存”，另说跳转未确认。
@@ -523,8 +579,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (replayed || !appliedQueue) {
         const refreshed = replayed || singleCurrent ? await loadCurrentPage() : await load(false)
         if (!refreshed) {
-          setError(`${entry.name || entry.code}：${candidateActionLabel(operation.action)}已保存；`
-            + '读取最新候选队列失败，请稍后重新读取。')
+          setError({ saved, message: '读取最新候选队列失败，请稍后重新读取。' })
         }
       }
     } catch (cause) {
@@ -539,7 +594,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (generation === commandSeq.current) setBusy(false)
       writeRef.current = false
     }
-  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, pendingCommand])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, nextRead, pendingCommand])
 
   const submitSingleAction = React.useCallback((action: CandidateAction, item: CandidateActionItem) => {
     const requests: PendingAction['requests'] = [{ requestId: crypto.randomUUID(), items: [item] }]
@@ -548,6 +603,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const openCandidate = React.useCallback((candidateId: string) => {
     const current = queueRef.current
+    if (switching.current && pendingCommand === null) {
+      queuedPick.current = candidateId
+      setPickTarget(candidateId)
+      return
+    }
     if (current === null || writeRef.current || busy || pendingCommand !== null) return
     if (listRef.current !== null) listEntry.current = candidateId
     revealDetail()
@@ -874,10 +934,57 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   ) : null
 
   const roundActionBlocked = rowActionBlocked || queue === null
+  const pending = pendingAction ?? pendingObservation ?? pendingCommand
+  const collapsed = pending !== null && pending === collapsedPending && !error
+  const closeFeedback = (): void => {
+    setError(null)
+    setNotice(null)
+    setCollapsedPending(pending)
+  }
+  React.useEffect(() => {
+    if (!notice || typeof window === 'undefined') return
+    const timer = window.setTimeout(() => setNotice(null), 3500)
+    return () => window.clearTimeout(timer)
+  }, [notice])
 
   return (
     <div ref={rootRef} className="ds-candidate-workspace" data-view={mode}
       data-fill={showSideQueue ? 'detail' : undefined} hidden={!props.active}>
+      <div className="ds-candidate-feedback-anchor">
+        {collapsed ? (
+          <button type="button" className="ds-candidate-reopen" onClick={() => setCollapsedPending(null)}>
+            待核对
+          </button>
+        ) : error || pending || notice || loading ? (
+          <section className="ds-candidate-feedback" aria-label="候选操作状态"
+            data-tone={error ? 'error' : pending ? 'pending' : 'info'}>
+            <div className="ds-candidate-feedback-body">
+              {error && typeof error !== 'string' && <span role="status">{error.saved}</span>}
+              {error && <span role="alert">{typeof error === 'string' ? error : error.message}</span>}
+              {pendingAction && <>
+                <span role="alert">归类结果待确认。</span>
+                <button type="button" style={button(false)} disabled={busy} onClick={retryAction}>用原请求重试</button>
+              </>}
+              {pendingObservation && <>
+                <span role="alert">观察动作结果未知（{pendingObservation.candidateName} · {pendingObservation.candidateCode}）。</span>
+                <button type="button" style={button(false)} disabled={busy}
+                  onClick={() => void submitObservation(pendingObservation, true)}>核对观察结果</button>
+              </>}
+              {pendingCommand && <>
+                <span role="alert">{navError ?? '正在核对队列操作…'}</span>
+                <button type="button" style={button(false)} disabled={busy} onClick={retryCommand}>
+                  {pendingCommand.name === 'candidate.navigate' ? '重试切换' : '核对队列操作回执'}
+                </button>
+              </>}
+              {!error && !pending && <span role="status">{loading ? '正在读取候选队列…' : notice}</span>}
+            </div>
+            {error || pending || !loading ? (
+              <button type="button" className="ds-candidate-feedback-close" aria-label="关闭候选提示"
+                onClick={closeFeedback}>×</button>
+            ) : null}
+          </section>
+        ) : null}
+      </div>
       <div className="ds-candidate-content" style={stack}>
         <CandidateToolbar
           active={props.active}
@@ -901,43 +1008,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
           onBacklog={openBacklog}
         />
 
-        <section className="ds-candidate-feedback" aria-label="候选操作状态">
-          {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-          {notice === null ? null : <span style={note} role="status">{notice}</span>}
-          {pendingAction === null ? null : (
-            <div style={row}>
-              <span role="alert" style={note}>归类结果待确认。</span>
-              <button type="button" style={button(false)} disabled={busy} onClick={retryAction}>
-                用原请求重试
-              </button>
-            </div>
-          )}
-          {pendingObservation === null ? null : (
-            <div style={row}>
-              <span style={note}>
-                观察动作结果未知（{pendingObservation.candidateName} · {pendingObservation.candidateCode}）。
-              </span>
-              <button type="button" style={button(false)} disabled={busy}
-                onClick={() => void submitObservation(pendingObservation, true)}>
-                核对观察结果
-              </button>
-            </div>
-          )}
-          {pendingCommand === null ? null : (
-            <button type="button" style={button(false)} disabled={busy} onClick={retryCommand}>
-              核对队列操作回执
-            </button>
-          )}
-          {navError === null ? null : (
-            <div style={row}>
-              <span style={{ ...note, color: color.error }} role="alert">{navError}</span>
-              <button type="button" style={button(false)} disabled={busy} onClick={retryCommand}>
-                重试切换
-              </button>
-            </div>
-          )}
-          {loading ? <span style={note}>正在读取候选队列…</span> : null}
-        </section>
 
         {mode === 'list' && selection.size > 0 ? (
           <CandidateBatchBar
@@ -1016,12 +1086,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <span style={cardTitle}>{queue?.view === 'previous' ? '上一轮队列' : '候选队列'}</span>
                 <span style={note}>{queue?.queueTotal ?? 0} 只</span>
               </div>
-              <CandidateQueueList items={queue?.items ?? []} currentId={currentId}
-                disabled={loading || busy || pendingCommand !== null} onOpen={openCandidate} />
-              <p className="ds-candidate-queue-foot" style={{ ...note, margin: 0 }}>
-                {queue?.view === 'previous' ? '正在回看上一轮' : '本轮'}：已归类 {queue?.counts.processed ?? 0} / {queue?.counts.total ?? 0} 只
-                · 已查看 {queue?.counts.viewed ?? 0} 只 · 待归类 {queue?.counts.unprocessed ?? 0} 只
-              </p>
+              <CandidateQueueList key={queue?.offset} items={queue?.items ?? []} currentId={currentId}
+                active={props.active && !queueCollapsed} pendingId={pickTarget}
+                disabled={loading || (busy && pickTarget === null) || pendingCommand !== null} onOpen={openCandidate} />
               {pagination}
             </section>
             <button type="button" aria-label={queueToggleLabel} title={queueToggleLabel}
@@ -1148,6 +1215,8 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
       {rowPanel === null ? null : (
         <CandidateRowPanel candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked}
+          groupCache={props.groupCache}
+          initialDetail={current?.candidateId === rowPanel.candidate.candidateId ? current : null}
           onObservationSubmit={submitRowObservation} onNotesChanged={async () => { await load(false) }} onClose={closeRowPanel} />
       )}
 

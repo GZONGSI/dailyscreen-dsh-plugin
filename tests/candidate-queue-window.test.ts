@@ -2,10 +2,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { QUEUE_OVERSCAN, QUEUE_ROW_ESTIMATE, queueWindowLayout } from '../src/client/candidate-queue-window.ts'
+import { QUEUE_OVERSCAN, QUEUE_ROW_ESTIMATE, queueFollowTop, queueWindowLayout } from '../src/client/candidate-queue-window.ts'
 
 const ids = (count: number): string[] => Array.from({ length: count }, (_, index) => `${String(index).padStart(6, '0')}.SZ`)
 const stride = (height = QUEUE_ROW_ESTIMATE): number => height + 4
+
+test('切股跟随只在靠近边缘时滚动，远跳按实际行高定位并限制在首尾之间', () => {
+  const rows = ids(100)
+  const layout = queueWindowLayout(rows, new Map([[rows[55]!, 88]]), 0, 500)
+  assert.equal(queueFollowTop(layout, 4, 0, 500), 0)
+  assert.equal(queueFollowTop(layout, 55, 0, 500), layout.starts[55]! + 88 + 2 * stride() - 500)
+  assert.equal(queueFollowTop(layout, 25, 3000, 500), layout.starts[25]! - 2 * stride())
+  assert.equal(queueFollowTop(layout, 99, 0, 500), layout.total - 500)
+  assert.equal(queueFollowTop(layout, 0, 3200, 500), 0)
+  assert.equal(queueFollowTop(layout, -1, 800, 500), 800)
+})
 
 test('空队列不挂载行、不产生负占位', () => {
   assert.deepEqual(queueWindowLayout([], new Map(), 0, 576), { heights: [], starts: [], total: 0, first: 0, last: -1, top: 0, bottom: 0, pinned: null })

@@ -31,7 +31,7 @@ import { messageOf } from './error.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, color, errorText, mono, note, row } from './theme.ts'
 import { WebWencaiCarrier } from './wencai-assistant.ts'
-import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
+import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestOptions, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
 import {
   HANDOFF_SOURCE,
   registerHandoff,
@@ -40,7 +40,29 @@ import {
   type HandoffOperation,
 } from './wencai-transfer.ts'
 
+// DSH 切换主区会卸载 main 槽。webview 一旦脱离文档就会销毁，
+// 因此只把桌面主区这一个页面放在稳定的主栏里，由面板内的锚点决定位置。
+interface MainWencai {
+  panel: Element
+  container: HTMLDivElement
+  options: DesktopWencaiGuestOptions
+  guest: DesktopWencaiGuest
+  ready: Promise<void>
+}
+
+let mainWencai: MainWencai | undefined
+
+export function disposeMainWencai(): void {
+  const page = mainWencai
+  mainWencai = undefined
+  if (!page) return
+  delete page.options.onState
+  void page.guest.release()
+  page.container.remove()
+}
+
 export interface WencaiWorkspaceProps {
+  surface?: 'main' | 'session'
   /** 工作区是否可见；Web 切走时释放连接与监听，Desktop 默认保留 guest。 */
   active: boolean
   /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重跑一次页面探测（不重新导航）。 */
@@ -306,65 +328,57 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   // Desktop guest：首次打开问财页后默认保留；切页签不释放，关闭插件/应用才释放。
   const keepGuest = desktop !== null && (props.active || everOpened)
   React.useEffect(() => {
-    if (desktop === null) return undefined
-    if (!keepGuest) {
-      const guest = guestRef.current
-      guestRef.current = null
-      if (guest !== null) {
-        void guest.release()
-        if (alive.current) {
-          setGuestState({ phase: 'released', message: null, url: null, title: null })
-          setProbe(null)
-          setConnection('idle')
-          setConnectionMessage(null)
-        }
-      }
-      return undefined
-    }
+    const host = hostRef.current
+    if (!desktop || !keepGuest || !host) return
+    const panel = props.surface === 'main' ? host.closest('[data-global-panel]') : null
+    if (panel && mainWencai && mainWencai.panel !== panel) disposeMainWencai()
+    const saved = panel ? mainWencai : undefined
+    const options = saved?.options ?? { bridge: desktop.bridge, loadExtractSource: api.fetchWencaiExtractSource }
+    const guest = saved?.guest ?? new DesktopWencaiGuest(options)
     let cancelled = false
-    let mounted: DesktopWencaiGuest | undefined
-    const guest = new DesktopWencaiGuest({
-      bridge: desktop.bridge,
-      loadExtractSource: api.fetchWencaiExtractSource,
-      onState: (state) => {
-        if (!alive.current || guestRef.current !== mounted) return
-        const url = wencaiPageUrl(state.url)
-        if (url !== null) {
-          if (lastSeenUrlRef.current !== null && lastSeenUrlRef.current !== url) {
-            setPageConfirmed(false)
-            probeAttempts.current = 0
-          }
-          lastSeenUrlRef.current = url
-          lastUrlRef.current = url
-        }
-        setGuestState(state)
-        if (state.phase === 'failed') {
-          setPageConfirmed(false)
-          setConnection('failed')
-          setConnectionMessage(state.message)
-        } else if (state.phase === 'ready') {
-          setConnection('connected')
-          setConnectionMessage(null)
-        } else if (state.phase === 'acquiring' || state.phase === 'loading') {
-          setPageConfirmed(false)
-          setConnection('opening')
-          setConnectionMessage(null)
-        } else if (state.phase === 'released') {
-          setPageConfirmed(false)
-        }
-      },
-    })
-    mounted = guest
     guestRef.current = guest
-    void (async () => {
-      if (hostRef.current === null) return
-      await guest.attach(hostRef.current)
-      if (cancelled) {
-        await guest.release()
-        return
+    const onState = (state: DesktopWencaiGuestState) => {
+      if (cancelled || !alive.current || guestRef.current !== guest) return
+      const url = wencaiPageUrl(state.url)
+      if (url !== null) {
+        if (lastSeenUrlRef.current !== null && lastSeenUrlRef.current !== url) {
+          setPageConfirmed(false)
+          probeAttempts.current = 0
+        }
+        lastSeenUrlRef.current = url
+        lastUrlRef.current = url
       }
-      const url = lastUrlRef.current ?? buildWencaiReadUrl(queryRef.current)
-      await guest.load(url)
+      setGuestState(state)
+      if (state.phase === 'failed') {
+        setPageConfirmed(false)
+        setConnection('failed')
+        setConnectionMessage(state.message)
+      } else if (state.phase === 'ready') {
+        setConnection('connected')
+        setConnectionMessage(null)
+      } else if (state.phase === 'acquiring' || state.phase === 'loading') {
+        setPageConfirmed(false)
+        setConnection('opening')
+        setConnectionMessage(null)
+      } else if (state.phase === 'released') {
+        setPageConfirmed(false)
+      }
+    }
+    options.onState = onState
+    let container = saved?.container ?? host
+    if (panel && !saved) {
+      container = host.ownerDocument.createElement('div')
+      container.className = 'ds-main-wencai-page'
+      panel.append(container)
+    }
+    const ready = saved?.ready ?? guest.attach(container).then(() =>
+      guest.load(lastUrlRef.current ?? buildWencaiReadUrl(queryRef.current)))
+    if (panel) {
+      mainWencai = { panel, container, guest, options, ready }
+      container.hidden = false
+    }
+    if (saved) onState(guest.state)
+    void ready.then(async () => {
       if (alive.current && !cancelled && guestRef.current === guest) {
         setGuestGeneration((value) => value + 1)
         const next = await guest.probe()
@@ -381,7 +395,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           }
         }
       }
-    })().catch((cause) => {
+    }).catch((cause) => {
       if (!alive.current || cancelled) return
       setPageConfirmed(false)
       setConnection('failed')
@@ -389,10 +403,16 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     })
     return () => {
       cancelled = true
-      void guest.release()
+      if (options.onState === onState) {
+        delete options.onState
+        if (panel) {
+          container.hidden = true
+          guest.cancelRead()
+        } else void guest.release()
+      }
       if (guestRef.current === guest) guestRef.current = null
     }
-  }, [desktop, keepGuest, guestRemount])
+  }, [desktop, keepGuest, guestRemount, props.surface])
 
   // Web：切走时释放连接和监听（保留问财标签页），并清掉当前页面探测状态。
   React.useEffect(() => {
@@ -671,6 +691,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     setError(null)
     setProbe(null)
     setPageConfirmed(false)
+    if (mainWencai?.guest === guestRef.current) disposeMainWencai()
     setGuestRemount((value) => value + 1)
   }
 
@@ -917,6 +938,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         >
           <div
             ref={hostRef}
+            data-wencai-anchor={props.surface === 'main' && props.active ? '' : undefined}
             className="ds-wencai-carrier"
             data-wencai-guest=""
             aria-busy={guestState.phase !== 'ready'}

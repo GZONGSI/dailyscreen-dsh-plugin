@@ -16,6 +16,16 @@ export interface QueueWindowLayout {
   pinned: number | null
 }
 
+/** 当前行靠近边缘时才移动，给继续切股留两行空间。远跳也只滚动队列本身。 */
+export function queueFollowTop(layout: QueueWindowLayout, index: number, top: number, height: number): number {
+  const start = layout.starts[index]
+  const row = layout.heights[index]
+  if (start === undefined || row === undefined || height <= 0) return top
+  const margin = Math.min(2 * (QUEUE_ROW_ESTIMATE + QUEUE_ROW_GAP), Math.max(0, (height - row) / 2))
+  const desired = Math.min(start - margin, Math.max(top, start + row + margin - height))
+  return Math.max(0, Math.min(desired, layout.total - height))
+}
+
 export function queueWindowLayout(
   ids: readonly string[],
   measured: ReadonlyMap<string, number>,

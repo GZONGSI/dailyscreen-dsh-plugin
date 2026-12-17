@@ -229,6 +229,7 @@ export async function adoptDirectoryConfig(marketAuto: boolean): Promise<StatusP
 
 /** 执行一条命令；`requestId` 由调用方持有，绝不由服务端代造。 */
 export const MARKET_REQUESTED = 'dailyscreen:market-requested'
+export const OBSERVATION_GROUPS_CHANGED = 'dailyscreen:observation-groups-changed'
 
 export async function execute(requestId: string, command: Command): Promise<ExecuteResponse> {
   const response = await request('/execute', {
@@ -253,6 +254,10 @@ export async function execute(requestId: string, command: Command): Promise<Exec
   if (body?.pendingAck === true) acknowledgePending(requestId)
   if (['import.submit', 'import.retry', 'import.resolve', 'market.refresh'].includes(command.name)) {
     if (typeof window !== 'undefined') window.dispatchEvent?.(new Event(MARKET_REQUESTED))
+  }
+  if (command.name.startsWith('observation.group.') ||
+      ['observation.membership.save', 'observation.star.set', 'observation.leave'].includes(command.name)) {
+    if (typeof window !== 'undefined') window.dispatchEvent?.(new Event(OBSERVATION_GROUPS_CHANGED))
   }
   return body
 }
@@ -534,7 +539,7 @@ export async function fetchMarketStatus(
   )
 }
 
-/** 规范行情序列；`before` 为排他游标，用于「看更早」。 */
+/** 规范行情序列；`before` 为读取历史页的排他游标。 */
 export async function fetchMarketSeries(
   securityId: string,
   period: MarketPeriod,

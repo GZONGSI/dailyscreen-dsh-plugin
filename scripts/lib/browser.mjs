@@ -41,6 +41,15 @@ async function verifyGlobalProgress({ evaluate, setViewport, assert, label }) {
   const positions = () => evaluate(`[...document.querySelectorAll('.ds-nav button')].map(b => b.getBoundingClientRect().x).join(',')`)
   await poll(() => evaluate(`!!document.querySelector('.ds-run-percent')`), 3000)
   const start = await positions()
+  const outsideTab = () => evaluate(`(() => {
+    const tab = document.querySelector('.ds-data-tab')
+    const percent = tab?.querySelector('.ds-run-percent')
+    if (!percent) return false
+    const bounds = tab.getBoundingClientRect()
+    const value = percent.getBoundingClientRect()
+    return value.left > bounds.right && value.right <= tab.closest('.ds-nav').getBoundingClientRect().right + 1
+  })()`)
+  assert(await outsideTab(), label + '：空闲时数字占位在数据后台按钮外')
   await evaluate(`(() => {
     const original = window.fetch
     window.__progressFetch = original
@@ -63,7 +72,7 @@ async function verifyGlobalProgress({ evaluate, setViewport, assert, label }) {
     assert(await show('queued', 0, 'preparing'), label + '：未知总数显示准备线')
     assert(await show('running', 100, 'running') && await evaluate(`document.querySelector('.ds-run-percent').dataset.value === '67%' &&
       document.querySelector('.ds-data-tab').title.includes('测试证券')`), label + '：宽屏显示进度和当前证券')
-    assert(start === await positions(), label + '：进度出现不改变页签位置')
+    assert(await outsideTab() && start === await positions(), label + '：进度数字在按钮外且不改变页签位置')
     await setViewport(380, 900)
     assert(await poll(() => evaluate(`!!document.querySelector('.ds-run-line') && !document.querySelector('.ds-run-percent')`), 3000),
       label + '：窄栏只显示细线')
@@ -1623,6 +1632,22 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         label + '：可独立切换历史批次')
       await clickButton('返回最新批次')
       assert(await poll(latestVisible, 5000), label + '：从历史返回最新批次')
+      for (const width of [1440, 380]) {
+        await setViewport(width, 900)
+        const layout = await evaluate(`(() => {
+          const history = document.querySelector('[aria-label="导入历史"]').getBoundingClientRect()
+          const result = document.querySelector('.ds-import-result')
+          const card = result.getBoundingClientRect()
+          const header = result.querySelector('.ds-import-result-header').getBoundingClientRect()
+          const action = result.querySelector('.ds-import-classify:enabled')?.getBoundingClientRect()
+          return {
+            ordered: ${width} === 1440 ? history.right <= card.left : card.bottom <= history.top,
+            prominent: !!action && action.top >= header.bottom && action.height >= 44 &&
+              Math.abs(action.width - header.width) < 1,
+          }
+        })()`)
+        assert(layout.ordered && layout.prominent, label + '：' + width + ' 像素下记录与批次位置正确，开始归类独占一行')
+      }
       await verifyGlobalProgress({ evaluate, setViewport, assert, label })
       assert(session.exceptions.length === 0, label + '：导入和数据中心没有未捕获异常')
       return
@@ -2313,7 +2338,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const ordinary = list.querySelector('tbody tr:not([data-current]):not([data-batch-selected])')
           const active = list.querySelector('tbody tr[data-current]')
           const head = [...list.querySelectorAll('th[data-column]')]
-          const widths = head.slice(1, -1).map((cell) => cell.getBoundingClientRect().width)
+          const actionsFit = [...list.querySelectorAll('td[data-column=actions]')].every(cell => {
+            const buttons = [...cell.querySelectorAll('button')]
+            return buttons.every((button, index) => button.scrollWidth <= button.clientWidth + 1 &&
+              (index === 0 || button.getBoundingClientRect().left >= buttons[index - 1].getBoundingClientRect().right + 4))
+          })
           const checkboxCentered = (cell) => {
             const box = cell.querySelector('input').getBoundingClientRect()
             const c = cell.getBoundingClientRect()
@@ -2324,7 +2353,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             columns: head.slice(1).map((th) => th.innerText.trim().replace(/ [↑↓]$/, '')),
             centered: getComputedStyle(ordinary.cells[1]).verticalAlign === 'middle',
             checkCentered: checkboxCentered(head[0]) && checkboxCentered(ordinary.cells[0]),
-            equalWidths: Math.max(...widths) - Math.min(...widths) < 1 && head.at(-1).offsetWidth >= 245,
+            actionsFit: actionsFit && head[1].offsetWidth + head[2].offsetWidth < head.at(-1).offsetWidth,
             centeredText: head.slice(1).every((cell) => getComputedStyle(cell).textAlign === 'center')
               && [...ordinary.cells].slice(1).every((cell) => getComputedStyle(cell).textAlign === 'center'),
             bold: Number(getComputedStyle(ordinary.querySelector('[data-open-candidate]')).fontWeight) >= 600,
@@ -2334,7 +2363,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           }
         })()`), 10_000)
         assert(listLayout?.columns.join('/') === '证券/代码/最近入选日期/收盘价/涨跌幅/处理状态/已观察/导入次数/操作'
-          && listLayout.centered && listLayout.checkCentered && listLayout.equalWidths && listLayout.centeredText
+          && listLayout.centered && listLayout.checkCentered && listLayout.actionsFit && listLayout.centeredText
           && listLayout.bold && listLayout.white && listLayout.highlight
           && listLayout.bottomGap >= 0 && listLayout.bottomGap <= 24,
         `${label}：主区列表显示完整列、白底、整行高亮与填满布局（${JSON.stringify(listLayout)}）`)
@@ -2348,9 +2377,10 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             actions: [...row.querySelectorAll('[data-row-action]')].map((button) => button.textContent.trim()),
           }
         })()`)
-        assert(listTarget?.actions.join('/') === '加入观察/跳过/新增笔记', `${label}：候选列表直接显示三项行内操作`)
+        assert(['加入观察/暂不关注/稍后处理', '保留观察/移出观察/稍后处理'].includes(listTarget?.actions.join('/')),
+          `${label}：候选列表直接显示三项行内操作`)
         if (listTarget) {
-          for (const selector of ['[data-open-candidate]', '[data-row-action="newNote"]']) {
+          for (const selector of ['[data-open-candidate]', '[data-row-action="later"]']) {
             const point = await evaluate(`(() => {
               const button = document.querySelector('[data-candidate-id=${JSON.stringify(listTarget.id)}] ${selector}')
               const r = button?.getBoundingClientRect()
@@ -3154,7 +3184,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             retryButtons[0].click()
             return true
           })()`)
-          assert(clicked === true && (await waitForText(message, 30_000)) === true, `${label}：唯一核对入口显示原回执的完成提示`)
+          assert(clicked === true, `${label}：唯一核对入口可点击`)
+          if (message) assert(await waitForText(message, 30_000), `${label}：显示原回执的完成提示`)
           assert((await poll(() => evaluate(`(() => {
             const refresh = document.querySelector('.dailyscreen-workbench .ds-refresh')
             return refresh !== null && !!refresh.offsetWidth && !refresh.disabled && !document.body.innerText.includes('核对观察结果')
@@ -3419,7 +3450,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('确认并完成归类')) === 'clicked', `${label}：确认加入观察并完成归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'observed', 30_000)) === true,
         `${label}：正式详情读回 observed 与观察组`)
-      await recoverObservation('已加入或保留观察')
+      await recoverObservation()
+      assert(await evaluate("!document.body.innerText.includes('已加入或保留观察')"), `${label}：加入观察后不显示重复的归类成功提示`)
       assert((await poll(async () => {
         const current = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
         return current.navigationRevision === observationStart.navigationRevision + 1 &&
@@ -4286,7 +4318,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const pinnedName = row.cells[1].getBoundingClientRect()
           const imports = row.querySelector('[data-column=sourceCount]').getBoundingClientRect()
           const actions = row.querySelector('[data-column=actions]').getBoundingClientRect()
-          const reachable = list.scrollLeft > 0 && imports.right <= actions.left + 1
+          const reachable = [...list.querySelectorAll('[data-row-action]')].every(button => button.scrollWidth <= button.clientWidth + 1)
+            && list.scrollLeft > 0 && imports.right <= actions.left + 1
             && actions.right <= list.getBoundingClientRect().right + 1 && actions.left >= pinnedName.right - 1
             && Math.abs(name.left - pinnedName.left) < 1
           list.scrollLeft = 0

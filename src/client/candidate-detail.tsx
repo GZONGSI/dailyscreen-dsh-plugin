@@ -22,7 +22,6 @@ import { fetchCandidate } from './api.ts'
 import { candidateStateLabel, candidateStateTone, candidateViewedLabel } from './labels.ts'
 import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
-import { GroupStarSection } from './observation-stars.tsx'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { AttachReferenceButton } from './reference.tsx'
 import { SecurityEvidence } from './security-evidence.tsx'
@@ -167,6 +166,7 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
   const quote = candidate.close === null || candidate.close === undefined
     ? quoteFallback ?? null
     : { close: candidate.close, changePct: candidate.changePct, quoteTradeDate: candidate.quoteTradeDate }
+  const tone = quoteTone(quote?.changePct) ?? undefined
 
   return (
     <section className="ds-security-detail" style={card} aria-label={label}>
@@ -191,8 +191,8 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
               <span className="ds-security-no-quote">行情未取得</span>
             ) : (
               <>
-                <strong>{quotePrice(quote.close)}</strong>
-                <span className="ds-security-change" data-tone={quoteTone(quote.changePct) ?? undefined}>
+                <strong data-tone={tone}>{quotePrice(quote.close)}</strong>
+                <span className="ds-security-change" data-tone={tone}>
                   {quoteChange(quote.changePct)}
                 </span>
                 <small>截至 {quote.quoteTradeDate ?? '日期未知'}</small>
@@ -224,7 +224,6 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
         </div>
       </header>
       <div className="ds-security-main">
-        {groups.length === 0 ? null : <GroupStarSection key={`stars:${candidate.securityId}`} security={candidate} busy={busy} flat onChanged={onReload} />}
         <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code}
           nearby={nearby} configurable={menu !== undefined} observationGroups={groups} />
         <NoteSection key={candidate.securityId}

@@ -38,8 +38,6 @@ export interface GroupStarSectionProps {
   allowJoin?: boolean
   /** 观察详情使用单一目标组；null 表示由用户选择。 */
   focusGroupId?: string | null
-  /** 嵌在个股详情卡里时用分隔线代替第二层卡片，避免卡中卡。 */
-  flat?: boolean
   /** 星标成功后的业务事实回读；由调用方重新读取候选/详情。 */
   onChanged: () => void | Promise<void>
 }
@@ -107,16 +105,12 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
   }
 
   return (
-    <section className="ds-star-section" data-flat={props.flat === true ? '' : undefined}
-      style={props.flat === true
-        ? { ...card, border: 0, borderTop: `1px solid ${color.border}`, borderRadius: 0, padding: '8px 0 0', gap: 4, background: 'transparent' }
-        : { ...card, gap: 8 }}
-      aria-label="组内星标">
+    <section className="ds-star-section" style={{ ...card, gap: 8 }} aria-label="组内星标">
       <div style={cardHeader}>
-        <span style={props.flat === true ? { ...cardTitle, fontSize: 13, fontWeight: 650, color: color.muted } : cardTitle}>组内星标</span>
+        <span style={cardTitle}>组内星标</span>
         {groups.length === 0
           ? <span style={badge('idle')}>未加入观察组</span>
-          : props.flat === true ? null : <span style={note}>星标按观察组分别生效。</span>}
+          : <span style={note}>星标按观察组分别生效。</span>}
         <span style={{ flex: 1 }} />
       </div>
       {groups.length === 0 ? (
@@ -171,19 +165,14 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                     </>
                   ) : (
                     <>
-                      <button type="button" style={button(props.flat === true ? false : true)} disabled={locked}
+                      <button type="button" style={button(true)} disabled={locked}
                         onClick={() => {
                           if (focused) setEditing({ groupId: group.groupId, reason: '' })
                           else void submit(group, true, null)
                         }}>
                         加星
                       </button>
-                      {focused ? null : props.flat === true ? (
-                        <button type="button" className="ds-detail-link" disabled={locked}
-                          onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
-                          加星并写理由
-                        </button>
-                      ) : (
+                      {focused ? null : (
                         <button type="button" style={button(false)} disabled={locked}
                           onClick={() => setEditing({ groupId: group.groupId, reason: '' })}>
                           加星并写理由
@@ -216,10 +205,6 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                       取消
                     </button>
                   </form>
-                ) : props.flat === true ? (
-                  group.starred && group.reason !== null
-                    ? <span style={{ ...note, overflowWrap: 'anywhere' }}>理由：{group.reason}</span>
-                    : null
                 ) : (
                   <span style={note}>
                     {group.starred
@@ -253,7 +238,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
           mode="observe"
           candidate={props.security}
           currentGroups={[]}
-          initialStar
+          joinWithStar
           disabled={disabled}
           onChanged={props.onChanged}
           onFeedback={(message, isError) => {

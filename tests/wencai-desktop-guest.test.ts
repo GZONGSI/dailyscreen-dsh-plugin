@@ -314,6 +314,20 @@ test('read 轮询提取器 job，回调进度并返回结果', async () => {
   await mounted.guest.release()
 })
 
+test('离开主区停止轮询，返回后原页可以再次读取', async () => {
+  const mounted = await mountedGuest()
+  const extractor = installExtractor(mounted.element, () => JSON.stringify({ state: 'running' }))
+  const reading = mounted.guest.read(() => {})
+  await flush()
+  assert.equal(extractor.polls(), 1)
+  mounted.guest.cancelRead()
+  await assert.rejects(reading, /已停止读取/)
+  assert.equal(mounted.element.removed, false)
+  installExtractor(mounted.element, () => JSON.stringify({ state: 'done', result: READ_RESULT }))
+  assert.deepEqual(await mounted.guest.read(() => {}), READ_RESULT)
+  await mounted.guest.release()
+})
+
 test('job 报告 error 时 read 抛出带原因的异常', async () => {
   const mounted = await mountedGuest()
   installExtractor(mounted.element, () => JSON.stringify({

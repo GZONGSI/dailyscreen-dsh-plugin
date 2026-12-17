@@ -7,10 +7,13 @@ import type { PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { NoteSection } from './notes.tsx'
 import { GroupPickerDialog } from './observation-actions.tsx'
+import type { ObservationGroupCache } from './observation-group-cache.ts'
 import { button, card, color, errorText, note, row } from './theme.ts'
 
 interface CandidateRowPanelProps {
   candidate: CandidateRow
+  initialDetail?: CandidateDetail | null
+  groupCache?: ObservationGroupCache
   action: CandidateRowPanelAction
   disabled: boolean
   onObservationSubmit: (command: PendingCommand) => Promise<boolean>
@@ -20,7 +23,10 @@ interface CandidateRowPanelProps {
 
 /** 只读加载选组资料和笔记。归类写入由工作区提交。 */
 export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactElement {
-  const [detail, setDetail] = React.useState<CandidateDetail | null>(null)
+  const action = props.action
+  const groupAction = action === 'observe' || action === 'leave'
+  const [detail, setDetail] = React.useState<CandidateDetail | null>(() =>
+    groupAction && props.initialDetail?.groups ? props.initialDetail : null)
   const [error, setError] = React.useState<string | null>(null)
   const readSequence = React.useRef(0)
   const candidateId = props.candidate.candidateId
@@ -37,12 +43,10 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
   }, [candidateId])
 
   React.useEffect(() => {
-    void readDetail()
+    if (detail === null) void readDetail()
     return () => { ++readSequence.current }
-  }, [readDetail])
+  }, [readDetail, detail])
 
-  const action = props.action
-  const groupAction = action === 'observe' || action === 'leave'
   const changed = detail !== null && groupAction && !candidateControls(detail).includes(action)
   if (detail === null || changed) {
     return (
@@ -62,6 +66,7 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
 
   if (groupAction) {
     return <GroupPickerDialog mode={action} title={candidateControlLabel[action]} candidate={detail} currentGroups={detail.groups ?? []}
+      groupCache={props.groupCache}
       disabled={props.disabled} onSubmit={props.onObservationSubmit} onClose={props.onClose} />
   }
 

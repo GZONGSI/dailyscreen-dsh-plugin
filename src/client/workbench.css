@@ -36,6 +36,22 @@
 .dailyscreen-workbench .ds-topbar { grid-row: 1; }
 .dailyscreen-workbench .ds-workbench-banner { grid-row: 2; min-width: 0; }
 
+[data-wencai-anchor] { anchor-name: --ds-main-wencai; }
+.ds-main-wencai-page:not([hidden]) {
+  position: absolute;
+  z-index: 1;
+  position-anchor: --ds-main-wencai;
+  top: anchor(top, 0px);
+  left: anchor(left, 0px);
+  width: anchor-size(width, 0px);
+  height: anchor-size(height, 0px);
+  overflow: hidden;
+  border-radius: 8px;
+}
+.ds-main-wencai-page[hidden],
+[data-global-panel]:not(:has([data-wencai-anchor])) > .ds-main-wencai-page { display: none; }
+.ds-main-wencai-page webview { width: 100%; height: 100%; border: 0; }
+
 .dailyscreen-workbench:fullscreen {
   width: 100%;
   height: 100%;
@@ -82,7 +98,9 @@
   align-items: center;
   /* 首尾自动外边距负责居中；内容溢出时自动归零，首项仍从可以滚动到的左缘开始。 */
   justify-content: flex-start;
-  gap: 24px;
+  /* 六个中文页签各 80px，另留 40px 显示进度。空间不足时先缩小五处间距。 */
+  --ds-nav-gap: clamp(0px, 20% - 104px, 24px);
+  gap: var(--ds-nav-gap);
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -158,10 +176,19 @@
 }
 
 .dailyscreen-workbench .ds-nav .ds-data-tab { position: relative; }
+/* 补足末尾的进度空间，空闲时也不挤动页签。 */
+.dailyscreen-workbench .ds-nav:has(.ds-run-percent)::after {
+  content: '';
+  flex: 0 0 calc(40px - var(--ds-nav-gap));
+}
 .dailyscreen-workbench .ds-run-percent {
-  display: inline-block;
+  position: absolute;
+  inset-inline-start: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
   width: 36px;
-  text-align: right;
+  text-align: start;
+  pointer-events: none;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--ds-accent);
@@ -187,7 +214,7 @@
 .dailyscreen-workbench .ds-run-percent:has(+ [data-state=success]) { color: var(--ds-success); }
 .dailyscreen-workbench .ds-run-line[data-state=warning],
 .dailyscreen-workbench .ds-run-percent:has(+ [data-state=warning]) { color: var(--ds-warn); }
-.dailyscreen-workbench .ds-data-tab[aria-current] :is(.ds-run-line, .ds-run-percent) { color: inherit; }
+.dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line { color: inherit; }
 .dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line[data-state=success] { color: #86efac; }
 @media (prefers-reduced-motion: no-preference) {
   .dailyscreen-workbench .ds-run-line[data-state=preparing] > span {
@@ -581,7 +608,20 @@
 }
 
 .dailyscreen-workbench .ds-import-activity { display: grid; }
+@container (width > 650px) {
+  .dailyscreen-workbench .ds-import-result-column { order: 1; }
+}
 .dailyscreen-workbench .ds-import-result-column { align-self: stretch; }
+.dailyscreen-workbench .ds-import-classify {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-block: 4px;
+  font-weight: 600;
+}
+.dailyscreen-workbench .ds-import-classify:enabled:hover { filter: brightness(1.1); }
 .dailyscreen-workbench .ds-import-result-empty { flex: 1; }
 .dailyscreen-workbench .ds-import-heading { margin: 0; font-size: 14px; font-weight: 700; }
 .dailyscreen-workbench label.ds-import-heading { display: block; margin-bottom: 8px; }
@@ -957,8 +997,61 @@
 .dailyscreen-workbench .ds-candidate-calendar-summary { min-height: 26px; padding-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-candidate-date-presets { display: flex; gap: 2px; margin-inline-end: auto; }
 
-.dailyscreen-workbench .ds-candidate-feedback { display: grid; gap: 4px; }
-.dailyscreen-workbench .ds-candidate-feedback:empty { display: none; }
+/* 锚点始终零高度，横幅不占队列和图表的布局空间。 */
+.dailyscreen-workbench .ds-candidate-feedback-anchor {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  flex: none;
+  height: 0;
+}
+.dailyscreen-workbench :is(.ds-candidate-feedback, .ds-candidate-reopen) {
+  --feedback-color: var(--ds-warn);
+  position: absolute;
+  top: 42px;
+  box-sizing: border-box;
+  color: var(--feedback-color);
+  background: color-mix(in srgb, var(--feedback-color) 6%, var(--ds-surface));
+  border: 1px solid color-mix(in srgb, var(--feedback-color) 40%, var(--ds-border));
+  border-radius: 9px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+  font-size: 13px;
+}
+.dailyscreen-workbench .ds-candidate-feedback {
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(100%, 680px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+}
+.dailyscreen-workbench .ds-candidate-feedback[data-tone='error'] { --feedback-color: var(--ds-error); }
+.dailyscreen-workbench .ds-candidate-feedback[data-tone='info'] { --feedback-color: var(--ds-accent); }
+.dailyscreen-workbench .ds-candidate-feedback-body {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.dailyscreen-workbench .ds-candidate-feedback-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 20px;
+}
+.dailyscreen-workbench .ds-candidate-feedback-close:hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-candidate-reopen { inset-inline-end: 0; padding: 5px 10px; cursor: pointer; }
 .dailyscreen-workbench .ds-candidate-queue-shell { position: relative; min-width: 0; }
 .dailyscreen-workbench .ds-candidate-queue { min-height: min(56vh, 560px); }
 .dailyscreen-workbench .ds-candidate-queue ul button[aria-current='true'] { box-shadow: inset 2px 0 var(--ds-accent); }
@@ -1044,7 +1137,10 @@
   box-shadow: inset 3px 0 var(--ds-accent);
 }
 .dailyscreen-workbench [data-candidate-list] th[data-column='check'] { width: 40px; }
-.dailyscreen-workbench [data-candidate-list] th[data-column='actions'] { width: 250px; }
+.dailyscreen-workbench [data-candidate-list] th[data-column='name'] { width: 108px; }
+.dailyscreen-workbench [data-candidate-list] th[data-column='code'] { width: 78px; }
+.dailyscreen-workbench [data-candidate-list] th:is([data-column='lastSelectedOn'], [data-column='state']) { width: 11.5%; }
+.dailyscreen-workbench [data-candidate-list] th[data-column='actions'] { width: 284px; }
 .dailyscreen-workbench [data-candidate-list] [data-column='check'] input {
   display: block;
   inline-size: 16px;
@@ -1081,15 +1177,17 @@
   white-space: nowrap;
 }
 .dailyscreen-workbench .ds-candidate-row-actions {
-  display: grid;
-  grid-template-columns: 76px 46px 76px 30px;
-  gap: 2px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: center;
   align-items: center;
 }
+.dailyscreen-workbench .ds-candidate-row-actions button { flex: none; white-space: nowrap; }
 .dailyscreen-workbench .ds-candidate-row-actions button[data-candidate-actions] {
   display: grid;
   place-items: center;
+  width: 30px;
   padding-inline: 0;
 }
 .dailyscreen-workbench [data-candidate-menu] {
@@ -1139,7 +1237,8 @@
   .dailyscreen-workbench [data-candidate-list] table { min-width: 1000px; }
   .dailyscreen-workbench [data-candidate-list] :is(th, td) { font-size: 12px; }
   .dailyscreen-workbench [data-candidate-list] th[data-column='check'] { width: 32px; }
-  .dailyscreen-workbench [data-candidate-list] th[data-column='actions'] { width: 211px; }
+  .dailyscreen-workbench [data-candidate-list] th[data-column='name'] { width: 74px; }
+  .dailyscreen-workbench [data-candidate-list] th[data-column='actions'] { width: 210px; }
   .dailyscreen-workbench [data-candidate-list] :is([data-column='check'], [data-column='name']) { position: sticky; }
   .dailyscreen-workbench [data-candidate-list] [data-column='check'] { left: 0; }
   .dailyscreen-workbench [data-candidate-list] [data-column='name'] { left: 32px; }
@@ -1148,12 +1247,13 @@
     z-index: 1;
     background: inherit;
   }
-  .dailyscreen-workbench .ds-candidate-row-actions { grid-template-columns: 64px 34px 64px 28px; }
-  .dailyscreen-workbench .ds-candidate-row-button { padding-inline: 4px; }
+  .dailyscreen-workbench .ds-candidate-row-actions { gap: 4px; }
+  .dailyscreen-workbench .ds-candidate-row-actions .ds-candidate-row-button { padding-inline: 2px; }
+  .dailyscreen-workbench .ds-candidate-row-actions button[data-candidate-actions] { width: 24px; }
 }
 
 /* 个股详情卡：页头只占三行（位置/状态、身份、次要入口），内容区独立滚动。
-   卡片本身不套卡片：星标与笔记用分隔线，不再是第二层白卡。 */
+   卡片本身不套卡片：笔记用分隔线，不再是第二层白卡。 */
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-detail { min-height: min(47vh, 530px); }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-heading { display: grid; gap: 4px; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-crumbs { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }
@@ -1254,12 +1354,6 @@
   overflow: auto;
   max-height: none;
 }
-.dailyscreen-workbench .ds-candidate-workspace[data-fill='detail'] .ds-candidate-queue-foot {
-  flex: none;
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--ds-border);
-}
 .dailyscreen-workbench .ds-candidate-queue-list { flex: 1 1 auto; min-height: 0; overflow: auto; max-height: 62vh; }
 .dailyscreen-workbench .ds-candidate-queue-list > li {
   content-visibility: auto;
@@ -1290,7 +1384,7 @@
   padding-inline-end: 2px;
 }
 
-/* 笔记：与星标一样用分隔线，不再嵌一层卡片。 */
+/* 笔记：用分隔线，不再嵌一层卡片。 */
 .dailyscreen-workbench .ds-note-section {
   display: flex;
   flex-direction: column;

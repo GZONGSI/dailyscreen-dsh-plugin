@@ -1830,9 +1830,12 @@ class MarketService:
                     message="正在下载或校验完整日包；期间界面、取消与普通会话仍可响应。",
                 )
                 try:
-                    self.sources.daily.prepare(target)
+                    self.sources.daily.prepare(target, check_cancelled=lambda: self._check_cancelled(event))
+                except UpdateCancelled:
+                    raise
                 except Exception as exc:
                     prepare_error = f"完整日包准备失败，使用已校验缓存：{exc}"
+                self._check_cancelled(event)
                 self._update_run(conn, run_id, message="日包已准备，开始逐股读取行情。")
             for index, security_id in enumerate(targets, start=next_position):
                 if event.is_set() or self._shutdown.is_set():

@@ -19,15 +19,17 @@ import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { candidateStateLabel } from './labels.ts'
+import type { ObservationGroupCache } from './observation-group-cache.ts'
 import { badge, button, color, errorText, note, row, stack } from './theme.ts'
 
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
   candidate: ObservationSecurity
   currentGroups: ObservationGroup[]
+  groupCache?: ObservationGroupCache
   disabled?: boolean
-  /** observe 模式打开时默认勾选「加入时加星」（从「加入观察组并加星」进入）。 */
-  initialStar?: boolean
+  /** 仅「加入观察组并加星」入口显示并默认勾选加星。 */
+  joinWithStar?: boolean
   title?: string
   onSubmit?: (command: PendingCommand) => boolean | Promise<boolean>
   onChanged?: () => void | Promise<void>
@@ -48,21 +50,36 @@ function conflict(cause: unknown): boolean {
   return cause instanceof ApiFailure && cause.code === 'state-conflict'
 }
 
+function initialGroups({ mode, currentGroups, groupCache }: PickerProps): ObservationGroup[] | null {
+  if (mode === 'leave') return currentGroups
+  const cached = groupCache?.groups
+  if (!cached) return null
+  // 其他入口可能刚建组并加入当前证券。快照缺组时先补全，避免提交隐藏的勾选项。
+  if (currentGroups.some(group => !cached.some(item => item.groupId === group.groupId))) return null
+  return cached.map(group => currentGroups.find(item =>
+    item.groupId === group.groupId && item.revision > group.revision) ?? group)
+}
+
 /** 组选择对话框；三种模式共用加载、新建与版本核对。 */
 export function GroupPickerDialog(props: PickerProps): React.ReactElement {
-  const [groups, setGroups] = React.useState<ObservationGroup[]>(props.mode === 'leave' ? props.currentGroups : [])
-  const [selected, setSelected] = React.useState<string[]>([])
-  const [loading, setLoading] = React.useState(props.mode !== 'leave')
+  const [initial] = React.useState(() => initialGroups(props))
+  const [groups, setGroups] = React.useState<ObservationGroup[]>(initial ?? [])
+  const [selected, setSelected] = React.useState<string[]>(() => {
+    if (!initial) return []
+    const checked = props.currentGroups.length ? props.currentGroups : initial.filter(group => group.isDefault)
+    return checked.map(group => group.groupId)
+  })
+  const [loading, setLoading] = React.useState(initial === null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [newName, setNewName] = React.useState('')
   const [creating, setCreating] = React.useState(false)
   /** observe 模式：加入时一并给所选组加星；理由可为空。 */
-  const [star, setStar] = React.useState(props.initialStar === true)
+  const [star, setStar] = React.useState(props.joinWithStar === true)
   const [starReason, setStarReason] = React.useState('')
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [pendingCreate, setPendingCreate] = React.useState<PendingCommand | null>(null)
-  const loaded = React.useRef(false)
+  const loaded = React.useRef(initial !== null)
   const flight = React.useRef(false)
   const currentIds = React.useMemo(
     () => props.currentGroups.map((group) => group.groupId),
@@ -79,10 +96,11 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
     }
     setLoading(true)
     try {
-      const result = await api.fetchObservationGroups()
-      setGroups(result.groups)
+      const next = props.groupCache ? await props.groupCache.refresh() : (await api.fetchObservationGroups()).groups
+      setGroups(next)
+      setError(null)
       if (!loaded.current) {
-        const defaults = result.groups.filter((group) => group.isDefault).map((group) => group.groupId)
+        const defaults = next.filter((group) => group.isDefault).map((group) => group.groupId)
         setSelected(currentIds.length > 0 ? currentIds : defaults)
         loaded.current = true
       }
@@ -91,10 +109,10 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
     } finally {
       setLoading(false)
     }
-  }, [currentIds, props.currentGroups, props.mode])
+  }, [currentIds, props.currentGroups, props.mode, props.groupCache])
 
   React.useEffect(() => {
-    void loadGroups()
+    if (!loaded.current) void loadGroups()
   }, [loadGroups])
 
   const createGroup = async (retry = false): Promise<void> => {
@@ -159,7 +177,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           expectedRevision: props.candidate.revision,
           expectedGroups,
           // 「加入时加星」与「组内星标」走同一关系与前后值记录；理由为空按 null。
-          ...(props.mode === 'observe' && star && selected.length > 0
+          ...(props.mode === 'observe' && props.joinWithStar && star && selected.length > 0
             ? { starGroupIds: selected, starReason: starReason.trim() === '' ? null : starReason.trim() }
             : {}),
         }
@@ -238,6 +256,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           <span style={note}>勾选即属于该组；未勾选的组会移出。</span>
         ) : null}
         {loading ? <span role="status" style={note}>正在读取观察组…</span> : null}
+        {!loading && !loaded.current ? <button type="button" style={button(false)} onClick={() => void loadGroups()}>重新读取观察组</button> : null}
         {error === null ? null : <p style={errorText} role="alert">{error}</p>}
         {props.mode !== 'leave' ? (
           <form style={row} onSubmit={(event) => {
@@ -278,7 +297,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           ))}
           {!loading && groups.length === 0 ? <span style={note}>还没有观察组，先新建一个。</span> : null}
         </fieldset>
-        {props.mode === 'observe' ? (
+        {props.mode === 'observe' && props.joinWithStar ? (
           <div style={{ ...stack, gap: 4, border: `1px solid ${color.border}`, borderRadius: 8, padding: '8px' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <input
@@ -331,7 +350,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           <button
             type="button"
             style={props.mode === 'leave' ? button(false, true) : button(true)}
-            disabled={locked || loading || (props.mode !== 'membership' && selected.length === 0)}
+            disabled={locked || loading || !loaded.current || (props.mode !== 'membership' && selected.length === 0)}
             onClick={() => void submit()}
           >
             {busy ? '正在保存…' : props.mode === 'observe' ? '确认并完成归类' : props.mode === 'leave' ? '确认移出' : '保存观察关系'}

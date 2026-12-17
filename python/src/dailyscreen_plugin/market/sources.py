@@ -13,6 +13,7 @@ import re
 import struct
 import time
 import zipfile
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -135,7 +136,10 @@ class TdxDailySource:
         except (FileNotFoundError, ValueError):
             return {}
 
-    def prepare(self, target: date, *, force: bool = False) -> None:
+    def prepare(
+        self, target: date, *, force: bool = False, check_cancelled: Callable[[], None] = lambda: None,
+    ) -> None:
+        check_cancelled()
         current = self.manifest()
         if (
             not force
@@ -167,40 +171,48 @@ class TdxDailySource:
         self.directory.mkdir(parents=True, exist_ok=True)
         partial = self.directory / "hsjday.zip.part"
         url = build_url(f"{self.package_base}/hsjday.zip", {"v": version})
-        download_started = time.perf_counter()
-        if self._http is urllib_get:
-            # 默认生产路径：流式落盘，避免把 500MB+ 日包整块留在内存里。
-            size, digest = download_to(url, partial, timeout=self.prepare_timeout)
-        else:
-            payload = self._http(url, self.prepare_timeout)
-            if not payload:
-                raise MarketSourceError("通达信完整包为空，保留已校验缓存")
-            partial.write_bytes(payload)
-            size, digest = len(payload), hashlib.sha256(payload).hexdigest()
-        validation_started = time.perf_counter()
+        check_cancelled()
         try:
-            latest = self._validate_package(partial, required, version_day)
-        except (zipfile.BadZipFile, OSError) as exc:
-            raise MarketSourceError(f"通达信完整包无法解压：{exc}") from exc
-        manifest = {
-            "version": version,
-            "date": latest.isoformat(),
-            "sha256": digest,
-            "bytes": size,
-            "downloadMs": round((validation_started - download_started) * 1000),
-            "decompressAndValidateMs": round((time.perf_counter() - validation_started) * 1000),
-        }
-        # 完整文件先落临时路径再原子替换，崩溃时旧缓存仍可用。
-        temporary = self.directory / "package.json.tmp"
-        temporary.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-        partial.replace(self.package)
-        temporary.replace(self.directory / "package.json")
+            download_started = time.perf_counter()
+            if self._http is urllib_get:
+                # 默认生产路径：流式落盘，避免把 500MB+ 日包整块留在内存里。
+                size, digest = download_to(url, partial, timeout=self.prepare_timeout, check_cancelled=check_cancelled)
+            else:
+                payload = self._http(url, self.prepare_timeout)
+                if not payload:
+                    raise MarketSourceError("通达信完整包为空，保留已校验缓存")
+                partial.write_bytes(payload)
+                size, digest = len(payload), hashlib.sha256(payload).hexdigest()
+            validation_started = time.perf_counter()
+            try:
+                latest = self._validate_package(partial, required, version_day, check_cancelled)
+            except (zipfile.BadZipFile, OSError) as exc:
+                raise MarketSourceError(f"通达信完整包无法解压：{exc}") from exc
+            check_cancelled()
+            manifest = {
+                "version": version,
+                "date": latest.isoformat(),
+                "sha256": digest,
+                "bytes": size,
+                "downloadMs": round((validation_started - download_started) * 1000),
+                "decompressAndValidateMs": round((time.perf_counter() - validation_started) * 1000),
+            }
+            # 完整文件先落临时路径再原子替换，崩溃时旧缓存仍可用。
+            temporary = self.directory / "package.json.tmp"
+            temporary.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            partial.replace(self.package)
+            temporary.replace(self.directory / "package.json")
+        finally:
+            partial.unlink(missing_ok=True)
 
     @staticmethod
-    def _validate_package(payload: Path, required: date, version_day: date) -> date:
+    def _validate_package(
+        payload: Path, required: date, version_day: date, check_cancelled: Callable[[], None],
+    ) -> date:
         with zipfile.ZipFile(payload) as archive:
             latest = 0
             for member in archive.infolist():
+                check_cancelled()
                 if not re.fullmatch(r"(sh|sz|bj)/lday/\1\d{6}\.day", member.filename):
                     continue
                 data = archive.read(member)

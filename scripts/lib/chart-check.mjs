@@ -143,6 +143,8 @@ async function exerciseChart() {
   const select = id => buttons().find(row => row.dataset.securityId === id).click()
   const events = []
   let stage = 'history'
+  let releaseHistory
+  const historyGate = new Promise(done => { releaseHistory = done })
   let releaseLate
   const late = new Promise(done => { releaseLate = done })
   const c = buttons().at(-5).dataset.securityId
@@ -162,6 +164,8 @@ async function exerciseChart() {
     const event = { stage, id, before:url.searchParams.get('before'), period:url.searchParams.get('period'), start:performance.now() }
     events.push(event)
     const response = await original(...args)
+    if (event.before && event.stage === 'history') return Response.json({message:'历史页读取失败'}, {status:503})
+    if (event.before && event.stage === 'historyRetry') await historyGate
     if (event.stage === 'hover' && id === b) await gate
     if (event.stage === 'rapid' && id === c) await late
     event.end = performance.now()
@@ -180,9 +184,34 @@ async function exerciseChart() {
   try {
     await until('首屏范围',range)
     const latest = range()
-    click('看更早')
+    if (events.some(e => e.before)) throw Error('首屏提前读取历史页')
+    for (let i=0; i<8 && !events.some(e => e.before); i++) { click('缩小图表'); await frame(); await frame() }
+    await until('历史页失败后可重试', () => card().innerText.includes('重试加载更早行情'))
+    if (!ready(a) || events.filter(e => e.before).length !== 1) throw Error('历史页失败时丢图或重复读取')
+    stage = 'historyRetry'
+    click('重试加载更早行情')
+    await until('等待历史页', () => events.some(e => e.stage === stage && e.before))
+    click('放大图表')
+    await frame(); await frame()
+    const beforeDrag = range()
+    const rect = canvas.getBoundingClientRect()
+    const y = rect.top + rect.height / 2
+    const x = rect.left + rect.width / 3
+    const target = document.elementFromPoint(x, y)
+    const mouse = (type, dx) => target.dispatchEvent(new MouseEvent(type, {
+      bubbles:true, clientX:x+dx, clientY:y, buttons:type === 'mouseup' ? 0 : 1,
+    }))
+    mouse('mousedown', 0)
+    for (const dx of [10, 20, 40, 60, 60]) { mouse('mousemove', dx); await frame() }
+    mouse('mouseup', 60)
+    await frame(); await frame()
+    const during = range()
+    if (during === beforeDrag) throw Error('拖动画布后范围没有变化')
+    releaseHistory()
     await until('历史页', () => events.some(e => e.before && e.end) && !card().innerText.includes('正在加载更早'))
-    for (let i=0; i<8; i++) { click('缩小图表'); await frame(); await frame() }
+    await frame(); await frame()
+    if (range() !== during || !ready(a) || events.filter(e => e.before).length !== 2) throw Error('历史页返回时视口变化或重复读取 '+during+' '+range())
+    for (let i=0; i<3; i++) { click('缩小图表'); await frame(); await frame() }
     const saved = range()
     if (saved === latest) throw Error('视口未变化')
     const before = await facts()
@@ -268,8 +297,21 @@ async function exerciseChart() {
     click('恢复双栏')
     await until('恢复双栏', () => card().innerText.includes('展开详情'))
     if (chart().querySelector('canvas') !== canvas) throw Error('切换时重建了画布')
-    return {a,b,c,latest,saved,clicked,unchangedFacts:true,events}
+    stage = 'oldest'
+    for (let i=0; i<24 && !card().innerText.includes('已到已保存历史起点'); i++) {
+      click('缩小图表')
+      await frame(); await frame()
+      await until('补充历史页', () => !card().innerText.includes('正在加载更早'))
+    }
+    await until('到达历史起点', () => card().innerText.includes('已到已保存历史起点'))
+    const pages = () => events.filter(e => e.stage === 'oldest' && e.before).map(e => e.before)
+    const cursors = pages()
+    click('缩小图表')
+    await frame(); await frame(); await frame()
+    if (pages().length !== new Set(cursors).size) throw Error('重复请求历史页')
+    return {a,b,c,latest,beforeDrag,during,saved,clicked,unchangedFacts:true,events}
   } finally {
+    releaseHistory()
     release()
     releaseLate()
     window.fetch = original

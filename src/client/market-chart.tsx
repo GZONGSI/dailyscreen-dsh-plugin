@@ -1,5 +1,5 @@
 /**
- * 个股行情图：日 / 周 / 月切换、缩放、拖动与「看更早」。
+ * 个股行情图：日 / 周 / 月切换、缩放、拖动与自动补充历史行情。
  *
  * 图表只消费 `/market/series` 的规范前复权序列；缺失值不补零，视口在打开笔记、
  * 切换观察组或单股更新后保留（同一证券的周期与逻辑区间保存在当前工作台）。
@@ -194,6 +194,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   [configurable, settings.showJoins, coreSupportsChartSettings, observationGroups, bars, series])
   const [loading, setLoading] = React.useState(false)
   const [loadingEarlier, setLoadingEarlier] = React.useState(false)
+  const [earlierError, setEarlierError] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [hover, setHover] = React.useState<MarketBar | null>(null)
@@ -524,6 +525,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       setLastVisible(null)
       setLoading(true)
       setLoadingEarlier(false)
+      setEarlierError(null)
       setError(null)
       const cached = views.get(viewKey)
       const savedView = cached?.period === nextPeriod ? cached : null
@@ -599,12 +601,12 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     await load(next)
   }
 
-  const loadEarlier = async (): Promise<void> => {
-    if (loading || loadingEarlier || series?.adjust !== adjustment || bars.length === 0) return
+  const loadEarlier = React.useCallback(async (): Promise<void> => {
+    if (loading || loadingEarlier || !series?.earlierAvailable || series.securityId !== securityId ||
+        series.period !== period || series.adjust !== adjustment || bars.length === 0) return
     const epoch = ++loadEpoch.current
     setLoadingEarlier(true)
-    setError(null)
-    const savedView = views.get(viewKey) ?? null
+    setEarlierError(null)
     try {
       const before = series?.nextBefore ?? bars[0]?.date
       if (before === undefined) return
@@ -622,18 +624,44 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         setSeries({ ...series, earlierAvailable: false })
         return
       }
+      // 等待期间用户仍可拖动或缩放。保留此刻的逻辑坐标，包括两端空白和小数位置。
+      const scale = chartRef.current?.timeScale()
+      const range = scale?.getVisibleLogicalRange()
+      const added = view.bars.length
       const merged = [...view.bars, ...bars]
       stateRef.current = { period, bars: merged }
       setBars(merged)
       setSeries({ ...series, bars: merged, nextBefore: view.nextBefore, earlierAvailable: view.earlierAvailable, previousBarDate: view.previousBarDate })
       paint(merged)
-      applyRange(savedView, merged)
+      if (range) scale?.setVisibleLogicalRange({ from: range.from + added, to: range.to + added })
     } catch (cause) {
-      if (alive.current && epoch === loadEpoch.current) setError(messageOf(cause))
+      if (alive.current && epoch === loadEpoch.current) setEarlierError(messageOf(cause))
     } finally {
       if (alive.current && epoch === loadEpoch.current) setLoadingEarlier(false)
     }
-  }
+  }, [loading, loadingEarlier, series, adjustment, bars, securityId, period, pages, load, paint])
+
+  React.useEffect(() => {
+    if (!chartForJoins || !series?.earlierAvailable || loading || loadingEarlier || earlierError !== null) return
+    const scale = chartForJoins.timeScale()
+    const epoch = loadEpoch.current
+    let frame = 0
+    const check = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (epoch !== loadEpoch.current || pendingRange.current || !container.current?.clientWidth) return
+        const range = scale.getVisibleLogicalRange()
+        if (range && range.from <= 60) void loadEarlier()
+      })
+    }
+    scale.subscribeVisibleLogicalRangeChange(check)
+    check()
+    return () => {
+      cancelAnimationFrame(frame)
+      scale.unsubscribeVisibleLogicalRangeChange(check)
+    }
+  }, [chartForJoins, series, loading, loadingEarlier, earlierError, loadEarlier])
 
   const zoom = (factor: number): void => {
     const chart = chartRef.current
@@ -717,7 +745,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       element.style.visibility = 'visible'
     })
     return () => cancelAnimationFrame(frame)
-  }, [available, chartForJoins, series, rememberRange])
+  }, [available, chartForJoins, securityId, period, adjustment, rememberRange])
   const source = series?.source ?? null
   const toggleAverage = (window: AveragePeriod): void => {
     const next = averages.includes(window) ? averages.filter(item => item !== window) : [...averages, window]
@@ -800,10 +828,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           </span>
           <span className="ds-market-spacer" />
           {lastVisible === null ? null : <span className="ds-market-visible">当前显示 {lastVisible}</span>}
-          <button type="button" className="ds-detail-link" disabled={loading || loadingEarlier || series?.adjust !== adjustment || series?.earlierAvailable !== true}
-            onClick={() => void loadEarlier()}>
-            {loadingEarlier ? '正在加载更早行情…' : '看更早'}
-          </button>
+          {loadingEarlier ? <span role="status">正在加载更早行情…</span> : null}
+          {earlierError === null ? null : <>
+            <span role="alert" style={{ color: color.error }}>{earlierError}</span>
+            <button type="button" className="ds-detail-link" onClick={() => void loadEarlier()}>重试加载更早行情</button>
+          </>}
         </div>
       ) : null}
       {error === null ? null : <div style={row}>

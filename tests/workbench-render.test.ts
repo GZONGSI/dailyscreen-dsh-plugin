@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
+import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
 /** 假 React：只提供组件函数在 render 期用到的成员。 */
 const reactStub = {
@@ -43,6 +44,8 @@ interface BuiltModule {
   SecurityDetailOverlay: (props: Record<string, unknown>) => unknown
   SecurityDetailCard: (props: Record<string, unknown>) => unknown
   ObservationGroupEditor: (props: Record<string, unknown>) => unknown
+  GroupStarSection: (props: Record<string, unknown>) => unknown
+  GroupPickerDialog: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
@@ -172,7 +175,8 @@ async function buildWorkbenchModule(
     "export { Workbench } from './src/client/workbench.tsx'",
     "export { SecurityDetailOverlay } from './src/client/security-detail.tsx'",
     "export { SecurityDetailCard } from './src/client/observation-detail.tsx'",
-    "export { ObservationGroupEditor } from './src/client/observation-actions.tsx'",
+    "export { ObservationGroupEditor, GroupPickerDialog } from './src/client/observation-actions.tsx'",
+    "export { GroupStarSection } from './src/client/observation-stars.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
     "export { BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
     "export { summarize } from './src/client/monitoring-model.ts'",
@@ -739,6 +743,38 @@ function elementText(node: unknown): string {
   return ''
 }
 
+test('候选详情股价和涨跌幅同色，平盘或涨跌幅缺失时保持默认色', async () => {
+  const workspace = await buildWorkbenchModule()
+  for (const [changePct, tone] of [[1.2, 'rise'], [-0.86, 'fall'], [0, undefined], [null, undefined]] as const) {
+    const candidate = { ...candidateRow('A', '000039'), close: 10.36, changePct }
+    const layout = workspace.CandidateDetailCard({ candidate, position: 1, queueSize: 1 }) as ElementLike
+    assert.ok(typeof layout.type === 'function')
+    const quote = collectElements(layout.type(layout.props)).find(el => el.props?.className === 'ds-security-quote')
+    const elements = collectElements(quote)
+    const price = elements.find(el => el.type === 'strong')
+    const change = elements.find(el => el.props?.className === 'ds-security-change')
+    assert.ok(price && change)
+    assert.equal(price.props?.['data-tone'], tone)
+    assert.equal(change.props?.['data-tone'], tone)
+  }
+})
+
+test('候选卡保留所属组但不提供星标，候选选组也不加星', async () => {
+  const workspace = await buildWorkbenchModule()
+  const candidate = {
+    ...candidateRow('A', '000001'), observed: true,
+    groups: [{ groupId: 'g', name: '非周期股轮动', starred: true }],
+  }
+  const layout = workspace.CandidateDetailCard({ candidate, position: 1, queueSize: 1 }) as ElementLike
+  assert.ok(typeof layout.type === 'function')
+  const card = layout.type(layout.props)
+  assert.match(elementText(card), /非周期股轮动/)
+  assert.equal(collectElements(card).some(el => el.type === workspace.GroupStarSection), false)
+  const picker = workspace.GroupPickerDialog({ mode: 'observe', candidate, currentGroups: candidate.groups })
+  assert.doesNotMatch(elementText(picker), /加星/)
+  assert.equal(collectElements(picker).some(el => el.props?.['aria-label'] === '组内星标理由'), false)
+})
+
 test('证券详情标题栏直接提供调整观察关系，不再有重新归类与临时定位入口', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -759,6 +795,7 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   })
   const elements = collectElements(tree)
   const heading = elements.find(element => element.props?.className === 'ds-observation-security-heading')
+  assert.ok(elements.some(element => element.type === workspace.GroupStarSection), '观察详情保留组内星标')
   assert.ok(heading !== undefined, '详情要有标题栏')
   assert.ok(
     collectElements(heading).some(element => element.type === workspace.ObservationGroupEditor),
@@ -1778,6 +1815,75 @@ test('周榜按规则读取完整分页，分开计命中次数与去重主体',
   }
 })
 
+test('问财工作区：桌面主区卸载再进入保留已登录的原页，停用才释放', async () => {
+  const runtime = createHookRuntime()
+  const cleanups: (() => void)[] = []
+  const views: Array<EventTarget & { signedIn: boolean }> = []
+  let leases = 0
+  let releases = 0
+  const browser = {
+    acquire: async () => ({ lease: String(++leases), partition: 'same' }),
+    release: async () => { releases++ },
+  }
+  const panel = { append() {} }
+  const doc = {
+    createElement: (tag: string) => {
+      const element = Object.assign(new EventTarget(), {
+        signedIn: false, style: {}, setAttribute() {}, remove() {},
+        append(child: EventTarget) { queueMicrotask(() => child.dispatchEvent(new Event('dom-ready'))) },
+        async loadURL() { this.signedIn = false },
+        getURL: () => 'https://www.iwencai.com/',
+        getTitle: () => '问财',
+        executeJavaScript: async () => null,
+      })
+      if (tag === 'webview') views.push(element)
+      return element
+    },
+  }
+  const host = globalThis as { window?: unknown; document?: unknown }
+  host.window = { dshDesktop: { protocolVersion: 1, browser } }
+  host.document = doc
+  const fetchStub = stubFetch(() => ({}))
+  try {
+    const workspace = await buildWorkbenchModule({
+      ...runtime.react,
+      useEffect: (effect: () => void | (() => void)) => {
+        (runtime.react.useEffect as (fn: () => void) => void)(() => {
+          const cleanup = effect()
+          if (cleanup) cleanups.push(cleanup)
+        })
+      },
+    }, ["export * from './src/client/wencai-workspace.tsx'"])
+    const enter = async () => {
+      const tree = runtime.render(workspace.WencaiWorkspace, { active: true, surface: 'main' }, { runEffects: false })
+      const carrier = collectElements(tree).find(el => el.props?.['data-wencai-guest'] === '')
+      const ref = carrier?.props?.ref as { current: unknown }
+      ref.current = Object.assign(doc.createElement('div'), { closest: () => panel, ownerDocument: doc })
+      runtime.runEffects()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    const leave = () => {
+      for (const cleanup of cleanups.splice(0)) cleanup()
+      runtime.reset()
+    }
+    await enter()
+    views[0]!.signedIn = true
+    leave()
+    await enter()
+    assert.equal(views.at(-1)?.signedIn, true)
+    assert.equal(leases, 1)
+    assert.equal(releases, 0)
+    leave()
+    ;(workspace as unknown as { disposeMainWencai: () => void }).disposeMainWencai()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(releases, 1)
+  } finally {
+    fetchStub.restore()
+    delete host.window
+    delete host.document
+  }
+})
+
 test('问财工作区：Desktop 用紧凑工具栏并保留初始说明', async () => {
   const host = globalThis as { window?: unknown }
   host.window = {
@@ -1851,9 +1957,9 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   assert.equal(banner, undefined, '没有待核对记录时不渲染空占位段，避免占掉网格行高')
 
   const nav = elements.find((element) => element.props?.className === 'ds-nav')
-  const navStyle = nav?.props?.style as { justifyContent?: string; gap?: number } | undefined
+  const navStyle = nav?.props?.style as React.CSSProperties | undefined
   assert.equal(navStyle?.justifyContent, 'flex-start', '页签带用首尾自动外边距居中，溢出时仍可从左缘滚动')
-  assert.equal(navStyle?.gap, 24, '宽屏页签间隔至少两个中文字宽')
+  assert.equal(navStyle?.gap, 'var(--ds-nav-gap, 24px)', '宽屏间距随页签带宽度收紧，旧样式表回退到 24px')
   const firstTab = elements.find((element) => element.type === 'button' && elementText(element.children) === '问财选股')
   const firstTabStyle = firstTab?.props?.style as {
     fontSize?: number
@@ -2207,6 +2313,83 @@ test('Python 预检通过但 Core 失败时，结论仍显示未完成并给出�
   } finally {
     fetchStub.restore()
     restoreGlobals()
+  }
+})
+
+test('导入页：切换已发布批次立即显示摘要，展开才读逐行明细，迟到响应不串批', async () => {
+  const restore = stubBrowserGlobals()
+  window.requestAnimationFrame = () => 0
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const batches = ['a', 'b', 'c'].map(batchId => ({
+    batchId, name: batchId, status: batchId === 'c' ? 'awaiting_selection' : 'published',
+    counts: { recognized: 1, parsed: 1 }, sourceDigest: '', sourceRef: '', readAs: {},
+    receivedAt: '2026-12-17T00:00:00Z', error: null, detailAvailable: true,
+  }))
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const reads: string[] = []
+  const fetchStub = stubFetch(async url => {
+    if (url.includes('/import/batches')) return { batches, total: 3, offset: 0 }
+    if (url.includes('/import/requests')) return { requests: [] }
+    if (url.includes('/import/handoffs')) return { sources: [] }
+    const id = /batchId=(\w+)/.exec(url)?.[1]
+    if (!id) return {}
+    reads.push(id)
+    if (id === 'b') await slow
+    const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'))
+    if (offset === 100 && reads.length === 3) throw new Error('读取中断')
+    return { ...batches.find(batch => batch.batchId === id), offset, stockTotal: 101,
+      stocks: [{ name: '明细' + id, outcome: 'imported' }], selection: id === 'c' ? { kind: 'sheet' } : null }
+  })
+  try {
+    const render = () => collectElements(runtime.render(workspace.ImportWorkspace, {
+      active: true, status: { ready: true }, refreshSignal: 0,
+    }))
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    const choose = (id: string) => {
+      const button = render().find(node => node.props?.['data-batch-id'] === id)
+      ;(button!.props!.onClick as Function)({ currentTarget: {} })
+      const nodes = render()
+      runtime.runPendingEffects()
+      return nodes
+    }
+    render()
+    await settle()
+    const nodes = choose('b')
+    assert.ok(nodes.some(node => node.props?.['data-result-id'] === 'b'))
+    assert.deepEqual(reads, [])
+    const expand = () => {
+      const rows = render().find(node => node.type === 'details' && elementText(node).includes('逐行明细'))
+      ;(rows!.props!.onToggle as Function)({ currentTarget: { open: true } })
+      render()
+      runtime.runPendingEffects()
+    }
+    expand()
+    assert.deepEqual(reads, ['b'])
+    assert.ok(choose('a').some(node => node.props?.['data-result-id'] === 'a'))
+    release()
+    await settle()
+    assert.ok(render().some(node => node.props?.['data-result-id'] === 'a'))
+    expand()
+    await settle()
+    assert.ok(render().some(node => node.type === 'td' && elementText(node) === '明细a'))
+    assert.ok(clickButton(render(), '下一页'))
+    render()
+    runtime.runPendingEffects()
+    await settle()
+    assert.ok(render().some(node => elementText(node).includes('逐行明细读取失败')))
+    assert.ok(clickButton(render(), '重新读取'))
+    await settle()
+    assert.ok(render().some(node => elementText(node).includes('101–101 行')))
+    choose('c')
+    await settle()
+    assert.deepEqual(reads, ['b', 'a', 'a', 'a', 'c'])
+    assert.ok(render().some(node => elementText(node).includes('选工作表')))
+  } finally {
+    release()
+    fetchStub.restore()
+    restore()
   }
 })
 
@@ -2670,6 +2853,107 @@ test('打开诊断先回读运行状态，结论里不再显示 Core PID', async
   } finally {
     fetchStub.restore()
     restoreGlobals()
+  }
+})
+
+const defaultGroup = { groupId: 'g', name: '默认组', revision: 7, memberCount: 4, isDefault: true, createdAt: '' }
+
+test('候选页提前加载观察组，冷启动共用在途请求，静默刷新失败仍能打开选组框', async () => {
+  const restore = stubBrowserGlobals()
+  Object.defineProperty(document, 'visibilityState', { value: 'visible' })
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  const cache = new ObservationGroupCache(async () => {
+    if (++reads > 1) throw Error('网络暂不可用')
+    await gate
+    return { groups: [defaultGroup], total: 1, nextStep: '' }
+  })
+  const candidate = candidateRow('A', '000001')
+  const fetchStub = stubFetch(() => candidateQueue([candidate], { position: 1, revision: 1, viewedIds: ['A'] }))
+  try {
+    runtime.render(workspace.CandidateWorkspace, { active: true, surface: 'main', groupCache: cache })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 1)
+    runtime.reset()
+    const open = () => runtime.render(workspace.GroupPickerDialog, {
+      mode: 'observe', candidate, currentGroups: [], groupCache: cache,
+    })
+    assert.match(elementText(open()), /正在读取观察组/)
+    release()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(elementText(open()), /默认组/)
+    assert.equal(reads, 1)
+    cache.warm()
+    await new Promise(resolve => setImmediate(resolve))
+    runtime.reset()
+    assert.match(elementText(open()), /默认组/)
+    assert.equal(reads, 2)
+  } finally {
+    release()
+    fetchStub.restore()
+    restore()
+  }
+})
+
+test('观察组缓存合并读取，连续归类采用提交回执，早先的静默刷新不会倒退版本', async () => {
+  let reads = 0
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const cache = new ObservationGroupCache(async () => {
+    if (++reads === 2) await slow
+    return { groups: [defaultGroup], total: 1, nextStep: '' }
+  })
+  cache.warm()
+  await cache.refresh()
+  assert.equal(reads, 1)
+  const pending = cache.refresh()
+  cache.observe([{ ...defaultGroup, revision: 8, memberCount: 5, starred: true }])
+  cache.observe([{ ...defaultGroup, revision: 9, memberCount: 6 }])
+  release()
+  assert.deepEqual(await pending, [{ ...defaultGroup, revision: 9, memberCount: 6 }])
+  assert.equal(reads, 2)
+  cache.invalidate()
+  assert.equal(cache.groups, null)
+})
+
+test('当前股票使用已有详情，加入、保留和移出直接可用，提交仍带打开时的候选与组版本', async () => {
+  const runtime = createHookRuntime()
+  const module = await buildWorkbenchModule(runtime.react, [
+    "export { CandidateRowPanel } from './src/client/candidate-row-panel.tsx'",
+    "export { GroupPickerDialog } from './src/client/observation-actions.tsx'",
+  ]) as unknown as Record<'CandidateRowPanel' | 'GroupPickerDialog', (props: Record<string, unknown>) => unknown>
+  const fetchStub = stubFetch(() => { throw Error('不应重新读取详情或组') })
+  try {
+    for (const mode of ['加入', '保留', '移出']) {
+      const candidate = { ...candidateRow('A', '000001'), state: 'pending', revision: 3,
+        observed: mode !== '加入', groups: mode === '加入' ? [] : [defaultGroup] }
+      const groupCache = new ObservationGroupCache(async () => { throw Error('不应阻塞弹窗') })
+      if (mode !== '移出') groupCache.groups = [defaultGroup]
+      const commands: unknown[] = []
+      runtime.reset()
+      const panel = runtime.render(module.CandidateRowPanel, {
+        candidate, initialDetail: candidate, action: mode === '移出' ? 'leave' : 'observe', groupCache,
+        onObservationSubmit: (command: { input: unknown }) => { commands.push(command.input); return true },
+        onClose: () => undefined,
+      }) as ElementLike
+      assert.equal(panel.type, module.GroupPickerDialog)
+      runtime.reset()
+      const render = () => runtime.render(module.GroupPickerDialog, panel.props!)
+      assert.doesNotMatch(elementText(render()), /正在读取/)
+      groupCache.groups = [{ ...defaultGroup, revision: 8 }]
+      const nodes = collectElements(render())
+      const submit = nodes.find(node => node.type === 'button' && elementText(node).startsWith('确认'))
+      assert.equal(submit?.props?.disabled, false)
+      ;(submit!.props!.onClick as () => void)()
+      assert.deepEqual(commands, [{ candidateId: 'A', expectedRevision: 3,
+        groupIds: ['g'], expectedGroups: [{ groupId: 'g', revision: 7 }] }])
+    }
+    assert.equal(fetchStub.calls.length, 0)
+  } finally {
+    fetchStub.restore()
   }
 })
 
@@ -3164,6 +3448,9 @@ test('候选单股决定：回执带匹配队列，正常保存不再重复读�
     await tick()
     await tick()
     assert.equal(render().card?.candidate?.candidateId, 'A', '首次读取定位当前候选')
+    const sideQueue = render().nodes.find(node => node.props?.['aria-label'] === '候选队列')
+    assert.ok(sideQueue)
+    assert.doesNotMatch(elementText(sideQueue), /已归类|待归类/)
 
     // 当前股票单股决定：Core 回执已含自动前进后的队列，界面直接采用。
     ;(render().card?.onAction as (action: string) => void)('later')
@@ -3312,7 +3599,13 @@ test('候选：保存成功而回执未知时，重试读旧快照并按最新�
     assert.ok(pending.some((element) => (
       element.props?.role === 'alert' && elementText(element.children).includes('归类结果待确认')
     )), '断链后提示结果待确认')
-    assert.equal(clickButton(pending, '用原请求重试'), true, '提供按原请求核对入口')
+    const close = pending.find(node => node.props?.['aria-label'] === '关闭候选提示')
+    ;(close?.props?.onClick as () => void)()
+    const collapsed = render()
+    assert.equal(collapsed.some(node => node.props?.['aria-label'] === '候选操作状态'), false)
+    assert.equal(card(collapsed)?.busy, true, '收起提示不能解除待核对写锁')
+    assert.equal(clickButton(collapsed, '待核对'), true)
+    assert.equal(clickButton(render(), '用原请求重试'), true, '重新展开后保留原请求核对入口')
 
     await tick()
     await tick()
@@ -3383,6 +3676,62 @@ test('候选：决定已保存但队列读取失败时，分别说明已保存�
       element.props?.role === 'alert' && elementText(element.children).includes('读取最新候选队列失败')
     )), '跳转回读失败单独说明，不把已保存说成失败')
   } finally {
+    stub.restore()
+  }
+})
+
+test('候选侧栏：换股取代慢翻页后解除加载，连续点选按最新位置版本处理最后一只', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const rows = Array.from({ length: 101 }, (_, i) => candidateRow(String(i), String(i).padStart(6, '0')))
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let releasePage!: () => void
+  let releasePick!: () => void
+  const page = new Promise<void>(resolve => { releasePage = resolve })
+  const pick = new Promise<void>(resolve => { releasePick = resolve })
+  const commands: Array<[string, number]> = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      if (url.includes('offset=100')) await page
+      return candidateQueue(rows, { position: 1, revision: 0 })
+    }
+    const { command } = JSON.parse(String(init?.body))
+    const id = command.input.candidateId ?? '1'
+    commands.push([id, command.input.expectedRevision])
+    if (id === '2') await pick
+    return { status: 'committed', result: candidateQueue(rows, {
+      position: Number(id) + 1, revision: commands.length, viewedIds: [id],
+    }) }
+  })
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, { active: true, surface: 'main' }))
+  const side = () => render().find(node => node.props?.pendingId !== undefined && node.props?.onOpen)?.props
+  const open = (id: string) => (side()?.onOpen as (id: string) => void)(id)
+  try {
+    render()
+    await tick()
+    assert.ok(clickButton(render(), '候选下一页'))
+    assert.equal(side()?.disabled, true)
+    const card = render().find(node => node.type === workspace.CandidateDetailCard)
+    ;(card?.props?.onNext as () => void)()
+    await tick()
+    releasePage()
+    await tick()
+    assert.equal(side()?.disabled, false)
+    assert.equal(side()?.currentId, '1')
+    open('2')
+    assert.equal(side()?.disabled, false)
+    open('3')
+    open('4')
+    assert.equal(side()?.pendingId, '4')
+    assert.deepEqual(commands, [['1', 0], ['2', 1]])
+    releasePick()
+    await tick()
+    assert.deepEqual(commands, [['1', 0], ['2', 1], ['4', 2]])
+    assert.equal(side()?.currentId, '4')
+    assert.equal(side()?.pendingId, null)
+  } finally {
+    releasePage()
+    releasePick()
     stub.restore()
   }
 })

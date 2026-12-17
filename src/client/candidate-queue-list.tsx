@@ -2,7 +2,7 @@
 import * as React from 'react'
 
 import type { CandidateRow } from '../contracts/api.ts'
-import { queueWindowLayout } from './candidate-queue-window.ts'
+import { queueFollowTop, queueWindowLayout } from './candidate-queue-window.ts'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { badge, list, listItem, note } from './theme.ts'
@@ -10,6 +10,8 @@ import { badge, list, listItem, note } from './theme.ts'
 interface CandidateQueueListProps {
   items: readonly CandidateRow[]
   currentId: string | null
+  pendingId: string | null
+  active: boolean
   disabled: boolean
   onOpen: (candidateId: string) => void
 }
@@ -18,6 +20,7 @@ interface CandidateQueueRowProps {
   candidate: CandidateRow
   top: number
   current: boolean
+  pending: boolean
   disabled: boolean
   onOpen: (candidateId: string) => void
   onMeasure: (candidateId: string, height: number) => void
@@ -40,6 +43,7 @@ function CandidateQueueRow(props: CandidateQueueRowProps): React.ReactElement {
       <button type="button" data-candidate-id={candidate.candidateId}
         data-current={current ? 'true' : undefined}
         aria-current={current}
+        aria-busy={props.pending || undefined}
         style={{ ...listItem(current), flexWrap: 'wrap', gap: '4px 8px' }}
         disabled={disabled} onClick={() => onOpen(candidate.candidateId)}>
         <strong style={{ flex: 1 }}>{candidate.name}</strong>
@@ -73,6 +77,7 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
   const scrollFrame = React.useRef(0)
   const pendingScroll = React.useRef(0)
   const pendingFocus = React.useRef<string | null>(null)
+  const followTop = React.useRef<number | null>(null)
   const [scrollTop, setScrollTop] = React.useState(0)
   const [viewport, setViewport] = React.useState(576)
   const [version, setVersion] = React.useState(0)
@@ -111,6 +116,22 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
     [ids, scrollTop, viewport, focusedId, version],
   )
 
+  const target = props.active ? props.pendingId ?? currentId : null
+  const index = target === null ? -1 : ids.indexOf(target)
+  React.useLayoutEffect(() => {
+    followTop.current = listRef.current?.scrollTop ?? null
+  }, [index, target])
+
+  React.useLayoutEffect(() => {
+    const element = listRef.current
+    if (!element || index < 0 || followTop.current === null || !element.clientHeight) return
+    const next = queueFollowTop(layout, index, element.scrollTop, element.clientHeight)
+    if (Math.abs(next - element.scrollTop) < 1) return
+    element.scrollTop = next
+    followTop.current = pendingScroll.current = element.scrollTop
+    setScrollTop(element.scrollTop)
+  }, [index, target, layout])
+
   React.useEffect(() => {
     const wanted = pendingFocus.current
     if (wanted === null) return
@@ -127,12 +148,15 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
     const target = listElement.querySelector<HTMLButtonElement>(`[data-candidate-id="${CSS.escape(item.candidateId)}"]`)
     if (target !== null) { target.focus(); return }
     pendingFocus.current = item.candidateId
+    followTop.current = null
     listElement.scrollTop = layout.starts[index] ?? 0
     setScrollTop(listElement.scrollTop)
   }
 
   const onScroll = (event: React.UIEvent<HTMLUListElement>): void => {
     pendingScroll.current = event.currentTarget.scrollTop
+    // 用户主动翻看其他位置后，测量行高或刷新数据不应再拉回当前行。
+    if (followTop.current !== pendingScroll.current) followTop.current = null
     if (scrollFrame.current !== 0) return
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0
@@ -175,7 +199,8 @@ export function CandidateQueueList(props: CandidateQueueListProps): React.ReactE
       {indices.map((index) => {
         const candidate = items[index]
         if (candidate === undefined) return null
-        return <CandidateQueueRow key={candidate.candidateId} candidate={candidate} top={layout.starts[index] ?? 0} current={candidate.candidateId === currentId}
+        return <CandidateQueueRow key={candidate.candidateId} candidate={candidate} top={layout.starts[index] ?? 0}
+          current={candidate.candidateId === target} pending={candidate.candidateId === props.pendingId && props.pendingId !== currentId}
           disabled={disabled} onOpen={onOpen} onMeasure={onMeasure} />
       })}
     </ul>

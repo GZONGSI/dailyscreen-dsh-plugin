@@ -69,6 +69,7 @@ def download_to(
     *,
     timeout: float = 300.0,
     max_bytes: int = MAX_PACKAGE_BYTES,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> tuple[int, str]:
     """把较大响应流式写入临时文件；返回 (字节数, sha256)。
 
@@ -79,7 +80,8 @@ def download_to(
     size = 0
     deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # 总下载预算可达半小时，单次网络空等不能沿用这个时限。
+        with urllib.request.urlopen(request, timeout=min(timeout, 10.0)) as response:
             status = getattr(response, "status", 200)
             if status != 200:
                 raise MarketSourceError(f"来源返回 HTTP {status}")
@@ -88,9 +90,11 @@ def download_to(
                 raise MarketSourceError(f"来源响应 {expected} 字节，超过上限")
             with destination.open("wb") as output:
                 while True:
+                    check_cancelled()
                     if time.monotonic() > deadline:
                         raise MarketSourceError("来源下载超过时限，保留已校验缓存")
-                    chunk = response.read(1024 * 1024)
+                    # read1 有数据就返回，慢速连接不用等满 1 MiB 才能检查取消。
+                    chunk = response.read1(1024 * 1024)
                     if not chunk:
                         break
                     size += len(chunk)

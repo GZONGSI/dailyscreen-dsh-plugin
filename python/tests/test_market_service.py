@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,7 @@ from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import Core  # noqa: E402
 from dailyscreen_plugin.market.calendar import automatic_slot  # noqa: E402
 from dailyscreen_plugin.market.service import MarketScheduler  # noqa: E402
+from dailyscreen_plugin.market.sources import TdxDailySource  # noqa: E402
 from test_classification_service import CATALOG, StepClock, beijing  # noqa: E402
 
 HOLIDAYS = {
@@ -856,6 +858,38 @@ class MarketReviewRegressionTest(MarketTestBase):
                 (run_id,),
             )
             self.assertEqual([tuple(row) for row in rows], [("000001.SZ", 0), ("600000.SH", 1)])
+
+    def test_cancel_during_package_download_stops_before_next_read(self):
+        self.import_codes(["000001"])
+        market = self.core.market
+        daily = TdxDailySource(self.data_dir)
+        daily.package.write_bytes(b"previous")
+        market.sources = replace(market.sources, daily=daily)
+        meta = mock.MagicMock()
+        meta.__enter__.return_value.status = 200
+        meta.__enter__.return_value.read.return_value = b'HSJDAY_SOFT_TIME="2026-11-13"'
+        package = mock.MagicMock()
+        response = package.__enter__.return_value
+        response.status = 200
+        response.headers = {"Content-Length": "1000000"}
+        reads = []
+
+        def read(size):
+            reads.append(size)
+            if len(reads) == 1:
+                market.cancel({}, now=self.clock())
+                return b"partial"
+            return b""
+
+        response.read.side_effect = response.read1.side_effect = read
+        with mock.patch("urllib.request.urlopen", side_effect=[meta, package]) as open_url:
+            result = market.refresh({"mode": "manual"}, now=self.clock())
+        run = self.core.read("market.update", {"runId": result["runId"]})["run"]
+        self.assertEqual(len(reads), 1, "取消后不得发起下一次网络读取")
+        self.assertLessEqual(open_url.call_args.kwargs["timeout"], 10)
+        self.assertEqual((run["status"], run["done"]), ("cancelled", 0))
+        self.assertEqual(daily.package.read_bytes(), b"previous")
+        self.assertFalse((self.data_dir / "hsjday.zip.part").exists())
 
     def test_cancel_requested_before_update_thread_starts(self):
         self.import_codes(["000001", "600000"])

@@ -210,6 +210,10 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const activeBatch = historyBatch ?? currentBatch ?? latestBatch
   const selectedId = activeBatch?.id ?? null
   const detailOffset = activeBatch?.offset ?? 0
+  const [expandedId, setExpandedId] = React.useState<string | null>(null)
+  // 已发布批次的结果和统计都在列表中。待确认批次仍需主动读取选择项。
+  const published = batches.find(batch => batch.batchId === selectedId && batch.status === 'published')
+  const needsDetail = !published || expandedId === selectedId
   const [detail, setDetail] = React.useState<ImportBatchDetail | null>(null)
   const [dragging, setDragging] = React.useState(false)
   const [resolveBusy, setResolveBusy] = React.useState(false)
@@ -299,8 +303,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 
   // 选中批次 / 翻页后读取明细；刷新时同一批次、同一页在途则直接合并。
   const loadDetail = React.useCallback(async (force = false): Promise<void> => {
-    if (selectedId === null) {
+    if (selectedId === null || !needsDetail) {
       detailSeq.current += 1
+      detailLoad.current = null
       setDetail(null)
       setDetailError(null)
       return
@@ -330,7 +335,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     } finally {
       if (detailLoad.current === entry) detailLoad.current = null
     }
-  }, [selectedId, detailOffset])
+  }, [selectedId, detailOffset, needsDetail])
   const activeDetail = React.useRef(loadDetail)
   activeDetail.current = loadDetail
 
@@ -353,6 +358,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     setSupplement('')
     setDetailError(null)
     setDismissedSelection(null)
+    setExpandedId(id => id === selectedId ? id : null)
   }, [selectedId])
 
   const refresh = React.useCallback((): void => {
@@ -646,7 +652,9 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
     setBatch((view) => view === null ? null : { ...view, offset: change(view.offset) })
   }
 
-  const selected = detail?.batchId === selectedId ? detail : null
+  const matchingDetail = detail?.batchId === selectedId ? detail : null
+  const selected = published ?? matchingDetail
+  const page = matchingDetail?.offset === detailOffset ? matchingDetail : null
   const defaultLabel = currentBatch ? '本次结果' : latestBatch ? '最新批次' : '批次结果'
   const resultLabel = historyBatch ? '历史批次' : defaultLabel
   const returnToCurrent = historyBatch === null ? null : (
@@ -669,8 +677,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       ? `已导入 ${publishedBatches[0]!.counts.recognized} 只，跳过 ${publishedBatches[0]!.counts.skipped} 只`
       : publishedBatches.length > 0 ? `${publishedBatches.length} 个批次已发布` : '本次处理完成，请查看批次结果'
   const recognizedInSelection = selected !== null && selected.counts.recognized > 0
-  const stockRange = selected === null ? '' : `${selected.offset + 1}–${selected.offset + selected.stocks.length} 行 / 共 ${selected.stockTotal} 行`
-  const selection = selected?.selection ?? null
+  const stockRange = page === null ? '' : `${page.offset + 1}–${page.offset + page.stocks.length} 行 / 共 ${page.stockTotal} 行`
+  const selection = published ? null : matchingDetail?.selection ?? null
   const preview = selection?.preview ?? null
   const supplementLines = supplement.split('\n').filter((line) => line.trim() !== '').length
 
@@ -846,7 +854,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
           <div className="ds-import-activity">
             <div className="ds-import-result-column" style={stack}>
           {detailError === null ? null : <p style={errorText} role="alert">
-            结果读取失败。{readFailure(detailError, selected ? detailReadAt.current : null)}{' '}
+            {published ? '逐行明细读取失败。' : '结果读取失败。'}{readFailure(detailError, page ? detailReadAt.current : null)}{' '}
             <button type="button" style={textButton} onClick={() => void loadDetail()}>重新读取</button>
           </p>}
           {result === null || historyBatch !== null ? null : (
@@ -897,9 +905,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 <span style={badge(statusStyle(selected.status).tone)}>{statusStyle(selected.status).label}</span>
                 {returnToCurrent}
                 <span className="ds-import-result-source" data-import-batch-name style={note}>{selected.name}</span>
-                <button type="button" style={button(false)} disabled={!recognizedInSelection} onClick={props.onStartClassification}>
-                  开始归类
-                </button>
               </div>
               {selected.status === 'published' ? (
                 <strong style={{ color: color.success }}>已导入 {selected.counts.recognized} 只，跳过 {selected.counts.skipped} 只</strong>
@@ -913,6 +918,19 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               {selected.status === 'published' ? <span style={note}>
                 新增 {selected.counts.new} · 合并 {selected.counts.merged} · 重新归类 {selected.counts.reopened}
               </span> : null}
+              <button
+                type="button"
+                className="ds-import-classify"
+                style={button(recognizedInSelection)}
+                disabled={!recognizedInSelection}
+                onClick={props.onStartClassification}
+              >
+                开始归类
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 12h16m-7-7 7 7-7 7" />
+                </svg>
+              </button>
               <details className="ds-work-area-details">
                 <summary>批次详情</summary>
               <ImportMetrics batch={selected} />
@@ -1079,53 +1097,58 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               )}
 
               {selected.detailAvailable ? (
-                <details className="ds-work-area-details" key={selected.batchId}>
-                  <summary>逐行明细（{selected.stockTotal} 行）</summary>
-                  <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
-                    <thead>
-                      <tr>
-                        <th style={th}>位置</th>
-                        <th style={th}>证券名称</th>
-                        <th style={th}>股票代码</th>
-                        <th style={th}>导入结果</th>
-                        <th style={th}>备注</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selected.stocks.map((stock: ImportStockRow) => (
-                        <tr key={`${stock.label}-${stock.rawCode}-${stock.outcome}`}>
-                          <td style={td}>{stock.label}</td>
-                          <td style={td}>{stock.name === '' ? '—' : stock.name}</td>
-                          <td style={{ ...td, ...mono }} title={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
-                          <td style={td}>
-                            <span style={badge(stock.effect === 'new' ? 'ok' : stock.effect === 'reopened' ? 'warn' : 'idle')}>
-                              {stock.effect ? effectLabel(stock.effect) : outcomeLabel(stock.outcome)}
-                            </span>
-                          </td>
-                          <td style={{ ...td, color: color.muted }}>{stock.reason ?? '—'}</td>
+                <details className="ds-work-area-details" key={selected.batchId}
+                  onToggle={event => setExpandedId(event.currentTarget.open ? selected.batchId : null)}>
+                  <summary>逐行明细（{page?.stockTotal ?? selected.counts.parsed} 行）</summary>
+                  {page === null ? (
+                    <span style={note}>{detailError ? '暂时无法查看明细。' : '正在读取明细…'}</span>
+                  ) : <>
+                    <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
+                      <thead>
+                        <tr>
+                          <th style={th}>位置</th>
+                          <th style={th}>证券名称</th>
+                          <th style={th}>股票代码</th>
+                          <th style={th}>导入结果</th>
+                          <th style={th}>备注</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table></div>
-                  <div style={row}>
-                    <button
-                      type="button"
-                      style={button(false)}
-                      disabled={selected.offset === 0}
-                      onClick={() => setDetailOffset((value) => Math.max(0, value - STOCK_PAGE))}
-                    >
-                      上一页
-                    </button>
-                    <button
-                      type="button"
-                      style={button(false)}
-                      disabled={selected.offset + selected.stocks.length >= selected.stockTotal}
-                      onClick={() => setDetailOffset((value) => value + STOCK_PAGE)}
-                    >
-                      下一页
-                    </button>
-                    <span style={note}>{stockRange}</span>
-                  </div>
+                      </thead>
+                      <tbody>
+                        {page.stocks.map((stock: ImportStockRow) => (
+                          <tr key={`${stock.label}-${stock.rawCode}-${stock.outcome}`}>
+                            <td style={td}>{stock.label}</td>
+                            <td style={td}>{stock.name === '' ? '—' : stock.name}</td>
+                            <td style={{ ...td, ...mono }} title={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
+                            <td style={td}>
+                              <span style={badge(stock.effect === 'new' ? 'ok' : stock.effect === 'reopened' ? 'warn' : 'idle')}>
+                                {stock.effect ? effectLabel(stock.effect) : outcomeLabel(stock.outcome)}
+                              </span>
+                            </td>
+                            <td style={{ ...td, color: color.muted }}>{stock.reason ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table></div>
+                    <div style={row}>
+                      <button
+                        type="button"
+                        style={button(false)}
+                        disabled={page.offset === 0}
+                        onClick={() => setDetailOffset((value) => Math.max(0, value - STOCK_PAGE))}
+                      >
+                        上一页
+                      </button>
+                      <button
+                        type="button"
+                        style={button(false)}
+                        disabled={page.offset + page.stocks.length >= page.stockTotal}
+                        onClick={() => setDetailOffset((value) => value + STOCK_PAGE)}
+                      >
+                        下一页
+                      </button>
+                      <span style={note}>{stockRange}</span>
+                    </div>
+                  </>}
                 </details>
               ) : (
                 <span style={note}>

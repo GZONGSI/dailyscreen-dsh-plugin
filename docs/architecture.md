@@ -219,7 +219,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 
 两端共用 `resources/page-assistant/extract.js`。提取器根据表头确认代码列，分页时核对结果页地址，完成后核对总数和页数。Web 的助手包可通用安装，工作台打开问财标签页时发起连接。扩展弹窗展示并确认打开方来源，本地记住已确认的工作台。助手只向该来源发送实际页面状态和结果。切走时取消本次读取并解除连接。Desktop 注入同一提取器，按本次读取身份轮询。
 
-Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai')` 得到租约与分区，创建 `name=lease`、`partition=partition`、`src=about:blank#lease` 的 `<webview>`，等 `dom-ready` 后才导航；读取前后按事件重新注入提取器。首次打开后 guest 默认在本次工作台存活期间保留，切走页签不释放、不重载，关闭插件或应用时释放租约与监听；切回后重新确认当前页面可读才开放读取，故障重开按最后一个有效地址恢复。登录存储在应用进程存活期间按分区保留，重启后需要重新登录；guest 不弹窗、不下载。
+Desktop 自有 guest 按官方租约契约实现：`acquire('dailyscreen-wencai')` 得到租约与分区，创建 `name=lease`、`partition=partition`、`src=about:blank#lease` 的 `<webview>`，等 `dom-ready` 后才导航；读取前后按事件重新注入提取器。桌面主区把单个 webview 挂在 DSH 主栏（锁定版的 `[data-global-panel]`），用 CSS 锚点跟随问财面板。切到会话等其他主区时隐藏原页、停止插件读取轮询，返回时重新探测，不重新导航。会话右栏沿用宿主页签保活。停用插件、显式故障重开或关闭窗口时释放页面。分区由宿主管理，插件不复制登录凭据。问财自身的过期和退出仍然生效。guest 不弹窗、不下载。
 
 插件主界面通过公共 `fileActions.save` 输出 TXT，以 `read → Blob` 提供同一代码集合。Web 发起下载，Desktop 使用原生保存对话框，保存服务暂不可用时提示重试。每次交接在同一事务内登记来源并写入回执，保留列表中的其他来源和输入框内未加入的内容。用户可逐项移除或清空。导入受理归档原件，并在同一事务内移出本次已受理的交接。工单 06 记录该流程和旧草稿迁移的验收。
 

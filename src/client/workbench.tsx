@@ -26,6 +26,7 @@ import {
 import type { ContextIssue } from '../contracts/collaboration.ts'
 import { newerCore } from '../contracts/runtime.ts'
 import { CandidateWorkspace } from './candidate-workspace.tsx'
+import { ObservationGroupCache } from './observation-group-cache.ts'
 import * as api from './api.ts'
 import { marketFactsSignature, collaborationFactsSignature } from './collaboration-facts.ts'
 import { CollaborationConflictToast, CollaborationPanel, subscribeCollaborationPanelOpen } from './collaboration.tsx'
@@ -241,6 +242,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [refreshSignal, setRefreshSignal] = React.useState(0)
   const chartSlot = React.useRef<{ background?: Promise<unknown> }>({}).current
   const chartViews = React.useMemo(() => new Map(), [status?.isolation.dataDir, status?.worker.instanceId])
+  const groupCache = React.useMemo(() => new ObservationGroupCache(api.fetchObservationGroups),
+    [status?.isolation.dataDir, status?.worker.instanceId])
   const chartPages = React.useMemo(() => {
     let prefetch = true
     try { prefetch = localStorage.getItem('dailyscreen.chart.prefetch') !== 'off' } catch { /* 无本地存储时用默认值 */ }
@@ -284,6 +287,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
   const [tight, setTight] = React.useState(false)
+  const [compactNav, setCompactNav] = React.useState(false)
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisNotice, setAnalysisNotice] = React.useState<StartAnalysisOutcome | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
@@ -692,7 +696,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (strip === null || typeof ResizeObserver === 'undefined') return undefined
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0
-      if (width > 0) setTight(navIsTight(width))
+      if (width > 0) {
+        setTight(navIsTight(width))
+        setCompactNav(width < 560)
+      }
     })
     observer.observe(strip)
     return () => observer.disconnect()
@@ -725,12 +732,14 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     const stripRect = strip.getBoundingClientRect()
     const activeRect = active.getBoundingClientRect()
     const start = activeRect.left - stripRect.left + strip.scrollLeft
-    const end = start + activeRect.width
+    // 数据后台的进度在按钮右侧，横向滚动时一起带入可视区。
+    const progressRect = active.querySelector('.ds-run-percent')?.getBoundingClientRect()
+    const end = (progressRect ?? activeRect).right - stripRect.left + strip.scrollLeft
     if (start < strip.scrollLeft) strip.scrollTo({ left: Math.max(0, start - 8) })
     else if (end > strip.scrollLeft + strip.clientWidth) {
       strip.scrollTo({ left: end - strip.clientWidth + 8 })
     }
-  }, [tab, language])
+  }, [tab, language, narrow, tight, compactNav])
 
   // 菜单展开时聚焦第一项；点击菜单外收起。关闭后的焦点落点由调用方决定。
   React.useEffect(() => {
@@ -744,9 +753,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [menuOpen])
 
+  // 桌面端问财页与工作台同属主栏，全屏时一起显示。
+  const fullscreenTarget = () => workbench.current?.closest('[data-global-panel]') ?? workbench.current
   React.useEffect(() => {
     const syncFullscreen = (): void => {
-      setFullscreen(workbench.current !== null && document.fullscreenElement === workbench.current)
+      setFullscreen(workbench.current !== null && document.fullscreenElement === fullscreenTarget())
     }
     document.addEventListener('fullscreenchange', syncFullscreen)
     return () => document.removeEventListener('fullscreenchange', syncFullscreen)
@@ -754,8 +765,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
   const toggleFullscreen = async (): Promise<void> => {
     try {
-      if (document.fullscreenElement === workbench.current) await document.exitFullscreen()
-      else await workbench.current?.requestFullscreen()
+      if (document.fullscreenElement === fullscreenTarget()) await document.exitFullscreen()
+      else await fullscreenTarget()?.requestFullscreen()
       setFullscreenError(null)
     } catch {
       setFullscreenError('当前窗口无法切换工作台全屏。')
@@ -1264,7 +1275,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : null
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
-      style={{ justifyContent: 'flex-start', gap: stacked ? 16 : narrow ? 12 : 24 }}>
+      style={{ justifyContent: 'flex-start', gap: stacked ? 16 : narrow ? 12 : compactNav ? 8 : 'var(--ds-nav-gap, 24px)' }}>
       {TABS.map((view, index) => {
         const label = labels[view]
         return (
@@ -1274,7 +1285,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             aria-description={view === 'data' && progress ? progressTitle(progress) : undefined}
             title={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
             style={{
-              padding: narrow ? '4px 8px' : '5px 12px',
+              padding: narrow || compactNav ? '4px 8px' : '5px 12px',
               fontSize: narrow ? 13 : 14,
               marginInlineStart: index === 0 ? 'auto' : undefined,
               marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
@@ -1286,7 +1297,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             }}>
             {tabVisibleLabel(view, language, tight)}
             {view === 'data' && <>
-              {!narrow && !tight && <span aria-hidden="true" className="ds-run-percent"
+              {!narrow && !compactNav && <span aria-hidden="true" className="ds-run-percent"
                 data-value={warning ? '异常' : percent === null ? '' : `${percent}%`} />}
               {progress && <span aria-hidden="true" className="ds-run-line"
                 data-state={warning ? 'warning' : complete ? 'success' : percent === null ? 'preparing' : 'running'}>
@@ -1438,6 +1449,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         </WorkspacePage>
         <WorkspacePage name="wencai" active={tab === 'wencai'}>
           <WencaiWorkspace
+            surface={surface}
             active={tab === 'wencai'}
             refreshSignal={refreshSignal}
             getFileActions={props.getFileActions}
@@ -1447,6 +1459,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <WorkspacePage name="queue" active={tab === 'queue'}>
           <ChartScope.Provider value={tab === 'queue' ? chartPages : null}>
             <CandidateWorkspace
+              groupCache={groupCache}
               active={tab === 'queue'}
               surface={surface}
               refreshToken={candidateEpoch}

@@ -17,6 +17,7 @@ import { installCollaborationClient } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { installReferenceSource, type InputActionsLike } from './reference.tsx'
 import { Workbench, type StartAnalysisOutcome, type WorkbenchHostContext } from './workbench.tsx'
+import { disposeMainWencai } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
 
 /** client 侧宿主上下文切片（只声明用到的部分）。 */
@@ -528,6 +529,7 @@ export function apply(ctx: ClientContext): void {
   const getFileActions = (): FileActions | undefined => fileActions.current
 
   // 协作入口在按钮/面板渲染时才解析宿主服务；服务晚于插件装载也能生效。
+  ctx.effect(() => disposeMainWencai, 'dailyscreen:wencai')
   ctx.effect(() => installCollaborationClient(ctx), 'dailyscreen:collaboration-client')
   // 原生引用的 `@` 源：宿主没有 inputTriggers 时函数自己返回空卸载函数，不抛错。
   ctx.effect(() => {

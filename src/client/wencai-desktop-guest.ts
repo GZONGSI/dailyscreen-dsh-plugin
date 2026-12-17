@@ -132,6 +132,7 @@ export class DesktopWencaiGuest {
   private stateValue: DesktopWencaiGuestState = { phase: 'idle', message: null, url: null, title: null }
   /** 每次释放/guest 丢失都自增，用来让在途操作作废。 */
   private epoch = 0
+  private readGeneration = 0
   private element: DesktopWebviewElement | undefined
   private container: HTMLElement | undefined
   private lease: string | undefined
@@ -224,6 +225,12 @@ export class DesktopWencaiGuest {
     }
   }
 
+  /** 主区切走时停止插件轮询，保留页面与登录上下文。 */
+  cancelRead(): void {
+    this.readGeneration++
+    this.wake?.()
+  }
+
   /**
    * 读取当前结果页的完整代码集合。
    *
@@ -233,16 +240,21 @@ export class DesktopWencaiGuest {
    * 超时、登录页、页面加载失败、release 都会给出可解释的错误，不静默返回空数组。
    */
   async read(onProgress: (progress: WencaiReadProgress) => void): Promise<WencaiReadResult> {
+    const generation = ++this.readGeneration
     const element = this.requireReady()
     const epoch = this.epoch
+    const checkRead = () => {
+      this.assertActive(epoch, element)
+      if (generation !== this.readGeneration) throw new Error('已停止读取问财页面。')
+    }
     // 先探一次：登录/离开结果页时立刻说明，不必等整次读取超时。
     const page = await this.probe()
-    this.assertActive(epoch, element)
+    checkRead()
     if (page !== null && page.state === 'login') throw new Error('问财要求登录：请在打开的桌面页面里登录后重新读取。')
     if (page !== null && page.state === 'other') throw new Error('当前页面不在问财结果页，读取已停止；请先打开问财结果页。')
 
     const source = await this.loadSource()
-    this.assertActive(epoch, element)
+    checkRead()
     this.injected = true
     const requestId = crypto.randomUUID()
     let startFailure: Error | undefined
@@ -255,14 +267,14 @@ export class DesktopWencaiGuest {
     let lastJobAt = Date.now()
     let lastProgressAt = lastJobAt
     for (;;) {
-      this.assertActive(epoch, element)
+      checkRead()
       let raw: unknown
       try {
         raw = await element.executeJavaScript(JOB_SCRIPT)
       } catch (cause) {
         throw new Error(`读取问财页面时无法执行脚本：${messageOf(cause)}`)
       }
-      this.assertActive(epoch, element)
+      checkRead()
       const job = normalizeJob(raw)
       if (job?.requestId === requestId) {
         lastJobAt = Date.now()
