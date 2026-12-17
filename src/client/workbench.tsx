@@ -103,6 +103,8 @@ export interface WorkbenchProps {
 
 /** 行情回读的轮询间隔：行情更新完成后把新事实并入候选/观察 token。 */
 const MARKET_FACTS_POLL_MS = 15_000
+/** 工作台保持打开时核对数据目录与 Core 运行实例的间隔；只在身份变化时换代缓存。 */
+const CORE_IDENTITY_POLL_MS = 15_000
 
 function marketRunning(run: MarketRun | null | undefined): boolean {
   return run?.status === 'running' || run?.status === 'queued'
@@ -780,6 +782,40 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   React.useEffect(() => {
     void refreshStatus()
   }, [refreshStatus])
+
+  // 行情缓存按数据目录与 Core 运行实例换代。工作台保持打开时，宿主可能换库或重启
+  // Core；定期核对轻量运行身份，只有变化才落状态，避免整页无谓重渲染。
+  React.useEffect(() => {
+    let stopped = false
+    const checkCoreIdentity = async (): Promise<void> => {
+      if (stopped || document.visibilityState !== 'visible') return
+      if (workbench.current === null || workbench.current.offsetParent === null) return
+      try {
+        const next = await api.fetchStatus()
+        if (stopped) return
+        setStatus((current) => {
+          if (current === null) return next
+          const same = current.isolation.dataDir === next.isolation.dataDir &&
+            current.worker.instanceId === next.worker.instanceId
+          return same ? current : next
+        })
+      } catch {
+        // Core 重连窗口内读取可能失败；下一轮再核对，不把旧实例身份当作新缓存代次。
+      }
+    }
+    const timer = window.setInterval(() => void checkCoreIdentity(), CORE_IDENTITY_POLL_MS)
+    const checkWhenVisible = (): void => {
+      if (document.visibilityState === 'visible') void checkCoreIdentity()
+    }
+    document.addEventListener('visibilitychange', checkWhenVisible)
+    window.addEventListener('focus', checkWhenVisible)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', checkWhenVisible)
+      window.removeEventListener('focus', checkWhenVisible)
+    }
+  }, [])
 
   React.useEffect(() => {
     if (!status?.runtime?.upgradePending || busy) return

@@ -103,6 +103,52 @@ test('旧代次未完成时新代次预读等待，关闭预读仍可前台读�
   assert.deepEqual(calls, ['F', 'F', 'Y'])
 })
 
+test('首屏缓存最多保留 8 个键，命中会更新最近使用顺序', async () => {
+  const calls: string[] = []
+  const pages = new ChartPages(async (id, period) => {
+    calls.push(`${id}:${period}`)
+    return { ...sample(id), period }
+  })
+  const read = (id: string, period: 'day' | 'week' = 'day') => pages.get(id, period, 'qfq')
+  const ids = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+  for (const id of ids) await read(id)
+  await read('A') // 命中把 A 提到最近使用
+  await read('I') // 淘汰最久未用的 B，而不是刚命中的 A
+  assert.equal(calls.length, 9)
+  await read('A')
+  assert.equal(calls.length, 9, 'A 仍在 8 个缓存内，命中不重取')
+  await read('B')
+  assert.equal(calls.length, 10, 'B 已淘汰，需要重新读取')
+  await read('C', 'week')
+  await read('C', 'week')
+  assert.equal(calls.filter(call => call === 'C:week').length, 1, '周期不同使用独立键并命中各自缓存')
+  assert.equal(calls.includes('C:day'), true)
+})
+
+test('同一键的在途读取由所有调用方共享，作废后迟到结果不进入新缓存', async () => {
+  const calls: string[] = []
+  let release!: (view: MarketSeriesView) => void
+  let gate = new Promise<MarketSeriesView>(resolve => { release = resolve })
+  const pages = new ChartPages(async (id, period, _limit, _before, adjust) => {
+    calls.push(`${id}:${period}:${adjust}`)
+    if (calls.length === 1) return gate
+    return { ...sample(id, 2), period, adjust }
+  })
+  const first = pages.get('A', 'day', 'qfq')
+  const second = pages.get('A', 'day', 'qfq')
+  const sameKeyDifferentAdjust = pages.get('A', 'day', 'raw')
+  assert.equal(first, second, '同键返回同一个 Promise')
+  assert.notEqual(first, sameKeyDifferentAdjust, '复权方式不同不能合并')
+  assert.deepEqual(calls, ['A:day:qfq', 'A:day:raw'])
+  pages.invalidate('A')
+  release({ ...sample('A'), adjust: 'qfq' })
+  await Promise.all([first, sameKeyDifferentAdjust])
+  assert.equal(pages.take('A', 'day', 'qfq'), undefined, '失效后的迟到响应不能回填缓存')
+  const fresh = await pages.get('A', 'day', 'qfq')
+  assert.equal(fresh.seriesVersion, 2)
+  assert.equal(calls.filter(call => call === 'A:day:qfq').length, 2)
+})
+
 test('空首屏、超出窗口和错误证券不缓存', async () => {
   for (const view of [{ ...sample('A'), bars: [] }, { ...sample('A'), bars: Array(401).fill({}) }, sample('B')]) {
     const pages = new ChartPages(async () => view)

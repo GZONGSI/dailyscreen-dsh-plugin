@@ -124,7 +124,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             上一轮（{props.previousRound.total} 只）
           </button>
         ) : null}
-        <button type="button" style={button(false)} disabled={!props.hasPrevious || props.navigationBusy} onClick={props.onPrevious}>
+        <button type="button" style={button(false)} disabled={!props.hasPrevious || disabled} onClick={props.onPrevious}>
           上一个
         </button>
         <button type="button" style={button(tail?.kind !== 'done' && tail !== null)} disabled={nextAction === undefined || disabled}

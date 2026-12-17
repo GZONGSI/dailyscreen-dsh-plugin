@@ -2995,8 +2995,11 @@ function candidateActionOutcome(
 interface CandidateCardProps {
   candidate?: { candidateId?: string; viewed?: boolean }
   position?: number | null
+  busy?: boolean
+  navigationBusy?: boolean
   onAction?: (action: string) => void
   onNext?: () => void
+  onPrevious?: () => void
   onReload?: () => void | Promise<void>
 }
 
@@ -3381,6 +3384,167 @@ test('候选：决定已保存但队列读取失败时，分别说明已保存�
     )), '跳转回读失败单独说明，不把已保存说成失败')
   } finally {
     stub.restore()
+  }
+})
+
+test('候选：回执未知待核对时，其它导航与决定入口都不能绕过写锁或抹掉核对入口', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const rows = [candidateRow('A', '000001'), candidateRow('B', '000002'), candidateRow('C', '000006')]
+  const executes: string[] = []
+  let queueReads = 0
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      queueReads += 1
+      return candidateQueue(rows, { position: 2, revision: 0, viewedIds: ['A', 'B'] })
+    }
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as { command: { name: string } }
+      executes.push(command.name)
+      // 模拟结果未知：服务端可能已经推进，但回执没有回到页面。
+      throw new Error('连接在应答前断开')
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.CandidateWorkspace,
+    { active: true, surface: 'main', onGoImport: () => undefined },
+  ))
+  const card = (nodes: readonly ElementLike[]): CandidateCardProps | undefined => nodes.find(
+    (element) => element.type === workspace.CandidateDetailCard,
+  )?.props as CandidateCardProps | undefined
+  try {
+    render()
+    await tick()
+    await tick()
+    ;(card(render())?.onNext as () => void)()
+    await tick()
+    await tick()
+    const pending = render()
+    assert.deepEqual(executes, ['candidate.navigate'], '只发出首次导航')
+    assert.ok(pending.some((element) => (element.props?.role === 'alert') &&
+      elementText(element.children).includes('没有拿到确定结果')), '显示结果未知与核对入口')
+    assert.equal(card(pending)?.busy, true, '待核对命令让整张卡片进入禁用态')
+    assert.equal(card(pending)?.navigationBusy, false, '导航指令的等待态不再以整页 navigationBusy 提交')
+
+    // 即使从其它入口调用处理器，也不得开新命令或覆盖当前待核对命令。
+    ;(card(pending)?.onNext as () => void)()
+    ;(card(pending)?.onPrevious as () => void)()
+    ;(card(pending)?.onAction as (action: string) => void)('later')
+    await tick()
+    await tick()
+    assert.deepEqual(executes, ['candidate.navigate'], '二次导航、回退与交错决定都没有发出新写入')
+    const kept = render()
+    assert.ok(kept.some((element) => (element.props?.role === 'alert') &&
+      elementText(element.children).includes('没有拿到确定结果')), '待核对入口保持到用户核对或重试')
+    assert.equal(executes.length, 1)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察：先点股再切组时等焦点写入落定，用最新版本提交切组', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  const a = { securityId: '000001.SZ', name: '平安银行', groupIds: ['default', 'other'] }
+  const b = { securityId: '600000.SH', name: '浦发银行', groupIds: ['default', 'other'] }
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  let revision = 0
+  let scope: string | null = null
+  let current = a.securityId
+  let releaseFocus!: () => void
+  const focusGate = new Promise<void>((resolve) => { releaseFocus = resolve })
+  const writes: Array<{ name: string; input: Record<string, unknown> }> = []
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body)) as {
+        command: { name: string; input: Record<string, unknown> }
+      }
+      writes.push({ name: command.name, input: command.input })
+      if (command.name === 'observation.focus') {
+        // 服务端先提交（版本已推进），但回执较慢才回到页面。
+        revision += 1
+        current = String(command.input.securityId)
+        const committedRevision = revision
+        await focusGate
+        return {
+          result: {
+            state: { groupId: scope, sort: 'joined', currentSecurityId: current },
+            navigationRevision: committedRevision,
+            focusedSecurityId: current,
+          },
+        }
+      }
+      if (command.name === 'observation.update') {
+        assert.equal(command.input.expectedRevision, revision, '切组必须使用焦点写入后的最新版本')
+        revision += 1
+        scope = (command.input.groupId as string | null) ?? null
+        return {
+          result: {
+            state: { groupId: scope, sort: 'joined', currentSecurityId: current },
+            navigationRevision: revision,
+          },
+        }
+      }
+      throw new Error(`未预期的命令：${command.name}`)
+    }
+    if (url.includes('/observation/security?')) {
+      const securityId = new URL(url, 'http://test').searchParams.get('securityId')!
+      const stock = [a, b].find((entry) => entry.securityId === securityId)!
+      return { ...stock, exchange: 'SZ', notes: [] }
+    }
+    return {
+      groups: [
+        { groupId: 'default', name: '默认观察组', memberCount: 2, revision: 0 },
+        { groupId: 'other', name: '其他组', memberCount: 2, revision: 0 },
+      ],
+      total: 2, filteredTotal: 2, stocks: [a, b], offset: 0, limit: 50,
+      state: { groupId: scope, sort: 'joined', currentSecurityId: current },
+      navigationRevision: revision,
+      groupTotal: 2,
+    }
+  })
+  const render = () => collectElements(runtime.render(
+    workspace.ObservationWorkspace,
+    { active: true, onOpenMonitoringReview: () => undefined },
+  ))
+  const members = (nodes: readonly ElementLike[]) => nodes.find(
+    (node) => Array.isArray(node.props?.stocks) && typeof node.props?.onStock === 'function',
+  )?.props
+  try {
+    render()
+    await tick()
+    await tick()
+    ;(members(render())?.onStock as (securityId: string) => void)(b.securityId)
+    await tick()
+    // 焦点回执仍被延迟，此时点击切组。
+    const chip = render().find((element) => element.props?.className === 'ds-observation-group-select' &&
+      elementText(element.children).includes('其他组'))
+    assert.ok(chip?.props?.onClick !== undefined)
+    ;(chip?.props?.onClick as () => void)()
+    await tick()
+    await tick()
+    assert.deepEqual(writes.map(write => write.name), ['observation.focus'], '焦点未落定前不发切组写入')
+    releaseFocus()
+    await tick()
+    await tick()
+    await tick()
+    assert.deepEqual(writes.map(write => write.name), ['observation.focus', 'observation.update'], '焦点落定后只提交一次切组')
+    assert.equal(writes[1]?.input.groupId, 'other')
+    assert.equal(writes[1]?.input.expectedRevision, 1)
+    const final = render()
+    const selected = final.filter((element) => element.props?.className === 'ds-observation-group-select' &&
+      element.props?.['aria-current'] === true)
+    assert.equal(elementText(selected[0]?.children ?? []).includes('其他组'), true, '最终选中用户点击的组')
+    assert.equal(final.some((element) => (element.props?.role === 'alert') &&
+      elementText(element.children).includes('观察浏览位置已变化')), false, '不出现版本过期错误')
+  } finally {
+    releaseFocus()
+    stub.restore()
+    globalThis.requestAnimationFrame = frame
   }
 })
 

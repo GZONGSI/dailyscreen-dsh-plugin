@@ -312,7 +312,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const runCommand = React.useCallback(async (
     operation: PendingCommandView, retry = false,
   ): Promise<boolean> => {
-    if (writeRef.current) return false
+    if (writeRef.current || (pendingCommand !== null && !retry)) return false
     writeRef.current = true
     const generation = ++commandSeq.current
     // 命令开始前发出的读取，快照可能早于这次导航；返回时必须作废。
@@ -358,7 +358,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyCommandResult, applyNavigationPatch, currentCandidateId, load, loadCurrentPage])
+  }, [applyCommandResult, applyNavigationPatch, currentCandidateId, load, loadCurrentPage, pendingCommand])
 
   const runRound = React.useCallback((action: CandidateRoundAction) => {
     void runCommand({ name: 'candidate.round', input: { action }, requestId: crypto.randomUUID() })
@@ -386,7 +386,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }, [props.active, mode, queue, busy, pendingCommand, runCommand])
 
   const submitObservation = React.useCallback(async (operation: PendingObservation, retry = false): Promise<boolean> => {
-    if (writeRef.current) return false
+    if (writeRef.current || pendingCommand !== null) return false
     writeRef.current = true
     const generation = ++commandSeq.current
     ++readSeq.current
@@ -431,10 +431,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, pendingCommand])
 
   const submitAction = React.useCallback(async (operation: PendingAction, retry = false) => {
-    if (writeRef.current) return
+    if (writeRef.current || pendingCommand !== null) return
     writeRef.current = true
     const generation = ++commandSeq.current
     ++readSeq.current
@@ -539,7 +539,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       if (generation === commandSeq.current) setBusy(false)
       writeRef.current = false
     }
-  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage])
+  }, [applyCommandResult, currentCandidateId, load, loadCurrentPage, pendingCommand])
 
   const submitSingleAction = React.useCallback((action: CandidateAction, item: CandidateActionItem) => {
     const requests: PendingAction['requests'] = [{ requestId: crypto.randomUUID(), items: [item] }]
@@ -548,7 +548,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const openCandidate = React.useCallback((candidateId: string) => {
     const current = queueRef.current
-    if (current === null || writeRef.current || busy) return
+    if (current === null || writeRef.current || busy || pendingCommand !== null) return
     if (listRef.current !== null) listEntry.current = candidateId
     revealDetail()
     if (current.current?.candidateId === candidateId) return
@@ -557,11 +557,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       input: { candidateId, expectedRevision: current.navigationRevision, compact: true },
       requestId: crypto.randomUUID(),
     })
-  }, [busy, revealDetail, runCommand])
+  }, [busy, pendingCommand, revealDetail, runCommand])
 
   const navigate = React.useCallback((direction: 'previous' | 'next') => {
     const current = queueRef.current
-    if (current === null || writeRef.current || busy) return
+    if (current === null || writeRef.current || busy || pendingCommand !== null) return
     void runCommand({
       name: 'candidate.navigate',
       input: {
@@ -574,7 +574,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       },
       requestId: crypto.randomUUID(),
     })
-  }, [busy, mode, runCommand])
+  }, [busy, mode, pendingCommand, runCommand])
 
   const retryCommand = React.useCallback(() => {
     if (pendingCommand === null) return
@@ -628,7 +628,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }, [runCommand])
 
   const openBatch = React.useCallback((action: BatchCandidateAction, rows?: CandidateRow[], selectedCount?: number) => {
-    if (busy || writeRef.current) return
+    if (busy || writeRef.current || pendingCommand !== null) return
     const selectedRows = rows ?? [...selection.values()]
     const eligible = batchEligible(action, selectedRows)
     if (eligible.length === 0) {
@@ -637,7 +637,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     }
     setBatchResult(null)
     setBatchDialog({ action, rows: eligible, selected: selectedCount ?? selectedRows.length })
-  }, [busy, selection])
+  }, [busy, pendingCommand, selection])
 
   const confirmBatch = React.useCallback(() => {
     if (batchDialog === null) return
@@ -680,7 +680,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
 
   const toggleSelected = React.useCallback((candidateId: string, shift: boolean) => {
     const current = queueRef.current
-    if (current === null || writeRef.current) return
+    if (current === null || writeRef.current || pendingCommand !== null) return
     setSelectionToken(null)
     if (shift && anchor !== null) {
       const ids = current.items.map((item) => item.candidateId)
@@ -706,11 +706,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       return next
     })
     setAnchor(candidateId)
-  }, [anchor])
+  }, [anchor, pendingCommand])
 
   const toggleAll = React.useCallback(async () => {
     const current = queueRef.current
-    if (current === null || writeRef.current) return
+    if (current === null || writeRef.current || pendingCommand !== null) return
     const all = selection.size === current.total && (
       selectionToken === current.selectionToken ||
       (current.items.length === current.total && current.items.every((item) => selection.has(item.candidateId)))
@@ -743,7 +743,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       writeRef.current = false
       setBusy(false)
     }
-  }, [selection, selectionToken])
+  }, [pendingCommand, selection, selectionToken])
 
   const backToList = async (focusRow = false, focusCandidateId?: string): Promise<void> => {
     const candidateId = listEntry.current ?? focusCandidateId ?? null
@@ -823,7 +823,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   }
 
   const refreshQuote = async (candidate: CandidateRow): Promise<void> => {
-    if (quoteBusy) return
+    if (quoteBusy || writeRef.current || pendingCommand !== null) return
     const { securityId, name } = candidate
     const pending = pendingQuotes.current.get(securityId)
     const requestId = pending ?? crypto.randomUUID()
@@ -865,10 +865,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const showSideQueue = mode === 'card' && !narrow
   const pagination = queue !== null && queue.total > PAGE_SIZE ? (
     <div style={showSideQueue ? { ...row, justifyContent: 'space-between' } : row}>
-      <button type="button" style={button(false)} disabled={loading || busy || queue.offset === 0}
+      <button type="button" style={button(false)} disabled={loading || busy || pendingCommand !== null || queue.offset === 0}
         onClick={() => void load(true, false, Math.max(0, queue.offset - PAGE_SIZE))}>候选上一页</button>
       <span style={showSideQueue ? { ...note, order: -1, width: '100%', textAlign: 'center' } : note}>{queue.offset + 1}–{queue.offset + queue.items.length} / {queue.total}</span>
-      <button type="button" style={button(false)} disabled={loading || busy || queue.offset + queue.items.length >= queue.total}
+      <button type="button" style={button(false)} disabled={loading || busy || pendingCommand !== null || queue.offset + queue.items.length >= queue.total}
         onClick={() => void load(true, false, queue.offset + PAGE_SIZE)}>候选下一页</button>
     </div>
   ) : null
@@ -990,7 +990,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 selection={selection}
                 allSelected={allSelected}
                 sort={queue?.sort ?? { column: 'queue', direction: 'asc' }}
-                loading={loading || busy}
+                loading={loading || busy || pendingCommand !== null}
                 actionBlocked={rowActionBlocked}
                 active={props.active}
                 scrollRef={listRef}
@@ -1017,7 +1017,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <span style={note}>{queue?.queueTotal ?? 0} 只</span>
               </div>
               <CandidateQueueList items={queue?.items ?? []} currentId={currentId}
-                disabled={loading || busy} onOpen={openCandidate} />
+                disabled={loading || busy || pendingCommand !== null} onOpen={openCandidate} />
               <p className="ds-candidate-queue-foot" style={{ ...note, margin: 0 }}>
                 {queue?.view === 'previous' ? '正在回看上一轮' : '本轮'}：已归类 {queue?.counts.processed ?? 0} / {queue?.counts.total ?? 0} 只
                 · 已查看 {queue?.counts.viewed ?? 0} 只 · 待归类 {queue?.counts.unprocessed ?? 0} 只

@@ -130,6 +130,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const detailPending = React.useRef(new Map<string, Promise<ObservationSecurityDetail>>())
   const writeRef = React.useRef(false)
   const focusFlight = React.useRef(false)
+  const focusSettled = React.useRef<Promise<void> | null>(null)
   const focusQueued = React.useRef<string | null>(null)
   const focusPending = React.useRef<PendingFocus | null>(null)
   const latestSelection = React.useRef<string | null | undefined>(undefined)
@@ -304,6 +305,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       return
     }
     focusFlight.current = true
+    let releaseFocus!: () => void
+    const settled = new Promise<void>((resolve) => { releaseFocus = resolve })
+    focusSettled.current = settled
     const pending = retry ? focusPending.current : null
     let retrying = pending !== null
     let target: string | null = pending?.securityId ?? securityId
@@ -351,6 +355,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     } finally {
       focusFlight.current = false
       focusQueued.current = null
+      if (focusSettled.current === settled) focusSettled.current = null
+      releaseFocus()
     }
     // 串行的是写入。回读期间的新点选立即发出，并通过 readSeq 作废这次回读。
     if (reconcile && !await load({ spinner: false, keepError: true })) {
@@ -386,8 +392,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     input: JsonObject,
     retry = false,
   ): Promise<boolean> => {
+    // 先等已发出的观察焦点写入落定，再读取最新 navigationRevision 提交切组/排序；
+    // 否则慢 focus 回包期间发出的 update 会拿旧版本被拒，导致刚选的组或排序丢失。
+    const focusing = focusSettled.current
+    if (focusing !== null) await focusing
     const current = viewRef.current
-    if (current === null || writeRef.current || (pendingView !== null && !retry)) return false
+    if (current === null || writeRef.current || (pendingView !== null && !retry) || pendingFocus !== null) return false
     writeRef.current = true
     ++readSeq.current
     setLoading(false)
@@ -432,7 +442,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       writeRef.current = false
       setBusy(false)
     }
-  }, [applyPosition, load, pendingView])
+  }, [applyPosition, load, pendingFocus, pendingView])
 
   // null 指全部，undefined 指没有待保存的选择。业务操作仍以回读确认的 view 为准。
   const [selection, setSelection] = React.useState<string | null | undefined>(undefined)
@@ -618,7 +628,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   }
   const shownSecurityId = selected ?? (switching ? null : view?.state.currentSecurityId ?? null)
   const viewBusy = busy || pendingView !== null || pendingFocus !== null
-  const selectionBusy = pendingView !== null || (busy && selection === undefined)
+  const selectionBusy = pendingView !== null || pendingFocus !== null || (busy && selection === undefined)
   const groupBusy = busy || pendingGroup !== null
   const showList = !expanded && (!narrow || !detailOpen)
   const showDetail = expanded || !narrow || detailOpen
