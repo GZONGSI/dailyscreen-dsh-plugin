@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[插件版本 `0.9.0-core.93`](package.json) · [双端验收版本 DSH `0.3.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[插件版本 `0.9.0-core.111`](package.json) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -10,14 +10,16 @@
 
 > DailyScreen 是 DailyScreen Lite 的个人轻量插件版，供本机研究使用。本项目与同花顺、问财无隶属关系，未获其官方授权。详见[使用说明与许可](#使用说明与许可)。
 
-## v0.9.93 更新
+## v0.9.111 更新
 
-- 适配 DSH Web 和 Desktop 0.3.0-rc.1，修复问财多条件查询的结果总数误读。
-- 导入页默认显示最新批次，顶栏显示行情更新进度，窄栏仅保留细进度线。
-- 优化观察组切换和排序，统一统计监控日期选择，修复页签切换时的位置跳动。
-- 研究成果和方法支持本地保存、检索与下载。研究方法可通过 DSH 打开所在目录，项目列表排除全局 Skills。
+- 适配 DSH Web 和 Desktop `0.3.0-rc.4`。
+- 候选归类改为固定工作队列：支持筛选、查找、摘要、批量处理和两轮切换；全部完成后显示归类结果页，仍可回看、返回或重新归类。
+- 自选观察按观察范围记住位置与排序；全局搜索、监控提醒、统计和研究成果中的证券改为打开独立「证券详情」浮层，不再打断当前页。
+- 行情图拖动或缩放到历史边缘时自动加载更早数据，也支持预读相邻证券并复用图表；切换周期、复权方式和指标时保留视口。
+- 导入批次切换、观察组弹窗和连续归类更快：已发布批次先显示结果，观察组提前加载并静默刷新，单股归类自动前进时一并标记下一只已查看。
+- 顶部提示改为可关闭的悬浮横幅，不再挤压工具栏、队列和图表；异常与待核对提示仍会保留提示入口。
 
-[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.93) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
+[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.111) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
 
 ## 可以用它做什么
 
@@ -35,26 +37,26 @@
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装 v0.9.93（插件包 0.9.0-core.93）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装 v0.9.111（插件包 0.9.0-core.111）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
 ### 使用 DSH CLI
 
 **DSH Desktop（推荐）**　先启动一次桌面端并正常退出，再在已安装 `dsh` 命令的终端运行以下命令。
 
 ```powershell
-dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
+dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.111"
 ```
 
 **DSH Web**　下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
 
 ```powershell
-dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.93"
+dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.111"
 ```
 
-也可以从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.93) 下载 `dailyscreen-plugin-0.9.0-core.93.tgz` 和 `SHA256SUMS.txt`。在下载目录运行以下命令，确认两者的哈希值一致后，将上方安装命令中的 Git 地址替换为插件包的绝对路径。
+也可以从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.111) 下载 `dailyscreen-plugin-0.9.0-core.111.tgz` 和 `SHA256SUMS.txt`。在下载目录运行以下命令，确认两者的哈希值一致后，将上方安装命令中的 Git 地址替换为插件包的绝对路径。
 
 ```powershell
-Get-FileHash .\dailyscreen-plugin-0.9.0-core.93.tgz -Algorithm SHA256
+Get-FileHash .\dailyscreen-plugin-0.9.0-core.111.tgz -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -121,7 +123,7 @@ pnpm test
 pnpm run test:python
 ```
 
-打包后，运行 `pnpm run host:verify` 和 `pnpm run desktop:verify` 分别验证 Web 和官方桌面内置宿主。`pnpm run wencai:verify` 使用本地样本验证页面助手连接、分页和交接，不消耗问财查询额度。
+打包使用 `pnpm run pack:plugin`。隔离宿主安装、双端业务链与适配验收步骤见[开发与打包](docs/development.md)和[测试与恢复](docs/testing-and-recovery.md)；`pnpm run wencai:verify` 使用本地样本验证页面助手连接、分页和交接，不消耗问财查询额度。
 
 [项目定位](docs/adr/0007-screen-and-pick-positioning.md) · [协作约定](AGENTS.md) · [架构](docs/architecture.md) · [开发与打包](docs/development.md) · [测试与恢复](docs/testing-and-recovery.md) · [旧 Research 资料迁移](docs/research-retirement/README.md)
 
