@@ -38,11 +38,30 @@ jobs:
           cd .local/pkgs
           sha256sum "$PACKAGE" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
+      - name: 发布到 npm
+        if: github.event_name == 'push'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "dailyscreen-plugin@$version" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "npm 已有 dailyscreen-plugin@$version，跳过发布"
+          else
+            npm config set //registry.npmjs.org/:_authToken "$NODE_AUTH_TOKEN" --location=user
+            npm publish --registry=https://registry.npmjs.org/ --access public --tag latest
+          fi
+      - name: 读取标签中的发布说明
+        if: github.event_name == 'push'
+        run: |
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
       - name: 发布插件包和校验文件
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "DailyScreen $GITHUB_REF_NAME" --notes-from-tag \
+            --title "DailyScreen $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             ".local/pkgs/$PACKAGE" .local/pkgs/SHA256SUMS.txt

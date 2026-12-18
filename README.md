@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[插件版本 `0.9.0-core.111`](package.json) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[插件版本 `0.9.0-core.112`](package.json) · [npm: dailyscreen-plugin](https://www.npmjs.com/package/dailyscreen-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -10,16 +10,18 @@
 
 > DailyScreen 是 DailyScreen Lite 的个人轻量插件版，供本机研究使用。本项目与同花顺、问财无隶属关系，未获其官方授权。详见[使用说明与许可](#使用说明与许可)。
 
-## v0.9.111 更新
+## v0.9.112 更新
 
 - 适配 DSH Web 和 Desktop `0.3.0-rc.4`。
 - 候选归类改为固定工作队列：支持筛选、查找、摘要、批量处理和两轮切换；全部完成后显示归类结果页，仍可回看、返回或重新归类。
+- 已完成归类的候选队列首次进入卡片页时默认显示归类结果页；回看、刷新与翻页保留当前查看选择。
 - 自选观察按观察范围记住位置与排序；全局搜索、监控提醒、统计和研究成果中的证券改为打开独立「证券详情」浮层，不再打断当前页。
 - 行情图拖动或缩放到历史边缘时自动加载更早数据，也支持预读相邻证券并复用图表；切换周期、复权方式和指标时保留视口。
 - 导入批次切换、观察组弹窗和连续归类更快：已发布批次先显示结果，观察组提前加载并静默刷新，单股归类自动前进时一并标记下一只已查看。
 - 顶部提示改为可关闭的悬浮横幅，不再挤压工具栏、队列和图表；异常与待核对提示仍会保留提示入口。
+- 统一源码按 LF 检出，并在打包前拦截含 CRLF 的运行文件，避免同一版本在不同安装方式下出现运行目录摘要冲突；插件现可通过 npm 与 GitHub Release 安装。
 
-[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.111) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
+[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.112) · [npm 包主页](https://www.npmjs.com/package/dailyscreen-plugin) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
 
 ## 可以用它做什么
 
@@ -33,34 +35,40 @@
 
 ## 安装
 
-准备好 DSH 和支持 SQLite 的 Python 3.11 或更高版本。可以直接从 [GitHub 仓库](https://github.com/GZONGSI/dailyscreen-dsh-plugin)安装，无需手动下载或打包。
+准备好 DSH 和支持 SQLite 的 Python 3.11 或更高版本。推荐通过 npm 安装 `dailyscreen-plugin`，不需要拉取仓库源码或在本机运行构建脚本。
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的 Git 安装方式，从 https://github.com/GZONGSI/dailyscreen-dsh-plugin 安装 v0.9.111（插件包 0.9.0-core.111）到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。核对构建脚本和来源后，只允许本插件对应的提交运行构建。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的插件安装方式，从 npm 安装 `dailyscreen-plugin@0.9.0-core.112` 到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
 ### 使用 DSH CLI
 
 **DSH Desktop（推荐）**　先启动一次桌面端并正常退出，再在已安装 `dsh` 命令的终端运行以下命令。
 
 ```powershell
-dsh plugin --profile desktop add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.111"
+dsh plugin --profile desktop add "dailyscreen-plugin@0.9.0-core.112"
 ```
 
 **DSH Web**　下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
 
 ```powershell
-dsh plugin --profile web add "github:GZONGSI/dailyscreen-dsh-plugin#v0.9.111"
+dsh plugin --profile web add "dailyscreen-plugin@0.9.0-core.112"
 ```
 
-也可以从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.111) 下载 `dailyscreen-plugin-0.9.0-core.111.tgz` 和 `SHA256SUMS.txt`。在下载目录运行以下命令，确认两者的哈希值一致后，将上方安装命令中的 Git 地址替换为插件包的绝对路径。
+不通过 npm 时，也可以直接从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.112) 安装预构建 `.tgz`（同样不需要构建脚本）：
 
 ```powershell
-Get-FileHash .\dailyscreen-plugin-0.9.0-core.111.tgz -Algorithm SHA256
+dsh plugin --profile desktop add "https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.112/dailyscreen-plugin-0.9.0-core.112.tgz"
+```
+
+也可以下载 `dailyscreen-plugin-0.9.0-core.112.tgz` 和 `SHA256SUMS.txt`，在下载目录确认两者的哈希值一致后，将上方安装命令中的地址替换为插件包的绝对路径。
+
+```powershell
+Get-FileHash .\dailyscreen-plugin-0.9.0-core.112.tgz -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-**首次安装遇到 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 怎么办？** 插件需要运行 `prepare` 来构建工作台和宿主入口。核对[构建脚本](scripts/build.mjs)和来源后，在报错指定的 Profile 的 `pnpm-workspace.yaml` 中，将 pnpm 提示的完整包键加入 `allowBuilds`，值设为 `true`，然后重试。可在仓库名后加 `#提交哈希` 固定版本。详见 [DSH 官方 GitHub 安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。
+仅开发或排查源码时再从 Git 仓库安装：Git 安装会拉取源码并执行 `prepare` 构建，pnpm 会要求先在报错指定的 Profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 中放行提示给出的完整包键（值设为 `true`）再重试；详见 [DSH 官方打包与安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。日常安装请优先使用 npm 或 Release 预构建包。
 
 安装后在 DSH 侧栏打开 **DailyScreen**。如果工作台提示运行环境未就绪，打开「更多 → 运行与诊断」查看 Python 检查结果。
 
