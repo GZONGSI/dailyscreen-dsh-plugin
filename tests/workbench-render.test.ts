@@ -2316,6 +2316,40 @@ test('Python 预检通过但 Core 失败时，结论仍显示未完成并给出�
   }
 })
 
+test('导入页只亮显本次传入的问财来源，移除后不转移亮显', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const sources = ['a', 'b'].map((stagingId, i) => ({
+    stagingId, name: '问财结果', receivedAt: '2026-12-18T09:02:00Z', codeCount: 50 + i,
+  }))
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/import/handoffs')) return { sources: [...sources] }
+    if (url.endsWith('/execute')) {
+      const { command } = JSON.parse(String(init?.body))
+      assert.deepEqual(command.input.stagingIds, ['a'])
+      sources.shift()
+      return { status: 'committed', result: {} }
+    }
+    if (url.includes('/import/batches')) return { batches: [], total: 0, offset: 0 }
+    return { requests: [] }
+  })
+  const highlights = (id: string) => collectElements(runtime.render(workspace.ImportWorkspace, {
+    active: true, status: { ready: true }, highlightedHandoff: id,
+  })).filter(node => node.props?.['data-handoff-highlight'])
+  try {
+    highlights('b')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(highlights('b').map(node => elementText(node).includes('51 个代码')), [true])
+    assert.deepEqual(highlights('a').map(node => elementText(node).includes('50 个代码')), [true])
+    assert.ok(clickButton(collectElements(highlights('a')[0]), '移除'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(highlights('a').length, 0)
+    assert.equal(highlights('b').length, 1)
+  } finally {
+    stub.restore()
+  }
+})
+
 test('导入页：切换已发布批次立即显示摘要，展开才读逐行明细，迟到响应不串批', async () => {
   const restore = stubBrowserGlobals()
   window.requestAnimationFrame = () => 0

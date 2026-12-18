@@ -99,6 +99,7 @@ interface BatchActionFeedback {
 }
 
 export interface ImportWorkspaceProps {
+  highlightedHandoff?: string | null
   status: StatusPayload | null
   active: boolean
   /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重读已加载的批次与明细。 */
@@ -754,16 +755,20 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               ) : (
                 <ul style={list}>
                   {visibleSources.map((source) => (
-                    <li key={source.id} style={{ ...row, justifyContent: 'space-between' }}>
+                    <li key={source.id} style={{ ...row, justifyContent: 'space-between' }}
+                      data-handoff-highlight={source.id === props.highlightedHandoff || undefined}>
                       <span style={{ ...row, minWidth: 0, overflowWrap: 'anywhere' }}>
-                        <span style={badge('idle')}>{source.codeCount === undefined ? kindLabel(source.kind) : '问财'}</span>
+                        <span style={source.id === props.highlightedHandoff
+                          ? { ...badge(), background: color.accent, color: 'var(--ds-on-accent)', fontWeight: 700 }
+                          : badge()}>{source.codeCount === undefined ? kindLabel(source.kind) : '问财'}</span>
                         <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
                         {source.receivedAt === undefined ? null : (
                           <time style={note} dateTime={source.receivedAt}>{formatTime(source.receivedAt)}</time>
                         )}
                       </span>
                       <span style={row}>
-                        <span style={note}>
+                        <span style={source.id === props.highlightedHandoff
+                          ? { color: color.accent, fontSize: 14, fontWeight: 700 } : note}>
                           {source.codeCount === undefined ? formatSize(source.size ?? 0) : `${source.codeCount} 个代码`}
                         </span>
                         <button type="button" style={button(false, true)} disabled={uploadRefDisabled()}

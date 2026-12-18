@@ -207,6 +207,66 @@ class ClassificationTestBase(unittest.TestCase):
 
 
 class DefaultQueueTest(ClassificationTestBase):
+    def test_complete_queue_keeps_decisions_when_next_day_reopens_members(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.queue()
+        self.act("dismiss", self.item("000001.SZ"), self.item("000002.SZ"))
+        self.clock.advance(days=1)
+        self.import_codes(["000001", "000004"])
+        old = self.queue(limit=1)
+        self.assertTrue(old["finished"])
+        self.assertEqual(old["summary"]["queue"]["unprocessed"], 0)
+        self.assertEqual(old["counts"]["dismissed"], 2)
+        self.assertEqual(old["items"][0]["state"], "dismissed")
+        self.assertEqual(old["current"]["state"], "dismissed")
+        self.assertEqual(old["latestImportTotal"], 2)
+        self.assertEqual(self.detail("000001.SZ")["state"], "pending")
+        self.assertEqual(self.navigate("next")["tail"]["kind"], "done")
+        self.restart()
+        self.assertTrue(self.queue()["finished"])
+        latest = self.start()
+        self.assertEqual(self.codes(latest), ["000001", "000004"])
+        self.assertEqual(latest["counts"]["pending"], 2)
+        self.assertFalse(latest["finished"])
+
+    def test_explicit_reclassify_releases_only_the_selected_old_result(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.queue()
+        self.act("dismiss", self.item("000001.SZ"), self.item("000002.SZ"))
+        self.clock.advance(days=1)
+        self.import_codes(["000001", "000002"])
+        item = self.item("000001.SZ")
+        result = self.act("reclassify", item)
+        self.assertEqual(result["succeeded"], 1)
+        self.assertEqual(self.queue()["counts"]["pending"], 1)
+        self.assertEqual(self.item("000001.SZ"), item)
+
+    def test_unfinished_queue_keeps_reopened_members_pending(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.queue()
+        self.act("dismiss", self.item("000001.SZ"))
+        self.act("later", self.item("000002.SZ"), mode="batch")
+        self.clock.advance(days=1)
+        self.import_codes(["000001", "000004"])
+        old = self.queue()
+        self.assertFalse(old["finished"])
+        self.assertEqual(old["summary"]["queue"]["unprocessed"], 2)
+        self.assertEqual(old["counts"]["later"], 1)
+        self.assertEqual(old["counts"]["pending"], 1)
+
+    def test_legacy_queue_recovers_completion_without_history_checkpoint(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.queue()
+        self.act("dismiss", self.item("000001.SZ"), self.item("000002.SZ"))
+        with self.core.storage.transaction() as conn:
+            conn.execute("UPDATE classification_view SET queue_json = json_remove(queue_json, '$.historyId')")
+        self.clock.advance(days=1)
+        self.import_codes(["000001"])
+        self.clock.advance(days=1)
+        self.import_codes(["000002"])
+        self.assertEqual(self.queue()["summary"]["queue"]["dismissed"], 2)
+        self.assertEqual(self.start()["counts"]["pending"], 1)
+
     def test_default_queue_uses_only_the_latest_import_day(self) -> None:
         self.import_codes(["000001", "600000"])
         self.clock.advance(days=1)

@@ -379,6 +379,13 @@ class ClassificationService:
                         )
                     )
                     continue
+                saved = state["queue"].get("completedStates", {})
+                if action == "reclassify" and candidate_id in saved and actor_id == WEB_ACTOR:
+                    # 用户主动重新归类才解除旧结果。跨日已重开的股票不重复写处理记录。
+                    del saved[candidate_id]
+                    if candidate["state"] in UNPROCESSED_STATES:
+                        results.append(_result(candidate_id, code, name, candidate=candidate))
+                        continue
                 gate = _gate(action, candidate["state"])
                 if gate is None and action == "dismiss" and candidate["securityId"] in observed:
                     gate = (protocol.ERR_STATE_CONFLICT, "证券仍在观察组，请使用「移出观察」完成归类")
@@ -544,7 +551,7 @@ class ClassificationService:
             if queue.move(active, "next"):
                 state["navigationRevision"] += 1
             return {"kind": "previous"}
-        left = queue.remaining(active, self._state_of(conn))
+        left = queue.remaining(active, self._state_of(conn, data))
         # 最后一只待归类证券可能在队列中间。完成时保留位置，不打开或标记下一只。
         if left == 0:
             active["continue"] = False
@@ -623,7 +630,7 @@ class ClassificationService:
         """把当前轮里仍待归类的证券按原顺序收成下一轮，旧轮保存为上一轮快照（Q8/Q27）。"""
         data = state["queue"]
         current = data["current"]
-        state_of = self._state_of(conn)
+        state_of = self._state_of(conn, data)
         members = queue.remaining_members(current, state_of)
         new_round = queue.new_round(members, started_remaining=len(members))
         if members:
@@ -637,7 +644,7 @@ class ClassificationService:
         """返回当前轮：把本次回看期间重新归类、仍待归类且不在当前轮的证券追加到末尾（Q29）。"""
         data = state["queue"]
         current = data["current"]
-        state_of = self._state_of(conn)
+        state_of = self._state_of(conn, data)
         current["members"] = queue.append_candidates(
             current["members"], data.get("append", []), state_of
         )
@@ -705,6 +712,7 @@ class ClassificationService:
                 "append": appended,
                 "searchOrigin": data.get("searchOrigin"),
                 "selectionRevision": data.get("selectionRevision", 0),
+                "completedStates": store.completed_states(conn, data, current["members"], raw["updatedAt"]) if current else {},
             },
             "navigationRevision": int(raw["navigationRevision"]),
         }
@@ -728,9 +736,10 @@ class ClassificationService:
     def _active(state: dict[str, Any]) -> dict[str, Any]:
         return state["queue"][state["queue"]["phase"]]
 
-    def _state_of(self, conn: sqlite3.Connection) -> queue.StateOf:
+    def _state_of(self, conn: sqlite3.Connection, data: dict[str, Any]) -> queue.StateOf:
         """成员当前状态；不在候选表里的成员按已不存在处理。"""
         states = {row["candidateId"]: row["state"] for row in store.candidates(conn)}
+        states.update(data.get("completedStates", {}))
         return lambda candidate_id: states.get(candidate_id)
 
     # --- 筛选与排序 ---
@@ -981,6 +990,11 @@ class ClassificationService:
         )
         by_id = {row["candidateId"]: row for row in rows}
         data = state["queue"]
+        # 只改变工作队列的展示。全库积压、独立个股查询和新队列仍使用最新业务状态。
+        saved = data.get("completedStates", {})
+        for cid, decision in saved.items():
+            if cid in by_id:
+                by_id[cid] = {**by_id[cid], "state": decision}
         phase = data["phase"]
         active = data[phase]
         members = [member for member in active["members"] if member in by_id]
@@ -1010,6 +1024,8 @@ class ClassificationService:
         current = self._detail(conn, current_id) if current_id else None
         if current is not None:
             current["viewed"] = current_id in viewed
+            if current_id in saved:
+                current["state"] = saved[current_id]
         stats = {member: by_id[member] for member in members}
         state_of = lambda candidate_id: (  # noqa: E731 - 成员状态只有这一处投影
             by_id[candidate_id]["state"] if candidate_id in by_id else None
@@ -1019,7 +1035,7 @@ class ClassificationService:
             member: by_id[member] for member in data["current"]["members"] if member in by_id
         }, phase="current")
         previous = data["previous"]
-        backlog = self._backlog(by_id.values(), now)
+        backlog = self._backlog(rows, now)
         tail = queue.tail(active, state_of, phase=phase)
         remaining = counts["unprocessed"]
         if phase == "current":

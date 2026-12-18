@@ -238,6 +238,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   /** 只让最新一次状态回读落状态；打开诊断与「重新读取状态」并发时旧响应不能覆盖新结论。 */
   const statusSeq = React.useRef(0)
   const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
+  const [highlightedHandoff, setHighlightedHandoff] = React.useState<string | null>(null)
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
   const chartSlot = React.useRef<{ background?: Promise<unknown> }>({}).current
@@ -1440,6 +1441,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
         <WorkspacePage name="import" active={tab === 'import'}>
           <ImportWorkspace
+            highlightedHandoff={highlightedHandoff}
             status={status}
             active={tab === 'import'}
             refreshSignal={refreshSignal}
@@ -1453,7 +1455,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             active={tab === 'wencai'}
             refreshSignal={refreshSignal}
             getFileActions={props.getFileActions}
-            onGoImport={() => setTab('import')}
+            onGoImport={(id) => {
+              setHighlightedHandoff(id)
+              setTab('import')
+            }}
           />
         </WorkspacePage>
         <WorkspacePage name="queue" active={tab === 'queue'}>

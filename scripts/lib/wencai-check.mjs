@@ -180,7 +180,14 @@ class Page {
       const result = panel.querySelector('[data-wencai-result]');
       const install = panel.querySelector('[data-wencai-install]');
       const read = panel.querySelector('[data-wencai-read]');
+      const toolbar = panel.querySelector('[data-wencai-toolbar]');
       return {
+        desktopToolbar: panel.dataset.wencaiMode === 'desktop' ? {
+          width: toolbar?.clientWidth ?? 0,
+          height: toolbar?.clientHeight ?? 0,
+          shared: !!toolbar && toolbar.contains(read) && toolbar.contains(result?.querySelector('summary') ?? null)
+            && toolbar.contains(result?.querySelector('[data-wencai-primary]') ?? null),
+        } : null,
         text: panel.innerText,
         connection: panel.getAttribute('data-wencai-connection'),
         pageState: panel.getAttribute('data-wencai-page-state'),
@@ -591,6 +598,11 @@ async function readComplete(page, reporter, label) {
   assert(!summary.text.includes(INTRO_TEXT), `${label}：结果出现后收起首屏简介`)
   const codeDetails = summary.resultDetails.find((detail) => detail.label.startsWith('查看代码'))
   assert(codeDetails !== undefined && codeDetails.open === false, `${label}：「查看代码」默认折叠`)
+  if (summary.desktopToolbar) {
+    const { shared, width, height } = summary.desktopToolbar
+    assert(shared, `${label}：桌面读取、预览和交接共用工具栏`)
+    if (width >= 800) assert(height <= 40, `${label}：宽屏读取成功后工具栏保持单行（${height}px）`)
+  }
   assert(summary.resultActions.includes('传入导入页') && summary.resultActions.includes('下载 TXT'),
     `${label}：完整结果提供交接与 TXT 操作`)
   const progressText = summary.sawProgress ? `读到第 ${summary.maxPage}/${summary.totalPages ?? '?'} 页` : `结果区记录 ${pagesRead} 页`

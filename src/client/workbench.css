@@ -644,6 +644,12 @@
   border-inline-start: 1px solid var(--ds-border);
   padding-inline-start: 12px;
 }
+.dailyscreen-workbench .ds-import-pending [data-handoff-highlight] {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ds-selected);
+  box-shadow: inset 3px 0 var(--ds-accent);
+}
 .dailyscreen-workbench .ds-import-entry :is(.ds-submit-row, .ds-import-feedback) { grid-column: 1 / -1; }
 .dailyscreen-workbench .ds-submit-row {
   justify-content: flex-end;
@@ -2085,6 +2091,14 @@
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result {
   padding-top: 4px;
   gap: 4px;
+}
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result[data-wencai-result='complete'] {
+  border-top: 0;
+  padding-top: 0;
+}
+.dailyscreen-workbench .ds-wencai-result-head .ds-wencai-codes[open] {
+  order: 1;
+  flex-basis: 100%;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 4px; }

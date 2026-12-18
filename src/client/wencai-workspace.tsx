@@ -70,7 +70,7 @@ export interface WencaiWorkspaceProps {
   /** 宿主公开的文件保存服务读取器；点保存时再取，服务晚于插件装载也能用上。 */
   getFileActions?: () => FileActions | undefined
   /** 交接登记成功后切到导入页查看待提交来源。 */
-  onGoImport: () => void
+  onGoImport: (stagingId: string) => void
 }
 
 /** 读取结果预览的代码数。 */
@@ -599,11 +599,11 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     setBusy(true)
     setError(null)
     try {
-      const handoff = await registerHandoff(operation, retry)
+      const { handoff, nextStep } = await registerHandoff(operation, retry)
       if (!alive.current) return
       setPendingHandoff(null)
-      setHandoffNotice(handoff.nextStep)
-      props.onGoImport()
+      setHandoffNotice(nextStep)
+      props.onGoImport(handoff.stagingId)
     } catch (cause) {
       if (!alive.current) return
       if (rejected(cause)) {
@@ -741,6 +741,16 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const canRetryGuest = !showWeb && (guestState.phase === 'failed' || connection === 'failed')
   const previewCodes = result === null ? [] : result.codes.slice(0, PREVIEW_CODES)
   const moreCodes = result !== null && result.codes.length > previewCodes.length
+  const codePreview = result !== null && complete ? (
+    <details className="ds-wencai-codes">
+      <summary>{showWeb ? `查看代码（${result.codes.length} 个）` : '查看代码'}</summary>
+      <div className="ds-wencai-code-list" style={mono} aria-label="读取到的代码">
+        {previewCodes.map((code) => <span key={code}>{code}</span>)}
+        {moreCodes ? <span>… 共 {result.codes.length} 个</span> : null}
+      </div>
+      {moreCodes ? <span style={note}>仅预览前 {PREVIEW_CODES} 个；交接和 TXT 使用完整集合。</span> : null}
+    </details>
+  ) : null
   const failure = error ?? (connection === 'failed' ? connectionMessage : null)
   const statusLine = status === null ? null : (
     <p className="ds-wencai-status" data-tone={status.tone} role="status">
@@ -846,7 +856,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           ) : null}
           <div className="ds-wencai-actions">{readControls}</div>
         </>
-      ) : (
+      ) : complete ? statusLine : (
         <div className="ds-wencai-toolbar" data-wencai-toolbar="">
           {statusLine ?? <span style={{ flex: 1 }} />}
           <div className="ds-wencai-actions">{readControls}</div>
@@ -865,13 +875,13 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
           data-wencai-result-declared={result.declaredTotal === null ? '' : String(result.declaredTotal)}
           data-wencai-result-pages={String(result.pagesRead)}
         >
-          <div className="ds-wencai-result-head">
+          <div className="ds-wencai-result-head" data-wencai-toolbar={showWeb ? undefined : ''}>
             <span className="ds-wencai-result-summary" role="status">
               <strong>已读取 {result.codes.length} 个代码</strong>
               <span style={badge('ok')}>完整</span>
             </span>
-            <span style={{ flex: 1 }} />
-            <div className="ds-wencai-actions">
+            {showWeb ? null : codePreview}
+            <div className="ds-wencai-actions" style={{ marginInlineStart: 'auto' }}>
               <button
                 type="button"
                 style={actionButton(true)}
@@ -884,16 +894,10 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
               <button type="button" style={actionButton(false)} disabled={busy} onClick={() => void onDownloadTxt()}>
                 下载 TXT
               </button>
+              {showWeb ? null : readControls}
             </div>
           </div>
-          <details className="ds-wencai-codes">
-            <summary>查看代码（{result.codes.length} 个）</summary>
-            <div className="ds-wencai-code-list" style={mono} aria-label="读取到的代码">
-              {previewCodes.map((code) => <span key={code}>{code}</span>)}
-              {moreCodes ? <span>… 共 {result.codes.length} 个</span> : null}
-            </div>
-            {moreCodes ? <span style={note}>仅预览前 {PREVIEW_CODES} 个；交接和 TXT 使用完整集合。</span> : null}
-          </details>
+          {showWeb ? codePreview : null}
           {handoffNotice === null ? null : <span style={note}>{handoffNotice}</span>}
           {fileNotice === null ? null : <span style={note}>{fileNotice}</span>}
           {fileError === null ? null : <span style={denseErrorText} role="alert">{fileError}</span>}

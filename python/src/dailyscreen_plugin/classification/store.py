@@ -12,7 +12,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .models import LIST_SORT_COLUMNS
+from .models import HISTORY_REOPENED, LIST_SORT_COLUMNS, UNPROCESSED_STATES
 
 _CANDIDATE_COLUMNS = (
     "candidate_id, security_id, state, queue_order, first_seen_at,"
@@ -219,13 +219,54 @@ def renumber_queue(conn: sqlite3.Connection) -> None:
     )
 
 
+def completed_states(
+    conn: sqlite3.Connection, data: dict[str, Any], members: list[str], updated_at: str
+) -> dict[str, str]:
+    """只保留已完成队列中被跨日导入重新打开的原归类结果。"""
+    saved = dict(data.get("completedStates", {}))
+    if not members:
+        return saved
+    # 旧版本只有工作队列保存时间。新队列用历史序号，避免同毫秒的操作互相覆盖。
+    checkpoint = data.get("historyId")
+    if checkpoint is None:
+        checkpoint = conn.execute(
+            "SELECT coalesce(max(id), 0) FROM candidate_history WHERE acted_at <= ?", (updated_at,)
+        ).fetchone()[0]
+    if not conn.execute(
+        "SELECT 1 FROM candidate_history WHERE id > ? AND action = ? LIMIT 1", (checkpoint, HISTORY_REOPENED)
+    ).fetchone():
+        return saved
+    # 其他入口也可能在两次浏览之间作出决定。按事件顺序判断导入前是否已完成，
+    # 不能用导入后的待归类数反推，也不能把未完成队列中的重复入选忽略掉。
+    ids = set(members)
+    events = [row for row in conn.execute(
+        "SELECT candidate_id, action, from_state, to_state FROM candidate_history WHERE id > ? ORDER BY id",
+        (checkpoint,),
+    ) if row[0] in ids]
+    states = {cid: state for cid, state in conn.execute("SELECT candidate_id, state FROM candidates") if cid in ids}
+    for cid, _, before, _ in reversed(events):
+        states[cid] = before
+    states.update(saved)
+    pending = {cid for cid, state in states.items() if state in UNPROCESSED_STATES}
+    for cid, action, before, after in events:
+        if cid in saved:
+            continue
+        if action == HISTORY_REOPENED and not pending:
+            saved[cid] = before
+        elif after in UNPROCESSED_STATES:
+            pending.add(cid)
+        else:
+            pending.discard(cid)
+    return saved
+
+
 def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[str, Any] | None:
     """读取一个宿主 Profile 的工作队列；没有该行时返回 None。
 
     旧单行 `classification_view` 只服务没有宿主身份的入口（stdio / 旧客户端）。
     ``queue`` 为 None 表示这个 Profile 还没有建立过工作队列：由 service 生成默认队列。
     """
-    columns = "filters_json, search, sort_json, queue_json, navigation_revision"
+    columns = "filters_json, search, sort_json, queue_json, navigation_revision, updated_at"
     if viewer_key is None:
         row = conn.execute(f"SELECT {columns} FROM classification_view WHERE id = 1").fetchone()
     else:
@@ -243,6 +284,7 @@ def view_state(conn: sqlite3.Connection, viewer_key: str | None = None) -> dict[
         "search": row["search"],
         "sort": sort,
         "queue": queue,
+        "updatedAt": row["updated_at"],
         "navigationRevision": int(row["navigation_revision"]),
     }
 
@@ -253,6 +295,7 @@ def save_view_state(
     updated_at: str,
     viewer_key: str | None = None,
 ) -> None:
+    state["queue"]["historyId"] = conn.execute("SELECT coalesce(max(id), 0) FROM candidate_history").fetchone()[0]
     values = (
         json.dumps(state["filters"], ensure_ascii=False, sort_keys=True),
         state["search"],
