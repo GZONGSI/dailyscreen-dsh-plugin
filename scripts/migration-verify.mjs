@@ -416,7 +416,7 @@ function makeVersionedTarball(version) {
   const nextContract = wireContract.replace('OPTIONAL_CAPABILITIES = ("heartbeat", ', 'OPTIONAL_CAPABILITIES = (')
   if (nextContract === wireContract) throw new Error('第二候选的握手能力夹具未生效')
   writeFileSync(protocolPath, nextContract)
-  const tarball = path.join(devRoot, 'candidates', `dailyscreen-plugin-${version}.tgz`)
+  const tarball = path.join(devRoot, 'candidates', `${meta.name}-${version}.tgz`)
   const packed = spawnSync('tar', ['-czf', tarball, '-C', staging, 'package'], {
     encoding: 'utf8',
     timeout: 120_000,

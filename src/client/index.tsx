@@ -13,6 +13,7 @@
 
 import * as React from 'react'
 
+import { PLUGIN_ID } from '../contracts/api.ts'
 import { installCollaborationClient } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { installReferenceSource, type InputActionsLike } from './reference.tsx'
@@ -124,8 +125,8 @@ export const MAIN_SLOT = 'main'
 /** 宿主右栏页签的 body 槽位。 */
 export const RIGHT_TAB_SLOT = 'sidebar.right.pane.tab'
 
-/** 右栏页签实现 id（也是 body 注册的 key）。 */
-export const WORKBENCH_TAB_ID = 'dailyscreen-plugin'
+/** 右栏页签实现 id（也是 body 注册的 key），与插件 id 保持一致。 */
+export const WORKBENCH_TAB_ID = PLUGIN_ID
 
 /** 右栏页签类型；`ctx.sidebarRight.openTab` 用它打开工作台。 */
 export const WORKBENCH_TAB_KIND = 'dailyscreen'

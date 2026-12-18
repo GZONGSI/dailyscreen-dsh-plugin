@@ -14,7 +14,7 @@ import { createApiHandler } from '../src/host/routes.ts'
 import type { PluginRuntime } from '../src/host/runtime.ts'
 
 const statusPayload: StatusPayload = {
-  plugin: { name: 'dailyscreen-plugin', version: '0.1.0' },
+  plugin: { name: 'dailyscreen-dsh-plugin', version: '0.1.0' },
   ready: true,
   now: '2026-11-10T00:00:00.000Z',
   isolation: { hostPid: 11, dshHome: '/h', dataDir: '/d' },
@@ -99,7 +99,7 @@ test('GET /status 返回准备状态与隔离信息', async () => {
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const body = (await response.json()) as StatusPayload
-  assert.equal(body.plugin.name, 'dailyscreen-plugin')
+  assert.equal(body.plugin.name, 'dailyscreen-dsh-plugin')
   assert.equal(body.isolation.dataDir, '/d')
 })
 

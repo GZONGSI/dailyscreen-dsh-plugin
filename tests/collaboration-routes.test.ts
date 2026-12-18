@@ -22,7 +22,7 @@ import { createApiHandler } from '../src/host/routes.ts'
 import type { PluginRuntime } from '../src/host/runtime.ts'
 
 const statusPayload: StatusPayload = {
-  plugin: { name: 'dailyscreen-plugin', version: '0.4.0' },
+  plugin: { name: 'dailyscreen-dsh-plugin', version: '0.4.0' },
   ready: true,
   now: '2026-11-20T00:00:00.000Z',
   isolation: { hostPid: 1, dshHome: null, dataDir: null },

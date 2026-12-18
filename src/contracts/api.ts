@@ -14,7 +14,7 @@ import type { MaintenancePhase } from './runtime.ts'
 export const API_PREFIX = '/dailyscreen/api'
 
 /** 插件 id（与 package.json 名称、loader 行 id、客户端模块 id 一致）。 */
-export const PLUGIN_ID = 'dailyscreen-plugin'
+export const PLUGIN_ID = 'dailyscreen-dsh-plugin'
 
 /** 一条可核对的准备检查；失败项的 detail 必须说清具体缺什么。 */
 export interface PreparationCheck {

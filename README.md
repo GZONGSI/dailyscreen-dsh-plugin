@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[插件版本 `0.9.0-core.112`](package.json) · [npm: dailyscreen-plugin](https://www.npmjs.com/package/dailyscreen-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[插件版本 `0.9.0-core.113`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -10,7 +10,7 @@
 
 > DailyScreen 是 DailyScreen Lite 的个人轻量插件版，供本机研究使用。本项目与同花顺、问财无隶属关系，未获其官方授权。详见[使用说明与许可](#使用说明与许可)。
 
-## v0.9.112 更新
+## v0.9.113 更新
 
 - 适配 DSH Web 和 Desktop `0.3.0-rc.4`。
 - 候选归类改为固定工作队列：支持筛选、查找、摘要、批量处理和两轮切换；全部完成后显示归类结果页，仍可回看、返回或重新归类。
@@ -20,8 +20,9 @@
 - 导入批次切换、观察组弹窗和连续归类更快：已发布批次先显示结果，观察组提前加载并静默刷新，单股归类自动前进时一并标记下一只已查看。
 - 顶部提示改为可关闭的悬浮横幅，不再挤压工具栏、队列和图表；异常与待核对提示仍会保留提示入口。
 - 统一源码按 LF 检出，并在打包前拦截含 CRLF 的运行文件，避免同一版本在不同安装方式下出现运行目录摘要冲突；插件现可通过 npm 与 GitHub Release 安装。
+- npm 包名与插件 id 统一为 `dailyscreen-dsh-plugin`，与 GitHub 仓库一致；旧 npm 包 `dailyscreen-plugin` 已标记弃用。已有旧包的 Profile 请先移除旧包，再安装新包，业务数据目录不变。
 
-[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.112) · [npm 包主页](https://www.npmjs.com/package/dailyscreen-plugin) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
+[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.113) · [npm 包主页](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
 
 ## 可以用它做什么
 
@@ -35,36 +36,45 @@
 
 ## 安装
 
-准备好 DSH 和支持 SQLite 的 Python 3.11 或更高版本。推荐通过 npm 安装 `dailyscreen-plugin`，不需要拉取仓库源码或在本机运行构建脚本。
+准备好 DSH 和支持 SQLite 的 Python 3.11 或更高版本。推荐通过 npm 安装 `dailyscreen-dsh-plugin`，不需要拉取仓库源码或在本机运行构建脚本。
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的插件安装方式，从 npm 安装 `dailyscreen-plugin@0.9.0-core.112` 到我正在使用的 DSH Desktop。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的插件安装方式，从 npm 安装 `dailyscreen-dsh-plugin@0.9.0-core.113` 到我正在使用的 DSH Desktop。如果 Profile 仍装有旧包 `dailyscreen-plugin`，先移除旧包再安装新包。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
 ### 使用 DSH CLI
 
 **DSH Desktop（推荐）**　先启动一次桌面端并正常退出，再在已安装 `dsh` 命令的终端运行以下命令。
 
 ```powershell
-dsh plugin --profile desktop add "dailyscreen-plugin@0.9.0-core.112"
+dsh plugin --profile desktop add "dailyscreen-dsh-plugin@0.9.0-core.113"
 ```
 
 **DSH Web**　下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
 
 ```powershell
-dsh plugin --profile web add "dailyscreen-plugin@0.9.0-core.112"
+dsh plugin --profile web add "dailyscreen-dsh-plugin@0.9.0-core.113"
 ```
 
-不通过 npm 时，也可以直接从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.112) 安装预构建 `.tgz`（同样不需要构建脚本）：
+### 从旧 npm 包升级
+
+新包名为 `dailyscreen-dsh-plugin`，插件 id 同步更新；旧包 `dailyscreen-plugin` 不再更新。已有旧包的 Profile 先移除旧包，再安装新包，避免两个插件包同时加载；数据目录 `~/.dsh/dailyscreen` 不变，无需迁移或删除数据。下面以 `desktop` 为例，Web 端使用自己的 Profile 名称。
 
 ```powershell
-dsh plugin --profile desktop add "https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.112/dailyscreen-plugin-0.9.0-core.112.tgz"
+dsh plugin --profile desktop remove dailyscreen-plugin
+dsh plugin --profile desktop add "dailyscreen-dsh-plugin@0.9.0-core.113"
 ```
 
-也可以下载 `dailyscreen-plugin-0.9.0-core.112.tgz` 和 `SHA256SUMS.txt`，在下载目录确认两者的哈希值一致后，将上方安装命令中的地址替换为插件包的绝对路径。
+不通过 npm 时，也可以直接从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.113) 安装预构建 `.tgz`（同样不需要构建脚本）：
 
 ```powershell
-Get-FileHash .\dailyscreen-plugin-0.9.0-core.112.tgz -Algorithm SHA256
+dsh plugin --profile desktop add "https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.113/dailyscreen-dsh-plugin-0.9.0-core.113.tgz"
+```
+
+也可以下载 `dailyscreen-dsh-plugin-0.9.0-core.113.tgz` 和 `SHA256SUMS.txt`，在下载目录确认两者的哈希值一致后，将上方安装命令中的地址替换为插件包的绝对路径。
+
+```powershell
+Get-FileHash .\dailyscreen-dsh-plugin-0.9.0-core.113.tgz -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 

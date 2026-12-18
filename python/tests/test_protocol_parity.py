@@ -108,7 +108,7 @@ class ProtocolParityTest(unittest.TestCase):
     def test_api_prefix_and_plugin_id_match(self) -> None:
         source = read(API_TS)
         self.assertEqual(ts_string_const(source, "API_PREFIX"), "/dailyscreen/api")
-        self.assertEqual(ts_string_const(source, "PLUGIN_ID"), "dailyscreen-plugin")
+        self.assertEqual(ts_string_const(source, "PLUGIN_ID"), "dailyscreen-dsh-plugin")
 
     def test_import_limits_match_between_host_and_core(self) -> None:
         # 上传上限两边各写一份：宿主拦请求体、Core 拦受理，必须同一个数。

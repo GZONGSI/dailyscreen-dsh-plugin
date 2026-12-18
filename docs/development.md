@@ -8,10 +8,10 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 
 | 项 | 当前 |
 | --- | --- |
-| DSH | [host-lock.json](../host-lock.json) 锁定官方 Web CLI 与 Electron 内置宿主为 `0.3.0-rc.4`。2026-12-18 按用户授权从 `0.3.0-rc.3` 调整到本机已安装的 rc.4；`.112` 在隔离 Web 与官方 Electron 内置宿主分别通过 24 项业务链、9 项主区/会话右栏接入烟测和 14 项归类完成页实界面探针，证据在 `.local/acceptance/2026-12-18-v112-release/`；适配过程见 [rc.4 适配报告](../.local/acceptance/2026-12-18-rc4-adapt/report.md)。官方 Electron 原生可见窗口本轮未重跑，见下。 |
+| DSH | [host-lock.json](../host-lock.json) 锁定官方 Web CLI 与 Electron 内置宿主为 `0.3.0-rc.4`。2026-12-18 按用户授权从 `0.3.0-rc.3` 调整到本机已安装的 rc.4；`.113` 在隔离 Web 与官方 Electron 内置宿主分别通过 24 项业务链、9 项主区/会话右栏接入烟测和 14 项归类完成页实界面探针，证据在 `.local/acceptance/2026-12-18-v113-release/`；适配过程见 [rc.4 适配报告](../.local/acceptance/2026-12-18-rc4-adapt/report.md)。官方 Electron 原生可见窗口本轮未重跑，见下。 |
 | Node / pnpm | 26.13.1 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`）；官方桌面 rc.4 随附运行时 Node 24.22.3 / pnpm 11.28.5 |
 | Python | 3.14.6（最低 3.11，需要 `sqlite3` 与 WAL） |
-| 插件包 | `0.9.0-core.112`，91 文件，1,177,621 B，SHA-256 `E43A19045E70479E963A3E2B69570DA33680EAB154081AEA8540EB5747CBA3B9`，SQLite schema v32。包含已完成候选队列首次进入卡片页默认显示归类结果页、LF 检出与打包前 CRLF 拦截，以及此前归类完成页、卡片单股归类同事务标记下一只已查看等改动。通过 npm `dailyscreen-plugin` 与 GitHub Release `v0.9.112` 发布。 |
+| 插件包 | `0.9.0-core.113`，91 文件，1,177,882 B，SHA-256 `3B3D798C5ACE9FFBE21C997B2C500C0242BFB17EA9A8560C677D34BF32D4324F`，SQLite schema v32。npm 包名与插件 id 统一为 `dailyscreen-dsh-plugin`（与仓库一致），旧包 `dailyscreen-plugin` 标记弃用；包含已完成候选队列首次进入卡片页默认显示归类结果页、LF 检出与打包前 CRLF 拦截，以及此前归类完成页、卡片单股归类同事务标记下一只已查看等改动。通过 npm `dailyscreen-dsh-plugin` 与 GitHub Release `v0.9.113` 发布。 |
 | 测试 | 492 项 Node、632 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、关闭外部标签后用同一问句重开并清除旧快照、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）、380px 容器，以及**已连接时点顶栏刷新只发一次页面探测、不重新导航**；2026-12-01 在 `.20` 构建上重跑通过（0 次真实选股额度）。`desktop:verify` 在 `.20` 上通过（632 项断言，宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、真实会话右栏挂载，以及右栏缩到约 373 CSS 后的无横向滚动；guest 故障重开沿用 `.30` 同源实现的证据；提交一条真实问句后页面要求登录，登录入口可见，登录后的结果读取仍待补。`.20` 已装入日用 desktop Profile；热更新可能暂时保留上一版样式表，工作台用内联三段网格与内联页签间距兜底。官方窗口已目视 `.19` 的六个页签居中与约 48px 文字间隔；`.20` 只修复英文页签溢出可达性与刷新/诊断竞态，真实 380 右栏与暗色窗口的 `.20` 目视仍未补。 |
 | 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T11-50-45-289Z/`；Core 崩溃恢复 517 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 14 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、971 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-52-24-849Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
@@ -97,13 +97,13 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 ## 发布打包
 
-在仓库根目录运行 `pnpm run pack:plugin`。脚本构建 Host 和 Client，核对包内容，再按 `package.json` 中的版本生成 `.local/pkgs/dailyscreen-plugin-<版本>.tgz`。
+在仓库根目录运行 `pnpm run pack:plugin`。脚本构建 Host 和 Client，核对包内容，再按 `package.json` 中的版本生成 `.local/pkgs/dailyscreen-dsh-plugin-<版本>.tgz`。
 
 安装包按 [package.json 的 `files` 清单](../package.json) 收录运行所需的代码和资源，包括 Python Core、证券名单、问财页面助手和随插件注册的 Skills。打包脚本检查运行文件是否齐全，并在发现 `resources/samples/` 下的文件时终止打包。
 
 仓库通过 [`.gitattributes`](../.gitattributes) 把所有文本文件按 LF 检出，避免 Windows Git 安装（`core.autocrlf`）与 Linux 发布包生成字节不同的 Python/资源内容。`pnpm run pack:plugin` 打包前会检查 `python/src`、`python/pyproject.toml` 与 `resources/securities.json` 不含 CR 行尾，旧工作树或行尾转换产物会直接失败。数据目录的运行版本目录按完整内容摘要复用，同一插件版本号内容不同时不会替换已准备的目录，会提示“已有内容不同的完整目录；请提升插件包版本号后再准备候选”；此时提升插件版本号，或改用同一发布渠道的预构建 tarball/指定版本重装即可。
 
-推送 `v*.*.*` 标签会触发 [release workflow](../.github/workflows/release.yml)：核对标签与 `package.json` 版本、类型检查、打包并校验，然后从 `NPM_TOKEN` Secret 向 `https://registry.npmjs.org/` 发布 `dailyscreen-plugin`（已有同版本会跳过），最后读取 annotated tag 正文作为说明创建 GitHub Release 并上传 `.tgz` 与 `SHA256SUMS.txt`。`workflow_dispatch` 只验证构建，不发布。
+推送 `v*.*.*` 标签会触发 [release workflow](../.github/workflows/release.yml)：从 `package.json` 读取包名和版本并核对标签，类型检查、打包并校验，然后从 `NPM_TOKEN` Secret 向 `https://registry.npmjs.org/` 发布 `dailyscreen-dsh-plugin`（已有同版本会跳过），将旧包 `dailyscreen-plugin` 标记弃用，最后读取 annotated tag 正文作为说明创建 GitHub Release 并上传 `.tgz` 与 `SHA256SUMS.txt`。`workflow_dispatch` 只验证构建，不发布。
 
 导入验收样本保存在仓库的 `resources/samples/`。验收脚本从仓库读取样本，再通过安装好的插件提交导入。 [样本与预期结果](../resources/samples/README.md)
 
@@ -114,7 +114,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
 - Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，页签类型自带「开始」页入口卡片（`guide` 条目，与工作区文件、新建终端、浏览器同级，不放进「更多工具」子菜单）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
-`cordis.patch.yml` 把 `dailyscreen-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
+`cordis.patch.yml` 把 `dailyscreen-dsh-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
 在当前 Electron 实例的 `desktop` Profile 做窗口验收时：
 

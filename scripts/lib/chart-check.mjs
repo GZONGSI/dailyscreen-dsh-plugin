@@ -362,7 +362,7 @@ async function checkCandidateLayout(surface, panel) {
 
 export async function checkCharts({evaluate,setViewport,label,assert,session,sessionId}) {
   const status = await evaluate("fetch('/dailyscreen/api/status').then(r=>r.json()).then(s=>({plugin:s.plugin.version,core:s.worker.runVersion,instance:s.worker.instanceId,dataDir:s.isolation.dataDir}))")
-  const tarball = path.resolve('.local/pkgs/dailyscreen-plugin-' + status.plugin + '.tgz')
+  const tarball = path.resolve('.local/pkgs/dailyscreen-dsh-plugin-' + status.plugin + '.tgz')
   const sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
   assert(status.plugin === status.core && status.dataDir.includes('data-chart-'), label+' 隔离版本 '+JSON.stringify(status)+' '+sha256)
   const count = Number(process.env.DAILYSCREEN_CHART_COUNT ?? 30)

@@ -21,12 +21,14 @@ jobs:
       - name: 核对标签和插件版本
         run: |
           version=$(node -p "require('./package.json').version")
+          package_name=$(node -p "require('./package.json').name")
           expected="v${version/.0-core./.}"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$expected" ]]; then
             echo "::error::插件版本 $version 对应标签 $expected，收到 $GITHUB_REF_NAME"
             exit 1
           fi
-          echo "PACKAGE=dailyscreen-plugin-$version.tgz" >> "$GITHUB_ENV"
+          echo "PACKAGE_NAME=$package_name" >> "$GITHUB_ENV"
+          echo "PACKAGE=$package_name-$version.tgz" >> "$GITHUB_ENV"
       - name: 安装依赖并检查类型
         run: |
           npm install --global pnpm@12.3.4
@@ -44,12 +46,20 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version=$(node -p "require('./package.json').version")
-          if npm view "dailyscreen-plugin@$version" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
-            echo "npm 已有 dailyscreen-plugin@$version，跳过发布"
+          if npm view "${PACKAGE_NAME}@$version" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "npm 已有 ${PACKAGE_NAME}@$version，跳过发布"
           else
             npm config set //registry.npmjs.org/:_authToken "$NODE_AUTH_TOKEN" --location=user
             npm publish --registry=https://registry.npmjs.org/ --access public --tag latest
           fi
+      - name: 弃用旧 npm 包名
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm config set //registry.npmjs.org/:_authToken "$NODE_AUTH_TOKEN" --location=user
+          npm deprecate "dailyscreen-plugin@*" "已更名为 dailyscreen-dsh-plugin。请先移除旧包，再安装新包。" --registry=https://registry.npmjs.org/
       - name: 读取标签中的发布说明
         if: github.event_name == 'push'
         run: |

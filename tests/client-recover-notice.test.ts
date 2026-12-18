@@ -10,7 +10,7 @@ import { recoverNotice } from '../src/client/api.ts'
 
 function status(worker: Partial<WorkerRuntime>): StatusPayload {
   return {
-    plugin: { name: 'dailyscreen-plugin', version: '0.9.0-core.2' },
+    plugin: { name: 'dailyscreen-dsh-plugin', version: '0.9.0-core.2' },
     ready: true,
     now: '2026-11-28T00:00:00.000Z',
     isolation: { hostPid: 1, dshHome: null, dataDir: null },

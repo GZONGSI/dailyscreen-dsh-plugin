@@ -343,7 +343,7 @@ function expectWorkbench(registrations: Registration[]): void {
 
   const body = registrations.find((entry) => entry.name === 'sidebar.right.pane.tab')
   assert.ok(body !== undefined)
-  assert.equal(body.options.key, 'dailyscreen-plugin', '右栏 body 的 key 必须是页签类型 id')
+  assert.equal(body.options.key, 'dailyscreen-dsh-plugin', '右栏 body 的 key 必须是页签类型 id')
   assert.equal(typeof body.component, 'function')
 
   assert.equal(
@@ -363,7 +363,7 @@ test('客户端半体在假宿主里注册工作台槽位与右栏「开始」�
   shipped.run(dist)
 
   assert.ok(shipped.state.loaded !== null, 'dist/client.js 必须通过 __ModuleLoader__ 自注册')
-  assert.equal(shipped.state.entryId, 'dailyscreen-plugin')
+  assert.equal(shipped.state.entryId, 'dailyscreen-dsh-plugin')
   const startup = shipped.state.loaded.apply
   assert.equal(typeof startup, 'function', '客户端半体必须导出 apply')
   assert.ok(startup !== undefined)
@@ -373,7 +373,7 @@ test('客户端半体在假宿主里注册工作台槽位与右栏「开始」�
 
   // 右栏页签类型：id/kind/title/keepMounted 与打开入口使用的 kind 一致。
   assert.equal(shipped.tabTypes.length, 1, '必须注册一个右栏页签类型')
-  assert.equal(shipped.tabTypes[0]?.id, 'dailyscreen-plugin')
+  assert.equal(shipped.tabTypes[0]?.id, 'dailyscreen-dsh-plugin')
   assert.equal(shipped.tabTypes[0]?.kind, 'dailyscreen')
   assert.equal(shipped.tabTypes[0]?.keepMounted, true)
   assert.equal(typeof shipped.tabTypes[0]?.title, 'function')
@@ -405,7 +405,7 @@ test('客户端半体在假宿主里注册工作台槽位与右栏「开始」�
   // 2) 现打的源码产物：证明当前源码（而不只是过期的 dist）也符合约定。
   const fresh = createHarness()
   fresh.run(
-    `window.__ModuleLoader__.load({ id: 'dailyscreen-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
+    `window.__ModuleLoader__.load({ id: 'dailyscreen-dsh-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
   )
   const freshModule = fresh.state.loaded
   assert.ok(freshModule !== null)
@@ -422,7 +422,7 @@ test('宿主没有右栏服务时安静降级：只保留主区与侧栏', async
   const code = await bundleClient()
   const degraded = createHarness({ rightbar: false })
   degraded.run(
-    `window.__ModuleLoader__.load({ id: 'dailyscreen-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
+    `window.__ModuleLoader__.load({ id: 'dailyscreen-dsh-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
   )
   const module = degraded.state.loaded
   assert.ok(module !== null)
@@ -446,7 +446,7 @@ test('草稿预填以宿主服务对象为接收者调用三个方法', async ()
   const code = await bundleClient()
   const fresh = createHarness()
   fresh.run(
-    `window.__ModuleLoader__.load({ id: 'dailyscreen-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
+    `window.__ModuleLoader__.load({ id: 'dailyscreen-dsh-plugin', factory: function (require) { var module = { exports: {} }; var exports = module.exports; ${code} ; return module.exports; } })`,
   )
   const module = fresh.state.loaded
   assert.ok(module !== null)

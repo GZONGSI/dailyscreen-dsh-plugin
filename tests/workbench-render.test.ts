@@ -2228,7 +2228,7 @@ test('问财：顶栏刷新在未连接时只提示先连接，不发起探测�
 })
 
 const FAILED_STATUS = {
-  plugin: { name: 'dailyscreen-plugin', version: '0.9.0-core.14' },
+  plugin: { name: 'dailyscreen-dsh-plugin', version: '0.9.0-core.14' },
   ready: false,
   now: '2026-11-30T10:00:00.000Z',
   isolation: { hostPid: 4321, dshHome: 'C:/dsh', dataDir: 'C:/dsh/dailyscreen' },
@@ -3031,7 +3031,7 @@ test('批量结果关闭不把点击事件当回调参数', async () => {
 
 /** 插件更新只登记候选版本，运行中的 Core 可能仍是旧版本。 */
 const SKEWED_STATUS = {
-  plugin: { name: 'dailyscreen-plugin', version: '0.9.0-core.27' },
+  plugin: { name: 'dailyscreen-dsh-plugin', version: '0.9.0-core.27' },
   ready: true,
   now: '2026-12-03T07:40:00.000Z',
   isolation: { hostPid: 4321, dshHome: 'C:/dsh', dataDir: 'C:/dsh/dailyscreen' },
