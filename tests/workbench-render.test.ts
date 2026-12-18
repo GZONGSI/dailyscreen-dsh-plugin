@@ -3446,6 +3446,62 @@ test('候选完成页保留队列，可回看原位、返回结果并重新归�
   }
 })
 
+test('候选：首次进入已完成队列的卡片页默认显示归类结果', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const row = candidateRow('A', '000001')
+  let observed = false
+  const calls: string[] = []
+  const snapshot = () => ({
+    ...candidateQueue([row], { position: 1, revision: 2 }),
+    counts: { ...candidateCounts(1, 1), dismissed: 1 },
+    finished: true,
+  })
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) {
+      calls.push('queue')
+      return snapshot()
+    }
+    if (url.endsWith('/execute')) {
+      calls.push(JSON.parse(String(init?.body)).command.name)
+      throw new Error('已完成队列首次进入不应发送命令')
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const resultSection = (nodes: readonly ElementLike[]) => nodes.some((node) => (
+    node.type === 'section' && node.props?.['aria-label'] === '归类结果'
+  ))
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, {
+    active: true, surface: 'main', onGoObservation: () => { observed = true },
+  }))
+  const side = () => render().find(node => node.props?.items && node.props?.onOpen)?.props
+  const card = () => render().find(node => node.type === workspace.CandidateDetailCard)?.props as CandidateCardProps | undefined
+  try {
+    render()
+    await tick()
+    await tick()
+    assert.equal(resultSection(render()), true, '已完成队列首次打开即显示归类完成页')
+    assert.equal(card(), undefined, '默认结果页不先渲染当前候选详情')
+    assert.equal(side()?.currentId, null, '完成页不把队列高亮为当前候选')
+    assert.equal((side()?.items as unknown[]).length, 1, '左侧队列仍保留证券')
+    runtime.runPendingEffects()
+    await tick()
+    await tick()
+    assert.equal(calls.includes('candidate.view'), false, '默认展示完成页时不写查看标记')
+    assert.equal(clickButton(render(), '查看自选观察'), true)
+    assert.equal(observed, true)
+    ;(side()?.onOpen as (id: string) => void)('A')
+    const detail = render()
+    assert.equal(resultSection(detail), false)
+    assert.equal(card()?.candidate?.candidateId, 'A')
+    assert.equal(clickButton(render(), '归类结果'), true)
+    assert.equal(resultSection(render()), true, '回看后可返回归类结果页')
+  } finally {
+    stub.restore()
+  }
+})
+
 test('候选单股决定：回执带已查看的下一只，不再重复读队列或发送查看命令', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)

@@ -150,10 +150,12 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const applyQueue = React.useCallback((next: CandidateQueueResponse) => {
     const current = queueRef.current
     if (current !== null && next.navigationRevision < current.navigationRevision) return false
-    // 只在同一队列从待处理变为完成时自动展示。翻页、刷新和回看保留用户选择。
-    if (!next.finished || next.view !== 'current' || next.selectionRevision !== current?.selectionRevision) {
+    // 首次进入卡片页的已完成队列默认展示结果页；同一队列从待处理变为完成时也自动展示。
+    // 翻页、刷新和回看保留用户选择；换了新的队列范围则重新从详情开始。
+    const completedNow = next.finished && next.view === 'current' && next.counts.total > 0
+    if (!completedNow || (current !== null && next.selectionRevision !== current.selectionRevision)) {
       setShowResult(false)
-    } else if (current?.view === 'current' && !current.finished && next.counts.total > 0) {
+    } else if (current === null || (current.view === 'current' && !current.finished)) {
       setShowResult(true)
     }
     if (current !== null && next.selectionRevision !== current.selectionRevision) {
