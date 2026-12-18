@@ -3,7 +3,7 @@
  * 输出到 `.local/pkgs/`，不写入日用安装目录。
  */
 import { spawnSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,6 +11,30 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const destination = path.join(root, '.local', 'pkgs')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const shell = process.platform === 'win32'
+
+/** 与 Host 准备运行版本时复制的载荷一致；这些内容一旦随版本发布，字节必须稳定。 */
+function collectPayload(dir, relative = '') {
+  const files = []
+  for (const entry of readdirSync(path.join(dir, relative), { withFileTypes: true })) {
+    if (entry.name === '__pycache__' || entry.name.endsWith('.pyc')) continue
+    const next = relative === '' ? entry.name : `${relative}/${entry.name}`
+    if (entry.isDirectory()) files.push(...collectPayload(dir, next))
+    else if (entry.isFile()) files.push(next)
+  }
+  return files
+}
+
+const pythonRoot = path.join(root, 'python', 'src')
+const payload = [
+  ...(existsSync(pythonRoot) ? collectPayload(pythonRoot).map((file) => `python/src/${file}`) : []),
+  ...['python/pyproject.toml', 'resources/securities.json'].filter((file) => existsSync(path.join(root, file))),
+]
+// Windows 的 core.autocrlf 或旧工作树可能留下 CRLF；同一版本号不能因此产出不同字节。
+const crLines = payload.filter((file) => readFileSync(path.join(root, file)).includes(13))
+if (crLines.length > 0) {
+  console.error(`运行文件含 CR 行尾（应按 .gitattributes 以 LF 检出）：${crLines.slice(0, 5).join('、')}${crLines.length > 5 ? ` 等 ${crLines.length} 个` : ''}`)
+  process.exit(1)
+}
 
 // npm pack 在打包前调用 prepare，和 Git 安装使用同一构建入口。
 mkdirSync(destination, { recursive: true })
