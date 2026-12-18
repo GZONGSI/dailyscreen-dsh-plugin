@@ -1465,6 +1465,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               refreshToken={candidateEpoch}
               factsToken={candidateFacts}
               onGoImport={() => setTab('import')}
+              onGoObservation={() => setTab('observation')}
               onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             />
           </ChartScope.Provider>

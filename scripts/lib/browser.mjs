@@ -3450,8 +3450,12 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert((await clickExact('确认并完成归类')) === 'clicked', `${label}：确认加入观察并完成归类`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).state === 'observed', 30_000)) === true,
         `${label}：正式详情读回 observed 与观察组`)
-      await recoverObservation()
-      assert(await evaluate("!document.body.innerText.includes('已加入或保留观察')"), `${label}：加入观察后不显示重复的归类成功提示`)
+      await recoverObservation('已加入或保留观察')
+      const observeNotice = '.ds-candidate-feedback[data-tone="info"] [role="status"]'
+      assert(await evaluate(`document.querySelector('${observeNotice}')?.innerText.includes('已加入或保留观察')`),
+        `${label}：加入观察后显示普通提示`)
+      assert(await poll(() => evaluate(`!document.querySelector('${observeNotice}')`), 6_000),
+        `${label}：加入观察提示自动消失`)
       assert((await poll(async () => {
         const current = (await requestJson(origin, '/dailyscreen/api/candidates?limit=1', undefined, cookie)).body
         return current.navigationRevision === observationStart.navigationRevision + 1 &&

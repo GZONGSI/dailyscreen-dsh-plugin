@@ -166,6 +166,25 @@ class GroupManagementTest(ObservationTestBase):
 
 
 class ObservationStateTest(ObservationTestBase):
+    def test_observation_card_marks_next_in_same_decision(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        group_id = self.groups()[0]["groupId"]
+        self.observe("000002.SZ", [group_id], revision=0)
+        self.act("reclassify", self.item("000002.SZ"))
+        self.view("000001.SZ")
+        for name, current, following in [
+            ("observation.observe", "000001.SZ", "000002.SZ"),
+            ("observation.leave", "000002.SZ", "000004.SZ"),
+        ]:
+            self.assertFalse(self.detail(following)["viewed"])
+            result = self.command(name, {
+                **self.item(current), "groupIds": [group_id],
+                "expectedGroups": self.group_revisions(group_id), "markViewed": True,
+            })
+            self.assertEqual(result["queue"]["current"]["candidateId"], following)
+            self.assertTrue(result["queue"]["current"]["viewed"])
+            self.assertTrue(self.detail(following)["viewed"])
+
     def test_observe_keep_leave_and_state_gates(self) -> None:
         self.import_codes("imp-1", ["000001", "600000"])
         a = self.create_group("A")

@@ -3394,7 +3394,59 @@ test('候选：队尾单股决定自动换轮后清空旧勾选', async () => {
   }
 })
 
-test('候选单股决定：回执带匹配队列，正常保存不再重复读取同一页', async () => {
+test('候选完成页保留队列，可回看原位、返回结果并重新归类', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const row = candidateRow('A', '000001')
+  let observed = false
+  let finished = false
+  const snapshot = () => ({
+    ...candidateQueue([{ ...row, state: finished ? 'dismissed' : 'pending' }],
+      { position: 1, revision: 0, viewedIds: ['A'] }),
+    counts: { ...candidateCounts(1, Number(finished)), dismissed: Number(finished) },
+    finished,
+  })
+  const stub = stubFetch(async (url, init) => {
+    if (url.includes('/candidates')) return snapshot()
+    const { command } = JSON.parse(String(init?.body))
+    assert.equal(command.name, 'candidate.act')
+    finished = command.input.action === 'dismiss'
+    return { status: 'committed', result: {
+      ...candidateActionOutcome(row, snapshot()), action: command.input.action,
+      advance: { kind: finished ? 'done' : 'stay' },
+    } }
+  })
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, {
+    active: true, surface: 'main', onGoObservation: () => { observed = true },
+  }))
+  const card = () => render().find(node => node.type === workspace.CandidateDetailCard)?.props as CandidateCardProps
+  const side = () => render().find(node => node.props?.items && node.props?.onOpen)?.props
+  try {
+    render()
+    await tick()
+    card().onAction?.('dismiss')
+    await tick()
+    assert.equal(card(), undefined)
+    assert.equal(side()?.currentId, null)
+    assert.ok(clickButton(render(), '查看自选观察'))
+    assert.ok(observed)
+    ;(side()?.onOpen as (id: string) => void)('A')
+    assert.equal(card().candidate?.candidateId, 'A')
+    assert.ok(clickButton(render(), '归类结果'))
+    assert.equal(card(), undefined)
+    ;(side()?.onOpen as (id: string) => void)('A')
+    ;(card() as CandidateCardProps & { onReclassify: () => void }).onReclassify()
+    await tick()
+    assert.equal(finished, false)
+    assert.equal(side()?.currentId, 'A')
+    assert.equal(clickButton(render(), '归类结果'), false)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('候选单股决定：回执带已查看的下一只，不再重复读队列或发送查看命令', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const tick = () => new Promise((resolve) => setImmediate(resolve))
@@ -3412,6 +3464,8 @@ test('候选单股决定：回执带匹配队列，正常保存不再重复读�
       const { command } = JSON.parse(String(init?.body)) as { command: { name: string } }
       calls.push(command.name)
       if (command.name === 'candidate.act') {
+        assert.equal(JSON.parse(String(init?.body)).command.input.markViewed, true)
+        viewed.add('B')
         revision += 1
         position += 1
         return {
@@ -3460,12 +3514,12 @@ test('候选单股决定：回执带匹配队列，正常保存不再重复读�
     assert.equal(acted.card?.candidate?.candidateId, 'B', '决定成功后进入下一只')
     assert.deepEqual(calls, ['queue', 'candidate.act'], '保存后不再重复读取候选队列')
 
-    // 卡片展示详情按 Q12 补记已查看；这一步是导航写入，不是队列重读。
+    // 卡片收到已查看的下一只后，不应再补发 candidate.view。
     runtime.runPendingEffects()
     await tick()
     await tick()
     const marked = render()
-    assert.ok(calls.includes('candidate.view'), '卡片展示后补记已查看')
+    assert.ok(!calls.includes('candidate.view'), '单次归类不再额外写入查看标记')
     assert.equal(marked.card?.candidate?.viewed, true, '新当前候选标记已查看')
   } finally {
     stub.restore()

@@ -419,6 +419,51 @@ class ViewAndNavigateTest(ClassificationTestBase):
 
 
 class DecisionsTest(ClassificationTestBase):
+    def test_card_decision_marks_next_in_receipt_and_replay_only_once(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        first = self.view("000001.SZ")
+        payload = {"action": "later", "mode": "single", "markViewed": True, "items": [self.item("000001.SZ")]}
+        result = self.command("candidate.act", payload, "card-decision")
+        q = result["queue"]
+        self.assertEqual(q["navigationRevision"], first["navigationRevision"] + 1)
+        self.assertTrue(q["current"]["viewed"])
+        self.assertTrue(q["items"][1]["viewed"])
+        self.assertEqual(q["counts"]["viewed"], 2)
+        self.assertEqual(self.command("candidate.act", payload, "card-decision"), result)
+        self.assertEqual(self.queue()["position"], 2)
+        self.assertTrue(self.detail("000002.SZ")["viewed"])
+        self.assertFalse(self.detail("000004.SZ")["viewed"])
+
+    def test_view_flag_requires_successful_single_advance(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        for mode, item in [
+            ("single", self.item("000001.SZ", 99)),
+            ("single", self.item("000004.SZ")),
+            ("batch", self.item("000001.SZ")),
+        ]:
+            result = self.command("candidate.act", {
+                "action": "later", "mode": mode, "items": [item], "markViewed": True,
+            })
+            self.assertIsNone(result["advance"])
+            self.assertEqual(result["queue"]["counts"]["viewed"], 0)
+        # 列表操作不声明 markViewed，虽然前进但不打开详情。
+        self.assertFalse(self.act("dismiss", self.item("000001.SZ"))["queue"]["current"]["viewed"])
+
+    def test_mark_on_auto_round_but_not_when_staying_at_tail(self) -> None:
+        self.import_codes(["000001", "000002"])
+        self.act("later", self.item("000001.SZ"))
+        def decide(action):
+            return self.command("candidate.act", {
+                "action": action, "mode": "single", "items": [self.item("000002.SZ")], "markViewed": True,
+            })
+        stayed = decide("later")
+        self.assertEqual(stayed["advance"]["kind"], "continue")
+        self.assertFalse(stayed["queue"]["current"]["viewed"])
+        advanced = decide("dismiss")
+        self.assertEqual(advanced["advance"]["kind"], "round")
+        self.assertTrue(advanced["queue"]["current"]["viewed"])
+        self.assertEqual(advanced["queue"]["current"]["candidateId"], "000001.SZ")
+
     def test_current_decision_advances_one_even_if_neighbour_is_classified(self) -> None:
         self.import_codes(["000001", "000002", "000004", "000006"])
         # C（000004）先被归类；当前股 B 决定后仍只前进一位到 C。
@@ -823,6 +868,20 @@ class RoundTest(ClassificationTestBase):
         self.assertEqual(self.codes(continued), ["000001", "000002"])
         self.assertEqual(continued["position"], 1)
         self.assertIsNotNone(continued["previousRound"])
+
+    def test_finish_in_middle_preserves_cursor_and_unseen_neighbor(self) -> None:
+        self.import_codes(["000001", "000002", "000004"])
+        self.view("000002.SZ")
+        self.act("dismiss", self.item("000001.SZ"), self.item("000004.SZ"))
+        result = self.command("candidate.act", {
+            "action": "dismiss", "mode": "single", "markViewed": True, "items": [self.item("000002.SZ")],
+        })
+        self.assertEqual(result["advance"], {"kind": "done", "remaining": 0})
+        self.assertTrue(result["queue"]["finished"])
+        self.assertEqual(result["queue"]["counts"]["dismissed"], 3)
+        self.assertEqual(self.queue()["position"], 2)
+        self.assertFalse(self.detail("000004.SZ")["viewed"])
+        self.assertFalse(self.act("reclassify", self.item("000002.SZ"))["queue"]["finished"])
 
     def test_tail_done_when_the_last_stock_is_classified(self) -> None:
         self.import_codes(["000001"])

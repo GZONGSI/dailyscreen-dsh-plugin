@@ -342,6 +342,9 @@ class ClassificationService:
         mode = payload.get("mode", "batch")
         if mode not in ("single", "batch"):
             raise invalid("mode 必须是 single 或 batch")
+        mark_viewed = payload.get("markViewed", False)
+        if not isinstance(mark_viewed, bool):
+            raise invalid("markViewed 必须是布尔值")
         items = _action_items(payload.get("items"))
         with self._storage.transaction() as conn:
             state = self._load_state(conn, persist=True, now=now, viewer=viewer)
@@ -401,7 +404,7 @@ class ClassificationService:
                 results.append(_result(candidate_id, code, name, candidate=updated))
             advance = self._after_actions(
                 conn, state, action, results, now=now, single=mode == "single",
-                user_initiated=actor_id == WEB_ACTOR,
+                user_initiated=actor_id == WEB_ACTOR, mark_viewed=mark_viewed,
             )
             store.save_view_state(conn, state, stamp, viewer)
             result = {
@@ -493,6 +496,7 @@ class ClassificationService:
         now: datetime,
         viewer: str | None = None,
         advance: bool = True,
+        mark_viewed: bool = False,
     ) -> dict[str, Any] | None:
         """一只股票成功完成归类后的位置处理，供 Observation 在同一事务里调用。
 
@@ -508,7 +512,7 @@ class ClassificationService:
         state = self._state_from_raw(conn, raw)
         if queue.current_id(self._active(state)) != candidate_id:
             return None
-        advance = self._advance_after_decision(conn, state, candidate_id)
+        advance = self._advance_after_decision(conn, state, candidate_id, viewed_at=now if mark_viewed else None)
         store.save_view_state(conn, state, utc_stamp(now), viewer)
         return {
             "advance": advance,
@@ -516,28 +520,41 @@ class ClassificationService:
         }
 
     def _advance_after_decision(
-        self, conn: sqlite3.Connection, state: dict[str, Any], candidate_id: str
+        self, conn: sqlite3.Connection, state: dict[str, Any], candidate_id: str, *, viewed_at: datetime | None
     ) -> dict[str, Any] | None:
-        data = state["queue"]
         active = self._active(state)
         if queue.current_id(active) != candidate_id:
             # 非当前股票：只更新业务状态，不改变位置与查看标记（Q35）。
             return None
+        revision = state["navigationRevision"]
+        advance = self._advance_current(conn, state)
+        if viewed_at is not None and state["navigationRevision"] != revision:
+            # 自动换轮时应标记新一轮的首只，保留上一轮的查看快照。
+            active = self._active(state)
+            current = queue.current_id(active)
+            if current is not None and current not in queue.viewed_set(active):
+                self._mark_viewed(conn, active, current, viewed_at)
+        return advance
+
+    def _advance_current(self, conn: sqlite3.Connection, state: dict[str, Any]) -> dict[str, Any]:
+        data = state["queue"]
+        active = self._active(state)
         if data["phase"] == "previous":
             # 回看期间只沿原名单前进，停在末只也不换轮。
             if queue.move(active, "next"):
                 state["navigationRevision"] += 1
             return {"kind": "previous"}
         left = queue.remaining(active, self._state_of(conn))
+        # 最后一只待归类证券可能在队列中间。完成时保留位置，不打开或标记下一只。
+        if left == 0:
+            active["continue"] = False
+            return {"kind": "done", "remaining": 0}
         started = active.get("startedRemaining")
         started = left if not isinstance(started, int) else started
         if queue.move(active, "next"):
             state["navigationRevision"] += 1
             return {"kind": "next"}
-        # 队尾：按 Q25 决定停留、自动换轮或提示继续处理。
-        if left == 0:
-            active["continue"] = False
-            return {"kind": "done", "remaining": 0}
+        # 队尾仍有待归类证券：自动换轮或提示继续处理。
         if left < started:
             self._next_round(conn, state)
             self._round_changed(state)
@@ -555,6 +572,7 @@ class ClassificationService:
         now: datetime,
         single: bool = False,
         user_initiated: bool = True,
+        mark_viewed: bool = False,
     ) -> dict[str, Any] | None:
         """批量/单股动作结束后的位置：只处理成功的项。
 
@@ -569,7 +587,9 @@ class ClassificationService:
         if action == "reclassify" or not single:
             return None
         if len(results) == 1 and succeeded:
-            return self._advance_after_decision(conn, state, succeeded[0])
+            return self._advance_after_decision(
+                conn, state, succeeded[0], viewed_at=now if mark_viewed and user_initiated else None,
+            )
         return None
 
     # --- 队列生成与轮次 ---

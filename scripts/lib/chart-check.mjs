@@ -397,6 +397,9 @@ export async function checkCharts({evaluate,setViewport,label,assert,session,ses
       writeFileSync(prefix+'.png',Buffer.from(shot.result.data,'base64'))
       assert(result.canvases===1, label+' '+surface+' '+mode+' 复用同一画布')
       if (mode === '候选归类') {
+        const firstAction = result.events.findIndex(e => e.command === 'candidate.act')
+        const writes = result.events.slice(firstAction).filter(e => e.command === 'candidate.view')
+        assert(firstAction >= 0 && writes.length === 0, label+' '+surface+' 卡片归类前进后无需补写已查看')
         for (const panel of ['filters', 'summary']) {
           const layout = await evaluate('(' + checkCandidateLayout.toString() + ')(' + JSON.stringify(surface) + ',' + JSON.stringify(panel) + ')')
           assert(!layout.errors.length, label+' '+surface+' '+panel+' '+JSON.stringify(layout))

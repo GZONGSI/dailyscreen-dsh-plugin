@@ -673,6 +673,9 @@ class ObservationService:
     ) -> dict[str, Any]:
         candidate_id = normalize_id(payload.get("candidateId"), "candidateId")
         expected = normalize_revision(payload.get("expectedRevision"))
+        mark_viewed = payload.get("markViewed", False)
+        if not isinstance(mark_viewed, bool):
+            raise DomainError(protocol.ERR_INVALID_INPUT, "markViewed 必须是布尔值")
         group_ids = (
             normalize_group_ids(payload.get("groupIds"), allow_empty=False)
             if mode in ("observe", "leave")
@@ -807,7 +810,7 @@ class ObservationService:
             # 当前股票的单股归类决定成功后自动前进（Q4/Q35）；同一事务提交。
             decision = None
             if self._on_decision is not None and advance and target != candidate["state"]:
-                decision = self._on_decision(conn, candidate_id, now=now, viewer=viewer)
+                decision = self._on_decision(conn, candidate_id, now=now, viewer=viewer, mark_viewed=mark_viewed)
             if decision is not None:
                 result["advance"] = decision.get("advance")
                 result["queue"] = decision.get("queue")

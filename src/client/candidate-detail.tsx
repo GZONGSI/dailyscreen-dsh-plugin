@@ -54,6 +54,7 @@ export interface CandidateDetailCardProps {
   onPrevious: () => void
   onNext: () => void
   onBack: () => void
+  onShowResult?: () => void
   /** 观察关系或笔记变化后重新读取候选与队列。 */
   onReload: () => void | Promise<void>
   /** 交付时固定的列表条件（当前候选队列已应用的筛选）。 */
@@ -102,6 +103,8 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             : `${previous ? '上一轮' : '队列'}第 ${props.position} / ${props.queueSize} 只`}
         </span>
         <span style={badge(candidate.viewed === true ? 'ok' : 'idle')}>{candidateViewedLabel(candidate.viewed)}</span>
+        {props.onShowResult && <button type="button" style={button(false)} disabled={disabled}
+          onClick={props.onShowResult}>归类结果</button>}
         {props.inFilter ? null : <span style={badge('idle')}>不在当前查找结果中</span>}
       </>}
       actions={<>

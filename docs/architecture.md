@@ -172,7 +172,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 用途 | Interface |
 | --- | --- |
 | 临时打开证券 | 候选与 Agent 继续用 `candidate.detail(candidateId)`；观察详情用只读 `security.detail(securityId)`（同一读取服务首屏与来源分页）；监控星标用 `observation.memberships(securityId)`（只返回身份、状态、版本与组内星标）。工作台保存返回点。 |
-| 持久人工定位 | 候选在固定工作队列内用 `candidate.view`（定位）、`candidate.navigate`（前后一位）、`candidate.round`（下一轮/回看/返回）与 `candidate.start`（开始最新归类）；观察用 `observation.focus`（按 Profile 与当前观察范围保存）。定位、导航与单股决定的回执按新位置所在页返回，正常决定不再补读队列；回执重放只读回提交当时的快照，最新位置以重新读取为准。 |
+| 持久人工定位 | 候选在固定工作队列内用 `candidate.view`（定位）、`candidate.navigate`（前后一位）、`candidate.round`（下一轮/回看/返回）与 `candidate.start`（开始最新归类）。观察用 `observation.focus`（按 Profile 与当前观察范围保存）。卡片单股归类通过 `markViewed: true` 声明将打开下一只详情，自动前进时在同一事务标记目标已查看，列表和批量操作不作此声明。定位、导航与单股决定的回执按新位置所在页返回，正常决定无需补读队列。回执重放只读回提交当时的快照，最新位置以重新读取为准。 |
 | 行情读取 | `market.series` 按日/周/月返回前复权或不复权序列；日线只装载首屏 `limit+1` 根并给出完整范围的总数、最早一根与下一页游标，周/月线按完整日线聚合后再窗口化。读取不改写缓存或业务状态。 |
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态、可选关注理由及原先读取的组版本；加入观察可用 `starGroupIds`/`starReason` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
