@@ -1,1 +1,3 @@
+# 插件源码在各平台按 LF 检出；Windows Git 的 core.autocrlf 不应改变随包 Python/资源字节。
+* text=auto eol=lf
 resources/samples/csv/wencai-api-20260910.csv -text

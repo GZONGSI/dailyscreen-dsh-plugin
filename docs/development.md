@@ -101,6 +101,8 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 安装包按 [package.json 的 `files` 清单](../package.json) 收录运行所需的代码和资源，包括 Python Core、证券名单、问财页面助手和随插件注册的 Skills。打包脚本检查运行文件是否齐全，并在发现 `resources/samples/` 下的文件时终止打包。
 
+仓库通过 [`.gitattributes`](../.gitattributes) 把所有文本文件按 LF 检出，避免 Windows Git 安装（`core.autocrlf`）与 Linux 发布包生成字节不同的 Python/资源内容。数据目录的运行版本目录按完整内容摘要复用，同一插件版本号内容不同时不会替换已准备的目录，会提示“已有内容不同的完整目录；请提升插件包版本号后再准备候选”；此时提升插件版本号，或改用同一发布渠道的预构建 tarball/指定版本重装即可。
+
 导入验收样本保存在仓库的 `resources/samples/`。验收脚本从仓库读取样本，再通过安装好的插件提交导入。 [样本与预期结果](../resources/samples/README.md)
 
 ## 插件装载与更新
