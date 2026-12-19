@@ -292,6 +292,20 @@ async function exerciseChart() {
     await settings('boll', 'macd', 'hollow', 'raw')
     await until('指标和入组日', () => card().innerText.includes('BOLL') && card().innerText.includes('MACD') &&
       card().querySelector('.ds-chart-event-access') && card().innerText.includes('不复权'))
+    const marker = card().querySelector('.ds-chart-event-access')
+    if (!marker.ariaLabel.includes('2026-12-04')) throw Error('周日入组应标记上周五')
+    marker.focus()
+    await until('入组提示保留两个日期', () => {
+      const text = card().querySelector('.ds-chart-event-tooltip')?.innerText
+      return text?.includes('加入日期：2026-12-06') && text.includes('表现起算日：2026-12-04')
+    })
+    marker.blur()
+    for (const [period, date] of [['周线', '2026-12-04'], ['月线', '2026-12-11'], ['日线', '2026-12-04']]) {
+      click(period)
+      await until(period + '入组标记', () => ready(a) &&
+        card().querySelector('.ds-market-period [aria-pressed=true]')?.innerText === period &&
+        card().querySelector('.ds-chart-event-access')?.ariaLabel.includes(date))
+    }
     click('展开详情')
     await until('展开详情', () => card().innerText.includes('恢复双栏'))
     click('恢复双栏')

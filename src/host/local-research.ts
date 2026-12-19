@@ -8,6 +8,9 @@ import { extractOutcomeText } from './outcome-files.ts'
 
 const validId = /^[a-f0-9]{64}\.(md|html|docx|pdf)$/
 
+// 旧版自动收录的单股方法已并入综合研究。仅隐藏原版快照，保留原件和修改过的版本。
+const retiredMethodId = '869253e14bf124216cf6a74d098e841b25c4f381a778a9e5fa18398cd8162bba.md'
+
 function directory(dataDir: string | null, kind: ResearchKind): string {
   if (!dataDir) throw new HttpError(503, 'storage-unavailable', '插件数据目录尚未就绪')
   return join(dataDir, kind === 'methods' ? 'research-methods' : 'research-files')
@@ -34,7 +37,9 @@ export async function listLocalResearch(dataDir: string | null, kind: ResearchKi
     if (error.code === 'ENOENT') return []
     throw error
   })
-  const files = await Promise.all(names.filter(name => validId.test(name)).map(id => metadata(root, id)))
+  const files = await Promise.all(names
+    .filter(name => validId.test(name) && !(kind === 'methods' && name === retiredMethodId))
+    .map(id => metadata(root, id)))
   if (kind === 'methods') {
     for (const file of files) file.directory = join(root, file.id)
   }

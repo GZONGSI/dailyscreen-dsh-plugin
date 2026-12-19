@@ -34,11 +34,12 @@ from ..classification.models import (
     UNPROCESSED_STATES,
 )
 from ..domain import DomainError, scoped_security_ids
+from ..market import store as market_store
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
-from .performance import add_quotes
+from .performance import add_group_start_dates, add_quotes
 from .models import (
     DEFAULT_SORT,
     GROUP_PAGE,
@@ -118,6 +119,8 @@ class ObservationService:
             if candidate is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
             groups = store.groups_for_security(conn, security_id)
+            if groups:
+                add_group_start_dates(groups, market_store.trade_dates(conn), market_store.calendar_months(conn))
         code = security_id.partition(".")[0]
         return {
             "securityId": security_id,

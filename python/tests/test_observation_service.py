@@ -379,9 +379,20 @@ class ObservationPerformanceTest(ObservationTestBase):
         self.assertEqual(new["startClose"], 11.0)
         self.assertEqual(new["changePct"], 0)
         self.assertEqual(performance(None), new)
+        for detail in (
+            self.detail(sid),
+            self.core.read("security.detail", {"securityId": sid}),
+            self.core.read("observation.memberships", {"securityId": sid}),
+        ):
+            self.assertEqual(
+                {group["groupId"]: group["performanceStartDate"] for group in detail["groups"]},
+                {a: old["startDate"], b: new["startDate"]},
+            )
         self.save_membership(sid, [b])
         self.save_membership(sid, [a, b])
         self.assertEqual(performance(a), new)
+        self.assertTrue(all(group["performanceStartDate"] == new["startDate"]
+                            for group in self.detail(sid)["groups"]))
 
     def test_performance_uses_calendar_and_sorts_entire_group_before_paging(self) -> None:
         friday, monday, tuesday = (date(2026, 11, day) for day in (13, 16, 17))

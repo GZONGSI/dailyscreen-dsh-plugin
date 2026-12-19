@@ -2010,8 +2010,8 @@
 }
 .dailyscreen-workbench .ds-chart-event-access::before {
   content: '';
-  width: min(7px, 100%);
-  height: 7px;
+  width: min(5px, 100%);
+  height: 5px;
   border-radius: 999px;
   background: var(--ds-error);
 }

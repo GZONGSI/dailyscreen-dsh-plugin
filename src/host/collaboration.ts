@@ -668,7 +668,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       idleTimeoutMs: options.hold?.idleTimeoutMs,
       guardStart: this.#core.withNativeEffect,
     })
-    const skills = ['dailyscreen-collaboration', 'dailyscreen-method-range-review']
+    const skills = ['dailyscreen-collaboration', ...BUILTIN_RESEARCH_METHODS]
     for (const name of skills) {
       try {
         const skill = readSkillMarkdown(join(options.pluginRoot, 'skills', name, 'SKILL.md'))

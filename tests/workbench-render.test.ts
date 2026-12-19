@@ -47,6 +47,7 @@ interface BuiltModule {
   GroupStarSection: (props: Record<string, unknown>) => unknown
   GroupPickerDialog: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
+  ResearchWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
   StatsView: (props: Record<string, unknown>) => unknown
@@ -178,6 +179,7 @@ async function buildWorkbenchModule(
     "export { ObservationGroupEditor, GroupPickerDialog } from './src/client/observation-actions.tsx'",
     "export { GroupStarSection } from './src/client/observation-stars.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
+    "export { ResearchWorkspace } from './src/client/research-workspace.tsx'",
     "export { BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
     "export { summarize } from './src/client/monitoring-model.ts'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
@@ -1527,6 +1529,17 @@ test('业务统计：未知的期末成员与缺口事件不打开看似完整�
   } finally {
     fetchStub.restore()
   }
+})
+
+test('研究成果只提供成果文件和研究方法', async () => {
+  const workspace = await buildWorkbenchModule()
+  const tree = workspace.ResearchWorkspace({ active: true, factsToken: 0 })
+  const sources = collectElements(tree).find(element => element.props?.['aria-label'] === '成果来源')
+  assert.ok(sources)
+  const labels = collectElements(sources.children)
+    .filter(element => element.type === 'button')
+    .map(element => elementText(element.children).trim())
+  assert.deepEqual(labels, ['成果文件', '研究方法'])
 })
 
 test('监控一级页签依次是规则榜单、规则分析、业务统计、研究成果', async () => {

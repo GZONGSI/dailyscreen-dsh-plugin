@@ -25,6 +25,15 @@ def _start_day(day: date | None, trade_days: list[date], months: set[str]) -> da
     return start
 
 
+def add_group_start_dates(groups: list[dict[str, Any]], trade_days: list[date], months: set[str]) -> None:
+    """详情图按每条现存关系各自的观察表现起算日标记。"""
+    for group in groups:
+        stamp = group["joinedAt"]
+        joined = datetime.fromisoformat(stamp).astimezone(BEIJING).date() if stamp else None
+        start = _start_day(joined, trade_days, months)
+        group["performanceStartDate"] = start.isoformat() if start else None
+
+
 def add_quotes(conn: Connection, stocks: list[dict[str, Any]], now: datetime) -> None:
     if not stocks:
         return

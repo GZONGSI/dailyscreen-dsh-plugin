@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/tests"))
 from test_classification_service import Core, stage
+from dailyscreen_plugin.market.store import replace_calendar_month
 
 
 def seed(directory: Path, size: int, days: int):
@@ -30,7 +31,9 @@ def seed(directory: Path, size: int, days: int):
         dates = [day.isoformat() for day in dates if day.weekday() < 5][:days]
         db.execute("create temp table sample_days(day text, shift real)")
         db.executemany("insert into sample_days values (?,?)", [(d, i % 7) for i, d in enumerate(dates)])
-        db.execute("insert into observation_memberships(security_id,group_id,created_at) select security_id,'default','2026-12-01T01:00:00Z' from candidates")
+        replace_calendar_month(db, "2026-12", tuple(date.fromisoformat(d) for d in dates if d.startswith("2026-12")),
+                               source="fixture", updated_at="2026-12-11")
+        db.execute("insert into observation_memberships(security_id,group_id,created_at) select security_id,'default','2026-12-06T01:00:00Z' from candidates")
         db.execute("create temp table sample_stocks as select security_id, 10 + 3 * row_number() over (order by security_id) as price from candidates")
         db.execute("""insert into market_series
             (security_id, adjust, source, series_version, fetched_at, first_date, latest_date,

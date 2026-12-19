@@ -68,7 +68,13 @@ export function ChartJoinLane({ chart, joins }: { chart: IChartApi; joins: Joins
       {active === undefined || entries === undefined ? null : (
         <div className="ds-chart-event-tooltip" id={tooltip} role="tooltip"
           style={{ left: `clamp(min(115px, 50%), ${active.x}px, max(calc(100% - 115px), 50%))` }}>
-          {entries.map(({ date, group }) => <div key={`${date}:${group}`}>{date} · {group}</div>)}
+          {entries.map(({ date, group, startDate }) => (
+            <div key={`${date}:${group}`}>
+              <strong>{group}</strong>
+              <div>加入日期：{date}</div>
+              <div>表现起算日：{startDate}</div>
+            </div>
+          ))}
         </div>
       )}
     </div>

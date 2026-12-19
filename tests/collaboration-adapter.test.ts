@@ -2521,7 +2521,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ctx.emit('agent/created', { agent: parent })
   await adapter.deliver({ sessionId: 'parent-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '已关联会话注册 Skill')
+  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '已关联会话注册 Skill')
 
   ctx.emit('subagent/start', {
     runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
@@ -2531,7 +2531,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
   ctx.emit('agent/created', { agent: registeredChild })
   await tick()
-  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '已登记子会话注册 Skill')
+  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '已登记子会话注册 Skill')
 
   const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
   ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
@@ -2575,7 +2575,7 @@ test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 S
   ctx.emit('agent/created', { agent })
   await adapter.deliver({ sessionId: 'session-1', label: '个股 600000 贵州茅台', scope: SCOPE, reference: REFERENCE })
   await tick()
-  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-method-range-review'], '属性抛错后仍通过 ctx.get 完成注册')
+  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '属性抛错后仍通过 ctx.get 完成注册')
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------

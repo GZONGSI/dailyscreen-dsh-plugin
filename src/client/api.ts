@@ -8,7 +8,7 @@
  */
 
 import {
-  type ResearchMethod, type ResearchKind, type LocalResearchFile, type ResearchFileDescription, type ResearchFileRequest, type ResearchReceipts, type ResearchTextFile,
+  type ResearchMethod, type ResearchKind, type LocalResearchFile, type ResearchFileDescription, type ResearchFileRequest, type ResearchTextFile,
 } from '../contracts/research.ts'
 import {
   API_PREFIX,
@@ -298,12 +298,6 @@ export async function fetchReceipt(requestId: string): Promise<ReceiptResponse |
   const response = await request(`/receipt?requestId=${encodeURIComponent(requestId)}`)
   if (response.status === 404) return null
   return readJson<ReceiptResponse>(response, '/receipt')
-}
-
-export async function fetchResearchReceipts(query: string, before: number | null, signal: AbortSignal): Promise<ResearchReceipts> {
-  const params = new URLSearchParams({ query })
-  if (before !== null) params.set('before', String(before))
-  return readJson<ResearchReceipts>(await request(`/research-receipts?${params}`, { signal }), '/research-receipts')
 }
 
 export async function listResearchMethods(sessionId: string, signal: AbortSignal) {

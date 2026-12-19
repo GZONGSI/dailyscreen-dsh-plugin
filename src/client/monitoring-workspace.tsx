@@ -1483,9 +1483,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board') }} />
       ) : null}
       <div hidden={page !== 'research'}>
-        <ResearchWorkspace range={researchAll ? null : range} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0}
-          {...(props.onOpenSecurityDetail === undefined ? {} : { onOpenSecurityDetail: props.onOpenSecurityDetail })}
-          onOpenRule={(next) => { chooseRule(next); setPage('board'); setView('board'); setSettingsOpen(true) }} />
+        <ResearchWorkspace range={researchAll ? null : range} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0} />
       </div>
     </div>
   )

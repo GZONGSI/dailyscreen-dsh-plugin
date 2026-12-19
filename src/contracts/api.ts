@@ -581,6 +581,8 @@ export interface ObservationGroup {
   createdAt: string
   /** 仅证券关系投影提供，空值表示加入时间未知。 */
   joinedAt?: string | null
+  /** 证券详情中的本组观察表现起算日，交易日历不完整时为空。 */
+  performanceStartDate?: string | null
   memberCount: number
   /**
    * 目标证券在该组是否已加星（工单 03）。

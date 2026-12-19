@@ -20,83 +20,54 @@ test('MACD 在恒定价格下归零，并显示价格抬升后的 DIF、DEA 和�
   assert.equal(histogram[2]?.value.toFixed(6), '1.276353')
 })
 
-test('观察组加入日按北京时间保留真实日期，并在同根 K 线上合并', () => {
-  const groups = [
-    { name: 'A', joinedAt: '2026-12-04T17:00:00Z' },
-    { name: 'B', joinedAt: '2026-12-07T09:00:00Z' },
-    { name: 'C', joinedAt: '2026-12-07T11:00:00Z' },
-    { name: '旧组', joinedAt: '2026-12-04T09:00:00Z' },
-    { name: '未知', joinedAt: null },
-    { name: '尚无行情', joinedAt: '2026-12-12T09:00:00Z' },
-  ]
-  const boundary = { firstDate: '2026-12-01', previousBarDate: '2026-12-04', earlierAvailable: true }
-  const daily = chartJoins(groups, [{ date: '2026-12-07' }, { date: '2026-12-11' }], boundary)
-  const entries = [{ group: 'A', date: '2026-12-05' }, { group: 'B', date: '2026-12-07' }, { group: 'C', date: '2026-12-07' }]
-  assert.deepEqual([...daily], [['2026-12-07', entries]])
-  assert.deepEqual([...chartJoins(groups, [{ date: '2026-12-11' }], boundary)], [['2026-12-11', entries]])
+const series = { firstDate: '2026-01-01', period: 'day' } as const
+const weekend = { name: '中集集团所在组', joinedAt: '2026-12-13T09:29:51.121Z', performanceStartDate: '2026-12-11' }
+const bars = (...days: string[]) => days.map(date => ({ date }))
+
+test('中集集团：周日入组，日线和周线落在前周五，提示保留两个日期', () => {
+  for (const period of ['day', 'week'] as const) {
+    const dots = chartJoins([weekend], bars('2026-12-11', '2026-12-14'), { ...series, period })
+    assert.deepEqual([...dots], [['2026-12-11', [
+      { date: '2026-12-13', startDate: '2026-12-11', group: weekend.name },
+    ]]])
+  }
 })
 
-// 工单 03d：入组日映射的页边界（与上一条共用 chartJoins）。
-
-test('入组日映射：第一页只承接不早于已加载上一根的加入日', () => {
-  const bars = [{ date: '2026-11-10' }, { date: '2026-11-11' }, { date: '2026-11-12' }]
-  const series = { firstDate: '2026-11-10', previousBarDate: '2026-11-10', earlierAvailable: false }
-  const markers = chartJoins(
-    [
-      // 与上一页最后一根同一天：已在上一页标记，本页不重复。
-      { name: '甲', joinedAt: '2026-11-10T10:00:00+08:00' },
-      // 更早：本页之前就应显示。
-      { name: '乙', joinedAt: '2026-11-09T10:00:00+08:00' },
-      // 本页范围内。
-      { name: '丙', joinedAt: '2026-11-11T10:00:00+08:00' },
-    ],
-    bars,
-    series,
-  )
-  assert.deepEqual([...markers.keys()], ['2026-11-11'])
-  assert.deepEqual(markers.get('2026-11-11'), [{ date: '2026-11-11', group: '丙' }])
+test('同根周线合并不同起算日，实际加入日期按北京时间显示', () => {
+  const midweek = { name: '甲组', joinedAt: '2026-12-08T17:00:00Z', performanceStartDate: '2026-12-09' }
+  const dots = chartJoins([midweek, weekend], bars('2026-12-11'), { ...series, period: 'week' })
+  assert.deepEqual(dots.get('2026-12-11'), [
+    { date: '2026-12-09', startDate: '2026-12-09', group: '甲组' },
+    { date: '2026-12-13', startDate: '2026-12-11', group: weekend.name },
+  ])
 })
 
-test('入组日映射：更早页没有上一根时，页首当天的加入挂到第一根可见 K 线', () => {
-  const bars = [{ date: '2026-11-10' }, { date: '2026-11-11' }]
-  const markers = chartJoins(
-    [{ name: '甲', joinedAt: '2026-11-10T10:00:00+08:00' }],
-    bars,
-    { firstDate: '2025-01-02', previousBarDate: null, earlierAvailable: true },
-  )
-  assert.deepEqual(markers.get('2026-11-10'), [{ date: '2026-11-10', group: '甲' }])
+test('跨月周末按上月起算，月线按该月最后一根实际交易日定位', () => {
+  const group = { name: '甲', joinedAt: '2026-11-01T10:00:00+08:00', performanceStartDate: '2026-10-30' }
+  const dots = chartJoins([group, weekend], bars('2026-10-30', '2026-11-30', '2026-12-31'), { ...series, period: 'month' })
+  assert.deepEqual([...dots.keys()], ['2026-10-30', '2026-12-31'])
 })
 
-test('入组日映射：早于序列首日或晚于最后一根不产生标记', () => {
-  const bars = [{ date: '2026-11-10' }, { date: '2026-11-11' }]
-  const markers = chartJoins(
-    [
-      { name: '甲', joinedAt: '2026-11-09T10:00:00+08:00' },
-      { name: '乙', joinedAt: '2026-11-13T10:00:00+08:00' },
-      { name: '丙', joinedAt: '无法解析' },
-    ],
-    bars,
-    { firstDate: '2026-11-10', previousBarDate: null, earlierAvailable: false },
-  )
-  assert.equal(markers.size, 0)
+test('起算日对应 K 线不在当前页或缺失时，不顺延到另一周期', () => {
+  for (const period of ['day', 'week', 'month'] as const) {
+    assert.equal(chartJoins([weekend], bars('2027-01-04'), { ...series, period }).size, 0)
+  }
+  assert.equal(chartJoins([weekend], bars('2026-12-10', '2026-12-14'), series).size, 0)
+  assert.equal(chartJoins([weekend], bars('2026-12-14'), { ...series, period: 'week' }).size, 0)
 })
 
-test('入组日映射：同一天多个组各留一条，按日期升序', () => {
-  const bars = [{ date: '2026-11-10' }, { date: '2026-11-11' }, { date: '2026-11-12' }]
-  const markers = chartJoins(
-    [
-      { name: '乙组', joinedAt: '2026-11-12T09:00:00+08:00' },
-      { name: '甲组', joinedAt: '2026-11-11T09:00:00+08:00' },
-    ],
-    bars,
-    { firstDate: '2026-11-10', previousBarDate: null, earlierAvailable: false },
-  )
-  assert.deepEqual([...markers.keys()], ['2026-11-11', '2026-11-12'])
-  assert.equal(markers.get('2026-11-11')?.[0]?.group, '甲组')
+test('日历缺失、未知加入日、尚无行情或早于行情首日均不画点', () => {
+  const page = bars('2026-12-11')
+  assert.equal(chartJoins([{ ...weekend, performanceStartDate: null }, { ...weekend, joinedAt: null },
+    { ...weekend, joinedAt: '无法解析' }], page, series).size, 0)
+  assert.equal(chartJoins([weekend], page, { ...series, firstDate: '2026-12-14' }).size, 0)
+  assert.equal(chartJoins([weekend], [], series).size, 0)
+  assert.equal(chartJoins([weekend], page, null).size, 0)
 })
 
-test('入组日映射：没有 K 线或没有序列时不生成标记', () => {
-  const group = [{ name: '甲', joinedAt: '2026-11-11T09:00:00+08:00' }]
-  assert.equal(chartJoins(group, [], { firstDate: '2026-11-10', previousBarDate: null, earlierAvailable: false }).size, 0)
-  assert.equal(chartJoins(group, [{ date: '2026-11-11' }], null).size, 0)
+test('同一天加入多组各留一条，标记按交易日升序', () => {
+  const later = { name: '乙', joinedAt: '2026-12-14T09:00:00Z', performanceStartDate: '2026-12-14' }
+  const dots = chartJoins([later, weekend, { ...weekend, name: '丙' }], bars('2026-12-11', '2026-12-14'), series)
+  assert.deepEqual([...dots.keys()], ['2026-12-11', '2026-12-14'])
+  assert.equal(dots.get('2026-12-11')?.length, 2)
 })

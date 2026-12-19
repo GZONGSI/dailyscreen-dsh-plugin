@@ -429,7 +429,7 @@ erDiagram
 
 Research 运行时已在 `0.8.0-native.23` 退役：工作台「成果」页、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core 的 Research/Knowledge 装配与启动恢复、动态知识/方法注册均已移除。旧库表（schema 14/15 的研究表）与旧 `snapshots/`、`artifacts/` 文件只为兼容历史资料保留，运行时不再读写；其清理由独立决定处理。
 
-退役前按实际清单盘点并导出了旧报告、方法与固定输入：3 个旧数据目录中共 6 个报告版本、1 个共享方法、3 份固定输入，未完成发布和未登记文件均为 0。导出为普通 Markdown/JSON 知识文件，清单见 [`docs/research-retirement/`](research-retirement/README.md)；旧方法 `maotai-range-review` 改写为随包 DSH Skill `skills/dailyscreen-method-range-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧运行时。替代链路的验收沿用[工单 02](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/02-agent-market-and-workspace-files.md)，退役与两端组合见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
+退役前按实际清单盘点并导出了旧报告、方法与固定输入：3 个旧数据目录中共 6 个报告版本、1 个共享方法、3 份固定输入，未完成发布和未登记文件均为 0。导出为普通 Markdown/JSON 知识文件，清单见 [`docs/research-retirement/`](research-retirement/README.md)；旧方法 `maotai-range-review` 的单股量价口径已并入随包综合研究方法 `skills/dailyscreen-method-selection-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧运行时。替代链路的验收沿用[工单 02](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/02-agent-market-and-workspace-files.md)，退役与两端组合见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
 
 ## 7. 仓库与交付形态
 

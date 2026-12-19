@@ -28,7 +28,7 @@ from ..market import store as market_store
 from ..notes import store as note_store
 from ..notes.models import NOTE_PAGE
 from ..observation import store as observation_store
-from ..observation.performance import latest_observation_quotes
+from ..observation.performance import add_group_start_dates, latest_observation_quotes
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import beijing_day, utc_stamp
@@ -161,9 +161,11 @@ class ClassificationService:
             if candidate is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
             detail = self._detail_view(conn, candidate, offset=offset, include_quote=False)
-            quote = latest_observation_quotes(
-                conn, [security_id], market_store.trade_dates(conn), market_store.calendar_months(conn),
-            ).get(security_id) if offset == 0 else None
+            if offset == 0:
+                days = market_store.trade_dates(conn)
+                months = market_store.calendar_months(conn)
+                add_group_start_dates(detail["groups"], days, months)
+                quote = latest_observation_quotes(conn, [security_id], days, months).get(security_id)
         fields = (
             "securityId", "candidateId", "name", "code", "state", "viewedAt", "revision", "groups",
             "exchange", "groupIds", "notes", "noteTotal", "notesLimit",
@@ -888,7 +890,10 @@ class ClassificationService:
         candidate = store.candidate(conn, candidate_id)
         if candidate is None:
             return None
-        return self._detail_view(conn, candidate, offset=offset)
+        detail = self._detail_view(conn, candidate, offset=offset)
+        if offset == 0 and detail["groups"]:
+            add_group_start_dates(detail["groups"], market_store.trade_dates(conn), market_store.calendar_months(conn))
+        return detail
 
     def _detail_view(
         self, conn: sqlite3.Connection, candidate: dict[str, Any], *, offset: int, include_quote: bool = True

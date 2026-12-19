@@ -384,7 +384,7 @@ Remove-Item Env:DAILYSCREEN_VERIFY_CHART, Env:DAILYSCREEN_CHART_SIZE, Env:DAILYS
 Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core 的 Research/Knowledge 装配与启动恢复、动态方法与知识注册均已移除。旧库表（schema 14/15 的研究表）与旧文件只为兼容历史资料保留，运行时不再读写；其清理由独立决定处理。
 
 - **资料盘点与导出**：实际盘点 3 个旧数据目录（`.local/dev-rework/data-08-web-main`、`.local/acceptance/06/window/test-data`、`~/.dsh/dailyscreen-08-window/data`），导出 6 个报告版本、1 个旧方法、3 份固定输入；未完成发布与未登记文件均为 0。导出清单与报告见 [`docs/research-retirement/`](research-retirement/README.md)，一次性脚本为 `scripts/export-research.py`。
-- **方法迁为 Skill**：旧共享方法 `maotai-range-review` v1 迁为随包 `skills/dailyscreen-method-range-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧 Research 工具；旧正文与来源同时保留在导出目录。
+- **方法迁为 Skill**：旧共享方法 `maotai-range-review` v1 的单股量价口径已并入「个人选股与观察体系综合研究」 `skills/dailyscreen-method-selection-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧 Research 工具；旧正文与来源同时保留在导出目录。
 - **替代链路**：普通成果仍走 `dailyscreen_outcome`（Markdown/HTML/Word/PDF），分析仍走 `dailyscreen_read kind="market"`。工单 02 的两端证据继续有效；退役后隔离 Web 与官方 Electron 内置宿主的 `verify` 增加「旧路由 404、工作台无成果页签」断言；升级前后旧业务与旧文件读回复核在工单 05 的 `release` 脚本里（见 `.local/acceptance/05/`）。
 - **测试入口**：`tests/research-retirement.test.ts`（旧路由 404）、`tests/workbench-render.test.ts`（无成果页签）、`python/tests/test_protocol_parity.py`（旧读取/命令不再注册）、`python/tests/test_storage.py`（旧库表迁移仍可打开）。
 
@@ -399,7 +399,7 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 - `pnpm run host:verify`：隔离 Web 宿主的生命周期、导入/确认/交接、候选归类、观察/笔记与停用/重新启用，并含工单 01 的右栏工作台、原生引用插入与入队绑定断言；工单 04 在真实浏览器里点开监控页「业务统计」、切周、点数字看批次明细并确认折线与柱状图/观察组饼图渲染；工单 05 的协作断言与工单 05（后续）的 Research 退役断言在同一流程中。干净数据目录本轮 1544 项通过；共享 Core 下 `/retry` 对健康实例保持原 PID/实例。
 - `node scripts/isolated-host.mjs verify:restart`：工单 01 的重启与队列补充核对（真实模型长轮次排队编辑保留引用、删除后换引用重发、同端口宿主重启后的草稿引用恢复、冷启动挂起与 synthetic 待裁决冲突的 choose/commit）。不使用 `pnpm run host:verify` 的 profile 数据目录；会临时启用当前桌面模型配置并在结束后恢复。
 - `pnpm run desktop:verify`：官方桌面宿主进程、页面加载/点击、跨进程调用、工作台业务与收尾（干净数据目录本轮 636 项通过），并核对 Core 进程映像是 `pythonw.exe`；复用同一套工单 04 业务统计与工单 05 Research 退役断言；桌面脚本**不运行**宿主 Skill 目录/加载检查。
-- **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-range-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
+- **Research 退役核对**：`host:verify`/`desktop:verify` 都检查旧 `/research/*` 路由为 404、工作台无「成果」页签；真实宿主 Skill 目录与 `/dailyscreen-method-selection-review` 加载由 `scripts/lib/collaboration-check.mjs` 覆盖。旧库表与历史资料的导出由 `scripts/export-research.py` 一次性执行，不参与运行时。
 - `node scripts/isolated-host.mjs release` / `node scripts/isolated-desktop.mjs release`：工单 05 的候选包两端组合验收。每端先从首轮基线包独立数据升级，再导入真实样本、R1 提示与依据、原生引用与真实模型成果、星标、留存复盘、同期统计、另一会话文件引用，最后冷启动读回并核对停用/启用与 worker 收尾。使用隔离 Profile 与独立数据，临时启用当前模型配置并在结束后恢复；证据写入 `.local/acceptance/05/{web,desktop}/`。
 - 官方 Electron 窗口验收：当前实例的 `desktop` Profile 按上面的装载与更新步骤做真实点击；问财交接的窗口证据、TXT 保存/取消和停用/重新启用见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)，行情窗口证据见[工单 03](../.scratch/2026-11-10-first-release/issues/03-market-data-and-statistics.md)，协作入口与挂起/冲突面板见[工单 05](../.scratch/2026-11-10-first-release/issues/05-agent-collaboration-and-controls.md)。
 
@@ -411,7 +411,7 @@ Research 运行时在 `0.8.0-native.23` 退役。旧工作台「成果」页签�
 
 `0.8.0-native.25` 是 Research 退役后的候选包（94 文件，SHA-256 `78581A49507B228CABEC6100E4F648ADDA07A3295104ECD19FC6E2B1ECC2F7CA`）。旧 Research 运行时的界面、工具、路由、Core 装配、启动恢复与动态知识/方法注册已移除；旧库表和文件保留，导出与迁移记录见 [`docs/research-retirement/`](research-retirement/README.md)。
 
-- **实现与证据位置**：旧资料导出脚本 `scripts/export-research.py`；迁移方法 Skill `skills/dailyscreen-method-range-review/SKILL.md`；退役路由断言 `tests/research-retirement.test.ts`；协议退役断言 `python/tests/test_protocol_parity.py`；旧库表迁移仍由 `python/tests/test_storage.py` 覆盖。
+- **实现与证据位置**：旧资料导出脚本 `scripts/export-research.py`；迁移方法 Skill `skills/dailyscreen-method-selection-review/SKILL.md`；退役路由断言 `tests/research-retirement.test.ts`；协议退役断言 `python/tests/test_protocol_parity.py`；旧库表迁移仍由 `python/tests/test_storage.py` 覆盖。
 - **包内变化**：包内移除 `python/src/dailyscreen_plugin/research/`、`skills/dailyscreen-research/`、`skills/dailyscreen-knowledge/` 以及对应 Host 工具/路由/客户端成果页；仓库同时删除旧的 `tests/research-adapter.test.ts`、`tests/research-routes.test.ts`、`tests/knowledge-adapter.test.ts`（测试不进包），并新增 `tests/research-retirement.test.ts`。`pack:plugin` 额外核对迁移 Skill 存在、旧 Research/知识 Skill 不进入候选包。
 - **两端组合验收**：首轮基线数据分别独立升级（与组合路径数据不共用）通过后，再用同一候选包在另一份独立校准数据上完成导入 → R1 监控 → 原生引用分析并保存文件 → 加星 → 留存复盘 → 同期业务统计 → 另一会话引用文件，随后冷启动读回并验证停用/启用与 worker 收尾。实际结果、证据路径和剩余限制记录在[工单 05 完成记录](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md#完成记录2026-11-27)。
 - **实测结果（2026-11-27 复审修复后）**：相同 .25 包在 Web 和官方 Electron 内置宿主分别通过 182、185 项断言。升级与冷启动均读回旧批次并从会话列表打开升级前会话。两端在实际导入日按批次 ID 核对新导入统计；更正 R1 使用的 9 月 24 日收盘价后重评，原评估日发布新结果，留存复盘按原结果 ID 读回，同期业务统计保持一致。重装后确认 worker 启动及退出。正式 Electron 窗口另核对 .25 右栏入口、监控和业务统计。详情见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。

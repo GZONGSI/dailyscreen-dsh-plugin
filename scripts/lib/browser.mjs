@@ -920,7 +920,7 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
       }
     }
     await evaluate(`document.querySelectorAll('.ds-research-toolbar button')[1].click()`)
-    const methodReady = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('dailyscreen-method-range-review')`), 5000)
+    const methodReady = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('dailyscreen-method-selection-review')`), 5000)
     assert(methodReady, `${label}：主区可直接访问内置研究方法`)
     if (methodReady) {
       await evaluate(`(() => {
@@ -961,16 +961,6 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
         }
       }
     }
-    await evaluate(`document.querySelector('.ds-research [aria-label="成果来源"] button:last-child')?.click()`)
-    const receipt = await poll(() => evaluate(`(() => {
-      const row = document.querySelector('.ds-research-row:has(details)')
-      if (!row) return false
-      const details = row.querySelector('details')
-      return !details.open && details.querySelector('summary').innerText === '技术详情' &&
-        /\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} · 已提交/.test(row.innerText) && !row.innerText.includes('回执 ')
-    })()`), 8_000)
-    assert(receipt, `${label}：业务操作显示北京时间到分钟，原始回执默认折叠`)
-    if (receipt) await capture('业务回执')
   }
   const newConversation = await evaluate(`(() => {
     const button = [...document.querySelectorAll('button[aria-label]')]
@@ -995,7 +985,7 @@ async function verifyMonitoringSurfaces({ origin, cookie, label, assert, evaluat
     await checkTabPositions('session')
     const railRoot = '[data-dailyscreen-surface="session"]'
     await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button:last-child').click()`)
-    for (const [index, title] of ['成果文件', '研究方法', '业务操作'].entries()) {
+    for (const [index, title] of ['成果文件', '研究方法'].entries()) {
       await evaluate(`document.querySelectorAll('${railRoot} .ds-research-toolbar button')[${index}].click()`)
       const ready = await poll(() => evaluate(`(() => {
         const panel = document.querySelector('${railRoot} .ds-research')

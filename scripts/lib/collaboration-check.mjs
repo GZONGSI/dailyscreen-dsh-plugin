@@ -1191,13 +1191,13 @@ export async function verifyCollaboration({
         .filter((event) => event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog')
         .map((event) => textOfMessage(event.data))
         .join('\n')
-      check(catalogText.includes('dailyscreen-method-range-review'), `${label}：真实宿主会话目录列出迁移后的方法 Skill`)
+      check(catalogText.includes('dailyscreen-method-selection-review'), `${label}：真实宿主会话目录列出综合研究方法`)
       check(catalogText.includes('dailyscreen-collaboration'), `${label}：真实宿主会话目录列出 DailyScreen 协作 Skill`)
       evidence.skillCatalog = {
-        hasMethod: catalogText.includes('dailyscreen-method-range-review'),
+        hasMethod: catalogText.includes('dailyscreen-method-selection-review'),
         hasCollaboration: catalogText.includes('dailyscreen-collaboration'),
       }
-      const sendSkill = await ui.sendText('/dailyscreen-method-range-review')
+      const sendSkill = await ui.sendText('/dailyscreen-method-selection-review')
       mark('skill-load-sent', { sentAt: sendSkill.sentAt })
       const loadedSkill = await waitForJournal(
         home,
@@ -1206,17 +1206,17 @@ export async function verifyCollaboration({
           const messages = events
             .filter((event) => event.type === 'user/message')
             .map((event) => textOfMessage(event.data))
-          return messages.find((text) => text.includes('<skill_content name="dailyscreen-method-range-review"')) ?? null
+          return messages.find((text) => text.includes('<skill_content name="dailyscreen-method-selection-review"')) ?? null
         },
         20_000,
       )
       check(
-        typeof loadedSkill.hit === 'string' && loadedSkill.hit.includes('区间复盘'),
-        `${label}：真实宿主按 /dailyscreen-method-range-review 加载到方法 Skill 正文`,
+        typeof loadedSkill.hit === 'string' && loadedSkill.hit.includes('个人选股与观察体系综合研究'),
+        `${label}：真实宿主按 /dailyscreen-method-selection-review 加载到方法 Skill 正文`,
         { required: true },
       )
       evidence.skillLoad = {
-        command: '/dailyscreen-method-range-review',
+        command: '/dailyscreen-method-selection-review',
         bytes: typeof loadedSkill.hit === 'string' ? loadedSkill.hit.length : 0,
         loaded: typeof loadedSkill.hit === 'string',
       }

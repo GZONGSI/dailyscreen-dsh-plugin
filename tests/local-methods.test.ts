@@ -25,7 +25,7 @@ test('同名全局 Skill、全局目录链接及用户主目录不属于项目�
   for (const action of ['read-method', 'save-method']) {
     await assert.rejects(accessResearchFile(env, cwd, {}, { action, name: 'review' }, global.path), { code: 'outside-project' })
   }
-  await assert.rejects(accessResearchFile(env, homedir(), {}, { action: 'copy-method', name: 'dailyscreen-method-range-review' }), { code: 'outside-project' })
+  await assert.rejects(accessResearchFile(env, homedir(), {}, { action: 'copy-method', name: 'dailyscreen-method-selection-review' }), { code: 'outside-project' })
   const linked = join(cwd, '.agents', 'skills', 'linked')
   await symlink(join(root, '.agents', 'skills', 'review'), linked, 'junction')
   assert.deepEqual(await projectMethods(cwd, [{ ...global, name: 'linked', path: join(linked, 'SKILL.md') }]), [])

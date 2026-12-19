@@ -31,7 +31,7 @@ async function input(ui, selector, value) {
   })()`)
 }
 
-async function referenceCandidate(ui, id) {
+async function openCandidate(ui, id) {
   const row = `[data-candidate-id="${id}"] [data-open-candidate]`
   const clickRow = () => ui.evaluate(`(() => {
     const button = document.querySelector(${JSON.stringify(`${SESSION_WORKBENCH_SELECTOR} ${row}`)})
@@ -45,6 +45,10 @@ async function referenceCandidate(ui, id) {
     assert.equal(await ui.clickByAria('查找候选'), 'clicked')
     assert.equal(await poll(clickRow, 15_000), true, `候选 ${id} 能打开`)
   }
+}
+
+async function referenceCandidate(ui, id) {
+  await openCandidate(ui, id)
   assert.ok(await poll(() => ui.evaluate(`(() => {
     const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
     const button = root?.querySelector('button[aria-label="附上引用"]')
@@ -224,15 +228,10 @@ export async function verifyResearch({
     }
 
     assert.ok(['open', 'opened'].includes(await ui.ensureRightWorkbench()))
-    assert.equal(await ui.clickWorkbenchNav('统计监控'), 'clicked')
-    assert.equal(await ui.clickWorkbenchButton('研究成果'), 'clicked')
-    assert.equal(await ui.clickWorkbenchButton('业务操作'), 'clicked')
-    assert.equal(await input(ui, search, SAMPLE[0]), true)
     const oldId = batchPages.flatMap((entry) => entry.result.items).find((item) => item.securityId === SAMPLE[0]).classification.requestId
-    assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(`${base} .ds-research-list`)})?.innerText.includes('待归类 → 暂不关注')`), 20_000))
     evidence.originalReceipt = (await request(`/receipt?requestId=${oldId}`)).body
-    await ui.screenshot('04-original-receipt')
-    assert.equal(await ui.clickWorkbenchButton('打开候选'), 'clicked')
+    assert.equal(await ui.clickWorkbenchNav('候选归类'), 'clicked')
+    await openCandidate(ui, SAMPLE[0])
     assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(base)})?.innerText.includes('红棉股份')`), 20_000))
     assert.equal(await ui.clickWorkbenchButton('稍后处理'), 'clicked')
     const newReceipt = await poll(async () => {

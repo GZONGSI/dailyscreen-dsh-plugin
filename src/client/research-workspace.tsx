@@ -1,15 +1,12 @@
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
-import { MONITOR_RULE_FIELDS, MONITOR_RULE_KEYS, MONITOR_RULE_LABELS, type MonitorRuleKey } from '../contracts/monitoring.ts'
 import { ToolbarPopup } from './toolbar-popup.tsx'
-import { RESEARCH_DIRECTORY, type LocalResearchFile, type ResearchMethod, type ResearchFileRequest, type ResearchReceipt, type ResearchTextFile } from '../contracts/research.ts'
+import { RESEARCH_DIRECTORY, type LocalResearchFile, type ResearchMethod, type ResearchFileRequest, type ResearchTextFile } from '../contracts/research.ts'
 import {
-  accessResearchFile, fetchResearchReceipts, importLocalResearch, listLocalResearch,
+  accessResearchFile, importLocalResearch, listLocalResearch,
   listResearchMethods, localResearchDownload, previewLocalResearch,
 } from './api.ts'
 import { messageOf } from './error.ts'
-import { candidateStateName } from './labels.ts'
-import { formatValue } from './monitoring-model.ts'
 import { insertNativeReference, useReferenceAttachment } from './reference.tsx'
 import {
   isBuiltinMethod, listResearchFiles, openResearchFile,
@@ -17,20 +14,13 @@ import {
 } from './research-host.ts'
 import { beijingStamp, formatTime, readFailure } from './time.ts'
 
-const SECTIONS = { files: '成果文件', methods: '研究方法', receipts: '业务操作' } as const
+const SECTIONS = { files: '成果文件', methods: '研究方法' } as const
 type Section = keyof typeof SECTIONS
 
 interface Props {
   active: boolean
   range?: { start: string; end: string } | null
   factsToken: number
-  onOpenRule(ruleKey: MonitorRuleKey): void
-  /** 打开独立「证券详情」（Q47）：不切换页签，也不写任何浏览位置。 */
-  onOpenSecurityDetail?: (securityId: string) => void
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
 }
 
 function string(value: unknown): string {
@@ -124,60 +114,6 @@ function LocalMethod({ method }: { method: LocalResearchFile }) {
   </li>
 }
 
-function RuleReceipt({ item, onOpenRule }: { item: ResearchReceipt; onOpenRule: Props['onOpenRule'] }) {
-  const before = record(item.result.before)
-  const rule = record(item.result.rule)
-  const key = MONITOR_RULE_KEYS.find((ruleKey) => ruleKey === rule.ruleKey)
-  if (key === undefined) return <p>规则身份待确认</p>
-  const changed = MONITOR_RULE_FIELDS[key].filter(({ key }) => JSON.stringify(record(before.params)[key]) !== JSON.stringify(record(rule.params)[key]))
-  return <>
-    <strong>{key} {MONITOR_RULE_LABELS[key].name}</strong>
-    <p>规则版本 {String(before.version ?? '未知')} → {String(rule.version ?? '未知')}</p>
-    {before.enabled === rule.enabled ? null : <p>{before.enabled ? '已启用' : '已停用'} → {rule.enabled ? '已启用' : '已停用'}</p>}
-    {changed.map((field) => <p key={field.key}>{field.label} · {formatValue(record(before.params)[field.key])} → {formatValue(record(rule.params)[field.key])}</p>)}
-    {JSON.stringify(before.scope) === JSON.stringify(rule.scope) ? null : <p>适用范围已更新，完整条件见回执详情。</p>}
-    <button type="button" className="ds-monitor-quiet" onClick={() => onOpenRule(key)}>打开榜单设置</button>
-  </>
-}
-
-function ReceiptRow({ item, props }: { item: ResearchReceipt; props: Props }) {
-  const { result } = item
-  const groupId = string(result.groupId)
-  const securityId = string(result.securityId)
-  const before = record(result.before)
-  const results = Array.isArray(result.results) ? result.results.map(record) : []
-  return <li className="ds-research-row">
-    {item.commandName === 'monitoring.rule.update' ? <RuleReceipt item={item} onOpenRule={props.onOpenRule} />
-      : item.commandName === 'observation.star.set' ? <>
-        <strong>{string(record(result.group).name)} · {string(result.securityId)}</strong>
-        <p>组内星标 · {before.starred ? '已加星' : '未加星'} → {result.starred ? '已加星' : '未加星'}</p>
-        {before.reason !== result.reason ? <p>关注理由 · {string(before.reason) || '无'} → {string(result.reason) || '无'}</p> : null}
-        {groupId && securityId && props.onOpenSecurityDetail ? <button type="button" className="ds-monitor-quiet"
-          onClick={() => props.onOpenSecurityDetail?.(securityId)}>打开证券详情</button> : null}
-      </> : item.commandName === 'observation.membership.save' ? <>
-        <strong>观察关系 · {securityId}</strong>
-        <p>加入 {Array.isArray(result.addedGroupIds) ? result.addedGroupIds.length : 0} 组 · 移出 {Array.isArray(result.removedGroupIds) ? result.removedGroupIds.length : 0} 组</p>
-        {securityId && props.onOpenSecurityDetail ? <button type="button" className="ds-monitor-quiet"
-          onClick={() => props.onOpenSecurityDetail?.(securityId)}>打开证券详情</button> : null}
-      </> : <>
-        <strong>{item.commandName === 'candidate.act' ? '候选归类' : '观察归类'} · 已处理 {String(result.succeeded ?? item.candidateChanges.length)} 只</strong>
-        {item.candidateChanges.map((change) => {
-          const security = results.find((row) => row.candidateId === change.candidateId)
-          return <p key={change.candidateId}>{string(security?.name)} {change.candidateId}
-            {' · '}{candidateStateName(change.before)} → {candidateStateName(change.after)}
-            {props.onOpenSecurityDetail === undefined ? null : <button type="button" className="ds-monitor-quiet"
-              onClick={() => props.onOpenSecurityDetail?.(change.candidateId)}>打开证券详情</button>}
-          </p>
-        })}
-      </>}
-    <small className="ds-research-time">{formatTime(item.createdAt)} · 已提交</small>
-    <details><summary>技术详情</summary>
-      <p>回执 {item.requestId}</p>
-      <p>{item.actorId === 'web-panel' ? '工作台' : `操作者 ${item.actorId}`}</p>
-      <pre>{JSON.stringify(result, null, 2)}</pre>
-    </details>
-  </li>
-}
 
 export function ResearchWorkspace(props: Props): React.ReactElement {
   const attachment = useReferenceAttachment()
@@ -187,9 +123,6 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const [query, setQuery] = React.useState('')
   const [files, setFiles] = React.useState<Array<ResearchFile & { id?: string }>>([])
   const [methods, setMethods] = React.useState<ResearchMethod[]>([])
-  const [receipts, setReceipts] = React.useState<ResearchReceipt[]>([])
-  const [before, setBefore] = React.useState<number | null>(null)
-  const [nextBefore, setNextBefore] = React.useState<number | null>(null)
   const [truncated, setTruncated] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState('')
@@ -203,8 +136,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const [lastRead, setLastRead] = React.useState<{ key: string; at: string } | null>(null)
   const [showLocal, setShowLocal] = React.useState(false)
   const [savedMethods, setSavedMethods] = React.useState<LocalResearchFile[]>([])
-  const local = section !== 'receipts' && (sessionId === null || showLocal)
-  const kind = section === 'methods' ? 'methods' : 'files'
+  const local = sessionId === null || showLocal
   const picker = React.useRef<HTMLInputElement>(null)
   const [preview, setPreview] = React.useState<{ id: string; text: string } | null>(null)
   async function collect(source: Parameters<typeof importLocalResearch>[0]) {
@@ -212,7 +144,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     setActionError('')
     setNotice('')
     try {
-      const saved = await importLocalResearch(source, kind)
+      const saved = await importLocalResearch(source, section)
       if (local && section === 'files' && !inRange(saved.modifiedAt)) {
         setNotice(`已收录到本地 · ${saved.path}，收录时间不在所选范围内，请切换到全部日期。`)
       } else notify(`已收录到本地 · ${saved.path}`)
@@ -236,10 +168,9 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     finally { setBusy(false) }
   }
   function selectSection(key: Section) {
-    setPreview(null); setSection(key); setQuery(''); setBefore(null); setNotice(''); setActionError('')
+    setPreview(null); setSection(key); setQuery(''); setNotice(''); setActionError('')
   }
-  const receiptQuery = section === 'receipts' ? query : ''
-  const loadKey = JSON.stringify([sessionId, section, local, receiptQuery, before])
+  const loadKey = JSON.stringify([sessionId, section, local])
 
   React.useEffect(() => {
     if (!props.active) return
@@ -250,19 +181,16 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     setLoadError('')
     async function load() {
       if (local) {
-        const items = await listLocalResearch(signal, kind)
+        const items = await listLocalResearch(signal, section)
         if (signal.aborted) return
-        if (kind === 'methods') setSavedMethods(items)
+        if (section === 'methods') setSavedMethods(items)
         else { setFiles(items); setTruncated(false) }
       } else if (section === 'files') {
         const data = await listResearchFiles(current, signal)
         if (!signal.aborted) { setFiles(data.items); setTruncated(data.truncated) }
-      } else if (section === 'methods') {
+      } else {
         const data = await listResearchMethods(sessionId!, signal)
         if (!signal.aborted) setMethods(data)
-      } else {
-        const data = await fetchResearchReceipts(receiptQuery.trim(), before, signal)
-        if (!signal.aborted) { setReceipts(data.items); setNextBefore(data.nextBefore) }
       }
     }
     void load().then(() => {
@@ -273,7 +201,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
       if (!signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [props.active, local, kind, props.factsToken, section, receiptQuery, before, revision, sessionId, host, loadKey])
+  }, [props.active, local, props.factsToken, section, revision, sessionId, host, loadKey])
 
   const open = (path: string): void => {
     if (attachment === null) return
@@ -319,7 +247,6 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     const day = time ? beijingStamp(time).slice(0, 10) : ''
     return day >= props.range.start && day <= props.range.end
   }
-  const visibleReceipts = receipts.filter(item => inRange(item.createdAt))
   const visibleFiles = files.filter((file) => Boolean(file.id) === local && inRange(file.modifiedAt) && matches(query, file.path, file.title, file.stamp?.purpose,
     ...(file.stamp?.objects.flatMap((item) => item ? [item.name, item.securityId] : []) ?? [])))
   const localMethods = savedMethods.filter(method => matches(query, method.title, method.description, method.path))
@@ -334,29 +261,29 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
           aria-pressed={section === key} disabled={editing !== null || busy}
           onClick={() => selectSection(key)}>{SECTIONS[key]}</button>)}
       </div>
-      {section !== 'receipts' && sessionId && !editing && <button type="button" className="ds-monitor-quiet" disabled={busy}
-        onClick={() => { setShowLocal(!showLocal); selectSection(section) }}>{local ? '返回工作区' : kind === 'methods' ? '查看本地方法' : '查看本地成果'}</button>}
+      {sessionId && !editing && <button type="button" className="ds-monitor-quiet" disabled={busy}
+        onClick={() => { setShowLocal(!showLocal); selectSection(section) }}>{local ? '返回工作区' : section === 'methods' ? '查看本地方法' : '查看本地成果'}</button>}
       {local && <>
-        <input type="file" hidden ref={picker} accept={kind === 'methods' ? '.md' : '.md,.html,.docx,.pdf'} onChange={event => {
+        <input type="file" hidden ref={picker} accept={section === 'methods' ? '.md' : '.md,.html,.docx,.pdf'} onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
           if (file) void collect(file)
         }} />
-        <button type="button" className="ds-monitor-quiet" disabled={busy} onClick={() => picker.current?.click()}>{kind === 'methods' ? '导入方法' : '导入文件'}</button>
+        <button type="button" className="ds-monitor-quiet" disabled={busy} onClick={() => picker.current?.click()}>{section === 'methods' ? '导入方法' : '导入文件'}</button>
       </>}
       {!editing && <label className="ds-research-search">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
         </svg>
         <input type="search" aria-label="查找研究成果"
-          placeholder={section === 'files' ? '按标题、证券或文件名查找' : section === 'methods' ? '按方法名称或用途查找' : '按规则、证券或观察组查找'}
-          value={query} onChange={(event) => { setQuery(event.target.value); setBefore(null) }} />
+          placeholder={section === 'files' ? '按标题、证券或文件名查找' : '按方法名称或用途查找'}
+          value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>}
     </div>
     {!editing && showResults && <div className="ds-research-meta">
-      <span>{section === 'files' ? `${local ? '本地' : '工作区'} · ${visibleFiles.length} 份文件` : section === 'methods' ? `${local ? '本地' : '工作区'} · ${local ? localMethods.length : visibleMethods.length} 个方法` : `本页 ${visibleReceipts.length} 条操作`}</span>
+      <span>{local ? '本地' : '工作区'} · {section === 'files' ? `${visibleFiles.length} 份文件` : `${local ? localMethods.length : visibleMethods.length} 个方法`}</span>
       {props.range && <span>{section === 'methods' ? '不限日期' :
-        section === 'files' ? (local ? '按收录时间筛选' : '按更新时间筛选') : '按本页提交时间筛选'}</span>}
+        local ? '按收录时间筛选' : '按更新时间筛选'}</span>}
     </div>}
     {notice && <p role="status">{notice}</p>}
     {actionError && <p role="alert">{actionError}</p>}
@@ -433,14 +360,6 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
             </div>
           </li>
         })}</ul>
-      </> : null}
-      {showResults && section === 'receipts' ? <>
-        {visibleReceipts.length === 0 ? <ResearchEmpty title="本页没有匹配的操作"><p>可调整关键词、日期范围{nextBefore !== null ? '，或查看更早操作' : ''}。</p></ResearchEmpty> : null}
-        <ul className="ds-research-list">{visibleReceipts.map((item) => <ReceiptRow key={item.requestId} item={item} props={props} />)}</ul>
-        <div className="ds-research-actions">
-          {before === null ? null : <button type="button" className="ds-monitor-quiet" onClick={() => setBefore(null)}>返回最新</button>}
-          {nextBefore === null ? null : <button type="button" className="ds-monitor-quiet" onClick={() => setBefore(nextBefore)}>更早操作</button>}
-        </div>
       </> : null}
     </>}
   </section>
