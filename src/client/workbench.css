@@ -223,8 +223,9 @@
 }
 @keyframes ds-market-prepare { to { transform: translateX(185%); } }
 
-/* 工具按钮收紧，把宽度让给页签；文字「刷新」仍完整可见。 */
+/* 工具按钮收紧，把宽度让给页签。 */
 .dailyscreen-workbench .ds-tools > button { padding-inline: 8px; }
+.dailyscreen-workbench .ds-tools .ds-refresh,
 .dailyscreen-workbench .ds-tools .ds-fullscreen,
 .dailyscreen-workbench .ds-tools .ds-more-trigger { padding-inline: 4px; }
 
@@ -386,6 +387,7 @@
 }
 .dailyscreen-workbench .ds-tools button:disabled:hover { background: transparent; }
 
+.dailyscreen-workbench .ds-refresh,
 .dailyscreen-workbench .ds-fullscreen { display: grid; place-items: center; }
 .dailyscreen-workbench .ds-fullscreen-error { grid-column: 1 / -1; }
 
@@ -1011,7 +1013,7 @@
   flex: none;
   height: 0;
 }
-.dailyscreen-workbench :is(.ds-candidate-feedback, .ds-candidate-reopen) {
+.dailyscreen-workbench :is(.ds-candidate-feedback, .ds-candidate-reopen, .ds-feedback-banner) {
   --feedback-color: var(--ds-warn);
   position: absolute;
   top: 42px;
@@ -1023,7 +1025,7 @@
   box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
   font-size: 13px;
 }
-.dailyscreen-workbench .ds-candidate-feedback {
+.dailyscreen-workbench :is(.ds-candidate-feedback, .ds-feedback-banner) {
   inset-inline: 0;
   margin-inline: auto;
   width: fit-content;
@@ -1032,6 +1034,16 @@
   align-items: center;
   gap: 8px;
   padding: 8px 8px 8px 12px;
+}
+.dailyscreen-workbench .ds-feedback-banner {
+  --feedback-color: var(--ds-accent);
+  z-index: 45;
+  top: 8px;
+  max-width: min(calc(100% - 16px), 680px);
+  padding-inline: 12px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
 }
 .dailyscreen-workbench .ds-candidate-feedback[data-tone='error'] { --feedback-color: var(--ds-error); }
 .dailyscreen-workbench .ds-candidate-feedback[data-tone='info'] { --feedback-color: var(--ds-accent); }

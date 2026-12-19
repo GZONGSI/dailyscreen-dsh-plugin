@@ -71,9 +71,11 @@ let initialized = false
 let savedDigest = ''
 let rejectedSince = 0
 let running = false
+export const LOGIN_SAVED = '问财登录已在本机加密保存'
+export const LOGIN_CLEARED = '已清除本机保存的问财登录状态'
 const messages = {
   idle: '', restoring: '正在恢复问财登录状态…', expired: '问财登录已失效，请重新登录',
-  cleared: '已清除本机保存的问财登录状态', saved: '问财登录已在本机加密保存',
+  cleared: LOGIN_CLEARED, saved: LOGIN_SAVED,
 }
 let state: keyof typeof messages = 'idle'
 

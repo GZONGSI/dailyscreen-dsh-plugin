@@ -7,6 +7,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 import type {
   IChartApi,
   ISeriesApi,
@@ -198,6 +199,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const [loadingEarlier, setLoadingEarlier] = React.useState(false)
   const [earlierError, setEarlierError] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const notify = React.useContext(BannerContext)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [hover, setHover] = React.useState<MarketBar | null>(null)
   const [updating, setUpdating] = React.useState(false)
@@ -706,17 +708,17 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       if (!current()) return
       const readBack = status === 'running' ? false : await load(stateRef.current.period)
       if (!current()) return
-      setNotice(
-        status === 'success'
-          ? readBack ? '单股更新完成，已读回最新行情。' : '单股更新完成，图表读回失败，可重新打开详情。'
-          : status === 'partial'
-            ? '更新已结束但仍有未补齐项；已保存的行情保留，可在数据中心重试。'
-            : status === 'failed'
-              ? '更新失败；已保留最后可用行情，可在数据中心查看失败原因并重试。'
-              : status === 'cancelled'
-                ? '更新已取消；已保存的行情保留。'
+      if (status === 'cancelled' || (status === 'success' && readBack)) {
+        setNotice(null)
+        notify(status === 'cancelled' ? '更新已取消，已保存的行情保留。' : '单股更新完成，已读回最新行情。')
+      } else {
+        setNotice(
+          status === 'success' ? '单股更新完成，图表读回失败，可重新打开详情。'
+            : status === 'partial' ? '更新已结束但仍有未补齐项；已保存的行情保留，可在数据中心重试。'
+              : status === 'failed' ? '更新失败；已保留最后可用行情，可在数据中心查看失败原因并重试。'
                 : '更新仍在后台进行；可稍后点顶栏「刷新」回读，或在数据中心查看进度。',
-      )
+        )
+      }
       if (readBack) void onUpdated?.()
     } catch (cause) {
       if (!current()) return

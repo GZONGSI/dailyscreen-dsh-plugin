@@ -119,7 +119,6 @@ export interface DetailPanelProps {
   dates: readonly string[]
   onChooseDate: (date: string) => void
   previous: PreviousState
-  viewNotice: string | null
   viewError: string | null
   viewRetryable: boolean
   onRetryView: () => void
@@ -210,7 +209,6 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
         <div><dt>超出</dt><dd className="is-accent">{readout.marginText}</dd></div>
       </dl>
 
-      {props.viewNotice === null ? null : <p className="ds-monitor-caption" role="status">{props.viewNotice}</p>}
       {props.viewError === null ? null : (
         <p className="ds-monitor-caption is-error" role="alert">
           {props.viewError}

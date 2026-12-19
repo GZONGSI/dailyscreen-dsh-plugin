@@ -7,6 +7,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 
 import type {
   MarketExceptionGroup,
@@ -113,7 +114,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }
   const [readError, setReadError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [cancelling, setCancelling] = React.useState(false)
-  const [noWorkSince, setNoWorkSince] = React.useState<string | null>(null)
+  const notify = React.useContext(BannerContext)
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const alive = React.useRef(true)
   const lastRead = React.useRef<string | null>(null)
@@ -184,12 +185,11 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }
     async (command: PendingCommand, retry = false): Promise<void> => {
       setBusy(true)
       setError(null)
-      setNoWorkSince(null)
       try {
         const result = await recoverCommand(command.name, command.input, command.requestId, retry)
         if (!alive.current) return
         setPending(null)
-        if (result.status === 'up-to-date') setNoWorkSince(statusRef.current?.lastRun?.runId ?? '')
+        if (result.status === 'up-to-date') notify('本轮无需补取。')
         // 回执和轮次同事务落盘，提交后强制新读一次；不能复用提交前已在途的旧状态，
         // 否则旧响应没有活动轮次时，2 秒轮询不会启动，进度要等下次进页才出现。
         await refresh(true)
@@ -205,7 +205,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }
         if (alive.current) setBusy(false)
       }
     },
-    [refresh],
+    [refresh, notify],
   )
 
   const startUpdate = (mode: 'manual' | 'retry', label: string): void => {
@@ -421,7 +421,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }
                     name: run.currentSecurityName ?? '', code: run.currentSecurity.split('.')[0]!,
                   })}</> : null}
                 </>
-              ) : noWorkSince === (run?.runId ?? '') ? '本轮无需补取。' : run === null ? null : (
+              ) : run === null ? null : (
                 <>{run.finishedAt ? <time dateTime={run.finishedAt}>{formatTime(run.finishedAt)} · </time> : null}
                   {settledRunLabel(run)}</>
               )}

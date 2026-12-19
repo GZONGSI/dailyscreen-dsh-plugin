@@ -1967,11 +1967,8 @@ function navLabels(elements: ElementLike[]): string[] {
     .map((element) => elementText(element.children).trim())
 }
 
-function buttonTexts(elements: ElementLike[], predicate: (text: string) => boolean): string[] {
-  return elements
-    .filter((element) => element.type === 'button')
-    .map((element) => elementText(element.children).trim())
-    .filter(predicate)
+function refreshButtons(elements: ElementLike[]): ElementLike[] {
+  return elements.filter(element => element.type === 'button' && element.props?.['aria-label'] === '刷新')
 }
 
 test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷新」，诊断收进「⋯」菜单', async () => {
@@ -2006,11 +2003,10 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   const lastTabStyle = tabs.at(-1)?.props?.style as { marginInlineEnd?: string } | undefined
   assert.equal(lastTabStyle?.marginInlineEnd, 'auto', '末项自动外边距与首项共同居中')
 
-  const refresh = elements.filter((element) => (
-    element.type === 'button' && elementText(element.children).includes('刷新')
-  ))
+  const refresh = refreshButtons(elements)
   assert.equal(refresh.length, 1, '常态下可见按钮里只有一个「刷新」')
-  assert.equal(refresh[0]?.props?.['aria-label'], '刷新（回读当前页事实）', '可访问名称包含可见文字「刷新」')
+  assert.equal(elementText(refresh[0]?.children), '')
+  assert.ok(collectElements(refresh[0]?.children).some(element => element.type === 'svg' && element.props?.['aria-hidden'] === 'true'))
 
   assert.equal(
     elements.some((element) => element.type === 'button' && elementText(element.children).includes('运行与诊断')),
@@ -2094,7 +2090,7 @@ test('顶栏刷新：一次点击把同一刷新信号交给导入、数据中�
   assert.deepEqual(tokens(elements), { import: 0, market: 0, wencai: 0 })
 
   const refresh = elements.find((element) => (
-    element.type === 'button' && element.props?.['aria-label'] === '刷新（回读当前页事实）'
+    element.type === 'button' && element.props?.['aria-label'] === '刷新'
   ))
   assert.ok(refresh !== undefined)
   ;(refresh.props?.onClick as () => void)()
@@ -2117,7 +2113,7 @@ test('顶栏刷新只推进当前页事实，隐藏页签不积累补读信号',
 
   const refresh = (): void => {
     const button = elements.find((element) => (
-      element.type === 'button' && element.props?.['aria-label'] === '刷新（回读当前页事实）'
+      element.type === 'button' && element.props?.['aria-label'] === '刷新'
     ))
     ;(button?.props?.onClick as () => void)()
     elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
@@ -2219,7 +2215,7 @@ test('诊断对话框：结论 / 运行中的 Core 分组，技术详情默认�
   assert.match(detailText, /数据目录/)
   assert.match(detailText, /API 前缀/)
   assert.match(detailText, /自检/)
-  assert.equal(buttonTexts(elements, (text) => text.includes('刷新')).length, 1, '诊断不增加第二个「刷新」')
+  assert.equal(refreshButtons(elements).length, 1, '诊断不增加第二个「刷新」')
 })
 
 test('问财：顶栏刷新在未连接时只提示先连接，不发起探测或导航', async () => {

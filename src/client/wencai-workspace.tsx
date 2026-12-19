@@ -14,6 +14,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 
 import {
   buildWencaiReadUrl,
@@ -31,6 +32,7 @@ import { messageOf } from './error.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
 import { badge, button, card, color, errorText, mono, note, row } from './theme.ts'
 import { WebWencaiCarrier } from './wencai-assistant.ts'
+import { LOGIN_CLEARED, LOGIN_SAVED } from './wencai-login.ts'
 import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestOptions, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
 import {
   HANDOFF_SOURCE,
@@ -233,7 +235,10 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   /** 顶栏回读但页面尚未连接时的一句提示；连接成功后自动不再显示。 */
   const [refreshNotice, setRefreshNotice] = React.useState<string | null>(null)
   const [pageConfirmed, setPageConfirmed] = React.useState(false)
+  const notify = React.useContext(BannerContext)
   const [loginNotice, setLoginNotice] = React.useState('')
+  // 登录状态每两秒回报一次。只在状态变化时展示，避免横幅消失后再次弹出。
+  const lastLoginNotice = React.useRef('')
   const [probe, setProbe] = React.useState<WencaiPageProbe | null>(null)
   const [guestState, setGuestState] = React.useState<DesktopWencaiGuestState>({ phase: 'idle', message: null, url: null, title: null })
   const [guestGeneration, setGuestGeneration] = React.useState(0)
@@ -245,9 +250,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const [notice, setNotice] = React.useState<string | null>(null)
   const [assistant, setAssistant] = React.useState<WencaiAssistantDescriptor | null>(null)
   const [assistantError, setAssistantError] = React.useState<string | null>(null)
-  const [fileNotice, setFileNotice] = React.useState<string | null>(null)
   const [fileError, setFileError] = React.useState<string | null>(null)
-  const [handoffNotice, setHandoffNotice] = React.useState<string | null>(null)
   const [pendingHandoff, setPendingHandoff] = React.useState<HandoffOperation | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [hasConnectedOnce, setHasConnectedOnce] = React.useState(false)
@@ -268,8 +271,6 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   /** 清掉上一次读取快照及其附带的提示；不碰待核对的交接身份。 */
   const clearResult = React.useCallback((): void => {
     setResult(null)
-    setHandoffNotice(null)
-    setFileNotice(null)
     setFileError(null)
     setError(null)
     readPageRef.current = null
@@ -366,7 +367,14 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       }
     }
     options.onState = onState
-    options.onLogin = setLoginNotice
+    options.onLogin = message => {
+      if (lastLoginNotice.current === message) return
+      lastLoginNotice.current = message
+      if (message === LOGIN_SAVED || message === LOGIN_CLEARED) {
+        setLoginNotice('')
+        notify(message)
+      } else setLoginNotice(message)
+    }
     let container = saved?.container ?? host
     if (panel && !saved) {
       container = host.ownerDocument.createElement('div')
@@ -605,8 +613,8 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       const { handoff, nextStep } = await registerHandoff(operation, retry)
       if (!alive.current) return
       setPendingHandoff(null)
-      setHandoffNotice(nextStep)
       props.onGoImport(handoff.stagingId)
+      notify(nextStep)
     } catch (cause) {
       if (!alive.current) return
       if (rejected(cause)) {
@@ -635,13 +643,12 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
     if (result === null || busy || !isWencaiReadComplete(result)) return
     setBusy(true)
     setError(null)
-    setFileNotice(null)
     setFileError(null)
     try {
       const outcome = await saveCodesTxt(
         props.getFileActions?.(), result.codes, result.query, desktop === null ? 'download' : 'saveAs',
       )
-      if (alive.current) setFileNotice(outcome.message)
+      if (alive.current) notify(outcome.message)
     } catch (cause) {
       if (alive.current) {
         const reason = messageOf(cause)
@@ -902,8 +909,6 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
             </div>
           </div>
           {showWeb ? codePreview : null}
-          {handoffNotice === null ? null : <span style={note}>{handoffNotice}</span>}
-          {fileNotice === null ? null : <span style={note}>{fileNotice}</span>}
           {fileError === null ? null : <span style={denseErrorText} role="alert">{fileError}</span>}
         </div>
       ) : (

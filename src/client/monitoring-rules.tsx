@@ -91,7 +91,6 @@ export function RuleCard(props: {
   const [pending, setPending] = React.useState<PendingCommand<RuleUpdateDraft> | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [notice, setNotice] = React.useState<string | null>(null)
   const [showVersions, setShowVersions] = React.useState(false)
   const [draftVersion, setDraftVersion] = React.useState(rule.version)
   const [versionConflict, setVersionConflict] = React.useState(false)
@@ -144,7 +143,6 @@ export function RuleCard(props: {
         }
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       const result = await api.updateMonitorRule(operation.requestId, {
         ruleKey: rule.ruleKey,
@@ -165,7 +163,6 @@ export function RuleCard(props: {
       setScopeGroupIds(committed.scopeGroupIds)
       setDraftVersion(result.rule.version)
       setVersionConflict(false)
-      setNotice(result.nextStep)
       await props.onChanged(result)
     } catch (cause) {
       if (rejected(cause)) {
@@ -243,7 +240,6 @@ export function RuleCard(props: {
           </span>
         </section>
       ) : null}
-      {notice === null ? null : <p className="ds-monitor-caption" role="status">{notice}</p>}
       {error === null ? null : <p style={errorText} role="alert">{error}</p>}
       {versionConflict ? (
         <div style={stack}>

@@ -8,6 +8,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 
 import type { ObservationGroup, ObservationSecurity } from '../contracts/api.ts'
 import type { CollaborationScope } from '../contracts/collaboration.ts'
@@ -242,6 +243,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const [rulesView, setRulesView] = React.useState<MonitorRulesView | null>(null)
   const [rulesError, setRulesError] = React.useState<string | null>(null)
+  const notify = React.useContext(BannerContext)
   const [rulesNotice, setRulesNotice] = React.useState<string | null>(null)
   const [groupOptions, setGroupOptions] = React.useState<ObservationGroup[]>([])
   const [groupsError, setGroupsError] = React.useState<string | null>(null)
@@ -265,7 +267,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [detail, setDetail] = React.useState<MonitorHitDetail | null>(null)
   const [detailLoading, setDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
-  const [viewNotice, setViewNotice] = React.useState<string | null>(null)
   const [viewError, setViewError] = React.useState<string | null>(null)
   const [viewRetryable, setViewRetryable] = React.useState(false)
   const [starSecurity, setStarSecurity] = React.useState<ObservationSecurity | null>(null)
@@ -286,7 +287,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const [readbackError, setReadbackError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<string | null>(null)
-  const [saveNotice, setSaveNotice] = React.useState<string | null>(null)
   const [savePending, setSavePending] = React.useState<SavePending | null>(null)
   const [businessSummary, setBusinessSummary] = React.useState<{
     batches: number
@@ -575,11 +575,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setPair('')
     setSelectedKey(null)
     setRailOpen(false)
-    setSaveNotice(
-      securityId === ''
-        ? '已按观察组预填区间回看；选好日期后可在简报里查看同期业务。'
-        : '已按证券预填区间回看；选好日期后可在简报里查看同期业务。',
-    )
   }, [props.active, props.initialNonce, props.initialSecurityId, props.initialGroupId, status?.latestEvaluatedDate, evaluatedKey])
 
   // 进入设置时读取观察组选项（R6 作用范围）。
@@ -705,7 +700,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         && current.subjectId === hit.subjectId
         ? { ...current, viewedAt: result.viewedAt, isNew: false, newRuleKeys: [] }
         : current)
-      setViewNotice('已记为已浏览（不改变列表位置）。')
     } catch (cause) {
       if (rejected(cause)) {
         attempt.done = true
@@ -739,7 +733,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setDetail(null)
     setDetailError(null)
     setDetailLoading(true)
-    setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
     setStarSecurity(null)
@@ -767,7 +760,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setMatrixSubject(null)
     setDetail(null)
     setDetailError(null)
-    setViewNotice(null)
     setViewError(null)
     setViewRetryable(false)
     const previous = lastTrigger.current
@@ -851,8 +843,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           }
           return
         }
-        setRunNotice('评估已完成；已重新读取监控状态与结果。')
-      }
+      } else if (result.status === 'evaluated') notify('评估已完成。')
       await loadStatus()
       setRevision((value) => value + 1)
     } catch (cause) {
@@ -876,6 +867,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       if (settled === undefined || settled.status === 'accepted') return 'pending'
       setRunResult(settled)
       setRunProgress(null)
+      if (settled.status === 'evaluated') notify('评估已完成。')
       return 'done'
     }
     const deadline = Date.now() + 60_000
@@ -940,7 +932,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     }
     setSaveLabel(`${range.start}${range.start === range.end ? '' : ` 至 ${range.end}`} 复盘`)
     setSaveError(null)
-    setSaveNotice(null)
     setSaveOpen(true)
   }
 
@@ -972,7 +963,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       const result = await api.saveMonitoringReview(operation.requestId, operation.input)
       setSavePending(null)
       setSaveOpen(false)
-      setSaveNotice(`${result.nextStep}（固定 ${result.review.resultCount} 条结果）`)
+      notify(`已留存复盘，固定 ${result.review.resultCount} 条结果。`)
       await loadReviews()
     } catch (cause) {
       if (rejected(cause)) {
@@ -1035,7 +1026,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setRailOpen(false)
     setDetail(null)
     setPair('')
-    setSaveNotice(null)
     closeReadback()
   }
 
@@ -1093,7 +1083,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setScopeGroupId(detail.groupId ?? '')
     setView('brief')
     setPage('board')
-    setSaveNotice('已带入复盘条件。')
   }
 
   // --- 渲染 ---------------------------------------------------------------
@@ -1133,7 +1122,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
         if (detailSummary !== undefined) openSummary(detailSummary, detailRule ?? undefined, date)
       }}
       previous={{ loading: false, error: null } as PreviousState}
-      viewNotice={viewNotice}
       viewError={viewError}
       viewRetryable={viewRetryable}
       onRetryView={() => {
@@ -1338,7 +1326,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
             </div>
           ) : null}
           {saveError === null ? null : <p className="ds-monitor-feedback is-error" role="alert">{saveError}</p>}
-          {saveNotice === null ? null : <p className="ds-monitor-caption" role="status">{saveNotice}</p>}
           {!spanLoading || !interval || progress === null ? null : <p className="ds-monitor-caption" role="status">{progress}</p>}
 
           {readback !== null || readbackLoading || readbackError !== null ? (
@@ -1359,7 +1346,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 <RuleCard key={rule.ruleKey} rule={rule} disabled={false} groups={groupOptions}
                   groupsError={groupsError} onReloadGroups={loadGroups}
                   onChanged={async (result: MonitorRuleUpdateResult) => {
-                    setRulesNotice(result.nextStep)
+                    setRulesNotice(null)
+                    notify(result.nextStep)
                     await Promise.all([loadRules(), loadStatus()])
                   }}
                   onReload={async () => { await loadRules(); await loadStatus() }}

@@ -386,6 +386,7 @@ function startAnalysisSession(root: ClientContext): StartAnalysisOutcome | Promi
         }
         return {
           ok: true,
+          requiresNavigation: !navigated,
           message: navigated
             ? '已新建分析会话，右栏工作台正在打开。'
             : '已准备好分析会话。在 DSH 会话列表打开它后，DailyScreen 工作台会自动出现在会话右栏。',

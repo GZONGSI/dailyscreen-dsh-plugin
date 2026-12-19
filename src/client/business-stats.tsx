@@ -214,7 +214,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     ...detail.range,
     ...('stateAt' in detail.request && detail.request.stateAt !== undefined ? { stateAt: detail.request.stateAt } : {}),
   } }
-  const [notice, setNotice] = React.useState<string | null>(null)
   const seq = React.useRef(0)
   const detailSeq = React.useRef(0)
   const factsSeen = React.useRef(props.factsToken ?? 0)
@@ -229,7 +228,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
   React.useEffect(() => {
     closeDetail()
-    setNotice(null)
   }, [startDate, endDate, closeDetail])
 
   React.useEffect(() => {
@@ -237,7 +235,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     if (prefillSeen.current === props.prefill.nonce) return
     prefillSeen.current = props.prefill.nonce
     closeDetail()
-    setNotice('已按周期复盘的日期范围打开业务统计。')
   }, [props.active, props.prefill, closeDetail])
 
   const load = React.useCallback(async (): Promise<void> => {
@@ -953,7 +950,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             </details>
           )}
           {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-          {notice === null ? null : <span role="status" style={note}>{notice}</span>}
         </section>
 
         <nav className="ds-monitor-toolbar" aria-label="业务统计分类切换">
@@ -965,7 +961,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             <button key={value} type="button"
               className="ds-monitor-tab"
               aria-pressed={domain === value}
-              onClick={() => { setDomain(value); setNotice(null); closeDetail() }}>
+              onClick={() => { setDomain(value); closeDetail() }}>
               {label}
             </button>
           ))}
@@ -1305,7 +1301,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   )}
                   <button type="button" ref={focusDetail} style={button(false)} onClick={() => {
                     closeDetail()
-                    setNotice(null)
                     if (detailOrigin.current !== null) requestAnimationFrame(() => detailOrigin.current?.focus())
                   }}>
                     关闭明细

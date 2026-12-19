@@ -354,7 +354,7 @@ async function verifyImportAndDataLayout({ origin, cookie, label, assert, evalua
         const single = await evaluate(`(() => {
           const app = document.querySelector('.dailyscreen-workbench')
           return [...app.querySelectorAll('button')].filter((button) => button.offsetParent &&
-            button.textContent.trim().includes('刷新')).length === 1 &&
+            button.getAttribute('aria-label') === '刷新').length === 1 &&
             app.querySelectorAll('.ds-import-source-box textarea').length === 1
         })()`)
         assert(single === true, `${label}：导入使用一个共用输入框和一个刷新按钮`)
@@ -1551,7 +1551,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       evaluate(`(() => {
         const target = ${JSON.stringify(text)}
         const buttons = [...document.querySelectorAll('button')]
-        const button = buttons.find((el) => (el.innerText ?? '').trim().includes(target))
+        const button = buttons.find((el) => el.getAttribute('aria-label') === target || (el.innerText ?? '').trim().includes(target))
         if (button === undefined) {
           const labels = buttons.map((el) => (el.innerText ?? '').trim().slice(0, 40)).filter((line) => line !== '')
           return 'missing: ' + labels.slice(0, 16).join(' | ') + ' ## ' + document.body.innerText.slice(0, 400)

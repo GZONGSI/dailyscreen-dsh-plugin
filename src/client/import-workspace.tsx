@@ -10,6 +10,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 import { formatTime, readFailure } from './time.ts'
 
 import {
@@ -190,6 +191,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [uploading, setUploading] = React.useState<{ done: number; total: number } | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [retry, setRetry] = React.useState<RetryState | null>(null)
+  const notify = React.useContext(BannerContext)
   const [error, setError] = React.useState<string | null>(null)
   const [submitRejected, setSubmitRejected] = React.useState(false)
   const batchReadAt = React.useRef<string | null>(null)
@@ -610,11 +612,16 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       const response = await recoverCommand(command.name, command.input, requestId, retained !== undefined)
       const outcome = api.readActionOutcome(response)
       if (!alive.current) return
-      showFeedback({
-        notice: outcome.outcome === 'awaiting'
-          ? `还在等你的选择：${outcome.nextStep}`
-          : `${statusStyle(outcome.batch.status).label}：${outcome.nextStep}`,
-      })
+      if (outcome.batch.status === 'published') {
+        showFeedback({})
+        notify(`已导入 ${outcome.batch.counts.recognized} 只，跳过 ${outcome.batch.counts.skipped} 只`)
+      } else {
+        showFeedback({
+          notice: outcome.outcome === 'awaiting'
+            ? `还在等你的选择：${outcome.nextStep}`
+            : `${statusStyle(outcome.batch.status).label}：${outcome.nextStep}`,
+        })
+      }
       setResult((current) => current === null ? null : {
         ...current,
         sources: current.sources.map((source) => source.batchId === batchId ? outcome.batch : source),

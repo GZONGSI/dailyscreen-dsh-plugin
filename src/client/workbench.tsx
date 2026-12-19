@@ -11,6 +11,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext, useBannerHost } from './feedback-banner.tsx'
 
 import {
   API_PREFIX,
@@ -80,6 +81,7 @@ export type WorkbenchSurface = 'main' | 'session'
 
 /** 新建分析会话的结果；失败时 message 是给用户看的中文原因与下一步。 */
 export interface StartAnalysisOutcome {
+  requiresNavigation?: boolean
   ok: boolean
   message: string
 }
@@ -847,6 +849,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     setRefreshSignal((value) => value + 1)
   }
 
+  const { notify, banner } = useBannerHost()
   const onStartAnalysis = async (): Promise<void> => {
     if (props.onStartAnalysis === undefined || analysisBusy) return
     setAnalysisBusy(true)
@@ -854,7 +857,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     try {
       const outcome = await props.onStartAnalysis()
       if (!alive.current) return
-      setAnalysisNotice(outcome)
+      if (outcome.ok && !outcome.requiresNavigation) notify(outcome.message)
+      else setAnalysisNotice(outcome)
     } catch (cause) {
       if (alive.current) setAnalysisNotice({ ok: false, message: `新建分析会话失败：${messageOf(cause)}` })
     } finally {
@@ -1337,10 +1341,13 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           ) : null}
         </>
       ) : searchForm}
-      <button type="button" className="ds-refresh" aria-label="刷新（回读当前页事实）"
-        title="重新读取当前页事实（不改变浏览位置、筛选与正在编辑的内容）"
+      <button type="button" className="ds-refresh" aria-label="刷新"
+        title="刷新当前页，保留浏览位置、筛选和正在编辑的内容"
         onClick={refreshFacts}>
-        刷新
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6" />
+        </svg>
       </button>
       {showFullscreen ? (
         <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
@@ -1387,6 +1394,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   return (
     <ReferenceProvider value={attachment}>
       <ChartViews.Provider value={chartViews}>
+      <BannerContext.Provider value={notify}>
       <ChartSettingsProvider surface={surface}>
       <div
         className="dailyscreen-workbench"
@@ -1437,6 +1445,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           {narrow ? null : lookupPanel}
         </header>
 
+        {banner}
         <PendingOperationsBanner />
 
         <WorkspacePage name="import" active={tab === 'import'}>
@@ -1802,6 +1811,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         />
       </div>
       </ChartSettingsProvider>
+      </BannerContext.Provider>
       </ChartViews.Provider>
     </ReferenceProvider>
   )

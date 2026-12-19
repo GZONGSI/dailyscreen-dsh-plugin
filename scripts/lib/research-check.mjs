@@ -191,7 +191,7 @@ export async function verifyResearch({
     assert.equal(await input(ui, editor, `${original}\n\n${EDIT}\n`), true)
     await ui.screenshot('02-outcome-edit')
     assert.equal(await ui.clickWorkbenchButton('保存文件'), 'clicked')
-    assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(`${base} .ds-research`)})?.innerText.includes('已保存并读回文件')`), 20_000))
+    assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(`${base} .ds-feedback-banner`)})?.innerText.includes('已保存并读回文件')`), 20_000))
     assert.match(readFileSync(path.join(workspace, REPORT), 'utf8'), new RegExp(EDIT))
     assert.equal(await ui.clickWorkbenchButton('返回列表'), 'clicked')
     assert.equal(await ui.clickWorkbenchButton('附到会话'), 'clicked')
@@ -205,7 +205,7 @@ export async function verifyResearch({
     assert.equal(await input(ui, editor, `${method}\n\n${METHOD_EDIT}\n`), true)
     await ui.screenshot('03-skill-edit')
     assert.equal(await ui.clickWorkbenchButton('保存文件'), 'clicked')
-    assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(`${base} .ds-research`)})?.innerText.includes('已保存并读回文件')`), 20_000))
+    assert.ok(await poll(() => ui.evaluate(`document.querySelector(${JSON.stringify(`${base} .ds-feedback-banner`)})?.innerText.includes('已保存并读回文件')`), 20_000))
     assert.equal(await ui.clickWorkbenchButton('返回列表'), 'clicked')
     if (followUpModel) {
       const followUp = await sendAndWait(ui, home, next, [

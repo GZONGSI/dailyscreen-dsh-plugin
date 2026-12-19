@@ -961,6 +961,11 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
     assert(await workbench.clickButton('传入导入页'), `${label}：点「传入导入页」`)
     assert(await workbench.waitExpression("document.querySelector('[data-ds-page=\"import\"]:not([hidden])') !== null", 20_000),
       `${label}：交接后切到导入工作区`)
+    assert(await workbench.waitExpression(`(() => {
+      const banner = document.querySelector('.dailyscreen-workbench .ds-feedback-banner')
+      return banner?.innerText.includes('已加入待提交') && getComputedStyle(banner).position === 'absolute' &&
+        getComputedStyle(banner).pointerEvents === 'none'
+    })()`, 3000), `${label}：交接提示在导入页悬浮显示，不参与布局或拦截点击`)
     const singleHandoff = await waitForNewHandoff(origin, cookie, beforeSingle, singleRead.declared)
     assert(singleHandoff !== null &&
       await workbench.waitExpression("Boolean(document.querySelector('.ds-import-pending li'))", 20_000),
@@ -987,7 +992,10 @@ export async function verifyWencaiWeb({ origin, token, cookie, label, reporter, 
         assert(JSON.stringify([...txtCodes].sort()) === JSON.stringify([...previewCodes].sort()), `${label}：TXT 与读取结果是同一代码集合`)
       }
       facts.txt = { file: downloaded.name, lines: txtCodes.length, bytes: downloaded.body.length }
-      assert(await workbench.waitText('已交给浏览器下载', 10_000), `${label}：宿主公共文件服务已接收 TXT 下载`)
+      assert(await workbench.waitExpression(`document.querySelector('.ds-feedback-banner')?.innerText.includes('已交给浏览器下载') &&
+        document.querySelectorAll('.ds-feedback-banner').length === 1`, 3000), `${label}：TXT 下载成功只显示一条横幅`)
+      assert(await workbench.waitExpression("!document.querySelector('.ds-feedback-banner')", 6000),
+        `${label}：普通横幅自动消失`)
     }
 
     if (handoffOnly) {

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { BannerContext } from './feedback-banner.tsx'
 import { MONITOR_RULE_FIELDS, MONITOR_RULE_KEYS, MONITOR_RULE_LABELS, type MonitorRuleKey } from '../contracts/monitoring.ts'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { RESEARCH_DIRECTORY, type LocalResearchFile, type ResearchMethod, type ResearchFileRequest, type ResearchReceipt, type ResearchTextFile } from '../contracts/research.ts'
@@ -192,6 +193,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const [truncated, setTruncated] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState('')
+  const notify = React.useContext(BannerContext)
   const [notice, setNotice] = React.useState('')
   const [actionError, setActionError] = React.useState('')
   const [editing, setEditing] = React.useState<ResearchTextFile | null>(null)
@@ -211,9 +213,9 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     setNotice('')
     try {
       const saved = await importLocalResearch(source, kind)
-      setNotice(local && section === 'files' && !inRange(saved.modifiedAt)
-        ? `已收录到本地 · ${saved.path}，收录时间不在所选范围内，请切换到全部日期。`
-        : `已收录到本地 · ${saved.path}`)
+      if (local && section === 'files' && !inRange(saved.modifiedAt)) {
+        setNotice(`已收录到本地 · ${saved.path}，收录时间不在所选范围内，请切换到全部日期。`)
+      } else notify(`已收录到本地 · ${saved.path}`)
       if (local) {
         setQuery('')
         setPreview(null)
@@ -289,7 +291,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
       setActionError('未能插入文件引用，请在当前会话的输入框可编辑时重试。')
       return
     }
-    setNotice('已将文件附到当前会话草稿。')
+    notify('已将文件附到当前会话草稿。')
   }
 
   const edit = async (request: ResearchFileRequest): Promise<void> => {
@@ -301,7 +303,8 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
       setEditing(data)
       setText(data.text)
       if (request.action !== 'read' && request.action !== 'read-method') {
-        setNotice(data.archiveWarning ?? (request.action === 'copy-method' ? '已复制到项目 Skills，可以修改后在会话中使用。' : '已保存并读回文件。'))
+        if (data.archiveWarning) setNotice(data.archiveWarning)
+        else notify(request.action === 'copy-method' ? '已复制到项目 Skills，可以修改后在会话中使用。' : '已保存并读回文件。')
         setRevision((value) => value + 1)
       }
     } catch (error) {

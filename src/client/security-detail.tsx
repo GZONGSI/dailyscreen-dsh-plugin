@@ -9,6 +9,7 @@
  */
 
 import * as React from 'react'
+import { BannerContext, useBannerHost } from './feedback-banner.tsx'
 
 import type { ObservationSecurityDetail } from '../contracts/api.ts'
 import { fetchObservationSecurity } from './api.ts'
@@ -29,6 +30,7 @@ export interface SecurityDetailOverlayProps {
 
 /** 从外部入口打开的独立证券详情；生命周期与页签无关。 */
 export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.ReactElement {
+  const { notify, banner } = useBannerHost()
   const dialog = React.useRef<HTMLDialogElement | null>(null)
   const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -90,6 +92,7 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
         if (event.key === 'Escape' && !event.defaultPrevented) cancel(event)
       }}
       onClose={(event) => { if (event.target === event.currentTarget) props.onClose() }}>
+      {banner}
       <header className="ds-security-detail-header">
         <strong>证券详情</strong>
         <span style={note}>外部引用 · 不改变候选或观察位置</span>
@@ -105,6 +108,7 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
           <button type="button" style={button(false)} disabled={busy} onClick={() => void load()}>重新读取</button>
         </section>
       ) : (
+        <BannerContext.Provider value={notify}>
         <SecurityDetailCard
           candidate={detail}
           busy={busy}
@@ -116,6 +120,7 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
           }}
           {...(props.onOpenMonitoringReview === undefined ? {} : { onOpenMonitoringReview: props.onOpenMonitoringReview })}
         />
+        </BannerContext.Provider>
       )}
     </dialog>
   )
