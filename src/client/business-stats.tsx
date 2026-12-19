@@ -8,6 +8,7 @@
  */
 
 import * as React from 'react'
+import { securityName } from './monitoring-views.tsx'
 import { candidateStateName } from './labels.ts'
 import { formatTime } from './time.ts'
 
@@ -610,7 +611,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   <td style={td}>{item.code}
                     <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
                   </td>
-                  <td style={td}>{item.name || '—'}</td>
+                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
                   <td style={td}>{item.sourceName || '—'}</td>
                   <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{item.batchId}</td>
                 </tr>
@@ -658,7 +659,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     )}
                     <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
                   </td>
-                  <td style={td}>{item.name || '—'}</td>
+                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
                   <td style={td}>{item.firstSelectedOn ?? '—'}</td>
                   <td style={td}>{item.dates.join('、')}</td>
                   <td style={td}>{item.sourceCount}</td>
@@ -684,7 +685,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       </button>
                     )}
                   </td>
-                  <td style={td}>{item.name || '—'}</td>
+                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
                   <td style={td}>{item.dates.join('、')}</td>
                   <td style={td}>{item.selectionCount}</td>
                 </tr>
@@ -709,7 +710,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     </button>
                   )}
                 </td>
-                <td style={td}>{item.name || '—'}</td>
+                <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
                 <td style={td}>{item.firstSelectedOn ?? '—'}</td>
                 <td style={td}>{item.selectionCount}</td>
                 <td style={td}>{item.sourceCount}（{item.sources.map((source) => source.sourceName || source.batchId).join('、') || '—'}）</td>
@@ -761,7 +762,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         <tr key={`${item.candidateId}:${item.actedAt}:${item.action}`}>
           <td style={td}>{formatTime(item.actedAt)}</td>
           {security}
-          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
           <td style={td}>{STATS_ACTION_LABELS[item.action] ?? '状态待确认'}</td>
           <td style={td}>{candidateStateName(item.fromState)} → {candidateStateName(item.toState)}</td>
           <td style={td}>{item.actorId || '—'}</td>
@@ -772,7 +773,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <tr key={`${item.securityId}:${item.lastActedAt}`}>
           {security}
-          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
           <td style={td}>{item.actions}</td>
           <td style={td}>{STATS_ACTION_LABELS[item.lastAction] ?? '状态待确认'}</td>
           <td style={td}>{formatTime(item.lastActedAt)}</td>
@@ -785,7 +786,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         <tr key={`${item.candidateId}:${item.firstSeen}`}>
           <td style={td}>{item.firstSeen}</td>
           {security}
-          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
           <td style={td}>{item.state === null ? '未知' : STATS_STATE_LABELS[item.state]}</td>
           <td style={td}>{item.queueOrder}</td>
         </tr>
@@ -794,7 +795,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     return (
       <tr key={`${item.candidateId}:${item.since}`}>
         {security}
-        <td style={td}>{item.name || '—'}</td>
+        <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
         <td style={td}>{STATS_STATE_LABELS[item.state] ?? '状态待确认'}</td>
         <td style={td}>{item.since}</td>
         <td style={td}>{item.queueOrder}</td>
@@ -839,7 +840,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             )}
             {reference}
           </td>
-          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
           <td style={td}>
             {item.groups.map((group) => group.deleted ? `${group.name}（已删除）` : group.name).join('、') || '—'}
           </td>
@@ -858,7 +859,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             )}
             {reference}
           </td>
-          <td style={td}>{item.name || '—'}</td>
+          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
           <td style={td}>{item.fromGroups.map((group) => group.name).join('、')}</td>
           <td style={td}>{item.toGroups.map((group) => group.name).join('、')}</td>
           <td style={td}>{item.changedAt}</td>
@@ -880,7 +881,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           )}
           {reference}
         </td>
-        <td style={td}>{item.name || '—'}</td>
+        <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
         <td style={td}>{item.event === 'join' ? '加入' : '移出'} · {MEMBERSHIP_REASON_LABELS[item.reason] ?? '状态待确认'}</td>
       </tr>
     )

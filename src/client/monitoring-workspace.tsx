@@ -51,6 +51,7 @@ import {
 import { RuleAnalysis, RuleCard } from './monitoring-rules.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
 import {
+  securityName,
   BoardView,
   BriefView,
   BusinessSummaryCard,
@@ -252,7 +253,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     totals: Map<string, MonitorRuleTotals[]>
   } | null>(null)
   const [grid, setGrid] = React.useState<MonitorGridView | null>(null)
-  const [matrixSubject, setMatrixSubject] = React.useState<Pick<MonitorGridSubject, 'subjectKind' | 'subjectId' | 'name'> | null>(null)
+  const [matrixSubject, setMatrixSubject] = React.useState<Pick<MonitorGridSubject, 'subjectKind' | 'subjectId' | 'securityId' | 'name'> | null>(null)
   const [gridLoading, setGridLoading] = React.useState(false)
   const [dayLoading, setDayLoading] = React.useState(false)
   const [spanLoading, setSpanLoading] = React.useState(false)
@@ -798,7 +799,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     void openHit(source, rule)
   }
 
-  const openMatrixCell = (subject: { subjectKind: 'security' | 'group'; subjectId: string; name: string }, rule: MonitorRuleKey, date?: string): void => {
+  const openMatrixCell = (subject: { subjectKind: 'security' | 'group'; subjectId: string; securityId: string | null; name: string }, rule: MonitorRuleKey, date?: string): void => {
     const summary = summaries.find((row) => row.subjectKind === subject.subjectKind && row.subjectId === subject.subjectId)
     if (summary?.events.some((event) => event.ruleKey === rule && (date === undefined || event.date === date))) {
       openSummary(summary, rule, date)
@@ -1110,7 +1111,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const detailNode = matrixSubject !== null && fact !== null ? (
     <section className="ds-monitor-detail" aria-label="逐项评估依据">
       <header className="ds-monitor-detail-head">
-        <div className="ds-monitor-detail-title"><h2>{matrixSubject.name}</h2><span>{CELL_LABELS[fact.status]}</span></div>
+        <div className="ds-monitor-detail-title"><h2>{securityName(matrixSubject, props.onOpenSecurityDetail)}</h2><span>{CELL_LABELS[fact.status]}</span></div>
         <p className="ds-monitor-detail-meta">{range.end} · {detailRule}{fact.cell === null ? '' : ` · v${fact.cell.ruleVersion}`}</p>
       </header>
       {readout === null ? null : <dl className="ds-monitor-readings">
@@ -1144,9 +1145,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       starSecurity={detail !== null && starSecurity?.securityId === detail.securityId ? starSecurity : null}
       starLoading={starLoading}
       starError={starError}
-      onOpenSecurityDetail={props.onOpenSecurityDetail === undefined || detail?.securityId === null || detail === null
-        ? undefined
-        : () => props.onOpenSecurityDetail?.(detail.securityId!)}
+      onOpenSecurityDetail={props.onOpenSecurityDetail}
       onPrepareReview={prepareReview}
       onStarsChanged={async () => {
         if (detail?.securityId != null) await loadStars(detail.securityId)
@@ -1343,7 +1342,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
           {!spanLoading || !interval || progress === null ? null : <p className="ds-monitor-caption" role="status">{progress}</p>}
 
           {readback !== null || readbackLoading || readbackError !== null ? (
-            <SavedReviewPanel review={readback} loading={readbackLoading} error={readbackError}
+            <SavedReviewPanel onOpenSecurityDetail={props.onOpenSecurityDetail} review={readback} loading={readbackLoading} error={readbackError}
               onClose={closeReadback} />
           ) : null}
 
@@ -1391,6 +1390,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               <div className="ds-monitor-main">
                 {view === 'board' ? (
                   <BoardView
+                    onOpenSecurityDetail={props.onOpenSecurityDetail}
                     rule={ruleKey}
                     interval={interval}
                     rows={pagedRows}
@@ -1418,6 +1418,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 ) : null}
                 {view === 'matrix' ? (
                   <MatrixView
+                    onOpenSecurityDetail={props.onOpenSecurityDetail}
                     rule={ruleKey}
                     interval={interval}
                     grid={grid}
@@ -1440,6 +1441,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 ) : null}
                 {view === 'brief' ? (
                   <BriefView
+                    onOpenSecurityDetail={props.onOpenSecurityDetail}
                     events={eventsInView}
                     rows={filteredSummaries}
                     rule={ruleKey}
@@ -1458,7 +1460,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               </div>
               <aside className="ds-monitor-rail" aria-label="所选主体依据与同期业务">
                 {showRail ? detailNode : previewRow !== undefined ? (
-                  <EvidencePreview event={previewRow.lead} onOpen={() => openSummary(previewRow)} />
+                  <EvidencePreview onOpenSecurityDetail={props.onOpenSecurityDetail} event={previewRow.lead} onOpen={() => openSummary(previewRow)} />
                 ) : !narrow && view !== 'board' ? (
                   <section className="ds-monitor-detail is-bare" aria-label="命中依据">
                     <p className="ds-monitor-feedback">{view === 'matrix' ? '选择矩阵格子查看依据。' : '展开简报条目查看依据。'}</p>

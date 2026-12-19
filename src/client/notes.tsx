@@ -400,7 +400,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
               <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
               <span style={note}>{props.name} · {props.code} · 同股跨导入日期共用</span>
               <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} disabled={busy || pending !== null} aria-label="关闭笔记"
+              <button type="button" data-detail-cancel="" style={button(false)} disabled={busy || pending !== null} aria-label="关闭笔记"
                 onClick={() => close('surface')}>
                 关闭
               </button>
@@ -425,7 +425,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
             <strong>放弃未保存的修改？</strong>
             <span style={note}>已保存的笔记会保留，本次未保存的内容将丢弃。</span>
             <div style={{ ...row, justifyContent: 'flex-end' }}>
-              <button type="button" style={button(false)} onClick={() => setClosing(null)}>
+              <button type="button" data-detail-cancel="" style={button(false)} onClick={() => setClosing(null)}>
                 继续编辑
               </button>
               <button type="button" style={button(true)} onClick={discard}>
@@ -448,7 +448,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
               </button>
             ) : null}
             <div style={{ ...row, justifyContent: 'flex-end' }}>
-              <button type="button" style={button(false)} disabled={busy || pending !== null} onClick={() => {
+              <button type="button" data-detail-cancel="" style={button(false)} disabled={busy || pending !== null} onClick={() => {
                 setDeleting(null)
                 setError(null)
                 setPending(null)

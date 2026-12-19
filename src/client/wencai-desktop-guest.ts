@@ -13,7 +13,7 @@
  *
  * 安全边界：只操作自己创建的 webview，不读取其它页签或 guest；只向页面注入
  * `loadExtractSource()` 给出的纯脚本，不注入 Node/宿主对象；只返回契约字段，
- * 不记录 Cookie 或页面正文。
+ * 登录恢复仅在桌面端本地处理，不把凭据发给 Host 或写入日志。
  * @module client/wencai-desktop-guest
  */
 
@@ -22,6 +22,7 @@ import {
   type WencaiPageProbe, type WencaiReadProgress, type WencaiReadResult,
 } from '../contracts/wencai.ts'
 import { messageOf } from './error.ts'
+import { watchWencaiLogin } from './wencai-login.ts'
 
 /** 主进程返回的一个 guest 租约（`partition` 是 acquire 批准的存储分区）。 */
 export interface DesktopBrowserLeaseLike {
@@ -56,6 +57,7 @@ export interface DesktopWencaiGuestOptions {
   /** 由宿主路由提供的 `resources/page-assistant/extract.js` 源码。 */
   loadExtractSource: () => Promise<string>
   onState?: (state: DesktopWencaiGuestState) => void
+  onLogin?: (message: string) => void
   /** 测试注入用；浏览器里默认取全局 document。 */
   document?: Document
 }
@@ -419,6 +421,9 @@ export class DesktopWencaiGuest {
 
   private bindEvents(element: DesktopWebviewElement, epoch: number): void {
     this.unbindEvents()
+    if (this.options.onLogin && this.workspace === DEFAULT_WORKSPACE) {
+      this.listeners.push(watchWencaiLogin(element, message => this.options.onLogin?.(message)))
+    }
     const on = (name: string, handler: (event: Event) => void): void => {
       element.addEventListener(name, handler)
       this.listeners.push(() => { element.removeEventListener(name, handler) })

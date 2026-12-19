@@ -7,6 +7,7 @@
  */
 
 import * as React from 'react'
+import { securityName } from './monitoring-views.tsx'
 
 import type { ObservationSecurity } from '../contracts/api.ts'
 import type {
@@ -75,7 +76,11 @@ function Gauge({ evidence }: { evidence: MonitorEvidence }): React.ReactElement 
 }
 
 /** 只预览榜单已返回的依据，打开详情时才记录浏览。 */
-export function EvidencePreview({ event, onOpen }: { event: HitEvent; onOpen: () => void }): React.ReactElement {
+export function EvidencePreview({ event, onOpen, onOpenSecurityDetail }: {
+  event: HitEvent
+  onOpen: () => void
+  onOpenSecurityDetail?: (securityId: string) => void
+}): React.ReactElement {
   const { evidence } = event
   const readout = readoutOf(event.ruleKey, evidence.measurements, evidence.thresholds, evidence.direction)
   const direction = directionView(event.direction)
@@ -84,7 +89,7 @@ export function EvidencePreview({ event, onOpen }: { event: HitEvent; onOpen: ()
       <header className="ds-monitor-detail-head">
         <div>
           <span className="ds-monitor-preview-label">榜首依据</span>
-          <h2>{event.name} {event.code === null ? null : <small>{event.code}</small>}</h2>
+          <h2>{securityName(event, onOpenSecurityDetail)} {event.code === null ? null : <small>{event.code}</small>}</h2>
           <p>{event.date} · {event.ruleKey} · v{evidence.ruleVersion}</p>
         </div>
         <span className={`ds-monitor-dir is-${direction.tone}`}>{direction.label}</span>
@@ -122,7 +127,7 @@ export interface DetailPanelProps {
   starSecurity: ObservationSecurity | null
   starLoading: boolean
   starError: string | null
-  onOpenSecurityDetail?: () => void
+  onOpenSecurityDetail?: (securityId: string) => void
   onPrepareReview: () => void
   onStarsChanged: () => void | Promise<void>
   /** 窄栏就地展开时的「收起依据」。 */
@@ -167,7 +172,7 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
     <section className="ds-monitor-detail" aria-label={`${detail.name}的评估依据`}>
       <header className="ds-monitor-detail-head">
         <div className="ds-monitor-detail-title">
-          <h2>{detail.name}</h2>
+          <h2>{securityName(detail, props.onOpenSecurityDetail)}</h2>
           <small>{detail.subjectKind === 'group' ? '观察组' : detail.code ?? detail.securityId}</small>
           <span className={`ds-monitor-dir is-${direction.tone}`}>{direction.label}</span>
         </div>
@@ -253,7 +258,7 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
           <summary>所在观察组与星标</summary>
           {props.starLoading && props.starSecurity === null ? <p className="ds-monitor-caption">正在读取所在观察组…</p>
             : props.starSecurity === null
-              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败；可用「打开证券详情」设置星标。'}</p>
+              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败，请点击股票名称进入证券详情设置星标。'}</p>
               : <GroupStarSection key={props.starSecurity.securityId} security={props.starSecurity} allowJoin onChanged={props.onStarsChanged} />}
         </details>
       )}
@@ -270,10 +275,6 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
 
       <footer className="ds-monitor-detail-actions">
         <HitReference detail={detail} />
-        {props.onOpenSecurityDetail === undefined ? null : (
-          <button type="button" className="ds-monitor-quiet" disabled={props.busy} onClick={props.onOpenSecurityDetail}
-            title="打开独立证券详情；不改变候选队列、观察位置或查看标记">打开证券详情</button>
-        )}
         <button type="button" className="ds-monitor-quiet" disabled={props.busy} onClick={props.onPrepareReview}>准备复盘</button>
         {props.onClose === undefined ? null : <button type="button" className="ds-monitor-quiet" onClick={props.onClose}>收起依据</button>}
       </footer>
@@ -303,6 +304,7 @@ function readoutFor(ruleKey: MonitorRuleKey, measurements: Record<string, unknow
 
 /** 已留存复盘的读回：按留存时的结果 ID 展示原版依据，不重新评估。 */
 export function SavedReviewPanel(props: {
+  onOpenSecurityDetail?: (securityId: string) => void
   review: MonitorReviewView | null
   loading: boolean
   error: string | null
@@ -330,7 +332,7 @@ export function SavedReviewPanel(props: {
             <li key={`${hit.targetDate}|${hit.subjectKind}|${hit.subjectId}`}>
               <details>
                 <summary>
-                  <strong>{hit.name}</strong>
+                  <strong>{securityName(hit, props.onOpenSecurityDetail)}</strong>
                   <span>{hit.targetDate}</span>
                   <span>{hit.evidence.map((item) => `${item.ruleKey} ${readoutFor(item.ruleKey, item.measurements)}`).join('、')}</span>
                   <small>{directionView(hit.direction).label}</small>

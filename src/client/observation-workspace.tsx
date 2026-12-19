@@ -51,8 +51,8 @@ const SORT_LABELS: Record<ObservationSort, string> = {
   close_desc: '收盘价 · 降序',
   changePct: '涨跌幅 · 升序',
   changePct_desc: '涨跌幅 · 降序',
-  performance: '入选至今 · 升序',
-  performance_desc: '入选至今 · 降序',
+  performance: '观察至今 · 升序',
+  performance_desc: '观察至今 · 降序',
 }
 
 export interface ObservationWorkspaceProps {
@@ -896,6 +896,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 <div ref={listRef} data-observation-list>
                   {stocks.length > 0 ? (
                     <ObservationMembers
+                      allGroups={view?.state.groupId === null}
                       stocks={stocks}
                       groups={groups}
                       selectedId={shownSecurityId}

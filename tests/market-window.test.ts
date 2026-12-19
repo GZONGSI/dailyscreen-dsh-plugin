@@ -5,7 +5,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { resolveWindow } from '../src/client/market-window.ts'
+import { defaultChartRange, resolveWindow, zoomChartRange } from '../src/client/market-window.ts'
+
+test('短历史和正常行情共用 128 个横轴位置，首根靠左，长历史保留末端 8 个空位', () => {
+  for (const count of [1, 2, 9, 119, 120]) {
+    assert.deepEqual(defaultChartRange(count), { from: 0, to: 127 })
+  }
+  assert.deepEqual(defaultChartRange(300), { from: 180, to: 307 })
+})
+
+test('短历史手动缩放保持左对齐，缩小不会反而放大蜡烛', () => {
+  const range = defaultChartRange(9)
+  const wider = zoomChartRange(range, 9, 1.25)
+  assert.equal(wider.from, 0)
+  assert.ok(wider.to > range.to)
+  assert.deepEqual(zoomChartRange(wider, 9, 0.8), range)
+  assert.deepEqual(zoomChartRange({ from: 30, to: 130 }, 300, 0.8), { from: 40, to: 120 })
+})
 
 const bars = (...dates: string[]) => dates.map((date) => ({ date }))
 

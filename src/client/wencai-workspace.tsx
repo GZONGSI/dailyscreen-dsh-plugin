@@ -233,6 +233,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   /** 顶栏回读但页面尚未连接时的一句提示；连接成功后自动不再显示。 */
   const [refreshNotice, setRefreshNotice] = React.useState<string | null>(null)
   const [pageConfirmed, setPageConfirmed] = React.useState(false)
+  const [loginNotice, setLoginNotice] = React.useState('')
   const [probe, setProbe] = React.useState<WencaiPageProbe | null>(null)
   const [guestState, setGuestState] = React.useState<DesktopWencaiGuestState>({ phase: 'idle', message: null, url: null, title: null })
   const [guestGeneration, setGuestGeneration] = React.useState(0)
@@ -365,6 +366,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       }
     }
     options.onState = onState
+    options.onLogin = setLoginNotice
     let container = saved?.container ?? host
     if (panel && !saved) {
       container = host.ownerDocument.createElement('div')
@@ -405,6 +407,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
       cancelled = true
       if (options.onState === onState) {
         delete options.onState
+        delete options.onLogin
         if (panel) {
           container.hidden = true
           guest.cancelRead()
@@ -863,6 +866,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
         </div>
       )}
 
+      {!showWeb && loginNotice ? <span style={note} role="status">{loginNotice}</span> : null}
       {refreshNotice === null || connected ? null : (
         <p className="ds-wencai-status" data-tone="warn" role="status">{refreshNotice}</p>
       )}

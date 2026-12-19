@@ -344,7 +344,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           </button>
         )}
         <div style={{ ...row, justifyContent: 'flex-end' }}>
-          <button type="button" style={button(false)} disabled={locked} onClick={() => props.onClose()}>
+          <button type="button" data-detail-cancel="" style={button(false)} disabled={locked} onClick={() => props.onClose()}>
             取消
           </button>
           <button

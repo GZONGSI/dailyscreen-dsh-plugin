@@ -636,7 +636,8 @@ export interface ObservationStock extends Partial<ObservationClosingQuote> {
 }
 
 export interface ObservationPerformance {
-  firstSelectedOn: string | null
+  /** 北京时间加入当前组的日期，全部观察使用现存关系中最近一次加入日期。 */
+  joinedOn: string | null
   startDate: string | null
   startClose: number | null
   endDate: string | null

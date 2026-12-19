@@ -24,7 +24,7 @@ import { ChartJoinLane } from './chart-join-lane.tsx'
 import { MA_PERIODS, useChartSettings, type AveragePeriod } from './chart-settings.tsx'
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
-import { resolveWindow } from './market-window.ts'
+import { defaultChartRange, resolveWindow, zoomChartRange } from './market-window.ts'
 import { movingAverage } from './moving-average.ts'
 import { badge, button, color, fontFamily, note, row, stack } from './theme.ts'
 import { watchTheme } from './theme-watch.ts'
@@ -52,6 +52,8 @@ function tickMark(time: Time, type: number): string {
 }
 
 interface ViewState {
+  /** 日期范围不含右侧空位，另存相对最后一根的逻辑位置以保持柱宽。 */
+  endOffsets?: { from: number; to: number }
   period: MarketPeriod
   range: { from: string; to: string }
   /** 保存时窗口右端是否就是当时最后一根：是的话数据变长后要跟到最新一根。 */
@@ -232,12 +234,17 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     // 否则最新几根落在窗口右边、看起来像「少了几根」。
     const window = resolveWindow(saved === null ? null : { from: saved.range.from, to: saved.range.to, anchoredEnd: saved.anchoredEnd }, items)
     if (window !== null) {
-      chart.timeScale().setVisibleRange(window)
+      if (saved?.endOffsets && window.to === items.at(-1)?.date) {
+        const last = items.length - 1
+        chart.timeScale().setVisibleLogicalRange({
+          from: last + saved.endOffsets.from, to: last + saved.endOffsets.to,
+        })
+      } else {
+        chart.timeScale().setVisibleRange(window)
+      }
       return
     }
-    const from = Math.max(0, items.length - 120)
-    // 右侧留 8 根空位：最后一个月刻度不贴在画布边缘，标签不会被裁掉。
-    chart.timeScale().setVisibleLogicalRange({ from, to: items.length - 1 + 8 })
+    chart.timeScale().setVisibleLogicalRange(defaultChartRange(items.length))
   }, [])
 
   const paint = React.useCallback((items: MarketBar[]) => {
@@ -338,7 +345,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     if (visible !== null && visible !== undefined && firstLoaded !== undefined && lastLoaded !== undefined &&
         element && element.clientWidth > 0) {
       const range = { from: String(visible.from), to: String(visible.to) }
+      const logical = chartRef.current?.timeScale().getVisibleLogicalRange()
+      const last = stateRef.current.bars.length - 1
       views.set(viewRef.current, {
+        endOffsets: logical && logical.to > last
+          ? { from: logical.from - last, to: logical.to - last } : undefined,
         period: stateRef.current.period,
         range,
         // 窗口右端贴着当时最后一根：数据以后变长时要跟过去，否则最新几根看不见。
@@ -668,16 +679,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     if (chart === null || bars.length === 0) return
     const range = chart.timeScale().getVisibleLogicalRange()
     if (range === null) return
-    const width = range.to - range.from
-    const next = Math.min(Math.max(width * factor, 20), bars.length * 2)
-    const center = (range.from + range.to) / 2
-    let from = center - next / 2
-    let to = center + next / 2
-    if (to > bars.length - 1) {
-      to = bars.length - 1
-      from = Math.max(-0.5, to - next)
-    }
-    chart.timeScale().setVisibleLogicalRange({ from, to })
+    chart.timeScale().setVisibleLogicalRange(zoomChartRange(range, bars.length, factor))
   }
 
   const updateCurrent = async (retry = false): Promise<void> => {

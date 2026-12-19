@@ -1,25 +1,24 @@
-"""观察列表的行情与首次入选以来表现。"""
+"""观察列表的行情与加入当前观察范围以来的表现。"""
 
 from bisect import bisect_right
 from datetime import date, datetime, timedelta
 from sqlite3 import Connection
 from typing import Any
 
-from ..classification.store import first_selection_dates
 from ..market import store as market_store
 from ..market.calendar import resolve_target
 from ..timekit import BEIJING
 
 
-def _start_day(selection: date | None, trade_days: list[date], months: set[str]) -> date | None:
-    if selection is None:
+def _start_day(day: date | None, trade_days: list[date], months: set[str]) -> date | None:
+    if day is None:
         return None
-    index = bisect_right(trade_days, selection) - 1
+    index = bisect_right(trade_days, day) - 1
     if index < 0:
         return None
     start = trade_days[index]
     month = start.replace(day=1)
-    while month <= selection:
+    while month <= day:
         if month.strftime("%Y-%m") not in months:
             return None
         month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -35,17 +34,23 @@ def add_quotes(conn: Connection, stocks: list[dict[str, Any]], now: datetime) ->
     quotes = latest_observation_quotes(conn, ids, trade_days, months)
     target, _, trusted = resolve_target(now.astimezone(BEIJING), trade_days, months)
     end = target if trusted else None
-    first_selections = {sid: date.fromisoformat(day) for sid, day in first_selection_dates(conn, ids).items()}
-    starts = {sid: _start_day(first_selections.get(sid), trade_days, months) for sid in ids}
+    # observed_stocks 已按当前组取加入时间，全部观察取现存关系中最近一次加入时间。
+    joined = {
+        row["securityId"]: datetime.fromisoformat(row["joinedAt"]).astimezone(BEIJING).date()
+        for row in stocks if row["joinedAt"]
+    }
+    starts = {sid: _start_day(joined.get(sid), trade_days, months) for sid in ids}
     points = {(sid, day) for sid in ids for day in (starts[sid], end) if day is not None}
     closes = market_store.adjusted_closes_on(conn, points)
     for row in stocks:
         sid = row["securityId"]
         row.update(quotes.get(sid, {"close": None, "changePct": None, "quoteTradeDate": None}))
-        first, start = first_selections.get(sid), starts[sid]
+        joined_on, start = joined.get(sid), starts[sid]
         start_close, end_close = closes.get((sid, start)), closes.get((sid, end))
+        if start is not None and (end is None or start > end):
+            start_close = None
         row["performance"] = {
-            "firstSelectedOn": first.isoformat() if first is not None else None,
+            "joinedOn": joined_on.isoformat() if joined_on is not None else None,
             "startDate": start.isoformat() if start is not None else None,
             "startClose": start_close,
             "endDate": end.isoformat() if end is not None else None,

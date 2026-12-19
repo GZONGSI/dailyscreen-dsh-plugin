@@ -660,6 +660,28 @@ test('多组证券切组时不沿用汇总加入时间，写入结果未知时�
   }
 })
 
+test('统计监控：点榜单股票名称只开证券详情，点代码和观察组仍查看评估依据', async () => {
+  const { BoardView } = await buildWorkbenchModule(reactStub, [
+    "export { BoardView } from './src/client/monitoring-views.tsx'",
+  ]) as unknown as { BoardView: (props: Record<string, unknown>) => unknown }
+  const calls: string[] = []
+  const hit = { days: ['2026-12-18'], lead: { ruleKey: 'R2', evidence: { measurements: {}, thresholds: {} } } }
+  const nodes = collectElements(BoardView({
+    rows: [
+      { ...hit, subjectKind: 'security', subjectId: 'stock', securityId: '002685.SZ', name: '华东重机', code: '002685' },
+      { ...hit, subjectKind: 'group', subjectId: 'group', securityId: null, name: '重点组', code: null },
+    ],
+    rule: 'R2', interval: false, error: null, offset: 0, limit: 100, total: 2,
+    onOpenSecurityDetail: (id: string) => calls.push(id),
+    onSelect: (row: { subjectId: string }) => calls.push(row.subjectId),
+  }))
+  assert.ok(clickButton(nodes, '华东重机'))
+  assert.deepEqual(calls, ['002685.SZ'])
+  assert.ok(clickButton(nodes, '002685'))
+  assert.ok(clickButton(nodes, '重点组'))
+  assert.deepEqual(calls, ['002685.SZ', 'stock', 'group'])
+})
+
 test('独立证券详情：只读读取 security.detail，不写队列位置或查看标记', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react, [
@@ -688,6 +710,17 @@ test('独立证券详情：只读读取 security.detail，不写队列位置或�
     assert.equal(card?.securityId, '600000.SH', '浮层展示目标证券详情')
     const closeButton = nodes.find(node => node.props?.['aria-label'] === '关闭证券详情')
     assert.ok(closeButton !== undefined, '浮层标题栏提供关闭入口')
+    const modal = nodes.find(node => node.type === 'dialog')!
+    let cancelled = false
+    let innerClosed = false
+    const inner = { querySelector: () => ({ click: () => { innerClosed = true } }) }
+    ;(modal.props?.onKeyDown as Function)({
+      key: 'Escape',
+      currentTarget: { querySelectorAll: () => [inner] }, preventDefault: () => { cancelled = true },
+    })
+    assert.ok(cancelled && innerClosed && !closed, 'Esc 优先取消内层操作，保留外层详情')
+    ;(modal.props?.onClose as Function)({ currentTarget: modal, target: inner })
+    assert.equal(closed, false, '内层关闭不应关闭证券详情')
     ;(closeButton.props?.onClick as () => void)()
     assert.equal(closed, true, '关闭入口只通知外层收起浮层')
     assert.ok(

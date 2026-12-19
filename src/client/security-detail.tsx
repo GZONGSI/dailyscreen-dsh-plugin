@@ -63,14 +63,13 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
     return () => previous?.focus({ preventScroll: true })
   }, [])
 
-  /** 原生关闭（Esc 或 close()）只触发一次 onClose；没有 DOM 时直接通知外层。 */
-  const close = (): void => {
-    const element = dialog.current
-    if (element !== null && element.open) {
-      element.close()
-      return
-    }
-    props.onClose()
+  // 内层观察组和笔记面板使用自定义弹窗。沿用它们的取消按钮，保留禁用与草稿确认逻辑。
+  const cancel = (event: React.SyntheticEvent<HTMLDialogElement>): void => {
+    const panels = event.currentTarget.querySelectorAll('[role="dialog"][aria-modal="true"]')
+    const top = panels[panels.length - 1]
+    if (!top) return
+    event.preventDefault()
+    top.querySelector<HTMLButtonElement>('[data-detail-cancel]')?.click()
   }
 
   const reload = async (): Promise<void> => {
@@ -85,12 +84,17 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
 
   return (
     <dialog ref={dialog} className="ds-security-detail" data-narrow={props.narrow ? '' : undefined}
-      aria-label="证券详情" onClose={() => props.onClose()}>
+      aria-label="证券详情" onCancel={cancel}
+      onKeyDown={(event) => {
+        // Chromium 的原生 cancel 有时不可取消，须在 Esc 默认动作之前处理内层弹窗。
+        if (event.key === 'Escape' && !event.defaultPrevented) cancel(event)
+      }}
+      onClose={(event) => { if (event.target === event.currentTarget) props.onClose() }}>
       <header className="ds-security-detail-header">
         <strong>证券详情</strong>
         <span style={note}>外部引用 · 不改变候选或观察位置</span>
         <span style={{ flex: 1 }} />
-        <button type="button" style={button(false)} aria-label="关闭证券详情" onClick={close}>关闭证券详情</button>
+        <button type="button" style={button(false)} aria-label="关闭证券详情" onClick={props.onClose}>关闭证券详情</button>
       </header>
       {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
       {loading && detail === null ? (

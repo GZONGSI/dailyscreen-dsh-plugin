@@ -1712,7 +1712,7 @@
 @container observation-members (max-width: 560px) {
   .dailyscreen-workbench .ds-observation-members :is(.ds-member-price, .ds-member-change) { display: none; }
   .dailyscreen-workbench .ds-observation-members th.ds-member-identity { width: min(26%, 150px); }
-  /* 列名用短写「入选至今」：长写会顶着列宽被裁掉一截。 */
+  /* 列名用短写「观察至今」：长写会顶着列宽被裁掉一截。 */
   .dailyscreen-workbench .ds-observation-sort-column .ds-member-wide { display: none; }
   .dailyscreen-workbench .ds-observation-sort-column .ds-member-compact { display: inline; }
 }
@@ -2829,7 +2829,9 @@
    dialog 用固定视口定位，内容自己滚动；页面本身没有被卸载，关闭后滚动位置保持。 */
 .dailyscreen-workbench dialog.ds-security-detail {
   position: fixed;
-  inset: auto;
+  inset: 0;
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
   width: min(1080px, calc(100vw - 48px));
   max-width: none;
   height: min(88vh, 900px);
@@ -2837,6 +2839,7 @@
   margin: auto;
   padding: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--ds-control-border);
   border-radius: 12px;
   background: var(--ds-surface);
@@ -2850,6 +2853,7 @@
   border: 0;
 }
 .dailyscreen-workbench .ds-security-detail-header {
+  -webkit-app-region: no-drag;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -2859,6 +2863,14 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--ds-border);
   background: var(--ds-surface);
+}
+.dailyscreen-workbench .ds-security-detail-header button {
+  flex: none;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+.dailyscreen-workbench dialog.ds-security-detail[data-narrow] .ds-security-detail-header > span:first-of-type {
+  display: none;
 }
 .dailyscreen-workbench dialog.ds-security-detail .ds-observation-security {
   border: 0;

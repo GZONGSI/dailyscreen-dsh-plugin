@@ -57,8 +57,29 @@ export function subjectKeyOf(kind: 'security' | 'group', id: string): string {
   return `${kind}|${id}`
 }
 
-function subjectTitle(row: { name: string; code: string | null; subjectKind: 'security' | 'group' }): string {
-  return row.subjectKind === 'group' ? row.name : `${row.name}`
+type OpenSecurity = (securityId: string) => void
+
+/** 只让证券名称进入独立详情，观察组和没有证券身份的记录保留原文。 */
+export function securityName(item: { name: string; securityId: string | null }, open?: OpenSecurity): React.ReactNode {
+  const { name, securityId } = item
+  if (!name || !securityId || !open) return name || '—'
+  return <button type="button" className="ds-monitor-security-name" title={`查看${name}的证券详情`}
+    onClick={() => open(securityId)}>{name}</button>
+}
+
+function subjectLabel(
+  row: Pick<SubjectSummary, 'name' | 'securityId' | 'subjectKind' | 'code'>,
+  open: OpenSecurity | undefined, select: () => void, expanded?: boolean,
+): React.ReactElement {
+  const link = row.subjectKind === 'security' && row.securityId && open
+  return <span className="ds-monitor-subject-label">
+    {link ? securityName(row, open) : null}
+    <button type="button" className="ds-monitor-subject" aria-expanded={expanded}
+      aria-label={`查看${row.name}的评估依据`} onClick={select}>
+      {link ? null : <span>{row.name}</span>}
+      <small>{codeOf(row)}</small>
+    </button>
+  </span>
 }
 
 function codeOf(row: { code: string | null; subjectKind: 'security' | 'group' }): string {
@@ -79,6 +100,7 @@ export function DirectionTag({ direction }: { direction: 'up' | 'down' | 'mixed'
 // --- 榜单 -----------------------------------------------------------------
 
 export interface BoardViewProps {
+  onOpenSecurityDetail?: OpenSecurity
   rule: MonitorRuleKey | ''
   interval: boolean
   rows: readonly SubjectSummary[]
@@ -286,10 +308,8 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
                         props.onSelect(row)
                       }}>
                       <th scope="row">
-                        <button type="button" className="ds-monitor-subject" aria-expanded={selected && props.inlineKey === key} onClick={() => props.onSelect(row)}>
-                          <span>{subjectTitle(row)}</span>
-                          <small>{codeOf(row)}</small>
-                        </button>
+                        {subjectLabel(row, props.onOpenSecurityDetail, () => props.onSelect(row),
+                          selected && props.inlineKey === key)}
                       </th>
                       {boardCells(row, rule, interval)}
                       {interval ? <td className="ds-monitor-track-cell"><Track dates={props.dates} events={row.events} /></td> : null}
@@ -322,6 +342,7 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
 // --- 矩阵 -----------------------------------------------------------------
 
 export interface MatrixViewProps {
+  onOpenSecurityDetail?: OpenSecurity
   rule: MonitorRuleKey | ''
   interval: boolean
   /** 单日：当天的逐项评估事实；区间不需要。 */
@@ -335,7 +356,7 @@ export interface MatrixViewProps {
   onTranspose: () => void
   selected: string | null
   selectedRule: MonitorRuleKey | null
-  onCell: (subject: { subjectKind: 'security' | 'group'; subjectId: string; name: string }, ruleKey: MonitorRuleKey, date?: string) => void
+  onCell: (subject: { subjectKind: 'security' | 'group'; subjectId: string; securityId: string | null; name: string }, ruleKey: MonitorRuleKey, date?: string) => void
   /** 窄栏时矩阵下方就地展开的依据。 */
   inlineDetail: React.ReactNode
   inlineKey: string | null
@@ -345,6 +366,7 @@ export interface MatrixViewProps {
 }
 
 interface MatrixSubject {
+  securityId: string | null
   subjectKind: 'security' | 'group'
   subjectId: string
   name: string
@@ -357,6 +379,7 @@ function matrixSubjects(props: MatrixViewProps): MatrixSubject[] {
     return props.rows.map((row) => ({
       subjectKind: row.subjectKind,
       subjectId: row.subjectId,
+      securityId: row.securityId,
       name: row.name,
       code: row.code,
       summary: row,
@@ -365,6 +388,7 @@ function matrixSubjects(props: MatrixViewProps): MatrixSubject[] {
   return props.subjects.map((subject) => ({
     subjectKind: subject.subjectKind,
     subjectId: subject.subjectId,
+    securityId: subject.securityId,
     name: subject.name,
     code: subject.code,
     summary: props.rows.find((row) => row.subjectKind === subject.subjectKind && row.subjectId === subject.subjectId) ?? null,
@@ -440,7 +464,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
               <tr>
                 <th scope="col">{props.transpose ? '规则' : '主体'}</th>
                 {props.transpose
-                  ? subjects.map((subject) => <th key={subjectKeyOf(subject.subjectKind, subject.subjectId)} scope="col">{subject.name}</th>)
+                  ? subjects.map((subject) => <th key={subjectKeyOf(subject.subjectKind, subject.subjectId)} scope="col">{securityName(subject, props.onOpenSecurityDetail)}</th>)
                   : columns.map((ruleKey) => <th key={ruleKey} scope="col"><RuleChip ruleKey={ruleKey} /></th>)}
               </tr>
             </thead>
@@ -461,10 +485,8 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
                     <React.Fragment key={key}>
                       <tr data-current={props.selected === key || undefined}>
                         <th scope="row">
-                          <button type="button" className="ds-monitor-subject" onClick={() => props.onCell(subject, columns[0]!, subject.summary?.latest)}>
-                            <span>{subject.name}</span>
-                            <small>{codeOf(subject)}</small>
-                          </button>
+                          {subjectLabel(subject, props.onOpenSecurityDetail,
+                            () => props.onCell(subject, columns[0]!, subject.summary?.latest))}
                         </th>
                         {columns.map((ruleKey) => <MatrixCell key={ruleKey} subject={subject} ruleKey={ruleKey} props={props} />)}
                       </tr>
@@ -494,6 +516,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
 // --- 简报 -----------------------------------------------------------------
 
 export interface BriefViewProps {
+  onOpenSecurityDetail?: OpenSecurity
   events: readonly HitEvent[]
   rows: readonly SubjectSummary[]
   rule: MonitorRuleKey | ''
@@ -562,12 +585,9 @@ export function BriefView(props: BriefViewProps): React.ReactElement {
                     <React.Fragment key={key}>
                       <div className="ds-monitor-brief-item" data-current={selected || undefined}>
                         <div className="ds-monitor-brief-who">
-                          <button type="button" className="ds-monitor-subject" onClick={() => {
+                          {subjectLabel(latest, props.onOpenSecurityDetail, () => {
                             if (row !== undefined) props.onSelect(row, ruleKey)
-                          }}>
-                            <span>{matches[0]!.name}</span>
-                            <small>{codeOf(matches[0]!)}</small>
-                          </button>
+                          })}
                         </div>
                         <p className="ds-monitor-brief-read">
                           {props.interval ? `${new Set(matches.map((event) => event.date)).size} 个命中日 · 最近 ${shortDate(latest.date)} · ` : ''}

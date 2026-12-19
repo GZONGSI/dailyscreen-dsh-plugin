@@ -345,12 +345,49 @@ class ObservationStateTest(ObservationTestBase):
 class ObservationPerformanceTest(ObservationTestBase):
     clock_start = "2026-11-15T09:00:00+08:00"
 
+    def test_join_date_is_group_specific_and_rejoining_resets_it(self) -> None:
+        self.import_codes(["000001"])
+        a = self.create_group("A")["groupId"]
+        b = self.create_group("B")["groupId"]
+        sid = "000001.SZ"
+        self.observe(sid, [a], revision=0)
+        self.clock.advance(hours=16)  # 北京时间周一凌晨，UTC 仍为周日。
+        self.import_codes(["000001"])
+        self.observe(sid, [a, b], revision=self.detail(sid)["revision"])
+        self.clock.advance(hours=18)
+        friday, monday = date(2026, 11, 13), date(2026, 11, 16)
+        with self.core.storage.transaction() as conn:
+            market_store.replace_calendar_month(conn, "2026-11", (friday, monday),
+                                                source="fixture", updated_at="2026-11-16")
+            market_store.publish(
+                conn, security_id=sid, source="fixture", fetched_at="2026-11-16", target=monday,
+                bars=[Bar(sid, day, price, price, price, price, 1.0, None)
+                      for day, price in [(friday, 10.0), (monday, 11.0)]],
+                factors=[Factor(friday, 1.0)],
+            )
+
+        def performance(group_id: str | None) -> dict:
+            self.update_view({"groupId": group_id})
+            return self.observation_view()["stocks"][0]["performance"]
+
+        old = performance(a)
+        self.assertEqual(old["joinedOn"], "2026-11-15")
+        self.assertEqual(old["startDate"], "2026-11-13")
+        self.assertAlmostEqual(old["changePct"], 10)
+        new = performance(b)
+        self.assertEqual(new["joinedOn"], "2026-11-16")
+        self.assertEqual(new["startClose"], 11.0)
+        self.assertEqual(new["changePct"], 0)
+        self.assertEqual(performance(None), new)
+        self.save_membership(sid, [b])
+        self.save_membership(sid, [a, b])
+        self.assertEqual(performance(a), new)
+
     def test_performance_uses_calendar_and_sorts_entire_group_before_paging(self) -> None:
         friday, monday, tuesday = (date(2026, 11, day) for day in (13, 16, 17))
         self.import_codes("sunday-picks", ["600000", "000001", "600519"])
         self.clock.advance(days=1)
         self.import_codes("monday-picks", ["300750"])
-        self.clock.advance(days=1, hours=9)
         group = self.create_group("表现排序")
         series = {
             "600000.SH": [(friday, 1.56), (monday, 1.67), (tuesday, 3.48)],
@@ -360,6 +397,7 @@ class ObservationPerformanceTest(ObservationTestBase):
         }
         for security in series:
             self.observe(security, [group["groupId"]], revision=0)
+        self.clock.advance(days=1, hours=9)
         with self.core.storage.transaction() as conn:
             market_store.replace_calendar_month(conn, "2026-11", (friday, monday, tuesday),
                                                 source="fixture", updated_at="2026-11-17")
@@ -375,10 +413,10 @@ class ObservationPerformanceTest(ObservationTestBase):
         first = self.core.read("observation.view", {"limit": 1})["stocks"][0]
         self.assertEqual(first["securityId"], "600000.SH")
         self.assertEqual(first["close"], 3.48)
-        self.assertEqual(first["performance"]["firstSelectedOn"], "2026-11-15")
-        self.assertEqual(first["performance"]["startDate"], "2026-11-13")
-        self.assertEqual(first["performance"]["startClose"], 3.12)
-        self.assertAlmostEqual(first["performance"]["changePct"], 11.5384615)
+        self.assertEqual(first["performance"]["joinedOn"], "2026-11-16")
+        self.assertEqual(first["performance"]["startDate"], "2026-11-16")
+        self.assertEqual(first["performance"]["startClose"], 3.34)
+        self.assertAlmostEqual(first["performance"]["changePct"], (3.48 / 3.34 - 1) * 100)
         quote_keys = ("close", "changePct", "quoteTradeDate")
         detail = self.core.read("security.detail", {"securityId": "600000.SH"})
         self.assertEqual(detail["closingQuote"], {key: first[key] for key in quote_keys})

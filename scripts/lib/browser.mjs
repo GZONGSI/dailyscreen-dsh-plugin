@@ -3727,11 +3727,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         const basis = document.querySelector(${memberSelector})?.closest('tr')?.querySelector('.ds-member-performance')
         basis?.click()
         return basis !== undefined && basis !== null
-      })()`), `${label}：可点开入选至今表现的依据`)
+      })()`), `${label}：可点开观察至今表现的依据`)
       assert(await poll(() => evaluate(`(() => {
         const dialog = document.querySelector('dialog.ds-observation-dialog[open]')
-        return ['首次入选日', '起算收盘价', '最新收盘价', '累计涨跌幅'].every((item) => dialog?.innerText.includes(item))
-      })()`), 5_000), `${label}：显示首次入选日与两端收盘价依据`)
+        return ['加入观察日', '起算收盘价', '最新收盘价', '累计涨跌幅'].every((item) => dialog?.innerText.includes(item))
+      })()`), 5_000), `${label}：显示加入观察日与两端收盘价依据`)
       assert((await clickExact('关闭')) === 'clicked', `${label}：可关闭计算依据`)
 
       // 同名入口对已处理股票提交重新归类，对待归类股票直接定位。

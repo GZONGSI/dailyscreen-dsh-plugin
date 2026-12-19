@@ -18,6 +18,7 @@ const SORTS: Record<SortColumn, readonly [ObservationSort, ObservationSort]> = {
 }
 
 interface Props {
+  allGroups: boolean
   stocks: readonly ObservationStock[]
   groups: readonly ObservationGroup[]
   selectedId: string | null
@@ -108,7 +109,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
             <th scope="col" className="ds-member-wide ds-member-date" aria-sort={direction('joined')}>{heading('joined', '加入日期')}</th>
             <th scope="col" className="ds-member-return" aria-sort={direction('performance')}>
               {heading('performance', <>
-                <span className="ds-member-wide">入选至今表现</span><span className="ds-member-compact">入选至今</span>
+                <span className="ds-member-wide">观察至今表现</span><span className="ds-member-compact">观察至今</span>
               </>)}
             </th>
           </tr>
@@ -141,7 +142,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
                 <td className="ds-member-wide ds-member-date">{joined}</td>
                 <td>
                   <button type="button" className="ds-member-performance" data-tone={tone(stock.performance?.changePct)}
-                    aria-label={`${stock.name || stock.code}入选至今表现 ${percent(stock.performance?.changePct)}，查看依据`}
+                    aria-label={`${stock.name || stock.code}观察至今表现 ${percent(stock.performance?.changePct)}，查看依据`}
                     onClick={(event) => {
                       event.stopPropagation()
                       setBasis(stock)
@@ -155,12 +156,12 @@ export function ObservationMembers(props: Props): React.ReactElement {
         </tbody>
       </table>
       <dialog ref={dialog} className="ds-observation-dialog" aria-labelledby={title} onClose={() => setBasis(null)}>
-        <h3 id={title}>入选至今表现</h3>
+        <h3 id={title}>观察至今表现</h3>
         {basis === null ? null : (
           <>
             <span style={note}>{basis.name} · {basis.code}</span>
             <dl>
-              <dt>首次入选日</dt><dd><span className="ds-basis-date">{performance?.firstSelectedOn ?? '缺少入选记录'}</span></dd>
+              <dt>加入观察日</dt><dd><span className="ds-basis-date">{performance?.joinedOn ?? '缺少加入记录'}</span></dd>
               <dt>起算收盘价</dt><dd>
                 <span className="ds-basis-date">{performance?.startDate ?? '交易日未确认'}</span>
                 <span className="ds-basis-price">{performance?.startClose == null ? '缺少行情' : price(performance.startClose)}</span>
@@ -171,8 +172,10 @@ export function ObservationMembers(props: Props): React.ReactElement {
               </dd>
               <dt>累计涨跌幅</dt><dd data-tone={tone(performance?.changePct)}>{percent(performance?.changePct)}</dd>
             </dl>
-            {performance?.startDate != null && performance.startDate !== performance.firstSelectedOn
-              ? <p style={note}>首次入选日为非交易日，按上一交易日收盘价起算。</p> : null}
+            {props.allGroups && basis.groupIds.length > 1
+              ? <p style={note}>全部观察按当前所属各组中最近一次加入的日期起算。</p> : null}
+            {performance?.startDate != null && performance.startDate !== performance.joinedOn
+              ? <p style={note}>加入观察日为非交易日，按上一交易日收盘价起算。</p> : null}
           </>
         )}
         <form method="dialog" style={row}><button type="submit" style={button(false)}>关闭</button></form>

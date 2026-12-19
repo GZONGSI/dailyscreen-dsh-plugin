@@ -24,6 +24,23 @@ export interface DatedBar {
   date: string
 }
 
+const DEFAULT_BARS = 120
+const RIGHT_SPACE = 8
+const DEFAULT_SPAN = DEFAULT_BARS + RIGHT_SPACE - 1
+
+/** 逻辑区间包含两个端点。短历史从第 0 根起画，空位留在右侧。 */
+export function defaultChartRange(count: number) {
+  const from = Math.max(0, count - DEFAULT_BARS)
+  return { from, to: from + DEFAULT_SPAN }
+}
+
+export function zoomChartRange(range: { from: number; to: number }, count: number, factor: number) {
+  const span = Math.min(Math.max((range.to - range.from) * factor, 20), Math.max(DEFAULT_BARS, count) * 2)
+  if (span >= count - 1) return { from: 0, to: span }
+  const to = Math.min(count - 1, (range.from + range.to + span) / 2)
+  return { from: to - span, to }
+}
+
 /**
  * 从记下来的窗口算出这次该应用哪一个。
  *
