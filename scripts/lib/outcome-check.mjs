@@ -161,7 +161,6 @@ export async function verifyOutcome(options) {
     throw new Error(`不支持的成果验收权限模式：${permissionMode}`)
   }
   assert(existsSync(path.join(root, 'dist', 'index.js')), '插件已构建（dist/index.js 存在）')
-  assert(existsSync(path.join(root, 'resources', 'outcome-writer.py')), '成果写入助手随包存在')
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const evidenceDir = path.join(root, '.local', 'acceptance', '02')
   mkdirSync(evidenceDir, { recursive: true })

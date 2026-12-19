@@ -129,7 +129,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const notify = React.useContext(BannerContext)
   const [notice, setNotice] = React.useState('')
   const [actionError, setActionError] = React.useState('')
-  const [editing, setEditing] = React.useState<ResearchTextFile | null>(null)
+  const [editing, setEditing] = React.useState<(ResearchTextFile & { sessionId: string }) | null>(null)
   const [text, setText] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [revision, setRevision] = React.useState(0)
@@ -228,7 +228,7 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     setNotice('')
     try {
       const data = await accessResearchFile(request)
-      setEditing(data)
+      setEditing({ ...data, sessionId: request.sessionId })
       setText(data.text)
       if (request.action !== 'read' && request.action !== 'read-method') {
         if (data.archiveWarning) setNotice(data.archiveWarning)
@@ -287,13 +287,18 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
     </div>}
     {notice && <p role="status">{notice}</p>}
     {actionError && <p role="alert">{actionError}</p>}
-    {editing !== null && sessionId !== null ? <div className="ds-research-editor">
+    {editing !== null && editing.sessionId !== sessionId ? <div className="ds-research-actions">
+      <span role="status">会话已切换，请返回原会话继续编辑。</span>
+      <button type="button" className="ds-monitor-quiet" disabled={busy} onClick={() => setEditing(null)}>
+        {text === editing.text ? '返回列表' : '放弃更改并返回'}
+      </button>
+    </div> : editing !== null ? <div className="ds-research-editor">
       <strong>{editing.path}</strong>
       <textarea aria-label="编辑研究文件" value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />
       <div className="ds-research-actions">
         <button type="button" className="ds-monitor-primary-action" disabled={busy || text === editing.text}
           onClick={() => {
-            const fields = { sessionId, path: editing.path, version: editing.version, text }
+            const fields = { sessionId: editing.sessionId, path: editing.path, version: editing.version, text }
             void edit(editing.methodName === undefined
               ? { action: 'save', ...fields }
               : { action: 'save-method', name: editing.methodName, ...fields })

@@ -1542,6 +1542,38 @@ test('研究成果只提供成果文件和研究方法', async () => {
   assert.deepEqual(labels, ['成果文件', '研究方法'])
 })
 
+test('切换会话后不能把草稿保存到另一工作区，返回原会话可继续编辑', async () => {
+  const runtime = createHookRuntime()
+  const list = async () => ({ ok: true, value: { entries: [{ type: 'file', name: 'a.md' }], truncated: false } })
+  const attachment = { sessionId: 'original', host: { get: () => ({ workspaceFiles: { list } }) } }
+  runtime.react.useContext = (ctx: { _current: unknown }) => ctx._current === null ? attachment : ctx._current
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const api = stubFetch(() => ({ path: 'dailyscreen/outcomes/a.md', text: '原文', version: '1', stamp: null, title: 'a' }))
+  const render = () => collectElements(runtime.render(workspace.ResearchWorkspace, { active: true, factsToken: 0 }))
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  try {
+    render()
+    await tick()
+    assert.ok(clickButton(render(), '编辑文件'))
+    await tick()
+    const editor = render().find(el => el.type === 'textarea')
+    assert.ok(editor)
+    const change = editor.props?.onChange as (event: { target: { value: string } }) => void
+    change({ target: { value: '草稿' } })
+    attachment.sessionId = 'another'
+    assert.equal(clickButton(render(), '保存文件'), false)
+    attachment.sessionId = 'original'
+    assert.equal(render().find(el => el.type === 'textarea')?.props?.value, '草稿')
+    assert.ok(clickButton(render(), '保存文件'))
+    await tick()
+    assert.deepEqual(JSON.parse(api.calls.at(-1)!.body!), {
+      action: 'save', sessionId: 'original', path: 'dailyscreen/outcomes/a.md', text: '草稿', version: '1',
+    })
+  } finally {
+    api.restore()
+  }
+})
+
 test('监控一级页签依次是规则榜单、规则分析、业务统计、研究成果', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)

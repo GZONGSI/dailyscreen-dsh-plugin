@@ -40,7 +40,6 @@
     "icon.svg",
     "locale/*.json",
     "resources/securities.json",
-    "resources/outcome-writer.py",
     "resources/page-assistant/manifest.json",
     "resources/page-assistant/extract.js",
     "resources/page-assistant/content.js",

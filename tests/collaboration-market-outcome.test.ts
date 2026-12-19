@@ -2,7 +2,7 @@
  * 工单 02 的 Host 接线测试：`dailyscreen_read kind=market` 的引用范围与行情口径，
  * 以及 `dailyscreen_outcome` 的 prepare/save/validate 与实际文件回读。
  *
- * 全部使用假 Core、假 Host 文件服务与注入的成果 writer：不启动 Python worker，
+ * 全部使用假 Core 和假 Host 文件服务：不启动 Python worker，
  * 也不写真实工作区。真实宿主链路由隔离 Web/桌面验收覆盖。
  */
 import assert from 'node:assert/strict'
@@ -22,7 +22,7 @@ import type { Actor, Command, ExecuteResult, JsonObject, Receipt } from '../src/
 import { parseOutcomeMarker, validateOutcomeStamp } from '../src/contracts/outcome.ts'
 import { CollaborationAdapter, type CollaborationAgent, type CollaborationCore } from '../src/host/collaboration.ts'
 import type { ToolDefinitionLike } from '../src/host/collaboration-tools.ts'
-import { OutcomeFileFailure, type FsTargetLike, type OutcomeWriteRequest } from '../src/host/outcome-writer.ts'
+import type { FileSystemLike, FsTargetLike } from '../src/host/outcome-writer.ts'
 
 // --- 假 Core -------------------------------------------------------------
 
@@ -352,42 +352,38 @@ function defaultAnalysis(input: JsonObject): JsonObject {
   }
 }
 
-// --- 假文件系统与 writer ------------------------------------------------
+// --- 假文件系统 --------------------------------------------------------
 
-interface FakeFs {
+interface FakeFs extends FileSystemLike {
   files: Map<string, Buffer>
-  kinds: Map<string, 'file' | 'directory'>
-  resolve(path: string, opts?: { cwd?: string }): Promise<FsTargetLike>
-  processPath(target: FsTargetLike): string
-  stat(target: FsTargetLike, signal?: AbortSignal): Promise<{ type: 'file' | 'directory' | 'other'; size?: number } | undefined>
-  writeText(target: FsTargetLike, content: string, expected?: unknown, signal?: AbortSignal, policy?: unknown): Promise<{ operation: 'create' | 'update' }>
-  readBytes(target: FsTargetLike, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array>
   readText(target: FsTargetLike): Promise<string>
 }
 
 function fakeFs(): FakeFs {
   const files = new Map<string, Buffer>()
-  const kinds = new Map<string, 'file' | 'directory'>()
+  function save(target: FsTargetLike, bytes: Buffer) {
+    const operation = files.has(target.displayPath) ? 'update' as const : 'create' as const
+    files.set(target.displayPath, bytes)
+    return { operation }
+  }
   const resolve = async (target: string, opts?: { cwd?: string }): Promise<FsTargetLike> => {
     const absolute = path.isAbsolute(target) ? path.normalize(target) : path.resolve(opts?.cwd ?? process.cwd(), target)
     return { displayPath: absolute, targetKey: absolute }
   }
   return {
     files,
-    kinds,
     resolve,
     processPath: (target) => target.displayPath,
     async stat(target) {
       const display = target.displayPath
       if (files.has(display)) return { type: 'file', size: files.get(display)?.length }
-      if (kinds.get(display) === 'directory') return { type: 'directory' }
       return undefined
     },
     async writeText(target, content) {
-      const operation = files.has(target.displayPath) ? 'update' : 'create'
-      files.set(target.displayPath, Buffer.from(content, 'utf8'))
-      kinds.set(target.displayPath, 'file')
-      return { operation }
+      return save(target, Buffer.from(content, 'utf8'))
+    },
+    async writeBytes(target, data) {
+      return save(target, Buffer.from(data))
     },
     async readBytes(target, _signal, maxBytes) {
       const data = files.get(target.displayPath)
@@ -401,26 +397,6 @@ function fakeFs(): FakeFs {
   }
 }
 
-/** 注入 writer：走假 fs 的实际写入语义，让 save 后的 validate 能真实读回。 */
-function makeInjectedWriter(fs: FakeFs, failure?: OutcomeFileFailure) {
-  return async (request: OutcomeWriteRequest): Promise<{ displayPath: string; absolutePath: string; operation: 'create' | 'update'; bytes: number }> => {
-    if (failure !== undefined) throw failure
-    const target = await fs.resolve(request.path, { ...(request.cwd === undefined ? {} : { cwd: request.cwd }) })
-    const before = await fs.stat(target)
-    const bytes = request.text !== null ? Buffer.from(request.text, 'utf8') : Buffer.from(request.bytes ?? new Uint8Array())
-    fs.files.set(target.displayPath, bytes)
-    fs.kinds.set(target.displayPath, 'file')
-    // 默认保存目录的父目录在真实链路里由助手创建；这里补登记以便后续 stat。
-    fs.kinds.set(path.dirname(target.displayPath), 'directory')
-    return {
-      displayPath: target.displayPath,
-      absolutePath: target.displayPath,
-      operation: before === undefined ? 'create' : 'update',
-      bytes: bytes.length,
-    }
-  }
-}
-
 // --- Adapter 装配 -------------------------------------------------------
 
 function makeAdapter(options: {
@@ -428,7 +404,6 @@ function makeAdapter(options: {
   analysis?: AnalysisHandler
   withInput?: boolean
   scope?: CollaborationScope
-  writer?: (request: OutcomeWriteRequest) => Promise<{ displayPath: string; absolutePath: string; operation: 'create' | 'update'; bytes: number }>
   now?: () => string
 } = {}) {
   const core = makeRefCore({ analysis: options.analysis, withInput: options.withInput, scope: options.scope })
@@ -446,7 +421,6 @@ function makeAdapter(options: {
     preStepTimeoutMs: 50,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.archiveResearch && { archiveResearch: options.archiveResearch }),
-    outcome: { writer: options.writer ?? makeInjectedWriter(fs) },
   })
   adapter.start(ctx as never)
   return { adapter, ctx, calls: core.calls, fs, logs }
@@ -918,14 +892,10 @@ for (const format of ['markdown', 'html', 'docx', 'pdf'] as const) {
 }
 
 test('成果 save 失败时返回可重试的真实原因和实际尝试路径', async () => {
-  const fs = fakeFs()
-  const failure = new OutcomeFileFailure(
-    'file-write-failed',
-    '保存成果失败（C:\\workspace\\dailyscreen\\outcomes\\x.md）：FS_PERMISSION_DENIED 权限不足',
-    '确认路径在工作区内、目录可写后按原内容重试',
-    'C:\\workspace\\dailyscreen\\outcomes\\x.md',
-  )
-  const { ctx } = makeAdapter({ writer: makeInjectedWriter(fs, failure) })
+  const { ctx, fs } = makeAdapter()
+  fs.writeText = async () => {
+    throw Object.assign(new Error('权限不足'), { code: 'FS_PERMISSION_DENIED' })
+  }
   const agent = fakeAgent()
   await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
   await seedMarketReads(ctx, agent, [SECURITY_A.securityId])
@@ -953,7 +923,6 @@ test('成果 validate 对缺失戳的文件返回缺失项；不存在时返回 
   const outcome = tool(ctx, 'dailyscreen_outcome')
   const fakePath = 'C:\\workspace\\note.md'
   fs.files.set(fakePath, Buffer.from('# 只有正文，没有戳\n', 'utf8'))
-  fs.kinds.set(fakePath, 'file')
 
   const invalid = await outcome.execute(
     { action: 'validate', path: fakePath },

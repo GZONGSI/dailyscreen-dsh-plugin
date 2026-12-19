@@ -108,9 +108,7 @@ import {
   type OutcomeWriteResult,
   type OutcomeWriterEnvironment,
   type SandboxPolicyServiceLike,
-  type SandboxProviderLike,
 } from './outcome-writer.ts'
-import type { SubprocessService } from './subprocess.ts'
 
 // 响应类型以契约为真源；这里只做转出，避免 Host 与 Client 各造一份。
 export type {
@@ -391,13 +389,6 @@ export interface CollaborationAdapterOptions {
    * 不依赖工作台是否打开，保证领取前与活跃期间都能看到另一端登记的挂起。
    */
   reconcileIntervalMs?: number
-  /** 普通成果文件链路（工单 02）；缺省从 root ctx 读取宿主服务。 */
-  outcome?: {
-    /** 已准备的 Python 解释器；二进制格式写入时使用。未准备时返回 null。 */
-    python?: () => Promise<string | null>
-    /** 测试注入：替代真实宿主写入；生产不传，按当前 ctx.fs/sandbox 执行。 */
-    writer?: (request: OutcomeWriteRequest) => Promise<OutcomeWriteResult>
-  }
 }
 
 function messageOf(error: unknown): string {
@@ -639,8 +630,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #blocked: BlockedRecord[] = []
   /** 随包分发的领域说明：协作与监控工作方法。 */
   readonly #skills: Array<{ name: string; description: string; content: string }> = []
-  /** 测试注入的成果写入；生产为 null，按当前 ctx 的 fs/sandbox 执行。 */
-  readonly #outcomeWriterOverride: ((request: OutcomeWriteRequest) => Promise<OutcomeWriteResult>) | null
   readonly #listeners: Array<() => void> = []
   readonly #tools: Array<() => void> = []
   #ctx: CollaborationHostContext | null = null
@@ -661,7 +650,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
       profileKey: 'profile-default',
       label: 'default',
     }
-    this.#outcomeWriterOverride = options.outcome?.writer ?? null
     this.#hold = new HoldController({
       log: (line) => this.#log(line),
       retryDelayMs: options.hold?.retryDelayMs,
@@ -937,48 +925,41 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (agent?.id !== sessionId || typeof cwd !== 'string' || cwd === '') {
       throw new HttpError(404, 'session-not-found', '请在有工作区的原生会话中打开文件')
     }
-    try {
-      const environment = this.#outcomeEnvironment()
-      if (request.action === 'archive' && this.#options.archiveResearch) {
-        const { name, bytes } = await readWorkspaceOutcome(environment, cwd, request.path, LOCAL_RESEARCH_LIMIT)
-        return this.#options.archiveResearch(name, bytes)
-      }
-      if (request.action === 'describe') return await describeResearchFile(environment, cwd, request.path)
-      const archiving = request.action === 'archive-method'
-      const selectingMethod = request.action === 'list-methods' || archiving || request.action === 'read-method' || request.action === 'save-method'
-      const catalog = this.#rootService<{
-        list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: ResearchMethod[] }>
-      }>('sessionSkillCatalog')
-      const available = selectingMethod ? await catalog?.list({ sessionId }, new AbortController().signal) : undefined
-      const methods = available ? await projectMethods(cwd, available.skills) : []
-      if (request.action === 'list-methods') {
-        const builtin = BUILTIN_RESEARCH_METHODS.map(name => {
-          const skill = readSkillMarkdown(join(this.#options.pluginRoot, 'skills', name, 'SKILL.md'))
-          return { name, description: skill?.description ?? '' }
-        })
-        return [...builtin, ...methods]
-      }
-      const methodPath = methods.find(skill => skill.name === request.name)?.path
-      const file = await accessResearchFile(environment, cwd, session,
-        archiving ? { action: 'read-method', name: request.name } : request, methodPath)
-      if (file.methodName && (archiving || request.action === 'save-method' || request.action === 'copy-method')) {
-        const archive = this.#options.archiveResearch
-        if (!archive) throw new HttpError(503, 'storage-unavailable', '本地方法目录尚未就绪')
-        try {
-          const saved = await archive(file.methodName + '.md', Buffer.from(file.text), 'methods')
-          if (archiving) return saved
-        } catch (error) {
-          if (archiving) throw error
-          file.archiveWarning = '工作区已保存，本地收录失败，请稍后重新收录。'
-        }
-      }
-      return file
-    } catch (error) {
-      if (error instanceof OutcomeFileFailure) {
-        throw new HttpError(409, error.code, error.message)
-      }
-      throw error
+    const environment = this.#outcomeEnvironment()
+    if (request.action === 'archive' && this.#options.archiveResearch) {
+      const { name, bytes } = await readWorkspaceOutcome(environment, cwd, request.path, LOCAL_RESEARCH_LIMIT)
+      return this.#options.archiveResearch(name, bytes)
     }
+    if (request.action === 'describe') return await describeResearchFile(environment, cwd, request.path)
+    const archiving = request.action === 'archive-method'
+    const selectingMethod = request.action === 'list-methods' || archiving || request.action === 'read-method' || request.action === 'save-method'
+    const catalog = this.#rootService<{
+      list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: ResearchMethod[] }>
+    }>('sessionSkillCatalog')
+    const available = selectingMethod ? await catalog?.list({ sessionId }, new AbortController().signal) : undefined
+    const methods = available ? await projectMethods(cwd, available.skills) : []
+    if (request.action === 'list-methods') {
+      const builtin = BUILTIN_RESEARCH_METHODS.map(name => {
+        const skill = readSkillMarkdown(join(this.#options.pluginRoot, 'skills', name, 'SKILL.md'))
+        return { name, description: skill?.description ?? '' }
+      })
+      return [...builtin, ...methods]
+    }
+    const methodPath = methods.find(skill => skill.name === request.name)?.path
+    const file = await accessResearchFile(environment, cwd, session,
+      archiving ? { action: 'read-method', name: request.name } : request, methodPath)
+    if (file.methodName && (archiving || request.action === 'save-method' || request.action === 'copy-method')) {
+      const archive = this.#options.archiveResearch
+      try {
+        if (!archive) throw new HttpError(503, 'storage-unavailable', '本地方法目录尚未就绪')
+        const saved = await archive(file.methodName + '.md', Buffer.from(file.text), 'methods')
+        if (archiving) return saved
+      } catch (error) {
+        if (archiving) throw error
+        file.archiveWarning = '工作区已保存，本地收录失败，请稍后重新收录。'
+      }
+    }
+    return file
   }
 
   /**
@@ -1893,21 +1874,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
   #outcomeEnvironment(): OutcomeWriterEnvironment {
     return {
       pluginRoot: this.#options.pluginRoot,
-      subprocess: this.#rootService<SubprocessService>('subprocess'),
       fs: this.#rootService<FileSystemLike>('fs'),
-      sandbox: this.#rootService<SandboxProviderLike>('sandbox'),
       sandboxPolicy: this.#rootService<SandboxPolicyServiceLike>('sandboxPolicy'),
-      python: this.#options.outcome?.python ?? (async () => null),
-      log: (line) => this.#log(line),
     }
   }
 
-  /** 保存成果：测试可注入 writer；生产按当前会话的 fs/sandbox 权限落盘。 */
+  /** 保存成果：按当前会话的文件权限落盘。 */
   async #writeOutcomeFile(
     exec: CollaborationToolExecution,
     request: Pick<OutcomeWriteRequest, 'path' | 'format' | 'text' | 'bytes'>,
   ): Promise<OutcomeWriteResult> {
-    const writer = this.#outcomeWriterOverride ?? createOutcomeFileWriter(this.#outcomeEnvironment())
+    const writer = createOutcomeFileWriter(this.#outcomeEnvironment())
     const session = exec.agent?.session
     const cwd = session?.header?.cwd
     const write = () => writer({

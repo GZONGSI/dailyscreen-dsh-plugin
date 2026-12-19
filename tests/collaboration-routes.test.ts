@@ -109,6 +109,10 @@ let executeFailure: Error | null = null
 const seen: { method: string; body?: unknown; sessionId?: string; refId?: string }[] = []
 
 const adapter = {
+  async researchFile(body: unknown) {
+    seen.push({ method: 'researchFile', body })
+    return {}
+  },
   async overview() {
     seen.push({ method: 'overview' })
     if (failure !== null) throw failure
@@ -211,11 +215,12 @@ const runtime = {
 let server: Server
 let origin = ''
 let rejected: 401 | undefined
+let peer: object | undefined
 
 before(async () => {
   const handler = createApiHandler(runtime, () => rejected, undefined, adapter)
   server = createServer((req, res) => {
-    void handler(req, res).catch(() => {
+    void handler(req, res, peer).catch(() => {
       if (!res.headersSent) res.writeHead(500).end()
     })
   })
@@ -239,6 +244,24 @@ function post(route: string, body: unknown): Promise<Response> {
     body: JSON.stringify(body),
   })
 }
+
+test('人工文件写入只信宿主认证的所有者，不采用请求体中的身份', async () => {
+  seen.length = 0
+  try {
+    for (const action of ['save', 'save-method', 'copy-method']) {
+      const body = { action, principal: { kind: 'owner' }, sessionId: 's1' }
+      peer = undefined
+      assert.equal((await post('/research-file', body)).status, 403)
+      peer = { principal: { kind: 'share-viewer' } }
+      assert.equal((await post('/research-file', body)).status, 403)
+      peer = { principal: { kind: 'owner' } }
+      assert.equal((await post('/research-file', body)).status, 200)
+    }
+    assert.equal(seen.length, 3)
+  } finally {
+    peer = undefined
+  }
+})
 
 test('GET /collaboration/overview 与 /sessions 返回协作投影', async () => {
   seen.length = 0

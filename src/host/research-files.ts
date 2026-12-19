@@ -5,7 +5,7 @@ import { outcomeFormatOfPath, parseOutcomeMarker } from '../contracts/outcome.ts
 import { BUILTIN_RESEARCH_METHODS, PROJECT_SKILL_DIRECTORY, RESEARCH_DIRECTORY, type ResearchFileDescription, type ResearchMethod, type ResearchTextFile } from '../contracts/research.ts'
 import { HttpError } from './http.ts'
 import { extractOutcomeText } from './outcome-files.ts'
-import { createOutcomeFileWriter, type OutcomeWriterEnvironment } from './outcome-writer.ts'
+import type { FsTargetLike, OutcomeWriteRequest, OutcomeWriterEnvironment } from './outcome-writer.ts'
 
 export const RESEARCH_TEXT_LIMIT = 256 * 1024
 const DESCRIBE_LIMIT = 1024 * 1024
@@ -25,12 +25,14 @@ async function checkWorkspacePath(cwd: string, path: string): Promise<void> {
       return null
     })
     if (info !== null) {
-      const location = relative(root, await realpath(target))
-      if (info.isSymbolicLink() || location === '..' || location.startsWith(`..${sep}`) || isAbsolute(location)) {
+      const location = relative(root, target)
+      if (info.isSymbolicLink() || relative(target, await realpath(target)) !== '' ||
+          location === '..' || location.startsWith(`..${sep}`) || isAbsolute(location)) {
         throw new HttpError(403, 'outside-workspace', '文件必须位于当前会话工作区内')
       }
       return
     }
+    if (target === root) throw new HttpError(409, 'workspace-changed', '工作区已变更，请重新打开')
     target = dirname(target)
   }
 }
@@ -64,6 +66,37 @@ export async function projectMethods(cwd: string, skills: ResearchMethod[]) {
   return items
 }
 
+function workspaceFs(env: OutcomeWriterEnvironment) {
+  if (!env.fs) throw new HttpError(503, 'research-files-unavailable', '宿主文件服务尚未就绪')
+  return env.fs
+}
+
+// 仅工作台文本操作使用单次工作区授权，不更改会话，也不向 Agent 工具暴露权限参数。
+async function writeWorkbenchText(
+  env: OutcomeWriterEnvironment, cwd: string, session: unknown, target: FsTargetLike,
+  text: string, intent: NonNullable<OutcomeWriteRequest['intent']>,
+) {
+  const fs = workspaceFs(env)
+  const policy = env.sandboxPolicy?.resolve({ session, mode: 'workspace-write' })
+  if (policy?.mode !== 'workspace-write') throw new HttpError(503, 'sandbox-unavailable', '无法确认工作区写入权限')
+  if (relative(await realpath(cwd), await realpath(policy.workspaceRoot)) !== '') {
+    throw new HttpError(409, 'workspace-changed', '会话工作区已变更，请重新打开文件')
+  }
+  try {
+    return await fs.writeText(target, text, intent, undefined, policy)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'FS_STALE_VERSION') throw new HttpError(409, 'research-file-changed', '文件已被修改，请重新打开后合并')
+    if (code === 'FS_NOT_OBSERVED' || code === 'FS_ALREADY_EXISTS') {
+      throw new HttpError(409, 'method-exists', '项目中已有同名方法，请打开现有方法编辑')
+    }
+    if (code === 'FS_SANDBOX_DENIED' || code === 'FS_PERMISSION_DENIED') {
+      throw new HttpError(403, 'file-write-denied', '工作区文件不可写，请检查文件位置和目录权限')
+    }
+    throw new HttpError(409, 'file-write-failed', `保存 ${target.displayPath} 失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 export async function accessResearchFile(
   env: OutcomeWriterEnvironment,
   cwd: string,
@@ -71,7 +104,6 @@ export async function accessResearchFile(
   request: Record<string, unknown>,
   methodPath?: string,
 ): Promise<ResearchTextFile> {
-  const writer = createOutcomeFileWriter(env)
   if (request.action === 'copy-method') {
     const name = BUILTIN_RESEARCH_METHODS.find((item) => item === request.name)
     if (name === undefined) throw new HttpError(400, 'invalid-input', '找不到该内置研究方法')
@@ -80,10 +112,8 @@ export async function accessResearchFile(
     const path = `${PROJECT_SKILL_DIRECTORY}/${localName}/SKILL.md`
     const source = await readFile(join(env.pluginRoot, 'skills', name, 'SKILL.md'), 'utf8')
     await checkWorkspacePath(cwd, path)
-    await writer({
-      path, session, cwd, format: 'markdown', bytes: null, intent: { kind: 'createIfAbsent' },
-      text: source.replace(/^name:.*$/m, `name: ${localName}`),
-    })
+    const target = await workspaceFs(env).resolve(path, { cwd })
+    await writeWorkbenchText(env, cwd, session, target, source.replace(/^name:.*$/m, `name: ${localName}`), { kind: 'createIfAbsent' })
     return accessResearchFile(env, cwd, session, { action: 'read-method', name: localName }, join(cwd, path))
   }
   const isMethod = request.action === 'read-method' || request.action === 'save-method'
@@ -97,13 +127,13 @@ export async function accessResearchFile(
     throw new HttpError(400, 'invalid-input', '请选择工作区研究文本或当前会话可用的 Skill 源文件')
   }
   if (!isMethod) await checkWorkspacePath(cwd, path)
-  const fs = env.fs
-  if (fs === undefined) throw new HttpError(503, 'research-files-unavailable', '宿主文件服务尚未就绪')
+  const fs = workspaceFs(env)
   const target = await fs.resolve(path, { cwd })
   const info = await fs.stat(target)
   if (info?.type !== 'file' || typeof info.version !== 'string') {
     throw new HttpError(404, 'research-file-not-found', '文件已移走或无法读取版本')
   }
+  if (info.size !== undefined && info.size > RESEARCH_TEXT_LIMIT) throw new HttpError(413, 'file-too-large', '文本超过工作台编辑上限')
   let version = info.version
   if (saving) {
     const { text, version: editedVersion } = request
@@ -111,13 +141,12 @@ export async function accessResearchFile(
       throw new HttpError(400, 'invalid-input', '保存需要原文件版本及不超过 256 KB 的文本')
     }
     if (version !== editedVersion || path !== request.path) throw new HttpError(409, 'research-file-changed', '文件已被修改，请重新打开后合并')
-    const saved = await writer({ path, session, cwd, format: 'markdown', text, bytes: null, intent: { kind: 'replaceIfVersion', version } })
+    const saved = await writeWorkbenchText(env, cwd, session, target, text, { kind: 'replaceIfVersion', version })
     if (saved.version === undefined) throw new HttpError(409, 'research-file-unconfirmed', '宿主没有返回本次写入版本，请重新打开核对内容')
     version = saved.version
   } else if (request.action !== 'read' && request.action !== 'read-method') {
     throw new HttpError(400, 'invalid-input', '无法识别文件操作')
   }
-  if (info.size !== undefined && info.size > RESEARCH_TEXT_LIMIT) throw new HttpError(413, 'file-too-large', '文本超过工作台编辑上限')
   const bytes = await fs.readBytes(target, undefined, RESEARCH_TEXT_LIMIT).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'FS_TOO_LARGE') throw new HttpError(413, 'file-too-large', '文本超过工作台编辑上限')
     throw error

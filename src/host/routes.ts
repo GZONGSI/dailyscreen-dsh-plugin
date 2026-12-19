@@ -237,7 +237,7 @@ export function createApiHandler(
       if (rejection === 503) throw new HttpError(503, 'connection-unavailable', '宿主认证尚未就绪，请稍后重试')
       if (rejection === 401) throw new HttpError(401, 'unauthenticated', '请通过宿主登录后重试')
       if (rejection === 403) throw new HttpError(403, 'forbidden', '宿主拒绝了该来源的请求')
-      await dispatch(runtime, req, res, assistant, collaboration)
+      await dispatch(runtime, req, res, assistant, collaboration, peer)
     } catch (error) {
       // 兜底：任何未预期异常都要变成一个可读的 JSON 错误，绝不让连接悬着。
       if (error instanceof HttpError) {
@@ -259,6 +259,7 @@ async function dispatch(
   res: ServerResponse,
   assistant?: AssistantPackage,
   collaboration?: CollaborationAdapter,
+  peer?: object,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = url.pathname
@@ -332,7 +333,15 @@ async function dispatch(
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     if (collaboration === undefined) throw new HttpError(503, 'collaboration-unavailable', '会话接入尚未就绪')
-    writeJson(res, 200, await collaboration.researchFile(await readJsonBody(req, RESEARCH_TEXT_LIMIT * 6 + 4096)))
+    const body = await readJsonBody(req, RESEARCH_TEXT_LIMIT * 6 + 4096)
+    if (isRecord(body) && (body.action === 'save' || body.action === 'save-method' || body.action === 'copy-method')) {
+      // 只信宿主认证的调用方，请求体不能声明自己是人工操作。
+      const principal = isRecord(peer) ? peer.principal : undefined
+      if (!isRecord(principal) || principal.kind !== 'owner') {
+        throw new HttpError(403, 'owner-required', '请在工作区所有者的工作台中保存文件')
+      }
+    }
+    writeJson(res, 200, await collaboration.researchFile(body))
     return
   }
 
