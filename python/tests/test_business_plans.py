@@ -7,7 +7,7 @@ from dailyscreen_plugin.core import CoreError
 
 SID = "000001.SZ"
 JOIN = dict(action="join", securityId=SID, groupId="default")
-STAR = dict(action="star", securityId=SID, groupId="default", starred=True, reason="关注")
+STAR = dict(action="star", securityId=SID, groupId="default", starred=True)
 NOTE = dict(action="note.create", securityId=SID, body="测试")
 
 
@@ -77,7 +77,7 @@ class BusinessTest(CollaborationTestBase):
         with self.assertRaises(CoreError):
             self.manual(plan["id"])
 
-    def test_undo_membership_with_reason_and_join_time(self):
+    def test_undo_membership_with_star_and_join_time(self):
         plan = self.plan([JOIN, STAR])
         self.finish(plan)
         before = self.current()["items"][-1]["after"]["members"][0]
@@ -203,14 +203,12 @@ class BusinessTest(CollaborationTestBase):
         self.assertEqual(self.plan([], undo=plan["id"])["done"], 2)
         self.assertEqual(self.core.read("note.list", {"securityId": SID})["notes"][0]["body"], NOTE["body"])
 
-    def test_star_sequence_and_whitespace(self):
-        self.finish(self.plan([JOIN, STAR]))
-        self.start()
-        plan = self.plan([dict(STAR, reason="   "), STAR, dict(STAR, reason="   ")])
-        self.assertEqual((plan["count"], plan["total"], plan["status"]), (1, 3, "pending"))
-        self.assertEqual(self.current()["items"][0]["effect"]["removedReason"], "关注")
-        self.finish(plan)
+    def test_star_ignores_legacy_reason(self):
+        self.finish(self.plan([JOIN, dict(STAR, reason="关注")]))
         self.assertIsNone(self.current()["items"][-1]["after"]["members"][0]["star_reason"])
+        self.start()
+        self.assertEqual(self.plan([dict(STAR, reason="修改")])["count"], 0)
+        self.assertEqual(self.current()["skipped"], [STAR])
 
     def test_undo_join_only_asks_when_emptying_group(self):
         first = self.plan([JOIN])
@@ -244,7 +242,7 @@ class BusinessTest(CollaborationTestBase):
         self.start()
         self.assertEqual(self.plan([JOIN, STAR])["count"], 0)
         self.start()
-        self.assertEqual(self.plan([{**STAR, "starred": False}])["status"], "pending")
+        self.assertEqual(self.plan([{**STAR, "starred": False}])["status"], "running")
 
     def test_denied(self):
         plan = self.plan([NOTE], "choose")
@@ -312,7 +310,7 @@ class BusinessTest(CollaborationTestBase):
         plan = self.plan([dict(action="group.delete", groupId=gid)])
         self.assertEqual(plan["status"], "pending")
         effect = self.current()["items"][0]["effect"]
-        self.assertEqual((effect["stars"], effect["reasons"], effect["exitAllCount"]), (1, 1, 0))
+        self.assertEqual((effect["stars"], effect["exitAllCount"]), (1, 0))
         self.send("allow", planId=plan["id"])
         self.command("observation.group.rename", dict(groupId=gid, expectedRevision=effect["revision"], name="改名"))
         self.assertEqual(self.step(plan)["status"], "failed")

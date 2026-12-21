@@ -388,6 +388,11 @@ test('观察详情按证券分页，监控星标只读观察关系', async () =>
   const detail = await fetch(url('/observation/security?securityId=000001.SZ&offset=20'))
   assert.equal(detail.status, 200)
   assert.deepEqual(reads.at(-1), { kind: 'security.detail', input: { securityId: '000001.SZ', offset: 20 } })
+  for (const records of ['imports', 'observation']) {
+    const response = await fetch(url('/observation/security?securityId=000001.SZ&offset=10&records=' + records))
+    assert.equal(response.status, 200)
+    assert.deepEqual(reads.at(-1), { kind: 'security.detail', input: { securityId: '000001.SZ', offset: 10, records } })
+  }
   const memberships = await fetch(url('/observation/memberships?securityId=000001.SZ'))
   assert.equal(memberships.status, 200)
   assert.deepEqual(reads.at(-1), { kind: 'observation.memberships', input: { securityId: '000001.SZ' } })

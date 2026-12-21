@@ -106,5 +106,5 @@ export async function saveCodesTxt(
   }
 }
 
-/** 交接命令的来源标签（受 Python 侧 1..40 字符限制）。 */
+/** 交接命令的来源标签（与导入批次名称共用长度限制）。 */
 export const HANDOFF_SOURCE = WENCAI_SOURCE_LABEL

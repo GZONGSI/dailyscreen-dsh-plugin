@@ -299,7 +299,7 @@ export function RuleCard(props: {
 
 function ruleDetailText(ruleKey: MonitorRuleKey): string {
   return {
-    R1: '曾搁置或暂不关注的入选证券，累计涨幅与期间回撤同时满足条件。',
+    R1: '曾搁置或暂不关注的导入证券，累计涨幅与期间回撤同时满足条件。',
     R2: '日收盘价突破此前区间的高点或低点。',
     R3: '当日成交量相对前期均量放大，并达到同方向涨跌条件。',
     R5: '阶段回撤后出现明确修复。',

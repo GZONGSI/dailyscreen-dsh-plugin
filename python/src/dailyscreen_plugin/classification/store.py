@@ -88,6 +88,32 @@ def selections(conn: sqlite3.Connection, security_id: str | None = None) -> dict
     return grouped
 
 
+def import_days(conn: sqlite3.Connection, security_id: str, offset: int, limit: int) -> dict[str, Any]:
+    """导入记录按日期分页，同日各批次一起展示。"""
+    total = conn.execute(
+        "SELECT COUNT(*) FROM daily_selections WHERE security_id = ?", (security_id,)
+    ).fetchone()[0]
+    rows = conn.execute(
+        """
+        SELECT s.import_date, b.batch_id, b.source_name, b.source_kind, b.received_at
+        FROM selection_sources s JOIN import_batches b ON b.batch_id = s.batch_id
+        WHERE s.security_id = ? AND s.import_date IN (
+            SELECT import_date FROM daily_selections WHERE security_id = ?
+            ORDER BY import_date DESC LIMIT ? OFFSET ?
+        )
+        ORDER BY s.import_date DESC, b.received_at DESC, s.rowid DESC
+        """,
+        (security_id, security_id, limit, offset),
+    )
+    days = {}
+    for row in rows:
+        days.setdefault(row["import_date"], []).append({
+            "batchId": row["batch_id"], "name": row["source_name"],
+            "kind": row["source_kind"], "receivedAt": row["received_at"],
+        })
+    return {"total": total, "days": [{"date": day, "batches": items} for day, items in days.items()]}
+
+
 def sources(conn: sqlite3.Connection, security_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """每个候选的来源证据（按追加时间升序）。"""
     rows = conn.execute(

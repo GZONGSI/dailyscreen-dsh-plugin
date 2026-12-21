@@ -254,11 +254,11 @@ export function DetailPanel(props: DetailPanelProps): React.ReactElement {
 
       {detail.securityId === null ? null : (
         <details className="ds-monitor-tech">
-          <summary>所在观察组与星标</summary>
+          <summary>所在观察组</summary>
           {props.starLoading && props.starSecurity === null ? <p className="ds-monitor-caption">正在读取所在观察组…</p>
             : props.starSecurity === null
-              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败，请点击股票名称进入证券详情设置星标。'}</p>
-              : <GroupStarSection key={props.starSecurity.securityId} security={props.starSecurity} allowJoin onChanged={props.onStarsChanged} />}
+              ? <p className="ds-monitor-caption">{props.starError ?? '所在观察组读取失败，请点击股票名称查看证券详情。'}</p>
+              : <GroupStarSection key={props.starSecurity.securityId} security={props.starSecurity} onChanged={props.onStarsChanged} />}
         </details>
       )}
 

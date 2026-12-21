@@ -43,7 +43,7 @@ class _BlockingCore:
         self.started_at = "2026-11-28T00:00:00+00:00"
         self.started = threading.Event()
         self.gate = threading.Event()
-        self.drained = False
+        self.drained = threading.Event()
         self.opened_connections = 0
         self.closed_connections: list[str] = []
 
@@ -84,7 +84,7 @@ class _BlockingCore:
         return {"receipt": {}, "result": {}}
 
     def begin_drain(self) -> None:
-        self.drained = True
+        self.drained.set()
 
 
 class _ServerHarness:
@@ -368,7 +368,8 @@ class TcpCoreInProcessTest(unittest.TestCase):
         while self.harness.server.state != DRAINING and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(self.harness.server.state, DRAINING)
-        self.assertTrue(self.harness.core.drained, "进入收尾时必须先暂停定时任务")
+        # 服务先在锁内拒绝新请求，释放锁后才调用 begin_drain。
+        self.assertTrue(self.harness.core.drained.wait(5), "结算在途请求前必须暂停定时任务")
 
         with closing(socket.create_connection(("127.0.0.1", record["port"]), timeout=10)) as sock:
             sock.settimeout(10)
@@ -406,7 +407,7 @@ class TcpCoreInProcessTest(unittest.TestCase):
             self.harness.server._last_change = time.monotonic() - 60.0
             self.assertTrue(self.harness.server._maybe_idle_shutdown())
             self.assertEqual(self.harness.server.state, DRAINING)
-        self.assertTrue(self.harness.core.drained, "进入空闲收尾时必须先暂停定时任务")
+        self.assertTrue(self.harness.core.drained.is_set(), "进入空闲收尾时必须先暂停定时任务")
         self.assertIsNotNone(self.harness.server._drain_thread)
 
     def test_rejected_handshakes_are_removed_from_connection_records(self) -> None:

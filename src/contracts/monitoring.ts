@@ -13,7 +13,7 @@ export type MonitorRuleKey = (typeof MONITOR_RULE_KEYS)[number]
 
 /** 规则名称与关注的变化；界面与规则表共用。 */
 export const MONITOR_RULE_LABELS: Record<MonitorRuleKey, { name: string; detail: string }> = {
-  R1: { name: '入选后走得稳', detail: '曾搁置或暂不关注的入选股票，累计涨幅与期间回撤同时满足条件。' },
+  R1: { name: '导入后走稳', detail: '曾搁置或暂不关注的导入股票，累计涨幅与期间回撤同时满足条件。' },
   R2: { name: '创近期新高或新低', detail: '日收盘价突破此前区间的高点或低点。' },
   R3: { name: '放量上涨或下跌', detail: '当日成交量相对前期均量放大，并达到同方向涨跌条件。' },
   R5: { name: '回撤后修复', detail: '阶段回撤后出现明确修复。' },

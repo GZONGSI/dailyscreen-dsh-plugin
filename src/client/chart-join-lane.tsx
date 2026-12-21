@@ -71,8 +71,8 @@ export function ChartJoinLane({ chart, joins }: { chart: IChartApi; joins: Joins
           {entries.map(({ date, group, startDate }) => (
             <div key={`${date}:${group}`}>
               <strong>{group}</strong>
-              <div>加入日期：{date}</div>
-              <div>表现起算日：{startDate}</div>
+              <div>加入本组日期：{date}</div>
+              <div>对应交易日：{startDate}</div>
             </div>
           ))}
         </div>

@@ -35,7 +35,7 @@ import { attachReference, useReferenceAttachment } from './reference.tsx'
 import { DeliverToSessionDialog, researchTarget, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
-import { GearIcon } from './icons.tsx'
+import { DetailIcon, GearIcon } from './icons.tsx'
 import { useChartPreview } from './market-chart.tsx'
 import { SecurityDetailCard } from './observation-detail.tsx'
 import { ObservationMembers } from './observation-members.tsx'
@@ -43,8 +43,8 @@ import { button, card, errorText, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const SORT_LABELS: Record<ObservationSort, string> = {
-  joined: '加入日期 · 最新',
-  joined_asc: '加入日期 · 最早',
+  joined: '本轮观察日期 · 最新',
+  joined_asc: '本轮观察日期 · 最早',
   name: '名称 · 升序',
   name_desc: '名称 · 降序',
   code: '代码 · 升序',
@@ -621,6 +621,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     }
   }
 
+  const sortLabels = view?.state.groupId ? {
+    ...SORT_LABELS, joined: '加入本组日期 · 最新', joined_asc: '加入本组日期 · 最早',
+  } : SORT_LABELS
   const sortValue = savingSort ?? view?.state.sort ?? 'joined'
   const selectSort = async (sort: ObservationSort) => {
     setSortOpen(false)
@@ -693,7 +696,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
     }
-  }, [groupActions, editing])
+  }, [groupActions, editing, narrow])
 
   React.useEffect(() => {
     if (deleting !== null && deleteDialog.current?.open === false) deleteDialog.current.showModal()
@@ -755,10 +758,13 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 )
               })}
             </ul>
-            <button type="button" style={button(false)} aria-expanded={creatingGroup}
+            <button type="button" aria-expanded={creatingGroup} aria-label="新建观察组"
+              title={narrow ? '新建观察组' : undefined}
+              className={narrow ? 'ds-observation-header-control ds-detail-icon' : undefined}
+              style={narrow ? undefined : button(false)}
               disabled={view === null || groupBusy}
               onClick={() => setCreatingGroup((open) => !open)}>
-              新建观察组
+              {narrow ? <DetailIcon name="plus" /> : '新建观察组'}
             </button>
           </div>
           {view !== null && groups.length === 0 ? <span style={note}>还没有观察组</span> : null}
@@ -776,6 +782,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
           ) : null}
           {groupActions === undefined ? null : (
             <div id={groupActionsPanelId} className="ds-observation-group-actions"
+              data-icons={narrow && !editing ? '' : undefined}
               {...{ popover: 'auto' }}
               ref={groupActionsRef} role="group" aria-label={`管理观察组 ${groupActions.name}`} tabIndex={-1}
               onKeyDown={(event) => {
@@ -800,34 +807,33 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   }}>取消</button>
                 </form>
               ) : (
-                <div style={row}>
-                  <strong>{groupActions.name}</strong>
-                  <button type="button" style={button(false)} disabled={groupBusy}
-                    aria-label={`重命名 ${groupActions.name}`}
+                <div className="ds-group-action-grid">
+                  <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
+                    title="重命名" aria-label={`重命名 ${groupActions.name}`}
                     onClick={() => {
                       setEditing(groupActions)
                       setEditName(groupActions.name)
                     }}>
-                    重命名
+                    {narrow ? <DetailIcon name="rename" /> : '重命名'}
                   </button>
                   {props.onOpenMonitoringReview === undefined ? null : (
-                    <button type="button" style={button(false)} disabled={groupBusy}
-                      aria-label={`按观察组 ${groupActions.name} 进入周期复盘`}
+                    <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
+                      title="周期复盘" aria-label={`按观察组 ${groupActions.name} 进入周期复盘`}
                       onClick={() => {
                         setGroupActionsId(null)
                         props.onOpenMonitoringReview?.({ groupId: groupActions.groupId })
                       }}>
-                      周期复盘
+                      {narrow ? <DetailIcon name="review" /> : '周期复盘'}
                     </button>
                   )}
-                  <button type="button" style={button(false, true)} disabled={groupBusy}
-                    aria-label={`删除 ${groupActions.name}`}
+                  <button type="button" style={{ ...button(false, true), paddingInline: 4 }} disabled={groupBusy}
+                    title="删除" aria-label={`删除 ${groupActions.name}`}
                     onClick={() => {
                       setGroupActionsId(null)
                       groupActionsTrigger.current?.focus({ preventScroll: true })
                       void openDelete(groupActions)
                     }}>
-                    删除
+                    {narrow ? <DetailIcon name="trash" /> : '删除'}
                   </button>
                 </div>
               )}
@@ -868,11 +874,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     <button type="button" className="ds-observation-header-control" aria-label="观察证券排序"
                       aria-haspopup="dialog" aria-expanded={sortOpen} value={sortValue}
                       disabled={view === null || viewBusy} onClick={() => setSortOpen(!sortOpen)}>
-                      {SORT_LABELS[sortValue]}
+                      {sortLabels[sortValue]}
                     </button>
                     {sortOpen && props.active && !viewBusy ? (
                       <ToolbarPopup label="排序方式" onClose={() => setSortOpen(false)}>
-                        {Object.entries(SORT_LABELS).map(([value, label]) => (
+                        {Object.entries(sortLabels).map(([value, label]) => (
                           <button key={value} type="button" aria-pressed={value === sortValue}
                             disabled={!quoteSortSupported && /^(close|changePct|performance)/.test(value)}
                             onClick={() => void selectSort(value as ObservationSort)}>{label}</button>
@@ -934,6 +940,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               {detail === null ? null : (
                 <SecurityDetailCard
                   candidate={detail}
+                  availableGroups={view?.groupTotal === groups.length ? groups : undefined}
                   nearby={nearby}
                   listedQuote={stocks.find((stock) => stock.securityId === detail.securityId)}
                   groupId={view?.state.groupId ?? null}

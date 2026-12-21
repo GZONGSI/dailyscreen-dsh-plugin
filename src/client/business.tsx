@@ -62,14 +62,11 @@ function OperationItem({ row, active, undo }: {
       {row.effect.joinedAt != null && ' · 恢复入组时间 ' + new Date(String(row.effect.joinedAt)).toLocaleString()}
       {row.effect.restoreBody != null && ' · 恢复正文 ' + String(row.effect.restoreBody)}
       {row.effect.restoreName != null && ' · 恢复组名 ' + String(row.effect.restoreName)}
-      {row.effect.reason != null && ' · 恢复理由 ' + String(row.effect.reason)}
       {!undo && i.action === 'star' && (i.starred ? ' 加星' : ' 取消星标')}
-      {!undo && i.reason != null && ' 理由 ' + String(i.reason)}
       {!undo && i.body != null && ' 正文 ' + String(i.body)}
-      {row.effect.removedReason != null && ' 清除理由 ' + String(row.effect.removedReason)}
       {row.effect.emptyGroup === true && ' 清空观察组'}
       {i.action === 'group.delete' && <div>涉及 {String(row.effect.memberCount)} 只，离开全部组 {String(row.effect.exitAllCount)} 只，
-        清除 {String(row.effect.stars)} 个星标和 {String(row.effect.reasons)} 条理由，转为暂不关注 {String(row.effect.observedToDismissed)} 只。
+        清除 {String(row.effect.stars)} 个星标，转为暂不关注 {String(row.effect.observedToDismissed)} 只。
         {String(row.effect.notice)}</div>}
       {row.effect.lastGroup === true && ' 离开全部观察组'}
       {row.effect.state != null && ' 归类变为 ' + (states[String(row.effect.state)] ?? String(row.effect.state))}

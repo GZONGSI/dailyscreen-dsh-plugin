@@ -105,16 +105,14 @@ def preview(core, plan, allowed=None):
             was = member(r["before"], gid)
             current = member(r["after"], gid)
             if was:
-                effect.update(starred=bool(was["starred"]), reason=was["star_reason"], joinedAt=was["created_at"])
-            if current and current["star_reason"] and not (was and was["star_reason"]):
-                effect["removedReason"] = current["star_reason"]
+                effect.update(starred=bool(was["starred"]), joinedAt=was["created_at"])
             if current and not was:
                 effect["removeMember"] = True
                 effect["emptyGroup"] = r["effect"].get("firstMember", True)
         rows.append(dict(item=item, key=r["key"], before=r["after"], effect=effect,
                          original=r["requestId"], originalAt=r["committedAt"], requestId="ds-undo-" + uuid.uuid4().hex,
                          important=any(effect.get(k) for k in (
-                             "deleteNote", "deleteGroup", "emptyGroup", "removedReason"))))
+                             "deleteNote", "deleteGroup", "emptyGroup"))))
     if not rows:
         raise invalid("没有仍可撤销的项目，请核对原操作")
     return rows
@@ -160,13 +158,12 @@ def restore(conn, row, expected, actor, rid, stamp):
                              (old["created_at"], sid, gid))
             elif actual and not old:
                 groups.remove_memberships(conn, sid, [gid], stamp, **meta)
-            if old and (not actual or (old["starred"], old["star_reason"]) !=
-                        (actual["starred"], actual["star_reason"])):
-                values = dict(starred=bool(old["starred"]), reason=old["star_reason"])
-                previous = groups.set_star(conn, sid, gid, changed_at=stamp, **values)
+            if old and (not actual or old["starred"] != actual["starred"]):
+                starred = bool(old["starred"])
+                previous = groups.set_star(conn, sid, gid, starred=starred)
                 groups.bump_group(conn, gid, stamp)
-                groups.record_star_event(conn, group_id=gid, security_id=sid, acted_at=stamp, **values,
-                                         before_starred=previous["starred"], before_reason=previous["reason"], **meta)
+                groups.record_star_event(conn, group_id=gid, security_id=sid, acted_at=stamp, starred=starred,
+                                         before_starred=previous["starred"], **meta)
         if before["state"] != current["state"]:
             cid = before["candidate_id"]
             candidates.update_candidate(conn, cid, state=before["state"], last_action_at=stamp, last_action="undo")

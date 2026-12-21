@@ -770,7 +770,7 @@ class MonitoringService:
             "nextStep": (
                 "以上依据按固定评估读回，补数或新版本不改变这些测量值。"
                 if fixed
-                else "可附上原生引用继续分析，或在该观察组的个股详情里设置星标。"
+                else "可附上原生引用继续分析。"
             ),
         }
 
@@ -1597,7 +1597,7 @@ class MonitoringService:
                     ):
                         calendar_gap = rule_functions.insufficient_result(
                             reason=(
-                                "读取视图不足以确定入选基准日到评估日的全部交易日，"
+                                "读取视图不足以确定导入基准日到评估日的全部交易日，"
                                 "无法按完整区间判断；补全交易日历或行情后再评估。"
                             ),
                             coverage={

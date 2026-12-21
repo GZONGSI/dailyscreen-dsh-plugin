@@ -32,7 +32,7 @@ export const STATS_IMPORT_METRICS = [
 ] as const
 export type StatsImportMetric = (typeof STATS_IMPORT_METRICS)[number]
 
-/** 归类动作名；`reopened` 表示跨日再次入选后重新入队，`cleared` 是主动清理出池。 */
+/** 归类动作名；`reopened` 表示跨日再次导入后重新入队，`cleared` 是主动清理出池。 */
 export const STATS_CLASSIFICATION_ACTIONS = [
   'later',
   'dismissed',
@@ -140,7 +140,7 @@ export interface StatsImportBucket {
   duplicateRows: number
 }
 
-/** 导入汇总；`multiSelections` 是区间内多次入选的证券数。 */
+/** 导入汇总；`multiSelections` 是区间内多日导入的证券数。 */
 export interface StatsImportTotals extends StatsImportBucket {
   multiSelections: number
 }
@@ -276,7 +276,7 @@ export interface StatsImportBatchItem {
   completedAt: string | null
 }
 
-/** 一只证券在某个导入日的入选；同日的每个来源都可追溯。 */
+/** 一只证券在某个导入日的导入；同日的每个来源都可追溯。 */
 export interface StatsImportSelectionItem {
   kind: 'selection'
   importDate: string
@@ -284,7 +284,7 @@ export interface StatsImportSelectionItem {
   code: string
   name: string
   firstSelectedOn: string | null
-  /** 该证券在查询范围内共有多少个入选日。 */
+  /** 该证券在查询范围内共有多少个导入日。 */
   selectionCount: number
   sourceCount: number
   sources: Array<{ batchId: string; sourceName: string }>
@@ -316,7 +316,7 @@ export interface StatsImportDuplicateItem {
   reason: string | null
 }
 
-/** 区间内有入选的证券（每只一行）；`multi-selections` 与「去重证券」共用。 */
+/** 区间内有导入的证券（每只一行）；`multi-selections` 与「去重证券」共用。 */
 export interface StatsImportSecurityItem {
   kind: 'security'
   securityId: string

@@ -7,7 +7,6 @@ import uuid
 from ..classification.models import TARGET_STATES
 from ..domain import DomainError, request_fingerprint
 from ..monitoring import store as monitor_store
-from ..observation.models import normalize_star_reason
 from ..request_context import current_context
 from . import store, history
 from .models import invalid
@@ -103,23 +102,20 @@ def prepare(core, conn, item):
         key = ["member", gid, sid]
         members = {m["group_id"]: m for m in before["members"]}
         member = members.get(gid)
-        reason = member and member["star_reason"]
         if action == "star":
             if not member or not isinstance(item.get("starred"), bool):
                 raise invalid("请核对组内成员及星标目标")
-            new_reason = normalize_star_reason(item.get("reason", reason)) if item["starred"] else None
-            if bool(member["starred"]) == item["starred"] and (reason or "") == (new_reason or ""):
+            if bool(member["starred"]) == item["starred"]:
                 return None
             name = "observation.star.set"
-            args = {"groupId": gid, "securityId": sid, "starred": item["starred"], "reason": new_reason,
+            args = {"groupId": gid, "securityId": sid, "starred": item["starred"],
                     "expectedRevision": before["group"]["revision"]}
-            important = bool(reason and not new_reason)
         else:
             if action == "leave" and not member:
                 return None
             if action == "join" and member and before["state"] == "observed":
                 return None
-            important = bool(action == "leave" and (reason or not member["created_at"]))
+            important = bool(action == "leave" and not member["created_at"])
             name = "observation.observe" if action == "join" else "observation.leave"
             revisions = {k: v["revision"] for k, v in members.items()}
             revisions[gid] = before["group"]["revision"]
@@ -139,8 +135,6 @@ def prepare(core, conn, item):
                     effect["emptyGroup"] = True
             effect.update(lastGroup=action == "leave" and len(members) == 1,
                           removedStar=bool(action == "leave" and member and member["starred"]))
-        if important and reason:
-            effect["removedReason"] = reason
     elif action.startswith("note."):
         name = action
         if action == "note.create":
@@ -170,7 +164,6 @@ def prepare(core, conn, item):
             else:
                 effect = core.observation.read_group_preview({"groupId": gid})
                 effect.update(stars=sum(m["starred"] for m in before["members"]),
-                              reasons=sum(bool(m["star_reason"]) for m in before["members"]),
                               notice="删除组与组内浏览位置，保留证券、笔记、历史及其他组关系。不可撤销。")
     else:
         name = "monitoring.rule.update"
@@ -218,6 +211,8 @@ def preview(core, conn, items, actor, now, allowed):
     conn.execute("SAVEPOINT business_preview")
     try:
         for item in items:
+            if isinstance(item, dict) and item.get("action") == "star":
+                item = {k: v for k, v in item.items() if k != "reason"}
             row = prepare(core, conn, item)
             if not row:
                 unchanged.append(item)

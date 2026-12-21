@@ -138,7 +138,7 @@ function SummaryPanel(props: {
     </section>
     <section className="ds-candidate-summary" aria-label="历史积压">
       <h3>历史积压<span>全库 · {backlog.today}</span></h3>
-      <p>最近一次入选早于今天，且仍待归类的证券。</p>
+      <p>最近一次导入早于今天，且仍待归类的证券。</p>
       <div className="ds-candidate-summary-list">
         {entry('历史积压总计', backlog.total, 'all')}
         {entry('待决定', backlog.pending, 'pending')}

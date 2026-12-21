@@ -1,131 +1,119 @@
-import { renderPager } from './pagination.tsx'
 import * as React from 'react'
-
-import type { ImportStatus, SecurityEvidencePage } from '../contracts/api.ts'
+import type { ImportBatchDetail, SecurityEvidencePage, SecurityRecords } from '../contracts/api.ts'
+import { fetchBatch, fetchSecurityRecords } from './api.ts'
+import { renderBatchStocks, ImportMetrics } from './batch-details.tsx'
 import { messageOf } from './error.ts'
-import { candidateActionLabel, candidateStateName, kindLabel, statusStyle } from './labels.ts'
+import { DetailIcon } from './icons.tsx'
+import { WENCAI_SOURCE_LABEL } from '../contracts/wencai.ts'
+import { kindLabel } from './labels.ts'
+import { renderPager } from './pagination.tsx'
 import { formatTime } from './time.ts'
-import { cardTitle, color, note, row, stack, table, td, th } from './theme.ts'
+import { note, stack } from './theme.ts'
 
-function historyActor(actorId: string): string {
-  switch (actorId) {
-    case 'import':
-      return '导入'
-    case 'web-panel':
-    case '':
-      return '工作台'
-    default:
-      return actorId
-  }
+function batchKind(item: { kind: string; name: string }): string {
+  if (item.kind === 'text' && (item.name === WENCAI_SOURCE_LABEL || item.name.startsWith(WENCAI_SOURCE_LABEL + ' · '))) return '问财'
+  return kindLabel(item.kind)
 }
 
-export function SecurityEvidence({ initial, readPage }: { initial: SecurityEvidencePage; readPage: (offset: number) => Promise<SecurityEvidencePage> }): React.ReactElement {
-  const [loaded, setLoaded] = React.useState<{
-    initial: SecurityEvidencePage
-    page: SecurityEvidencePage
-    loading: boolean
-    error: string | null
-  } | null>(null)
-  const current = loaded?.initial === initial ? loaded : null
-  const page = current?.page ?? initial
-  const loading = current?.loading === true
-  const error = current?.error ?? null
-  const changePage = async (offset: number): Promise<void> => {
-    const request = { initial, page, loading: true, error: null }
-    setLoaded(request)
-    try {
-      const next = await readPage(offset)
-      setLoaded((active) => active === request ? { ...request, page: next, loading: false } : active)
-    } catch (cause) {
-      setLoaded((active) => active === request ? { ...request, loading: false, error: messageOf(cause) } : active)
-    }
-  }
-  return (
-    <div style={stack}>
-      <div style={{ overflowX: 'auto' }}>
-        <div style={{ ...cardTitle, marginBottom: 4 }}>来源</div>
-        <table style={table}>
-          <thead>
-            <tr>
-              <th style={th}>批次</th>
-              <th style={th}>类型</th>
-              <th style={th}>导入日</th>
-              <th style={th}>状态</th>
-              <th style={th}>收到</th>
-            </tr>
-          </thead>
-          <tbody>
-            {page.sources.map((source) => {
-              const style = statusStyle(source.status as ImportStatus)
-              return (
-                <tr key={source.batchId}>
-                  <td style={td}>{source.name}</td>
-                  <td style={td}>{kindLabel(source.kind)}</td>
-                  <td style={td}>{source.importDate}</td>
-                  <td style={td}>{style.label}</td>
-                  <td style={td}>{formatTime(source.receivedAt)}</td>
-                </tr>
-              )
-            })}
-            {page.sources.length === 0 ? (
-              <tr>
-                <td style={td} colSpan={5}>
-                  <span style={note}>还没有来源记录。</span>
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+export function RecordDialog({ title, children, onClose }: {
+  title: string; children: React.ReactNode; onClose: () => void
+}): React.ReactElement {
+  const ref = React.useRef<HTMLDialogElement>(null)
+  React.useEffect(() => { ref.current?.showModal() }, [])
+  return <dialog ref={ref} className="ds-record-dialog" aria-label={title} onClose={event => { if (event.target === event.currentTarget) onClose() }}
+    onClick={event => {
+      if (event.target !== event.currentTarget) return
+      const box = event.currentTarget.getBoundingClientRect()
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
+        event.currentTarget.close()
+      }
+    }}>
+    <header><strong>{title}</strong>
+      <button className="ds-stock-menu-trigger" type="button" aria-label="关闭记录" title="关闭"
+        onClick={() => ref.current?.close()}><DetailIcon name="close" /></button>
+    </header>
+    {children}
+  </dialog>
+}
 
-      <div>
-        <div style={{ ...cardTitle, marginBottom: 4 }}>入选日期</div>
-        <div style={note}>首次 {initial.firstSelectedOn ?? '—'} · 最近 {initial.lastSelectedOn ?? '—'}</div>
-        <div style={row}>
-          {page.selections.map((selection) => (
-            <span key={`${selection.importDate}-${selection.batchId}`} style={{ ...note, border: `1px solid ${color.border}`, borderRadius: 999, padding: '0 8px' }} title={selection.batchId}>
-              {selection.importDate}
-            </span>
-          ))}
-          {page.selections.length === 0 ? <span style={note}>本页没有每日入选记录。</span> : null}
+function useRecordPage<T>(read: (offset: number) => Promise<T>) {
+  const [offset, setOffset] = React.useState(0)
+  const [retry, setRetry] = React.useState(0)
+  const [page, setPage] = React.useState<T | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    let active = true
+    setError(null)
+    setPage(null)
+    void read(offset).then(value => {
+      if (active) setPage(value)
+    }, cause => {
+      if (active) setError(messageOf(cause))
+    })
+    return () => { active = false }
+  }, [read, offset, retry])
+  const status = error ? <div role="alert">{error} <button type="button" className="ds-detail-link"
+    onClick={() => setRetry(value => value + 1)}>重试</button></div> : <span style={note}>正在读取…</span>
+  return { page, status, setOffset }
+}
+
+function BatchDialog({ id, onClose }: { id: string; onClose: () => void }): React.ReactElement {
+  const read = React.useCallback((offset: number) => fetchBatch(id, 100, offset), [id])
+  const { page, status, setOffset } = useRecordPage<ImportBatchDetail>(read)
+  return <RecordDialog title="导入批次详情" onClose={onClose}>
+    {page === null ? status : <div style={stack}>
+      <strong style={{ overflowWrap: 'anywhere' }}>{page.name}</strong>
+      <span style={note}>{batchKind(page)} · {formatTime(page.receivedAt)}</span>
+      <ImportMetrics batch={page} />
+      {renderBatchStocks(page, setOffset)}
+    </div>}
+  </RecordDialog>
+}
+
+type Stock = Pick<SecurityEvidencePage, 'firstSelectedOn' | 'lastSelectedOn' | 'sourceCount'> & { securityId: string }
+
+export function SecurityRecordsView({ stock, records }: {
+  stock: Stock; records: 'imports' | 'observation'
+}): React.ReactElement {
+  const [batch, setBatch] = React.useState<string | null>(null)
+  const read = React.useCallback((offset: number) => fetchSecurityRecords(stock.securityId, records, offset),
+    // 详情回读后可能已移出再加入同一组，组列表和证券 ID 都没有变化。
+    [stock, records])
+  const { page, status, setOffset } = useRecordPage<SecurityRecords>(read)
+  if (!page) return status
+  const imports = 'days' in page
+  return <div className="ds-records">
+    {imports ? <>
+      <dl className="ds-record-summary">
+        <div><dt>首次导入</dt><dd>{stock.firstSelectedOn ?? '—'}</dd></div>
+        <div><dt>最近导入</dt><dd>{stock.lastSelectedOn ?? '—'}</dd></div>
+        <div><dt>导入天数</dt><dd>{page.total} 天</dd></div>
+        <div><dt>导入批次</dt><dd>{stock.sourceCount} 批</dd></div>
+      </dl>
+      {page.days.map(day => <section key={day.date}>
+        <header><strong>{day.date}</strong><span style={note}>{day.batches.length} 批</span></header>
+        {day.batches.map(item => <button key={item.batchId} type="button" className="ds-record-batch"
+          aria-haspopup="dialog" title={item.name} onClick={() => setBatch(item.batchId)}>
+          <span>{batchKind(item)}</span>
+          <span>{item.name.replace(/^问财结果 · /, '') || '未命名批次'}</span>
+          <time>{formatTime(item.receivedAt).slice(11)}</time><span aria-hidden="true">›</span>
+        </button>)}
+      </section>)}
+      {batch && <BatchDialog id={batch} onClose={() => setBatch(null)} />}
+    </> : <>
+      <header><strong>观察记录</strong><span style={note}>{page.total} 条</span></header>
+      {page.changes.map((change, index) => (
+        <div key={index} className="ds-record-change" data-boundary={change.cycleStart || undefined}>
+          <time>{formatTime(change.at)}</time>
+          <div>
+            {change.left.length > 0 && <div>移出「{change.left.join('」、「')}」{change.deleted && '（观察组已删除）'}</div>}
+            {change.joined.length > 0 && <div>加入「{change.joined.join('」、「')}」{change.legacy && '（历史补录）'}</div>}
+          </div>
         </div>
-      </div>
-
-      <div style={{ overflowX: 'auto' }}>
-        <div style={{ ...cardTitle, marginBottom: 4 }}>处理记录</div>
-        <table style={table}>
-          <thead>
-            <tr>
-              <th style={th}>时间</th>
-              <th style={th}>动作</th>
-              <th style={th}>状态变化</th>
-              <th style={th}>操作者</th>
-            </tr>
-          </thead>
-          <tbody>
-            {page.history.map((entry, index) => (
-              <tr key={`${entry.actedAt}-${index}`}>
-                <td style={td}>{formatTime(entry.actedAt)}</td>
-                <td style={td}>{candidateActionLabel(entry.action)}</td>
-                <td style={td}>
-                  {candidateStateName(entry.fromState)} → {candidateStateName(entry.toState)}
-                </td>
-                <td style={td}>{historyActor(entry.actorId)}</td>
-              </tr>
-            ))}
-            {page.history.length === 0 ? (
-              <tr>
-                <td style={td} colSpan={4}>
-                  <span style={note}>还没有人工处理记录。</span>
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
-      {renderPager({ label: '记录', offset: page.evidenceOffset, limit: page.evidenceLimit,
-        more: page.moreEvidence, disabled: loading, onPage: changePage })}
-      {error === null ? null : <span role="alert" style={note}>{error}</span>}
-    </div>
-  )
+      ))}
+    </>}
+    {page.total === 0 && <span style={note}>{imports ? '暂无导入记录' : '暂无观察组变更'}</span>}
+    {renderPager({ label: imports ? '导入日期' : '观察记录', offset: page.offset, limit: page.limit,
+      total: page.total, onPage: setOffset })}
+  </div>
 }

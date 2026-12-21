@@ -29,7 +29,7 @@ export interface CandidateListProps {
   scrollRef: React.MutableRefObject<HTMLDivElement | null>
   /** 点击名称或行正文：定位并打开详情。 */
   onOpen: (candidateId: string) => void
-  onAction: (candidate: CandidateRow, action: CandidateRowAction) => void
+  onAction: (candidate: CandidateRow, action: CandidateRowAction, anchor: HTMLElement | DOMRect) => void
   onBatch: (action: BatchCandidateAction, rows: CandidateRow[], selectedCount: number) => void
   onRefresh: (row: CandidateRow) => void
   refreshing: boolean
@@ -43,12 +43,12 @@ export interface CandidateListProps {
 const SORTABLE: { key: CandidateSortColumn; label: string }[] = [
   { key: 'name', label: '证券' },
   { key: 'code', label: '代码' },
-  { key: 'lastSelectedOn', label: '最近入选日期' },
+  { key: 'lastSelectedOn', label: '最近导入日期' },
   { key: 'close', label: '收盘价' },
   { key: 'changePct', label: '涨跌幅' },
   { key: 'state', label: '处理状态' },
   { key: 'observed', label: '已观察' },
-  { key: 'sourceCount', label: '导入次数' },
+  { key: 'sourceCount', label: '导入批次' },
 ]
 const headingCell: React.CSSProperties = { ...th, padding: 'var(--ds-candidate-cell-padding)', textAlign: 'center' }
 const bodyCell: React.CSSProperties = {
@@ -65,7 +65,7 @@ interface MenuTarget {
 
 interface MenuItem {
   label: string
-  run: () => void
+  run: (anchor: DOMRect) => void
   disabled?: boolean
 }
 
@@ -118,7 +118,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
   const actionItem = (row: CandidateRow, action: CandidateRowAction): MenuItem => ({
     label: candidateControlText(row, action),
     disabled: blocked,
-    run: () => props.onAction(row, action),
+    run: anchor => props.onAction(row, action, anchor),
   })
 
   const checked = target?.context && menuRow && props.selection.has(menuRow.candidateId) && props.selection.size > 1
@@ -235,9 +235,9 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 <td style={bodyCell} data-column="actions">
                   <div className="ds-candidate-row-actions">
                     {controls.map((action) => (
-                      <button key={action} type="button" className="ds-candidate-row-button" data-row-action={action}
+                      <button key={action} type="button" className="ds-candidate-row-button" data-row-action={action} aria-haspopup={action === 'observe' || action === 'leave' ? 'dialog' : undefined}
                         disabled={blocked}
-                        onClick={(event) => { event.stopPropagation(); props.onAction(row, action) }}>
+                        onClick={(event) => { event.stopPropagation(); props.onAction(row, action, event.currentTarget) }}>
                         {candidateControlText(row, action)}
                       </button>
                     ))}
@@ -281,7 +281,11 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
       }}>
       {menuRow ? <strong>{checked.length > 0 ? `已选 ${checked.length} 只` : `${menuRow.name} · ${menuRow.code}`}</strong> : null}
       {menuItems.map((item) => <button type="button" key={item.label} role="menuitem" tabIndex={-1} disabled={item.disabled}
-        onClick={() => { closeMenu(true); item.run() }}>{item.label}</button>)}
+        onClick={event => {
+          const anchor = event.currentTarget.getBoundingClientRect()
+          closeMenu(true)
+          item.run(anchor)
+        }}>{item.label}</button>)}
     </div>
   </>)
 }

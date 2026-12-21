@@ -407,6 +407,15 @@ class PendingHandoffTest(ImportTestBase):
             "name": "import.handoff.receive", "input": {"codes": codes, "source": "问财结果"},
         })
 
+    def test_import_record_keeps_long_wencai_question(self):
+        name = "问财结果 · 近二十个交易日成交量逐步放大，收盘价突破前期平台高点，按成交额从高到低排列"
+        source = self.core.execute("question", "web-panel", {
+            "name": "import.handoff.receive", "input": {"codes": ["000001"], "source": name},
+        })["result"]["handoff"]
+        submit(self.core, "question-import", [declaration(source["name"], source["stagingId"], kind="text")])
+        page = self.core.read("security.detail", {"securityId": "000001.SZ", "records": "imports"})
+        self.assertEqual(page["days"][0]["batches"][0]["name"], name)
+
     def test_handoffs_survive_restart_and_only_the_submitted_sources_are_consumed(self):
         first = self.handoff("handoff-a", ["000001", "000001", "600519"])["result"]["handoff"]
         second = self.handoff("handoff-b", ["600000"])["result"]["handoff"]

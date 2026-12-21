@@ -568,6 +568,8 @@ async function dispatch(
     const input: JsonObject = detail
       ? { securityId, offset: queryInteger(url, 'offset', 0, 0, 1_000_000) }
       : { securityId }
+    const records = url.searchParams.get('records')
+    if (detail && (records === 'imports' || records === 'observation')) input.records = records
     writeJson(res, 200, await runtime.read(detail ? 'security.detail' : 'observation.memberships', input))
     return
   }

@@ -317,8 +317,8 @@ function filtersSummary(filters: ScopeFilters | null | undefined): string | null
   }
   if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
   if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
-    const kinds = filters.selectionKinds.map((kind) => kind === 'first' ? '首次入选' : kind === 'repeat' ? '再次入选' : kind)
-    parts.push(`入选 ${kinds.join('/')}`)
+    const kinds = filters.selectionKinds.map((kind) => kind === 'first' ? '首次导入' : kind === 'repeat' ? '再次导入' : kind)
+    parts.push(kinds.join('/'))
   }
   if (filters.scope === 'unprocessed') parts.push('未处理')
   if (filters.scope === 'processed') parts.push('已处理')

@@ -51,7 +51,7 @@ const OUTCOME_RANGE = { start: '2026-08-03', end: R1_DATE }
 const REVIEW_RANGE = { start: '2026-09-01', end: R1_DATE }
 const SCHEMA_BASELINE = 16
 const SCHEMA_COMBINED = 20
-const SCHEMA_CANDIDATE = 25
+const SCHEMA_CANDIDATE = 37
 const TIMEOUT_TURN = 300_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -798,12 +798,13 @@ async function verifyCombinedPath({
       const starred = await poll(() => ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         const stars = [...(root?.querySelectorAll('[aria-label="监控提示详情"] summary') ?? [])]
-          .find((element) => element.innerText.trim() === '观察组与组内星标')
+          .find((element) => element.innerText.trim() === '所在观察组')
         if (!stars?.offsetParent) return false
         stars.parentElement.open = true
         const button = [...(root?.querySelectorAll('button') ?? [])].find((el) => {
           const visible = el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-          return visible && !el.disabled && (el.innerText ?? '').trim() === '加星'
+          return visible && !el.disabled && el.matches('.ds-star-toggle[aria-pressed="false"]')
+            && el.dataset.groupId === ${JSON.stringify(facts.groupId)}
         })
         if (button === undefined) return false
         button.click()
@@ -870,7 +871,7 @@ async function verifyCombinedPath({
       const widened = await pickMonitoringDates(ui.evaluate.bind(ui), REVIEW_RANGE.start, REVIEW_RANGE.end, 'session')
       assert(
         Array.isArray(widened) && widened[0] === REVIEW_RANGE.start && widened[1] === REVIEW_RANGE.end,
-        `${label}：复盘范围覆盖校准样本的原始入选日（${JSON.stringify(widened)}）`,
+        `${label}：复盘范围覆盖校准样本的原始导入日（${JSON.stringify(widened)}）`,
       )
       facts.reviewRange = { start: widened[0], end: widened[1] }
       const browsed = await poll(() => ui.evaluate(`(() => {
@@ -1187,24 +1188,24 @@ function assertCards(cards, expected, scope, label, assert) {
 async function assertStatsUi(ui, statsView, facts, label, assert) {
   const breakdown = await ui.evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
-    const section = [...(panel?.querySelectorAll('summary') ?? [])].find((item) => item.innerText.trim() === '入选构成与来源')
+    const section = [...(panel?.querySelectorAll('summary') ?? [])].find((item) => item.innerText.trim() === '导入构成与来源')
     if (!section?.offsetParent) return false
     section.parentElement.open = true
     return true
   })()`)
-  assert(breakdown === true, `${label}：导入可展开入选构成与来源`)
+  assert(breakdown === true, `${label}：导入可展开导入构成与来源`)
   const importCards = await readStatsCards(ui)
   const importTotals = statsView.import?.totals ?? {}
   assertCards(importCards, {
     发布批次: importTotals.batches,
     去重证券: importTotals.securities,
-    按日入选: importTotals.selections,
-    首次入选: importTotals.firstSelections,
-    跨日再次入选: importTotals.repeatSelections,
-    区间内多次入选: importTotals.multiSelections,
-    来源行: importTotals.sources,
+    按日去重导入: importTotals.selections,
+    首次导入: importTotals.firstSelections,
+    跨日再次导入: importTotals.repeatSelections,
+    区间内多日导入: importTotals.multiSelections,
+    按批次去重导入: importTotals.sources,
     批次内重复行: importTotals.duplicateRows,
-    同日多来源证券: importTotals.sameDayMultiSource,
+    同日多批次证券: importTotals.sameDayMultiSource,
   }, '导入', label, assert)
 
   const classificationClicked = await clickStatsDomain(ui, '归类')

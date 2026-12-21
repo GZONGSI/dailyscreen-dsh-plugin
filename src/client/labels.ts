@@ -53,7 +53,7 @@ export function effectLabel(effect: string | null): string {
     case 'reopened':
       return '重新归类'
     case 'source_only':
-      return '仅追加来源'
+      return '同日追加批次'
     default:
       return '—'
   }
@@ -142,7 +142,7 @@ export function candidateActionLabel(action: string): string {
     case 'cleared':
       return '清理出待归类'
     case 'reopened':
-      return '新日期入选，重新待归类'
+      return '跨日再次导入，重新待归类'
     case 'observed':
       return '加入或保留观察'
     case 'skipped':
@@ -151,7 +151,7 @@ export function candidateActionLabel(action: string): string {
     case 'left_groups':
       return '移出观察组'
     case 'selected':
-      return '首次入选'
+      return '首次导入'
     default:
       return '状态待确认'
   }

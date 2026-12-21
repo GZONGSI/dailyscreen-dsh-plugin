@@ -1310,12 +1310,12 @@ class StarTest(MonitoringTestBase):
         )
         self.assertEqual(result["before"], {"starred": False, "reason": None})
         self.assertTrue(result["starred"])
-        self.assertEqual(result["reason"], "组内重点")
+        self.assertIsNone(result["reason"])
         self.assertEqual(result["group"]["revision"], revision + 1)
 
         detail = self.core.read("candidate.detail", {"candidateId": "600519.SH"})
         self.assertTrue(detail["groups"][0]["starred"])
-        self.assertEqual(detail["groups"][0]["reason"], "组内重点")
+        self.assertIsNone(detail["groups"][0]["reason"])
 
         # 同一 requestId 重放读回同一回执，不重复推进版本。
         replay = self.core.execute(
@@ -1416,7 +1416,7 @@ class StarTest(MonitoringTestBase):
         self.assertEqual(len(result["stars"]), 1)
         detail = self.core.read("candidate.detail", {"candidateId": "600519.SH"})
         self.assertTrue(detail["groups"][0]["starred"])
-        self.assertEqual(detail["groups"][0]["reason"], "入选即重点")
+        self.assertIsNone(detail["groups"][0]["reason"])
 
     def test_agent_star_and_rule_update_require_fixed_scope(self) -> None:
         self.import_codes(["600519"])

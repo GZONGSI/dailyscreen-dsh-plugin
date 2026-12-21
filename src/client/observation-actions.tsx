@@ -23,14 +23,74 @@ import { candidateStateLabel } from './labels.ts'
 import type { ObservationGroupCache } from './observation-group-cache.ts'
 import { badge, button, color, errorText, note, row, stack } from './theme.ts'
 
+export function GroupPopup({ anchor, label, onClose, children }: {
+  anchor: HTMLElement | DOMRect
+  label: string
+  onClose: () => void
+  children: React.ReactNode
+}): React.ReactElement {
+  const ref = React.useRef<HTMLDialogElement>(null)
+  React.useLayoutEffect(() => {
+    const panel = ref.current!
+    const root = panel.closest('.dailyscreen-workbench')!
+    const position = () => {
+      const box = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : anchor
+      const bounds = root.getBoundingClientRect()
+      const left = Math.max(0, bounds.left) + 8
+      const right = Math.min(innerWidth, bounds.right) - 8
+      panel.style.maxWidth = right - left + 'px'
+      // 让确认按钮与触发点基本对齐，顶部空间不足时向下展开。
+      const center = box.left + box.width / 2
+      const nearLeft = center < left + panel.offsetWidth / 2
+      panel.toggleAttribute('data-left', nearLeft)
+      const x = center - (nearLeft ? 58 : panel.offsetWidth - 58)
+      const above = box.top - 6 - panel.offsetHeight
+      const below = box.bottom + 6
+      const flip = above < 8 && innerHeight - box.bottom > box.top
+      panel.toggleAttribute('data-below', flip)
+      panel.style.left = Math.max(left, Math.min(x, right - panel.offsetWidth)) + 'px'
+      panel.style.top = Math.max(8, Math.min(flip ? below : above, innerHeight - panel.offsetHeight - 8)) + 'px'
+    }
+    panel.showModal()
+    panel.querySelector<HTMLInputElement>('input[type=checkbox]:enabled')?.focus({ preventScroll: true })
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(panel)
+    observer.observe(root)
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+      panel.close()
+    }
+  }, [anchor])
+  const dismiss = () => {
+    if (!ref.current?.querySelector('[data-detail-cancel]:disabled')) onClose()
+  }
+  return <dialog ref={ref} className="ds-group-popup" aria-label={label}
+    onKeyDown={event => {
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        event.preventDefault()
+        event.stopPropagation()
+        dismiss()
+      }
+    }}
+    onCancel={event => { event.preventDefault(); dismiss() }}
+    onClick={event => { if (event.target === event.currentTarget) dismiss() }}>
+    <div>{children}</div>
+  </dialog>
+}
+
 interface PickerProps {
   mode: 'observe' | 'leave' | 'membership'
   candidate: ObservationSecurity
   currentGroups: ObservationGroup[]
+  availableGroups?: ObservationGroup[]
   groupCache?: ObservationGroupCache
   disabled?: boolean
-  /** 仅「加入观察组并加星」入口显示并默认勾选加星。 */
-  joinWithStar?: boolean
+  inline?: boolean
   title?: string
   onSubmit?: (command: PendingCommand) => boolean | Promise<boolean>
   onChanged?: () => void | Promise<void>
@@ -44,16 +104,13 @@ const TITLES = {
   membership: '调整观察关系',
 } as const
 
-/** 组内星标理由上限；与 Python 侧 `MAX_STAR_REASON` 一致。 */
-export const MAX_STAR_REASON = 200
-
 function conflict(cause: unknown): boolean {
   return cause instanceof ApiFailure && cause.code === 'state-conflict'
 }
 
-function initialGroups({ mode, currentGroups, groupCache }: PickerProps): ObservationGroup[] | null {
+function initialGroups({ mode, currentGroups, availableGroups, groupCache }: PickerProps): ObservationGroup[] | null {
   if (mode === 'leave') return currentGroups
-  const cached = groupCache?.groups
+  const cached = availableGroups ?? groupCache?.groups
   if (!cached) return null
   // 其他入口可能刚建组并加入当前证券。快照缺组时先补全，避免提交隐藏的勾选项。
   if (currentGroups.some(group => !cached.some(item => item.groupId === group.groupId))) return null
@@ -75,9 +132,6 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
   const [error, setError] = React.useState<string | null>(null)
   const [newName, setNewName] = React.useState('')
   const [creating, setCreating] = React.useState(false)
-  /** observe 模式：加入时一并给所选组加星；理由可为空。 */
-  const [star, setStar] = React.useState(props.joinWithStar === true)
-  const [starReason, setStarReason] = React.useState('')
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
   const [pendingCreate, setPendingCreate] = React.useState<PendingCommand | null>(null)
   const loaded = React.useRef(initial !== null)
@@ -132,6 +186,8 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
       setGroups((values) => [...values, result.group])
       setSelected((values) => [...values, result.group.groupId])
       setNewName('')
+      // 新建已单独保存，即使取消调整，工作表也要能看到新组。
+      if (props.availableGroups) void props.onChanged?.()
     } catch (cause) {
       setPendingCreate(rejected(cause) ? null : operation)
       setError(rejected(cause) ? messageOf(cause) : '新建观察组结果未知，可用原请求核对。')
@@ -177,10 +233,6 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
           groupIds: selected,
           expectedRevision: props.candidate.revision,
           expectedGroups,
-          // 「加入时加星」与「组内星标」走同一关系与前后值记录；理由为空按 null。
-          ...(props.mode === 'observe' && props.joinWithStar && star && selected.length > 0
-            ? { starGroupIds: selected, starReason: starReason.trim() === '' ? null : starReason.trim() }
-            : {}),
         }
     return { name: command, input, requestId: crypto.randomUUID() }
   }
@@ -231,6 +283,104 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
 
   const locked = props.disabled || busy || creating || pending !== null || pendingCreate !== null
 
+  const confirmLabel = props.mode === 'membership' ? '保存观察关系'
+    : props.mode === 'leave' ? '确认移出'
+    : !props.inline ? '确认并完成归类'
+    : props.currentGroups.length ? '确认保留' : '确认加入'
+  const content = (
+    <>
+      <div style={row}>
+        <strong>{props.title ?? TITLES[props.mode]}</strong>
+        <span style={note}>{props.candidate.name} · {props.candidate.code}</span>
+        <span style={{ flex: 1 }} />
+        {!props.inline && <span style={badge('idle')}>{candidateStateLabel(props.candidate.state)}</span>}
+      </div>
+      {!props.inline && props.mode === 'observe' ? (
+        <span style={note}>加入或保留所选观察组。</span>
+      ) : null}
+      {!props.inline && props.mode === 'leave' ? (
+        <span style={note}>
+          移出所选观察组；仍在其他组时本次归类为已观察，全部移出则为暂不关注。
+        </span>
+      ) : null}
+      {props.mode === 'membership' ? (
+        <span style={note}>勾选即属于该组；未勾选的组会移出。</span>
+      ) : null}
+      {loading ? <span role="status" style={note}>正在读取观察组…</span> : null}
+      {!loading && !loaded.current ? <button type="button" style={button(false)} onClick={() => void loadGroups()}>重新读取观察组</button> : null}
+      {error === null ? null : <p style={errorText} role="alert">{error}</p>}
+      {props.mode !== 'leave' ? (
+        <form style={row} onSubmit={(event) => {
+          event.preventDefault()
+          void createGroup()
+        }}>
+          <input
+            type="text"
+            aria-label="新观察组名称"
+            placeholder="新观察组名称"
+            value={newName}
+            maxLength={MAX_GROUP_NAME}
+            disabled={locked || loading}
+            onChange={(event) => setNewName(event.target.value)}
+            style={{ flex: 1, minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+          />
+          <button type="submit" style={button(false)} disabled={locked || loading || !newName.trim()}>
+            {creating ? '正在新建…' : '新建观察组'}
+          </button>
+        </form>
+      ) : null}
+      <fieldset disabled={locked || loading} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <legend style={note}>{props.inline ? `${props.mode === 'leave' ? '选择要移出的组' : '观察组'} · 已选 ${selected.length}` : '观察组'}</legend>
+        {groups.map((group) => (
+          <label key={group.groupId} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <input
+              type="checkbox"
+              checked={selected.includes(group.groupId)}
+              onChange={(event) => {
+                setSelected((values) => event.target.checked
+                  ? [...values, group.groupId]
+                  : values.filter((id) => id !== group.groupId))
+              }}
+            />
+            <span>{group.name}{group.isDefault ? '（默认）' : ''}</span>
+            <span style={note}>{group.memberCount} 只</span>
+          </label>
+        ))}
+        {!loading && groups.length === 0 ? <span style={note}>还没有观察组，先新建一个。</span> : null}
+      </fieldset>
+      {props.mode === 'leave' && selected.length > 0 ? (
+        <span style={note} role="status">
+          {currentIds.some((id) => !selected.includes(id))
+            ? '移出后仍属于其他观察组，本次归类为已观察。'
+            : '移出后将完全离开观察组，并记为暂不关注。'}
+        </span>
+      ) : null}
+      {pending === null ? null : (
+        <button type="button" style={button(false)} disabled={busy} onClick={() => void submit(true)}>
+          用原请求核对结果
+        </button>
+      )}
+      {pendingCreate === null ? null : (
+        <button type="button" style={button(false)} disabled={creating} onClick={() => void createGroup(true)}>
+          核对新建观察组结果
+        </button>
+      )}
+      <div className="ds-picker-actions" style={{ ...row, justifyContent: 'flex-end' }}>
+        <button type="button" data-detail-cancel="" style={button(false)} disabled={locked} onClick={() => props.onClose()}>
+          取消
+        </button>
+        <button
+          type="button"
+          style={props.mode === 'leave' ? button(false, true) : button(true)}
+          disabled={locked || loading || !loaded.current || (props.mode !== 'membership' && selected.length === 0)}
+          onClick={() => void submit()}
+        >
+          {busy ? '正在保存…' : confirmLabel}
+        </button>
+      </div>
+    </>
+  )
+  if (props.inline) return content
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
       <section
@@ -239,130 +389,14 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
         aria-label={props.title ?? TITLES[props.mode]}
         style={{ width: 'min(480px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}
       >
-        <div style={row}>
-          <strong>{props.title ?? TITLES[props.mode]}</strong>
-          <span style={note}>{props.candidate.name} · {props.candidate.code}</span>
-          <span style={{ flex: 1 }} />
-          <span style={badge('idle')}>{candidateStateLabel(props.candidate.state)}</span>
-        </div>
-        {props.mode === 'observe' ? (
-          <span style={note}>加入或保留所选观察组。</span>
-        ) : null}
-        {props.mode === 'leave' ? (
-          <span style={note}>
-            移出所选观察组；仍在其他组时本次归类为已观察，全部移出则为暂不关注。
-          </span>
-        ) : null}
-        {props.mode === 'membership' ? (
-          <span style={note}>勾选即属于该组；未勾选的组会移出。</span>
-        ) : null}
-        {loading ? <span role="status" style={note}>正在读取观察组…</span> : null}
-        {!loading && !loaded.current ? <button type="button" style={button(false)} onClick={() => void loadGroups()}>重新读取观察组</button> : null}
-        {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-        {props.mode !== 'leave' ? (
-          <form style={row} onSubmit={(event) => {
-            event.preventDefault()
-            void createGroup()
-          }}>
-            <input
-              type="text"
-              aria-label="新观察组名称"
-              placeholder="新观察组名称"
-              value={newName}
-              maxLength={MAX_GROUP_NAME}
-              disabled={locked || loading}
-              onChange={(event) => setNewName(event.target.value)}
-              style={{ flex: 1, minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
-            />
-            <button type="submit" style={button(false)} disabled={locked || loading || !newName.trim()}>
-              {creating ? '正在新建…' : '新建观察组'}
-            </button>
-          </form>
-        ) : null}
-        <fieldset disabled={locked || loading} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <legend style={note}>观察组</legend>
-          {groups.map((group) => (
-            <label key={group.groupId} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <input
-                type="checkbox"
-                checked={selected.includes(group.groupId)}
-                onChange={(event) => {
-                  setSelected((values) => event.target.checked
-                    ? [...values, group.groupId]
-                    : values.filter((id) => id !== group.groupId))
-                }}
-              />
-              <span>{group.name}{group.isDefault ? '（默认）' : ''}</span>
-              <span style={note}>{group.memberCount} 只</span>
-            </label>
-          ))}
-          {!loading && groups.length === 0 ? <span style={note}>还没有观察组，先新建一个。</span> : null}
-        </fieldset>
-        {props.mode === 'observe' && props.joinWithStar ? (
-          <div style={{ ...stack, gap: 4, border: `1px solid ${color.border}`, borderRadius: 8, padding: '8px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <input
-                type="checkbox"
-                checked={star}
-                disabled={locked || loading}
-                onChange={(event) => setStar(event.target.checked)}
-              />
-              <span>加入时加星</span>
-              <span style={note}>只作用于本次加入 / 保留的组；可稍后在个股详情单独调整。</span>
-            </label>
-            <input
-              type="text"
-              aria-label="组内星标理由"
-              placeholder="为什么在组内重点盯（可选）"
-              value={starReason}
-              maxLength={MAX_STAR_REASON}
-              disabled={locked || loading || !star}
-              onChange={(event) => setStarReason(event.target.value)}
-              style={{ padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
-            />
-            {star && selected.length > 0 ? (
-              <span style={note} role="status">
-                将给 {selected.length} 个组加星{starReason.trim() === '' ? '' : `，理由「${starReason.trim()}」`}。
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        {props.mode === 'leave' && selected.length > 0 ? (
-          <span style={note} role="status">
-            {currentIds.some((id) => !selected.includes(id))
-              ? '移出后仍属于其他观察组，本次归类为已观察。'
-              : '移出后将完全离开观察组，并记为暂不关注。'}
-          </span>
-        ) : null}
-        {pending === null ? null : (
-          <button type="button" style={button(false)} disabled={busy} onClick={() => void submit(true)}>
-            用原请求核对结果
-          </button>
-        )}
-        {pendingCreate === null ? null : (
-          <button type="button" style={button(false)} disabled={creating} onClick={() => void createGroup(true)}>
-            核对新建观察组结果
-          </button>
-        )}
-        <div style={{ ...row, justifyContent: 'flex-end' }}>
-          <button type="button" data-detail-cancel="" style={button(false)} disabled={locked} onClick={() => props.onClose()}>
-            取消
-          </button>
-          <button
-            type="button"
-            style={props.mode === 'leave' ? button(false, true) : button(true)}
-            disabled={locked || loading || !loaded.current || (props.mode !== 'membership' && selected.length === 0)}
-            onClick={() => void submit()}
-          >
-            {busy ? '正在保存…' : props.mode === 'observe' ? '确认并完成归类' : props.mode === 'leave' ? '确认移出' : '保存观察关系'}
-          </button>
-        </div>
+        {content}
       </section>
     </div>
   )
 }
 
 export interface ObservationGroupEditorProps {
+  availableGroups?: ObservationGroup[]
   candidate: ObservationSecurity
   disabled?: boolean
   onChanged: () => void | Promise<void>
@@ -371,23 +405,26 @@ export interface ObservationGroupEditorProps {
 
 /** 观察详情里的多组归属编辑。 */
 export function ObservationGroupEditor(props: ObservationGroupEditorProps): React.ReactElement {
-  const [open, setOpen] = React.useState(false)
+  const [anchor, setAnchor] = React.useState<HTMLElement | null>(null)
   return (
     <>
-      <button type="button" className="ds-observation-header-control ds-detail-icon" disabled={props.disabled} onClick={() => setOpen(true)}
-        aria-label="调整观察关系" title="调整观察关系" aria-haspopup="dialog">
+      <button type="button" className="ds-observation-header-control ds-detail-icon" disabled={props.disabled} onClick={event => setAnchor(event.currentTarget)}
+        aria-label="调整观察关系" title="调整观察关系" aria-haspopup="dialog" aria-expanded={!!anchor}>
         <DetailIcon name="groups" />
       </button>
-      {open ? (
-        <GroupPickerDialog
-          mode="membership"
-          candidate={props.candidate}
-          currentGroups={props.candidate.groups ?? []}
-          disabled={props.disabled}
-          onChanged={props.onChanged}
-          onFeedback={props.onFeedback}
-          onClose={() => setOpen(false)}
-        />
+      {anchor ? (
+        <GroupPopup anchor={anchor} label={TITLES.membership} onClose={() => setAnchor(null)}>
+          <GroupPickerDialog inline
+            mode="membership"
+            availableGroups={props.availableGroups}
+            candidate={props.candidate}
+            currentGroups={props.candidate.groups ?? []}
+            disabled={props.disabled}
+            onChanged={props.onChanged}
+            onFeedback={props.onFeedback}
+            onClose={() => setAnchor(null)}
+          />
+        </GroupPopup>
       ) : null}
     </>
   )

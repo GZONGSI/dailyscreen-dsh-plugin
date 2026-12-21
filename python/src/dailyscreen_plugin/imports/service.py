@@ -258,8 +258,8 @@ class ImportService:
     ) -> dict[str, Any]:
         codes = _read_handoff_codes(payload.get("codes"))
         name = payload.get("source")
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
-            raise DomainError(protocol.ERR_INVALID_INPUT, "交接来源须为 1 至 40 字的说明")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_SOURCE_NAME:
+            raise DomainError(protocol.ERR_INVALID_INPUT, f"交接来源须为 1 至 {MAX_SOURCE_NAME} 字的说明")
         staging_id = f"handoff-{sha256_text(request_id)[:56]}"
         received_at = utc_stamp(now)
         handoff = {"stagingId": staging_id, "name": name.strip(), "codeCount": len(codes), "receivedAt": received_at}
@@ -1025,7 +1025,7 @@ class ImportService:
         batch = store.get_batch(conn, batch_id)
         rows, total = store.research_members(conn, batch_id, ids, cutoff, limit, offset)
         if batch is None or total == 0:
-            raise DomainError(protocol.ERR_NOT_FOUND, "该批次在请求时点没有已授权的入选证券")
+            raise DomainError(protocol.ERR_NOT_FOUND, "该批次在请求时点没有已授权的导入证券")
         names = self._catalog.names_for([row["security_id"] for row in rows])
         return {
             "batchId": batch_id, "name": batch["name"], "importDate": batch["importDate"],

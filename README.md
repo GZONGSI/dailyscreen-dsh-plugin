@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[源码版本 `0.9.0-core.125`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.130`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -30,7 +30,7 @@
 | --- | --- |
 | 汇总不同条件选出的股票 | 从问财传入股票代码，或导入 CSV、Excel、粘贴文本，保留每批来源 |
 | 逐只筛选 | 查看个股行情，加入观察组、稍后处理或暂不关注 |
-| 跟踪关注理由 | 给观察组成员加星标、写笔记，结合行情检查原来的判断 |
+| 跟踪观察对象 | 用星标作提示，用个股笔记记录判断，结合行情回顾 |
 | 收盘后复盘 | 查看监控结果和周期统计，回看哪些股票进入候选、哪些加入了观察组 |
 | 和 Agent 讨论个股 | 在会话右栏打开工作台，把个股详情作为引用附到当前消息里 |
 

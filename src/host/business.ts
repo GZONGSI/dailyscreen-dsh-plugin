@@ -129,7 +129,7 @@ export function businessTool(run: (input: JsonObject, exec: CollaborationToolExe
         action: { type: 'string', enum: ['later','dismiss','reclassify','clear','join','leave','star',
           'note.create','note.update','note.delete','group.create','group.rename','group.delete','rule'] },
         securityId: text, groupId: text, name: text, noteId: text, body: text, starred: { type: 'boolean' },
-        reason: text, ruleKey: text, enabled: { type: 'boolean' }, params: { type: 'object' }, scope: { type: 'object' }, note: text,
+        ruleKey: text, enabled: { type: 'boolean' }, params: { type: 'object' }, scope: { type: 'object' }, note: text,
       } } },
     } },
     async (input, exec) => {

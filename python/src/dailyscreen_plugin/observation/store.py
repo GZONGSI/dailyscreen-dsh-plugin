@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from itertools import groupby
 from typing import Any
 
 from ..classification.models import OBSERVED_STATE
@@ -184,10 +186,8 @@ def set_star(
     group_id: str,
     *,
     starred: bool,
-    reason: str | None,
-    changed_at: str,
 ) -> dict[str, Any] | None:
-    """在已存在的观察关系上保存星标与理由；返回变更前的值。
+    """仅切换星标，不写理由。
 
     `None` 表示关系不存在（调用方据此返回 not-found）。组版本推进由调用方在同一事务
     里完成，迟到请求才能按原版本识别出来。
@@ -200,10 +200,12 @@ def set_star(
     if row is None:
         return None
     before = {"starred": bool(row["starred"]), "reason": row["star_reason"]}
+    if before["starred"] == starred:
+        return before
     conn.execute(
-        "UPDATE observation_memberships SET starred = ?, star_reason = ?"
+        "UPDATE observation_memberships SET starred = ?"
         " WHERE security_id = ? AND group_id = ?",
-        (1 if starred else 0, reason, security_id, group_id),
+        (1 if starred else 0, security_id, group_id),
     )
     return before
 
@@ -214,25 +216,21 @@ def record_star_event(
     group_id: str,
     security_id: str,
     starred: bool,
-    reason: str | None,
     before_starred: bool,
-    before_reason: str | None,
     acted_at: str,
     actor_id: str,
     request_id: str,
 ) -> None:
     conn.execute(
         "INSERT INTO observation_star_events"
-        " (group_id, security_id, starred, reason, before_starred, before_reason,"
+        " (group_id, security_id, starred, before_starred,"
         "  acted_at, actor_id, request_id)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             group_id,
             security_id,
             1 if starred else 0,
-            reason,
             1 if before_starred else 0,
-            before_reason,
             acted_at,
             actor_id,
             request_id,
@@ -430,13 +428,67 @@ def set_memberships(
     return added, removed
 
 
+def membership_changes(conn: sqlite3.Connection, security_id: str) -> list[dict[str, Any]]:
+    """同一请求中的加入和移出合并在一行，组名取操作时快照。"""
+    events = conn.execute(
+        "SELECT id, group_name, event, acted_at, reason, request_id"
+        " FROM observation_membership_events WHERE security_id = ? ORDER BY acted_at DESC, id DESC",
+        (security_id,),
+    )
+    changes = []
+    active = len(membership_ids(conn, security_id))
+    for _, rows in groupby(events, lambda row: row["request_id"] or row["id"]):
+        joined, left = [], []
+        for event in rows:
+            names = joined if event["event"] == EVENT_JOIN else left
+            names.append(event["group_name"] or "未记录组名")
+        active += len(left) - len(joined)
+        changes.append({
+            "cycleStart": active == 0,
+            "at": event["acted_at"], "joined": joined, "left": left,
+            "deleted": event["reason"] == REASON_GROUP_DELETE,
+            "legacy": event["reason"] == REASON_LEGACY,
+        })
+    return changes
+
+
+def observation_cycles(
+    conn: sqlite3.Connection, ids: set[str],
+) -> dict[str, list[tuple[str, str | None, int]]]:
+    """按证券回放观察周期，记录开始、结束和加入顺序。同一请求的换组只判断最终归属。"""
+    events = conn.execute(
+        "SELECT id, security_id, group_id, event, acted_at, request_id"
+        " FROM observation_membership_events WHERE security_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY security_id, acted_at, id", (json.dumps(list(ids)),),
+    )
+    result = {}
+    for sid, rows in groupby(events, lambda row: row["security_id"]):
+        active: set[str] = set()
+        cycles = []
+        for _, changes in groupby(rows, lambda row: row["request_id"] or row["id"]):
+            observed = bool(active)
+            for event in changes:
+                if event["event"] == EVENT_JOIN:
+                    active.add(event["group_id"])
+                else:
+                    active.discard(event["group_id"])
+            if active and not observed:
+                cycles.append((event["acted_at"], None, event["id"]))
+            elif observed and not active:
+                start, _, order = cycles[-1]
+                cycles[-1] = (start, event["acted_at"], order)
+        if active:
+            result[sid] = cycles
+    return result
+
+
 def observed_stocks(
     conn: sqlite3.Connection, group_id: str | None
 ) -> list[dict[str, Any]]:
-    """观察列表：按证券去重。单组视图取组内加入时间，汇总视图取最近一次。"""
+    """观察列表：按证券去重。单组视图取组内加入时间，汇总视图在计算表现时使用本轮起点，旧数据缺事件时取最早现存关系。"""
     if group_id is None:
         rows = conn.execute(
-            "SELECT security_id, MAX(created_at) AS joined_at, MAX(rowid) AS join_order"
+            "SELECT security_id, MIN(created_at) AS joined_at, MIN(rowid) AS join_order"
             " FROM observation_memberships GROUP BY security_id"
         ).fetchall()
     else:

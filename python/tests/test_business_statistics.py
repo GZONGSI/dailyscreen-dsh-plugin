@@ -1,6 +1,6 @@
 """业务统计（工单 04）在真实 Core 入口上的行为测试。
 
-样本全部经正式入口生成：同一请求两个来源、同日重复行与未识别代码、跨日再次入选、
+样本全部经正式入口生成：同一请求两个来源、同日重复行与未识别代码、跨日再次导入、
 周末归类、两组之间移动并删除组。期望值手写，按日、周、月与期末状态逐项核对；
 明细查询的数量必须能对回汇总数字。
 
@@ -54,7 +54,7 @@ class BusinessStatisticsTest(ObservationTestBase):
         self.import_sources("d1-a", [["000001", "600000"], ["000001"]])
         self.import_sources("d1-b", [["600519", "600519", "999999"]])
         self.clock.advance(days=1)
-        # 周二（11-17）：000001 与 600519 跨日再次入选。
+        # 周二（11-17）：000001 与 600519 跨日再次导入。
         self.import_sources("d2", [["000001", "600519"]])
         self.act("dismiss", self.item("000001.SZ", 0))
         self.act("later", self.item("600000.SH", 0))
@@ -119,7 +119,7 @@ class BusinessStatisticsTest(ObservationTestBase):
                 "start": "2026-11-16",
                 "end": "2026-11-17",
                 "complete": True,
-                "note": "依据已保存的导入批次与每日入选；记录覆盖 2026-11-16 至 2026-11-17。",
+                "note": "依据已保存的导入批次与按日去重导入；记录覆盖 2026-11-16 至 2026-11-17。",
             },
         )
 
@@ -240,7 +240,7 @@ class BusinessStatisticsTest(ObservationTestBase):
             (period["start"], period["end"], period["partial"]), ("2026-11-16", "2026-11-22", False)
         )
         week_import = weekly["import"]["series"][0]
-        # 周去重只计一只证券多次入选：证券 3 只，按日入选 5 次。
+        # 周去重只计一只证券多次导入：证券 3 只，按日去重导入 5 次。
         self.assertEqual(week_import["securities"], 3)
         self.assertEqual(week_import["selections"], 5)
         week_observation = weekly["observation"]["series"][0]

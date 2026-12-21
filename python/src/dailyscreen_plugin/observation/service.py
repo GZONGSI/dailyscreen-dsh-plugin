@@ -39,7 +39,7 @@ from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import utc_stamp
 from . import store
-from .performance import add_group_start_dates, add_quotes
+from .performance import add_group_start_dates, add_history, add_quotes
 from .models import (
     DEFAULT_SORT,
     GROUP_PAGE,
@@ -54,7 +54,6 @@ from .models import (
     normalize_revision,
     normalize_sort,
     normalize_star,
-    normalize_star_reason,
     page_bounds,
     stale,
 )
@@ -617,15 +616,10 @@ class ObservationService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        """在已存在的观察关系上设置星标与理由（ADR 0005）。
-
-        同一事务内核验当前关系与原先读到的组版本、保存星标与理由、推进组版本并写
-        含前后值的回执。取消星标时理由一并无意义，按清除处理。
-        """
+        """星标只记录开关。旧客户端附带的理由不再写入。"""
         group_id = normalize_id(payload.get("groupId"), "groupId")
         security_id = normalize_id(payload.get("securityId"), "securityId")
         starred = normalize_star(payload.get("starred"))
-        reason = None if not starred else normalize_star_reason(payload.get("reason"))
         expected = normalize_revision(payload.get("expectedRevision"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
@@ -641,7 +635,6 @@ class ObservationService:
                 security_id=security_id,
                 group_id=group_id,
                 starred=starred,
-                reason=reason,
                 actor_id=actor_id,
                 request_id=request_id,
                 acted_at=stamp,
@@ -657,12 +650,12 @@ class ObservationService:
                 "groupId": group_id,
                 "securityId": security_id,
                 "starred": starred,
-                "reason": reason,
+                "reason": None,
                 "before": before,
                 "changed": changed,
                 "group": updated,
                 "nextStep": (
-                    "星标与理由没有变化。" if not changed
+                    "星标没有变化。" if not changed
                     else f"已{'加星' if starred else '取消星标'}：" + f"「{group['name']}」{security_id}。"
                 ),
             }
@@ -699,7 +692,6 @@ class ObservationService:
             if mode == "observe"
             else []
         )
-        star_reason = normalize_star_reason(payload.get("starReason")) if mode == "observe" else None
         if star_group_ids:
             unknown = [group_id for group_id in star_group_ids if group_id not in group_ids]
             if unknown:
@@ -746,7 +738,6 @@ class ObservationService:
                         security_id=candidate["securityId"],
                         group_id=star_group_id,
                         starred=True,
-                        reason=star_reason,
                         actor_id=actor_id,
                         request_id=request_id,
                         acted_at=stamp,
@@ -758,7 +749,7 @@ class ObservationService:
                             {
                                 "groupId": star_group_id,
                                 "starred": True,
-                                "reason": star_reason,
+                                "reason": None,
                                 "before": before,
                             }
                         )
@@ -861,7 +852,7 @@ class ObservationService:
             row["code"] = code
             row["exchange"] = exchange
             row["name"] = names.get(row["securityId"], "")
-        add_quotes(conn, stocks, self._clock())
+        add_quotes(conn, stocks, self._clock(), all_groups=group_id is None)
         ordered = _sorted(stocks, sort)
         for row in ordered:
             row.pop("joinOrder", None)
@@ -921,6 +912,7 @@ class ObservationService:
             ordered = [row for row in ordered if row["securityId"] in allowed]
         if research:
             page = ordered[offset : offset + limit]
+            add_history(conn, page)
             groups = store.groups(conn)
             return {
                 "groups": groups[:GROUP_PAGE], "groupTotal": len(groups),
@@ -943,6 +935,7 @@ class ObservationService:
             index = next(index for index, row in enumerate(ordered) if row["securityId"] == current)
             offset = index // limit * limit
         page = ordered[offset : offset + limit]
+        add_history(conn, page)
         groups = store.groups(conn)
         return {
             **self._position(state),
@@ -984,7 +977,6 @@ def _write_star(
     security_id: str,
     group_id: str,
     starred: bool,
-    reason: str | None,
     actor_id: str,
     request_id: str,
     acted_at: str,
@@ -994,17 +986,10 @@ def _write_star(
     `set_star` 与「加入观察时顺带加星」共用这一段，避免两处各写一份变更判定。
     关系不存在时返回 (None, False)，由调用方决定是报错还是跳过。
     """
-    before = store.set_star(
-        conn,
-        security_id,
-        group_id,
-        starred=starred,
-        reason=reason,
-        changed_at=acted_at,
-    )
+    before = store.set_star(conn, security_id, group_id, starred=starred)
     if before is None:
         return None, False
-    changed = before["starred"] != starred or (before["reason"] or "") != (reason or "")
+    changed = before["starred"] != starred
     if not changed:
         return before, False
     store.bump_group(conn, group_id, acted_at)
@@ -1013,9 +998,7 @@ def _write_star(
         group_id=group_id,
         security_id=security_id,
         starred=starred,
-        reason=reason,
         before_starred=before["starred"],
-        before_reason=before["reason"],
         acted_at=acted_at,
         actor_id=actor_id,
         request_id=request_id,

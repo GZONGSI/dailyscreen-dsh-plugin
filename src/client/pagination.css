@@ -1,12 +1,12 @@
 /* 共用分页，窄栏范围与翻页控件可分行。 */
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 6px 12px; max-width: 100%; align-self: center;
+  gap: 8px 12px; max-width: 100%; align-self: center;
   color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums;
 }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls {
   display: inline-flex; align-items: stretch; white-space: nowrap;
-  background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 7px;
+  background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 8px;
 }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > :is(button, label, span) {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
@@ -14,7 +14,7 @@
   background: transparent; border: none;
 }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > button {
-  width: 30px; padding: 0; border-radius: 6px; color: var(--ds-ink); cursor: pointer;
+  width: 30px; padding: 0; border-radius: 8px; color: var(--ds-ink); cursor: pointer;
 }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > :is(label, span) { border-inline: 1px solid var(--ds-border); }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls b { color: var(--ds-accent); }

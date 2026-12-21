@@ -5,7 +5,7 @@
 `dataStatus == evaluated` 时才判断命中；数据不足与缺少评估时归类证据分别返回
 `insufficient` / `unknown`，工作台据此区分「没有命中」与「无法判断」。
 
-覆盖说明按规则实际使用的指标与窗口判断：R1 从入选日收盘起算；R2/R3/R5/R9
+覆盖说明按规则实际使用的指标与窗口判断：R1 从导入日收盘起算；R2/R3/R5/R9
 需要目标日及之前的完整交易日窗口；R6 需要组内成员同一窗口的收盘价。调用方把
 Market 交易日历生成的 `required_dates` 传入时，证券缺少其中任一天就记数据不足，
 不再用更早的日线凑根数。
@@ -182,9 +182,9 @@ def evaluate_r1(
 ) -> dict[str, Any]:
     """入选日收盘起算的累计涨幅与收盘最大回撤。
 
-    范围与归类证据由调用方先判断：只有当时属于暂不关注 / 稍后处理 / 已清理的入选
+    范围与归类证据由调用方先判断：只有当时属于暂不关注 / 稍后处理 / 已清理的导入
     股票会进入计算。缺少当时证据时标为 unknown，不猜测当时状态。`required_dates`
-    是入选基准日至评估日的全部交易日；缺少任一天就没有完整的累计口径，记为
+    是导入基准日至评估日的全部交易日；缺少任一天就没有完整的累计口径，记为
     数据不足，而不是跳过缺失日继续计算。
     """
     window = int(params["window"])
@@ -203,7 +203,7 @@ def evaluate_r1(
         }
     usable_dates = [item for item in selection_dates if item <= target.isoformat()]
     if not usable_dates:
-        return _insufficient(reason="评估日前没有入选记录，无法确定基准收盘。")
+        return _insufficient(reason="评估日前没有导入记录，无法确定基准收盘。")
     baseline_date = date.fromisoformat(max(usable_dates))
     baseline = next(
         (item for item in bars if item.trade_date == baseline_date),
@@ -211,7 +211,7 @@ def evaluate_r1(
     )
     if baseline is None or baseline.close <= 0:
         return _insufficient(
-            reason=f"缺少入选日 {baseline_date.isoformat()} 的收盘行情，无法确定基准。",
+            reason=f"缺少导入日 {baseline_date.isoformat()} 的收盘行情，无法确定基准。",
             coverage={"baselineDate": baseline_date.isoformat()},
         )
     target_found = _target_bar(
@@ -229,10 +229,10 @@ def evaluate_r1(
     used = _bars_between(bars, baseline_date, target)
     elapsed = max(len(used) - 1, 0)
     if used and used[0].trade_date != baseline_date:
-        return _insufficient(reason="基准日与评估日之间缺少基准收盘，无法按入选日收盘计算。")
+        return _insufficient(reason="基准日与评估日之间缺少基准收盘，无法按导入日收盘计算。")
     if elapsed < window:
         return _insufficient(
-            reason=f"入选后只经过 {elapsed} 个交易日，未满观察窗口 {window} 个交易日。",
+            reason=f"导入后只经过 {elapsed} 个交易日，未满观察窗口 {window} 个交易日。",
             measurements={"baselineDate": baseline_date.isoformat(), "elapsedDays": elapsed},
             coverage={"baselineDate": baseline_date.isoformat(), "targetDate": target.isoformat()},
         )

@@ -21,7 +21,6 @@ import {
   type ImportBatchSummary,
   type ImportRequest,
   type ImportResult,
-  type ImportStockRow,
   type PendingHandoff,
   type SourceKind,
   type StatusPayload,
@@ -29,7 +28,8 @@ import {
 import * as api from './api.ts'
 import { recoverCommand } from './commands.ts'
 import { messageOf } from './error.ts'
-import { effectLabel, kindLabel, outcomeLabel, statusStyle } from './labels.ts'
+import { renderBatchStocks, ImportMetrics } from './batch-details.tsx'
+import { kindLabel, statusStyle } from './labels.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
 import {
   badge,
@@ -211,7 +211,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
   const [historyBatch, setHistoryBatch] = React.useState<{ id: string; offset: number } | null>(null)
   // 最新批次只跟随首页，翻阅历史列表不改变默认结果。
   const [latestBatch, setLatestBatch] = React.useState<{ id: string; offset: number } | null>(null)
-  const activeBatch = historyBatch ?? currentBatch ?? latestBatch
+  const defaultBatch = currentBatch ?? latestBatch
+  const activeBatch = historyBatch ?? defaultBatch
   const selectedId = activeBatch?.id ?? null
   const detailOffset = activeBatch?.offset ?? 0
   const [expandedId, setExpandedId] = React.useState<string | null>(null)
@@ -1115,34 +1116,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   {page === null ? (
                     <span style={note}>{detailError ? '暂时无法查看明细。' : '正在读取明细…'}</span>
                   ) : <>
-                    {renderPager({ label: '批次证券', offset: page.offset, limit: STOCK_PAGE, total: page.stockTotal,
-                      onPage: offset => setDetailOffset(() => offset) })}
-                    <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
-                      <thead>
-                        <tr>
-                          <th style={th}>位置</th>
-                          <th style={th}>证券名称</th>
-                          <th style={th}>股票代码</th>
-                          <th style={th}>导入结果</th>
-                          <th style={th}>备注</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {page.stocks.map((stock: ImportStockRow) => (
-                          <tr key={`${stock.label}-${stock.rawCode}-${stock.outcome}`}>
-                            <td style={td}>{stock.label}</td>
-                            <td style={td}>{stock.name === '' ? '—' : stock.name}</td>
-                            <td style={{ ...td, ...mono }} title={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
-                            <td style={td}>
-                              <span style={badge(stock.effect === 'new' ? 'ok' : stock.effect === 'reopened' ? 'warn' : 'idle')}>
-                                {stock.effect ? effectLabel(stock.effect) : outcomeLabel(stock.outcome)}
-                              </span>
-                            </td>
-                            <td style={{ ...td, color: color.muted }}>{stock.reason ?? '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table></div>
+                    {renderBatchStocks(page, offset => setDetailOffset(() => offset))}
                   </>}
                 </details>
               ) : (
@@ -1183,7 +1157,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         aria-current={batch.batchId === selectedId || undefined}
                         onClick={(event) => {
                           historyTrigger.current = event.currentTarget
-                          setHistoryBatch({ id: batch.batchId, offset: 0 })
+                          setHistoryBatch(batch.batchId === defaultBatch?.id ? null : { id: batch.batchId, offset: 0 })
                           window.requestAnimationFrame(() => resultTitle.current?.focus())
                         }}
                       >
@@ -1204,23 +1178,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
         </div>
       </div>
     </div>
-  )
-}
-
-function ImportMetrics({ batch }: { batch: ImportBatchSummary | null }): React.ReactElement {
-  const counts = batch?.counts
-  return (
-    <dl className="ds-import-metrics">
-      {([
-        ['来源总数', counts?.declared], ['解析条数', counts?.parsed],
-        ['去重证券', counts?.unique], ['识别证券', counts?.recognized],
-        ['跳过', counts?.skipped], ['新增候选项', counts?.new],
-        ['合并候选项', counts?.merged], ['重新归类', counts?.reopened],
-        ['导入日', batch?.importDate],
-      ] as const).map(([label, value]) => (
-        <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>
-      ))}
-    </dl>
   )
 }
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 37
 
 _SCHEMA_V1 = (
     """
@@ -1429,6 +1429,52 @@ def _migrate_v34(conn: sqlite3.Connection, _fresh: bool) -> None:
     conn.execute("DROP TABLE IF EXISTS collab_deliveries")
 
 
+def _migrate_v36(conn: sqlite3.Connection, fresh: bool) -> None:
+    """清除旧星标理由，保留关系、事件、原请求身份及可撤销的星标状态。"""
+    if fresh:
+        return
+    if _table_exists(conn, "observation_memberships"):
+        conn.execute("UPDATE observation_memberships SET star_reason=NULL WHERE star_reason IS NOT NULL")
+    if _table_exists(conn, "observation_star_events"):
+        conn.execute("UPDATE observation_star_events SET reason=NULL, before_reason=NULL"
+                     " WHERE reason IS NOT NULL OR before_reason IS NOT NULL")
+
+    # 保留快照的列形状，以便撤销时能与当前成员逐字段比较。不要动其他业务的 reason。
+    def clean(item: dict) -> dict:
+        nonlocal changed
+        fields = ["star_reason", "starReason", "removedReason"]
+        if "starred" in item or item.get("action") == "star":
+            fields.append("reason")
+        for key in fields:
+            if item.get(key) is not None:
+                item[key] = None
+                changed = True
+        if "stars" in item and isinstance(item.get("reasons"), int) and item["reasons"]:
+            item["reasons"] = 0
+            changed = True
+        return item
+
+    for table, column in (("receipts", "result_json"), ("business_plans", "data"),
+                          ("collab_conflicts", "human_input_json")):
+        if not _table_exists(conn, table):
+            continue
+        rows = conn.execute(f"SELECT rowid, {column} FROM {table} WHERE {column} LIKE '%reason%'")
+        for rowid, raw in rows:
+            changed = False
+            data = json.loads(raw, object_hook=clean)
+            if changed:
+                conn.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?",
+                             (json.dumps(data, ensure_ascii=False, separators=(",", ":")), rowid))
+
+
+def _migrate_v37(conn: sqlite3.Connection, fresh: bool) -> None:
+    # v36 的旧客户端仍可能通过未变化动作和冲突快照留下星标理由。
+    _migrate_v36(conn, fresh)
+    if _table_exists(conn, "observation_membership_events"):
+        conn.execute("CREATE INDEX IF NOT EXISTS observation_membership_events_security"
+                     " ON observation_membership_events (security_id, acted_at, id)")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -1483,6 +1529,8 @@ _MIGRATIONS: dict[int, Migration] = {
         "CREATE TABLE IF NOT EXISTS plugin_settings (id INTEGER PRIMARY KEY CHECK(id=1), "
         "fetch_on_import INTEGER NOT NULL CHECK(fetch_on_import IN (0,1)))",
     ),
+    36: _migrate_v36,
+    37: _migrate_v37,
 }
 
 

@@ -123,7 +123,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     const fixed = fixedChoice('candidate-view', VIEW_MODES, props.surface)
     if (props.active && fixed) setMode(fixed)
   }, [props.active, props.surface])
-  const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction } | null>(null)
+  const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction; anchor?: HTMLElement | DOMRect } | null>(null)
   const [quoteBusy, setQuoteBusy] = React.useState(false)
   const pendingQuotes = React.useRef(new Map<string, string>())
 
@@ -698,7 +698,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       // Q10：摘要入口按对应全库范围替换队列，原日期与搜索词不得缩小范围；
       // 再次点击同一入口时 refresh 让成员按最新状态重新生成。
       filters: { states, observation: 'all', importDate: null, importDateEnd: null, library: true, backlog: true },
-      // Q44：历史积压默认按最近一次有效入选日从早到晚排列。
+      // Q44：历史积压默认按最近一次有效导入日从早到晚排列。
       sort: { column: 'lastSelectedOn', direction: 'asc' },
       search: '',
       refresh: true,
@@ -869,7 +869,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const chartPages = React.useContext(ChartScope)
   const summary: CandidateSummary | null = queue?.summary ?? null
   const emptySearch = queue !== null && queue.search !== '' && queue.total === 0
-  /** 有筛选条件（或来自摘要的整库/积压范围）但结果为空，与「还没有任何入选」不是一回事。 */
+  /** 有筛选条件（或来自摘要的整库/积压范围）但结果为空，与「还没有任何导入」不是一回事。 */
   const filteredEmpty = queue !== null && queue.total === 0 && queue.search === '' &&
     (queue.filters.library || queue.filters.backlog || queue.filters.importDate !== null ||
       (queue.filters.importDateEnd ?? null) !== null ||
@@ -877,10 +877,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const emptyQueue = queue !== null && queue.queueTotal === 0 && !filteredEmpty
   const emptyFilter = filteredEmpty && !emptySearch
 
-  const runRowAction = (candidate: CandidateRow, action: CandidateRowAction): void => {
+  const runRowAction = (candidate: CandidateRow, action: CandidateRowAction, anchor?: HTMLElement | DOMRect): void => {
     if (rowActionBlocked || writeRef.current) return
     if (action === 'observe' || action === 'leave' || action === 'newNote' || action === 'allNotes') {
-      setRowPanel({ candidate, action })
+      setRowPanel({ candidate, action, anchor })
       return
     }
     const item = { candidateId: candidate.candidateId, expectedRevision: candidate.revision }
@@ -938,6 +938,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     if (typeof message === 'string') setNotice(message)
     if (candidateId === undefined) return
     requestAnimationFrame(() => {
+      const trigger = rowPanel?.anchor
+      if (trigger instanceof HTMLElement && trigger.isConnected && !trigger.matches(':disabled')) {
+        trigger.focus({ preventScroll: true })
+        return
+      }
       const list = listRef.current
       const selector = `[data-candidate-id="${CSS.escape(candidateId)}"] [data-candidate-actions]:enabled`
       const target = list?.querySelector<HTMLElement>(selector) ?? list
@@ -1137,7 +1142,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 <div style={cardHeader}>
                   <span style={cardTitle}>还没有候选</span>
                 </div>
-                <p style={{ margin: 0 }}>还没有有效入选记录。先在「导入」里提交一个来源，发布成功后即可开始归类。</p>
+                <p style={{ margin: 0 }}>还没有有效导入记录。先在「导入」里提交一个来源，发布成功后即可开始归类。</p>
                 <div style={row}>
                   <button type="button" style={button(true)} onClick={props.onGoImport}>去导入</button>
                   <button type="button" style={button(false)} disabled={rowActionBlocked} onClick={startLatest}>
@@ -1226,7 +1231,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onContinueRound={() => runRound('continue')}
                 onPreviousRound={() => runRound('previous')}
                 onReturnCurrent={() => runRound('return')}
-                onAction={(action) => runRowAction(current, action)}
+                onAction={(action, anchor) => runRowAction(current, action, anchor)}
                 onReclassify={() => runRowAction(current, 'reclassify')}
                 onPrevious={() => navigate('previous')}
                 onNext={() => navigate('next')}
@@ -1272,7 +1277,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       </div>
 
       {rowPanel === null ? null : (
-        <CandidateRowPanel candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked}
+        <CandidateRowPanel anchor={rowPanel.anchor} candidate={rowPanel.candidate} action={rowPanel.action} disabled={rowActionBlocked}
           groupCache={props.groupCache}
           initialDetail={current?.candidateId === rowPanel.candidate.candidateId ? current : null}
           onObservationSubmit={submitRowObservation} onNotesChanged={async () => { await load(false) }} onClose={closeRowPanel} />

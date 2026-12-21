@@ -1307,13 +1307,12 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     assert(hovered, `${label}：十字光标显示对应历史日期的三条均线数值（${hoveredText.replace(/\s+/g, ' ')}）`)
   }
   const pickTab = (name) => evaluate(`[...(${activeWorkbench}?.querySelectorAll('.ds-observation-security [role=tab]') ?? [])]
-    .find((tab) => tab.textContent === ${JSON.stringify(name)})?.click()`)
-  await pickTab('观察与笔记')
-  assert(await poll(() => evaluate(`${activeWorkbench}?.querySelector('.ds-observation-security [role=tab][aria-selected=true]')
-    ?.textContent === '观察与笔记'`), 5_000), `${label}：可切到观察与笔记`)
-  await pickTab('来源与记录')
-  assert(await poll(() => evaluate(`${activeWorkbench}?.querySelector('.ds-observation-security [role=tab][aria-selected=true]')
-    ?.textContent === '来源与记录'`), 5_000), `${label}：可切到来源与记录`)
+    .find((tab) => tab.ariaLabel === ${JSON.stringify(name)})?.click()`)
+  for (const name of ['观察', '笔记', '导入记录']) {
+    await pickTab(name)
+    assert(await poll(() => evaluate(`${activeWorkbench}?.querySelector('.ds-observation-security [role=tab][aria-selected=true]')
+      ?.ariaLabel === ${JSON.stringify(name)}`), 5_000), `${label}：可切到${name}`)
+  }
   await pickTab('行情')
   assert(await evaluate(`[...(${activeWorkbench}?.querySelectorAll('.ds-observation-security button[aria-pressed=true]') ?? [])]
     .filter((item) => item.offsetWidth > 0 && /^MA/.test(item.textContent.trim())).length === 3`), `${label}：详情页签往返保留均线开关`)
@@ -2179,15 +2178,18 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           return card === null ? null : card.innerText
         })()`)
       const currentEvidence = async () => {
-        const shown = await evaluate(`(() => {
+        return evaluate(`(() => {
           const card = document.querySelector('section[aria-label="当前候选"]')
-          const trigger = card?.querySelector('button[aria-haspopup="dialog"]')
-          if (!trigger || card.querySelector('dialog[open]')) return null
-          trigger.click()
-          return card.querySelector('dialog[open]')?.innerText ?? null
+          const dialog = card?.querySelector('.ds-record-dialog[open]')
+          if (!dialog) {
+            card?.querySelector('.ds-detail-link[aria-haspopup="dialog"]')?.click()
+            return null
+          }
+          if (!dialog.querySelector('.ds-record-summary')) return null
+          const text = dialog.innerText
+          dialog.close()
+          return text
         })()`)
-        if (shown !== null) await clickExact('关闭记录')
-        return shown
       }
       const currentActionReady = (text) => evaluate(`[...document.querySelectorAll('section[aria-label="当前候选"] button')]
         .some((element) => element.innerText.trim() === ${JSON.stringify(text)} && !element.disabled)`)
@@ -2351,7 +2353,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             bottomGap: Math.round(page.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom),
           }
         })()`), 10_000)
-        assert(listLayout?.columns.join('/') === '证券/代码/最近入选日期/收盘价/涨跌幅/处理状态/已观察/导入次数/操作'
+        assert(listLayout?.columns.join('/') === '证券/代码/最近导入日期/收盘价/涨跌幅/处理状态/已观察/导入批次/操作'
           && listLayout.centered && listLayout.checkCentered && listLayout.actionsFit && listLayout.centeredText
           && listLayout.bold && listLayout.white && listLayout.highlight
           && listLayout.bottomGap >= 0 && listLayout.bottomGap <= 24,
@@ -3011,9 +3013,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(sampleFirstOpened, `${label}：点选真实导入候选 ${sampleFirstCode} 打开详情`)
       assert((await poll(async () => {
         const evidence = await currentEvidence()
-        return evidence?.includes(realName) && evidence.includes('入选日期') && evidence.includes('处理记录')
+        return evidence?.includes(realName) && evidence.includes('首次导入') && evidence.includes('导入天数')
       }, 30_000)) === true,
-        `${label}：真实候选卡的记录默认关闭，打开后读回入选日期和原件来源`)
+        `${label}：真实候选卡的记录默认关闭，打开后读回导入日期和原件来源`)
       const sampleBefore = await httpCandidate(sampleFirst)
       if ((sampleBefore.groupIds ?? []).length > 0) {
         const allGroups = await allObservationGroups()
@@ -3104,8 +3106,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       await changeCandidateMode('卡片')
       assert((await poll(async () => {
         const evidence = await currentEvidence()
-        return evidence?.includes(realName) && evidence.includes('重新归类')
-      }, 30_000)) === true, `${label}：重开后详情仍可读回原件与最新处理记录`)
+        return evidence?.includes(realName) && evidence.includes('最近导入') && !evidence.includes('重新归类')
+      }, 30_000)) === true, `${label}：重开后导入记录只展示批次和日期`)
 
       // —— 观察组、个股笔记、跨工作区查找与位置恢复（真实点击） ——
       const obsStamp = Date.now()
@@ -3199,11 +3201,11 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         })()`)
       const clickObs = (text) =>
         evaluate(`(() => {
-          const section = document.querySelector('section[aria-label="观察详情"]')
+          const section = document.querySelector('.ds-observation-security')
           if (section === null) return 'missing-section'
           const action = ${JSON.stringify(text)}
-          if (['新增笔记', '查看全部笔记', '调整观察关系'].includes(action)) {
-            [...section.querySelectorAll('[role=tab]')].find((el) => el.textContent === '观察与笔记')?.click()
+          if (['新增笔记', '编辑这条笔记'].includes(action)) {
+            section.querySelector('[role=tab][aria-label=笔记]')?.click()
           }
           if (action === '重新归类') {
             const menu = section.querySelector('.ds-stock-detail-menu')
@@ -3324,7 +3326,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         })()`)
       const closeTopDialog = () =>
         evaluate(`(() => {
-          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
+          const labels = ['新增笔记', '编辑笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
           const dialog = [...document.querySelectorAll('[role=dialog]')].filter((el) => labels.includes(el.getAttribute('aria-label'))).at(-1)
           if (dialog === undefined) return 'missing'
           const button = [...dialog.querySelectorAll('button')].find((el) => (el.getAttribute('aria-label') ?? '') === '关闭笔记' || (el.innerText ?? '').trim() === '关闭')
@@ -3338,7 +3340,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
           const result = await closeTopDialog()
           if (result === 'clicked') {
             const gone = await poll(() => evaluate(`(() => {
-              const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
+              const labels = ['新增笔记', '编辑笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
               return ![...document.querySelectorAll('[role=dialog]')].some((el) => labels.includes(el.getAttribute('aria-label')))
             })()`), 1_000)
             if (gone) return true
@@ -3349,7 +3351,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       }
       const clickDialog = (text) =>
         evaluate(`(() => {
-          const labels = ['新增笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
+          const labels = ['新增笔记', '编辑笔记', '全部笔记', '放弃未保存的修改', '删除笔记', '加入观察', '移出观察', '调整观察关系', '确认批量处理', '删除观察组']
           const dialog = [...document.querySelectorAll('[role=dialog]')].filter((el) => labels.includes(el.getAttribute('aria-label'))).at(-1)
           if (dialog === undefined) return 'missing-dialog'
           const button = [...dialog.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
@@ -3581,18 +3583,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：核对原回执后只新增一条笔记`)
       assert((await poll(() => evaluate("document.querySelector('section[aria-label=\\\"观察详情\\\"]') !== null"), 30_000)) === true,
         `${label}：保存后观察详情完成刷新`)
-      assert((await clickObsRetry('查看全部笔记')) === 'clicked', `${label}：可以打开全部笔记`)
-      assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"全部笔记\\\"]') !== null"), 30_000)) === true,
-        `${label}：全部笔记面板打开`)
-      assert((await clickDialog('编辑这条笔记')) === 'clicked', `${label}：可以编辑已有笔记`)
+      assert(await clickObsRetry('编辑这条笔记') === 'clicked', `${label}：从笔记页直接编辑已有笔记`)
       assert((await setObsTextArea('textarea[aria-label="笔记内容"]', editedNote)) === editedNote,
         `${label}：编辑区保留原正文并可修改`)
       assert((await clickDialog('保存修改')) === 'clicked', `${label}：保存笔记修改`)
       assert((await poll(async () => (await httpCandidate(sampleFirst)).notes?.[0]?.body === editedNote, 30_000)) === true,
         `${label}：编辑后的正文由正式详情读回`)
-      assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"全部笔记\\\"]') !== null"), 30_000)) === true,
-        `${label}：保存修改后全部笔记面板仍打开`)
-      assert((await closeTopDialogRetry()) === true, `${label}：关闭全部笔记面板`)
+      assert(await poll(() => evaluate("!document.querySelector('[aria-label=编辑笔记]')"), 5000), `${label}：保存修改后回到笔记列表`)
 
       // 关闭未保存编辑：继续编辑保留草稿，放弃才关闭。
       assert((await clickObs('新增笔记')) === 'clicked', `${label}：再次打开新增笔记`)
@@ -3611,10 +3608,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：放弃后编辑器关闭`)
 
       // 编辑冲突：另一入口先改正文，旧版本保存被拒绝且输入仍保留。
-      assert((await clickObs('查看全部笔记')) === 'clicked', `${label}：重新打开全部笔记以制造编辑冲突`)
-      assert((await poll(() => evaluate("document.querySelector('[role=dialog][aria-label=\\\"全部笔记\\\"]') !== null"), 30_000)) === true,
-        `${label}：全部笔记面板再次打开`)
-      await clickDialog('编辑这条笔记')
+      assert(await clickObsRetry('编辑这条笔记') === 'clicked', `${label}：重新打开笔记以制造编辑冲突`)
       await setObsTextArea('textarea[aria-label="笔记内容"]', '冲突前的本地草稿')
       const beforeConflict = await httpCandidate(sampleFirst)
       const externalNote = await requestJson(origin, '/dailyscreen/api/execute', {
@@ -3638,7 +3632,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：冲突后本地输入仍保留`)
       await clickDialog('取消编辑')
       if ((await evaluate("document.body.innerText.includes('放弃未保存的修改？')"))) await clickDialog('放弃草稿')
-      assert((await closeTopDialogRetry()) === true, `${label}：冲突处理后关闭全部笔记面板`)
+      assert(await poll(() => evaluate("!document.querySelector('[aria-label=编辑笔记]')"), 5000), `${label}：冲突处理后关闭编辑器`)
 
       // 展开个股后从顶部切到空组，再从全局查找跨组打开该股。
       await setViewport(1000, 900)

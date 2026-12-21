@@ -833,6 +833,10 @@ class CollaborationService:
                 return None
             agent_writes = list(writes.values())
             primary = agent_writes[0]
+            if command_name == "observation.star.set":
+                payload = {k: v for k, v in payload.items() if k != "reason"}
+            elif command_name == "observation.observe":
+                payload = {k: v for k, v in payload.items() if k != "starReason"}
             conflict = store.insert_conflict(
                 conn,
                 conflict_id=new_conflict_id(),

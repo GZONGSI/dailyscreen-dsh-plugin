@@ -922,6 +922,16 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   })
   const elements = collectElements(tree)
   const heading = elements.find(element => element.props?.className === 'ds-observation-security-heading')
+  assert.deepEqual(elements.filter(el => el.props?.role === 'tab').map(el => elementText(el.children).trim()),
+    ['行情', '观察', '笔记', '导入记录'])
+  const groupTree = workspace.GroupStarSection({ security: { ...candidate, groups: [
+    { ...candidate.groups[0], starred: true, reason: '历史理由' },
+    { ...candidate.groups[0], groupId: 'other', name: '另一组' },
+  ] } })
+  const stars = collectElements(groupTree).filter(el => el.type === 'button')
+  assert.deepEqual(stars.map(el => el.props?.['aria-pressed']), [true, false])
+  assert.ok(stars.every(el => elementText(el).trim() === ''))
+  assert.doesNotMatch(elementText(groupTree), /理由|已加星|未加星|取消星标/)
   assert.ok(elements.some(element => element.type === workspace.GroupStarSection), '观察详情保留组内星标')
   assert.ok(heading !== undefined, '详情要有标题栏')
   assert.ok(
@@ -1201,10 +1211,10 @@ test('业务统计：汇总数字、分类切换、粒度切换与点数字读�
       elements.find((element) => element.props?.label === label)
     )
     assert.equal(metric('发布批次')?.props?.value, 3, '发布批次汇总数字来自 Core')
-    assert.equal(metric('按日入选')?.props?.value, 5, '按日入选按记录计数')
-    assert.equal(metric('首次入选')?.props?.value, 3, '首次入选单独统计')
-    assert.equal(metric('跨日再次入选')?.props?.value, 2, '跨日再次入选单独统计')
-    assert.equal(metric('区间内多次入选')?.props?.value, 2, '区间内多次入选按证券去重')
+    assert.equal(metric('按日去重导入')?.props?.value, 5, '按日去重导入按记录计数')
+    assert.equal(metric('首次导入')?.props?.value, 3, '首次导入单独统计')
+    assert.equal(metric('跨日再次导入')?.props?.value, 2, '跨日再次导入单独统计')
+    assert.equal(metric('区间内多日导入')?.props?.value, 2, '区间内多日导入按证券去重')
     assert.equal(metric('批次内重复行')?.props?.value, 1, '批次内重复行可核对')
 
     const batches = metric('发布批次')
@@ -1216,7 +1226,7 @@ test('业务统计：汇总数字、分类切换、粒度切换与点数字读�
       '点发布批次读取构成明细',
     )
 
-    // 点柱状图的系列按「该周期 + 该指标」打开明细，不再一律打开按日入选。
+    // 点柱状图的系列按「该周期 + 该指标」打开明细，不再一律打开按日去重导入。
     const importBar = elements.find((element) => (
       Array.isArray(element.props?.series)
       && (element.props?.series as Array<{ key: string }>)[0]?.key === 'batches'
@@ -1232,7 +1242,7 @@ test('业务统计：汇总数字、分类切换、粒度切换与点数字读�
         && call.url.includes('start=2026-11-16')
         && call.url.includes('end=2026-11-16')
       )),
-      '点「按日入选」柱打开该周期的按日入选明细',
+      '点「按日去重导入」柱打开该周期的按日去重导入明细',
     )
 
     // 归类柱状图的第 2 个系列是暂不关注；点它按该周期和动作筛选。
@@ -2540,7 +2550,7 @@ test('导入页：切换已发布批次立即显示摘要，展开才读逐行�
     if (id === 'b') await slow
     const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'))
     if (offset === 100 && reads.length === 3) throw new Error('读取中断')
-    return { ...batches.find(batch => batch.batchId === id), offset, stockTotal: 101,
+    return { ...batches.find(batch => batch.batchId === id), offset, limit: 100, stockTotal: 101,
       stocks: [{ name: '明细' + id, outcome: 'imported' }], selection: id === 'c' ? { kind: 'sheet' } : null }
   })
   try {
@@ -2558,6 +2568,8 @@ test('导入页：切换已发布批次立即显示摘要，展开才读逐行�
     render()
     await settle()
     const nodes = choose('b')
+    const hasReturn = (items: ElementLike[]) => items.some(node => node.type === 'button' && elementText(node) === '返回最新批次')
+    assert.equal(hasReturn(nodes), true)
     assert.ok(nodes.some(node => node.props?.['data-result-id'] === 'b'))
     assert.deepEqual(reads, [])
     const expand = () => {
@@ -2568,7 +2580,9 @@ test('导入页：切换已发布批次立即显示摘要，展开才读逐行�
     }
     expand()
     assert.deepEqual(reads, ['b'])
-    assert.ok(choose('a').some(node => node.props?.['data-result-id'] === 'a'))
+    const latest = choose('a')
+    assert.ok(latest.some(node => node.props?.['data-result-id'] === 'a'))
+    assert.equal(hasReturn(latest), false, '点回最新批次后不再显示返回链接')
     release()
     await settle()
     assert.ok(render().some(node => node.props?.['data-result-id'] === 'a'))
@@ -3135,12 +3149,17 @@ test('当前股票使用已有详情，加入、保留和移出直接可用，�
       if (mode !== '移出') groupCache.groups = [defaultGroup]
       const commands: unknown[] = []
       runtime.reset()
-      const panel = runtime.render(module.CandidateRowPanel, {
-        candidate, initialDetail: candidate, action: mode === '移出' ? 'leave' : 'observe', groupCache,
+      const anchor = { left: 20, top: 500, width: 80, bottom: 536 }
+      const popup = runtime.render(module.CandidateRowPanel, {
+        anchor, candidate, initialDetail: candidate, action: mode === '移出' ? 'leave' : 'observe', groupCache,
         onObservationSubmit: (command: { input: unknown }) => { commands.push(command.input); return true },
         onClose: () => undefined,
       }) as ElementLike
+      assert.equal(popup.props?.anchor, anchor)
+      assert.equal(popup.props?.label, mode + '观察')
+      const panel = popup.children[0] as ElementLike
       assert.equal(panel.type, module.GroupPickerDialog)
+      assert.equal(panel.props?.inline, true)
       runtime.reset()
       const render = () => runtime.render(module.GroupPickerDialog, panel.props!)
       assert.doesNotMatch(elementText(render()), /正在读取/)
@@ -4127,6 +4146,47 @@ test('候选：回执未知待核对时，其它导航与决定入口都不能�
     assert.ok(kept.some((element) => (element.props?.role === 'alert') &&
       elementText(element.children).includes('没有拿到确定结果')), '待核对入口保持到用户核对或重试')
     assert.equal(executes.length, 1)
+  } finally {
+    stub.restore()
+  }
+})
+
+test('观察：右栏调整观察关系直接显示工作表的全部组，不等待重复请求', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const groups = ['默认观察组', '其他组'].map((name, i) => ({ groupId: String(i), name, revision: 2, memberCount: 1 }))
+  const stock = { securityId: '000001.SZ', name: '平安银行', groupIds: ['0'] }
+  const stub = stubFetch(url => {
+    if (url.includes('/observation/security?')) return { ...stock, groups: [groups[0]], exchange: 'SZ', notes: [] }
+    if (url.includes('/observation/groups?')) return { groups, total: groups.length }
+    return {
+      groups, groupTotal: groups.length, total: 1, filteredTotal: 1, stocks: [stock], offset: 0, limit: 50,
+      state: { groupId: null, sort: 'joined', currentSecurityId: stock.securityId }, navigationRevision: 1,
+    }
+  })
+  try {
+    const render = () => runtime.render(workspace.ObservationWorkspace, { active: true })
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const card = collectElements(render()).find(node => node.type === workspace.SecurityDetailCard)!
+    runtime.reset()
+    const editor = collectElements(runtime.render(workspace.SecurityDetailCard, card.props!))
+      .find(node => node.type === workspace.ObservationGroupEditor)!
+    runtime.reset()
+    const open = () => collectElements(runtime.render(workspace.ObservationGroupEditor, editor.props!))
+    ;(open().find(node => node.type === 'button')!.props!.onClick as Function)({ currentTarget: {} })
+    const picker = open().find(node => node.type === workspace.GroupPickerDialog)!
+    runtime.reset()
+    const tree = runtime.render(workspace.GroupPickerDialog, picker.props!)
+    assert.equal(stub.calls.filter(call => call.url.includes('/observation/groups?')).length, 0)
+    assert.match(elementText(tree), /其他组/)
+    assert.deepEqual(collectElements(tree).filter(node => node.props?.type === 'checkbox').map(node => node.props?.checked), [true, false])
+
+    // 详情已有工作表快照未收录的组，必须重新读取，不能隐藏已勾选的归属。
+    runtime.reset()
+    const stale = runtime.render(workspace.GroupPickerDialog, { ...picker.props, availableGroups: groups.slice(1) })
+    assert.match(elementText(stale), /正在读取观察组/)
+    assert.equal(stub.calls.filter(call => call.url.includes('/observation/groups?')).length, 1)
   } finally {
     stub.restore()
   }

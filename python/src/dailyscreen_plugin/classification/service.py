@@ -4,7 +4,7 @@
 
 - 工作队列是**固定名单**：应用筛选或排序、开始最新归类、进入下一轮时重新生成；
   归类期间成员和顺序不变，状态、观察关系、行情和查看标记照常更新（Q7）；
-- 默认工作队列取最近一个有效导入日的全部候选，按当日首次有效入选批次倒序、
+- 默认工作队列取最近一个有效导入日的全部候选，按当日首次有效导入批次倒序、
   同批按代码升序（Q19/Q43）；界面不提供整库浏览入口（摘要的历史积压入口除外）；
 - 每轮只有一个当前位置，前进、回退按相邻位置移动，不跳过已查看项（Q1/Q3）；
 - 只有当前股票的单股归类决定成功后才自动前进；队尾按 Q25/Q26 决定自动进入
@@ -160,6 +160,11 @@ class ClassificationService:
             candidate = store.candidate_by_security(conn, security_id)
             if candidate is None:
                 raise DomainError(protocol.ERR_NOT_FOUND, f"证券尚未导入：{security_id}")
+            if payload.get("records") == "imports":
+                return {"offset": offset, "limit": 10, **store.import_days(conn, security_id, offset, 10)}
+            if payload.get("records") == "observation":
+                changes = observation_store.membership_changes(conn, security_id)
+                return {"offset": offset, "limit": 15, "total": len(changes), "changes": changes[offset:offset + 15]}
             detail = self._detail_view(conn, candidate, offset=offset, include_quote=False)
             if offset == 0:
                 days = market_store.trade_dates(conn)
@@ -815,8 +820,8 @@ class ClassificationService:
     def _base_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """默认顺序：最近入选日的新批次在前，同批按代码升序（Q43）。
 
-        每个候选取它最近一次有效入选的批次（`daily_selections` 同日只记首次入选），
-        因此同日重复入选不会改变它的位置；归类状态与查看标记不参与。
+        每个候选取它最近一次有效导入的批次（`daily_selections` 同日只记首次导入），
+        因此同日重复导入不会改变它的位置；归类状态与查看标记不参与。
         """
         by_code = sorted(rows, key=lambda row: (row["code"], row["exchange"]))
         return sorted(

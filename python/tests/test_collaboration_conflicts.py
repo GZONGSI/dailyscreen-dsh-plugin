@@ -81,6 +81,20 @@ class ConflictTestBase(CollaborationTestBase):
 
 
 class ConflictRegistrationTest(ConflictTestBase):
+    def test_star_conflict_drops_legacy_reason_and_accepts_retry(self):
+        self.agent_begin(objects=[{"kind": "security", "id": "000001.SZ"}])
+        payload = {"securityId": "000001.SZ", "groupId": "default", "starred": True,
+                   "expectedRevision": 1, "reason": "legacy"}
+        for _ in range(2):
+            response = self.human_execute("observation.star.set", payload, "human-star")
+            self.assertEqual(response["status"], "conflict")
+        stored = self.core.storage.connection.execute(
+            "SELECT human_input_json FROM collab_conflicts WHERE human_request_id = 'human-star'"
+        ).fetchone()[0]
+        self.assertNotIn("legacy", stored)
+        self.assertIn("starred", stored)
+
+
     def test_human_write_against_inflight_agent_write_is_registered_not_committed(self) -> None:
         write = self.agent_begin()
         before = self.candidate()

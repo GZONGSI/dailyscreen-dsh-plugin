@@ -437,7 +437,7 @@ export const CANDIDATE_STATES: readonly CandidateState[] = ['pending', 'later', 
  * 已应用的归类条件；与服务端持久化的条件同形。
  *
  * `states` 多选取并集，再与导入日期、观察关系取交集（Q24）。`library` 为真表示
- * 摘要的历史积压入口生成的整库范围；`backlog` 进一步限定「最近一次有效入选日
+ * 摘要的历史积压入口生成的整库范围；`backlog` 进一步限定「最近一次有效导入日
  * 早于今天且仍待归类」，与摘要计数使用同一条规则（Q10）。默认（无日期、非整库）
  * 只取最近一个有效导入日的全部候选（Q19）。
  */
@@ -450,7 +450,7 @@ export interface CandidateFilters {
   importDateEnd?: string | null
   /** 摘要入口生成的整库范围；不提供整库浏览入口，只由摘要显式设置。 */
   library: boolean
-  /** 只看历史积压（最近一次有效入选早于今天且仍待归类）。 */
+  /** 只看历史积压（最近一次有效导入早于今天且仍待归类）。 */
   backlog: boolean
 }
 
@@ -491,7 +491,7 @@ export interface CandidateRow {
   revision: number
   firstSelectedOn: string | null
   lastSelectedOn: string | null
-  /** 应用日期后，列表匹配到的最近入选日。 */
+  /** 应用日期后，列表匹配到的最近导入日。 */
   matchedSelectedOn?: string
   selectionCount: number
   sourceCount: number
@@ -500,7 +500,7 @@ export interface CandidateRow {
   quoteTradeDate?: string | null
 }
 
-/** 一次每日入选（导入日 + 来源批次）。 */
+/** 一次按日去重导入（导入日 + 来源批次）。 */
 export interface CandidateSelection {
   importDate: string
   batchId: string
@@ -518,7 +518,7 @@ export interface CandidateSource {
   createdAt: string
 }
 
-/** 一次处理结果；`reopened` 来自跨日再次入选，其余是人工动作。 */
+/** 一次处理结果；`reopened` 来自跨日再次导入，其余是人工动作。 */
 export interface CandidateHistoryEntry {
   action: string
   fromState: string | null
@@ -527,7 +527,12 @@ export interface CandidateHistoryEntry {
   actorId: string
 }
 
-/** 当前候选的详细资料：来源、每日入选、处理记录、观察组与笔记。 */
+export type SecurityRecords = { total: number; offset: number; limit: number } & (
+  | { days: Array<{ date: string; batches: Array<Pick<ImportBatchSummary, 'batchId' | 'name' | 'kind' | 'receivedAt'>> }> }
+  | { changes: Array<{ at: string; joined: string[]; left: string[]; deleted: boolean; legacy: boolean; cycleStart: boolean }> }
+)
+
+/** 当前候选的详细资料：来源、按日去重导入、处理记录、观察组与笔记。 */
 export interface SecurityEvidencePage {
   firstSelectedOn: string | null
   lastSelectedOn: string | null
@@ -583,7 +588,7 @@ export interface ObservationGroup {
   createdAt: string
   /** 仅证券关系投影提供，空值表示加入时间未知。 */
   joinedAt?: string | null
-  /** 证券详情中的本组观察表现起算日，交易日历不完整时为空。 */
+  /** 证券详情中的本组加入日期对应的交易日，交易日历不完整时为空。 */
   performanceStartDate?: string | null
   memberCount: number
   /**
@@ -593,7 +598,7 @@ export interface ObservationGroup {
    * 组列表这类没有目标证券的查询不带，缺省按未加星处理。
    */
   starred?: boolean
-  /** 组内关注理由；未加星或没有理由时为 null。 */
+  /** 仅兼容旧版组内理由。 */
   reason?: string | null
 }
 
@@ -626,13 +631,15 @@ export interface ObservationStock extends Partial<ObservationClosingQuote> {
   exchange: string
   name: string
   groupIds: string[]
+  /** 单组取本次入组时间，全部证券取本轮观察开始时间。 */
   joinedAt: string
   performance?: ObservationPerformance
+  previousCycles?: Array<ObservationPerformance & { leftOn: string }>
   state: CandidateState
   revision: number
   viewedAt: string | null
   /**
-   * 每只证券在所属各组的组内星标与理由（工单 03）。
+   * 每只证券在所属各组的星标，reason 仅兼容历史数据。
    *
    * 与 `groupIds` 一一对应；旧库或旧读取没有该字段时按未加星处理。
    */
@@ -640,7 +647,7 @@ export interface ObservationStock extends Partial<ObservationClosingQuote> {
 }
 
 export interface ObservationPerformance {
-  /** 北京时间加入当前组的日期，全部观察使用现存关系中最近一次加入日期。 */
+  /** 本轮连续观察的开始日期（北京时间），不随换组变化。 */
   joinedOn: string | null
   startDate: string | null
   startClose: number | null
@@ -752,7 +759,7 @@ export interface ObservationGroupDeleteResult {
 /**
  * `observation.star.set` 的回执结果（工单 03）。
  *
- * 关系、星标、理由、组版本推进与回执同一事务；`before` 是改动前的星标与理由，
+ * 星标、组版本推进与回执同一事务。`before` 保留历史值供撤销核对，
  * 同一 `requestId` 重放读回同一回执。组版本已推进（移出再加入等）时 Core 返回
  * 409 `state-conflict`，工作台据此提示重新读取。
  */
@@ -763,7 +770,7 @@ export interface ObservationStarResult {
   starred: boolean
   reason: string | null
   before: { starred: boolean; reason: string | null }
-  /** Core 附带：本次提交是否真的改变了星标或理由（重复提交同一状态时为 false）。 */
+  /** Core 附带：本次提交是否改变了星标（重复提交同一状态时为 false）。 */
   changed?: boolean
   /** 推进后的目标组摘要；`starred`/`reason` 是本次结果。 */
   group: ObservationGroup
@@ -822,7 +829,7 @@ export interface CandidateRoundCounts {
   phase: 'current' | 'previous'
 }
 
-/** 历史积压：全库最近一次有效入选日早于今天且仍待归类的证券（按证券去重）。 */
+/** 历史积压：全库最近一次有效导入日早于今天且仍待归类的证券（按证券去重）。 */
 export interface CandidateBacklog {
   total: number
   pending: number
@@ -882,10 +889,10 @@ export interface CandidateQueueResponse {
   hasNext: boolean
   /** 当前候选是否在查找结果中。 */
   inFilter: boolean
-  /** 最近一个有有效入选记录的导入日与当日去重数量（Q21）。 */
+  /** 最近一个有有效导入记录的导入日与当日去重数量（Q21）。 */
   latestImportDate: string | null
   latestImportTotal: number
-  /** 已有每日入选的导入日（降序），供筛选下拉。 */
+  /** 已有按日去重导入的导入日（降序），供筛选下拉。 */
   dates: string[]
   navigationRevision: number
   /** 更换名单、轮次或查找条件时变化，普通导航和业务更新保留。 */

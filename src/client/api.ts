@@ -12,6 +12,7 @@ import {
 } from '../contracts/research.ts'
 import {
   API_PREFIX,
+  type SecurityRecords,
   type BatchesResponse,
   type CandidateActionOutcome,
   type CandidateQueueResponse,
@@ -505,6 +506,14 @@ export async function fetchObservationSecurity(securityId: string, offset = 0): 
   return readJson<ObservationSecurityDetail>(await request(`${path}?${query}`), path)
 }
 
+export async function fetchSecurityRecords(securityId: string, records: 'imports' | 'observation', offset: number) {
+  const path = '/observation/security'
+  const query = new URLSearchParams({ securityId, records, offset: String(offset) })
+  const page = await readJson<SecurityRecords>(await request(path + '?' + query), path)
+  if (!('days' in page || 'changes' in page)) throw new Error('当前 Core 不支持分组记录，请更新 Core。')
+  return page
+}
+
 export async function fetchObservationMemberships(securityId: string): Promise<ObservationSecurity> {
   const query = new URLSearchParams({ securityId })
   const path = '/observation/memberships'
@@ -808,7 +817,7 @@ export async function fetchBusinessStats(input: {
   )
 }
 
-/** 导入统计某个数字的构成：批次、每日入选、来源或重复行。 */
+/** 导入统计某个数字的构成：批次、按日去重导入、来源或重复行。 */
 export async function fetchStatsImportItems(input: {
   start: string
   end: string
@@ -874,7 +883,7 @@ export async function fetchStatsObservationItems(input: {
 }
 
 /**
- * 设置某证券在目标观察组内的星标与关注理由（工单 03）。
+ * 设置某证券在目标观察组内的星标。
  *
  * 走通用 `/execute` 的 `observation.star.set`；`expectedRevision` 是该组原先读到的
  * 版本，过期返回 409 `state-conflict`，调用方须重新读取组关系后再提交。
@@ -885,7 +894,6 @@ export async function setObservationStar(
     groupId: string
     securityId: string
     starred: boolean
-    reason?: string | null
     expectedRevision: number
   },
 ): Promise<ObservationStarResult> {

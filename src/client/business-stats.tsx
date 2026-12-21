@@ -54,13 +54,13 @@ const GRANULARITY_LABELS: Record<StatsGranularity, string> = {
 }
 const IMPORT_METRIC_LABELS: Record<StatsImportMetric, string> = {
   batches: '发布批次',
-  selections: '按日入选',
+  selections: '按日去重导入',
   securities: '去重证券',
-  'first-selections': '首次入选',
-  'repeat-selections': '跨日再次入选',
-  'multi-selections': '区间内多次入选',
-  'multi-source': '同日多来源证券',
-  sources: '来源行',
+  'first-selections': '首次导入',
+  'repeat-selections': '跨日再次导入',
+  'multi-selections': '区间内多日导入',
+  'multi-source': '同日多批次证券',
+  sources: '按批次去重导入',
   duplicates: '批次内重复行',
 }
 
@@ -489,9 +489,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
   const importBarSeries = view === null ? [] : [
     { key: 'batches', label: '发布批次', values: view.import.series.map((entry) => entry.batches) },
-    { key: 'selections', label: '按日入选', values: view.import.series.map((entry) => entry.selections) },
-    { key: 'first', label: '首次入选', values: view.import.series.map((entry) => entry.firstSelections) },
-    { key: 'repeat', label: '跨日再次入选', values: view.import.series.map((entry) => entry.repeatSelections) },
+    { key: 'selections', label: '按日去重导入', values: view.import.series.map((entry) => entry.selections) },
+    { key: 'first', label: '首次导入', values: view.import.series.map((entry) => entry.firstSelections) },
+    { key: 'repeat', label: '跨日再次导入', values: view.import.series.map((entry) => entry.repeatSelections) },
   ]
   const importLine = view === null ? [] : view.import.series.map((entry, index) => ({
     key: periods[index]?.key ?? entry.periodKey,
@@ -645,7 +645,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <div style={{ overflow: 'auto' }}>
           <table style={table}>
-            <thead><tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>首次入选</th><th style={th}>入选日期</th><th style={th}>来源行</th></tr></thead>
+            <thead><tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>首次导入</th><th style={th}>导入日期</th><th style={th}>导入批次</th></tr></thead>
             <tbody>
               {data.items.map((item) => item.kind === 'security' ? (
                 <tr key={item.securityId}>
@@ -672,7 +672,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <div style={{ overflow: 'auto' }}>
           <table style={table}>
-            <thead><tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>入选日期</th><th style={th}>次数</th></tr></thead>
+            <thead><tr><th style={th}>证券</th><th style={th}>名称</th><th style={th}>导入日期</th><th style={th}>导入天数</th></tr></thead>
             <tbody>
               {data.items.map((item) => item.kind === 'security' ? (
                 <tr key={item.securityId}>
@@ -696,7 +696,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     return (
       <div style={{ overflow: 'auto' }}>
         <table style={table}>
-          <thead><tr><th style={th}>导入日</th><th style={th}>证券</th><th style={th}>名称</th><th style={th}>首次入选</th><th style={th}>区间入选次数</th><th style={th}>来源</th></tr></thead>
+          <thead><tr><th style={th}>导入日</th><th style={th}>证券</th><th style={th}>名称</th><th style={th}>首次导入</th><th style={th}>区间导入天数</th><th style={th}>来源</th></tr></thead>
           <tbody>
             {data.items.map((item, index) => item.kind === 'selection' ? (
               <tr key={`${item.securityId}:${item.importDate}:${index}`}>
@@ -991,17 +991,17 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   <div className="ds-monitor-kpis">
                     <MetricCard label="发布批次" value={importTotals?.batches ?? null} onClick={() => openImport('batches')} />
                     <MetricCard label="去重证券" value={importTotals?.securities ?? null} onClick={() => openImport('securities')} hint="区间内按证券身份去重" />
-                    <MetricCard label="按日入选" value={importTotals?.selections ?? null} onClick={() => openImport('selections')} />
+                    <MetricCard label="按日去重导入" value={importTotals?.selections ?? null} onClick={() => openImport('selections')} hint="同一证券同一天只计一次" />
                   </div>
                   <details className="ds-monitor-disclosure">
-                    <summary>入选构成与来源</summary>
+                    <summary>导入构成与来源</summary>
                     <div className="ds-monitor-kpis">
-                    <MetricCard label="首次入选" value={importTotals?.firstSelections ?? null} onClick={() => openImport('first-selections')} />
-                    <MetricCard label="跨日再次入选" value={importTotals?.repeatSelections ?? null} onClick={() => openImport('repeat-selections')} />
-                    <MetricCard label="区间内多次入选" value={importTotals?.multiSelections ?? null} onClick={() => openImport('multi-selections')} />
-                    <MetricCard label="来源行" value={importTotals?.sources ?? null} onClick={() => openImport('sources')} />
+                    <MetricCard label="首次导入" value={importTotals?.firstSelections ?? null} onClick={() => openImport('first-selections')} />
+                    <MetricCard label="跨日再次导入" value={importTotals?.repeatSelections ?? null} onClick={() => openImport('repeat-selections')} />
+                    <MetricCard label="区间内多日导入" value={importTotals?.multiSelections ?? null} onClick={() => openImport('multi-selections')} />
+                    <MetricCard label="按批次去重导入" value={importTotals?.sources ?? null} onClick={() => openImport('sources')} hint="同一证券每个批次计一次" />
                     <MetricCard label="批次内重复行" value={importTotals?.duplicateRows ?? null} onClick={() => openImport('duplicates')} />
-                    <MetricCard label="同日多来源证券" value={importTotals?.sameDayMultiSource ?? null} onClick={() => openImport('multi-source')} hint="同一证券同日来自多个批次" />
+                    <MetricCard label="同日多批次证券" value={importTotals?.sameDayMultiSource ?? null} onClick={() => openImport('multi-source')} hint="同一证券同日来自多个批次" />
                     </div>
                   </details>
                 </section>

@@ -631,10 +631,12 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
 
   const onHandoff = (): void => {
     if (result === null || busy || pendingHandoff !== null || !isWencaiReadComplete(result)) return
+    const question = result.query?.trim()
+    const source = Array.from(question ? HANDOFF_SOURCE + ' · ' + question : HANDOFF_SOURCE)
     const operation: HandoffOperation = {
       requestId: crypto.randomUUID(),
       codes: [...result.codes],
-      source: HANDOFF_SOURCE,
+      source: source.length > 200 ? source.slice(0, 199).join('') + '…' : source.join(''),
     }
     void register(operation, false)
   }

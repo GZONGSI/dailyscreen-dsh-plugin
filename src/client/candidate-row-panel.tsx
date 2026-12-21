@@ -2,15 +2,16 @@ import * as React from 'react'
 
 import type { CandidateDetail, CandidateRow } from '../contracts/api.ts'
 import { fetchCandidate } from './api.ts'
-import { candidateControlLabel, candidateControls, type CandidateRowPanelAction } from './candidate-actions.ts'
+import { candidateControlText, candidateControls, type CandidateRowPanelAction } from './candidate-actions.ts'
 import type { PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
 import { NoteSection } from './notes.tsx'
-import { GroupPickerDialog } from './observation-actions.tsx'
+import { GroupPickerDialog, GroupPopup } from './observation-actions.tsx'
 import type { ObservationGroupCache } from './observation-group-cache.ts'
 import { button, card, color, errorText, note, row } from './theme.ts'
 
 interface CandidateRowPanelProps {
+  anchor?: HTMLElement | DOMRect
   candidate: CandidateRow
   initialDetail?: CandidateDetail | null
   groupCache?: ObservationGroupCache
@@ -49,25 +50,35 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
 
   const changed = detail !== null && groupAction && !candidateControls(detail).includes(action)
   if (detail === null || changed) {
+    const status = <>
+      <strong>{props.candidate.name} · {props.candidate.code}</strong>
+      {changed ? <p style={errorText} role="alert">候选状态已变化，请关闭后重试。</p>
+        : error === null ? <span style={note} role="status">正在读取证券资料…</span> : <p style={errorText} role="alert">{error}</p>}
+      <div style={row}>
+        <button type="button" style={button(false)} onClick={() => props.onClose()}>取消</button>
+        {error === null ? null : <button type="button" style={button(false)} onClick={() => void readDetail()}>重试读取</button>}
+      </div>
+    </>
+    if (groupAction && props.anchor) {
+      return <GroupPopup anchor={props.anchor} label="读取证券资料" onClose={props.onClose}>{status}</GroupPopup>
+    }
     return (
       <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
         <section role="dialog" aria-modal="true" aria-label="读取证券资料" style={{ ...card, width: 'min(420px, 100%)', color: color.text }}>
-          <strong>{props.candidate.name} · {props.candidate.code}</strong>
-          {changed ? <p style={errorText} role="alert">候选状态已变化，请关闭后重试。</p>
-            : error === null ? <span style={note} role="status">正在读取证券资料…</span> : <p style={errorText} role="alert">{error}</p>}
-          <div style={row}>
-            <button type="button" style={button(false)} onClick={() => props.onClose()}>取消</button>
-            {error === null ? null : <button type="button" style={button(false)} onClick={() => void readDetail()}>重试读取</button>}
-          </div>
+          {status}
         </section>
       </div>
     )
   }
 
   if (groupAction) {
-    return <GroupPickerDialog mode={action} title={candidateControlLabel[action]} candidate={detail} currentGroups={detail.groups ?? []}
+    const title = candidateControlText(detail, action)
+    const picker = <GroupPickerDialog inline={!!props.anchor} mode={action} title={title} candidate={detail} currentGroups={detail.groups ?? []}
       groupCache={props.groupCache}
       disabled={props.disabled} onSubmit={props.onObservationSubmit} onClose={props.onClose} />
+    return props.anchor
+      ? <GroupPopup anchor={props.anchor} label={title} onClose={props.onClose}>{picker}</GroupPopup>
+      : picker
   }
 
   const notes = detail.notes ?? []

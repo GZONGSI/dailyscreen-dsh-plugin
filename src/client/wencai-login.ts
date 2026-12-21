@@ -93,25 +93,27 @@ async function synchronize(view: DesktopWebviewElement): Promise<void> {
   const active = validLogin(fields)
   if (!initialized) {
     const saved = await record()
-    initialized = true
     if (saved && !active) {
       const cookies = persistentCookies(JSON.parse(await decrypt(saved).catch(() => '[]')))
       if (validLogin(cookies) && !page.cookies.some(c => c.name === 'userid' && c.value)) {
+        // 导航可能中断脚本，确认写回后才结束冷启动，以便下次轮询重试。
+        if (!await view.executeJavaScript(restore(cookies))) return
+        initialized = true
         state = 'restoring'
         rejectedSince.set(view, 0)
-        await view.executeJavaScript(restore(cookies))
         return
       }
       await record(null)
       state = 'expired'
     }
+    initialized = true
   }
   // 页面加载期间可能短暂显示登录入口。已经恢复但网站拒绝时不反复刷新。
   const since = rejectedSince.get(view)
   if (page.state === 'in' || (page.state === 'loading' && since !== undefined)) rejectedSince.set(view, 0)
   else if (page.state === 'out' && since === 0) rejectedSince.set(view, Date.now())
   if (!active) {
-    if (page.state === 'out' && (savedDigest || state === 'restoring')) {
+    if (page.state === 'out' && since !== undefined && (savedDigest || state === 'restoring')) {
       await record(null)
       savedDigest = ''
       state = 'cleared'

@@ -32,7 +32,7 @@ import {
 } from './monitoring-model.ts'
 
 const SHORT_RULES: Record<MonitorRuleKey, string> = {
-  R1: '入选后走稳',
+  R1: '导入后走稳',
   R2: '近期新高低',
   R3: '放量涨跌',
   R5: '回撤修复',
@@ -862,7 +862,7 @@ export function CoOccurrencePanel(props: {
   )
 }
 
-/** 同期业务摘要：导入、入选、归类与观察组变化。 */
+/** 同期业务摘要：导入、归类与观察组变化。 */
 export function BusinessSummaryCard(props: {
   summary: { batches: number; selections: number; actions: number; joins: number | null; leaves: number | null } | null
   rangeLabel: string
@@ -875,7 +875,7 @@ export function BusinessSummaryCard(props: {
       {props.error !== null ? <p className="ds-monitor-caption is-error">{props.error}</p> : null}
       {props.summary === null ? <p className="ds-monitor-caption">{props.error === null ? '正在读取业务统计…' : '业务统计暂不可用。'}</p> : (
         <dl className="ds-monitor-side-facts">
-          <div><dt>导入批次 / 按日入选</dt><dd>{props.summary.batches} 批 / {props.summary.selections} 次</dd></div>
+          <div><dt>导入批次 / 按日去重导入</dt><dd>{props.summary.batches} 批 / {props.summary.selections} 次</dd></div>
           <div><dt>归类操作</dt><dd>{props.summary.actions} 次</dd></div>
           <div><dt>观察组加入 / 移出</dt><dd>{props.summary.joins ?? '—'} / {props.summary.leaves ?? '—'}</dd></div>
         </dl>

@@ -1,7 +1,7 @@
 /**
  * 证券详情卡片：共用个股证据、笔记和观察关系编辑。
  *
- * 详情以证券为身份，与候选卡共用来源、处理记录和笔记。观察页与独立「证券详情」浮层
+ * 详情以证券为身份，与候选卡共用导入记录和笔记。观察页与独立「证券详情」浮层
  * 共用这张卡：观察页提供返回列表与展开/恢复双栏，浮层只有关闭（由浮层标题栏提供）。两者都在
  * 标题栏直接提供「调整观察关系」（Spec Q15）。这里没有「重新归类」，也没有上一只/下一只或继续
  * 定位操作（Q15、Q36、Q47）。观察关系保存后由工作台回读成员与组计数。
@@ -11,7 +11,7 @@
 import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 
-import type { ObservationClosingQuote, ObservationSecurityDetail } from '../contracts/api.ts'
+import type { ObservationClosingQuote, ObservationGroup, ObservationSecurityDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { StockDetailMenu } from './chart-settings.tsx'
@@ -20,13 +20,13 @@ import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { ObservationClosingSummary } from './observation-quote.tsx'
 import { AttachReferenceButton } from './reference.tsx'
-import { GroupStarSection, normalizeGroupStars } from './observation-stars.tsx'
-import { SecurityEvidence } from './security-evidence.tsx'
-import { fetchObservationSecurity } from './api.ts'
-import { badge, button, card, note, row, stack } from './theme.ts'
+import { GroupStarSection } from './observation-stars.tsx'
+import { SecurityRecordsView } from './security-evidence.tsx'
+import { badge, button, card, stack } from './theme.ts'
 
 export interface SecurityDetailCardProps {
   candidate: ObservationSecurityDetail
+  availableGroups?: ObservationGroup[]
   nearby?: readonly string[]
   listedQuote?: Partial<ObservationClosingQuote>
   busy: boolean
@@ -44,7 +44,7 @@ export interface SecurityDetailCardProps {
   onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-const PAGES = ['行情', '观察与笔记', '来源与记录'] as const
+const PAGES = ['行情', '观察', '笔记', '导入记录'] as const
 
 /** 观察页与独立证券详情共用的个股详情。 */
 export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactElement {
@@ -53,11 +53,11 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
   React.useLayoutEffect(() => setPage(0), [candidate.securityId])
   const tabs = React.useRef<HTMLDivElement>(null)
   const id = React.useId()
-  const groups = normalizeGroupStars(candidate.groups ?? [])
+  const groups = candidate.groups ?? []
   const group = groups.find((item) => item.groupId === props.groupId)
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
   const membership = group === undefined ? (groups.length === 0 ? '未加入观察组' : null)
-    : group.starred ? `${group.name} · 已加星` : group.name
+    : group.name
   return (
     <section className="ds-observation-security" style={card} aria-label="证券详情">
       <header key={`heading:${candidate.securityId}`} className="ds-observation-security-heading">
@@ -66,7 +66,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
             {membership === null ? null : (
-              <span className="ds-observation-membership" style={badge(group?.starred ? 'ok' : 'idle')} title={membership}>{membership}</span>
+              <span className="ds-observation-membership" style={badge('idle')} title={membership}>{membership}</span>
             )}
           </div>
         </div>
@@ -78,7 +78,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
             type="button" aria-label="展开详情" title="展开详情" onClick={props.onExpand}><DetailIcon name="expand" /></button>}
           {props.onCollapse === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
             type="button" aria-label="恢复双栏" title="恢复双栏" onClick={props.onCollapse}><DetailIcon name="columns" /></button>}
-          <ObservationGroupEditor candidate={candidate} disabled={props.busy}
+          <ObservationGroupEditor candidate={candidate} availableGroups={props.availableGroups} disabled={props.busy}
             onChanged={props.onReload} onFeedback={props.onFeedback} />
           <StockDetailMenu>
             <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
@@ -99,10 +99,13 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           setPage(next)
           tabs.current?.querySelectorAll('button')[next]?.focus()
         }}>
-        {PAGES.map((name, index) => <button type="button" role="tab" key={name}
+        {PAGES.map((name, index) => <button type="button" role="tab" aria-label={name} key={name}
           id={`${id}-tab-${index}`} aria-controls={`${id}-panel-${index}`}
           aria-selected={page === index} tabIndex={page === index ? 0 : -1}
-          onClick={() => setPage(index)}>{name}</button>)}
+          onClick={() => setPage(index)}>{name}
+          {index === 2 && !!candidate.noteTotal && <small>{candidate.noteTotal}</small>}
+          {index === 3 && !!candidate.sourceCount && <small>{candidate.sourceCount}</small>}
+        </button>)}
       </div>
       <section id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={page !== 0}>
         <div style={stack}>
@@ -113,24 +116,19 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
       </section>
       <section key={candidate.securityId} id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={page !== 1}>
         <div style={stack}>
-          <GroupStarSection key={candidate.securityId} security={candidate} busy={props.busy} focusGroupId={props.groupId} onChanged={props.onReload} />
-          <div style={row}>
-            <span style={note}>
-              {groups.length === 0 ? '尚未加入观察组；用标题栏的「调整观察关系」选择组。' : `当前属于 ${groups.length} 个观察组；用标题栏的「调整观察关系」调整归属。`}
-            </span>
-            {props.onOpenMonitoringReview === undefined ? null : (
-              <button type="button" style={button(false)} disabled={props.busy}
-                onClick={() => props.onOpenMonitoringReview?.({ securityId: candidate.securityId })}>周期复盘</button>
-            )}
-          </div>
-          <NoteSection securityId={candidate.securityId} name={candidate.name} code={candidate.code}
-            notes={candidate.notes ?? []} noteTotal={candidate.noteTotal ?? candidate.notes?.length ?? 0}
-            notesLimit={candidate.notesLimit ?? 20} disabled={props.busy} onChanged={props.onReload} />
+          <GroupStarSection security={candidate} busy={props.busy} onChanged={props.onReload} />
+          {props.onOpenMonitoringReview && <button type="button" style={{ ...button(false), alignSelf: 'flex-start' }}
+            disabled={props.busy} onClick={() => props.onOpenMonitoringReview?.({ securityId: candidate.securityId })}>周期复盘</button>}
+          {page === 1 && <SecurityRecordsView key={candidate.securityId} stock={candidate} records="observation" />}
         </div>
       </section>
       <section id={`${id}-panel-2`} role="tabpanel" aria-labelledby={`${id}-tab-2`} hidden={page !== 2}>
-        <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} initial={candidate}
-          readPage={(offset) => fetchObservationSecurity(candidate.securityId, offset)} />
+        <NoteSection key={candidate.securityId} inline securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+          notes={candidate.notes ?? []} noteTotal={candidate.noteTotal ?? candidate.notes?.length ?? 0}
+          notesLimit={candidate.notesLimit ?? 20} disabled={props.busy} onChanged={props.onReload} />
+      </section>
+      <section id={`${id}-panel-3`} role="tabpanel" aria-labelledby={`${id}-tab-3`} hidden={page !== 3}>
+        {page === 3 && <SecurityRecordsView key={candidate.securityId + candidate.sourceCount} stock={candidate} records="imports" />}
       </section>
     </section>
   )

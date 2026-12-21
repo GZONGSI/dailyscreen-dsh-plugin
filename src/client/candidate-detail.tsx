@@ -19,14 +19,13 @@ import {
 } from './candidate-actions.ts'
 import { StockDetailMenu } from './chart-settings.tsx'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
-import { fetchCandidate } from './api.ts'
 import { candidateStateLabel, candidateStateTone, candidateViewedLabel } from './labels.ts'
 import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { AttachReferenceButton } from './reference.tsx'
-import { SecurityEvidence } from './security-evidence.tsx'
-import { badge, button, card, color, mono, note, row, stack } from './theme.ts'
+import { RecordDialog, SecurityRecordsView } from './security-evidence.tsx'
+import { badge, button, card, color, mono, note, row } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
@@ -50,7 +49,7 @@ export interface CandidateDetailCardProps {
   currentRound?: CandidateRoundBrief | null
   onPreviousRound?: () => void
   onReturnCurrent?: () => void
-  onAction: (action: CandidateRowAction) => void
+  onAction: (action: CandidateRowAction, anchor: HTMLElement) => void
   onReclassify: () => void
   onPrevious: () => void
   onNext: () => void
@@ -111,7 +110,8 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
       actions={<>
         {candidateControls(candidate).map((action) => (
           <button key={action} type="button" style={button(action === 'observe' && candidate.observed !== true)}
-            disabled={disabled} onClick={() => props.onAction(action)}>
+            disabled={disabled} aria-haspopup={action === 'observe' || action === 'leave' ? 'dialog' : undefined}
+            onClick={event => props.onAction(action, event.currentTarget)}>
             {candidateControlText(candidate, action)}
           </button>
         ))}
@@ -162,8 +162,8 @@ interface CandidateDetailLayoutProps {
 }
 
 function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
-  const dialog = React.useRef<HTMLDialogElement>(null)
-  const titleId = React.useId()
+  const [recordsId, setRecordsId] = React.useState<string | null>(null)
+  React.useEffect(() => setRecordsId(null), [candidate.securityId])
   const notes = candidate.notes ?? []
   const groups = candidate.groups ?? []
   // 详情自己带行情时优先用它；旧 Core 的详情还不返回行情时用队列行的事实补上。
@@ -214,8 +214,8 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
             groupId={reference?.groupId ?? null}
             hideUnavailable
           />
-          <button type="button" className="ds-detail-link" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
-            来源与记录（{candidate.sourceCount}）
+          <button type="button" className="ds-detail-link" aria-haspopup="dialog" onClick={() => setRecordsId(candidate.securityId)}>
+            导入记录（{candidate.sourceCount}）
           </button>
           {onOpenMonitoringReview === undefined ? null : (
             <button type="button" className="ds-detail-link" disabled={busy}
@@ -244,17 +244,9 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
       <footer className="ds-security-actions" style={{ ...row, background: color.surface }}>
         {actions}
       </footer>
-      <dialog key={candidate.securityId} ref={dialog} aria-labelledby={titleId}
-        style={{ width: 'min(620px, calc(100% - 32px))', boxSizing: 'border-box', maxHeight: '80vh', overflow: 'auto', border: `1px solid ${color.borderStrong}`, borderRadius: 12, color: color.text, background: color.surface }}>
-        <div style={stack}>
-          <div style={{ ...row, justifyContent: 'space-between' }}>
-            <h3 id={titleId} style={{ margin: 0 }}>来源与处理记录</h3>
-            <button type="button" style={button(false)} onClick={() => dialog.current?.close()}>关闭记录</button>
-          </div>
-          <SecurityEvidence key={`${candidate.candidateId}:${candidate.revision}:${candidate.sourceCount}`} initial={candidate}
-            readPage={(offset) => fetchCandidate(candidate.candidateId, offset)} />
-        </div>
-      </dialog>
+      {recordsId === candidate.securityId && <RecordDialog title={candidate.name + ' · 导入记录'} onClose={() => setRecordsId(null)}>
+        <SecurityRecordsView stock={candidate} records="imports" />
+      </RecordDialog>}
     </section>
   )
 }

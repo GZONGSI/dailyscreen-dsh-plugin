@@ -205,7 +205,7 @@ export interface ScopeFilters {
   search?: string | null
   sort?: string | null
   groupId?: string | null
-  /** 候选的入选类型（首次/再次入选）；工作台已应用时一并固定。 */
+  /** 候选的导入类型（首次/再次导入）；工作台已应用时一并固定。 */
   selectionKinds?: string[]
   /** 观察关系的筛选（例如只看已在观察组的）；工作台已应用时一并固定。 */
   observation?: string | null
@@ -691,7 +691,7 @@ export function filtersText(filters: ScopeFilters | null | undefined): string | 
   }
   if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
   if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
-    parts.push(`入选 ${filters.selectionKinds.join('/')}`)
+    parts.push(filters.selectionKinds.map(kind => kind === 'first' ? '首次导入' : kind === 'repeat' ? '再次导入' : kind).join('/'))
   }
   if (filters.observation != null && filters.observation !== '') parts.push(`观察关系 ${filters.observation}`)
   if (filters.result != null && filters.result !== '') {

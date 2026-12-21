@@ -297,7 +297,7 @@ async function exerciseChart() {
     marker.focus()
     await until('入组提示保留两个日期', () => {
       const text = card().querySelector('.ds-chart-event-tooltip')?.innerText
-      return text?.includes('加入日期：2026-12-06') && text.includes('表现起算日：2026-12-04')
+      return text?.includes('加入本组日期：2026-12-06') && text.includes('对应交易日：2026-12-04')
     })
     marker.blur()
     for (const [period, date] of [['周线', '2026-12-04'], ['月线', '2026-12-11'], ['日线', '2026-12-04']]) {

@@ -452,7 +452,8 @@ def filters_text(filters: object) -> str | None:
         parts.append("状态 " + "/".join(str(item) for item in states))
     selection_kinds = filters.get("selectionKinds")
     if isinstance(selection_kinds, list) and selection_kinds:
-        parts.append("入选 " + "/".join(str(item) for item in selection_kinds))
+        labels = {"first": "首次导入", "repeat": "再次导入"}
+        parts.append("/".join(labels.get(str(item), str(item)) for item in selection_kinds))
     observation = filters.get("observation")
     if observation is not None and observation != "":
         parts.append(f"观察关系 {observation}")

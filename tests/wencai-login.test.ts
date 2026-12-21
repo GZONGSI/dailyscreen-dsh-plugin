@@ -32,6 +32,7 @@ test('已登录时忽略临时辅助字段和加载抖动，冷启动恢复一�
   } } })
   const core = cookies.map(c => ({ ...c, expires: Date.now() + 60000 }))
   let restored = ''
+  let interrupted = false
   async function start(id: number) {
     const login: typeof import('../src/client/wencai-login.ts') = await import(`../src/client/wencai-login.ts?boot=${id}`)
     let page: unknown
@@ -40,6 +41,7 @@ test('已登录时忽略临时辅助字段和加载抖动，冷启动恢复一�
       isConnected: true,
       executeJavaScript: async (script: string) => {
         if (!script.includes('location.reload')) return page
+        if (interrupted) throw new Error('navigation')
         restored += script
         return true
       },
@@ -61,6 +63,10 @@ test('已登录时忽略临时辅助字段和加载抖动，冷启动恢复一�
   await check('in', core)
   assert.ok(current)
   const restart = await start(2)
+  interrupted = true
+  assert.match(await restart('out', []), /自动重试/)
+  assert.ok(current)
+  interrupted = false
   assert.match(await restart('out', []), /正在恢复/)
   assert.match(restored, /ticket/)
   assert.doesNotMatch(restored, /temporary/)

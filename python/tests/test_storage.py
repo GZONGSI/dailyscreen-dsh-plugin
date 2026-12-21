@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import tempfile
@@ -29,6 +30,46 @@ class StorageTest(unittest.TestCase):
         self.addCleanup(storage.close)
         storage.migrate()
         return storage
+
+    def test_upgrade_from_v36_cleans_skipped_star_and_indexes_cycles(self):
+        from unittest.mock import patch
+        with patch("dailyscreen_plugin.storage.SCHEMA_VERSION", 36):
+            old = self._open()
+        with old.transaction() as db:
+            data = {"unchanged": [{"action": "star", "starred": True, "reason": "legacy"}]}
+            db.execute("INSERT INTO business_plans VALUES('plan','session',?)", (json.dumps(data),))
+        db = self._open().connection
+        self.assertNotIn("legacy", db.execute("SELECT data FROM business_plans").fetchone()[0])
+        self.assertEqual([r[2] for r in db.execute("PRAGMA index_info(observation_membership_events_security)")],
+                         ["security_id", "acted_at", "id"])
+
+    def test_upgrade_removes_only_star_reasons(self):
+        from unittest.mock import patch
+        with patch("dailyscreen_plugin.storage.SCHEMA_VERSION", 35):
+            old = self._open()
+        with old.transaction() as db:
+            db.execute("INSERT INTO observation_memberships(security_id, group_id, created_at, starred, star_reason)"
+                       " VALUES('000001.SZ','default','t',1,'old')")
+            db.execute("INSERT INTO observation_star_events(group_id,security_id,starred,reason,before_reason,acted_at)"
+                       " VALUES('default','000001.SZ',1,'old','older','t')")
+            db.execute("INSERT INTO notes VALUES('n','000001.SZ','old','t','t',1)")
+            data = {"before": {"members": [{"starred": 1, "star_reason": "old"}]},
+                    "item": {"action": "star", "starred": True, "reason": "old"},
+                    "effect": {"removedReason": "older"}, "reason": "keep"}
+            db.execute("INSERT INTO business_plans VALUES('plan','session',?)", (json.dumps(data),))
+            db.execute("INSERT INTO receipts(request_id, command_name, actor_id, status, created_at, result_json)"
+                       " VALUES('r','observation.star.set','a','committed','t',?)",
+                       (json.dumps({"starred": True, "reason": "old", "before": data["item"]}),))
+        db = self._open().connection
+        self.assertEqual(tuple(db.execute("SELECT starred,star_reason,created_at FROM observation_memberships").fetchone()),
+                         (1, None, "t"))
+        self.assertEqual(tuple(db.execute("SELECT starred,reason,before_reason FROM observation_star_events").fetchone()),
+                         (1, None, None))
+        self.assertEqual(db.execute("SELECT body FROM notes").fetchone()[0], "old")
+        plan = db.execute("SELECT data FROM business_plans").fetchone()[0]
+        self.assertNotIn("old", plan)
+        self.assertEqual(json.loads(plan)["reason"], "keep")
+        self.assertNotIn("old", db.execute("SELECT result_json FROM receipts").fetchone()[0])
 
     def test_retire_collaboration_once_preserves_business_and_second_host(self):
         from unittest.mock import patch

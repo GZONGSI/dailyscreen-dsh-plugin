@@ -1082,7 +1082,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       parts.push(filters.importDateEnd === undefined || filters.importDateEnd === null || filters.importDateEnd === filters.importDate
         ? `导入日 ${filters.importDate}` : `导入日 ${filters.importDate} 至 ${filters.importDateEnd}`)
     } else if (filters.backlog) {
-      parts.push('历史积压（最近一次入选早于今天）')
+      parts.push('历史积压（最近一次导入早于今天）')
     } else if (filters.library) {
       parts.push('全库范围')
     } else {

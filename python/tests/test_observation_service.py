@@ -11,12 +11,13 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from dailyscreen_plugin.timekit import beijing_day  # noqa: E402
 from dailyscreen_plugin.core import Core, CoreError  # noqa: E402
 from dailyscreen_plugin.securities import SecurityCatalog  # noqa: E402
 from dailyscreen_plugin.protocol import MAX_FRAME_BYTES  # noqa: E402
@@ -345,6 +346,38 @@ class ObservationStateTest(ObservationTestBase):
 class ObservationPerformanceTest(ObservationTestBase):
     clock_start = "2026-11-15T09:00:00+08:00"
 
+    def test_security_records_page_by_day_and_group_operation(self) -> None:
+        sid = "000001.SZ"
+
+        def read(records, offset=0):
+            return self.core.read("security.detail", {"securityId": sid, "records": records, "offset": offset})
+
+        self.import_codes(["000001"])
+        for _ in range(10):
+            self.clock.advance(days=1)
+            self.import_codes(["000001"])
+        self.import_codes(["000001"])
+        page = read("imports")
+        self.assertEqual(page["total"], 11)
+        self.assertEqual(len(page["days"]), 10)
+        self.assertEqual(page["days"][0]["date"], "2026-11-25")
+        self.assertEqual(len(page["days"][0]["batches"]), 2)
+        self.assertEqual(read("imports", 10)["days"][0]["date"], "2026-11-15")
+        self.assertEqual(read("observation")["total"], 0)
+        a = self.create_group("A")["groupId"]
+        b = self.create_group("B")["groupId"]
+        self.observe(sid, [a], revision=self.detail(sid)["revision"])
+        self.save_membership(sid, [b])
+        self.save_membership(sid, [b])
+        self.rename_group(b, "新组名", self.group_revisions(b)[0]["revision"])
+        self.delete_group(b, self.group_revisions(b)[0]["revision"])
+        deleted, moved, joined = read("observation")["changes"]
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["left"], ["新组名"])
+        self.assertEqual((moved["left"], moved["joined"]), (["A"], ["B"]))
+        self.assertFalse(moved["cycleStart"])
+        self.assertTrue(joined["cycleStart"])
+
     def test_join_date_is_group_specific_and_rejoining_resets_it(self) -> None:
         self.import_codes(["000001"])
         a = self.create_group("A")["groupId"]
@@ -374,11 +407,10 @@ class ObservationPerformanceTest(ObservationTestBase):
         self.assertEqual(old["joinedOn"], "2026-11-15")
         self.assertEqual(old["startDate"], "2026-11-13")
         self.assertAlmostEqual(old["changePct"], 10)
-        new = performance(b)
-        self.assertEqual(new["joinedOn"], "2026-11-16")
-        self.assertEqual(new["startClose"], 11.0)
-        self.assertEqual(new["changePct"], 0)
-        self.assertEqual(performance(None), new)
+        self.assertEqual(performance(b), old)
+        self.assertEqual(beijing_day(datetime.fromisoformat(self.observation_view()["stocks"][0]["joinedAt"])), "2026-11-16")
+        self.assertEqual(performance(None), old)
+        self.assertEqual(beijing_day(datetime.fromisoformat(self.observation_view()["stocks"][0]["joinedAt"])), "2026-11-15")
         for detail in (
             self.detail(sid),
             self.core.read("security.detail", {"securityId": sid}),
@@ -386,13 +418,31 @@ class ObservationPerformanceTest(ObservationTestBase):
         ):
             self.assertEqual(
                 {group["groupId"]: group["performanceStartDate"] for group in detail["groups"]},
-                {a: old["startDate"], b: new["startDate"]},
+                {a: old["startDate"], b: "2026-11-16"},
             )
         self.save_membership(sid, [b])
         self.save_membership(sid, [a, b])
-        self.assertEqual(performance(a), new)
-        self.assertTrue(all(group["performanceStartDate"] == new["startDate"]
+        self.assertEqual(performance(a), old)
+        self.assertTrue(all(group["performanceStartDate"] == "2026-11-16"
                             for group in self.detail(sid)["groups"]))
+
+        self.save_membership(sid, [b])
+        self.save_membership(sid, [a])  # 同一次换组，不中断观察。
+        self.assertEqual(performance(None), old)
+        # 同一时刻的独立移出和重加仍要分开记录。
+        for _ in range(2):
+            self.save_membership(sid, [])
+            self.save_membership(sid, [b])
+        current = performance(b)
+        self.assertEqual(current["joinedOn"], "2026-11-16")
+        self.assertEqual(current["changePct"], 0)
+        history = self.observation_view()["stocks"][0]["previousCycles"]
+        self.assertEqual([cycle["joinedOn"] for cycle in history], ["2026-11-16", "2026-11-15"])
+        self.assertEqual(history[0]["changePct"], 0)
+        self.assertEqual(history[1]["leftOn"], "2026-11-16")
+        self.assertAlmostEqual(history[1]["changePct"], 10)
+        self.clock.advance(days=1)
+        self.assertEqual(self.observation_view()["stocks"][0]["previousCycles"], history)
 
     def test_performance_uses_calendar_and_sorts_entire_group_before_paging(self) -> None:
         friday, monday, tuesday = (date(2026, 11, day) for day in (13, 16, 17))

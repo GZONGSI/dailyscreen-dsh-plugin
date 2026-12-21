@@ -32,6 +32,11 @@ export function SortArrow({ order }: { order: 'ascending' | 'descending' | undef
 }
 
 const detailPaths = {
+  plus: 'M12 4v16M4 12h16',
+  moreBelow: 'M6 6l6 6 6-6M6 13l6 6 6-6',
+  rename: 'M4 16 17 3l4 4L8 20l-5 1 1-5ZM14 6l4 4',
+  review: 'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M7 17l3-3 3 2 4-4',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   back: 'M20 12H4m7-7-7 7 7 7',
   close: 'M5 5l14 14M19 5 5 19',
   expand: 'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5',

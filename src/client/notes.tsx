@@ -14,6 +14,7 @@ import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { recoverCommand, rejected, type PendingCommand } from './commands.ts'
 import { messageOf } from './error.ts'
+import { DetailIcon } from './icons.tsx'
 import { formatTime } from './time.ts'
 import { badge, button, cardHeader, cardTitle, color, errorText, note, row, stack } from './theme.ts'
 
@@ -30,6 +31,7 @@ interface PendingWrite extends PendingCommand {
 }
 
 export interface NoteSectionProps {
+  inline?: boolean
   securityId: string
   name: string
   code: string
@@ -69,6 +71,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     return [...props.notes, ...older.filter((item) => !seen.has(item.noteId))]
   }, [props.notes, older])
   const more = shownNotes.length < props.noteTotal
+  const surfaceTitle = surface === 'all' ? '全部笔记' : editor?.id ? '编辑笔记' : '新增笔记'
   const dirty = editor !== null && draft !== editor.initial
 
   React.useEffect(() => {
@@ -302,6 +305,11 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
     </div>
   )
 
+  const actionProps = (label: string, danger = false) => props.inline
+    ? { className: 'ds-observation-header-control ds-detail-icon ds-note-action', title: label, 'aria-label': label,
+        style: danger ? { color: color.error } : undefined }
+    : { style: button(false, danger) }
+
   const notesList = (
     <ul aria-label="个股笔记列表" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
       {shownNotes.map((item) => (
@@ -313,18 +321,22 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0 }}>{item.body}</p>
           <div style={row}>
             <span style={note}>保存于 {formatTime(item.updatedAt)} · 版本 {item.revision}</span>
-            <span style={{ flex: 1 }} />
-            <button type="button" style={button(false)} disabled={busy || editor !== null}
-              onClick={() => start(item)}>
-              编辑这条笔记
-            </button>
-            <button type="button" style={button(false, true)} disabled={busy || editor !== null}
-              onClick={() => {
-                setError(null)
-                setDeleting(item)
-              }}>
-              删除这条笔记
-            </button>
+            <div style={{ ...row, marginInlineStart: 'auto', flexWrap: props.inline ? 'nowrap' : 'wrap' }}>
+              <button type="button" {...actionProps('编辑这条笔记')} disabled={props.disabled || busy || editor !== null}
+                onClick={() => {
+                  if (props.inline) setSurface('new')
+                  start(item)
+                }}>
+                {props.inline ? <DetailIcon name="rename" /> : '编辑这条笔记'}
+              </button>
+              <button type="button" {...actionProps('删除这条笔记', true)} disabled={props.disabled || busy || editor !== null}
+                onClick={() => {
+                  setError(null)
+                  setDeleting(item)
+                }}>
+                {props.inline ? <DetailIcon name="trash" /> : '删除这条笔记'}
+              </button>
+            </div>
           </div>
         </li>
       ))}
@@ -335,9 +347,9 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   const olderControls = (
     <div style={row}>
       {more ? (
-        <button type="button" style={button(false)} disabled={loadingOlder}
+        <button type="button" {...actionProps(loadingOlder ? '正在读取更早记录' : '加载更早记录')} disabled={loadingOlder}
           onClick={() => void loadOlder()}>
-          {loadingOlder ? '正在读取更早记录…' : '加载更早记录'}
+          {props.inline ? <DetailIcon name="moreBelow" /> : loadingOlder ? '正在读取更早记录…' : '加载更早记录'}
         </button>
       ) : null}
       <span style={note}>已显示 {shownNotes.length} / {props.noteTotal} 条</span>
@@ -351,16 +363,17 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
         <div className="ds-note-head">
           <span className="ds-note-title">个股笔记</span>
           <span style={badge('idle')}>{props.noteTotal} 条</span>
-          {latest === undefined ? null : <span style={note}>最近保存 {formatTime(latest.updatedAt)}</span>}
+          {props.inline || latest === undefined ? null : <span style={note}>最近保存 {formatTime(latest.updatedAt)}</span>}
           <span style={{ flex: 1 }} />
-          <button type="button" className="ds-detail-link" disabled={props.disabled || busy}
+          <button type="button" {...(props.inline ? actionProps('新增笔记') : { className: 'ds-detail-link' })}
+            disabled={props.disabled || busy}
             onClick={() => {
               setSurface('new')
               start(null)
             }}>
-            新增笔记
+            {props.inline ? <DetailIcon name="plus" /> : '新增笔记'}
           </button>
-          <button type="button" className="ds-detail-link" disabled={props.disabled || busy}
+          {props.inline ? null : <button type="button" className="ds-detail-link" disabled={props.disabled || busy}
             onClick={() => {
               setSurface('all')
               setEditor(null)
@@ -369,9 +382,9 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
               setNotice(null)
             }}>
             查看全部笔记
-          </button>
+          </button>}
         </div>
-        {latest === undefined ? (
+        {props.inline ? <>{notesList}{more && olderControls}</> : latest === undefined ? (
           <span style={note}>暂无笔记；新增一条记录跟踪想法。</span>
         ) : (
           <button type="button" className="ds-note-latest" disabled={props.disabled || busy}
@@ -393,11 +406,11 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           <section
             role="dialog"
             aria-modal="true"
-            aria-label={surface === 'new' ? '新增笔记' : '全部笔记'}
+            aria-label={surfaceTitle}
             style={{ width: 'min(520px, 100%)', maxHeight: '80vh', overflow: 'auto', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}
           >
             <div style={cardHeader}>
-              <span style={cardTitle}>{surface === 'new' ? '新增笔记' : '全部笔记'}</span>
+              <span style={cardTitle}>{surfaceTitle}</span>
               <span style={note}>{props.name} · {props.code} · 同股跨导入日期共用</span>
               <span style={{ flex: 1 }} />
               <button type="button" data-detail-cancel="" style={button(false)} disabled={busy || pending !== null} aria-label="关闭笔记"

@@ -4,7 +4,7 @@ import type { ObservationGroup, ObservationSort, ObservationStock } from '../con
 import { SortArrow } from './icons.tsx'
 import { percent, price, tone } from './observation-quote.tsx'
 import { formatTime } from './time.ts'
-import { button, note, row } from './theme.ts'
+import { note } from './theme.ts'
 
 /** 代码不再单独占一列（跟在名称下方），按代码排序仍在下拉里保留。 */
 type SortColumn = 'name' | 'close' | 'changePct' | 'joined' | 'performance'
@@ -81,8 +81,8 @@ export function ObservationMembers(props: Props): React.ReactElement {
         const star = stock.groupStars?.find((entry) => entry.groupId === id && entry.starred)
         return group === undefined
           ? <span key={id}>未知组</span>
-          : <button key={id} type="button" data-starred={star === undefined ? undefined : ''}
-            title={star?.reason ? `${group.name}：${star.reason}` : group.name}
+          : <button key={id} type="button"
+            title={group.name}
             aria-label={`转到观察组 ${group.name}${star ? '（已加星）' : ''}`}
             disabled={props.disabled} onClick={(event) => {
               event.stopPropagation()
@@ -94,7 +94,9 @@ export function ObservationMembers(props: Props): React.ReactElement {
     </span>
   )
 
-  const performance = basis?.performance
+  const cycles = basis?.performance
+    ? [{ ...basis.performance, leftOn: null }, ...(basis.previousCycles ?? [])]
+    : []
   return (
     <>
       <table className="ds-observation-members" aria-label="观察证券列表">
@@ -106,7 +108,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
             <th scope="col" className="ds-member-price" aria-sort={direction('close')}>{heading('close', '收盘价')}</th>
             <th scope="col" className="ds-member-change" aria-sort={direction('changePct')}>{heading('changePct', '涨跌幅')}</th>
             <th scope="col" className="ds-member-wide">所属组</th>
-            <th scope="col" className="ds-member-wide ds-member-date" aria-sort={direction('joined')}>{heading('joined', '加入日期')}</th>
+            <th scope="col" className="ds-member-wide ds-member-date" aria-sort={direction('joined')}>{heading('joined', props.allGroups ? '本轮观察日期' : '加入本组日期')}</th>
             <th scope="col" className="ds-member-return" aria-sort={direction('performance')}>
               {heading('performance', <>
                 <span className="ds-member-wide">观察至今表现</span><span className="ds-member-compact">观察至今</span>
@@ -141,7 +143,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
                 <td className="ds-member-wide">{groupTags(stock)}</td>
                 <td className="ds-member-wide ds-member-date">{joined}</td>
                 <td>
-                  <button type="button" className="ds-member-performance" data-tone={tone(stock.performance?.changePct)}
+                  <button type="button" className="ds-member-performance" aria-haspopup="dialog" data-tone={tone(stock.performance?.changePct)}
                     aria-label={`${stock.name || stock.code}观察至今表现 ${percent(stock.performance?.changePct)}，查看依据`}
                     onClick={(event) => {
                       event.stopPropagation()
@@ -155,30 +157,42 @@ export function ObservationMembers(props: Props): React.ReactElement {
           })}
         </tbody>
       </table>
-      <dialog ref={dialog} className="ds-observation-dialog" aria-labelledby={title} onClose={() => setBasis(null)}>
+      <dialog ref={dialog} className="ds-observation-dialog" aria-labelledby={title} onClose={() => setBasis(null)}
+        onClick={event => {
+          if (event.target !== event.currentTarget) return
+          // 遮罩和浮窗内边距的点击目标都是 dialog，只关闭边界外的点击。
+          const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
+          if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+            event.currentTarget.close()
+          }
+        }}>
         <h3 id={title}>观察至今表现</h3>
         {basis === null ? null : (
           <>
             <span style={note}>{basis.name} · {basis.code}</span>
-            <dl>
-              <dt>加入观察日</dt><dd><span className="ds-basis-date">{performance?.joinedOn ?? '缺少加入记录'}</span></dd>
-              <dt>起算收盘价</dt><dd>
-                <span className="ds-basis-date">{performance?.startDate ?? '交易日未确认'}</span>
-                <span className="ds-basis-price">{performance?.startClose == null ? '缺少行情' : price(performance.startClose)}</span>
-              </dd>
-              <dt>最新收盘价</dt><dd>
-                <span className="ds-basis-date">{performance?.endDate ?? '交易日未确认'}</span>
-                <span className="ds-basis-price">{performance?.endClose == null ? '缺少行情' : price(performance.endClose)}</span>
-              </dd>
-              <dt>累计涨跌幅</dt><dd data-tone={tone(performance?.changePct)}>{percent(performance?.changePct)}</dd>
-            </dl>
-            {props.allGroups && basis.groupIds.length > 1
-              ? <p style={note}>全部观察按当前所属各组中最近一次加入的日期起算。</p> : null}
-            {performance?.startDate != null && performance.startDate !== performance.joinedOn
-              ? <p style={note}>加入观察日为非交易日，按上一交易日收盘价起算。</p> : null}
+            {cycles.map((cycle, index) => (
+              <section className="ds-observation-cycle" key={index}>
+                <header>
+                  <strong>{cycle.joinedOn ?? '缺少加入记录'}{cycle.leftOn ? ' 至 ' + cycle.leftOn : ' 至今'}</strong>
+                  <strong data-tone={tone(cycle.changePct)}>{percent(cycle.changePct)}</strong>
+                </header>
+                <dl>
+                  <dt>调入日收盘价</dt><dd>
+                    <span className="ds-basis-date">{cycle.startDate ?? '交易日未确认'}</span>
+                    <span className="ds-basis-price">{cycle.startClose == null ? '缺少行情' : price(cycle.startClose)}</span>
+                  </dd>
+                  <dt>{cycle.leftOn ? '调出日收盘价' : '最新收盘价'}</dt><dd>
+                    <span className="ds-basis-date">{cycle.endDate ?? '交易日未确认'}</span>
+                    <span className="ds-basis-price">{cycle.endClose == null ? '缺少行情' : price(cycle.endClose)}</span>
+                  </dd>
+                </dl>
+              </section>
+            ))}
+            {!cycles.length ? <span style={note}>暂无观察表现</span> : null}
+            {cycles.some(c => (c.startDate && c.startDate !== c.joinedOn) || (c.leftOn && c.endDate && c.leftOn !== c.endDate))
+              ? <span style={note}>非交易日按上一交易日收盘价计算。</span> : null}
           </>
         )}
-        <form method="dialog" style={row}><button type="submit" style={button(false)}>关闭</button></form>
       </dialog>
     </>
   )

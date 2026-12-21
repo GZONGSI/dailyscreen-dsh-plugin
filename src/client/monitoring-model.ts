@@ -80,7 +80,7 @@ export const MEASUREMENT_LABELS: Record<string, string> = {
   baselineDate: '基准日',
   baselineClose: '基准收盘',
   targetClose: '评估日收盘',
-  elapsedDays: '入选后交易日',
+  elapsedDays: '导入后交易日',
   maxDrawdownDate: '最大回撤日',
   peakClose: '阶段高点',
   peakDate: '高点日期',
@@ -95,7 +95,7 @@ export const MEASUREMENT_LABELS: Record<string, string> = {
   minBandwidthPct: '最窄带宽(%)',
   baselineElapsed: '经过交易日',
   state: '归类状态',
-  baselineSelectionDate: '最近入选日',
+  baselineSelectionDate: '最近导入日',
 }
 
 /** 指标键的中文名；未知键按「未命名指标」展示。 */
