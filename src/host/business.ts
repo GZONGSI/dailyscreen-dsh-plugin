@@ -81,7 +81,7 @@ export class BusinessOperations {
       while (plan.status === 'pending') {
         await delay(400, undefined, { signal: exec.signal })
         check()
-        const state = await this.core.read('business.state', { sessionId: id })
+        const state = await this.core.read('business.state', { sessionId: id, view: 'summary' })
         const latest = state.plan as JsonObject
         if (latest?.id !== task.plan) throw new Error('计划已变更')
         plan = latest

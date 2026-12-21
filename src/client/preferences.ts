@@ -37,6 +37,39 @@ function readChoice<T extends string>(keys: readonly string[], choices: readonly
   }
 }
 
+export const PREFETCH = 'dailyscreen.chart.prefetch'
+export const PREF_CHANGED = 'dailyscreen-preferences-changed'
+
+export function subscribePreferences(refresh: () => void) {
+  window.addEventListener(PREF_CHANGED, refresh)
+  window.addEventListener('storage', refresh)
+  return () => {
+    window.removeEventListener(PREF_CHANGED, refresh)
+    window.removeEventListener('storage', refresh)
+  }
+}
+
+export function writePreference(key: string, value: string | null) {
+  if (value === null) localStorage.removeItem(key)
+  else localStorage.setItem(key, value)
+  if (localStorage.getItem(key) !== value) throw new Error('偏好保存失败，请重新读取')
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PREF_CHANGED))
+}
+
+export function prefetchEnabled() {
+  try { return localStorage.getItem(PREFETCH) !== 'off' } catch { return true }
+}
+
+export function fixedChoice<T extends string>(key: string, choices: readonly T[], surface: PreferenceSurface) {
+  return readChoice<T | ''>([preferenceKey('fixed-' + key, surface)], choices, '')
+}
+
+export function initialChoice<T extends string>(
+  key: string, choices: readonly [T, ...T[]], surface: PreferenceSurface, fallback: T = choices[0],
+): T {
+  return fixedChoice(key, choices, surface) || readSurfacePreference(key, choices, surface, fallback)
+}
+
 /**
  * 读取指定工作台面的偏好；主区读旧键，会话面先读自己的键，再退到主区旧键以继承改造前的位置。
  * @param key - 偏好名。

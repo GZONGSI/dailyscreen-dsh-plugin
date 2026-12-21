@@ -260,6 +260,34 @@ test('模式、停止和批准只信宿主认证的本人，普通请求体无�
   }
 })
 
+test('共享设置只允许本人修改，旧 Core 无独立导入配置时不改联合开关', async () => {
+  const original = runtime.status
+  const command = runtime.command
+  const adopt = runtime.adoptDirectoryConfig
+  let adopted = false
+  try {
+    const body = { key: 'scheduled', value: true }
+    peer = { principal: { kind: 'share-viewer' } }
+    assert.equal((await post('/settings', body)).status, 403)
+    assert.equal((await post('/maintenance/config', { marketAuto: true })).status, 403)
+    peer = { principal: { kind: 'owner' } }
+    assert.equal((await post('/settings', { key: 'inheritImport', value: true })).status, 400)
+    assert.equal((await post('/settings', body)).status, 409)
+    runtime.status = async () => ({ ...statusPayload, runtime: { ...statusPayload.runtime,
+      shared: { ...statusPayload.runtime.shared, confirmed: true, marketAuto: false } } })
+    runtime.command = async () => { throw new Error('旧 Core 不支持 settings.update') }
+    runtime.adoptDirectoryConfig = async () => { adopted = true; return statusPayload }
+    const response = await post('/settings', body)
+    assert.match(await response.text(), /不支持 settings.update/)
+    assert.equal(adopted, false)
+  } finally {
+    runtime.status = original
+    runtime.command = command
+    runtime.adoptDirectoryConfig = adopt
+    peer = undefined
+  }
+})
+
 test('人工文件写入只信宿主认证的所有者，不采用请求体中的身份', async () => {
   seen.length = 0
   try {

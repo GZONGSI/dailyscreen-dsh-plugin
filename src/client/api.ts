@@ -122,36 +122,48 @@ export class ApiFailure extends Error {
 export type BusinessMode = 'read' | 'smart' | 'auto'
 export interface BusinessState {
   mode: BusinessMode
-  defaultMode: BusinessMode
-  plan: null | {
+  plan: null | { id: string; status: string; total: number; done: number; items?: never } | {
     createdAt: string; recoverable: number; undo?: string; partial?: boolean
     id: string; status: string; count: number; total: number; done: number; remaining: number; failed: number
     unchanged: number; source: string; intent: string; error?: string; market?: { full: boolean; securityIds: string[] }
     items: { item: Record<string, unknown>; before: Record<string, unknown>; effect: Record<string, unknown>
-      requestId: string; committedAt?: string; failure?: string; started?: string }[]
-    skipped: unknown[]
+      requestId: string; committedAt?: string; failure?: string; started?: string; restoredBy?: string; unavailable?: string }[]
+    skipped: Record<string, unknown>[]
   }
 }
 
-export type OperationRecord = NonNullable<BusinessState['plan']> & { sessionId: string }
+export type OperationRecord = Extract<BusinessState['plan'], { items: unknown[] }> & { sessionId: string }
 
 export async function businessHistory(sessionId?: string) {
   const path = '/business?history=1' + (sessionId ? '&sessionId=' + encodeURIComponent(sessionId) : '')
-  return readJson<{ records: OperationRecord[] }>(await request(path), path)
+  return readJson<{ records: OperationRecord[]; expiresInMs: number | null }>(await request(path), path)
 }
 
-export async function businessState(sessionId: string, input?: { op: string; mode?: BusinessMode; planId?: string }) {
-  const path = '/business?sessionId=' + encodeURIComponent(sessionId)
+export async function businessState(sessionId: string, input?: { op: string; mode?: BusinessMode; planId?: string }, expanded = false) {
+  const path = '/business?sessionId=' + encodeURIComponent(sessionId) + '&view=' + (expanded ? 'composer' : 'summary')
   return readJson<BusinessState>(await request(path, input ? {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   } : {}), path)
 }
 
-export async function researchMarketSetting(enabled?: boolean) {
-  const path = '/market/research'
-  return readJson<{ enabled: boolean }>(await request(path, enabled === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }),
-  }), path)
+export interface PluginSettings {
+  marketAuto: boolean | null
+  research: boolean
+  defaultMode: BusinessMode
+  scheduled: boolean
+  fetchOnImport: boolean
+  window: string
+  source: string
+}
+
+export type SettingsChange = { key: 'defaultMode'; value: BusinessMode }
+  | { key: 'scheduled' | 'fetchOnImport' | 'research'; value: boolean }
+
+export async function pluginSettings(change?: SettingsChange) {
+  const path = '/settings'
+  return readJson<{ decisionRequired: true } | (PluginSettings & { decisionRequired: false })>(await request(path, change ? {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change),
+  } : {}), path)
 }
 
 function readError(body: unknown, fallback: string): { code: string; message: string } {

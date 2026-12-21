@@ -510,7 +510,7 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
       { name: 'conversation.input.left', id: 'dailyscreen-research', order: 40, label: () => 'DailyScreen' },
       ({ sessionId }) => typeof sessionId === 'string' && available({ sessionId }) ? (
         <BusinessControl key={sessionId} sessionId={sessionId} current={() => available({ sessionId })}
-          open={() => open({ sessionId })} icon={<DailyScreenIcon size={17} />} />
+          open={() => open({ sessionId })} icon={<DailyScreenIcon size={16} />} />
       ) : null,
     )))
     disposers.push(slots.inject(RIGHT_TAB_SLOT, () => slots.register(

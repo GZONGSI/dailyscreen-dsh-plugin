@@ -415,8 +415,12 @@ export function adoptSharedConfig(
   marketAuto: boolean,
   hostKey: string,
   now?: () => string,
+  expected?: boolean,
 ): RuntimeRecord {
   return updateRuntimeRecord(dataDir, (record) => {
+    if (expected !== undefined && sharedConfigDecision(record).marketAuto !== expected) {
+      throw new Error('目录设置已变化，请重新读取后确认')
+    }
     record.shared.marketAuto = marketAuto
     record.shared.confirmed = true
     record.shared.autoConfirmed = false

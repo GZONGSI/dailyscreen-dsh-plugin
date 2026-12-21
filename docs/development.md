@@ -133,7 +133,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 - 数据目录：`config.dataDir` → `DAILYSCREEN_DATA_DIR` → `<DSH_HOME>/dailyscreen`。
 - 解释器：`config.python` → `DAILYSCREEN_PYTHON` → `<数据目录>/venv` → 仓库内 `.local/dev-rework/venv`。已安装包没有独立环境时，PATH 上的 Python 只用于自检；面板显示创建独立 venv 的完整命令，完成后点「重新准备并重试」。不需要 `pip install`。
 - 检查项：`data-dir`、`python-interpreter`、`sqlite`、`preflight`、`worker-module`；PATH 回退时另加 `python-venv`。任一失败给出 `nextStep`，不阻塞普通 DSH 会话。
-- 生产 patch 设置 `marketAuto: true`，插件加载即准备并启动 worker（不必先打开工作台），以执行 16:30–22:30 每小时补取（22:30 最后一轮）和白天启动补更。隔离脚本用 `DAILYSCREEN_MARKET_AUTO=0` 关闭，避免测试联网；未启用自动补取时，worker 在第一次业务使用时才启动。
+- 生产 patch 设置 `marketAuto: true`，插件加载即准备并启动 worker（不必先打开工作台），以执行 16:30–22:30 每小时补取（22:30 最后一轮）和白天启动补更。隔离脚本用 `DAILYSCREEN_MARKET_AUTO=0` 关闭新目录的默认调度。复用副本可能已有独立导入补取配置，测试需使用固定行情来源或另行核对三个开关。未启用定时更新时，worker 在第一次业务使用时才启动。
 - 顶层 `ready` 表示 Python 环境预检通过。查看 `worker.phase` 确认 Core 连接状态，可为 `stopped`、`starting`、`ready`、`reconnecting`、`failed` 或 `stopping`。其中 `worker.phase = ready` 表示已与本机 Core 完成握手；`reconnecting` 表示原连接中断、正在宽限期内找同一实例；`failed` 时看 `worker.code`、`lastExit.reason` 和 `stderrTail`（`core.log` 尾部）。
 
 ## 单 Core 与重启

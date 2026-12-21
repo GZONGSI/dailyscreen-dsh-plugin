@@ -8,10 +8,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  initialChoice,
   preferenceKey,
   readSurfacePreference,
   saveSurfacePreference,
 } from '../src/client/preferences.ts'
+
+import { readLayout, saveChart, setChartSharing } from '../src/client/chart-preferences.ts'
 
 const VIEW_MODES = ['card', 'list'] as const
 const MODE_KEY = 'candidate-view'
@@ -106,5 +109,35 @@ test('readSurfacePreference 忽略非法值并回退；存储不可用时仍可�
   withLocalStorage(denied, () => {
     assert.equal(readSurfacePreference(MODE_KEY, VIEW_MODES, 'session', 'list'), 'list')
     assert.doesNotThrow(() => saveSurfacePreference(MODE_KEY, 'card', 'session'))
+  })
+})
+
+test('固定启动选择独立于最后一次浏览，失效值退回上次页面', () => {
+  const { storage } = memoryStorage({ [preferenceKey('fixed-tab')]: 'queue' })
+  withLocalStorage(storage, () => {
+    const tabs = ['import', 'queue', 'data'] as const
+    saveSurfacePreference('tab', 'data', 'main')
+    assert.equal(initialChoice('tab', tabs, 'main'), 'queue')
+    assert.equal(initialChoice('tab', tabs, 'session'), 'data')
+    assert.equal(initialChoice('tab', ['import', 'data'], 'main'), 'data')
+  })
+})
+
+test('图表兼容一面旧值、两面不同值、用户选择共用来源及再次分开', () => {
+  const { storage } = memoryStorage({ [preferenceKey('chart', 'session')]: '{"hollow":true}' })
+  withLocalStorage(storage, () => {
+    assert.equal(readLayout().main.hollow, true)
+    assert.equal(readLayout().session, undefined)
+    storage.setItem(preferenceKey('chart'), '{"main":"boll"}')
+    assert.equal(readLayout().session?.hollow, true)
+    assert.equal(readLayout().main.main, 'boll')
+    setChartSharing(true, 'session')
+    assert.equal(readLayout().main.hollow, true)
+    assert.equal(readLayout().session, undefined)
+    setChartSharing(false, 'main')
+    assert.deepEqual(readLayout().session, readLayout().main)
+    saveChart('session', { ...readLayout().main, hollow: false })
+    assert.equal(readLayout().main.hollow, true)
+    assert.equal(readLayout().session?.hollow, false)
   })
 })

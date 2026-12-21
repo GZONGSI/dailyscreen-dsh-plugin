@@ -1,10 +1,11 @@
 import * as React from 'react'
+import businessCss from './business.css'
 import { businessHistory, type OperationRecord, businessState, type BusinessMode, type BusinessState } from './api.ts'
 
-const labels = { read: '只读研究', smart: '智能协作', auto: '自主操作' }
-const descriptions = {
+export const labels = { read: '只读研究', smart: '智能协作', auto: '自主操作' }
+export const descriptions = {
   read: '只研究，不修改个人业务记录。按需行情补取另有开关。',
-  smart: '明确指定的常规变更最多 10 项直接执行。委托 AI 选择、超过 10 项或重要变更均须确认。',
+  smart: '指定的常规变更最多 10 项免确认。AI 代选、超量或重要变更须确认。',
   auto: '仅在本次明确任务中，AI 可自行选择并直接处理最多 50 项常规变更。重要变更仍须确认。指定范围行情可超过 200 只。',
 }
 const actions: Record<string, string> = {
@@ -18,6 +19,26 @@ const statuses: Record<string, string> = {
 }
 const button: React.CSSProperties = { color: 'inherit', border: '1px solid GrayText', borderRadius: 8, padding: '4px 8px', background: 'transparent', cursor: 'pointer' }
 
+const states: Record<string, string> = { pending: '待归类', observed: '观察中', dismissed: '暂不关注', later: '稍后处理', cleared: '已清理' }
+
+function fields(value: unknown): string {
+  if (Array.isArray(value)) return value.map(fields).join('、') || '无'
+  if (value && typeof value === 'object') return Object.entries(value).map(([k, v]) =>
+    (k === 'groupIds' ? '观察组' : k) + ' ' + fields(v)).join('，') || '无'
+  return typeof value === 'boolean' ? (value ? '开启' : '关闭') : String(value ?? '无')
+}
+
+function target(i: Record<string, unknown>) {
+  return [i.securityId, i.noteId, i.ruleKey, i.name].filter(Boolean).join(' · ')
+}
+
+function Skipped({ items }: { items: OperationRecord['skipped'] }) {
+  return items.length ? <details><summary>已符合 · {items.length} 项</summary>
+    {items.map((i, index) => <div key={index}>{actions[String(i.action)]} {target(i)} {String(i.groupId ?? '')}
+      {i.action === 'star' && (i.starred ? ' 加星' : ' 取消星标')}</div>)}
+  </details> : null
+}
+
 function OperationItem({ row, active, undo }: {
   row: OperationRecord['items'][number]; active: boolean; undo: boolean
 }) {
@@ -25,11 +46,18 @@ function OperationItem({ row, active, undo }: {
   const g = row.before.group as { name?: string } | undefined
   return <details>
     <summary>{row.committedAt ? '已完成' : row.failure ? row.failure : row.started && active ? '核对中' : '未执行'} · {undo && '撤销'}{actions[String(i.action)]}
-      {' '}{String(i.securityId ?? i.noteId ?? i.ruleKey ?? i.name ?? '')} {String(g?.name ?? row.before.name ?? i.groupId ?? '')}
+      {' '}{target(i)} {String(g?.name ?? row.before.name ?? i.groupId ?? '')}
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
-      {i.action === 'rule' && ' · 不可撤销'}
+      {i.action === 'rule' && <div>不可撤销
+        {i.enabled != null && (i.enabled ? ' · 启用' : ' · 停用')}
+        {i.params != null && ' · 参数 ' + fields(i.params)}
+        {i.scope != null && ' · 范围 ' + fields(i.scope)}
+        {i.note != null && ' · 备注 ' + String(i.note)}</div>}
+      {row.effect.removedStar === true && ' · 清除星标'}
+      {row.effect.starred != null && (row.effect.starred ? ' · 恢复星标' : ' · 恢复为无星标')}
+      {row.effect.joinedAt != null && ' · 恢复入组时间 ' + new Date(String(row.effect.joinedAt)).toLocaleString()}
       {row.effect.restoreBody != null && ' · 恢复正文 ' + String(row.effect.restoreBody)}
       {row.effect.restoreName != null && ' · 恢复组名 ' + String(row.effect.restoreName)}
       {row.effect.reason != null && ' · 恢复理由 ' + String(row.effect.reason)}
@@ -42,9 +70,14 @@ function OperationItem({ row, active, undo }: {
         清除 {String(row.effect.stars)} 个星标和 {String(row.effect.reasons)} 条理由，转为暂不关注 {String(row.effect.observedToDismissed)} 只。
         {String(row.effect.notice)}</div>}
       {row.effect.lastGroup === true && ' 离开全部观察组'}
-      {row.effect.state != null && ' 归类变为 ' + String(row.effect.state)}
+      {row.effect.state != null && ' 归类变为 ' + (states[String(row.effect.state)] ?? String(row.effect.state))}
     </summary>
-    <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(row, null, 2)}</pre>
+    {row.before.body != null && <div>原正文 · {String(row.before.body)}</div>}
+    {row.before.state != null && <div>原归类 · {states[String(row.before.state)] ?? String(row.before.state)}</div>}
+    {row.committedAt && <div>完成于 {new Date(row.committedAt).toLocaleString()}</div>}
+    {row.restoredBy && <div>已撤销</div>}
+    {row.unavailable && <div>{row.unavailable}</div>}
+    <small>回执编号 {row.requestId}</small>
   </details>
 }
 
@@ -52,17 +85,23 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const [state, setState] = React.useState<BusinessState>()
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const panel = React.useRef<HTMLDialogElement>(null)
+  const panel = React.useRef<HTMLDivElement>(null)
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = React.useState(false)
+  const [manage, setManage] = React.useState(false)
+  const panelId = React.useId()
   const seq = React.useRef(0)
   const saving = React.useRef(false)
+  const reading = React.useRef(false)
   const current = React.useRef(props.current)
   current.current = props.current
   const refresh = React.useCallback(async (input?: Parameters<typeof businessState>[1]) => {
     if (saving.current || !current.current()) return
     const token = ++seq.current
+    reading.current = true
     if (input) { saving.current = true; setBusy(true) }
     try {
-      const next = await businessState(props.sessionId, input)
+      const next = await businessState(props.sessionId, input, !!panel.current?.matches(':popover-open'))
       if (token === seq.current) { setState(next); setError('') }
     } catch (cause) {
       if (token === seq.current) {
@@ -70,6 +109,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
         setError(cause instanceof Error ? cause.message : '操作失败，请刷新')
       }
     } finally {
+      if (token === seq.current) reading.current = false
       if (input) { saving.current = false; setBusy(false) }
     }
   }, [props.sessionId])
@@ -79,43 +119,85 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   React.useEffect(() => { void refresh({ op: 'remember' }) }, [refresh])
   React.useEffect(() => {
     const timer = setInterval(() => {
-      if (!current.current()) panel.current?.close()
-      else if (!document.hidden) void refresh()
+      if (!current.current()) panel.current?.hidePopover()
+      else if (!document.hidden && !reading.current) void refresh()
     }, active ? 650 : 2500)
     return () => clearInterval(timer)
   }, [active, refresh])
+  React.useLayoutEffect(() => {
+    const popup = panel.current!
+    const anchor = trigger.current!
+    const position = () => {
+      const rect = anchor.getBoundingClientRect()
+      const above = rect.top >= innerHeight - rect.bottom
+      popup.style.bottom = above ? (innerHeight - rect.top + 6) + 'px' : 'auto'
+      popup.style.top = above ? 'auto' : (rect.bottom + 6) + 'px'
+      popup.style.maxHeight = Math.max(0, (above ? rect.top : innerHeight - rect.bottom) - 16) + 'px'
+      popup.style.left = Math.max(8, Math.min(rect.left, innerWidth - popup.offsetWidth - 8)) + 'px'
+    }
+    const toggle = () => {
+      const visible = popup.matches(':popover-open')
+      setOpen(visible)
+      if (visible) {
+        position()
+        void refresh()
+      } else {
+        setManage(false)
+        popup.scrollTop = 0
+      }
+    }
+    popup.addEventListener('toggle', toggle)
+    const observer = new ResizeObserver(position)
+    observer.observe(anchor)
+    observer.observe(popup)
+    window.addEventListener('resize', position)
+    return () => {
+      popup.removeEventListener('toggle', toggle)
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [refresh])
+  React.useLayoutEffect(() => {
+    if (!open) return
+    const popup = panel.current!
+    popup.scrollTop = 0
+    popup.querySelector<HTMLButtonElement>(manage ? '.ds-mode-heading button' : '[aria-pressed=true]')?.focus({ preventScroll: true })
+  }, [manage, open])
   const mode = state ? labels[state.mode] : '核对模式'
+  const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
-    <style>{'@media(max-width: 800px){.ds-mode-label{display:none}}'}</style>
-    <button type="button" aria-label="DailyScreen 研究范围" title={'DailyScreen · ' + mode}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: pending ? 'Highlight' : 'inherit', whiteSpace: 'nowrap', padding: 4, cursor: 'pointer' }}
-      onClick={() => { panel.current?.showModal(); void refresh() }}>
-      {props.icon}<span className="ds-mode-label">DailyScreen · </span>{pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode}
+    <style>{businessCss}</style>
+    <button ref={trigger} type="button" className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
+      aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
+      title={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
+      {...{ popovertarget: panelId }}>
+      <span className="ds-mode-icon" data-active={active || undefined}>{props.icon}</span>
+      <span className="ds-mode-text">{status}</span>
+      <svg className="ds-mode-arrow" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
     </button>
-    <dialog ref={panel} aria-label="DailyScreen 协作模式"
-      style={{ position: 'fixed', margin: 'auto', width: 'min(440px, 94vw)', maxHeight: '80vh', padding: 16,
-        background: 'Canvas', color: 'CanvasText', border: '1px solid GrayText', borderRadius: 12, overflow: 'auto', fontSize: 14 }}
-      onClick={e => e.stopPropagation()}>
-      <div style={{ display: 'grid', gap: 12 }}>
-        <div><button type="button" style={{ ...button, float: 'right' }} onClick={() => panel.current?.close()}>关闭</button>
-          <strong>DailyScreen · {mode}</strong></div>
-        {error && <div role="alert">{error} <button type="button" style={button} onClick={() => void refresh()}>重新读取</button></div>}
-        {state && <>
-          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            {(Object.keys(labels) as BusinessMode[]).map(value =>
-              <button type="button" key={value} disabled={busy} aria-pressed={value === state.mode}
-                style={{ ...button, ...(value === state.mode ? { background: 'Highlight', color: 'HighlightText' } : {}) }}
-                onClick={() => void refresh({ op: 'mode', mode: value })}>{labels[value]}</button>)}
-          </div>
-          <div>{descriptions[state.mode]}</div>
-          <div>新会话默认 · {labels[state.defaultMode]}{' '}
-            {state.defaultMode !== state.mode && <button type="button" disabled={busy} style={button}
-              onClick={() => void refresh({ op: 'default', mode: state.mode })}>将{mode}设为新会话默认</button>}</div>
-          <div>待发送范围以输入框引用标签为准。<button type="button" style={button}
-            onClick={() => { panel.current?.close(); props.open() }}>打开工作台</button></div>
-          <OperationHistory key={props.sessionId} sessionId={props.sessionId} changed={() => void refresh()} />
-          {plan?.status !== 'running' && <div>当前没有已批准的业务操作</div>}
-          {plan && <section style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
+    <div ref={panel} id={panelId} {...{ popover: 'auto' }} role="dialog" aria-label="DailyScreen 协作模式"
+      className="ds-mode-popup" data-wide={active || manage || undefined} onClick={e => e.stopPropagation()}>
+      <div className="ds-mode-heading">
+        {manage && <button type="button" onClick={() => setManage(false)}>‹ 返回</button>}
+        {manage ? '当前会话 · 操作记录' : 'DailyScreen · 协作模式'}
+      </div>
+      {error && <div role="alert">{error} <button type="button" onClick={() => void refresh()}>重新读取</button></div>}
+      {state && <>
+        {!manage && (Object.keys(labels) as BusinessMode[]).map(value =>
+          <button type="button" className="ds-mode-row" key={value} disabled={busy} aria-pressed={value === state.mode}
+            title={descriptions[value]} onClick={() => void refresh({ op: 'mode', mode: value })}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d={value === 'read' ? 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0' :
+                value === 'smart' ? 'M12 3 4 6v6q0 6 8 9 8-3 8-9V6ZM8.5 12l2.5 2.5 5-5' : 'M14 2 4 14h7l-1 8 10-12h-7Z'} />
+            </svg>
+            {labels[value]}
+            {value === state.mode && <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m3 8 3.5 3.5L13 5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>}
+          </button>)}
+        {active && plan?.items && (!manage || !plan.undo) && <section style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
             <strong>{statuses[plan.status]} · {plan.market ? (plan.market.full ? '全量行情更新' : '行情补取') : plan.undo ? '撤销操作' : '业务变更'} · {plan.count} 个对象</strong>
             <div>{plan.intent === 'choose' ? 'AI 选择' : '指令依据'} · {plan.source}</div>
             {!plan.market && <div>已完成 {plan.done} / {plan.total} · 无变化 {plan.unchanged} · 失败 {plan.failed} · 剩余 {plan.remaining}</div>}
@@ -123,41 +205,59 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
             <div style={{ overflowY: 'auto', maxHeight: '32vh' }}>
               {plan.market?.securityIds.join('、')}
               {plan.items.map(row => <OperationItem key={row.requestId} row={row} active={active} undo={!!plan.undo} />)}
-              {plan.unchanged > 0 && <details><summary>已符合项</summary>{JSON.stringify(plan.skipped)}</details>}
+              <Skipped items={plan.skipped} />
             </div>
             {active && <div>
               {pending && <button type="button" style={button} disabled={busy} onClick={() => void refresh({ op: 'allow', planId: plan.id })}>允许本次</button>}{' '}
               <button type="button" style={button} disabled={busy} onClick={() => void refresh({ op: pending ? 'deny' : 'stop', planId: plan.id })}>{pending ? '拒绝' : '停止后续操作'}</button>
             </div>}
-            {!plan.undo && ['stopped', 'failed'].includes(plan.status) && <div>如需继续，请在会话中明确要求继续剩余操作，并提供计划编号 {plan.id}。</div>}
-          </section>}
-        </>}
-      </div>
-    </dialog>
+        </section>}
+        {!manage && <div className="ds-mode-footer">
+          <button type="button" onClick={() => setManage(true)}>操作记录</button>
+          <button type="button" onClick={() => { panel.current?.hidePopover(); props.open() }}>打开工作台</button>
+        </div>}
+        {open && manage && <div className="ds-mode-management">
+          <OperationHistory revision={plan?.id + '/' + plan?.status} sessionId={props.sessionId} changed={() => void refresh()} />
+        </div>}
+      </>}
+    </div>
   </>
 }
 
-export function OperationHistory({ sessionId, changed }: { sessionId?: string; changed?: () => void }) {
-  const [records, setRecords] = React.useState<OperationRecord[]>([])
+function TechnicalDetails({ record }: { record: OperationRecord }) {
   const [open, setOpen] = React.useState(false)
+  return <details onToggle={e => setOpen(e.currentTarget.open)}><summary>技术详情</summary>
+    {open && <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(record, null, 2)}</pre>}
+  </details>
+}
+
+export function OperationHistory({ sessionId, changed, revision }: { sessionId?: string; changed?: () => void; revision?: string }) {
+  const [records, setRecords] = React.useState<OperationRecord[]>([])
+  const [reload, refresh] = React.useReducer(n => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const [query, setQuery] = React.useState('')
   React.useEffect(() => {
-    if (!open) return
+    if (busy) { setRecords([]); return }
     let live = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     async function load() {
       try {
+        const started = Date.now()
         const result = await businessHistory(sessionId)
-        if (live) setRecords(result.records)
+        if (!live) return
+        setRecords(result.records)
+        if (result.expiresInMs != null) {
+          const remaining = result.expiresInMs - (Date.now() - started)
+          timer = setTimeout(() => { setRecords([]); refresh() }, Math.min(2_000_000_000, Math.max(0, remaining)))
+        }
       } catch (cause) {
         if (live) { setRecords([]); setError(String(cause)) }
       }
     }
     void load()
-    const timer = setInterval(() => void load(), 2500)
-    return () => { live = false; clearInterval(timer) }
-  }, [sessionId, open, busy])
+    return () => { live = false; clearTimeout(timer) }
+  }, [sessionId, revision, reload, busy])
   async function act(record: OperationRecord, op: string) {
     setBusy(true)
     setError('')
@@ -168,24 +268,30 @@ export function OperationHistory({ sessionId, changed }: { sessionId?: string; c
       setError(cause instanceof Error ? cause.message : '请重新核对操作')
     } finally { setBusy(false) }
   }
-  return <details onToggle={e => setOpen(e.currentTarget.open)} style={{ overflowWrap: 'anywhere' }}>
-    <summary style={{ cursor: 'pointer', fontWeight: 600 }}>AI 操作记录与撤销</summary>
-    {open && <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
-      <small>保留 60 天。撤销只恢复版本一致的项目，保留后续人工修改。删除和规则变更不可撤销。</small>
-      <input aria-label="搜索操作记录" placeholder="搜索指令、证券或编号" value={query}
-        onChange={e => setQuery(e.target.value)} style={{ padding: 8, border: '1px solid GrayText', borderRadius: 8 }} />
+  const search = query.trim()
+  const matches = React.useMemo(() => search ? records.filter(r => JSON.stringify(r).includes(search)) : records, [records, search])
+  return <div style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
+      <small>保留 60 天。撤销会保留后续人工修改。删除和规则变更不可撤销。</small>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <input aria-label="搜索操作记录" placeholder="搜索指令、证券或编号" value={query}
+          onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0, padding: 8, border: '1px solid GrayText', borderRadius: 8 }} />
+        <button type="button" style={button} disabled={busy} onClick={() => { setError(''); refresh() }}>刷新</button>
+      </div>
       {error && <div role="alert">{error}</div>}
-      {!records.length && '暂无操作记录'}
-      {records.filter(r => JSON.stringify(r).includes(query.trim())).map(r =>
+      {!error && !matches.length && (search ? '没有匹配的记录' : '暂无操作记录')}
+      {matches.map(r =>
         <section key={r.id} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
           <small>{new Date(r.createdAt).toLocaleString()} · {statuses[r.status]}</small>
           <div><strong>{r.undo ? '撤销 · ' : ''}{r.source}</strong></div>
           <div>{r.undo ? '恢复' : '成功'} {r.done} · 失败 {r.failed} · 无变化 {r.unchanged} · 未执行 {r.remaining}</div>
+          {r.error && <div role="alert">{r.error}</div>}
+          {!r.undo && ['stopped', 'failed'].includes(r.status) && <div>继续剩余操作时，请在原会话提供计划编号 {r.id}。</div>}
           <details open={r.status === 'pending' && !!r.undo}>
             <summary>查看明细 · {r.total + r.unchanged} 项</summary>
             <small>编号 {r.id}{r.undo && ' · 原操作 ' + r.undo}</small>
             {r.items.map(row => <OperationItem key={row.requestId} row={row} active={r.status === 'running'} undo={!!r.undo} />)}
-            {r.skipped.map((i, index) => <div key={index}>无变化 · {JSON.stringify(i)}</div>)}
+            <Skipped items={r.skipped} />
+            {!sessionId && <TechnicalDetails record={r} />}
           </details>
           {!!r.recoverable && <button type="button" style={button} disabled={busy}
             onClick={() => void act(r, 'undo')}>撤销本次操作</button>}
@@ -194,6 +300,5 @@ export function OperationHistory({ sessionId, changed }: { sessionId?: string; c
             <button type="button" style={button} disabled={busy} onClick={() => void act(r, 'deny')}>取消撤销</button>
           </>}
         </section>)}
-    </div>}
-  </details>
+    </div>
 }

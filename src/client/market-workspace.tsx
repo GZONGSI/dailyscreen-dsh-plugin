@@ -99,30 +99,8 @@ interface PendingCommand {
   label: string
 }
 
-function ResearchMarketSetting() {
-  const [enabled, setEnabled] = React.useState<boolean | null>(null)
-  const [error, setError] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  React.useEffect(() => {
-    let live = true
-    void api.researchMarketSetting().then(value => { if (live) setEnabled(value.enabled) })
-      .catch(cause => { if (live) setError(messageOf(cause)) })
-    return () => { live = false }
-  }, [])
-  return <label style={row} title="只影响会话中的 AI 请求，人工刷新和后台自动更新保持原设置">
-    <input type="checkbox" checked={enabled === true} disabled={busy || enabled === null}
-      onChange={async event => {
-        setBusy(true)
-        setError('')
-        try { setEnabled((await api.researchMarketSetting(event.target.checked)).enabled) }
-        catch (cause) { setError(messageOf(cause)) }
-        finally { setBusy(false) }
-      }} />
-    允许 AI 按需补取行情{error && <span role="alert" style={errorText}>{error}</span>}
-  </label>
-}
-
 export interface MarketWorkspaceProps {
+  onSettings: () => void
   /** 工作区是否可见；隐藏时不发读取请求。 */
   active: boolean
   /** 顶栏「刷新」的一次性回读信号：变化且本页可见时重读行情覆盖与轮次。 */
@@ -131,7 +109,7 @@ export interface MarketWorkspaceProps {
   onRun?: (run: MarketRun | null) => void
 }
 
-export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }: MarketWorkspaceProps): React.ReactElement {
+export function MarketWorkspace({ onSettings, active, refreshSignal = 0, onGoImport, onRun }: MarketWorkspaceProps): React.ReactElement {
   const [status, setStatus] = React.useState<MarketStatusView | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [readError, setReadError] = React.useState<string | null>(null)
@@ -292,7 +270,7 @@ export function MarketWorkspace({ active, refreshSignal = 0, onGoImport, onRun }
           ) : null}
         </div>
         <div className="ds-market-actions" style={row}>
-          <ResearchMarketSetting />
+          <button type="button" style={button(false)} onClick={onSettings}>行情设置</button>
           {status === null ? null : (
             <button type="button" style={button(true)} disabled={updateBlocked} onClick={() => startUpdate('manual', '更新数据')}>
               更新数据

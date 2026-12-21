@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 _SCHEMA_V1 = (
     """
@@ -1471,13 +1471,17 @@ _MIGRATIONS: dict[int, Migration] = {
     ),
     31: _migrate_v31,
     32: _migrate_v32,
-    34: _migrate_v34,
     33: (
         "CREATE TABLE IF NOT EXISTS business_modes(session_key TEXT PRIMARY KEY, mode TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS business_tasks(session_key TEXT, message TEXT, task TEXT, ceiling INTEGER,"
         " connection TEXT, started_at TEXT, active INTEGER, PRIMARY KEY(session_key,message))",
         "CREATE TABLE IF NOT EXISTS business_plans(plan_id TEXT PRIMARY KEY, session_key TEXT, data TEXT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS business_session ON business_plans(session_key)",
+    ),
+    34: _migrate_v34,
+    35: (
+        "CREATE TABLE IF NOT EXISTS plugin_settings (id INTEGER PRIMARY KEY CHECK(id=1), "
+        "fetch_on_import INTEGER NOT NULL CHECK(fetch_on_import IN (0,1)))",
     ),
 }
 

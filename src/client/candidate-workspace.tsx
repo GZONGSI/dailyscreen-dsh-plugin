@@ -41,7 +41,7 @@ import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel } from './labels.ts'
 import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
-import { readSurfacePreference, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
+import { fixedChoice, initialChoice, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { badge, button, card, cardHeader, cardTitle, color, note, row, stack } from './theme.ts'
 
 const NARROW_WIDTH = 760
@@ -117,7 +117,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [batchResult, setBatchResult] = React.useState<CandidateActionOutcome | null>(null)
   const [narrow, setNarrow] = React.useState(false)
   const [queueCollapsed, setQueueCollapsed] = React.useState(false)
-  const [mode, setMode] = React.useState(() => readSurfacePreference('candidate-view', VIEW_MODES, props.surface))
+  const [mode, setMode] = React.useState(() => initialChoice('candidate-view', VIEW_MODES, props.surface))
+  React.useEffect(() => {
+    const fixed = fixedChoice('candidate-view', VIEW_MODES, props.surface)
+    if (props.active && fixed) setMode(fixed)
+  }, [props.active, props.surface])
   const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction } | null>(null)
   const [quoteBusy, setQuoteBusy] = React.useState(false)
   const pendingQuotes = React.useRef(new Map<string, string>())

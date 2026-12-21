@@ -620,6 +620,39 @@ class MarketImportBackfillTest(MarketTestBase):
             market_fetch_on_import=True,
         )
 
+    def setting(self, key, value):
+        import uuid
+        return self.core.execute(str(uuid.uuid4()), {"kind": "human", "id": "business-owner"}, {
+            "name": "settings.update", "input": {"key": key, "value": value}
+        })
+
+    def test_settings_upgrade_independent_import_and_no_session(self):
+        self.assertTrue(self.core.read("settings.get")["fetchOnImport"])
+        self.setting("defaultMode", "read")
+        self.assertEqual(self.core.read("business.state", {"sessionId": "future"})["mode"], "read")
+        with self.core.storage.transaction(read_only=True) as conn:
+            self.assertEqual(conn.execute("SELECT session_key FROM business_modes").fetchall()[0][0], "*")
+            self.assertEqual(conn.execute("SELECT count(*) FROM business_tasks").fetchone()[0], 0)
+        self.setting("fetchOnImport", False)
+        self.setting("inheritImport", True)
+        self.restart()
+        self.assertFalse(self.core.read("settings.get")["fetchOnImport"])
+        self.import_codes(["000001"])
+        self.assertIsNone(self.core.read("market.update")["run"])
+        self.command("market.refresh", {"mode": "manual"})
+        self.assertIsNotNone(self.core.read("market.update")["run"])
+
+    def test_import_split_does_not_follow_schedule_or_run_in_conflict(self):
+        from dailyscreen_plugin.core import CoreError
+        with self.assertRaises(CoreError):
+            self.command("settings.update", {"key": "defaultMode", "value": "auto"})
+        self.setting("inheritImport", True)
+        self.core.configure_directory_market_auto(False, conflict=True)
+        self.assertFalse(self.core.read("settings.get")["fetchOnImport"])
+        self.core.configure_directory_market_auto(False)
+        self.assertTrue(self.core.read("settings.get")["fetchOnImport"])
+        self.assertFalse(self.core.read("settings.get")["scheduled"])
+
     def test_import_publishes_and_backfills_without_blocking_classification(self):
         started = __import__("time").perf_counter()
         self.import_codes(["000001", "600000"])

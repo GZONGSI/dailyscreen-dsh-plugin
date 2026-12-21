@@ -65,6 +65,7 @@ from .notes.service import (
 from .market import store as market_store
 from .market.config import build_sources
 from .market.service import (
+    AUTO_WINDOW_LABEL,
     COMMAND_CANCEL as MARKET_CANCEL,
     COMMAND_REFRESH as MARKET_REFRESH,
     MarketService,
@@ -216,6 +217,7 @@ class Core:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._clock = clock if clock is not None else beijing_now
         self._market_fetch_on_import = market_fetch_on_import
+        self._market_config_conflict = False
         self._defer_business_start = defer_business_start
         self._frozen = False
         self._freeze_stopped: dict[str, bool] = {}
@@ -302,6 +304,7 @@ class Core:
             COLLAB_REFERENCE_FIX: CommandSpec(handler=self._command_collaboration_reference_fix),
             COLLAB_REFERENCE_BIND: CommandSpec(handler=self._command_collaboration_reference_bind),
             COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
+            "settings.update": CommandSpec(handler=self._command_settings),
             "business.manage": CommandSpec(handler=lambda req, data: business.manage(self, req, data)),
             COLLAB_HOLD: CommandSpec(handler=self._command_collaboration_hold),
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
@@ -366,7 +369,8 @@ class Core:
     def begin_maintenance_freeze(self) -> None:
         self._frozen = True
 
-    def configure_directory_market_auto(self, enabled: bool) -> None:
+    def configure_directory_market_auto(self, enabled: bool, *, conflict: bool = False) -> None:
+        self._market_config_conflict = conflict
         self._market_fetch_on_import = enabled
         self.market.configure_auto(enabled, frozen=self._frozen)
 
@@ -475,10 +479,14 @@ class Core:
 
     def _read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """处理只读查询；返回与 `protocol.READ_KINDS` 对应的业务投影。"""
+        if kind == "settings.get":
+            with self.storage.transaction(read_only=True) as conn:
+                return dict(defaultMode=business.get_mode(conn, "*"), fetchOnImport=self._import_enabled(conn),
+                            scheduled=self.market.auto_enabled, window=AUTO_WINDOW_LABEL, source=self.market.sources.label)
         if kind == "business.history":
             return business.records(self, (payload or {}).get("sessionId"))
         if kind == "business.state":
-            return business.state(self, business.required(payload or {}, "sessionId"))
+            return business.state(self, business.required(payload or {}, "sessionId"), (payload or {}).get("view"))
         if kind == "import.research-batch":
             return self.imports.research_batch(payload or {})
         if kind == "research.receipts":
@@ -975,7 +983,7 @@ class Core:
         self, result: dict[str, Any], request: CommandRequest
     ) -> None:
         """按本次发布批次里真正新增的证券登记后台行情补取。"""
-        if not self._market_fetch_on_import:
+        if not self._import_enabled(self.storage.connection):
             return
         batch_ids: list[str] = []
         sources = result.get("sources")
@@ -1211,6 +1219,31 @@ class Core:
         return self.notes.delete(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
+
+    def _import_enabled(self, conn) -> bool:
+        if self._market_config_conflict:
+            return False
+        row = conn.execute("SELECT fetch_on_import FROM plugin_settings WHERE id=1").fetchone()
+        return bool(row[0]) if row else self._market_fetch_on_import
+
+    def _command_settings(self, request: CommandRequest, payload: dict[str, Any]) -> dict[str, Any]:
+        if request.actor.kind != "human" or request.actor_id != "business-owner":
+            raise business.invalid("仅本人可修改插件设置")
+        key, value = payload.get("key"), payload.get("value")
+        with self.storage.transaction() as conn:
+            if key == "defaultMode" and value in business.MODES:
+                conn.execute("INSERT OR REPLACE INTO business_modes VALUES('*',?)", (value,))
+            elif key in ("fetchOnImport", "inheritImport") and isinstance(value, bool):
+                if self._market_config_conflict:
+                    raise business.invalid("请先在运行与诊断确认目录配置")
+                # 首次单独调整定时更新前固定旧值，不能覆盖另一端已经选择的导入偏好。
+                if key == "inheritImport":
+                    conn.execute("INSERT OR IGNORE INTO plugin_settings VALUES(1,?)", (value,))
+                else:
+                    conn.execute("INSERT OR REPLACE INTO plugin_settings VALUES(1,?)", (value,))
+            else:
+                raise business.invalid("无效的插件设置")
+        return {"updated": key}
 
     def _command_market_refresh(
         self, request: CommandRequest, payload: dict[str, Any]

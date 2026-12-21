@@ -1,7 +1,7 @@
 """业务计划的有效窗口与有限恢复。只从原计划读取原值，独立业务回执不参与重建。"""
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from ..classification import store as candidates
 from ..notes import store as notes
@@ -14,6 +14,13 @@ from .models import invalid
 
 RETENTION = timedelta(days=60)
 UNSUPPORTED = {"note.delete", "group.delete", "rule"}
+
+
+def expires_in_ms(stamps, now):
+    if not stamps:
+        return None
+    first = datetime.fromisoformat(min(stamps).replace("Z", "+00:00"))
+    return max(1, int((first + RETENTION - now).total_seconds() * 1000))
 
 
 def eligible(row):

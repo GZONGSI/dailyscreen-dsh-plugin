@@ -405,6 +405,49 @@ async function dispatch(
     return
   }
 
+  if (path === `${API_PREFIX}/settings`) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可管理插件设置')
+    let status = await runtime.status()
+    let research: boolean | undefined
+    if (req.method !== 'GET') {
+      if (!requireMethod(req, 'POST', res)) return
+      requireSameOrigin(req)
+      const body = await readJsonBody(req)
+      if (!isRecord(body) || typeof body.key !== 'string' || !['scheduled', 'fetchOnImport', 'defaultMode', 'research'].includes(body.key) ||
+          (body.key === 'defaultMode' ? typeof body.value !== 'string' : typeof body.value !== 'boolean')) {
+        throw new HttpError(400, 'invalid-input', '请明确要修改的设置和值')
+      }
+      const schedule = body.key === 'scheduled'
+      const shared = status.runtime.shared
+      if (body.key !== 'defaultMode' && (shared.decisionRequired || shared.marketAuto === null)) {
+        throw new HttpError(409, 'config-conflict', '请先在运行与诊断确认目录配置')
+      }
+      if (body.key === 'research') {
+        research = body.value as boolean
+      } else {
+        // 旧 Core 不认识 settings.update。只有独立导入设置落库后才修改目录日程。
+        await runtime.command({
+          requestId: 'settings-' + crypto.randomUUID(), actor: { id: 'business-owner', kind: 'human' },
+          command: { name: 'settings.update', input: {
+            key: schedule ? 'inheritImport' : body.key,
+            value: schedule ? shared.marketAuto : body.value as string | boolean,
+          } },
+        })
+        if (schedule) status = await runtime.adoptDirectoryConfig(body.value as boolean, shared.marketAuto!)
+      }
+    }
+    const { decisionRequired, marketAuto } = status.runtime.shared
+    if (decisionRequired) {
+      writeJson(res, 200, { decisionRequired })
+      return
+    }
+    const settings = await runtime.read('settings.get')
+    writeJson(res, 200, { ...settings, decisionRequired, marketAuto,
+      research: await researchMarketEnabled(status.isolation.dataDir, research) })
+    return
+  }
+
   if (path === `${API_PREFIX}/business`) {
     const principal = isRecord(peer) ? peer.principal : undefined
     if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可核对业务操作')
@@ -415,14 +458,14 @@ async function dispatch(
     }
     if (!sessionId) throw new HttpError(400, 'invalid-input', '请先选择会话')
     if (req.method === 'GET') {
-      writeJson(res, 200, await runtime.read('business.state', { sessionId }))
+      writeJson(res, 200, await runtime.read('business.state', { sessionId, view: url.searchParams.get('view') }))
       return
     }
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     const body = await readJsonBody(req)
     if (!isRecord(body) || typeof body.op !== 'string' ||
-        !['remember', 'mode', 'default', 'allow', 'deny', 'stop', 'undo'].includes(body.op)) {
+        !['remember', 'mode', 'allow', 'deny', 'stop', 'undo'].includes(body.op)) {
       throw new HttpError(400, 'invalid-input', '不支持的操作')
     }
     await runtime.command({
@@ -432,26 +475,13 @@ async function dispatch(
         planId: typeof body.planId === 'string' ? body.planId : null,
       } },
     })
-    writeJson(res, 200, await runtime.read('business.state', { sessionId }))
-    return
-  }
-
-  if (path === `${API_PREFIX}/market/research`) {
-    const principal = isRecord(peer) ? peer.principal : undefined
-    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可设置 AI 补取')
-    let enabled: boolean | undefined
-    if (req.method !== 'GET') {
-      if (!requireMethod(req, 'POST', res)) return
-      requireSameOrigin(req)
-      const body = await readJsonBody(req)
-      if (!isRecord(body) || typeof body.enabled !== 'boolean') throw new HttpError(400, 'invalid-input', '需要明确启用或关闭')
-      enabled = body.enabled
-    }
-    writeJson(res, 200, { enabled: await researchMarketEnabled((await runtime.prepare()).dataDir, enabled) })
+    writeJson(res, 200, await runtime.read('business.state', { sessionId, view: url.searchParams.get('view') }))
     return
   }
 
   if (path === MAINTENANCE_CONFIG_PATH) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可确认目录配置')
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     const body = await readJsonBody(req)

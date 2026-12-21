@@ -362,9 +362,11 @@ class DraftRemovalMigrationTest(ImportTestBase):
             super().setUp()
 
     def test_upgrade_removes_drafts_and_preserves_published_imports(self) -> None:
-        submitted = submit(
-            self.core, "formal-import", [declaration("sample.txt", stage(self.core, "000001"), "text")],
-        )
+        # v28 尚无独立的导入设置表，按旧版关闭自动补取的情形发布。
+        with patch.object(self.core, "_import_enabled", return_value=False):
+            submitted = submit(
+                self.core, "formal-import", [declaration("sample.txt", stage(self.core, "000001"), "text")],
+            )
         batch_id = submitted["result"]["sources"][0]["batchId"]
         batch = self.batch_detail(batch_id)
         storage = self.core.storage

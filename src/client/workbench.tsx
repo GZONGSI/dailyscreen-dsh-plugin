@@ -46,7 +46,7 @@ import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { PendingOperationsBanner } from './pending-operations.tsx'
 import {
-  readSurfacePreference,
+  initialChoice, prefetchEnabled, subscribePreferences,
   saveSurfacePreference,
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
@@ -68,6 +68,7 @@ import {
   type TopbarLayout,
   type WorkbenchLanguage,
 } from './workbench-chrome.ts'
+import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import css from './workbench.css'
 import monitoringCss from './monitoring.css'
 import liteLogo from './lite-logo.svg'
@@ -240,7 +241,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [statusRefreshing, setStatusRefreshing] = React.useState(false)
   /** 只让最新一次状态回读落状态；打开诊断与「重新读取状态」并发时旧响应不能覆盖新结论。 */
   const statusSeq = React.useRef(0)
-  const [tab, setActiveTab] = React.useState<Tab>(() => readSurfacePreference('tab', TABS, surface, 'import'))
+  const [tab, setActiveTab] = React.useState<Tab>(() => initialChoice('tab', TABS, surface, 'import'))
   const [highlightedHandoff, setHighlightedHandoff] = React.useState<string | null>(null)
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
@@ -248,11 +249,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const chartViews = React.useMemo(() => new Map(), [status?.isolation.dataDir, status?.worker.instanceId])
   const groupCache = React.useMemo(() => new ObservationGroupCache(api.fetchObservationGroups),
     [status?.isolation.dataDir, status?.worker.instanceId])
-  const chartPages = React.useMemo(() => {
-    let prefetch = true
-    try { prefetch = localStorage.getItem('dailyscreen.chart.prefetch') !== 'off' } catch { /* 无本地存储时用默认值 */ }
-    return new ChartPages(api.fetchMarketSeries, chartSlot, prefetch)
-  }, [chartSlot, chartViews, refreshSignal])
+  const [prefetch, setPrefetch] = React.useState(prefetchEnabled)
+  React.useEffect(() => subscribePreferences(() => setPrefetch(prefetchEnabled())), [])
+  const chartPages = React.useMemo(() => new ChartPages(api.fetchMarketSeries, chartSlot, prefetch),
+    [chartSlot, chartViews, refreshSignal, prefetch])
   React.useLayoutEffect(() => () => chartPages.clear(), [chartPages])
   const [candidateEpoch, setCandidateEpoch] = React.useState(0)
   // 业务事实回读只刷新页面数据，不推进人工浏览位置。候选、观察与监控各有一个
@@ -284,7 +284,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [searching, setSearching] = React.useState(false)
   /** 窄栏搜索浮层：一行模式没有浮层，输入框常驻工具行。 */
   const [searchPaneOpen, setSearchPaneOpen] = React.useState(false)
-  /** 顶栏「⚙」次级入口菜单（运行与诊断、宿主可用时的新建分析会话）。 */
+  /** 顶栏「⚙」次级入口菜单（插件设置、运行与诊断、宿主可用时的新建分析会话）。 */
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
@@ -329,6 +329,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const narrow = topbar.narrow
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
+  const [settingsPage, setSettingsPage] = React.useState<Category | null>(null)
+  const settingsTrigger = React.useRef<HTMLElement | null>(null)
+  const [historyOpen, setHistoryOpen] = React.useState(false)
   const diagnostics = React.useRef<HTMLDialogElement>(null)
   const diagnosticsConclusion = React.useRef<HTMLElement>(null)
   const nav = React.useRef<HTMLElement>(null)
@@ -419,6 +422,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     if (restoreFocus) moreTrigger.current?.focus()
   }
 
+  function showSettings(page: Category) {
+    settingsTrigger.current = menuOpen ? moreTrigger.current : document.activeElement as HTMLElement
+    closeMoreMenu()
+    setSettingsPage(page)
+  }
+
   /** 打开诊断对话框；先回读一次运行状态，从异常状态条进入时直接定位到「结论」。 */
   const openDiagnostics = (focusConclusion = false, from: 'menu' | 'status' = 'menu'): void => {
     diagnosticsReturnFocus.current = from === 'status' ? statusStrip.current : moreTrigger.current
@@ -437,6 +446,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
 
   /** 对话框关闭（含 `Esc`）后把焦点交还打开它的控件；协作面板接管时不抢焦点。 */
   const onDiagnosticsClose = (): void => {
+    setHistoryOpen(false)
     if (suppressDiagnosticsFocus.current) {
       suppressDiagnosticsFocus.current = false
       return
@@ -1363,15 +1373,16 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           aria-expanded={menuOpen}
           aria-label={versionGap === null ? '更多入口' : '更多入口（运行版本与本端准备的不同）'}
           title={surface === 'main' && props.onStartAnalysis !== undefined
-            ? '运行与诊断、新建分析会话'
-            : '运行与诊断'}
+            ? '插件设置、运行与诊断、新建分析会话'
+            : '插件设置、运行与诊断'}
           onClick={() => (menuOpen ? closeMoreMenu() : setMenuOpen(true))}>
           <GearIcon size={18} />
           {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
         </button>
         {menuOpen ? (
           <div className="ds-more-menu" role="menu" aria-label="更多入口">
-            <button type="button" role="menuitem" ref={moreFirstItem}
+            <button type="button" role="menuitem" ref={moreFirstItem} onClick={() => showSettings('常规')}>插件设置</button>
+            <button type="button" role="menuitem"
               aria-label={versionGap === null ? undefined : '运行与诊断（运行版本与本端准备的不同）'}
               onClick={() => openDiagnostics(false)}>
               运行与诊断
@@ -1505,9 +1516,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           />
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
-          <MarketWorkspace active={tab === 'data'} onRun={receiveRun} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
+          <MarketWorkspace onSettings={() => showSettings('行情数据')} active={tab === 'data'} onRun={receiveRun} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
         </WorkspacePage>
 
+        {settingsPage && <PluginSettingsDialog initial={settingsPage} compact={stacked}
+          onClose={diagnose => {
+            setSettingsPage(null)
+            if (diagnose) openDiagnostics()
+            else settingsTrigger.current?.focus({ preventScroll: true })
+          }} />}
         <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断"
           onClose={onDiagnosticsClose}>
           <div style={stack}>
@@ -1527,7 +1544,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
             </div>
 
-            <OperationHistory />
+            <details open={historyOpen} onToggle={e => setHistoryOpen(e.currentTarget.open)}>
+              <summary>AI 操作记录与撤销</summary>
+              {historyOpen && <OperationHistory />}
+            </details>
             {/* 第一组：用户先要知道「能不能用、为什么、下一步」。 */}
             <section className="ds-diagnostics-section" aria-label="结论" ref={diagnosticsConclusion} tabIndex={-1}>
               <div style={cardHeader}>
@@ -1569,7 +1589,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 <div style={row}>
                   <span style={note}>
                     两端登记的自动补取配置不一致（{sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ')}）：
-                    确认目录采用值后，两端启动与重连都按它执行。
+                    确认后，两端采用同一定时更新策略。尚未单独设置的导入补取会沿用该值。
                   </span>
                   <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(true)}>
                     采用「自动补取开启」
@@ -1686,7 +1706,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     : `${maintenance.failure.stage} / ${maintenance.failure.code}：${maintenance.failure.message}`)}
                   {diagnosticRow('目录配置', sharedConfig === null
                     ? '—'
-                    : `自动补取${sharedConfig.confirmed
+                    : `定时更新${sharedConfig.confirmed
                       ? sharedConfig.marketAuto === true ? '开启（已确认）' : '关闭（已确认）'
                       : `待确认：${sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ') || '尚未登记'}`}`)}
                   {diagnosticRow('schema', currentSchema === null ? '—' : String(currentSchema))}

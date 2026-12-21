@@ -279,6 +279,7 @@ def records(core, sid=None):
     with core.storage.transaction(read_only=True) as conn:
         now = core._clock()
         results = []
+        stamps = []
         for key, data in conn.execute("SELECT session_key,data FROM business_plans ORDER BY rowid DESC"):
             profile, session = json.loads(key)
             if profile != current_context().profile_key or (sid and session != sid):
@@ -286,14 +287,27 @@ def records(core, sid=None):
             plan = history.visible(json.loads(data), now)
             if plan and not plan.get("market"):
                 results.append(dict(public(plan, True), sessionId=session))
-        return {"records": results}
+                settled = plan.get("endedAt", plan["createdAt"])
+                if plan["unchanged"] or not plan["changes"]:
+                    stamps.append(settled)
+                for row in plan["changes"]:
+                    stamps.append(row.get("committedAt", settled))
+                    if plan.get("undo") and not plan.get("endedAt"):
+                        stamps.append(row["originalAt"])
+        return {"records": results, "expiresInMs": history.expires_in_ms(stamps, now)}
 
 
-def state(core, sid):
+def state(core, sid, view=None):
     key = session_key(sid)
     with core.storage.transaction(read_only=True) as conn:
         plan = history.visible(latest(conn, key), core._clock())
-        return dict(mode=get_mode(conn, key), defaultMode=get_mode(conn, "*"), plan=public(plan, True))
+        if plan and (view == "summary" or view == "composer" and plan["status"] not in ACTIVE):
+            rows = plan["changes"]
+            result = dict(id=plan["id"], status=plan["status"], total=len(rows),
+                          done=sum("committedAt" in row for row in rows))
+        else:
+            result = public(plan, True)
+        return dict(mode=get_mode(conn, key), plan=result)
 
 
 ACTIVE = ("pending", "running")
@@ -324,7 +338,7 @@ def manage(core, request, data):
     op = required(data, "op")
     stamp = utc_stamp(request.now)
     owner = request.actor.kind == "human" and request.actor_id == "business-owner"
-    if op in ("mode", "default", "allow", "deny", "stop", "remember", "undo"):
+    if op in ("mode", "allow", "deny", "stop", "remember", "undo"):
         if not owner:
             raise invalid("需要工作台所有者本人操作")
     elif request.actor.kind != "agent" or request.actor.session_id != sid:
@@ -334,18 +348,18 @@ def manage(core, request, data):
         conn.execute("INSERT OR IGNORE INTO business_modes VALUES(?,?)", (key, mode))
         plan = latest(conn, key)
         plan = history.visible(plan, request.now)
-        if op in ("initialize", "remember", "mode", "default"):
-            if op in ("mode", "default"):
+        if op in ("initialize", "remember", "mode"):
+            if op == "mode":
                 value = data.get("mode")
                 if value not in MODES:
                     raise invalid("无效的协作模式")
                 conn.execute("INSERT OR REPLACE INTO business_modes VALUES(?,?)",
-                             ("*" if op == "default" else key, value))
-                if op == "mode" and MODES.index(value) < MODES.index(mode):
+                             (key, value))
+                if MODES.index(value) < MODES.index(mode):
                     stop(conn, plan, stamp)
                     conn.execute("UPDATE business_tasks SET ceiling=min(ceiling,?) WHERE session_key=?",
                                  (MODES.index(value), key))
-            return {"mode": get_mode(conn, key), "defaultMode": get_mode(conn, "*")}
+            return {"mode": get_mode(conn, key)}
         if op == "undo":
             if plan and plan["status"] in ACTIVE:
                 raise invalid("请先处理当前计划")

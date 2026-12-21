@@ -263,6 +263,7 @@ test('目录配置主张不一致时要求明确确认，确认后两端采用�
     (error: unknown) => (error as { code?: string }).code === 'config-unconfirmed',
   )
 
+  assert.throws(() => adoptSharedConfig(otherDir, true, 'profile-web', undefined, false), /目录设置已变化/)
   const adopted = adoptSharedConfig(otherDir, false, 'profile-web')
   assert.equal(adopted.shared.confirmed, true)
   assert.equal(adopted.shared.autoConfirmed, false)

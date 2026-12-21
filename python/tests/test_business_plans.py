@@ -22,7 +22,7 @@ class BusinessTest(CollaborationTestBase):
         self.send("start", message=self.task)
 
     def send(self, op, **values):
-        owner = op in ("allow", "deny", "stop", "mode", "default", "remember")
+        owner = op in ("allow", "deny", "stop", "mode", "remember")
         actor = self.human_actor("business-owner") if owner else self.agent_actor("s")
         return self.command_as(actor, "business.manage", dict(op=op, task=self.task, sessionId="s", **values))
 
@@ -109,6 +109,7 @@ class BusinessTest(CollaborationTestBase):
         self.clock.advance(days=58, hours=23, minutes=59, seconds=59)
         undo = self.manual(plan["id"])
         self.assertEqual(len(self.history()), 2)
+        self.assertEqual(self.core.read("business.history", {"sessionId": "s"})["expiresInMs"], 1000)
         self.clock.advance(seconds=1)
         self.assertIsNone(self.current())
         with self.assertRaises(CoreError):
@@ -276,6 +277,16 @@ class BusinessTest(CollaborationTestBase):
         self.assertEqual(self.step(rest)["status"], "done")
         self.assertEqual(self.core.read("note.list", {"securityId": SID})["total"], 2)
 
+    def test_composer_reads_only_active_details(self):
+        plan = self.plan([NOTE], intent="choose")
+        def read(view):
+            return self.core.read("business.state", {"sessionId": "s", "view": view})["plan"]
+        self.assertNotIn("items", read("summary"))
+        self.assertEqual(read("composer")["items"][0]["item"], NOTE)
+        self.finish(plan)
+        self.assertNotIn("items", read("composer"))
+        self.assertEqual(read("summary")["done"], 1)
+
     def test_old_commands(self):
         with self.assertRaises(CoreError):
             self.command("collaboration.deliver", {})
@@ -378,7 +389,7 @@ class BusinessTest(CollaborationTestBase):
 
     def test_mode_defaults_and_distinct_sessions(self):
         self.command_as(self.agent_actor("created"), "business.manage", dict(op="initialize", sessionId="created"))
-        self.send("default", mode="read")
+        self.command_as(self.human_actor("business-owner"), "settings.update", dict(key="defaultMode", value="read"))
         self.assertEqual(self.core.read("business.state", {"sessionId": "created"})["mode"], "smart")
         self.assertEqual(self.core.read("business.state", {"sessionId": "new"})["mode"], "read")
         self.assertEqual(self.core.read("business.state", {"sessionId": "s"})["mode"], "smart")

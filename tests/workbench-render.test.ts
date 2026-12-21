@@ -2063,9 +2063,9 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   ;(more.props?.onClick as () => void)()
   elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
   const menuItems = elements.filter((element) => element.props?.role === 'menuitem')
-  assert.deepEqual(menuItems.map((element) => elementText(element.children).trim()), ['运行与诊断'])
+  assert.deepEqual(menuItems.map((element) => elementText(element.children).trim()), ['插件设置', '运行与诊断'])
 
-  // 主区有新建分析会话回调时，作为菜单第二项；窄栏仍保留可用入口。
+  // 主区有新建分析会话回调时，作为菜单第三项；窄栏仍保留可用入口。
   runtime.reset()
   const withAnalysis = { ...props, onStartAnalysis: () => ({ ok: true, message: '已新建分析会话。' }) }
   runtime.render(workspace.Workbench, withAnalysis, { runEffects: false })
@@ -2076,7 +2076,7 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   assert.deepEqual(
     elements.filter((element) => element.props?.role === 'menuitem')
       .map((element) => elementText(element.children).trim()),
-    ['运行与诊断', '新建分析会话'],
+    ['插件设置', '运行与诊断', '新建分析会话'],
   )
 })
 
@@ -3226,7 +3226,8 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     )
     ;(more.props?.onClick as () => void)()
     elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const item = elements.find((element) => element.props?.role === 'menuitem')
+    const item = elements.find((element) => element.props?.role === 'menuitem' &&
+      element.props['aria-label'] === '运行与诊断（运行版本与本端准备的不同）')
     assert.ok(item !== undefined)
     assert.equal(elementText(item.children).trim(), '运行与诊断', '角标不改变入口文案')
     assert.equal(item.props?.['aria-label'], '运行与诊断（运行版本与本端准备的不同）')

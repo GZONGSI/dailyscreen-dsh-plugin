@@ -1480,7 +1480,7 @@ export class CoreClient {
     return {
       ...base,
       DAILYSCREEN_MARKET_AUTO: plan.marketAuto ? '1' : '0',
-      // 自动补取关闭的隔离/测试环境也不触发导入后的真实行情下载。
+      // 未单独保存导入偏好时，沿用目录采用值。新版 Core 优先读取独立设置。
       DAILYSCREEN_MARKET_FETCH_ON_IMPORT: plan.marketAuto ? '1' : '0',
       DAILYSCREEN_RUN_VERSION: plan.version,
       DAILYSCREEN_RUN_DIR: plan.pluginRoot,

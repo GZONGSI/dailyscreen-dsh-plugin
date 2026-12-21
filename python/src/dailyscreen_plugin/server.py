@@ -1040,8 +1040,8 @@ class CoreServer:
     def _apply_shared_config(self, record: dict[str, Any]) -> None:
         enabled = runtime_record.shared_market_auto(record)
         if enabled is None and runtime_record.market_auto_conflict(record):
-            enabled = False
-        if enabled is not None:
+            self.core.configure_directory_market_auto(False, conflict=True)
+        elif enabled is not None:
             self.core.configure_directory_market_auto(enabled)
 
     def _close_deferred_connections(self, *, delay: float = 0.0) -> None:

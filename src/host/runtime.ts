@@ -303,7 +303,7 @@ export class PluginRuntime {
    */
   async execute(body: unknown, actor: Actor): Promise<ExecuteResponse> {
     const parsed = readExecute(body)
-    if (parsed.command.name.startsWith('business.') || parsed.command.name === 'collaboration.native-hold.settle') {
+    if (parsed.command.name.startsWith('business.') || parsed.command.name === 'settings.update' || parsed.command.name === 'collaboration.native-hold.settle') {
       throw new CoreClientError('unknown-command', '此操作由协作宿主核验并回报')
     }
     const client = await this.#readyClient()
@@ -800,14 +800,16 @@ export class PluginRuntime {
   }
 
   /** 确认目录级行情自动补取采用值；之后两端启动与重连都用它。 */
-  async adoptDirectoryConfig(marketAuto: boolean): Promise<StatusPayload> {
+  async adoptDirectoryConfig(marketAuto: boolean, expected?: boolean): Promise<StatusPayload> {
     this.#assertActive()
     const preparation = await this.prepare()
     this.#assertActive()
     if (preparation.dataDir === null) {
       throw new CoreClientError('not-ready', preparation.python.nextStep ?? '运行准备未通过：没有可用的数据目录')
     }
-    adoptSharedConfig(preparation.dataDir, marketAuto, this.identity.hostKey, this.#options.now)
+    adoptSharedConfig(preparation.dataDir, marketAuto, this.identity.hostKey, this.#options.now, expected)
+    // 正常设置变更由运行中的 Core 定时读取，不打断会话和共用更新。
+    if (expected !== undefined) return this.status()
     // 之前的启动可能因配置未确认停在 failed；用户已明确采用值，清除该失败并重连。
     const client = this.#client
     if (client !== null) await client.retry().catch(() => undefined)
