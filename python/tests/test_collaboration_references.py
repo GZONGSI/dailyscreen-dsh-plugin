@@ -85,6 +85,23 @@ class ReferenceTestBase(CollaborationTestBase):
 
 
 class ReferenceFixTest(ReferenceTestBase):
+    def test_research_selection_preserves_order_and_rejects_incomplete_members(self):
+        members = [{"securityId": f"{i:06}.SZ", "code": f"{i:06}", "name": f"证券{i}"}
+                   for i in range(501)]
+
+        def fix(items):
+            return self.fix(page_object={"kind": "securities", "id": "selection", "securities": items},
+                            conditions={"source": "candidate-list", "filters": None, "groupId": None})
+
+        for count in (30, 500):
+            fixed = fix(members[:count])
+            self.assertEqual(fixed["reference"]["object"]["securities"], members[:count])
+            self.assertNotIn("dsi_", fixed["serialized"])
+            self.assertNotEqual(fixed["reference"]["refId"], fix(members[:count][::-1])["reference"]["refId"])
+        for invalid in ([], members, [members[0], members[0]]):
+            with self.assertRaises(CoreError):
+                fix(invalid)
+
     def test_fix_returns_reference_serialized_line_and_links_session(self) -> None:
         fixed = self.fix()
         reference = fixed["reference"]
@@ -105,7 +122,6 @@ class ReferenceFixTest(ReferenceTestBase):
         # fix 先于消息存在：会话必须已可被读取工具访问。
         session = self.core.read("collaboration.session", {"sessionId": "session-a"})
         self.assertEqual(session["session"]["sessionId"], "session-a")
-        self.assertEqual(session["session"]["deliveryCount"], 0)
 
     def test_fix_accepts_all_three_page_object_kinds(self) -> None:
         candidate = self.fix(
@@ -250,7 +266,6 @@ class ReferenceBindTest(ReferenceTestBase):
         self.assertEqual(again, result, "重复绑定返回同一组绑定，不重复插入")
         self.assertEqual(self.count("collab_reference_bindings"), 2)
         # 绑定引用不创建输入依据：写入门控仍按未固定输入处理。
-        self.assertIsNone(self.input_read("session-a", "msg-1")["input"])
 
     def test_bind_rejects_foreign_or_unknown_reference(self) -> None:
         reference = self.fix()["reference"]
@@ -417,13 +432,10 @@ class ReferenceWriteGateTest(ReferenceTestBase):
         maotai = self.fix()["reference"]
         self.bind("session-a", "msg-1", [maotai["refId"]])
         with self.assertRaises(CoreError) as caught:
-            self.begin(
-                "write-ref-only",
-                "session-a",
-                "msg-1",
-                [{"kind": "security", "id": "600519.SH"}],
-            )
-        self.assertEqual(caught.exception.code, protocol.ERR_INPUT_NOT_READY)
+
+
+            self.command("collaboration.write.begin", {})
+        self.assertEqual(caught.exception.code, protocol.ERR_UNKNOWN_COMMAND)
 
 
 class ReferenceSchemaMigrationTest(unittest.TestCase):

@@ -49,8 +49,6 @@ const session: CollaborationSession = {
   hold: { state: 'held', reason: '用户挂起', heldAt: '2026-11-20T00:01:00.000Z', releasedAt: null },
   parentSessionId: null,
   children: [],
-  deliveryCount: 1,
-  inputCount: 1,
   inflightWrites: 0,
   pendingConflicts: 0,
 }
@@ -245,6 +243,23 @@ function post(route: string, body: unknown): Promise<Response> {
   })
 }
 
+test('模式、停止和批准只信宿主认证的本人，普通请求体无法调用计划内部操作', async () => {
+  try {
+    const route = '/business?sessionId=owner-session'
+    for (const op of ['mode', 'allow', 'stop', 'default']) {
+      const body = { op, mode: 'auto', principal: { kind: 'owner' } }
+      peer = undefined
+      assert.equal((await post(route, body)).status, 403)
+      peer = { principal: { kind: 'share-viewer' } }
+      assert.equal((await post(route, body)).status, 403)
+    }
+    peer = { principal: { kind: 'owner' } }
+    assert.equal((await post(route, { op: 'commit', approved: true })).status, 400)
+  } finally {
+    peer = undefined
+  }
+})
+
 test('人工文件写入只信宿主认证的所有者，不采用请求体中的身份', async () => {
   seen.length = 0
   try {
@@ -389,7 +404,7 @@ test('GET /collaboration/session 按 sessionId 读单个会话投影', async () 
   assert.deepEqual(seen, [{ method: 'session', sessionId: 'session-1' }])
 })
 
-test('POST /collaboration/deliver 原样转发范围并把 draftText 交给浏览器', async () => {
+test('POST /collaboration/deliver 不再签发委派', async () => {
   seen.length = 0
   const body = {
     sessionId: 'session-1',
@@ -398,11 +413,8 @@ test('POST /collaboration/deliver 原样转发范围并把 draftText 交给浏�
     reference: { source: 'security-detail', applied: null, securityCount: 0, securities: [] },
   }
   const response = await post('/collaboration/deliver', body)
-  assert.equal(response.status, 200)
-  const payload = (await response.json()) as { draftText: string; delivery: { token: string } }
-  assert.equal(payload.draftText, '草稿正文')
-  assert.equal(payload.delivery.token, 'dsi_0123456789abcdef')
-  assert.deepEqual(seen, [{ method: 'deliver', body }])
+  assert.equal(response.status, 410)
+  assert.deepEqual(seen, [])
 })
 
 test('POST /hold、/resume、/conflict 转发请求体并透出结果', async () => {

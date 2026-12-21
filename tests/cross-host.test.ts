@@ -36,6 +36,8 @@ test('升级清理共享目录下各 Profile 的旧草稿记录，保留正式�
       }))
       return file
     }
+    const retired = ['deliver', 'hold', 'resume', 'conflict.choose', 'conflict.commit']
+      .map(name => seed('old-' + name, 'collaboration.' + name))
     const draft = seed('old-draft', 'import.draft.write')
     const handoff = seed('old-handoff', 'import.draft.handoff')
     const apply = seed('old-apply', 'import.draft.apply', '.123.tmp')
@@ -43,6 +45,11 @@ test('升级清理共享目录下各 Profile 的旧草稿记录，保留正式�
 
     new PendingStore({ dataDir: dir, hostKey: 'host-current', label: '当前宿主' })
 
+    for (const file of retired) assert.equal(existsSync(file), false)
+    const web = new PendingStore({ dataDir: dir, hostKey: 'web', label: 'Web' })
+    web.record('new-hold', { name: 'collaboration.hold', input: { sessionId: 's', reason: '本人暂停' } })
+    new PendingStore({ dataDir: dir, hostKey: 'desktop', label: '桌面端' })
+    assert.equal(web.list()[0]?.requestId, 'new-hold')
     assert.equal(existsSync(draft), false)
     assert.equal(existsSync(handoff), false)
     assert.equal(existsSync(apply), false)

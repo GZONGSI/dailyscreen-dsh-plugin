@@ -30,6 +30,35 @@ class StorageTest(unittest.TestCase):
         storage.migrate()
         return storage
 
+    def test_retire_collaboration_once_preserves_business_and_second_host(self):
+        from unittest.mock import patch
+        with patch("dailyscreen_plugin.storage.SCHEMA_VERSION", 32):
+            old = self._open()
+        with old.transaction() as db:
+            db.execute("INSERT INTO collab_sessions(session_id, linked_at, hold_state) VALUES('old','t','held')")
+            db.execute("INSERT INTO collab_deliveries VALUES('d','d','old','{}','{}','l','t','text','t','new',NULL,NULL)")
+            db.execute("INSERT INTO collab_inputs VALUES('i','old','m','d',NULL,'{}',NULL,'{}','t')")
+            for rid, cmd in (("written", "note.create"), ("legacy", "collaboration.deliver")):
+                db.execute("INSERT INTO receipts(request_id,command_name,actor_id,status,created_at,result_json)"
+                           " VALUES (?,?,'agent','committed','t','{}')", (rid, cmd))
+            for rid in ("written", "missing"):
+                db.execute("INSERT INTO collab_writes(request_id,session_id,input_id,object_kind,object_id,"
+                           "objects_json,state,started_at) VALUES(?,'old','i','note','n','[]','inflight','t')", (rid,))
+            db.execute("INSERT INTO notes VALUES('n','000001.SZ','原笔记','t','t',1)")
+        web = self._open()
+        with web.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM collab_writes").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM collab_sessions").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT request_id FROM receipts").fetchone()[0], "written")
+            self.assertIsNone(db.execute("SELECT 1 FROM receipts WHERE request_id IN ('legacy','missing')").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name IN "
+                                         "('collab_inputs','collab_deliveries')").fetchone())
+            db.execute("INSERT INTO collab_sessions(session_id,linked_at,hold_state) VALUES('new','t','held')")
+        for host in (self._open(), self._open()):
+            self.assertEqual(host.connection.execute("SELECT body FROM notes").fetchone()[0], "原笔记")
+            self.assertEqual(host.connection.execute("SELECT hold_state FROM collab_sessions "
+                                                      "WHERE session_id='new'").fetchone()[0], "held")
+
     def test_migrate_is_idempotent_and_wal_persists(self) -> None:
         storage = self._open()
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
@@ -452,10 +481,7 @@ class StorageTest(unittest.TestCase):
             "SELECT human_fingerprint, objects_json, agent_writes_json"
             " FROM collab_conflicts WHERE conflict_id = 'conflict-old'"
         ).fetchone()
-        self.assertEqual(
-            (row["human_fingerprint"], row["objects_json"], row["agent_writes_json"]),
-            ("", "[]", "[]"),
-        )
+        self.assertIsNone(row, "旧协作冲突随 v34 清退")
 
     def test_v18_duplicate_star_columns_are_tolerated_on_replay(self) -> None:
         storage = Storage(self.db_path)

@@ -203,7 +203,7 @@ function emptyCopyOf(props: {
   return props.onlyPending ? '当前范围没有待看的命中。' : '当前范围已评估，没有命中。'
 }
 
-/** 规则管理委派的固定范围：不带证券，授权在规则本身。 */
+/** 规则上下文只传研究资料。 */
 const RULE_DELEGATION_SCOPE: CollaborationScope = {
   kind: 'monitoring',
   label: '监控规则',
@@ -1338,7 +1338,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
               <div className="ds-monitor-settings-head">
                 <h2>榜单设置 · {ruleKey} {shortRule(ruleKey)}</h2>
                 <p>只提交当前规则；保存后从下一次评估开始采用新设置。</p>
-                <button type="button" className="ds-monitor-quiet" onClick={() => setDelegationOpen(true)}>交给会话调整规则</button>
+                <button type="button" className="ds-monitor-quiet" onClick={() => setDelegationOpen(true)}>发送到会话</button>
               </div>
               {rulesError === null ? null : <p className="ds-monitor-feedback is-error" role="alert">{rulesError}</p>}
               {rulesNotice === null ? null : <p className="ds-monitor-caption" role="status">{rulesNotice}</p>}

@@ -26,29 +26,7 @@ class DraftParityTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.cases = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
 
-    def test_draft_text_matches_shared_fixture(self) -> None:
-        for case in self.cases:
-            with self.subTest(case=case["name"]):
-                scope = models.normalize_scope(case["scope"])
-                self.assertEqual(
-                    models.build_delivery_draft(case["label"], scope, case["token"]),
-                    case["expected"],
-                )
-
     def test_describe_scope_matches_ts(self) -> None:
         case = self.cases[1]
         scope = models.normalize_scope(case["scope"])
         self.assertEqual(models.describe_scope(scope), "候选/观察列表 · 候选列表 2 只 · 2 只")
-
-    def test_parse_token_takes_first_valid_marker(self) -> None:
-        self.assertIsNone(models.parse_delivery_token("无标记的普通聊天"))
-        self.assertEqual(
-            models.parse_delivery_token("输入依据 dsi_0123456789abcdef 后面还有 dsi_fedcba9876543210"),
-            "dsi_0123456789abcdef",
-        )
-        self.assertIsNone(models.parse_delivery_token("dsi_0123456789ABCDEF 大写不算"))
-        self.assertIsNone(models.parse_delivery_token("dsi_0123456789abcde 少一位不算"))
-
-
-if __name__ == "__main__":
-    unittest.main()

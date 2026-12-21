@@ -140,7 +140,7 @@ class ObservationService:
         payload = payload or {}
         allowed = scoped_security_ids(payload)
         with self._storage.transaction(read_only=True) as conn:
-            if allowed is not None:
+            if allowed is not None or payload.get("research") is True:
                 group = payload.get("groupId")
                 state = {
                     "viewerKey": "",
@@ -149,7 +149,7 @@ class ObservationService:
                     "currentSecurityId": None,
                     "navigationRevision": 0,
                 }
-                return self._view(conn, state, offset, limit, allowed=allowed)
+                return self._view(conn, state, offset, limit, allowed=allowed, research=True)
             state = self._load_state(conn, viewer)
             around = payload.get("around")
             return self._view(
@@ -235,6 +235,7 @@ class ObservationService:
         query = normalize_query((payload or {}).get("query"))
         limit = (payload or {}).get("limit", MAX_SEARCH_ROWS)
         allowed = scoped_security_ids(payload or {})
+        offset = normalize_revision((payload or {}).get("offset", 0), "offset")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_SEARCH_ROWS:
             raise DomainError(
                 protocol.ERR_INVALID_INPUT,
@@ -276,8 +277,17 @@ class ObservationService:
                     "observed": bool(memberships.get(candidate["securityId"])),
                     "groupIds": memberships.get(candidate["securityId"], []),
                 }
-                for candidate, code, name in matches[:limit]
+                for candidate, code, name in matches[offset:offset + limit]
             ]
+        if allowed is None and payload.get("research") is True:
+            # 证券目录中的未导入项没有候选身份，不能虚构业务状态或版本。
+            imported = {row["securityId"] for row in candidates}
+            extra = [row for row in self._catalog.search(query) if row.security_id not in imported]
+            start = max(0, offset - len(matches))
+            items.extend({"securityId": row.security_id, "name": row.name, "code": row.code,
+                          "exchange": row.exchange, "candidateId": None}
+                         for row in extra[start:start + limit - len(items)])
+            return {"query": query, "items": items, "total": len(matches) + len(extra)}
         return {"query": query, "items": items, "total": len(matches)}
 
     # --- 观察工作表 ---
@@ -900,15 +910,16 @@ class ObservationService:
     def _view(
         self, conn: sqlite3.Connection, state: dict[str, Any], offset: int, limit: int,
         *, allowed: set[str] | None = None, around: str | None = None, stable_order: bool = False,
-        offset_given: bool = False,
+        offset_given: bool = False, research: bool = False,
     ) -> dict[str, Any]:
         if state["groupId"] is not None and store.group(conn, state["groupId"]) is None:
-            if allowed is not None:
+            if research:
                 raise DomainError(protocol.ERR_NOT_FOUND, "观察组不存在")
             state["groupId"] = None
         ordered = self._stocks(conn, state["groupId"], "code" if stable_order else state["sort"])
         if allowed is not None:
             ordered = [row for row in ordered if row["securityId"] in allowed]
+        if research:
             page = ordered[offset : offset + limit]
             groups = store.groups(conn)
             return {

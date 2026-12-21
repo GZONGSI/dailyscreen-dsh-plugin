@@ -31,7 +31,7 @@ import {
 import { createDshCli } from './lib/dsh-cli.mjs'
 import { verifyWorkbench } from './lib/browser.mjs'
 import { verifyImportFlow, verifyFormatsAndHandoffs, verifyClassification, verifyObservation } from './lib/import-check.mjs'
-import { verifyNativeReference, verifyCollaboration } from './lib/collaboration-check.mjs'
+import { verifyNativeReference } from './lib/collaboration-check.mjs'
 import { verifyRestart } from './lib/restart-check.mjs'
 import { removeModelConfig, seedModelConfig } from './lib/model-config.mjs'
 import { prepareMarketFixture } from './lib/market-fixture.mjs'
@@ -303,20 +303,6 @@ async function exercise(label) {
       classification,
     })
 
-    step(`${label}：工单05 协作（交付/原生发送/挂起/冲突）`)
-    await verifyCollaboration({
-      origin,
-      cookie,
-      token,
-      devRoot,
-      label,
-      reporter: { assert },
-      dataDir: typeof facts.dataDir === 'string' ? facts.dataDir : dataDir,
-      home,
-      installedRoot: path.join(profileDir, 'node_modules', packageName),
-      classification,
-      skillProbe: true,
-    })
 
     step(`${label}：工单01 原生页面对象引用（右栏工作台/附引用/入队绑定）`)
     const nativeReference = await verifyNativeReference({

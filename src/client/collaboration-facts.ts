@@ -20,8 +20,6 @@ export function collaborationFactsSignature(overview: CollaborationOverview): st
   const sessions = overview.sessions
     .map((session) => [
       session.sessionId,
-      session.inputCount,
-      session.deliveryCount,
       session.hold.state,
       session.inflightWrites,
       session.pendingConflicts,

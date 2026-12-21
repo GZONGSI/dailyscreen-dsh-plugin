@@ -20,7 +20,6 @@ import type { OutcomeFormat, OutcomeStamp, OutcomeValidationResult } from './out
 export const MAX_SCOPE_SECURITIES = 500
 
 /** 交付标签上限（进入草稿正文与工作台列表）。 */
-export const MAX_DELIVERY_LABEL = 80
 
 /** 委派标记：草稿正文里的固定依据引用，原生发送后由 Host 解析并绑定输入。 */
 export const DELIVERY_TOKEN_PREFIX = 'dsi_'
@@ -50,14 +49,16 @@ export const CONTEXT_REF_PATTERN = new RegExp(
   'g',
 )
 
-/** 引用可指向的页面对象种类。工单 01 只用个股；其余种类留给后续票。 */
-export type PageObjectKind = 'security' | 'candidate' | 'observation-group'
+/** 引用可指向的页面对象种类。证券集合与组级监控结果分别处理。 */
+export type PageObjectKind = 'security' | 'candidate' | 'observation-group' | 'securities' | 'monitoring-rules'
 
-const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group']
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules']
 
 /** 引用固定的页面对象身份；`id` 含交易所且保留代码前导零。 */
 export interface PageObjectRef {
   kind: PageObjectKind
+  securities?: ScopeSecurity[]
+  candidateSources?: Array<{ candidateId: string; securityId: string; batchId: string }>
   id: string
   code: string | null
   name: string | null
@@ -69,6 +70,7 @@ export type PageReferenceSource =
   | 'candidate-list'
   | 'observation-list'
   | 'monitoring-hits'
+  | 'monitoring-rules'
 
 /** 插入时固定的对象与条件：之后页面筛选变化不改变这条引用。 */
 export interface PageReferenceConditions {
@@ -239,44 +241,6 @@ export type DeliverySource =
   | 'monitoring-rules'
 
 /** 交付时固定的引用：对象快照 + 当时已应用的条件。 */
-export interface DeliveryReference {
-  source: DeliverySource
-  applied: ScopeFilters | null
-  securityCount: number
-  securities: ScopeSecurity[]
-}
-
-/** 草稿交付到指定 Session 的登记。`state` 只表示关联在插件侧走到哪一步。 */
-export interface CollaborationDelivery {
-  deliveryId: string
-  sessionId: string
-  scope: CollaborationScope
-  reference: DeliveryReference
-  label: string
-  token: string
-  draftText: string
-  createdAt: string
-  /** draft: 已登记并填入草稿；delegated: 用户已原生发送并绑定输入。 */
-  state: 'draft' | 'delegated'
-  inputId?: string | null
-  nativeMessageId?: string | null
-}
-
-/** 一次原生输入在该输入采用的固定依据。 */
-export interface CollaborationInput {
-  inputId: string
-  sessionId: string
-  nativeMessageId: string
-  deliveryId: string | null
-  parentInputId: string | null
-  scope: CollaborationScope
-  reference: DeliveryReference | null
-  authorization:
-    | { kind: 'delegation'; actorId: string; delegatedAt: string }
-    | { kind: 'child'; parentInputId: string }
-  createdAt: string
-}
-
 /** 挂起状态；`released` 保留历史，`none` 表示从未挂起。 */
 export type SessionHoldState = 'none' | 'held' | 'released'
 
@@ -299,8 +263,7 @@ export interface CollaborationNativeHold {
 
 /** 已关联会话的工作台投影。 */
 export interface CollaborationSession {
-  childDelegation?: {
-    parentInputId: string | null
+  childLink?: {
     runId: string
     provider: string
     local: boolean
@@ -308,18 +271,15 @@ export interface CollaborationSession {
   sessionId: string
   /** Core 内部键；同一原生 ID 在两个 Profile 各自隔离时用于诊断。 */
   sessionKey?: string
-  /** 所属 Profile；旧包记录认领前为 null。 */
+  /** 所属 Profile。 */
   ownerProfileKey?: string | null
   ownerLabel?: string | null
-  claimState?: 'unclaimed' | 'owned' | 'ambiguous'
   nativeHold?: CollaborationNativeHold
   title: string | null
   linkedAt: string
   hold: SessionHold
   parentSessionId: string | null
   children: string[]
-  deliveryCount: number
-  inputCount: number
   inflightWrites: number
   pendingConflicts: number
 }
@@ -423,14 +383,6 @@ export interface CollaborationSessionsResult {
   reason?: string
 }
 
-/** `POST /collaboration/deliver`：交付登记 + 填草稿用的正文。 */
-export interface CollaborationDeliverResult {
-  pendingRequestId?: string
-  delivery: CollaborationDelivery
-  session: CollaborationSession
-  draftText: string
-}
-
 /** `POST /collaboration/hold` 与 `/resume`：领域投影 + 原生控制的真实结果。 */
 export interface CollaborationHoldResult {
   session: CollaborationSession
@@ -452,54 +404,9 @@ export interface CollaborationConflictResult {
 
 // --- 命令 ---------------------------------------------------------------
 
-export interface DeliveryRequest {
-  sessionId: string
-  scope: CollaborationScope
-  reference: DeliveryReference
-  label: string
-}
-
-export interface DeliverResult {
-  delivery: CollaborationDelivery
-  session: CollaborationSession
-}
-
-export interface BindInputRequest {
-  sessionId: string
-  nativeMessageId: string
-  token: string
-}
-
-export interface BindInputResult {
-  input: CollaborationInput
-}
-
 export interface WriteObjectRef {
   kind: string
   id: string
-}
-
-export interface BeginWriteRequest {
-  /** 领域命令本身的 requestId；在途行以它为主键。 */
-  requestId: string
-  sessionId: string
-  inputId: string
-  toolCallId: string | null
-  objects: WriteObjectRef[]
-}
-
-export interface BeginWriteResult {
-  write: CollaborationWrite
-}
-
-export interface SettleWriteRequest {
-  requestId: string
-  status: 'committed' | 'failed'
-  note?: string | null
-}
-
-export interface SettleWriteResult {
-  write: CollaborationWrite
 }
 
 export interface HoldRequest {
@@ -566,19 +473,10 @@ export interface ChildRegisterRequest {
   runId: string
   provider: string
   local: boolean
-  /**
-   * 父会话当时正在执行的那条输入（不是“最近一条”）。父还没有活动输入时省略；
-   * 父绑定后再补登记时带上真实值。
-   */
-  parentInputId?: string | null
 }
 
 export interface ChildRegisterResult {
   session: CollaborationSession
-  /** 登记时确定的父输入；子会话的读写范围就取它，Host 不再猜“父会话最近一条输入”。 */
-  parentInputId: string | null
-  /** 子会话可写范围；父会话还没有已委派输入时为 null（子会话只能只读）。 */
-  scope: CollaborationScope | null
 }
 
 export interface ChooseConflictRequest {
@@ -618,15 +516,10 @@ export interface CommitConflictResult {
 
 export interface CollaborationSessionRead {
   session: CollaborationSession
-  deliveries: CollaborationDelivery[]
-  inputs: CollaborationInput[]
   writes: CollaborationWrite[]
   conflicts: CollaborationConflict[]
 }
 
-export interface InputLookupResult {
-  input: CollaborationInput | null
-}
 
 // --- 领域工具 -----------------------------------------------------------
 
@@ -641,7 +534,13 @@ export type MarketPeriod = 'day' | 'week' | 'month'
  * `start`/`end` 同时限定分页窗口与统计区间；`before` 是「更早一页」的排他游标。
  */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch' | 'statistics' | 'research' | 'ranking' | 'refresh' | 'progress'
+  securityIds?: string[]
+  rankingId?: string
+  researchId?: string
+  full?: boolean
+  supplement?: boolean
+  runId?: string
   batchId?: string
   asOf?: string
   candidateId?: string
@@ -662,47 +561,8 @@ export interface DailyscreenReadArgs {
   period?: MarketPeriod
 }
 
-/** `dailyscreen_read kind=scope` 的返回：本次输入真正采用的依据。 */
-export interface ScopeView {
-  sessionId: string
-  inputId: string
-  scope: CollaborationScope
-  reference: DeliveryReference | null
-  authorization: CollaborationInput['authorization']
-  hold: SessionHold
-}
-
-/** `dailyscreen_decide` 的参数：归类、观察与组内星标共用一组动作。 */
-export interface DailyscreenDecideArgs {
-  action:
-    | 'later'
-    | 'dismiss'
-    | 'reclassify'
-    /** Q31：清理只作用于显式列出的已勾选证券，不再按导入日整池清理。 */
-    | 'clear'
-    | 'observe'
-    | 'leave'
-    | 'star'
-  items?: Array<{ candidateId: string; expectedRevision: number | string }>
-  groupIds?: string[]
-  expectedGroups?: Array<{ groupId: string; revision: number | string }>
-  /** action=star：目标组、证券、目标星标、可选理由与读到的组版本。 */
-  groupId?: string
-  securityId?: string
-  starred?: boolean
-  reason?: string | null
-  expectedRevision?: number | string
-  /** 同身份重试与回执查询；缺省由 Host 生成并在返回里回显。 */
-  requestId?: string
-}
-
-/**
- * `dailyscreen_monitor` 的参数（工单 03）：监控事实读取、按需评估、规则调整。
- *
- * 调整规则会生成新版本；只有本次输入被单独授予 `monitoring` 范围时才能提交。
- */
 export interface DailyscreenMonitorArgs {
-  action: 'status' | 'hits' | 'hit' | 'rules' | 'run' | 'rule.update'
+  action: 'status' | 'hits' | 'hit' | 'rules' | 'run'
   date?: string
   ruleKey?: string
   securityId?: string
@@ -710,12 +570,6 @@ export interface DailyscreenMonitorArgs {
   subjectKind?: 'security' | 'group'
   subjectId?: string
   ruleKeys?: string[]
-  params?: Record<string, unknown>
-  /** rule.update 的作用范围；R6 用 `{ groupIds }`，空数组表示全部观察组。 */
-  scope?: Record<string, unknown>
-  enabled?: boolean
-  expectedVersion?: number
-  note?: string
   requestId?: string
   /**
    * 本步采用的多条引用中要读取的那一条。
@@ -727,25 +581,6 @@ export interface DailyscreenMonitorArgs {
   contextRef?: string
 }
 
-/** `dailyscreen_note` 的参数。 */
-export interface DailyscreenNoteArgs {
-  action: 'create' | 'update' | 'delete'
-  securityId?: string
-  noteId?: string
-  body?: string
-  expectedRevision?: number | string
-  requestId?: string
-}
-
-/**
- * `dailyscreen_outcome` 的参数（工单 02）。
- *
- * - `prepare`：准备正式成果戳（生成时间/时区、对象与实际范围、缘由、行情截至日），
- *   不写文件；供模型先看清要记下什么。
- * - `save`：用同一份戳渲染 Markdown/HTML/Word/PDF，经当前会话的文件/执行权限落盘，
- *   返回实际工作区路径与写入后校验结论。
- * - `validate`：按路径读回已保存文件，核对戳与可见正文；权限或读取失败给可重试原因。
- */
 export interface DailyscreenOutcomeArgs {
   action: 'prepare' | 'save' | 'validate'
   format?: OutcomeFormat
@@ -847,7 +682,7 @@ function scopeKindText(scope: CollaborationScope): string {
   return '候选/观察列表'
 }
 
-function filtersText(filters: ScopeFilters | null | undefined): string | null {
+export function filtersText(filters: ScopeFilters | null | undefined): string | null {
   if (filters === null || filters === undefined) return null
   const parts: string[] = []
   if (filters.importDate) {
@@ -878,43 +713,6 @@ function filtersText(filters: ScopeFilters | null | undefined): string | null {
 
 /** 草稿里列举证券的上限；更多的交给 `dailyscreen_read kind=scope`。 */
 const DRAFT_LIST_SECURITIES = 12
-
-/**
- * 生成填进原生草稿的委派正文。用户看到的是同一段文字，模型看到的也是它；
- * 唯一的机器可读部分是固定依据标记 `dsi_...`，Host 在原生发送后用它绑定输入。
- * @param label - 交付标签（例如 `个股 600000 贵州茅台`）。
- * @param scope - 固定范围。
- * @param token - 本次交付的固定依据标记。
- * @returns 可直接填入草稿的正文。
- */
-export function buildDeliveryDraft(
-  label: string,
-  scope: CollaborationScope,
-  token: string,
-): string {
-  const lines: string[] = []
-  lines.push(`${DELIVERY_DRAFT_HEADLINE} · ${label}`)
-  lines.push(`输入依据 ${token}`)
-  // 规则管理委派不带证券：不要把“0 只”写成范围，改为说明不限定证券。
-  const countText = scope.kind === 'monitoring' ? '不限定证券' : `${scope.securities.length} 只`
-  lines.push(`范围：${scopeKindText(scope)}（${countText}）`)
-  const applied = filtersText(scope.filters)
-  if (applied !== null) lines.push(`已应用条件：${applied}`)
-  const listed = scope.securities.slice(0, DRAFT_LIST_SECURITIES)
-  if (listed.length > 0) {
-    const text = listed.map(item => `${item.code} ${item.name}`).join('、')
-    const more = scope.securities.length > listed.length
-    lines.push(`证券：${text}${more ? ` 等（完整列表用 dailyscreen_read kind=scope 读取）` : ''}`)
-  }
-  if (scope.kind === 'monitoring') {
-    lines.push('规则调整请用 dailyscreen_monitor action="rule.update"；读取规则或评估状态用 action="rules"/"status"。')
-  }
-  lines.push(
-    '请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；'
-    + '范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。',
-  )
-  return lines.join('\n')
-}
 
 /**
  * 从原生输入中取出不同的固定依据标记。每条输入只允许采用一份交付。

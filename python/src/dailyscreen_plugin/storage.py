@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 34
 
 _SCHEMA_V1 = (
     """
@@ -1411,6 +1411,24 @@ _DUPLICATE_COLUMN_REPLAY: dict[int, frozenset[str]] = {
 #: 参数表示本次迁移是否在新建数据库上执行）。
 Migration = tuple[str, ...] | Callable[[sqlite3.Connection, bool], None]
 
+def _migrate_v34(conn: sqlite3.Connection, _fresh: bool) -> None:
+    # 独占升级事务已排空旧写事务。无领域回执的登记不能触发重发。
+    if _table_exists(conn, "collab_writes") and _table_exists(conn, "receipts"):
+        conn.execute("""UPDATE collab_writes SET state=CASE WHEN EXISTS
+            (SELECT 1 FROM receipts r WHERE r.request_id=collab_writes.request_id
+             AND r.command_name NOT LIKE 'collaboration.%' AND r.status='committed')
+            THEN 'committed' ELSE 'failed' END WHERE state='inflight'""")
+    for table in ("collab_conflicts", "collab_writes", "collab_reference_bindings",
+                  "collab_references", "collab_inputs", "collab_deliveries", "collab_connections",
+                  "collab_sessions"):
+        if _table_exists(conn, table) and conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            conn.execute(f"DELETE FROM {table}")
+    if _table_exists(conn, "receipts"):
+        conn.execute("DELETE FROM receipts WHERE command_name LIKE 'collaboration.%'")
+    conn.execute("DROP TABLE IF EXISTS collab_inputs")
+    conn.execute("DROP TABLE IF EXISTS collab_deliveries")
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -1453,6 +1471,14 @@ _MIGRATIONS: dict[int, Migration] = {
     ),
     31: _migrate_v31,
     32: _migrate_v32,
+    34: _migrate_v34,
+    33: (
+        "CREATE TABLE IF NOT EXISTS business_modes(session_key TEXT PRIMARY KEY, mode TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS business_tasks(session_key TEXT, message TEXT, task TEXT, ceiling INTEGER,"
+        " connection TEXT, started_at TEXT, active INTEGER, PRIMARY KEY(session_key,message))",
+        "CREATE TABLE IF NOT EXISTS business_plans(plan_id TEXT PRIMARY KEY, session_key TEXT, data TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS business_session ON business_plans(session_key)",
+    ),
 }
 
 

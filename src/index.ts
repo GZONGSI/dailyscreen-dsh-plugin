@@ -88,6 +88,8 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
     const collaboration = new CollaborationAdapter({
       pluginRoot,
       identity: runtime.identity,
+      workerReady: () => runtime.workerReady,
+      researchDirectory: async () => (await runtime.prepare()).dataDir,
       archiveResearch: async (name, bytes, kind) => storeLocalResearch((await runtime.prepare()).dataDir, name, bytes, kind),
       core: {
         read: (kind, input) => runtime.read(kind, input),
@@ -116,7 +118,7 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
     // 自动补取启用时，插件加载即准备并启动 worker；关闭时不占用进程。
     void runtime.startForAutoUpdate().then(() => {
       // 生产包启用自动补取：worker 就绪后从 Core 恢复已关联会话与持久挂起。
-      // 自动补取关闭时保持懒启动，等首个 agent/created 或协作面板读取再恢复。
+      // 自动补取关闭时保持懒启动，协作面板读取或 worker 就绪后再恢复。
       if (runtime.workerReady) void collaboration.restore()
     })
     return () => {

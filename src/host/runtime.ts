@@ -212,6 +212,7 @@ export class PluginRuntime {
     const dataDir = resolveDataDir(this.#options.config?.dataDir, this.#options.env, this.#options.home)
     if (dataDir === null) return
     try {
+      this.#pending ??= this.#openPendingStore(dataDir)
       const { decision } = registerConfigClaim(dataDir, this.identity.hostKey, this.#marketAuto(), this.#options.now)
       await this.#autoUpgrade(dataDir)
       if (decision.marketAuto === true && !decision.decisionRequired) {
@@ -302,7 +303,7 @@ export class PluginRuntime {
    */
   async execute(body: unknown, actor: Actor): Promise<ExecuteResponse> {
     const parsed = readExecute(body)
-    if (parsed.command.name === 'collaboration.session.claim' || parsed.command.name === 'collaboration.native-hold.settle') {
+    if (parsed.command.name.startsWith('business.') || parsed.command.name === 'collaboration.native-hold.settle') {
       throw new CoreClientError('unknown-command', '此操作由协作宿主核验并回报')
     }
     const client = await this.#readyClient()
@@ -403,13 +404,17 @@ export class PluginRuntime {
     if (this.#pending !== null) return this.#pending
     const preparation = await this.prepare()
     if (!preparation.ready || preparation.dataDir === null) return null
-    this.#pending = new PendingStore({
-      dataDir: preparation.dataDir,
+    this.#pending ??= this.#openPendingStore(preparation.dataDir)
+    return this.#pending
+  }
+
+  #openPendingStore(dataDir: string): PendingStore {
+    return new PendingStore({
+      dataDir,
       hostKey: this.identity.hostKey,
       label: this.identity.label,
       ...(this.#options.now === undefined ? {} : { now: this.#options.now }),
     })
-    return this.#pending
   }
 
   async #pendingView(client: CoreClient, record: PendingRecord): Promise<PendingOperationView> {
@@ -442,10 +447,6 @@ export class PluginRuntime {
    * 与 `execute` 的区别只是不解析 HTTP 请求体、不把结果包装成面板响应。
    */
   async command(input: { requestId: string; actor: Actor; command: Command }): Promise<ExecuteResult & { pendingAck?: true }> {
-    if (input.command.name === 'collaboration.deliver') {
-      const { requestId, status, receipt, result, pendingAck } = await this.execute(input, input.actor)
-      return { requestId, status, receipt, result, ...(pendingAck === true ? { pendingAck } : {}) }
-    }
     const client = await this.#readyClient()
     return client.execute(input)
   }

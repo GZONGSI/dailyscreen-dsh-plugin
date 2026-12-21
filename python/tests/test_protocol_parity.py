@@ -93,6 +93,7 @@ class ProtocolParityTest(unittest.TestCase):
         client_dir = ROOT / "src" / "client"
         panel = "\n".join(path.read_text(encoding="utf-8") for path in sorted(client_dir.rglob("*.ts*")))
         used = set(re.findall(r"name: '([a-z][a-z0-9.-]*)'", panel))
+        used -= {"conversation.input.left", "dailyscreen"}  # DSH 插槽与斜杠命令
         self.assertLessEqual({"smoke.echo", "import.submit"}, used)
         for command in sorted(used):
             with self.subTest(command=command):

@@ -38,20 +38,6 @@ class _CrossHostBase(CollaborationTestBase):
     def read_in(self, host: dict | None, kind: str, payload: dict | None = None) -> dict:
         return self.core.read(kind, payload, context=host)
 
-    def _delivery_payload(self, session_id: str) -> dict:
-        scope = self.stock_scope(["000001.SZ"])
-        return {
-            "sessionId": session_id,
-            "scope": scope,
-            "reference": {
-                "source": "candidate-list",
-                "applied": scope["filters"],
-                "securityCount": len(scope["securities"]),
-                "securities": scope["securities"],
-            },
-            "label": "候选 1 只",
-        }
-
 
 class PerHostViewTest(_CrossHostBase):
     def test_legacy_view_is_not_carried_into_new_queues(self) -> None:
@@ -179,18 +165,8 @@ class RequestStatusTest(_CrossHostBase):
 
 class ProfileSessionIsolationTest(_CrossHostBase):
     def test_same_native_session_id_is_isolated_per_profile(self) -> None:
-        first = self.core.execute(
-            "deliver-a",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_A,
-        )["result"]
-        second = self.core.execute(
-            "deliver-b",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_B,
-        )["result"]
+        first = self.link("session-shared", HOST_A)
+        second = self.link("session-shared", HOST_B)
         self.assertTrue(first["session"]["sessionId"] == "session-shared")
         self.assertEqual(first["session"]["ownerProfileKey"], "profile-a")
         self.assertEqual(second["session"]["ownerProfileKey"], "profile-b")
@@ -204,84 +180,8 @@ class ProfileSessionIsolationTest(_CrossHostBase):
         self.assertEqual([s["ownerProfileKey"] for s in same_b], ["profile-b"])
         self.assertNotEqual(same_a[0]["sessionKey"], same_b[0]["sessionKey"])
 
-    def test_legacy_session_is_claimed_by_verified_profile(self) -> None:
-        legacy = self.core.execute(
-            "deliver-legacy",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-legacy")},
-        )["result"]
-        self.assertIsNone(legacy["session"]["ownerProfileKey"])
-        self.bind("session-legacy", legacy["delivery"]["token"], "legacy-original-message")
-        rejected = self.command_in(HOST_B, "collaboration.session.claim", {
-            "sessionId": "session-legacy", "evidence": {"nativeMessageId": "same-session-different-message"},
-        })
-        self.assertFalse(rejected["claimed"])
-        self.assertEqual(rejected["session"]["claimState"], "ambiguous")
-        with self.assertRaises(Exception) as unsafe:
-            self.command_in(HOST_B, "collaboration.deliver", self._delivery_payload("session-legacy"))
-        self.assertEqual(getattr(unsafe.exception, "code", ""), "session-ambiguous")
-        claimed = self.core.execute(
-            "claim-1",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.session.claim",
-                "input": {"sessionId": "session-legacy", "evidence": {"nativeMessageId": "legacy-original-message"}},
-            },
-            context=HOST_A,
-        )["result"]
-        self.assertTrue(claimed["claimed"])
-        self.assertEqual(claimed["session"]["ownerProfileKey"], "profile-a")
-        # 另一个 Profile 不能覆盖认领。
-        with self.assertRaises(Exception) as context:
-            self.core.execute(
-                "claim-2",
-                {"id": "web-panel", "kind": "human"},
-                {
-                    "name": "collaboration.session.claim",
-                    "input": {"sessionId": "session-legacy", "evidence": {"nativeMessageId": "legacy-original-message"}},
-                },
-                context=HOST_B,
-            )
-        self.assertEqual(getattr(context.exception, "code", ""), "claim-conflict")
-
-    def test_claim_without_evidence_marks_ambiguous(self) -> None:
-        self.core.execute(
-            "deliver-legacy-2",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-ambiguous")},
-        )
-        result = self.core.execute(
-            "claim-no-evidence",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.session.claim", "input": {"sessionId": "session-ambiguous"}},
-            context=HOST_A,
-        )["result"]
-        self.assertFalse(result["claimed"])
-        self.assertEqual(result["session"]["claimState"], "ambiguous")
-        with self.assertRaises(Exception) as context:
-            self.core.execute(
-                "write-ambiguous",
-                {"id": "web-panel", "kind": "human"},
-                {
-                    "name": "collaboration.write.begin",
-                    "input": {
-                        "requestId": "domain-ambiguous",
-                        "sessionId": "session-ambiguous",
-                        "inputId": "input-1",
-                        "objects": [{"kind": "security", "id": "000001.SZ"}],
-                    },
-                },
-                context=HOST_A,
-            )
-        self.assertEqual(getattr(context.exception, "code", ""), "session-ambiguous")
-
     def test_cross_profile_hold_targets_owner_session_and_settles(self) -> None:
-        a = self.core.execute(
-            "deliver-owner",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-owner")},
-            context=HOST_A,
-        )["result"]
+        a = self.link("session-owner", HOST_A)
         held = self.core.execute(
             "hold-from-b",
             {"id": "web-panel", "kind": "human"},
@@ -310,8 +210,8 @@ class ProfileSessionIsolationTest(_CrossHostBase):
 
     def test_stale_native_ack_does_not_settle_replacement_intent(self) -> None:
         session = "same-native-hold"
-        first = self.command_in(HOST_A, "collaboration.deliver", self._delivery_payload(session))["session"]
-        second = self.command_in(HOST_B, "collaboration.deliver", self._delivery_payload(session))["session"]
+        first = self.link(session, HOST_A)["session"]
+        second = self.link(session, HOST_B)["session"]
         target = {"sessionId": session, "sessionKey": first["sessionKey"]}
         held = self.command_in(HOST_B, "collaboration.hold", {**target, "reason": "来自 B"})["session"]
         released = self.command_in(HOST_B, "collaboration.resume", target)["session"]
@@ -327,132 +227,15 @@ class ProfileSessionIsolationTest(_CrossHostBase):
         self.assertEqual(overview["sessions"][0]["hold"]["state"], "none")
         self.assertEqual(overview["remoteSessions"][0]["sessionKey"], first["sessionKey"])
 
-    def test_same_native_session_id_can_bind_input_and_write_in_each_profile(self) -> None:
-        delivered_a = self.core.execute(
-            "deliver-bind-a",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_A,
-        )["result"]
-        delivered_b = self.core.execute(
-            "deliver-bind-b",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_B,
-        )["result"]
-        # 投影给宿主的是原生 ID，内部键只用于隔离；两者对同名会话不能混用。
-        self.assertEqual(delivered_a["delivery"]["sessionId"], "session-shared")
-        self.assertEqual(delivered_b["delivery"]["sessionId"], "session-shared")
-        self.assertNotEqual(delivered_a["delivery"]["sessionKey"], delivered_b["delivery"]["sessionKey"])
-
-        bound_a = self.core.execute(
-            "bind-shared-a",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.input.bind",
-                "input": {
-                    "sessionId": "session-shared",
-                    "nativeMessageId": "msg-a",
-                    "token": delivered_a["delivery"]["token"],
-                },
-            },
-            context=HOST_A,
-        )["result"]
-        bound_b = self.core.execute(
-            "bind-shared-b",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.input.bind",
-                "input": {
-                    "sessionId": "session-shared",
-                    "nativeMessageId": "msg-b",
-                    "token": delivered_b["delivery"]["token"],
-                },
-            },
-            context=HOST_B,
-        )["result"]
-        self.assertEqual(bound_a["input"]["sessionId"], "session-shared")
-        self.assertEqual(bound_b["input"]["sessionId"], "session-shared")
-        self.assertNotEqual(bound_a["input"]["sessionKey"], bound_b["input"]["sessionKey"])
-
-        begin_a = self.core.execute(
-            "begin-shared-a",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.write.begin",
-                "input": {
-                    "requestId": "domain-shared-a",
-                    "sessionId": "session-shared",
-                    "inputId": bound_a["input"]["inputId"],
-                    "objects": [{"kind": "security", "id": "000001.SZ"}],
-                },
-            },
-            context=HOST_A,
-        )["result"]
-        begin_b = self.core.execute(
-            "begin-shared-b",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.write.begin",
-                "input": {
-                    "requestId": "domain-shared-b",
-                    "sessionId": "session-shared",
-                    "inputId": bound_b["input"]["inputId"],
-                    "objects": [{"kind": "security", "id": "000001.SZ"}],
-                },
-            },
-            context=HOST_B,
-        )["result"]
-        self.assertEqual(begin_a["write"]["sessionId"], "session-shared")
-        self.assertEqual(begin_b["write"]["sessionId"], "session-shared")
-        self.assertNotEqual(begin_a["write"]["sessionKey"], begin_b["write"]["sessionKey"])
-
     def test_conflict_holds_and_releases_the_agent_profile_session(self) -> None:
         candidate = next(
             item
             for item in self.read_in(HOST_A, "candidate.queue", {"limit": 50})["items"]
             if item["securityId"] == "000001.SZ"
         )
-        delivered_a = self.core.execute(
-            "deliver-conflict-a",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_A,
-        )["result"]
-        # B 也建立同名会话：冲突挂起若按裁决者的 Profile 解析，就会挂错这一条。
-        self.core.execute(
-            "deliver-conflict-b",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-shared")},
-            context=HOST_B,
-        )
-        bound_a = self.core.execute(
-            "bind-conflict-a",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.input.bind",
-                "input": {
-                    "sessionId": "session-shared",
-                    "nativeMessageId": "msg-a",
-                    "token": delivered_a["delivery"]["token"],
-                },
-            },
-            context=HOST_A,
-        )["result"]
-        self.core.execute(
-            "begin-conflict-a",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.write.begin",
-                "input": {
-                    "requestId": "domain-conflict-a",
-                    "sessionId": "session-shared",
-                    "inputId": bound_a["input"]["inputId"],
-                    "objects": [{"kind": "candidate", "id": candidate["candidateId"]}],
-                },
-            },
-            context=HOST_A,
-        )
+        delivered_a = self.link("session-shared", HOST_A)
+        self.link("session-shared", HOST_B)
+        self.begin("domain-conflict-a", "session-shared", "msg", [{"kind": "candidate", "id": candidate["candidateId"]}], context=HOST_A)
         conflict = self.core.execute(
             "human-conflict-b",
             {"id": "web-panel", "kind": "human"},
@@ -483,7 +266,7 @@ class ProfileSessionIsolationTest(_CrossHostBase):
             },
             context=HOST_B,
         )["result"]
-        self.assertEqual(chosen["sessions"][0]["sessionKey"], delivered_a["delivery"]["sessionKey"])
+        self.assertEqual(chosen["sessions"][0]["sessionKey"], delivered_a["session"]["sessionKey"])
         a_session = self.core.read(
             "collaboration.session", {"sessionId": "session-shared"}, context=HOST_A
         )["session"]
@@ -503,7 +286,7 @@ class ProfileSessionIsolationTest(_CrossHostBase):
             },
             context=HOST_B,
         )["result"]
-        self.assertEqual(released["sessions"][0]["sessionKey"], delivered_a["delivery"]["sessionKey"])
+        self.assertEqual(released["sessions"][0]["sessionKey"], delivered_a["session"]["sessionKey"])
         a_after = self.core.read(
             "collaboration.session", {"sessionId": "session-shared"}, context=HOST_A
         )["session"]
@@ -581,40 +364,9 @@ class ConnectionIdentityTest(_CrossHostBase):
         ctx_a = {**HOST_A, "connectionId": opened["connectionId"]}
         ctx_b = {**HOST_B, "connectionId": other["connectionId"]}
 
-        delivered = self.core.execute(
-            "deliver-settle-a",
-            {"id": "web-panel", "kind": "human"},
-            {"name": "collaboration.deliver", "input": self._delivery_payload("session-settle")},
-            context=ctx_a,
-        )["result"]
-        bound = self.core.execute(
-            "bind-settle-a",
-            {"id": "web-panel", "kind": "human"},
-            {
-                "name": "collaboration.input.bind",
-                "input": {
-                    "sessionId": "session-settle",
-                    "nativeMessageId": "msg-settle",
-                    "token": delivered["delivery"]["token"],
-                },
-            },
-            context=ctx_a,
-        )["result"]
+        self.link("session-settle", ctx_a)
         for domain_request in ("domain-settle-committed", "domain-settle-failed"):
-            self.core.execute(
-                f"begin-{domain_request}",
-                {"id": "web-panel", "kind": "human"},
-                {
-                    "name": "collaboration.write.begin",
-                    "input": {
-                        "requestId": domain_request,
-                        "sessionId": "session-settle",
-                        "inputId": bound["input"]["inputId"],
-                        "objects": [{"kind": "security", "id": "000001.SZ"}],
-                    },
-                },
-                context=ctx_a,
-            )
+            self.begin(domain_request, "session-settle", "msg", [{"kind": "security", "id": "000001.SZ"}], context=ctx_a)
         # 第一条写入留下真实回执，第二条没有：结算必须按回执区分。
         self.core.execute(
             "domain-settle-committed",

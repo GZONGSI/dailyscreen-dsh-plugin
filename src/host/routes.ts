@@ -6,6 +6,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { researchMarketEnabled } from './research-market.ts'
 import { listLocalResearch, readLocalResearch, storeLocalResearch } from './local-research.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -401,6 +402,52 @@ async function dispatch(
       throw new HttpError(400, 'invalid-input', '缺少 targetVersion：必须在运行记录里已准备完整')
     }
     writeJson(res, 200, await runtime.switchVersion(targetVersion.trim()))
+    return
+  }
+
+  if (path === `${API_PREFIX}/business`) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可核对业务操作')
+    const sessionId = url.searchParams.get('sessionId')?.trim()
+    if (req.method === 'GET' && url.searchParams.has('history')) {
+      writeJson(res, 200, await runtime.read('business.history', sessionId ? { sessionId } : {}))
+      return
+    }
+    if (!sessionId) throw new HttpError(400, 'invalid-input', '请先选择会话')
+    if (req.method === 'GET') {
+      writeJson(res, 200, await runtime.read('business.state', { sessionId }))
+      return
+    }
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    const body = await readJsonBody(req)
+    if (!isRecord(body) || typeof body.op !== 'string' ||
+        !['remember', 'mode', 'default', 'allow', 'deny', 'stop', 'undo'].includes(body.op)) {
+      throw new HttpError(400, 'invalid-input', '不支持的操作')
+    }
+    await runtime.command({
+      requestId: 'owner-' + crypto.randomUUID(), actor: { id: 'business-owner', kind: 'human' },
+      command: { name: 'business.manage', input: {
+        sessionId, op: body.op, mode: typeof body.mode === 'string' ? body.mode : null,
+        planId: typeof body.planId === 'string' ? body.planId : null,
+      } },
+    })
+    writeJson(res, 200, await runtime.read('business.state', { sessionId }))
+    return
+  }
+
+  if (path === `${API_PREFIX}/market/research`) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可设置 AI 补取')
+    let enabled: boolean | undefined
+    if (req.method !== 'GET') {
+      if (!requireMethod(req, 'POST', res)) return
+      requireSameOrigin(req)
+      const body = await readJsonBody(req)
+      if (!isRecord(body) || typeof body.enabled !== 'boolean') throw new HttpError(400, 'invalid-input', '需要明确启用或关闭')
+      enabled = body.enabled
+    }
+    writeJson(res, 200, { enabled: await researchMarketEnabled((await runtime.prepare()).dataDir, enabled) })
     return
   }
 
@@ -864,8 +911,7 @@ async function dispatch(
   if (path === COLLABORATION_DELIVER_PATH) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
-    writeJson(res, 200, await requireCollaboration(collaboration).deliver(await readJsonBody(req, 512 * 1024)))
-    return
+    throw new HttpError(410, 'retired', '旧委派已停用，请附上研究引用')
   }
 
   if (path === COLLABORATION_HOLD_PATH) {

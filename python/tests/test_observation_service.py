@@ -465,6 +465,12 @@ class ObservationViewTest(ObservationTestBase):
             self.observe(candidate_id, [group["groupId"]], revision=0)
         self.update_view({"groupId": a["groupId"], "currentSecurityId": "600000.SH"})
 
+        research = self.core.read("observation.view", {"research": True, "limit": 1})
+        self.assertEqual(research["total"], 3)
+        self.assertNotIn("state", research)
+        self.assertEqual(self.core.read("observation.view", {"research": True, "groupId": b["groupId"]})["total"], 1)
+        directory = self.core.read("security.search", {"research": True, "query": "000004"})
+        self.assertIsNone(directory["items"][0]["candidateId"])
         scope = {"securityIds": ["600519.SH"], "limit": 1}
         result = self.core.read("observation.view", scope)
         self.assertEqual([row["securityId"] for row in result["stocks"]], ["600519.SH"])

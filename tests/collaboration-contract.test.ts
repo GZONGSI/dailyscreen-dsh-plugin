@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url'
 
 import {
   buildContextRefLine,
-  buildDeliveryDraft,
   contextRefIds,
   describeScope,
   deliveryTokens,
@@ -58,31 +57,6 @@ const fixture = JSON.parse(
   readFileSync(join(here, 'fixtures', 'collaboration-draft.json'), 'utf8'),
 ) as { cases: FixtureCase[] }
 
-test('草稿正文与夹具逐字符一致', () => {
-  for (const item of fixture.cases) {
-    assert.equal(
-      buildDeliveryDraft(item.label, item.scope, item.token),
-      item.expected,
-      `case ${item.name} 的草稿正文与夹具不一致`,
-    )
-  }
-})
-
-test('声明总数超过列举上限时明确说明完整列表的读法', () => {
-  const many = fixture.cases.find((item) => item.scope.securities.length > 12)
-  assert.ok(many !== undefined)
-  const draft = buildDeliveryDraft(many.label, many.scope, many.token)
-  assert.ok(draft.includes('dailyscreen_read kind=scope'))
-  assert.ok(draft.includes(`（${many.scope.securities.length} 只）`))
-})
-
-test('候选结果筛选以可读文案进入交付条件', () => {
-  const item = fixture.cases.find((entry) => entry.name === 'candidate-result-filter')
-  assert.ok(item !== undefined)
-  assert.ok(item.expected.includes('结果 暂不关注'))
-  assert.equal(buildDeliveryDraft(item.label, item.scope, item.token), item.expected)
-})
-
 test('区分原生输入里的不同交付标记', () => {
   assert.deepEqual(deliveryTokens('无标记的普通聊天'), [])
   assert.deepEqual(deliveryTokens('输入依据 dsi_0123456789abcdef 后面还有 dsi_fedcba9876543210'),
@@ -108,10 +82,6 @@ test('规则管理范围的摘要不把 0 只当成范围大小，草稿也不�
     describeScope({ ...scope, label: '规则调整' }),
     '监控规则 · 规则调整（不限定证券）',
   )
-  const draft = buildDeliveryDraft('监控规则', scope, 'dsi_0123456789abcdef')
-  assert.ok(draft.includes('范围：监控规则（不限定证券）'))
-  assert.ok(draft.includes('dailyscreen_monitor action="rule.update"'))
-  assert.ok(!draft.includes('0 只'))
 })
 
 test('原生引用序列化与夹具逐字符一致', () => {
@@ -160,8 +130,6 @@ function fakeOverview(
       hold: { state: 'none', reason: null, heldAt: null, releasedAt: null },
       parentSessionId: null,
       children: [],
-      deliveryCount: 1,
-      inputCount: 1,
       inflightWrites: 0,
       pendingConflicts: 0,
       ...session,
@@ -185,7 +153,7 @@ test('协作事实签名纳入 factsRevision：写入在两次轮询之间提交
   )
   assert.notEqual(
     collaborationFactsSignature(fakeOverview('1:10')),
-    collaborationFactsSignature(fakeOverview('1:10', { inputCount: 2 })),
+    collaborationFactsSignature(fakeOverview('1:10', { inflightWrites: 2 })),
     '原有会话计数仍参与比较',
   )
   assert.equal(

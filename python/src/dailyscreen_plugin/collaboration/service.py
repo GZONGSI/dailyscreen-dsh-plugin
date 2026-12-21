@@ -1,8 +1,8 @@
-"""协作服务：交付、输入依据、手动挂起、在途写入与人工/Agent 冲突裁决。
+"""协作服务：只读引用、手动挂起、在途写入与人工/Agent 冲突裁决。
 
 职责边界（见 docs/architecture.md 第 4 节）：
 
-- 只保存 DSH 没有的领域事实：显式关联、每条输入固定的范围与授权、挂起标记、
+- 只保存 DSH 没有的领域事实：显式关联、逐消息只读引用、挂起标记、
   已领取且尚未结算的写入、人工请求与同对象在途写入相撞时的待裁决请求；
 - Session 队列、执行、模型审批与子代理创建仍归 DSH；这里不复制会话正文；
 - 已提交的业务事实永不回滚；冲突只对「已领取且仍在途」的同对象写入成立；
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -32,66 +33,51 @@ from ..observation import store as observation_store
 from ..request_context import current_context
 from ..storage import Storage
 from ..timekit import utc_stamp
-from . import store
+from . import business, history, store
 from .models import (
     MAX_ID_CHARS,
-    MAX_SCOPE_LABEL,
     MAX_WRITE_OBJECTS,
+    MAX_SCOPE_LABEL,
     build_context_ref_line,
-    build_delivery_draft,
     invalid,
     new_binding_id,
     new_conflict_id,
-    new_delivery_id,
-    new_input_id,
     new_ref_id,
-    new_token,
     normalize_choice,
     normalize_conflict_state_filter,
     normalize_context_ref,
     normalize_context_refs,
-    normalize_delivery_label,
     normalize_id,
     normalize_message_id,
-    normalize_object_refs,
     normalize_optional_text,
     normalize_page_object,
     normalize_reason,
-    normalize_reference,
     normalize_reference_conditions,
     normalize_reference_label,
-    normalize_request_id,
-    normalize_scope,
     normalize_session_id,
-    normalize_settle_status,
-    normalize_token,
-    normalize_tool_call_id,
     reference_digest,
 )
 
-COMMAND_DELIVER = "collaboration.deliver"
-COMMAND_INPUT_BIND = "collaboration.input.bind"
 COMMAND_REFERENCE_FIX = "collaboration.reference.fix"
 COMMAND_REFERENCE_BIND = "collaboration.reference.bind"
 COMMAND_CHILD_REGISTER = "collaboration.child.register"
-COMMAND_WRITE_BEGIN = "collaboration.write.begin"
-COMMAND_WRITE_SETTLE = "collaboration.write.settle"
 COMMAND_HOLD = "collaboration.hold"
 COMMAND_RESUME = "collaboration.resume"
 COMMAND_NATIVE_HOLD_SETTLE = "collaboration.native-hold.settle"
-COMMAND_SESSION_CLAIM = "collaboration.session.claim"
 COMMAND_CONFLICT_CHOOSE = "collaboration.conflict.choose"
 COMMAND_CONFLICT_COMMIT = "collaboration.conflict.commit"
 
 READ_OVERVIEW = "collaboration.overview"
 READ_SESSION = "collaboration.session"
-READ_INPUT = "collaboration.input"
 READ_CONTEXT = "collaboration.context"
 READ_CONFLICTS = "collaboration.conflicts"
 
 #: 人工领域写入：命中同对象在途 Agent 写入时先登记冲突，而不是直接提交。
 HUMAN_WRITE_COMMANDS = frozenset(
     (
+        "observation.group.rename",
+        "observation.group.delete",
+        "observation.group.create",
         "candidate.act",
         "observation.observe",
         "observation.leave",
@@ -204,7 +190,7 @@ class CollaborationService:
                             # 旧 socket 还没有被 Core 判定断开（例如宿主重启得很快）：
                             # 同一身份接续，换发凭据；服务层随后关闭旧 socket。
                             store.resume_connection(conn, resume_id, token, profile_key, stamp)
-                            fresh = new_token()
+                            fresh = secrets.token_hex(16)
                             store.rotate_connection_token(
                                 conn, resume_id, token=fresh, at=stamp, host_label=label
                             )
@@ -239,8 +225,8 @@ class CollaborationService:
                     )
                 # 宽限期已过：先按真实回执结算旧连接的在途写入，再发新身份。
             self._settle_expired_connections(conn, now, profile_key)
-            connection_id = f"conn-{new_token()[:16]}"
-            token = new_token()
+            connection_id = f"conn-{secrets.token_hex(16)[:16]}"
+            token = secrets.token_hex(16)
             row = store.open_connection(
                 conn,
                 connection_id=connection_id,
@@ -286,6 +272,7 @@ class CollaborationService:
     ) -> None:
         """按原 requestId 的真实回执结算一条断线连接登记的在途写入。"""
         stamp = utc_stamp(now)
+        business.interrupt(conn, stamp, connection=connection_id)
         for write in store.inflight_writes(conn):
             if write.get("connectionId") != connection_id:
                 continue
@@ -304,11 +291,13 @@ class CollaborationService:
                 ),
             )
 
-    def settle_expired(self) -> None:
+    def settle_expired(self, *, clean_history=False) -> None:
         """维护线程调用：结算宽限已过的断线连接。"""
         now = self._clock()
         with self._aux_transaction() as conn:
             self._settle_expired_connections(conn, now, None)
+            if clean_history:
+                history.cleanup(conn, now)
 
     # --- 读取 ---
 
@@ -349,19 +338,13 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
-            native = session["sessionId"]
-            deliveries = store.deliveries_for_session(conn, session_id)
-            inputs = store.inputs_for_session(conn, session_id)
-            writes = store.writes_for_session(conn, session_id)
-            for item in (*deliveries, *inputs, *writes):
-                item["sessionId"] = native
+            cutoff = utc_stamp(self._clock() - history.RETENTION)
+            writes = [w for w in store.writes_for_session(conn, session_id)
+                      if not w["settledAt"] or w["settledAt"] > cutoff]
+            for item in writes:
+                item["sessionId"] = session["sessionId"]
             return {
                 "session": session,
-                "deliveries": deliveries,
-                "inputs": inputs,
-                "claimMessageIds": (
-                    store.claim_message_ids(conn, session["sessionKey"]) if session["ownerProfileKey"] is None else []
-                ),
                 "writes": [
                     store.write_view(write) for write in writes
                 ],
@@ -370,24 +353,6 @@ class CollaborationService:
                     for conflict in store.conflicts(conn, session_id=session_id, limit=200)
                 ],
             }
-
-    def read_input(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """按原生消息读回这条输入固定采用的依据；找不到返回 null 而不是报错。"""
-        payload = payload or {}
-        with self._storage.transaction(read_only=True) as conn:
-            if payload.get("inputId") is not None:
-                found = store.input_by_id(conn, normalize_id(payload.get("inputId"), "inputId"))
-                if found is not None and payload.get("sessionId") is not None:
-                    session_id = normalize_session_id(payload.get("sessionId"))
-                    session = store.session_row(conn, session_id)
-                    if session is None:
-                        raise DomainError(protocol.ERR_SESSION_NOT_LINKED, "会话尚未关联")
-                    self._write_scope(conn, session, found["inputId"])
-            else:
-                session_id = normalize_session_id(payload.get("sessionId"))
-                native_message_id = normalize_message_id(payload.get("nativeMessageId"))
-                found = store.input_by_message(conn, session_id, native_message_id)
-        return {"input": found}
 
     def read_context(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """按消息或引用读回只读依据；找不到绑定给空数组，不把普通查询当成错误。
@@ -513,128 +478,6 @@ class CollaborationService:
 
     # --- 交付与输入依据 ---
 
-    def deliver(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        """登记一次交付：规范化范围、生成标记与草稿正文，并关联目标 Session。"""
-        session_id = normalize_session_id(payload.get("sessionId"))
-        scope = normalize_scope(payload.get("scope"))
-        reference = normalize_reference(payload.get("reference"), scope)
-        label = normalize_delivery_label(payload.get("label"))
-        title = normalize_optional_text(payload.get("title"), "title", MAX_SCOPE_LABEL)
-        stamp = utc_stamp(now)
-        with self._storage.transaction() as conn:
-            existing = store.delivery_by_request(conn, request_id)
-            if existing is not None:
-                result = {
-                    "delivery": existing,
-                    "session": store.session_projection(conn, session_id),
-                }
-                self._record(conn, request_id, actor_id, fingerprint, COMMAND_DELIVER, result, now)
-                return result
-            session = store.session_row(conn, session_id)
-            _require_claimed(session)
-            if session is not None:
-                self._check_child_scope(conn, session, scope)
-            store.ensure_session(conn, session_id, linked_at=stamp, title=title)
-            token = new_token()
-            delivery = store.insert_delivery(
-                conn,
-                delivery_id=new_delivery_id(),
-                request_id=request_id,
-                session_id=session_id,
-                scope=scope,
-                reference=reference,
-                label=label,
-                token=token,
-                draft_text=build_delivery_draft(label, scope, token),
-                created_at=stamp,
-            )
-            result = {
-                "delivery": delivery,
-                "session": store.session_projection(conn, session_id),
-            }
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_DELIVER, result, now)
-            return result
-
-    def bind_input(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        """原生发送后按标记绑定输入：固定交付的范围/引用，并授予委派写入权。"""
-        session_id = normalize_session_id(payload.get("sessionId"))
-        native_message_id = normalize_message_id(payload.get("nativeMessageId"))
-        token = normalize_token(payload.get("token"))
-        stamp = utc_stamp(now)
-        with self._storage.transaction() as conn:
-            session = store.session_row(conn, session_id)
-            if session is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-                )
-            _require_claimed(session)
-            delivery = store.delivery_by_token(conn, token)
-            if delivery is None:
-                raise DomainError(
-                    protocol.ERR_DELIVERY_NOT_FOUND,
-                    f"没有与标记 {token} 对应的交付；请发送交付时生成的草稿",
-                )
-            if delivery["sessionKey"] != session["session_id"]:
-                raise DomainError(
-                    protocol.ERR_TOKEN_MISMATCH, "这个输入依据标记属于另一个会话，不能在此绑定"
-                )
-            parent_input_id = self._check_child_scope(conn, session, delivery["scope"])
-            existing = store.input_by_message(conn, session_id, native_message_id)
-            if existing is not None:
-                if existing["deliveryId"] != delivery["deliveryId"]:
-                    raise DomainError(
-                        protocol.ERR_TOKEN_MISMATCH, "这条原生输入已经绑定了另一份交付"
-                    )
-                result = {"input": existing}
-                self._record(conn, request_id, actor_id, fingerprint, COMMAND_INPUT_BIND, result, now)
-                return result
-            if delivery["state"] == "delegated":
-                raise DomainError(
-                    protocol.ERR_TOKEN_MISMATCH,
-                    "这份交付已经绑定到另一条原生输入；同一条草稿只能发送一次",
-                )
-            input_row = store.insert_input(
-                conn,
-                input_id=new_input_id(),
-                session_id=session_id,
-                native_message_id=native_message_id,
-                delivery_id=delivery["deliveryId"],
-                parent_input_id=parent_input_id,
-                scope=delivery["scope"],
-                reference=delivery["reference"],
-                authorization={
-                    "kind": "delegation",
-                    "actorId": actor_id,
-                    "delegatedAt": stamp,
-                },
-                created_at=stamp,
-            )
-            store.mark_delivery_delegated(
-                conn,
-                delivery["deliveryId"],
-                input_id=input_row["inputId"],
-                native_message_id=native_message_id,
-            )
-            result = {"input": input_row}
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_INPUT_BIND, result, now)
-            return result
-
-    # --- 原生页面对象引用 ---
-
     def fix_reference(
         self,
         request_id: str,
@@ -647,17 +490,21 @@ class CollaborationService:
 
         同一会话内 (object, conditions, label) 内容摘要相同就复用同一条引用：用户
         反复插入同一个对象不会产生多个 refId，正文里的标记始终指向同一条事实。会话
-        尚未关联时按 deliver 的方式登记，让它之后能被工具访问。
+        尚未关联时登记会话，让它之后能被工具访问。
         """
         session_id = normalize_session_id(payload.get("sessionId"))
         page_object = normalize_page_object(payload.get("object"))
         conditions = normalize_reference_conditions(payload.get("conditions"))
         label = normalize_reference_label(payload.get("label"))
-        digest = reference_digest(page_object, conditions, label)
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             _require_claimed(store.session_row(conn, session_id))
             store.ensure_session(conn, session_id, linked_at=stamp)
+            if conditions["source"] == "candidate-list" and page_object["kind"] == "securities":
+                page_object["candidateSources"] = store.candidate_sources(
+                    conn, [item["securityId"] for item in page_object["securities"]], conditions["filters"] or {}
+                )
+            digest = reference_digest(page_object, conditions, label)
             reference = store.reference_by_digest(conn, session_id, digest)
             if reference is None:
                 reference = store.insert_reference(
@@ -739,13 +586,7 @@ class CollaborationService:
         payload: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        """登记原生子会话：确定父输入范围。
-
-        `parentInputId` 由 Host 从 `child.register` 的返回或父输入绑定结果传入：它
-        必须属于父会话；父本身是子会话时，也接受父登记的 parent_input_id（嵌套）。
-        已固定的父输入不能换成另一个（会扩大范围），null 可以升级为给定值。没有任何
-        显式父输入时保持只读，绝不回退到「父会话最近一条已绑定输入」。
-        """
+        """只登记父子身份，不传递写入权。"""
         parent_session_id = normalize_session_id(payload.get("parentSessionId"))
         child_session_id = normalize_session_id(payload.get("childSessionId"))
         if parent_session_id == child_session_id:
@@ -755,9 +596,6 @@ class CollaborationService:
         local = payload.get("local", False)
         if not isinstance(local, bool):
             raise invalid("local 必须是布尔值")
-        requested_parent_input = normalize_optional_text(
-            payload.get("parentInputId"), "parentInputId", MAX_ID_CHARS
-        )
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
             parent = store.session_row(conn, parent_session_id)
@@ -777,313 +615,25 @@ class CollaborationService:
                     protocol.ERR_CONFLICT_STATE,
                     "这个子会话已经登记到另一个父会话；不能借登记扩大既有范围",
                 )
-            fixed_parent_input_id = child["parent_input_id"] if child is not None else None
-            if fixed_parent_input_id is not None:
-                if (
-                    requested_parent_input is not None
-                    and requested_parent_input != fixed_parent_input_id
-                ):
-                    raise DomainError(
-                        protocol.ERR_CONFLICT_STATE,
-                        "这个子会话已经固定到另一个父输入；不能换成别的输入扩大范围",
-                    )
-                parent_input = store.input_by_id(conn, fixed_parent_input_id)
-                if parent_input is None:
-                    raise DomainError(
-                        protocol.ERR_INPUT_MISSING,
-                        f"子会话的父输入依据已不存在：{fixed_parent_input_id}",
-                    )
-            elif requested_parent_input is not None:
-                parent_input = self._resolve_parent_input(
-                    conn, parent, requested_parent_input
-                )
-            else:
-                # 没有显式父输入：先保持只读；父委派后必须带 parentInputId 重新登记。
-                parent_input = None
             store.ensure_session(conn, child_session_id, linked_at=stamp)
             store.set_child_link(
                 conn,
                 child_session_id,
                 parent_session_id=parent_session_id,
-                parent_input_id=None if parent_input is None else parent_input["inputId"],
+                parent_input_id=None,
                 run_id=run_id,
                 provider=provider,
                 local=local,
             )
             result = {
                 "session": store.session_projection(conn, child_session_id),
-                "scope": None if parent_input is None else parent_input["scope"],
                 "parentSessionId": parent_session_id,
-                "parentInputId": None if parent_input is None else parent_input["inputId"],
             }
             self._record(
                 conn, request_id, actor_id, fingerprint, COMMAND_CHILD_REGISTER, result, now
             )
             return result
 
-    def _resolve_parent_input(
-        self, conn: sqlite3.Connection, parent: sqlite3.Row, input_id: str
-    ) -> dict[str, Any]:
-        """显式父输入：属于父会话的输入，或父自己登记的父输入（嵌套委派）。"""
-        candidate = store.input_by_id(conn, input_id)
-        if candidate is not None and candidate["sessionKey"] == parent["session_id"]:
-            self._check_child_scope(conn, parent, candidate["scope"])
-            return candidate
-        if parent["parent_input_id"] == input_id:
-            inherited = store.input_by_id(conn, input_id)
-            if inherited is not None:
-                return inherited
-        raise DomainError(
-            protocol.ERR_INPUT_MISSING,
-            f"父输入 {input_id} 不属于父会话 {parent['session_id']}；不能借登记扩大范围",
-        )
-
-    @staticmethod
-    def _check_child_scope(
-        conn: sqlite3.Connection, session: sqlite3.Row, scope: dict[str, Any]
-    ) -> str | None:
-        """直接交付给子会话的输入，只能采用其登记父输入的子集。"""
-        if not session["parent_session_id"]:
-            return None
-        parent_id = session["parent_input_id"]
-        parent = None if parent_id is None else store.input_by_id(conn, parent_id)
-        if parent is None:
-            raise DomainError(protocol.ERR_INPUT_NOT_READY, "子会话尚未固定父输入，无法交付子范围")
-        allowed = {entry["securityId"] for entry in parent["scope"]["securities"]}
-        if any(entry["securityId"] not in allowed for entry in scope["securities"]):
-            raise DomainError(protocol.ERR_OUT_OF_SCOPE, "子会话的交付范围超出了已固定的父输入")
-        return parent_id
-
-    # --- 在途写入 ---
-
-    def check_agent_scope(
-        self,
-        *,
-        actor_kind: str,
-        session_id: str | None,
-        input_id: str | None,
-        security_id: str | None = None,
-        group_id: str | None = None,
-        monitoring: bool = False,
-    ) -> None:
-        """Core 对 Agent 命令的独立授权核验：人工调用直接放行。
-
-        Host 在调用领域工具前已经执行 `write.begin`；这里再做一次 Core 侧核验，
-        防止绕过 Host 的直接调用：会话必须已关联、输入依据固定、对象在范围内，
-        规则管理还要求单独授予的 `monitoring` 范围。
-        """
-        if actor_kind != "agent":
-            return
-        if not session_id or not input_id:
-            raise DomainError(
-                protocol.ERR_OUT_OF_SCOPE,
-                "Agent 写入需要固定的会话与输入依据；请从工作台委派后再操作",
-            )
-        with self._storage.transaction(read_only=True) as conn:
-            session = store.session_row(conn, session_id)
-            if session is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED,
-                    f"会话尚未关联 DailyScreen：{session_id}",
-                )
-            scope = self._write_scope(conn, session, input_id)
-        if monitoring and scope.get("kind") != "monitoring":
-            raise DomainError(
-                protocol.ERR_OUT_OF_SCOPE,
-                "规则管理需要单独授予的 monitoring 范围；本次输入没有该授权",
-            )
-        allowed = {item["securityId"] for item in scope.get("securities", [])}
-        if security_id is not None and security_id not in allowed:
-            raise DomainError(
-                protocol.ERR_OUT_OF_SCOPE,
-                f"证券 {security_id} 不在本次输入固定的范围内",
-            )
-        delegated_group = scope.get("groupId")
-        if group_id is not None and delegated_group != group_id:
-            # 没有组委派（groupId 为 null）不是「覆盖所有组」：证券范围/其他委派
-            # 不能对任意观察组加星或写入。
-            raise DomainError(
-                protocol.ERR_OUT_OF_SCOPE,
-                f"目标观察组 {group_id} 不在本次委派范围"
-                f"（{delegated_group or '本次输入没有组委派'}）内",
-            )
-
-    def begin_write(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        """领域写入前登记在途行：校验关联、挂起、输入依据与对象范围。"""
-        domain_request_id = normalize_request_id(payload.get("requestId"))
-        if domain_request_id == request_id:
-            raise invalid(
-                "write.begin 的 execute requestId 必须与领域命令 requestId 不同："
-                "两者共用一个回执身份会让领域命令无法再提交"
-            )
-        session_id = normalize_session_id(payload.get("sessionId"))
-        input_id = normalize_id(payload.get("inputId"), "inputId")
-        tool_call_id = normalize_tool_call_id(payload.get("toolCallId"))
-        objects = normalize_object_refs(payload.get("objects"))
-        stamp = utc_stamp(now)
-        with self._storage.transaction() as conn:
-            session = store.session_row(conn, session_id)
-            if session is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-                )
-            _require_claimed(session)
-            session_key = session["session_id"]
-            existing = store.write_row(conn, domain_request_id)
-            if existing is not None:
-                self._verify_write_identity(existing, session_key, input_id, objects)
-                result = {"write": store.write_view(existing)}
-                self._record(conn, request_id, actor_id, fingerprint, COMMAND_WRITE_BEGIN, result, now)
-                return result
-            if session["hold_state"] == "held":
-                raise DomainError(
-                    protocol.ERR_SESSION_HELD,
-                    f"会话已手动挂起：{session['hold_reason'] or '未说明原因'}；继续后再写入",
-                )
-            scope = self._write_scope(conn, session, input_id)
-            allowed = {item["securityId"] for item in scope["securities"]}
-            for entry in objects:
-                if entry["kind"] == "monitoring-rule":
-                    if scope.get("kind") != "monitoring":
-                        raise DomainError(
-                            protocol.ERR_OUT_OF_SCOPE,
-                            "规则管理需要单独授予的 monitoring 范围；本次输入没有该授权",
-                        )
-                    continue
-                if entry["kind"] == "observation-group":
-                    delegated_group = scope.get("groupId")
-                    if delegated_group != entry["id"]:
-                        raise DomainError(
-                            protocol.ERR_OUT_OF_SCOPE,
-                            f"目标观察组 {entry['id']} 不在本次委派范围"
-                            f"（{delegated_group or '本次输入没有组委派'}）内",
-                        )
-                    continue
-                security_id = self._object_security_id(conn, entry)
-                if security_id not in allowed:
-                    raise DomainError(
-                        protocol.ERR_OUT_OF_SCOPE,
-                        f"对象 {entry['id']}（{security_id}）不在本次输入固定的范围内；"
-                        "请缩小到交付时选中的证券",
-                    )
-            for entry in objects:
-                pending = store.active_conflict_for_object(conn, entry["kind"], entry["id"])
-                if pending is not None:
-                    raise DomainError(
-                        protocol.ERR_CONFLICT_PENDING,
-                        f"对象 {entry['id']} 正在等待人工裁决（冲突 {pending['conflictId']}）；"
-                        "裁决完成前不能发起新的写入",
-                    )
-            write = store.insert_write(
-                conn,
-                request_id=domain_request_id,
-                session_id=session_key,
-                input_id=input_id,
-                tool_call_id=tool_call_id,
-                objects=objects,
-                started_at=stamp,
-                connection_id=current_context().connection_id,
-            )
-            result = {"write": store.write_view(write)}
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_WRITE_BEGIN, result, now)
-            return result
-
-    def settle_write(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        """领域写入结束后标记真实结果；已结算的同状态重试保持幂等。"""
-        domain_request_id = normalize_request_id(payload.get("requestId"))
-        status = normalize_settle_status(payload.get("status"))
-        note = normalize_optional_text(payload.get("note"), "note", 500)
-        stamp = utc_stamp(now)
-        with self._storage.transaction() as conn:
-            existing = store.write_row(conn, domain_request_id)
-            if existing is None:
-                raise DomainError(
-                    protocol.ERR_NOT_FOUND,
-                    f"没有领域 requestId={domain_request_id!r} 的在途写入记录",
-                )
-            if existing["state"] in ("committed", "failed") and existing["state"] != status:
-                raise DomainError(
-                    protocol.ERR_STATE_CONFLICT,
-                    f"写入已经按 {existing['state']} 结算，不能改记为 {status}",
-                )
-            write = (
-                existing
-                if existing["state"] == status
-                else store.settle_write(
-                    conn, domain_request_id, state=status, settled_at=stamp, note=note
-                )
-            )
-            result = {"write": store.write_view(write)}
-            self._record(conn, request_id, actor_id, fingerprint, COMMAND_WRITE_SETTLE, result, now)
-            return result
-
-    def verify_begin_identity(
-        self, request_id: str, actor_id: str, payload: dict[str, Any]
-    ) -> None:
-        """`collaboration.write.begin` 命中既有回执时核对「是不是同一次登记」。
-
-        `request_id` 是外层 `write.begin:<domain>` 身份；真正的写入行按
-        `payload.requestId`（领域请求）查。只比较会话、输入与对象：toolCallId 是传输
-        细节，换一次工具调用重试必须读回同一条写入。变更由 Core 转成 request-conflict。
-        """
-        domain_request_id = payload.get("requestId")
-        if not isinstance(domain_request_id, str) or not domain_request_id.strip():
-            raise invalid("requestId 必须是非空字符串")
-        with self._storage.transaction(read_only=True) as conn:
-            write = store.write_row(conn, domain_request_id.strip())
-            if write is None:
-                raise DomainError(
-                    protocol.ERR_REQUEST_CONFLICT,
-                    f"领域 requestId={domain_request_id!r} 没有已登记的写入行；请换一个 requestId",
-                )
-            session_id = normalize_session_id(payload.get("sessionId"))
-            session_key = store.resolve_session(
-                conn, session_id, current_context().profile_key
-            )
-        if session_key is None:
-            raise DomainError(
-                protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-            )
-        input_id = normalize_id(payload.get("inputId"), "inputId")
-        objects = normalize_object_refs(payload.get("objects"))
-        self._verify_write_identity(write, session_key, input_id, objects)
-
-    @staticmethod
-    def _verify_write_identity(
-        write: dict[str, Any], session_id: str, input_id: str, objects: list[dict[str, str]]
-    ) -> None:
-        # toolCallId 是传输身份。原请求结果未知时可重试，终态失败后须重新确认业务动作。
-        if (
-            write["sessionKey"] != session_id
-            or write["inputId"] != input_id
-            or write["objects"] != objects
-        ):
-            raise DomainError(
-                protocol.ERR_REQUEST_CONFLICT,
-                f"领域 requestId={write['requestId']!r} 已经登记过另一组写入对象；"
-                "请换一个 requestId 重新登记",
-            )
-        if write["state"] == "failed":
-            raise DomainError(
-                protocol.ERR_STATE_CONFLICT,
-                "原写入已按失败结算。请重新读取对象与版本，确认后提交新请求。",
-            )
-
-    # --- 手动挂起 ---
 
     def _hold_target(self, conn: sqlite3.Connection, session_id: str, payload: dict[str, Any]) -> sqlite3.Row:
         key = normalize_optional_text(payload.get("sessionKey"), "sessionKey", MAX_ID_CHARS + 32)
@@ -1113,13 +663,14 @@ class CollaborationService:
             session_key = session["session_id"]
             stamp = utc_stamp(now)
             store.hold_session(conn, session_key, reason, stamp)
+            business.interrupt(conn, stamp, session=session)
             # 任意端都能发起挂起：Core 立即约束业务写入，原生暂停等所属端执行。
             store.set_native_hold(
                 conn,
                 session_key,
                 "pending",
                 at=stamp,
-                intent_id=new_token(),
+                intent_id=secrets.token_hex(16),
                 note="Core 已挂起业务写入；等待会话所属端执行原生挂起。",
             )
             result = {"session": store.session_projection_any(conn, session_key)}
@@ -1149,80 +700,11 @@ class CollaborationService:
                 key,
                 "release-pending",
                 at=utc_stamp(now),
-                intent_id=new_token(),
+                intent_id=secrets.token_hex(16),
                 note="业务写入已恢复；等待会话所属端结束原生占位。",
             )
             result = {"session": store.session_projection_any(conn, key)}
             self._record(conn, request_id, actor_id, fingerprint, COMMAND_RESUME, result, now)
-            return result
-
-    def claim_session(
-        self,
-        request_id: str,
-        actor_id: str,
-        fingerprint: str,
-        payload: dict[str, Any],
-        now: datetime,
-    ) -> dict[str, Any]:
-        """认领一条旧包留下的无归属会话；调用方须已在宿主核验原生会话存在。"""
-        session_id = normalize_session_id(payload.get("sessionId"))
-        title = normalize_optional_text(payload.get("title"), "title", MAX_SCOPE_LABEL)
-        profile_key = current_context().profile_key
-        if profile_key is None:
-            raise DomainError(
-                protocol.ERR_SESSION_NOT_OWNED, "当前连接没有 Profile 身份，不能认领旧会话"
-            )
-        with self._storage.transaction() as conn:
-            existing = store.session_row(conn, session_id)
-            if existing is None:
-                existing = store.session_by_native(conn, session_id)
-            if existing is None:
-                raise DomainError(
-                    protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
-                )
-            owner = existing["profile_key"]
-            if owner is not None and owner != profile_key:
-                raise DomainError(
-                    protocol.ERR_CLAIM_CONFLICT,
-                    "这条原生会话已由另一个 Profile 认领；本端按自己的会话身份独立继续。",
-                )
-            evidence = payload.get("evidence")
-            observed_message = evidence.get("nativeMessageId") if isinstance(evidence, dict) else None
-            if owner is None and observed_message not in store.claim_message_ids(conn, existing["session_id"]):
-                store.mark_ambiguous(
-                    conn,
-                    existing["session_id"],
-                    "未在当前宿主历史中核对到与旧库对应的原生消息",
-                    utc_stamp(now),
-                )
-                result = {
-                    "session": store.session_projection_any(conn, existing["session_id"]),
-                    "claimed": False,
-                    "reason": "缺少与旧库对应的原生消息证据；保留历史并暂停原生写入。",
-                }
-                self._record(
-                    conn, request_id, actor_id, fingerprint, COMMAND_SESSION_CLAIM, result, now
-                )
-                return result
-            if not store.claim_session(
-                conn,
-                existing["session_id"],
-                profile_key,
-                current_context().label,
-            ):
-                raise DomainError(
-                    protocol.ERR_CLAIM_CONFLICT,
-                    "这条原生会话已由另一个 Profile 认领；本端按自己的会话身份独立继续。",
-                )
-            if title is not None:
-                store.set_session_title(conn, existing["session_id"], title)
-            result = {
-                "session": store.session_projection(conn, existing["session_id"]),
-                "claimed": True,
-            }
-            self._record(
-                conn, request_id, actor_id, fingerprint, COMMAND_SESSION_CLAIM, result, now
-            )
             return result
 
     def settle_native_hold(
@@ -1725,6 +1207,10 @@ class CollaborationService:
             )
             if group is not None:
                 refreshed["expectedRevision"] = group["revision"]
+        elif command in ("observation.group.rename", "observation.group.delete"):
+            group = observation_store.group(conn, refreshed.get("groupId"))
+            if group is not None:
+                refreshed["expectedRevision"] = group["revision"]
         elif command == "monitoring.rule.update":
             rule_key = refreshed.get("ruleKey")
             if isinstance(rule_key, str):
@@ -1844,7 +1330,7 @@ class CollaborationService:
                     session_id,
                     "release-pending",
                     at=at,
-                    intent_id=new_token(),
+                    intent_id=secrets.token_hex(16),
                     note="冲突改判 Agent 优先，业务挂起已解除；等待会话所属端结束原生占位。",
                 )
 
@@ -1862,12 +1348,13 @@ class CollaborationService:
         key = row["session_id"]
         stamp = utc_stamp(now)
         store.hold_session(conn, key, reason, stamp)
+        business.interrupt(conn, stamp, session=row)
         store.set_native_hold(
             conn,
             key,
             "pending",
             at=stamp,
-            intent_id=new_token(),
+            intent_id=secrets.token_hex(16),
             note="冲突裁决已挂起业务写入；等待会话所属端执行原生挂起。",
         )
         return store.session_projection_any(conn, key)
@@ -1906,79 +1393,6 @@ class CollaborationService:
                 return (str(error["code"]), str(error.get("message") or "人工动作未通过校验"))
         return (protocol.ERR_STATE_CONFLICT, "人工动作一项都没有提交")
 
-    def _write_scope(
-        self, conn: sqlite3.Connection, session: sqlite3.Row, input_id: str
-    ) -> dict[str, Any]:
-        """这条输入真正采用的范围：直接绑定的输入，或已登记子会话的父输入。
-
-        子会话两种 inputId 都接受：父输入 ID（Host 从 child.register 取得）或本次
-        子执行的真实 inputId；范围一律取登记的父输入，越界对象仍由调用方拒绝。
-        登记时没有显式父输入的子会话保持只读：不回退到父会话「最近一条」输入，
-        必须带 parentInputId 重新登记后才能写入。
-        """
-        parent_input_id = session["parent_input_id"]
-        parent_input: dict[str, Any] | None = None
-        if parent_input_id:
-            parent_input = store.input_by_id(conn, parent_input_id)
-            if parent_input is None:
-                raise DomainError(
-                    protocol.ERR_INPUT_MISSING,
-                    f"子会话的父输入依据已不存在：{parent_input_id}",
-                )
-            if input_id == parent_input_id:
-                return parent_input["scope"]
-        elif session["parent_session_id"]:
-            return self._lazy_child_parent_input(conn, session)["scope"]
-        input_row = store.input_by_id(conn, input_id)
-        if input_row is not None:
-            if input_row["sessionKey"] != session["session_id"]:
-                raise DomainError(
-                    protocol.ERR_INPUT_MISSING,
-                    f"输入 {input_id} 不属于会话 {session['session_id']}",
-                )
-            authorization = input_row["authorization"] or {}
-            if authorization.get("kind") not in ("delegation", "child"):
-                raise DomainError(
-                    protocol.ERR_INPUT_NOT_READY, f"输入 {input_id} 的授权依据不完整"
-                )
-            self._check_child_scope(conn, session, input_row["scope"])
-            return input_row["scope"]
-        if parent_input is not None:
-            return parent_input["scope"]
-        raise DomainError(
-            protocol.ERR_INPUT_NOT_READY,
-            "这条输入还没有固定的领域依据；只有显式委派或已登记的子会话才能写入",
-        )
-
-    @staticmethod
-    def _lazy_child_parent_input(
-        conn: sqlite3.Connection, session: sqlite3.Row
-    ) -> dict[str, Any]:
-        """父尚未固定输入的子会话：只读，必须带 parentInputId 重新登记后才能写入。"""
-        raise DomainError(
-            protocol.ERR_INPUT_NOT_READY,
-            "子会话还没有登记的父输入依据；请用 child.register 的 parentInputId"
-            " 固定父输入后再写入",
-        )
-
-    @staticmethod
-    def _object_security_id(
-        conn: sqlite3.Connection, entry: dict[str, str]
-    ) -> str:
-        if entry["kind"] == "security":
-            return entry["id"]
-        if entry["kind"] == "candidate":
-            candidate = classification_store.candidate(conn, entry["id"])
-            if candidate is None:
-                raise DomainError(
-                    protocol.ERR_NOT_FOUND, f"候选项不存在：{entry['id']}"
-                )
-            return candidate["securityId"]
-        note = note_store.get(conn, entry["id"])
-        if note is None:
-            raise DomainError(protocol.ERR_NOT_FOUND, f"笔记不存在：{entry['id']}")
-        return note["securityId"]
-
     @staticmethod
     def _human_objects(
         conn: sqlite3.Connection, command: str, payload: dict[str, Any]
@@ -1989,6 +1403,8 @@ class CollaborationService:
         """
         if not isinstance(payload, dict):
             return [], False
+        if command in ("observation.group.rename", "observation.group.delete") and payload.get("groupId"):
+            return [{"kind": "observation-group", "id": payload["groupId"]}], False
         if command == "candidate.act":
             items = payload.get("items")
             if not isinstance(items, list):
@@ -2077,5 +1493,5 @@ def _require_claimed(session: sqlite3.Row | None) -> None:
     ):
         raise DomainError(
             protocol.ERR_SESSION_AMBIGUOUS,
-            "旧会话的归属待确认；请在能读到原会话历史的宿主打开协作面板后再试",
+            "会话归属不一致，请在原宿主重新指定研究范围",
         )

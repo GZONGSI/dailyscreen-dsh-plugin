@@ -352,9 +352,11 @@ class RetryTest(ImportTestBase):
 
 class DraftRemovalMigrationTest(ImportTestBase):
     def setUp(self) -> None:
-        # v28 的 Core 尚未从数据库加载证券名单。
+        # v28 尚未从数据库加载证券名单，也没有待中断的新版业务计划。
         with (
             patch("dailyscreen_plugin.storage.SCHEMA_VERSION", 28),
+            patch("dailyscreen_plugin.collaboration.business.interrupt"),
+            patch("dailyscreen_plugin.collaboration.history.cleanup"),
             patch("dailyscreen_plugin.market.security_lists.restore"),
         ):
             super().setUp()

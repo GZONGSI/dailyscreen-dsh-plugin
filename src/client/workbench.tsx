@@ -1,3 +1,4 @@
+import { OperationHistory } from './business.tsx'
 /**
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
  *
@@ -1526,6 +1527,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
             </div>
 
+            <OperationHistory />
             {/* 第一组：用户先要知道「能不能用、为什么、下一步」。 */}
             <section className="ds-diagnostics-section" aria-label="结论" ref={diagnosticsConclusion} tabIndex={-1}>
               <div style={cardHeader}>

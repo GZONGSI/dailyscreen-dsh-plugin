@@ -1125,6 +1125,17 @@ class QueueReadTest(ClassificationTestBase):
         self.assertFalse(self.detail("000002.SZ")["viewed"])
         self.assertFalse(self.detail("000001.SZ")["viewed"])
 
+    def test_research_reads_all_candidates_across_pages_without_navigation(self):
+        self.import_codes(["000001", "000002", "000004"])
+        before = self.queue(limit=10)
+        data = {"research": True, "sort": {"column": "code", "direction": "asc"}, "limit": 2}
+        first = self.queue(**data)
+        last = self.queue(**data, offset=2)
+        self.assertEqual(first["total"], 3)
+        self.assertEqual([r["code"] for r in first["items"] + last["items"]], ["000001", "000002", "000004"])
+        self.assertEqual(self.queue(**data, search="000004")["total"], 1)
+        self.assertEqual(self.queue(limit=10)["selectionToken"], before["selectionToken"])
+
     def test_scoped_read_filters_by_security_without_touching_the_human_queue(self) -> None:
         # Agent 工具按固定交付范围读取：只返回范围内证券，不读写工作队列位置。
         self.import_codes(["000001", "000002", "000004"])

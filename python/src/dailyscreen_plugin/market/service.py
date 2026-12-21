@@ -1326,15 +1326,42 @@ class MarketService:
 
     # ------------------------------------------------------------------ 命令
 
+    def _research_targets(self, conn, ids: list[str], target: date, used: list[str]):
+        known = self._catalog.names_for(ids)
+        pending = set(self._pending_ids(list(known), target, conn=conn))
+        # 与更新执行阶段一致，日线齐全但换手率缺失也需要补取。
+        heads = {row["securityId"]: row for row in store.series_rows(conn)}
+        pending.update(self._turnover_pending(
+            list(known), heads, self._turnover_window(self._trade_days(conn), target),
+            self._snapshot(conn), tuple(store.suspension_history(conn)), conn=conn,
+        ))
+        inflight = store.inflight_targets(conn, target)
+        needed = [sid for sid in ids if sid in pending and sid not in inflight]
+        exceeded = bool(needed) and len(set(needed).union(used)) > 200
+        return needed, {
+            "targetDate": target.isoformat(),
+            "unresolved": [sid for sid in ids if sid not in known],
+            "covered": [sid for sid in ids if sid in known and sid not in pending],
+            "inflight": {sid: inflight[sid] for sid in ids if sid in pending and sid in inflight},
+            "requested": [] if exceeded else needed,
+            "requiresApproval": exceeded,
+            "needed": needed,
+            "missingCount": len(needed),
+        }
+
     def refresh(
         self,
         payload: dict[str, Any] | None,
         *,
         now: datetime,
         receipt: tuple[str, str, str] | None = None,
+        authorized_research: bool = False,
     ) -> dict[str, Any]:
         data = payload or {}
         mode = str(data.get("mode") or "manual")
+        research = mode == "research"
+        if research:
+            mode = "new"  # 复用指定集合的排队、合并、恢复和采集路径。
         if mode not in ("manual", "auto", "single", "retry", "new"):
             raise DomainError(
                 protocol.ERR_INVALID_INPUT,
@@ -1354,11 +1381,11 @@ class MarketService:
             raw_ids = data.get("securityIds")
             if not isinstance(raw_ids, list) or not raw_ids:
                 raise DomainError(protocol.ERR_INVALID_INPUT, "securityIds 必须是非空数组")
-            scope = set(self._scope())
+            scope = set() if research else set(self._scope())
             security_ids = []
             for raw in raw_ids:
                 security_id = self._require_security_id(raw)
-                if security_id not in scope:
+                if not research and security_id not in scope:
                     raise DomainError(
                         protocol.ERR_STATE_CONFLICT,
                         f"{security_id} 不在已导入范围内；不能为新证券触发补取",
@@ -1396,6 +1423,22 @@ class MarketService:
         slot: int | None = None
         with self._start_lock:
             with self._write() as conn:
+                details = {}
+                if research:
+                    security_ids, details = self._research_targets(
+                        conn, security_ids, estimated_target, data.get("used", [])
+                    )
+                    if authorized_research:
+                        details.update(requiresApproval=False, requested=security_ids)
+                    if details["requiresApproval"] or not security_ids:
+                        status = ("approval-required" if details["requiresApproval"] else
+                                  "already-running" if details["inflight"] else
+                                  "unresolved" if details["unresolved"] else "up-to-date")
+                        result = {**details, "status": status, "run": None,
+                                  "nextStep": "超过免问范围，请按本次任务核对计划。" if details["requiresApproval"]
+                                  else "请按证券核对已有覆盖、在途轮次和未识别项。"}
+                        self._record_receipt(conn, now=now, receipt=receipt, result=result)
+                        return result
                 active = store.active_run(conn)
                 waiting = store.queued_run(conn) if active is None else None
                 if active is not None or waiting is not None:
@@ -1418,6 +1461,7 @@ class MarketService:
                             "runId": current["runId"], "status": "already-running", "run": current,
                             "nextStep": "已有更新在进行；完成后读取实际结果。",
                         }
+                    result.update(details)
                     self._record_receipt(conn, now=now, receipt=receipt, result=result)
                     return result
                 if mode == "auto":
@@ -1528,6 +1572,7 @@ class MarketService:
                         else "更新已结束，可在数据中心查看结果。"
                     ),
                 }
+                result.update(details)
                 # 登记与回执同事务：回执写失败时这一轮也回滚，原请求重放只会登记一次。
                 self._record_receipt(conn, now=now, receipt=receipt, result=result)
             self._launch_run(run_id, mode, security_ids, now)

@@ -40,7 +40,6 @@ const LABELS: Record<string, string> = {
   'monitoring.rule.update': '调整监控规则',
   'monitoring.review.save': '留存周期复盘',
   'monitoring.hit.view': '记录监控浏览',
-  'collaboration.deliver': '交给会话',
   'collaboration.hold': '挂起会话',
   'collaboration.resume': '继续会话',
   'collaboration.conflict.choose': '裁决写入冲突',

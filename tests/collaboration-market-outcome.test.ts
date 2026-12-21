@@ -11,10 +11,8 @@ import { test } from 'node:test'
 
 import {
   buildContextRefLine,
-  type CollaborationInput,
   type CollaborationScope,
   type CollaborationSession,
-  type DeliveryReference,
   type PageReference,
   type PageReferenceBinding,
 } from '../src/contracts/collaboration.ts'
@@ -188,29 +186,6 @@ const SCOPE: CollaborationScope = {
   groupId: null,
 }
 
-const DELIVERY_REFERENCE: DeliveryReference = {
-  source: 'candidate-list',
-  applied: null,
-  securityCount: 2,
-  securities: SCOPE.securities,
-}
-
-const TOKEN = 'dsi_0123456789abcdef'
-
-function fakeInput(scope: CollaborationScope = SCOPE): CollaborationInput {
-  return {
-    inputId: 'input-1',
-    sessionId: 'session-1',
-    nativeMessageId: 'message-1',
-    deliveryId: 'delivery-1',
-    parentInputId: null,
-    scope,
-    reference: { ...DELIVERY_REFERENCE, securities: scope.securities, securityCount: scope.securities.length },
-    authorization: { kind: 'delegation', actorId: 'session-1', delegatedAt: '2026-11-25T00:00:00.000Z' },
-    createdAt: '2026-11-25T00:00:00.000Z',
-  }
-}
-
 function fakeSession(): CollaborationSession {
   return {
     sessionId: 'session-1',
@@ -219,8 +194,6 @@ function fakeSession(): CollaborationSession {
     hold: { state: 'none', reason: null, heldAt: null, releasedAt: null },
     parentSessionId: null,
     children: [],
-    deliveryCount: 1,
-    inputCount: 1,
     inflightWrites: 0,
     pendingConflicts: 0,
   }
@@ -238,15 +211,8 @@ function makeRefCore(options: {
       if (input.command.name === 'collaboration.reference.bind') {
         const payload = input.command.input as { nativeMessageId: string; contextRefs: string[] }
         const all = [pageReference(REF_A, SECURITY_A), pageReference(REF_B, SECURITY_B)]
+        if (options.scope) all[0]!.object = { ...all[0]!.object, kind: 'securities', securities: options.scope.securities }
         references.set(payload.nativeMessageId, all.filter((reference) => payload.contextRefs.includes(reference.refId)))
-      }
-      if (input.command.name === 'collaboration.input.bind') {
-        return {
-          requestId: input.requestId,
-          status: 'committed',
-          receipt: fakeReceipt(input.requestId),
-          result: { input: fakeInput(options.scope) },
-        }
       }
       return {
         requestId: input.requestId,
@@ -268,10 +234,6 @@ function makeRefCore(options: {
           reference: null,
           bindings: selected.map((reference) => binding(reference, payload.nativeMessageId ?? 'message-ref')),
         }
-      }
-      if (kind === 'collaboration.input') {
-        if (options.withInput === false) return { input: null }
-        return { input: fakeInput(options.scope) }
       }
       if (kind === 'collaboration.session') return { session: fakeSession() }
       if (kind === 'market.analysis') {
@@ -438,11 +400,11 @@ async function enterWithReferences(ctx: FakeContext, agent: FakeAgent, refs: Pag
   }, async () => ({ kind: 'enter', messages: [] })))
 }
 
-async function enterWithDelegation(ctx: FakeContext, agent: FakeAgent, messageId = 'message-1'): Promise<void> {
+async function enterResearch(ctx: FakeContext, agent: FakeAgent, messageId = 'message-1'): Promise<void> {
   const message = {
     id: messageId,
     role: 'user',
-    content: [{ type: 'text', text: `DailyScreen 委派 · 候选列表\n输入依据 ${TOKEN}\n请分析。` }],
+    content: [{ type: 'text', text: '请分析。' }],
     source: 'user',
   }
   ctx.emit('agent/inbox/inserted', { agent, message })
@@ -541,40 +503,43 @@ test('kind=market 拒绝引用范围外的证券，且不再向 Core 读行情',
   ) as { error: { code: string; message: string; nextStep?: string } }
   assert.equal(denied.error.code, 'out-of-scope')
   assert.match(denied.error.message, /300750\.SZ/)
-  assert.match(denied.error.nextStep ?? '', /重新附上引用|交付/)
+  assert.match(denied.error.nextStep ?? '', /supplement=true/)
   assert.equal(calls.filter((call) => call.kind === 'market.analysis').length, before)
+  const comparison = await read.execute(
+    { kind: 'market', securityId: SECURITY_B.securityId, supplement: true },
+    { callId: 'compare', agent },
+  ) as { scope: { source: string } }
+  assert.equal(comparison.scope.source, 'supplement')
 })
 
-test('kind=market 在没有引用时退回已交付范围，超出仍被拒绝', async () => {
+test('kind=market 旧标记不授予权限也不缩小普通研究范围', async () => {
   const { ctx } = makeAdapter()
   const agent = fakeAgent()
-  await enterWithDelegation(ctx, agent)
+  await enterResearch(ctx, agent)
   const read = tool(ctx, 'dailyscreen_read')
 
   const allowed = await read.execute(
     { kind: 'market', securityId: SECURITY_B.securityId, start: '2026-09-01', end: '2026-11-25' },
     { callId: 'market-delivery', agent },
   ) as Record<string, unknown>
-  assert.deepEqual((allowed.scope as Record<string, unknown>).source, 'delivery')
+  assert.deepEqual((allowed.scope as Record<string, unknown>).source, 'query')
   assert.equal(allowed.available, true)
 
-  const denied = await read.execute(
-    { kind: 'market', securityId: '600519.SH' },
-    { callId: 'market-delivery-out', agent },
-  ) as { error: { code: string } }
-  assert.equal(denied.error.code, 'out-of-scope')
+  const other = await read.execute(
+    { kind: 'market', securityId: '600519.SH' }, { callId: 'market-delivery-out', agent },
+  ) as { scope: { source: string } }
+  assert.equal(other.scope.source, 'query')
 })
 
-test('kind=market 在没有引用也没有交付时返回 context-unavailable', async () => {
+test('kind=market 普通会话可读取明确指定的证券', async () => {
   const { ctx } = makeAdapter()
   const agent = fakeAgent()
   const read = tool(ctx, 'dailyscreen_read')
   const result = await read.execute(
     { kind: 'market', securityId: SECURITY_A.securityId },
     { callId: 'market-none', agent },
-  ) as { error: { code: string; nextStep?: string } }
-  assert.equal(result.error.code, 'context-unavailable')
-  assert.match(result.error.nextStep ?? '', /附上引用|交给会话/)
+  ) as { scope: { source: string } }
+  assert.equal(result.scope.source, 'query')
 })
 
 test('kind=market 保留无行情的真实状态，不抛错也不补值', async () => {
@@ -721,7 +686,7 @@ test('成果 prepare 在对象超过单份上限时要求拆分', async () => {
   }
   const { ctx } = makeAdapter({ scope })
   const agent = fakeAgent()
-  await enterWithDelegation(ctx, agent)
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
   const outcome = tool(ctx, 'dailyscreen_outcome')
   const result = await outcome.execute({
     action: 'prepare',

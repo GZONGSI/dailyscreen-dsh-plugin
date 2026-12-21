@@ -64,6 +64,14 @@ class SecurityCatalog:
             return None
         return found
 
+    def search(self, query: str) -> list[Security]:
+        term = query.casefold()
+        return sorted(
+            (row for row in self._by_code.values()
+             if term in row.security_id.casefold() or term in row.name.casefold()),
+            key=lambda row: (row.code != query, row.code),
+        )
+
     def names_for(self, security_ids: list[str]) -> dict[str, str]:
         wanted = set(security_ids)
         return {

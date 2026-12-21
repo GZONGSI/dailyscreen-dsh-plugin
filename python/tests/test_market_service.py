@@ -263,6 +263,75 @@ class MarketSchedulerShutdownTest(MarketTestBase):
 
 
 class MarketStatusAndUpdateTest(MarketTestBase):
+    def test_research_only_fetches_missing_directory_matches(self):
+        ids = ["000001.SZ", "600000.SH", "000001.SH", "000001.SZ"]
+        before = self.core.market._scope()
+        result = self.refresh("research", securityIds=ids)
+        self.assertEqual(result["requested"], ids[:2])
+        self.assertEqual(result["unresolved"], ["000001.SH"])
+        self.assertEqual(self.core.market._scope(), before)
+        self.assertEqual(self.core.read("market.update", {"runId": result["runId"]})["run"]["done"], 2)
+        again = self.refresh("research", securityIds=ids[:2])
+        self.assertEqual(again["covered"], ids[:2])
+        self.assertEqual(again["requested"], [])
+
+    def test_research_excludes_already_scheduled_and_does_not_cancel_shared_run(self):
+        from unittest.mock import patch
+        service = self.core.market
+        with patch.object(service, "_launch_run"):
+            active = self.refresh("research", securityIds=["000001.SZ"])
+            queued = self.refresh("research", securityIds=["000001.SZ", "600000.SH"])
+            self.assertEqual(queued["requested"], ["600000.SH"])
+            again = self.refresh("research", securityIds=["000001.SZ", "600000.SH"])
+            self.assertEqual(again["inflight"], {"000001.SZ": active["runId"], "600000.SH": queued["runId"]})
+            self.assertFalse(again["requested"])
+            self.assertFalse(self.core.read("market.update", {"runId": active["runId"]})["run"]["cancelRequested"])
+
+    def test_research_threshold_counts_actual_gaps_and_prior_requests(self):
+        from dailyscreen_plugin.securities import SecurityCatalog
+        catalog = SecurityCatalog.load()
+        ids = [row.security_id for row in catalog.search("")[:201]]
+        service = self.core.market
+        service._catalog = catalog
+        with service._read() as conn:
+            for n in (199, 200, 201):
+                _, plan = service._research_targets(conn, ids[:n], self.clock().date(), [])
+                self.assertEqual(plan["requiresApproval"], n > 200)
+            _, split = service._research_targets(conn, ids[199:], self.clock().date(), ids[:199])
+            self.assertTrue(split["requiresApproval"])
+            self.assertEqual(split["needed"], ids[199:])
+            _, empty = service._research_targets(conn, [], self.clock().date(), ids)
+            self.assertFalse(empty["requiresApproval"])
+        self.assertEqual(self.refresh("research", securityIds=ids)["status"], "approval-required")
+
+    def test_full_research_requires_owner_and_only_consumes_original_plan(self):
+        from dailyscreen_plugin.core import CoreError
+        self.import_codes(["000001"])
+        actor = dict(id="s", kind="agent", sessionId="s", toolCallId="refresh")
+        owner = dict(id="business-owner", kind="human")
+
+        def manage(op, **extra):
+            return self.core.execute("req-" + op, owner if op == "allow" else actor, {
+                "name": "business.manage", "input": dict(sessionId="s", task="t", op=op, **extra)
+            })["result"]
+
+        manage("queue", message="m")
+        manage("start", message="m")
+        plan = manage("plan", intent="specified", source="全量行情", market={"full": True})
+        request = "market-" + plan["id"]
+        refresh = {"name": "market.refresh", "input": {"mode": "manual", "businessPlan": plan["id"]}}
+        with self.assertRaises(CoreError):
+            self.core.execute(request, actor, refresh)
+        manage("allow", planId=plan["id"])
+        with self.assertRaises(CoreError):
+            self.core.execute("other", actor, refresh)
+        first = self.core.execute(request, actor, refresh)
+        self.assertEqual(first["status"], "committed")
+        self.assertEqual(self.core.execute(request, actor, refresh)["status"], "replayed")
+        state = self.core.read("business.state", {"sessionId": "s"})["plan"]
+        self.assertEqual(state["status"], "submitted")
+        self.assertEqual(state["market"]["requestId"], request)
+
     def test_status_before_update_reports_fallback_and_unknown_states(self):
         self.import_codes(["000001", "600000"])
         status = self.status()

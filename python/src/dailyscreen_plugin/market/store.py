@@ -17,6 +17,16 @@ from typing import Any, NamedTuple
 from . import models
 
 
+def inflight_targets(conn: sqlite3.Connection, target: date) -> dict[str, str]:
+    """同一目标日已登记但尚未结束的目标，排除正在取消的轮次。"""
+    return dict(conn.execute(
+        """select t.security_id, t.run_id from market_run_targets t
+           join market_runs r on r.run_id=t.run_id
+           where r.status in ('running','queued') and r.cancel_requested=0 and r.target_date=?""",
+        (target.isoformat(),),
+    ))
+
+
 def scope_ids(conn: sqlite3.Connection) -> list[str]:
     """更新范围：已导入候选与观察中的证券，按证券身份去重排序。"""
     rows = conn.execute(

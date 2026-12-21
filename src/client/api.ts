@@ -48,7 +48,6 @@ import {
   type BlockedExecutionsResult,
   type CollaborationConflict,
   type CollaborationConflictResult,
-  type CollaborationDeliverResult,
   type CollaborationHoldResult,
   type CollaborationOverview,
   type CollaborationSession,
@@ -59,7 +58,6 @@ import {
   type ContextIssue,
   type ContextReadInput,
   type ContextReadResult,
-  type DeliveryRequest,
   type DomainReceiptEnvelope,
   type FixReferenceRequest,
   type FixReferenceResult,
@@ -119,6 +117,41 @@ export class ApiFailure extends Error {
   get rejected(): boolean {
     return this.status === 400 || this.status === 409 || this.status === 413 || this.status === 415
   }
+}
+
+export type BusinessMode = 'read' | 'smart' | 'auto'
+export interface BusinessState {
+  mode: BusinessMode
+  defaultMode: BusinessMode
+  plan: null | {
+    createdAt: string; recoverable: number; undo?: string; partial?: boolean
+    id: string; status: string; count: number; total: number; done: number; remaining: number; failed: number
+    unchanged: number; source: string; intent: string; error?: string; market?: { full: boolean; securityIds: string[] }
+    items: { item: Record<string, unknown>; before: Record<string, unknown>; effect: Record<string, unknown>
+      requestId: string; committedAt?: string; failure?: string; started?: string }[]
+    skipped: unknown[]
+  }
+}
+
+export type OperationRecord = NonNullable<BusinessState['plan']> & { sessionId: string }
+
+export async function businessHistory(sessionId?: string) {
+  const path = '/business?history=1' + (sessionId ? '&sessionId=' + encodeURIComponent(sessionId) : '')
+  return readJson<{ records: OperationRecord[] }>(await request(path), path)
+}
+
+export async function businessState(sessionId: string, input?: { op: string; mode?: BusinessMode; planId?: string }) {
+  const path = '/business?sessionId=' + encodeURIComponent(sessionId)
+  return readJson<BusinessState>(await request(path, input ? {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  } : {}), path)
+}
+
+export async function researchMarketSetting(enabled?: boolean) {
+  const path = '/market/research'
+  return readJson<{ enabled: boolean }>(await request(path, enabled === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }),
+  }), path)
 }
 
 function readError(body: unknown, fallback: string): { code: string; message: string } {
@@ -987,35 +1020,6 @@ export async function fetchCollaborationOverview(): Promise<CollaborationOvervie
  * 登记一次对象交付；草稿正文由 Host 生成，浏览器负责把它填进原生草稿。
  * `requestId` 是这次交付的幂等身份：失败重试必须沿用同一个值，否则会重复登记。
  */
-export async function deliverToSession(
-  input: DeliveryRequest,
-  requestId?: string,
-): Promise<CollaborationDeliverResult> {
-  const payload = requestId === undefined || requestId === ''
-    ? input
-    : { ...input, requestId }
-  const body = await readJson<CollaborationDeliverResult>(
-    await request('/collaboration/deliver', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-    '/collaboration/deliver',
-  )
-  const draftText = typeof body?.draftText === 'string' && body.draftText !== ''
-    ? body.draftText
-    : body?.delivery?.draftText
-  if (
-    typeof draftText !== 'string' || draftText === '' ||
-    typeof body?.delivery?.sessionId !== 'string' ||
-    typeof body?.session?.sessionId !== 'string'
-  ) {
-    throw new ApiFailure(0, 'invalid-result', '交付结果的结构不完整；交付可能已登记，请在协作面板核对')
-  }
-  if (typeof body.pendingRequestId === 'string') acknowledgePending(body.pendingRequestId)
-  return { delivery: body.delivery, session: body.session, draftText }
-}
-
 /** 手动挂起：Core 保留 `held`，Host 再让原生队列停在这个会话。 */
 export async function holdCollaborationSession(sessionId: string, reason: string, sessionKey?: string): Promise<CollaborationHoldResult> {
   return readHoldResult(await request('/collaboration/hold', {
@@ -1138,8 +1142,6 @@ export async function fetchCollaborationSession(sessionId: string): Promise<Coll
   }
   return {
     session: body.session,
-    deliveries: Array.isArray(body.deliveries) ? body.deliveries : [],
-    inputs: Array.isArray(body.inputs) ? body.inputs : [],
     writes: Array.isArray(body.writes) ? body.writes : [],
     conflicts: Array.isArray(body.conflicts) ? body.conflicts : [],
   }

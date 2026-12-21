@@ -30,7 +30,8 @@ import {
 import type { JsonObject } from '../contracts/protocol.ts'
 import * as api from './api.ts'
 import { recoverCommand, recoverCommandOutcome, rejected, type PendingCommand } from './commands.ts'
-import { DeliverToSessionDialog, observationGroupScope, securitiesScope } from './collaboration.tsx'
+import { attachReference, useReferenceAttachment } from './reference.tsx'
+import { DeliverToSessionDialog, researchTarget, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
 import { GearIcon } from './icons.tsx'
@@ -110,6 +111,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [pendingView, setPendingView] = React.useState<PendingCommand | null>(null)
   const [pendingGroup, setPendingGroup] = React.useState<PendingCommand | null>(null)
   const [pendingFocus, setPendingFocus] = React.useState<PendingFocus | null>(null)
+  const attachment = useReferenceAttachment()
+  const attachHere = attachment?.sessionId && attachment.inputActions
   const [groupScope, setGroupScope] = React.useState<CollaborationScope | null>(null)
   const [collecting, setCollecting] = React.useState(false)
   const groupActionsPanelId = React.useId()
@@ -591,22 +594,24 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         offset += page.stocks.length
         if (page.stocks.length === 0 || offset >= current.filteredTotal) break
       }
+      if (securities.length !== current.filteredTotal || new Set(securities.map(item => item.securityId)).size !== securities.length ||
+          viewRef.current?.navigationRevision !== current.navigationRevision) {
+        setError('观察成员收集不完整或页面已变化，请刷新后重新选择。')
+        return
+      }
       if (securities.length === 0) {
         setError('当前观察列表没有可交付的证券。')
         return
       }
       const group = (viewRef.current?.groups ?? []).find((item) => item.groupId === current.state.groupId) ?? null
       const filters = observationDeliveryFilters(current.state.groupId, current.state.sort)
-      if (current.state.groupId === null) {
-        setGroupScope(securitiesScope(`观察列表 ${securities.length} 只`, securities, filters))
-      } else {
-        setGroupScope(observationGroupScope(
-          group === null ? `观察组 ${current.state.groupId}` : `观察组 ${group.name}`,
-          securities,
-          current.state.groupId,
-          filters,
-        ))
-      }
+      const scope = current.state.groupId === null
+        ? securitiesScope(`全部观察 · ${securities.length} 只`, securities, filters)
+        : observationGroupScope(`观察组 ${group?.name ?? current.state.groupId}`, securities, current.state.groupId, filters)
+      if (attachment && attachHere) {
+        const result = await attachReference(attachment, researchTarget(scope, 'observation-list'))
+        if (result.kind === 'unavailable') setError(result.message)
+      } else setGroupScope(scope)
     } catch (cause) {
       setError(messageOf(cause))
     } finally {
@@ -876,12 +881,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   </div>
                   <button className="ds-observation-header-control" type="button"
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
-                    aria-label={collecting ? '正在整理观察范围' : '把当前观察范围交给会话'}
+                    aria-label={collecting ? '正在整理观察范围' : attachHere ? '附上当前观察范围引用' : '把当前观察范围发送到会话'}
                     title={selectedGroup === null
-                      ? '把当前观察列表的全部证券固定为交付范围'
-                      : `把观察组「${selectedGroup.name}」的成员固定为交付范围`}
+                      ? '把当前观察列表的全部证券固定为研究范围'
+                      : `把观察组「${selectedGroup.name}」的成员固定为研究范围`}
                     onClick={() => void collectGroupScope()}>
-                    {collecting ? '正在整理…' : '范围交给会话'}
+                    {collecting ? '正在整理…' : attachHere ? '附上引用' : '发送到会话'}
                   </button>
                 </header>
                 {!switching && view !== null && view.filteredTotal > view.limit ? (

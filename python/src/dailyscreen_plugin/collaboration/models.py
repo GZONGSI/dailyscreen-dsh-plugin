@@ -16,12 +16,10 @@ import secrets
 import uuid
 
 from ..domain import DomainError, canonical_json, sha256_text
-from ..protocol import ERR_INVALID_INPUT, ERR_TOKEN_MISMATCH
+from ..protocol import ERR_INVALID_INPUT
 
 #: 一次交付最多固定的证券数；超出时交付被拒绝，提示缩小选区。
 MAX_SCOPE_SECURITIES = 500
-#: 交付标签上限（进入草稿正文与工作台列表）。
-MAX_DELIVERY_LABEL = 80
 #: 范围标签上限；只用于工作台回显，不进入草稿正文。
 MAX_SCOPE_LABEL = 200
 #: 原生 Session、消息与工具调用 ID 由宿主生成；放宽长度但仍有界。
@@ -33,15 +31,7 @@ MAX_NAME_CHARS = 100
 MAX_WRITE_OBJECTS = 500
 #: 挂起原因上限。
 MAX_HOLD_REASON_CHARS = 200
-#: 草稿里列举证券的上限；更多的交给 `dailyscreen_read kind=scope`。
-DRAFT_LIST_SECURITIES = 12
 
-DELIVERY_TOKEN_PREFIX = "dsi_"
-DELIVERY_TOKEN_LENGTH = 16
-DELIVERY_TOKEN_PATTERN = re.compile(
-    rf"{DELIVERY_TOKEN_PREFIX}[0-9a-f]{{{DELIVERY_TOKEN_LENGTH}}}"
-)
-DELIVERY_DRAFT_HEADLINE = "DailyScreen 委派"
 
 # --- 原生页面对象引用（工单 01，ADR 0002） -------------------------------
 
@@ -63,32 +53,17 @@ MAX_CONTEXT_REFS = 16
 MAX_REFERENCE_LABEL = 200
 
 #: 引用可指向的页面对象种类；工单 01 只用个股。
-PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group")
+PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group", "securities", "monitoring-rules")
 #: 引用插入时的来源页面，只作依据，不参与范围判定。
 PAGE_REFERENCE_SOURCES = (
     "security-detail",
     "candidate-list",
     "observation-list",
     "monitoring-hits",
+    "monitoring-rules",
 )
 
 SCOPE_KINDS = ("security", "securities", "observation-group", "monitoring")
-#: 交付来源：三个证券入口与监控规则调整。
-DELIVERY_SOURCES = (
-    "security-detail",
-    "candidate-list",
-    "observation-list",
-    "monitoring-rules",
-)
-WRITE_OBJECT_KINDS = (
-    "candidate",
-    "security",
-    "note",
-    "observation-group",
-    "monitoring-rule",
-)
-WRITE_STATES = ("inflight", "committed", "failed")
-SETTLE_STATUSES = ("committed", "failed")
 CONFLICT_CHOICES = ("agent", "human")
 CONFLICT_STATES = ("pending", "agent-wins", "awaiting-agent", "human-wins", "abandoned")
 #: 工作台可应用的候选入选类型；与 classification 的首次/再次入选语义一致。
@@ -148,40 +123,8 @@ def normalize_tool_call_id(raw: object) -> str | None:
     return normalize_optional_text(raw, "toolCallId", MAX_ID_CHARS)
 
 
-def normalize_delivery_label(raw: object) -> str:
-    return _text(raw, "label", MAX_DELIVERY_LABEL)
-
-
 def normalize_reason(raw: object) -> str:
     return _text(raw, "reason", MAX_HOLD_REASON_CHARS)
-
-
-def normalize_token(raw: object) -> str:
-    """交付标记：`dsi_` + 16 位小写十六进制；格式不对按 token-mismatch 拒绝。"""
-    if not isinstance(raw, str) or DELIVERY_TOKEN_PATTERN.fullmatch(raw.strip()) is None:
-        raise DomainError(
-            ERR_TOKEN_MISMATCH,
-            f"输入依据标记必须是 {DELIVERY_TOKEN_PREFIX} 加 {DELIVERY_TOKEN_LENGTH} 位十六进制",
-        )
-    return raw.strip()
-
-
-def parse_delivery_token(text: str) -> str | None:
-    """从原生消息正文里取第一个固定依据标记；取不到就是普通聊天。"""
-    match = DELIVERY_TOKEN_PATTERN.search(text)
-    return None if match is None else match.group(0)
-
-
-def new_token() -> str:
-    return DELIVERY_TOKEN_PREFIX + uuid.uuid4().hex[:DELIVERY_TOKEN_LENGTH]
-
-
-def new_delivery_id() -> str:
-    return f"delivery-{uuid.uuid4().hex[:12]}"
-
-
-def new_input_id() -> str:
-    return f"input-{uuid.uuid4().hex[:12]}"
 
 
 def new_conflict_id() -> str:
@@ -235,7 +178,14 @@ def normalize_page_object(raw: object) -> dict[str, object]:
     kind = raw.get("kind")
     if kind not in PAGE_OBJECT_KINDS:
         raise invalid(f"object.kind 必须是 {', '.join(PAGE_OBJECT_KINDS)} 之一")
+    members = {}
+    if kind == "securities":
+        securities = normalize_securities(raw.get("securities"), "object.securities")
+        if not securities:
+            raise invalid("引用的证券集合不能为空")
+        members["securities"] = securities
     return {
+        **members,
         "kind": kind,
         "id": _text(raw.get("id"), "object.id", MAX_ID_CHARS),
         "code": normalize_optional_text(raw.get("code"), "object.code", MAX_CODE_CHARS),
@@ -462,64 +412,6 @@ def normalize_scope(raw: object) -> dict[str, object]:
     }
 
 
-def normalize_reference(raw: object, scope: dict[str, object]) -> dict[str, object]:
-    """交付引用：对象快照与当时条件，必须与 scope 指向同一批证券、同一组条件。"""
-    if not isinstance(raw, dict):
-        raise invalid("reference 必须是对象")
-    source = raw.get("source")
-    if source not in DELIVERY_SOURCES:
-        raise invalid(f"reference.source 必须是 {', '.join(DELIVERY_SOURCES)} 之一")
-    securities = normalize_securities(raw.get("securities"), "reference.securities")
-    security_count = raw.get("securityCount")
-    if isinstance(security_count, bool) or not isinstance(security_count, int) or security_count < 0:
-        raise invalid("reference.securityCount 必须是非负整数")
-    scope_ids = sorted(item["securityId"] for item in scope["securities"])
-    reference_ids = sorted(item["securityId"] for item in securities)
-    if security_count != len(securities) or scope_ids != reference_ids:
-        raise invalid("reference 必须与 scope 固定同一批证券（securityCount 等于证券数）")
-    applied = normalize_filters(raw.get("applied"))
-    if applied != scope["filters"]:
-        raise invalid("reference.applied 必须与 scope.filters 是同一组条件")
-    return {
-        "source": source,
-        "applied": applied,
-        "securityCount": security_count,
-        "securities": securities,
-    }
-
-
-# --- 写入对象 -----------------------------------------------------------
-
-
-def normalize_object_refs(raw: object) -> list[dict[str, str]]:
-    """一次写入涉及的业务对象；kind 决定对象身份，id 由命令载荷解析。"""
-    if not isinstance(raw, list) or not raw:
-        raise invalid("objects 必须是非空数组")
-    if len(raw) > MAX_WRITE_OBJECTS:
-        raise invalid(f"objects 一次最多 {MAX_WRITE_OBJECTS} 个")
-    objects: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for position, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            raise invalid(f"objects[{position}] 必须是对象")
-        kind = entry.get("kind")
-        if kind not in WRITE_OBJECT_KINDS:
-            raise invalid(f"objects[{position}].kind 必须是 {', '.join(WRITE_OBJECT_KINDS)} 之一")
-        object_id = _text(entry.get("id"), f"objects[{position}].id", MAX_ID_CHARS)
-        key = (kind, object_id)
-        if key in seen:
-            continue
-        seen.add(key)
-        objects.append({"kind": kind, "id": object_id})
-    return objects
-
-
-def normalize_settle_status(raw: object) -> str:
-    if raw not in SETTLE_STATUSES:
-        raise invalid(f"status 必须是 {', '.join(SETTLE_STATUSES)} 之一")
-    return str(raw)
-
-
 def normalize_choice(raw: object) -> str:
     if raw not in CONFLICT_CHOICES:
         raise invalid("choice 必须是 agent 或 human")
@@ -596,41 +488,6 @@ def filters_text(filters: object) -> str | None:
     if group_id is not None and group_id != "":
         parts.append(f"观察组 {group_id}")
     return None if not parts else "；".join(parts)
-
-
-def build_delivery_draft(
-    label: str,
-    scope: dict[str, object],
-    token: str,
-) -> str:
-    """生成填进原生草稿的委派正文；与 TS `buildDeliveryDraft` 同形。"""
-    securities = scope.get("securities") or []
-    lines: list[str] = []
-    lines.append(f"{DELIVERY_DRAFT_HEADLINE} · {label}")
-    lines.append(f"输入依据 {token}")
-    # 规则管理委派不带证券：不要把「0 只」写成范围，改为说明不限定证券。
-    count_text = "不限定证券" if scope.get("kind") == "monitoring" else f"{len(securities)} 只"
-    lines.append(f"范围：{scope_kind_text(scope)}（{count_text}）")
-    applied = filters_text(scope.get("filters"))
-    if applied is not None:
-        lines.append(f"已应用条件：{applied}")
-    listed = securities[:DRAFT_LIST_SECURITIES]
-    if listed:
-        text = "、".join(f"{item['code']} {item['name']}" for item in listed)
-        more = len(securities) > len(listed)
-        lines.append(
-            f"证券：{text}" + (" 等（完整列表用 dailyscreen_read kind=scope 读取）" if more else "")
-        )
-    if scope.get("kind") == "monitoring":
-        lines.append(
-            '规则调整请用 dailyscreen_monitor action="rule.update"；'
-            '读取规则或评估状态用 action="rules"/"status"。'
-        )
-    lines.append(
-        "请在当前会话内使用 DailyScreen 领域工具在这个范围内读取和写入；"
-        "范围外的请求会被拒绝，写入冲突或歧义交回工作台处理。"
-    )
-    return "\n".join(lines)
 
 
 def describe_scope(scope: dict[str, object]) -> str:

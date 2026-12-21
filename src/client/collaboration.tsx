@@ -1,7 +1,7 @@
 /**
  * 工单 05 的浏览器协作入口：对象交付、手动挂起/显式继续与冲突裁决。
  *
- * 交付只登记「这条输入采用的范围与授权」并生成草稿正文；把正文填进原生输入区靠宿主
+ * 发送只固定只读引用并生成草稿正文；把正文填进原生输入区靠宿主
  * 公开的会话输入服务（`ctx.sessions.retain` → `requestDraftInitialization` →
  * `ctx.uiWorkspace.openSession`），最终发送仍由用户在原生输入区完成。三个宿主服务
  * 都按可选处理：缺失或拒绝时展示可复制正文与下一步，不宣称「已填草稿」。
@@ -19,7 +19,7 @@ import {
   type BlockedExecution,
   type CollaborationConflict,
   type CollaborationConflictResult,
-  type CollaborationDeliverResult,
+  type FixReferenceResult,
   type CollaborationOverview,
   type CollaborationScope,
   type CollaborationSession,
@@ -27,12 +27,13 @@ import {
   type ConflictChoice,
   type ConflictState,
   type ContextIssue,
-  type DeliveryRequest,
+  type PageObjectRef,
   type DeliverySource,
   type ScopeFilters,
   type ScopeSecurity,
   type SessionHold,
 } from '../contracts/collaboration.ts'
+import { attachReference, useReferenceAttachment, type ReferenceTarget } from './reference.tsx'
 import * as api from './api.ts'
 import { ApiFailure } from './api.ts'
 import { messageOf } from './error.ts'
@@ -218,7 +219,7 @@ export type DraftOutcome =
  * 按宿主公开顺序填草稿：retain → await ready → requestDraftInitialization → openSession。
  * 三个服务缺一不可；缺任何一项都不尝试，因为「只填不导航」会让草稿随引用释放消失。
  * @param sessionId - 目标原生 Session。
- * @param prompt - Host 生成的委派正文。
+ * @param prompt - Host 生成的引用正文。
  * @param whenDraftExists - 目标已有草稿时的处理方式。
  * @returns 真实结果，供界面按 applied/preserved/blocked 分别说明下一步。
  */
@@ -497,24 +498,46 @@ export function CollaborationConflictToast(): React.ReactElement | null {
   )
 }
 
+
+export function researchTarget(scope: CollaborationScope, source: DeliverySource): ReferenceTarget {
+  const members = scope.securities
+  const first = members[0]
+  const object: PageObjectRef = scope.kind === 'monitoring'
+    ? { kind: 'monitoring-rules', id: 'rules', name: scope.label, code: null }
+    : scope.kind === 'security' && first
+      ? { kind: 'security', id: first.securityId, name: first.name, code: first.code }
+      : { kind: 'securities', id: 'selection', name: null, code: null, securities: members }
+  const label = object.kind === 'securities' && !scope.label.endsWith('只')
+    ? `${scope.label}成员 · ${members.length} 只` : scope.label
+  return { object, label, conditions: { source, groupId: scope.groupId ?? null, filters: scope.filters ?? null } }
+}
+
 // --- 交付按钮 ------------------------------------------------------------
 
 export interface DeliverToSessionButtonProps {
   scope: CollaborationScope
   source: DeliverySource
-  /** 按钮文字；缺省按范围大小用「交给会话」或「把 N 只交给会话」。 */
+  /** 按钮文字；缺省按范围大小用「发送到会话」或「把 N 只发送到会话」。 */
   label?: string
   disabled?: boolean
   /** 交付登记成功后回读所在工作区的事实；不移动人工浏览位置。 */
   onDelivered?: () => void | Promise<void>
 }
 
-/** 「交给会话」按钮：打开目标 Session 选择与草稿预填对话框。 */
+/** 「发送到会话」按钮：打开目标 Session 选择与草稿预填对话框。 */
 export function DeliverToSessionButton(props: DeliverToSessionButtonProps): React.ReactElement {
   const [open, setOpen] = React.useState(false)
+  const attachment = useReferenceAttachment()
+  const [notice, setNotice] = React.useState('')
   const count = props.scope.securities.length
   const disabled = props.disabled === true || count === 0
-  const label = props.label ?? (count > 1 ? `把 ${count} 只交给会话` : '交给会话')
+  if (props.source === 'candidate-list' && props.scope.kind === 'securities' && attachment?.sessionId && attachment.inputActions) {
+    return <><button type="button" style={button(false)} disabled={disabled} onClick={async () => {
+      const result = await attachReference(attachment, researchTarget(props.scope, props.source))
+      setNotice(result.kind === 'inserted' ? '已附上引用' : result.message)
+    }}>附上引用（{count} 只）</button><span role="status" style={note}>{notice}</span></>
+  }
+  const label = props.label ?? (count > 1 ? `把 ${count} 只发送到会话` : '发送到会话')
   return (
     <>
       <button
@@ -525,7 +548,7 @@ export function DeliverToSessionButton(props: DeliverToSessionButtonProps): Reac
           ? count === 0
             ? '先选择一个交付范围：一只证券或列表选区。'
             : '当前有其它操作在进行，暂不能交付。'
-          : `交给会话：${describeScope(props.scope)}`}
+          : `发送到会话：${describeScope(props.scope)}`}
         onClick={() => setOpen(true)}
       >
         {label}
@@ -600,8 +623,6 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
   const dialogRef = React.useRef<HTMLDialogElement | null>(null)
   const alive = React.useRef(true)
   const notified = React.useRef(false)
-  /** 交付登记的身份：失败重试沿用同一个 requestId，目标 Session 改变时才换。 */
-  const deliveryRequest = React.useRef<{ sessionId: string; requestId: string } | null>(null)
   const [localTargets] = React.useState<CollaborationTargetSession[] | null>(() => readSessionTargetsFromClient())
   const [remoteTargets, setRemoteTargets] = React.useState<CollaborationTargetSession[] | null>(null)
   const [targetsError, setTargetsError] = React.useState<string | null>(null)
@@ -612,7 +633,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
   const [manualId, setManualId] = React.useState('')
   const [draftMode, setDraftMode] = React.useState<DraftMode>('keep')
   const [delivering, setDelivering] = React.useState(false)
-  const [delivery, setDelivery] = React.useState<CollaborationDeliverResult | null>(null)
+  const [delivery, setDelivery] = React.useState<{ draftText: string; reference: FixReferenceResult['reference'] } | null>(null)
   const [prefilling, setPrefilling] = React.useState(false)
   const [prefill, setPrefill] = React.useState<DraftOutcome | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -672,8 +693,6 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
   const settingsNote = missingServices()
   const count = scope.securities.length
   const canConfirm = !delivering && !prefilling && chosenSessionId !== ''
-  const retryingDelivery = deliveryRequest.current !== null
-    && deliveryRequest.current.sessionId === chosenSessionId
 
   const close = (): void => {
     if (delivering || prefilling) return
@@ -700,15 +719,6 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     setPrefilling(false)
   }
 
-  /** 本次提交的 requestId：同一目标 Session 的重试沿用，换目标才重新生成。 */
-  const requestIdFor = (sessionId: string): string => {
-    const current = deliveryRequest.current
-    if (current !== null && current.sessionId === sessionId) return current.requestId
-    const requestId = crypto.randomUUID()
-    deliveryRequest.current = { sessionId, requestId }
-    return requestId
-  }
-
   const submit = async (): Promise<void> => {
     if (!canConfirm) return
     const sessionId = chosenSessionId
@@ -716,21 +726,10 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     setError(null)
     setPrefill(null)
     setCopyState('idle')
-    const request: DeliveryRequest = {
-      sessionId,
-      scope,
-      reference: {
-        source,
-        applied: scope.filters ?? null,
-        securityCount: count,
-        securities: scope.securities,
-      },
-      label: scope.label,
-    }
-    const requestId = requestIdFor(sessionId)
-    let result: CollaborationDeliverResult
+    let result
     try {
-      result = await api.deliverToSession(request, requestId)
+      const { reference, serialized } = await api.fixPageReference({ sessionId, ...researchTarget(scope, source) })
+      result = { reference, draftText: serialized }
     } catch (cause) {
       if (!alive.current) return
       setError(messageOf(cause))
@@ -738,11 +737,10 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
       return
     }
     if (!alive.current) return
-    deliveryRequest.current = null
     setDelivery(result)
     setDelivering(false)
     notifyDelivered()
-    await fillDraft(result.draftText, sessionId, result.session.parentSessionId)
+    await fillDraft(result.draftText, sessionId, null)
   }
 
   const copyDraft = async (): Promise<void> => {
@@ -759,7 +757,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
 
   const retryFill = async (): Promise<void> => {
     if (delivery === null || chosenSessionId === '') return
-    await fillDraft(delivery.draftText, chosenSessionId, delivery.session.parentSessionId)
+    await fillDraft(delivery.draftText, chosenSessionId, null)
   }
 
   const prefillView = (): React.ReactElement | null => {
@@ -771,7 +769,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
           <span style={badge('ok')}>已填入目标会话草稿</span>
           <span style={note}>
             已自动打开目标会话{prefill.openFailed ? '（打开失败，请从会话列表手动打开）' : ''}。
-            请核对正文后由你在原生输入区发送；发送后这次输入才获得本插件的领域工具。
+            请核对正文后由你在原生输入区发送；引用只提供研究资料。
           </span>
         </div>
       )
@@ -824,7 +822,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     <dialog
       ref={dialogRef}
       className="ds-collab-dialog"
-      aria-label={`交给会话：${scope.label}`}
+      aria-label={`发送到会话：${scope.label}`}
       onCancel={(event) => {
         event.preventDefault()
         close()
@@ -832,7 +830,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
     >
       <div style={stack}>
         <div style={{ ...cardHeader, alignItems: 'center' }}>
-          <h2 className="ds-collab-title">交给会话</h2>
+          <h2 className="ds-collab-title">发送到会话</h2>
           <span style={badge('idle')}>{sourceLabel(source)}</span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={delivering || prefilling} onClick={close}>
@@ -850,8 +848,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
           <span style={note}>已应用条件：{filtersSummary(scope.filters) ?? (scope.kind === 'monitoring' ? '无（规则管理范围）' : '无（按当前明细对象）')}</span>
           {count === 0 ? null : (
             <span className="ds-collab-securities" style={note}>
-              {scope.securities.slice(0, 12).map((item) => `${item.code} ${item.name}`).join('、')}
-              {count > 12 ? ` 等 ${count} 只` : ''}
+              {scope.securities.map((item) => `${item.code} ${item.name}`).join('、')}
             </span>
           )}
         </section>
@@ -935,12 +932,11 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
               </select>
             </label>
             <span style={note}>
-              交付只登记关联并生成草稿正文，不会替你发送；选「保留」时已有草稿不会被覆盖，
-                也就不会填入本次正文（之后可复制或改为替换/追加重试）。已有委派时请选择替换，或分别发送两份委派。
+              只填入研究引用，不会自动发送或授予写入权。已有草稿默认保留，可改为追加或替换。
             </span>
             {settingsNote.length === 0 ? null : (
               <span style={note}>
-                宿主会话预填/导航服务不完整（缺 {settingsNote.join('、')}）；登记交付后正文会展示为可复制文本，
+                宿主会话预填/导航服务不完整（缺 {settingsNote.join('、')}）；固定引用后正文会展示为可复制文本，
                 需要在原生会话里手动粘贴。
               </span>
             )}
@@ -948,22 +944,22 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               <button type="button" style={button(false)} disabled={delivering} onClick={close}>取消</button>
               <button type="button" style={button(true)} disabled={!canConfirm} onClick={() => void submit()}>
-                {delivering ? '正在登记交付…' : (retryingDelivery ? '用原请求重试' : '登记交付并填入草稿')}
+                {delivering ? '正在固定引用…' : '填入草稿'}
               </button>
             </div>
           </section>
         ) : (
           <section style={{ ...card, gap: 8 }}>
             <div style={cardHeader}>
-              <span style={cardTitle}>交付已登记</span>
-              <span style={badge('ok')}>{delivery.delivery.state === 'delegated' ? '已委派' : '待发送'}</span>
+              <span style={cardTitle}>已固定研究范围</span>
+              <span style={badge('ok')}>待发送</span>
             </div>
             <span style={note}>
               目标会话：{targetLabel}
               {targetTitle === null ? '' : `（${chosenSessionId}）`}
             </span>
             <span style={note}>
-              交付 {delivery.delivery.deliveryId} · 依据 {delivery.delivery.token} · {formatTime(delivery.delivery.createdAt)}
+              引用 {delivery.reference.refId} · {formatTime(delivery.reference.fixedAt)}
             </span>
             {prefillView()}
             {error === null ? null : <p style={errorText} role="alert">{error}</p>}
@@ -982,12 +978,12 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
                 ))}
               </select>
             </label>
-            <pre className="ds-collab-draft" aria-label="可复制的委派正文">{delivery.draftText}</pre>
+            <pre className="ds-collab-draft" aria-label="可复制的引用正文">{delivery.draftText}</pre>
             <div style={{ ...row, justifyContent: 'flex-end' }}>
               {openSessionAvailable ? (
                 <button type="button" style={button(false)} disabled={prefilling}
                   onClick={() => {
-                    if (!openNativeSession(chosenSessionId, delivery.session.parentSessionId)) setError('打开会话失败：宿主会话导航不可用。')
+                    if (!openNativeSession(chosenSessionId, null)) setError('打开会话失败：宿主会话导航不可用。')
                   }}>
                   打开会话
                 </button>
@@ -1537,7 +1533,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       <div style={stack}>
         <div style={{ ...cardHeader, alignItems: 'center' }}>
           <h2 className="ds-collab-title">协作</h2>
-          <span style={note}>交给会话 · 手动挂起 · 冲突裁决</span>
+          <span style={note}>发送到会话 · 手动挂起 · 冲突裁决</span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={loading || busy !== null} onClick={() => {
             void load()
@@ -1571,7 +1567,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
               {openAvailable ? null : <span style={note}>宿主会话导航不可用，面板内不能自动打开会话。</span>}
               {sessions.length === 0 ? (
                 <span style={note}>
-                  还没有已关联的会话。先在个股详情或候选/观察列表里点「交给会话」，再回到原生会话发送。
+                  还没有已关联的会话。先在个股详情或候选/观察列表里点「发送到会话」，再回到原生会话发送。
                 </span>
               ) : (
                 <ul style={list}>
@@ -1583,12 +1579,6 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                       <li key={key} className="ds-collab-session">
                         <div style={row}>
                           <strong className="ds-collab-name">{session.title ?? session.sessionId}</strong>
-                          {session.claimState === 'ambiguous'
-                            ? <span style={badge('error')}>归属待确认</span>
-                            : null}
-                          {session.claimState === 'unclaimed'
-                            ? <span style={badge('warn')}>等待所属端认领</span>
-                            : null}
                           {session.hold.state === 'held' ? <span style={badge('warn')}>已挂起</span> : null}
                           {session.hold.state === 'released' ? <span style={badge('idle')}>已继续</span> : null}
                           {session.nativeHold?.state === 'pending'
@@ -1623,7 +1613,6 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
                         </div>
                         <div className="ds-collab-meta">
                           <span style={mono}>{session.sessionId}</span>
-                          <span style={note}>交付 {session.deliveryCount} · 输入 {session.inputCount}</span>
                           {session.parentSessionId === null ? null : (
                             <span style={note}>父会话 {session.parentSessionId}</span>
                           )}

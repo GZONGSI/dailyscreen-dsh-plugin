@@ -32,25 +32,20 @@ from .collaboration.service import (
     COMMAND_CHILD_REGISTER as COLLAB_CHILD_REGISTER,
     COMMAND_CONFLICT_CHOOSE as COLLAB_CONFLICT_CHOOSE,
     COMMAND_CONFLICT_COMMIT as COLLAB_CONFLICT_COMMIT,
-    COMMAND_DELIVER as COLLAB_DELIVER,
     COMMAND_HOLD as COLLAB_HOLD,
-    COMMAND_INPUT_BIND as COLLAB_INPUT_BIND,
     COMMAND_NATIVE_HOLD_SETTLE as COLLAB_NATIVE_HOLD_SETTLE,
     COMMAND_REFERENCE_BIND as COLLAB_REFERENCE_BIND,
     COMMAND_REFERENCE_FIX as COLLAB_REFERENCE_FIX,
     COMMAND_RESUME as COLLAB_RESUME,
-    COMMAND_SESSION_CLAIM as COLLAB_SESSION_CLAIM,
-    COMMAND_WRITE_BEGIN as COLLAB_WRITE_BEGIN,
-    COMMAND_WRITE_SETTLE as COLLAB_WRITE_SETTLE,
     HUMAN_WRITE_COMMANDS as COLLAB_HUMAN_WRITE_COMMANDS,
     READ_CONFLICTS as COLLAB_READ_CONFLICTS,
     READ_CONTEXT as COLLAB_READ_CONTEXT,
-    READ_INPUT as COLLAB_READ_INPUT,
     READ_OVERVIEW as COLLAB_READ_OVERVIEW,
     READ_SESSION as COLLAB_READ_SESSION,
     CollaborationService,
 )
 from .domain import DomainError, request_fingerprint
+from .collaboration import business, history
 from .request_context import RequestContext, current_context, use_context
 from .imports.service import (
     COMMAND_NAME as IMPORT_SUBMIT,
@@ -271,6 +266,9 @@ class Core:
             # 重启核对：上次进程中断时留下的在途写入按真实回执结算（有回执=已提交，
             # 无回执=未提交），已提交的领域事实不会被回滚。
             self.collaboration.reconcile_writes()
+            with self.storage.transaction() as conn:
+                history.cleanup(conn, self._clock())
+                business.interrupt(conn, utc_stamp(self._clock()))
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -301,23 +299,14 @@ class Core:
             NOTE_DELETE: CommandSpec(handler=self._command_note_delete),
             MARKET_REFRESH: CommandSpec(handler=self._command_market_refresh),
             MARKET_CANCEL: CommandSpec(handler=self._command_market_cancel),
-            COLLAB_DELIVER: CommandSpec(handler=self._command_collaboration_deliver),
-            COLLAB_INPUT_BIND: CommandSpec(handler=self._command_collaboration_input_bind),
             COLLAB_REFERENCE_FIX: CommandSpec(handler=self._command_collaboration_reference_fix),
             COLLAB_REFERENCE_BIND: CommandSpec(handler=self._command_collaboration_reference_bind),
             COLLAB_CHILD_REGISTER: CommandSpec(handler=self._command_collaboration_child_register),
-            COLLAB_WRITE_BEGIN: CommandSpec(
-                handler=self._command_collaboration_write_begin,
-                identity=self.collaboration.verify_begin_identity,
-            ),
-            COLLAB_WRITE_SETTLE: CommandSpec(handler=self._command_collaboration_write_settle),
+            "business.manage": CommandSpec(handler=lambda req, data: business.manage(self, req, data)),
             COLLAB_HOLD: CommandSpec(handler=self._command_collaboration_hold),
             COLLAB_RESUME: CommandSpec(handler=self._command_collaboration_resume),
             COLLAB_NATIVE_HOLD_SETTLE: CommandSpec(
                 handler=self._command_collaboration_native_hold_settle
-            ),
-            COLLAB_SESSION_CLAIM: CommandSpec(
-                handler=self._command_collaboration_session_claim
             ),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
@@ -360,6 +349,9 @@ class Core:
             self.imports.prune()
             self.collaboration.reconcile_connections()
             self.collaboration.reconcile_writes()
+            with self.storage.transaction() as conn:
+                history.cleanup(conn, self._clock())
+                business.interrupt(conn, utc_stamp(self._clock()))
         self.start_background()
 
     @property
@@ -455,9 +447,12 @@ class Core:
 
     def _collab_maintenance_loop(self) -> None:
         """宽限期结束后结算断线连接登记的在途写入。"""
+        last_cleanup = self._clock().date()
         while not self._collab_stop.wait(1.0):
             try:
-                self.collaboration.settle_expired()
+                today = self._clock().date()
+                self.collaboration.settle_expired(clean_history=today != last_cleanup)
+                last_cleanup = today
             except Exception:
                 # 结算失败由下一次启动核对兜底，维护线程不能把 Core 拖垮。
                 pass
@@ -480,6 +475,10 @@ class Core:
 
     def _read(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """处理只读查询；返回与 `protocol.READ_KINDS` 对应的业务投影。"""
+        if kind == "business.history":
+            return business.records(self, (payload or {}).get("sessionId"))
+        if kind == "business.state":
+            return business.state(self, business.required(payload or {}, "sessionId"))
         if kind == "import.research-batch":
             return self.imports.research_batch(payload or {})
         if kind == "research.receipts":
@@ -529,8 +528,6 @@ class Core:
             return self.collaboration.read_overview(payload)
         if kind == COLLAB_READ_SESSION:
             return self.collaboration.read_session(payload)
-        if kind == COLLAB_READ_INPUT:
-            return self.collaboration.read_input(payload)
         if kind == COLLAB_READ_CONTEXT:
             return self.collaboration.read_context(payload)
         if kind == COLLAB_READ_CONFLICTS:
@@ -630,6 +627,9 @@ class Core:
         context: object | None = None,
     ) -> dict[str, Any]:
         """执行一条命令并落回执；同一个 requestId 只产生一条事实。"""
+        name = command.get("name")
+        if _actor_context(actor).kind == "agent" and isinstance(name, str) and name in COLLAB_HUMAN_WRITE_COMMANDS:
+            raise CoreError(protocol.ERR_OUT_OF_SCOPE, "Agent 业务写入必须使用已核验的计划")
         request_context = RequestContext.from_raw(context)
         with use_context(request_context):
             return self._execute(request_id, actor, command, request_context)
@@ -777,9 +777,12 @@ class Core:
                 status="committed",
                 created_at=utc_stamp(request.now),
                 fingerprint=digest,
-                result=result,
+                result={"id": result.get("id")} if name == "business.manage" else result,
             )
-            return self._answer(request_id, "committed" if inserted else "replayed", row)
+            answer = self._answer(request_id, "committed" if inserted else "replayed", row)
+            if name == "business.manage" and inserted:
+                answer["result"] = result
+            return answer
         # 命令自己把回执与最后一批事实写在同一事务里。身份已经由它在受理摘要上核对过，
         # 这里不再重比一次：此时上传暂存已按正常流程清理，重比只会把好请求判成冲突。
         self._assert_same_actor(request_id, row, actor_id)
@@ -879,10 +882,7 @@ class Core:
         """
         if spec.identity is not None:
             Core._assert_same_actor(request_id, row, actor_id)
-            if row["commandName"] != command_name or (
-                command_name == COLLAB_WRITE_BEGIN
-                and row["result"]["write"]["requestId"] != str(payload.get("requestId", "")).strip()
-            ):
+            if row["commandName"] != command_name:
                 raise CoreError(
                     protocol.ERR_REQUEST_CONFLICT,
                     f"requestId={request_id!r} 已经用于另一条命令或领域请求",
@@ -1144,23 +1144,11 @@ class Core:
     def _command_observation_observe(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """加入观察；Agent 在加入时附带星标时，逐个组复核委派范围（ADR 0005）。"""
-        if request.actor.kind == "agent":
-            raw_groups = payload.get("starGroupIds")
-            if isinstance(raw_groups, list):
-                for group_id in raw_groups:
-                    if isinstance(group_id, str) and group_id.strip():
-                        self.collaboration.check_agent_scope(
-                            actor_kind=request.actor.kind,
-                            session_id=request.actor.session_id,
-                            input_id=request.actor.input_id,
-                            group_id=group_id.strip(),
-                        )
         return self.observation.observe(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now,
             viewer=request.context.viewer,
             # 人工入口的决定才推进工作队列；Agent 写入不改人工位置。
-            advance=request.actor.kind != "agent",
+            advance=request.actor.kind == "human",
         )
 
     def _command_observation_leave(
@@ -1169,7 +1157,7 @@ class Core:
         return self.observation.leave(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now,
             viewer=request.context.viewer,
-            advance=request.actor.kind != "agent",
+            advance=request.actor.kind == "human",
         )
 
     def _command_observation_update(
@@ -1199,17 +1187,6 @@ class Core:
     def _command_observation_star_set(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """组内星标：人工与获准 Agent 走同一命令，Agent 的组与证券范围在这里复核。"""
-        if request.actor.kind == "agent":
-            group_id = payload.get("groupId")
-            security_id = payload.get("securityId")
-            self.collaboration.check_agent_scope(
-                actor_kind=request.actor.kind,
-                session_id=request.actor.session_id,
-                input_id=request.actor.input_id,
-                security_id=security_id if isinstance(security_id, str) else None,
-                group_id=group_id if isinstance(group_id, str) else None,
-            )
         return self.observation.set_star(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
@@ -1243,11 +1220,22 @@ class Core:
         注册与回执由 Market 在同一事务里落库：回执写失败时这一轮也回滚，
         同一个 requestId 重放不会重复登记采集。
         """
-        return self.market.refresh(
+        authorized = False
+        if request.actor.kind == "agent":
+            if payload.get("businessPlan"):
+                authorized = business.check_market(self, request, payload)
+            elif payload.get("mode") != "research":
+                raise business.invalid("全量行情须本人确认")
+        result = self.market.refresh(
             payload,
+            authorized_research=authorized,
             now=request.now,
             receipt=(request.request_id, request.actor_id, request.fingerprint),
         )
+
+        if authorized:
+            business.finish_market(self, request, result)
+        return result
 
     def _command_market_cancel(
         self, request: CommandRequest, payload: dict[str, Any]
@@ -1260,22 +1248,6 @@ class Core:
         )
 
     # --- 协作 ---
-
-    def _command_collaboration_deliver(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """登记交付：固定范围与引用、生成标记与草稿正文、关联目标 Session。"""
-        return self.collaboration.deliver(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_collaboration_input_bind(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """原生发送后按标记绑定输入；同 (sessionId, nativeMessageId) 幂等。"""
-        return self.collaboration.bind_input(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
 
     def _command_collaboration_reference_fix(
         self, request: CommandRequest, payload: dict[str, Any]
@@ -1301,22 +1273,6 @@ class Core:
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
 
-    def _command_collaboration_write_begin(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """领域写入前登记在途行，校验关联、挂起、输入依据与对象范围。"""
-        return self.collaboration.begin_write(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_collaboration_write_settle(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """按真实结果结算在途行。"""
-        return self.collaboration.settle_write(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
     def _command_collaboration_hold(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1338,14 +1294,6 @@ class Core:
     ) -> dict[str, Any]:
         """所属端回报原生挂起/继续的实际结果。"""
         return self.collaboration.settle_native_hold(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_collaboration_session_claim(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """由能核验原生会话的 Profile 认领旧包留下的记录。"""
-        return self.collaboration.claim_session(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )
 
@@ -1378,14 +1326,6 @@ class Core:
     def _command_monitoring_rule_update(
         self, request: CommandRequest, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """版本化调整规则；Agent 需要单独授予的规则管理范围。"""
-        if request.actor.kind == "agent":
-            self.collaboration.check_agent_scope(
-                actor_kind=request.actor.kind,
-                session_id=request.actor.session_id,
-                input_id=request.actor.input_id,
-                monitoring=True,
-            )
         return self.monitoring.rule_update(
             request.request_id, request.actor_id, request.fingerprint, payload, request.now
         )

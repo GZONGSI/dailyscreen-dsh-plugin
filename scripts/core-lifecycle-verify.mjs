@@ -606,34 +606,32 @@ async function main() {
 
   await scenario('跨端原生协作：Profile 归属、挂起意图与同 ID 隔离', async () => {
     const run = randomUUID().slice(0, 8)
-    const scope = {
-      kind: 'securities',
-      label: '跨端协作',
-      securities: [{ securityId: '000001.SZ', code: '000001', name: '平安银行' }],
-      filters: null,
-      groupId: null,
+    const sessionId = `core02-native-${run}`
+    async function link(host, suffix) {
+      const fixed = await runCommand(host, `core02-ref-${suffix}-${run}`, 'collaboration.reference.fix', {
+        sessionId,
+        object: { kind: 'security', id: '000001.SZ', code: '000001', name: '平安银行' },
+        conditions: { source: 'security-detail', filters: null, groupId: null },
+        label: '跨端协作',
+      })
+      const reference = fixed.result.reference
+      const bound = await runCommand(host, `core02-bind-${suffix}-${run}`, 'collaboration.reference.bind', {
+        sessionId, nativeMessageId: `message-${run}`, contextRefs: [reference.refId],
+      })
+      assert(bound.result.bindings[0]?.reference?.refId === reference.refId, '逐消息绑定本端引用')
+      const overview = await host.api('/dailyscreen/api/collaboration/overview')
+      const session = overview.body.sessions.find(row => row.sessionId === sessionId)
+      assert(session?.sessionKey === reference.sessionKey, '固定引用与会话归属一致')
+      return { session, reference }
     }
-    const reference = {
-      source: 'candidate-list',
-      applied: null,
-      securityCount: 1,
-      securities: scope.securities,
-    }
-    const deliver = (host, requestId) => runCommand(host, requestId, 'collaboration.deliver', {
-      sessionId: `core02-native-${run}`,
-      scope,
-      reference,
-      label: '跨端协作',
-    }, '协作交付')
-    // 所属端 A 先建立会话；B 尚未投递，跨端挂起应命中 A 的记录。
-    const a = await deliver(hostA, `core02-deliver-a-${run}`)
+    const a = await link(hostA, 'a')
     const hold = await runCommand(hostB, `core02-hold-b-${run}`, 'collaboration.hold', {
       sessionId: `core02-native-${run}`,
       reason: '跨端验收挂起',
     }, '跨端挂起')
     assert(hold.result?.session?.hold?.state === 'held', 'Core 立即记录挂起状态')
     assert(hold.result?.session?.nativeHold?.state === 'pending', '原生挂起意图等待所属端执行')
-    assert(hold.result?.session?.ownerProfileKey === a.result?.session?.ownerProfileKey, '跨端挂起命中所属端会话')
+    assert(hold.result?.session?.ownerProfileKey === a.session.ownerProfileKey, '跨端挂起命中所属端会话')
     assert(hold.result?.native === undefined || hold.result?.native?.held !== true, '非所属端不声称已完成原生挂起')
     const overviewA = await hostA.api('/dailyscreen/api/collaboration/overview')
     const sessionA = (overviewA.body?.sessions ?? []).find((row) => row?.sessionId === `core02-native-${run}`)
@@ -654,81 +652,11 @@ async function main() {
     )
 
     // 同一原生会话 ID 在另一个 Profile 投递时建立独立记录，不与所属端混用。
-    const b = await deliver(hostB, `core02-deliver-b-${run}`)
-    assert(a.result?.session?.sessionKey !== b.result?.session?.sessionKey, '同一原生会话 ID 在两个 Profile 各有一条记录')
-    assert(
-      a.result?.session?.ownerProfileKey !== b.result?.session?.ownerProfileKey,
-      `两端各自的所属 Profile 不同（${a.result?.session?.ownerProfileKey} / ${b.result?.session?.ownerProfileKey}）`,
-    )
-
-    // 两端各自用本端交付令牌绑定固定输入：同名原生 ID 不得互相串用。
-    const bindA = await runCommand(hostA, `core02-bind-a-${run}`, 'collaboration.input.bind', {
-      sessionId: `core02-native-${run}`,
-      nativeMessageId: `core02-msg-a-${run}`,
-      token: a.result.delivery.token,
-    }, 'A 端绑定输入')
-    const bindB = await runCommand(hostB, `core02-bind-b-${run}`, 'collaboration.input.bind', {
-      sessionId: `core02-native-${run}`,
-      nativeMessageId: `core02-msg-b-${run}`,
-      token: b.result.delivery.token,
-    }, 'B 端绑定输入')
-    assert(
-      bindA.result?.input?.sessionKey === a.result?.session?.sessionKey &&
-      bindB.result?.input?.sessionKey === b.result?.session?.sessionKey,
-      '同名会话的固定输入各自落在所属端的内部记录',
-    )
-
-    // A 的 Agent 在途写入撞上 B 的人工操作：挂起与解除都必须命中 A 的会话。
-    const candidates = await hostA.api('/dailyscreen/api/candidates?limit=50')
-    const candidate = (candidates.body?.items ?? []).find((item) => item?.securityId === '000001.SZ')
-    assert(candidate !== undefined, '跨端协作找到共享候选对象')
-    const domainRequest = `core02-domain-${run}`
-    await runCommand(hostA, `core02-begin-a-${run}`, 'collaboration.write.begin', {
-      requestId: domainRequest,
-      sessionId: `core02-native-${run}`,
-      inputId: bindA.result.input.inputId,
-      objects: [{ kind: 'candidate', id: candidate.candidateId }],
-    }, 'A 端登记 Agent 在途写入')
-    const conflicted = await runCommand(hostB, `core02-human-b-${run}`, 'candidate.act', {
-      action: 'later',
-      items: [{ candidateId: candidate.candidateId, expectedRevision: candidate.revision }],
-    }, 'B 端人工写入')
-    assert(conflicted.status === 'conflict' && conflicted.conflict?.conflictId, '人工写入登记冲突而不是直接提交')
-    const conflictId = conflicted.conflict.conflictId
-    const choseHuman = await runCommand(hostB, `core02-choose-human-${run}`, 'collaboration.conflict.choose', {
-      conflictId,
-      choice: 'human',
-    }, 'B 端选择人工优先')
-    assert(
-      choseHuman.result?.sessions?.[0]?.sessionKey === a.result?.session?.sessionKey,
-      '人工优先挂起的是写入所属端 A 的会话，而不是 B 自己的同名会话',
-    )
-    const heldA = await hostA.api('/dailyscreen/api/collaboration/overview')
-    const heldSessionA = (heldA.body?.sessions ?? []).find((row) => row?.sessionKey === a.result?.session?.sessionKey)
-    assert(heldSessionA?.hold?.state === 'held', 'A 的会话被挂起')
-    const choseAgent = await runCommand(hostB, `core02-choose-agent-${run}`, 'collaboration.conflict.choose', {
-      conflictId,
-      choice: 'agent',
-    }, 'B 端改判 Agent 优先')
-    assert(
-      choseAgent.result?.sessions?.[0]?.sessionKey === a.result?.session?.sessionKey,
-      '改判 Agent 优先解除的仍是 A 的会话',
-    )
-    const releasedA = await hostA.api('/dailyscreen/api/collaboration/overview')
-    const releasedSessionA = (releasedA.body?.sessions ?? []).find((row) => row?.sessionKey === a.result?.session?.sessionKey)
-    assert(releasedSessionA?.hold?.state === 'released', '改判后 A 的业务挂起解除')
-    assert(
-      releasedSessionA?.nativeHold?.state === 'release-pending',
-      '改判后 A 收到结束原生占位的意图，而不是继续挂起',
-    )
-    const overviewBAfter = await hostB.api('/dailyscreen/api/collaboration/overview')
-    const sessionBAfter = (overviewBAfter.body?.sessions ?? []).find((row) => row?.sessionKey === b.result?.session?.sessionKey)
-    assert(sessionBAfter?.hold?.state === 'none', 'B 自己的同名会话没有被误挂起')
-    await runCommand(hostA, `core02-settle-a-${run}`, 'collaboration.write.settle', {
-      requestId: domainRequest,
-      status: 'failed',
-      note: '跨端验收占位写入，不提交业务事实',
-    }, '结算 A 端占位写入')
+    const b = await link(hostB, 'b')
+    assert(a.session.sessionKey !== b.session.sessionKey, '同名会话按 Profile 分开记录')
+    assert(a.session.ownerProfileKey !== b.session.ownerProfileKey, '两端各自拥有独立会话')
+    assert(a.reference.refId !== b.reference.refId, '同名会话的只读引用不串用')
+    // 在途碰撞由 test_cross_host_business 与 test_business_plans 的真实业务计划覆盖。
   })
 
   await scenario('首端进程结束（SIGTERM）：另一端继续使用原实例', async () => {

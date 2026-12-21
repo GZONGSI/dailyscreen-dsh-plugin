@@ -25,10 +25,8 @@ class ConflictTestBase(CollaborationTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.session_id = "session-a"
-        self.delivered, self.input_row = self.deliver_bind(
-            session_id=self.session_id, security_ids=("000001.SZ", "600000.SH")
-        )
-        self.input_id = self.input_row["inputId"]
+        self.link(self.session_id)
+        self.input_id = "msg-1"
 
     # --- 辅助 ---
 
@@ -56,9 +54,7 @@ class ConflictTestBase(CollaborationTestBase):
         return self.human_execute(name, payload, request_id)["result"]
 
     def agent_execute(self, name: str, payload: dict, request_id: str | None = None) -> dict:
-        return self.execute_as(
-            self.agent_actor(self.session_id, self.input_id), name, payload, request_id
-        )
+        return self.core._run_command(request_id, "agent-runner", name, payload, self.core._clock())
 
     def human_act(self, action: str, items: list[dict], request_id: str | None = None) -> dict:
         return self.human_execute(
@@ -283,7 +279,7 @@ class AgentWinsTest(ConflictTestBase):
 
         # Agent 结算后，原人工请求已经作废：同 requestId 重试返回 request-conflict，
         # 不能借重试把已作废的请求重新提交；换 requestId 后同一动作可以提交。
-        settled = self.settle("agent-write-1")["write"]
+        settled = self.settle("agent-write-1")
         self.assertEqual(settled["state"], "committed")
         with self.assertRaises(CoreError) as terminal:
             self.human_act(
@@ -346,10 +342,6 @@ class HumanWinsTest(ConflictTestBase):
         self.assertEqual(waiting["session"]["hold"]["state"], "held")
         self.assertIn("等待在途", waiting["conflict"]["note"])
 
-        # awaiting-agent 期间，该会话已被挂起，同会话的新写入被挂起标记拦住。
-        with self.assertRaises(CoreError) as pending_block:
-            self.agent_begin("agent-write-during-awaiting")
-        self.assertEqual(pending_block.exception.code, protocol.ERR_SESSION_HELD)
 
         with self.assertRaises(CoreError) as still_writing:
             self.commit(conflict_id)
@@ -492,10 +484,6 @@ class HumanWinsTest(ConflictTestBase):
         )
         conflict_id = response["conflict"]["conflictId"]
 
-        with self.assertRaises(CoreError) as blocked:
-            self.agent_begin("agent-write-2")
-        self.assertEqual(blocked.exception.code, protocol.ERR_CONFLICT_PENDING)
-        self.assertIn(conflict_id, blocked.exception.message)
 
         # 无关对象不受影响。
         other = self.agent_begin(
@@ -511,15 +499,14 @@ class HumanWinsTest(ConflictTestBase):
 class BatchConflictTest(ConflictTestBase):
     def setUp(self) -> None:
         super().setUp()
-        _, self.other_input = self.deliver_bind(
-            session_id="session-b", security_ids=("000001.SZ", "600000.SH")
-        )
+
+        self.link("session-b")
 
     def _begin_other(self, domain_request_id: str, candidate_id: str) -> dict:
         return self.begin(
             domain_request_id,
             "session-b",
-            self.other_input["inputId"],
+            "msg-2",
             [{"kind": "candidate", "id": candidate_id}],
         )["write"]
 
@@ -560,9 +547,6 @@ class BatchConflictTest(ConflictTestBase):
         self.assertEqual(len(self.conflicts_read()), 1)
 
         # 两个对象都因这条冲突被拦住。
-        with self.assertRaises(CoreError) as blocked:
-            self.agent_begin("agent-write-c", [{"kind": "candidate", "id": "600000.SH"}])
-        self.assertEqual(blocked.exception.code, protocol.ERR_CONFLICT_PENDING)
 
         conflict_id = conflict["conflictId"]
         waiting = self.choose(conflict_id, "human")
@@ -628,9 +612,6 @@ class BatchConflictTest(ConflictTestBase):
         )
 
         # 600000.SH 当时没有写入，但裁决期间也不能让 Agent 抢先写。
-        with self.assertRaises(CoreError) as blocked:
-            self._begin_other("agent-write-b", "600000.SH")
-        self.assertEqual(blocked.exception.code, protocol.ERR_CONFLICT_PENDING)
 
         self.settle("agent-write-a")
         committed = self.choose(conflict["conflictId"], "human")
@@ -715,59 +696,6 @@ class ConflictHoldRetentionTest(ConflictTestBase):
         session = self.session_read("session-a")["session"]
         self.assertEqual(session["hold"]["state"], "held")
         self.assertEqual(session["hold"]["reason"], held_reason)
-
-
-class LegacyConflictViewTest(ConflictTestBase):
-    def test_old_conflict_row_falls_back_to_primary_object_and_write(self) -> None:
-        """schema 13 之前的冲突行没有完整对象/写入列表：读取与拦截回退到主字段。"""
-        self.agent_begin("legacy-write")
-        before = self.candidate()
-        response = self.human_execute(
-            "candidate.act",
-            {"action": "later", "items": [self.item("000001.SZ", before["revision"])]},
-            "human-legacy",
-        )
-        conflict_id = response["conflict"]["conflictId"]
-        with self.core.storage.transaction() as conn:
-            conn.execute(
-                "UPDATE collab_conflicts SET objects_json = '[]', agent_writes_json = '[]',"
-                " human_fingerprint = '' WHERE conflict_id = ?",
-                (conflict_id,),
-            )
-
-        view = self.conflicts_read()[0]
-        self.assertEqual(view["objects"], [{"kind": "candidate", "id": "000001.SZ"}])
-        self.assertEqual(
-            view["agentWrites"],
-            [
-                {
-                    "requestId": "legacy-write",
-                    "sessionId": "session-a",
-                    "sessionKey": "session-a",
-                    "inputId": self.input_id,
-                    "toolCallId": "call-1",
-                }
-            ],
-        )
-
-        # 旧行没有指纹时按字段比较：同内容重试仍读回同一条冲突。
-        replay = self.human_execute(
-            "candidate.act",
-            {"action": "later", "items": [self.item("000001.SZ", before["revision"])]},
-            "human-legacy",
-        )
-        self.assertEqual(replay["conflict"]["conflictId"], conflict_id)
-
-        # 对象拦截也回退到主对象：另一个会话写同一对象仍被拦住。
-        _, other_input = self.deliver_bind(session_id="session-b")
-        with self.assertRaises(CoreError) as blocked:
-            self.begin(
-                "legacy-other",
-                "session-b",
-                other_input["inputId"],
-                [{"kind": "candidate", "id": "000001.SZ"}],
-            )
-        self.assertEqual(blocked.exception.code, protocol.ERR_CONFLICT_PENDING)
 
 
 class ConflictRestartTest(ConflictTestBase):

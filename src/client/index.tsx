@@ -11,6 +11,7 @@
  * @module client
  */
 
+import { BusinessControl } from './business.tsx'
 import * as React from 'react'
 
 import { PLUGIN_ID } from '../contracts/api.ts'
@@ -97,7 +98,7 @@ interface SessionsLike {
   list?: {
     getSnapshot?(): {
       ids?: readonly unknown[]
-      byId?: Record<string, { updatedAt?: unknown } | undefined>
+      byId?: Record<string, { updatedAt?: unknown; origin?: string } | undefined>
     }
   }
 }
@@ -484,6 +485,34 @@ function installRightBar(scope: Record<string, unknown>, slots: ClientSlots, hos
       console.warn('DailyScreen: 右栏页签类型注册失败（宿主可能已注册同名类型）。', cause)
       return () => {}
     }
+    const available = ({ sessionId }: { sessionId: string }) => {
+      const sessions = readService(host, 'sessions') as SessionsLike | undefined
+      const summary = sessions?.list?.getSnapshot?.().byId?.[sessionId]
+      return !!sessionId && readMounted(sidebarRight) === sessionId && summary?.origin !== 'subagent'
+    }
+    const open = (session: { sessionId: string }) => {
+      if (available(session)) sidebarRight.openTab?.(WORKBENCH_TAB_KIND)
+    }
+    const inject = (host as ClientContext).inject
+    if (inject) disposers.push(inject.call(host, ['commandUi'], services => {
+      const commands = readService(services, 'commandUi') as { register(spec: unknown): () => void }
+      try {
+        return commands.register({
+          name: 'dailyscreen', label: () => '启用 DailyScreen',
+          description: () => '打开当前会话的研究工作台', available,
+          ui: { kind: 'action', run: open },
+        })
+      } catch (cause) {
+        console.warn('DailyScreen 命令不可用，请通过输入框按钮打开工作台。', cause)
+      }
+    }) ?? (() => {}))
+    disposers.push(slots.inject('conversation.input.left', () => slots.register(
+      { name: 'conversation.input.left', id: 'dailyscreen-research', order: 40, label: () => 'DailyScreen' },
+      ({ sessionId }) => typeof sessionId === 'string' && available({ sessionId }) ? (
+        <BusinessControl key={sessionId} sessionId={sessionId} current={() => available({ sessionId })}
+          open={() => open({ sessionId })} icon={<DailyScreenIcon size={17} />} />
+      ) : null,
+    )))
     disposers.push(slots.inject(RIGHT_TAB_SLOT, () => slots.register(
       { name: RIGHT_TAB_SLOT, key: WORKBENCH_TAB_ID },
       (props: Record<string, unknown>) => (

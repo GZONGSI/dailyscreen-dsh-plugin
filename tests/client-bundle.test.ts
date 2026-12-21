@@ -314,8 +314,8 @@ function expectWorkbench(registrations: Registration[]): void {
   assert.ok(names.includes('sidebar.right.pane.tab'), '应当注册会话右栏页签 body')
   assert.equal(
     registrations.some((entry) => entry.name === 'conversation.input.left'),
-    false,
-    '会话内入口是右栏自身的页签菜单，不应再占输入工具行',
+    true,
+    '普通会话提供研究范围入口',
   )
   assert.equal(
     registrations.some((entry) => entry.name === 'conversation.session.header.utilities'),

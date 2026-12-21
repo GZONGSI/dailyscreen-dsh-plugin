@@ -48,7 +48,6 @@ import { SAMPLE_POOL, SAMPLE_WATCHLIST, resetClassificationFilters } from './imp
 const STATUS = '/dailyscreen/api/status'
 const API = '/dailyscreen/api'
 const OVERVIEW = `${API}/collaboration/overview`
-const DELIVER = `${API}/collaboration/deliver`
 const HOLD = `${API}/collaboration/hold`
 const RESUME = `${API}/collaboration/resume`
 const CONFLICT = `${API}/collaboration/conflict`
@@ -1023,19 +1022,13 @@ export async function verifyRestart({
 
     // --- C-1：重启前的挂起 + 合成待裁决冲突 -------------------------------
     reporter.step(`${label}：C 重启前（链接会话挂起 + 挂起期间消息 + 待裁决冲突）`)
-    const deliverC = await post(DELIVER, {
-      requestId: `verify-restart-deliver-${stamp}`,
+    const linked = await post(`${API}/collaboration/reference`, {
       sessionId: sessionA,
       label: `${label} 重启核对范围`,
-      scope: {
-        kind: 'securities',
-        label: `${label} 重启核对范围`,
-        securities: [scopeSecurity],
-        filters: null,
-      },
-      reference: { source: 'candidate-list', applied: null, securityCount: 1, securities: [scopeSecurity] },
+      object: { kind: 'security', id: scopeSecurity.securityId, code: scopeSecurity.code, name: scopeSecurity.name },
+      conditions: { source: 'security-detail', filters: null, groupId: null },
     })
-    check(deliverC.status === 200 && deliverC.body?.session?.sessionId === sessionA, `${label}：交付把会话 A 登记为已关联（HTTP ${deliverC.status}）`, { required: true })
+    check(linked.status === 200 && linked.body?.reference?.sessionId === sessionA, label + '：固定引用关联会话 A', { required: true })
     const holdA = await post(HOLD, { sessionId: sessionA, reason: `${label} 冷启动挂起 ${stamp}` })
     check(holdA.status === 200, `${label}：POST /collaboration/hold 成功（HTTP ${holdA.status}）`)
     check(holdA.body?.session?.hold?.state === 'held', `${label}：Core 挂起状态为 held（${holdA.body?.session?.hold?.state}）`)

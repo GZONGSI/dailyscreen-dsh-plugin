@@ -45,7 +45,6 @@ const DURABLE_COMMANDS = new Set([
   'monitoring.rule.update',
   'monitoring.review.save',
   'monitoring.hit.view',
-  'collaboration.deliver',
   'collaboration.hold',
   'collaboration.resume',
   'collaboration.conflict.choose',
@@ -60,6 +59,7 @@ export function isDurableCommand(name: string): boolean {
 
 /** 一条待核对操作。 */
 export interface PendingRecord {
+  collaborationVersion?: number
   requestId: string
   commandName: string
   input: JsonObject
@@ -116,6 +116,7 @@ export class PendingStore {
     if (!isDurableCommand(command.name)) return 'untracked'
     const stamp = this.#now()
     const record: PendingRecord = {
+      ...(command.name.startsWith('collaboration.') ? { collaborationVersion: 2 } : {}),
       requestId,
       commandName: command.name,
       input: command.input ?? {},
@@ -185,7 +186,7 @@ export class PendingStore {
       ) {
         return null
       }
-      if (RETIRED_COMMANDS.has(row.commandName)) {
+      if (RETIRED_COMMANDS.has(row.commandName) || (row.commandName.startsWith('collaboration.') && row.collaborationVersion !== 2)) {
         unlinkSync(path)
         return null
       }

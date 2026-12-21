@@ -20,7 +20,7 @@ import type {
   PageReferenceSource,
   PageObjectRef,
 } from '../contracts/collaboration.ts'
-import type { ScopeFilters } from '../contracts/collaboration.ts'
+import { filtersText, type ScopeFilters } from '../contracts/collaboration.ts'
 import { fetchPageReference, fixPageReference } from './api.ts'
 import { messageOf } from './error.ts'
 import { button, note } from './theme.ts'
@@ -79,6 +79,7 @@ export interface ReferenceTriggerSource {
   showGroupTitle?: boolean
   candidates(session: { sessionId: string }, request: { query: string; signal: AbortSignal }): Promise<readonly unknown[]>
   onPick(pick: unknown): unknown
+  openReference?(session: { sessionId: string }, reference: { ref: string }): boolean
   codec: ReferenceCodec
 }
 
@@ -105,6 +106,32 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
       showGroupTitle: true,
       candidates: async () => [],
       onPick: () => undefined,
+      openReference: ({ sessionId }, { ref }) => {
+        const dialog = document.createElement('dialog')
+        dialog.style.cssText = 'max-width:min(36rem,90vw);max-height:70vh;overflow:auto;border-radius:12px;padding:16px'
+        const content = document.createElement('div')
+        content.style.whiteSpace = 'pre-wrap'
+        content.textContent = '读取研究范围…'
+        const close = document.createElement('button')
+        close.textContent = '关闭'
+        close.onclick = () => dialog.close()
+        dialog.append(close, content)
+        dialog.onclose = () => dialog.remove()
+        document.body.append(dialog)
+        dialog.showModal()
+        void fetchPageReference(ref).then(({ reference }) => {
+          if (sessionId !== reference.sessionId) throw new Error('该引用属于其他会话')
+          const { object, conditions, label, fixedAt } = reference
+          content.textContent = [
+            label, new Date(fixedAt).toLocaleString(),
+            { 'candidate-list': '候选选区', 'observation-list': '观察列表', 'security-detail': '证券详情',
+              'monitoring-rules': '监控规则', 'monitoring-hits': '监控结果' }[conditions.source],
+            filtersText(conditions.filters) ?? '',
+            ...(object.securities ?? []).map((item, i) => `${i + 1}. ${item.securityId} ${item.name}`),
+          ].join('\n')
+        }).catch(error => { content.textContent = messageOf(error) })
+        return true
+      },
       codec: {
         clipboardText: (ref) => `@${ref}`,
         serialize: async (ref) => {
@@ -185,11 +212,11 @@ function sessionScope(host: ReferenceHostContext | null, sessionId: string | nul
 }
 
 /** 交给宿主草稿的版本校验和引用序列化。 */
-export function insertNativeReference(attachment: ReferenceAttachment, reference: ReferenceInsertLike): boolean {
+export function insertNativeReference(attachment: ReferenceAttachment, reference: ReferenceInsertLike, captured?: TokenSpanLike): boolean {
   const scope = sessionScope(attachment.host, attachment.sessionId)
   if (scope === null || typeof scope.bail !== 'function' || attachment.inputActions === null) return false
   try {
-    const span = attachment.inputActions.captureInsertion()
+    const span = captured ?? attachment.inputActions.captureInsertion()
     return scope.bail(scope, 'slash/input-insert-reference', { reference, span }) === true
   } catch {
     return false
@@ -207,8 +234,9 @@ export async function attachReference(
   if (attachment.sessionId === null || attachment.inputActions === null) {
     return { kind: 'unavailable', message: '独立主区没有会话输入。请先在 DSH 会话右栏打开工作台，再插入引用。' }
   }
-  let fixed
+  let fixed, span
   try {
+    span = attachment.inputActions.captureInsertion()
     fixed = await fixPageReference({
       sessionId: attachment.sessionId,
       object: target.object,
@@ -225,7 +253,10 @@ export async function attachReference(
     // 不指定领域图标：宿主用 `@` 标记渲染，明确这是“本条输入采用的引用”。
     clipboardText: `@${fixed.reference.label}`,
   }
-  if (!insertNativeReference(attachment, reference)) {
+  const sidebar = attachment.host?.get?.('sidebarRight') as { mounted?: { getSnapshot?(): unknown } } | undefined
+  const current = sidebar?.mounted?.getSnapshot?.()
+  if (fixed.reference.sessionId !== attachment.sessionId || (current !== undefined && current !== attachment.sessionId) ||
+      !insertNativeReference(attachment, reference, span)) {
     return { kind: 'unavailable', message: '这次没有插入：输入框正在发送或草稿刚被修改，请再点一次。' }
   }
   return { kind: 'inserted', reference: { refId: fixed.reference.refId, label: fixed.reference.label } }

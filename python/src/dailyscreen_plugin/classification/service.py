@@ -93,7 +93,7 @@ class ClassificationService:
         offset = _int(payload.get("offset"), "offset", 0, 1_000_000, 0)
         allowed = scoped_security_ids(payload)
         now = self._clock()
-        if allowed is not None:
+        if allowed is not None or payload.get("research") is True:
             with self._storage.transaction(read_only=True) as conn:
                 return self._scoped_queue(conn, allowed, payload, limit=limit, offset=offset)
         with self._storage.transaction(read_only=True) as conn:
@@ -111,10 +111,10 @@ class ClassificationService:
             return result
 
     def _scoped_queue(
-        self, conn: sqlite3.Connection, allowed: set[str], payload: dict[str, Any],
+        self, conn: sqlite3.Connection, allowed: set[str] | None, payload: dict[str, Any],
         *, limit: int, offset: int,
     ) -> dict[str, Any]:
-        """按固定交付范围读取（Agent 工具）：不读写工作队列位置。"""
+        """研究查询可明确限定证券集合：不读写工作队列位置。"""
         filters = normalize_filters(payload.get("filters"))
         sort = normalize_sort(payload.get("sort"))
         search = normalize_search(payload.get("search"))
@@ -123,7 +123,7 @@ class ClassificationService:
             raise invalid("states 必须是候选状态数组")
         rows = [
             row for row in self._rows(conn)
-            if row["securityId"] in allowed and (not states or row["state"] in states)
+            if (allowed is None or row["securityId"] in allowed) and (not states or row["state"] in states)
         ]
         matching = self._matching(rows, filters, search=search, today=beijing_day(self._clock()))
         ordered = self._ordered(matching, sort)

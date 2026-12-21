@@ -4,11 +4,11 @@
  * 职责边界（见 docs/architecture.md 第 4 节与 `.local/probe/05/wiring-report.md`）：
  * - Session、原生队列、执行、模型审批、子代理创建归 DSH；这里只保存「显式关联」、
  *   每条输入固定的领域依据、手动挂起的原生控制，以及在途写入/冲突的编排。
- * - `agent/inbox/inserted` 是非等待通知，只能用来**先**把 `dsi_` 标记绑到 Core；
+ * - `agent/inbox/inserted` 是非等待通知，先固定本条消息的模式上限并绑定只读引用。
  *   真正的执行前闸门是 `agent/pre-step`，在那里等待绑定落库并核对。
  * - `pre-step` 的 reject 会结算掉已领取消息，所以**挂起绝不能靠 reject**：持久挂起靠
  *   `cancel(..., {keepInbox:true})` + `runMaintenance` 占住领取（见 collaboration-hold）。
- * - 工具只在关联会话中可见（root ctx 注册 + `when` 内存白名单），Execute 侧的身份
+ * - 普通会话可发现研究工具，写入工具另行检查关联和真实输入，Execute 侧的身份
  *   由这里从真实 agent/callId 填入，Core 不接受模型自报。
  *
  * 本文件不 import 宿主包：宿主服务（tools/skills/sessionController）一律按结构化切片
@@ -16,6 +16,10 @@
  * @module host/collaboration
  */
 
+import { researchMarketEnabled } from './research-market.ts'
+import { listLocalResearch, readLocalResearch } from './local-research.ts'
+import { toolDefinition } from './collaboration-tools.ts'
+import { BusinessOperations, businessTool } from './business.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,9 +30,6 @@ import type {
   ChooseConflictRequest,
   CollaborationConflict,
   CollaborationConflictResult,
-  CollaborationDeliverResult,
-  CollaborationDelivery,
-  CollaborationInput,
   CollaborationOverview,
   CollaborationScope,
   CollaborationSession,
@@ -37,12 +38,8 @@ import type {
   CollaborationTargetSession,
   CollaborationWrite,
   ContextRefView,
-  DeliveryReference,
-  DeliveryRequest,
   DomainReceiptEnvelope,
-  DailyscreenDecideArgs,
   DailyscreenMonitorArgs,
-  DailyscreenNoteArgs,
   DailyscreenOutcomeArgs,
   DailyscreenReadArgs,
   DomainToolResult,
@@ -58,17 +55,16 @@ import type {
   OutcomeValidateView,
   PageObjectKind,
   PageObjectRef,
+  ScopeSecurity,
   PageReference,
   PageReferenceBinding,
   PageReferenceConditions,
   ResumeResult,
   ScopeFilters,
-  ScopeView,
   WriteObjectRef,
 } from '../contracts/collaboration.ts'
 import {
   buildContextRefLine,
-  buildDeliveryDraft,
   contextRefIds,
   deliveryTokens,
   COLLABORATION_ERRORS,
@@ -114,7 +110,6 @@ import {
 export type {
   BlockedExecutionsResult,
   CollaborationConflictResult,
-  CollaborationDeliverResult,
   CollaborationSessionsResult,
   DomainReceiptEnvelope,
   HoldResult,
@@ -160,7 +155,7 @@ const OUTCOME_REQUIRED_FIELDS: string[] = [
 ]
 
 /** 引用可指向的页面对象种类；与契约 `PageObjectKind` 一致，用于请求体前置校验。 */
-const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group']
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules']
 
 /** 引用插入来源；与契约 `PageReferenceSource` 一致，用于请求体前置校验。 */
 const PAGE_REFERENCE_SOURCES: readonly PageReferenceConditions['source'][] = [
@@ -168,6 +163,7 @@ const PAGE_REFERENCE_SOURCES: readonly PageReferenceConditions['source'][] = [
   'candidate-list',
   'observation-list',
   'monitoring-hits',
+  'monitoring-rules',
 ]
 
 /** 协作 Adapter 需要的 Core 面；由 `PluginRuntime` 的薄包装提供。 */
@@ -257,18 +253,12 @@ interface LinkState {
 /** 子会话登记结果：固定父输入与重登记所需的原生身份。 */
 interface ChildLink {
   parentSessionId: string
-  /** 登记时固定的父输入；父会话那会儿还没委派时为 null（之后可重登记补上）。 */
-  parentInputId: string | null
   runId: string
   provider: string
   local: boolean
 }
 
-interface BindOutcome {
-  ok: boolean
-  inputId?: string
-  reason?: string
-}
+
 
 interface BlockedRecord {
   at: string
@@ -331,17 +321,17 @@ interface ToolContext {
   exec: CollaborationToolExecution
 }
 
-/** 一条只读依据可解析出的证券（页面对象引用或已交付范围）。 */
+/** 一条只读依据可解析出的证券（页面对象引用或研究范围）。 */
 interface AuthorizedSecurity {
   securityId: string
   code: string | null
   name: string | null
 }
 
-/** 本次调用实际可读的证券范围。`reference` 优先于交付范围。 */
+/** 本次调用实际可读的证券范围。`reference` 优先于研究范围。 */
 interface AuthorizedScope {
   securities: AuthorizedSecurity[]
-  source: 'reference' | 'delivery'
+  source: 'reference' | 'query' | 'supplement'
   contextRefs: string[]
 }
 
@@ -374,6 +364,8 @@ function marketReadKey(
 export interface CollaborationAdapterOptions {
   core: CollaborationCore
   /** 本端 Profile 身份；决定会话归属、旧会话认领与原生挂起由谁执行。 */
+  workerReady?: () => boolean
+  researchDirectory?: () => Promise<string | null>
   archiveResearch?: (name: string, bytes: Uint8Array, kind?: 'methods') => Promise<unknown>
   identity?: HostIdentity
   /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
@@ -434,10 +426,6 @@ function asString(value: unknown): string | null {
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
-}
-
-function isChildHeader(header: SessionHeaderLike | undefined): boolean {
-  return header?.origin === 'subagent' && typeof header.parentSession === 'string'
 }
 
 /** 等一个 promise + 有界超时；超时不取消底层工作。 */
@@ -515,24 +503,6 @@ function requireString(value: unknown, field: string): string {
   return value.trim()
 }
 
-function readDeliverRequest(body: unknown): { request: DeliveryRequest; requestId?: string } {
-  if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
-  const sessionId = requireString(body.sessionId, 'sessionId')
-  const label = requireString(body.label, 'label')
-  const scope = body.scope
-  const reference = body.reference
-  if (!isRecord(scope)) throw new HttpError(400, 'invalid-input', 'scope 必须是对象')
-  if (!isRecord(reference)) throw new HttpError(400, 'invalid-input', 'reference 必须是对象')
-  const requestId = body.requestId === undefined ? undefined : requireString(body.requestId, 'requestId')
-  const request: DeliveryRequest = {
-    sessionId,
-    label,
-    scope: scope as unknown as CollaborationScope,
-    reference: reference as unknown as DeliveryReference,
-  }
-  return requestId === undefined ? { request } : { request, requestId }
-}
-
 function readHoldRequest(body: unknown): HoldRequest {
   if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请求体必须是 JSON 对象')
   return {
@@ -584,6 +554,7 @@ function readFixReferenceRequest(body: unknown): FixReferenceRequest {
     label,
     object: {
       kind: kind as PageObjectKind,
+      ...(kind === 'securities' ? { securities: object.securities as ScopeSecurity[] } : {}),
       id,
       code: typeof object.code === 'string' ? object.code : null,
       name: typeof object.name === 'string' ? object.name : null,
@@ -600,6 +571,9 @@ function readFixReferenceRequest(body: unknown): FixReferenceRequest {
  * 一个插件实例一个协作 Adapter。`start()` 注册监听与工具；`dispose()` 全部卸载。
  */
 export class CollaborationAdapter implements CollaborationToolHost {
+  readonly #guests = new Set<string>()
+  readonly #childScopes = new Map<string, AuthorizedScope>()
+  readonly #business: BusinessOperations
   readonly #core: CollaborationCore
   readonly #options: CollaborationAdapterOptions
   readonly #identity: HostIdentity
@@ -609,21 +583,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #childLinks = new Map<string, ChildLink>()
   readonly #childRegistrations = new Map<string, Promise<boolean>>()
   /** 关联会话当前步骤授权的 inputId（普通会话；子会话用 #childLinks）。 */
-  readonly #activeInputs = new Map<string, string>()
   /** inbox 插入后异步绑定的结果；pre-step 等它。 */
-  readonly #bindings = new Map<string, Promise<BindOutcome>>()
   /** 原生页面对象引用的入队绑定结果；pre-step 等它（失败不 reject）。 */
   readonly #refBindings = new Map<string, Promise<RefBindOutcome>>()
   /** 本条输入实际采用的只读引用（session → 本步可用引用）；工具按此解析 contextRef。 */
+  readonly #marketTasks = new Map<string, { refused?: boolean; used: Set<string>; tail: Promise<void> }>()
+  readonly #missingRefs = new Map<string, string[]>()
+  readonly #rankings = new Map<string, Map<string, { ids: string[]; scope: AuthorizedScope }>>()
   readonly #activeContexts = new Map<string, ActiveContext[]>()
   /** 本会话已完成的行情读取；成果戳必须复用同一份，不在保存时重新取数。 */
   readonly #marketReads = new Map<string, MarketReadRecord>()
   /** 页面对象引用不可用的内存诊断（最多 50 条）。 */
   readonly #contextIssues: ContextIssue[] = []
-  /** 在途领域写入：requestId → 结算函数（供冲突 commit 判定 agent-still-writing）。 */
-  readonly #writes = new Map<string, { promise: Promise<void>; settle: () => void }>()
-  /** 已读取过的冲突：commit 时用其中的 agentWriteRequestId 对照本进程在途写入。 */
-  readonly #conflicts = new Map<string, CollaborationConflict>()
   readonly #skillDisposers = new Map<string, () => void>()
   /** 静态 Skill 注册的进行中标记；同会话并发 ensure 时只做一次。 */
   readonly #skillBusy = new Set<string>()
@@ -640,9 +611,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
   #reconciling = false
   readonly #nativeIntents = new Map<string, { intentId: string; task: Promise<NativeHoldOutcome> }>()
   readonly #queuedTargets = new Map<string, 'next-turn' | 'next-step'>()
-  readonly #claimingSessions = new Set<string>()
 
   constructor(options: CollaborationAdapterOptions) {
+    this.#business = new BusinessOperations(options.core)
     this.#core = options.core
     this.#options = options
     this.#identity = options.identity ?? {
@@ -714,8 +685,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
       if (agent === null || message === null) return
       const messageId = asString(message.id)
       if (messageId !== null) {
+        this.#business.discard(agent.id, messageId)
         this.#queuedTargets.delete(`${agent.id}:${messageId}`)
-        this.#bindings.delete(`${agent.id}:${messageId}`)
         this.#refBindings.delete(`${agent.id}:${messageId}`)
       }
     })
@@ -747,17 +718,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
     for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
     this.#skillDisposers.clear()
     this.#skillBusy.clear()
-    for (const [, write] of this.#writes) write.settle()
-    this.#writes.clear()
-    this.#bindings.clear()
     this.#refBindings.clear()
+    for (const id of this.#business.tasks.keys()) this.#business.end(id)
+    this.#marketTasks.clear()
+    this.#missingRefs.clear()
+    this.#rankings.clear()
     this.#activeContexts.clear()
     this.#contextIssues.length = 0
-    this.#activeInputs.clear()
     this.#childLinks.clear()
     this.#childRegistrations.clear()
     this.#links.clear()
-    this.#conflicts.clear()
     this.#agents.clear()
     this.#ctx = null
   }
@@ -817,8 +787,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const raw = await this.#core.read('collaboration.session', { sessionId: id })
     return {
       session: raw.session as unknown as CollaborationSessionRead['session'],
-      deliveries: asArray(raw.deliveries) as unknown as CollaborationSessionRead['deliveries'],
-      inputs: asArray(raw.inputs) as unknown as CollaborationSessionRead['inputs'],
       writes: asArray(raw.writes) as unknown as CollaborationSessionRead['writes'],
       conflicts: asArray(raw.conflicts) as unknown as CollaborationSessionRead['conflicts'],
     }
@@ -862,54 +830,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
       }
     }
     // 本机原生目录是认领证据，下面补充的 Core 关联只用于显示。
-    const native = new Set(seen)
     // 会话目录给不出 title（Host summary 没有），但已关联的会话必须出现在选择列表里。
     for (const sessionId of this.#links.keys()) {
       if (seen.has(sessionId)) continue
       seen.add(sessionId)
       items.push(this.#targetSession(sessionId, null))
     }
-    // 旧包记录：只有本端确实能从原生会话目录看到它，才由本 Profile 认领。
-    try {
-      const raw = await this.#core.read('collaboration.overview')
-      for (const entry of asArray(raw.sessions)) {
-        const session = asRecord(entry)
-        if (session === null) continue
-        const sessionId = asString(session.sessionId)
-        if (sessionId === null || !native.has(sessionId)) continue
-        if (session.ownerProfileKey !== null) continue
-        await this.#claimSession(sessionId)
-      }
-    } catch (error) {
-      this.#log(`核对旧会话归属失败：${messageOf(error)}`)
-    }
     return reason === undefined ? { items } : { items, reason }
-  }
-
-  /** `POST /collaboration/deliver`：Core 生成 token/正文；Host 只登记关联并原样返回。 */
-  async deliver(body: unknown): Promise<CollaborationDeliverResult> {
-    const { request, requestId } = readDeliverRequest(body)
-    const result = await this.#core.execute({
-      requestId: requestId ?? randomUUID(),
-      actor: WEB_ACTOR,
-      command: { name: 'collaboration.deliver', input: request as unknown as JsonObject },
-    })
-    const delivery = asRecord(result.result.delivery) as unknown as CollaborationDelivery | null
-    const session = asRecord(result.result.session) as unknown as CollaborationSession | null
-    if (delivery === null || session === null) {
-      throw new HttpError(502, 'invalid-result', 'Core 的交付结果缺少 delivery/session')
-    }
-    this.#links.set(request.sessionId, {
-      linkedAt: asString(session.linkedAt) ?? this.#now(),
-      parentSessionId: session.parentSessionId,
-      hold: session.hold.state,
-    })
-    const agent = this.#agents.get(request.sessionId)
-    if (agent !== undefined) void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
-    const coreDraft = asString(delivery.draftText)
-    const draftText = coreDraft
-      ?? buildDeliveryDraft(request.label, request.scope, asString(delivery.token) ?? '')
-    return { delivery, session, draftText, ...(result.pendingAck === true ? { pendingRequestId: result.requestId } : {}) }
   }
 
   // --- 原生页面对象引用（工单 01） --------------------------------------
@@ -1139,7 +1066,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     if (action === 'commit') {
       const conflictId = requireString(body.conflictId, 'conflictId')
-      this.#assertNoInflight(conflictId)
       const result = await this.#core.execute({
         requestId: randomUUID(),
         actor: WEB_ACTOR,
@@ -1195,6 +1121,53 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   // --- 工具实现 ---------------------------------------------------------
 
+  #assertParent(exec: CollaborationToolExecution) {
+    const agent = exec.agent
+    if (agent && (agent.session?.header?.origin === 'subagent' || this.#childLinks.has(agent.id))) {
+      throw new CollaborationToolFailure('out-of-scope', '子任务仅可读取和分析，请由父会话汇总执行')
+    }
+  }
+
+  async #researchScope(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<AuthorizedScope> {
+    const agent = exec.agent
+    if (!agent?.id) throw new CollaborationToolFailure('input-missing', '缺少真实执行会话')
+    const child = agent.session?.header?.origin === 'subagent' || this.#childLinks.has(agent.id)
+    if (child && !this.#activeContexts.get(agent.id)?.length && !args.contextRef) {
+      const scope = this.#childScopes.get(agent.id)
+      if (!scope?.securities.length) throw new CollaborationToolFailure('input-not-ready', '子任务需要父会话明确分配研究对象')
+      return scope
+    }
+    if (args.supplement && !child && !args.contextRef) return { source: 'supplement', securities: [], contextRefs: [] }
+    if (child || args.contextRef ||
+        this.#activeContexts.get(agent.id)?.length || this.#missingRefs.get(agent.id)?.length) {
+      return this.#authorizedScope(args.contextRef ? [args.contextRef] : undefined, exec)
+    }
+    return { source: 'query', securities: [], contextRefs: [] }
+  }
+
+  #ranking(sessionId: string, args: DailyscreenReadArgs, scope: AuthorizedScope) {
+    const rankings = this.#rankings.get(sessionId) ?? new Map<string, { ids: string[]; scope: AuthorizedScope }>()
+    let rankingId = args.rankingId
+    if (args.securityIds !== undefined) {
+      const ids = args.securityIds
+      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
+          ids.some(id => typeof id !== 'string' || !isOutcomeSecurityId(id))) {
+        throw new CollaborationToolFailure('invalid-input', '请按原顺序列出 1 至 500 个不重复的证券身份')
+      }
+      const allowed = new Set(scope.securities.map(item => item.securityId))
+      if (allowed.size) for (const id of ids) this.#assertInScope(allowed, id)
+      rankingId = randomUUID()
+      rankings.set(rankingId, { ids: [...ids], scope })
+      if (rankings.size > 10) rankings.delete(rankings.keys().next().value!)
+      this.#rankings.set(sessionId, rankings)
+    }
+    if (!rankingId && rankings.size === 1) rankingId = rankings.keys().next().value
+    const ranking = rankingId && rankings.get(rankingId)
+    if (!ranking) throw new CollaborationToolFailure('context-unavailable', '缺少唯一排名，请确认原结果', [...rankings.keys()].join('、'))
+    return { rankingId, source: ranking.scope, total: ranking.ids.length,
+      securityIds: ranking.ids.slice(0, clampInteger(args.limit, ranking.ids.length, 1, 500)) }
+  }
+
   /** `dailyscreen_read` 的真实实现。 */
   async runRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const kind = args.kind
@@ -1214,8 +1187,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (kind === 'receipt') {
       const requestId = requireToolString(args.requestId, 'requestId', 'kind=receipt 需要 requestId')
       // 回执也是业务事实：先确认这条输入有固定依据，避免凭任意 requestId 探测别人的写入。
-      const context = await this.#contextOf(exec)
-      await this.#loadScopeView(context)
+      const context = this.#businessContext(exec)
+      if (/^(ds-op-|ds-undo-|business-)/.test(requestId)) {
+        throw new CollaborationToolFailure('invalid-input', '请通过 dailyscreen_history 核对有效期内的操作')
+      }
       const found = await this.#core.receipt(requestId)
       const receiptActor = asString(found.receipt.actorId)
       if (receiptActor !== context.sessionId) {
@@ -1233,44 +1208,66 @@ export class CollaborationAdapter implements CollaborationToolHost {
         throw new CollaborationToolFailure(
           'out-of-scope',
           `回执 ${requestId} 属于同一会话的另一条输入（${writeInputId}），不在本次输入依据内`,
-          '用当前输入发起的 requestId 重试，或让用户重新交付',
+          '用当前输入发起的 requestId 重试，或让用户重新附上引用',
         )
       }
       return { requestId, receipt: found.receipt, result: found.result }
     }
-    // 行情读取按页面对象引用（没有引用时按交付范围）界定；不要求输入已建立写入门控。
+    const agent = exec.agent
+    if (!agent?.id) throw new CollaborationToolFailure('input-missing', '缺少真实执行会话')
+    const child = agent.session?.header?.origin === 'subagent' || this.#childLinks.has(agent.id)
+    const offset = clampInteger(args.offset, 0, 0, 1_000_000)
+    const limit = clampInteger(args.limit, 50, 1, 500)
+    if (kind === 'statistics' || kind === 'research' || kind === 'progress' || kind === 'refresh') {
+      this.#assertParent(exec)
+      if (kind === 'statistics') return this.#core.read('stats.business', {
+        start: requireToolDate(args.start, 'start'), end: requireToolDate(args.end, 'end'),
+        groupId: args.filter?.groupId ?? null, granularity: args.period ?? 'day',
+      })
+      if (kind === 'progress') return this.#core.read('market.update', {
+        runId: requireToolString(args.runId, 'runId', '需要行情轮次'), itemOffset: offset, itemLimit: limit,
+      })
+      if (kind === 'refresh') return this.#refreshResearch(args, exec)
+      const dir = await this.#options.researchDirectory?.() ?? null
+      if (args.researchId) {
+        const { info, text } = await readLocalResearch(dir, args.researchId)
+        return { info, text: text.slice(offset, offset + 12000), offset, total: text.length }
+      }
+      const query = args.query?.trim().toLowerCase() ?? ''
+      const items = (await listLocalResearch(dir)).filter(item => [item.title, item.path, JSON.stringify(item.stamp)].join(' ').toLowerCase().includes(query))
+      return { items: items.slice(offset, offset + limit), total: items.length, offset }
+    }
     if (kind === 'market') return this.#marketRead(args, exec)
+    const scope = await this.#researchScope(args, exec)
+    if (kind === 'scope') return { scope, total: scope.securities.length, authorization: { kind: 'read-only' } }
+    if (kind === 'ranking') return this.#ranking(agent.id, args, scope)
     if (kind === 'batch') {
       const batchId = requireToolString(args.batchId, 'batchId', 'kind=batch 需要 batchId')
       const asOf = optionalToolDate(args.asOf, 'asOf')
       if (asOf === null) throw new CollaborationToolFailure('invalid-input', 'kind=batch 需要研究日 asOf')
-      const scope = await this.#authorizedScope(args.contextRef === undefined ? undefined : [args.contextRef], exec)
+      if (!scope.securities.length) throw new CollaborationToolFailure('invalid-input', '请指定批次内的证券集合或引用')
       return this.#core.read('import.research-batch', {
         batchId, asOf, securityIds: scope.securities.map((security) => security.securityId),
         offset: clampInteger(args.offset, 0, 0, 1_000_000),
         limit: clampInteger(args.limit, 20, 1, 100),
       })
     }
-    const context = await this.#contextOf(exec)
-    const view = await this.#loadScopeView(context)
-    if (kind === 'scope') return view as unknown as Record<string, unknown>
-    const securityIds = view.scope.securities.map((item) => item.securityId)
+    const securityIds = scope.securities.map(item => item.securityId)
     const allowed = new Set(securityIds)
-    const offset = args.offset ?? 0
-    const limit = Math.min(Math.max(args.limit ?? 50, 1), 500)
+    const filterIds: JsonObject = allowed.size ? { securityIds } : { research: true }
     if (kind === 'candidate') {
       const candidateId = requireToolString(args.candidateId ?? args.securityId, 'candidateId', 'candidate 读取需要 candidateId 或 securityId')
-      this.#assertInScope(allowed, candidateId)
+      if (allowed.size) this.#assertInScope(allowed, candidateId)
       return this.#core.read('candidate.detail', { candidateId, offset })
     }
     if (kind === 'notes') {
       const securityId = requireToolString(args.securityId ?? args.candidateId, 'securityId', 'notes 读取需要 securityId')
-      this.#assertInScope(allowed, securityId)
+      if (allowed.size) this.#assertInScope(allowed, securityId)
       return this.#core.read('note.list', { securityId, offset, limit: Math.min(limit, 50) })
     }
     if (kind === 'search') {
       const query = requireToolString(args.query, 'query', 'search 读取需要 query')
-      return this.#core.read('security.search', { securityIds, query, limit: Math.min(limit, 20) })
+      return this.#core.read('security.search', { ...filterIds, query, offset, limit: Math.min(limit, 20) })
     }
     if (kind === 'queue') {
       const filter = args.filter
@@ -1282,10 +1279,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
           : filter?.scope === 'processed' ? ['observed', 'dismissed', 'cleared']
             : ['pending', 'later', 'observed', 'dismissed', 'cleared']
       return this.#core.read('candidate.queue', {
-        securityIds, limit, offset, search: filter?.search ?? null,
+        ...filterIds, limit, offset, search: filter?.search ?? null,
         states,
         filters: {
-          importDate: filter?.importDate ?? null,
+          importDate: filter?.importDate ?? args.start ?? null,
+          importDateEnd: filter?.importDateEnd ?? args.end ?? null,
           states,
         },
         sort: { column: column ?? 'queue', direction: direction ?? 'asc' },
@@ -1293,84 +1291,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     if (kind === 'observation') {
       return this.#core.read('observation.view', {
-        securityIds, groupId: args.filter?.groupId ?? null, limit: Math.min(limit, 100), offset,
+        ...filterIds, groupId: args.filter?.groupId ?? null, limit: Math.min(limit, 100), offset,
       })
     }
     throw new CollaborationToolFailure('invalid-input', `不支持的读取种类：${String(kind)}`)
-  }
-
-  /** `dailyscreen_decide` 的真实实现：归类 / 观察，写入前 begin、结束 settle。 */
-  async runDecide(args: DailyscreenDecideArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
-    const action = args.action
-    if (
-      action !== 'later' && action !== 'dismiss' && action !== 'reclassify' && action !== 'clear'
-      && action !== 'observe' && action !== 'leave' && action !== 'star'
-    ) {
-      throw new CollaborationToolFailure('invalid-input', `不支持的动作：${String(action)}`)
-    }
-    if (action === 'star') {
-      const groupId = requireToolString(args.groupId, 'groupId', 'star 需要目标观察组 groupId')
-      const securityId = requireToolString(args.securityId, 'securityId', 'star 需要 securityId')
-      if (typeof args.starred !== 'boolean') {
-        throw new CollaborationToolFailure('invalid-input', 'star 需要明确的目标状态 starred（true/false）')
-      }
-      const expectedRevision = args.expectedRevision
-      if (expectedRevision === undefined) {
-        throw new CollaborationToolFailure(
-          'invalid-input',
-          'star 需要读到的目标观察组 revision（expectedRevision）；先读取观察组再提交',
-        )
-      }
-      return this.#write(
-        exec,
-        'observation.star.set',
-        {
-          groupId,
-          securityId,
-          starred: args.starred,
-          ...(args.reason === undefined ? {} : { reason: args.reason }),
-          expectedRevision,
-        } as unknown as JsonObject,
-        [
-          { kind: 'security', id: securityId },
-          { kind: 'observation-group', id: groupId },
-        ],
-        args.requestId,
-      )
-    }
-    const items = Array.isArray(args.items) ? args.items : []
-    if (items.length === 0) {
-      throw new CollaborationToolFailure('invalid-input', 'items 至少要包含一只证券；先读取事实再提交')
-    }
-    if (action === 'later' || action === 'dismiss' || action === 'reclassify' || action === 'clear') {
-      const commandItems = items.map((item) => ({
-        candidateId: requireToolString(item.candidateId, 'candidateId', 'items[].candidateId 不能为空'),
-        expectedRevision: item.expectedRevision,
-      }))
-      const objects: WriteObjectRef[] = commandItems.map((item) => ({ kind: 'candidate', id: item.candidateId }))
-      return this.#write(exec, 'candidate.act', { action, items: commandItems } as unknown as JsonObject, objects, args.requestId)
-    }
-    if (items.length !== 1) {
-      throw new CollaborationToolFailure(
-        'invalid-input',
-        '观察类动作一次只处理一只证券；请逐只调用并各自保留 requestId',
-      )
-    }
-    const item = items[0]!
-    const candidateId = requireToolString(item.candidateId, 'candidateId', 'items[].candidateId 不能为空')
-    const groupIds = Array.isArray(args.groupIds) ? args.groupIds : []
-    if ((action === 'observe' || action === 'leave') && groupIds.length === 0) {
-      throw new CollaborationToolFailure('invalid-input', `${action} 需要 groupIds；先读取观察组再提交`)
-    }
-    const input: JsonObject = {
-      candidateId,
-      expectedRevision: item.expectedRevision,
-      groupIds,
-      ...(args.expectedGroups === undefined
-        ? {}
-        : { expectedGroups: args.expectedGroups as unknown as JsonObject }),
-    }
-    return this.#write(exec, `observation.${action}`, input, [{ kind: 'candidate', id: candidateId }], args.requestId)
   }
 
   /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
@@ -1385,6 +1309,15 @@ export class CollaborationAdapter implements CollaborationToolHost {
       // 页面引用优先：从监控提示附上的引用固定评估日与结果 ID，可读回旧结果。
       const reference = await this.#monitorReference(exec, args.contextRef)
       if (reference !== null) return await this.#monitorHitsByReference(reference, args)
+      if (exec.agent?.id && !this.#activeContexts.get(exec.agent.id)?.length) {
+        await this.#researchScope({ kind: 'scope' }, exec)
+        const input: JsonObject = {}
+        for (const k of ['date', 'groupId', 'securityId', 'ruleKey'] as const) {
+          const v = args[k]
+          if (v !== undefined) input[k] = v
+        }
+        return this.#core.read('monitoring.hits', input)
+      }
       const scope = await this.#monitorHitScope(exec)
       // 固定范围前置交给 Core：securityIds 是交付证券，groupIds 是观察组引用。
       // Core 在合并与分页之前过滤，Host 不再后置过滤或重算统计。
@@ -1402,21 +1335,21 @@ export class CollaborationAdapter implements CollaborationToolHost {
           totals: { subjects: 0, rules: [] },
           emptyReason: null,
           scope: { securityIds: [], groupIds: [] },
-          nextStep: '本次输入只固定了监控规则管理范围，没有证券；只能读取规则或状态。要查看提示，请从工作台按证券或观察组重新交付。',
+          nextStep: '本次输入只固定了监控规则管理范围，没有证券；只能读取规则或状态。要查看提示，请从工作台按证券或观察组重新附上引用。',
         }
       }
       if (args.securityId !== undefined && !scope.allowed.has(args.securityId)) {
         throw new CollaborationToolFailure(
           'out-of-scope',
           `${args.securityId} 不在本次输入固定的证券范围内`,
-          '只读取本次输入固定的对象；需要范围外的证券时，请用户从工作台重新交付',
+          '只读取本次输入固定的对象；需要范围外的证券时，请用户从工作台重新附上引用',
         )
       }
       if (args.groupId !== undefined && args.groupId !== scope.groupId) {
         throw new CollaborationToolFailure(
           'out-of-scope',
           `观察组 ${args.groupId} 不在本次输入固定的范围内`,
-          '只读取本次输入固定的观察组；需要范围外的组时，请用户从工作台重新交付',
+          '只读取本次输入固定的观察组；需要范围外的组时，请用户从工作台重新附上引用',
         )
       }
       const raw = await this.#core.read('monitoring.hits', {
@@ -1431,7 +1364,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return this.#monitorHitsResult(
         raw,
         { scope: { securityIds, groupIds } },
-        '只返回本次输入固定范围内的提示；范围外对象请从工作台重新交付后再读。',
+        '只返回本次输入固定范围内的提示；范围外对象请从工作台重新附上引用后再读。',
       )
     }
     if (action === 'hit') {
@@ -1446,13 +1379,17 @@ export class CollaborationAdapter implements CollaborationToolHost {
       if (subjectId === undefined) {
         throw new CollaborationToolFailure('invalid-input', 'action=hit 需要 subjectId 或 securityId/groupId')
       }
+      if (exec.agent?.id && !this.#activeContexts.get(exec.agent.id)?.length) {
+        await this.#researchScope({ kind: 'scope' }, exec)
+        return this.#core.read('monitoring.hit', { date: args.date, subjectKind, subjectId })
+      }
       const scope = await this.#monitorHitScope(exec)
       if (subjectKind === 'group') {
         if (scope.groupId === null || subjectId !== scope.groupId) {
           throw new CollaborationToolFailure(
             'out-of-scope',
             `观察组 ${subjectId} 不在本次输入固定的范围内`,
-            '只读取本次输入固定的对象；需要范围外的组时，请用户从工作台重新交付',
+            '只读取本次输入固定的对象；需要范围外的组时，请用户从工作台重新附上引用',
           )
         }
       } else {
@@ -1465,75 +1402,28 @@ export class CollaborationAdapter implements CollaborationToolHost {
       }) as unknown as Record<string, unknown>
     }
     if (action === 'run') {
+      this.#assertParent(exec)
       return this.#executeDomain(exec, 'monitoring.run', {
         ...(args.ruleKey === undefined ? {} : { ruleKeys: [args.ruleKey] }),
         ...(args.ruleKeys === undefined ? {} : { ruleKeys: args.ruleKeys }),
         ...(args.date === undefined ? {} : { targetDate: args.date }),
       }, args.requestId)
     }
-    if (action === 'rule.update') {
-      if (args.ruleKey === undefined) {
-        throw new CollaborationToolFailure('invalid-input', 'rule.update 需要 ruleKey')
-      }
-      if (args.expectedVersion === undefined) {
-        throw new CollaborationToolFailure(
-          'invalid-input',
-          'rule.update 需要读到的当前版本 expectedVersion；先读取规则再调整',
-        )
-      }
-      return this.#write(
-        exec,
-        'monitoring.rule.update',
-        {
-          ruleKey: args.ruleKey,
-          expectedVersion: args.expectedVersion,
-          ...(args.enabled === undefined ? {} : { enabled: args.enabled }),
-          ...(args.params === undefined ? {} : { params: args.params as unknown as JsonObject }),
-          ...(args.scope === undefined ? {} : { scope: args.scope as unknown as JsonObject }),
-          ...(args.note === undefined ? {} : { note: args.note }),
-        } as unknown as JsonObject,
-        [{ kind: 'monitoring-rule', id: args.ruleKey }],
-        args.requestId,
-      )
-    }
     throw new CollaborationToolFailure('invalid-input', `不支持的监控动作：${String(action)}`)
   }
 
-  /** `dailyscreen_note` 的真实实现。 */
-  async runNote(args: DailyscreenNoteArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
-    const action = args.action
-    if (action === 'create') {
-      const securityId = requireToolString(args.securityId, 'securityId', 'note.create 需要 securityId')
-      const body = requireToolString(args.body, 'body', 'note.create 需要正文')
-      return this.#write(
-        exec,
-        'note.create',
-        { securityId, body } as unknown as JsonObject,
-        [{ kind: 'security', id: securityId }],
-        args.requestId,
-      )
-    }
-    if (action === 'update' || action === 'delete') {
-      const noteId = requireToolString(args.noteId, 'noteId', `note.${action} 需要 noteId`)
-      const input: JsonObject = { noteId }
-      if (args.expectedRevision !== undefined) input.expectedRevision = args.expectedRevision
-      if (action === 'update') input.body = requireToolString(args.body, 'body', 'note.update 需要正文')
-      return this.#write(exec, `note.${action}`, input, [{ kind: 'note', id: noteId }], args.requestId)
-    }
-    throw new CollaborationToolFailure('invalid-input', `不支持的笔记动作：${String(action)}`)
-  }
 
   /**
    * `dailyscreen_outcome` 的真实实现（工单 02）：准备/保存/校验普通成果文件。
    *
-   * 对象范围与 `kind=context` 的只读引用一致：页面对象引用优先，没有引用才退回
-   * 已交付范围。行情截至日来自 Market 同一份已提交数据，不按当前日期或估算补齐。
+   * 对象范围与 `kind=context` 的只读引用一致：使用已绑定的页面对象引用。行情截至日来自 Market 同一份已提交数据，不按当前日期或估算补齐。
    */
   async runOutcome(
     args: DailyscreenOutcomeArgs,
     exec: CollaborationToolExecution,
   ): Promise<Record<string, unknown>> {
     const action = args.action
+    if (action === 'save') this.#assertParent(exec)
     if (action === 'validate') return this.#validateOutcomeFileTool(args, exec)
     if (action !== 'prepare' && action !== 'save') {
       throw new CollaborationToolFailure('invalid-input', `不支持的成果动作：${String(action)}`)
@@ -1576,7 +1466,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       throw new CollaborationToolFailure(
         'out-of-scope',
         `本次成果记录 ${scope.securities.length} 个对象，超过单份成果上限 ${MAX_OUTCOME_OBJECTS}`,
-        '请缩小页面对象引用或交付范围，分多份保存',
+        '请缩小页面对象引用或研究范围，分多份保存',
       )
     }
     const objects = await this.#outcomeObjectStamps(scope, start, end, exec)
@@ -1648,7 +1538,53 @@ export class CollaborationAdapter implements CollaborationToolHost {
     return saved as unknown as Record<string, unknown>
   }
 
-  /** `kind=market`：在只读引用/交付范围内读取一份一致的行情快照。 */
+  async #refreshResearch(args: DailyscreenReadArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
+    const id = exec.agent!.id
+    const task = this.#marketTasks.get(id) ?? { refused: false, used: new Set<string>(), tail: Promise.resolve() }
+    this.#marketTasks.set(id, task)
+    // 同一步可能并行调用多个工具。串行登记缺口，不等待实际下载，也不取消共用轮次。
+    const result = task.tail.then(async () => {
+      const scope = await this.#researchScope(args, exec)
+      const allowed = new Set(scope.securities.map(item => item.securityId))
+      const ids = args.full ? [] : args.securityIds ?? (args.securityId ? [args.securityId] : [...allowed])
+      if (!Array.isArray(ids) || (!args.full && !ids.length) || ids.length > 500 || !ids.every(isOutcomeSecurityId)) {
+        throw new CollaborationToolFailure('invalid-input', '请指定 1 至 500 只证券。全量更新须显式指定 full=true 并由本人确认。')
+      }
+      if (allowed.size) for (const sid of ids) this.#assertInScope(allowed, sid)
+      if (!await researchMarketEnabled(await this.#options.researchDirectory?.() ?? null)) {
+        return { status: 'disabled', nextStep: 'AI 补取已关闭，请使用已有行情并说明实际截至日，或由本人在数据中心刷新。' }
+      }
+      if (exec.signal?.aborted || this.#marketTasks.get(id) !== task) throw new CollaborationToolFailure('cancelled', '本次行情请求已停止')
+      if (task.refused) throw new CollaborationToolFailure('cancelled', '本次行情请求已经被拒绝或取消')
+      const submit = async (planId?: string, targets = ids) => (await this.#core.execute({
+        requestId: planId ? 'market-' + planId : 'research-' + randomUUID(),
+        actor: { id, kind: 'agent', sessionId: id, label: 'DailyScreen Agent' },
+        command: { name: 'market.refresh', input: {
+          mode: args.full ? 'manual' : 'research', securityIds: targets, used: [...task.used], businessPlan: planId ?? null,
+        } },
+      })).result
+      let result: JsonObject = args.full ? { requiresApproval: true } : await submit()
+      if (result.requiresApproval) {
+        const targets = args.full ? ids : asArray(result.needed).filter((v): v is string => typeof v === 'string')
+        if (!args.full && !targets.length) throw new Error('未返回行情缺口，请重新核对')
+        result = await this.#business.run({}, exec, null, {
+          full: !!args.full, securityIds: targets, missing: result.missingCount ?? null,
+        }, async planId => {
+          if (exec.signal?.aborted || this.#marketTasks.get(id) !== task ||
+              !await researchMarketEnabled(await this.#options.researchDirectory?.() ?? null)) {
+            throw new CollaborationToolFailure('cancelled', '本次补取已停止')
+          }
+          return submit(planId, targets)
+        })
+      }
+      if (result.status === 'denied' || result.status === 'stopped') task.refused = true
+      for (const sid of asArray(result.requested)) if (typeof sid === 'string') task.used.add(sid)
+      return result
+    })
+    task.tail = result.then(() => {}, () => {})
+    return result
+  }
+
   async #marketRead(
     args: DailyscreenReadArgs,
     exec: CollaborationToolExecution,
@@ -1675,12 +1611,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (start !== null) input.start = start
     if (end !== null) input.end = end
     if (before !== null) input.before = before
-    const scope = await this.#authorizedScope(
-      args.contextRef === undefined ? undefined : [args.contextRef],
-      exec,
-    )
+    const scope = await this.#researchScope(args, exec)
     const allowed = new Set(scope.securities.map((security) => security.securityId))
-    this.#assertInScope(allowed, securityId)
+    if (allowed.size) this.#assertInScope(allowed, securityId)
     const raw = await this.#core.read('market.analysis', input)
     if (exec.agent !== undefined) {
       this.#rememberMarketRead(exec.agent.id, securityId, start, end, raw)
@@ -1698,11 +1631,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   /**
    * 解析本次调用可读的证券范围：
-   * 1. 本步已领取的页面对象引用（可只取 `contextRefs` 指定的子集）；
-   * 2. 没有引用时退回本条输入的已交付范围。
-   * 只接受能落到单只证券的引用；观察组引用留给后续票，不在这里猜成员。
+   * 本步已领取的页面对象引用，可只取 `contextRefs` 指定的子集。
+   * 证券集合按插入时的成员展开，组级监控引用不展开。
    */
-  async #authorizedScope(contextRefs: string[] | undefined, exec: CollaborationToolExecution): Promise<AuthorizedScope> {
+  async #authorizedScope(contextRefs: string[] | undefined, exec: CollaborationToolExecution, messageId?: string): Promise<AuthorizedScope> {
     const agent = exec.agent
     if (agent === undefined) {
       throw new CollaborationToolFailure(
@@ -1714,9 +1646,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const requested = Array.isArray(contextRefs)
       ? [...new Set(contextRefs.map((ref) => ref.trim()).filter((ref) => ref !== ''))]
       : []
+    const missing = this.#missingRefs.get(agent.id)
+    if (!requested.length && missing?.length) throw new CollaborationToolFailure(
+      COLLABORATION_ERRORS.contextUnavailable, `引用未完整绑定：${missing.join('、')}`, '请重新附上，或指定可用的 contextRef')
     const active = this.#activeContexts.get(agent.id) ?? []
     const distinct = new Map<string, ActiveContext>()
     for (const entry of active) {
+      if (messageId && entry.nativeMessageId !== messageId) continue
       if (!distinct.has(entry.contextRef)) distinct.set(entry.contextRef, entry)
     }
     const selected = requested.length === 0
@@ -1734,54 +1670,29 @@ export class CollaborationAdapter implements CollaborationToolHost {
       })
     if (selected.length > 0) {
       const securities: AuthorizedSecurity[] = []
+      const seen = new Set<string>()
       for (const entry of selected) {
         const view = await this.#contextRefView(agent.id, entry)
         const object = view.object
-        if (object.kind !== 'security' && object.kind !== 'candidate') {
-          throw new CollaborationToolFailure(
-            'invalid-input',
-            `引用 ${entry.contextRef} 指向${object.kind === 'observation-group' ? '观察组' : '非个股对象'}，不能直接当作单只证券的行情范围`,
-            '请从个股详情或个股所在列表行附上引用；观察组的集合分析留给后续能力',
-          )
+        const members = object.kind === 'securities' ? object.securities
+          : object.kind === 'security' || object.kind === 'candidate'
+            ? [{ securityId: object.id, code: object.code, name: object.name }] : undefined
+        if (!members?.length) {
+          if (selected.length > 1 && !requested.length && object.kind === 'observation-group') continue
+          throw new CollaborationToolFailure('invalid-input', '该引用不含个股，不能直接当作单只证券的行情范围', '请附上组内证券或指定证券引用')
         }
-        if (!isOutcomeSecurityId(object.id)) {
-          throw new CollaborationToolFailure(
-            COLLABORATION_ERRORS.contextUnavailable,
-            `引用 ${entry.contextRef} 的证券身份不可识别：${object.id}`,
-            '请用户从工作台重新附上引用后再试',
-          )
-        }
-        if (!securities.some((security) => security.securityId === object.id)) {
-          securities.push({ securityId: object.id, code: object.code, name: object.name })
+        for (const member of members) {
+          if (!isOutcomeSecurityId(member.securityId)) throw new CollaborationToolFailure(
+            COLLABORATION_ERRORS.contextUnavailable, '引用的证券身份不可识别', '请重新附上引用')
+          if (!seen.has(member.securityId)) securities.push(member)
+          seen.add(member.securityId)
         }
       }
+      if (securities.length === 0 || securities.length > 500) throw new CollaborationToolFailure(
+        'invalid-input', '引用合并后须有 1 至 500 只证券，请指定引用或缩小范围')
       return { securities, source: 'reference', contextRefs: selected.map((entry) => entry.contextRef) }
     }
-    let context: ToolContext
-    try {
-      context = await this.#contextOf(exec)
-    } catch (error) {
-      if (error instanceof CollaborationToolFailure && (error.code === 'input-missing' || error.code === 'input-not-ready')) {
-        throw new CollaborationToolFailure(
-          COLLABORATION_ERRORS.contextUnavailable,
-          '本条输入既没有页面对象引用，也没有已交付的证券范围',
-          '请用户从个股详情「附上引用」，或从工作台「交给会话」并在原生输入区发送草稿',
-        )
-      }
-      throw error
-    }
-    const view = await this.#loadScopeView(context)
-    const securities = view.scope.securities
-      .filter((item) => isOutcomeSecurityId(item.securityId))
-      .map((item) => ({ securityId: item.securityId, code: item.code, name: item.name }))
-    if (securities.length === 0) {
-      throw new CollaborationToolFailure(
-        COLLABORATION_ERRORS.contextUnavailable,
-        '本条输入的交付范围没有可用证券',
-        '请用户从工作台重新交付要分析的对象',
-      )
-    }
-    return { securities, source: 'delivery', contextRefs: [] }
+    throw new CollaborationToolFailure('context-unavailable', '请在当前输入附上可核对的研究对象')
   }
 
   /**
@@ -2012,10 +1923,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
   // --- 监听实现 ---------------------------------------------------------
 
   async #onAgentCreated(agent: CollaborationAgent): Promise<void> {
+    if (agent.session?.header?.origin !== 'subagent' && !this.#childLinks.has(agent.id)) {
+      await this.#business.initialize(agent.id).catch(error => this.#log('初始化协作模式失败：' + messageOf(error)))
+    }
     // agent/created 是宿主的串行初始化边界。先恢复持久意图，再让首条输入有机会领取。
     for (const message of agent.inbox?.nextStep ?? []) this.#rememberQueuedTarget(agent, message)
     for (const message of agent.inbox?.nextTurn ?? []) this.#rememberQueuedTarget(agent, message)
-    if (!this.#links.has(agent.id)) {
+    if (!this.#links.has(agent.id) && this.#options.workerReady?.() !== false) {
       await this.overview().catch((error: unknown) => this.#log(`恢复会话状态失败：${messageOf(error)}`))
     }
     const link = this.#links.get(agent.id)
@@ -2029,8 +1943,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   #onAgentDisposed(agent: CollaborationAgent): void {
+    this.#marketTasks.delete(agent.id)
+    this.#business.end(agent.id)
+    this.#business.discard(agent.id)
+    this.#guests.delete(agent.id)
+    this.#childScopes.delete(agent.id)
+    this.#rankings.delete(agent.id)
+    this.#missingRefs.delete(agent.id)
     this.#agents.delete(agent.id)
-    this.#activeInputs.delete(agent.id)
     this.#activeContexts.delete(agent.id)
     for (const key of this.#marketReads.keys()) {
       if (key.startsWith(`${agent.id}\n`)) this.#marketReads.delete(key)
@@ -2043,9 +1963,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     this.#skillBusy.delete(agent.id)
     const held = this.#heldAgent(agent)
     if (held !== null) this.#hold.detach(held)
-    for (const key of this.#bindings.keys()) {
-      if (key.startsWith(`${agent.id}:`)) this.#bindings.delete(key)
-    }
+
     for (const key of this.#refBindings.keys()) {
       if (key.startsWith(`${agent.id}:`)) this.#refBindings.delete(key)
     }
@@ -2068,7 +1986,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (messageId === null) return
     const text = textOfContent(message.content)
     const key = `${agent.id}:${messageId}`
-    // 页面对象引用与交付标记各自独立：即使正文没有 dsi_ token，也要发起引用绑定。
+    const principal = asRecord(message.source)?.principal
+    if (message.role === 'user' && (message.source === 'user' || asRecord(message.source)?.kind === 'user') &&
+        (principal == null || asRecord(principal)?.kind === 'owner') && agent.session?.header?.origin !== 'subagent' &&
+        !this.#childLinks.has(agent.id) && text.trim() && !deliveryTokens(text).length) {
+      this.#business.queue(agent.id, messageId, text)
+    }
+    // 只绑定只读引用，旧交付标记没有效力。
+    if (asRecord(message.source)?.principal != null) return
     const refs = contextRefIds(text)
     if (refs.length > 0 && !this.#refBindings.has(key)) {
       const refBinding = this.#bindReferences(agent, messageId, refs)
@@ -2077,49 +2002,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
       void refBinding.catch((error: unknown) => {
         this.#log(`绑定页面对象引用异常（session=${agent.id} message=${messageId}）：${messageOf(error)}`)
       })
-    }
-    const tokens = deliveryTokens(text)
-    const token = tokens[0]
-    if (tokens.length !== 1 || token === undefined) return
-    if (this.#bindings.has(key)) return
-    const binding = this.#bindInput(agent, messageId, token)
-    this.#bindings.set(key, binding)
-    // 非等待通知：只负责发起绑定，失败在 pre-step 兜底；不能产生未处理拒绝。
-    void binding.catch((error: unknown) => {
-      this.#log(`绑定输入依据异常（session=${agent.id} message=${messageId}）：${messageOf(error)}`)
-    })
-  }
-
-  async #bindInput(agent: CollaborationAgent, messageId: string, token: string): Promise<BindOutcome> {
-    try {
-      const bound = await this.#core.execute({
-        requestId: `bind-${randomUUID()}`,
-        actor: { id: agent.id, kind: 'agent', sessionId: agent.id, label: 'DailyScreen Agent' },
-        command: {
-          name: 'collaboration.input.bind',
-          input: { sessionId: agent.id, nativeMessageId: messageId, token },
-        },
-      })
-      const input = asRecord(bound.result.input)
-      const inputId = input === null ? null : asString(input.inputId)
-      if (inputId === null) return { ok: false, reason: 'collaboration.input.bind 没有返回 inputId' }
-      // 内存里的成功不算数：读回持久事实，确认这条输入真的已落库。
-      const persisted = await this.#core.read('collaboration.input', { sessionId: agent.id, nativeMessageId: messageId })
-      const stored = asRecord(persisted.input)
-      const storedId = stored === null ? null : asString(stored.inputId)
-      if (storedId === null) return { ok: false, reason: '绑定后按 nativeMessageId 读不到输入依据' }
-      const existing = this.#links.get(agent.id)
-      this.#links.set(agent.id, {
-        linkedAt: existing?.linkedAt ?? asString(asRecord(stored)?.createdAt) ?? this.#now(),
-        parentSessionId: existing?.parentSessionId ?? null,
-        hold: existing?.hold ?? 'none',
-      })
-      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
-      // 父输入固定后，为「先登记、当时没有父输入」的已登记子会话补一次登记。
-      this.#refreshChildren(agent.id)
-      return { ok: true, inputId: storedId }
-    } catch (error) {
-      return { ok: false, reason: `${errorCodeOf(error)}: ${messageOf(error)}` }
     }
   }
 
@@ -2155,6 +2037,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
       if (outcome.references.size > 0) this.#rememberReferenceSession(agent.id)
     } catch (error) {
       const reason = `${errorCodeOf(error)}: ${messageOf(error)}`
+      // Core 整组绑定是原子的。仅当有无效引用时逐条核实，保留可由用户明确选取的部分。
+      if (refs.length > 1 && refs.length <= 16 && errorCodeOf(error) === COLLABORATION_ERRORS.contextUnavailable) {
+        for (const ref of refs) {
+          const single = await this.#bindReferences(agent, messageId, [ref])
+          const fixed = single.references.get(ref)
+          if (fixed) outcome.references.set(ref, fixed)
+          else outcome.unavailable.set(ref, single.unavailable.get(ref) ?? reason)
+        }
+        return outcome
+      }
       for (const contextRef of refs) outcome.unavailable.set(contextRef, reason)
     }
     for (const [contextRef, reason] of outcome.unavailable) {
@@ -2190,7 +2082,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       this.#queuedTargets.delete(key)
       return target
     })
-    const heldInCore = (messages.length > 0 || this.#links.has(agent.id)) && await this.#heldInCore(agent.id)
+    const heldInCore = (this.#links.has(agent.id) || messages.length > 0) && await this.#heldInCore(agent.id)
     if (heldInCore || this.#hold.isHeld(agent.id)) {
       this.#hold.markHeld(agent.id)
       try {
@@ -2209,27 +2101,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return { kind: 'reject' }
     }
     try {
-      const tokens = new Set(messages.flatMap(message => deliveryTokens(textOfContent(message.content))))
-      if (tokens.size > 1) {
-        this.#activeInputs.delete(agent.id)
-        this.#activeContexts.delete(agent.id)
-        this.#recordBlocked(agent.id, messageIds, '本次输入含多个交付标记。请保留一份委派，再从原生输入区发送。')
-        return { kind: 'reject' }
-      }
-      // 先登记、后委派的子会话：第一次执行前补一次登记，拿固定 parentInputId。
-      const childLink = this.#childLinks.get(agent.id)
-      if (childLink !== undefined && childLink.parentInputId === null) {
-        await withTimeout(this.#registerChild({
-          parentSessionId: childLink.parentSessionId,
-          childSessionId: agent.id,
-          runId: childLink.runId,
-          provider: childLink.provider,
-          local: childLink.local,
-          // 父会话此刻正在执行的输入；父仍在等委派（或本身没有）时就是 null。
-          parentInputId: this.#activeInputOf(childLink.parentSessionId),
-        }), 3_000)
-      }
-      let stepInput: string | null = null
       /** 本步所有 claimed message 里已回读确认的只读引用；失败/超时只是不加入。 */
       const stepContexts: ActiveContext[] = []
       for (const message of messages) {
@@ -2237,6 +2108,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         if (messageId === null) continue
         const text = textOfContent(message.content)
         // 页面对象引用是只读依据，绑定失败绝不 reject：记诊断后照常执行。
+        if (asRecord(message.source)?.principal != null) continue
         const refs = contextRefIds(text)
         if (refs.length > 0) {
           const refKey = `${agent.id}:${messageId}`
@@ -2271,41 +2143,33 @@ export class CollaborationAdapter implements CollaborationToolHost {
             }
           }
         }
-        const [token] = deliveryTokens(text)
-        if (token === undefined) continue
-        const key = `${agent.id}:${messageId}`
-        let binding = this.#bindings.get(key)
-        if (binding === undefined) {
-          // 恢复的会话可能没收到 inserted 通知：在闸门上直接补一次绑定。
-          binding = this.#bindInput(agent, messageId, token)
-          this.#bindings.set(key, binding)
-        }
-        const waited = await withTimeout(binding, this.#options.preStepTimeoutMs ?? DEFAULT_PRE_STEP_TIMEOUT_MS)
-        if (waited.timedOut) {
-          this.#recordBlocked(agent.id, messageIds, `等待输入依据落库超时（marker=${token}）`)
-          return { kind: 'reject' }
-        }
-        const outcome = waited.value
-        if (outcome === null || !outcome.ok || outcome.inputId === undefined) {
-          this.#recordBlocked(agent.id, messageIds, `输入依据未就绪（${outcome?.reason ?? '未知原因'}）`)
-          return { kind: 'reject' }
-        }
-        stepInput = outcome.inputId
-        this.#bindings.delete(key)
-      }
-      if (stepInput !== null) {
-        this.#activeInputs.set(agent.id, stepInput)
-        // 父输入刚固化：把「先登记、当时没有父输入」的子会话补登记为真实输入。
-        this.#refreshChildren(agent.id)
-      } else if (messages.length > 0) {
-        // 每条原生输入各自固定依据：这一步是新领取的普通消息（没有任何 dsi_ 标记）时，
-        // 不得沿用上一轮交付的授权。messages 为空表示同一 turn 的后续 step（工具循环），
-        // 此时保留已固化的授权，否则一次委派里的后续工具调用会被误杀。
-        this.#activeInputs.delete(agent.id)
       }
       if (messages.length > 0) {
         // 引用与输入依据同规则：新领取的消息替换本步可用引用；空 messages 的工具循环保留。
+        const missing = messages.flatMap(message => contextRefIds(textOfContent(message.content))
+          .filter(ref => !stepContexts.some(entry => entry.contextRef === ref && entry.nativeMessageId === message.id)))
+        this.#marketTasks.delete(agent.id)
+        this.#missingRefs.set(agent.id, missing)
         this.#activeContexts.set(agent.id, stepContexts)
+        this.#business.end(agent.id)
+        const guest = messages.some(message => {
+          const principal = asRecord(message.source)?.principal
+          return principal != null && asRecord(principal)?.kind !== 'owner'
+        })
+        if (guest) this.#guests.add(agent.id)
+        else this.#guests.delete(agent.id)
+        const user = messages.slice().reverse().find(m => m.source === 'user' || asRecord(m.source)?.kind === 'user')
+        for (const message of messages) {
+          if ((guest || message !== user) && typeof message.id === 'string') this.#business.discard(agent.id, message.id)
+        }
+        if (!guest && user?.role === 'user' &&
+            typeof user.id === 'string' && agent.session?.header?.origin !== 'subagent' && !this.#childLinks.has(agent.id)) {
+          const text = textOfContent(user.content)
+          if (text.trim() && !messages.some(m => deliveryTokens(textOfContent(m.content)).length)) {
+            try { await this.#business.enter(agent.id, user.id, text) }
+            catch (error) { this.#log('业务操作不可用：' + messageOf(error)) }
+          }
+        }
       }
       if (typeof next !== 'function') return { kind: 'reject' }
       const decision = await (next as () => Promise<unknown>)()
@@ -2327,16 +2191,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
       this.#log('子代理事件缺少 parentSessionId/id，跳过登记')
       return
     }
+    const parentScope = this.#researchScope({ kind: 'scope' }, { agent: { id: parentSessionId }, callId: 'child' }).catch(() => null)
     const registration = this.#registerChild({
       parentSessionId,
       childSessionId,
       runId: asString(info.runId) ?? '',
       provider: asString(info.provider) ?? '',
       local: info.local === true,
-      // 父会话正在执行哪条输入就登记哪条；父没有活动输入时不放这个字段。
-      parentInputId: this.#activeInputOf(parentSessionId),
     }).then(async (link) => {
-      if (link === null || !this.#links.has(parentSessionId)) return
+      if (link === null) return
+      const assigned = await parentScope
+      if (assigned?.securities.length) this.#childScopes.set(childSessionId, assigned)
+      if (!this.#links.has(parentSessionId)) return
       this.#links.set(childSessionId, {
         linkedAt: this.#now(),
         parentSessionId,
@@ -2357,17 +2223,12 @@ export class CollaborationAdapter implements CollaborationToolHost {
     this.#childRegistrations.set(childSessionId, readiness)
   }
 
-  /**
-   * 登记/重登记一个子会话。父会话尚未委派时 Core 允许先登记（parentInputId=null）；
-   * 父输入绑定后再调用一次即可固定真实 parentInputId（幂等）。
-   */
   async #registerChild(payload: {
     parentSessionId: string
     childSessionId: string
     runId: string
     provider: string
     local: boolean
-    parentInputId?: string | null
   }): Promise<ChildLink | null> {
     try {
       // 空值不放字段：旧 Core 不认识这个可选字段，父还没有活动输入时载荷保持原样。
@@ -2378,21 +2239,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
         provider: payload.provider,
         local: payload.local,
       }
-      const givenParentInputId = asString(payload.parentInputId)
-      if (givenParentInputId !== null) command.parentInputId = givenParentInputId
-      const registered = await this.#core.execute({
+      await this.#core.execute({
         requestId: `child-${randomUUID()}`,
         actor: HOST_ACTOR,
         command: { name: 'collaboration.child.register', input: command as JsonObject },
       })
       if (this.#disposed) return null
-      const parentInputId = asString(registered.result.parentInputId)
-      if (parentInputId === null) {
-        this.#log(`子代理已登记但没有父输入（child=${payload.childSessionId}），领域工具会以 input-not-ready 拒绝`)
-      }
       const link: ChildLink = {
         parentSessionId: payload.parentSessionId,
-        parentInputId,
         runId: payload.runId,
         provider: payload.provider,
         local: payload.local,
@@ -2403,36 +2257,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
       // 父会话未关联/未授权时 register 会失败；这是正常降级，不影响普通会话。
       this.#log(`登记子代理失败（child=${payload.childSessionId}）：${errorCodeOf(error)} ${messageOf(error)}`)
       return null
-    }
-  }
-
-  /**
-   * 正在执行的直接交付优先；原生子委派使用已登记的父输入。
-   */
-  #activeInputOf(sessionId: string): string | null {
-    const active = asString(this.#activeInputs.get(sessionId))
-    if (active !== null) return active
-    const child = this.#childLinks.get(sessionId)
-    if (child !== undefined) {
-      const parentInputId = asString(child.parentInputId)
-      if (parentInputId !== null) return parentInputId
-    }
-    return null
-  }
-
-  /** 父输入刚绑定：给「先登记、当时没有父输入」的已登记子会话补一次登记。 */
-  #refreshChildren(parentSessionId: string): void {
-    const parentInputId = this.#activeInputOf(parentSessionId)
-    for (const [childSessionId, link] of this.#childLinks) {
-      if (link.parentSessionId !== parentSessionId || link.parentInputId !== null) continue
-      void this.#registerChild({
-        parentSessionId,
-        childSessionId,
-        runId: link.runId,
-        provider: link.provider,
-        local: link.local,
-        parentInputId,
-      }).catch((error: unknown) => this.#log(`补登记子代理异常：${messageOf(error)}`))
     }
   }
 
@@ -2505,83 +2329,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   // --- 内部：Core 读写 --------------------------------------------------
 
-  async #contextOf(exec: CollaborationToolExecution): Promise<ToolContext> {
-    const agent = exec.agent
-    if (agent === undefined) {
-      throw new CollaborationToolFailure(
-        'input-missing',
-        '领域工具缺少真实执行会话（exec.agent 缺失）；不能从模型参数推断身份',
-        '请在已关联的原生会话中调用，并确认宿主版本提供工具执行上下文',
-      )
-    }
-    const sessionId = agent.id
-    const active = this.#activeInputs.get(sessionId)
-    // 子会话的直接交付只能收窄本条输入。宿主仍从正式登记取默认继承范围。
-    const child = this.#childLinks.get(sessionId)
-    if (child !== undefined) {
-      if (child.parentInputId !== null && active !== undefined) return { sessionId, inputId: active, exec }
-      if (child.parentInputId !== null) return { sessionId, inputId: child.parentInputId, exec }
-      throw new CollaborationToolFailure(
-        'input-not-ready',
-        '子会话已登记，但父会话还没有已委派的输入依据；暂不能读写领域对象',
-        '父会话先完成交付、在原生输入区发送委派，再由子代理重试',
-      )
-    }
-    if (isChildHeader(agent.session?.header)) {
-      throw new CollaborationToolFailure(
-        'input-not-ready',
-        '子会话尚未登记到已委派的父输入，暂不能读写领域对象',
-        '父会话先完成交付与委派；仍失败时请在父会话重试或重新创建子代理',
-      )
-    }
-    if (active === undefined) {
-      throw new CollaborationToolFailure(
-        'input-missing',
-        '这条输入没有固定的 DailyScreen 依据；只有从工作台交付并在原生输入区发送的委派才有写入权',
-        '请用户从工作台「交给会话」重新交付，并在原生输入区发送带输入依据标记的草稿',
-      )
-    }
-    return { sessionId, inputId: active, exec }
-  }
-
-  async #loadScopeView(context: ToolContext): Promise<ScopeView> {
-    const raw = await this.#core.read('collaboration.input', { inputId: context.inputId, sessionId: context.sessionId })
-    const input = asRecord(raw.input) as unknown as CollaborationInput | null
-    if (input === null) {
-      throw new CollaborationToolFailure(
-        'input-missing',
-        '读不到本次输入固定的领域依据；请用户重新交付',
-        '从工作台重新「交给会话」并发送新的草稿',
-      )
-    }
-    let hold: ScopeView['hold'] = { state: 'none', reason: null, heldAt: null, releasedAt: null }
-    try {
-      const rawSession = await this.#core.read('collaboration.session', { sessionId: context.sessionId })
-      const session = asRecord(rawSession.session)
-      const stored = session === null ? null : asRecord(session.hold)
-      if (stored !== null && typeof stored.state === 'string') {
-        hold = stored as unknown as ScopeView['hold']
-      }
-    } catch {
-      // 会话投影读不到时只缺 hold 说明，不阻止读取范围。
-    }
-    return {
-      sessionId: context.sessionId,
-      inputId: input.inputId,
-      scope: input.scope,
-      reference: input.reference,
-      authorization: input.authorization,
-      hold,
-    }
-  }
-
-  /**
-   * `dailyscreen_read kind=context`：按本步已领取的只读引用解析。
-   *
-   * - 给了 `contextRef`：必须是本步可用引用，否则 `context-unavailable`；
-   * - 没给：0 条 → `context-unavailable`；1 条 → 默认使用；多条 → 要求显式指定。
-   * 引用内容每次都从 Core 的绑定事实读取，Host 只保存“本步可用的 contextRef 列表”。
-   */
   async #readContextRef(sessionId: string, contextRef: string | undefined): Promise<ContextRefView> {
     const active = this.#activeContexts.get(sessionId) ?? []
     const requested = contextRef === undefined ? '' : contextRef.trim()
@@ -2683,32 +2430,32 @@ export class CollaborationAdapter implements CollaborationToolHost {
     throw new CollaborationToolFailure(
       'out-of-scope',
       `${securityId} 不在本次输入固定的范围内`,
-      '需要处理范围外的证券时，请用户从工作台重新交付那批对象',
+      '补充读取请显式指定 supplement=true，与原集合分开说明',
     )
   }
 
   /**
-   * 监控命中读取的固定范围：复用本条输入已固定的交付范围，不另造一套。
+   * 监控命中读取的固定范围：复用本条输入已固定的研究范围，不另造一套。
    * 规则/状态/运行不受证券范围限制；只有 hits/hit 按这里收窄。
    */
   async #monitorHitScope(exec: CollaborationToolExecution): Promise<{
     allowed: ReadonlySet<string>
     groupId: string | null
   }> {
-    const view = await this.#loadScopeView(await this.#contextOf(exec))
+    const scope = await this.#researchScope({ kind: 'scope' }, exec)
     return {
-      allowed: new Set(view.scope.securities.map((item) => item.securityId)),
-      groupId: view.scope.kind === 'observation-group' ? view.scope.groupId ?? null : null,
+      allowed: new Set(scope.securities.map((item) => item.securityId)),
+      groupId: null,
     }
   }
 
   /**
    * 读取本步采用的监控提示引用（页面对象 + 固定的评估依据）。
    *
-   * - 本步没有页面对象引用 → `null`（调用方按已交付范围处理）；
+   * - 本步没有页面对象引用 → `null`（调用方按研究范围处理）；
    * - 显式 `contextRef` 必须是本步采用的那一条；多条引用未指定时给出可选列表
    *   （与 `dailyscreen_read kind=context` 同一语义）；
-   * - 选中的引用不是监控提示引用（没有 `filters.monitoring`）→ `null`：仍按交付范围读，
+   * - 选中的引用不是监控提示引用（没有 `filters.monitoring`）→ `null`：仍按研究范围读，
    *   不把普通个股引用当成固定评估依据。
    */
   async #monitorReference(
@@ -2919,85 +2666,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
   }
 
-  /** 一次写工具：begin → 领域命令 → settle；任何失败都先 settle(failed) 再返回结构化结果。 */
-  async #write(
-    exec: CollaborationToolExecution,
-    commandName: string,
-    input: JsonObject,
-    objects: WriteObjectRef[],
-    requestId: string | undefined,
-  ): Promise<Record<string, unknown>> {
-    const context = await this.#contextOf(exec)
-    const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
-    const actor = this.#agentActor(context, exec)
-    let begun = false
-    let settled = false
-    let tracked: { promise: Promise<void>; settle: () => void } | null = null
-    try {
-      if (exec.signal?.aborted) {
-        throw new CollaborationToolFailure('aborted', '工具执行已取消，未提交任何写入')
-      }
-      if (objects.length > 0) {
-        await this.#core.execute({
-          requestId: transportId(domainRequestId, 'begin'),
-          actor,
-          command: {
-            name: 'collaboration.write.begin',
-            input: {
-              requestId: domainRequestId,
-              sessionId: context.sessionId,
-              inputId: context.inputId,
-              toolCallId: exec.callId,
-              objects: objects as unknown as JsonObject,
-            },
-          },
-        })
-        begun = true
-      }
-      tracked = this.#trackWrite(domainRequestId)
-      const result = await this.#core.execute({
-        requestId: domainRequestId,
-        actor,
-        command: { name: commandName, input },
-      })
-      if (result.status === 'conflict') {
-        await this.#settleWrite(domainRequestId, 'failed', '人工裁决中的同对象写入')
-        settled = true
-        throw new CollaborationToolFailure(
-          'write-conflict-pending',
-          '同对象正在等待人工裁决；这次写入没有提交',
-          '等用户在协作面板完成裁决后再重试，不要重复提交',
-        )
-      }
-      await this.#settleWrite(domainRequestId, 'committed')
-      settled = true
-      return this.#domainResult(domainRequestId, result)
-    } catch (error) {
-      if (settled) throw error
-      // 传输断开只代表结果未知：先读回执。有回执说明已提交，按 replayed 返回同一个结果；
-      // 没有回执保留在途，让用户/模型用同一个 requestId 查回执或重试，绝不结算 failed。
-      if (begun && isUnknownWriteOutcome(error)) {
-        const replayed = await this.#readReceiptResult(domainRequestId)
-        if (replayed !== null) {
-          await this.#settleWrite(domainRequestId, 'committed')
-          return replayed
-        }
-        throw new CollaborationToolFailure(
-          'write-unknown',
-          `写入结果未知（${errorCodeOf(error)}: ${messageOf(error)}），也没有读到回执；不能确认是否已提交`,
-          `用同一个 requestId（${domainRequestId}）调用 dailyscreen_read kind=receipt 核对，或按原身份重试；不要换 requestId`,
-        )
-      }
-      if (begun) {
-        await this.#settleWrite(domainRequestId, 'failed', `${errorCodeOf(error)}: ${messageOf(error)}`)
-      }
-      throw error
-    } finally {
-      tracked?.settle()
-      if (tracked !== null) this.#writes.delete(domainRequestId)
-    }
-  }
-
   /** 结果未知时按原 requestId 读回执；读不到（不存在或读失败）返回 null。 */
   async #readReceiptResult(
     domainRequestId: string,
@@ -3022,13 +2690,21 @@ export class CollaborationAdapter implements CollaborationToolHost {
   }
 
   /** 无需在途登记的命令仍按原请求身份核对回执。 */
+  #businessContext(exec: CollaborationToolExecution): ToolContext {
+    this.#assertParent(exec)
+    const sessionId = exec.agent?.id
+    const task = sessionId && this.#business.tasks.get(sessionId)
+    if (!sessionId || !task) throw new CollaborationToolFailure('input-missing', '需要本人当前输入')
+    return { sessionId, inputId: task.message, exec }
+  }
+
   async #executeDomain(
     exec: CollaborationToolExecution,
     commandName: string,
     input: JsonObject,
     requestId: string | undefined,
   ): Promise<Record<string, unknown>> {
-    const context = await this.#contextOf(exec)
+    const context = this.#businessContext(exec)
     const domainRequestId = requestId === undefined || requestId.trim() === '' ? randomUUID() : requestId
     try {
       const result = await this.#core.execute({
@@ -3062,36 +2738,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     return output as unknown as Record<string, unknown>
   }
 
-  async #settleWrite(domainRequestId: string, status: 'committed' | 'failed', note?: string): Promise<void> {
-    try {
-      await this.#core.execute({
-        requestId: transportId(domainRequestId, 'settle'),
-        actor: HOST_ACTOR,
-        command: {
-          name: 'collaboration.write.settle',
-          input: {
-            requestId: domainRequestId,
-            status,
-            ...(note === undefined ? {} : { note: note.slice(0, 500) }),
-          },
-        },
-      })
-    } catch (error) {
-      // 结算失败不能吞掉真实领域结果；Core 的 write 行会停在 inflight，交给工作台看。
-      this.#log(`写入结算失败（requestId=${domainRequestId} status=${status}）：${errorCodeOf(error)} ${messageOf(error)}`)
-    }
-  }
-
-  #trackWrite(domainRequestId: string): { promise: Promise<void>; settle: () => void } {
-    let release = (): void => {}
-    const promise = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tracked = { promise, settle: release }
-    this.#writes.set(domainRequestId, tracked)
-    return tracked
-  }
-
   #agentActor(context: ToolContext, exec: CollaborationToolExecution): Actor {
     return {
       id: context.sessionId,
@@ -3108,7 +2754,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
   async #conflictOutcome(raw: JsonObject): Promise<CollaborationConflictResult> {
     const conflict = asRecord(raw.conflict) as unknown as CollaborationConflict | null
     if (conflict === null) throw new HttpError(502, 'invalid-result', 'Core 的冲突结果缺少 conflict')
-    this.#conflicts.set(conflict.conflictId, conflict)
     // 多对象冲突可能涉及多条会话：以 Core 的 sessions 为准，旧 Core 只给 session 时回退成一条。
     const primary = asRecord(raw.session) as unknown as CollaborationSession | null
     const sessions = asArray(raw.sessions)
@@ -3167,30 +2812,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     return outcomes
   }
 
-  /**
-   * commit 前的本地闸门：本进程里这个冲突的 Agent 写入还没结算时直接 409，
-   * 让工作台按约定轮询；Core 仍有持久检查，这里只是更快的同一结论。
-   */
-  #assertNoInflight(conflictId: string): void {
-    const conflict = this.#conflicts.get(conflictId)
-    if (conflict === undefined) return
-    const requestIds = new Set<string>()
-    const rawWrites = (conflict as { agentWrites?: unknown }).agentWrites
-    for (const entry of Array.isArray(rawWrites) ? rawWrites : []) {
-      const requestId = asRecord(entry) === null ? null : asString(asRecord(entry)?.requestId)
-      if (requestId !== null) requestIds.add(requestId)
-    }
-    const mainId = asString(conflict.agentWriteRequestId)
-    if (requestIds.size === 0 && mainId !== null) requestIds.add(mainId)
-    const pending = [...requestIds].filter((requestId) => this.#writes.has(requestId))
-    if (pending.length === 0) return
-    throw new HttpError(
-      409,
-      'agent-still-writing',
-      `同对象仍有在途 Agent 写入（${pending.join('、')}）未结算；结算后再收尾`,
-    )
-  }
-
   // --- 内部：注册与恢复 -------------------------------------------------
 
   #registerTools(): void {
@@ -3201,6 +2822,19 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     const definitions = [
       ...createCollaborationToolDefinitions(this),
+      toolDefinition('dailyscreen_history', '列出当前会话 60 天内的 AI 操作及编号。撤销前先查，多个匹配先请用户澄清。禁止从其他回执重建过期操作。',
+        { type: 'object', properties: {}, additionalProperties: false }, async (_, exec) => {
+          this.#assertParent(exec)
+          return this.#core.read('business.history', { sessionId: this.#businessContext(exec).sessionId })
+        }),
+      businessTool(async (args, exec) => {
+        const { sessionId, inputId } = this.#businessContext(exec)
+        const task = this.#business.tasks.get(sessionId)!
+        const refs = contextRefIds(task.text)
+        const scope = refs.length ? await this.#authorizedScope(refs, exec, inputId) : null
+        if (this.#business.tasks.get(sessionId) !== task) throw new Error('原任务已结束')
+        return this.#business.run(args, exec, scope?.securities.map(item => item.securityId) ?? null)
+      }),
     ]
     const when = ({ agent }: { agent: CollaborationAgent }): boolean | Promise<boolean> => {
       if (agent === undefined || typeof agent.id !== 'string') return false
@@ -3212,7 +2846,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     for (const definition of definitions) {
       try {
-        const dispose = tools.register(definition, { when })
+        const execute = definition.execute
+        definition.execute = async (args, exec) => {
+          if (exec.agent && this.#guests.has(exec.agent.id)) {
+            return { error: { code: 'owner-required', message: '仅会话所有者可使用 DailyScreen' } }
+          }
+          return execute(args, exec)
+        }
+        const dispose = tools.register(definition, { when: ({ agent }) => {
+          if (!agent?.id) return false
+          const child = agent.session?.header?.origin === 'subagent' || this.#childLinks.has(agent.id)
+          if (child && definition.name !== 'dailyscreen_read') return false
+          if (!child) return true
+          return when({ agent })
+        } })
         this.#tools.push(() => this.#disposeOne(dispose))
       } catch (error) {
         this.#log(`注册领域工具 ${definition.name} 失败：${messageOf(error)}`)
@@ -3265,11 +2912,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const applying = new Set<string>()
     for (const session of overview.sessions) {
       if (typeof session.sessionId !== 'string') continue
-      if (session.ownerProfileKey === null && this.#agents.has(session.sessionId)) {
-        void this.#claimSession(session.sessionId).catch((error: unknown) =>
-          this.#log(`认领旧会话失败（session=${session.sessionId}）：${messageOf(error)}`),
-        )
-      }
       if (!this.#owns(session)) {
         // 另一端拥有的会话不进入本端原生关联；它仍会出现在 Core 的冲突里。
         this.#links.delete(session.sessionId)
@@ -3281,10 +2923,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
         parentSessionId: session.parentSessionId,
         hold: session.hold.state,
       })
-      if (session.parentSessionId !== null && session.childDelegation !== undefined) {
+      if (session.parentSessionId !== null && session.childLink !== undefined) {
         this.#childLinks.set(session.sessionId, {
           parentSessionId: session.parentSessionId,
-          ...session.childDelegation,
+          ...session.childLink,
         })
       }
       const nativeHold = session.nativeHold?.state
@@ -3311,61 +2953,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
         this.#hold.release(sessionId)
       }
     }
-  }
-
-  /** 旧会话用原生历史中的消息认领；同名会话或空历史不构成归属证据。 */
-  async #claimSession(sessionId: string): Promise<void> {
-    if (this.#disposed || this.#claimingSessions.has(sessionId)) return
-    this.#claimingSessions.add(sessionId)
-    try {
-      const raw = await this.#core.read('collaboration.session', { sessionId })
-      const session = asRecord(raw.session)
-      if (session?.ownerProfileKey !== null) return
-      const candidates = new Set(asArray(raw.claimMessageIds).filter((value) => typeof value === 'string'))
-      const nativeMessageId = await this.#matchClaimMessage(sessionId, candidates)
-      if (this.#disposed || (nativeMessageId === null && session.claimState === 'ambiguous')) return
-      await this.#core.execute({
-        requestId: randomUUID(),
-        actor: WEB_ACTOR,
-        command: {
-          name: 'collaboration.session.claim',
-          input: { sessionId, evidence: { nativeMessageId } },
-        },
-      })
-    } finally {
-      this.#claimingSessions.delete(sessionId)
-    }
-  }
-
-  async #matchClaimMessage(sessionId: string, candidates: ReadonlySet<string>): Promise<string | null> {
-    const controller = this.#rootService<SessionControllerService>('sessionController')
-    if (controller?.events === undefined || candidates.size === 0) return null
-    const signal = AbortSignal.timeout(2_000)
-    let beforeSeq: number | undefined
-    let throughSeq: number | undefined
-    while (!signal.aborted) {
-      const page = await controller.events({
-        address: { kind: 'session', sessionId },
-        maxMessages: 50,
-        ...(beforeSeq === undefined ? {} : { beforeSeq }),
-        ...(throughSeq === undefined ? {} : { throughSeq }),
-      }, signal)
-      for (const record of page.records) {
-        const event = asRecord(asRecord(record)?.event)
-        const data = asRecord(event?.data)
-        const messages = event?.type === 'user/message' ? [data]
-          : event?.type === 'agent/inbox/spliced' ? asArray(data?.inserted) : []
-        for (const message of messages) {
-          const id = asString(asRecord(message)?.id)
-          if (id !== null && candidates.has(id)) return id
-        }
-      }
-      const firstSeq = asRecord(asRecord(page.records[0])?.event)?.seq
-      if (!page.hasMore || typeof firstSeq !== 'number' || firstSeq <= 0 || firstSeq === beforeSeq) break
-      beforeSeq = firstSeq
-      throughSeq = page.cursor
-    }
-    return null
   }
 
   /** 同一会话按顺序落实意图，先确认排队期间没有被更新的意图取代。 */
