@@ -579,8 +579,6 @@
   color: var(--ds-muted);
   font-size: 12px;
 }
-.dailyscreen-workbench .ds-monitor-pager { display: inline-flex; gap: 8px; }
-.dailyscreen-workbench .ds-monitor-pager button { min-height: 26px; padding: 2px 8px; font-size: 12px; }
 .dailyscreen-workbench .ds-monitor-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .dailyscreen-workbench .ds-monitor-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-monitor-legend i { width: 10px; height: 8px; border-radius: 2px; }

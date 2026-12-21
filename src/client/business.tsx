@@ -1,3 +1,5 @@
+import paginationCss from './pagination.css'
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import businessCss from './business.css'
 import { businessHistory, type OperationRecord, businessState, type BusinessMode, type BusinessState } from './api.ts'
@@ -166,7 +168,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const mode = state ? labels[state.mode] : '核对模式'
   const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
-    <style>{businessCss}</style>
+    <style>{businessCss + paginationCss}</style>
     <button ref={trigger} type="button" className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
       title={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
@@ -270,6 +272,7 @@ export function OperationHistory({ sessionId, changed, revision }: { sessionId?:
   }
   const search = query.trim()
   const matches = React.useMemo(() => search ? records.filter(r => JSON.stringify(r).includes(search)) : records, [records, search])
+  const history = useListPage('操作记录', matches, 10, JSON.stringify([sessionId, search]))
   return <div style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
       <small>保留 60 天。撤销会保留后续人工修改。删除和规则变更不可撤销。</small>
       <div style={{ display: 'flex', gap: 8 }}>
@@ -279,7 +282,8 @@ export function OperationHistory({ sessionId, changed, revision }: { sessionId?:
       </div>
       {error && <div role="alert">{error}</div>}
       {!error && !matches.length && (search ? '没有匹配的记录' : '暂无操作记录')}
-      {matches.map(r =>
+      {history.pager}
+      {history.items.map(r =>
         <section key={r.id} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
           <small>{new Date(r.createdAt).toLocaleString()} · {statuses[r.status]}</small>
           <div><strong>{r.undo ? '撤销 · ' : ''}{r.source}</strong></div>

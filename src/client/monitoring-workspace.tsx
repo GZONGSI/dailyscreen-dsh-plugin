@@ -7,6 +7,7 @@
  * @module client/monitoring-workspace
  */
 
+import { pageOffset } from './pagination.tsx'
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
 
@@ -92,7 +93,8 @@ function lastRunLabel(status: MonitorStatusView | null): string {
   return `${RUN_STATUS_LABELS[status.lastRun.status] ?? '状态待确认'} · ${status.lastRun.targetDates.join('、')}`
 }
 
-const HIT_PAGE = 50
+const HIT_PAGE = 20
+const REVIEW_PAGE = 8
 /** 一次逐日读取最多覆盖的评估日；超出时要求缩小范围而不是静默截断。 */
 const SPAN_DAY_LIMIT = 62
 /** 逐日读取分页上限。 */
@@ -351,13 +353,21 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     }
   }, [])
 
-  const loadReviews = React.useCallback(async (): Promise<void> => {
+  const reviewOffset = React.useRef(0)
+  const reviewsSeq = React.useRef(0)
+  const loadReviews = React.useCallback(async (offset = reviewOffset.current): Promise<void> => {
+    const seq = ++reviewsSeq.current
     try {
-      const next = await api.fetchMonitoringReviews()
+      let next = await api.fetchMonitoringReviews(offset, REVIEW_PAGE)
+      if (seq !== reviewsSeq.current) return
+      const valid = pageOffset(offset, next.total, REVIEW_PAGE)
+      if (valid !== offset) next = await api.fetchMonitoringReviews(valid, REVIEW_PAGE)
+      if (seq !== reviewsSeq.current) return
+      reviewOffset.current = next.offset
       setReviews(next)
       setReviewsError(null)
     } catch (cause) {
-      setReviewsError(messageOf(cause))
+      if (seq === reviewsSeq.current) setReviewsError(messageOf(cause))
     }
   }, [])
 
@@ -565,6 +575,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     prefillSeen.current = identity
     setPage('board')
     setView('brief')
+    setOffset(0)
     setMode('custom')
     setAnchor(latest)
     setCustomEnd(latest)
@@ -616,7 +627,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     () => sortBoardRows(filteredSummaries, sortKey, ascending),
     [filteredSummaries, sortKey, ascending],
   )
-  const pagedRows = boardRows.slice(offset, offset + HIT_PAGE)
+  const boardOffset = pageOffset(offset, boardRows.length, HIT_PAGE)
+  const pagedRows = boardRows.slice(boardOffset, boardOffset + HIT_PAGE)
   const previewRow = view === 'board' && !narrow ? pagedRows[0] : undefined
   const eventsInView = filteredSummaries.flatMap((row) => row.events)
   const dataLoading = interval ? spanLoading : dayLoading
@@ -756,6 +768,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
   const closeRail = (): void => {
     ++detailSeq.current
     setRailOpen(false)
+    setDetailLoading(false)
     setSelectedKey(null)
     setMatrixSubject(null)
     setDetail(null)
@@ -964,7 +977,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       setSavePending(null)
       setSaveOpen(false)
       notify(`已留存复盘，固定 ${result.review.resultCount} 条结果。`)
-      await loadReviews()
+      await loadReviews(0)
     } catch (cause) {
       if (rejected(cause)) {
         setSavePending(null)
@@ -988,6 +1001,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setCustomEnd(review.endDate)
     setPage('board')
     setView('brief')
+    setOffset(0)
     try {
       const next = await api.fetchMonitoringReview(review.reviewId)
       if (token === reviewReadSeq.current) setReadback(next)
@@ -1020,6 +1034,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
 
   const resetPage = (): void => {
     ++detailSeq.current
+    setDetailLoading(false)
     setOffset(0)
     setSelectedKey(null)
     setMatrixSubject(null)
@@ -1057,6 +1072,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     if (next !== '') setDetailRule(next)
   }
 
+  const changeResultPage = (next: number): void => {
+    closeRail()
+    setOffset(next)
+  }
+
   const chooseView = (next: ViewId): void => {
     setView(next)
     setOffset(0)
@@ -1082,6 +1102,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
     setScopeSecurityId(detail.securityId ?? '')
     setScopeGroupId(detail.groupId ?? '')
     setView('brief')
+    setOffset(0)
     setPage('board')
   }
 
@@ -1295,7 +1316,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     观察组 {groupOptions.find((group) => group.groupId === scopeGroupId)?.name ?? '名称待确认'} ×
                   </button>
                 )}
-                {pair === '' ? null : <button type="button" className="ds-monitor-chip" onClick={() => setPair('')}>{pair.replace('+', ' × ')} ×</button>}
+                {pair === '' ? null : <button type="button" className="ds-monitor-chip" onClick={resetPage}>{pair.replace('+', ' × ')} ×</button>}
               </div>
             ) : null}
             <div className="ds-monitor-viewactions">
@@ -1399,9 +1420,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     error={dataError}
                     emptyCopy={emptyCopy}
                     total={boardRows.length}
-                    offset={offset}
+                    offset={boardOffset}
                     limit={HIT_PAGE}
-                    onPage={setOffset}
+                    onPage={changeResultPage}
                   />
                 ) : null}
                 {view === 'matrix' ? (
@@ -1414,9 +1435,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                     gridError={null}
                     rows={filteredSummaries}
                     subjects={gridSubjects}
-                    dates={rangeDays}
+                    offset={offset}
+                    onPage={changeResultPage}
                     transpose={transpose}
-                    onTranspose={() => setTranspose((current) => !current)}
                     selected={selectedKey}
                     selectedRule={detailRule}
                     onCell={openMatrixCell}
@@ -1429,6 +1450,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                 ) : null}
                 {view === 'brief' ? (
                   <BriefView
+                    offset={offset}
+                    onPage={changeResultPage}
                     onOpenSecurityDetail={props.onOpenSecurityDetail}
                     events={eventsInView}
                     rows={filteredSummaries}
@@ -1455,11 +1478,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
                   </section>
                 ) : null}
                 {ruleKey === '' && (interval || view !== 'board') ? (
-                  <CoOccurrencePanel pairs={pairs} active={pair} onToggle={(key) => setPair(pair === key ? '' : key)} />
+                  <CoOccurrencePanel pairs={pairs} active={pair} onToggle={key => { closeRail(); setOffset(0); setPair(pair === key ? '' : key) }} />
                 ) : null}
                 <BusinessSummaryCard summary={businessSummary} rangeLabel={rangeLabel(range.start, range.end)}
                   error={businessError} onOpen={() => openBusinessStats(range.start, range.end)} />
-                <SavedReviewsCard reviews={reviews?.items ?? []} loading={reviews === null && reviewsError === null}
+                <SavedReviewsCard reviews={reviews} onPage={loadReviews} loading={reviews === null && reviewsError === null}
                   error={reviewsError} readingId={readbackLoading ? 'reading' : null}
                   onOpen={(review) => void openSavedReview(review)}
                   onStats={(review) => openBusinessStats(review.startDate, review.endDate)} />
@@ -1472,7 +1495,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps): React.Reac
       {/* 业务统计常驻，保留用户选择的粒度与明细；离开页签只隐藏。 */}
       <div hidden={page !== 'business'}>
         <BusinessStats active={props.active && page === 'business'} {...(props.factsToken === undefined ? {} : { factsToken: props.factsToken })}
-          range={range} prefill={statsPrefill} onBackToReview={() => { setPage('board'); setView('brief') }}
+          range={range} prefill={statsPrefill} onBackToReview={() => { setPage('board'); setView('brief'); setOffset(0) }}
           {...(props.onOpenSecurityDetail === undefined ? {} : { onOpenSecurityDetail: props.onOpenSecurityDetail })} />
       </div>
 

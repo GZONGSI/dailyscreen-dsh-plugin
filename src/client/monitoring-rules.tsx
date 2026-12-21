@@ -6,6 +6,7 @@
  * @module client/monitoring-rules
  */
 
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { formatTime } from './time.ts'
 
@@ -91,6 +92,7 @@ export function RuleCard(props: {
   const [pending, setPending] = React.useState<PendingCommand<RuleUpdateDraft> | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const versions = useListPage('规则版本', rule.versions, 10, rule.ruleKey)
   const [showVersions, setShowVersions] = React.useState(false)
   const [draftVersion, setDraftVersion] = React.useState(rule.version)
   const [versionConflict, setVersionConflict] = React.useState(false)
@@ -269,6 +271,7 @@ export function RuleCard(props: {
           <button type="button" style={button(false)} disabled={busy} onClick={() => void submit(true)}>用原请求核对规则更新</button>
         )}
       </div>
+      {showVersions ? versions.pager : null}
       {showVersions ? (
         <div style={{ overflowX: 'auto' }}>
           <table style={table}>
@@ -276,7 +279,7 @@ export function RuleCard(props: {
               <tr><th style={th}>版本</th><th style={th}>启停</th><th style={th}>参数</th><th style={th}>更新于</th><th style={th}>操作者</th></tr>
             </thead>
             <tbody>
-              {rule.versions.map((version) => (
+              {versions.items.map((version) => (
                 <tr key={version.version}>
                   <td style={td}>v{version.version}</td>
                   <td style={td}>{version.enabled ? '启用' : '停用'}</td>

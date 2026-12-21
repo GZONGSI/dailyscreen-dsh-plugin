@@ -9,6 +9,7 @@
  * @module client/observation-workspace
  */
 
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 
@@ -889,15 +890,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     {collecting ? '正在整理…' : attachHere ? '附上引用' : '发送到会话'}
                   </button>
                 </header>
-                {!switching && view !== null && view.filteredTotal > view.limit ? (
-                  <div style={row}>
-                    <button type="button" style={button(false)} disabled={loading || busy || view.offset === 0}
-                      onClick={() => void load({ offset: Math.max(0, view.offset - view.limit) })}>观察上一页</button>
-                    <span style={note}>{view.offset + 1}–{view.offset + stocks.length} / {view.filteredTotal}</span>
-                    <button type="button" style={button(false)} disabled={loading || busy || view.offset + stocks.length >= view.filteredTotal}
-                      onClick={() => void load({ offset: view.offset + view.limit })}>观察下一页</button>
-                  </div>
-                ) : null}
+                {!switching && view && renderPager({
+                  label: '观察', offset: view.offset, limit: view.limit, total: view.filteredTotal,
+                  disabled: loading || busy, onPage: offset => void load({ offset }),
+                })}
                 <div ref={listRef} data-observation-list>
                   {stocks.length > 0 ? (
                     <ObservationMembers

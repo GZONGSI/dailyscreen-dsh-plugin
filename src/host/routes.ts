@@ -44,7 +44,7 @@ const PENDING_DISMISS_PATH = `${API_PREFIX}/pending/dismiss`
 const PENDING_ACK_PATH = `${API_PREFIX}/pending/ack`
 const RETRY_PATH = `${API_PREFIX}/retry`
 const CORE_RECOVER_PATH = `${API_PREFIX}/core/recover`
-const MAINTENANCE_SWITCH_PATH = `${API_PREFIX}/maintenance/switch`
+const MAINTENANCE_ROLLBACK_PATH = `${API_PREFIX}/maintenance/rollback`
 const MAINTENANCE_CONFIG_PATH = `${API_PREFIX}/maintenance/config`
 const STAGING_PATH = `${API_PREFIX}/staging`
 const BATCHES_PATH = `${API_PREFIX}/import/batches`
@@ -393,15 +393,15 @@ async function dispatch(
     return
   }
 
-  if (path === MAINTENANCE_SWITCH_PATH) {
+  if (path === MAINTENANCE_ROLLBACK_PATH) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
     const body = await readJsonBody(req)
     const targetVersion = isRecord(body) ? body.targetVersion : undefined
     if (typeof targetVersion !== 'string' || targetVersion.trim() === '') {
-      throw new HttpError(400, 'invalid-input', '缺少 targetVersion：必须在运行记录里已准备完整')
+      throw new HttpError(400, 'invalid-input', '缺少待确认的回退版本')
     }
-    writeJson(res, 200, await runtime.switchVersion(targetVersion.trim()))
+    writeJson(res, 200, await runtime.rollbackUpgrade(targetVersion.trim()))
     return
   }
 

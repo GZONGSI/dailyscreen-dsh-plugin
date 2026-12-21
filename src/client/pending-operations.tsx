@@ -6,6 +6,7 @@
  * @module client/pending-operations
  */
 
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { formatTime } from './time.ts'
 
@@ -175,6 +176,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
     }
   }
 
+  const page = useListPage('待核对操作', items, 8)
   if (items.length === 0) return null
   // 空列表连外层占位一起不渲染：热更新后旧样式表只有两行网格，空的第三段会吃掉
   // 1fr 行高，把当前页推到窗口最底部（Desktop 问财页出现大片空白）。
@@ -191,7 +193,8 @@ export function PendingOperationsBanner(): React.ReactElement | null {
         <section style={styles.panel} aria-label="待核对操作">
           {error === null ? null : <p role="alert" style={{ color: 'var(--ds-danger, #b00020)', margin: '4px 0' }}>{error}</p>}
           {notice === null ? null : <p role="status" style={{ margin: '4px 0' }}>{notice}</p>}
-          {items.map((record) => (
+          {page.pager}
+          {page.items.map((record) => (
             <div key={record.requestId} style={styles.item}>
               <div style={{ minWidth: 220, flex: '1 1 320px' }}>
                 <strong>{labelOf(record)}</strong>

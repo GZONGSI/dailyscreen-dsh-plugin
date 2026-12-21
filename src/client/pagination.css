@@ -1,0 +1,30 @@
+/* 共用分页，窄栏范围与翻页控件可分行。 */
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px 12px; max-width: 100%; align-self: center;
+  color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls {
+  display: inline-flex; align-items: stretch; white-space: nowrap;
+  background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 7px;
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > :is(button, label, span) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  position: relative; min-height: 28px; padding: 0 8px; font: inherit; color: inherit;
+  background: transparent; border: none;
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > button {
+  width: 30px; padding: 0; border-radius: 6px; color: var(--ds-ink); cursor: pointer;
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls > :is(label, span) { border-inline: 1px solid var(--ds-border); }
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls b { color: var(--ds-accent); }
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls select {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls button:disabled { opacity: .35; cursor: default; }
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls :is(button:enabled:hover, label:hover) {
+  background: var(--ds-hover); color: var(--ds-accent);
+}
+:is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls :is(button:focus-visible, label:focus-within) {
+  outline: 2px solid var(--ds-accent); outline-offset: 1px;
+}

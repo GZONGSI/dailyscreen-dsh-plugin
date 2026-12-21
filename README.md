@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[插件版本 `0.9.0-core.113`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.125`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -119,12 +119,12 @@ Get-Content .\SHA256SUMS.txt
 
 ## 更新与回退
 
-从 `0.9.0-core.85` 起，安装并加载新版插件后，DailyScreen 会自动检查本地业务服务（Core），通常无需手动切换。
+从 `0.9.0-core.85` 起，安装并加载新版插件后，DailyScreen 会自动检查本地业务服务（Core）并自动管理运行版本。
 
 - **只有界面更新**时，Core 文件相同就沿用原进程。插件版本和运行版本可能不同。
 - **Core 有变化**时，插件会核对在线宿主，等待行情和监控等任务完成，再自动备份、切换并重连。
 - **另一端不兼容**时，升级会暂缓。更新或停用提示中指出的插件后，系统会自动重试。
-- **需要回退**时，在「运行与诊断」选择「回退上次自动升级」并确认。回退只切换程序版本，保留当前数据。旧版必须兼容当前数据库。
+- **自动升级后 Core 运行失败**且上一版仍可用时，「运行与诊断」才提供「回退上次自动升级」。确认后，插件会先尝试重新连接 Core，无法连接时不会强行回退。回退只切换程序版本，保留当前数据。旧版必须兼容当前数据库。
 
 ## 常见问题
 

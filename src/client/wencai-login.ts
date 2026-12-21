@@ -5,10 +5,14 @@ const names = ['user', 'userid', 'u_name', 'escapename', 'ticket', 'user_status'
 type LoginCookie = { name: string; value: string; expires: number }
 type RecordData = { key: CryptoKey; iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer }
 
+function persistentCookies(cookies: LoginCookie[], now = Date.now()): LoginCookie[] {
+  return cookies.filter(c => names.includes(c.name) && c.value && !/[;\r\n]/.test(c.value)
+    && Number.isFinite(c.expires) && c.expires > now)
+}
+
 export function validLogin(cookies: LoginCookie[], now = Date.now()): boolean {
   return ['userid', 'ticket', 'utk'].every(name => cookies.some(c => c.name === name))
-    && cookies.every(c => names.includes(c.name) && c.value && !/[;\r\n]/.test(c.value)
-      && Number.isFinite(c.expires) && c.expires > now)
+    && persistentCookies(cookies, now).length === cookies.length
 }
 
 async function record(change?: RecordData | null): Promise<RecordData | undefined> {
@@ -53,7 +57,7 @@ const inspect = `location.origin === ${JSON.stringify(WENCAI_ORIGIN)} && (async 
   ).map(({name,value,expires}) => ({name,value,expires})).sort((a,b) => a.name.localeCompare(b.name))
   const user = document.querySelector('.user-info')
   const label = user?.innerText.trim()
-  return { cookies, state: !label ? 'loading' : label.includes('登录') ? 'out' : 'in' }
+  return { cookies, state: !label ? 'loading' : label.replaceAll('退出登录', '').includes('登录') ? 'out' : 'in' }
 })()`
 
 function restore(cookies: LoginCookie[]): string {
@@ -69,7 +73,8 @@ function restore(cookies: LoginCookie[]): string {
 // 主区与右栏共用一个分区。首次打开才可恢复，之后凭据消失表示退出，不能再次写回。
 let initialized = false
 let savedDigest = ''
-let rejectedSince = 0
+// 只采信发起恢复或看到过登录成功的页面，避免另一个旧页签误报退出。
+const rejectedSince = new WeakMap<DesktopWebviewElement, number>()
 let running = false
 export const LOGIN_SAVED = '问财登录已在本机加密保存'
 export const LOGIN_CLEARED = '已清除本机保存的问财登录状态'
@@ -83,14 +88,17 @@ async function synchronize(view: DesktopWebviewElement): Promise<void> {
   if (!view.getURL().startsWith(WENCAI_ORIGIN + '/')) return
   const page = await view.executeJavaScript(inspect) as { cookies: LoginCookie[]; state: 'in' | 'out' | 'loading' } | false
   if (!page) return
-  const active = validLogin(page.cookies)
+  // 辅助字段可能只在本次会话有效，或比核心凭据提前过期。
+  const fields = persistentCookies(page.cookies)
+  const active = validLogin(fields)
   if (!initialized) {
     const saved = await record()
     initialized = true
     if (saved && !active) {
-      const cookies: LoginCookie[] = JSON.parse(await decrypt(saved).catch(() => '[]'))
+      const cookies = persistentCookies(JSON.parse(await decrypt(saved).catch(() => '[]')))
       if (validLogin(cookies) && !page.cookies.some(c => c.name === 'userid' && c.value)) {
         state = 'restoring'
+        rejectedSince.set(view, 0)
         await view.executeJavaScript(restore(cookies))
         return
       }
@@ -99,10 +107,11 @@ async function synchronize(view: DesktopWebviewElement): Promise<void> {
     }
   }
   // 页面加载期间可能短暂显示登录入口。已经恢复但网站拒绝时不反复刷新。
-  if (page.state !== 'out') rejectedSince = 0
-  else if (!rejectedSince) rejectedSince = Date.now()
+  const since = rejectedSince.get(view)
+  if (page.state === 'in' || (page.state === 'loading' && since !== undefined)) rejectedSince.set(view, 0)
+  else if (page.state === 'out' && since === 0) rejectedSince.set(view, Date.now())
   if (!active) {
-    if (savedDigest || state === 'restoring') {
+    if (page.state === 'out' && (savedDigest || state === 'restoring')) {
       await record(null)
       savedDigest = ''
       state = 'cleared'
@@ -110,14 +119,14 @@ async function synchronize(view: DesktopWebviewElement): Promise<void> {
     return
   }
   if (page.state !== 'in') {
-    if (rejectedSince && Date.now() - rejectedSince >= 5000 && state !== 'expired') {
+    if (page.state === 'out' && since && Date.now() - since >= 5000 && state !== 'expired') {
       await record(null)
       savedDigest = ''
       state = 'expired'
     }
     return
   }
-  const text = JSON.stringify(page.cookies)
+  const text = JSON.stringify(fields)
   const digest = String(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))))
   if (digest === savedDigest) return
   await save(text)

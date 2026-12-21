@@ -1,3 +1,4 @@
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import type { StatsObservationMemberItem } from '../contracts/statistics.ts'
 import { fetchMarketSeries, fetchStatsObservationItems } from './api.ts'
@@ -55,6 +56,7 @@ export function ObservationMarketOverview({ at, groupId, factsToken }: { at: str
     return () => { active = false }
   }, [at, groupId, factsToken, retry])
 
+  const members = useListPage('成员行情', result?.rows ?? [], 15, JSON.stringify([at, groupId]))
   if (result === undefined) return <p role="status">正在读取组内行情…</p>
   if (result.error) return <div role="alert" style={errorText}>
     {result.error} <button type="button" style={button(false)} onClick={() => setRetry((count) => count + 1)}>重新读取</button>
@@ -74,8 +76,10 @@ export function ObservationMarketOverview({ at, groupId, factsToken }: { at: str
       <div><span>缺少可比行情</span><strong>{result.rows.length - values.length}</strong></div>
     </div>
     <div style={note}>成员时点 {at} · 组内最近行情 {latest ?? '未知'} · 比较日 {previous ?? '未知'} · 可比较 {values.length} / {result.rows.length} 只</div>
-    <details className="ds-monitor-disclosure" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}><summary>成员及行情明细</summary><ul className="ds-monitor-list">
-      {result.rows.map((entry) => <li key={entry.member.securityId}>
+    <details className="ds-monitor-disclosure" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}><summary>成员及行情明细</summary>
+      {members.pager}
+      <ul className="ds-monitor-list">
+      {members.items.map((entry) => <li key={entry.member.securityId}>
         {entry.member.name} {entry.member.code} · {entry.date ?? '暂无行情'} · {onLatest(entry)?.toFixed(2) ?? '—'}{onLatest(entry) === null ? '' : '%'}
         <AttachReferenceButton securityId={entry.member.securityId} code={entry.member.code} name={entry.member.name}
           source="observation-list" groupId={groupId || null} filters={{ statistics: { start: at, end: at, stateAt: at } }} hideUnavailable />

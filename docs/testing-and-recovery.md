@@ -172,9 +172,9 @@ dsh plugin --profile web remove YOUR_PLUGIN_PACKAGE
 
 ### 运行版本切换与旧包迁移（工单 03）
 
-数据目录运行版本由 `core-runtime.json` 的 `current` 决定，插件包只把候选准备成 `<数据目录>/versions/<版本>/`。切换只能从工作台「运行与诊断」显式发起，或对已准备完整的候选调用 `POST /dailyscreen/api/maintenance/switch`；读取该接口或维护状态时不要手改记录文件。相关自动化：
+数据目录运行版本由 `core-runtime.json` 的 `current` 决定，插件包只把候选准备成 `<数据目录>/versions/<版本>/`。插件加载时自动检查升级。仅在自动升级完成后 Core 运行失败时，「运行与诊断」可确认回退上一次自动升级。宿主在 `POST /dailyscreen/api/maintenance/rollback` 复核运行状态和上一版本，重连失败时中止回退。不要手改记录文件。相关自动化：
 
-新版连接凭据在当前用户运行目录。滚动更新时先在两个 Profile 安装能读取用户运行凭据的新包，再由其中一端切换到已准备的 Core。迁移前的受管 stdio 包必须两端停用并等旧 worker 释放数据目录。上线顺序、恢复条件和实测结果见[发布候选](../.scratch/2026-11-28-dsh-dual-host/release-03.md#发布候选)。
+新版连接凭据在当前用户运行目录。滚动更新时先在两个 Profile 安装能读取用户运行凭据的新包，再由宿主自动升级 Core。迁移前的受管 stdio 包必须两端停用并等旧 worker 释放数据目录。上线顺序、恢复条件和实测结果见[发布候选](../.scratch/2026-11-28-dsh-dual-host/release-03.md#发布候选)。
 
 已用隔离目录预装过 `0.9.0-core.9` 时，先停用两端旧候选并等待旧 Core 退出。改用目标候选（当前 `0.9.0-core.14`）单端准备并完成维护切换，确认运行版本后再启用另一端——`core.9` 与 `core.10` 及之后的候选运行记录锁格式不同。日用旧受管 stdio 包仍按下方迁移验收路径切换。
 

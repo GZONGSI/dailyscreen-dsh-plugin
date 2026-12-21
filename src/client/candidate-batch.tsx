@@ -7,6 +7,7 @@
  * @module client/candidate-batch
  */
 
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 
 import type { CandidateActionOutcome, CandidateRow } from '../contracts/api.ts'
@@ -87,6 +88,7 @@ function excludedLabel(action: BatchCandidateAction, excluded: number): string {
 
 /** 提交前的确认：列出实际会被处理的证券与数量。 */
 export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.ReactElement {
+  const page = useListPage('批量确认', props.rows, 12, props.action)
   const excluded = Math.max(0, props.selectedCount - props.rows.length)
   return (
     <div
@@ -124,6 +126,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
           <span style={note}>已选 {props.selectedCount} 只 · 将处理 {props.rows.length} 只</span>
         </div>
         {excluded > 0 ? <span style={note}>{excludedLabel(props.action, excluded)}</span> : null}
+        {page.pager}
         <table style={table}>
           <thead>
             <tr>
@@ -133,7 +136,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
             </tr>
           </thead>
           <tbody>
-            {props.rows.map((row) => (
+            {page.items.map((row) => (
               <tr key={row.candidateId}>
                 <td style={td}>{row.code}</td>
                 <td style={td}>{row.name}</td>
@@ -168,6 +171,7 @@ export interface CandidateBatchResultsProps {
 
 /** 逐股结果：成功后留在列表，失败项可只重试这些。 */
 export function CandidateBatchResults(props: CandidateBatchResultsProps): React.ReactElement {
+  const page = useListPage('批量结果', props.outcome.results, 12, props.outcome.requestId)
   const failed = props.outcome.results.filter((entry) => !entry.success)
   return (
     <section
@@ -197,6 +201,7 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
           关闭结果
         </button>
       </div>
+      {page.pager}
       <table style={table}>
         <thead>
           <tr>
@@ -208,7 +213,7 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
           </tr>
         </thead>
         <tbody>
-          {props.outcome.results.map((entry) => (
+          {page.items.map((entry) => (
             <tr key={entry.candidateId}>
               <td style={td}>{entry.code}</td>
               <td style={td}>{entry.name}</td>

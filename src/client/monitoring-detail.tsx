@@ -6,6 +6,7 @@
  * @module client/monitoring-detail
  */
 
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { securityName } from './monitoring-views.tsx'
 
@@ -308,6 +309,7 @@ export function SavedReviewPanel(props: {
   error: string | null
   onClose: () => void
 }): React.ReactElement | null {
+  const page = useListPage('复盘结果', props.review?.results ?? [], 15, props.review?.review.reviewId)
   if (props.loading) return <section className="ds-monitor-readback" role="status">正在按留存结果读回…</section>
   if (props.error !== null) {
     return <section className="ds-monitor-readback" role="alert">{props.error}<button type="button" className="ds-monitor-quiet is-inline" onClick={props.onClose}>关闭</button></section>
@@ -324,9 +326,10 @@ export function SavedReviewPanel(props: {
       <p className="ds-monitor-caption">
         按留存时的结果读回，之后补数、新规则版本或重新评估不会改写这里的内容。
       </p>
+      {page.pager}
       {results.length === 0 ? <p className="ds-monitor-caption">这次复盘留存时没有匹配的提示。</p> : (
         <ul className="ds-monitor-readback-list">
-          {results.map((hit) => (
+          {page.items.map((hit) => (
             <li key={`${hit.targetDate}|${hit.subjectKind}|${hit.subjectId}`}>
               <details>
                 <summary>

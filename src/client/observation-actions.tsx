@@ -6,6 +6,7 @@
  * @module client/observation-actions
  */
 
+import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 
 import type {
@@ -373,8 +374,9 @@ export function ObservationGroupEditor(props: ObservationGroupEditorProps): Reac
   const [open, setOpen] = React.useState(false)
   return (
     <>
-      <button type="button" style={button(false)} disabled={props.disabled} onClick={() => setOpen(true)}>
-        调整观察关系
+      <button type="button" className="ds-observation-header-control ds-detail-icon" disabled={props.disabled} onClick={() => setOpen(true)}
+        aria-label="调整观察关系" title="调整观察关系" aria-haspopup="dialog">
+        <DetailIcon name="groups" />
       </button>
       {open ? (
         <GroupPickerDialog

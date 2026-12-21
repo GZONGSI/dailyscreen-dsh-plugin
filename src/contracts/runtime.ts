@@ -25,7 +25,7 @@ export const BACKUPS_DIR = 'backups'
 /** 记录格式版本。 */
 export const RUN_VERSION_SCHEMA = 1
 
-/** 只自动推进正式编号的 Core，开发包和其他发行系列留给手动维护。 */
+/** 只自动推进正式编号的 Core，开发包和其他发行系列不自动切换。 */
 export function newerCore(target: string, current: string): boolean {
   const pattern = /^(\d+)\.(\d+)\.(\d+)-core\.(\d+)$/
   const next = pattern.exec(target)

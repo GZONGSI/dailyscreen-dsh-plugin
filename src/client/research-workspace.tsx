@@ -1,3 +1,4 @@
+import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
@@ -253,6 +254,10 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const visibleMethods = methods.filter((method) => matches(query, method.name, method.description, method.whenToUse, method.path))
   const lastVisibleRead = lastRead?.key === loadKey ? lastRead : null
   const showResults = lastVisibleRead !== null
+  const scope = JSON.stringify([sessionId, section, local, query, props.range])
+  const filesPage = useListPage('研究文件', visibleFiles, 12, scope)
+  const savedPage = useListPage('本地方法', localMethods, 12, scope)
+  const methodsPage = useListPage('研究方法', visibleMethods, 12, scope)
 
   return <section className="ds-research" aria-label="研究成果">
     <div className="ds-research-toolbar">
@@ -318,7 +323,8 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
           <p>{query || props.range ? '试试其他关键词或日期范围。' : local ? '通过 DailyScreen 保存的成果会自动收录。也可以导入 MD、HTML、DOCX 或 PDF 文件，单份不超过 8 MB。' : `请让 Agent 将研究成果保存到工作区的 ${RESEARCH_DIRECTORY}/ 目录。`}</p>
         </ResearchEmpty>}
         {truncated ? <p>宿主限制了本次目录返回数量，可在 DSH 文件树查看其余文件。</p> : null}
-        <ul className="ds-research-list">{visibleFiles.map((file) => <li key={file.id ?? file.path} className="ds-research-row">
+        {filesPage.pager}
+        <ul className="ds-research-list">{filesPage.items.map((file) => <li key={file.id ?? file.path} className="ds-research-row">
           <strong><span className="ds-research-kind">{file.path.split('.').pop()?.toUpperCase()}</span>{file.title}</strong>
           {file.path !== file.title && <small>{file.path}</small>}
           {file.modifiedAt === null ? null : <small>{file.id ? '收录于' : '更新于'} {formatTime(file.modifiedAt)}</small>}
@@ -346,11 +352,13 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
       </> : null}
       {showResults && section === 'methods' && local && <>
         {localMethods.length === 0 && <ResearchEmpty title="没有匹配的方法"><p>试试其他关键词，或导入 Markdown 方法文件。</p></ResearchEmpty>}
-        <ul className="ds-research-list">{localMethods.map(method => <LocalMethod key={method.id} method={method} />)}</ul>
+        {savedPage.pager}
+        <ul className="ds-research-list">{savedPage.items.map(method => <LocalMethod key={method.id} method={method} />)}</ul>
       </>}
       {showResults && section === 'methods' && !local ? <>
         {visibleMethods.length === 0 ? <ResearchEmpty title={query ? '没有匹配的方法' : '暂无研究方法'}><p>{query ? '试试其他名称或用途。' : '当前会话没有可用的研究方法。'}</p></ResearchEmpty> : null}
-        <ul className="ds-research-list">{visibleMethods.map((method) => {
+        {methodsPage.pager}
+        <ul className="ds-research-list">{methodsPage.items.map((method) => {
           return <li key={method.name} className="ds-research-row">
             <strong><span className="ds-research-kind">{isBuiltinMethod(method.name) ? '内置' : '项目'}</span>/{method.name}</strong><p>{method.description}</p>
             <div className="ds-research-actions">

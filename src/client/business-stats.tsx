@@ -7,6 +7,7 @@
  * @module client/business-stats
  */
 
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 import { securityName } from './monitoring-views.tsx'
 import { candidateStateName } from './labels.ts'
@@ -1283,22 +1284,12 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                 <div style={cardHeader}>
                   <span style={cardTitle}>{detail.title}</span>
                   <span style={note}>{detail.range.start} 至 {detail.range.end}</span>
-                  {detailView === null || detailView.total === null ? null : (
+                  {detailView === null || detailView.total === null || detailTotal > DETAIL_PAGE ? null : (
                     <span style={note}>共 {detailTotal} 条 · 显示 {detailTotal === 0 ? 0 : detail.offset + 1}–{detailPageEnd}</span>
                   )}
                   <span style={{ flex: 1 }} />
-                  {detailTotal <= DETAIL_PAGE ? null : (
-                    <>
-                      <button type="button" style={button(false)} disabled={detail.loading || detail.offset === 0}
-                        onClick={() => void loadDetail(detail.request, detail.title, Math.max(0, detail.offset - DETAIL_PAGE))}>
-                        上一页
-                      </button>
-                      <button type="button" style={button(false)} disabled={detail.loading || detailPageEnd >= detailTotal}
-                        onClick={() => void loadDetail(detail.request, detail.title, detail.offset + DETAIL_PAGE)}>
-                        下一页
-                      </button>
-                    </>
-                  )}
+                  {detailView?.total != null && renderPager({ label: '业务明细', offset: detail.offset, limit: DETAIL_PAGE, total: detailTotal,
+                    disabled: detail.loading, onPage: offset => void loadDetail(detail.request, detail.title, offset) })}
                   <button type="button" ref={focusDetail} style={button(false)} onClick={() => {
                     closeDetail()
                     if (detailOrigin.current !== null) requestAnimationFrame(() => detailOrigin.current?.focus())

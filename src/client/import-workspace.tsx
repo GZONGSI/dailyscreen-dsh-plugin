@@ -9,6 +9,7 @@
  * @module client/import-workspace
  */
 
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
 import { formatTime, readFailure } from './time.ts'
@@ -685,7 +686,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
       ? `已导入 ${publishedBatches[0]!.counts.recognized} 只，跳过 ${publishedBatches[0]!.counts.skipped} 只`
       : publishedBatches.length > 0 ? `${publishedBatches.length} 个批次已发布` : '本次处理完成，请查看批次结果'
   const recognizedInSelection = selected !== null && selected.counts.recognized > 0
-  const stockRange = page === null ? '' : `${page.offset + 1}–${page.offset + page.stocks.length} 行 / 共 ${page.stockTotal} 行`
   const selection = published ? null : matchingDetail?.selection ?? null
   const preview = selection?.preview ?? null
   const supplementLines = supplement.split('\n').filter((line) => line.trim() !== '').length
@@ -1115,6 +1115,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                   {page === null ? (
                     <span style={note}>{detailError ? '暂时无法查看明细。' : '正在读取明细…'}</span>
                   ) : <>
+                    {renderPager({ label: '批次证券', offset: page.offset, limit: STOCK_PAGE, total: page.stockTotal,
+                      onPage: offset => setDetailOffset(() => offset) })}
                     <div className="ds-import-stock-table"><table style={table} aria-label="导入明细">
                       <thead>
                         <tr>
@@ -1141,25 +1143,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         ))}
                       </tbody>
                     </table></div>
-                    <div style={row}>
-                      <button
-                        type="button"
-                        style={button(false)}
-                        disabled={page.offset === 0}
-                        onClick={() => setDetailOffset((value) => Math.max(0, value - STOCK_PAGE))}
-                      >
-                        上一页
-                      </button>
-                      <button
-                        type="button"
-                        style={button(false)}
-                        disabled={page.offset + page.stocks.length >= page.stockTotal}
-                        onClick={() => setDetailOffset((value) => value + STOCK_PAGE)}
-                      >
-                        下一页
-                      </button>
-                      <span style={note}>{stockRange}</span>
-                    </div>
                   </>}
                 </details>
               ) : (
@@ -1179,6 +1162,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
               <h2 className="ds-import-heading">最近导入记录</h2>
               {batchTotal === 0 ? null : <span style={note}>共 {batchTotal} 个</span>}
             </div>
+            {renderPager({ label: '导入历史', offset: batchesFrom, limit: BATCH_PAGE, total: batchTotal,
+              onPage: setBatchOffset })}
             {batchError === null ? null : <p style={errorText} role="alert">
               最近记录读取失败。{readFailure(batchError, batches.length ? batchReadAt.current : null)}{' '}
               <button type="button" style={textButton} onClick={() => void loadBatches()}>重新读取</button>
@@ -1214,29 +1199,6 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                 })}
               </ul>
             )}
-            {batchTotal > 0 ? (
-              <div style={row}>
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={batchOffset === 0}
-                  onClick={() => setBatchOffset((value) => Math.max(0, value - BATCH_PAGE))}
-                >
-                  上一页
-                </button>
-                <button
-                  type="button"
-                  style={button(false)}
-                  disabled={batchOffset + batches.length >= batchTotal}
-                  onClick={() => setBatchOffset((value) => value + BATCH_PAGE)}
-                >
-                  下一页
-                </button>
-                <span style={note}>
-                  第 {batchesFrom + 1}–{batchesFrom + batches.length} 个 / 共 {batchTotal} 个
-                </span>
-              </div>
-            ) : null}
           </section>
           </div>
         </div>

@@ -172,6 +172,8 @@ export interface RuntimeView {
   preparedVersion: string | null
   upgradeNotice?: string
   upgradePending?: boolean
+  /** 仅自动升级后的 Core 故障可回退到此版本。 */
+  recoveryVersion?: string
   currentVersion: string | null
   /** 这次启动会用的版本目录；解析失败时为 null。 */
   launch: { version: string; dir: string; python: string; mode: string } | null

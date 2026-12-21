@@ -8,6 +8,7 @@
  * @module client/security-detail
  */
 
+import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 import { BannerContext, useBannerHost } from './feedback-banner.tsx'
 
@@ -97,7 +98,8 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
         <strong>证券详情</strong>
         <span style={note}>外部引用 · 不改变候选或观察位置</span>
         <span style={{ flex: 1 }} />
-        <button type="button" style={button(false)} aria-label="关闭证券详情" onClick={props.onClose}>关闭证券详情</button>
+        <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" title="关闭证券详情"
+          onClick={props.onClose}><DetailIcon name="close" /></button>
       </header>
       {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
       {loading && detail === null ? (

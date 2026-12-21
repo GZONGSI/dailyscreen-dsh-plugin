@@ -49,6 +49,7 @@ interface BuiltModule {
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
+  MatrixView: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
   StatsView: (props: Record<string, unknown>) => unknown
   sortBoardRows: (rows: readonly unknown[], sort: string, ascending: boolean) => Array<Record<string, unknown>>
@@ -180,7 +181,7 @@ async function buildWorkbenchModule(
     "export { GroupStarSection } from './src/client/observation-stars.tsx'",
     "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
     "export { ResearchWorkspace } from './src/client/research-workspace.tsx'",
-    "export { BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
+    "export { MatrixView, BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
     "export { summarize } from './src/client/monitoring-model.ts'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
@@ -235,7 +236,8 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     useLayoutEffect: (effect: () => void) => effect(),
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
   const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
-    readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8')].join('\n')
+    readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
   const head = [style]
   const originalDocument = globalThis.document
@@ -778,6 +780,96 @@ function elementText(node: unknown): string {
   return ''
 }
 
+test('已留存复盘翻页按真实总数从服务端取回第 21 份，刷新保留页码', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const offsets: number[] = []
+  const fetchStub = stubFetch(url => {
+    if (url.includes('/monitoring/reviews?')) {
+      const query = new URL(url, 'http://localhost').searchParams
+      const offset = Number(query.get('offset'))
+      const limit = Number(query.get('limit'))
+      offsets.push(offset)
+      return { items: Array.from({ length: Math.min(limit, 21 - offset) }, (_, i) => ({
+        reviewId: String(offset + i + 1), label: '复盘' + (offset + i + 1), startDate: '2026-12-01', endDate: '2026-12-18',
+      })), total: 21, offset, limit }
+    }
+    return { rules: [], groups: [], dates: [], hits: [], pendingDates: [], totals: { rules: [] }, lastRun: null, running: null }
+  })
+  try {
+    const render = (factsToken: number) => runtime.render(workspace.MonitoringWorkspace, { active: true, factsToken })
+    const card = () => {
+      const node = collectElements(render(0)).find(el => el.props?.reviews && el.props?.onPage)
+      assert.ok(node && typeof node.type === 'function')
+      return node.type(node.props)
+    }
+    render(0)
+    await new Promise(resolve => setImmediate(resolve))
+    const select = collectElements(card()).find(el => el.props?.['aria-label'] === '留存复盘页码')
+    assert.ok(select)
+    ;(select.props?.onChange as (event: unknown) => void)({ target: { value: '3' } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(elementText(card()), /复盘21/)
+    offsets.length = 0
+    render(1)
+    runtime.runPendingEffects()
+    assert.ok(offsets.length && offsets.every(offset => offset === 16))
+  } finally {
+    fetchStub.restore()
+  }
+})
+
+test('简报分页跨规则时保留完整统计，多日命中不拆行', async () => {
+  const workspace = await buildWorkbenchModule()
+  const events = Array.from({ length: 16 }, (_, index) => ({
+    ruleKey: index < 14 ? 'R2' : 'R3', subjectKind: 'security', subjectId: String(index),
+    name: '证券' + index, code: String(index), date: '2026-12-18',
+    evidence: { measurements: {}, thresholds: {}, direction: 'up' },
+  }))
+  events.push({ ...events[15]!, date: '2026-12-17' })
+  const render = (offset: number) => workspace.BriefView({ events, rows: [], interval: true, rule: '',
+    rangeLabel: '本周', coOccurrences: [], offset, onPage: () => undefined })
+  const count = (tree: unknown) => collectElements(tree).filter(node => node.props?.className === 'ds-monitor-brief-item').length
+  assert.equal(count(render(0)), 15)
+  const last = render(15)
+  assert.equal(count(last), 1)
+  assert.match(elementText(last), /17 次规则命中/)
+  assert.match(elementText(last), /2 个命中日/)
+})
+
+test('矩阵按主体分页，转置保留当前页，单日未命中主体仍可见，结果缩减不留空页', async () => {
+  const workspace = await buildWorkbenchModule()
+  const subjects = Array.from({ length: 31 }, (_, i) => ({
+    subjectId: String(i), subjectKind: 'security', securityId: String(i), name: '证券' + i, code: String(i),
+  }))
+  const rows = subjects.map(subject => ({ ...subject, events: [{ ruleKey: 'R2', date: '2026-12-18' }] }))
+  let offset = 0
+  const render = (extra = {}) => collectElements(workspace.MatrixView({
+    rows, subjects, grid: null, interval: true, rule: 'R2', transpose: false, offset,
+    onPage: (next: number) => { offset = next }, ...extra,
+  }))
+  const ids = (nodes: ElementLike[]) => nodes.flatMap(node => {
+    const subject = node.props?.subject as { subjectId: string } | undefined
+    return subject ? [subject.subjectId] : []
+  })
+  const button = (nodes: ElementLike[], label: string) => nodes.find(node =>
+    node.type === 'button' && node.props?.['aria-label'] === '矩阵' + label)
+  const first = render()
+  assert.equal(ids(first).length, 15)
+  assert.equal(button(first, '上一页')?.props?.disabled, true)
+  ;(button(first, '下一页')?.props?.onClick as () => void)()
+  assert.deepEqual(ids(render()), subjects.slice(15, 30).map(s => s.subjectId))
+  assert.deepEqual(ids(render({ transpose: true })), ids(render()))
+  const select = render().find(node => node.props?.['aria-label'] === '矩阵页码')
+  ;(select?.props?.onChange as (e: unknown) => void)({ target: { value: '3' } })
+  const last = render({ interval: false, grid: {}, rows: [] })
+  assert.deepEqual(ids(last), ['30'])
+  assert.equal(button(last, '下一页')?.props?.disabled, true)
+  const short = render({ rows: rows.slice(0, 2) })
+  assert.deepEqual(ids(short), ['0', '1'])
+  assert.equal(button(short, '下一页'), undefined)
+})
+
 test('候选详情股价和涨跌幅同色，平盘或涨跌幅缺失时保持默认色', async () => {
   const workspace = await buildWorkbenchModule()
   for (const [changePct, tone] of [[1.2, 'rise'], [-0.86, 'fall'], [0, undefined], [null, undefined]] as const) {
@@ -825,7 +917,7 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
     evidenceLimit: 20, evidenceOffset: 0, moreEvidence: false, closingQuote: null,
   }
   const tree = workspace.SecurityDetailCard({
-    candidate, busy: false, groupId: 'default',
+    candidate, busy: false, groupId: 'default', onExpand: () => undefined,
     onReload: () => undefined, onFeedback: () => undefined, onClose: () => undefined,
   })
   const elements = collectElements(tree)
@@ -844,10 +936,11 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   const editor = workspace.ObservationGroupEditor({
     candidate, onChanged: () => undefined, onFeedback: () => undefined,
   })
-  assert.ok(
-    collectElements(editor).some(element => element.type === 'button' && elementText(element.children).trim() === '调整观察关系'),
-    '调整观察关系按钮文案不变',
-  )
+  for (const [container, label] of [[heading, '展开详情'], [editor, '调整观察关系']] as const) {
+    const control = collectElements(container).find(el => el.type === 'button' && el.props?.['aria-label'] === label)
+    assert.equal(control?.props?.title, label)
+    assert.equal(elementText(control?.children).trim(), '')
+  }
 })
 
 test('删除观察组前读取影响面数量，确认后按预览版本提交一次', async () => {
@@ -2482,14 +2575,14 @@ test('导入页：切换已发布批次立即显示摘要，展开才读逐行�
     expand()
     await settle()
     assert.ok(render().some(node => node.type === 'td' && elementText(node) === '明细a'))
-    assert.ok(clickButton(render(), '下一页'))
+    assert.ok(clickButton(render(), '批次证券下一页'))
     render()
     runtime.runPendingEffects()
     await settle()
     assert.ok(render().some(node => elementText(node).includes('逐行明细读取失败')))
     assert.ok(clickButton(render(), '重新读取'))
     await settle()
-    assert.ok(render().some(node => elementText(node).includes('101–101 行')))
+    assert.ok(render().some(node => elementText(node).includes('101–101 / 101')))
     choose('c')
     await settle()
     assert.deepEqual(reads, ['b', 'a', 'a', 'a', 'c'])
@@ -3195,7 +3288,7 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     const gapText = elementText(gap.children)
     assert.match(gapText, /0\.9\.0-core\.14-b/, '说明里给出实际运行版本')
     assert.match(gapText, /0\.9\.0-core\.27/, '说明里给出本端准备版本')
-    assert.match(gapText, /请核对运行版本后手动切换/, '无法比较的版本保留手动操作')
+    assert.match(gapText, /继续使用原版本/)
     assert.equal((gap.props?.style as { color?: string }).color, 'var(--ds-error)', '偏差说明用错误色显示')
 
     const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
@@ -3203,19 +3296,11 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     assert.match(elementText(core), /本端准备版本/, '运行中的 Core 组补齐本端准备版本')
     assert.match(elementText(core), /0\.9\.0-core\.27/)
 
-    // 结论组只给本端准备的那个候选一个入口；历史候选不能一键降级。
-    const switchButtons = elements.filter((element) => (
-      element.type === 'button' && elementText(element.children).includes('切换到运行版本')
-    ))
-    assert.deepEqual(
-      switchButtons.map((element) => elementText(element.children).trim()),
-      ['切换到运行版本 0.9.0-core.27'],
-      '结论组只保留本端准备版本的切换入口',
-    )
+    assert.ok(!elements.some(element => element.type === 'button' &&
+      /切换到运行版本|回退上次自动升级/.test(elementText(element.children))))
     const detail = elements.find((element) => element.props?.className === 'ds-diagnostics-detail')
     assert.ok(detail !== undefined)
-    assert.match(elementText(detail), /历史可切换版本/, '技术详情列出其余候选')
-    assert.match(elementText(detail), /0\.9\.0-core\.26/)
+    assert.doesNotMatch(elementText(detail), /历史可切换版本|0\.9\.0-core\.26/, '技术详情不展示历史候选')
 
     const more = elements.find((element) => element.props?.className === 'ds-more-trigger')
     assert.ok(more !== undefined)
@@ -3235,6 +3320,41 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
       collectElements(item).some((element) => element.props?.className === 'ds-more-badge'),
       '菜单项也带角标',
     )
+  } finally {
+    fetchStub.restore()
+    restoreGlobals()
+  }
+})
+
+test('自动升级后 Core 故障才提供上次版本回退，二次确认后提交', async () => {
+  const restoreGlobals = stubBrowserGlobals()
+  const failed = {
+    ...SKEWED_STATUS,
+    worker: { ...SKEWED_STATUS.worker, phase: 'failed', runVersion: '0.9.0-core.27' },
+    runtime: { ...SKEWED_STATUS.runtime, currentVersion: '0.9.0-core.27', recoveryVersion: '0.9.0-core.26' },
+  }
+  const fetchStub = stubFetch(url => url.endsWith('/status') || url.endsWith('/maintenance/rollback')
+    ? failed : { items: [] })
+  try {
+    const runtime = createHookRuntime()
+    const workspace = await buildWorkbenchModule(runtime.react)
+    const props = { surface: 'main', host: {}, turnSignal: 0 }
+    runtime.render(workspace.Workbench, props)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const click = (label: string) => {
+      const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+      const button = elements.find(el => el.type === 'button' && elementText(el.children).trim() === label)
+      assert.ok(button && !button.props?.disabled, label)
+      ;(button.props?.onClick as () => void)()
+    }
+    const requests = () => fetchStub.calls.filter(call => call.url.includes('/maintenance/'))
+    click('回退上次自动升级')
+    assert.equal(requests().length, 0)
+    click('确认回退到 0.9.0-core.26')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(requests().length, 1)
+    assert.ok(requests()[0]?.url.endsWith('/maintenance/rollback'))
+    assert.equal(requests()[0]?.body, JSON.stringify({ targetVersion: '0.9.0-core.26' }))
   } finally {
     fetchStub.restore()
     restoreGlobals()
@@ -3405,7 +3525,7 @@ interface ObservationDetailProps {
 /** 找到按钮并点击；用于反馈区的「用原请求重试」。 */
 function clickButton(elements: readonly ElementLike[], text: string): boolean {
   const button = elements.find((element) => (
-    element.type === 'button' && elementText(element.children).includes(text)
+    element.type === 'button' && (elementText(element.children).includes(text) || element.props?.['aria-label'] === text)
   ))
   ;(button?.props?.onClick as (() => void) | undefined)?.()
   return button !== undefined

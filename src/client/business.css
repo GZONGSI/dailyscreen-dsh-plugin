@@ -94,3 +94,12 @@
 .ds-mode-popup input { min-width: 0; }
 .ds-mode-heading { display: flex; align-items: center; gap: 8px; }
 .ds-mode-heading button { margin: -4px 0 -4px -8px; }
+
+.ds-mode-popup .ds-pager {
+  --ds-surface: var(--dsw-menu-surface-fill, Canvas);
+  --ds-ink: var(--dsw-alias-label-primary, CanvasText);
+  --ds-muted: var(--dsw-alias-label-secondary, GrayText);
+  --ds-border: var(--dsw-alias-border-l1, #8884);
+  --ds-hover: var(--dsw-alias-interactive-bg-hover, #8882);
+  --ds-accent: var(--dsw-alias-label-link, #3978ef);
+}

@@ -6,6 +6,7 @@
  * @module client/monitoring-views
  */
 
+import { pageOffset, renderPager } from './pagination.tsx'
 import * as React from 'react'
 
 import {
@@ -14,6 +15,7 @@ import {
   type MonitorGridSubject,
   type MonitorGridView,
   type MonitorReview,
+  type MonitorReviewsView,
   type MonitorRuleKey,
   type MonitorRuleTotals,
 } from '../contracts/monitoring.ts'
@@ -258,8 +260,6 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
       : rule !== ''
         ? ['主体', '方向', '实测', '条件', '超出', '回看口径', '状态']
         : ['主体', '方向', '命中规则', '主要读数', '状态']
-  const first = props.offset + 1
-  const last = props.offset + rows.length
   return (
     <section className="ds-monitor-board" aria-label={interval ? '区间榜单' : '当日榜单'}>
       <div className="ds-monitor-board-head">
@@ -268,6 +268,7 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
           <span className="ds-monitor-board-context">{rule === '' ? '全部规则' : ruleName(rule)}</span>
         </div>
         <span className="ds-monitor-board-date">{props.rangeLabel}</span>
+        {renderPager({ label: '榜单', offset: props.offset, total: props.total, limit: props.limit, onPage: props.onPage })}
       </div>
       {props.error !== null ? <p className="ds-monitor-feedback is-error" role="alert">{props.error}</p> : null}
       {props.loading && rows.length === 0 ? <p className="ds-monitor-feedback" role="status">正在读取评估结果…</p> : null}
@@ -324,17 +325,6 @@ export function BoardView(props: BoardViewProps): React.ReactElement {
           </table>
         </div>
       )}
-      {props.total <= props.limit ? null : (
-        <div className="ds-monitor-board-foot">
-          <span>{props.total > rows.length ? `${first}–${last} / ${props.total}` : `${rows.length} 个主体`}</span>
-          {props.total > props.limit ? (
-            <span className="ds-monitor-pager">
-              <button type="button" disabled={props.offset === 0} onClick={() => props.onPage(Math.max(0, props.offset - props.limit))}>上一页</button>
-              <button type="button" disabled={last >= props.total} onClick={() => props.onPage(props.offset + props.limit)}>下一页</button>
-            </span>
-          ) : null}
-        </div>
-      )}
     </section>
   )
 }
@@ -351,9 +341,9 @@ export interface MatrixViewProps {
   gridError: string | null
   rows: readonly SubjectSummary[]
   subjects: readonly MonitorGridSubject[]
-  dates: readonly string[]
+  offset: number
+  onPage: (offset: number) => void
   transpose: boolean
-  onTranspose: () => void
   selected: string | null
   selectedRule: MonitorRuleKey | null
   onCell: (subject: { subjectKind: 'security' | 'group'; subjectId: string; securityId: string | null; name: string }, ruleKey: MonitorRuleKey, date?: string) => void
@@ -365,35 +355,8 @@ export interface MatrixViewProps {
   emptyCopy: string
 }
 
-interface MatrixSubject {
-  securityId: string | null
-  subjectKind: 'security' | 'group'
-  subjectId: string
-  name: string
-  code: string | null
-  summary: SubjectSummary | null
-}
-
-function matrixSubjects(props: MatrixViewProps): MatrixSubject[] {
-  if (props.interval || props.grid === null) {
-    return props.rows.map((row) => ({
-      subjectKind: row.subjectKind,
-      subjectId: row.subjectId,
-      securityId: row.securityId,
-      name: row.name,
-      code: row.code,
-      summary: row,
-    }))
-  }
-  return props.subjects.map((subject) => ({
-    subjectKind: subject.subjectKind,
-    subjectId: subject.subjectId,
-    securityId: subject.securityId,
-    name: subject.name,
-    code: subject.code,
-    summary: props.rows.find((row) => row.subjectKind === subject.subjectKind && row.subjectId === subject.subjectId) ?? null,
-  }))
-}
+const MATRIX_PAGE = 15
+type MatrixSubject = SubjectSummary | MonitorGridSubject
 
 function MatrixCell({ subject, ruleKey, props }: {
   subject: MatrixSubject
@@ -402,8 +365,8 @@ function MatrixCell({ subject, ruleKey, props }: {
 }): React.ReactElement {
   const key = subjectKeyOf(subject.subjectKind, subject.subjectId)
   const selected = props.selected === key && props.selectedRule === ruleKey
-  if (props.interval || props.grid === null) {
-    const events = subject.summary?.events.filter((event) => event.ruleKey === ruleKey) ?? []
+  if ('events' in subject) {
+    const events = subject.events.filter((event) => event.ruleKey === ruleKey)
     const days = [...new Set(events.map((event) => event.date))]
     const hit = days.length > 0
     return (
@@ -441,7 +404,10 @@ function MatrixCell({ subject, ruleKey, props }: {
 
 /** 规则 × 主体矩阵；单日看每格状态，区间看命中天数。 */
 export function MatrixView(props: MatrixViewProps): React.ReactElement {
-  const subjects = matrixSubjects(props)
+  // 先按主体取页，再转置。单日保留未命中主体，区间使用完整的逐日归并结果。
+  const all = props.interval || props.grid === null ? props.rows : props.subjects
+  const offset = pageOffset(props.offset, all.length, MATRIX_PAGE)
+  const subjects = all.slice(offset, offset + MATRIX_PAGE)
   const columns: MonitorRuleKey[] = props.rule === '' ? [...MONITOR_RULE_KEYS] : [props.rule]
   const cellCount = subjects.length * columns.length
   return (
@@ -451,6 +417,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
           <h2>规则 × 主体</h2>
           <p>{props.interval ? '格内汇总命中天数，点格回查逐日结果。' : '一个格子对应一项评估事实，点格核对依据。'}</p>
         </div>
+        {renderPager({ label: '矩阵', offset, total: all.length, limit: MATRIX_PAGE, onPage: props.onPage })}
       </div>
       {props.gridError !== null ? <p className="ds-monitor-feedback is-error" role="alert">{props.gridError}</p> : null}
       {props.gridLoading ? <p className="ds-monitor-feedback" role="status">正在读取逐项评估…</p> : null}
@@ -458,7 +425,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
       {props.loading && cellCount === 0 ? <p className="ds-monitor-feedback" role="status">正在读取评估结果…</p> : null}
       {!props.gridLoading && !props.loading && cellCount === 0 ? <p className="ds-monitor-feedback">{props.emptyCopy}</p> : null}
       {cellCount === 0 ? null : (
-        <div className="ds-monitor-table-wrap" tabIndex={0} aria-label="矩阵内容可横向滚动">
+        <div key={offset} className="ds-monitor-table-wrap" tabIndex={0} aria-label="矩阵内容可横向滚动">
           <table className="ds-monitor-matrix">
             <thead>
               <tr>
@@ -486,7 +453,7 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
                       <tr data-current={props.selected === key || undefined}>
                         <th scope="row">
                           {subjectLabel(subject, props.onOpenSecurityDetail,
-                            () => props.onCell(subject, columns[0]!, subject.summary?.latest))}
+                            () => props.onCell(subject, columns[0]!, 'events' in subject ? subject.latest : undefined))}
                         </th>
                         {columns.map((ruleKey) => <MatrixCell key={ruleKey} subject={subject} ruleKey={ruleKey} props={props} />)}
                       </tr>
@@ -516,6 +483,8 @@ export function MatrixView(props: MatrixViewProps): React.ReactElement {
 // --- 简报 -----------------------------------------------------------------
 
 export interface BriefViewProps {
+  offset: number
+  onPage: (offset: number) => void
   onOpenSecurityDetail?: OpenSecurity
   events: readonly HitEvent[]
   rows: readonly SubjectSummary[]
@@ -542,6 +511,22 @@ export function BriefView(props: BriefViewProps): React.ReactElement {
   }
   const ordered = [...groups.entries()].sort((left, right) => right[1].length - left[1].length)
   const lead = ordered[0]
+  // 同一主体在一条规则下的多日命中始终在一起，汇总仍统计完整区间。
+  let total = 0
+  const sections = ordered.map(([ruleKey, events]) => {
+    const people = new Map<string, HitEvent[]>()
+    for (const event of events) {
+      const key = subjectKeyOf(event.subjectKind, event.subjectId)
+      const list = people.get(key) ?? []
+      list.push(event)
+      people.set(key, list)
+    }
+    const start = total
+    total += people.size
+    return { ruleKey, events, people, start }
+  })
+  const limit = 15
+  const offset = pageOffset(props.offset, total, limit)
   return (
     <section className="ds-monitor-board ds-monitor-brief" aria-label="监控简报">
       <div className="ds-monitor-board-head">
@@ -549,6 +534,7 @@ export function BriefView(props: BriefViewProps): React.ReactElement {
           <h2>{props.interval ? '区间简报' : '当日简报'}</h2>
           <p>{props.rule === '' ? '按规则归并当前范围的命中，展开看依据与同期业务。' : `只看 ${shortRule(props.rule)}。`}</p>
         </div>
+        {renderPager({ label: '简报', offset, limit, total, onPage: props.onPage })}
       </div>
       {props.error !== null ? <p className="ds-monitor-feedback is-error" role="alert">{props.error}</p> : null}
       {props.loading && props.events.length === 0 ? <p className="ds-monitor-feedback" role="status">正在读取评估结果…</p> : null}
@@ -562,21 +548,15 @@ export function BriefView(props: BriefViewProps): React.ReactElement {
               {props.coOccurrences.length === 0 ? '' : ` · 同日组合以 ${props.coOccurrences[0]!.key} 最多（${props.coOccurrences[0]!.days} 个主体日）`}。
             </p>
           </div>
-          {ordered.map(([ruleKey, events]) => {
-            const people = new Map<string, HitEvent[]>()
-            for (const event of events) {
-              const key = subjectKeyOf(event.subjectKind, event.subjectId)
-              const list = people.get(key) ?? []
-              list.push(event)
-              people.set(key, list)
-            }
+          {sections.map(({ ruleKey, events, people, start }) => {
+            if (start >= offset + limit || start + people.size <= offset) return null
             return (
               <section key={ruleKey} className="ds-monitor-brief-group">
                 <div className="ds-monitor-brief-head">
                   <RuleChip ruleKey={ruleKey} />
                   <span>{events.length} 次 · {people.size} 个主体</span>
                 </div>
-                {[...people.entries()].map(([key, matches]) => {
+                {[...people.entries()].slice(Math.max(0, offset - start), offset + limit - start).map(([key, matches]) => {
                   const latest = [...matches].sort((left, right) => left.date.localeCompare(right.date)).at(-1)!
                   const readout = readoutOf(latest.ruleKey, latest.evidence.measurements, latest.evidence.thresholds, latest.evidence.direction)
                   const row = props.rows.find((item) => subjectKeyOf(item.subjectKind, item.subjectId) === key)
@@ -907,21 +887,25 @@ export function BusinessSummaryCard(props: {
 
 /** 已留存复盘：打开读回或转到同期业务统计。 */
 export function SavedReviewsCard(props: {
-  reviews: readonly MonitorReview[]
+  reviews: MonitorReviewsView | null
+  onPage: (offset: number) => void
   loading: boolean
   error: string | null
   readingId: string | null
   onOpen: (review: MonitorReview) => void
   onStats: (review: MonitorReview) => void
 }): React.ReactElement {
+  const { reviews } = props
   return (
     <section className="ds-monitor-side-card" aria-label="已留存复盘">
-      <div className="ds-monitor-side-head"><h3>已留存复盘</h3><span>{props.reviews.length} 份</span></div>
+      <div className="ds-monitor-side-head"><h3>已留存复盘</h3><span>{reviews?.total ?? 0} 份</span></div>
+      {reviews && renderPager({ label: '留存复盘', offset: reviews.offset, limit: reviews.limit,
+        total: reviews.total, onPage: props.onPage })}
       {props.error !== null ? <p className="ds-monitor-caption is-error" role="alert">{props.error}</p> : null}
       {props.loading ? <p className="ds-monitor-caption" role="status">正在读取已留存复盘…</p> : null}
-      {!props.loading && props.reviews.length === 0 ? <p className="ds-monitor-caption">还没有留存过周期复盘；切到周/月区间后点「留存区间复盘」。</p> : null}
+      {!props.loading && reviews?.total === 0 ? <p className="ds-monitor-caption">还没有留存过周期复盘；切到周/月区间后点「留存区间复盘」。</p> : null}
       <div className="ds-monitor-saved">
-        {props.reviews.map((review) => (
+        {reviews?.items.map((review) => (
           <div key={review.reviewId} className="ds-monitor-saved-row">
             <button type="button" className="ds-monitor-saved-open" onClick={() => props.onOpen(review)}>
               <span>{review.label}</span>

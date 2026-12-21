@@ -366,12 +366,12 @@ async function verifyImportAndDataLayout({ origin, cookie, label, assert, evalua
       }
       if (page === 'data' && width === 1440) {
         const group = await evaluate(`(() => {
-          const button = document.querySelector('.ds-market-exception button[aria-label^="下一页"]')
+          const button = document.querySelector('.ds-market-exception button[aria-label$="下一页"]:enabled')
           const group = button?.closest('[data-coverage]')?.dataset.coverage
           button?.click()
           return group ?? null
         })()`)
-        const activePage = group === null ? null : `.ds-market-exception[data-coverage="${group}"] [aria-label^="上一页"]`
+        const activePage = group === null ? null : `.ds-market-exception[data-coverage="${group}"] button[aria-label$="上一页"]:enabled`
         assert(activePage !== null && await poll(() => evaluate(`!!document.querySelector(${JSON.stringify(activePage)})`), 8000),
           label + '：在当前异常组翻到下一页')
         assert(await clickButton('刷新') === 'clicked' && await evaluate(`!!document.querySelector(${JSON.stringify(activePage)})`),
@@ -1925,21 +1925,20 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       evaluate(`(() => {
         const card = document.querySelector('[aria-label="导入历史"]')
         if (card === null) return null
-        const line = (card.innerText.match(/第 \\d+–\\d+ 个 \\/ 共 \\d+ 个/) ?? [])[0]
-        return line === undefined ? null : line
+        return card.querySelector('.ds-pager [aria-live]')?.textContent ?? null
       })()`)
     const recentPagerButton = (caption, click = false) => evaluate(`(() => {
       const button = [...document.querySelectorAll('[aria-label="导入历史"] button')]
-        .find((el) => el.innerText.trim() === ${JSON.stringify(caption)})
+        .find((el) => el.ariaLabel === '导入历史' + ${JSON.stringify(caption)})
       if (button === undefined) return 'missing'
       if (button.disabled) return 'disabled'
       if (!${click}) return 'ready'
       button.click()
       return 'clicked'
     })()`)
-    /** `第 1–20 个 / 共 24 个` → { start, end, total }；不是这个形状就返回 null。 */
+    /** `1–20 / 24` → { start, end, total }；不是这个形状就返回 null。 */
     const parsePager = (line) => {
-      const match = /第 (\d+)–(\d+) 个 \/ 共 (\d+) 个/.exec(line ?? '')
+      const match = /(\d+)–(\d+) \/ (\d+)/.exec(line ?? '')
       return match === null
         ? null
         : { start: Number(match[1]), end: Number(match[2]), total: Number(match[3]) }
@@ -2317,7 +2316,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：队列收起后图标移到左侧，详情顶部不跳动`)
       await clickExact('展开队列')
       assert((await queueLayout())?.top === expandedQueue?.top, `${label}：队列重新展开后详情位置稳定`)
-      if (await evaluate("Array.from(document.querySelectorAll('.ds-candidate-queue button')).some((button) => button.innerText.trim() === '候选下一页' && !button.disabled)")) {
+      if (await evaluate("Array.from(document.querySelectorAll('.ds-candidate-queue button')).some((button) => button.ariaLabel === '候选下一页' && !button.disabled)")) {
         assert(await dismissHostPrompt(evaluate), `${label}：宿主引导已收起，表格可直接用鼠标操作`)
         await changeCandidateMode('列表')
         const listLayout = await poll(() => evaluate(`(() => {
@@ -2895,7 +2894,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(narrowRowId !== null, `${label}：窄面板列表有可点击的候选行`)
       const narrowRowClicked = await clickRow(narrowRowId)
       assert(narrowRowClicked === 'clicked', `${label}：窄面板里点股票名称打开详情`)
-      const backVisible = await poll(() => evaluate("document.body.innerText.includes('返回列表')"), 30_000)
+      const backVisible = await poll(() => evaluate("Boolean(document.querySelector('button[aria-label=返回列表]'))"), 30_000)
       assert(backVisible === true, `${label}：窄面板详情提供「返回列表」`)
       assert((await clickExact('返回列表')) === 'clicked', `${label}：从详情返回列表`)
       const listBack = await poll(
@@ -3210,7 +3209,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             const menu = section.querySelector('.ds-stock-detail-menu')
             if (menu && !menu.open) menu.querySelector('summary')?.click()
           }
-          const button = [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(text)})
+          const button = [...section.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === action || el.ariaLabel === action)
           if (button === undefined) return 'missing'
           if (button.disabled) return 'disabled'
           button.click()
@@ -3664,7 +3663,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         `${label}：查找结果显示已导入证券`)
       assert((await clickExact('打开观察')) === 'clicked', `${label}：从查找结果打开观察详情`)
       assert((await poll(() => evaluate(`document.querySelector('section[aria-label="观察详情"]')?.innerText.includes(${JSON.stringify(sampleFirstCode)}) &&
-        document.body.innerText.includes('返回观察列表')`), 30_000)) === true,
+        Boolean(document.querySelector('button[aria-label=返回观察列表]'))`), 30_000)) === true,
         `${label}：窄面板从查找直接定位观察详情`)
       const crossGroupResult = (await requestJson(origin, '/dailyscreen/api/observation', undefined, cookie)).body
       assert(crossGroupResult.state.groupId === crossGroupView?.state.groupId &&
@@ -3933,7 +3932,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         return 'clicked'
       })()`)
       assert((await obsNarrowRow) === 'clicked', `${label}：窄面板点观察股票打开详情`)
-      assert((await poll(() => evaluate("document.body.innerText.includes('返回观察列表')"), 30_000)) === true,
+      assert((await poll(() => evaluate("Boolean(document.querySelector('button[aria-label=返回观察列表]'))"), 30_000)) === true,
         `${label}：窄面板观察详情提供返回入口`)
       await captureObservation('观察详情-380')
       assert((await clickExact('返回观察列表')) === 'clicked', `${label}：从观察详情返回列表`)

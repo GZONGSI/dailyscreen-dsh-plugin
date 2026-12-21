@@ -6,6 +6,7 @@
  * @module client/market-workspace
  */
 
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
 
@@ -352,21 +353,8 @@ export function MarketWorkspace({ onSettings, active, refreshSignal = 0, onGoImp
                         )
                       })}
                     </ul>
-                    {offset > 0 || more ? (
-                      <div style={row}>
-                        {offset > 0 ? (
-                          <button type="button" style={textButton} aria-label={`上一页${STATUS[group].label}`}
-                            onClick={() => void refresh(false, { group, offset: Math.max(0, offset - EXCEPTION_LIMIT) })}>上一页</button>
-                        ) : null}
-                        {more ? (
-                          <button type="button" style={textButton} aria-label={`下一页${STATUS[group].label}`}
-                            onClick={() => void refresh(false, { group, offset: offset + EXCEPTION_LIMIT })}>
-                            {offset === 0 ? '查看更多' : '下一页'}
-                          </button>
-                        ) : null}
-                        <span style={note}>{offset + 1}–{offset + visible.length} / {total}</span>
-                      </div>
-                    ) : null}
+                    {renderPager({ label: STATUS[group].label, offset, limit: EXCEPTION_LIMIT, total, more,
+                      onPage: next => void refresh(false, { group, offset: next }) })}
                   </div>
                 )
               })}

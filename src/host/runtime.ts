@@ -247,7 +247,7 @@ export class PluginRuntime {
       const state = record.maintenance
       if (state && state.phase !== 'resumed' && state.target?.version === candidate.version &&
           (state.phase === 'failed' || state.phase === 'rolled-back')) {
-        this.#upgradeNotice = '上次维护未完成或已回退，请核对维护记录后手动切换。'
+        this.#upgradeNotice = '上次升级未完成，已暂停重试该版本。请检查维护记录并更新插件。'
         return
       }
       if (state && !['resumed', 'failed', 'rolled-back'].includes(state.phase)) {
@@ -265,7 +265,7 @@ export class PluginRuntime {
     } catch (error) {
       if (this.#disposed) return
       const retry = ['maintenance-busy', 'maintenance-incompatible'].includes(errorCode(error))
-      this.#upgradeNotice = messageOf(error) + (retry ? '。稍后自动重试。' : '。请核对后手动重试。')
+      this.#upgradeNotice = messageOf(error) + (retry ? '。稍后自动重试。' : '。请检查运行与诊断中的故障信息。')
       this.#log(this.#upgradeNotice)
       if (retry) {
         this.#upgradeTimer = setTimeout(() => void this.#autoUpgrade(dataDir), 15_000)
@@ -277,7 +277,7 @@ export class PluginRuntime {
   /** 只读状态：准备结论 + worker 运行态。不会因准备失败而抛错。 */
   async status(): Promise<StatusPayload> {
     const preparation = await this.prepare()
-    const client = this.#client
+    const worker = this.#client?.runtime ?? EMPTY_WORKER
     return {
       plugin: { name: PLUGIN_ID, version: this.#options.version },
       ready: preparation.ready,
@@ -291,9 +291,9 @@ export class PluginRuntime {
         profileLabel: this.identity.label,
       },
       python: preparation.python,
-      worker: client?.runtime ?? EMPTY_WORKER,
-      protocol: client?.protocol ?? null,
-      runtime: this.#runtimeView(),
+      worker,
+      protocol: this.#client?.protocol ?? null,
+      runtime: this.#runtimeView(worker),
     }
   }
 
@@ -547,14 +547,12 @@ export class PluginRuntime {
     return this.status()
   }
 
-  /**
-   * 显式维护切换：核对在线宿主兼容性 → 冻结 → 一致备份 → 交班 → 候选迁移自检。
-   *
-   * 目标版本必须是数据目录里已经准备完整（`ready`）的目录。切换的推进与中断恢复
-   * 都由 Core 按持久维护阶段完成；这里只负责发起、等待重连并把阶段回读给面板。
-   */
-  async switchVersion(targetVersion: string): Promise<StatusPayload> {
-    return this.#runSwitch(targetVersion, false)
+  /** 只接受用户确认过的上一版。状态变化时不得取消正在排队的自动升级。 */
+  async rollbackUpgrade(expectedVersion: string): Promise<StatusPayload> {
+    if (this.#runtimeView().recoveryVersion !== expectedVersion) {
+      throw new CoreClientError('state-conflict', '当前没有可回退的自动升级故障，请刷新运行状态。')
+    }
+    return this.#runSwitch(expectedVersion, false)
   }
 
   async #runSwitch(targetVersion: string, automatic: boolean): Promise<StatusPayload> {
@@ -592,6 +590,13 @@ export class PluginRuntime {
     if (record.current !== null && record.current.version === targetVersion) {
       throw new CoreClientError('state-conflict', `数据目录已经在运行版本 ${targetVersion}`)
     }
+    if (!automatic) {
+      // failed 状态不接受普通连接，先恢复维护通道，不能绕过冻结和备份。
+      if (this.#runtimeView().recoveryVersion !== targetVersion || !this.#client) {
+        throw new CoreClientError('state-conflict', '故障状态已变化，请刷新运行状态。')
+      }
+      await this.#client.retry()
+    }
     const client = await this.#connectClient()
     const capabilities = client.capabilities
     if (capabilities.disabled.includes('version-switch')) {
@@ -605,6 +610,9 @@ export class PluginRuntime {
 
     // 先核对在线宿主与目标版本的协议/必需能力，避免冻结后才发现切换不可用。
     const status = await client.maintenance('status')
+    if (!automatic && (status.runVersion !== record.current?.version || typeof status.instanceId !== 'string')) {
+      throw new CoreClientError('state-conflict', '运行版本已变化，请刷新运行状态。')
+    }
     if (automatic) {
       if (status.runVersion !== record.current?.version || typeof status.instanceId !== 'string' ||
           typeof status.runVersion !== 'string' || !newerCore(targetVersion, status.runVersion) ||
@@ -668,7 +676,7 @@ export class PluginRuntime {
     let frozen: JsonObject
     try {
       frozen = await client.maintenance('freeze', { target: targetRef, reason: automatic ? 'auto' : 'user' },
-        automatic ? status.instanceId as string : undefined)
+        status.instanceId as string)
     } catch (error) {
       if (['maintenance-busy', 'maintenance-incompatible', 'run-version-unavailable'].includes(errorCode(error))) throw error
       // 冻结帧超时或断线时不能让 Core 留在无人负责的冻结态：重连后补一次 abort，
@@ -930,7 +938,7 @@ export class PluginRuntime {
   }
 
   /** 运行版本、维护阶段与目录级配置的只读视图；任何读取失败都变成可见原因。 */
-  #runtimeView(): RuntimeView {
+  #runtimeView(worker = this.#client?.runtime): RuntimeView {
     const shared: SharedConfigView = {
       marketAuto: null,
       confirmed: false,
@@ -991,6 +999,14 @@ export class PluginRuntime {
       }))
       .sort((left, right) => left.version.localeCompare(right.version))
     view.maintenance = maintenanceViewOf(record.maintenance)
+    const last = view.maintenance
+    if (worker?.phase === 'failed' && !worker.disabledCapabilities?.includes('version-switch') &&
+        !view.problem && last?.reason === 'auto' && last.phase === 'resumed' &&
+        last.targetVersion === view.currentVersion && last.sourceVersion &&
+        (!worker.runVersion || worker.runVersion === view.currentVersion) &&
+        view.versions.some(entry => entry.version === last.sourceVersion && entry.ready && !entry.selected)) {
+      view.recoveryVersion = last.sourceVersion
+    }
     const lock = readCoreLock(dataDir)
     const endpoint = readCoreEndpoint(dataDir)
     view.legacyLock =

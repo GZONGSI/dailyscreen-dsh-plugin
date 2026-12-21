@@ -6,6 +6,7 @@
  * @module client/market-chart
  */
 
+import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 import { BannerContext } from './feedback-banner.tsx'
 import type {
@@ -789,9 +790,10 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         </div> : main === 'boll' ? <span style={note}>BOLL（20，2）</span> : null}
         {lower === 'macd' ? <span style={note}>MACD（12，26，9）</span> : null}
         <span className="ds-market-spacer" />
-        <button type="button" className="ds-market-update" style={button(false)} disabled={updating}
+        <button type="button" className="ds-market-update ds-observation-header-control ds-detail-icon" disabled={updating}
+          aria-busy={updating} aria-label="更新当前证券" title={updating ? '正在更新当前证券…' : '更新当前证券'}
           onClick={() => void updateCurrent()}>
-          {updating ? '正在更新…' : '更新当前证券'}
+          <DetailIcon name="update" />
         </button>
       </div>
       <div className="ds-market-frame" data-ds-market-chart={available ? securityId : undefined}>

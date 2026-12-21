@@ -1,7 +1,7 @@
 /**
  * 运行版本切换与滚动更新（工单 03 的进程内证据）。
  *
- * 用真实插件运行态与真实 Python Core 验证：当前版本目录、候选准备、显式维护切换
+ * 用真实插件运行态与真实 Python Core 验证：当前版本目录、候选准备、自动升级和故障回退
  * （冻结 → 一致备份 → 交班 → 迁移自检 → 恢复接单）、切换后读回原回执，以及首启动
  * 端插件包被移除后 Core 仍从数据目录的版本目录重启。
  */
@@ -20,6 +20,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 
 import { PluginRuntime, type PluginConfig } from '../src/host/runtime.ts'
+import { CoreClient } from '../src/host/core-client.ts'
 import { newerCore } from '../src/contracts/runtime.ts'
 import { readRuntimeRecord, updateRuntimeRecord } from '../src/host/run-versions.ts'
 import { createLocalSubprocess, isAlive, repoRoot, workerPython } from './harness.ts'
@@ -99,14 +100,14 @@ async function waitForAsync(predicate: () => Promise<boolean>, timeoutMs = 40_00
   return false
 }
 
-test('自动升级按数字比较 Core 版本，其他版本留给人工确认', () => {
+test('自动升级按数字比较 Core 版本，其他版本保持原状', () => {
   assert.ok(newerCore('0.9.0-core.100', '0.9.0-core.99'))
   assert.ok(!newerCore('0.9.0-core.9', '0.9.0-core.85'))
   assert.ok(!newerCore('0.9.0-core.85', '0.9.0-core.85'))
   assert.ok(!newerCore('0.9.0-core.85', '0.9.0-core.14-b'))
 })
 
-test('加载新版插件时相同内容复用实例，内容更新自动交班，旧端不降级', async () => {
+test('加载新版插件时相同内容复用实例，内容更新自动交班，旧端不降级，只有故障可回退', async t => {
   const dataDir = makeTempDir()
   const pluginRoot = makePackage()
   const web = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.83', profileDir: '/profiles/web' })
@@ -134,7 +135,15 @@ test('加载新版插件时相同内容复用实例，内容更新自动交班�
   await web.startForAutoUpdate()
   assert.equal((await web.receipt('before-auto')).receipt.requestId, 'before-auto')
   assert.equal(recordCore(dataDir), next)
-  await desktop.switchVersion('0.9.0-core.83')
+  assert.equal(view.recoveryVersion, undefined)
+  await assert.rejects(desktop.rollbackUpgrade('0.9.0-core.83'), /没有可回退/)
+  // 仅注入连接失败状态，重连、冻结、备份和回退均走真实 Core。
+  const snapshot = (await desktop.status()).worker
+  const failure = t.mock.getter(CoreClient.prototype, 'runtime', () => ({ ...snapshot, phase: 'failed' as const }))
+  assert.equal((await desktop.status()).runtime.recoveryVersion, '0.9.0-core.83')
+  await assert.rejects(desktop.rollbackUpgrade('0.9.0-core.84'), /没有可回退/)
+  await desktop.rollbackUpgrade('0.9.0-core.83')
+  failure.mock.restore()
   await desktop.startForAutoUpdate()
   const reverted = (await desktop.status()).runtime
   assert.equal(reverted.currentVersion, '0.9.0-core.83')
@@ -199,33 +208,40 @@ async function executeEcho(runtime: PluginRuntime, requestId: string): Promise<v
   assert.equal(result.status, 'committed')
 }
 
-test('显式维护切换到候选版本：冻结、备份、交班、迁移自检后读回原回执', async () => {
+test('自动升级到候选版本：冻结、备份、交班、迁移自检后读回原回执', async () => {
   const dataDir = makeTempDir()
   const packageA = makePackage()
   const packageB = makePackage()
-  const a = runtimeFor({ dataDir, pluginRoot: packageA, version: 'test-run-a' })
+  writeFileSync(path.join(packageB, 'python/src/release.py'), '# updated core')
+  const a = runtimeFor({ dataDir, pluginRoot: packageA, version: '0.9.0-core.1', profileDir: '/profiles/web' })
   await executeEcho(a, 'before-switch')
   recordCore(dataDir)
   const before = await a.status()
-  assert.equal(before.runtime.currentVersion, 'test-run-a')
-  assert.equal(before.runtime.launch?.version, 'test-run-a')
-  assert.ok(before.runtime.versions.some((entry) => entry.version === 'test-run-a' && entry.ready))
+  assert.equal(before.runtime.currentVersion, '0.9.0-core.1')
+  assert.equal(before.runtime.launch?.version, '0.9.0-core.1')
+  assert.ok(before.runtime.versions.some((entry) => entry.version === '0.9.0-core.1' && entry.ready))
 
   // 另一端只准备自己的候选：切换前当前版本不变。
-  const b = runtimeFor({ dataDir, pluginRoot: packageB, version: 'test-run-b' })
+  const b = runtimeFor({ dataDir, pluginRoot: packageB, version: '0.9.0-core.2', profileDir: '/profiles/desktop' })
   await b.prepare()
   const prepared = await a.status()
-  assert.ok(prepared.runtime.versions.some((entry) => entry.version === 'test-run-b' && entry.ready))
-  assert.equal(prepared.runtime.currentVersion, 'test-run-a')
+  assert.ok(prepared.runtime.versions.some((entry) => entry.version === '0.9.0-core.2' && entry.ready))
+  assert.equal(prepared.runtime.currentVersion, '0.9.0-core.1')
 
-  const switched = await a.switchVersion('test-run-b')
-  assert.equal(switched.runtime.currentVersion, 'test-run-b')
+  await b.startForAutoUpdate()
+  const switched = await b.status()
+  assert.equal(switched.runtime.currentVersion, '0.9.0-core.2')
   assert.equal(switched.runtime.maintenance?.phase, 'resumed')
   assert.equal(switched.runtime.maintenance?.backupAvailable, true)
-  assert.equal(switched.runtime.launch?.version, 'test-run-b')
+  assert.equal(switched.runtime.launch?.version, '0.9.0-core.2')
   recordCore(dataDir)
 
   // 切换后仍能按原 requestId 读回切换前的回执，并继续提交新业务。
+  assert.ok(switched.worker.instanceId)
+  assert.ok(await waitForAsync(async () => {
+    const { worker } = await a.status()
+    return worker.phase === 'ready' && worker.instanceId === switched.worker.instanceId
+  }), '旧端应重新连接到自动升级后的实例')
   const found = await a.receipt('before-switch')
   assert.equal(found.receipt.requestId, 'before-switch')
   await executeEcho(a, 'after-switch')
@@ -237,8 +253,8 @@ test('显式维护切换到候选版本：冻结、备份、交班、迁移自�
     versions: Record<string, unknown>
     maintenance: { resumeBoundary?: { receipts?: number }; backupDir?: string }
   }
-  assert.ok(record.versions['test-run-a'])
-  assert.ok(record.versions['test-run-b'])
+  assert.ok(record.versions['0.9.0-core.1'])
+  assert.ok(record.versions['0.9.0-core.2'])
   assert.ok((record.maintenance.resumeBoundary?.receipts ?? 0) >= 1)
   assert.ok(existsSync(record.maintenance.backupDir ?? ''), '备份目录应当保留')
 
@@ -256,19 +272,6 @@ test('显式维护切换到候选版本：冻结、备份、交班、迁移自�
   assert.equal(recovered, true, `移除首启动端插件包后仍应能从版本目录重启 Core（${JSON.stringify((await a.status()).worker)}）`)
   await executeEcho(a, 'after-package-removed')
   void b
-})
-
-test('候选版本未准备完整时拒绝切换，给出明确原因', async () => {
-  const dataDir = makeTempDir()
-  const packageA = makePackage()
-  const a = runtimeFor({ dataDir, pluginRoot: packageA, version: 'test-only-a' })
-  await a.read('system.status')
-  recordCore(dataDir)
-  await assert.rejects(() => a.switchVersion('not-prepared'), (error: unknown) => {
-    assert.equal((error as { code?: string }).code, 'run-version-unavailable')
-    assert.match((error as Error).message, /没有准备完整/)
-    return true
-  })
 })
 
 test('交班后目标目录缺失：宿主登记失败并回到原版本，不反复重试坏目标', async () => {

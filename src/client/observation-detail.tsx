@@ -8,6 +8,7 @@
  * @module client/observation-detail
  */
 
+import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 
 import type { ObservationClosingQuote, ObservationSecurityDetail } from '../contracts/api.ts'
@@ -71,9 +72,12 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
         </div>
         <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
         <div className="ds-observation-heading-actions">
-          {props.onBack === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onBack}>返回观察列表</button>}
-          {props.onExpand === undefined ? null : <button className="ds-observation-header-control" data-expand-observation type="button" onClick={props.onExpand}>展开详情</button>}
-          {props.onCollapse === undefined ? null : <button className="ds-observation-header-control" type="button" onClick={props.onCollapse}>恢复双栏</button>}
+          {props.onBack === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
+            type="button" aria-label="返回观察列表" title="返回观察列表" onClick={props.onBack}><DetailIcon name="back" /></button>}
+          {props.onExpand === undefined ? null : <button className="ds-observation-header-control ds-detail-icon" data-expand-observation
+            type="button" aria-label="展开详情" title="展开详情" onClick={props.onExpand}><DetailIcon name="expand" /></button>}
+          {props.onCollapse === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
+            type="button" aria-label="恢复双栏" title="恢复双栏" onClick={props.onCollapse}><DetailIcon name="columns" /></button>}
           <ObservationGroupEditor candidate={candidate} disabled={props.busy}
             onChanged={props.onReload} onFeedback={props.onFeedback} />
           <StockDetailMenu>

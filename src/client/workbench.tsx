@@ -1,3 +1,4 @@
+import paginationCss from './pagination.css'
 import { OperationHistory } from './business.tsx'
 /**
  * 共用工作台壳：独立主区（`main` 槽）与会话右栏（`sidebar.right.pane.tab`）复用同一套页面。
@@ -134,7 +135,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${paginationCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -179,7 +180,7 @@ function workerPhaseLabel(phase: StatusPayload['worker']['phase']): string {
 const DISABLED_CAPABILITY_LABELS: Record<string, string> = {
   heartbeat: '心跳保活不可用，改按请求超时判断连接',
   'multi-connection': '这个 Core 只服务单端连接，另一端会被拒绝',
-  'version-switch': '维护切换入口已关闭，需先停用旧版包迁移',
+  'version-switch': '不支持在线升级或回退，需先停用旧版包迁移',
 }
 
 function disabledCapabilityLabel(name: string): string {
@@ -918,26 +919,22 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     }
   }
 
-  /**
-   * 显式维护切换：只对运行记录里已经准备完整的候选发起。
-   * 切换会短暂冻结写入；失败时服务端保留维护阶段、备份位置和原因。
-   */
-  const onSwitchVersion = async (targetVersion: string): Promise<void> => {
+  const onRollback = async (targetVersion: string): Promise<void> => {
     setBusy(true)
     setMaintenanceNotice(null)
     try {
-      const next = await api.switchRunVersion(targetVersion)
+      const next = await api.rollbackUpgrade(targetVersion)
       if (!alive.current) return
       setStatus(next)
       setStatusError(null)
       const maintenance = next.runtime.maintenance
       setMaintenanceNotice(
         maintenance?.phase === 'resumed'
-          ? `已切换到运行版本 ${next.runtime.currentVersion ?? targetVersion}；原回执与既有业务事实保留。`
-          : `切换已完成，但维护阶段是 ${maintenance?.phase ?? '未知'}；请重新读取状态核对。`,
+          ? `已回退到运行版本 ${next.runtime.currentVersion ?? targetVersion}；原回执与既有业务事实保留。`
+          : `回退已完成，但维护阶段是 ${maintenance?.phase ?? '未知'}；请重新读取状态核对。`,
       )
     } catch (cause) {
-      if (alive.current) setMaintenanceNotice(`切换未完成：${messageOf(cause)}`)
+      if (alive.current) setMaintenanceNotice(`回退未完成：${messageOf(cause)}`)
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -1113,7 +1110,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const startupError = status?.worker.phase === 'failed' ? status.worker.lastExit?.reason : undefined
   const runtime = status?.runtime ?? null
   const maintenance = runtime?.maintenance ?? null
-  const maintenanceCandidates = (runtime?.versions ?? []).filter((entry) => entry.ready && !entry.selected)
   const versionSwitchOff = (status?.worker.disabledCapabilities ?? []).includes('version-switch')
   const preparedVersion = runtime?.preparedVersion ?? null
   const activeVersion = status?.worker.runVersion ?? runtime?.currentVersion ?? null
@@ -1124,19 +1120,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     !reused && !newerCore(activeVersion, preparedVersion)
     ? { prepared: preparedVersion, active: activeVersion }
     : null
-  /**
-   * 结论组只给「本端刚准备的那个候选」一个切换入口。
-   * 每次切换都会冻结写入、取备份并重启 Core，把一排历史版本都做成按钮，
-   * 一次误点就会把日用实例降级；其余候选只在技术详情里只读列出。
-   */
-  const rollback = maintenance?.reason === 'auto' && maintenance.phase === 'resumed' &&
-    maintenance.targetVersion === activeVersion
-    ? maintenanceCandidates.find((entry) => entry.version === maintenance.sourceVersion)
-    : undefined
-  const promotedCandidate = versionGap === null
-    ? null
-    : maintenanceCandidates.find((entry) => entry.version === preparedVersion) ?? null
-  const otherCandidates = maintenanceCandidates.filter((entry) => entry !== promotedCandidate)
+  const rollback = status?.worker.phase === 'failed' ? runtime?.recoveryVersion : undefined
   const sharedConfig = runtime?.shared ?? null
   const needsAttention = (status !== null && (!ready || status.worker.phase === 'failed'))
     || statusError !== null
@@ -1251,7 +1235,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     <section className="ds-lookup" aria-label="证券查找结果" style={stack}>
       <div style={cardHeader}>
         <span style={cardTitle}>{search === null ? '查找证券' : `查找「${search.query}」`}</span>
-        {search === null ? null : <span style={note}>{search.total} 只</span>}
+        {search === null ? null : <span style={note}>{search.total} 只{search.total > search.items.length ? `，仅显示前 ${search.items.length} 只，请细化关键词` : ''}</span>}
         <span style={{ flex: 1 }} />
         <button type="button" style={button(false)} disabled={searching}
           onClick={() => closeSearch(true)}>关闭查找</button>
@@ -1602,44 +1586,26 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               {versionGap === null ? null : (
                 <p style={{ ...note, color: color.error, margin: 0 }} role="status">
                   <strong>版本偏差：</strong>运行中的 Core 是 {versionGap.active}，本端插件准备的是 {versionGap.prepared}。
-                  {runtime?.upgradeNotice ?? '无法确认自动升级条件，请核对运行版本后手动切换。'}
+                  {runtime?.upgradeNotice ?? '暂未自动升级，当前继续使用原版本。'}
                 </p>
               )}
               {reused ? <span style={note}>Core 文件相同，已复用当前运行版本，无需切换。</span> : null}
-              {rollback && !versionGap ? (
+              {rollback ? (
                 <div style={row}>
-                  {rollbackTarget === rollback.version ? <>
-                    <span style={note}>仅回退程序，保留当前数据。两端会短暂暂停写入。</span>
+                  {rollbackTarget === rollback ? <>
+                    <span style={note}>将尝试重新连接 Core，仅回退程序，保留当前数据。两端会短暂暂停写入。</span>
                     <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
-                      onClick={() => { setRollbackTarget(null); void onSwitchVersion(rollback.version) }}>
-                      确认回退到 {rollback.version}
+                      onClick={() => { setRollbackTarget(null); void onRollback(rollback) }}>
+                      确认回退到 {rollback}
                     </button>
                     <button type="button" style={button(false)} onClick={() => setRollbackTarget(null)}>取消</button>
                   </> : <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
-                    onClick={() => setRollbackTarget(rollback.version)}>回退上次自动升级</button>}
+                    onClick={() => setRollbackTarget(rollback)}>回退上次自动升级</button>}
                 </div>
               ) : null}
-              {promotedCandidate === null ? null : (
-                <div style={row}>
-                  <button
-                    type="button"
-                    style={button(false)}
-                    disabled={busy || versionSwitchOff || status?.worker.phase !== 'ready'}
-                    title={
-                      versionSwitchOff
-                        ? '当前 Core 不支持维护切换；请先停用两端旧版插件'
-                        : '先核对在线端兼容性，再冻结写入、取得一致备份、迁移并自检'
-                    }
-                    onClick={() => void onSwitchVersion(promotedCandidate.version)}
-                  >
-                    切换到运行版本 {promotedCandidate.version}
-                  </button>
-                  <span style={note}>切换会先冻结写入、取得一致备份，再交班到目标版本。</span>
-                </div>
-              )}
               {versionSwitchOff ? (
                 <span style={note}>
-                  当前 Core 缺少 version-switch 能力：维护切换入口已关闭。先停用两端旧版插件，等旧 Core 释放数据目录后再启动新版。
+                  当前 Core 不支持在线升级或回退。先停用两端旧版插件，等旧 Core 释放数据目录后再启动新版。
                 </span>
               ) : null}
             </section>
@@ -1677,9 +1643,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     true,
                   )}
                   {pathRow('运行目录', runtime?.launch?.dir, '（无启动计划）')}
-                  {diagnosticRow('历史可切换版本', otherCandidates.length === 0
-                    ? '—'
-                    : `${otherCandidates.map((entry) => entry.version).join('、')}（结论组不提供一键切换，避免误降级）`)}
                   {diagnosticRow('启动计划', runtime?.launch === null || runtime?.launch === undefined
                     ? '（无）'
                     : `${runtime.launch.version}（${runtime.launch.mode}）· ${runtime.launch.python}`)}

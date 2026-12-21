@@ -9,6 +9,7 @@
  * @module client/candidate-workspace
  */
 
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 
 import {
@@ -954,15 +955,11 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     <button type="button" style={{ ...button(false), padding: '2px 8px' }}
       disabled={rowActionBlocked} onClick={openResult}>归类结果</button>
   ) : null
-  const pagination = queue !== null && queue.total > PAGE_SIZE ? (
-    <div style={showSideQueue ? { ...row, justifyContent: 'space-between' } : row}>
-      <button type="button" style={button(false)} disabled={loading || busy || pendingCommand !== null || queue.offset === 0}
-        onClick={() => void load(true, false, Math.max(0, queue.offset - PAGE_SIZE))}>候选上一页</button>
-      <span style={showSideQueue ? { ...note, order: -1, width: '100%', textAlign: 'center' } : note}>{queue.offset + 1}–{queue.offset + queue.items.length} / {queue.total}</span>
-      <button type="button" style={button(false)} disabled={loading || busy || pendingCommand !== null || queue.offset + queue.items.length >= queue.total}
-        onClick={() => void load(true, false, queue.offset + PAGE_SIZE)}>候选下一页</button>
-    </div>
-  ) : null
+  const pagination = queue && renderPager({
+    label: '候选', offset: queue.offset, limit: PAGE_SIZE, total: queue.total,
+    disabled: loading || busy || pendingCommand !== null,
+    onPage: offset => void load(true, false, offset),
+  })
 
   const roundActionBlocked = rowActionBlocked || queue === null
   const pending = pendingAction ?? pendingObservation ?? pendingCommand

@@ -7,6 +7,7 @@
  * @module client/candidate-detail
  */
 
+import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
 
 import type {
@@ -176,8 +177,8 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
       <header className="ds-security-heading">
         <div className="ds-security-crumbs">
           {back === undefined ? null : (
-            <button type="button" className="ds-detail-link ds-security-back" aria-label={back.label} onClick={back.onClick}>
-              <span aria-hidden="true">‹</span> {back.label}
+            <button type="button" className="ds-detail-link ds-security-back" aria-label={back.label} title={back.label} onClick={back.onClick}>
+              <DetailIcon name="back" />
             </button>
           )}
           <span className="ds-security-context">{context}</span>

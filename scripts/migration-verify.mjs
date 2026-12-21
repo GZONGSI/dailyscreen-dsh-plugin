@@ -4,7 +4,7 @@
  * 用现行 `0.8.0-native.*` 包的安装目录打成旧包，配合日用数据目录的一致副本，
  * 在隔离 DSH Home/Profile 中核对：旧 worker 持锁时的停用提示、两端停用后候选
  * 接入原目录并迁移（迁移前备份、schema、回执/原件/监控/会话保留）、两端共用一个
- * Core，以及在真实宿主上发起维护切换后另一兼容端重连并读回原回执。
+ * Core，以及真实宿主自动升级后另一兼容端重连并读回原回执。
  *
  * 只读日用 `~/.dsh/dailyscreen` 与日用旧包目录；所有写入落在 `.local/dev-migration-03/`。
  * 只操作本脚本记录的宿主/Core PID，不强杀日用实例。
@@ -746,11 +746,18 @@ async function verify() {
   recordScenario('两端共用一个 Core 实例', true, `实例 ${shared.a.body.worker.instanceId}`)
 
   step('真实插件更新到第二候选，并按候选准备入口完成滚动切换')
-  const nextVersion = `${meta.version}-b`
+  const nextVersion = meta.version.replace(/-core\.(\d+)$/, (_, n) => `-core.${Number(n) + 1}`)
+  require(nextVersion !== meta.version, '迁移验收需要正式编号的 Core 版本')
   const candidateB = makeVersionedTarball(nextVersion)
   await stopHost(newA)
   newNodeA.cli.installTarball(candidateB, { verify: true })
   ok(`新端 A 已通过官方插件管理器更新到 ${nextVersion}`)
+  const switchStart = Date.now()
+  const observedCheck = waitForValue(async () => {
+    const state = runtimeRecord().maintenance
+    if (state?.target?.version !== nextVersion) return null
+    return state.phase === 'self-checking' || state.phase === 'resumed' ? state.phase : null
+  }, 120_000, 20)
   const switchingHost = spawnHost(newNodeA)
   await switchingHost.ready()
   const prepared = await waitForValue(async () => {
@@ -777,24 +784,13 @@ async function verify() {
     `${nextVersion} / ${prepared.digest?.slice(0, 12) ?? '无摘要'}`,
   )
 
-  const switchStart = Date.now()
-  const switchCall = switchingHost.api('/dailyscreen/api/maintenance/switch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ targetVersion: nextVersion }),
-  })
-  const selfChecking = await waitForValue(async () => {
-    try {
-      const value = runtimeRecord()
-      return value.maintenance?.phase === 'self-checking' ? value : null
-    } catch {
-      return null
-    }
-  }, 10_000, 20)
-  const switched = await switchCall
-  if (switched.status !== 200 || switched.body?.ok === false) {
-    fail(`维护切换失败（HTTP ${switched.status}）：${JSON.stringify(switched.body?.error ?? switched.body)}`)
-  }
+  const selfChecking = (await observedCheck) === 'self-checking'
+  const switched = await waitForValue(async () => {
+    const result = await switchingHost.api(statusPath)
+    return result.body?.runtime?.currentVersion === nextVersion &&
+      result.body.runtime.maintenance?.phase === 'resumed' ? result : null
+  }, 120_000)
+  if (!switched) fail('等待第二候选自动升级超时')
   evidence.timingMs.switch = Date.now() - switchStart
   const originalsAfterSwitch = treeDigest(path.join(dataDir, 'imports'))
   const cacheAfterSwitch = treeDigest(path.join(dataDir, 'market-cache'))
@@ -811,7 +807,7 @@ async function verify() {
     originals: originalsAfterSwitch,
     cache: cacheAfterSwitch,
     db: afterSwitchDb,
-    selfCheckingObserved: selfChecking !== null,
+    selfCheckingObserved: selfChecking,
   }
   evidence.receipts.switch = {
     currentVersion: switched.body.runtime?.currentVersion,
@@ -820,8 +816,9 @@ async function verify() {
   }
   trackCore()
   recordScenario(
-    '显式维护切换在真实宿主完成',
+    '真实宿主完成自动升级',
     switched.body.runtime?.currentVersion === nextVersion &&
+      switched.body.runtime?.maintenance?.reason === 'auto' &&
       switched.body.runtime?.maintenance?.phase === 'resumed' &&
       switched.body.runtime?.maintenance?.backupAvailable === true,
     `${switched.body.runtime?.currentVersion} / ${switched.body.runtime?.maintenance?.phase} / ${evidence.timingMs.switch}ms`,
@@ -830,10 +827,10 @@ async function verify() {
     '切换自检与切换期间不清理原件/缓存，也不产生新业务写入',
     originalsAfterSwitch.sha256 === originalsNow.sha256 &&
       cacheAfterSwitch.sha256 === cacheNow.sha256 &&
-      selfChecking !== null &&
+      selfChecking &&
       afterSwitchDb.receipts === beforeSwitchDb.receipts &&
       afterSwitchDb.monitorRuns === beforeSwitchDb.monitorRuns,
-    `原件 ${originalsAfterSwitch.files}/${originalsNow.files}，缓存 ${cacheAfterSwitch.files}/${cacheNow.files}，自检阶段${selfChecking === null ? '未捕获' : '已捕获'}，回执/监控 ${afterSwitchDb.receipts}/${afterSwitchDb.monitorRuns}`,
+    `原件 ${originalsAfterSwitch.files}/${originalsNow.files}，缓存 ${cacheAfterSwitch.files}/${cacheNow.files}，自检阶段${!selfChecking ? '未捕获' : '已捕获'}，回执/监控 ${afterSwitchDb.receipts}/${afterSwitchDb.monitorRuns}`,
   )
 
   const bReconnected = await waitForValue(async () => {

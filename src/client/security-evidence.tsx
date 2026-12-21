@@ -1,10 +1,11 @@
+import { renderPager } from './pagination.tsx'
 import * as React from 'react'
 
 import type { ImportStatus, SecurityEvidencePage } from '../contracts/api.ts'
 import { messageOf } from './error.ts'
 import { candidateActionLabel, candidateStateName, kindLabel, statusStyle } from './labels.ts'
 import { formatTime } from './time.ts'
-import { button, cardTitle, color, note, row, stack, table, td, th } from './theme.ts'
+import { cardTitle, color, note, row, stack, table, td, th } from './theme.ts'
 
 function historyActor(actorId: string): string {
   switch (actorId) {
@@ -122,14 +123,8 @@ export function SecurityEvidence({ initial, readPage }: { initial: SecurityEvide
           </tbody>
         </table>
       </div>
-      {page.evidenceOffset > 0 || page.moreEvidence ? (
-        <div style={row}>
-          <button type="button" style={button(false)} disabled={loading || page.evidenceOffset === 0}
-            onClick={() => void changePage(page.evidenceOffset - page.evidenceLimit)}>记录上一页</button>
-          <button type="button" style={button(false)} disabled={loading || !page.moreEvidence}
-            onClick={() => void changePage(page.evidenceOffset + page.evidenceLimit)}>记录下一页</button>
-        </div>
-      ) : null}
+      {renderPager({ label: '记录', offset: page.evidenceOffset, limit: page.evidenceLimit,
+        more: page.moreEvidence, disabled: loading, onPage: changePage })}
       {error === null ? null : <span role="alert" style={note}>{error}</span>}
     </div>
   )

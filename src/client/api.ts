@@ -244,19 +244,19 @@ export function recoverNotice(
 }
 
 /**
- * 显式维护切换：把数据目录运行版本切到已准备的候选版本。
+ * 故障恢复时确认回退上次自动升级。
  *
  * 服务端按「核对在线端兼容 → 冻结 → 备份 → 交班 → 迁移自检 → 重连」推进；
  * 失败时返回维护阶段、失败原因和备份位置，不会静默回退数据。
  */
-export async function switchRunVersion(targetVersion: string): Promise<StatusPayload> {
+export async function rollbackUpgrade(targetVersion: string): Promise<StatusPayload> {
   return readJson<StatusPayload>(
-    await request('/maintenance/switch', {
+    await request('/maintenance/rollback', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ targetVersion }),
     }),
-    '/maintenance/switch',
+    '/maintenance/rollback',
   )
 }
 

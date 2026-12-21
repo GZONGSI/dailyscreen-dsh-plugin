@@ -307,9 +307,9 @@ async function exerciseChart() {
         card().querySelector('.ds-chart-event-access')?.ariaLabel.includes(date))
     }
     click('展开详情')
-    await until('展开详情', () => card().innerText.includes('恢复双栏'))
+    await until('展开详情', () => card().querySelector('button[aria-label=恢复双栏]'))
     click('恢复双栏')
-    await until('恢复双栏', () => card().innerText.includes('展开详情'))
+    await until('恢复双栏', () => card().querySelector('button[aria-label=展开详情]'))
     if (chart().querySelector('canvas') !== canvas) throw Error('切换时重建了画布')
     stage = 'oldest'
     for (let i=0; i<24 && !card().innerText.includes('已到已保存历史起点'); i++) {
