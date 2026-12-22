@@ -416,7 +416,7 @@ const commands = {
     // 本轮新建目录：不删除/覆盖任何固定验收目录，避免误删仍被进程或 Profile 使用的数据。
     const upgradeDataDir = path.join(devRoot, `data-05-upgrade-desktop-${stamp}`)
     const combinedDataDir = path.join(devRoot, `data-05-combined-desktop-${stamp}`)
-    const baselineDataDir = path.join(process.env.USERPROFILE ?? '', '.dsh', 'dailyscreen-08-window', 'data')
+    const baselineDataDir = path.join(root, '.local', 'acceptance', '05', 'desktop-baseline')
     const calibrationDataDir = path.join(root, '.local', 'acceptance', '03', 'calibration-data')
     const baselineTarball = path.join(packagesDir, `${packageName}-0.7.0-knowledge.2.tgz`)
     require(existsSync(baselineTarball), `首轮基线包存在：${baselineTarball}`)

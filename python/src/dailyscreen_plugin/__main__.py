@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from . import endpoint, maintenance, protocol, runtime_record
+from . import endpoint, maintenance, protocol, retention, runtime_record
 from .core import Core
 from .preflight import collect_environment
 from .securities import SnapshotError
@@ -810,6 +810,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 started=started,
             )
         _install_sigterm(server)
+        if reason == "switch":
+            retention.cleanup_after_switch(data_dir)
         return server.serve()
     finally:
         _finish_core(core, lock, data_dir, instance_id)

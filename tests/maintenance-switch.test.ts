@@ -119,13 +119,22 @@ test('加载新版插件时相同内容复用实例，内容更新自动交班�
   assert.equal(recordCore(dataDir), pid)
   assert.equal((await same.status()).runtime.currentVersion, '0.9.0-core.83')
   await same.dispose()
+  const another = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.85' })
+  await another.startForAutoUpdate()
+  await another.dispose()
+  const obsolete = path.join(dataDir, 'versions', '0.9.0-core.84')
+  assert.ok(existsSync(obsolete))
 
   const changed = makePackage()
   writeFileSync(path.join(changed, 'python/src/release.py'), '# updated core')
-  const desktop = runtimeFor({ dataDir, pluginRoot: changed, version: '0.9.0-core.85', profileDir: '/profiles/desktop' })
+  const desktop = runtimeFor({ dataDir, pluginRoot: changed, version: '0.9.0-core.86', profileDir: '/profiles/desktop' })
   await Promise.all([desktop.startForAutoUpdate(), executeEcho(desktop, 'during-auto')])
   const view = (await desktop.status()).runtime
-  assert.equal(view.currentVersion, '0.9.0-core.85', view.upgradeNotice)
+  assert.equal(view.currentVersion, '0.9.0-core.86', view.upgradeNotice)
+  assert.deepEqual(Object.keys(readRuntimeRecord(dataDir).versions).sort(), [
+    '0.9.0-core.83', '0.9.0-core.85', '0.9.0-core.86',
+  ])
+  assert.ok(!existsSync(obsolete))
   assert.equal(view.maintenance?.reason, 'auto')
   assert.equal(view.maintenance?.phase, 'resumed')
   assert.ok(view.maintenance?.backupAvailable)
@@ -141,7 +150,7 @@ test('加载新版插件时相同内容复用实例，内容更新自动交班�
   const snapshot = (await desktop.status()).worker
   const failure = t.mock.getter(CoreClient.prototype, 'runtime', () => ({ ...snapshot, phase: 'failed' as const }))
   assert.equal((await desktop.status()).runtime.recoveryVersion, '0.9.0-core.83')
-  await assert.rejects(desktop.rollbackUpgrade('0.9.0-core.84'), /没有可回退/)
+  await assert.rejects(desktop.rollbackUpgrade('0.9.0-core.85'), /没有可回退/)
   await desktop.rollbackUpgrade('0.9.0-core.83')
   failure.mock.restore()
   await desktop.startForAutoUpdate()
