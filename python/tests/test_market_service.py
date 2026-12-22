@@ -24,6 +24,7 @@ from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.core import Core  # noqa: E402
 from dailyscreen_plugin.market.calendar import automatic_slot  # noqa: E402
 from dailyscreen_plugin.market.service import MarketScheduler  # noqa: E402
+from dailyscreen_plugin.market.http import RangeUnsupported  # noqa: E402
 from dailyscreen_plugin.market.sources import TdxDailySource  # noqa: E402
 from test_classification_service import CATALOG, StepClock, beijing  # noqa: E402
 
@@ -964,7 +965,10 @@ class MarketReviewRegressionTest(MarketTestBase):
     def test_cancel_during_package_download_stops_before_next_read(self):
         self.import_codes(["000001"])
         market = self.core.market
-        daily = TdxDailySource(self.data_dir)
+        def unsupported(url, start, end, timeout):
+            raise RangeUnsupported("测试强制整包回退")
+
+        daily = TdxDailySource(self.data_dir, range_http=unsupported, range_retry_delay=0)
         daily.package.write_bytes(b"previous")
         market.sources = replace(market.sources, daily=daily)
         meta = mock.MagicMock()
@@ -984,7 +988,7 @@ class MarketReviewRegressionTest(MarketTestBase):
             return b""
 
         response.read.side_effect = response.read1.side_effect = read
-        with mock.patch("urllib.request.urlopen", side_effect=[meta, package]) as open_url:
+        with mock.patch("urllib.request.urlopen", side_effect=[meta, meta, package]) as open_url:
             result = market.refresh({"mode": "manual"}, now=self.clock())
         run = self.core.read("market.update", {"runId": result["runId"]})["run"]
         self.assertEqual(len(reads), 1, "取消后不得发起下一次网络读取")

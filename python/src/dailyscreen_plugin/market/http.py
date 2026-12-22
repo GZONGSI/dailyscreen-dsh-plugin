@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .models import MarketSourceError
@@ -23,6 +26,24 @@ USER_AGENT = "DailyScreen-DSH/1.0"
 MAX_PACKAGE_BYTES = 800 * 1024 * 1024
 
 HttpGet = Callable[[str, float], bytes]
+
+
+@dataclass(frozen=True)
+class RangeResponse:
+    """服务器返回的一个明确字节区间及其所属文件身份。"""
+
+    data: bytes
+    total: int
+    etag: str | None = None
+    last_modified: str | None = None
+
+
+class RangeUnsupported(MarketSourceError):
+    """来源不支持或不符合字节区间协议；调用方可以改走整包下载。"""
+
+
+RangeGet = Callable[[str, int, int, float], RangeResponse]
+_CONTENT_RANGE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+)")
 
 
 def build_url(base: str, params: dict[str, str]) -> str:
@@ -59,6 +80,47 @@ def urllib_get(url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
     except urllib.error.HTTPError as exc:
         raise MarketSourceError(f"来源返回 HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise MarketSourceError(f"来源连接失败：{reason}") from exc
+
+
+def urllib_range_get(
+    url: str, start: int, end: int, timeout: float = DEFAULT_TIMEOUT,
+) -> RangeResponse:
+    """读取闭区间字节；服务器不支持区间时抛 `RangeUnsupported` 以便整包回退。"""
+    if start < 0 or end < start:
+        raise ValueError("字节区间无效")
+    headers = _headers(url)
+    headers["Range"] = f"bytes={start}-{end}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            if status != 206:
+                raise RangeUnsupported(f"来源不支持字节区间读取（HTTP {status}）")
+            content_range = response.headers.get("Content-Range", "")
+            match = _CONTENT_RANGE.fullmatch(content_range.strip())
+            if not match:
+                raise RangeUnsupported("来源区间响应缺少有效的 Content-Range")
+            first, last, total = (int(value) for value in match.groups())
+            if first != start or last != end or total <= last:
+                raise RangeUnsupported("来源区间响应与请求的字节范围不一致")
+            data = response.read(end - start + 2)
+            if len(data) != end - start + 1:
+                raise MarketSourceError("来源区间响应长度不符")
+            return RangeResponse(
+                data=data,
+                total=total,
+                etag=response.headers.get("ETag"),
+                last_modified=response.headers.get("Last-Modified"),
+            )
+    except RangeUnsupported:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416:
+            raise RangeUnsupported("来源拒绝字节区间读取（HTTP 416）") from exc
+        raise MarketSourceError(f"来源返回 HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", exc)
         raise MarketSourceError(f"来源连接失败：{reason}") from exc
 

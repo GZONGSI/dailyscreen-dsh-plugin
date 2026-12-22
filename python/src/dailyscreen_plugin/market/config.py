@@ -1,8 +1,8 @@
 """Market 来源装配：生产链或固定样本，二选一显式配置。
 
-生产链与 Lite 一致：通达信完整日包＋新浪因子取日线，腾讯真实换手率（东财备源），
-深交所完整自然月日历，东方财富停复牌状态。固定样本来源走同一组 Interface，
-测试与回放不改变业务判断。
+生产链与 Lite 同口径：通达信原始日包＋新浪因子取日线（日更按跟踪范围取成员，
+区间协议不可用才整包回退），腾讯真实换手率（东财备源），深交所完整自然月日历，
+东方财富停复牌状态。固定样本来源走同一组 Interface，测试与回放不改变业务判断。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from .sources import (
 class DailySource(Protocol):
     source_id: str
 
-    def prepare(self, target, *, force: bool = False, check_cancelled: Callable[[], None]) -> None: ...
+    def prepare(self, target, *, securities=None, force: bool = False, check_cancelled: Callable[[], None]) -> None: ...
 
     def fetch(self, *, code: str, exchange: str, start, end) -> DailyCapture: ...
 

@@ -7,18 +7,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import struct
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
+import zlib
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from dailyscreen_plugin.market.http import (  # noqa: E402
+    RangeResponse,
+    RangeUnsupported,
+    urllib_range_get,
+)
 from dailyscreen_plugin.market.models import MarketDataError, MarketSourceError  # noqa: E402
 from dailyscreen_plugin.market.sources import (  # noqa: E402
     EastmoneyStatusSource,
@@ -127,6 +136,374 @@ class TdxPackageTest(unittest.TestCase):
             source = TdxDailySource(Path(directory), http=http)
             with self.assertRaises(MarketSourceError):
                 source.prepare(date(2026, 11, 18))
+
+
+def _tdx_member_package() -> tuple[bytes, dict[str, bytes]]:
+    """与生产包同形的 DEFLATE 单卷 ZIP；额外不可压缩成员让尾部不是整个包。"""
+    first = (
+        record(20261117, 1168, 1196, 1165, 1192, 1807254400.0, 152316453, 65536)
+        + record(20261118, 1192, 1200, 1180, 1195, 900000.0, 1000, 0)
+    )
+    second = record(20261118, 1000, 1020, 990, 1010, 123400.0, 5000, 0)
+    third = record(20261118, 2000, 2010, 1990, 2005, 567800.0, 8000, 0)
+    members = {
+        "sh/lday/sh600519.day": first,
+        "sh/lday/sh600000.day": second,
+        "sz/lday/sz000001.day": third,
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+        archive.writestr("unused/padding.bin", b"\xa5" * 300_000, compress_type=zipfile.ZIP_STORED)
+    return buffer.getvalue(), members
+
+
+class _RangeServer:
+    """在内存 ZIP 上提供真实闭区间响应；可切换成单成员 CRC 损坏。"""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+        self.corrupt_crc: str | None = None
+        self.calls: list[tuple[int, int]] = []
+        self.bytes = 0
+
+    def _body(self) -> bytes:
+        if self.corrupt_crc is None:
+            return self.payload
+        data = bytearray(self.payload)
+        position = data.find(b"PK\x01\x02")
+        while position >= 0:
+            name_len = struct.unpack_from("<H", data, position + 28)[0]
+            name = bytes(data[position + 46:position + 46 + name_len]).decode("utf-8")
+            if name == self.corrupt_crc:
+                data[position + 16] ^= 0xFF
+                return bytes(data)
+            position = data.find(b"PK\x01\x02", position + 46 + name_len)
+        raise AssertionError(f"ZIP 中没有成员 {self.corrupt_crc}")
+
+    def __call__(self, url: str, start: int, end: int, timeout: float) -> RangeResponse:
+        body = self._body()
+        chunk = body[start:end + 1]
+        if len(chunk) != end - start + 1:
+            raise AssertionError("测试区间超出包范围")
+        self.calls.append((start, end))
+        self.bytes += len(chunk)
+        return RangeResponse(data=chunk, total=len(body), etag='"test-etag"', last_modified=None)
+
+
+def _offline_http(url: str, timeout: float) -> bytes:
+    if "_hsjdayinfo" in url:
+        return b'window.HSJDAY_SOFT_TIME="2026-11-18 15:59:04";'
+    if "qfq.js" in url:
+        return b'var sh600519qfq={"total":1,"data":[{"d":"2016-01-01","f":"1.0"}]};'
+    raise AssertionError(url)
+
+
+class TdxSparseMemberTest(unittest.TestCase):
+    target = date(2026, 11, 18)
+
+    def test_selected_prepare_fetches_only_requested_members_and_keeps_raw_semantics(self):
+        package, members = _tdx_member_package()
+        server = _RangeServer(package)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(
+                root, http=_offline_http, range_http=server, range_retry_delay=0,
+            )
+            source.prepare(self.target, securities=["600519.SH", "000001.SZ"])
+            manifest = source.selected_manifest()
+            self.assertEqual(manifest["version"], "2026-11-18 15:59:04")
+            self.assertEqual(manifest["packageBytes"], len(package))
+            self.assertEqual(set(manifest["members"]), {"600519.SH", "000001.SZ"})
+            self.assertEqual(manifest["absent"], [])
+            self.assertEqual(manifest["errors"], {})
+            self.assertEqual(len(list((root / "tdx-members").iterdir())), 1)
+            self.assertFalse(source.package.exists())
+            self.assertFalse((root / "package.json").exists())
+            downloaded = sum(end - start + 1 for start, end in server.calls)
+            self.assertEqual(downloaded, server.bytes)
+            self.assertLess(downloaded, len(package) - 150_000)
+            self.assertNotIn((0, len(package) - 1), server.calls)
+
+            capture = source.fetch(
+                code="600519", exchange="SH", start=date(2026, 11, 17), end=self.target,
+            )
+            self.assertEqual(capture.source, "tdx.raw+sina.qfq-factor")
+            self.assertEqual([bar.close for bar in capture.bars], [11.92, 11.95])
+            self.assertAlmostEqual(capture.bars[0].volume_lots, 1523164.53)
+            self.assertEqual(capture.bars[0].amount_yuan, 1807254400.0)
+            self.assertEqual([factor.factor for factor in capture.factors], [1.0])
+            raw = members["sh/lday/sh600519.day"]
+            self.assertEqual(capture.artifacts["tdxPackageMode"], "members")
+            self.assertIsNone(capture.artifacts["tdxPackageSha"])
+            self.assertEqual(capture.artifacts["tdxMemberSha"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(capture.artifacts["tdxMemberCrc32"], zlib.crc32(raw) & 0xFFFFFFFF)
+            with self.assertRaisesRegex(MarketSourceError, "尚未包含 600000.SH"):
+                source.fetch(code="600000", exchange="SH", start=self.target, end=self.target)
+
+    def test_selected_cache_is_incremental_and_force_only_refreshes_requested(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(package)
+        metadata_calls: list[str] = []
+
+        def http(url: str, timeout: float) -> bytes:
+            if "_hsjdayinfo" in url:
+                metadata_calls.append(url)
+            return _offline_http(url, timeout)
+
+        with zipfile.ZipFile(io.BytesIO(package)) as archive:
+            offsets = {item.filename: item.header_offset for item in archive.infolist()}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(root, http=http, range_http=server, range_retry_delay=0)
+            source.prepare(self.target, securities=["600519.SH"])
+            self.assertEqual(len(metadata_calls), 1)
+            unchanged_calls = len(server.calls)
+            source.prepare(self.target, securities=["600519.SH"])
+            self.assertEqual((len(metadata_calls), len(server.calls)), (1, unchanged_calls))
+
+            source.prepare(self.target, securities=["600519.SH", "000001.SZ"])
+            self.assertEqual(len(metadata_calls), 2)
+            incremental = server.calls[unchanged_calls:]
+            self.assertTrue(any(
+                start == offsets["sz/lday/sz000001.day"] and end > start
+                for start, end in incremental
+            ))
+            self.assertFalse(any(
+                start == offsets["sh/lday/sh600519.day"] and end > start
+                for start, end in incremental
+            ))
+            manifest = source.selected_manifest()
+            self.assertEqual(set(manifest["members"]), {"600519.SH", "000001.SZ"})
+            original_member = (root / manifest["dir"] / "600519.SH.day").read_bytes()
+
+            before_force = len(server.calls)
+            source.prepare(self.target, securities=["000001.SZ"], force=True)
+            forced = server.calls[before_force:]
+            self.assertTrue(any(
+                start == offsets["sz/lday/sz000001.day"] and end > start
+                for start, end in forced
+            ))
+            self.assertFalse(any(
+                start == offsets["sh/lday/sh600519.day"] and end > start
+                for start, end in forced
+            ))
+            refreshed = source.selected_manifest()
+            self.assertEqual(set(refreshed["members"]), {"600519.SH", "000001.SZ"})
+            self.assertEqual((root / refreshed["dir"] / "600519.SH.day").read_bytes(), original_member)
+            self.assertEqual(len(list((root / "tdx-members").iterdir())), 1)
+
+    def test_corrupt_member_is_isolated_then_retried_and_disk_cache_is_checked(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(package)
+        server.corrupt_crc = "sh/lday/sh600519.day"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(root, http=_offline_http, range_http=server, range_retry_delay=0)
+            source.prepare(self.target, securities=["600519.SH", "000001.SZ"])
+            manifest = source.selected_manifest()
+            self.assertEqual(set(manifest["members"]), {"000001.SZ"})
+            self.assertIn("CRC", manifest["errors"]["600519.SH"])
+            self.assertEqual(len(source.fetch(
+                code="000001", exchange="SZ", start=self.target, end=self.target,
+            ).bars), 1)
+            with self.assertRaisesRegex(MarketSourceError, "CRC.*600519.SH"):
+                source.fetch(code="600519", exchange="SH", start=self.target, end=self.target)
+
+            with zipfile.ZipFile(io.BytesIO(package)) as archive:
+                offsets = {item.filename: item.header_offset for item in archive.infolist()}
+            before_retry = len(server.calls)
+            server.corrupt_crc = None
+            source.prepare(self.target, securities=["600519.SH", "000001.SZ"])
+            retried = server.calls[before_retry:]
+            self.assertTrue(any(
+                start == offsets["sh/lday/sh600519.day"] and end > start
+                for start, end in retried
+            ))
+            self.assertFalse(any(
+                start == offsets["sz/lday/sz000001.day"] and end > start
+                for start, end in retried
+            ))
+            recovered = source.selected_manifest()
+            self.assertEqual(recovered["errors"], {})
+            self.assertEqual(set(recovered["members"]), {"600519.SH", "000001.SZ"})
+            self.assertEqual(len(source.fetch(
+                code="600519", exchange="SH", start=self.target, end=self.target,
+            ).bars), 1)
+
+            cached = root / recovered["dir"] / "000001.SZ.day"
+            tampered = cached.read_bytes()
+            cached.write_bytes(tampered[:-1] + bytes([tampered[-1] ^ 0x01]))
+            with self.assertRaisesRegex(MarketSourceError, "精简日线成员校验失败：000001.SZ"):
+                source.fetch(code="000001", exchange="SZ", start=self.target, end=self.target)
+
+    def test_range_unsupported_falls_back_to_full_package_and_switches_artifacts(self):
+        package, _ = _tdx_member_package()
+        counts = {"meta": 0, "full": 0}
+
+        def http(url: str, timeout: float) -> bytes:
+            if "_hsjdayinfo" in url:
+                counts["meta"] += 1
+                return _offline_http(url, timeout)
+            if "hsjday.zip" in url:
+                counts["full"] += 1
+                return package
+            return _offline_http(url, timeout)
+
+        def unsupported(url: str, start: int, end: int, timeout: float) -> RangeResponse:
+            raise RangeUnsupported("服务器忽略 Range")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(root, http=http, range_http=unsupported, range_retry_delay=0)
+            source.prepare(self.target, securities=["600519.SH"])
+            self.assertEqual(counts, {"meta": 2, "full": 1})
+            self.assertIsNone(source.selected_manifest())
+            self.assertEqual(source.package.read_bytes(), package)
+            self.assertEqual(source.manifest()["sha256"], hashlib.sha256(package).hexdigest())
+            self.assertFalse((root / "tdx-members").exists())
+            capture = source.fetch(
+                code="600000", exchange="SH", start=self.target, end=self.target,
+            )
+            self.assertEqual(len(capture.bars), 1)
+            self.assertEqual(capture.artifacts["tdxPackageMode"], "full")
+            self.assertEqual(capture.artifacts["tdxPackageSha"], hashlib.sha256(package).hexdigest())
+            self.assertIsNone(capture.artifacts["tdxMemberSha"])
+            self.assertIsNone(capture.artifacts["tdxMemberCrc32"])
+
+    def test_transient_range_error_retries_and_exhausted_attempts_keep_old_cache(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(package)
+        state = {"attempts": 0}
+
+        def flaky(url: str, start: int, end: int, timeout: float) -> RangeResponse:
+            state["attempts"] += 1
+            if state["attempts"] == 1:
+                raise MarketSourceError("临时断线")
+            return server(url, start, end, timeout)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(
+                root, http=_offline_http, range_http=flaky,
+                range_retry_delay=0, range_attempts=2,
+            )
+            source.prepare(self.target, securities=["600519.SH"])
+            self.assertEqual(state["attempts"], len(server.calls) + 1)
+            previous = source.selected_manifest()
+            self.assertEqual(set(previous["members"]), {"600519.SH"})
+
+            failing = {"attempts": 0}
+
+            def unavailable(url: str, start: int, end: int, timeout: float) -> RangeResponse:
+                failing["attempts"] += 1
+                raise MarketSourceError("持续断线")
+
+            unavailable_source = TdxDailySource(
+                root, http=_offline_http, range_http=unavailable,
+                range_retry_delay=0, range_attempts=2,
+            )
+            with self.assertRaisesRegex(MarketSourceError, "区间读取失败：持续断线"):
+                unavailable_source.prepare(self.target, securities=["600519.SH"], force=True)
+            self.assertEqual(failing["attempts"], 2)
+            self.assertEqual(unavailable_source.selected_manifest(), previous)
+            self.assertEqual(len(list((root / "tdx-members").iterdir())), 1)
+            self.assertEqual(len(unavailable_source.fetch(
+                code="600519", exchange="SH", start=self.target, end=self.target,
+            ).bars), 1)
+
+    def test_cancel_during_sparse_directory_keeps_old_cache_and_cleans_staging(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(package)
+        state = {"cancel": False}
+
+        class Cancelled(Exception):
+            pass
+
+        def cancelled_range(url: str, start: int, end: int, timeout: float) -> RangeResponse:
+            response = server(url, start, end, timeout)
+            if len(server.calls) == 2:
+                state["cancel"] = True
+            return response
+
+        def check_cancelled() -> None:
+            if state["cancel"]:
+                raise Cancelled
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(
+                root, http=_offline_http, range_http=cancelled_range, range_retry_delay=0,
+            )
+            with self.assertRaises(Cancelled):
+                source.prepare(
+                    self.target, securities=["600519.SH"], check_cancelled=check_cancelled,
+                )
+            self.assertEqual(len(server.calls), 2)
+            self.assertIsNone(source.selected_manifest())
+            members_root = root / "tdx-members"
+            self.assertTrue(not members_root.exists() or not list(members_root.iterdir()))
+
+
+class HttpRangeTest(unittest.TestCase):
+    @staticmethod
+    def _response(status: int, headers: dict[str, str], data: bytes):
+        response = mock.MagicMock()
+        response.status = status
+        response.headers = headers
+        response.read.return_value = data
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        return context, response
+
+    def test_range_get_checks_request_and_returns_identity(self):
+        context, response = self._response(
+            206,
+            {
+                "Content-Range": "bytes 10-12/100",
+                "ETag": '"v1"',
+                "Last-Modified": "Mon, 01 Jan 2026 00:00:00 GMT",
+            },
+            b"xyz",
+        )
+        with mock.patch("urllib.request.urlopen", return_value=context) as open_url:
+            result = urllib_range_get("https://example.test/days.zip", 10, 12, 3.5)
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.get_header("Range"), "bytes=10-12")
+        self.assertEqual(open_url.call_args.kwargs["timeout"], 3.5)
+        response.read.assert_called_once_with(4)
+        self.assertEqual(
+            (result.data, result.total, result.etag, result.last_modified),
+            (b"xyz", 100, '"v1"', "Mon, 01 Jan 2026 00:00:00 GMT"),
+        )
+
+    def test_range_get_rejects_non_range_or_mismatched_or_short_response(self):
+        cases = [
+            (200, {"Content-Length": "100"}, b"...", "HTTP 200"),
+            (206, {"Content-Range": "bytes 11-12/100"}, b"xy", "不一致"),
+            (206, {"Content-Range": "bytes 10-12/12"}, b"xyz", "不一致"),
+            (206, {}, b"xyz", "Content-Range"),
+            (206, {"Content-Range": "bytes 10-12/100"}, b"xy", "长度不符"),
+        ]
+        for status, headers, data, message in cases:
+            with self.subTest(status=status, headers=headers, data=data):
+                context, _ = self._response(status, headers, data)
+                with mock.patch("urllib.request.urlopen", return_value=context):
+                    with self.assertRaisesRegex(
+                        RangeUnsupported if message != "长度不符" else MarketSourceError,
+                        message,
+                    ):
+                        urllib_range_get("https://example.test/days.zip", 10, 12, 3.5)
+
+    def test_range_get_maps_http_416_to_fallback_signal(self):
+        rejection = urllib.error.HTTPError(
+            "https://example.test/days.zip", 416, "Range Not Satisfiable", {}, None,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=rejection):
+            with self.assertRaisesRegex(RangeUnsupported, "HTTP 416"):
+                urllib_range_get("https://example.test/days.zip", 10, 12, 3.5)
+        rejection.close()
 
 
 class CalendarParserTest(unittest.TestCase):

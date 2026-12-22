@@ -95,7 +95,10 @@ class FixtureSources:
 
     # --- 日线 ---
 
-    def prepare(self, target: date, *, force: bool = False, check_cancelled: Callable[[], None]) -> None:
+    def prepare(
+        self, target: date, *, securities=None, force: bool = False,
+        check_cancelled: Callable[[], None],
+    ) -> None:
         check_cancelled()
         error = self._data().get("packageError")
         if error:
