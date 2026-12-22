@@ -1878,6 +1878,7 @@ class MarketService:
                     self.sources.daily.prepare(
                         target,
                         securities=targets,
+                        force=force,
                         check_cancelled=lambda: self._check_cancelled(event),
                     )
                 except UpdateCancelled:

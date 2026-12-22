@@ -962,6 +962,14 @@ class MarketReviewRegressionTest(MarketTestBase):
             )
             self.assertEqual([tuple(row) for row in rows], [("000001.SZ", 0), ("600000.SH", 1)])
 
+    def test_single_refresh_forces_only_the_requested_member(self):
+        self.import_codes(["000001", "600000"])
+        daily = self.core.market.sources.daily
+        with mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare:
+            self.refresh("single", securityId="000001.SZ")
+        self.assertEqual(prepare.call_args.kwargs["securities"], ["000001.SZ"])
+        self.assertTrue(prepare.call_args.kwargs["force"])
+
     def test_cancel_during_package_download_stops_before_next_read(self):
         self.import_codes(["000001"])
         market = self.core.market

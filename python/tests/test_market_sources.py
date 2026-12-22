@@ -338,6 +338,69 @@ class TdxSparseMemberTest(unittest.TestCase):
             with self.assertRaisesRegex(MarketSourceError, "精简日线成员校验失败：000001.SZ"):
                 source.fetch(code="000001", exchange="SZ", start=self.target, end=self.target)
 
+    def test_retry_repairs_only_damaged_cached_member(self):
+        package, members = _tdx_member_package()
+        server = _RangeServer(package)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = TdxDailySource(root, http=_offline_http, range_http=server)
+            ids = ["600519.SH", "000001.SZ"]
+            source.prepare(self.target, securities=ids)
+            raw = members["sh/lday/sh600519.day"]
+            for damaged in (raw[:-1], bytes(len(raw))):
+                cached = root / source.selected_manifest()["dir"] / "600519.SH.day"
+                cached.write_bytes(damaged)
+                server.calls.clear()
+                source.prepare(self.target, securities=ids)
+                self.assertEqual(len(server.calls), 4)  # 探测、尾部、目录、单个成员
+                restored = root / source.selected_manifest()["dir"] / "600519.SH.day"
+                self.assertEqual(restored.read_bytes(), raw)
+
+    def test_same_version_retries_lagging_member_and_keeps_its_history(self):
+        package, members = _tdx_member_package()
+        server = _RangeServer(package)
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=_offline_http, range_http=server)
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                for name, raw in members.items():
+                    archive.writestr(name, raw[:-32] if "600519" in name else raw)
+            server.payload = buffer.getvalue()
+            ids = ["600519.SH", "000001.SZ"]
+            source.prepare(self.target, securities=ids)
+            def dates():
+                capture = source.fetch(code="600519", exchange="SH", start=date(2026, 11, 17), end=self.target)
+                return [bar.trade_date for bar in capture.bars]
+
+            self.assertEqual(dates(), [date(2026, 11, 17)])
+            server.payload = package
+            server.calls.clear()
+            source.prepare(self.target, securities=ids)
+            self.assertEqual(dates(), [date(2026, 11, 17), self.target])
+            self.assertEqual(len(server.calls), 4)
+
+    def test_bad_local_header_is_isolated_without_full_download(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(b"BAD!" + package[4:])
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=_offline_http, range_http=server)
+            source.prepare(self.target, securities=["600519.SH", "000001.SZ"])
+            manifest = source.selected_manifest()
+            self.assertIn("本地头", manifest["errors"]["600519.SH"])
+            self.assertEqual(set(manifest["members"]), {"000001.SZ"})
+
+    def test_bad_directory_preserves_cache_without_full_download(self):
+        package, _ = _tdx_member_package()
+        server = _RangeServer(package)
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=_offline_http, range_http=server)
+            source.prepare(self.target, securities=["600519.SH"])
+            previous = source.selected_manifest()
+            server.payload = package.replace(b"PK\x01\x02", b"BAD!", 1)
+            with self.assertRaisesRegex(MarketSourceError, "中央目录"):
+                source.prepare(self.target, securities=["000001.SZ"])
+            self.assertEqual(source.selected_manifest(), previous)
+
     def test_range_unsupported_falls_back_to_full_package_and_switches_artifacts(self):
         package, _ = _tdx_member_package()
         counts = {"meta": 0, "full": 0}

@@ -95,6 +95,7 @@ class _TdxRangeSession:
         self.url = url
         self.check_cancelled = check_cancelled
         self.deadline = time.monotonic() + source.prepare_timeout
+        self.download_seconds = 0.0
         self.total: int | None = None
         self.etag: str | None = None
         self.last_modified: str | None = None
@@ -109,9 +110,13 @@ class _TdxRangeSession:
             if remaining <= 0:
                 raise MarketSourceError("通达信日包区间读取超过时限，保留已校验缓存")
             try:
-                response: RangeResponse = self.source._range_http(
-                    self.url, start, end, min(self.source.range_timeout, remaining),
-                )
+                started = time.perf_counter()
+                try:
+                    response: RangeResponse = self.source._range_http(
+                        self.url, start, end, min(self.source.range_timeout, remaining),
+                    )
+                finally:
+                    self.download_seconds += time.perf_counter() - started
                 if len(response.data) != end - start + 1:
                     raise MarketSourceError("渠道区间响应长度不符")
                 if self.total is None:
@@ -285,14 +290,7 @@ class TdxDailySource:
         meta = self._http(
             build_url(f"{self.package_base}/_hsjdayinfo.js", {"v": key}), 15.0
         ).decode("utf-8", errors="replace")
-        match = re.search(r"HSJDAY_SOFT_TIME\s*=\s*[\"']([^\"']+)", meta)
-        if not match:
-            raise MarketSourceError("通达信日包版本信息异常")
-        version = match.group(1)
-        try:
-            version_day = _to_date(version)
-        except MarketDataError as exc:
-            raise MarketSourceError(str(exc)) from exc
+        version, version_day = self._package_version(meta)
         required = min(target, version_day)
         if (
             not force
@@ -359,47 +357,37 @@ class TdxDailySource:
             requested.append((security_id, self._member_name(code, exchange) if valid else None))
         return requested
 
-    def _selected_covers(
-        self,
-        manifest: dict | None,
-        requested: list[tuple[str, str | None]],
-        day: str,
-        version: str | None = None,
-    ) -> bool:
-        if (
-            manifest is None
-            or manifest.get("format") != SELECTED_FORMAT
-            or str(manifest.get("date", "")) < day
-            or (version is not None and manifest.get("version") != version)
-        ):
-            return False
-        members = manifest.get("members")
-        absent = manifest.get("absent")
-        errors = manifest.get("errors", {})
+    def _cached_member(self, manifest: dict, security_id: str, name: str, meta: dict) -> bytes:
         directory = manifest.get("dir")
-        if (
-            not isinstance(members, dict) or not isinstance(absent, list)
-            or not isinstance(errors, dict) or not isinstance(directory, str)
-        ):
-            return False
-        absent_ids = {item for item in absent if isinstance(item, str)}
-        for security_id, member_name in requested:
-            if security_id in errors:
-                return False
-            if security_id in absent_ids:
-                continue
-            if member_name is None:
-                return False
+        if not isinstance(directory, str) or meta.get("name") != name:
+            raise MarketSourceError(f"精简日线成员身份不符：{security_id}")
+        try:
+            payload = (self.directory / directory / f"{security_id}.day").read_bytes()
+        except OSError as exc:
+            raise MarketSourceError(f"精简日线缓存无法读取：{exc}") from exc
+        if len(payload) != meta.get("size") or hashlib.sha256(payload).hexdigest() != meta.get("sha256"):
+            raise MarketSourceError(f"精简日线成员校验失败：{security_id}")
+        return payload
+
+    def _cached_dates(
+        self, manifest: dict, requested: list[tuple[str, str | None]],
+        check_cancelled: Callable[[], None],
+    ) -> dict[str, date]:
+        members = manifest.get("members")
+        dates = {}
+        if not isinstance(members, dict):
+            return dates
+        for security_id, name in requested:
+            check_cancelled()
             meta = members.get(security_id)
-            if not isinstance(meta, dict) or meta.get("name") != member_name:
-                return False
-            path = self.directory / directory / f"{security_id}.day"
+            if name is None or not isinstance(meta, dict):
+                continue
             try:
-                if not path.is_file() or path.stat().st_size != meta.get("size"):
-                    return False
-            except OSError:
-                return False
-        return True
+                raw = self._cached_member(manifest, security_id, name, meta)
+                dates[security_id] = self._last_day(raw, security_id)
+            except MarketSourceError:
+                continue  # 缺失或损坏的成员单独补取。
+        return dates
 
     @staticmethod
     def _package_version(meta: str) -> tuple[str, date]:
@@ -423,7 +411,8 @@ class TdxDailySource:
         check_cancelled()
         requested = self._requested_members(securities)
         current = self.selected_manifest()
-        if not force and self._selected_covers(current, requested, target.isoformat()):
+        cached = self._cached_dates(current, requested, check_cancelled) if current and not force else {}
+        if all(cached.get(key, date.min) >= target for key, _ in requested):
             return
         legacy = self.manifest()
         if (
@@ -439,7 +428,10 @@ class TdxDailySource:
         ).decode("utf-8", errors="replace")
         version, version_day = self._package_version(meta)
         required = min(target, version_day)
-        if not force and self._selected_covers(current, requested, required.isoformat(), version):
+        if not current or current.get("version") != version:
+            cached.clear()
+        refresh = {key for key, _ in requested if cached.get(key, date.min) < required}
+        if not refresh:
             return
         if (
             not force
@@ -452,7 +444,7 @@ class TdxDailySource:
         url = build_url(f"{self.package_base}/hsjday.zip", {"v": version})
         try:
             self._download_selected(
-                url, version, version_day, requested, current, force, check_cancelled,
+                url, version, version_day, requested, current, refresh, check_cancelled,
             )
         except RangeUnsupported:
             # 只有字节区间协议不可用时才回退整包；原精简缓存保持有效，直到整包校验并提交。
@@ -465,7 +457,7 @@ class TdxDailySource:
         version_day: date,
         requested: list[tuple[str, str | None]],
         previous: dict | None,
-        force: bool,
+        refresh: set[str],
         check_cancelled: Callable[[], None],
     ) -> None:
         started = time.perf_counter()
@@ -487,15 +479,13 @@ class TdxDailySource:
             if isinstance(raw_absent, list):
                 absent.update(item for item in raw_absent if isinstance(item, str))
         invalid = {security_id for security_id, name in requested if name is None}
-        if force:
-            for security_id, name in requested:
-                members.pop(security_id, None)
-                if name is not None:
-                    absent.discard(security_id)
+        for security_id in refresh:
+            members.pop(security_id, None)
+            absent.discard(security_id)
         to_fetch = [
             (security_id, name)
             for security_id, name in requested
-            if name is not None and security_id not in members and security_id not in absent
+            if name is not None and security_id in refresh
         ]
         root = self.directory / _MEMBER_ROOT
         root.mkdir(parents=True, exist_ok=True)
@@ -548,12 +538,13 @@ class TdxDailySource:
             manifest = {
                 "format": SELECTED_FORMAT,
                 "version": version,
-                "date": version_day.isoformat(),
+                "versionDate": version_day.isoformat(),
                 "dir": f"{_MEMBER_ROOT}/{stage.name}",
                 "members": {security_id: members[security_id] for security_id in sorted(members)},
                 "absent": sorted(absent),
                 "errors": dict(sorted(errors.items())),
-                "downloadMs": round((time.perf_counter() - started) * 1000),
+                "prepareMs": round((time.perf_counter() - started) * 1000),
+                "downloadMs": round(session.download_seconds * 1000) if session else 0,
             }
             if session is not None and session.total is not None:
                 manifest.update(
@@ -586,12 +577,12 @@ class TdxDailySource:
         session.get(0, 0)
         total = session.total
         if total is None or total < 22 or total > MAX_PACKAGE_BYTES:
-            raise RangeUnsupported("通达信日包长度异常或超过上限")
+            raise MarketSourceError("通达信日包长度异常或超过上限")
         tail_size = min(total, _MEMBER_TAIL_BYTES)
         tail = session.get(total - tail_size, total - 1)
         eocd = tail.rfind(b"PK\x05\x06")
         if eocd < 0 or eocd + 22 > len(tail):
-            raise RangeUnsupported("通达信日包不是受支持的单卷 ZIP")
+            raise MarketSourceError("通达信日包不是受支持的单卷 ZIP")
         disk, cd_disk, disk_entries, total_entries, cd_size, cd_off, comment_len = (
             struct.unpack_from("<HHHHIIH", tail, eocd + 4)
         )
@@ -606,7 +597,7 @@ class TdxDailySource:
             or cd_size > _MAX_CENTRAL_DIRECTORY_BYTES
             or cd_off + cd_size > total
         ):
-            raise RangeUnsupported("通达信日包为分卷或 ZIP64 格式，不能按成员读取")
+            raise MarketSourceError("通达信日包为分卷或 ZIP64 格式，不能按成员读取")
         directory = session.get(cd_off, cd_off + cd_size - 1) if cd_size else b""
         position = 0
         count = 0
@@ -616,7 +607,7 @@ class TdxDailySource:
                 position + 46 > len(directory)
                 or directory[position:position + 4] != b"PK\x01\x02"
             ):
-                raise RangeUnsupported("通达信日包中央目录结构异常")
+                raise MarketSourceError("通达信日包中央目录结构异常")
             (
                 _signature, _made, _needed, flags, method, _time, _date, crc32,
                 csize, usize, name_len, extra_len, comment_len, disk_start,
@@ -624,25 +615,25 @@ class TdxDailySource:
             ) = struct.unpack_from("<4s6H3I5H2I", directory, position)
             end = position + 46 + name_len + extra_len + comment_len
             if end > len(directory):
-                raise RangeUnsupported("通达信日包中央目录越界")
+                raise MarketSourceError("通达信日包中央目录越界")
             if (
                 disk_start != 0
                 or csize == 0xFFFFFFFF
                 or usize == 0xFFFFFFFF
                 or offset == 0xFFFFFFFF
             ):
-                raise RangeUnsupported("通达信日包成员使用 ZIP64 或分卷布局")
+                raise MarketSourceError("通达信日包成员使用 ZIP64 或分卷布局")
             if flags & 0x1:
-                raise RangeUnsupported("通达信日包成员已加密")
+                raise MarketSourceError("通达信日包成员已加密")
             raw_name = directory[position + 46:position + 46 + name_len]
             name = raw_name.decode("utf-8", errors="replace").replace("\\", "/")
             if name in wanted_names:
                 if method not in (0, 8):
-                    raise RangeUnsupported("通达信日包成员使用了不支持的压缩方式")
+                    raise MarketSourceError("通达信日包成员使用了不支持的压缩方式")
                 if csize > _MAX_MEMBER_BYTES or usize > _MAX_MEMBER_BYTES:
-                    raise RangeUnsupported("通达信日包成员超过上限")
+                    raise MarketSourceError("通达信日包成员超过上限")
                 if name in entries:
-                    raise RangeUnsupported("通达信日包成员名重复")
+                    raise MarketSourceError("通达信日包成员名重复")
                 entries[name] = _ZipMember(
                     name=name,
                     method=method,
@@ -657,7 +648,7 @@ class TdxDailySource:
             position = end
             count += 1
         if position != len(directory) or count != total_entries:
-            raise RangeUnsupported("通达信日包中央目录成员数或结束位置异常")
+            raise MarketSourceError("通达信日包中央目录成员数或结束位置异常")
         return entries
 
     @staticmethod
@@ -675,10 +666,10 @@ class TdxDailySource:
             raise MarketSourceError("通达信日包长度未知")
         initial_end = entry.offset + 30 + entry.name_len + entry.extra_len + entry.compressed_size - 1
         if initial_end >= total:
-            raise RangeUnsupported("通达信日包成员超出包长度")
+            raise _MemberDataError("通达信日包成员超出包长度")
         buffer = session.get(entry.offset, initial_end)
         if len(buffer) < 30 or buffer[:4] != b"PK\x03\x04":
-            raise RangeUnsupported("通达信日包成员本地头异常")
+            raise _MemberDataError("通达信日包成员本地头异常")
         flags = struct.unpack_from("<H", buffer, 6)[0]
         method = struct.unpack_from("<H", buffer, 8)[0]
         name_len, extra_len = struct.unpack_from("<HH", buffer, 26)
@@ -686,15 +677,15 @@ class TdxDailySource:
         if data_start + entry.compressed_size > len(buffer):
             final_end = entry.offset + data_start + entry.compressed_size - 1
             if final_end >= total:
-                raise RangeUnsupported("通达信日包成员数据越界")
+                raise _MemberDataError("通达信日包成员数据越界")
             buffer = session.get(entry.offset, final_end)
         if method != entry.method or flags & 0x1:
-            raise RangeUnsupported("通达信日包成员本地头与目录不一致")
+            raise _MemberDataError("通达信日包成员本地头与目录不一致")
         local_name = (
             buffer[30:30 + name_len].decode("utf-8", errors="replace").replace("\\", "/")
         )
         if local_name != member_name:
-            raise RangeUnsupported("通达信日包成员名与目录不一致")
+            raise _MemberDataError("通达信日包成员名与目录不一致")
         compressed = buffer[data_start:data_start + entry.compressed_size]
         if len(compressed) != entry.compressed_size:
             raise _MemberDataError(f"日线成员数据不完整：{security_id}")
@@ -709,19 +700,19 @@ class TdxDailySource:
             raise _MemberDataError(f"日线成员长度校验失败：{security_id}")
         if zlib.crc32(raw) & 0xFFFFFFFF != entry.crc32:
             raise _MemberDataError(f"日线成员 CRC 校验失败：{security_id}")
-        if len(raw) % 32:
-            raise _MemberDataError(f"日线成员记录长度异常：{security_id}")
-        if raw:
-            packed_day = struct.unpack_from("<I", raw, len(raw) - 32)[0]
-            try:
-                last_day = date(
-                    packed_day // 10000, packed_day // 100 % 100, packed_day % 100,
-                )
-            except ValueError as exc:
-                raise _MemberDataError(f"日线成员日期异常：{security_id}") from exc
-            if last_day > version_day:
-                raise _MemberDataError(f"日线成员日期超过包版本：{security_id}")
+        if TdxDailySource._last_day(raw, security_id) > version_day:
+            raise _MemberDataError(f"日线成员日期超过包版本：{security_id}")
         return raw
+
+    @staticmethod
+    def _last_day(raw: bytes, security_id: str) -> date:
+        if not raw or len(raw) % 32:
+            raise _MemberDataError(f"日线成员记录长度异常：{security_id}")
+        packed = struct.unpack_from("<I", raw, len(raw) - 32)[0]
+        try:
+            return date(packed // 10000, packed // 100 % 100, packed % 100)
+        except ValueError as exc:
+            raise _MemberDataError(f"日线成员日期异常：{security_id}") from exc
 
     @staticmethod
     def _validate_package(
@@ -786,21 +777,7 @@ class TdxDailySource:
             if isinstance(absent, list) and security_id in absent:
                 raise MarketSourceError(f"通达信日包没有 {code}.{exchange}")
             raise MarketSourceError(f"本地精简日包尚未包含 {code}.{exchange}")
-        directory = manifest.get("dir")
-        if not isinstance(directory, str):
-            raise MarketSourceError("精简日包缓存路径异常")
-        member_name = self._member_name(code, exchange)
-        if meta.get("name") != member_name:
-            raise MarketSourceError(f"精简日线成员身份不符：{code}.{exchange}")
-        try:
-            payload = (self.directory / directory / f"{security_id}.day").read_bytes()
-        except OSError as exc:
-            raise MarketSourceError(f"精简日线缓存无法读取：{exc}") from exc
-        if (
-            len(payload) != meta.get("size")
-            or hashlib.sha256(payload).hexdigest() != meta.get("sha256")
-        ):
-            raise MarketSourceError(f"精简日线成员校验失败：{code}.{exchange}")
+        payload = self._cached_member(manifest, security_id, self._member_name(code, exchange), meta)
         return self._capture(
             payload, code, exchange, start, end,
             artifacts={
