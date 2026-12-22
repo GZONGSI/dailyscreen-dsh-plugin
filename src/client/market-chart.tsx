@@ -28,7 +28,7 @@ import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { defaultChartRange, resolveWindow, zoomChartRange } from './market-window.ts'
 import { movingAverage } from './moving-average.ts'
-import { badge, button, color, fontFamily, note, row, stack } from './theme.ts'
+import { badge, button, color, fontFamily, note, row, stack, textSize } from './theme.ts'
 import { watchTheme } from './theme-watch.ts'
 
 const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周线', month: '月线' }
@@ -382,7 +382,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         layout: {
           background: { type: lib.ColorType.Solid, color: palette.background },
           textColor: palette.text,
-          fontSize: 12,
+          fontSize: textSize.caption,
           fontFamily,
           panes: { separatorColor: palette.border, separatorHoverColor: palette.grid },
         },
@@ -814,8 +814,8 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           <span>高 {readout.high.toFixed(2)}</span>
           <span>低 {readout.low.toFixed(2)}</span>
           <span>收 {readout.close.toFixed(2)}</span>
-          <span>成交量 {readout.volumeLots.toFixed(0)} 手</span>
-          {readout.turnoverPct === null ? null : <span>换手率 {readout.turnoverPct.toFixed(2)}%</span>}
+          <span style={{ color: color.subject }}>成交量 {readout.volumeLots.toFixed(0)} 手</span>
+          {readout.turnoverPct === null ? null : <span style={{ color: color.rule }}>换手率 {readout.turnoverPct.toFixed(2)}%</span>}
           {main === 'ma' ? MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
             const value = averagePoints.current.get(window)?.find((point) => point.time === readout.date)?.value
             return <span key={window} className="ds-market-average-value">

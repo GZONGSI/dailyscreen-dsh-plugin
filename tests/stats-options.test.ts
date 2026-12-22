@@ -277,6 +277,7 @@ test('无 document 时 resolveStatsPalette 返回明暗两用回退色', () => {
   assert.equal(typeof resolved.text, 'string')
   assert.notEqual(resolved.text, '')
   assert.equal(resolved.series.length, 6)
+  assert.deepEqual(resolved.series.slice(0, 2), ['#007393', '#7212d8'])
   assert.equal(new Set(resolved.series).size, 6)
   assert.equal(resolved.series.every((value) => value.startsWith('#')), true)
   assertNoCssVariables(resolved)

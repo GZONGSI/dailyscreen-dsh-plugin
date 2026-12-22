@@ -40,7 +40,7 @@ import { ObservationMarketOverview } from './observation-market-overview.tsx'
 import { AttachReferenceButton } from './reference.tsx'
 import { BarChart, LineChart, PieChart } from './stats-charts.tsx'
 import { resolveStatsPalette } from './stats-options.ts'
-import { badge, button, card, cardHeader, cardTitle, color, errorText, note, row, stack, table, td, th } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, metricColor, errorText, note, row, stack, table, td, th, mono, textSize } from './theme.ts'
 import { useThemeVersion } from './theme-watch.ts'
 
 /** 明细每页条数；与 Core 默认页一致。 */
@@ -164,12 +164,13 @@ function MetricCard(props: {
   label: string
   value: number | null
   hint?: string
+  tone?: keyof typeof metricColor
   onClick?: () => void
 }): React.ReactElement {
   const content = (
     <>
       <span style={note}>{props.label}</span>
-      <strong style={{ fontSize: 22, lineHeight: 1.1 }}>
+      <strong style={{ fontSize: textSize.headline, lineHeight: 1.1, color: props.tone && props.value ? metricColor[props.tone] : undefined }}>
         {props.value === null ? '未知' : props.value}
       </strong>
       {props.hint === undefined ? null : (
@@ -580,7 +581,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item) => item.kind === 'batch' ? (
                 <tr key={item.batchId}>
                   <td style={td}>{item.importDate}</td>
-                  <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
                   <td style={td}>{item.sourceName}</td>
                   <td style={td}>{item.sourceKind}</td>
                   <td style={td}>{item.parsedCount}</td>
@@ -611,7 +612,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   </td>
                   <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
                   <td style={td}>{item.sourceName || '—'}</td>
-                  <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
                 </tr>
               ) : null)}
             </tbody>
@@ -628,7 +629,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item, index) => item.kind === 'duplicate' ? (
                 <tr key={`${item.batchId}:${item.rowNo}:${index}`}>
                   <td style={td}>{item.importDate}</td>
-                  <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
                   <td style={td}>{item.sourceName}</td>
                   <td style={td}>{item.rowNo + 1}</td>
                   <td style={td}>{item.rawCode}</td>
@@ -989,18 +990,18 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               <section style={stack} aria-label="导入统计">
                 <section style={card}>
                   <div className="ds-monitor-kpis">
-                    <MetricCard label="发布批次" value={importTotals?.batches ?? null} onClick={() => openImport('batches')} />
-                    <MetricCard label="去重证券" value={importTotals?.securities ?? null} onClick={() => openImport('securities')} hint="区间内按证券身份去重" />
+                    <MetricCard label="发布批次" tone="rule" value={importTotals?.batches ?? null} onClick={() => openImport('batches')} />
+                    <MetricCard label="去重证券" tone="subject" value={importTotals?.securities ?? null} onClick={() => openImport('securities')} hint="区间内按证券身份去重" />
                     <MetricCard label="按日去重导入" value={importTotals?.selections ?? null} onClick={() => openImport('selections')} hint="同一证券同一天只计一次" />
                   </div>
                   <details className="ds-monitor-disclosure">
                     <summary>导入构成与来源</summary>
                     <div className="ds-monitor-kpis">
                     <MetricCard label="首次导入" value={importTotals?.firstSelections ?? null} onClick={() => openImport('first-selections')} />
-                    <MetricCard label="跨日再次导入" value={importTotals?.repeatSelections ?? null} onClick={() => openImport('repeat-selections')} />
+                    <MetricCard label="跨日再次导入" tone="rule" value={importTotals?.repeatSelections ?? null} onClick={() => openImport('repeat-selections')} />
                     <MetricCard label="区间内多日导入" value={importTotals?.multiSelections ?? null} onClick={() => openImport('multi-selections')} />
                     <MetricCard label="按批次去重导入" value={importTotals?.sources ?? null} onClick={() => openImport('sources')} hint="同一证券每个批次计一次" />
-                    <MetricCard label="批次内重复行" value={importTotals?.duplicateRows ?? null} onClick={() => openImport('duplicates')} />
+                    <MetricCard label="批次内重复行" tone="warn" value={importTotals?.duplicateRows ?? null} onClick={() => openImport('duplicates')} />
                     <MetricCard label="同日多批次证券" value={importTotals?.sameDayMultiSource ?? null} onClick={() => openImport('multi-source')} hint="同一证券同日来自多个批次" />
                     </div>
                   </details>
@@ -1042,8 +1043,8 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               <section style={stack} aria-label="归类统计">
                 <section style={card}>
                   <div className="ds-monitor-kpis">
-                    <MetricCard label="成功动作" value={view.classification.totals.actions} onClick={() => openActions()} />
-                    <MetricCard label="涉及证券" value={view.classification.totals.securities} onClick={() => openClassificationList('securities')} />
+                    <MetricCard label="成功动作" tone="rule" value={view.classification.totals.actions} onClick={() => openActions()} />
+                    <MetricCard label="涉及证券" tone="subject" value={view.classification.totals.securities} onClick={() => openClassificationList('securities')} />
                     <MetricCard label="首次入队" value={view.classification.totals.enqueued} onClick={() => openClassificationList('enqueued')} hint="候选第一次进入待归类" />
                     <MetricCard label="重新入队" value={view.classification.totals.byAction.reopened} onClick={() => openActions('reopened')} />
                   </div>
@@ -1168,7 +1169,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               <section style={stack} aria-label="观察组统计">
                 <section style={card}>
                   <div className="ds-monitor-kpis">
-                    <MetricCard label="期末观察证券（去重）" value={view.observation.totals.endSecurities}
+                    <MetricCard label="期末观察证券（去重）" tone="subject" value={view.observation.totals.endSecurities}
                       onClick={view.observation.totals.endSecurities === null ? undefined : () => openObservationMembers()} />
                     <MetricCard label="加入" value={view.observation.totals.joins}
                       onClick={view.observation.totals.joins === null ? undefined : () => openObservation('joins')} />
@@ -1180,7 +1181,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     <div className="ds-monitor-kpis">
                     <MetricCard label="关系净变化" value={view.observation.totals.net} />
                     <MetricCard label="观察范围净变化" value={view.observation.totals.netSecurities} hint="期末去重数减范围开始前" />
-                    <MetricCard label="跨组移动" value={view.observation.totals.movedSecurities}
+                    <MetricCard label="跨组移动" tone="rule" value={view.observation.totals.movedSecurities}
                       onClick={view.observation.totals.movedSecurities === null ? undefined : () => openObservation('moved')}
                       hint="期末仍在观察范围但所在组集合变化" />
                     </div>

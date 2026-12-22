@@ -25,7 +25,7 @@ import { NoteSection } from './notes.tsx'
 import { quoteChange, quotePrice, quoteTitle, quoteTone } from './quote.ts'
 import { AttachReferenceButton } from './reference.tsx'
 import { RecordDialog, SecurityRecordsView } from './security-evidence.tsx'
-import { badge, button, card, color, mono, note, row } from './theme.ts'
+import { badge, button, card, color, numeric, note, row } from './theme.ts'
 
 export interface CandidateDetailCardProps {
   candidate: CandidateDetail
@@ -102,7 +102,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
             ? previous ? '上一轮已无当前位置' : '当前队列没有定位'
             : `${previous ? '上一轮' : '队列'}第 ${props.position} / ${props.queueSize} 只`}
         </span>
-        <span style={badge(candidate.viewed === true ? 'ok' : 'idle')}>{candidateViewedLabel(candidate.viewed)}</span>
+        <span style={badge('idle')}>{candidateViewedLabel(candidate.viewed)}</span>
         {props.onShowResult && <button type="button" style={button(false)} disabled={disabled}
           onClick={props.onShowResult}>归类结果</button>}
         {props.inFilter ? null : <span style={badge('idle')}>不在当前查找结果中</span>}
@@ -187,9 +187,9 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
         </div>
         <div className="ds-security-identity">
           <h3>{candidate.name}</h3>
-          <span style={mono}>{candidate.code}</span>
+          <span style={numeric}>{candidate.code}</span>
           <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
-          {groups.map((group) => <span key={group.groupId} style={{ ...badge('idle'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+          {groups.map((group) => <span key={group.groupId} style={{ ...badge('subject'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
           <span className="ds-security-quote" title={quoteTitle(quote?.quoteTradeDate)}>
             {quote === null || quote.close === null || quote.close === undefined ? (
               <span className="ds-security-no-quote">行情未取得</span>

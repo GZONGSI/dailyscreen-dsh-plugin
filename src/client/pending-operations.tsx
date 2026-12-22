@@ -8,6 +8,7 @@
 
 import { useListPage } from './pagination.tsx'
 import * as React from 'react'
+import { textSize } from './theme.ts'
 import { formatTime } from './time.ts'
 
 import type { PendingOperationView, ReceiptResponse } from '../contracts/api.ts'
@@ -69,7 +70,7 @@ const styles = {
     padding: '4px 12px',
     borderBottom: '1px solid var(--ds-border, #d8d8d8)',
     background: 'color-mix(in srgb, var(--ds-warn, #d18b00) 12%, transparent)',
-    fontSize: 13,
+    fontSize: textSize.secondary,
   },
   panel: {
     padding: '8px 12px 12px',
@@ -90,7 +91,7 @@ const styles = {
     borderRadius: 8,
     border: '1px solid var(--ds-border, #c8c8c8)',
     background: 'var(--ds-surface, #fff)',
-    color: 'var(--ds-ink, #172b4d)',
+    color: 'var(--ds-ink, #0f1115)',
     cursor: 'pointer',
   },
 } as const

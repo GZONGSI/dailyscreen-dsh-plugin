@@ -41,7 +41,8 @@ import {
   errorText,
   list,
   listItem,
-  mono,
+  numeric,
+  textSize,
   note,
   row,
   stack,
@@ -769,14 +770,14 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                         <span style={source.id === props.highlightedHandoff
                           ? { ...badge(), background: color.accent, color: 'var(--ds-on-accent)', fontWeight: 700 }
                           : badge()}>{source.codeCount === undefined ? kindLabel(source.kind) : '问财'}</span>
-                        <span style={{ ...mono, fontSize: '12px', overflowWrap: 'anywhere' }}>{source.displayName ?? source.name}</span>
+                        <span style={{ overflowWrap: 'anywhere', fontSize: textSize.secondary }}>{source.displayName ?? source.name}</span>
                         {source.receivedAt === undefined ? null : (
                           <time style={note} dateTime={source.receivedAt}>{formatTime(source.receivedAt)}</time>
                         )}
                       </span>
                       <span style={row}>
                         <span style={source.id === props.highlightedHandoff
-                          ? { color: color.accent, fontSize: 14, fontWeight: 700 } : note}>
+                          ? { color: color.accent, fontSize: textSize.body, fontWeight: 700 } : note}>
                           {source.codeCount === undefined ? formatSize(source.size ?? 0) : `${source.codeCount} 个代码`}
                         </span>
                         <button type="button" style={button(false, true)} disabled={uploadRefDisabled()}
@@ -844,7 +845,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                                 style={{ ...row, justifyContent: 'space-between', gap: '4px' }}
                                 title={`原件摘要 ${source.contentDigest.slice(0, 12)}…`}
                               >
-                                <span style={{ ...mono, fontSize: '12px', flex: 1, minWidth: 0 }}>
+                                <span style={{ overflowWrap: 'anywhere', fontSize: textSize.secondary, flex: 1, minWidth: 0 }}>
                                   {source.position + 1}. {source.name}
                                 </span>
                                 <span style={badge(tone?.tone ?? 'warn')}>{tone?.label ?? '未结束'}</span>
@@ -1001,7 +1002,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                             <tr key={`row-${rowIndex}`}>
                               <td style={{ ...td, color: color.muted }}>{rowIndex + 1}</td>
                               {preview.headers.map((_, cellIndex) => (
-                                <td key={`cell-${rowIndex}-${cellIndex}`} style={{ ...td, ...mono }}>
+                                <td key={`cell-${rowIndex}-${cellIndex}`} style={{ ...td, ...numeric }}>
                                   {cells[cellIndex] ?? ''}
                                 </td>
                               ))}
@@ -1184,8 +1185,8 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
 const textareaStyle: React.CSSProperties = {
   width: '100%',
   boxSizing: 'border-box',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  fontSize: '12px',
+  ...numeric,
+  fontSize: textSize.body,
   lineHeight: '1.5',
   padding: '8px',
   borderRadius: '8px',

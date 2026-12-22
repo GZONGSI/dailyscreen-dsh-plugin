@@ -7,18 +7,18 @@
   background: var(--ds-surface);
   border: 1px solid var(--ds-border);
   border-radius: 12px;
-  box-shadow: 0 16px 70px #071e4630;
-  font-size: 14px;
+  box-shadow: 0 16px 70px #00000030;
+  font-size: var(--ds-size-body);
   overflow: hidden;
 }
 .ds-settings[open] { display: grid; grid-template-rows: auto minmax(0,1fr); }
-.ds-settings::backdrop { background: rgb(12 25 49 / 28%); }
+.ds-settings::backdrop { background: rgb(0 0 0 / 28%); }
 .ds-settings header, .ds-settings label, .ds-settings-actions, .ds-settings footer {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-.ds-settings header { padding: 12px 16px; border-bottom: 1px solid var(--ds-border); font-size: 17px; }
+.ds-settings header { padding: 12px 16px; border-bottom: 1px solid var(--ds-border); font-size: var(--ds-size-section); }
 .ds-settings header strong { flex: 1; }
 .ds-settings button, .ds-settings select {
   color: var(--ds-ink);
@@ -31,18 +31,18 @@
 }
 .ds-settings button:hover { background: var(--ds-hover); }
 .ds-settings header button { border: none; color: var(--ds-muted); padding: 2px 8px; }
-.ds-settings header button:last-child { font-size: 22px; line-height: 24px; }
+.ds-settings header button:last-child { font-size: var(--ds-size-headline); line-height: 24px; }
 .ds-settings-layout { display: grid; min-height: 0; grid-template-columns: 158px minmax(0,1fr); }
 .ds-settings nav { display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; background: var(--ds-base); overflow: auto; }
 .ds-settings nav button { display: flex; justify-content: space-between; padding: 12px 16px; border: none; background: transparent; }
 .ds-settings nav [aria-current] { color: var(--ds-accent); background: var(--ds-selected); font-weight: 600; }
 .ds-settings section { padding: 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
-.ds-settings h3 { margin: 0 0 12px; font-size: 17px; }
-.ds-settings h4, .ds-settings legend { margin: 16px 0 4px; padding: 0; font-size: 14px; font-weight: 600; }
-.ds-settings p { margin: 3px 0 12px; color: var(--ds-muted); font-size: 13px; line-height: 1.65; }
+.ds-settings h3 { margin: 0 0 12px; font-size: var(--ds-size-section); }
+.ds-settings h4, .ds-settings legend { margin: 16px 0 4px; padding: 0; font-size: var(--ds-size-body); font-weight: 600; }
+.ds-settings p { margin: 3px 0 12px; color: var(--ds-muted); font-size: var(--ds-size-secondary); line-height: 1.65; }
 .ds-settings fieldset { padding: 0; margin: 14px 0 0; min-width: 0; border: 0; }
 .ds-settings label { min-height: 42px; justify-content: space-between; flex-wrap: wrap; }
-.ds-settings label select { max-width: 100%; font-size: 13px; min-width: 134px; }
+.ds-settings label select { max-width: 100%; font-size: var(--ds-size-secondary); min-width: 134px; }
 .ds-settings input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--ds-accent); }
 .ds-settings section div > label { display: inline-flex; gap: 8px; margin-inline-end: 12px; }
 .ds-settings-actions, .ds-settings footer { position: relative; flex-wrap: wrap; }

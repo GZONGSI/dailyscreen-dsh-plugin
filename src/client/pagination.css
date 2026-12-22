@@ -2,7 +2,7 @@
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 8px 12px; max-width: 100%; align-self: center;
-  color: var(--ds-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+  color: var(--ds-muted); font-size: var(--ds-size-caption); font-variant-numeric: tabular-nums;
 }
 :is(.dailyscreen-workbench, .ds-mode-popup) .ds-pager-controls {
   display: inline-flex; align-items: stretch; white-space: nowrap;

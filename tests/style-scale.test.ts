@@ -1,5 +1,5 @@
 /**
- * 视觉契约（工单 08）：字号、圆角、间距只允许既定档位，正文有最大宽度，
+ * 视觉契约（工单 08）：字号、圆角、间距只允许既定档位，正文不限宽，
  * 涨跌色只来自主题 token。
  *
  * 这些规则原来只写在工单里，靠验收时重新 grep；把断言放在测试里，
@@ -11,6 +11,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 
 import { repoRoot } from './harness.ts'
+import { textSize, typography } from '../src/client/theme.ts'
 
 const CLIENT = path.join(repoRoot, 'src', 'client')
 const CSS_FILES = readdirSync(CLIENT).filter((name) => name.endsWith('.css')).sort()
@@ -82,6 +83,7 @@ function pxNumbers(value: string): number[] {
 /** CSS 里与视觉档位相关的声明，变量已就地展开。 */
 function cssDeclarations(file: string, css: string): Declaration[] {
   const variables = customProperties(css)
+  for (const [key, value] of Object.entries(typography)) variables.set(key, value)
   const declarations: Declaration[] = []
   const pattern = /(font-size|border-radius|border-(?:top|bottom|left|right)(?:-(?:left|right))?-radius|gap|row-gap|column-gap|padding(?:-(?:block|inline)(?:-(?:start|end))?|-(?:top|bottom|left|right))?)\s*:\s*([^;{}]+)/g
   for (const match of css.matchAll(pattern)) {
@@ -129,14 +131,26 @@ function inlineEntries(): Declaration[] {
   return SOURCE_FILES.flatMap((file) => inlineDeclarations(file, read(file)))
 }
 
+test('工作台与独立菜单共用五级字号，中文不回退到默认等宽字体', () => {
+  assert.deepEqual(textSize, { headline: 22, section: 17, body: 14, secondary: 13, caption: 12 })
+  for (const entry of cssEntries().filter(item => item.property === 'font-size')) {
+    assert.match(entry.raw, /^(?:inherit$|var\(--ds-size-|clamp\()/, describe(entry))
+    assert.doesNotMatch(entry.value, /--ds-size-/, describe(entry))
+  }
+  assert.match(typography.fontFamily, /--dsw-font-family/)
+  assert.match(typography['--ds-font-code'], /Consolas.*Microsoft YaHei/)
+  for (const file of [...CSS_FILES, ...SOURCE_FILES]) {
+    assert.doesNotMatch(read(file), /\bmonospace\b|fontSize:\s*['"]?\d/, file)
+  }
+})
+
 test('clamp() 只用于结论标题，且上下界在 17–22px 之间', () => {
   const offenders: string[] = []
   for (const file of CSS_FILES) {
     const css = read(file)
-    for (const match of css.matchAll(/font-size:\s*clamp\(([^)]*)\)/g)) {
-      const bounds = (match[1] ?? '').match(/(\d+(?:\.\d+)?)px/g)?.map((value) => Number.parseFloat(value)) ?? []
+    for (const match of css.matchAll(/font-size:\s*clamp\(([^;{}]*)\)/g)) {
       const line = lineAt(css, match.index ?? 0)
-      if (bounds.length !== 2 || bounds[0] !== 17 || bounds[1] !== 22) {
+      if (!/^var\(--ds-size-section\), [^,]+, var\(--ds-size-headline\)$/.test(match[1] ?? '')) {
         offenders.push(`${file}:${line} ${match[0]}`)
       }
     }
@@ -172,8 +186,8 @@ test('间距只出现 2/4/8/12/16/24px', () => {
 
 test('工作台根字号是 14px，页面内容不设宽度上限', () => {
   const css = read('workbench.css')
-  const root = /\.dailyscreen-workbench\s*\{[^}]*?\bfont-size:\s*([\d.]+)px/.exec(css)
-  assert.equal(root?.[1], '14', '根字号应为 14px，正文与控件统一')
+  assert.match(css, /\.dailyscreen-workbench\s*\{[^}]*?\bfont-size:\s*var\(--ds-size-body\)/)
+  assert.equal(typography['--ds-size-body'], '14px', '根字号应为 14px，正文与控件统一')
 
   const content = /\.ds-page-content\s*\{([^}]*)\}/.exec(css)
   assert.ok(content !== null, '应当有 .ds-page-content 规则')
@@ -185,7 +199,7 @@ test('涨跌色只由 --ds-rise / --ds-fall 定义', () => {
   const offenders: string[] = []
   for (const file of [...CSS_FILES, ...SOURCE_FILES]) {
     const text = read(file)
-    const pattern = /#(?:dc2626|059669|b82c38)/gi
+    const pattern = /#(?:dc2626|059669|b60027)/gi
     for (const match of text.matchAll(pattern)) {
       const line = lineAt(text, match.index ?? 0)
       const content = text.split('\n')[line - 1] ?? ''
@@ -196,7 +210,7 @@ test('涨跌色只由 --ds-rise / --ds-fall 定义', () => {
   assert.deepEqual(offenders, [], '红绿只能来自 workbench.css 的 --ds-rise / --ds-fall')
 
   const css = read('workbench.css')
-  assert.match(css, /--ds-rise:\s*light-dark\(#b82c38,\s*#ff8891\)/, '--ds-rise 应声明涨色')
+  assert.match(css, /--ds-rise:\s*light-dark\(#b60027,\s*#ff9aa9\)/, '--ds-rise 应声明涨色')
   assert.match(css, /--ds-fall:\s*var\(--ds-success\)/, '--ds-fall 应复用成功色')
 
   const monitoring = read('monitoring.css')

@@ -23,7 +23,7 @@ import type {
 import { filtersText, type ScopeFilters } from '../contracts/collaboration.ts'
 import { fetchPageReference, fixPageReference } from './api.ts'
 import { messageOf } from './error.ts'
-import { button, note } from './theme.ts'
+import { button, note, textSize } from './theme.ts'
 
 // --- 宿主服务的结构化切片（不 import 宿主包，避免包解析失败） -------------
 
@@ -347,7 +347,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
       <button
         type="button"
         aria-label="附上引用"
-          style={props.compact ? { ...button(false), padding: '4px', fontSize: 12 } : button(false)}
+          style={props.compact ? { ...button(false), padding: '4px', fontSize: textSize.caption } : button(false)}
         disabled={busy || !available}
         title={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
         onClick={() => { void onAttach() }}

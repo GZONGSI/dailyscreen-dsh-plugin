@@ -31,7 +31,7 @@ import {
   type StatsPalette,
   type StatsPieSlice,
 } from './stats-options.ts'
-import { color } from './theme.ts'
+import { color, textSize } from './theme.ts'
 import { useThemeVersion } from './theme-watch.ts'
 
 // 只注册用到的图表/组件，避免把整个 ECharts 打进客户端包。
@@ -90,7 +90,7 @@ const emptyStyle: React.CSSProperties = {
   border: `1px dashed ${color.border}`,
   borderRadius: 8,
   color: color.muted,
-  fontSize: 12,
+  fontSize: textSize.caption,
   background: 'transparent',
 }
 

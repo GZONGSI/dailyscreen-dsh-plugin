@@ -15,7 +15,7 @@ import {
 } from './candidate-actions.ts'
 import { GearIcon, SortArrow } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone, candidateViewedLabel } from './labels.ts'
-import { badge, mono, note, table, td, th } from './theme.ts'
+import { badge, numeric, note, table, td, th } from './theme.ts'
 
 export interface CandidateListProps {
   rows: CandidateRow[]
@@ -213,7 +213,7 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                     {row.name}
                   </button>
                 </td>
-                <td style={{ ...bodyCell, ...mono }} data-column="code">{row.code}</td>
+                <td style={{ ...bodyCell, ...numeric }} data-column="code">{row.code}</td>
                 <td style={bodyCell} data-column="lastSelectedOn">{row.matchedSelectedOn ?? row.lastSelectedOn ?? '—'}</td>
                 <td style={bodyCell} data-column="close" title={row.quoteTradeDate ?? undefined}>
                   {row.close == null ? '—' : row.close.toFixed(2)}

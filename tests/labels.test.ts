@@ -14,6 +14,7 @@ test('五项归类状态使用 Spec 文案，查看标记独立呈现', () => {
   assert.equal(candidateViewedLabel(false), '未查看')
   assert.equal(candidateViewedLabel(undefined), '未查看')
   assert.equal(candidateStateTone('pending'), 'idle')
+  assert.equal(candidateStateTone('observed'), 'subject')
   assert.equal(candidateStateTone('later'), 'warn')
   // 升级前的历史记录仍能读回，但不再作为新状态使用。
   assert.equal(candidateStateLabel('skipped'), '已跳过（旧）')

@@ -88,7 +88,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
               event.stopPropagation()
               props.onGroup(group, stock.securityId)
             }}>
-            {star === undefined ? '' : '★ '}{group.name}
+            {star && <span aria-hidden="true">★ </span>}{group.name}
           </button>
       })}
     </span>

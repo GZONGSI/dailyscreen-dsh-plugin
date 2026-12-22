@@ -1710,12 +1710,19 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const root = document.documentElement
       const previous = root.style.colorScheme
       const panel = document.querySelector('.dailyscreen-workbench')
-      if (panel === null) return false
+      const topbar = panel?.querySelector('.ds-topbar')
+      if (!topbar) return false
+      if (getComputedStyle(panel).fontSize !== '14px' ||
+          getComputedStyle(panel).fontVariantNumeric !== 'tabular-nums') return false
       try {
         root.style.colorScheme = 'light'
-        const light = getComputedStyle(panel).backgroundColor
+        const light = getComputedStyle(panel).backgroundColor === 'rgb(240, 239, 236)'
+          && getComputedStyle(panel).color === 'rgb(15, 17, 21)'
+          && getComputedStyle(topbar).backgroundColor === 'rgb(255, 255, 255)'
         root.style.colorScheme = 'dark'
-        return light === 'rgb(244, 248, 255)' && getComputedStyle(panel).backgroundColor === 'rgb(15, 23, 42)'
+        return light && getComputedStyle(panel).backgroundColor === 'rgb(21, 21, 23)'
+          && getComputedStyle(panel).color === 'rgb(249, 250, 251)'
+          && getComputedStyle(topbar).backgroundColor === 'rgb(35, 35, 36)'
       } finally {
         root.style.colorScheme = previous
       }

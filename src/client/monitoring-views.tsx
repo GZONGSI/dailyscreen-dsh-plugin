@@ -679,7 +679,7 @@ export function StatsView(props: StatsViewProps): React.ReactElement {
   const kpi = (label: string, value: React.ReactNode, note: string, tone?: string): React.ReactElement => (
     <div className="ds-monitor-kpi">
       <span>{label}</span>
-      <strong className={tone}>{value}</strong>
+      <strong className={value === '—' || value === 0 ? undefined : tone}>{value}</strong>
       <small>{note}</small>
     </div>
   )
@@ -695,8 +695,8 @@ export function StatsView(props: StatsViewProps): React.ReactElement {
       {ordered.length === 0 ? null : (
         <>
           <div className="ds-monitor-kpi-strip">
-            {kpi('命中主体', total.evaluated === 0 && actors.size === 0 ? '—' : actors.size, '证券与观察组去重')}
-            {kpi('规则命中', total.evaluated === 0 && selectedEvents.length === 0 ? '—' : selectedEvents.length, '按主体 × 规则 × 日')}
+            {kpi('命中主体', total.evaluated === 0 && actors.size === 0 ? '—' : actors.size, '证券与观察组去重', 'is-subject')}
+            {kpi('规则命中', total.evaluated === 0 && selectedEvents.length === 0 ? '—' : selectedEvents.length, '按主体 × 规则 × 日', 'is-rule')}
             {kpi('待看提示', total.evaluated === 0 && selectedEvents.length === 0 ? '—' : pending.size, '同主体同日合并', 'is-warn')}
             {kpi('已评估项', total.evaluated, `${total.insufficient} 不足${total.unknown === 0 ? '' : ` · ${total.unknown} 状态待确认`}`)}
           </div>

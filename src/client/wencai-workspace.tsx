@@ -30,7 +30,7 @@ import * as api from './api.ts'
 import { rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { useRefreshSignal } from './refresh-signal.ts'
-import { badge, button, card, color, errorText, mono, note, row } from './theme.ts'
+import { badge, button, card, color, errorText, numeric, note, row, textSize } from './theme.ts'
 import { WebWencaiCarrier } from './wencai-assistant.ts'
 import { LOGIN_CLEARED, LOGIN_SAVED } from './wencai-login.ts'
 import { DesktopWencaiGuest, desktopBrowser, type DesktopWencaiGuestOptions, type DesktopWencaiGuestState } from './wencai-desktop-guest.ts'
@@ -743,9 +743,9 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const actionButton = (primary: boolean): React.CSSProperties => (
     showWeb
       ? button(primary)
-      : { ...button(primary), fontSize: 14, padding: '4px 8px', minHeight: 30, borderRadius: 8 }
+      : { ...button(primary), fontSize: textSize.body, padding: '4px 8px', minHeight: 30, borderRadius: 8 }
   )
-  const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: 12 }
+  const denseErrorText: React.CSSProperties = showWeb ? errorText : { ...errorText, fontSize: textSize.caption }
   const showInstall = showWeb && (
     connection === 'missing'
     || (!hasConnectedOnce && !connected && (connection === 'idle' || connection === 'waiting' || connection === 'opening'))
@@ -756,7 +756,7 @@ export function WencaiWorkspace(props: WencaiWorkspaceProps): React.ReactElement
   const codePreview = result !== null && complete ? (
     <details className="ds-wencai-codes">
       <summary>{showWeb ? `查看代码（${result.codes.length} 个）` : '查看代码'}</summary>
-      <div className="ds-wencai-code-list" style={mono} aria-label="读取到的代码">
+      <div className="ds-wencai-code-list" style={numeric} aria-label="读取到的代码">
         {previewCodes.map((code) => <span key={code}>{code}</span>)}
         {moreCodes ? <span>… 共 {result.codes.length} 个</span> : null}
       </div>
@@ -968,7 +968,7 @@ const inputStyle: React.CSSProperties = {
   flex: '1 1 220px',
   minWidth: 0,
   boxSizing: 'border-box',
-  fontSize: '13px',
+  fontSize: textSize.secondary,
   padding: '8px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,

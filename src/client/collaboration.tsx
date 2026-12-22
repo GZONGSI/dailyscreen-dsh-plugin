@@ -831,7 +831,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
       <div style={stack}>
         <div style={{ ...cardHeader, alignItems: 'center' }}>
           <h2 className="ds-collab-title">发送到会话</h2>
-          <span style={badge('idle')}>{sourceLabel(source)}</span>
+          <span style={badge(scope.kind === 'monitoring' ? 'rule' : 'subject')}>{sourceLabel(source)}</span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={delivering || prefilling} onClick={close}>
             关闭
@@ -841,7 +841,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
         <section style={{ ...card, gap: 4 }}>
           <div style={cardHeader}>
             <span style={cardTitle}>{scope.label}</span>
-            <span style={badge('idle')}>{count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
+            <span style={badge(count === 0 ? 'idle' : 'subject')}>{count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
           </div>
           <span style={note}>范围：{describeScope(scope)}</span>
           <span style={note}>来源：{sourceLabel(source)}</span>

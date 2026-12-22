@@ -113,12 +113,12 @@ export function candidateViewedLabel(viewed: boolean | undefined): string {
 }
 
 /** 浏览标记使用中性色，稍后处理保留待办色。 */
-export function candidateStateTone(state: CandidateState | string): LabelTone {
+export function candidateStateTone(state: CandidateState | string): LabelTone | 'subject' {
   switch (state) {
     case 'later':
       return 'warn'
     case 'observed':
-      return 'ok'
+      return 'subject'
     default:
       return 'idle'
   }

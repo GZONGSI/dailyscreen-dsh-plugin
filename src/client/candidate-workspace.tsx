@@ -43,7 +43,7 @@ import { messageOf } from './error.ts'
 import { candidateActionLabel } from './labels.ts'
 import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
 import { fixedChoice, initialChoice, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
-import { badge, button, card, cardHeader, cardTitle, color, note, row, stack } from './theme.ts'
+import { badge, button, card, cardHeader, cardTitle, color, note, row, stack, textSize } from './theme.ts'
 
 const NARROW_WIDTH = 760
 const VIEW_MODES = ['card', 'list'] as const
@@ -1185,7 +1185,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                       strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <circle cx="12" cy="12" r="10" /><path d="m7 12 3.5 3.5L17 9" />
                     </svg>
-                    <h2 style={{ margin: 0, fontSize: 22 }}>当前队列已归类完成</h2>
+                    <h2 style={{ margin: 0, fontSize: textSize.headline }}>当前队列已归类完成</h2>
                     <span style={note}>共完成 {queue.counts.total} 只</span>
                   </div>
                   <dl style={{ ...row, justifyContent: 'center', gap: 24, margin: 0 }}>
@@ -1193,7 +1193,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                       key === 'cleared' && !queue.counts.cleared ? null : (
                         <div key={key}>
                           <dt style={note}>{{ observed: '已观察', dismissed: '暂不关注', cleared: '已清理' }[key]}</dt>
-                          <dd style={{ margin: 0, fontSize: 22, fontWeight: 600 }}>{queue.counts[key]}</dd>
+                          <dd style={{ margin: 0, fontSize: textSize.headline, fontWeight: 600 }}>{queue.counts[key]}</dd>
                         </div>
                       ))}
                   </dl>

@@ -13,7 +13,7 @@ import * as React from 'react'
 import type { CandidateActionOutcome, CandidateRow } from '../contracts/api.ts'
 import { batchActionLabel, batchEligible, type BatchCandidateAction } from './candidate-actions.ts'
 import { candidateActionLabel, candidateStateLabel } from './labels.ts'
-import { badge, button, color, note, row, table, td, th } from './theme.ts'
+import { badge, button, color, note, row, table, td, th, textSize } from './theme.ts'
 
 export interface CandidateBatchBarProps {
   selected: number
@@ -44,7 +44,7 @@ export function CandidateBatchBar(props: CandidateBatchBarProps): React.ReactEle
       role="region"
       aria-label="批量处理"
     >
-      <strong style={{ fontSize: 12 }}>已选 {props.selected} 只</strong>
+      <strong style={{ fontSize: textSize.caption }}>已选 {props.selected} 只</strong>
       <span style={note}>只处理勾选里符合条件的股票；结果会留在列表里。</span>
       <span style={{ flex: 1 }} />
       {actions.map((action) => (
@@ -186,7 +186,7 @@ export function CandidateBatchResults(props: CandidateBatchResultsProps): React.
       }}
     >
       <div style={row}>
-        <span style={{ fontWeight: 600, fontSize: 12 }}>
+        <span style={{ fontWeight: 600, fontSize: textSize.caption }}>
           {candidateActionLabel(props.outcome.action)}结果
         </span>
         <span style={badge('ok')}>成功 {props.outcome.succeeded}</span>

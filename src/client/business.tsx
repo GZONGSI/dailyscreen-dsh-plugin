@@ -1,3 +1,4 @@
+import { typography } from './theme.ts'
 import paginationCss from './pagination.css'
 import { useListPage } from './pagination.tsx'
 import * as React from 'react'
@@ -166,7 +167,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
     <style>{businessCss + paginationCss}</style>
-    <button ref={trigger} type="button" className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
+    <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
       title={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
       {...{ popovertarget: panelId }}>
@@ -177,7 +178,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
       </svg>
     </button>
     <div ref={panel} id={panelId} {...{ popover: 'auto' }} role="dialog" aria-label="DailyScreen 协作模式"
-      className="ds-mode-popup" data-wide={active || manage || undefined} onClick={e => e.stopPropagation()}>
+      style={typography} className="ds-mode-popup" data-wide={active || manage || undefined} onClick={e => e.stopPropagation()}>
       <div className="ds-mode-heading">
         {manage && <button type="button" onClick={() => setManage(false)}>‹ 返回</button>}
         {manage ? '当前会话 · 操作记录' : 'DailyScreen · 协作模式'}

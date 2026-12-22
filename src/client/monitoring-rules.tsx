@@ -29,7 +29,7 @@ import { rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { formatValue, labelOf } from './monitoring-model.ts'
 import { RuleChip } from './monitoring-views.tsx'
-import { button, errorText, note, row, stack, table, td, th } from './theme.ts'
+import { button, errorText, note, row, stack, table, td, th, textSize } from './theme.ts'
 
 type RuleWithVersions = MonitorRule & { versions: MonitorRuleVersion[] }
 
@@ -199,7 +199,7 @@ export function RuleCard(props: {
         </button>
       </div>
       <p className="ds-monitor-caption">{MONITOR_RULE_FIELDS[rule.ruleKey] === undefined ? '' : ruleDetailText(rule.ruleKey)}</p>
-      <label style={{ ...row, fontSize: 14 }}>
+      <label style={{ ...row, fontSize: textSize.body }}>
         <input type="checkbox" checked={enabled} disabled={locked || pending !== null}
           onChange={(event) => setEnabled(event.target.checked)} />
         <span>启用这条规则</span>
@@ -229,7 +229,7 @@ export function RuleCard(props: {
           {props.groups.length === 0 ? <span className="ds-monitor-caption">还没有读到观察组；不选表示统计全部观察组。</span> : (
             <div className="ds-monitor-scope-groups">
               {props.groups.map((group) => (
-                <label key={group.groupId} style={{ ...row, fontSize: 13 }}>
+                <label key={group.groupId} style={{ ...row, fontSize: textSize.secondary }}>
                   <input type="checkbox" checked={scopeGroupIds.includes(group.groupId)} disabled={locked || pending !== null}
                     onChange={(event) => toggleScopeGroup(group.groupId, event.target.checked)} />
                   <span>{group.name}</span>

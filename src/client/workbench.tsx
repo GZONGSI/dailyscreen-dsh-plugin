@@ -52,7 +52,7 @@ import {
 } from './preferences.ts'
 import { ReferenceProvider, type InputActionsLike } from './reference.tsx'
 import { SecurityDetailOverlay } from './security-detail.tsx'
-import { badge, button, cardHeader, cardTitle, color, errorText, list, mono, note, row, stack, textButton } from './theme.ts'
+import { badge, button, cardHeader, cardTitle, color, errorText, list, mono, numeric, typography, note, row, stack, textButton, textSize } from './theme.ts'
 import { formatTime } from './time.ts'
 import { WencaiWorkspace } from './wencai-workspace.tsx'
 import type { FileActions } from './wencai-transfer.ts'
@@ -1250,7 +1250,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <button type="button" style={{ ...button(false), flex: 1, justifyContent: 'flex-start', gap: 8 }}
                 aria-label={`打开证券详情 ${item.name} ${item.code}`}
                 disabled={searching} onClick={() => openSearchResult(item)}>
-                <strong>{item.name}</strong> <span style={mono}>{item.code}</span>
+                <strong>{item.name}</strong> <span style={numeric}>{item.code}</span>
               </button>
               <span style={badge(candidateStateTone(item.state))}>{candidateStateLabel(item.state)}</span>
             </li>
@@ -1286,7 +1286,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             title={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
             style={{
               padding: narrow || compactNav ? '4px 8px' : '5px 12px',
-              fontSize: narrow ? 13 : 14,
+              fontSize: narrow ? textSize.secondary : textSize.body,
               marginInlineStart: index === 0 ? 'auto' : undefined,
               marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
             }}
@@ -1400,7 +1400,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         data-dailyscreen-tight={tight ? 'true' : 'false'}
         // 热更新可能暂时保留上一版样式表（没有第三行）；固定三段网格，
         // 避免待核对段或空占位吃掉 1fr，把当前页推到窗口底部。
-        style={{ gridTemplateRows: 'auto auto minmax(0, 1fr)' }}
+        style={{ ...typography, gridTemplateRows: 'auto auto minmax(0, 1fr)' }}
         ref={workbench}
       >
         <header className="ds-topbar" onKeyDown={(event) => {

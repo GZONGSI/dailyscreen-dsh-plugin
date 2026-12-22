@@ -1,20 +1,34 @@
 .dailyscreen-workbench {
-  /* DailyScreen Lite 0251153, frontend/src/styles/index.css 的浅色和深色主题。 */
-  --ds-ink: light-dark(rgb(23 43 77), rgb(224 234 250));
-  --ds-muted: light-dark(#526582, #aabbd5);
-  --ds-base: light-dark(rgb(244 248 255), rgb(15 23 42));
-  --ds-surface: light-dark(rgb(255 255 255), rgb(24 36 56));
-  --ds-hover: light-dark(rgb(237 243 251), rgb(33 48 70));
-  --ds-border: light-dark(rgb(220 231 245), rgb(53 72 98));
-  --ds-control-border: light-dark(#a3b8d5, #637d9e);
-  --ds-selected: light-dark(rgb(219 234 254), rgb(30 58 100));
-  --ds-accent: light-dark(rgb(37 99 235), rgb(96 165 250));
-  --ds-on-accent: light-dark(#fff, #0f172a);
-  --ds-success: light-dark(#047857, #6ee7b7);
-  --ds-warn: light-dark(#9a460c, #fcd34d);
-  --ds-error: light-dark(#bf2020, #fca5a5);
+  /* 对应 DSH 的主次文字和第一层面板，随工作台 color-scheme 一起切换。 */
+  --ds-ink: light-dark(var(--dsw-static-neutral-bluish-1000, #0f1115), var(--dsw-static-neutral-bluish-50, #f9fafb));
+  --ds-muted: light-dark(var(--dsw-static-neutral-bluish-700, #61666b), var(--dsw-static-neutral-bluish-300, #cfd3d6));
+  /* 浅色对齐 dsh-context 画布，深色对齐 DSH 主背景。 */
+  --ds-base: light-dark(var(--dsw-static-neutral-bluish-75, #f1f3f5), var(--dsw-static-neutral-bluish-950, #151517));
+  --ds-surface: light-dark(var(--dsw-static-neutral-bluish-00, #fff), var(--dsw-static-neutral-bluish-875, #232324));
+  /* 悬停色也用于固定表头，需要不透明。 */
+  --ds-hover: light-dark(var(--dsw-static-neutral-bluish-100, #ebeef2), var(--dsw-static-neutral-bluish-850, #2c2c2e));
+  --ds-border: var(--dsw-alias-border-l2, light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 12%)));
+  --ds-control-border: light-dark(var(--dsw-static-neutral-bluish-400, #adb2b8), var(--dsw-static-neutral-bluish-600, #81858c));
+  /* 保留 DailyScreen Lite 的蓝色交互和业务色。 */
+  --ds-selected: light-dark(color-mix(in srgb, var(--ds-accent) 8%, var(--ds-surface)), color-mix(in srgb, var(--ds-accent) 16%, var(--ds-surface)));
+  --ds-accent: light-dark(#003dcf, #76caff);
+  --ds-on-accent: light-dark(#fff, #0f1115);
+  /* 浅底用深色、深底用亮色，分别保证小字、指标和图形的对比度。 */
+  --ds-subject: light-dark(#004e67, #48efff);
+  --ds-rule: light-dark(#5300bd, #d9b5ff);
+  --ds-subject-value: light-dark(#005f7c, #65f7ff);
+  --ds-rule-value: light-dark(#6800cc, #e3bfff);
+  --ds-warn-value: light-dark(#a43100, #ffdb82);
+  --ds-subject-bg: color-mix(in srgb, var(--ds-subject-bar) 15%, var(--ds-surface));
+  --ds-rule-bg: color-mix(in srgb, var(--ds-rule-line) 14%, var(--ds-surface));
+  --ds-subject-bar: light-dark(#007393, #26e8ff);
+  --ds-rule-line: light-dark(#7212d8, #d0a0ff);
+  --ds-star: light-dark(#935900, #ffe337);
+  --ds-success: light-dark(#006037, #48ffb1);
+  --ds-warn: light-dark(#8d2400, #ffd177);
+  --ds-error: light-dark(#b10024, #ffb2a8);
   /* 涨跌：沿用行情红涨绿跌。列表、监控与行情图只从这里取色，图表在运行时解析成具体颜色。 */
-  --ds-rise: light-dark(#b82c38, #ff8891);
+  --ds-rise: light-dark(#b60027, #ff9aa9);
   --ds-fall: var(--ds-success);
   --ds-inset: clamp(12px, 1.3%, 20px);
   position: relative;
@@ -26,12 +40,23 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--ds-base);
+  background: light-dark(#f0efec, var(--ds-base));
   color: var(--ds-ink);
-  font-family: system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--ds-size-body);
   line-height: 1.5;
 }
+
+.dailyscreen-workbench :where(h1) { font-size: var(--ds-size-headline); font-weight: 600; }
+.dailyscreen-workbench :where(h2, h3) { font-size: var(--ds-size-section); font-weight: 600; }
+.dailyscreen-workbench :where(h4, h5, h6) { font-size: var(--ds-size-body); font-weight: 600; }
+.dailyscreen-workbench :where(button, input, select, textarea, table) {
+  font-family: inherit;
+  font-size: inherit;
+  font-variant-numeric: inherit;
+}
+.dailyscreen-workbench :where(small) { font-size: var(--ds-size-caption); }
+.dailyscreen-workbench :where(pre) { font-family: var(--ds-font-code); font-size: var(--ds-size-caption); }
 
 .dailyscreen-workbench .ds-topbar { grid-row: 1; }
 .dailyscreen-workbench .ds-workbench-banner { grid-row: 2; min-width: 0; }
@@ -78,7 +103,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--ds-size-section);
   font-weight: 700;
   letter-spacing: -.015em;
   white-space: nowrap;
@@ -172,7 +197,7 @@
 /* 页签在窄栏可横向滚动；宽屏给足左右留白，六个中英文标签仍在同一行内可点。 */
 .dailyscreen-workbench .ds-nav button {
   padding: 4px 12px;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 
 .dailyscreen-workbench .ds-nav .ds-data-tab { position: relative; }
@@ -189,7 +214,7 @@
   width: 36px;
   text-align: start;
   pointer-events: none;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   font-variant-numeric: tabular-nums;
   color: var(--ds-accent);
 }
@@ -215,7 +240,7 @@
 .dailyscreen-workbench .ds-run-line[data-state=warning],
 .dailyscreen-workbench .ds-run-percent:has(+ [data-state=warning]) { color: var(--ds-warn); }
 .dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line { color: inherit; }
-.dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line[data-state=success] { color: #86efac; }
+.dailyscreen-workbench .ds-data-tab[aria-current] .ds-run-line[data-state=success] { color: light-dark(#9affc7, #004427); }
 @media (prefers-reduced-motion: no-preference) {
   .dailyscreen-workbench .ds-run-line[data-state=preparing] > span {
     animation: ds-market-prepare 1s ease-in-out infinite alternate;
@@ -269,7 +294,7 @@
   border: 1px solid var(--ds-warn);
   border-radius: 999px;
   color: var(--ds-warn);
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 
 .dailyscreen-workbench .ds-tools .ds-status-strip:hover {
@@ -417,7 +442,7 @@
 /* 窄栏形态（< 1140px）：一行，但页签 13px、品牌只留图标，把宽度留给完整页签。 */
 .dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-brand {
   gap: 0;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 
 .dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-brand-name {
@@ -449,13 +474,13 @@
 .dailyscreen-workbench[data-dailyscreen-narrow='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
   padding: 4px 8px;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 
 .dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-tools .ds-status-strip {
   min-height: 28px;
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 
 .dailyscreen-workbench[data-dailyscreen-narrow='true'] .ds-fullscreen {
@@ -528,7 +553,7 @@
 
 .dailyscreen-workbench .ds-diagnostics h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--ds-size-section);
 }
 
 .dailyscreen-workbench .ds-diagnostics-section {
@@ -547,13 +572,13 @@
 
 .dailyscreen-workbench .ds-diag-heading {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   font-weight: 700;
 }
 
 .dailyscreen-workbench .ds-diag-conclusion {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--ds-size-section);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -564,7 +589,7 @@
   align-items: baseline;
   gap: 2px 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 
 .dailyscreen-workbench .ds-diag-label { white-space: nowrap; }
@@ -578,7 +603,7 @@
 
 .dailyscreen-workbench .ds-diagnostics-detail > summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   font-weight: 600;
 }
 
@@ -595,7 +620,7 @@
 .dailyscreen-workbench .ds-work-area-title {
   margin: 0;
   color: var(--ds-ink);
-  font-size: 22px;
+  font-size: var(--ds-size-headline);
   line-height: 1.35;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -625,9 +650,9 @@
 }
 .dailyscreen-workbench .ds-import-classify:enabled:hover { filter: brightness(1.1); }
 .dailyscreen-workbench .ds-import-result-empty { flex: 1; }
-.dailyscreen-workbench .ds-import-heading { margin: 0; font-size: 14px; font-weight: 700; }
+.dailyscreen-workbench .ds-import-heading { margin: 0; font-size: var(--ds-size-body); font-weight: 700; }
 .dailyscreen-workbench label.ds-import-heading { display: block; margin-bottom: 8px; }
-.dailyscreen-workbench label.ds-import-heading[data-import-entry-title] { font-size: 22px; font-weight: 600; }
+.dailyscreen-workbench label.ds-import-heading[data-import-entry-title] { font-size: var(--ds-size-headline); font-weight: 600; }
 .dailyscreen-workbench .ds-import-source-box {
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
@@ -733,7 +758,7 @@
     border-inline-start: 0;
     border-top: 1px solid var(--ds-border);
   }
-  .dailyscreen-workbench .ds-work-area-title { font-size: 17px; }
+  .dailyscreen-workbench .ds-work-area-title { font-size: var(--ds-size-section); }
   .dailyscreen-workbench .ds-market-actions { width: 100%; }
   .dailyscreen-workbench .ds-market-actions button { flex: 1 1 auto; }
   .dailyscreen-workbench .ds-market-coverage tr {
@@ -755,8 +780,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dailyscreen-workbench .ds-import-metrics dt { font-size: 12px; color: var(--ds-muted); }
-.dailyscreen-workbench .ds-import-metrics dd { margin: 1px 0 0; font-size: 22px; font-weight: 650; }
+.dailyscreen-workbench .ds-import-metrics dt { font-size: var(--ds-size-caption); color: var(--ds-muted); }
+.dailyscreen-workbench .ds-import-metrics dd { margin: 1px 0 0; font-size: var(--ds-size-headline); font-weight: 700; }
 .dailyscreen-workbench .ds-import-result-empty .ds-import-metrics { flex: 1; align-content: space-between; }
 .dailyscreen-workbench .ds-import-result-empty .ds-import-metrics dd { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-import-stock-table { max-height: 55vh; overflow: auto; border: 1px solid var(--ds-border); border-radius: 8px; }
@@ -802,7 +827,7 @@
   gap: 4px;
 }
 .dailyscreen-workbench .ds-candidate-tool svg { display: block; flex: none; }
-.dailyscreen-workbench .ds-candidate-tool small { color: var(--ds-accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-tool small { color: var(--ds-accent); font-size: var(--ds-size-caption); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-candidate-view-compact { display: none; }
 .dailyscreen-workbench :is(.ds-candidate-tool, .ds-candidate-popover button):hover:not(:disabled) { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-candidate-tool:is([data-active], [aria-expanded='true']) {
@@ -823,8 +848,8 @@
 .dailyscreen-workbench .ds-filter-switch button[aria-pressed='true'] {
   color: var(--ds-accent);
   background: var(--ds-surface);
-  box-shadow: 0 1px 3px #18263b24;
-  font-weight: 650;
+  box-shadow: 0 1px 3px #00000024;
+  font-weight: 600;
 }
 
 .dailyscreen-workbench .ds-candidate-popover {
@@ -839,20 +864,20 @@
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
   background: var(--ds-surface);
-  box-shadow: 0 9px 26px #18263b33;
-  font-size: 14px;
+  box-shadow: 0 9px 26px #00000033;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench .ds-candidate-popover[data-panel='date'] { width: min(340px, calc(100% - 2 * var(--ds-inset))); }
 .dailyscreen-workbench .ds-candidate-popover[data-panel='search'] { width: min(350px, calc(100% - 2 * var(--ds-inset))); }
 .dailyscreen-workbench .ds-candidate-popover[data-panel='manage']:has(.ds-candidate-manage) { width: min(208px, calc(100% - 2 * var(--ds-inset))); padding: 4px; }
-.dailyscreen-workbench .ds-candidate-popover h3 { margin: 0 0 10px; font-size: 14px; font-weight: 650; }
+.dailyscreen-workbench .ds-candidate-popover h3 { margin: 0 0 10px; font-size: var(--ds-size-body); font-weight: 600; }
 .dailyscreen-workbench .ds-candidate-popover p { margin: 0; color: var(--ds-muted); }
 .dailyscreen-workbench .ds-candidate-filter-group { min-width: 0; margin: 0 0 11px; padding: 0; border: 0; }
-.dailyscreen-workbench .ds-candidate-filter-group legend { margin-bottom: 5px; padding: 0; color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-candidate-filter-group legend { margin-bottom: 5px; padding: 0; color: var(--ds-muted); font-size: var(--ds-size-caption); }
 .dailyscreen-workbench .ds-candidate-popover:is([data-panel='filters'], [data-panel='summary']) {
   width: min(348px, calc(100% - 2 * var(--ds-inset)));
   padding: 16px;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.5;
 }
 .dailyscreen-workbench .ds-candidate-states {
@@ -891,7 +916,7 @@
 .dailyscreen-workbench .ds-candidate-popover .ds-candidate-apply {
   background: var(--ds-accent);
   color: var(--ds-on-accent);
-  font-weight: 650;
+  font-weight: 600;
 }
 .dailyscreen-workbench .ds-candidate-popover .ds-candidate-apply:hover:not(:disabled) { filter: brightness(.92); }
 .dailyscreen-workbench .ds-candidate-popover .ds-candidate-confirm { color: var(--ds-error); border-color: var(--ds-error); }
@@ -910,7 +935,7 @@
 .dailyscreen-workbench .ds-candidate-search input::-webkit-search-cancel-button { display: none; }
 .dailyscreen-workbench .ds-candidate-manage { display: grid; gap: 2px; }
 .dailyscreen-workbench .ds-candidate-manage button { text-align: start; }
-.dailyscreen-workbench .ds-candidate-manage p { padding: 4px 8px; font-size: 12px; }
+.dailyscreen-workbench .ds-candidate-manage p { padding: 4px 8px; font-size: var(--ds-size-caption); }
 
 /* 摘要：工具栏上或「管理」旁的必看数字，超过 100 只时用红色警示底色（Q10）。 */
 .dailyscreen-workbench .ds-candidate-summary-badge {
@@ -919,7 +944,7 @@
   border-radius: 999px;
   background: var(--ds-muted-bg, var(--ds-hover));
   color: var(--ds-ink);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   text-align: center;
@@ -949,7 +974,7 @@
 }
 .dailyscreen-workbench .ds-candidate-summary :is(h3 span, p) {
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   font-weight: 400;
 }
 .dailyscreen-workbench .ds-candidate-summary-progress {
@@ -976,9 +1001,9 @@
 .dailyscreen-workbench .ds-candidate-viewed {
   margin-inline-start: 6px;
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
-.dailyscreen-workbench .ds-candidate-viewed[data-viewed='true'] { color: var(--ds-accent); }
+
 
 .dailyscreen-workbench .ds-candidate-calendar-nav { display: flex; align-items: center; gap: 4px; margin: 8px 0 5px; }
 .dailyscreen-workbench .ds-candidate-calendar-nav button { min-height: 30px; }
@@ -997,12 +1022,12 @@
 }
 .dailyscreen-workbench .ds-candidate-calendar-nav select { margin-inline-end: auto; }
 .dailyscreen-workbench .ds-candidate-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
-.dailyscreen-workbench .ds-candidate-calendar-grid span { text-align: center; color: var(--ds-muted); font-size: 12px; }
-.dailyscreen-workbench .ds-candidate-calendar-grid button { min-height: 30px; padding: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-calendar-grid span { text-align: center; color: var(--ds-muted); font-size: var(--ds-size-caption); }
+.dailyscreen-workbench .ds-candidate-calendar-grid button { min-height: 30px; padding: 0; font-size: var(--ds-size-secondary); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-candidate-calendar-grid button[aria-current='date'] { border-color: var(--ds-control-border); }
 .dailyscreen-workbench .ds-candidate-calendar-grid button[aria-pressed='true'] { background: var(--ds-selected); color: var(--ds-accent); }
 .dailyscreen-workbench .ds-candidate-calendar-grid button[data-date-edge] { background: var(--ds-accent); color: var(--ds-on-accent); }
-.dailyscreen-workbench .ds-candidate-calendar-summary { min-height: 26px; padding-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-candidate-calendar-summary { min-height: 26px; padding-top: 4px; font-size: var(--ds-size-caption); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-candidate-date-presets { display: flex; gap: 2px; margin-inline-end: auto; }
 
 /* 锚点始终零高度，横幅不占队列和图表的布局空间。 */
@@ -1023,7 +1048,7 @@
   border: 1px solid color-mix(in srgb, var(--feedback-color) 40%, var(--ds-border));
   border-radius: 8px;
   box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 .dailyscreen-workbench :is(.ds-candidate-feedback, .ds-feedback-banner) {
   inset-inline: 0;
@@ -1066,7 +1091,7 @@
   border: 0;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 22px;
+  font-size: var(--ds-size-headline);
 }
 .dailyscreen-workbench .ds-candidate-feedback-close:hover { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-candidate-reopen { inset-inline-end: 0; padding: 4px 12px; cursor: pointer; }
@@ -1192,7 +1217,7 @@
 .dailyscreen-workbench .ds-candidate-row-button:disabled { opacity: .55; cursor: default; }
 .dailyscreen-workbench [data-candidate-list] button[data-open-candidate] {
   max-width: 100%;
-  font-weight: 650;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: middle;
@@ -1231,7 +1256,7 @@
   display: block;
   padding: 4px 8px;
   border-bottom: 1px solid var(--ds-border);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   overflow-wrap: anywhere;
 }
 .dailyscreen-workbench [data-candidate-menu] button {
@@ -1257,7 +1282,7 @@
     --ds-candidate-cell-padding: 4px;
   }
   .dailyscreen-workbench [data-candidate-list] table { min-width: 1000px; }
-  .dailyscreen-workbench [data-candidate-list] :is(th, td) { font-size: 12px; }
+  .dailyscreen-workbench [data-candidate-list] :is(th, td) { font-size: var(--ds-size-caption); }
   .dailyscreen-workbench [data-candidate-list] th[data-column='check'] { width: 32px; }
   .dailyscreen-workbench [data-candidate-list] th[data-column='name'] { width: 74px; }
   .dailyscreen-workbench [data-candidate-list] th[data-column='actions'] { width: 210px; }
@@ -1281,7 +1306,7 @@
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-crumbs { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-context { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity h3 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.25; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-identity h3 { margin: 0; font-size: var(--ds-size-headline); font-weight: 600; line-height: 1.25; }
 /* 最新收盘价与涨跌幅：候选卡最需要一眼看到的事实，固定在身份行右侧。 */
 .dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote {
   display: inline-flex;
@@ -1291,10 +1316,10 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote strong { font-size: 22px; font-weight: 750; line-height: 1.2; }
-.dailyscreen-workbench .ds-security-change { font-size: 14px; font-weight: 650; }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote small { font-size: 12px; color: var(--ds-muted); }
-.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-no-quote { font-size: 12px; color: var(--ds-muted); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote strong { font-size: var(--ds-size-headline); font-weight: 700; line-height: 1.2; }
+.dailyscreen-workbench .ds-security-change { font-size: var(--ds-size-body); font-weight: 600; }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-quote small { font-size: var(--ds-size-caption); color: var(--ds-muted); }
+.dailyscreen-workbench :where(.ds-candidate-workspace) .ds-security-no-quote { font-size: var(--ds-size-caption); color: var(--ds-muted); }
 .dailyscreen-workbench :is(.ds-security-quote, .ds-candidate-queue-quote) [data-tone='rise'] {
   color: var(--ds-rise);
 }
@@ -1307,7 +1332,7 @@
   justify-content: space-between;
   gap: 4px;
   width: 100%;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-candidate-queue-quote {
@@ -1326,7 +1351,7 @@
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.5;
   text-align: start;
   cursor: pointer;
@@ -1425,7 +1450,7 @@
   border-top: 1px solid var(--ds-border);
 }
 .dailyscreen-workbench .ds-note-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.dailyscreen-workbench .ds-note-title { font-size: 13px; font-weight: 650; color: var(--ds-muted); }
+.dailyscreen-workbench .ds-note-title { font-size: var(--ds-size-secondary); font-weight: 600; color: var(--ds-muted); }
 .dailyscreen-workbench .ds-note-latest {
   display: block;
   max-width: 100%;
@@ -1434,7 +1459,7 @@
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.5;
   text-align: start;
   overflow: hidden;
@@ -1497,7 +1522,7 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   line-height: 1.5;
   text-align: left;
   cursor: pointer;
@@ -1535,8 +1560,9 @@
   outline-offset: -2px;
 }
 .dailyscreen-workbench .ds-observation-count {
-  color: var(--ds-muted);
-  font-size: 12px;
+  color: var(--ds-subject);
+  font-weight: 600;
+  font-size: var(--ds-size-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1552,7 +1578,7 @@
   color: var(--ds-ink);
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
-  box-shadow: 0 8px 26px rgb(18 38 68 / .15);
+  box-shadow: 0 8px 26px rgb(0 0 0 / .15);
   overflow-wrap: anywhere;
 }
 
@@ -1619,7 +1645,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 22px;
+  font-size: var(--ds-size-headline);
   font-weight: 600;
 }
 .dailyscreen-workbench :is(.ds-observation-header-control, .ds-stock-menu-trigger) {
@@ -1631,7 +1657,7 @@
   background: var(--ds-surface);
   color: var(--ds-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
@@ -1662,7 +1688,7 @@
   width: 100%;
   table-layout: fixed;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-members th {
@@ -1721,22 +1747,23 @@
   text-align: center;
 }
 .dailyscreen-workbench .ds-observation-stock strong { max-width: 100%; overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-observation-stock > span { font-size: 12px; color: var(--ds-muted); white-space: nowrap; }
+.dailyscreen-workbench .ds-observation-stock > span { font-size: var(--ds-size-caption); color: var(--ds-muted); white-space: nowrap; }
 .dailyscreen-workbench .ds-observation-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; min-width: 0; }
 .dailyscreen-workbench .ds-observation-tags button {
   max-width: 100%;
   padding: 2px 4px;
   border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--ds-hover);
-  color: var(--ds-ink);
+  background: var(--ds-subject-bg);
+  color: var(--ds-subject);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
 }
+.dailyscreen-workbench .ds-observation-tags button span { color: var(--ds-star); }
 .dailyscreen-workbench .ds-observation-tags button:hover { border-color: var(--ds-accent); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='rise'] { color: var(--ds-rise); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='fall'] { color: var(--ds-fall); }
@@ -1779,17 +1806,16 @@
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-dialog dd { text-align: right; }
-/* 计算依据里的日期与价格分开：日期小一号、灰、等宽，价格保持正文字号，避免连成一段数字。 */
+/* 计算依据里的日期与价格分开：日期小一号、灰、数字等宽，价格保持正文字号，避免连成一段数字。 */
 .dailyscreen-workbench .ds-observation-dialog .ds-basis-date {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Microsoft YaHei', monospace;
-  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--ds-size-caption);
   color: var(--ds-muted);
   letter-spacing: .01em;
-  font-variant-numeric: normal;
 }
 .dailyscreen-workbench .ds-observation-dialog .ds-basis-price {
   margin-inline-start: 10px;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-security {
@@ -1806,7 +1832,7 @@
 .dailyscreen-workbench .ds-observation-identity { grid-area: identity; min-width: 0; }
 .dailyscreen-workbench .ds-observation-identity h3 {
   margin: 0 0 3px;
-  font-size: 22px;
+  font-size: var(--ds-size-headline);
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
@@ -1815,7 +1841,7 @@
   align-items: center;
   gap: 4px 8px;
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-identity-meta > span:first-child { flex: none; white-space: nowrap; }
@@ -1839,10 +1865,10 @@
   place-items: center;
   text-align: center;
 }
-.dailyscreen-workbench .ds-observation-closing dt { color: var(--ds-muted); font-size: 12px; line-height: 1.35; }
-.dailyscreen-workbench .ds-observation-closing dd { margin: 0; font-size: 13px; line-height: 1.25; white-space: nowrap; }
-.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-price { font-size: 22px; font-weight: 750; }
-.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: 17px; font-weight: 650; }
+.dailyscreen-workbench .ds-observation-closing dt { color: var(--ds-muted); font-size: var(--ds-size-caption); line-height: 1.35; }
+.dailyscreen-workbench .ds-observation-closing dd { margin: 0; font-size: var(--ds-size-secondary); line-height: 1.25; white-space: nowrap; }
+.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-price { font-size: var(--ds-size-headline); font-weight: 700; }
+.dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: var(--ds-size-section); font-weight: 600; }
 @container observation-security (max-width: 630px) {
   .dailyscreen-workbench .ds-observation-security-heading {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1871,7 +1897,7 @@
 .dailyscreen-workbench .ds-observation-detail-tabs button[aria-selected='true'] {
   border-bottom-color: var(--ds-accent);
   color: var(--ds-accent);
-  font-weight: 650;
+  font-weight: 600;
 }
 .dailyscreen-workbench .ds-observation-detail-tabs small {
   margin-inline-start: 4px;
@@ -1913,7 +1939,7 @@
   background: var(--ds-hover);
 }
 .dailyscreen-workbench .ds-record-summary dd { font-weight: 600; margin: 2px 0 0; }
-.dailyscreen-workbench .ds-records :is(dt, time) { color: var(--ds-muted); font-size: 13px; }
+.dailyscreen-workbench .ds-records :is(dt, time) { color: var(--ds-muted); font-size: var(--ds-size-secondary); }
 .dailyscreen-workbench .ds-records section { border-top: 1px solid var(--ds-border); padding-block: 8px; }
 .dailyscreen-workbench .ds-record-batch {
   display: grid;
@@ -1936,7 +1962,7 @@
   color: var(--ds-muted);
   border-radius: 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 .dailyscreen-workbench .ds-record-batch span:nth-child(2) {
   overflow-wrap: anywhere;
@@ -2007,7 +2033,7 @@
   background: transparent;
   color: var(--ds-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.5;
   cursor: pointer;
 }
@@ -2015,7 +2041,7 @@
 .dailyscreen-workbench .ds-market-period button[aria-pressed='true'] {
   background: var(--ds-selected);
   color: var(--ds-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 .dailyscreen-workbench .ds-market-zoom { display: inline-flex; gap: 4px; }
 .dailyscreen-workbench .ds-market-zoom button {
@@ -2043,7 +2069,7 @@
   background: transparent;
   color: var(--ds-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;
@@ -2065,12 +2091,12 @@
   flex-wrap: wrap;
   gap: 2px 12px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   color: var(--ds-muted);
 }
 .dailyscreen-workbench .ds-market-caption .ds-market-spacer { flex: 1 1 0; }
 .dailyscreen-workbench .ds-market-caption span { min-width: 0; overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-market-readout { font-size: 12px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-market-readout { font-size: var(--ds-size-caption); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-ma-swatch { flex: none; width: 10px; height: 2px; border-radius: 2px; }
 
 /* 行情图表与统计：跟随宿主主题的日期/下拉控件，图表容器宽度由面板决定。 */
@@ -2084,7 +2110,7 @@
   padding: 4px;
   font: inherit;
 }
-.dailyscreen-workbench input[type='date'] { font-size: 12px; }
+.dailyscreen-workbench input[type='date'] { font-size: var(--ds-size-caption); }
 .dailyscreen-workbench .ds-market-frame {
   /* 图表库的透明交互画布不能越过工具栏弹层和底部操作栏。 */
   isolation: isolate;
@@ -2157,7 +2183,7 @@
   background: var(--ds-surface);
   color: var(--ds-ink);
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   overflow-wrap: anywhere;
   pointer-events: none;
   transform: translateX(-50%);
@@ -2173,7 +2199,7 @@
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='web'] { max-width: 720px; }
 .dailyscreen-workbench .ds-wencai-intro {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   color: var(--ds-muted);
 }
 .dailyscreen-workbench .ds-wencai-actions {
@@ -2185,7 +2211,7 @@
 }
 .dailyscreen-workbench .ds-wencai-status {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   color: var(--ds-muted);
   overflow-wrap: anywhere;
 }
@@ -2205,11 +2231,11 @@
 }
 .dailyscreen-workbench .ds-wencai-toolbar .ds-wencai-actions { flex: 0 0 auto; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-intro {
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   line-height: 1.4;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-status {
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   line-height: 1.4;
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-toolbar,
@@ -2237,21 +2263,21 @@
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-head { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary { gap: 4px; }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result-summary strong,
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: 17px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-result > strong { font-size: var(--ds-size-section); }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-codes {
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-code-list {
   gap: 4px 8px;
   padding-top: 4px;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 .dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending {
   padding: 4px 8px;
   gap: 4px;
 }
-.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: 12px; }
+.dailyscreen-workbench .ds-wencai-panel[data-wencai-mode='desktop'] .ds-wencai-pending > span { font-size: var(--ds-size-caption); }
 /* Desktop：嵌入页占满面板剩余高度，避免全屏时在固定 620px 之后留下大块空白。 */
 .dailyscreen-workbench .ds-page[data-ds-page='wencai'] .ds-page-content {
   display: flex;
@@ -2287,13 +2313,13 @@
   gap: 8px;
   min-width: 0;
 }
-.dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 17px; font-weight: 700; }
+.dailyscreen-workbench .ds-wencai-result-summary strong { font-size: var(--ds-size-section); font-weight: 700; }
 .dailyscreen-workbench .ds-wencai-codes {
   min-width: 0;
   padding: 8px;
   border: 1px solid var(--ds-border);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 .dailyscreen-workbench .ds-wencai-codes summary {
   cursor: pointer;
@@ -2315,7 +2341,7 @@
 .dailyscreen-workbench .ds-wencai-install summary {
   cursor: pointer;
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
 }
 .dailyscreen-workbench .ds-wencai-install-body {
   display: flex;
@@ -2337,7 +2363,7 @@
 .dailyscreen-workbench .ds-wencai-pending > span {
   flex: 1 1 200px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   color: var(--ds-warn);
   overflow-wrap: anywhere;
 }
@@ -2364,7 +2390,7 @@
   .dailyscreen-workbench .ds-wencai-carrier webview { min-height: 380px; height: 380px; }
 }
 @media (max-width: 480px) {
-  .dailyscreen-workbench .ds-wencai-result-summary strong { font-size: 17px; }
+  .dailyscreen-workbench .ds-wencai-result-summary strong { font-size: var(--ds-size-section); }
 }
 
 /* 协作（工单 05）：交给会话对话框、协作面板、会话与控制行、冲突卡。
@@ -2383,13 +2409,13 @@
 }
 .dailyscreen-workbench .ds-collab-dialog::backdrop,
 .dailyscreen-workbench .ds-collab-panel::backdrop { background: rgba(0, 0, 0, .32); }
-.dailyscreen-workbench .ds-collab-title { margin: 0; font-size: 17px; }
+.dailyscreen-workbench .ds-collab-title { margin: 0; font-size: var(--ds-size-section); }
 .dailyscreen-workbench .ds-collab-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench .ds-collab-field input,
 .dailyscreen-workbench .ds-collab-field select {
@@ -2418,7 +2444,7 @@
   align-items: center;
   gap: 2px 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   color: var(--ds-muted);
 }
 .dailyscreen-workbench .ds-collab-target-meta > span { overflow-wrap: anywhere; }
@@ -2432,8 +2458,8 @@
   border-radius: 8px;
   background: var(--ds-hover);
   color: var(--ds-ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-family: inherit;
+  font-size: var(--ds-size-body);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2467,7 +2493,7 @@
   align-items: baseline;
   gap: 2px 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   color: var(--ds-muted);
 }
 .dailyscreen-workbench .ds-collab-meta > span { overflow-wrap: anywhere; }
@@ -2477,7 +2503,7 @@
   align-items: center;
   gap: 4px 8px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 .dailyscreen-workbench .ds-collab-write > span { overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-collab-choices { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -2506,7 +2532,7 @@
   align-items: baseline;
   gap: 4px 8px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 .dailyscreen-workbench .ds-collab-blocked-reason { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
@@ -2522,7 +2548,7 @@
   --ds-inset: 12px;
   height: 100%;
   min-height: 0;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-topbar {
   gap: 4px 8px;
@@ -2530,7 +2556,7 @@
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand {
   gap: 4px;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-brand-icon {
   width: 24px;
@@ -2542,7 +2568,7 @@
 .dailyscreen-workbench[data-dailyscreen-surface='session'] :is(.ds-nav, .ds-tools) button {
   min-height: 30px;
   padding: 2px 8px;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'] .ds-page-content {
   padding: 12px var(--ds-inset) 16px;
@@ -2575,7 +2601,7 @@
   padding-block: 4px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-brand {
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] :is(.ds-nav, .ds-tools) button {
   min-height: 28px;
@@ -2585,7 +2611,7 @@
   padding: 8px var(--ds-inset) 12px;
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] :where(.ds-candidate-workspace) .ds-security-heading h3 {
-  font-size: 17px;
+  font-size: var(--ds-size-section);
 }
 .dailyscreen-workbench[data-dailyscreen-surface='session'][data-dailyscreen-narrow='true'] .ds-collab-toast {
   inset-inline: 8px;
@@ -2620,7 +2646,7 @@
   border: 1px solid transparent;
   border-radius: 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   line-height: 1.25;
   color: var(--ds-muted);
   background: transparent;
@@ -2632,13 +2658,13 @@
   color: var(--ds-accent);
   background: var(--ds-selected);
   border-color: var(--ds-control-border);
-  font-weight: 650;
+  font-weight: 600;
 }
 .dailyscreen-workbench .ds-monitoring-nav .ds-monitor-tab {
   border: 0;
   border-radius: 0;
   min-height: 42px;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
 }
 .dailyscreen-workbench .ds-monitoring-nav .ds-monitor-tab[aria-pressed='true'] {
   border-bottom: 2px solid var(--ds-accent);
@@ -2657,12 +2683,12 @@
 .dailyscreen-workbench .ds-monitoring-status h2,
 .dailyscreen-workbench .ds-monitor-detail-title h2 {
   margin: 0;
-  font-size: clamp(17px, 2.4cqw, 22px);
-  font-weight: 720;
+  font-size: clamp(var(--ds-size-section), 2.4cqw, var(--ds-size-headline));
+  font-weight: 700;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
-.dailyscreen-workbench .ds-monitor-scope { color: var(--ds-muted); font-size: 12px; margin-bottom: 3px; }
+.dailyscreen-workbench .ds-monitor-scope { color: var(--ds-muted); font-size: var(--ds-size-caption); margin-bottom: 3px; }
 .dailyscreen-workbench .ds-monitor-summary,
 .dailyscreen-workbench .ds-monitor-detail-top {
   display: flex;
@@ -2683,7 +2709,7 @@
   gap: 4px 8px;
 }
 .dailyscreen-workbench .ds-monitor-context,
-.dailyscreen-workbench .ds-monitor-field { color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-monitor-field { color: var(--ds-muted); font-size: var(--ds-size-caption); }
 .dailyscreen-workbench .ds-monitor-field,
 .dailyscreen-workbench .ds-monitor-check {
   display: inline-flex;
@@ -2707,7 +2733,7 @@
   color: var(--ds-ink);
   font: inherit;
 }
-.dailyscreen-workbench .ds-monitor-check { cursor: pointer; min-height: 36px; font-size: 13px; }
+.dailyscreen-workbench .ds-monitor-check { cursor: pointer; min-height: 36px; font-size: var(--ds-size-secondary); }
 .dailyscreen-workbench .ds-monitor-check input { accent-color: var(--ds-accent); }
 .dailyscreen-workbench .ds-monitor-run-details {
   margin-inline-start: auto;
@@ -2760,7 +2786,7 @@
 }
 .dailyscreen-workbench .ds-hit-columns {
   color: var(--ds-muted);
-  font-size: 12px;
+  font-size: var(--ds-size-caption);
   background: var(--ds-hover);
   border-bottom: 1px solid var(--ds-border);
   border-radius: 8px 8px 0 0;
@@ -2773,16 +2799,16 @@
   background: transparent;
   text-align: left;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--ds-size-body);
   color: inherit;
 }
 .dailyscreen-workbench button.ds-monitoring-hit { cursor: pointer; }
 .dailyscreen-workbench .ds-hit-identity { grid-area: identity; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .dailyscreen-workbench .ds-hit-identity strong { overflow-wrap: anywhere; }
-.dailyscreen-workbench .ds-hit-identity span { color: var(--ds-muted); font-size: 12px; }
+.dailyscreen-workbench .ds-hit-identity span { color: var(--ds-muted); font-size: var(--ds-size-caption); }
 .dailyscreen-workbench .ds-hit-state { grid-area: state; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.dailyscreen-workbench .ds-hit-evidence { grid-area: evidence; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12px; }
-.dailyscreen-workbench .ds-hit-rule { font-weight: 650; }
+.dailyscreen-workbench .ds-hit-evidence { grid-area: evidence; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: var(--ds-size-caption); }
+.dailyscreen-workbench .ds-hit-rule { font-weight: 600; }
 .dailyscreen-workbench .ds-hit-reason {
   color: var(--ds-muted);
   overflow-wrap: anywhere;
@@ -2791,21 +2817,21 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.dailyscreen-workbench .ds-hit-arrow { grid-area: arrow; color: var(--ds-muted); font-size: 17px; }
-.dailyscreen-workbench .ds-hit-feedback { padding: 12px; margin: 0; font-size: 13px; }
+.dailyscreen-workbench .ds-hit-arrow { grid-area: arrow; color: var(--ds-muted); font-size: var(--ds-size-section); }
+.dailyscreen-workbench .ds-hit-feedback { padding: 12px; margin: 0; font-size: var(--ds-size-secondary); }
 .dailyscreen-workbench .ds-monitor-save,
 .dailyscreen-workbench .ds-monitor-result-head,
 .dailyscreen-workbench .ds-monitor-analysis-pending { padding: 8px 12px; }
 .dailyscreen-workbench .ds-monitor-save { border-top: 1px solid var(--ds-border); }
 .dailyscreen-workbench .ds-monitor-result-head { border-bottom: 1px solid var(--ds-border); }
-.dailyscreen-workbench .ds-monitor-result-head h3 { margin: 0; font-size: 17px; }
+.dailyscreen-workbench .ds-monitor-result-head h3 { margin: 0; font-size: var(--ds-size-section); }
 .dailyscreen-workbench .ds-monitor-disclosure {
   border-top: 1px solid var(--ds-border);
   padding: 0 8px;
   min-width: 0;
 }
 .dailyscreen-workbench .ds-monitor-list .ds-monitor-disclosure { border: 0; }
-.dailyscreen-workbench .ds-monitor-disclosure > summary { padding: 8px 0; font-size: 13px; font-weight: 600; }
+.dailyscreen-workbench .ds-monitor-disclosure > summary { padding: 8px 0; font-size: var(--ds-size-secondary); font-weight: 600; }
 .dailyscreen-workbench .ds-monitor-disclosure[open] { padding-bottom: 8px; }
 .dailyscreen-workbench .ds-review-count { padding-inline-start: 8px; color: var(--ds-muted); font-weight: 400; }
 .dailyscreen-workbench .ds-monitor-kpis {
@@ -2837,8 +2863,8 @@
   cursor: pointer;
 }
 .dailyscreen-workbench .ds-monitor-kpis > button:hover { background: var(--ds-selected); }
-.dailyscreen-workbench .ds-monitor-kpis > :is(button, div) > span { color: var(--ds-muted); font-size: 12px; }
-.dailyscreen-workbench .ds-monitor-kpis strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.dailyscreen-workbench .ds-monitor-kpis > :is(button, div) > span { color: var(--ds-muted); font-size: var(--ds-size-caption); }
+.dailyscreen-workbench .ds-monitor-kpis strong { font-size: var(--ds-size-headline); font-variant-numeric: tabular-nums; }
 .dailyscreen-workbench .ds-monitor-sr-only {
   position: absolute;
   width: 1px;
@@ -2873,7 +2899,7 @@
   border-top: 1px solid var(--ds-border);
   padding-block: 4px;
 }
-.dailyscreen-workbench .ds-star-section li span { flex: 1 1 100px; overflow-wrap: anywhere; }
+.dailyscreen-workbench .ds-star-section li span { color: var(--ds-subject); flex: 1 1 100px; overflow-wrap: anywhere; }
 .dailyscreen-workbench .ds-star-section time { margin-inline-start: auto; }
 .dailyscreen-workbench .ds-star-toggle {
   display: inline-grid;
@@ -2887,7 +2913,7 @@
   color: var(--ds-muted);
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-star-toggle[aria-pressed=true] { color: #d99816; }
+.dailyscreen-workbench .ds-star-toggle[aria-pressed=true] { color: var(--ds-star); }
 .dailyscreen-workbench .ds-star-toggle:hover:not(:disabled) { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-star-toggle:disabled { opacity: .55; cursor: default; }
 
@@ -2949,7 +2975,7 @@
   background: var(--ds-surface);
   border: 1px solid var(--ds-border);
   border-radius: 12px;
-  box-shadow: 0 8px 28px #12294e30, 0 2px 6px #12294e14;
+  box-shadow: 0 8px 28px #00000030, 0 2px 6px #00000014;
 }
 .dailyscreen-workbench .ds-group-popup::backdrop { background: transparent; }
 .ds-group-popup > div {
@@ -2999,7 +3025,7 @@
   background: var(--ds-surface);
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
-  box-shadow: 0 9px 26px #18263b33;
+  box-shadow: 0 9px 26px #00000033;
 }
 .dailyscreen-workbench .ds-sort-options:popover-open {
   display: grid;
@@ -3011,7 +3037,7 @@
 .dailyscreen-workbench .ds-sort-options button {
   min-height: 32px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ds-size-secondary);
   color: inherit;
   border: 0;
   border-radius: 8px;
@@ -3045,7 +3071,7 @@
   border-radius: 12px;
   background: var(--ds-surface);
   color: var(--ds-ink);
-  box-shadow: 0 24px 64px #0f1b2d55;
+  box-shadow: 0 24px 64px #00000055;
 }
 .dailyscreen-workbench dialog.ds-security-detail[data-narrow] {
   width: 100vw;
