@@ -35,6 +35,8 @@ class WorkerLock:
             self._file.close()
             raise WorkerBusyError(f"数据目录 {data_dir} 已有活动 Core worker") from error
         try:
+            if (data_dir / ".dailyscreen-cleanup.json").exists():
+                raise WorkerBusyError("离线清理尚未完成，请先使用清理工具核对并继续")
             temporary = data_dir / "worker.lock.tmp"
             temporary.write_text(json.dumps({
                 "pid": os.getpid(),

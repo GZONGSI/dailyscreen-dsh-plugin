@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness 里整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[源码版本 `0.9.0-core.138`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.139`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -80,7 +80,7 @@ Get-Content .\SHA256SUMS.txt
 
 仅开发或排查源码时再从 Git 仓库安装：Git 安装会拉取源码并执行 `prepare` 构建，pnpm 会要求先在报错指定的 Profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 中放行提示给出的完整包键（值设为 `true`）再重试；详见 [DSH 官方打包与安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。日常安装请优先使用 npm 或 Release 预构建包。
 
-安装后在 DSH 侧栏打开 **DailyScreen**。如果工作台提示运行环境未就绪，打开「更多 → 运行与诊断」查看 Python 检查结果。
+安装后在 DSH 侧栏打开 **DailyScreen**。如果工作台提示运行环境未就绪，打开「插件设置 → 运行与诊断」查看 Python 检查结果。
 
 ## 第一次使用
 
@@ -95,13 +95,22 @@ Get-Content .\SHA256SUMS.txt
 
 ## 调整插件设置
 
-打开工作台右上角的齿轮，选择「插件设置」。窄栏先选分类，再点「返回」切换分类。
+点击工作台右上角的齿轮打开「插件设置」。窄栏先选分类，再点「返回」切换分类。
 
 - **常规**可分别指定主工作台和会话右栏的启动页、候选视图。选择「记住上次」后沿用各自的浏览习惯。
 - **AI 协作**设置新会话的默认模式。已有会话从输入框切换模式、批准或停止任务。窄栏点击 DailyScreen 图标，选择「操作记录」查看本会话的结果或撤销。跨会话记录和技术详情见「运行与诊断」。
 - **行情数据**可分别控制定时更新、导入后补取、AI 按需补取。共用同一数据目录的 Web 和桌面端共用这三项和新会话默认模式。如果提示配置冲突，到「运行与诊断」确认目录采用值。关闭开关不会取消已受理的更新，仍可人工刷新。
 - **图表显示**可共用主区与右栏样式，也可分别保存。个股详情的「K 线设置」同步生效。预取只预读本地数据。
-- **数据管理**可查看和复制数据目录路径。恢复全部本端偏好只重置常规和图表选项，保留上次浏览位置、业务数据、权限与共享设置。
+- **数据管理**可查看、打开和复制共用目录，重新统计空间，清理下载缓存、已入库行情或旧的自动切换备份。恢复全部本端偏好只重置常规和图表选项，保留上次浏览位置、业务数据、权限与共享设置。
+- **运行与诊断**可核对版本、重新准备运行环境、查看协作诊断与 AI 操作记录。点击「运行未就绪」可直接进入此页。
+
+### 释放空间或卸载
+
+优先清理行情缓存。已入库的曲线仍可离线查看。需要删历史行情时，可选全部或指定日期之前，保留指定日。共享目录的 Web 和桌面端都会受影响。监控证据和已保存的复盘保留。之后更新可能重新下载行情，也可能无法补齐历史。
+
+删行后数据库可复用空闲页。如需缩小文件，单独选择「压缩数据库」。请留足临时空间并等其他任务结束。压缩失败时先重新统计，无需再删行情。
+
+**普通卸载、退出和更新都会保留数据。** 清空业务库或彻底移除本机数据，请先到「数据管理 → 危险操作」保存独立清理工具，按提示停用所有共用端。已卸载也可以从源码或安装包中取得工具，详见[离线清理与恢复](docs/testing-and-recovery.md#离线清理与恢复)。
 
 ## 查阅研究成果
 

@@ -1070,6 +1070,7 @@ export type MarketExceptionGroup = 'pending' | 'unconfirmed'
 
 /** `GET /dailyscreen/api/market/status` 的响应。 */
 export interface MarketStatusView {
+  cleanupRevision?: string
   targetTradeDate: string
   targetSource: string
   calendarAvailable: boolean

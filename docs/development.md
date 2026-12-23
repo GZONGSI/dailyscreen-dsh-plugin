@@ -112,7 +112,7 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 宿主装载的是包内两个半体：
 
 - Host 半体：`dist/index.js`，导出 `apply(ctx, config)`，在 `ctx.effect()` 内注册 `webServer` 前缀路由 `/dailyscreen/api`，并在清理函数里注销路由、停止 worker。
-- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，页签类型自带「开始」页入口卡片（`guide` 条目，与工作区文件、新建终端、浏览器同级，不放进「更多工具」子菜单）；挂起/继续只在工作台「运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
+- Client 半体：`dist/client.js`，形态为 `window.__ModuleLoader__.load({ id, factory })`，在 `sidebar.panellist` 注册侧栏条目、在 `main` 注册同 id 的主面板；宿主提供 `sidebarRight`/`sidebarRightTabs` 时再注册会话右栏页签，页签类型自带「开始」页入口卡片（`guide` 条目，与工作区文件、新建终端、浏览器同级，不放进「更多工具」子菜单）；挂起/继续只在工作台「插件设置 → 运行与诊断 → 协作诊断」里。`inputTriggers` 可用时注册 `@` 引用源。打开后就是 DailyScreen 工作台。
 
 `cordis.patch.yml` 把 `dailyscreen-dsh-plugin` 插入宿主插件列表，并设置生产默认 `marketAuto: true`；`package.json` 的 `dsh.bundle.patch` 指向它。
 
@@ -317,7 +317,7 @@ Remove-Item Env:DAILYSCREEN_VERIFY_CHART, Env:DAILYSCREEN_CHART_SIZE, Env:DAILYS
 
 ## 原生会话工作台与页面对象引用（后续工单 01）
 
-同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」卡片（页签类型自带的 `guide` 条目，排在浏览器之后），不放进「更多工具」子菜单；会话页头不再占入口，挂起/继续放在「运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
+同一份 React 工作台注册在两个宿主位置：`main`（侧栏 DailyScreen 条目）与 `sidebar.right.pane.tab`（会话右栏）。会话内入口是右栏「开始」页里与工作区文件、新建终端、浏览器同级的「DailyScreen 工作台」卡片（页签类型自带的 `guide` 条目，排在浏览器之后），不放进「更多工具」子菜单；会话页头不再占入口，挂起/继续放在「插件设置 → 运行与诊断 → 协作诊断」。宿主缺少右栏服务时只有主区，既有业务不受影响。
 
 - **共用壳**：`src/client/workbench.tsx` 承载六个业务页、查找、诊断与协作面板；`data-dailyscreen-surface="main|session"` 区分挂载面，页签/视图偏好按面隔离（`dailyscreen.workbench.tab` / `…tab.session`）。右栏根高度 100%、内部滚动，按容器宽度切换紧凑布局；工作台样式只注入一份。
 - **列表内点选与外部详情**：候选列表点开详情由 `candidate.view` 定位并标记已查看；观察列表点击即选中，由 `observation.focus` 保存该范围的位置（按宿主 Profile 与观察范围各存一份）。全局搜索、监控提醒、统计与研究成果等外部证券引用统一打开独立「证券详情」浮层（只读 `security.detail`），不切换业务页签、不写候选队列位置、观察位置或查看标记，关闭后恢复原页面与滚动位置（Spec Q47，工单 02）。返回列表恢复滚动位置与行焦点。
@@ -325,7 +325,7 @@ Remove-Item Env:DAILYSCREEN_VERIFY_CHART, Env:DAILYSCREEN_CHART_SIZE, Env:DAILYS
 - **序列化**：发送前宿主按引用 source 调 codec，生成 `<dailyscreen-context ref="…" object="…" label="…" />`。序列化失败（Host 读不到引用）时宿主管线保留草稿并在输入区显示「引用不可用」，绝不降级成普通文本。
 - **逐消息绑定**：`agent/inbox/inserted` 解析正文引用并执行 `collaboration.reference.bind`，按 `(session_id, native_message_id, ref_id)` 幂等；`agent/pre-step` 等待绑定落库。只读引用不授予写权限，`write.begin` 仍按交付输入核验实际范围。绑定失败不拦会话：`GET /collaboration/blocked` 的 `contextIssues` 留诊断，读取工具返回 `context-unavailable`。不提供按请求体消息身份写入的 HTTP 绑定入口，消息身份只来自宿主真实的原生入队事件。
 - **读取**：`dailyscreen_read` 新增 `kind: "context"` 与 `contextRef`；单引用可省略，多个不同引用必须显式指定，未领取或不可用的引用返回 `context-unavailable`。
-- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 状态轮询；改为窗口 focus/visibility、会话原生 turn 结束（隐藏时也推进信号，重新可见补读）与页头「刷新」触发的按需回读。候选与观察页可见时另每 20 秒只比较一次协作事实签名（`factsRevision` 与冲突/写入计数），签名变化才回读业务视图，用于补上其他会话 Agent 写入；overview 仍只在协作诊断按需完整读取。「协作」从页头移入「运行与诊断 → 协作诊断」，挂起/继续也在该面板里操作；写入冲突提示把 `conflictId` 留存在会话存储中，刷新后仍可直接打开诊断并定位该冲突。
+- **协作入口**：删除工作台 20 秒 `/collaboration/overview` 状态轮询；改为窗口 focus/visibility、会话原生 turn 结束（隐藏时也推进信号，重新可见补读）与页头「刷新」触发的按需回读。候选与观察页可见时另每 20 秒只比较一次协作事实签名（`factsRevision` 与冲突/写入计数），签名变化才回读业务视图，用于补上其他会话 Agent 写入；overview 仍只在协作诊断按需完整读取。「协作」从页头移入「插件设置 → 运行与诊断 → 协作诊断」，挂起/继续也在该面板里操作；写入冲突提示把 `conflictId` 留存在会话存储中，刷新后仍可直接打开诊断并定位该冲突。
 - **绑定失败与回读（0.8.0-native.6）**：绑定失败除工具返回 `context-unavailable` 与 `/collaboration/blocked` 的 `contextIssues` 外，会话面工作台按 turn 结束/焦点/可见性读取诊断，显示「有 N 条引用未绑定到消息」并可打开协作诊断；协作诊断面板新增「引用未绑定」小节。引用条件补齐候选队列 `result`（暂不关注/已清理）。数据中心行情轮次签名（runId/状态/待补数）变化时并入候选/观察 facts token，使行情更新后共用视图按同一信号回读。
 - **评审修复（0.8.0-native.7）**：移除客户端未使用、且用请求体消息身份构造 Agent 身份的 `POST /collaboration/reference/bind`，消息绑定只由宿主原生入队事件发起；隔离模型配置改为先备份原补丁与凭据原状、收尾按原状还原并检查 `restored`；右栏隐藏时 turn 结束也推进回读信号；候选视图偏好按挂载面显式读写，不再由焦点推断；卡片队列行点击只打开临时详情，不写 `candidate.view`；其他会话写入通过 20 秒协作事实签名比较触发候选/观察回读，已打开临时详情随同一信号只读刷新；写入冲突把 `conflictId` 留存在会话存储并可在面板定位。`verify:restart` 的取消换引用断言改为“取消消息用 ref2、重发用不同 ref1”。
 - **新建分析会话**：独立主区页头「新建分析会话」用 `uiWorkspace.connectWorkspace` 创建/复用空白会话并导航，`sidebarRight.mounted` 变为该会话时自动打开右栏工作台；服务缺失或失败给出中文原因与下一步。会话恢复与挂起仍由 Host 在启动和会话生命周期恢复。

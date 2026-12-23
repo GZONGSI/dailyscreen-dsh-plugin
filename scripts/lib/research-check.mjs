@@ -116,7 +116,7 @@ export async function verifyResearch({
     }, 30_000), '隔离样本可经正式工作台查询读回')
     await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 846, height: 900, deviceScaleFactor: 1, mobile: false }, ui.sessionId)
     assert.equal(await ui.openMainWorkbench(), 'open')
-    assert.equal(await ui.clickTopbarMenuItem('新建分析会话'), 'clicked')
+    assert.equal(await ui.clickByAria('新建分析会话'), 'clicked')
     const sessionId = await poll(async () => {
       const id = await ui.currentSessionId()
       const visible = await ui.evaluate(`Boolean(document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})?.getClientRects().length)`)

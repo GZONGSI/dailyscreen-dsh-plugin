@@ -36,7 +36,7 @@
 .ds-settings nav { display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; background: var(--ds-base); overflow: auto; }
 .ds-settings nav button { display: flex; justify-content: space-between; padding: 12px 16px; border: none; background: transparent; }
 .ds-settings nav [aria-current] { color: var(--ds-accent); background: var(--ds-selected); font-weight: 600; }
-.ds-settings section { padding: 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.ds-settings-layout > section { padding: 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
 .ds-settings h3 { margin: 0 0 12px; font-size: var(--ds-size-section); }
 .ds-settings h4, .ds-settings legend { margin: 16px 0 4px; padding: 0; font-size: var(--ds-size-body); font-weight: 600; }
 .ds-settings p { margin: 3px 0 12px; color: var(--ds-muted); font-size: var(--ds-size-secondary); line-height: 1.65; }
@@ -53,6 +53,24 @@
 .ds-settings-path { user-select: text; background: var(--ds-base); padding: 12px; border-radius: 8px; }
 .ds-settings[data-compact=true] { width: min(390px, 100vw - 24px); }
 .ds-settings[data-compact=true] .ds-settings-layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
-.ds-settings[data-compact=true] section { padding: 16px 16px; }
+.ds-settings[data-compact=true] .ds-settings-layout > section { padding: 16px 16px; }
 .ds-settings[data-compact=true] nav { background: var(--ds-surface); }
 .ds-settings[data-compact=true] nav button { padding: 12px 12px; }
+
+.ds-settings nav button { align-items: center; gap: 8px; }
+.ds-settings nav .ds-settings-badge { position: static; margin-inline-end: auto; }
+.ds-settings .ds-diagnostics-section:first-child { padding-top: 0; border: 0; }
+.ds-settings .ds-diagnostics summary { cursor: pointer; }
+.ds-settings .ds-diag-heading { margin: 0; }
+.ds-settings .ds-diag-conclusion { color: var(--ds-ink); }
+
+.ds-storage { margin-block: 16px; }
+.ds-storage-row { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding-block: 8px; border-bottom: 1px solid var(--ds-border); }
+.ds-storage-row > :last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.ds-storage summary { cursor: pointer; font-weight: 600; margin-block: 16px 8px; }
+.ds-storage button:disabled { opacity: .55; cursor: default; }
+.ds-storage-preview { background: var(--ds-base); border-radius: 8px; padding: 12px; margin-block: 12px; }
+.ds-storage-preview button:last-child, .ds-storage-danger summary { color: var(--ds-error); }
+.ds-storage-danger ol { padding-left: 24px; line-height: 1.7; }
+.ds-storage-danger code.ds-settings-path { display: block; }
+.ds-storage input { color-scheme: inherit; max-width: 100%; }

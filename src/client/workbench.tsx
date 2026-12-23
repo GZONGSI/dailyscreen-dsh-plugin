@@ -246,6 +246,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [highlightedHandoff, setHighlightedHandoff] = React.useState<string | null>(null)
   /** 顶栏「刷新」的一次性回读信号：导入、数据中心与问财按它重读当前页事实。 */
   const [refreshSignal, setRefreshSignal] = React.useState(0)
+  const cleanupRevision = React.useRef<string | undefined>(undefined)
   const chartSlot = React.useRef<{ background?: Promise<unknown> }>({}).current
   const chartViews = React.useMemo(() => new Map(), [status?.isolation.dataDir, status?.worker.instanceId])
   const groupCache = React.useMemo(() => new ObservationGroupCache(api.fetchObservationGroups),
@@ -285,8 +286,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [searching, setSearching] = React.useState(false)
   /** 窄栏搜索浮层：一行模式没有浮层，输入框常驻工具行。 */
   const [searchPaneOpen, setSearchPaneOpen] = React.useState(false)
-  /** 顶栏「⚙」次级入口菜单（插件设置、运行与诊断、宿主可用时的新建分析会话）。 */
-  const [menuOpen, setMenuOpen] = React.useState(false)
   const [fullscreen, setFullscreen] = React.useState(false)
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
@@ -333,19 +332,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [settingsPage, setSettingsPage] = React.useState<Category | null>(null)
   const settingsTrigger = React.useRef<HTMLElement | null>(null)
   const [historyOpen, setHistoryOpen] = React.useState(false)
-  const diagnostics = React.useRef<HTMLDialogElement>(null)
-  const diagnosticsConclusion = React.useRef<HTMLElement>(null)
   const nav = React.useRef<HTMLElement>(null)
   const searchInput = React.useRef<HTMLInputElement>(null)
   const searchTrigger = React.useRef<HTMLButtonElement>(null)
-  const moreMenu = React.useRef<HTMLDivElement>(null)
-  const moreTrigger = React.useRef<HTMLButtonElement>(null)
-  const moreFirstItem = React.useRef<HTMLButtonElement>(null)
-  const statusStrip = React.useRef<HTMLButtonElement>(null)
-  /** 诊断关闭后要交还焦点的触发控件（异常状态条或「⚙」）。 */
-  const diagnosticsReturnFocus = React.useRef<HTMLElement | null>(null)
-  /** 从诊断转到协作面板时，不把焦点抢回旧触发按钮。 */
-  const suppressDiagnosticsFocus = React.useRef(false)
+  const settingsButton = React.useRef<HTMLButtonElement>(null)
   const turnSeen = React.useRef(props.turnSignal ?? 0)
 
   /**
@@ -413,48 +403,15 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   const openSearchPane = (): void => {
-    setMenuOpen(false)
     setSearchPaneOpen(true)
   }
 
-  /** 菜单收起后把焦点交还触发按钮（键盘打开、Esc 关闭的可预期落点）。 */
-  const closeMoreMenu = (restoreFocus = false): void => {
-    setMenuOpen(false)
-    if (restoreFocus) moreTrigger.current?.focus()
-  }
-
-  function showSettings(page: Category) {
-    settingsTrigger.current = menuOpen ? moreTrigger.current : document.activeElement as HTMLElement
-    closeMoreMenu()
+  function showSettings(page: Category, trigger?: HTMLElement) {
+    if (!settingsPage) settingsTrigger.current = trigger ?? (document.activeElement as HTMLElement)
     setSettingsPage(page)
-  }
-
-  /** 打开诊断对话框；先回读一次运行状态，从异常状态条进入时直接定位到「结论」。 */
-  const openDiagnostics = (focusConclusion = false, from: 'menu' | 'status' = 'menu'): void => {
-    diagnosticsReturnFocus.current = from === 'status' ? statusStrip.current : moreTrigger.current
-    closeMoreMenu()
-    // 工作台打开后 Core 仍可能再失败：诊断不能只展示进入工作台时的旧结论。
-    void refreshStatus()
-    const dialog = diagnostics.current
-    if (dialog === null) return
-    if (!dialog.open) dialog.showModal()
-    if (focusConclusion) {
-      const conclusion = diagnosticsConclusion.current
-      conclusion?.scrollIntoView?.({ block: 'start' })
-      conclusion?.focus?.({ preventScroll: true })
-    }
-  }
-
-  /** 对话框关闭（含 `Esc`）后把焦点交还打开它的控件；协作面板接管时不抢焦点。 */
-  const onDiagnosticsClose = (): void => {
     setHistoryOpen(false)
-    if (suppressDiagnosticsFocus.current) {
-      suppressDiagnosticsFocus.current = false
-      return
-    }
-    const target = diagnosticsReturnFocus.current ?? moreTrigger.current
-    diagnosticsReturnFocus.current = null
-    target?.focus?.()
+    setRollbackTarget(null)
+    if (page === '运行与诊断') void refreshStatus()
   }
 
   React.useEffect(() => {
@@ -528,6 +485,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         const status = await api.fetchMarketStatus(1, 0)
         if (current !== sequence) return
         receiveRun(status.lastRun)
+        const previous = cleanupRevision.current
+        cleanupRevision.current = status.cleanupRevision
+        if (previous && previous !== status.cleanupRevision) {
+          refreshFacts()
+          return
+        }
         const signature = marketFactsSignature(status)
         if (watchMarket.observe(chartPages, signature) === 'changed') {
           const run = status.lastRun
@@ -755,18 +718,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       strip.scrollTo({ left: end - strip.clientWidth + 8 })
     }
   }, [tab, language, narrow, tight, compactNav])
-
-  // 菜单展开时聚焦第一项；点击菜单外收起。关闭后的焦点落点由调用方决定。
-  React.useEffect(() => {
-    if (!menuOpen) return undefined
-    moreFirstItem.current?.focus()
-    const onPointerDown = (event: PointerEvent): void => {
-      const root = moreMenu.current
-      if (root !== null && event.target instanceof Node && !root.contains(event.target)) setMenuOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [menuOpen])
 
   // 桌面端问财页与工作台同属主栏，全屏时一起显示。
   const fullscreenTarget = () => workbench.current?.closest('[data-global-panel]') ?? workbench.current
@@ -1312,8 +1263,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const toolsSegment = (
     <div className="ds-tools">
       {needsAttention ? (
-        <button type="button" ref={statusStrip} className="ds-status-strip"
-          onClick={() => openDiagnostics(true, 'status')}
+        <button type="button" className="ds-status-strip" aria-haspopup="dialog"
+          onClick={e => showSettings('运行与诊断', e.currentTarget)}
           title={statusError ?? startupError ?? runtime?.problem?.message ?? '运行与诊断'}>
           运行未就绪 · 查看
         </button>
@@ -1352,38 +1303,22 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           </svg>
         </button>
       ) : null}
-      <div className="ds-more" ref={moreMenu}>
-        <button type="button" ref={moreTrigger} className="ds-more-trigger" aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-label={versionGap === null ? '更多入口' : '更多入口（运行版本与本端准备的不同）'}
-          title={surface === 'main' && props.onStartAnalysis !== undefined
-            ? '插件设置、运行与诊断、新建分析会话'
-            : '插件设置、运行与诊断'}
-          onClick={() => (menuOpen ? closeMoreMenu() : setMenuOpen(true))}>
-          <GearIcon size={18} />
-          {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
+      {surface === 'main' && props.onStartAnalysis !== undefined && (
+        <button type="button" className="ds-new-analysis" aria-label="新建分析会话"
+          title={analysisBusy ? '正在新建…' : '新建分析会话'} disabled={analysisBusy}
+          onClick={() => void onStartAnalysis()}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4zM12 7v7m-3.5-3.5h7" />
+          </svg>
         </button>
-        {menuOpen ? (
-          <div className="ds-more-menu" role="menu" aria-label="更多入口">
-            <button type="button" role="menuitem" ref={moreFirstItem} onClick={() => showSettings('常规')}>插件设置</button>
-            <button type="button" role="menuitem"
-              aria-label={versionGap === null ? undefined : '运行与诊断（运行版本与本端准备的不同）'}
-              onClick={() => openDiagnostics(false)}>
-              运行与诊断
-              {versionGap === null ? null : <span className="ds-more-badge" aria-hidden="true" />}
-            </button>
-            {surface === 'main' && props.onStartAnalysis !== undefined ? (
-              <button type="button" role="menuitem" disabled={analysisBusy}
-                onClick={() => {
-                  closeMoreMenu()
-                  void onStartAnalysis()
-                }}>
-                {analysisBusy ? '正在新建…' : '新建分析会话'}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      )}
+      <button type="button" ref={settingsButton} className="ds-settings-trigger" aria-haspopup="dialog"
+        aria-label={versionGap === null ? '插件设置' : '插件设置（运行版本与本端准备的不同）'}
+        title="插件设置" onClick={e => showSettings('常规', e.currentTarget)}>
+        <GearIcon size={18} />
+        {versionGap !== null && <span className="ds-settings-badge" aria-hidden="true" />}
+      </button>
     </div>
   )
 
@@ -1407,10 +1342,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           if (event.key !== 'Escape') return
           if (searchPaneOpen) {
             closeSearchPane(true)
-            return
-          }
-          if (menuOpen) {
-            closeMoreMenu(true)
             return
           }
           if (search !== null || searchError !== null) closeSearch(true)
@@ -1503,37 +1434,17 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <MarketWorkspace onSettings={() => showSettings('行情数据')} active={tab === 'data'} onRun={receiveRun} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />
         </WorkspacePage>
 
-        {settingsPage && <PluginSettingsDialog initial={settingsPage} compact={stacked}
-          onClose={diagnose => {
+        {settingsPage && <PluginSettingsDialog page={settingsPage} compact={stacked}
+          versionGap={versionGap !== null} onNavigate={showSettings}
+          onClose={() => {
             setSettingsPage(null)
-            if (diagnose) openDiagnostics()
-            else settingsTrigger.current?.focus({ preventScroll: true })
-          }} />}
-        <dialog className="ds-diagnostics" ref={diagnostics} aria-label="运行与诊断"
-          onClose={onDiagnosticsClose}>
-          <div style={stack}>
-            <div style={cardHeader}>
-              <h2>运行与诊断</h2>
-              {status === null ? null : <span style={note}>插件 {status.plugin.version}</span>}
-              <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} aria-haspopup="dialog"
-                title="查看已关联会话、在途写入与待裁决冲突（打开时才读取）"
-                onClick={() => {
-                  suppressDiagnosticsFocus.current = true
-                  diagnostics.current?.close()
-                  setCollabOpen(true)
-                }}>
-                协作诊断
-              </button>
-              <button type="button" style={button(false)} onClick={() => diagnostics.current?.close()}>关闭诊断</button>
-            </div>
-
-            <details open={historyOpen} onToggle={e => setHistoryOpen(e.currentTarget.open)}>
-              <summary>AI 操作记录与撤销</summary>
-              {historyOpen && <OperationHistory />}
-            </details>
+            const trigger = settingsTrigger.current
+            const target = trigger?.isConnected ? trigger : settingsButton.current
+            target?.focus({ preventScroll: true })
+          }}>
+          {settingsPage === '运行与诊断' && <div className="ds-diagnostics" style={stack}>
             {/* 第一组：用户先要知道「能不能用、为什么、下一步」。 */}
-            <section className="ds-diagnostics-section" aria-label="结论" ref={diagnosticsConclusion} tabIndex={-1}>
+            <section className="ds-diagnostics-section" aria-label="结论" tabIndex={-1}>
               <div style={cardHeader}>
                 <h3 className="ds-diag-heading">结论</h3>
                 <span style={badge(operational ? 'ok' : 'warn')}>{conclusionBadge}</span>
@@ -1614,6 +1525,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             <section className="ds-diagnostics-section" aria-label="运行中的 Core">
               <h3 className="ds-diag-heading">运行中的 Core</h3>
               <div className="ds-diag-list">
+                {diagnosticRow('插件版本', status?.plugin.version ?? '—')}
                 {diagnosticRow('阶段', status === null ? '（未连接）' : workerPhaseLabel(status.worker.phase))}
                 {diagnosticRow(
                   '运行版本',
@@ -1629,7 +1541,25 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               {status?.worker.startedAt === undefined ? null : <span style={note}>时间按北京时间显示。</span>}
             </section>
 
-            {/* 第三组：默认折叠的技术详情；路径、ID、PID 与原始时间留在这里。 */}
+            <section className="ds-diagnostics-section" aria-label="协作与记录">
+              <div style={cardHeader}>
+                <h3 className="ds-diag-heading">协作与记录</h3>
+                <button type="button" style={button(false)} aria-haspopup="dialog"
+                  title="查看已关联会话、在途写入与待裁决冲突"
+                  onClick={() => {
+                    setSettingsPage(null)
+                    setCollabOpen(true)
+                  }}>
+                  协作诊断
+                </button>
+              </div>
+              <details open={historyOpen} onToggle={e => setHistoryOpen(e.currentTarget.open)}>
+                <summary>AI 操作记录与撤销</summary>
+                {historyOpen && <OperationHistory />}
+              </details>
+            </section>
+
+            {/* 默认折叠的技术详情；路径、ID、PID 与原始时间留在这里。 */}
             <details className="ds-diagnostics-detail">
               <summary>技术详情</summary>
               <div className="ds-diagnostics-detail-body" style={stack}>
@@ -1717,8 +1647,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 )}
               </div>
             </details>
-          </div>
-        </dialog>
+          </div>}
+        </PluginSettingsDialog>}
 
         <CollaborationConflictToast />
 

@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import endpoint, maintenance, protocol, runtime_record
+from . import data_management, endpoint, maintenance, protocol, runtime_record
 from .core import Core
 from .dispatch import Dispatcher
 from .transport import ProtocolError, decode_frame, encode_frame
@@ -465,6 +465,7 @@ class CoreServer:
         self._maintenance_seen_at: float | None = None
         self._lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
+        self._cleaning = False
         self._maintenance_target: dict[str, Any] | None = None
         self._next_shared_config_check = 0.0
         self._settle = threading.Condition(self._lock)
@@ -577,6 +578,8 @@ class CoreServer:
                     "code": protocol.ERR_CORE_DRAINING,
                     "message": "Core 正在结算最后一端离开后的已受理工作，暂不接受新业务；请稍后重试",
                 }
+            elif self._cleaning:
+                rejection = {"code": protocol.ERR_MAINTENANCE_BUSY, "message": "正在清理数据，请稍后重试"}
             elif connection.deferred_identity and not getattr(self.core, "frozen", False):
                 rejection = {
                     "code": protocol.ERR_CORE_CLOSING,
@@ -818,7 +821,7 @@ class CoreServer:
                         self._native_disconnected.pop(connection, None)
                     self._settle.notify_all()
                 return {"released": True}
-            if self.state != RUNNING or connection._closed or getattr(self.core, "frozen", False):
+            if self.state != RUNNING or self._cleaning or connection._closed or getattr(self.core, "frozen", False):
                 raise maintenance.MaintenanceError(
                     protocol.ERR_MAINTENANCE_BUSY, "Core 正在维护或收尾，原生操作仍待执行"
                 )
@@ -857,6 +860,8 @@ class CoreServer:
         动作走独立帧而不是业务命令：冻结之后业务写入会被拒绝，但维护仍要能继续
         备份和交班。阶段写入数据目录的运行记录，中断后由下一个进程按记录继续。
         """
+        if action == "data-management" and self._maintenance_lock.locked():
+            data_management.busy()
         with self._maintenance_lock:
             if action == "status":
                 return self._maintenance_status(connection)
@@ -864,6 +869,18 @@ class CoreServer:
                 raise maintenance.MaintenanceError(
                     protocol.ERR_MAINTENANCE_BUSY, "Core 正在收尾，不能再执行维护动作"
                 )
+            if action == "data-management":
+                with self._lock:
+                    writing = "token" in payload
+                    if (self.core.frozen or connection._closed or connection._superseded
+                            or writing and (self._pending_total or self._native_operations_pending())):
+                        data_management.busy()
+                    self._cleaning = writing
+                try:
+                    return data_management.manage(self.core, connection, payload)
+                finally:
+                    with self._lock:
+                        self._cleaning = False
             if action == "freeze":
                 return self._maintenance_freeze(payload, connection)
             if action == "backup":

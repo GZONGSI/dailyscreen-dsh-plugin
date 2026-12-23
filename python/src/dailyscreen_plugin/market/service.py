@@ -123,6 +123,7 @@ class MarketService:
         self._run_inline = run_inline
         self._auto_enabled_default = auto_enabled
         self._start_lock = threading.RLock()
+        self.cleanup_revision = uuid.uuid4().hex
         self._threads_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         #: 所有已启动、尚未退出的行情后台轮次。
@@ -370,6 +371,7 @@ class MarketService:
             "adjust": models.ADJUST_QFQ,
             "adjustLabel": models.ADJUST_LABEL,
             "scopeCount": len(scope),
+            "cleanupRevision": self.cleanup_revision,
             "scopeLabel": "全部已导入与观察中的证券",
             "stocks": page,
             "stockTotal": len(stocks),

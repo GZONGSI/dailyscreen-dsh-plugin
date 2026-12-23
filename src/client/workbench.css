@@ -251,8 +251,7 @@
 /* 工具按钮收紧，把宽度让给页签。 */
 .dailyscreen-workbench .ds-tools > button { padding-inline: 8px; }
 .dailyscreen-workbench .ds-tools .ds-refresh,
-.dailyscreen-workbench .ds-tools .ds-fullscreen,
-.dailyscreen-workbench .ds-tools .ds-more-trigger { padding-inline: 4px; }
+.dailyscreen-workbench .ds-tools .ds-fullscreen { padding-inline: 4px; }
 
 .dailyscreen-workbench .ds-tools .ds-search button {
   min-height: 30px;
@@ -355,51 +354,20 @@
   box-shadow: none;
 }
 
-/* 「⚙」次级入口：运行与诊断、新建分析会话（原「⋯」）。 */
-.dailyscreen-workbench .ds-more { position: relative; }
-
-.dailyscreen-workbench .ds-tools .ds-more-trigger {
+.dailyscreen-workbench .ds-tools .ds-new-analysis,
+.dailyscreen-workbench .ds-tools .ds-settings-trigger {
+  padding-inline: 4px;
   position: relative;
   display: grid;
   place-items: center;
   line-height: 1;
 }
 
-/* 「⚙」入口本身也带角标：不必打开菜单就能发现诊断页里有待处理状态。 */
-.dailyscreen-workbench .ds-tools .ds-more-trigger .ds-more-badge {
+/* 版本偏差等需要进诊断页处理的状态：只在入口角上点一颗红点，不占文字。 */
+.dailyscreen-workbench .ds-settings-badge {
+  position: absolute;
   inset-block-start: 3px;
   inset-inline-end: 1px;
-}
-
-.dailyscreen-workbench .ds-more-menu {
-  position: absolute;
-  inset-block-start: calc(100% + 6px);
-  inset-inline-end: 0;
-  z-index: 7;
-  display: flex;
-  flex-direction: column;
-  min-width: 168px;
-  padding: 4px;
-  border: 1px solid var(--ds-border);
-  border-radius: 8px;
-  background: var(--ds-surface);
-  box-shadow: var(--dsw-elevation-soft, 0 8px 24px rgba(0, 0, 0, .14));
-}
-
-.dailyscreen-workbench .ds-tools .ds-more-menu button {
-  position: relative;
-  justify-content: flex-start;
-  min-height: 32px;
-  padding: 4px 8px;
-  border-radius: 8px;
-  text-align: left;
-}
-
-/* 版本偏差等需要进诊断页处理的状态：只在入口角上点一颗红点，不占文字。 */
-.dailyscreen-workbench .ds-more-badge {
-  position: absolute;
-  inset-block-start: 5px;
-  inset-inline-end: 6px;
   width: 7px;
   height: 7px;
   border-radius: 999px;
@@ -533,27 +501,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-.dailyscreen-workbench .ds-diagnostics {
-  box-sizing: border-box;
-  width: min(610px, calc(100% - 32px));
-  max-height: 80vh;
-  overflow: auto;
-  padding: 16px;
-  border: 1px solid var(--ds-border);
-  border-radius: 12px;
-  background: var(--ds-surface);
-  color: inherit;
-}
-
-.dailyscreen-workbench .ds-diagnostics::backdrop {
-  background: rgba(0, 0, 0, .32);
-}
-
-.dailyscreen-workbench .ds-diagnostics h2 {
-  margin: 0;
-  font-size: var(--ds-size-section);
 }
 
 .dailyscreen-workbench .ds-diagnostics-section {

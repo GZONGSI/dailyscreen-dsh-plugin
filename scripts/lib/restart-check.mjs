@@ -11,7 +11,7 @@
  *    会话的 composer 仍有引用 chip；发送后 Host 按原生消息绑定重启前的同一 refId，
  *    `GET /collaboration/context` 按 nativeMessageId 读回同一对象与条件。
  * C) 冷启动恢复：重启前对有链接的会话 POST hold（原生占位生效）并排入一条普通消息；
- *    重启后 overview 仍显示已挂起、待裁决冲突仍在；工作台「运行与诊断 → 协作诊断」可找回；
+ *    重启后 overview 仍显示已挂起、待裁决冲突仍在；工作台「插件设置 → 运行与诊断 → 协作诊断」可找回；
  *    POST resume 后原生占位释放并被领取；冲突 choose('human') + commit 走 Core 真实收尾。
  *
  * 真实模型不可用时 A 记为阻塞并继续 B/C；证据 JSON 的 blocked/uncovered/notes 如实写明。
@@ -684,7 +684,7 @@ export async function verifyRestart({
     reporter.step(`${label}：会话 A（新建分析会话 + 右栏工作台）`)
     const mainOpened = await ui.openMainWorkbench()
     check(mainOpened === 'open', `${label}：侧栏 DailyScreen 条目可打开独立主区工作台（${mainOpened}）`)
-    const startedA = await ui.clickTopbarMenuItem('新建分析会话')
+    const startedA = await ui.clickByAria('新建分析会话')
     check(startedA === 'clicked', `${label}：独立主区「新建分析会话」可点击（${startedA}）`)
     const sessionAId = await poll(async () => {
       const surface = await ui.evaluate(`(() => {
@@ -1236,7 +1236,7 @@ export async function verifyRestart({
     const mainFallback = await ui.openMainWorkbench()
     check(mainFallback === 'open', `${label}：冷启动后独立主区工作台可打开（${mainFallback}）`)
     const panelOpened = await ui.openCollaborationPanel()
-    check(panelOpened.state === 'clicked', `${label}：重启后「运行与诊断 → 协作诊断」可打开协作面板（${panelOpened.state}）`)
+    check(panelOpened.state === 'clicked', `${label}：重启后「插件设置 → 运行与诊断 → 协作诊断」可打开协作面板（${panelOpened.state}）`)
     const dialogText = await poll(async () => ui.evaluate(`(() => {
       const dialogs = [...document.querySelectorAll('.dailyscreen-workbench dialog[aria-label="协作"]')]
       const open = dialogs.find((dialog) => dialog.open === true)
@@ -1256,7 +1256,7 @@ export async function verifyRestart({
       conflictVisible: panelText.includes('待裁决冲突') && (panelText.includes(conflictSecurity.code) || panelText.includes(synthetic.conflictId)),
     }
     evidence.screenshots.panelHeld = await ui.screenshot('05-panel-held-after-restart')
-    evidence.notes.push('冷启动后的全新页面里，会话右栏状态由宿主重新建立；「运行与诊断 → 协作诊断」按共用工作台的独立主区入口打开（与右栏共用同一实现），面板内容仍读冷启动后的 Cold Start overview。')
+    evidence.notes.push('冷启动后的全新页面里，会话右栏状态由宿主重新建立；「插件设置 → 运行与诊断 → 协作诊断」按共用工作台的独立主区入口打开（与右栏共用同一实现），面板内容仍读冷启动后的 Cold Start overview。')
 
     const resumeA = await post(RESUME, { sessionId: sessionA })
     check(resumeA.status === 200, `${label}：POST /collaboration/resume 成功（HTTP ${resumeA.status}）`)

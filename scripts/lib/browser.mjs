@@ -1653,29 +1653,21 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       return
     }
 
-    // 诊断入口收在顶栏「⋯」菜单里（工单 02）：先开菜单，再点「运行与诊断」。
-    await evaluate(`document.querySelector('.dailyscreen-workbench .ds-more-trigger')?.click()`)
-    const menuOpened = await poll(
-      () => evaluate(`document.querySelector('.ds-more-menu [role="menuitem"]') !== null`),
-      5_000,
-    )
-    assert(menuOpened === true, `${label}：顶栏「⋯」菜单可打开`)
-    const diagnosticsClicked = await evaluate(`(() => {
-      const item = [...document.querySelectorAll('.ds-more-menu [role="menuitem"]')]
-        .find((el) => (el.innerText ?? '').trim() === '运行与诊断')
-      if (item === undefined) return 'missing'
-      item.click()
-      return 'clicked'
-    })()`)
-    assert(diagnosticsClicked === 'clicked', `${label}：菜单里的「运行与诊断」可点击（${diagnosticsClicked}）`)
+    await evaluate(`document.querySelector('.dailyscreen-workbench .ds-settings-trigger')?.click()`)
+    const diagnosticsClicked = await poll(() => evaluate(`(() => {
+      const item = document.querySelector('.ds-settings[open] nav button[aria-label^="运行与诊断"]')
+      item?.click()
+      return Boolean(item)
+    })()`), 5_000)
+    assert(diagnosticsClicked === true, `${label}：插件设置里的「运行与诊断」可点击`)
     const dialogOpen = await poll(
-      () => evaluate(`document.querySelector('.ds-diagnostics[open]') !== null`),
+      () => evaluate(`document.querySelector('.ds-settings[open] .ds-diagnostics') !== null`),
       5_000,
     )
-    assert(dialogOpen === true, `${label}：诊断对话框已打开`)
+    assert(dialogOpen === true, `${label}：运行与诊断页已打开`)
     // 调用按钮在默认折叠的技术详情里；先展开再点，和用户实际路径一致。
     const clicked = await evaluate(`(() => {
-      const dialog = document.querySelector('.ds-diagnostics[open]')
+      const dialog = document.querySelector('.ds-settings[open] .ds-diagnostics')
       const details = dialog?.querySelector('details.ds-diagnostics-detail')
       if (details !== null && details !== undefined && !details.open) details.querySelector('summary')?.click()
       const button = [...(dialog?.querySelectorAll('button') ?? [])].find((el) => (el.innerText ?? '').trim() === ${JSON.stringify(CALL_BUTTON)})
@@ -1700,8 +1692,8 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       assert(requestId !== null, `${label}：结果里带着请求身份（${requestId?.[1] ?? '未出现'}）`)
     }
     assert((await evaluate(`(() => {
-      const dialog = document.querySelector('.ds-diagnostics[open]')
-      const close = [...(dialog?.querySelectorAll('button') ?? [])].find((el) => el.innerText.trim() === '关闭诊断')
+      const dialog = document.querySelector('.ds-settings[open]')
+      const close = dialog?.querySelector('[aria-label="关闭插件设置"]')
       close?.click()
       return dialog !== null && !dialog.open
     })()`)) === true, `${label}：关闭诊断后返回业务页`)

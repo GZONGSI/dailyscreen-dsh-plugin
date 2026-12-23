@@ -160,6 +160,13 @@ export interface PluginSettings {
 export type SettingsChange = { key: 'defaultMode'; value: BusinessMode }
   | { key: 'scheduled' | 'fetchOnImport' | 'research'; value: boolean }
 
+export async function manageData<T>(input: Record<string, string>): Promise<T> {
+  const path = '/settings/storage'
+  return readJson<T>(await request(path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  }), path)
+}
+
 export async function pluginSettings(change?: SettingsChange) {
   const path = '/settings'
   return readJson<{ decisionRequired: true } | (PluginSettings & { decisionRequired: false })>(await request(path, change ? {

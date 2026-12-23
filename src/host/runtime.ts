@@ -508,6 +508,12 @@ export class PluginRuntime {
     return client.read(kind, input)
   }
 
+  async manageData(input: JsonObject): Promise<JsonObject> {
+    if (this.#switching) throw new CoreClientError('maintenance-busy', '正在切换版本')
+    const client = await this.#readyClient()
+    return client.maintenance('data-management', { ...input, owner: true })
+  }
+
   async withNativeEffect<T>(effect: () => Promise<T>): Promise<T> {
     const client = await this.#readyClient()
     return client.withNativeEffect(effect)

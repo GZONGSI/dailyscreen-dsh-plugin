@@ -243,6 +243,25 @@ function post(route: string, body: unknown): Promise<Response> {
   })
 }
 
+test('数据管理拒绝非本人、跨源、伪造权限和客户端路径', async () => {
+  const route = '/settings/storage'
+  try {
+    for (const kind of ['agent', 'share-viewer']) {
+      peer = { principal: { kind } }
+      assert.equal((await post(route, { action: 'cache', owner: true })).status, 403)
+      assert.equal((await fetch(url('/settings/cleanup.py'))).status, 403)
+    }
+    peer = { principal: { kind: 'owner' } }
+    for (const headers of [{ origin: 'https://example.org' }, { origin: 'null' }]) {
+      assert.equal((await fetch(url(route), { method: 'POST', headers, body: '{}' })).status, 403)
+    }
+    assert.equal((await post(route, { action: 'cache', directory: '../' })).status, 400)
+    assert.equal((await post(route, { action: 'cache', owner: 'true' })).status, 400)
+  } finally {
+    peer = undefined
+  }
+})
+
 test('模式、停止和批准只信宿主认证的本人，普通请求体无法调用计划内部操作', async () => {
   try {
     const route = '/business?sessionId=owner-session'

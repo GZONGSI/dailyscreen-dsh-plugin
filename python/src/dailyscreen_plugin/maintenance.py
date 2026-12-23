@@ -341,7 +341,11 @@ def _remove_files(paths: dict[str, str] | None) -> None:
 
 
 def _verify_import_archives(db: Path, digests: dict[str, str]) -> None:
-    connection = sqlite3.connect(_readonly_uri(db), uri=True)
+    # 只核验已完成的备份快照，避免只读连接重建或修改 WAL/SHM。
+    wal = db.with_name(db.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        raise OSError("备份仍有未结算的 WAL")
+    connection = sqlite3.connect(_readonly_uri(db) + "&immutable=1", uri=True)
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(import_sources)")}
         if {"archive_name", "content_digest"}.issubset(columns):

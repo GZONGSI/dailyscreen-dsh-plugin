@@ -292,7 +292,8 @@ export class CoreConnection {
       action,
     }
     if (input !== undefined) payload.input = input
-    return this.request(payload, action === 'backup' ? Math.max(this.#requestTimeoutMs, 120_000) : this.#requestTimeoutMs)
+    return this.request(payload, action === 'backup' || action === 'data-management'
+      ? Math.max(this.#requestTimeoutMs, 120_000) : this.#requestTimeoutMs)
   }
 
   /**

@@ -139,7 +139,7 @@ export function CandidateCalendar(props: {
     </div>
     {props.evaluated && <p className="ds-date-legend"><span data-evaluation="已评估">已评估</span><span data-evaluation="待评估">待评估</span></p>}
     <p className="ds-candidate-calendar-summary" aria-live="polite">{summary}</p>
-    {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「运行与诊断」。</p>}
+    {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「插件设置 → 运行与诊断」。</p>}
     <div className="ds-candidate-tool-footer">
       <div className="ds-candidate-date-presets">
         <button type="button" onClick={() => pickPreset(false)}>本日</button>

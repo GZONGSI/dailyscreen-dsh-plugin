@@ -629,7 +629,7 @@ async function verifyCombinedPath({
       await ui.start()
       const mainOpened = await ui.openMainWorkbench()
       assert(mainOpened === 'open', `${label}：独立主区工作台可打开（${mainOpened}）`)
-      const created = await ui.clickTopbarMenuItem('新建分析会话')
+      const created = await ui.clickByAria('新建分析会话')
       assert(created === 'clicked', `${label}：从主区新建分析会话（${created}）`)
       uiSession = await poll(async () => {
         const surface = await ui.evaluate(`(() => {

@@ -405,6 +405,34 @@ async function dispatch(
     return
   }
 
+  if (path === `${API_PREFIX}/settings/cleanup.py`) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可获取清理工具')
+    if (!requireMethod(req, 'GET', res)) return
+    const script = await readFile(join(runtime.pluginRoot, 'python/src/dailyscreen_plugin/cleanup.py'))
+    res.setHeader('Content-Type', 'application/octet-stream')
+    res.setHeader('Content-Disposition', 'attachment; filename="cleanup.py"')
+    res.end(script)
+    return
+  }
+
+  if (path === `${API_PREFIX}/settings/storage`) {
+    const principal = isRecord(peer) ? peer.principal : undefined
+    if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可管理数据')
+    if (!requireMethod(req, 'POST', res)) return
+    requireSameOrigin(req)
+    if ((!req.headers.origin || req.headers.origin === 'null') && req.headers['sec-fetch-site'] !== 'same-origin') {
+      throw new HttpError(403, 'cross-origin', '无法确认数据管理请求来源')
+    }
+    const body = await readJsonBody(req)
+    if (!isRecord(body) || !Object.keys(body).every(key =>
+      ['action', 'name', 'before', 'token'].includes(key) && typeof body[key] === 'string')) {
+      throw new HttpError(400, 'invalid-input', '数据管理参数无效')
+    }
+    writeJson(res, 200, await runtime.manageData(body as JsonObject))
+    return
+  }
+
   if (path === `${API_PREFIX}/settings`) {
     const principal = isRecord(peer) ? peer.principal : undefined
     if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可管理插件设置')

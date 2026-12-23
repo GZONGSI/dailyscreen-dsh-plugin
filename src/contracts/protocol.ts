@@ -204,7 +204,7 @@ export interface HelloRequestFrame {
 }
 
 /** 维护动作：冻结、备份、交班、中止、状态。由宿主在显式维护入口发起。 */
-export type MaintenanceAction = 'status' | 'freeze' | 'backup' | 'handover' | 'abort'
+export type MaintenanceAction = 'status' | 'freeze' | 'backup' | 'handover' | 'abort' | 'data-management'
 
 /**
  * 显式维护请求。

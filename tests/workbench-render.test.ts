@@ -2119,7 +2119,22 @@ function refreshButtons(elements: ElementLike[]): ElementLike[] {
   return elements.filter(element => element.type === 'button' && element.props?.['aria-label'] === '刷新')
 }
 
-test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷新」，诊断收进「⋯」菜单', async () => {
+function openDiagnostics(runtime: HookRuntime, workspace: BuiltModule, props: Record<string, unknown>, fromStatus = false) {
+  const read = () => collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  const trigger = read().find(el => el.props?.className === (fromStatus ? 'ds-status-strip' : 'ds-settings-trigger'))
+  assert.ok(trigger)
+  ;(trigger.props?.onClick as (event: unknown) => void)({ currentTarget: {} })
+  if (!fromStatus) {
+    const settings = read().find(el => el.props?.page === '常规' && el.props.onNavigate)
+    assert.ok(settings)
+    ;(settings.props?.onNavigate as (name: string) => void)('运行与诊断')
+  }
+  const result = read()
+  assert.ok(result.some(el => el.props?.page === '运行与诊断' && el.props.onNavigate))
+  return result
+}
+
+test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷新」，齿轮直达插件设置', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const props = { surface: 'main', host: {}, turnSignal: 0 }
@@ -2161,26 +2176,18 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
     false,
     '常态顶栏不出现「运行与诊断」按钮',
   )
-  const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
-  assert.ok(more !== undefined, '次级入口在「⋯」菜单')
-  ;(more.props?.onClick as () => void)()
+  const gear = elements.find(el => el.props?.['aria-label'] === '插件设置')
+  assert.ok(gear)
+  ;(gear.props?.onClick as (event: unknown) => void)({ currentTarget: {} })
   elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-  const menuItems = elements.filter((element) => element.props?.role === 'menuitem')
-  assert.deepEqual(menuItems.map((element) => elementText(element.children).trim()), ['插件设置', '运行与诊断'])
+  assert.ok(elements.some(el => el.props?.page === '常规'))
+  assert.ok(!elements.some(el => el.props?.role === 'menuitem' || el.props?.className === 'ds-diagnostics'))
 
-  // 主区有新建分析会话回调时，作为菜单第三项；窄栏仍保留可用入口。
   runtime.reset()
   const withAnalysis = { ...props, onStartAnalysis: () => ({ ok: true, message: '已新建分析会话。' }) }
   runtime.render(workspace.Workbench, withAnalysis, { runEffects: false })
   elements = collectElements(runtime.render(workspace.Workbench, withAnalysis, { runEffects: false }))
-  const trigger = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
-  ;(trigger?.props?.onClick as () => void)()
-  elements = collectElements(runtime.render(workspace.Workbench, withAnalysis, { runEffects: false }))
-  assert.deepEqual(
-    elements.filter((element) => element.props?.role === 'menuitem')
-      .map((element) => elementText(element.children).trim()),
-    ['插件设置', '运行与诊断', '新建分析会话'],
-  )
+  assert.ok(elements.some(el => el.props?.['aria-label'] === '新建分析会话'))
 })
 
 test('顶栏页签跟随宿主语言，切换语言时保持当前页签与导航目标', async () => {
@@ -2308,14 +2315,7 @@ test('诊断打开与手动重读并发时，较旧的状态响应不覆盖新�
     runtime.render(workspace.Workbench, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
     let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
-    ;(more?.props?.onClick as () => void)()
-    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const item = elements.find((element) => (
-      element.type === 'button' && elementText(element.children).trim() === '运行与诊断'
-    ))
-    ;(item?.props?.onClick as () => void)()
-    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    elements = openDiagnostics(runtime, workspace, props)
     const reread = elements.find((element) => (
       element.type === 'button' && elementText(element.children).trim() === '重新读取状态'
     ))
@@ -2339,12 +2339,11 @@ test('诊断打开与手动重读并发时，较旧的状态响应不覆盖新�
   }
 })
 
-test('诊断对话框：结论 / 运行中的 Core 分组，技术详情默认折叠', async () => {
+test('设置内的运行与诊断：结论 / 运行中的 Core 分组，技术详情默认折叠', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const props = { surface: 'main', host: {}, turnSignal: 0 }
-  runtime.render(workspace.Workbench, props, { runEffects: false })
-  const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+  const elements = openDiagnostics(runtime, workspace, props)
 
   const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
   assert.ok(conclusion !== undefined, '第一组是结论')
@@ -2456,7 +2455,8 @@ test('运行未就绪时顶栏出现状态条，点开停在诊断「结论」',
       false,
       '状态条替换而不是叠加诊断按钮',
     )
-    const core = elements.find((element) => element.props?.['aria-label'] === '运行中的 Core')
+    const diagnostics = openDiagnostics(runtime, workspace, props, true)
+    const core = diagnostics.find(element => element.props?.['aria-label'] === '运行中的 Core')
     assert.match(elementText(core), /不可用/, 'Core 阶段显示未就绪')
     assert.match(elementText(core), /2026-11-30 17:59/, '最近一次成功连接按北京时间显示')
   } finally {
@@ -2479,6 +2479,8 @@ test('Python 预检通过但 Core 失败时，结论仍显示未完成并给出�
     const props = { surface: 'main', host: {}, turnSignal: 0 }
     runtime.render(workspace.Workbench, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
+    openDiagnostics(runtime, workspace, props, true)
+    await new Promise(resolve => setImmediate(resolve))
     const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
     const conclusion = elements.find((element) => element.props?.['aria-label'] === '结论')
     assert.match(elementText(conclusion), /运行准备未完成/, 'Core 失败不能被 Python 预检结果盖住')
@@ -3040,16 +3042,7 @@ test('打开诊断先回读运行状态，结论里不再显示 Core PID', async
     runtime.render(workspace.Workbench, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
     const before = fetchStub.calls.filter((call) => call.url.includes('/status')).length
-    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
-    assert.ok(more !== undefined)
-    ;(more.props?.onClick as () => void)()
-    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const item = elements.find((element) => (
-      element.type === 'button' && elementText(element.children).trim() === '运行与诊断'
-    ))
-    assert.ok(item !== undefined)
-    ;(item.props?.onClick as () => void)()
+    let elements = openDiagnostics(runtime, workspace, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
     const after = fetchStub.calls.filter((call) => call.url.includes('/status')).length
     assert.ok(after > before, '打开诊断会主动回读运行状态')
@@ -3298,8 +3291,7 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     const props = { surface: 'main', host: {}, turnSignal: 0 }
     runtime.render(workspace.Workbench, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
-    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-
+    const elements = openDiagnostics(runtime, workspace, props)
     const gap = elements.find((element) => (
       element.props?.role === 'status' && elementText(element.children).includes('版本偏差')
     ))
@@ -3321,24 +3313,10 @@ test('本端准备版本与运行中的 Core 不同：诊断页红字说明，�
     assert.ok(detail !== undefined)
     assert.doesNotMatch(elementText(detail), /历史可切换版本|0\.9\.0-core\.26/, '技术详情不展示历史候选')
 
-    const more = elements.find((element) => element.props?.className === 'ds-more-trigger')
-    assert.ok(more !== undefined)
-    assert.equal(more.props?.['aria-label'], '更多入口（运行版本与本端准备的不同）', '「⋯」入口的可访问名给出原因')
-    assert.ok(
-      collectElements(more).some((element) => element.props?.className === 'ds-more-badge'),
-      '「⋯」入口本身带角标',
-    )
-    ;(more.props?.onClick as () => void)()
-    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
-    const item = elements.find((element) => element.props?.role === 'menuitem' &&
-      element.props['aria-label'] === '运行与诊断（运行版本与本端准备的不同）')
-    assert.ok(item !== undefined)
-    assert.equal(elementText(item.children).trim(), '运行与诊断', '角标不改变入口文案')
-    assert.equal(item.props?.['aria-label'], '运行与诊断（运行版本与本端准备的不同）')
-    assert.ok(
-      collectElements(item).some((element) => element.props?.className === 'ds-more-badge'),
-      '菜单项也带角标',
-    )
+    const gear = elements.find(el => el.props?.className === 'ds-settings-trigger')
+    assert.equal(gear?.props?.['aria-label'], '插件设置（运行版本与本端准备的不同）')
+    assert.ok(collectElements(gear).some(el => el.props?.className === 'ds-settings-badge'))
+    assert.ok(elements.some(el => el.props?.page === '运行与诊断' && el.props.versionGap))
   } finally {
     fetchStub.restore()
     restoreGlobals()
@@ -3360,6 +3338,8 @@ test('自动升级后 Core 故障才提供上次版本回退，二次确认后�
     const props = { surface: 'main', host: {}, turnSignal: 0 }
     runtime.render(workspace.Workbench, props)
     await new Promise(resolve => setTimeout(resolve, 30))
+    openDiagnostics(runtime, workspace, props)
+    await new Promise(resolve => setImmediate(resolve))
     const click = (label: string) => {
       const elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
       const button = elements.find(el => el.type === 'button' && elementText(el.children).trim() === label)
@@ -3408,7 +3388,7 @@ test(`运行版本 ${active} 与本端 .27 一致、内容相同或更新时不�
     const props = { surface: 'main', host: {}, turnSignal: 0 }
     runtime.render(workspace.Workbench, props)
     await new Promise((resolve) => setTimeout(resolve, 30))
-    let elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
+    const elements = openDiagnostics(runtime, workspace, props)
     assert.equal(
       elements.some((element) => element.props?.role === 'status' && elementText(element.children).includes('版本偏差')),
       false,
@@ -3419,11 +3399,8 @@ test(`运行版本 ${active} 与本端 .27 一致、内容相同或更新时不�
       false,
       '本端准备版本已在运行时，结论组不提供切换入口',
     )
-    const more = elements.find((element) => element.type === 'button' && element.props?.['aria-label'] === '更多入口')
-    ;(more?.props?.onClick as () => void)()
-    elements = collectElements(runtime.render(workspace.Workbench, props, { runEffects: false }))
     assert.equal(
-      elements.some((element) => element.props?.className === 'ds-more-badge'),
+      elements.some((element) => element.props?.className === 'ds-settings-badge'),
       false,
       '版本一致时入口没有角标',
     )

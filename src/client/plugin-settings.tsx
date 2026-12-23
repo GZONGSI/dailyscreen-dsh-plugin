@@ -5,11 +5,12 @@ import { ChartFields, useChartSettings } from './chart-settings.tsx'
 import { defaults, saveChart, saveLayout, setChartSharing } from './chart-preferences.ts'
 import { fixedChoice, preferenceKey, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
 import { OpenInApp } from './research-workspace.tsx'
+import { StorageSettings } from './storage-settings.tsx'
 import { messageOf } from './error.ts'
 import { TABS, topbarLabels } from './workbench-chrome.ts'
 import css from './plugin-settings.css'
 
-const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理'] as const
+const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理', '运行与诊断'] as const
 export type Category = typeof categories[number]
 const surfaces = { main: '主工作台', session: '会话右栏' }
 const tabs = topbarLabels('zh')
@@ -101,7 +102,7 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
   </>
 }
 
-function Directory({ diagnose }: { diagnose(): void }) {
+function Directory() {
   const [path, setPath] = React.useState('')
   const [notice, setNotice] = React.useState('')
   React.useEffect(() => {
@@ -119,16 +120,16 @@ function Directory({ diagnose }: { diagnose(): void }) {
         <OpenInApp directory={path} />
       </div></>}
     <p role="status">{notice}</p>
-    <button onClick={diagnose}>运行与诊断</button>
+    <StorageSettings directory={path} />
   </>
 }
 
-export function PluginSettingsDialog({ initial, compact, onClose }: {
-  initial: Category; compact: boolean; onClose(diagnose: boolean): void
+export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, onClose, children }: {
+  page: Category; compact: boolean; versionGap: boolean; onNavigate(page: Category): void
+  onClose(): void; children: React.ReactNode
 }) {
   const dialog = React.useRef<HTMLDialogElement>(null)
-  const [page, setPage] = React.useState<Category>(initial)
-  const [list, setList] = React.useState(compact && initial === '常规')
+  const [list, setList] = React.useState(compact && page === '常规')
   const [reset, setReset] = React.useState<Reset>()
   const [feedback, setFeedback] = React.useState('')
   const [, sync] = React.useReducer(n => n + 1, 0)
@@ -154,16 +155,19 @@ export function PluginSettingsDialog({ initial, compact, onClose }: {
     catch (error) { setFeedback('保存失败，请重试。' + messageOf(error)) }
   }
   function navigate(next: Category, back = false) {
-    setPage(next)
+    onNavigate(back ? '常规' : next)
     setList(back)
     setReset(undefined)
     setFeedback('')
   }
   const visible = !compact || !list
-  const diagnose = () => dialog.current?.close('diagnose')
+  const diagnose = () => navigate('运行与诊断')
+  React.useLayoutEffect(() => {
+    if (visible && page === '运行与诊断') dialog.current?.querySelector<HTMLElement>('.ds-diagnostics-section')?.focus({ preventScroll: true })
+  }, [visible, page])
   const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '图表显示' ? page : null
   return <dialog className="ds-settings" aria-label="插件设置" ref={dialog} data-compact={compact}
-    onClose={e => onClose(e.currentTarget.returnValue === 'diagnose')}
+    onClose={onClose}
     onKeyDown={e => { if (reset && e.key === 'Escape') { e.preventDefault(); setReset(undefined) } }}>
     <style>{css}</style>
     <header>
@@ -173,8 +177,11 @@ export function PluginSettingsDialog({ initial, compact, onClose }: {
     </header>
     <div className="ds-settings-layout">
       {(!compact || list) && <nav aria-label="设置分类">{categories.map(name =>
-        <button key={name} aria-current={!compact && name === page ? 'page' : undefined}
-          onClick={() => navigate(name)}>{name}{compact && <span>›</span>}</button>)}</nav>}
+        <button key={name} aria-label={name === '运行与诊断' && versionGap ? '运行与诊断（运行版本与本端准备的不同）' : name}
+          aria-current={!compact && name === page ? 'page' : undefined}
+          onClick={() => navigate(name)}>{name}
+          {name === '运行与诊断' && versionGap && <span className="ds-settings-badge" aria-hidden="true" />}
+          {compact && <span aria-hidden="true">›</span>}</button>)}</nav>}
       {visible && <section key={page} aria-label={page}>
         {!compact && <h3>{page}</h3>}
         {localError && resetTarget && <p role="alert">无法读取本地偏好。<button onClick={checkLocal}>重新读取</button></p>}
@@ -208,7 +215,8 @@ export function PluginSettingsDialog({ initial, compact, onClose }: {
             onChange={e => save(() => writePreference(PREFETCH, e.target.checked ? null : 'off'))} /></label>
           <p>预读本地行情以加快切换，不触发联网更新。</p>
         </>}
-        {page === '数据管理' && <Directory diagnose={diagnose} />}
+        {page === '数据管理' && <Directory />}
+        {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>
           {!reset ? <button onClick={() => setReset(resetTarget)}>{resetTarget === '全部' ? '恢复全部本端偏好' : '恢复本页默认设置'}</button>
             : <><p>将恢复{resetDetails[reset]}。保留浏览位置、共享开关、权限和业务数据。</p>

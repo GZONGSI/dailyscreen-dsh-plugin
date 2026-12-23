@@ -177,10 +177,15 @@ export function MarketWorkspace({ onSettings, active, refreshSignal = 0, onGoImp
   const running = run?.status === 'running' || run?.status === 'queued'
   React.useEffect(() => {
     if (!active) return
+    const requested = () => { void refresh(true) }
+    window.addEventListener(api.MARKET_REQUESTED, requested)
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh()
     }, running ? 2000 : 15_000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.removeEventListener(api.MARKET_REQUESTED, requested)
+      window.clearInterval(timer)
+    }
   }, [active, running, refresh])
 
   const send = React.useCallback(

@@ -2,6 +2,28 @@
 
 本指南适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 和 Electron。现行包、运行命令与已验证范围见[开发基线](development.md#当前基线2026-11-27)。后续候选包的组合验收见[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。
 
+## 离线清理与恢复
+
+1. 记录「插件设置 → 数据管理」中的实际目录。要移除本机数据时，可先在每个端分别清除本端偏好。卸载后无法通过工具删除这些浏览器或桌面存储项。不要清空整个站点的数据。
+2. 将 [cleanup.py](../python/src/dailyscreen_plugin/cleanup.py) 保存到数据目录外。也可以在空目录从含该工具的可信插件包提取，运行 `tar -xf 插件包.tgz package/python/src/dailyscreen_plugin/cleanup.py`。使用外部 Python 3.11 及以上版本，无需安装依赖。
+3. 停用所有使用此目录的 Profile。卸载时由各端宿主分别移除插件包。等待 Core 正常退出，遇到活动锁、未结算 WAL 或维护未结束时停止，勿手删锁或数据库伴随文件。
+4. 以下是 PowerShell 预览示例。默认目录以外的实例要替换路径。每次只选一种模式。
+
+```powershell
+python -I ./cleanup.py reset "$HOME/.dsh/dailyscreen"
+python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
+```
+
+- `reset` 删除整个业务库和伴随文件、导入原件、暂存、旧待办，包括笔记、观察组、监控与复盘、操作记录、权限、回执和库内设置。保留独立设置、程序、备份、缓存与独立成果。重新启用时创建新库。
+- `purge` 还清理可确认归属的版本、备份、运行记录、日志、缓存、研究成果和方法副本。仅在确认当前目录内的 venv 专供本插件时可另加 `--environment` 清理已识别的环境文件。系统 Python、共享解释器、未知文件、链接目标、工作区原件和外部备份不处理。
+- 核对预览后，在同一命令末尾加 `--apply --backup 'D:/Backup/dailyscreen-new.zip'`，指定目录外不存在的新文件。再次核对并输入目录名和 `DELETE`。省略 `--backup` 会明确提示无备份删除。工具逐项删除，不提供安全擦除。ZIP 含个人资料，请妥善保管。
+- 中断后先保留原 ZIP，按原模式和环境选项重新预览，核对失败项后再继续。续作时新建的 ZIP 只含剩余文件。若文件变化或无法确认归属，不要绕过保护。完成后按输出核对保留项，目录互斥文件 `worker.guard` 会保留。
+- 恢复时保持停机，先在独立空目录解压可信 ZIP，核对主库 `PRAGMA quick_check` 和 `PRAGMA foreign_key_check`，检查 `imports/` 原件。用同版本插件指向隔离副本验证业务读回。不要覆盖正在使用的目录，也不要恢复旧的 pending、运行锁或指向旧路径的运行记录。
+
+### 验证数据管理
+
+执行 `node scripts/pack.mjs` 后运行 `node scripts/verify-data-management.mjs`。脚本使用本地 03 校准样本副本、隔离 DSH Home、锁定版本 Web 和官方 Electron 内置宿主，核对共用目录、维护互斥、清理与卸载，最后清理测试副本。脚本不驱动桌面窗口。保有 core.137 安装包时，加 `--upgrade` 可在隔离 Home 的默认目录先演练旧包升级。
+
 ## 环境选择
 
 日常开发与验收复用现有 Web 和官方 Electron 实例。涉及宿主接入的验证使用独立测试数据，写入前核对插件的实际 `dataDir`，临时改过的配置在验证结束后恢复。
