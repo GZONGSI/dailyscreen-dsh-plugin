@@ -243,6 +243,29 @@ function post(route: string, body: unknown): Promise<Response> {
   })
 }
 
+test('桌面转发移除来源头后，设置页仍能统计、预览并确认', async () => {
+  const { manageData } = await import('../src/client/api.ts')
+  const original = runtime.manageData
+  const send = globalThis.fetch
+  try {
+    peer = { principal: { kind: 'owner' } }
+    runtime.manageData = async body => body
+    globalThis.fetch = (path, init) => {
+      const headers = new Headers(init?.headers)
+      headers.delete('origin')
+      headers.delete('sec-fetch-site')
+      return send(new URL(String(path), origin), { ...init, headers })
+    }
+    for (const input of [{ action: 'inventory' }, { action: 'cache' }, { token: 'preview' }] as Record<string, string>[]) {
+      assert.deepEqual(await manageData(input), input)
+    }
+  } finally {
+    globalThis.fetch = send
+    runtime.manageData = original
+    peer = undefined
+  }
+})
+
 test('数据管理拒绝非本人、跨源、伪造权限和客户端路径', async () => {
   const route = '/settings/storage'
   try {
@@ -252,7 +275,11 @@ test('数据管理拒绝非本人、跨源、伪造权限和客户端路径', as
       assert.equal((await fetch(url('/settings/cleanup.py'))).status, 403)
     }
     peer = { principal: { kind: 'owner' } }
-    for (const headers of [{ origin: 'https://example.org' }, { origin: 'null' }]) {
+    const marked = { 'x-dailyscreen-storage': '1', 'content-type': 'application/json' }
+    for (const headers of [
+      { 'content-type': 'application/json' }, { ...marked, origin: 'https://example.org' },
+      { ...marked, origin: 'null' }, { ...marked, 'sec-fetch-site': 'cross-site' },
+    ]) {
       assert.equal((await fetch(url(route), { method: 'POST', headers, body: '{}' })).status, 403)
     }
     assert.equal((await post(route, { action: 'cache', directory: '../' })).status, 400)

@@ -163,7 +163,9 @@ export type SettingsChange = { key: 'defaultMode'; value: BusinessMode }
 export async function manageData<T>(input: Record<string, string>): Promise<T> {
   const path = '/settings/storage'
   return readJson<T>(await request(path, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', mode: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-dailyscreen-storage': '1' },
+    body: JSON.stringify(input),
   }), path)
 }
 

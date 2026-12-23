@@ -22,6 +22,8 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 
 ### 验证数据管理
 
+如果「存储空间」显示「无法确认数据管理请求来源」，先核对插件包与页面是否都已更新到 core.141 或更高版本。DSH Desktop 0.3.0-rc.4 在主进程校验应用来源后，转发时移除 `Origin` 和 `Sec-Fetch-Site`。验收桌面端时要保留这一条件。设置页通过同源 JSON 请求携带专用请求头，服务端仍要求宿主认证本人。不要手动补写来源头或取消鉴权。
+
 执行 `node scripts/pack.mjs` 后运行 `node scripts/verify-data-management.mjs`。脚本使用本地 03 校准样本副本、隔离 DSH Home、锁定版本 Web 和官方 Electron 内置宿主，核对共用目录、维护互斥、清理与卸载，最后清理测试副本。脚本不驱动桌面窗口。保有 core.139 安装包时，加 `--upgrade` 可在隔离 Home 的默认目录先演练旧包升级。
 
 ## 环境选择

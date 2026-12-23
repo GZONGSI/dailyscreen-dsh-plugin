@@ -421,7 +421,12 @@ async function dispatch(
     if (!isRecord(principal) || principal.kind !== 'owner') throw new HttpError(403, 'owner-required', '仅本人可管理数据')
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
-    if ((!req.headers.origin || req.headers.origin === 'null') && req.headers['sec-fetch-site'] !== 'same-origin') {
+    // Desktop 的 forwardWebRequest 校验应用来源后移除这两个头。
+    // 仅在两者均缺失时接受设置页的专用请求头，跨站表单不能携带该头。
+    const { origin, 'sec-fetch-site': site } = req.headers
+    const forwarded = origin === undefined && site === undefined &&
+      req.headers['x-dailyscreen-storage'] === '1' && req.headers['content-type'] === 'application/json'
+    if (origin === 'null' || (!origin && site !== 'same-origin' && !forwarded)) {
       throw new HttpError(403, 'cross-origin', '无法确认数据管理请求来源')
     }
     const body = await readJsonBody(req)

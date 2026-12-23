@@ -65,7 +65,9 @@ async function start(profile, desktop, baseline = false) {
   assert.ok(origin, profile + ' 未启动')
   const { cookie } = await loginToHost(origin, session)
   const api = (name, body) => fetch(origin + '/dailyscreen/api/' + name, {
-    headers: { cookie, origin, 'content-type': 'application/json' },
+    // 模拟官方桌面协议转发，不能给内置宿主补上已经被移除的 Origin。
+    headers: { cookie, ...(desktop ? {} : { origin }), 'content-type': 'application/json',
+      ...(name === 'settings/storage' ? { 'x-dailyscreen-storage': '1' } : {}) },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
   })
   assert.ok(await waitFor(async () => (await api('status')).ok, 30000))
