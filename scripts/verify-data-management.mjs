@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { copyBaselineData } from './lib/release-check.mjs'
 import path from 'node:path'
@@ -39,7 +39,7 @@ async function start(profile, desktop, baseline = false) {
   const cli = createDshCli({ root, devRoot, home, packagesDir, profile, packageName, version, dshVersion, env: () => ({ ...env }) })
   assert.equal(cli.hostVersion(), dshVersion)
   cli.ensureProfile()
-  if (baseline) cli.installTarball(path.join(root, '.local/pkgs', packageName + '-0.9.0-core.137.tgz'))
+  if (baseline) cli.installTarball(path.join(root, '.local/pkgs', packageName + '-0.9.0-core.139.tgz'))
   else cli.installPlugin()
   const args = desktop ? ['--expose-internals', path.join(dsh, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'),
     dsh, path.join(home, 'profiles', profile), path.join(runtime, 'primary-runtime'),
@@ -72,7 +72,7 @@ async function start(profile, desktop, baseline = false) {
   const status = await (await api('status')).json()
   assert.equal(status.isolation.dataDir, dataDir)
   if (baseline) {
-    assert.equal(status.plugin.version, '0.9.0-core.137')
+    assert.equal(status.plugin.version, '0.9.0-core.139')
     await stop(session)
     assert.ok(await waitFor(() => !existsSync(path.join(dataDir, 'worker.lock')), 25000))
     sessions.pop()
@@ -108,6 +108,11 @@ try {
   mkdirSync(path.join(dataDir, 'market-cache'), { recursive: true })
   writeFileSync(path.join(dataDir, 'market-cache/hsjday.zip'), 'cache')
   if (upgrade) await start('storage-web', false, true)
+  writeFileSync(path.join(dataDir, 'market-cache/package.json'), JSON.stringify({
+    version: '2026-11-18', date: '2026-11-18', bytes: 5, sha256: createHash('sha256').update('cache').digest('hex'),
+  }))
+  const foreign = path.join(dataDir, 'imports', 'e'.repeat(32) + '.src')
+  writeFileSync(foreign, 'unrelated')
   const web = await start('storage-web', false)
   const desktop = await start('storage-desktop', true)
   const inventory = { action: 'inventory' }
@@ -115,6 +120,7 @@ try {
   assert.ok(initial.market.bars > 0)
   assert.deepEqual((await desktop(inventory)).market, initial.market)
   const cache = await web({ action: 'cache' })
+  assert.equal(cache.count, 2)
   await desktop({ token: cache.token }, true)
   await web({ token: cache.token })
   await web({ token: cache.token }, true)
@@ -149,6 +155,7 @@ try {
     { input: path.basename(dataDir) + '\nDELETE\n', encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
   assert.equal(run.status, 0, run.stderr)
   assert.ok(!existsSync(path.join(dataDir, 'dailyscreen.sqlite3')))
+  assert.equal(readFileSync(foreign, 'utf8'), 'unrelated')
   console.log('uninstall and offline cleanup OK', run.stdout.split('保留或未识别').at(-1).slice(0, 500))
   assert.ok(!existsSync(path.join(dataDir, 'versions', version, 'version.json')))
 } finally {

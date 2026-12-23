@@ -1,5 +1,7 @@
 """仅操作测试临时目录，校验清理、回收与停机工具。"""
+import hashlib
 import json
+import sqlite3
 import os
 import subprocess
 import sys
@@ -85,12 +87,17 @@ class OnlineTest(MarketTestBase):
         folder.mkdir(exist_ok=True)
         archive = folder / "hsjday.zip"
         unknown = folder / "personal.zip"
-        archive.write_bytes(b"cache")
+        def update_package(data):
+            archive.write_bytes(data)
+            (folder / "package.json").write_text(json.dumps(dict(
+                version="test", date="2026-11-18", bytes=len(data), sha256=cleanup.digest(archive)
+            )))
+        update_package(b"cache")
         unknown.write_bytes(b"keep")
         with self.assertRaises(ValueError):
             dm.manage(self.core, self.peer, {"action": "cache"})
         token = self.call(action="cache")["token"]
-        archive.write_bytes(b"new")
+        update_package(b"new")
         with self.assertRaises(ValueError):
             self.call(token=token)
         self.assertTrue(archive.exists())
@@ -99,10 +106,14 @@ class OnlineTest(MarketTestBase):
         member = folder / "tdx-members" / "version-123" / "000001.SZ.day"
         member.parent.mkdir(parents=True)
         member.write_bytes(b"day")
-        self.assertEqual(self.execute(action="cache")["released"], 6)
-        self.assertFalse(member.exists())
+        self.assertGreater(self.execute(action="cache")["released"], 3)
+        self.assertFalse(archive.exists())
+        self.assertTrue(member.exists())  # 无成员清单，不能凭扩展名删除
+        other = folder / "package.json"
+        other.write_text('{"name":"another-app"}')
         self.assertEqual(self.execute(action="cache")["released"], 0)
         self.assertEqual(unknown.read_bytes(), b"keep")
+        self.assertTrue(other.exists())
 
     def test_source_rebuilds_cache_without_losing_offline_chart(self):
         self.core.monitoring.pause_auto()
@@ -144,6 +155,16 @@ class OnlineTest(MarketTestBase):
                 self.call(action="backup", name=Path(item["backupDir"]).name)
         self.execute(action="backup", name=Path(first["backupDir"]).name)
         self.assertFalse(Path(first["backupDir"]).exists())
+
+    def test_invalid_runtime_cannot_unprotect_backup(self):
+        first = maintenance.create_backup(self.data_dir, self.core.storage.db_path)
+        maintenance.create_backup(self.data_dir, self.core.storage.db_path)
+        runtime_record.write_record(self.data_dir, {"maintenance": None})
+        token = self.call(action="backup", name=Path(first["backupDir"]).name)["token"]
+        (self.data_dir / cleanup.RUNTIME).write_text("{")
+        with self.assertRaises(maintenance.MaintenanceError):
+            self.call(token=token)
+        self.assertTrue(Path(first["dbPath"]).exists())
 
     def test_busy_and_no_space(self):
         with self.core.monitoring._run_lock, self.assertRaises(maintenance.MaintenanceError):
@@ -272,6 +293,11 @@ class OfflineTest(unittest.TestCase):
         original = self.root / "imports" / ("a"*32 + ".src")
         original.parent.mkdir(exist_ok=True)
         original.write_bytes(b"source")
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO import_sources VALUES ('test',0,'csv','file.csv','abc',?,?)",
+                     (cleanup.digest(original), original.name))
+        conn.commit()
+        conn.close()
         with self.db.open("rb"):
             self.assertNotEqual(self.tool("purge", "--apply").returncode, 0)
         self.assertEqual(original.read_bytes(), b"source")
@@ -281,6 +307,72 @@ class OfflineTest(unittest.TestCase):
         with zipfile.ZipFile(self.backup) as z:
             self.assertEqual(z.read(original.relative_to(self.root).as_posix()), b"source")
         self.assertFalse(original.exists())
+
+    def test_foreign_files_survive_purge(self):
+        other = self.root / "imports" / ("e"*32 + ".src")
+        other.parent.mkdir(exist_ok=True)
+        files = [other, self.root / "core.log", self.root / "market-cache/package.json"]
+        for file in files:
+            file.parent.mkdir(exist_ok=True)
+            file.write_text("personal")
+        result = self.tool("purge", "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for file in files:
+            self.assertEqual(file.read_text(), "personal")
+
+    def test_untracked_files_survive_reset_and_next_start(self):
+        from dailyscreen_plugin.imports.service import ImportService
+
+        other = self.root / "imports" / ("a"*32 + ".src")
+        other.parent.mkdir(exist_ok=True)
+        other.write_bytes(b"personal")
+        result = self.tool("reset", "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        db = Storage(self.db)
+        self.addCleanup(db.close)
+        db.migrate()
+        ImportService(db, None, self.root).prune()
+        self.assertEqual(other.read_bytes(), b"personal")
+
+    @unittest.skipUnless(os.name == "nt", "Windows 删除共享冲突")
+    def test_partial_version_can_resume_with_original_digest(self):
+        folder = self.root / "versions" / "test"
+        folder.mkdir(parents=True)
+        h = hashlib.sha256()
+        for name in ("a.py", "b.py"):
+            (folder / name).write_bytes(b"payload")
+            h.update(name.encode() + b"\0" + hashlib.sha256(b"payload").digest() + b"\n")
+        entry = dict(version="test", dir=str(folder), digest=h.hexdigest())
+        (folder / "version.json").write_text(json.dumps(entry))
+        runtime_record.write_record(self.root, {"current": entry, "versions": {"test": entry}})
+        with (folder / "b.py").open("rb"):
+            self.assertNotEqual(self.tool("purge", "--apply").returncode, 0)
+        self.assertFalse((folder / "a.py").exists())
+        self.assertTrue((folder / "version.json").exists())
+        result = self.tool("purge", "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(folder.exists())
+
+    def test_finish_interrupted_after_runtime_removal(self):
+        selected, _ = cleanup.offline_plan(self.root, "purge")
+        marker = self.root / cleanup.MARKER
+        marker.write_text(json.dumps(dict(mode="purge", files=selected, environment=False)))
+        self.assertFalse(cleanup.remove_files(self.root, selected))
+        result = self.tool("purge", "--apply", "--backup", str(self.backup))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.backup.exists())
+        self.assertTrue(self.sentinel.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows 删除共享冲突")
+    def test_busy_backup_keeps_manifest_for_retry(self):
+        folder = Path(maintenance.create_backup(self.root, self.db)["backupDir"])
+        with (folder / cleanup.DB).open("rb"):
+            self.assertNotEqual(self.tool("purge", "--apply").returncode, 0)
+        self.assertTrue((folder / "backup.json").exists())
+        done = self.tool("purge", "--apply")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(folder.exists())
 
     def test_guard_and_outside_link(self):
         lock = WorkerLock(self.root)

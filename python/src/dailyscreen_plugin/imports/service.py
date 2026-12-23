@@ -231,19 +231,18 @@ class ImportService:
     # --- 启动对账 ---
 
     def prune(self) -> dict[str, int]:
-        """启动对账：清掉没有被受理记录引用的原件，以及过期的上传暂存。"""
+        """只回收写入临时文件和过期暂存。重置后的空库不能证明未引用文件归本插件。"""
         removed_archives = 0
-        if self._imports_dir.is_dir():
-            referenced = store.archive_names(self._storage.connection)
+        if self._imports_dir.is_dir() and self._imports_dir.resolve() == self._imports_dir.absolute():
             for entry in self._imports_dir.iterdir():
-                if entry.is_file() and entry.name not in referenced:
+                if entry.is_file() and re.fullmatch(r"[0-9a-f]{32}\.src\.tmp", entry.name):
                     entry.unlink(missing_ok=True)
                     removed_archives += 1
         removed_staging = 0
-        if self._staging_dir.is_dir():
+        if self._staging_dir.is_dir() and self._staging_dir.resolve() == self._staging_dir.absolute():
             cutoff = time.time() - STAGING_TTL_SECONDS
             for entry in self._staging_dir.iterdir():
-                if entry.is_file() and entry.stat().st_mtime < cutoff:
+                if entry.is_file() and re.fullmatch(r"[0-9a-f]{32}", entry.name) and entry.stat().st_mtime < cutoff:
                     entry.unlink(missing_ok=True)
                     removed_staging += 1
         return {"archives": removed_archives, "staging": removed_staging}

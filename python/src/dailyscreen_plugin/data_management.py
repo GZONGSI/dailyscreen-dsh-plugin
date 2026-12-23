@@ -154,14 +154,17 @@ def plan(root, conn, request):
         return dict(action=action, database=sizes["database"], free=sizes["free"]), {}
     files, skipped = cleanup.scan(root)
     if action == "cache":
-        selected = {n: info for n, info in files.items() if cleanup.CACHE.fullmatch(n)}
+        selected = {n: files[n] for n in cleanup.cache_files(root, files)}
         ignored = [n for n in [*files, *skipped] if n.startswith("market-cache") and n not in selected]
     elif action == "backup":
-        state = runtime_record.maintenance_of(runtime_record.read_record(root)) or {}
+        state = cleanup.checked_record(root).get("maintenance") or {}
         item = next((b for b in backups(root, files, skipped, state) if b["name"] == request.get("name")), None)
         if not item or item["protected"]:
             raise ValueError("备份不存在、受保护或未通过校验")
-        selected = {n: info for n, info in files.items() if n.startswith("backups/" + item["name"] + "/")}
+        members = {n for n in files if n.startswith("backups/" + item["name"] + "/")}
+        selected = {n: files[n] for n in cleanup.backup_files(root, members)}
+        if set(selected) != members:
+            raise ValueError("备份在核验时发生变化，请重新预览")
         ignored = []
     else:
         raise ValueError("未知清理操作")
@@ -221,8 +224,11 @@ def manage(core, connection, request):
         if not saved or saved[0] != request["token"] or time.monotonic() - saved[1] > 120:
             raise ValueError("预览已失效，请重新预览")
         with exclusive_business(core, conn), runtime_record.runtime_lock(root):
-            if runtime_record.maintenance_phase(runtime_record.read_record(root)) not in (None, "resumed", "rolled-back"):
-                busy()
+            if (root / cleanup.RUNTIME).exists():
+                try:
+                    cleanup.checked_record(root)
+                except ValueError:
+                    busy()
             preview, selected = saved[2:]
             action = preview["action"]
             if action == "market":
@@ -242,7 +248,7 @@ def manage(core, connection, request):
                 finally:
                     core.market.cleanup_revision = secrets.token_hex(12)
             else:
-                failed = cleanup.remove_files(root, selected)
+                failed = cleanup.remove_files(root, selected, stop_on_error=True)
             after = db_sizes(conn, root)
             released = before["total"] - after["total"] if not selected else sum(
                 size for name, (size, _, _) in selected.items() if not (root / name).exists()

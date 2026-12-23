@@ -71,7 +71,7 @@ def scan(root: Path) -> tuple[dict, list[str]]:
     return files, sorted(skipped)
 
 
-def remove_files(root: Path, files: dict) -> list[str]:
+def remove_files(root: Path, files: dict, *, stop_on_error=False) -> list[str]:
     failed = []
     directories = set()
     for name, expected in files.items():
@@ -91,6 +91,8 @@ def remove_files(root: Path, files: dict) -> list[str]:
             path.unlink()
         except (OSError, ValueError) as exc:
             failed.append(f"{name}（{exc}）")
+            if stop_on_error:
+                break
     for folder in sorted(directories, key=lambda p: len(p.parts), reverse=True):
         try:
             if folder.resolve() == folder and plain(folder):
@@ -112,7 +114,64 @@ def read_json(path):
     return data
 
 
-def version_files(root, files, record):
+def cache_files(root, files):
+    """只认领有来源清单的包和成员。未知文件留在原处。"""
+    for name in files:
+        if name not in ("market-cache/package.json", "market-cache/package.json.tmp",
+                        "market-cache/tdx-members.json", "market-cache/tdx-members.json.tmp"):
+            continue
+        try:
+            meta = read_json(root / name)
+        except (ValueError, OSError):
+            continue
+        if not isinstance(meta.get("version"), str):
+            continue
+        if name.startswith("market-cache/package."):
+            if not (isinstance(meta.get("date"), str) and isinstance(meta.get("bytes"), int)
+                    and re.fullmatch("[a-f0-9]{64}", str(meta.get("sha256")))):
+                continue
+            archive = "market-cache/hsjday.zip" + (".part" if name.endswith(".tmp") else "")
+            if archive in files:
+                if files[archive][0] != meta["bytes"] or digest(root / archive) != meta["sha256"]:
+                    continue
+                yield archive
+        else:
+            if meta.get("format") != "tdx-members-v1" or not isinstance(meta.get("members"), dict):
+                continue
+            for key, row in meta["members"].items():
+                path = f"market-cache/{meta.get('dir')}/{key}.day"
+                if (CACHE.fullmatch(path) and path in files and isinstance(row, dict)
+                        and digest(root / path) == row.get("sha256")):
+                    yield path
+        yield name
+
+
+def owned_log(path):
+    with path.open("rb") as stream:
+        return bool(re.match(rb"\d{4}-\d\d-\d\dT\S+ \[dailyscreen-core\] ", stream.readline(160)))
+
+
+def owned_diagnostic(root, name):
+    try:
+        if name.startswith(".core-host/"):
+            return {"instanceId", "connectionId", "token", "savedAt"} <= read_json(root / name).keys()
+        if name == "core-startup.json":
+            failure = read_json(root / name)
+            return failure.get("dataDir") == str(root) and {"attempt", "code", "pid"} <= failure.keys()
+        with (root / name).open(encoding="utf8") as stream:
+            for line in stream:
+                event = json.loads(line)
+                if (not isinstance(event, dict) or not {"at", "version"} <= event.keys()
+                        or not (event.get("ok") is True or "code" in event)):
+                    return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def version_files(root, files, record, previous=None):
+    # 续作时将已删文件的摘要补回，仍以运行记录和版本清单的整包摘要为准。
+    removed = {n: sha for n, sha in (previous or {}).get("payload", {}).items() if n not in files}
     for key, entry in record.get("versions", {}).items():
         prefix = f"versions/{key}/"
         manifest = prefix + "version.json"
@@ -122,21 +181,22 @@ def version_files(root, files, record):
             meta = read_json(root / manifest)
         except (ValueError, OSError):
             continue
-        names = sorted(n for n in files if n.startswith(prefix) and n != manifest and "/__pycache__/" not in n)
+        names = sorted(n for n in (*files, *removed) if n.startswith(prefix)
+                       and n != manifest and "/__pycache__/" not in n)
         h = hashlib.sha256()
         for name in names:
-            h.update(name[len(prefix):].encode() + b"\0" + bytes.fromhex(digest(root / name)) + b"\n")
+            h.update(name[len(prefix):].encode() + b"\0" + bytes.fromhex(removed[name] if name in removed else digest(root / name)) + b"\n")
         if meta.get("version") == key and meta.get("digest") == entry.get("digest") == h.hexdigest():
             yield manifest
-            yield from names
+            yield from (name for name in names if name in files)
             for name in files:
                 if name.startswith(prefix) and "/__pycache__/" in name and name.endswith(".pyc"):
                     source = name.split("/__pycache__/")[0] + "/" + Path(name).name.split(".")[0] + ".py"
-                    if source in files:
+                    if source in names:
                         yield name
 
 
-def backup_files(root, files):
+def backup_files(root, files, previous=None):
     for name in files:
         if not re.fullmatch(r"backups/[\w-]+/backup\.json", name):
             continue
@@ -149,29 +209,53 @@ def backup_files(root, files):
         if not isinstance(originals, dict) or not all(isinstance(v, dict) for v in originals.values()):
             continue
         if (meta.get("dataDir") != str(root) or meta.get("dbPath") != str(root / folder / DB)
-                or folder + DB not in files or digest(root / folder / DB) != meta.get("dbSha256")):
+                or not re.fullmatch("[a-f0-9]{64}", str(meta.get("dbSha256")))):
             continue
-        yield name
-        for part in SIDECARS:
-            if folder + part in files:
-                yield folder + part
+        if folder + DB not in files:
+            if previous and folder + DB in previous["files"] and name in previous["files"]:
+                yield name  # 库已删除，仅余上次验证过的清单
+            continue
+        if digest(root / folder / DB) != meta["dbSha256"]:
+            continue
         for group in ("imports", "staging"):
             for filename, expected in originals.get(group, {}).items():
                 file = folder + group + "/" + filename
                 if file in files and digest(root / file) == expected:
                     yield file
+        for part in reversed(SIDECARS):
+            if folder + part in files:
+                yield folder + part
+        yield name
+
+
+def checked_record(root):
+    """删除不能使用启动时对损坏记录的空值回退，否则会丢掉维护引用。"""
+    record = read_json(root / RUNTIME)
+    state = record.get("maintenance")
+    if record.get("dataDir") != str(root) or (state is not None and (
+        not isinstance(state, dict) or state.get("phase") not in ("resumed", "rolled-back")
+        or state.get("restore") is not None
+        or (state.get("backupDir") is not None and not isinstance(state["backupDir"], str))
+    )):
+        raise ValueError("目录不匹配或维护、恢复尚未完成")
+    return record
 
 
 def offline_plan(root: Path, mode: str, environment: bool = False):
     files, skipped = scan(root)
+    if RUNTIME not in files and MARKER in files and mode == "purge":
+        # 删除运行记录和移除中断标记之间退出。只允许收尾，不能再认领任何文件。
+        prior = read_json(root / MARKER)
+        names = set(prior.get("files", {}))
+        if (prior.get("mode") == mode and prior.get("environment") == environment
+                and {DB, RUNTIME} <= names and not names.intersection(files)
+                and not skipped and "worker.lock" not in files and "core-endpoint.json" not in files):
+            return {}, sorted(n for n in files if n != MARKER and not n.startswith("core-runtime.lock/"))
     if RUNTIME not in files or any(n in skipped for n in (*SIDECARS, MARKER, "worker.guard")):
         raise ValueError("缺少可信运行记录，或关键文件是链接、无法访问")
-    record = read_json(root / RUNTIME)
-    state = record.get("maintenance") or {}
-    if record.get("dataDir") != str(root) or not record.get("current") or state.get("phase") not in (
-        None, "resumed", "rolled-back"
-    ):
-        raise ValueError("目录不匹配或维护尚未完成")
+    record = checked_record(root)
+    if not isinstance(record.get("current"), dict) or not record["current"].get("version"):
+        raise ValueError("无法确认当前运行版本")
     if "worker.lock" in files or "worker.lock" in skipped:
         raise ValueError("仍有 Core 锁记录，请正常关闭各端后重试")
     if "core-endpoint.json" in files or "core-endpoint.json" in skipped:
@@ -184,34 +268,48 @@ def offline_plan(root: Path, mode: str, environment: bool = False):
             raise ValueError("上次清理未完成，请按原参数重新预览")
     else:
         previous = None
-    if (not previous and DB not in files) or files.get(DB + "-wal", (0,))[0]:
+    if (not previous and DB not in files) or files.get(DB + "-wal", (0,))[0] or DB + "-journal" in files:
         raise ValueError("业务库不存在或 WAL 未结算，请先正常启动并退出插件")
+    originals = {}
     if DB in files:
         with closing(sqlite3.connect((root / DB).as_uri() + "?immutable=1", uri=True)) as conn:
             tables = {r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
             if not {"receipts", "market_series", "monitor_rules"} <= tables:
                 raise ValueError("无法确认 DailyScreen 业务库")
-    selected = {n for n in files if n in SIDECARS or BUSINESS.fullmatch(n)}
+            originals = {"imports/" + name: value for name, value in conn.execute(
+                "SELECT archive_name, content_digest FROM import_sources"
+            )}
+    elif previous:
+        originals = previous.get("originals", {})
+    selected = {n for n in files if n in SIDECARS or BUSINESS.fullmatch(n) and (
+        not n.startswith("imports/") or n in originals and digest(root / n) == originals[n]
+    )}
     if mode == "purge":
         selected.add(RUNTIME)
-        selected.update(version_files(root, files, record))
-        selected.update(backup_files(root, files))
+        selected.update(cache_files(root, files))
+        selected.update(version_files(root, files, record, previous))
+        selected.update(backup_files(root, files, previous))
         for n in files:
-            if CACHE.fullmatch(n) or n in {
-                "core.log", "core-startup.json", "core-endpoint.json", "core-failures.json", "ai-market.disabled"
-            } or re.fullmatch(r"\.core-host/profile-[a-f0-9]+\.json", n):
+            if ((n in ("core.log", "core.log.1") and owned_log(root / n))
+                    or (n == "ai-market.disabled" and not files[n][0])):
+                selected.add(n)
+            if (n in ("core-startup.json", "core-failures.json")
+                    or re.fullmatch(r"\.core-host/profile-[a-f0-9]{24}\.json", n)) and owned_diagnostic(root, n):
                 selected.add(n)
             match = re.fullmatch(r"research-(files|methods)/([a-f0-9]{64})\.(\w+)/info\.json", n)
             if match:
                 original = n.removesuffix("info.json") + "original." + match[3]
                 if original in files and digest(root / original) == match[2]:
                     selected.update((n, original))
+                elif previous and original not in files and original in previous["files"] and n in previous["files"]:
+                    selected.add(n)
         # 仅限本人另行确认、当前记录指向的独立 venv。外部解释器永不处理。
         if environment:
             exe = Path(record["current"]["python"])
             venv = exe.parent.parent
             if not (venv.parent == root and re.fullmatch(r"venv(?:-python-[\d.]+)?", venv.name)
-                    and venv.name + "/pyvenv.cfg" in files and not sys.executable.startswith(str(venv))):
+                    and (venv.name + "/pyvenv.cfg" in files or previous and venv.name + "/pyvenv.cfg" in previous["files"])
+                    and not sys.executable.startswith(str(venv))):
                 raise ValueError("无法证明是本目录的专用环境，请使用外部 Python 并取消环境选项")
             selected.update(n for n in files if n.startswith(venv.name + "/") and
                             re.fullmatch(r"[^/]+/(?:pyvenv\.cfg|\.gitignore|Scripts/(?:pythonw?\.exe|[aA]ctivate(?:\.bat|\.ps1)?|deactivate\.bat))", n))
@@ -223,7 +321,12 @@ def offline_plan(root: Path, mode: str, environment: bool = False):
             raise ValueError("上次清理后有文件变化，停止以保护新数据")
     skipped += sorted(n for n in files if n not in selected and n != MARKER
                       and not n.startswith("core-runtime.lock/owner-"))
-    return {n: files[n] for n in sorted(selected)}, skipped
+    # 保留清单到其内容全部删完，某个文件占用时不破坏下次核验所需的证据。
+    def order(n):
+        if n.endswith(("/backup.json", "/version.json", "/info.json")) or n.startswith("market-cache/") and ".json" in n:
+            return 2, n
+        return (1 if n.endswith("/" + DB) else 0), n
+    return {n: files[n] for n in sorted(selected, key=order)}, skipped
 
 
 @contextmanager
@@ -303,21 +406,33 @@ def main():
             raise ValueError("取消")
         if offline_plan(root, args.mode, args.environment) != (selected, skipped):
             raise ValueError("范围已变化，请重新预览")
-        if args.backup:
+        if args.backup and selected:
             archive(root, selected, args.backup)
             print("已校验备份", args.backup)
         if offline_plan(root, args.mode, args.environment) != (selected, skipped):
             raise ValueError("范围已变化，请重新预览")
         if not marker.exists():
-            with marker.open("x", encoding="utf8") as f:
-                json.dump(dict(mode=args.mode, files=selected, environment=args.environment), f)
+            # 先完整落盘再发布，避免写到一半的 JSON 阻断续作。
+            temporary = root / (MARKER + "." + secrets.token_hex(8) + ".tmp")
+            with temporary.open("x", encoding="utf8") as f:
+                originals = {n: digest(root / n) for n in selected if n.startswith("imports/")}
+                payload = {n: digest(root / n) for n in selected if n.startswith("versions/")
+                           and "/__pycache__/" not in n and not n.endswith("/version.json")}
+                json.dump(dict(mode=args.mode, files=selected, environment=args.environment,
+                               originals=originals, payload=payload), f)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(temporary, marker)
+            finally:
+                temporary.unlink()
         # 旧待办清退后才能删库。主库仍被占用时保留原件，运行记录留到最后。
         remaining = selected.copy()
         runtime = remaining.pop(RUNTIME, None)
         pending = {n: remaining.pop(n) for n in selected if n.startswith("pending/")}
         database = {DB: remaining.pop(DB)} if DB in remaining else {}
         for batch in (pending, database, remaining, {RUNTIME: runtime} if runtime else {}):
-            failed = remove_files(root, batch)
+            failed = remove_files(root, batch, stop_on_error=True)
             if failed:
                 raise OSError("未完成，请按原参数重新预览：" + "、".join(failed))
         marker.unlink()
