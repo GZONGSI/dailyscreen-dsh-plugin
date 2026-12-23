@@ -2,9 +2,9 @@ import * as React from 'react'
 
 import { defaults, MA_PERIODS, readLayout, saveChart, type ChartSettings } from './chart-preferences.ts'
 import type { ChartAdjustment } from '../contracts/api.ts'
-import { GearIcon } from './icons.tsx'
+import { DetailIcon, GearIcon } from './icons.tsx'
 import { subscribePreferences, type PreferenceSurface } from './preferences.ts'
-import { button, row } from './theme.ts'
+import { button } from './theme.ts'
 
 export { MA_PERIODS, type AveragePeriod } from './chart-preferences.ts'
 
@@ -64,15 +64,20 @@ export function StockDetailMenu({ children }: { children: React.ReactNode }) {
         {children}
       </div>
     </details>
-    <dialog className="ds-observation-dialog ds-chart-settings" ref={dialog} aria-labelledby={title} onClose={() => trigger.current?.focus()}>
+    <dialog className="ds-settings ds-chart-settings" ref={dialog} aria-labelledby={title} onClose={() => trigger.current?.focus()}>
+      <header>
+        <strong id={title}>K 线设置</strong>
+        <button type="button" className="ds-settings-close" aria-label="关闭 K 线设置" onClick={() => dialog.current?.close()}><DetailIcon name="close" /></button>
+      </header>
       <form onSubmit={event => { event.preventDefault(); if (save(draft)) dialog.current?.close() }}>
-        <h3 id={title}>K 线设置</h3>
-        {error && <span role="alert">{error}</span>}
-        <ChartFields draft={draft} setDraft={setDraft} />
-        <div style={{ ...row, justifyContent: 'end' }}>
-          <button type="button" style={button(false)} onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" style={button(true)}>应用</button>
+        <div className="ds-settings-group">
+          <ChartFields draft={draft} setDraft={setDraft} />
         </div>
+        <footer>
+          {error && <p role="alert">{error}</p>}
+          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+          <button type="submit" className="ds-settings-primary">应用</button>
+        </footer>
       </form>
     </dialog>
   </>
@@ -96,7 +101,7 @@ export function ChartFields({ draft, setDraft }: { draft: ChartSettings; setDraf
   <label>显示观察组加入日<input type="checkbox" disabled={!coreSupportsChartSettings} checked={draft.showJoins && coreSupportsChartSettings}
     onChange={event => setDraft({ ...draft, showJoins: event.target.checked })} /></label>
   {coreSupportsChartSettings ? null : <small>切换到新版 Core 后可使用不复权和观察组加入日。</small>}
-  {draft.main === 'ma' && <div>均线周期 {MA_PERIODS.map(period =>
+  {draft.main === 'ma' && <div className="ds-average-periods" role="group" aria-label="均线周期"><span>均线周期</span> {MA_PERIODS.map(period =>
     <label key={period}><input type="checkbox" checked={draft.averages.includes(period)}
       onChange={event => setDraft({ ...draft, averages: event.target.checked
         ? [...draft.averages, period] : draft.averages.filter(p => p !== period) })} />{period} 日</label>)}</div>}

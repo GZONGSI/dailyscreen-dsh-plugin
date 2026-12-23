@@ -53,7 +53,7 @@ function Offline({ directory }: { directory: string }) {
       setNotice('本端偏好已清除，其他端需分别处理。')
     } catch (error) { setNotice(messageOf(error)) }
   }
-  return <details className="ds-storage-danger">
+  return <details className="ds-settings-group ds-storage-danger">
     <summary>危险操作 · 清空业务或卸载清理</summary>
     <p>普通卸载保留个人数据。清理会影响共用目录的所有端，请先备份。</p>
     <label>离线操作<select value={mode} onChange={e => setMode(e.target.value)}>
@@ -115,28 +115,34 @@ export function StorageSettings({ directory }: { directory: string }) {
   React.useEffect(() => { if (plan || notice || error) panel.current?.scrollIntoView({ block: 'nearest' }) }, [plan, notice, error])
   const disabled = busy || !!plan
   return <div className="ds-storage">
-    <div className="ds-storage-row"><strong>存储空间</strong>
+    <div className="ds-storage-row"><h3>存储空间</h3>
       <button disabled={busy} onClick={() => void run({ action: 'inventory' })}>{busy ? '处理中…' : '重新统计'}</button>
     </div>
     {data && <>
-      <p>所有使用此目录的端共用 · {new Date(data.at).toLocaleString()}</p>
-      {Object.entries(data.groups).map(([key, bytes]) => <div className="ds-storage-row" key={key}>
-        <span>{key}</span><span>{size(bytes)}</span>
-      </div>)}
-      <div className="ds-storage-row"><strong>已统计合计</strong><strong>{size(Object.values(data.groups).reduce((a,b) => a+b, 0))}</strong></div>
+      <div className="ds-settings-group">
+        <div className="ds-storage-row"><span>已统计合计<small>各端共用 · {new Date(data.at).toLocaleString()}</small></span>
+          <strong>{size(Object.values(data.groups).reduce((a,b) => a+b, 0))}</strong></div>
+        {Object.entries(data.groups).map(([key, bytes]) => <div className="ds-storage-row" key={key}>
+          <span>{key}</span><span>{size(bytes)}</span>
+        </div>)}
+      </div>
       {data.unknownCount > 0 && <p>{data.unknownCount} 项大小未知，已跳过 {data.unknown.join('、')}</p>}
       <p>数据库内可复用 {size(data.sizes.free)}，尚未释放到磁盘。</p>
       <div className="ds-settings-actions">
         <button disabled={disabled} onClick={() => void run({ action: 'cache' })}>清理行情缓存</button>
         <button disabled={disabled} onClick={() => void run({ action: 'compact' })}>压缩数据库</button>
       </div>
-      <h4>已入库行情</h4><p>{scope(data.market)}</p>
-      <label>清理此日期之前<input type="date" value={before} disabled={disabled} onChange={e => setBefore(e.target.value)} /></label>
-      <div className="ds-settings-actions">
-        <button disabled={disabled || !before} onClick={() => void run({ action: 'market', before })}>按日期清理</button>
-        <button disabled={disabled} onClick={() => void run({ action: 'market', before: 'all' })}>清理全部行情</button>
+      <h3>已入库行情</h3>
+      <div className="ds-settings-group">
+        <label><span>清理此日期之前<small>保留所选日期及以后的行情</small></span>
+          <input aria-label="清理此日期之前" type="date" value={before} disabled={disabled} onChange={e => setBefore(e.target.value)} /></label>
+        <p>{scope(data.market)}</p>
+        <div className="ds-settings-actions">
+          <button disabled={disabled || !before} onClick={() => void run({ action: 'market', before })}>按日期清理</button>
+          <button disabled={disabled} onClick={() => void run({ action: 'market', before: 'all' })}>清理全部行情</button>
+        </div>
       </div>
-      <details><summary>管理备份（{data.backups.length}）</summary>
+      <details className="ds-settings-group"><summary>管理备份（{data.backups.length}）</summary>
         {data.backups.map(item => <div className="ds-storage-row" key={item.name}>
           <span title={item.name}>{item.label === 'switch' ? '版本切换' : item.label ?? '未知'} · {item.at ? new Date(item.at).toLocaleString() : item.name}<br />
             {size(item.size)} {item.protected}</span>

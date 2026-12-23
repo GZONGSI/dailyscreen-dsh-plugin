@@ -237,7 +237,8 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
   const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
-    readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8')].join('\n')
+    readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
   const head = [style]
   const originalDocument = globalThis.document

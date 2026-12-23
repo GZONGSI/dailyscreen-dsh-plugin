@@ -5,10 +5,10 @@ import { ChartFields, useChartSettings } from './chart-settings.tsx'
 import { defaults, saveChart, saveLayout, setChartSharing } from './chart-preferences.ts'
 import { fixedChoice, preferenceKey, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
 import { OpenInApp } from './research-workspace.tsx'
+import { DetailIcon, GearIcon } from './icons.tsx'
 import { StorageSettings } from './storage-settings.tsx'
 import { messageOf } from './error.ts'
 import { TABS, topbarLabels } from './workbench-chrome.ts'
-import css from './plugin-settings.css'
 
 const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理', '运行与诊断'] as const
 export type Category = typeof categories[number]
@@ -17,6 +17,23 @@ const tabs = topbarLabels('zh')
 const views = ['card', 'list'] as const
 type Reset = '常规' | '图表显示' | '全部'
 const resetDetails = { 常规: '主区与右栏的启动页和候选视图', 图表显示: '两面的图表样式、共用方式和预取选项', 全部: '本端常规和图表显示偏好' }
+
+function CategoryIcon({ name }: { name: Category }) {
+  if (name === '常规') return <GearIcon />
+  const paths = {
+    'AI 协作': 'M12 2v4M9 2h6M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM8 11v2m8-2v2M10 16h4',
+    '行情数据': 'M3 19h18M3 14l6-6 4 4 8-8m-6 0h6v6',
+    '图表显示': 'M6 3v5m0 8v5M3 8h6v8H3zM17 3v2m0 8v8M14 5h6v8h-6z',
+    '数据管理': 'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0Zm0 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
+    '运行与诊断': 'M2 12h5l3-9 4 18 3-9h5',
+  }
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>
+}
+
+function Setting({ title, hint, children }: { title: string; hint: string; children: React.ReactElement }) {
+  return <label><span>{title}<small>{hint}</small></span>{children}</label>
+}
 
 function restore(which: Reset) {
   if (which !== '图表显示') {
@@ -68,36 +85,41 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
     return () => clearInterval(timer)
   }, [])
   return <>
-    <p>与使用同一数据目录的其他端共享。仅本人可修改。</p>
+    <h3>{market ? '行情更新' : '会话偏好'}</h3>
     {conflict && <p role="alert">两端的自动补取配置不一致，请先在运行与诊断确认目录采用值。
       <button onClick={diagnose}>运行与诊断</button></p>}
     {error && <p role="alert">{error}
       <button disabled={busy} onClick={() => void reload()}>重新读取</button>
       <button onClick={diagnose}>运行与诊断</button></p>}
     {!state && !error && !conflict && <p>正在读取设置…</p>}
-    <fieldset disabled={busy || !!error}>
-      {state && !market && <>
-        <label>新会话默认模式<select value={state.defaultMode} onChange={e => void reload({ key: 'defaultMode', value: e.target.value as api.BusinessMode })}>
-          {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select></label>
-        <p>{descriptions[state.defaultMode]}已有会话、排队消息和文件权限不变。</p>
-        <p>操作记录与撤销数据保留 60 天，过期不可查看或撤销。</p>
+    {state && <fieldset className="ds-settings-group" disabled={busy || !!error}>
+      {!market && <>
+        <Setting title="新会话默认模式" hint={descriptions[state.defaultMode]}>
+          <select aria-label="新会话默认模式" value={state.defaultMode} onChange={e => void reload({ key: 'defaultMode', value: e.target.value as api.BusinessMode })}>
+            {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </Setting>
+        <div className="ds-setting-info"><span>操作记录与撤销<small>过期后无法查看记录或撤销操作</small></span><span>保留 60 天</span></div>
       </>}
-      {market && state && <>
+      {market && <>
         {state.marketAuto !== null && <>
-          <label>后台定时更新<input type="checkbox" checked={state.marketAuto}
-            onChange={e => void reload({ key: 'scheduled', value: e.target.checked })} /></label>
-          <p>北京时间 {state.window}。{state.marketAuto !== state.scheduled && '已保存，等待 Core 应用。'}</p>
-          <label>导入后自动补取<input type="checkbox" checked={state.fetchOnImport}
-            onChange={e => void reload({ key: 'fetchOnImport', value: e.target.checked })} /></label>
-          <p>导入成功后，补取新增证券的行情。</p>
+          <Setting title="后台定时更新" hint={`北京时间 ${state.window}${state.marketAuto !== state.scheduled ? '。已保存，等待 Core 应用。' : ''}`}>
+            <input aria-label="后台定时更新" type="checkbox" checked={state.marketAuto}
+              onChange={e => void reload({ key: 'scheduled', value: e.target.checked })} />
+          </Setting>
+          <Setting title="导入后自动补取" hint="导入成功后，补取新增证券的行情">
+            <input aria-label="导入后自动补取" type="checkbox" checked={state.fetchOnImport}
+              onChange={e => void reload({ key: 'fetchOnImport', value: e.target.checked })} />
+          </Setting>
         </>}
-        <label>允许 AI 按需补取行情<input type="checkbox" checked={state.research}
-          onChange={e => void reload({ key: 'research', value: e.target.checked })} /></label>
-        <p>单次任务新增超过 200 只须确认，自主操作除外。全量更新始终须确认。关闭后仍可手动刷新，已启动的更新继续执行。</p>
+        <Setting title="允许 AI 按需补取行情" hint="单次新增超过 200 只须确认，自主操作除外。全量更新始终须确认。关闭后仍可手动刷新，已启动的更新继续执行。">
+          <input aria-label="允许 AI 按需补取行情" type="checkbox" checked={state.research}
+            onChange={e => void reload({ key: 'research', value: e.target.checked })} />
+        </Setting>
         <details><summary>行情来源</summary><p>{state.source}</p></details>
       </>}
-    </fieldset>
+    </fieldset>}
+    <p>使用同一数据目录的各端共享这些设置，仅本人可修改。{!market && '已有会话、排队消息和文件权限不变。'}</p>
     {busy && <small role="status">正在保存…</small>}
   </>
 }
@@ -112,13 +134,13 @@ function Directory() {
     }).catch(e => setNotice(messageOf(e)))
   }, [])
   return <>
-    <h4>当前数据目录</h4>
-    {path && <><p className="ds-settings-path">{path}</p>
+    <h3>当前数据目录</h3>
+    {path && <div className="ds-settings-group ds-directory"><p className="ds-settings-path">{path}</p>
       <div className="ds-settings-actions">
         <button onClick={() => void Promise.resolve().then(() => navigator.clipboard.writeText(path)).then(() => setNotice('路径已复制'))
           .catch(() => setNotice('请选中上方路径手动复制'))}>复制路径</button>
         <OpenInApp directory={path} />
-      </div></>}
+      </div></div>}
     <p role="status">{notice}</p>
     <StorageSettings directory={path} />
   </>
@@ -169,51 +191,63 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   return <dialog className="ds-settings" aria-label="插件设置" ref={dialog} data-compact={compact}
     onClose={onClose}
     onKeyDown={e => { if (reset && e.key === 'Escape') { e.preventDefault(); setReset(undefined) } }}>
-    <style>{css}</style>
     <header>
       {compact && visible && <button onClick={() => navigate(page, true)}>‹ 返回</button>}
       <strong>{compact && visible ? page : '插件设置'}</strong>
-      <button aria-label="关闭插件设置" onClick={() => dialog.current?.close()}>×</button>
+      <button className="ds-settings-close" aria-label="关闭插件设置" onClick={() => dialog.current?.close()}><DetailIcon name="close" /></button>
     </header>
     <div className="ds-settings-layout">
       {(!compact || list) && <nav aria-label="设置分类">{categories.map(name =>
         <button key={name} aria-label={name === '运行与诊断' && versionGap ? '运行与诊断（运行版本与本端准备的不同）' : name}
           aria-current={!compact && name === page ? 'page' : undefined}
-          onClick={() => navigate(name)}>{name}
+          onClick={() => navigate(name)}><CategoryIcon name={name} />{name}
           {name === '运行与诊断' && versionGap && <span className="ds-settings-badge" aria-hidden="true" />}
           {compact && <span aria-hidden="true">›</span>}</button>)}</nav>}
       {visible && <section key={page} aria-label={page}>
-        {!compact && <h3>{page}</h3>}
         {localError && resetTarget && <p role="alert">无法读取本地偏好。<button onClick={checkLocal}>重新读取</button></p>}
         {!localError && page === '常规' && <>
-          <p>仅本端生效。下次打开时使用，明确指定的跳转优先。</p>
-          {(['main', 'session'] as const).map(side => <fieldset key={side}>
-            <legend>{surfaces[side]}</legend>
-            <label>启动页面<select value={fixedChoice('tab', TABS, side)}
-              onChange={e => save(() => writePreference(preferenceKey('fixed-tab', side), e.target.value || null))}>
-              <option value="">记住上次</option>
-              {TABS.map(tab => <option key={tab} value={tab}>{tabs[tab]}</option>)}
-            </select></label>
-            <label>候选默认视图<select value={fixedChoice('candidate-view', views, side)}
-              onChange={e => save(() => writePreference(preferenceKey('fixed-candidate-view', side), e.target.value || null))}>
-              <option value="">记住上次</option><option value="list">列表</option><option value="card">卡片</option>
-            </select></label>
-          </fieldset>)}
+          {(['main', 'session'] as const).map(side => <React.Fragment key={side}>
+            <h3>{surfaces[side]}</h3>
+            <fieldset className="ds-settings-group" aria-label={surfaces[side]}>
+              <Setting title="启动页面" hint={side === 'main' ? '打开 DailyScreen 时显示的页面' : '在会话右栏打开工作台时显示的页面'}>
+                <select aria-label="启动页面" value={fixedChoice('tab', TABS, side)}
+                  onChange={e => save(() => writePreference(preferenceKey('fixed-tab', side), e.target.value || null))}>
+                  <option value="">记住上次</option>
+                  {TABS.map(tab => <option key={tab} value={tab}>{tabs[tab]}</option>)}
+                </select>
+              </Setting>
+              <Setting title="候选默认视图" hint="进入候选归类时使用的展示方式">
+                <select aria-label="候选默认视图" value={fixedChoice('candidate-view', views, side)}
+                  onChange={e => save(() => writePreference(preferenceKey('fixed-candidate-view', side), e.target.value || null))}>
+                  <option value="">记住上次</option><option value="list">列表</option><option value="card">卡片</option>
+                </select>
+              </Setting>
+            </fieldset>
+          </React.Fragment>)}
+          <p>仅在本端生效。下次打开时使用，明确指定的跳转优先。</p>
         </>}
         {(page === 'AI 协作' || page === '行情数据') && <SharedSettings category={page} diagnose={diagnose} />}
         {!localError && page === '图表显示' && <>
-          <p>仅本端生效。与个股详情的 K 线设置同步。</p>
-          <label>图表样式<select value={shared ? 'shared' : 'separate'} onChange={e =>
-            save(() => setChartSharing(e.target.value !== 'separate', e.target.value === 'session' ? 'session' : 'main'))}>
-            {shared && <option value="shared">两面共用</option>}
-            <option value="separate">分别保存</option>
-            {!shared && <><option value="main">共用主工作台样式</option><option value="session">共用右栏样式</option></>}
-          </select></label>
-          {!shared && <p>正在编辑{surfaces[surface]}。选择共用后，将替换另一面的样式。</p>}
-          <ChartFields draft={settings} setDraft={value => save(() => saveChart(surface, value))} />
-          <label>预取 K 线数据<input type="checkbox" checked={prefetchEnabled()}
-            onChange={e => save(() => writePreference(PREFETCH, e.target.checked ? null : 'off'))} /></label>
-          <p>预读本地行情以加快切换，不触发联网更新。</p>
+          <h3>图表偏好</h3>
+          <div className="ds-settings-group">
+            <Setting title="图表样式" hint={shared ? '主工作台与会话右栏共用同一套样式' : `正在编辑${surfaces[surface]}。选择共用后，将替换另一面的样式。`}>
+              <select aria-label="图表样式" value={shared ? 'shared' : 'separate'} onChange={e =>
+                save(() => setChartSharing(e.target.value !== 'separate', e.target.value === 'session' ? 'session' : 'main'))}>
+                {shared && <option value="shared">两面共用</option>}
+                <option value="separate">分别保存</option>
+                {!shared && <><option value="main">共用主工作台样式</option><option value="session">共用右栏样式</option></>}
+              </select>
+            </Setting>
+            <Setting title="预取 K 线数据" hint="预读本地行情以加快切换，不触发联网更新">
+              <input aria-label="预取 K 线数据" type="checkbox" checked={prefetchEnabled()}
+                onChange={e => save(() => writePreference(PREFETCH, e.target.checked ? null : 'off'))} />
+            </Setting>
+          </div>
+          <h3>K 线设置</h3>
+          <div className="ds-settings-group">
+            <ChartFields draft={settings} setDraft={value => save(() => saveChart(surface, value))} />
+          </div>
+          <p>仅在本端生效，与个股详情的 K 线设置同步。</p>
         </>}
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}

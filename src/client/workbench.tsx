@@ -71,6 +71,7 @@ import {
 } from './workbench-chrome.ts'
 import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import css from './workbench.css'
+import settingsCss from './plugin-settings.css'
 import monitoringCss from './monitoring.css'
 import liteLogo from './lite-logo.svg'
 
@@ -135,7 +136,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${paginationCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${paginationCss}\n${settingsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -1452,10 +1453,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <p className="ds-diag-conclusion" role="status">{conclusionText}</p>
               {attentionStep === undefined ? null : <span style={note}>下一步：{attentionStep}</span>}
               <div style={row}>
-                <button type="button" style={button(!operational)} disabled={busy} onClick={() => void onRetryPreparation()}>
+                <button type="button" className={operational ? undefined : 'ds-settings-primary'} disabled={busy} onClick={() => void onRetryPreparation()}>
                   重新准备并重试
                 </button>
-                <button type="button" style={button(false)} disabled={busy} onClick={() => void refreshStatus()}>
+                <button type="button" disabled={busy} onClick={() => void refreshStatus()}>
                   重新读取状态
                 </button>
                 {status?.worker.code !== 'core-unresponsive' ||
@@ -1463,7 +1464,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 status.worker.pid === undefined ? null : (
                   <button
                     type="button"
-                    style={button(false)}
                     disabled={busy}
                     title="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
                     onClick={() => void onRecoverCore()}
@@ -1486,10 +1486,10 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                     两端登记的自动补取配置不一致（{sharedConfig.values.map((value) => (value ? '开启' : '关闭')).join(' / ')}）：
                     确认后，两端采用同一定时更新策略。尚未单独设置的导入补取会沿用该值。
                   </span>
-                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(true)}>
+                  <button type="button" disabled={busy} onClick={() => void onAdoptConfig(true)}>
                     采用「自动补取开启」
                   </button>
-                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onAdoptConfig(false)}>
+                  <button type="button" disabled={busy} onClick={() => void onAdoptConfig(false)}>
                     采用「自动补取关闭」
                   </button>
                 </div>
@@ -1505,12 +1505,12 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                 <div style={row}>
                   {rollbackTarget === rollback ? <>
                     <span style={note}>将尝试重新连接 Core，仅回退程序，保留当前数据。两端会短暂暂停写入。</span>
-                    <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
+                    <button type="button" disabled={busy || versionSwitchOff}
                       onClick={() => { setRollbackTarget(null); void onRollback(rollback) }}>
                       确认回退到 {rollback}
                     </button>
-                    <button type="button" style={button(false)} onClick={() => setRollbackTarget(null)}>取消</button>
-                  </> : <button type="button" style={button(false)} disabled={busy || versionSwitchOff}
+                    <button type="button" onClick={() => setRollbackTarget(null)}>取消</button>
+                  </> : <button type="button" disabled={busy || versionSwitchOff}
                     onClick={() => setRollbackTarget(rollback)}>回退上次自动升级</button>}
                 </div>
               ) : null}
@@ -1544,7 +1544,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             <section className="ds-diagnostics-section" aria-label="协作与记录">
               <div style={cardHeader}>
                 <h3 className="ds-diag-heading">协作与记录</h3>
-                <button type="button" style={button(false)} aria-haspopup="dialog"
+                <button type="button" aria-haspopup="dialog"
                   title="查看已关联会话、在途写入与待裁决冲突"
                   onClick={() => {
                     setSettingsPage(null)
@@ -1631,7 +1631,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                   </ul>
                 </div>
                 <div style={row}>
-                  <button type="button" style={button(false)} disabled={busy} onClick={() => void onDiagnosticCall()}>
+                  <button type="button" disabled={busy} onClick={() => void onDiagnosticCall()}>
                     {pendingRequestId === null ? '执行一次测试调用' : '用原 requestId 重试'}
                   </button>
                 </div>

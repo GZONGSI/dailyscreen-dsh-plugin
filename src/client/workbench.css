@@ -2071,17 +2071,36 @@
   background: var(--ds-surface);
 }
 .dailyscreen-workbench .ds-market-chart-canvas { position: absolute; inset: 0; }
-.dailyscreen-workbench .ds-chart-settings form { display: grid; gap: 12px; }
-.dailyscreen-workbench .ds-chart-settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.dailyscreen-workbench .ds-chart-settings select {
-  max-width: 58%;
-  min-height: 34px;
-  padding: 4px 8px;
+.dailyscreen-workbench .ds-average-periods { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.dailyscreen-workbench .ds-average-periods label { display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 32px; }
+.dailyscreen-workbench .ds-average-periods input {
+  box-sizing: border-box;
+  cursor: pointer;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
   border: 1px solid var(--ds-control-border);
   border-radius: 8px;
   background: var(--ds-surface);
-  color: var(--ds-ink);
-  font: inherit;
+}
+.dailyscreen-workbench .ds-average-periods label:hover input { border-color: var(--ds-ink); }
+.dailyscreen-workbench .ds-average-periods input:checked { background: var(--ds-ink); border-color: var(--ds-ink); }
+.dailyscreen-workbench .ds-average-periods input:checked::before {
+  content: "";
+  width: 4px;
+  height: 9px;
+  border: solid var(--ds-surface);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.ds-average-periods > span { margin-right: auto; }
+.ds-settings[data-compact=true] .ds-average-periods > span { flex-basis: 100%; }
+@media (forced-colors: active) {
+  .dailyscreen-workbench .ds-average-periods input { appearance: auto; }
+  .dailyscreen-workbench .ds-average-periods input:checked::before { display: none; }
 }
 .dailyscreen-workbench .ds-chart-observation-events {
   position: absolute;
