@@ -188,14 +188,12 @@ class OnlineTest(MarketTestBase):
 
 class HistoryTest(MonitoringTestBase):
     def test_saved_evidence_and_plan_order_survive_cleanup(self):
-        self.prepare_r1()
-        self.run_monitor(["R1"])
-        saved = self.command("monitoring.review.save", {
-            "startDate": "2026-09-01", "endDate": TARGET, "ruleKey": "R1", "label": "留存复盘",
-        })
-        query = {"reviewId": saved["review"]["reviewId"]}
-        before = self.core.read("monitoring.review", query)
-        self.assertTrue(before["results"][0]["evidence"])
+        self.import_codes(["000001"])
+        self.refresh_market()
+        query = {"targetDate": TARGET}
+        self.command("monitoring.daily.evaluate", query)
+        before = self.core.read("monitoring.daily.results", query)
+        self.assertEqual(len(before["evaluations"]), 3)
         conn = self.core.storage.connection
         conn.executemany("INSERT INTO business_plans VALUES (?, 'test', '{}')", [("z",), ("a",)])
         conn.executemany("INSERT INTO receipts(request_id,command_name,actor_id,status,created_at,result_json) VALUES (?, 'candidate.act', 'tester', 'committed', '2026-01-01', '{}')",
@@ -215,7 +213,7 @@ class HistoryTest(MonitoringTestBase):
             preview = dm.manage(self.core, peer, dict(owner=True, action=action, before="all"))
             result = dm.manage(self.core, peer, dict(owner=True, token=preview["token"]))
             self.assertIsNone(result["backup"])
-            self.assertEqual(self.core.read("monitoring.review", query), before)
+            self.assertEqual(self.core.read("monitoring.daily.results", query), before)
             self.assertEqual(pages(), [f"page-{i}" for i in reversed(range(25))])
             self.assertEqual(rows("business_plans"), plans)
             self.assertEqual(rows("receipts"), receipts)

@@ -6,7 +6,7 @@ import { OperationHistory } from './business.tsx'
  * 壳只负责挂载面差异：右栏隐藏全屏、按容器宽度收紧布局、在原生 turn 结束、窗口重新
  * 可见、协作事实签名变化或各自业务发布签名变化时回读业务事实；页面内容（六个页签 +
  * 搜索 + 诊断 + 协作冲突提示）与数据流保持不变。行情签名只回读候选/观察/监控，
- * 监控按 `monitoring.signal` 的发布签名单独回读。引用能力由 `ReferenceProvider` 提供：
+ * 监控按 `monitoring.daily.signal` 的发布签名单独回读。引用能力由 `ReferenceProvider` 提供：
  * 会话面带上当前会话与原生输入动作，主区没有会话。
  *
  * @module client/workbench
@@ -73,6 +73,7 @@ import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
 import monitoringCss from './monitoring.css'
+import dailyCss from './daily.css'
 import liteLogo from './lite-logo.svg'
 
 /** 宿主 client 上下文里工作台需要的结构化切片（不 import 宿主包）。 */
@@ -136,7 +137,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${paginationCss}\n${settingsCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -263,7 +264,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [candidateFacts, setCandidateFacts] = React.useState(0)
   const [observationFacts, setObservationFacts] = React.useState(0)
   /**
-   * 监控事实的回读信号：监控页签可见时按 `monitoring.signal` 的发布签名推进；
+   * 监控事实的回读信号：监控页签可见时按 `monitoring.daily.signal` 的发布签名推进；
    * 可见性、协作回执与原生 turn 也会推进当前区域。Market 行情签名只用于候选/
    * 观察；监控按发布签名单独回读，不再冒充监控发布状态。
    */
@@ -312,17 +313,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     requestId: string
     error: string | null
     busy: boolean
-  } | null>(null)
-  /**
-   * 从个股详情/观察组进入周期复盘的预填。
-   *
-   * `nonce` 每次显式进入都递增，让“同一只证券/同一个组再次进入”也重新应用并切到
-   * 复盘页；工作台只传预填身份，不伪造任何浏览位置。
-   */
-  const [monitoringPrefill, setMonitoringPrefill] = React.useState<{
-    securityId?: string
-    groupId?: string
-    nonce: number
   } | null>(null)
   /** 顶栏形态：只在跨断点时换值，拖动宽度时不会逐像素重渲染整棵工作台。 */
   const [topbar, setTopbar] = React.useState<TopbarLayout>(() => topbarLayout(0))
@@ -380,7 +370,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   }
 
   /**
-   * 行情发布只回读候选/观察：监控有自己的发布签名（`monitoring.signal`），
+   * 行情发布只回读候选/观察：监控有自己的发布签名（`monitoring.daily.signal`），
    * 不再靠行情轮次推断监控是否发布了新结果。
    */
   const bumpMarketFactsForTab = (current: Tab): void => {
@@ -537,7 +527,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (stopped || document.visibilityState !== 'visible') return
       if (workbench.current === null || workbench.current.offsetParent === null) return
       try {
-        const signal = await api.fetchMonitoringSignal()
+        const signal = await api.dailyRules<{publishedSignature:string}>('signal')
         if (stopped) return
         // 首份签名也触发回读，覆盖页面初读与签名读取之间的发布。
         if (signal.publishedSignature === baseline) return
@@ -1044,18 +1034,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     return parts.join(' · ')
   }
 
-  /**
-   * 从个股详情/观察组进入周期复盘：记录预填身份并切到监控页签。
-   * 预填只带对象身份，日期范围沿用监控页默认值；真正浏览结果仍由用户显式发起。
-   */
-  const openMonitoringReview = (input: { securityId?: string; groupId?: string }): void => {
-    setMonitoringPrefill((current) => ({
-      ...(input.securityId === undefined ? {} : { securityId: input.securityId }),
-      ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
-      nonce: (current?.nonce ?? 0) + 1,
-    }))
-    setTab('monitoring')
-  }
 
   const ready = status?.ready === true
   const nextStep = status?.python.nextStep
@@ -1408,7 +1386,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               factsToken={candidateFacts}
               onGoImport={() => setTab('import')}
               onGoObservation={() => setTab('observation')}
-              onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             />
           </ChartScope.Provider>
         </WorkspacePage>
@@ -1417,7 +1394,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             <ObservationWorkspace
               active={tab === 'observation'}
               factsToken={observationFacts}
-              onOpenMonitoringReview={(input) => openMonitoringReview(input)}
             />
           </ChartScope.Provider>
         </WorkspacePage>
@@ -1425,9 +1401,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <MonitoringWorkspace
             active={tab === 'monitoring'}
             factsToken={monitoringFacts}
-            initialSecurityId={monitoringPrefill?.securityId}
-            initialGroupId={monitoringPrefill?.groupId}
-            initialNonce={monitoringPrefill?.nonce}
             onOpenSecurityDetail={openSecurityDetail}
           />
         </WorkspacePage>
@@ -1663,10 +1636,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               // Q36：笔记/观察关系变化只同步业务事实，不切页签、不动浏览位置。
               bumpCandidateFacts()
               bumpObservationFacts()
-            }}
-            onOpenMonitoringReview={(input) => {
-              setSecurityDetail(null)
-              openMonitoringReview(input)
             }}
           />
           </ChartScope.Provider>

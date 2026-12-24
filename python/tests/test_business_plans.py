@@ -351,7 +351,7 @@ class BusinessTest(CollaborationTestBase):
         self.assertEqual(plan["status"], "pending")
         self.finish(plan)
         self.start()
-        plan = self.plan([dict(action="rule", ruleKey="R1", enabled=False, note="核对")])
+        plan = self.plan([dict(action="parameters", changes={"volumeMove": {"enabled": False}})])
         self.assertEqual(plan["status"], "pending")
         self.finish(plan)
 

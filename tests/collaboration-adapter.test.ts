@@ -731,215 +731,6 @@ test('等待 idle 期间 release：旧流程不得再建立 maintenance', async 
 
 // --- 工具写入 -----------------------------------------------------------
 
-test('监控评估已受理时没有回执，响应丢失时保留原请求身份', async () => {
-  let interrupted = false
-  let priorReceipt: ReturnType<typeof fakeReceipt> | null = null
-  const { ctx, calls } = makeAdapter({
-    execute: async (input) => {
-      if (input.command.name === 'monitoring.run') {
-        if (interrupted) throw Object.assign(new Error('没有收到 worker 响应'), { code: 'request-timeout' })
-        return {
-          requestId: input.requestId, status: 'accepted', receipt: null,
-          result: { runId: 'monitor-run-1', status: 'accepted' },
-        }
-      }
-      return { requestId: input.requestId, status: 'committed', receipt: fakeReceipt(input.requestId), result: {  } }
-    },
-    read: async (kind) => (kind === 'collaboration.input' ? {  } : {}),
-    receipt: async () => {
-      if (priorReceipt !== null) return { receipt: priorReceipt, result: {} }
-      throw Object.assign(new Error('没有回执'), { code: 'receipt-not-found' })
-    },
-  })
-  const agent = fakeAgent('session-1')
-  await enterWithReference(ctx, agent, "monitor", [], "请运行监控")
-  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
-  const accepted = await monitor.execute({ action: 'run', requestId: 'monitor-request-1' }, { callId: 'monitor-call-1', agent })
-  const schema = monitor.output.schema as { properties: { receipt: unknown } }
-  assert.deepEqual(schema.properties.receipt, { oneOf: [{ type: 'object' }, { type: 'null' }] })
-  assert.deepEqual(accepted, {
-    requestId: 'monitor-request-1', status: 'accepted', receipt: null,
-    result: { runId: 'monitor-run-1', status: 'accepted' },
-  })
-  interrupted = true
-  const unknown = await monitor.execute({ action: 'run' }, { callId: 'monitor-call-2', agent }) as {
-    requestId: string; error: { code: string; nextStep: string }
-  }
-  const attempts = calls.filter((call) => call.command?.name === 'monitoring.run')
-  const retryId = attempts.at(-1)?.requestId
-  assert.ok(retryId)
-  assert.equal(unknown.error.code, 'write-unknown')
-  assert.match(unknown.error.nextStep, new RegExp(retryId))
-  assert.equal(calls.find((call) => call.method === 'receipt')?.requestId, retryId)
-
-  priorReceipt = { ...fakeReceipt('monitor-request-2'), commandName: 'monitoring.run', actorId: 'other-session' }
-  const mismatched = await monitor.execute({ action: 'run', requestId: 'monitor-request-2' }, { callId: 'monitor-call-3', agent }) as { error: { code: string } }
-  assert.equal(mismatched.error.code, 'write-unknown', '另一个会话的回执不能作为本次结果')
-})
-
-test('仅页面引用也能读监控固定结果：status/rules 无需委派，hit/hits 用引用评估条件', async () => {
-  const contextCore = makeRefCore({ reference: (refId) => monitoringPageReference(refId) })
-  const contextRead = contextCore.read!
-  const { ctx, calls } = makeAdapter({
-    execute: contextCore.execute,
-    read: async (kind, input) => {
-      if (kind === 'collaboration.context') return await contextRead(kind, input)
-      if (kind === 'monitoring.status') return { latestEvaluatedDate: '2026-09-30', rules: [] }
-      if (kind === 'monitoring.rules') return { rules: [{ ruleKey: 'R1' }], nextStep: '读到了规则' }
-      if (kind === 'monitoring.hit') {
-        return {
-          targetDate: '2026-09-30',
-          subjectKind: 'security',
-          subjectId: '600000.SH',
-          name: '贵州茅台',
-          fixed: true,
-          evidence: [{ resultId: 'monresult-1', evaluationId: 'moneval-1', ruleKey: 'R1' }],
-        }
-      }
-      if (kind === 'monitoring.hits') {
-        const evaluationIds = Array.isArray(input?.evaluationIds) ? input.evaluationIds as string[] : []
-        const matched = evaluationIds.includes('moneval-1')
-        return {
-          date: '2026-09-30',
-          dates: ['2026-09-30'],
-          hits: matched ? [{ securityId: '600000.SH', name: '贵州茅台' }] : [],
-          total: matched ? 1 : 0,
-          offset: 0,
-          limit: 50,
-          totals: {
-            subjects: matched ? 1 : 0,
-            rules: [{ ruleKey: 'R1', ruleVersion: 1, evaluated: 1, matched: 1, insufficient: 0, unknown: 0 }],
-          },
-          emptyReason: null,
-          nextStep: '按固定结果读回',
-        }
-      }
-      return {}
-    },
-  })
-  const agent = fakeAgent('session-1')
-  await enterWithReference(ctx, agent, 'message-monitor-ref', [CONTEXT_REF])
-  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
-
-  // status/rules 是全局只读事实：没有页面引用、也没有交付输入的会话也能读。
-  const stranger = fakeAgent('session-no-input')
-  const status = await monitor.execute(
-    { action: 'status' },
-    { callId: 'mon-status-ref', agent: stranger },
-  ) as Record<string, unknown>
-  assert.equal(status.latestEvaluatedDate, '2026-09-30')
-  assert.equal(calls.some((call) => call.kind === 'monitoring.status'), true)
-  const rules = await monitor.execute(
-    { action: 'rules' },
-    { callId: 'mon-rules-ref', agent: stranger },
-  ) as { rules: unknown[] }
-  assert.equal(rules.rules.length, 1)
-
-  const hit = await monitor.execute(
-    { action: 'hit' },
-    { callId: 'mon-hit-ref', agent },
-  ) as Record<string, unknown>
-  assert.equal(hit.fixed, true, '固定读回保留 Core 的 fixed')
-  assert.equal(hit.contextRef, CONTEXT_REF)
-  const hitCall = calls.find((call) => call.kind === 'monitoring.hit')
-  assert.deepEqual(hitCall?.input, {
-    date: '2026-09-30',
-    subjectKind: 'security',
-    subjectId: '600000.SH',
-    evaluationIds: ['moneval-1', 'moneval-2'],
-  })
-
-  const mismatch = await monitor.execute(
-    { action: 'hit', date: '2026-09-29' },
-    { callId: 'mon-hit-date', agent },
-  ) as { error: { code: string } }
-  assert.equal(mismatch.error.code, 'invalid-input', '显式日期必须与引用固定的评估日一致')
-
-  const hits = await monitor.execute(
-    { action: 'hits' },
-    { callId: 'mon-hits-ref', agent },
-  ) as Record<string, unknown>
-  assert.equal(hits.total, 1)
-  assert.equal(hits.fixed, true)
-  const hitsCall = [...calls].reverse().find((call) => call.kind === 'monitoring.hits')
-  assert.deepEqual(hitsCall?.input, {
-    date: '2026-09-30',
-    evaluationIds: ['moneval-1', 'moneval-2'],
-    securityIds: ['600000.SH'],
-    groupIds: [],
-    limit: 50,
-  })
-
-  // 规则调整与按需运行仍要求本次输入被单独授予监控范围。
-  const runDenied = await monitor.execute(
-    { action: 'run' },
-    { callId: 'mon-run-denied', agent: stranger },
-  ) as { error: { code: string } }
-  assert.equal(runDenied.error.code, 'input-missing')
-  const ruleDenied = await monitor.execute(
-    { action: 'rule.update', ruleKey: 'R1', expectedVersion: 1 },
-    { callId: 'mon-rule-denied', agent: stranger },
-  ) as { error: { code: string } }
-  assert.equal(ruleDenied.error.code, 'invalid-input')
-  assert.equal(calls.some((call) => call.command?.name === 'monitoring.rule.update'), false)
-})
-
-test('多条引用未指定 contextRef 时要求选择；组引用按 groupIds 读提示', async () => {
-  const contextCore = makeRefCore({
-    reference: (refId) => refId === CONTEXT_REF_2
-      ? monitoringPageReference(refId, {
-          object: { kind: 'observation-group', id: 'group-a', code: null, name: '银行组' },
-          conditions: { groupId: 'group-a' },
-        })
-      : monitoringPageReference(refId),
-  })
-  const contextRead = contextCore.read!
-  const { ctx, calls } = makeAdapter({
-    execute: contextCore.execute,
-    read: async (kind, input) => {
-      if (kind === 'collaboration.context') return await contextRead(kind, input)
-      if (kind === 'monitoring.hits') {
-        return {
-          date: '2026-09-30',
-          dates: ['2026-09-30'],
-          hits: [{ subjectKind: 'group', subjectId: 'group-a', groupId: 'group-a', name: '银行组' }],
-          total: 1,
-          offset: 0,
-          limit: 50,
-          totals: { subjects: 1, rules: [] },
-          emptyReason: null,
-          nextStep: '',
-        }
-      }
-      return {}
-    },
-  })
-  const agent = fakeAgent('session-1')
-  await enterWithReference(ctx, agent, 'message-multi-monitor', [CONTEXT_REF, CONTEXT_REF_2])
-  const monitor = ctx.tools.find((tool) => tool.name === 'dailyscreen_monitor')!
-
-  const ambiguous = await monitor.execute(
-    { action: 'hits' },
-    { callId: 'mon-hits-multi', agent },
-  ) as { error: { code: string; message: string } }
-  assert.equal(ambiguous.error.code, 'invalid-input')
-  assert.match(ambiguous.error.message, /多条引用/)
-
-  const picked = await monitor.execute(
-    { action: 'hits', contextRef: CONTEXT_REF_2 },
-    { callId: 'mon-hits-group', agent },
-  ) as { total: number }
-  assert.equal(picked.total, 1)
-  const call = calls.find((entry) => entry.kind === 'monitoring.hits')
-  assert.deepEqual(call?.input, {
-    date: '2026-09-30',
-    evaluationIds: ['moneval-1', 'moneval-2'],
-    securityIds: [],
-    groupIds: ['group-a'],
-    limit: 50,
-  })
-})
-
 test('hold/resume 响应带出原生控制结果与原因', async () => {
   const { adapter } = makeAdapter({
     execute: async (input) => {
@@ -1486,31 +1277,6 @@ test('characterize: 未知动作与缺参数都返回结构化错误码', async 
   assert.equal(unknown.error.code, 'invalid-input')
 })
 
-test('监控提示来源的页面引用可以固定（修复 conditions.source 白名单）', async () => {
-  const calls: Array<{ name: string; input?: Record<string, unknown> }> = []
-  const reference = monitoringPageReference()
-  const { adapter } = makeAdapter({
-    execute: async (input) => {
-      calls.push({ name: input.command.name, input: input.command.input as Record<string, unknown> | undefined })
-      return {
-        requestId: input.requestId,
-        status: 'committed',
-        receipt: fakeReceipt(input.requestId),
-        result: { reference, serialized: '' },
-      }
-    },
-  })
-  const fixed = await adapter.fixReference({
-    sessionId: 'session-1',
-    object: reference.object,
-    conditions: reference.conditions,
-    label: reference.label,
-  })
-  assert.equal(calls[0]?.name, 'collaboration.reference.fix')
-  assert.equal(calls[0]?.input?.conditions && (calls[0].input.conditions as { source: string }).source, 'monitoring-hits')
-  assert.equal(fixed.reference.refId, CONTEXT_REF)
-})
-
 test('路由方法的请求体缺字段时给出可定位的 400', async () => {
   const { adapter } = makeAdapter()
   await assert.rejects(adapter.hold({ sessionId: 'session-1' }), (error: unknown) => {
@@ -1593,6 +1359,29 @@ test('跨端挂起拦住这轮执行并把已领取的原消息放回原生队�
   adapter.dispose()
 })
 
+test('三榜参数试算与正式结果沿用输入范围，改参经单个业务计划提交', async () => {
+  const { adapter, ctx, calls } = makeAdapter(makeRefCore())
+  const agent = fakeAgent('session-1')
+  const monitor = ctx.tools.find(t => t.name === 'dailyscreen_monitor')!
+  const business = ctx.tools.find(t => t.name === 'dailyscreen_business')!
+  const quote = '稳步上升波动上限改为 1.5%'
+  await enterWithReference(ctx, agent, 'daily', [CONTEXT_REF], '不要把' + quote)
+  const changes = { steadyRise: { residualPct: 1.5 } }
+  await monitor.execute({ action: 'parameters' }, { agent, callId: 'catalog' })
+  await monitor.execute({ action: 'trial', date: '2026-12-22', variants: [changes] }, { agent, callId: 'trial' })
+  await monitor.execute({ action: 'daily', date: '2026-12-22' }, { agent, callId: 'actual' })
+  const reads = calls.filter(c => c.kind?.startsWith('monitoring.daily.'))
+  assert.deepEqual(reads.map(c => c.input), [{},
+    { targetDate: '2026-12-22', variants: [changes], securityIds: ['600000.SH'] },
+    { targetDate: '2026-12-22', securityIds: ['600000.SH'] }])
+  const items = [{ action: 'parameters', changes }]
+  await business.execute({ quote, intent: 'specified', items }, { agent, callId: 'update' })
+  const plans = calls.filter(c => c.command?.input?.op === 'plan')
+  assert.deepEqual(plans.map(c => c.command?.input?.items), [items])
+  assert.ok(String(plans[0]?.command?.input?.source).includes('不要把' + quote))
+  adapter.dispose()
+})
+
 test('业务工具只转发真实输入、调用和固定对象，忽略伪造批准字段', async () => {
   const { adapter, ctx, calls } = makeAdapter(makeRefCore())
   const agent = fakeAgent('session-1')
@@ -1629,4 +1418,12 @@ test('共享访客的消息不能建立任务或读取个人数据，即便伪�
   }
   assert.ok(!calls.some(c => c.command))
   adapter.dispose()
+})
+
+test('旧监控引用已退役，不能改指向当日结果', async () => {
+  const {adapter, calls} = makeAdapter({})
+  const reference = monitoringPageReference()
+  await assert.rejects(adapter.fixReference({sessionId:'session-1', object:reference.object,
+    conditions:reference.conditions, label:reference.label}), /已退役/)
+  assert.equal(calls.some(c => c.command?.name === 'collaboration.reference.fix'), false)
 })

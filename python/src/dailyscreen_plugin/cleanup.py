@@ -274,7 +274,7 @@ def offline_plan(root: Path, mode: str, environment: bool = False):
     if DB in files:
         with closing(sqlite3.connect((root / DB).as_uri() + "?immutable=1", uri=True)) as conn:
             tables = {r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
-            if not {"receipts", "market_series", "monitor_rules"} <= tables:
+            if not {"receipts", "market_series", "observation_memberships"} <= tables:
                 raise ValueError("无法确认 DailyScreen 业务库")
             originals = {"imports/" + name: value for name, value in conn.execute(
                 "SELECT archive_name, content_digest FROM import_sources"

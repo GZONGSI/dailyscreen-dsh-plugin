@@ -145,15 +145,7 @@ class SchemaTest(unittest.TestCase):
                         "research_knowledge",
                         "research_knowledge_adoptions",
                         "observation_star_events",
-                        "monitor_rules",
-                        "monitor_rule_versions",
-                        "monitor_runs",
-                        "monitor_evaluations",
-                        "monitor_results",
-                        "monitor_group_scopes",
-                        "monitor_hit_views",
-                        "monitor_reviews",
-                        "monitor_review_results",
+                        "daily_evaluations", "daily_outcomes", "daily_current", "daily_versions", "daily_work",
                     }
                     <= tables
                 )
@@ -185,12 +177,7 @@ class SchemaTest(unittest.TestCase):
                 self.assertIn("human_fingerprint", conflict_columns)
                 self.assertIn("objects_json", conflict_columns)
                 self.assertIn("agent_writes_json", conflict_columns)
-                hit_view_columns = {
-                    row[1]
-                    for row in core.storage.connection.execute(
-                        "PRAGMA table_info(monitor_hit_views)"
-                    )
-                }
-                self.assertIn("evidence_digest", hit_view_columns)
+                self.assertFalse(any(row[0].startswith("monitor_") for row in core.storage.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")))
             finally:
                 core.close()

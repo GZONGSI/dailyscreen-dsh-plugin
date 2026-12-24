@@ -61,11 +61,6 @@ export interface ObservationWorkspaceProps {
   active: boolean
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
-  /**
-   * 进入周期复盘：观察组行带 `groupId`，个股详情带 `securityId`；
-   * 由工作台切到监控页并预填对象。缺省时不显示入口。
-   */
-  onOpenMonitoringReview?: (input: { securityId?: string; groupId?: string }) => void
 }
 
 /** 观察来源的已应用条件：有当前组才带 groupId，没有就不传（不伪造关系筛选）。 */
@@ -816,16 +811,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     }}>
                     {narrow ? <DetailIcon name="rename" /> : '重命名'}
                   </button>
-                  {props.onOpenMonitoringReview === undefined ? null : (
-                    <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
-                      title="周期复盘" aria-label={`按观察组 ${groupActions.name} 进入周期复盘`}
-                      onClick={() => {
-                        setGroupActionsId(null)
-                        props.onOpenMonitoringReview?.({ groupId: groupActions.groupId })
-                      }}>
-                      {narrow ? <DetailIcon name="review" /> : '周期复盘'}
-                    </button>
-                  )}
                   <button type="button" style={{ ...button(false, true), paddingInline: 4 }} disabled={groupBusy}
                     title="删除" aria-label={`删除 ${groupActions.name}`}
                     onClick={() => {
@@ -959,7 +944,6 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     view?.state.sort ?? null,
                   )}
                   onDelivered={() => void load({ spinner: false })}
-                  onOpenMonitoringReview={props.onOpenMonitoringReview}
                 />
               )}
             </div>

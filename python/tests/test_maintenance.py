@@ -388,14 +388,14 @@ class SelfCheckIsReadOnlyTest(unittest.TestCase):
             self.assertTrue(stale.exists(), "自检阶段不清理上传暂存")
             db_path = data_dir / DB_FILENAME
             with closing(sqlite3.connect(str(db_path))) as raw:
-                monitor_runs = raw.execute("SELECT COUNT(*) FROM monitor_runs").fetchone()[0]
+                daily_evaluations = raw.execute("SELECT COUNT(*) FROM daily_evaluations").fetchone()[0]
                 market_runs = self._count(raw, "market_runs")
             core.begin_business()
             with closing(sqlite3.connect(str(db_path))) as raw:
-                after_monitor = raw.execute("SELECT COUNT(*) FROM monitor_runs").fetchone()[0]
+                after_monitor = raw.execute("SELECT COUNT(*) FROM daily_evaluations").fetchone()[0]
                 after_market = self._count(raw, "market_runs")
             self.assertGreaterEqual(after_market, market_runs)
-            self.assertGreaterEqual(after_monitor, monitor_runs)
+            self.assertGreaterEqual(after_monitor, daily_evaluations)
         finally:
             core.close()
 

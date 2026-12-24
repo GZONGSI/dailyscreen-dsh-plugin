@@ -1257,13 +1257,6 @@ class CoreServer:
                 "backup": current.get("backup"),
                 "already": True,
             }
-        # 冻结保留的手工监控队列必须在快照前落成失败事实；否则交班关闭进程时
-        # 才写库，会让备份与迁移后的数据库不一致。
-        abandon = getattr(self.core.monitoring, "abandon_queued", None)
-        if callable(abandon):
-            abandoned = int(abandon())
-            if abandoned > 0:
-                self._log(f"维护备份前把 {abandoned} 条未开始的手工监控受理标记为失败")
         try:
             backup = maintenance.create_backup(
                 self.data_dir,

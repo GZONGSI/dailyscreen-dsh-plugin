@@ -9,7 +9,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
-import { securityName } from './monitoring-views.tsx'
+
 import { candidateStateName } from './labels.ts'
 import { formatTime } from './time.ts'
 
@@ -45,7 +45,7 @@ import { useThemeVersion } from './theme-watch.ts'
 
 /** 明细每页条数；与 Core 默认页一致。 */
 const DETAIL_PAGE = 50
-/** 默认看最近 30 天，和周期复盘默认范围一致。 */
+/** 默认看最近 30 天。 */
 const DEFAULT_DAYS = 30
 const GRANULARITY_LABELS: Record<StatsGranularity, string> = {
   day: '日',
@@ -130,16 +130,14 @@ export interface BusinessStatsProps {
   factsToken?: number
   range?: { start: string; end: string }
   /**
-   * 从周期复盘带入的日期范围。`nonce` 变化时提示来源，顶部的共享范围优先。
+   * 外部带入的日期范围。`nonce` 变化时提示来源，顶部的共享范围优先。
    */
   prefill?: { startDate: string; endDate: string; nonce: number } | null
   /** 打开独立「证券详情」（Q47）：不切换页签，也不写浏览位置；未提供时不显示证券按钮。 */
   onOpenSecurityDetail?: (securityId: string) => void
-  /** 从复盘进入时返回复盘页。 */
-  onBackToReview?: () => void
 }
 
-/** 北京时间今天（`YYYY-MM-DD`）；统计默认范围与复盘共用同一日期口径。 */
+/** 北京时间今天（`YYYY-MM-DD`）。 */
 function beijingToday(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
@@ -897,11 +895,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           <div className="ds-monitor-summary ds-business-range-title">
             <h2>业务统计</h2>
             <div className="ds-monitor-toolbar">
-            {props.onBackToReview === undefined || !props.prefill ? null : (
-              <button type="button" style={button(false)} onClick={props.onBackToReview}>
-                返回周期复盘
-              </button>
-            )}
             <button type="button" style={button(false)} disabled={loading} onClick={() => void load()}>
               {loading ? '正在读取…' : '重新读取统计'}
             </button>
@@ -1312,4 +1305,11 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       </div>
     </div>
   )
+}
+
+function securityName(item: { name: string; securityId: string | null }, open?: (id: string) => void): React.ReactNode {
+  const { name, securityId } = item
+  if (!name || !securityId || !open) return name || '—'
+  return <button type="button" className="ds-monitor-security-name" title={`查看${name}的证券详情`}
+    onClick={() => open(securityId)}>{name}</button>
 }

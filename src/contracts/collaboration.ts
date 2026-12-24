@@ -562,22 +562,14 @@ export interface DailyscreenReadArgs {
 }
 
 export interface DailyscreenMonitorArgs {
-  action: 'status' | 'hits' | 'hit' | 'rules' | 'run'
+  action: 'parameters' | 'trial' | 'daily'
+  variants?: import('./protocol.ts').JsonObject[]
+  start?: string
+  version?: number
+  evaluationId?: string
   date?: string
   ruleKey?: string
   securityId?: string
-  groupId?: string
-  subjectKind?: 'security' | 'group'
-  subjectId?: string
-  ruleKeys?: string[]
-  requestId?: string
-  /**
-   * 本步采用的多条引用中要读取的那一条。
-   *
-   * 语义与 `dailyscreen_read kind=context` 相同：省略时，本步只有一条引用就用它，
-   * 多条引用会要求用 `contextRef` 指定。只有附带监控提示条件
-   * （`conditions.filters.monitoring`）的引用才能固定旧评估结果。
-   */
   contextRef?: string
 }
 
@@ -632,7 +624,7 @@ export interface OutcomeValidateView {
 /**
  * 所有领域写入的返回：真实回执 + 业务结果 + 下一步。
  *
- * `status="accepted"` 是异步命令（如 `monitoring.run`）的受理结果：`receipt` 还不是
+ * `status="accepted"` 是异步命令的受理结果：`receipt` 还不是
  * 持久事实，调用方应继续按同一 `requestId` 读回执或按 `runId` 查看运行状态。
  */
 export interface DomainToolResult {

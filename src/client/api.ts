@@ -67,23 +67,6 @@ import {
 } from '../contracts/collaboration.ts'
 import type { Command, JsonObject } from '../contracts/protocol.ts'
 import {
-  type MonitorDatesView,
-  type MonitorHitDetail,
-  type MonitorHitsView,
-  type MonitorGridView,
-  type MonitorHitViewResult,
-  type MonitorReviewSaveInput,
-  type MonitorReviewSaveResult,
-  type MonitorReviewsView,
-  type MonitorReviewView,
-  type MonitorRuleUpdateInput,
-  type MonitorRuleUpdateResult,
-  type MonitorRulesView,
-  type MonitorRunResult,
-  type MonitorSignalView,
-  type MonitorStatusView,
-} from '../contracts/monitoring.ts'
-import {
   type BusinessStatsView,
   type StatsClassificationDetailKind,
   type StatsClassificationItemsView,
@@ -628,116 +611,6 @@ export async function fetchMarketUpdate(
   )
 }
 
-// --- 监控、提示与周期复盘（工单 03） --------------------------------------
-
-/** 监控运行态：已评估交易日、规则摘要、最近一轮与待补日期。 */
-export async function fetchMonitoringStatus(): Promise<MonitorStatusView> {
-  return readJson<MonitorStatusView>(await request('/monitoring/status'), '/monitoring/status')
-}
-
-/**
- * 监控发布状态的轻量签名：工作台监控页签可见时轮询它，只有发布签名变化才回读。
- * 比每次读完整状态/提示便宜，也不需要借用 Market 的行情轮次推断。
- */
-export async function fetchMonitoringSignal(): Promise<MonitorSignalView> {
-  return readJson<MonitorSignalView>(await request('/monitoring/signal'), '/monitoring/signal')
-}
-
-/**
- * 指定起止范围内实际已评估的交易日；复盘浏览按它逐日读取。
- *
- * 日期过多时 Core 会截断并置 `truncated`，界面据此要求缩小范围，而不是静默漏读。
- */
-export async function fetchMonitoringDates(start: string, end: string): Promise<MonitorDatesView> {
-  const query = new URLSearchParams({ start, end })
-  return readJson<MonitorDatesView>(
-    await request(`/monitoring/dates?${query.toString()}`),
-    '/monitoring/dates',
-  )
-}
-
-/** 某评估日的合并提示；`date` 缺省时由 Core 取最近一个已评估交易日。 */
-export async function fetchMonitoringHits(
-  input: {
-    date?: string
-    ruleKey?: string
-    securityId?: string
-    groupId?: string
-    includeViewed?: boolean
-    offset?: number
-    limit?: number
-  } = {},
-): Promise<MonitorHitsView> {
-  const query = new URLSearchParams()
-  if (input.date !== undefined) query.set('date', input.date)
-  if (input.ruleKey !== undefined) query.set('ruleKey', input.ruleKey)
-  if (input.securityId !== undefined) query.set('securityId', input.securityId)
-  if (input.groupId !== undefined) query.set('groupId', input.groupId)
-  if (input.includeViewed !== undefined) query.set('includeViewed', String(input.includeViewed))
-  if (input.offset !== undefined) query.set('offset', String(input.offset))
-  if (input.limit !== undefined) query.set('limit', String(input.limit))
-  const suffix = query.toString() === '' ? '' : `?${query.toString()}`
-  return readJson<MonitorHitsView>(
-    await request(`/monitoring/hits${suffix}`),
-    '/monitoring/hits',
-  )
-}
-
-/** 某评估日的逐主体逐规则评估事实；矩阵与逐项核对使用。 */
-export async function fetchMonitoringGrid(input: {
-  date?: string
-  ruleKey?: string
-} = {}): Promise<MonitorGridView> {
-  const query = new URLSearchParams()
-  if (input.date !== undefined) query.set('date', input.date)
-  if (input.ruleKey !== undefined) query.set('ruleKey', input.ruleKey)
-  const suffix = query.toString() === '' ? '' : `?${query.toString()}`
-  return readJson<MonitorGridView>(
-    await request(`/monitoring/grid${suffix}`),
-    '/monitoring/grid',
-  )
-}
-
-/** 一条提示的完整依据（行情覆盖、前次结果与被复盘引用情况）。 */
-export async function fetchMonitoringHit(
-  date: string,
-  subjectKind: 'security' | 'group',
-  subjectId: string,
-  evaluationIds: readonly string[] = [],
-): Promise<MonitorHitDetail> {
-  const query = new URLSearchParams({ date, subjectKind, subjectId })
-  for (const id of evaluationIds) query.append('evaluationId', id)
-  return readJson<MonitorHitDetail>(
-    await request(`/monitoring/hit?${query.toString()}`),
-    '/monitoring/hit',
-  )
-}
-
-/** 六条监控规则的最新版本。 */
-export async function fetchMonitoringRules(): Promise<MonitorRulesView> {
-  return readJson<MonitorRulesView>(await request('/monitoring/rules'), '/monitoring/rules')
-}
-
-/** 已留存的周期复盘列表（按留存时间倒序）；结果按留存时的结果 ID 读回。 */
-export async function fetchMonitoringReviews(
-  offset = 0,
-  limit = 20,
-): Promise<MonitorReviewsView> {
-  const query = `offset=${offset}&limit=${limit}`
-  return readJson<MonitorReviewsView>(
-    await request(`/monitoring/reviews?${query}`),
-    '/monitoring/reviews',
-  )
-}
-
-/** 一次留存复盘的详情：当时的条件、摘要与按结果 ID 读回的提示行。 */
-export async function fetchMonitoringReview(reviewId: string): Promise<MonitorReviewView> {
-  return readJson<MonitorReviewView>(
-    await request(`/monitoring/review?reviewId=${encodeURIComponent(reviewId)}`),
-    '/monitoring/review',
-  )
-}
-
 /**
  * 一次领域写命令的响应体：路由按 `execute` 信封返回，业务结果在 `result` 里。
  * 与 `/execute` 共用同一错误映射；没有 `result` 的响应不能当成成功。
@@ -761,49 +634,13 @@ async function postMonitoringCommand<T>(
   return result as T
 }
 
-/** 按需运行监控评估；同一 requestId 重试不会重复发布结果。 */
-export async function runMonitoring(
-  requestId: string,
-  input: { targetDate?: string; ruleKeys?: string[]; pendingDays?: number } = {},
-): Promise<MonitorRunResult> {
-  return postMonitoringCommand<MonitorRunResult>('/monitoring/run', requestId, input)
+export async function dailyRules<T>(op: 'signal' | 'parameters' | 'preview' | 'trial' | 'results' | 'apply' | 'control' | 'board' | 'statistics' | 'evaluate', input: object = {}): Promise<T> {
+  const path = '/monitoring/daily/' + op
+  if (op === 'apply' || op === 'control' || op === 'evaluate') return postMonitoringCommand<T>(path, crypto.randomUUID(), input)
+  const response = await request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+  return readJson<T>(response, path)
 }
 
-/** 调整规则配置并生成新版本；`expectedVersion` 过期时返回 409 `state-conflict`。 */
-export async function updateMonitorRule(
-  requestId: string,
-  input: MonitorRuleUpdateInput,
-): Promise<MonitorRuleUpdateResult> {
-  return postMonitoringCommand<MonitorRuleUpdateResult>(
-    '/monitoring/rule/update',
-    requestId,
-    input,
-  )
-}
-
-/** 留存一次周期复盘，固定当时实际采用的结果 ID。 */
-export async function saveMonitoringReview(
-  requestId: string,
-  input: MonitorReviewSaveInput,
-): Promise<MonitorReviewSaveResult> {
-  return postMonitoringCommand<MonitorReviewSaveResult>(
-    '/monitoring/review/save',
-    requestId,
-    input,
-  )
-}
-
-/** 记录“已浏览”某条提示；不改变结果或列表位置。 */
-export async function markMonitoringHitViewed(
-  requestId: string,
-  input: { targetDate: string; subjectKind: 'security' | 'group'; subjectId: string },
-): Promise<MonitorHitViewResult> {
-  return postMonitoringCommand<MonitorHitViewResult>(
-    '/monitoring/hit/view',
-    requestId,
-    input,
-  )
-}
 
 // --- 业务统计（工单 04） --------------------------------------------------
 

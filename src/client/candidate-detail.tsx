@@ -61,8 +61,6 @@ export interface CandidateDetailCardProps {
   deliverFilters?: ScopeFilters | null
   /** 交付登记成功后回读当前事实；不移动浏览位置。 */
   onDelivered?: () => void | Promise<void>
-  /** 从这只证券进入周期复盘；缺省不显示入口。 */
-  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 /** 当前候选卡。 */
@@ -89,7 +87,6 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
       back={{ label: '返回列表', onClick: props.onBack }}
       onReload={props.onReload}
       reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
-      onOpenMonitoringReview={props.onOpenMonitoringReview}
       menu={<>
         <DeliverToSessionButton source="security-detail" scope={securityScope(candidate, props.deliverFilters ?? null)}
           disabled={disabled} onDelivered={props.onDelivered} />
@@ -157,11 +154,9 @@ interface CandidateDetailLayoutProps {
     filters?: ScopeFilters | null
     groupId?: string | null
   }
-  /** 从这只证券进入周期复盘（预填证券筛选并切到监控页）；缺省时不显示入口。 */
-  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
-function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference, onOpenMonitoringReview }: CandidateDetailLayoutProps): React.ReactElement {
+function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFallback, back, context, actions, menu, onReload, reference }: CandidateDetailLayoutProps): React.ReactElement {
   const [recordsId, setRecordsId] = React.useState<string | null>(null)
   React.useEffect(() => setRecordsId(null), [candidate.securityId])
   const notes = candidate.notes ?? []
@@ -217,13 +212,6 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
           <button type="button" className="ds-detail-link" aria-haspopup="dialog" onClick={() => setRecordsId(candidate.securityId)}>
             导入记录（{candidate.sourceCount}）
           </button>
-          {onOpenMonitoringReview === undefined ? null : (
-            <button type="button" className="ds-detail-link" disabled={busy}
-              title="按这只证券进入周期复盘：预填证券筛选并切到监控页的复盘子页"
-              onClick={() => onOpenMonitoringReview({ securityId: candidate.securityId })}>
-              周期复盘
-            </button>
-          )}
           {menu === undefined ? null : <StockDetailMenu>{menu}</StockDetailMenu>}
         </div>
       </header>

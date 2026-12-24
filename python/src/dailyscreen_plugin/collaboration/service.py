@@ -86,7 +86,6 @@ HUMAN_WRITE_COMMANDS = frozenset(
         "note.create",
         "note.update",
         "note.delete",
-        "monitoring.rule.update",
     )
 )
 
@@ -111,7 +110,6 @@ _HUMAN_ACTIONS = {
     "note.create": "人工新建笔记",
     "note.update": "人工修改笔记",
     "note.delete": "人工删除笔记",
-    "monitoring.rule.update": "人工调整监控规则",
 }
 
 
@@ -399,6 +397,7 @@ class CollaborationService:
                         f"页面对象引用 {target_ref} 不存在或不属于会话 "
                         f"{session_id or '（未指定）'}",
                     )
+                _check_reference_source(reference["conditions"])
                 bindings = store.bindings_for_reference(
                     conn, target_ref, native_message_id
                 )
@@ -495,6 +494,7 @@ class CollaborationService:
         session_id = normalize_session_id(payload.get("sessionId"))
         page_object = normalize_page_object(payload.get("object"))
         conditions = normalize_reference_conditions(payload.get("conditions"))
+        _check_reference_source(conditions)
         label = normalize_reference_label(payload.get("label"))
         stamp = utc_stamp(now)
         with self._storage.transaction() as conn:
@@ -557,6 +557,7 @@ class CollaborationService:
                         protocol.ERR_CONTEXT_UNAVAILABLE,
                         f"页面对象引用 {ref_id} 不存在或不属于会话 {session_id}",
                     )
+                _check_reference_source(reference["conditions"])
             for ref_id in context_refs:
                 if store.binding_row(conn, session_id, native_message_id, ref_id) is None:
                     store.insert_binding(
@@ -1215,14 +1216,6 @@ class CollaborationService:
             group = observation_store.group(conn, refreshed.get("groupId"))
             if group is not None:
                 refreshed["expectedRevision"] = group["revision"]
-        elif command == "monitoring.rule.update":
-            rule_key = refreshed.get("ruleKey")
-            if isinstance(rule_key, str):
-                from ..monitoring import store as monitoring_store
-
-                current = monitoring_store.rule(conn, rule_key)
-                if current is not None:
-                    refreshed["expectedVersion"] = current["version"]
         return refreshed
 
     @staticmethod
@@ -1436,11 +1429,6 @@ class CollaborationService:
                         objects.append({"kind": "observation-group", "id": group_id.strip()})
                 return objects, False
             return [], False
-        if command == "monitoring.rule.update":
-            rule_key = payload.get("ruleKey")
-            if isinstance(rule_key, str) and rule_key.strip():
-                return [{"kind": "monitoring-rule", "id": rule_key.strip()}], False
-            return [], False
         if command in ("note.update", "note.delete"):
             note_id = payload.get("noteId")
             if isinstance(note_id, str) and note_id.strip():
@@ -1499,3 +1487,8 @@ def _require_claimed(session: sqlite3.Row | None) -> None:
             protocol.ERR_SESSION_AMBIGUOUS,
             "会话归属不一致，请在原宿主重新指定研究范围",
         )
+
+
+def _check_reference_source(conditions):
+    if conditions.get("source") in ("monitoring-hits", "monitoring-rules") or (conditions.get("filters") or {}).get("monitoring"):
+        raise DomainError(protocol.ERR_CONTEXT_UNAVAILABLE, "旧版监控引用已退役，请从当前页面重新选取对象")

@@ -4,7 +4,7 @@
 2026-11-13 共 207 个交易日，000001.SZ 收盘价从 10.00 起每个交易日 +0.01（成交量
 1000 手起每日 +1）；前复权锚点是 2026-11-13 生效的因子 2.0，因此 2026-06-01 之前
 的收盘价翻倍（首根 20.00）。换手率只保存最近 20 个交易日（2026-10-19 起），交易日
-历只缓存最近两个月（2026-10 / 2026-11）。读取不触发更新、不写库。
+历只缓存按三榜前史补齐的五个月（2026-07 至 2026-11）。读取不触发更新、不写库。
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ class MarketAnalysisReadTest(MarketTestBase):
         self.assertEqual(result["requested"], {"start": None, "end": None})
         # 未指定日期时与工作台区间统计采用同一默认范围（缓存日历能完整判定的
         # 最早月份到最新已保存日），而不是统计全部历史。
-        self.assertEqual(result["applied"], {"start": "2026-10-01", "end": LAST_DAY})
-        self.assertEqual(result["actual"], {"start": "2026-10-09", "end": LAST_DAY})
+        self.assertEqual(result["applied"], {"start": "2026-07-01", "end": LAST_DAY})
+        self.assertEqual(result["actual"], {"start": "2026-07-01", "end": LAST_DAY})
         self.assertEqual(result["source"], "tdx.raw+sina.qfq-factor")
         self.assertEqual(result["turnoverSource"], "fixture.market")
         self.assertGreaterEqual(result["seriesVersion"], 1)
@@ -82,20 +82,20 @@ class MarketAnalysisReadTest(MarketTestBase):
         self.assertEqual(result["bars"][-1]["turnoverPct"], 1.6)
 
         statistics = result["statistics"]
-        self.assertEqual(statistics["actualStart"], "2026-10-09")
+        self.assertEqual(statistics["actualStart"], "2026-07-01")
         self.assertEqual(statistics["actualEnd"], LAST_DAY)
-        self.assertEqual(statistics["metrics"]["barCount"], 26)
+        self.assertEqual(statistics["metrics"]["barCount"], 91)
         self.assertEqual(statistics["metrics"]["endClose"], 12.06)
-        # 覆盖按已缓存交易日历判定：只有 2026-10 / 2026-11 是完整月份。
+        # 覆盖按已缓存交易日历判定：2026-07 至 2026-11 是完整月份。
         coverage = statistics["coverage"]
         self.assertTrue(coverage["calendarCovered"])
-        self.assertEqual(coverage["calendarFrom"], "2026-10-09")
+        self.assertEqual(coverage["calendarFrom"], "2026-07-01")
         self.assertEqual(coverage["calendarTo"], "2026-11-30")
-        self.assertEqual(coverage["expectedDays"], 26)
-        self.assertEqual(coverage["coveredDays"], 26)
+        self.assertEqual(coverage["expectedDays"], 91)
+        self.assertEqual(coverage["coveredDays"], 91)
         self.assertEqual(coverage["missingDays"], 0)
         self.assertEqual(coverage["turnoverCoveredDays"], 20)
-        self.assertEqual(coverage["turnoverExpectedDays"], 26)
+        self.assertEqual(coverage["turnoverExpectedDays"], 91)
         self.assertFalse(any("交易日历只覆盖" in reason for reason in result["reasons"]))
         self.assertTrue(any("换手率只保存最近" in reason for reason in result["reasons"]))
         self.assertEqual(result["reasons"], [statistics["reason"]])
@@ -305,8 +305,8 @@ class MarketAnalysisReadTest(MarketTestBase):
         # 周期聚合后的换手率不能跨日相加，保留 None；统计仍按逐日真实值计算，
         # 且与工作台一样默认采用缓存日历覆盖的最近区间。
         self.assertIsNone(full["bars"][-1]["turnoverPct"])
-        self.assertEqual(full["statistics"]["metrics"]["barCount"], 26)
-        self.assertEqual(full["applied"], {"start": "2026-10-01", "end": LAST_DAY})
+        self.assertEqual(full["statistics"]["metrics"]["barCount"], 91)
+        self.assertEqual(full["applied"], {"start": "2026-07-01", "end": LAST_DAY})
 
         start = "2026-06-01"
         bounded = self.analysis(

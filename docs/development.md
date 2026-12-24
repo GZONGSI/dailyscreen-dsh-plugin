@@ -4,7 +4,13 @@
 
 DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升级适配](../.scratch/dsh-upgrade-adaptation/ticket.md)；每个宿主版本只在该工单追加记录，不另建按版本命名的工单。
 
-## 当前基线（2026-12-18）
+## 规则榜单首次交付候选（2026-12-24）
+
+`0.9.0-core.145` 沿用 schema 40。从 core.144 更新会按算法版本 2 重核已发布交易日，旧发布可按原身份查阅。由 core.143 升级时，先用来源 Core 确认在途任务并备份，再由新 Core 迁移。升级前的回算只供试算。见[规则设计](adr/0009-rule-creation-and-evaluation.md)和[双端升级验收记录](../.scratch/2026-12-23-monitoring-redesign/issues/04-migration-and-first-delivery.md)。
+
+下文 11 月的监控和周期复盘记录、`scripts/calibrate-monitoring.py` 与 `scripts/lib/release-check.mjs` 中的旧接口场景只适用于历史版本。当前入口为「统计监控」下的三榜、业务统计和研究。规则内统计随各榜展示。
+
+## 历史发布基线（2026-12-18）
 
 | 项 | 当前 |
 | --- | --- |

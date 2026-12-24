@@ -534,68 +534,26 @@ class StorageTest(unittest.TestCase):
         # 回退版本号重放只跳过这些 ALTER。
         self.assertEqual(storage.migrate(), SCHEMA_VERSION)
 
-    def test_v20_adds_checked_signature_and_keeps_evaluations(self) -> None:
+    def test_v40_retirement_rolls_back_and_preserves_shared_data(self):
         storage = self._open()
         with storage.transaction() as conn:
-            conn.execute("ALTER TABLE monitor_evaluations DROP COLUMN checked_signature")
-            conn.execute(
-                "INSERT INTO monitor_evaluations"
-                " (evaluation_id, rule_key, rule_version, target_date, scope_digest,"
-                "  input_digest, identity, status, created_at)"
-                " VALUES ('monev-old', 'R1', 1, '2026-11-13', 'scope', 'input',"
-                " 'identity-old', 'published', '2026-11-13T10:00:00.000Z')"
-            )
-            conn.execute("UPDATE schema_meta SET version = 19")
-        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
-        columns = {
-            row[1]
-            for row in storage.connection.execute("PRAGMA table_info(monitor_evaluations)")
-        }
-        self.assertIn("checked_signature", columns)
-        row = storage.connection.execute(
-            "SELECT rule_key, checked_signature FROM monitor_evaluations"
-            " WHERE evaluation_id = 'monev-old'"
-        ).fetchone()
-        self.assertEqual(row["rule_key"], "R1")
-        self.assertIsNone(row["checked_signature"])
+            conn.execute("UPDATE schema_meta SET version=39")
+            conn.execute("CREATE TABLE monitor_rules (rule_key TEXT)")
+            conn.execute("CREATE TABLE monitor_review_results (id TEXT)")
+            conn.execute("INSERT INTO monitor_review_results VALUES ('old')")
+            conn.execute("CREATE VIEW monitor_runs AS SELECT 1")
+            conn.execute("INSERT INTO daily_work VALUES (1, '{}')")
+        with self.assertRaises(sqlite3.OperationalError):
+            storage.migrate()
+        self.assertEqual(storage.connection.execute("SELECT version FROM schema_meta").fetchone()[0], 39)
+        self.assertEqual(storage.connection.execute("SELECT id FROM monitor_review_results").fetchone()[0], "old")
+        with storage.transaction() as conn:
+            conn.execute("DROP VIEW monitor_runs")
+        for _ in range(2):
+            self.assertEqual(storage.migrate(), SCHEMA_VERSION)
+            self.assertEqual(storage.connection.execute("SELECT state FROM daily_work").fetchone()[0], "{}")
+            self.assertFalse(storage.connection.execute("SELECT name FROM sqlite_master WHERE name GLOB 'monitor_*'").fetchall())
 
-    def test_v19_adds_hit_view_evidence_digest_and_keeps_viewed_rows(self) -> None:
-        storage = self._open()
-        with storage.transaction() as conn:
-            # 回到 v18 的真实表形：没有 evidence_digest，已有浏览记录必须保留。
-            conn.execute("DROP TABLE monitor_hit_views")
-            conn.execute(
-                """
-                CREATE TABLE monitor_hit_views (
-                  target_date  TEXT NOT NULL,
-                  subject_kind TEXT NOT NULL,
-                  subject_id   TEXT NOT NULL,
-                  actor_id     TEXT NOT NULL DEFAULT '',
-                  viewed_at    TEXT NOT NULL,
-                  PRIMARY KEY (target_date, subject_kind, subject_id)
-                )
-                """
-            )
-            conn.execute(
-                "INSERT INTO monitor_hit_views"
-                " (target_date, subject_kind, subject_id, actor_id, viewed_at)"
-                " VALUES ('2026-11-13', 'security', '000001.SZ', 'web-panel',"
-                " '2026-11-13T10:00:00.000Z')"
-            )
-            conn.execute("UPDATE schema_meta SET version = 18")
-        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
-        columns = {
-            row[1] for row in storage.connection.execute("PRAGMA table_info(monitor_hit_views)")
-        }
-        self.assertIn("evidence_digest", columns)
-        row = storage.connection.execute(
-            "SELECT viewed_at, evidence_digest FROM monitor_hit_views"
-            " WHERE target_date = '2026-11-13'"
-        ).fetchone()
-        self.assertEqual(row["viewed_at"], "2026-11-13T10:00:00.000Z")
-        self.assertIsNone(row["evidence_digest"])
-        # 再迁移一次不做任何改动。
-        self.assertEqual(storage.migrate(), SCHEMA_VERSION)
 
     def test_migration_does_not_swallow_other_duplicate_columns(self) -> None:
         storage = Storage(self.db_path)

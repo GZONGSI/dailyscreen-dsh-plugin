@@ -61,8 +61,6 @@ export interface CandidateWorkspaceProps {
   factsToken?: number
   onGoImport: () => void
   onGoObservation: () => void
-  /** 从当前候选的个股详情进入周期复盘；缺省不显示入口。 */
-  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 async function invoke(name: string, input: Record<string, unknown>, requestId: string): Promise<JsonObject> {
@@ -1240,7 +1238,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 onReload={() => void load(false)}
                 deliverFilters={queue === null ? null : deliveryFilters(queue)}
                 onDelivered={() => reloadFacts()}
-                onOpenMonitoringReview={props.onOpenMonitoringReview}
               />
             )}
             </div>

@@ -40,8 +40,6 @@ export interface SecurityDetailCardProps {
   deliverFilters?: ScopeFilters | null
   /** 交付登记成功后回读当前事实；不移动浏览位置。 */
   onDelivered?: () => void | Promise<void>
-  /** 从这只观察证券进入周期复盘；缺省不显示入口。 */
-  onOpenMonitoringReview?: (input: { securityId: string }) => void
 }
 
 const PAGES = ['行情', '观察', '笔记', '导入记录'] as const
@@ -117,8 +115,6 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
       <section key={candidate.securityId} id={`${id}-panel-1`} role="tabpanel" aria-labelledby={`${id}-tab-1`} hidden={page !== 1}>
         <div style={stack}>
           <GroupStarSection security={candidate} busy={props.busy} onChanged={props.onReload} />
-          {props.onOpenMonitoringReview && <button type="button" style={{ ...button(false), alignSelf: 'flex-start' }}
-            disabled={props.busy} onClick={() => props.onOpenMonitoringReview?.({ securityId: candidate.securityId })}>周期复盘</button>}
           {page === 1 && <SecurityRecordsView key={candidate.securityId} stock={candidate} records="observation" />}
         </div>
       </section>

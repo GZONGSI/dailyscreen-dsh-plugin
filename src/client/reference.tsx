@@ -15,7 +15,6 @@ import * as React from 'react'
 
 import type {
   FixReferenceRequest,
-  MonitoringReferenceFilter,
   PageReferenceConditions,
   PageReferenceSource,
   PageObjectRef,
@@ -125,7 +124,7 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
           content.textContent = [
             label, new Date(fixedAt).toLocaleString(),
             { 'candidate-list': '候选选区', 'observation-list': '观察列表', 'security-detail': '证券详情',
-              'monitoring-rules': '监控规则', 'monitoring-hits': '监控结果' }[conditions.source],
+              'monitoring-rules': '旧规则已退役', 'monitoring-hits': '旧结果已退役' }[conditions.source],
             filtersText(conditions.filters) ?? '',
             ...(object.securities ?? []).map((item, i) => `${i + 1}. ${item.securityId} ${item.name}`),
           ].join('\n')
@@ -183,11 +182,6 @@ export interface ReferenceTarget {
   label: string
 }
 
-/**
- * 监控提示的原生引用条件（工单 03）：固定评估日、命中的规则与结果 ID。
- * 类型来自协作契约；发送时由 Host 序列化，`dailyscreen_monitor` 按同一形状读回。
- */
-export type { MonitoringReferenceFilter }
 
 const ReferenceContext = React.createContext<ReferenceAttachment | null>(null)
 
@@ -270,13 +264,9 @@ export function securityReferenceTarget(input: {
   source: PageReferenceSource
   filters?: ScopeFilters | null
   groupId?: string | null
-  /** 监控提示的评估条件；提供时并入 `conditions.filters.monitoring`。 */
-  monitoring?: MonitoringReferenceFilter | null
 }): ReferenceTarget {
   const suffix = input.code === '' ? input.securityId : input.code
-  const filters: ScopeFilters | null = input.monitoring === undefined || input.monitoring === null
-    ? input.filters ?? null
-    : { ...(input.filters ?? {}), monitoring: input.monitoring }
+  const filters: ScopeFilters | null = input.filters ?? null
   return {
     object: {
       kind: 'security',
@@ -303,9 +293,6 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
   filters?: ScopeFilters | null
   groupId?: string | null
   hideUnavailable?: boolean
-  /** 监控提示的评估条件；透传到引用条件。 */
-  monitoring?: MonitoringReferenceFilter | null
-  /** 榜单行已显示评估上下文，附引用时仍携带完整条件。 */
   compact?: boolean
 }): React.ReactElement | null {
   const attachment = useReferenceAttachment()
@@ -332,7 +319,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
       conditions: {
         source: props.source,
         groupId: props.observationGroupId,
-        filters: props.monitoring == null ? props.filters ?? null : { ...props.filters, monitoring: props.monitoring },
+        filters: props.filters ?? null,
       },
       label: props.name,
     } : securityReferenceTarget(props)
@@ -355,11 +342,6 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
         {busy ? '正在附上引用…' : '附上引用'}
       </button>
       {inserted === null ? null : <span style={note}>已插入引用「{inserted}」，可在输入框删除。</span>}
-      {props.monitoring == null || props.compact ? null : (
-        <span style={note}>
-          引用固定 {props.monitoring.targetDate} 的监控依据（规则 {props.monitoring.ruleKeys.join('、') || '—'}，结果 {props.monitoring.evaluationIds.length} 条）。
-        </span>
-      )}
       {error === null ? null : <span role="alert" style={{ ...note, color: 'var(--ds-error)' }}>{error}</span>}
       {available ? null : <span style={note}>独立主区没有会话输入；请从会话右栏打开工作台再附引用。</span>}
     </span>

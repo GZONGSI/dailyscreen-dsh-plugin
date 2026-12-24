@@ -626,10 +626,12 @@ export class PluginRuntime {
         throw new CoreClientError('maintenance-busy', 'Core 正在处理请求或切换实例')
       }
       const market = await client.read('market.status', { stockLimit: 1 })
-      const monitoring = await client.read('monitoring.status')
+      // 冻结前连接的仍是来源版本。旧 Core 还可能有已受理的手工队列。
+      const legacy = Number(status.schemaVersion) < 40
+      const monitoring = await client.read(legacy ? 'monitoring.status' : 'monitoring.daily.signal')
       const last = market.lastRun
       if ((isRecord(last) && (last.status === 'running' || last.status === 'queued')) ||
-          monitoring.running || Number(monitoring.queued) > 0) {
+          monitoring.running || (legacy && Number(monitoring.queued) > 0)) {
         throw new CoreClientError('maintenance-busy', '等待行情或监控任务完成')
       }
       this.#assertActive()

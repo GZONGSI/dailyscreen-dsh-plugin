@@ -20,7 +20,7 @@ description: 个人选股与观察体系综合研究。复盘问财选股、人�
 
 1. **原始样本**。已知批次用 `kind="batch"`，传 `batchId` 和 `asOf`（北京时间研究日末），按 `nextOffset` 传回 `offset` 读完，核对 `total`。保存证券代码、`selectedAt`、`classification.state/actedAt/requestId`。归类早于本批入选时标为沿用旧决定。区分 `pendingSince`、`historyGap` 和明确放弃，三者不可合并。没有原始问财条件时只能比较批次。
 2. **决策证据**。按需查 `candidate` 的来源和处理记录、`observation` 的组与成员、`notes` 的笔记及时间。当前队列不能重建历史候选池。只有在能验证当时状态的情况下才按历史观察组、移出日期分组。后来编辑的笔记只能作为事后解释。
-3. **监控依据**。用 `dailyscreen_monitor` 的 `status`、`rules` 核对评估日和规则版本，`hits`、`hit` 读取可见的命中依据。区分首次命中、连续命中与新原因。只有命中列表时可描述命中后的路径，不能推断未命中者、漏报率或规则带来的增益。
+3. **监控依据**。用 `dailyscreen_monitor` 的 `parameters` 核对规则配置和版本，`daily` 按日期读取正式结果及依据，`trial` 统一版本回算。区分当日变化、持续符合和不可评估，历史回算单列。只有符合名单时可描述其后续路径，不能推断未命中者、漏报率或规则带来的增益。
 4. **行情**。逐只用 `kind="market"` 和 `securityId/start/end` 读前复权日线，覆盖事件前观察期和后续窗口。核对 `requested/applied/actual`、`adjustLabel`、`seriesVersion`、`source`、`marketDataAsOf`。用 `window.nextBefore` 作为下一次 `before`，合并去重后核对 `window.total`。中途版本变化时重读受影响的序列。
 5. **证据缺口**。检查 `available`、`statistics.coverage`、`missingDates`、`calendarCovered` 和换手率覆盖天数。日历不全时无法断言全程无缺失。无行情、停牌、窗口未满、历史未知分别计数，不补零、不沿用前值，不把缺口一律认作停牌。
 

@@ -134,6 +134,7 @@ class MarketService:
         self._startup_done = False
         #: 行情发布完成后的监听器；监控用它检查到期或待补周期，不改变 Market 结果。
         self.update_listener = None
+        self.calendar_requirement = None
         #: 维护自检期间推迟启动收尾；恢复接单边界持久化后由 begin_business 调用。
         self._recovery_done = False
         if not defer_recovery:
@@ -165,9 +166,10 @@ class MarketService:
             self._scheduler = MarketScheduler(self, self._clock, interval=self._auto_interval)
             self._scheduler.start()
 
-    def set_update_listener(self, listener) -> None:
+    def set_update_listener(self, listener, *, calendar_requirement=None) -> None:
         """注册行情发布完成后的回调（监控到期检查）；失败不影响 Market。"""
         self.update_listener = listener
+        self.calendar_requirement = calendar_requirement
 
     def _notify_update_listener(self) -> None:
         listener = self.update_listener
@@ -2237,7 +2239,21 @@ class MarketService:
         previous = current - timedelta(days=1)
         months = store.calendar_months(conn)
         errors: list[str] = []
-        for day in (previous, current):
+        def requested_months():
+            yield previous
+            yield current
+            if not self.calendar_requirement:
+                return
+            # 只为已启用规则补足连续前史。额外月份失败不影响本轮日线更新。
+            needed = self.calendar_requirement(conn)
+            cursor = previous.replace(day=1)
+            while len(store.trade_dates(conn, start=cursor, end=local.date())) < needed:
+                cursor = (cursor - timedelta(days=1)).replace(day=1)
+                yield cursor
+                if cursor.strftime("%Y-%m") not in store.calendar_months(conn):
+                    break
+
+        for day in requested_months():
             self._check_cancelled(event)
             key = day.strftime("%Y-%m")
             # 当前月每次更新都重取，历史月只在缺失时补；失败保留可信旧缓存。
@@ -2246,7 +2262,8 @@ class MarketService:
             try:
                 month = self.sources.calendar.month(day.year, day.month)
             except Exception as exc:
-                errors.append(f"{key}: {exc}")
+                if day in (previous, current):
+                    errors.append(f"{key}: {exc}")
                 with self._transaction(conn):
                     store.record_calendar_failure(
                         conn,

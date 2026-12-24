@@ -63,19 +63,6 @@ const NOTES_PATH = `${API_PREFIX}/notes`
 const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
-const MONITORING_STATUS_PATH = `${API_PREFIX}/monitoring/status`
-const MONITORING_SIGNAL_PATH = `${API_PREFIX}/monitoring/signal`
-const MONITORING_DATES_PATH = `${API_PREFIX}/monitoring/dates`
-const MONITORING_HITS_PATH = `${API_PREFIX}/monitoring/hits`
-const MONITORING_HIT_PATH = `${API_PREFIX}/monitoring/hit`
-const MONITORING_GRID_PATH = `${API_PREFIX}/monitoring/grid`
-const MONITORING_RULES_PATH = `${API_PREFIX}/monitoring/rules`
-const MONITORING_REVIEWS_PATH = `${API_PREFIX}/monitoring/reviews`
-const MONITORING_REVIEW_PATH = `${API_PREFIX}/monitoring/review`
-const MONITORING_RUN_PATH = `${API_PREFIX}/monitoring/run`
-const MONITORING_RULE_UPDATE_PATH = `${API_PREFIX}/monitoring/rule/update`
-const MONITORING_REVIEW_SAVE_PATH = `${API_PREFIX}/monitoring/review/save`
-const MONITORING_HIT_VIEW_PATH = `${API_PREFIX}/monitoring/hit/view`
 const STATS_BUSINESS_PATH = `${API_PREFIX}/stats/business`
 const STATS_IMPORT_ITEMS_PATH = `${API_PREFIX}/stats/import/items`
 const STATS_CLASSIFICATION_ITEMS_PATH = `${API_PREFIX}/stats/classification/items`
@@ -99,13 +86,6 @@ export const WENCAI_ASSISTANT_EXTRACT_PATH = `${WENCAI_ASSISTANT_PATH}/extract.j
 /** 一次查询的分页参数上限（与 Python 侧的钳位一致）。 */
 const MAX_PAGE = 500
 
-/** 监控提示列表的单页默认值与上限；与 Core 的读取钳位一致。 */
-const MONITORING_HIT_PAGE = 50
-const MONITORING_HIT_PAGE_MAX = 200
-
-/** 周期复盘列表的单页默认值与上限；与 Core 的 `REVIEWS_PAGE` / `MAX_REVIEWS_PAGE` 一致。 */
-const MONITORING_REVIEW_PAGE = 20
-const MONITORING_REVIEW_PAGE_MAX = 100
 
 type ConnectionGuard = (req: IncomingMessage, peer?: object) => 401 | 403 | 503 | undefined
 
@@ -713,130 +693,18 @@ async function dispatch(
     return
   }
 
-  if (path === MONITORING_STATUS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('monitoring.status'))
-    return
-  }
-
-  if (path === MONITORING_SIGNAL_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('monitoring.signal'))
-    return
-  }
-
-  if (path === MONITORING_DATES_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const start = queryDate(url, 'start')
-    if (start === undefined) throw new HttpError(400, 'invalid-input', '缺少 start 查询参数（YYYY-MM-DD）')
-    const end = queryDate(url, 'end')
-    if (end === undefined) throw new HttpError(400, 'invalid-input', '缺少 end 查询参数（YYYY-MM-DD）')
-    writeJson(res, 200, await runtime.read('monitoring.dates', { start, end }))
-    return
-  }
-
-  if (path === MONITORING_HITS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const input: Record<string, string | number | boolean> = {
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-      limit: queryInteger(url, 'limit', MONITORING_HIT_PAGE, 1, MONITORING_HIT_PAGE_MAX),
-    }
-    const date = queryDate(url, 'date')
-    if (date !== undefined) input.date = date
-    const ruleKey = optionalQuery(url, 'ruleKey')
-    if (ruleKey !== undefined) input.ruleKey = ruleKey
-    const securityId = optionalQuery(url, 'securityId')
-    if (securityId !== undefined) input.securityId = securityId
-    const groupId = optionalQuery(url, 'groupId')
-    if (groupId !== undefined) input.groupId = groupId
-    const includeViewed = optionalBoolean(url, 'includeViewed')
-    if (includeViewed !== undefined) input.includeViewed = includeViewed
-    writeJson(res, 200, await runtime.read('monitoring.hits', input))
-    return
-  }
-
-  if (path === MONITORING_HIT_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const date = queryDate(url, 'date')
-    if (date === undefined) {
-      throw new HttpError(400, 'invalid-input', '缺少 date 查询参数（YYYY-MM-DD）')
-    }
-    const subjectKind = requiredQuery(url, 'subjectKind')
-    if (subjectKind !== 'security' && subjectKind !== 'group') {
-      throw new HttpError(400, 'invalid-input', 'subjectKind 必须是 security 或 group')
-    }
-    writeJson(res, 200, await runtime.read('monitoring.hit', {
-      date,
-      subjectKind,
-      subjectId: requiredQuery(url, 'subjectId'),
-      ...(url.searchParams.has('evaluationId') ? { evaluationIds: url.searchParams.getAll('evaluationId') } : {}),
-    }))
-    return
-  }
-
-  if (path === MONITORING_GRID_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    const input: Record<string, string> = {}
-    const date = queryDate(url, 'date')
-    if (date !== undefined) input.date = date
-    const ruleKey = optionalQuery(url, 'ruleKey')
-    if (ruleKey !== undefined) input.ruleKey = ruleKey
-    writeJson(res, 200, await runtime.read('monitoring.grid', input))
-    return
-  }
-
-  if (path === MONITORING_RULES_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('monitoring.rules'))
-    return
-  }
-
-  if (path === MONITORING_REVIEWS_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('monitoring.reviews', {
-      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
-      limit: queryInteger(url, 'limit', MONITORING_REVIEW_PAGE, 1, MONITORING_REVIEW_PAGE_MAX),
-    }))
-    return
-  }
-
-  if (path === MONITORING_REVIEW_PATH) {
-    if (!requireMethod(req, 'GET', res)) return
-    writeJson(res, 200, await runtime.read('monitoring.review', {
-      reviewId: requiredQuery(url, 'reviewId'),
-    }))
-    return
-  }
-
-  if (path === MONITORING_RUN_PATH) {
+  if (path.startsWith(`${API_PREFIX}/monitoring/daily/`)) {
     if (!requireMethod(req, 'POST', res)) return
     requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'monitoring.run')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
-    return
-  }
-
-  if (path === MONITORING_RULE_UPDATE_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'monitoring.rule.update')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
-    return
-  }
-
-  if (path === MONITORING_REVIEW_SAVE_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'monitoring.review.save')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
-    return
-  }
-
-  if (path === MONITORING_HIT_VIEW_PATH) {
-    if (!requireMethod(req, 'POST', res)) return
-    requireSameOrigin(req)
-    const body = readCommandBody(await readJsonBody(req), 'monitoring.hit.view')
-    writeJson(res, 200, await runtime.execute(body, WEB_ACTOR))
+    const op = path.slice(`${API_PREFIX}/monitoring/daily/`.length)
+    const body = await readJsonBody(req)
+    if (!isRecord(body)) throw new HttpError(400, 'invalid-input', '请提交查询或变更对象')
+    const kind = 'monitoring.daily.' + op
+    if (['signal', 'parameters', 'preview', 'trial', 'results', 'board', 'statistics'].includes(op)) {
+      writeJson(res, 200, await runtime.read(kind, body as JsonObject))
+    } else if (['apply', 'control', 'evaluate'].includes(op)) {
+      writeJson(res, 200, await runtime.execute(readCommandBody(body, kind), WEB_ACTOR))
+    } else throw new HttpError(404, 'invalid-input', '未知每日规则操作')
     return
   }
 

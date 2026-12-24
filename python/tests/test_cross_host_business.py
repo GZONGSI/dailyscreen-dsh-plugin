@@ -134,27 +134,6 @@ class RequestStatusTest(_CrossHostBase):
         self.assertFalse(missing["known"])
         self.assertEqual(missing["state"], "unknown")
 
-    def test_monitoring_accepted_run_is_found_by_request_id(self) -> None:
-        from dailyscreen_plugin.monitoring import store as monitoring_store
-
-        with self.core.storage.transaction() as conn:
-            monitoring_store.insert_run(
-                conn,
-                run_id="run-cross-host",
-                trigger="manual",
-                target_dates=["2026-11-16"],
-                rule_keys=["price-breakout"],
-                market_signature=None,
-                started_at="2026-11-16T01:00:00.000Z",
-                status="running",
-                request_id="monitor-request-1",
-            )
-        status = self.read_in(HOST_A, "request.status", {"requestId": "monitor-request-1"})
-        self.assertTrue(status["known"])
-        self.assertEqual(status["kind"], "monitoring")
-        self.assertEqual(status["state"], "running")
-        self.assertEqual(status["runId"], "run-cross-host")
-
     def test_import_request_is_found_by_request_id(self) -> None:
         import_request = f"import-{uuid.uuid4().hex[:8]}"
         self.import_codes(import_request, ["000001"])

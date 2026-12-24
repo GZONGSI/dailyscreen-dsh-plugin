@@ -73,8 +73,13 @@ export class BusinessOperations {
     }
     try {
       check()
+      const parameters = Array.isArray(args.items) && args.items.some(item =>
+        item && typeof item === 'object' && !Array.isArray(item) && item.action === 'parameters',
+      )
       let plan = await this.command(id, task, 'plan', {
-        intent: market ? 'specified' : args.intent ?? null, source: market ? task.text : args.quote ?? null,
+        intent: market ? 'specified' : args.intent ?? null,
+        // 调参核对完整指令，避免只引用否定句或试算请求中的一段。
+        source: market || parameters || args.resume ? task.text : args.quote ?? null,
         items: args.items ?? [], undo: args.undo ?? null, resume: args.resume ?? null, allowed, market: market ?? null,
       }, exec.callId)
       task.plan = String(plan.id)
@@ -127,9 +132,11 @@ export function businessTool(run: (input: JsonObject, exec: CollaborationToolExe
       intent: { enum: ['specified', 'choose'], type: 'string' }, quote: text, resume: text, undo: text,
       items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
         action: { type: 'string', enum: ['later','dismiss','reclassify','clear','join','leave','star',
-          'note.create','note.update','note.delete','group.create','group.rename','group.delete','rule'] },
+          'note.create','note.update','note.delete','group.create','group.rename','group.delete','parameters'] },
+        changes: { type: 'object', description: 'parameters 动作合并所有修改，如 {"steadyRise":{"residualPct":1.5},"common":{"importDays":60}}。委托选值须先用 trial 比较并使用 choose。' },
+        restore: { description: '恢复默认用 default，恢复历史用整数版本号', anyOf: [{ type: 'integer' }, { enum: ['default'], type: 'string' }] },
+        reason: text,
         securityId: text, groupId: text, name: text, noteId: text, body: text, starred: { type: 'boolean' },
-        ruleKey: text, enabled: { type: 'boolean' }, params: { type: 'object' }, scope: { type: 'object' }, note: text,
       } } },
     } },
     async (input, exec) => {

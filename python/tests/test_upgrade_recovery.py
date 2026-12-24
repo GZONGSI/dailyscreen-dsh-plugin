@@ -646,26 +646,18 @@ class CoreThawResumesBackgroundTest(unittest.TestCase):
         from dailyscreen_plugin.core import Core
 
         with tempfile.TemporaryDirectory() as tmp:
-            core = Core(Path(tmp) / "data", monitoring_auto=False, market_auto=False)
+            core = Core(Path(tmp) / "data", monitoring_auto=True, market_auto=False)
             try:
                 core.begin_business()
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
-                # 维护冻结保留尚未开始的手工监控受理，abort/thaw 后继续消费。
-                calls: list[str] = []
-                core.monitoring._run = lambda **kwargs: calls.append(str(kwargs.get("run_id")))
-                with core.monitoring._queue_lock:
-                    core.monitoring._queue.append({"run_id": "queued-during-freeze", "request_id": "r", "actor_id": "a",
-                                                   "fingerprint": "f", "target_dates": [], "rule_keys": []})
-                    core.monitoring._pending["r"] = {"fingerprint": "f", "result": {}}
+                from dailyscreen_plugin.monitoring import history
+                with core.storage.transaction() as conn:
+                    job = dict(history.load(conn), dates=["2026-11-13"], total=1, paused=True)
+                    history.save(conn, job)
                 core.freeze_for_maintenance()
-                self.assertFalse(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
-                self.assertEqual(len(core.monitoring._queue), 1, "冻结不能把已受理队列结算为失败")
+                self.assertIsNone(core.monitoring._thread)
                 self.assertTrue(core.thaw())
-                core.monitoring._wake.set()
-                deadline = time.monotonic() + 4
-                while time.monotonic() < deadline and core.monitoring._queue:
-                    time.sleep(0.02)
-                self.assertEqual(calls, ["queued-during-freeze"], "thaw 后应继续消费冻结保留的受理")
+                self.assertEqual(history.load(core.storage.connection), job)
                 self.assertFalse(core.frozen)
                 self.assertTrue(core.monitoring._thread is not None and core.monitoring._thread.is_alive())
                 self.assertFalse(core.monitoring._stop.is_set())

@@ -25,7 +25,7 @@ def exclusive_business(core, conn):
             if not lock.acquire(blocking=False):
                 busy()
             stack.callback(lock.release)
-        if (core.market._threads or core.monitoring._pending or store.active_run(conn)
+        if (core.market._threads or store.active_run(conn)
                 or store.queued_run(conn) or core.frozen):
             busy()
         yield

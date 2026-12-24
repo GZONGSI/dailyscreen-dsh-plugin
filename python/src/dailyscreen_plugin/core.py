@@ -75,22 +75,8 @@ from .market.service import (
     READ_STATISTICS as MARKET_STATISTICS,
     READ_UPDATE as MARKET_UPDATE,
 )
-from .monitoring.service import (
-    COMMAND_HIT_VIEW as MONITOR_HIT_VIEW,
-    COMMAND_REVIEW_SAVE as MONITOR_REVIEW_SAVE,
-    COMMAND_RULE_UPDATE as MONITOR_RULE_UPDATE,
-    COMMAND_RUN as MONITOR_RUN,
-    READ_DATES as MONITOR_DATES,
-    READ_GRID as MONITOR_GRID,
-    READ_HIT as MONITOR_HIT,
-    READ_HITS as MONITOR_HITS,
-    READ_REVIEW as MONITOR_REVIEW,
-    READ_REVIEWS as MONITOR_REVIEWS,
-    READ_RULES as MONITOR_RULES,
-    READ_SIGNAL as MONITOR_SIGNAL,
-    READ_STATUS as MONITOR_STATUS,
-    MonitoringService,
-)
+from .monitoring import boards, daily, history as daily_history, parameters
+from .monitoring.service import MonitoringService
 from .observation.service import (
     public_view_position,
     COMMAND_FOCUS as OBSERVATION_FOCUS,
@@ -132,6 +118,7 @@ class CommandRequest:
     fingerprint: str
     actor: ActorContext
     context: RequestContext = RequestContext()
+    prepared_change: tuple | DomainError | None = None
 
 
 @dataclass(frozen=True)
@@ -249,14 +236,13 @@ class Core:
             defer_recovery=defer_business_start,
         )
         self.monitoring = MonitoringService(
-            self.storage, self.catalog, self.market, self._clock,
+            self.storage, self._clock,
             auto_check=monitoring_auto,
-            defer_recovery=defer_business_start,
         )
         # 业务统计只读取已保存的业务记录与操作回执，不参与任何写入或后台轮次。
         self.statistics = StatisticsService(self.storage, self.catalog, self._clock)
         # 行情轮次结束时唤醒监控检查到期/待补周期；监控自身不改变 Market 结果。
-        self.market.set_update_listener(self.monitoring.request_check)
+        self.market.set_update_listener(self.monitoring.request_check, calendar_requirement=parameters.lookback)
         self.collaboration = CollaborationService(
             self.storage, clock=self._clock, run_command=self._run_command
         )
@@ -313,12 +299,9 @@ class Core:
             ),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
-            MONITOR_RUN: CommandSpec(
-                handler=self._command_monitoring_run, deferred_receipt=True
-            ),
-            MONITOR_RULE_UPDATE: CommandSpec(handler=self._command_monitoring_rule_update),
-            MONITOR_REVIEW_SAVE: CommandSpec(handler=self._command_monitoring_review_save),
-            MONITOR_HIT_VIEW: CommandSpec(handler=self._command_monitoring_hit_view),
+            daily.RUN: CommandSpec(handler=self._command_daily_evaluate),
+            parameters.APPLY: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data)),
+            parameters.CONTROL: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data, control=True)),
         }
         if start_background:
             self.start_background()
@@ -345,10 +328,9 @@ class Core:
         的启动动作补上。正常启动同样走这一入口，两条路径共用一套顺序。
         """
         if self._defer_business_start:
-            # 自检阶段禁止的写入按既有启动恢复顺序补上：行情轮次、监控默认规则、
+            # 自检阶段禁止的写入按既有启动恢复顺序补上：行情轮次、
             # 原件清理与协作在途核对都只在这里发生，且恢复接单边界已经落盘。
             self.market.recover_startup()
-            self.monitoring.recover_startup()
             self.imports.prune()
             self.collaboration.reconcile_connections()
             self.collaboration.reconcile_writes()
@@ -385,7 +367,7 @@ class Core:
         self.monitoring.pause_auto()
         self.market.pause_auto()
         try:
-            monitoring_stopped = self.monitoring.close(preserve_queue=True)
+            monitoring_stopped = self.monitoring.close()
         except Exception:
             monitoring_stopped = False
         try:
@@ -540,24 +522,14 @@ class Core:
             return self.collaboration.read_context(payload)
         if kind == COLLAB_READ_CONFLICTS:
             return self.collaboration.read_conflicts(payload)
-        if kind == MONITOR_STATUS:
-            return self.monitoring.read_status(payload)
-        if kind == MONITOR_HITS:
-            return self.monitoring.read_hits(payload)
-        if kind == MONITOR_HIT:
-            return self.monitoring.read_hit(payload)
-        if kind == MONITOR_GRID:
-            return self.monitoring.read_grid(payload)
-        if kind == MONITOR_RULES:
-            return self.monitoring.read_rules(payload)
-        if kind == MONITOR_REVIEWS:
-            return self.monitoring.read_reviews(payload)
-        if kind == MONITOR_REVIEW:
-            return self.monitoring.read_review(payload)
-        if kind == MONITOR_SIGNAL:
-            return self.monitoring.read_signal(payload)
-        if kind == MONITOR_DATES:
-            return self.monitoring.read_dates(payload)
+        if kind in (boards.BOARD, boards.STATISTICS):
+            return boards.read(self, kind, payload or {})
+        if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):
+            return daily_history.query(self, kind, payload or {})
+        if kind == "monitoring.daily.signal":
+            return self.monitoring.signal()
+        if kind == daily.READ:
+            return daily.read(self.storage, payload or {})
         if kind == STATS_BUSINESS:
             return self.statistics.read_business(payload)
         if kind == STATS_IMPORT_ITEMS:
@@ -598,15 +570,6 @@ class Core:
                 "kind": "import",
                 "state": imported["state"],
                 **imported,
-            }
-        monitoring = self.monitoring.request_state(request_id)
-        if monitoring is not None:
-            return {
-                "requestId": request_id,
-                "known": True,
-                "kind": "monitoring",
-                "state": monitoring["state"],
-                **monitoring,
             }
         return {"requestId": request_id, "known": False, "kind": "none", "state": "unknown"}
 
@@ -694,7 +657,6 @@ class Core:
                 protocol.ERR_REQUEST_CONFLICT,
                 f"requestId={request_id!r} 已经用于 {owner} 的受理记录；请换一个 requestId",
             )
-        self.monitoring.check_request_identity(request_id, name, digest)
 
         # 命令入口只读一次时钟；冲突登记、回执与后续收尾都用这一时刻。
         now = self._clock()
@@ -733,6 +695,7 @@ class Core:
         payload: dict[str, Any],
         now: datetime,
         *,
+        prepared_change: tuple | DomainError | None = None,
         digest: str | None = None,
         actor: ActorContext | None = None,
         context: RequestContext | None = None,
@@ -751,8 +714,6 @@ class Core:
             self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
-        if actor is None:
-            self.monitoring.check_request_identity(request_id, name, digest)
         request = CommandRequest(
             request_id=request_id,
             actor_id=actor_id,
@@ -760,8 +721,11 @@ class Core:
             fingerprint=digest,
             actor=actor if actor is not None else ActorContext(actor_id, "human", None, None, None),
             context=context or RequestContext(),
+            prepared_change=prepared_change,
         )
         result = spec.handler(request, payload)
+        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control")):
+            self.monitoring.request_check()
         row = self.storage.get_receipt(request_id)
         if result is None:
             assert row is not None
@@ -1348,33 +1312,7 @@ class Core:
 
     # --- 监控与周期复盘 ---------------------------------------------------
 
-    def _command_monitoring_run(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        """按需评估到期或指定交易日；相同依据重跑读回已有结果。"""
-        return self.monitoring.run(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_monitoring_rule_update(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        return self.monitoring.rule_update(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_monitoring_review_save(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """显式留存当次采用的监控结果；之后按固定结果 ID 读回。"""
-        return self.monitoring.review_save(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
-
-    def _command_monitoring_hit_view(
-        self, request: CommandRequest, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """记录一次已浏览；提示仍留在原评估日列表。"""
-        return self.monitoring.hit_view(
-            request.request_id, request.actor_id, request.fingerprint, payload, request.now
-        )
+    def _command_daily_evaluate(self, request: CommandRequest, payload: dict[str, Any]) -> dict[str, Any]:
+        if request.actor.kind != "human":
+            raise CoreError(protocol.ERR_OUT_OF_SCOPE, "每日正式评估由工作台或自动任务运行")
+        return daily.run(self.storage, request, payload)

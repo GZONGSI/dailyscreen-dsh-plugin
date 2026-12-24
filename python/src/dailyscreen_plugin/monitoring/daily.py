@@ -1,0 +1,365 @@
+"""按交易日冻结范围和已提交行情，三条规则独立标识，整次请求原子发布。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from bisect import bisect_left
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+
+from ..classification.models import PENDING_STATE
+from ..market import store as market
+from ..market.adjust import build_qfq
+from ..market.calendar import latest_closed_trade_date
+from ..market.models import MarketDataError, SUSPENSION_CONTINUOUS
+from ..statistics.store import legacy_observation_gap
+from ..timekit import BEIJING, utc_stamp
+from . import builtin, parameters
+from .models import invalid, normalize_date
+
+RUN = "monitoring.daily.evaluate"
+READ = "monitoring.daily.results"
+IMPORT_DAYS = parameters.IMPORT_DAYS
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _digest(value):
+    return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+def calendar(conn, target, now):
+    """只取截至目标日、完整月份连续覆盖的一段，不从个股日线推断交易日。"""
+    months = market.calendar_months(conn)
+    start = target.replace(day=1)
+    if start.isoformat()[:7] not in months:
+        raise invalid(f"{target} 交易日历覆盖未知，请先补齐该月日历")
+    while True:
+        prev = (start - timedelta(days=1)).replace(day=1)
+        if prev.isoformat()[:7] not in months:
+            break
+        start = prev
+    days = market.trade_dates(conn, start=start, end=target)
+    if latest_closed_trade_date(now.astimezone(BEIJING), days) != target:
+        raise invalid(f"{target} 不是已收盘的交易日")
+    return start, days
+
+
+def scope_at(conn, start, days, limit):
+    target = days[-1]
+    cutoff = utc_stamp(datetime.combine(target + timedelta(days=1), datetime.min.time(), BEIJING))
+    gap = legacy_observation_gap(conn)
+    membership_known = not gap or gap < cutoff
+    groups = defaultdict(set)
+    for sid, gid, action in conn.execute(
+        "SELECT security_id, group_id, event FROM observation_membership_events "
+        "WHERE acted_at < ? ORDER BY acted_at, id",
+        (cutoff,),
+    ):
+        if action == "join":
+            groups[sid].add(gid)
+        elif action == "leave":
+            groups[sid].discard(gid)
+
+    imports = dict(
+        conn.execute(
+            "SELECT security_id, MAX(import_date) FROM daily_selections WHERE import_date <= ? "
+            "GROUP BY security_id",
+            (target.isoformat(),),
+        )
+    )
+    states = {}
+    for sid, rev, has_history, state in conn.execute(
+        """SELECT c.security_id, c.revision,
+           EXISTS(SELECT 1 FROM candidate_history h WHERE h.candidate_id=c.candidate_id),
+           (SELECT to_state FROM candidate_history h WHERE h.candidate_id=c.candidate_id
+            AND acted_at < ? ORDER BY acted_at DESC, id DESC LIMIT 1)
+           FROM candidates c WHERE first_seen_at < ?""",
+        (cutoff, cutoff),
+    ):
+        states[sid] = state or (PENDING_STATE if not rev or has_history else None)
+
+    scope = {}
+    for sid in sorted(imports.keys() | groups.keys()):
+        selected = imports.get(sid)
+        age = first = None
+        active = False
+        if selected:
+            day = date.fromisoformat(selected)
+            if day >= start:
+                pos = bisect_left(days, day)
+                age, first = len(days) - pos, days[pos].isoformat()
+                active = age <= limit
+            elif len(days) <= limit:
+                active = None
+        member = bool(groups[sid])
+        if active is False and not member:
+            continue
+        reason = None
+        if not member and active is None:
+            reason = f"无法核实 {selected} 导入期限，请补交易日历"
+        scope[sid] = dict(
+            lastImport=selected,
+            firstTradeDate=first,
+            importAge=age,
+            importActive=active,
+            groupIds=sorted(groups[sid]) if membership_known else None,
+            knownGroupIds=sorted(groups[sid]) if not membership_known else None,
+            classification=states.get(sid),
+            scopeGap=reason,
+            classificationGap=None if states.get(sid) else f"{target} 缺少归类依据，请核对处理记录",
+        )
+    return scope, None if membership_known else f"{target} 观察组历史不完整，请核对 {gap} 前的成员记录"
+
+
+def timeline(conn, sid, days, suspensions):
+    head = market.series_head(conn, sid)
+    basis = dict(adjust="qfq", anchorDate=days[-1].isoformat(), seriesVersion=None)
+    prices = {}
+    if head:
+        basis.update(
+            seriesVersion=head["seriesVersion"],
+            source=head["source"],
+            firstDate=head["firstDate"],
+            calendarTruncated=head["firstDate"] < days[0].isoformat(),
+        )
+        raw = market.raw_bars(conn, sid, start=days[0], end=days[-1])
+        factors = [f for f in market.factors(conn, sid) if f.trade_date <= days[-1]]
+        try:
+            prices = {b.trade_date: b for b in build_qfq(raw, factors, anchor_date=days[-1])}
+            basis["anchorFactor"] = factors[-1].factor if factors else None
+        except MarketDataError as exc:
+            basis["adjustError"] = str(exc)
+    rows = []
+    for day in days:
+        label = day.isoformat()
+        if bar := prices.get(day):
+            rows.append(builtin.Day(label, bar.close, bar.volume_lots))
+        else:
+            gap = "missing"
+            if any(s.covers(day) for s in suspensions):
+                gap = "suspended"
+            elif head and label < head["firstDate"]:
+                gap = "insufficient"
+            rows.append(builtin.Day(label, None, None, gap))
+    basis["digest"] = _digest([(r.date, str(r.close), str(r.volume), r.gap) for r in rows])
+    return rows, basis
+
+
+def snapshot(conn, target, now, limit=IMPORT_DAYS, *, allowed=None):
+    start, days = calendar(conn, target, now)
+    scope, warning = scope_at(conn, start, days, limit)
+    suspensions = defaultdict(list)
+    for item in market.suspension_history(conn):
+        if item.kind == SUSPENSION_CONTINUOUS:
+            suspensions[item.security_id].append(item)
+    inputs = {}
+    for sid, facts in scope.items():
+        if allowed is not None and sid not in allowed:
+            continue
+        rows, basis = timeline(conn, sid, days, suspensions[sid])
+        inputs[sid] = (facts, rows, basis)
+    coverage = dict(
+        calendarFrom=start.isoformat(),
+        tradeDays=len(days),
+        importDays=limit,
+        calendarDigest=_digest([d.isoformat() for d in days]),
+        scopeWarning=warning,
+    )
+    return coverage, inputs
+
+
+def calculate(inputs, params):
+    results = {key: [] for key in params}
+    for sid, (facts, rows, basis) in inputs.items():
+        if facts["scopeGap"]:
+            outcomes = {key: builtin.unknown("business", rows[-1].date, facts["scopeGap"]) for key in params}
+        else:
+            outcomes = builtin.evaluate(rows, params, truncated=basis.get("calendarTruncated", False))
+        for key, outcome in outcomes.items():
+            results[key].append(dict(securityId=sid, scope=facts, basis=basis, **outcome))
+    return results
+
+
+def compute(conn, target, now):
+    version, config = parameters.get(conn, day=target)
+    return compute_config(conn, target, now, version, config)
+
+
+def compute_config(conn, target, now, version, config):
+    active = parameters.enabled(config)
+    if not active:
+        calendar(conn, date.fromisoformat(target), now)
+        return version, active, {}, {}
+    coverage, inputs = snapshot(conn, date.fromisoformat(target), now, config["common"]["importDays"])
+    return version, active, coverage, calculate(inputs, active)
+
+
+def publish(conn, target, stamp, data, source):
+    version, active, coverage, results = data
+    # 当天已经发布后再停用，只撤掉当前指针。旧版本的结果仍能按发布身份回读。
+    for key in builtin.DEFAULTS.keys() - active.keys():
+        conn.execute("DELETE FROM daily_current WHERE target_date=? AND rule_key=?", (target, key))
+    published = []
+    for key, items in results.items():
+        definition = dict(
+            ruleKey=key, targetDate=target, version=version, params=active[key], coverage=coverage,
+            algorithmVersion=builtin.ALGORITHM_VERSION,
+        )
+        # 未来新增的日线会推进整条行情序列版本，不能因此重发此前未变的交易日。
+        bases = [
+            (r["securityId"], r["scope"], {k: v for k, v in r["basis"].items() if k != "seriesVersion"})
+            for r in items
+        ]
+        identity = "daily-" + _digest([definition, bases])
+        old = conn.execute(
+            "SELECT e.definition FROM daily_current c JOIN daily_evaluations e USING(evaluation_id) WHERE c.target_date=? AND c.rule_key=?",
+            (target, key),
+        ).fetchone()
+        origin = source
+        if old and json.loads(old[0])["version"] == version:
+            origin = "correction"
+        definition["source"] = origin
+        inserted = conn.execute(
+            """INSERT INTO daily_evaluations(evaluation_id,target_date,rule_key,published_at,definition)
+            VALUES(?,?,?,?,?) ON CONFLICT(evaluation_id) DO NOTHING""",
+            (identity, target, key, stamp, _json(definition)),
+        )
+        if inserted.rowcount:
+            conn.executemany(
+                "INSERT INTO daily_outcomes(evaluation_id,security_id,outcome) VALUES(?,?,?)",
+                ((identity, item["securityId"], _json(item)) for item in items),
+            )
+        else:
+            origin = json.loads(
+                conn.execute(
+                    "SELECT definition FROM daily_evaluations WHERE evaluation_id=?", (identity,)
+                ).fetchone()[0]
+            ).get("source", "actual")
+        conn.execute(
+            """INSERT INTO daily_current(target_date,rule_key,evaluation_id) VALUES(?,?,?)
+            ON CONFLICT(target_date,rule_key) DO UPDATE SET evaluation_id=excluded.evaluation_id
+            WHERE evaluation_id!=excluded.evaluation_id""",
+            (target, key, identity),
+        )
+        published.append(
+            dict(
+                ruleKey=key,
+                evaluationId=identity,
+                source=origin,
+                version=version,
+                subjects=len(items),
+                matched=sum(r["matched"] is True for r in items),
+                changed=sum(r["changed"] is True for r in items),
+            )
+        )
+    return dict(targetDate=target, evaluations=published)
+
+
+def run(storage, request, payload):
+    if set(payload) != {"targetDate"}:
+        raise invalid("每日评估只接受 targetDate")
+    target = normalize_date(payload["targetDate"], "targetDate")
+    with storage.transaction(read_only=True) as conn:
+        from . import history
+
+        latest = parameters.latest(conn, request.now)
+        first = history.load(conn)["start"] or conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0] or latest
+        if not first or not latest or target > latest:
+            raise invalid("没有可用的正式行情，请先更新行情")
+        if target < first:
+            raise invalid("上线前的交易日仅支持统一回算，不能发布为正式结果")
+        signature = history.signature(conn, latest)
+        data = compute(conn, target, request.now)
+    stamp = utc_stamp(request.now)
+    with storage.transaction() as conn:
+        history.verify_inputs(conn, request.now, signature)
+        result = publish(conn, target, stamp, data, "actual" if target == latest else "backfill")
+        storage.record_receipt_in(
+            conn,
+            request_id=request.request_id,
+            actor_id=request.actor_id,
+            fingerprint=request.fingerprint,
+            command_name=RUN,
+            status="committed",
+            created_at=stamp,
+            result=result,
+        )
+    return result
+
+
+def read(storage, payload):
+    target = normalize_date(payload.get("targetDate"), "targetDate")
+    if set(payload) - {"targetDate", "ruleKey", "securityId", "evaluationId", "securityIds", "history", "summary", "matchedOffset"}:
+        raise invalid("未知的每日评估查询字段")
+    allowed = payload.get("securityIds")
+    if allowed is not None and (
+        not isinstance(allowed, list) or not all(isinstance(s, str) for s in allowed)
+    ):
+        raise invalid("无效的证券范围")
+    key, sid, identity = (payload.get(k) for k in ("ruleKey", "securityId", "evaluationId"))
+    if key is not None and key not in tuple(builtin.DEFAULTS):
+        raise invalid("未知的内置规则")
+    for field in (sid, identity):
+        if field is not None and (not isinstance(field, str) or not field.strip()):
+            raise invalid("securityId 和 evaluationId 须为非空字符串")
+    if identity and not identity.startswith("daily-"):
+        raise invalid("旧版监控引用已退役，请重新选择三榜发布")
+    offset = payload.get("matchedOffset")
+    if offset is not None and (not identity or type(offset) is not int or offset < 0 or allowed is not None or sid):
+        raise invalid("请指定一次原发布及有效的起始行")
+    evaluations = []
+    with storage.transaction(read_only=True) as conn:
+        for row in conn.execute(
+            """SELECT e.* FROM daily_evaluations e LEFT JOIN daily_current c
+               ON c.target_date=e.target_date AND c.rule_key=e.rule_key
+               WHERE e.target_date=? AND (? OR e.evaluation_id=COALESCE(?, c.evaluation_id))
+               AND (? IS NULL OR e.rule_key=?) ORDER BY e.rowid""",
+            (target, payload.get("history") is True and identity is None, identity, key, key),
+        ):
+            if offset is not None:
+                ids = conn.execute(
+                    """SELECT security_id FROM daily_outcomes WHERE evaluation_id=?
+                       AND json_extract(outcome,'$.matched')=1 ORDER BY security_id LIMIT 50 OFFSET ?""",
+                    (identity, offset),
+                )
+                return dict(securityIds=[r[0] for r in ids])
+            if payload.get("summary") is True:
+                if allowed is not None or sid:
+                    raise invalid("发布摘要不支持指定证券")
+                counts = conn.execute(
+                    """SELECT count(*), total(json_extract(outcome,'$.matched')),
+                       total(json_extract(outcome,'$.changed')) FROM daily_outcomes WHERE evaluation_id=?""",
+                    (row["evaluation_id"],),
+                ).fetchone()
+                meta = json.loads(row["definition"])
+                evaluations.append(dict(
+                    evaluationId=row["evaluation_id"], publishedAt=row["published_at"],
+                    ruleKey=meta["ruleKey"], source=meta["source"], version=meta["version"],
+                    algorithmVersion=meta.get("algorithmVersion", 1),
+                    subjects=counts[0], matched=int(counts[1]), changed=int(counts[2]),
+                ))
+                continue
+            items = [
+                json.loads(r[0])
+                for r in conn.execute(
+                    "SELECT outcome,security_id FROM daily_outcomes WHERE evaluation_id=? AND (? IS NULL OR security_id=?) "
+                    "ORDER BY security_id",
+                    (row["evaluation_id"], sid, sid),
+                )
+                if allowed is None or r[1] in allowed
+            ]
+            evaluations.append(
+                dict(
+                    **json.loads(row["definition"]),
+                    evaluationId=row["evaluation_id"],
+                    publishedAt=row["published_at"],
+                    items=items,
+                )
+            )
+    if offset is not None:
+        raise invalid("找不到指定发布")
+    return dict(targetDate=target, evaluations=evaluations)

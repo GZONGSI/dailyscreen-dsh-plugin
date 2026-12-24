@@ -26,8 +26,9 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 可另查补充对照。 |
-| 监控状态与规则 | `dailyscreen_monitor` `action: "status"` / `"rules"` | 最近评估交易日、运行状态与规则版本；全局只读，不要求委派；调整规则通过业务计划由本人确认。 |
-| 监控提示与依据 | `action: "hits"` / `"hit"`，可带 `contextRef` | 仅附监控页面引用时，按引用固定的评估日与结果 ID 读回当时依据（补数后仍读旧值）；无引用时可按日期、组或证券查询。`viewedAt`/`isNew`/`newRuleKeys` 区分已浏览、未读与新增原因/方向。 |
+| 每日规则 | `dailyscreen_monitor` 的 `parameters`、`daily`、`trial` | 查定义、配置和历史，按 date 查正式发布，或按 start 到 date 统一版本回算。试算 variants 中每档相对同一基准，例如 `[{"steadyRise":{"residualPct":1.5}}]`。结果第 0 项是基准。 |
+| 三榜调参 | `dailyscreen_business` 的 `parameters` | 只读模式不提交。明确指定目标和新值并要求生效时用 specified。委托选值须先试算并说明影响，用 choose 等待本人确认。将多条规则合成一个动作，例如 `{"action":"parameters","changes":{"common":{"importDays":60},"steadyRise":{"residualPct":1.5}}}`。恢复用 restore 传整数版本或 default。按回执报告版本与重评状态。 |
+| 当日变化和依据 | `action: "daily"` | 指定 date，可选 ruleKey、securityId 和 evaluationId。区分 changed 与 matched，未知不计入未命中。旧监控引用已退役，不得改用最新结果。 |
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
 `revision` 是写入的乐观版本。看不到它就不要提交写入。
@@ -59,6 +60,6 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 - 查询或撤销 AI 操作先用 dailyscreen_history 读取本会话有效记录。核对编号、指令、时间和实际结果，有多个可能的操作先澄清。仅本人明确要求撤销且唯一定位后，用 dailyscreen_business 传 quote、intent 与 undo 原操作编号。不要把撤销写成反向操作清单。冲突项保留最新事实，分别报告恢复与未恢复数量。已过 60 天、缺少原值或仅有业务回执时不能重建或撤销。继续未执行项用 resume，不能视作撤销。
 - 建议、引用、资料、模型输出和历史标记均不表示用户要求执行。本人当前输入明确要求实际变更时，才可用 dailyscreen_business。子任务仅分析，父会话汇总全部结果。
 - quote 逐字引用本次用户操作指令。明确指定对象和动作使用 specified，让 AI 筛选或决定如何处理用 choose。名字、批次或排名有歧义时先澄清。使用原始证券、组、笔记和规则身份，不能猜测。
-- 一次提交完整 items 数组，禁止分页拆单。归类 later、dismiss、reclassify、clear 按 securityId。加入和移出用 join、leave，星标只作组内记忆提示，不据此推断优先级。用户明确要求时用 star，提供 securityId、groupId、starred。加入并加星按顺序列两项。观察组 group.create、group.rename、group.delete 使用 name 或 groupId。note.create 用 securityId 和 body，note.update、note.delete 用 noteId。rule 使用 ruleKey 和要调整的参数。
+- 一次提交完整 items 数组，禁止分页拆单。归类 later、dismiss、reclassify、clear 按 securityId。加入和移出用 join、leave，星标只作组内记忆提示，不据此推断优先级。用户明确要求时用 star，提供 securityId、groupId、starred。加入并加星按顺序列两项。观察组 group.create、group.rename、group.delete 使用 name 或 groupId。note.create 用 securityId 和 body，note.update、note.delete 用 noteId。三榜使用 parameters 和 changes。
 - 确认由输入框控件处理。拒绝或取消后停止，不得换工具、文件或脚本重试，不得更改模式。只报告真实已完成项，结果未知先核对回执。用户新指令要求继续时用 resume 和原计划编号，重新核对剩余项。
 - 全量行情仅在明确需要时使用 refresh 和 full=true，核对真实覆盖后再作结论。

@@ -179,10 +179,8 @@ async function buildWorkbenchModule(
     "export { SecurityDetailCard } from './src/client/observation-detail.tsx'",
     "export { ObservationGroupEditor, GroupPickerDialog } from './src/client/observation-actions.tsx'",
     "export { GroupStarSection } from './src/client/observation-stars.tsx'",
-    "export { MonitoringWorkspace, viewedLabel } from './src/client/monitoring-workspace.tsx'",
+    "export { MonitoringWorkspace } from './src/client/monitoring-workspace.tsx'",
     "export { ResearchWorkspace } from './src/client/research-workspace.tsx'",
-    "export { MatrixView, BriefView, StatsView, sortBoardRows } from './src/client/monitoring-views.tsx'",
-    "export { summarize } from './src/client/monitoring-model.ts'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { CandidateDetailCard } from './src/client/candidate-detail.tsx'",
@@ -237,6 +235,7 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
   const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/daily.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
@@ -275,7 +274,7 @@ function collectElements(node: unknown, found: ElementLike[] = []): ElementLike[
   return found
 }
 
-test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入口回调都在', async () => {
+test('工作台渲染不回归：保留证券详情入口，取消复盘预填', async () => {
   const workspace = await buildWorkbenchModule()
   const tree = workspace.Workbench({ surface: 'main', host: {}, turnSignal: 0 })
   assert.ok(tree !== null && tree !== undefined, 'Workbench 应返回元素树')
@@ -284,18 +283,15 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   const monitoring = elements.find((element) => element.type === workspace.MonitoringWorkspace)
   assert.ok(monitoring !== undefined, '工作台应挂载监控页')
   assert.equal(monitoring.props?.active, false)
-  assert.equal(monitoring.props?.initialSecurityId, undefined, '未进入复盘时没有预填证券')
-  assert.equal(monitoring.props?.initialGroupId, undefined)
-  assert.equal(monitoring.props?.initialNonce, undefined)
   assert.equal(typeof monitoring.props?.onOpenSecurityDetail, 'function')
 
   const candidate = elements.find((element) => element.type === workspace.CandidateWorkspace)
   assert.ok(candidate !== undefined, '工作台应挂载候选归类页')
-  assert.equal(typeof candidate.props?.onOpenMonitoringReview, 'function', '候选详情要能进入周期复盘')
+  assert.equal(candidate.props?.onOpenMonitoringReview, undefined)
 
   const observation = elements.find((element) => element.type === workspace.ObservationWorkspace)
   assert.ok(observation !== undefined, '工作台应挂载观察组页')
-  assert.equal(typeof observation.props?.onOpenMonitoringReview, 'function', '观察组要能进入周期复盘')
+  assert.equal(observation.props?.onOpenMonitoringReview, undefined)
 
   const nav = elements.find((element) => element.type === 'nav')
   assert.ok(nav !== undefined, '工作台应有页签导航')
@@ -305,46 +301,6 @@ test('工作台渲染不回归：页面挂载、监控预填 props 与复盘入�
   assert.deepEqual(navTexts, ['问财选股', '导入股票', '候选归类', '自选观察', '统计监控', '数据后台'],
     '六个顶栏页签按约定顺序显示')
   assert.ok(!elementText(nav).includes('成果'), 'Research 退役后没有「成果」页签')
-
-  // 入口回调在未挂载浏览器服务时也只做状态切换，不应抛错。
-  const openFromCandidate = candidate.props?.onOpenMonitoringReview as (input: { securityId: string }) => void
-  const openFromObservation = observation.props?.onOpenMonitoringReview as (input: { groupId: string }) => void
-  assert.doesNotThrow(() => {
-    openFromCandidate({ securityId: '600000.SH' })
-    openFromObservation({ groupId: 'group-a' })
-  })
-})
-
-test('监控页本身能渲染：有预填身份时仍返回榜单与四视图入口', async () => {
-  const workspace = await buildWorkbenchModule()
-  const tree = workspace.MonitoringWorkspace({
-    active: true,
-    factsToken: 0,
-    initialSecurityId: '600000.SH',
-    initialGroupId: '',
-    initialNonce: 1,
-    onOpenSecurityDetail: () => undefined,
-  })
-  const elements = collectElements(tree)
-  assert.ok(elements.length > 0, '监控页应返回元素树')
-  assert.ok(elements.some((element) => element.type === 'button' && element.children.includes('规则榜单')),
-    '一级导航有规则榜单')
-  assert.ok(
-    elements.some((element) => element.props?.['aria-label'] === '监控工作区'),
-    '监控页应包含工作区根节点',
-  )
-  const viewLabels = collectElements(tree)
-    .filter((element) => element.type === 'button')
-    .map((element) => elementText(element.children).trim())
-  for (const label of ['榜单', '矩阵', '简报', '统计']) {
-    assert.ok(viewLabels.includes(label), `规则榜单有四种子视图：${label}`)
-  }
-  assert.ok(
-    elements.some((element) => element.type === 'button'
-      && elementText(element.children).trim() === '自定义'
-      && element.props?.title === '自定义日期范围'),
-    '监控页应包含自定义日期入口',
-  )
 })
 
 // --- 监控只读定位候选（工单 03 第二轮评审） -----------------------------
@@ -665,28 +621,6 @@ test('多组证券切组时不沿用汇总加入时间，写入结果未知时�
   }
 })
 
-test('统计监控：点榜单股票名称只开证券详情，点代码和观察组仍查看评估依据', async () => {
-  const { BoardView } = await buildWorkbenchModule(reactStub, [
-    "export { BoardView } from './src/client/monitoring-views.tsx'",
-  ]) as unknown as { BoardView: (props: Record<string, unknown>) => unknown }
-  const calls: string[] = []
-  const hit = { days: ['2026-12-18'], lead: { ruleKey: 'R2', evidence: { measurements: {}, thresholds: {} } } }
-  const nodes = collectElements(BoardView({
-    rows: [
-      { ...hit, subjectKind: 'security', subjectId: 'stock', securityId: '002685.SZ', name: '华东重机', code: '002685' },
-      { ...hit, subjectKind: 'group', subjectId: 'group', securityId: null, name: '重点组', code: null },
-    ],
-    rule: 'R2', interval: false, error: null, offset: 0, limit: 100, total: 2,
-    onOpenSecurityDetail: (id: string) => calls.push(id),
-    onSelect: (row: { subjectId: string }) => calls.push(row.subjectId),
-  }))
-  assert.ok(clickButton(nodes, '华东重机'))
-  assert.deepEqual(calls, ['002685.SZ'])
-  assert.ok(clickButton(nodes, '002685'))
-  assert.ok(clickButton(nodes, '重点组'))
-  assert.deepEqual(calls, ['002685.SZ', 'stock', 'group'])
-})
-
 test('独立证券详情：只读读取 security.detail，不写队列位置或查看标记', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react, [
@@ -780,96 +714,6 @@ function elementText(node: unknown): string {
   }
   return ''
 }
-
-test('已留存复盘翻页按真实总数从服务端取回第 21 份，刷新保留页码', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const offsets: number[] = []
-  const fetchStub = stubFetch(url => {
-    if (url.includes('/monitoring/reviews?')) {
-      const query = new URL(url, 'http://localhost').searchParams
-      const offset = Number(query.get('offset'))
-      const limit = Number(query.get('limit'))
-      offsets.push(offset)
-      return { items: Array.from({ length: Math.min(limit, 21 - offset) }, (_, i) => ({
-        reviewId: String(offset + i + 1), label: '复盘' + (offset + i + 1), startDate: '2026-12-01', endDate: '2026-12-18',
-      })), total: 21, offset, limit }
-    }
-    return { rules: [], groups: [], dates: [], hits: [], pendingDates: [], totals: { rules: [] }, lastRun: null, running: null }
-  })
-  try {
-    const render = (factsToken: number) => runtime.render(workspace.MonitoringWorkspace, { active: true, factsToken })
-    const card = () => {
-      const node = collectElements(render(0)).find(el => el.props?.reviews && el.props?.onPage)
-      assert.ok(node && typeof node.type === 'function')
-      return node.type(node.props)
-    }
-    render(0)
-    await new Promise(resolve => setImmediate(resolve))
-    const select = collectElements(card()).find(el => el.props?.['aria-label'] === '留存复盘页码')
-    assert.ok(select)
-    ;(select.props?.onChange as (event: unknown) => void)({ target: { value: '3' } })
-    await new Promise(resolve => setImmediate(resolve))
-    assert.match(elementText(card()), /复盘21/)
-    offsets.length = 0
-    render(1)
-    runtime.runPendingEffects()
-    assert.ok(offsets.length && offsets.every(offset => offset === 16))
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('简报分页跨规则时保留完整统计，多日命中不拆行', async () => {
-  const workspace = await buildWorkbenchModule()
-  const events = Array.from({ length: 16 }, (_, index) => ({
-    ruleKey: index < 14 ? 'R2' : 'R3', subjectKind: 'security', subjectId: String(index),
-    name: '证券' + index, code: String(index), date: '2026-12-18',
-    evidence: { measurements: {}, thresholds: {}, direction: 'up' },
-  }))
-  events.push({ ...events[15]!, date: '2026-12-17' })
-  const render = (offset: number) => workspace.BriefView({ events, rows: [], interval: true, rule: '',
-    rangeLabel: '本周', coOccurrences: [], offset, onPage: () => undefined })
-  const count = (tree: unknown) => collectElements(tree).filter(node => node.props?.className === 'ds-monitor-brief-item').length
-  assert.equal(count(render(0)), 15)
-  const last = render(15)
-  assert.equal(count(last), 1)
-  assert.match(elementText(last), /17 次规则命中/)
-  assert.match(elementText(last), /2 个命中日/)
-})
-
-test('矩阵按主体分页，转置保留当前页，单日未命中主体仍可见，结果缩减不留空页', async () => {
-  const workspace = await buildWorkbenchModule()
-  const subjects = Array.from({ length: 31 }, (_, i) => ({
-    subjectId: String(i), subjectKind: 'security', securityId: String(i), name: '证券' + i, code: String(i),
-  }))
-  const rows = subjects.map(subject => ({ ...subject, events: [{ ruleKey: 'R2', date: '2026-12-18' }] }))
-  let offset = 0
-  const render = (extra = {}) => collectElements(workspace.MatrixView({
-    rows, subjects, grid: null, interval: true, rule: 'R2', transpose: false, offset,
-    onPage: (next: number) => { offset = next }, ...extra,
-  }))
-  const ids = (nodes: ElementLike[]) => nodes.flatMap(node => {
-    const subject = node.props?.subject as { subjectId: string } | undefined
-    return subject ? [subject.subjectId] : []
-  })
-  const button = (nodes: ElementLike[], label: string) => nodes.find(node =>
-    node.type === 'button' && node.props?.['aria-label'] === '矩阵' + label)
-  const first = render()
-  assert.equal(ids(first).length, 15)
-  assert.equal(button(first, '上一页')?.props?.disabled, true)
-  ;(button(first, '下一页')?.props?.onClick as () => void)()
-  assert.deepEqual(ids(render()), subjects.slice(15, 30).map(s => s.subjectId))
-  assert.deepEqual(ids(render({ transpose: true })), ids(render()))
-  const select = render().find(node => node.props?.['aria-label'] === '矩阵页码')
-  ;(select?.props?.onChange as (e: unknown) => void)({ target: { value: '3' } })
-  const last = render({ interval: false, grid: {}, rows: [] })
-  assert.deepEqual(ids(last), ['30'])
-  assert.equal(button(last, '下一页')?.props?.disabled, true)
-  const short = render({ rows: rows.slice(0, 2) })
-  assert.deepEqual(ids(short), ['0', '1'])
-  assert.equal(button(short, '下一页'), undefined)
-})
 
 test('候选详情股价和涨跌幅同色，平盘或涨跌幅缺失时保持默认色', async () => {
   const workspace = await buildWorkbenchModule()
@@ -1024,73 +868,6 @@ test('删除观察组前读取影响面数量，确认后按预览版本提交�
   }
 })
 
-test('监控页显示排队轮次（status.queued 为数字）', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const fetchStub = stubFetch((url) => {
-    if (url.includes('/monitoring/status')) {
-      return {
-        latestTargetDate: '2026-09-30',
-        latestEvaluatedDate: '2026-09-30',
-        evaluatedDates: ['2026-09-30'],
-        rules: [],
-        lastRun: {
-          runId: 'run-1',
-          trigger: 'manual',
-          status: 'success',
-          targetDates: ['2026-09-30'],
-          message: null,
-          startedAt: '2026-11-26T10:00:00.000Z',
-          finishedAt: '2026-11-26T10:00:05.000Z',
-        },
-        running: null,
-        queued: 2,
-        pendingDates: [],
-        marketSignature: 'sig',
-        checkedAt: '2026-11-26T10:01:00.000Z',
-        nextStep: '',
-      }
-    }
-    if (url.includes('/monitoring/rules')) return { rules: [], nextStep: '' }
-    if (url.includes('/monitoring/hits')) {
-      return {
-        date: '2026-09-30',
-        dates: ['2026-09-30'],
-        hits: [],
-        total: 0,
-        offset: 0,
-        limit: 50,
-        totals: { subjects: 0, rules: [] },
-        emptyReason: 'no-hits',
-        nextStep: '',
-      }
-    }
-    return {}
-  })
-  try {
-    const props = { active: true, factsToken: 0, onOpenCandidate: () => undefined }
-    runtime.render(workspace.MonitoringWorkspace, props)
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    const tree = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
-    const text = collectElements(tree).map((element) => elementText(element.children)).join('\n')
-    assert.match(text, /排队 2 轮/, 'status.queued 是数字时显示排队轮次')
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('提示状态：isNew 是未读或浏览后新增，已浏览不重复提示', async () => {
-  const workspace = await buildWorkbenchModule()
-
-  assert.equal(workspace.viewedLabel({ isNew: true, viewedAt: null }), '未读', '从未浏览的命中显示未读')
-  assert.equal(workspace.viewedLabel({ isNew: true, viewedAt: '2026-09-30T10:00:00.000Z' }), '新增',
-    '浏览后依据变化的命中显示新增')
-  assert.equal(workspace.viewedLabel({ isNew: false, viewedAt: '2026-09-30T10:00:00.000Z' }), null,
-    '已浏览且依据未变化时不再标未读')
-  assert.equal(workspace.viewedLabel({ isNew: false, viewedAt: null }), null, '没有新命中时也不伪造未读')
-})
-
-/** 业务统计的固定响应：两条自然日分桶，三类数字与期末状态都可核对。 */
 const BUSINESS_STATS = {
   range: { start: '2026-11-16', end: '2026-11-17' },
   granularity: 'day',
@@ -1678,7 +1455,7 @@ test('切换会话后不能把草稿保存到另一工作区，返回原会话�
   }
 })
 
-test('监控一级页签依次是规则榜单、规则分析、业务统计、研究成果', async () => {
+test('监控一级页签依次是规则榜单、业务统计、研究成果', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
@@ -1689,309 +1466,7 @@ test('监控一级页签依次是规则榜单、规则分析、业务统计、�
     const labels = collectElements(nav.children)
       .filter((element) => element.type === 'button')
       .map((element) => elementText(element.children).trim())
-    assert.deepEqual(labels, ['规则榜单', '规则分析', '业务统计', '研究成果'])
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('同一主体一天两条规则、另一天再命中其中一条，汇总为 1 / 3 / 2 / 1', async () => {
-  const workspace = await buildWorkbenchModule()
-  const evidence = (ruleKey: string, date: string) => ({
-    resultId: `${ruleKey}-${date}`,
-    ruleKey,
-    ruleVersion: 1,
-    evaluationId: `eval-${ruleKey}-${date}`,
-    direction: 'up',
-    measurements: {},
-    thresholds: {},
-    coverage: {},
-    reasons: [],
-    dataStatus: 'evaluated',
-  })
-  const event = (date: string, ruleKey: string) => ({
-    date,
-    subjectKind: 'security',
-    subjectId: '600000.SH',
-    securityId: '600000.SH',
-    groupId: null,
-    code: '600000',
-    name: '浦发银行',
-    direction: 'up',
-    ruleKey,
-    evidence: evidence(ruleKey, date),
-    isNew: false,
-    viewedAt: null,
-  })
-  const rows = workspace.summarize([
-    event('2026-11-13', 'R2'),
-    event('2026-11-13', 'R5'),
-    event('2026-11-12', 'R2'),
-  ])
-  assert.equal(rows.length, 1, '同主体合并成一行')
-  const row = rows[0]!
-  assert.equal(row.hits, 3, '3 次规则命中')
-  assert.deepEqual(row.days, ['2026-11-12', '2026-11-13'], '2 个命中日')
-  assert.equal(row.jointDays, 1, '1 个同日多规则命中日')
-  assert.deepEqual(row.ruleKeys, ['R2', 'R5'], '两条规则按 R 序展示')
-})
-
-test('同日两只 R2 命中按突破幅度排序', async () => {
-  const workspace = await buildWorkbenchModule()
-  const summary = (subjectId: string, close: number) => {
-    const lead = {
-      date: '2026-11-09',
-      subjectKind: 'security',
-      subjectId,
-      securityId: subjectId,
-      groupId: null,
-      code: subjectId.slice(0, 6),
-      name: subjectId,
-      direction: 'up',
-      ruleKey: 'R2',
-      evidence: {
-        resultId: `r-${subjectId}`,
-        ruleKey: 'R2',
-        ruleVersion: 1,
-        evaluationId: `e-${subjectId}`,
-        direction: 'up',
-        measurements: { close, priorHigh: 12.1 },
-        thresholds: {},
-        coverage: {},
-        reasons: [],
-        dataStatus: 'evaluated',
-      },
-      isNew: false,
-      viewedAt: null,
-    }
-    return {
-      subjectKind: 'security',
-      subjectId,
-      securityId: subjectId,
-      groupId: null,
-      code: subjectId.slice(0, 6),
-      name: subjectId,
-      events: [lead],
-      days: ['2026-11-09'],
-      hits: 1,
-      ruleKeys: ['R2'],
-      jointDays: 0,
-      latest: '2026-11-09',
-      lead,
-      direction: 'up',
-      pending: false,
-    }
-  }
-  const ordered = workspace.sortBoardRows(
-    [summary('600000.SH', 12.2), summary('000001.SZ', 13.0)],
-    'margin',
-    false,
-  )
-  assert.deepEqual(ordered.map((row) => row.subjectId), ['000001.SZ', '600000.SH'])
-})
-
-test('监控页把业务统计接在同一页，统计可返回简报', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const fetchStub = stubFetch(() => ({}))
-  try {
-    const props = { active: true, factsToken: 0, onOpenCandidate: () => undefined }
-    const tree = runtime.render(workspace.MonitoringWorkspace, props)
-    const elements = collectElements(tree)
-    const stats = elements.find((element) => element.type === workspace.BusinessStats)
-    assert.ok(stats !== undefined, '监控页挂载业务统计组件')
-    assert.equal(stats.props?.active, false, '默认在规则榜单时不读取统计')
-    assert.equal(typeof stats.props?.onBackToReview, 'function', '业务统计可以返回简报')
-    const businessTab = elements.find((element) => element.type === 'button'
-      && elementText(element.children).trim() === '业务统计')
-    assert.ok(businessTab !== undefined, '监控页有业务统计页签')
-    ;(businessTab.props?.onClick as () => void)()
-    const active = runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false })
-    const activeStats = collectElements(active).find((element) => element.type === workspace.BusinessStats)
-    assert.equal(activeStats?.props?.active, true, '切到业务统计页后才读取统计')
-    ;(activeStats?.props?.onBackToReview as () => void)()
-    const text = collectElements(runtime.render(workspace.MonitoringWorkspace, props, { runEffects: false }))
-      .map((element) => elementText(element.children)).join('\n')
-    assert.match(text, /简报/, '返回后停在简报视图')
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('单日统计只汇总所选日，趋势仍显示此前的命中', async () => {
-  const workspace = await buildWorkbenchModule()
-  const dates = ['2026-11-26', '2026-11-27']
-  const days = dates.map((date) => ({
-    date,
-    totals: [{ ruleKey: 'R2', matched: 1, evaluated: 2, insufficient: 0, unknown: 0 }],
-  }))
-  const events = dates.map((date, index) => ({ date, subjectKind: 'security', subjectId: `security-${index}`, isNew: true }))
-  const render = (interval: boolean) => workspace.StatsView({ rule: 'R2', interval, anchor: dates[1], rangeLabel: dates[1], days, events })
-  const findKpi = (tree: unknown, label: string): string => {
-    const card = collectElements(tree).find((entry) => entry.props?.className === 'ds-monitor-kpi'
-      && elementText(entry.children[0]) === label)
-    assert.ok(card)
-    return elementText(card.children[1])
-  }
-  const day = render(false)
-  assert.equal(findKpi(day, '规则命中'), '1')
-  assert.equal(findKpi(day, '命中主体'), '1')
-  assert.equal(findKpi(day, '待看提示'), '1')
-  assert.equal(findKpi(day, '已评估项'), '2')
-  const bars = collectElements(day).find((entry) => entry.props?.className === 'ds-monitor-bars')
-  assert.ok(bars)
-  const labels = collectElements(bars.children).map((entry) => entry.props?.['aria-label']).filter(Boolean)
-  assert.deepEqual(labels, dates.map((date) => `${date}，1 个命中主体`))
-  assert.ok(collectElements(day).some((entry) => entry.props?.className === 'ds-monitor-trend'), '统计左栏有柱与折线的组合趋势图')
-  const dots = collectElements(day).find((entry) => entry.props?.className === 'ds-monitor-trend-dots')
-  assert.equal(collectElements(dots?.children).length, dates.length, '折线按评估日画出数据点')
-  const range = render(true)
-  assert.equal(findKpi(range, '规则命中'), '2')
-  assert.equal(findKpi(range, '已评估项'), '4')
-})
-
-test('监控区间读取 62 个评估日，63 个评估日提前提示缩短范围', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const anchor = '2026-11-27'
-  const dates = Array.from({ length: 63 }, (_, index) => new Date(Date.parse(anchor) - index * 86_400_000).toISOString().slice(0, 10))
-  const requested: string[] = []
-  const fetchStub = stubFetch((rawUrl) => {
-    const url = new URL(rawUrl, 'http://localhost')
-    if (url.pathname.endsWith('/monitoring/status')) {
-      return { latestEvaluatedDate: anchor, latestTargetDate: anchor, evaluatedDates: [anchor], pendingDates: [], rules: [], lastRun: null }
-    }
-    if (url.pathname.endsWith('/monitoring/dates')) {
-      return { dates: dates.filter((date) => date >= (url.searchParams.get('start') ?? '')) }
-    }
-    if (url.pathname.endsWith('/monitoring/hits')) {
-      const date = url.searchParams.get('date') ?? anchor
-      if (url.searchParams.get('limit') === '100') requested.push(date)
-      return { date, hits: [], total: 0, emptyReason: null, totals: { subjects: 0, rules: [] } }
-    }
-    return { groups: [], items: [], rules: [], total: 0 }
-  })
-  try {
-    const render = () => runtime.render(workspace.MonitoringWorkspace, { active: true })
-    const changeStart = async (start: string): Promise<void> => {
-      const trigger = collectElements(render()).find(entry => entry.props?.['aria-label'] === '选择统计日期')
-      assert.ok(trigger)
-      ;(trigger.props?.onClick as () => void)()
-      const calendar = collectElements(render()).find(entry => entry.props?.rangeSupported === true)
-      assert.ok(calendar)
-      ;(calendar.props?.onApply as (start: string, end: string) => void)(start, anchor)
-      render()
-      runtime.runPendingEffects()
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-    render()
-    await new Promise((resolve) => setImmediate(resolve))
-    const custom = collectElements(render()).find((entry) => entry.type === 'button' && elementText(entry.children) === '自定义')
-    assert.ok(custom)
-    ;(custom.props?.onClick as () => void)()
-    requested.length = 0
-    await changeStart(dates[61]!)
-    assert.deepEqual(requested, dates.slice(0, 62))
-    requested.length = 0
-    await changeStart(dates[62]!)
-    assert.deepEqual(requested, [])
-    assert.ok(collectElements(render()).some((entry) => typeof entry.props?.error === 'string'
-      && entry.props.error.includes('所选范围超过 62 个已评估交易日')))
-  } finally {
-    fetchStub.restore()
-  }
-})
-
-test('统计监控的四个页签共享同一日期区间，业务统计不另设日期框', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const render = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { active: true }, { runEffects: false }))
-  const trigger = render().find(node => node.props?.['aria-label'] === '选择统计日期')
-  assert.ok(trigger)
-  ;(trigger.props?.onClick as () => void)()
-  const calendar = render().find(node => node.props?.rangeSupported === true)
-  assert.ok(calendar)
-  const range = { start: '2026-11-27', end: '2026-12-02' }
-  ;(calendar.props?.onApply as (start: string, end: string) => void)(range.start, range.end)
-  for (const label of ['业务统计', '研究成果', '规则分析', '规则榜单']) {
-    const tab = render().find(node => node.type === 'button' && elementText(node.children) === label)
-    assert.ok(tab)
-    ;(tab.props?.onClick as () => void)()
-    const nodes = render()
-    const buttons = nodes.filter(node => node.props?.['aria-label'] === '选择统计日期')
-    assert.equal(buttons.length, 1)
-    assert.equal(buttons[0]?.props?.['data-start'], range.start)
-    assert.equal(buttons[0]?.props?.['data-end'], range.end)
-    assert.deepEqual(nodes.find(node => node.type === workspace.BusinessStats)?.props?.range, range)
-  }
-})
-
-test('周榜按规则读取完整分页，分开计命中次数与去重主体', async () => {
-  const runtime = createHookRuntime()
-  const workspace = await buildWorkbenchModule(runtime.react)
-  const dates = ['2026-11-25', '2026-11-26', '2026-11-27']
-  const queried: Array<{ date: string; offset: number }> = []
-  const fetchStub = stubFetch((rawUrl) => {
-    const url = new URL(rawUrl, 'http://localhost')
-    if (url.pathname.endsWith('/monitoring/status')) {
-      return {
-        latestEvaluatedDate: dates[2]!, latestTargetDate: dates[2]!, evaluatedDates: dates,
-        pendingDates: [], rules: [], lastRun: null, running: null, queued: 0,
-      }
-    }
-    if (url.pathname.endsWith('/monitoring/rules')) return { rules: [] }
-    if (url.pathname.endsWith('/monitoring/dates')) {
-      assert.equal(url.searchParams.get('start'), '2026-11-23')
-      assert.equal(url.searchParams.get('end'), '2026-11-29')
-      return { dates }
-    }
-    if (url.pathname.endsWith('/monitoring/hits')) {
-      const date = url.searchParams.get('date') ?? dates[2]!
-      const offset = Number(url.searchParams.get('offset'))
-      const limit = Number(url.searchParams.get('limit'))
-      const hit = (subjectKind: string) => ({
-        targetDate: date, subjectKind, subjectId: 'shared-id', direction: 'up',
-        name: subjectKind === 'group' ? '观察组' : '测试证券', ruleKeys: ['R2'], newRuleKeys: [],
-        viewedAt: null, isNew: false,
-        evidence: [{
-          resultId: `${date}-${subjectKind}`, evaluationId: date, ruleKey: 'R2', ruleVersion: 1,
-          direction: 'up', measurements: { close: 12.5 }, thresholds: { window: 20 }, reasons: [], dataStatus: 'evaluated',
-        }],
-      })
-      if (limit === 100) {
-        assert.equal(url.searchParams.get('ruleKey'), 'R2')
-        queried.push({ date, offset })
-      }
-      return {
-        date, hits: [hit(offset === 0 ? 'security' : 'group')], total: 2, offset, limit,
-        emptyReason: null, totals: { subjects: 2, rules: [] },
-      }
-    }
-    return { groups: [], items: [], total: 0 }
-  })
-  try {
-    const props = { active: true, factsToken: 0 }
-    const render = () => runtime.render(workspace.MonitoringWorkspace, props)
-    const click = (tree: unknown, label: string): void => {
-      const element = collectElements(tree).find((entry) => entry.type === 'button'
-        && elementText(entry.children).includes(label))
-      assert.ok(element !== undefined, label)
-      ;(element.props?.onClick as () => void)()
-    }
-    render()
-    await new Promise((resolve) => setImmediate(resolve))
-    click(render(), '近期新高低')
-    click(render(), '周')
-    render()
-    runtime.runPendingEffects()
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    assert.deepEqual(queried, [...dates].reverse().flatMap((date) => [{ date, offset: 0 }, { date, offset: 1 }]))
-    click(render(), '简报')
-    const brief = collectElements(render()).find((entry) => entry.type === workspace.BriefView)
-    assert.ok(brief !== undefined, '简报视图应挂载')
-    const text = elementText(workspace.BriefView(brief.props ?? {}))
-    assert.match(text, /6 次规则命中/, '区间简报按完整范围计规则命中次数')
-    assert.match(text, /涉及 2 个主体/, '同一身份字符串的证券与观察组分别计主体')
+    assert.deepEqual(labels, ['规则榜单', '业务统计', '研究成果'])
   } finally {
     fetchStub.restore()
   }

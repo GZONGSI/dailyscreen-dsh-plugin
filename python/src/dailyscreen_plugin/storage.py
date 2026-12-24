@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 40
 
 _SCHEMA_V1 = (
     """
@@ -1531,6 +1531,37 @@ _MIGRATIONS: dict[int, Migration] = {
     ),
     36: _migrate_v36,
     37: _migrate_v37,
+    38: (
+        """CREATE TABLE IF NOT EXISTS daily_evaluations (
+            evaluation_id TEXT PRIMARY KEY, target_date TEXT NOT NULL, rule_key TEXT NOT NULL,
+            published_at TEXT NOT NULL, definition TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS daily_outcomes (
+            evaluation_id TEXT NOT NULL REFERENCES daily_evaluations, security_id TEXT NOT NULL,
+            outcome TEXT NOT NULL, PRIMARY KEY(evaluation_id, security_id))""",
+        """CREATE TABLE IF NOT EXISTS daily_current (
+            target_date TEXT NOT NULL, rule_key TEXT NOT NULL,
+            evaluation_id TEXT NOT NULL REFERENCES daily_evaluations, PRIMARY KEY(target_date, rule_key))""",
+    ),
+    39: (
+        """CREATE TABLE IF NOT EXISTS daily_versions(
+             version INTEGER PRIMARY KEY, effective TEXT NOT NULL, config TEXT NOT NULL,
+             diff TEXT NOT NULL, created_at TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS daily_work(
+             id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS daily_by_date ON daily_evaluations(target_date,rule_key)",
+    ),
+    # ADR 0009。只移除旧榜专表。共享回执、引用、观察关系与星标原样保留。
+    40: (
+        "DROP TABLE IF EXISTS monitor_review_results",
+        "DROP TABLE IF EXISTS monitor_reviews",
+        "DROP TABLE IF EXISTS monitor_hit_views",
+        "DROP TABLE IF EXISTS monitor_group_scopes",
+        "DROP TABLE IF EXISTS monitor_results",
+        "DROP TABLE IF EXISTS monitor_evaluations",
+        "DROP TABLE IF EXISTS monitor_runs",
+        "DROP TABLE IF EXISTS monitor_rule_versions",
+        "DROP TABLE IF EXISTS monitor_rules",
+    ),
 }
 
 

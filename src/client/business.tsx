@@ -12,8 +12,9 @@ export const descriptions = {
   auto: '仅在本次明确任务中，AI 可自行选择并直接处理最多 50 项常规变更。重要变更仍须确认。指定范围行情可超过 200 只。',
 }
 const actions: Record<string, string> = {
+  parameters: '调整每日规则参数',
   later: '稍后处理', dismiss: '暂不关注', clear: '清理归类任务', reclassify: '重新归类',
-  join: '加入观察组', leave: '移出观察组', star: '调整星标', rule: '修改监控规则',
+  join: '加入观察组', leave: '移出观察组', star: '调整星标',
   'group.create': '新建观察组', 'group.rename': '重命名观察组', 'group.delete': '删除观察组（不可撤销）',
   'note.create': '新增笔记', 'note.update': '修改笔记', 'note.delete': '删除笔记（不可撤销）',
 }
@@ -32,7 +33,7 @@ function fields(value: unknown): string {
 }
 
 function target(i: Record<string, unknown>) {
-  return [i.securityId, i.noteId, i.ruleKey, i.name].filter(Boolean).join(' · ')
+  return [i.securityId, i.noteId, i.name].filter(Boolean).join(' · ')
 }
 
 function Skipped({ items }: { items: OperationRecord['skipped'] }) {
@@ -53,11 +54,8 @@ function OperationItem({ row, active, undo }: {
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
-      {i.action === 'rule' && <div>不可撤销
-        {i.enabled != null && (i.enabled ? ' · 启用' : ' · 停用')}
-        {i.params != null && ' · 参数 ' + fields(i.params)}
-        {i.scope != null && ' · 范围 ' + fields(i.scope)}
-        {i.note != null && ' · 备注 ' + String(i.note)}</div>}
+      {i.action === 'parameters' && Array.isArray(row.effect.diff) && row.effect.diff.map(d =>
+        <div key={d.label}>{d.label}　{String(d.before)} → {String(d.after)}</div>)}
       {row.effect.removedStar === true && ' · 清除星标'}
       {row.effect.starred != null && (row.effect.starred ? ' · 恢复星标' : ' · 恢复为无星标')}
       {row.effect.joinedAt != null && ' · 恢复入组时间 ' + new Date(String(row.effect.joinedAt)).toLocaleString()}

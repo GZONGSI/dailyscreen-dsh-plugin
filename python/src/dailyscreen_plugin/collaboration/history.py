@@ -13,7 +13,7 @@ from . import store
 from .models import invalid
 
 RETENTION = timedelta(days=60)
-UNSUPPORTED = {"note.delete", "group.delete", "rule"}
+UNSUPPORTED = {"note.delete", "group.delete", "rule", "parameters"}
 
 
 def expires_in_ms(stamps, now):

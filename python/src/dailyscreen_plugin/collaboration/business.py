@@ -6,15 +6,15 @@ import uuid
 
 from ..classification.models import TARGET_STATES
 from ..domain import DomainError, request_fingerprint
-from ..monitoring import store as monitor_store
+from ..monitoring import parameters
 from ..request_context import current_context
 from . import store, history
 from .models import invalid
 
 MODES = ("read", "smart", "auto")
-IMPORTANT = {"note.delete", "group.delete", "rule"}
-ACTIONS = {*TARGET_STATES, "join", "leave", "star", "note.create", "note.update",
-           "note.delete", "group.create", "group.rename", "group.delete", "rule"}
+IMPORTANT = {"note.delete", "group.delete"}
+ACTIONS = {*TARGET_STATES, "parameters", "join", "leave", "star", "note.create", "note.update",
+           "note.delete", "group.create", "group.rename", "group.delete"}
 
 
 def required(data, name):
@@ -46,11 +46,9 @@ def group(conn, gid):
 def facts(conn, item):
     """只固定本操作涉及的业务版本、原值和关联对象。"""
     action = item["action"]
-    if action == "rule":
-        rule = monitor_store.rule(conn, required(item, "ruleKey"))
-        if not rule:
-            raise invalid("监控规则不存在")
-        return rule
+    if action == "parameters":
+        version, config = parameters.get(conn)
+        return dict(version=version, config=config)
     if action == "group.create":
         return {"exists": bool(conn.execute("SELECT 1 FROM observation_groups WHERE name=?",
                                             (required(item, "name"),)).fetchone())}
@@ -91,6 +89,16 @@ def prepare(core, conn, item):
     effect = {}
     important = action in IMPORTANT
     key = [action, sid]
+    if action == "parameters":
+        args = {k: v for k, v in item.items() if k != "action"}
+        args["expectedVersion"] = before["version"]
+        diff = parameters.preview(conn, args)["diff"]
+        if not diff and "restore" not in args:
+            return None
+        return dict(item=item, before=before, effect=dict(diff=diff), important="restore" in args or
+                    any(d["field"] == "enabled" for d in diff), key=["parameters"], command=parameters.APPLY,
+                    args=args, objects=[{"kind": "monitoring-rule", "id": k} for k in sorted({d["ruleKey"] for d in diff})]
+                    or [{"kind": "monitoring-rule", "id": "common"}])
     if action in TARGET_STATES:
         if before["state"] == TARGET_STATES[action]:
             return None
@@ -165,13 +173,6 @@ def prepare(core, conn, item):
                 effect = core.observation.read_group_preview({"groupId": gid})
                 effect.update(stars=sum(m["starred"] for m in before["members"]),
                               notice="删除组与组内浏览位置，保留证券、笔记、历史及其他组关系。不可撤销。")
-    else:
-        name = "monitoring.rule.update"
-        key = ["rule", before["ruleKey"]]
-        args = {k: item[k] for k in ("ruleKey", "enabled", "params", "scope", "note") if k in item}
-        if all(item.get(k, before[k]) == before[k] for k in ("enabled", "params", "scope")):
-            return None
-        args["expectedVersion"] = before["version"]
     objects, _ = core.collaboration._human_objects(conn, name, args)
     if action in ("join", "leave", "star"):
         for kind, oid in (("candidate", before["candidate_id"]), ("security", sid), ("observation-group", gid)):
@@ -186,15 +187,17 @@ def prepare(core, conn, item):
     return dict(item=item, before=before, effect=effect, important=important, key=key,
                 command=name, args=args, objects=objects)
 
-def run_item(core, conn, row, actor, now):
+def run_item(core, conn, row, actor, now, prepared_change=None):
     from ..core import ActorContext
     answer = core._run_command(row["requestId"], actor, row["command"], row["args"], now,
                                actor=ActorContext(actor, "business", actor, None, None),
-                               context=current_context())
+                               context=current_context(), prepared_change=prepared_change)
     result = answer["result"]
     if result.get("failed"):
         raise invalid(str(result["results"][0]))
     action = row["item"]["action"]
+    if action == "parameters":
+        return result
     if action in ("group.delete", "note.delete"):
         after = None
     elif action in ("group.create", "note.create"):
@@ -208,6 +211,8 @@ def preview(core, conn, items, actor, now, allowed):
     if not isinstance(items, list) or not 1 <= len(items) <= 2000:
         raise invalid("请一次提交完整明细，最多 2000 个动作")
     changes, unchanged = [], []
+    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") == "parameters" for i in items):
+        raise invalid("请将所有规则和参数合并为一条 parameters 变更")
     conn.execute("SAVEPOINT business_preview")
     try:
         for item in items:
@@ -221,7 +226,7 @@ def preview(core, conn, items, actor, now, allowed):
             if allowed is not None and sid and sid not in allowed:
                 raise invalid(f"{sid} 不在本条输入的研究范围")
             row["requestId"] = "ds-op-" + uuid.uuid4().hex
-            after = run_item(core, conn, row, actor, now)
+            after = None if row["command"] == parameters.APPLY else run_item(core, conn, row, actor, now)
             if after and "state" in after and after["state"] != row["before"].get("state"):
                 row["effect"]["state"] = after["state"]
             changes.append(row)
@@ -338,6 +343,20 @@ def manage(core, request, data):
             raise invalid("需要工作台所有者本人操作")
     elif request.actor.kind != "agent" or request.actor.session_id != sid:
         raise invalid("请由原会话执行")
+    # 只预计算已获准且开始执行的单项调参。写事务仍重新核验任务、授权、版本和输入。
+    prepared_change = None
+    if op == "commit":
+        from ..monitoring.history import prepare_change
+        with core.storage.transaction(read_only=True) as conn:
+            plan = latest(conn, key)
+            if (plan and plan["id"] == data.get("planId") and plan["task"] == data.get("task")
+                    and plan["status"] == "running" and len(plan["changes"]) == 1):
+                item = plan["changes"][0]
+                if item.get("started") and item.get("command") == parameters.APPLY:
+                    try:
+                        prepared_change = prepare_change(conn, request.now, item["args"])
+                    except DomainError as exc:
+                        prepared_change = exc
     with core.storage.transaction() as conn:
         mode = get_mode(conn, key)
         conn.execute("INSERT OR IGNORE INTO business_modes VALUES(?,?)", (key, mode))
@@ -468,6 +487,10 @@ def manage(core, request, data):
             if not market:
                 count = len({tuple(r["key"]) for r in changes})
                 ask = needs_owner(mode, intent, count, any(r["important"] for r in changes))
+                for change in changes:
+                    if change.get("command") == parameters.APPLY:
+                        ask = ask or intent == "choose" or not parameters.specified_values(
+                            required(data, "source"), change["effect"]["diff"])
                 if data.get("resume") and count:
                     original = [r["before"] for r in previous["changes"] if "committedAt" not in r]
                     ask = ask or original != [r["before"] for r in changes]
@@ -512,7 +535,7 @@ def manage(core, request, data):
                                        connection_id=current_context().connection_id)
                     row["started"] = stamp
                 elif op == "commit" and row.get("started"):
-                    after = run_item(core, conn, row, sid, request.now)
+                    after = run_item(core, conn, row, sid, request.now, prepared_change)
                     store.settle_write(conn, rid, state="committed", settled_at=stamp, note=None)
                     row.update(after=after, committedAt=stamp)
                     # 本计划刚写入的加入时间/星标时间以真实回执为准，不刷新其他对象的版本。
