@@ -91,6 +91,8 @@ const horizons = [5, 10, 20, 30, 60, 120]
 export function DailyStatistics({
   rule,
   date,
+  period,
+  start,
   filters,
   refresh,
   open,
@@ -98,13 +100,13 @@ export function DailyStatistics({
 }: {
   rule: Rule
   date: string
+  period: number
+  start: string
   filters: Filters
   refresh: number
   open: (id: string) => void
   active: boolean
 }) {
-  const [period, setPeriod] = React.useState(20)
-  const [start, setStart] = React.useState('')
   const [version, setVersion] = React.useState<number>()
   const [versions, setVersions] = React.useState<number[]>([])
   const [terms, setTerms] = React.useState([5, 10, 20])
@@ -259,22 +261,6 @@ export function DailyStatistics({
   return (
     <div className="db-stats">
       <div className="db-tools">
-        <select aria-label="统计范围" value={period} onChange={(e) => setPeriod(+e.target.value)}>
-          {[5, 10, 20, 30, 60, 120, 0].map((n) => (
-            <option key={n} value={n}>
-              {n ? '近 ' + n + ' 个交易日' : '自选区间'}
-            </option>
-          ))}
-        </select>
-        {!period && (
-          <input
-            type="date"
-            aria-label="统计起日"
-            max={date}
-            value={start}
-            onChange={(e) => setStart(e.target.value)}
-          />
-        )}
         <select
           aria-label="统计依据"
           value={version ?? ''}

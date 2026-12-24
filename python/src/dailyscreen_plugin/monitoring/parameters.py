@@ -139,7 +139,7 @@ def enabled(config):
     }
 
 
-def lookback(conn):
+def lookback(conn, *, reserve=False):
     _, config = get(conn)
     active = enabled(config)
     sizes = [config["common"]["importDays"] + 1]
@@ -148,7 +148,8 @@ def lookback(conn):
     if steady := active.get("steadyRise"):
         sizes.append(steady["days"] + 1)
     if repair := active.get("drawdownRepair"):
-        sizes.append(repair["peakDays"] + repair["maxDays"])
+        # 多留一个调整周期，降低更早的前高压制局部高点所造成的歧义。
+        sizes.append(repair["peakDays"] + repair["maxDays"] * (2 if reserve else 1))
     return max(sizes) if active else 0
 
 

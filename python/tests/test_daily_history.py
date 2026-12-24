@@ -1,6 +1,7 @@
 """第二单只核对版本、试算、调度和业务授权。"""
 
 import sys
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -161,6 +162,86 @@ class ParameterTest(MonitoringTestBase):
             ],
             3,
         )
+
+
+class CalendarStartupTest(MonitoringTestBase):
+    def setUp(self):
+        super().setUp()
+        self.import_codes(["002594"])
+        self.refresh_market()
+        with self.core.storage.transaction() as conn:
+            # 早期月份仍在库中，不能跨越八月缺口拼接覆盖。
+            for table in ("market_calendar_days", "market_calendar_months"):
+                conn.execute(f"DELETE FROM {table} WHERE month='2026-08'")
+            conn.execute("DELETE FROM daily_work")
+        self.worker = self.core.storage.connect_worker()
+        self.addCleanup(self.worker.close)
+        self.service = self.core.monitoring
+        self.service._auto_check = True
+        self.source = self.core.market.sources.calendar
+
+    def board(self):
+        return self.core.read("monitoring.daily.board", dict(ruleKey="drawdownRepair"))
+
+    def test_calendar_only_retry_and_correction(self):
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        before = self.board()
+        self.assertEqual(before["gaps"][0]["status"], "calendar")
+        original = before["meta"]["evaluationId"]
+        with patch.object(self.source, "month", side_effect=OSError("offline")) as fetch:
+            self.service._check_calendar(self.worker)
+            self.service._check_calendar(self.worker)
+            fetch.assert_called_once_with(2026, 8)
+        self.assertEqual(self.board()["job"]["calendar"]["error"], "offline")
+        self.assertEqual(self.board()["meta"]["evaluationId"], original)
+        self.command(p.CONTROL, {"action": "calendar"})
+        with patch.object(self.source, "month", wraps=self.source.month) as fetch:
+            self.service._check_calendar(self.worker)
+            history.process(self.service, self.worker)
+            self.service._check_calendar(self.worker)
+            fetch.assert_called_once_with(2026, 8)
+        after = self.board()
+        self.assertIsNone(after["job"]["calendar"])
+        self.assertEqual(after["meta"]["source"], "correction")
+        self.assertEqual(after["counts"]["drawdownRepair"]["matched"], 1)
+        self.assertNotEqual(after["meta"]["evaluationId"], original)
+        self.assertEqual(self.core.read(daily.READ, dict(targetDate=TARGET, evaluationId=original))
+                         ["evaluations"][0]["items"][0]["matched"], None)
+
+    def test_paused_or_disabled_does_not_fetch(self):
+        self.command(p.CONTROL, {"action": "pause"})
+        with patch.object(self.source, "month") as fetch:
+            self.service._check_calendar(self.worker)
+            with self.assertRaisesRegex(CoreError, "暂停"):
+                self.command(p.CONTROL, {"action": "calendar"})
+            self.command(p.CONTROL, {"action": "resume"})
+            changes = {key: {"enabled": False} for key in p.DEFAULTS}
+            self.command(p.APPLY, dict(expectedVersion=1, changes=changes))
+            self.service._check_calendar(self.worker)
+            fetch.assert_not_called()
+
+    def test_slow_source_cannot_hold_write_lock_or_publish_after_stop(self):
+        import threading
+        blocked = threading.Event()
+        entered = threading.Event()
+
+        def slow(*args):
+            entered.set()
+            blocked.wait(5)
+            return None
+
+        with patch.object(self.source, "month", side_effect=slow):
+            self.service.start()
+            self.service.request_check()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.core.storage.transaction() as conn:
+                    self.assertFalse(conn.execute(
+                        "SELECT 1 FROM market_calendar_months WHERE month='2026-08'"
+                    ).fetchone())
+                self.assertTrue(self.service.close())
+            finally:
+                blocked.set()
 
 
 class ConversationTest(test_business_plans.CollaborationTestBase):

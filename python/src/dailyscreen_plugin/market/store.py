@@ -11,7 +11,7 @@ import hashlib
 import json
 import sqlite3
 from bisect import bisect_right
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, NamedTuple
 
 from . import models
@@ -592,6 +592,20 @@ def record_calendar_failure(
 def calendar_months(conn: sqlite3.Connection) -> set[str]:
     rows = conn.execute("select month from market_calendar_months where status='ok'").fetchall()
     return {str(row[0]) for row in rows}
+
+
+def calendar_window(conn: sqlite3.Connection, end: date) -> tuple[date, list[date]]:
+    """只认可从目标月连续向前核实的交易日，不能跨过缺月凑足样本。"""
+    months = calendar_months(conn)
+    start = end.replace(day=1)
+    if start.isoformat()[:7] not in months:
+        return start, []
+    while start > date.min:
+        earlier = (start - timedelta(days=1)).replace(day=1)
+        if earlier.isoformat()[:7] not in months:
+            break
+        start = earlier
+    return start, trade_dates(conn, start=start, end=end)
 
 
 def calendar_month_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:

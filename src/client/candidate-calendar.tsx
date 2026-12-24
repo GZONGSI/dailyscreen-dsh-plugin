@@ -23,16 +23,20 @@ export function CandidateCalendar(props: {
   end: string | null
   latest: string | undefined
   rangeSupported: boolean
+  tradingDays?: readonly string[]
+  publishedDates?: readonly string[]
+  startInRange?: boolean
   evaluated?: readonly string[]
   pending?: readonly string[]
   onApply: (start: string | null, end: string | null) => void
 }): React.ReactElement {
   const today = beijingDate.format(new Date())
-  const firstDay = props.start ?? props.latest ?? today
+  const trading = props.tradingDays
+  const firstDay = (trading ? props.end : props.start) ?? props.latest ?? today
   const [draft, setDraft] = React.useState<DateRange>(() => ({
     start: props.start ?? '', end: props.end ?? props.start ?? '',
   }))
-  const [mode, setMode] = React.useState<CalendarMode>(props.end && props.end !== props.start ? 'range' : 'single')
+  const [mode, setMode] = React.useState<CalendarMode>(props.startInRange || (props.end && props.end !== props.start) ? 'range' : 'single')
   const [month, setMonth] = React.useState(monthOf(firstDay))
   const [focusedDay, setFocusedDay] = React.useState(firstDay)
   const calendar = React.useRef<HTMLDivElement>(null)
@@ -49,7 +53,7 @@ export function CandidateCalendar(props: {
     const next = String(nextYear).padStart(4, '0') + '-' + pad(nextMonth)
     setMonth(next)
     setYearInput(String(nextYear))
-    setFocusedDay(next + '-01')
+    setFocusedDay(trading?.find(d => monthOf(d) === next) ?? next + '-01')
   }
 
   const stepMonth = (step: number) => {
@@ -61,7 +65,12 @@ export function CandidateCalendar(props: {
   const changeMode = (next: CalendarMode) => {
     if (next === mode) return
     setMode(next)
-    setDraft((value) => ({ start: value.start, end: next === 'single' ? value.start : '' }))
+    if (trading) {
+      const cutoff = draft.end || draft.start
+      setDraft(next === 'range' ? { start: '', end: '' } : { start: cutoff, end: cutoff })
+    } else {
+      setDraft((value) => ({ start: value.start, end: next === 'single' ? value.start : '' }))
+    }
   }
 
   const pick = (day: string) => {
@@ -85,7 +94,12 @@ export function CandidateCalendar(props: {
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
     if (step === undefined) return
     event.preventDefault()
-    const next = shiftDay(day, step)
+    let next = shiftDay(day, step)
+    if (trading) {
+      const enabled = step > 0 ? trading.find(d => d >= next) : trading.findLast(d => d <= next)
+      if (!enabled) return
+      next = enabled
+    }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(next) || next.startsWith('0000')) return
     setMonth(monthOf(next))
     setYearInput(String(Number(next.slice(0, 4))))
@@ -95,7 +109,8 @@ export function CandidateCalendar(props: {
     )?.focus({ preventScroll: true }))
   }
 
-  const summary = !draft.start ? (props.evaluated ? '默认日期' : '全部日期')
+  const summary = !draft.start && mode === 'range' ? '选择开始日期'
+    : !draft.start ? (trading ? '最新交易日' : props.evaluated ? '默认日期' : '全部日期')
     : inProgress ? draft.start + ' · 选择结束日期'
     : draft.start === draft.end ? draft.start : draft.start + ' 至 ' + draft.end
 
@@ -129,22 +144,24 @@ export function CandidateCalendar(props: {
         const day = month + '-' + pad(index + 1)
         const selected = Boolean(draft.start && day >= draft.start && day <= (draft.end || draft.start))
         const edge = selected && (day === draft.start || day === draft.end)
-        const status = props.pending?.includes(day) ? '待评估' : props.evaluated?.includes(day) ? '已评估' : undefined
-        return <button key={day} data-evaluation={status} title={status} type="button" data-candidate-day={day} data-date-edge={edge || undefined}
-          aria-label={day} aria-pressed={selected} aria-current={day === today ? 'date' : undefined}
+        const disabled = trading && !trading.includes(day)
+        const status = disabled ? '非可选交易日' : props.publishedDates?.includes(day) ? '已发布' : props.pending?.includes(day) ? '待评估' : props.evaluated?.includes(day) ? '已评估' : undefined
+        return <button key={day} disabled={disabled} data-evaluation={disabled ? undefined : status} title={status} type="button" data-candidate-day={day} data-date-edge={(!disabled && edge) || undefined}
+          aria-label={day} aria-pressed={selected && !disabled} aria-current={day === today ? 'date' : undefined}
           tabIndex={day === focusedDay ? 0 : -1} data-initial-focus={day === focusedDay || undefined}
           onClick={() => pick(day)} onKeyDown={(event) => moveFocus(event, day)}
         >{index + 1}</button>
       })}
     </div>
+    {trading && <p className="ds-date-legend"><span data-evaluation="已发布">本榜已发布</span>区间查看规则统计</p>}
     {props.evaluated && <p className="ds-date-legend"><span data-evaluation="已评估">已评估</span><span data-evaluation="待评估">待评估</span></p>}
     <p className="ds-candidate-calendar-summary" aria-live="polite">{summary}</p>
     {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「插件设置 → 运行与诊断」。</p>}
     <div className="ds-candidate-tool-footer">
-      <div className="ds-candidate-date-presets">
+      {!trading && <div className="ds-candidate-date-presets">
         <button type="button" onClick={() => pickPreset(false)}>本日</button>
         <button type="button" disabled={!props.rangeSupported} onClick={() => pickPreset(true)}>本周</button>
-      </div>
+      </div>}
       <button type="button" onClick={() => { setDraft({ start: '', end: '' }); setMode('single') }}>重置</button>
       <button type="button" className="ds-candidate-apply" disabled={mode === 'range' && !draft.end}
         onClick={() => props.onApply(draft.start || null, draft.end && draft.end !== draft.start ? draft.end : null)}

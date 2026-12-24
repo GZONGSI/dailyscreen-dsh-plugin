@@ -1,4 +1,5 @@
 import * as React from 'react'
+import type { Board } from './daily-model.ts'
 import { DailyBoards } from './daily-boards.tsx'
 import { BusinessStats } from './business-stats.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
@@ -7,7 +8,13 @@ import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
 
 type PageId = 'daily' | 'business' | 'research'
-type RangeMode = 'day' | 'week' | 'month' | 'custom'
+type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
+type Selection = { anchor: string; mode: RangeMode; start?: string }
+type Range = { start: string; end: string }
+const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
+const naturalDefault: Selection = { anchor: '', mode: 'day' }
+const boardDefault: Selection = { anchor: '', mode: 20 }
+
 export interface MonitoringWorkspaceProps {
   active: boolean
   /** Agent 写入、行情发布或协作回执后递增；只回读业务事实，不推进浏览位置。 */
@@ -43,36 +50,81 @@ function rangeLabel(start: string, end: string): string {
   return start === end ? start : `${start} 至 ${end}`
 }
 
+function naturalRange({ anchor, mode, start }: Selection): Range {
+  const end = anchor || beijingDate()
+  if (mode === 'week') return weekRange(end)
+  if (mode === 'month') return monthRange(end)
+  return { start: mode === 'custom' && start ? start : end, end }
+}
+
+function adjacent(range: Range, mode: RangeMode, step: number): Selection {
+  const edge = step < 0 ? range.start : range.end
+  if (mode !== 'custom') return { anchor: shiftDate(edge, step), mode }
+  const length = (Date.parse(range.end) - Date.parse(range.start)) / 86400000 + 1
+  return { start: shiftDate(range.start, length * step), anchor: shiftDate(range.end, length * step), mode }
+}
+
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [page, setPage] = React.useState<PageId>('daily')
-  const [anchor, setAnchor] = React.useState('')
-  const [calendarOpen, setCalendarOpen] = React.useState(false)
-  const [mode, setMode] = React.useState<RangeMode>('day')
-  const [customStart, setCustomStart] = React.useState('')
-  const [customEnd, setCustomEnd] = React.useState('')
-  const effectiveAnchor = anchor || beijingDate()
-  const range = mode === 'day'
-    ? { start: effectiveAnchor, end: effectiveAnchor }
-    : mode === 'week'
-      ? weekRange(effectiveAnchor)
-      : mode === 'month'
-        ? monthRange(effectiveAnchor)
-        : { start: customStart || effectiveAnchor, end: customEnd || effectiveAnchor }
-  const chooseMode = (next: RangeMode): void => {
-    if (next === 'custom' && (customStart === '' || customEnd === '')) {
-      setCustomEnd(effectiveAnchor)
-      setCustomStart(effectiveAnchor === '' ? '' : shiftDate(effectiveAnchor, -30))
-    }
-    setMode(next)
-    setAnchor(next === 'custom' && customEnd ? customEnd : effectiveAnchor)
+  const [dates, setDates] = React.useState<Record<PageId, Selection>>({
+    daily: boardDefault, business: naturalDefault, research: naturalDefault,
+  })
+  const [view, setView] = React.useState(0)
+  const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
+    latest: null, dates: [], publishedDates: [],
+  })
+  const receiveCalendar = React.useCallback(({ latest, dates, publishedDates }: Board) => {
+    setCalendar({ latest, dates, publishedDates })
+  }, [])
+  const [popup, setPopup] = React.useState<'date' | 'range' | null>(null)
+  const daily = page === 'daily'
+  const stats = daily && view === 2
+  const selection = dates[page]
+  const mode = daily && !stats ? 'day' : selection.mode
+  const business = naturalRange(dates.business)
+  const research = dates.research.anchor ? naturalRange(dates.research) : null
+  const cutoff = dates.daily.anchor || calendar.latest || ''
+  const days = calendar.dates
+  const index = days.indexOf(cutoff)
+  const period = dates.daily.mode
+  // 规则统计只看截止交易日及以前。日历上的周、月不向后扩展到未来。
+  const first = !cutoff ? '' : period === 'week' ? weekRange(cutoff).start
+    : period === 'month' ? monthRange(cutoff).start
+    : period === 'custom' ? dates.daily.start || cutoff : cutoff
+  const start = typeof period === 'number' ? days[Math.max(0, index - period + 1)] || cutoff
+    : days.find(day => day >= first && day <= cutoff) || cutoff
+  const range = daily ? { start: stats ? start : cutoff, end: cutoff } : page === 'business' ? business : research
+  const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
+  const reset = daily ? '最新' : page === 'business' ? '今天' : '全部'
+  function choose(value: Selection) {
+    setDates(prev => ({ ...prev, [page]: value }))
+    setPopup(null)
   }
-  const researchAll = page === 'research' && !anchor && mode === 'day'
-  const applyDates = (start: string | null, end: string | null) => {
-    setCalendarOpen(false)
-    setAnchor(end ?? start ?? '')
-    setMode(end ? 'custom' : 'day')
-    setCustomStart(end ? start ?? '' : '')
-    setCustomEnd(end ?? '')
+  function chooseMode(next: RangeMode) {
+    if (daily && !stats && next === 'day') return
+    if (next === 'custom') {
+      setPopup('range')
+      return
+    }
+    if (daily && !stats) setView(2)
+    choose({ anchor: daily ? selection.anchor : selection.anchor || beijingDate(), mode: next })
+  }
+  function applyDates(from: string | null, to: string | null) {
+    if (!from) return choose(daily ? boardDefault : naturalDefault)
+    if (to) {
+      if (daily) setView(2)
+      return choose({ anchor: to, mode: 'custom', start: from })
+    }
+    if (!daily || stats) return choose({ anchor: from, mode: 'day' })
+    choose({ ...selection, anchor: from, start: selection.start && selection.start > from ? from : selection.start })
+  }
+  function step(by: number) {
+    if (!range) return
+    if (!daily) return choose(adjacent(range, mode, by))
+    const next = days[index + by]
+    if (!next) return
+    const custom = selection.mode === 'custom' ? days[Math.max(0, days.indexOf(start) + by)] : undefined
+    choose({ ...selection, anchor: next, start: custom })
   }
   return (
     <div className="ds-monitor-page" role="region" aria-label="监控工作区" hidden={!props.active}>
@@ -85,44 +137,61 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               ['research', '研究成果'],
             ] as Array<[PageId, string]>).map(([id, label]) => (
               <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
-                onClick={() => { setCalendarOpen(false); setPage(id) }}>{label}</button>
+                onClick={() => { setPopup(null); setPage(id) }}>{label}</button>
             ))}
           </nav>
-          {page !== 'daily' && <div className="ds-monitor-range">
-            <button type="button" className="ds-monitor-date" aria-label="选择统计日期"
-              data-start={range.start} data-end={range.end} aria-expanded={calendarOpen} aria-haspopup="dialog"
-              title={researchAll ? '全部日期' : rangeLabel(range.start, range.end)}
-              onClick={() => setCalendarOpen(!calendarOpen)}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v5m10-5v5M3 11h18" />
-              </svg>
-              {researchAll ? '全部日期' : rangeLabel(range.start, range.end)}
-            </button>
-            {calendarOpen && props.active ? (
-              <ToolbarPopup label="统计日期" calendar onClose={() => setCalendarOpen(false)}>
-                <CandidateCalendar start={researchAll ? null : range.start} end={researchAll ? null : range.end}
-                  latest={effectiveAnchor} rangeSupported
-                  onApply={applyDates} />
-              </ToolbarPopup>
-            ) : null}
+          <div className="ds-monitor-range">
+            <div className="ds-monitor-steps">
+              <button type="button" aria-label={daily ? '前一交易日' : '上一周期'}
+                disabled={daily ? index <= 0 : !range} onClick={() => step(-1)}>‹</button>
+              <button type="button" className="ds-monitor-date" aria-label={daily ? '选择截止交易日' : '选择统计日期'}
+                data-start={range?.start} data-end={range?.end} aria-expanded={!!popup} aria-haspopup="dialog"
+                disabled={daily && !cutoff} title={label} onClick={() => setPopup(popup ? null : 'date')}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v5m10-5v5M3 11h18" />
+                </svg>
+                {label}
+              </button>
+              {popup && props.active && (
+                <ToolbarPopup label="统计日期" calendar onClose={() => setPopup(null)}>
+                  <CandidateCalendar key={popup} start={range?.start || null} end={range?.end || null}
+                    latest={daily ? calendar.latest ?? undefined : beijingDate()} rangeSupported
+                    tradingDays={daily ? days : undefined} publishedDates={daily ? calendar.publishedDates : undefined}
+                    startInRange={popup === 'range'} onApply={applyDates} />
+                </ToolbarPopup>
+              )}
+              <button type="button" aria-label={daily ? '后一交易日' : '下一周期'}
+                disabled={daily ? index < 0 || index >= days.length - 1 : !range} onClick={() => step(1)}>›</button>
+              <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>{reset}</button>
+            </div>
             <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
-              {(['day', 'week', 'month', 'custom'] as RangeMode[]).map((value) => (
-                <button key={value} type="button" aria-pressed={mode === value} onClick={() => chooseMode(value)}
-                  title={value === 'custom' ? '自定义日期范围' : undefined}>
-                  {{ day: '日', week: '周', month: '月', custom: '自定义' }[value]}
-                </button>
+              {(Object.keys(periods) as (keyof typeof periods)[]).map(value => (
+                <button key={value} type="button" aria-pressed={mode === value} disabled={daily && !cutoff}
+                  title={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
+                  onClick={() => chooseMode(value)}>{periods[value]}</button>
               ))}
             </div>
-          </div>}
+            {stats && (
+              <select aria-label="统计范围" title="按交易日选择最近区间" value={typeof mode === 'number' ? mode : ''}
+                onChange={e => chooseMode(Number(e.target.value))}>
+                <option value="" disabled>快捷区间</option>
+                {[5, 10, 20, 30, 60, 120].map(n => <option key={n} value={n}>近 {n} 日</option>)}
+              </select>
+            )}
+          </div>
         </div>
       </header>
-      <div hidden={page !== 'daily'}><DailyBoards {...props} active={props.active && page === 'daily'} /></div>
+      <div hidden={!daily}>
+        <DailyBoards {...props} active={props.active && daily} day={dates.daily.anchor} view={view}
+          setView={setView} period={typeof period === 'number' ? period : 0} start={start}
+          onCalendar={receiveCalendar} onLatest={() => choose(boardDefault)} />
+      </div>
       <div hidden={page !== 'business'}>
         <BusinessStats active={props.active && page === 'business'} factsToken={props.factsToken ?? 0}
-          range={range} {...(props.onOpenSecurityDetail ? {onOpenSecurityDetail:props.onOpenSecurityDetail} : {})} />
+          range={business} {...(props.onOpenSecurityDetail ? {onOpenSecurityDetail:props.onOpenSecurityDetail} : {})} />
       </div>
       <div hidden={page !== 'research'}>
-        <ResearchWorkspace range={researchAll ? null : range} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0} />
+        <ResearchWorkspace range={research} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0} />
       </div>
     </div>
   )

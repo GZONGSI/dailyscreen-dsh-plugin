@@ -131,12 +131,25 @@ def board(conn, core, now, key, days, frames, payload):
                 currentGroups=current[sid],
             )
         )
+    gaps = []
+    for sid, row in rows.items():
+        if row["matched"] is not None:
+            continue
+        status = row["status"]
+        reason = row["reason"]
+        if key == "drawdownRepair" and status == "missing" and row["basis"].get("calendarTruncated"):
+            required = part["params"]["peakDays"] + part["params"]["maxDays"]
+            covered = part["coverage"]["tradeDays"]
+            if part["params"]["peakDays"] <= covered < required and "日历" in reason:
+                status = "calendar"
+                reason = f"连续交易日历仅覆盖 {covered} 日，确认调整周期至少需 {required} 日"
+        gaps.append(dict(securityId=sid, status=status, reason=reason))
     return dict(
         counts=counts,
         items=items,
         groups=groups,
         meta={k: v for k, v in part.items() if k != "rows"} if part else None,
-        gaps=[dict(securityId=sid, reason=r["reason"]) for sid, r in rows.items() if r["matched"] is None],
+        gaps=gaps,
     )
 
 
@@ -153,8 +166,9 @@ def read(core, operation, payload):
         latest = p.latest(conn, now)
         target = payload.get("targetDate") or latest
         job = history.progress(history.load(conn))
+        job["calendar"] = core.monitoring.calendar_status
         if not target:
-            return dict(latest=None, dates=[], job=job, counts={}, items=[], groups={}, meta=None, gaps=[])
+            return dict(latest=None, dates=[], publishedDates=[], job=job, counts={}, items=[], groups={}, meta=None, gaps=[])
         end = date.fromisoformat(normalize_date(target, "targetDate"))
         floor, days = daily.calendar(conn, end, now)
         version = payload.get("version")
@@ -171,6 +185,10 @@ def read(core, operation, payload):
             targetDate=target,
             latest=latest,
             dates=dates,
+            publishedDates=[row[0] for row in conn.execute(
+                "SELECT target_date FROM daily_current WHERE rule_key=? AND target_date<=? ORDER BY target_date",
+                (key, latest or target),
+            )],
             job=job,
             **board(conn, core, now, key, days, frames, payload),
         )

@@ -70,11 +70,16 @@ def change(core, request, payload, *, control=False):
     with core.storage.transaction() as conn:
         job = load(conn)
         if control:
-            if payload not in ({"action": "pause"}, {"action": "resume"}):
-                raise invalid("请指定 pause 或 resume")
-            job.update(paused=payload["action"] == "pause", error=None)
-            save(conn, job)
-            result = progress(job)
+            if payload == {"action": "calendar"}:
+                if job["paused"]:
+                    raise invalid("补算已暂停，请先在三榜参数中继续补算")
+                result = dict(**progress(job), calendarRequested=True)
+            elif payload in ({"action": "pause"}, {"action": "resume"}):
+                job.update(paused=payload["action"] == "pause", error=None)
+                save(conn, job)
+                result = progress(job)
+            else:
+                raise invalid("请指定 pause、resume 或 calendar")
         else:
             preview, target, inputs, data = prepared
             verify_inputs(conn, now, inputs)
@@ -120,6 +125,8 @@ def change(core, request, payload, *, control=False):
             created_at=stamp,
             result=result,
         )
+    if control and payload["action"] == "calendar":
+        core.monitoring.retry_calendar()
     return result
 
 

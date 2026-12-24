@@ -237,7 +237,7 @@ class Core:
         )
         self.monitoring = MonitoringService(
             self.storage, self._clock,
-            auto_check=monitoring_auto,
+            auto_check=monitoring_auto, fill_month=self.market.fill_calendar_month,
         )
         # 业务统计只读取已保存的业务记录与操作回执，不参与任何写入或后台轮次。
         self.statistics = StatisticsService(self.storage, self.catalog, self._clock)

@@ -4,6 +4,10 @@
 
 DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升级适配](../.scratch/dsh-upgrade-adaptation/ticket.md)；每个宿主版本只在该工单追加记录，不另建按版本命名的工单。
 
+## 规则榜单日历补齐（2026-12-25）
+
+`0.9.0-core.147` 沿用 schema 40 和算法版本 2。业务统计、研究成果和规则榜单共用顶部日期控件，各自保留选择。榜单按日展示，规则统计支持区间。升级验收使用未预填历史日历的旧库副本，覆盖正常补齐、断网重试、更正发布与重启回读。详见[工单 02](../.scratch/2026-12-23-monitoring-redesign/issues/02-parameters-and-history.md)。
+
 ## 规则榜单首次交付候选（2026-12-24）
 
 `0.9.0-core.145` 沿用 schema 40。从 core.144 更新会按算法版本 2 重核已发布交易日，旧发布可按原身份查阅。由 core.143 升级时，先用来源 Core 确认在途任务并备份，再由新 Core 迁移。升级前的回算只供试算。见[规则设计](adr/0009-rule-creation-and-evaluation.md)和[双端升级验收记录](../.scratch/2026-12-23-monitoring-redesign/issues/04-migration-and-first-delivery.md)。

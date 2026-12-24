@@ -3,13 +3,18 @@
 import sqlite3
 import sys
 import threading
+import time
+from datetime import date, timedelta
 from contextlib import contextmanager
 
-from . import daily, history
+from ..market import store as market
+from ..market.calendar import CLOSE_AT
+from ..timekit import BEIJING
+from . import daily, history, parameters
 
 
 class MonitoringService:
-    def __init__(self, storage, clock, *, auto_check=True, check_interval=30.0):
+    def __init__(self, storage, clock, *, auto_check=True, check_interval=30.0, fill_month=None):
         self._storage = storage
         self._auto_check = auto_check
         self._auto_check_default = auto_check
@@ -20,6 +25,10 @@ class MonitoringService:
         self._run_lock = threading.Lock()
         self._clock = clock
         self.statistics_sessions = {}
+        self._fill_month = fill_month
+        self._retry = threading.Event()
+        self._retry_at = 0.0
+        self.calendar_status = None
 
     def signal(self):
         with self._storage.transaction(read_only=True) as conn:
@@ -27,7 +36,7 @@ class MonitoringService:
             ids = [row[0] for row in current]
             job = history.progress(history.load(conn))
             version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
-            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, job]))
+            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, job, self.calendar_status]))
 
     def start(self):
         if self._thread is None and not self._stop.is_set() and self._auto_check:
@@ -58,6 +67,47 @@ class MonitoringService:
     def request_check(self):
         self._wake.set()
 
+    def retry_calendar(self):
+        self._retry.set()
+        self.request_check()
+
+    def _check_calendar(self, conn):
+        """从最近行情日向前补齐连续月份。断网降频重试，不因后台逐日补算反复请求。"""
+        if not self._fill_month or history.load(conn)["paused"]:
+            return
+        last = market.latest_trade_date(conn)
+        target = parameters.lookback(conn, reserve=True)
+        if not last or not target:
+            self.calendar_status = None
+            return
+        now = self._clock().astimezone(BEIJING)
+        closed = now.date() if now.time() >= CLOSE_AT else now.date() - timedelta(days=1)
+        end = min(date.fromisoformat(last), closed)
+        minimum = parameters.lookback(conn)
+        retry = self._retry.is_set()
+        self._retry.clear()
+        while self._auto_check and not self._stop.is_set():
+            start, days = market.calendar_window(conn, end)
+            if len(days) >= target:
+                self.calendar_status = None
+                return
+            missing = start - timedelta(days=1) if start.isoformat()[:7] in market.calendar_months(conn) else start
+            month = missing.isoformat()[:7]
+            status = dict(month=month, covered=len(days), minimum=minimum, target=target)
+            if (not retry and self.calendar_status and self.calendar_status.get("error")
+                    and self.calendar_status["month"] == month and time.monotonic() < self._retry_at):
+                return
+            if history.load(conn)["paused"] or market.active_run(conn):
+                self.calendar_status = None
+                return
+            self.calendar_status = status
+            try:
+                self._fill_month(conn, missing, self._stop)
+            except Exception as exc:
+                self.calendar_status = dict(status, error=str(exc))
+                self._retry_at = time.monotonic() + 900
+                return
+
     def _scheduler(self):
         conn = self._storage.connect_worker()
         try:
@@ -66,6 +116,9 @@ class MonitoringService:
                 self._wake.clear()
                 if self._auto_check and self._run_lock.acquire(blocking=False):
                     try:
+                        self._check_calendar(conn)
+                        if self._stop.is_set() or not self._auto_check:
+                            break
                         if history.process(self, conn):
                             self._wake.set()
                     except Exception as exc:

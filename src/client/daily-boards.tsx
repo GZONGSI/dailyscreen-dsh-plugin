@@ -36,9 +36,17 @@ function preferences(key: Rule) {
     selected: '',
   }
 }
-export function DailyBoards(props: MonitoringWorkspaceProps) {
+export function DailyBoards(props: MonitoringWorkspaceProps & {
+  day: string
+  view: number
+  setView: (value: number) => void
+  period: number
+  start: string
+  onCalendar: (board: Board) => void
+  onLatest: () => void
+}) {
   const [key, setKey] = React.useState<Rule>('volumeMove')
-  const [view, setView] = React.useState(0)
+  const { day, view, setView, onCalendar } = props
   const [prefs, setPrefs] = React.useState(() => ({
     volumeMove: preferences('volumeMove'),
     steadyRise: preferences('steadyRise'),
@@ -47,7 +55,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
   const pref = prefs[key]
   const { layout, filters, asc, sort, selected } = pref
   const [board, setBoard] = React.useState<Board>()
-  const [day, setDay] = React.useState('')
   const [error, setError] = React.useState('')
   const [revision, bump] = React.useReducer((n: number) => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
@@ -84,7 +91,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
     setError('')
     dailyRules<Board>('board', { targetDate: day, ruleKey: key })
       .then((data) => {
-        if (!ignore) setBoard(data)
+        if (!ignore) {
+          setBoard(data)
+          onCalendar(data)
+        }
       })
       .catch((e) => {
         if (!ignore) {
@@ -98,7 +108,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
     return () => {
       ignore = true
     }
-  }, [day, key, revision, props.active, props.factsToken])
+  }, [day, key, revision, props.active, props.factsToken, onCalendar])
   React.useEffect(() => {
     if (!props.active) return
     const handle = (e: KeyboardEvent) => {
@@ -129,8 +139,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
     return () => window.removeEventListener('keydown', handle)
   }, [props.active, key, view])
   const date = board?.targetDate ?? ''
-  const dates = board?.dates ?? []
-  const idx = dates.indexOf(date)
   const count = board?.counts[key]
   const rows = (board?.items ?? [])
     .filter(
@@ -220,20 +228,47 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
         <Detail stock={current} board={board} rule={key} open={() => openSecurity(current.securityId)} />
       </>
     ) : null
+  const calendar = board?.job.calendar
+  const [retrying, setRetrying] = React.useState(false)
+  React.useEffect(() => {
+    if (!retrying) return
+    const timer = setTimeout(() => {
+      setRetrying(false)
+      bump()
+    }, 2000)
+    return () => clearTimeout(timer)
+  }, [retrying])
+  const gaps = board?.gaps ?? []
+  const shortCalendar = gaps.filter(g => g.status === 'calendar')
+  const shortSeries = gaps.filter(g => g.status === 'insufficient')
+  const missing = gaps.filter(g => g.status === 'missing')
   const filtered = Object.values(filters).some(Boolean)
   const empty = !board?.latest
-    ? '尚无已收盘行情，请先更新行情。'
+    ? calendar ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
     : !count
       ? '当日尚未评估或规则已停用。'
       : !count.subjects
         ? '当日监控范围为空。'
         : !count.evaluated
-          ? '当日样本均有缺口，暂时无法判定。'
+          ? shortCalendar.length ? '交易日历覆盖不足，暂时无法确认回撤周期。' : '当日样本均有缺口，暂时无法判定。'
           : !count.matched
             ? '评估完成，当日没有符合条件的股票。'
             : !view && !count.changed
               ? '今日没有新增变化。'
               : '没有符合筛选的股票。'
+  async function retryCalendar() {
+    setBusy(true)
+    setError('')
+    try {
+      await dailyRules('control', { action: 'calendar' })
+      setRetrying(true)
+      bump()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   async function evaluate() {
     setBusy(true)
     setError('')
@@ -268,26 +303,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
         ))}
       </div>
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
-        <div className="db-segment db-date">
-          <button title="前一交易日" disabled={idx <= 0} onClick={() => setDay(dates[idx - 1]!)}>
-            ‹
-          </button>
-          <select aria-label="截止交易日" value={date} onChange={(e) => setDay(e.target.value)}>
-            {dates
-              .slice()
-              .reverse()
-              .map((d) => (
-                <option key={d}>{d}</option>
-              ))}
-          </select>
-          <button
-            title="后一交易日"
-            disabled={idx < 0 || idx + 1 >= dates.length}
-            onClick={() => setDay(dates[idx + 1]!)}
-          >
-            ›
-          </button>
-        </div>
         <div className="db-segment">
           {views.map((v, i) => (
             <button key={v} aria-pressed={view === i} onClick={() => setView(i)}>
@@ -300,14 +315,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
           {filtered ? ' •' : ''}
         </button>
         <div className="db-extras">
-          <button
-            onClick={() => {
-              setDay('')
-              bump()
-            }}
-          >
-            最新
-          </button>
           {view !== 2 && (
             <select aria-label="布局" value={layout} onChange={(e) => chooseLayout(+e.target.value)}>
               {layouts.map((l, i) => (
@@ -380,7 +387,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
           {error}{' '}
           <button
             onClick={() => {
-              setDay('')
+              props.onLatest()
               bump()
             }}
           >
@@ -394,11 +401,29 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
           {board.job.error ?? (board.job.state === 'paused' ? '暂停' : '处理中')}
         </small>
       )}
+      {calendar && (
+        <div className="db-tools" role="status">
+          <span>
+            最新行情的交易日历已覆盖 {calendar.covered} 日，最低需 {calendar.minimum} 日。
+            {calendar.covered >= calendar.minimum && '已达最低要求，额外前史用于确认原前高。'}
+            {board?.job.state === 'paused' ? '补算已暂停，请在三榜参数中继续。'
+              : calendar.error ? `${calendar.month} 补齐失败，稍后自动重试。`
+              : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。完成后自动重评。`}
+          </span>
+          {calendar.error && board?.job.state !== 'paused' && (
+            <button title={calendar.error} disabled={retrying || busy || props.busy} onClick={() => void retryCalendar()}>
+              重新补齐日历
+            </button>
+          )}
+        </div>
+      )}
       {loading && <p role="status">读取榜单…</p>}
       {view === 2 && date ? (
         <DailyStatistics
           rule={key}
-          date={date}
+          date={day || board?.latest || date}
+          period={props.period}
+          start={props.start}
           filters={filters}
           refresh={revision + (props.factsToken ?? 0)}
           open={openSecurity}
@@ -416,7 +441,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps) {
               </span>
               {!!board.gaps.length && (
                 <details>
-                  <summary>缺口 {board.gaps.length}</summary>
+                  <summary>
+                    缺口 {gaps.length}
+                    {!!shortCalendar.length && ` · 交易日历不足 ${shortCalendar.length}`}
+                    {!!shortSeries.length && ` · 首根日线后样本不足 ${shortSeries.length}`}
+                    {!!missing.length && ` · 行情或前史缺失 ${missing.length}`}
+                  </summary>
                   {board.gaps.map((g) => (
                     <p key={g.securityId}>
                       {g.securityId}　{g.reason}

@@ -4,7 +4,7 @@
 
 在 DeepSeek Harness 里，你可以整理 A 股候选、跟踪行情，和 Agent 一起复盘选股思路。
 
-[源码版本 `0.9.0-core.145`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.147`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -14,7 +14,7 @@
 
 ## 三榜升级说明
 
-首次使用 core.145 升级旧库时，插件移除旧六规则及其专属结果、浏览记录和留存复盘。旧监控引用失效。升级前请保留旧包和完整备份，恢复旧版要连同数据库一起恢复。候选、归类、观察关系、星标、笔记及行情继续保留。
+首次使用 core.147 升级旧库时，插件移除旧六规则及其专属结果、浏览记录和留存复盘。旧监控引用失效。升级前请保留旧包和完整备份，恢复旧版要连同数据库一起恢复。候选、归类、观察关系、星标、笔记及行情继续保留。
 
 在「统计监控 → 规则榜单」查看今日变化、当前符合和统计。默认并列 5、10、20 个交易日，另可选 30、60、120 日。上线前的日期可用统一回算研究。通过三榜参数面板或 DSH 原生会话调整参数。
 

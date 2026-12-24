@@ -157,7 +157,7 @@
 .dailyscreen-workbench .ds-monitor-topbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px 16px;
   min-width: 0;
   padding-bottom: 2px;
@@ -168,7 +168,7 @@
 
 .dailyscreen-workbench .ds-monitor-range {
 
-  flex: 1 1 448px;
+  margin-inline-start: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -176,6 +176,39 @@
   min-width: 0;
 }
 
+.dailyscreen-workbench .ds-monitor-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dailyscreen-workbench .ds-monitor-steps > button:not(.ds-monitor-date) {
+  padding-inline: 8px;
+  min-width: 28px;
+  min-height: 32px;
+  white-space: nowrap;
+  border-radius: 8px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  font: inherit;
+  font-size: var(--ds-size-secondary);
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-monitor-steps > button:not(:disabled):hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-monitor-steps > button:disabled { opacity: .45; cursor: default; }
+@container (max-width: 640px) {
+  .dailyscreen-workbench .ds-monitor-range,
+  .dailyscreen-workbench .ds-monitor-steps { gap: 4px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-seg button,
+  .dailyscreen-workbench .ds-monitor-steps > button:not(.ds-monitor-date) { padding-inline: 4px; }
+  .dailyscreen-workbench .ds-monitor-range .ds-monitor-date { padding-inline: 4px; gap: 4px; }
+  .dailyscreen-workbench .ds-monitor-range select { font-size: var(--ds-size-caption); }
+}
+.dailyscreen-workbench .ds-candidate-calendar-grid button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
 .dailyscreen-workbench .ds-monitor-date {
   display: inline-flex;
   align-items: center;
@@ -206,9 +239,11 @@
   border-radius: 50%;
   background: var(--mark);
 }
-.dailyscreen-workbench .ds-candidate-calendar-grid button[data-evaluation]:not([data-date-edge]) {
+.dailyscreen-workbench .ds-candidate-calendar-grid button[data-evaluation] {
   background-image: radial-gradient(circle at 50% 90%, var(--mark) 1.5px, transparent 2px);
 }
+
+.dailyscreen-workbench .ds-candidate-calendar-grid button[data-date-edge] { --mark: var(--ds-on-accent); }
 
 .dailyscreen-workbench .ds-monitor-seg {
   display: inline-flex;

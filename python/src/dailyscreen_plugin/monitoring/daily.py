@@ -33,16 +33,9 @@ def _digest(value):
 
 def calendar(conn, target, now):
     """只取截至目标日、完整月份连续覆盖的一段，不从个股日线推断交易日。"""
-    months = market.calendar_months(conn)
-    start = target.replace(day=1)
-    if start.isoformat()[:7] not in months:
+    start, days = market.calendar_window(conn, target)
+    if not days:
         raise invalid(f"{target} 交易日历覆盖未知，请先补齐该月日历")
-    while True:
-        prev = (start - timedelta(days=1)).replace(day=1)
-        if prev.isoformat()[:7] not in months:
-            break
-        start = prev
-    days = market.trade_dates(conn, start=start, end=target)
     if latest_closed_trade_date(now.astimezone(BEIJING), days) != target:
         raise invalid(f"{target} 不是已收盘的交易日")
     return start, days

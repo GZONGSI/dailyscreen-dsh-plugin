@@ -1455,6 +1455,52 @@ test('切换会话后不能把草稿保存到另一工作区，返回原会话�
   }
 })
 
+test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间进入统计', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const nodes = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { active: true }))
+  const board = () => nodes().find(n => n.props?.onCalendar)?.props
+  const label = () => nodes().find(n => n.props?.className === 'ds-monitor-date')?.props?.title
+  function click(text: string) {
+    const button = nodes().find(n => n.type === 'button' &&
+      (n.props?.['aria-label'] === text || elementText(n.children).trim() === text))
+    assert.ok(button && !button.props?.disabled, text)
+    ;(button.props?.onClick as () => void)()
+  }
+  function select(from: string, to: string) {
+    click('自定义')
+    const calendar = nodes().find(n => n.props?.startInRange)
+    assert.ok(calendar)
+    ;(calendar.props?.onApply as (a: string, b: string) => void)(from, to)
+  }
+  const days = ['2026-12-18', '2026-12-21', '2026-12-22']
+  ;(board()?.onCalendar as (value: unknown) => void)({ latest: days[2], dates: days, publishedDates: [days[2]] })
+  assert.equal(label(), days[2])
+  click('前一交易日')
+  click('前一交易日')
+  assert.equal(label(), days[0])
+  select('2026-12-18', '2026-12-22')
+  assert.equal(board()?.view, 2)
+  assert.equal(board()?.start, days[0])
+  click('业务统计')
+  select('2026-10-01', '2026-10-31')
+  click('研究成果')
+  assert.equal(label(), '全部日期')
+  select('2026-11-07', '2026-11-08')
+  click('业务统计')
+  assert.equal(label(), '2026-10-01 至 2026-10-31')
+  click('下一周期')
+  assert.equal(label(), '2026-11-01 至 2026-12-01')
+  click('规则榜单')
+  assert.equal(label(), '2026-12-18 至 2026-12-22')
+  click('周')
+  assert.equal(label(), '2026-12-21 至 2026-12-22')
+  click('研究成果')
+  assert.equal(label(), '2026-11-07 至 2026-11-08')
+  click('全部')
+  assert.equal(label(), '全部日期')
+})
+
 test('监控一级页签依次是规则榜单、业务统计、研究成果', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)

@@ -66,11 +66,15 @@ export interface Board {
   latest: string | null
   targetDate?: string
   dates: string[]
+  publishedDates: string[]
   counts: Partial<Record<Rule, Count>>
   items: Stock[]
   groups: Record<string, string>
-  gaps: { securityId: string; reason: string }[]
-  job: { state: string; done: number; total: number; error?: string }
+  gaps: { securityId: string; status: string; reason: string }[]
+  job: {
+    state: string; done: number; total: number; error?: string
+    calendar?: { covered: number; minimum: number; target: number; month: string; error?: string } | null
+  }
   meta: {
     version: number
     source: string

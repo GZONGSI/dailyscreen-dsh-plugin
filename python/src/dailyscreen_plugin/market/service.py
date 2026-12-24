@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -2231,6 +2232,34 @@ class MarketService:
 
     # ------------------------------------------------------------------ 内部：日历与状态
 
+    def fill_calendar_month(self, conn, day, stop):
+        """监控补历史月，不发起证券更新。慢请求只取数据，停机后不能再写库。"""
+        key = day.isoformat()[:7]
+        result = Future()
+        source = self.sources.calendar
+
+        def fetch():
+            try:
+                result.set_result(source.month(day.year, day.month))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        threading.Thread(target=fetch, name="market-calendar", daemon=True).start()
+        while not result.done():
+            if stop.wait(0.1):
+                return
+        if stop.is_set():
+            return
+        with self._transaction(conn):
+            if key in store.calendar_months(conn):
+                return
+            month = result.result()
+            if month.month != key or not month.trade_dates:
+                raise ValueError(f"{key} 交易日历为空或月份不符")
+            store.replace_calendar_month(
+                conn, key, month.trade_dates, source=month.source, updated_at=utc_stamp(self._clock())
+            )
+
     def _ensure_calendar(
         self, conn: sqlite3.Connection, now: datetime, event: threading.Event
     ) -> tuple[date, str, bool]:
@@ -2247,7 +2276,9 @@ class MarketService:
             # 只为已启用规则补足连续前史。额外月份失败不影响本轮日线更新。
             needed = self.calendar_requirement(conn)
             cursor = previous.replace(day=1)
-            while len(store.trade_dates(conn, start=cursor, end=local.date())) < needed:
+            while len(store.calendar_window(conn, local.date())[1]) < needed:
+                if not {previous.isoformat()[:7], current.isoformat()[:7]} <= store.calendar_months(conn):
+                    break
                 cursor = (cursor - timedelta(days=1)).replace(day=1)
                 yield cursor
                 if cursor.strftime("%Y-%m") not in store.calendar_months(conn):
