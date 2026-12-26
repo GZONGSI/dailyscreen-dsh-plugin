@@ -7,12 +7,13 @@ import { ResearchWorkspace } from './research-workspace.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
+import { SignalSummary, type AlertItem } from './signal-summary.tsx'
 import { GearIcon } from './icons.tsx'
-import { monitorChoice, monitorPages, periods as recentPeriods, readMonitor, type PageId } from './monitor-preferences.ts'
-import { saveSurfacePreference, subscribePreferences, type PreferenceSurface } from './preferences.ts'
+import { monitorChoice, monitorPages, periods as recentPeriods, readMonitor, saveMonitor, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
+import { remember, saveSurfacePreference, subscribePreferences, type PreferenceSurface } from './preferences.ts'
 
-function defaultPage(fixed:string, surface:PreferenceSurface):PageId {
-  const id = monitorChoice('page',fixed,surface)
+function defaultPage(surface:PreferenceSurface):PageId {
+  const id = monitorChoice('page',surface)
   return Object.hasOwn(monitorPages,id) ? id as PageId : 'daily'
 }
 type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
@@ -22,6 +23,8 @@ const periods = { day: '日', week: '周', month: '月', custom: '自定义' } a
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
 
 export interface MonitoringWorkspaceProps {
+  notifications?: AlertItem[]
+  onRead?: ()=>void
   surface: PreferenceSurface
   onSettings: (trigger: HTMLElement) => void
   narrow?: boolean
@@ -79,15 +82,28 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [options, setOptions] = React.useState(() => readMonitor(surface))
   React.useEffect(() => subscribePreferences(() => {
     const next = readMonitor(surface)
-    setOptions(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
+    setOptions(prev => {
+      const value = remember('display') ? next :
+        {...prev, order:next.order, customOrder:next.customOrder, hidden:next.hidden}
+      return JSON.stringify(prev) === JSON.stringify(value) ? prev : value
+    })
   }), [surface])
-  const [page, setPage] = React.useState(() => defaultPage(options.page, surface))
+  const [page, setPage] = React.useState(() => defaultPage(surface))
   const boardDefault: Selection = { anchor: '', mode: options.period }
   const [dates, setDates] = React.useState<Record<PageId, Selection>>({
     daily: boardDefault, creation: naturalDefault, business: naturalDefault, research: naturalDefault,
   })
   const [view, setView] = React.useState(options.view)
-  React.useEffect(() => setPage(defaultPage(options.page, surface)), [options.page, surface])
+  function rememberDisplay(patch: Partial<MonitorPreferences>) {
+    setOptions(prev => ({ ...prev, ...patch }))
+    if (remember('display')) {
+      try { saveMonitor(surface, {...readMonitor(surface), ...patch}) } catch { /* 存储不可用时仍可浏览 */ }
+    }
+  }
+  function switchView(next:number) {
+    setView(next)
+    rememberDisplay({view:next})
+  }
   React.useEffect(() => setView(options.view), [options.view])
   React.useEffect(() => {
     setDates(prev => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
@@ -131,7 +147,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       setPopup('range')
       return
     }
-    if (daily && !stats) setView(2)
+    if (daily && !stats) switchView(2)
+    if (daily && typeof next === 'number') rememberDisplay({period:next})
     choose({ anchor: daily ? anchor : anchor || beijingDate(), mode: next })
   }
   function quickActions(day: string) {
@@ -153,7 +170,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   function applyDates(from: string | null, to: string | null) {
     if (!from) return choose(daily ? boardDefault : naturalDefault)
     if (to) {
-      if (daily) setView(2)
+      if (daily) switchView(2)
       return choose({ anchor: to, mode: 'custom', start: from })
     }
     if (!daily || stats) return choose({ anchor: from, mode: 'day' })
@@ -223,12 +240,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
             onClick={e => { setPopup(null); props.onSettings(e.currentTarget) }}><GearIcon size={16} /></button>
         </div>
       </header>
+      {props.notifications?.length && props.onRead ? <SignalSummary items={props.notifications} onRead={props.onRead}
+        {...(props.onOpenSecurityDetail ? {onOpen:props.onOpenSecurityDetail}:{})}/> : null}
       <div hidden={page !== 'creation'}>
         <CreationWorkspace {...props} active={props.active && page === 'creation'} />
       </div>
       <div hidden={!daily}>
         <DailyBoards {...props} options={options} active={props.active && daily} day={dates.daily.anchor} view={view}
-          setView={setView} period={typeof period === 'number' ? period : 0} start={start}
+          setView={switchView} rememberDisplay={rememberDisplay} period={typeof period === 'number' ? period : 0} start={start}
           onCalendar={receiveCalendar} onLatest={() => choose(boardDefault)} />
       </div>
       <div hidden={page !== 'business'}>

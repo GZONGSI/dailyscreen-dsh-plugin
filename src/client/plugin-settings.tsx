@@ -1,31 +1,26 @@
 import * as React from 'react'
 import * as api from './api.ts'
 import { labels, descriptions } from './business.tsx'
-import { ChartFields, useChartSettings } from './chart-settings.tsx'
-import { defaults, saveChart, saveLayout, setChartSharing } from './chart-preferences.ts'
-import { fixedChoice, preferenceKey, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
+import { useChartSettings } from './chart-settings.tsx'
+import { defaults, saveLayout } from './chart-preferences.ts'
+import { memoryKeys, remember, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
 import { OpenInApp } from './research-workspace.tsx'
 import { DetailIcon, GearIcon } from './icons.tsx'
-import { EvaluationPolicy, MonitorDisplay } from './monitor-settings.tsx'
+import { PolicyEditor, MonitorDisplay } from './monitor-settings.tsx'
 import { saveMonitor } from './monitor-preferences.ts'
 import { StorageSettings } from './storage-settings.tsx'
 import { messageOf } from './error.ts'
-import { TABS, topbarLabels } from './workbench-chrome.ts'
 
-const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '统计监控', '数据管理', '运行与诊断'] as const
+const categories = ['常规', 'AI 协作', '行情数据', '统计监控', '数据管理', '运行与诊断'] as const
 export type Category = typeof categories[number]
-const surfaces = { main: '主工作台', session: '会话右栏' }
-const tabs = topbarLabels('zh')
-const views = ['card', 'list'] as const
-type Reset = '常规' | '图表显示' | '统计监控' | '全部'
-const resetDetails = { 常规: '主区与右栏的启动页和候选视图', 图表显示: '两面的图表样式、共用方式和预取选项', 统计监控: '本端主工作台和会话右栏的统计监控显示与统计偏好', 全部: '本端常规、图表显示与统计监控偏好' }
+type Reset = '常规' | '统计监控' | '全部'
+const resetDetails = { 常规:'浏览记忆与预取开关', 统计监控:'本端主工作台和会话右栏的榜单顺序、显隐和浏览偏好', 全部:'本端常规、图表样式及监控偏好' }
 
 function CategoryIcon({ name }: { name: Category }) {
   if (name === '常规') return <GearIcon />
   const paths = {
     'AI 协作': 'M12 2v4M9 2h6M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM8 11v2m8-2v2M10 16h4',
     '行情数据': 'M3 19h18M3 14l6-6 4 4 8-8m-6 0h6v6',
-    '图表显示': 'M6 3v5m0 8v5M3 8h6v8H3zM17 3v2m0 8v8M14 5h6v8h-6z',
     '统计监控': 'M3 3v18h18M7 17v-5m5 5V7m5 10v-7',
     '数据管理': 'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0Zm0 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
     '运行与诊断': 'M2 12h5l3-9 4 18 3-9h5',
@@ -44,15 +39,8 @@ function restore(which: Reset) {
     saveMonitor('session')
     if (which === '统计监控') return
   }
-  if (which !== '图表显示') {
-    for (const side of ['main', 'session'] as const) {
-      for (const key of ['fixed-tab', 'fixed-candidate-view']) writePreference(preferenceKey(key, side), null)
-    }
-  }
-  if (which !== '常规') {
-    saveLayout({ main: defaults })
-    writePreference(PREFETCH, null)
-  }
+  for (const key of [memoryKeys.position, memoryKeys.display, PREFETCH]) writePreference(key, null)
+  if (which === '全部') saveLayout({ main: defaults })
 }
 
 function SharedSettings({ category, diagnose }: { category: Category; diagnose(): void }) {
@@ -62,7 +50,8 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
   const [busy, setBusy] = React.useState(false)
   const pending = React.useRef<Promise<unknown> | null>(null)
   const saving = React.useRef(false)
-  const monitoring = category === '统计监控'
+  const groups: api.PolicyName[] = category==='统计监控' ? ['tracking','alerts'] :
+    category==='行情数据' ? ['quotes'] : category==='数据管理' ? ['care'] : ['collab']
   const market = category === '行情数据'
 
   async function reload(change?: api.SettingsChange) {
@@ -94,24 +83,20 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
     return () => clearInterval(timer)
   }, [])
   return <>
-    <h3>{monitoring ? '评估与监控 · 共享设置' : market ? '行情更新' : '会话偏好'}</h3>
+    {(market || category === 'AI 协作') && <h3>{market ? '行情更新' : '会话偏好'}</h3>}
     {conflict && <p role="alert">两端的自动补取配置不一致，请先在运行与诊断确认目录采用值。
       <button onClick={diagnose}>运行与诊断</button></p>}
     {error && <p role="alert">{error}
       <button disabled={busy} onClick={() => void reload()}>重新读取</button>
       <button onClick={diagnose}>运行与诊断</button></p>}
     {!state && !error && !conflict && <p>正在读取设置…</p>}
-    {state && <fieldset className="ds-settings-group" disabled={busy || !!error}>
-      {monitoring && (state.monitoring
-        ? <EvaluationPolicy key={JSON.stringify(state.monitoring)} value={state.monitoring} commit={change=>void reload(change)}/>
-        : <p>当前 Core 暂不支持共享评估设置，请在运行与诊断核对版本。</p>)}
-      {!market && !monitoring && <>
+    {state && (market || category === 'AI 协作') && <fieldset className="ds-settings-group" disabled={busy || !!error}>
+      {!market && <>
         <Setting title="新会话默认模式" hint={descriptions[state.defaultMode]}>
           <select aria-label="新会话默认模式" value={state.defaultMode} onChange={e => void reload({ key: 'defaultMode', value: e.target.value as api.BusinessMode })}>
             {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </Setting>
-        <div className="ds-setting-info"><span>操作记录与撤销<small>过期后无法查看记录或撤销操作</small></span><span>保留 60 天</span></div>
       </>}
       {market && <>
         {state.marketAuto !== null && <>
@@ -131,7 +116,10 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
         <details><summary>行情来源</summary><p>{state.source}</p></details>
       </>}
     </fieldset>}
-    <p>使用同一数据目录的各端共享这些设置，仅本人可修改。{!market && !monitoring && '已有会话、排队消息和文件权限不变。'}</p>
+    {state && (state.policies ? groups.map(name =>
+      <PolicyEditor key={name} name={name} state={state} commit={change=>void reload(change)} busy={busy || !!error}/>
+    ) : <p>当前 Core 暂不支持运行策略，请在运行与诊断核对版本。</p>)}
+    <p>使用同一数据目录的各端共享运行策略，仅本人可修改。{category==='AI 协作' && '默认模式只影响新会话。'}</p>
     {busy && <small role="status">正在保存…</small>}
   </>
 }
@@ -167,7 +155,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   const [reset, setReset] = React.useState<Reset>()
   const [feedback, setFeedback] = React.useState('')
   const [, sync] = React.useReducer(n => n + 1, 0)
-  const { settings, shared, surface } = useChartSettings()
+  const { surface } = useChartSettings()
   React.useLayoutEffect(() => {
     const modal = dialog.current!
     modal.showModal()
@@ -199,7 +187,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   React.useLayoutEffect(() => {
     if (visible && page === '运行与诊断') dialog.current?.querySelector<HTMLElement>('.ds-diagnostics-section')?.focus({ preventScroll: true })
   }, [visible, page])
-  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '图表显示' || page === '统计监控' ? page : null
+  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '统计监控' ? page : null
   return <dialog className="ds-settings" aria-label="插件设置" ref={dialog} data-compact={compact}
     onClose={onClose}
     onKeyDown={e => { if (reset && e.key === 'Escape') { e.preventDefault(); setReset(undefined) } }}>
@@ -218,50 +206,24 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
       {visible && <section key={page} aria-label={page}>
         {localError && resetTarget && <p role="alert">无法读取本地偏好。<button onClick={checkLocal}>重新读取</button></p>}
         {!localError && page === '常规' && <>
-          {(['main', 'session'] as const).map(side => <React.Fragment key={side}>
-            <h3>{surfaces[side]}</h3>
-            <fieldset className="ds-settings-group" aria-label={surfaces[side]}>
-              <Setting title="启动页面" hint={side === 'main' ? '打开 DailyScreen 时显示的页面' : '在会话右栏打开工作台时显示的页面'}>
-                <select aria-label="启动页面" value={fixedChoice('tab', TABS, side)}
-                  onChange={e => save(() => writePreference(preferenceKey('fixed-tab', side), e.target.value || null))}>
-                  <option value="">记住上次</option>
-                  {TABS.map(tab => <option key={tab} value={tab}>{tabs[tab]}</option>)}
-                </select>
-              </Setting>
-              <Setting title="候选默认视图" hint="进入候选归类时使用的展示方式">
-                <select aria-label="候选默认视图" value={fixedChoice('candidate-view', views, side)}
-                  onChange={e => save(() => writePreference(preferenceKey('fixed-candidate-view', side), e.target.value || null))}>
-                  <option value="">记住上次</option><option value="list">列表</option><option value="card">卡片</option>
-                </select>
-              </Setting>
-            </fieldset>
-          </React.Fragment>)}
-          <p>仅在本端生效。下次打开时使用，明确指定的跳转优先。</p>
-        </>}
-        {!localError && page === '统计监控' && <MonitorDisplay side={surface} save={save}/>}
-        {(page === 'AI 协作' || page === '行情数据' || page === '统计监控') && <SharedSettings category={page} diagnose={diagnose} />}
-        {!localError && page === '图表显示' && <>
-          <h3>图表偏好</h3>
+          <h3>浏览与显示</h3>
           <div className="ds-settings-group">
-            <Setting title="图表样式" hint={shared ? '主工作台与会话右栏共用同一套样式' : `正在编辑${surfaces[surface]}。选择共用后，将替换另一面的样式。`}>
-              <select aria-label="图表样式" value={shared ? 'shared' : 'separate'} onChange={e =>
-                save(() => setChartSharing(e.target.value !== 'separate', e.target.value === 'session' ? 'session' : 'main'))}>
-                {shared && <option value="shared">两面共用</option>}
-                <option value="separate">分别保存</option>
-                {!shared && <><option value="main">共用主工作台样式</option><option value="session">共用右栏样式</option></>}
-              </select>
-            </Setting>
+            {(['position','display'] as const).map(kind=>{
+              const title = kind==='position' ? '记住上次浏览位置' : '记住上次显示方式'
+              return <Setting key={kind} title={title} hint={kind==='position'?'页面、子页面、榜单和观察组':'列表、卡片、布局、排序和统计周期'}>
+                <input type="checkbox" aria-label={title} checked={remember(kind)}
+                  onChange={e=>save(()=>writePreference(memoryKeys[kind],e.target.checked ? null : 'off'))}/>
+              </Setting>
+            })}
             <Setting title="预取 K 线数据" hint="预读本地行情以加快切换，不触发联网更新">
               <input aria-label="预取 K 线数据" type="checkbox" checked={prefetchEnabled()}
                 onChange={e => save(() => writePreference(PREFETCH, e.target.checked ? null : 'off'))} />
             </Setting>
           </div>
-          <h3>K 线设置</h3>
-          <div className="ds-settings-group">
-            <ChartFields draft={settings} setDraft={value => save(() => saveChart(surface, value))} />
-          </div>
-          <p>仅在本端生效，与个股详情的 K 线设置同步。</p>
+          <p>主工作台与会话右栏分别记忆，下次打开生效。历史日期和临时搜索不恢复。K 线样式在证券详情中设置。</p>
         </>}
+        {['AI 协作','行情数据','统计监控','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
+        {!localError && page === '统计监控' && <MonitorDisplay side={surface} save={save}/>}
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>

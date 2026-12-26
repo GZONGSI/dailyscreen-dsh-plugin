@@ -28,6 +28,7 @@ from ..classification import store as classification_store
 from ..domain import DomainError
 from ..securities import SecurityCatalog
 from ..storage import Storage
+from .. import policies
 from ..timekit import BEIJING, utc_stamp
 from . import models, security_lists, store
 from .adjust import build_qfq, ensure_covered
@@ -282,6 +283,7 @@ class MarketService:
             snapshot = store.latest_snapshot(conn, only_ok=False)
             snapshot_ok = store.latest_snapshot(conn, only_ok=True)
             history = store.recent_runs(conn, 10)
+            options = policies.get(conn, "quotes")
             rounds = store.auto_rounds(conn, now.astimezone(BEIJING).date().isoformat())
             catalog_states = security_lists.read_states(conn)
             last_run = store.active_run(conn) or store.queued_run(conn) or store.latest_finished_run(conn)
@@ -375,7 +377,8 @@ class MarketService:
         catalog_due = self.sources.securities is not None and bool(security_lists.due_markets(catalog_states, target))
         if catalog_due:
             retry_sources.append("securities")
-        slot = automatic_slot(now, startup=not self._startup_done)
+        slot = automatic_slot(now, startup=options["fill"] and not self._startup_done,
+                              hour=options["hour"], attempts=options["attempts"])
         return {
             "targetTradeDate": target.isoformat(),
             "targetSource": target_source,
@@ -401,7 +404,7 @@ class MarketService:
             "history": history,
             "auto": {
                 "enabled": self.auto_enabled,
-                "window": AUTO_WINDOW_LABEL,
+                "window": policies.window(options),
                 "slot": slot,
                 "startupPending": not self._startup_done,
                 "rounds": rounds,
@@ -1479,13 +1482,18 @@ class MarketService:
                     self._record_receipt(conn, now=now, receipt=receipt, result=result)
                     return result
                 if mode == "auto":
-                    slot = automatic_slot(now, startup=not self._startup_done)
+                    options = policies.get(conn, "quotes")
+                    if options["observedOnly"]:
+                        security_ids = [r[0] for r in conn.execute(
+                            "SELECT DISTINCT security_id FROM observation_memberships ORDER BY security_id")]
+                    slot = automatic_slot(now, startup=options["fill"] and not self._startup_done,
+                              hour=options["hour"], attempts=options["attempts"])
                     if slot is None:
                         result = {
                             "status": "not-due",
                             "reason": "当前不在自动补取时段；可手动更新。",
                             "run": None,
-                            "nextStep": "16:30–22:30 每小时自动补取；截止后仍可手动更新。",
+                            "nextStep": policies.window(options) + "；仍可手动更新。",
                         }
                         self._record_receipt(conn, now=now, receipt=receipt, result=result)
                         return result
@@ -2902,7 +2910,7 @@ class MarketService:
         slot: int | None, pending: int, turnover_pending: int, retry_sources: list[str],
     ) -> str:
         if slot is None:
-            return "当前不在 16:30–22:30 自动补取时段"
+            return "当前不在自动补取时段"
         if not pending and not turnover_pending and not retry_sources:
             return "当前没有未补齐的行情"
         reason = f"下次自动补取时点可用；待补齐 {pending} 只，换手率待补齐 {turnover_pending} 只"

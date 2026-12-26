@@ -22,7 +22,7 @@ import {
   type Stock,
 } from './daily-model.ts'
 import { boardChoices, customGroup, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
-import { preferenceKey, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
+import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 
 const splitMinWidth = 760
@@ -47,12 +47,22 @@ function matchesGroup(group: string, ids: string[] | null) {
   return ids.includes(group)
 }
 
-function initialLayout(key: Rule, surface: PreferenceSurface, fixed: number) {
-  if (fixed >= 0) return fixed
+function initialLayout(key: Rule, surface: PreferenceSurface) {
+  if (!remember('display')) return 0
   const name = 'daily-layout-' + key
   try {
     return Number(localStorage.getItem(preferenceKey(name, surface)) ?? (surface === 'main' ? localStorage.getItem(name) : null))
   } catch { return 0 }
+}
+
+function savedOrder(key:string, surface:PreferenceSurface, fallback:BoardOrder):BoardOrder {
+  if (remember('display')) {
+    try {
+      const value = JSON.parse(localStorage.getItem(preferenceKey('daily-sort-'+key,surface)) ?? 'null')
+      if (typeof value?.sort==='string' && typeof value.asc==='boolean') return value
+    } catch {}
+  }
+  return fallback
 }
 
 function preferences(defaultSort: BoardOrder, layout: number) {
@@ -110,6 +120,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
 
 export function DailyBoards(props: MonitoringWorkspaceProps & {
   options: MonitorPreferences
+  rememberDisplay: (patch:Partial<MonitorPreferences>)=>void
   day: string
   view: number
   setView: (value: number) => void
@@ -119,8 +130,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   onLatest: () => void
 }) {
   const { day, view, setView, onCalendar, options, surface } = props
-  const [choice, selectRule] = React.useState(() => monitorChoice('board', options.board, surface))
-  React.useEffect(() => selectRule(monitorChoice('board', options.board, surface)), [options.board, surface])
+  const [choice, selectRule] = React.useState(() => monitorChoice('board', surface))
   const [customs, setCustoms] = React.useState<Board['customs']>()
   const choices = boardChoices(options, Object.keys(customs ?? {}))
   const key = choices.visible.includes(choice) ? choice : choices.visible[0] ?? keys[0]!
@@ -136,11 +146,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const custom = !keys.includes(key)
   const boardName = custom ? customs?.[key]?.name ?? key : rules[key]
   const prefKey = custom ? key + ':' + board?.meta?.version : key
-  const pref = prefs[prefKey] ?? preferences(defaultSort, initialLayout(key, surface, options.layout))
-  React.useEffect(() => {
-    setPrefs(all => Object.fromEntries(Object.entries(all).map(([id, saved]) =>
-      [id, { ...saved, layout: initialLayout(id.split(':')[0]!, surface, options.layout) }])))
-  }, [surface, options.layout])
+  const pref = prefs[prefKey] ?? preferences(savedOrder(prefKey, surface, defaultSort), initialLayout(key, surface))
   const { filters, selected } = pref
   const { sort, asc } = indicators[pref.sort] ? pref : defaultSort
   const sortMetric = indicators[sort]!
@@ -166,8 +172,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  const update = (changes: Partial<typeof pref>) =>
+  const update = (changes: Partial<typeof pref>) => {
+    if (changes.sort) saveSurfacePreference('daily-sort-'+prefKey, JSON.stringify({sort:changes.sort,asc:changes.asc}),surface)
     setPrefs((all) => ({ ...all, [prefKey]: { ...(all[prefKey] ?? pref), ...changes } }))
+  }
   const filter = (changes: Partial<Filters>) => update({ filters: { ...filters, ...changes } })
   function chooseSort(id: typeof sort) {
     update({ sort: id, asc: id === sort ? !asc : defaultSort.asc })
@@ -234,7 +242,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     }
     window.addEventListener('keydown', handle)
     return () => window.removeEventListener('keydown', handle)
-  }, [props.active, key, view, canSplit, options.layout, prefKey])
+  }, [props.active, key, view, canSplit, prefKey])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
   const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
@@ -476,9 +484,14 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </option>
             ))}
           </select>
-          {view !== 2 && props.active && (
+          {view !== 2 && props.active && <>
+            <select aria-label="走势图窗口" title="走势图窗口" value={options.chartDays}
+              onChange={e=>props.rememberDisplay({chartDays:+e.target.value})}>
+              <option value={0}>跟随规则</option>
+              {[20,60,120,250].map(n=><option key={n} value={n}>近 {n} 日</option>)}
+            </select>
             <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />
-          )}
+          </>}
           <input
             type="search"
             aria-label="名称或代码"
@@ -522,7 +535,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       {board?.job.state !== 'idle' && board && (
         <small>
           补算 {board.job.done}/{board.job.total} ·{' '}
-          {board.job.error ?? (board.job.state === 'paused' ? '暂停' : board.job.state === 'waiting' ? '等待开启自动评估或历史补算' : '处理中')}
+          {board.job.error ?? (board.job.state === 'paused' ? '暂停' : board.job.state === 'waiting' ? '等待自动评估或扩大补算范围' : '处理中')}
         </small>
       )}
       {calendar && (
@@ -543,7 +556,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       )}
       {loading && <p role="status">读取榜单…</p>}
       {view === 2 && date ? (
-        <DailyStatistics key={[key,options.replay,...options.horizons].join(':')}
+        <DailyStatistics key={key} rememberDisplay={props.rememberDisplay}
           replay={options.replay} horizons={options.horizons}
           rule={key}
           date={day || board?.latest || date}

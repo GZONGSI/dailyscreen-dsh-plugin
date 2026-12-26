@@ -2080,7 +2080,7 @@ test('插件设置页在六个分类持续显示投资风险提示', async () =>
   ) as unknown as {
     PluginSettingsDialog: (props: Record<string, unknown>) => unknown
   }
-  for (const page of ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理', '运行与诊断']) {
+  for (const page of ['常规', 'AI 协作', '行情数据', '统计监控', '数据管理', '运行与诊断']) {
     const tree = workspace.PluginSettingsDialog({
       page, compact: false, versionGap: false, onNavigate: () => undefined, onClose: () => undefined, children: null,
     })

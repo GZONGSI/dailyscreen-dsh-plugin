@@ -65,7 +65,7 @@ def resolve_target(
     return previous_weekday(now), TARGET_FALLBACK, False
 
 
-def automatic_slot(now: datetime, *, startup: bool) -> int | None:
+def automatic_slot(now: datetime, *, startup: bool, hour=16, attempts=7) -> int | None:
     """自动更新时点：0 为当日启动补更，1–7 为 16:30 起的晚间整点轮次。
 
     16:30 只是本产品尝试更新的时点，不保证供应商此时数据已就绪；22:30 后不再
@@ -80,4 +80,8 @@ def automatic_slot(now: datetime, *, startup: bool) -> int | None:
         return None
     if minutes < close_minutes:
         return 0 if startup else None
+    first = hour * 60 + 30
+    if minutes < first or minutes >= first + attempts * 60:
+        return None
+    # 固定实际时刻对应的槽位，中途修改策略也不会重复运行同一轮。
     return (minutes - close_minutes) // 60 + 1

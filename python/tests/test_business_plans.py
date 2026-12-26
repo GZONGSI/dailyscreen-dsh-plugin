@@ -101,6 +101,18 @@ class BusinessTest(CollaborationTestBase):
         self.assertEqual(self.core.read("candidate.detail", {"candidateId": SID})["state"], "pending")
         self.assertEqual(self.current()["items"][-1]["after"]["members"], [])
 
+    def test_stricter_confirmation_and_shorter_history(self):
+        previous = self.core.read("settings.get")["policies"]["collab"]
+        self.command_as(self.human_actor("business-owner"), "settings.update",
+                        dict(key="collab", expected=previous, value=dict(confirmAll=True, days=30)))
+        plan = self.plan([NOTE])
+        self.assertEqual(plan["status"], "pending")
+        self.send("allow", planId=plan["id"])
+        self.step(plan)
+        self.assertTrue(self.history())
+        self.clock.advance(days=30)
+        self.assertFalse(self.history())
+
     def test_history_expires_per_result_even_if_open(self):
         plan = self.plan([NOTE, {**NOTE, "body": "后写"}])
         self.step(plan)

@@ -15,18 +15,23 @@ test('主区、右栏独立保存监控偏好，只有选择记忆位置时读�
     saveSurfacePreference('monitor-board','abc','main')
     saveSurfacePreference('daily-layout-abc','1','main')
     saveSurfacePreference('daily-layout-abc','2','session')
-    assert.equal(monitorChoice('board','','session'),'')
-    assert.equal(monitorChoice('board','','main'),'abc')
-    assert.equal(monitorChoice('board','steadyRise','main'),'steadyRise')
+    assert.equal(monitorChoice('board','session'),'')
+    assert.equal(monitorChoice('board','main'),'abc')
+    store[preferenceKey('remember-position')]='off'
+    assert.equal(monitorChoice('board','main'),'')
+    delete store[preferenceKey('remember-position')]
     assert.deepEqual(readMonitor('main').horizons,[5,30])
     assert.deepEqual(readMonitor('session'),monitorDefaults)
+    store[preferenceKey('remember-display')]='off'
+    assert.equal(readMonitor('main').period,20)
+    delete store[preferenceKey('remember-display')]
     store[preferenceKey('monitor','session')]='{"horizons":[99],"page":"prototype","layout":5,"period":-1}'
     assert.deepEqual(readMonitor('session'),monitorDefaults)
     store[preferenceKey('monitor','session')]='{'
     assert.deepEqual(readMonitor('session'),monitorDefaults)
     saveMonitor('main')
     assert.deepEqual(readMonitor('main'),monitorDefaults)
-    assert.equal(monitorChoice('board','','main'),'')
+    assert.equal(monitorChoice('board','main'),'')
     assert.equal(store[preferenceKey('daily-layout-abc','main')],undefined)
     assert.equal(store[preferenceKey('daily-layout-abc','session')],'2')
   } finally { Reflect.deleteProperty(globalThis,'localStorage') }

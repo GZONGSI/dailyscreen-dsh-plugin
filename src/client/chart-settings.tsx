@@ -1,9 +1,9 @@
 import * as React from 'react'
 
-import { defaults, MA_PERIODS, readLayout, saveChart, type ChartSettings } from './chart-preferences.ts'
+import { defaults, MA_PERIODS, readLayout, saveLayout, type ChartSettings } from './chart-preferences.ts'
 import type { ChartAdjustment } from '../contracts/api.ts'
 import { DetailIcon, GearIcon } from './icons.tsx'
-import { subscribePreferences, type PreferenceSurface } from './preferences.ts'
+import { remember, subscribePreferences, type PreferenceSurface } from './preferences.ts'
 import { button } from './theme.ts'
 
 export { MA_PERIODS, type AveragePeriod } from './chart-preferences.ts'
@@ -17,15 +17,23 @@ export function useChartSettings() {
 }
 
 export function ChartSettingsProvider({ surface, children }: { surface: PreferenceSurface; children: React.ReactNode }) {
-  const [layout, setLayout] = React.useState(readLayout)
+  const [layout, setLayout] = React.useState<ReturnType<typeof readLayout>>(() =>
+    remember('display') ? readLayout() : {main:defaults})
   const settings = layout[surface] ?? layout.main
   const [coreSupportsChartSettings, setCoreSupportsChartSettings] = React.useState(true)
   const [error, setError] = React.useState('')
   const save = (next: ChartSettings) => {
-    try { saveChart(surface, next); setError(''); return true }
+    try {
+      if (remember('display')) {
+        const stored = readLayout()
+        saveLayout({main:stored.main, session:stored.session ?? stored.main, [surface]:next})
+      } else setLayout(prev=>({...prev,[surface]:next}))
+      setError('')
+      return true
+    }
     catch { setError('图表设置未保存，请检查本地存储并重试。'); return false }
   }
-  React.useEffect(() => subscribePreferences(() => setLayout(readLayout())), [])
+  React.useEffect(() => subscribePreferences(() => { if (remember('display')) setLayout(readLayout()) }), [])
   return <Context.Provider value={{ settings, shared: !layout.session, save, error, surface, coreSupportsChartSettings, setCoreSupportsChartSettings }}>{children}</Context.Provider>
 }
 

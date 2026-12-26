@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterator
 
 
@@ -40,10 +40,16 @@ class RequestContext:
             label=_optional_id(raw.get("label")),
         )
 
+    sidebar: bool = False
+
+    def for_surface(self, payload):
+        return replace(self, sidebar=True) if (payload or {}).get("surface") == "session" else self
+
     @property
     def viewer(self) -> str | None:
         """浏览位置按宿主 Profile 保存；没有身份时沿用旧单行。"""
-        return self.host_key or self.profile_key
+        key = self.host_key or self.profile_key
+        return (key or '') + '/session' if self.sidebar else key
 
 
 _EMPTY = RequestContext()

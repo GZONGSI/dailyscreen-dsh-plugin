@@ -298,7 +298,7 @@ export function OperationHistory({ sessionId, changed, revision }: { sessionId?:
   const matches = React.useMemo(() => search ? records.filter(r => JSON.stringify(r).includes(search)) : records, [records, search])
   const history = useListPage('操作记录', matches, 10, JSON.stringify([sessionId, search]))
   return <div style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
-      <small>保留 60 天。撤销会保留后续人工修改。删除和规则变更不可撤销。</small>
+      <small>保留期限见 AI 协作设置。撤销会保留后续人工修改。删除和规则变更不可撤销。</small>
       <div style={{ display: 'flex', gap: 8 }}>
         <input aria-label="搜索操作记录" placeholder="搜索指令、证券或编号" value={query}
           onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0, padding: 8, border: '1px solid GrayText', borderRadius: 8 }} />

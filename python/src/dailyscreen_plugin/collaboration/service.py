@@ -336,7 +336,7 @@ class CollaborationService:
                 raise DomainError(
                     protocol.ERR_SESSION_NOT_LINKED, f"会话尚未关联 DailyScreen：{session_id}"
                 )
-            cutoff = utc_stamp(self._clock() - history.RETENTION)
+            cutoff = utc_stamp(self._clock() - history.retention(conn))
             writes = [w for w in store.writes_for_session(conn, session_id)
                       if not w["settledAt"] or w["settledAt"] > cutoff]
             for item in writes:

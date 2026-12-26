@@ -112,14 +112,16 @@ test('readSurfacePreference 忽略非法值并回退；存储不可用时仍可�
   })
 })
 
-test('固定启动选择独立于最后一次浏览，失效值退回上次页面', () => {
+test('旧固定启动项不再覆盖最后浏览位置，两面独立且可关闭记忆', () => {
   const { storage } = memoryStorage({ [preferenceKey('fixed-tab')]: 'queue' })
   withLocalStorage(storage, () => {
     const tabs = ['import', 'queue', 'data'] as const
     saveSurfacePreference('tab', 'data', 'main')
-    assert.equal(initialChoice('tab', tabs, 'main'), 'queue')
-    assert.equal(initialChoice('tab', tabs, 'session'), 'data')
+    assert.equal(initialChoice('tab', tabs, 'main'), 'data')
+    assert.equal(initialChoice('tab', tabs, 'session'), 'import')
     assert.equal(initialChoice('tab', ['import', 'data'], 'main'), 'data')
+    storage.setItem(preferenceKey('remember-position'),'off')
+    assert.equal(initialChoice('tab', tabs, 'main'), 'import')
   })
 })
 

@@ -7,12 +7,13 @@ from datetime import date
 
 from ..market import store as market
 from ..timekit import beijing_day, utc_stamp
+from .. import policies
 from ..domain import DomainError
 from . import builtin, daily, parameters as p
 from .models import invalid, normalize_date
 
 
-DEFAULT_POLICY = dict(auto=True, backfill=True, importDays=0)
+DEFAULT_POLICY = dict(auto=True, backfill=True, importDays=60)
 
 
 def policy(conn):
@@ -64,7 +65,7 @@ def progress(state, key):
     dates = job["dates"]
     status = "paused" if job["paused"] else "failed" if job.get("error") else "running" if dates else "idle"
     policy = state.get("policy", DEFAULT_POLICY)
-    if status == "running" and (not policy["auto"] or (not policy["backfill"] and len(dates) < job["total"])):
+    if status == "running" and (job.get("limited") or not policy["auto"] or (not policy["backfill"] and len(dates) < job["total"])):
         status = "waiting"
     return dict(
         state=status,
@@ -298,6 +299,8 @@ def signature(conn, latest, keys=None):
     versions, _ = p.get(conn)
     selected = {k: versions[k] for k in (keys or versions)}
     data = [builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected]
+    if latest and (scope := policies.scope(conn, latest)) != policies.SCOPE:
+        data.append(scope)
     if selected.keys() - p.DEFAULTS.keys():
         data.append(list(map(tuple, conn.execute("SELECT id,version FROM indicator_versions WHERE json_extract(body,'$.status')='fault' ORDER BY id,version"))))
     return daily._digest(data)
@@ -316,6 +319,17 @@ def process(service, conn):
             first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
             job["start"] = first or latest
         rules = job["rules"]
+        tracking = policies.get(conn, "tracking")
+        floor = None
+        if tracking["depth"]:
+            recent = market.trade_dates(conn, end=date.fromisoformat(latest))
+            if recent:
+                floor = recent[max(0, len(recent) - tracking["depth"])].isoformat()
+        pool = list(conn.execute("""SELECT (SELECT max(rowid) FROM daily_selections),
+            (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone())
+        versions, _ = p.get(conn)
+        basis = {"date": latest, "market": market.signature(conn), "pool": pool,
+                 "scope": policies.scope(conn, latest), "algorithm": builtin.ALGORITHM_VERSION}
         from . import custom
         archive = custom.records(conn)
         pending = {}
@@ -324,13 +338,33 @@ def process(service, conn):
             if part["paused"]:
                 continue
             sig = signature(conn, latest, [key])
+            inputs = dict(basis, version=versions.get(key))
+            prior = part.get("inputs")
+            if prior != inputs:
+                part["inputs"] = inputs
+                changed = True
             if part["signature"] != sig:
+                # 仅对允许的变化重新排队。手工评估始终按完整输入核验。
+                trigger = (tracking["newDay"] if not prior else
+                           prior["version"] != inputs["version"] or prior["algorithm"] != inputs["algorithm"]
+                           or tracking["newDay"] and prior["date"] != latest
+                           or tracking["poolChange"] and (prior["pool"] != pool or prior["scope"] != inputs["scope"])
+                           or tracking["corrections"] and prior["date"] == latest and prior["market"] != inputs["market"]
+                           or prior == inputs)
+                if not trigger:
+                    part["signature"] = sig
+                    changed = True
+                    continue
                 days = market.trade_dates(conn, start=date.fromisoformat(job["start"]), end=date.fromisoformat(latest))
                 first = custom.effective(archive[key][1]) if key in archive else job["start"]
                 dates = [day.isoformat() for day in reversed(days) if day.isoformat() >= first]
                 part.update(signature=sig, dates=dates, total=len(dates), error=None)
                 changed = True
-            if part["dates"] and not part.get("error") and (settings["backfill"] or part["dates"][0] == latest):
+            limited = bool(part["dates"] and floor and part["dates"][0] < floor)
+            if limited != part.get("limited", False):
+                part["limited"] = limited
+                changed = True
+            if not limited and part["dates"] and not part.get("error") and (settings["backfill"] or part["dates"][0] == latest):
                 pending[key] = part["dates"][0]
         if changed:
             save(conn, job)

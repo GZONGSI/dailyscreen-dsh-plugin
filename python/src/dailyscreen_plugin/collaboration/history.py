@@ -9,18 +9,23 @@ from ..observation import store as groups
 from ..storage import Storage
 from ..timekit import utc_stamp
 from ..domain import DomainError
+from .. import policies
 from . import store
 from .models import invalid
 
-RETENTION = timedelta(days=60)
+
+def retention(conn):
+    return timedelta(days=policies.get(conn, "collab")["days"])
+
+
 UNSUPPORTED = {"note.delete", "group.delete", "rule", "parameters", "indicator", "custom"}
 
 
-def expires_in_ms(stamps, now):
+def expires_in_ms(stamps, now, window):
     if not stamps:
         return None
     first = datetime.fromisoformat(min(stamps).replace("Z", "+00:00"))
-    return max(1, int((first + RETENTION - now).total_seconds() * 1000))
+    return max(1, int((first + window - now).total_seconds() * 1000))
 
 
 def eligible(row):
@@ -29,10 +34,10 @@ def eligible(row):
             and not row.get("original") and not row.get("unavailable"))
 
 
-def visible(plan, now):
+def visible(plan, now, window):
     if not plan:
         return None
-    cutoff = utc_stamp(now - RETENTION)
+    cutoff = utc_stamp(now - window)
     if plan.get("undo") and not plan.get("endedAt") and any(
             r["originalAt"] <= cutoff for r in plan["changes"]):
         return None
@@ -52,10 +57,11 @@ def visible(plan, now):
 
 
 def cleanup(conn, now):
-    cutoff = utc_stamp(now - RETENTION)
+    window = retention(conn)
+    cutoff = utc_stamp(now - window)
     for pid, data in conn.execute("SELECT plan_id,data FROM business_plans WHERE "
                                   "(json_extract(data,'$.createdAt')<=? OR json_extract(data,'$.undo') IS NOT NULL)", (cutoff,)).fetchall():
-        plan = visible(json.loads(data), now)
+        plan = visible(json.loads(data), now, window)
         if plan is None:
             conn.execute("DELETE FROM business_plans WHERE plan_id=?", (pid,))
         elif plan.get("partial"):
@@ -69,7 +75,7 @@ def cleanup(conn, now):
 def original(conn, key, pid, now):
     record = conn.execute("SELECT data FROM business_plans WHERE session_key=? AND plan_id=?",
                           (key, pid)).fetchone()
-    plan = visible(json.loads(record[0]), now) if record else None
+    plan = visible(json.loads(record[0]), now, retention(conn)) if record else None
     if not plan or plan.get("undo") or plan["status"] in ("running", "pending"):
         raise invalid("找不到有效的原操作，请核对会话、编号与期限")
     return plan

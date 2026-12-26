@@ -255,3 +255,63 @@ def manage(core, connection, request):
             )
             return dict(action=action, released=released, prior=before, sizes=after, backup=backup,
                         failed=failed[:30], failedCount=len(failed))
+
+
+def scheduled(core, now):
+    """复用维护循环。当天首次空闲时执行，受保护的升级和手工备份不参与轮换。"""
+    from . import policies
+    from .timekit import BEIJING
+    day = now.astimezone(BEIJING).date()
+    with closing(core.storage.connect_worker()) as conn:
+        config = policies.get(conn, "care")
+        if not (config["backup"] or config["years"] or config["cache"]):
+            return
+        status = policies.read(conn, "careStatus", {})
+        if status.get("day") == day.isoformat() and status.get("config") == config:
+            return
+        root = cleanup.checked_root(core.storage.db_path.parent)
+        with exclusive_business(core, conn), runtime_record.runtime_lock(root):
+            conn.execute("BEGIN IMMEDIATE")
+            if config != policies.get(conn, "care"):
+                return
+            result = dict(day=day.isoformat(), config=config)
+            try:
+                files, skipped = cleanup.scan(root)
+                if any(n.split("/")[0] in ("imports", "staging", "backups") for n in skipped):
+                    raise ValueError("备份目录或原件不可安全访问")
+                before = day.replace(year=day.year-config["years"], day=28 if day.month==2 and day.day==29 else day.day).isoformat()
+                trim = config["years"] and any(market_scope(conn, before)[k] for k in ("bars", "turnover"))
+                if config["backup"] or trim:
+                    # 写锁挡住新的业务提交，备份另开只读连接读取上一个完整快照。
+                    copy = maintenance.create_backup(root, core.storage.db_path, label="auto")
+                    folder = Path(copy["backupDir"])
+                    if cleanup.digest(folder / cleanup.DB) != copy["dbSha256"]:
+                        raise ValueError("自动备份未通过校验")
+                    maintenance._verified_originals(folder, copy)
+                    result["backup"] = folder.name
+                    state = runtime_record.maintenance_of(runtime_record.read_record(root)) or {}
+                    names = sorted({n.split("/")[1] for n in files if re.fullmatch(
+                        r"backups/auto-\d{8}T\d{12}Z/backup\.json", n)}, reverse=True)
+                    for name in names[config["copies"]-1:]:
+                        old = root / "backups" / name
+                        meta = maintenance.read_manifest(old)
+                        if not meta or meta.get("label") != "auto" or str(old) == state.get("backupDir"):
+                            continue
+                        members = {n: v for n, v in files.items() if n.startswith(f"backups/{name}/")}
+                        if set(cleanup.backup_files(root, members)) == set(members):
+                            if cleanup.remove_files(root, members, stop_on_error=True):
+                                raise ValueError("旧自动备份未完全清理")
+                if config["cache"]:
+                    owned = {n: files[n] for n in cleanup.cache_files(root, files)}
+                    if cleanup.remove_files(root, owned):
+                        raise ValueError("部分缓存未清理")
+                if trim:
+                    clear_market(conn, before)
+                    result["before"] = before
+                policies.store(conn, "careStatus", result)
+                conn.commit()
+                if trim:
+                    core.market.cleanup_revision = secrets.token_hex(12)
+            except Exception as exc:
+                conn.rollback()
+                policies.store(conn, "careStatus", dict(result, error=str(exc)[:240]))

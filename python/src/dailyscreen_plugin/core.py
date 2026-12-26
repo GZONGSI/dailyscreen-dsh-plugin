@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import protocol
+from . import protocol, policies
 from .classification.service import (
     public_browse_result,
     COMMAND_ACT as CANDIDATE_ACT,
@@ -65,7 +65,6 @@ from .notes.service import (
 from .market import store as market_store
 from .market.config import build_sources
 from .market.service import (
-    AUTO_WINDOW_LABEL,
     COMMAND_CANCEL as MARKET_CANCEL,
     COMMAND_REFRESH as MARKET_REFRESH,
     MarketService,
@@ -437,11 +436,17 @@ class Core:
     def _collab_maintenance_loop(self) -> None:
         """宽限期结束后结算断线连接登记的在途写入。"""
         last_cleanup = self._clock().date()
+        next_care = 0
         while not self._collab_stop.wait(1.0):
             try:
                 today = self._clock().date()
                 self.collaboration.settle_expired(clean_history=today != last_cleanup)
                 last_cleanup = today
+                if next_care <= 0:
+                    from .data_management import scheduled
+                    next_care = 60
+                    scheduled(self, self._clock())
+                next_care -= 1
             except Exception:
                 # 结算失败由下一次启动核对兜底，维护线程不能把 Core 拖垮。
                 pass
@@ -459,6 +464,9 @@ class Core:
     ) -> dict[str, Any]:
         """处理只读查询；宿主上下文只影响按 Profile 隔离的读取。"""
         ctx = RequestContext.from_raw(context)
+        if kind in ("candidate.queue", "candidate.detail", "observation.view") and payload:
+            ctx = ctx.for_surface(payload)
+            payload = {k: v for k, v in payload.items() if k != "surface"}
         with use_context(ctx):
             return self._read(kind, payload)
 
@@ -468,7 +476,10 @@ class Core:
             with self.storage.transaction(read_only=True) as conn:
                 return dict(defaultMode=business.get_mode(conn, "*"), fetchOnImport=self._import_enabled(conn),
                             monitoring=daily_history.policy(conn),
-                            scheduled=self.market.auto_enabled, window=AUTO_WINDOW_LABEL, source=self.market.sources.label)
+                            policies={k: policies.get(conn, k) for k in policies.DEFAULTS},
+                            scopeFrom=policies.effective(self._clock()),
+                            careStatus=policies.read(conn, "careStatus"),
+                            scheduled=self.market.auto_enabled, window=policies.window(policies.get(conn, 'quotes')), source=self.market.sources.label)
         if kind == "business.history":
             return business.records(self, (payload or {}).get("sessionId"))
         if kind == "business.state":
@@ -535,7 +546,11 @@ class Core:
         if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):
             return daily_history.query(self, kind, payload or {})
         if kind == "monitoring.daily.signal":
-            return self.monitoring.signal()
+            result = self.monitoring.signal()
+            if payload and payload.get("alerts"):
+                with self.storage.transaction(read_only=True) as conn:
+                    result["alerts"] = daily.alerts(self, conn, self._clock())
+            return result
         if kind == daily.READ:
             return daily.read(self.storage, payload or {})
         if kind == STATS_BUSINESS:
@@ -722,6 +737,9 @@ class Core:
             self._verify(request_id, existing, name, spec, actor_id, digest, payload)
             return self._answer(request_id, "replayed", existing)
 
+        if name.startswith(("candidate.", "observation.")) and "surface" in payload:
+            context = (context or RequestContext()).for_surface(payload)
+            payload = {k: v for k, v in payload.items() if k != "surface"}
         request = CommandRequest(
             request_id=request_id,
             actor_id=actor_id,
@@ -1203,7 +1221,9 @@ class Core:
             raise business.invalid("仅本人可修改插件设置")
         key, value = payload.get("key"), payload.get("value")
         with self.storage.transaction() as conn:
-            if key == "monitoring":
+            if isinstance(key, str) and key in policies.DEFAULTS:
+                policies.update(conn, key, value, payload.get("expected"), request.now)
+            elif key == "monitoring":
                 daily_history.update_policy(conn, value, payload.get("expected"))
             elif key == "defaultMode" and value in business.MODES:
                 conn.execute("INSERT OR REPLACE INTO business_modes VALUES('*',?)", (value,))
@@ -1217,7 +1237,7 @@ class Core:
                     conn.execute("INSERT OR REPLACE INTO plugin_settings VALUES(1,?)", (value,))
             else:
                 raise business.invalid("无效的插件设置")
-        if key == "monitoring":
+        if key in ('monitoring', 'tracking'):
             self.monitoring.request_check()
         return {"updated": key}
 

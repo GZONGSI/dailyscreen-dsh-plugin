@@ -131,7 +131,12 @@ export async function businessState(sessionId: string, input?: { op: string; mod
 }
 
 export type MonitorPolicy = { auto:boolean; backfill:boolean; importDays:number }
+export type PolicyName = 'tracking' | 'alerts' | 'collab' | 'quotes' | 'care'
+export type PolicyValues = Record<string, number | boolean>
 export interface PluginSettings {
+  policies?: Record<PolicyName,PolicyValues>
+  scopeFrom?: string
+  careStatus?: {day:string; error?:string; backup?:string; before?:string}
   monitoring?: MonitorPolicy
   marketAuto: boolean | null
   research: boolean
@@ -143,6 +148,7 @@ export interface PluginSettings {
 }
 
 export type SettingsChange = { key: 'defaultMode'; value: BusinessMode }
+  | { key: PolicyName; value: PolicyValues; expected: PolicyValues }
   | { key: 'monitoring'; value: MonitorPolicy; expected: MonitorPolicy }
   | { key: 'scheduled' | 'fetchOnImport' | 'research'; value: boolean }
 
@@ -482,15 +488,15 @@ export async function fetchWencaiAssistantZip(): Promise<Blob> {
 }
 
 /** 候选队列：已应用条件、当前候选与完整轻量列表。 */
-export async function fetchQueue(limit = 1000, offset = 0): Promise<CandidateQueueResponse> {
+export async function fetchQueue(limit = 1000, offset = 0, surface?:string): Promise<CandidateQueueResponse> {
   return readJson<CandidateQueueResponse>(
-    await request(`/candidates?limit=${limit}&offset=${offset}`),
+    await request(`/candidates?limit=${limit}&offset=${offset}${surface==='session'?'&surface=session':''}`),
     '/candidates',
   )
 }
 
-export async function fetchCandidate(candidateId: string, offset = 0): Promise<CandidateDetail> {
-  const query = `candidateId=${encodeURIComponent(candidateId)}&offset=${offset}`
+export async function fetchCandidate(candidateId: string, offset = 0, surface?:string): Promise<CandidateDetail> {
+  const query = `candidateId=${encodeURIComponent(candidateId)}&offset=${offset}${surface==='session'?'&surface=session':''}`
   return readJson<CandidateDetail>(await request(`/candidate?${query}`), '/candidate')
 }
 
@@ -536,10 +542,11 @@ async function fetchObservationGroupPage(offset: number): Promise<ObservationGro
 
 /** 观察工作表：组、按证券去重的列表与已保存的浏览位置。 */
 export async function fetchObservationView(
-  offset?: number, options?: { around?: string; stableOrder?: boolean },
+  offset?: number, options?: { around?: string; stableOrder?: boolean; surface?:string },
 ): Promise<ObservationView> {
   const query = new URLSearchParams()
   if (offset !== undefined) query.set('offset', String(offset))
+  if (options?.surface==='session') query.set('surface','session')
   if (options?.around !== undefined) query.set('around', options.around)
   if (options?.stableOrder === true) query.set('order', 'stable')
   const suffix = query.toString()

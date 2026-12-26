@@ -2565,7 +2565,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     const definitions = [
       ...createCollaborationToolDefinitions(this),
-      toolDefinition('dailyscreen_history', '列出当前会话 60 天内的 AI 操作及编号。撤销前先查，多个匹配先请用户澄清。禁止从其他回执重建过期操作。',
+      toolDefinition('dailyscreen_history', '列出当前会话保留期限内的 AI 操作及编号。撤销前先查，多个匹配先请用户澄清。禁止从其他回执重建过期操作。',
         { type: 'object', properties: {}, additionalProperties: false }, async (_, exec) => {
           this.#assertParent(exec)
           return this.#core.read('business.history', { sessionId: this.#businessContext(exec).sessionId })

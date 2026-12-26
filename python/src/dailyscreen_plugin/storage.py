@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 _SCHEMA_V1 = (
     """
@@ -1565,6 +1565,9 @@ _MIGRATIONS: dict[int, Migration] = {
     41: (
         """CREATE TABLE IF NOT EXISTS indicator_versions(
             id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(id,version))""",
+    ),
+    42: (
+        "CREATE TABLE IF NOT EXISTS plugin_policies(name TEXT PRIMARY KEY, body TEXT NOT NULL)",
     ),
 }
 

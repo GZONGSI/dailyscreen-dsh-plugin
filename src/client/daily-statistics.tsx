@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { periods } from './monitor-preferences.ts'
+import { periods, type MonitorPreferences } from './monitor-preferences.ts'
 import { dailyRules } from './api.ts'
 import { RuleDetail } from './daily-chart.tsx'
 import { fmt, keys, origins, rules, states, type Board, type Filters, type Rule } from './daily-model.ts'
@@ -89,7 +89,7 @@ const labels: Record<string, string> = {
 }
 
 export function DailyStatistics({
-  replay, horizons,
+  replay, horizons, rememberDisplay,
   rule,
   date,
   period,
@@ -100,6 +100,7 @@ export function DailyStatistics({
   onChanged,
   active,
 }: {
+  rememberDisplay: (patch:Partial<MonitorPreferences>)=>void
   replay: boolean
   horizons: number[]
   rule: Rule
@@ -270,7 +271,10 @@ export function DailyStatistics({
         <select
           aria-label="统计依据"
           value={version ?? ''}
-          onChange={(e) => setSelection(+e.target.value || undefined)}
+          onChange={(e) => {
+            setSelection(+e.target.value || undefined)
+            rememberDisplay({replay:!!e.target.value})
+          }}
         >
           <option value="">历史实际</option>
           {versions.map((v) => (
@@ -427,15 +431,12 @@ export function DailyStatistics({
               <button
                 key={h}
                 aria-pressed={terms.includes(h)}
-                onClick={() =>
-                  setTerms(
-                    terms.includes(h)
-                      ? terms.length === 1
-                        ? terms
-                        : terms.filter((n) => n !== h)
-                      : [...terms, h].sort((a, b) => a - b),
-                  )
-                }
+                disabled={terms.length===1 && terms.includes(h)}
+                onClick={() => {
+                  const next = terms.includes(h) ? terms.filter(n=>n!==h) : [...terms,h].sort((a,b)=>a-b)
+                  setTerms(next)
+                  rememberDisplay({horizons:next})
+                }}
               >
                 {h} 日
               </button>

@@ -1,15 +1,13 @@
 import * as React from 'react'
-import { dailyRules, type MonitorPolicy, type SettingsChange } from './api.ts'
+import { dailyRules, type PolicyName, type PolicyValues, type SettingsChange, type PluginSettings } from './api.ts'
 import { rules } from './daily-model.ts'
-import { boardChoices, customGroup, monitorPages, periods, readMonitor, saveMonitor, type MonitorPreferences } from './monitor-preferences.ts'
+import { boardChoices, customGroup, readMonitor, saveMonitor, type MonitorPreferences } from './monitor-preferences.ts'
 import type { PreferenceSurface } from './preferences.ts'
 import { messageOf } from './error.ts'
 
 type Catalog = {rules:Record<string,{name:string}>; config:Record<string,{enabled:boolean}>}
-const days = (n:number) => n+' 个交易日'
-
 export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action:()=>void)=>void}) {
-  const [surface,setSurface]=React.useState(side)
+  const surface = side
   const [catalog,setCatalog]=React.useState<Catalog>()
   const [error,setError]=React.useState('')
   React.useEffect(()=>{
@@ -42,36 +40,9 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
     })
   }
   return <>
-    <h3>默认行为</h3>
+    <h3>本端显示</h3>
     <div className="ds-settings-group">
-      <label><span>编辑位置<small>显示偏好仅在本端对应位置生效</small></span>
-        <select aria-label="编辑位置" value={surface} onChange={e=>setSurface(e.target.value as PreferenceSurface)}>
-          <option value="main">主工作台</option><option value="session">会话右栏</option>
-        </select>
-      </label>
-      <label>默认子页面<select aria-label="默认子页面" value={pref.page} onChange={e=>change({page:e.target.value})}>
-        <option value="">记住上次</option>
-        {Object.entries(monitorPages).map(([id,name])=><option key={id} value={id}>{name}</option>)}
-      </select></label>
-      <label>默认榜单<select aria-label="默认榜单" disabled={!catalog || !choices.visible.length}
-        value={pref.board && !choices.visible.includes(pref.board)?'@first':pref.board} onChange={e=>change({board:e.target.value})}>
-        <option value="">记住上次</option><option value="@first">首个可见榜单</option>
-        {choices.visible.map(id=><option key={id} value={id}>{label(id)}</option>)}
-      </select></label>
-    </div>
-    <h3>榜单展示</h3>
-    <div className="ds-settings-group">
-      <label>默认名单<select aria-label="默认名单" value={pref.view} onChange={e=>change({view:+e.target.value})}>
-        <option value={0}>当日信号</option><option value={1}>全部符合</option>
-      </select></label>
-      <label>默认布局<select aria-label="默认布局" value={pref.layout} onChange={e=>change({layout:+e.target.value})}>
-        <option value={-1}>记住各榜上次布局</option><option value={0}>行情表</option>
-        <option value={1}>走势墙</option><option value={2}>左右分栏（窄栏用行情表）</option>
-      </select></label>
-      <label>走势图窗口<select aria-label="走势图窗口" value={pref.chartDays} onChange={e=>change({chartDays:+e.target.value})}>
-        <option value={0}>跟随规则</option>{[20,60,120,250].map(n=><option key={n} value={n}>{days(n)}</option>)}
-      </select></label>
-      <details><summary>榜单显隐与顺序</summary>
+      <details><summary>管理榜单 · {surface === 'main' ? '主工作台' : '会话右栏'} （显示 {choices.visible.length} 个）</summary>
         <p>隐藏只改变显示，评估和统计照常进行。在规则库管理启停。</p>
         {ordering(choices.order,'order')}
         {!!choices.customOrder.length && <><small>自定义组内顺序</small>{ordering(choices.customOrder,'customOrder')}</>}
@@ -79,44 +50,96 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
       </details>
       {error && <p role="alert">{error}</p>}
     </div>
-    <h3>规则统计</h3>
-    <div className="ds-settings-group">
-      <label>默认统计周期<select aria-label="默认统计周期" value={pref.period} onChange={e=>change({period:+e.target.value})}>
-        {periods.map(n=><option key={n} value={n}>近 {days(n)}</option>)}
-      </select></label>
-      <label>默认统计依据<select aria-label="默认统计依据" value={Number(pref.replay)} onChange={e=>change({replay:e.target.value==='1'})}>
-        <option value={0}>历史实际</option><option value={1}>按当前版本统一回算</option>
-      </select></label>
-      <div className="ds-setting-info ds-monitor-terms"><span>后续表现<small>至少保留一个期限</small></span>
-        <div>{periods.map(n=>{
-          const active=pref.horizons.includes(n)
-          return <button type="button" key={n} aria-pressed={active} disabled={active && pref.horizons.length===1}
-            onClick={()=>change({horizons:active?pref.horizons.filter(h=>h!==n):[...pref.horizons,n]})}>{n} 日</button>
-        })}</div>
-      </div>
-    </div>
   </>
 }
 
-const defaults:MonitorPolicy={auto:true,backfill:true,importDays:0}
-export function EvaluationPolicy({value,commit}:{value:MonitorPolicy; commit:(change:SettingsChange)=>void}) {
-  const [draft,edit]=React.useState(value)
-  const changed=Object.keys(value).some(k=>draft[k as keyof MonitorPolicy]!==value[k as keyof MonitorPolicy])
+const defaults:Record<PolicyName,PolicyValues> = {
+  tracking: {imports:true, observed:true, dismissed:true, importDays:60, auto:true, newDay:true,
+    poolChange:true, corrections:true, backfill:true, depth:0},
+  alerts: {enabled:true, observedOnly:false, stars:true, merge:true},
+  collab: {confirmAll:false, days:60},
+  quotes: {hour:16, attempts:7, fill:true, observedOnly:false},
+  care: {backup:false, copies:3, years:0, cache:false},
+}
+
+const titles = {tracking:'监控范围', alerts:'信号提醒', collab:'操作确认与记录', quotes:'自动补取策略', care:'自动维护'}
+const equal = (a:PolicyValues,b:PolicyValues) => Object.keys(a).every(k=>a[k]===b[k])
+
+export function PolicyEditor({name,state,commit,busy}:{
+  name:PolicyName; state:PluginSettings; commit:(change:SettingsChange)=>void; busy:boolean
+}) {
+  const value = state.policies![name]
+  const [edit,setEdit] = React.useState<{base:PolicyValues; draft:PolicyValues}>()
+  const draft = edit?.draft ?? value
+  const stale = edit && !equal(edit.base,value)
+  const invalid = name==='tracking' && !draft.observed && !draft.imports
+  const update = (next:PolicyValues) => setEdit(equal(next,value) ? undefined : {base:edit?.base ?? value, draft:next})
+  React.useEffect(()=>{
+    if (edit && equal(value,edit.draft)) setEdit(undefined)
+  },[value,edit])
+  const field = (key:string, title:string, hint:string, choices?:number[], format?:(n:number)=>string) =>
+    <label><span>{title}{hint && <small>{hint}</small>}</span>
+      {choices
+        ? <select aria-label={title} value={Number(draft[key])} onChange={e=>update({...draft,[key]:+e.target.value})}>
+          {choices.map(n=><option key={n} value={n}>{format ? format(n) : n}</option>)}</select>
+        : <input aria-label={title} type="checkbox" checked={!!draft[key]} onChange={e=>update({...draft,[key]:e.target.checked})}/>}
+    </label>
+  const group = (children:React.ReactNode) => <fieldset className="ds-settings-group" disabled={busy}>{children}</fieldset>
+  const maintenance = state.careStatus
   return <>
-    <label><span>自动评估<small>关闭后保留已有发布，可手动评估</small></span>
-      <input aria-label="自动评估" type="checkbox" checked={draft.auto} onChange={e=>edit({...draft,auto:e.target.checked})}/></label>
-    <label><span>自动补算历史<small>自动评估开启时，关闭此项只评估最新日。重新开启后继续补算</small></span>
-      <input aria-label="自动补算历史" type="checkbox" disabled={!draft.auto} checked={draft.backfill}
-        onChange={e=>edit({...draft,backfill:e.target.checked})}/></label>
-    <label><span>新规则默认跟踪期限<small>只影响新建规则的导入范围，观察组始终纳入</small></span>
-      <select aria-label="新规则默认跟踪期限" value={draft.importDays} onChange={e=>edit({...draft,importDays:+e.target.value})}>
-        <option value={0}>随原榜，独立规则 60 日</option>
-        {[...periods,250].map(n=><option key={n} value={n}>{days(n)}</option>)}
-      </select></label>
-    <div className="ds-setting-info ds-monitor-terms">
-      <button type="button" onClick={()=>edit(defaults)}>恢复共享默认值</button>
-      {changed && <div><small>共享设置尚未应用</small><button type="button" onClick={()=>edit(value)}>取消</button>
-        <button type="button" onClick={()=>commit({key:'monitoring',value:draft,expected:value})}>确认应用到各端</button></div>}
+    <h3>{titles[name]}</h3>
+    {name==='tracking' && <>
+      {group(<>
+        {field('imports','自动纳入导入股票','按各榜跟踪期限纳入')}
+        {field('observed','持续跟踪观察组','不受导入期限限制')}
+        {field('dismissed','继续跟踪暂不关注的股票','关闭后从上述范围中排除')}
+        <div className="ds-setting-info">范围变更从北京时间 {state.scopeFrom} 起生效，历史按当日范围回放。</div>
+        {invalid && <p role="alert">请至少保留一种监控来源。</p>}
+        {field('importDays','新规则跟踪期限','仅影响之后创建的规则',[0,5,10,20,30,60,120,250],n=>n?n+' 个交易日':'随原榜，独立规则 60 日')}
+      </>)}
+      <h3>自动评估与历史补算</h3>
+      {group(<>
+        {field('auto','自动评估','关闭后仍可手动评估，保留待补任务')}
+        {draft.auto && <>
+          {field('newDay','新交易日行情就绪后评估','')}
+          {field('poolChange','监控对象变化后评估','导入、归类或观察关系变化')}
+          {field('corrections','行情更正后重新评估','保留更正前的发布')}
+          {field('backfill','自动补算历史','关闭时只自动处理最新日')}
+          {draft.backfill && field('depth','自动补算范围','超出范围的待补日期继续保留',[0,20,60,120],n=>n?'近 '+n+' 个交易日':'全部待补日期')}
+        </>}
+      </>)}
+    </>}
+    {name==='alerts' && group(<>
+      {field('enabled','新信号提醒','工作台角标和当日汇总，历史补算不提醒')}
+      {draft.enabled && <>
+        {field('observedOnly','仅提醒观察组股票','按判定日观察关系筛选')}
+        {field('stars','星标股票优先','')}
+        {field('merge','合并同一股票的多榜信号','')}
+      </>}
+    </>)}
+    {name==='collab' && group(<>
+      {field('confirmAll','每次 AI 业务变更都确认','关闭后按会话模式执行，高影响变更仍需确认')}
+      {field('days','操作记录与撤销期限','缩短后超期记录将清理，无法撤销相关操作',[30,60,90,180],n=>n+' 天')}
+    </>)}
+    {name==='quotes' && group(<>
+      {field('hour','开始时间','北京时间，最晚 22:30 结束',[16,17,18,19,20,21,22],n=>n+':30')}
+      {field('attempts','未完成时重试','每小时检查一次，已补齐的跳过',[1,2,4,7],n=>n===1?'不重试':'最多重试 '+(n-1)+' 次')}
+      {field('fill','白天启动补缺','启动时检查上一收盘日未完成的行情')}
+      {field('observedOnly','自动更新仅限观察组','关闭时更新已导入及观察中的股票。手动更新和导入后补取独立。')}
+    </>)}
+    {name==='care' && group(<>
+      {field('backup','每日自动备份','当天首次空闲时备份业务库和导入原件')}
+      {field('years','历史行情保留期限','启用后每天先备份，再删除超期日线和换手率，可能影响历史回算。',[0,1,3,5],n=>n?n+' 年':'不自动删除')}
+      {(draft.backup || !!draft.years) && field('copies','保留自动备份','只轮换自动备份，保留版本切换恢复点',[1,3,5,10],n=>n+' 份')}
+      {field('cache','每日清理行情缓存','仅清理可重新下载的缓存文件')}
+      {maintenance && <p>上次维护 {maintenance.day} · {maintenance.error || '完成'} {maintenance.backup}</p>}
+    </>)}
+    <div className="ds-policy-actions" data-policy={name}>
+      {stale && <p role="alert">其他位置已更改设置，请取消后重新核对。</p>}
+      {edit && <><button disabled={busy} onClick={()=>setEdit(undefined)}>取消</button>
+        <button className="ds-settings-primary" disabled={busy || invalid || !!stale}
+          onClick={()=>commit({key:name,value:draft,expected:edit.base})}>确认应用到各端</button></>}
+      {!edit && !equal(value,defaults[name]) && <button disabled={busy} onClick={()=>update(defaults[name])}>恢复{name==='tracking'?'监控与评估':titles[name]}默认值</button>}
     </div>
   </>
 }

@@ -60,14 +60,20 @@ export function prefetchEnabled() {
   try { return localStorage.getItem(PREFETCH) !== 'off' } catch { return true }
 }
 
-export function fixedChoice<T extends string>(key: string, choices: readonly T[], surface: PreferenceSurface) {
-  return readChoice<T | ''>([preferenceKey('fixed-' + key, surface)], choices, '')
+export const memoryKeys = {position: preferenceKey('remember-position'), display: preferenceKey('remember-display')}
+
+export function remember(kind: keyof typeof memoryKeys) {
+  try { return localStorage.getItem(memoryKeys[kind]) !== 'off' } catch { return true }
+}
+
+export function memoryKind(key: string) {
+  return ['tab','monitor-board','monitor-page','observation-group'].includes(key) ? 'position' : 'display'
 }
 
 export function initialChoice<T extends string>(
   key: string, choices: readonly [T, ...T[]], surface: PreferenceSurface, fallback: T = choices[0],
 ): T {
-  return fixedChoice(key, choices, surface) || readSurfacePreference(key, choices, surface, fallback)
+  return remember(memoryKind(key)) ? readChoice([preferenceKey(key, surface)], choices, fallback) : fallback
 }
 
 /**
@@ -91,6 +97,7 @@ export function readSurfacePreference<T extends string>(
 
 /** 保存某个工作台面的偏好。 */
 export function saveSurfacePreference(key: string, value: string, surface: PreferenceSurface): void {
+  if (!remember(memoryKind(key))) return
   try {
     localStorage.setItem(preferenceKey(key, surface), value)
   } catch {

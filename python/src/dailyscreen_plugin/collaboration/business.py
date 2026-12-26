@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
+from .. import policies
 from ..classification.models import TARGET_STATES
 from ..domain import DomainError, request_fingerprint
 from ..monitoring import creation, indicators, parameters
@@ -297,11 +298,12 @@ def records(core, sid=None):
         now = core._clock()
         results = []
         stamps = []
+        window = history.retention(conn)
         for key, data in conn.execute("SELECT session_key,data FROM business_plans ORDER BY rowid DESC"):
             profile, session = json.loads(key)
             if profile != current_context().profile_key or (sid and session != sid):
                 continue
-            plan = history.visible(json.loads(data), now)
+            plan = history.visible(json.loads(data), now, window)
             if plan and not plan.get("market"):
                 results.append(dict(public(plan, True), sessionId=session))
                 settled = plan.get("endedAt", plan["createdAt"])
@@ -311,13 +313,13 @@ def records(core, sid=None):
                     stamps.append(row.get("committedAt", settled))
                     if plan.get("undo") and not plan.get("endedAt"):
                         stamps.append(row["originalAt"])
-        return {"records": results, "expiresInMs": history.expires_in_ms(stamps, now)}
+        return {"records": results, "expiresInMs": history.expires_in_ms(stamps, now, window)}
 
 
 def state(core, sid, view=None):
     key = session_key(sid)
     with core.storage.transaction(read_only=True) as conn:
-        plan = history.visible(latest(conn, key), core._clock())
+        plan = history.visible(latest(conn, key), core._clock(), history.retention(conn))
         if plan and (view == "summary" or view == "composer" and plan["status"] not in ACTIVE):
             rows = plan["changes"]
             result = dict(id=plan["id"], status=plan["status"], total=len(rows),
@@ -394,7 +396,7 @@ def manage(core, request, data):
         mode = get_mode(conn, key)
         conn.execute("INSERT OR IGNORE INTO business_modes VALUES(?,?)", (key, mode))
         plan = latest(conn, key)
-        plan = history.visible(plan, request.now)
+        plan = history.visible(plan, request.now, history.retention(conn))
         if op in ("initialize", "remember", "mode"):
             if op == "mode":
                 value = data.get("mode")
@@ -483,7 +485,7 @@ def manage(core, request, data):
             prior = conn.execute("SELECT data FROM business_plans WHERE session_key=? "
                                  "AND json_extract(data,'$.task')=? ORDER BY rowid DESC LIMIT 1", (key, task)).fetchone()
             if prior:
-                plan = history.visible(json.loads(prior[0]), request.now)
+                plan = history.visible(json.loads(prior[0]), request.now, history.retention(conn))
                 if not plan:
                     raise invalid("原计划已失效，请重新发送")
                 if plan["callId"] == request.actor.tool_call_id:
@@ -537,6 +539,8 @@ def manage(core, request, data):
                 if data.get("resume"):
                     previous["continuedBy"] = task
                     save(conn, previous)
+            if not market and count and policies.get(conn, "collab")["confirmAll"]:
+                ask = True
             store.ensure_session(conn, sid, linked_at=stamp)
             plan = dict(id=uuid.uuid4().hex, key=key, task=task, signature=signature, callId=request.actor.tool_call_id,
                         message=current["message"], source=required(data, "source"), mode=mode, intent=intent,

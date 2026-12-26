@@ -427,14 +427,16 @@ async function dispatch(
       if (!requireMethod(req, 'POST', res)) return
       requireSameOrigin(req)
       const body = await readJsonBody(req)
-      if (!isRecord(body) || typeof body.key !== 'string' || !['scheduled', 'fetchOnImport', 'defaultMode', 'research', 'monitoring'].includes(body.key) ||
-          (body.key === 'monitoring' ? !isRecord(body.value) || !isRecord(body.expected)
+      const policy = isRecord(body) && typeof body.key === 'string' &&
+        ['monitoring', 'tracking', 'alerts', 'quotes', 'collab', 'care'].includes(body.key)
+      if (!isRecord(body) || typeof body.key !== 'string' || (!policy && !['scheduled', 'fetchOnImport', 'defaultMode', 'research'].includes(body.key)) ||
+          (policy ? !isRecord(body.value) || !isRecord(body.expected)
             : body.key === 'defaultMode' ? typeof body.value !== 'string' : typeof body.value !== 'boolean')) {
         throw new HttpError(400, 'invalid-input', '请明确要修改的设置和值')
       }
       const schedule = body.key === 'scheduled'
       const shared = status.runtime.shared
-      if (body.key !== 'defaultMode' && (shared.decisionRequired || (body.key !== 'monitoring' && shared.marketAuto === null))) {
+      if (body.key !== 'defaultMode' && (shared.decisionRequired || (!policy && shared.marketAuto === null))) {
         throw new HttpError(409, 'config-conflict', '请先在运行与诊断确认目录配置')
       }
       if (body.key === 'research') {
@@ -446,7 +448,7 @@ async function dispatch(
           command: { name: 'settings.update', input: {
             key: schedule ? 'inheritImport' : body.key,
             value: schedule ? shared.marketAuto : body.value as JsonValue,
-            ...(body.key === 'monitoring' ? { expected: body.expected as JsonObject } : {}),
+            ...(policy ? { expected: body.expected as JsonObject } : {}),
           } },
         })
         if (schedule) status = await runtime.adoptDirectoryConfig(body.value as boolean, shared.marketAuto!)
@@ -563,7 +565,7 @@ async function dispatch(
       limit: queryInteger(url, 'limit', 50, 1, 1000),
       offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
     }
-    writeJson(res, 200, await runtime.read('candidate.queue', input))
+    writeJson(res, 200, await runtime.read('candidate.queue', url.searchParams.get('surface')==='session' ? {...input,surface:'session'} : input))
     return
   }
 
@@ -572,7 +574,7 @@ async function dispatch(
     const candidateId = (url.searchParams.get('candidateId') ?? '').trim()
     if (candidateId === '') throw new HttpError(400, 'invalid-input', '缺少 candidateId 查询参数')
     const offset = queryInteger(url, 'offset', 0, 0, 1_000_000)
-    writeJson(res, 200, await runtime.read('candidate.detail', { candidateId, offset }))
+    writeJson(res, 200, await runtime.read('candidate.detail', { candidateId, offset, ...(url.searchParams.get('surface')==='session'?{surface:'session'}:{}) }))
     return
   }
 
@@ -618,7 +620,7 @@ async function dispatch(
       ...(url.searchParams.has('around') ? { around: url.searchParams.get('around')! } : {}),
       ...(url.searchParams.get('order') === 'stable' ? { stableOrder: true } : {}),
     }
-    writeJson(res, 200, await runtime.read('observation.view', input))
+    writeJson(res, 200, await runtime.read('observation.view', url.searchParams.get('surface')==='session' ? {...input,surface:'session'} : input))
     return
   }
 

@@ -42,7 +42,7 @@ import { DeliverToSessionButton, securitiesScope } from './collaboration.tsx'
 import { messageOf } from './error.ts'
 import { candidateActionLabel } from './labels.ts'
 import { recoverCommand, recoverCommandOutcome, type PendingCommand } from './commands.ts'
-import { fixedChoice, initialChoice, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
+import { remember, initialChoice, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import { badge, button, card, cardHeader, cardTitle, color, note, row, stack, textSize } from './theme.ts'
 
 const NARROW_WIDTH = 760
@@ -117,10 +117,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
   const [narrow, setNarrow] = React.useState(false)
   const [queueCollapsed, setQueueCollapsed] = React.useState(false)
   const [mode, setMode] = React.useState(() => initialChoice('candidate-view', VIEW_MODES, props.surface))
-  React.useEffect(() => {
-    const fixed = fixedChoice('candidate-view', VIEW_MODES, props.surface)
-    if (props.active && fixed) setMode(fixed)
-  }, [props.active, props.surface])
   const [rowPanel, setRowPanel] = React.useState<{ candidate: CandidateRow; action: CandidateRowPanelAction; anchor?: HTMLElement | DOMRect } | null>(null)
   const [quoteBusy, setQuoteBusy] = React.useState(false)
   const pendingQuotes = React.useRef(new Map<string, string>())
@@ -185,10 +181,10 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       const generation = commandSeq.current
       const read = nextRead(showSpinner)
       try {
-        let next = await api.fetchQueue(PAGE_SIZE, offset)
+        let next = await api.fetchQueue(PAGE_SIZE, offset, props.surface)
         if (offset > 0 && next.items.length === 0) {
           const lastOffset = Math.max(0, Math.ceil(next.total / PAGE_SIZE) - 1) * PAGE_SIZE
-          next = await api.fetchQueue(PAGE_SIZE, lastOffset)
+          next = await api.fetchQueue(PAGE_SIZE, lastOffset, props.surface)
         }
         if (generation !== commandSeq.current || read !== readSeq.current) return true
         applyQueue(next)
@@ -209,16 +205,30 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
    * 回执重放后按最新事实读取当前证券所在页。读取接口按显式页偏移分页，
    * 所以先读第一页拿到真实位置，再按位置换算页偏移；不沿用旧回执里的页号。
    */
+  const firstOpen = React.useRef(true)
   const loadCurrentPage = React.useCallback(async (): Promise<boolean> => {
     const read = nextRead()
     try {
-      let next = await api.fetchQueue(PAGE_SIZE, 0)
+      let next = await api.fetchQueue(PAGE_SIZE, 0, props.surface)
       if (read !== readSeq.current) return true
+      if (firstOpen.current) {
+        firstOpen.current = false
+        const resetSort = !remember('display') && next.sort?.column && next.sort.column!=='queue'
+        if (next.search || next.filters?.importDate || resetSort) {
+          await recover('candidate.filter', {
+            search:'', ...(next.filters?.importDate ? {filterPatch:{importDate:null,importDateEnd:null}} : {}),
+            ...(resetSort ? {sort:{column:'queue',direction:'asc'}} : {}),
+            ...(props.surface==='session'?{surface:'session'}:{}),
+          }, crypto.randomUUID(), false)
+          next = await api.fetchQueue(PAGE_SIZE,0,props.surface)
+          if (read !== readSeq.current) return true
+        }
+      }
       const page = next.position === null
         ? 0
         : Math.floor((next.position - 1) / PAGE_SIZE) * PAGE_SIZE
       if (page !== 0) {
-        next = await api.fetchQueue(PAGE_SIZE, page)
+        next = await api.fetchQueue(PAGE_SIZE, page, props.surface)
         if (read !== readSeq.current) return true
       }
       return applyQueue(next)
@@ -241,7 +251,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     const generation = commandSeq.current
     const read = nextRead()
     try {
-      const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0)
+      const next = await api.fetchQueue(PAGE_SIZE, queueRef.current?.offset ?? 0, props.surface)
       // 与 `load` 一致：命令提交或更新的读取开始后，旧响应不再落状态。
       if (generation !== commandSeq.current || read !== readSeq.current) return
       applyQueue(next)
@@ -378,7 +388,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setNavError(null)
     try {
       const outcome = await recoverCommandOutcome(
-        operation.name, operation.input as JsonObject, operation.requestId, retry,
+        operation.name, (props.surface==='session'?{...operation.input,surface:'session'}:operation.input) as JsonObject, operation.requestId, retry,
       )
       if (generation !== commandSeq.current) return false
       // 命令在途期间开始的读取也可能读到提交前的快照；统一在采用结果前作废。
@@ -458,7 +468,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     setNotice(null)
     try {
       const outcome = await recoverCommandOutcome(
-        operation.command.name, operation.command.input as JsonObject, operation.command.requestId, retry,
+        operation.command.name, (props.surface==='session'?{...operation.command.input,surface:'session'}:operation.command.input) as JsonObject, operation.command.requestId, retry,
       )
       if (generation !== commandSeq.current) return false
       nextRead()
@@ -525,6 +535,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
       for (const request of operation.requests) {
         try {
           const outcome = await recoverCommandOutcome('candidate.act', {
+            ...(props.surface==='session'?{surface:'session'}:{}),
             action: operation.action,
             mode: operation.scope.kind,
             ...(operation.scope.kind === 'single' && operation.scope.markViewed ? { markViewed: true } : {}),
@@ -737,7 +748,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     try {
       for (const entry of failed) {
         try {
-          const current = await api.fetchCandidate(entry.candidateId)
+          const current = await api.fetchCandidate(entry.candidateId,0,props.surface)
           items.push({ candidateId: entry.candidateId, expectedRevision: current.revision })
         } catch (cause) {
           if (!(cause instanceof ApiFailure) || cause.code !== 'not-found') throw cause
@@ -807,7 +818,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
     try {
       const rows = new Map<string, CandidateRow>()
       for (let offset = 0; offset < current.total; offset += PAGE_SIZE) {
-        const page = await api.fetchQueue(PAGE_SIZE, offset)
+        const page = await api.fetchQueue(PAGE_SIZE, offset, props.surface)
         if (page.selectionRevision !== current.selectionRevision || page.selectionToken !== current.selectionToken) {
           throw new Error('候选范围已变化，请重新读取后重新全选。')
         }

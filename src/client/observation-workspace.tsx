@@ -34,6 +34,7 @@ import { recoverCommand, recoverCommandOutcome, rejected, type PendingCommand } 
 import { attachReference, useReferenceAttachment } from './reference.tsx'
 import { DeliverToSessionDialog, researchTarget, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
+import { remember, type PreferenceSurface } from './preferences.ts'
 import { messageOf } from './error.ts'
 import { DetailIcon, GearIcon } from './icons.tsx'
 import { useChartPreview } from './market-chart.tsx'
@@ -58,6 +59,7 @@ const SORT_LABELS: Record<ObservationSort, string> = {
 }
 
 export interface ObservationWorkspaceProps {
+  surface?: PreferenceSurface
   active: boolean
   /** Agent 写入或协作操作后递增；只回读业务事实，不移动人工浏览位置。 */
   factsToken?: number
@@ -219,6 +221,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
    *
    * 返回是否拿到了可用事实：被更晚请求作废的旧读取不算失败。
    */
+  const firstOpen = React.useRef(true)
   const load = React.useCallback(async (options?: {
     spinner?: boolean
     offset?: number
@@ -227,7 +230,22 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     const token = ++readSeq.current
     if (options?.spinner !== false) setLoading(true)
     try {
-      const next = await api.fetchObservationView(options?.offset)
+      let next = await api.fetchObservationView(options?.offset, {surface:props.surface})
+      if (token !== readSeq.current) return true
+      if (firstOpen.current) {
+        firstOpen.current = false
+        const position = !remember('position')
+        const display = !remember('display')
+        if ((position && (next.state.groupId || next.state.currentSecurityId)) || (display && next.state.sort!=='joined')) {
+          await recoverCommand('observation.update', {
+            expectedRevision:next.navigationRevision,
+            ...(position ? {groupId:null,currentSecurityId:null}:{}),
+            ...(display ? {sort:'joined'}:{}),
+            ...(props.surface==='session'?{surface:'session'}:{}),
+          },crypto.randomUUID(),false)
+          next = await api.fetchObservationView(undefined,{surface:props.surface})
+        }
+      }
       if (token !== readSeq.current) return true
       // 旧读取（版本落后）连详情也不跟随，避免迟到响应把当前证券换回旧目标。
       if (!applyView(next)) return true
@@ -324,7 +342,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         try {
           const outcome = await recoverCommandOutcome(
             'observation.focus',
-            { securityId: operation.securityId },
+            { securityId: operation.securityId, ...(props.surface==='session'?{surface:'session'}:{}) },
             operation.requestId,
             usingRetry,
           )
@@ -411,7 +429,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         }
     try {
       const outcome = await recoverCommandOutcome(
-        operation.name, operation.input, operation.requestId, retry,
+        operation.name, props.surface==='session'?{...operation.input,surface:'session'}:operation.input, operation.requestId, retry,
       )
       ++readSeq.current
       setPendingView(null)
@@ -482,7 +500,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
     setError(null)
     try {
       const outcome = await recoverCommandOutcome(
-        operation.name, operation.input, operation.requestId, retry,
+        operation.name, props.surface==='session'?{...operation.input,surface:'session'}:operation.input, operation.requestId, retry,
       )
       ++readSeq.current
       setPendingGroup(null)
@@ -574,7 +592,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       const initialRevisions = groupRevisions(current)
       let offset = 0
       for (;;) {
-        const page = await api.fetchObservationView(offset, { stableOrder: true })
+        const page = await api.fetchObservationView(offset, { stableOrder: true, surface:props.surface })
         if (page.navigationRevision !== current.navigationRevision || page.state.groupId !== current.state.groupId ||
             page.filteredTotal !== current.filteredTotal || groupRevisions(page) !== initialRevisions) {
           setError('当前观察范围已经变化，请刷新后重新发起交付。')

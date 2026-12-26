@@ -32,7 +32,7 @@ class CustomBoardsTest(MonitoringTestBase):
                 dict(name="settings.update", input=dict(key="monitoring", value=value, expected=expected)))
 
         defaults = self.core.read("settings.get")["monitoring"]
-        self.assertEqual(defaults, dict(auto=True, backfill=True, importDays=0))
+        self.assertEqual(defaults, dict(auto=True, backfill=True, importDays=60))
         with self.assertRaises(DomainError):
             save(dict(defaults, importDays=True), defaults)
         with self.assertRaises(DomainError):
