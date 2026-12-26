@@ -169,11 +169,26 @@
   & .db-segment button[aria-pressed='true'] {
     z-index: 1;
   }
+  & .db-actions,
+  & .db-actions > button,
   & .db-sort > button,
   & .db-sort-heading {
     display: flex;
     align-items: center;
     gap: 4px;
+  }
+  & .db-actions > .db-evaluate {
+    color: var(--ds-on-accent);
+    border-color: var(--ds-accent);
+    background: var(--ds-accent);
+    font-weight: 600;
+  }
+  & .db-actions > .db-evaluate:hover:enabled {
+    background: color-mix(in srgb, var(--ds-accent) 86%, var(--ds-ink));
+  }
+  & .db-actions > .db-evaluate:disabled {
+    opacity: .55;
+    cursor: default;
   }
   & .db-sort > button {
     border-radius: 12px;
@@ -227,6 +242,10 @@
     display: grid;
     place-items: center;
     padding: 4px 8px;
+  }
+  & .db-layout button:disabled {
+    opacity: .4;
+    cursor: not-allowed;
   }
   & .db-more {
     display: none;
@@ -676,15 +695,22 @@
     & .db-extras input[type='search'] {
       padding-inline: 4px;
     }
-    & .db-split {
-      display: flex;
-      flex-direction: column;
+  }
+}
+@container daily (max-width:380px) {
+  .dailyscreen-workbench .db-root {
+    & .db-bar,
+    & .db-actions {
+      gap: 2px;
     }
-    & .db-split aside {
-      max-height: 170px;
+    & .db-bar :is(.db-segment, .db-actions, .db-sort) > button,
+    & .db-bar .db-more {
+      padding-inline: 2px;
     }
-    & .db-split aside button {
-      padding: 4px;
-    }
+  }
+}
+@container daily (max-width:340px) {
+  .dailyscreen-workbench .db-root .db-bar svg {
+    width: 16px;
   }
 }

@@ -25,6 +25,7 @@ import {
 } from './daily-model.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 
+const splitMinWidth = 760
 const layouts = [
   { label: '行情表', icon: 'table' },
   { label: '走势墙', icon: 'grid' },
@@ -120,7 +121,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     drawdownRepair: preferences('drawdownRepair'),
   }))
   const pref = prefs[key]
-  const { layout, filters, asc, sort, selected } = pref
+  const { filters, asc, sort, selected } = pref
   const { columns, defaultSort } = rankings[key]
   const sortMetric = indicators[sort]
   const order = asc ? '升序' : '降序'
@@ -133,6 +134,19 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const [inspecting, setInspecting] = React.useState(false)
   const loaded = React.useRef('')
   const root = React.useRef<HTMLDivElement>(null)
+  const [canSplit, setCanSplit] = React.useState(false)
+  // 缩窄时保留每榜的布局偏好。若已打开详情浮层，等关闭后再恢复分栏。
+  const layout = pref.layout === 2 && (!canSplit || inspecting) ? 0 : pref.layout
+  React.useEffect(() => {
+    const element = root.current
+    if (!element) return
+    const observer = new window.ResizeObserver(([entry]) => {
+      const width = entry?.contentRect.width ?? 0
+      if (width > 0) setCanSplit(width >= splitMinWidth)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const update = (changes: Partial<typeof pref>) =>
     setPrefs((all) => ({ ...all, [key]: { ...all[key], ...changes } }))
   const filter = (changes: Partial<Filters>) => update({ filters: { ...filters, ...changes } })
@@ -140,6 +154,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     update({ sort: id, asc: id === sort ? !asc : defaultSort.asc })
   }
   function chooseLayout(layout: number) {
+    if (layout === 2 && !canSplit) return
     update({ layout })
     try {
       localStorage.setItem('daily-layout-' + key, String(layout))
@@ -201,9 +216,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     }
     window.addEventListener('keydown', handle)
     return () => window.removeEventListener('keydown', handle)
-  }, [props.active, key, view])
+  }, [props.active, key, view, canSplit])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
+  const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
   const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
   const signalLabel = dayLabel + '信号'
   const views = [
@@ -380,7 +396,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                 key={icon}
                 type="button"
                 aria-label={label}
-                title={label + '（' + (i + 1) + '）'}
+                disabled={i === 2 && !canSplit}
+                title={i === 2 && !canSplit ? `左右分栏需要至少 ${splitMinWidth} 像素的榜单宽度` : label + '（' + (i + 1) + '）'}
                 aria-pressed={layout === i}
                 onClick={() => chooseLayout(i)}
               >
@@ -430,11 +447,16 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             value={filters.query}
             onChange={(e) => filter({ query: e.target.value })}
           />
-          <button disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
-            {busy ? '评估中…' : '评估'}
+        </div>
+        <div className="db-actions">
+          <DailyParameters key={key} ruleKey={key} narrow={props.narrow} factsToken={props.factsToken ?? 0} onApplied={bump} />
+          <button type="button" className="db-evaluate" aria-label={evaluateLabel}
+            title={evaluateLabel + ' · ' + rules[key] + (date ? ' · ' + date : '')}
+            disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
+            <DetailIcon name="update" />
+            {!props.narrow && evaluateLabel}
           </button>
         </div>
-        <DailyParameters key={key} ruleKey={key} factsToken={props.factsToken ?? 0} onApplied={bump} />
       </div>
       {filtered && (
         <div className="db-tools">

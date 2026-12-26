@@ -6,7 +6,7 @@
 
 本插件不提供任何投资建议，股市有风险，投资需谨慎。
 
-[源码版本 `0.9.0-core.153`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.154`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.3.0-rc.4`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -19,6 +19,8 @@
 首次使用 core.148 升级旧库时，插件移除旧六规则及其专属结果、浏览记录和留存复盘。旧监控引用失效。升级前请保留旧包和完整备份，恢复旧版要连同数据库一起恢复。候选、归类、观察关系、星标、笔记及行情继续保留。
 
 在「统计监控 → 规则榜单」查看「今日信号」「全部符合」和「统计」。查看历史交易日时，「今日信号」显示为「当日信号」。统计默认并列 5、10、20 个交易日，另可选 30、60、120 日。上线前的日期可用统一回算研究。在当前榜单工具栏点「参数」，可调整跟踪期限（默认 60 个交易日）、启停规则、对比试算、恢复本榜历史版本或暂停本榜补算。DSH 原生会话可一次修改多个榜单，分别记录版本。
+
+迷你走势图用红、绿、灰分别标出上升、下跌和水平段。工具栏最右侧的蓝色按钮用于评估当前榜单，所选日期已有结果时显示「重新评估」。窄栏下，双滑杆图标打开参数，循环箭头启动评估。榜单宽度不足 760 像素时，左右分栏暂时切换为行情表。若未手动改选布局，拉宽后会恢复分栏。
 
 ## v0.9.113 更新
 

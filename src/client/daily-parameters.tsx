@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
 import { rules, type Rule } from './daily-model.ts'
+import { DetailIcon } from './icons.tsx'
 
 type Values = Record<string, Record<string, number | boolean>>
 type Diff = { label: string; before: number | boolean; after: number | boolean }
@@ -44,10 +45,11 @@ const sources: Record<string, string> = {
 const value = (v: boolean | number) => typeof v === 'boolean' ? (v ? '启用' : '停用') : String(v)
 const diffText = (rows: Diff[]) => rows.map(d => d.label + ' ' + value(d.before) + ' → ' + value(d.after)).join('，')
 
-export function DailyParameters({ ruleKey, factsToken, onApplied }: {
+export function DailyParameters({ ruleKey, factsToken, onApplied, narrow }: {
   ruleKey: Rule
   factsToken: number
   onApplied?: () => void
+  narrow?: boolean
 }) {
   const ref = React.useRef<HTMLDialogElement>(null)
   const [catalog, setCatalog] = React.useState<Catalog>()
@@ -143,7 +145,11 @@ export function DailyParameters({ ruleKey, factsToken, onApplied }: {
   }
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBlock: 10 }
   return <>
-    <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }} aria-label={rules[ruleKey] + '参数'}>参数</button>
+    <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }}
+      aria-label={rules[ruleKey] + '参数'} title={rules[ruleKey] + '参数'}>
+      <DetailIcon name="sliders" />
+      {!narrow && '参数'}
+    </button>
     <dialog ref={ref} onClose={() => { stop.current = true }} aria-label={rules[ruleKey] + '参数与历史'} style={{ width: 'min(840px, 92vw)', maxHeight: '85vh', overflow: 'auto',
       background: 'Canvas', color: 'CanvasText', border: '1px solid GrayText', borderRadius: 12, padding: 16, fontSize: 'var(--ds-size-body)' }}>
       <div style={row}><strong style={{ marginRight: 'auto', fontSize: 'var(--ds-size-section)' }}>{rules[ruleKey]}参数与历史 {catalog && '· v' + catalog.version}</strong>

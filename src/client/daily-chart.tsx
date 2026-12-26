@@ -11,6 +11,24 @@ export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   )
 }
 
+// SVG 的 y 轴向下。同色线段共用一条路径，断点两侧不连线。
+function colorPolyline(points: ({ x: number; y: number } | null)[]) {
+  const paths = new Map<string, string>()
+  const flat = 'var(--ds-muted)'
+  let endColor = flat
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1], to = points[i]
+    if (!from || !to) {
+      endColor = flat
+      continue
+    }
+    const color = to.y < from.y ? 'var(--ds-up)' : to.y > from.y ? 'var(--ds-down)' : flat
+    paths.set(color, (paths.get(color) ?? '') + `M${from.x},${from.y}L${to.x},${to.y}`)
+    endColor = color
+  }
+  return { paths, endColor }
+}
+
 export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
   const bars = stock.chart
   const m = stock.measurements
@@ -27,9 +45,8 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
   const x = (i: number) => 4 + (i * (w - 8)) / Math.max(bars.length - 1, 1)
   const y = (v: number) => h * (move ? 0.34 : 0.5) - ((v - (low + high) / 2) / span) * h * (move ? 0.55 : 0.79)
   const volume = Math.max(1, ...bars.map((b) => b[2] ?? 0))
-  const path = (values: (number | null)[]) =>
-    values.map((v, i) => (v == null ? '' : (values[i - 1] == null ? 'M' : 'L') + x(i) + ',' + y(v))).join(' ')
-  const color = prices[prices.length - 1]! >= prices[0]! ? 'var(--ds-up)' : 'var(--ds-down)'
+  const points = bars.map(([date, v], i) => v == null ? null : { date, x: x(i), y: y(v) })
+  const { paths, endColor } = colorPolyline(points)
   return (
     <div className="db-chart">
       <svg
@@ -63,7 +80,7 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
         )}
         {fit.length > 0 && (
           <path
-            d={path(fit)}
+            d={fit.map((v, i) => (i ? 'L' : 'M') + x(i) + ',' + y(v)).join(' ')}
             fill="none"
             stroke="currentColor"
             strokeWidth="1.4"
@@ -86,21 +103,17 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
               />
             ),
           )}
-        <path
-          d={path(bars.map((b) => b[1]))}
-          stroke={color}
-          strokeWidth={1.75}
-          fill="none"
-          strokeLinejoin="round"
-        />
-        {bars.map(([d, v], i) =>
-          v != null && (i === bars.length - 1 || d === m.peakDate || d === m.lowDate) ? (
+        {Array.from(paths, ([color, d]) => (
+          <path key={color} d={d} stroke={color} strokeWidth={1.75} fill="none" strokeLinecap="round" />
+        ))}
+        {points.map((point, i) =>
+          point && (i === points.length - 1 || point.date === m.peakDate || point.date === m.lowDate) ? (
             <circle
-              key={d}
-              cx={x(i)}
-              cy={y(v)}
+              key={point.date}
+              cx={point.x}
+              cy={point.y}
               r={2.4}
-              fill={i === bars.length - 1 ? color : 'currentColor'}
+              fill={i === points.length - 1 ? endColor : 'currentColor'}
             />
           ) : null,
         )}

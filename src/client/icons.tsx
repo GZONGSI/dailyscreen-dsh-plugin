@@ -45,6 +45,7 @@ const detailPaths = {
   close: 'M5 5l14 14M19 5 5 19',
   expand: 'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5',
   columns: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 4v16',
+  sliders: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z',
   groups: 'M3 6h12M3 12h8M3 18h5m3 2 1-4 7-7 3 3-7 7-4 1ZM17 11l3 3',
   update: 'M20 10a8 8 0 1 0-.8 6M20 4v6h-6',
 }

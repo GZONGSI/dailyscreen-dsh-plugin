@@ -49,6 +49,7 @@ interface BuiltModule {
   GroupPickerDialog: (props: Record<string, unknown>) => unknown
   DailyParameters: (props: Record<string, unknown>) => unknown
   DailyBoards: (props: Record<string, unknown>) => unknown
+  Chart: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
@@ -277,6 +278,30 @@ function collectElements(node: unknown, found: ElementLike[] = []): ElementLike[
   return found
 }
 
+test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一段，辅助线独立', async () => {
+  const { Chart } = await buildWorkbenchModule(reactStub, [
+    "export { Chart } from './src/client/daily-chart.tsx'",
+  ])
+  const render = (rule: string, prices: (number | null)[]) => collectElements(Chart({ rule, stock: {
+    name: '样本', chart: prices.map((price, i) => [String(i), price, 100]),
+    measurements: { peak: 14, low: 10, intercept: Math.log(10), beta: 0.01 },
+  } }))
+  for (const rule of ['volumeMove', 'steadyRise', 'drawdownRepair']) {
+    const nodes = render(rule, [10, 12, 12, null, 13, 14, 13])
+    const paths = nodes.filter(n => n.type === 'path' && !n.props?.strokeDasharray)
+    assert.deepEqual(paths.map(n => n.props?.stroke), ['var(--ds-up)', 'var(--ds-muted)', 'var(--ds-down)'])
+    assert.equal(paths.map(n => n.props?.d).join('').split('L').length - 1, 4)
+    assert.equal(nodes.find(n => n.type === 'circle')?.props?.fill, 'var(--ds-down)')
+    const guides = nodes.filter(n => n.props?.strokeDasharray)
+    assert.equal(guides.length, rule === 'steadyRise' ? 1 : rule === 'drawdownRepair' ? 2 : 0)
+    assert.ok(guides.every(n => n.props?.stroke === 'currentColor'))
+  }
+  for (const prices of [[10, 10], [10, 11, null, 12], [10]]) {
+    const nodes = render('volumeMove', prices)
+    assert.equal(nodes.find(n => n.type === 'circle')?.props?.fill, 'var(--ds-muted)')
+  }
+})
+
 test('量价榜默认只比较达标窗口最大量比，选择列后按该列原值排序', () => {
   const m = { single: { matched: false, multiple: 7 }, pair: { matched: true, multiple: 5 } }
   const primary = indicators[rankings.volumeMove.defaultSort.sort]
@@ -326,6 +351,83 @@ test('三榜卡片与切换入口共用信号日期和规则说明，零信号�
     const jump = render().find(n => n.type === 'button' && elementText(n) === '查看全部符合 3 只')!
     ;(jump.props!.onClick as () => void)()
     assert.equal(view, 1)
+  } finally { stub.restore(); restore() }
+})
+
+test('评估入口区分首次与零命中重评，窄栏操作保留图标和可访问名称', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  let day = '2026-12-23'
+  const stub = stubFetch(() => ({
+    latest: '2026-12-24', targetDate: day, groups: {}, gaps: [], items: [], job: { state: 'idle' },
+    counts: day === '2026-12-23' ? {} : { volumeMove: { subjects: 5, evaluated: 5, matched: 0, changed: 0 } },
+  }))
+  try {
+    const onCalendar = () => {}
+    const draw = (narrow: boolean) => collectElements(hooks.render(DailyBoards, { active: true, day, view: 0, narrow, onCalendar }))
+    for (const [date, label] of [['2026-12-23', '评估'], ['2026-12-24', '重新评估']] as const) {
+      day = date
+      draw(false)
+      hooks.runPendingEffects()
+      await new Promise(resolve => setImmediate(resolve))
+      for (const narrow of [false, true]) {
+        const actions = draw(narrow).find(n => n.props?.className === 'db-actions')!
+        const button = actions.children.at(-1) as ElementLike
+        assert.equal(button.props?.['aria-label'], label)
+        assert.equal(button.props?.title, label + ' · 量价异动 · ' + date)
+        assert.equal(elementText(button), narrow ? '' : label)
+        assert.ok(collectElements(button).some(n => n.props?.name === 'update'))
+      }
+    }
+  } finally { stub.restore(); restore() }
+})
+
+test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只恢复未被改选的分栏', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const stub = stubFetch(() => ({ counts: {}, groups: {}, gaps: [], job: { state: 'idle' }, items: [] }))
+  let resize: (width: number) => void
+  let press: (event: { key: string }) => void
+  Object.assign(window, {
+    ResizeObserver: class {
+      constructor(notify: (entries: unknown[]) => void) {
+        resize = width => notify([{ contentRect: { width } }])
+      }
+      observe() {}
+    },
+    addEventListener(type: string, handler: typeof press) { if (type === 'keydown') press = handler },
+  })
+  Object.assign(document, { querySelector: () => null })
+  try {
+    const render = () => collectElements(hooks.render(DailyBoards, { active: true, view: 1, onCalendar() {} }, { runEffects: false }))
+    const root = render().find(n => n.props?.className === 'db-root')!.props!.ref as { current: unknown }
+    root.current = { getClientRects: () => [{}], contains: () => true }
+    hooks.runEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    const button = (label: string) => render().find(n => n.props?.['aria-label'] === label)!.props!
+    const split = () => button('左右分栏')
+    resize!(760)
+    assert.equal(split().disabled, false)
+    ;(split().onClick as () => void)()
+    assert.equal(split()['aria-pressed'], true)
+    resize!(759)
+    assert.equal(split().disabled, true)
+    assert.equal(button('行情表')['aria-pressed'], true)
+    resize!(760)
+    assert.equal(split()['aria-pressed'], true)
+    resize!(360)
+    ;(button('走势墙').onClick as () => void)()
+    press!({ key: '3' })
+    resize!(960)
+    assert.equal(button('走势墙')['aria-pressed'], true)
   } finally { stub.restore(); restore() }
 })
 
@@ -432,7 +534,11 @@ test('打开参数窗口时其它入口发布新版本，保留已编辑值、�
     fields: { days: { label: '窗口' }, residualPct: { label: '波动' } },
   })
   try {
-    const render = () => collectElements(hooks.render(DailyParameters, { ruleKey: 'steadyRise', factsToken: version }))
+    const render = (narrow = false) => collectElements(hooks.render(DailyParameters, { ruleKey: 'steadyRise', factsToken: version, narrow }))
+    const compact = render(true).find(n => n.props?.['aria-label'] === '稳步上升参数')!
+    assert.equal(elementText(compact), '')
+    assert.ok(collectElements(compact).some(n => n.props?.name === 'sliders'))
+    assert.equal(compact.props?.title, '稳步上升参数')
     const dialog = render().find(n => n.type === 'dialog')!.props!.ref as { current: unknown }
     dialog.current = { open: true, showModal() {} }
     const button = (name: string) => render().find(n => n.type === 'button' && n.children.includes(name))
