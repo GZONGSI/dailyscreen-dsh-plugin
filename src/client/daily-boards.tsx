@@ -21,6 +21,8 @@ import {
   type Rule,
   type Stock,
 } from './daily-model.ts'
+import { boardChoices, customGroup, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
+import { preferenceKey, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 
 const splitMinWidth = 760
@@ -45,11 +47,15 @@ function matchesGroup(group: string, ids: string[] | null) {
   return ids.includes(group)
 }
 
-function preferences(key: Rule, defaultSort: BoardOrder) {
-  let layout = 0
+function initialLayout(key: Rule, surface: PreferenceSurface, fixed: number) {
+  if (fixed >= 0) return fixed
+  const name = 'daily-layout-' + key
   try {
-    layout = Number(localStorage.getItem('daily-layout-' + key))
-  } catch {}
+    return Number(localStorage.getItem(preferenceKey(name, surface)) ?? (surface === 'main' ? localStorage.getItem(name) : null))
+  } catch { return 0 }
+}
+
+function preferences(defaultSort: BoardOrder, layout: number) {
   return {
     layout: layouts[layout] ? layout : 0,
     filters: clearFilters,
@@ -103,6 +109,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
 }
 
 export function DailyBoards(props: MonitoringWorkspaceProps & {
+  options: MonitorPreferences
   day: string
   view: number
   setView: (value: number) => void
@@ -111,16 +118,29 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   onCalendar: (board: Board) => void
   onLatest: () => void
 }) {
-  const [key, setKey] = React.useState<Rule>('volumeMove')
-  const { day, view, setView, onCalendar } = props
-  const [board, setBoard] = React.useState<Board>()
+  const { day, view, setView, onCalendar, options, surface } = props
+  const [choice, selectRule] = React.useState(() => monitorChoice('board', options.board, surface))
+  React.useEffect(() => selectRule(monitorChoice('board', options.board, surface)), [options.board, surface])
+  const [customs, setCustoms] = React.useState<Board['customs']>()
+  const choices = boardChoices(options, Object.keys(customs ?? {}))
+  const key = choices.visible.includes(choice) ? choice : choices.visible[0] ?? keys[0]!
+  function setKey(next: string) {
+    selectRule(next)
+    saveSurfacePreference('monitor-board', next, surface)
+  }
+  const [snapshot, setBoard] = React.useState<{key:string; data:Board}>()
+  const board = snapshot?.key === key ? snapshot.data : undefined
   const [prefs, setPrefs] = React.useState<Record<string, ReturnType<typeof preferences>>>({})
   const model = boardModel(key, board?.custom)
   const { columns, defaultSort, indicators, metric } = model
   const custom = !keys.includes(key)
-  const boardName = custom ? board?.customs?.[key]?.name ?? key : rules[key]
+  const boardName = custom ? customs?.[key]?.name ?? key : rules[key]
   const prefKey = custom ? key + ':' + board?.meta?.version : key
-  const pref = prefs[prefKey] ?? preferences(key, defaultSort)
+  const pref = prefs[prefKey] ?? preferences(defaultSort, initialLayout(key, surface, options.layout))
+  React.useEffect(() => {
+    setPrefs(all => Object.fromEntries(Object.entries(all).map(([id, saved]) =>
+      [id, { ...saved, layout: initialLayout(id.split(':')[0]!, surface, options.layout) }])))
+  }, [surface, options.layout])
   const { filters, selected } = pref
   const { sort, asc } = indicators[pref.sort] ? pref : defaultSort
   const sortMetric = indicators[sort]!
@@ -155,9 +175,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   function chooseLayout(layout: number) {
     if (layout === 2 && !canSplit) return
     update({ layout })
-    try {
-      localStorage.setItem('daily-layout-' + key, String(layout))
-    } catch {}
+    saveSurfacePreference('daily-layout-' + key, String(layout), surface)
   }
   React.useEffect(() => {
     // 后台补算可能更新发布。读完当前详情后再切换榜单快照。
@@ -166,11 +184,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     const identity = key + day
     setLoading(loaded.current !== identity)
     setError('')
-    dailyRules<Board>('board', { targetDate: day, ruleKey: key })
+    dailyRules<Board>('board', { targetDate: day, ruleKey: key, chartDays: options.chartDays })
       .then((data) => {
         if (!ignore) {
           loaded.current = identity
-          setBoard(data)
+          setCustoms(data.customs ?? {})
+          setBoard({key, data})
           onCalendar(data)
         }
       })
@@ -186,7 +205,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     return () => {
       ignore = true
     }
-  }, [day, key, revision, props.active, props.factsToken, onCalendar, inspecting])
+  }, [day, key, options.chartDays, revision, props.active, props.factsToken, onCalendar, inspecting])
   React.useEffect(() => {
     if (!props.active) return
     const handle = (e: KeyboardEvent) => {
@@ -215,7 +234,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     }
     window.addEventListener('keydown', handle)
     return () => window.removeEventListener('keydown', handle)
-  }, [props.active, key, view, canSplit])
+  }, [props.active, key, view, canSplit, options.layout, prefKey])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
   const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
@@ -226,7 +245,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     { label: '全部符合', hint: allMatchesHint },
     { label: '统计', hint: undefined },
   ]
-  const trendTitle = key === 'drawdownRepair'
+  const trendTitle = options.chartDays ? `近${options.chartDays}日走势` : key === 'drawdownRepair'
     ? '调整周期走势'
     : `近${key === 'volumeMove' ? 15 : (board?.custom?.display.chart ?? board?.meta?.params.days ?? 20)}日走势`
   const rows = (board?.items ?? [])
@@ -357,10 +376,31 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       setBusy(false)
     }
   }
+  if (customs && !choices.visible.length) return (
+    <div className="db-root" ref={root}>
+      <p>所有榜单均已隐藏。可在统计监控设置中重新勾选。</p>
+      <button type="button" onClick={e => props.onSettings(e.currentTarget)}>统计监控设置</button>
+    </div>
+  )
   return (
     <div className="db-root" ref={root} data-active={props.active}>
-      <div className="db-tabs">
-        {keys.map((k) => (
+      <div className="db-tabs" style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
+        {choices.tabs.map(k => k === customGroup ? (
+          <label key={k} className="db-custom" data-active={custom}>
+            <strong>自定义</strong>
+            <select aria-label="自定义榜单" title={custom ? boardName : undefined} value={custom ? key : ''} onChange={e => {
+              setLoading(true)
+              setKey(e.target.value)
+            }}>
+              <option value="" disabled>选择规则</option>
+              {choices.customs.map(id => {
+                const r = customs![id]!
+                return <option key={id} value={id}>{r.name} · v{r.version}{r.enabled ? '' : ' · 停用'}</option>
+              })}
+            </select>
+            {custom && <span className="db-counts">{signalLabel} {count?.changed ?? '—'} · 全部符合 {count?.matched ?? '—'}</span>}
+          </label>
+        ) : (
           <button
             key={k}
             title={signalHints[k]}
@@ -379,20 +419,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </span>
           </button>
         ))}
-        {!!Object.keys(board?.customs ?? {}).length && (
-          <label className="db-custom" data-active={custom}>
-            <strong>自定义</strong>
-            <select aria-label="自定义榜单" title={custom ? boardName : undefined} value={custom ? key : ''} onChange={e => {
-              setLoading(true)
-              setKey(e.target.value)
-            }}>
-              <option value="" disabled>选择规则</option>
-              {Object.entries(board?.customs ?? {}).map(([id, r]) =>
-                <option key={id} value={id}>{r.name} · v{r.version}{r.enabled ? '' : ' · 停用'}</option>)}
-            </select>
-            {custom && <span className="db-counts">{signalLabel} {count?.changed ?? '—'} · 全部符合 {count?.matched ?? '—'}</span>}
-          </label>
-        )}
       </div>
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
         <div className="db-segment">
@@ -496,7 +522,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       {board?.job.state !== 'idle' && board && (
         <small>
           补算 {board.job.done}/{board.job.total} ·{' '}
-          {board.job.error ?? (board.job.state === 'paused' ? '暂停' : '处理中')}
+          {board.job.error ?? (board.job.state === 'paused' ? '暂停' : board.job.state === 'waiting' ? '等待开启自动评估或历史补算' : '处理中')}
         </small>
       )}
       {calendar && (
@@ -506,7 +532,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             {calendar.covered >= calendar.minimum && '已达最低要求，额外前史用于确认原前高。'}
             {board?.job.state === 'paused' ? '补算已暂停，请在本榜参数中继续。'
               : calendar.error ? `${calendar.month} 补齐失败，稍后自动重试。`
-              : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。完成后自动重评。`}
+              : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。`}
           </span>
           {calendar.error && board?.job.state !== 'paused' && (
             <button title={calendar.error} disabled={retrying || busy || props.busy} onClick={() => void retryCalendar()}>
@@ -517,7 +543,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       )}
       {loading && <p role="status">读取榜单…</p>}
       {view === 2 && date ? (
-        <DailyStatistics key={key}
+        <DailyStatistics key={[key,options.replay,...options.horizons].join(':')}
+          replay={options.replay} horizons={options.horizons}
           rule={key}
           date={day || board?.latest || date}
           period={props.period}

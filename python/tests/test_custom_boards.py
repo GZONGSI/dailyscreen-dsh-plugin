@@ -25,6 +25,48 @@ class CustomBoardsTest(MonitoringTestBase):
     def read(self, op, **kwargs):
         return self.core.read(op, dict(ruleKey=self.key, **kwargs))
 
+    def test_monitoring_preferences_guard_scheduling_and_new_rule_scope(self):
+        import uuid
+        def save(value, expected):
+            return self.core.execute(str(uuid.uuid4()), {"kind": "human", "id": "business-owner"},
+                dict(name="settings.update", input=dict(key="monitoring", value=value, expected=expected)))
+
+        defaults = self.core.read("settings.get")["monitoring"]
+        self.assertEqual(defaults, dict(auto=True, backfill=True, importDays=0))
+        with self.assertRaises(DomainError):
+            save(dict(defaults, importDays=True), defaults)
+        with self.assertRaises(DomainError):
+            self.command("settings.update", dict(key="monitoring", value=defaults, expected=defaults))
+        service = self.core.monitoring
+        service._auto_check = True
+        conn = self.core.storage.connect_worker()
+        self.addCleanup(conn.close)
+        spec = dict(definition=self.core.read(creation.READ)["examples"][0])
+        trial = self.core.read(creation.READ, dict(rule=spec))
+        paused = dict(auto=False, backfill=False, importDays=10)
+        save(paused, defaults)
+        with self.assertRaises(DomainError):
+            save(defaults, defaults)
+        with self.assertRaisesRegex(DomainError, "重新核对"):
+            self.command(creation.APPLY, dict(rule=dict(spec, snapshot=trial["snapshot"])))
+        self.assertFalse(history.process(service, conn))
+        self.assertIsNone(self.read(boards.BOARD)["meta"])
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        self.assertIsNotNone(self.read(boards.BOARD)["meta"])
+        submit(self.core, spec, "saved")
+        self.command(p.CONTROL, dict(ruleKey=self.key, action="pause"))
+        latest = dict(paused, auto=True)
+        save(latest, paused)
+        history.process(service, conn)
+        self.assertFalse(history.process(service, conn))
+        self.assertEqual(self.core.read(p.CATALOG, dict(ruleKey="volumeMove"))["job"]["done"], 1)
+        save(defaults, latest)
+        history.process(service, conn)
+        self.assertEqual(self.core.read(p.CATALOG, dict(ruleKey="volumeMove"))["job"]["done"], 2)
+        self.assertEqual(self.read(p.CATALOG)["job"]["state"], "paused")
+        rules = {r["definition"]["id"]: r["importDays"] for r in self.core.read(creation.READ)["rules"]}
+        self.assertEqual(rules, {self.key: 60, "smooth": 10})
+
     def test_builtin_change_does_not_rebase_saved_rule(self):
         self.observe("000001.SZ")
         self.command(p.APPLY, dict(expectedVersion=2, changes=dict(steadyRise=dict(slopePct=90))))
@@ -130,6 +172,11 @@ class CustomBoardsTest(MonitoringTestBase):
         stock, = data["items"]
         self.assertEqual((stock["changed"], stock["reason"], stock["kind"]), (True,"入组后新进入","观察中"))
         self.assertEqual(len(stock["chart"]), 20)
+        wider = self.read(boards.BOARD, chartDays=60)
+        self.assertEqual(len(wider["items"][0]["chart"]), 60)
+        self.assertEqual(wider["meta"]["evaluationId"], data["meta"]["evaluationId"])
+        with self.assertRaises(DomainError):
+            self.read(boards.BOARD, chartDays=-1)
         self.assertEqual(stock["measurements"]["previous"], False)
         report = self.read(boards.STATISTICS, period=1, paged=True)
         with self.assertRaisesRegex(DomainError, "原统计榜单"):

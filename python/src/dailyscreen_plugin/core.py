@@ -467,6 +467,7 @@ class Core:
         if kind == "settings.get":
             with self.storage.transaction(read_only=True) as conn:
                 return dict(defaultMode=business.get_mode(conn, "*"), fetchOnImport=self._import_enabled(conn),
+                            monitoring=daily_history.policy(conn),
                             scheduled=self.market.auto_enabled, window=AUTO_WINDOW_LABEL, source=self.market.sources.label)
         if kind == "business.history":
             return business.records(self, (payload or {}).get("sessionId"))
@@ -1202,7 +1203,9 @@ class Core:
             raise business.invalid("仅本人可修改插件设置")
         key, value = payload.get("key"), payload.get("value")
         with self.storage.transaction() as conn:
-            if key == "defaultMode" and value in business.MODES:
+            if key == "monitoring":
+                daily_history.update_policy(conn, value, payload.get("expected"))
+            elif key == "defaultMode" and value in business.MODES:
                 conn.execute("INSERT OR REPLACE INTO business_modes VALUES('*',?)", (value,))
             elif key in ("fetchOnImport", "inheritImport") and isinstance(value, bool):
                 if self._market_config_conflict:
@@ -1214,6 +1217,8 @@ class Core:
                     conn.execute("INSERT OR REPLACE INTO plugin_settings VALUES(1,?)", (value,))
             else:
                 raise business.invalid("无效的插件设置")
+        if key == "monitoring":
+            self.monitoring.request_check()
         return {"updated": key}
 
     def _command_market_refresh(

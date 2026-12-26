@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { periods } from './monitor-preferences.ts'
 import { dailyRules } from './api.ts'
 import { RuleDetail } from './daily-chart.tsx'
 import { fmt, keys, origins, rules, states, type Board, type Filters, type Rule } from './daily-model.ts'
@@ -86,9 +87,9 @@ const labels: Record<string, string> = {
   gaps: '不可评估股日',
   uncertain: '对照缺口',
 }
-const horizons = [5, 10, 20, 30, 60, 120]
 
 export function DailyStatistics({
+  replay, horizons,
   rule,
   date,
   period,
@@ -99,6 +100,8 @@ export function DailyStatistics({
   onChanged,
   active,
 }: {
+  replay: boolean
+  horizons: number[]
   rule: Rule
   date: string
   period: number
@@ -109,9 +112,10 @@ export function DailyStatistics({
   onChanged?: () => void
   active: boolean
 }) {
-  const [version, setVersion] = React.useState<number>()
+  const [selection, setSelection] = React.useState<number | 'current' | undefined>(replay ? 'current' : undefined)
   const [versions, setVersions] = React.useState<number[]>([])
-  const [terms, setTerms] = React.useState([5, 10, 20])
+  const version = selection === 'current' ? versions[0] : selection
+  const [terms, setTerms] = React.useState(horizons)
   const [report, setReport] = React.useState<Report>()
   const [page, setPage] = React.useState<(Sample & { event?: EventResult })[]>([])
   const [progress, setProgress] = React.useState('')
@@ -139,9 +143,9 @@ export function DailyStatistics({
   React.useEffect(() => {
     if (!active) return
     let ignore = false
-    dailyRules<{ history: { version: number }[] }>('parameters', { ruleKey: rule })
+    dailyRules<{ version: number; history: { version: number }[] }>('parameters', { ruleKey: rule })
       .then((data) => {
-        if (!ignore) setVersions(data.history.map((h) => h.version).reverse())
+        if (!ignore) setVersions([data.version, ...data.history.map(h => h.version).reverse().filter(v => v !== data.version)])
       })
       .catch((e) => {
         if (!ignore) setError(String(e))
@@ -149,9 +153,9 @@ export function DailyStatistics({
     return () => {
       ignore = true
     }
-  }, [active, refresh, rule])
+  }, [active, refresh, rule, revision])
   React.useEffect(() => {
-    if (!active || !date) return
+    if (!active || !date || (selection === 'current' && !version)) return
     // 样本索引只对打开弹窗时的那份统计有效。
     const modal = dialog.current
     if (modal?.open) {
@@ -201,7 +205,7 @@ export function DailyStatistics({
     return () => {
       ignore = true
     }
-  }, [active, rule, date, debounced, period, start, terms, version, refresh, revision])
+  }, [active, rule, date, debounced, period, start, terms, version, selection, refresh, revision])
   React.useEffect(() => {
     if (!report || !list) return
     let ignore = false
@@ -266,7 +270,7 @@ export function DailyStatistics({
         <select
           aria-label="统计依据"
           value={version ?? ''}
-          onChange={(e) => setVersion(+e.target.value || undefined)}
+          onChange={(e) => setSelection(+e.target.value || undefined)}
         >
           <option value="">历史实际</option>
           {versions.map((v) => (
@@ -419,7 +423,7 @@ export function DailyStatistics({
             信号后的表现 <small>每次信号等权 · 观察期可重叠</small>
           </h3>
           <div className="db-tools">
-            {horizons.map((h) => (
+            {periods.map((h) => (
               <button
                 key={h}
                 aria-pressed={terms.includes(h)}

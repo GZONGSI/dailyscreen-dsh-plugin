@@ -130,7 +130,9 @@ export async function businessState(sessionId: string, input?: { op: string; mod
   } : {}), path)
 }
 
+export type MonitorPolicy = { auto:boolean; backfill:boolean; importDays:number }
 export interface PluginSettings {
+  monitoring?: MonitorPolicy
   marketAuto: boolean | null
   research: boolean
   defaultMode: BusinessMode
@@ -141,6 +143,7 @@ export interface PluginSettings {
 }
 
 export type SettingsChange = { key: 'defaultMode'; value: BusinessMode }
+  | { key: 'monitoring'; value: MonitorPolicy; expected: MonitorPolicy }
   | { key: 'scheduled' | 'fetchOnImport' | 'research'; value: boolean }
 
 export async function manageData<T>(input: Record<string, string>): Promise<T> {

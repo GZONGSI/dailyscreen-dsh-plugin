@@ -1403,6 +1403,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <WorkspacePage name="monitoring" active={tab === 'monitoring'}>
           <ChartScope.Provider value={tab === 'monitoring' ? chartPages : null}>
             <MonitoringWorkspace
+              surface={surface}
+              onSettings={trigger=>showSettings('统计监控', trigger)}
               active={tab === 'monitoring'}
               narrow={narrow}
               factsToken={monitoringFacts}

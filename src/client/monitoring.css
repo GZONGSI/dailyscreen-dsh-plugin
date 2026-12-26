@@ -166,8 +166,13 @@
 
 .dailyscreen-workbench .ds-monitor-topbar > .ds-monitor-primary { flex: 0 1 auto; border-bottom: 0; }
 
+.dailyscreen-workbench .ds-monitor-settings {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; padding: 4px; color: var(--ds-muted); border-radius: 8px;
+}
+.dailyscreen-workbench .ds-monitor-settings:hover { color: var(--ds-ink); background: var(--ds-hover); }
+.dailyscreen-workbench .ds-monitor-primary + .ds-monitor-settings { margin-inline-start: auto; }
 .dailyscreen-workbench .ds-monitor-range {
-
   margin-inline-start: auto;
   display: flex;
   flex-wrap: wrap;

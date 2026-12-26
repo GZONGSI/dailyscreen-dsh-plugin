@@ -153,6 +153,7 @@ def board(conn, core, key, days, frames, payload):
             "steadyRise": part["params"].get("days", 20),
             "drawdownRepair": m.get("age", 15) + 5,
         }.get(key, part["params"].get("custom", {}).get("display", {}).get("chart", 60))
+        size = payload.get("chartDays") or size
         bars, basis = daily.timeline(conn, sid, days, periods[sid])
         chart = []
         if item["basis"]["digest"] == basis["digest"]:
@@ -165,6 +166,7 @@ def board(conn, core, key, days, frames, payload):
                 name=names.get(sid, sid),
                 kind=kind(key, item),
                 chart=chart,
+                fitDays=part["params"]["days"] if key == "steadyRise" else None,
                 currentGroups=current[sid],
             )
         )
@@ -194,6 +196,9 @@ def board(conn, core, key, days, frames, payload):
 def read(core, operation, payload):
     from . import board_statistics, history
 
+    window = payload.get("chartDays", 0)
+    if type(window) is not int or window not in (0, 20, 60, 120, 250):
+        raise invalid("请核对走势图窗口")
     key = payload.get("ruleKey")
     if not isinstance(key, str):
         raise invalid("请选择榜单")

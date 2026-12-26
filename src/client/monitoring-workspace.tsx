@@ -7,17 +7,23 @@ import { ResearchWorkspace } from './research-workspace.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
+import { GearIcon } from './icons.tsx'
+import { monitorChoice, monitorPages, periods as recentPeriods, readMonitor, type PageId } from './monitor-preferences.ts'
+import { saveSurfacePreference, subscribePreferences, type PreferenceSurface } from './preferences.ts'
 
-type PageId = 'daily' | 'business' | 'research' | 'creation'
+function defaultPage(fixed:string, surface:PreferenceSurface):PageId {
+  const id = monitorChoice('page',fixed,surface)
+  return Object.hasOwn(monitorPages,id) ? id as PageId : 'daily'
+}
 type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
 type Range = { start: string; end: string }
 const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
-const recentPeriods = [5, 10, 20, 30, 60, 120]
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
-const boardDefault: Selection = { anchor: '', mode: 20 }
 
 export interface MonitoringWorkspaceProps {
+  surface: PreferenceSurface
+  onSettings: (trigger: HTMLElement) => void
   narrow?: boolean
   onSecurityChanged?: () => void
   active: boolean
@@ -69,12 +75,23 @@ function adjacent(range: Range, mode: RangeMode, step: number): Selection {
 }
 
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
-  const { narrow } = props
-  const [page, setPage] = React.useState<PageId>('daily')
+  const { narrow, surface } = props
+  const [options, setOptions] = React.useState(() => readMonitor(surface))
+  React.useEffect(() => subscribePreferences(() => {
+    const next = readMonitor(surface)
+    setOptions(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
+  }), [surface])
+  const [page, setPage] = React.useState(() => defaultPage(options.page, surface))
+  const boardDefault: Selection = { anchor: '', mode: options.period }
   const [dates, setDates] = React.useState<Record<PageId, Selection>>({
     daily: boardDefault, creation: naturalDefault, business: naturalDefault, research: naturalDefault,
   })
-  const [view, setView] = React.useState(0)
+  const [view, setView] = React.useState(options.view)
+  React.useEffect(() => setPage(defaultPage(options.page, surface)), [options.page, surface])
+  React.useEffect(() => setView(options.view), [options.view])
+  React.useEffect(() => {
+    setDates(prev => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
+  }, [options.period])
   const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
     latest: null, dates: [], publishedDates: [],
   })
@@ -155,14 +172,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       <header className="ds-monitor-head">
         <div className="ds-monitor-topbar" data-compact={narrow || undefined}>
           <nav className="ds-monitor-primary" aria-label="监控统计页面">
-            {([
-              ['daily', '规则榜单'],
-              ['creation', '规则创造'],
-              ['business', '业务统计'],
-              ['research', '研究成果'],
-            ] as Array<[PageId, string]>).map(([id, label]) => (
+            {(Object.entries(monitorPages) as Array<[PageId, string]>).map(([id, label]) => (
               <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
-                onClick={() => { setPopup(null); setPage(id) }}>{label}</button>
+                onClick={() => { setPopup(null); setPage(id); saveSurfacePreference('monitor-page', id, surface) }}>{label}</button>
             ))}
           </nav>
           {page !== 'creation' && <div className="ds-monitor-range">
@@ -207,13 +219,15 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               </select>
             )}
           </div>}
+          <button type="button" className="ds-monitor-settings" aria-label="统计监控设置" title="统计监控设置"
+            onClick={e => { setPopup(null); props.onSettings(e.currentTarget) }}><GearIcon size={16} /></button>
         </div>
       </header>
       <div hidden={page !== 'creation'}>
         <CreationWorkspace {...props} active={props.active && page === 'creation'} />
       </div>
       <div hidden={!daily}>
-        <DailyBoards {...props} active={props.active && daily} day={dates.daily.anchor} view={view}
+        <DailyBoards {...props} options={options} active={props.active && daily} day={dates.daily.anchor} view={view}
           setView={setView} period={typeof period === 'number' ? period : 0} start={start}
           onCalendar={receiveCalendar} onLatest={() => choose(boardDefault)} />
       </div>

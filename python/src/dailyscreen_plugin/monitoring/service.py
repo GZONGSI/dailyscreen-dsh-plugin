@@ -39,7 +39,7 @@ class MonitoringService:
             version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
             revisions = list(map(tuple, conn.execute(
                 "SELECT id,max(version) FROM indicator_versions WHERE json_type(body,'$.definition.measures')='array' GROUP BY id")))
-            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, revisions, job, self.calendar_status]))
+            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, revisions, job, state.get('policy'), self.calendar_status]))
 
     def start(self):
         if self._thread is None and not self._stop.is_set() and self._auto_check:
@@ -90,7 +90,7 @@ class MonitoringService:
         minimum = parameters.lookback(conn, exclude=excluded)
         retry = self._retry.is_set()
         self._retry.clear()
-        while self._auto_check and not self._stop.is_set():
+        while self._auto_check and not self._stop.is_set() and (retry or history.policy(conn)["auto"]):
             start, days = market.calendar_window(conn, end)
             if len(days) >= target:
                 self.calendar_status = None
@@ -120,7 +120,10 @@ class MonitoringService:
                 self._wake.clear()
                 if self._auto_check and self._run_lock.acquire(blocking=False):
                     try:
-                        self._check_calendar(conn)
+                        if history.policy(conn)["auto"] or self._retry.is_set():
+                            self._check_calendar(conn)
+                        else:
+                            self.calendar_status = None
                         if self._stop.is_set() or not self._auto_check:
                             break
                         if history.process(self, conn):

@@ -160,7 +160,7 @@ export function DailyParameters({ ruleKey, name = rules[ruleKey], factsToken, on
       {running ? <button type="button" onClick={() => { stop.current = true }}>停止回算 · {trial?.days.length ?? 0}/{trial?.dates.length ?? '…'}</button> : busy && <p>正在处理…</p>}
       {catalog && job && <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0, whiteSpace: 'normal', textAlign: 'left' }}>
         <div style={row}>最近可用日 {catalog.latest ?? '待补行情'} · 补算 {job.done}/{job.total}
-          {job.nextDate && ' · 下一日 ' + job.nextDate} {job.error}
+          {job.state==='waiting' && ' · 等待开启自动评估或历史补算'} {job.nextDate && ' · 下一日 ' + job.nextDate} {job.error}
           <button type="button" onClick={() => void run(async () => {
             const action = ['paused','failed'].includes(job.state) ? 'resume' : 'pause'
             const next = await dailyRules<Catalog['job']>('control', { ruleKey, action })

@@ -12,6 +12,26 @@ from . import builtin, daily, parameters as p
 from .models import invalid, normalize_date
 
 
+DEFAULT_POLICY = dict(auto=True, backfill=True, importDays=0)
+
+
+def policy(conn):
+    row = conn.execute("SELECT json_extract(state, '$.policy') FROM daily_work").fetchone()
+    return json.loads(row[0]) if row and row[0] else DEFAULT_POLICY.copy()
+
+
+def update_policy(conn, value, expected):
+    if (not isinstance(value, dict) or value.keys() != DEFAULT_POLICY.keys()
+            or type(value["auto"]) is not bool or type(value["backfill"]) is not bool
+            or type(value["importDays"]) is not int or value["importDays"] not in (0, 5, 10, 20, 30, 60, 120, 250)):
+        raise invalid("请核对自动评估、历史补算和跟踪期限")
+    if policy(conn) != expected:
+        raise DomainError("state-conflict", "统计监控设置已变化，请重新读取后确认")
+    job = load(conn)
+    job["policy"] = value
+    save(conn, job)
+
+
 def load(conn):
     row = conn.execute("SELECT state FROM daily_work").fetchone()
     state = json.loads(row[0]) if row else {}
@@ -43,6 +63,9 @@ def progress(state, key):
     job = state["rules"][key]
     dates = job["dates"]
     status = "paused" if job["paused"] else "failed" if job.get("error") else "running" if dates else "idle"
+    policy = state.get("policy", DEFAULT_POLICY)
+    if status == "running" and (not policy["auto"] or (not policy["backfill"] and len(dates) < job["total"])):
+        status = "waiting"
     return dict(
         state=status,
         total=job["total"],
@@ -286,7 +309,8 @@ def process(service, conn):
     with service._tx(conn):
         job = load(conn)
         latest = p.latest(conn, now)
-        if not latest or paused(job) == set(job["rules"]):
+        settings = job.get("policy", DEFAULT_POLICY)
+        if not settings["auto"] or not latest or paused(job) == set(job["rules"]):
             return False
         if not job["start"]:
             first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
@@ -306,7 +330,7 @@ def process(service, conn):
                 dates = [day.isoformat() for day in reversed(days) if day.isoformat() >= first]
                 part.update(signature=sig, dates=dates, total=len(dates), error=None)
                 changed = True
-            if part["dates"] and not part.get("error"):
+            if part["dates"] and not part.get("error") and (settings["backfill"] or part["dates"][0] == latest):
                 pending[key] = part["dates"][0]
         if changed:
             save(conn, job)
@@ -348,7 +372,7 @@ def process(service, conn):
             for k in keys:
                 rules[k]["dates"].pop(0)
             save(conn, job)
-        return any(rules[k]["dates"] and not rules[k].get("error") for k in pending)
+        return settings["backfill"] and any(rules[k]["dates"] and not rules[k].get("error") for k in pending)
     except Exception as exc:
         with service._tx(conn):
             if load(conn) == job:

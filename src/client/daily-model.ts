@@ -59,6 +59,7 @@ export interface Stock {
   reason: string
   measurements: Measures
   currentGroups: string[]
+  fitDays?: number | null
   chart: [string, number | null, number | null][]
   changed: boolean | null
   matched: boolean | null

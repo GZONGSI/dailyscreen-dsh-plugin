@@ -33,8 +33,10 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
   const bars = stock.chart
   const m = stock.measurements
   const move = rule === 'volumeMove'
-  const fit =
-    rule === 'steadyRise' && m.intercept != null ? bars.map((_, i) => Math.exp(m.intercept! + m.beta! * i)) : []
+  // 只在原回归窗口内画拟合线，缩短图窗时仍按真实交易日序号取值。
+  const start = bars.length - (stock.fitDays ?? bars.length)
+  const fit = rule === 'steadyRise' && m.intercept != null
+    ? bars.slice(Math.max(0, start)).map((_, i) => Math.exp(m.intercept! + m.beta! * (i - Math.min(0, start)))) : []
   const prices = [...bars.map((b) => b[1]), ...fit].filter((x): x is number => x != null)
   if (!prices.length) return <small>原行情缺失或已更正</small>
   const w = 160,
@@ -48,7 +50,7 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
   const points = bars.map(([date, v], i) => v == null ? null : { date, x: x(i), y: y(v) })
   const { paths, endColor } = colorPolyline(points)
   return (
-    <div className="db-chart">
+    <div className="db-chart" data-bars={bars.length}>
       <svg
         viewBox={'0 0 ' + w + ' ' + h}
         role="img"
@@ -80,7 +82,7 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
         )}
         {fit.length > 0 && (
           <path
-            d={fit.map((v, i) => (i ? 'L' : 'M') + x(i) + ',' + y(v)).join(' ')}
+            d={fit.map((v, i) => (i ? 'L' : 'M') + x(i + Math.max(0, start)) + ',' + y(v)).join(' ')}
             fill="none"
             stroke="currentColor"
             strokeWidth="1.4"

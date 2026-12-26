@@ -427,13 +427,14 @@ async function dispatch(
       if (!requireMethod(req, 'POST', res)) return
       requireSameOrigin(req)
       const body = await readJsonBody(req)
-      if (!isRecord(body) || typeof body.key !== 'string' || !['scheduled', 'fetchOnImport', 'defaultMode', 'research'].includes(body.key) ||
-          (body.key === 'defaultMode' ? typeof body.value !== 'string' : typeof body.value !== 'boolean')) {
+      if (!isRecord(body) || typeof body.key !== 'string' || !['scheduled', 'fetchOnImport', 'defaultMode', 'research', 'monitoring'].includes(body.key) ||
+          (body.key === 'monitoring' ? !isRecord(body.value) || !isRecord(body.expected)
+            : body.key === 'defaultMode' ? typeof body.value !== 'string' : typeof body.value !== 'boolean')) {
         throw new HttpError(400, 'invalid-input', '请明确要修改的设置和值')
       }
       const schedule = body.key === 'scheduled'
       const shared = status.runtime.shared
-      if (body.key !== 'defaultMode' && (shared.decisionRequired || shared.marketAuto === null)) {
+      if (body.key !== 'defaultMode' && (shared.decisionRequired || (body.key !== 'monitoring' && shared.marketAuto === null))) {
         throw new HttpError(409, 'config-conflict', '请先在运行与诊断确认目录配置')
       }
       if (body.key === 'research') {
@@ -444,7 +445,8 @@ async function dispatch(
           requestId: 'settings-' + crypto.randomUUID(), actor: { id: 'business-owner', kind: 'human' },
           command: { name: 'settings.update', input: {
             key: schedule ? 'inheritImport' : body.key,
-            value: schedule ? shared.marketAuto : body.value as string | boolean,
+            value: schedule ? shared.marketAuto : body.value as JsonValue,
+            ...(body.key === 'monitoring' ? { expected: body.expected as JsonObject } : {}),
           } },
         })
         if (schedule) status = await runtime.adoptDirectoryConfig(body.value as boolean, shared.marketAuto!)

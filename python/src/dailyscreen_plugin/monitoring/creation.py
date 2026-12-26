@@ -228,7 +228,8 @@ def evaluate(d, fields, bars, series, facts, base):
 def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     versions, config = parameters.get(conn)
     base = d["base"]
-    limit = (previous or {}).get("importDays", config[base]["importDays"] if base else 60)
+    default_days = history.policy(conn)["importDays"] or (config[base]["importDays"] if base else parameters.IMPORT_DAYS)
+    limit = (previous or {}).get("importDays", default_days)
     # 旧档案可能只有锁定数值，不能用今天的版本号标记历史条件。
     base_version = versions.get(base)
     params = None
@@ -342,6 +343,7 @@ def prepare(conn, spec):
 
 def signature(conn, now, spec, rows, allowed):
     return digest([history.signature(conn, parameters.latest(conn, now)), list(rows.values()),
+                   history.policy(conn)["importDays"] if not spec.get("version") else None,
                    {k: v for k, v in spec.items() if k != "snapshot"}, allowed])
 
 

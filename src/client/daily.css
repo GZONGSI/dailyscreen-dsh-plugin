@@ -44,11 +44,8 @@
   }
   & .db-tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(var(--db-count, 3), minmax(0, 1fr));
     gap: 8px;
-  }
-  & .db-tabs:has(.db-custom) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   & .db-custom {
     display: flex;

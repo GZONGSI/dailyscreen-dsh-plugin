@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
+import { monitorDefaults } from '../src/client/monitor-preferences.ts'
 import { boardModel, indicators, rankings } from '../src/client/daily-model.ts'
 import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
@@ -94,7 +95,8 @@ interface HookRuntime {
  * 只覆盖工作台组件实际用到的 hook；不实现 DOM、生命周期或并发。这样可以在 Node 里
  * 让组件真的跑一遍 mount effect（例如读取临时详情），并断言发出了哪些 HTTP 调用。
  */
-function createHookRuntime(): HookRuntime {
+function createHookRuntime(trackEffects = false): HookRuntime {
+  const committed = new Map<number, readonly unknown[]>()
   const cells: Array<{ value: unknown } | undefined> = []
   let index = 0
   let dirty = false
@@ -121,8 +123,15 @@ function createHookRuntime(): HookRuntime {
       }
       return [cell.value, set]
     },
-    useEffect: (effect: () => unknown) => {
-      effects.push(effect)
+    useEffect: (effect: () => unknown, deps?: readonly unknown[]) => {
+      if (!trackEffects || !deps) return effects.push(effect)
+      const slot = index++
+      const prev = committed.get(slot)
+      if (prev?.length === deps.length && deps.every((value, i) => Object.is(value, prev[i]))) return
+      effects.push(() => {
+        committed.set(slot, deps)
+        return effect()
+      })
     },
     useLayoutEffect: () => undefined,
     useCallback: (callback: unknown) => callback,
@@ -160,6 +169,7 @@ function createHookRuntime(): HookRuntime {
       return tree
     },
     reset() {
+      committed.clear()
       cells.length = 0
       index = 0
       dirty = false
@@ -329,6 +339,9 @@ test('量价榜默认只比较达标窗口最大量比，选择列后按该列�
   assert.equal(indicators.pairMultiple.read(m), 5)
 })
 
+const monitorProps = { surface: 'main', onSettings() {} }
+const boardProps = { ...monitorProps, options: monitorDefaults }
+
 test('三榜卡片与切换入口共用信号日期和规则说明，零信号仍能切到全部符合', async () => {
   const hooks = createHookRuntime()
   hooks.react.useReducer = () => [0, () => undefined]
@@ -344,7 +357,7 @@ test('三榜卡片与切换入口共用信号日期和规则说明，零信号�
     counts: { volumeMove: { subjects: 5, evaluated: 5, matched: 3, changed: 0 } },
   }))
   try {
-    const render = () => collectElements(hooks.render(DailyBoards, {
+    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps,
       active: true, day, view, setView: (v: number) => { view = v }, onCalendar() {},
     }))
     for (const [date, label] of [[latest, '今日信号'], ['2026-12-23', '当日信号']] as const) {
@@ -385,7 +398,7 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
   }))
   try {
     const onCalendar = () => {}
-    const draw = (narrow: boolean) => collectElements(hooks.render(DailyBoards, { active: true, day, view: 0, narrow, onCalendar }))
+    const draw = (narrow: boolean) => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, day, view: 0, narrow, onCalendar }))
     for (const [date, label] of [['2026-12-23', '评估'], ['2026-12-24', '重新评估']] as const) {
       day = date
       draw(false)
@@ -424,7 +437,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
   })
   Object.assign(document, { querySelector: () => null })
   try {
-    const render = () => collectElements(hooks.render(DailyBoards, { active: true, view: 1, onCalendar() {} }, { runEffects: false }))
+    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 1, onCalendar() {} }, { runEffects: false }))
     const root = render().find(n => n.props?.className === 'db-root')!.props!.ref as { current: unknown }
     root.current = { getClientRects: () => [{}], contains: () => true }
     hooks.runEffects()
@@ -463,13 +476,13 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
     })),
   }))
   try {
-    const render = (view = 1) => collectElements(hooks.render(DailyBoards, { active: true, view, onCalendar() {} }))
+    const render = (view = 1) => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view, onCalendar() {} }))
     const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
     const control = (n: ElementLike) => !!n.props?.model && 'sort' in n.props
     const click = (n: ElementLike) => (n.props!.onClick as () => void)()
     const choose = (label: string) => {
       const draw = () => collectElements(hooks.render(() => {
-        const sort = collectElements(DailyBoards({ active: true, view: 1, onCalendar() {} })).find(control)!
+        const sort = collectElements(DailyBoards({ ...boardProps, active: true, view: 1, onCalendar() {} })).find(control)!
         return (sort.type as (props: unknown) => unknown)(sort.props)
       }, {}))
       click(draw().find(n => n.props?.['aria-label'] === '排序')!)
@@ -491,7 +504,7 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
 })
 
 test('三榜按判定日观察关系筛选，多组不重复，未知不归入未观察', async () => {
-  const hooks = createHookRuntime()
+  const hooks = createHookRuntime(true)
   hooks.react.useReducer = () => [0, () => undefined]
   const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
     "export { DailyBoards } from './src/client/daily-boards.tsx'",
@@ -505,7 +518,7 @@ test('三榜按判定日观察关系筛选，多组不重复，未知不归入�
     })),
   }))
   try {
-    const render = () => collectElements(hooks.render(DailyBoards, { active: true, view: 0, onCalendar() {} }))
+    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 0, onCalendar() {} }))
     const selector = () => render().find(n => n.props?.['aria-label'] === '观察组')!
     const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
     const choose = (label: string) => {
@@ -1759,10 +1772,11 @@ test('切换会话后不能把草稿保存到另一工作区，返回原会话�
   }
 })
 
-test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间进入统计', async () => {
+test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间进入统计', async t => {
+  t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
-  const nodes = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { active: true }))
+  const nodes = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true }))
   const board = () => nodes().find(n => n.props?.onCalendar)?.props
   const label = () => nodes().find(n => n.props?.className === 'ds-monitor-date')?.props?.title
   function click(text: string) {
@@ -1805,10 +1819,11 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.equal(label(), '全部日期')
 })
 
-test('窄栏只留日历图标，快捷区间以选中的截止日计算，切页保留高亮和日期', async () => {
+test('窄栏保留日历与监控设置图标，快捷区间以选中的截止日计算，切页保留高亮和日期', async t => {
+  t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
-  const nodes = (narrow = true) => collectElements(runtime.render(MonitoringWorkspace, { active: true, narrow }))
+  const nodes = (narrow = true) => collectElements(runtime.render(MonitoringWorkspace, { ...monitorProps, active: true, narrow }))
   const trigger = () => nodes().find(n => n.props?.className === 'ds-monitor-date')!
   const board = () => nodes().find(n => n.props?.onCalendar)!.props!
   const click = (node: ElementLike) => (node.props!.onClick as () => void)()
@@ -1823,7 +1838,8 @@ test('窄栏只留日历图标，快捷区间以选中的截止日计算，切�
   assert.equal(elementText(trigger()), '')
   assert.equal(trigger().props?.title, dates[5])
   assert.equal(trigger().props?.['data-highlight'], undefined)
-  assert.equal(nodes().filter(n => n.type === 'button').length, 5)
+  assert.equal(nodes().filter(n => n.type === 'button').length, 6)
+  assert.ok(nodes().some(n => n.props?.['aria-label'] === '统计监控设置'))
   const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
   ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '5' } })
   assert.equal(board().view, 2)
@@ -1841,12 +1857,13 @@ test('窄栏只留日历图标，快捷区间以选中的截止日计算，切�
   assert.equal(board().day, '')
 })
 
-test('监控一级页签依次是规则榜单、规则创造、业务统计、研究成果', async () => {
+test('监控一级页签依次是规则榜单、规则创造、业务统计、研究成果', async t => {
+  t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
   try {
-    const tree = runtime.render(workspace.MonitoringWorkspace, { active: true, factsToken: 0, onOpenCandidate: () => undefined })
+    const tree = runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true, factsToken: 0, onOpenCandidate: () => undefined })
     const nav = collectElements(tree).find((element) => element.props?.['aria-label'] === '监控统计页面')
     assert.ok(nav !== undefined, '监控页有主导航')
     const labels = collectElements(nav.children)

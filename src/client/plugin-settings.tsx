@@ -6,17 +6,19 @@ import { defaults, saveChart, saveLayout, setChartSharing } from './chart-prefer
 import { fixedChoice, preferenceKey, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
 import { OpenInApp } from './research-workspace.tsx'
 import { DetailIcon, GearIcon } from './icons.tsx'
+import { EvaluationPolicy, MonitorDisplay } from './monitor-settings.tsx'
+import { saveMonitor } from './monitor-preferences.ts'
 import { StorageSettings } from './storage-settings.tsx'
 import { messageOf } from './error.ts'
 import { TABS, topbarLabels } from './workbench-chrome.ts'
 
-const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理', '运行与诊断'] as const
+const categories = ['常规', 'AI 协作', '行情数据', '图表显示', '统计监控', '数据管理', '运行与诊断'] as const
 export type Category = typeof categories[number]
 const surfaces = { main: '主工作台', session: '会话右栏' }
 const tabs = topbarLabels('zh')
 const views = ['card', 'list'] as const
-type Reset = '常规' | '图表显示' | '全部'
-const resetDetails = { 常规: '主区与右栏的启动页和候选视图', 图表显示: '两面的图表样式、共用方式和预取选项', 全部: '本端常规和图表显示偏好' }
+type Reset = '常规' | '图表显示' | '统计监控' | '全部'
+const resetDetails = { 常规: '主区与右栏的启动页和候选视图', 图表显示: '两面的图表样式、共用方式和预取选项', 统计监控: '本端主工作台和会话右栏的统计监控显示与统计偏好', 全部: '本端常规、图表显示与统计监控偏好' }
 
 function CategoryIcon({ name }: { name: Category }) {
   if (name === '常规') return <GearIcon />
@@ -24,6 +26,7 @@ function CategoryIcon({ name }: { name: Category }) {
     'AI 协作': 'M12 2v4M9 2h6M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM8 11v2m8-2v2M10 16h4',
     '行情数据': 'M3 19h18M3 14l6-6 4 4 8-8m-6 0h6v6',
     '图表显示': 'M6 3v5m0 8v5M3 8h6v8H3zM17 3v2m0 8v8M14 5h6v8h-6z',
+    '统计监控': 'M3 3v18h18M7 17v-5m5 5V7m5 10v-7',
     '数据管理': 'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0Zm0 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
     '运行与诊断': 'M2 12h5l3-9 4 18 3-9h5',
   }
@@ -36,6 +39,11 @@ function Setting({ title, hint, children }: { title: string; hint: string; child
 }
 
 function restore(which: Reset) {
+  if (which === '统计监控' || which === '全部') {
+    saveMonitor('main')
+    saveMonitor('session')
+    if (which === '统计监控') return
+  }
   if (which !== '图表显示') {
     for (const side of ['main', 'session'] as const) {
       for (const key of ['fixed-tab', 'fixed-candidate-view']) writePreference(preferenceKey(key, side), null)
@@ -54,6 +62,7 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
   const [busy, setBusy] = React.useState(false)
   const pending = React.useRef<Promise<unknown> | null>(null)
   const saving = React.useRef(false)
+  const monitoring = category === '统计监控'
   const market = category === '行情数据'
 
   async function reload(change?: api.SettingsChange) {
@@ -85,7 +94,7 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
     return () => clearInterval(timer)
   }, [])
   return <>
-    <h3>{market ? '行情更新' : '会话偏好'}</h3>
+    <h3>{monitoring ? '评估与监控 · 共享设置' : market ? '行情更新' : '会话偏好'}</h3>
     {conflict && <p role="alert">两端的自动补取配置不一致，请先在运行与诊断确认目录采用值。
       <button onClick={diagnose}>运行与诊断</button></p>}
     {error && <p role="alert">{error}
@@ -93,7 +102,10 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
       <button onClick={diagnose}>运行与诊断</button></p>}
     {!state && !error && !conflict && <p>正在读取设置…</p>}
     {state && <fieldset className="ds-settings-group" disabled={busy || !!error}>
-      {!market && <>
+      {monitoring && (state.monitoring
+        ? <EvaluationPolicy key={JSON.stringify(state.monitoring)} value={state.monitoring} commit={change=>void reload(change)}/>
+        : <p>当前 Core 暂不支持共享评估设置，请在运行与诊断核对版本。</p>)}
+      {!market && !monitoring && <>
         <Setting title="新会话默认模式" hint={descriptions[state.defaultMode]}>
           <select aria-label="新会话默认模式" value={state.defaultMode} onChange={e => void reload({ key: 'defaultMode', value: e.target.value as api.BusinessMode })}>
             {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -119,7 +131,7 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
         <details><summary>行情来源</summary><p>{state.source}</p></details>
       </>}
     </fieldset>}
-    <p>使用同一数据目录的各端共享这些设置，仅本人可修改。{!market && '已有会话、排队消息和文件权限不变。'}</p>
+    <p>使用同一数据目录的各端共享这些设置，仅本人可修改。{!market && !monitoring && '已有会话、排队消息和文件权限不变。'}</p>
     {busy && <small role="status">正在保存…</small>}
   </>
 }
@@ -173,7 +185,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   }
   React.useLayoutEffect(checkLocal, [])
   function save(action: () => void) {
-    try { action(); setFeedback('已保存'); setReset(undefined) }
+    try { action(); setFeedback(page === '统计监控' ? '本端显示与统计偏好已保存' : '已保存'); setReset(undefined) }
     catch (error) { setFeedback('保存失败，请重试。' + messageOf(error)) }
   }
   function navigate(next: Category, back = false) {
@@ -187,7 +199,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   React.useLayoutEffect(() => {
     if (visible && page === '运行与诊断') dialog.current?.querySelector<HTMLElement>('.ds-diagnostics-section')?.focus({ preventScroll: true })
   }, [visible, page])
-  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '图表显示' ? page : null
+  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '图表显示' || page === '统计监控' ? page : null
   return <dialog className="ds-settings" aria-label="插件设置" ref={dialog} data-compact={compact}
     onClose={onClose}
     onKeyDown={e => { if (reset && e.key === 'Escape') { e.preventDefault(); setReset(undefined) } }}>
@@ -226,7 +238,8 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
           </React.Fragment>)}
           <p>仅在本端生效。下次打开时使用，明确指定的跳转优先。</p>
         </>}
-        {(page === 'AI 协作' || page === '行情数据') && <SharedSettings category={page} diagnose={diagnose} />}
+        {!localError && page === '统计监控' && <MonitorDisplay side={surface} save={save}/>}
+        {(page === 'AI 协作' || page === '行情数据' || page === '统计监控') && <SharedSettings category={page} diagnose={diagnose} />}
         {!localError && page === '图表显示' && <>
           <h3>图表偏好</h3>
           <div className="ds-settings-group">
@@ -252,8 +265,8 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>
-          {!reset ? <button onClick={() => setReset(resetTarget)}>{resetTarget === '全部' ? '恢复全部本端偏好' : '恢复本页默认设置'}</button>
-            : <><p>将恢复{resetDetails[reset]}。保留浏览位置、共享开关、权限和业务数据。</p>
+          {!reset ? <button onClick={() => setReset(resetTarget)}>{resetTarget === '全部' ? '恢复全部本端偏好' : page === '统计监控' ? '恢复本端监控偏好' : '恢复本页默认设置'}</button>
+            : <><p>将恢复{resetDetails[reset]}。{reset === '统计监控' || reset === '全部' ? '同时清除监控页记住的榜单、子页面和布局。' : '保留浏览位置。'}共享设置、权限和业务数据不变。</p>
               <button onClick={() => setReset(undefined)}>取消</button>{' '}
               <button onClick={() => save(() => restore(reset))}>确认恢复</button></>}
           <small role="status">{feedback}</small>
