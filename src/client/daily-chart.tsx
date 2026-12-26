@@ -2,11 +2,15 @@ import * as React from 'react'
 import { SecurityDetailOverlay } from './security-detail.tsx'
 import { importWindow, boardModel, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
-export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
+export function Signal({ rule, stock, badgeOnly }: { rule: Rule; stock: Stock; badgeOnly?: boolean }) {
+  const label = keys.includes(rule) ? kindLabel(stock.kind) : stock.kind
+  const badge = <span className="db-badge" data-kind={stock.kind} title={label}>{label}</span>
+  if (badgeOnly) return badge
+  const note = stock.matched ? signalNote(rule, stock) : ''
   return (
     <span className="db-signal">
-      <span className="db-badge" data-kind={stock.kind}>{keys.includes(rule) ? kindLabel(stock.kind) : stock.kind}</span>
-      {stock.matched && <small>{signalNote(rule, stock)}</small>}
+      {badge}
+      {note && <small title={note}>{note}</small>}
     </span>
   )
 }
@@ -144,6 +148,7 @@ export function RuleDetail({
       key={s.securityId}
       securityId={s.securityId}
       signalDate={board.targetDate}
+      signalClassification={s.scope.classification}
       navigation={navigation}
       embedded={embedded}
       narrow={!!narrow}
@@ -191,7 +196,7 @@ export function RuleDetail({
           )}
           {m.streakGap && <p>{m.streakGap}</p>}
           <small>
-            当日 {states[s.scope.classification ?? 'unknown']} · 观察组{' '}
+            判定日归类 {states[s.scope.classification ?? 'unknown']} · 当日观察组{' '}
             {s.scope.groupIds?.map((id) => board.groups[id] ?? id).join('、') || (s.scope.groupIds ? '无' : '未知')} ·
             最近导入 {s.scope.lastImport ?? '无'}{board.meta && ' · 导入股票跟踪期限 ' + importWindow(board.meta.coverage.importDays)}
           </small>

@@ -452,6 +452,33 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
     assert(await poll(() => evaluate(`document.querySelector('${tabs} [aria-pressed=true] strong')?.textContent === '${name}'`), 5_000),
       `${label}：${surface} 可切换到${name}`)
   }
+  const filters = await evaluate(`(async () => {
+    const board = document.querySelector('${tabs}').closest('.db-root')
+    const state = board.querySelector('select[aria-label="归类"]')
+    const group = board.querySelector('select[aria-label="观察组"]')
+    const more = board.querySelector('.db-more')
+    const expand = !group.offsetWidth && more.offsetWidth
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+    if (expand) { more.click(); await tick() }
+    const select = async (field, value) => {
+      field.value = value
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      await tick()
+    }
+    const visible = !!state.offsetWidth && !!group.offsetWidth
+    await select(state, 'observed')
+    await select(group, '@unobserved')
+    const ungrouped = !state.value && group.value === '@unobserved'
+    await select(group, '@observed')
+    await select(state, 'pending')
+    const retained = state.value === 'pending' && group.value === '@observed'
+    await select(state, 'dismissed')
+    const dismissed = state.value === 'dismissed' && !group.value
+    await select(state, '')
+    if (expand) more.click()
+    return visible && ungrouped && retained && dismissed
+  })()`)
+  assert(filters, `${label}：${surface} 归类和观察组双向解除互斥条件，待决定与在组可并选`)
   return true
 }
 

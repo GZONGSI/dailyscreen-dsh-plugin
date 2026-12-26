@@ -37,7 +37,7 @@ const signalHints: Record<Rule, string> = {
   drawdownRepair: '本轮低点后首次达到初步反弹、接近前高或收复前高时触发信号，同一阶段不重复计入。',
 }
 const allMatchesHint = '所选交易日符合规则的全部股票，包括触发信号和持续符合的股票。'
-const observationFilters: Record<string, string> = { '@observed': '全部观察', '@unobserved': '未观察' }
+const observationFilters: Record<string, string> = { '@observed': '在观察组内', '@unobserved': '不在观察组' }
 
 function matchesGroup(group: string, ids: string[] | null) {
   if (!group) return true
@@ -181,7 +181,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     if (changes.sort) saveSurfacePreference('daily-sort-'+prefKey, JSON.stringify({sort:changes.sort,asc:changes.asc}),surface)
     setPrefs((all) => ({ ...all, [prefKey]: { ...(all[prefKey] ?? pref), ...changes } }))
   }
-  const filter = (changes: Partial<Filters>) => update({ filters: { ...filters, ...changes } })
+  function filter(changes: Partial<Filters>) {
+    const next = { ...filters, ...changes }
+    // 跨日重入、稍后处理和清理都可能保留组关系，只解除业务上互斥的条件。
+    const conflict = (next.state === 'observed' && next.group === '@unobserved') ||
+      (next.state === 'dismissed' && next.group !== '' && next.group !== '@unobserved')
+    if (conflict) {
+      if ('state' in changes) next.group = ''
+      else next.state = ''
+    }
+    update({ filters: next })
+  }
   function chooseSort(id: typeof sort) {
     update({ sort: id, asc: id === sort ? !asc : defaultSort.asc })
   }
@@ -288,12 +298,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     selectStock(s)
     setInspecting(true)
   }
-  const tags = (s: Stock) => {
-    const groups = s.scope.groupIds?.map(id => board?.groups[id] ?? id).join('、') ?? '观察组未知'
-    const text = [states[s.scope.classification ?? 'unknown'], groups, s.currentGroups.some(g => g.startsWith('★')) && '当前 ★']
-      .filter(Boolean).join(' · ')
-    return <small className="db-membership" title={text}>{text}</small>
-  }
   const name = (s: Stock) => (
     <button
       className="db-name"
@@ -303,7 +307,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       }}
     >
       {s.name} <small>{s.securityId}</small>
-      {tags(s)}
     </button>
   )
   const metrics = (s: Stock) => (
@@ -465,7 +468,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
             ))}
           </select>
-          <select aria-label="归类" value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
+          <select aria-label="归类" title="按判定日的归类状态筛选" value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
             <option value="">全部归类</option>
             {Object.entries(states).map(([k, n]) => (
               <option key={k} value={k}>
@@ -473,8 +476,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </option>
             ))}
           </select>
-          <select aria-label="观察组" value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
-            <option value="">不限观察</option>
+          <select aria-label="观察组" title="按判定日所属的观察组筛选" value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
+            <option value="">不限观察组</option>
             {Object.entries(observationFilters).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
@@ -513,7 +516,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       </div>
       {filtered && (
         <div className="db-tools">
-          筛选 ·{' '}
+          {filters.state || filters.group ? '按判定日筛选' : '筛选'} ·{' '}
           {[filters.kind, states[filters.state], groupLabel, filters.query]
             .filter(Boolean)
             .join(' / ')}
@@ -679,16 +682,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </div>
             ) : (
               <div className="db-split">
-                <aside>
+                <aside aria-label="榜单股票">
                   {rows.map((s) => (
                     <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
-                      <span>
-                        {s.name} · {s.securityId}
+                      <span className="db-stock-heading">
+                        <strong title={s.name}>{s.name}</strong>
+                        <Signal rule={key} stock={s} badgeOnly />
                       </span>
-                      {tags(s)}
-                      <span className="db-line">
-                        <Signal rule={key} stock={s} />
-                        <b title={sortMetric.label}>{metric(sort, s.measurements)}</b>
+                      <span className="db-stock-meta">
+                        <small>{s.securityId}</small>
+                        <small title={sortMetric.label}>
+                          {sort === 'matchedMultiple' ? '量比' : sortMetric.label} {metric(sort, s.measurements)}
+                        </small>
                       </span>
                     </button>
                   ))}

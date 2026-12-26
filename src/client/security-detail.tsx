@@ -22,6 +22,7 @@ export interface SecurityDetailOverlayProps {
   securityId: string
   embedded?: boolean
   signalDate?: string
+  signalClassification?: string | null
   navigation?: React.ReactNode
   children?: React.ReactNode
   /** 窄栏（会话右栏或窄主区）：浮层覆盖整个工作区。 */
@@ -108,6 +109,7 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
             candidate={detail}
             chartAside={props.children}
             signalDate={props.signalDate}
+            signalClassification={props.signalClassification}
             busy={busy}
             groupId={null}
             onReload={reload}

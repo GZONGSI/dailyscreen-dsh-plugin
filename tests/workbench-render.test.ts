@@ -424,7 +424,15 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     "export { DailyBoards } from './src/client/daily-boards.tsx'",
   ])
   const restore = stubBrowserGlobals()
-  const stub = stubFetch(() => ({ counts: {}, groups: {}, gaps: [], job: { state: 'idle' }, items: [] }))
+  const stub = stubFetch(() => ({
+    counts: {}, groups: { a: '甲组', b: '乙组' }, gaps: [], job: { state: 'idle' },
+    items: [{
+      securityId: '000795.SZ', name: '英洛华', kind: '上涨', matched: true, changed: true, moveChange: '同向再触发',
+      scope: { classification: 'pending', groupIds: [] },
+      currentGroups: ['甲组', '★ 乙组'],
+      measurements: { single: { matched: true, multiple: 7.13 } },
+    }],
+  }))
   let resize: (width: number) => void
   let press: (event: { key: string }) => void
   Object.assign(window, {
@@ -449,6 +457,16 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     assert.equal(split().disabled, false)
     ;(split().onClick as () => void)()
     assert.equal(split()['aria-pressed'], true)
+    const list = render().find(n => n.props?.['aria-label'] === '榜单股票')!
+    const card = collectElements(list).find(n => n.type === 'button')!
+    assert.equal(card.children.length, 2)
+    const [heading, meta] = card.children as ElementLike[]
+    const signal = heading!.children[1] as ElementLike
+    const renderSignal = signal.type as (props: unknown) => unknown
+    assert.equal(elementText(heading), '英洛华')
+    assert.equal(elementText(renderSignal(signal.props)), '放量上涨')
+    assert.equal(elementText(meta), '000795.SZ量比 7.13×')
+    assert.doesNotMatch(elementText(card), /已观察|待决定|甲组|乙组|★/)
     resize!(759)
     assert.equal(split().disabled, true)
     assert.equal(button('行情表')['aria-pressed'], true)
@@ -504,7 +522,7 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
   } finally { stub.restore(); restore() }
 })
 
-test('三榜按判定日观察关系筛选，多组不重复，未知不归入未观察', async () => {
+test('三榜按判定日筛选，归类和观察组互斥时以最后选择为准，保留待决定且在组等有效组合', async () => {
   const hooks = createHookRuntime(true)
   hooks.react.useReducer = () => [0, () => undefined]
   const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
@@ -513,17 +531,21 @@ test('三榜按判定日观察关系筛选，多组不重复，未知不归入�
   const restore = stubBrowserGlobals()
   const stub = stubFetch(() => ({
     groups: { a: '甲组', b: '乙组' }, counts: {}, gaps: [], job: { state: 'idle' },
-    items: [['a', 'b'], ['b'], [], null].map((groupIds, i) => ({
-      securityId: String(i), name: '股票' + i, scope: { groupIds }, currentGroups: [],
+    targetDate: '2026-12-25',
+    items: [['a', 'b'], ['b'], [], null, ['a'], ['b'], []].map((groupIds, i) => ({
+      securityId: String(i), name: '股票' + i,
+      scope: { groupIds, classification: ['observed','pending','dismissed',null,'later','cleared','pending'][i] },
+      currentGroups: i === 2 ? ['甲组'] : [],
       changed: true, measurements: {},
     })),
   }))
   try {
-    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 0, onCalendar() {} }))
-    const selector = () => render().find(n => n.props?.['aria-label'] === '观察组')!
+    let view = 0
+    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view, onCalendar() {} }))
+    const selector = (field='观察组') => render().find(n => n.props?.['aria-label'] === field)!
     const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
-    const choose = (label: string) => {
-      const picker = selector()
+    const choose = (label: string, field='观察组') => {
+      const picker = selector(field)
       const option = collectElements(picker).find(n => n.type === 'option' && elementText(n) === label)!
       const change = picker.props!.onChange as (event: unknown) => void
       change({ target: { value: option.props!.value } })
@@ -539,15 +561,47 @@ test('三榜按判定日观察关系筛选，多组不重复，未知不归入�
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(selector().props!.value, '')
       assert.deepEqual(collectElements(selector()).filter(n => n.type === 'option').map(elementText),
-        ['不限观察', '全部观察', '未观察', '甲组', '乙组'])
-      choose('全部观察')
-      assert.deepEqual(rows(), ['股票0', '股票1'])
-      choose('未观察')
+        ['不限观察组', '在观察组内', '不在观察组', '甲组', '乙组'])
+      choose('在观察组内')
+      assert.deepEqual(rows(), ['股票0', '股票1', '股票4', '股票5'])
+      choose('暂不关注', '归类')
+      assert.equal(selector().props!.value, '')
       assert.deepEqual(rows(), ['股票2'])
       choose('甲组')
+      assert.equal(selector('归类').props!.value, '')
+      assert.deepEqual(rows(), ['股票0', '股票4'])
+      choose('已观察', '归类')
+      assert.equal(selector().props!.value, 'a')
       assert.deepEqual(rows(), ['股票0'])
-      choose('不限观察')
-      assert.equal(rows().length, 4)
+      choose('不在观察组')
+      assert.equal(selector('归类').props!.value, '')
+      assert.deepEqual(rows(), ['股票2', '股票6'])
+      choose('已观察', '归类')
+      assert.equal(selector().props!.value, '')
+      assert.deepEqual(rows(), ['股票0'])
+      choose('乙组')
+      choose('待决定', '归类')
+      assert.deepEqual(rows(), ['股票1'])
+      choose('甲组')
+      assert.equal(selector('归类').props!.value, 'pending')
+      assert.deepEqual(rows(), [])
+      choose('稍后处理', '归类')
+      assert.deepEqual(rows(), ['股票4'])
+      choose('在观察组内')
+      choose('已清理', '归类')
+      assert.deepEqual(rows(), ['股票5'])
+      choose('不限观察组')
+      assert.equal(selector('归类').props!.value, 'cleared')
+      choose('全部归类', '归类')
+      assert.equal(rows().length, 7)
+      assert.equal(selector('归类').props!.title, '按判定日的归类状态筛选')
+      choose('待决定', '归类')
+      view = 1
+      assert.deepEqual(rows(), ['股票1', '股票6'])
+      view = 2
+      assert.equal(selector().props!.title, '按判定日所属的观察组筛选')
+      assert.equal(selector('归类').props!.value, 'pending')
+      view = 0
     }
   } finally { stub.restore(); restore() }
 })
@@ -1097,6 +1151,22 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   assert.doesNotMatch(elementText(groupTree), /理由|已加星|未加星|取消星标/)
   assert.ok(elements.some(element => element.type === workspace.GroupStarSection), '观察详情保留组内星标')
   assert.ok(heading !== undefined, '详情要有标题栏')
+  assert.doesNotMatch(elementText(heading), /当前状态/)
+  for (const [state, signalClassification, expected] of [
+    ['observed', 'observed', '当前状态 已观察'],
+    ['pending', null, '当前状态 待决定'],
+    ['dismissed', 'pending', '判定日状态 待决定 →当前状态 暂不关注'],
+    ['observed', 'later', '判定日状态 稍后处理 →当前状态 已观察'],
+  ]) {
+    const boardDetail = workspace.SecurityDetailCard({
+      candidate: { ...candidate, state, groups: state === 'observed' ? candidate.groups : [] },
+      signalDate: '2026-12-25', signalClassification, groupId: null, busy: false,
+    })
+    const header = collectElements(boardDetail).find(el => el.props?.className === 'ds-observation-security-heading')!
+    const status = collectElements(header).find(el => el.props?.className === 'ds-observation-identity-meta ds-board-current-state')!
+    assert.equal(elementText(status), expected)
+    assert.doesNotMatch(elementText(header), /未加入观察组/)
+  }
   assert.ok(
     collectElements(heading).some(element => element.type === workspace.ObservationGroupEditor),
     '标题栏直接提供调整观察关系',

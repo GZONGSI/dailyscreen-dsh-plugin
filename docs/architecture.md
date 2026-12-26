@@ -19,7 +19,7 @@
 
 **采用 TypeScript DSH 插件、原生 React 工作台、一个持久 Python 领域 worker 和 SQLite。** DSH 管会话、模型、执行、文件和 Skills。DailyScreen 管证券业务事实、行情口径、监控结果、协作授权和业务操作回执。人工操作与 Agent 工具使用同一 Core Interface。
 
-**例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。按规则查看每日信号、全部符合与统计，历史实际与统一回算分开。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
+**例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。按规则查看每日信号、全部符合与统计，历史实际与统一回算分开。榜单筛选、判定依据、历史统计和回算都使用各判定日的归类与观察关系。榜单证券详情标题区读取当前归类。若判定日归类已知且与当前不同，则并列展示两者。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
 
 **指标由 Core 验证并按版本准入。** 会话通过 `dailyscreen_monitor` 的 `indicator` 查询目录、验证和试算。工作台可通过 `monitoring/daily/indicators` 读取同一投影。写入仅走 `dailyscreen_business` 的完整计划。新指标不启用规则，更新和维护操作展示影响后统一确认。收盘价、时间窗口和依赖由 [公式执行器](../python/src/dailyscreen_plugin/monitoring/formula.py) 限定。[验证器](../python/src/dailyscreen_plugin/monitoring/admission.py) 使用插件固定样本和参考算法，用户指定证券的试算使用 Market 截至当日的已提交前复权收盘。[版本库](../python/src/dailyscreen_plugin/monitoring/indicators.py) 在同一事务写入各版定义、依赖、证据和回执，保留原启停状态。schema 41 增加 `indicator_versions`。后续自定义规则复用这个版本库和[引用链夹具](../python/tests/test_indicators.py)。
 

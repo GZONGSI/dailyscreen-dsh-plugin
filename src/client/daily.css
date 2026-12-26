@@ -1,3 +1,20 @@
+/* 分栏沿用候选归类的页面内边距。工具栏占用实际高度，两栏共用剩余空间。 */
+.dailyscreen-workbench .ds-page-content:has(.db-root[data-active='true'] > .db-split) {
+  height: 100%;
+  & .ds-monitor-page {
+    height: 100%;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  & .ds-monitor-page > div {
+    min-height: 0;
+  }
+  & .db-root {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+}
+
 .dailyscreen-workbench .db-root {
   color: var(--ds-ink);
   font-variant-numeric: tabular-nums;
@@ -454,12 +471,6 @@
     color: var(--ds-ink);
     margin-top: 2px;
   }
-  & .db-membership {
-    max-width: 12em;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    overflow: hidden;
-  }
   & .db-signal {
     display: inline-grid;
     justify-items: start;
@@ -507,27 +518,81 @@
   & .db-wall .db-chart {
     margin-block: 8px;
   }
+  & .db-split {
+    flex: 1 0 0;
+    min-height: 180px;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: clamp(192px, 23%, 248px) minmax(0, 1fr);
+    gap: 8px;
+  }
   & .db-split > article {
-    align-self: start;
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
     padding: 0;
   }
-  & .db-split {
-    display: grid;
-    grid-template-columns: minmax(200px, 27%) minmax(0, 1fr);
-    gap: 12px;
+  & .db-split .ds-observation-security,
+  & .db-split .ds-chart-with-aside {
+    flex: 1 0 auto;
+  }
+  & .db-split .ds-observation-security > [role='tabpanel']:not([hidden]):has(> .ds-chart-with-aside) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+  }
+  & .db-split .ds-chart-with-aside {
+    grid-template-rows: auto 1fr;
+  }
+  @container observation-security (min-width: 760px) {
+    & .db-split .ds-chart-with-aside {
+      grid-template-rows: 1fr;
+    }
+  }
+  & .db-split .ds-market-chart {
+    align-self: stretch;
+  }
+  & .db-split .ds-market-frame {
+    flex: 1 0 300px;
+    height: auto;
   }
   & .db-split aside {
-    display: grid;
-    gap: 4px;
-    max-height: 60vh;
+    min-width: 0;
     overflow: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
     align-content: start;
   }
   & .db-split aside button {
     text-align: left;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 4px 8px;
+    line-height: 1.35;
+  }
+  & .db-stock-heading,
+  & .db-stock-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
     gap: 4px;
-    padding: 8px;
+    white-space: nowrap;
+  }
+  & .db-stock-heading > *,
+  & .db-stock-meta small:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & .db-stock-heading .db-badge {
+    flex: none;
+    max-width: 55%;
+    padding: 2px 4px;
+  }
+  & .db-stock-meta small:last-child {
+    color: var(--ds-ink);
+    font-weight: 500;
   }
   & dialog:not(.ds-security-detail) {
     background: var(--ds-surface);

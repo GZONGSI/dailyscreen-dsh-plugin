@@ -15,6 +15,7 @@ import type { ObservationClosingQuote, ObservationGroup, ObservationSecurityDeta
 import type { ScopeFilters } from '../contracts/collaboration.ts'
 import { DeliverToSessionButton, securityScope } from './collaboration.tsx'
 import { StockDetailMenu } from './chart-settings.tsx'
+import { candidateStateName } from './labels.ts'
 import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
@@ -26,6 +27,7 @@ import { badge, button, card, stack } from './theme.ts'
 
 export interface SecurityDetailCardProps {
   signalDate?: string
+  signalClassification?: string | null
   chartAside?: React.ReactNode
   candidate: ObservationSecurityDetail
   availableGroups?: ObservationGroup[]
@@ -65,10 +67,18 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <h3>{candidate.name || candidate.code}</h3>
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
-            {membership === null ? null : (
+            {props.signalDate || membership === null ? null : (
               <span className="ds-observation-membership" style={badge('idle')} title={membership}>{membership}</span>
             )}
           </div>
+          {props.signalDate && (
+            <div className="ds-observation-identity-meta ds-board-current-state">
+              {props.signalClassification && props.signalClassification !== candidate.state && (
+                <span title={props.signalDate}>判定日状态 {candidateStateName(props.signalClassification)} →</span>
+              )}
+              <span>当前状态 <strong>{candidateStateName(candidate.state)}</strong></span>
+            </div>
+          )}
         </div>
         <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
         <div className="ds-observation-heading-actions">

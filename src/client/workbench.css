@@ -1806,6 +1806,8 @@
   font-variant-numeric: tabular-nums;
 }
 .dailyscreen-workbench .ds-observation-identity-meta > span:first-child { flex: none; white-space: nowrap; }
+.dailyscreen-workbench .ds-board-current-state { margin-top: 2px; flex-wrap: wrap; white-space: nowrap; }
+.dailyscreen-workbench .ds-board-current-state strong { color: var(--ds-ink); font-weight: 600; }
 .dailyscreen-workbench .ds-observation-membership { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dailyscreen-workbench .ds-observation-heading-actions { grid-area: actions; display: flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-observation-closing {
