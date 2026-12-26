@@ -56,6 +56,8 @@ def compile_formula(definition, versions, n=None, *, existing=False):
                 row = versions.get((key, version))
                 if not row or row["status"] == "fault" or (row["status"] == "archived" and not existing and len(chain) == 1):
                     raise invalid(f"{at} {key} v{version} 未准入、已归档或异常")
+                if row["kind"] != "indicator":
+                    raise invalid(f"{at} 只能引用已准入指标，{key} 是规则")
                 child = row["definition"]
                 if param is not None and "window" not in child:
                     raise invalid(f"{at} 依赖不接受窗口")

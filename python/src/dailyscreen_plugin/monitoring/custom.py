@@ -26,6 +26,7 @@ def freeze(conn, row, stamp, prior):
     row["effective"] = p.latest(conn, now) or now.date().isoformat()
     row.setdefault("importDays", prior.get("importDays", p.IMPORT_DAYS))
     row.setdefault("baseParams", prior.get("baseParams", {}))
+    row.setdefault("baseVersion", prior.get("baseVersion"))
 
 
 def values(row):
@@ -50,7 +51,7 @@ def revise(conn, key, version, config, source, reason, diff):
     rows = indicators.load(conn)
     old = rows[key, version]
     row = creation.rule_row(definition(old, config), rows, config["enabled"], existing=True)
-    row.update(importDays=config["importDays"], baseParams=old.get("baseParams", {}),
+    row.update(importDays=config["importDays"], baseParams=old.get("baseParams", {}), baseVersion=old.get("baseVersion"),
                source=source, reason=reason, diff=diff)
     return row
 
@@ -68,24 +69,19 @@ def fields(row):
     return result
 
 
-def capture(conn, versions, params):
+def capture(conn, versions, params, *, rows=None):
     keys = params.keys() - builtin.DEFAULTS.keys()
     if not keys:
         return {}
-    rows = indicators.load(conn)
+    if rows is None:
+        rows = indicators.load(conn)
     plans = {}
     for key in sorted(keys):
         row = rows[key, versions[key]]
         d = definition(row, params[key])
         fields = creation.validate(d, rows, existing=True)
-        labels = []
-        for m, (info, _) in zip(d["measures"], fields):
-            label = info["name"]
-            if info.get("window"):
-                label += f" {info['window']} 日"
-            if m.get("offset"):
-                label += f"（截至 {m['offset']} 日前）"
-            labels.append(dict(label=label, unit=info["unit"]))
+        labels = [dict(label=creation.caption(m, info), unit=info["unit"])
+                  for m, (info, _) in zip(d["measures"], fields)]
         base = d["base"]
         base_params = row.get("baseParams") or builtin.DEFAULTS.get(base)
         meta = dict(name=d["name"], definition=d, fields=labels, display=d["display"],

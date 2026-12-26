@@ -337,11 +337,18 @@ def process(service, conn):
                 return False
             if current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
                 return True
+            # 单榜失败留在队首。不能只删结果，否则 publish 会把失败当成停用。
+            errors = daily.calculation_errors(data)
+            if errors:
+                data = tuple({k: v for k, v in group.items() if k not in errors} for group in data)
+                for k, message in errors.items():
+                    rules[k]["error"] = message
+                    keys.remove(k)
             daily.publish(conn, target, utc_stamp(now), data, "actual" if target == latest else "backfill")
             for k in keys:
                 rules[k]["dates"].pop(0)
             save(conn, job)
-        return any(rules[k]["dates"] for k in pending)
+        return any(rules[k]["dates"] and not rules[k].get("error") for k in pending)
     except Exception as exc:
         with service._tx(conn):
             if load(conn) == job:

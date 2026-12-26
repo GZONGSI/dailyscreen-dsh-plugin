@@ -25,7 +25,101 @@ class CustomBoardsTest(MonitoringTestBase):
     def read(self, op, **kwargs):
         return self.core.read(op, dict(ruleKey=self.key, **kwargs))
 
+    def test_builtin_change_does_not_rebase_saved_rule(self):
+        self.observe("000001.SZ")
+        self.command(p.APPLY, dict(expectedVersion=2, changes=dict(steadyRise=dict(slopePct=90))))
+        spec = dict(definition=self.d, version=1, op="disable")
+        trial = self.core.read(creation.READ, dict(rule=spec))
+        self.assertEqual((trial["counts"]["before"], trial["counts"]["after"]), (1, 1))
+        self.assertEqual(trial["baseVersion"], 2)
+        submit(self.core, spec, "off")
+        submit(self.core, dict(spec, version=2, op="enable"), "on")
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        board = self.read(boards.BOARD)
+        self.assertEqual(board["counts"][self.key]["matched"], 1)
+        self.assertEqual(board["counts"]["steadyRise"]["matched"], 0)
+        self.assertEqual(board["custom"]["baseParams"]["slopePct"], 0.2)
+
+    def test_failed_calculation_retains_last_publication_and_isolated_job(self):
+        from dailyscreen_plugin.monitoring import custom
+        self.observe("000001.SZ")
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        original = self.read(boards.BOARD)["meta"]["evaluationId"]
+        service = self.core.monitoring
+        service._auto_check = True
+        conn = self.core.storage.connect_worker()
+        self.addCleanup(conn.close)
+        with patch.object(custom, "evaluate", side_effect=ValueError("计算超时")):
+            with self.assertRaisesRegex(DomainError, "计算超时"):
+                self.command(daily.RUN, dict(targetDate=TARGET))
+            history.process(service, conn)
+        self.assertEqual(self.read(boards.BOARD)["meta"]["evaluationId"], original)
+        self.assertEqual(self.read(p.CATALOG)["job"]["state"], "failed")
+        self.assertEqual(self.core.read(p.CATALOG, dict(ruleKey="volumeMove"))["job"]["done"], 1)
+        self.command(p.CONTROL, dict(ruleKey=self.key, action="resume"))
+        history.process(service, conn)
+        self.assertEqual(self.read(p.CATALOG)["job"]["state"], "idle")
+
+    def test_upgrade_after_restore_rebinds_only_current_version_and_compares(self):
+        smooth = self.core.read(creation.READ)["examples"][0]
+        submit(self.core, dict(definition=smooth, op="enable"), "smooth")
+        with self.core.storage.transaction() as tx:
+            batch, _ = indicators.candidate(indicators.load(tx), dict(TREND, window=30), 1)
+            indicators.persist(tx, batch, TARGET)
+        self.command(p.APPLY, dict(expectedVersion=2, ruleKey="smooth", restore=1))
+        change = dict(action="indicator", indicator=dict(definition=dict(TREND, window=40), baseVersion=2))
+        with self.core.storage.transaction() as tx:
+            plan = indicators.plan(tx, change, self.clock(), compare=True)
+            effect = next(i for i in plan["effect"]["impact"] if i["id"] == "smooth")
+            for trial in (effect["oldTrial"], effect["trial"]):
+                self.assertEqual((trial["范围"], trial["符合"]), (2,1))
+            indicators.apply(tx, plan["args"], TARGET)
+            rows = indicators.load(tx)
+            self.assertEqual([rows["smooth", v]["definition"]["measures"][0]["ref"][2]
+                              for v in range(1,5)], [1,2,1,3])
+
+    def test_archived_reference_is_preserved_but_cannot_be_copied(self):
+        smooth = self.core.read(creation.READ)["examples"][0]
+        submit(self.core, dict(definition=smooth, op="enable"), "smooth")
+        with self.core.storage.transaction() as tx:
+            indicators.apply(tx, dict(op="archive", id=TREND["id"], version=1, reason="归档"), TARGET)
+        submit(self.core, dict(definition=smooth, version=1, op="disable"), "disable")
+        with self.assertRaisesRegex(DomainError, "不可引用"):
+            self.core.read(creation.READ, dict(rule=dict(definition=dict(smooth, id="copy"))))
+
+    def test_temporary_indicator_is_available_only_to_its_trial(self):
+        indicator = dict(id="meanPrice", name="收盘均价", window=3, formula=["mean","close","N"],
+                         meaning="平均价格", limits="仅收盘", unit="yuan")
+        d = creation.example("low", "低价", [dict(ref=["ref","meanPrice",1,3,"value"])], [[0,"lt",50]])
+        with self.core.storage.transaction() as tx:
+            tx.execute("INSERT OR REPLACE INTO business_modes VALUES('*','read')")
+        spec = dict(definition=d, indicator=indicator)
+        preview = self.core.read(creation.READ, dict(rule=spec))
+        self.assertEqual(preview["counts"]["after"], 2)
+        self.assertEqual(preview["admissionName"], "收盘均价")
+        with self.assertRaisesRegex(DomainError, "只读"):
+            self.command(creation.APPLY, dict(rule=dict(spec, snapshot=preview["snapshot"])))
+        self.assertFalse(self.core.read(indicators.READ)["items"])
+        with self.assertRaisesRegex(DomainError, "不可引用"):
+            self.core.read(creation.READ, dict(rule=dict(definition=d)))
+
+    def test_reference_to_rule_is_rejected_before_compilation(self):
+        with self.core.storage.transaction(read_only=True) as conn:
+            with self.assertRaisesRegex(DomainError, "指标"):
+                indicators.candidate(indicators.load(conn), dict(id="wrong", name="非法引用", unit="ratio",
+                    formula=["ref", self.key, 1, None, "value"], meaning="测试", limits="测试"), None)
+
+    def test_comparison_report_keeps_operators_and_windows(self):
+        rule = dict(definition=self.core.read(creation.READ)["examples"][1])
+        preview = self.core.read(creation.READ, dict(rule=rule))
+        report = self.core.read(creation.READ, dict(rule=dict(rule, snapshot=preview["snapshot"]), export=True))
+        self.assertIn(" > 15%", report["markdown"])
+        self.assertIn(" < 日均成交量", report["markdown"])
+        self.assertIn("日均成交量 10 日（截至 3 日前） v1", report["markdown"])
+
     def test_join_and_historical_stats(self):
+        group = self.default_group()
+        self.assertEqual(self.core.read(creation.READ)["groups"][group["groupId"]], group["name"])
         self.observe("000001.SZ")
         with patch.object(daily, "timeline", wraps=daily.timeline) as timer:
             self.command(daily.RUN, dict(targetDate=TARGET))

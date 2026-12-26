@@ -255,7 +255,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
           enum: ['parameters', 'trial', 'daily', 'indicator', 'creation'],
           description: '查询参数、试算或读取正式发布。',
         },
-        rule: { type: 'object', description: 'action=creation 省略 rule 查模板与规则库。传 {definition,date?,version?,op:save/enable/disable} 单日对照，同步本会话临时草稿。提交需保留原 rule 和返回的 snapshot。' },
+        rule: { type: 'object', description: 'action=creation 省略 rule 查模板与规则库。传 {definition,date?,version?,indicator?,op:save/enable/disable}，indicator 可带一个由本规则直接引用的临时指标定义 单日对照，同步本会话临时草稿。提交需保留原 rule 和返回的 snapshot。' },
         indicator: { type: 'object', description: 'action=indicator 空对象查目录与趋势效率示例，{search} 查重，{id,version?} 查档案，{definition,baseVersion?} 临时验证及预览影响。可加 window 并在外层传 securityId、date 试算。ref 格式 ["ref",id,版本,N或null,"value"]。' },
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD' },
         ruleKey: { type: 'string', description: 'volumeMove、steadyRise、drawdownRepair 或已保存的自定义规则 ID' },

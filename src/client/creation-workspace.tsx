@@ -4,25 +4,25 @@ import { prefillDeliveryDraft, readSessionTargetsFromClient } from './collaborat
 import { messageOf } from './error.ts'
 import { useReferenceAttachment } from './reference.tsx'
 
-type Measure = { metric?: string; window?: number; offset?: number; ref?: ['ref', string, number, number | null, 'value'] }
+type Measure = { metric?: string; groupId?: string; window?: number; offset?: number; ref?: ['ref', string, number, number | null, 'value'] }
 type Condition = [number, string, number | { column: number; factor: number }]
 type Definition = {
   id: string; name: string; base: string | null; join: 'all' | 'any'
   measures: Measure[]; conditions: Condition[]
   display: { columns: number[]; sort: number; direction: string; chart: number; type: string }
 }
-type Rule = { definition: Definition; version?: number; date?: string; op?: 'save' | 'enable' | 'disable' }
+type Rule = { definition: Definition; indicator?: Field; version?: number; date?: string; op?: 'save' | 'enable' | 'disable' }
 type Draft = { rule: Rule; snapshot: string; securityIds: string[] | null }
 type Saved = Rule & { version: number; enabled: boolean; explanation: string }
 type Library = { mode: string; draft?: Draft; examples: Definition[]; rules: Saved[]; latest?: string
-  metrics: Record<string, string[]>; operators: Record<string, string> }
+  groups: Record<string,string>; metrics: Record<string, string[]>; operators: Record<string, string> }
 type Field = { id?: string; name: string; formula: unknown; meaning: string; limits: string; unit: string
   version: number; window?: number; minBars?: number }
 type Reading = { value: number | null; net?: number; path?: number; reason?: string }
 type Item = { securityId: string; name: string; before: boolean | null; matched: boolean | null; group: string
   reason?: string; values: Reading[]; checks: (boolean | null)[]; forward: { returnPct?: number; excluded?: string } }
 type Trial = {
-  snapshot: string; admission: boolean; wasEnabled: boolean; targetDate: string; mode: string; importDays: number
+  snapshot: string; admission: boolean; admissionName?: string; wasEnabled: boolean; targetDate: string; mode: string; importDays: number
   before: string; after: string; baseVersion?: number; parameters?: Record<string, unknown>
   fields: Field[]; counts: Record<string, number>; items: Item[]; coverage: { scopeWarning?: string }
   performance: Record<string, { total: number; valid: number; median: number | null }>
@@ -194,7 +194,13 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   },[rule,sessionId,scope,revision,props.factsToken])
 
   function edit(change: Partial<Definition>) {
-    if(rule && d) {setTrial(undefined);setRule({...rule,definition:{...d,...change},op:'save'}); ask(false)}
+    if(!rule || !d) return
+    const definition={...d,...change}
+    const indicator=rule.indicator && definition.measures.some(m=>m.ref?.[1]===rule.indicator?.id)
+      ? rule.indicator : undefined
+    setTrial(undefined)
+    setRule({...rule,definition,indicator,op:'save'})
+    ask(false)
   }
   function update(fn:(value:Definition)=>void) {
     if(!d) return
@@ -218,9 +224,11 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   }
   function addCondition(key:string) {
     if(!d || !catalog || !key) return
-    const indicator=archives.find(a=>a.definition.id===key)
+    const indicator=archives.find(a=>'ref:'+a.definition.id===key)
+    if (indicator) key=key.slice(4)
     const measure: Measure=indicator ? {ref:['ref',key,indicator.version,indicator.definition.window??null,'value']} :
       key==='trendEfficiency' ? catalog.examples[0]!.measures[0]! :
+      key==='member' ? {metric:key,groupId:Object.keys(catalog.groups)[0]} :
       {metric:key,...(['return','volume','rising'].includes(key)?{window:5}:{})}
     const index=d.measures.length
     update(x=>{
@@ -233,7 +241,8 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   function inspect(i:number) { setColumn(i); setShow(true) }
   function profileFor(f:Field) {
     setSection('指标库'); setProfile(undefined)
-    const indicator = trial?.admission && f.id==='trendEfficiency' && !archives.some(a=>a.definition.id===f.id)
+    const indicator = rule?.indicator && rule.indicator.id===f.id ? {definition:rule.indicator} :
+      trial?.admission && f.id==='trendEfficiency' && !archives.some(a=>a.definition.id===f.id)
       ? {definition:catalogTemplate(f)} : {id:f.id,version:f.version}
     void dailyRules<Profile & {candidate?:Profile[]}>('indicators',{indicator})
       .then(x=>setProfile(x.candidate?.[0] ?? x)).catch(e=>fail(messageOf(e)))
@@ -288,18 +297,27 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
         <small>原条件 · {trial?.before ?? (error?'暂不可用':'读取中')} {trial?.baseVersion && ' · 内置 v'+trial.baseVersion}</small>
         {trial?.parameters && <details><summary>原榜参数</summary><code>{JSON.stringify(trial.parameters)}</code></details>}
         <div className="cr-line"><strong>{d.name} {rule.version?' · v'+rule.version:' · 草稿'}</strong>
-          <button type="button" onClick={()=>load({definition:{...d,id:'custom_'+crypto.randomUUID().slice(0,8),name:d.name+' 副本'},date:rule.date},scope)}>另建副本</button></div>
+          <button type="button" onClick={()=>load({definition:{...d,id:'custom_'+crypto.randomUUID().slice(0,8),name:d.name+' 副本'},indicator:rule.indicator,date:rule.date},scope)}>另建副本</button></div>
         {trial && <small className="cr-summary">{trial.targetDate} · 原规则 {trial.counts.before} → 试验 {trial.counts.after} · 缺口 {trial.counts.gap}</small>}
         <div className="cr-line">条件组合<select aria-label="条件组合" value={d.join} onChange={e=>edit({join:e.target.value as Definition['join']})}>
           <option value="all">全部满足</option><option value="any">任一满足</option></select></div>
         {d.conditions.map(([i,s,r],j)=>{
           const m=d.measures[i]!
+          const id=m.ref?.[1]
           const field=trial?.fields[i]
+          const label=field?.name ?? (m.metric ? catalog.metrics[m.metric]?.[0] :
+            archives.find(a=>a.definition.id===id)?.definition.name ??
+            (rule.indicator && rule.indicator.id===id ? rule.indicator.name : id==='trendEfficiency'?'趋势效率':id))
           const n=m.ref?.[3]??m.window
           return <div className="cr-condition" key={j}>
-            <button type="button" aria-pressed={show && column===i} onClick={()=>inspect(i)}>{field?.name??(m.metric?catalog.metrics[m.metric]?.[0]:archives.find(a=>a.definition.id===m.ref?.[1])?.definition.name??'趋势效率')} ⓘ</button>
+            <button type="button" aria-pressed={show && column===i} onClick={()=>inspect(i)}>{label} ⓘ</button>
             {n!=null && <label><input type="number" aria-label={'窗口 '+(j+1)} min={m.ref?2:1} max={250} value={n}
               onChange={e=>update(x=>{const a=x.measures[i]!;if(a.ref)a.ref[3]=Number(e.target.value);else a.window=Number(e.target.value)})}/> 日</label>}
+            {m.metric==='member' && <select aria-label={'观察组 '+(j+1)} value={m.groupId}
+              onChange={e=>update(x=>{x.measures[i]!.groupId=e.target.value})}>
+              {m.groupId && !catalog.groups[m.groupId] && <option value={m.groupId}>历史组 {m.groupId}</option>}
+              {Object.entries(catalog.groups).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+            </select>}
             {m.offset ? <small>截至 {m.offset} 日前</small>:null}
             <select aria-label={'比较 '+(j+1)} value={s} onChange={e=>update(x=>{x.conditions[j]![1]=e.target.value})}>
               {Object.entries(catalog.operators).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
@@ -314,8 +332,8 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
           onChange={e=>addCondition(e.target.value)}>
           <option value="">＋ 添加辅助条件</option>
           {!archives.some(a=>a.definition.id==='trendEfficiency') && <option value="trendEfficiency">趋势效率 · 临时</option>}
-          {archives.map(a=><option key={a.definition.id} value={a.definition.id}>{a.definition.name} v{a.version}</option>)}
-          {Object.entries(catalog.metrics).map(([key,meta])=><option key={key} value={key}>{meta[0]}</option>)}
+          {archives.map(a=><option key={a.definition.id} value={'ref:'+a.definition.id}>{a.definition.name} v{a.version}</option>)}
+          {Object.entries(catalog.metrics).map(([key,meta])=><option key={key} value={key} disabled={key==='member' && !Object.keys(catalog.groups).length}>{meta[0]}</option>)}
         </select>
         {show && trial?.fields[column] && <Explanation data={trial} rule={d} column={column} selected={row} close={()=>setShow(false)} archive={profileFor}/>}
         <details><summary>显示与排序</summary>
@@ -329,7 +347,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
           <select aria-label="排序方向" value={d.display.direction} onChange={e=>update(x=>{x.display.direction=e.target.value})}><option value="asc">升序</option><option value="desc">降序</option></select>
           <select aria-label="走势窗口" value={d.display.chart} onChange={e=>update(x=>{x.display.chart=Number(e.target.value)})}>{[20,60,120,250].map(n=><option key={n} value={n}>收盘 {n} 日</option>)}</select>
         </details>
-        {trial?.admission && <small>趋势效率已通过临时验证，确认保存时同步入库。</small>}
+        {trial?.admission && <small>{trial.admissionName}已通过临时验证，{readOnly?'只读试算未入库。':'确认保存时同步入库。'}</small>}
         {scope && <small>限本次引用范围。正式保存前请在无引用的会话中核对完整范围。</small>}
         {!readOnly && <div className="cr-line">{(['save','enable','disable'] as const).map(key=>
           (key!=='disable'||catalog.rules.some(r=>r.definition.id===d.id && r.enabled)) && <button key={key} type="button" disabled={!trial || saving || props.busy}
@@ -337,6 +355,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
         {confirm && trial && !readOnly && <div className="cr-info" role="group" aria-label="确认规则变更">
           <strong>{operations[op]} · {d.name} v{(rule.version??0)+1}</strong>
           <p>{trial.before} → {trial.after}</p>
+          {trial.parameters && <p>锁定内置参数 {trial.baseVersion && 'v'+trial.baseVersion} {JSON.stringify(trial.parameters)}</p>}
           <p>近 {trial.importDays} 个交易日导入及观察组 · {trial.targetDate} · 符合 {trial.counts.before} → {trial.counts.after}，新增 {trial.counts.added}，排除 {trial.counts.removed}，缺口 {trial.counts.gap}</p>
           <p>显示列 {d.display.columns.map(i=>caption(trial.fields[i]!, d.measures[i])).join('、')}</p>
           <p>{d.display.type} · {trial.fields[d.display.sort]?.name} {d.display.direction==='asc'?'升序':'降序'} · {d.display.chart} 日收盘</p>

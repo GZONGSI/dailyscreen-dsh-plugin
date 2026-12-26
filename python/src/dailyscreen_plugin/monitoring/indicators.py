@@ -65,7 +65,9 @@ def describe(key, row):
 def version_row(d, rows, deadline, *, previous=None):
     if "measures" in d:
         from .creation import rule_row
-        return rule_row(d, rows, previous["enabled"], existing=True)
+        return dict(rule_row(d, rows, previous["enabled"], existing=True),
+                    baseParams=previous.get("baseParams", {}), baseVersion=previous.get("baseVersion"),
+                    importDays=previous.get("importDays", parameters.IMPORT_DAYS))
     report = verify(d, rows, deadline, existing=bool(previous))
     result = dict(kind="indicator", definition=d, status="active", report=report)
     if previous:
@@ -121,6 +123,7 @@ def persist(conn, batch, stamp):
     for key, row in batch.items():
         if "measures" in row["definition"]:
             from .custom import freeze
+            row = dict(row)
             freeze(conn, row, stamp, load(conn).get((key[0], key[1]-1), {}))
         conn.execute("INSERT INTO indicator_versions VALUES(?,?,?)",
                      (*key, json.dumps(dict(row, verifiedAt=stamp), ensure_ascii=False)))
@@ -164,13 +167,17 @@ def candidate(rows, d, base):
     batch = {(key, (old or 0)+1): first}
     if not old:
         return batch, None
-    live = {(k, v): rows[k, v] for k, v in current.items()}
-    pending = affected(live, {(key, old)})
+    # 恢复旧规则后，当前定义可以锁定更早的依赖。同步按身份追踪，历史档案仍按精确版本查询。
+    live = {k: rows[k, v] for k, v in current.items()}
+    deps = {k: {dep for dep, _ in dependencies(r)} for k, r in live.items()}
+    pending = set()
+    while layer := {k for k in live if deps[k] & (pending | {key})} - pending:
+        pending.update(layer)
     if len(pending) > 32:
         raise invalid("影响范围超过 32 项")
-    changed = {(key, old)}
+    changed = {key}
     while pending:
-        ready = sorted(k for k in pending if not dependencies(live[k]) & pending)
+        ready = sorted(k for k in pending if not deps[k] & pending)
         if not ready:
             raise invalid("循环依赖")
         for k in ready:
@@ -179,15 +186,16 @@ def candidate(rows, d, base):
                 raise invalid(f"{k} 已异常，需单独修复")
             derived = deepcopy(prior["definition"])
             for ref in definition_refs(derived):
-                if (ref[1], ref[2]) in changed:
-                    ref[2] += 1
-            batch[k[0], k[1]+1] = version_row(derived, rows | batch, deadline, previous=prior)
+                if ref[1] in changed:
+                    ref[2] = current[ref[1]] + 1
+            batch[k, current[k]+1] = version_row(derived, rows | batch, deadline, previous=prior)
             pending.remove(k)
             changed.add(k)
     return batch, None
 
 
-def plan(conn, item):
+def plan(conn, item, now, *, compare=False):
+    from . import history
     if set(item) - {"action", "indicator"} or not isinstance(item.get("indicator"), dict):
         raise invalid("请指定 indicator")
     spec = item["indicator"]
@@ -208,6 +216,11 @@ def plan(conn, item):
                                before=old and old["definition"], after=row["definition"],
                                oldTrial=old and old["report"]["real"], trial=row["report"]["real"],
                                enabled=row.get("enabled"), matches=row.get("matches")))
+        if any("measures" in row["definition"] for row in batch.values()):
+            target = parameters.latest(conn, now)
+            before["inputs"] = history.signature(conn, target)
+            if compare:
+                compare_rules(conn, now, target, rows, batch, impact)
         important = bool(spec.get("baseVersion"))
         args = dict(op=op, batch=[[k, v, r] for (k, v), r in batch.items()])
     else:
@@ -236,6 +249,45 @@ def plan(conn, item):
                for i in impact]
     return dict(item=item, before=before, important=important, args=args, key=["indicator"],
                 objects=objects, command="indicator", effect=dict(operation=op, impact=impact))
+
+
+def compare_rules(conn, now, target, rows, batch, impact):
+    """审批前按同一天的跟踪范围对照受影响的组合规则，不产生正式发布。"""
+    from . import custom
+    from ..domain import DomainError
+
+    pools = {}
+    for item in impact:
+        key, v = item["id"], item["version"]
+        if "measures" not in item["after"]:
+            continue
+        prior = rows[key, v-1]
+        limit = prior.get("importDays", parameters.IMPORT_DAYS)
+        if not target:
+            item.update(oldTrial="暂无正式行情", trial="暂无正式行情")
+            continue
+        if limit not in pools:
+            day = date.fromisoformat(target)
+            _, inputs = daily.snapshot(conn, day, now, limit)
+            pools[limit] = inputs, daily.business_snapshots(conn, day, now, limit, inputs)
+        inputs, snapshots = pools[limit]
+        pending = batch[key, v]
+        for name, number, row in (("oldTrial", v-1, prior), ("trial", v, pending)):
+            params = {key: custom.values(row)}
+            try:
+                plans = custom.capture(conn, {key: number}, params, rows=rows | batch)
+            except DomainError as exc:
+                if name == "trial":
+                    raise
+                item[name] = "原版暂停计算：" + str(exc)
+                continue
+            outcomes = daily.calculate(inputs, params, plans, snapshots)[key]
+            error = next((r["reason"] for r in outcomes if r["status"] == "error"), None)
+            if error:
+                raise invalid(f"{key} 试算失败：{error}")
+            item[name] = dict(判定日=target, 范围=len(outcomes), 符合=sum(r["matched"] is True for r in outcomes),
+                              信号=sum(r["changed"] is True for r in outcomes),
+                              缺口=sum(r["matched"] is None for r in outcomes))
 
 
 def apply(conn, args, stamp):

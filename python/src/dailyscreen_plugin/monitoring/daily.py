@@ -175,11 +175,16 @@ def context(conn, day, now, limit, inputs, versions, params):
     plans = custom.capture(conn, versions, params)
     if not plans:
         return ()
+    return plans, business_snapshots(conn, day, now, limit, inputs)
+
+
+def business_snapshots(conn, day, now, limit, inputs):
+    from . import custom
     start, days = calendar(conn, day, now)
     snapshots = [custom.facts(conn, day, {sid: v[0] for sid, v in inputs.items()}, None)]
     if len(days) > 1:
         snapshots.append(custom.facts(conn, days[-2], *scope_at(conn, start, days[:-1], limit)))
-    return plans, snapshots
+    return snapshots
 
 
 def calculate(inputs, params, plans=None, snapshots=None):
@@ -237,7 +242,19 @@ def compute_config(captured):
     return versions, active, coverage, results
 
 
+def calculation_errors(data):
+    errors = {}
+    for key, items in data[3].items():
+        for row in items:
+            if row["status"] == "error":
+                errors[key] = f"{key} · {row['securityId']} · {row['reason']}"
+                break
+    return errors
+
+
 def publish(conn, target, stamp, data, source):
+    if errors := calculation_errors(data):
+        raise invalid("评估失败，保留上次发布：" + "；".join(errors.values()))
     versions, active, coverages, results = data
     for key in versions.keys() - active.keys():
         conn.execute("DELETE FROM daily_current WHERE target_date=? AND rule_key=?", (target, key))

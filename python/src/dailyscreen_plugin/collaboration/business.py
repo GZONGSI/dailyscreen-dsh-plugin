@@ -86,7 +86,7 @@ def prepare(core, conn, item, sid=None):
     if action == "custom":
         return creation.plan(core, conn, item, sid)
     if action == "indicator":
-        return indicators.plan(conn, item)
+        return indicators.plan(conn, item, core._clock())
     before = facts(conn, item)
     sid = before.get("security_id")
     if sid and item.get("securityId", sid) != sid:
@@ -359,6 +359,20 @@ def manage(core, request, data):
             raise invalid("需要工作台所有者本人操作")
     elif request.actor.kind != "agent" or request.actor.session_id != sid:
         raise invalid("请由原会话执行")
+    # 组合规则影响可能需要整日行情。只在读事务中计算，写入计划和提交前分别复核依据。
+    impact = None
+    if op == "plan" and not data.get("undo"):
+        with core.storage.transaction(read_only=True) as conn:
+            items = data.get("items")
+            if data.get("resume"):
+                previous = history.original(conn, key, data["resume"], request.now)
+                items = [r["item"] for r in previous["changes"] if "committedAt" not in r]
+            if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
+                    and items[0].get("action") == "indicator" and isinstance(items[0].get("indicator"), dict)
+                    and items[0]["indicator"].get("baseVersion") and not conn.execute(
+                        "SELECT 1 FROM business_plans WHERE session_key=? AND json_extract(data,'$.task')=?",
+                        (key, data.get("task"))).fetchone()):
+                impact = indicators.plan(conn, items[0], request.now, compare=True)
     # 只预计算已获准且开始执行的单项调参。写事务仍重新核验任务、授权、版本和输入。
     prepared_change = None
     if op == "commit":
@@ -503,6 +517,12 @@ def manage(core, request, data):
                     if previous["intent"] == "choose":
                         intent = "choose"
                 changes, unchanged = preview(core, conn, items, sid, request.now, data.get("allowed"))
+                if changes and changes[0]["before"].get("inputs") and not impact:
+                    raise invalid("缺少指标影响试算，请重新核对")
+                if impact and changes:
+                    if impact["before"] != changes[0]["before"] or impact["args"] != changes[0]["args"]:
+                        raise invalid("指标影响已变化，请重新核对")
+                    changes[0]["effect"] = impact["effect"]
             if not market:
                 count = len({tuple(r["key"]) for r in changes})
                 admission = changes and changes[0].get("command") == "indicator"

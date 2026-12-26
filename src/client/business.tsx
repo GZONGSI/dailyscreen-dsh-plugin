@@ -41,9 +41,10 @@ function RuleChange({ effect }: { effect: Record<string, unknown> }) {
   return <div>
     {effect.enabled ? '启用' : effect.wasEnabled ? '停用' : '保存为停用'} · {rule.name} v{String(effect.version)}
     <div>{String(effect.before)} → {String(effect.after)}</div>
+    {effect.parameters != null && <div>锁定内置参数 {fields(effect.parameters)}</div>}
     <div>{String(effect.targetDate)} · 近 {String(effect.importDays)} 个交易日导入及观察组 · {counts.total} 只</div>
     <div>符合 {counts.before} → {counts.after}，保留 {counts.kept}，新增 {counts.added}，排除 {counts.removed}，缺口 {counts.gap}</div>
-    {effect.admission === true && <div>同时验证入库趋势效率</div>}
+    {effect.admission === true && <div>同时验证入库{String(effect.admissionName ?? '趋势效率')}</div>}
     <div>{view.type} · 显示 {view.columns.map(i=>i+1).join('、')} 列 · 第 {view.sort+1} 列{view.direction==='asc'?'升序':'降序'} · {view.chart} 日走势</div>
   </div>
 }

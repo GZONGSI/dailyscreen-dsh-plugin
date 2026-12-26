@@ -6,6 +6,7 @@ import math
 import re
 from statistics import median
 
+from ..statistics.store import current_groups
 from ..timekit import BEIJING, utc_stamp
 from . import board_statistics, builtin, daily, history, indicators, parameters
 from .admission import digest
@@ -104,7 +105,7 @@ def measure(m, rows, existing):
                 meaning=formula, limits="按判定日可得记录，缺失不补零"), None
 
 
-def validate(d, rows, existing=False):
+def validate(d, rows, existing=False, *, locked=()):
     if (not isinstance(d, dict) or set(d) != {"id", "name", "base", "join", "measures", "conditions", "display"}
             or not isinstance(d["id"], str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,47}", d["id"])
             or d["id"] in builtin.DEFAULTS or d["id"] == TREND["id"] or not label(d["name"])
@@ -113,7 +114,7 @@ def validate(d, rows, existing=False):
     ms, conditions, display = d["measures"], d["conditions"], d["display"]
     if not isinstance(ms, list) or not 1 <= len(ms) <= 12 or not isinstance(conditions, list) or not 1 <= len(conditions) <= 16:
         raise invalid("每条规则支持 1～12 个指标和 1～16 个条件")
-    fields = [measure(m, rows, existing) for m in ms]
+    fields = [measure(m, rows, existing or m in locked) for m in ms]
 
     def index(i):
         return integer(i, 0, len(ms)-1)
@@ -138,13 +139,13 @@ def validate(d, rows, existing=False):
     return fields
 
 
+def caption(m, info):
+    name = info["name"] + (f" {info['window']} 日" if info.get("window") else "")
+    return name + (f"（截至 {m['offset']} 日前）" if m.get("offset") else "")
+
+
 def explain(d, fields):
-    labels = []
-    for m, (info, _) in zip(d["measures"], fields):
-        text = info["name"] + (f" {info['window']} 日" if info.get("window") else "")
-        if m.get("offset"):
-            text += f"（截至 {m['offset']} 日前）"
-        labels.append(text)
+    labels = [caption(m, info) for m, (info, _) in zip(d["measures"], fields)]
     clauses = []
     for i, op, right in d["conditions"]:
         value = labels[right["column"]] + f" × {right['factor']}" if isinstance(right, dict) else str(right)
@@ -228,6 +229,15 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     versions, config = parameters.get(conn)
     base = d["base"]
     limit = (previous or {}).get("importDays", config[base]["importDays"] if base else 60)
+    # 旧档案可能只有锁定数值，不能用今天的版本号标记历史条件。
+    base_version = versions.get(base)
+    params = None
+    if base:
+        if previous:
+            base_version = previous.get("baseVersion")
+            params = previous.get("baseParams") or builtin.DEFAULTS[base]
+        else:
+            params = parameters.enabled({base: dict(config[base], enabled=True)})[base]
     info, pool = daily.snapshot(conn, target, now, limit, allowed=allowed)
     imports, dismissed = business_facts(conn, target)
     original = previous and previous["definition"]
@@ -245,8 +255,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
         if reason:
             baseline = None
         elif base:
-            params = parameters.enabled({base: dict(config[base], enabled=True)})
-            outcome = builtin.evaluate_rules(bars, params, truncated=basis.get("calendarTruncated", False))[base]
+            outcome = builtin.evaluate_rules(bars, {base: params}, truncated=basis.get("calendarTruncated", False))[base]
             baseline = outcome["matched"]
             if baseline is None:
                 reason = outcome["reason"]
@@ -281,7 +290,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
         return value is None, direction * (value or 0), item["securityId"]
     items.sort(key=order)
     return dict(targetDate=target.isoformat(), importDays=limit, coverage=info, counts=counts, performance=performance,
-                baseVersion=versions.get(base), parameters=config.get(base), items=items,
+                baseVersion=base_version, parameters=params, items=items,
                 before=explain(original, old_fields) if original else parameters.RULES[base][0] if base else "跟踪范围全部",
                 after=explain(d, fields), fields=[f for f, _ in fields])
 
@@ -306,19 +315,24 @@ def library(rows):
 
 
 def prepare(conn, spec):
-    if not isinstance(spec, dict) or set(spec) - {"definition", "version", "op", "date", "snapshot"}:
+    if not isinstance(spec, dict) or set(spec) - {"definition", "version", "op", "date", "snapshot", "indicator"}:
         raise invalid("请提供规则定义、日期与原版本")
     d = spec.get("definition")
     rows = indicators.load(conn)
     pending = {}
-    if isinstance(d, dict) and isinstance(d.get("measures"), list) and any(
-            isinstance(m, dict) and isinstance(m.get("ref"), list) and m["ref"][1:2] == [TREND["id"]]
-            for m in d["measures"]) and TREND["id"] not in indicators.heads(rows):
-        pending, reuse = indicators.candidate(rows, TREND, None)
+    if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not isinstance(d.get("measures"), list):
+        raise invalid("请提供规则身份和指标列表")
+    refs = [m["ref"][1] for m in d["measures"]
+            if isinstance(m, dict) and isinstance(m.get("ref"), list) and len(m["ref"]) == 5]
+    temporary = spec.get("indicator", TREND)
+    if "indicator" in spec and (not isinstance(temporary, dict) or temporary.get("id") not in refs):
+        raise invalid("临时指标须由本条规则直接引用")
+    if "indicator" in spec or (TREND["id"] in refs and TREND["id"] not in indicators.heads(rows)):
+        pending, reuse = indicators.candidate(rows, temporary, None)
         if reuse:
             raise invalid(f"请复用 {reuse['id']} v{reuse['version']}")
         rows.update(pending)
-    fields = validate(d, rows)
+    # 未改动的既有测量保留锁定引用。新增测量仍需使用当前准入版本。
     key = d["id"]
     version = indicators.heads(rows).get(key, 0)
     previous = rows.get((key, version))
@@ -327,6 +341,7 @@ def prepare(conn, spec):
     if previous and (previous["kind"] != "rule" or "measures" not in previous["definition"]
                      or previous["definition"]["base"] != d["base"]):
         raise invalid("不能覆盖指标或替换规则核心，请另建规则")
+    fields = validate(d, rows, locked=previous["definition"]["measures"] if previous else ())
     op = spec.get("op", "save")
     if op not in ("save", "enable", "disable"):
         raise invalid("未知规则操作")
@@ -368,7 +383,7 @@ def query(core, data):
                 return dict(mode=mode, draft=draft)
             rows = indicators.load(conn)
             return dict(mode=mode, draft=draft, rules=library(rows), examples=examples(rows),
-                        latest=parameters.latest(conn, core._clock()), metrics=METRICS, operators=OPS)
+                        latest=parameters.latest(conn, core._clock()), groups=current_groups(conn), metrics=METRICS, operators=OPS)
         spec = data["rule"]
         now = core._clock()
         d, fields, rows, pending, previous, version = prepare(conn, spec)
@@ -378,7 +393,8 @@ def query(core, data):
         target = normalize_date(spec.get("date") or parameters.latest(conn, now), "date")
         result = trial(core, conn, now, date.fromisoformat(target), d, fields, allowed, previous)
         snapshot = signature(conn, now, spec, rows, allowed)
-        result.update(mode=mode, snapshot=snapshot, admission=bool(pending), restricted=allowed is not None,
+        result.update(mode=mode, snapshot=snapshot, admission=bool(pending),
+                      admissionName=next((r["definition"]["name"] for r in pending.values()), None), restricted=allowed is not None,
                       previous=previous and previous["definition"], version=version,
                       wasEnabled=bool(previous and previous["enabled"]))
         if data.get("export"):
@@ -386,7 +402,7 @@ def query(core, data):
                 raise invalid("试算依据已变化，请核对日期、范围和版本后重新导出")
             return dict(markdown=comparison_report(result, d, snapshot, utc_stamp(now)), snapshot=snapshot)
         summary = {k: result[k] for k in ("counts", "targetDate", "before", "after", "importDays", "baseVersion",
-                                          "parameters", "admission", "wasEnabled", "previous")}
+                                          "parameters", "admission", "admissionName", "wasEnabled", "previous")}
         if allowed is None and mode != "read":
             remember(core.creation_previews, (key, snapshot), summary)
         if data.get("share") and sid:
@@ -408,8 +424,8 @@ def plan(core, conn, item, sid):
     enabled = spec.get("op") == "enable"
     if previous and d == previous["definition"] and enabled == previous["enabled"]:
         raise invalid("规则内容与启停状态均未改变")
-    row = rule_row(d, rows, enabled)
-    row.update(importDays=summary["importDays"], baseParams=parameters.enabled({"base": dict(summary["parameters"] or {}, enabled=True)})["base"])
+    row = rule_row(d, rows, enabled, existing=bool(previous))
+    row.update(importDays=summary["importDays"], baseParams=summary["parameters"] or {}, baseVersion=summary["baseVersion"])
     batch = [*[[k, v, r] for (k, v), r in pending.items()], [d["id"], version+1, row]]
     effect = dict(**summary, enabled=enabled, version=version+1, definition=d)
     return dict(item=item, before=dict(snapshot=snapshot), important=True, key=["custom", d["id"]],
@@ -438,7 +454,7 @@ def publish(core, request, data):
 def comparison_report(result, d, snapshot, stamp):
     """仅从同一份只读回放结果生成，不能让会话另填名单或改变统计分母。"""
     def text(value):
-        return re.sub(r"[\r\n|<>\[\]`*_]", " ", str(value))
+        return re.sub(r"[\r\n|\[\]`*_]|<(?=\S)", " ", str(value))
 
     def fmt(value):
         return "—" if value is None else f"{value:.4f}"
@@ -451,7 +467,8 @@ def comparison_report(result, d, snapshot, stamp):
         + ("取本次引用交集，" if result["restricted"] else "") + f"共 {counts['total']} 只。",
         f"原条件 {text(result['before'])}。试验条件 {text(result['after'])}。",
         "内置参数版本 " + str(result["baseVersion"] or "无") + " · " + text(result["parameters"] or "无"),
-        "指标 " + "、".join(text(f["name"]) + f" v{f['version']}" for f in result["fields"]),
+        "指标 " + "、".join(text(caption(m, f)) + f" v{f['version']}（{f['unit']}）"
+                         for m, f in zip(d["measures"], result["fields"])),
         f"缺口 {counts['gap']} 只。未到期、停牌或行情缺失不计入后续表现，历史样本不代表未来收益。",
         str(result["coverage"].get("scopeWarning") or ""), "",
         "| 分组 | 数量 | 后 5 日有效数 | 涨跌中位数 (%) |", "|---|---:|---:|---:|",
