@@ -48,6 +48,25 @@
 .ds-creation :is(th,td):first-child {text-align:left}
 .ds-creation td button {text-align:left;background:none;border:0;padding:0;color:var(--ds-accent)}
 .ds-creation td small {display:block}
+.ds-creation .cr-rules,.ds-creation .cr-metrics {
+  display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));align-items:start
+}
+.ds-creation .cr-rules {align-items:stretch}
+.ds-creation .cr-rules article,.ds-creation .cr-base,.ds-creation .cr-metrics details {
+  min-width:0;border:1px solid var(--ds-border);padding:12px;border-radius:12px;line-height:1.6;overflow-wrap:anywhere
+}
+.ds-creation .cr-rules article,.ds-creation .cr-base {
+  display:flex;flex-direction:column;gap:8px;font-size:var(--ds-size-secondary)
+}
+.ds-creation .cr-base,.ds-creation .cr-metrics details[open] {background:var(--cr-soft)}
+.ds-creation .cr-rules article > .cr-line:last-child {margin-top:auto;padding-top:8px}
+.ds-creation .cr-line button.cr-derive {background:var(--ds-accent);color:var(--ds-on-accent);border-color:transparent}
+.ds-creation .cr-params {display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:var(--ds-size-secondary)}
+.ds-creation .cr-metrics details[open] {grid-column:1 / -1}
+.ds-creation .cr-metrics summary {font-weight:600}
+.ds-creation .cr-metrics summary small {float:right;font-weight:400}
+.ds-creation .cr-metrics p {font-size:var(--ds-size-secondary);margin-block:8px}
+.ds-creation .cr-editor > label input {flex:1}
 @container (max-width:760px) {
   .ds-creation .cr-layout {grid-template-columns:minmax(0,1fr)}
   .ds-creation .cr-panel {padding:8px;gap:8px}

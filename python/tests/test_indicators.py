@@ -167,6 +167,9 @@ class AdmissionTest(business.CollaborationTestBase):
         with self.core.storage.transaction() as conn:
             library.record_usage(conn, "direct", 1, "2026-12-24")
         self.assertEqual(self.query(id="direct")["usage"], ["2026-12-22", "2026-12-24"])
+        self.assertNotIn(ID, [r["id"] for r in self.query()["items"]])
+        archived = next(r for r in self.query(search="")["items"] if r["id"] == ID)
+        self.assertEqual(archived["status"], "archived")
         with self.assertRaisesRegex(DomainError, "归档"):
             self.query(definition=dict(STRENGTH, id="new"))
 

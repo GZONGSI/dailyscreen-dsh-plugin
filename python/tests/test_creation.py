@@ -74,6 +74,32 @@ class CreationTest(MonitoringTestBase):
         self.clock.value = beijing("2026-11-13T18:00:00+08:00")
         self.smooth, self.pullback = self.core.read(c.READ)["examples"][:2]
 
+    def test_builtin_library_is_available_before_saving_and_preserves_derived_parameters(self):
+        from dailyscreen_plugin.monitoring import parameters as p
+        initial = self.core.read(c.READ)
+        self.assertFalse(initial["rules"])
+        self.assertEqual([r["name"] for r in initial["builtins"]], ["量价异动", "稳步上升", "回撤修复"])
+        profiles = initial["builtinIndicators"]
+        self.assertTrue(profiles.keys() >= initial["metrics"].keys())
+        for base in initial["builtins"]:
+            self.assertTrue(all(profiles[k]["formula"] for k in base["indicators"]))
+            definition = c.example("copy_" + base["id"], "自定义" + base["name"],
+                                   [dict(metric="imports")], [[0, "gte", 1]], base["id"])
+            submit(self.core, dict(definition=definition), definition["id"])
+        self.assertEqual(self.core.read(c.READ)["builtins"], initial["builtins"])
+        self.assertFalse(self.core.read(indicators.READ)["items"])
+        self.command(p.APPLY, dict(expectedVersion=1, changes=dict(steadyRise=dict(slopePct=1.25, enabled=False))))
+        updated = self.core.read(c.READ)
+        trend = next(r for r in updated["builtins"] if r["id"] == "steadyRise")
+        self.assertEqual((trend["enabled"], trend["version"]), (False, 2))
+        self.assertIn("1.25%", trend["conditions"])
+        saved = next(r for r in updated["rules"] if r["definition"]["base"] == "steadyRise")
+        self.assertIn("0.3%", saved["core"]["conditions"])
+        self.assertEqual(saved["core"]["version"], 1)
+        self.assertFalse(saved["enabled"])
+        self.assertIn("趋势斜率", saved["indicators"])
+        self.assertIn("累计入选天数", saved["indicators"])
+
     def test_history_and_trial_scope(self):
         self.dismiss("000001.SZ")
         with self.core.storage.transaction() as conn:

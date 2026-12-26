@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { DailyParameters } from './daily-parameters.tsx'
 import { dailyRules } from './api.ts'
 import { prefillDeliveryDraft, readSessionTargetsFromClient } from './collaboration.tsx'
 import { messageOf } from './error.ts'
@@ -13,8 +14,13 @@ type Definition = {
 }
 type Rule = { definition: Definition; indicator?: Field; version?: number; date?: string; op?: 'save' | 'enable' | 'disable' }
 type Draft = { rule: Rule; snapshot: string; securityIds: string[] | null }
-type Saved = Rule & { version: number; enabled: boolean; explanation: string }
+type Core = { id:string; name:string; version:number|null; conditions:string
+  parameters: {label:string; value:number; unit:string}[] }
+type Builtin = Core & { enabled:boolean; importDays:number; indicators:string[]; signal:string }
+type Saved = Rule & { version:number; enabled:boolean; explanation:string; importDays:number
+  core?:Core; indicators:string[]; builtinIds:string[] }
 type Library = { mode: string; draft?: Draft; examples: Definition[]; rules: Saved[]; latest?: string
+  builtins:Builtin[]; builtinIndicators:Record<string,{name:string; unit:string; formula:string; meaning:string}>
   groups: Record<string,string>; metrics: Record<string, string[]>; operators: Record<string, string> }
 type Field = { id?: string; name: string; formula: unknown; meaning: string; limits: string; unit: string
   version: number; window?: number; minBars?: number }
@@ -22,12 +28,12 @@ type Reading = { value: number | null; net?: number; path?: number; reason?: str
 type Item = { securityId: string; name: string; before: boolean | null; matched: boolean | null; group: string
   reason?: string; values: Reading[]; checks: (boolean | null)[]; forward: { returnPct?: number; excluded?: string } }
 type Trial = {
-  snapshot: string; admission: boolean; admissionName?: string; wasEnabled: boolean; targetDate: string; mode: string; importDays: number
+  core?:Core; snapshot: string; admission: boolean; admissionName?: string; wasEnabled: boolean; targetDate: string; mode: string; importDays: number
   before: string; after: string; baseVersion?: number; parameters?: Record<string, unknown>
   fields: Field[]; counts: Record<string, number>; items: Item[]; coverage: { scopeWarning?: string }
   performance: Record<string, { total: number; valid: number; median: number | null }>
 }
-type Archive = { definition: Field; version: number; minBars?: number; status: string }
+type Archive = { definition: Field; version: number; minBars?: number; status: string; paused?:boolean }
 type Profile = Archive & { verifiedAt?: string; references?: { name: string; version: number }[]
   history?: { version: number }[]; report: { minBars: number; real: Record<string, Reading>; evidence: string; uncovered: string[] } }
 
@@ -35,6 +41,23 @@ const groups: Record<string, string> = { before: '原规则', after: '试验规�
 const operations = { save: '保存为停用', enable: '保存并启用', disable: '停用' }
 const fmt = (n?: number | null) => n == null ? '—' : n.toFixed(2)
 const unit = (s: string) => s === 'yuan' ? '元' : s === 'ratio' ? '比值' : s
+const available = (a:Archive) => a.status==='active' && !a.paused
+const archiveStatus = (a:Archive) => a.status==='archived'?'已归档':a.paused || a.status==='fault'?'暂停使用':'已验证'
+const customId = () => 'custom_'+crypto.randomUUID().slice(0,8)
+
+function Parameters({core}:{core:Core}) {
+  return <div className="cr-params">{core.parameters.map(p=>
+    <span key={p.label}>{p.label} <b>{p.value}{p.unit}</b></span>)}</div>
+}
+
+function CoreSummary({core}:{core:Core}) {
+  return <div className="cr-base">
+    <strong>{core.name} · {core.version?'内置 v'+core.version:'历史参数'}</strong>
+    <p>{core.conditions}</p>
+    <details><summary>原榜参数</summary><Parameters core={core}/></details>
+  </div>
+}
+
 const trendText = '趋势效率 = 净位移 ÷ 累计绝对变化。范围 −1 至 1，接近 1 表示上涨较直接，接近 −1 表示下跌较直接，接近 0 表示往返或横盘。横盘记 0。'
 const formula = (f: Field) => f.id === 'trendEfficiency' ? trendText : f.meaning
 function caption(f: Field, m?: Measure) {
@@ -119,6 +142,67 @@ function Explanation({ data, rule, column, selected, close, archive }: {
   </aside>
 }
 
+function IndicatorList({catalog,search,add,derive,full}:{
+  catalog:Library; search:string; add:(key:string)=>void; derive:(r:Builtin)=>void; full:boolean
+}) {
+  const rows=Object.entries(catalog.builtinIndicators).filter(([key,f])=>
+    [key,f.name,f.formula,f.meaning].some(s=>s.toLowerCase().includes(search)))
+  return <>
+    <div className="cr-line"><strong>内置指标 · {rows.length}</strong><small>指标库已锁定 · 可查阅和复用</small></div>
+    <div className="cr-metrics">{rows.map(([key,f])=>{
+      const owners=catalog.builtins.filter(b=>b.indicators.includes(key))
+      const refs=catalog.rules.filter(r=>r.builtinIds.includes(key)).map(r=>r.definition.name+' v'+r.version)
+      const noGroup=key==='member' && !Object.keys(catalog.groups).length
+      return <details key={key} data-metric={key}>
+        <summary>{f.name} <small>{f.unit}</small></summary>
+        <p>{f.formula}</p><small>{f.meaning}</small>
+        {owners.map(b=><p key={b.id}>{b.name} v{b.version} · {b.conditions}</p>)}
+        <p>自定义引用 · {refs.join('、')||'无'}</p>
+        {catalog.metrics[key] ? <button type="button" disabled={full || noGroup} onClick={()=>add(key)}>
+          {noGroup?'请先创建观察组':full?'试验条件已满':'添加到当前试验'}
+        </button> : owners.map(b=><button key={b.id} type="button" onClick={()=>derive(b)}>随「{b.name}」派生</button>)}
+      </details>
+    })}</div>
+  </>
+}
+
+function RuleLibrary({catalog,derive,manage,readOnly,factsToken,refresh}:{
+  catalog:Library; derive:(r:Builtin)=>void; manage:(r:Saved)=>void
+  readOnly:boolean; factsToken:number; refresh:()=>void
+}) {
+  const params=(id:string,name:string)=>!readOnly &&
+    <DailyParameters ruleKey={id} name={name} factsToken={factsToken} onApplied={refresh}/>
+  return <section className="cr-panel">
+    <div className="cr-line"><strong>内置规则 · {catalog.builtins.length}</strong>
+      <small>{readOnly?'只读研究 · 可派生试算':'通过「参数」调整、启停或恢复原榜。派生规则单独保存。'}</small>
+    </div>
+    <div className="cr-rules">{catalog.builtins.map(b=>
+      <article key={b.id} data-rule={b.id}>
+        <div className="cr-line"><strong>{b.name} · v{b.version}</strong><small>{b.enabled?'已启用':'已停用'} · 跟踪 {b.importDays} 日</small></div>
+        <p>{b.conditions}</p>
+        <small>信号 · {b.signal}</small>
+        <details><summary>使用指标与参数</summary>
+          <p>{b.indicators.map(k=>catalog.builtinIndicators[k]!.name).join('、')}</p>
+          <Parameters core={b}/>
+        </details>
+        <div className="cr-line">{params(b.id,b.name)}
+          <button type="button" className="cr-derive" aria-label={'从'+b.name+'派生'} onClick={()=>derive(b)}>派生自定义规则</button>
+        </div>
+      </article>)}</div>
+    <strong>自定义规则 · {catalog.rules.length}</strong>
+    {!catalog.rules.length && <small>从上方任一规则派生，或在创造工作台保存试验。</small>}
+    {catalog.rules.map(r=><article className="cr-base" key={r.definition.id} data-custom={r.definition.id}>
+      <div className="cr-line"><strong>{r.definition.name} · v{r.version}</strong>
+        <small>{r.enabled?'已启用':'已停用'} · 跟踪 {r.importDays} 日</small></div>
+      <p>{r.explanation}</p>
+      <small>指标 · {r.indicators.join('、')}</small>
+      {r.core && <details><summary>保存时的内置条件</summary><CoreSummary core={r.core}/></details>}
+      <div className="cr-line">{params(r.definition.id,r.definition.name)}
+        <button type="button" onClick={()=>manage(r)}>对照与管理</button></div>
+    </article>)}
+  </section>
+}
+
 export function CreationWorkspace(props: {active: boolean; factsToken?: number; busy?: boolean; onOpenSecurityDetail?: (id:string)=>void}) {
   const context = useReferenceAttachment()
   const sid = context?.sessionId ?? undefined
@@ -143,14 +227,27 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   const [confirm,ask] = React.useState(false)
   const [archives,setArchives] = React.useState<Archive[]>([])
   const [profile,setProfile] = React.useState<Profile>()
+  const profileCard = React.useRef<HTMLDivElement>(null)
+  React.useEffect(()=>{if(profile) profileCard.current?.scrollIntoView({block:'nearest'})},[profile])
   const [search,find] = React.useState('')
   const seen = React.useRef('')
   const sessionId = target || undefined
   const readOnly = catalog?.mode==='read' || !!scope
   const d = rule?.definition
 
+  const empty=!!d && !d.conditions.length
+  const full=!d || d.measures.length>=12 || d.conditions.length>=16
+  const original=catalog?.builtins.find(b=>b.id===d?.base)
+  const currentCore=trial?.core ?? (rule?.version ? catalog?.rules.find(r=>r.definition.id===d?.id)?.core : original)
+
+  function derive(base:Builtin) {
+    const name=base.name+' · 副本'
+    load({definition:{id:customId(),name,base:base.id,join:'all',measures:[],conditions:[],
+      display:{columns:[],sort:0,direction:'desc',chart:60,type:name}},date:catalog?.latest},scope)
+    tell('已复制「'+base.name+'」。添加辅助条件后可对照试算，保存只会创建自定义规则。')
+  }
   function load(next: Rule, ids: string[] | null = null) {
-    setRule(next); setScope(ids); setColumn(0); pick(''); filter('before')
+    setShow(false); setProfile(undefined); tell(''); setRule(next); setScope(ids); setColumn(0); pick(''); filter('before')
     setTrial(undefined); ask(false); setSection('创造工作台'); fail('')
   }
   function receive(draft: Draft) {
@@ -161,7 +258,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   React.useEffect(() => {
     let stop = false
     const input = {sessionId}
-    Promise.all([dailyRules<Library>('creation',input), dailyRules<{items:Archive[]}>('indicators',{})]).then(([c,a]) => {
+    Promise.all([dailyRules<Library>('creation',input), dailyRules<{items:Archive[]}>('indicators',{indicator:{search:''}})]).then(([c,a]) => {
       if (stop) return
       setCatalog(c); setArchives(a.items)
       if (c.draft && seen.current!==c.draft.snapshot) receive(c.draft)
@@ -182,16 +279,17 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   },[sessionId,revision,props.factsToken])
 
   React.useEffect(()=>{
-    if(!rule) return
-    let stop=false
+    if(!rule || section!=='创造工作台') return
     setTrial(undefined); fail('')
+    if(empty) return
+    let stop=false
     const timer=setTimeout(()=>{
       void dailyRules<Trial>('creation',{sessionId,rule,securityIds:scope}).then(data=>{
         if(!stop) setTrial(data)
       }).catch(e=>{if(!stop) fail(messageOf(e))})
     },180)
     return ()=>{stop=true;clearTimeout(timer)}
-  },[rule,sessionId,scope,revision,props.factsToken])
+  },[rule,sessionId,scope,revision,props.factsToken,empty,section])
 
   function edit(change: Partial<Definition>) {
     if(!rule || !d) return
@@ -209,6 +307,12 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   function removeCondition(j:number) {
     update(x=>{
       x.conditions.splice(j,1)
+      if(!x.conditions.length) {
+        x.measures=[]
+        x.display.columns=[]
+        x.display.sort=0
+        return
+      }
       const used=x.conditions.flatMap(([i,,r])=>typeof r==='number'?[i]:[i,r.column])
       const remaining=x.measures.map((_,i)=>i).filter(i=>used.includes(i)||x.measures[i]?.metric==='volumeRatio')
       x.measures=remaining.map(i=>x.measures[i]!)
@@ -220,11 +324,11 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
         if(typeof c[2]!=='number') c[2].column=remaining.indexOf(c[2].column)
       }
     })
-    setColumn(0)
+    setColumn(0); setShow(false)
   }
   function addCondition(key:string) {
-    if(!d || !catalog || !key) return
-    const indicator=archives.find(a=>'ref:'+a.definition.id===key)
+    if(!d || !catalog || !key || full) return
+    const indicator=archives.find(a=>available(a) && 'ref:'+a.definition.id===key)
     if (indicator) key=key.slice(4)
     const measure: Measure=indicator ? {ref:['ref',key,indicator.version,indicator.definition.window??null,'value']} :
       key==='trendEfficiency' ? catalog.examples[0]!.measures[0]! :
@@ -236,7 +340,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
       x.conditions.push([index,'gte',key==='trendEfficiency'?0.4:1])
       x.display.columns.push(index)
     })
-    inspect(index)
+    tell(''); setSection('创造工作台'); inspect(index)
   }
   function inspect(i:number) { setColumn(i); setShow(true) }
   function profileFor(f:Field) {
@@ -260,12 +364,20 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
     try {
       await dailyRules('publish',{sessionId,rule:{...rule,snapshot:trial.snapshot}})
       const version=(rule.version??0)+1
-      tell(d.name+' v'+version+(rule.op==='enable'?' 已启用。':' 已保存，当前停用。'))
       load({definition:d,version,date:rule.date})
+      tell(d.name+' v'+version+(rule.op==='enable'?' 已启用。':' 已保存，当前停用。'))
       setSection('规则库');refresh()
     } catch(e){fail(messageOf(e));ask(false)}
     finally{busy(false)}
   }
+  function changeSection(next:string) {
+    if(next===section) return
+    ask(false); setProfile(undefined)
+    if(catalog) fail('')
+    setSection(next)
+  }
+  const term=search.trim().toLowerCase()
+  const matches=archives.filter(a=>JSON.stringify(a.definition).toLowerCase().includes(term))
   const row=trial?.items.find(r=>r.securityId===selected)
   const op=rule?.op ?? 'save'
   const sessions=props.sessionId ? [] : readSessionTargetsFromClient() ?? []
@@ -275,9 +387,9 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
   </div>
   return <div className="ds-creation">
     <div className="cr-line">
-      <nav>{['创造工作台','指标库','规则库'].map(s=><button type="button" key={s} aria-pressed={section===s} onClick={()=>setSection(s)}>{s}</button>)}</nav>
+      <nav>{['创造工作台','指标库','规则库'].map(s=><button type="button" key={s} aria-pressed={section===s} onClick={()=>changeSection(s)}>{s}</button>)}</nav>
       {!props.sessionId && <select aria-label="关联原生会话" value={target} disabled={saving} onChange={e=>{
-        setTarget(e.target.value);seen.current='';setRule(undefined);setTrial(undefined);setScope(null);setCatalog(undefined);ask(false)
+        setTarget(e.target.value);setProfile(undefined);seen.current='';setRule(undefined);setTrial(undefined);setScope(null);setCatalog(undefined);ask(false)
       }}><option value="">选择原生会话</option>{sessions.map(s=><option key={s.sessionId} value={s.sessionId}>{s.title || s.sessionId}</option>)}</select>}
       <button type="button" onClick={refresh}>刷新</button>
     </div>
@@ -294,12 +406,16 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
           }}><option value="" disabled>研究示例</option>{catalog.examples.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select>
           <input aria-label="判定日" type="date" max={catalog.latest} value={rule.date??trial?.targetDate??''} onChange={e=>{ask(false);setRule({...rule,date:e.target.value})}}/>
         </div>
-        <small>原条件 · {trial?.before ?? (error?'暂不可用':'读取中')} {trial?.baseVersion && ' · 内置 v'+trial.baseVersion}</small>
-        {trial?.parameters && <details><summary>原榜参数</summary><code>{JSON.stringify(trial.parameters)}</code></details>}
+        {currentCore && <CoreSummary core={currentCore}/>}
+        {(!currentCore || rule.version) && <small>原条件 · {trial?.before ?? (error?'暂不可用':'读取中')}</small>}
         <div className="cr-line"><strong>{d.name} {rule.version?' · v'+rule.version:' · 草稿'}</strong>
-          <button type="button" onClick={()=>load({definition:{...d,id:'custom_'+crypto.randomUUID().slice(0,8),name:d.name+' 副本'},indicator:rule.indicator,date:rule.date},scope)}>另建副本</button></div>
+          <button type="button" onClick={()=>load({definition:{...d,id:customId(),name:d.name+' 副本'},indicator:rule.indicator,date:rule.date},scope)}>另建副本</button></div>
+        <label>规则名称<input aria-label="规则名称" maxLength={48} value={d.name} onChange={e=>{
+          const name=e.target.value
+          edit({name,...(d.display.type===d.name?{display:{...d.display,type:name}}:{})})
+        }}/></label>
         {trial && <small className="cr-summary">{trial.targetDate} · 原规则 {trial.counts.before} → 试验 {trial.counts.after} · 缺口 {trial.counts.gap}</small>}
-        <div className="cr-line">条件组合<select aria-label="条件组合" value={d.join} onChange={e=>edit({join:e.target.value as Definition['join']})}>
+        <div className="cr-line">{d.base?'核心条件成立，且辅助条件':'条件组合'}<select aria-label="条件组合" value={d.join} onChange={e=>edit({join:e.target.value as Definition['join']})}>
           <option value="all">全部满足</option><option value="any">任一满足</option></select></div>
         {d.conditions.map(([i,s,r],j)=>{
           const m=d.measures[i]!
@@ -325,19 +441,18 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
             <input aria-label={'门槛 '+(j+1)} type="number" step="0.01" value={typeof r==='number'?r:r.factor}
               onChange={e=>update(x=>{const value=Number(e.target.value);x.conditions[j]![2]=typeof r==='number'?value:{...r,factor:value}})}/>
             {field && <small>{typeof r==='number'?unit(field.unit):'倍'}</small>}
-            {d.conditions.length>1 && <button type="button" aria-label={'移除条件 '+(j+1)} onClick={()=>removeCondition(j)}>×</button>}
+            {(d.conditions.length>1 || d.base) && <button type="button" aria-label={'移除条件 '+(j+1)} onClick={()=>removeCondition(j)}>×</button>}
           </div>
         })}
-        <select aria-label="添加条件" value="" disabled={d.measures.length>=12 || d.conditions.length>=16}
+        <select aria-label="添加条件" value="" disabled={full}
           onChange={e=>addCondition(e.target.value)}>
           <option value="">＋ 添加辅助条件</option>
           {!archives.some(a=>a.definition.id==='trendEfficiency') && <option value="trendEfficiency">趋势效率 · 临时</option>}
-          {archives.map(a=><option key={a.definition.id} value={'ref:'+a.definition.id}>{a.definition.name} v{a.version}</option>)}
+          {archives.filter(available).map(a=><option key={a.definition.id} value={'ref:'+a.definition.id}>{a.definition.name} v{a.version}</option>)}
           {Object.entries(catalog.metrics).map(([key,meta])=><option key={key} value={key} disabled={key==='member' && !Object.keys(catalog.groups).length}>{meta[0]}</option>)}
         </select>
-        {show && trial?.fields[column] && <Explanation data={trial} rule={d} column={column} selected={row} close={()=>setShow(false)} archive={profileFor}/>}
+        {show && trial?.fields[column] && <Explanation data={trial} rule={d} column={column} selected={row} close={()=>setShow(false)} archive={f=>{find(''); profileFor(f)}}/>}
         <details><summary>显示与排序</summary>
-          <label>名称<input value={d.name} onChange={e=>edit({name:e.target.value})}/></label>
           <label>类型<input value={d.display.type} onChange={e=>update(x=>{x.display.type=e.target.value})}/></label>
           {d.measures.map((m,i)=><label key={i}><input type="checkbox" checked={d.display.columns.includes(i)} onChange={e=>update(x=>{
             x.display.columns=e.target.checked?[...x.display.columns,i]:x.display.columns.filter(k=>k!==i)
@@ -355,7 +470,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
         {confirm && trial && !readOnly && <div className="cr-info" role="group" aria-label="确认规则变更">
           <strong>{operations[op]} · {d.name} v{(rule.version??0)+1}</strong>
           <p>{trial.before} → {trial.after}</p>
-          {trial.parameters && <p>锁定内置参数 {trial.baseVersion && 'v'+trial.baseVersion} {JSON.stringify(trial.parameters)}</p>}
+          {trial.core && <CoreSummary core={trial.core}/>}
           <p>近 {trial.importDays} 个交易日导入及观察组 · {trial.targetDate} · 符合 {trial.counts.before} → {trial.counts.after}，新增 {trial.counts.added}，排除 {trial.counts.removed}，缺口 {trial.counts.gap}</p>
           <p>显示列 {d.display.columns.map(i=>caption(trial.fields[i]!, d.measures[i])).join('、')}</p>
           <p>{d.display.type} · {trial.fields[d.display.sort]?.name} {d.display.direction==='asc'?'升序':'降序'} · {d.display.chart} 日收盘</p>
@@ -363,17 +478,16 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
           <button type="button" disabled={saving} onClick={()=>void save()}>确认{operations[op]}</button>
           <button type="button" onClick={()=>ask(false)}>取消</button>
         </div>}
-        {actions}
+        {!empty && actions}
       </section>
       {trial ? <Results data={trial} column={column} selected={selected} pick={id=>{pick(id);setShow(true)}} group={group} filter={filter} open={props.onOpenSecurityDetail}/> :
-        <section className="cr-panel">{error?'请核对条件或补齐交易日历与行情。':'正在按判定日核对行情与业务事实…'}</section>}
+        <section className="cr-panel">{empty?'请先添加一项辅助条件，再比较原榜与副本的入选名单。':error?'请核对条件或补齐交易日历与行情。':'正在按判定日核对行情与业务事实…'}</section>}
     </div>}
-    {section==='指标库' && <section className="cr-panel">
-      <input aria-label="查找指标" placeholder="名称、别名或定义" value={search} onChange={e=>find(e.target.value)}/>
-      {!archives.length && <p>暂无入库指标。可先在创造工作台试算趋势效率。</p>}
-      {archives.filter(a=>JSON.stringify(a.definition).toLowerCase().includes(search.toLowerCase())).map(a=>
-        <button type="button" key={a.definition.id} onClick={()=>profileFor({...a.definition,version:a.version})}>{a.definition.name} · v{a.version} · {a.definition.meaning}</button>)}
-      {profile && <div className="cr-info"><strong>{profile.definition.name} · v{profile.version} · {profile.verifiedAt?'已验证':'临时验证'}</strong>
+    {section==='指标库' && catalog && <section className="cr-panel">
+      <input aria-label="查找指标" placeholder="名称、别名或定义" value={search} onChange={e=>{find(e.target.value); setProfile(undefined)}}/>
+      {profile && <div ref={profileCard} className="cr-info"><strong>{profile.definition.name} · v{profile.version} · {profile.verifiedAt?archiveStatus(profile):'临时验证'}</strong>
+        <button type="button" onClick={()=>setProfile(undefined)}>关闭档案</button>
+        {profile.definition.window && <p>默认窗口 {profile.definition.window} 日 · 可在试验中指定 2～250 日</p>}
         <p>{formula(profile.definition)} {profile.definition.limits}</p>
         <p>至少 {profile.report.minBars} 根 · {unit(profile.definition.unit)} · 缺失不可计算</p>
         <code>{JSON.stringify(profile.definition.formula)}</code>
@@ -382,14 +496,17 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
         <p>引用方 {profile.references?.map(r=>r.name+' v'+r.version).join('、')||'无'}</p>
         {profile.history?.map(h=><button type="button" key={h.version} onClick={()=>profileFor({...profile.definition,version:h.version})}>v{h.version}</button>)}
       </div>}
-    </section>}
-    {section==='规则库' && <section className="cr-panel">
-      {!catalog?.rules.length && <p>暂无自定义规则。先试算，再决定是否保存。</p>}
-      {catalog?.rules.map(r=><div className="cr-info" key={r.definition.id}>
-        <div className="cr-line"><strong>{r.definition.name} · v{r.version}</strong>{r.enabled?'已启用':'已停用'}</div>
-        <p>{r.explanation}</p><button type="button" onClick={()=>load({definition:r.definition,version:r.version,date:catalog.latest})}>对照与管理</button>
+      <IndicatorList catalog={catalog} search={term} add={addCondition} derive={derive} full={full}/>
+      <div className="cr-line"><strong>自定义指标 · {matches.length}</strong><small>档案只读 · 仅复用可用版本</small></div>
+      {!matches.length && <small>{term?'没有匹配的自定义指标。':'保存引用临时指标的规则后，可在这里查看验证档案。'}</small>}
+      {matches.map(a=><div key={a.definition.id} className="cr-line">
+        <button type="button" onClick={()=>profileFor({...a.definition,version:a.version})}>{a.definition.name} · v{a.version} · {archiveStatus(a)}</button>
+        <small>{a.definition.meaning}</small>
+        {available(a) && <button type="button" disabled={full} onClick={()=>addCondition('ref:'+a.definition.id)}>添加到当前试验</button>}
       </div>)}
     </section>}
+    {section==='规则库' && catalog && <RuleLibrary catalog={catalog} readOnly={readOnly} factsToken={props.factsToken??0}
+      refresh={refresh} derive={derive} manage={r=>load({definition:r.definition,version:r.version,date:catalog.latest},scope)}/>}
   </div>
 }
 

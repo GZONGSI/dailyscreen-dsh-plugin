@@ -8,7 +8,7 @@ from statistics import median
 
 from ..statistics.store import current_groups
 from ..timekit import BEIJING, utc_stamp
-from . import board_statistics, builtin, daily, history, indicators, parameters
+from . import board_statistics, builtin, daily, history, indicators, parameters, rule_library
 from .admission import digest
 from .formula import TREND, Series, compile_formula
 from .models import invalid, normalize_date
@@ -291,6 +291,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     items.sort(key=order)
     return dict(targetDate=target.isoformat(), importDays=limit, coverage=info, counts=counts, performance=performance,
                 baseVersion=base_version, parameters=params, items=items,
+                core=rule_library.core(base, base_version, params) if base else None,
                 before=explain(original, old_fields) if original else parameters.RULES[base][0] if base else "跟踪范围全部",
                 after=explain(d, fields), fields=[f for f, _ in fields])
 
@@ -301,17 +302,6 @@ def rule_row(d, rows, enabled, existing=False):
                             minBars=max((f.get("minBars") or f.get("window") or 1) +
                                         m.get("offset", 0) + int(m.get("metric") in ("return", "rising"))
                                         for m, (f, _) in zip(d["measures"], fields))))
-
-
-def library(rows):
-    current = indicators.heads(rows)
-    rules = []
-    for k, v in current.items():
-        r = rows[k, v]
-        if r["kind"] == "rule" and "measures" in r["definition"]:
-            rules.append(dict(definition=r["definition"], version=v, enabled=r["enabled"],
-                              explanation=r["report"]["conditions"], verifiedAt=r["verifiedAt"]))
-    return rules
 
 
 def prepare(conn, spec):
@@ -382,7 +372,7 @@ def query(core, data):
             if data.get("poll"):
                 return dict(mode=mode, draft=draft)
             rows = indicators.load(conn)
-            return dict(mode=mode, draft=draft, rules=library(rows), examples=examples(rows),
+            return dict(mode=mode, draft=draft, **rule_library.catalog(conn, rows, METRICS), examples=examples(rows),
                         latest=parameters.latest(conn, core._clock()), groups=current_groups(conn), metrics=METRICS, operators=OPS)
         spec = data["rule"]
         now = core._clock()

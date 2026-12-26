@@ -348,7 +348,7 @@ def query(core, data):
             items = []
             for k, v in current.items():
                 row = rows[k, v]
-                if not term and (row["status"] != "active" or (k, v) in paused):
+                if "search" not in spec and (row["status"] != "active" or (k, v) in paused):
                     continue
                 d = row["definition"]
                 if row["kind"] == "indicator" and term in json.dumps(d, ensure_ascii=False).casefold():
