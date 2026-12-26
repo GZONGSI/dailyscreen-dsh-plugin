@@ -236,6 +236,9 @@ function makeRefCore(options: {
         }
       }
       if (kind === 'collaboration.session') return { session: fakeSession() }
+      if (kind === 'monitoring.daily.creation' && input?.export) {
+        return { markdown: '# 规则比较\n\n<示例>\n', snapshot: 'fixed' }
+      }
       if (kind === 'market.analysis') {
         return (options.analysis ?? defaultAnalysis)(input ?? {})
       }
@@ -902,4 +905,22 @@ test('成果 validate 对缺失戳的文件返回缺失项；不存在时返回 
     { callId: 'outcome-missing', agent },
   ) as { error: { code: string } }
   assert.equal(missing.error.code, 'file-read-failed')
+})
+
+test('普通会话的规则比较导出使用原规则快照，写后读回 Markdown 和独立 HTML', async () => {
+  const { adapter, ctx, fs, calls } = makeAdapter()
+  try {
+    const agent = fakeAgent()
+    await enterResearch(ctx, agent)
+    const rule = { definition: { id: 'pullback' }, snapshot: 'fixed' }
+    for (const format of ['markdown', 'html']) {
+      const result = await tool(ctx,'dailyscreen_outcome').execute({ action:'comparison', rule, format },
+        {agent, callId: 'export-'+format}) as {path:string;validation:{valid:boolean}}
+      assert.ok(result.validation.valid)
+      const content = fs.files.get(result.path)!.toString('utf8')
+      assert.ok(content.includes(format === 'html' ? '&lt;示例&gt;' : '<示例>'))
+    }
+    assert.deepEqual(calls.find(c=>c.kind==='monitoring.daily.creation')?.input,
+      {sessionId:agent.id, rule, export:true})
+  } finally { adapter.dispose() }
 })

@@ -72,6 +72,7 @@ import {
 import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
+import creationCss from './creation.css'
 import monitoringCss from './monitoring.css'
 import dailyCss from './daily.css'
 import liteLogo from './lite-logo.svg'
@@ -137,7 +138,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${creationCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return

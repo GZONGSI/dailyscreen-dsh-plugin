@@ -96,18 +96,18 @@ test('旧榜查询和写入口全部退役', async () => {
 })
 test('每日榜单只读和写入分流，限制来源、身份与方法', async () => {
   reads.length = executions.length = 0
-  for (const op of ['signal','parameters','trial','preview','board','statistics','results']) {
+  for (const op of ['signal','creation','parameters','trial','preview','board','statistics','results']) {
     assert.equal((await post('/monitoring/daily/'+op,{})).status,200)
     assert.equal(reads.at(-1)?.kind,'monitoring.daily.'+op)
   }
-  for (const op of ['apply','control','evaluate']) {
+  for (const op of ['apply','control','evaluate','publish']) {
     const path='/monitoring/daily/'+op
     assert.equal((await fetch(url(path))).status,405)
     assert.equal((await post(path,{})).status,400)
     assert.equal((await post(path,{requestId:'a'},{origin:'https://evil.example'})).status,403)
     assert.equal((await post(path,{requestId:op,input:{}})).status,200)
   }
-  assert.equal(executions.length,3)
+  assert.equal(executions.length,4)
 })
 test('宿主认证在监控路由之前生效，路由本身不绕过连接守卫', async () => {
   authRejection = 401

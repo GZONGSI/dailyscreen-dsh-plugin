@@ -6,7 +6,7 @@ import uuid
 
 from ..classification.models import TARGET_STATES
 from ..domain import DomainError, request_fingerprint
-from ..monitoring import indicators, parameters
+from ..monitoring import creation, indicators, parameters
 from ..request_context import current_context
 from ..timekit import utc_stamp
 from . import store, history
@@ -14,7 +14,7 @@ from .models import invalid
 
 MODES = ("read", "smart", "auto")
 IMPORTANT = {"note.delete", "group.delete"}
-ACTIONS = {*TARGET_STATES, "indicator", "parameters", "join", "leave", "star", "note.create", "note.update",
+ACTIONS = {*TARGET_STATES, "custom", "indicator", "parameters", "join", "leave", "star", "note.create", "note.update",
            "note.delete", "group.create", "group.rename", "group.delete"}
 
 
@@ -76,13 +76,15 @@ def facts(conn, item):
     return result
 
 
-def prepare(core, conn, item):
+def prepare(core, conn, item, sid=None):
     """将受限工具参数投影为已核验的命令。绝不接受外部命令名、版本或批准位。"""
     if not isinstance(item, dict) or not isinstance(item.get("action"), str) or item["action"] not in ACTIONS:
         raise invalid("不支持的业务动作")
     if any(k in item for k in ("mode", "actor", "approved", "expectedRevision", "expectedVersion", "expectedVersions")):
         raise invalid("模型不能填写批准、身份、模式或版本")
     action = item["action"]
+    if action == "custom":
+        return creation.plan(core, conn, item, sid)
     if action == "indicator":
         return indicators.plan(conn, item)
     before = facts(conn, item)
@@ -196,9 +198,9 @@ def run_item(core, conn, row, actor, now, prepared_change=None):
         stamp = utc_stamp(now)
         result = indicators.apply(conn, row["args"], stamp)
         if not core.storage.record_receipt_in(
-            conn, request_id=row["requestId"], command_name="indicator", actor_id=actor,
+            conn, request_id=row["requestId"], command_name=row["item"]["action"], actor_id=actor,
             status="committed", created_at=stamp, result=result,
-            fingerprint=request_fingerprint(actor, "indicator", row["args"]),
+            fingerprint=request_fingerprint(actor, row["item"]["action"], row["args"]),
         ):
             raise invalid("指标操作已结算，请核对原回执")
         return result
@@ -225,14 +227,14 @@ def preview(core, conn, items, actor, now, allowed):
     if not isinstance(items, list) or not 1 <= len(items) <= 2000:
         raise invalid("请一次提交完整明细，最多 2000 个动作")
     changes, unchanged = [], []
-    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") in ("parameters", "indicator") for i in items):
+    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") in ("parameters", "indicator", "custom") for i in items):
         raise invalid("请将指标或参数作为一条完整变更提交")
     conn.execute("SAVEPOINT business_preview")
     try:
         for item in items:
             if isinstance(item, dict) and item.get("action") == "star":
                 item = {k: v for k, v in item.items() if k != "reason"}
-            row = prepare(core, conn, item)
+            row = prepare(core, conn, item, actor)
             if not row:
                 unchanged.append(item)
                 continue
@@ -540,7 +542,7 @@ def manage(core, request, data):
             raise invalid("计划进度已变化，请读取回执")
         try:
             with core.storage.transaction():
-                fresh = prepare(core, conn, row["item"])
+                fresh = prepare(core, conn, row["item"], sid)
                 if (not fresh or fresh["before"] != row["before"] or fresh["args"] != row["args"]
                         or fresh["important"] != row["important"]
                         or row["item"]["action"] == "group.delete" and fresh["effect"] != row["effect"]):

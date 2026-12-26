@@ -75,7 +75,7 @@ from .market.service import (
     READ_STATISTICS as MARKET_STATISTICS,
     READ_UPDATE as MARKET_UPDATE,
 )
-from .monitoring import boards, daily, history as daily_history, indicators, parameters
+from .monitoring import boards, creation, daily, history as daily_history, indicators, parameters
 from .monitoring.service import MonitoringService
 from .observation.service import (
     public_view_position,
@@ -257,6 +257,8 @@ class Core:
             with self.storage.transaction() as conn:
                 history.cleanup(conn, self._clock())
                 business.interrupt(conn, utc_stamp(self._clock()))
+        self.creation_drafts = {}
+        self.creation_previews = {}
         self._commands: dict[str, CommandSpec] = {
             "smoke.echo": CommandSpec(handler=self._command_smoke_echo),
             IMPORT_SUBMIT: CommandSpec(
@@ -299,6 +301,7 @@ class Core:
             ),
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
+            creation.APPLY: CommandSpec(handler=lambda req, data: creation.publish(self, req, data)),
             daily.RUN: CommandSpec(handler=self._command_daily_evaluate),
             parameters.APPLY: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data)),
             parameters.CONTROL: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data, control=True)),
@@ -524,6 +527,8 @@ class Core:
             return self.collaboration.read_conflicts(payload)
         if kind in (boards.BOARD, boards.STATISTICS):
             return boards.read(self, kind, payload or {})
+        if kind == creation.READ:
+            return creation.query(self, payload or {})
         if kind == indicators.READ:
             return indicators.query(self, payload or {})
         if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):

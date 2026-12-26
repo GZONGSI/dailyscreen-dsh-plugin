@@ -12,6 +12,7 @@ export const descriptions = {
   auto: '仅在本次明确任务中，AI 可自行选择并直接处理最多 50 项常规变更。重要变更仍须确认。指定范围行情可超过 200 只。',
 }
 const actions: Record<string, string> = {
+  custom: '自定义规则',
   indicator: '指标变更',
   parameters: '调整每日规则参数',
   later: '稍后处理', dismiss: '暂不关注', clear: '清理归类任务', reclassify: '重新归类',
@@ -31,6 +32,20 @@ function fields(value: unknown): string {
   if (value && typeof value === 'object') return Object.entries(value).map(([k, v]) =>
     (k === 'groupIds' ? '观察组' : k) + ' ' + fields(v)).join('，') || '无'
   return typeof value === 'boolean' ? (value ? '开启' : '关闭') : String(value ?? '无')
+}
+
+function RuleChange({ effect }: { effect: Record<string, unknown> }) {
+  const rule = effect.definition as { name:string; display:{type:string; chart:number; direction:string; sort:number; columns:number[]} }
+  const counts = effect.counts as Record<string,number>
+  const view = rule.display
+  return <div>
+    {effect.enabled ? '启用' : effect.wasEnabled ? '停用' : '保存为停用'} · {rule.name} v{String(effect.version)}
+    <div>{String(effect.before)} → {String(effect.after)}</div>
+    <div>{String(effect.targetDate)} · 近 {String(effect.importDays)} 个交易日导入及观察组 · {counts.total} 只</div>
+    <div>符合 {counts.before} → {counts.after}，保留 {counts.kept}，新增 {counts.added}，排除 {counts.removed}，缺口 {counts.gap}</div>
+    {effect.admission === true && <div>同时验证入库趋势效率</div>}
+    <div>{view.type} · 显示 {view.columns.map(i=>i+1).join('、')} 列 · 第 {view.sort+1} 列{view.direction==='asc'?'升序':'降序'} · {view.chart} 日走势</div>
+  </div>
 }
 
 function target(i: Record<string, unknown>) {
@@ -55,6 +70,7 @@ function OperationItem({ row, active, undo }: {
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
+      {i.action === 'custom' && <RuleChange effect={row.effect} />}
       {i.action === 'indicator' && <div>
         {({ save: '验证入库与同步更新', delete: '删除全部试验版本', fault: '标记异常并暂停关联计算', archive: '归档' } as Record<string, string>)[String(row.effect.operation)]}
         {String((i.indicator as Record<string, unknown>)?.reason ?? '')}

@@ -124,6 +124,7 @@ const required = [
   'resources/page-assistant/connect.js',
   'resources/page-assistant/README.md',
   'skills/dailyscreen-collaboration/SKILL.md',
+  'skills/dailyscreen-creation/SKILL.md',
   'skills/dailyscreen-method-selection-review/SKILL.md',
 ]
 const missing = required.filter((file) => !entries.includes(file))

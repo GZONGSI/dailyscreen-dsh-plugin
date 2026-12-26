@@ -1,5 +1,6 @@
 import * as React from 'react'
 import type { Board } from './daily-model.ts'
+import { CreationWorkspace } from './creation-workspace.tsx'
 import { DailyBoards } from './daily-boards.tsx'
 import { BusinessStats } from './business-stats.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
@@ -7,7 +8,7 @@ import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
 
-type PageId = 'daily' | 'business' | 'research'
+type PageId = 'daily' | 'business' | 'research' | 'creation'
 type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
 type Range = { start: string; end: string }
@@ -71,7 +72,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const { narrow } = props
   const [page, setPage] = React.useState<PageId>('daily')
   const [dates, setDates] = React.useState<Record<PageId, Selection>>({
-    daily: boardDefault, business: naturalDefault, research: naturalDefault,
+    daily: boardDefault, creation: naturalDefault, business: naturalDefault, research: naturalDefault,
   })
   const [view, setView] = React.useState(0)
   const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
@@ -156,6 +157,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           <nav className="ds-monitor-primary" aria-label="监控统计页面">
             {([
               ['daily', '规则榜单'],
+              ['creation', '规则创造'],
               ['business', '业务统计'],
               ['research', '研究成果'],
             ] as Array<[PageId, string]>).map(([id, label]) => (
@@ -163,7 +165,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 onClick={() => { setPopup(null); setPage(id) }}>{label}</button>
             ))}
           </nav>
-          <div className="ds-monitor-range">
+          {page !== 'creation' && <div className="ds-monitor-range">
             <div className="ds-monitor-steps">
               {!narrow && <button type="button" aria-label={daily ? '前一交易日' : '上一周期'}
                 disabled={daily ? index <= 0 : !range} onClick={() => step(-1)}>‹</button>}
@@ -204,9 +206,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 {recentPeriods.map(n => <option key={n} value={n}>近 {n} 日</option>)}
               </select>
             )}
-          </div>
+          </div>}
         </div>
       </header>
+      <div hidden={page !== 'creation'}>
+        <CreationWorkspace {...props} active={props.active && page === 'creation'} />
+      </div>
       <div hidden={!daily}>
         <DailyBoards {...props} active={props.active && daily} day={dates.daily.anchor} view={view}
           setView={setView} period={typeof period === 'number' ? period : 0} start={start}

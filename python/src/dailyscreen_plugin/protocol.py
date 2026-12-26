@@ -83,6 +83,7 @@ READ_KINDS = (
     "monitoring.daily.results",
     "monitoring.daily.board",
     "monitoring.daily.statistics",
+    "monitoring.daily.creation",
     "monitoring.daily.indicators",
     "monitoring.daily.parameters",
     "monitoring.daily.preview",
@@ -131,6 +132,7 @@ COMMANDS = (
     "collaboration.conflict.choose",
     "collaboration.conflict.commit",
     "monitoring.daily.evaluate",
+    "monitoring.daily.publish",
     "monitoring.daily.apply",
     "monitoring.daily.control",
 )

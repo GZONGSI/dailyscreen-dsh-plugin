@@ -239,6 +239,7 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
   const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/creation.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/daily.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8')].join('\n')
@@ -1806,7 +1807,7 @@ test('窄栏只留日历图标，快捷区间以选中的截止日计算，切�
   assert.equal(elementText(trigger()), '')
   assert.equal(trigger().props?.title, dates[5])
   assert.equal(trigger().props?.['data-highlight'], undefined)
-  assert.equal(nodes().filter(n => n.type === 'button').length, 4)
+  assert.equal(nodes().filter(n => n.type === 'button').length, 5)
   const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
   ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '5' } })
   assert.equal(board().view, 2)
@@ -1824,7 +1825,7 @@ test('窄栏只留日历图标，快捷区间以选中的截止日计算，切�
   assert.equal(board().day, '')
 })
 
-test('监控一级页签依次是规则榜单、业务统计、研究成果', async () => {
+test('监控一级页签依次是规则榜单、规则创造、业务统计、研究成果', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
@@ -1835,7 +1836,7 @@ test('监控一级页签依次是规则榜单、业务统计、研究成果', as
     const labels = collectElements(nav.children)
       .filter((element) => element.type === 'button')
       .map((element) => elementText(element.children).trim())
-    assert.deepEqual(labels, ['规则榜单', '业务统计', '研究成果'])
+    assert.deepEqual(labels, ['规则榜单', '规则创造', '业务统计', '研究成果'])
   } finally {
     fetchStub.restore()
   }

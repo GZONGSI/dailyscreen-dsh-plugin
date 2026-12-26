@@ -34,8 +34,17 @@ def refs(expr):
                 yield from refs(child)
 
 
+def definition_refs(d):
+    if "measures" in d:
+        for m in d["measures"]:
+            if "ref" in m:
+                yield m["ref"]
+    else:
+        yield from refs(d["formula"])
+
+
 def dependencies(row):
-    return {(ref[1], ref[2]) for ref in refs(row["definition"]["formula"])}
+    return {(ref[1], ref[2]) for ref in definition_refs(row["definition"])}
 
 
 def affected(rows, roots):
@@ -54,6 +63,9 @@ def describe(key, row):
 
 
 def version_row(d, rows, deadline, *, previous=None):
+    if "measures" in d:
+        from .creation import rule_row
+        return rule_row(d, rows, previous["enabled"], existing=True)
     report = verify(d, rows, deadline, existing=bool(previous))
     result = dict(kind="indicator", definition=d, status="active", report=report)
     if previous:
@@ -88,7 +100,11 @@ def record_usage(conn, key, version, day):
     """正式结果发布在同一事务内记录使用区间，试算不调用。"""
     rows = load(conn)
     row = rows[key, version]
-    compile_formula(row["definition"], rows, existing=True)
+    if "measures" in row["definition"]:
+        from .creation import validate
+        validate(row["definition"], rows, existing=True)
+    else:
+        compile_formula(row["definition"], rows, existing=True)
     if row["status"] == "fault":
         raise invalid("异常版本暂停计算")
     usage = row.get("usage", [day, day])
@@ -159,7 +175,7 @@ def candidate(rows, d, base):
             if prior["status"] == "fault":
                 raise invalid(f"{k} 已异常，需单独修复")
             derived = deepcopy(prior["definition"])
-            for ref in refs(derived["formula"]):
+            for ref in definition_refs(derived):
                 if (ref[1], ref[2]) in changed:
                     ref[2] += 1
             batch[k[0], k[1]+1] = version_row(derived, rows | batch, deadline, previous=prior)
@@ -263,6 +279,8 @@ def query(core, data):
                 raise invalid("版本不存在")
             row = rows[key, v]
             d = row["definition"]
+            if "measures" in d and "securityId" in data:
+                raise invalid("组合规则请在创造工作台试算")
             result = dict(**row, version=v, paused=(key, v) in paused,
                           history=[describe(k, r) for k, r in rows.items() if k[0] == key],
                           references=[describe(k, rows[k]) for k in sorted(affected(rows, {(key, v)}))])

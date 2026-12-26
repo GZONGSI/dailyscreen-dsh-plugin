@@ -562,7 +562,8 @@ export interface DailyscreenReadArgs {
 }
 
 export interface DailyscreenMonitorArgs {
-  action: 'parameters' | 'trial' | 'daily' | 'indicator'
+  action: 'parameters' | 'trial' | 'daily' | 'indicator' | 'creation'
+  rule?: import('./protocol.ts').JsonObject
   indicator?: import('./protocol.ts').JsonObject
   dayOffset?: number
   snapshot?: string
@@ -577,7 +578,9 @@ export interface DailyscreenMonitorArgs {
 }
 
 export interface DailyscreenOutcomeArgs {
-  action: 'prepare' | 'save' | 'validate'
+  action: 'prepare' | 'save' | 'validate' | 'comparison'
+  rule?: import('./protocol.ts').JsonObject
+  contextRef?: string
   format?: OutcomeFormat
   title?: string
   purpose?: string

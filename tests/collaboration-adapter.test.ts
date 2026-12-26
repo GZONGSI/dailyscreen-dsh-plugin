@@ -969,7 +969,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ;(parent as unknown as { ctx: unknown }).ctx = { skills: parentSkills.service }
   ctx.emit('agent/created', { agent: parent })
   await tick()
-  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '已关联会话注册 Skill')
+  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '已关联会话注册 Skill')
 
   ctx.emit('subagent/start', {
     runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
@@ -979,7 +979,7 @@ test('协作 Skill 只注册给已关联会话或已登记子会话，未登记�
   ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
   ctx.emit('agent/created', { agent: registeredChild })
   await tick()
-  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '已登记子会话注册 Skill')
+  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '已登记子会话注册 Skill')
 
   const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
   ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
@@ -1024,7 +1024,7 @@ test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 S
   }
   ctx.emit('agent/created', { agent })
   await tick()
-  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-method-selection-review'], '属性抛错后仍通过 ctx.get 完成注册')
+  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '属性抛错后仍通过 ctx.get 完成注册')
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------
@@ -1381,6 +1381,20 @@ test('三榜参数试算与正式结果沿用输入范围，改参经单个业�
   assert.deepEqual(plans.map(c => c.command?.input?.items), [items])
   assert.ok(String(plans[0]?.command?.input?.source).includes('不要把' + quote))
   adapter.dispose()
+})
+
+test('规则创造试算从真实会话固定身份和引用范围，不能由模型放宽', async () => {
+  const { adapter, ctx, calls } = makeAdapter(makeRefCore())
+  try {
+    const agent = fakeAgent('session-1')
+    await enterWithReference(ctx, agent, 'custom', [CONTEXT_REF])
+    const tool = ctx.tools.find(t => t.name === 'dailyscreen_monitor')!
+    const rule = { definition: { id: 'pullback' }, op: 'save' }
+    await tool.execute({ action: 'creation', rule, sessionId: 'other', securityIds: ['600519.SH'] },
+      { agent, callId: 'trial' })
+    assert.deepEqual(calls.find(c => c.kind === 'monitoring.daily.creation')?.input,
+      { sessionId: agent.id, rule, share: true, securityIds: ['600000.SH'] })
+  } finally { adapter.dispose() }
 })
 
 test('指标准入只读验证不取证券，指定试算保留页面范围', async () => {

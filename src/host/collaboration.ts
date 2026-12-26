@@ -615,7 +615,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       idleTimeoutMs: options.hold?.idleTimeoutMs,
       guardStart: this.#core.withNativeEffect,
     })
-    const skills = ['dailyscreen-collaboration', ...BUILTIN_RESEARCH_METHODS]
+    const skills = ['dailyscreen-collaboration', 'dailyscreen-creation', ...BUILTIN_RESEARCH_METHODS]
     for (const name of skills) {
       try {
         const skill = readSkillMarkdown(join(options.pluginRoot, 'skills', name, 'SKILL.md'))
@@ -1292,6 +1292,18 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
+    if (action === 'creation') {
+      const sessionId = exec.agent?.id
+      if (!sessionId) throw new CollaborationToolFailure('input-missing', '需要真实会话')
+      const input: JsonObject = { sessionId }
+      if (args.rule) {
+        const scope = await this.#researchScope({ kind: 'scope', contextRef: args.contextRef }, exec)
+        if (scope.source !== 'query') input.securityIds = scope.securities.map(s => s.securityId)
+        input.rule = args.rule
+        input.share = true
+      }
+      return this.#core.read('monitoring.daily.creation', input)
+    }
     if (action === 'indicator') {
       const input: JsonObject = { indicator: args.indicator ?? {} }
       if (args.securityId !== undefined) {
@@ -1363,6 +1375,29 @@ export class CollaborationAdapter implements CollaborationToolHost {
     exec: CollaborationToolExecution,
   ): Promise<Record<string, unknown>> {
     const action = args.action
+    if (action === 'comparison') {
+      this.#assertParent(exec)
+      if (!args.rule || !exec.agent?.id || !['markdown', 'html'].includes(args.format ?? 'markdown')) {
+        throw new CollaborationToolFailure('invalid-input', '请提供完整试算规则与依据，格式仅支持 Markdown 或 HTML')
+      }
+      const scope = await this.#researchScope({ kind: 'scope', contextRef: args.contextRef }, exec)
+      const input: JsonObject = { sessionId: exec.agent.id, rule: args.rule, export: true }
+      if (scope.source !== 'query') input.securityIds = scope.securities.map(s => s.securityId)
+      const report = await this.#core.read('monitoring.daily.creation', input)
+      if (typeof report.markdown !== 'string') throw new CollaborationToolFailure('invalid-input', '缺少试算报告')
+      const html = args.format === 'html'
+      const text = html ? '<!doctype html><html lang="zh"><meta charset="utf-8"><title>规则比较</title>'
+        + '<style>pre{white-space:pre-wrap;max-width:90ch;margin:3em auto;line-height:1.8}</style><pre>'
+        + report.markdown.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;') + '</pre></html>'
+        : report.markdown
+      const path = OUTCOME_DEFAULT_DIRECTORY + '/规则比较-' + randomUUID() + (html ? '.html' : '.md')
+      const write = await this.#writeOutcomeFile(exec, { path, format: html ? 'html' : 'markdown', text, bytes: null })
+      const read = await readOutcomeFile(this.#outcomeEnvironment(), {
+        path: write.displayPath, cwd: exec.agent.session?.header?.cwd, signal: exec.signal, maxBytes: 8 * 1024 * 1024,
+      })
+      return { action, path: write.displayPath, absolutePath: write.absolutePath, snapshot: report.snapshot,
+        validation: { valid: new TextDecoder().decode(read.bytes) === text } }
+    }
     if (action === 'save') this.#assertParent(exec)
     if (action === 'validate') return this.#validateOutcomeFileTool(args, exec)
     if (action !== 'prepare' && action !== 'save') {
