@@ -505,7 +505,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
         setError(messageOf(cause))
         await load(false, true)
       } else {
+        // 原请求交由工作台核对，不能再让模态选组框挡住核对入口。
         setPendingObservation(operation)
+        setRowPanel(null)
       }
       return false
     } finally {

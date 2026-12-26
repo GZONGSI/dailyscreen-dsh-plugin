@@ -241,6 +241,7 @@ class NativeUi {
 
   /** 点原生「新建会话」；返回新出现的原生 session id（必须不在用过集合里）。 */
   async newSession(usedIds) {
+    const previous = await this.currentSessionId()
     const seen = []
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const clicked = await this.evaluate(`(() => {
@@ -250,10 +251,12 @@ class NativeUi {
         return 'clicked'
       })()`)
       if (clicked !== 'clicked') throw new Error(`原生「新建会话」按钮不可点击（${clicked}）`)
-      await sleep(900)
-      const sessionId = await this.currentSessionId()
+      const sessionId = await poll(async () => {
+        const id = await this.currentSessionId()
+        return id !== previous && !usedIds.has(id) ? id : null
+      }, 3_000, 100)
       seen.push(sessionId)
-      if (typeof sessionId === 'string' && sessionId !== '' && !usedIds.has(sessionId)) {
+      if (sessionId) {
         const composer = await poll(() => this.evaluate(`document.querySelector(${JSON.stringify(COMPOSER_SELECTOR)}) !== null`), 10_000)
         if (composer !== true) throw new Error(`新会话 ${sessionId} 没有出现原生输入区`)
         return { sessionId, attempts: attempt + 1, seen }
@@ -437,27 +440,20 @@ class NativeUi {
 
   /** 打开独立主区工作台（侧栏 DailyScreen 条目）；右栏开着时不能拿它当主区。 */
   async openMainWorkbench() {
-    const surface = await this.evaluate(`(() => {
-      const el = document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench')
-      return el !== null && el.getBoundingClientRect().width > 0
-    })()`)
-    if (surface === true) return 'open'
-    const clicked = await this.evaluate(`(() => {
-      const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
-      const entry = [...document.querySelectorAll('*')].find((el) => {
-        const label = el.getAttribute('aria-label') ?? ''
-        const title = el.getAttribute('title') ?? ''
-        return (label === '${PANEL_LABEL}' || title === '${PANEL_LABEL}') && visible(el)
-      })
-      if (entry === undefined) return 'missing'
+    // 宿主先渲染外壳，再注册插件条目。等入口出现后只点一次，避免重复切换。
+    const opened = await poll(() => this.evaluate(`(() => {
+      const root = document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench')
+      if (root?.offsetWidth) return true
+      const entry = [...document.querySelectorAll('[aria-label="${PANEL_LABEL}"], [title="${PANEL_LABEL}"]')]
+        .find(el => el.getBoundingClientRect().width > 0 && !el.disabled)
+      if (!entry) return false
       entry.click()
-      return 'clicked'
-    })()`)
-    if (clicked !== 'clicked') return clicked
-    const ready = await poll(() => this.evaluate(`(() => {
-      const el = document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench')
-      return el !== null && el.getBoundingClientRect().width > 0
+      return true
     })()`), 20_000)
+    if (!opened) return 'missing'
+    const ready = await poll(() => this.evaluate(`
+      !!document.querySelector('[data-dailyscreen-surface="main"].dailyscreen-workbench .ds-nav [aria-current="page"]')?.offsetWidth
+    `), 20_000)
     return ready === true ? 'open' : 'hidden'
   }
 

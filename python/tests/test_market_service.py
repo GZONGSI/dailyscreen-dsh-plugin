@@ -163,6 +163,8 @@ class MarketTestBase(unittest.TestCase):
             catalog=CATALOG,
             market_fixture=self.fixture,
             market_run_inline=True,
+            # 保持本轮行情刷新写入的日历范围，避免监控在两次读取之间补入更早月份。
+            monitoring_auto=False,
         )
 
     def _close(self) -> None:

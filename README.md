@@ -172,7 +172,9 @@ pnpm test
 pnpm run test:python
 ```
 
-打包使用 `pnpm run pack:plugin`。隔离宿主安装、双端业务链与适配验收步骤见[开发与打包](docs/development.md)和[测试与恢复](docs/testing-and-recovery.md)；`pnpm run wencai:verify` 使用本地样本验证页面助手连接、分页和交接，不消耗问财查询额度。
+开发环境已安装 pytest 和 pytest-xdist 时，可用 **`pnpm run test:all`** 一次完成构建、类型检查和两套全量测试。
+
+改动插件后用 `pnpm run pack:plugin` 打包一次。运行 **`pnpm run verify:smoke`** 并行核对 Web 和官方桌面内置宿主。涉及归类、观察、笔记等交互时跑 `pnpm run verify:workbench`，统计监控改动可直接跑 `pnpm run verify:stats`。原生窗口、升级恢复及其他专项见[开发与打包](docs/development.md)和[测试与恢复](docs/testing-and-recovery.md)。`pnpm run wencai:verify` 使用本地样本验证页面助手连接、分页和交接，不消耗问财查询额度。
 
 [项目定位](docs/adr/0007-screen-and-pick-positioning.md) · [协作约定](AGENTS.md) · [架构](docs/architecture.md) · [开发与打包](docs/development.md) · [测试与恢复](docs/testing-and-recovery.md) · [旧 Research 资料迁移](docs/research-retirement/README.md)
 

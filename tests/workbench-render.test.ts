@@ -3820,6 +3820,48 @@ test('候选：迟到的队列读取不覆盖另一入口已经推进的位置',
   }
 })
 
+test('候选：选组提交结果未知时关闭弹窗，按原请求核对观察结果且不重复写入', async () => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const row = candidateRow('A', '000001')
+  const command = {
+    name: 'observation.observe', requestId: 'observe-1',
+    input: { candidateId: 'A', expectedRevision: 1, groupIds: ['g1'], expectedGroups: [{ groupId: 'g1', revision: 1 }] },
+  }
+  const stub = stubFetch(url => {
+    if (url.includes('/candidates')) return candidateQueue([row], { position: 1, revision: 0, viewedIds: ['A'] })
+    if (url.endsWith('/execute')) throw new Error('提交后断链')
+    if (url.endsWith(`/receipt?requestId=${command.requestId}`)) {
+      return { receipt: { requestId: command.requestId }, result: { nextStep: '已加入观察。' } }
+    }
+    throw new Error(`未预期的请求：${url}`)
+  })
+  const render = () => collectElements(runtime.render(workspace.CandidateWorkspace, { active: true, surface: 'main' }))
+  const picker = (nodes: ElementLike[]) => nodes.find(node => node.props?.onObservationSubmit)
+  try {
+    render()
+    await tick()
+    const card = render().find(node => node.type === workspace.CandidateDetailCard)
+    ;(card?.props as CandidateCardProps).onAction!('observe')
+    const submit = picker(render())?.props?.onObservationSubmit as (command: unknown) => Promise<boolean>
+    await submit(command)
+    const pending = render()
+    assert.equal(picker(pending), undefined, '选组弹窗不能挡住核对入口')
+    const retry = pending.find(node => node.type === 'button' && elementText(node.children) === '核对观察结果')
+    assert.equal(retry?.props?.disabled, false)
+    ;(retry?.props?.onClick as () => void)()
+    await tick()
+    const writes = stub.calls.filter(call => call.url.endsWith('/execute'))
+    assert.equal(writes.length, 1, '已有回执时不重复提交')
+    assert.equal(JSON.parse(writes[0]!.body!).requestId, command.requestId)
+    assert.equal(stub.calls.filter(call => call.url.includes('/receipt?')).length, 1)
+    assert.ok(render().some(node => node.props?.role === 'status' && elementText(node.children).includes('已加入观察')))
+  } finally {
+    stub.restore()
+  }
+})
+
 test('候选：保存成功而回执未知时，重试读旧快照并按最新事实回位', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)

@@ -163,19 +163,21 @@ class CoreProcess:
 
 
 def _pid_alive(pid: int) -> bool:
-    """按 PID 判断进程是否仍存在（Windows 用 OpenProcess，避免 os.kill 误杀）。"""
+    """按 PID 判断进程是否仍在运行。"""
     if pid <= 0:
         return False
     if os.name == "nt":
-        import ctypes
+        import _winapi
 
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
+        # Popen 持有句柄时，已退出的进程仍可 OpenProcess。检查进程是否已发出退出信号。
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError:
             return False
         try:
-            return True
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except OSError:

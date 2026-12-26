@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dailyscreen_plugin import protocol  # noqa: E402
 from dailyscreen_plugin.server import DRAINING, RUNNING, CoreServer, _Connection  # noqa: E402
 from dailyscreen_plugin.worker_lock import WorkerLock  # noqa: E402
-from support.tcp_client import CoreConnection, CoreProcess, read_endpoint  # noqa: E402
+from support.tcp_client import CoreConnection, CoreProcess, _pid_alive, read_endpoint  # noqa: E402
 
 
 class _FakeStorage:
@@ -229,9 +229,11 @@ class TcpCoreRealProcessTest(unittest.TestCase):
         process = self.start(DAILYSCREEN_CORE_IDLE_SECONDS="0.3")
         record = self.wait_endpoint(process)
         with closing(process.connect()) as connection:
+            self.assertTrue(_pid_alive(record["pid"]))
             self.assertTrue(connection.ping()["ok"])
         code = process.wait(timeout=30)
         self.assertEqual(code, 0)
+        self.assertFalse(_pid_alive(process.process.pid), "Popen 仍持有句柄，子进程已经退出")
         self.assertFalse((self.data_dir / protocol.ENDPOINT_FILE).exists())
         self.assertFalse((self.data_dir / "worker.lock").exists())
         log = (self.data_dir / protocol.LOG_FILE).read_text(encoding="utf-8")

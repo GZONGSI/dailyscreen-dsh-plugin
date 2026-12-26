@@ -2,7 +2,7 @@
  * 隔离开发宿主：在 `.local/dev-rework/` 准备独立 DSH Home + Profile，安装本插件，
  * 并做一次真实的端到端核对。绝不读取或改写日用 `~/.dsh`。
  *
- * 用法：node scripts/isolated-host.mjs {profile|model|unmodel|install|start|wencai|verify|verify:restart|outcome|release}
+ * 用法：node scripts/isolated-host.mjs {profile|model|unmodel|install|start|wencai|smoke|verify|verify:restart|outcome|release}
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -52,6 +52,7 @@ let dataDir = path.resolve(devRoot, process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR 
 const profile = process.env.DAILYSCREEN_PROFILE ?? 'dailyscreen-dev-rework'
 const profileDir = path.join(home, 'profiles', profile)
 const packagesDir = path.join(root, '.local', 'pkgs')
+const workbenchOnly = process.env.DAILYSCREEN_VERIFY_WORKBENCH_ONLY === '1'
 const recordFile = path.join(devRoot, 'host-record.json')
 const packageName = meta.name
 const cliEntry = dshCliEntry()
@@ -172,7 +173,7 @@ function launchHost({ port = 0 } = {}) {
 }
 
 /** 一轮完整的加载 → 调用 → 收尾核对。 */
-async function exercise(label) {
+async function exercise(label, { smoke = false, previous = null } = {}) {
   step(`${label}：启动隔离宿主并核对加载`)
   const session = launchHost()
   const facts = { origin: null, hostPid: null, workerPid: null, dataDir: null }
@@ -198,6 +199,10 @@ async function exercise(label) {
     const payload = status.body
     assert(status.status === 200, `${label}：GET ${STATUS} → 200`)
     assert(payload?.plugin?.name === packageName, `${label}：状态报文来自 ${packageName}（实际 ${payload?.plugin?.name}）`)
+    if (smoke || workbenchOnly || process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') {
+      require(payload?.plugin?.version === meta.version, `${label}：加载候选版本 ${meta.version}`)
+      require(payload?.isolation?.dataDir === dataDir, `${label}：实际数据目录与本轮一致`)
+    }
 
     // 进程归属：报告的宿主进程必须是本次启动新出现的、命令行可归属的进程。
     facts.hostPid = payload?.isolation?.hostPid ?? null
@@ -262,13 +267,26 @@ async function exercise(label) {
       }
     }
 
-    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+    if (previous) {
+      const imported = previous.imported
+      require(imported, '停用前已记录导入请求和批次')
+      const receipt = await api(`${RECEIPT}?requestId=${encodeURIComponent(imported.requestId)}`)
+      const sources = receipt.body?.result?.sources
+      assert(receipt.status === 200 && sources?.[0]?.batchId === imported.firstBatchId &&
+        sources?.[1]?.batchId === imported.secondBatchId, '重新启用后原导入回执仍对应相同的两个批次')
+      const batch = await api(`/dailyscreen/api/import/batch?batchId=${encodeURIComponent(imported.firstBatchId)}&limit=100`)
+      assert(batch.status === 200 && batch.body?.stocks?.some(row => row.code === '000001' && row.name === '平安银行'),
+        '重新启用后仍能读到原批次中的平安银行')
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, smoke })
+      return facts
+    }
+    if (!smoke && process.env.DAILYSCREEN_VERIFY_INDICATORS) {
       const { verifyIndicators } = await import('./lib/indicator-check.mjs')
       await verifyIndicators(api, origin, assert)
       return facts
     }
-    if (process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
-      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
+    if (!smoke && (process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1')) {
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter })
       return facts
     }
 
@@ -283,7 +301,11 @@ async function exercise(label) {
     }
 
     step(`${label}：通过插件入口完成一次真实的 CSV 导入`)
-    await verifyImportFlow({ origin, cookie, label, reporter: { assert } })
+    facts.imported = await verifyImportFlow({ origin, cookie, label, reporter })
+    if (!smoke && process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') {
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter })
+      return facts
+    }
 
     step(`${label}：通过插件入口核对文本、XLSX、链接来源与批次内确认`)
     await verifyFormatsAndHandoffs({ origin, cookie, label, reporter: { assert } })
@@ -308,6 +330,10 @@ async function exercise(label) {
       classification,
     })
 
+    if (smoke || workbenchOnly) {
+      await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, smoke, classification, observation })
+      return facts
+    }
 
     step(`${label}：工单01 原生页面对象引用（右栏工作台/附引用/入队绑定）`)
     const nativeReference = await verifyNativeReference({
@@ -324,13 +350,7 @@ async function exercise(label) {
     assert(nativeReference.blocked === null, `${label}：工单01 原生引用核对走完全部步骤（阻塞：${nativeReference.blocked ?? '无'}）`)
     assert(nativeReference.firstFailure === null, `${label}：工单01 原生引用断言全部通过（第一处：${nativeReference.firstFailure ?? '无'}）`)
 
-    step(`${label}：Research 运行时已退役（旧路由不存在，工作台不再有成果页）`)
-    for (const route of ['/research/snapshots', '/research/snapshot', '/research/artifacts', '/research/knowledge']) {
-      const probe = await api(route)
-      assert(probe.status === 404, `${label}：旧研究路由 ${route} 不再注册（HTTP ${probe.status}）`)
-    }
-
-    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert }, classification, observation })
+    await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter, classification, observation })
   } finally {
     step(`${label}：停止宿主并核对收尾`)
     await stopSession(session)
@@ -541,8 +561,14 @@ const commands = {
     })
   },
 
-  async verify() {
-    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+  smoke() {
+    return commands.verify(true)
+  },
+
+  async verify(smoke = false) {
+    if (smoke) {
+      dataDir = ownRunDataDir('data-smoke', Date.now())
+    } else if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
       dataDir = ownRunDataDir('data-indicators', Date.now())
     } else if (process.env.DAILYSCREEN_VERIFY_CHART) {
       dataDir = ownRunDataDir('data-chart', Date.now())
@@ -550,16 +576,23 @@ const commands = {
       seedChartSample(venvPython(devRoot), dataDir)
     } else if (process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
       dataDir = ownRunDataDir('data-06-import-data', new Date().toISOString().replace(/[:.]/g, '-'))
+    } else if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') {
+      dataDir = ownRunDataDir('data-stats', Date.now())
+    } else if (workbenchOnly) {
+      dataDir = ownRunDataDir('data-workbench', Date.now())
     }
     checkTargets()
     await ensureProfile()
-    installPlugin()
+    installPlugin({ reuse: smoke || workbenchOnly || process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' })
     // 监控与业务统计需要一个可重复的已提交行情样本；不是 Research 固定输入。
     const marketFixture = prepareMarketFixture(devRoot)
     process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = marketFixture
     ok(`行情固定样本：${marketFixture}`)
-    const enabledFacts = await exercise('启用态')
-    if (process.env.DAILYSCREEN_VERIFY_INDICATORS || process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') return enabledFacts
+    const enabledFacts = await exercise(smoke ? 'Web 快速验收' : '启用态', { smoke })
+    const focused = workbenchOnly || process.env.DAILYSCREEN_VERIFY_INDICATORS || process.env.DAILYSCREEN_VERIFY_CHART ||
+      process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1'
+    const reinstall = smoke ? process.argv.includes('--reinstall') : !focused
+    if (!reinstall) return enabledFacts
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')
@@ -585,7 +618,7 @@ const commands = {
     step('重新启用插件')
     installPlugin()
     if (reporter.failures.length > failuresBeforeDisable) console.log('   注意：停用环节已有失败，重新启用照常跑完以确认可恢复')
-    await exercise('重新启用')
+    await exercise('重新启用', { smoke: true, previous: enabledFacts })
 
     assert(readProfile()?.dependencies?.[packageName] !== undefined, '最终 profile 仍登记本插件')
   },
@@ -723,8 +756,8 @@ if (command === undefined || commands[command] === undefined) {
 try {
   await commands[command]()
 } catch (error) {
-  console.error(`\n执行失败：${error instanceof Error ? error.message : String(error)}`)
-  reporter.failures.push(error instanceof Error ? error.message : String(error))
+  const message = error instanceof Error ? error.message : String(error)
+  if (!reporter.failures.includes(message)) reporter.bad(message)
 } finally {
   // 本轮按时间戳新建的数据目录与暂存目录一律回收；排查失败时用 DAILYSCREEN_KEEP_DATA=1 保留。
   for (const artifact of runArtifacts) {

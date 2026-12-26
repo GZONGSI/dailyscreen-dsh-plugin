@@ -85,6 +85,23 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 
 固定样本验证与真实联网验证分别记录；没有网络、登录或模型条件时明确未覆盖。不给无关改动反复跑整套联网测试，也不以覆盖率数字代替关键流程。
 
+### 按改动选择回归范围
+
+| 这次改了什么 | 优先运行 | 需要补充的验证 |
+| --- | --- | --- |
+| 单个规则、排序、筛选或展示文案 | 对应文件，例如 `node --test tests/monitor-preferences.test.ts tests/monitoring-routes.test.ts` 或 `python -m unittest discover -s python/tests -p 'test_daily*.py'` | 改到界面行为再跑对应页面，两端都要验宿主接入 |
+| 跨模块、共享契约或交付候选 | `pnpm run test:all`，包含构建、类型检查、Node 与 Python 全量测试 | 需要验安装产物时，另跑一次 `pnpm run pack:plugin` |
+| 宿主接入、导入、归类、观察、笔记 | 打包后运行 `pnpm run verify:smoke`，两端并行 | 接口验证业务写入与回读，浏览器验证工作台、诊断调用和当前候选卡 |
+| 归类、观察、笔记等页面操作与恢复 | 打包后直接运行 `pnpm run verify:workbench` | 两端覆盖列表与卡片切换、批量操作、丢响应后按原请求核对、编辑冲突与跨页回读。涉及 Web 原生会话引用或完整启停流程时另跑 `pnpm run host:verify` |
+| 三榜、业务统计、研究成果 | 打包后运行 `pnpm run verify:stats`，两端并行 | 包括 CSV 导入、主区、会话右栏、可见图表和明细。只改统计时无需再单独跑导入的所有格式 |
+| 启停、共享 Core、升级恢复 | 停用重装用 `node scripts/isolated-host.mjs smoke --reinstall`，跨进程用 `pnpm run core:verify`，升级用 `pnpm run migration:verify` | 涉及原生窗口、guest 或会话时再用实际 Electron 窗口核对。问财连接与交接先用 `pnpm run wencai:verify` |
+
+全量测试与双端验收分开运行。一次只对同一组隔离 Profile 启动一轮验收。命令依赖、数据目录和不安装 pytest 时的运行方式见[开发与打包](development.md)。
+
+合并重复用例时，按风险保留判断依据。旧 Research 路由的 11 个拒绝用例与同源路由共享 HTTP 服务，协议注册和旧库迁移各自由对应测试保护。新研究成果的文件、方法和预览仍做页面验收。重放、版本冲突、停机收尾和恢复涉及写入可靠性，即使功能长期稳定也要保留。
+
+验收脚本等待可验证的状态。工作台等可见入口和激活的页签，新会话等新的会话 ID。升级后核对目标版本、维护恢复和备份，再等榜单发布、补算空闲。比对操作前后的评估编号时，先确认基线读数稳定。这样可省掉每轮固定的十几秒启动等待，也能在机器较慢时给出具体失败环节。
+
 ## 排障归因与上游检索
 
 DSH 本身仍在持续开发，宿主缺陷和版本回归也是排障对象。遇到启动失败、运行崩溃、异常行为或插件冲突时，结合干净宿主复现，同时核查本插件、插件组合、DSH 自身及运行环境。

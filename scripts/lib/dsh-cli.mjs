@@ -7,9 +7,9 @@
  * 包管理优先使用同版本官方桌面 CLI 自带的 pnpm，避开本机 PATH 上的 pnpm 12 崩溃。
  * 给候选包使用带摘要的文件名，让包管理器重新解析变化后的 tarball。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -156,11 +156,27 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
    * 把 tarball 复制成带内容摘要的文件名；同一版本的其他构建会被清掉。
    * 只有 specifier 变了，pnpm 才会重新解析并复制新代码。
    */
-  function stampedTarball(source = requireTarball()) {
-    const digest = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
+  function stampedTarball(source, { reuse } = {}) {
+    const content = readFileSync(source)
+    const digest = createHash('sha256').update(content).digest('hex').slice(0, 12)
     const base = path.basename(source, '.tgz')
     const stamped = path.join(packagesDir, `${base}-${digest}.tgz`)
-    copyFileSync(source, stamped)
+    const matches = () => existsSync(stamped) && content.equals(readFileSync(stamped))
+    if (!matches()) {
+      // 双端可能同时首次写入。先写完本次计算摘要的字节，再在同目录原子替换。
+      const temporary = `${stamped}.${randomUUID()}.tmp`
+      try {
+        writeFileSync(temporary, content)
+        renameSync(temporary, stamped)
+      } catch (error) {
+        // Windows 下另一端可能已经发布并打开了目标包。
+        if (!matches()) throw error
+      } finally {
+        rmSync(temporary, { force: true })
+      }
+    }
+    // 双端并行使用同一个包，避免在另一端装包期间轮换旧包。
+    if (reuse) return stamped
     // 只清理同一版本的其他构建：`<base>-<12 位摘要>.tgz`。
     // 不能按前缀删——`…core.14` 的前缀也命中 `…core.14-b-<摘要>.tgz`，
     // 那是另一个版本（派生候选）的包，可能是日用 Profile 正在用的。
@@ -180,18 +196,30 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
   }
 
   /** 安装指定 tarball（基线或候选）；不逐文件校验，调用方决定是否校验。 */
-  function installTarball(sourceTarball, { verify = false } = {}) {
+  function installTarball(sourceTarball, { verify = false, reuse = false } = {}) {
     assertProfilePaths()
     if (!existsSync(sourceTarball)) throw new Error(`缺少插件包：${sourceTarball}`)
+    const stamped = stampedTarball(sourceTarball, { reuse })
     if (readProfile()?.dependencies?.[packageName] !== undefined) {
+      if (reuse) {
+        try {
+          checkInstalled(stamped)
+          console.log(`复用逐文件核对一致的安装：${path.basename(stamped)}`)
+          return stamped
+        } catch (error) {
+          console.log(`重新安装候选包：${error.message}`)
+        }
+      }
       console.log(`插件已装，先移除再装以确认真实打包产物：${packageName}`)
       removePlugin()
     }
-    const stamped = stampedTarball(sourceTarball)
     const result = runDsh(['plugin', '--profile', profile, 'add', stamped])
     console.log(tailLines(result.stdout))
-    if (!verify) return stamped
+    if (verify) checkInstalled(stamped)
+    return stamped
+  }
 
+  function checkInstalled(stamped) {
     assertProfilePaths()
     const expected = mkdtempSync(path.join(devRoot, '.candidate-package-'))
     assertInsideDev(devRoot, expected, '候选包校验目录')
@@ -202,12 +230,11 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     } finally {
       rmSync(expected, { recursive: true, force: true })
     }
-    return stamped
   }
 
   /** 通过官方插件管理器安装候选包，再逐文件验证。 */
-  function installPlugin() {
-    return installTarball(requireTarball(), { verify: true })
+  function installPlugin({ reuse = false } = {}) {
+    return installTarball(requireTarball(), { verify: true, reuse })
   }
 
   function verifyInstalled(stamped, expected) {

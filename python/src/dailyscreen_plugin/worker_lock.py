@@ -20,9 +20,6 @@ class WorkerLock:
         # guard 永不删除：POSIX 下删掉会让新旧 inode 各持有一把锁。
         self._file = (data_dir / "worker.guard").open("a+b")
         self._record = data_dir / WORKER_LOCK
-        if self._file.seek(0, 2) == 0:
-            self._file.write(b"\0")
-            self._file.flush()
         self._file.seek(0)
         try:
             if os.name == "nt":
@@ -35,6 +32,10 @@ class WorkerLock:
             self._file.close()
             raise WorkerBusyError(f"数据目录 {data_dir} 已有活动 Core worker") from error
         try:
+            # 首次并发打开时，只有拿到锁的进程才能初始化首字节。
+            if self._file.seek(0, 2) == 0:
+                self._file.write(b"\0")
+                self._file.flush()
             if (data_dir / ".dailyscreen-cleanup.json").exists():
                 raise WorkerBusyError("离线清理尚未完成，请先使用清理工具核对并继续")
             temporary = data_dir / "worker.lock.tmp"

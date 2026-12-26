@@ -157,6 +157,40 @@ test('方法不匹配、未知路由与坏 JSON 都有明确状态码', async ()
   assert.equal(badJsonBody.error.code, 'invalid-json')
 })
 
+const retiredResearchReads = [
+  '/research/snapshots',
+  '/research/snapshot?snapshotId=snap-0123456789ab',
+  '/research/snapshot/data?snapshotId=snap-0123456789ab&securityId=600000.SH',
+  '/research/artifacts',
+  '/research/artifact?artifactId=artifact-0123456789ab',
+  '/research/selection?artifactId=artifact-0123456789ab&version=1&objectKind=row&objectId=row-1',
+  '/research/compare?artifactId=artifact-0123456789ab&left=1&right=2',
+  '/research/knowledge',
+  '/research/knowledge/item?kind=method&name=maotai-range-review',
+]
+
+test('Research 只读入口退役后全部 404', async () => {
+  const before = [reads.length, seenActors.length]
+  for (const route of retiredResearchReads) {
+    const response = await fetch(url(route))
+    assert.equal(response.status, 404, `${route} 不应再注册（实际 HTTP ${response.status}）`)
+  }
+  assert.deepEqual([reads.length, seenActors.length], before, '退役路由不应触达 Core')
+})
+
+test('Research 写入入口退役后全部 404', async () => {
+  const before = [reads.length, seenActors.length]
+  for (const route of ['/research/capture', '/research/followup']) {
+    const response = await fetch(url(route), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ requestId: 'retired-write', command: { name: 'research.capture', input: {} } }),
+    })
+    assert.equal(response.status, 404, `${route} 不应再注册（实际 HTTP ${response.status}）`)
+  }
+  assert.deepEqual([reads.length, seenActors.length], before, '退役路由不应触达 Core')
+})
+
 test('跨源写请求被拒绝，同源照常放行', async () => {
   const crossSite = await fetch(url('/execute'), {
     method: 'POST',

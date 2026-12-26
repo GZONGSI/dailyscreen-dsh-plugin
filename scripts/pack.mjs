@@ -3,14 +3,13 @@
  * 输出到 `.local/pkgs/`，不写入日用安装目录。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const destination = path.join(root, '.local', 'pkgs')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-const shell = process.platform === 'win32'
 
 /** 与 Host 准备运行版本时复制的载荷一致；这些内容一旦随版本发布，字节必须稳定。 */
 function collectPayload(dir, relative = '') {
@@ -36,31 +35,6 @@ if (crLines.length > 0) {
   process.exit(1)
 }
 
-// npm pack 在打包前调用 prepare，和 Git 安装使用同一构建入口。
-mkdirSync(destination, { recursive: true })
-
-const dryRun = spawnSync(npm, ['pack', '--dry-run', '--json'], { cwd: root, encoding: 'utf8', shell })
-if (dryRun.status !== 0) {
-  console.error(`npm pack --dry-run 失败：${dryRun.error?.message ?? dryRun.stderr.trim()}`)
-  process.exit(1)
-}
-const started = dryRun.stdout.search(/^[ \t]*[\[{]/m)
-if (started < 0) {
-  console.error(`npm pack --dry-run --json 没有输出 JSON：${dryRun.stdout.slice(0, 400)}`)
-  process.exit(1)
-}
-// npm 版本之间形状不同：单元素数组、带 files 的对象，或以包名为键的对象。
-const summary = JSON.parse(dryRun.stdout.slice(started))
-const container = Array.isArray(summary)
-  ? summary[0]
-  : summary.files !== undefined
-    ? summary
-    : Object.values(summary)[0]
-const entries = (container?.files ?? []).map((file) => file.path)
-if (entries.length === 0) {
-  console.error(`npm pack 没有报告任何文件：${dryRun.stdout.slice(0, 400)}`)
-  process.exit(1)
-}
 const required = [
   'LICENSE',
   'package.json',
@@ -128,36 +102,35 @@ const required = [
   'skills/dailyscreen-creation/SKILL.md',
   'skills/dailyscreen-method-selection-review/SKILL.md',
 ]
-const missing = required.filter((file) => !entries.includes(file))
-if (missing.length > 0) {
-  console.error(`包内容缺失：${missing.join('、')}`)
-  process.exit(1)
-}
-const samples = entries.filter((file) => file.startsWith('resources/samples/'))
-if (samples.length > 0) {
-  console.error(`安装包含验收样本：${samples.join('、')}`)
-  process.exit(1)
-}
-const retired = entries.filter((file) => file.includes('dailyscreen-research/') || file.includes('dailyscreen-knowledge/'))
-if (retired.length > 0) {
-  console.error(`包内仍含已退役的 Research/知识 Skill：${retired.join('、')}`)
-  process.exit(1)
-}
-console.log(`包内容核对通过（${entries.length} 个文件）`)
 
-// 用 `--flag=value` 且给相对路径：仓库路径带空格，走 shell 时会被拆开。
-const relativeDestination = path.relative(root, destination).split(path.sep).join('/')
-const packed = spawnSync(npm, ['pack', `--pack-destination=${relativeDestination}`, '--silent'], {
-  cwd: root,
-  encoding: 'utf8',
-  shell,
-})
-if (packed.status !== 0) {
-  console.error(`npm pack 失败（status ${String(packed.status)}）`)
-  console.error(`  stdout: ${(packed.stdout ?? '').trim()}`)
-  console.error(`  stderr: ${(packed.stderr ?? '').trim()}`)
-  if (packed.error !== undefined) console.error(`  error: ${packed.error.message}`)
-  process.exit(1)
+// npm pack 会调用 prepare。只打一次包，核对这次实际产生的文件清单后再替换候选包。
+mkdirSync(destination, { recursive: true })
+const staging = mkdtempSync(path.join(destination, '.pack-'))
+try {
+  // 仓库路径可能带空格，给 npm 的参数只含固定相对目录及随机后缀。
+  const relative = path.relative(root, staging).split(path.sep).join('/')
+  const packed = spawnSync(`${npm} pack --json --pack-destination=${relative}`, {
+    cwd: root, encoding: 'utf8', shell: true,
+  })
+  if (packed.status !== 0) throw new Error(`npm pack 失败：${packed.error?.message ?? packed.stderr.trim()}`)
+  const started = packed.stdout.search(/^[ \t]*[\[{]/m)
+  if (started < 0) throw new Error(`npm pack 没有输出 JSON：${packed.stdout.slice(0, 400)}`)
+
+  // npm 不同版本会返回单元素数组、带 files 的对象或以包名为键的对象。
+  const summary = JSON.parse(packed.stdout.slice(started))
+  const result = Array.isArray(summary) ? summary[0] : summary.files ? summary : Object.values(summary)[0]
+  const entries = (result?.files ?? []).map(file => file.path)
+  const missing = required.filter(file => !entries.includes(file))
+  if (missing.length) throw new Error(`包内容缺失：${missing.join('、')}`)
+  const samples = entries.filter(file => file.startsWith('resources/samples/'))
+  if (samples.length) throw new Error(`安装包含验收样本：${samples.join('、')}`)
+  const retired = entries.filter(file => file.includes('dailyscreen-research/') || file.includes('dailyscreen-knowledge/'))
+  if (retired.length) throw new Error(`包内仍含已退役的 Research/知识 Skill：${retired.join('、')}`)
+
+  const tarball = path.join(destination, result.filename)
+  renameSync(path.join(staging, result.filename), tarball)
+  console.log(`包内容核对通过（${entries.length} 个文件）`)
+  console.log(`插件包：${tarball}`)
+} finally {
+  rmSync(staging, { recursive: true, force: true })
 }
-const tarball = path.join(destination, packed.stdout.trim().split(/\r?\n/).at(-1))
-console.log(`插件包：${tarball}`)

@@ -90,7 +90,8 @@ class ImportTestBase(unittest.TestCase):
         self.addCleanup(self._close)
 
     def _open(self) -> Core:
-        return Core(self.data_dir, clock=self.clock, catalog=CATALOG)
+        # 导入夹具也会打开 v28 旧库，当时没有 daily_work，不能启动当前版本的监控补算。
+        return Core(self.data_dir, clock=self.clock, catalog=CATALOG, monitoring_auto=False)
 
     def _close(self) -> None:
         self.core.close()

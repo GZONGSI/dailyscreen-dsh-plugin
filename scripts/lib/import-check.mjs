@@ -745,38 +745,25 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
     narrowed?.items?.length === 1 && narrowed.items[0].code === fifth.code,
     `${label}：筛选后列表只保留目标候选（${narrowed?.items?.length}）`,
   )
-  const viewed = await invoke({ name: 'candidate.view', input: { candidateId: fifth.securityId } })
-  assert(
-    viewed?.current?.candidateId === fifth.securityId && viewed?.cursor === 0 && viewed?.ended === false,
-    `${label}：打开候选建立本轮路径的第一步（cursor ${viewed?.cursor}）`,
-  )
-  const ended = await invoke({
-    name: 'candidate.navigate',
-    input: { direction: 'next', expectedCursor: viewed.cursor, expectedRevision: viewed.navigationRevision },
+  const viewed = await invoke({
+    name: 'candidate.view', input: { candidateId: fifth.securityId, expectedRevision: narrowed.navigationRevision },
   })
-  assert(
-    ended?.ended === true && ended?.current === null && ended?.hasNext === false,
-    `${label}：路径末端没有其他待归类项时显示本轮结束（ended ${ended?.ended} / hasNext ${ended?.hasNext}）`,
-  )
-  assert(
-    ended?.round?.viewed === 1 && ended?.round?.processed === 0,
-    `${label}：本轮统计与路径同源（${JSON.stringify(ended?.round)}）`,
-  )
-  const back = await invoke({
+  assert(viewed?.current?.candidateId === fifth.securityId && viewed.position > 0 && viewed.items[0]?.viewed,
+    `${label}：打开搜索结果后定位并标为已查看（第 ${viewed?.position} 只）`)
+  // 搜索只收窄可见结果，前后移动仍按完整队列的位置。
+  const navigate = (queue, direction) => invoke({
     name: 'candidate.navigate',
-    input: { direction: 'previous', expectedCursor: ended.cursor, expectedRevision: ended.navigationRevision },
+    input: { direction, expectedCursor: queue.position - 1, expectedRevision: queue.navigationRevision, markViewed: true },
   })
-  assert(
-    back?.current?.candidateId === fifth.securityId,
-    `${label}：上一个回到本轮访问过的候选（${back?.current?.candidateId}）`,
-  )
-  const restarted = await invoke({ name: 'candidate.restart', input: {} })
-  assert(
-    restarted?.current?.candidateId === fifth.securityId && restarted?.cursor === 0 && restarted?.round?.viewed === 1,
-    `${label}：开始新一轮后从当前筛选首项重新落位（${restarted?.cursor}）`,
-  )
+  const forward = viewed.hasNext
+  const adjacent = await navigate(viewed, forward ? 'next' : 'previous')
+  assert(adjacent?.position === viewed.position + (forward ? 1 : -1) && adjacent.current?.candidateId !== fifth.securityId,
+    `${label}：离开搜索结果时只移动一个位置`)
+  const back = await navigate(adjacent, forward ? 'previous' : 'next')
+  assert(back?.current?.candidateId === fifth.securityId && back.position === viewed.position,
+    `${label}：反向移动回到原候选`)
 
-  // 重开同一数据目录：筛选、当前候选与浏览路径都由 Core 恢复。共享 Core 下
+  // 重开同一数据目录：筛选、当前候选与查看标记都由 Core 恢复。共享 Core 下
   // 健康实例继续服务，重试只重新发现并接回同一实例。
   const restartedWorker = await api('/dailyscreen/api/retry', { method: 'POST' })
   assert(restartedWorker.status === 200, `${label}：归类后通过正式入口重新准备并接回 Core（HTTP ${restartedWorker.status}）`)
@@ -784,9 +771,12 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
   assert(
     restored.body?.current?.candidateId === fifth.securityId &&
       restored.body?.search === fifth.code &&
-      restored.body?.ended === false,
-    `${label}：重开后恢复搜索条件、当前候选与浏览路径（${restored.body?.current?.candidateId} / ${restored.body?.search}）`,
+      restored.body?.position === viewed.position && restored.body.items[0]?.viewed,
+    `${label}：重开后恢复搜索、队列位置与已查看标记（${restored.body?.current?.candidateId} / ${restored.body?.search}）`,
   )
+  const started = await invoke({ name: 'candidate.start', input: {} })
+  assert(started?.position === 1 && started.search === '' && started.initialized && started.previousRound === null,
+    `${label}：开始最新归类后清空搜索并定位到第一只`)
   // 后面的浏览器核对从默认条件开始：清掉本轮留下的搜索与页签。
   await resetClassificationFilters({ origin, cookie })
 
@@ -801,7 +791,7 @@ export async function verifyClassification({ origin, cookie, label, reporter, da
 
 /**
  * 观察组与个股笔记：用归类核对生成的真实候选，经正式入口核对加入/保留观察、
- * 多组归属、跳过/移出、笔记版本冲突、证券查找、观察位置恢复和删除组后的保留。
+ * 多组归属、保留/移出、笔记版本冲突、证券查找、观察位置恢复和删除组后的保留。
  */
 export async function verifyObservation({ origin, cookie, label, reporter, classification }) {
   const { assert } = reporter
@@ -962,11 +952,15 @@ export async function verifyObservation({ origin, cookie, label, reporter, class
     input: { action: 'reclassify', items: [{ candidateId: pick.securityId, expectedRevision: current.revision }] },
   })
   current = await detail()
-  const skipped = await invoke({
-    name: 'observation.skip',
-    input: { candidateId: pick.securityId, expectedRevision: current.revision },
+  const kept = await invoke({
+    name: 'observation.observe',
+    input: {
+      candidateId: pick.securityId, expectedRevision: current.revision,
+      groupIds: [groupA.groupId, groupB.groupId],
+      expectedGroups: await revisions([groupA.groupId, groupB.groupId]),
+    },
   })
-  assert(skipped?.state === 'skipped' && skipped?.groupIds?.length === 2, `${label}：再次待归类时跳到 skipped 并保留两组关系`)
+  assert(kept?.state === 'observed' && kept.groupIds?.length === 2, `${label}：重新归类后可保留观察和两组关系`)
 
   current = await detail()
   const partialLeave = await invoke({
@@ -979,8 +973,8 @@ export async function verifyObservation({ origin, cookie, label, reporter, class
     },
   })
   assert(
-    partialLeave?.state === 'skipped' && partialLeave.groupIds?.includes(groupB.groupId) && !partialLeave.groupIds.includes(groupA.groupId),
-    `${label}：已跳过证券可以直接移出部分组并保留其他组`,
+    partialLeave?.state === 'observed' && partialLeave.groupIds?.includes(groupB.groupId) && !partialLeave.groupIds.includes(groupA.groupId),
+    `${label}：移出部分组后仍在观察，保留其他组`,
   )
 
   current = await detail()

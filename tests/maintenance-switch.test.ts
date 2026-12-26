@@ -163,7 +163,7 @@ test('加载新版插件时相同内容复用实例，内容更新自动交班�
   await web.dispose()
 })
 
-test('原生操作在途时不交班，结算后无需再次打开诊断即可自动升级', async () => {
+test('原生操作在途时不交班，结算后无需再次打开诊断即可自动升级', async t => {
   const dataDir = makeTempDir()
   const web = runtimeFor({ dataDir, pluginRoot: makePackage(), version: '0.9.0-core.84', profileDir: '/profiles/web' })
   const pluginRoot = makePackage()
@@ -171,9 +171,15 @@ test('原生操作在途时不交班，结算后无需再次打开诊断即可�
   const desktop = runtimeFor({ dataDir, pluginRoot, version: '0.9.0-core.85', profileDir: '/profiles/desktop' })
   await web.withNativeEffect(async () => {
     const pid = recordCore(dataDir)
+    // 只在安排自动重试时缩短 15 秒的等待，保留真实的定时回调、跨进程冻结和交班。
+    const schedule = globalThis.setTimeout
+    const timer = t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms?: number, ...args: unknown[]) =>
+      schedule(fn, ms === 15_000 ? 500 : ms, ...args)) as typeof setTimeout)
     await desktop.startForAutoUpdate()
+    timer.mock.restore()
     const view = (await desktop.status()).runtime
     assert.equal(view.currentVersion, '0.9.0-core.84')
+    assert.ok(view.upgradePending)
     assert.match(view.upgradeNotice ?? '', /自动重试/)
     assert.equal(recordCore(dataDir), pid)
   })

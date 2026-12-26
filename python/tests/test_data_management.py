@@ -372,6 +372,15 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(folder.exists())
 
+    def test_first_start_does_not_write_an_already_locked_empty_guard(self):
+        guard = self.root / "worker.guard"
+        guard.write_bytes(b"")
+        with cleanup.exclusive(self.root):
+            with self.assertRaises(WorkerBusyError):
+                WorkerLock(self.root)
+            self.assertEqual(guard.stat().st_size, 0)
+        WorkerLock(self.root).close()
+
     def test_guard_and_outside_link(self):
         lock = WorkerLock(self.root)
         try:
