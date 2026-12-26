@@ -136,8 +136,8 @@
 .ds-settings .ds-monitor-order label { display:flex; align-items:center; gap:8px; flex:1; min-width:0; overflow-wrap:anywhere; cursor:pointer }
 .ds-settings .ds-monitor-order small { margin:0 }
 .ds-settings .ds-monitor-order > div { display:flex; gap:4px }
-.ds-settings section[aria-label="统计监控"] .ds-settings-group > label { flex-wrap:wrap }
-.ds-settings section[aria-label="统计监控"] .ds-settings-group > label select { max-width:100% }
+.ds-settings section[aria-label="投研中枢"] .ds-settings-group > label { flex-wrap:wrap }
+.ds-settings section[aria-label="投研中枢"] .ds-settings-group > label select { max-width:100% }
 .ds-settings-group > label > select, .ds-settings input[type=date] {
   font-size: var(--ds-size-body);
   flex: none;

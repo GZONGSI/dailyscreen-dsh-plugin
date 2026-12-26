@@ -26,10 +26,10 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 可另查补充对照。 |
-| 指标研究 | `dailyscreen_monitor` 的 `indicator` | 先用 indicator={} 查目录与趋势效率示例，用 search 查名称、别名和含义，id 与可选 version 查档案。传 indicator={definition} 临时验证，升级另传 baseVersion。按 reuse 复用，按 candidate 解释公式、样本、缺口、局限与引用影响。试算在外层传 securityId、date 和必要的 contextRef，窗口放 indicator.window。引用格式为 ["ref",指标 ID,版本号,窗口或 null,"value"]。只使用目录运算，不能拿近似算法替代，验证通过不代表未来收益。 |
-| 指标入库 | `dailyscreen_business` 的 `indicator` | 只读研究停在临时验证。明确要求创建时单独提交一个 {"action":"indicator","indicator":{"definition":完整定义}}，不自动启用规则。改版须传 baseVersion，解释全部依赖差异，整批等待确认。归档、标错或删除用 indicator={op,id,version,reason}，op 为 archive、fault 或 delete。 |
+| 投研中枢 | `dailyscreen_monitor` 的 `hub` | 先读 `request={"op":"catalog"}` 核对方案、规则、指标和版本。看原发布要带评估身份 evaluationId 和原判定日。引用内研究用 context 的固定数据，补充分析与原集合分开。 |
+| 方案、定义与跟踪 | `dailyscreen_business` 的 `investment` | 按 dailyscreen-creation 指引先试算，再用同一份 request、snapshot 和对应写入操作。升级必须列出选中的方案，不能把保存新版当成整批升级。 |
 | 每日规则 | `dailyscreen_monitor` 的 `parameters`、`daily`、`trial` | 指定 ruleKey 查本榜定义、配置和版本历史，按 date 查正式发布，或按 start 到 date 统一版本回算。试算 variants 中每档相对同一基准，例如 `[{"steadyRise":{"residualPct":1.5}}]`。结果第 0 项是基准。区间试算看 progress，若 nextOffset 非空，保留原查询并传 dayOffset=nextOffset、snapshot 继续。各页完成后再汇总，依据变化时从头重算。 |
-| 榜单调参 | `dailyscreen_business` 的 `parameters` | 只读模式不提交。明确指定目标和新值并要求生效时用 specified。委托选值须先试算并说明影响，用 choose 等待本人确认。将多条规则合成一个动作，例如 `{"action":"parameters","changes":{"volumeMove":{"baseDays":15},"steadyRise":{"residualPct":1.5}}}`。导入股票跟踪期限由本人在插件设置的统计监控中统一调整。恢复须指定 ruleKey，restore 传本榜整数版本或 default。按回执 versions 逐榜报告版本与重评状态。 |
+| 榜单调参 | `dailyscreen_business` 的 `parameters` | 只读模式不提交。明确指定目标和新值并要求生效时用 specified。委托选值须先试算并说明影响，用 choose 等待本人确认。将多条规则合成一个动作，例如 `{"action":"parameters","changes":{"volumeMove":{"baseDays":15},"steadyRise":{"residualPct":1.5}}}`。导入股票跟踪期限由本人在插件设置的投研中枢中统一调整。恢复须指定 ruleKey，restore 传本榜整数版本或 default。按回执 versions 逐榜报告版本与重评状态。 |
 | 当日变化和依据 | `action: "daily"` | 指定 date，可选 ruleKey、securityId 和 evaluationId。区分 changed 与 matched，未知不计入未命中。旧监控引用已退役，不得改用最新结果。 |
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 

@@ -97,7 +97,8 @@ class PolicyTest(MonitoringTestBase):
                 history.save(conn, dict(job, policy=dict(auto=False, backfill=True, importDays=old)))
                 self.assertEqual(history.policy(conn), dict(auto=False, backfill=True, importDays=new))
             conn.execute("UPDATE schema_meta SET version=42")
-        self.assertEqual(self.core.storage.migrate(), 43)
+        from dailyscreen_plugin.storage import SCHEMA_VERSION
+        self.assertEqual(self.core.storage.migrate(), SCHEMA_VERSION)
         with self.core.storage.transaction(read_only=True) as conn:
             boundary = date.fromisoformat(next(iter(policies.read(conn, "ranges"))))
             legacy = dict(importDays=10)

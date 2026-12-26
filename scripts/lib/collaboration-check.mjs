@@ -883,7 +883,7 @@ export async function verifyNativeReference({
 }) {
   const { assert } = reporter
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const evidenceDir = path.join(root, '.local', 'acceptance', '01')
+  const evidenceDir = process.env.DAILYSCREEN_REFERENCE_EVIDENCE_DIR || path.join(root, '.local', 'acceptance', '01')
   mkdirSync(evidenceDir, { recursive: true })
   const evidence = {
     ticket: '01',

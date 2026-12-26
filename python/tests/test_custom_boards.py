@@ -109,7 +109,10 @@ class CustomBoardsTest(MonitoringTestBase):
         self.addCleanup(conn.close)
         with patch.object(custom, "evaluate", side_effect=ValueError("计算超时")):
             with self.assertRaisesRegex(DomainError, "计算超时"):
-                self.command(daily.RUN, dict(targetDate=TARGET))
+                self.command(daily.RUN, dict(targetDate=TARGET, ruleKey=self.key))
+            batch = self.command(daily.RUN, dict(targetDate=TARGET))
+            self.assertIn("计算超时", batch["errors"][self.key])
+            self.assertIn("steadyRise", [part["ruleKey"] for part in batch["evaluations"]])
             history.process(service, conn)
         self.assertEqual(self.read(boards.BOARD)["meta"]["evaluationId"], original)
         self.assertEqual(self.read(p.CATALOG)["job"]["state"], "failed")

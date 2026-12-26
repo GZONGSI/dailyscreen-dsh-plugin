@@ -259,6 +259,10 @@ export async function verifyImportFlow({ origin, cookie, label, reporter }) {
     (batch) => batch.requestId === requestId,
   )
   assert(replacedBatches.length === 2, `${label}：换内容的请求没有新增批次（仍为 2 个）`)
+  if (submitted.body?.pendingAck && first.status === 'published' && second.status === 'published') {
+    const ack = await api('/dailyscreen/api/pending/ack', { method:'POST', body:JSON.stringify({requestId}) })
+    assert(ack.status===200 && ack.body.ok, `${label}：验收调用方已确认读到导入回执`)
+  }
   return { requestId, firstBatchId: first.batchId, secondBatchId: second.batchId }
 }
 

@@ -244,6 +244,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
   const monitor = toolDefinition(
     'dailyscreen_monitor',
     [
+      '投研中枢优先用 hub 查询目录、方案、定义、跟踪和复盘。试算均不写入。结构、升级、手动跟踪和正式评估由 dailyscreen_business 的 investment 动作整批核对。',
       'parameters 搭配 ruleKey 查本榜参数与独立版本历史，省略时只查各榜现状、daily 查指定 date 正式结果、trial 只读回算或比较。variants 首项结果为基准，其后按输入顺序。区间试算按交易日分批返回，查看 progress。若有 nextOffset，保留原参数并传 dayOffset=nextOffset 和 snapshot 取下一页。改参用 dailyscreen_business 的 parameters 动作。',
     ].join(''),
     {
@@ -252,11 +253,12 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         action: {
           type: 'string',
-          enum: ['parameters', 'trial', 'daily', 'indicator', 'creation'],
+          enum: ['hub', 'parameters', 'trial', 'daily', 'indicator', 'creation'],
           description: '查询参数、试算或读取正式发布。',
         },
-        rule: { type: 'object', description: 'action=creation 省略 rule 查模板、内置榜 builtins、指标说明 builtinIndicators 和自定义 rules。派生用内置榜 id 作 base，另取新 id。传 {definition,date?,version?,indicator?,op:save/enable/disable}，indicator 可带一个由本规则直接引用的临时指标定义。执行单日对照，同步本会话临时草稿。提交需保留原 rule 和返回的 snapshot。' },
-        indicator: { type: 'object', description: 'action=indicator 空对象查目录与趋势效率示例，{search} 查重，{id,version?} 查档案，{definition,baseVersion?} 临时验证及预览影响。可加 window 并在外层传 securityId、date 试算。ref 格式 ["ref",id,版本,N或null,"value"]。' },
+        request: { type: 'object', description: 'action=hub，op 可为 catalog、today、tracking、metric、inspectRule、compare、trackTemplate。试算用 previewPlan 配 plan，previewDefinition 配 definition 和原 version，previewTrack 配 track，previewUpgrade 配 id、version、planIds、bindings，previewRun 配 ruleKey 和 targetDate。正式评估只接受完整方案。' },
+        rule: { type: 'object', description: 'action=creation 仅用于回读旧版规则和比较报告。新建、派生和更新统一用 hub。' },
+        indicator: { type: 'object', description: 'action=indicator 回读旧版单值指标档案。新指标检索和试算使用 hub。' },
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD' },
         ruleKey: { type: 'string', description: 'volumeMove、steadyRise、drawdownRepair 或已保存的自定义规则 ID' },
         start: { type: 'string', description: '试算开始日期，截止 date，默认单日' },

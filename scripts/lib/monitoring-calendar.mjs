@@ -11,7 +11,9 @@ export function pickMonitoringDates(evaluate, start, end = start, surface = 'mai
     if (!panel) return null
     const button = text => [...panel.querySelectorAll('button')].find(b => b.textContent === text)
     const dates = ${JSON.stringify(start === end ? [start] : [start, end])}
-    button('重置').click()
+    // 会话窄栏用「最新」和快捷区间代替重置，两个入口都可以切回单日再选。
+    const reset = button('重置') ?? button('单日')
+    reset.click()
     await tick()
     if (dates.length > 1) button('区间').click()
     await tick()

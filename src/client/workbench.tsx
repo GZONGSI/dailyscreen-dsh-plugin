@@ -43,6 +43,8 @@ import { ChartPages } from './chart-pages.ts'
 import { MarketWatch } from './market-watch.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
+import { TrackingLink } from './tracking-link.ts'
+import type { TrackSource } from './tracking-model.ts'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { PendingOperationsBanner } from './pending-operations.tsx'
@@ -72,11 +74,11 @@ import {
 import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
-import creationCss from './creation.css'
 import monitoringCss from './monitoring.css'
 import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
 import dailyCss from './daily.css'
+import hubCss from './hub.css'
 import liteLogo from './lite-logo.svg'
 
 /** 宿主 client 上下文里工作台需要的结构化切片（不 import 宿主包）。 */
@@ -140,7 +142,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${creationCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -305,6 +307,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 独立「证券详情」浮层（Spec Q47）：全局搜索、监控提醒、统计与研究成果引用的同一
    * 入口。只读打开证券详情，不切页签、不写候选队列位置、观察位置或查看标记。
    */
+  const [trackRequest,setTrackRequest]=React.useState<TrackSource>()
   const [securityDetail, setSecurityDetail] = React.useState<{ securityId: string; nonce: number } | null>(null)
   const openSecurityDetail = (securityId: string): void => {
     if (securityId.trim() === '') return
@@ -1310,6 +1313,11 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     <ReferenceProvider value={attachment}>
       <ChartViews.Provider value={chartViews}>
       <BannerContext.Provider value={notify}>
+      <TrackingLink.Provider value={request=>{
+        setTrackRequest(request)
+        setSecurityDetail(null)
+        setTab('monitoring')
+      }}>
       <ChartSettingsProvider surface={surface}>
       <div
         className="dailyscreen-workbench"
@@ -1407,7 +1415,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <ChartScope.Provider value={tab === 'monitoring' ? chartPages : null}>
             <MonitoringWorkspace
               surface={surface}
-              onSettings={trigger=>showSettings('统计监控', trigger)}
+              trackRequest={trackRequest}
+              onSettings={trigger=>showSettings('投研中枢', trigger)}
               active={tab === 'monitoring'}
               narrow={narrow}
               factsToken={monitoringFacts}
@@ -1711,6 +1720,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         />
       </div>
       </ChartSettingsProvider>
+      </TrackingLink.Provider>
       </BannerContext.Provider>
       </ChartViews.Provider>
     </ReferenceProvider>

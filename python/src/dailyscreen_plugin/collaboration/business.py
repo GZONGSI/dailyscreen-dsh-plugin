@@ -10,12 +10,12 @@ from ..domain import DomainError, request_fingerprint
 from ..monitoring import creation, indicators, parameters
 from ..request_context import current_context
 from ..timekit import utc_stamp
-from . import store, history
+from . import store, history, investment
 from .models import invalid
 
 MODES = ("read", "smart", "auto")
 IMPORTANT = {"note.delete", "group.delete"}
-ACTIONS = {*TARGET_STATES, "custom", "indicator", "parameters", "join", "leave", "star", "note.create", "note.update",
+ACTIONS = {*TARGET_STATES, "investment", "custom", "indicator", "parameters", "join", "leave", "star", "note.create", "note.update",
            "note.delete", "group.create", "group.rename", "group.delete"}
 
 
@@ -84,10 +84,17 @@ def prepare(core, conn, item, sid=None):
     if any(k in item for k in ("mode", "actor", "approved", "expectedRevision", "expectedVersion", "expectedVersions")):
         raise invalid("模型不能填写批准、身份、模式或版本")
     action = item["action"]
+    if action == "investment":
+        return investment.plan(core,conn,item)
     if action == "custom":
+        if isinstance(item.get("rule"), dict) and item["rule"].get("version"):
+            raise invalid("请在策略工坊派生原规则并明确选择采用的方案")
         return creation.plan(core, conn, item, sid)
     if action == "indicator":
-        return indicators.plan(conn, item, core._clock())
+        result = indicators.plan(conn, item, core._clock())
+        if result and any("measures" in row["definition"] for _, _, row in result["args"].get("batch", [])):
+            raise invalid("旧版全量同步已停用，请在策略工坊选择需要升级的方案")
+        return result
     before = facts(conn, item)
     sid = before.get("security_id")
     if sid and item.get("securityId", sid) != sid:
@@ -214,7 +221,7 @@ def run_item(core, conn, row, actor, now, prepared_change=None):
     if result.get("failed"):
         raise invalid(str(result["results"][0]))
     action = row["item"]["action"]
-    if action == "parameters":
+    if action in ("parameters","investment"):
         return result
     if action in ("group.delete", "note.delete"):
         after = None
@@ -229,7 +236,7 @@ def preview(core, conn, items, actor, now, allowed):
     if not isinstance(items, list) or not 1 <= len(items) <= 2000:
         raise invalid("请一次提交完整明细，最多 2000 个动作")
     changes, unchanged = [], []
-    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") in ("parameters", "indicator", "custom") for i in items):
+    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") in ("parameters", "indicator", "custom", "investment") for i in items):
         raise invalid("请将指标或参数作为一条完整变更提交")
     conn.execute("SAVEPOINT business_preview")
     try:
@@ -244,7 +251,10 @@ def preview(core, conn, items, actor, now, allowed):
             if allowed is not None and sid and sid not in allowed:
                 raise invalid(f"{sid} 不在本条输入的研究范围")
             row["requestId"] = "ds-op-" + uuid.uuid4().hex
-            after = None if row["command"] in (parameters.APPLY, "indicator") else run_item(core, conn, row, actor, now)
+            if item["action"] == "investment" and allowed is not None and item["request"]["op"]=="startTrack":
+                if set(item["request"]["track"]["securityIds"])-set(allowed):
+                    raise invalid("发起对象不在本条输入的研究范围")
+            after = None if item["action"]=="investment" or row["command"] in (parameters.APPLY, "indicator") else run_item(core, conn, row, actor, now)
             if after and "state" in after and after["state"] != row["before"].get("state"):
                 row["effect"]["state"] = after["state"]
             changes.append(row)
@@ -363,6 +373,7 @@ def manage(core, request, data):
         raise invalid("请由原会话执行")
     # 组合规则影响可能需要整日行情。只在读事务中计算，写入计划和提交前分别复核依据。
     impact = None
+    study = None
     if op == "plan" and not data.get("undo"):
         with core.storage.transaction(read_only=True) as conn:
             items = data.get("items")
@@ -375,6 +386,13 @@ def manage(core, request, data):
                         "SELECT 1 FROM business_plans WHERE session_key=? AND json_extract(data,'$.task')=?",
                         (key, data.get("task"))).fetchone()):
                 impact = indicators.plan(conn, items[0], request.now, compare=True)
+            if (isinstance(items,list) and len(items)==1 and isinstance(items[0],dict)
+                    and items[0].get("action")=="investment" and not conn.execute(
+                        "SELECT 1 FROM business_plans WHERE session_key=? AND json_extract(data,'$.task')=?",
+                        (key, data.get("task"))).fetchone()):
+                study = items[0]
+        if study:
+            study = investment.impact(core,study)
     # 只预计算已获准且开始执行的单项调参。写事务仍重新核验任务、授权、版本和输入。
     prepared_change = None
     if op == "commit":
@@ -385,11 +403,14 @@ def manage(core, request, data):
             if (plan and plan["id"] == data.get("planId") and plan["task"] == data.get("task")
                     and plan["status"] == "running" and len(plan["changes"]) == 1):
                 item = plan["changes"][0]
-                if item.get("started") and item.get("command") == parameters.APPLY:
+                if item.get("started") and (item.get("command") == parameters.APPLY or item["item"]["action"]=="investment"):
                     change_args = item["args"]
         if change_args is not None:
             try:
-                prepared_change = prepare_change(core.storage, request.now, change_args)
+                if item["item"]["action"]=="investment":
+                    prepared_change = investment.prepare_command(core,request.now,item["command"],change_args)
+                else:
+                    prepared_change = prepare_change(core.storage, request.now, change_args)
             except DomainError as exc:
                 prepared_change = exc
     with core.storage.transaction() as conn:
@@ -519,6 +540,8 @@ def manage(core, request, data):
                     if previous["intent"] == "choose":
                         intent = "choose"
                 changes, unchanged = preview(core, conn, items, sid, request.now, data.get("allowed"))
+                if study and changes:
+                    changes[0]["effect"].update(study)
                 if changes and changes[0]["before"].get("inputs") and not impact:
                     raise invalid("缺少指标影响试算，请重新核对")
                 if impact and changes:
@@ -530,6 +553,9 @@ def manage(core, request, data):
                 admission = changes and changes[0].get("command") == "indicator"
                 ask = needs_owner(mode, "specified" if admission else intent, count, any(r["important"] for r in changes))
                 for change in changes:
+                    if change["item"]["action"]=="investment":
+                        ask = ask or intent=="choose" or not parameters.specified_values(
+                            required(data,"source"),change["effect"]["paramsDiff"])
                     if change.get("command") == parameters.APPLY:
                         ask = ask or intent == "choose" or not parameters.specified_values(
                             required(data, "source"), change["effect"]["diff"])

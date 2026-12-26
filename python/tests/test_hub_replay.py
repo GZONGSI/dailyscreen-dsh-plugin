@@ -1,0 +1,431 @@
+"""A2～A7 等使用同一份不随插件分发的候选样本。"""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from test_monitoring_service import Clock, beijing
+from test_investment_hub import READ, WRITE
+from dailyscreen_plugin.core import Core
+from dailyscreen_plugin.monitoring import daily
+from hub_sample import SAMPLE, sample, seed
+
+
+@unittest.skipUnless(SAMPLE.is_file(), "仅在保留原始 267 股候选样本的工作区运行")
+class HubReplay(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.clock = Clock(beijing("2026-12-23T18:00:00"))
+        self.core = Core(Path(tmp.name) / "data", clock=self.clock, monitoring_auto=False)
+        self.addCleanup(self.core.close)
+        with self.core.storage.transaction() as conn:
+            seed(conn, sample())
+
+    def read(self, op, **args):
+        return self.core.read(READ, dict(op=op, **args))
+
+    def write(self, op, **args):
+        return self.core.execute(uuid4().hex, "web-panel", dict(name=WRITE, input=dict(op=op, **args)))[
+            "result"
+        ]
+
+    def day(self, n):
+        self.clock.value = beijing(f"2026-12-{n}T18:00:00")
+        return f"2026-12-{n}"
+
+    def pullback(self, n):
+        self.day(n)
+        d = dict(next(r for r in self.read("catalog")["templates"] if r["name"] == "缩量回踩"), id="pull")
+        trial = self.read("previewDefinition", definition=d)
+        self.write("saveDefinition", definition=d, snapshot=trial["snapshot"])
+        saved = self.write(
+            "savePlan",
+            plan=dict(name="候选池回踩", ruleId="pull", ruleVersion=1, scope=dict(kind="pool"), enabled=True),
+        )
+        return saved["plan"], trial
+
+    def test_fixed_sample_selection_and_variants(self):
+        plan, trial = self.pullback(22)
+        self.assertEqual(trial["matched"], 0)
+        self.assertEqual(sum(r["public"]["waiting"] is True for r in trial["items"]), 12)
+        relaxed = dict(plan, params=dict(plan["params"], ratio=0.8))
+        self.assertEqual(self.read("previewPlan", plan=relaxed)["matched"], 2)
+        data = self.read("previewPlan", plan=relaxed, targetDate=self.day(23))
+        self.assertEqual(data["subjects"], 267)
+        self.assertEqual(data["matched"], 11)
+        self.assertEqual(len(data["diff"]["added"]), 3)
+        self.assertEqual(len(data["diff"]["kept"]), 8)
+        self.assertFalse(self.core.read(daily.READ, dict(targetDate=self.day(23)))["evaluations"])
+
+    def test_unlocked_core_and_shared_window(self):
+        from copy import deepcopy
+
+        source = next(r for r in self.read("catalog")["rules"] if r["id"] == "steadyRise")
+        self.assertEqual(len(source["bindings"]["days"]), 4)
+        source = source["definition"]
+        d = dict(deepcopy(source), id="smoothOnly")
+
+        def trial():
+            return self.read("previewDefinition", definition=d, baseId="steadyRise", baseVersion=1)
+
+        self.assertEqual(trial()["matched"], 45)
+        group = d["groups"][0]
+        group["conditions"].append(
+            dict(id="quiet", name="量缩", expr=["lt", ["read", "volumeRatio"], "$shrink"])
+        )
+        self.assertEqual(trial()["matched"], 7)
+        group["conditions"] = [c for c in group["conditions"] if c["id"] != "slope"]
+        t = trial()
+        self.assertEqual(t["matched"], 11)
+        self.assertEqual(len(t["diff"]["added"]), 4)
+        self.assertEqual(len(t["diff"]["removed"]), 38)
+        self.assertEqual(self.read("inspectRule", id="steadyRise", version=1)["matched"], 45)
+        d["params"]["days"]["default"] = 30
+        self.assertEqual(len(trial()["bindings"]["days"]), 4)
+        next(r for r in d["readings"] if r["id"] == "volumeRatio")["expr"] = ["halfVolume", 30]
+        d["params"]["days"]["default"] = 22
+        replay = trial()
+        self.assertEqual(len(replay["bindings"]["days"]), 3)
+        dates = self.read("catalog")["dates"]
+        sample_row = next(i for i in replay["items"] if i["matched"] is True)["readings"]
+        self.assertEqual(sample_row["volumeRatio"]["start"], dates[-30])
+        self.assertEqual(sample_row["residualPct"]["start"], dates[-22])
+        self.assertEqual(self.read("inspectRule", id="steadyRise", version=1)["matched"], 45)
+
+    def test_all_three_reassembled_rules_match_the_original_on_identical_stock_days(self):
+        from dailyscreen_plugin.monitoring import builtin, assembly
+        from dailyscreen_plugin.monitoring.composition import Program, Evaluation
+        from collections import Counter
+
+        bank = {r["id"]: r for r in self.read("catalog")["rules"]}
+        programs = {}
+        for key in builtin.DEFAULTS:
+            source = bank[key]["definition"]
+            definition = {
+                field: source[field]
+                for field in (
+                    "kind",
+                    "params",
+                    "constraints",
+                    "readings",
+                    "groups",
+                    "mode",
+                    "labels",
+                    "signal",
+                    "public",
+                    "display",
+                )
+            }
+            programs[key] = Program(dict(definition, name="空白重组", id="assembled"))
+        data = sample()
+        totals, signals = Counter(), Counter()
+        checked = values = 0
+        examples = []
+        for i in range(len(data["days"]) - 8, len(data["days"])):
+            day = data["days"][i]
+            for stock in data["stocks"]:
+                if stock["first"] > day:
+                    continue
+                rows = [
+                    builtin.Day(d, p, v) for d, p, v in zip(data["days"][: i + 1], stock["p"], stock["v"])
+                ]
+                old = builtin.evaluate_rules(rows)
+                published = assembly.evaluate(programs, rows)
+                for key, program in programs.items():
+                    target = old[key]
+                    actual = Evaluation(program, rows).result()
+                    ref = (key, day, stock["s"])
+                    self.assertEqual(
+                        (actual["matched"], actual["changed"]), (target["matched"], target["changed"]), ref
+                    )
+                    for field in ("reason", "status", "measurements", "matched", "changed"):
+                        self.assertEqual(published[key][field], target[field], (*ref, field))
+                    checked += 1
+                    if not target["matched"]:
+                        continue
+                    totals[key] += 1
+                    signals[key] += int(target["changed"] is True)
+                    m = target["measurements"]
+                    x = {k: r["value"] for k, r in actual["readings"].items()}
+                    if key == "steadyRise":
+                        want = {
+                            k: m[k] for k in ("slopePct", "residualPct", "returnPct", "volumeRatio", "streak")
+                        }
+                        label = {"shrink": "量缩", "expand": "量增", "flat": "量平", "unknown": "量能未知"}[
+                            m["volumeClass"]
+                        ]
+                        self.assertEqual(actual["reason"], target["reason"], ref)
+                        sort = m["residualPct"]
+                    elif key == "volumeMove":
+                        want = {
+                            k + v: m[k].get(v) for k in ("single", "pair") for v in ("returnPct", "multiple")
+                        }
+                        label = {
+                            "up": "上涨",
+                            "down": "下跌",
+                            "upThenDown": "先涨后跌",
+                            "downThenUp": "先跌后涨",
+                        }[m["direction"]]
+                        sort = max(m[k]["multiple"] for k in ("single", "pair") if m[k]["matched"])
+                        self.assertEqual(
+                            x["extreme"],
+                            {"none": "区间内", "high": "新高", "low": "新低", None: None}[m["extreme"]],
+                            ref,
+                        )
+                    else:
+                        want = {k: m[k] for k in ("peak", "low", "age", "depthPct", "progressPct")}
+                        label = ["未达初步反弹", "初步反弹", "接近前高", "收复前高"][m["stage"]]
+                        self.assertEqual(
+                            (x["peakDate"], x["lowDate"], x["highestStage"]),
+                            (m["peakDate"], m["lowDate"], m["highestStage"]),
+                            ref,
+                        )
+                        sort = m["progressPct"]
+                        if (day, stock["s"]) in (("2026-12-18", "300686.SZ"), ("2026-12-22", "000525.SZ")):
+                            examples.append((day, actual["changed"]))
+                    self.assertEqual(actual["measurements"]["type"], label, ref)
+                    self.assertAlmostEqual(x[program.d["display"]["sort"]], sort, msg=ref)
+                    for k, v in want.items():
+                        self.assertAlmostEqual(x[k], v, msg=(*ref, k))
+                        values += 1
+        self.assertEqual(checked, 5259)
+        self.assertEqual(values, 3288)
+        self.assertEqual(totals, dict(steadyRise=334, volumeMove=247, drawdownRepair=126))
+        self.assertEqual(signals, dict(steadyRise=55, volumeMove=179, drawdownRepair=66))
+        self.assertEqual(examples, [("2026-12-18", False), ("2026-12-22", True)])
+
+    def test_near_misses_published_lists_trial_and_evidence_dates(self):
+        from dailyscreen_plugin.monitoring import boards, parameters
+
+        plan, trial = self.pullback(22)
+        args = dict(ruleKey=plan["id"], targetDate=self.day(22))
+
+        def board(**kw):
+            return self.core.read(boards.BOARD, dict(args, **kw))
+
+        a = board(slice="near:shrink")
+        self.assertEqual(len(a["items"]), 12)
+        self.assertTrue(all(r["matched"] is False and r["tests"]["shrink"] is False for r in a["items"]))
+        for item in a["items"]:
+            comparison = item["evidence"]["shrink"]["comparison"]
+            self.assertEqual(comparison["op"], "lt")
+            self.assertEqual(comparison["limits"], [0.70])
+            self.assertEqual(comparison["unit"], "倍")
+            self.assertAlmostEqual(comparison["distance"], item["readings"]["ratio"]["value"] - 0.7)
+            self.assertEqual(item["evidence"]["dip"]["comparison"]["limits"], [-6, -3])
+        self.assertEqual(len(board(slice="public:waiting")["items"]), 12)
+        self.assertEqual(len(board(slice="scope")["items"]), a["counts"][plan["id"]]["subjects"])
+        self.assertEqual(a["funnel"][-1]["remaining"], 0)
+        self.assertEqual(a["funnel"][-1]["near"], 12)
+        self.assertEqual(a["meta"]["plan"]["version"], 1)
+        self.assertEqual(len(board()["items"]), 0)
+        args["targetDate"] = self.day(23)
+        self.core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=args))
+        self.assertEqual(len(board()["items"]), 8)
+        self.assertEqual(len(board(version=1, adjust={"ratio": 0.8})["items"]), 11)
+        self.assertEqual(len(board()["items"]), 8)
+        self.assertEqual(len(board(slice="unknown")["items"]), 0)
+        replay = self.core.read(parameters.TRIAL, dict(args, variants=[{plan["id"]: {"ratio": 0.8}}]))
+        variant = replay["days"][0]["variants"][1][plan["id"]]
+        self.assertEqual(len(variant["added"]), 3)
+        self.assertEqual(len(variant["changed"]), 9)
+        changed = dict(plan, params=dict(plan["params"], ratio=0.8))
+        diff = self.read("previewPlan", plan=changed, targetDate=self.day(23))
+        self.assertEqual(len(diff["diff"]["added"]), 3)
+        self.assertEqual(diff["diff"]["removed"], [])
+        saved = self.write("savePlan", plan=changed, snapshot=diff["snapshot"], targetDate=self.day(23))
+        self.assertEqual(saved["plan"]["version"], 2)
+        actual = board()
+        self.assertEqual(len(actual["items"]), 11)
+        self.assertEqual(actual["meta"]["version"], 2)
+        self.assertEqual(
+            set(r["securityId"] for r in actual["items"] if r["changed"]),
+            set(r["securityId"] for r in board(version=2, slice="changed")["items"]),
+        )
+        earlier = board(targetDate="2026-12-22", slice="near:shrink", evaluationId=a["meta"]["evaluationId"])
+        self.assertEqual(len(earlier["items"]), 12)
+        self.assertEqual(earlier["meta"]["plan"]["params"]["ratio"], 0.7)
+
+    def wait_for_shrink(self, n):
+        from dailyscreen_plugin.monitoring import boards
+
+        plan, _ = self.pullback(n)
+        batch = self.core.read(boards.BOARD, dict(ruleKey=plan["id"], slice="near:shrink"))
+        start = self.day(n)
+        ids = [r["securityId"] for r in batch["items"]]
+        d = dict(
+            start=start,
+            securityIds=ids,
+            planId=plan["id"],
+            planVersion=plan["version"],
+            source="仅差缩量",
+            evaluationId=batch["meta"]["evaluationId"],
+            goal="等待缩量",
+            stages=[
+                dict(
+                    name="等量能",
+                    days=3,
+                    lock=dict(kind="price", offset="$N"),
+                    confirm=dict(kind="reading", id="ratio", op="lt", value="$ratio"),
+                    invalidate=dict(kind="return", op="lt", value="$floor"),
+                )
+            ],
+        )
+        preview = self.read("previewTrack", track=d)
+        self.assertFalse(preview["overlaps"])
+        self.assertFalse(preview["gaps"])
+        result = self.write("startTrack", track=d, snapshot=preview["snapshot"])
+        retry = self.write("startTrack", track=d, snapshot=preview["snapshot"])
+        self.assertEqual(result["batchId"], retry["batchId"])
+        return plan, result["batchId"], d
+
+    def test_tracking_twelve_names_keep_fixed_start_when_rolling_result_or_plan_changes(self):
+        from dailyscreen_plugin.monitoring import boards
+
+        plan, batch, d = self.wait_for_shrink(22)
+        self.assertEqual(len(d["securityIds"]), 12)
+        rows = self.read("tracking", batchId=batch, targetDate=self.day(22))["rows"]
+        self.assertEqual(len(rows), 12)
+        for item in rows:
+            self.assertEqual(item["current"]["status"], "waiting")
+            self.assertEqual(item["current"]["lock"]["date"], "2026-12-17")
+            self.assertEqual(item["current"]["age"], 0)
+        self.day(23)
+        self.core.execute(
+            uuid4().hex,
+            "web-panel",
+            dict(name=daily.RUN, input=dict(targetDate=self.day(23), ruleKey=plan["id"])),
+        )
+        data = self.read("tracking", batchId=batch)
+        self.assertEqual(data["counts"], dict(invalidated=8, waiting=4))
+        self.assertEqual(len(data["rows"]), 12)
+        zhao = next(r for r in data["rows"] if "兆丰股份" in r["name"])
+        self.assertEqual(zhao["current"]["status"], "invalidated")
+        self.assertAlmostEqual(zhao["current"]["invalidate"]["actual"], -11.11, places=2)
+        self.assertAlmostEqual(zhao["current"]["confirm"]["actual"], 0.683, places=3)
+        today = self.core.read(boards.BOARD, dict(ruleKey=plan["id"]))
+        roll = next(r for r in today["items"] if r["securityId"] == zhao["securityId"])
+        self.assertAlmostEqual(roll["readings"]["pullback"]["value"], -4.94, places=2)
+        self.assertEqual(len(set(r["securityId"] for r in today["items"]) & set(d["securityIds"])), 2)
+        self.write("savePlan", plan=dict(plan, enabled=False, params=dict(plan["params"], ratio=0.8)))
+        self.assertEqual(self.read("tracking", batchId=batch), data)
+        self.assertEqual(
+            self.read("tracking", batchId=batch, targetDate=self.day(22))["counts"], dict(waiting=12)
+        )
+
+    def test_earlier_eleven_outcomes_are_terminal_and_past_reads_stop_at_the_cutoff(self):
+        _, batch, d = self.wait_for_shrink(17)
+        self.assertEqual(len(d["securityIds"]), 11)
+        self.day(22)
+        self.write("advanceTracks")
+        data = self.read("tracking", batchId=batch)
+        self.assertEqual(data["counts"], dict(confirmed=5, invalidated=3, expired=3))
+        for item in data["rows"]:
+            self.assertEqual(item["timeline"][0]["lock"]["date"], "2026-12-14")
+            self.assertLessEqual(item["current"]["age"], 3)
+        earlier = self.read("tracking", targetDate="2026-12-21", batchId=batch)
+        self.assertNotIn("expired", earlier["counts"])
+        for row in earlier["rows"]:
+            self.assertTrue(all(step["date"] <= "2026-12-21" for step in row["timeline"]))
+        self.day(23)
+        self.write("advanceTracks")
+        self.assertEqual(data["rows"], self.read("tracking", batchId=batch)["rows"])
+
+    def test_tracking_template_keeps_independent_thresholds_and_reselects_future_subjects(self):
+        from dailyscreen_plugin.monitoring import boards
+
+        plan, _ = self.pullback(22)
+        items = self.core.read(boards.BOARD, dict(ruleKey=plan["id"], slice="near:shrink"))["items"]
+        source = [r["securityId"] for r in items]
+        d = dict(
+            start=self.day(22),
+            securityIds=source,
+            planId=plan["id"],
+            planVersion=1,
+            source="仅差缩量",
+            goal="等待",
+            stages=[
+                dict(
+                    name="缩量",
+                    days=3,
+                    lock=dict(kind="price", offset=0),
+                    confirm=dict(kind="reading", id="ratio", op="lt", value=0.60),
+                    invalidate=dict(kind="return", op="lt", value=-4),
+                )
+            ],
+        )
+        preview = self.read("previewTrack", track=d)
+        batch = self.write("startTrack", track=d, snapshot=preview["snapshot"])["batchId"]
+        template = self.read("trackTemplate", batchId=batch)
+        self.assertNotIn("start", template)
+        self.assertNotIn("securityIds", template["scope"])
+        self.assertFalse(template["enabled"])
+        self.assertNotIn("trigger", template)
+        self.assertEqual(template["stages"][0]["confirm"]["value"], 0.6)
+        self.assertEqual(template["stages"][0]["invalidate"]["value"], -4)
+        self.assertEqual(template["params"]["ratio"], 0.7)
+        self.day(23)
+        new = self.write(
+            "savePlan",
+            plan=dict(
+                template,
+                schedule="close",
+                enabled=True,
+                trigger=dict(kind="output", id="waiting", mode="daily"),
+            ),
+        )["plan"]
+        data = self.read("tracking", planId=new["id"])
+        self.assertTrue(data["rows"])
+        self.assertNotEqual({r["securityId"] for r in data["rows"]}, set(source))
+        self.assertEqual({r["current"]["lock"]["date"] for r in data["rows"]}, {"2026-12-23"})
+
+    def test_today_one_security_preserves_both_reasons_and_subscriptions_only_filter(self):
+        plan, batch, _ = self.wait_for_shrink(22)
+        hidden = self.write(
+            "savePlan",
+            plan=dict(
+                name="已观察 · 缩量",
+                ruleId="pull",
+                ruleVersion=1,
+                enabled=True,
+                scope=dict(kind="state", state="observed"),
+            ),
+        )["plan"]
+        self.write("preferences", id=hidden["id"], favorite=False, events=["changed"])
+        self.day(23)
+        self.core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=dict(targetDate=self.day(23))))
+        feed = self.read("today")
+        self.assertEqual(feed["counts"], dict(plans=30, tracks=8, securities=36, multiple=2))
+        self.assertEqual(feed, self.read("today"))
+        row = next(r for r in feed["items"] if "兆丰股份" in r["name"])
+        self.assertEqual(len(row["reasons"]), 2)
+        self.assertEqual({x["kind"] for x in row["reasons"]}, {"plan", "track"})
+        reason = next(x for x in row["reasons"] if x["kind"] == "plan")
+        self.assertEqual(reason["planId"], plan["id"])
+        self.assertEqual(
+            len(
+                self.core.read(
+                    daily.READ,
+                    dict(
+                        targetDate=self.day(23),
+                        evaluationId=reason["evaluationId"],
+                        securityId=row["securityId"],
+                    ),
+                )["evaluations"][0]["items"]
+            ),
+            1,
+        )
+        self.write("followTrack", batchId=batch, subscribed=True, events=["advanced", "confirmed"])
+        self.assertEqual(self.read("today")["counts"]["tracks"], 0)
+        self.assertEqual(self.read("tracking", batchId=batch)["counts"], dict(invalidated=8, waiting=4))
+        self.write("preferences", id=plan["id"], events=["waiting", "enteredWaiting"])
+        self.assertTrue(
+            any(
+                a["event"] == "waiting"
+                for r in self.read("today", targetDate="2026-12-22")["items"]
+                for a in r["reasons"]
+            )
+        )
+        self.assertEqual(self.read("catalog")["plans"][-1]["version"], 1)

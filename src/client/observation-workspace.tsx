@@ -11,6 +11,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
+import { TrackingLink } from './tracking-link.ts'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 
 import type {
@@ -83,6 +84,7 @@ interface PendingFocus {
 
 /** 观察工作区。 */
 export function ObservationWorkspace(props: ObservationWorkspaceProps): React.ReactElement {
+  const startTracking=React.useContext(TrackingLink)
   const [view, setView] = React.useState<ObservationView | null>(null)
   const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
   /** 点选后尚未被 Core 确认的证券：先展示详情，后台合并保存最后一次选择（Q16）。 */
@@ -573,14 +575,14 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
    * 把当前观察范围（当前组或全部观察股票）整理成一次交付。
    * 只读分页，不写浏览位置；超过契约上限时明确拒绝而不是截断。
    */
-  const collectGroupScope = async (): Promise<void> => {
+  const collectGroupScope = async (track=false): Promise<void> => {
     const current = viewRef.current
     if (current === null || collectingRef.current || busy || pendingView !== null) return
     collectingRef.current = true
     setCollecting(true)
     setError(null)
     try {
-      if (current.filteredTotal > MAX_SCOPE_SECURITIES) {
+      if (!track && current.filteredTotal > MAX_SCOPE_SECURITIES) {
         setError(`当前观察范围超过 ${MAX_SCOPE_SECURITIES} 只，请切到具体的观察组后再交付。`)
         return
       }
@@ -601,7 +603,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         for (const stock of page.stocks) {
           securities.push({ securityId: stock.securityId, code: stock.code, name: stock.name })
         }
-        if (securities.length > MAX_SCOPE_SECURITIES) {
+        if (!track && securities.length > MAX_SCOPE_SECURITIES) {
           setError(`当前观察范围超过 ${MAX_SCOPE_SECURITIES} 只，请切到具体的观察组或缩小范围后再交付。`)
           return
         }
@@ -618,6 +620,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
         return
       }
       const group = (viewRef.current?.groups ?? []).find((item) => item.groupId === current.state.groupId) ?? null
+      if(track&&startTracking){
+        startTracking({source:group?'观察组 '+group.name:'全部观察',securityIds:securities.map(s=>s.securityId)})
+        return
+      }
       const filters = observationDeliveryFilters(current.state.groupId, current.state.sort)
       const scope = current.state.groupId === null
         ? securitiesScope(`全部观察 · ${securities.length} 只`, securities, filters)
@@ -898,6 +904,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     onClick={() => void collectGroupScope()}>
                     {collecting ? '正在整理…' : attachHere ? '附上引用' : '发送到会话'}
                   </button>
+                  {startTracking&&<button type="button" className="ds-observation-header-control"
+                    disabled={viewBusy||collecting||!view?.filteredTotal} onClick={()=>void collectGroupScope(true)}>发起跟踪</button>}
                 </header>
                 {!switching && view && renderPager({
                   label: '观察', offset: view.offset, limit: view.limit, total: view.filteredTotal,

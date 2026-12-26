@@ -42,6 +42,7 @@ const DURABLE_COMMANDS = new Set([
   'market.refresh',
   'market.cancel',
   'monitoring.daily.evaluate',
+  'monitoring.daily.commit',
   'monitoring.daily.apply',
   'monitoring.daily.control',
   'collaboration.hold',

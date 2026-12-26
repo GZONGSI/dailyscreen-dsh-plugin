@@ -89,18 +89,18 @@ test('旧榜查询和写入口全部退役', async () => {
   for (const path of ['hits','hit','rules','grid','reviews','review','dates','status','signal']) {
     assert.equal((await fetch(url('/monitoring/' + path))).status,404)
   }
-  for (const path of ['run','rule/update','review/save','hit/view']) {
+  for (const path of ['run','rule/update','review/save','hit/view','daily/publish']) {
     assert.equal((await post('/monitoring/'+path,{requestId:'old'})).status,404)
   }
   assert.equal(reads.length + executions.length,0)
 })
 test('每日榜单只读和写入分流，限制来源、身份与方法', async () => {
   reads.length = executions.length = 0
-  for (const op of ['signal','creation','parameters','trial','preview','board','statistics','results']) {
+  for (const op of ['signal','creation','parameters','trial','preview','board','statistics','results','hub']) {
     assert.equal((await post('/monitoring/daily/'+op,{})).status,200)
     assert.equal(reads.at(-1)?.kind,'monitoring.daily.'+op)
   }
-  for (const op of ['apply','control','evaluate','publish']) {
+  for (const op of ['apply','control','evaluate','commit']) {
     const path='/monitoring/daily/'+op
     assert.equal((await fetch(url(path))).status,405)
     assert.equal((await post(path,{})).status,400)

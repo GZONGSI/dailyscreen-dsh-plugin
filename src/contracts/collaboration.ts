@@ -50,13 +50,14 @@ export const CONTEXT_REF_PATTERN = new RegExp(
 )
 
 /** 引用可指向的页面对象种类。证券集合与组级监控结果分别处理。 */
-export type PageObjectKind = 'security' | 'candidate' | 'observation-group' | 'securities' | 'monitoring-rules'
+export type PageObjectKind = 'security' | 'candidate' | 'observation-group' | 'securities' | 'monitoring-rules' | 'investment'
 
-const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules']
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules', 'investment']
 
 /** 引用固定的页面对象身份；`id` 含交易所且保留代码前导零。 */
 export interface PageObjectRef {
   kind: PageObjectKind
+  snapshot?: Record<string, unknown>
   securities?: ScopeSecurity[]
   candidateSources?: Array<{ candidateId: string; securityId: string; batchId: string }>
   id: string
@@ -71,6 +72,7 @@ export type PageReferenceSource =
   | 'observation-list'
   | 'monitoring-hits'
   | 'monitoring-rules'
+  | 'investment'
 
 /** 插入时固定的对象与条件：之后页面筛选变化不改变这条引用。 */
 export interface PageReferenceConditions {
@@ -174,7 +176,7 @@ export interface ContextRefView {
 }
 
 /** 一条输入固定的范围种类。 */
-export type ScopeKind = 'security' | 'securities' | 'observation-group' | 'monitoring'
+export type ScopeKind = 'security' | 'securities' | 'observation-group' | 'monitoring' | 'investment'
 
 /** 交付范围内的一只证券；身份含交易所，代码保留前导零。 */
 export interface ScopeSecurity {
@@ -197,6 +199,18 @@ export interface MonitoringReferenceFilter {
 }
 
 /** 交付时已应用的列表条件（只在列表来源出现；不参与范围判定，只作依据）。 */
+export type InvestmentFilter = {
+  id:string
+  kind:'plan'|'track'|'result'|'review'
+  version?:number
+  targetDate?:string
+  evaluationId?:string
+  securityIds?:string[]
+  adjust?:Record<string,number>
+  slice?:string
+  conditions?:object
+}
+
 export interface ScopeFilters {
   importDate?: string | null
   importDateEnd?: string | null
@@ -219,6 +233,7 @@ export interface ScopeFilters {
    * evaluationIds ≤ 20）与格式校验由 Core 负责，TS 只描述形状。
    */
   monitoring?: MonitoringReferenceFilter
+  investment?: InvestmentFilter
   /** 统计下钻对应的日期范围和可选的期末成员时点。 */
   statistics?: { start: string; end: string; stateAt?: string }
 }
@@ -239,6 +254,7 @@ export type DeliverySource =
   | 'observation-list'
   /** 监控规则页的规则调整委派：范围是规则管理，不带证券。 */
   | 'monitoring-rules'
+  | 'investment'
 
 /** 交付时固定的引用：对象快照 + 当时已应用的条件。 */
 /** 挂起状态；`released` 保留历史，`none` 表示从未挂起。 */
@@ -562,7 +578,8 @@ export interface DailyscreenReadArgs {
 }
 
 export interface DailyscreenMonitorArgs {
-  action: 'parameters' | 'trial' | 'daily' | 'indicator' | 'creation'
+  action: 'parameters' | 'trial' | 'daily' | 'indicator' | 'creation' | 'hub'
+  request?: import('./protocol.ts').JsonObject
   rule?: import('./protocol.ts').JsonObject
   indicator?: import('./protocol.ts').JsonObject
   dayOffset?: number
@@ -683,6 +700,11 @@ function scopeKindText(scope: CollaborationScope): string {
 export function filtersText(filters: ScopeFilters | null | undefined): string | null {
   if (filters === null || filters === undefined) return null
   const parts: string[] = []
+  if (filters.investment) {
+    const f=filters.investment
+    parts.push([f.targetDate,f.version?'v'+f.version:'',f.adjust?'临时试算':f.evaluationId?'原发布':
+      f.kind==='plan'?'方案':f.kind==='track'?'跟踪记录':'统一回算',f.slice].filter(Boolean).join(' · '))
+  }
   if (filters.importDate) {
     const end = filters.importDateEnd ? ` 至 ${filters.importDateEnd}` : ''
     parts.push(`导入日 ${filters.importDate}${end}`)
@@ -721,6 +743,7 @@ export function deliveryTokens(text: string): string[] {
 
 /** 工作台与工具共用的范围摘要，避免两个入口对同一范围说法不一致。 */
 export function describeScope(scope: CollaborationScope): string {
+  if (scope.kind==='investment') return scope.label+' · 只读引用，不授权写入'
   // 规则管理范围没有证券，不把“0 只”当成范围大小展示。
   if (scope.kind === 'monitoring') {
     return scope.label === '监控规则'

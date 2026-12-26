@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 
 from .. import policies
 from ..classification.models import PENDING_STATE
+from ..domain import DomainError
 from ..market import store as market
 from ..market.adjust import build_qfq
 from ..market.calendar import latest_closed_trade_date
@@ -41,7 +42,7 @@ def calendar(conn, target, now):
     return start, days
 
 
-def scope_at(conn, start, days, limit):
+def scope_at(conn, start, days, limit, selection=None):
     settings = policies.scope(conn, days[-1].isoformat())
     target = days[-1]
     cutoff = utc_stamp(datetime.combine(target + timedelta(days=1), datetime.min.time(), BEIJING))
@@ -77,7 +78,9 @@ def scope_at(conn, start, days, limit):
         states[sid] = state or (PENDING_STATE if not rev or has_history else None)
 
     scope = {}
-    for sid in sorted(imports.keys() | groups.keys()):
+    kind = (selection or {}).get("kind", "pool")
+    universe = set(selection["securityIds"]) if kind == "fixed" else imports.keys() | groups.keys() | states.keys()
+    for sid in sorted(universe):
         selected = imports.get(sid)
         age = first = None
         active = False
@@ -93,14 +96,22 @@ def scope_at(conn, start, days, limit):
                 active = True
         if not settings['imports']:
             active = False
-        if not settings['dismissed'] and states.get(sid) == 'dismissed':
-            continue
         member = settings['observed'] and bool(groups[sid])
-        if active is False and not member:
-            continue
         reason = None
-        if not member and active is None:
-            reason = f"无法核实 {selected} 导入期限，请补交易日历"
+        if kind == "pool":
+            if not settings['dismissed'] and states.get(sid) == 'dismissed':
+                continue
+            if active is False and not member:
+                continue
+            if not member and active is None:
+                reason = f"无法核实 {selected} 导入期限，请补交易日历"
+        elif kind == "group":
+            if selection["groupId"] not in groups[sid]:
+                continue
+            if not membership_known:
+                reason = f"{target} 观察组历史不完整"
+        elif kind == "state" and states.get(sid) != selection["state"]:
+            continue
         scope[sid] = dict(
             lastImport=selected,
             firstTradeDate=first,
@@ -157,11 +168,11 @@ def suspensions(conn):
     return periods
 
 
-def snapshot(conn, target, now, limit=None, *, allowed=None):
+def snapshot(conn, target, now, limit=None, *, allowed=None, selection=None):
     if limit is None:
         limit = policies.import_days(conn, target.isoformat())
     start, days = calendar(conn, target, now)
-    scope, warning = scope_at(conn, start, days, limit)
+    scope, warning = scope_at(conn, start, days, limit, selection)
     periods = suspensions(conn)
     inputs = {}
     for sid, facts in scope.items():
@@ -199,13 +210,14 @@ def business_snapshots(conn, day, now, legacy, inputs):
 
 def calculate(inputs, params, plans=None, snapshots=None):
     from ..domain import DomainError
-    from . import custom
+    from . import custom, assembly
+    programs = assembly.compile_rules(params)
     results = {key: [] for key in params}
     for sid, (facts, rows, basis) in inputs.items():
         if facts["scopeGap"]:
             outcomes = {key: builtin.unknown("business", rows[-1].date, facts["scopeGap"]) for key in params}
         else:
-            outcomes = builtin.evaluate_rules(rows, params, truncated=basis.get("calendarTruncated", False))
+            outcomes = assembly.evaluate(programs, rows, truncated=basis.get("calendarTruncated", False))
             cache = {(0, k, tuple(sorted(params[k].items()))): v for k, v in outcomes.items()} if plans else {}
             for key, plan in (plans or {}).items():
                 try:
@@ -217,14 +229,28 @@ def calculate(inputs, params, plans=None, snapshots=None):
     return results
 
 
-def capture(conn, target, now, keys=None):
+def capture(conn, target, now, keys=None, *, errors=None):
     versions, config = parameters.get(conn, day=target)
     if keys is not None:
         versions = {k: versions[k] for k in keys}
-    return capture_config(conn, target, now, versions, config)
+    if errors is None:
+        return capture_config(conn, target, now, versions, config)
+    calendar(conn, date.fromisoformat(target), now)
+    # 逐方案核对引用，但同期限、同范围只冻结一次行情。
+    pools, active, groups = {}, {}, []
+    for key, version in list(versions.items()):
+        try:
+            _, selected, parts = capture_config(conn, target, now, {key:version}, config, pools=pools)
+        except DomainError as exc:
+            errors[key] = str(exc)
+            del versions[key]
+        else:
+            active.update(selected)
+            groups.extend(parts)
+    return versions, active, groups
 
 
-def capture_config(conn, target, now, versions, config, *, original=None):
+def capture_config(conn, target, now, versions, config, *, original=None, allowed=None, pools=None):
     active = parameters.enabled({k: config[k] for k in versions})
     day = date.fromisoformat(target)
     if not active:
@@ -233,13 +259,18 @@ def capture_config(conn, target, now, versions, config, *, original=None):
     groups = []
     shared = policies.scope(conn, target).get("importDays")
     by_period = defaultdict(dict)
+    if pools is None:
+        pools = {}
     for key, values in active.items():
+        if "plan" in values:
+            from . import plan_runtime
+            groups.append(plan_runtime.capture(conn, day, now, values["plan"], pools, allowed=allowed))
+            continue
         legacy = config[key].get("importDays", policies.DEFAULT_IMPORT_DAYS)
         by_period[shared or legacy, legacy][key] = values
-    pools = {}
     for (limit, legacy), group in by_period.items():
         if limit not in pools:
-            pools[limit] = snapshot(conn, day, now, limit)
+            pools[limit] = snapshot(conn, day, now, limit, allowed=allowed)
         info, inputs = pools[limit]
         ctx = context(conn, day, now, {"importDays": legacy}, inputs, original or versions, group)
         groups.append((group, info, inputs, ctx))
@@ -252,6 +283,13 @@ def compute_config(captured):
     coverage, results = {}, {}
     for group, info, inputs, ctx in groups:
         coverage.update(dict.fromkeys(group, info))
+        if isinstance(ctx, dict):
+            from . import plan_runtime
+            key, = group
+            results[key] = plan_runtime.evaluate(inputs, ctx)
+            if ctx.get("custom"):
+                active[key] = dict(active[key], custom=ctx["custom"])
+            continue
         results.update(calculate(inputs, group, *ctx))
         if ctx:
             for key, (meta, _) in ctx[0].items():
@@ -274,7 +312,11 @@ def publish(conn, target, stamp, data, source):
         raise invalid("评估失败，保留上次发布：" + "；".join(errors.values()))
     versions, active, coverages, results = data
     for key in versions.keys() - active.keys():
+        if conn.execute("SELECT 1 FROM plan_versions WHERE id=?", (key,)).fetchone():
+            continue
         conn.execute("DELETE FROM daily_current WHERE target_date=? AND rule_key=?", (target, key))
+    from . import tracking
+    tracking.advance(conn,target)
     published = []
     for key, items in results.items():
         version, coverage = versions[key], coverages[key]
@@ -287,10 +329,16 @@ def publish(conn, target, stamp, data, source):
             (r["securityId"], r["scope"], {k: v for k, v in r["basis"].items() if k != "seriesVersion"})
             for r in items
         ]
-        if key not in builtin.DEFAULTS:
+        if key not in builtin.DEFAULTS or "plan" in active[key]:
             bases.append([(r["measurements"], r["matched"], r["changed"]) for r in items])
+            if "plan" in active[key]:
+                # 当日先加入又移出时，期末成员和入选条件都可能不变，公开事件却已变更。
+                bases.append([(r.get("outputs"), r.get("previousPublic"), r.get("businessEvent"),
+                               r.get("evidence"), r.get("signal")) for r in items])
             from . import indicators
-            indicators.record_usage(conn, key, version, target)
+            plan = active[key].get("plan", {})
+            if not plan or "custom" in active[key] and active[key]["custom"]["definition"].get("kind") != "rule":
+                indicators.record_usage(conn, plan.get("ruleId", key), plan.get("ruleVersion", version), target)
         identity = "daily-" + _digest([definition, bases])
         old = conn.execute(
             "SELECT e.definition FROM daily_current c JOIN daily_evaluations e USING(evaluation_id) WHERE c.target_date=? AND c.rule_key=?",
@@ -333,19 +381,22 @@ def publish(conn, target, stamp, data, source):
                 changed=sum(r["changed"] is True for r in items),
             )
         )
+        plan=active[key].get("plan")
+        if plan and plan.get("trigger") and plan["enabled"] and parameters.in_period(plan,target):
+            tracking.begin_automatic(conn,target,stamp,plan,identity,items)
     return dict(targetDate=target, evaluations=published)
 
 
-def run(storage, request, payload):
+def prepare_run(storage, now, payload):
     key = payload.get("ruleKey")
     if set(payload) - {"targetDate", "ruleKey"} or (key is not None and not isinstance(key, str)):
         raise invalid("每日评估只接受交易日及可选榜单")
     keys = [key] if key else None
-    target = normalize_date(payload["targetDate"], "targetDate")
+    target = normalize_date(payload.get("targetDate"), "targetDate")
     with storage.transaction(read_only=True) as conn:
         from . import history
 
-        latest = parameters.latest(conn, request.now)
+        latest = parameters.latest(conn, now)
         if key is not None and key not in parameters.get(conn)[0]:
             raise invalid("未知榜单")
         first = history.load(conn)["start"] or conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0] or latest
@@ -354,12 +405,32 @@ def run(storage, request, payload):
         if target < first:
             raise invalid("上线前的交易日仅支持统一回算，不能发布为正式结果")
         signature = history.signature(conn, latest, keys)
-        captured = capture(conn, target, request.now, keys)
+        errors = {}
+        captured = capture(conn, target, now, keys, errors=errors if not key else None)
     data = compute_config(captured)
+    if not key:
+        for failed, message in calculation_errors(data).items():
+            errors[failed] = message
+            for part in data:
+                part.pop(failed, None)
+    return target, latest, signature, data, errors, keys
+
+
+def run(storage, request, payload):
+    from . import history
+    prepared = request.prepared_change
+    if isinstance(prepared, DomainError):
+        raise prepared
+    inputs = {k:v for k,v in payload.items() if k!="snapshot"}
+    target, latest, signature, data, errors, keys = prepared or prepare_run(storage,request.now,inputs)
+    if "snapshot" in payload and payload["snapshot"]!=_digest([signature,target,inputs.get("ruleKey")]):
+        raise DomainError("state-conflict","正式评估的依据已变化，请重新核对")
     stamp = utc_stamp(request.now)
     with storage.transaction() as conn:
         history.verify_inputs(conn, request.now, signature, keys)
         result = publish(conn, target, stamp, data, "actual" if target == latest else "backfill")
+        if errors:
+            result["errors"] = errors
         storage.record_receipt_in(
             conn,
             request_id=request.request_id,

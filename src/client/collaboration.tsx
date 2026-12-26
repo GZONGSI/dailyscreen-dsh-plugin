@@ -302,6 +302,7 @@ const SOURCE_LABELS: Record<DeliverySource, string> = {
   'candidate-list': '候选列表',
   'observation-list': '观察列表',
   'monitoring-rules': '监控规则',
+  investment: '投研中枢',
 }
 
 function sourceLabel(source: DeliverySource): string {
@@ -502,7 +503,9 @@ export function CollaborationConflictToast(): React.ReactElement | null {
 export function researchTarget(scope: CollaborationScope, source: DeliverySource): ReferenceTarget {
   const members = scope.securities
   const first = members[0]
-  const object: PageObjectRef = scope.kind === 'monitoring'
+  const object: PageObjectRef = scope.kind==='investment' && scope.filters?.investment
+    ? {kind:'investment',id:scope.filters.investment.id,name:scope.label,code:null}
+    : scope.kind === 'monitoring'
     ? { kind: 'monitoring-rules', id: 'rules', name: scope.label, code: null }
     : scope.kind === 'security' && first
       ? { kind: 'security', id: first.securityId, name: first.name, code: first.code }
@@ -530,12 +533,12 @@ export function DeliverToSessionButton(props: DeliverToSessionButtonProps): Reac
   const attachment = useReferenceAttachment()
   const [notice, setNotice] = React.useState('')
   const count = props.scope.securities.length
-  const disabled = props.disabled === true || count === 0
-  if (props.source === 'candidate-list' && props.scope.kind === 'securities' && attachment?.sessionId && attachment.inputActions) {
+  const disabled = props.disabled === true || (count === 0 && props.source !== 'investment')
+  if ((props.source==='investment'||props.source === 'candidate-list' && props.scope.kind === 'securities') && attachment?.sessionId && attachment.inputActions) {
     return <><button type="button" style={button(false)} disabled={disabled} onClick={async () => {
       const result = await attachReference(attachment, researchTarget(props.scope, props.source))
       setNotice(result.kind === 'inserted' ? '已附上引用' : result.message)
-    }}>附上引用（{count} 只）</button><span role="status" style={note}>{notice}</span></>
+    }}>{props.source==='investment'?'附上只读引用':<>附上引用（{count} 只）</>}</button><span role="status" style={note}>{notice}</span></>
   }
   const label = props.label ?? (count > 1 ? `把 ${count} 只发送到会话` : '发送到会话')
   return (
@@ -841,7 +844,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
         <section style={{ ...card, gap: 4 }}>
           <div style={cardHeader}>
             <span style={cardTitle}>{scope.label}</span>
-            <span style={badge(count === 0 ? 'idle' : 'subject')}>{count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
+            <span style={badge(count === 0 ? 'idle' : 'subject')}>{scope.kind==='investment'?'只读引用':count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
           </div>
           <span style={note}>范围：{describeScope(scope)}</span>
           <span style={note}>来源：{sourceLabel(source)}</span>

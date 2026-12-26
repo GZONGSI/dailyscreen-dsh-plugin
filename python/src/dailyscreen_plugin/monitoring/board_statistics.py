@@ -215,6 +215,7 @@ def calculate(core, now, key, days, floor, payload):
         parts = defaultdict(list)
         v = part["version"]
         params = part["params"]
+        rule = params.get("plan", {}).get("ruleId", key)
         pool = part["rows"]
         for sid, item in pool.items():
             if not boards.matches_board_filters(item, key, filters, names):
@@ -237,7 +238,7 @@ def calculate(core, now, key, days, floor, payload):
                 groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
                 continue
             assessed.append(idx)
-            if key not in builtin.DEFAULTS:
+            if rule not in builtin.DEFAULTS:
                 if item["matched"]:
                     groups["命中类型"][kind].append(idx)
                     if item["changed"] is not None:
@@ -250,7 +251,7 @@ def calculate(core, now, key, days, floor, payload):
             m = item["measurements"]
             if item["changed"] is None:
                 groups["uncertain"]["信号未知"].append(idx)
-            if key == "steadyRise":
+            if rule == "steadyRise":
                 streak = m["streak"]
                 bucket = (
                     "1 日"
@@ -273,14 +274,14 @@ def calculate(core, now, key, days, floor, payload):
                     peer = frame.get(other, {}).get("rows", {}).get(sid)
                     state = peer["matched"] if peer else None
                     groups[other][{True: "重叠", False: "未重叠", None: "未知"}[state]].append(idx)
-            if key == "steadyRise" or (key == "volumeMove" and item["changed"]):
+            if rule == "steadyRise" or (rule == "volumeMove" and item["changed"]):
                 outcome = (
                     "未到次日"
                     if i + 1 == len(days)
-                    else transition(key, item, params, comparable(i + 1, v).get(sid))
+                    else transition(rule, item, params, comparable(i + 1, v).get(sid))
                 )
-                groups["趋势次日" if key == "steadyRise" else kind + "次日"][outcome].append(idx)
-            if key == "drawdownRepair" and item["changed"]:
+                groups["趋势次日" if rule == "steadyRise" else kind + "次日"][outcome].append(idx)
+            if rule == "drawdownRepair" and item["changed"]:
                 for origin, goal, title in (
                     (1, 2, "初步 → 接近或收复"),
                     (1, 3, "初步 → 收复"),

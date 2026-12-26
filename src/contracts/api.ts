@@ -13,8 +13,8 @@ import type { MaintenancePhase } from './runtime.ts'
 /** 路由前缀；插件 id 命名空间的一部分，改动需同步面板与验收脚本。 */
 export const API_PREFIX = '/dailyscreen/api'
 
-export const DAILY_QUERIES = ['signal', 'creation', 'indicators', 'parameters', 'preview', 'trial', 'results', 'board', 'statistics'] as const
-export const DAILY_COMMANDS = ['publish', 'apply', 'control', 'evaluate'] as const
+export const DAILY_QUERIES = ['signal', 'hub', 'creation', 'indicators', 'parameters', 'preview', 'trial', 'results', 'board', 'statistics'] as const
+export const DAILY_COMMANDS = ['commit', 'apply', 'control', 'evaluate'] as const
 export type DailyOperation = typeof DAILY_QUERIES[number] | typeof DAILY_COMMANDS[number]
 export const isDailyCommand = (op: string) => DAILY_COMMANDS.some(name => name === op)
 

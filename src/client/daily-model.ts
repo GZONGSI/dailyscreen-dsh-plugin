@@ -1,3 +1,5 @@
+import type { Plan } from './hub-model.ts'
+import type { StudyRow } from './studio-model.ts'
 export const rules: Record<string, string> = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
 export const importWindow = (days:number) => days === -1 ? '长期跟踪' : days + ' 个交易日'
 export type Rule = string
@@ -29,7 +31,7 @@ export const origins: Record<string, string> = {
 }
 type Move = { matched: boolean | null; returnPct?: number; multiple?: number; reason?: string }
 interface Measures {
-  values?: { value: number | null; reason?: string }[]
+  values?: { value: number | boolean | string | null; reason?: string }[]
   single?: Move
   pair?: Move
   direction?: string
@@ -51,7 +53,7 @@ interface Measures {
   depthPct?: number
   progressPct?: number
 }
-export interface Stock {
+export interface Stock extends StudyRow {
   securityId: string
   name: string
   kind: string
@@ -109,11 +111,13 @@ interface Count {
   evaluated: number
 }
 export interface Board {
+  funnel?:{id:string;name:string;near:number;passed:number;remaining:number}[]
+  public?:{id:string;name:string;kind:string;count:number}[]
   customs?: Record<string, { name: string; enabled: boolean; version: number }>
   custom?: {
     name: string
     formula: string
-    definition: { id: string; base?: Rule }
+    definition: { id: string; base?: Rule; readings?: { id: string }[] }
     baseParams?: Record<string, number>
     fields: { label: string; unit: string }[]
     display: { columns: number[]; sort: number; direction: string; chart: number; type: string }
@@ -131,6 +135,9 @@ export interface Board {
     calendar?: { covered: number; minimum: number; target: number; month: string; error?: string } | null
   }
   meta: {
+    plan?: Plan
+    ruleId?: string
+    evaluationId?: string
     version: number
     source: string
     params: Record<string, number>
@@ -149,7 +156,7 @@ export const fmt = (n?: number | null, suffix = '%', signed = false) =>
 // 列、排序菜单与详情共用指标定义。排序按原始读数，显示时才舍入。
 interface Indicator {
   label: string
-  read: (m: Measures) => number | null | undefined
+  read: (m: Measures) => number | string | boolean | null | undefined
   unit?: string
   signed?: boolean
 }
@@ -205,15 +212,20 @@ export function boardModel(key: Rule, custom?: Board['custom']) {
   }
   const current = custom?.definition.id === key ? custom : undefined
   const display = current?.display
+  // 工坊读数有稳定身份，旧榜沿用原来的列号。数组位置仅用于读取这一版的实测值。
+  const columnKey = (i: number) => {
+    const id = current?.definition.readings?.[i]?.id
+    return id ? key + '/' + id : String(i)
+  }
   const fields: Record<string, Indicator> = Object.fromEntries((current?.fields ?? [{ label: '指标', unit: '' }])
-    .map((f, i) => [String(i), {
+    .map((f, i) => [columnKey(i), {
       label: f.label,
       unit: f.unit === 'ratio' ? '' : f.unit === 'yuan' ? '元' : f.unit,
       read: (m: Measures) => m.values?.[i]?.value,
     }]))
   return {
-    columns: (display?.columns ?? []).map(String),
-    defaultSort: { sort: String(display?.sort ?? 0), asc: display?.direction === 'asc' },
+    columns: (display?.columns ?? []).map(columnKey),
+    defaultSort: { sort: columnKey(display?.sort ?? 0), asc: display?.direction === 'asc' },
     indicators: fields,
     metric: (id: string, m: Measures, precise = false) => metric(id, m, precise, fields),
   }
@@ -223,10 +235,11 @@ export function metric(id: IndicatorId, m: Measures, precise = false, fields: Re
   const field = fields[id]!
   const n = field.read(m)
   if (n == null) return '—'
-  if (field.unit === '是/否') return n === 1 ? '是' : '否'
+  if (typeof n==='string') return n
+  if (field.unit === '是/否' || typeof n==='boolean') return n === 1||n===true ? '是' : '否'
   if (field.unit === '日') return (id === 'streak' && m.streakTruncated ? '≥' : '') + n + ' 日'
   const unit = field.unit ?? '%'
-  if (precise) return (field.signed && n > 0 ? '+' : '') + Number(n.toPrecision(12)) + unit
+  if (precise) return (field.signed && n > 0 ? '+' : '') + n + unit
   return fmt(n, unit, field.signed)
 }
 export function thresholds(key: Rule, p: Record<string, number>) {

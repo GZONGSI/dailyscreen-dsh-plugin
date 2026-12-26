@@ -74,7 +74,7 @@ from .market.service import (
     READ_STATISTICS as MARKET_STATISTICS,
     READ_UPDATE as MARKET_UPDATE,
 )
-from .monitoring import boards, creation, daily, history as daily_history, indicators, parameters
+from .monitoring import boards, creation, daily, history as daily_history, hub, indicators, parameters
 from .monitoring.service import MonitoringService
 from .observation.service import (
     public_view_position,
@@ -301,6 +301,7 @@ class Core:
             COLLAB_CONFLICT_CHOOSE: CommandSpec(handler=self._command_collaboration_conflict_choose),
             COLLAB_CONFLICT_COMMIT: CommandSpec(handler=self._command_collaboration_conflict_commit),
             creation.APPLY: CommandSpec(handler=lambda req, data: creation.publish(self, req, data)),
+            hub.WRITE: CommandSpec(handler=lambda req, data: hub.commit(self, req, data)),
             daily.RUN: CommandSpec(handler=self._command_daily_evaluate),
             parameters.APPLY: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data)),
             parameters.CONTROL: CommandSpec(handler=lambda req, data: daily_history.change(self, req, data, control=True)),
@@ -540,6 +541,8 @@ class Core:
             return boards.read(self, kind, payload or {})
         if kind == creation.READ:
             return creation.query(self, payload or {})
+        if kind == hub.READ:
+            return hub.query(self, payload or {})
         if kind == indicators.READ:
             return indicators.query(self, payload or {})
         if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):
@@ -745,7 +748,7 @@ class Core:
             prepared_change=prepared_change,
         )
         result = spec.handler(request, payload)
-        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control", creation.APPLY)):
+        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control", creation.APPLY, hub.WRITE)):
             self.monitoring.request_check()
         row = self.storage.get_receipt(request_id)
         if result is None:
@@ -1338,6 +1341,6 @@ class Core:
     # --- 监控与周期复盘 ---------------------------------------------------
 
     def _command_daily_evaluate(self, request: CommandRequest, payload: dict[str, Any]) -> dict[str, Any]:
-        if request.actor.kind != "human":
-            raise CoreError(protocol.ERR_OUT_OF_SCOPE, "每日正式评估由工作台或自动任务运行")
+        if request.actor.kind not in ("human","business"):
+            raise CoreError(protocol.ERR_OUT_OF_SCOPE, "每日正式评估需由工作台或已核对的业务计划运行")
         return daily.run(self.storage, request, payload)

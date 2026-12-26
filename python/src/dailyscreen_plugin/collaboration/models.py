@@ -53,12 +53,13 @@ MAX_CONTEXT_REFS = 16
 MAX_REFERENCE_LABEL = 200
 
 #: 引用可指向的页面对象种类；工单 01 只用个股。
-PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group", "securities", "monitoring-rules")
+PAGE_OBJECT_KINDS = ("security", "candidate", "observation-group", "securities", "monitoring-rules", "investment")
 #: 引用插入时的来源页面，只作依据，不参与范围判定。
 PAGE_REFERENCE_SOURCES = (
     "security-detail",
     "candidate-list",
     "observation-list",
+    "investment",
     "monitoring-hits",
     "monitoring-rules",
 )
@@ -343,6 +344,8 @@ def normalize_filters(raw: object) -> dict[str, object] | None:
                 f"filters.result 必须是 {'、'.join(CANDIDATE_RESULTS)} 或 null"
             )
         filters["result"] = result
+    if isinstance(raw.get("investment"), dict):
+        filters["investment"] = raw["investment"]
     if raw.get("monitoring") is not None:
         filters["monitoring"] = _normalize_monitoring_filter(raw.get("monitoring"))
     if raw.get("statistics") is not None:

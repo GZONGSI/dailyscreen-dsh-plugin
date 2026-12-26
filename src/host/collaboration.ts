@@ -154,13 +154,14 @@ const OUTCOME_REQUIRED_FIELDS: string[] = [
 ]
 
 /** 引用可指向的页面对象种类；与契约 `PageObjectKind` 一致，用于请求体前置校验。 */
-const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules']
+const PAGE_OBJECT_KINDS: readonly PageObjectKind[] = ['security', 'candidate', 'observation-group', 'securities', 'monitoring-rules', 'investment']
 
 /** 引用插入来源；与契约 `PageReferenceSource` 一致，用于请求体前置校验。 */
 const PAGE_REFERENCE_SOURCES: readonly PageReferenceConditions['source'][] = [
   'security-detail',
   'candidate-list',
   'observation-list',
+  'investment',
   'monitoring-hits',
   'monitoring-rules',
 ]
@@ -1292,6 +1293,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
+    if (action==='hub') {
+      if (!exec.agent?.id) throw new CollaborationToolFailure('input-missing','需要真实会话')
+      const input=args.request ?? {op:'catalog'}
+      const restricted=exec.agent.session?.header?.origin==='subagent'||this.#childLinks.has(exec.agent.id)
+      if (restricted) {
+        const scope=await this.#researchScope({kind:'scope',contextRef:args.contextRef},exec)
+        if (input.op!=='inspectRule'||!input.targetDate) {
+          throw new CollaborationToolFailure('out-of-scope','子任务可用 inspectRule 核对分配的证券和日期')
+        }
+        return this.#core.read('monitoring.daily.hub',{...input,scope:{kind:'fixed',selectedAt:input.targetDate,
+          source:'父会话分配',securityIds:scope.securities.map(s=>s.securityId)}})
+      }
+      return this.#core.read('monitoring.daily.hub',input)
+    }
     if (action === 'creation') {
       const sessionId = exec.agent?.id
       if (!sessionId) throw new CollaborationToolFailure('input-missing', '需要真实会话')
@@ -1649,11 +1664,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
       for (const entry of selected) {
         const view = await this.#contextRefView(agent.id, entry)
         const object = view.object
-        const members = object.kind === 'securities' ? object.securities
+        const members = object.kind==='investment' && object.snapshot && view.conditions.filters?.investment?.kind!=='plan'
+          ? view.conditions.filters?.investment?.securityIds?.map(securityId=>({securityId,code:securityId.split('.')[0]!,name:null}))
+          : object.kind === 'securities' ? object.securities
           : object.kind === 'security' || object.kind === 'candidate'
             ? [{ securityId: object.id, code: object.code, name: object.name }] : undefined
         if (!members?.length) {
-          if (selected.length > 1 && !requested.length && object.kind === 'observation-group') continue
+          if (object.kind==='investment' && messageId) continue
+          if (selected.length > 1 && !requested.length && (object.kind === 'observation-group' || object.kind === 'investment')) continue
           throw new CollaborationToolFailure('invalid-input', '该引用不含个股，不能直接当作单只证券的行情范围', '请附上组内证券或指定证券引用')
         }
         for (const member of members) {
@@ -1663,7 +1681,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
           seen.add(member.securityId)
         }
       }
-      if (securities.length === 0 || securities.length > 500) throw new CollaborationToolFailure(
+      if ((!messageId && securities.length === 0) || securities.length > 500) throw new CollaborationToolFailure(
         'invalid-input', '引用合并后须有 1 至 500 只证券，请指定引用或缩小范围')
       return { securities, source: 'reference', contextRefs: selected.map((entry) => entry.contextRef) }
     }

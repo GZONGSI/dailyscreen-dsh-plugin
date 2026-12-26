@@ -1,4 +1,6 @@
 import * as React from 'react'
+import { BoardEvidence } from './board-tools.tsx'
+import type { Hub } from './hub-model.ts'
 import { SecurityDetailOverlay } from './security-detail.tsx'
 import { importWindow, boardModel, judgmentBasis, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
@@ -25,7 +27,7 @@ function colorPolyline(points: ({ x: number; y: number } | null)[]) {
   return { paths, endColor }
 }
 
-export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
+export function Chart({ stock, rule, choose, selected }: { stock: Stock; rule: Rule;choose?:(day:string)=>void;selected?:string }) {
   const bars = stock.chart
   const m = stock.measurements
   const move = rule === 'volumeMove'
@@ -49,9 +51,19 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
     <span className="db-chart" data-bars={bars.length}>
       <svg
         viewBox={'0 0 ' + w + ' ' + h}
+        style={choose?{cursor:'crosshair'}:undefined}
+        onClick={choose?e=>{
+          const matrix=e.currentTarget.getScreenCTM()
+          if(!matrix)return
+          const point=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse())
+          const u=(point.x-4)/(w-8)
+          choose(bars[Math.max(0,Math.min(bars.length-1,Math.round(u*(bars.length-1))))]![0])
+        }:undefined}
         role="img"
         aria-label={stock.name + ' ' + (keys.includes(rule) ? rules[rule] : stock.kind) + '走势'}
       >
+        {selected&&bars.map(([day],i)=>day===selected&&<line key={day} x1={x(i)} y1="0" x2={x(i)} y2={h}
+          stroke="var(--ds-accent)" strokeWidth="1" strokeDasharray="2 2"/>)}
         {move && (
           <>
             <rect
@@ -170,11 +182,12 @@ export function WallMetrics({ rule, model, sort, stock }: {
 }
 
 export function RuleDetail({
-  stock: s, board, rule, navigation, embedded, narrow, onClose, onChanged,
+  stock: s, board, rule, navigation, embedded, narrow, onClose, onChanged, hub,
 }: {
   stock: Stock
   board: Board
   rule: Rule
+  hub?:Hub
   navigation?: React.ReactNode
   embedded?: boolean
   narrow?: boolean
@@ -182,6 +195,7 @@ export function RuleDetail({
   onChanged?: () => void
 }) {
   const m = s.measurements
+  const [date,setDate]=React.useState(board.targetDate??'')
   if (!board.meta) return null
   const { columns, indicators, metric } = boardModel(rule, board.custom)
   return (
@@ -211,6 +225,11 @@ export function RuleDetail({
             </span>
           ))}
         </div>
+        {hub&&board.meta.plan&&<details className="ih-drill">
+          <summary>逐日核对读数与事件</summary>
+          <Chart stock={s} rule={rule} choose={setDate} selected={date}/>
+          <BoardEvidence hub={hub} board={board} stock={s} day={date} choose={setDate}/>
+        </details>}
         <details>
           <summary>规则参数与当日依据</summary>
           {s.matched && <p>{signalNote(rule, s)}</p>}

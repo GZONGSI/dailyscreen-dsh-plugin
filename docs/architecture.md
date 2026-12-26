@@ -21,9 +21,11 @@
 
 **例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。按规则查看每日信号、全部符合与统计，历史实际与统一回算分开。榜单筛选、判定依据、历史统计和回算都使用各判定日的归类与观察关系。榜单证券详情标题区读取当前归类。若判定日归类已知且与当前不同，则并列展示两者。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
 
-**指标由 Core 验证并按版本准入。** 会话通过 `dailyscreen_monitor` 的 `indicator` 查询目录、验证和试算。工作台可通过 `monitoring/daily/indicators` 读取同一投影。写入仅走 `dailyscreen_business` 的完整计划。新指标不启用规则，更新和维护操作展示影响后统一确认。收盘价、时间窗口和依赖由 [公式执行器](../python/src/dailyscreen_plugin/monitoring/formula.py) 限定。[验证器](../python/src/dailyscreen_plugin/monitoring/admission.py) 使用插件固定样本和参考算法，用户指定证券的试算使用 Market 截至当日的已提交前复权收盘。[版本库](../python/src/dailyscreen_plugin/monitoring/indicators.py) 在同一事务写入各版定义、依赖、证据和回执，保留原启停状态。schema 41 增加 `indicator_versions`。后续自定义规则复用这个版本库和[引用链夹具](../python/tests/test_indicators.py)。
+**规则与指标共用确定性表达式。** [策略工坊](../python/src/dailyscreen_plugin/monitoring/studio.py)在同一份目录上试算、验证并保存版本。计算只使用[限定运算](../python/src/dailyscreen_plugin/monitoring/composition.py)、固定的依赖版本及截至判定日已提交的输入。内置三榜提供完整的[可编辑条件](../python/src/dailyscreen_plugin/monitoring/rule_graphs.py)。[装配层](../python/src/dailyscreen_plugin/monitoring/assembly.py)保留原发布的读数、分类、信号和理由，原内置算法作为逐股逐日对照基准。移除门槛后不再叠加原榜判定。临时指标可留在规则内。明确保存的规则和指标在 `studio_versions` 追加定义和报告。
 
-**规则创造在监控工作区与原生会话间共享试算。** [规则创造 Skill](../skills/dailyscreen-creation/SKILL.md) 通过 `dailyscreen_monitor` 的 `creation` 取得模板与规则库，提交定义后在当前会话右栏显示临时对照。[只读目录](../python/src/dailyscreen_plugin/monitoring/rule_library.py)提供内置指标说明和三榜当前配置，指标库只能查阅和复用。规则库沿用单榜参数与历史入口，派生时另取自定义 ID，辅助条件与原榜核心同时成立，保存时锁定原榜参数及版本。Core 仅在内存保留分会话的最近草稿和有限的确认摘要。工作台与会话使用[同一执行器](../python/src/dailyscreen_plugin/monitoring/creation.py)，按判定日固定行情与归类事实，另算后 5 日表现。原生会话通过 `dailyscreen_business` 的 `custom` 动作确认整批影响，人工在工作台确认后通过 `monitoring.daily.publish` 写入。二者复核同一试算摘要、范围和版本。规则与依赖沿用 schema 41，定义中只允许受限条件和显示字段。自定义规则以 indicator_versions 为唯一版本链，改参、恢复、启停、依赖升级均生成新版本。调度器按生效日取版本，与内置榜共用同期限行情快照。判定日和前一交易日使用同一份条件，按各自的业务事实判断变化。正式结果固定显示设置、条件与读数，统计按规则 ID 与发布身份下钻。会话按明确请求用 `dailyscreen_outcome` 的 `comparison` 复核原快照，按宿主文件权限生成并读回普通 Markdown 或独立 HTML 文件。
+**投研中枢按研究方案运行。** [方案目录和命令](../python/src/dailyscreen_plugin/monitoring/hub.py)共用工作台的 `monitoring.daily.hub` 查询和 `monitoring.daily.commit` 命令。三榜和启用过的自定义榜用原 `rule_key` 投影为默认方案，沿用原版本与发布。schema 44 从第一次显式修改开始在 `plan_versions` 保存运行配置。新方案独立绑定规则版本、范围和参数，共用 `daily_work` 队列、市场快照与 `daily_evaluations`。同一天的手动运行、收盘运行和补评用同一份生效配置。固定名单保留实际成员，动态范围按日回放。常用和关注偏好独立存储。
+
+**升级与会话只提交核对过的影响。** [升级准备](../python/src/dailyscreen_plugin/monitoring/upgrades.py)递归检查规则、指标及跟踪阶段的引用，逐方案列出参数、输出和同日差异。只给选中的方案及必要的依赖追加版本，按一笔事务验证输入、保留启停、写入及重评。未选择的方案仍可单独升级。原生会话遵循[规则创造指引](../skills/dailyscreen-creation/SKILL.md)，`dailyscreen_monitor` 的 `hub` 查询与人工共用试算，`dailyscreen_business` 的 [investment 动作](../python/src/dailyscreen_plugin/collaboration/investment.py)进入既有授权、冲突检查和回执流程。页面对象引用固定条件与证据，不授予写入权限。旧版 `creation`、`indicator` 保留兼容查阅与原比较报告复核，原版本仍可从 `indicator_versions` 读取。
 
 **业务统计从已保存的业务记录派生。** 只读 `statistics` 在同一日期范围与日/周/月分桶下汇总导入、归类与观察组，回放各期期末状态并说明历史覆盖；不复制业务事实，也不参与写入。
 
@@ -51,7 +53,7 @@ flowchart LR
     Interface["Core Interface<br/>read · execute · receipt"]
     Business["Import · Classification · Observation · Notes"]
     Market["Market<br/>行情、统计、覆盖"]
-    Monitoring["monitoring<br/>每日三榜、参数与历史"]
+    Monitoring["monitoring<br/>研究方案、跟踪与历史"]
     Stats["statistics<br/>导入/归类/观察组业务统计（只读）"]
     Collaboration["Collaboration<br/>逐消息依据、授权、挂起、冲突"]
     Storage[("SQLite · 插件独立数据")]
@@ -183,7 +185,7 @@ Core Interface 的三类调用为 `read(kind, input)`、`execute({ requestId, ac
 | 组内星标 | 已落地 `observation.star.set` 指定目标组、证券、目标状态及原先读取的组版本；加入观察可用 `starGroupIds` 同时加星。 |
 | Agent 行情读取 | 已落地 `dailyscreen_read kind="market"`：从本条输入所允许的证券范围读取 `market.analysis` 的日线、换手率、统计与覆盖。保留请求区间、实际首末日、复权、日线来源与 `turnoverSource`，完整序列按 `before`/`limit` 分页；前复权失败或无区间数据时 `marketDataAsOf` 保持 `null`。 |
 | 每日监控 | `monitoring.daily` 下的 board、statistics、results、parameters、preview、trial、signal 提供只读查询。evaluate 发布评估，apply 调整参数，control 暂停或继续补算。原生会话只读工具为 `dailyscreen_monitor`，改参走 `dailyscreen_business` 的 parameters 动作。 |
-| 业务统计 | 已落地只读 `stats.business` 与三类明细 `stats.import.items/classification.items/observation.items`：三类共用日期范围，按北京时间自然日、周一至周日和自然月分桶（部分周/月标注实际起止日）；导入按已保存的导入日区分发布批次、去重证券、按日入选、首次/跨日再次入选、区间内多次入选、来源与批次内重复行；归类按动作发生日统计成功动作与涉及证券（含周末），并按周期实际截止日回放待归类/稍后处理/暂不关注/观察等期末状态；观察组按关系加入/移出事件（schema v22）回放各期成员、净变化与期末数量，全体观察组按证券去重并区分跨组移动。只读结果附历史覆盖起点；早于覆盖起点的期末状态返回 `null`。HTTP 路由 `GET /dailyscreen/api/stats/business|import/items|classification/items|observation/items`；工作台从「统计监控」的「业务统计」进入，点数字或图表项按同一条件打开批次、证券与动作明细。 |
+| 业务统计 | 已落地只读 `stats.business` 与三类明细 `stats.import.items/classification.items/observation.items`：三类共用日期范围，按北京时间自然日、周一至周日和自然月分桶（部分周/月标注实际起止日）；导入按已保存的导入日区分发布批次、去重证券、按日入选、首次/跨日再次入选、区间内多次入选、来源与批次内重复行；归类按动作发生日统计成功动作与涉及证券（含周末），并按周期实际截止日回放待归类/稍后处理/暂不关注/观察等期末状态；观察组按关系加入/移出事件（schema v22）回放各期成员、净变化与期末数量，全体观察组按证券去重并区分跨组移动。只读结果附历史覆盖起点；早于覆盖起点的期末状态返回 `null`。HTTP 路由 `GET /dailyscreen/api/stats/business|import/items|classification/items|observation/items`；工作台从「投研中枢」的「业务统计」进入，点数字或图表项按同一条件打开批次、证券与动作明细。 |
 | 普通成果文件 | 已落地 `dailyscreen_outcome` prepare/save/validate：准备并校验时间戳、对象戳、形成缘由和数据截至日期，经 DSH 的文件权限（文本）或执行/沙箱链路（Word/PDF 二进制）落盘并返回实际路径。prepare/save 复用本会话同区间的已完成行情读取，不重新取数；validate 同时核对机器戳与文件可见戳。 |
 
 详情读取按可选能力 `stock-detail-reads` 握手：新 Core 直接提供 `security.detail` / `observation.memberships`；旧 Core 缺该能力时，Host 在同一个详情入口内把 `candidate.detail` 投影成新形状，候选旧契约、Agent 候选读取与旧插件包继续可用。新查询只读，沿用现有数据库与写命令，不需要迁移或复制业务记录。
@@ -251,8 +253,8 @@ K 线样式在个股详情中配置。ChartSettingsProvider 兼容旧的共用�
 
 #### 日常交互
 
-- **进入工作台。** 统计监控默认显示规则榜单的「今日信号」。主区与会话右栏共用榜单、业务统计和研究成果。
-- **查看监控结果。** 三榜独立筛选、排序并记忆行情表、走势墙或左右分栏。点名称打开外部详情，点行查看当日依据。浏览只影响名称样式。
+- **进入工作台。** 投研中枢首次进入今日关注。主区与会话右栏共用选股监控、策略工坊、统计复盘和研究成果。
+- **查看监控结果。** 各方案独立筛选、排序并记忆行情表、走势墙或左右分栏。点名称打开外部详情，点行查看当日依据。浏览只影响名称样式。
 - **进入会话。** 在会话右栏时使用当前会话。从独立主区可以新建 DSH 分析会话。继续旧会话时，从 DSH 会话列表选中后在右栏引用对象。独立主区切到会话时能否一步附上引用，在锁定版 Web 和官方 Electron 分别验证。
 - **带着对象发问。** 在个股详情附上证券引用，在原生会话指定规则和日期核对依据。旧监控引用明确失效。
 - **调整观察关系。** 个股详情显示所在的观察组及各组的星标。已在组内时可对指定组加星，尚未入组时可选择组并在加入时勾选加星。操作结束后留在详情，主动返回时恢复原列表的位置和筛选。
@@ -368,19 +370,19 @@ Market 默认在北京时间 16:30–22:30 每小时有限补取，白天启动�
 
 需要通过 DSH Jobs 展示或取消 Agent 长操作时，以业务操作 ID 关联。工作台和 Agent 都从 Core 读取实际进度与覆盖，自动补取和监控运行各自按其业务状态呈现。
 
-### 每日三榜与历史
+### 方案评估、持续跟踪与历史
 
-[ADR 0009](adr/0009-rule-creation-and-evaluation.md) 的首批实现包括量价异动、稳步上升、回撤修复，规则创造留待第二批。Market 提交行情后唤醒评估线程，补算先处理最近收盘日，并按当时有效参数逐日推进。同一算法版本内重复输入复用评估身份。算法语义变化时递增内置算法版本，触发重新评估并区分新旧发布。手工评估、改参和后台补算在读事务中取快照，释放事务后计算，提交前复核输入。补算依据包含去重后的连续停牌区间，早期区间被裁剪也会触发复核。更正和调参保留先前发布。停用移除当日当前指针，仍可按原 ID 读取。
+[ADR 0009](adr/0009-rule-creation-and-evaluation.md) 沿用 Market 提交行情后唤醒的评估线程。手动评估、调参和补算在读事务中取快照，释放事务后计算，提交前复核输入。重复输入复用评估身份。算法语义变化时递增内置算法版本。本次内置三榜与算法版本 3 的基准一致。更正和调参保留先前发布，停用后仍能用原 ID 查阅。只手动运行的方案不加入收盘扫描。
 
-规则判定区分是否符合条件（`matched`）和是否触发信号（`signal`）。历史发布与接口保留 `changed` 字段表示信号。即使无法确定是否触发信号，已确认符合的股票仍列入「全部符合」。
+规则判定区分符合条件（`matched`）和信号（接口保留 `changed`）。昨日未知不能推断为首次进入。规则可公开独立状态或事件，看板临时筛选不改变公开定义。对照当前与前一交易日时使用同一版本，分别按各日可知的业务事实计算。多方案统计以共同可判定的范围为准。统一版本回算只读。
 
-规则启用后持续运行，按榜独立维护启停、计算参数版本和补算队列。调参和恢复版本只作用于当前榜，不改变共享监控范围。旧整批快照按榜读取并沿用原版本号与导入期限，新记录按榜递增，daily_versions 表的主键仅用于排序。原生会话可以在同一事务内变更多榜，按涉及榜单核对版本，只有实际变更或指定恢复的榜单新增版本。共用一个调度线程，优先处理待补日期中最近的一天，相同期限复用行情快照。按版本回算时，重叠对照采用其它榜各自的现行参数。
+[持续跟踪](../python/src/dailyscreen_plugin/monitoring/tracking.py)将发起时的成员、阶段、版本和价格依据固化在 `track_batches`，逐股按交易日向 `track_steps` 追加轨迹。发起日只定起点，缺失的日历和行情不得跳过。自动发起使用 `track_triggers` 去重，有发起规则的补算按时间顺序推进。暂停来源方案不终止已发起的轮次。今日关注按当前订阅合并同股来源，复盘按当时结局读取。
 
-插件设置的「统计监控」和监控页齿轮打开同一分类。管理榜单位于分类顶部，常驻展开。显示上限、显隐和排序按本端主工作台和会话右栏分别保存在 localStorage。排除隐藏项后，按组和组内顺序展示前 3 个榜单，可改为 4 个。其余通过「更多榜单」切换，选中后保留原顺序。隐藏与排序仅影响入口，图窗只裁剪展示数据，统一回算只读。上次浏览的榜单失效时回退到首个可见榜，全部隐藏时保留设置入口。
+插件设置与看板齿轮共用「投研中枢」。方案常用和事件订阅保存在 `hub_preferences`。入口显隐、顺序、布局和列宽由本端保存。首选入口在主工作台与会话右栏间共用。隐藏和排序只改变展示，所有方案仍可经看板切换。
 
 同一数据目录通过 `daily_work` 的 `policy` 共享自动评估、历史补算和「导入股票跟踪期限」。内置榜和自定义榜从股票最近一次导入起跟踪 60（默认）、120、250 个交易日或长期跟踪。长期跟踪不要求日历覆盖导入日。持续跟踪的观察组成员不受导入期限限制。Schema 43 为旧目录从升级次日起记录统一期限，沿用原全局选择的 120 或 250 日，原随榜及短期限归为 60 日。更早的历史按旧版规则快照回放。`plugin_policies` 保存[运行策略](../python/src/dailyscreen_plugin/policies.py)和范围生效记录。仅本人可提交更改，按组核对原值。导入来源及期限、观察组和暂不关注的纳入范围从北京时间次日起生效，历史回放按判定日读取。新交易日、监控对象变化、行情更正可分别控制自动评估。关闭自动评估保留手工入口。关闭自动补算只处理最新日，限定最近 20、60、120 个交易日时保留其余队列，保留单榜暂停。
 
-监控页可见时检查发布签名，签名变化才重读榜单。今日信号直接在榜单内查看。插件设置与 K 线设置的开关切换即保存。共享策略按组校验原值，冲突时重新读取，避免覆盖另一端的改动。
+监控页可见时检查发布签名，签名变化才重读榜单。今日关注和各方案看板按判定日查看信号。插件设置与 K 线设置的开关切换即保存。共享策略按组校验原值，冲突时重新读取，避免覆盖另一端的改动。
 
 启动和行情变化后，监控线程以最近已收盘行情为截止点，按启用规则和跟踪期限检查连续交易日历。回撤修复默认至少需要 80 日，另预留一个最长调整周期帮助确认原前高。缺月由 Market 逐月补取，网络等待期间不持有写锁，不触发个股更新。失败时使用已有覆盖评估，15 分钟后重试，也可从榜单立即重试。补齐引起输入变化时沿用更正发布流程。
 
@@ -526,7 +528,7 @@ dailyscreen-dsh-plugin/
 
 - [首轮规格](../.scratch/2026-11-10-first-release/spec.md) 与 [最终包验收记录](../.scratch/2026-11-10-first-release/issues/08-release-coexistence-and-recovery.md) 记录已交付行为和验收边界。
 - [领域术语](../GLOSSARY.md) 与 [五项后续 ADR](#dailyscreen-dsh-插件架构) 说明新的职责与业务语义。
-- [宿主锁](../host-lock.json) 与 [开发基线](development.md#当前基线2026-11-27) 说明实际包、测试结果及 Web/官方 Electron 版本。
+- [宿主锁](../host-lock.json) 与 [开发基线](development.md#投研中枢与-schema-44) 说明实际包、测试结果及 Web/官方 Electron 版本。
 - [DSH 右栏](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-sidebar-right/README.md)、[原生输入引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-input-trigger/src/types.ts) 和 [原生入队](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/src/inbox.ts) 用于核对锁定宿主的挂载、提交与逐消息绑定。
 - [DSH 文件工具](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/fs/tool-fs/README.md) 与 [工作区文件引用](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/context/file-reference/README.md) 用于核对成果的写入、路径和后续引用。
 - [Lite 复用记录](lite-sources.md) 与 [CNEquity 比较](../.scratch/2026-11-09-data-sources/cnequity-review.md) 记录业务源码、行情来源及原有取舍。

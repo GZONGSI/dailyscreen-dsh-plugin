@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
-import { DailyParameters } from './daily-parameters.tsx'
 import { Chart, RuleDetail, Signal, WallMetrics } from './daily-chart.tsx'
+import { PlanComparison } from './plan-comparison.tsx'
 import { DailyStatistics } from './daily-statistics.tsx'
 import { DetailIcon } from './icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
@@ -25,6 +25,10 @@ import {
 import { boardChoices, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
 import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
+import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.ts'
+import { PlanControls } from './hub-plans.tsx'
+import { Parameters } from './hub-fields.tsx'
+import { boardTrack, BoardHistory, Slices, Tune } from './board-tools.tsx'
 
 const splitMinWidth = 760
 const layouts = [
@@ -120,6 +124,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
 }
 
 export function DailyBoards(props: MonitoringWorkspaceProps & {
+  hub?: Hub
   options: MonitorPreferences
   rememberDisplay: (patch:Partial<MonitorPreferences>)=>void
   day: string
@@ -133,27 +138,64 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const { day, view, setView, onCalendar, options, surface } = props
   const [choice, selectRule] = React.useState(() => monitorChoice('board', surface))
   const [customs, setCustoms] = React.useState<Board['customs']>()
-  const choices = boardChoices(options, Object.keys(customs ?? {}))
-  const key = choices.visible.includes(choice) ? choice : choices.visible[0] ?? keys[0]!
+  const hub = props.hub
+  const available = hub?.catalog.plans.filter(p=>hub.catalog.preferences[p.id]?.favorite!==false)
+  const choices = boardChoices(available ? {...options,hidden:[...options.hidden,...hub!.catalog.plans
+    .filter(p=>!available.includes(p)).map(p=>p.id)]} : options,
+    available?.map(p=>p.id).filter(id=>!keys.includes(id)) ?? Object.keys(customs ?? {}))
+  const key = hub?.plan.id ?? (choices.visible.includes(choice) ? choice : choices.visible[0] ?? keys[0]!)
   function setKey(next: string) {
+    if(hub) hub.replace({section:hub.route.section,planId:next})
     selectRule(next)
     saveSurfacePreference('monitor-board', next, surface)
   }
+  const [trial,setTrial]=React.useState<{key:string;date:string;version:number;params:Params}>()
+  const adjust=trial&&trial.key===key&&trial.date===hub?.date&&trial.version===hub?.plan.version&&props.active&&view!==2
+    ? trial.params:undefined
+  const slice=hub?.route.slice??(view===0?'changed':'matched')
+  const [checked,setChecked]=React.useState<string[]>([])
   const [snapshot, setBoard] = React.useState<{key:string; data:Board}>()
   const board = snapshot?.key === key ? snapshot.data : undefined
-  const [prefs, setPrefs] = React.useState<Record<string, ReturnType<typeof preferences>>>({})
-  const model = boardModel(key, board?.custom)
+  const [prefs, setPrefs] = React.useState<Record<string, Partial<ReturnType<typeof preferences>>>>({})
+  const ruleId = board?.meta?.ruleId ?? hub?.plan.ruleId ?? key
+  const model = boardModel(ruleId, board?.custom)
   const { columns, defaultSort, indicators, metric } = model
-  const custom = !keys.includes(key)
-  const boardName = custom ? customs?.[key]?.name ?? key : rules[key]
+  const custom = !keys.includes(ruleId)
+  const boardName = hub?.plan.name ?? (custom ? customs?.[key]?.name ?? key : rules[key])
   const tabName = (id:string) => {
-    const entry = customs?.[id]
+    const entry = hub?.catalog.plans.find(p=>p.id===id) ?? customs?.[id]
     return entry ? entry.name + (entry.enabled ? '' : '（停用）') : rules[id]
   }
   const inMore = choices.more.includes(key)
-  const prefKey = custom ? key + ':' + board?.meta?.version : key
-  const pref = prefs[prefKey] ?? preferences(savedOrder(prefKey, surface, defaultSort), initialLayout(key, surface))
+  const prefKey = custom && !hub ? key + ':' + board?.meta?.version : key
+  // 定义随发布结果异步返回。只覆盖用户改过的项，切布局时不固定初次加载的占位排序。
+  const pref = {
+    ...preferences(savedOrder(prefKey, surface, defaultSort), initialLayout(key, surface)),
+    ...prefs[prefKey],
+  }
   const { filters, selected } = pref
+  const [widths,setWidths]=React.useState<Record<string,number>>({})
+  React.useEffect(()=>{
+    setChecked([])
+    setInspecting(false)
+  },[key,day,slice,adjust,props.active,hub?.route.evaluationId])
+  React.useEffect(()=>{
+    if(!props.active||view===2||hub?.date!==trial?.date||key!==trial?.key||hub?.plan.version!==trial?.version)setTrial(undefined)
+  },[key,props.active,view,hub?.date,hub?.plan.version])
+  React.useEffect(()=>{
+    try{setWidths(remember('display')?JSON.parse(localStorage.getItem(preferenceKey('daily-widths-'+key,surface))??'{}'):{})}
+    catch{setWidths({})}
+  },[key,surface])
+  function resize(id:string,width:number) {
+    const next={...widths,[id]:Math.max(72,Math.min(460,Math.round(width)))}
+    setWidths(next)
+    saveSurfacePreference('daily-widths-'+key,JSON.stringify(next),surface)
+  }
+  function chooseSlice(value:string) {
+    if(hub)hub.replace({...hub.route,securityId:undefined,slice:value==='matched'||value==='changed'?undefined:value})
+    setView(value==='changed'?0:1)
+  }
+  function toggle(id:string) {setChecked(old=>old.includes(id)?old.filter(s=>s!==id):[...old,id])}
   const { sort, asc } = indicators[pref.sort] ? pref : defaultSort
   const sortMetric = indicators[sort]!
   const order = asc ? '升序' : '降序'
@@ -180,9 +222,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }, [])
   const update = (changes: Partial<typeof pref>) => {
     if (changes.sort) saveSurfacePreference('daily-sort-'+prefKey, JSON.stringify({sort:changes.sort,asc:changes.asc}),surface)
-    setPrefs((all) => ({ ...all, [prefKey]: { ...(all[prefKey] ?? pref), ...changes } }))
+    setPrefs((all) => ({ ...all, [prefKey]: { ...all[prefKey], ...changes } }))
   }
   function filter(changes: Partial<Filters>) {
+    if (hub?.route.securityId) hub.replace({...hub.route,securityId:undefined})
     const next = { ...filters, ...changes }
     // 跨日重入、稍后处理和清理都可能保留组关系，只解除业务上互斥的条件。
     const conflict = (next.state === 'observed' && next.group === '@unobserved') ||
@@ -205,10 +248,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     // 后台补算可能更新发布。读完当前详情后再切换榜单快照。
     if (!props.active || inspecting) return
     let ignore = false
-    const identity = key + day
+    const identity = [key,day,slice,hub?.route.evaluationId,hub?.route.version,JSON.stringify(adjust)].join('|')
     setLoading(loaded.current !== identity)
     setError('')
-    dailyRules<Board>('board', { targetDate: day, ruleKey: key, chartDays: options.chartDays })
+    dailyRules<Board>('board', { targetDate: day, ruleKey: key, chartDays: options.chartDays,
+      ...(hub?{slice}:{}),
+      ...(adjust?{version:hub?.plan.version,adjust}:hub?.route.version?{version:hub.route.version}:{evaluationId:hub?.route.evaluationId}) })
       .then((data) => {
         if (!ignore) {
           loaded.current = identity
@@ -229,7 +274,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     return () => {
       ignore = true
     }
-  }, [day, key, options.chartDays, revision, props.active, props.factsToken, onCalendar, inspecting])
+  }, [day, key, options.chartDays, revision, props.active, props.factsToken, onCalendar, inspecting,hub?.refresh,hub?.route.evaluationId,hub?.route.version,slice,adjust])
   React.useEffect(() => {
     if (!props.active) return
     const handle = (e: KeyboardEvent) => {
@@ -265,17 +310,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
   const signalLabel = dayLabel + '信号'
   const views = [
-    { label: signalLabel, hint: custom ? '完整条件从不符合变为符合才提示，前值未知不新增。' : signalHints[key] },
+    { label: signalLabel, hint: custom ? '完整条件从不符合变为符合才提示，前值未知不新增。' : signalHints[ruleId] },
     { label: '全部符合', hint: allMatchesHint },
     { label: '统计', hint: undefined },
   ]
-  const trendTitle = options.chartDays ? `近${options.chartDays}日走势` : key === 'drawdownRepair'
+  const trendTitle = options.chartDays ? `近${options.chartDays}日走势` : ruleId === 'drawdownRepair'
     ? '调整周期走势'
-    : `近${key === 'volumeMove' ? 15 : (board?.custom?.display.chart ?? board?.meta?.params.days ?? 20)}日走势`
+    : `近${ruleId === 'volumeMove' ? 15 : (board?.custom?.display.chart ?? board?.meta?.params.days ?? 20)}日走势`
   const rows = (board?.items ?? [])
     .filter(
       (r) =>
-        (view !== 0 || r.changed) &&
+        (hub || view !== 0 || r.changed) &&
         (!filters.kind || filters.kind === r.kind) &&
         (!filters.state || filters.state === (r.scope.classification ?? 'unknown')) &&
         matchesGroup(filters.group, r.scope.groupIds) &&
@@ -284,15 +329,29 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     .sort((a, b) => {
       const x = sortMetric.read(a.measurements),
         y = sortMetric.read(b.measurements)
-      const delta = x == null ? (y == null ? 0 : 1) : y == null ? -1 : (x - y) * (asc ? 1 : -1)
+      const delta = x == null ? (y == null ? 0 : 1) : y == null ? -1 :
+        (typeof x==='string'||typeof y==='string'?String(x).localeCompare(String(y),'zh-CN'):Number(x)-Number(y)) * (asc ? 1 : -1)
       return delta || a.securityId.localeCompare(b.securityId)
     })
+  const focus = props.active && hub?.route.securityId
+  React.useEffect(()=>{
+    if(!focus || !board || loading || !board.items.some(i=>i.securityId===focus)) return
+    if(focus!==selected || !rows.some(i=>i.securityId===focus)) {
+      update({selected:focus,filters:clearFilters})
+    }
+  },[focus,board,loading])
+  React.useEffect(()=>{
+    if(!focus || focus!==selected || loading || inspecting) return
+    const node=root.current?.querySelector('[data-selected="true"], .db-split aside [aria-pressed="true"]')
+    node?.scrollIntoView?.({block:'nearest',inline:'nearest'})
+  },[focus,selected,layout,loading])
   const position = Math.max(
     0,
     rows.findIndex((r) => r.securityId === selected),
   )
   const current = rows[position]
   function selectStock(s: Stock) {
+    if (hub?.route.securityId && s.securityId!==hub.route.securityId) hub.replace({...hub.route,securityId:undefined})
     update({ selected: s.securityId })
   }
   function inspect(s: Stock) {
@@ -313,9 +372,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const panel =
     props.active && current && board?.meta && (inspecting || layout === 2) ? (
       <RuleDetail
+        key={current.securityId+date}
         stock={current}
         board={board}
-        rule={key}
+        hub={hub}
+        rule={ruleId}
         embedded={layout === 2}
         narrow={props.narrow}
         onClose={() => setInspecting(false)}
@@ -324,6 +385,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <div className="db-line db-navigation">
             <button disabled={!position} onClick={() => selectStock(rows[position - 1]!)}>上一只</button>
             {position + 1} / {rows.length}
+            {hub&&board.meta?.plan&&<button onClick={()=>{
+              setInspecting(false)
+              hub.go({section:'tracking',track:boardTrack(board,slice,[current.securityId],adjust)})
+            }}>发起跟踪</button>}
             <button disabled={position === rows.length - 1} onClick={() => selectStock(rows[position + 1]!)}>下一只</button>
           </div>
         }
@@ -370,27 +435,57 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       setBusy(false)
     }
   }
-  async function evaluate() {
+  const [pending,setPending]=React.useState<{ruleKey:string;targetDate:string;snapshot:string;subjects:number;matched:number;changed:number;unknown:number}>()
+  React.useEffect(()=>setPending(undefined),[key,date,adjust,props.active,view,hub?.plan.version])
+  async function evaluate(confirm=false) {
     setBusy(true)
     setError('')
     try {
-      await dailyRules('evaluate', { ruleKey: key, targetDate: date })
+      const request={ruleKey:key,targetDate:date}
+      if(!confirm&&hub) {
+        setPending(await query('previewRun',request))
+        return
+      }
+      await dailyRules('evaluate', {...request,snapshot:pending?.snapshot})
+      setPending(undefined)
       bump()
+      hub?.reload()
     } catch (e) {
+      setPending(undefined)
       setError(String(e))
     } finally {
       setBusy(false)
     }
   }
-  if (customs && !choices.visible.length) return (
+  if (!hub && customs && !choices.visible.length) return (
     <div className="db-root" ref={root}>
-      <p>所有榜单均已隐藏。可在统计监控设置中重新勾选。</p>
-      <button type="button" onClick={e => props.onSettings(e.currentTarget)}>统计监控设置</button>
+      <p>所有榜单均已隐藏。可在投研中枢设置中重新勾选。</p>
+      <button type="button" onClick={e => props.onSettings(e.currentTarget)}>投研中枢设置</button>
     </div>
   )
   return (
     <div className="db-root" ref={root} data-active={props.active}>
-      <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
+      {hub && <div className="ih ih-board-head">
+        <div className="ih-head">
+          <div><select aria-label="查看方案" value={key} onChange={e=>setKey(e.target.value)}>
+            {hub.catalog.plans.map(p=><option key={p.id} value={p.id}>{p.name}{p.enabled?'':'（暂停）'}</option>)}
+          </select><small>{planSummary(hub.catalog,hub.plan)}</small></div>
+          <div className="ih-actions">
+            <button onClick={()=>hub.go({section:'plans',detail:key,planId:key})}>在工坊查看</button>
+            <PlanControls plan={hub.plan} hub={hub}/>
+          </div>
+        </div>
+        {view!==2 && !hub.route.evaluationId && !hub.route.version?
+          <Tune key={[key,hub.date,hub.plan.ruleId,hub.plan.ruleVersion,props.active].join('.')} hub={hub}
+            onTrial={params=>setTrial(params?{key,date:hub.date,version:hub.plan.version,params}:undefined)}/>:
+          board?.meta?.plan && ruleFor(hub.catalog,board.meta.plan) &&
+            <Parameters rule={ruleFor(hub.catalog,board.meta.plan)} params={board.meta.plan.params}/>}
+        {(hub.route.evaluationId||hub.route.version)&&<div className="ih-head">
+          <small>正在查看{hub.route.evaluationId?'原发布':'指定版本回算'} · 方案 v{board?.meta?.version??'…'}</small>
+          <button onClick={()=>hub.replace({section:'board',planId:key})}>查看当前结果</button>
+        </div>}
+      </div>}
+      {!!choices.tabs.length && <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
         {choices.tabs.map(k => (
           <button
             key={k}
@@ -410,9 +505,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </span>
           </button>
         ))}
-      </div>
+      </div>}
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
-        {choices.more.length>0 && (
+        {!hub && choices.more.length>0 && (
           <select className="db-board-picker" aria-label="更多榜单"
             data-active={inMore} value={inMore ? key : ''}
             aria-description={inMore ? boardName : '更多榜单'}
@@ -425,7 +520,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         )}
         <div className="db-segment">
           {views.map(({ label, hint }, i) => (
-            <button key={i} aria-description={hint} aria-pressed={view === i} onClick={() => setView(i)}>
+            <button key={i} aria-description={hint} aria-pressed={view===2?i===2:slice===['changed','matched'][i]} onClick={() => i===2||!hub?setView(i):chooseSlice(i?'matched':'changed')}>
               {label}
             </button>
           ))}
@@ -451,11 +546,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           {more ? '收起' : '更多'}
         </button>
         <div className="db-extras">
-          <select aria-label={custom ? '命中类型' : typeHeaders[key]} data-filtered={!!filters.kind}
+          <select aria-label={custom ? '命中类型' : typeHeaders[ruleId]} data-filtered={!!filters.kind}
             className={custom ? 'db-wide-filter' : undefined} aria-description={custom && filters.kind || undefined}
             value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
-            <option value="">{key === 'volumeMove' ? '全部方向' : key === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
-            {(custom ? (board?.custom ? [board.custom.display.type] : []) : kinds[key]!).map((k) => (
+            <option value="">{ruleId === 'volumeMove' ? '全部方向' : ruleId === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
+            {(custom ? Array.from(new Set(board?.items.map(r=>r.kind)??[])) : kinds[ruleId]!).map((k) => (
               <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
             ))}
           </select>
@@ -500,10 +595,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           />
         </div>
         <div className="db-actions">
-          <DailyParameters key={key} name={boardName} ruleKey={key} narrow={props.narrow} factsToken={props.factsToken ?? 0} onApplied={bump} />
           <button type="button" className="db-evaluate" aria-label={evaluateLabel}
             aria-description={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
-            disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
+            disabled={!date || busy || props.busy || loading || !!adjust || !!hub?.route.evaluationId || !!hub?.route.version || (hub && !hub.plan.enabled)} onClick={() => void evaluate()}>
             <DetailIcon name="update" />
             {!props.narrow && evaluateLabel}
           </button>
@@ -522,6 +616,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           </button>
         </p>
       )}
+      {pending&&pending.ruleKey===key&&pending.targetDate===date&&<div className="ih ih-summary" role="alertdialog" aria-label="核对正式评估">
+        <b>{boardName} · {date} · 完整范围 {pending.subjects} 只</b>
+        <p>符合 {pending.matched} · 信号 {pending.changed} · 未知 {pending.unknown}。按当日方案发布，可能发起或推进跟踪。相同依据复用原发布，临时筛选不参与。</p>
+        <div className="ih-actions"><button onClick={()=>setPending(undefined)} disabled={busy}>取消</button>
+          <button className="ih-primary" disabled={busy} onClick={()=>void evaluate(true)}>确认正式评估</button>
+        </div>
+      </div>}
       {board?.job.state !== 'idle' && board && (
         <small>
           补算 {board.job.done}/{board.job.total} ·{' '}
@@ -533,7 +634,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <span>
             最新行情的交易日历已覆盖 {calendar.covered} 日，最低需 {calendar.minimum} 日。
             {calendar.covered >= calendar.minimum && '已达最低要求，额外前史用于确认原前高。'}
-            {board?.job.state === 'paused' ? '补算已暂停，请在本榜参数中继续。'
+            {board?.job.state === 'paused' ? '补算已暂停，请在发布历史与回算中继续。'
               : calendar.error ? `${calendar.month} 补齐失败，稍后自动重试。`
               : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。`}
           </span>
@@ -545,6 +646,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         </div>
       )}
       {loading && <p role="status">读取榜单…</p>}
+      {hub&&board&&date&&view!==2&&!adjust&&props.active&&<BoardHistory key={key} hub={hub} board={board}/>}
+      {view===2&&date&&hub&&<PlanComparison hub={hub} start={props.start}/>}
       {view === 2 && date ? (
         <DailyStatistics key={key} rememberDisplay={props.rememberDisplay}
           replay={options.replay} horizons={options.horizons}
@@ -562,6 +665,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         !loading &&
         board && (
           <>
+            {hub&&<Slices hub={hub} board={board} conditions={{filters,sort,asc}} current={current} rows={rows} slice={slice} choose={chooseSlice} checked={checked} check={setChecked} adjust={adjust}/>}
             <div className="db-summary">
               <span>
                 {custom && board.custom && board.custom.name + ' · '}
@@ -589,25 +693,37 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             {board.meta?.coverage.scopeWarning && <p>{board.meta.coverage.scopeWarning}</p>}
             {!rows.length ? (
               <p className="db-empty">
-                {empty}{' '}
+                {hub?.route.slice&&board.meta?'当前名单没有符合该筛选的股票。':empty}{' '}
                 {!view && !!count?.matched && (
                   <button onClick={() => setView(1)}>查看全部符合 {count.matched} 只</button>
                 )}
               </p>
             ) : layout === 0 ? (
-              <div className="db-scroll db-quotes" data-rule={key}>
+              <div className="db-scroll db-quotes" data-rule={ruleId}>
                 <table>
                   <thead>
                     <tr>
                       <th>证券</th>
-                      <th>{custom ? '命中类型' : typeHeaders[key]}</th>
+                      <th>{custom ? '命中类型' : typeHeaders[ruleId]}</th>
                       <th className="db-trend-column">{trendTitle}</th>
                       {columns.map(f => (
-                        <th key={f} aria-sort={sort === f ? (asc ? 'ascending' : 'descending') : undefined}>
+                        <th key={f} style={widths[f]?{width:widths[f],minWidth:widths[f]}:undefined} aria-sort={sort === f ? (asc ? 'ascending' : 'descending') : undefined}>
                           <button onClick={() => chooseSort(f)}>
                             {indicators[f]!.label}
                             {sort === f ? (asc ? ' ↑' : ' ↓') : ''}
                           </button>
+                          {hub&&<span role="separator" className="ih-resize" tabIndex={0} aria-orientation="vertical"
+                            aria-label={'调整'+indicators[f]!.label+'列宽'} aria-valuenow={widths[f]??100}
+                            aria-valuemin={72} aria-valuemax={460}
+                            onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();resize(f,(widths[f]??100)+(e.key==='ArrowLeft'?-10:10))}}}
+                            onPointerDown={e=>{
+                              e.preventDefault()
+                              const handle=e.currentTarget,x=e.clientX,w=handle.parentElement!.offsetWidth
+                              handle.setPointerCapture(e.pointerId)
+                              handle.onpointermove=event=>resize(f,w+event.clientX-x)
+                              handle.onlostpointercapture=()=>{handle.onpointermove=null}
+                            }}/>}
+
                         </th>
                       ))}
                       <th>判定依据</th>
@@ -616,12 +732,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                   <tbody>
                     {rows.map((s) => (
                       <tr key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
-                        <td>{name(s)}</td>
+                        <td>{hub&&<input type="checkbox" aria-label={'选取'+s.name} checked={checked.includes(s.securityId)}
+                          onClick={e=>e.stopPropagation()} onChange={()=>toggle(s.securityId)}/>}{name(s)}</td>
                         <td>
-                          <Signal rule={key} stock={s} />
+                          <Signal rule={ruleId} stock={s} />
                         </td>
                         <td className="db-trend-column" data-trend={trendTitle}>
-                          <Chart stock={s} rule={key} />
+                          <Chart stock={s} rule={ruleId} />
                         </td>
                         {columns.map(f => (
                           <td data-label={indicators[f]!.label} key={f}>
@@ -635,7 +752,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                               inspect(s)
                             }}
                           >
-                            {judgmentBasis(key, s)}
+                            {judgmentBasis(ruleId, s)}
                           </button>
                         </td>
                       </tr>
@@ -651,10 +768,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                     <span className="db-wall-heading">
                       <strong className="db-wall-name" aria-description={s.name}>{s.name}</strong>
                       <small>{s.securityId}</small>
-                      <Signal rule={key} stock={s} />
+                      <Signal rule={ruleId} stock={s} />
                     </span>
-                    <span className="db-wall-plot"><Chart stock={s} rule={key} /></span>
-                    <WallMetrics rule={key} model={model} sort={sort} stock={s} />
+                    <span className="db-wall-plot"><Chart stock={s} rule={ruleId} /></span>
+                    <WallMetrics rule={ruleId} model={model} sort={sort} stock={s} />
                   </button>
                 ))}
               </div>
@@ -665,7 +782,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                     <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
                       <span className="db-stock-heading">
                         <strong aria-description={s.name}>{s.name}</strong>
-                        <Signal rule={key} stock={s} />
+                        <Signal rule={ruleId} stock={s} />
                       </span>
                       <span className="db-stock-meta">
                         <small>{s.securityId}</small>

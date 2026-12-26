@@ -77,13 +77,16 @@ def specified_values(source, diff):
         return False
     for row in diff:
         field, key = row["field"], row["ruleKey"]
-        if field == "enabled" or key not in RULES:
+        if "planName" in row:
+            label, unit, rule = row["fieldLabel"], row["unit"], re.escape(row["planName"])
+        elif field != "enabled" and key in RULES:
+            label, unit, *_ = FIELDS[field]
+            rule = RULES[key][0]
+        else:
             return False
-        label, unit, *_ = FIELDS[field]
-        rule = RULES[key][0]
         name = "(?:残差)?波动(?:率)?上限" if field == "residualPct" else re.escape(label)
-        suffix = "(?:交易)?日" if unit == "交易日" else unit
-        pattern = rf"{rule}的?{name}(?:调(?:整)?为|改为|设为|设置为|改成|调到)?(\d+(?:\.\d+)?){suffix}"
+        suffix = "(?:交易)?日" if unit == "交易日" else re.escape(unit)
+        pattern = rf"{rule}的?{name}(?:调(?:整)?为|改为|设为|设置为|改成|调到)?([+-]?\d+(?:\.\d+)?){suffix}"
         for clause in clauses:
             match = re.fullmatch(pattern, clause)
             if match and float(match[1]) == row["after"]:
@@ -132,12 +135,21 @@ def get(conn, version=None, *, day=None, key=None):
         raise invalid("版本必须为正整数")
     from . import custom
     archive = custom.records(conn)
-    if key is not None and key not in (*DEFAULTS, *archive):
+    explicit = {}
+    first = {}
+    for pid, number, effective, raw in conn.execute(
+        "SELECT id,version,effective,body FROM plan_versions WHERE (? IS NULL OR id=?) ORDER BY version DESC",
+        (key, key),
+    ):
+        first[pid] = raw
+        if pid not in explicit and (not day or effective <= day) and (not version or version == number):
+            explicit[pid] = json.loads(raw)
+    if key is not None and key not in (*DEFAULTS, *archive, *first):
         raise invalid("请选择已保存的规则")
     config = defaults()
     versions = dict.fromkeys(DEFAULTS, 1)
     for k, chain in archive.items():
-        if key and k != key:
+        if k in explicit or key and k != key:
             continue
         for v, row in chain.items():
             if (day and custom.effective(row) > day) or (version and version != v):
@@ -149,7 +161,7 @@ def get(conn, version=None, *, day=None, key=None):
                 raise invalid("找不到指定的参数版本")
             config[k], versions[k] = dict(custom.values(chain[1]), enabled=False), 1
     for k in ([key] if key in DEFAULTS else [] if key else DEFAULTS):
-        if version == 1:
+        if version == 1 or k in explicit:
             continue
         for row, number, values in records(conn, k):
             if (day and row["effective"] > day) or (version and number != version):
@@ -159,9 +171,24 @@ def get(conn, version=None, *, day=None, key=None):
         else:
             if version is not None:
                 raise invalid("找不到指定的参数版本")
+    for pid, raw in first.items():
+        plan = explicit.get(pid)
+        if plan is None:
+            if pid in config:
+                continue
+            if version is not None:
+                raise invalid("找不到指定的方案版本")
+            plan = dict(json.loads(raw), enabled=False)
+        versions[pid] = plan["version"]
+        running = plan["enabled"] and (not day or in_period(plan, day))
+        config[pid] = dict(plan["params"], enabled=running, plan=plan)
     if key:
         return {key: versions[key]}, {key: config[key]}
     return versions, config
+
+
+def in_period(plan, day):
+    return (not plan.get("start") or plan["start"] <= day) and (not plan.get("end") or day <= plan["end"])
 
 
 def editable(config):
@@ -184,34 +211,63 @@ def lookback(conn, *, reserve=False, exclude=()):
     last = market.latest_trade_date(conn)
     days = policies.scope(conn, last).get("importDays") if last else None
     sizes = [(days or config[k].get("importDays", policies.DEFAULT_IMPORT_DAYS)) + 1 for k in active]
-    if move := active.get("volumeMove"):
-        sizes.extend([move["baseDays"] + 3, move["extremeDays"] + 1])
-    if steady := active.get("steadyRise"):
-        sizes.append(steady["days"] + 1)
-    if repair := active.get("drawdownRepair"):
-        # 多留一个调整周期，降低更早的前高压制局部高点所造成的歧义。
-        sizes.append(repair["peakDays"] + repair["maxDays"] * (2 if reserve else 1))
     from . import custom
-    for k, chain in custom.records(conn).items():
-        if k in active:
-            row = next(iter(chain.values()))
+    archive = custom.records(conn)
+    bank = None
+    for key, values in active.items():
+        plan = values.get("plan", {})
+        k = plan.get("ruleId", key)
+        if k == "volumeMove":
+            sizes.extend([values["baseDays"] + 3, values["extremeDays"] + 1])
+        elif k == "steadyRise":
+            sizes.append(values["days"] + 1)
+        elif k == "drawdownRepair":
+            sizes.append(values["peakDays"] + values["maxDays"] * (2 if reserve else 1))
+        elif plan and k not in archive:
+            from . import studio
+            if bank is None:
+                bank = studio.load(conn)
+            program = studio.Program(bank[k,plan["ruleVersion"]],plan["params"],bank)
+            sizes.append(program.required_bars + 1)
+            for node in program.readings.values():
+                if node.op=="cycle":
+                    sizes.append(node.args[1]+node.args[2]*(2 if reserve else 1))
+        elif k in archive:
+            chain = archive[k]
+            row = chain[plan.get("ruleVersion", next(iter(chain)))]
             sizes.append(row["report"]["minBars"] + 1)
             base = row.get("baseParams", {})
             sizes.extend([base.get("days", 0)+1, base.get("baseDays",0)+3, base.get("extremeDays",0)+1,
                           base.get("peakDays",0)+base.get("maxDays",0)*(2 if reserve else 1)])
-    return max(sizes) if active else 0
+    from . import tracking
+    return max([*sizes, tracking.lookback(conn, reserve)])
 
 
-def patch(config, changes):
+def patch(config, changes, *, conn=None):
     if not isinstance(changes, dict) or not changes:
         raise invalid("请提供规则及参数")
     out = editable(config)
     for key, values in changes.items():
         if key not in out or not isinstance(values, dict) or not values:
             raise invalid(f"未知规则或空参数 {key}")
+        if plan := out[key].get("plan"):
+            rid = plan["ruleId"]
+            from . import studio
+            archive = studio.load(conn) if conn and rid not in DEFAULTS else {}
+            definition = archive.get((rid,plan["ruleVersion"]))
+            if definition:
+                for k,v in values.items():
+                    if not definition.get("params",{}).get(k,{}).get("open",True) and v!=plan["params"].get(k):
+                        raise invalid("日常试调未开放此参数，请在工坊编辑")
+                inner = studio.Program(definition,plan["params"]|values,archive).params
+            else:
+                inner = patch({rid:plan["params"]},{rid:values})[rid]
+            out[key].update(inner)
+            out[key]["plan"] = dict(plan, params=inner)
+            continue
         for field, value in values.items():
             if field == "importDays":
-                raise invalid("请在插件设置的统计监控中调整导入股票跟踪期限")
+                raise invalid("请在插件设置的投研中枢中调整导入股票跟踪期限")
             if field not in out[key]:
                 raise invalid(f"未知参数 {key}.{field}")
             if field == "enabled":
@@ -221,6 +277,8 @@ def patch(config, changes):
                 if type(value) not in (int, float) or not abs(value) <= 1e12:
                     raise invalid("条件门槛或倍数超出允许范围")
             else:
+                if field not in FIELDS:
+                    raise invalid(f"未知参数 {key}.{field}")
                 label, unit, low, high = FIELDS[field]
                 if (
                     type(value) not in (int, float)
@@ -236,9 +294,9 @@ def patch(config, changes):
                 ):
                     raise invalid(f"{label}超出允许范围，请核对单位（{unit}）")
             out[key][field] = value
-    if "steadyRise" in out and out["steadyRise"]["shrink"] >= out["steadyRise"]["expand"]:
+    if "steadyRise" in out and "plan" not in out["steadyRise"] and out["steadyRise"]["shrink"] >= out["steadyRise"]["expand"]:
         raise invalid("量缩分界必须小于量增分界")
-    if "drawdownRepair" in out and out["drawdownRepair"]["reboundPct"] >= out["drawdownRepair"]["nearPct"]:
+    if "drawdownRepair" in out and "plan" not in out["drawdownRepair"] and out["drawdownRepair"]["reboundPct"] >= out["drawdownRepair"]["nearPct"]:
         raise invalid("初步反弹必须低于接近前高")
     return out
 
@@ -253,6 +311,8 @@ def preview(conn, payload):
     keys = keys_for(payload, conn)
     current, all_config = get(conn)
     before = editable({k: all_config[k] for k in keys})
+    if any("plan" in v for v in before.values()):
+        raise invalid("该榜已由研究方案管理，请在投研中枢核对方案版本")
     expected = payload.get("expectedVersions")
     if expected is None:
         expected = {k: payload.get("expectedVersion") for k in keys}
@@ -318,17 +378,40 @@ def catalog(conn, now, key=None):
     from . import custom
     rules = {k: dict(name=n, formula=formula, dependencies=deps) for k, (n, formula, deps) in RULES.items() if k in config}
     initial = defaults()
-    for k, chain in custom.records(conn).items():
+    archive = custom.records(conn)
+    for k, chain in archive.items():
         if k not in config:
+            continue
+        if key:
+            history = [dict(version=v, effectiveDate=custom.effective(r), createdAt=r["verifiedAt"],
+                            source=r.get("source","creation"), reason=r.get("reason",r["report"]["conditions"]),
+                            diff=r.get("diff", [])) for v,r in reversed(chain.items())]
+        if "plan" in config[k]:
             continue
         row = chain[versions[k]]
         initial[k] = custom.values(chain[1])
         rules[k] = dict(name=row["definition"]["name"], formula=row["report"]["conditions"], dependencies=[])
         if key:
             fields.update(custom.fields(row))
-            history = [dict(version=v, effectiveDate=custom.effective(r), createdAt=r["verifiedAt"],
-                            source=r.get("source","creation"), reason=r.get("reason",r["report"]["conditions"]),
-                            diff=r.get("diff", [])) for v,r in reversed(chain.items())]
+    entries = None
+    for k, values in config.items():
+        if "plan" not in values:
+            continue
+        from . import hub
+        plan = values["plan"]
+        if entries is None:
+            entries = {(r["id"],r["version"]): r for r in hub.rules(conn)}
+        entry = entries[plan["ruleId"],plan["ruleVersion"]]
+        rules[k] = dict(name=plan["name"], formula=entry["formula"], dependencies=[entry["name"]])
+        initial[k] = dict(entry["params"], enabled=False)
+        if key:
+            fields = entry["fields"]
+            if k not in DEFAULTS and k not in archive:
+                history = []
+            history.extend(dict(version=v, effectiveDate=d, createdAt=stamp, source=s, diff=[], reason="方案变更")
+                           for v, d, stamp, s in conn.execute(
+                               "SELECT version,effective,created_at,source FROM plan_versions WHERE id=? ORDER BY version",
+                               (k,)))
     return dict(
         versions=versions,
         config=editable(config),

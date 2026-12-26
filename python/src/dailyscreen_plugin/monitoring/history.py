@@ -27,11 +27,13 @@ def policy(conn):
 def load(conn):
     row = conn.execute("SELECT state FROM daily_work").fetchone()
     state = json.loads(row[0]) if row else {}
-    from . import custom
-    keys = [*p.DEFAULTS, *custom.records(conn)]
+    keys, config = p.get(conn)
     if "rules" in state:
         for k in keys:
-            state["rules"].setdefault(k, dict(signature=None, dates=[], total=0, paused=False))
+            job=state["rules"].setdefault(k, dict(signature=None, dates=[], total=0, paused=False))
+            plan = config[k].get("plan")
+            if plan and (not plan["enabled"] or plan["schedule"]=="manual"):
+                job.update(signature=None,dates=[],total=0,error=None,limited=False)
         return state
     start = state.pop("start", None)
     return dict(start=start, rules={
@@ -213,7 +215,7 @@ def trial_plan(conn, now, payload):
     variants = payload.get("variants", [])
     if not isinstance(variants, list):
         raise invalid("variants 必须为参数组数组")
-    configs = [base] + [p.patch(base, v) for v in variants]
+    configs = [base] + [p.patch(base, v, conn=conn) for v in variants]
     ids = payload.get("securityIds")
     if ids is not None and (not isinstance(ids, list) or not all(isinstance(s, str) for s in ids)):
         raise invalid("无效证券范围")
@@ -248,18 +250,16 @@ def trial(storage, now, payload):
             if signature(conn, target, versions) != stamp:
                 raise invalid("试算依据已变化，请从头重新试算")
             periods = {k: policies.import_days(conn, day.isoformat(), values) for k, values in configs[0].items()}
-            populations = {n: daily.snapshot(conn, day, now, n, allowed=allowed) for n in set(periods.values())}
-            contexts = [{name: daily.context(conn, day, now, configs[0][name],
-                            populations[periods[name]][1], versions, {name: values})
-                         for name, values in config.items() if values["enabled"]} for config in configs]
+            pools = {}
+            contexts = [daily.capture_config(conn, day.isoformat(), now, versions, config,
+                                             allowed=allowed, pools=pools) for config in configs]
         summaries = []
         for config, ctx in zip(configs, contexts):
-            params = p.enabled(config)
+            _, params, coverages, results = daily.compute_config(ctx)
             summary = {}
             for name in config:
                 period = periods[name]
-                coverage, inputs = populations[period]
-                results = daily.calculate(inputs, {name: params[name]}, *ctx[name]) if name in params else {}
+                coverage = coverages.get(name, dict(importDays=period))
                 items = results.get(name, [])
                 hits = {r["securityId"] for r in items if r["matched"]}
                 original = set(summaries[0][name]["matched"]) if summaries else hits
@@ -289,7 +289,9 @@ def signature(conn, latest, keys=None):
         (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone()
     versions, _ = p.get(conn)
     selected = {k: versions[k] for k in (keys or versions)}
-    data = [builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected]
+    # 行情补数或清理缺口时，序列头尚未变化也不能复用旧的完整性结论。
+    bars = conn.execute("SELECT count(*) FROM market_raw_bars").fetchone()[0]
+    data = [builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected, bars]
     if latest and (scope := policies.scope(conn, latest)) != policies.SCOPE:
         data.append(scope)
     if selected.keys() - p.DEFAULTS.keys():
@@ -304,7 +306,12 @@ def process(service, conn):
         job = load(conn)
         latest = p.latest(conn, now)
         settings = job.get("policy", DEFAULT_POLICY)
-        if not settings["auto"] or not latest or paused(job) == set(job["rules"]):
+        if not settings["auto"] or not latest:
+            return False
+        # 暂停方案阻止新扫描，已发起的等待仍沿用原方法逐日结算。
+        from . import tracking as rounds
+        rounds.advance(conn, latest)
+        if paused(job) == set(job["rules"]):
             return False
         if not job["start"]:
             first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
@@ -318,7 +325,7 @@ def process(service, conn):
                 floor = recent[max(0, len(recent) - tracking["depth"])].isoformat()
         pool = list(conn.execute("""SELECT (SELECT max(rowid) FROM daily_selections),
             (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone())
-        versions, _ = p.get(conn)
+        versions, current_config = p.get(conn)
         basis = {"date": latest, "market": market.signature(conn), "pool": pool,
                  "scope": policies.scope(conn, latest), "algorithm": builtin.ALGORITHM_VERSION}
         from . import custom
@@ -326,7 +333,8 @@ def process(service, conn):
         pending = {}
         changed = False
         for key, part in rules.items():
-            if part["paused"]:
+            plan = current_config.get(key, {}).get("plan")
+            if part["paused"] or key not in versions or plan and (not plan["enabled"] or plan["schedule"] != "close"):
                 continue
             sig = signature(conn, latest, [key])
             inputs = dict(basis, version=versions.get(key))
@@ -348,7 +356,15 @@ def process(service, conn):
                     continue
                 days = market.trade_dates(conn, start=date.fromisoformat(job["start"]), end=date.fromisoformat(latest))
                 first = custom.effective(archive[key][1]) if key in archive else job["start"]
+                if plan and key not in (*archive, *p.DEFAULTS):
+                    first = conn.execute("SELECT MIN(effective) FROM plan_versions WHERE id=?", (key,)).fetchone()[0]
                 dates = [day.isoformat() for day in reversed(days) if day.isoformat() >= first]
+                if plan:
+                    dates = [d for d in dates if p.in_period(plan, d)]
+                    if plan.get("trigger") and settings["backfill"]:
+                        # 同一证券每天是否可以另起一轮，取决于上一交易日的进度。
+                        ready = [d for d in dates if not floor or d>=floor]
+                        dates = list(reversed(ready)) + [d for d in dates if floor and d<floor]
                 part.update(signature=sig, dates=dates, total=len(dates), error=None)
                 changed = True
             limited = bool(part["dates"] and floor and part["dates"][0] < floor)
@@ -363,22 +379,10 @@ def process(service, conn):
             return False
         target = max(pending.values())
         keys = [k for k in rules if pending.get(k) == target]
-        # 异常依赖只阻止本榜的新计算，保留已有发布。
-        if archive:
-            versions, config = p.get(conn, day=target)
-            for k in list(keys):
-                if k in archive and config[k]["enabled"]:
-                    try:
-                        custom.capture(conn, versions, {k: config[k]})
-                    except DomainError as exc:
-                        rules[k]["error"] = str(exc)
-                        keys.remove(k)
-                        save(conn, job)
-            if not keys:
-                return any(not rules[k].get("error") for k in pending)
     try:
+        errors = {}
         with service._tx(conn, read_only=True):
-            captured = daily.capture(conn, target, now, keys)
+            captured = daily.capture(conn, target, now, keys, errors=errors)
         data = daily.compute_config(captured)
         with service._tx(conn):
             current = load(conn)
@@ -387,7 +391,7 @@ def process(service, conn):
             if current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
                 return True
             # 单榜失败留在队首。不能只删结果，否则 publish 会把失败当成停用。
-            errors = daily.calculation_errors(data)
+            errors.update(daily.calculation_errors(data))
             if errors:
                 data = tuple({k: v for k, v in group.items() if k not in errors} for group in data)
                 for k, message in errors.items():

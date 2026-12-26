@@ -1500,3 +1500,36 @@ test('旧监控引用已退役，不能改指向当日结果', async () => {
     conditions:reference.conditions, label:reference.label}), /已退役/)
   assert.equal(calls.some(c => c.command?.name === 'collaboration.reference.fix'), false)
 })
+
+
+test('投研引用以原生消息固定，标签不能当指令，改参只传本次原文和完整请求', async () => {
+  const {ctx,adapter,calls}=makeAdapter(makeRefCore({reference:id=>({
+    ...fakePageReference(id),
+    object:{kind:'investment',id:'plan-1',code:null,name:'日常回踩',snapshot:{plan:{id:'plan-1',version:1}}},
+    conditions:{source:'investment',filters:{investment:{kind:'plan',id:'plan-1',version:1}},groupId:null},
+  })}))
+  try {
+    const agent=fakeAgent('session-1')
+    const read=ctx.tools.find(t=>t.name==='dailyscreen_monitor')!
+    const write=ctx.tools.find(t=>t.name==='dailyscreen_business')!
+    const quote='把日常回踩的缩量上限改为0.80倍'
+    const trial={op:'previewPlan',plan:{id:'plan-1',version:1,params:{ratio:.8}}}
+    const items=[{action:'investment',request:{...trial,op:'savePlan',snapshot:'stamp'}}]
+    await enterWithReference(ctx,agent,'ref-only',[CONTEXT_REF])
+    await write.execute({quote:'贵州茅台',intent:'specified',items},{agent,callId:'not-authorized'})
+    assert.equal(calls.some(c=>c.command?.input?.op==='plan'),false)
+    await enterWithReference(ctx,agent,'confirm-plan',[CONTEXT_REF],quote)
+    for(const action of ['indicator','custom']) {
+      await write.execute({quote,intent:'specified',items:[{action}]},{agent,callId:'retired-'+action})
+    }
+    assert.equal(calls.some(c=>c.command?.input?.op==='plan'),false,'退役入口不能绕过按方案升级')
+    await read.execute({action:'hub',request:trial},{agent,callId:'preview'})
+    assert.deepEqual(calls.find(c=>c.kind==='monitoring.daily.hub')?.input,trial)
+    await write.execute({quote,intent:'specified',items},{agent,callId:'save'})
+    const plans=calls.filter(c=>c.command?.input?.op==='plan')
+    assert.equal(plans.length,1)
+    assert.equal(plans[0]?.command?.input?.source,quote)
+    assert.deepEqual(plans[0]?.command?.input?.items,items)
+    assert.deepEqual(plans[0]?.command?.input?.allowed,[])
+  } finally { adapter.dispose() }
+})

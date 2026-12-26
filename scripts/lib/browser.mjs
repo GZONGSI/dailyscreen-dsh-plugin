@@ -5,6 +5,7 @@
  * 这一步独立于 HTTP 断言：面板没渲染、按钮没接线、注册 id 不一致，这里都会失败。
  * 浏览器资料目录放在隔离根里，不碰日用浏览器配置。
  */
+import { verifyHub } from './hub-check.mjs'
 import { pickMonitoringDates } from './monitoring-calendar.mjs'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -430,12 +431,15 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
   const ready = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('${root}')
     const nav = [...(panel?.querySelectorAll('.ds-nav button') ?? [])]
-      .find(el => /统计监控|统计与监控|Stats & Monitoring/.test(el.getAttribute('aria-label') ?? el.innerText))
+      .find(el => /投研中枢|Investment Hub/.test(el.getAttribute('aria-label') ?? el.innerText))
     if (!nav?.offsetWidth) return false
     if (nav.getAttribute('aria-current') !== 'page') { nav.click(); return false }
     const tab = panel.querySelector('.ds-monitor-primary button')
     if (!tab?.offsetWidth) return false
     if (tab.getAttribute('aria-current') !== 'page') { tab.click(); return false }
+    const plans=[...panel.querySelectorAll('.ih-nav nav button')].find(b=>b.textContent==='方案看板')
+    if (!plans?.offsetWidth) return false
+    if (plans.getAttribute('aria-current') !== 'page') { plans.click(); return false }
     const board = document.querySelector('${tabs}')
     if (!board?.offsetWidth) return false
     const names = [...board.querySelectorAll('strong')].map(el => el.textContent)
@@ -483,28 +487,40 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
 }
 
 async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId }) {
-  // 先用固定行情样本提交一轮行情；监控评估只读已提交行情，不能靠导入或页面状态代替。
-  const refreshId = `verify-market-${Date.now()}`
-  await requestJson(origin, '/dailyscreen/api/execute', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ requestId: refreshId, command: { name: 'market.refresh', input: { mode: 'manual' } } }),
-  }, cookie)
+  // 267 股回放在启动前已经提交了行情，不能用两只证券的夹具覆盖它。
+  const replay = process.env.DAILYSCREEN_REPLAY_HUB === '1'
+  if (!replay) {
+    const refreshId = `verify-market-${Date.now()}`
+    const { body } = await requestJson(origin, '/dailyscreen/api/execute', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: refreshId, command: { name: 'market.refresh', input: { mode: 'manual' } } }),
+    }, cookie)
+    if (body?.pendingAck && body.result) await requestJson(origin, '/dailyscreen/api/pending/ack', {
+      method: 'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:refreshId}),
+    }, cookie)
+  }
   const marketReady = await poll(async () => {
     const probe = await requestJson(origin, '/dailyscreen/api/market/status?stockLimit=1000', undefined, cookie).catch(() => null)
     const stocks = probe?.body?.stocks ?? []
-    return stocks.some((stock) => typeof stock.latestDate === 'string' && stock.latestDate >= '2026-09-24')
+    return stocks.some((stock) => typeof stock.latestDate === 'string' && stock.latestDate >= (replay ? '2026-12-23' : '2026-09-24'))
       ? probe.body
       : null
   }, 120_000)
   assert(marketReady !== null, `${label}：固定行情已提交到监控评估所需日期`)
 
   // 行情落库后还要补齐规则的历史日历。先等正式发布，避免把未发布的「—」当作 0。
+  let observedJob, lastState
   const published = await poll(async () => {
     const { body } = await requestJson(origin, '/dailyscreen/api/monitoring/daily/board', {
       method: 'POST',
       body: JSON.stringify({ ruleKey: 'volumeMove' }),
     }, cookie)
+    observedJob = JSON.stringify({job:body?.job, date:body?.meta?.targetDate, message:body?.message})
+    if (observedJob !== lastState) {
+      console.log(label+' 每日补算 '+observedJob)
+      lastState=observedJob
+    }
     return body?.job?.state === 'idle' && body.meta?.evaluationId
   }, 45_000, 500)
   if (!assert(published, `${label}：固定行情的规则评估已发布且补算完成`)) return
@@ -512,8 +528,8 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
 
   // 工单 04：业务统计在真实页面读取、切换日周月、点数字打开明细，并确认三类图表真的画出来。
   const statsOpened = await evaluate(`(() => {
-    const tab = [...document.querySelectorAll('[aria-label="监控工作区"] nav button')]
-      .find((button) => button.innerText.trim() === '业务统计')
+    const tab = [...document.querySelectorAll('[aria-label="投研中枢页面"] button')]
+      .find((button) => button.innerText.trim() === '统计复盘')
     if (!tab) return 'missing'
     tab.click()
     return 'clicked'
@@ -667,6 +683,8 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
       return previous
     })()`)
     try {
+      await evaluate(`Promise.allSettled([...document.querySelectorAll('.ds-monitor-page')].flatMap(page =>
+        page.getAnimations({subtree:true}).filter(a=>a instanceof CSSTransition).map(a=>a.finished)))`)
       const dark = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
       writeFileSync(path.join(directory, `${label}-监控-${surface}-暗色.png`), Buffer.from(dark.result.data, 'base64'))
     } finally {
@@ -674,17 +692,14 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
     }
   }
   const clickPage = (pageLabel) => evaluate(`(() => {
-    const button = [...document.querySelectorAll('[data-dailyscreen-surface="main"] [aria-label="监控统计页面"] button')]
+    const button = [...document.querySelectorAll('[data-dailyscreen-surface="main"] [aria-label="投研中枢页面"] button')]
       .find((el) => el.textContent.trim() === ${JSON.stringify(pageLabel)})
     button?.click()
     return Boolean(button)
   })()`)
-  if (assert(await clickPage('规则榜单'), `${label}：从业务统计返回规则榜单`)) {
-    await capture('主区')
-    assert(await clickPage('规则创造'), `${label}：从规则榜单可切到规则创造`)
-    assert(await poll(() => evaluate(`!!document.querySelector('[data-dailyscreen-surface="main"] .ds-creation')?.offsetWidth`), 8_000),
-      `${label}：规则创造工作台已挂载`)
-    assert(await clickPage('业务统计'), `${label}：从规则创造可切到业务统计`)
+  if (assert(await clickPage('选股监控'), label+' · 从业务统计返回选股监控')) {
+    await verifyHub({evaluate,assert,label,capture},'main')
+    assert(await clickPage('统计复盘'),label+' · 返回统计复盘')
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button:first-child')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
@@ -692,7 +707,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
     const rangeKey = () => evaluate(`document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-date').textContent`)
     const statsDates = await rangeKey()
     assert(await clickPage('研究成果'), `${label}：从业务统计可打开研究成果`)
-    assert(await clickPage('业务统计') && await rangeKey() === statsDates, `${label}：切换后保留业务统计自己的日期选择`)
+    assert(await clickPage('统计复盘') && await rangeKey() === statsDates, `${label}：切换后保留业务统计自己的日期选择`)
     await clickPage('研究成果')
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
     await pickMonitoringDates(evaluate, today)
@@ -778,6 +793,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
   }
   await setViewport(846, 900)
   if (await verifyDailyBoards(evaluate, 'session', assert, label)) {
+    await verifyHub({evaluate,assert,label,capture},'session')
     const railRoot = '[data-dailyscreen-surface="session"]'
     await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button:last-child').click()`)
     for (const [index, title] of ['成果文件', '研究方法'].entries()) {
@@ -1122,6 +1138,12 @@ async function prepareStatsObservation(origin, cookie, candidateId) {
       body: JSON.stringify({ requestId: crypto.randomUUID(), command: { name, input } }),
     }, cookie)
     if (reply.status !== 200 || !reply.body?.ok) throw new Error(`统计样本 ${name} 失败（HTTP ${reply.status}）`)
+    if (reply.body.pendingAck) {
+      const ack = await requestJson(origin, '/dailyscreen/api/pending/ack', {
+        method: 'POST', body: JSON.stringify({ requestId: reply.body.requestId }),
+      }, cookie)
+      if (!ack.body?.ok) throw new Error(`未确认统计样本回执 ${name}`)
+    }
     return reply.body.result
   }
   const candidate = (await requestJson(
@@ -1968,7 +1990,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       const waitSearchCleared = () => waitSearchState(false)
       const waitSearchApplied = () => waitSearchState(true)
       const candidateToolbarFits = (compact) => evaluate(`(() => {
-        const toolbar = document.querySelector('.ds-candidate-tools')
+        const toolbar = [...document.querySelectorAll('.ds-candidate-tools')].find(el=>el.offsetWidth)
         const items = [...(toolbar?.children ?? [])].filter((element) => element.getClientRects().length)
         const bounds = items.map((element) => element.getBoundingClientRect())
         return items.length === 6 && bounds.every((box) => box.y < bounds[0].bottom && box.bottom > bounds[0].y)
@@ -2106,7 +2128,14 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         await changeCandidateMode('卡片')
       }
       await setViewport(380, 900)
-      assert(await candidateToolbarFits(true), `${label}：380px 下六个图标同行`)
+      // Web 缩至覆盖层时外框尺寸先稳定，内部候选卡与工具栏可能还在重新挂载。
+      if (!await candidateToolbarFits(true)) {
+        const bounds=await evaluate(`[...document.querySelectorAll('.ds-candidate-tools')].map(bar=>({
+          width:bar.offsetWidth,buttons:[...bar.children].map(el=>[el.offsetTop,el.offsetLeft,el.offsetWidth])
+        }))`)
+        console.log(label,'380px 初次工具栏测量',JSON.stringify(bounds))
+      }
+      assert(await poll(()=>candidateToolbarFits(true),5_000,150), `${label}：380px 下六个图标同行`)
       await captureCandidate('候选380')
       const weekDraft = await poll(async () => {
         if (!await openCandidateTool('date') || (await clickExact('本周')) !== 'clicked') return false
@@ -3310,12 +3339,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
     }
 
     // —— 批次内确认与问财交接（真实点击） ——
-    const backToImport = await evaluate(`(() => {
-      const tab = [...document.querySelectorAll('button')].find((el) => (el.innerText ?? '').trim() === '导入股票')
-      if (tab === undefined) return 'missing'
+    const backToImport = await poll(() => evaluate(`(() => {
+      const tab = [...document.querySelectorAll('.ds-nav button')].find((el) =>
+        el.offsetWidth && (el.getAttribute('aria-label') ?? el.innerText).trim() === '导入股票')
+      if (!tab) return false
       tab.click()
       return 'clicked'
-    })()`)
+    })()`), 5000)
     assert(backToImport === 'clicked', `${label}：可以切回导入工作区（${backToImport}）`)
 
     const setTextArea = (selector, value) =>
@@ -3540,7 +3570,9 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         // 锁定的宿主给默认右栏 45% 的视口宽度。改变外层窗口，量实际会话栏，不注入 CSS 改面板尺寸。
         await setViewport(846, 900)
         await evaluate(`[...document.querySelectorAll('${sidebar} .ds-nav button')].find((button) => button.getAttribute('aria-label') === '候选归类' || button.innerText === '候选归类')?.click()`)
-        const railFacts = await poll(() => evaluate(`(() => {
+        // 外层视口先缩到 846px，右栏可能还停在原 1440px 视口对应的 647px。
+        // 等右栏本身完成布局，再核对工具栏。超时仍报告最后一次实测值。
+        const measureRail = () => evaluate(`(() => {
           const workspace = document.querySelector('${sidebar}')
           const toolbar = workspace?.querySelector('[aria-label="候选工具栏"]')
           if (!toolbar?.offsetParent || !toolbar.querySelector('[data-candidate-tool=date]:enabled')) return null
@@ -3553,8 +3585,13 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
             icons: buttons.length === 6 && buttons.every((button) => button.querySelector('svg') && !button.querySelector('span:not(.ds-candidate-summary-badge)')?.offsetWidth),
             overflow: page.scrollWidth - page.clientWidth,
           }
-        })()`), 15_000)
-        assert(railFacts?.width >= 370 && railFacts.width <= 390 && railFacts.icons && railFacts.oneRow && railFacts.overflow <= 1,
+        })()`)
+        let railFacts
+        const measuredRail = await poll(async () => {
+          railFacts = await measureRail()
+          return railFacts?.width >= 370 && railFacts.width <= 390
+        }, 15_000)
+        assert(measuredRail && railFacts.icons && railFacts.oneRow && railFacts.overflow <= 1,
           `${label}：真实会话右栏候选工具栏为六个同行图标（${JSON.stringify(railFacts)}）`)
         const directory = process.env.DAILYSCREEN_CANDIDATE_EVIDENCE_DIR
         if (directory && railFacts) {

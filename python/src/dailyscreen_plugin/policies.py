@@ -62,9 +62,9 @@ def update(conn, name, value, expected, now):
     if name == "monitoring":
         from .monitoring import history
         if not isinstance(value, dict) or value.keys() != history.DEFAULT_POLICY.keys():
-            raise DomainError("invalid-input", "请核对统计监控设置")
+            raise DomainError("invalid-input", "请核对投研中枢设置")
         if expected != history.policy(conn):
-            raise DomainError("state-conflict", "统计监控设置已变化，请重新读取")
+            raise DomainError("state-conflict", "投研中枢设置已变化，请重新读取")
         name = "tracking"
         expected = get(conn, name)
         value = {**expected, **value}

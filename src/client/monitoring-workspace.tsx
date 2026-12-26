@@ -1,6 +1,8 @@
 import * as React from 'react'
 import type { Board } from './daily-model.ts'
-import { CreationWorkspace } from './creation-workspace.tsx'
+import type { TrackSource } from './tracking-model.ts'
+import { TrackingWorkspace } from './tracking-workspace.tsx'
+import { StudioLibrary } from './studio-workspace.tsx'
 import { DailyBoards } from './daily-boards.tsx'
 import { BusinessStats } from './business-stats.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
@@ -8,13 +10,31 @@ import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
 import { GearIcon } from './icons.tsx'
-import { monitorChoice, monitorPages, periods as recentPeriods, readMonitor, saveMonitor, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
+import {
+  monitorChoice,
+  monitorPages,
+  periods as recentPeriods,
+  readMonitor,
+  saveMonitor,
+  type MonitorPreferences,
+  type PageId,
+} from './monitor-preferences.ts'
 import { remember, saveSurfacePreference, subscribePreferences, type PreferenceSurface } from './preferences.ts'
+import {
+  children,
+  initialSection,
+  parent,
+  query,
+  sections,
+  type Catalog,
+  type Hub,
+  type Location,
+  type Section,
+} from './hub-model.ts'
+import { TodayWorkspace } from './today-workspace.tsx'
+import { PlanLibrary } from './hub-plans.tsx'
+import { messageOf } from './error.ts'
 
-function defaultPage(surface:PreferenceSurface):PageId {
-  const id = monitorChoice('page',surface)
-  return Object.hasOwn(monitorPages,id) ? id as PageId : 'daily'
-}
 type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
 type Range = { start: string; end: string }
@@ -23,6 +43,7 @@ const naturalDefault: Selection = { anchor: '', mode: 'day' }
 
 export interface MonitoringWorkspaceProps {
   surface: PreferenceSurface
+  trackRequest?: TrackSource
   onSettings: (trigger: HTMLElement) => void
   narrow?: boolean
   onSecurityChanged?: () => void
@@ -77,65 +98,213 @@ function adjacent(range: Range, mode: RangeMode, step: number): Selection {
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const { narrow, surface } = props
   const [options, setOptions] = React.useState(() => readMonitor(surface))
-  React.useEffect(() => subscribePreferences(() => {
-    const next = readMonitor(surface)
-    setOptions(prev => {
-      const value = remember('display') ? next :
-        {...prev, limit:next.limit, order:next.order, customOrder:next.customOrder, hidden:next.hidden}
-      return JSON.stringify(prev) === JSON.stringify(value) ? prev : value
+  React.useEffect(
+    () =>
+      subscribePreferences(() => {
+        const next = readMonitor(surface)
+        setOptions((prev) => {
+          const value = remember('display')
+            ? next
+            : { ...prev, limit: next.limit, order: next.order, customOrder: next.customOrder, hidden: next.hidden }
+          return JSON.stringify(prev) === JSON.stringify(value) ? prev : value
+        })
+      }),
+    [surface],
+  )
+  const [route, setRoute] = React.useState<Location>(() => ({
+    section: initialSection(surface),
+    planId: monitorChoice('board', surface),
+  }))
+  const [catalog, setCatalog] = React.useState<Catalog>()
+  const [problem, setProblem] = React.useState('')
+  const [refresh, setRefresh] = React.useState(0)
+  const reload = () => setRefresh((n) => n + 1)
+  const [stack, setStack] = React.useState<{ route: Location; date: Selection; view: number; scroll: number }[]>(
+    [],
+  )
+  const [leaving, setLeaving] = React.useState<() => void>()
+  const dirty = React.useRef(false)
+  const root = React.useRef<HTMLDivElement>(null)
+  const previousScroll = React.useRef(0)
+  React.useLayoutEffect(() => {
+    const container = root.current?.closest('.ds-page-content')
+    const top = previousScroll.current
+    if (!container || !root.current || !top || typeof ResizeObserver === 'undefined') return
+    previousScroll.current = 0
+    // 返回列表时数据可能仍在读取。等容器长到目标位置后只恢复一次。
+    const observer = new ResizeObserver(() => {
+      if (container.scrollHeight - container.clientHeight >= top - 1) {
+        container.scrollTop = top
+        observer.disconnect()
+      }
     })
-  }), [surface])
-  const [page, setPage] = React.useState(() => defaultPage(surface))
+    observer.observe(root.current)
+    const cancel = () => observer.disconnect()
+    container.addEventListener('pointerdown', cancel)
+    container.addEventListener('wheel', cancel)
+    return () => {
+      observer.disconnect()
+      container.removeEventListener('pointerdown', cancel)
+      container.removeEventListener('wheel', cancel)
+    }
+  }, [route])
+  const section = route.section
+  const page = parent(section)
+  const stats = section === 'performance'
+  const daily = page === 'daily' || stats || section === 'review' || page === 'creation'
+  const activeBoard = section === 'board' || stats
+  const plan = catalog?.plans?.find((p) => p.id === route.planId) ?? catalog?.plans?.[0]
   const boardDefault: Selection = { anchor: '', mode: options.period }
   const [dates, setDates] = React.useState<Record<PageId, Selection>>({
-    daily: boardDefault, creation: naturalDefault, business: naturalDefault, research: naturalDefault,
+    daily: boardDefault,
+    creation: naturalDefault,
+    business: naturalDefault,
+    research: naturalDefault,
   })
   const [view, setView] = React.useState(options.view)
   function rememberDisplay(patch: Partial<MonitorPreferences>) {
-    setOptions(prev => ({ ...prev, ...patch }))
+    setOptions((prev) => ({ ...prev, ...patch }))
     if (remember('display')) {
-      try { saveMonitor(surface, {...readMonitor(surface), ...patch}) } catch { /* 存储不可用时仍可浏览 */ }
+      try {
+        saveMonitor(surface, { ...readMonitor(surface), ...patch })
+      } catch {
+        /* 存储不可用时仍可浏览 */
+      }
     }
   }
-  function switchView(next:number) {
+  function switchView(next: number) {
+    if (next === 2 && !stats) go({ section: 'performance', planId: plan?.id })
+    if (next !== 2 && stats) go({ section: 'board', planId: plan?.id })
     setView(next)
-    rememberDisplay({view:next})
+    if (next !== 2) rememberDisplay({ view: next })
   }
   React.useEffect(() => setView(options.view), [options.view])
   React.useEffect(() => {
-    setDates(prev => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
+    setDates((prev) => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
   }, [options.period])
   const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
-    latest: null, dates: [], publishedDates: [],
+    latest: null,
+    dates: [],
+    publishedDates: [],
   })
   const receiveCalendar = React.useCallback(({ latest, dates, publishedDates }: Board) => {
     setCalendar({ latest, dates, publishedDates })
   }, [])
+  React.useEffect(() => {
+    if (!props.active) return
+    let ignore = false
+    query<Catalog>('catalog')
+      .then((value) => {
+        if (ignore || !value.plans) return
+        setCatalog(value)
+        setCalendar((prev) => ({ ...prev, latest: value.latest, dates: value.dates }))
+        setProblem('')
+      })
+      .catch((e) => {
+        if (!ignore) setProblem(messageOf(e))
+      })
+    return () => {
+      ignore = true
+    }
+  }, [props.active, props.factsToken, refresh])
   const [popup, setPopup] = React.useState<'date' | 'range' | null>(null)
-  const daily = page === 'daily'
-  const stats = daily && view === 2
-  const selection = dates[page]
+  const selection = dates[daily ? 'daily' : page]
   const mode = daily && !stats ? 'day' : selection.mode
   const business = naturalRange(dates.business)
   const research = dates.research.anchor ? naturalRange(dates.research) : null
   const cutoff = dates.daily.anchor || calendar.latest || ''
+  function guard(next: () => void) {
+    if (dirty.current) setLeaving(() => next)
+    else next()
+  }
+  function replace(next: Location, date?: string) {
+    dirty.current = false
+    setLeaving(undefined)
+    setPopup(null)
+    // 刚打开工作台时目录可能尚未返回。切换分区也保留已记住的方案身份。
+    setRoute({ ...next, planId: next.planId || plan?.id || route.planId })
+    if (date) setDates((old) => ({ ...old, daily: { ...old.daily, anchor: date } }))
+    if (next.section === 'board' && next.planId) saveSurfacePreference('monitor-board', next.planId, surface)
+  }
+  function go(next: Location, date?: string) {
+    guard(() => {
+      const scroll = root.current?.closest('.ds-page-content')?.scrollTop ?? 0
+      setStack((old) => [...old.slice(-19), { route, date: { ...dates.daily, anchor: cutoff }, view, scroll }])
+      replace(next, date)
+      if (next.section === 'board' && view === 2) setView(1)
+      root.current?.closest('.ds-page-content')?.scrollTo?.(0, 0)
+    })
+  }
+  function back() {
+    guard(() => {
+      const prev = stack.at(-1)
+      if (!prev) return replace({ section: 'plans' })
+      setStack((old) => old.slice(0, -1))
+      replace(prev.route)
+      setDates((old) => ({ ...old, daily: prev.date }))
+      setView(prev.view)
+      previousScroll.current = prev.scroll
+      root.current?.closest('.ds-page-content')?.scrollTo?.(0, prev.scroll)
+    })
+  }
+  function navigate(next: Section) {
+    guard(() => {
+      setStack([])
+      root.current?.closest('.ds-page-content')?.scrollTo?.(0, 0)
+      replace({ section: next })
+    })
+  }
+  const hub: Hub | undefined = catalog &&
+    plan && {
+      catalog,
+      route,
+      plan,
+      go,
+      back,
+      replace,
+      reload,
+      date: cutoff,
+      refresh: refresh + (props.factsToken ?? 0),
+      guard: (value) => {
+        dirty.current = value
+      },
+      openStock: (id) => props.onOpenSecurityDetail?.(id),
+    }
+  const acceptedTrack = React.useRef<TrackSource | undefined>(undefined)
+  React.useEffect(() => {
+    const track = props.trackRequest
+    if (!track || !catalog || !props.active || acceptedTrack.current === track) return
+    acceptedTrack.current = track
+    go({ section: 'tracking', track }, track.start ?? catalog.latest ?? undefined)
+  }, [props.active, props.trackRequest, catalog])
   const days = calendar.dates
   const index = days.indexOf(cutoff)
   const period = dates.daily.mode
   // 规则统计只看截止交易日及以前。日历上的周、月不向后扩展到未来。
-  const first = !cutoff ? '' : period === 'week' ? weekRange(cutoff).start
-    : period === 'month' ? monthRange(cutoff).start
-    : period === 'custom' ? dates.daily.start || cutoff : cutoff
-  const start = typeof period === 'number' ? days[Math.max(0, index - period + 1)] || cutoff
-    : days.find(day => day >= first && day <= cutoff) || cutoff
+  const first = !cutoff
+    ? ''
+    : period === 'week'
+      ? weekRange(cutoff).start
+      : period === 'month'
+        ? monthRange(cutoff).start
+        : period === 'custom'
+          ? dates.daily.start || cutoff
+          : cutoff
+  const start =
+    typeof period === 'number'
+      ? days[Math.max(0, index - period + 1)] || cutoff
+      : days.find((day) => day >= first && day <= cutoff) || cutoff
   const range = daily ? { start: stats ? start : cutoff, end: cutoff } : page === 'business' ? business : research
   const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
   const reset = daily ? '最新' : page === 'business' ? '今天' : '全部'
   const highlighted = daily
     ? !!cutoff && (cutoff !== calendar.latest || (stats && mode !== 'day' && mode !== boardDefault.mode))
-    : page === 'business' ? mode !== 'day' || business.end !== beijingDate() : !!research
+    : page === 'business'
+      ? mode !== 'day' || business.end !== beijingDate()
+      : !!research
   function choose(value: Selection) {
-    setDates(prev => ({ ...prev, [page]: value }))
+    setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
+    if (route.evaluationId || section === 'today') setRoute({ ...route, evaluationId: undefined, page: 0 })
     setPopup(null)
   }
   function chooseMode(next: RangeMode, anchor = selection.anchor) {
@@ -145,24 +314,39 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       return
     }
     if (daily && !stats) switchView(2)
-    if (daily && typeof next === 'number') rememberDisplay({period:next})
+    if (daily && typeof next === 'number') rememberDisplay({ period: next })
     choose({ anchor: daily ? anchor : anchor || beijingDate(), mode: next })
   }
   function quickActions(day: string) {
     // 沿用最新交易日时继续跟随后续收盘，手动选中的历史截止日才固定下来。
     const anchor = day && day !== range?.end ? day : selection.anchor
-    return <>
-      <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>{reset}</button>
-      <select aria-label="快捷区间" value="" onChange={e => {
-        const value = e.target.value
-        chooseMode(value === 'week' || value === 'month' ? value : Number(value), anchor)
-      }}>
-        <option value="" disabled>快捷区间</option>
-        <option value="week">所在周</option>
-        <option value="month">所在月</option>
-        {daily && recentPeriods.map(n => <option key={n} value={n}>近 {n} 个交易日</option>)}
-      </select>
-    </>
+    return (
+      <>
+        <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>
+          {reset}
+        </button>
+        <select
+          aria-label="快捷区间"
+          value=""
+          onChange={(e) => {
+            const value = e.target.value
+            chooseMode(value === 'week' || value === 'month' ? value : Number(value), anchor)
+          }}
+        >
+          <option value="" disabled>
+            快捷区间
+          </option>
+          <option value="week">所在周</option>
+          <option value="month">所在月</option>
+          {daily &&
+            recentPeriods.map((n) => (
+              <option key={n} value={n}>
+                近 {n} 个交易日
+              </option>
+            ))}
+        </select>
+      </>
+    )
   }
   function applyDates(from: string | null, to: string | null) {
     if (!from) return choose(daily ? boardDefault : naturalDefault)
@@ -171,7 +355,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       return choose({ anchor: to, mode: 'custom', start: from })
     }
     if (!daily || stats) return choose({ anchor: from, mode: 'day' })
-    choose({ ...selection, anchor: from, start: selection.start && selection.start > from ? from : selection.start })
+    choose({
+      ...selection,
+      anchor: from,
+      start: selection.start && selection.start > from ? from : selection.start,
+    })
   }
   function step(by: number) {
     if (!range) return
@@ -182,75 +370,217 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     choose({ ...selection, anchor: next, start: custom })
   }
   return (
-    <div className="ds-monitor-page" role="region" aria-label="监控工作区" hidden={!props.active}>
+    <div ref={root} className="ds-monitor-page" role="region" aria-label="投研中枢" hidden={!props.active}>
       <header className="ds-monitor-head">
         <div className="ds-monitor-topbar" data-compact={narrow || undefined}>
-          <nav className="ds-monitor-primary" aria-label="监控统计页面">
+          <nav className="ds-monitor-primary" aria-label="投研中枢页面">
             {(Object.entries(monitorPages) as Array<[PageId, string]>).map(([id, label]) => (
-              <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
-                onClick={() => { setPopup(null); setPage(id); saveSurfacePreference('monitor-page', id, surface) }}>{label}</button>
+              <button
+                key={id}
+                type="button"
+                aria-current={page === id ? 'page' : undefined}
+                onClick={() => navigate(children[id][0]!)}
+              >
+                {label}
+              </button>
             ))}
           </nav>
-          {page !== 'creation' && <div className="ds-monitor-range">
+          <div className="ds-monitor-range">
             <div className="ds-monitor-steps">
-              {!narrow && <button type="button" aria-label={daily ? '前一交易日' : '上一周期'}
-                disabled={daily ? index <= 0 : !range} onClick={() => step(-1)}>‹</button>}
-              <button type="button" className="ds-monitor-date" aria-label={daily ? '选择截止交易日' : '选择统计日期'}
-                data-highlight={narrow && highlighted || undefined}
-                data-start={range?.start} data-end={range?.end} aria-expanded={!!popup} aria-haspopup="dialog"
-                disabled={daily && !cutoff} aria-description={label} onClick={() => setPopup(popup ? null : 'date')}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                  <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v5m10-5v5M3 11h18" />
+              {!narrow && (
+                <button
+                  type="button"
+                  aria-label={daily ? '前一交易日' : '上一周期'}
+                  disabled={daily ? index <= 0 : !range}
+                  onClick={() => step(-1)}
+                >
+                  ‹
+                </button>
+              )}
+              <button
+                type="button"
+                className="ds-monitor-date"
+                aria-label={daily ? '选择截止交易日' : '选择统计日期'}
+                data-highlight={(narrow && highlighted) || undefined}
+                data-start={range?.start}
+                data-end={range?.end}
+                aria-expanded={!!popup}
+                aria-haspopup="dialog"
+                disabled={daily && !cutoff}
+                aria-description={label}
+                onClick={() => setPopup(popup ? null : 'date')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="5" width="18" height="16" rx="3" />
+                  <path d="M7 3v5m10-5v5M3 11h18" />
                 </svg>
                 {!narrow && label}
               </button>
               {popup && props.active && (
                 <ToolbarPopup label="统计日期" calendar onClose={() => setPopup(null)}>
-                  <CandidateCalendar key={popup} start={range?.start || null} end={range?.end || null}
-                    latest={daily ? calendar.latest ?? undefined : beijingDate()} rangeSupported
-                    tradingDays={daily ? days : undefined} publishedDates={daily ? calendar.publishedDates : undefined}
-                    quickActions={narrow ? quickActions : undefined} startInRange={popup === 'range'} onApply={applyDates} />
+                  <CandidateCalendar
+                    key={popup}
+                    start={range?.start || null}
+                    end={range?.end || null}
+                    latest={daily ? (calendar.latest ?? undefined) : beijingDate()}
+                    rangeSupported
+                    tradingDays={daily ? days : undefined}
+                    publishedDates={daily ? calendar.publishedDates : undefined}
+                    quickActions={narrow ? quickActions : undefined}
+                    startInRange={popup === 'range'}
+                    onApply={applyDates}
+                  />
                 </ToolbarPopup>
               )}
-              {!narrow && <>
-                <button type="button" aria-label={daily ? '后一交易日' : '下一周期'}
-                  disabled={daily ? index < 0 || index >= days.length - 1 : !range} onClick={() => step(1)}>›</button>
-                <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>{reset}</button>
-              </>}
+              {!narrow && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={daily ? '后一交易日' : '下一周期'}
+                    disabled={daily ? index < 0 || index >= days.length - 1 : !range}
+                    onClick={() => step(1)}
+                  >
+                    ›
+                  </button>
+                  <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>
+                    {reset}
+                  </button>
+                </>
+              )}
             </div>
-            {!narrow && <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
-              {(Object.keys(periods) as (keyof typeof periods)[]).map(value => (
-                <button key={value} type="button" aria-pressed={mode === value} disabled={daily && !cutoff}
-                  aria-description={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
-                  onClick={() => chooseMode(value)}>{periods[value]}</button>
-              ))}
-            </div>}
+            {!narrow && (!daily || activeBoard) && (
+              <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
+                {(Object.keys(periods) as (keyof typeof periods)[]).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={mode === value}
+                    disabled={daily && !cutoff}
+                    aria-description={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
+                    onClick={() => chooseMode(value)}
+                  >
+                    {periods[value]}
+                  </button>
+                ))}
+              </div>
+            )}
             {!narrow && stats && (
-              <select aria-label="统计范围" aria-description="按交易日选择最近区间" value={typeof mode === 'number' ? mode : ''}
-                onChange={e => chooseMode(Number(e.target.value))}>
-                <option value="" disabled>快捷区间</option>
-                {recentPeriods.map(n => <option key={n} value={n}>近 {n} 日</option>)}
+              <select
+                aria-label="统计范围"
+                aria-description="按交易日选择最近区间"
+                value={typeof mode === 'number' ? mode : ''}
+                onChange={(e) => chooseMode(Number(e.target.value))}
+              >
+                <option value="" disabled>
+                  快捷区间
+                </option>
+                {recentPeriods.map((n) => (
+                  <option key={n} value={n}>
+                    近 {n} 日
+                  </option>
+                ))}
               </select>
             )}
-          </div>}
-          <button type="button" className="ds-monitor-settings" aria-label="统计监控设置" aria-description="统计监控设置"
-            onClick={e => { setPopup(null); props.onSettings(e.currentTarget) }}><GearIcon size={16} /></button>
+          </div>
+          <button
+            type="button"
+            className="ds-monitor-settings"
+            aria-label="投研中枢设置"
+            aria-description="投研中枢设置"
+            onClick={(e) => {
+              setPopup(null)
+              props.onSettings(e.currentTarget)
+            }}
+          >
+            <GearIcon size={16} />
+          </button>
         </div>
+        <div className="ih ih-nav">
+          {stack.length > 0 && <button onClick={back}>‹ 返回{sections[stack.at(-1)!.route.section]}</button>}
+          {children[page].length > 1 && (
+            <nav aria-label={monitorPages[page]}>
+              {children[page].map((s) => (
+                <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => navigate(s)}>
+                  {sections[s]}
+                </button>
+              ))}
+            </nav>
+          )}
+          {narrow && daily && <span className="ih-day">{cutoff}</span>}
+        </div>
+        {problem && (
+          <div role="alert">
+            {problem} <button onClick={reload}>重新读取</button>
+          </div>
+        )}
+        {leaving && (
+          <div className="ih ih-summary" role="alertdialog" aria-label="放弃未保存的修改">
+            <strong>有尚未保存的修改</strong>
+            <div className="ih-actions">
+              <button onClick={() => setLeaving(undefined)}>继续编辑</button>
+              <button onClick={leaving}>放弃修改并离开</button>
+            </div>
+          </div>
+        )}
       </header>
-      <div hidden={page !== 'creation'}>
-        <CreationWorkspace {...props} active={props.active && page === 'creation'} />
+      {hub && section === 'today' && (
+        <div className="ih">
+          <TodayWorkspace hub={hub} />
+        </div>
+      )}
+      {hub && (section === 'tracking' || section === 'review') && (
+        <div className="ih">
+          <TrackingWorkspace key={[section, route.batchId, route.securityId, route.detail].join('.')} hub={hub} />
+        </div>
+      )}
+      {hub && section === 'plans' && (
+        <div className="ih">
+          <PlanLibrary hub={hub} />
+        </div>
+      )}
+      {hub && (section === 'rules' || section === 'metrics') && (
+        <div className="ih">
+          <StudioLibrary key={section} hub={hub} />
+        </div>
+      )}
+      <div hidden={!activeBoard}>
+        <DailyBoards
+          {...props}
+          hub={hub}
+          options={options}
+          active={props.active && activeBoard && !!hub}
+          day={dates.daily.anchor}
+          view={stats ? 2 : view === 2 ? 1 : view}
+          setView={switchView}
+          rememberDisplay={rememberDisplay}
+          period={typeof period === 'number' ? period : 0}
+          start={start}
+          onCalendar={receiveCalendar}
+          onLatest={() => choose(boardDefault)}
+        />
       </div>
-      <div hidden={!daily}>
-        <DailyBoards {...props} options={options} active={props.active && daily} day={dates.daily.anchor} view={view}
-          setView={switchView} rememberDisplay={rememberDisplay} period={typeof period === 'number' ? period : 0} start={start}
-          onCalendar={receiveCalendar} onLatest={() => choose(boardDefault)} />
-      </div>
-      <div hidden={page !== 'business'}>
-        <BusinessStats active={props.active && page === 'business'} factsToken={props.factsToken ?? 0}
-          range={business} {...(props.onOpenSecurityDetail ? {onOpenSecurityDetail:props.onOpenSecurityDetail} : {})} />
+      <div hidden={section !== 'business'}>
+        <BusinessStats
+          active={props.active && section === 'business'}
+          factsToken={props.factsToken ?? 0}
+          range={business}
+          {...(props.onOpenSecurityDetail ? { onOpenSecurityDetail: props.onOpenSecurityDetail } : {})}
+        />
       </div>
       <div hidden={page !== 'research'}>
-        <ResearchWorkspace range={research} active={props.active && page === 'research'} factsToken={props.factsToken ?? 0} />
+        <ResearchWorkspace
+          range={research}
+          active={props.active && page === 'research'}
+          factsToken={props.factsToken ?? 0}
+        />
       </div>
     </div>
   )

@@ -1,3 +1,4 @@
+import { InvestmentEffect } from './investment-effect.tsx'
 import { importWindow } from './daily-model.ts'
 import { typography } from './theme.ts'
 import paginationCss from './pagination.css'
@@ -15,6 +16,7 @@ export const descriptions = {
   auto: '仅在本次明确任务中，AI 可自行选择并直接处理最多 50 项常规变更。重要变更仍须确认。指定范围行情可超过 200 只。',
 }
 const actions: Record<string, string> = {
+  investment: '投研中枢',
   custom: '自定义规则',
   indicator: '指标变更',
   parameters: '调整每日规则参数',
@@ -74,6 +76,7 @@ function OperationItem({ row, active, undo }: {
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
+      {i.action==='investment'&&<InvestmentEffect effect={row.effect}/>}
       {i.action === 'custom' && <RuleChange effect={row.effect} />}
       {i.action === 'indicator' && <div>
         {({ save: '验证入库与同步更新', delete: '删除全部试验版本', fault: '标记异常并暂停关联计算', archive: '归档' } as Record<string, string>)[String(row.effect.operation)]}
@@ -101,6 +104,10 @@ function OperationItem({ row, active, undo }: {
       {row.effect.lastGroup === true && ' 离开全部观察组'}
       {row.effect.state != null && ' 归类变为 ' + (states[String(row.effect.state)] ?? String(row.effect.state))}
     </summary>
+    {i.action==='investment'&&<div>
+      <b>采用条件</b><div>{fields(i.request)}</div>
+      {row.committedAt&&<><b>实际回执</b><div>{fields(row.after)}</div></>}
+    </div>}
     {row.before.body != null && <div>原正文 · {String(row.before.body)}</div>}
     {row.before.state != null && <div>原归类 · {states[String(row.before.state)] ?? String(row.before.state)}</div>}
     {row.committedAt && <div>完成于 {new Date(row.committedAt).toLocaleString()}</div>}

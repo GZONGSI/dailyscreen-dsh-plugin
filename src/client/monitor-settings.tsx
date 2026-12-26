@@ -1,24 +1,27 @@
 import * as React from 'react'
-import { dailyRules, type PolicyName, type PolicyValues, type SettingsChange, type PluginSettings } from './api.ts'
+import type { PolicyName, PolicyValues, SettingsChange, PluginSettings } from './api.ts'
 import { importWindow, rules } from './daily-model.ts'
 import { boardChoices, customGroup, readMonitor, saveMonitor, type MonitorPreferences } from './monitor-preferences.ts'
-import type { PreferenceSurface } from './preferences.ts'
+import { writePreference, type PreferenceSurface } from './preferences.ts'
+import { entryKey, query, sections, type Catalog } from './hub-model.ts'
 import { messageOf } from './error.ts'
 
-type Catalog = {rules:Record<string,{name:string}>; config:Record<string,{enabled:boolean}>}
 export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action:()=>void)=>void}) {
   const surface = side
   const [catalog,setCatalog]=React.useState<Catalog>()
   const [error,setError]=React.useState('')
   React.useEffect(()=>{
     let stop=false
-    dailyRules<Catalog>('parameters').then(data=>{if(!stop)setCatalog(data)})
+    query<Catalog>('catalog').then(data=>{if(!stop)setCatalog(data)})
       .catch(e=>{if(!stop)setError(messageOf(e))})
     return ()=>{stop=true}
   },[])
   const pref=readMonitor(surface,true)
-  const choices=boardChoices(pref,Object.keys(catalog?.rules??{}).filter(id=>!Object.hasOwn(rules,id)))
-  const label=(id:string)=>id===customGroup?'自定义榜单':catalog?.rules[id]?.name??rules[id]??id
+  let entry=''
+  try {entry=localStorage.getItem(entryKey)??''} catch { /* 无本地存储时按默认入口 */ }
+  const plans=new Map(catalog?.plans?.map(plan=>[plan.id,plan]))
+  const choices=boardChoices(pref,[...plans.keys()].filter(id=>!Object.hasOwn(rules,id)))
+  const label=(id:string)=>id===customGroup?'其他研究方案':plans.get(id)?.name??rules[id]??id
   function change(patch:Partial<MonitorPreferences>) {
     save(()=>saveMonitor(surface,{...pref,...patch}))
   }
@@ -36,9 +39,9 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
           <label>
             <input type="checkbox" aria-label={'显示'+label(id)} checked={!hidden} onChange={()=>
               change({hidden:hidden?pref.hidden.filter(k=>k!==id):[...pref.hidden,id]})}/>
-            <span>{label(id)}{catalog?.config[id]?.enabled===false && '（已停用）'}</span>
+            <span>{label(id)}{plans.get(id)?.enabled===false && '（已暂停）'}</span>
           </label>
-          {choices.more.includes(id) && <small>更多榜单</small>}
+          {catalog?.preferences[id]?.favorite===false && <small>未设常用</small>}
           <div>
             <button type="button" aria-label={'上移'+label(id)} disabled={!catalog || !i} onClick={()=>move(i,-1)}>↑</button>
             <button type="button" aria-label={'下移'+label(id)} disabled={!catalog || i===ids.length-1} onClick={()=>move(i,1)}>↓</button>
@@ -50,18 +53,29 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
   }
   const order=choices.customOrder.length ? choices.order : choices.order.filter(id=>id!==customGroup)
   return <>
-    <h3>管理榜单 · {surface === 'main' ? '主工作台' : '会话右栏'}</h3>
+    <h3>投研中枢入口</h3>
+    <div className="ds-settings-group">
+      <label><span>首选入口<small>主工作台和会话右栏共用。下次打开时生效。</small></span>
+        <select aria-label="首选入口" value={entry} onChange={e=>{
+          const value=e.target.value
+          save(()=>writePreference(entryKey,value||null))
+        }}><option value="">沿用已有位置，首次为今日关注</option>
+          {Object.entries(sections).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+    </div>
+    <h3>方案看板 · {surface === 'main' ? '主工作台' : '会话右栏'}</h3>
     <div className="ds-settings-group ds-board-manager">
       <label>
-        <span>最多显示<small>按顺序展示已勾选的榜单，其余可在「更多榜单」中切换。</small></span>
+        <span>常用入口数<small>按勾选顺序显示已设为常用的方案。所有方案均可从看板左上角切换。</small></span>
         <select aria-label="最多显示" value={pref.limit} onChange={e=>change({limit:+e.target.value})}>
           <option value={3}>3 个</option>
           <option value={4}>4 个</option>
         </select>
       </label>
       {ordering(order,'order')}
-      {!choices.visible.length && <p>全部已隐藏。勾选榜单后即可查看。</p>}
-      <p>隐藏不影响评估和统计。可在规则库管理启停。</p>
+      {!choices.visible.length && <p>本页已隐藏所有常用入口。</p>}
+      <p>隐藏不影响评估和统计。可在研究方案库管理常用显示、启停和关注事件。</p>
       {error && <p role="alert">{error}</p>}
     </div>
   </>

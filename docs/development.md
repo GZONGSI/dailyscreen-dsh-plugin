@@ -4,6 +4,10 @@
 
 DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升级适配](../.scratch/dsh-upgrade-adaptation/ticket.md)；每个宿主版本只在该工单追加记录，不另建按版本命名的工单。
 
+## 投研中枢与 schema 44
+
+候选 `0.9.0-core.182` 沿用 DSH 公共插件接口和独立 Core。入口与升级见 [README](../README.md#投研中枢)，方案、规则和指标的边界见[架构](architecture.md#方案评估持续跟踪与历史)。修改发布、跟踪、定义或协作契约后先执行全量回归，再打包做双端核对。跨 core.181 的升级另用 `pnpm run migration:verify --plans`。
+
 ## 规则榜单日历补齐（2026-12-25）
 
 `0.9.0-core.147` 沿用 schema 40 和算法版本 2。业务统计、研究成果和规则榜单共用顶部日期控件，各自保留选择。榜单按日展示，规则统计支持区间。升级验收使用未预填历史日历的旧库副本，覆盖正常补齐、断网重试、更正发布与重启回读。详见[工单 02](../.scratch/2026-12-23-monitoring-redesign/issues/02-parameters-and-history.md)。
@@ -12,7 +16,7 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 
 `0.9.0-core.145` 沿用 schema 40。从 core.144 更新会按算法版本 2 重核已发布交易日，旧发布可按原身份查阅。由 core.143 升级时，先用来源 Core 确认在途任务并备份，再由新 Core 迁移。升级前的回算只供试算。见[规则设计](adr/0009-rule-creation-and-evaluation.md)和[双端升级验收记录](../.scratch/2026-12-23-monitoring-redesign/issues/04-migration-and-first-delivery.md)。
 
-下文 11 月的监控和周期复盘记录、`scripts/calibrate-monitoring.py` 与 `scripts/lib/release-check.mjs` 中的旧接口场景只适用于历史版本。当前入口为「统计监控」下的三榜、业务统计和研究。规则内统计随各榜展示。
+下文 11 月的监控和周期复盘记录、`scripts/calibrate-monitoring.py` 与 `scripts/lib/release-check.mjs` 中的旧接口场景只适用于历史版本。当前入口为「投研中枢」下的选股监控、策略工坊、统计复盘和研究成果。
 
 ## 历史发布基线（2026-12-18）
 
@@ -24,7 +28,7 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 | 插件包 | `0.9.0-core.113`，91 文件，1,177,879 B，SHA-256 `93BB5024D81B2BEE9A257B0E422E231DFE8A2934C274778ED71F5B04BFDA2DAA`，SQLite schema v32。npm 包名与插件 id 统一为 `dailyscreen-dsh-plugin`（与仓库一致），旧包 `dailyscreen-plugin` 标记弃用；包含已完成候选队列首次进入卡片页默认显示归类结果页、LF 检出与打包前 CRLF 拦截，以及此前归类完成页、卡片单股归类同事务标记下一只已查看等改动。通过 npm `dailyscreen-dsh-plugin` 与 GitHub Release `v0.9.113` 发布。 |
 | 测试 | 492 项 Node、632 项 Python，含共享 Core 进程生命周期、跨端浏览、提交后丢应答、同名会话与旧会话归属、原生挂起意图、连接竞态，以及运行版本目录、协议/能力协商、维护切换、跨进程运行记录锁、恢复原子性与中断续跑。 |
 | 连接回归 | `wencai:verify` 使用本地夹具覆盖首次确认（等待确认时重复提交不改变页面）、复用连接、关闭外部标签后用同一问句重开并清除旧快照、单页 7 个/三页 123 个、零结果、不完整、登录、待核对交接（未送达与已提交响应丢失两条恢复路径）、380px 容器，以及**已连接时点顶栏刷新只发一次页面探测、不重新导航**；2026-12-01 在 `.20` 构建上重跑通过（0 次真实选股额度）。`desktop:verify` 在 `.20` 上通过（632 项断言，宿主基线）。官方窗口已确认紧凑/全高布局、页签保活、切回重查、真实会话右栏挂载，以及右栏缩到约 373 CSS 后的无横向滚动；guest 故障重开沿用 `.30` 同源实现的证据；提交一条真实问句后页面要求登录，登录入口可见，登录后的结果读取仍待补。`.20` 已装入日用 desktop Profile；热更新可能暂时保留上一版样式表，工作台用内联三段网格与内联页签间距兜底。官方窗口已目视 `.19` 的六个页签居中与约 48px 文字间隔；`.20` 只修复英文页签溢出可达性与刷新/诊断竞态，真实 380 右栏与暗色窗口的 `.20` 目视仍未补。 |
-| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T11-50-45-289Z/`；Core 崩溃恢复 517 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 14 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、971 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-52-24-849Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29)。 |
+| 共享 Core 验收 | `core:verify` 双 Web 宿主通过 130 项断言，候选包 `0.9.0-core.9`，证据在 `.local/acceptance/01-core-lifecycle/2026-11-29T11-50-45-289Z/`；Core 崩溃恢复 517 ms。`migration:verify` 用旧包 `0.8.0-native.28` 与旧库副本在隔离 Web 宿主通过 14 项场景（迁移前备份、回执/全部原件/行情缓存/监控/会话保留、旧包拒绝当前 schema、真实插件更新与候选准备、971 ms 维护切换、卸载首启动端包后另一端继续），证据在 `.local/acceptance/03-upgrade-and-recover/2026-11-29T11-52-24-849Z/`。`desktop:verify` 官方 Electron 内置宿主与隔离浏览器通过 637 项断言（候选包 `0.9.0-core.7`）。正式 Electron 窗口与旧包迁移部分见[工单 02 验收清单](../.scratch/2026-11-28-dsh-dual-host/issues/02-cross-host-business-and-collaboration.md#验收)与[工单 03](../.scratch/2026-11-28-dsh-dual-host/issues/03-upgrade-and-recover-core.md#完成记录2026-11-29首轮候选-090-core8已被上节复审修订取代)。 |
 
 真实问财与官方 Electron 窗口的交接证据见[工单 04](../.scratch/2026-11-10-first-release/issues/04-wencai-code-handoff.md)；工单 08 已用首轮最终包在官方 Electron 窗口完成导入、观察/笔记、真实行情、固定输入、真实模型成果 v1/v2 与精确续谈，**问财一键交接与版本比较/跨会话采用仍待补**。
 
@@ -74,7 +78,7 @@ pnpm run host:install        # 把 .local/pkgs 的 tarball 装进隔离 Profile
 pnpm run host:start          # 前台启动隔离宿主（打印 Web 地址）
 pnpm run verify:smoke        # 并行跑 Web 和桌面内置宿主的加载、导入、页面、回执和退出
 pnpm run verify:workbench    # 并行跑工作台交互，包括选组、移出和笔记丢响应后的核对
-pnpm run verify:stats        # 并行核对三榜、业务统计下钻、研究成果、主区和会话右栏
+pnpm run verify:stats        # 并行核对投研中枢、业务统计下钻、研究成果、主区和会话右栏
 pnpm run host:verify         # 隔离 Web 宿主：工作台、导入/确认/交接、归类、观察与生命周期
 pnpm run core:verify         # 两个隔离 Web 宿主共用同一数据目录：唯一 Core、跨端写入、退出/强杀/重启/崩溃恢复与空闲收尾
 pnpm run wencai:verify       # 本地夹具，验证助手连接、分页、交接与 TXT
@@ -83,7 +87,7 @@ pnpm run desktop:verify      # 官方桌面宿主与页面：加载 → 浏览�
 
 - `verify:smoke` 在两端分别核对导入、归类导航、观察关系、笔记、冲突、重放与收尾，浏览器里点开工作台、调用诊断并比对当前候选卡。`verify:smoke` 可拆成 `pnpm run host:smoke` 和 `pnpm run desktop:smoke`。涉及停用和重装时用 `node scripts/isolated-host.mjs smoke --reinstall`，会检查停用后的 404、重装后原回执的两个批次和证券明细。常规 Web 长流程在重新启用时也做这组回读。
 - `verify:workbench` 跑完工作台的页面流程。出现失败立即停下依赖该页面状态的后续操作，两端分别收尾。Web 原生会话引用和停用重装仍由 `host:verify` 核对。
-- `verify:stats` 用两份 CSV、一个观察组和固定行情，等日历补齐、评估发布后才检查三榜。单端排查可设置 `DAILYSCREEN_VERIFY_STATS_ONLY=1` 或 `DAILYSCREEN_VERIFY_WORKBENCH_ONLY=1` 后运行对应端的 `verify`，结束后清掉变量。
+- `verify:stats` 用两份 CSV、一个观察组和固定行情，等日历补齐、评估发布后才检查三榜。有本地 267 只样本时还覆盖派生、调参、跟踪、方案升级、首选入口和跨页返回，见[回放范围](testing-and-recovery.md#投研中枢回放和旧榜升级)。单端排查可设置 `DAILYSCREEN_VERIFY_STATS_ONLY=1` 或 `DAILYSCREEN_VERIFY_WORKBENCH_ONLY=1` 后运行对应端的 `verify`，结束后清掉变量。
 - 这三组并行命令复用隔离 Profile，逐文件核对已装内容和候选包，相同就跳过重装。两端默认各建独立的临时数据，退出后清理。显式指定数据目录时会保留该目录。桌面命令用官方 Electron 内置宿主和独立浏览器，原生窗口及 guest 交互需另验。
 - `host:verify` 默认使用 `.local/dev-rework/data`。需要干净数据时设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>`（相对 `dev-rework`），避免上轮留下的候选、处理记录和待提交来源干扰断言。
 - `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、交接和 TXT。常规回归消耗 0 次选股额度。

@@ -1,6 +1,6 @@
 # 开发验证与宿主故障恢复
 
-本指南适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 和 Electron。现行包、运行命令与已验证范围见[开发基线](development.md#当前基线2026-11-27)。后续候选包的组合验收见[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。
+本指南适用[宿主锁](../host-lock.json)所列版本的官方 DSH Web 和 Electron。现行包、运行命令与已验证范围见[开发基线](development.md#投研中枢与-schema-44)。后续候选包的组合验收见[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。
 
 ## 离线清理与恢复
 
@@ -93,7 +93,7 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 | 跨模块、共享契约或交付候选 | `pnpm run test:all`，包含构建、类型检查、Node 与 Python 全量测试 | 需要验安装产物时，另跑一次 `pnpm run pack:plugin` |
 | 宿主接入、导入、归类、观察、笔记 | 打包后运行 `pnpm run verify:smoke`，两端并行 | 接口验证业务写入与回读，浏览器验证工作台、诊断调用和当前候选卡 |
 | 归类、观察、笔记等页面操作与恢复 | 打包后直接运行 `pnpm run verify:workbench` | 两端覆盖列表与卡片切换、批量操作、丢响应后按原请求核对、编辑冲突与跨页回读。涉及 Web 原生会话引用或完整启停流程时另跑 `pnpm run host:verify` |
-| 三榜、业务统计、研究成果 | 打包后运行 `pnpm run verify:stats`，两端并行 | 包括 CSV 导入、主区、会话右栏、可见图表和明细。只改统计时无需再单独跑导入的所有格式 |
+| 投研中枢、业务统计、研究成果 | 打包后运行 `pnpm run verify:stats`，两端并行 | 包括 CSV 导入、主区、会话右栏、可见图表和明细。有本地样本时追加方案、工坊、跟踪和跨页返回 |
 | 启停、共享 Core、升级恢复 | 停用重装用 `node scripts/isolated-host.mjs smoke --reinstall`，跨进程用 `pnpm run core:verify`，升级用 `pnpm run migration:verify` | 涉及原生窗口、guest 或会话时再用实际 Electron 窗口核对。问财连接与交接先用 `pnpm run wencai:verify` |
 
 全量测试与双端验收分开运行。一次只对同一组隔离 Profile 启动一轮验收。命令依赖、数据目录和不安装 pytest 时的运行方式见[开发与打包](development.md)。
@@ -101,6 +101,12 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 合并重复用例时，按风险保留判断依据。旧 Research 路由的 11 个拒绝用例与同源路由共享 HTTP 服务，协议注册和旧库迁移各自由对应测试保护。新研究成果的文件、方法和预览仍做页面验收。重放、版本冲突、停机收尾和恢复涉及写入可靠性，即使功能长期稳定也要保留。
 
 验收脚本等待可验证的状态。工作台等可见入口和激活的页签，新会话等新的会话 ID。升级后核对目标版本、维护恢复和备份，再等榜单发布、补算空闲。比对操作前后的评估编号时，先确认基线读数稳定。这样可省掉每轮固定的十几秒启动等待，也能在机器较慢时给出具体失败环节。
+
+### 投研中枢回放和旧榜升级
+
+- [样本读取](../python/tests/hub_sample.py)从本机 `.scratch/2026-12-26-secondary-screening/prototypes/investment-hub.html` 取 267 只证券的留存前复权收盘和成交量。开盘、最高和最低价用收盘填充，因子固定为 1，业务事件用独立夹具。复权变化、行情缺口和阶段边界另由 Python 测试覆盖。缺少原件时专项会说明跳过，不能把基础三榜检查计作真实样本回放。
+- 用 `pnpm run test:all`，再执行 `pnpm run pack:plugin`。同包依次执行 `pnpm run verify:stats`、`pnpm run verify:workbench` 和 `pnpm run host:verify`。各轮结束再复用隔离 Profile。统计专项默认以两端各自的新目录回放。要留存页面截图，可在运行前设置 `DAILYSCREEN_MONITORING_EVIDENCE_DIR`，结束后清除。涉及原生会话时还须在官方 Electron 实际窗口验证引用、确认及回执。
+- 从 schema 43 验收时，把 `dailyscreen-dsh-plugin-0.9.0-core.181.tgz` 与本次候选留在 `.local/pkgs/`。运行 `pnpm run migration:verify --plans`。脚本仅在隔离的旧包 Web 环境生成三榜、自定义榜、未启用规则、原发布、引用和回执。升级并重开后比对原身份、启停、参数、可读性及备份，不读取日用业务库。
 
 ## 排障归因与上游检索
 

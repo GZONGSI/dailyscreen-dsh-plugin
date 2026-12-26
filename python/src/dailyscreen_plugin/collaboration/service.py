@@ -75,6 +75,9 @@ READ_CONFLICTS = "collaboration.conflicts"
 #: 人工领域写入：命中同对象在途 Agent 写入时先登记冲突，而不是直接提交。
 HUMAN_WRITE_COMMANDS = frozenset(
     (
+        "monitoring.daily.commit",
+        "monitoring.daily.evaluate",
+        "monitoring.daily.apply",
         "observation.group.rename",
         "observation.group.delete",
         "observation.group.create",
@@ -504,6 +507,12 @@ class CollaborationService:
                 page_object["candidateSources"] = store.candidate_sources(
                     conn, [item["securityId"] for item in page_object["securities"]], conditions["filters"] or {}
                 )
+            if page_object["kind"] == "investment" or conditions["source"] == "investment":
+                if page_object["kind"] != "investment" or conditions["source"] != "investment":
+                    raise invalid("投研对象与引用来源不一致")
+                from ..monitoring.references import freeze
+                page_object["snapshot"] = freeze(conn, now, page_object["id"],
+                                                 (conditions["filters"] or {}).get("investment"))
             digest = reference_digest(page_object, conditions, label)
             reference = store.reference_by_digest(conn, session_id, digest)
             if reference is None:
@@ -1004,7 +1013,6 @@ class CollaborationService:
     ) -> dict[str, Any]:
         """人工优先收尾：确认全部对象无在途、按最新事实提交，并挂起全部相关会话。"""
         conflict_id = normalize_id(payload.get("conflictId"), "conflictId")
-        stamp = utc_stamp(now)
         failure: DomainError | None = None
         result: dict[str, Any] | None = None
         with self._storage.transaction() as conn:
@@ -1400,6 +1408,12 @@ class CollaborationService:
         """
         if not isinstance(payload, dict):
             return [], False
+        if command == "monitoring.daily.commit":
+            from .investment import objects
+            return objects(payload), False
+        if command in ("monitoring.daily.evaluate","monitoring.daily.apply"):
+            keys=[payload["ruleKey"]] if payload.get("ruleKey") else payload.get("changes",{})
+            return [{"kind":"monitoring-rule","id":k} for k in keys if isinstance(k,str)],False
         if command in ("observation.group.rename", "observation.group.delete") and payload.get("groupId"):
             return [{"kind": "observation-group", "id": payload["groupId"]}], False
         if command == "candidate.act":

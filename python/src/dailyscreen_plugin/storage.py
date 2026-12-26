@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 _SCHEMA_V1 = (
     """
@@ -1580,6 +1580,30 @@ _MIGRATIONS: dict[int, Migration] = {
         "CREATE TABLE IF NOT EXISTS plugin_policies(name TEXT PRIMARY KEY, body TEXT NOT NULL)",
     ),
     43: _shared_import_window,
+    # 旧榜以原 rule_key 作为默认方案身份。首次编辑才追加版本，不改写任何发布。
+    44: (
+        """CREATE TABLE IF NOT EXISTS plan_versions(
+            id TEXT NOT NULL, version INTEGER NOT NULL, effective TEXT NOT NULL,
+            body TEXT NOT NULL, created_at TEXT NOT NULL, source TEXT NOT NULL,
+            PRIMARY KEY(id,version))""",
+        "CREATE TABLE IF NOT EXISTS hub_preferences(id TEXT PRIMARY KEY, body TEXT NOT NULL)",
+        """CREATE TABLE IF NOT EXISTS track_triggers(
+            plan_id TEXT NOT NULL, goal TEXT NOT NULL, security_id TEXT NOT NULL,
+            day TEXT NOT NULL, evaluation_id TEXT NOT NULL, batch_id TEXT,
+            PRIMARY KEY(plan_id, goal, security_id, day))""",
+        """CREATE TABLE IF NOT EXISTS track_batches(
+            id TEXT PRIMARY KEY, plan_id TEXT, start TEXT NOT NULL, body TEXT NOT NULL,
+            automatic INTEGER NOT NULL, subscribed INTEGER NOT NULL, created_at TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS track_steps(
+            batch_id TEXT NOT NULL REFERENCES track_batches(id), security_id TEXT NOT NULL,
+            day TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY(batch_id, security_id, day))""",
+        "CREATE INDEX IF NOT EXISTS track_by_day ON track_steps(day,security_id)",
+        """CREATE TABLE IF NOT EXISTS studio_versions(
+            id TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL,
+            definition TEXT NOT NULL, report TEXT NOT NULL, created_at TEXT NOT NULL,
+            PRIMARY KEY(id,version))""",
+    ),
 }
 
 

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { HubReference } from './hub-reference.tsx'
 import { periods, type MonitorPreferences } from './monitor-preferences.ts'
 import { dailyRules } from './api.ts'
 import { RuleDetail } from './daily-chart.tsx'
@@ -519,11 +520,14 @@ export function DailyStatistics({
         </div>
         {focus && !detail && <p>正在回读当日依据…</p>}
         {focus && detail && !stock && <p>当日判定不可用</p>}
+        {focus && stock && detail && <HubReference label={focus.name+' · '+focus.date+' · '+list?.title}
+          object={{kind:'review',id:rule,targetDate:focus.date,securityIds:[focus.securityId],version:focus.version,
+            evaluationId:focus.evaluationId,slice:list?.title,conditions:{filters,start:report?.start,end:report?.end,horizon:list?.horizon}}}/>}
         {focus && stock && detail && (
           <RuleDetail
             stock={stock}
             board={detail}
-            rule={rule}
+            rule={detail.meta?.ruleId??rule}
             narrow={narrow}
             onClose={() => setFocus(undefined)}
             onChanged={onChanged}

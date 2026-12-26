@@ -8,20 +8,21 @@ import { OpenInApp } from './research-workspace.tsx'
 import { DetailIcon, GearIcon } from './icons.tsx'
 import { PolicyEditor, MonitorDisplay } from './monitor-settings.tsx'
 import { saveMonitor } from './monitor-preferences.ts'
+import { entryKey } from './hub-model.ts'
 import { StorageSettings } from './storage-settings.tsx'
 import { messageOf } from './error.ts'
 
-const categories = ['常规', 'AI 协作', '行情数据', '统计监控', '数据管理', '运行与诊断'] as const
+const categories = ['常规', 'AI 协作', '行情数据', '投研中枢', '数据管理', '运行与诊断'] as const
 export type Category = typeof categories[number]
-type Reset = '常规' | '统计监控' | '全部'
-const resetDetails = { 常规:'浏览记忆与预取开关', 统计监控:'本端主工作台和会话右栏的榜单顺序、显隐和浏览偏好', 全部:'本端常规、图表样式及监控偏好' }
+type Reset = '常规' | '投研中枢' | '全部'
+const resetDetails = { 常规:'浏览记忆与预取开关', 投研中枢:'本端首选入口、主工作台和会话右栏的看板顺序、显隐和浏览偏好', 全部:'本端常规、图表样式及监控偏好' }
 
 function CategoryIcon({ name }: { name: Category }) {
   if (name === '常规') return <GearIcon />
   const paths = {
     'AI 协作': 'M12 2v4M9 2h6M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM8 11v2m8-2v2M10 16h4',
     '行情数据': 'M3 19h18M3 14l6-6 4 4 8-8m-6 0h6v6',
-    '统计监控': 'M3 3v18h18M7 17v-5m5 5V7m5 10v-7',
+    '投研中枢': 'M3 3v18h18M7 17v-5m5 5V7m5 10v-7',
     '数据管理': 'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0Zm0 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
     '运行与诊断': 'M2 12h5l3-9 4 18 3-9h5',
   }
@@ -34,10 +35,11 @@ function Setting({ title, hint, children }: { title: string; hint: string; child
 }
 
 function restore(which: Reset) {
-  if (which === '统计监控' || which === '全部') {
+  if (which === '投研中枢' || which === '全部') {
+    writePreference(entryKey, null)
     saveMonitor('main')
     saveMonitor('session')
-    if (which === '统计监控') return
+    if (which === '投研中枢') return
   }
   for (const key of [memoryKeys.position, memoryKeys.display, PREFETCH]) writePreference(key, null)
   if (which === '全部') saveLayout({ main: defaults })
@@ -50,7 +52,7 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
   const [busy, setBusy] = React.useState(false)
   const pending = React.useRef<Promise<unknown> | null>(null)
   const saving = React.useRef(false)
-  const policy: api.PolicyName = category==='统计监控' ? 'tracking' :
+  const policy: api.PolicyName = category==='投研中枢' ? 'tracking' :
     category==='行情数据' ? 'quotes' : category==='数据管理' ? 'care' : 'collab'
   const market = category === '行情数据'
 
@@ -173,7 +175,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   }
   React.useLayoutEffect(checkLocal, [])
   function save(action: () => void) {
-    try { action(); setFeedback(page === '统计监控' ? '本端显示与统计偏好已保存' : '已保存'); setReset(undefined) }
+    try { action(); setFeedback(page === '投研中枢' ? '本端显示与统计偏好已保存' : '已保存'); setReset(undefined) }
     catch (error) { setFeedback('保存失败，请重试。' + messageOf(error)) }
   }
   function navigate(next: Category, back = false) {
@@ -187,7 +189,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
   React.useLayoutEffect(() => {
     if (visible && page === '运行与诊断') dialog.current?.querySelector<HTMLElement>('.ds-diagnostics-section')?.focus({ preventScroll: true })
   }, [visible, page])
-  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '统计监控' ? page : null
+  const resetTarget = page === '数据管理' ? '全部' : page === '常规' || page === '投研中枢' ? page : null
   return <dialog className="ds-settings" aria-label="插件设置" ref={dialog} data-compact={compact}
     onClose={onClose}
     onKeyDown={e => { if (reset && e.key === 'Escape') { e.preventDefault(); setReset(undefined) } }}>
@@ -222,13 +224,13 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
           </div>
           <p>主工作台与会话右栏分别记忆，下次打开生效。历史日期和临时搜索不恢复。K 线样式在证券详情中设置。</p>
         </>}
-        {!localError && page === '统计监控' && <MonitorDisplay side={surface} save={save}/>}
-        {['AI 协作','行情数据','统计监控','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
+        {!localError && page === '投研中枢' && <MonitorDisplay side={surface} save={save}/>}
+        {['AI 协作','行情数据','投研中枢','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>
-          {!reset ? <button onClick={() => setReset(resetTarget)}>{resetTarget === '全部' ? '恢复全部本端偏好' : page === '统计监控' ? '恢复本端监控偏好' : '恢复本页默认设置'}</button>
-            : <><p>将恢复{resetDetails[reset]}。{reset === '统计监控' || reset === '全部' ? '同时清除监控页记住的榜单、子页面和布局。' : '保留浏览位置。'}共享设置、权限和业务数据不变。</p>
+          {!reset ? <button onClick={() => setReset(resetTarget)}>{resetTarget === '全部' ? '恢复全部本端偏好' : page === '投研中枢' ? '恢复本端监控偏好' : '恢复本页默认设置'}</button>
+            : <><p>将恢复{resetDetails[reset]}。{reset === '投研中枢' || reset === '全部' ? '同时清除监控页记住的榜单、子页面和布局。' : '保留浏览位置。'}共享设置、权限和业务数据不变。</p>
               <button onClick={() => setReset(undefined)}>取消</button>{' '}
               <button onClick={() => save(() => restore(reset))}>确认恢复</button></>}
           <small role="status">{feedback}</small>

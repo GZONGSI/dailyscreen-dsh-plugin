@@ -10,6 +10,7 @@
 
 import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
+import { TrackingLink } from './tracking-link.ts'
 import { BannerContext, useBannerHost } from './feedback-banner.tsx'
 
 import type { ObservationSecurityDetail } from '../contracts/api.ts'
@@ -36,6 +37,7 @@ export interface SecurityDetailOverlayProps {
 
 /** 从外部入口打开的独立证券详情；生命周期与页签无关。 */
 export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.ReactElement {
+  const startTracking=React.useContext(TrackingLink)
   const { notify, banner } = useBannerHost()
   const dialog = React.useRef<HTMLDialogElement | null>(null)
   const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
@@ -94,7 +96,8 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
   const body = (
     <>
       {banner}
-      {detail === null && props.children}
+      {/* 读完再挂载判定详情，避免外层读取完成时把已经展开的日期核对收起。 */}
+      {!loading && detail === null && props.children}
       {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
       {loading && detail === null ? (
         <section style={card} aria-label="正在读取证券详情"><span style={note}>正在读取证券详情…</span></section>
@@ -131,6 +134,8 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
       onClose={(event) => { if (event.target === event.currentTarget) props.onClose() }}>
       <header className="ds-security-detail-header">
         <strong>证券详情</strong>
+        {startTracking&&!props.navigation&&<button type="button" className="ds-observation-header-control" disabled={busy}
+          onClick={()=>{props.onClose();startTracking({source:'证券详情',securityIds:[props.securityId]})}}>发起跟踪</button>}
         {props.navigation ?? <span style={note}>外部引用 · 不改变候选或观察位置</span>}
         <div style={{ flex: 1 }} />
         <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" aria-description="关闭证券详情"

@@ -1,7 +1,7 @@
 import { keys } from './daily-model.ts'
 import { preferenceKey, remember, writePreference, type PreferenceSurface } from './preferences.ts'
 
-export const monitorPages = {daily:'规则榜单', creation:'规则创造', business:'业务统计', research:'研究成果'}
+export const monitorPages = {daily:'选股监控', creation:'策略工坊', business:'统计复盘', research:'研究成果'}
 export type PageId = keyof typeof monitorPages
 export const periods = [5, 10, 20, 30, 60, 120]
 export const customGroup = '@custom'
@@ -44,7 +44,7 @@ export function saveMonitor(side:PreferenceSurface, value?:MonitorPreferences) {
     for (const key of ['monitor-board','monitor-page']) localStorage.removeItem(preferenceKey(key,side))
     const prefix = preferenceKey('daily-layout-')
     for (const key of Object.keys(localStorage)) {
-      if ((key.startsWith(prefix) || key.startsWith(preferenceKey('daily-sort-'))) && key.endsWith('.session') === (side==='session')) localStorage.removeItem(key)
+      if ((key.startsWith(prefix) || key.startsWith(preferenceKey('daily-sort-')) || key.startsWith(preferenceKey('daily-widths-'))) && key.endsWith('.session') === (side==='session')) localStorage.removeItem(key)
       if (side==='main' && key.startsWith('daily-layout-')) localStorage.removeItem(key)
     }
   }

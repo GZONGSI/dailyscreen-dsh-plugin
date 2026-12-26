@@ -86,7 +86,9 @@ export function writeMarketFixture(target) {
     }
   }
   const calendarMonths = {}
-  for (let month = 1; month <= 11; month += 1) {
+  // 真实回放会触发 12 月交易日历刷新。缺月会使已经提交的样本失去判定依据。
+  const through = process.env.DAILYSCREEN_REPLAY_HUB === '1' ? 12 : 11
+  for (let month = 1; month <= through; month += 1) {
     calendarMonths[`2026-${String(month).padStart(2, '0')}`] = monthCalendar(2026, month)
   }
   mkdirSync(path.dirname(target), { recursive: true })

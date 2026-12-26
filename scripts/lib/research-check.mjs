@@ -174,7 +174,7 @@ export async function verifyResearch({
     assert.ok(['opened', 'already-detail'].includes((await ui.openRightCandidate([])).state))
     await ui.clickWorkbenchBack()
     await referenceCandidate(ui, SAMPLE[0])
-    assert.equal(await ui.clickWorkbenchButton('统计监控'), 'clicked')
+    assert.equal(await ui.clickWorkbenchButton('投研中枢'), 'clicked')
     assert.equal(await ui.clickWorkbenchButton('研究成果'), 'clicked')
     const base = SESSION_WORKBENCH_SELECTOR
     const search = `${base} input[aria-label="查找研究成果"]`

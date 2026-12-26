@@ -18,7 +18,7 @@ def retention(conn):
     return timedelta(days=policies.get(conn, "collab")["days"])
 
 
-UNSUPPORTED = {"note.delete", "group.delete", "rule", "parameters", "indicator", "custom"}
+UNSUPPORTED = {"note.delete", "group.delete", "rule", "parameters", "indicator", "custom","investment"}
 
 
 def expires_in_ms(stamps, now, window):

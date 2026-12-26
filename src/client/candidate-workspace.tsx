@@ -11,6 +11,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
+import { TrackingLink } from './tracking-link.ts'
 
 import {
   CANDIDATE_STATES,
@@ -96,6 +97,7 @@ interface PendingObservation {
 
 /** 候选归类工作区。 */
 export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactElement {
+  const startTracking=React.useContext(TrackingLink)
   const [queue, setQueue] = React.useState<CandidateQueueResponse | null>(null)
   const [showResult, setShowResult] = React.useState(false)
   const completed = queue?.view === 'current' && queue.finished && queue.counts.total > 0
@@ -1060,7 +1062,9 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
             busy={rowActionBlocked}
             onOpen={(action) => openBatch(action)}
             onClear={() => { setSelection(new Map()); setAnchor(null) }}
-            deliverSlot={queue === null ? undefined : (
+            deliverSlot={queue === null ? undefined : (<>
+              {startTracking&&<button type="button" className="ds-observation-header-control"
+                disabled={actionBlocked} onClick={()=>startTracking({source:'候选列表',securityIds:selectedRows.map(r=>r.securityId)})}>发起跟踪</button>}
               <DeliverToSessionButton
                 source="candidate-list"
                 scope={securitiesScope(
@@ -1076,7 +1080,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 label={`把选中的 ${selection.size} 只发送到会话`}
                 onDelivered={() => reloadFacts()}
               />
-            )}
+            </>)}
           />
         ) : null}
 

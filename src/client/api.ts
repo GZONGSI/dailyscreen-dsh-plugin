@@ -110,7 +110,7 @@ export interface BusinessState {
     createdAt: string; recoverable: number; undo?: string; partial?: boolean
     id: string; status: string; count: number; total: number; done: number; remaining: number; failed: number
     unchanged: number; source: string; intent: string; error?: string; market?: { full: boolean; securityIds: string[] }
-    items: { item: Record<string, unknown>; before: Record<string, unknown>; effect: Record<string, unknown>
+    items: { item: Record<string, unknown>; before: Record<string, unknown>; effect: Record<string, unknown>; after?:unknown
       requestId: string; committedAt?: string; failure?: string; started?: string; restoredBy?: string; unavailable?: string }[]
     skipped: Record<string, unknown>[]
   }

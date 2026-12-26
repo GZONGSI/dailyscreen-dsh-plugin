@@ -578,6 +578,10 @@ const commands = {
       dataDir = ownRunDataDir('data-06-import-data', new Date().toISOString().replace(/[:.]/g, '-'))
     } else if (process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1') {
       dataDir = ownRunDataDir('data-stats', Date.now())
+      if (!process.env.DAILYSCREEN_WEB_VERIFY_DATA_DIR) {
+        const { seedHubSample } = await import('./lib/hub-check.mjs')
+        seedHubSample(venvPython(devRoot),dataDir)
+      }
     } else if (workbenchOnly) {
       dataDir = ownRunDataDir('data-workbench', Date.now())
     }

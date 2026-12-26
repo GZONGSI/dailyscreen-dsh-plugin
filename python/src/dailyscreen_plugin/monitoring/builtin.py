@@ -133,7 +133,7 @@ def evaluate_volume_move(rows, p, *, truncated=False):
     return rule_result("两日首次达标", matched=True, signal=True, **values)
 
 
-def evaluate_trend_window(bars, p):
+def trend_fit(bars):
     n = len(bars)
     mid = (n - 1) / 2
     y = [math.log(b.close) for b in bars]
@@ -142,8 +142,12 @@ def evaluate_trend_window(bars, p):
     alpha = mean - beta * mid
     slope = 100 * math.expm1(beta)
     residual = 100 * math.sqrt(math.fsum((v - alpha - beta * i) ** 2 for i, v in enumerate(y)) / n)
-    hit = reached(slope, p["slopePct"]) and reached(p["residualPct"], residual)
-    return hit, dict(slopePct=slope, residualPct=residual, intercept=alpha, beta=beta)
+    return dict(slopePct=slope, residualPct=residual, intercept=alpha, beta=beta)
+
+
+def evaluate_trend_window(bars, p):
+    fit = trend_fit(bars)
+    return reached(fit["slopePct"],p["slopePct"]) and reached(p["residualPct"],fit["residualPct"]), fit
 
 
 def evaluate_steady_rise(rows, p, *, truncated=False):
@@ -277,15 +281,13 @@ def possible_peak_indices(bars, h, limit):
     return {j if j is not None and len(bars) - 1 - j <= limit else None for j in peaks}
 
 
-def evaluate_drawdown_repair(rows, p, *, truncated=False):
-    h = p["peakDays"]
+def cycle_start(rows, h, limit, truncated):
     if problem := window_gap(rows, h, truncated=truncated):
         return problem
     # 最老的有效前高仍可能在 T-D，确认它还需其前 H-1 日。
-    needed = h + p["maxDays"]
+    needed = h + limit
     if truncated and len(rows) < needed:
         return unknown("calendar", rows[0].date, f"前日历覆盖未知，需补足 {needed} 个交易日以确认调整周期")
-    cycle = RepairCycle()
     start = 0
     uncertain = truncated
     for i in range(len(rows) - h - 1, -1, -1):
@@ -297,9 +299,18 @@ def evaluate_drawdown_repair(rows, p, *, truncated=False):
             uncertain = problem["status"] != "insufficient"
             break
     if uncertain:
-        peaks = possible_peak_indices(rows[start:], h, p["maxDays"])
+        peaks = possible_peak_indices(rows[start:], h, limit)
         if len(peaks) != 1:
             return unknown("missing", rows[start].date, "前史缺失，无法确定局部新高是否被原前高压制")
+    return start
+
+
+def evaluate_drawdown_repair(rows, p, *, truncated=False):
+    h = p["peakDays"]
+    start = cycle_start(rows, h, p["maxDays"], truncated)
+    if isinstance(start,dict):
+        return start
+    cycle = RepairCycle()
     for i in range(start + h - 1, len(rows)):
         day = rows[i]
         result = cycle.step(day, day.close == max(b.close for b in rows[i - h + 1 : i + 1]), p)

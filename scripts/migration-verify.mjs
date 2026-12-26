@@ -46,6 +46,7 @@ import {
 import { readAsarText } from './asar-index.mjs'
 import { createDshCli, desktopInstallRoot } from './lib/dsh-cli.mjs'
 import { venvPython } from './lib/venv.mjs'
+import { prepareMarketFixture } from './lib/market-fixture.mjs'
 import { readCoreEndpoint } from '../src/host/core-files.ts'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -53,6 +54,7 @@ const lock = JSON.parse(readFileSync(path.join(root, 'host-lock.json'), 'utf8'))
 const meta = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 const command = process.argv[2]
 const useDesktop = command === 'verify-desktop'
+const verifyPlans = process.argv.includes('--plans')
 const hostLabel = useDesktop ? '官方 Electron 内置宿主 + Web CLI' : 'Web CLI'
 const devRoot = path.join(root, '.local', 'dev-migration-03', ...(useDesktop ? ['desktop'] : []))
 const packagesDir = path.join(root, '.local', 'pkgs')
@@ -98,6 +100,7 @@ function hostEnv(home, profile) {
   delete env.DSH_PROFILE_DIR
   env.DAILYSCREEN_DATA_DIR = dataDir
   env.DAILYSCREEN_MARKET_AUTO = '0'
+  if (verifyPlans) env.DAILYSCREEN_MARKET_FIXTURE = path.join(devRoot, 'market-fixture.json')
   env.DAILYSCREEN_PYTHON = python
   env.DAILYSCREEN_CORE_IDLE_SECONDS = process.env.DAILYSCREEN_CORE_IDLE_SECONDS ?? '2'
   env.DAILYSCREEN_CORE_SETTLE_SECONDS = process.env.DAILYSCREEN_CORE_SETTLE_SECONDS ?? '2'
@@ -483,6 +486,66 @@ async function waitForValue(predicate, timeoutMs = 60_000, intervalMs = 250) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
   return null
+}
+
+/** 本轮从上一份正式规则包启动，不依赖日用 Home 中已退役的 stdio 包。 */
+async function verifyPlanUpgrade() {
+  const previous = '0.9.0-core.181'
+  const home = path.join(devRoot, 'plans', '.dsh')
+  const profile = 'dailyscreen-plans'
+  const program = path.join(root, 'scripts', 'migration-plans.py')
+  const check = (cli, baseline) => {
+    const args = [program, path.join(cli.profileDir,'node_modules',meta.name), dataDir]
+    if (baseline) args.push(JSON.stringify(baseline))
+    const run = spawnSync(python, args, {encoding:'utf8', timeout:120_000})
+    if (run.status !== 0) throw Error(run.stderr || run.stdout || run.error?.message)
+    return JSON.parse(run.stdout.trim())
+  }
+  const start = async (cli, version) => {
+    const host=await spawnHost({home,profile,cli,label:version}).ready()
+    // status 只准备运行目录。第一个真实业务请求才会启动原 Core 或触发维护交接。
+    const first = (await host.api(statusPath)).body
+    require(first?.plugin?.version===version && first?.isolation?.dataDir===dataDir, '开始前核对包与隔离数据目录')
+    await host.api('/dailyscreen/api/monitoring/daily/parameters',{method:'POST',body:'{}'})
+    const status=await waitForValue(async()=>{
+      const probe=(await host.api(statusPath)).body
+      return probe?.runtime?.currentVersion===version && probe
+    },45_000)
+    require(status?.plugin?.version===version && status?.isolation?.dataDir===dataDir, '隔离宿主及实际 Core 版本 '+version)
+    if (version===meta.version) {
+      const hub=await host.api('/dailyscreen/api/monitoring/daily/hub',{method:'POST',body:JSON.stringify({op:'catalog'})})
+      require(hub.body?.plans?.length===4, '宿主读回三榜和使用过的一份自定义方案')
+    }
+    await stopHost(host)
+    require(await waitFor(()=>!existsSync(path.join(dataDir,'worker.lock')),30_000),'该轮 Core 已释放数据目录')
+  }
+  try {
+    const source=dshCli(home, profile, previous)
+    source.ensureProfile()
+    prepareMarketFixture(devRoot)
+    source.installPlugin({reuse:true})
+    const baseline=check(source)
+    ok('旧包独立样本 · schema '+baseline.schema+' · '+baseline.evaluations.length+' 次正式发布 · '+sha256File(source.tarball))
+    await start(source,previous)
+    const candidate=dshCli(home,profile,meta.version)
+    candidate.installPlugin()
+    for (const phase of ['升级','冷启动']) {
+      await start(candidate,meta.version)
+      const result=check(candidate,baseline)
+      ok(phase+' · schema '+result.schema+' · 参数与停用状态、发布身份、回执、会话引用均保留，未重复发信号或新建跟踪')
+    }
+    const backups=path.join(dataDir,'backups')
+    require(readdirSync(backups).some(folder=>{
+      const file=path.join(backups,folder,'backup.json')
+      return existsSync(file) && JSON.parse(readFileSync(file,'utf8')).schemaVersion===baseline.schema
+    }),'保留迁移前的 schema '+baseline.schema+' 备份')
+    ok('本轮包 SHA-256 '+sha256File(candidate.tarball))
+  } finally {
+    for (const host of hosts) await stopHost(host)
+    if(await waitFor(()=>!existsSync(path.join(dataDir,'worker.lock')),30_000)) {
+      logRunArtifacts(removeRunArtifacts(devRoot,[dataDir]))
+    }
+  }
 }
 
 async function verify() {
@@ -999,13 +1062,17 @@ if (command !== 'verify' && !useDesktop) {
   console.error('用法：node scripts/migration-verify.mjs {verify|verify-desktop}')
   process.exit(2)
 }
-try {
-  await verify()
-} catch (error) {
-  evidence.failures.push({ message: error instanceof Error ? error.stack ?? error.message : String(error), at: new Date().toISOString() })
-  console.error(error instanceof Error ? error.message : error)
-  process.exitCode = 1
-} finally {
-  await cleanup()
-  finalize()
+if (verifyPlans) {
+  await verifyPlanUpgrade()
+} else {
+  try {
+    await verify()
+  } catch (error) {
+    evidence.failures.push({ message: error instanceof Error ? error.stack ?? error.message : String(error), at: new Date().toISOString() })
+    console.error(error instanceof Error ? error.message : error)
+    process.exitCode = 1
+  } finally {
+    await cleanup()
+    finalize()
+  }
 }

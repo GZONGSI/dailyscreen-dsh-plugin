@@ -33,7 +33,7 @@ const TOPBAR_LABELS: Record<WorkbenchLanguage, Record<Tab, string>> = {
     import: '导入股票',
     queue: '候选归类',
     observation: '自选观察',
-    monitoring: '统计监控',
+    monitoring: '投研中枢',
     data: '数据后台',
   },
   en: {
@@ -41,7 +41,7 @@ const TOPBAR_LABELS: Record<WorkbenchLanguage, Record<Tab, string>> = {
     import: 'Stock Import',
     queue: 'Candidate Review',
     observation: 'Watchlist',
-    monitoring: 'Stats & Monitoring',
+    monitoring: 'Investment Hub',
     data: 'Data Operations',
   },
 }

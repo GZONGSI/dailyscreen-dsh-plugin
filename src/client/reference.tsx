@@ -124,8 +124,9 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
           content.textContent = [
             label, new Date(fixedAt).toLocaleString(),
             { 'candidate-list': '候选选区', 'observation-list': '观察列表', 'security-detail': '证券详情',
-              'monitoring-rules': '旧规则已退役', 'monitoring-hits': '旧结果已退役' }[conditions.source],
+              investment: '投研中枢 · 只读引用', 'monitoring-rules': '旧规则已退役', 'monitoring-hits': '旧结果已退役' }[conditions.source],
             filtersText(conditions.filters) ?? '',
+            ...(object.snapshot ? [JSON.stringify(object.snapshot,null,2)] : []),
             ...(object.securities ?? []).map((item, i) => `${i + 1}. ${item.securityId} ${item.name}`),
           ].join('\n')
         }).catch(error => { content.textContent = messageOf(error) })

@@ -27,7 +27,7 @@ test('顶栏页签：六个中文标签按约定顺序显示', () => {
     '导入股票',
     '候选归类',
     '自选观察',
-    '统计监控',
+    '投研中枢',
     '数据后台',
   ])
 })
@@ -39,10 +39,10 @@ test('顶栏页签：六个英文标签按同一顺序显示', () => {
     'Stock Import',
     'Candidate Review',
     'Watchlist',
-    'Stats & Monitoring',
+    'Investment Hub',
     'Data Operations',
   ])
-  assert.equal(tabLabel('monitoring', 'en'), 'Stats & Monitoring')
+  assert.equal(tabLabel('monitoring', 'en'), 'Investment Hub')
 })
 
 test('页面标题沿用现有文案，不随顶栏语言变化', () => {
@@ -68,7 +68,7 @@ test('顶栏 DOM 顺序：宽屏品牌→页签→工具，窄栏工具在页签
 test('极窄栏页签：只显示首字，完整名称保留给可访问名与提示', () => {
   assert.deepEqual(
     TABS.map((tab) => tabVisibleLabel(tab, 'zh', true)),
-    ['问', '导', '候', '自', '统', '数'],
+    ['问', '导', '候', '自', '投', '数'],
     '六个中文页签收成首字',
   )
   assert.equal(tabVisibleLabel('wencai', 'zh', false), '问财选股', '宽屏仍显示完整名称')

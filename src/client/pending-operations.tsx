@@ -39,6 +39,7 @@ const LABELS: Record<string, string> = {
   'market.refresh': '更新行情',
   'market.cancel': '取消行情更新',
   'monitoring.daily.evaluate': '运行监控评估',
+  'monitoring.daily.commit': '保存投研变更',
   'monitoring.daily.apply': '调整监控规则',
   'monitoring.daily.control': '控制补算',
   'collaboration.hold': '挂起会话',
