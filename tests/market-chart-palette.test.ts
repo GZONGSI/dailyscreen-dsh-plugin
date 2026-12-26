@@ -189,6 +189,10 @@ function createLightweightCharts(): { lib: Record<string, unknown>; calls: Call[
     CandlestickSeries: 'candlestick',
     HistogramSeries: 'histogram',
     LineSeries: 'line',
+    createSeriesMarkers: (_series: unknown, markers: { time: string }[]) => {
+      calls.push({ name: 'mark', args: markers.map(m => m.time) })
+      return { detach: () => { calls.push({ name: 'detach', args: [] }) } }
+    },
     createChart: (element: unknown, options: unknown) => {
       created += 1
       calls.push({ name: 'createChart', args: [element, options] })
@@ -435,6 +439,7 @@ async function buildChartModule(react: Record<string, unknown>, lib: Record<stri
             'export const HistogramSeries = lib.HistogramSeries',
             'export const LineSeries = lib.LineSeries',
             'export const createChart = lib.createChart',
+            'export const createSeriesMarkers = lib.createSeriesMarkers',
           ].join('\n'),
         }))
       },
@@ -523,6 +528,23 @@ async function createChartHarness(env: CaseEnv) {
   }
   return { lwc, module, readIds, mount }
 }
+
+test('规则详情只标记判定日的日线，缺日不挪到相邻交易日，不覆盖普通详情视口', async () => {
+  const env = installEnv()
+  try {
+    const { lwc, mount, module } = await createChartHarness(env)
+    for (const signalDate of ['2026-10-01', '2026-10-02']) {
+      const runtime = mount({ securityId: '000001.SZ', signalDate }, env.container)
+      await settle(runtime)
+      runtime.unmount()
+    }
+    assert.deepEqual(lwc.calls.filter(c => c.name === 'mark').map(c => c.args), [['2026-10-01']])
+    assert.equal(lwc.calls.filter(c => c.name === 'detach').length, 1)
+    assert.equal((module.ChartViews._current as Map<string, unknown>).size, 0)
+  } finally {
+    env.restore()
+  }
+})
 
 test('MarketChart 配色只在实例初始化与主题变化时解析，切股复用同一实例，重建后重新解析', async () => {
   const env = installEnv()

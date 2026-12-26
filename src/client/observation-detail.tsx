@@ -25,6 +25,8 @@ import { SecurityRecordsView } from './security-evidence.tsx'
 import { badge, button, card, stack } from './theme.ts'
 
 export interface SecurityDetailCardProps {
+  signalDate?: string
+  chartAside?: React.ReactNode
   candidate: ObservationSecurityDetail
   availableGroups?: ObservationGroup[]
   nearby?: readonly string[]
@@ -106,8 +108,10 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
         </button>)}
       </div>
       <section id={`${id}-panel-0`} role="tabpanel" aria-labelledby={`${id}-tab-0`} hidden={page !== 0}>
-        <div style={stack}>
+        <div className={props.chartAside ? 'ds-chart-with-aside' : undefined} style={props.chartAside ? undefined : stack}>
+          {props.chartAside}
           <MarketChart securityId={candidate.securityId} name={candidate.name} code={candidate.code}
+            signalDate={props.signalDate}
             nearby={page === 0 ? props.nearby : undefined} configurable observationGroups={props.groupId === null ? groups : groups.filter(group => group.groupId === props.groupId)}
             onUpdated={props.onReload} />
         </div>

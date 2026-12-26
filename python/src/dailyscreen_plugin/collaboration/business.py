@@ -47,8 +47,9 @@ def facts(conn, item):
     """只固定本操作涉及的业务版本、原值和关联对象。"""
     action = item["action"]
     if action == "parameters":
-        version, config = parameters.get(conn)
-        return dict(version=version, config=config)
+        keys = parameters.keys_for(item)
+        versions, config = parameters.get(conn)
+        return dict(versions={k: versions[k] for k in keys}, config={k: config[k] for k in keys})
     if action == "group.create":
         return {"exists": bool(conn.execute("SELECT 1 FROM observation_groups WHERE name=?",
                                             (required(item, "name"),)).fetchone())}
@@ -78,7 +79,7 @@ def prepare(core, conn, item):
     """将受限工具参数投影为已核验的命令。绝不接受外部命令名、版本或批准位。"""
     if not isinstance(item, dict) or not isinstance(item.get("action"), str) or item["action"] not in ACTIONS:
         raise invalid("不支持的业务动作")
-    if any(k in item for k in ("mode", "actor", "approved", "expectedRevision", "expectedVersion")):
+    if any(k in item for k in ("mode", "actor", "approved", "expectedRevision", "expectedVersion", "expectedVersions")):
         raise invalid("模型不能填写批准、身份、模式或版本")
     action = item["action"]
     before = facts(conn, item)
@@ -91,14 +92,14 @@ def prepare(core, conn, item):
     key = [action, sid]
     if action == "parameters":
         args = {k: v for k, v in item.items() if k != "action"}
-        args["expectedVersion"] = before["version"]
+        args["expectedVersions"] = before["versions"]
         diff = parameters.preview(conn, args)["diff"]
         if not diff and "restore" not in args:
             return None
         return dict(item=item, before=before, effect=dict(diff=diff), important="restore" in args or
                     any(d["field"] == "enabled" for d in diff), key=["parameters"], command=parameters.APPLY,
                     args=args, objects=[{"kind": "monitoring-rule", "id": k} for k in sorted({d["ruleKey"] for d in diff})]
-                    or [{"kind": "monitoring-rule", "id": "common"}])
+                    or [{"kind": "monitoring-rule", "id": item["ruleKey"]}])
     if action in TARGET_STATES:
         if before["state"] == TARGET_STATES[action]:
             return None

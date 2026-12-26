@@ -118,6 +118,7 @@ function useNearbyCharts(ids: readonly string[] | undefined, container: React.Re
 }
 
 interface MarketChartProps {
+  signalDate?: string
   securityId: string
   name?: string
   code?: string
@@ -158,10 +159,12 @@ async function waitForRun(runId: string, alive: React.MutableRefObject<boolean>)
   return 'running'
 }
 
-export function MarketChart({ securityId, name, code, onUpdated, configurable = false,
+export function MarketChart({ securityId, name, code, onUpdated, configurable = false, signalDate,
   nearby, observationGroups = NO_GROUPS }: MarketChartProps): React.ReactElement {
   const pages = React.useContext(ChartScope)
-  const views = React.useContext(ChartViews)
+  const sharedViews = React.useContext(ChartViews)
+  // 历史判定从日线开始查看，不覆盖普通详情的周期与视口。
+  const views = React.useMemo(() => signalDate ? new Map<string, ViewState>() : sharedViews, [signalDate, sharedViews])
   const container = React.useRef<HTMLDivElement>(null)
   const chartRef = React.useRef<IChartApi | null>(null)
   // 配色按图表实例缓存：初始化和主题变化时解析，普通切股重绘复用。
@@ -247,8 +250,10 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       }
       return
     }
-    chart.timeScale().setVisibleLogicalRange(defaultChartRange(items.length))
-  }, [])
+    const index = signalDate && stateRef.current.period === 'day' ? items.findIndex(bar => bar.date === signalDate) : -1
+    const end = index < 0 ? items.length : Math.min(items.length, index + 61)
+    chart.timeScale().setVisibleLogicalRange(defaultChartRange(end))
+  }, [signalDate])
 
   const paint = React.useCallback((items: MarketBar[]) => {
     const candle = candleRef.current
@@ -555,8 +560,9 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         if (latest.adjust !== effective) throw new Error('读回的复权方式与所选方式不一致。')
         let view = latest
         let items = latest.bars
-        while (alive.current && epoch === loadEpoch.current && savedView !== null && items.length > 0 &&
-               view.earlierAvailable && view.nextBefore && items[0]!.date > savedView.range.from) {
+        const from = savedView?.range.from ?? (nextPeriod === 'day' ? signalDate : undefined)
+        while (alive.current && epoch === loadEpoch.current && from && items.length > 0 &&
+               view.earlierAvailable && view.nextBefore && items[0]!.date > from) {
           const older = await api.fetchMarketSeries(securityId, nextPeriod, PAGE, view.nextBefore, effective)
           if (!alive.current || epoch !== loadEpoch.current) return false
           if (older.securityId !== securityId || older.period !== nextPeriod ||
@@ -582,7 +588,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         if (alive.current && epoch === loadEpoch.current) setLoading(false)
       }
     },
-    [pages, views, applyRange, paint, securityId, viewKey, configurable, setCoreSupportsChartSettings],
+    [pages, views, applyRange, paint, securityId, viewKey, configurable, setCoreSupportsChartSettings, signalDate],
   )
 
   // 复用画布，但在浏览器呈现新标题前同步移除旧股读数和图形。
@@ -737,6 +743,14 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
 
   const readout = (hover === null ? null : bars.find((bar) => bar.date === hover.date)) ?? bars.at(-1) ?? null
   const available = series?.available === true && bars.length > 0
+  const signalBar = signalDate && period === 'day' ? bars.find(bar => bar.date === signalDate) : undefined
+  React.useLayoutEffect(() => {
+    if (!available || !signalBar || !chartForJoins || !library.current || !candleRef.current) return
+    const markers = library.current.createSeriesMarkers(candleRef.current, [{
+      time: signalBar.date, position: 'aboveBar', shape: 'arrowDown', color: '#d97706', text: '判定日',
+    }])
+    return () => markers.detach()
+  }, [available, signalBar, chartForJoins])
   useNearbyCharts(available && !loading && !loadingEarlier && !updating ? nearby : undefined, container)
   // setData 在下一次动画帧才真正绘制。同尺寸 resize 不会强制重绘，先遮住旧像素。
   React.useLayoutEffect(() => {
@@ -796,6 +810,9 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           <DetailIcon name="update" />
         </button>
       </div>
+      {signalDate && available && !signalBar && (
+        <small>{period === 'day' ? `判定日 ${signalDate} 无日线，未标记。` : '切换到日线查看判定日标记。'}</small>
+      )}
       <div className="ds-market-frame" data-ds-market-chart={available ? securityId : undefined}>
         <div ref={container} className="ds-market-chart-canvas" />
         {available && joins.size > 0 && chartForJoins !== null ? (

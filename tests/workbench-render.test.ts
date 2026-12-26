@@ -1712,6 +1712,30 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
   assert.ok(elements.some(el => el.props?.['aria-label'] === '新建分析会话'))
 })
 
+test('插件设置页在六个分类持续显示投资风险提示', async () => {
+  const react = {
+    ...reactStub,
+    useReducer: (_reducer: unknown, initial: unknown): [unknown, () => void] => [initial, () => undefined],
+  }
+  const workspace = await buildWorkbenchModule(
+    react,
+    ["export { PluginSettingsDialog } from './src/client/plugin-settings.tsx'"],
+  ) as unknown as {
+    PluginSettingsDialog: (props: Record<string, unknown>) => unknown
+  }
+  for (const page of ['常规', 'AI 协作', '行情数据', '图表显示', '数据管理', '运行与诊断']) {
+    const tree = workspace.PluginSettingsDialog({
+      page, compact: false, versionGap: false, onNavigate: () => undefined, onClose: () => undefined, children: null,
+    })
+    const elements = collectElements(tree)
+    const dialog = elements.find(el => el.type === 'dialog' && el.props?.className === 'ds-settings')
+    assert.ok(dialog, `${page} 出现在插件设置对话框中`)
+    const note = collectElements(dialog).find(el => el.props?.role === 'note')
+    assert.ok(note, `${page} 分类应显示风险提示`)
+    assert.equal(elementText(note.children), '本插件不提供任何投资建议，股市有风险，投资需谨慎。')
+  }
+})
+
 test('顶栏页签跟随宿主语言，切换语言时保持当前页签与导航目标', async () => {
   const restoreGlobals = stubBrowserGlobals()
   const fetchStub = stubFetch((url) => {

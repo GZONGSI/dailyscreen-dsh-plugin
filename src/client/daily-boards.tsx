@@ -1,18 +1,21 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
 import { DailyParameters } from './daily-parameters.tsx'
-import { Chart, Detail } from './daily-chart.tsx'
+import { Chart, RuleDetail, Signal } from './daily-chart.tsx'
 import { DailyStatistics } from './daily-statistics.tsx'
+import { DetailIcon } from './icons.tsx'
 import {
   ascending,
   clearFilters,
   fields,
   keys,
+  kindLabel,
   kinds,
   metric,
   origins,
   rules,
   states,
+  typeHeaders,
   values,
   type Board,
   type Filters,
@@ -21,7 +24,11 @@ import {
 } from './daily-model.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 
-const layouts = ['行情表', '走势墙', '左右分栏']
+const layouts = [
+  { label: '行情表', icon: 'table' },
+  { label: '走势墙', icon: 'grid' },
+  { label: '左右分栏', icon: 'columns' },
+] as const
 const views = ['今日变化', '当前符合', '统计']
 function preferences(key: Rule) {
   let layout = 0
@@ -59,15 +66,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const [revision, bump] = React.useReducer((n: number) => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
-  const [seen, setSeen] = React.useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(sessionStorage.getItem('daily-browsed') ?? '[]'))
-    } catch {
-      return new Set()
-    }
-  })
   const [more, setMore] = React.useState(false)
-  const detail = React.useRef<HTMLDialogElement>(null)
+  const [inspecting, setInspecting] = React.useState(false)
+  const loaded = React.useRef('')
   const root = React.useRef<HTMLDivElement>(null)
   const update = (changes: Partial<typeof pref>) =>
     setPrefs((all) => ({ ...all, [key]: { ...all[key], ...changes } }))
@@ -79,19 +80,16 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     } catch {}
   }
   React.useEffect(() => {
-    if (!props.active) return
     // 后台补算可能更新发布。读完当前详情后再切换榜单快照。
-    const modal = detail.current
-    if (modal?.open) {
-      modal.addEventListener('close', bump, { once: true })
-      return () => modal.removeEventListener('close', bump)
-    }
+    if (!props.active || inspecting) return
     let ignore = false
-    setLoading(true)
+    const identity = key + day
+    setLoading(loaded.current !== identity)
     setError('')
     dailyRules<Board>('board', { targetDate: day, ruleKey: key })
       .then((data) => {
         if (!ignore) {
+          loaded.current = identity
           setBoard(data)
           onCalendar(data)
         }
@@ -108,7 +106,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     return () => {
       ignore = true
     }
-  }, [day, key, revision, props.active, props.factsToken, onCalendar])
+  }, [day, key, revision, props.active, props.factsToken, onCalendar, inspecting])
   React.useEffect(() => {
     if (!props.active) return
     const handle = (e: KeyboardEvent) => {
@@ -140,6 +138,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }, [props.active, key, view])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
+  const trendTitle = key === 'drawdownRepair'
+    ? '调整周期走势'
+    : `近${key === 'volumeMove' ? 15 : (board?.meta?.params.days ?? 20)}日走势`
   const rows = (board?.items ?? [])
     .filter(
       (r) =>
@@ -160,47 +161,30 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     rows.findIndex((r) => r.securityId === selected),
   )
   const current = rows[position]
-  function visit(s: Stock) {
-    const next = new Set(seen).add(s.securityId)
-    setSeen(next)
-    try {
-      sessionStorage.setItem('daily-browsed', JSON.stringify([...next]))
-    } catch {}
+  function selectStock(s: Stock) {
     update({ selected: s.securityId })
   }
   function inspect(s: Stock) {
-    visit(s)
-    if (layout !== 2) detail.current?.showModal()
+    selectStock(s)
+    setInspecting(true)
   }
-  function openSecurity(id: string) {
-    const s = rows.find((r) => r.securityId === id)
-    if (s) visit(s)
-    else setSeen((prev) => new Set(prev).add(id))
-    detail.current?.close()
-    props.onOpenSecurityDetail?.(id)
+  const tags = (s: Stock) => {
+    const groups = s.scope.groupIds?.map(id => board?.groups[id] ?? id).join('、') ?? '观察组未知'
+    const text = [states[s.scope.classification ?? 'unknown'], groups, s.currentGroups.some(g => g.startsWith('★')) && '当前 ★']
+      .filter(Boolean).join(' · ')
+    return <small className="db-membership" title={text}>{text}</small>
   }
   const name = (s: Stock) => (
     <button
-      className={'db-name' + (seen.has(s.securityId) ? ' db-seen' : '')}
+      className="db-name"
       onClick={(e) => {
         e.stopPropagation()
-        openSecurity(s.securityId)
+        inspect(s)
       }}
     >
       {s.name} <small>{s.securityId}</small>
+      {tags(s)}
     </button>
-  )
-  const badge = (s: Stock) => (
-    <span className="db-badge" data-kind={s.kind}>
-      {s.kind}
-    </span>
-  )
-  const tags = (s: Stock) => (
-    <span>
-      {states[s.scope.classification ?? 'unknown']} ·{' '}
-      {s.currentGroups.some((g) => g.startsWith('★')) ? '当前 ★ · ' : ''}
-      {s.changed == null ? '变化未知' : s.changed ? '变化' : '持续'}
-    </span>
   )
   const metrics = (s: Stock) => (
     <div className="db-values">
@@ -213,20 +197,23 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     </div>
   )
   const panel =
-    current && board?.meta ? (
-      <>
-        <div className="db-line">
-          <button disabled={!position} onClick={() => visit(rows[position - 1]!)}>
-            上一只
-          </button>
-          {position + 1} / {rows.length}
-          <button disabled={position === rows.length - 1} onClick={() => visit(rows[position + 1]!)}>
-            下一只
-          </button>
-          {layout !== 2 && <button onClick={() => detail.current?.close()}>返回榜单</button>}
-        </div>
-        <Detail stock={current} board={board} rule={key} open={() => openSecurity(current.securityId)} />
-      </>
+    props.active && current && board?.meta && (inspecting || layout === 2) ? (
+      <RuleDetail
+        stock={current}
+        board={board}
+        rule={key}
+        embedded={layout === 2}
+        narrow={props.narrow}
+        onClose={() => setInspecting(false)}
+        onChanged={props.onSecurityChanged}
+        navigation={
+          <div className="db-line db-navigation">
+            <button disabled={!position} onClick={() => selectStock(rows[position - 1]!)}>上一只</button>
+            {position + 1} / {rows.length}
+            <button disabled={position === rows.length - 1} onClick={() => selectStock(rows[position + 1]!)}>下一只</button>
+          </div>
+        }
+      />
     ) : null
   const calendar = board?.job.calendar
   const [retrying, setRetrying] = React.useState(false)
@@ -260,7 +247,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     setBusy(true)
     setError('')
     try {
-      await dailyRules('control', { action: 'calendar' })
+      await dailyRules('control', { ruleKey: key, action: 'calendar' })
       setRetrying(true)
       bump()
     } catch (e) {
@@ -273,7 +260,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     setBusy(true)
     setError('')
     try {
-      await dailyRules('evaluate', { targetDate: date })
+      await dailyRules('evaluate', { ruleKey: key, targetDate: date })
       bump()
     } catch (e) {
       setError(String(e))
@@ -310,28 +297,35 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </button>
           ))}
         </div>
+        {view !== 2 && (
+          <div className="db-segment db-layout" role="group" aria-label="布局">
+            {layouts.map(({ label, icon }, i) => (
+              <button
+                key={icon}
+                type="button"
+                aria-label={label}
+                title={label + '（' + (i + 1) + '）'}
+                aria-pressed={layout === i}
+                onClick={() => chooseLayout(i)}
+              >
+                <DetailIcon name={icon} />
+              </button>
+            ))}
+          </div>
+        )}
         <button className="db-more" aria-expanded={more} onClick={() => setMore(!more)}>
           {more ? '收起' : '更多'}
           {filtered ? ' •' : ''}
         </button>
         <div className="db-extras">
-          {view !== 2 && (
-            <select aria-label="布局" value={layout} onChange={(e) => chooseLayout(+e.target.value)}>
-              {layouts.map((l, i) => (
-                <option key={l} value={i}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          )}
-          <select aria-label="类型" value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
-            <option value="">类型</option>
+          <select aria-label={typeHeaders[key]} value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
+            <option value="">{key === 'volumeMove' ? '全部方向' : key === 'steadyRise' ? '全部量能' : '全部阶段'}</option>
             {kinds[key].map((k) => (
-              <option key={k}>{k}</option>
+              <option key={k} value={k}>{kindLabel(k)}</option>
             ))}
           </select>
           <select aria-label="归类" value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
-            <option value="">归类</option>
+            <option value="">全部归类</option>
             {Object.entries(states).map(([k, n]) => (
               <option key={k} value={k}>
                 {n}
@@ -339,7 +333,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </select>
           <select aria-label="观察组" value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
-            <option value="">观察组</option>
+            <option value="">全部观察组</option>
             {Object.entries(board?.groups ?? {}).map(([k, n]) => (
               <option key={k} value={k}>
                 {n}
@@ -349,29 +343,15 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <input
             type="search"
             aria-label="名称或代码"
-            placeholder="名称 / 代码"
+            placeholder="名称/代码"
             value={filters.query}
             onChange={(e) => filter({ query: e.target.value })}
           />
-          {view !== 2 && (
-            <div className="db-segment">
-              <select aria-label="排序依据" value={sort} onChange={(e) => update({ sort: +e.target.value })}>
-                {fields[key].map((f, i) => (
-                  <option key={f} value={i}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-              <button title="切换升降序" onClick={() => update({ asc: !asc })}>
-                {asc ? '↑' : '↓'}
-              </button>
-            </div>
-          )}
-          <DailyParameters onApplied={bump} />
           <button disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
             {busy ? '评估中…' : '评估'}
           </button>
         </div>
+        <DailyParameters key={key} ruleKey={key} onApplied={bump} />
       </div>
       {filtered && (
         <div className="db-tools">
@@ -406,7 +386,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <span>
             最新行情的交易日历已覆盖 {calendar.covered} 日，最低需 {calendar.minimum} 日。
             {calendar.covered >= calendar.minimum && '已达最低要求，额外前史用于确认原前高。'}
-            {board?.job.state === 'paused' ? '补算已暂停，请在三榜参数中继续。'
+            {board?.job.state === 'paused' ? '补算已暂停，请在本榜参数中继续。'
               : calendar.error ? `${calendar.month} 补齐失败，稍后自动重试。`
               : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。完成后自动重评。`}
           </span>
@@ -419,14 +399,15 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       )}
       {loading && <p role="status">读取榜单…</p>}
       {view === 2 && date ? (
-        <DailyStatistics
+        <DailyStatistics key={key}
           rule={key}
           date={day || board?.latest || date}
           period={props.period}
           start={props.start}
           filters={filters}
           refresh={revision + (props.factsToken ?? 0)}
-          open={openSecurity}
+          narrow={props.narrow}
+          onChanged={props.onSecurityChanged}
           active={props.active}
         />
       ) : (
@@ -464,16 +445,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                 )}
               </p>
             ) : layout === 0 ? (
-              <div className="db-scroll db-quotes">
+              <div className="db-scroll db-quotes" data-rule={key}>
                 <table>
                   <thead>
                     <tr>
                       <th>证券</th>
-                      <th>类型 / 归类</th>
-                      <th>走势</th>
+                      <th>{typeHeaders[key]}</th>
+                      <th className="db-trend-column">{trendTitle}</th>
                       {fields[key].map((f, i) => (
                         <th key={f}>
-                          <button onClick={() => update({ sort: i, asc: sort === i ? !asc : ascending(key) })}>
+                          <button
+                            onClick={() => update({ sort: i, asc: sort === i ? !asc : ascending(key) })}
+                          >
                             {f}
                             {sort === i ? (asc ? ' ↑' : ' ↓') : ''}
                           </button>
@@ -487,10 +470,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                       <tr key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
                         <td>{name(s)}</td>
                         <td>
-                          {badge(s)}
-                          <small>{tags(s)}</small>
+                          <Signal rule={key} stock={s} />
                         </td>
-                        <td>
+                        <td className="db-trend-column" data-trend={trendTitle}>
                           <Chart stock={s} rule={key} />
                         </td>
                         {fields[key].map((f, i) => (
@@ -519,12 +501,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                   <article key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
                     <div className="db-line">
                       {name(s)}
-                      {badge(s)}
+                      <Signal rule={key} stock={s} />
                     </div>
                     <Chart stock={s} rule={key} />
                     {metrics(s)}
                     <div className="db-line">
-                      <small>{tags(s)}</small>
                       <button
                         onClick={(e) => {
                           e.stopPropagation()
@@ -541,23 +522,22 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               <div className="db-split">
                 <aside>
                   {rows.map((s) => (
-                    <button key={s.securityId} aria-pressed={s === current} onClick={() => visit(s)}>
-                      <span className={seen.has(s.securityId) ? 'db-seen' : ''}>
+                    <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
+                      <span>
                         {s.name} · {s.securityId}
                       </span>
-                      <b>
-                        {s.kind} {metric(key, s.measurements, 0)}
-                      </b>
-                      <small>{tags(s)}</small>
+                      {tags(s)}
+                      <span className="db-line">
+                        <Signal rule={key} stock={s} />
+                        <b>{metric(key, s.measurements, 0)}</b>
+                      </span>
                     </button>
                   ))}
                 </aside>
                 <article>{panel}</article>
               </div>
             )}
-            <dialog ref={detail} className="db-dialog">
-              {panel}
-            </dialog>
+            {layout !== 2 && panel}
           </>
         )
       )}

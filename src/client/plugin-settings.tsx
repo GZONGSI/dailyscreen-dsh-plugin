@@ -260,5 +260,6 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
         </footer>}
       </section>}
     </div>
+    <p className="ds-settings-disclaimer" role="note">本插件不提供任何投资建议，股市有风险，投资需谨慎。</p>
   </dialog>
 }

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
+import { rules, type Rule } from './daily-model.ts'
 
 type Values = Record<string, Record<string, number | boolean>>
 type Diff = { label: string; before: number | boolean; after: number | boolean }
@@ -43,7 +44,7 @@ const sources: Record<string, string> = {
 const value = (v: boolean | number) => typeof v === 'boolean' ? (v ? '启用' : '停用') : String(v)
 const diffText = (rows: Diff[]) => rows.map(d => d.label + ' ' + value(d.before) + ' → ' + value(d.after)).join('，')
 
-export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
+export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onApplied?: () => void }) {
   const ref = React.useRef<HTMLDialogElement>(null)
   const [catalog, setCatalog] = React.useState<Catalog>()
   const [draft, setDraft] = React.useState<Values>({})
@@ -66,7 +67,7 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
     finally { setBusy(false) }
   }
   async function refresh() {
-    const data = await dailyRules<Catalog>('parameters')
+    const data = await dailyRules<Catalog>('parameters', { ruleKey })
     setCatalog(data)
     setVersion(data.version)
     setDraft(data.config)
@@ -87,7 +88,7 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
   function preview(restore?: number | string) {
     void run(async () => {
       setPending(undefined)
-      const input = { expectedVersion: catalog?.version, reason, ...(restore ? { restore } : { changes }) }
+      const input = { ruleKey, expectedVersion: catalog?.version, reason, ...(restore ? { restore } : { changes }) }
       const { diff } = await dailyRules<{ diff: Diff[] }>('preview', input)
       setPending({ input, diff })
     })
@@ -97,12 +98,12 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
     stop.current = false
     try {
       const dates = previous?.dates ?? (await dailyRules<{ dates: string[] }>('trial',
-        { targetDate: day, start: start || day, version, variants, datesOnly: true })).dates
+        { ruleKey, targetDate: day, start: start || day, version, variants, datesOnly: true })).dates
       const days = [...(previous?.days ?? [])]
       setTrial({ days, dates, version })
       for (const targetDate of dates.slice(days.length)) {
         if (stop.current) break
-        const batch = await dailyRules<Trial>('trial', { targetDate, version, variants })
+        const batch = await dailyRules<Trial>('trial', { ruleKey, targetDate, version, variants })
         days.push(...batch.days)
         setTrial({ version, dates, days: [...days] })
       }
@@ -117,10 +118,10 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
   }
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBlock: 10 }
   return <>
-    <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }}>三榜参数</button>
-    <dialog ref={ref} onClose={() => { stop.current = true }} aria-label="三榜参数与历史" style={{ width: 'min(840px, 92vw)', maxHeight: '85vh', overflow: 'auto',
+    <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }} aria-label={rules[ruleKey] + '参数'}>参数</button>
+    <dialog ref={ref} onClose={() => { stop.current = true }} aria-label={rules[ruleKey] + '参数与历史'} style={{ width: 'min(840px, 92vw)', maxHeight: '85vh', overflow: 'auto',
       background: 'Canvas', color: 'CanvasText', border: '1px solid GrayText', borderRadius: 12, padding: 16, fontSize: 'var(--ds-size-body)' }}>
-      <div style={row}><strong style={{ marginRight: 'auto', fontSize: 'var(--ds-size-section)' }}>三榜参数与历史 {catalog && '· v' + catalog.version}</strong>
+      <div style={row}><strong style={{ marginRight: 'auto', fontSize: 'var(--ds-size-section)' }}>{rules[ruleKey]}参数与历史 {catalog && '· v' + catalog.version}</strong>
         <button type="button" disabled={busy} onClick={() => void run(refresh)}>重新读取</button>
         <button type="button" onClick={() => ref.current?.close()}>关闭</button></div>
       {message && <p role="status" style={{ whiteSpace: 'normal' }}>{message}</p>}
@@ -130,15 +131,16 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
           {job.nextDate && ' · 下一日 ' + job.nextDate} {job.error}
           <button type="button" onClick={() => void run(async () => {
             const action = ['paused','failed'].includes(job.state) ? 'resume' : 'pause'
-            const next = await dailyRules<Catalog['job']>('control', { action })
+            const next = await dailyRules<Catalog['job']>('control', { ruleKey, action })
             setCatalog({ ...catalog, job: next })
+            onApplied?.()
           })}>{['paused','failed'].includes(job.state) ? '继续补算' : '暂停补算'}</button>
           <button type="button" onClick={() => void run(async () => {
-            const data = await dailyRules<Catalog>('parameters')
+            const data = await dailyRules<Catalog>('parameters', { ruleKey })
             setCatalog({ ...catalog, job: data.job })
           })}>刷新进度</button></div>
         {Object.entries(catalog.rules).map(([key, rule]) => <section key={key} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
-          <strong>{rule.name}</strong>　{typeof draft[key]?.enabled === 'boolean' &&
+          <strong>{rule.name}</strong> · 跟踪期限按交易日计算，观察组成员始终纳入。　{typeof draft[key]?.enabled === 'boolean' &&
           <label><input type="checkbox" checked={Boolean(draft[key].enabled)} onChange={e => edit(key, 'enabled', e.target.checked)} />启用</label>}
           <div style={row}>{Object.entries(draft[key] ?? {}).map(([name,v]) => {
             const field = catalog.fields[name]
@@ -148,10 +150,10 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
           })}</div><p style={{ opacity: .8 }}>{rule.formula}</p></section>)}
         <div style={row}>
           <input placeholder="变更原因（可选）" value={reason} onChange={e => { setReason(e.target.value); setPending(undefined) }} />
-          <button type="button" onClick={() => preview()}>预览本批修改</button>
+          <button type="button" onClick={() => preview()}>预览修改</button>
           <button type="button" onClick={() => preview('default')}>预览恢复默认</button>
           <button type="button" onClick={() => void run(async () => {
-            await dailyRules('preview', { expectedVersion: catalog.version, changes })
+            await dailyRules('preview', { ruleKey, expectedVersion: catalog.version, changes })
             setVariants([...variants, changes]); setDraft(catalog.config); setPending(undefined); setTrial(undefined)
           })}>加入试算档</button>
         </div>
@@ -160,8 +162,8 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
             const data = await dailyRules<{ version: number; reevaluation: string }>('apply', pending.input)
             onApplied?.()
             await refresh()
-            setMessage('已保存 v' + data.version + ' · ' + (data.reevaluation === 'published' ? '最新交易日已重评' : data.reevaluation === 'disabled' ? '全部停用' : '等待可用行情'))
-          })}>确认整批生效</button>
+            setMessage('已保存 v' + data.version + ' · ' + (data.reevaluation === 'published' ? '最新交易日已重评' : data.reevaluation === 'disabled' ? '本榜已停用' : '等待可用行情'))
+          })}>确认生效</button>
           <button type="button" onClick={() => setPending(undefined)}>取消</button></div>}
         <details><summary>版本与变更记录</summary>
           {catalog.history.slice().reverse().map(h => <div key={h.version} style={row}>v{h.version} {h.effectiveDate} {sources[h.source]} {diffText(h.diff)} {h.reason}
@@ -169,7 +171,7 @@ export function DailyParameters({ onApplied }: { onApplied?: () => void }) {
         <h3>发布与回算</h3>
         <div style={row}><label>结束日 <input type="date" value={day} onChange={e => { setDay(e.target.value); setTrial(undefined); setActual(undefined) }} /></label>
           <button type="button" onClick={() => void run(async () => {
-            setActual(await dailyRules<Actual>('results', { targetDate: day, history: true, summary: true }))
+            setActual(await dailyRules<Actual>('results', { ruleKey, targetDate: day, history: true, summary: true }))
           })}>查当日各次发布</button>
           <label>回算起日 <input type="date" value={start} onChange={e => { setStart(e.target.value); setTrial(undefined) }} /></label>
           <select aria-label="回算版本" value={version} onChange={e => { setVersion(Number(e.target.value)); setTrial(undefined) }}>

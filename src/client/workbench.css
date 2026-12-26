@@ -1769,6 +1769,20 @@
   min-height: min(47vh, 530px);
   container: observation-security / inline-size;
 }
+.dailyscreen-workbench .ds-chart-with-aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+@container observation-security (min-width: 760px) {
+  .dailyscreen-workbench .ds-chart-with-aside {
+    grid-template-columns: minmax(0, 1fr) clamp(200px, 21cqw, 220px);
+  }
+  .dailyscreen-workbench .ds-chart-with-aside > .ds-market-chart {
+    grid-area: 1 / 1;
+  }
+}
 .dailyscreen-workbench .ds-observation-security-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

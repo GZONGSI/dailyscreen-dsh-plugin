@@ -20,6 +20,10 @@ import { button, card, note } from './theme.ts'
 
 export interface SecurityDetailOverlayProps {
   securityId: string
+  embedded?: boolean
+  signalDate?: string
+  navigation?: React.ReactNode
+  children?: React.ReactNode
   /** 窄栏（会话右栏或窄主区）：浮层覆盖整个工作区。 */
   narrow: boolean
   onClose: () => void
@@ -59,12 +63,13 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
 
   // 打开前记下触发入口，关闭后把焦点还回去；页面本身没有被卸载，滚动位置保持原样。
   React.useEffect(() => {
+    if (props.embedded) return
     const previous = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
       ? document.activeElement : null
     const element = dialog.current
     if (element !== null && !element.open) element.showModal()
     return () => previous?.focus({ preventScroll: true })
-  }, [])
+  }, [props.embedded])
 
   // 内层观察组和笔记面板使用自定义弹窗。沿用它们的取消按钮，保留禁用与草稿确认逻辑。
   const cancel = (event: React.SyntheticEvent<HTMLDialogElement>): void => {
@@ -85,22 +90,10 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
     }
   }
 
-  return (
-    <dialog ref={dialog} className="ds-security-detail" data-narrow={props.narrow ? '' : undefined}
-      aria-label="证券详情" onCancel={cancel}
-      onKeyDown={(event) => {
-        // Chromium 的原生 cancel 有时不可取消，须在 Esc 默认动作之前处理内层弹窗。
-        if (event.key === 'Escape' && !event.defaultPrevented) cancel(event)
-      }}
-      onClose={(event) => { if (event.target === event.currentTarget) props.onClose() }}>
+  const body = (
+    <>
       {banner}
-      <header className="ds-security-detail-header">
-        <strong>证券详情</strong>
-        <span style={note}>外部引用 · 不改变候选或观察位置</span>
-        <span style={{ flex: 1 }} />
-        <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" title="关闭证券详情"
-          onClick={props.onClose}><DetailIcon name="close" /></button>
-      </header>
+      {detail === null && props.children}
       {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
       {loading && detail === null ? (
         <section style={card} aria-label="正在读取证券详情"><span style={note}>正在读取证券详情…</span></section>
@@ -111,19 +104,37 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
         </section>
       ) : (
         <BannerContext.Provider value={notify}>
-        <SecurityDetailCard
-          candidate={detail}
-          busy={busy}
-          groupId={null}
-          onReload={reload}
-          onFeedback={(message, isError) => {
-            if (isError === true) setError(message)
-            else setError(null)
-          }}
-          {...(props.onOpenMonitoringReview === undefined ? {} : { onOpenMonitoringReview: props.onOpenMonitoringReview })}
-        />
+          <SecurityDetailCard
+            candidate={detail}
+            chartAside={props.children}
+            signalDate={props.signalDate}
+            busy={busy}
+            groupId={null}
+            onReload={reload}
+            onFeedback={(message, isError) => setError(isError ? message : null)}
+            {...(props.onOpenMonitoringReview === undefined ? {} : { onOpenMonitoringReview: props.onOpenMonitoringReview })}
+          />
         </BannerContext.Provider>
       )}
+    </>
+  )
+  if (props.embedded) return <>{props.navigation}{body}</>
+  return (
+    <dialog ref={dialog} className="ds-security-detail" data-narrow={props.narrow ? '' : undefined}
+      aria-label="证券详情" onCancel={cancel}
+      onKeyDown={(event) => {
+        // Chromium 的原生 cancel 有时不可取消，须在 Esc 默认动作之前处理内层弹窗。
+        if (event.key === 'Escape' && !event.defaultPrevented) cancel(event)
+      }}
+      onClose={(event) => { if (event.target === event.currentTarget) props.onClose() }}>
+      <header className="ds-security-detail-header">
+        <strong>证券详情</strong>
+        {props.navigation ?? <span style={note}>外部引用 · 不改变候选或观察位置</span>}
+        <div style={{ flex: 1 }} />
+        <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" title="关闭证券详情"
+          onClick={props.onClose}><DetailIcon name="close" /></button>
+      </header>
+      {body}
     </dialog>
   )
 }

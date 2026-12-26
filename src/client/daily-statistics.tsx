@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
-import { Detail } from './daily-chart.tsx'
+import { RuleDetail } from './daily-chart.tsx'
 import { fmt, keys, origins, rules, states, type Board, type Filters, type Rule } from './daily-model.ts'
 
 type Sample = {
@@ -95,7 +95,8 @@ export function DailyStatistics({
   start,
   filters,
   refresh,
-  open,
+  narrow,
+  onChanged,
   active,
 }: {
   rule: Rule
@@ -104,7 +105,8 @@ export function DailyStatistics({
   start: string
   filters: Filters
   refresh: number
-  open: (id: string) => void
+  narrow?: boolean
+  onChanged?: () => void
   active: boolean
 }) {
   const [version, setVersion] = React.useState<number>()
@@ -137,7 +139,7 @@ export function DailyStatistics({
   React.useEffect(() => {
     if (!active) return
     let ignore = false
-    dailyRules<{ history: { version: number }[] }>('parameters')
+    dailyRules<{ history: { version: number }[] }>('parameters', { ruleKey: rule })
       .then((data) => {
         if (!ignore) setVersions(data.history.map((h) => h.version).reverse())
       })
@@ -147,7 +149,7 @@ export function DailyStatistics({
     return () => {
       ignore = true
     }
-  }, [active, refresh])
+  }, [active, refresh, rule])
   React.useEffect(() => {
     if (!active || !date) return
     // 样本索引只对打开弹窗时的那份统计有效。
@@ -359,6 +361,7 @@ export function DailyStatistics({
               </div>
             ))}
           </details>
+          {version && <small>重叠对照采用另外两榜各自的现行参数。</small>}
           <div className="db-panels">
             {keys
               .filter((k) => k !== rule)
@@ -497,7 +500,8 @@ export function DailyStatistics({
       <dialog
         className="db-dialog"
         ref={dialog}
-        onClose={() => {
+        onClose={(event) => {
+          if (event.target !== event.currentTarget) return
           setFocus(undefined)
           setList(undefined)
         }}
@@ -506,53 +510,46 @@ export function DailyStatistics({
           <strong>
             {list?.title} · {list?.ids.length} 条
           </strong>
-          {focus && <button onClick={() => setFocus(undefined)}>返回样本</button>}
           <button onClick={() => dialog.current?.close()}>返回统计</button>
         </div>
-        {focus ? (
-          stock && detail ? (
-            <Detail
-              stock={stock}
-              board={detail}
-              rule={rule}
-              open={() => {
-                dialog.current?.close()
-                open(stock.securityId)
-              }}
-            />
-          ) : (
-            <p>正在回读当日依据…</p>
+        {focus && !detail && <p>正在回读当日依据…</p>}
+        {focus && detail && !stock && <p>当日判定不可用</p>}
+        {focus && stock && detail && (
+          <RuleDetail
+            stock={stock}
+            board={detail}
+            rule={rule}
+            narrow={narrow}
+            onClose={() => setFocus(undefined)}
+            onChanged={onChanged}
+          />
+        )}
+        {list?.ids.slice(offset, offset + 50).map((id, i) => {
+          const s = page[i], r = s?.event
+          return (
+            s && (
+              <button className="db-sample" key={id} onClick={() => { setDetail(undefined); setFocus(s) }}>
+                {s.date} · {s.name} {s.securityId} · v{s.version} · {s.kind} · {s.reason}
+                {r && (
+                  <small>
+                    {r.excluded
+                      ? r.excluded + ' ' + (r.gapDate ?? '')
+                      : `截至 ${r.endDate} · ${r.startPrice} → ${r.endPrice} · ${fmt(r.returnPct)} · 回撤 ${fmt(r.drawdown)}（${r.peak} → ${r.valley}） · 同期池 ${fmt(r.benchmark)}（${r.available}/${r.pool}） · 相对 ${fmt(r.relative, ' 点')}`}
+                  </small>
+                )}
+              </button>
+            )
           )
-        ) : (
-          <>
-            {list?.ids.slice(offset, offset + 50).map((id, i) => {
-              const s = page[i], r = s?.event
-              return (
-                s && (
-                  <button className="db-sample" key={id} onClick={() => setFocus(s)}>
-                    {s.date} · {s.name} {s.securityId} · v{s.version} · {s.kind} · {s.reason}
-                    {r && (
-                      <small>
-                        {r.excluded
-                          ? r.excluded + ' ' + (r.gapDate ?? '')
-                          : `截至 ${r.endDate} · ${r.startPrice} → ${r.endPrice} · ${fmt(r.returnPct)} · 回撤 ${fmt(r.drawdown)}（${r.peak} → ${r.valley}） · 同期池 ${fmt(r.benchmark)}（${r.available}/${r.pool}） · 相对 ${fmt(r.relative, ' 点')}`}
-                      </small>
-                    )}
-                  </button>
-                )
-              )
-            })}
-            {list && list.ids.length > 50 && (
-              <div className="db-tools">
-                <button disabled={!offset} onClick={() => setOffset(offset - 50)}>
-                  上一页
-                </button>
-                <button disabled={offset + 50 >= list.ids.length} onClick={() => setOffset(offset + 50)}>
-                  下一页
-                </button>
-              </div>
-            )}
-          </>
+        })}
+        {list && list.ids.length > 50 && (
+          <div className="db-tools">
+            <button disabled={!offset} onClick={() => setOffset(offset - 50)}>
+              上一页
+            </button>
+            <button disabled={offset + 50 >= list.ids.length} onClick={() => setOffset(offset + 50)}>
+              下一页
+            </button>
+          </div>
         )}
       </dialog>
     </div>

@@ -1292,7 +1292,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
-    if (action === 'parameters') return this.#core.read('monitoring.daily.parameters', {})
+    if (action === 'parameters') return this.#core.read('monitoring.daily.parameters', args.ruleKey ? { ruleKey: args.ruleKey } : {})
     if (action === 'trial' || action === 'daily') {
       const scope = await this.#researchScope({ kind: 'scope', contextRef: args.contextRef }, exec)
       const input: JsonObject = {}

@@ -15,7 +15,12 @@
 
 排查 DSH 启动、运行或插件冲突时，按 `docs/testing-and-recovery.md` 核对归因，并检索官方 GitHub Discussions、Issues 中的同版本问题。
 
-创建 `.local/` 产物、结束验收或清理旧文件时，按 [`.local` 治理规则](docs/local-artifacts.md) 执行。
+## 工单与验收材料
+
+- `.scratch/<日期>-<主题>/` 只保留需求、设计、决策、工单和原型。工单放在 `issues/`，原型放在 `prototypes/`。
+- 一次性脚本、调试文件、中间截图和临时日志放在 `.local/tmp/<日期>-<任务>/`，任务结束时清理。
+- 必要的验收证据和复核所需的脚本放在 `.local/acceptance/<工单或验收轮次>/`。值得长期复用的回归测试纳入项目正式测试目录。
+- 工单记录验收结论和必要的证据链接。移动或清理材料时同步更新并核对文档链接、复现命令和脚本依赖。创建、保留和清理产物按 [`.local` 治理规则](docs/local-artifacts.md) 执行。
 
 ## Agent skills
 

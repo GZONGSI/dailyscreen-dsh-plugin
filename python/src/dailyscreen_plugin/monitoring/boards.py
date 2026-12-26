@@ -9,33 +9,34 @@ from datetime import date
 from ..market import store as market
 from ..market.models import SUSPENSION_CONTINUOUS
 from ..statistics.store import current_groups
-from . import daily, parameters as p
+from . import builtin, daily, parameters as p
 from .models import invalid, normalize_date
 
 BOARD = "monitoring.daily.board"
 STATISTICS = "monitoring.daily.statistics"
 
 
-def frame(conn, day, now, version=None, *, only=None, evaluation_id=None):
+def frame(conn, day, now, version=None, *, selected=None, only=None, evaluation_id=None):
     if evaluation_id is not None and (not isinstance(evaluation_id, str) or not evaluation_id.startswith("daily-")):
         raise invalid("旧版监控引用已退役，请重新选择三榜发布")
     if evaluation_id is not None and version is not None:
         raise invalid("已固定发布的查询不能同时指定回算版本")
     if version is not None:
-        number, config = p.get(conn, version)
-        params = p.enabled(config)
+        key = only or selected
+        versions, config = p.get(conn)
+        chosen, values = p.get(conn, version, key=key)
         if only:
-            params = {only: {k: v for k, v in config[only].items() if k != "enabled"}}
-        coverage, inputs = daily.snapshot(conn, day, now, config["common"]["importDays"])
+            versions, config = chosen, values
+            config[key]["enabled"] = True
+        else:
+            # 其它榜以各自现行参数作对照，不套用本榜版本号。
+            versions.update(chosen)
+            config.update(values)
+        _, params, coverage, results = daily.compute_config(conn, day.isoformat(), now, versions, config)
         return {
-            k: dict(
-                version=number,
-                params=params[k],
-                coverage=coverage,
-                source="replay",
-                rows={item["securityId"]: item for item in items},
-            )
-            for k, items in daily.calculate(inputs, params).items()
+            k: dict(version=versions[k], params=params[k], coverage=coverage[k], source="replay",
+                    rows={item["securityId"]: item for item in items})
+            for k, items in results.items()
         }
     result = {}
     for eid, definition in conn.execute(
@@ -67,6 +68,26 @@ def kind(key, item):
     if key == "steadyRise":
         return {"shrink": "量缩", "expand": "量增", "flat": "量平"}.get(m["volumeClass"], "量能未知")
     return ["未达标", "初步反弹", "接近前高", "收复前高"][m["stage"]]
+
+
+def move_change(item, bars, params):
+    """仅补充榜单说明。单日命中必计变化，原发布没有保存昨日方向。"""
+    m = item["measurements"]
+    if not m["single"]["matched"]:
+        if item["changed"] is None:
+            return "变化未知"
+        if not item["changed"]:
+            return "持续"
+        return "转向" if m.get("previousDirection") else "新进入"
+    if len(bars) < 2:
+        return "前值未知"
+    for size in (1, 2):
+        previous = builtin.move_window(bars[:-1], size, params)
+        if previous["matched"] is None:
+            return "前值未知"
+        if previous["matched"]:
+            return "同向再触发" if previous["direction"] == m["single"]["direction"] else "转向"
+    return "新进入"
 
 
 def matches(item, key, filters, names):
@@ -122,6 +143,8 @@ def board(conn, core, now, key, days, frames, payload):
         chart = []
         if item["basis"]["digest"] == basis["digest"]:
             chart = [[b.date, b.close, b.volume] for b in bars[-size:]]
+        if key == "volumeMove" and item["matched"]:
+            item = dict(item, moveChange=move_change(item, bars if chart else [], part["params"]))
         items.append(
             dict(
                 **item,
@@ -165,8 +188,14 @@ def read(core, operation, payload):
             return board_statistics.advance(conn, core, payload)
         latest = p.latest(conn, now)
         target = payload.get("targetDate") or latest
-        job = history.progress(history.load(conn))
-        job["calendar"] = core.monitoring.calendar_status
+        job = history.progress(history.load(conn), key)
+        job["calendar"] = None
+        status = core.monitoring.calendar_status
+        if status and job["state"] != "paused":
+            peers = p.DEFAULTS.keys() - {key}
+            target_days = p.lookback(conn, reserve=True, exclude=peers)
+            if status["covered"] < target_days:
+                job["calendar"] = dict(status, minimum=p.lookback(conn, exclude=peers), target=target_days)
         if not target:
             return dict(latest=None, dates=[], publishedDates=[], job=job, counts={}, items=[], groups={}, meta=None, gaps=[])
         end = date.fromisoformat(normalize_date(target, "targetDate"))
@@ -174,7 +203,7 @@ def read(core, operation, payload):
         version = payload.get("version")
         if operation == STATISTICS:
             return board_statistics.report(conn, core, now, key, days, floor, payload)
-        frames = frame(conn, end, now, version, evaluation_id=payload.get("evaluationId"))
+        frames = frame(conn, end, now, version, selected=key, evaluation_id=payload.get("evaluationId"))
         months = market.calendar_months(conn)
         dates = [
             d.isoformat()

@@ -34,7 +34,8 @@ class MonitoringService:
         with self._storage.transaction(read_only=True) as conn:
             current = conn.execute("SELECT evaluation_id FROM daily_current ORDER BY target_date,rule_key")
             ids = [row[0] for row in current]
-            job = history.progress(history.load(conn))
+            state = history.load(conn)
+            job = {k: history.progress(state, k) for k in parameters.DEFAULTS}
             version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
             return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, job, self.calendar_status]))
 
@@ -73,17 +74,18 @@ class MonitoringService:
 
     def _check_calendar(self, conn):
         """从最近行情日向前补齐连续月份。断网降频重试，不因后台逐日补算反复请求。"""
-        if not self._fill_month or history.load(conn)["paused"]:
+        if not self._fill_month:
             return
         last = market.latest_trade_date(conn)
-        target = parameters.lookback(conn, reserve=True)
+        excluded = history.paused(history.load(conn))
+        target = parameters.lookback(conn, reserve=True, exclude=excluded)
         if not last or not target:
             self.calendar_status = None
             return
         now = self._clock().astimezone(BEIJING)
         closed = now.date() if now.time() >= CLOSE_AT else now.date() - timedelta(days=1)
         end = min(date.fromisoformat(last), closed)
-        minimum = parameters.lookback(conn)
+        minimum = parameters.lookback(conn, exclude=excluded)
         retry = self._retry.is_set()
         self._retry.clear()
         while self._auto_check and not self._stop.is_set():
@@ -97,7 +99,7 @@ class MonitoringService:
             if (not retry and self.calendar_status and self.calendar_status.get("error")
                     and self.calendar_status["month"] == month and time.monotonic() < self._retry_at):
                 return
-            if history.load(conn)["paused"] or market.active_run(conn):
+            if history.paused(history.load(conn)) != excluded or market.active_run(conn):
                 self.calendar_status = None
                 return
             self.calendar_status = status

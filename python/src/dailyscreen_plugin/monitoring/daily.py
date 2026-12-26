@@ -177,27 +177,35 @@ def calculate(inputs, params):
     return results
 
 
-def compute(conn, target, now):
-    version, config = parameters.get(conn, day=target)
-    return compute_config(conn, target, now, version, config)
+def compute(conn, target, now, keys=None):
+    versions, config = parameters.get(conn, day=target)
+    if keys is not None:
+        versions = {k: versions[k] for k in keys}
+    return compute_config(conn, target, now, versions, config)
 
 
-def compute_config(conn, target, now, version, config):
-    active = parameters.enabled(config)
+def compute_config(conn, target, now, versions, config):
+    active = parameters.enabled({k: config[k] for k in versions})
+    day = date.fromisoformat(target)
     if not active:
-        calendar(conn, date.fromisoformat(target), now)
-        return version, active, {}, {}
-    coverage, inputs = snapshot(conn, date.fromisoformat(target), now, config["common"]["importDays"])
-    return version, active, coverage, calculate(inputs, active)
+        calendar(conn, day, now)
+    coverage, results = {}, {}
+    # 同期限共用一次行情快照，不同期限分别还原导入范围。
+    for limit in dict.fromkeys(config[k]["importDays"] for k in active):
+        group = {k: v for k, v in active.items() if config[k]["importDays"] == limit}
+        info, inputs = snapshot(conn, day, now, limit)
+        coverage.update(dict.fromkeys(group, info))
+        results.update(calculate(inputs, group))
+    return versions, active, coverage, results
 
 
 def publish(conn, target, stamp, data, source):
-    version, active, coverage, results = data
-    # 当天已经发布后再停用，只撤掉当前指针。旧版本的结果仍能按发布身份回读。
-    for key in builtin.DEFAULTS.keys() - active.keys():
+    versions, active, coverages, results = data
+    for key in versions.keys() - active.keys():
         conn.execute("DELETE FROM daily_current WHERE target_date=? AND rule_key=?", (target, key))
     published = []
     for key, items in results.items():
+        version, coverage = versions[key], coverages[key]
         definition = dict(
             ruleKey=key, targetDate=target, version=version, params=active[key], coverage=coverage,
             algorithmVersion=builtin.ALGORITHM_VERSION,
@@ -253,8 +261,10 @@ def publish(conn, target, stamp, data, source):
 
 
 def run(storage, request, payload):
-    if set(payload) != {"targetDate"}:
-        raise invalid("每日评估只接受 targetDate")
+    key = payload.get("ruleKey")
+    if set(payload) - {"targetDate", "ruleKey"} or (key is not None and key not in tuple(builtin.DEFAULTS)):
+        raise invalid("每日评估只接受交易日及可选榜单")
+    keys = [key] if key else None
     target = normalize_date(payload["targetDate"], "targetDate")
     with storage.transaction(read_only=True) as conn:
         from . import history
@@ -265,11 +275,11 @@ def run(storage, request, payload):
             raise invalid("没有可用的正式行情，请先更新行情")
         if target < first:
             raise invalid("上线前的交易日仅支持统一回算，不能发布为正式结果")
-        signature = history.signature(conn, latest)
-        data = compute(conn, target, request.now)
+        signature = history.signature(conn, latest, keys)
+        data = compute(conn, target, request.now, keys)
     stamp = utc_stamp(request.now)
     with storage.transaction() as conn:
-        history.verify_inputs(conn, request.now, signature)
+        history.verify_inputs(conn, request.now, signature, keys)
         result = publish(conn, target, stamp, data, "actual" if target == latest else "backfill")
         storage.record_receipt_in(
             conn,

@@ -1368,10 +1368,11 @@ test('三榜参数试算与正式结果沿用输入范围，改参经单个业�
   await enterWithReference(ctx, agent, 'daily', [CONTEXT_REF], '不要把' + quote)
   const changes = { steadyRise: { residualPct: 1.5 } }
   await monitor.execute({ action: 'parameters' }, { agent, callId: 'catalog' })
+  await monitor.execute({ action: 'parameters', ruleKey: 'steadyRise' }, { agent, callId: 'local-history' })
   await monitor.execute({ action: 'trial', date: '2026-12-22', variants: [changes] }, { agent, callId: 'trial' })
   await monitor.execute({ action: 'daily', date: '2026-12-22' }, { agent, callId: 'actual' })
   const reads = calls.filter(c => c.kind?.startsWith('monitoring.daily.'))
-  assert.deepEqual(reads.map(c => c.input), [{},
+  assert.deepEqual(reads.map(c => c.input), [{}, { ruleKey: 'steadyRise' },
     { targetDate: '2026-12-22', variants: [changes], securityIds: ['600000.SH'] },
     { targetDate: '2026-12-22', securityIds: ['600000.SH'] }])
   const items = [{ action: 'parameters', changes }]

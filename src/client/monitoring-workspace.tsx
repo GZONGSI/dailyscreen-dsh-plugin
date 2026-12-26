@@ -16,6 +16,8 @@ const naturalDefault: Selection = { anchor: '', mode: 'day' }
 const boardDefault: Selection = { anchor: '', mode: 20 }
 
 export interface MonitoringWorkspaceProps {
+  narrow?: boolean
+  onSecurityChanged?: () => void
   active: boolean
   /** Agent 写入、行情发布或协作回执后递增；只回读业务事实，不推进浏览位置。 */
   factsToken?: number

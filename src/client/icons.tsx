@@ -32,6 +32,8 @@ export function SortArrow({ order }: { order: 'ascending' | 'descending' | undef
 }
 
 const detailPaths = {
+  table: 'M3 4h18v16H3zM3 9h18M3 14.5h18M10 9v11',
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   plus: 'M12 4v16M4 12h16',
   moreBelow: 'M6 6l6 6 6-6M6 13l6 6 6-6',
   rename: 'M4 16 17 3l4 4L8 20l-5 1 1-5ZM14 6l4 4',

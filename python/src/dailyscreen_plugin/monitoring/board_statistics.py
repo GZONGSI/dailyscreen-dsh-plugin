@@ -169,7 +169,7 @@ def calculate(conn, core, now, key, days, floor, payload):
     frames = []
     for i, day in enumerate(days):
         # 其它榜仅参与同日重叠，不留其完整逐股测量值。
-        frame = boards.frame(conn, day, now, version)
+        frame = boards.frame(conn, day, now, version, selected=key)
         for peer, part in frame.items():
             for sid, row in part["rows"].items():
                 if peer != key:

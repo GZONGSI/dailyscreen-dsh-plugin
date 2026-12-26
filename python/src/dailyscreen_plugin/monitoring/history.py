@@ -14,7 +14,18 @@ from .models import invalid, normalize_date
 
 def load(conn):
     row = conn.execute("SELECT state FROM daily_work").fetchone()
-    return json.loads(row[0]) if row else dict(start=None, signature=None, dates=[], total=0, paused=False)
+    state = json.loads(row[0]) if row else {}
+    if "rules" in state:
+        return state
+    start = state.pop("start", None)
+    return dict(start=start, rules={
+        k: dict({"signature": None, "dates": [], "total": 0, "paused": False}, **state)
+        for k in p.DEFAULTS
+    })
+
+
+def paused(state):
+    return {k for k, job in state["rules"].items() if job["paused"]}
 
 
 def save(conn, job):
@@ -24,16 +35,17 @@ def save(conn, job):
     )
 
 
-def progress(job):
+def progress(state, key):
+    job = state["rules"][key]
     dates = job["dates"]
-    state = "paused" if job["paused"] else "failed" if job.get("error") else "running" if dates else "idle"
+    status = "paused" if job["paused"] else "failed" if job.get("error") else "running" if dates else "idle"
     return dict(
-        state=state,
+        state=status,
         total=job["total"],
         done=job["total"] - len(dates),
         nextDate=dates[0] if dates else None,
         error=job.get("error"),
-        start=job["start"],
+        start=state["start"],
     )
 
 
@@ -42,13 +54,14 @@ def prepare_change(conn, now, payload):
     if not preview["diff"] and "restore" not in payload:
         raise invalid("配置未变化")
     target = p.latest(conn, now)
-    inputs = signature(conn, target)
-    data = daily.compute_config(conn, target, now, preview["version"] + 1, preview["config"]) if target else None
+    versions = {k: v + 1 for k, v in preview["versions"].items()}
+    inputs = signature(conn, target, preview["config"])
+    data = daily.compute_config(conn, target, now, versions, preview["config"]) if target else None
     return preview, target, inputs, data
 
 
-def verify_inputs(conn, now, expected):
-    if signature(conn, p.latest(conn, now)) != expected:
+def verify_inputs(conn, now, expected, keys=None):
+    if signature(conn, p.latest(conn, now), keys) != expected:
         raise DomainError("state-conflict", "计算期间行情、监控范围或参数版本已变化，请刷新后重试")
 
 
@@ -70,40 +83,41 @@ def change(core, request, payload, *, control=False):
     with core.storage.transaction() as conn:
         job = load(conn)
         if control:
-            if payload == {"action": "calendar"}:
-                if job["paused"]:
-                    raise invalid("补算已暂停，请先在三榜参数中继续补算")
-                result = dict(**progress(job), calendarRequested=True)
-            elif payload in ({"action": "pause"}, {"action": "resume"}):
-                job.update(paused=payload["action"] == "pause", error=None)
+            key = payload.get("ruleKey")
+            action = payload.get("action")
+            if key not in tuple(p.DEFAULTS) or set(payload) != {"ruleKey", "action"}:
+                raise invalid("请选择补算榜单")
+            part = job["rules"][key]
+            if action == "calendar":
+                if part["paused"]:
+                    raise invalid("补算已暂停，请先在本榜参数中继续补算")
+                result = dict(**progress(job, key), calendarRequested=True)
+            elif action in ("pause", "resume"):
+                part.update(paused=action == "pause", error=None)
                 save(conn, job)
-                result = progress(job)
+                result = progress(job, key)
             else:
                 raise invalid("请指定 pause、resume 或 calendar")
         else:
             preview, target, inputs, data = prepared
-            verify_inputs(conn, now, inputs)
-            version = preview["version"] + 1
+            versions = {k: v + 1 for k, v in preview["versions"].items()}
+            verify_inputs(conn, now, inputs, preview["config"])
             effective = target or beijing_day(now)
             source = "conversation" if request.actor.kind == "business" else "workbench"
-            conn.execute(
-                "INSERT INTO daily_versions VALUES(?,?,?,?,?,?,?)",
-                (
-                    version,
-                    effective,
-                    daily._json(preview["config"]),
-                    daily._json(preview["diff"]),
-                    stamp,
-                    source,
-                    payload.get("reason", ""),
-                ),
-            )
+            for key, number in versions.items():
+                record = dict(ruleKey=key, version=number, values=preview["config"][key])
+                diff = [item for item in preview["diff"] if item["ruleKey"] == key]
+                conn.execute(
+                    "INSERT INTO daily_versions(effective,config,diff,created_at,source,reason) VALUES(?,?,?,?,?,?)",
+                    (effective, daily._json(record), daily._json(diff), stamp, source, payload.get("reason", "")),
+                )
             if not job["start"]:
                 first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
                 job["start"] = min(first or effective, effective)
             save(conn, job)
             result = dict(
-                version=version,
+                versions=versions,
+                **(dict(version=next(iter(versions.values()))) if len(versions) == 1 else {}),
                 source=source,
                 diff=preview["diff"],
                 effectiveDate=effective,
@@ -134,9 +148,16 @@ def query(core, kind, payload):
     now = core._clock()
     with core.storage.transaction(read_only=True) as conn:
         if kind == p.CATALOG:
-            if payload:
-                raise invalid("参数目录不接受额外字段")
-            return dict(**p.catalog(conn, now), job=progress(load(conn)))
+            if set(payload) - {"ruleKey"}:
+                raise invalid("参数目录只接受榜单")
+            key = payload.get("ruleKey")
+            result = p.catalog(conn, now, key)
+            state = load(conn)
+            if key:
+                result["job"] = progress(state, key)
+            else:
+                result["jobs"] = {k: progress(state, k) for k in p.DEFAULTS}
+            return result
         if kind == p.PREVIEW:
             return dict(**p.preview(conn, payload), targetDate=p.latest(conn, now))
         return trial(conn, now, payload)
@@ -149,14 +170,15 @@ def trial(conn, now, payload):
     start = normalize_date(payload.get("start", target), "start")
     if start > target:
         raise invalid("开始日期晚于结束日期")
-    version, base = p.get(conn, payload.get("version"))
+    key = payload.get("ruleKey")
+    if not key and payload.get("version") not in (None, 1):
+        raise invalid("指定版本时请选择榜单")
+    versions, base = p.get(conn, payload.get("version"), key=key)
+    version = versions[key] if key else None
     variants = payload.get("variants", [])
     if not isinstance(variants, list):
         raise invalid("variants 必须为参数组数组")
     configs = [base] + [p.patch(base, v) for v in variants]
-    key = payload.get("ruleKey")
-    if key is not None and key not in tuple(p.DEFAULTS):
-        raise invalid("请选择内置规则")
     ids = payload.get("securityIds")
     if ids is not None and (not isinstance(ids, list) or not all(isinstance(s, str) for s in ids)):
         raise invalid("无效证券范围")
@@ -171,25 +193,17 @@ def trial(conn, now, payload):
         if day.isoformat() < start:
             continue
         # 期限改变时仍用同一份行情，按各自期限还原范围。
-        limit = max(c["common"]["importDays"] for c in configs)
-        coverage, inputs = daily.snapshot(conn, day, now, limit, allowed=allowed)
-        populations = {limit: inputs}
+        populations = {}
         summaries = []
         for config in configs:
-            period = config["common"]["importDays"]
-            if period not in populations:
-                members, _ = daily.scope_at(conn, floor, [d for d in days if d <= day], period)
-                populations[period] = {
-                    sid: (members[sid], rows, basis)
-                    for sid, (_, rows, basis) in inputs.items()
-                    if sid in members
-                }
             params = p.enabled(config)
-            if key:
-                params = {key: params[key]} if key in params else {}
-            results = daily.calculate(populations[period], params)
             summary = {}
-            for name in [key] if key else p.DEFAULTS:
+            for name in config:
+                period = config[name]["importDays"]
+                if period not in populations:
+                    populations[period] = daily.snapshot(conn, day, now, period, allowed=allowed)
+                coverage, inputs = populations[period]
+                results = daily.calculate(inputs, {name: params[name]}) if name in params else {}
                 items = results.get(name, [])
                 hits = {r["securityId"] for r in items if r["matched"]}
                 original = set(summaries[0][name]["matched"]) if summaries else hits
@@ -197,6 +211,7 @@ def trial(conn, now, payload):
                     enabled=name in params,
                     subjects=len(items),
                     importDays=period,
+                    coverage=coverage,
                     matched=sorted(hits),
                     changed=[r["securityId"] for r in items if r["changed"]],
                     unknown=[r["securityId"] for r in items if r["matched"] is None],
@@ -205,15 +220,17 @@ def trial(conn, now, payload):
                     removed=sorted(original - hits),
                 )
             summaries.append(summary)
-        reports.append(dict(targetDate=day.isoformat(), coverage=coverage, variants=summaries))
-    return dict(source="simulation" if variants else "replay", version=version, configs=configs, days=reports)
+        reports.append(dict(targetDate=day.isoformat(), coverage=summaries[0][key]["coverage"] if key else None, variants=summaries))
+    return dict(versions=versions, source="simulation" if variants else "replay", version=version, configs=configs, days=reports)
 
 
-def signature(conn, latest):
+def signature(conn, latest, keys=None):
     counts = conn.execute("""SELECT (SELECT max(rowid) FROM daily_selections),
         (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events),
-        (SELECT max(version) FROM daily_versions),(SELECT max(rowid) FROM market_suspensions)""").fetchone()
-    return daily._digest([builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts)])
+        (SELECT max(rowid) FROM market_suspensions)""").fetchone()
+    versions, _ = p.get(conn)
+    selected = {k: versions[k] for k in (keys or versions)}
+    return daily._digest([builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected])
 
 
 def process(service, conn):
@@ -222,39 +239,49 @@ def process(service, conn):
     with service._tx(conn):
         job = load(conn)
         latest = p.latest(conn, now)
-        if not latest or job["paused"]:
+        if not latest or paused(job) == set(p.DEFAULTS):
             return False
-        sig = signature(conn, latest)
-        if job["signature"] != sig:
-            if not job["start"]:
-                first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
-                job["start"] = first or latest
-            days = market.trade_dates(
-                conn, start=date.fromisoformat(job["start"]), end=date.fromisoformat(latest)
-            )
-            dates = [day.isoformat() for day in reversed(days)]
-            job.update(signature=sig, dates=dates, total=len(dates), error=None)
+        if not job["start"]:
+            first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
+            job["start"] = first or latest
+        rules = job["rules"]
+        pending = {}
+        changed = False
+        for key, part in rules.items():
+            if part["paused"]:
+                continue
+            sig = signature(conn, latest, [key])
+            if part["signature"] != sig:
+                days = market.trade_dates(conn, start=date.fromisoformat(job["start"]), end=date.fromisoformat(latest))
+                dates = [day.isoformat() for day in reversed(days)]
+                part.update(signature=sig, dates=dates, total=len(dates), error=None)
+                changed = True
+            if part["dates"] and not part.get("error"):
+                pending[key] = part["dates"][0]
+        if changed:
             save(conn, job)
-        if not job["dates"]:
+        if not pending:
             return False
-        target = job["dates"][0]
+        target = max(pending.values())
+        keys = [k for k in p.DEFAULTS if pending.get(k) == target]
     try:
         with service._tx(conn, read_only=True):
-            data = daily.compute(conn, target, now)
+            data = daily.compute(conn, target, now, keys)
         with service._tx(conn):
             current = load(conn)
-            if current["paused"] or service._stop.is_set() or not service._auto_check:
+            if service._stop.is_set() or not service._auto_check:
                 return False
-            if current != job or signature(conn, p.latest(conn, now)) != sig:
+            if current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
                 return True
             daily.publish(conn, target, utc_stamp(now), data, "actual" if target == latest else "backfill")
-            job["dates"].pop(0)
-            job["error"] = None
+            for k in keys:
+                rules[k]["dates"].pop(0)
             save(conn, job)
-        return bool(job["dates"])
+        return any(rules[k]["dates"] for k in pending)
     except Exception as exc:
         with service._tx(conn):
             if load(conn) == job:
-                job["error"] = str(exc)
+                for k in keys:
+                    rules[k]["error"] = str(exc)
                 save(conn, job)
         raise

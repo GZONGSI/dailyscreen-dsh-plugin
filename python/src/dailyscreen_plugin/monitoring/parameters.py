@@ -1,4 +1,4 @@
-"""每日规则的整批版本。工作台、业务计划、试算复用同一套参数校验。"""
+"""每日规则的独立版本。工作台、业务计划、试算复用同一套参数校验。"""
 
 from __future__ import annotations
 
@@ -44,11 +44,6 @@ FIELDS = {
 }
 POSITIVE = {"multiple", "shrink", "expand", "reboundPct", "nearPct", "depthPct"}
 RULES = {
-    "common": (
-        "公共范围",
-        "最近 N 个交易日有效导入与当日观察组成员的并集",
-        ["有效导入", "观察关系", "交易日历"],
-    ),
     "volumeMove": (
         "量价异动",
         "单日或两日 |收盘涨跌幅| 和窗口均量 / 此前基准均量同时达到下限。新高新低仅辅助。",
@@ -68,10 +63,7 @@ RULES = {
 
 
 def defaults():
-    return {
-        "common": {"importDays": IMPORT_DAYS},
-        **{key: dict(params, enabled=True) for key, params in DEFAULTS.items()},
-    }
+    return {k: dict(importDays=IMPORT_DAYS, **values, enabled=True) for k, values in DEFAULTS.items()}
 
 
 def specified_values(source, diff):
@@ -93,7 +85,7 @@ def specified_values(source, diff):
         rule = RULES[key][0]
         name = "(?:残差)?波动(?:率)?上限" if field == "residualPct" else re.escape(label)
         if field == "importDays":
-            rule, name = "(?:公共范围)?", "(?:跟踪)?期限"
+            name = "(?:跟踪)?期限"
         suffix = "(?:交易)?日" if unit == "交易日" else unit
         pattern = rf"{rule}的?{name}(?:调(?:整)?为|改为|设为|设置为|改成|调到)?(\d+(?:\.\d+)?){suffix}"
         for clause in clauses:
@@ -116,33 +108,64 @@ def latest(conn, now):
     return closed.isoformat() if closed and closed.isoformat()[:7] in months else None
 
 
-def get(conn, version=None, *, day=None):
-    sql = "SELECT version, config FROM daily_versions"
-    if version is not None:
-        if type(version) is not int or version < 1:
-            raise invalid("版本必须为正整数")
-        row = conn.execute(sql + " WHERE version=?", (version,)).fetchone()
-        if not row and version != 1:
-            raise invalid("找不到指定的参数版本")
-    elif day:
-        row = conn.execute(sql + " WHERE effective<=? ORDER BY version DESC LIMIT 1", (day,)).fetchone()
-    else:
-        row = conn.execute(sql + " ORDER BY version DESC LIMIT 1").fetchone()
-    return (row[0], json.loads(row[1])) if row else (1, defaults())
+def keys_for(payload):
+    key = payload.get("ruleKey")
+    changes = payload.get("changes")
+    keys = list(changes) if isinstance(changes, dict) else []
+    if "restore" in payload:
+        keys = [key]
+    if not keys or any(k not in tuple(DEFAULTS) for k in keys) or (key is not None and keys != [key]):
+        raise invalid("请指定要修改的榜单，恢复版本须指定单个榜单")
+    return keys
+
+
+def records(conn, key):
+    """旧整批版本保留原编号。新记录的主键只用于排序，本榜版本在快照中。"""
+    for row in conn.execute("SELECT * FROM daily_versions ORDER BY version DESC"):
+        data = json.loads(row["config"])
+        if "common" in data:
+            yield row, row["version"], dict(data[key], **data["common"])
+        elif data["ruleKey"] == key:
+            yield row, data["version"], data["values"]
+
+
+def get(conn, version=None, *, day=None, key=None):
+    if version is not None and (type(version) is not int or version < 1):
+        raise invalid("版本必须为正整数")
+    if key is not None and key not in tuple(DEFAULTS):
+        raise invalid("请选择内置规则")
+    config = defaults()
+    versions = dict.fromkeys(DEFAULTS, 1)
+    for k in ([key] if key else DEFAULTS):
+        if version == 1:
+            continue
+        for row, number, values in records(conn, k):
+            if (day and row["effective"] > day) or (version and number != version):
+                continue
+            config[k], versions[k] = values, number
+            break
+        else:
+            if version is not None:
+                raise invalid("找不到指定的参数版本")
+    if key:
+        return {key: versions[key]}, {key: config[key]}
+    return versions, config
 
 
 def enabled(config):
     return {
-        k: {name: v for name, v in config[k].items() if name != "enabled"}
-        for k in DEFAULTS
+        k: {name: v for name, v in config[k].items() if name not in ("enabled", "importDays")}
+        for k in config
         if config[k]["enabled"]
     }
 
 
-def lookback(conn, *, reserve=False):
+def lookback(conn, *, reserve=False, exclude=()):
     _, config = get(conn)
     active = enabled(config)
-    sizes = [config["common"]["importDays"] + 1]
+    for key in exclude:
+        active.pop(key, None)
+    sizes = [config[k]["importDays"] + 1 for k in active]
     if move := active.get("volumeMove"):
         sizes.extend([move["baseDays"] + 3, move["extremeDays"] + 1])
     if steady := active.get("steadyRise"):
@@ -182,20 +205,26 @@ def patch(config, changes):
                 ):
                     raise invalid(f"{label}超出允许范围，请核对单位（{unit}）")
             out[key][field] = value
-    if out["steadyRise"]["shrink"] >= out["steadyRise"]["expand"]:
+    if "steadyRise" in out and out["steadyRise"]["shrink"] >= out["steadyRise"]["expand"]:
         raise invalid("量缩分界必须小于量增分界")
-    if out["drawdownRepair"]["reboundPct"] >= out["drawdownRepair"]["nearPct"]:
+    if "drawdownRepair" in out and out["drawdownRepair"]["reboundPct"] >= out["drawdownRepair"]["nearPct"]:
         raise invalid("初步反弹必须低于接近前高")
     return out
 
 
 def preview(conn, payload):
-    if set(payload) - {"expectedVersion", "changes", "restore", "reason"} or ("changes" in payload) == (
+    if set(payload) - {"ruleKey", "expectedVersions", "expectedVersion", "changes", "restore", "reason"} or ("changes" in payload) == (
         "restore" in payload
     ):
         raise invalid("只接受版本、变更或恢复目标及可选原因")
-    version, before = get(conn)
-    if type(payload.get("expectedVersion")) is not int or payload["expectedVersion"] != version:
+    keys = keys_for(payload)
+    current, all_config = get(conn)
+    before = {k: all_config[k] for k in keys}
+    expected = payload.get("expectedVersions")
+    if expected is None:
+        expected = {k: payload.get("expectedVersion") for k in keys}
+    if (not isinstance(expected, dict) or set(expected) != set(keys)
+            or any(type(expected[k]) is not int or expected[k] != current[k] for k in keys)):
         raise DomainError("state-conflict", "参数版本已变化，请刷新后重新预览")
     if not isinstance(payload.get("reason", ""), str):
         raise invalid("变更原因须为文本")
@@ -203,7 +232,8 @@ def preview(conn, payload):
         target = payload["restore"]
         if target is None:
             raise invalid("请指定恢复版本或 default")
-        after = defaults() if target == "default" else get(conn, target)[1]
+        key = keys[0]
+        after = {key: defaults()[key]} if target == "default" else get(conn, target, key=key)[1]
     else:
         after = patch(before, payload["changes"])
     diff = [
@@ -218,23 +248,22 @@ def preview(conn, payload):
         for f, v in fields.items()
         if before[k][f] != v
     ]
-    return dict(version=version, config=after, diff=diff)
+    versions = {k: current[k] for k in keys if before[k] != after[k] or "restore" in payload}
+    return dict(versions=versions, config=after, diff=diff)
 
 
-def catalog(conn, now):
-    version, config = get(conn)
+def catalog(conn, now, key=None):
+    versions, config = get(conn, key=key)
     history = [dict(version=1, source="default", diff=[])]
-    for row in conn.execute("SELECT * FROM daily_versions ORDER BY version"):
-        history.append(
-            dict(
-                version=row["version"],
-                effectiveDate=row["effective"],
-                createdAt=row["created_at"],
-                source=row["source"],
-                reason=row["reason"],
-                diff=json.loads(row["diff"]),
-            )
-        )
+    for row, number, _ in reversed(list(records(conn, key))) if key else []:
+        diff = []
+        for item in json.loads(row["diff"]):
+            if item["ruleKey"] == "common":
+                item.update(ruleKey=key, label=RULES[key][0] + " · 跟踪期限")
+            if item["ruleKey"] == key:
+                diff.append(item)
+        history.append(dict(version=number, effectiveDate=row["effective"], createdAt=row["created_at"],
+                            source=row["source"], reason=row["reason"], diff=diff))
     fields = {
         f: dict(
             label=label,
@@ -245,16 +274,16 @@ def catalog(conn, now):
             exclusiveMax=high is not None,
             integer=unit == "交易日",
         )
-        for f, (label, unit, low, high) in FIELDS.items()
+        for f, (label, unit, low, high) in FIELDS.items() if not key or f in config[key]
     }
     return dict(
-        version=version,
+        versions=versions,
         config=config,
-        defaults=defaults(),
+        defaults={k: defaults()[k] for k in config},
         fields=fields,
-        history=history,
+        **(dict(version=versions[key], history=history) if key else {}),
         latest=latest(conn, now),
         rules={
-            k: dict(name=n, formula=formula, dependencies=deps) for k, (n, formula, deps) in RULES.items()
+            k: dict(name=n, formula=formula, dependencies=deps) for k, (n, formula, deps) in RULES.items() if k in config
         },
     )

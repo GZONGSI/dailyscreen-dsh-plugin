@@ -133,7 +133,8 @@ export function businessTool(run: (input: JsonObject, exec: CollaborationToolExe
       items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
         action: { type: 'string', enum: ['later','dismiss','reclassify','clear','join','leave','star',
           'note.create','note.update','note.delete','group.create','group.rename','group.delete','parameters'] },
-        changes: { type: 'object', description: 'parameters 动作合并所有修改，如 {"steadyRise":{"residualPct":1.5},"common":{"importDays":60}}。委托选值须先用 trial 比较并使用 choose。' },
+        changes: { type: 'object', description: 'parameters 动作合并所有修改，如 {"steadyRise":{"residualPct":1.5,"importDays":60},"volumeMove":{"importDays":45}}。委托选值须先用 trial 比较并使用 choose。' },
+        ruleKey: { type: 'string', enum: ['steadyRise','volumeMove','drawdownRepair'], description: '恢复参数时必填，本榜独立版本' },
         restore: { description: '恢复默认用 default，恢复历史用整数版本号', anyOf: [{ type: 'integer' }, { enum: ['default'], type: 'string' }] },
         reason: text,
         securityId: text, groupId: text, name: text, noteId: text, body: text, starred: { type: 'boolean' },

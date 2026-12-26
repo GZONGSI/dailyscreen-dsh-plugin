@@ -5,43 +5,42 @@
   container: daily / inline-size;
   --line: 1px solid var(--ds-border);
   --round: 8px;
-  & button,
-  & select,
-  & input:not([type='range']) {
-    font: inherit;
-    color: inherit;
-    border: var(--line);
-    background: var(--ds-surface);
-    border-radius: 8px;
-    padding: 4px 8px;
-    min-width: 0;
-  }
-  & button,
-  & summary,
-  & select {
-    cursor: pointer;
-  }
-  & button:hover:enabled {
-    background: var(--ds-hover);
-  }
-  & button[aria-pressed='true'] {
-    color: var(--ds-accent);
-    background: var(--ds-selected);
-    border-color: var(--ds-accent);
-  }
-  & small {
-    display: block;
-    color: var(--ds-muted);
-    font-size: var(--ds-size-caption);
-    font-weight: 400;
-  }
-  & h3 {
-    margin: 12px 0 8px;
-    font-size: var(--ds-size-body);
-  }
-  & p {
-    margin: 8px 0;
-    line-height: 1.55;
+  /* 共用证券详情沿用自己的按钮、标题与表单样式。 */
+  & :not(:where(.ds-observation-security *, .ds-security-detail-header > button)) {
+    &:is(button, select, input:not(:where([type='range']))) {
+      font: inherit;
+      color: inherit;
+      border: var(--line);
+      background: var(--ds-surface);
+      border-radius: 8px;
+      padding: 4px 8px;
+      min-width: 0;
+    }
+    &:is(button, summary, select) {
+      cursor: pointer;
+    }
+    &:is(button):hover:enabled {
+      background: var(--ds-hover);
+    }
+    &:is(button)[aria-pressed='true'] {
+      color: var(--ds-accent);
+      background: var(--ds-selected);
+      border-color: var(--ds-accent);
+    }
+    &:is(small) {
+      display: block;
+      color: var(--ds-muted);
+      font-size: var(--ds-size-caption);
+      font-weight: 400;
+    }
+    &:is(h3) {
+      margin: 12px 0 8px;
+      font-size: var(--ds-size-body);
+    }
+    &:is(p) {
+      margin: 8px 0;
+      line-height: 1.55;
+    }
   }
   & .db-tabs {
     display: grid;
@@ -91,7 +90,53 @@
     flex-wrap: nowrap;
   }
   & .db-extras select {
-    max-width: 102px;
+    appearance: none;
+    field-sizing: content;
+    flex: none;
+    max-width: min(13em, 100%);
+    padding: 4px 24px 4px 12px;
+    border-radius: 12px;
+    text-overflow: ellipsis;
+    background: var(--ds-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23787e85' fill='none' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 8px center;
+  }
+  & .db-extras select:hover {
+    background-color: var(--ds-hover);
+  }
+  @supports (appearance: base-select) and selector(::picker(select)) {
+    & .db-extras select,
+    & .db-extras select::picker(select) {
+      appearance: base-select;
+    }
+    & .db-extras select::picker-icon {
+      display: none;
+    }
+    & .db-extras select::picker(select) {
+      margin-block: 4px;
+      min-width: max(144px, anchor-size(width));
+      max-width: calc(100vw - 16px);
+      max-height: min(320px, 48dvh);
+      padding: 4px;
+      border: var(--line);
+      border-radius: 12px;
+      background: var(--ds-surface);
+      color: var(--ds-ink);
+      box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+      font: inherit;
+    }
+    & .db-extras option {
+      padding: 4px 12px;
+      min-height: 32px;
+      border-radius: 8px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+    & .db-extras option:checked {
+      color: var(--ds-accent);
+      background: var(--ds-selected);
+    }
+    & .db-extras option:is(:hover, :focus-visible) {
+      background: var(--ds-hover);
+    }
   }
   & .db-extras input[type='search'] {
     flex: 1;
@@ -117,6 +162,14 @@
   }
   & .db-segment button[aria-pressed='true'] {
     z-index: 1;
+  }
+  & .db-layout {
+    flex: none;
+  }
+  & .db-layout button {
+    display: grid;
+    place-items: center;
+    padding: 4px 8px;
   }
   & .db-more {
     display: none;
@@ -195,10 +248,6 @@
     text-decoration: underline;
     color: var(--ds-accent);
   }
-  & .db-seen {
-    color: var(--ds-muted);
-    font-weight: 400;
-  }
   & .db-chart {
     width: 100%;
     min-width: 0;
@@ -208,24 +257,96 @@
     width: 100%;
     overflow: visible;
   }
-  & td .db-chart {
-    width: clamp(118px, 14cqw, 215px);
+  & .db-quotes .db-trend-column {
+    text-align: center;
   }
-  & .db-large {
-    margin: 12px 0;
+  & .db-quotes th.db-trend-column {
+    width: clamp(144px, 16cqw, 232px);
   }
-  & .db-large svg {
-    background: var(--ds-hover);
-    border-radius: 8px;
-    cursor: crosshair;
+  & .db-quotes th:first-child,
+  & .db-quotes th:nth-child(2),
+  & .db-quotes th:last-child {
+    width: 14%;
   }
-  & .db-large .db-line {
+  & .db-trend-column .db-chart {
+    max-width: 216px;
+    margin-inline: auto;
+  }
+  & .db-detail {
+    padding: 8px 12px;
+    background: var(--ds-monitor-rule-surface);
+    border: var(--line);
+    border-radius: 12px;
+    overflow-wrap: anywhere;
+  }
+  & .db-detail small {
+    color: var(--ds-muted);
     font-size: var(--ds-size-caption);
-    margin-top: 4px;
   }
-  & .db-large input {
-    width: 100%;
-    accent-color: var(--ds-accent);
+  & .db-detail summary {
+    cursor: pointer;
+  }
+  & .db-detail .db-line {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  & .db-detail .db-signal {
+    display: inline-flex;
+    align-items: center;
+  }
+  & .db-detail .db-values {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  }
+  & .db-detail .db-values b {
+    display: inline;
+    margin-inline-start: 4px;
+  }
+  @container observation-security (min-width: 760px) {
+    & .db-detail {
+      padding: 16px;
+    }
+    & .db-detail .db-line {
+      display: grid;
+      justify-content: stretch;
+    }
+    & .db-detail strong {
+      font-size: var(--ds-size-section);
+    }
+    & .db-detail .db-signal {
+      display: grid;
+      margin-top: 4px;
+    }
+    & .db-detail .db-values {
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-block: 12px;
+      padding-block: 12px;
+      border-block: var(--line);
+    }
+    & .db-detail .db-values span {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-size: var(--ds-size-body);
+    }
+    & .db-detail .db-values b {
+      margin: 0;
+    }
+  }
+  & .db-detail summary,
+  & .db-navigation {
+    font-size: var(--ds-size-caption);
+    color: var(--ds-muted);
+  }
+  & .db-navigation {
+    justify-content: flex-start;
+    gap: 8px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  & .db-split .db-navigation {
+    padding: 8px 12px 0;
   }
   & .db-values {
     gap: 8px;
@@ -241,16 +362,40 @@
     color: var(--ds-ink);
     margin-top: 2px;
   }
+  & .db-membership {
+    max-width: 12em;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  & .db-signal {
+    display: inline-grid;
+    justify-items: start;
+    gap: 4px;
+    text-align: left;
+  }
   & .db-badge {
+    padding: 2px 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, currentColor 10%, var(--ds-surface));
     color: var(--ds-accent);
     font-weight: 600;
   }
   & [data-kind='上涨'],
+  & [data-kind='量增'],
   & [data-kind='收复前高'] {
     color: var(--ds-up);
   }
-  & [data-kind='下跌'] {
+  & [data-kind='下跌'],
+  & [data-kind='量缩'] {
     color: var(--ds-down);
+  }
+  & [data-kind='方向变化'],
+  & [data-kind='初步反弹'] {
+    color: var(--ds-warn-value);
+  }
+  & [data-kind='量能未知'] {
+    color: var(--ds-muted);
   }
   & .db-wall,
   & .db-panels,
@@ -259,7 +404,7 @@
     gap: 8px;
     grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr));
   }
-  & article,
+  & :is(.db-wall, .db-panels, .db-split) > article,
   & .db-kpis > div {
     border: var(--line);
     border-radius: var(--round);
@@ -269,6 +414,10 @@
   }
   & .db-wall .db-chart {
     margin-block: 8px;
+  }
+  & .db-split > article {
+    align-self: start;
+    padding: 0;
   }
   & .db-split {
     display: grid;
@@ -288,10 +437,7 @@
     gap: 4px;
     padding: 8px;
   }
-  & .db-split article {
-    align-self: start;
-  }
-  & dialog {
+  & dialog:not(.ds-security-detail) {
     background: var(--ds-surface);
     color: var(--ds-ink);
     font-size: var(--ds-size-body);
@@ -385,6 +531,7 @@
     }
     & .db-expanded .db-extras {
       display: flex;
+      order: 1;
       flex: 1 0 100%;
       flex-wrap: wrap;
     }
@@ -410,7 +557,8 @@
       white-space: normal;
       min-width: 0;
     }
-    & .db-quotes td:nth-child(-n + 2) {
+    & .db-quotes td:nth-child(-n + 2),
+    & .db-quotes[data-rule='volumeMove'] td[data-label] {
       grid-column: span 3;
     }
     & .db-quotes td:nth-child(2) {
@@ -420,9 +568,14 @@
     & .db-quotes td:last-child {
       grid-column: 1/-1;
     }
-    & .db-quotes td .db-chart {
-      width: min(100%, 350px);
-      margin: auto;
+    & .db-trend-column .db-chart {
+      max-width: 350px;
+    }
+    & .db-trend-column::before {
+      display: block;
+      content: attr(data-trend);
+      color: var(--ds-muted);
+      font-size: var(--ds-size-caption);
     }
     & .db-quotes td[data-label]::before {
       display: block;
@@ -453,6 +606,9 @@
     }
     & .db-tools button {
       padding: 4px;
+    }
+    & .db-extras input[type='search'] {
+      padding-inline: 4px;
     }
     & .db-split {
       display: flex;

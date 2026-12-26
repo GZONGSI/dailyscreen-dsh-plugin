@@ -8,7 +8,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_monitoring_service import MonitoringTestBase, TARGET
 from test_daily_evaluation import series
-from dailyscreen_plugin.monitoring import boards, board_statistics as stats, daily, parameters
+from dailyscreen_plugin.monitoring import boards, board_statistics as stats, builtin, daily, parameters
+
+
+class MoveChangeTest(unittest.TestCase):
+    def test_labels_compare_previous_windows_without_changing_hit(self):
+        params = builtin.DEFAULTS["volumeMove"]
+        for closes, volumes, label in [
+            ([100, 105], [100, 300], "新进入"),
+            ([105, 110], [200, 300], "同向再触发"),
+            ([95, 100], [200, 300], "转向"),
+            ([105, 105], [250, 100], "持续"),
+            ([102, 105], [180, 180], "新进入"),
+        ]:
+            rows = series([100] * 12 + closes, [100] * 12 + volumes)
+            item = builtin.volume_move(rows, params)
+            self.assertTrue(item["matched"])
+            self.assertEqual(boards.move_change(item, rows, params), label)
+            if item["measurements"]["single"]["matched"]:
+                self.assertEqual(boards.move_change(item, [], params), "前值未知")
 
 
 class PerformanceTest(unittest.TestCase):

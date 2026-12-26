@@ -1,6 +1,11 @@
 export const rules = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
 export type Rule = keyof typeof rules
 export const keys = Object.keys(rules) as Rule[]
+export const typeHeaders = { volumeMove: '异动类型', steadyRise: '量能变化', drawdownRepair: '修复阶段' }
+const kindLabels: Record<string, string> = {
+  上涨: '放量上涨', 下跌: '放量下跌', 量增: '量增价升', 量平: '量平价升', 量缩: '量缩价升',
+}
+export const kindLabel = (kind: string) => kindLabels[kind] ?? kind
 export const states: Record<string, string> = {
   pending: '待决定',
   later: '稍后处理',
@@ -48,6 +53,7 @@ export interface Stock {
   securityId: string
   name: string
   kind: string
+  moveChange?: string
   scope: { classification: string | null; groupIds: string[] | null; lastImport: string | null }
   reason: string
   measurements: Measures
@@ -55,6 +61,18 @@ export interface Stock {
   chart: [string, number | null, number | null][]
   changed: boolean | null
   matched: boolean | null
+}
+export function signalNote(rule: Rule, stock: Stock) {
+  const { measurements: m, changed } = stock
+  if (rule === 'volumeMove') {
+    const windows = m.single?.matched && m.pair?.matched ? '单日及两日' : m.single?.matched ? '单日' : '两日'
+    return windows + ' · ' + (stock.moveChange ?? '变化未知')
+  }
+  if (rule === 'steadyRise') {
+    const status = changed == null ? '变化未知' : !changed ? '持续' : stock.reason === '重新进入' ? '重新进入' : '新进入'
+    return `连续${m.streakTruncated ? '至少' : ''} ${m.streak} 日 · ${status}`
+  }
+  return `前高后 ${m.age} 日 · ${changed ? '本轮首次' : '本轮已达'}`
 }
 interface Count {
   matched: number
@@ -92,7 +110,7 @@ export const clearFilters: Filters = { query: '', state: '', group: '', kind: ''
 export const fmt = (n?: number | null, suffix = '%', signed = false) =>
   n == null ? '—' : (signed && n > 0 ? '+' : '') + n.toFixed(2) + suffix
 export const fields = {
-  volumeMove: ['放量倍数', '单日涨跌', '单日量比', '两日涨跌', '两日量比'],
+  volumeMove: ['单日量比', '单日涨跌', '两日量比', '两日涨跌'],
   steadyRise: ['残差波动', '日斜率', '窗口涨幅', '量能比', '连续天数'],
   drawdownRepair: ['修复进度', '回撤深度', '前高', '低点', '距前高'],
 }
@@ -100,22 +118,15 @@ export const ascending = (key: Rule) => key === 'steadyRise'
 export function values(key: Rule, m: Measures) {
   if (key === 'steadyRise') return [m.residualPct, m.slopePct, m.returnPct, m.volumeRatio, m.streak]
   if (key === 'drawdownRepair') return [m.progressPct, m.depthPct, m.peak, m.low, m.age]
-  const multiples = [m.single, m.pair].filter((r) => r?.matched).map((r) => r!.multiple!)
-  return [
-    multiples.length ? Math.max(...multiples) : undefined,
-    m.single?.returnPct,
-    m.single?.multiple,
-    m.pair?.returnPct,
-    m.pair?.multiple,
-  ]
+  return [m.single?.multiple, m.single?.returnPct, m.pair?.multiple, m.pair?.returnPct]
 }
 export function metric(key: Rule, m: Measures, i: number, precise = false) {
   const n = values(key, m)[i]
   if (n == null) return '—'
-  if (i === 4 && key !== 'volumeMove') return (m.streakTruncated ? '≥' : '') + n + ' 日'
+  if (i === 4) return (m.streakTruncated ? '≥' : '') + n + ' 日'
   const unit =
     key === 'volumeMove'
-      ? [0, 2, 4].includes(i)
+      ? i % 2 === 0
         ? '×'
         : '%'
       : key === 'steadyRise'

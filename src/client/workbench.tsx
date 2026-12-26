@@ -1400,11 +1400,19 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           </ChartScope.Provider>
         </WorkspacePage>
         <WorkspacePage name="monitoring" active={tab === 'monitoring'}>
-          <MonitoringWorkspace
-            active={tab === 'monitoring'}
-            factsToken={monitoringFacts}
-            onOpenSecurityDetail={openSecurityDetail}
-          />
+          <ChartScope.Provider value={tab === 'monitoring' ? chartPages : null}>
+            <MonitoringWorkspace
+              active={tab === 'monitoring'}
+              narrow={narrow}
+              factsToken={monitoringFacts}
+              onOpenSecurityDetail={openSecurityDetail}
+              onSecurityChanged={() => {
+                bumpCandidateFacts()
+                bumpObservationFacts()
+                bumpMonitoringFacts()
+              }}
+            />
+          </ChartScope.Provider>
         </WorkspacePage>
         <WorkspacePage name="data" active={tab === 'data'}>
           <MarketWorkspace onSettings={() => showSettings('行情数据')} active={tab === 'data'} onRun={receiveRun} refreshSignal={refreshSignal} onGoImport={() => setTab('import')} />

@@ -26,8 +26,8 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 可另查补充对照。 |
-| 每日规则 | `dailyscreen_monitor` 的 `parameters`、`daily`、`trial` | 查定义、配置和历史，按 date 查正式发布，或按 start 到 date 统一版本回算。试算 variants 中每档相对同一基准，例如 `[{"steadyRise":{"residualPct":1.5}}]`。结果第 0 项是基准。 |
-| 三榜调参 | `dailyscreen_business` 的 `parameters` | 只读模式不提交。明确指定目标和新值并要求生效时用 specified。委托选值须先试算并说明影响，用 choose 等待本人确认。将多条规则合成一个动作，例如 `{"action":"parameters","changes":{"common":{"importDays":60},"steadyRise":{"residualPct":1.5}}}`。恢复用 restore 传整数版本或 default。按回执报告版本与重评状态。 |
+| 每日规则 | `dailyscreen_monitor` 的 `parameters`、`daily`、`trial` | 指定 ruleKey 查本榜定义、配置和版本历史，按 date 查正式发布，或按 start 到 date 统一版本回算。试算 variants 中每档相对同一基准，例如 `[{"steadyRise":{"residualPct":1.5}}]`。结果第 0 项是基准。 |
+| 三榜调参 | `dailyscreen_business` 的 `parameters` | 只读模式不提交。明确指定目标和新值并要求生效时用 specified。委托选值须先试算并说明影响，用 choose 等待本人确认。将多条规则合成一个动作，例如 `{"action":"parameters","changes":{"volumeMove":{"importDays":45},"steadyRise":{"residualPct":1.5}}}`。每榜独立设置 importDays，默认 60 个交易日。恢复须指定 ruleKey，restore 传本榜整数版本或 default。按回执 versions 逐榜报告版本与重评状态。 |
 | 当日变化和依据 | `action: "daily"` | 指定 date，可选 ruleKey、securityId 和 evaluationId。区分 changed 与 matched，未知不计入未命中。旧监控引用已退役，不得改用最新结果。 |
 | 按身份读回执 | `kind: "receipt"` + `requestId` | 结果未知时先读回执，不要换身份重做；只限本会话、本次固定输入。 |
 
